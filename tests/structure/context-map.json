@@ -1584,6 +1584,11 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/wiki/compile/proof_progress.py": {
+      "context": "wiki/compile",
+      "layer": "adapter",
+      "pinned": false
+    },
     "memvane/wiki/compile/types.py": {
       "context": "wiki/compile",
       "layer": "domain",
@@ -1800,6 +1805,11 @@
       "pinned": false
     },
     "memvane/wiki/lifecycle/prune_unlink.py": {
+      "context": "wiki/lifecycle",
+      "layer": "adapter",
+      "pinned": false
+    },
+    "memvane/wiki/lifecycle/census_progress.py": {
       "context": "wiki/lifecycle",
       "layer": "adapter",
       "pinned": false

@@ -113,7 +113,8 @@ def _run(project: Path):
         # refresh event neither resolved nor settled comes back on the next
         # pass. Progress is a smaller backlog than the pass started with.
         after = _backlog(project, source, bound)
-        progressed = before is not None and after is not None and after < before
+        progressed = (answer.get('proofCursorAdvanced') is True
+                      or (before is not None and after is not None and after < before))
         # ``backlog`` lets the wake queue tell a backlog that keeps shrinking from
         # one that is worked off and put back.
         return {'state': 'pending', 'processed': answer['processed'],

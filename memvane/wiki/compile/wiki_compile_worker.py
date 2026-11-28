@@ -38,7 +38,7 @@ from memvane.wiki.intake.api import source_record as _source_record
 from memvane.wiki.workspace.api import (queue_lock_path as _queue_lock_path, safe_queue_path as _safe_queue_path,
                                         read_queue, claim_queue,
                                         parse_ts as _parse_ts)
-from memvane.wiki.compile import backfill_work, supersession, wiki_compile as wc
+from memvane.wiki.compile import backfill_work, proof_progress, supersession, wiki_compile as wc
 from memvane.wiki.verify import api as wiki_verify
 from memvane.learning.api import card_prompt_budget, emit_card_budget
 from memvane.wiki.card import api as wiki_freshness, types as wiki_markers
@@ -326,12 +326,15 @@ def selected_compiled_revision_card(root: Path, bound, source_revision: dict,
                     label(revision.get("collection"), revision.get("path")))
         deadline = time.monotonic() + SELECTED_PROOF_SECONDS + (retry_seconds or 0)
         files = sorted(wiki_root.rglob("*.md"))
-        proof = None
-        for path in files:
+        start, saved, _ = proof_progress.resume(
+            'selected', wiki_root, files, [source_revision, decision.get('scopeId'), pending])
+        proof = saved.get('proof')
+        for next_index, path in enumerate(files[start:], start + 1):
             if time.monotonic() > deadline:
                 if retry_seconds is not None:
                     raise supersession.ProofScanDeadline
                 return None
+            saved['next'] = next_index
             rel_card = path.relative_to(wiki_root)
             if (any(part.startswith(".") for part in rel_card.parts)
                     or source_text.is_wiki_meta_page(rel_card)):
@@ -392,6 +395,7 @@ def selected_compiled_revision_card(root: Path, bound, source_revision: dict,
             if not card_api.verified_wiki_row({"body": body}, decision, pending_sources):
                 return None
             proof = proof or rel_card.as_posix()
+            saved['proof'] = proof
         if time.monotonic() > deadline and retry_seconds is not None:
             raise supersession.ProofScanDeadline
         return proof
@@ -688,60 +692,6 @@ def generation_engine_order(engine):
     return (host,)
 
 
-def _reuse_source_revision(root, config, job, source_revision, selected_route, bound_pending, cpath):
-    from memvane.wiki.workspace import api as wiki_selected_laya
-    reuse = job.get('partialCompile') is not True and job.get('forceRecompile') is not True
-    retry = job.get('_sourceProofRetry')
-    count = (retry.get('count') if isinstance(retry, dict) and retry.get('sha256') == source_revision['sha256']
-             else 0)
-    count = count if type(count) is int and 0 <= count <= 2 else 0
-    retry_seconds = 30 * count
-    try:
-        proof_card = (selected_compiled_revision_card(root, selected_route, source_revision, content_only=True,
-                                                     retry_seconds=retry_seconds) if reuse else None)
-        tried = reuse and supersession.recorded(root, source_revision)
-        if proof_card is not None:
-            found = supersession.scan(root, selected_route, source_revision, retry_seconds=retry_seconds)
-            if found is None or ((found['superseded'] or found['refreshable']) and not tried):
-                # A card cites an older revision: one extraction can rewrite or retire it.
-                proof_card = None
-    except supersession.ProofScanDeadline:
-        if count == 2:
-            cpath.append(bounded_failure('skipped', job, 'source_proof_deadline_held'))
-            return True, False, []
-        job['_sourceProofRetry'] = {'sha256': source_revision['sha256'], 'count': count + 1}
-        cpath.append(bounded_failure('deferred', job, 'source_proof_deadline'))
-        return False, True, []
-    job.pop('_sourceProofRetry', None)
-    if proof_card is None and tried:
-        # These exact bytes were extracted already and the attempt's outcome is recorded:
-        # another extraction would buy the same answer (a new edit is a new sha256).
-        wiki_selected_laya.recheck(selected_route)
-        cpath.append(bounded_failure('skipped', job, 'supersession_recorded'))
-        return True, False, []
-    if proof_card is not None:
-        wiki_selected_laya.recheck(selected_route)
-        if bound_pending is not None and not wiki_freshness.resolve_pending_refresh(
-                root, bound_pending, source_revision, [source_revision],
-                compiled_event_id=bound_pending["eventId"]):
-            return True, True, []
-        cpath.append({
-            **bounded_failure("skipped", job, "already_compiled_revision"),
-            "card": proof_card,
-        })
-        return True, False, []
-    pending_target, claimed = wiki_verify.pending_source_review(root, config, source_revision, reuse=reuse)
-    if pending_target is not None:
-        wiki_selected_laya.recheck(selected_route)
-        cpath.append(bounded_failure('skipped', job, 'awaiting_pending_verification'))
-        return True, False, []
-    if claimed:
-        # This source can produce a target the verifier holds. Keep the job until the claim returns.
-        return False, True, []
-    supersession.mark_attempt(source_revision)
-    return None
-
-
 def _prune_source_outcome(root, selected, revision, job, cpath, *, deleted=False):
     from memvane.wiki.pipeline import api as pipeline
     from memvane.wiki.workspace import api as workspace
@@ -1031,7 +981,7 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         cpath.append(bounded_failure("skipped", job, "verify_inconclusive_suppressed"))
         return True, False, []
     if selected_route is not None and not continuing:
-        reuse = _reuse_source_revision(root, config, job, source_revision, selected_route,
+        reuse = proof_progress.reuse_source_revision(root, config, job, source_revision, selected_route,
                                       bound_pending, cpath)
         if reuse is not None:
             return reuse
@@ -1928,11 +1878,13 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
     remaining = list(malformed) + overflow
     processed_count = 0
     completed_count = 0
+    proof_moved = False
     attempt_budget = {'remaining': max_per_run}
     verify_targets: list[str] = []
     try:
         for idx, (raw_line, job) in enumerate(rows):
             had_proof_retry = '_sourceProofRetry' in job
+            proof_before = proof_progress.count(job.get('_sourceProofRetry'))
             try:
                 frozen = frozen_jobs.get(raw_line)
                 frozen_token = _FROZEN_WORK.set(frozen)
@@ -1964,6 +1916,7 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
                 processed_count += 1
             verify_targets.extend(queued)
             if preserve:
+                proof_moved |= proof_progress.count(job.get('_sourceProofRetry')) > proof_before
                 if raw_line in frozen_jobs:
                     job['engine'] = frozen_jobs[raw_line].binding['sourceJob'].get('engine')
                 remaining.append(json.dumps(job, ensure_ascii=False)
@@ -1988,6 +1941,7 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
             "remaining": len(remaining),
             "deferred": len(overflow),
             "verifyQueued": len(verify_targets),
+            **({'proofCursorAdvanced': True} if proof_moved else {}),
             **({'budgetDeferred': True} if attempt_budget.get('deferred') else {}),
         }, ensure_ascii=False))
     return 0

@@ -169,6 +169,7 @@ def scan(root, bound, source_revision: dict, *, retry_seconds: int | None = None
     after one.
     """
     from memvane.wiki.compile import wiki_compile_worker as worker
+    from memvane.wiki.compile import proof_progress
     if bound is None:
         return None
     try:
@@ -179,13 +180,20 @@ def scan(root, bound, source_revision: dict, *, retry_seconds: int | None = None
         same_source = _source_judge(decision, source_revision)
         deadline = time.monotonic() + worker.SELECTED_PROOF_SECONDS + (retry_seconds or 0)
         files = sorted(wiki_root.rglob('*.md'))
-        refreshable = unreadable = 0
+        start, saved, _ = proof_progress.resume(
+            'supersession', wiki_root, files, [source_revision, decision.get('scopeId')])
+        refreshable = saved.get('refreshable', 0)
+        unreadable = saved.get('unreadable', 0)
         superseded = []
-        for path in files:
+        if saved.get('superseded'):
+            # A resumable pre-extraction scan only needs a yes/no result.
+            superseded.append((wiki_root / saved['superseded'], ''))
+        for next_index, path in enumerate(files[start:], start + 1):
             if time.monotonic() > deadline:
                 if retry_seconds is not None:
                     raise ProofScanDeadline
                 return None
+            saved['next'] = next_index
             rel_card = path.relative_to(wiki_root)
             if any(part.startswith('.') for part in rel_card.parts) or settings_api.is_wiki_meta_page(rel_card):
                 continue
@@ -201,11 +209,14 @@ def scan(root, bound, source_revision: dict, *, retry_seconds: int | None = None
                 text = data.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
             except UnicodeDecodeError:
                 unreadable += 1  # Not a card this compiler wrote; counted for the diagnostic row.
+                saved['unreadable'] = unreadable
                 continue
             state = citation(text, same_source, source_revision)
             if state == SUPERSEDED:
                 superseded.append((path, text))
+                saved['superseded'] = rel_card.as_posix()
             refreshable += state == REFRESHABLE
+            saved['refreshable'] = refreshable
         if time.monotonic() > deadline:
             if retry_seconds is not None:
                 raise ProofScanDeadline

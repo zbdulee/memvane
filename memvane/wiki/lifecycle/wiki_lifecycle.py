@@ -237,8 +237,7 @@ def judge_cards(rels: list[str], window: list[str], deadline: float, inspect) ->
         infos[rel] = inspect(rel)
     if len(infos) < len(rels):
         window = [rel for rel in window if rel in infos]
-        log(f"DEFER: run deadline after judging {len(infos)}/{len(rels)} cards; "
-            f"guard over the judged cards, window {len(window)}")
+        log(f"DEFER: census deadline after judging {len(infos)}/{len(rels)} cards")
     return infos, window
 
 
@@ -429,9 +428,13 @@ def guard_verdict(infos: dict) -> dict:
         "legacyMissingCards": sum(1 for state in states if state == LEGACY_MISSING),
         "noSourceCards": sum(1 for state in states if state == UNPROVEN),
     }
-    verdict["tripped"] = (verdict["wouldDelete"] > MASS_DELETE_MIN
-                          and verdict["wouldDelete"] > MASS_DELETE_FRACTION * decided)
+    verdict["tripped"] = guard_tripped(verdict)
     return verdict
+
+
+def guard_tripped(verdict):
+    return (verdict["wouldDelete"] > MASS_DELETE_MIN
+            and verdict["wouldDelete"] > MASS_DELETE_FRACTION * verdict["decidedCards"])
 
 
 def hold_unproved_ownership(infos: dict, wiki_root: Path, image_matches) -> None:
@@ -521,7 +524,7 @@ def regeneration_config(config: dict) -> dict:
 
 
 def _apply_window(root, wiki_root, selected, config, window, infos, lineage, allow_roots,
-                  *, deadline, refreshed, now, last, result):
+                  *, deadline, refreshed, now, last, result, guard_complete=True):
     """Apply the judged window and return the last completed card and pending source jobs."""
     retire_budget = MAX_RETIRE_PER_RUN
     backfill_budget = MAX_BACKFILL_PER_RUN
@@ -540,6 +543,9 @@ def _apply_window(root, wiki_root, selected, config, window, infos, lineage, all
             break
         result["examined"] += 1
         kind = info["state"]
+        if not guard_complete and kind in DELETING:
+            result["deferred"] += 1
+            continue
         if kind in DELETING and retire_budget <= 0:
             log(f"DEFER: retire cap {MAX_RETIRE_PER_RUN} reached at {target}; next run resumes here")
             break
@@ -704,26 +710,25 @@ def run(cwd: str, *, now=None) -> dict:
     cursor = state.get("cursor") if isinstance(state.get("cursor"), str) else ""
     refreshed = state.get("refreshed") if isinstance(state.get("refreshed"), dict) else {}
     window = rotate(rels, cursor, max_cards(scan_cfg))
-    infos, window = judge_cards(rels, window, deadline,
-                                lambda rel: inspect_card(wiki_root / rel, root, allow_roots, known, label))
-    result["judged"] = len(infos)
-    lineage = hold_invisible_sources(infos, wiki_root, root, facts, git_hold)
-    from memvane.wiki.pipeline import api as pipeline
-    hold_unproved_ownership(infos, wiki_root, lambda card, text: pipeline.card_image_matches(root, card, text))
-    verdict = guard_verdict(infos)
-    if verdict["tripped"]:
+    infos, window, lineage, census = _run_census(
+        root, wiki_root, rels, window, state, allow_roots, known, label, deadline, facts, git_hold)
+    complete = census["seen"] == len(rels)
+    result.update(judged=len(infos), census={"seen": census["seen"], "complete": complete})
+    verdict = census["totals"]
+    if complete and verdict["tripped"]:
         result["guard"] = {key: value for key, value in verdict.items() if key != "tripped"}
         result["deferred"] = verdict["wouldDelete"]
         log(f"DEFER: mass-deletion guard: {verdict['wouldDelete']}/{verdict['decidedCards']} "
             f"decided cards would be deleted (missing={verdict['missingCards']} "
             f"legacyMissing={verdict['legacyMissingCards']} noSource={verdict['noSourceCards']}); "
             f"nothing retired, backfilled or enqueued")
+        _write_progress(state_file, root, cursor, refreshed, census)
         return result
 
     now = time.time()
     last, changed_files, pending_refresh = _apply_window(
         root, wiki_root, selected, config, window, infos, lineage, allow_roots,
-        deadline=deadline, refreshed=refreshed, now=now, last=cursor, result=result)
+        deadline=deadline, refreshed=refreshed, now=now, last=cursor, result=result, guard_complete=complete)
 
     if changed_files:
         from memvane.wiki.intake import api as wiki_compile_enqueue
@@ -752,16 +757,34 @@ def run(cwd: str, *, now=None) -> dict:
     if len(refreshed) > MAX_REFRESH_STATE:
         keep = sorted(refreshed.items(), key=lambda item: -float(item[1].get("ts") or 0))
         refreshed = dict(keep[:MAX_REFRESH_STATE])
-    scan_state.write_state_atomic(state_file, {
-        "version": STATE_VERSION, "projectRoot": str(root), "cursor": last,
-        "refreshed": refreshed,
-    })
+    _write_progress(state_file, root, last, refreshed, census)
     log(f"cards={result['cards']} examined={result['examined']} retired={result['retired']} "
         f"enqueued={result['enqueued']} deferred={result['deferred']} kept={result['kept']} "
         f"backfilled={result['backfilled']} undecidable={result['undecidable']} held={result['held']} "
         f"ineligible={result['ineligible']} pruned={result['pruned']} judged={result['judged']} "
         f"cursor={last}")
     return result
+
+
+def _run_census(root, wiki_root, rels, window, state, allow_roots, known, label, deadline, facts, git_hold):
+    from memvane.wiki.lifecycle import census_progress
+    from memvane.wiki.pipeline import api as pipeline
+
+    def qualify(infos):
+        lineage = hold_invisible_sources(infos, wiki_root, root, facts, git_hold)
+        hold_unproved_ownership(infos, wiki_root, lambda card, text: pipeline.card_image_matches(root, card, text))
+        return lineage
+
+    return census_progress.lifecycle_census(
+        root, wiki_root, rels, window, state.get("guardCensus"), qualify=qualify, facts=facts, git_hold=git_hold,
+        deadline=deadline, inspect=lambda rel: inspect_card(wiki_root / rel, root, allow_roots, known, label))
+
+
+def _write_progress(state_file, root, cursor, refreshed, census):
+    scan_state.write_state_atomic(state_file, {
+        "version": STATE_VERSION, "projectRoot": str(root), "cursor": cursor,
+        "refreshed": refreshed, "guardCensus": census,
+    })
 
 
 def dry_run(cwd: str, *, now=None) -> dict:

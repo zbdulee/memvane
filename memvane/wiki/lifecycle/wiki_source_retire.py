@@ -135,7 +135,7 @@ def _uncovered_shared_cards(root, wiki_root, selected, shared_cards, observed, r
                      and ((root / item['path']).exists() or (root / item['path']).is_symlink())]
 
         def covered(revision):
-            for candidate, body, proof in observed:
+            for candidate, proof in observed:
                 if time.monotonic() >= deadline:
                     return False
                 if (candidate != old_card and all(item is not None for item in proof)
@@ -143,7 +143,7 @@ def _uncovered_shared_cards(root, wiki_root, selected, shared_cards, observed, r
                         and not any(key(item) == deleted for item in proof)
                         and verified_wiki_row({
                             'path': wiki_name + '/' + candidate.relative_to(wiki_root).as_posix(),
-                            'body': body}, selected[0], current_source=True)):
+                            'body': _read_retire_page(candidate)}, selected[0], current_source=True)):
                     return True
             return False
 
@@ -154,6 +154,55 @@ def _uncovered_shared_cards(root, wiki_root, selected, shared_cards, observed, r
         if time.monotonic() >= deadline:
             return {'state': 'retire_scan_deadline', 'survivors': []}
     return {'state': 'shared_pending', 'survivors': sorted(shared)} if shared else None
+
+
+def _read_retire_page(card):
+    return card.read_bytes().decode('utf-8')
+
+
+def _read_source_proof(card, wiki_root):
+    subpath = card.relative_to(wiki_root)
+    if any(part.startswith('.') for part in subpath.parts) or is_wiki_meta_page(subpath):
+        return None
+    if card.is_symlink() or card.resolve() != card or card.stat().st_size > MAX_CARD_BYTES:
+        raise ValueError('unsafe_retire_page')
+    text = _read_retire_page(card)
+    if not wiki_card.card_sources_allowed(text, ()):
+        return None
+    match = FRONTMATTER_RE.match(text)
+    if match is None:
+        return None
+    revisions = wiki_card.frontmatter_source_revisions(match.group(1))
+    normalized = [yaml_scalars.normalize_source_revision(item) for item in revisions]
+    return normalized or None
+
+
+def _retirement_census(root, wiki_root, deadline):
+    from memvane.wiki.lifecycle import census_progress
+    state_key = workspace_files.project_key(str(root), 'source-retire\n' + str(wiki_root))
+    checkpoint = workspace_files.state_dir() / (state_key + '-wiki-source-census.json')
+    cards = sorted(wiki_root.rglob('*.md'))
+    signature = census_progress.wiki_token(wiki_root, cards)
+    previous = workspace_files.read_state(checkpoint)
+    start = previous.get('seen', 0)
+    rows = previous.get('rows')
+    if previous.get('signature') != signature or type(start) is not int or not 0 <= start <= len(cards) \
+            or not isinstance(rows, dict):
+        start, rows = 0, {}
+    for index in range(start, len(cards)):
+        if index > start and time.monotonic() >= deadline:
+            workspace_files.write_state_atomic(checkpoint, {'signature': signature, 'seen': index, 'rows': rows})
+            return None
+        card = cards[index]
+        proof = _read_source_proof(card, wiki_root)
+        if proof is not None:
+            rows[card.relative_to(wiki_root).as_posix()] = proof
+    if time.monotonic() >= deadline:
+        workspace_files.write_state_atomic(checkpoint, {'signature': signature, 'seen': len(cards), 'rows': rows})
+        return None
+    if previous:
+        workspace_files.write_state_atomic(checkpoint, {'signature': signature, 'seen': len(cards), 'rows': rows})
+    return [(wiki_root / path, proof) for path, proof in rows.items()]
 
 
 def retire_deleted_source(root: Path, config: dict, selected, collection: str,
@@ -201,38 +250,25 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
         wiki_selected_laya.recheck(selected)
         scan_deadline = time.monotonic() + SCAN_SECONDS
         deadline = scan_deadline if deadline is None else min(deadline, scan_deadline)
-        cards = sorted(wiki_root.rglob('*.md'))
         retiring = []
         shared_cards = []
-        observed = []
         ownership_blockers = []
-        for card in cards:
+        try:
+            observed = _retirement_census(root, wiki_root, deadline)
+        except (OSError, ValueError, UnicodeError):
+            return {'state': 'blocked', 'survivors': []}
+        if observed is None:
+            return deadline_hit
+        for card, normalized in observed:
             if time.monotonic() >= deadline:
                 return deadline_hit
-            subpath = card.relative_to(wiki_root)
-            if (any(part.startswith('.') for part in subpath.parts)
-                    or is_wiki_meta_page(subpath)):
-                continue
-            if card.is_symlink() or card.resolve() != card:
-                return {'state': 'blocked', 'survivors': []}
-            info = card.stat()
-            if info.st_size > MAX_CARD_BYTES:
-                return {'state': 'blocked', 'survivors': []}
-            text = card.read_bytes().decode('utf-8')
-            if not wiki_card.card_sources_allowed(text, ()):
-                continue
-            match = FRONTMATTER_RE.match(text)
-            if match is None:
-                continue
-            revisions = wiki_card.frontmatter_source_revisions(match.group(1))
-            normalized = [yaml_scalars.normalize_source_revision(item) for item in revisions]
-            observed.append((card, text, normalized))
             # A source may have several historical card revisions. The deleted
             # path, not only the last observed revision, is retired once absence
             # is rechecked under this mutation lock.
             if not any(item is not None and key(item) == deleted
                        for item in normalized):
                 continue
+            text = _read_retire_page(card)
             writable, findings = wiki_card.auto_writable_text(text)
             if not writable and 'non_qmd_created_by' in findings:
                 # A human-maintained page is not owned by this retirement flow.

@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -231,6 +232,32 @@ class NotScanned(ScanCase):
 class SelectedStore(FixtureCase):
     """The scan reads the selected install's published store; the fixture provider
     gives every card the same vector, so the two cards are one near-duplicate pair."""
+
+    def test_vector_load_cursor_advances_under_repeated_deadlines(self):
+        project = make_project(self.home)
+        note = project.write_note('notes.md', 'The bridge closes at 22:00.\n')
+        for index in range(4):
+            project.write_card(f'entities/topic-{index}.md', title=f'Topic {index}',
+                               body='The bridge closes at 22:00.\n', sources=[note])
+        project.commit()
+        build_install(self, project).settle()
+        centroid = scan._centroid
+        with mock.patch.dict(os.environ, {'QMD_SYNC_STATE_DIR': str(self.home / 'scan-state')}):
+            for completed in range(1, 4):
+                started = scan.time.monotonic()
+                partial = []
+
+                def collect(vectors):
+                    partial.append(1)
+                    return centroid(vectors)
+
+                clock = SimpleNamespace(monotonic=lambda: started + (31.0 if partial else 0))
+                with mock.patch.object(scan, 'time', clock), mock.patch.object(scan, '_centroid', collect):
+                    result = dedup.run(str(project.root))
+                self.assertEqual((result['state'], result['indexProgress'], len(partial)),
+                                 ('deferred', completed, 1))
+            result = dedup.run(str(project.root))
+        self.assertEqual((result['state'], result['cards'], result['compared']), ('scanned', 4, 4))
 
     def test_reads_the_published_view_of_a_selected_install(self):
         project = make_project(self.home)

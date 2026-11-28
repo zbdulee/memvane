@@ -4,6 +4,7 @@ import json
 import os
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from memvane.wiki.lifecycle import wiki_lifecycle as lifecycle
@@ -529,6 +530,31 @@ class WikiLifecycle(FixtureCase):
         resumed, _, _ = self.run_lifecycle()
         self.assertEqual(resumed['retired'], 4)
         self.assertEqual([card.exists() for card in gone], [False] * 4)
+
+    def test_partial_mass_delete_census_never_retires_and_resumes(self):
+        cards = [self.card(f'gone-{index}.md', provenance=False,
+                           sources=[(f'docs/gone-{index}.md', 'proj-docs')])
+                 for index in range(5)]
+        preview = lifecycle.dry_run(str(self.root))
+        self.assertTrue(preview['guard']['tripped'])
+        self.assertEqual(preview['guard']['wouldDelete'], 5)
+        real_inspect = lifecycle.inspect_card
+        inspected = []
+        for count in range(1, 6):
+            first = []
+
+            def inspect(page, *args, **kwargs):
+                first.append(page.name)
+                return real_inspect(page, *args, **kwargs)
+
+            clock = SimpleNamespace(monotonic=lambda: 181.0 if first else 0.0, time=lifecycle.time.time)
+            with patch.object(lifecycle, 'time', clock), patch.object(lifecycle, 'inspect_card', side_effect=inspect):
+                result, _, _ = self.run_lifecycle()
+            self.assertEqual(result['retired'], 0)
+            self.assertEqual(sum(card.exists() for card in cards), 5)
+            inspected.extend(first)
+            self.assertEqual(len(set(inspected)), count)
+        self.assertEqual((result['guard']['decidedCards'], result['guard']['wouldDelete']), (5, 5))
 
     def test_a_deadline_inside_the_window_resumes_at_the_next_card(self):
         from memvane.wiki.lifecycle import types as lifecycle_types

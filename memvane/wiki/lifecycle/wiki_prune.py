@@ -17,6 +17,7 @@ from memvane.wiki.workspace import api as workspace
 
 # The frontmatter of a real card is a few hundred bytes; ``updated`` is read from this window.
 HEAD_BYTES = 16384
+PRUNE_CENSUS_SECONDS = 35.0
 _DATE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
 _TIMESTAMP = re.compile(r'([0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2})'
                         r'(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})?')
@@ -24,6 +25,10 @@ _TIMESTAMP = re.compile(r'([0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]
 
 class LedgerUnavailable(RuntimeError):
     """The pipeline ledger exists but could not be read: prune nothing."""
+
+
+class CensusPending(RuntimeError):
+    """The age census has a durable prefix to resume."""
 
 
 def today() -> date:
@@ -100,24 +105,57 @@ def open_verify_targets(root: Path, *, store=None) -> set[str]:
 
 
 def candidates(root: Path, wiki_root: Path, pages: list[Path], *, now: date | None = None,
-               max_bytes: int) -> tuple[list[tuple[date, Path, str]], int, str | None]:
+               max_bytes: int, census_expired=None) -> tuple[list[tuple[date, Path, str | None]], int, str | None]:
     """Return oldest candidates first, open review count, and any clock hold.
 
     Only the frontmatter window is read for a card that is not old enough.
     """
-    open_targets = open_verify_targets(root)
     try:
         with pipeline.open_pipeline(root, readonly=True) as store:
-            return _collect_candidates(root, wiki_root, pages, open_targets, now or today(), max_bytes, store)
+            open_targets = open_verify_targets(root, store=store)
+            return _advance_census(root, wiki_root, pages, open_targets, now or today(),
+                                   max_bytes, store, census_expired)
     except FileNotFoundError:
         return [], 0, None
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        raise LedgerUnavailable(type(exc).__name__) from exc
 
 
-def _collect_candidates(root, wiki_root, pages, open_targets, now, max_bytes, store):
+def _advance_census(root, wiki_root, pages, open_targets, now, max_bytes, store, expired):
+    from memvane.wiki.lifecycle import census_progress
+    state_key = workspace.project_key(str(root), str(wiki_root))
+    path = workspace.state_dir() / (state_key + '-wiki-prune-census.json')
+    signature = [now.isoformat(), census_progress.wiki_token(wiki_root, pages), sorted(open_targets)]
+    state = workspace.read_state(path)
+    seen = state.get('seen')
+    if state.get('signature') != signature or type(seen) is not int or not 0 <= seen <= len(pages):
+        state, seen = {}, 0
+    found, held, newest, processed = _collect_candidates(
+        root, pages[seen:], open_targets, now, max_bytes, store, expired=expired)
+    previous = [(date.fromisoformat(stamp), wiki_root / rel, None) for stamp, rel in state.get('found', [])]
+    found = previous + found
+    held += state.get('held', 0)
+    newest = max(newest, updated_date(state.get('newest')) or date.min)
+    seen += processed
+    if state or seen < len(pages):
+        workspace.write_state_atomic(path, {
+            'signature': signature, 'seen': seen, 'held': held, 'newest': newest.isoformat(),
+            'found': [[stamp.isoformat(), page.relative_to(wiki_root).as_posix()] for stamp, page, _ in found],
+        })
+    if seen < len(pages):
+        raise CensusPending(seen)
+    return _finish_census(wiki_root, now, found, held, newest)
+
+
+def _collect_candidates(root, pages, open_targets, now, max_bytes, store, *, expired=None):
     found = []
     held = 0
     newest = date.min
+    processed = 0
     for page in pages:
+        if processed and expired is not None and expired():
+            break
+        processed += 1
         head = _read_head(page)
         if head is None or not head.startswith('---\n'):
             continue
@@ -139,6 +177,10 @@ def _collect_candidates(root, wiki_root, pages, open_targets, now, max_bytes, st
             held += 1
             continue
         found.append((stamp, page, text))
+    return found, held, newest, processed
+
+
+def _finish_census(wiki_root, now, found, held, newest):
     found.sort(key=lambda item: (item[0], item[1].relative_to(wiki_root).as_posix()))
     reason = ('prune_clock_ahead' if found and (now - newest).days > lifecycle_types.PRUNE_CLOCK_MAX_GAP_DAYS
               else None)
@@ -153,7 +195,7 @@ def plan(card_count: int, found: list) -> int:
 
 
 def prune(root: Path, wiki_root: Path, selected, pages: list[Path], *, deadline_passed, log,
-          max_bytes: int, recount, now: date | None = None, compile_cfg=None) -> dict:
+          max_bytes: int, recount, now: date | None = None, compile_cfg=None, census_expired=None) -> dict:
     """Delete age candidates until the wiki is back at the limit; returns the counts."""
     from memvane.wiki.lifecycle import wiki_source_retire
     result = {'cards': len(pages), 'limit': lifecycle_types.PRUNE_CARD_LIMIT, 'candidates': 0, 'planned': 0,
@@ -161,7 +203,12 @@ def prune(root: Path, wiki_root: Path, selected, pages: list[Path], *, deadline_
     if len(pages) <= lifecycle_types.PRUNE_CARD_LIMIT:
         return result
     try:
-        found, held, hold = candidates(root, wiki_root, pages, now=now, max_bytes=max_bytes)
+        found, held, hold = candidates(root, wiki_root, pages, now=now, max_bytes=max_bytes,
+                                       census_expired=census_expired)
+    except CensusPending as exc:
+        result.update(reason='prune_census_deadline', censusSeen=exc.args[0])
+        log(f"DEFER prune census: {exc.args[0]}/{len(pages)} cards")
+        return result
     except LedgerUnavailable as exc:
         log(f"DEFER prune {PRUNE_REASON}: pipeline ledger unreadable ({exc}); nothing deleted")
         result['ledger'] = 'unavailable'
@@ -183,6 +230,11 @@ def prune(root: Path, wiki_root: Path, selected, pages: list[Path], *, deadline_
                 f"next run continues")
             break
         target = page.relative_to(root).as_posix()
+        if text is None:
+            text = _read_card(page, max_bytes)
+        if text is None or _dates(text)[1] != stamp:
+            result['skipped'] += 1
+            continue
 
         def allowed(target=target):
             try:
@@ -237,8 +289,10 @@ def _locked_run_step(root, wiki_root, selected, pages, *, deadline, log, max_byt
     if len(pages) <= limit:
         prune_unlink.request_pending_sync(root, selected, log)
         return pages, None
+    census_deadline = min(deadline, time.monotonic() + PRUNE_CENSUS_SECONDS)
     pruned = prune(root, wiki_root, selected, pages, deadline_passed=lambda: time.monotonic() >= deadline,
-                   log=log, max_bytes=max_bytes, recount=recount, now=now, compile_cfg=compile_cfg)
+                   log=log, max_bytes=max_bytes, recount=recount, now=now, compile_cfg=compile_cfg,
+                   census_expired=lambda: time.monotonic() >= census_deadline)
     prune_unlink.request_pending_sync(root, selected, log)
     log(f"PRUNE cards={pruned['cards']} limit={limit} candidates={pruned['candidates']} "
         f"planned={pruned['planned']} deleted={pruned['deleted']} verifyHeld={pruned['verifyHeld']} "
@@ -260,8 +314,9 @@ def report(root: Path, wiki_root: Path, pages: list[Path], *, max_bytes: int,
         return result
     try:
         open_targets = open_verify_targets(root, store=preview_store)
-        found, held, hold = _collect_candidates(root, wiki_root, pages, open_targets, now or today(),
-                                                max_bytes, preview_store)
+        today_utc = now or today()
+        found, held, newest, _ = _collect_candidates(root, pages, open_targets, today_utc, max_bytes, preview_store)
+        found, held, hold = _finish_census(wiki_root, today_utc, found, held, newest)
     except LedgerUnavailable as exc:
         result['ledger'] = 'unavailable:' + str(exc)
         return result

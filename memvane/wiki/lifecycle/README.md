@@ -20,9 +20,9 @@ compile worker도 같은 은퇴 writer(`retire_card`)를 쓴다. 원문의 새 r
 
 카드 수에는 상한이 없다. 카드가 몇 장이든 lifecycle 판정, 원문 삭제 은퇴, compile의 같은 revision 증명 스캔, supersession 판정, dedup scan이 돈다. 작업량은 시간과 개수로 묶는다.
 
-- lifecycle run은 `types.RUN_SECONDS`(180초) 안에서 돈다. 회전 창(`compile.sourceScan.maxCardsPerScan`, 기본 300장)의 카드를 먼저 판정하고 나머지를 대량 삭제 가드용으로 판정한다. 시간이 다하면 판정한 카드만으로 가드를 계산하고 창을 판정한 카드로 줄인다. 창의 첫 카드는 항상 판정하고 처리하므로 같은 입력에서도 run마다 커서가 나아간다. 창이 카드 전체를 덮어도 커서 다음 카드부터 시작한다.
+- lifecycle run은 `types.RUN_SECONDS`(180초)를 예산으로 쓴다. 가드용 census를 마지막 판정 위치부터 이어가고, 전체 판정이 끝나야 퇴역을 허용한다. 회전 창(`compile.sourceScan.maxCardsPerScan`, 기본 300장)은 별도 위치에서 이어간다.
 - 은퇴는 run당 `MAX_RETIRE_PER_RUN`(25장), 백필은 `MAX_BACKFILL_PER_RUN`(200장), enqueue는 compile wake당 상한으로 묶는다. 상한이나 시간에 걸린 run은 마지막으로 끝낸 카드에 커서를 두고 다음 run이 그다음 카드부터 잇는다.
-- 원문 삭제 은퇴(`retire_deleted_source`)의 위키 전체 스캔은 카드·위키 잠금 아래 `SCAN_SECONDS`(60초)와 호출자의 남은 시간 중 짧은 예산을 쓴다. 시간이 다하면 `retire_scan_deadline`을 반환하고, compile은 행을 남기며 lifecycle은 그 카드에서 다음 run을 잇는다.
+- 원문 삭제 은퇴(`retire_deleted_source`)의 위키 스캔은 카드·위키 잠금 아래 `SCAN_SECONDS`(60초)와 호출자의 남은 시간 중 짧은 예산을 쓴다. 시간이 다하면 `retire_scan_deadline`을 반환한다. compile은 행을 남기며, 다음 run은 같은 위키 서명일 때 마지막 판정 위치부터 잇는다.
 - 원문 삭제 가드는 나이 정리 뒤 남아 있는 카드 중 판정 완료된 카드의 25%와 최소 3장을 기준으로 한다. 두 조건을 모두 넘으면 일반 퇴역을 보류한다. 분모는 퇴역 바로 전의 살아 있는 위키를 나타낸다.
 
 lifecycle 자식 프로세스 전체는 `LIFECYCLE_SECONDS`(300초) 안에서 lifecycle run과 dedup scan을 함께 돌린다.

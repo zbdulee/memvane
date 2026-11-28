@@ -9,6 +9,7 @@ real limit with 10,001 copies of a writer card. Paid calls are the fake CLI's ca
 """
 from __future__ import annotations
 
+import builtins
 import contextlib
 from datetime import date, datetime, time, timedelta, timezone
 import io
@@ -18,6 +19,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time as wall_time
 from types import SimpleNamespace
 from unittest import mock
 
@@ -525,6 +527,58 @@ class AgePrune(FixtureCase):
         self.assertEqual((result['state'], self.cards(), self.archived()),
                          ('retire_scan_deadline', ['topic-0'], []))
 
+    def test_source_retirement_resumes_at_next_unread_card_after_each_timeout(self):
+        self.cards_of(5)
+        rel = 'docs/topic-4.md'
+        revision = self.project.revision(self.root / rel)
+        (self.root / rel).unlink()
+        real_read = Path.read_bytes
+        first_reads = []
+        for _ in range(5):
+            seen = []
+
+            def read(page):
+                if page.is_relative_to(self.wiki) and page.suffix == '.md':
+                    seen.append(page.name)
+                return real_read(page)
+
+            clock = SimpleNamespace(monotonic=lambda: 1.0 if seen else 0.0)
+            with mock.patch.object(wiki_source_retire, 'time', clock), \
+                    mock.patch.object(Path, 'read_bytes', read):
+                result = lifecycle.retire_deleted_source(
+                    self.root, self.config, self.bound, self.project.raw_name, rel, revision['sha256'], deadline=0.5)
+            self.assertEqual((result['state'], len(self.cards())), ('retire_scan_deadline', 5))
+            first_reads.append(seen[0])
+        self.assertEqual(first_reads, [f'topic-{index}.md' for index in range(5)])
+        result = lifecycle.retire_deleted_source(
+            self.root, self.config, self.bound, self.project.raw_name, rel, revision['sha256'])
+        self.assertEqual((result['state'], len(self.cards()),
+                          sum(path.suffix == '.md' for path in self.archived())), ('retired', 4, 1))
+
+    def test_age_census_advances_one_read_per_expired_run(self):
+        self.cards_of(5, step=1)
+        first = []
+        real_open = builtins.open
+        for _ in range(4):
+            seen = []
+            started = wall_time.monotonic()
+
+            def read(page, mode='r', *args, **kwargs):
+                if (isinstance(page, Path) and page.is_relative_to(self.wiki)
+                        and mode == 'rb' and page.suffix == '.md'):
+                    seen.append(page.name)
+                return real_open(page, mode, *args, **kwargs)
+
+            with mock.patch.object(wall_time, 'monotonic', side_effect=lambda: started + (250 if seen else 0)), \
+                    mock.patch.object(builtins, 'open', read):
+                result = self.lifecycle(735)
+            self.assertEqual((result['pruned'], len(self.cards())), (0, 5))
+            self.assertEqual(len(seen), 1)
+            first.extend(seen)
+        self.assertEqual(first, [f'topic-{index}.md' for index in range(4)])
+        self.assertEqual(self.lifecycle(735)['pruned'], 1)
+        self.assertEqual(self.pruned(), ['topic-0'])
+
     def test_unavailable_prune_receipt_keeps_the_cards(self):
         self.cards_of(5)
         with mock.patch.object(pipeline, 'record_pruned_revisions', return_value=False):
@@ -621,9 +675,10 @@ class AgePrune(FixtureCase):
         self.assertEqual((result, reasons, self.calls('extract')),
                          ((False, True, []), ['source_proof_deadline'], 0))
 
-    def test_requeued_proof_timeout_budget_is_bounded_and_never_extracts(self):
+    def test_proof_timeout_keeps_a_refresh_queued_and_resumes_the_same_sha(self):
         self.cards_of(1)
-        rel = 'docs/topic-0.md'
+        rel = 'docs/recovery.md'
+        self.project.write_note(rel, '# Recovery\n\nContent waiting for the proof scan.\n')
         sha = self.project.revision(self.root / rel)['sha256']
         def enqueue_edit():
             outcome = intake.enqueue_payload({
@@ -637,18 +692,25 @@ class AgePrune(FixtureCase):
         args = SimpleNamespace(flush_all=True, json=True)
         with mock.patch.object(worker, 'SELECTED_PROOF_SECONDS', -1000), \
                 mock.patch.object(workspace, 'schema3_checkout', return_value=None):
-            for count in (1, 2):
+            for count in (1, 2, 2):
                 with contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(worker._main_locked(args, self.root, self.config,
                                                         self.config['compile'], queue, self.bound), 0)
+                self.assertEqual(len(self.queue_rows()), 1)
                 job, = self.queue_rows()
-                self.assertEqual(job['_sourceProofRetry'], {'sha256': sha, 'count': count})
+                self.assertEqual((job['_sourceProofRetry']['sha256'], job['_sourceProofRetry']['count']),
+                                 (sha, count))
                 enqueue_edit()  # A new observation of the same bytes retains its retry budget.
+        self.assertEqual((self.log()[-1]['reason'], self.calls('extract')), ('source_proof_deadline', 0))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.settled_refreshes(), {})
+        self.answers.append([{'title': 'Recovery', 'summary': 'The proof scan can now finish.'}])
+        with mock.patch.object(workspace, 'schema3_checkout', return_value=None):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(worker._main_locked(args, self.root, self.config,
-                                                     self.config['compile'], queue, self.bound), 0)
-        self.assertEqual((self.queue_rows(), self.log()[-1]['reason'], self.calls('extract')),
-                         ([], 'source_proof_deadline_held', 0))
+                                                    self.config['compile'], queue, self.bound), 0)
+        self.assertEqual((self.queue_rows(), self.calls('extract'), self.cards()), ([], 1, ['recovery', 'topic-0']))
+        self.assertIn(sha, self.path('recovery').read_text(encoding='utf-8'))
 
     def test_store_member_headroom_defers_new_source_before_extraction(self):
         self.cards_of(5)
