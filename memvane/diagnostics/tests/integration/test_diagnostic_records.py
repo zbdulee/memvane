@@ -355,6 +355,14 @@ class DiagnosticRecordTests(FixtureCase):
         self.assertIn('wiki/card.md', rendered)
         self.assertNotIn('\u202e', rendered)
 
+    def test_age_prune_events_do_not_displace_extractor_history(self):
+        api.wiki(self.state, 'created', 'wiki/keep.md', 'Kept card')
+        for number in range(25):
+            api.wiki(self.state, 'deleted', f'wiki/pruned-{number}.md', 'Old card', reason='pruned_by_age')
+        rendered = api.wiki_tail(self.state, limit=240)
+        self.assertIn('wiki/keep.md', rendered)
+        self.assertNotIn('pruned-', rendered)
+
     def test_job_replay_leaves_unfinished_attempt_open(self):
         from memvane.diagnostics import job_telemetry
         lines = [json.dumps({'schema': job_telemetry.SCHEMA, 'phase': 'started',

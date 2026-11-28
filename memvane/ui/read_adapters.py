@@ -551,9 +551,11 @@ def overview(*, home=None, reconcile=False, now=None, max_installs=64, observe=N
                 pending_info = pending_cards(main['displayPath'])
                 pending = pending_info['pending'] if isinstance(pending_info, dict) else 0
                 for code, count in digest['warnings'].items():
+                    message = ('지난 24시간에 위키가 게시 용량의 90%에 도달해 새 카드 추출이 보류됐습니다.'
+                               if code == 'wiki_store_capacity_near' else f'{code} ({count})')
                     alerts.append({'code': code, 'severity': 'warn',
                                    'scope': {'kind': 'install', 'installId': group['installId']},
-                                   'message': f'{code} ({count})', 'retryInSeconds': None})
+                                   'message': message, 'retryInSeconds': None})
                 for err in digest['_errors']:
                     recent_errors.append(_error_item(group['installId'], err))
         main_node = _node_view(main, digest=digest, pending=pending, failure=failure,

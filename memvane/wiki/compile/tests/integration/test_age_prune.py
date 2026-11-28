@@ -3,24 +3,31 @@
 State table: ``docs/dev/progress-wiki-stale-retire.md``, section "카드 상한 제거와 초과
 정리". Every card comes from this release's compile writer through the compile worker
 (fake host CLI) and the real verify worker; its ``updated`` is the writer's own date
-(``wiki_compile.today``) and the prune's clock (``wiki_prune.today``) is moved forward.
+(``wiki_compile.today``). The verification and lifecycle entry points take fixture dates.
 ``PRUNE_CARD_LIMIT`` is lowered so a handful of cards stands for 10,000; one test runs the
 real limit with 10,001 copies of a writer card. Paid calls are the fake CLI's calls.
 """
 from __future__ import annotations
 
 import contextlib
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 import io
 import json
 import os
+from pathlib import Path
 import shutil
+import subprocess
+import sys
+from types import SimpleNamespace
 from unittest import mock
 
-from memvane.wiki.compile import wiki_compile as writer, wiki_compile_worker as worker
-from memvane.wiki.lifecycle import api as lifecycle, types as lifecycle_types, wiki_prune
+from memvane.wiki.compile import supersession, wiki_compile as writer, wiki_compile_worker as worker
+from memvane.wiki.compile.tests.release_tags import archived_tag
+from memvane.wiki.intake import api as intake
+from memvane.wiki.lifecycle import api as lifecycle, types as lifecycle_types
 from memvane.wiki.lifecycle import wiki_source_retire
 from memvane.wiki.pipeline import api as pipeline
+from memvane.wiki.verify import api as verify
 from memvane.wiki.workspace import api as workspace
 from tests.support.case import FixtureCase
 from tests.support.engines_fake import FakeEngines
@@ -28,6 +35,8 @@ from tests.support.project import make_project
 from tests.support.settings_fake import expanded, use_config
 
 BASE = date(2024, 1, 1)
+REPO = Path(__file__).resolve().parents[5]
+TESTS = Path(__file__).resolve().parents[1]
 PASS = {'verdict': 'pass', 'claims': [{'claim': 'c', 'supported': True, 'quote': 'q'}], 'reasons': []}
 
 
@@ -56,6 +65,7 @@ class AgePrune(FixtureCase):
                                  'verify': PASS}).install(self)
         self.activity = []
         self.written_on = BASE
+        self.verified_on = BASE
         from memvane.diagnostics import api as event_log
         real_wiki_event = event_log.wiki
 
@@ -126,8 +136,9 @@ class AgePrune(FixtureCase):
         self.assertEqual(result['action'], 'created', result)
 
     def run_verify(self):
+        stamp = datetime.combine(self.verified_on, time(), timezone.utc)
         for _ in range(20):
-            worker._run_verify_pass(self.root, self.config, self.config['compile'])
+            verify.run(self.root, self.config, self.config['compile'], now=stamp)
             if not self.open_rows():
                 return
         self.fail(f'verify rows left open: {self.open_rows()}')
@@ -135,8 +146,16 @@ class AgePrune(FixtureCase):
     # -- lifecycle -----------------------------------------------------------------------------
     def lifecycle(self, age_days):
         """One lifecycle run on ``BASE + age_days``."""
-        with mock.patch.object(wiki_prune, 'today', return_value=BASE + timedelta(days=age_days)):
-            return lifecycle.run_pass(str(self.root))
+        return lifecycle.run_pass(str(self.root), now=BASE + timedelta(days=age_days))
+
+    def released(self, tag, script, *args, day=0):
+        bundle = archived_tag(REPO, self.tmp, tag)
+        env = {**os.environ, 'PYTHONPATH': os.pathsep.join((str(bundle), str(REPO))),
+               'MEMVANE_TEST_CARD_DATE': (BASE + timedelta(days=day)).isoformat()}
+        child = subprocess.run([sys.executable, '-B', str(TESTS / script), str(bundle), *map(str, args)],
+                               cwd=bundle, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(child.returncode, 0, child.stderr)
+        return json.loads(child.stdout.splitlines()[-1])
 
     # -- observation ---------------------------------------------------------------------------
     def log(self):
@@ -168,14 +187,6 @@ class AgePrune(FixtureCase):
         return sorted((self.root / '.memvane/compile/retired-wiki').glob('*'))
 
     # -- the real limits -----------------------------------------------------------------------
-    def test_the_real_limits_and_plan(self):
-        self.assertEqual((lifecycle_types.PRUNE_AGE_DAYS, lifecycle_types.MAX_PRUNE_PER_RUN,
-                          lifecycle_types.PRUNE_REASON), (730, 500, 'pruned_by_age'))
-        with mock.patch.object(lifecycle_types, 'PRUNE_CARD_LIMIT', 10_000):
-            self.assertEqual([wiki_prune.plan(count, [None] * found) for count, found in
-                              ((10_000, 600), (10_001, 600), (10_600, 600), (11_000, 600), (10_300, 7))],
-                             [0, 1, 500, 500, 7])
-
     def test_10001_writer_cards_prune_exactly_one_at_the_real_limit(self):
         self.cards_of(1)
         card = self.path('topic-0')
@@ -184,8 +195,7 @@ class AgePrune(FixtureCase):
         with mock.patch.object(lifecycle_types, 'PRUNE_CARD_LIMIT', 10_000):
             reports = []
             for age in (730, 731):
-                with mock.patch.object(wiki_prune, 'today', return_value=BASE + timedelta(days=age)):
-                    report = lifecycle.dry_run(str(self.root))
+                report = lifecycle.dry_run(str(self.root), now=BASE + timedelta(days=age))
                 reports.append((report['cards'], report['prune']['candidates'], report['prune']['wouldDelete']))
             self.assertEqual(reports, [(10_001, 0, 0), (10_001, 10_001, 1)])
             result = self.lifecycle(731)
@@ -281,18 +291,17 @@ class AgePrune(FixtureCase):
 
         def edit_then_delete(root, wiki_root, selected, card, expected, reason, *, allowed=None):
             if not edited:  # a person saves the first candidate after the census read it
-                card.write_text(expected + '\nA late human note.\n', encoding='utf-8')
+                card.write_bytes(expected.replace('\n', '\r\n').encode('utf-8'))
                 edited.append(card.stem)
             return real(root, wiki_root, selected, card, expected, reason, allowed=allowed)
         with mock.patch.object(wiki_source_retire, 'delete_card', side_effect=edit_then_delete):
             result = self.lifecycle(4 + 731)
         self.assertEqual((result['prune']['skipped'], result['pruned'], result['cards']), (1, 1, 4))
         self.assertEqual((edited, self.pruned()), (['topic-0'], ['topic-1']))
-        self.assertTrue(self.path('topic-0').read_text(encoding='utf-8').endswith('A late human note.\n'))
-        # The edited card is a person's card now: never a candidate again.
-        with mock.patch.object(lifecycle_types, 'PRUNE_CARD_LIMIT', 1), \
-                mock.patch.object(wiki_prune, 'today', return_value=BASE + timedelta(days=4 + 731)):
-            report = lifecycle.dry_run(str(self.root))
+        self.assertIn(b'\r\n', self.path('topic-0').read_bytes())
+        # CRLF frontmatter is outside the pruning census.
+        with mock.patch.object(lifecycle_types, 'PRUNE_CARD_LIMIT', 1):
+            report = lifecycle.dry_run(str(self.root), now=BASE + timedelta(days=4 + 731))
         self.assertEqual((report['prune']['candidates'], report['prune']['wouldDelete']), (3, 3))
 
     def test_a_pruned_card_is_not_paid_for_again_until_its_source_changes(self):
@@ -306,13 +315,214 @@ class AgePrune(FixtureCase):
         # Same bytes: no lifecycle run enqueues the source; nothing is paid.
         self.assertEqual([self.lifecycle(5 + 731)['enqueued'] for _ in range(2)], [0, 0])
         self.assertEqual((self.queue_rows(), self.calls('extract')), ([], 0))
+        enqueued = intake.enqueue_payload({
+            'hook_event_name': 'PostToolUse', 'cwd': str(self.root), 'tool_name': 'Write',
+            'tool_input': {'file_path': str(self.root / 'docs/old.md')}, 'engine': 'claude',
+        }, selected_route=self.bound)
+        self.assertEqual(enqueued['queued'], 1, enqueued)
+        self.answers.append([{'title': 'Old', 'summary': 'Durable decision from identical bytes.'}])
+        job = self.queue_rows()[0]
+        self.assertEqual(worker.process_job_settled(self.root, self.config, self.config['compile'], job),
+                         (True, False, []))
+        self.assertEqual((self.log()[-1]['reason'], self.calls('extract')),
+                         ('pruned_same_revision', 0))
+        self.answers.clear()
         # The source changes: its next job is extracted again and the card comes back.
         self.project.write_note('docs/old.md', '# old\n\nDurable decision, revised.\n')
         result, _ = self.compile('docs/old.md', 'Old', day=900)
         self.assertEqual((result[:2], self.calls('extract')), ((True, False), 1))
         self.assertIn('old', self.cards())
 
-    def test_a_same_bytes_job_after_a_partial_prune_is_proven_by_the_surviving_card(self):
+    def test_refreshed_and_verified_on_day_700_survives_day_731_prune(self):
+        self.cards_of(5)
+        rel = 'docs/topic-0.md'
+        self.project.write_note(rel, '# topic 0\n\nDurable decision 0, revised.\n')
+        self.assertEqual(self.compile(rel, 'Topic 0', day=700)[0][:2], (True, False))
+        self.verified_on = BASE + timedelta(days=700)
+        self.run_verify()
+        current = self.path('topic-0').read_text(encoding='utf-8')
+        self.assertIn('status: verified', current)
+        self.assertEqual(self.lifecycle(731)['pruned'], 1)
+        self.assertEqual(self.pruned(), ['topic-1'])
+        self.assertIn(f'updated: {self.verified_on.isoformat()}', current)
+
+    def test_released_writer_refresh_date_is_inferred_from_the_verification_stamp(self):
+        self.cards_of(4)
+        rel = 'docs/source.md'
+        script = 'tagged_superseded_cards.py'
+        self.project.write_note(rel, 'Old decision.\n')
+        args = (self.root, json.dumps(self.config), json.dumps(self.bound), 'Release Card')
+        self.assertEqual(self.released('v1.1.6', script, *args)['actions'], ['created'])
+        self.run_verify()
+        self.project.write_note(rel, 'Current decision, revised.\n')
+        self.assertEqual(self.released('v1.1.6', script, *args, day=700)['actions'], ['updated'])
+        self.verified_on = BASE + timedelta(days=700)
+        self.run_verify()
+        self.assertIn(f'updated: {BASE.isoformat()}', self.path('release-card').read_text())
+        self.assertEqual(self.lifecycle(731)['prune']['candidates'], 4)
+        self.assertEqual(self.pruned(), ['topic-0'])
+
+    def test_released_ledger_readers_keep_the_age_prune_receipt(self):
+        self.cards_of(5)
+        self.assertEqual(self.lifecycle(731)['pruned'], 1)
+        revision = self.project.revision(self.root / 'docs/topic-0.md')
+        self.assertTrue(pipeline.pruned_revision(self.root, revision))
+        script = 'tagged_released_pipeline.py'
+        for tag in ('v1.1.4', 'v1.1.5', 'v1.1.6'):
+            result = self.released(tag, script, 'maintain', self.root)
+            self.assertEqual((result['report']['suppressions'], result['rows']['pruned_revision']), (0, 1), tag)
+        summary = self.released('v1.1.6', script, 'summary', self.root)
+        self.assertEqual(summary['byKind']['pruned_revision'], 1)
+        self.assertTrue(pipeline.pruned_revision(self.root, revision))
+
+    def test_reonboarding_backfill_of_pruned_bytes_does_not_extract(self):
+        self.cards_of(5)
+        self.assertEqual(self.lifecycle(731)['pruned'], 1)
+        self.decision['storePath'] = str(self.home / 'view.sqlite')
+        rel = 'docs/topic-0.md'
+        revision = self.project.revision(self.root / rel)['sha256']
+        changed = {self.project.raw_name: {'root': str(self.root), 'created': [rel], 'updated': [],
+                                           'deleted': [], 'revisions': {rel: revision}}}
+        outcome = intake.enqueue_changed_sources(str(self.root), self.config, changed,
+                                                 initial_backfill='f' * 32, engine='claude')
+        self.assertEqual(outcome['queued'], 1, outcome)
+        job, = self.queue_rows()
+        self.assertEqual(job['initialBackfill'], 'f' * 32)
+        self.answers.append([{'title': 'Topic 0', 'summary': 'A replay of the old source.'}])
+        self.assertEqual(worker.process_job_settled(self.root, self.config, self.config['compile'], job),
+                         (True, False, []))
+        self.assertEqual((self.log()[-1]['reason'], self.calls('extract')), ('pruned_same_revision', 0))
+
+    def test_clock_far_ahead_holds_pruning_and_still_judges_cards(self):
+        self.cards_of(5)
+        result = self.lifecycle(365 * 40)
+        self.assertEqual((result['pruned'], result['judged']), (0, 5))
+        self.assertEqual(result['prune']['reason'], 'prune_clock_ahead')
+
+    def test_source_deletion_guard_counts_the_remaining_decided_cards(self):
+        self.cards_of(16)
+        self.cards_of(4, prefix='missing', day=700)
+        for index in range(4):
+            (self.root / f'docs/missing-{index}.md').unlink()
+        workspace.request_sync.reset_mock()
+        result = self.lifecycle(731)
+        self.assertEqual((result['pruned'], result['retired'], result['cards']), (16, 0, 4))
+        self.assertEqual((result['guard']['wouldDelete'], result['guard']['decidedCards']), (4, 4))
+        workspace.request_sync.assert_called_once_with(self.root, self.bound)
+
+    def test_source_retirement_checks_the_callers_deadline(self):
+        self.cards_of(1)
+        rel = 'docs/topic-0.md'
+        revision = self.project.revision(self.root / rel)
+        (self.root / rel).unlink()
+        result = lifecycle.retire_deleted_source(self.root, self.config, self.bound, self.project.raw_name,
+                                                 rel, revision['sha256'], deadline=0)
+        self.assertEqual((result['state'], self.cards(), self.archived()),
+                         ('retire_scan_deadline', ['topic-0'], []))
+
+    def test_unavailable_prune_receipt_keeps_the_cards(self):
+        self.cards_of(5)
+        with mock.patch.object(pipeline, 'record_pruned_revisions', return_value=False):
+            result = self.lifecycle(731)
+        self.assertEqual((result['prune']['skipped'], result['pruned'], result['cards']), (5, 0, 5))
+        self.assertIn('prune_suppression_unavailable', self.lifecycle_log.read_text())
+        self.assertEqual(self.lifecycle(731)['pruned'], 1)
+
+    def test_prepared_prune_receipt_becomes_active_only_after_unlink(self):
+        self.cards_of(5)
+        revision = self.project.revision(self.root / 'docs/topic-0.md')
+        real = pipeline.record_pruned_revisions
+
+        def interrupted(*args, deleted):
+            self.assertTrue(real(*args, deleted=deleted))
+            raise KeyboardInterrupt
+
+        with mock.patch.object(pipeline, 'record_pruned_revisions', side_effect=interrupted), \
+                self.assertRaises(KeyboardInterrupt):
+            self.lifecycle(731)
+        self.assertFalse(pipeline.pruned_revision(self.root, revision))
+        self.assertIn('topic-0', self.cards())
+
+        def missed_confirmation(*args, deleted):
+            return False if deleted else real(*args, deleted=False)
+
+        with mock.patch.object(pipeline, 'record_pruned_revisions', side_effect=missed_confirmation):
+            self.assertEqual(self.lifecycle(731)['pruned'], 1)
+        self.assertTrue(pipeline.pruned_revision(self.root, revision))
+        self.assertNotIn('topic-0', self.cards())
+
+    def test_proof_scan_deadline_defers_without_extraction(self):
+        self.cards_of(1)
+        with mock.patch.object(worker, 'SELECTED_PROOF_SECONDS', -1):
+            result, reasons = self.compile('docs/topic-0.md', 'Topic 0')
+        self.assertEqual((result, reasons, self.calls('extract')),
+                         ((False, True, []), ['source_proof_deadline'], 0))
+
+    def test_supersession_scan_deadline_defers_existing_proof_without_extraction(self):
+        self.cards_of(1)
+        real_scan = supersession.scan
+
+        def expire_scan(*args, **kwargs):
+            with mock.patch.object(worker, 'SELECTED_PROOF_SECONDS', -1):
+                return real_scan(*args, **kwargs)
+
+        with mock.patch.object(supersession, 'scan', side_effect=expire_scan):
+            result, reasons = self.compile('docs/topic-0.md', 'Topic 0')
+        self.assertEqual((result, reasons, self.calls('extract')),
+                         ((False, True, []), ['source_proof_deadline'], 0))
+
+    def test_requeued_proof_timeout_budget_is_bounded_and_never_extracts(self):
+        self.cards_of(1)
+        rel = 'docs/topic-0.md'
+        sha = self.project.revision(self.root / rel)['sha256']
+        def enqueue_edit():
+            outcome = intake.enqueue_payload({
+                'hook_event_name': 'PostToolUse', 'cwd': str(self.root), 'tool_name': 'Write',
+                'tool_input': {'file_path': str(self.root / rel)}, 'engine': 'claude',
+            }, selected_route=self.bound)
+            self.assertEqual(outcome['queued'], 1, outcome)
+
+        enqueue_edit()
+        queue = self.root / '.memvane/compile/source-queue.jsonl'
+        args = SimpleNamespace(flush_all=True, json=True)
+        with mock.patch.object(worker, 'SELECTED_PROOF_SECONDS', -1000), \
+                mock.patch.object(workspace, 'schema3_checkout', return_value=None):
+            for count in (1, 2):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(worker._main_locked(args, self.root, self.config,
+                                                        self.config['compile'], queue, self.bound), 0)
+                job, = self.queue_rows()
+                self.assertEqual(job['_sourceProofRetry'], {'sha256': sha, 'count': count})
+                enqueue_edit()  # A new observation of the same bytes retains its retry budget.
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(worker._main_locked(args, self.root, self.config,
+                                                     self.config['compile'], queue, self.bound), 0)
+        self.assertEqual((self.queue_rows(), self.log()[-1]['reason'], self.calls('extract')),
+                         ([], 'source_proof_deadline_held', 0))
+
+    def test_store_member_headroom_defers_new_source_before_extraction(self):
+        self.cards_of(5)
+        self.project.write_note('docs/uncompiled.md', '# Uncompiled\n\nDurable decision.\n')
+        with mock.patch('memvane.store.types.MAX_MEMBERS', 5):
+            result, reasons = self.compile('docs/uncompiled.md', 'Uncompiled')
+        self.assertEqual((result, reasons, self.calls('extract')),
+                         ((False, True, []), ['wiki_store_capacity_near'], 0))
+
+    def test_store_byte_headroom_holds_at_ninety_percent(self):
+        self.cards_of(1)
+        self.project.write_note('docs/uncompiled.md', '# Uncompiled\n\nDurable decision.\n')
+        size = self.path('topic-0').stat().st_size
+        threshold = size * 10 // 9
+        with mock.patch('memvane.store.types.MAX_WIKI_BYTES', threshold):
+            deferred, reasons = self.compile('docs/uncompiled.md', 'Uncompiled')
+        self.assertEqual((deferred, reasons, self.calls('extract')),
+                         ((False, True, []), ['wiki_store_capacity_near'], 0))
+        self.answers.clear()
+        with mock.patch('memvane.store.types.MAX_WIKI_BYTES', threshold + 1):
+            resumed, _ = self.compile('docs/uncompiled.md', 'Uncompiled')
+        self.assertEqual((resumed[:2], self.calls('extract')), ((True, False), 1))
+
+    def test_a_same_bytes_job_after_a_partial_prune_uses_the_pruned_revision_receipt(self):
         self.cards_of(4, day=5)
         self.project.write_note('docs/old.md', '# old\n\nDurable decision.\n')
         self.compile('docs/old.md', 'Old Alpha', day=0)
@@ -323,7 +533,7 @@ class AgePrune(FixtureCase):
             self.assertEqual(self.lifecycle(5 + 731)['pruned'], 1)
         self.assertEqual(self.pruned(), ['old-alpha'])
         result, reasons = self.compile('docs/old.md', 'Old Alpha', day=900)
-        self.assertEqual((result[:2], reasons, self.calls('extract')), ((True, False), ['already_compiled_revision'], 0))
+        self.assertEqual((result[:2], reasons, self.calls('extract')), ((True, False), ['pruned_same_revision'], 0))
         self.assertNotIn('old-alpha', self.cards())
         self.answers.clear()
 

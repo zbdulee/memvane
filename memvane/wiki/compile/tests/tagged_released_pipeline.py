@@ -28,7 +28,8 @@ if command == 'migrate':
     print(json.dumps(counts))
 elif command == 'maintain':
     report = pipeline.maintain(root, wiki_root=root / '.memvane/wiki', source_roots=[root])
-    kinds = {kind: len(pipeline.suppressions(root, kind)) for kind in ('verify', 'dedup', 'supersession')}
+    kinds = {kind: len(pipeline.suppressions(root, kind))
+             for kind in ('verify', 'dedup', 'supersession', 'pruned_revision')}
     print(json.dumps({'report': report, 'rows': kinds}, default=str))
 elif command == 'summary':
     print(json.dumps(pipeline.pipeline_summary(root)['tables']['suppressions'], default=str))

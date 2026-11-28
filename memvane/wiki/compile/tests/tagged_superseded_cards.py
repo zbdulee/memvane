@@ -10,6 +10,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 from unittest.mock import patch
@@ -34,6 +35,7 @@ for title in titles:
                  'engine': 'claude', 'trigger': 'post_tool_source'}
     with workspace.card_write_lock(root), workspace.mutation_lock(root), \
             patch.object(workspace, 'selected', return_value=bound), patch.object(workspace, 'recheck'), \
+            patch.object(writer, 'today', return_value=os.environ.get('MEMVANE_TEST_CARD_DATE') or writer.today()), \
             patch.object(workspace, 'request_sync'), contextlib.redirect_stdout(io.StringIO()) as out:
         assert writer._compile_locked(root, config, config['compile'], root / config['wikiPath'],
                                       candidate) == 0, out.getvalue()

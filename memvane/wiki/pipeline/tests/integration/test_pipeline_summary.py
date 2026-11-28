@@ -133,6 +133,9 @@ class PipelineSummaryTests(FixtureCase):
         for body in ('h1', 'h2'):  # the same key keeps its last row
             self.assertTrue(pipeline.set_suppression(self.root, 'verify', 'docs/a.md', body, {'reason': 'x'}))
         self.assertTrue(pipeline.set_suppression(self.root, 'dedup', 'a|b', 'h', {}))
+        source = self.project.write_note('docs/aged.md', 'An old source.\n')
+        self.assertTrue(pipeline.record_pruned_revisions(self.root, '.memvane/wiki/concepts/aged.md',
+                                                         [self.project.revision(source)], deleted=False))
         for kind in ('candidate', 'candidate', 'merge_needed'):
             self.assertTrue(pipeline.audit_log(self.root, kind).append({'targetPath': 'concepts/a.md'}))
 
@@ -160,7 +163,8 @@ class PipelineSummaryTests(FixtureCase):
         self.assertEqual(tables['refreshEvents'], {'total': 3, 'byState': {
             'pending': 1, 'settled': 1, 'resolved': 1}})
         self.assertEqual(tables['dedupPairs'], {'total': 2, 'byState': {'queued': 1, 'claimed': 0, 'done': 1}})
-        self.assertEqual(tables['suppressions'], {'total': 2, 'byKind': {'verify': 1, 'dedup': 1, 'supersession': 0}})
+        self.assertEqual(tables['suppressions'], {'total': 3, 'byKind': {
+            'verify': 1, 'dedup': 1, 'supersession': 0, 'pruned_revision': 1}})
         self.assertEqual(tables['publishTxns'], {'total': 4, 'byState': {
             'publishing': 1, 'published': 2, 'published_user_edited': 0, 'conflict_user_edited': 1,
             'aborted': 0}})

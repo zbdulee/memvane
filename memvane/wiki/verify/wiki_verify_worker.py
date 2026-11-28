@@ -560,7 +560,7 @@ def _paid_verdict(root: Path, config: dict, compile_cfg: dict, vcfg: dict, job: 
 
 
 def _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, record, log_path, checkout,
-                  remember=None):
+                  remember=None, *, now=None):
     """Publish the stamped bytes; ``remember`` keeps them on the row so a resumed row
     publishes (or recognizes) the very same bytes."""
     engine, mode = recorded["engine"], recorded["mode"]
@@ -568,7 +568,7 @@ def _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, 
     rendered = recorded.get("rendered")
     if not isinstance(rendered, str):
         rendered = render_verification_text(text, "verified", engine, mode, yaml_scalars.card_body_hash(text),
-                                            bound or None, datetime.now(timezone.utc))
+                                            bound or None, now if now is not None else datetime.now(timezone.utc))
         if rendered is None:
             log_verdict(log_path, {**record, "result": "stamp_failed", "stampStatus": "verified"})
             return "done", "stamp_render_failed", True
@@ -626,7 +626,7 @@ def _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, 
 
 
 def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, token: str,
-                row: dict, log_path, selected_route) -> tuple[str, str, bool]:
+                row: dict, log_path, selected_route, *, now=None) -> tuple[str, str, bool]:
     """Settle one claimed row. Returns ``(state, reason, processed)`` for ``finish_verify_job``."""
     job = row['payload']
     if not card_sources_allowed(job, report=True):
@@ -717,7 +717,7 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
               "verdict": recorded["verdict"], "claims": len(recorded["claims"]), "reasons": recorded["reasons"]}
     if recorded["verdict"] == "pass":
         return _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, record,
-                             log_path, checkout,
+                             log_path, checkout, now=now,
                              remember=lambda value: store.record_verify_verdict(row['jobId'], token, value))
     # fail·inconclusive: 카드를 지우지 않는다. 첫 카드는 generated로 남아 recallVerifiedOnly
     # 기본값 아래 recall에서 빠지고, 교체본은 행의 종결과 함께 버려진다.
@@ -726,7 +726,7 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
 
 
 def run(
-    root: Path, config: dict, compile_cfg: dict, produced_targets: list[str] | None = None
+    root: Path, config: dict, compile_cfg: dict, produced_targets: list[str] | None = None, *, now=None
 ) -> dict:
     """Drain one bounded batch of verify rows.
 
@@ -766,7 +766,7 @@ def run(
             for row in batch['claimed']:
                 wiki_selected_laya.recheck(selected_route)
                 state, reason, processed = process_row(root, config, compile_cfg, vcfg, store, token,
-                                                       row, log_path, selected_route)
+                                                       row, log_path, selected_route, now=now)
                 if processed:
                     result["processed"] += 1
                 if state == "queued":

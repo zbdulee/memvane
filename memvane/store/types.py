@@ -39,6 +39,7 @@ STORE_HEADER_KEYS = ('incarnation', 'scope_id', 'repository_json', 'settings_pol
 STORE_WORKTREE_KEYS = ('worktree_id', 'project_root', 'binding_digest', 'record_json')
 
 MAX_MEMBERS = 20000
+MAX_WIKI_BYTES = 64 * 1024 * 1024
 STAGE_ITEM_FIELDS = ('path', 'action', 'input_sha', 'blob_sha', 'trust_digest', 'metadata_json')
 
 

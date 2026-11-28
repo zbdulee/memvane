@@ -428,15 +428,17 @@ def _collection_roots(roots):
 _SCHEMA3_ROOT_META = frozenset(('SCHEMA.md', 'index.md', 'log.md'))
 
 
-def schema3_wiki_cards(root):
-    """Sorted card paths under the bound wiki root: regular ``.md`` files only.
-
-    Dot segments, root meta pages and links are not cards; a file the store
-    would refuse to admit (not owned, linked, too large) is counted, not read.
-    """
+def schema3_wiki_cards(root, *, limits=None):
+    """Sorted eligible card paths and the number the store would refuse."""
     from memvane.store import types as store_types
-    cards, skipped = [], 0
-    for base, dirs, files in os.walk(root, followlinks=False):
+    member_limit, byte_limit = limits or (store_types.MAX_MEMBERS, None)
+    cards, skipped, total_bytes = [], 0, 0
+
+    def scan_error(exc):
+        if limits is not None and not isinstance(exc, FileNotFoundError):
+            raise exc
+
+    for base, dirs, files in os.walk(root, followlinks=False, onerror=scan_error):
         dirs[:] = sorted(name for name in dirs if not name.startswith('.'))
         relative = os.path.relpath(base, root)
         for name in sorted(files):
@@ -454,8 +456,11 @@ def schema3_wiki_cards(root):
                 skipped += 1
                 continue
             cards.append(path)
-            if len(cards) > store_types.MAX_MEMBERS:
+            if len(cards) > member_limit:
                 raise IndexContractError('schema3_wiki_too_many_cards')
+            total_bytes += info.st_size
+            if byte_limit is not None and total_bytes > byte_limit:
+                raise IndexContractError('schema3_wiki_too_many_bytes')
     return sorted(cards), skipped
 
 

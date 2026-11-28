@@ -88,7 +88,7 @@ CARD_SCAN_LIMIT = 4096
 # Overview banner: event reasons and notes worth a warning, by exact code or prefix.
 BANNER_CODES = ('needs_extractor', 'candidate_storage_full', 'selected_recall_settings_changed',
                 'reader_settings_resealing', 'worker_attestation_unavailable', 'attestation_invalid',
-                'view_preparing', 'laya_vector_selected_provider_start_failed')
+                'view_preparing', 'laya_vector_selected_provider_start_failed', 'wiki_store_capacity_near')
 BANNER_PREFIXES = ('laya_vector_',)
 
 

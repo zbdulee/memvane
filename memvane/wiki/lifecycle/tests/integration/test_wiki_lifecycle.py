@@ -2,10 +2,12 @@
 import hashlib
 import json
 import os
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
 from memvane.wiki.lifecycle import wiki_lifecycle as lifecycle
+from memvane.wiki.lifecycle import types as lifecycle_types, wiki_prune
 from memvane.wiki.workspace import api as wiki_selected_laya
 from memvane.wiki.card import api as yaml_scalars
 from tests.support.case import FixtureCase
@@ -15,6 +17,21 @@ from tests.support.settings_fake import expanded, use_config
 COMPILE = {'mode': 'auto-wiki', 'triggers': ['session_start_source', 'post_tool_source']}
 
 class WikiLifecycle(FixtureCase):
+    def test_the_real_limits_and_plan(self):
+        self.assertEqual((lifecycle_types.PRUNE_CARD_LIMIT, lifecycle_types.PRUNE_AGE_DAYS,
+                          lifecycle_types.MAX_PRUNE_PER_RUN, lifecycle_types.PRUNE_REASON),
+                         (10_000, 730, 500, 'pruned_by_age'))
+        cases = ((10_000, 600), (10_001, 600), (10_600, 600), (11_000, 600), (10_300, 7))
+        self.assertEqual([wiki_prune.plan(count, [None] * found) for count, found in cases],
+                         [0, 1, 500, 500, 7])
+
+    def test_prune_dates_use_the_same_iso_forms_on_supported_python(self):
+        for value in ('2024-01-01', '2024-01-01T00:00:00Z', '2024-01-01T00:00:00.1Z',
+                      '2024-01-02T01:00:00+02:00', '2023-12-31T23:59:59.12345-01:00'):
+            self.assertEqual(wiki_prune.updated_date(value), date(2024, 1, 1), value)
+        for value in ('20240101', '2024-W01-1', '2024-02-30', '2024/01/01'):
+            self.assertIsNone(wiki_prune.updated_date(value), value)
+
     def setUp(self):
         super().setUp()
         self.project = make_project(self.home, git=False)
@@ -496,18 +513,20 @@ class WikiLifecycle(FixtureCase):
         self.assertGreaterEqual(syncs, 1)
         self.assertNotIn('SKIP', self.log.read_text())
 
-    def test_a_run_past_its_deadline_still_moves_the_cursor_one_card(self):
-        from memvane.wiki.lifecycle import types as lifecycle_types
+    def test_a_run_past_its_deadline_resumes_retirement_with_a_fresh_budget(self):
         gone = [self.card(f'gone-{index}.md', [self.revision(f'gone-{index}.md', b'old')])
                 for index in range(4)]
+        self.source('keep.md', b'live')
+        for index in range(12):
+            self.card(f'keep-{index}.md', [self.revision('keep.md')])
         with patch.object(lifecycle_types, 'RUN_SECONDS', -1.0):
-            runs = [self.run_lifecycle()[0] for _ in range(4)]
-        # Every run judges and handles exactly the first window card, then stops.
-        self.assertEqual([(run['judged'], run['examined'], run['retired']) for run in runs], [(1, 1, 1)] * 4)
+            expired, _, _ = self.run_lifecycle()
+        self.assertEqual((expired['judged'], expired['examined'], expired['retired'], expired['deferred']),
+                         (1, 1, 0, 1))
+        self.assertTrue(all(card.exists() for card in gone))
+        resumed, _, _ = self.run_lifecycle()
+        self.assertEqual(resumed['retired'], 4)
         self.assertEqual([card.exists() for card in gone], [False] * 4)
-        self.assertEqual(self.log.read_text().count('DEFER: run deadline after judging 1/'), 3)
-        again, _, _ = self.run_lifecycle()
-        self.assertEqual((again['cards'], again['retired']), (0, 0))
 
     def test_a_deadline_inside_the_window_resumes_at_the_next_card(self):
         from memvane.wiki.lifecycle import types as lifecycle_types

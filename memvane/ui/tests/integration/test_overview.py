@@ -72,6 +72,13 @@ class OverviewTests(FixtureCase):
         self.assertIn('needs_extractor', [alert['code'] for alert in view['alerts']])
         self.assertNotIn('secret prompt text', json.dumps(view))
 
+    def test_overview_warns_when_compile_reaches_wiki_publication_headroom(self):
+        self.emit('wiki_compile', outcome='deferred', reason='wiki_store_capacity_near')
+        view = read_adapters.overview(home=self.home)
+        warning, = [item for item in view['alerts'] if item['code'] == 'wiki_store_capacity_near']
+        self.assertEqual((warning['severity'], warning['scope']['installId']), ('warn', self.id))
+        self.assertIn('90%', warning['message'])
+
     def test_install_views_need_a_proved_target(self):
         self.emit('recall', outcome='served', reason='selected', ms=100)
         self.emit('recall', outcome='refused', reason='route_unproved', ms=10)

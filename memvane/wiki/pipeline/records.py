@@ -13,6 +13,7 @@ import time
 
 from memvane.kernel import cooldown as kernel_cooldown
 from memvane.wiki.pipeline.types import (AUDIT_KINDS, COOLDOWN_SCOPES, GLOBAL_COOLDOWN_KEY, PipelineError,
+                                         PRUNED_REVISION_KIND,
                                          UNATTRIBUTED_COOLDOWN_KEY)
 
 
@@ -74,6 +75,64 @@ def set_suppression(project_root: Path | str, kind: str, key: str, body_hash: st
     try:
         with open_pipeline(project_root) as store:
             store.set_suppression(kind, key, body_hash, payload)
+        return True
+    except (OSError, ValueError, TypeError, sqlite3.Error):
+        return False
+
+
+def _pruned_key(revision: dict) -> str:
+    return revision['path'] + '\n' + revision['sha256']
+
+
+def _pruned_receipt_applies(project_root, row, revision) -> bool:
+    if row is None or row['bodyHash'] != revision['sha256']:
+        return False
+    proof = row['payload']
+    if not isinstance(proof, dict):
+        raise ValueError('prune_receipt_invalid')
+    if proof.get('state') == 'deleted':
+        return True
+    target = proof.get('targetPath')
+    if proof.get('state') != 'prepared' or not isinstance(target, str) or not target:
+        return False
+    path = Path(target)
+    if path.is_absolute() or '..' in path.parts:
+        return False
+    try:
+        (Path(project_root) / path).lstat()
+    except FileNotFoundError:
+        # Covers interruption after unlink and before the confirmation write.
+        return True
+    return False
+
+
+def pruned_revision(project_root, revision: dict) -> bool:
+    """A completed age deletion covers these exact source bytes."""
+    from memvane.wiki.pipeline.store import open_pipeline
+    try:
+        with open_pipeline(project_root, readonly=True) as store:
+            receipt = store.get_suppression(PRUNED_REVISION_KIND, _pruned_key(revision))
+            return _pruned_receipt_applies(project_root, receipt, revision)
+    except FileNotFoundError:
+        return False
+
+
+def record_pruned_revisions(project_root, target_path: str, revisions: list, *, deleted: bool) -> bool:
+    """Prepare the receipts before unlink, then confirm them after the deletion is durable."""
+    from memvane.wiki.pipeline.store import open_pipeline
+    if not revisions:
+        return True
+    try:
+        with open_pipeline(project_root) as store:
+            for revision in revisions:
+                key = _pruned_key(revision)
+                row = store.get_suppression(PRUNED_REVISION_KIND, key)
+                # A later deletion of a sibling must not replace an active receipt.
+                if not deleted and _pruned_receipt_applies(project_root, row, revision):
+                    continue
+                store.set_suppression(PRUNED_REVISION_KIND, key, revision['sha256'], {
+                    'targetPath': target_path, 'state': 'deleted' if deleted else 'prepared',
+                })
         return True
     except (OSError, ValueError, TypeError, sqlite3.Error):
         return False

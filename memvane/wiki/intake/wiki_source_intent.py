@@ -112,14 +112,25 @@ def live_key(record):
 
 
 def merge_source_job(latest, others):
-    """Carry an unfinished extraction across observations of the same live operation."""
+    """Carry unfinished extraction and proof retries across observations of the operation."""
     if not isinstance(latest, dict):
         return latest
     revisions = set()
+    observed_sha = latest.get(REVISION_FIELD)
+    best_retry = None
     for row in chain((latest,), others):
         if row.get('partialCompile') is True:
             sha = row.get('_processedContentRevision')
             revisions.add(sha if isinstance(sha, str) else None)
+        retry = row.get('_sourceProofRetry')
+        if isinstance(retry, dict):
+            sha, count = retry.get('sha256'), retry.get('count')
+            if (isinstance(sha, str) and type(count) is int and 0 < count <= 2
+                    and observed_sha in (None, sha)
+                    and (best_retry is None or (sha == best_retry['sha256'] and count > best_retry['count']))):
+                best_retry = retry
+    if best_retry is not None and best_retry != latest.get('_sourceProofRetry'):
+        latest = {**latest, '_sourceProofRetry': best_retry}
     if not revisions:
         return latest
     merged = dict(latest, partialCompile=True)

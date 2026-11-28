@@ -14,9 +14,9 @@ def render_frontmatter_fields(text, updates, blocks=None):
     from memvane.wiki.card.frontmatter_render import _render_frontmatter_fields as implementation
     return implementation(text, updates, blocks)
 
-def auto_writable_text(text):
+def auto_writable_text(text, *, automatic_source=False):
     from memvane.wiki.card.ownership import auto_writable_text as implementation
-    return implementation(text)
+    return implementation(text, automatic_source=automatic_source)
 
 def extract_card_body(text, body_start):
     from memvane.wiki.card.wiki_card import extract_card_body as implementation

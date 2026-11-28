@@ -520,7 +520,7 @@ def source_revisions(candidate: dict) -> list[dict]:
 
 
 def markdown_page(candidate: dict, summary: str, status: str, redactions: list[str], h: str) -> str:
-    created = today()
+    generated_on = today()
     # candidate는 **extractor(모델) 출력**이다. frontmatter로 나가는 모든 모델 제공 값은
     # 닫힌 집합으로 검증하거나 yaml_scalar를 거쳐야 한다 — raw로 방출하면 개행 하나로
     # top-level 키를 위조할 수 있다(`trigger="promote\nstatus: verified"` → PyYAML은
@@ -558,8 +558,8 @@ def markdown_page(candidate: dict, summary: str, status: str, redactions: list[s
     lines.extend([
         f"type: {suggested_type}",
         f"status: {status}",
-        f"created: {created}",
-        f"updated: {created}",
+        f"created: {generated_on}",
+        f"updated: {generated_on}",
         f"createdBy: {wiki_markers.CREATED_BY}",
         f"confidence: {confidence}",
         "sources:",
@@ -638,9 +638,9 @@ def compose_generated_card(old_text: str, generated_page: str) -> str | None:
             merged.extend(new_by_key["status"])
             replaced.add("status")
             continue
-        if key == "related" and "related" in new_by_key:
-            merged.extend(new_by_key["related"])
-            replaced.add("related")
+        if key in {"related", "updated"} and key in new_by_key:
+            merged.extend(new_by_key[key])
+            replaced.add(key)
             continue
         if key == "sources":
             merged.extend(new_by_key["sources"] if replace_sources else lines)
@@ -654,8 +654,9 @@ def compose_generated_card(old_text: str, generated_page: str) -> str | None:
             merged.extend(new_by_key[key])
     if "sourceRevisions" in new_by_key and "sourceRevisions" not in replaced:
         merged.extend(new_by_key["sourceRevisions"])
-    if "related" in new_by_key and "related" not in replaced:
-        merged.extend(new_by_key["related"])
+    for key in ("related", "updated"):
+        if key in new_by_key and key not in replaced:
+            merged.extend(new_by_key[key])
 
     body = old_text[old_match.end():]
     if len(list(AUTO_BLOCK_RE.finditer(body))) != 1:

@@ -20,20 +20,20 @@ compile worker도 같은 은퇴 writer(`retire_card`)를 쓴다. 원문의 새 r
 
 - lifecycle run은 `types.RUN_SECONDS`(180초) 안에서 돈다. 회전 창(`compile.sourceScan.maxCardsPerScan`, 기본 300장)의 카드를 먼저 판정하고 나머지를 대량 삭제 가드용으로 판정한다. 시간이 다하면 판정한 카드만으로 가드를 계산하고 창을 판정한 카드로 줄인다. 창의 첫 카드는 항상 판정하고 처리하므로 같은 입력에서도 run마다 커서가 나아간다. 창이 카드 전체를 덮어도 커서 다음 카드부터 시작한다.
 - 은퇴는 run당 `MAX_RETIRE_PER_RUN`(25장), 백필은 `MAX_BACKFILL_PER_RUN`(200장), enqueue는 compile wake당 상한으로 묶는다. 상한이나 시간에 걸린 run은 마지막으로 끝낸 카드에 커서를 두고 다음 run이 그다음 카드부터 잇는다.
-- 원문 삭제 은퇴(`retire_deleted_source`)의 위키 전체 스캔은 카드·위키 잠금 아래 `SCAN_SECONDS`(60초) 안에서 돈다. 넘으면 `blocked`이고 호출자는 행을 남기거나 다음 run에 다시 시도한다.
-- 대량 삭제 가드(판정한 카드의 25%이고 3장 초과)는 그대로다. 나이 정리의 삭제는 가드에 세지 않는다.
+- 원문 삭제 은퇴(`retire_deleted_source`)의 위키 전체 스캔은 카드·위키 잠금 아래 `SCAN_SECONDS`(60초)와 호출자의 남은 시간 중 짧은 예산을 쓴다. 시간이 다하면 `retire_scan_deadline`을 반환하고, compile은 행을 남기며 lifecycle은 그 카드에서 다음 run을 잇는다.
+- 원문 삭제 가드는 나이 정리 뒤 남아 있는 카드 중 판정 완료된 카드의 25%와 최소 3장을 기준으로 한다. 두 조건을 모두 넘으면 일반 퇴역을 보류한다. 분모는 퇴역 바로 전의 살아 있는 위키를 나타낸다.
 
 lifecycle 자식 프로세스 전체는 `LIFECYCLE_SECONDS`(300초) 안에서 lifecycle run과 dedup scan을 함께 돌린다.
 
 ## 나이 정리
 
-위키 카드가 `types.PRUNE_CARD_LIMIT`(10,000장)를 넘을 때만 lifecycle run이 판정 전에 나이 정리(`wiki_prune`)를 돌린다. 대상은 기계 카드 중 frontmatter `updated`가 `types.PRUNE_AGE_DAYS`(730일)보다 오래된 카드다.
+위키 카드가 `types.PRUNE_CARD_LIMIT`(10,000장)를 넘을 때만 lifecycle run이 판정 전에 나이 정리(`wiki_prune`)를 돌린다. 대상은 기계 카드 중 마지막 갱신일이 `types.PRUNE_AGE_DAYS`(730일)보다 오래된 카드다. `updated`·`created`·`verifiedAt`을 UTC 날짜로 비교하고 가장 최근 날짜를 사용한다. 이 기준은 `updated`가 최초 게시일로 남아 있는 출시 카드에도 적용한다.
 
 - 기계 카드: 플러그인 소유(`auto_writable_text`), `triggers`가 모두 자동 source trigger(`post_tool_source`·`post_sync_source`·`session_start_source`), 관리 블록 밖 본문 없음(면책 문구와 HTML 주석 제외), `verifiedBodyHash`가 있으면 `verified`이면서 본문과 일치. `manual`·세션 요약·승인 카드와 사람이 쓰거나 고친 카드는 대상이 아니다.
-- `updated`가 없거나 날짜로 읽을 수 없는 카드, 열린(queued·claimed) verify 행이 가리키는 카드는 제외한다.
-- 가장 오래된 `updated`부터(같으면 경로 순) 지우고, 카드 수가 한도 이하가 되거나 run당 `types.MAX_PRUNE_PER_RUN`(500장)에 닿거나 run 시간이 다하면 멈춘다. 첫 삭제는 항상 시도한다.
+- `updated`가 없거나 읽을 수 없는 카드와 열린(queued·claimed) verify 행이 가리키는 카드는 제외한다. CRLF frontmatter 또는 16KiB 읽기 범위 밖에서 닫히는 frontmatter도 정리 후보에 들지 않는다. 가장 최근 날짜 증거와 현재 시계가 5×366일보다 멀리 떨어지면 `prune_clock_ahead`로 나이 정리만 보류한다.
+- 가장 오래된 마지막 갱신일부터(같으면 경로 순) 지우고, 카드 수가 한도 이하가 되거나 run당 `types.MAX_PRUNE_PER_RUN`(500장)에 닿거나 run 시간이 다하면 멈춘다. 삭제 수는 처음 센 카드 수에서 계산하므로 그 뒤 다른 프로세스가 추가하거나 지운 카드는 다음 census에서 반영된다.
 - 삭제는 `wiki_source_retire.delete_card`다. 카드·위키 잠금을 잡고, 판정 때 읽은 바이트를 다시 대조하고, 잠금 아래에서 verify 행을 다시 확인한 뒤 보관 없이 지운다(`retired-wiki/` 사본 없음). 활동 로그에는 `deleted` 한 줄, 사유 `pruned_by_age`를 남긴다. 바이트가 바뀌었으면 `changed`로 남기고 다음 후보로 넘어간다.
 - 정리 뒤 일반 lifecycle 판정은 남은 카드 전체에 항상 돈다.
-- 원장 행은 쓰지도 지우지도 않는다. 원문은 바뀐 뒤에만 compile 큐에 들어가므로(편집 hook, sync, 원문 discovery, lifecycle의 변경 원문) 지운 카드는 그 원문이 다시 바뀔 때만 다시 만들어진다. 같은 원문의 다른 카드가 남아 있으면 같은 바이트의 job은 `already_compiled_revision`으로 끝난다.
+- 삭제 전에 카드가 인용한 원문 경로·SHA별로 `pruned_revision` 기록을 저장한다. 저장이 실패하면 카드를 보존한다. 삭제 뒤 기록을 확정하고, 확정 전에 중단되면 준비 기록과 대상 카드의 부재로 삭제를 확인한다. 같은 경로·SHA를 다시 큐에 넣어도 추출을 건너뛴다. 원문 바이트가 바뀌면 새 SHA로 처리한다. `pruned_by_age` 활동은 대시보드 로그에 남고 추출기 `logTail`에서 제외한다.
 
-읽기 전용 `wiki_lifecycle.dry_run`은 `prune`에 후보 수(`candidates`), verify 행으로 보류한 수(`verifyHeld`), 한 run이 지울 수(`wouldDelete`)를 낸다.
+읽기 전용 `wiki_lifecycle.dry_run`은 `prune`에 후보 수(`candidates`), verify 행으로 보류한 수(`verifyHeld`), 한 run이 지울 수(`wouldDelete`)를 낸다. 원문 상태와 가드 수치는 삭제 전 census를 보여 준다.

@@ -617,7 +617,7 @@ class RevisionSkipChecks(FixtureCase):
         self.assertEqual(len(self.extractor_calls), 2)
         self.assertEqual(self.skip_reasons(), [])
 
-    def test_proof_covers_any_number_of_cards_and_fails_closed_past_its_clock(self):
+    def test_proof_covers_any_number_of_cards_and_defers_past_its_clock(self):
         self.compile_verified_once()
         revision = self.revisions[0][0]
         for n in range(2_100):
@@ -628,9 +628,8 @@ class RevisionSkipChecks(FixtureCase):
         with patch.object(worker, 'SELECTED_PROOF_SECONDS', -1.0):
             self.assertIsNone(worker.selected_compiled_revision_card(
                 self.root, self.bound, revision))
-            # Past the clock the proof fails closed: the real worker pays instead of skipping.
-            self.process('session_start')
-        self.assertEqual(len(self.extractor_calls), 2)
+            self.assertEqual(self.process('session_start'), (False, True, []))
+        self.assertEqual(len(self.extractor_calls), 1)
         self.assertEqual(self.skip_reasons(), [])
 
     def test_card_growing_during_read_fails_closed(self):

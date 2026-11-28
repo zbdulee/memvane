@@ -750,7 +750,7 @@ def wiki_tail(state_root, limit: int = WIKI_TAIL_CHARS) -> str:
         for name in (NAME, GENERATIONS[0]):
             rendered = [line for line in (_wiki_line(row) for row in
                                           _parse(_read_file(dfd, name, WIKI_TAIL_WINDOW))
-                                          if row.get('event') == 'wiki')
+                                          if row.get('event') == 'wiki' and row.get('reason') != 'pruned_by_age')
                         if line is not None]
             lines = rendered + lines
             if sum(len(line) + 1 for line in lines) >= limit:

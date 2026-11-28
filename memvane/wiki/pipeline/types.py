@@ -33,7 +33,8 @@ TERMINAL_RETENTION_NS = 30 * DAY_NS
 GENERATIONS_PER_CARD = 5
 RETENTION_BATCH = 500
 VACUUM_PAGES = 256
-SUPPRESSION_KINDS = ('verify', 'dedup', 'supersession')
+PRUNED_REVISION_KIND = 'pruned_revision'
+SUPPRESSION_KINDS = ('verify', 'dedup', 'supersession', PRUNED_REVISION_KIND)
 # ``pipeline_meta`` key set once the one-time review reload of unreviewed generated cards ran.
 REVIEW_RELOAD_MARKER = 'review_reload_v1_at'
 # Cooldown scopes; ``GLOBAL_COOLDOWN_KEY`` keys a scope-wide pause.

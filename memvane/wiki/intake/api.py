@@ -15,16 +15,17 @@ def collection_roots(roots):
     return implementation(roots)
 
 
-def schema3_wiki_cards(root):
+def schema3_wiki_cards(root, *, limits=None):
     """``(sorted card paths, skipped count)`` of the regular ``.md`` cards under a wiki root.
 
     Dot segments, the root meta pages and links are not cards; a file the
     store would not admit (not owned, linked, over ``MAX_BODY``) is counted in
     ``skipped`` and never read. More than ``MAX_MEMBERS`` cards raises
-    ``IndexContractError('schema3_wiki_too_many_cards')``.
+    ``IndexContractError('schema3_wiki_too_many_cards')``. An optional
+    ``(members, bytes)`` limit bounds the same census for admission callers.
     """
     from memvane.wiki.intake.source_scan import schema3_wiki_cards as implementation
-    return implementation(root)
+    return implementation(root, limits=limits)
 
 
 def schema3_sources(decision, handle, deadline, *, raw_scan=None):

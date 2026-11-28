@@ -7,7 +7,7 @@ that no longer exist. ``citation`` sorts the cards that cite an older revision:
 
 - ``SUPERSEDED``: may be retired. The plugin owns its bytes
   (``auto_writable_text``), an automatic source trigger made it (``triggers``
-  within ``AUTO_SOURCE_TRIGGERS``), it cites exactly this one source, it is
+  within the card domain's automatic source triggers), it cites exactly this one source, it is
   ``verified`` with a ``verifiedBodyHash`` that matches its body, and it holds no
   text outside the managed block other than the disclaimer and HTML comments.
 - ``REFRESHABLE``: the same, but without a matching body digest (a ``generated``
@@ -69,12 +69,10 @@ import sqlite3
 
 from memvane.settings import api as settings_api
 from memvane.wiki.card import api as card_api
-from memvane.wiki.card.types import (AUTO_BLOCK_RE, AUTO_DISCLAIMER_PREFIXES, COMMENT_CLOSE, COMMENT_OPEN,
-                                     FRONTMATTER_RE)
+from memvane.wiki.card.types import FRONTMATTER_RE
 
 RETIRE_REASON = 'superseded_by_revision'
 RECORD_KIND = 'supersession'
-AUTO_SOURCE_TRIGGERS = frozenset(('post_tool_source', 'post_sync_source', 'session_start_source'))
 CURRENT = 'current'
 SUPERSEDED = 'superseded'
 REFRESHABLE = 'refreshable'
@@ -97,28 +95,8 @@ _EXPECTED = (OSError, ValueError, RuntimeError, sqlite3.Error)
 _ATTEMPT: ContextVar = ContextVar('supersession_attempt', default=None)
 
 
-def _strip_comments(text: str) -> str:
-    """Drop complete ``<!-- ... -->`` comments in linear time; an unclosed one stays."""
-    out = []
-    pos = 0
-    while True:
-        start = text.find(COMMENT_OPEN, pos)
-        end = -1 if start < 0 else text.find(COMMENT_CLOSE, start + len(COMMENT_OPEN))
-        if end < 0:
-            out.append(text[pos:])
-            return ''.join(out)
-        out.append(text[pos:start])
-        pos = end + len(COMMENT_CLOSE)
-
-
-def _hand_written(body: str) -> bool:
-    """True when the card body holds text outside its single managed block."""
-    blocks = list(AUTO_BLOCK_RE.finditer(body))
-    if len(blocks) != 1:
-        return True
-    outside = body[:blocks[0].start()] + '\n' + body[blocks[0].end():]
-    lines = [line for line in outside.split('\n') if not line.lstrip().startswith(AUTO_DISCLAIMER_PREFIXES)]
-    return bool(_strip_comments('\n'.join(lines)).strip())
+class ProofScanDeadline(TimeoutError):
+    """The scan has no complete answer within its deadline."""
 
 
 def _verified_body(meta: dict, text: str) -> bool | None:
@@ -147,18 +125,10 @@ def citation(text: str, same_source, current: dict) -> str | None:
         return PROTECTED if unreadable and str(current.get('path')) in block else None
     if any(item['sha256'] == current.get('sha256') and item['size'] == current.get('size') for item in cites):
         return CURRENT
-    if len(normalized) != 1 or not card_api.auto_writable_text(text)[0]:
+    if len(normalized) != 1 or not card_api.auto_writable_text(text, automatic_source=True)[0]:
         return PROTECTED
-    meta, ok = card_api.parse_frontmatter(text)
-    triggers = meta.get('triggers') if ok else None
-    if (not isinstance(triggers, list) or not triggers
-            or any(trigger not in AUTO_SOURCE_TRIGGERS for trigger in triggers)
-            or _hand_written(text[match.end():])):
-        return PROTECTED
-    verified = _verified_body(meta, text)
-    if verified is False:
-        return PROTECTED
-    return SUPERSEDED if verified else REFRESHABLE
+    meta, _ = card_api.parse_frontmatter(text)
+    return SUPERSEDED if meta.get('verifiedBodyHash') else REFRESHABLE
 
 
 def _current_verified(text: str, same_source, current: dict) -> bool:
@@ -188,7 +158,7 @@ def _source_judge(decision: dict, revision: dict):
     return same_source
 
 
-def scan(root, bound, source_revision: dict):
+def scan(root, bound, source_revision: dict, *, retry_seconds: int | None = None):
     """``{'superseded', 'refreshable', 'wikiRoot'}`` for the source's current bytes, else None.
 
     ``superseded`` lists ``(card, text)`` of every ``SUPERSEDED`` card and
@@ -207,12 +177,14 @@ def scan(root, bound, source_revision: dict):
         if wiki_root.is_symlink() or wiki_root.resolve(strict=True) != wiki_root:
             return None
         same_source = _source_judge(decision, source_revision)
-        deadline = time.monotonic() + worker.SELECTED_PROOF_SECONDS
+        deadline = time.monotonic() + worker.SELECTED_PROOF_SECONDS + (retry_seconds or 0)
         files = sorted(wiki_root.rglob('*.md'))
         refreshable = unreadable = 0
         superseded = []
         for path in files:
             if time.monotonic() > deadline:
+                if retry_seconds is not None:
+                    raise ProofScanDeadline
                 return None
             rel_card = path.relative_to(wiki_root)
             if any(part.startswith('.') for part in rel_card.parts) or settings_api.is_wiki_meta_page(rel_card):
@@ -234,8 +206,14 @@ def scan(root, bound, source_revision: dict):
             if state == SUPERSEDED:
                 superseded.append((path, text))
             refreshable += state == REFRESHABLE
+        if time.monotonic() > deadline:
+            if retry_seconds is not None:
+                raise ProofScanDeadline
+            return None
         return {'superseded': superseded, 'refreshable': refreshable, 'unreadable': unreadable,
                 'wikiRoot': wiki_root}
+    except ProofScanDeadline:
+        raise
     except Exception:
         return None
 

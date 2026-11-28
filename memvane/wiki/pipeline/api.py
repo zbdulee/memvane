@@ -92,6 +92,16 @@ def set_suppression(project_root, kind, key, body_hash, payload):
     return implementation(project_root, kind, key, body_hash, payload)
 
 
+def pruned_revision(project_root, revision):
+    from memvane.wiki.pipeline.records import pruned_revision as implementation
+    return implementation(project_root, revision)
+
+
+def record_pruned_revisions(project_root, target_path, revisions, *, deleted):
+    from memvane.wiki.pipeline.records import record_pruned_revisions as implementation
+    return implementation(project_root, target_path, revisions, deleted=deleted)
+
+
 def cooling_keys(project_root, scope):
     from memvane.wiki.pipeline.records import cooling_keys as implementation
     return implementation(project_root, scope)
