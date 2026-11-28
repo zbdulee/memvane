@@ -77,7 +77,7 @@ class LifecycleGitBoundaries(FixtureCase):
             return lifecycle.run(str(self.root))
 
     def create_card(self, name, source):
-        return self.project.write_card('concepts/' + name, title='Card', body='<!-- qmd:auto:start id="main" sourceHash="a" -->\nfact\n<!-- qmd:auto:end -->\n',
+        return self.project.publish_card('concepts/' + name, title='Card', body='<!-- qmd:auto:start id="main" sourceHash="a" -->\nfact\n<!-- qmd:auto:end -->\n',
                                        sources=(source,), status='generated',
                                        created_by='qmd-auto-context')
 

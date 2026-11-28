@@ -410,7 +410,9 @@ E = 추출, V = 검수. 유료 열은 첫 시도와 원문이 그대로일 때�
 | 10,001장, 731일 지난 후보가 있음 | 가장 오래된 1장 삭제 | 0 |
 | 초과분 5장, run당 삭제 2장 | run별 2장·2장·1장·0장 | 0 |
 | 생성 day 0, 원문 갱신·재검증 day 700, 정리 day 731 | 최근 갱신 카드 보존. 출시 1.1.6 writer의 카드도 검수 날짜로 판정 | 재생성 E1, 정리 0 |
-| 사람 편집, manual, 잘못된 `updated`, 열린 verify 행, 삭제 직전 바이트 변경 | 카드 보존 | 0 |
+| 검수 없이 게시한 카드의 관리 본문 편집, 검수한 카드의 제목 편집 | 이미지 불일치로 정리와 원문 삭제 퇴역에서 보존 | 0 |
+| 사람이 고친 제목을 유지한 채 제품이 본문을 갱신 | 이전 이미지 불일치가 갱신 뒤에도 이어지므로 카드 보존 | 갱신 E1, 정리 0 |
+| 게시 이미지 증거 없음, manual, 잘못된 `updated`, 열린 verify 행, 삭제 직전 바이트 변경 | 카드 보존 | 0 |
 | 준비 쓰기 실패, 또는 준비 완료 뒤 unlink 전 중단 | 카드 보존. 준비 행만으로 같은 SHA를 막지 않음 | 0 |
 | unlink 뒤 확정 쓰기 전 중단 | 카드 부재로 준비 행이 유효 | 0 |
 | 삭제된 카드의 같은 바이트가 편집 훅·초기 backfill로 들어옴 | `pruned_same_revision` | 0 |
@@ -430,6 +432,7 @@ E = 추출, V = 검수. 유료 열은 첫 시도와 원문이 그대로일 때�
 | `card.api.auto_writable_text` | compile writer, lifecycle 검사·삭제·revision 보완, verify review 확인. 나이 정리와 supersession이 자동 원문 카드 판정을 공유 | lifecycle, verify, compile 시험 |
 | `wiki_prune.run_step`, `report`, `delete_card` | lifecycle run·preview, `prune` | `test_age_prune.py`, lifecycle 시험 |
 | `retire_deleted_source` | lifecycle의 `_apply_window`, compile의 `process_job` | source retire, git 경계·브랜치 tip, age prune 시험 |
+| `card_image` | compile 최초 게시, verify 갱신·복구 게시, dedup 라벨 전이, lifecycle 원문 revision 보완에서 게시 원장을 갱신. 나이 정리와 원문 퇴역에서 현재 이미지를 대조 | age prune, lifecycle, 원자 게시 시험 |
 | `selected_compiled_revision_card`, `supersession.scan` | `_reuse_source_revision`, supersession의 실패 기록·결과 기록·정리 | revision skip, supersession, age prune 시험 |
 | `merge_source_job` | source 큐 추가, 큐 claim 병합, source batch 계획 | 큐 재관측·상한 시험 |
 | `schema3_wiki_cards`, `collection_roots` | sync의 게시 스테이징과 루트 대조, compile의 게시 여유 검사, install의 초기 빌드 검증 | install·sync fixture, age prune 시험 |

@@ -10,6 +10,7 @@ from pathlib import Path
 from memvane.wiki.card import api as card_api
 from memvane.wiki.lifecycle import types as lifecycle_types
 from memvane.wiki.lifecycle.types import PRUNE_REASON
+from memvane.wiki.pipeline import api as pipeline
 
 # The frontmatter of a real card is a few hundred bytes; ``updated`` is read from this window.
 HEAD_BYTES = 16384
@@ -82,7 +83,6 @@ def open_verify_targets(root: Path) -> set[str]:
     An absent ledger has none. A ledger that exists but cannot be read raises
     ``LedgerUnavailable``: the caller prunes nothing.
     """
-    from memvane.wiki.pipeline import api as pipeline
     try:
         if not pipeline.pipeline_db_path(root).exists():
             return set()
@@ -100,8 +100,15 @@ def candidates(root: Path, wiki_root: Path, pages: list[Path], *, now: date | No
 
     Only the frontmatter window is read for a card that is not old enough.
     """
-    now = now or today()
     open_targets = open_verify_targets(root)
+    try:
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            return _collect_candidates(root, wiki_root, pages, open_targets, now or today(), max_bytes, store)
+    except FileNotFoundError:
+        return [], 0, None
+
+
+def _collect_candidates(root, wiki_root, pages, open_targets, now, max_bytes, store):
     found = []
     held = 0
     newest = date.min
@@ -120,6 +127,7 @@ def candidates(root: Path, wiki_root: Path, pages: list[Path], *, now: date | No
         text = _read_card(page, max_bytes)
         if (text is None or not card_api.card_sources_allowed(text, ())
                 or not card_api.auto_writable_text(text, automatic_source=True)[0]
+                or not pipeline.card_image_matches(root, page, text, store=store)
                 or _dates(text) != (updated, stamp)):
             continue
         if page.relative_to(root).as_posix() in open_targets:

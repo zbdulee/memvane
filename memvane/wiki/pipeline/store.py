@@ -10,7 +10,7 @@ import time
 import uuid
 
 from memvane.kernel.errors import _query_only_uri
-from memvane.wiki.pipeline.decisions import DecisionLedgerMixin, insert_generation
+from memvane.wiki.pipeline.decisions import DecisionLedgerMixin, insert_generation, remember_card_image
 from memvane.wiki.pipeline.retention import RetentionMixin
 from memvane.wiki.pipeline.queues import JobQueueMixin
 from memvane.wiki.pipeline.verify_queue import VerifyQueueMixin
@@ -549,7 +549,8 @@ class PipelineStore(DecisionLedgerMixin, JobQueueMixin, VerifyQueueMixin, Retent
         return resolved_id
 
     def finish_publish_txn(self, tx_id: str, state: str, *, audit_kind: str | None = None,
-                           audit_payload: dict | None = None) -> bool:
+                           audit_payload: dict | None = None,
+                           card_image: tuple[str, int | None] | None = None) -> bool:
         now = time.time_ns()
         with self._write_tx() as cur:
             cur.execute(
@@ -558,10 +559,15 @@ class PipelineStore(DecisionLedgerMixin, JobQueueMixin, VerifyQueueMixin, Retent
             )
             changed = cur.rowcount > 0
             if changed and state in ('published', 'published_user_edited'):
-                row = cur.execute('SELECT generation_json FROM publish_txns WHERE tx_id = ?', (tx_id,)).fetchone()
+                row = cur.execute(
+                    'SELECT generation_json, temp_sha, temp_ino, expected_target_sha FROM publish_txns WHERE tx_id = ?',
+                    (tx_id,),
+                ).fetchone()
                 generation = _loads(row['generation_json'], None) if row else None
                 if isinstance(generation, dict):
                     insert_generation(cur, generation, 'publish:' + tx_id, now)
+                if state == 'published' and row is not None and card_image is not None:
+                    remember_card_image(cur, card_image, row, now)
             if changed and audit_kind is not None:
                 if audit_kind not in AUDIT_KINDS:
                     raise PipelineError(f'invalid_audit_kind:{audit_kind}')

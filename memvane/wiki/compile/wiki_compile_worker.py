@@ -935,11 +935,9 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
             return True, False, []
         cpath.append(bounded_failure(
             'retired' if state == 'retired' else 'deferred', job, state))
-        # held_branch: the source is only invisible on this branch/worktree.
-        # The row is settled; the SessionStart lifecycle retires the card once
-        # a deletion in HEAD's lineage is proven.
+        # SessionStart rechecks cards held for branch lineage or ownership.
         return (True, False, []) if state in ('retired', 'source_reappeared',
-                                              'held_branch') \
+                                              'held_branch', 'held_ownership') \
             else (False, True, [])
     checkout_capture = None
     if checkout is not None:

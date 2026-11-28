@@ -7,12 +7,13 @@ callers surface a False because a missing row means another paid call.
 """
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 import sqlite3
 import time
 
 from memvane.kernel import cooldown as kernel_cooldown
-from memvane.wiki.pipeline.types import (AUDIT_KINDS, COOLDOWN_SCOPES, GLOBAL_COOLDOWN_KEY, PipelineError,
+from memvane.wiki.pipeline.types import (AUDIT_KINDS, CARD_IMAGE_KIND, COOLDOWN_SCOPES, GLOBAL_COOLDOWN_KEY, PipelineError,
                                          PRUNED_REVISION_KIND,
                                          UNATTRIBUTED_COOLDOWN_KEY)
 
@@ -77,6 +78,20 @@ def set_suppression(project_root: Path | str, kind: str, key: str, body_hash: st
             store.set_suppression(kind, key, body_hash, payload)
         return True
     except (OSError, ValueError, TypeError, sqlite3.Error):
+        return False
+
+
+def card_image_matches(project_root: Path, card: Path, text: str, *, store=None) -> bool:
+    """Require the same path, bytes and inode as the last trusted product publish."""
+    from memvane.wiki.pipeline.store import open_pipeline
+    try:
+        if store is None:
+            with open_pipeline(project_root, readonly=True) as ledger:
+                return card_image_matches(project_root, card, text, store=ledger)
+        row = store.get_suppression(CARD_IMAGE_KIND, card.relative_to(project_root).as_posix())
+        return bool(row and row['payload'] == {'inode': card.lstat().st_ino}
+                    and row['bodyHash'] == hashlib.sha256(text.encode('utf-8')).hexdigest())
+    except (OSError, RuntimeError, ValueError, sqlite3.Error):
         return False
 
 

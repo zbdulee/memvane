@@ -434,6 +434,16 @@ def guard_verdict(infos: dict) -> dict:
     return verdict
 
 
+def hold_unproved_ownership(infos: dict, wiki_root: Path, root: Path) -> None:
+    """Keep possible retirement candidates whose current image lacks writer proof."""
+    from memvane.wiki.pipeline import api as pipeline
+    for rel, info in infos.items():
+        if info is None or info["state"] not in (MISSING, LEGACY_MISSING, UNPROVEN):
+            continue
+        if not pipeline.card_image_matches(root, wiki_root / rel, info["text"]):
+            info.update(state=HELD, heldFrom=info["state"], reason="card_image_unproved")
+
+
 def git_facts(root: Path) -> tuple[dict | None, str | None]:
     """``(facts|None, hold_reason|None)`` of the git checkout holding ``root``."""
     from memvane.wiki.lifecycle import git_branch_safety
@@ -594,7 +604,7 @@ def _apply_window(root, wiki_root, selected, config, window, infos, lineage, all
                     if not _recently_refreshed(refreshed, key, revision["sha256"], now):
                         _add_change(changed_files, root, revision, revision["sha256"], "deleted")
                         pending_refresh[key] = revision["sha256"]
-                elif outcome == "held_branch":
+                elif outcome in ("held_branch", "held_ownership"):
                     result["held"] += 1
                 elif outcome != "retired":
                     result["undecidable"] += 1
@@ -697,6 +707,7 @@ def run(cwd: str, *, now=None) -> dict:
                                 lambda rel: inspect_card(wiki_root / rel, root, allow_roots, known, label))
     result["judged"] = len(infos)
     lineage = hold_invisible_sources(infos, wiki_root, root, facts, git_hold)
+    hold_unproved_ownership(infos, wiki_root, root)
     verdict = guard_verdict(infos)
     if verdict["tripped"]:
         result["guard"] = {key: value for key, value in verdict.items() if key != "tripped"}

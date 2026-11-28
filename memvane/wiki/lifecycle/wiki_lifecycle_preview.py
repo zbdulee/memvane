@@ -47,8 +47,9 @@ def dry_run(cwd: str, *, now=None) -> dict:
         from memvane.wiki.lifecycle import git_branch_safety
         report["gitSkip"] = ("linked_worktree" if facts["linked"]
                              else git_branch_safety.operation_in_progress(facts))
-    lifecycle.hold_invisible_sources({page.relative_to(wiki_root).as_posix(): info for page, info in infos.items()},
-                                     wiki_root, root, facts, git_hold)
+    by_rel = {page.relative_to(wiki_root).as_posix(): info for page, info in infos.items()}
+    lifecycle.hold_invisible_sources(by_rel, wiki_root, root, facts, git_hold)
+    lifecycle.hold_unproved_ownership(by_rel, wiki_root, root)
     counts = report["counts"]
     reasons = report["undecidableReasons"]
     names = {lifecycle.KEEP: "keep", lifecycle.BACKFILL: "backfill", lifecycle.MISSING: "missing",

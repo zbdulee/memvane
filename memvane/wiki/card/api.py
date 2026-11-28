@@ -42,9 +42,9 @@ def resolve_existing_source(raw_path, project_root, allow_roots):
     from memvane.wiki.card.wiki_card import resolve_existing_source as implementation
     return implementation(raw_path, project_root, allow_roots)
 
-def insert_source_revisions(path, revisions):
+def insert_source_revisions(path, revisions, *, expected_text=None, publish=None):
     from memvane.wiki.card.source_revisions import insert_source_revisions as implementation
-    return implementation(path, revisions)
+    return implementation(path, revisions, expected_text=expected_text, publish=publish)
 
 def archive_card(root, card, text, proof_hash):
     from memvane.wiki.card.archive import archive_card as implementation

@@ -1,7 +1,10 @@
 """Recoverable selected-wiki retirement after a proved raw source deletion."""
 from __future__ import annotations
 
+from contextlib import nullcontext
+import hashlib
 import os
+import sqlite3
 import stat
 import time
 from pathlib import Path
@@ -13,6 +16,7 @@ from memvane.wiki.card import api as wiki_card
 from memvane.wiki.workspace import api as workspace_files
 from memvane.wiki.workspace import api as wiki_selected_laya
 from memvane.wiki.card import api as yaml_scalars
+from memvane.wiki.pipeline import api as pipeline
 from memvane.settings.api import is_wiki_meta_page
 
 from memvane.wiki.card.types import AUTO_START_RE, FRONTMATTER_RE
@@ -24,18 +28,6 @@ MAX_CARD_BYTES = 5_000_000
 SCAN_SECONDS = 60.0
 
 
-
-
-def _is_auto_writable_page(path: Path):
-    try:
-        return wiki_card.auto_writable_text(path.read_text(encoding="utf-8"))
-    except OSError:
-        return False, ["unreadable_target"]
-
-
-@workspace_files.guard_path
-def _insert_source_revisions(path: Path, revisions: list) -> bool:
-    return wiki_card.insert_source_revisions(path, revisions)
 
 
 _LINEAGE_CACHE: dict = {}
@@ -213,6 +205,7 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
         retiring = []
         shared_cards = []
         observed = []
+        ownership_blockers = []
         for card in cards:
             if time.monotonic() >= deadline:
                 return deadline_hit
@@ -225,7 +218,7 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
             info = card.stat()
             if info.st_size > MAX_CARD_BYTES:
                 return {'state': 'blocked', 'survivors': []}
-            text = card.read_text(encoding='utf-8')
+            text = card.read_bytes().decode('utf-8')
             if not wiki_card.card_sources_allowed(text, ()):
                 continue
             match = FRONTMATTER_RE.match(text)
@@ -240,12 +233,14 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
             if not any(item is not None and key(item) == deleted
                        for item in normalized):
                 continue
-            writable, findings = _is_auto_writable_page(card)
+            writable, findings = wiki_card.auto_writable_text(text)
             if not writable and 'non_qmd_created_by' in findings:
                 # A human-maintained page is not owned by this retirement flow.
                 continue
             if not writable or any(item is None for item in normalized):
                 return {'state': 'blocked', 'survivors': []}
+            if not pipeline.card_image_matches(root, card, text):
+                ownership_blockers.append((card, 'card_image_unproved'))
             if len(normalized) > 1:
                 shared_cards.append((card, text, normalized))
                 continue
@@ -253,11 +248,13 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
 
         citing = retiring + [(card, text) for card, text, _ in shared_cards]
         blockers = _lineage_blockers(lineage, rel, [card for card, _ in citing])
-        if lineage is not None:
+        if lineage is not None or ownership_blockers:
             # The whole bundle stays while any card holds; name those cards.
-            _log_held_change(root, selected, rel, citing, blockers, wiki_root)
+            _log_held_change(root, selected, rel, citing, blockers or ownership_blockers, wiki_root)
         if blockers:
             return {'state': 'held_branch', 'survivors': [], 'reason': blockers[0][1]}
+        if ownership_blockers:
+            return {'state': 'held_ownership', 'survivors': [], 'reason': 'card_image_unproved'}
         pending = _uncovered_shared_cards(root, wiki_root, selected, shared_cards, observed,
                                           retiring, key, deleted, deadline)
         if pending is not None:
@@ -270,8 +267,10 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
                 break
             before = card.lstat()
             if (not stat.S_ISREG(before.st_mode) or card.is_symlink()
-                    or card.read_text(encoding='utf-8') != text):
+                    or card.read_bytes() != text.encode('utf-8')):
                 return {'state': 'blocked', 'survivors': []}
+            if not pipeline.card_image_matches(root, card, text):
+                return {'state': 'held_ownership', 'survivors': []}
             if not archive_card(root, card, text, prior_hash):
                 return {'state': 'blocked', 'survivors': []}
             after = card.lstat()
@@ -341,28 +340,26 @@ def _unlink_owned(root, wiki_root, selected, card, expected, *, archive_hash, ac
                 or card.resolve() != card or before.st_size > MAX_CARD_BYTES):
             return 'blocked'
         try:
-            if action == 'deleted':
-                with card.open('rb') as handle:
-                    data = handle.read(MAX_CARD_BYTES + 1)
-                if len(data) > MAX_CARD_BYTES:
-                    return 'blocked'
-                text = data.decode('utf-8')
-            else:
-                text = card.read_text(encoding='utf-8')
+            with card.open('rb') as handle:
+                data = handle.read(MAX_CARD_BYTES + 1)
+            if len(data) > MAX_CARD_BYTES:
+                return 'blocked'
+            text = data.decode('utf-8')
         except (OSError, UnicodeDecodeError):
             return 'blocked'
         if text != expected:
             return 'changed'
         if not wiki_card.card_sources_allowed(text, ()):
             return 'blocked'
-        if not wiki_card.auto_writable_text(text)[0]:
+        if not wiki_card.auto_writable_text(text, automatic_source=action == 'deleted')[0]:
+            return 'blocked'
+        if not pipeline.card_image_matches(root, card, text):
             return 'blocked'
         if allowed is not None and not allowed():
             return 'held'
         if archive_hash is not None and not archive_card(root, card, text, archive_hash):
             return 'blocked'
         if action == 'deleted':
-            from memvane.wiki.pipeline import api as pipeline
             target = card.relative_to(root).as_posix()
             revisions = wiki_card.card_revisions(text)
             # Checked: deleting without a durable receipt permits another paid extraction.
@@ -457,7 +454,8 @@ def record_source_revisions(root: Path, wiki_root: Path, selected, card: Path,
                 or card.resolve() != card or info.st_size > MAX_CARD_BYTES):
             return 'blocked'
         try:
-            text = card.read_text(encoding='utf-8')
+            raw = card.read_bytes()
+            text = raw.decode('utf-8')
         except (OSError, UnicodeDecodeError):
             return 'blocked'
         if not wiki_card.card_sources_allowed(text, ()):
@@ -466,6 +464,12 @@ def record_source_revisions(root: Path, wiki_root: Path, selected, card: Path,
             return 'changed'
         if not wiki_card.auto_writable_text(text)[0]:
             return 'blocked'
-        if not _insert_source_revisions(card, revisions):
+        def publish(patched):
+            return pipeline.publish_card(root, wiki_root, subpath, patched, lock_context=nullcontext,
+                                         expected_target_sha=hashlib.sha256(raw).hexdigest()).state == 'published'
+        try:
+            if not wiki_card.insert_source_revisions(card, revisions, expected_text=text, publish=publish):
+                return 'blocked'
+        except (OSError, ValueError, sqlite3.Error):
             return 'blocked'
     return 'recorded'

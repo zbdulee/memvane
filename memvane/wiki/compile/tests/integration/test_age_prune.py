@@ -197,10 +197,10 @@ class AgePrune(FixtureCase):
             for age in (730, 731):
                 report = lifecycle.dry_run(str(self.root), now=BASE + timedelta(days=age))
                 reports.append((report['cards'], report['prune']['candidates'], report['prune']['wouldDelete']))
-            self.assertEqual(reports, [(10_001, 0, 0), (10_001, 10_001, 1)])
+            self.assertEqual(reports, [(10_001, 0, 0), (10_001, 1, 1)])
             result = self.lifecycle(731)
             self.assertEqual((result['pruned'], result['cards']), (1, 10_000))
-            # Same ``updated`` everywhere: the path breaks the tie (``topic-0`` < ``topic-copy-*``).
+            # The writer owns the original path. Copies count toward the limit but have no ownership proof.
             self.assertEqual(self.pruned(), ['topic-0'])
             self.assertEqual(self.lifecycle(731)['pruned'], 0)
 
@@ -275,6 +275,58 @@ class AgePrune(FixtureCase):
                          (1, 4, 1))
         self.assertEqual(self.pruned(), ['topic-0'])
         self.assertIn('pending', self.cards())
+
+    def test_prune_preserves_a_human_managed_body_edit_without_verification(self):
+        self.config['compile']['verify']['enabled'] = False
+        self.cards_of(5, step=1, verify=False)
+        card = self.path('topic-0')
+        text = card.read_text(encoding='utf-8')
+        card.write_text(text.replace('Durable decision about topic 0.', 'Human revision.'), encoding='utf-8')
+        self.assertEqual(self.open_rows(), [])
+        self.assertEqual(self.lifecycle(735)['pruned'], 1)
+        self.assertEqual(self.pruned(), ['topic-1'])
+        self.assertIn('Human revision.', card.read_text(encoding='utf-8'))
+
+    def test_prune_preserves_a_human_title_edit_of_a_verified_card(self):
+        self.cards_of(5, step=1)
+        card = self.path('topic-0')
+        text = card.read_text(encoding='utf-8')
+        self.assertIn('verifiedBodyHash:', text)
+        card.write_text(text.replace('Topic 0', 'Human title', 1), encoding='utf-8')
+        self.assertEqual(self.lifecycle(735)['pruned'], 1)
+        self.assertEqual(self.pruned(), ['topic-1'])
+        self.assertIn('Human title', card.read_text(encoding='utf-8'))
+
+    def test_prune_preserves_human_frontmatter_after_a_product_rewrite(self):
+        self.cards_of(5, step=1)
+        card = self.path('topic-0')
+        text = card.read_text(encoding='utf-8')
+        card.write_text(text.replace('Topic 0', 'Human title', 1), encoding='utf-8')
+        rel = 'docs/topic-0.md'
+        self.project.write_note(rel, 'The source now documents a new decision.\n')
+        self.assertEqual(self.compile(rel, 'Human title', day=10)[0][:2], (True, False))
+        self.verified_on = BASE + timedelta(days=10)
+        self.run_verify()
+        before = card.read_bytes()
+        self.assertIn(b'updated: 2024-01-11', before)
+        self.assertIn(b'Human title', before)
+        with mock.patch.object(lifecycle_types, 'PRUNE_CARD_LIMIT', 0):
+            self.assertEqual(self.lifecycle(741)['pruned'], 4)
+        self.assertEqual(self.cards(), ['topic-0'])
+        self.assertEqual(card.read_bytes(), before)
+
+    def test_source_retirement_preserves_a_human_title_edit(self):
+        self.cards_of(1)
+        card = self.path('topic-0')
+        text = card.read_text(encoding='utf-8')
+        card.write_text(text.replace('Topic 0', 'Human title', 1), encoding='utf-8')
+        rel = 'docs/topic-0.md'
+        revision = self.project.revision(self.root / rel)
+        (self.root / rel).unlink()
+        result = lifecycle.retire_deleted_source(self.root, self.config, self.bound, self.project.raw_name,
+                                                 rel, revision['sha256'])
+        self.assertEqual((result['state'], self.cards(), self.archived()),
+                         ('held_ownership', ['topic-0'], []))
 
     def test_at_most_max_prune_per_run_cards_a_run(self):
         self.cards_of(9, step=1)

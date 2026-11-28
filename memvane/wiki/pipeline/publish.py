@@ -181,7 +181,13 @@ def _cas_matches(live_sha: str | None, expected_target_sha: str | None) -> bool:
     return live_sha == expected_target_sha
 
 
+def _image_path(root: Path, target: Path) -> str | None:
+    root = root.resolve()
+    return target.relative_to(root).as_posix() if target.is_relative_to(root) else None
+
+
 def _apply(store, tx_id: str, rel: str, temp_path: Path, target: Path, temp_sha: str,
+           image_path: str | None,
            expected: str | None, audit_kind: str | None, audit_payload: dict | None) -> PublishOutcome:
     live = _sha256_file(target)
     live_sha = live[1] if live is not None else None
@@ -220,11 +226,15 @@ def _apply(store, tx_id: str, rel: str, temp_path: Path, target: Path, temp_sha:
         state = _settle_exchange(temp_path, target, expected)
     if state == 'published':
         if expected is None:
-            store.finish_publish_txn(tx_id, 'published', audit_kind=audit_kind, audit_payload=audit_payload)
+            image = (image_path, None) if image_path else None
+            store.finish_publish_txn(tx_id, 'published', audit_kind=audit_kind, audit_payload=audit_payload,
+                                     card_image=image)
         else:
             # The temp name holds the displaced card the CAS matched.
+            displaced = _sha256_file(temp_path)
+            image = (image_path, displaced[0]) if image_path and displaced and displaced[1] == expected else None
             _finish_then_drop_temp(store, tx_id, 'published', temp_path,
-                                   audit_kind=audit_kind, audit_payload=audit_payload)
+                                   audit_kind=audit_kind, audit_payload=audit_payload, card_image=image)
         return PublishOutcome(tx_id, rel, 'published', live_sha=temp_sha, displaced_sha=expected)
     _finish_then_drop_temp(store, tx_id, state, temp_path)
     current = _sha256_file(target)
@@ -268,7 +278,7 @@ def publish_card(project_root: Path | str, wiki_root: Path | str, target_path: P
                 _finish_then_drop_temp(store, resolved_tx, 'aborted', temp_path)
                 return PublishOutcome(resolved_tx, rel, 'aborted', displaced_sha=expected_target_sha)
             return _apply(store, resolved_tx, rel, temp_path, target, temp_sha,
-                          expected_target_sha, audit_kind, audit_payload)
+                          _image_path(root, target), expected_target_sha, audit_kind, audit_payload)
 
 
 def recover_publishes(project_root: Path | str, wiki_root: Path | str, *,
@@ -290,7 +300,7 @@ def recover_publishes(project_root: Path | str, wiki_root: Path | str, *,
         with locks:
             for row in pending:
                 try:
-                    outcomes.append(_recover_one(store, wiki, row))
+                    outcomes.append(_recover_one(store, root, wiki, row))
                 except (PipelineError, OSError) as exc:
                     store.finish_publish_txn(row['tx_id'], 'aborted')
                     outcomes.append(PublishOutcome(
@@ -364,7 +374,7 @@ def _sweep_orphan_temps(store, wiki: Path) -> int:
     return removed
 
 
-def _recover_one(store, wiki: Path, row: dict) -> PublishOutcome:
+def _recover_one(store, root: Path, wiki: Path, row: dict) -> PublishOutcome:
     tx_id = row['tx_id']
     target, rel = _validate_target(wiki, row['target_path'])
     temp_path = target.with_name(row['temp_name'])
@@ -373,14 +383,16 @@ def _recover_one(store, wiki: Path, row: dict) -> PublishOutcome:
     live = _sha256_file(target)
     live_sha = live[1] if live is not None else None
     ours = (row['temp_ino'], row['temp_sha'])
+    image_path = _image_path(root, target)
 
     if temp_info is not None and temp_info == ours:
         # Stopped before the rename or exchange.
-        return _apply(store, tx_id, rel, temp_path, target, row['temp_sha'], expected, None, None)
+        return _apply(store, tx_id, rel, temp_path, target, row['temp_sha'], image_path, expected, None, None)
     if temp_info is not None and live == ours and expected is not None:
         # Stopped after the exchange: the temp name holds the displaced file.
         state = _settle_exchange(temp_path, target, expected)
-        _finish_then_drop_temp(store, tx_id, state, temp_path)
+        image = (image_path, temp_info[0]) if image_path and temp_info[1] == expected else None
+        _finish_then_drop_temp(store, tx_id, state, temp_path, card_image=image)
         current = _sha256_file(target)
         return PublishOutcome(tx_id, rel, state, live_sha=current[1] if current else None, displaced_sha=expected)
     if temp_info is not None:
@@ -388,7 +400,8 @@ def _recover_one(store, wiki: Path, row: dict) -> PublishOutcome:
         store.finish_publish_txn(tx_id, 'aborted')
         return PublishOutcome(tx_id, rel, 'aborted', live_sha=live_sha, displaced_sha=expected)
     if live_sha == row['temp_sha']:
-        store.finish_publish_txn(tx_id, 'published')
+        image = (image_path, None) if live == ours and expected is None and image_path else None
+        store.finish_publish_txn(tx_id, 'published', card_image=image)
         return PublishOutcome(tx_id, rel, 'published', live_sha=live_sha, displaced_sha=expected)
     # Renamed, then a person edited or deleted the card: never overwrite or recreate it.
     store.finish_publish_txn(tx_id, 'published_user_edited')

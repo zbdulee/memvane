@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import time
 
-from memvane.wiki.pipeline.types import DEDUP_STATES, SUPPRESSION_KINDS, PipelineError
+from memvane.wiki.pipeline.types import CARD_IMAGE_KIND, DEDUP_STATES, SUPPRESSION_KINDS, PipelineError
 
 
 def _dumps(value: object) -> str:
@@ -38,6 +38,26 @@ def insert_generation(cur, row: dict, origin_key: str | None, now: int) -> int:
          _dumps(row), origin_key, now),
     )
     return cur.rowcount
+
+
+def remember_card_image(cur, image: tuple[str, int | None], publish, now: int) -> None:
+    """Extend product ownership only from creation or a proved predecessor."""
+    key, predecessor = image
+    expected = publish['expected_target_sha']
+    if expected is not None:
+        row = cur.execute(
+            'SELECT body_hash, payload_json FROM suppressions WHERE kind = ? AND key = ?',
+            (CARD_IMAGE_KIND, key),
+        ).fetchone()
+        if (predecessor is None or row is None or row['body_hash'] != expected
+                or _loads(row['payload_json']) != {'inode': predecessor}):
+            return
+    cur.execute(
+        'INSERT INTO suppressions(kind, key, body_hash, payload_json, updated_ns) VALUES(?, ?, ?, ?, ?) '
+        'ON CONFLICT(kind, key) DO UPDATE SET body_hash = excluded.body_hash, '
+        'payload_json = excluded.payload_json, updated_ns = excluded.updated_ns',
+        (CARD_IMAGE_KIND, key, publish['temp_sha'], _dumps({'inode': publish['temp_ino']}), now),
+    )
 
 
 class DecisionLedgerMixin:

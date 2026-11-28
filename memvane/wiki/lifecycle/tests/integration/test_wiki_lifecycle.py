@@ -98,10 +98,7 @@ class WikiLifecycle(FixtureCase):
             lines += ['  - ' + item for item in yaml_scalars.dump_source_revisions(list(revisions))]
         lines += ['---', '', '<!-- qmd:auto:start id="main" sourceHash="a" -->', '## Summary',
                   'fact from ' + name, '<!-- qmd:auto:end -->', '']
-        path = self.wiki / folder / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('\n'.join(lines), encoding='utf-8')
-        return path
+        return self.project.publish_card_text(folder + '/' + name, '\n'.join(lines))
 
     def run_lifecycle(self, selected='default'):
         bound = self.selected if selected == 'default' else selected
