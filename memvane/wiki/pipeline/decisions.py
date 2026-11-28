@@ -49,8 +49,19 @@ def remember_card_image(cur, image: tuple[str, int | None], publish, now: int) -
             'SELECT body_hash, payload_json FROM suppressions WHERE kind = ? AND key = ?',
             (CARD_IMAGE_KIND, key),
         ).fetchone()
-        if (predecessor is None or row is None or row['body_hash'] != expected
-                or _loads(row['payload_json']) != {'inode': predecessor}):
+        if predecessor is None:
+            return
+        if row is None:
+            # A retained release transaction can prove the exact initial
+            # inode and bytes that this writer replaced.
+            initial = cur.execute(
+                "SELECT 1 FROM publish_txns WHERE target_path = ? AND state = 'published' "
+                'AND expected_target_sha IS NULL AND temp_ino = ? AND temp_sha = ? LIMIT 1',
+                (publish['target_path'], predecessor, expected),
+            ).fetchone()
+            if initial is None:
+                return
+        elif row['body_hash'] != expected or _loads(row['payload_json']) != {'inode': predecessor}:
             return
     cur.execute(
         'INSERT INTO suppressions(kind, key, body_hash, payload_json, updated_ns) VALUES(?, ?, ?, ?, ?) '

@@ -12,6 +12,11 @@ def open_pipeline(project_root, *, readonly=False, timeout_ms=None):
     return implementation(project_root, readonly=readonly, timeout_ms=timeout_ms)
 
 
+def open_pipeline_preview(project_root):
+    from memvane.wiki.pipeline.store import open_pipeline_preview as implementation
+    return implementation(project_root)
+
+
 def pipeline_db_path_in(compile_dir):
     from pathlib import Path
     from memvane.wiki.pipeline.types import DB_NAME

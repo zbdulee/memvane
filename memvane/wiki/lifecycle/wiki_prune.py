@@ -77,17 +77,19 @@ def _read_card(page: Path, max_bytes: int) -> str | None:
         return None
 
 
-def open_verify_targets(root: Path) -> set[str]:
+def open_verify_targets(root: Path, *, store=None) -> set[str]:
     """Project-relative ``targetPath`` of every queued or claimed verify row.
 
     An absent ledger has none. A ledger that exists but cannot be read raises
     ``LedgerUnavailable``: the caller prunes nothing.
     """
     try:
-        if not pipeline.pipeline_db_path(root).exists():
-            return set()
-        with pipeline.open_pipeline(root, readonly=True) as store:
-            rows = store.open_verify_jobs()
+        if store is None:
+            if not pipeline.pipeline_db_path(root).exists():
+                return set()
+            with pipeline.open_pipeline(root, readonly=True) as ledger:
+                return open_verify_targets(root, store=ledger)
+        rows = store.open_verify_jobs()
     except Exception as exc:  # noqa: BLE001 - any ledger failure stops the pass
         raise LedgerUnavailable(type(exc).__name__) from exc
     return {row['payload'].get('targetPath') for row in rows
@@ -214,14 +216,16 @@ def run_step(root: Path, wiki_root: Path, selected, pages: list[Path], *, deadli
 
 
 def report(root: Path, wiki_root: Path, pages: list[Path], *, max_bytes: int,
-           now: date | None = None) -> dict:
+           now: date | None = None, preview_store=None) -> dict:
     """Read-only prune census for ``dry_run``: candidates and how many a run would delete."""
     result = {'cards': len(pages), 'limit': lifecycle_types.PRUNE_CARD_LIMIT, 'ageDays': lifecycle_types.PRUNE_AGE_DAYS,
               'perRun': lifecycle_types.MAX_PRUNE_PER_RUN, 'candidates': 0, 'verifyHeld': 0, 'wouldDelete': 0}
-    if len(pages) <= lifecycle_types.PRUNE_CARD_LIMIT:
+    if len(pages) <= lifecycle_types.PRUNE_CARD_LIMIT or preview_store is None:
         return result
     try:
-        found, held, hold = candidates(root, wiki_root, pages, now=now, max_bytes=max_bytes)
+        open_targets = open_verify_targets(root, store=preview_store)
+        found, held, hold = _collect_candidates(root, wiki_root, pages, open_targets, now or today(),
+                                                max_bytes, preview_store)
     except LedgerUnavailable as exc:
         result['ledger'] = 'unavailable:' + str(exc)
         return result

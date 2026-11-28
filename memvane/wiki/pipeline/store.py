@@ -5,7 +5,10 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
+import stat
+import tempfile
 import time
 import uuid
 
@@ -560,7 +563,8 @@ class PipelineStore(DecisionLedgerMixin, JobQueueMixin, VerifyQueueMixin, Retent
             changed = cur.rowcount > 0
             if changed and state in ('published', 'published_user_edited'):
                 row = cur.execute(
-                    'SELECT generation_json, temp_sha, temp_ino, expected_target_sha FROM publish_txns WHERE tx_id = ?',
+                    'SELECT generation_json, target_path, temp_sha, temp_ino, expected_target_sha '
+                    'FROM publish_txns WHERE tx_id = ?',
                     (tx_id,),
                 ).fetchone()
                 generation = _loads(row['generation_json'], None) if row else None
@@ -613,3 +617,45 @@ def open_pipeline_dir(compile_dir: Path | str, *, readonly: bool = False,
         raise PipelineError('unsafe_pipeline_path')
     effective_timeout = WORKER_BUSY_TIMEOUT_MS if timeout_ms is None else int(timeout_ms)
     return PipelineStore(db_path, readonly=readonly, timeout_ms=effective_timeout)
+
+
+def _preview_stamp(path: Path):
+    _check_no_symlink(path)
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise PipelineError('unsafe_pipeline_path')
+    return info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@contextmanager
+def open_pipeline_preview(root: Path):
+    """Read a private snapshot so SQLite never creates sidecars in the project."""
+    source = pipeline_db_path(root)
+    sources = [source, source.with_name(source.name + '-wal')]
+    with tempfile.TemporaryDirectory(prefix='wiki-preview-') as tmp:
+        scratch = Path(tmp).resolve()
+        for _ in range(2):
+            before = [_preview_stamp(path) for path in sources]
+            if before[0] is None:
+                raise FileNotFoundError(source)
+            try:
+                for path, stamp in zip(sources, before):
+                    copy = scratch / path.name
+                    if stamp is None:
+                        copy.unlink(missing_ok=True)
+                    else:
+                        flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0)
+                        with os.fdopen(os.open(path, flags), 'rb') as reader, copy.open('wb') as writer:
+                            shutil.copyfileobj(reader, writer)
+                        copy.chmod(0o600)
+            except FileNotFoundError:
+                continue
+            if before == [_preview_stamp(path) for path in sources]:
+                break
+        else:
+            raise PipelineError('pipeline_preview_changed')
+        with open_pipeline_dir(scratch, readonly=True) as ledger:
+            yield ledger

@@ -434,13 +434,12 @@ def guard_verdict(infos: dict) -> dict:
     return verdict
 
 
-def hold_unproved_ownership(infos: dict, wiki_root: Path, root: Path) -> None:
+def hold_unproved_ownership(infos: dict, wiki_root: Path, image_matches) -> None:
     """Keep possible retirement candidates whose current image lacks writer proof."""
-    from memvane.wiki.pipeline import api as pipeline
     for rel, info in infos.items():
         if info is None or info["state"] not in (MISSING, LEGACY_MISSING, UNPROVEN):
             continue
-        if not pipeline.card_image_matches(root, wiki_root / rel, info["text"]):
+        if not image_matches(wiki_root / rel, info["text"]):
             info.update(state=HELD, heldFrom=info["state"], reason="card_image_unproved")
 
 
@@ -707,7 +706,8 @@ def run(cwd: str, *, now=None) -> dict:
                                 lambda rel: inspect_card(wiki_root / rel, root, allow_roots, known, label))
     result["judged"] = len(infos)
     lineage = hold_invisible_sources(infos, wiki_root, root, facts, git_hold)
-    hold_unproved_ownership(infos, wiki_root, root)
+    from memvane.wiki.pipeline import api as pipeline
+    hold_unproved_ownership(infos, wiki_root, lambda card, text: pipeline.card_image_matches(root, card, text))
     verdict = guard_verdict(infos)
     if verdict["tripped"]:
         result["guard"] = {key: value for key, value in verdict.items() if key != "tripped"}

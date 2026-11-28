@@ -71,7 +71,7 @@ class DeletedSourceRetirement(RetireFixture):
             original = card.read_bytes()
             from memvane.wiki.lifecycle import wiki_lifecycle
             self.assertIsNone(wiki_lifecycle.inspect_card(card, self.root, [self.root]))
-            self.assertEqual(self.run_retire(rel=special), ('held_ownership', 0))
+            self.assertEqual(self.run_retire(rel=special), ('blocked', 0))
             digest = hashlib.sha256(original).hexdigest()
             with patch.object(workspace, 'recheck'):
                 self.assertEqual(retire.retire_card(self.root, self.wiki.parent, self.selected, card, original.decode(), digest), 'blocked')

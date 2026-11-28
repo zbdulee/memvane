@@ -1,9 +1,28 @@
 """Read-only lifecycle census."""
 from pathlib import Path
+import sqlite3
 
 from memvane.settings import api as qmd_config
 from memvane.wiki.card import api as wc
 from memvane.wiki.lifecycle import wiki_lifecycle as lifecycle
+from memvane.wiki.pipeline import api as pipeline
+
+
+def _preview_ownership(report, root, wiki_root, pages, infos, now):
+    from memvane.wiki.lifecycle import wiki_prune
+    try:
+        with pipeline.open_pipeline_preview(root) as store:
+            report["prune"] = wiki_prune.report(root, wiki_root, pages, max_bytes=lifecycle.MAX_CARD_BYTES,
+                                                now=now, preview_store=store)
+            lifecycle.hold_unproved_ownership(
+                infos, wiki_root, lambda card, text: pipeline.card_image_matches(root, card, text, store=store))
+        return
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, sqlite3.Error):
+        report["pruneLedger"] = "unavailable"
+    report["prune"] = wiki_prune.report(root, wiki_root, pages, max_bytes=lifecycle.MAX_CARD_BYTES, now=now)
+    lifecycle.hold_unproved_ownership(infos, wiki_root, lambda card, text: False)
 
 
 def dry_run(cwd: str, *, now=None) -> dict:
@@ -35,9 +54,6 @@ def dry_run(cwd: str, *, now=None) -> dict:
         return report
     pages = lifecycle.card_paths(wiki_root)
     report["cards"] = len(pages)
-    from memvane.wiki.lifecycle import wiki_prune
-    # The prune a run would do first; the counts below are over every card before it.
-    report["prune"] = wiki_prune.report(root, wiki_root, pages, max_bytes=lifecycle.MAX_CARD_BYTES, now=now)
     allow_roots = wc.allow_roots_of(config)
     known = lifecycle.known_collections(config)
     label = qmd_config.resolver(root, config)
@@ -49,7 +65,7 @@ def dry_run(cwd: str, *, now=None) -> dict:
                              else git_branch_safety.operation_in_progress(facts))
     by_rel = {page.relative_to(wiki_root).as_posix(): info for page, info in infos.items()}
     lifecycle.hold_invisible_sources(by_rel, wiki_root, root, facts, git_hold)
-    lifecycle.hold_unproved_ownership(by_rel, wiki_root, root)
+    _preview_ownership(report, root, wiki_root, pages, by_rel, now)
     counts = report["counts"]
     reasons = report["undecidableReasons"]
     names = {lifecycle.KEEP: "keep", lifecycle.BACKFILL: "backfill", lifecycle.MISSING: "missing",
