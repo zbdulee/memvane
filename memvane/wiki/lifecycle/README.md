@@ -2,14 +2,38 @@
 
 삭제된 source의 증명과 카드 퇴역을 다룬다. 관련 상세는 [검수 문서](../verify/README.md)에 있다.
 
-구현: `git_branch_safety.py`, `branch_tips.py`(브랜치 tip의 원문 보유 판정), `wiki_lifecycle.py`, `wiki_lifecycle_request.py`, `wiki_source_retire.py`.
+구현: `git_branch_safety.py`, `branch_tips.py`(브랜치 tip의 원문 보유 판정), `wiki_lifecycle.py`, `wiki_lifecycle_request.py`, `wiki_prune.py`(카드 수 초과 시 나이 정리), `wiki_source_retire.py`.
 
 ## 삭제 판정과 브랜치
 
 원문이 사라진 카드는 git이 HEAD 계보의 삭제를 증명할 때만 퇴역한다(`git_branch_safety.LineageJudge`). HEAD에 병합되지 않은 로컬 브랜치 tip이 원문을 가지면 보류한다(`source_on_other_branch`). 단, HEAD 계보에 그 경로의 삭제 커밋이 있고 원문을 가진 모든 tip이 그 경로를 HEAD와의 모든 merge-base와 같은 entry(mode·type·blob)로 가지면 그 tip들은 근거가 아니다. 삭제 전에 갈라진 스냅샷이고, 병합해도 삭제가 남는다. tip이 원문을 새로 추가했거나 고쳤으면 계속 보류한다. 다른 worktree에 checkout된 tip도 보류한다. 그 checkout에 git이 보지 못하는 미커밋 변경이 있을 수 있다. 퇴역은 이 checkout의 카드 파일만 옮긴다. 옛 브랜치는 자기 커밋의 카드 사본을 유지한다.
 
-흔한 경우는 git 호출 한 번으로 증명한다. 모든 tip에서 `^HEAD`로 거른 `git log --full-history -m`이 그 경로를 바꾼 커밋을 하나도 내지 않으면 모든 tip이 merge-base와 같은 entry를 가진다. 바꾼 커밋이 있으면 그 커밋을 가진 tip만 merge-base를 직접 대조한다. 판정 git 호출은 run deadline(20초) 안에서 돌고, 시간이 바닥나면 보류한다.
+흔한 경우는 git 호출 한 번으로 증명한다. 모든 tip에서 `^HEAD`로 거른 `git log --full-history -m`이 그 경로를 바꾼 커밋을 하나도 내지 않으면 모든 tip이 merge-base와 같은 entry를 가진다. 바꾼 커밋이 있으면 그 커밋을 가진 tip만 merge-base를 직접 대조한다. 판정 git 호출은 git 판정 예산(`git_branch_safety.RUN_BUDGET_SECONDS`, 20초) 안에서 돌고, 시간이 바닥나면 보류한다.
 
 같은 원문을 인용한 카드는 묶어서 판정한다(`wiki_source_retire.retire_deleted_source`). 한 장이라도 보류면 전부 보류한다. 인용 카드가 둘 이상이면 막은 카드마다 `wiki` 활동 이벤트(`outcome: held`)를 남긴다. 같은 원문의 막은 카드 집합이 바뀔 때만 남기고, 마지막으로 남긴 집합은 scan-state 디렉터리의 `<project key>-wiki-held.json`에 둔다. 이 파일은 지워도 다시 만들어지는 파생물이다. 이벤트는 추출기 `logTail`에 들어가지 않는다.
 
 compile worker도 같은 은퇴 writer(`retire_card`)를 쓴다. 원문의 새 revision 추출이 다시 내지 않은 대체 대상 카드를, 다시 쓴 카드가 검수를 통과한 뒤 `superseded_by_revision` 사유로 은퇴시킨다([compile 문서](../compile/README.md)).
+
+## 카드 수와 run 예산
+
+카드 수에는 상한이 없다. 카드가 몇 장이든 lifecycle 판정, 원문 삭제 은퇴, compile의 같은 revision 증명 스캔, supersession 판정, dedup scan이 돈다. 작업량은 시간과 개수로 묶는다.
+
+- lifecycle run은 `types.RUN_SECONDS`(180초) 안에서 돈다. 회전 창(`compile.sourceScan.maxCardsPerScan`, 기본 300장)의 카드를 먼저 판정하고 나머지를 대량 삭제 가드용으로 판정한다. 시간이 다하면 판정한 카드만으로 가드를 계산하고 창을 판정한 카드로 줄인다. 창의 첫 카드는 항상 판정하고 처리하므로 같은 입력에서도 run마다 커서가 나아간다. 창이 카드 전체를 덮어도 커서 다음 카드부터 시작한다.
+- 은퇴는 run당 `MAX_RETIRE_PER_RUN`(25장), 백필은 `MAX_BACKFILL_PER_RUN`(200장), enqueue는 compile wake당 상한으로 묶는다. 상한이나 시간에 걸린 run은 마지막으로 끝낸 카드에 커서를 두고 다음 run이 그다음 카드부터 잇는다.
+- 원문 삭제 은퇴(`retire_deleted_source`)의 위키 전체 스캔은 카드·위키 잠금 아래 `SCAN_SECONDS`(60초) 안에서 돈다. 넘으면 `blocked`이고 호출자는 행을 남기거나 다음 run에 다시 시도한다.
+- 대량 삭제 가드(판정한 카드의 25%이고 3장 초과)는 그대로다. 나이 정리의 삭제는 가드에 세지 않는다.
+
+lifecycle 자식 프로세스 전체는 `LIFECYCLE_SECONDS`(300초) 안에서 lifecycle run과 dedup scan을 함께 돌린다.
+
+## 나이 정리
+
+위키 카드가 `types.PRUNE_CARD_LIMIT`(10,000장)를 넘을 때만 lifecycle run이 판정 전에 나이 정리(`wiki_prune`)를 돌린다. 대상은 기계 카드 중 frontmatter `updated`가 `types.PRUNE_AGE_DAYS`(730일)보다 오래된 카드다.
+
+- 기계 카드: 플러그인 소유(`auto_writable_text`), `triggers`가 모두 자동 source trigger(`post_tool_source`·`post_sync_source`·`session_start_source`), 관리 블록 밖 본문 없음(면책 문구와 HTML 주석 제외), `verifiedBodyHash`가 있으면 `verified`이면서 본문과 일치. `manual`·세션 요약·승인 카드와 사람이 쓰거나 고친 카드는 대상이 아니다.
+- `updated`가 없거나 날짜로 읽을 수 없는 카드, 열린(queued·claimed) verify 행이 가리키는 카드는 제외한다.
+- 가장 오래된 `updated`부터(같으면 경로 순) 지우고, 카드 수가 한도 이하가 되거나 run당 `types.MAX_PRUNE_PER_RUN`(500장)에 닿거나 run 시간이 다하면 멈춘다. 첫 삭제는 항상 시도한다.
+- 삭제는 `wiki_source_retire.delete_card`다. 카드·위키 잠금을 잡고, 판정 때 읽은 바이트를 다시 대조하고, 잠금 아래에서 verify 행을 다시 확인한 뒤 보관 없이 지운다(`retired-wiki/` 사본 없음). 활동 로그에는 `deleted` 한 줄, 사유 `pruned_by_age`를 남긴다. 바이트가 바뀌었으면 `changed`로 남기고 다음 후보로 넘어간다.
+- 정리 뒤 일반 lifecycle 판정은 남은 카드 전체에 항상 돈다.
+- 원장 행은 쓰지도 지우지도 않는다. 원문은 바뀐 뒤에만 compile 큐에 들어가므로(편집 hook, sync, 원문 discovery, lifecycle의 변경 원문) 지운 카드는 그 원문이 다시 바뀔 때만 다시 만들어진다. 같은 원문의 다른 카드가 남아 있으면 같은 바이트의 job은 `already_compiled_revision`으로 끝난다.
+
+읽기 전용 `wiki_lifecycle.dry_run`은 `prune`에 후보 수(`candidates`), verify 행으로 보류한 수(`verifyHeld`), 한 run이 지울 수(`wouldDelete`)를 낸다.

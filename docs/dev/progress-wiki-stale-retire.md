@@ -388,3 +388,98 @@ E = 추출, V = 검수. 유료 열은 첫 시도와 원문이 그대로일 때�
 | `read_adapters._root_state`(신규, `_present` 대체) | `_target_row` | `test_overview_states` |
 
 체크아웃 상태 타입은 `CheckoutViewState`이고 main과 worktree 노드 모두에 붙는다. 이 DTO는 1.x 영속 계약 밖이며 프런트와 백엔드가 한 번들로 함께 배포된다.
+
+## 카드 상한 제거와 초과 정리
+
+### 규칙
+
+- 카드 수 하드 상한이 없다. lifecycle 판정, 원문 삭제 은퇴(`retire_deleted_source`), compile의 같은 revision 증명 스캔(`selected_compiled_revision_card`), `supersession.scan`, dedup scan(`indexed_cards_schema3`)은 카드가 몇 장이든 돈다. 작업량은 시간과 개수로 묶는다: lifecycle run `types.RUN_SECONDS`(180초), 원문 삭제 은퇴 스캔 `SCAN_SECONDS`(60초), 증명 스캔 `SELECTED_PROOF_SECONDS`(30초, 넘으면 증명 없음으로 닫혀 추출), dedup head 읽기 `SCHEMA3_READ_SECONDS`(30초)와 비교 `DEADLINE_SECONDS`(60초). 은퇴 25장·백필 200장·변경 카드 50장 같은 개수 상한과 25% 대량 삭제 가드는 그대로다.
+- 한 run은 deadline을 넘기지 않고, 같은 입력에서도 다음 run에 진척이 있다. lifecycle은 창의 첫 카드를, dedup은 첫 변경 카드를, 나이 정리는 첫 삭제를 항상 시도한다. 시간에 걸린 lifecycle run은 판정한 카드로 창을 줄이고 마지막으로 끝낸 카드에 커서를 둔다. `rotate`는 창이 카드 전체를 덮어도 커서 다음 카드부터 시작한다(전에는 처음부터 시작해 시간에 걸린 run이 매번 같은 카드에 머물렀다).
+- 나이 정리(`wiki_prune`)는 카드가 `PRUNE_CARD_LIMIT`(10,000장)를 넘을 때만 판정 전에 돈다. 대상은 기계 카드(플러그인 소유, 자동 source trigger만, 관리 블록 밖 본문 없음, 검수 지문이 있으면 일치) 중 frontmatter `updated`가 730일보다 오래된 카드다. `updated`가 없거나 읽을 수 없는 카드와 열린 verify 행이 가리키는 카드는 제외한다. 가장 오래된 순(같으면 경로 순)으로 보관 없이 지우고, 10,000장 이하가 되거나 run당 500장에 닿거나 run 시간이 다하면 멈춘다. 지우기 전에 카드·위키 잠금을 잡고 바이트를 재대조하고 verify 행을 다시 본다. 활동 로그 사유는 `pruned_by_age`다. 정리 뒤 일반 lifecycle 판정은 항상 돈다.
+- `updated`는 writer의 frontmatter 파서(`parse_frontmatter`)로 읽는다. recall용 `parse_frontmatter_scalars`는 `updated`를 읽지 않아 실제 writer 카드에서 후보가 0이 된다.
+- 반복 생성 방지: 정리는 원장 행을 쓰거나 지우지 않는다. 원문은 바뀐 뒤에만 compile 큐에 들어간다(편집 hook, sync의 변경 원문, 원문 discovery의 경로·해시 대조, lifecycle의 변경 원문, 1회성 initial backfill cohort). 그래서 같은 원문 바이트로 지운 카드를 다시 만들 job이 생기지 않는다. 같은 원문의 다른 카드가 남아 있으면 같은 바이트 job은 `already_compiled_revision`으로 끝난다. 원문이 바뀌면 다시 만든다.
+
+### 상태 조합표
+
+`PRUNE_CARD_LIMIT`을 낮춰 몇 장으로 10,000장을 대신한다. 카드는 현재 compile writer(`_compile_locked`)가 worker(가짜 host CLI)를 거쳐 쓰고 실제 verify worker가 검수한다. `updated`는 writer의 날짜(`wiki_compile.today`)이고 정리 시계(`wiki_prune.today`)를 앞으로 옮긴다. 시험은 모두 `memvane/wiki/compile/tests/integration/test_age_prune.py`다. 유료는 추출(E) 횟수다.
+
+| # | 상황 | 기대 | 유료 | 시험 |
+|---|---|---|---|---|
+| P1 | 카드 = 한도 | 정리 안 함(`prune` 없음) | 0 | `test_at_the_limit_nothing_is_pruned` |
+| P2 | 카드 = 한도 + 2, 날짜가 다름 | 가장 오래된 2장 완전 삭제, `retired-wiki/` 사본·`retired` 줄 없음, 같은 run에서 판정·enqueue 진행, 다음 run 정리 0 | 0 | `test_over_the_limit_the_oldest_go_until_the_limit_and_the_lifecycle_still_runs` |
+| P3 | `updated` 경과 729·730·731일 | 729·730: 후보 0. 731: 후보 전부, 한도까지 삭제 | 0 | `test_updated_boundary_729_730_731_days` |
+| P4 | 관리 블록 밖 사람 글, 관리 블록 안 편집(검수 지문 불일치), `manual` trigger, `updated` 없음·`someday`·빈 값 | 모두 후보 아님, 바이트 그대로. 기계 카드만 삭제 | 0 | `test_human_edits_manual_and_unreadable_updated_are_never_candidates` |
+| P5 | 가장 오래된 카드에 열린 review 행 | `verifyHeld` 1, 다음 후보 삭제 | 0 | `test_a_card_with_an_open_verify_row_is_held` |
+| P6 | 초과 5장, run당 상한 2 | run마다 2·2·1·0 | 0 | `test_at_most_max_prune_per_run_cards_a_run` |
+| P7 | 판정 뒤 삭제 직전 사람이 저장 | 그 카드 `changed`로 유지, 다음 후보 삭제, 다음부터 후보 아님 | 0 | `test_bytes_changed_right_before_the_delete_keep_the_card` |
+| P8 | 원문 카드 1장 삭제 뒤 같은 바이트 | lifecycle 두 번 enqueue 0, 큐 비어 있음 | 0 | `test_a_pruned_card_is_not_paid_for_again_until_its_source_changes` |
+| P9 | P8 뒤 원문 변경 | 다음 job이 추출, 카드 다시 생김 | E1 | 같은 시험 |
+| P10 | 형제 카드가 남은 원문의 같은 바이트 job | `already_compiled_revision` | 0 | `test_a_same_bytes_job_after_a_partial_prune_is_proven_by_the_surviving_card` |
+| P11 | 두 번째 삭제 직전 중단 | 첫 삭제만 남음. 다음 run이 다시 세어 한도까지만 지움(초과 삭제 없음) | 0 | `test_an_interrupted_pass_resumes_without_overshooting_the_limit` |
+| P12 | 실제 한도, writer 카드 사본 10,001장 | 730일: 후보 0. 731일: 후보 10,001, 1장 삭제, 다음 run 0 | 0 | `test_10001_writer_cards_prune_exactly_one_at_the_real_limit` |
+| P13 | 실제 상수와 `plan` | 10,000→0, 10,001→1, 초과 600→500 | – | `test_the_real_limits_and_plan` |
+
+삭제와 활동 로그 사이의 중단은 카드가 없고 로그 줄만 빠진 상태다(분류 3: 판정이 읽지 않는 로그). 다음 run은 카드 수를 다시 세므로 결과가 같다.
+
+lifecycle 쪽 칸(`memvane/wiki/lifecycle/tests/integration/test_wiki_lifecycle.py`): 옛 상한 2,048장을 넘는 2,050장도 판정·은퇴(`test_a_wiki_over_the_old_card_ceiling_is_judged_and_retires`), 시간을 넘긴 run도 카드 한 장씩 진행(`test_a_run_past_its_deadline_still_moves_the_cursor_one_card`), 변경 원문 카드 3장에서 시간에 걸린 run의 커서가 `c-0`→`c-1`→`c-2`로 진행(`test_a_deadline_inside_the_window_resumes_at_the_next_card`).
+
+### 호출부 (CodeGraphContext `find_callers`, repo_path=이 worktree, `rg` 보완)
+
+| 기호 | 제품 호출부 | 시험 호출부 |
+|---|---|---|
+| `wiki_lifecycle.rotate` | `wiki_lifecycle.run` 하나 | lifecycle 커서 시험 |
+| `wiki_lifecycle.judge_cards`(신규) | `wiki_lifecycle.run` | 같음 |
+| `wiki_prune.run_step`·`prune`·`report`(신규) | `wiki_lifecycle.run`, `wiki_lifecycle.dry_run` | `test_age_prune.py` |
+| `lifecycle.api.run_pass`·`dry_run`(신규, `wiki_lifecycle.run`·`dry_run` 위임) | 없음(lifecycle 자식은 `wiki_lifecycle.main`) | `test_age_prune.py`(다른 도메인 시험이 공개 api로 부른다) |
+| `wiki_source_retire.delete_card`(신규)·`_unlink_owned` | `wiki_prune.prune` / `retire_card`·`delete_card` | `test_age_prune.py` |
+| `wiki_source_retire.retire_card` | `supersession._settle_one`, `wiki_lifecycle.run`(2곳) | `test_wiki_source_retire.py`, `test_superseded_revision.py` |
+| `wiki_source_retire._record_retired`(`action` 인자 추가, 기본 `retired`) | `retire_deleted_source`, `_unlink_owned` | – |
+| `wiki_compile_worker.selected_compiled_revision_card` | `_reuse_source_revision` | `test_revision_skip.py` |
+| `supersession.scan` | `_reuse_source_revision`, `record_failure`, `record_after`, `_settle_one` | `test_superseded_revision.py` |
+| `wiki_dedup_scan.indexed_cards_schema3` | `wiki_dedup_scan.run` | dedup 시험 |
+| 시험 G1 예외(`v1_guard._TEST_G1_EXCEPTIONS`) | – | `test_age_prune.py`의 `wiki_prune`(정리 시계·`plan`), `wiki_source_retire`(삭제 직전 바이트 변경·중단 주입) |
+| 지운 상수 `card.types.MAX_CARDS`, `MAX_TOTAL_BYTES`, `SELECTED_PROOF_MAX_CARDS`·`_MAX_BYTES`, `MAX_VECTOR_ROWS` | 남은 참조 없음(`rg`) | – |
+
+영속 데이터: 카드 frontmatter(`updated`·`triggers`·`verifiedBodyHash`)의 writer는 `wiki_compile.markdown_page`(출시 1.x writer도 같은 키)와 verify의 상태 갱신이고, 새 reader는 `wiki_prune`이다. 원장은 `verify_jobs`의 열린 행을 `open_verify_jobs`로 읽기만 한다. lifecycle state(`cursor`·`refreshed`) 형식은 그대로다. 카드 frontmatter·원장 DDL·`retired-wiki/`는 바꾸지 않았다.
+
+### 실측 (읽기 전용, 11-28)
+
+새 코드로 `wiki_lifecycle.dry_run`과 변경 원문 카드의 `supersession.citation` 분류를 돌렸다. 원장은 `_query_only_uri`·`query_only`로 열었고 카드·원장·큐·이벤트 로그에 쓰지 않았다. 유료 호출 없음.
+
+| | 대형 설치 | 카나리 |
+|---|---|---|
+| 카드 | 5,942 (위키 24.35MB) | 629 (2.16MB) |
+| dry_run 소요 | 2.4초(재측정 1.9초) | 0.65초 |
+| counts | keep 5,748, changed 186, undecidable 7(`legacy_partial_missing`), manual 1, missing·retire 0 | keep 262, changed 366, missing 1 |
+| held / guard | 0 / 미발동(wouldDelete 0) | 0 / 미발동(wouldDelete 1/629) |
+| 나이 정리 | 한도 이하, 후보 0, 삭제 예정 0 | 한도 이하, 후보 0, 삭제 예정 0 |
+| 변경 원문 | 39개(카드 분류: superseded 88, refreshable 82, protected 16, current 166) | 46개(superseded 349, refreshable 17, current 164) |
+
+대형 설치는 옛 상한(카드 2,048장, 위키 24,000,000바이트)을 모두 넘어 지금까지 lifecycle run이 통째로 건너뛰었고, 증명 스캔과 `supersession.scan`이 닫혀(fail-closed) 같은 revision의 job도 추출했고, 원문 삭제 은퇴는 `blocked`, dedup scan은 용량 오류였다. 상한이 풀리면 다음이 생긴다.
+
+- 은퇴: lifecycle 은퇴 0장(사라진 원문 없음). supersession 은퇴 상한 88장(대체 대상 전부, 비율 가드와 검수 결과에 따라 줄어듦), settle pass당 25장.
+- 재추출: lifecycle이 변경 원문 39개를 enqueue한다. 추출 상한 39회(split 재요청 포함 78회), run당 10회라 최소 4 run. 같은 바이트의 재시도는 `supersession` 기록으로 0회다.
+- 재적재(검수): 상한 279회(원문별 `min(10, 대체·갱신·현재 카드)`의 합).
+- 증명 스캔이 다시 동작해 같은 revision job은 추출 없이 `already_compiled_revision`으로 끝난다. 상한 해제는 이 경로의 유료 호출을 줄인다.
+- dedup scan은 유료 호출이 없다. 쌍은 resolver가 사용자 요청으로 처리한다.
+
+카나리는 옛 상한 아래라 상한 해제로 동작이 바뀌지 않는다.
+
+### store view 상한
+
+`memvane/store/view/view_values.MAX_WIKI_BYTES`(64MiB)는 한 generation의 위키 member 바이트 합 상한이다. 게시 준비(`view_store._wiki_files`)와 FTS·카드 적재 경로에서 넘으면 `generation_too_large`로 그 generation이 실패한다. `store.types.MAX_MEMBERS`(20,000장)도 manifest member 수 상한이다. 대형 설치의 평균 카드(약 4.1KB)로는 약 15,600장에서 64MiB에 닿는다. 나이 정리는 730일 넘은 기계 카드가 있을 때만 10,000장으로 줄이므로, 젊은 카드가 그보다 빨리 늘면 게시가 막힌다. 이번 변경은 이 상한을 고치지 않고 새로 건드리지 않는다. lifecycle·compile·dedup은 위키 파일이나 게시된 generation을 읽기만 하고, dedup의 `eligible_members(limit=None)`는 이미 게시된(따라서 `MAX_MEMBERS` 안의) generation만 읽는다.
+
+### 검사
+
+- WIP 코드(`7eb1aedd`의 `wiki_prune.py`)에서 새 시험 12개 중 10개 실패(red). `updated`를 `parse_frontmatter_scalars`로 읽어 실제 writer 카드의 후보가 0이었다.
+- 칸별 변이(제품 줄을 깨고 해당 시험 실행 후 원복): verify 행 확인 제거 → P5 FAIL, 730일 경계 `<=`→`<` → P3 FAIL, run당 상한 제거 → P6·P13 FAIL, 사람 편집·지문·trigger 판정 제거 → P4·P7 FAIL.
+- `rotate` 수정 전 `test_a_deadline_inside_the_window_resumes_at_the_next_card` FAIL(커서 `c-0` 고정), 수정 뒤 lifecycle 시험 34/34 통과.
+- `npm run test:focused -- memvane/wiki/lifecycle/tests/run.test.mjs memvane/wiki/compile/tests/run.test.mjs memvane/wiki/dedup/tests/run.test.mjs memvane/wiki/verify/tests/run.test.mjs memvane/wiki/pipeline/tests/run.test.mjs tests/structure/static.test.mjs tests/structure/doc-links.test.mjs tests/memvane-naming-guard.test.mjs`: 85/85 통과, Python 시험 546개.
+- `tests/structure/v1_guard.py --strict`: 모든 규칙 0. `--tests --rules G1,G8`: 0. `wiki_lifecycle.py` 852줄(기준 853), `run` 함수 기준 이하.
+- `/usr/bin/python3`(3.9.6)로 바꾼 모듈 import 통과.
+
+### 남은 위험
+
+- 원문 카드가 모두 정리된 뒤 같은 바이트의 job이 worker에 닿으면 증명 카드가 없어 한 번 추출한다. 지금 enqueue 경로는 바뀐 원문만 넣으므로 이 job은 생기지 않는다(P8). 큐에 남아 있던 옛 job은 원문이 바뀐 job이라 재생성이 허용되는 경우다.
+- 나이 정리는 730일 넘은 기계 카드가 없으면 아무것도 지우지 않는다. 카드가 10,000장을 넘어 계속 늘면 store view 상한(64MiB·20,000장)에 닿을 수 있다.
+- 시간 상한은 카드 수가 아니라 시계로 끊는다. 아주 큰 위키에서 증명 스캔이 30초를 넘으면 같은 revision job도 추출한다(fail-closed). 대형 설치 실측은 전체 읽기 0.6~1.7초다.

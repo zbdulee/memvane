@@ -53,22 +53,14 @@ PostToolUse and raw discovery (`laya_wiki_discovery`) also enqueue the
 edited source and `sourceDelete` rows directly; the lifecycle run after an
 edit covers the other cards that cite a changed or deleted source.
 
-Bounds: the wiki has no card-count bound. A run has a wall clock
-(`types.RUN_SECONDS`, inside the child's `LIFECYCLE_SECONDS`): it judges the window's
-cards first and then the rest for the guard, and stops judging at the deadline;
-hashing runs on a rotating window of cards (`compile.sourceScan.
-maxCardsPerScan`, cursor in the sync state dir); retirements are capped per run
-(`MAX_RETIRE_PER_RUN`), backfills by `MAX_BACKFILL_PER_RUN`, and enqueues by
-the compile per-wake cap. A capped or timed-out run stops its cursor at the
-last finished card, so the next session resumes there and the corpus
-converges. The first window card is always judged and handled, so every run
-moves the cursor.
-Age pruning (`wiki_prune`): while the wiki holds more than
-`types.PRUNE_CARD_LIMIT` cards, the run first deletes the oldest untouched
-machine cards (frontmatter `updated` more than `types.PRUNE_AGE_DAYS` days
-old) until the count is back at the limit, at most `types.MAX_PRUNE_PER_RUN`
-per run, with no archive copy. The judgement below then runs on what is left,
-whatever the count.
+Bounds: no card-count bound. A run has a wall clock (`types.RUN_SECONDS`): it
+judges a rotating window of cards (`compile.sourceScan.maxCardsPerScan`, cursor
+in the sync state dir) and then the rest for the guard, and always judges and
+handles the first window card. Retirements (`MAX_RETIRE_PER_RUN`), backfills
+(`MAX_BACKFILL_PER_RUN`) and enqueues (the compile per-wake cap) are capped; a
+capped or timed-out run stops its cursor at the last finished card and the next
+run resumes after it. Age pruning (`wiki_prune`) runs first while the wiki holds
+more than `types.PRUNE_CARD_LIMIT` cards.
 Mass-deletion guard: missing recorded and legacy file sources count. Cards
 without file provenance are excluded from both the numerator and denominator;
 their retirement still uses the per-run cap. When more
@@ -111,7 +103,6 @@ from memvane.wiki.workspace import api as scan_state
 from memvane.settings import api as source_text
 from memvane.wiki.card import api as wc
 from memvane.wiki.card.types import FRONTMATTER_RE, SOURCE_KIND_FILE, SOURCES_INVALID, FRESH, STALE
-from memvane.wiki.card import api as wsm
 from memvane.wiki.lifecycle import types as lifecycle_types
 from memvane.wiki.lifecycle import wiki_source_retire
 
@@ -226,18 +217,29 @@ def count_recall_ineligible(pages: list[Path]) -> int:
 
 
 def rotate(rels: list[str], cursor: str, limit: int) -> list[str]:
-    """`limit` entries after `cursor`, wrapping, so successive runs cover all cards."""
-    if not rels:
-        return []
-    if limit >= len(rels):
-        return rels
-    start = 0
-    if cursor:
-        start = next((index for index, rel in enumerate(rels) if rel > cursor), 0)
-    end = start + limit
-    if end <= len(rels):
-        return rels[start:end]
-    return rels[start:] + rels[:end - len(rels)]
+    """`limit` entries after `cursor`, wrapping, so successive runs cover all cards.
+
+    A window as large as the wiki still starts after `cursor`: a run stopped by
+    its deadline or a cap resumes at the next card instead of the first one.
+    """
+    start = next((index for index, rel in enumerate(rels) if rel > cursor), 0) if cursor else 0
+    return (rels[start:] + rels[:start])[:limit]
+
+
+def judge_cards(rels: list[str], window: list[str], deadline: float, inspect) -> tuple[dict, list[str]]:
+    """`({rel: inspect(rel)}, window)`: the window first, then the rest for the guard, until
+    `deadline` (the first card always, so the cursor moves); a cut narrows the window."""
+    infos = {}
+    in_window = set(window)
+    for rel in window + [rel for rel in rels if rel not in in_window]:
+        if infos and time.monotonic() >= deadline:
+            break
+        infos[rel] = inspect(rel)
+    if len(infos) < len(rels):
+        window = [rel for rel in window if rel in infos]
+        log(f"DEFER: run deadline after judging {len(infos)}/{len(rels)} cards; "
+            f"guard over the judged cards, window {len(window)}")
+    return infos, window
 
 
 def has_revisions_header(block: str) -> bool:
@@ -280,7 +282,7 @@ def inspect_legacy(info: dict, block: str, root: Path, allow_roots: list[Path],
     """
     from memvane.wiki.card import api as wiki_card
 
-    records, parsed = wsm.declared_source_records(block)
+    records, parsed = wc.declared_source_records(block)
     if parsed == SOURCES_INVALID:
         info["state"] = UNDECIDABLE
         info["reason"] = "invalid_sources"
@@ -515,8 +517,7 @@ def run(cwd: str) -> dict:
     deadline = time.monotonic() + lifecycle_types.RUN_SECONDS
     result = {"cards": 0, "examined": 0, "retired": 0, "enqueued": 0, "deferred": 0,
               "kept": 0, "backfilled": 0, "undecidable": 0, "held": 0, "ineligible": 0,
-              "ineligibleMeasured": False, "pruned": 0, "judged": 0,
-              "route": None, "guard": None}
+              "ineligibleMeasured": False, "pruned": 0, "judged": 0, "route": None, "guard": None}
     found = qmd_config.find_project_config(cwd)
     root = Path(found["projectRoot"]).resolve()
     config = found["config"]
@@ -525,7 +526,7 @@ def run(cwd: str) -> dict:
         return result
     compile_cfg = config.get("compile") if isinstance(config.get("compile"), dict) else {}
     scan_cfg = compile_cfg.get("sourceScan") if isinstance(compile_cfg.get("sourceScan"), dict) else {}
-    wiki_root = wsm.wiki_root_of(root, config)
+    wiki_root = wc.wiki_root_of(root, config)
     if wiki_root is None or wiki_root.is_symlink():
         log("ABORT: unsafe wikiPath")
         return result
@@ -568,47 +569,24 @@ def run(cwd: str) -> dict:
     result["route"] = "selected"
 
     from memvane.wiki.lifecycle import wiki_prune
-    limit = lifecycle_types.PRUNE_CARD_LIMIT
-    if len(pages) > limit:
-        pruned = wiki_prune.prune(root, wiki_root, selected, pages,
-                                  deadline_passed=lambda: time.monotonic() >= deadline, log=log,
-                                  max_bytes=MAX_CARD_BYTES)
-        result["prune"] = pruned
-        result["pruned"] = pruned["deleted"]
-        log(f"PRUNE cards={pruned['cards']} limit={pruned['limit']} candidates={pruned['candidates']} "
-            f"planned={pruned['planned']} deleted={pruned['deleted']} verifyHeld={pruned['verifyHeld']} "
-            f"skipped={pruned['skipped']}")
-        if pruned["deleted"]:
-            pages = card_paths(wiki_root)
-            result["cards"] = len(pages)
-        if len(pages) > limit:
-            log(f"PRUNE over limit: {len(pages) - limit} cards above {limit} remain; "
-                f"the judgement below runs on all {len(pages)} cards")
+    pages, pruned = wiki_prune.run_step(root, wiki_root, selected, pages, deadline=deadline, log=log,
+                                        max_bytes=MAX_CARD_BYTES, recount=lambda: card_paths(wiki_root))
+    if pruned is not None:
+        result.update(prune=pruned, pruned=pruned["deleted"], cards=len(pages))
 
-    allow_roots = wsm.allow_roots_of(config)
+    allow_roots = wc.allow_roots_of(config)
     known = known_collections(config)
     rels = [page.relative_to(wiki_root).as_posix() for page in pages]
-    from memvane.settings import api as source_label
-    label = source_label.resolver(root, config)
+    label = source_text.resolver(root, config)
     project_key = scan_state.project_key(str(root), found.get("configPath"))
     state_file = state_path(project_key)
     state = scan_state.read_state(state_file)
     cursor = state.get("cursor") if isinstance(state.get("cursor"), str) else ""
     refreshed = state.get("refreshed") if isinstance(state.get("refreshed"), dict) else {}
     window = rotate(rels, cursor, max_cards(scan_cfg))
-    # The window first, then the rest for the guard. The first card is always
-    # judged so a run past its deadline still moves the cursor.
-    infos = {}
-    in_window = set(window)
-    for rel in window + [rel for rel in rels if rel not in in_window]:
-        if infos and time.monotonic() >= deadline:
-            break
-        infos[rel] = inspect_card(wiki_root / rel, root, allow_roots, known, label)
+    infos, window = judge_cards(rels, window, deadline,
+                                lambda rel: inspect_card(wiki_root / rel, root, allow_roots, known, label))
     result["judged"] = len(infos)
-    if len(infos) < len(rels):
-        window = [rel for rel in window if rel in infos]
-        log(f"DEFER: run deadline after judging {len(infos)}/{len(rels)} cards; "
-            f"guard over the judged cards, window {len(window)}")
     lineage = hold_invisible_sources(infos, wiki_root, root, facts, git_hold)
     verdict = guard_verdict(infos)
     if verdict["tripped"]:
@@ -781,7 +759,7 @@ def dry_run(cwd: str) -> dict:
                          "legacyMissing": 0, "retire": 0, "undecidable": 0, "manual": 0},
               "undecidableReasons": {}, "held": 0, "heldReasons": {}, "gitSkip": None,
               "skip": None, "guard": None, "prune": None}
-    wiki_root = wsm.wiki_root_of(root, config)
+    wiki_root = wc.wiki_root_of(root, config)
     if wiki_root is None or wiki_root.is_symlink():
         report["skip"] = "unsafe_wiki_path"
         return report
@@ -793,18 +771,15 @@ def dry_run(cwd: str) -> dict:
     from memvane.wiki.lifecycle import wiki_prune
     # The prune a run would do first; the counts below are over every card before it.
     report["prune"] = wiki_prune.report(root, wiki_root, pages, max_bytes=MAX_CARD_BYTES)
-    allow_roots = wsm.allow_roots_of(config)
+    allow_roots = wc.allow_roots_of(config)
     known = known_collections(config)
-    from memvane.settings import api as source_label
-    label = source_label.resolver(root, config)
+    label = source_text.resolver(root, config)
     infos = {page: inspect_card(page, root, allow_roots, known, label) for page in pages}
     facts, git_hold = git_facts(root)
     if facts is not None:
         from memvane.wiki.lifecycle import git_branch_safety
-        if facts["linked"]:
-            report["gitSkip"] = "linked_worktree"
-        elif git_branch_safety.operation_in_progress(facts) is not None:
-            report["gitSkip"] = git_branch_safety.operation_in_progress(facts)
+        report["gitSkip"] = ("linked_worktree" if facts["linked"]
+                             else git_branch_safety.operation_in_progress(facts))
     hold_invisible_sources({page.relative_to(wiki_root).as_posix(): info
                             for page, info in infos.items()},
                            wiki_root, root, facts, git_hold)

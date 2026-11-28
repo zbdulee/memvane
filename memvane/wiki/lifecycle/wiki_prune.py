@@ -39,6 +39,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 import stat
+import time
 from pathlib import Path
 
 from memvane.wiki.card import api as card_api
@@ -174,7 +175,9 @@ def candidates(root: Path, wiki_root: Path, pages: list[Path], *, now: date | No
         end = head.find('\n---\n', 4)
         if end < 0:
             continue
-        stamp = updated_date(card_api.parse_frontmatter_scalars(head[4:end]).get('updated'))
+        # The writer's own frontmatter parser: ``parse_frontmatter_scalars`` reads only the recall keys.
+        meta, ok = card_api.parse_frontmatter(head[:end + 5])
+        stamp = updated_date(meta.get('updated')) if ok else None
         if stamp is None or (now - stamp).days <= lifecycle_types.PRUNE_AGE_DAYS:
             continue
         text = _read_card(page, max_bytes)
@@ -236,6 +239,25 @@ def prune(root: Path, wiki_root: Path, selected, pages: list[Path], *, deadline_
         else:
             result['skipped'] += 1
     return result
+
+
+def run_step(root: Path, wiki_root: Path, selected, pages: list[Path], *, deadline: float, log,
+             max_bytes: int, recount) -> tuple[list[Path], dict | None]:
+    """The lifecycle run's prune step: ``(pages after it, counts)``; counts are None at or under the limit."""
+    limit = lifecycle_types.PRUNE_CARD_LIMIT
+    if len(pages) <= limit:
+        return pages, None
+    pruned = prune(root, wiki_root, selected, pages, deadline_passed=lambda: time.monotonic() >= deadline,
+                   log=log, max_bytes=max_bytes)
+    log(f"PRUNE cards={pruned['cards']} limit={limit} candidates={pruned['candidates']} "
+        f"planned={pruned['planned']} deleted={pruned['deleted']} verifyHeld={pruned['verifyHeld']} "
+        f"skipped={pruned['skipped']}")
+    if pruned['deleted']:
+        pages = recount()
+    if len(pages) > limit:
+        log(f"PRUNE over limit: {len(pages) - limit} cards above {limit} remain; "
+            f"the judgement runs on all {len(pages)} cards")
+    return pages, pruned
 
 
 def report(root: Path, wiki_root: Path, pages: list[Path], *, max_bytes: int) -> dict:

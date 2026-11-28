@@ -18,8 +18,8 @@ PRUNE_CARD_LIMIT = 10_000
 PRUNE_AGE_DAYS = 730
 MAX_PRUNE_PER_RUN = 500
 PRUNE_REASON = 'pruned_by_age'
-# Triggers of cards the compiler wrote on its own from a source file. A card
-# written for another trigger (``manual``, a session summary, an explicit
-# approval) is never pruned.
-MACHINE_TRIGGERS = frozenset(('post_tool_source', 'post_sync_source', 'session_start_source',
-                              'backfill_source'))
+# Triggers of cards the compiler wrote on its own from a source file (the
+# compile ``supersession.AUTO_SOURCE_TRIGGERS``; the initial backfill writes
+# these too). A card written for another trigger (``manual``, a session
+# summary, an explicit approval) is never pruned.
+MACHINE_TRIGGERS = frozenset(('post_tool_source', 'post_sync_source', 'session_start_source'))

@@ -1789,6 +1789,11 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/wiki/lifecycle/wiki_prune.py": {
+      "context": "wiki/lifecycle",
+      "layer": "adapter",
+      "pinned": false
+    },
     "memvane/wiki/lifecycle/wiki_source_retire.py": {
       "context": "wiki/lifecycle",
       "layer": "adapter",

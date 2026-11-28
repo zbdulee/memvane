@@ -287,6 +287,9 @@ _TEST_G1_EXCEPTIONS = {
     # Provenance E2E exercises worker entry and a real stamp failure boundary.
     ('tests/e2e/wiki_db_provenance.py', 'memvane.wiki.compile.wiki_compile_worker'): 'compile fingerprint producer',
     ('tests/e2e/wiki_db_provenance.py', 'memvane.wiki.verify.wiki_verify_worker'): 'verify worker and stamp fault',
+    # Age-prune state table: real writer cards, the prune's clock moved forward, faults in the delete.
+    ('memvane/wiki/compile/tests/integration/test_age_prune.py', 'memvane.wiki.lifecycle.wiki_prune'): 'prune clock and per-run plan',
+    ('memvane/wiki/compile/tests/integration/test_age_prune.py', 'memvane.wiki.lifecycle.wiki_source_retire'): 'byte change and kill right before a delete',
     # Wiki pipeline E2E: the worker entry in process, a kill inside the card exchange, Hermes hooks.
     ('tests/e2e/wiki_pipeline_e2e.py', 'memvane.wiki.compile.wiki_compile_worker'): 'compile worker entry',
     ('tests/e2e/wiki_pipeline_e2e.py', 'memvane.wiki.pipeline.publish'): 'worker killed inside the card exchange',
