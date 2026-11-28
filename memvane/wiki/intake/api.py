@@ -15,7 +15,7 @@ def collection_roots(roots):
     return implementation(roots)
 
 
-def schema3_wiki_cards(root, *, limits=None):
+def schema3_wiki_cards(root, *, limits=None, select_paths=None, usage=None):
     """``(sorted card paths, skipped count)`` of the regular ``.md`` cards under a wiki root.
 
     Dot segments, the root meta pages and links are not cards; a file the
@@ -25,7 +25,7 @@ def schema3_wiki_cards(root, *, limits=None):
     ``(members, bytes)`` limit bounds the same census for admission callers.
     """
     from memvane.wiki.intake.source_scan import schema3_wiki_cards as implementation
-    return implementation(root, limits=limits)
+    return implementation(root, limits=limits, select_paths=select_paths, usage=usage)
 
 
 def schema3_sources(decision, handle, deadline, *, raw_scan=None):

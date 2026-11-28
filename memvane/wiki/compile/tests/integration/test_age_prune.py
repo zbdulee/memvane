@@ -734,6 +734,24 @@ class AgePrune(FixtureCase):
             resumed, _ = self.compile('docs/uncompiled.md', 'Uncompiled')
         self.assertEqual((resumed[:2], self.calls('extract')), ((True, False), 1))
 
+    def test_store_headroom_uses_only_paths_admitted_by_publication(self):
+        self.cards_of(4)
+        self.decision['recallSettings']['skipPaths'] = ['concepts/topic-0.md', 'concepts/topic-1.md']
+        self.project.write_note('docs/uncompiled.md', 'A new decision on an admitted path.\n')
+        with mock.patch('memvane.store.types.MAX_MEMBERS', 4):
+            result, _ = self.compile('docs/uncompiled.md', 'Uncompiled')
+        self.assertEqual((result[:2], self.calls('extract'), len(self.cards())), ((True, False), 1, 5))
+
+    def test_member_headroom_allows_a_refresh_with_no_new_card(self):
+        self.cards_of(5)
+        self.project.write_note('docs/topic-0.md', 'The existing decision changed.\n')
+        with mock.patch('memvane.store.types.MAX_MEMBERS', 5):
+            result, _ = self.compile('docs/topic-0.md', 'Topic 0')
+        self.assertEqual((result[:2], self.calls('extract'), self.open_rows()), ((True, False), 1, ['topic-0']))
+        self.run_verify()
+        self.assertEqual(len(self.cards()), 5)
+        self.assertIn(self.project.revision(self.root / 'docs/topic-0.md')['sha256'], self.path('topic-0').read_text())
+
     def test_a_same_bytes_job_after_a_partial_prune_uses_the_pruned_revision_receipt(self):
         self.cards_of(4, day=5)
         self.project.write_note('docs/old.md', '# old\n\nDurable decision.\n')

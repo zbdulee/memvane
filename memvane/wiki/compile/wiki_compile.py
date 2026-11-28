@@ -1111,6 +1111,10 @@ def _compile_locked(root: Path, config: dict, compile_cfg: dict,
         # The paid duplicate judge does not run in a check; its merge-needed is
         # caught after the real write.
         return _checked("written")
+    from memvane.wiki.compile import capacity
+    if capacity.BUDGET in candidate and not target.exists() and capacity.exceeds_growth(candidate, markdown_page(
+            candidate, summary, compile_cfg.get("defaultStatus", "generated"), redactions, h)):
+        return _capacity_refused(candidate_log, record)
     if not target.exists() and budget_refused(
             root, config, selected, wiki_root, target, record, candidate_log,
             markdown_page(candidate, summary, compile_cfg.get("defaultStatus", "generated"),
@@ -1265,6 +1269,8 @@ def _compile_locked(root: Path, config: dict, compile_cfg: dict,
         if pending_page is None:
             print(json.dumps({"action": "write-failed", "reason": "replacement_render_failed"}))
             return 1
+        if capacity.exceeds_growth(candidate, pending_page, original):
+            return _capacity_refused(candidate_log, record)
         replacing = True
         job = _verify_job(root, selected, candidate, record, kind='replace',
                           expected_target_hash=hashlib.sha256(original).hexdigest())
@@ -1310,6 +1316,13 @@ def _compile_locked(root: Path, config: dict, compile_cfg: dict,
     if verify_queued:
         result["verifyQueued"] = True
     print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def _capacity_refused(log, record):
+    reason = 'wiki_store_capacity_near'
+    log.append({**record, 'action': 'merge-needed', 'reason': reason})
+    print(json.dumps({'action': 'merge-needed', 'reason': reason}))
     return 0
 
 

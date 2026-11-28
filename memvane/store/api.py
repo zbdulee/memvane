@@ -75,9 +75,9 @@ def relative(value):
     return implementation(value)
 
 
-def admitted_paths(saved, found):
+def admitted_paths(saved, found, *, patterns=None):
     from memvane.store.application.store_ops import admitted_paths as implementation
-    return implementation(saved, found)
+    return implementation(saved, found, patterns=patterns)
 
 
 # Store lifecycle and identity.

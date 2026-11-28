@@ -985,11 +985,13 @@ def _publish_schema3_view(store, writer, decision, proof, worktree_id, binding, 
         from memvane.install.api import ensure_wiki_keeper
         ensure_wiki_keeper(root)
         profile = vectors.get('profile')
-        found, skipped = _profile_call(profile, 'scan', _schema3_wiki_cards, root)
+        usage = {}
+        found, skipped = _profile_call(profile, 'scan', _schema3_wiki_cards, root, usage=usage,
+                                      select_paths=lambda paths: v.admitted_paths(dict(row), paths))
         # skipPaths is read each pass, outside the binding: a card it newly
         # covers leaves the generation (not a file removal), one it no longer
         # covers is ingested like a new card.
-        paths = v.admitted_paths(dict(row), found)
+        paths = usage['paths']
         removed = sorted(set(old) - set(found))
         excluded = sorted(set(old) & (set(found) - set(paths)))
         current = _profile_read_cards(profile, root, paths, _regular)
@@ -1638,6 +1640,7 @@ def _after_sync(decision, proof, grants, result, *, raw_snapshot=None):
                 external = laya_external_edits.drain(decision, recheck=recheck, owner=owner)
                 if isinstance(external, dict) and external.get('remaining', 0):
                     return {**result, 'state': 'pending', 'reason': 'external_edits_pending'}
+                _wake_capacity_jobs(decision, proof, owner)
                 if grants is None:
                     return result
                 from memvane.wiki.intake import api as laya_wiki_discovery
@@ -1653,3 +1656,11 @@ def _after_sync(decision, proof, grants, result, *, raw_snapshot=None):
             or outcome.get('cursorStarted') is True or 'initialBackfill' in outcome):
         result = {**result, 'wikiDiscovery': outcome}
     return result
+
+
+def _wake_capacity_jobs(decision, proof, owner):
+    from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.workspace import api as workspace
+    root = Path(decision['projectRoot'])
+    if pipeline.pipeline_summary(root).get('capacityHeld'):
+        workspace.request_compile(root, (decision, proof), owner=owner)

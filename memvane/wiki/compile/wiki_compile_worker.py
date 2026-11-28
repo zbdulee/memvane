@@ -38,7 +38,7 @@ from memvane.wiki.intake.api import source_record as _source_record
 from memvane.wiki.workspace.api import (queue_lock_path as _queue_lock_path, safe_queue_path as _safe_queue_path,
                                         read_queue, claim_queue,
                                         parse_ts as _parse_ts)
-from memvane.wiki.compile import backfill_work, proof_progress, supersession, wiki_compile as wc
+from memvane.wiki.compile import backfill_work, capacity, proof_progress, supersession, wiki_compile as wc
 from memvane.wiki.verify import api as wiki_verify
 from memvane.learning.api import card_prompt_budget, emit_card_budget
 from memvane.wiki.card import api as wiki_freshness, types as wiki_markers
@@ -708,33 +708,18 @@ def _prune_source_outcome(root, selected, revision, job, cpath, *, deleted=False
     return None
 
 
-def _capacity_deferred(selected, job, cpath) -> bool:
-    from memvane.kernel.errors import IndexContractError
-    from memvane.store import types as store_types
-    from memvane.wiki.intake import api as intake
-    decision = selected[0]
-    wiki_root = next((item['sourceRoot'] for item in decision.get('collections', ()) if item['role'] == 'wiki'), None)
-    if wiki_root is None:
+def _capacity_deferred(selected, source, job, cpath) -> bool:
+    reason = capacity.admission(selected, source, job)
+    if reason is None:
         return False
-    # The census limits are inclusive, so exceeding them means at least 90% full.
-    limits = ((9 * store_types.MAX_MEMBERS - 1) // 10, (9 * store_types.MAX_WIKI_BYTES - 1) // 10)
-    try:
-        intake.schema3_wiki_cards(wiki_root, limits=limits)
-        return False
-    except IndexContractError:
-        pass  # The same publication census stopped at the member or byte threshold.
-    except OSError:
-        cpath.append(bounded_failure('deferred', job, 'wiki_store_capacity_unavailable'))
-        return True
-    reason = 'wiki_store_capacity_near'
-    cpath.append(bounded_failure('deferred', job, reason))
-    from memvane.diagnostics import api as diagnostics
-    budget = _EXTRACTOR_BUDGET.get()
-    if budget is None or not budget.get('capacityReported'):
-        # Diagnostic only: admission remains deferred even if event logging fails.
-        diagnostics.emit('wiki_compile', outcome='deferred', reason=reason, decision=decision)
-        if budget is not None:
-            budget['capacityReported'] = True
+    cpath.append(bounded_failure("deferred", job, reason))
+    if reason == capacity.NEAR:
+        from memvane.diagnostics import api as diagnostics
+        budget = _EXTRACTOR_BUDGET.get()
+        if budget is None or not budget.get("capacityReported"):
+            diagnostics.emit("wiki_compile", outcome="deferred", reason=reason, decision=selected[0])
+            if budget is not None:
+                budget["capacityReported"] = True
     return True
 
 
@@ -985,7 +970,7 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
                                       bound_pending, cpath)
         if reuse is not None:
             return reuse
-        if _capacity_deferred(selected_route, job, cpath):
+        if _capacity_deferred(selected_route, source_revision, job, cpath):
             return False, True, []
 
     extractor = compile_cfg.get("extractor") if isinstance(compile_cfg.get("extractor"), dict) else {}
@@ -1193,6 +1178,9 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
             # requests it. Drop look-alike model fields from the card record.
             candidate.pop("budgetFinal", None)
             candidate.pop("budgetFinalReason", None)
+            candidate.pop(capacity.BUDGET, None)
+            if capacity.BUDGET in job:
+                candidate[capacity.BUDGET] = job[capacity.BUDGET]
             # **검증 근거의 권위는 큐가 갖는다.** `candidate["sources"]`는 extractor(모델)
             # 출력이고, verifier(`wiki_verify_worker.load_sources`)는 목록 **앞에서**
             # `MAX_SOURCES`(3)개만 읽는다. 모델 목록을 앞에 두고 실제 소스를 뒤에 붙이던
@@ -1884,6 +1872,7 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
     try:
         for idx, (raw_line, job) in enumerate(rows):
             had_proof_retry = '_sourceProofRetry' in job
+            had_capacity_hold = capacity.HOLD in job
             proof_before = proof_progress.count(job.get('_sourceProofRetry'))
             try:
                 frozen = frozen_jobs.get(raw_line)
@@ -1922,6 +1911,7 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
                 remaining.append(json.dumps(job, ensure_ascii=False)
                                  if job.get("partialCompile") is True or '_fallbackAttempts' in job
                                  or had_proof_retry or '_sourceProofRetry' in job
+                                 or had_capacity_hold or capacity.HOLD in job
                                  else raw_line)
     finally:
         _commit_source_claim(queue, claimed, remaining, selected_route,
