@@ -232,7 +232,7 @@ def transfer_labels(root: Path, wiki_root: Path, keeper_rel: str, loser: Path, l
         return None
     if not FRONTMATTER_RE.match(text):
         return 'keeper_frontmatter_missing'
-    rewritten = cards.render_frontmatter_fields(text, {}, blocks)
+    rewritten = cards.render_frontmatter_fields(text, {'updated': datetime.now(timezone.utc).date()}, blocks)
     if rewritten is None or not parse_frontmatter(rewritten)[1]:
         return 'label_transfer_failed'
     from memvane.wiki.pipeline import api as pipeline

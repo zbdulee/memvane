@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from datetime import datetime, timezone
 import hashlib
 import os
 import sqlite3
@@ -499,6 +500,10 @@ def record_source_revisions(root: Path, wiki_root: Path, selected, card: Path,
         if not wiki_card.auto_writable_text(text)[0]:
             return 'blocked'
         def publish(patched):
+            updated = datetime.now(timezone.utc).date()
+            patched = wiki_card.render_frontmatter_fields(patched, {'updated': updated})
+            if patched is None:
+                return False
             return pipeline.publish_card(root, wiki_root, subpath, patched, lock_context=nullcontext,
                                          expected_target_sha=hashlib.sha256(raw).hexdigest()).state == 'published'
         try:

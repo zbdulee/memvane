@@ -245,12 +245,13 @@ class WikiLifecycle(FixtureCase):
         self.assertEqual([(item['path'], item['collection'], item['sha256']) for item in revisions],
                          [('docs/a.md', 'proj-docs', hashlib.sha256(b'alpha').hexdigest()),
                           ('docs/b.md', 'proj-docs', hashlib.sha256(b'beta').hexdigest())])
-        # Only the `sourceRevisions` block is added; every other line is unchanged.
+        # The source revisions and UTC update date are the only changes.
         after = card.read_text(encoding='utf-8')
         added = [line for line in after.split('\n') if line not in before.split('\n')]
         self.assertEqual(added[0], 'sourceRevisions:')
-        self.assertTrue(all(line.startswith('  - {kind: "file"') for line in added[1:]))
-        self.assertEqual(len(added), 3)
+        self.assertTrue(all(line.startswith('  - {kind: "file"') for line in added[1:3]))
+        self.assertEqual(added[3], f'updated: {wiki_prune.today().isoformat()}')
+        self.assertEqual(len(added), 4)
         self.assertIn('BACKFILL source_revisions', self.log.read_text())
         # Next session: a normal recorded card, kept; an edit then regenerates it.
         second, _, _ = self.run_lifecycle()

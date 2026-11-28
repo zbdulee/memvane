@@ -1,6 +1,7 @@
 """Top-level frontmatter field rendering for card text."""
 from __future__ import annotations
 
+from datetime import date
 import re
 
 from memvane.settings import types as settings_types
@@ -10,6 +11,8 @@ from memvane.wiki.card.yaml_scalars import dump as yaml_scalar
 
 
 def frontmatter_patch_scalar(key: str, value) -> str:
+    if key == "updated" and type(value) is date:
+        return value.isoformat()
     text = str(value)
     if key == "status" and text in settings_types.WIKI_STATUSES and re.fullmatch(r"[A-Za-z0-9_-]+", text):
         return text

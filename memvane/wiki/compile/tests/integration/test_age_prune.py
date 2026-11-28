@@ -453,7 +453,25 @@ class AgePrune(FixtureCase):
         self.assertEqual(self.pruned(), ['topic-1'])
         self.assertIn(f'updated: {self.verified_on.isoformat()}', current)
 
-    def test_released_writer_refresh_date_is_inferred_from_the_verification_stamp(self):
+    def test_dedup_label_transfer_refreshes_the_keeper_before_age_pruning(self):
+        from entry import run as entry
+        self.cards_of(6, step=1)
+        keeper, loser = self.path('topic-0'), self.path('topic-5')
+        self.assertEqual(pipeline.queue_dedup_pairs(self.root, [{
+            'pageA': keeper.relative_to(self.wiki).as_posix(),
+            'pageB': loser.relative_to(self.wiki).as_posix(), 'score': 0.95,
+        }]), 1)
+        argv = ['run.py', 'wiki-dedup-resolve', '--cwd', str(self.root), '--index', '0',
+                '--action', 'merge', '--delete', loser.relative_to(self.wiki).as_posix()]
+        with mock.patch.object(sys, 'argv', argv), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(entry.main(), 0)
+        self.assertFalse(loser.exists())
+        self.assertIn('Topic 5', keeper.read_text(encoding='utf-8'))
+        self.assertEqual(self.lifecycle(736)['pruned'], 1)
+        self.assertEqual(self.pruned(), ['topic-1'])
+        self.assertIn(f'updated: {datetime.now(timezone.utc).date().isoformat()}', keeper.read_text())
+
+    def test_verified_refresh_records_the_date_of_a_released_writer_card(self):
         self.cards_of(4)
         rel = 'docs/source.md'
         script = 'tagged_superseded_cards.py'
@@ -465,7 +483,7 @@ class AgePrune(FixtureCase):
         self.assertEqual(self.released('v1.1.6', script, *args, day=700)['actions'], ['updated'])
         self.verified_on = BASE + timedelta(days=700)
         self.run_verify()
-        self.assertIn(f'updated: {BASE.isoformat()}', self.path('release-card').read_text())
+        self.assertIn(f'updated: {self.verified_on.isoformat()}', self.path('release-card').read_text())
         self.assertEqual(self.lifecycle(731)['prune']['candidates'], 4)
         self.assertEqual(self.pruned(), ['topic-0'])
 
