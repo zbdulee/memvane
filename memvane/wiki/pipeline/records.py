@@ -111,10 +111,13 @@ def _pruned_receipt_applies(project_root, row, revision) -> bool:
     return proof.get('state') == 'prepared' and detached_matches(Path(project_root), proof)
 
 
-def pruned_revision(project_root, revision: dict) -> bool:
+def pruned_revision(project_root, revision: dict, *, observe=False, regenerate=False) -> bool:
     """A completed age deletion covers these exact source bytes."""
     from memvane.wiki.pipeline.store import open_pipeline
     try:
+        if observe:
+            from memvane.wiki.pipeline.prune_receipts import observe_pruned_source
+            return observe_pruned_source(project_root, revision, regenerate)
         with open_pipeline(project_root, readonly=True) as store:
             receipt = store.get_suppression(PRUNED_REVISION_KIND, _pruned_key(revision))
             return _pruned_receipt_applies(project_root, receipt, revision)

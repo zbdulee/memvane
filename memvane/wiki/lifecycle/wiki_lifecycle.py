@@ -688,7 +688,8 @@ def run(cwd: str, *, now=None) -> dict:
 
     from memvane.wiki.lifecycle import wiki_prune
     pages, pruned = wiki_prune.run_step(root, wiki_root, selected, pages, deadline=deadline, log=log,
-                                        max_bytes=MAX_CARD_BYTES, recount=lambda: card_paths(wiki_root), now=now)
+                                        max_bytes=MAX_CARD_BYTES, recount=lambda: card_paths(wiki_root), now=now,
+                                        compile_cfg=compile_cfg)
     result["cards"] = len(pages)
     if pruned is not None:
         result.update(prune=pruned, pruned=pruned["deleted"])

@@ -213,7 +213,12 @@ def verify_suppression_hash(root: Path, compile_cfg: dict, rel: str) -> str | No
         return None
     try:
         from memvane.wiki.pipeline import api as pipeline
-        return pipeline.suppressions(root, 'verify').get(rel)
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            row = store.get_suppression('verify', rel)
+        # Older workers read the compatibility mirror. This worker verifies
+        # the actual prune receipt and revision continuity separately.
+        if row and row['payload'].get('reason') != 'pruned_by_age':
+            return row['bodyHash']
     except Exception:
         return None
 
@@ -684,17 +689,7 @@ def generation_engine_order(engine):
 
 
 def _reuse_source_revision(root, config, job, source_revision, selected_route, bound_pending, cpath):
-    from memvane.wiki.pipeline import api as pipeline
     from memvane.wiki.workspace import api as wiki_selected_laya
-    try:
-        pruned = pipeline.pruned_revision(root, source_revision)
-    except (OSError, ValueError, sqlite3.Error):
-        cpath.append(bounded_failure('deferred', job, 'prune_suppression_unavailable'))
-        return False, True, []
-    if pruned:
-        wiki_selected_laya.recheck(selected_route)
-        cpath.append(bounded_failure('skipped', job, 'pruned_same_revision'))
-        return True, False, []
     reuse = job.get('partialCompile') is not True and job.get('forceRecompile') is not True
     retry = job.get('_sourceProofRetry')
     count = (retry.get('count') if isinstance(retry, dict) and retry.get('sha256') == source_revision['sha256']
@@ -744,6 +739,22 @@ def _reuse_source_revision(root, config, job, source_revision, selected_route, b
         # This source can produce a target the verifier holds. Keep the job until the claim returns.
         return False, True, []
     supersession.mark_attempt(source_revision)
+    return None
+
+
+def _prune_source_outcome(root, selected, revision, job, cpath, *, deleted=False):
+    from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.workspace import api as workspace
+    regenerate = deleted or job.get('forceRecompile') is True or job.get('partialCompile') is True
+    try:
+        pruned = pipeline.pruned_revision(root, revision, observe=True, regenerate=regenerate)
+    except (OSError, ValueError, sqlite3.Error):
+        cpath.append(bounded_failure('deferred', job, 'prune_suppression_unavailable'))
+        return False, True, []
+    if pruned:
+        workspace.recheck(selected)
+        cpath.append(bounded_failure('skipped', job, 'pruned_same_revision'))
+        return True, False, []
     return None
 
 
@@ -803,6 +814,69 @@ def _write_round_candidate(root, candidate, final_reason, frozen, index, origina
         return write()
     key = backfill_work.digest(backfill_work.canonical_json_bytes([index, final_reason, original]))
     return frozen.write_sibling(key, write)
+
+
+def _retire_source_for_job(root, config, job, selected_route, collection, rel, cpath):
+    from memvane.wiki.workspace import api as wiki_selected_laya
+    from memvane.wiki.lifecycle import api as wiki_source_retire
+    revision = job.get('contentRevision')
+    if (selected_route is None or not isinstance(revision, str)
+            or not re.fullmatch(r'[0-9a-f]{64}', revision)):
+        cpath.append(bounded_failure('skipped', job, 'delete_proof_invalid'))
+        return True, False, []
+    outcome = wiki_source_retire.retire_deleted_source(
+        root, config, selected_route, collection, rel, revision)
+    state = outcome['state']
+    if state != 'source_reappeared' and not os.path.lexists(root / rel):
+        prune = _prune_source_outcome(root, selected_route, {'path': rel, 'sha256': revision}, job,
+                                      cpath, deleted=True)
+        if prune is not None:
+            return prune
+    if state == 'shared_pending' and job.get('sharedEnqueued') is not True:
+        # One forced refresh per surviving source. The wait marker and its
+        # source jobs enter the same durable queue append, so a replay
+        # sees the marker before it could schedule another paid refresh.
+        from memvane.wiki.intake import api as enqueue
+        records = []
+        for survivor_collection, survivor_path in outcome['survivors']:
+            record = enqueue.source_record(
+                str(root / survivor_path), str(root), str(root), config,
+                job.get('engine', settings_types.UNKNOWN_ENGINE),
+                trigger=job.get('trigger', 'post_sync_source'))
+            if record is None or record['source']['collection'] != survivor_collection:
+                return False, True, []
+            stable = wiki_freshness.snapshot_bytes(root / survivor_path)
+            if stable is None:
+                return False, True, []
+            record['contentRevision'] = stable[0]['sha256']
+            record['forceRecompile'] = True
+            records.append(record)
+        if not records:
+            return False, True, []
+        wait = {**job, 'sharedEnqueued': True, 'ts': enqueue.utc_now()}
+        queue = _safe_queue_path(str(root), cp.rel(ct.SOURCE_QUEUE))
+        if queue is None:
+            return False, True, []
+        # A crash after the append but before acknowledging this claimed
+        # row must not schedule another set of paid survivor refreshes.
+        try:
+            if queue.exists() and queue.stat().st_size > enqueue.QUEUE_SCAN_MAX_BYTES:
+                return False, True, []
+            marker_key = enqueue.revision_key(wait)
+            if marker_key in enqueue.queued_revision_keys(queue):
+                return True, False, []
+        except OSError:
+            return False, True, []
+        append_source_jobs(queue, records + [wait])
+        wiki_selected_laya.request_compile(root, selected_route)
+        cpath.append(bounded_failure('deferred', job, 'shared_refresh_queued'))
+        return True, False, []
+    cpath.append(bounded_failure(
+        'retired' if state == 'retired' else 'deferred', job, state))
+    # SessionStart rechecks cards held for branch lineage or ownership.
+    return (True, False, []) if state in ('retired', 'source_reappeared',
+                                          'held_branch', 'held_ownership') \
+        else (False, True, [])
 
 
 def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
@@ -885,60 +959,7 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         cpath.append(bounded_failure("extractor_failed", job, "invalid_source_scope"))
         return True, False, []
     if job.get('sourceDelete') is True:
-        from memvane.wiki.lifecycle import api as wiki_source_retire
-        revision = job.get('contentRevision')
-        if (selected_route is None or not isinstance(revision, str)
-                or not re.fullmatch(r'[0-9a-f]{64}', revision)):
-            cpath.append(bounded_failure('skipped', job, 'delete_proof_invalid'))
-            return True, False, []
-        outcome = wiki_source_retire.retire_deleted_source(
-            root, config, selected_route, collection, rel, revision)
-        state = outcome['state']
-        if state == 'shared_pending' and job.get('sharedEnqueued') is not True:
-            # One forced refresh per surviving source. The wait marker and its
-            # source jobs enter the same durable queue append, so a replay
-            # sees the marker before it could schedule another paid refresh.
-            from memvane.wiki.intake import api as enqueue
-            records = []
-            for survivor_collection, survivor_path in outcome['survivors']:
-                record = enqueue.source_record(
-                    str(root / survivor_path), str(root), str(root), config,
-                    job.get('engine', settings_types.UNKNOWN_ENGINE),
-                    trigger=job.get('trigger', 'post_sync_source'))
-                if record is None or record['source']['collection'] != survivor_collection:
-                    return False, True, []
-                stable = wiki_freshness.snapshot_bytes(root / survivor_path)
-                if stable is None:
-                    return False, True, []
-                record['contentRevision'] = stable[0]['sha256']
-                record['forceRecompile'] = True
-                records.append(record)
-            if not records:
-                return False, True, []
-            wait = {**job, 'sharedEnqueued': True, 'ts': enqueue.utc_now()}
-            queue = _safe_queue_path(str(root), cp.rel(ct.SOURCE_QUEUE))
-            if queue is None:
-                return False, True, []
-            # A crash after the append but before acknowledging this claimed
-            # row must not schedule another set of paid survivor refreshes.
-            try:
-                if queue.exists() and queue.stat().st_size > enqueue.QUEUE_SCAN_MAX_BYTES:
-                    return False, True, []
-                marker_key = enqueue.revision_key(wait)
-                if marker_key in enqueue.queued_revision_keys(queue):
-                    return True, False, []
-            except OSError:
-                return False, True, []
-            append_source_jobs(queue, records + [wait])
-            wiki_selected_laya.request_compile(root, selected_route)
-            cpath.append(bounded_failure('deferred', job, 'shared_refresh_queued'))
-            return True, False, []
-        cpath.append(bounded_failure(
-            'retired' if state == 'retired' else 'deferred', job, state))
-        # SessionStart rechecks cards held for branch lineage or ownership.
-        return (True, False, []) if state in ('retired', 'source_reappeared',
-                                              'held_branch', 'held_ownership') \
-            else (False, True, [])
+        return _retire_source_for_job(root, config, job, selected_route, collection, rel, cpath)
     checkout_capture = None
     if checkout is not None:
         try:
@@ -1002,6 +1023,10 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     # produced a card the verifier could not adjudicate and that was deleted. Retrying
     # would reproduce the verdict and re-bill the user. Edit the source and the hash
     # changes, so the source is compiled again on its own.
+    if selected_route is not None and not continuing:
+        prune = _prune_source_outcome(root, selected_route, source_revision, job, cpath)
+        if prune is not None:
+            return prune
     if not continuing and verify_suppression_hash(root, compile_cfg, rel) == wiki_verify.source_body_hash(content):
         cpath.append(bounded_failure("skipped", job, "verify_inconclusive_suppressed"))
         return True, False, []

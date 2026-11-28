@@ -102,9 +102,9 @@ def card_image_matches(project_root, card, text, *, store=None):
     return implementation(project_root, card, text, store=store)
 
 
-def pruned_revision(project_root, revision):
+def pruned_revision(project_root, revision, *, observe=False, regenerate=False):
     from memvane.wiki.pipeline.records import pruned_revision as implementation
-    return implementation(project_root, revision)
+    return implementation(project_root, revision, observe=observe, regenerate=regenerate)
 
 
 def record_pruned_revisions(project_root, target_path, revisions, *, deleted, identity):

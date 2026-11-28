@@ -17,6 +17,7 @@ from memvane.wiki.pipeline.types import PRUNE_INTENT_KIND, PRUNED_REVISION_KIND
 _TEMP = re.compile(r'\.prune-[a-f0-9]{32}\.tmp\Z')
 _SHA = re.compile(r'[a-f0-9]{64}\Z')
 _MAX_CARD_BYTES = 5_000_000
+LEGACY_PRUNE_REASON = 'pruned_by_age'
 
 
 def intent_paths(root: Path, intent: dict) -> tuple[Path, Path]:
@@ -82,6 +83,14 @@ def record_pruned_revisions(root, target_path, revisions, *, deleted, identity) 
                 if (existing and existing['payload'].get('tempName') != identity['tempName']
                         and _pruned_receipt_applies(root, existing, revision)):
                     continue
+                compat = revision.get('compatHash')
+                if compat:
+                    legacy = store.get_suppression('verify', revision['path'])
+                    if legacy and legacy['payload'].get('reason') != LEGACY_PRUNE_REASON:
+                        raise ValueError('prune_verify_suppression_conflict')
+                    _put(cur, 'verify', revision['path'], compat, {
+                        'reason': LEGACY_PRUNE_REASON, 'sha256': revision['sha256'], 'tempName': identity['tempName'],
+                    })
                 _put(cur, PRUNED_REVISION_KIND, path_key, revision['sha256'], {**identity, 'state': state})
         return True
     except (OSError, KeyError, TypeError, ValueError, sqlite3.Error):
@@ -113,3 +122,43 @@ def clear_prune_intent(root, intent) -> None:
             row = store.get_suppression(PRUNED_REVISION_KIND, path_key)
             if row and row['payload'].get('state') == 'prepared' and row['payload'].get('tempName') == intent['tempName']:
                 cur.execute('DELETE FROM suppressions WHERE kind = ? AND key = ?', (PRUNED_REVISION_KIND, path_key))
+            legacy = store.get_suppression('verify', revision['path'])
+            if (legacy and legacy['payload'].get('reason') == LEGACY_PRUNE_REASON
+                    and legacy['payload'].get('tempName') == intent['tempName']):
+                cur.execute('DELETE FROM suppressions WHERE kind = ? AND key = ?', ('verify', revision['path']))
+
+
+def _other_receipts(store, revision, regenerate):
+    prefix = revision['path'] + '\n'
+    key = _pruned_key(revision)
+    rows = store._conn.execute(
+        'SELECT key FROM suppressions WHERE kind = ? AND key >= ? AND key < ?',
+        (PRUNED_REVISION_KIND, prefix, prefix + '\U0010ffff'),
+    ).fetchall()
+    return [row[0] for row in rows if regenerate or row[0] != key]
+
+
+def _stale_legacy(store, revision, regenerate):
+    row = store.get_suppression('verify', revision['path'])
+    return bool(row and row['payload'].get('reason') == LEGACY_PRUNE_REASON
+                and (regenerate or row['payload'].get('sha256') != revision['sha256']))
+
+
+def observe_pruned_source(root, revision, regenerate) -> bool:
+    """A different observation or explicit recovery breaks age-prune continuity."""
+    key = _pruned_key(revision)
+    with open_pipeline(root, readonly=True) as store:
+        stale = _other_receipts(store, revision, regenerate)
+        legacy = _stale_legacy(store, revision, regenerate)
+        if not (stale or legacy):
+            row = store.get_suppression(PRUNED_REVISION_KIND, key)
+            return not regenerate and _pruned_receipt_applies(root, row, revision)
+    with open_pipeline(root) as store, store._write_tx() as cur:
+        stale = _other_receipts(store, revision, regenerate)
+        if stale:
+            cur.executemany('DELETE FROM suppressions WHERE kind = ? AND key = ?',
+                            ((PRUNED_REVISION_KIND, item) for item in stale))
+        if _stale_legacy(store, revision, regenerate):
+            cur.execute('DELETE FROM suppressions WHERE kind = ? AND key = ?', ('verify', revision['path']))
+        row = store.get_suppression(PRUNED_REVISION_KIND, key)
+        return not regenerate and _pruned_receipt_applies(root, row, revision)

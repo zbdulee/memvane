@@ -304,7 +304,7 @@ def retire_card(root: Path, wiki_root: Path, selected, card: Path,
 
 
 def delete_card(root: Path, wiki_root: Path, selected, card: Path, expected: str,
-                reason: str, *, allowed=None) -> str:
+                reason: str, *, allowed=None, compile_cfg=None) -> str:
     """Unlink one machine card whose bytes are still ``expected``, with no archive copy.
 
     The same locks, path checks, byte comparison and ownership recheck as
@@ -314,11 +314,11 @@ def delete_card(root: Path, wiki_root: Path, selected, card: Path, expected: str
     laya-sync wake.
     """
     return _unlink_owned(root, wiki_root, selected, card, expected, archive_hash=None,
-                         action='deleted', reason=reason, allowed=allowed)
+                         action='deleted', reason=reason, allowed=allowed, compile_cfg=compile_cfg)
 
 
 def _unlink_owned(root, wiki_root, selected, card, expected, *, archive_hash, action, reason,
-                  allowed=None) -> str:
+                  allowed=None, compile_cfg=None) -> str:
     root = Path(root).resolve()
     wiki_root = Path(wiki_root)
     if wiki_root.is_symlink() or not wiki_root.is_dir():
@@ -357,7 +357,9 @@ def _unlink_owned(root, wiki_root, selected, card, expected, *, archive_hash, ac
             return 'blocked'
         if action == 'deleted':
             from memvane.wiki.lifecycle import prune_unlink
-            revisions = wiki_card.card_revisions(text)
+            revisions = prune_unlink.compatible_revisions(root, wiki_card.card_revisions(text), compile_cfg or {})
+            if revisions is None:
+                return 'prune_legacy_guard_unproved'
             action = prune_unlink.detach(root, card, data, before.st_ino, revisions, allowed=allowed)
             if action not in ('deleted', 'deleted_unconfirmed'):
                 return action

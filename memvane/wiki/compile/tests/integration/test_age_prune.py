@@ -283,6 +283,8 @@ class AgePrune(FixtureCase):
         text = card.read_text(encoding='utf-8')
         card.write_text(text.replace('Durable decision about topic 0.', 'Human revision.'), encoding='utf-8')
         self.assertEqual(self.open_rows(), [])
+        # The card is unverified. Enable the released-worker compatibility guard before pruning.
+        self.config['compile']['verify']['enabled'] = True
         self.assertEqual(self.lifecycle(735)['pruned'], 1)
         self.assertEqual(self.pruned(), ['topic-1'])
         self.assertIn('Human revision.', card.read_text(encoding='utf-8'))
@@ -341,11 +343,11 @@ class AgePrune(FixtureCase):
         real = wiki_source_retire.delete_card
         edited = []
 
-        def edit_then_delete(root, wiki_root, selected, card, expected, reason, *, allowed=None):
+        def edit_then_delete(root, wiki_root, selected, card, expected, reason, **kwargs):
             if not edited:  # a person saves the first candidate after the census read it
                 card.write_bytes(expected.replace('\n', '\r\n').encode('utf-8'))
                 edited.append(card.stem)
-            return real(root, wiki_root, selected, card, expected, reason, allowed=allowed)
+            return real(root, wiki_root, selected, card, expected, reason, **kwargs)
         with mock.patch.object(wiki_source_retire, 'delete_card', side_effect=edit_then_delete):
             result = self.lifecycle(4 + 731)
         self.assertEqual((result['prune']['skipped'], result['pruned'], result['cards']), (1, 1, 4))
@@ -400,6 +402,41 @@ class AgePrune(FixtureCase):
         result, _ = self.compile('docs/old.md', 'Old', day=900)
         self.assertEqual((result[:2], self.calls('extract')), ((True, False), 1))
         self.assertIn('old', self.cards())
+
+    def test_released_compile_workers_do_not_reextract_pruned_source_bytes(self):
+        self.cards_of(5, step=1)
+        self.assertEqual(self.lifecycle(735)['pruned'], 1)
+        args = (self.root, json.dumps(self.config), json.dumps(self.bound), json.dumps(self.job('docs/topic-0.md')))
+        results = [self.released(tag, 'tagged_prune_compile.py', *args)
+                   for tag in ('v1.1.4', 'v1.1.5', 'v1.1.6')]
+        self.assertEqual(results, [
+            {'result': [True, False], 'calls': 0, 'reason': 'verify_inconclusive_suppressed',
+             'cardPresent': False}] * 3)
+
+    def test_pruned_revision_can_return_after_different_bytes_were_published(self):
+        self.cards_of(5, step=1)
+        rel = 'docs/topic-0.md'
+        initial = (self.root / rel).read_text(encoding='utf-8')
+        self.assertEqual(self.lifecycle(735)['pruned'], 1)
+        self.project.write_note(rel, '# Topic 0\n\nThe policy changed.\n')
+        self.assertEqual(self.compile(rel, 'Topic 0', day=740)[0][:2], (True, False))
+        self.run_verify()
+        self.assertEqual((self.calls('extract'), len(self.cards())), (1, 5))
+        self.project.write_note(rel, initial)
+        self.assertEqual(self.compile(rel, 'Topic 0', day=741)[0][:2], (True, False))
+        self.run_verify()
+        self.assertEqual((self.calls('extract'), len(self.cards())), (2, 5))
+        self.assertIn(self.project.revision(self.root / rel)['sha256'], self.path('topic-0').read_text())
+
+    def test_force_and_partial_coverage_can_recreate_pruned_source_bytes(self):
+        self.cards_of(6, step=1)
+        self.assertEqual(self.lifecycle(736)['pruned'], 2)
+        for index, flag in enumerate(('forceRecompile', 'partialCompile')):
+            job = {**self.job(f'docs/topic-{index}.md'), flag: True}
+            self.answers.append([{'title': f'Topic {index}', 'summary': 'Regenerate missing coverage.'}])
+            self.assertEqual(worker.process_job_settled(
+                self.root, self.config, self.config['compile'], job)[:2], (True, False))
+        self.assertEqual((self.calls('extract'), len(self.cards())), (2, 6))
 
     def test_refreshed_and_verified_on_day_700_survives_day_731_prune(self):
         self.cards_of(5)

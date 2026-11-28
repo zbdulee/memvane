@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+import os
 import re
+import sqlite3
 import stat
 import time
 from pathlib import Path
@@ -11,6 +13,7 @@ from memvane.wiki.card import api as card_api
 from memvane.wiki.lifecycle import types as lifecycle_types
 from memvane.wiki.lifecycle.types import PRUNE_REASON
 from memvane.wiki.pipeline import api as pipeline
+from memvane.wiki.workspace import api as workspace
 
 # The frontmatter of a real card is a few hundred bytes; ``updated`` is read from this window.
 HEAD_BYTES = 16384
@@ -150,7 +153,7 @@ def plan(card_count: int, found: list) -> int:
 
 
 def prune(root: Path, wiki_root: Path, selected, pages: list[Path], *, deadline_passed, log,
-          max_bytes: int, recount, now: date | None = None) -> dict:
+          max_bytes: int, recount, now: date | None = None, compile_cfg=None) -> dict:
     """Delete age candidates until the wiki is back at the limit; returns the counts."""
     from memvane.wiki.lifecycle import wiki_source_retire
     result = {'cards': len(pages), 'limit': lifecycle_types.PRUNE_CARD_LIMIT, 'candidates': 0, 'planned': 0,
@@ -194,7 +197,7 @@ def prune(root: Path, wiki_root: Path, selected, pages: list[Path], *, deadline_
             return len(current) > lifecycle_types.PRUNE_CARD_LIMIT
         # Counted only (rule 3): a card left in place is judged again on the next run.
         outcome = wiki_source_retire.delete_card(root, wiki_root, selected, page, text, PRUNE_REASON,
-                                                 allowed=allowed)
+                                                 allowed=allowed, compile_cfg=compile_cfg)
         log(f"PRUNE {PRUNE_REASON} {target} (updated={stamp.isoformat()}): {outcome}")
         if outcome in ('deleted', 'deleted_unconfirmed'):
             result['deleted'] += 1
@@ -208,8 +211,25 @@ def prune(root: Path, wiki_root: Path, selected, pages: list[Path], *, deadline_
 
 
 def run_step(root: Path, wiki_root: Path, selected, pages: list[Path], *, deadline: float, log,
-             max_bytes: int, recount, now: date | None = None) -> tuple[list[Path], dict | None]:
+             max_bytes: int, recount, now: date | None = None, compile_cfg=None) -> tuple[list[Path], dict | None]:
     """The lifecycle run's prune step: ``(pages after it, counts)``; counts are None at or under the limit."""
+    try:
+        if len(pages) <= lifecycle_types.PRUNE_CARD_LIMIT and not pipeline.pending_prunes(root):
+            return pages, None
+        lock = workspace.try_compile_run_lock(root)
+    except (OSError, ValueError, sqlite3.Error):
+        lock = None
+    if lock is None:
+        log('DEFER prune: prune_compile_owner_busy')
+        return pages, None
+    try:
+        return _locked_run_step(root, wiki_root, selected, pages, deadline=deadline, log=log,
+                                max_bytes=max_bytes, recount=recount, now=now, compile_cfg=compile_cfg)
+    finally:
+        os.close(lock)
+
+
+def _locked_run_step(root, wiki_root, selected, pages, *, deadline, log, max_bytes, recount, now, compile_cfg):
     from memvane.wiki.lifecycle import prune_unlink
     if prune_unlink.recover(root, wiki_root, selected, log):
         pages = recount()
@@ -218,7 +238,7 @@ def run_step(root: Path, wiki_root: Path, selected, pages: list[Path], *, deadli
         prune_unlink.request_pending_sync(root, selected, log)
         return pages, None
     pruned = prune(root, wiki_root, selected, pages, deadline_passed=lambda: time.monotonic() >= deadline,
-                   log=log, max_bytes=max_bytes, recount=recount, now=now)
+                   log=log, max_bytes=max_bytes, recount=recount, now=now, compile_cfg=compile_cfg)
     prune_unlink.request_pending_sync(root, selected, log)
     log(f"PRUNE cards={pruned['cards']} limit={limit} candidates={pruned['candidates']} "
         f"planned={pruned['planned']} deleted={pruned['deleted']} verifyHeld={pruned['verifyHeld']} "

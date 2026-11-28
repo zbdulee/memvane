@@ -5,11 +5,58 @@ import hashlib
 import os
 from pathlib import Path
 import sqlite3
+import stat
 import uuid
 
 from memvane.kernel.atomic_rename import fsync_dir, rename_noreplace
 from memvane.wiki.pipeline import api as pipeline
 from memvane.wiki.workspace import api as workspace
+
+
+def compatible_revisions(root, revisions, compile_cfg):
+    """Return only continuously observed revisions with an exact 1.1.x guard."""
+    verify = compile_cfg.get('verify')
+    enabled = not isinstance(verify, dict) or verify.get('enabled', True)
+    try:
+        max_chars = int(compile_cfg.get('maxSourceChars', 12000) or 12000)
+        return _read_compatible_revisions(root, revisions, enabled, max_chars)
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def _read_compatible_revisions(root, revisions, enabled, max_chars):
+    guarded = []
+    for revision in revisions:
+        source = root / revision['path']
+        if source.resolve() != source or not source.is_relative_to(root):
+            return None
+        try:
+            before = source.lstat()
+        except FileNotFoundError:
+            continue  # Missing sources end the prior revision's continuity.
+        if not stat.S_ISREG(before.st_mode):
+            return None
+        if before.st_size != revision['size']:
+            continue  # A different byte length proves a different revision.
+        limit = min(max_chars * 4, 5_000_000)
+        if before.st_size > limit:
+            return None
+        flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0)
+        with os.fdopen(os.open(source, flags), 'rb') as handle:
+            data = handle.read(limit + 1)
+            after = os.fstat(handle.fileno())
+        named = source.lstat()
+        if not (before.st_ino == after.st_ino == named.st_ino
+                and before.st_ctime_ns == after.st_ctime_ns == named.st_ctime_ns
+                and before.st_size == len(data)):
+            return None
+        digest = hashlib.sha256(data).hexdigest()
+        if digest != revision['sha256']:
+            continue
+        if not enabled or len(data.decode('utf-8')) >= max_chars:
+            return None
+        guarded.append({**revision, 'compatHash': digest[:32]})
+    return guarded
 
 
 def _move(source: Path, target: Path) -> None:
