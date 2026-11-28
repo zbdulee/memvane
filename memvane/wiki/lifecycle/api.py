@@ -23,3 +23,15 @@ def retire_card(root, wiki_root, selected, card, expected, proof_hash):
 def retire_deleted_source(root, config, selected, collection, rel, prior_hash, *, lineage=None):
     from memvane.wiki.lifecycle.wiki_source_retire import retire_deleted_source as implementation
     return implementation(root, config, selected, collection, rel, prior_hash, lineage=lineage)
+
+
+def run_pass(cwd):
+    """One lifecycle run in this process (``wiki_lifecycle.run``); the child runs the same."""
+    from memvane.wiki.lifecycle.wiki_lifecycle import run as implementation
+    return implementation(cwd)
+
+
+def dry_run(cwd):
+    """The read-only lifecycle census (``wiki_lifecycle.dry_run``)."""
+    from memvane.wiki.lifecycle.wiki_lifecycle import dry_run as implementation
+    return implementation(cwd)

@@ -63,7 +63,7 @@ pages that are not UTF-8 are skipped (counted in ``unreadable``).
 from __future__ import annotations
 
 from contextvars import ContextVar
-import itertools
+import time
 from pathlib import Path
 import sqlite3
 
@@ -207,22 +207,21 @@ def scan(root, bound, source_revision: dict):
         if wiki_root.is_symlink() or wiki_root.resolve(strict=True) != wiki_root:
             return None
         same_source = _source_judge(decision, source_revision)
-        files = sorted(itertools.islice(wiki_root.rglob('*.md'), worker.SELECTED_PROOF_MAX_CARDS + 1))
-        if len(files) > worker.SELECTED_PROOF_MAX_CARDS:
-            return None
-        total = refreshable = unreadable = 0
+        deadline = time.monotonic() + worker.SELECTED_PROOF_SECONDS
+        files = sorted(wiki_root.rglob('*.md'))
+        refreshable = unreadable = 0
         superseded = []
         for path in files:
+            if time.monotonic() > deadline:
+                return None
             rel_card = path.relative_to(wiki_root)
             if any(part.startswith('.') for part in rel_card.parts) or settings_api.is_wiki_meta_page(rel_card):
                 continue
             if path.is_symlink() or path.resolve(strict=True) != path or not path.is_file():
                 return None
-            data = worker._read_proof_card_bounded(
-                path, min(worker.SELECTED_PROOF_MAX_CARD_BYTES, worker.SELECTED_PROOF_MAX_BYTES - total))
+            data = worker._read_proof_card_bounded(path, worker.SELECTED_PROOF_MAX_CARD_BYTES)
             if data is None:
                 return None
-            total += len(data)
             if not data.startswith(b'---\n'):
                 continue  # No frontmatter, no source revision (the proof scan skips it too).
             try:

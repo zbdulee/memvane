@@ -479,11 +479,50 @@ class WikiLifecycle(FixtureCase):
         self.assertEqual((second['enqueued'], self.queue_rows()), (0, []))
         self.assertTrue(stale.exists() and fresh.exists())
 
-    def test_card_caps_match_the_retire_helper(self):
+    def test_card_byte_cap_matches_the_retire_helper(self):
         from memvane.wiki.lifecycle import wiki_source_retire
-        self.assertEqual((lifecycle.MAX_CARDS, lifecycle.MAX_CARD_BYTES, lifecycle.MAX_TOTAL_BYTES),
-                         (wiki_source_retire.MAX_CARDS, wiki_source_retire.MAX_CARD_BYTES,
-                          wiki_source_retire.MAX_TOTAL_BYTES))
+        self.assertEqual(lifecycle.MAX_CARD_BYTES, wiki_source_retire.MAX_CARD_BYTES)
+
+    def test_a_wiki_over_the_old_card_ceiling_is_judged_and_retires(self):
+        # 2,049 cards used to skip the whole run (``MAX_CARDS`` 2,048); no card count stops it now.
+        self.source('live.md', b'live')
+        live = self.revision('live.md')
+        for index in range(2_049):
+            self.card(f'live-{index:04}.md', [live])
+        gone = self.card('gone-card.md', [self.revision('gone.md', b'old body')])
+        result, syncs, _ = self.run_lifecycle()
+        self.assertEqual((result['cards'], result['judged'], result['retired']), (2_050, 2_050, 1))
+        self.assertFalse(gone.exists())
+        self.assertGreaterEqual(syncs, 1)
+        self.assertNotIn('SKIP', self.log.read_text())
+
+    def test_a_run_past_its_deadline_still_moves_the_cursor_one_card(self):
+        from memvane.wiki.lifecycle import types as lifecycle_types
+        gone = [self.card(f'gone-{index}.md', [self.revision(f'gone-{index}.md', b'old')])
+                for index in range(4)]
+        with patch.object(lifecycle_types, 'RUN_SECONDS', -1.0):
+            runs = [self.run_lifecycle()[0] for _ in range(4)]
+        # Every run judges and handles exactly the first window card, then stops.
+        self.assertEqual([(run['judged'], run['examined'], run['retired']) for run in runs], [(1, 1, 1)] * 4)
+        self.assertEqual([card.exists() for card in gone], [False] * 4)
+        self.assertEqual(self.log.read_text().count('DEFER: run deadline after judging 1/'), 3)
+        again, _, _ = self.run_lifecycle()
+        self.assertEqual((again['cards'], again['retired']), (0, 0))
+
+    def test_a_deadline_inside_the_window_resumes_at_the_next_card(self):
+        from memvane.wiki.lifecycle import types as lifecycle_types
+        self.source('a.md', b'first')
+        rev = self.revision('a.md')
+        cards = [self.card(f'c-{index}.md', [rev]) for index in range(3)]
+        self.source('a.md', b'second')
+        cursors = []
+        with patch.object(lifecycle_types, 'RUN_SECONDS', -1.0):
+            for _ in range(3):
+                self.run_lifecycle()
+                state = json.loads(next(self.state.glob('*-wiki-lifecycle.json')).read_text())
+                cursors.append(state['cursor'])
+        self.assertEqual(cursors, ['concepts/c-0.md', 'concepts/c-1.md', 'concepts/c-2.md'])
+        self.assertTrue(all(card.exists() for card in cards))
 
     def test_shared_card_with_live_source_hands_off_to_compile_worker(self):
         self.source('live.md', b'live')

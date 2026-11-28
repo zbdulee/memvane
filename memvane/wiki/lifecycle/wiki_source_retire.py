@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import stat
+import time
 from pathlib import Path
 
 from memvane.wiki.card.api import archive_card
@@ -14,9 +15,13 @@ from memvane.wiki.workspace import api as wiki_selected_laya
 from memvane.wiki.card import api as yaml_scalars
 from memvane.settings.api import is_wiki_meta_page
 
-from memvane.wiki.card.types import AUTO_START_RE, FRONTMATTER_RE, MAX_CARDS
+from memvane.wiki.card.types import AUTO_START_RE, FRONTMATTER_RE
 MAX_CARD_BYTES = 5_000_000
-MAX_TOTAL_BYTES = 24_000_000
+# Wall clock of one whole-wiki scan under the card and wiki locks. The wiki has
+# no card-count bound; at about 1 ms a card (20,000 cards in about 4 s) this
+# scan ends long before the bound, which only stops a pathological wiki
+# (``blocked``: the caller keeps its row or retries on the next run).
+SCAN_SECONDS = 60.0
 
 
 
@@ -159,10 +164,8 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
     deleted = key({'collection': collection, 'path': rel})
     with cp.card_write_lock(root), workspace_files.mutation_lock(root):
         wiki_selected_laya.recheck(selected)
+        deadline = time.monotonic() + SCAN_SECONDS
         cards = sorted(wiki_root.rglob('*.md'))
-        if len(cards) > MAX_CARDS:
-            return {'state': 'blocked', 'survivors': []}
-        total = 0
         retiring = []
         shared_cards = []
         observed = []
@@ -174,8 +177,7 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
             if card.is_symlink() or card.resolve() != card:
                 return {'state': 'blocked', 'survivors': []}
             info = card.stat()
-            total += info.st_size
-            if info.st_size > MAX_CARD_BYTES or total > MAX_TOTAL_BYTES:
+            if info.st_size > MAX_CARD_BYTES or time.monotonic() > deadline:
                 return {'state': 'blocked', 'survivors': []}
             text = card.read_text(encoding='utf-8')
             if not wiki_card.card_sources_allowed(text, ()):
@@ -273,6 +275,26 @@ def retire_card(root: Path, wiki_root: Path, selected, card: Path,
     wiki meta pages and paths outside ``wiki_root`` are refused. The caller
     requests one laya-sync wake for the whole run.
     """
+    return _unlink_owned(root, wiki_root, selected, card, expected, archive_hash=proof_hash,
+                         action='retired', reason=proof_hash)
+
+
+def delete_card(root: Path, wiki_root: Path, selected, card: Path, expected: str,
+                reason: str, *, allowed=None) -> str:
+    """Unlink one machine card whose bytes are still ``expected``, with no archive copy.
+
+    The same locks, path checks, byte comparison and ownership recheck as
+    ``retire_card``. ``allowed()``, when given, runs under those locks right
+    before the unlink; False returns ``held`` and leaves the card. The activity
+    log gets one ``deleted`` line with ``reason``. The caller requests the
+    laya-sync wake.
+    """
+    return _unlink_owned(root, wiki_root, selected, card, expected, archive_hash=None,
+                         action='deleted', reason=reason, allowed=allowed)
+
+
+def _unlink_owned(root, wiki_root, selected, card, expected, *, archive_hash, action, reason,
+                  allowed=None) -> str:
     root = Path(root).resolve()
     wiki_root = Path(wiki_root)
     if wiki_root.is_symlink() or not wiki_root.is_dir():
@@ -303,7 +325,9 @@ def retire_card(root: Path, wiki_root: Path, selected, card: Path,
             return 'changed'
         if not wiki_card.auto_writable_text(text)[0]:
             return 'blocked'
-        if not archive_card(root, card, text, proof_hash):
+        if allowed is not None and not allowed():
+            return 'held'
+        if archive_hash is not None and not archive_card(root, card, text, archive_hash):
             return 'blocked'
         after = card.lstat()
         if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
@@ -315,8 +339,8 @@ def retire_card(root: Path, wiki_root: Path, selected, card: Path,
             os.fsync(directory)
         finally:
             os.close(directory)
-    _record_retired(root, None, selected, card, text, proof_hash, wiki_root=wiki_root)
-    return 'retired'
+    _record_retired(root, None, selected, card, text, reason, wiki_root=wiki_root, action=action)
+    return action
 
 
 def _record_held(root, selected, card, text, reason, wiki_root) -> bool:
@@ -333,8 +357,9 @@ def _record_held(root, selected, card, text, reason, wiki_root) -> bool:
         return False
 
 
-def _record_retired(root, config, selected, card, text, reason, *, wiki_root=None) -> None:
-    """One ``wiki`` retired event; never fails the retirement."""
+def _record_retired(root, config, selected, card, text, reason, *, wiki_root=None,
+                    action='retired') -> None:
+    """One ``wiki`` retired (or ``deleted``) event; never fails the removal."""
     try:
         if wiki_root is None:
             wiki_root = (root / (config or {}).get('wikiPath',
@@ -342,7 +367,8 @@ def _record_retired(root, config, selected, card, text, reason, *, wiki_root=Non
         rel = Path(card).relative_to(wiki_root).as_posix()
         meta, _ = wiki_card.parse_frontmatter(text)
         title = str(meta.get('title') or Path(card).stem)
-        workspace_files.append_activity(root, 'retired', rel, title, bound=selected, reason=reason)
+        # Ignored (rule 3): a log line no judgement reads; the card is already gone.
+        workspace_files.append_activity(root, action, rel, title, bound=selected, reason=reason)
     except Exception:
         pass
 

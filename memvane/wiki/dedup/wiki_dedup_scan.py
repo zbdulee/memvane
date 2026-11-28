@@ -24,12 +24,15 @@ spec names each eligible member's shared embedding set, and the centroid and
 cosine rule are the same. A head published lexically (vectors pending) is
 skipped with ``SCHEMA3_VECTORS_UNAVAILABLE``.
 
-Bounds per run: at most ``MAX_CARDS`` indexed cards, at most
-``MAX_PAGES_PER_SCAN`` changed cards compared against the rest,
-``compile.semanticDedup.maxPairsPerScan`` queued pairs, one pair per compared
-card, and a ``DEADLINE_SECONDS`` wall clock. A per-project snapshot records
-which indexed hash of each card was compared, so the next run compares only
-new or changed cards; a card left out by a bound stays pending.
+Bounds per run: no card-count bound; the head's cards and vectors are read
+under ``SCHEMA3_READ_SECONDS`` (a read past it defers the run), each centroid
+is one ``array('d')`` per card, at most ``MAX_PAGES_PER_SCAN`` changed cards
+are compared against the rest, ``compile.semanticDedup.maxPairsPerScan``
+queued pairs, one pair per compared card, and a ``DEADLINE_SECONDS`` wall
+clock. A per-project snapshot records which indexed hash of each card was
+compared, so the next run compares only new or changed cards; a card left out
+by a bound stays pending. The first changed card is always compared, so a run
+that reads the head moves the snapshot.
 
 Fail-open: ``main`` always exits 0 and writes nothing to stdout; failures go
 to the dedup log.
@@ -37,9 +40,11 @@ to the dedup log.
 from __future__ import annotations
 
 import argparse
+from array import array
 from datetime import datetime, timezone
 import hashlib
 import math
+import operator
 import os
 from pathlib import Path
 import re
@@ -61,9 +66,9 @@ SNAPSHOT_VERSION = 1
 MAX_PAGES_PER_SCAN = 50
 # A schema3-selected install whose main view head is lexical (vectors pending).
 SCHEMA3_VECTORS_UNAVAILABLE = "selected_dedup_schema3_vectors_unavailable"
-# Upper bound on chunk rows read from the head generation in one run.
-MAX_VECTOR_ROWS = 50_000
-DEADLINE_SECONDS = 20.0
+# The scan's wall clock, inside the lifecycle child's ``LIFECYCLE_SECONDS``
+# (300 s) after the lifecycle run's ``RUN_SECONDS`` (180 s).
+DEADLINE_SECONDS = 60.0
 
 
 def extract_body_text(text: str) -> str:
@@ -140,20 +145,19 @@ class _Card:
         self.text: str | None = None
 
 
-def _centroid(vectors: list[tuple[float, ...]]) -> list[float] | None:
-    dimension = len(vectors[0])
-    total = [0.0] * dimension
-    for vector in vectors:
-        for index, value in enumerate(vector):
-            total[index] += value
-    norm = math.sqrt(sum(value * value for value in total))
+def _centroid(vectors: list[tuple[float, ...]]) -> array | None:
+    """Unit mean of ``vectors`` as one packed ``array('d')`` (8 bytes a value, not a float object each)."""
+    total = [math.fsum(column) for column in zip(*vectors)] if len(vectors) > 1 else list(vectors[0])
+    norm = math.sqrt(math.fsum(value * value for value in total))
     if not math.isfinite(norm) or norm <= 0:
         return None
-    return [value / norm for value in total]
+    return array('d', (value / norm for value in total))
 
 
-# One read of a schema3 view head (endpoint recheck, Git capture, pin).
-SCHEMA3_READ_SECONDS = 5.0
+# One read of a schema3 view head (endpoint recheck, Git capture, pin) and of
+# every eligible card's vectors. Measured locally: about 2 s of unpacking and
+# centroids for 20,000 cards of three 768-dimension chunks.
+SCHEMA3_READ_SECONDS = 30.0
 
 
 def indexed_cards_schema3(decision: dict, deadline: float) -> tuple[str, dict[str, _Card] | None]:
@@ -167,7 +171,6 @@ def indexed_cards_schema3(decision: dict, deadline: float) -> tuple[str, dict[st
     from memvane.journal import api as reader
     from memvane.journal import api as lease
     from memvane.kernel.bundle_paths import plugin_root
-    from memvane.wiki.card.types import MAX_CARDS
     from memvane.store.api import eligible_members, pinned_vector, vector_profile
     root = Path(decision["projectRoot"])
     deadline = min(deadline, time.monotonic() + SCHEMA3_READ_SECONDS)
@@ -181,17 +184,12 @@ def indexed_cards_schema3(decision: dict, deadline: float) -> tuple[str, dict[st
                 return generation, None
             dimension = vector_profile(store, vector["profile_id"], session=True)["dimension"]
             # Either store format: the pinned generation's eligible cards in binary path order.
-            rows = eligible_members(store, generation, deadline=deadline, limit=MAX_CARDS + 1)
-            if len(rows) > MAX_CARDS:
-                raise ValueError("selected_dedup_card_capacity")
-            cards, total = {}, 0
+            rows = eligible_members(store, generation, deadline=deadline, limit=None)
+            cards = {}
             for path, blob in rows:
                 if time.monotonic() >= deadline:
                     raise TimeoutError("selected_dedup_deadline")
                 stored = store.vectors(blob, vector["recipe_id"], vector["profile_id"])
-                total += len(stored)
-                if total > MAX_VECTOR_ROWS:
-                    raise ValueError("selected_dedup_vector_capacity")
                 try:
                     vectors = [struct.unpack("<" + "f" * dimension, row["embedding"]) for row in stored]
                 except struct.error as exc:
@@ -233,8 +231,8 @@ def _current_text(wiki_root: Path, card: _Card) -> str | None:
     return text
 
 
-def _cosine(left: list[float], right: list[float]) -> float:
-    return sum(a * b for a, b in zip(left, right))
+def _cosine(left, right) -> float:
+    return sum(map(operator.mul, left, right))
 
 
 def run(cwd: str) -> dict:
@@ -321,7 +319,7 @@ def run(cwd: str) -> dict:
     lines = []
     for card in to_scan:
         if (len(lines) >= max_pairs or result["compared"] >= MAX_PAGES_PER_SCAN
-                or time.monotonic() >= deadline):
+                or (result["compared"] and time.monotonic() >= deadline)):
             break
         best = None
         for other in live:

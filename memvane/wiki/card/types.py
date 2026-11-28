@@ -2,7 +2,6 @@
 from __future__ import annotations
 import re
 
-MAX_CARDS = 2_048
 MASS_DELETE_FRACTION = 0.25
 MASS_DELETE_MIN = 3
 

@@ -11,7 +11,6 @@ from contextvars import ContextVar
 
 import argparse
 import fcntl
-import itertools
 import json
 import math
 import os
@@ -220,11 +219,12 @@ def verify_suppression_hash(root: Path, compile_cfg: dict, rel: str) -> str | No
 
 
 # This is an off-hook paid-call dedup proof, not the selected query result cap.
-# A selected project with 1,574 wiki pages exceeded the old 200-card ceiling,
-# making every same-revision proof fail closed and allowing repeated extraction.
-# Keep both the whole scan and each individual allocation bounded.
-SELECTED_PROOF_MAX_CARDS = 2_048
-SELECTED_PROOF_MAX_BYTES = 24_000_000
+# It reads every wiki card, whatever their number: a card-count ceiling makes
+# every same-revision proof of a larger wiki fail closed and pay again. Each
+# allocation is bounded per card, and the whole scan by a wall clock
+# (measured: about 4 s for 20,000 synthetic cards, 60 MB) that only a
+# pathological wiki reaches; past it the proof fails closed to the paid path.
+SELECTED_PROOF_SECONDS = 30.0
 SELECTED_PROOF_MAX_CARD_BYTES = 5_000_000
 _SELECTED_PROOF_READ_CHUNK = 64 * 1024
 _SELECTED_PROOF_READ_FLAGS = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
@@ -319,25 +319,22 @@ def selected_compiled_revision_card(root: Path, bound, source_revision: dict,
         def same_label(item, revision):
             return (label(item.get("collection"), item.get("path")) ==
                     label(revision.get("collection"), revision.get("path")))
-        files = sorted(itertools.islice(wiki_root.rglob("*.md"), SELECTED_PROOF_MAX_CARDS + 1))
-        if len(files) > SELECTED_PROOF_MAX_CARDS:
-            return None
-        total_bytes = 0
+        deadline = time.monotonic() + SELECTED_PROOF_SECONDS
+        files = sorted(wiki_root.rglob("*.md"))
         proof = None
         for path in files:
+            if time.monotonic() > deadline:
+                return None
             rel_card = path.relative_to(wiki_root)
             if (any(part.startswith(".") for part in rel_card.parts)
                     or source_text.is_wiki_meta_page(rel_card)):
                 continue
             if path.is_symlink() or path.resolve(strict=True) != path or not path.is_file():
                 return None
-            # Per-card and remaining aggregate budget are enforced before allocation.
-            data = _read_proof_card_bounded(
-                path, min(SELECTED_PROOF_MAX_CARD_BYTES,
-                          SELECTED_PROOF_MAX_BYTES - total_bytes))
+            # The per-card budget is enforced before allocation.
+            data = _read_proof_card_bounded(path, SELECTED_PROOF_MAX_CARD_BYTES)
             if data is None:
                 return None
-            total_bytes += len(data)
             if not data.startswith(b'---\n'):
                 # A page without frontmatter cannot name a source revision.
                 # Release its bytes before reading the next bounded page.
