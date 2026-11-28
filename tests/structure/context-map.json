@@ -1799,6 +1799,11 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/wiki/lifecycle/prune_unlink.py": {
+      "context": "wiki/lifecycle",
+      "layer": "adapter",
+      "pinned": false
+    },
     "memvane/wiki/lifecycle/wiki_source_retire.py": {
       "context": "wiki/lifecycle",
       "layer": "adapter",
@@ -2030,6 +2035,11 @@
       "pinned": false
     },
     "memvane/wiki/pipeline/records.py": {
+      "context": "wiki/pipeline",
+      "layer": "adapter",
+      "pinned": false
+    },
+    "memvane/wiki/pipeline/prune_receipts.py": {
       "context": "wiki/pipeline",
       "layer": "adapter",
       "pinned": false

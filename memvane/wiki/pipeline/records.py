@@ -107,18 +107,8 @@ def _pruned_receipt_applies(project_root, row, revision) -> bool:
         raise ValueError('prune_receipt_invalid')
     if proof.get('state') == 'deleted':
         return True
-    target = proof.get('targetPath')
-    if proof.get('state') != 'prepared' or not isinstance(target, str) or not target:
-        return False
-    path = Path(target)
-    if path.is_absolute() or '..' in path.parts:
-        return False
-    try:
-        (Path(project_root) / path).lstat()
-    except FileNotFoundError:
-        # Covers interruption after unlink and before the confirmation write.
-        return True
-    return False
+    from memvane.wiki.pipeline.prune_receipts import detached_matches
+    return proof.get('state') == 'prepared' and detached_matches(Path(project_root), proof)
 
 
 def pruned_revision(project_root, revision: dict) -> bool:
@@ -129,27 +119,6 @@ def pruned_revision(project_root, revision: dict) -> bool:
             receipt = store.get_suppression(PRUNED_REVISION_KIND, _pruned_key(revision))
             return _pruned_receipt_applies(project_root, receipt, revision)
     except FileNotFoundError:
-        return False
-
-
-def record_pruned_revisions(project_root, target_path: str, revisions: list, *, deleted: bool) -> bool:
-    """Prepare the receipts before unlink, then confirm them after the deletion is durable."""
-    from memvane.wiki.pipeline.store import open_pipeline
-    if not revisions:
-        return True
-    try:
-        with open_pipeline(project_root) as store:
-            for revision in revisions:
-                key = _pruned_key(revision)
-                row = store.get_suppression(PRUNED_REVISION_KIND, key)
-                # A later deletion of a sibling must not replace an active receipt.
-                if not deleted and _pruned_receipt_applies(project_root, row, revision):
-                    continue
-                store.set_suppression(PRUNED_REVISION_KIND, key, revision['sha256'], {
-                    'targetPath': target_path, 'state': 'deleted' if deleted else 'prepared',
-                })
-        return True
-    except (OSError, ValueError, TypeError, sqlite3.Error):
         return False
 
 

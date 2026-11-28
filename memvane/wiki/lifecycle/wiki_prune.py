@@ -150,7 +150,7 @@ def plan(card_count: int, found: list) -> int:
 
 
 def prune(root: Path, wiki_root: Path, selected, pages: list[Path], *, deadline_passed, log,
-          max_bytes: int, now: date | None = None) -> dict:
+          max_bytes: int, recount, now: date | None = None) -> dict:
     """Delete age candidates until the wiki is back at the limit; returns the counts."""
     from memvane.wiki.lifecycle import wiki_source_retire
     result = {'cards': len(pages), 'limit': lifecycle_types.PRUNE_CARD_LIMIT, 'candidates': 0, 'planned': 0,
@@ -171,6 +171,7 @@ def prune(root: Path, wiki_root: Path, selected, pages: list[Path], *, deadline_
         return result
     need = plan(len(pages), found)
     result['planned'] = need
+    expected_paths = set(pages)
     for stamp, page, text in found:
         if result['deleted'] >= need:
             break
@@ -182,32 +183,47 @@ def prune(root: Path, wiki_root: Path, selected, pages: list[Path], *, deadline_
 
         def allowed(target=target):
             try:
-                return target not in open_verify_targets(root)
+                if target in open_verify_targets(root):
+                    return False
             except LedgerUnavailable:
                 return False
+            current = set(recount())
+            if current != expected_paths:
+                result['reason'] = 'prune_census_changed'
+                return False
+            return len(current) > lifecycle_types.PRUNE_CARD_LIMIT
         # Counted only (rule 3): a card left in place is judged again on the next run.
         outcome = wiki_source_retire.delete_card(root, wiki_root, selected, page, text, PRUNE_REASON,
                                                  allowed=allowed)
         log(f"PRUNE {PRUNE_REASON} {target} (updated={stamp.isoformat()}): {outcome}")
         if outcome in ('deleted', 'deleted_unconfirmed'):
             result['deleted'] += 1
+            expected_paths.remove(page)
         else:
             result['skipped'] += 1
+        if outcome == 'gone' or result.get('reason') == 'prune_census_changed':
+            result['reason'] = 'prune_census_changed'
+            break
     return result
 
 
 def run_step(root: Path, wiki_root: Path, selected, pages: list[Path], *, deadline: float, log,
              max_bytes: int, recount, now: date | None = None) -> tuple[list[Path], dict | None]:
     """The lifecycle run's prune step: ``(pages after it, counts)``; counts are None at or under the limit."""
+    from memvane.wiki.lifecycle import prune_unlink
+    if prune_unlink.recover(root, wiki_root, selected, log):
+        pages = recount()
     limit = lifecycle_types.PRUNE_CARD_LIMIT
     if len(pages) <= limit:
+        prune_unlink.request_pending_sync(root, selected, log)
         return pages, None
     pruned = prune(root, wiki_root, selected, pages, deadline_passed=lambda: time.monotonic() >= deadline,
-                   log=log, max_bytes=max_bytes, now=now)
+                   log=log, max_bytes=max_bytes, recount=recount, now=now)
+    prune_unlink.request_pending_sync(root, selected, log)
     log(f"PRUNE cards={pruned['cards']} limit={limit} candidates={pruned['candidates']} "
         f"planned={pruned['planned']} deleted={pruned['deleted']} verifyHeld={pruned['verifyHeld']} "
         f"skipped={pruned['skipped']}")
-    if pruned['deleted']:
+    if pruned['deleted'] or pruned.get('reason') == 'prune_census_changed':
         pages = recount()
     if len(pages) > limit:
         log(f"PRUNE over limit: {len(pages) - limit} cards above {limit} remain; "

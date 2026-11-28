@@ -689,8 +689,9 @@ def run(cwd: str, *, now=None) -> dict:
     from memvane.wiki.lifecycle import wiki_prune
     pages, pruned = wiki_prune.run_step(root, wiki_root, selected, pages, deadline=deadline, log=log,
                                         max_bytes=MAX_CARD_BYTES, recount=lambda: card_paths(wiki_root), now=now)
+    result["cards"] = len(pages)
     if pruned is not None:
-        result.update(prune=pruned, pruned=pruned["deleted"], cards=len(pages))
+        result.update(prune=pruned, pruned=pruned["deleted"])
 
     allow_roots = wc.allow_roots_of(config)
     known = known_collections(config)
@@ -716,11 +717,6 @@ def run(cwd: str, *, now=None) -> dict:
             f"decided cards would be deleted (missing={verdict['missingCards']} "
             f"legacyMissing={verdict['legacyMissingCards']} noSource={verdict['noSourceCards']}); "
             f"nothing retired, backfilled or enqueued")
-        if result['pruned']:
-            try:
-                wiki_selected_laya.request_sync(root, selected)
-            except ValueError as exc:
-                log(f'WAKE laya-sync failed: {exc}')
         return result
 
     now = time.time()
@@ -744,7 +740,7 @@ def run(cwd: str, *, now=None) -> dict:
                     refreshed[key] = {"sha256": sha, "ts": now}
 
     result["retired"] = sum(1 for page in pages if not os.path.lexists(page))
-    if result["retired"] or result["pruned"]:
+    if result["retired"]:
         # retire_deleted_source wakes laya-sync itself; retire_card does not. One
         # coalesced wake covers both, and the full scan drops absent wiki files.
         try:

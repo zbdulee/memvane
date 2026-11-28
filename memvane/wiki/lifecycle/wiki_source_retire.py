@@ -355,29 +355,25 @@ def _unlink_owned(root, wiki_root, selected, card, expected, *, archive_hash, ac
             return 'blocked'
         if not pipeline.card_image_matches(root, card, text):
             return 'blocked'
-        if allowed is not None and not allowed():
-            return 'held'
-        if archive_hash is not None and not archive_card(root, card, text, archive_hash):
-            return 'blocked'
         if action == 'deleted':
-            target = card.relative_to(root).as_posix()
+            from memvane.wiki.lifecycle import prune_unlink
             revisions = wiki_card.card_revisions(text)
-            # Checked: deleting without a durable receipt permits another paid extraction.
-            if not pipeline.record_pruned_revisions(root, target, revisions, deleted=False):
-                return 'prune_suppression_unavailable'
-        after = card.lstat()
-        if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
-                after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
-            return 'blocked'
-        card.unlink()
-        directory = os.open(card.parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
-        if action == 'deleted' and not pipeline.record_pruned_revisions(root, target, revisions, deleted=True):
-            # The prepared receipt plus the absent card still proves the deletion.
-            action = 'deleted_unconfirmed'
+            action = prune_unlink.detach(root, card, data, before.st_ino, revisions, allowed=allowed)
+            if action not in ('deleted', 'deleted_unconfirmed'):
+                return action
+        else:
+            if archive_hash is not None and not archive_card(root, card, text, archive_hash):
+                return 'blocked'
+            after = card.lstat()
+            if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
+                    after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
+                return 'blocked'
+            card.unlink()
+            directory = os.open(card.parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
     _record_retired(root, None, selected, card, text, reason, wiki_root=wiki_root,
                     action='deleted' if action == 'deleted_unconfirmed' else action)
     return action

@@ -356,6 +356,22 @@ class AgePrune(FixtureCase):
             report = lifecycle.dry_run(str(self.root), now=BASE + timedelta(days=4 + 731))
         self.assertEqual((report['prune']['candidates'], report['prune']['wouldDelete']), (3, 3))
 
+    def test_moving_another_card_after_census_prevents_deletion_below_the_limit(self):
+        self.cards_of(5, step=1)
+        real = wiki_source_retire.delete_card
+        moved = []
+
+        def concurrent_removal(*args, **kwargs):
+            if not moved:
+                self.path('topic-4').rename(self.home / 'moved-by-person.md')
+                moved.append('topic-4')
+            return real(*args, **kwargs)
+
+        with mock.patch.object(wiki_source_retire, 'delete_card', side_effect=concurrent_removal):
+            result = self.lifecycle(735)
+        self.assertEqual((result['pruned'], result['cards'], self.pruned()), (0, 4, []))
+        self.assertEqual(self.cards(), ['topic-0', 'topic-1', 'topic-2', 'topic-3'])
+
     def test_a_pruned_card_is_not_paid_for_again_until_its_source_changes(self):
         self.cards_of(4, day=5)
         self.project.write_note('docs/old.md', '# old\n\nDurable decision.\n')
@@ -485,8 +501,8 @@ class AgePrune(FixtureCase):
         revision = self.project.revision(self.root / 'docs/topic-0.md')
         real = pipeline.record_pruned_revisions
 
-        def interrupted(*args, deleted):
-            self.assertTrue(real(*args, deleted=deleted))
+        def interrupted(*args, deleted, **kwargs):
+            self.assertTrue(real(*args, deleted=deleted, **kwargs))
             raise KeyboardInterrupt
 
         with mock.patch.object(pipeline, 'record_pruned_revisions', side_effect=interrupted), \
@@ -495,13 +511,58 @@ class AgePrune(FixtureCase):
         self.assertFalse(pipeline.pruned_revision(self.root, revision))
         self.assertIn('topic-0', self.cards())
 
-        def missed_confirmation(*args, deleted):
-            return False if deleted else real(*args, deleted=False)
+        def missed_confirmation(*args, deleted, **kwargs):
+            return False if deleted else real(*args, deleted=False, **kwargs)
 
         with mock.patch.object(pipeline, 'record_pruned_revisions', side_effect=missed_confirmation):
             self.assertEqual(self.lifecycle(731)['pruned'], 1)
         self.assertTrue(pipeline.pruned_revision(self.root, revision))
         self.assertNotIn('topic-0', self.cards())
+
+    def test_a_person_moving_a_prepared_card_does_not_confirm_pruning(self):
+        self.cards_of(5)
+        revision = self.project.revision(self.root / 'docs/topic-0.md')
+        real = pipeline.record_pruned_revisions
+
+        def interrupted(*args, deleted, **kwargs):
+            self.assertFalse(deleted)
+            self.assertTrue(real(*args, deleted=deleted, **kwargs))
+            raise KeyboardInterrupt
+
+        with mock.patch.object(pipeline, 'record_pruned_revisions', side_effect=interrupted), \
+                self.assertRaises(KeyboardInterrupt):
+            self.lifecycle(731)
+        destination = self.home / 'moved-by-person.md'
+        self.path('topic-0').rename(destination)
+        self.assertFalse(pipeline.pruned_revision(self.root, revision))
+        workspace.request_sync.reset_mock()
+        self.assertEqual(self.lifecycle(731)['pruned'], 0)
+        self.assertFalse(pipeline.pruned_revision(self.root, revision))
+        self.assertTrue(destination.exists())
+        workspace.request_sync.assert_not_called()
+
+    def test_recovery_confirms_the_detached_card_and_requests_sync_below_the_limit(self):
+        self.cards_of(5)
+        revision = self.project.revision(self.root / 'docs/topic-0.md')
+        real = pipeline.record_pruned_revisions
+        card = self.path('topic-0')
+
+        def interrupted(*args, deleted, **kwargs):
+            if deleted:
+                raise KeyboardInterrupt
+            return real(*args, deleted=deleted, **kwargs)
+
+        workspace.request_sync.reset_mock()
+        with mock.patch.object(pipeline, 'record_pruned_revisions', side_effect=interrupted), \
+                self.assertRaises(KeyboardInterrupt):
+            self.lifecycle(731)
+        self.assertEqual((len(self.cards()), len(list(card.parent.glob('.prune-*.tmp')))), (4, 1))
+        self.assertTrue(pipeline.pruned_revision(self.root, revision))
+        workspace.request_sync.assert_not_called()
+        self.assertEqual(self.lifecycle(731)['pruned'], 0)
+        self.assertEqual((len(self.cards()), len(list(card.parent.glob('.prune-*.tmp')))), (4, 0))
+        self.assertTrue(pipeline.pruned_revision(self.root, revision))
+        workspace.request_sync.assert_called_once_with(self.root, self.bound)
 
     def test_proof_scan_deadline_defers_without_extraction(self):
         self.cards_of(1)

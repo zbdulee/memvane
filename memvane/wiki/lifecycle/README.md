@@ -33,9 +33,9 @@ lifecycle 자식 프로세스 전체는 `LIFECYCLE_SECONDS`(300초) 안에서 li
 
 - 기계 카드: 플러그인 소유(`auto_writable_text`), `triggers`가 모두 자동 source trigger(`post_tool_source`·`post_sync_source`·`session_start_source`), 관리 블록 밖 본문 없음(면책 문구와 HTML 주석 제외), `verifiedBodyHash`가 있으면 `verified`이면서 본문과 일치. `manual`·세션 요약·승인 카드와 사람이 쓰거나 고친 카드는 대상이 아니다.
 - `updated`가 없거나 읽을 수 없는 카드와 열린(queued·claimed) verify 행이 가리키는 카드는 제외한다. CRLF frontmatter 또는 16KiB 읽기 범위 밖에서 닫히는 frontmatter도 정리 후보에 들지 않는다. 가장 최근 날짜 증거와 현재 시계가 5×366일보다 멀리 떨어지면 `prune_clock_ahead`로 나이 정리만 보류한다.
-- 가장 오래된 마지막 갱신일부터(같으면 경로 순) 지우고, 카드 수가 한도 이하가 되거나 run당 `types.MAX_PRUNE_PER_RUN`(500장)에 닿거나 run 시간이 다하면 멈춘다. 삭제 수는 처음 센 카드 수에서 계산하므로 그 뒤 다른 프로세스가 추가하거나 지운 카드는 다음 census에서 반영된다.
-- 삭제는 `wiki_source_retire.delete_card`다. 카드·위키 잠금을 잡고, 판정 때 읽은 바이트를 다시 대조하고, 잠금 아래에서 verify 행을 다시 확인한 뒤 보관 없이 지운다(`retired-wiki/` 사본 없음). 활동 로그에는 `deleted` 한 줄, 사유 `pruned_by_age`를 남긴다. 바이트가 바뀌었으면 `changed`로 남기고 다음 후보로 넘어간다.
+- 가장 오래된 마지막 갱신일부터(같으면 경로 순) 지우고, 카드 수가 한도 이하가 되거나 run당 `types.MAX_PRUNE_PER_RUN`(500장)에 닿거나 run 시간이 다하면 멈춘다. 삭제 직전에 카드와 위키 잠금 아래 현재 카드 목록을 대조한다. 정리 외의 변경이 있으면 `prune_census_changed`로 이 계획을 끝내고 다음 run에서 다시 판정한다.
+- 삭제는 `wiki_source_retire.delete_card`다. 잠금 아래 게시 이미지와 verify 행을 다시 대조한 뒤 기록된 임시 이름으로 옮겨 삭제를 확정한다. 바이트나 inode가 달라지면 원래 이름으로 되돌릴 수 있는지 확인한다. 다른 파일이 원래 이름을 차지하면 두 이미지 모두 보존한다. 활동 로그에는 `deleted` 한 줄, 사유 `pruned_by_age`를 남긴다.
 - 정리 뒤 일반 lifecycle 판정은 남은 카드 전체에 항상 돈다.
-- 삭제 전에 카드가 인용한 원문 경로·SHA별로 `pruned_revision` 기록을 저장한다. 저장이 실패하면 카드를 보존한다. 삭제 뒤 기록을 확정하고, 확정 전에 중단되면 준비 기록과 대상 카드의 부재로 삭제를 확인한다. 같은 경로·SHA를 다시 큐에 넣어도 추출을 건너뛴다. 원문 바이트가 바뀌면 새 SHA로 처리한다. `pruned_by_age` 활동은 대시보드 로그에 남고 추출기 `logTail`에서 제외한다.
+- 삭제 전에 카드 경로, 임시 이름, inode, 전체 해시와 원문 경로·SHA를 기록한다. 복구는 기록된 임시 파일의 inode와 해시를 대조해 영수증을 확정하고, 임시 파일을 정리하고 동기화를 요청한다. 영수증이 남은 같은 원문 경로·SHA는 추출을 건너뛴다. 원문 바이트가 바뀌면 새 SHA로 처리한다. `pruned_by_age` 활동은 대시보드 로그에 남고 추출기 `logTail`에서 제외한다.
 
 읽기 전용 `wiki_lifecycle.dry_run`은 `prune`에 후보 수(`candidates`), verify 행으로 보류한 수(`verifyHeld`), 한 run이 지울 수(`wouldDelete`)를 낸다. 원문 상태와 가드 수치는 삭제 전 census를 보여 준다.

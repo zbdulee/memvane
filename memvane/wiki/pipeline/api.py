@@ -107,9 +107,24 @@ def pruned_revision(project_root, revision):
     return implementation(project_root, revision)
 
 
-def record_pruned_revisions(project_root, target_path, revisions, *, deleted):
-    from memvane.wiki.pipeline.records import record_pruned_revisions as implementation
-    return implementation(project_root, target_path, revisions, deleted=deleted)
+def record_pruned_revisions(project_root, target_path, revisions, *, deleted, identity):
+    from memvane.wiki.pipeline.prune_receipts import record_pruned_revisions as implementation
+    return implementation(project_root, target_path, revisions, deleted=deleted, identity=identity)
+
+
+def pending_prunes(project_root):
+    from memvane.wiki.pipeline.prune_receipts import pending_prunes as implementation
+    return implementation(project_root)
+
+
+def prune_files(project_root, intent):
+    from memvane.wiki.pipeline.prune_receipts import prune_files as implementation
+    return implementation(project_root, intent)
+
+
+def clear_prune_intent(project_root, intent):
+    from memvane.wiki.pipeline.prune_receipts import clear_prune_intent as implementation
+    return implementation(project_root, intent)
 
 
 def cooling_keys(project_root, scope):

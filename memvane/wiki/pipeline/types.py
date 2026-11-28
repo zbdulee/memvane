@@ -34,8 +34,9 @@ GENERATIONS_PER_CARD = 5
 RETENTION_BATCH = 500
 VACUUM_PAGES = 256
 PRUNED_REVISION_KIND = 'pruned_revision'
+PRUNE_INTENT_KIND = 'prune_intent'
 CARD_IMAGE_KIND = 'card_image'
-SUPPRESSION_KINDS = ('verify', 'dedup', 'supersession', PRUNED_REVISION_KIND, CARD_IMAGE_KIND)
+SUPPRESSION_KINDS = ('verify', 'dedup', 'supersession', PRUNED_REVISION_KIND, CARD_IMAGE_KIND, PRUNE_INTENT_KIND)
 # ``pipeline_meta`` key set once the one-time review reload of unreviewed generated cards ran.
 REVIEW_RELOAD_MARKER = 'review_reload_v1_at'
 # Cooldown scopes; ``GLOBAL_COOLDOWN_KEY`` keys a scope-wide pause.
