@@ -9,7 +9,8 @@ from __future__ import annotations
 import json
 import time
 
-from memvane.wiki.pipeline.types import DEDUP_STATES, SUPPRESSION_KINDS, PipelineError
+from memvane.wiki.pipeline.types import (CARD_IMAGE_KIND, DEDUP_STATES, SUPPRESSION_KINDS,
+                                         UNOWNED_CARD_KIND, PipelineError)
 
 
 def _dumps(value: object) -> str:
@@ -40,7 +41,83 @@ def insert_generation(cur, row: dict, origin_key: str | None, now: int) -> int:
     return cur.rowcount
 
 
+def _release_card_image(db, target, inode, digest, *, exclude='', require_creation=False):
+    """Compare the retained chain. Missing evidence is inconclusive."""
+    rows = db.execute(
+        'SELECT state, temp_ino, temp_sha, expected_target_sha FROM publish_txns '
+        "WHERE target_path = ? AND state IN ('published', 'published_user_edited') "
+        'AND tx_id != ? ORDER BY updated_ns DESC, tx_id DESC', (target, exclude),
+    )
+    found = False
+    for row in rows:
+        if row['state'] == 'published' and row['temp_sha'] == row['expected_target_sha']:
+            # A same-content publish discarded its temp without moving it into place.
+            continue
+        if (row['state'] != 'published' or row['temp_sha'] != digest
+                or (not found and row['temp_ino'] != inode)):
+            return False
+        found = True
+        digest = row['expected_target_sha']
+        if digest is None:
+            return True
+    return True if found and not require_creation else None
+
+
+def remember_card_image(cur, image: tuple[str, int | None], publish, now: int) -> None:
+    """Carry ownership or a confirmed mismatch across a successful publish."""
+    key, predecessor = image
+    expected = publish['expected_target_sha']
+    if expected is None:
+        # Only an actual new creation can replace a known unowned card at this path.
+        cur.execute('DELETE FROM suppressions WHERE kind = ? AND key = ?', (UNOWNED_CARD_KIND, key))
+    else:
+        if predecessor is None:
+            return
+        rows = {row['kind']: row for row in cur.execute(
+            'SELECT kind, body_hash, payload_json FROM suppressions WHERE key = ? AND kind IN (?, ?)',
+            (key, CARD_IMAGE_KIND, UNOWNED_CARD_KIND),
+        )}
+        if UNOWNED_CARD_KIND in rows:
+            return
+        previous = rows.get(CARD_IMAGE_KIND)
+        if previous is not None:
+            if previous['body_hash'] != expected or _loads(previous['payload_json']) != {'inode': predecessor}:
+                return
+        else:
+            evidence = _release_card_image(cur, publish['target_path'], predecessor, expected,
+                                           exclude=publish['tx_id'], require_creation=True)
+            if evidence is False:
+                cur.execute('INSERT INTO suppressions(kind, key, body_hash, payload_json, updated_ns) '
+                            'VALUES(?, ?, ?, ?, ?)', (UNOWNED_CARD_KIND, key, expected, '{}', now))
+            if evidence is not True:
+                return
+    cur.execute(
+        'INSERT INTO suppressions(kind, key, body_hash, payload_json, updated_ns) VALUES(?, ?, ?, ?, ?) '
+        'ON CONFLICT(kind, key) DO UPDATE SET body_hash = excluded.body_hash, '
+        'payload_json = excluded.payload_json, updated_ns = excluded.updated_ns',
+        (CARD_IMAGE_KIND, key, publish['temp_sha'], _dumps({'inode': publish['temp_ino']}), now),
+    )
+
+
 class DecisionLedgerMixin:
+    def release_card_image_matches(self, target, inode, digest) -> bool | None:
+        return _release_card_image(self._conn, target, inode, digest)
+
+    def pending_supersessions(self, after, limit):
+        rows = self._conn.execute(
+            "SELECT key, body_hash, payload_json FROM suppressions WHERE kind = 'supersession' "
+            "AND key > ? AND json_extract(payload_json, '$.outcome') = 'pending' ORDER BY key LIMIT ?",
+            (after, limit),
+        )
+        return [(row['key'], row['body_hash'], _loads(row['payload_json'])) for row in rows]
+
+    def pending_supersession_work(self):
+        return self._conn.execute(
+            "SELECT COALESCE(SUM(MAX(1, COALESCE(json_extract(payload_json, '$.wouldRetire'), 1))), 0) "
+            "FROM suppressions WHERE kind = 'supersession' "
+            "AND json_extract(payload_json, '$.outcome') = 'pending'"
+        ).fetchone()[0]
+
     def import_v1_ledgers(self, manifest: list[tuple[str, dict]], verify_skips: list[dict],
                           dedup_skips: list[dict], marker: str, *, reviews: list[dict] = (),
                           extra_markers: tuple[str, ...] = ()) -> dict:
@@ -201,8 +278,16 @@ class DecisionLedgerMixin:
         return {'state': _loads(row['state_json'], {}), 'raw': bytes(row['raw_blob']),
                 'image': bytes(row['image_blob']) if row['image_blob'] is not None else None}
 
+    def backfill_checkpoint_bindings(self, cohort: list) -> list:
+        """Find legacy binding keys for a cohort, paid answers before empty claims."""
+        return [(row['binding_digest'], _loads(row['binding'], {})) for row in self._conn.execute(
+            "SELECT binding_digest, json_extract(state_json, '$.binding') AS binding "
+            "FROM backfill_checkpoints WHERE json_extract(state_json, '$.binding.cohort') = ? "
+            "ORDER BY image_blob IS NULL, updated_ns DESC, binding_digest",
+            (_dumps(cohort),))]
+
     def put_backfill_checkpoint(self, binding_digest: str, state: dict, raw: bytes,
-                                image: bytes | None = None) -> None:
+                                image: bytes | None = None, *, superseded=()) -> None:
         """Insert or replace one checkpoint; state and answer change in one transaction."""
         with self._write_tx() as cur:
             cur.execute(
@@ -211,6 +296,9 @@ class DecisionLedgerMixin:
                 'raw_blob = excluded.raw_blob, image_blob = excluded.image_blob, updated_ns = excluded.updated_ns',
                 (binding_digest, _dumps(state), raw, image, time.time_ns()),
             )
+            if superseded:
+                cur.executemany('DELETE FROM backfill_checkpoints WHERE binding_digest = ?',
+                                ((old,) for old in superseded))
 
     def delete_backfill_checkpoint(self, binding_digest: str) -> bool:
         with self._write_tx() as cur:

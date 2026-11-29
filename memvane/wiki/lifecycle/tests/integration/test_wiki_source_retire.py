@@ -31,9 +31,9 @@ class RetireFixture(FixtureCase):
                                            'sourceRoot': str(self.root / 'docs')}]}, {})
 
     def card(self, name='card.md', shared=False, authored=False, survivor_only=False,
-             label='raw', path='docs/gone.md'):
+             label='raw', path='docs/gone.md', revision_sha=None):
         revisions = [{'kind': 'file', 'path': path, 'collection': label,
-                      'sha256': self.hash, 'size': 10, 'mtimeNs': 1}]
+                      'sha256': revision_sha or self.hash, 'size': 10, 'mtimeNs': 1}]
         if shared:
             revisions.append({'kind': 'file', 'path': 'docs/still.md', 'collection': label,
                               'sha256': 'b' * 64, 'size': 12, 'mtimeNs': 1})
@@ -42,7 +42,6 @@ class RetireFixture(FixtureCase):
                           'sha256': hashlib.sha256(self.survivor.read_bytes()).hexdigest(),
                           'size': self.survivor.stat().st_size,
                           'mtimeNs': self.survivor.stat().st_mtime_ns}]
-        card = self.wiki / name
         text = ('---\ntitle: Card\nstatus: verified\ncreatedBy: ' +
                         ('human' if authored else 'qmd-auto-context') + '\n' +
                         'sourceRevisions:\n' + '\n'.join(
@@ -52,8 +51,7 @@ class RetireFixture(FixtureCase):
                         'old completed fact\n<!-- qmd:auto:end -->\n')
         text = text.replace('{digest}', yaml_scalars.card_body_hash(
             text.replace('{digest}', '0' * 64)))
-        card.write_text(text, encoding='utf-8')
-        return card
+        return self.project.publish_card_text('concepts/' + name, text)
 
     def run_retire(self, config=None, collection='raw', rel='docs/gone.md', full=False):
         with patch.object(workspace, 'recheck'), \
@@ -104,9 +102,7 @@ class DeletedSourceRetirement(RetireFixture):
         self.assertTrue(human.exists())
 
     def test_deleted_path_retires_older_generated_revisions_too(self):
-        card = self.card()
-        text = card.read_text(encoding='utf-8').replace(self.hash, 'c' * 64)
-        card.write_text(text, encoding='utf-8')
+        card = self.card(revision_sha='c' * 64)
         self.assertEqual(self.run_retire(), ('retired', 1))
         self.assertFalse(card.exists())
 

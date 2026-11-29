@@ -188,7 +188,7 @@ def pending_cards(project_root):
                        if state in ('queued', 'claimed', 'deferred') and isinstance(count, int))
     inbox = summary.get('inbox') or {}
     pending += inbox.get('pending', 0) if isinstance(inbox.get('pending'), int) else 0
-    return {'ledger': 'ok', 'pending': pending}
+    return {'ledger': 'ok', 'pending': pending, 'capacityHeld': summary.get('capacityHeld', 0)}
 
 
 # ------------------------------------------------------------ route proof
@@ -369,13 +369,17 @@ def _recall_item(install_id, row):
     }
 
 
-def install_digest(state_root, *, now=None):
+def install_digest(state_root, *, now=None, project_root=None):
     """The last 24 h of one install: recalls, hook latency, SLO verdict, errors, last publish, warnings."""
     from memvane.diagnostics import api as diagnostics
     raw = _raw_events(state_root)
     digest = {'events': 'ok' if raw is not None else 'unreadable', 'recalls24h': 0, 'p50Ms': None,
               'p95Ms': None, 'slo': 'no-data', 'errors24h': 0, 'lastPublishAt': None, 'warnings': {},
               'hosts': [], 'lastErrorAt': None, '_errors': []}
+    code = 'wiki_store_capacity_near'
+    held = pending_cards(project_root) if project_root is not None else None
+    if held and held.get('capacityHeld'):
+        digest['warnings'][code] = held['capacityHeld']
     if raw is None:
         return digest
     now = _now(now)
@@ -388,10 +392,14 @@ def install_digest(state_root, *, now=None):
                  if row.get('event') == 'index.publish' and row.get('outcome') == 'published']
     hosts = sorted({row.get('host') for row in rows
                     if row.get('host') in ('claude', 'codex', 'hermes', 'gemini')})
+    warnings = _warnings(rows)
+    if project_root is not None:
+        warnings.pop(code, None)
+        warnings.update(digest['warnings'])
     digest.update(
         recalls24h=sum(1 for row in rows if row.get('event') == 'recall'),
         p50Ms=hook.get('p50'), p95Ms=hook.get('p95'), slo=_verdict(lines),
-        errors24h=len(errors), warnings=_warnings(rows), hosts=hosts,
+        errors24h=len(errors), warnings=warnings, hosts=hosts,
         lastPublishAt=max((ts for ts in published if isinstance(ts, str)), default=None),
         lastErrorAt=errors[0].get('ts') if errors else None,
         _errors=errors[:50],
@@ -547,13 +555,17 @@ def overview(*, home=None, reconcile=False, now=None, max_installs=64, observe=N
             if decision is not None and state_root is not None:
                 if observe is not None:
                     observe(group['installId'], state_root)
-                digest = install_digest(state_root, now=now)
+                digest = install_digest(state_root, now=now, project_root=main['displayPath'])
                 pending_info = pending_cards(main['displayPath'])
                 pending = pending_info['pending'] if isinstance(pending_info, dict) else 0
                 for code, count in digest['warnings'].items():
+                    message = (f'위키 게시 용량의 90% 기준에 걸린 새 카드 추출 {count}건이 대기 중입니다.'
+                               if code == 'wiki_store_capacity_near' else f'{code} ({count})')
+                    if code == 'prune_clock_ahead':
+                        message = '오래된 카드가 많아 나이 정리를 보류했습니다. 시스템 시계의 UTC 시각을 확인하세요.'
                     alerts.append({'code': code, 'severity': 'warn',
                                    'scope': {'kind': 'install', 'installId': group['installId']},
-                                   'message': f'{code} ({count})', 'retryInSeconds': None})
+                                   'message': message, 'retryInSeconds': None})
                 for err in digest['_errors']:
                     recent_errors.append(_error_item(group['installId'], err))
         main_node = _node_view(main, digest=digest, pending=pending, failure=failure,

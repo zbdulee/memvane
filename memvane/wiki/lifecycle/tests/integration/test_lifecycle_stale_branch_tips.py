@@ -63,7 +63,7 @@ class StaleBranchTips(FixtureCase):
         self.project.git('commit', '-qm', 'delete ' + rel)
 
     def create_card(self, name, *sources):
-        return self.project.write_card(
+        return self.project.publish_card(
             'concepts/' + name, title='Card ' + name,
             body='<!-- qmd:auto:start id="main" sourceHash="a" -->\nfact\n<!-- qmd:auto:end -->\n',
             sources=sources, status='generated', created_by='qmd-auto-context')
@@ -235,7 +235,7 @@ class StaleBranchTips(FixtureCase):
         self.assertEqual([row['path'] for row in self.wiki_events(state, 'held')],
                          ['concepts/gone-late.md'])
         # A second blocking card changes the set: both are logged once.
-        second.write_text(second_text, encoding='utf-8')
+        self.project.publish_card_text(second.relative_to(self.project.wiki), second_text)
         self.commit_card(second)
         for _ in range(2):
             self.assertEqual(run()['held'], 4)

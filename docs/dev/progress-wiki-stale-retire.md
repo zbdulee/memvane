@@ -295,7 +295,7 @@ E = 추출, V = 검수. 유료 열은 첫 시도와 원문이 그대로일 때�
 - 잘린 원문(12,000자 초과) 15개, 그 `SUPERSEDED` 162장(`REFRESHABLE` 포함 175장)은 `held_truncated`로 은퇴하지 않는다.
 - 은퇴 후보 상한 85장(잘리지 않은 원문에서 비율 가드가 허용하는 최대: 대체 대상 2장 이하면 전부, 3~20장이면 절반, 20장 초과면 0), 하한 0장(답이 모두 다시 내거나 검수가 실패하는 경우). 잘리지 않은 원문 중 대체 대상 20장 초과는 없다.
 - 유료 상한: 추출 41회(split 재요청 포함 82회), 검수 343회(원문별 `min(10, 대체·갱신 대상 + 현재 카드)`의 합). run당 추출 10회라 최소 5 run에 나뉜다. 같은 바이트의 재시도 비용은 0이다.
-- 대형 설치(카드 5,828장)는 증명 스캔 상한 2,048장에 걸려 skip 자체가 없으므로 이번 변경으로 추출 수가 늘지 않고, 은퇴 스캔도 돌지 않는다.
+- 출시 reader의 2,048장 스캔 상한을 넘는 설치는 증명과 supersession을 건너뛴다. 상한을 제거한 경로의 비용 계산은 아래 실측 기준을 적용한다.
 
 ### 검사
 
@@ -388,3 +388,85 @@ E = 추출, V = 검수. 유료 열은 첫 시도와 원문이 그대로일 때�
 | `read_adapters._root_state`(신규, `_present` 대체) | `_target_row` | `test_overview_states` |
 
 체크아웃 상태 타입은 `CheckoutViewState`이고 main과 worktree 노드 모두에 붙는다. 이 DTO는 1.x 영속 계약 밖이며 프런트와 백엔드가 한 번들로 함께 배포된다.
+
+## 카드 상한 제거와 초과 정리
+
+### 판정
+
+- lifecycle, 원문 삭제 은퇴, compile 증명, supersession, dedup scan에는 카드 수 상한이 없다. lifecycle의 run 예산은 180초다. 원문 삭제 은퇴는 60초와 호출자가 남긴 시간 중 짧은 쪽을 쓴다. 시간이 다하면 `retire_scan_deadline`으로 큐나 커서에서 잇는다.
+- 1.1.6의 나이 정리는 비활성이다. lifecycle은 위키 전체를 일반 판정하며 정리 전용 시계·census·영수증을 쓰지 않는다. 읽기 전용 preview는 나이·소유권 기준의 후보 수와 삭제 예정 0장을 표시한다. 원문 삭제 가드는 일반 census를 완료한 뒤 판정한다.
+- 가역 은퇴는 현대 게시 이미지 또는 남아 있는 출시 게시 체인을 전체 바이트·inode와 대조한다. 게시 증거가 없는 카드는 출시 1.1.6의 소유 판정을 적용한다. 최초 생성부터 이어진 출시 체인이 확인되는 갱신은 durable 이미지를 남긴다. 갱신에서 확인한 불일치는 게시 이력이 만료된 뒤에도 보존 근거로 쓴다. 공유 원문은 선택 route·`skipPaths`에 맞는 독립 카드를 역색인으로 찾고, 실제 카드와 원문 증거를 확인한다. 캐시의 양성 결과는 확인 순서에만 사용한다.
+- supersession은 한 회차에 원문 행 64개와 카드 64장까지 시도하고 최대 25장을 보관한다. 이미지 불일치는 사유를 남기고 작업 순서에서 제외한다. 일시 실패는 순환 커서를 따라 다시 시도한다. `pending` 행이 compile wake를 유지한다.
+- 증명 스캔은 같은 SHA에 30초·60초·90초를 쓴다. timeout이면 `source_proof_deadline`으로 마지막 위치를 큐에 남긴다. 세 번째 이후도 90초 예산을 쓰며, 증명 완료 전까지 refresh나 초기 backfill을 완료로 처리하지 않는다.
+- 위키 게시 한도는 20,000장 또는 64MiB다. compile은 게시와 같은 `skipPaths`와 파일 규칙으로 센 값이 한도의 90%에 닿으면 `wiki_store_capacity_near`로 새 카드 추출을 보류한다. 기존 원문을 다시 게시할 때는 카드 수와 교체본 바이트 순증가를 검사한다. 집계 실패는 Overview의 기존 대기 표시를 유지한다. 이미 받은 답변은 출시 보존 정리에서 삭제되지 않는 `capacity_answer`에 보관한다. 큐 확정 뒤 같은 route·컬렉션·원문의 활성 참조가 없거나 현재 원문 SHA가 바뀌면 정리한다. 관측 SHA가 다른 활성 행은 현재 원문을 대조하며, 읽기 오류가 나면 답을 보존한다.
+- dedup은 더 작거나 빈 세대의 중심점 manifest가 확정되면 같은 캐시의 범위 밖 chunk를 정리한다.
+
+### 나이 정리의 미해결 항목
+
+- 같은 부팅의 벽시계 점프를 후보 적격 판정 전에 검증하는 기준과 재부팅을 건넌 장기 휴면 확인.
+- 출시 worker가 섞일 때 준비 상태·설정 변경·강제 재생성에 대한 영수증 일관성.
+- 분리한 임시 파일에 바이트 충돌이 생겼을 때의 상태·진단과 완료 판정.
+- 마지막 카드 수 재집계 뒤 외부 unlink가 끼어드는 경쟁.
+- 읽기 전용 preview에서 호환 억제가 보류하는 조건의 누락.
+
+### 상태 조합표
+
+제품의 나이 정리는 비활성이며, 활성 경로의 행은 시험에서만 실행한다. `PRUNE_CARD_LIMIT`을 낮춘 경우도 실제 compile writer와 검수 worker가 카드와 검수 행을 쓴다. fixture는 `lifecycle.api.run_pass` 또는 `dry_run`의 `now`에 날짜를 준다. E는 가짜 호스트 CLI가 센 추출 횟수다.
+
+| 상황 | 결과 | E |
+|---|---|---|
+| 카드 ≤10,000장 또는 마지막 갱신 729·730일 | 삭제 0 | 0 |
+| 제품 10,001장, 731일 지난 후보가 있음 | 10,001장 유지, 영수증·호환 행 0 | 0 |
+| 정리 활성 시험 10,001장, 731일 지난 후보가 있음 | 가장 오래된 1장 삭제 | 0 |
+| 초과분 5장, run당 삭제 2장 | run별 2장·2장·1장·0장 | 0 |
+| 생성 day 0, 원문 갱신·재검증 day 700, 정리 day 731 | 최근 갱신 카드 보존. 출시 1.1.6 writer의 카드도 검수 날짜로 판정 | 재생성 E1, 정리 0 |
+| 검수 없이 게시한 카드의 관리 본문 편집, 검수한 카드의 제목 편집 | 이미지 불일치로 정리와 원문 삭제 퇴역에서 보존 | 0 |
+| 사람이 고친 제목을 유지한 채 제품이 본문을 갱신 | 이전 이미지 불일치가 갱신 뒤에도 이어지므로 카드 보존 | 갱신 E1, 정리 0 |
+| 게시 이미지 증거 없음, manual, 잘못된 `updated`, 열린 verify 행, 삭제 직전 바이트 변경 | 카드 보존 | 0 |
+| 준비 쓰기 실패, 또는 준비 완료 뒤 unlink 전 중단 | 카드 보존. 준비 행만으로 같은 SHA를 막지 않음 | 0 |
+| 준비 쓰기 직후 종료하고 사람이 원래 카드를 옮김 | 준비 영수증은 비활성. 사람이 옮긴 카드는 보존 | 0 |
+| 제품의 이름 전환 뒤 확정 전 중단 | 임시 카드의 경로·inode·SHA 대조 후 영수증과 sync 복구 | 0 |
+| census 뒤 다른 카드가 사라져 잔존 카드 수가 한도에 닿음 | 잠금 아래 계획 폐기. 최저 장수 이하로 정리하지 않음 | 0 |
+| 삭제된 카드의 같은 바이트가 편집 훅·초기 backfill로 들어옴 | `pruned_same_revision` | 0 |
+| 1.1.4~1.1.6의 worker가 삭제 직후 같은 바이트를 관측 | 출시 worker의 `verify` 억제 적용 | 0 |
+| 삭제 후 원문 바이트 변경 | 새 SHA 추출·게시 | E1 |
+| A의 정리 뒤 B를 추출하고 다시 A로 변경 | B 관측이 이전 A 영수증을 끝내므로 B와 A 각각 추출 | E2 |
+| 명시적 force·coverage 요청에서 정리 당시와 같은 SHA 재생성 | 현 worker가 영수증과 호환 행을 해제하고 추출 | E1 |
+| 나이 정리 직후 남은 4장 모두 일반 퇴역 후보 | 일반 퇴역 보류. 나이 정리 변경은 동기화 요청 | 0 |
+| 오래된 카드뿐인 위키에서 시계가 40년 앞섬 | 나이 정리 보류, 일반 판정 계속 | 0 |
+| 증명 스캔 3회 timeout 후 정상화 | 큐 카운터 1→2→2, 미완료 유지 후 같은 SHA를 재개 | timeout 0, 재개 E1 |
+| 나이·원문 퇴역·dedup 로드 스캔이 한 카드 분량의 시간만 확보 | 회차마다 다음 위치에서 관측, census 완결 뒤 판정 | 0 |
+| 원문 삭제 후보 5장 중 한 장씩만 판정할 수 있음 | 전부 확인하기까지 퇴역 보류. 최종 가드 5/5 | 0 |
+| 추출 전 게시 용량 부족 | 큐 보류. 공간이 생기면 최초 추출 | 보류 0, 재개 E1 |
+| 답변 수신 뒤 게시 바이트 거부 또는 초기 backfill writer 일시 실패 | 답변·큐 보존. 같은 SHA로 게시 재개 | 최초 E1, 재개 0 |
+| 1.1.4~1.1.6이 게시한 카드의 거래가 31일 보존 정리에서 제거된 뒤 원문 삭제 | 출시 1.1.6 reader와 같은 일반 은퇴·보관 수 | 0 |
+| 출시 writer가 검수까지 끝낸 Alpha·Beta·Gamma의 거래 정리 후 새 Gamma 검수 | 출시 1.1.6 settle과 동일하게 Beta 한 장을 보관 | E1, V1, 은퇴 0 |
+| 출시 카드 갱신 당시 최초 생성부터 게시 체인이 이어짐 | 현 writer가 durable 이미지 저장. 거래 정리 후에도 제목 편집 보류 | E1, V1 |
+| 원문별 앞 작업의 일시 archive 실패와 시도 한도 1 | 3회 은퇴 수 0·1·0. 다음 원문이 먼저 수렴 | 0 |
+| 답을 받은 용량 대기 행에 집계 오류 또는 1.1.4~1.1.6 보존 정리 | 활성 답변 유지. 정상 집계와 큐 확정 뒤 정리 | 최초 E1, 재개 0 |
+| 공유 카드의 유일한 대체 카드가 게시 제외이거나 캐시만 양성 | `shared_pending`, 보관 0장 | 0 |
+
+시험은 `memvane/wiki/compile/tests/integration/test_age_prune.py`와 lifecycle 도메인에서 이 상태를 확인한다. 진단·대시보드 도메인은 각각 추출기 로그 필터와 Overview 경고를 확인한다.
+
+### 호출부와 1.x 데이터
+
+| 기호 | 제품 호출부 | 시험 호출부 |
+|---|---|---|
+| `markdown_page`, `compose_generated_card` | `wiki_compile._compile_locked`, `rewrite_generated_card`, 카드 예산 판정 | compile writer·출시 태그 fixture, `test_age_prune.py` |
+| `card.api.auto_writable_text` | compile writer, lifecycle 검사·삭제·revision 보완, verify review 확인. 나이 정리와 supersession이 자동 원문 카드 판정을 공유 | lifecycle, verify, compile 시험 |
+| `wiki_prune.run_step`, `report`, `delete_card` | lifecycle run·preview, `prune` | `test_age_prune.py`, lifecycle 시험 |
+| `retire_deleted_source` | lifecycle의 `_apply_window`, compile의 `process_job` | source retire, git 경계·브랜치 tip, age prune 시험 |
+| `card_image` | compile 최초 게시, verify 갱신·복구 게시, dedup 라벨 전이, lifecycle 원문 revision 보완에서 게시 원장을 갱신. 나이 정리와 원문 퇴역에서 현재 이미지를 대조 | age prune, lifecycle, 원자 게시 시험 |
+| `selected_compiled_revision_card`, `supersession.scan` | `_reuse_source_revision`, supersession의 실패 기록·결과 기록·정리 | revision skip, supersession, age prune 시험 |
+| `merge_source_job` | source 큐 추가, 큐 claim 병합, source batch 계획 | 큐 재관측·상한 시험 |
+| `schema3_wiki_cards`, `collection_roots` | sync의 게시 스테이징과 루트 대조, compile의 게시 여유 검사, install의 초기 빌드 검증 | install·sync fixture, age prune 시험 |
+| 검수 `run`, `process_row`, `_publish_pass` | compile의 `_run_verify_pass`와 verify CLI, claim 처리와 검수 게시 | verify 행·provenance 시험, `test_age_prune.py`의 검수 날짜 주입 |
+| `wiki_tail`, Overview 경고 | workspace의 `tail`→compile payload, UI의 install digest·Overview | `test_diagnostic_records.py`, `test_overview.py` |
+
+카드 `updated`는 compile의 처음 생성과 수정, verify 게시, dedup 라벨·출처 이전, lifecycle의 원문 revision 보완에서 UTC 날짜로 기록한다. verify는 기존 `verifiedAt`에도 시각을 기록한다. 나이 정리는 두 필드와 `created`를 읽고, compile의 검수 지문은 관리 본문을 해시한다.
+
+`pruned_revision` writer는 lifecycle의 나이 삭제 경로다. 현재 compile은 이미 존재하는 SHA별 행을 읽으며 원장의 보존 정리는 이 kind를 유지한다. 출시 1.1.4~1.1.6의 보존 정리와 1.1.6 요약은 같은 원장에서 이 행을 처리할 수 있다. 출시 compile은 기존 `verify` 억제 행을 본다. 현 compile은 원문이 바뀌거나 명시적 재생성 요청이 오면 두 증거를 함께 해제한다. 카드 필드, 원장 DDL, 퇴역 archive 계약은 [1.x 릴리스 계약](contexts/release.md)을 따른다.
+
+### 읽기 전용 실측 기준
+
+위키 장수·바이트, 일반 퇴역과 가드, 나이 정리 후보, 변경된 고유 원문 revision, supersession 적격 판정과 열린 검수 행을 센다. 원장은 사본으로 열고 모델을 실행하지 않는다. 추출과 검수는 현재 변경된 고유 원문 수에 원문별 출력 상한을 적용해 계산한다.

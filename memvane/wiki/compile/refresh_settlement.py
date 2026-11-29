@@ -32,7 +32,7 @@ _REASON_BYTES = 80
 # Attempts that ended on an outage, not on the content: every CLI of a job with
 # no known engine failed (not installed, could not run, timed out). Such a
 # settlement holds for a day; then the event is attempted once more.
-EXPIRING_REASONS = frozenset(('unknown_host_exhausted',))
+EXPIRING_REASONS = frozenset(('unknown_host_exhausted', 'source_proof_deadline_held'))
 EXPIRY_SECONDS = 24 * 3600
 
 

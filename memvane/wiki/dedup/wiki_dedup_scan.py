@@ -24,12 +24,14 @@ spec names each eligible member's shared embedding set, and the centroid and
 cosine rule are the same. A head published lexically (vectors pending) is
 skipped with ``SCHEMA3_VECTORS_UNAVAILABLE``.
 
-Bounds per run: at most ``MAX_CARDS`` indexed cards, at most
-``MAX_PAGES_PER_SCAN`` changed cards compared against the rest,
-``compile.semanticDedup.maxPairsPerScan`` queued pairs, one pair per compared
-card, and a ``DEADLINE_SECONDS`` wall clock. A per-project snapshot records
-which indexed hash of each card was compared, so the next run compares only
-new or changed cards; a card left out by a bound stays pending.
+Bounds per run: no card-count bound; the head's cards and vectors are read
+under ``SCHEMA3_READ_SECONDS`` (a read past it defers the run), each centroid
+is one ``array('d')`` per card, at most ``MAX_PAGES_PER_SCAN`` changed cards
+are compared against the rest, ``compile.semanticDedup.maxPairsPerScan``
+queued pairs, one pair per compared card, and a ``DEADLINE_SECONDS`` wall
+clock. A per-project snapshot records which indexed hash of each card was
+compared, so the next run compares only new or changed cards. A comparison
+that reaches the deadline resumes with its next candidate and best match.
 
 Fail-open: ``main`` always exits 0 and writes nothing to stdout; failures go
 to the dedup log.
@@ -37,9 +39,12 @@ to the dedup log.
 from __future__ import annotations
 
 import argparse
+from array import array
+import base64
 from datetime import datetime, timezone
 import hashlib
 import math
+import operator
 import os
 from pathlib import Path
 import re
@@ -61,9 +66,9 @@ SNAPSHOT_VERSION = 1
 MAX_PAGES_PER_SCAN = 50
 # A schema3-selected install whose main view head is lexical (vectors pending).
 SCHEMA3_VECTORS_UNAVAILABLE = "selected_dedup_schema3_vectors_unavailable"
-# Upper bound on chunk rows read from the head generation in one run.
-MAX_VECTOR_ROWS = 50_000
-DEADLINE_SECONDS = 20.0
+# The scan's wall clock, inside the lifecycle child's ``LIFECYCLE_SECONDS``
+# (300 s) after the lifecycle run's ``RUN_SECONDS`` (180 s).
+DEADLINE_SECONDS = 60.0
 
 
 def extract_body_text(text: str) -> str:
@@ -138,22 +143,124 @@ class _Card:
         self.indexed_hash = indexed_hash
         self.centroid = centroid
         self.text: str | None = None
+        self.text_loaded = False
 
 
-def _centroid(vectors: list[tuple[float, ...]]) -> list[float] | None:
-    dimension = len(vectors[0])
-    total = [0.0] * dimension
-    for vector in vectors:
-        for index, value in enumerate(vector):
-            total[index] += value
-    norm = math.sqrt(sum(value * value for value in total))
+def _centroid(vectors: list[tuple[float, ...]]) -> array | None:
+    """Unit mean of ``vectors`` as one packed ``array('d')`` (8 bytes a value, not a float object each)."""
+    total = [math.fsum(column) for column in zip(*vectors)] if len(vectors) > 1 else list(vectors[0])
+    norm = math.sqrt(math.fsum(value * value for value in total))
     if not math.isfinite(norm) or norm <= 0:
         return None
-    return [value / norm for value in total]
+    return array('d', (value / norm for value in total))
 
 
-# One read of a schema3 view head (endpoint recheck, Git capture, pin).
-SCHEMA3_READ_SECONDS = 5.0
+# One read of a schema3 view head (endpoint recheck, Git capture, pin) and of
+# every eligible card's vectors. Measured locally: about 2 s of unpacking and
+# centroids for 20,000 cards of three 768-dimension chunks.
+SCHEMA3_READ_SECONDS = 30.0
+
+
+class IndexLoadPending(TimeoutError):
+    """The generation's vector load has a durable progress cursor."""
+
+
+CENTROID_BATCH = 256
+
+
+def _centroid_batch(path, first):
+    return path.with_name(f'{path.stem}-{first // CENTROID_BATCH:05d}.json')
+
+
+def _restore_centroids(path, identity, dimension, rows, deadline):
+    from memvane.wiki.workspace import api as scan_state
+    state = scan_state.read_state(path)
+    stop = state.get('next')
+    if state.get('identity') != identity or state.get('version') != 2:
+        return 0, {}
+    if type(stop) is not int or not 0 <= stop <= len(rows):
+        log('REBUILD: invalid dedup centroid manifest')
+        return 0, {}
+    cards = {}
+    for first in range(0, stop, CENTROID_BATCH):
+        if time.monotonic() >= deadline:
+            raise IndexLoadPending(stop)
+        end = min(first + CENTROID_BATCH, stop)
+        batch = scan_state.read_state(_centroid_batch(path, first))
+        batch_cards = {}
+        try:
+            if batch.get('identity') != identity or batch.get('next') != end:
+                raise ValueError('dedup centroid batch identity')
+            indexed = dict(rows[first:end])
+            for rel, blob, packed in batch['cards']:
+                center = array('d')
+                center.frombytes(base64.b64decode(packed, validate=True))
+                if (not isinstance(rel, str) or rel not in indexed or indexed[rel] != blob or rel in batch_cards
+                        or len(center) != dimension or not all(map(math.isfinite, center))):
+                    raise ValueError('invalid dedup centroid')
+                batch_cards[rel] = _Card(rel, blob, center)
+        except (KeyError, TypeError, ValueError):
+            log(f'REBUILD: invalid dedup centroid batch at {first}')
+            return first, cards
+        cards.update(batch_cards)
+    return stop, cards
+
+
+def _save_centroid_batch(path, identity, cards, rows, first, stop):
+    from memvane.wiki.workspace import api as scan_state
+    packed = [[rel, blob, base64.b64encode(cards[rel].centroid.tobytes()).decode('ascii')]
+              for rel, blob in rows[first:stop] if rel in cards]
+    scan_state.write_state_atomic(_centroid_batch(path, first),
+                                  {'identity': identity, 'next': stop, 'cards': packed})
+    # A batch is authoritative only after the small cursor is replaced.
+    scan_state.write_state_atomic(path, {'version': 2, 'identity': identity, 'next': stop})
+
+
+def _prune_centroid_batches(path, identity, size):
+    from memvane.wiki.workspace import api as scan_state
+    manifest = {'version': 2, 'identity': identity, 'next': size}
+    if scan_state.read_state(path) != manifest:
+        return
+    chunks = (size + CENTROID_BATCH - 1) // CENTROID_BATCH
+    pattern = re.compile(re.escape(path.stem) + r'-(\d{5})\.json')
+    try:
+        for batch in path.parent.glob(f'{path.stem}-*.json'):
+            match = pattern.fullmatch(batch.name)
+            if match is not None and int(match[1]) >= chunks:
+                batch.unlink(missing_ok=True)
+    except OSError:
+        pass  # Rule 3: extra derived chunks are ignored by the manifest.
+
+
+def _load_centroids(store, vector, dimension, rows, path, identity, deadline):
+    import struct
+
+    start, cards = _restore_centroids(path, identity, dimension, rows, deadline)
+    for index in range(start, len(rows)):
+        first = (index // CENTROID_BATCH) * CENTROID_BATCH
+        if index > start and time.monotonic() >= deadline:
+            if index > first:
+                _save_centroid_batch(path, identity, cards, rows, first, index)
+            raise IndexLoadPending(index)
+        rel, blob = rows[index]
+        stored = store.vectors(blob, vector['recipe_id'], vector['profile_id'])
+        try:
+            values = [struct.unpack('<' + 'f' * dimension, row['embedding']) for row in stored]
+        except struct.error as exc:
+            raise ValueError('selected_dedup_vector_invalid') from exc
+        centroid = _centroid(values) if values else None
+        if centroid is not None:
+            cards[rel] = _Card(rel, blob, centroid)
+        stop = index + 1
+        if stop % CENTROID_BATCH == 0 or stop == len(rows):
+            _save_centroid_batch(path, identity, cards, rows, first, stop)
+    if not rows:
+        from memvane.wiki.workspace import api as scan_state
+        manifest = {'version': 2, 'identity': identity, 'next': 0}
+        if scan_state.read_state(path) != manifest:
+            scan_state.write_state_atomic(path, manifest)
+    _prune_centroid_batches(path, identity, len(rows))
+    return cards
 
 
 def indexed_cards_schema3(decision: dict, deadline: float) -> tuple[str, dict[str, _Card] | None]:
@@ -163,12 +270,11 @@ def indexed_cards_schema3(decision: dict, deadline: float) -> tuple[str, dict[st
     member's shared embedding set and raw-byte SHA-256.
     ``cards`` is None while the head is lexical.
     """
-    import struct
     from memvane.journal import api as reader
     from memvane.journal import api as lease
     from memvane.kernel.bundle_paths import plugin_root
-    from memvane.wiki.card.types import MAX_CARDS
     from memvane.store.api import eligible_members, pinned_vector, vector_profile
+    from memvane.wiki.workspace import api as scan_state
     root = Path(decision["projectRoot"])
     deadline = min(deadline, time.monotonic() + SCHEMA3_READ_SECONDS)
     with lease.resolve_endpoint(root, action="recall", host_root=plugin_root()) as endpoint:
@@ -181,24 +287,11 @@ def indexed_cards_schema3(decision: dict, deadline: float) -> tuple[str, dict[st
                 return generation, None
             dimension = vector_profile(store, vector["profile_id"], session=True)["dimension"]
             # Either store format: the pinned generation's eligible cards in binary path order.
-            rows = eligible_members(store, generation, deadline=deadline, limit=MAX_CARDS + 1)
-            if len(rows) > MAX_CARDS:
-                raise ValueError("selected_dedup_card_capacity")
-            cards, total = {}, 0
-            for path, blob in rows:
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("selected_dedup_deadline")
-                stored = store.vectors(blob, vector["recipe_id"], vector["profile_id"])
-                total += len(stored)
-                if total > MAX_VECTOR_ROWS:
-                    raise ValueError("selected_dedup_vector_capacity")
-                try:
-                    vectors = [struct.unpack("<" + "f" * dimension, row["embedding"]) for row in stored]
-                except struct.error as exc:
-                    raise ValueError("selected_dedup_vector_invalid") from exc
-                centroid = _centroid(vectors) if vectors else None
-                if centroid is not None:
-                    cards[path] = _Card(path, blob, centroid)
+            rows = eligible_members(store, generation, deadline=deadline, limit=None)
+            key = scan_state.project_key(str(root), None)
+            path = scan_state.state_dir() / (key + '-wiki-dedup-index-v2.json')
+            identity = [record['scope'], generation, vector['recipe_id'], vector['profile_id']]
+            cards = _load_centroids(store, vector, dimension, rows, path, identity, deadline)
     return generation, cards
 
 
@@ -233,8 +326,42 @@ def _current_text(wiki_root: Path, card: _Card) -> str | None:
     return text
 
 
-def _cosine(left: list[float], right: list[float]) -> float:
-    return sum(a * b for a, b in zip(left, right))
+def _load_current_text(wiki_root, card):
+    if not card.text_loaded:
+        card.text = _current_text(wiki_root, card)
+        card.text_loaded = True
+    return card.text
+
+
+def _cosine(left, right) -> float:
+    return sum(map(operator.mul, left, right))
+
+
+def _comparison_resume(state, card, candidates, generation, threshold):
+    if (not isinstance(state, dict) or state.get('generation') != generation
+            or state.get('card') != card.rel or state.get('threshold') != threshold
+            or type(state.get('next')) is not int or not 0 <= state['next'] <= len(candidates)):
+        return 0, None
+    best = state.get('best')
+    if best is not None and (not isinstance(best, list) or len(best) != 2
+                             or type(best[0]) not in (float, int) or not threshold <= best[0] <= 1.000001
+                             or not isinstance(best[1], str) or best[1] == card.rel):
+        return 0, None
+    return state['next'], tuple(best) if best is not None else None
+
+
+def _available_match(wiki_root, card, other, queued_keys, suppressions, result=None):
+    key = pair_key(card.rel, other.rel)
+    if key in queued_keys or _load_current_text(wiki_root, other) is None:
+        return False
+    recorded = suppressions.get(key)
+    if recorded is not None:
+        texts = {card.rel: card.text, other.rel: other.text}
+        if (body_hash(texts[key[0]]), body_hash(texts[key[1]])) == recorded:
+            if result is not None:
+                result['suppressed'] += 1
+            return False
+    return True
 
 
 def run(cwd: str) -> dict:
@@ -282,6 +409,10 @@ def run(cwd: str) -> dict:
     deadline = time.monotonic() + DEADLINE_SECONDS
     try:
         generation, cards = indexed_cards_schema3(decision, deadline)
+    except IndexLoadPending as exc:
+        log(f'DEFER: indexed vector cursor {exc.args[0]}')
+        result.update(state='deferred', indexProgress=exc.args[0])
+        return result
     except (OSError, ValueError, TimeoutError) as exc:
         log(f"DEFER: memvane-db read failed ({exc})")
         result["state"] = "deferred"
@@ -303,11 +434,12 @@ def run(cwd: str) -> dict:
     previous_files = previous.get("files") if isinstance(previous.get("files"), dict) else {}
     current_files = {rel: value for rel, value in previous_files.items()
                      if rel in cards and value == cards[rel].indexed_hash}
-    for card in cards.values():
-        card.text = _current_text(wiki_root, card)
-    live = [card for card in cards.values() if card.text is not None]
-    to_scan = sorted((card for card in live if current_files.get(card.rel) != card.indexed_hash),
+    to_scan = sorted((card for card in cards.values() if current_files.get(card.rel) != card.indexed_hash),
                      key=lambda card: card.rel)
+    cursor = previous.get('cursor', '')
+    if not isinstance(cursor, str) or previous.get('generation') != generation:
+        cursor = ''
+    to_scan = [card for card in to_scan if card.rel > cursor] + [card for card in to_scan if card.rel <= cursor]
 
     try:
         max_pairs = int(semantic_cfg.get("maxPairsPerScan", 10) or 10)
@@ -318,36 +450,48 @@ def run(cwd: str) -> dict:
     suppressions = load_skip_suppressions(root)
     from memvane.wiki.pipeline import api as pipeline
     queued_keys = {pair_key(row["pageA"], row["pageB"]) for row in pipeline.dedup_queue(root)}
+    candidates = sorted(cards.values(), key=lambda card: card.rel)
+    progress = previous.get('comparison')
     lines = []
+    visited = 0
     for card in to_scan:
-        if (len(lines) >= max_pairs or result["compared"] >= MAX_PAGES_PER_SCAN
-                or time.monotonic() >= deadline):
+        if len(lines) >= max_pairs or visited >= MAX_PAGES_PER_SCAN or time.monotonic() >= deadline:
             break
-        best = None
-        for other in live:
+        visited += 1
+        start, best = _comparison_resume(progress, card, candidates, generation, threshold)
+        progress = None
+        if _load_current_text(wiki_root, card) is None:
+            cursor = card.rel
+            continue
+        if best is not None:
+            other = cards.get(best[1])
+            if other is None or not _available_match(wiki_root, card, other, queued_keys, suppressions):
+                start, best = 0, None
+        for position in range(start, len(candidates)):
+            if time.monotonic() >= deadline:
+                progress = {'generation': generation, 'card': card.rel,
+                            'threshold': threshold, 'next': position, 'best': best}
+                break
+            other = candidates[position]
             if other is card:
                 continue
             score = _cosine(card.centroid, other.centroid)
             if score < threshold:
                 continue
-            key = pair_key(card.rel, other.rel)
-            if key in queued_keys:
+            if not _available_match(wiki_root, card, other, queued_keys, suppressions, result):
                 continue
-            recorded = suppressions.get(key)
-            if recorded is not None:
-                texts = {card.rel: card.text, other.rel: other.text}
-                if (body_hash(texts[key[0]]), body_hash(texts[key[1]])) == recorded:
-                    result["suppressed"] += 1
-                    continue
-            if best is None or (score, other.rel) > (best[0], best[1].rel):
-                best = (score, other)
+            if best is None or (score, other.rel) > best:
+                best = (score, other.rel)
+        if progress is not None:
+            break
+        cursor = card.rel
         result["compared"] += 1
         current_files[card.rel] = card.indexed_hash
         if best is None:
             continue
         score, other = best
-        queued_keys.add(pair_key(card.rel, other.rel))
-        lines.append({"pageA": card.rel, "pageB": other.rel, "score": round(score, 6)})
+        queued_keys.add(pair_key(card.rel, other))
+        lines.append({"pageA": card.rel, "pageB": other, "score": round(score, 6)})
     result["pending"] = len(to_scan) - result["compared"]
     if lines:
         pipeline.queue_dedup_pairs(root, lines)
@@ -356,9 +500,9 @@ def run(cwd: str) -> dict:
     # same cards next run, and `queued_keys` keeps a pair from doubling.
     scan_state.write_state_atomic(snap_path, {
         "version": SNAPSHOT_VERSION, "projectRoot": str(root),
-        "generation": generation, "files": current_files})
+        "generation": generation, "files": current_files, "cursor": cursor, "comparison": progress})
     result["state"] = "scanned"
-    log(f"generation={generation} cards={len(cards)} live={len(live)} "
+    log(f"generation={generation} cards={len(cards)} "
         f"compared={result['compared']} pending={result['pending']} "
         f"queued={result['queued']} suppressed={result['suppressed']}")
     return result

@@ -1,7 +1,7 @@
 """Machine-review stamp: the verification status and its proof fields."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from memvane.settings import types as settings_types
@@ -77,6 +77,7 @@ def render_verification_text(expected_text: str, status: str, engine: str, mode:
             return None
     return _render_frontmatter_fields(expected_text, {
         "status": status,
+        "updated": _updated_date(expected_text, now),
         "verifiedBy": str(engine or "unknown"),
         # Pending-refresh events retain microseconds. Verification stamps need
         # the same precision so the index worker can distinguish a completed
@@ -91,6 +92,19 @@ def render_verification_text(expected_text: str, status: str, engine: str, mode:
         # 형태이고, 그것이 필요한 경로는 지금 없다(양 호출부 모두 값을 넘긴다).
         "verifiedBodyHash": body_hash,
     }, blocks={SOURCE_SPANS_KEY: emitted})
+
+
+def _updated_date(text, now):
+    utc = now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now.astimezone(timezone.utc)
+    today = utc.date()
+    meta, _ = yaml_scalars.parse_frontmatter(text)
+    previous = meta.get('updated')
+    if isinstance(previous, str):
+        try:
+            return max(today, date.fromisoformat(previous))
+        except ValueError:
+            pass
+    return today
 
 
 def write_rendered_verification(path: Path, rendered: str, expected_text: str, *, owner=None) -> bool:

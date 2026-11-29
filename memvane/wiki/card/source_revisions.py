@@ -9,7 +9,20 @@ from memvane.wiki.card.api import frontmatter_sections as _frontmatter_sections
 from memvane.wiki.card.types import FRONTMATTER_RE
 
 
-def insert_source_revisions(path: Path, revisions: list) -> bool:
+def insert_source_revisions(path: Path, revisions: list, *, expected_text=None, publish=None) -> bool:
+    text = expected_text
+    if text is None:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            return False
+    patched = _render_source_revisions(text, revisions)
+    if patched is None:
+        return False
+    return publish(patched) if publish is not None else write_text_atomic(path, patched)
+
+
+def _render_source_revisions(text: str, revisions: list) -> str | None:
     """Add the compiler-owned ``sourceRevisions`` block to a card that has none.
 
     Kept out of ``patch_frontmatter_fields`` because that function is a scalar
@@ -34,27 +47,20 @@ def insert_source_revisions(path: Path, revisions: list) -> bool:
     """
     emitted = yaml_scalars.dump_source_revisions(revisions)
     if not emitted:
-        return False
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeError):
-        return False
+        return None
     match = FRONTMATTER_RE.match(text)
     if not match:
-        return False
+        return None
     sections = _frontmatter_sections(match.group(1))
     if sections is None:
-        return False
+        return None
     keys = {key for key, _ in sections}
     if "sourceRevisions" in keys or "sources" not in keys:
-        return False
+        return None
     merged: list[str] = []
     for key, lines in sections:
         merged.extend(lines)
         if key == "sources":
             merged.append("sourceRevisions:")
             merged.extend(f"  - {revision}" for revision in emitted)
-    patched = text[: match.start(1)] + "\n".join(merged) + text[match.end(1):]
-    # 원자적 쓰기 — 이 쓰기는 카드에 recall 신뢰를 부여하므로 반환값을 삼키면
-    # 호출부가 "신뢰 부여됨"으로 보고하는데 카드는 그대로인 상태가 된다.
-    return write_text_atomic(path, patched)
+    return text[: match.start(1)] + "\n".join(merged) + text[match.end(1):]

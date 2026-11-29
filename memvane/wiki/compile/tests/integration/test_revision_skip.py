@@ -598,27 +598,14 @@ class RevisionSkipChecks(FixtureCase):
         revision = self.revisions[0][0]
         self.assertEqual(worker.selected_compiled_revision_card(self.root, self.bound, revision),
                          'concepts/card-1.md')
-        budget = worker.SELECTED_PROOF_MAX_BYTES
         per_card = worker.SELECTED_PROOF_MAX_CARD_BYTES
-        used = self.cards[0].stat().st_size
-        fillers = []
-        while budget - used > per_card:
-            filler = self.sparse_card(f'notes/filler-{len(fillers)}.md', per_card)
-            fillers.append(filler)
-            used += per_card
-        remaining = budget - used
-        # Exactly the remaining aggregate budget still proves the revision.
-        filler = self.sparse_card('notes/last-filler.md', remaining)
-        self.assertEqual(worker.selected_compiled_revision_card(self.root, self.bound, revision),
-                         'concepts/card-1.md')
-        # One byte past the remaining aggregate (each card under the per-file cap).
-        with open(filler, 'r+b') as out:
-            out.truncate(remaining + 1)
+        # Cards past the old 24 MB aggregate, each under the per-card cap: the wiki's
+        # size is no bound any more, so the revision is still proven.
+        fillers = [self.sparse_card(f'notes/filler-{index}.md', per_card) for index in range(5)]
         card, peak = self.proof_peak(revision)
-        self.assertIsNone(card)
+        self.assertEqual(card, 'concepts/card-1.md')
         self.assertLess(peak, per_card * 3)
         # One card alone past the per-file cap.
-        filler.unlink()
         for item in fillers:
             item.unlink()
         self.sparse_card('notes/huge.md', per_card + 1)
@@ -630,16 +617,20 @@ class RevisionSkipChecks(FixtureCase):
         self.assertEqual(len(self.extractor_calls), 2)
         self.assertEqual(self.skip_reasons(), [])
 
-    def test_bounded_proof_can_cover_more_than_200_wiki_cards(self):
+    def test_proof_covers_any_number_of_cards_and_defers_past_its_clock(self):
         self.compile_verified_once()
         revision = self.revisions[0][0]
-        for n in range(210):
-            self.sparse_card(f'notes/other-{n:03}.md', 0)
+        for n in range(2_100):
+            self.sparse_card(f'notes/other-{n:04}.md', 0)
+        # 2,101 wiki pages: past both the old 200- and 2,048-card ceilings.
         self.assertEqual(worker.selected_compiled_revision_card(
             self.root, self.bound, revision), 'concepts/card-1.md')
-        with patch.object(worker, 'SELECTED_PROOF_MAX_CARDS', 200):
+        with patch.object(worker, 'SELECTED_PROOF_SECONDS', -1.0):
             self.assertIsNone(worker.selected_compiled_revision_card(
                 self.root, self.bound, revision))
+            self.assertEqual(self.process('session_start'), (False, True, []))
+        self.assertEqual(len(self.extractor_calls), 1)
+        self.assertEqual(self.skip_reasons(), [])
 
     def test_card_growing_during_read_fails_closed(self):
         card = self.wiki / 'grow.md'

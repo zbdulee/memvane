@@ -25,7 +25,7 @@ class LifecycleCompilePass(FixtureCase):
         changed = project.write_note('docs/changed.md', 'before edit\n')
         legacy_source = project.write_note('docs/legacy.md', 'legacy source\n')
         marker = '<!-- qmd:auto:start id="main" sourceHash="a" -->\nfact\n<!-- qmd:auto:end -->\n'
-        gone_card = project.write_card('concepts/gone.md', title='Gone', body=marker,
+        gone_card = project.publish_card('concepts/gone.md', title='Gone', body=marker,
                                        sources=(gone,), status='generated', created_by='qmd-auto-context')
         changed_card = project.write_card('concepts/changed.md', title='Changed', body=marker,
                                           sources=(changed,), status='generated', created_by='qmd-auto-context')

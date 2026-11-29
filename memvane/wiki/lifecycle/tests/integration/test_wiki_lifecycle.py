@@ -1,11 +1,15 @@
 """Wiki lifecycle retirement, backfill and refresh over synthetic projects."""
+import errno
 import hashlib
 import json
 import os
+from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from memvane.wiki.lifecycle import wiki_lifecycle as lifecycle
+from memvane.wiki.lifecycle import types as lifecycle_types, wiki_prune
 from memvane.wiki.workspace import api as wiki_selected_laya
 from memvane.wiki.card import api as yaml_scalars
 from tests.support.case import FixtureCase
@@ -15,6 +19,39 @@ from tests.support.settings_fake import expanded, use_config
 COMPILE = {'mode': 'auto-wiki', 'triggers': ['session_start_source', 'post_tool_source']}
 
 class WikiLifecycle(FixtureCase):
+    def test_the_real_limits_and_plan(self):
+        self.assertEqual((lifecycle_types.PRUNE_CARD_LIMIT, lifecycle_types.PRUNE_AGE_DAYS,
+                          lifecycle_types.MAX_PRUNE_PER_RUN, lifecycle_types.PRUNE_REASON),
+                         (10_000, 730, 500, 'pruned_by_age'))
+        cases = ((10_000, 600), (10_001, 600), (10_600, 600), (11_000, 600), (10_300, 7))
+        self.assertEqual([wiki_prune.plan(count, [None] * found) for count, found in cases],
+                         [0, 1, 500, 500, 7])
+
+    def test_prune_dates_use_the_same_iso_forms_on_supported_python(self):
+        for value in ('2024-01-01', '2024-01-01T00:00:00Z', '2024-01-01T00:00:00.1Z',
+                      '2024-01-02T01:00:00+02:00', '2023-12-31T23:59:59.12345-01:00'):
+            self.assertEqual(wiki_prune.updated_date(value), date(2024, 1, 1), value)
+        for value in ('20240101', '2024-W01-1', '2024-02-30', '2024/01/01'):
+            self.assertIsNone(wiki_prune.updated_date(value), value)
+
+    def test_clock_check_does_not_treat_a_long_absence_across_reboot_as_a_jump(self):
+        from datetime import timedelta
+        start = date(2023, 1, 1)
+        later = start + timedelta(days=1100)
+        fresh = SimpleNamespace(time=lambda: 10_000_000.0, monotonic=lambda: 10.0)
+        after_reboot = SimpleNamespace(time=lambda: 10_000_000.0 + 1100 * 86400, monotonic=lambda: 50_000.0)
+        stable = SimpleNamespace(time=lambda: after_reboot.time() + 86_401, monotonic=lambda: 136_401.0)
+        with patch.object(wiki_prune, '_boot_session', return_value='before', create=True):
+            with patch.object(wiki_prune, 'time', fresh):
+                self.assertIsNone(wiki_prune._clock_guard(self.root, self.wiki, start, None, write=True))
+        with patch.object(wiki_prune, '_boot_session', return_value='after', create=True):
+            with patch.object(wiki_prune, 'time', after_reboot):
+                self.assertEqual(wiki_prune._clock_guard(self.root, self.wiki, later,
+                                                         'prune_clock_ahead', write=True), 'prune_clock_ahead')
+            with patch.object(wiki_prune, 'time', stable):
+                self.assertIsNone(wiki_prune._clock_guard(self.root, self.wiki, later + timedelta(days=1),
+                                                          'prune_clock_ahead', write=True))
+
     def setUp(self):
         super().setUp()
         self.project = make_project(self.home, git=False)
@@ -81,10 +118,12 @@ class WikiLifecycle(FixtureCase):
             lines += ['  - ' + item for item in yaml_scalars.dump_source_revisions(list(revisions))]
         lines += ['---', '', '<!-- qmd:auto:start id="main" sourceHash="a" -->', '## Summary',
                   'fact from ' + name, '<!-- qmd:auto:end -->', '']
-        path = self.wiki / folder / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('\n'.join(lines), encoding='utf-8')
-        return path
+        if folder.startswith('.'):
+            path = self.wiki / folder / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('\n'.join(lines), encoding='utf-8')
+            return path
+        return self.project.publish_card_text(folder + '/' + name, '\n'.join(lines))
 
     def run_lifecycle(self, selected='default'):
         bound = self.selected if selected == 'default' else selected
@@ -225,12 +264,13 @@ class WikiLifecycle(FixtureCase):
         self.assertEqual([(item['path'], item['collection'], item['sha256']) for item in revisions],
                          [('docs/a.md', 'proj-docs', hashlib.sha256(b'alpha').hexdigest()),
                           ('docs/b.md', 'proj-docs', hashlib.sha256(b'beta').hexdigest())])
-        # Only the `sourceRevisions` block is added; every other line is unchanged.
+        # The source revisions and UTC update date are the only changes.
         after = card.read_text(encoding='utf-8')
         added = [line for line in after.split('\n') if line not in before.split('\n')]
         self.assertEqual(added[0], 'sourceRevisions:')
-        self.assertTrue(all(line.startswith('  - {kind: "file"') for line in added[1:]))
-        self.assertEqual(len(added), 3)
+        self.assertTrue(all(line.startswith('  - {kind: "file"') for line in added[1:3]))
+        self.assertEqual(added[3], f'updated: {wiki_prune.today().isoformat()}')
+        self.assertEqual(len(added), 4)
         self.assertIn('BACKFILL source_revisions', self.log.read_text())
         # Next session: a normal recorded card, kept; an edit then regenerates it.
         second, _, _ = self.run_lifecycle()
@@ -250,6 +290,35 @@ class WikiLifecycle(FixtureCase):
         self.assertEqual(syncs, 1)
         self.assertEqual([path.read_bytes() for path in self.archived()], [old])
         self.assertIn('RETIRE legacy_source_missing', self.log.read_text())
+
+    def test_both_legacy_retirements_count_unlink_on_directory_fsync_failure(self):
+        missing = self.card('missing-legacy.md', provenance=False,
+                            sources=[('docs/gone.md', 'proj-docs')])
+        unproven = self.card('unproven.md', provenance=False)
+        old = [card.read_bytes() for card in (missing, unproven)]
+        parent_inode = missing.parent.stat().st_ino
+        fsync = os.fsync
+        failed = set()
+
+        def sync(fd):
+            if os.fstat(fd).st_ino == parent_inode:
+                for card in (missing, unproven):
+                    if not card.exists() and card not in failed:
+                        failed.add(card)
+                        raise OSError(errno.EIO, 'after lifecycle unlink')
+            return fsync(fd)
+
+        with patch.object(os, 'fsync', sync):
+            result, syncs, compile_wakes = self.run_lifecycle()
+        self.assertEqual(failed, {missing, unproven})
+        self.assertEqual((result['retired'], syncs, compile_wakes), (2, 1, 0))
+        self.assertCountEqual([p.read_bytes() for p in self.archived()], old)
+        log = self.log.read_text()
+        self.assertIn(f'RETIRE legacy_source_missing {missing.relative_to(self.root)} '
+                      '(docs/gone.md): retired_unconfirmed', log)
+        self.assertIn(f'RETIRE no_source_revisions {unproven.relative_to(self.root)}: retired_unconfirmed', log)
+        next_run, syncs, _ = self.run_lifecycle()
+        self.assertEqual((next_run['retired'], syncs), (0, 0))
 
     def test_legacy_card_with_partly_missing_sources_is_kept(self):
         self.source('live.md', b'live')
@@ -479,11 +548,77 @@ class WikiLifecycle(FixtureCase):
         self.assertEqual((second['enqueued'], self.queue_rows()), (0, []))
         self.assertTrue(stale.exists() and fresh.exists())
 
-    def test_card_caps_match_the_retire_helper(self):
+    def test_card_byte_cap_matches_the_retire_helper(self):
         from memvane.wiki.lifecycle import wiki_source_retire
-        self.assertEqual((lifecycle.MAX_CARDS, lifecycle.MAX_CARD_BYTES, lifecycle.MAX_TOTAL_BYTES),
-                         (wiki_source_retire.MAX_CARDS, wiki_source_retire.MAX_CARD_BYTES,
-                          wiki_source_retire.MAX_TOTAL_BYTES))
+        self.assertEqual(lifecycle.MAX_CARD_BYTES, wiki_source_retire.MAX_CARD_BYTES)
+
+    def test_a_wiki_over_the_old_card_ceiling_is_judged_and_retires(self):
+        # 2,049 cards used to skip the whole run (``MAX_CARDS`` 2,048); no card count stops it now.
+        self.source('live.md', b'live')
+        live = self.revision('live.md')
+        for index in range(2_049):
+            self.card(f'live-{index:04}.md', [live])
+        gone = self.card('gone-card.md', [self.revision('gone.md', b'old body')])
+        result, syncs, _ = self.run_lifecycle()
+        self.assertEqual((result['cards'], result['judged'], result['retired']), (2_050, 2_050, 1))
+        self.assertFalse(gone.exists())
+        self.assertGreaterEqual(syncs, 1)
+        self.assertNotIn('SKIP', self.log.read_text())
+
+    def test_a_run_past_its_deadline_resumes_retirement_with_a_fresh_budget(self):
+        gone = [self.card(f'gone-{index}.md', [self.revision(f'gone-{index}.md', b'old')])
+                for index in range(4)]
+        self.source('keep.md', b'live')
+        for index in range(12):
+            self.card(f'keep-{index}.md', [self.revision('keep.md')])
+        with patch.object(lifecycle_types, 'RUN_SECONDS', -1.0):
+            expired, _, _ = self.run_lifecycle()
+        self.assertEqual((expired['judged'], expired['examined'], expired['retired'], expired['deferred']),
+                         (1, 1, 0, 1))
+        self.assertTrue(all(card.exists() for card in gone))
+        resumed, _, _ = self.run_lifecycle()
+        self.assertEqual(resumed['retired'], 4)
+        self.assertEqual([card.exists() for card in gone], [False] * 4)
+
+    def test_partial_mass_delete_census_never_retires_and_resumes(self):
+        cards = [self.card(f'gone-{index}.md', provenance=False,
+                           sources=[(f'docs/gone-{index}.md', 'proj-docs')])
+                 for index in range(5)]
+        preview = lifecycle.dry_run(str(self.root))
+        self.assertTrue(preview['guard']['tripped'])
+        self.assertEqual(preview['guard']['wouldDelete'], 5)
+        real_inspect = lifecycle.inspect_card
+        inspected = []
+        for count in range(1, 6):
+            first = []
+
+            def inspect(page, *args, **kwargs):
+                first.append(page.name)
+                return real_inspect(page, *args, **kwargs)
+
+            clock = SimpleNamespace(monotonic=lambda: 181.0 if first else 0.0, time=lifecycle.time.time)
+            with patch.object(lifecycle, 'time', clock), patch.object(lifecycle, 'inspect_card', side_effect=inspect):
+                result, _, _ = self.run_lifecycle()
+            self.assertEqual(result['retired'], 0)
+            self.assertEqual(sum(card.exists() for card in cards), 5)
+            inspected.extend(first)
+            self.assertEqual(len(set(inspected)), count)
+        self.assertEqual((result['guard']['decidedCards'], result['guard']['wouldDelete']), (5, 5))
+
+    def test_a_deadline_inside_the_window_resumes_at_the_next_card(self):
+        from memvane.wiki.lifecycle import types as lifecycle_types
+        self.source('a.md', b'first')
+        rev = self.revision('a.md')
+        cards = [self.card(f'c-{index}.md', [rev]) for index in range(3)]
+        self.source('a.md', b'second')
+        cursors = []
+        with patch.object(lifecycle_types, 'RUN_SECONDS', -1.0):
+            for _ in range(3):
+                self.run_lifecycle()
+                state = json.loads(next(self.state.glob('*-wiki-lifecycle.json')).read_text())
+                cursors.append(state['cursor'])
+        self.assertEqual(cursors, ['concepts/c-0.md', 'concepts/c-1.md', 'concepts/c-2.md'])
+        self.assertTrue(all(card.exists() for card in cards))
 
     def test_shared_card_with_live_source_hands_off_to_compile_worker(self):
         self.source('live.md', b'live')

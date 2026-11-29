@@ -10,6 +10,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 from unittest.mock import patch
@@ -21,6 +22,9 @@ bundle, root, config, bound, *titles = sys.argv[1:]
 assert Path(writer.__file__).resolve().is_relative_to(Path(bundle).resolve())
 root = Path(root)
 config, bound = json.loads(config), json.loads(bound)
+verify = titles[:1] == ['--verify']
+if verify:
+    titles.pop(0)
 raw_name = next(item['name'] for item in bound[0]['collections'] if item['role'] == 'raw')
 source = root / 'docs/source.md'
 data = source.read_bytes()
@@ -34,12 +38,24 @@ for title in titles:
                  'engine': 'claude', 'trigger': 'post_tool_source'}
     with workspace.card_write_lock(root), workspace.mutation_lock(root), \
             patch.object(workspace, 'selected', return_value=bound), patch.object(workspace, 'recheck'), \
+            patch.object(writer, 'today', return_value=os.environ.get('MEMVANE_TEST_CARD_DATE') or writer.today()), \
             patch.object(workspace, 'request_sync'), contextlib.redirect_stdout(io.StringIO()) as out:
         assert writer._compile_locked(root, config, config['compile'], root / config['wikiPath'],
                                       candidate) == 0, out.getvalue()
     actions.append(json.loads(out.getvalue().splitlines()[-1])['action'])
 
+result = {'actions': actions}
+if verify:
+    from memvane.wiki.verify import api
+    answer = {'verdict': 'pass', 'claims': [{'claim': 'c', 'supported': True, 'quote': 'q'}], 'reasons': []}
+    with patch.object(workspace, 'selected', return_value=bound), patch.object(workspace, 'recheck'), \
+            patch.object(workspace, 'request_sync'), patch.object(workspace, 'request_compile'), \
+            patch('memvane.wiki.engines.api.run_extractor', return_value=(answer, None, 0)) as extractor, \
+            contextlib.redirect_stdout(io.StringIO()):
+        api.run(root, config, config['compile'])
+    result['verified'] = extractor.call_count
+
 for name, module in sys.modules.copy().items():
     if name == 'memvane' or name.startswith('memvane.'):
         assert Path(module.__file__).resolve().is_relative_to(Path(bundle).resolve()), name
-print(json.dumps({'actions': actions}))
+print(json.dumps(result))

@@ -24,7 +24,8 @@ import time
 from typing import Callable, Iterable
 
 from memvane.kernel import cooldown as kernel_cooldown
-from memvane.wiki.pipeline.types import (AUDIT_KINDS, AUDIT_RETENTION, GENERATIONS_PER_CARD, RETENTION_BATCH,
+from memvane.wiki.pipeline.types import (AUDIT_KINDS, AUDIT_RETENTION, CAPACITY_ANSWER_KIND,
+                                         GENERATIONS_PER_CARD, RETENTION_BATCH,
                                          TERMINAL_RETENTION_NS, VACUUM_PAGES)
 
 SUPPRESSION_CURSOR = 'retention.suppressionCursor'
@@ -108,9 +109,50 @@ class RetentionMixin:
                 'ORDER BY updated_ns, pair_key LIMIT ?', (cutoff, budget))
             counts['backfillCheckpoints'] = _delete_ids(
                 cur, 'backfill_checkpoints', 'binding_digest',
-                'SELECT binding_digest FROM backfill_checkpoints WHERE updated_ns < ? '
-                'ORDER BY updated_ns, binding_digest LIMIT ?', (cutoff, budget))
+                'SELECT b.binding_digest FROM backfill_checkpoints AS b WHERE b.updated_ns < ? '
+                "AND NOT (b.image_blob IS NOT NULL AND json_valid(b.state_json) "
+                "AND json_extract(b.state_json, '$.binding.cohort[0]') = 'wiki-capacity' "
+                "AND EXISTS (SELECT 1 FROM compile_jobs AS c "
+                "WHERE c.state IN ('queued', 'claimed', 'deferred') "
+                "AND c.source_collection = json_extract(b.state_json, '$.binding.cohort[1].source[0]') "
+                "AND c.source_path = json_extract(b.state_json, '$.binding.cohort[1].source[1]') "
+                "AND json_valid(c.payload_json) "
+                "AND json_extract(c.payload_json, '$._processedContentRevision') = "
+                "json_extract(b.state_json, '$.binding.cohort[2]') "
+                "AND json_extract(c.payload_json, '$.selectedRoute') = "
+                "json_extract(b.state_json, '$.binding.cohort[1].route'))) "
+                'ORDER BY b.updated_ns, b.binding_digest LIMIT ?', (cutoff, budget))
         return counts
+
+    def prune_capacity_answers(self, source_sha: Callable[[str], str | None], budget: int = RETENTION_BATCH) -> int:
+        """Retire answers only after the source queue no longer references their revision."""
+        with self._write_tx() as cur:
+            rows = cur.execute(
+                "SELECT s.key, s.body_hash, json_extract(s.payload_json, '$.scope.source[1]') AS path, "
+                "COALESCE((SELECT MAX(CASE WHEN revision = s.body_hash THEN 2 ELSE 1 END) "
+                "FROM (SELECT COALESCE(json_extract(c.payload_json, '$._processedContentRevision'), "
+                "json_extract(c.payload_json, '$.contentRevision')) AS revision "
+                "FROM compile_jobs AS c WHERE c.state IN ('queued', 'claimed', 'deferred') "
+                "AND c.source_collection = json_extract(s.payload_json, '$.scope.source[0]') "
+                "AND c.source_path = json_extract(s.payload_json, '$.scope.source[1]') "
+                "AND json_extract(c.payload_json, '$.selectedRoute') = "
+                "json_extract(s.payload_json, '$.scope.route') "
+                "AND json_extract(c.payload_json, '$.initialBackfill') IS NULL "
+                "AND COALESCE(json_extract(c.payload_json, '$.sourceDelete'), 0) != 1)), 0) AS reference "
+                'FROM suppressions AS s WHERE s.kind = ? AND reference < 2 ORDER BY reference, s.key LIMIT ?',
+                (CAPACITY_ANSWER_KIND, budget),
+            ).fetchall()
+            gone = []
+            for row in rows:
+                if row['reference'] == 1:
+                    # Active jobs read the source again. Their queued observation
+                    # can be absent or stale in either direction.
+                    current = source_sha(row['path'])
+                    if current is None or current == row['body_hash']:
+                        continue
+                gone.append((CAPACITY_ANSWER_KIND, row['key']))
+            cur.executemany('DELETE FROM suppressions WHERE kind = ? AND key = ?', gone)
+            return len(gone)
 
     def suppression_batch(self, budget: int = RETENTION_BATCH) -> list[dict]:
         """The next rows after the stored cursor; an empty or short page wraps the cursor."""

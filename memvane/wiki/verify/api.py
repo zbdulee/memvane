@@ -12,9 +12,9 @@ def supersede_compile_intent(path):
     return implementation(path)
 
 
-def run(root, config, compile_cfg, produced_targets=None):
+def run(root, config, compile_cfg, produced_targets=None, *, now=None):
     from memvane.wiki.verify.wiki_verify_worker import run as implementation
-    return implementation(root, config, compile_cfg, produced_targets=produced_targets)
+    return implementation(root, config, compile_cfg, produced_targets=produced_targets, now=now)
 
 
 def enqueue_review(root, job, image=None, *, generation=None):

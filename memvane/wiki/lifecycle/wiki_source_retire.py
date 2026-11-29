@@ -1,8 +1,15 @@
 """Recoverable selected-wiki retirement after a proved raw source deletion."""
 from __future__ import annotations
 
+from collections import defaultdict
+from contextlib import ExitStack, nullcontext
+from datetime import datetime, timezone
+import hashlib
+import logging
 import os
+import sqlite3
 import stat
+import time
 from pathlib import Path
 
 from memvane.wiki.card.api import archive_card
@@ -12,25 +19,18 @@ from memvane.wiki.card import api as wiki_card
 from memvane.wiki.workspace import api as workspace_files
 from memvane.wiki.workspace import api as wiki_selected_laya
 from memvane.wiki.card import api as yaml_scalars
+from memvane.wiki.pipeline import api as pipeline
 from memvane.settings.api import is_wiki_meta_page
 
-from memvane.wiki.card.types import AUTO_START_RE, FRONTMATTER_RE, MAX_CARDS
+from memvane.wiki.card.types import AUTO_START_RE, FRONTMATTER_RE
 MAX_CARD_BYTES = 5_000_000
-MAX_TOTAL_BYTES = 24_000_000
+# Wall clock of one whole-wiki scan under the card and wiki locks. The wiki has
+# no card-count bound; at about 1 ms a card (20,000 cards in about 4 s) this
+# scan ends long before the bound, which only stops a pathological wiki
+# (``blocked``: the caller keeps its row or retries on the next run).
+SCAN_SECONDS = 60.0
 
 
-
-
-def _is_auto_writable_page(path: Path):
-    try:
-        return wiki_card.auto_writable_text(path.read_text(encoding="utf-8"))
-    except OSError:
-        return False, ["unreadable_target"]
-
-
-@workspace_files.guard_path
-def _insert_source_revisions(path: Path, revisions: list) -> bool:
-    return wiki_card.insert_source_revisions(path, revisions)
 
 
 _LINEAGE_CACHE: dict = {}
@@ -120,8 +120,234 @@ def _log_held_change(root, selected, rel, citing, blockers, wiki_root) -> None:
         _save_held_state(path, held)
 
 
+def _coverage_stamp(root, proof):
+    stamps = []
+    for revision in proof:
+        try:
+            path = (root / revision['path']).resolve(strict=True)
+            info = path.stat()
+            stamps.append([str(path), info.st_dev, info.st_ino, info.st_mode, info.st_size,
+                           info.st_ctime_ns, info.st_mtime_ns])
+        except (OSError, RuntimeError):
+            stamps.append(None)
+    return stamps
+
+
+def _coverage_page_stamp(card):
+    from memvane.store.types import MAX_BODY
+    info = card.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+            or info.st_size > MAX_BODY or card.resolve() != card):
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns
+
+
+def _coverage_candidate(root, card, proof, row_path, decision, skips):
+    """Re-read the actual image and verify its complete current source proof."""
+    try:
+        page = _coverage_page_stamp(card)
+        if page is None:
+            return None
+        source = _coverage_stamp(root, proof)
+        text = _read_retire_page(card)
+        current = [yaml_scalars.normalize_source_revision(item) for item in wiki_card.card_revisions(text)]
+        if current != proof:
+            return None
+        if not wiki_card.verified_wiki_row({'path': row_path, 'body': text}, decision,
+                                           source_skip_paths=skips, current_source=True):
+            return None
+        if page == _coverage_page_stamp(card) and source == _coverage_stamp(root, proof):
+            return page, source
+    except (OSError, RuntimeError, ValueError, UnicodeError):
+        pass
+    return None
+
+
+def _coverage_still_valid(root, evidence):
+    try:
+        return all(page_stamp == _coverage_page_stamp(card)
+                   and source_stamp == _coverage_stamp(root, proof)
+                   for card, proof, (page_stamp, source_stamp) in evidence)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _uncovered_shared_cards(root, wiki_root, selected, shared_cards, observed, retiring,
+                            key, deleted, deadline, wiki_signature, coverage):
+    from memvane.store import api as store
+    if time.monotonic() >= deadline:
+        return {'state': 'retire_scan_deadline', 'survivors': []}
+    if not shared_cards:
+        return None
+    wiki_name = next((item['name'] for item in selected[0]['collections']
+                      if item['role'] == 'wiki' and Path(item['sourceRoot']).resolve() == wiki_root), None)
+    if wiki_name is None:
+        return {'state': 'blocked', 'survivors': []}
+    expired = {'state': 'retire_scan_deadline', 'survivors': []}
+    groups = []
+    present = {}
+    for card, text, revisions in shared_cards:
+        if time.monotonic() >= deadline:
+            return expired
+        survivors = set()
+        for item in revisions:
+            identity = key(item)
+            if identity == deleted:
+                continue
+            if identity not in present:
+                source = root / item['path']
+                present[identity] = source.exists() or source.is_symlink()
+            if present[identity]:
+                survivors.add(identity)
+        groups.append((card, text, survivors))
+
+    # Every card carrying the deleted path is ineligible as independent
+    # coverage. Index the remaining cards once, then verify each candidate
+    # once even when thousands of old cards cite the same surviving source.
+    skips = tuple(selected[0].get('recallSettings', {}).get('skipPaths', ()))
+    admitted = set(store.admitted_paths(None, (card.relative_to(wiki_root).as_posix()
+                                              for card, _ in observed), patterns=skips))
+    candidates = defaultdict(list)
+    proofs = {}
+    for card, proof in observed:
+        if time.monotonic() >= deadline:
+            return expired
+        if card.relative_to(wiki_root).as_posix() not in admitted or any(item is None for item in proof):
+            continue
+        identities = {key(item) for item in proof}
+        if deleted not in identities:
+            for identity in identities:
+                if present.get(identity):
+                    candidates[identity].append(card)
+                    proofs[card] = proof
+    state_key = workspace_files.project_key(str(root), 'shared-retire\n' + str(wiki_root) + '\n' + deleted[1])
+    checkpoint = workspace_files.state_dir() / (state_key + '-wiki-source-coverage.json')
+    signature = [wiki_signature, list(deleted), selected[0].get('scopeId'),
+                 selected[0].get('collections'), selected[0].get('recallSettings')]
+    previous = workspace_files.read_state(checkpoint)
+    saved = previous.get('checked') if previous.get('signature') == signature else None
+    saved = saved if isinstance(saved, dict) else {}
+    checked = {}
+    covered = {}
+    trusted = {}
+
+    # A positive checkpoint only orders probes. It cannot authorize a retirement.
+    def hint(card):
+        prior = saved.get(card.relative_to(wiki_root).as_posix())
+        return not (isinstance(prior, list) and len(prior) == 2 and prior[0] is True)
+
+    for identity, pages in candidates.items():
+        for card in sorted(pages, key=hint):
+            if time.monotonic() >= deadline:
+                # Losing it only repeats read-only checks. Mutation still
+                # needs complete coverage and the ordinary archive guards.
+                if checked:
+                    workspace_files.write_state_atomic(checkpoint, {
+                        'signature': signature, 'checked': {**saved, **checked}})
+                return expired
+            if card not in trusted:
+                rel = card.relative_to(wiki_root).as_posix()
+                stamp = _coverage_stamp(root, proofs[card])
+                held = saved.get(rel)
+                if (isinstance(held, list) and len(held) == 2 and held[0] is False
+                        and held[1] == stamp):
+                    trusted[card] = None
+                else:
+                    trusted[card] = _coverage_candidate(root, card, proofs[card], wiki_name + '/' + rel,
+                                                        selected[0], skips)
+                    if stamp != _coverage_stamp(root, proofs[card]):
+                        return expired
+                checked[rel] = [trusted[card] is not None, stamp]
+            if trusted[card]:
+                covered[identity] = card
+                break
+    shared = set()
+    for card, text, survivors in groups:
+        if time.monotonic() >= deadline:
+            if checked:
+                workspace_files.write_state_atomic(checkpoint, {
+                    'signature': signature, 'checked': {**saved, **checked}})
+            return expired
+        if survivors <= covered.keys():
+            retiring.append((card, text))
+            witnesses = {covered[identity] for identity in survivors}
+            coverage[card] = (survivors, [(page, proofs[page], trusted[page]) for page in sorted(witnesses)])
+        else:
+            shared.update(survivors)
+    if previous:
+        # The cursor is derived. A failed unlink only retains checked proofs.
+        try:
+            checkpoint.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return {'state': 'shared_pending', 'survivors': sorted(shared)} if shared else None
+
+
+def _read_retire_page(card):
+    return card.read_bytes().decode('utf-8')
+
+
+def _read_source_proof(card, wiki_root):
+    subpath = card.relative_to(wiki_root)
+    if any(part.startswith('.') for part in subpath.parts) or is_wiki_meta_page(subpath):
+        return None
+    if card.is_symlink() or card.resolve() != card or card.stat().st_size > MAX_CARD_BYTES:
+        raise ValueError('unsafe_retire_page')
+    text = _read_retire_page(card)
+    if not wiki_card.card_sources_allowed(text, ()):
+        return None
+    match = FRONTMATTER_RE.match(text)
+    if match is None:
+        return None
+    revisions = wiki_card.frontmatter_source_revisions(match.group(1))
+    normalized = [yaml_scalars.normalize_source_revision(item) for item in revisions]
+    return normalized or None
+
+
+def _retirement_census(root, wiki_root, deadline):
+    from memvane.wiki.lifecycle import census_progress
+    state_key = workspace_files.project_key(str(root), 'source-retire\n' + str(wiki_root))
+    checkpoint = workspace_files.state_dir() / (state_key + '-wiki-source-census.json')
+    cards = sorted(wiki_root.rglob('*.md'))
+    signature = census_progress.wiki_token(wiki_root, cards)
+    previous = workspace_files.read_state(checkpoint)
+    start = previous.get('seen', 0)
+    rows = previous.get('rows')
+    if previous.get('signature') != signature:
+        start, rows = 0, {}
+    elif (type(start) is not int or not 0 <= start <= len(cards)
+          or not _valid_proof_prefix(rows, wiki_root, cards, start)):
+        logging.getLogger(__name__).warning('discarding invalid wiki source census')
+        start, rows = 0, {}
+    for index in range(start, len(cards)):
+        if index > start and time.monotonic() >= deadline:
+            workspace_files.write_state_atomic(checkpoint, {'signature': signature, 'seen': index, 'rows': rows})
+            return None
+        card = cards[index]
+        proof = _read_source_proof(card, wiki_root)
+        if proof is not None:
+            rows[card.relative_to(wiki_root).as_posix()] = proof
+    if time.monotonic() >= deadline:
+        workspace_files.write_state_atomic(checkpoint, {'signature': signature, 'seen': len(cards), 'rows': rows})
+        return None
+    if previous:
+        workspace_files.write_state_atomic(checkpoint, {'signature': signature, 'seen': len(cards), 'rows': rows})
+    return signature, [(wiki_root / path, proof) for path, proof in rows.items()]
+
+
+def _valid_proof_prefix(rows, wiki_root, cards, start):
+    if not isinstance(rows, dict) or len(rows) > start:
+        return False
+    prefix = {card.relative_to(wiki_root).as_posix() for card in cards[:start]}
+    return all(path in prefix and isinstance(proof, list) and proof
+               and all(item is None or (isinstance(item, dict)
+                                         and isinstance(item.get('collection'), str)
+                                         and isinstance(item.get('path'), str)) for item in proof)
+               for path, proof in rows.items())
+
+
 def retire_deleted_source(root: Path, config: dict, selected, collection: str,
-                          rel: str, prior_hash: str, *, lineage=None) -> dict:
+                          rel: str, prior_hash: str, *, lineage=None, deadline=None) -> dict:
     """Archive single-source machine cards; defer shared cards for regeneration.
 
     No source bytes or model call are needed. A shared card is never unlinked
@@ -135,6 +361,9 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
     ``held_branch`` and nothing is retired. ``lineage`` is the caller's
     per-run judge; without it one is opened here.
     """
+    deadline_hit = {'state': 'retire_scan_deadline', 'survivors': []}
+    if deadline is not None and time.monotonic() >= deadline:
+        return deadline_hit
     root = Path(root).resolve()
     if not wiki_card.card_sources_allowed({'path': rel}, report=True):
         return {'state': 'blocked', 'survivors': []}
@@ -157,110 +386,129 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
         # A renamed raw collection's old label resolves by path (recall rule).
         return label(item['collection'], item['path']), item['path']
     deleted = key({'collection': collection, 'path': rel})
-    with cp.card_write_lock(root), workspace_files.mutation_lock(root):
+    expired = False
+    sync_scheduled = False
+    with ExitStack() as after_unlock, cp.card_write_lock(root), workspace_files.mutation_lock(root):
         wiki_selected_laya.recheck(selected)
-        cards = sorted(wiki_root.rglob('*.md'))
-        if len(cards) > MAX_CARDS:
+        scan_deadline = time.monotonic() + SCAN_SECONDS
+        deadline = scan_deadline if deadline is None else min(deadline, scan_deadline)
+        try:
+            census = _retirement_census(root, wiki_root, deadline)
+        except (OSError, ValueError, UnicodeError):
             return {'state': 'blocked', 'survivors': []}
-        total = 0
-        retiring = []
-        shared_cards = []
-        observed = []
-        for card in cards:
-            subpath = card.relative_to(wiki_root)
-            if (any(part.startswith('.') for part in subpath.parts)
-                    or is_wiki_meta_page(subpath)):
-                continue
-            if card.is_symlink() or card.resolve() != card:
-                return {'state': 'blocked', 'survivors': []}
-            info = card.stat()
-            total += info.st_size
-            if info.st_size > MAX_CARD_BYTES or total > MAX_TOTAL_BYTES:
-                return {'state': 'blocked', 'survivors': []}
-            text = card.read_text(encoding='utf-8')
-            if not wiki_card.card_sources_allowed(text, ()):
-                continue
-            match = FRONTMATTER_RE.match(text)
-            if match is None:
-                continue
-            revisions = wiki_card.frontmatter_source_revisions(match.group(1))
-            normalized = [yaml_scalars.normalize_source_revision(item) for item in revisions]
-            observed.append((card, text, normalized))
-            # A source may have several historical card revisions. The deleted
-            # path, not only the last observed revision, is retired once absence
-            # is rechecked under this mutation lock.
-            if not any(item is not None and key(item) == deleted
-                       for item in normalized):
-                continue
-            writable, findings = _is_auto_writable_page(card)
-            if not writable and 'non_qmd_created_by' in findings:
-                # A human-maintained page is not owned by this retirement flow.
-                continue
-            if not writable or any(item is None for item in normalized):
-                return {'state': 'blocked', 'survivors': []}
-            if len(normalized) > 1:
-                shared_cards.append((card, text, normalized))
-                continue
-            retiring.append((card, text))
+        if census is None:
+            return deadline_hit
+        signature, observed = census
+        try:
+            ledger = pipeline.open_pipeline(root, readonly=True)
+        except FileNotFoundError:
+            ledger = None
+        except (OSError, ValueError, sqlite3.Error):
+            return {'state': 'blocked', 'survivors': []}
+        try:
+            with ledger if ledger is not None else nullcontext():
+                classified = _classify_retirements(root, wiki_root, observed, key, deleted, deadline, ledger)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error):
+            return {'state': 'blocked', 'survivors': []}
+        if isinstance(classified, dict):
+            return classified
+        retiring, shared_cards, ownership_blockers = classified
 
         citing = retiring + [(card, text) for card, text, _ in shared_cards]
         blockers = _lineage_blockers(lineage, rel, [card for card, _ in citing])
-        if lineage is not None:
+        if lineage is not None or ownership_blockers:
             # The whole bundle stays while any card holds; name those cards.
-            _log_held_change(root, selected, rel, citing, blockers, wiki_root)
+            _log_held_change(root, selected, rel, citing, blockers or ownership_blockers, wiki_root)
         if blockers:
             return {'state': 'held_branch', 'survivors': [], 'reason': blockers[0][1]}
-        shared = set()
-        if shared_cards:
-            from memvane.wiki.card.api import verified_wiki_row
-            wiki_name = next((item['name'] for item in selected[0]['collections']
-                              if item['role'] == 'wiki'
-                              and Path(item['sourceRoot']).resolve() == wiki_root), None)
-            if wiki_name is None:
-                return {'state': 'blocked', 'survivors': []}
-            for old_card, old_text, revisions in shared_cards:
-                survivors = [item for item in revisions
-                             if key(item) != deleted
-                             and ((root / item['path']).exists()
-                                  or (root / item['path']).is_symlink())]
-                def covered(revision):
-                    return any(
-                        candidate != old_card and all(item is not None for item in proof)
-                        and any(key(item) == key(revision) for item in proof)
-                        and not any(key(item) == deleted for item in proof)
-                        and verified_wiki_row({
-                            'path': wiki_name + '/' + candidate.relative_to(wiki_root).as_posix(),
-                            'body': body}, selected[0], current_source=True)
-                        for candidate, body, proof in observed)
-                if all(covered(item) for item in survivors):
-                    retiring.append((old_card, old_text))
-                else:
-                    shared.update(key(item) for item in survivors)
-        if shared:
-            return {'state': 'shared_pending', 'survivors': sorted(shared)}
+        if ownership_blockers:
+            return {'state': 'held_ownership', 'survivors': [], 'reason': 'card_image_unproved'}
+        coverage = {}
+        pending = _uncovered_shared_cards(root, wiki_root, selected, shared_cards, observed,
+                                          retiring, key, deleted, deadline, signature, coverage)
+        if pending is not None:
+            return pending
         if source.is_symlink() or source.exists():
             return {'state': 'source_reappeared', 'survivors': []}
         for card, text in retiring:
+            if time.monotonic() >= deadline:
+                expired = True
+                break
             before = card.lstat()
             if (not stat.S_ISREG(before.st_mode) or card.is_symlink()
-                    or card.read_text(encoding='utf-8') != text):
+                    or card.read_bytes() != text.encode('utf-8')):
                 return {'state': 'blocked', 'survivors': []}
+            try:
+                owned = pipeline.card_image_matches(root, card, text, retirement_wiki_root=wiki_root,
+                                                    require_read=True)
+            except (OSError, RuntimeError, ValueError, sqlite3.Error):
+                return {'state': 'blocked', 'survivors': []}
+            if not owned:
+                return {'state': 'held_ownership', 'survivors': []}
+            survivors, evidence = coverage.get(card, ((), ()))
+            if not _coverage_still_valid(root, evidence):
+                return {'state': 'shared_pending', 'survivors': sorted(survivors)}
             if not archive_card(root, card, text, prior_hash):
                 return {'state': 'blocked', 'survivors': []}
+            # Archive I/O can overlap edits outside the wiki mutation lock.
+            if not _coverage_still_valid(root, evidence):
+                return {'state': 'shared_pending', 'survivors': sorted(survivors)}
             after = card.lstat()
             if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
                     after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
                 return {'state': 'blocked', 'survivors': []}
+            try:
+                source.lstat()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                return {'state': 'blocked', 'survivors': []}
+            else:
+                return {'state': 'source_reappeared', 'survivors': []}
             card.unlink()
+            if not sync_scheduled:
+                # Even a later hold or fsync failure leaves this path absent.
+                after_unlock.callback(wiki_selected_laya.request_sync, root, selected)
+                sync_scheduled = True
             directory = os.open(card.parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
             try:
                 os.fsync(directory)
             finally:
                 os.close(directory)
             _record_retired(root, config, selected, card, text, 'source_deleted')
-    # Also reconciles an old sidecar row whose canonical card disappeared.
-    wiki_selected_laya.request_sync(root, selected)
-    return {'state': 'retired', 'survivors': []}
+        if not sync_scheduled:
+            # Also reconciles an old sidecar row whose canonical card disappeared.
+            after_unlock.callback(wiki_selected_laya.request_sync, root, selected)
+    return deadline_hit if expired else {'state': 'retired', 'survivors': []}
+
+
+def _classify_retirements(root, wiki_root, observed, key, deleted, deadline, ledger):
+    retiring, shared_cards, ownership_blockers = [], [], []
+    for card, normalized in observed:
+        if time.monotonic() >= deadline:
+            return {'state': 'retire_scan_deadline', 'survivors': []}
+        # A source may have several historical card revisions. The deleted
+        # path, not only the last observed revision, is retired once absence
+        # is rechecked under this mutation lock.
+        if not any(item is not None and key(item) == deleted
+                   for item in normalized):
+            continue
+        text = _read_retire_page(card)
+        writable, findings = wiki_card.auto_writable_text(text)
+        if not writable and 'non_qmd_created_by' in findings:
+            # A human-maintained page is not owned by this retirement flow.
+            continue
+        if not writable or any(item is None for item in normalized):
+            return {'state': 'blocked', 'survivors': []}
+        if not pipeline.card_image_matches(
+                root, card, text, store=ledger, retirement_wiki_root=wiki_root, require_read=True):
+            ownership_blockers.append((card, 'card_image_unproved'))
+        if len(normalized) > 1:
+            shared_cards.append((card, text, normalized))
+            continue
+        retiring.append((card, text))
+
+    return retiring, shared_cards, ownership_blockers
 
 
 def retire_card(root: Path, wiki_root: Path, selected, card: Path,
@@ -271,8 +519,28 @@ def retire_card(root: Path, wiki_root: Path, selected, card: Path,
     judgement is repeated here under the card and wiki locks so a concurrent
     compiler rewrite or a human edit is never retired. Symlinks, dot paths,
     wiki meta pages and paths outside ``wiki_root`` are refused. The caller
-    requests one laya-sync wake for the whole run.
+    requests one laya-sync wake for the whole run. ``retired_unconfirmed``
+    counts as an unlink with unconfirmed directory durability.
     """
+    return _unlink_owned(root, wiki_root, selected, card, expected, archive_hash=proof_hash,
+                         action='retired', reason=proof_hash)
+
+
+def delete_card(root: Path, wiki_root: Path, selected, card: Path, expected: str,
+                reason: str, *, allowed=None, compile_cfg=None) -> str:
+    """Unlink one machine card whose bytes are still ``expected``, with no archive copy.
+
+    The same locks, path checks, byte comparison and ownership recheck as
+    ``retire_card``. ``allowed()`` runs under those locks just before the rename.
+    False returns ``held`` and leaves the card. The caller reports the run's
+    activity and requests the laya-sync wake.
+    """
+    return _unlink_owned(root, wiki_root, selected, card, expected, archive_hash=None,
+                         action='deleted', reason=reason, allowed=allowed, compile_cfg=compile_cfg)
+
+
+def _unlink_owned(root, wiki_root, selected, card, expected, *, archive_hash, action, reason,
+                  allowed=None, compile_cfg=None) -> str:
     root = Path(root).resolve()
     wiki_root = Path(wiki_root)
     if wiki_root.is_symlink() or not wiki_root.is_dir():
@@ -294,29 +562,59 @@ def retire_card(root: Path, wiki_root: Path, selected, card: Path,
                 or card.resolve() != card or before.st_size > MAX_CARD_BYTES):
             return 'blocked'
         try:
-            text = card.read_text(encoding='utf-8')
+            with card.open('rb') as handle:
+                data = handle.read(MAX_CARD_BYTES + 1)
+            if len(data) > MAX_CARD_BYTES:
+                return 'blocked'
+            text = data.decode('utf-8')
         except (OSError, UnicodeDecodeError):
-            return 'blocked'
-        if not wiki_card.card_sources_allowed(text, ()):
             return 'blocked'
         if text != expected:
             return 'changed'
-        if not wiki_card.auto_writable_text(text)[0]:
+        if not wiki_card.card_sources_allowed(text, ()):
             return 'blocked'
-        if not archive_card(root, card, text, proof_hash):
-            return 'blocked'
-        after = card.lstat()
-        if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
-                after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
-            return 'blocked'
-        card.unlink()
-        directory = os.open(card.parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
-    _record_retired(root, None, selected, card, text, proof_hash, wiki_root=wiki_root)
-    return 'retired'
+        if action == 'deleted':
+            if (not wiki_card.auto_writable_text(text, automatic_source=True)[0]
+                    or not pipeline.card_image_matches(root, card, text)):
+                return 'blocked'
+            from memvane.wiki.lifecycle import prune_unlink
+            revisions = prune_unlink.compatible_revisions(root, wiki_card.card_revisions(text), compile_cfg or {})
+            if revisions is None:
+                return 'prune_legacy_guard_unproved'
+            action = prune_unlink.detach(root, card, data, before.st_ino, revisions, allowed=allowed)
+            if action not in ('deleted', 'deleted_unconfirmed'):
+                return action
+        else:
+            if not wiki_card.auto_writable_text(text)[0]:
+                return 'blocked'
+            try:
+                owned = pipeline.card_image_matches(root, card, text, retirement_wiki_root=wiki_root,
+                                                    require_read=True)
+            except (OSError, RuntimeError, ValueError, sqlite3.Error):
+                return 'blocked'
+            if not owned:
+                return 'held_ownership'
+            if archive_hash is not None and not archive_card(root, card, text, archive_hash):
+                return 'blocked'
+            after = card.lstat()
+            if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
+                    after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
+                return 'blocked'
+            card.unlink()
+            try:
+                directory = os.open(card.parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+            except OSError as exc:
+                # The archive is durable and the active name is already gone.
+                action = 'retired_unconfirmed'
+                logging.getLogger(__name__).warning(
+                    'wiki retirement directory durability unconfirmed for %s (errno=%s)', subpath, exc.errno)
+    if action in ('retired', 'retired_unconfirmed'):
+        _record_retired(root, None, selected, card, text, reason, wiki_root=wiki_root)
+    return action
 
 
 def _record_held(root, selected, card, text, reason, wiki_root) -> bool:
@@ -333,8 +631,9 @@ def _record_held(root, selected, card, text, reason, wiki_root) -> bool:
         return False
 
 
-def _record_retired(root, config, selected, card, text, reason, *, wiki_root=None) -> None:
-    """One ``wiki`` retired event; never fails the retirement."""
+def _record_retired(root, config, selected, card, text, reason, *, wiki_root=None,
+                    action='retired') -> None:
+    """One ``wiki`` retired (or ``deleted``) event; never fails the removal."""
     try:
         if wiki_root is None:
             wiki_root = (root / (config or {}).get('wikiPath',
@@ -342,7 +641,8 @@ def _record_retired(root, config, selected, card, text, reason, *, wiki_root=Non
         rel = Path(card).relative_to(wiki_root).as_posix()
         meta, _ = wiki_card.parse_frontmatter(text)
         title = str(meta.get('title') or Path(card).stem)
-        workspace_files.append_activity(root, 'retired', rel, title, bound=selected, reason=reason)
+        # Ignored (rule 3): a log line no judgement reads; the card is already gone.
+        workspace_files.append_activity(root, action, rel, title, bound=selected, reason=reason)
     except Exception:
         pass
 
@@ -388,7 +688,8 @@ def record_source_revisions(root: Path, wiki_root: Path, selected, card: Path,
                 or card.resolve() != card or info.st_size > MAX_CARD_BYTES):
             return 'blocked'
         try:
-            text = card.read_text(encoding='utf-8')
+            raw = card.read_bytes()
+            text = raw.decode('utf-8')
         except (OSError, UnicodeDecodeError):
             return 'blocked'
         if not wiki_card.card_sources_allowed(text, ()):
@@ -397,6 +698,16 @@ def record_source_revisions(root: Path, wiki_root: Path, selected, card: Path,
             return 'changed'
         if not wiki_card.auto_writable_text(text)[0]:
             return 'blocked'
-        if not _insert_source_revisions(card, revisions):
+        def publish(patched):
+            updated = datetime.now(timezone.utc).date()
+            patched = wiki_card.render_frontmatter_fields(patched, {'updated': updated})
+            if patched is None:
+                return False
+            return pipeline.publish_card(root, wiki_root, subpath, patched, lock_context=nullcontext,
+                                         expected_target_sha=hashlib.sha256(raw).hexdigest()).state == 'published'
+        try:
+            if not wiki_card.insert_source_revisions(card, revisions, expected_text=text, publish=publish):
+                return 'blocked'
+        except (OSError, ValueError, sqlite3.Error):
             return 'blocked'
     return 'recorded'

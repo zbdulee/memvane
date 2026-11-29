@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -58,14 +59,18 @@ class ScanCase(FixtureCase):
                                          {'role': 'wiki', 'sourceRoot': str(self.wiki.resolve())}]}
         self.reads = []
 
-    def publish(self, cards):
+    def publish(self, cards, *, product_writer=False):
         """Index ``cards`` as one generation and write the same bytes to disk."""
         self.generation += 1
         self.indexed = {}
         for rel, (text, vector) in cards.items():
             target = self.wiki / rel
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(text, encoding='utf-8')
+            if product_writer:
+                from memvane.wiki.pipeline import api as pipeline
+                self.assertEqual(pipeline.publish_card(self.root, self.wiki, rel, text).state, 'published')
+            else:
+                target.write_text(text, encoding='utf-8')
             self.indexed[rel] = (hashlib.sha256(text.encode('utf-8')).hexdigest(), vector)
 
     def reader(self, decision, deadline):
@@ -93,6 +98,21 @@ class ScanCase(FixtureCase):
 
 
 class Queueing(ScanCase):
+    def test_comparison_stops_at_deadline_and_resumes_the_same_card(self):
+        self.publish(standard(), product_writer=True)
+        cosine = scan._cosine
+        for expected in (0, 0, 1):
+            comparisons = []
+
+            def compare(*vectors):
+                comparisons.append(vectors)
+                return cosine(*vectors)
+
+            clock = SimpleNamespace(monotonic=lambda: 100.0 if comparisons else 0.0)
+            with mock.patch.object(scan, 'time', clock), mock.patch.object(scan, '_cosine', compare):
+                result = self.run_scan()
+            self.assertEqual((len(comparisons), result['compared']), (1, expected))
+        self.assertEqual(self.pairs(), [ALPHA_PAIR])
     def test_queues_only_the_near_duplicate_pair_once(self):
         self.publish(standard())
         result = self.run_scan()
@@ -231,6 +251,47 @@ class NotScanned(ScanCase):
 class SelectedStore(FixtureCase):
     """The scan reads the selected install's published store; the fixture provider
     gives every card the same vector, so the two cards are one near-duplicate pair."""
+
+    def test_smaller_centroid_generation_removes_only_its_outside_chunks(self):
+        import struct
+        cache = self.tmp / 'centroids.json'
+        other = self.tmp / 'another-cache-00001.json'
+        other.touch()
+        rows = [(f'{index}.md', str(index)) for index in range(scan.CENTROID_BATCH + 1)]
+        vector = {'recipe_id': 'fixture', 'profile_id': 'fixture'}
+        store = SimpleNamespace(vectors=lambda *_: [{'embedding': struct.pack('<f', 1.0)}])
+        large = scan._load_centroids(store, vector, 1, rows, cache, ['large'], float('inf'))
+        self.assertEqual((len(large), len(list(self.tmp.glob('centroids-*.json')))), (len(rows), 2))
+        small = scan._load_centroids(store, vector, 1, rows[:1], cache, ['small'], float('inf'))
+        self.assertEqual((len(small), len(list(self.tmp.glob('centroids-*.json'))), other.exists()), (1, 1, True))
+        empty = scan._load_centroids(store, vector, 1, [], cache, ['empty'], float('inf'))
+        self.assertEqual((len(empty), len(list(self.tmp.glob('centroids-*.json'))), other.exists()), (0, 0, True))
+
+    def test_vector_load_cursor_advances_under_repeated_deadlines(self):
+        project = make_project(self.home)
+        note = project.write_note('notes.md', 'The bridge closes at 22:00.\n')
+        for index in range(4):
+            project.write_card(f'entities/topic-{index}.md', title=f'Topic {index}',
+                               body='The bridge closes at 22:00.\n', sources=[note])
+        project.commit()
+        build_install(self, project).settle()
+        centroid = scan._centroid
+        with mock.patch.dict(os.environ, {'QMD_SYNC_STATE_DIR': str(self.home / 'scan-state')}):
+            for completed in range(1, 4):
+                started = scan.time.monotonic()
+                partial = []
+
+                def collect(vectors):
+                    partial.append(1)
+                    return centroid(vectors)
+
+                clock = SimpleNamespace(monotonic=lambda: started + (31.0 if partial else 0))
+                with mock.patch.object(scan, 'time', clock), mock.patch.object(scan, '_centroid', collect):
+                    result = dedup.run(str(project.root))
+                self.assertEqual((result['state'], result['indexProgress'], len(partial)),
+                                 ('deferred', completed, 1))
+            result = dedup.run(str(project.root))
+        self.assertEqual((result['state'], result['cards'], result['compared']), ('scanned', 4, 4))
 
     def test_reads_the_published_view_of_a_selected_install(self):
         project = make_project(self.home)

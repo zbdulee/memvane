@@ -11,6 +11,8 @@ import json
 import sqlite3
 
 from memvane.kernel.atomic_rename import canonical_json_bytes
+from memvane.wiki.compile.capacity import BUDGET, HOLD
+from memvane.wiki.pipeline.types import CAPACITY_ANSWER_KIND
 
 LIMIT = 8 * 1024 * 1024
 STAGES = ('claimed', 'siblings')
@@ -20,9 +22,15 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def _store(queue):
+def _store(queue, *, readonly=False):
     from memvane.wiki.pipeline import api as pipeline
-    return pipeline.open_pipeline_dir(queue.parent)
+    return pipeline.open_pipeline_dir(queue.parent, readonly=readonly)
+
+
+def _source_binding(job):
+    return {key: value for key, value in job.items() if key not in (
+        'partialCompile', '_processedContentRevision', '_fallbackAttempts', '_requeue_count',
+        '_backfillSkipped', '_sourceProofRetry', HOLD, BUDGET)}
 
 
 class FrozenWork:
@@ -30,13 +38,27 @@ class FrozenWork:
 
     @classmethod
     def open(cls, queue, text, job, frozen_item, *, resume_only):
-        source_job = {key: value for key, value in job.items() if key not in (
-            'partialCompile', '_processedContentRevision', '_fallbackAttempts', '_requeue_count', '_backfillSkipped')}
+        source_job = _source_binding(job)
         binding = {'sourceJob': source_job, 'cohort': list(frozen_item)}
         key = digest(canonical_json_bytes(binding))
         try:
             with _store(queue) as store:
                 row = store.backfill_checkpoint(key)
+                aliases = [(old, old_binding) for old, old_binding in
+                           store.backfill_checkpoint_bindings(binding['cohort'])
+                           if old != key and isinstance(old_binding.get('sourceJob'), dict)
+                           and _source_binding(old_binding['sourceJob']) == source_job]
+                if aliases and (row is None or row['image'] is None):
+                    old, old_binding = aliases[0]
+                    work = cls(queue, old, text, old_binding, store.backfill_checkpoint(old), store)
+                    work.key, work.binding = key, binding
+                    work.state['binding'] = binding
+                    store.put_backfill_checkpoint(key, work.state, work.raw, work.image,
+                                                  superseded=[old for old, _ in aliases])
+                    return work
+                if aliases:
+                    store.put_backfill_checkpoint(key, row['state'], row['raw'], row['image'],
+                                                  superseded=[old for old, _ in aliases])
                 if row is None and resume_only:
                     return None
                 return cls(queue, key, text, binding, row, store)
@@ -66,10 +88,11 @@ class FrozenWork:
         else:
             self.raw = self.source
             self.state = {'version': 1, 'binding': binding, 'stage': 'claimed',
-                          'engine': binding['sourceJob'].get('engine'),
+                          'engine': binding['sourceJob'].get('engine', ''),
                           'rawLength': len(self.source), 'rawDigest': digest(self.source),
                           'results': {}, 'next': 'native_extractor'}
-            store.put_backfill_checkpoint(self.key, self.state, self.raw)
+            if store is not None:
+                store.put_backfill_checkpoint(self.key, self.state, self.raw)
         if self.has_answer:
             self.answer()
 
@@ -99,6 +122,16 @@ class FrozenWork:
             raise OSError('frozen answer checksum mismatch')
         return json.loads(self.image)
 
+    def split_answer(self):
+        return self.state.get('splitAnswer')
+
+    def remember_split(self, extracted, reason):
+        if len(canonical_json_bytes([extracted, reason])) > LIMIT:
+            self.state['splitAnswer'] = [None, 'split_exceeds_pass_budget']
+        else:
+            self.state['splitAnswer'] = [extracted, reason]
+        self._save()
+
     def settled(self):
         # A settled item and a missing checkpoint open alike (resume_only: None; otherwise a
         # fresh claim), so the row goes at once.
@@ -117,3 +150,45 @@ class FrozenWork:
             self.state['results'][key] = result
             self._save()
         return result
+
+
+class CapacityWork(FrozenWork):
+    """A compile answer that released backfill retention cannot delete."""
+
+    @classmethod
+    def open(cls, queue, job, revision, *, resume_only):
+        scope = {'route': job.get('selectedRoute'),
+                 'source': [revision['collection'], revision['path']], 'revision': revision['sha256']}
+        binding = {'sourceJob': {}, 'cohort': ['wiki-capacity', scope, revision['sha256']]}
+        key = digest(canonical_json_bytes(binding))
+        try:
+            with _store(queue, readonly=True) as store:
+                saved = store.get_suppression(CAPACITY_ANSWER_KIND, key)
+                if saved is not None:
+                    payload = saved['payload']
+                    if saved['bodyHash'] != revision['sha256'] or payload['scope'] != scope:
+                        raise OSError('capacity checkpoint identity changed')
+                    row = {'state': payload['state'], 'raw': b'\n',
+                           'image': payload['answer'].encode('utf-8')}
+                    return cls(queue, key, '', binding, row, None)
+                legacy = store.backfill_checkpoint(key)
+            if legacy is not None and legacy['image'] is not None:
+                work = cls(queue, key, '', binding, legacy, None)
+                work._save()
+                with _store(queue) as store:
+                    store.delete_backfill_checkpoint(key)
+                return work
+        except FileNotFoundError:
+            pass
+        except (KeyError, TypeError, ValueError, sqlite3.Error) as exc:
+            raise OSError('capacity checkpoint unavailable') from exc
+        return None if resume_only else cls(queue, key, '', binding, None, None)
+
+    def _save(self):
+        payload = {'scope': self.binding['cohort'][1], 'state': self.state,
+                   'answer': self.image.decode('utf-8')}
+        try:
+            with _store(self.queue) as store:
+                store.set_suppression(CAPACITY_ANSWER_KIND, self.key, self.revision, payload)
+        except (ValueError, sqlite3.Error) as exc:
+            raise OSError('capacity checkpoint write failed') from exc

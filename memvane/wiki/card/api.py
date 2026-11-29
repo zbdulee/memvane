@@ -14,9 +14,9 @@ def render_frontmatter_fields(text, updates, blocks=None):
     from memvane.wiki.card.frontmatter_render import _render_frontmatter_fields as implementation
     return implementation(text, updates, blocks)
 
-def auto_writable_text(text):
+def auto_writable_text(text, *, automatic_source=False):
     from memvane.wiki.card.ownership import auto_writable_text as implementation
-    return implementation(text)
+    return implementation(text, automatic_source=automatic_source)
 
 def extract_card_body(text, body_start):
     from memvane.wiki.card.wiki_card import extract_card_body as implementation
@@ -42,9 +42,9 @@ def resolve_existing_source(raw_path, project_root, allow_roots):
     from memvane.wiki.card.wiki_card import resolve_existing_source as implementation
     return implementation(raw_path, project_root, allow_roots)
 
-def insert_source_revisions(path, revisions):
+def insert_source_revisions(path, revisions, *, expected_text=None, publish=None):
     from memvane.wiki.card.source_revisions import insert_source_revisions as implementation
-    return implementation(path, revisions)
+    return implementation(path, revisions, expected_text=expected_text, publish=publish)
 
 def archive_card(root, card, text, proof_hash):
     from memvane.wiki.card.archive import archive_card as implementation
@@ -146,9 +146,9 @@ def same_revision(left, right):
     from memvane.wiki.card.wiki_freshness import same_revision as implementation
     return implementation(left, right)
 
-def snapshot_bytes(path):
+def snapshot_bytes(path, *, strict=False):
     from memvane.wiki.card.wiki_freshness import snapshot_bytes as implementation
-    return implementation(path)
+    return implementation(path, strict=True) if strict else implementation(path)
 
 def snapshot_file(path):
     from memvane.wiki.card.wiki_freshness import snapshot_file as implementation

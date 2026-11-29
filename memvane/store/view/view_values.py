@@ -14,9 +14,8 @@ import time
 from memvane.store.blob import blob_values as v
 from memvane.kernel import errors as primitives
 
-from memvane.store.types import MAX_MEMBERS, STAGE_ITEM_FIELDS
+from memvane.store.types import MAX_MEMBERS, MAX_WIKI_BYTES, STAGE_ITEM_FIELDS
 MAX_SOURCES = 20000
-MAX_WIKI_BYTES = 64 * 1024 * 1024
 MAX_MANIFEST_BYTES = 32 * 1024 * 1024
 MAX_SKIPS = 1024
 MAX_HANDLES = 4096

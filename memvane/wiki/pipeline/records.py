@@ -7,13 +7,15 @@ callers surface a False because a missing row means another paid call.
 """
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 import sqlite3
 import time
 
 from memvane.kernel import cooldown as kernel_cooldown
-from memvane.wiki.pipeline.types import (AUDIT_KINDS, COOLDOWN_SCOPES, GLOBAL_COOLDOWN_KEY, PipelineError,
-                                         UNATTRIBUTED_COOLDOWN_KEY)
+from memvane.wiki.pipeline.types import (AUDIT_KINDS, CARD_IMAGE_KIND, COOLDOWN_SCOPES, GLOBAL_COOLDOWN_KEY,
+                                         PRUNED_REVISION_KIND, UNATTRIBUTED_COOLDOWN_KEY, UNOWNED_CARD_KIND,
+                                         PipelineError)
 
 
 def _text(value):
@@ -76,6 +78,84 @@ def set_suppression(project_root: Path | str, kind: str, key: str, body_hash: st
             store.set_suppression(kind, key, body_hash, payload)
         return True
     except (OSError, ValueError, TypeError, sqlite3.Error):
+        return False
+
+
+def card_image_matches(project_root: Path, card: Path, text: str, *, store=None,
+                       retirement_wiki_root: Path | None = None, require_read=False) -> bool:
+    """Check ownership for the requested removal, failing closed on read errors."""
+    from memvane.wiki.pipeline.store import open_pipeline
+    try:
+        if retirement_wiki_root is not None:
+            return _retirement_image_allows(project_root, retirement_wiki_root, card, text, store=store)
+        if store is None:
+            with open_pipeline(project_root, readonly=True) as ledger:
+                return card_image_matches(project_root, card, text, store=ledger, require_read=require_read)
+        row = store.get_suppression(CARD_IMAGE_KIND, card.relative_to(project_root).as_posix())
+        return row is not None and _matches_image(row, card.lstat().st_ino, _image_digest(text))
+    except (OSError, RuntimeError, ValueError, sqlite3.Error):
+        if require_read:
+            raise
+        return False
+
+
+def _image_digest(text):
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+def _matches_image(row, inode, digest):
+    return row['payload'] == {'inode': inode} and row['bodyHash'] == digest
+
+
+def _retirement_image_allows(project_root, wiki_root, card, text, *, store=None):
+    """Apply additional image checks when present, after the released ownership check."""
+    from memvane.wiki.pipeline.store import open_pipeline
+    if store is None:
+        try:
+            ledger = open_pipeline(project_root, readonly=True)
+        except FileNotFoundError:
+            return True
+        with ledger:
+            return _retirement_image_allows(project_root, wiki_root, card, text, store=ledger)
+    key = card.relative_to(project_root).as_posix()
+    if store.get_suppression(UNOWNED_CARD_KIND, key) is not None:
+        return False
+    row = store.get_suppression(CARD_IMAGE_KIND, key)
+    inode = card.lstat().st_ino
+    digest = _image_digest(text)
+    if row is not None:
+        return _matches_image(row, inode, digest)
+    evidence = store.release_card_image_matches(card.relative_to(wiki_root).as_posix(), inode, digest)
+    return evidence is not False
+
+
+def _pruned_key(revision: dict) -> str:
+    return revision['path'] + '\n' + revision['sha256']
+
+
+def _pruned_receipt_applies(project_root, row, revision) -> bool:
+    if row is None or row['bodyHash'] != revision['sha256']:
+        return False
+    proof = row['payload']
+    if not isinstance(proof, dict):
+        raise ValueError('prune_receipt_invalid')
+    if proof.get('state') == 'deleted':
+        return True
+    from memvane.wiki.pipeline.prune_receipts import detached_matches
+    return proof.get('state') == 'prepared' and detached_matches(Path(project_root), proof)
+
+
+def pruned_revision(project_root, revision: dict, *, observe=False, regenerate=False) -> bool:
+    """A completed age deletion covers these exact source bytes."""
+    from memvane.wiki.pipeline.store import open_pipeline
+    try:
+        if observe:
+            from memvane.wiki.pipeline.prune_receipts import observe_pruned_source
+            return observe_pruned_source(project_root, revision, regenerate)
+        with open_pipeline(project_root, readonly=True) as store:
+            receipt = store.get_suppression(PRUNED_REVISION_KIND, _pruned_key(revision))
+            return _pruned_receipt_applies(project_root, receipt, revision)
+    except FileNotFoundError:
         return False
 
 

@@ -1,8 +1,9 @@
 """Value types and bounds for wiki cards."""
 from __future__ import annotations
+
+AUTO_SOURCE_TRIGGERS = frozenset(('post_tool_source', 'post_sync_source', 'session_start_source'))
 import re
 
-MAX_CARDS = 2_048
 MASS_DELETE_FRACTION = 0.25
 MASS_DELETE_MIN = 3
 

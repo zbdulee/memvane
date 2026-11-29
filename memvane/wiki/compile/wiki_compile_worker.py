@@ -11,7 +11,6 @@ from contextvars import ContextVar
 
 import argparse
 import fcntl
-import itertools
 import json
 import math
 import os
@@ -39,7 +38,7 @@ from memvane.wiki.intake.api import source_record as _source_record
 from memvane.wiki.workspace.api import (queue_lock_path as _queue_lock_path, safe_queue_path as _safe_queue_path,
                                         read_queue, claim_queue,
                                         parse_ts as _parse_ts)
-from memvane.wiki.compile import backfill_work, supersession, wiki_compile as wc
+from memvane.wiki.compile import backfill_work, capacity, proof_progress, supersession, wiki_compile as wc
 from memvane.wiki.verify import api as wiki_verify
 from memvane.learning.api import card_prompt_budget, emit_card_budget
 from memvane.wiki.card import api as wiki_freshness, types as wiki_markers
@@ -214,17 +213,23 @@ def verify_suppression_hash(root: Path, compile_cfg: dict, rel: str) -> str | No
         return None
     try:
         from memvane.wiki.pipeline import api as pipeline
-        return pipeline.suppressions(root, 'verify').get(rel)
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            row = store.get_suppression('verify', rel)
+        # Older workers read the compatibility mirror. This worker verifies
+        # the actual prune receipt and revision continuity separately.
+        if row and row['payload'].get('reason') != 'pruned_by_age':
+            return row['bodyHash']
     except Exception:
         return None
 
 
 # This is an off-hook paid-call dedup proof, not the selected query result cap.
-# A selected project with 1,574 wiki pages exceeded the old 200-card ceiling,
-# making every same-revision proof fail closed and allowing repeated extraction.
-# Keep both the whole scan and each individual allocation bounded.
-SELECTED_PROOF_MAX_CARDS = 2_048
-SELECTED_PROOF_MAX_BYTES = 24_000_000
+# It reads every wiki card, whatever their number: a card-count ceiling makes
+# every same-revision proof of a larger wiki fail closed and pay again. Each
+# allocation is bounded per card, and the whole scan by a wall clock
+# (measured: about 4 s for 20,000 synthetic cards, 60 MB) that only a
+# pathological wiki reaches; past it the proof fails closed to the paid path.
+SELECTED_PROOF_SECONDS = 30.0
 SELECTED_PROOF_MAX_CARD_BYTES = 5_000_000
 _SELECTED_PROOF_READ_CHUNK = 64 * 1024
 _SELECTED_PROOF_READ_FLAGS = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
@@ -275,7 +280,7 @@ def _read_proof_card_bounded(path: Path, limit: int) -> bytes | None:
 
 
 def selected_compiled_revision_card(root: Path, bound, source_revision: dict,
-                                    *, content_only: bool = False) -> str | None:
+                                    *, content_only: bool = False, retry_seconds: int | None = None) -> str | None:
     """Wiki-relative card that proves this source content is already
     compiled and currently trusted on the selected Laya route, else None.
 
@@ -319,25 +324,27 @@ def selected_compiled_revision_card(root: Path, bound, source_revision: dict,
         def same_label(item, revision):
             return (label(item.get("collection"), item.get("path")) ==
                     label(revision.get("collection"), revision.get("path")))
-        files = sorted(itertools.islice(wiki_root.rglob("*.md"), SELECTED_PROOF_MAX_CARDS + 1))
-        if len(files) > SELECTED_PROOF_MAX_CARDS:
-            return None
-        total_bytes = 0
-        proof = None
-        for path in files:
+        deadline = time.monotonic() + SELECTED_PROOF_SECONDS + (retry_seconds or 0)
+        files = sorted(wiki_root.rglob("*.md"))
+        start, saved, _ = proof_progress.resume(
+            'selected', wiki_root, files, [source_revision, decision.get('scopeId'), pending])
+        proof = saved.get('proof')
+        for next_index, path in enumerate(files[start:], start + 1):
+            if time.monotonic() > deadline:
+                if retry_seconds is not None:
+                    raise supersession.ProofScanDeadline
+                return None
+            saved['next'] = next_index
             rel_card = path.relative_to(wiki_root)
             if (any(part.startswith(".") for part in rel_card.parts)
                     or source_text.is_wiki_meta_page(rel_card)):
                 continue
             if path.is_symlink() or path.resolve(strict=True) != path or not path.is_file():
                 return None
-            # Per-card and remaining aggregate budget are enforced before allocation.
-            data = _read_proof_card_bounded(
-                path, min(SELECTED_PROOF_MAX_CARD_BYTES,
-                          SELECTED_PROOF_MAX_BYTES - total_bytes))
+            # The per-card budget is enforced before allocation.
+            data = _read_proof_card_bounded(path, SELECTED_PROOF_MAX_CARD_BYTES)
             if data is None:
                 return None
-            total_bytes += len(data)
             if not data.startswith(b'---\n'):
                 # A page without frontmatter cannot name a source revision.
                 # Release its bytes before reading the next bounded page.
@@ -388,7 +395,12 @@ def selected_compiled_revision_card(root: Path, bound, source_revision: dict,
             if not card_api.verified_wiki_row({"body": body}, decision, pending_sources):
                 return None
             proof = proof or rel_card.as_posix()
+            saved['proof'] = proof
+        if time.monotonic() > deadline and retry_seconds is not None:
+            raise supersession.ProofScanDeadline
         return proof
+    except supersession.ProofScanDeadline:
+        raise
     except Exception:
         return None
 
@@ -680,45 +692,35 @@ def generation_engine_order(engine):
     return (host,)
 
 
-def _reuse_source_revision(root, config, job, source_revision, selected_route, bound_pending, cpath):
-    from memvane.wiki.workspace import api as wiki_selected_laya
-    reuse = job.get('partialCompile') is not True and job.get('forceRecompile') is not True
-    proof_card = (selected_compiled_revision_card(root, selected_route, source_revision, content_only=True)
-                  if reuse else None)
-    tried = reuse and supersession.recorded(root, source_revision)
-    if proof_card is not None:
-        found = supersession.scan(root, selected_route, source_revision)
-        if found is None or ((found['superseded'] or found['refreshable']) and not tried):
-            # A card of this source still cites an older revision and these bytes were
-            # not tried for it yet: one extraction rewrites or retires it (``supersession``).
-            proof_card = None
-    if proof_card is None and tried:
-        # These exact bytes were extracted already and the attempt's outcome is recorded:
-        # another extraction would buy the same answer (a new edit is a new sha256).
-        wiki_selected_laya.recheck(selected_route)
-        cpath.append(bounded_failure('skipped', job, 'supersession_recorded'))
-        return True, False, []
-    if proof_card is not None:
-        wiki_selected_laya.recheck(selected_route)
-        if bound_pending is not None and not wiki_freshness.resolve_pending_refresh(
-                root, bound_pending, source_revision, [source_revision],
-                compiled_event_id=bound_pending["eventId"]):
-            return True, True, []
-        cpath.append({
-            **bounded_failure("skipped", job, "already_compiled_revision"),
-            "card": proof_card,
-        })
-        return True, False, []
-    pending_target, claimed = wiki_verify.pending_source_review(root, config, source_revision, reuse=reuse)
-    if pending_target is not None:
-        wiki_selected_laya.recheck(selected_route)
-        cpath.append(bounded_failure('skipped', job, 'awaiting_pending_verification'))
-        return True, False, []
-    if claimed:
-        # This source can produce a target the verifier holds. Keep the job until the claim returns.
+def _prune_source_outcome(root, selected, revision, job, cpath, *, deleted=False):
+    from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.workspace import api as workspace
+    regenerate = deleted or job.get('forceRecompile') is True or job.get('partialCompile') is True
+    try:
+        pruned = pipeline.pruned_revision(root, revision, observe=True, regenerate=regenerate)
+    except (OSError, ValueError, sqlite3.Error):
+        cpath.append(bounded_failure('deferred', job, 'prune_suppression_unavailable'))
         return False, True, []
-    supersession.mark_attempt(source_revision)
+    if pruned:
+        workspace.recheck(selected)
+        cpath.append(bounded_failure('skipped', job, 'pruned_same_revision'))
+        return True, False, []
     return None
+
+
+def _capacity_deferred(selected, source, job, cpath) -> bool:
+    reason = capacity.admission(selected, source, job)
+    if reason is None:
+        return False
+    cpath.append(bounded_failure("deferred", job, reason))
+    if reason == capacity.NEAR:
+        from memvane.diagnostics import api as diagnostics
+        budget = _EXTRACTOR_BUDGET.get()
+        if budget is None or not budget.get("capacityReported"):
+            diagnostics.emit("wiki_compile", outcome="deferred", reason=reason, decision=selected[0])
+            if budget is not None:
+                budget["capacityReported"] = True
+    return True
 
 
 def _bounded_candidates(candidates, max_cards, job, cpath):
@@ -747,6 +749,69 @@ def _write_round_candidate(root, candidate, final_reason, frozen, index, origina
         return write()
     key = backfill_work.digest(backfill_work.canonical_json_bytes([index, final_reason, original]))
     return frozen.write_sibling(key, write)
+
+
+def _retire_source_for_job(root, config, job, selected_route, collection, rel, cpath):
+    from memvane.wiki.workspace import api as wiki_selected_laya
+    from memvane.wiki.lifecycle import api as wiki_source_retire
+    revision = job.get('contentRevision')
+    if (selected_route is None or not isinstance(revision, str)
+            or not re.fullmatch(r'[0-9a-f]{64}', revision)):
+        cpath.append(bounded_failure('skipped', job, 'delete_proof_invalid'))
+        return True, False, []
+    outcome = wiki_source_retire.retire_deleted_source(
+        root, config, selected_route, collection, rel, revision)
+    state = outcome['state']
+    if state != 'source_reappeared' and not os.path.lexists(root / rel):
+        prune = _prune_source_outcome(root, selected_route, {'path': rel, 'sha256': revision}, job,
+                                      cpath, deleted=True)
+        if prune is not None:
+            return prune
+    if state == 'shared_pending' and job.get('sharedEnqueued') is not True:
+        # One forced refresh per surviving source. The wait marker and its
+        # source jobs enter the same durable queue append, so a replay
+        # sees the marker before it could schedule another paid refresh.
+        from memvane.wiki.intake import api as enqueue
+        records = []
+        for survivor_collection, survivor_path in outcome['survivors']:
+            record = enqueue.source_record(
+                str(root / survivor_path), str(root), str(root), config,
+                job.get('engine', settings_types.UNKNOWN_ENGINE),
+                trigger=job.get('trigger', 'post_sync_source'))
+            if record is None or record['source']['collection'] != survivor_collection:
+                return False, True, []
+            stable = wiki_freshness.snapshot_bytes(root / survivor_path)
+            if stable is None:
+                return False, True, []
+            record['contentRevision'] = stable[0]['sha256']
+            record['forceRecompile'] = True
+            records.append(record)
+        if not records:
+            return False, True, []
+        wait = {**job, 'sharedEnqueued': True, 'ts': enqueue.utc_now()}
+        queue = _safe_queue_path(str(root), cp.rel(ct.SOURCE_QUEUE))
+        if queue is None:
+            return False, True, []
+        # A crash after the append but before acknowledging this claimed
+        # row must not schedule another set of paid survivor refreshes.
+        try:
+            if queue.exists() and queue.stat().st_size > enqueue.QUEUE_SCAN_MAX_BYTES:
+                return False, True, []
+            marker_key = enqueue.revision_key(wait)
+            if marker_key in enqueue.queued_revision_keys(queue):
+                return True, False, []
+        except OSError:
+            return False, True, []
+        append_source_jobs(queue, records + [wait])
+        wiki_selected_laya.request_compile(root, selected_route)
+        cpath.append(bounded_failure('deferred', job, 'shared_refresh_queued'))
+        return True, False, []
+    cpath.append(bounded_failure(
+        'retired' if state == 'retired' else 'deferred', job, state))
+    # SessionStart rechecks cards held for branch lineage or ownership.
+    return (True, False, []) if state in ('retired', 'source_reappeared',
+                                          'held_branch', 'held_ownership') \
+        else (False, True, [])
 
 
 def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
@@ -829,62 +894,7 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         cpath.append(bounded_failure("extractor_failed", job, "invalid_source_scope"))
         return True, False, []
     if job.get('sourceDelete') is True:
-        from memvane.wiki.lifecycle import api as wiki_source_retire
-        revision = job.get('contentRevision')
-        if (selected_route is None or not isinstance(revision, str)
-                or not re.fullmatch(r'[0-9a-f]{64}', revision)):
-            cpath.append(bounded_failure('skipped', job, 'delete_proof_invalid'))
-            return True, False, []
-        outcome = wiki_source_retire.retire_deleted_source(
-            root, config, selected_route, collection, rel, revision)
-        state = outcome['state']
-        if state == 'shared_pending' and job.get('sharedEnqueued') is not True:
-            # One forced refresh per surviving source. The wait marker and its
-            # source jobs enter the same durable queue append, so a replay
-            # sees the marker before it could schedule another paid refresh.
-            from memvane.wiki.intake import api as enqueue
-            records = []
-            for survivor_collection, survivor_path in outcome['survivors']:
-                record = enqueue.source_record(
-                    str(root / survivor_path), str(root), str(root), config,
-                    job.get('engine', settings_types.UNKNOWN_ENGINE),
-                    trigger=job.get('trigger', 'post_sync_source'))
-                if record is None or record['source']['collection'] != survivor_collection:
-                    return False, True, []
-                stable = wiki_freshness.snapshot_bytes(root / survivor_path)
-                if stable is None:
-                    return False, True, []
-                record['contentRevision'] = stable[0]['sha256']
-                record['forceRecompile'] = True
-                records.append(record)
-            if not records:
-                return False, True, []
-            wait = {**job, 'sharedEnqueued': True, 'ts': enqueue.utc_now()}
-            queue = _safe_queue_path(str(root), cp.rel(ct.SOURCE_QUEUE))
-            if queue is None:
-                return False, True, []
-            # A crash after the append but before acknowledging this claimed
-            # row must not schedule another set of paid survivor refreshes.
-            try:
-                if queue.exists() and queue.stat().st_size > enqueue.QUEUE_SCAN_MAX_BYTES:
-                    return False, True, []
-                marker_key = enqueue.revision_key(wait)
-                if marker_key in enqueue.queued_revision_keys(queue):
-                    return True, False, []
-            except OSError:
-                return False, True, []
-            append_source_jobs(queue, records + [wait])
-            wiki_selected_laya.request_compile(root, selected_route)
-            cpath.append(bounded_failure('deferred', job, 'shared_refresh_queued'))
-            return True, False, []
-        cpath.append(bounded_failure(
-            'retired' if state == 'retired' else 'deferred', job, state))
-        # held_branch: the source is only invisible on this branch/worktree.
-        # The row is settled; the SessionStart lifecycle retires the card once
-        # a deletion in HEAD's lineage is proven.
-        return (True, False, []) if state in ('retired', 'source_reappeared',
-                                              'held_branch') \
-            else (False, True, [])
+        return _retire_source_for_job(root, config, job, selected_route, collection, rel, cpath)
     checkout_capture = None
     if checkout is not None:
         try:
@@ -938,6 +948,14 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         # A superseding unmarked edit has no authority to resume the old answer.
         frozen = None
         continuing = False
+    capacity_queue = None
+    if selected_route is not None and job.get('initialBackfill') is None:
+        compile_dir = qmd_config.compile_dir(root)
+        if compile_dir is not None:
+            capacity_queue = compile_dir / Path(DEFAULT_SOURCE_QUEUE).name
+            if compile_dir.is_dir():
+                frozen = backfill_work.CapacityWork.open(capacity_queue, job, source_revision, resume_only=True)
+            continuing = frozen is not None
     max_chars = int(compile_cfg.get("maxSourceChars", 12000) or 12000)
     bounded = decode_source_bounded(source_bytes, max_chars)
     if bounded is None:
@@ -948,20 +966,26 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     # produced a card the verifier could not adjudicate and that was deleted. Retrying
     # would reproduce the verdict and re-bill the user. Edit the source and the hash
     # changes, so the source is compiled again on its own.
+    if selected_route is not None and not continuing:
+        prune = _prune_source_outcome(root, selected_route, source_revision, job, cpath)
+        if prune is not None:
+            return prune
     if not continuing and verify_suppression_hash(root, compile_cfg, rel) == wiki_verify.source_body_hash(content):
         cpath.append(bounded_failure("skipped", job, "verify_inconclusive_suppressed"))
         return True, False, []
     if selected_route is not None and not continuing:
-        reuse = _reuse_source_revision(root, config, job, source_revision, selected_route,
+        reuse = proof_progress.reuse_source_revision(root, config, job, source_revision, selected_route,
                                       bound_pending, cpath)
         if reuse is not None:
             return reuse
+    if selected_route is not None and _capacity_deferred(selected_route, source_revision, job, cpath):
+        return False, True, []
 
     extractor = compile_cfg.get("extractor") if isinstance(compile_cfg.get("extractor"), dict) else {}
     # 폴백은 settings_types.DEFAULT_CONFIG["compile"]["extractor"]["timeout"]와 같아야 한다.
     _default_timeout = settings_types.DEFAULT_CONFIG["compile"]["extractor"]["timeout"]
     timeout = int(extractor.get("timeout", _default_timeout) or _default_timeout)
-    engine = job.get("engine", settings_types.UNKNOWN_ENGINE)
+    engine = frozen.state['engine'] if continuing else job.get("engine", settings_types.UNKNOWN_ENGINE)
     engines = generation_engine_order(engine)
     prior_attempts = []
     receipt = job.get('_fallbackAttempts')
@@ -985,10 +1009,10 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         else:
             job.pop('_fallbackAttempts', None)  # New bytes are a new extraction cycle.
     available = [(name, resolve_extractor_argv(compile_cfg, name)) for name in engines]
-    if len(engines) == 1 and available[0][1] is None:
+    if not continuing and len(engines) == 1 and available[0][1] is None:
         cpath.append(bounded_failure("needs_extractor", job, "missing_extractor"))
         return (False, True, []) if selected_route is not None else (True, False, [])
-    if cooldown_active(root):
+    if not continuing and cooldown_active(root):
         cpath.append(bounded_failure("needs_extractor", job, "cooldown_active"))
         return False, True, []
 
@@ -1027,10 +1051,10 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     extracted, reason, returncode = None, 'missing_extractor', 127
     attempts = list(prior_attempts)
     for attempt_engine, attempt_argv in available:
-        if attempt_argv is None or attempt_engine in prior_attempts:
+        cached = continuing and attempt_engine == frozen.state['engine']
+        if not cached and (attempt_argv is None or attempt_engine in prior_attempts):
             continue
         budget = _EXTRACTOR_BUDGET.get()
-        cached = continuing and attempt_engine == frozen.state['engine']
         if continuing and not cached:
             continue
         if budget is not None and not cached:
@@ -1122,6 +1146,10 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     max_cards = max(1, min(
         int(budget_of(compile_cfg).get("cardsPerSource", 10) or 10), settings_types.MAX_CARDS_PER_SOURCE
     ))
+    if frozen is None and capacity_queue is not None and capacity.BUDGET in job:
+        if qmd_config.compile_dir(root, create=True) != capacity_queue.parent:
+            return False, True, []
+        frozen = backfill_work.CapacityWork.open(capacity_queue, job, source_revision, resume_only=False)
     if frozen is not None:
         # Persist the complete answer before the first writer can change a card.
         extracted = frozen.prepare(extracted, engine)
@@ -1129,6 +1157,7 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     superseding = supersession.Outcomes(root, source_revision, candidates, max_cards)
     candidates = _bounded_candidates(candidates, max_cards, job, cpath)
     failed_compile = False
+    capacity_wait = False
     refresh_complete = bool(candidates)
     extracted_qmd = extracted.get("_qmd") if isinstance(extracted, dict) else None
     verify_targets: list[str] = []
@@ -1147,11 +1176,13 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         split falls back to the original card) instead of the job's
         ``partialCompile`` retry.
         """
-        nonlocal failed_compile, refresh_complete
+        nonlocal failed_compile, refresh_complete, capacity_wait
         written = 0
         refused: list[dict] = []
         outcomes: list[str] = []
         for index, candidate in enumerate(round_candidates):
+            if capacity_wait and not check:
+                break
             if not isinstance(candidate, dict):
                 outcomes.append("rejected")
                 if not check:
@@ -1162,6 +1193,9 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
             # requests it. Drop look-alike model fields from the card record.
             candidate.pop("budgetFinal", None)
             candidate.pop("budgetFinalReason", None)
+            candidate.pop(capacity.BUDGET, None)
+            if capacity.BUDGET in job:
+                candidate[capacity.BUDGET] = job[capacity.BUDGET]
             # **검증 근거의 권위는 큐가 갖는다.** `candidate["sources"]`는 extractor(모델)
             # 출력이고, verifier(`wiki_verify_worker.load_sources`)는 목록 **앞에서**
             # `MAX_SOURCES`(3)개만 읽는다. 모델 목록을 앞에 두고 실제 소스를 뒤에 붙이던
@@ -1224,6 +1258,9 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
             action = result.get("action") if isinstance(result, dict) else None
             outcomes.append("written" if action in ("created", "updated")
                             else action if isinstance(action, str) else "rejected")
+            if action == 'capacity-deferred':
+                capacity_wait = True
+                break
             if isinstance(result, dict) and result.get("action") == "split-required":
                 # Over the card budget and not written yet: the one split
                 # re-prompt below replaces it, or it is written as it is.
@@ -1266,10 +1303,10 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     # the budget is not something a smaller summary fixes, so it is written now.
     manual = [card for card in refused if card.get("reason") == "manual_section_over_budget"]
     splittable = [card for card in refused if card not in manual]
-    if manual:
+    if manual and not capacity_wait:
         compile_round([card["_candidate"] for card in manual], extracted_qmd,
                       final_reason="manual_section_over_budget")
-    if splittable:
+    if splittable and not capacity_wait:
         # cardsPerSource covers both answers: the split gets only the slots
         # the first answer did not use for cards that reached the writer.
         used = len(candidates) - len(splittable)
@@ -1277,8 +1314,13 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
                 root, job, cpath, splittable, compile_round, extracted_qmd,
                 payload=payload, argv=argv, timeout=timeout, src=src,
                 source_revision=source_revision, selected_route=selected_route,
-                rel=rel, max_cards=max(0, max_cards - used)):
+                rel=rel, max_cards=max(0, max_cards - used), work=frozen,
+                allow_extraction=not continuing):
             return False, True, verify_targets
+    if capacity_wait:
+        job[capacity.HOLD] = True
+        cpath.append(bounded_failure('deferred', job, capacity.NEAR))
+        return False, True, verify_targets
     if failed_compile:
         cpath.append(bounded_failure("compile_failed", job, "writer_rejected"))
         # Kept for retry with a marker: a card from this run may get verified
@@ -1286,7 +1328,11 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         job["partialCompile"] = True
         return False, True, verify_targets
     supersession.record_after(root, job, source_revision, selected_route, cpath, superseding, source_truncated)
-    return _finish_refresh(root, refresh_complete, bound_pending, source_revision, verify_targets)
+    result = _finish_refresh(root, refresh_complete, bound_pending, source_revision, verify_targets)
+    if (isinstance(frozen, backfill_work.CapacityWork) and not result[1]
+            and _EXTRACTOR_BUDGET.get() is None):
+        _prune_capacity_answers(root)
+    return result
 
 
 def _finish_refresh(root, refresh_complete, bound_pending, source_revision, verify_targets):
@@ -1323,7 +1369,7 @@ def _split_clean(outcomes: list[str], expected: str) -> bool:
 def _split_over_budget(root: Path, job: dict, cpath, splittable: list[dict],
                        compile_round, extracted_qmd, *, payload: dict, argv: list[str],
                        timeout: int, src: Path, source_revision: dict, selected_route,
-                       rel: str, max_cards: int) -> bool:
+                       rel: str, max_cards: int, work=None, allow_extraction=True) -> bool:
     """One split re-prompt for cards the writer held back as over budget; best effort.
 
     At most one more paid extraction, counted against the run's extractor budget,
@@ -1344,22 +1390,28 @@ def _split_over_budget(root: Path, job: dict, cpath, splittable: list[dict],
     written = parts = 0
     split_reason = None
     budget = _EXTRACTOR_BUDGET.get()
-    if budget is not None and budget['remaining'] <= 0:
-        split_reason = 'extractor_budget_exhausted'
-    elif max_cards <= 0:
+    cached_split = work.split_answer() if work is not None else None
+    if max_cards <= 0:
         split_reason = 'cards_per_source_cap'
+    elif cached_split is None and (not allow_extraction or (budget is not None and budget['remaining'] <= 0)):
+        split_reason = 'extractor_budget_exhausted'
     else:
-        if budget is not None:
-            budget['remaining'] -= 1
-        split_payload = {**payload, 'split': {'cards': [
-            {k: v for k, v in card.items() if k != '_candidate'} for card in splittable[:20]]}}
-        extracted, split_reason, _ = run_extractor(argv, split_payload, timeout, root)
+        if cached_split is None:
+            if budget is not None:
+                budget['remaining'] -= 1
+            split_payload = {**payload, 'split': {'cards': [
+                {k: v for k, v in card.items() if k != '_candidate'} for card in splittable[:20]]}}
+            extracted, split_reason, _ = run_extractor(argv, split_payload, timeout, root)
+        else:
+            extracted, split_reason = cached_split
         wiki_selected_laya.recheck(selected_route)
         freshness, _ = wiki_freshness.compare_revision(src, source_revision)
         if freshness != wiki_markers.FRESH:
             cpath.append(bounded_failure(
                 'extractor_failed', job, 'source_changed_during_extract'))
             return False
+        if work is not None and cached_split is None:
+            work.remember_split(extracted, split_reason)
         candidates = extracted.get('candidates') if isinstance(extracted, dict) else None
         if split_reason is None and not isinstance(candidates, list):
             split_reason = 'missing_candidates'
@@ -1410,7 +1462,7 @@ _SETTLING = frozenset(('not_refreshed', 'verify_inconclusive_suppressed', 'sourc
                        'unsafe_source_path', 'missing_source_path', 'missing_extractor', 'missing_candidates',
                        'extractor_unavailable', 'writer_rejected', 'unknown_host_exhausted',
                        'source_folder_excluded', 'already_compiled_revision', 'awaiting_pending_verification',
-                       'supersession_recorded'))
+                       'supersession_recorded', 'pruned_same_revision', 'source_proof_deadline_held'))
 
 
 # A dropped job whose paid answer cannot be used: the same bytes would fail the same way.
@@ -1752,6 +1804,17 @@ def _retention_pass(root: Path, config: dict, selected_route) -> dict:
         return {}
 
 
+def _prune_capacity_answers(root):
+    from memvane.wiki.compile import refresh_settlement
+    from memvane.wiki.pipeline import api as pipeline
+    try:
+        with pipeline.open_pipeline(root) as store:
+            store.prune_capacity_answers(lambda rel: refresh_settlement._current_sha(root, rel))
+    except (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
+        # Rule 3: the next settled source-queue pass can reap the orphan.
+        pass
+
+
 def _claim_frozen_work(queue, claimed, rows, frozen_items):
     jobs = {}
     for text, job in rows:
@@ -1766,6 +1829,15 @@ def _claim_frozen_work(queue, claimed, rows, frozen_items):
     return claimed, jobs
 
 
+def _dedup_source_batch(rows, frozen_jobs):
+    if not frozen_jobs:
+        return dedup_jobs(rows)[0]
+    # Each frozen occurrence keeps its original checkout, trigger and sibling binding.
+    kept, _ = dedup_jobs([(text, job) for text, job in rows if text not in frozen_jobs])
+    kept.extend((text, job) for text, job in rows if text in frozen_jobs)
+    return kept
+
+
 def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
                  selected_route) -> int:
     recover_pending_refreshes(root, config, queue)
@@ -1778,15 +1850,13 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
         claimed = None
     rows = read_queue(claimed) if claimed is not None else None
     frozen_items = laya_wiki_backfill.reconcile_discards(selected_route, claimed_rows=rows) or {}
-    if claimed is None:
+    if claimed is None or not rows:
+        if rows is not None:
+            rows.finish(queue, claimed, [])
         if selected_route is not None:
+            _prune_capacity_answers(root)
+        if claimed is not None or selected_route is not None:
             _run_verify_pass(root, config, compile_cfg)
-        if args.json:
-            print(json.dumps({"processed": 0, "remaining": 0}, ensure_ascii=False))
-        return 0
-    if not rows:
-        rows.finish(queue, claimed, [])
-        _run_verify_pass(root, config, compile_cfg)
         if args.json:
             print(json.dumps({"processed": 0, "remaining": 0}, ensure_ascii=False))
         return 0
@@ -1810,17 +1880,14 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
     stale_dropped = len(stale)
     stale_lines = [raw for raw, _ in stale]
     malformed = preserved + [raw for raw, job in rows if job is None]
-    if frozen_jobs:
-        # Each frozen occurrence keeps its original checkout, trigger and sibling binding.
-        kept, _ = dedup_jobs([(text, job) for text, job in rows if text not in frozen_jobs])
-        kept.extend((text, job) for text, job in rows if text in frozen_jobs)
-    else:
-        kept, _ = dedup_jobs(rows)
+    kept = _dedup_source_batch(rows, frozen_jobs)
 
     if not batch_ready(kept, idle_seconds, max_items, args.flush_all):
         # not ready: re-queue the deduped jobs (and malformed) and exit
         _commit_source_claim(queue, claimed, [raw for raw, _ in kept] + malformed,
                              selected_route, stale_lines=stale_lines, snapshot=original_rows)
+        if selected_route is not None:
+            _prune_capacity_answers(root)
         _run_verify_pass(root, config, compile_cfg)
         if args.json:
             print(json.dumps({
@@ -1847,10 +1914,14 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
     remaining = list(malformed) + overflow
     processed_count = 0
     completed_count = 0
+    proof_moved = False
     attempt_budget = {'remaining': max_per_run}
     verify_targets: list[str] = []
     try:
         for idx, (raw_line, job) in enumerate(rows):
+            had_proof_retry = '_sourceProofRetry' in job
+            had_capacity_hold = capacity.HOLD in job
+            proof_before = proof_progress.count(job.get('_sourceProofRetry'))
             try:
                 frozen = frozen_jobs.get(raw_line)
                 frozen_token = _FROZEN_WORK.set(frozen)
@@ -1882,14 +1953,20 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
                 processed_count += 1
             verify_targets.extend(queued)
             if preserve:
+                job.pop(capacity.BUDGET, None)
+                proof_moved |= proof_progress.count(job.get('_sourceProofRetry')) > proof_before
                 if raw_line in frozen_jobs:
                     job['engine'] = frozen_jobs[raw_line].binding['sourceJob'].get('engine')
                 remaining.append(json.dumps(job, ensure_ascii=False)
                                  if job.get("partialCompile") is True or '_fallbackAttempts' in job
+                                 or had_proof_retry or '_sourceProofRetry' in job
+                                 or had_capacity_hold or capacity.HOLD in job
                                  else raw_line)
     finally:
         _commit_source_claim(queue, claimed, remaining, selected_route,
                              stale_lines=stale_lines, snapshot=original_rows)
+    if selected_route is not None:
+        _prune_capacity_answers(root)
     _run_verify_pass(root, config, compile_cfg, produced_targets=verify_targets)
     if attempt_budget.get('deferred') and remaining and selected_route is not None:
         # Re-offer the existing kind for extractor-budget continuation. Whether the
@@ -1905,6 +1982,7 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
             "remaining": len(remaining),
             "deferred": len(overflow),
             "verifyQueued": len(verify_targets),
+            **({'proofCursorAdvanced': True} if proof_moved else {}),
             **({'budgetDeferred': True} if attempt_budget.get('deferred') else {}),
         }, ensure_ascii=False))
     return 0

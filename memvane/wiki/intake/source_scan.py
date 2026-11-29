@@ -428,15 +428,18 @@ def _collection_roots(roots):
 _SCHEMA3_ROOT_META = frozenset(('SCHEMA.md', 'index.md', 'log.md'))
 
 
-def schema3_wiki_cards(root):
-    """Sorted card paths under the bound wiki root: regular ``.md`` files only.
-
-    Dot segments, root meta pages and links are not cards; a file the store
-    would refuse to admit (not owned, linked, too large) is counted, not read.
-    """
+def schema3_wiki_cards(root, *, limits=None, select_paths=None, usage=None):
+    """Sorted eligible card paths and the number the store would refuse."""
     from memvane.store import types as store_types
-    cards, skipped = [], 0
-    for base, dirs, files in os.walk(root, followlinks=False):
+    member_limit, byte_limit = limits or (store_types.MAX_MEMBERS, None)
+    cards, skipped, total_bytes = [], 0, 0
+    sizes = {}
+
+    def scan_error(exc):
+        if limits is not None and not isinstance(exc, FileNotFoundError):
+            raise exc
+
+    for base, dirs, files in os.walk(root, followlinks=False, onerror=scan_error):
         dirs[:] = sorted(name for name in dirs if not name.startswith('.'))
         relative = os.path.relpath(base, root)
         for name in sorted(files):
@@ -454,9 +457,27 @@ def schema3_wiki_cards(root):
                 skipped += 1
                 continue
             cards.append(path)
-            if len(cards) > store_types.MAX_MEMBERS:
+            if select_paths is not None:
+                sizes[path] = info.st_size
+                continue
+            if len(cards) > member_limit:
                 raise IndexContractError('schema3_wiki_too_many_cards')
-    return sorted(cards), skipped
+            total_bytes += info.st_size
+            if byte_limit is not None and total_bytes > byte_limit:
+                raise IndexContractError('schema3_wiki_too_many_bytes')
+    cards.sort()
+    if select_paths is not None:
+        admitted = select_paths(cards)
+        total_bytes = sum(sizes[path] for path in admitted)
+        if len(admitted) > member_limit:
+            raise IndexContractError('schema3_wiki_too_many_cards')
+        if byte_limit is not None and total_bytes > byte_limit:
+            raise IndexContractError('schema3_wiki_too_many_bytes')
+    else:
+        admitted = cards
+    if usage is not None:
+        usage.update(paths=admitted, members=len(admitted), bytes=total_bytes)
+    return cards, skipped
 
 
 # Raw source observation of one view (design D2): the same bounded raw scan

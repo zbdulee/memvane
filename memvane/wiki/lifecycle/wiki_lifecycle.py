@@ -53,11 +53,13 @@ PostToolUse and raw discovery (`laya_wiki_discovery`) also enqueue the
 edited source and `sourceDelete` rows directly; the lifecycle run after an
 edit covers the other cards that cite a changed or deleted source.
 
-Bounds: hashing runs on a rotating window of cards (`compile.sourceScan.
-maxCardsPerScan`, cursor in the sync state dir); retirements are capped per run
-(`MAX_RETIRE_PER_RUN`), backfills by `MAX_BACKFILL_PER_RUN`, and enqueues by
-the compile per-wake cap. A capped run stops its cursor at the last finished
-card, so the next session resumes there and the corpus converges.
+Bounds: no card-count bound. A run has a wall clock (`types.RUN_SECONDS`): it
+judges a rotating window of cards (`compile.sourceScan.maxCardsPerScan`, cursor
+in the sync state dir) and then the rest for the guard, and always judges and
+handles the first window card. Retirements (`MAX_RETIRE_PER_RUN`), backfills
+(`MAX_BACKFILL_PER_RUN`) and enqueues (the compile per-wake cap) are capped; a
+capped or timed-out run stops its cursor at the last finished card and the next
+run resumes after it. Age pruning (`wiki_prune`) is disabled in the product.
 Mass-deletion guard: missing recorded and legacy file sources count. Cards
 without file provenance are excluded from both the numerator and denominator;
 their retirement still uses the per-run cap. When more
@@ -87,6 +89,7 @@ from __future__ import annotations
 from memvane.wiki.card.types import MASS_DELETE_FRACTION, MASS_DELETE_MIN
 
 import argparse
+import math
 import json
 import os
 import stat
@@ -100,17 +103,14 @@ from memvane.wiki.workspace import api as scan_state
 from memvane.settings import api as source_text
 from memvane.wiki.card import api as wc
 from memvane.wiki.card.types import FRONTMATTER_RE, SOURCE_KIND_FILE, SOURCES_INVALID, FRESH, STALE
-from memvane.wiki.card import api as wsm
+from memvane.wiki.lifecycle import types as lifecycle_types
 from memvane.wiki.lifecycle import wiki_source_retire
 
 DEFAULT_MAX_CARDS = 300
 # frontmatter만 보는 ineligible 집계의 읽기 창(실코퍼스 frontmatter는 수백 바이트).
 FRONTMATTER_READ_LIMIT = 16384
-# 한 run이 보는 카드 상한. 넘으면 측정만 하고 조치하지 않는다(로그로 남긴다).
-# 퇴역 helper와 같은 값이어야 한다 — 다르면 그 사이 구간에서 모든 퇴역이 `blocked`가 된다.
-MAX_CARDS = wiki_source_retire.MAX_CARDS
+# 카드 하나의 읽기 상한. 퇴역 helper와 같은 값이어야 한다 — 다르면 그 사이 카드가 매번 `blocked`가 된다.
 MAX_CARD_BYTES = wiki_source_retire.MAX_CARD_BYTES
-MAX_TOTAL_BYTES = wiki_source_retire.MAX_TOTAL_BYTES
 MAX_RETIRE_PER_RUN = 25
 # 레거시 카드 백필은 카드당 원문 해시 + 카드 원자 쓰기 1회다. 창(maxCardsPerScan)보다
 # 작게 잡아 한 SessionStart worker의 쓰기 폭을 묶고, 커서가 다음 회차로 넘긴다.
@@ -217,18 +217,28 @@ def count_recall_ineligible(pages: list[Path]) -> int:
 
 
 def rotate(rels: list[str], cursor: str, limit: int) -> list[str]:
-    """`limit` entries after `cursor`, wrapping, so successive runs cover all cards."""
-    if not rels:
-        return []
-    if limit >= len(rels):
-        return rels
-    start = 0
-    if cursor:
-        start = next((index for index, rel in enumerate(rels) if rel > cursor), 0)
-    end = start + limit
-    if end <= len(rels):
-        return rels[start:end]
-    return rels[start:] + rels[:end - len(rels)]
+    """`limit` entries after `cursor`, wrapping, so successive runs cover all cards.
+
+    A window as large as the wiki still starts after `cursor`: a run stopped by
+    its deadline or a cap resumes at the next card instead of the first one.
+    """
+    start = next((index for index, rel in enumerate(rels) if rel > cursor), 0) if cursor else 0
+    return (rels[start:] + rels[:start])[:limit]
+
+
+def judge_cards(rels: list[str], window: list[str], deadline: float, inspect) -> tuple[dict, list[str]]:
+    """`({rel: inspect(rel)}, window)`: the window first, then the rest for the guard, until
+    `deadline` (the first card always, so the cursor moves); a cut narrows the window."""
+    infos = {}
+    in_window = set(window)
+    for rel in window + [rel for rel in rels if rel not in in_window]:
+        if infos and time.monotonic() >= deadline:
+            break
+        infos[rel] = inspect(rel)
+    if len(infos) < len(rels):
+        window = [rel for rel in window if rel in infos]
+        log(f"DEFER: census deadline after judging {len(infos)}/{len(rels)} cards")
+    return infos, window
 
 
 def has_revisions_header(block: str) -> bool:
@@ -271,7 +281,7 @@ def inspect_legacy(info: dict, block: str, root: Path, allow_roots: list[Path],
     """
     from memvane.wiki.card import api as wiki_card
 
-    records, parsed = wsm.declared_source_records(block)
+    records, parsed = wc.declared_source_records(block)
     if parsed == SOURCES_INVALID:
         info["state"] = UNDECIDABLE
         info["reason"] = "invalid_sources"
@@ -409,7 +419,10 @@ def legacy_still_missing(info: dict, root: Path, allow_roots: list[Path]) -> boo
 
 def guard_verdict(infos: dict) -> dict:
     """Mass-deletion guard over every decided card; `tripped` means defer the whole run."""
-    states = [info["state"] for info in infos.values() if info is not None]
+    # Retention can age out a release's image evidence without touching the
+    # wiki. Count the potential retirement before this mutable ownership hold.
+    states = [info["heldFrom"] if info["state"] == HELD and info.get("reason") == "card_image_unproved" else info["state"]
+              for info in infos.values() if info is not None]
     decided = sum(1 for state in states if state in DECIDED)
     verdict = {
         "wouldDelete": sum(1 for state in states if state in (MISSING, LEGACY_MISSING)),
@@ -418,9 +431,22 @@ def guard_verdict(infos: dict) -> dict:
         "legacyMissingCards": sum(1 for state in states if state == LEGACY_MISSING),
         "noSourceCards": sum(1 for state in states if state == UNPROVEN),
     }
-    verdict["tripped"] = (verdict["wouldDelete"] > MASS_DELETE_MIN
-                          and verdict["wouldDelete"] > MASS_DELETE_FRACTION * decided)
+    verdict["tripped"] = guard_tripped(verdict)
     return verdict
+
+
+def guard_tripped(verdict):
+    return (verdict["wouldDelete"] > MASS_DELETE_MIN
+            and verdict["wouldDelete"] > MASS_DELETE_FRACTION * verdict["decidedCards"])
+
+
+def hold_unproved_ownership(infos: dict, wiki_root: Path, image_matches) -> None:
+    """Keep possible retirement candidates whose current image lacks writer proof."""
+    for rel, info in infos.items():
+        if info is None or info["state"] not in (MISSING, LEGACY_MISSING, UNPROVEN):
+            continue
+        if not image_matches(wiki_root / rel, info["text"]):
+            info.update(state=HELD, heldFrom=info["state"], reason="card_image_unproved")
 
 
 def git_facts(root: Path) -> tuple[dict | None, str | None]:
@@ -500,108 +526,13 @@ def regeneration_config(config: dict) -> dict:
     return {**config, "compile": compile_cfg}
 
 
-def run(cwd: str) -> dict:
-    # `ineligibleMeasured` separates a measured 0 from "not counted": update.sh
-    # clears the wiki-ineligible notice state only on a measured run.
-    result = {"cards": 0, "examined": 0, "retired": 0, "enqueued": 0, "deferred": 0,
-              "kept": 0, "backfilled": 0, "undecidable": 0, "held": 0, "ineligible": 0,
-              "ineligibleMeasured": False,
-              "route": None, "guard": None}
-    found = qmd_config.find_project_config(cwd)
-    root = Path(found["projectRoot"]).resolve()
-    config = found["config"]
-    if config.get("indexing") is not True:
-        log("SKIP: indexing is not enabled")
-        return result
-    compile_cfg = config.get("compile") if isinstance(config.get("compile"), dict) else {}
-    scan_cfg = compile_cfg.get("sourceScan") if isinstance(compile_cfg.get("sourceScan"), dict) else {}
-    wiki_root = wsm.wiki_root_of(root, config)
-    if wiki_root is None or wiki_root.is_symlink():
-        log("ABORT: unsafe wikiPath")
-        return result
-    if not wiki_root.is_dir():
-        result["ineligibleMeasured"] = True
-        return result
-
-    pages = card_paths(wiki_root)
-    result["cards"] = len(pages)
-    result["ineligible"] = count_recall_ineligible(pages)
-    result["ineligibleMeasured"] = True
-
-    if not scan_cfg.get("enabled", True):
-        log("SKIP: compile.sourceScan.enabled is false")
-        return result
-    if len(pages) > MAX_CARDS:
-        log(f"SKIP: {len(pages)} cards exceed MAX_CARDS={MAX_CARDS}")
-        result["deferred"] = len(pages)
-        return result
-
-    facts, git_hold = git_facts(root)
-    if facts is not None:
-        from memvane.wiki.lifecycle import git_branch_safety
-        if facts["linked"]:
-            log("SKIP: linked git worktree; the wiki lifecycle runs only from the main checkout")
-            result["route"] = "worktree"
-            return result
-        operation = git_branch_safety.operation_in_progress(facts)
-        if operation is not None:
-            log(f"SKIP: git {operation} in progress; nothing retired, backfilled or enqueued")
-            result["gitOperation"] = operation
-            return result
-
-    from memvane.wiki.workspace import api as wiki_selected_laya
-    try:
-        selected = wiki_selected_laya.selected(root)
-    except ValueError as exc:
-        log(f"DEFER: selected route unavailable ({exc})")
-        result["route"] = "unavailable"
-        return result
-    if selected is None:
-        result["route"] = "legacy"
-        log("SKIP: legacy QMD route (lifecycle acts on the selected memvane-db route only)")
-        return result
-    result["route"] = "selected"
-
-    total = 0
-    for page in pages:
-        try:
-            total += page.lstat().st_size
-        except OSError:
-            continue
-    if total > MAX_TOTAL_BYTES:
-        log(f"SKIP: wiki is {total} bytes, over MAX_TOTAL_BYTES={MAX_TOTAL_BYTES}")
-        return result
-    allow_roots = wsm.allow_roots_of(config)
-    known = known_collections(config)
-    rels = [page.relative_to(wiki_root).as_posix() for page in pages]
-    from memvane.settings import api as source_label
-    label = source_label.resolver(root, config)
-    infos = {rel: inspect_card(wiki_root / rel, root, allow_roots, known, label)
-             for rel in rels}
-    lineage = hold_invisible_sources(infos, wiki_root, root, facts, git_hold)
-    verdict = guard_verdict(infos)
-    if verdict["tripped"]:
-        result["guard"] = {key: value for key, value in verdict.items() if key != "tripped"}
-        result["deferred"] = verdict["wouldDelete"]
-        log(f"DEFER: mass-deletion guard: {verdict['wouldDelete']}/{verdict['decidedCards']} "
-            f"decided cards would be deleted (missing={verdict['missingCards']} "
-            f"legacyMissing={verdict['legacyMissingCards']} noSource={verdict['noSourceCards']}); "
-            f"nothing retired, backfilled or enqueued")
-        return result
-
-    project_key = scan_state.project_key(str(root), found.get("configPath"))
-    state_file = state_path(project_key)
-    state = scan_state.read_state(state_file)
-    cursor = state.get("cursor") if isinstance(state.get("cursor"), str) else ""
-    refreshed = state.get("refreshed") if isinstance(state.get("refreshed"), dict) else {}
-    window = rotate(rels, cursor, max_cards(scan_cfg))
-
-    now = time.time()
+def _apply_window(root, wiki_root, selected, config, window, infos, lineage, allow_roots,
+                  *, deadline, refreshed, now, last, result, guard_complete=True):
+    """Apply the judged window and return the last completed card and pending source jobs."""
     retire_budget = MAX_RETIRE_PER_RUN
     backfill_budget = MAX_BACKFILL_PER_RUN
     changed_files: dict = {}
     pending_refresh: dict[str, str] = {}
-    last = cursor
     for rel in window:
         info = infos.get(rel)
         card = wiki_root / rel
@@ -610,8 +541,14 @@ def run(cwd: str) -> dict:
         if info is None or not os.path.lexists(card):
             last = rel
             continue
+        if result["examined"] and time.monotonic() >= deadline:
+            log(f"DEFER: run deadline reached at {target}; next run resumes here")
+            break
         result["examined"] += 1
         kind = info["state"]
+        if not guard_complete and kind in DELETING:
+            result["deferred"] += 1
+            continue
         if kind in DELETING and retire_budget <= 0:
             log(f"DEFER: retire cap {MAX_RETIRE_PER_RUN} reached at {target}; next run resumes here")
             break
@@ -663,8 +600,11 @@ def run(cwd: str) -> dict:
             for revision in info["missing"]:
                 outcome = wiki_source_retire.retire_deleted_source(
                     root, config, selected, revision["collection"], revision["path"],
-                    revision["sha256"], lineage=lineage)["state"]
+                    revision["sha256"], lineage=lineage, deadline=deadline)["state"]
                 log(f"RETIRE source_missing {target} ({revision['path']}): {outcome}")
+                if outcome == 'retire_scan_deadline':
+                    result['deferred'] += 1
+                    return last, changed_files, pending_refresh
                 if outcome == "shared_pending":
                     # Live sources remain on this card. The compile worker refreshes
                     # them first for a `sourceDelete` row, then retires the card.
@@ -672,7 +612,7 @@ def run(cwd: str) -> dict:
                     if not _recently_refreshed(refreshed, key, revision["sha256"], now):
                         _add_change(changed_files, root, revision, revision["sha256"], "deleted")
                         pending_refresh[key] = revision["sha256"]
-                elif outcome == "held_branch":
+                elif outcome in ("held_branch", "held_ownership"):
                     result["held"] += 1
                 elif outcome != "retired":
                     result["undecidable"] += 1
@@ -694,6 +634,107 @@ def run(cwd: str) -> dict:
                         _add_change(changed_files, root, revision, sha, "updated")
                         pending_refresh[revision["path"]] = sha
         last = rel
+
+    return last, changed_files, pending_refresh
+
+
+def run(cwd: str, *, now=None) -> dict:
+    # `ineligibleMeasured` separates a measured 0 from "not counted": update.sh
+    # clears the wiki-ineligible notice state only on a measured run.
+    deadline = time.monotonic() + lifecycle_types.RUN_SECONDS
+    result = {"cards": 0, "examined": 0, "retired": 0, "enqueued": 0, "deferred": 0,
+              "kept": 0, "backfilled": 0, "undecidable": 0, "held": 0, "ineligible": 0,
+              "ineligibleMeasured": False, "pruned": 0, "judged": 0, "route": None, "guard": None}
+    found = qmd_config.find_project_config(cwd)
+    root = Path(found["projectRoot"]).resolve()
+    config = found["config"]
+    if config.get("indexing") is not True:
+        log("SKIP: indexing is not enabled")
+        return result
+    compile_cfg = config.get("compile") if isinstance(config.get("compile"), dict) else {}
+    scan_cfg = compile_cfg.get("sourceScan") if isinstance(compile_cfg.get("sourceScan"), dict) else {}
+    wiki_root = wc.wiki_root_of(root, config)
+    if wiki_root is None or wiki_root.is_symlink():
+        log("ABORT: unsafe wikiPath")
+        return result
+    if not wiki_root.is_dir():
+        result["ineligibleMeasured"] = True
+        return result
+
+    pages = card_paths(wiki_root)
+    result["cards"] = len(pages)
+    result["ineligible"] = count_recall_ineligible(pages)
+    result["ineligibleMeasured"] = True
+
+    if not scan_cfg.get("enabled", True):
+        log("SKIP: compile.sourceScan.enabled is false")
+        return result
+    facts, git_hold = git_facts(root)
+    if facts is not None:
+        from memvane.wiki.lifecycle import git_branch_safety
+        if facts["linked"]:
+            log("SKIP: linked git worktree; the wiki lifecycle runs only from the main checkout")
+            result["route"] = "worktree"
+            return result
+        operation = git_branch_safety.operation_in_progress(facts)
+        if operation is not None:
+            log(f"SKIP: git {operation} in progress; nothing retired, backfilled or enqueued")
+            result["gitOperation"] = operation
+            return result
+
+    from memvane.wiki.workspace import api as wiki_selected_laya
+    try:
+        selected = wiki_selected_laya.selected(root)
+    except ValueError as exc:
+        log(f"DEFER: selected route unavailable ({exc})")
+        result["route"] = "unavailable"
+        return result
+    if selected is None:
+        result["route"] = "legacy"
+        log("SKIP: legacy QMD route (lifecycle acts on the selected memvane-db route only)")
+        return result
+    result["route"] = "selected"
+
+    from memvane.wiki.lifecycle import wiki_prune
+    pages, pruned = wiki_prune.run_step(root, wiki_root, selected, pages, deadline=deadline, log=log,
+                                        max_bytes=MAX_CARD_BYTES, recount=lambda: card_paths(wiki_root), now=now,
+                                        compile_cfg=compile_cfg)
+    result["cards"] = len(pages)
+    if pruned is not None:
+        result.update(prune=pruned, pruned=pruned["deleted"])
+
+    allow_roots = wc.allow_roots_of(config)
+    known = known_collections(config)
+    rels = [page.relative_to(wiki_root).as_posix() for page in pages]
+    label = source_text.resolver(root, config)
+    project_key = scan_state.project_key(str(root), found.get("configPath"))
+    state_file = state_path(project_key)
+    state = scan_state.read_state(state_file)
+    cursor = state.get("cursor") if isinstance(state.get("cursor"), str) else ""
+    refreshed = state.get("refreshed") if isinstance(state.get("refreshed"), dict) else {}
+    refreshed = {key: value for key, value in refreshed.items()
+                 if isinstance(value, dict) and isinstance(value.get("sha256"), str)
+                 and type(value.get("ts")) in (int, float) and 0 <= value["ts"] < math.inf}
+    window = rotate(rels, cursor, max_cards(scan_cfg))
+    infos, window, lineage, census = _run_census(
+        root, wiki_root, rels, window, state, allow_roots, known, label, deadline, facts, git_hold)
+    complete = census["seen"] == len(rels)
+    result.update(judged=len(infos), census={"seen": census["seen"], "complete": complete})
+    verdict = census["totals"]
+    if complete and verdict["tripped"]:
+        result["guard"] = {key: value for key, value in verdict.items() if key != "tripped"}
+        result["deferred"] = verdict["wouldDelete"]
+        log(f"DEFER: mass-deletion guard: {verdict['wouldDelete']}/{verdict['decidedCards']} "
+            f"decided cards would be deleted (missing={verdict['missingCards']} "
+            f"legacyMissing={verdict['legacyMissingCards']} noSource={verdict['noSourceCards']}); "
+            f"nothing retired, backfilled or enqueued")
+        _write_progress(state_file, root, cursor, refreshed, census)
+        return result
+
+    now = time.time()
+    last, changed_files, pending_refresh = _apply_window(
+        root, wiki_root, selected, config, window, infos, lineage, allow_roots,
+        deadline=deadline, refreshed=refreshed, now=now, last=cursor, result=result, guard_complete=complete)
 
     if changed_files:
         from memvane.wiki.intake import api as wiki_compile_enqueue
@@ -722,94 +763,40 @@ def run(cwd: str) -> dict:
     if len(refreshed) > MAX_REFRESH_STATE:
         keep = sorted(refreshed.items(), key=lambda item: -float(item[1].get("ts") or 0))
         refreshed = dict(keep[:MAX_REFRESH_STATE])
-    scan_state.write_state_atomic(state_file, {
-        "version": STATE_VERSION, "projectRoot": str(root), "cursor": last,
-        "refreshed": refreshed,
-    })
+    _write_progress(state_file, root, last, refreshed, census)
     log(f"cards={result['cards']} examined={result['examined']} retired={result['retired']} "
         f"enqueued={result['enqueued']} deferred={result['deferred']} kept={result['kept']} "
         f"backfilled={result['backfilled']} undecidable={result['undecidable']} held={result['held']} "
-        f"ineligible={result['ineligible']} cursor={last}")
+        f"ineligible={result['ineligible']} pruned={result['pruned']} judged={result['judged']} "
+        f"cursor={last}")
     return result
 
 
-def dry_run(cwd: str) -> dict:
-    """Read-only census of every card with the same judgement and guard as `run`.
+def _run_census(root, wiki_root, rels, window, state, allow_roots, known, label, deadline, facts, git_hold):
+    from memvane.wiki.lifecycle import census_progress
+    from memvane.wiki.pipeline import api as pipeline
 
-    Writes nothing (no card, lifecycle state, log, lock, queue or archive) and
-    does not consult the selected route, so it can be pointed at a project
-    before the lifecycle is installed there. It does run the same read-only
-    git judgement, so `held` counts cards the run would keep. `changed` cards are those whose
-    recorded source hash differs (they would be regenerated, not deleted).
-    """
-    found = qmd_config.find_project_config(cwd)
-    root = Path(found["projectRoot"]).resolve()
-    config = found["config"]
-    compile_cfg = config.get("compile") if isinstance(config.get("compile"), dict) else {}
-    scan_cfg = compile_cfg.get("sourceScan") if isinstance(compile_cfg.get("sourceScan"), dict) else {}
-    report = {"dryRun": True, "projectRoot": str(root), "indexing": config.get("indexing") is True,
-              "sourceScanEnabled": bool(scan_cfg.get("enabled", True)), "cards": 0,
-              "counts": {"keep": 0, "changed": 0, "backfill": 0, "missing": 0,
-                         "legacyMissing": 0, "retire": 0, "undecidable": 0, "manual": 0},
-              "undecidableReasons": {}, "held": 0, "heldReasons": {}, "gitSkip": None,
-              "skip": None, "guard": None}
-    wiki_root = wsm.wiki_root_of(root, config)
-    if wiki_root is None or wiki_root.is_symlink():
-        report["skip"] = "unsafe_wiki_path"
-        return report
-    if not wiki_root.is_dir():
-        report["skip"] = "no_wiki"
-        return report
-    pages = card_paths(wiki_root)
-    report["cards"] = len(pages)
-    total = sum(page.lstat().st_size for page in pages if page.exists())
-    if len(pages) > MAX_CARDS:
-        report["skip"] = f"cards_over_MAX_CARDS_{MAX_CARDS}"
-    elif total > MAX_TOTAL_BYTES:
-        report["skip"] = f"bytes_over_MAX_TOTAL_BYTES_{MAX_TOTAL_BYTES}"
-    allow_roots = wsm.allow_roots_of(config)
-    known = known_collections(config)
-    from memvane.settings import api as source_label
-    label = source_label.resolver(root, config)
-    infos = {page: inspect_card(page, root, allow_roots, known, label) for page in pages}
-    facts, git_hold = git_facts(root)
-    if facts is not None:
-        from memvane.wiki.lifecycle import git_branch_safety
-        if facts["linked"]:
-            report["gitSkip"] = "linked_worktree"
-        elif git_branch_safety.operation_in_progress(facts) is not None:
-            report["gitSkip"] = git_branch_safety.operation_in_progress(facts)
-    hold_invisible_sources({page.relative_to(wiki_root).as_posix(): info
-                            for page, info in infos.items()},
-                           wiki_root, root, facts, git_hold)
-    counts = report["counts"]
-    reasons = report["undecidableReasons"]
-    names = {KEEP: "keep", BACKFILL: "backfill", MISSING: "missing",
-             LEGACY_MISSING: "legacyMissing", UNPROVEN: "retire", UNDECIDABLE: "undecidable"}
-    for info in infos.values():
-        if info is None:
-            counts["manual"] += 1
-            continue
-        state = info["state"]
-        reason = info.get("reason")
-        if state == HELD:
-            # Counted under its judged category; `held` says how many survive.
-            report["held"] += 1
-            why = reason.split(": ", 1)[-1] if reason else "unknown"
-            report["heldReasons"][why] = report["heldReasons"].get(why, 0) + 1
-            state, reason = info["heldFrom"], None
-        if state == KEEP:
-            changed = changed_sources(info)
-            if changed is None:
-                state, reason = UNDECIDABLE, "source_unreadable"
-            elif changed:
-                counts["changed"] += 1
-                continue
-        counts[names[state]] += 1
-        if state == UNDECIDABLE:
-            reasons[reason or "unknown"] = reasons.get(reason or "unknown", 0) + 1
-    report["guard"] = guard_verdict(infos)
-    return report
+    def qualify(infos):
+        lineage = hold_invisible_sources(infos, wiki_root, root, facts, git_hold)
+        hold_unproved_ownership(infos, wiki_root, lambda card, text: pipeline.card_image_matches(
+            root, card, text, retirement_wiki_root=wiki_root))
+        return lineage
+
+    return census_progress.lifecycle_census(
+        root, wiki_root, rels, window, state.get("guardCensus"), qualify=qualify, facts=facts, git_hold=git_hold,
+        deadline=deadline, inspect=lambda rel: inspect_card(wiki_root / rel, root, allow_roots, known, label))
+
+
+def _write_progress(state_file, root, cursor, refreshed, census):
+    scan_state.write_state_atomic(state_file, {
+        "version": STATE_VERSION, "projectRoot": str(root), "cursor": cursor,
+        "refreshed": refreshed, "guardCensus": census,
+    })
+
+
+def dry_run(cwd: str, *, now=None) -> dict:
+    from memvane.wiki.lifecycle.wiki_lifecycle_preview import dry_run as preview
+    return preview(cwd, now=now)
 
 
 def main() -> int:

@@ -5,12 +5,15 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
+import stat
+import tempfile
 import time
 import uuid
 
 from memvane.kernel.errors import _query_only_uri
-from memvane.wiki.pipeline.decisions import DecisionLedgerMixin, insert_generation
+from memvane.wiki.pipeline.decisions import DecisionLedgerMixin, insert_generation, remember_card_image
 from memvane.wiki.pipeline.retention import RetentionMixin
 from memvane.wiki.pipeline.queues import JobQueueMixin
 from memvane.wiki.pipeline.verify_queue import VerifyQueueMixin
@@ -549,7 +552,8 @@ class PipelineStore(DecisionLedgerMixin, JobQueueMixin, VerifyQueueMixin, Retent
         return resolved_id
 
     def finish_publish_txn(self, tx_id: str, state: str, *, audit_kind: str | None = None,
-                           audit_payload: dict | None = None) -> bool:
+                           audit_payload: dict | None = None,
+                           card_image: tuple[str, int | None] | None = None) -> bool:
         now = time.time_ns()
         with self._write_tx() as cur:
             cur.execute(
@@ -558,10 +562,16 @@ class PipelineStore(DecisionLedgerMixin, JobQueueMixin, VerifyQueueMixin, Retent
             )
             changed = cur.rowcount > 0
             if changed and state in ('published', 'published_user_edited'):
-                row = cur.execute('SELECT generation_json FROM publish_txns WHERE tx_id = ?', (tx_id,)).fetchone()
+                row = cur.execute(
+                    'SELECT tx_id, generation_json, target_path, temp_sha, temp_ino, expected_target_sha '
+                    'FROM publish_txns WHERE tx_id = ?',
+                    (tx_id,),
+                ).fetchone()
                 generation = _loads(row['generation_json'], None) if row else None
                 if isinstance(generation, dict):
                     insert_generation(cur, generation, 'publish:' + tx_id, now)
+                if state == 'published' and row is not None and card_image is not None:
+                    remember_card_image(cur, card_image, row, now)
             if changed and audit_kind is not None:
                 if audit_kind not in AUDIT_KINDS:
                     raise PipelineError(f'invalid_audit_kind:{audit_kind}')
@@ -607,3 +617,45 @@ def open_pipeline_dir(compile_dir: Path | str, *, readonly: bool = False,
         raise PipelineError('unsafe_pipeline_path')
     effective_timeout = WORKER_BUSY_TIMEOUT_MS if timeout_ms is None else int(timeout_ms)
     return PipelineStore(db_path, readonly=readonly, timeout_ms=effective_timeout)
+
+
+def _preview_stamp(path: Path):
+    _check_no_symlink(path)
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise PipelineError('unsafe_pipeline_path')
+    return info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@contextmanager
+def open_pipeline_preview(root: Path):
+    """Read a private snapshot so SQLite never creates sidecars in the project."""
+    source = pipeline_db_path(root)
+    sources = [source, source.with_name(source.name + '-wal')]
+    with tempfile.TemporaryDirectory(prefix='wiki-preview-') as tmp:
+        scratch = Path(tmp).resolve()
+        for _ in range(2):
+            before = [_preview_stamp(path) for path in sources]
+            if before[0] is None:
+                raise FileNotFoundError(source)
+            try:
+                for path, stamp in zip(sources, before):
+                    copy = scratch / path.name
+                    if stamp is None:
+                        copy.unlink(missing_ok=True)
+                    else:
+                        flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0)
+                        with os.fdopen(os.open(path, flags), 'rb') as reader, copy.open('wb') as writer:
+                            shutil.copyfileobj(reader, writer)
+                        copy.chmod(0o600)
+            except FileNotFoundError:
+                continue
+            if before == [_preview_stamp(path) for path in sources]:
+                break
+        else:
+            raise PipelineError('pipeline_preview_changed')
+        with open_pipeline_dir(scratch, readonly=True) as ledger:
+            yield ledger

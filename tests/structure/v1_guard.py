@@ -264,6 +264,8 @@ _TEST_G1_EXCEPTIONS = {
     ('memvane/diagnostics/tests/integration/test_dispatch_worker_diagnostics.py', 'entry.run'): 'dispatch entry diagnostics boundary',
     ('memvane/diagnostics/tests/integration/test_hermes_diagnostics.py', 'hermes_adapter.core_bridge.recall_context'): 'Hermes adapter diagnostics boundary',
     ('memvane/diagnostics/tests/integration/test_recall_retry_event.py', 'entry.run'): 'recall entry retry event boundary',
+    ('memvane/ui/tests/integration/test_overview.py', 'entry.run'): 'compile worker to dashboard warning boundary',
+    ('memvane/wiki/compile/tests/integration/test_age_prune.py', 'entry.run'): 'dedup writer to age pruning boundary',
     # 1.0.19 selector budget: the real hook entry drives recall into the learning
     # selector and a model-free in-process inference service.
     ('memvane/host/tests/integration/test_selector_budget_119.py', 'memvane.learning.context_learning'): 'selector client and inference service boundary',
@@ -287,6 +289,9 @@ _TEST_G1_EXCEPTIONS = {
     # Provenance E2E exercises worker entry and a real stamp failure boundary.
     ('tests/e2e/wiki_db_provenance.py', 'memvane.wiki.compile.wiki_compile_worker'): 'compile fingerprint producer',
     ('tests/e2e/wiki_db_provenance.py', 'memvane.wiki.verify.wiki_verify_worker'): 'verify worker and stamp fault',
+    # Age-prune state table: real writer cards, the prune's clock moved forward, faults in the delete.
+    ('memvane/wiki/compile/tests/integration/test_age_prune.py', 'memvane.wiki.lifecycle.wiki_source_retire'): 'byte change and kill right before a delete',
+    ('memvane/wiki/compile/tests/integration/test_age_prune.py', 'memvane.wiki.lifecycle.wiki_prune'): 'enable the disabled age writer only in its integration fixture',
     # Wiki pipeline E2E: the worker entry in process, a kill inside the card exchange, Hermes hooks.
     ('tests/e2e/wiki_pipeline_e2e.py', 'memvane.wiki.compile.wiki_compile_worker'): 'compile worker entry',
     ('tests/e2e/wiki_pipeline_e2e.py', 'memvane.wiki.pipeline.publish'): 'worker killed inside the card exchange',

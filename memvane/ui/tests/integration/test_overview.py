@@ -7,9 +7,15 @@ registry row or an event line by hand.
 """
 from __future__ import annotations
 
+import contextlib
+from datetime import datetime, timedelta, timezone
 import hashlib
+import io
 import json
+import os
 from pathlib import Path
+import sys
+from unittest.mock import patch
 
 from memvane.diagnostics import api as diagnostics
 from memvane.registry import api as registry
@@ -71,6 +77,46 @@ class OverviewTests(FixtureCase):
         self.assertIsNotNone(main['lastSyncAt'])
         self.assertIn('needs_extractor', [alert['code'] for alert in view['alerts']])
         self.assertNotIn('secret prompt text', json.dumps(view))
+
+    def test_overview_warns_when_compile_reaches_wiki_publication_headroom(self):
+        from entry import run as entry
+        from memvane.store import types as store_types
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.workspace import api as workspace
+
+        root = self.project.root
+        bound = workspace.selected(root)
+        job = {'ts': datetime.now(timezone.utc).isoformat(), 'engine': 'claude',
+               'trigger': 'session_start_source', 'cwd': str(root),
+               'source': {'kind': 'file', 'path': 'notes.md', 'collection': self.project.raw_name},
+               'selectedRoute': workspace.route_identity(bound)}
+        with pipeline.open_pipeline(root) as store:
+            self.assertEqual(store.append_jobs('source', [job]), 1)
+        fake = self.home / 'no-paid-extractor'
+        fake.write_text('#!/bin/sh\nexit 99\n')
+        fake.chmod(0o700)
+        with patch.dict(os.environ, {'QMD_EXTRACTOR_CLAUDE_BIN': str(fake)}):
+            with patch.object(store_types, 'MAX_MEMBERS', 2):
+                with patch.object(sys, 'argv', ['run.py', 'wiki-compile-worker', '--cwd', str(root),
+                                               '--json', '--flush-all']):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(entry.main(), 0)
+        self.assertEqual(pipeline.pipeline_summary(root)['capacityHeld'], 1)
+        self.assertTrue(any(row.get('reason') == 'wiki_store_capacity_near'
+                            for row in diagnostics.build_progress_events(self.state)))
+        view = read_adapters.overview(home=self.home)
+        warning, = [item for item in view['alerts'] if item['code'] == 'wiki_store_capacity_near']
+        self.assertEqual((warning['severity'], warning['scope']['installId']), ('warn', self.id))
+        self.assertIn('90%', warning['message'])
+        later = datetime.now(timezone.utc) + timedelta(hours=25)
+        self.assertEqual(read_adapters.install_digest(self.state, now=later, project_root=root)['warnings'],
+                         {'wiki_store_capacity_near': 1})
+        with pipeline.open_pipeline(root) as store:
+            claimed = store.claim_jobs('source', os.getpid(), 'capacity-test')
+            self.assertEqual(len(claimed), 1)
+            store.finish_claim('source', 'capacity-test', [])
+        self.assertNotIn('wiki_store_capacity_near', read_adapters.install_digest(
+            self.state, project_root=root)['warnings'])
 
     def test_install_views_need_a_proved_target(self):
         self.emit('recall', outcome='served', reason='selected', ms=100)

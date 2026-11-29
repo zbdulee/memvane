@@ -12,6 +12,11 @@ def open_pipeline(project_root, *, readonly=False, timeout_ms=None):
     return implementation(project_root, readonly=readonly, timeout_ms=timeout_ms)
 
 
+def open_pipeline_preview(project_root):
+    from memvane.wiki.pipeline.store import open_pipeline_preview as implementation
+    return implementation(project_root)
+
+
 def pipeline_db_path_in(compile_dir):
     from pathlib import Path
     from memvane.wiki.pipeline.types import DB_NAME
@@ -90,6 +95,37 @@ def suppressions(project_root, kind):
 def set_suppression(project_root, kind, key, body_hash, payload):
     from memvane.wiki.pipeline.records import set_suppression as implementation
     return implementation(project_root, kind, key, body_hash, payload)
+
+
+def card_image_matches(project_root, card, text, *, store=None, retirement_wiki_root=None, require_read=False):
+    from memvane.wiki.pipeline.records import card_image_matches as implementation
+    return implementation(project_root, card, text, store=store, retirement_wiki_root=retirement_wiki_root,
+                          require_read=require_read)
+
+
+def pruned_revision(project_root, revision, *, observe=False, regenerate=False):
+    from memvane.wiki.pipeline.records import pruned_revision as implementation
+    return implementation(project_root, revision, observe=observe, regenerate=regenerate)
+
+
+def record_pruned_revisions(project_root, target_path, revisions, *, deleted, identity):
+    from memvane.wiki.pipeline.prune_receipts import record_pruned_revisions as implementation
+    return implementation(project_root, target_path, revisions, deleted=deleted, identity=identity)
+
+
+def pending_prunes(project_root):
+    from memvane.wiki.pipeline.prune_receipts import pending_prunes as implementation
+    return implementation(project_root)
+
+
+def prune_files(project_root, intent):
+    from memvane.wiki.pipeline.prune_receipts import prune_files as implementation
+    return implementation(project_root, intent)
+
+
+def clear_prune_intent(project_root, intent):
+    from memvane.wiki.pipeline.prune_receipts import clear_prune_intent as implementation
+    return implementation(project_root, intent)
 
 
 def cooling_keys(project_root, scope):

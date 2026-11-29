@@ -7,7 +7,7 @@ that no longer exist. ``citation`` sorts the cards that cite an older revision:
 
 - ``SUPERSEDED``: may be retired. The plugin owns its bytes
   (``auto_writable_text``), an automatic source trigger made it (``triggers``
-  within ``AUTO_SOURCE_TRIGGERS``), it cites exactly this one source, it is
+  within the card domain's automatic source triggers), it cites exactly this one source, it is
   ``verified`` with a ``verifiedBodyHash`` that matches its body, and it holds no
   text outside the managed block other than the disclaimer and HTML comments.
 - ``REFRESHABLE``: the same, but without a matching body digest (a ``generated``
@@ -63,18 +63,17 @@ pages that are not UTF-8 are skipped (counted in ``unreadable``).
 from __future__ import annotations
 
 from contextvars import ContextVar
-import itertools
+from dataclasses import dataclass
+import time
 from pathlib import Path
 import sqlite3
 
 from memvane.settings import api as settings_api
 from memvane.wiki.card import api as card_api
-from memvane.wiki.card.types import (AUTO_BLOCK_RE, AUTO_DISCLAIMER_PREFIXES, COMMENT_CLOSE, COMMENT_OPEN,
-                                     FRONTMATTER_RE)
+from memvane.wiki.card.types import FRONTMATTER_RE
 
 RETIRE_REASON = 'superseded_by_revision'
 RECORD_KIND = 'supersession'
-AUTO_SOURCE_TRIGGERS = frozenset(('post_tool_source', 'post_sync_source', 'session_start_source'))
 CURRENT = 'current'
 SUPERSEDED = 'superseded'
 REFRESHABLE = 'refreshable'
@@ -88,6 +87,8 @@ RATIO_LIMIT = 0.5
 RATIO_MIN = 3
 # Cards retired per settle pass; the wiki lifecycle's MAX_RETIRE_PER_RUN.
 MAX_RETIRE_PER_RUN = 25
+MAX_RETIRE_ATTEMPTS = 64
+SETTLE_CURSOR = 'supersession.settleCursor'
 # Pending attempts looked at per settle pass.
 MAX_SETTLE_ATTEMPTS = 64
 # Cards one attempt may name (``cardsPerSource`` is capped at 50; merge matches add a few).
@@ -97,28 +98,8 @@ _EXPECTED = (OSError, ValueError, RuntimeError, sqlite3.Error)
 _ATTEMPT: ContextVar = ContextVar('supersession_attempt', default=None)
 
 
-def _strip_comments(text: str) -> str:
-    """Drop complete ``<!-- ... -->`` comments in linear time; an unclosed one stays."""
-    out = []
-    pos = 0
-    while True:
-        start = text.find(COMMENT_OPEN, pos)
-        end = -1 if start < 0 else text.find(COMMENT_CLOSE, start + len(COMMENT_OPEN))
-        if end < 0:
-            out.append(text[pos:])
-            return ''.join(out)
-        out.append(text[pos:start])
-        pos = end + len(COMMENT_CLOSE)
-
-
-def _hand_written(body: str) -> bool:
-    """True when the card body holds text outside its single managed block."""
-    blocks = list(AUTO_BLOCK_RE.finditer(body))
-    if len(blocks) != 1:
-        return True
-    outside = body[:blocks[0].start()] + '\n' + body[blocks[0].end():]
-    lines = [line for line in outside.split('\n') if not line.lstrip().startswith(AUTO_DISCLAIMER_PREFIXES)]
-    return bool(_strip_comments('\n'.join(lines)).strip())
+class ProofScanDeadline(TimeoutError):
+    """The scan has no complete answer within its deadline."""
 
 
 def _verified_body(meta: dict, text: str) -> bool | None:
@@ -147,18 +128,10 @@ def citation(text: str, same_source, current: dict) -> str | None:
         return PROTECTED if unreadable and str(current.get('path')) in block else None
     if any(item['sha256'] == current.get('sha256') and item['size'] == current.get('size') for item in cites):
         return CURRENT
-    if len(normalized) != 1 or not card_api.auto_writable_text(text)[0]:
+    if len(normalized) != 1 or not card_api.auto_writable_text(text, automatic_source=True)[0]:
         return PROTECTED
-    meta, ok = card_api.parse_frontmatter(text)
-    triggers = meta.get('triggers') if ok else None
-    if (not isinstance(triggers, list) or not triggers
-            or any(trigger not in AUTO_SOURCE_TRIGGERS for trigger in triggers)
-            or _hand_written(text[match.end():])):
-        return PROTECTED
-    verified = _verified_body(meta, text)
-    if verified is False:
-        return PROTECTED
-    return SUPERSEDED if verified else REFRESHABLE
+    meta, _ = card_api.parse_frontmatter(text)
+    return SUPERSEDED if meta.get('verifiedBodyHash') else REFRESHABLE
 
 
 def _current_verified(text: str, same_source, current: dict) -> bool:
@@ -188,7 +161,7 @@ def _source_judge(decision: dict, revision: dict):
     return same_source
 
 
-def scan(root, bound, source_revision: dict):
+def scan(root, bound, source_revision: dict, *, retry_seconds: int | None = None):
     """``{'superseded', 'refreshable', 'wikiRoot'}`` for the source's current bytes, else None.
 
     ``superseded`` lists ``(card, text)`` of every ``SUPERSEDED`` card and
@@ -199,6 +172,7 @@ def scan(root, bound, source_revision: dict):
     after one.
     """
     from memvane.wiki.compile import wiki_compile_worker as worker
+    from memvane.wiki.compile import proof_progress
     if bound is None:
         return None
     try:
@@ -207,36 +181,52 @@ def scan(root, bound, source_revision: dict):
         if wiki_root.is_symlink() or wiki_root.resolve(strict=True) != wiki_root:
             return None
         same_source = _source_judge(decision, source_revision)
-        files = sorted(itertools.islice(wiki_root.rglob('*.md'), worker.SELECTED_PROOF_MAX_CARDS + 1))
-        if len(files) > worker.SELECTED_PROOF_MAX_CARDS:
-            return None
-        total = refreshable = unreadable = 0
+        deadline = time.monotonic() + worker.SELECTED_PROOF_SECONDS + (retry_seconds or 0)
+        files = sorted(wiki_root.rglob('*.md'))
+        start, saved, _ = proof_progress.resume(
+            'supersession', wiki_root, files, [source_revision, decision.get('scopeId')])
+        refreshable = saved.get('refreshable', 0)
+        unreadable = saved.get('unreadable', 0)
         superseded = []
-        for path in files:
+        if saved.get('superseded'):
+            # A resumable pre-extraction scan only needs a yes/no result.
+            superseded.append((wiki_root / saved['superseded'], ''))
+        for next_index, path in enumerate(files[start:], start + 1):
+            if time.monotonic() > deadline:
+                if retry_seconds is not None:
+                    raise ProofScanDeadline
+                return None
+            saved['next'] = next_index
             rel_card = path.relative_to(wiki_root)
             if any(part.startswith('.') for part in rel_card.parts) or settings_api.is_wiki_meta_page(rel_card):
                 continue
             if path.is_symlink() or path.resolve(strict=True) != path or not path.is_file():
                 return None
-            data = worker._read_proof_card_bounded(
-                path, min(worker.SELECTED_PROOF_MAX_CARD_BYTES, worker.SELECTED_PROOF_MAX_BYTES - total))
+            data = worker._read_proof_card_bounded(path, worker.SELECTED_PROOF_MAX_CARD_BYTES)
             if data is None:
                 return None
-            total += len(data)
             if not data.startswith(b'---\n'):
                 continue  # No frontmatter, no source revision (the proof scan skips it too).
             try:
-                # read_text's universal newlines: the retirement compares these exact bytes.
-                text = data.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
+                text = data.decode('utf-8')
             except UnicodeDecodeError:
                 unreadable += 1  # Not a card this compiler wrote; counted for the diagnostic row.
+                saved['unreadable'] = unreadable
                 continue
             state = citation(text, same_source, source_revision)
             if state == SUPERSEDED:
                 superseded.append((path, text))
+                saved['superseded'] = rel_card.as_posix()
             refreshable += state == REFRESHABLE
+            saved['refreshable'] = refreshable
+        if time.monotonic() > deadline:
+            if retry_seconds is not None:
+                raise ProofScanDeadline
+            return None
         return {'superseded': superseded, 'refreshable': refreshable, 'unreadable': unreadable,
                 'wikiRoot': wiki_root}
+    except ProofScanDeadline:
+        raise
     except Exception:
         return None
 
@@ -406,31 +396,63 @@ def _open_targets(root) -> set:
         return {row['payload'].get('targetPath') for row in store.open_verify_jobs()}
 
 
-def _pending(root) -> list:
+def pending_work(root) -> int:
     from memvane.wiki.pipeline import api as pipeline
-    if not pipeline.pipeline_db_path(Path(root)).exists():
-        return []
-    with pipeline.open_pipeline(Path(root), readonly=True) as store:
-        rows = []
-        for path, sha in sorted(store.suppressions(RECORD_KIND).items()):
-            row = store.get_suppression(RECORD_KIND, path)
-            payload = row.get('payload') if isinstance(row, dict) else None
-            if isinstance(payload, dict) and payload.get('outcome') == 'pending':
-                rows.append((path, sha, payload))
-            if len(rows) >= MAX_SETTLE_ATTEMPTS:
-                break
-        return rows
+    try:
+        with pipeline.open_pipeline(Path(root), readonly=True) as store:
+            return store.pending_supersession_work()
+    except FileNotFoundError:
+        return 0
 
 
-def _settle_one(root: Path, selected, path: str, sha: str, payload: dict, open_targets: set, budget: list,
+def _pending(store) -> list:
+    cursor = store.meta_get(SETTLE_CURSOR) or ''
+    rows = store.pending_supersessions(cursor, MAX_SETTLE_ATTEMPTS)
+    if cursor and len(rows) < MAX_SETTLE_ATTEMPTS:
+        rows += [row for row in store.pending_supersessions('', MAX_SETTLE_ATTEMPTS - len(rows))
+                 if row[0] <= cursor]
+    return rows
+
+
+@dataclass
+class _RetireBudget:
+    retired: int = 0
+    attempted: int = 0
+
+    def available(self):
+        return self.retired < MAX_RETIRE_PER_RUN and self.attempted < MAX_RETIRE_ATTEMPTS
+
+
+def _source_matches(path: Path, sha: str) -> bool | None:
+    """Match a stable source, or defer when the observation is inconclusive."""
+    try:
+        snapshot = card_api.snapshot_bytes(path, strict=True)
+    except (FileNotFoundError, NotADirectoryError):
+        # The name may have come back or still be a dangling symlink.
+        try:
+            path.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except OSError:
+            pass
+        return None
+    except OSError:
+        return None
+    return None if snapshot is None else snapshot[0]['sha256'] == sha
+
+
+def _settle_one(root: Path, selected, path: str, sha: str, payload: dict, open_targets: set, budget: _RetireBudget,
                 log) -> None:
     from memvane.wiki.lifecycle import api as wiki_source_retire
     job = {'trigger': 'supersession', 'source': {'kind': 'file', 'path': path,
                                                   'collection': payload.get('collection', '')}}
     revision = {'kind': 'file', 'path': path, 'collection': payload.get('collection', ''),
                 'sha256': sha, 'size': payload.get('size')}
-    snapshot = card_api.snapshot_bytes(root / path)
-    if snapshot is None or snapshot[0]['sha256'] != sha:
+    source = root / path
+    current = _source_matches(source, sha)
+    if current is None:
+        return
+    if not current:
         _record(root, revision, 'source_changed', log, job, **{k: payload.get(k) for k in ('written', 'named')})
         return
     same_source = _source_judge(selected[0], revision)
@@ -439,8 +461,12 @@ def _settle_one(root: Path, selected, path: str, sha: str, payload: dict, open_t
         card = root / name
         try:
             text = card.read_text(encoding='utf-8')
-        except (OSError, UnicodeDecodeError):
+        except (FileNotFoundError, UnicodeDecodeError):
             text = ''
+        except OSError:
+            # A failed read supplies no review verdict. The outer cursor can
+            # advance past this attempt while its pending row stays intact.
+            return
         states.append('pass' if text and _current_verified(text, same_source, revision)
                       else 'wait' if name in open_targets else 'fail')
     if 'wait' in states:
@@ -465,40 +491,64 @@ def _settle_one(root: Path, selected, path: str, sha: str, payload: dict, open_t
     if ratio_held(len(unreturned), superseded):
         _record(root, revision, 'held_ratio', log, job, wouldRetire=len(unreturned), superseded=superseded, **fields)
         return
+    held = set(payload.get('heldCards') or [])
+    cursor = payload.get('retireCursor') or ''
+    wiki_root = found['wikiRoot']
+    remaining = {card.relative_to(wiki_root).as_posix(): (card, text) for card, text in unreturned
+                 if card.relative_to(wiki_root).as_posix() not in held}
+    ordered = sorted(remaining, key=lambda rel: (rel <= cursor, rel))
     retired = []
-    for card, text in unreturned:
-        if budget[0] <= 0:
+    moved = False
+    for rel in ordered:
+        if not budget.available():
             break
-        now = card_api.snapshot_bytes(root / path)
-        if now is None or now[0]['sha256'] != sha:
-            # Edited while this pass retires: the answer no longer describes the source.
-            _record(root, revision, 'source_changed', log, job, **fields)
+        card, text = remaining[rel]
+        current = _source_matches(source, sha)
+        if current is not True:
             break
-        budget[0] -= 1
+        moved = True
+        cursor = rel
+        budget.attempted += 1
         try:
-            outcome = wiki_source_retire.retire_card(root, found['wikiRoot'], selected, card, text, RETIRE_REASON)
+            outcome = wiki_source_retire.retire_card(root, wiki_root, selected, card, text, RETIRE_REASON)
         except _EXPECTED:
             outcome = 'error'
             log.append(_diagnostic_row('deferred', job, 'superseded_retire_error'))
-        # Counted only (rule 3): a card left in place is still superseded, so the
-        # next settle pass retires it; no paid call is involved.
-        if outcome == 'retired':
-            budget[1] += 1
-            retired.append(card.relative_to(found['wikiRoot']).as_posix())
+        if outcome == 'retired_unconfirmed':
+            # Diagnostic only: an audit write failure cannot undo the unlink.
+            log.append(_diagnostic_row('warning', job, 'superseded_retire_unconfirmed'))
+        removed = outcome in ('retired', 'retired_unconfirmed')
+        if removed or outcome in ('gone', 'held_ownership'):
+            del remaining[rel]
+        if outcome == 'held_ownership':
+            held.add(rel)
+        if removed:
+            budget.retired += 1
+            retired.append(rel)
     if retired:
         log.append({**_diagnostic_row('retired', job, RETIRE_REASON), 'retiredCards': retired[:20],
                     'retiredCount': len(retired)})
-    if len(retired) == len(unreturned):
-        _record(root, revision, 'retired', log, job, retired=len(retired), **fields)
+    if current is False:
+        _record(root, revision, 'source_changed', log, job, **fields)
+        return
+    fields['retired'] = int(payload.get('retired') or 0) + len(retired)
+    if held:
+        fields.update(heldCards=sorted(held), reason='card_image_unproved')
+    if not remaining:
+        _record(root, revision, 'held_ownership' if held else 'retired', log, job, **fields)
+    elif moved:
+        _record(root, revision, 'pending', log, job, retireCursor=cursor,
+                wouldRetire=len(remaining), superseded=superseded, **fields)
 
 
 def settle(root, selected=None) -> int:
     """Retire the cards of pending attempts whose rewritten cards passed review; returns the count.
 
-    Runs after the verify pass. Every expected failure is logged and the pass
-    goes on with the next attempt; the pending row stays for the next pass.
+    Runs after the verify pass. A failure before unlink leaves the card
+    pending; an observed unlink counts toward this pass's publication.
     """
     from memvane.wiki.compile import wiki_compile_worker as worker
+    from memvane.wiki.pipeline import api as pipeline
     from memvane.wiki.workspace import api as workspace
     root = Path(root).resolve()
     log = worker.candidate_log(root)
@@ -507,17 +557,29 @@ def settle(root, selected=None) -> int:
             selected = workspace.selected(root)
         if selected is None:
             return 0
-        rows = _pending(root)
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            rows = _pending(store)
         open_targets = _open_targets(root) if rows else set()
     except _EXPECTED:
         return 0
-    budget = [MAX_RETIRE_PER_RUN, 0]  # [cards this pass may still retire, cards retired]
+    budget = _RetireBudget()
+    cursor = None
     for path, sha, payload in rows:
+        if not budget.available():
+            break
+        cursor = path
         try:
             _settle_one(root, selected, path, sha, payload, open_targets, budget, log)
         except _EXPECTED:
             log.append(_diagnostic_row('deferred', {'source': {'path': path}}, 'superseded_settle_error'))
-    retired = budget[1]
+    if cursor is not None:
+        try:
+            with pipeline.open_pipeline(root) as store:
+                store.meta_set(SETTLE_CURSOR, cursor)
+        except _EXPECTED:
+            # Rule 3: only scheduling order is lost. Pending work remains durable.
+            pass
+    retired = budget.retired
     if retired:
         try:
             workspace.request_sync(root, selected)

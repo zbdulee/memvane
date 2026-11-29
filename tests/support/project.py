@@ -74,6 +74,17 @@ class Project:
                                        created_by=created_by), encoding='utf-8')
         return path
 
+    def publish_card_text(self, rel, text):
+        """Publish a fixture image through the product writer, including ownership evidence."""
+        from memvane.wiki.pipeline import api as pipeline
+        outcome = pipeline.publish_card(self.root, self.wiki, rel, text)
+        if outcome.state != 'published':
+            raise AssertionError(outcome)
+        return self.wiki / rel
+
+    def publish_card(self, rel, **fields):
+        return self.publish_card_text(rel, self.card_text(**fields))
+
     # -- git ---------------------------------------------------------------------
     def git(self, *args, check=True):
         base = ['git', '-C', str(self.root), '-c', 'init.defaultBranch=main',
