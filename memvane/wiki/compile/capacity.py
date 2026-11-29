@@ -42,7 +42,6 @@ def admission(selected, source, job):
     decision = selected[0]
     wiki = next((item['sourceRoot'] for item in decision.get('collections', ()) if item['role'] == 'wiki'), None)
     job.pop(BUDGET, None)
-    job.pop(HOLD, None)
     if wiki is None:
         return None
     usage = {}
@@ -50,10 +49,11 @@ def admission(selected, source, job):
         skips = decision['recallSettings']['skipPaths']
         intake.schema3_wiki_cards(wiki, limits=(sys.maxsize, None), usage=usage,
                                  select_paths=lambda paths: store.admitted_paths(None, paths, patterns=skips))
+        members = (9 * store_types.MAX_MEMBERS + 9) // 10 - usage['members']
+        bytes_left = (9 * store_types.MAX_WIKI_BYTES + 9) // 10 - usage['bytes']
     except (OSError, KeyError, TypeError, ValueError):
         return UNAVAILABLE
-    members = (9 * store_types.MAX_MEMBERS + 9) // 10 - usage['members']
-    bytes_left = (9 * store_types.MAX_WIKI_BYTES + 9) // 10 - usage['bytes']
+    job.pop(HOLD, None)
     if members > 0 and bytes_left > 0:
         return None
     if _republishes_source(Path(wiki), usage['paths'], source):

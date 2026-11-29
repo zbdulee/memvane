@@ -12,6 +12,7 @@ import sqlite3
 
 from memvane.kernel.atomic_rename import canonical_json_bytes
 from memvane.wiki.compile.capacity import BUDGET, HOLD
+from memvane.wiki.pipeline.types import CAPACITY_ANSWER_KIND
 
 LIMIT = 8 * 1024 * 1024
 STAGES = ('claimed', 'siblings')
@@ -90,7 +91,8 @@ class FrozenWork:
                           'engine': binding['sourceJob'].get('engine', ''),
                           'rawLength': len(self.source), 'rawDigest': digest(self.source),
                           'results': {}, 'next': 'native_extractor'}
-            store.put_backfill_checkpoint(self.key, self.state, self.raw)
+            if store is not None:
+                store.put_backfill_checkpoint(self.key, self.state, self.raw)
         if self.has_answer:
             self.answer()
 
@@ -151,7 +153,7 @@ class FrozenWork:
 
 
 class CapacityWork(FrozenWork):
-    """An ordinary source revision's answer while publication is short on space."""
+    """A compile answer that released backfill retention cannot delete."""
 
     @classmethod
     def open(cls, queue, job, revision, *, resume_only):
@@ -160,28 +162,33 @@ class CapacityWork(FrozenWork):
         binding = {'sourceJob': {}, 'cohort': ['wiki-capacity', scope, revision['sha256']]}
         key = digest(canonical_json_bytes(binding))
         try:
-            with _store(queue, readonly=resume_only) as store:
-                row = store.backfill_checkpoint(key)
-                if resume_only and (row is None or row['image'] is None):
-                    return None
-                return cls(queue, key, '', binding, row, store)
+            with _store(queue, readonly=True) as store:
+                saved = store.get_suppression(CAPACITY_ANSWER_KIND, key)
+                if saved is not None:
+                    payload = saved['payload']
+                    if saved['bodyHash'] != revision['sha256'] or payload['scope'] != scope:
+                        raise OSError('capacity checkpoint identity changed')
+                    row = {'state': payload['state'], 'raw': b'\n',
+                           'image': payload['answer'].encode('utf-8')}
+                    return cls(queue, key, '', binding, row, None)
+                legacy = store.backfill_checkpoint(key)
+            if legacy is not None and legacy['image'] is not None:
+                work = cls(queue, key, '', binding, legacy, None)
+                work._save()
+                with _store(queue) as store:
+                    store.delete_backfill_checkpoint(key)
+                return work
         except FileNotFoundError:
-            if resume_only:
-                return None
-            raise
-        except (ValueError, sqlite3.Error) as exc:
+            pass
+        except (KeyError, TypeError, ValueError, sqlite3.Error) as exc:
             raise OSError('capacity checkpoint unavailable') from exc
+        return None if resume_only else cls(queue, key, '', binding, None, None)
 
-    def pending_in(self, lines):
-        scope = self.binding['cohort'][1]
-        for line in lines:
-            try:
-                job = json.loads(line)
-            except (TypeError, ValueError):
-                continue
-            source = job.get('source') if isinstance(job, dict) else None
-            if (isinstance(source, dict) and job.get('selectedRoute') == scope['route']
-                    and [source.get('collection'), source.get('path')] == scope['source']
-                    and job.get('initialBackfill') is None and job.get('sourceDelete') is not True):
-                return True
-        return False
+    def _save(self):
+        payload = {'scope': self.binding['cohort'][1], 'state': self.state,
+                   'answer': self.image.decode('utf-8')}
+        try:
+            with _store(self.queue) as store:
+                store.set_suppression(CAPACITY_ANSWER_KIND, self.key, self.revision, payload)
+        except (ValueError, sqlite3.Error) as exc:
+            raise OSError('capacity checkpoint write failed') from exc

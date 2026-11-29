@@ -123,13 +123,13 @@ def _run(project: Path):
 
 
 def _backlog(project: Path, source: Path, bound):
-    """Source queue rows (claims included) plus refresh events still to attempt; None if unknown.
+    """Source rows, active refresh events and pending retirements; None if unknown.
 
     The verify queue is left out: its rows are rewritten when they are kept,
     and a pass that only has verify work left was never counted as progress.
     """
     from memvane.wiki.card import api as wiki_freshness
-    from memvane.wiki.compile import refresh_settlement
+    from memvane.wiki.compile import refresh_settlement, supersession
     from memvane.settings.api import excluded_source
     try:
         unresolved = wiki_freshness.unresolved_pending_refreshes_strict(project)
@@ -140,7 +140,7 @@ def _backlog(project: Path, source: Path, bound):
                 item['sourcePath'], bound[0]['recallSettings']['skipPaths'], wiki_source=True)]))
         from memvane.wiki.workspace import api as workspace
         count += len(workspace.read_queue(source))
-        return count
+        return count + supersession.pending_work(project)
     except Exception:
         return None
 
@@ -184,7 +184,10 @@ def _idle_locked(project: Path, source: Path, verify: Path, bound):
         item['sourcePath'], bound[0]['recallSettings']['skipPaths'], wiki_source=True)]
     # An event whose compile attempt ended without a card stays unresolved for
     # recall; the compile wake has nothing left to do for it.
-    from memvane.wiki.compile import refresh_settlement
-    if refresh_settlement.unsettled(project, active_unresolved):
-        return False
+    from memvane.wiki.compile import refresh_settlement, supersession
+    try:
+        if supersession.pending_work(project) or refresh_settlement.unsettled(project, active_unresolved):
+            return False
+    except (OSError, ValueError, sqlite3.Error):
+        return None
     return not (_queue_busy(source) | _queue_busy(verify))

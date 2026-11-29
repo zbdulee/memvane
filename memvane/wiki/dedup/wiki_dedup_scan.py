@@ -216,6 +216,22 @@ def _save_centroid_batch(path, identity, cards, rows, first, stop):
     scan_state.write_state_atomic(path, {'version': 2, 'identity': identity, 'next': stop})
 
 
+def _prune_centroid_batches(path, identity, size):
+    from memvane.wiki.workspace import api as scan_state
+    manifest = {'version': 2, 'identity': identity, 'next': size}
+    if scan_state.read_state(path) != manifest:
+        return
+    chunks = (size + CENTROID_BATCH - 1) // CENTROID_BATCH
+    pattern = re.compile(re.escape(path.stem) + r'-(\d{5})\.json')
+    try:
+        for batch in path.parent.glob(f'{path.stem}-*.json'):
+            match = pattern.fullmatch(batch.name)
+            if match is not None and int(match[1]) >= chunks:
+                batch.unlink(missing_ok=True)
+    except OSError:
+        pass  # Rule 3: extra derived chunks are ignored by the manifest.
+
+
 def _load_centroids(store, vector, dimension, rows, path, identity, deadline):
     import struct
 
@@ -238,6 +254,12 @@ def _load_centroids(store, vector, dimension, rows, path, identity, deadline):
         stop = index + 1
         if stop % CENTROID_BATCH == 0 or stop == len(rows):
             _save_centroid_batch(path, identity, cards, rows, first, stop)
+    if not rows:
+        from memvane.wiki.workspace import api as scan_state
+        manifest = {'version': 2, 'identity': identity, 'next': 0}
+        if scan_state.read_state(path) != manifest:
+            scan_state.write_state_atomic(path, manifest)
+    _prune_centroid_batches(path, identity, len(rows))
     return cards
 
 

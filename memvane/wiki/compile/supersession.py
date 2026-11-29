@@ -63,6 +63,7 @@ pages that are not UTF-8 are skipped (counted in ``unreadable``).
 from __future__ import annotations
 
 from contextvars import ContextVar
+from dataclasses import dataclass
 import time
 from pathlib import Path
 import sqlite3
@@ -86,6 +87,8 @@ RATIO_LIMIT = 0.5
 RATIO_MIN = 3
 # Cards retired per settle pass; the wiki lifecycle's MAX_RETIRE_PER_RUN.
 MAX_RETIRE_PER_RUN = 25
+MAX_RETIRE_ATTEMPTS = 64
+SETTLE_CURSOR = 'supersession.settleCursor'
 # Pending attempts looked at per settle pass.
 MAX_SETTLE_ATTEMPTS = 64
 # Cards one attempt may name (``cardsPerSource`` is capped at 50; merge matches add a few).
@@ -205,8 +208,7 @@ def scan(root, bound, source_revision: dict, *, retry_seconds: int | None = None
             if not data.startswith(b'---\n'):
                 continue  # No frontmatter, no source revision (the proof scan skips it too).
             try:
-                # read_text's universal newlines: the retirement compares these exact bytes.
-                text = data.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
+                text = data.decode('utf-8')
             except UnicodeDecodeError:
                 unreadable += 1  # Not a card this compiler wrote; counted for the diagnostic row.
                 saved['unreadable'] = unreadable
@@ -394,23 +396,34 @@ def _open_targets(root) -> set:
         return {row['payload'].get('targetPath') for row in store.open_verify_jobs()}
 
 
-def _pending(root) -> list:
+def pending_work(root) -> int:
     from memvane.wiki.pipeline import api as pipeline
-    if not pipeline.pipeline_db_path(Path(root)).exists():
-        return []
-    with pipeline.open_pipeline(Path(root), readonly=True) as store:
-        rows = []
-        for path, sha in sorted(store.suppressions(RECORD_KIND).items()):
-            row = store.get_suppression(RECORD_KIND, path)
-            payload = row.get('payload') if isinstance(row, dict) else None
-            if isinstance(payload, dict) and payload.get('outcome') == 'pending':
-                rows.append((path, sha, payload))
-            if len(rows) >= MAX_SETTLE_ATTEMPTS:
-                break
-        return rows
+    try:
+        with pipeline.open_pipeline(Path(root), readonly=True) as store:
+            return store.pending_supersession_work()
+    except FileNotFoundError:
+        return 0
 
 
-def _settle_one(root: Path, selected, path: str, sha: str, payload: dict, open_targets: set, budget: list,
+def _pending(store) -> list:
+    cursor = store.meta_get(SETTLE_CURSOR) or ''
+    rows = store.pending_supersessions(cursor, MAX_SETTLE_ATTEMPTS)
+    if cursor and len(rows) < MAX_SETTLE_ATTEMPTS:
+        rows += [row for row in store.pending_supersessions('', MAX_SETTLE_ATTEMPTS - len(rows))
+                 if row[0] <= cursor]
+    return rows
+
+
+@dataclass
+class _RetireBudget:
+    retired: int = 0
+    attempted: int = 0
+
+    def available(self):
+        return self.retired < MAX_RETIRE_PER_RUN and self.attempted < MAX_RETIRE_ATTEMPTS
+
+
+def _settle_one(root: Path, selected, path: str, sha: str, payload: dict, open_targets: set, budget: _RetireBudget,
                 log) -> None:
     from memvane.wiki.lifecycle import api as wiki_source_retire
     job = {'trigger': 'supersession', 'source': {'kind': 'file', 'path': path,
@@ -453,31 +466,49 @@ def _settle_one(root: Path, selected, path: str, sha: str, payload: dict, open_t
     if ratio_held(len(unreturned), superseded):
         _record(root, revision, 'held_ratio', log, job, wouldRetire=len(unreturned), superseded=superseded, **fields)
         return
+    held = set(payload.get('heldCards') or [])
+    cursor = payload.get('retireCursor') or ''
+    wiki_root = found['wikiRoot']
+    remaining = {card.relative_to(wiki_root).as_posix(): (card, text) for card, text in unreturned
+                 if card.relative_to(wiki_root).as_posix() not in held}
+    ordered = sorted(remaining, key=lambda rel: (rel <= cursor, rel))
     retired = []
-    for card, text in unreturned:
-        if budget[0] <= 0:
+    moved = False
+    for rel in ordered:
+        if not budget.available():
             break
+        card, text = remaining[rel]
         now = card_api.snapshot_bytes(root / path)
         if now is None or now[0]['sha256'] != sha:
             # Edited while this pass retires: the answer no longer describes the source.
             _record(root, revision, 'source_changed', log, job, **fields)
-            break
-        budget[0] -= 1
+            return
+        moved = True
+        cursor = rel
+        budget.attempted += 1
         try:
-            outcome = wiki_source_retire.retire_card(root, found['wikiRoot'], selected, card, text, RETIRE_REASON)
+            outcome = wiki_source_retire.retire_card(root, wiki_root, selected, card, text, RETIRE_REASON)
         except _EXPECTED:
             outcome = 'error'
             log.append(_diagnostic_row('deferred', job, 'superseded_retire_error'))
-        # Counted only (rule 3): a card left in place is still superseded, so the
-        # next settle pass retires it; no paid call is involved.
+        if outcome in ('retired', 'gone', 'held_ownership'):
+            del remaining[rel]
+        if outcome == 'held_ownership':
+            held.add(rel)
         if outcome == 'retired':
-            budget[1] += 1
-            retired.append(card.relative_to(found['wikiRoot']).as_posix())
+            budget.retired += 1
+            retired.append(rel)
     if retired:
         log.append({**_diagnostic_row('retired', job, RETIRE_REASON), 'retiredCards': retired[:20],
                     'retiredCount': len(retired)})
-    if len(retired) == len(unreturned):
-        _record(root, revision, 'retired', log, job, retired=len(retired), **fields)
+    fields['retired'] = int(payload.get('retired') or 0) + len(retired)
+    if held:
+        fields.update(heldCards=sorted(held), reason='card_image_unproved')
+    if not remaining:
+        _record(root, revision, 'held_ownership' if held else 'retired', log, job, **fields)
+    elif moved:
+        _record(root, revision, 'pending', log, job, retireCursor=cursor,
+                wouldRetire=len(remaining), superseded=superseded, **fields)
 
 
 def settle(root, selected=None) -> int:
@@ -487,6 +518,7 @@ def settle(root, selected=None) -> int:
     goes on with the next attempt; the pending row stays for the next pass.
     """
     from memvane.wiki.compile import wiki_compile_worker as worker
+    from memvane.wiki.pipeline import api as pipeline
     from memvane.wiki.workspace import api as workspace
     root = Path(root).resolve()
     log = worker.candidate_log(root)
@@ -495,17 +527,29 @@ def settle(root, selected=None) -> int:
             selected = workspace.selected(root)
         if selected is None:
             return 0
-        rows = _pending(root)
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            rows = _pending(store)
         open_targets = _open_targets(root) if rows else set()
     except _EXPECTED:
         return 0
-    budget = [MAX_RETIRE_PER_RUN, 0]  # [cards this pass may still retire, cards retired]
+    budget = _RetireBudget()
+    cursor = None
     for path, sha, payload in rows:
+        if not budget.available():
+            break
+        cursor = path
         try:
             _settle_one(root, selected, path, sha, payload, open_targets, budget, log)
         except _EXPECTED:
             log.append(_diagnostic_row('deferred', {'source': {'path': path}}, 'superseded_settle_error'))
-    retired = budget[1]
+    if cursor is not None:
+        try:
+            with pipeline.open_pipeline(root) as store:
+                store.meta_set(SETTLE_CURSOR, cursor)
+        except _EXPECTED:
+            # Rule 3: only scheduling order is lost. Pending work remains durable.
+            pass
+    retired = budget.retired
     if retired:
         try:
             workspace.request_sync(root, selected)

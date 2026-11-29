@@ -250,6 +250,122 @@ class AgePrune(FixtureCase):
                 self.assertFalse(card.exists())
                 self.assertEqual(sum(path.suffix == '.md' for path in self.archived()), int(tag[-1]) - 3)
 
+    def test_expired_release_cards_retire_like_main(self):
+        for tag in ('v1.1.4', 'v1.1.5', 'v1.1.6'):
+            with self.subTest(tag=tag):
+                rel = 'docs/source.md'
+                source = self.project.write_note(rel, f'Durable product migration for {tag}.\n')
+                sha = self.project.revision(source)['sha256']
+                args = (self.root, json.dumps(self.config), json.dumps(self.bound))
+                for title in ('Baseline ' + tag[-1], 'Current ' + tag[-1]):
+                    self.assertEqual(self.released(tag, 'tagged_superseded_cards.py', *args, '--verify', title),
+                                     {'actions': ['created'], 'verified': 1})
+                retained = self.released(tag, 'tagged_retirement.py', *args, 'retain',
+                                         wall_time.time() + 31 * 86_400)
+                self.assertEqual(retained['terminal']['publishTxns'], 4)
+                source.unlink()
+                current = self.path(f'current-{tag[-1]}')
+                baseline_card = self.path(f'baseline-{tag[-1]}')
+                saved = self.tmp / current.name
+                current.rename(saved)
+                baseline = self.released('v1.1.6', 'tagged_retirement.py', *args, 'retire', rel, sha)
+                self.assertFalse(baseline_card.exists())
+                self.assertEqual(baseline['state'], 'retired')
+                saved.rename(current)
+                before = len(self.archived())
+                result = lifecycle.retire_deleted_source(self.root, self.config, self.bound,
+                                                         self.project.raw_name, rel, sha)
+                active = current.exists()
+                current.unlink(missing_ok=True)
+                self.assertEqual(result, baseline)
+                self.assertEqual((active, len(self.archived()) - before, self.calls('extract')),
+                                 (False, 2, 0))
+
+    def test_current_writer_promotes_the_full_verified_release_chain(self):
+        rel = 'docs/source.md'
+        source = self.project.write_note(rel, 'A verified release card with two publish transactions.\n')
+        args = (self.root, json.dumps(self.config), json.dumps(self.bound))
+        self.assertEqual(self.released('v1.1.6', 'tagged_superseded_cards.py',
+                                       *args, '--verify', 'Release Card')['verified'], 1)
+        source.write_text('The current writer updates the released decision.\n')
+        self.assertEqual(self.compile(rel, 'Release Card')[0][:2], (True, False))
+        self.run_verify()
+        page = self.path('release-card')
+        with pipeline.open_pipeline(self.root) as store:
+            promoted = store.get_suppression('card_image', page.relative_to(self.root).as_posix())
+            pruned = store.prune_terminal(wall_time.time_ns() + 31 * 86_400 * 10**9)['publishTxns']
+        self.assertEqual((promoted is not None, pruned > 2), (True, True))
+        sha = self.project.revision(source)['sha256']
+        source.unlink()
+        original = page.read_bytes()
+        page.write_bytes(original.replace(b'Release Card', b'Human title', 1))
+        retire = lambda: lifecycle.retire_deleted_source(self.root, self.config, self.bound,
+                                                         self.project.raw_name, rel, sha)['state']
+        self.assertEqual(retire(), 'held_ownership')
+        page.write_bytes(original)
+        self.assertEqual((retire(), len(self.archived()), self.calls('extract')), ('retired', 2, 1))
+
+    def pending_supersessions(self, *, released=True):
+        first, second = 'docs/source.md', 'docs/z-source.md'
+        self.project.write_note(first, 'Old source for the first pending attempt.\n')
+        if released:
+            args = (self.root, json.dumps(self.config), json.dumps(self.bound))
+            self.assertEqual(self.released('v1.1.6', 'tagged_superseded_cards.py',
+                                           *args, '--verify', 'Legacy Topic')['verified'], 1)
+            self.assertEqual(self.released('v1.1.6', 'tagged_retirement.py', *args, 'retain',
+                                           wall_time.time() + 31 * 86400)['terminal']['publishTxns'], 2)
+        else:
+            self.assertEqual(self.compile(first, 'Legacy Topic')[0][:2], (True, False))
+        self.project.write_note(second, 'Old source for the second pending attempt.\n')
+        self.assertEqual(self.compile(second, 'Modern Topic')[0][:2], (True, False))
+        self.run_verify()
+        for rel, title in ((first, 'New Header A'), (second, 'New Header B')):
+            self.project.write_note(rel, 'A changed current source.\n')
+            self.assertEqual(self.compile(rel, title)[0][:2], (True, False))
+        self.run_verify()
+
+        def states():
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                return [store.get_suppression('supersession', rel)['payload'] for rel in (first, second)]
+
+        self.assertEqual([row['outcome'] for row in states()], ['pending', 'pending'])
+        return states
+
+    def test_supersession_budget_one_rotates_past_a_transient_archive_failure(self):
+        from memvane.wiki.compile import selected_execution
+        states = self.pending_supersessions()
+        self.assertTrue(worker.migrate_v1_state(self.root, self.config))
+        archive = wiki_source_retire.archive_card
+
+        def fails_first(root, path, text, sha):
+            return False if path.stem == 'legacy-topic' else archive(root, path, text, sha)
+
+        queue = self.root / '.memvane/compile/source-queue.jsonl'
+        with mock.patch.object(supersession, 'MAX_RETIRE_PER_RUN', 1), \
+                mock.patch.object(supersession, 'MAX_RETIRE_ATTEMPTS', 1, create=True), \
+                mock.patch.object(wiki_source_retire, 'archive_card', side_effect=fails_first):
+            counts = [supersession.settle(self.root, self.bound) for _ in range(3)]
+        self.assertEqual(counts, [0, 1, 0])
+        self.assertEqual([row['outcome'] for row in states()], ['pending', 'retired'])
+        self.assertFalse(selected_execution._idle_locked(self.root, queue, queue.with_name('verify-queue.jsonl'),
+                                                         self.bound))
+        self.assertEqual(supersession.settle(self.root, self.bound), 1)
+        self.assertEqual([row['outcome'] for row in states()], ['retired', 'retired'])
+        self.assertTrue(selected_execution._idle_locked(self.root, queue, queue.with_name('verify-queue.jsonl'),
+                                                        self.bound))
+
+    def test_supersession_records_modern_image_mismatch_without_starving_other_rows(self):
+        states = self.pending_supersessions(released=False)
+        page = self.path('legacy-topic')
+        page.write_bytes(page.read_bytes().replace(b'Legacy Topic', b'Human title', 1))
+        with mock.patch.object(supersession, 'MAX_RETIRE_PER_RUN', 1):
+            counts = [supersession.settle(self.root, self.bound) for _ in range(3)]
+        first, second = states()
+        self.assertEqual(counts, [1, 0, 0])
+        self.assertEqual((first['outcome'], first['reason'], second['outcome']),
+                         ('held_ownership', 'card_image_unproved', 'retired'))
+        self.assertEqual((self.cards(), len(self.archived())), (['legacy-topic', 'new-header-a', 'new-header-b'], 2))
+
     def test_10001_writer_cards_prune_exactly_one_at_the_real_limit(self):
         self.cards_of(1)
         card = self.path('topic-0')
@@ -698,6 +814,60 @@ class AgePrune(FixtureCase):
         self.assertEqual(result, {'state': 'shared_pending', 'survivors': [(self.project.raw_name, live)]})
         self.assertEqual((len(self.cards()), self.archived()), (5, []))
 
+    def shared_coverage_fixture(self):
+        deleted, live = 'docs/deleted.md', 'docs/live.md'
+        for rel in (deleted, live):
+            self.project.write_note(rel, 'A durable decision still needs coverage.\n')
+        revisions = [self.project.revision(self.root / rel) for rel in (deleted, live)]
+        refs = [{k: item[k] for k in ('kind', 'path', 'collection')} for item in revisions]
+        self.assertEqual(self.write(self.root, {
+            'title': 'Shared coverage', 'summary': 'A decision spanning two notes.',
+            'sources': refs, 'authoritativeSources': refs, 'sourceRevisions': revisions,
+            'engine': 'claude', 'trigger': 'post_tool_source',
+        })['action'], 'created')
+        self.direct(live, 'Independent', trigger='session_start_source')
+        (self.root / deleted).unlink()
+        return lambda **kwargs: lifecycle.retire_deleted_source(
+            self.root, self.config, self.bound, self.project.raw_name, deleted, revisions[0]['sha256'], **kwargs)
+
+    def test_shared_coverage_excludes_a_card_skipped_by_selected_publication(self):
+        from memvane.store import api as store
+        retire = self.shared_coverage_fixture()
+        self.run_verify()
+        candidate = self.path('independent').relative_to(self.wiki).as_posix()
+        self.decision['recallSettings']['skipPaths'] = [candidate]
+        self.assertEqual(store.admitted_paths(None, [candidate], patterns=[candidate]), [])
+        self.assertEqual((retire()['state'], self.cards(), len(self.archived())),
+                         ('shared_pending', ['independent', 'shared-coverage'], 0))
+        self.decision['recallSettings']['skipPaths'] = ['docs/']
+        self.assertEqual((retire()['state'], len(self.archived())), ('shared_pending', 0))
+        self.decision['recallSettings']['skipPaths'] = []
+        self.assertEqual((retire()['state'], self.cards(), len(self.archived())),
+                         ('retired', ['independent'], 2))
+
+    def test_shared_coverage_rechecks_a_forged_positive_before_archive(self):
+        from memvane.wiki.card import api as cards
+        retire = self.shared_coverage_fixture()
+        checked = []
+        verify_row = cards.verified_wiki_row
+
+        def record(*args, **kwargs):
+            checked.append(True)
+            return verify_row(*args, **kwargs)
+
+        clock = SimpleNamespace(monotonic=lambda: 1.0 if checked else 0.0)
+        with mock.patch.object(wiki_source_retire, 'time', clock), \
+                mock.patch.object(cards, 'verified_wiki_row', side_effect=record):
+            self.assertEqual(retire(deadline=0.5)['state'], 'retire_scan_deadline')
+        checkpoint, = workspace.state_dir().glob('*-wiki-source-coverage.json')
+        state = json.loads(checkpoint.read_text())
+        proof, = state['checked'].values()
+        self.assertIs(proof[0], False)
+        proof[0] = True
+        checkpoint.write_text(json.dumps(state))
+        self.assertEqual((retire()['state'], self.cards(), len(self.archived())),
+                         ('shared_pending', ['independent', 'shared-coverage'], 0))
+
     def test_age_census_advances_one_read_per_expired_run(self):
         self.cards_of(5, step=1)
         first = []
@@ -914,6 +1084,79 @@ class AgePrune(FixtureCase):
         self.assertEqual((result['remaining'], self.calls('extract')), (0, 1))
         self.assertEqual(self.open_rows(), ['topic-0'])
         self.assertEqual(len(self.cards()), 2)
+
+    def test_capacity_answer_survives_all_three_released_retentions(self):
+        from memvane.store import types as store_types
+        self.cards_of(2)
+        rel = 'docs/topic-0.md'
+        self.project.write_note(rel, 'A new source revision needs additional details.\n')
+        summary = 'Additional considerations in this durable decision. '
+        size = sum(path.stat().st_size for path in self.wiki.glob('*/*.md'))
+        queue = self.root / '.memvane/compile/source-queue.jsonl'
+        args = (self.root, json.dumps(self.config), json.dumps(self.bound))
+        for index, tag in enumerate(('v1.1.4', 'v1.1.5', 'v1.1.6'), start=1):
+            with self.subTest(tag=tag):
+                answer = [{'title': 'Topic 0', 'summary': summary * (12 * index)}]
+                self.answers[:] = [answer, answer]
+                self.project.write_note(rel, f'A new durable source revision for {tag}.\n')
+                self.fake.calls.clear()
+                intake.append_source_jobs(queue, [self.job(rel)])
+                with mock.patch.object(store_types, 'MAX_WIKI_BYTES', size):
+                    self.assertEqual(self.run_compile_queue()['remaining'], 1)
+                self.assertIs(self.queue_rows()[0]['_wikiCapacityHold'], True)
+                released = self.released(tag, 'tagged_retirement.py', *args, 'retain',
+                                         wall_time.time() + 31 * 86_400)
+                self.assertNotIn('stopped', released)
+                self.assertEqual(self.run_compile_queue()['remaining'], 0)
+                observed = self.calls('extract'), self.open_rows()
+                self.run_verify()
+                self.assertEqual(observed, (1, ['topic-0']))
+                size = sum(path.stat().st_size for path in self.wiki.glob('*/*.md'))
+
+    def test_capacity_hold_survives_an_admission_read_error(self):
+        from memvane.store import types as store_types
+        self.cards_of(2)
+        rel = 'docs/topic-0.md'
+        self.project.write_note(rel, 'Another revision waits through a temporary admission error.\n')
+        answer = [{'title': 'Topic 0', 'summary': 'Additional considerations in this durable decision. ' * 12}]
+        self.answers.extend([answer, answer])
+        size = sum(path.stat().st_size for path in self.wiki.glob('*/*.md'))
+        queue = self.root / '.memvane/compile/source-queue.jsonl'
+        intake.append_source_jobs(queue, [self.job(rel)])
+        with mock.patch.object(store_types, 'MAX_WIKI_BYTES', size):
+            self.assertEqual(self.run_compile_queue()['remaining'], 1)
+        with mock.patch.object(intake, 'schema3_wiki_cards', side_effect=OSError('temporary admission failure')):
+            self.assertEqual(self.run_compile_queue()['remaining'], 1)
+        self.assertEqual((self.queue_rows()[0].get('_wikiCapacityHold'), self.log()[-1]['reason']),
+                         (True, 'wiki_store_capacity_unavailable'))
+        with pipeline.open_pipeline(self.root) as store:
+            store.prune_terminal(wall_time.time_ns() + 31 * 86_400 * 10**9)
+        self.assertEqual(self.run_compile_queue()['remaining'], 0)
+        self.assertEqual((self.calls('extract'), self.open_rows()), (1, ['topic-0']))
+
+    def test_active_capacity_answer_follows_the_revision_without_the_display_flag(self):
+        from memvane.store import types as store_types
+        self.cards_of(2)
+        rel = 'docs/topic-0.md'
+        source = self.project.write_note(rel, 'A new source revision needs additional details.\n')
+        answer = [{'title': 'Topic 0', 'summary': 'Additional considerations in this durable decision. ' * 12}]
+        self.answers.extend([answer, answer])
+        size = sum(path.stat().st_size for path in self.wiki.glob('*/*.md'))
+        queue = self.root / '.memvane/compile/source-queue.jsonl'
+        intake.append_source_jobs(queue, [self.job(rel)])
+        with mock.patch.object(store_types, 'MAX_WIKI_BYTES', size):
+            self.assertEqual(self.run_compile_queue()['remaining'], 1)
+        with mock.patch.object(worker, 'compile_candidate', return_value=None):
+            self.assertEqual(self.run_compile_queue()['remaining'], 1)
+        job, = self.queue_rows()
+        sha = self.project.revision(source)['sha256']
+        self.assertEqual((job.get('_wikiCapacityHold'), job.get('_processedContentRevision')), (None, sha))
+        with pipeline.open_pipeline(self.root) as store:
+            store.prune_terminal(wall_time.time_ns() + 31 * 86400 * 10**9)
+        self.assertEqual(self.run_compile_queue()['remaining'], 0)
+        self.assertEqual((self.calls('extract'), self.open_rows()), (1, ['topic-0']))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.suppressions('capacity_answer'), {})
 
     def test_frozen_answer_survives_three_proof_timeouts_and_writer_retry(self):
         self.check_frozen_writer_retry()

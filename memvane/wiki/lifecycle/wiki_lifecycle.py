@@ -419,7 +419,10 @@ def legacy_still_missing(info: dict, root: Path, allow_roots: list[Path]) -> boo
 
 def guard_verdict(infos: dict) -> dict:
     """Mass-deletion guard over every decided card; `tripped` means defer the whole run."""
-    states = [info["state"] for info in infos.values() if info is not None]
+    # Retention can age out a release's image evidence without touching the
+    # wiki. Count the potential retirement before this mutable ownership hold.
+    states = [info["heldFrom"] if info["state"] == HELD and info.get("reason") == "card_image_unproved" else info["state"]
+              for info in infos.values() if info is not None]
     decided = sum(1 for state in states if state in DECIDED)
     verdict = {
         "wouldDelete": sum(1 for state in states if state in (MISSING, LEGACY_MISSING)),

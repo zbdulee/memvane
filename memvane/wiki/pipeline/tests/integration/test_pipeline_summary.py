@@ -168,7 +168,8 @@ class PipelineSummaryTests(FixtureCase):
             'pending': 1, 'settled': 1, 'resolved': 1}})
         self.assertEqual(tables['dedupPairs'], {'total': 2, 'byState': {'queued': 1, 'claimed': 0, 'done': 1}})
         self.assertEqual(tables['suppressions'], {'total': 6, 'byKind': {
-            'verify': 1, 'dedup': 1, 'supersession': 0, 'pruned_revision': 1, 'card_image': 2, 'prune_intent': 1}})
+            'verify': 1, 'dedup': 1, 'supersession': 0, 'pruned_revision': 1, 'card_image': 2,
+            'prune_intent': 1, 'capacity_answer': 0}})
         self.assertEqual(tables['publishTxns'], {'total': 5, 'byState': {
             'publishing': 1, 'published': 3, 'published_user_edited': 0, 'conflict_user_edited': 1,
             'aborted': 0}})

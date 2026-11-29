@@ -15,6 +15,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
@@ -121,14 +122,17 @@ class SupersededRevision(FixtureCase):
             self.assertIn(result['action'], ('created', 'updated'), result)
 
     def released_writer(self, tag, *titles):
+        return self.released('tagged_superseded_cards.py', *titles, tag=tag)['actions']
+
+    def released(self, script, *args, tag='v1.1.6'):
         bundle = archived_tag(REPO, self.tmp, tag)
         env = {**os.environ, 'PYTHONPATH': os.pathsep.join((str(bundle), str(REPO)))}
         child = subprocess.run(
-            [sys.executable, '-B', str(TESTS / 'tagged_superseded_cards.py'), str(bundle), str(self.root),
-             json.dumps(self.config), json.dumps(self.bound), *titles],
+            [sys.executable, '-B', str(TESTS / script), str(bundle), str(self.root),
+             json.dumps(self.config), json.dumps(self.bound), *map(str, args)],
             cwd=bundle, env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(child.returncode, 0, child.stderr)
-        return json.loads(child.stdout.splitlines()[-1])['actions']
+        return json.loads(child.stdout.splitlines()[-1])
 
     # -- worker --------------------------------------------------------------------------------
     def job(self, trigger='session_start_source'):
@@ -219,6 +223,30 @@ class SupersededRevision(FixtureCase):
         self.activity.clear()
 
     # -- H3/H4: the sibling proof no longer hides superseded cards -----------------------------
+    def test_lane_c_after_released_retention_matches_main_settle(self):
+        self.assertEqual(self.released_writer('v1.1.6', '--verify', 'Alpha', 'Beta', 'Gamma'),
+                         ['created'] * 3)
+        self.project.write_note('docs/source.md', REV2)
+        self.assertEqual(self.released_writer('v1.1.6', '--verify', 'Alpha'), ['updated'])
+        self.assertEqual(self.released('tagged_retirement.py', 'retain',
+                                       time.time() + 31 * 86400)['terminal']['publishTxns'], 7)
+        self.assertEqual(self.process([card('Gamma')])[0][:2], (True, False))
+        verify.run(self.root, self.config, self.config['compile'])
+        self.assertEqual((self.record(), self.open_rows(), self.calls('extract'), self.calls('verify')),
+                         ('pending', [], 1, 1))
+
+        state = self.root / '.memvane'
+        saved = self.tmp / 'pre-settle'
+        shutil.copytree(state, saved)
+        retired = self.released('tagged_retirement.py', 'settle')
+        baseline = (retired, self.record(), self.cards(), self.archived())
+        self.assertEqual(baseline, (1, 'retired', ['alpha', 'gamma'], [('beta', 'superseded_by_revision')]))
+        shutil.rmtree(state)
+        saved.rename(state)
+        retired = supersession.settle(self.root, self.bound)
+        self.assertEqual((retired, self.record(), self.cards(), self.archived()), baseline)
+        self.assertEqual((self.calls('extract'), self.calls('verify')), (1, 1))
+
     def test_h3_h4_superseded_card_retires_after_the_rewrite_passes_review(self):
         self.legacy_state()
         alpha = self.path('alpha').read_bytes()

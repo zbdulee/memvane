@@ -40,6 +40,25 @@ def insert_generation(cur, row: dict, origin_key: str | None, now: int) -> int:
     return cur.rowcount
 
 
+def _release_card_image(db, target, inode, digest, *, exclude='', require_creation=False):
+    """Return None without release evidence, or compare the retained chain."""
+    rows = db.execute(
+        'SELECT state, temp_ino, temp_sha, expected_target_sha FROM publish_txns '
+        "WHERE target_path = ? AND state IN ('published', 'published_user_edited') "
+        'AND tx_id != ? ORDER BY updated_ns DESC, tx_id DESC', (target, exclude),
+    )
+    found = False
+    for row in rows:
+        if (row['state'] != 'published' or row['temp_sha'] != digest
+                or (not found and row['temp_ino'] != inode)):
+            return False
+        found = True
+        digest = row['expected_target_sha']
+        if digest is None:
+            return True
+    return (not require_creation) if found else None
+
+
 def remember_card_image(cur, image: tuple[str, int | None], publish, now: int) -> None:
     """Extend product ownership only from creation or a proved predecessor."""
     key, predecessor = image
@@ -52,14 +71,8 @@ def remember_card_image(cur, image: tuple[str, int | None], publish, now: int) -
         if predecessor is None:
             return
         if row is None:
-            # A retained release transaction can prove the exact initial
-            # inode and bytes that this writer replaced.
-            initial = cur.execute(
-                "SELECT 1 FROM publish_txns WHERE target_path = ? AND state = 'published' "
-                'AND expected_target_sha IS NULL AND temp_ino = ? AND temp_sha = ? LIMIT 1',
-                (publish['target_path'], predecessor, expected),
-            ).fetchone()
-            if initial is None:
+            if _release_card_image(cur, publish['target_path'], predecessor, expected,
+                                   exclude=publish['tx_id'], require_creation=True) is not True:
                 return
         elif row['body_hash'] != expected or _loads(row['payload_json']) != {'inode': predecessor}:
             return
@@ -72,20 +85,23 @@ def remember_card_image(cur, image: tuple[str, int | None], publish, now: int) -
 
 
 class DecisionLedgerMixin:
-    def release_card_image_matches(self, target, inode, digest) -> bool:
-        """Prove a retained chain of releases' product writes, starting at creation."""
+    def release_card_image_matches(self, target, inode, digest) -> bool | None:
+        return _release_card_image(self._conn, target, inode, digest)
+
+    def pending_supersessions(self, after, limit):
         rows = self._conn.execute(
-            "SELECT temp_ino, temp_sha, expected_target_sha FROM publish_txns "
-            "WHERE state = 'published' AND target_path = ? ORDER BY updated_ns DESC, tx_id DESC",
-            (target,),
+            "SELECT key, body_hash, payload_json FROM suppressions WHERE kind = 'supersession' "
+            "AND key > ? AND json_extract(payload_json, '$.outcome') = 'pending' ORDER BY key LIMIT ?",
+            (after, limit),
         )
-        for index, row in enumerate(rows):
-            if row['temp_sha'] != digest or (index == 0 and row['temp_ino'] != inode):
-                return False
-            digest = row['expected_target_sha']
-            if digest is None:
-                return True
-        return False
+        return [(row['key'], row['body_hash'], _loads(row['payload_json'])) for row in rows]
+
+    def pending_supersession_work(self):
+        return self._conn.execute(
+            "SELECT COALESCE(SUM(MAX(1, COALESCE(json_extract(payload_json, '$.wouldRetire'), 1))), 0) "
+            "FROM suppressions WHERE kind = 'supersession' "
+            "AND json_extract(payload_json, '$.outcome') = 'pending'"
+        ).fetchone()[0]
 
     def import_v1_ledgers(self, manifest: list[tuple[str, dict]], verify_skips: list[dict],
                           dedup_skips: list[dict], marker: str, *, reviews: list[dict] = (),

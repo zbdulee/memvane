@@ -252,6 +252,21 @@ class SelectedStore(FixtureCase):
     """The scan reads the selected install's published store; the fixture provider
     gives every card the same vector, so the two cards are one near-duplicate pair."""
 
+    def test_smaller_centroid_generation_removes_only_its_outside_chunks(self):
+        import struct
+        cache = self.tmp / 'centroids.json'
+        other = self.tmp / 'another-cache-00001.json'
+        other.touch()
+        rows = [(f'{index}.md', str(index)) for index in range(scan.CENTROID_BATCH + 1)]
+        vector = {'recipe_id': 'fixture', 'profile_id': 'fixture'}
+        store = SimpleNamespace(vectors=lambda *_: [{'embedding': struct.pack('<f', 1.0)}])
+        large = scan._load_centroids(store, vector, 1, rows, cache, ['large'], float('inf'))
+        self.assertEqual((len(large), len(list(self.tmp.glob('centroids-*.json')))), (len(rows), 2))
+        small = scan._load_centroids(store, vector, 1, rows[:1], cache, ['small'], float('inf'))
+        self.assertEqual((len(small), len(list(self.tmp.glob('centroids-*.json'))), other.exists()), (1, 1, True))
+        empty = scan._load_centroids(store, vector, 1, [], cache, ['empty'], float('inf'))
+        self.assertEqual((len(empty), len(list(self.tmp.glob('centroids-*.json'))), other.exists()), (0, 0, True))
+
     def test_vector_load_cursor_advances_under_repeated_deadlines(self):
         project = make_project(self.home)
         note = project.write_note('notes.md', 'The bridge closes at 22:00.\n')

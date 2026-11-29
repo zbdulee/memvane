@@ -19,7 +19,8 @@ def _preview_ownership(report, root, wiki_root, pages, infos, now):
                     root, card, text, store=store, retirement_wiki_root=wiki_root))
         return
     except FileNotFoundError:
-        pass
+        report["prune"] = wiki_prune.report(root, wiki_root, pages, max_bytes=lifecycle.MAX_CARD_BYTES, now=now)
+        return
     except (OSError, ValueError, sqlite3.Error):
         report["pruneLedger"] = "unavailable"
     report["prune"] = wiki_prune.report(root, wiki_root, pages, max_bytes=lifecycle.MAX_CARD_BYTES, now=now)

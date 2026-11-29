@@ -563,7 +563,7 @@ class PipelineStore(DecisionLedgerMixin, JobQueueMixin, VerifyQueueMixin, Retent
             changed = cur.rowcount > 0
             if changed and state in ('published', 'published_user_edited'):
                 row = cur.execute(
-                    'SELECT generation_json, target_path, temp_sha, temp_ino, expected_target_sha '
+                    'SELECT tx_id, generation_json, target_path, temp_sha, temp_ino, expected_target_sha '
                     'FROM publish_txns WHERE tx_id = ?',
                     (tx_id,),
                 ).fetchone()

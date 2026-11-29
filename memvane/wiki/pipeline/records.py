@@ -82,23 +82,48 @@ def set_suppression(project_root: Path | str, kind: str, key: str, body_hash: st
 
 
 def card_image_matches(project_root: Path, card: Path, text: str, *, store=None,
-                       retirement_wiki_root: Path | None = None) -> bool:
-    """Require the same path, bytes and inode as the last trusted product publish."""
+                       retirement_wiki_root: Path | None = None, require_read=False) -> bool:
+    """Check ownership for the requested removal, failing closed on read errors."""
     from memvane.wiki.pipeline.store import open_pipeline
     try:
+        if retirement_wiki_root is not None:
+            return _retirement_image_allows(project_root, retirement_wiki_root, card, text, store=store)
         if store is None:
             with open_pipeline(project_root, readonly=True) as ledger:
-                return card_image_matches(project_root, card, text, store=ledger,
-                                          retirement_wiki_root=retirement_wiki_root)
+                return card_image_matches(project_root, card, text, store=ledger, require_read=require_read)
         row = store.get_suppression(CARD_IMAGE_KIND, card.relative_to(project_root).as_posix())
-        inode = card.lstat().st_ino
-        digest = hashlib.sha256(text.encode('utf-8')).hexdigest()
-        if row is not None:
-            return row['payload'] == {'inode': inode} and row['bodyHash'] == digest
-        return (retirement_wiki_root is not None and store.release_card_image_matches(
-            card.relative_to(retirement_wiki_root).as_posix(), inode, digest))
+        return row is not None and _matches_image(row, card.lstat().st_ino, _image_digest(text))
     except (OSError, RuntimeError, ValueError, sqlite3.Error):
+        if require_read:
+            raise
         return False
+
+
+def _image_digest(text):
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+def _matches_image(row, inode, digest):
+    return row['payload'] == {'inode': inode} and row['bodyHash'] == digest
+
+
+def _retirement_image_allows(project_root, wiki_root, card, text, *, store=None):
+    """Apply additional image checks when present, after the released ownership check."""
+    from memvane.wiki.pipeline.store import open_pipeline
+    if store is None:
+        try:
+            ledger = open_pipeline(project_root, readonly=True)
+        except FileNotFoundError:
+            return True
+        with ledger:
+            return _retirement_image_allows(project_root, wiki_root, card, text, store=ledger)
+    row = store.get_suppression(CARD_IMAGE_KIND, card.relative_to(project_root).as_posix())
+    inode = card.lstat().st_ino
+    digest = _image_digest(text)
+    if row is not None:
+        return _matches_image(row, inode, digest)
+    evidence = store.release_card_image_matches(card.relative_to(wiki_root).as_posix(), inode, digest)
+    return evidence is not False
 
 
 def _pruned_key(revision: dict) -> str:

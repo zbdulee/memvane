@@ -1329,12 +1329,9 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         return False, True, verify_targets
     supersession.record_after(root, job, source_revision, selected_route, cpath, superseding, source_truncated)
     result = _finish_refresh(root, refresh_complete, bound_pending, source_revision, verify_targets)
-    if isinstance(frozen, backfill_work.CapacityWork) and not result[1]:
-        budget = _EXTRACTOR_BUDGET.get()
-        if budget is None:
-            frozen.settled()
-        else:
-            budget.setdefault('capacityCompleted', {})[frozen.key] = frozen
+    if (isinstance(frozen, backfill_work.CapacityWork) and not result[1]
+            and _EXTRACTOR_BUDGET.get() is None):
+        _prune_capacity_answers(root)
     return result
 
 
@@ -1807,6 +1804,17 @@ def _retention_pass(root: Path, config: dict, selected_route) -> dict:
         return {}
 
 
+def _prune_capacity_answers(root):
+    from memvane.wiki.compile import refresh_settlement
+    from memvane.wiki.pipeline import api as pipeline
+    try:
+        with pipeline.open_pipeline(root) as store:
+            store.prune_capacity_answers(lambda rel: refresh_settlement._current_sha(root, rel))
+    except (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
+        # Rule 3: the next settled source-queue pass can reap the orphan.
+        pass
+
+
 def _claim_frozen_work(queue, claimed, rows, frozen_items):
     jobs = {}
     for text, job in rows:
@@ -1842,15 +1850,13 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
         claimed = None
     rows = read_queue(claimed) if claimed is not None else None
     frozen_items = laya_wiki_backfill.reconcile_discards(selected_route, claimed_rows=rows) or {}
-    if claimed is None:
+    if claimed is None or not rows:
+        if rows is not None:
+            rows.finish(queue, claimed, [])
         if selected_route is not None:
+            _prune_capacity_answers(root)
+        if claimed is not None or selected_route is not None:
             _run_verify_pass(root, config, compile_cfg)
-        if args.json:
-            print(json.dumps({"processed": 0, "remaining": 0}, ensure_ascii=False))
-        return 0
-    if not rows:
-        rows.finish(queue, claimed, [])
-        _run_verify_pass(root, config, compile_cfg)
         if args.json:
             print(json.dumps({"processed": 0, "remaining": 0}, ensure_ascii=False))
         return 0
@@ -1880,6 +1886,8 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
         # not ready: re-queue the deduped jobs (and malformed) and exit
         _commit_source_claim(queue, claimed, [raw for raw, _ in kept] + malformed,
                              selected_route, stale_lines=stale_lines, snapshot=original_rows)
+        if selected_route is not None:
+            _prune_capacity_answers(root)
         _run_verify_pass(root, config, compile_cfg)
         if args.json:
             print(json.dumps({
@@ -1957,9 +1965,8 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
     finally:
         _commit_source_claim(queue, claimed, remaining, selected_route,
                              stale_lines=stale_lines, snapshot=original_rows)
-    for work in attempt_budget.get('capacityCompleted', {}).values():
-        if not work.pending_in(remaining):
-            work.settled()
+    if selected_route is not None:
+        _prune_capacity_answers(root)
     _run_verify_pass(root, config, compile_cfg, produced_targets=verify_targets)
     if attempt_budget.get('deferred') and remaining and selected_route is not None:
         # Re-offer the existing kind for extractor-budget continuation. Whether the
