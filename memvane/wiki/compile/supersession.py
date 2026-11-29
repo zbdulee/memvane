@@ -514,11 +514,15 @@ def _settle_one(root: Path, selected, path: str, sha: str, payload: dict, open_t
         except _EXPECTED:
             outcome = 'error'
             log.append(_diagnostic_row('deferred', job, 'superseded_retire_error'))
-        if outcome in ('retired', 'gone', 'held_ownership'):
+        if outcome == 'retired_unconfirmed':
+            # Diagnostic only: an audit write failure cannot undo the unlink.
+            log.append(_diagnostic_row('warning', job, 'superseded_retire_unconfirmed'))
+        removed = outcome in ('retired', 'retired_unconfirmed')
+        if removed or outcome in ('gone', 'held_ownership'):
             del remaining[rel]
         if outcome == 'held_ownership':
             held.add(rel)
-        if outcome == 'retired':
+        if removed:
             budget.retired += 1
             retired.append(rel)
     if retired:
@@ -540,8 +544,8 @@ def _settle_one(root: Path, selected, path: str, sha: str, payload: dict, open_t
 def settle(root, selected=None) -> int:
     """Retire the cards of pending attempts whose rewritten cards passed review; returns the count.
 
-    Runs after the verify pass. Every expected failure is logged and the pass
-    goes on with the next attempt; the pending row stays for the next pass.
+    Runs after the verify pass. A failure before unlink leaves the card
+    pending; an observed unlink counts toward this pass's publication.
     """
     from memvane.wiki.compile import wiki_compile_worker as worker
     from memvane.wiki.pipeline import api as pipeline

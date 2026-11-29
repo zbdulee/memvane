@@ -505,6 +505,41 @@ class AgePrune(FixtureCase):
         self.assertEqual([(row['outcome'], row['retired']) for row in states()], [('retired', 2), ('retired', 1)])
         self.assertEqual((self.calls('extract'), self.calls('verify')), (0, 0))
 
+    def test_supersession_counts_unlink_before_directory_fsync_failure(self):
+        states = self.pending_supersessions(released=False, extra_old_card=True)
+        first = self.path('additional-legacy-record')
+        first_bytes = first.read_bytes()
+        parent_inode = first.parent.stat().st_ino
+        fsync = os.fsync
+        failed = []
+
+        def sync(fd):
+            if os.fstat(fd).st_ino == parent_inode and not first.exists() and not failed:
+                failed.append(True)
+                raise OSError(errno.EIO, 'after supersession unlink')
+            return fsync(fd)
+
+        self.fake.calls.clear()
+        workspace.request_sync.reset_mock()
+        with mock.patch.object(os, 'fsync', sync), mock.patch.object(supersession, 'MAX_RETIRE_PER_RUN', 1):
+            self.assertEqual(supersession.settle(self.root, self.bound), 1)
+        self.assertEqual(failed, [True])
+        self.assertEqual(self.cards(), ['legacy-topic', 'modern-topic', 'new-header-a', 'new-header-b'])
+        partial, other = states()
+        self.assertEqual((partial['outcome'], partial['retired'], partial['wouldRetire'], other['outcome']),
+                         ('pending', 1, 1, 'pending'))
+        self.assertEqual(partial['retireCursor'], first.relative_to(self.wiki).as_posix())
+        self.assertEqual([p.read_bytes() for p in self.archived() if p.suffix == '.md'], [first_bytes])
+        warnings = [row for row in self.log() if row.get('reason') == 'superseded_retire_unconfirmed']
+        self.assertEqual([(row['action'], row['source']['path']) for row in warnings], [('warning', 'docs/source.md')])
+        workspace.request_sync.assert_called_once_with(self.root, self.bound)
+        self.assertEqual(supersession.settle(self.root, self.bound), 2)
+        self.assertEqual(supersession.settle(self.root, self.bound), 0)
+        self.assertEqual([(row['outcome'], row['retired']) for row in states()], [('retired', 2), ('retired', 1)])
+        self.assertEqual((len(self.archived()), workspace.request_sync.call_count), (6, 2))
+        self.assertEqual([row for row in self.log() if row.get('reason') == 'superseded_retire_unconfirmed'], warnings)
+        self.assertEqual((self.calls('extract'), self.calls('verify')), (0, 0))
+
     def test_supersession_budget_one_rotates_past_a_transient_archive_failure(self):
         from memvane.wiki.compile import selected_execution
         states = self.pending_supersessions()

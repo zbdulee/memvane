@@ -519,7 +519,8 @@ def retire_card(root: Path, wiki_root: Path, selected, card: Path,
     judgement is repeated here under the card and wiki locks so a concurrent
     compiler rewrite or a human edit is never retired. Symlinks, dot paths,
     wiki meta pages and paths outside ``wiki_root`` are refused. The caller
-    requests one laya-sync wake for the whole run.
+    requests one laya-sync wake for the whole run. ``retired_unconfirmed``
+    counts as an unlink with unconfirmed directory durability.
     """
     return _unlink_owned(root, wiki_root, selected, card, expected, archive_hash=proof_hash,
                          action='retired', reason=proof_hash)
@@ -600,12 +601,18 @@ def _unlink_owned(root, wiki_root, selected, card, expected, *, archive_hash, ac
                     after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
                 return 'blocked'
             card.unlink()
-            directory = os.open(card.parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
             try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-    if action == 'retired':
+                directory = os.open(card.parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+            except OSError as exc:
+                # The archive is durable and the active name is already gone.
+                action = 'retired_unconfirmed'
+                logging.getLogger(__name__).warning(
+                    'wiki retirement directory durability unconfirmed for %s (errno=%s)', subpath, exc.errno)
+    if action in ('retired', 'retired_unconfirmed'):
         _record_retired(root, None, selected, card, text, reason, wiki_root=wiki_root)
     return action
 

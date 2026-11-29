@@ -1,4 +1,5 @@
 """Wiki lifecycle retirement, backfill and refresh over synthetic projects."""
+import errno
 import hashlib
 import json
 import os
@@ -289,6 +290,35 @@ class WikiLifecycle(FixtureCase):
         self.assertEqual(syncs, 1)
         self.assertEqual([path.read_bytes() for path in self.archived()], [old])
         self.assertIn('RETIRE legacy_source_missing', self.log.read_text())
+
+    def test_both_legacy_retirements_count_unlink_on_directory_fsync_failure(self):
+        missing = self.card('missing-legacy.md', provenance=False,
+                            sources=[('docs/gone.md', 'proj-docs')])
+        unproven = self.card('unproven.md', provenance=False)
+        old = [card.read_bytes() for card in (missing, unproven)]
+        parent_inode = missing.parent.stat().st_ino
+        fsync = os.fsync
+        failed = set()
+
+        def sync(fd):
+            if os.fstat(fd).st_ino == parent_inode:
+                for card in (missing, unproven):
+                    if not card.exists() and card not in failed:
+                        failed.add(card)
+                        raise OSError(errno.EIO, 'after lifecycle unlink')
+            return fsync(fd)
+
+        with patch.object(os, 'fsync', sync):
+            result, syncs, compile_wakes = self.run_lifecycle()
+        self.assertEqual(failed, {missing, unproven})
+        self.assertEqual((result['retired'], syncs, compile_wakes), (2, 1, 0))
+        self.assertCountEqual([p.read_bytes() for p in self.archived()], old)
+        log = self.log.read_text()
+        self.assertIn(f'RETIRE legacy_source_missing {missing.relative_to(self.root)} '
+                      '(docs/gone.md): retired_unconfirmed', log)
+        self.assertIn(f'RETIRE no_source_revisions {unproven.relative_to(self.root)}: retired_unconfirmed', log)
+        next_run, syncs, _ = self.run_lifecycle()
+        self.assertEqual((next_run['retired'], syncs), (0, 0))
 
     def test_legacy_card_with_partly_missing_sources_is_kept(self):
         self.source('live.md', b'live')

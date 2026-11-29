@@ -14,7 +14,7 @@
 
 일반 퇴역과 supersession은 카드를 `retired-wiki/`에 보관한다. 보관본은 활성 파일과 독립된 사본이다. 재시도는 같은 이름의 카드 바이트와 경로·증명 해시를 대조하며, 이전 버전의 같은 보관 쌍이 활성 파일과 inode를 공유하면 보관본을 사본으로 교체한다. `card_image` 또는 남아 있는 게시 체인이 있으면 현재 전체 바이트와 inode를 대조한다. 불일치는 `card_image_unproved`로 보존한다. 게시 증거가 없으면 출시 1.1.6의 자동 작성 카드 판정을 적용한다. 출시 카드 갱신은 최초 생성부터 교체 직전까지 이어지는 게시 체인이 일치하면 durable 이미지를 남긴다. 확인된 불일치는 `unowned_card`에 남겨 게시 이력이 만료된 뒤에도 카드를 보존한다. 같은 경로에 실제로 새 카드를 생성하면 새 이미지와 함께 이 기록을 정리한다.
 
-compile worker도 같은 은퇴 writer(`retire_card`)를 쓴다. 원문의 새 revision 추출이 다시 내지 않은 대체 대상 카드를, 다시 쓴 카드가 검수를 통과한 뒤 `superseded_by_revision` 사유로 은퇴시킨다([compile 문서](../compile/README.md)).
+compile worker도 같은 은퇴 writer(`retire_card`)를 쓴다. 원문의 새 revision 추출이 다시 내지 않은 대체 대상 카드를, 다시 쓴 카드가 검수를 통과한 뒤 `superseded_by_revision` 사유로 은퇴시킨다. 보관을 확정하고 활성 경로를 제거한 뒤 부모 디렉터리의 내구성을 확인하지 못하면 `retired_unconfirmed`로 보고하고, compile 후보 진단에는 `superseded_retire_unconfirmed`를 남긴다. lifecycle과 compile은 실제 제거 건으로 집계하고 잠금 해제 뒤 회차별 동기화를 요청한다. [compile 문서](../compile/README.md)
 
 ## 카드 수와 run 예산
 
