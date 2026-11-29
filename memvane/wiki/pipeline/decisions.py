@@ -9,7 +9,8 @@ from __future__ import annotations
 import json
 import time
 
-from memvane.wiki.pipeline.types import CARD_IMAGE_KIND, DEDUP_STATES, SUPPRESSION_KINDS, PipelineError
+from memvane.wiki.pipeline.types import (CARD_IMAGE_KIND, DEDUP_STATES, SUPPRESSION_KINDS,
+                                         UNOWNED_CARD_KIND, PipelineError)
 
 
 def _dumps(value: object) -> str:
@@ -41,7 +42,7 @@ def insert_generation(cur, row: dict, origin_key: str | None, now: int) -> int:
 
 
 def _release_card_image(db, target, inode, digest, *, exclude='', require_creation=False):
-    """Return None without release evidence, or compare the retained chain."""
+    """Compare the retained chain. Missing evidence is inconclusive."""
     rows = db.execute(
         'SELECT state, temp_ino, temp_sha, expected_target_sha FROM publish_txns '
         "WHERE target_path = ? AND state IN ('published', 'published_user_edited') "
@@ -49,6 +50,9 @@ def _release_card_image(db, target, inode, digest, *, exclude='', require_creati
     )
     found = False
     for row in rows:
+        if row['state'] == 'published' and row['temp_sha'] == row['expected_target_sha']:
+            # A same-content publish discarded its temp without moving it into place.
+            continue
         if (row['state'] != 'published' or row['temp_sha'] != digest
                 or (not found and row['temp_ino'] != inode)):
             return False
@@ -56,26 +60,37 @@ def _release_card_image(db, target, inode, digest, *, exclude='', require_creati
         digest = row['expected_target_sha']
         if digest is None:
             return True
-    return (not require_creation) if found else None
+    return True if found and not require_creation else None
 
 
 def remember_card_image(cur, image: tuple[str, int | None], publish, now: int) -> None:
-    """Extend product ownership only from creation or a proved predecessor."""
+    """Carry ownership or a confirmed mismatch across a successful publish."""
     key, predecessor = image
     expected = publish['expected_target_sha']
-    if expected is not None:
-        row = cur.execute(
-            'SELECT body_hash, payload_json FROM suppressions WHERE kind = ? AND key = ?',
-            (CARD_IMAGE_KIND, key),
-        ).fetchone()
+    if expected is None:
+        # Only an actual new creation can replace a known unowned card at this path.
+        cur.execute('DELETE FROM suppressions WHERE kind = ? AND key = ?', (UNOWNED_CARD_KIND, key))
+    else:
         if predecessor is None:
             return
-        if row is None:
-            if _release_card_image(cur, publish['target_path'], predecessor, expected,
-                                   exclude=publish['tx_id'], require_creation=True) is not True:
-                return
-        elif row['body_hash'] != expected or _loads(row['payload_json']) != {'inode': predecessor}:
+        rows = {row['kind']: row for row in cur.execute(
+            'SELECT kind, body_hash, payload_json FROM suppressions WHERE key = ? AND kind IN (?, ?)',
+            (key, CARD_IMAGE_KIND, UNOWNED_CARD_KIND),
+        )}
+        if UNOWNED_CARD_KIND in rows:
             return
+        previous = rows.get(CARD_IMAGE_KIND)
+        if previous is not None:
+            if previous['body_hash'] != expected or _loads(previous['payload_json']) != {'inode': predecessor}:
+                return
+        else:
+            evidence = _release_card_image(cur, publish['target_path'], predecessor, expected,
+                                           exclude=publish['tx_id'], require_creation=True)
+            if evidence is False:
+                cur.execute('INSERT INTO suppressions(kind, key, body_hash, payload_json, updated_ns) '
+                            'VALUES(?, ?, ?, ?, ?)', (UNOWNED_CARD_KIND, key, expected, '{}', now))
+            if evidence is not True:
+                return
     cur.execute(
         'INSERT INTO suppressions(kind, key, body_hash, payload_json, updated_ns) VALUES(?, ?, ?, ?, ?) '
         'ON CONFLICT(kind, key) DO UPDATE SET body_hash = excluded.body_hash, '

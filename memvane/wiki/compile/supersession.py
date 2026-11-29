@@ -440,8 +440,12 @@ def _settle_one(root: Path, selected, path: str, sha: str, payload: dict, open_t
         card = root / name
         try:
             text = card.read_text(encoding='utf-8')
-        except (OSError, UnicodeDecodeError):
+        except (FileNotFoundError, UnicodeDecodeError):
             text = ''
+        except OSError:
+            # A failed read supplies no review verdict. The outer cursor can
+            # advance past this attempt while its pending row stays intact.
+            return
         states.append('pass' if text and _current_verified(text, same_source, revision)
                       else 'wait' if name in open_targets else 'fail')
     if 'wait' in states:

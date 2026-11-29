@@ -129,7 +129,7 @@ class RetentionMixin:
         with self._write_tx() as cur:
             rows = cur.execute(
                 "SELECT s.key, s.body_hash, json_extract(s.payload_json, '$.scope.source[1]') AS path, "
-                "COALESCE((SELECT MAX(CASE WHEN revision = s.body_hash THEN 2 WHEN revision IS NULL THEN 1 ELSE 0 END) "
+                "COALESCE((SELECT MAX(CASE WHEN revision = s.body_hash THEN 2 ELSE 1 END) "
                 "FROM (SELECT COALESCE(json_extract(c.payload_json, '$._processedContentRevision'), "
                 "json_extract(c.payload_json, '$.contentRevision')) AS revision "
                 "FROM compile_jobs AS c WHERE c.state IN ('queued', 'claimed', 'deferred') "
@@ -145,8 +145,8 @@ class RetentionMixin:
             gone = []
             for row in rows:
                 if row['reference'] == 1:
-                    # A new or recovered job may have no stored revision yet.
-                    # Keep its answer if this read fails or still matches it.
+                    # Active jobs read the source again. Their queued observation
+                    # can be absent or stale in either direction.
                     current = source_sha(row['path'])
                     if current is None or current == row['body_hash']:
                         continue

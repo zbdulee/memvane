@@ -305,6 +305,108 @@ class AgePrune(FixtureCase):
         page.write_bytes(original)
         self.assertEqual((retire(), len(self.archived()), self.calls('extract')), ('retired', 2, 1))
 
+    def released_card(self):
+        rel = 'docs/source.md'
+        source = self.project.write_note(rel, 'The released writer created this decision.\n')
+        args = (self.root, json.dumps(self.config), json.dumps(self.bound))
+        self.assertEqual(self.released('v1.1.6', 'tagged_superseded_cards.py',
+                                       *args, '--verify', 'Release Card')['verified'], 1)
+        return rel, source, self.path('release-card')
+
+    def expire_publish_transactions_in_release(self, expected):
+        result = self.released('v1.1.6', 'tagged_retirement.py', self.root, json.dumps(self.config),
+                               json.dumps(self.bound), 'retain', wall_time.time() + 31 * 86_400)
+        self.assertEqual(result['terminal']['publishTxns'], expected)
+
+    def test_release_edit_carried_by_current_writer_stays_owned_by_editor(self):
+        rel, source, page = self.released_card()
+        page.write_bytes(page.read_bytes().replace(b'title: "Release Card"', b'title: "Owner title"', 1))
+        source.write_text('The current writer updates the released decision.\n', encoding='utf-8')
+        self.assertEqual(self.compile(rel, 'Release Card')[0][:2], (True, False))
+        self.run_verify()
+        live = page.read_bytes()
+        self.assertIn(b'Owner title', live)
+        key = page.relative_to(self.root).as_posix()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertIsNotNone(store.get_suppression('unowned_card', key))
+            self.assertIsNone(store.get_suppression('card_image', key))
+
+        self.expire_publish_transactions_in_release(3)
+        sha = self.project.revision(source)['sha256']
+        source.unlink()
+        result = lifecycle.retire_deleted_source(self.root, self.config, self.bound, self.project.raw_name, rel, sha)
+        self.assertEqual((result['state'], page.read_bytes(), self.archived()), ('held_ownership', live, []))
+
+        source.write_text('A third revision uses a different title.\n', encoding='utf-8')
+        self.assertEqual(self.compile(rel, 'New Header')[0][:2], (True, False))
+        self.run_verify()
+        self.fake.calls.clear()
+        self.assertEqual(supersession.settle(self.root, self.bound), 0)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            row = store.get_suppression('supersession', rel)['payload']
+        self.assertEqual((row['outcome'], row['heldCards']), ('held_ownership', ['concepts/release-card.md']))
+        self.assertEqual((page.read_bytes(), self.archived()), (live, []))
+        self.assertEqual((self.calls('extract'), self.calls('verify')), (0, 0))
+
+        page.unlink()
+        source.write_text('A fresh revision recreates the removed card.\n', encoding='utf-8')
+        self.assertEqual(self.compile(rel, 'Release Card')[0][:2], (True, False))
+        self.run_verify()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertIsNone(store.get_suppression('unowned_card', key))
+            self.assertIsNotNone(store.get_suppression('card_image', key))
+        self.assertNotIn(b'Owner title', page.read_bytes())
+
+    def test_release_edit_mismatch_is_committed_when_the_publish_recovers(self):
+        rel, source, page = self.released_card()
+        page.write_bytes(page.read_bytes().replace(b'title: "Release Card"', b'title: "Owner title"', 1))
+        source.write_text('A replacement exchanges the edited released card.\n', encoding='utf-8')
+        self.assertEqual(self.compile(rel, 'Release Card')[0][:2], (True, False))
+        key = page.relative_to(self.root).as_posix()
+        parent_inode = page.parent.stat().st_ino
+        source_sha = self.project.revision(source)['sha256'].encode()
+        fsync = os.fsync
+
+        def stop_after_exchange(fd):
+            if os.fstat(fd).st_ino == parent_inode and source_sha in page.read_bytes():
+                raise OSError('temporary directory fsync failure after exchange')
+            fsync(fd)
+
+        stamp = datetime.combine(self.verified_on, time(), timezone.utc)
+        with mock.patch.object(os, 'fsync', stop_after_exchange):
+            self.assertEqual(verify.run(self.root, self.config, self.config['compile'], now=stamp)['processed'], 0)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(len(store.open_publish_txns()), 1)
+            self.assertIsNone(store.get_suppression('unowned_card', key))
+        recovered, = pipeline.recover_publishes(self.root, self.wiki)
+        self.assertEqual(recovered.state, 'published')
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.open_publish_txns(), [])
+            self.assertIsNotNone(store.get_suppression('unowned_card', key))
+        self.run_verify()
+        self.assertEqual((self.calls('extract'), self.calls('verify')), (1, 1))
+        self.expire_publish_transactions_in_release(3)
+        sha = self.project.revision(source)['sha256']
+        source.unlink()
+        result = lifecycle.retire_deleted_source(self.root, self.config, self.bound, self.project.raw_name, rel, sha)
+        self.assertEqual((result['state'], page.exists(), self.archived()), ('held_ownership', True, []))
+
+    def test_update_after_release_evidence_expires_can_still_be_archived(self):
+        rel, source, page = self.released_card()
+        self.expire_publish_transactions_in_release(2)
+        source.write_text('The current writer updates a card with no retained history.\n', encoding='utf-8')
+        self.assertEqual(self.compile(rel, 'Release Card')[0][:2], (True, False))
+        self.run_verify()
+        key = page.relative_to(self.root).as_posix()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertIsNone(store.get_suppression('unowned_card', key))
+            self.assertIsNone(store.get_suppression('card_image', key))
+        self.expire_publish_transactions_in_release(1)
+        sha = self.project.revision(source)['sha256']
+        source.unlink()
+        result = lifecycle.retire_deleted_source(self.root, self.config, self.bound, self.project.raw_name, rel, sha)
+        self.assertEqual((result['state'], page.exists(), len(self.archived())), ('retired', False, 2))
+
     def pending_supersessions(self, *, released=True):
         first, second = 'docs/source.md', 'docs/z-source.md'
         self.project.write_note(first, 'Old source for the first pending attempt.\n')
@@ -330,6 +432,28 @@ class AgePrune(FixtureCase):
 
         self.assertEqual([row['outcome'] for row in states()], ['pending', 'pending'])
         return states
+
+    def test_transient_replacement_read_leaves_pending_supersession_and_advances_cursor(self):
+        states = self.pending_supersessions(released=False)
+        replacement = self.path('new-header-a')
+        read_text = Path.read_text
+        self.fake.calls.clear()
+
+        def read(path, *args, **kwargs):
+            if path == replacement:
+                raise OSError('temporary replacement read failure')
+            return read_text(path, *args, **kwargs)
+
+        with mock.patch.object(Path, 'read_text', read):
+            self.assertEqual(supersession.settle(self.root, self.bound), 1)
+        self.assertEqual([row['outcome'] for row in states()], ['pending', 'retired'])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.meta_get(supersession.SETTLE_CURSOR), 'docs/z-source.md')
+        self.assertEqual(self.cards(), ['legacy-topic', 'new-header-a', 'new-header-b'])
+        self.assertEqual(supersession.settle(self.root, self.bound), 1)
+        self.assertEqual([row['outcome'] for row in states()], ['retired', 'retired'])
+        self.assertEqual((self.cards(), len(self.archived())), (['new-header-a', 'new-header-b'], 4))
+        self.assertEqual((self.calls('extract'), self.calls('verify')), (0, 0))
 
     def test_supersession_budget_one_rotates_past_a_transient_archive_failure(self):
         from memvane.wiki.compile import selected_execution
@@ -845,6 +969,40 @@ class AgePrune(FixtureCase):
         self.assertEqual((retire()['state'], self.cards(), len(self.archived())),
                          ('retired', ['independent'], 2))
 
+    def test_shared_retirement_rechecks_coverage_and_absence_after_archive(self):
+        retire = self.shared_coverage_fixture()
+        self.run_verify()
+        shared = self.path('shared-coverage')
+        live = self.root / 'docs/live.md'
+        deleted = self.root / 'docs/deleted.md'
+        live_bytes = live.read_bytes()
+        original = shared.read_bytes()
+        archive_card = wiki_source_retire.archive_card
+        self.fake.calls.clear()
+
+        def archive_then_edit(path, text):
+            def write(*args):
+                result = archive_card(*args)
+                if result:
+                    path.write_text(text, encoding='utf-8')
+                return result
+            return write
+
+        for path, expected in ((live, 'shared_pending'), (deleted, 'source_reappeared')):
+            with self.subTest(path=path):
+                with mock.patch.object(wiki_source_retire, 'archive_card',
+                                       side_effect=archive_then_edit(path, 'Edit during archive I/O.\n')):
+                    self.assertEqual(retire()['state'], expected)
+                self.assertEqual(shared.read_bytes(), original)
+                self.assertEqual(len(self.archived()), 2)
+                live.write_bytes(live_bytes)
+                deleted.unlink(missing_ok=True)
+
+        self.assertEqual((retire()['state'], self.cards(), len(self.archived())),
+                         ('retired', ['independent'], 2))
+        self.assertEqual(next(path for path in self.archived() if path.suffix == '.md').read_bytes(), original)
+        self.assertEqual((self.calls('extract'), self.calls('verify')), (0, 0))
+
     def test_shared_coverage_rechecks_a_forged_positive_before_archive(self):
         from memvane.wiki.card import api as cards
         retire = self.shared_coverage_fixture()
@@ -1155,6 +1313,58 @@ class AgePrune(FixtureCase):
             store.prune_terminal(wall_time.time_ns() + 31 * 86400 * 10**9)
         self.assertEqual(self.run_compile_queue()['remaining'], 0)
         self.assertEqual((self.calls('extract'), self.open_rows()), (1, ['topic-0']))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.suppressions('capacity_answer'), {})
+
+    def test_capacity_answer_survives_a_stale_queue_observation_and_checkout_deferral(self):
+        from memvane.store import types as store_types
+        self.cards_of(2)
+        rel = 'docs/topic-0.md'
+        source = self.project.write_note(rel, 'Revision A needs additional details.\n')
+        original = source.read_bytes()
+        sha = self.project.revision(source)['sha256']
+        answer = [{'title': 'Topic 0', 'summary': 'Additional considerations in this durable decision. ' * 12}]
+        self.answers[:] = [answer, answer]
+        changed = {self.project.raw_name: {'root': str(self.root), 'created': [], 'updated': [rel]}}
+        size = sum(path.stat().st_size for path in self.wiki.glob('*/*.md'))
+        queue = self.root / '.memvane/compile/source-queue.jsonl'
+        args = SimpleNamespace(json=True, flush_all=True)
+
+        def enqueue():
+            plan = intake.enqueue_changed_sources(str(self.root), self.config, changed, engine='claude')
+            self.assertEqual(plan['queued'], 1, plan)
+
+        enqueue()
+        with mock.patch.object(store_types, 'MAX_WIKI_BYTES', size):
+            self.assertEqual(self.run_compile_queue()['remaining'], 1)
+        source.write_text('Revision B is observed while A is waiting.\n', encoding='utf-8')
+        enqueue()
+        observed, = self.queue_rows()
+        self.assertEqual(observed['contentRevision'], self.project.revision(source)['sha256'])
+        self.assertNotEqual(observed['contentRevision'], sha)
+        self.assertNotIn('_processedContentRevision', observed)
+        source.write_bytes(original)
+
+        open_path = Path.open
+
+        def unreadable(path, *args, **kwargs):
+            if path == source:
+                raise OSError('temporary source read failure')
+            return open_path(path, *args, **kwargs)
+
+        for read in (open_path, unreadable):
+            with mock.patch.object(workspace, 'schema3_checkout', side_effect=OSError('checkout deferred')), \
+                    mock.patch.object(Path, 'open', read), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(worker._main_locked(args, self.root, self.config, self.config['compile'],
+                                                    queue, self.bound), 0)
+            remaining, = self.queue_rows()
+            self.assertEqual(remaining['contentRevision'], observed['contentRevision'])
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                self.assertEqual(list(store.suppressions('capacity_answer').values()), [sha])
+
+        self.assertEqual(self.run_compile_queue()['remaining'], 0)
+        self.assertEqual((self.calls('extract'), self.open_rows(), len(self.archived())), (1, ['topic-0'], 0))
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             self.assertEqual(store.suppressions('capacity_answer'), {})
 

@@ -449,10 +449,21 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
                 return {'state': 'shared_pending', 'survivors': sorted(survivors)}
             if not archive_card(root, card, text, prior_hash):
                 return {'state': 'blocked', 'survivors': []}
+            # Archive I/O can overlap edits outside the wiki mutation lock.
+            if not _coverage_still_valid(root, evidence):
+                return {'state': 'shared_pending', 'survivors': sorted(survivors)}
             after = card.lstat()
             if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
                     after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
                 return {'state': 'blocked', 'survivors': []}
+            try:
+                source.lstat()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                return {'state': 'blocked', 'survivors': []}
+            else:
+                return {'state': 'source_reappeared', 'survivors': []}
             card.unlink()
             directory = os.open(card.parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
             try:

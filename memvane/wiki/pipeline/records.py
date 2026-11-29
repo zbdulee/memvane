@@ -13,9 +13,9 @@ import sqlite3
 import time
 
 from memvane.kernel import cooldown as kernel_cooldown
-from memvane.wiki.pipeline.types import (AUDIT_KINDS, CARD_IMAGE_KIND, COOLDOWN_SCOPES, GLOBAL_COOLDOWN_KEY, PipelineError,
-                                         PRUNED_REVISION_KIND,
-                                         UNATTRIBUTED_COOLDOWN_KEY)
+from memvane.wiki.pipeline.types import (AUDIT_KINDS, CARD_IMAGE_KIND, COOLDOWN_SCOPES, GLOBAL_COOLDOWN_KEY,
+                                         PRUNED_REVISION_KIND, UNATTRIBUTED_COOLDOWN_KEY, UNOWNED_CARD_KIND,
+                                         PipelineError)
 
 
 def _text(value):
@@ -117,7 +117,10 @@ def _retirement_image_allows(project_root, wiki_root, card, text, *, store=None)
             return True
         with ledger:
             return _retirement_image_allows(project_root, wiki_root, card, text, store=ledger)
-    row = store.get_suppression(CARD_IMAGE_KIND, card.relative_to(project_root).as_posix())
+    key = card.relative_to(project_root).as_posix()
+    if store.get_suppression(UNOWNED_CARD_KIND, key) is not None:
+        return False
+    row = store.get_suppression(CARD_IMAGE_KIND, key)
     inode = card.lstat().st_ino
     digest = _image_digest(text)
     if row is not None:
