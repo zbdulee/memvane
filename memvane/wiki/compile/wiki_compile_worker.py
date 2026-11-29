@@ -948,6 +948,14 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         # A superseding unmarked edit has no authority to resume the old answer.
         frozen = None
         continuing = False
+    capacity_queue = None
+    if selected_route is not None and job.get('initialBackfill') is None:
+        compile_dir = qmd_config.compile_dir(root)
+        if compile_dir is not None:
+            capacity_queue = compile_dir / Path(DEFAULT_SOURCE_QUEUE).name
+            if compile_dir.is_dir():
+                frozen = backfill_work.CapacityWork.open(capacity_queue, job, source_revision, resume_only=True)
+            continuing = frozen is not None
     max_chars = int(compile_cfg.get("maxSourceChars", 12000) or 12000)
     bounded = decode_source_bounded(source_bytes, max_chars)
     if bounded is None:
@@ -970,14 +978,14 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
                                       bound_pending, cpath)
         if reuse is not None:
             return reuse
-        if _capacity_deferred(selected_route, source_revision, job, cpath):
-            return False, True, []
+    if selected_route is not None and _capacity_deferred(selected_route, source_revision, job, cpath):
+        return False, True, []
 
     extractor = compile_cfg.get("extractor") if isinstance(compile_cfg.get("extractor"), dict) else {}
     # 폴백은 settings_types.DEFAULT_CONFIG["compile"]["extractor"]["timeout"]와 같아야 한다.
     _default_timeout = settings_types.DEFAULT_CONFIG["compile"]["extractor"]["timeout"]
     timeout = int(extractor.get("timeout", _default_timeout) or _default_timeout)
-    engine = job.get("engine", settings_types.UNKNOWN_ENGINE)
+    engine = frozen.state['engine'] if continuing else job.get("engine", settings_types.UNKNOWN_ENGINE)
     engines = generation_engine_order(engine)
     prior_attempts = []
     receipt = job.get('_fallbackAttempts')
@@ -1001,10 +1009,10 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         else:
             job.pop('_fallbackAttempts', None)  # New bytes are a new extraction cycle.
     available = [(name, resolve_extractor_argv(compile_cfg, name)) for name in engines]
-    if len(engines) == 1 and available[0][1] is None:
+    if not continuing and len(engines) == 1 and available[0][1] is None:
         cpath.append(bounded_failure("needs_extractor", job, "missing_extractor"))
         return (False, True, []) if selected_route is not None else (True, False, [])
-    if cooldown_active(root):
+    if not continuing and cooldown_active(root):
         cpath.append(bounded_failure("needs_extractor", job, "cooldown_active"))
         return False, True, []
 
@@ -1043,10 +1051,10 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     extracted, reason, returncode = None, 'missing_extractor', 127
     attempts = list(prior_attempts)
     for attempt_engine, attempt_argv in available:
-        if attempt_argv is None or attempt_engine in prior_attempts:
+        cached = continuing and attempt_engine == frozen.state['engine']
+        if not cached and (attempt_argv is None or attempt_engine in prior_attempts):
             continue
         budget = _EXTRACTOR_BUDGET.get()
-        cached = continuing and attempt_engine == frozen.state['engine']
         if continuing and not cached:
             continue
         if budget is not None and not cached:
@@ -1138,6 +1146,10 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     max_cards = max(1, min(
         int(budget_of(compile_cfg).get("cardsPerSource", 10) or 10), settings_types.MAX_CARDS_PER_SOURCE
     ))
+    if frozen is None and capacity_queue is not None and capacity.BUDGET in job:
+        if qmd_config.compile_dir(root, create=True) != capacity_queue.parent:
+            return False, True, []
+        frozen = backfill_work.CapacityWork.open(capacity_queue, job, source_revision, resume_only=False)
     if frozen is not None:
         # Persist the complete answer before the first writer can change a card.
         extracted = frozen.prepare(extracted, engine)
@@ -1145,6 +1157,7 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     superseding = supersession.Outcomes(root, source_revision, candidates, max_cards)
     candidates = _bounded_candidates(candidates, max_cards, job, cpath)
     failed_compile = False
+    capacity_wait = False
     refresh_complete = bool(candidates)
     extracted_qmd = extracted.get("_qmd") if isinstance(extracted, dict) else None
     verify_targets: list[str] = []
@@ -1163,11 +1176,13 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         split falls back to the original card) instead of the job's
         ``partialCompile`` retry.
         """
-        nonlocal failed_compile, refresh_complete
+        nonlocal failed_compile, refresh_complete, capacity_wait
         written = 0
         refused: list[dict] = []
         outcomes: list[str] = []
         for index, candidate in enumerate(round_candidates):
+            if capacity_wait and not check:
+                break
             if not isinstance(candidate, dict):
                 outcomes.append("rejected")
                 if not check:
@@ -1243,6 +1258,9 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
             action = result.get("action") if isinstance(result, dict) else None
             outcomes.append("written" if action in ("created", "updated")
                             else action if isinstance(action, str) else "rejected")
+            if action == 'capacity-deferred':
+                capacity_wait = True
+                break
             if isinstance(result, dict) and result.get("action") == "split-required":
                 # Over the card budget and not written yet: the one split
                 # re-prompt below replaces it, or it is written as it is.
@@ -1285,10 +1303,10 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     # the budget is not something a smaller summary fixes, so it is written now.
     manual = [card for card in refused if card.get("reason") == "manual_section_over_budget"]
     splittable = [card for card in refused if card not in manual]
-    if manual:
+    if manual and not capacity_wait:
         compile_round([card["_candidate"] for card in manual], extracted_qmd,
                       final_reason="manual_section_over_budget")
-    if splittable:
+    if splittable and not capacity_wait:
         # cardsPerSource covers both answers: the split gets only the slots
         # the first answer did not use for cards that reached the writer.
         used = len(candidates) - len(splittable)
@@ -1296,8 +1314,13 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
                 root, job, cpath, splittable, compile_round, extracted_qmd,
                 payload=payload, argv=argv, timeout=timeout, src=src,
                 source_revision=source_revision, selected_route=selected_route,
-                rel=rel, max_cards=max(0, max_cards - used)):
+                rel=rel, max_cards=max(0, max_cards - used), work=frozen,
+                allow_extraction=not continuing):
             return False, True, verify_targets
+    if capacity_wait:
+        job[capacity.HOLD] = True
+        cpath.append(bounded_failure('deferred', job, capacity.NEAR))
+        return False, True, verify_targets
     if failed_compile:
         cpath.append(bounded_failure("compile_failed", job, "writer_rejected"))
         # Kept for retry with a marker: a card from this run may get verified
@@ -1305,7 +1328,14 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         job["partialCompile"] = True
         return False, True, verify_targets
     supersession.record_after(root, job, source_revision, selected_route, cpath, superseding, source_truncated)
-    return _finish_refresh(root, refresh_complete, bound_pending, source_revision, verify_targets)
+    result = _finish_refresh(root, refresh_complete, bound_pending, source_revision, verify_targets)
+    if isinstance(frozen, backfill_work.CapacityWork) and not result[1]:
+        budget = _EXTRACTOR_BUDGET.get()
+        if budget is None:
+            frozen.settled()
+        else:
+            budget.setdefault('capacityCompleted', {})[frozen.key] = frozen
+    return result
 
 
 def _finish_refresh(root, refresh_complete, bound_pending, source_revision, verify_targets):
@@ -1342,7 +1372,7 @@ def _split_clean(outcomes: list[str], expected: str) -> bool:
 def _split_over_budget(root: Path, job: dict, cpath, splittable: list[dict],
                        compile_round, extracted_qmd, *, payload: dict, argv: list[str],
                        timeout: int, src: Path, source_revision: dict, selected_route,
-                       rel: str, max_cards: int) -> bool:
+                       rel: str, max_cards: int, work=None, allow_extraction=True) -> bool:
     """One split re-prompt for cards the writer held back as over budget; best effort.
 
     At most one more paid extraction, counted against the run's extractor budget,
@@ -1363,22 +1393,28 @@ def _split_over_budget(root: Path, job: dict, cpath, splittable: list[dict],
     written = parts = 0
     split_reason = None
     budget = _EXTRACTOR_BUDGET.get()
-    if budget is not None and budget['remaining'] <= 0:
-        split_reason = 'extractor_budget_exhausted'
-    elif max_cards <= 0:
+    cached_split = work.split_answer() if work is not None else None
+    if max_cards <= 0:
         split_reason = 'cards_per_source_cap'
+    elif cached_split is None and (not allow_extraction or (budget is not None and budget['remaining'] <= 0)):
+        split_reason = 'extractor_budget_exhausted'
     else:
-        if budget is not None:
-            budget['remaining'] -= 1
-        split_payload = {**payload, 'split': {'cards': [
-            {k: v for k, v in card.items() if k != '_candidate'} for card in splittable[:20]]}}
-        extracted, split_reason, _ = run_extractor(argv, split_payload, timeout, root)
+        if cached_split is None:
+            if budget is not None:
+                budget['remaining'] -= 1
+            split_payload = {**payload, 'split': {'cards': [
+                {k: v for k, v in card.items() if k != '_candidate'} for card in splittable[:20]]}}
+            extracted, split_reason, _ = run_extractor(argv, split_payload, timeout, root)
+        else:
+            extracted, split_reason = cached_split
         wiki_selected_laya.recheck(selected_route)
         freshness, _ = wiki_freshness.compare_revision(src, source_revision)
         if freshness != wiki_markers.FRESH:
             cpath.append(bounded_failure(
                 'extractor_failed', job, 'source_changed_during_extract'))
             return False
+        if work is not None and cached_split is None:
+            work.remember_split(extracted, split_reason)
         candidates = extracted.get('candidates') if isinstance(extracted, dict) else None
         if split_reason is None and not isinstance(candidates, list):
             split_reason = 'missing_candidates'
@@ -1785,6 +1821,15 @@ def _claim_frozen_work(queue, claimed, rows, frozen_items):
     return claimed, jobs
 
 
+def _dedup_source_batch(rows, frozen_jobs):
+    if not frozen_jobs:
+        return dedup_jobs(rows)[0]
+    # Each frozen occurrence keeps its original checkout, trigger and sibling binding.
+    kept, _ = dedup_jobs([(text, job) for text, job in rows if text not in frozen_jobs])
+    kept.extend((text, job) for text, job in rows if text in frozen_jobs)
+    return kept
+
+
 def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
                  selected_route) -> int:
     recover_pending_refreshes(root, config, queue)
@@ -1829,12 +1874,7 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
     stale_dropped = len(stale)
     stale_lines = [raw for raw, _ in stale]
     malformed = preserved + [raw for raw, job in rows if job is None]
-    if frozen_jobs:
-        # Each frozen occurrence keeps its original checkout, trigger and sibling binding.
-        kept, _ = dedup_jobs([(text, job) for text, job in rows if text not in frozen_jobs])
-        kept.extend((text, job) for text, job in rows if text in frozen_jobs)
-    else:
-        kept, _ = dedup_jobs(rows)
+    kept = _dedup_source_batch(rows, frozen_jobs)
 
     if not batch_ready(kept, idle_seconds, max_items, args.flush_all):
         # not ready: re-queue the deduped jobs (and malformed) and exit
@@ -1905,6 +1945,7 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
                 processed_count += 1
             verify_targets.extend(queued)
             if preserve:
+                job.pop(capacity.BUDGET, None)
                 proof_moved |= proof_progress.count(job.get('_sourceProofRetry')) > proof_before
                 if raw_line in frozen_jobs:
                     job['engine'] = frozen_jobs[raw_line].binding['sourceJob'].get('engine')
@@ -1916,6 +1957,9 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
     finally:
         _commit_source_claim(queue, claimed, remaining, selected_route,
                              stale_lines=stale_lines, snapshot=original_rows)
+    for work in attempt_budget.get('capacityCompleted', {}).values():
+        if not work.pending_in(remaining):
+            work.settled()
     _run_verify_pass(root, config, compile_cfg, produced_targets=verify_targets)
     if attempt_budget.get('deferred') and remaining and selected_route is not None:
         # Re-offer the existing kind for extractor-budget continuation. Whether the

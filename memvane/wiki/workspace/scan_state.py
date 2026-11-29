@@ -5,6 +5,7 @@ module imports only the standard library.
 """
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 
@@ -29,8 +30,13 @@ def read_state(path):
     try:
         with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
-        return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError):
+        if not isinstance(data, dict):
+            raise ValueError("expected a JSON object")
+        return data
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError) as exc:
+        logging.getLogger(__name__).warning("scan state %s discarded (%s)", Path(path).name, type(exc).__name__)
         return {}
 
 

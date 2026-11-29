@@ -72,6 +72,21 @@ def remember_card_image(cur, image: tuple[str, int | None], publish, now: int) -
 
 
 class DecisionLedgerMixin:
+    def release_card_image_matches(self, target, inode, digest) -> bool:
+        """Prove a retained chain of releases' product writes, starting at creation."""
+        rows = self._conn.execute(
+            "SELECT temp_ino, temp_sha, expected_target_sha FROM publish_txns "
+            "WHERE state = 'published' AND target_path = ? ORDER BY updated_ns DESC, tx_id DESC",
+            (target,),
+        )
+        for index, row in enumerate(rows):
+            if row['temp_sha'] != digest or (index == 0 and row['temp_ino'] != inode):
+                return False
+            digest = row['expected_target_sha']
+            if digest is None:
+                return True
+        return False
+
     def import_v1_ledgers(self, manifest: list[tuple[str, dict]], verify_skips: list[dict],
                           dedup_skips: list[dict], marker: str, *, reviews: list[dict] = (),
                           extra_markers: tuple[str, ...] = ()) -> dict:
@@ -232,8 +247,16 @@ class DecisionLedgerMixin:
         return {'state': _loads(row['state_json'], {}), 'raw': bytes(row['raw_blob']),
                 'image': bytes(row['image_blob']) if row['image_blob'] is not None else None}
 
+    def backfill_checkpoint_bindings(self, cohort: list) -> list:
+        """Find legacy binding keys for a cohort, paid answers before empty claims."""
+        return [(row['binding_digest'], _loads(row['binding'], {})) for row in self._conn.execute(
+            "SELECT binding_digest, json_extract(state_json, '$.binding') AS binding "
+            "FROM backfill_checkpoints WHERE json_extract(state_json, '$.binding.cohort') = ? "
+            "ORDER BY image_blob IS NULL, updated_ns DESC, binding_digest",
+            (_dumps(cohort),))]
+
     def put_backfill_checkpoint(self, binding_digest: str, state: dict, raw: bytes,
-                                image: bytes | None = None) -> None:
+                                image: bytes | None = None, *, superseded=()) -> None:
         """Insert or replace one checkpoint; state and answer change in one transaction."""
         with self._write_tx() as cur:
             cur.execute(
@@ -242,6 +265,9 @@ class DecisionLedgerMixin:
                 'raw_blob = excluded.raw_blob, image_blob = excluded.image_blob, updated_ns = excluded.updated_ns',
                 (binding_digest, _dumps(state), raw, image, time.time_ns()),
             )
+            if superseded:
+                cur.executemany('DELETE FROM backfill_checkpoints WHERE binding_digest = ?',
+                                ((old,) for old in superseded))
 
     def delete_backfill_checkpoint(self, binding_digest: str) -> bool:
         with self._write_tx() as cur:

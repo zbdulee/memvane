@@ -27,7 +27,7 @@ from memvane.wiki.compile import supersession, wiki_compile as writer, wiki_comp
 from memvane.wiki.compile.tests.release_tags import archived_tag
 from memvane.wiki.intake import api as intake
 from memvane.wiki.lifecycle import api as lifecycle, types as lifecycle_types
-from memvane.wiki.lifecycle import wiki_source_retire
+from memvane.wiki.lifecycle import wiki_prune, wiki_source_retire
 from memvane.wiki.pipeline import api as pipeline
 from memvane.wiki.verify import api as verify
 from memvane.wiki.workspace import api as workspace
@@ -90,6 +90,9 @@ class AgePrune(FixtureCase):
                      mock.patch.object(lifecycle_types, 'PRUNE_CARD_LIMIT', 4)):
             item.start()
             self.addCleanup(item.stop)
+        self.prune_override = mock.patch.object(wiki_prune, 'ENABLED', True, create=True)
+        self.prune_override.start()
+        self.addCleanup(self.prune_override.stop)
 
     # -- writers -------------------------------------------------------------------------------
     def write(self, root, candidate, final_reason=None, check=False):
@@ -193,6 +196,60 @@ class AgePrune(FixtureCase):
         return sorted((self.root / '.memvane/compile/retired-wiki').glob('*'))
 
     # -- the real limits -----------------------------------------------------------------------
+    def test_disabled_age_prune_preserves_10001_cards_and_writes_no_prune_state(self):
+        self.prune_override.stop()
+        self.cards_of(1)
+        card = self.path('topic-0')
+        for index in range(10_000):
+            shutil.copyfile(card, card.with_name(f'topic-copy-{index:05}.md'))
+        with mock.patch.object(lifecycle_types, 'PRUNE_CARD_LIMIT', 10_000):
+            preview = lifecycle.dry_run(str(self.root), now=BASE + timedelta(days=731))
+            result = self.lifecycle(731)
+        self.assertEqual((result['cards'], result['pruned'], len(self.cards())), (10_001, 0, 10_001))
+        self.assertEqual((preview['prune']['enabled'], preview['prune']['candidates'],
+                          preview['prune']['wouldDelete']), (False, 1, 0))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            for kind in ('prune_intent', 'pruned_revision', 'verify'):
+                self.assertEqual(len(store.suppressions(kind)), 0, kind)
+        self.assertEqual(list(workspace.state_dir().glob('*-wiki-prune-*.json')), [])
+
+    def test_invalid_utf8_census_recovers_and_finishes_lifecycle(self):
+        self.cards_of(1)
+        self.lifecycle(0)
+        path, = workspace.state_dir().glob('*-wiki-lifecycle.json')
+        path.write_bytes(path.read_bytes() + b'\xff')
+        with self.assertLogs(level='WARNING') as messages:
+            result = self.lifecycle(0)
+        self.assertTrue(result['census']['complete'])
+        self.assertEqual((result['cards'], result['retired']), (1, 0))
+        self.assertEqual(json.loads(path.read_text())['guardCensus']['seen'], 1)
+        self.assertIn('UnicodeDecodeError', ' '.join(messages.output))
+
+    def test_retirement_accepts_verified_cards_written_by_all_three_releases(self):
+        for tag in ('v1.1.4', 'v1.1.5', 'v1.1.6'):
+            with self.subTest(tag=tag):
+                rel = 'docs/source.md'
+                source = self.project.write_note(rel, f'Durable product migration for {tag}.\n')
+                revision = self.project.revision(source)
+                title = f'Release Card {tag[-1]}'
+                args = (self.root, json.dumps(self.config), json.dumps(self.bound))
+                outcome = self.released(tag, 'tagged_superseded_cards.py', *args, '--verify', title)
+                self.assertEqual(outcome, {'actions': ['created'], 'verified': 1})
+                card = self.path(f'release-card-{tag[-1]}')
+                self.assertIn('status: verified', card.read_text())
+                self.assertEqual(self.open_rows(), [])
+                # The compatibility proof must cover title and body together.
+                original = card.read_bytes()
+                card.write_bytes(original.replace(title.encode(), b'Human title', 1))
+                source.unlink()
+                retire = lambda: lifecycle.retire_deleted_source(
+                    self.root, self.config, self.bound, self.project.raw_name, rel, revision['sha256'])
+                self.assertEqual(retire()['state'], 'held_ownership')
+                card.write_bytes(original)
+                self.assertEqual(retire()['state'], 'retired')
+                self.assertFalse(card.exists())
+                self.assertEqual(sum(path.suffix == '.md' for path in self.archived()), int(tag[-1]) - 3)
+
     def test_10001_writer_cards_prune_exactly_one_at_the_real_limit(self):
         self.cards_of(1)
         card = self.path('topic-0')
@@ -602,6 +659,45 @@ class AgePrune(FixtureCase):
         self.assertEqual((result['state'], len(self.cards()),
                           sum(path.suffix == '.md' for path in self.archived())), ('retired', 4, 1))
 
+    def test_shared_coverage_keeps_progress_across_repeated_deadlines(self):
+        from memvane.wiki.card import api as cards
+        self.cards_of(1, verify=False)
+        deleted, live = 'docs/deleted.md', 'docs/live.md'
+        for rel in (deleted, live):
+            self.project.write_note(rel, 'A durable decision still needs coverage.\n')
+        revisions = [self.project.revision(self.root / rel) for rel in (deleted, live)]
+        refs = [{name: item[name] for name in ('kind', 'path', 'collection')} for item in revisions]
+        self.assertEqual(self.write(self.root, {
+            'title': 'Shared coverage', 'summary': 'A decision spanning two notes.',
+            'sources': refs, 'authoritativeSources': refs, 'sourceRevisions': revisions,
+            'engine': 'claude', 'trigger': 'post_tool_source',
+        })['action'], 'created')
+        page = self.path('shared-coverage')
+        second = page.relative_to(self.wiki).with_name('shared-coverage-second.md')
+        self.assertEqual(pipeline.publish_card(self.root, self.wiki, second, page.read_bytes()).state, 'published')
+        for name in ('Independent A', 'Independent B'):
+            self.direct(live, name, trigger='session_start_source')
+        (self.root / deleted).unlink()
+        verify_row = cards.verified_wiki_row
+        seen = []
+        for _ in range(3):
+            checked = []
+
+            def verify_candidate(row, *args, **kwargs):
+                checked.append(row['path'])
+                return verify_row(row, *args, **kwargs)
+
+            clock = SimpleNamespace(monotonic=lambda: 1.0 if checked else 0.0)
+            with mock.patch.object(wiki_source_retire, 'time', clock), \
+                    mock.patch.object(cards, 'verified_wiki_row', side_effect=verify_candidate):
+                result = lifecycle.retire_deleted_source(
+                    self.root, self.config, self.bound, self.project.raw_name, deleted,
+                    revisions[0]['sha256'], deadline=0.5)
+            seen.extend(checked)
+        self.assertEqual([Path(rel).stem for rel in seen], ['independent-a', 'independent-b'])
+        self.assertEqual(result, {'state': 'shared_pending', 'survivors': [(self.project.raw_name, live)]})
+        self.assertEqual((len(self.cards()), self.archived()), (5, []))
+
     def test_age_census_advances_one_read_per_expired_run(self):
         self.cards_of(5, step=1)
         first = []
@@ -781,6 +877,97 @@ class AgePrune(FixtureCase):
             resumed, _ = self.compile('docs/uncompiled.md', 'Uncompiled')
         self.assertEqual((resumed[:2], self.calls('extract')), ((True, False), 1))
 
+    def run_compile_queue(self):
+        queue = self.root / '.memvane/compile/source-queue.jsonl'
+        with contextlib.redirect_stdout(io.StringIO()) as out, \
+                mock.patch.object(workspace, 'schema3_checkout', return_value=None), \
+                mock.patch.object(worker, '_run_verify_pass'):
+            self.assertEqual(worker._main_locked(SimpleNamespace(json=True, flush_all=True), self.root,
+                                                 self.config, self.config['compile'], queue, self.bound), 0)
+        return json.loads(out.getvalue().splitlines()[-1])
+
+    def test_byte_refusal_reuses_the_paid_answer_across_force_and_normal_jobs(self):
+        from memvane.store import types as store_types
+        self.cards_of(2)
+        rel = 'docs/topic-0.md'
+        self.project.write_note(rel, 'A new source revision needs additional details.\n')
+        answer = [{'title': 'Topic 0', 'summary': 'Additional considerations in this durable decision. ' * 12}]
+        self.answers.extend([answer] * 5)
+        size = sum(path.stat().st_size for path in self.wiki.glob('*/*.md'))
+        queue = self.root / '.memvane/compile/source-queue.jsonl'
+        with mock.patch.object(store_types, 'MAX_WIKI_BYTES', size):
+            for index in range(4):
+                new_job = self.job(rel)
+                if index:
+                    new_job['forceRecompile'] = True
+                intake.append_source_jobs(queue, [new_job])
+                self.assertTrue(self.queue_rows())
+                result = self.run_compile_queue()
+                self.assertGreater(result['remaining'], 0, (index, result, self.log()[-4:]))
+                self.assertTrue(any(job.get('_wikiCapacityHold') is True for job in self.queue_rows()))
+                self.assertEqual((self.calls('extract'), self.open_rows()), (1, []))
+                if index == 0:
+                    with pipeline.open_pipeline(self.root) as store:
+                        retention = store.prune_terminal(wall_time.time_ns() + 31 * 86_400 * 10**9)
+                    self.assertEqual(retention['backfillCheckpoints'], 0)
+        result = self.run_compile_queue()
+        self.assertEqual((result['remaining'], self.calls('extract')), (0, 1))
+        self.assertEqual(self.open_rows(), ['topic-0'])
+        self.assertEqual(len(self.cards()), 2)
+
+    def test_frozen_answer_survives_three_proof_timeouts_and_writer_retry(self):
+        self.check_frozen_writer_retry()
+
+    def test_frozen_retry_migrates_a_paid_checkpoint_from_the_old_binding(self):
+        from memvane.wiki.compile import backfill_work
+        current = getattr(backfill_work, '_source_binding', dict)
+
+        def legacy(job):
+            binding = current(job)
+            if '_sourceProofRetry' in job:
+                binding['_sourceProofRetry'] = job['_sourceProofRetry']
+            return binding
+
+        self.check_frozen_writer_retry(
+            lambda: mock.patch.object(backfill_work, '_source_binding', side_effect=legacy, create=True))
+
+    def check_frozen_writer_retry(self, patch_binding=contextlib.nullcontext):
+        from memvane.settings import api as settings
+        self.config['compile'].update(triggers=['post_sync_source', 'post_tool_source', 'session_start_source'],
+                                      mode='auto-wiki')
+        install = self.home / 'install'
+        install.mkdir(mode=0o700)
+        journal = install / 'journal.sqlite'
+        journal.touch()
+        self.decision.update(journalPath=str(journal), storePath=str(install / 'store.sqlite'))
+        rel = 'docs/frozen.md'
+        source = self.project.write_note(rel, 'A durable initial release decision.\n')
+        snapshot = {self.project.raw_name + '/' + rel: self.project.revision(source)['sha256']}
+        intake.seed_source_snapshot(self.decision, snapshot, generation='g1')
+        grant = intake.record_grant(self.decision, 'sync', engine='claude')
+        self.assertTrue(intake.activate_grant(self.decision, 'sync', grant))
+        found = {'config': self.config, 'projectRoot': str(self.root)}
+        with mock.patch.object(settings, 'find_project_config', return_value=found), \
+                mock.patch.object(settings, 'load_project_config', return_value=self.config):
+            intake.drain_after_sync(self.decision, intake.observe_grants(self.decision),
+                                    recheck=lambda: None, view_generation='g1', raw_snapshot=snapshot)
+        self.project.write_note('docs/sentinel.md', 'An unrelated wiki card.')
+        self.direct('docs/sentinel.md', 'Unrelated proof sentinel', trigger='session_start_source')
+        with mock.patch.object(worker, 'SELECTED_PROOF_SECONDS', -1000):
+            for _ in range(3):
+                report = self.run_compile_queue()
+                self.assertEqual((report['remaining'], self.calls('extract')), (1, 0))
+        self.answers.extend([[{'title': 'Frozen result', 'summary': 'Retained paid answer.'}]] * 2)
+        with mock.patch.object(worker, 'compile_candidate', return_value=None), patch_binding():
+            report = self.run_compile_queue()
+        self.assertEqual((report['remaining'], self.calls('extract')), (1, 1))
+        report = self.run_compile_queue()
+        self.assertEqual((report['remaining'], self.calls('extract')), (0, 1))
+        self.assertIn('frozen-result', self.cards())
+        with pipeline.open_pipeline(self.root) as store:
+            self.assertEqual(store.prune_terminal(wall_time.time_ns() + 31 * 86_400 * 10**9)
+                             ['backfillCheckpoints'], 0)
+
     def test_store_headroom_uses_only_paths_admitted_by_publication(self):
         self.cards_of(4)
         self.decision['recallSettings']['skipPaths'] = ['concepts/topic-0.md', 'concepts/topic-1.md']
@@ -809,8 +996,14 @@ class AgePrune(FixtureCase):
         with mock.patch.object(lifecycle_types, 'PRUNE_CARD_LIMIT', 5):
             self.assertEqual(self.lifecycle(5 + 731)['pruned'], 1)
         self.assertEqual(self.pruned(), ['old-alpha'])
+        self.prune_override.stop()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            counts = [len(store.suppressions(kind)) for kind in ('prune_intent', 'pruned_revision', 'verify')]
         result, reasons = self.compile('docs/old.md', 'Old Alpha', day=900)
         self.assertEqual((result[:2], reasons, self.calls('extract')), ((True, False), ['pruned_same_revision'], 0))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual([len(store.suppressions(kind)) for kind in ('prune_intent', 'pruned_revision', 'verify')],
+                             counts)
         self.assertNotIn('old-alpha', self.cards())
         self.answers.clear()
 

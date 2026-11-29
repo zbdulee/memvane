@@ -11,6 +11,7 @@ import json
 import sqlite3
 
 from memvane.kernel.atomic_rename import canonical_json_bytes
+from memvane.wiki.compile.capacity import BUDGET, HOLD
 
 LIMIT = 8 * 1024 * 1024
 STAGES = ('claimed', 'siblings')
@@ -20,9 +21,15 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def _store(queue):
+def _store(queue, *, readonly=False):
     from memvane.wiki.pipeline import api as pipeline
-    return pipeline.open_pipeline_dir(queue.parent)
+    return pipeline.open_pipeline_dir(queue.parent, readonly=readonly)
+
+
+def _source_binding(job):
+    return {key: value for key, value in job.items() if key not in (
+        'partialCompile', '_processedContentRevision', '_fallbackAttempts', '_requeue_count',
+        '_backfillSkipped', '_sourceProofRetry', HOLD, BUDGET)}
 
 
 class FrozenWork:
@@ -30,13 +37,27 @@ class FrozenWork:
 
     @classmethod
     def open(cls, queue, text, job, frozen_item, *, resume_only):
-        source_job = {key: value for key, value in job.items() if key not in (
-            'partialCompile', '_processedContentRevision', '_fallbackAttempts', '_requeue_count', '_backfillSkipped')}
+        source_job = _source_binding(job)
         binding = {'sourceJob': source_job, 'cohort': list(frozen_item)}
         key = digest(canonical_json_bytes(binding))
         try:
             with _store(queue) as store:
                 row = store.backfill_checkpoint(key)
+                aliases = [(old, old_binding) for old, old_binding in
+                           store.backfill_checkpoint_bindings(binding['cohort'])
+                           if old != key and isinstance(old_binding.get('sourceJob'), dict)
+                           and _source_binding(old_binding['sourceJob']) == source_job]
+                if aliases and (row is None or row['image'] is None):
+                    old, old_binding = aliases[0]
+                    work = cls(queue, old, text, old_binding, store.backfill_checkpoint(old), store)
+                    work.key, work.binding = key, binding
+                    work.state['binding'] = binding
+                    store.put_backfill_checkpoint(key, work.state, work.raw, work.image,
+                                                  superseded=[old for old, _ in aliases])
+                    return work
+                if aliases:
+                    store.put_backfill_checkpoint(key, row['state'], row['raw'], row['image'],
+                                                  superseded=[old for old, _ in aliases])
                 if row is None and resume_only:
                     return None
                 return cls(queue, key, text, binding, row, store)
@@ -66,7 +87,7 @@ class FrozenWork:
         else:
             self.raw = self.source
             self.state = {'version': 1, 'binding': binding, 'stage': 'claimed',
-                          'engine': binding['sourceJob'].get('engine'),
+                          'engine': binding['sourceJob'].get('engine', ''),
                           'rawLength': len(self.source), 'rawDigest': digest(self.source),
                           'results': {}, 'next': 'native_extractor'}
             store.put_backfill_checkpoint(self.key, self.state, self.raw)
@@ -99,6 +120,16 @@ class FrozenWork:
             raise OSError('frozen answer checksum mismatch')
         return json.loads(self.image)
 
+    def split_answer(self):
+        return self.state.get('splitAnswer')
+
+    def remember_split(self, extracted, reason):
+        if len(canonical_json_bytes([extracted, reason])) > LIMIT:
+            self.state['splitAnswer'] = [None, 'split_exceeds_pass_budget']
+        else:
+            self.state['splitAnswer'] = [extracted, reason]
+        self._save()
+
     def settled(self):
         # A settled item and a missing checkpoint open alike (resume_only: None; otherwise a
         # fresh claim), so the row goes at once.
@@ -117,3 +148,40 @@ class FrozenWork:
             self.state['results'][key] = result
             self._save()
         return result
+
+
+class CapacityWork(FrozenWork):
+    """An ordinary source revision's answer while publication is short on space."""
+
+    @classmethod
+    def open(cls, queue, job, revision, *, resume_only):
+        scope = {'route': job.get('selectedRoute'),
+                 'source': [revision['collection'], revision['path']], 'revision': revision['sha256']}
+        binding = {'sourceJob': {}, 'cohort': ['wiki-capacity', scope, revision['sha256']]}
+        key = digest(canonical_json_bytes(binding))
+        try:
+            with _store(queue, readonly=resume_only) as store:
+                row = store.backfill_checkpoint(key)
+                if resume_only and (row is None or row['image'] is None):
+                    return None
+                return cls(queue, key, '', binding, row, store)
+        except FileNotFoundError:
+            if resume_only:
+                return None
+            raise
+        except (ValueError, sqlite3.Error) as exc:
+            raise OSError('capacity checkpoint unavailable') from exc
+
+    def pending_in(self, lines):
+        scope = self.binding['cohort'][1]
+        for line in lines:
+            try:
+                job = json.loads(line)
+            except (TypeError, ValueError):
+                continue
+            source = job.get('source') if isinstance(job, dict) else None
+            if (isinstance(source, dict) and job.get('selectedRoute') == scope['route']
+                    and [source.get('collection'), source.get('path')] == scope['source']
+                    and job.get('initialBackfill') is None and job.get('sourceDelete') is not True):
+                return True
+        return False

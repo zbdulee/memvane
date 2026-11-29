@@ -118,6 +118,7 @@ def merge_source_job(latest, others):
     revisions = set()
     observed_sha = latest.get(REVISION_FIELD)
     best_retry = None
+    held_revision = None
     for row in chain((latest,), others):
         if row.get('partialCompile') is True:
             sha = row.get('_processedContentRevision')
@@ -129,8 +130,14 @@ def merge_source_job(latest, others):
                     and observed_sha in (None, sha)
                     and (best_retry is None or (sha == best_retry['sha256'] and count > best_retry['count']))):
                 best_retry = retry
+        sha = row.get('_processedContentRevision')
+        if (row.get('_wikiCapacityHold') is True and isinstance(sha, str)
+                and observed_sha in (None, sha) and held_revision is None):
+            held_revision = sha
     if best_retry is not None and best_retry != latest.get('_sourceProofRetry'):
         latest = {**latest, '_sourceProofRetry': best_retry}
+    if held_revision is not None and latest.get('_wikiCapacityHold') is not True:
+        latest = {**latest, '_wikiCapacityHold': True, '_processedContentRevision': held_revision}
     if not revisions:
         return latest
     merged = dict(latest, partialCompile=True)

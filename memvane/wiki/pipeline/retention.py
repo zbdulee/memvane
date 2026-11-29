@@ -108,8 +108,20 @@ class RetentionMixin:
                 'ORDER BY updated_ns, pair_key LIMIT ?', (cutoff, budget))
             counts['backfillCheckpoints'] = _delete_ids(
                 cur, 'backfill_checkpoints', 'binding_digest',
-                'SELECT binding_digest FROM backfill_checkpoints WHERE updated_ns < ? '
-                'ORDER BY updated_ns, binding_digest LIMIT ?', (cutoff, budget))
+                'SELECT b.binding_digest FROM backfill_checkpoints AS b WHERE b.updated_ns < ? '
+                "AND NOT (b.image_blob IS NOT NULL AND json_valid(b.state_json) "
+                "AND json_extract(b.state_json, '$.binding.cohort[0]') = 'wiki-capacity' "
+                "AND EXISTS (SELECT 1 FROM compile_jobs AS c "
+                "WHERE c.state IN ('queued', 'claimed', 'deferred') "
+                "AND c.source_collection = json_extract(b.state_json, '$.binding.cohort[1].source[0]') "
+                "AND c.source_path = json_extract(b.state_json, '$.binding.cohort[1].source[1]') "
+                "AND json_valid(c.payload_json) "
+                "AND json_extract(c.payload_json, '$._wikiCapacityHold') = 1 "
+                "AND json_extract(c.payload_json, '$._processedContentRevision') = "
+                "json_extract(b.state_json, '$.binding.cohort[2]') "
+                "AND json_extract(c.payload_json, '$.selectedRoute') = "
+                "json_extract(b.state_json, '$.binding.cohort[1].route'))) "
+                'ORDER BY b.updated_ns, b.binding_digest LIMIT ?', (cutoff, budget))
         return counts
 
     def suppression_batch(self, budget: int = RETENTION_BATCH) -> list[dict]:

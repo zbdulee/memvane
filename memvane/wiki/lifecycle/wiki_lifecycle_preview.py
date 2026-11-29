@@ -15,7 +15,8 @@ def _preview_ownership(report, root, wiki_root, pages, infos, now):
             report["prune"] = wiki_prune.report(root, wiki_root, pages, max_bytes=lifecycle.MAX_CARD_BYTES,
                                                 now=now, preview_store=store)
             lifecycle.hold_unproved_ownership(
-                infos, wiki_root, lambda card, text: pipeline.card_image_matches(root, card, text, store=store))
+                infos, wiki_root, lambda card, text: pipeline.card_image_matches(
+                    root, card, text, store=store, retirement_wiki_root=wiki_root))
         return
     except FileNotFoundError:
         pass

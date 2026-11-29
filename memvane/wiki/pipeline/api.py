@@ -97,9 +97,9 @@ def set_suppression(project_root, kind, key, body_hash, payload):
     return implementation(project_root, kind, key, body_hash, payload)
 
 
-def card_image_matches(project_root, card, text, *, store=None):
+def card_image_matches(project_root, card, text, *, store=None, retirement_wiki_root=None):
     from memvane.wiki.pipeline.records import card_image_matches as implementation
-    return implementation(project_root, card, text, store=store)
+    return implementation(project_root, card, text, store=store, retirement_wiki_root=retirement_wiki_root)
 
 
 def pruned_revision(project_root, revision, *, observe=False, regenerate=False):

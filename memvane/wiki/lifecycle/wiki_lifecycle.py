@@ -59,8 +59,7 @@ in the sync state dir) and then the rest for the guard, and always judges and
 handles the first window card. Retirements (`MAX_RETIRE_PER_RUN`), backfills
 (`MAX_BACKFILL_PER_RUN`) and enqueues (the compile per-wake cap) are capped; a
 capped or timed-out run stops its cursor at the last finished card and the next
-run resumes after it. Age pruning (`wiki_prune`) runs first while the wiki holds
-more than `types.PRUNE_CARD_LIMIT` cards.
+run resumes after it. Age pruning (`wiki_prune`) is disabled in the product.
 Mass-deletion guard: missing recorded and legacy file sources count. Cards
 without file provenance are excluded from both the numerator and denominator;
 their retirement still uses the per-run cap. When more
@@ -90,6 +89,7 @@ from __future__ import annotations
 from memvane.wiki.card.types import MASS_DELETE_FRACTION, MASS_DELETE_MIN
 
 import argparse
+import math
 import json
 import os
 import stat
@@ -709,6 +709,9 @@ def run(cwd: str, *, now=None) -> dict:
     state = scan_state.read_state(state_file)
     cursor = state.get("cursor") if isinstance(state.get("cursor"), str) else ""
     refreshed = state.get("refreshed") if isinstance(state.get("refreshed"), dict) else {}
+    refreshed = {key: value for key, value in refreshed.items()
+                 if isinstance(value, dict) and isinstance(value.get("sha256"), str)
+                 and type(value.get("ts")) in (int, float) and 0 <= value["ts"] < math.inf}
     window = rotate(rels, cursor, max_cards(scan_cfg))
     infos, window, lineage, census = _run_census(
         root, wiki_root, rels, window, state, allow_roots, known, label, deadline, facts, git_hold)
@@ -772,7 +775,8 @@ def _run_census(root, wiki_root, rels, window, state, allow_roots, known, label,
 
     def qualify(infos):
         lineage = hold_invisible_sources(infos, wiki_root, root, facts, git_hold)
-        hold_unproved_ownership(infos, wiki_root, lambda card, text: pipeline.card_image_matches(root, card, text))
+        hold_unproved_ownership(infos, wiki_root, lambda card, text: pipeline.card_image_matches(
+            root, card, text, retirement_wiki_root=wiki_root))
         return lineage
 
     return census_progress.lifecycle_census(

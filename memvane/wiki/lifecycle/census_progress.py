@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from pathlib import Path
 
 
@@ -54,19 +55,35 @@ def _observe_parents(root, info, observed):
                 parent = parent.parent
 
 
+def _valid_census(state, count, verdict):
+    seen = state.get('seen')
+    totals = state.get('totals')
+    return (type(seen) is int and 0 <= seen <= count
+            and isinstance(totals, dict) and totals.keys() == verdict.keys()
+            and all(type(totals[key]) is int and 0 <= totals[key] <= seen
+                    for key in verdict if key != 'tripped')
+            and type(totals['tripped']) is bool
+            and totals['wouldDelete'] == totals['missingCards'] + totals['legacyMissingCards']
+            and totals['wouldDelete'] <= totals['decidedCards'])
+
+
 def lifecycle_census(root, wiki_root, rels, window, checkpoint, *, inspect, qualify, deadline,
                      facts, git_hold):
     """Judge a new slice, then apply the mass-delete guard only to a complete census."""
     from memvane.wiki.lifecycle import wiki_lifecycle as lifecycle
     token = [wiki_token(wiki_root, (wiki_root / rel for rel in rels)), _git_token(facts, git_hold)]
+    empty = lifecycle.guard_verdict({})
     parents = checkpoint.get('parents') if isinstance(checkpoint, dict) else None
-    previous = (checkpoint if isinstance(parents, dict) and checkpoint.get('token') == token
-                and all(_stamp(root / rel) == stamp for rel, stamp in parents.items()) else {})
+    previous = {}
+    if isinstance(checkpoint, dict) and checkpoint.get('token') == token:
+        if not isinstance(parents, dict) or not _valid_census(checkpoint, len(rels), empty):
+            logging.getLogger(__name__).warning('discarding invalid wiki guard census')
+        elif all(_stamp(root / rel) == stamp for rel, stamp in parents.items()):
+            previous = checkpoint
     parents = previous.get('parents', {})
     seen = previous.get('seen', 0)
-    totals = previous.get('totals', lifecycle.guard_verdict({}))
-    if not isinstance(seen, int) or not 0 <= seen <= len(rels):
-        seen, totals, parents = 0, lifecycle.guard_verdict({}), {}
+    totals = previous.get('totals', empty)
+    totals['tripped'] = lifecycle.guard_tripped(totals)
     # Ordinary runs judge the entire census. After a deadline the next pass
     # reads only the missing suffix. Action batches have their own cursor.
     fresh, _ = lifecycle.judge_cards(rels[seen:], [], deadline, inspect)

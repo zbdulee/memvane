@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from functools import lru_cache
 import os
+import logging
 import re
 import sqlite3
 import stat
@@ -21,6 +22,7 @@ from memvane.wiki.workspace import api as workspace
 # The frontmatter of a real card is a few hundred bytes; ``updated`` is read from this window.
 HEAD_BYTES = 16384
 PRUNE_CENSUS_SECONDS = 35.0
+ENABLED = False
 _DATE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
 _TIMESTAMP = re.compile(r'([0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2})'
                         r'(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})?')
@@ -137,9 +139,21 @@ def _advance_census(root, wiki_root, pages, open_targets, now, max_bytes, store,
     seen = state.get('seen')
     if state.get('signature') != signature or type(seen) is not int or not 0 <= seen <= len(pages):
         state, seen = {}, 0
+    previous = []
+    if state:
+        try:
+            paths = {page.relative_to(wiki_root).as_posix() for page in pages[:seen]}
+            previous = [(date.fromisoformat(stamp), wiki_root / rel, None)
+                        for stamp, rel in state['found'] if rel in paths]
+            if (len(previous) != len(state['found'])
+                    or any(type(state.get(key)) is not int or not 0 <= state[key] <= seen
+                           for key in ('held', 'machines'))):
+                raise ValueError('invalid prune census counters')
+        except (KeyError, TypeError, ValueError, OverflowError):
+            logging.getLogger(__name__).warning('discarding invalid wiki age census')
+            state, seen, previous = {}, 0, []
     found, held, newest, processed, machines = _collect_candidates(
         root, pages[seen:], open_targets, now, max_bytes, store, expired=expired)
-    previous = [(date.fromisoformat(stamp), wiki_root / rel, None) for stamp, rel in state.get('found', [])]
     found = previous + found
     held += state.get('held', 0)
     machines += state.get('machines', 0)
@@ -332,6 +346,8 @@ def prune(root: Path, wiki_root: Path, selected, pages: list[Path], *, deadline_
 def run_step(root: Path, wiki_root: Path, selected, pages: list[Path], *, deadline: float, log,
              max_bytes: int, recount, now: date | None = None, compile_cfg=None) -> tuple[list[Path], dict | None]:
     """The lifecycle run's prune step: ``(pages after it, counts)``; counts are None at or under the limit."""
+    if not ENABLED:
+        return pages, None
     try:
         if len(pages) <= lifecycle_types.PRUNE_CARD_LIMIT and not pipeline.pending_prunes(root):
             return pages, None
@@ -379,7 +395,8 @@ def _locked_run_step(root, wiki_root, selected, pages, *, deadline, log, max_byt
 def report(root: Path, wiki_root: Path, pages: list[Path], *, max_bytes: int,
            now: date | None = None, preview_store=None) -> dict:
     """Read-only prune census for ``dry_run``: candidates and how many a run would delete."""
-    result = {'cards': len(pages), 'limit': lifecycle_types.PRUNE_CARD_LIMIT, 'ageDays': lifecycle_types.PRUNE_AGE_DAYS,
+    result = {'enabled': ENABLED, 'cards': len(pages), 'limit': lifecycle_types.PRUNE_CARD_LIMIT,
+              'ageDays': lifecycle_types.PRUNE_AGE_DAYS,
               'perRun': lifecycle_types.MAX_PRUNE_PER_RUN, 'candidates': 0, 'verifyHeld': 0, 'wouldDelete': 0}
     if len(pages) <= lifecycle_types.PRUNE_CARD_LIMIT or preview_store is None:
         return result
@@ -389,11 +406,13 @@ def report(root: Path, wiki_root: Path, pages: list[Path], *, max_bytes: int,
         found, held, newest, _, machines = _collect_candidates(
             root, pages, open_targets, today_utc, max_bytes, preview_store)
         found, held, hold = _finish_census(wiki_root, today_utc, found, held, newest, machines)
-        hold = _clock_guard(root, wiki_root, today_utc, hold, write=False)
+        if ENABLED:
+            hold = _clock_guard(root, wiki_root, today_utc, hold, write=False)
     except LedgerUnavailable as exc:
         result['ledger'] = 'unavailable:' + str(exc)
         return result
     if hold is not None:
         result['reason'] = hold
-    result.update(candidates=len(found), verifyHeld=held, wouldDelete=0 if hold else plan(len(pages), found))
+    result.update(candidates=len(found), verifyHeld=held,
+                  wouldDelete=plan(len(pages), found) if ENABLED and not hold else 0)
     return result

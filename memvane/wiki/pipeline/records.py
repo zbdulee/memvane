@@ -81,16 +81,22 @@ def set_suppression(project_root: Path | str, kind: str, key: str, body_hash: st
         return False
 
 
-def card_image_matches(project_root: Path, card: Path, text: str, *, store=None) -> bool:
+def card_image_matches(project_root: Path, card: Path, text: str, *, store=None,
+                       retirement_wiki_root: Path | None = None) -> bool:
     """Require the same path, bytes and inode as the last trusted product publish."""
     from memvane.wiki.pipeline.store import open_pipeline
     try:
         if store is None:
             with open_pipeline(project_root, readonly=True) as ledger:
-                return card_image_matches(project_root, card, text, store=ledger)
+                return card_image_matches(project_root, card, text, store=ledger,
+                                          retirement_wiki_root=retirement_wiki_root)
         row = store.get_suppression(CARD_IMAGE_KIND, card.relative_to(project_root).as_posix())
-        return bool(row and row['payload'] == {'inode': card.lstat().st_ino}
-                    and row['bodyHash'] == hashlib.sha256(text.encode('utf-8')).hexdigest())
+        inode = card.lstat().st_ino
+        digest = hashlib.sha256(text.encode('utf-8')).hexdigest()
+        if row is not None:
+            return row['payload'] == {'inode': inode} and row['bodyHash'] == digest
+        return (retirement_wiki_root is not None and store.release_card_image_matches(
+            card.relative_to(retirement_wiki_root).as_posix(), inode, digest))
     except (OSError, RuntimeError, ValueError, sqlite3.Error):
         return False
 

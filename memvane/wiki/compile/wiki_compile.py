@@ -1321,8 +1321,8 @@ def _compile_locked(root: Path, config: dict, compile_cfg: dict,
 
 def _capacity_refused(log, record):
     reason = 'wiki_store_capacity_near'
-    log.append({**record, 'action': 'merge-needed', 'reason': reason})
-    print(json.dumps({'action': 'merge-needed', 'reason': reason}))
+    log.append({**record, 'action': 'deferred', 'reason': reason})
+    print(json.dumps({'action': 'capacity-deferred', 'reason': reason}))
     return 0
 
 

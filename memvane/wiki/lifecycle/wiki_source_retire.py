@@ -1,9 +1,11 @@
 """Recoverable selected-wiki retirement after a proved raw source deletion."""
 from __future__ import annotations
 
+from collections import defaultdict
 from contextlib import nullcontext
 from datetime import datetime, timezone
 import hashlib
+import logging
 import os
 import sqlite3
 import stat
@@ -118,8 +120,21 @@ def _log_held_change(root, selected, rel, citing, blockers, wiki_root) -> None:
         _save_held_state(path, held)
 
 
+def _coverage_stamp(root, proof):
+    stamps = []
+    for revision in proof:
+        try:
+            path = (root / revision['path']).resolve(strict=True)
+            info = path.stat()
+            stamps.append([str(path), info.st_dev, info.st_ino, info.st_mode, info.st_size,
+                           info.st_ctime_ns, info.st_mtime_ns])
+        except (OSError, RuntimeError):
+            stamps.append(None)
+    return stamps
+
+
 def _uncovered_shared_cards(root, wiki_root, selected, shared_cards, observed, retiring,
-                            key, deleted, deadline):
+                            key, deleted, deadline, wiki_signature):
     from memvane.wiki.card.api import verified_wiki_row
     if time.monotonic() >= deadline:
         return {'state': 'retire_scan_deadline', 'survivors': []}
@@ -129,31 +144,93 @@ def _uncovered_shared_cards(root, wiki_root, selected, shared_cards, observed, r
                       if item['role'] == 'wiki' and Path(item['sourceRoot']).resolve() == wiki_root), None)
     if wiki_name is None:
         return {'state': 'blocked', 'survivors': []}
-    shared = set()
-    for old_card, old_text, revisions in shared_cards:
-        survivors = [item for item in revisions
-                     if key(item) != deleted
-                     and ((root / item['path']).exists() or (root / item['path']).is_symlink())]
-
-        def covered(revision):
-            for candidate, proof in observed:
-                if time.monotonic() >= deadline:
-                    return False
-                if (candidate != old_card and all(item is not None for item in proof)
-                        and any(key(item) == key(revision) for item in proof)
-                        and not any(key(item) == deleted for item in proof)
-                        and verified_wiki_row({
-                            'path': wiki_name + '/' + candidate.relative_to(wiki_root).as_posix(),
-                            'body': _read_retire_page(candidate)}, selected[0], current_source=True)):
-                    return True
-            return False
-
-        if all(covered(item) for item in survivors):
-            retiring.append((old_card, old_text))
-        else:
-            shared.update(key(item) for item in survivors)
+    expired = {'state': 'retire_scan_deadline', 'survivors': []}
+    groups = []
+    present = {}
+    for card, text, revisions in shared_cards:
         if time.monotonic() >= deadline:
-            return {'state': 'retire_scan_deadline', 'survivors': []}
+            return expired
+        survivors = set()
+        for item in revisions:
+            identity = key(item)
+            if identity == deleted:
+                continue
+            if identity not in present:
+                source = root / item['path']
+                present[identity] = source.exists() or source.is_symlink()
+            if present[identity]:
+                survivors.add(identity)
+        groups.append((card, text, survivors))
+
+    # Every card carrying the deleted path is ineligible as independent
+    # coverage. Index the remaining cards once, then verify each candidate
+    # once even when thousands of old cards cite the same surviving source.
+    candidates = defaultdict(list)
+    proofs = {}
+    for card, proof in observed:
+        if time.monotonic() >= deadline:
+            return expired
+        if any(item is None for item in proof):
+            continue
+        identities = {key(item) for item in proof}
+        if deleted not in identities:
+            for identity in identities:
+                if present.get(identity):
+                    candidates[identity].append(card)
+                    proofs[card] = proof
+    state_key = workspace_files.project_key(str(root), 'shared-retire\n' + str(wiki_root) + '\n' + deleted[1])
+    checkpoint = workspace_files.state_dir() / (state_key + '-wiki-source-coverage.json')
+    signature = [wiki_signature, list(deleted), selected[0].get('scopeId'),
+                 selected[0].get('collections'), selected[0].get('recallSettings')]
+    previous = workspace_files.read_state(checkpoint)
+    saved = previous.get('checked') if previous.get('signature') == signature else None
+    saved = saved if isinstance(saved, dict) else {}
+    checked = {}
+    covered = set()
+    trusted = {}
+    for identity, pages in candidates.items():
+        for card in pages:
+            if time.monotonic() >= deadline:
+                # Losing it only repeats read-only checks. Mutation still
+                # needs complete coverage and the ordinary archive guards.
+                if checked:
+                    workspace_files.write_state_atomic(checkpoint, {
+                        'signature': signature, 'checked': {**saved, **checked}})
+                return expired
+            if card not in trusted:
+                rel = card.relative_to(wiki_root).as_posix()
+                stamp = _coverage_stamp(root, proofs[card])
+                held = saved.get(rel)
+                if (isinstance(held, list) and len(held) == 2 and type(held[0]) is bool
+                        and held[1] == stamp):
+                    trusted[card] = held[0]
+                else:
+                    trusted[card] = verified_wiki_row({
+                        'path': wiki_name + '/' + rel, 'body': _read_retire_page(card)},
+                        selected[0], current_source=True)
+                    if stamp != _coverage_stamp(root, proofs[card]):
+                        return expired
+                checked[rel] = [trusted[card], stamp]
+            if trusted[card]:
+                covered.add(identity)
+                break
+    shared = set()
+    for card, text, survivors in groups:
+        if time.monotonic() >= deadline:
+            if checked:
+                workspace_files.write_state_atomic(checkpoint, {
+                    'signature': signature, 'checked': {**saved, **checked}})
+            return expired
+        if survivors <= covered:
+            retiring.append((card, text))
+        else:
+            shared.update(survivors)
+    if previous:
+        # The cursor is derived. A failed unlink only retains checked proofs.
+        try:
+            checkpoint.unlink(missing_ok=True)
+        except OSError:
+            pass
     return {'state': 'shared_pending', 'survivors': sorted(shared)} if shared else None
 
 
@@ -187,8 +264,11 @@ def _retirement_census(root, wiki_root, deadline):
     previous = workspace_files.read_state(checkpoint)
     start = previous.get('seen', 0)
     rows = previous.get('rows')
-    if previous.get('signature') != signature or type(start) is not int or not 0 <= start <= len(cards) \
-            or not isinstance(rows, dict):
+    if previous.get('signature') != signature:
+        start, rows = 0, {}
+    elif (type(start) is not int or not 0 <= start <= len(cards)
+          or not _valid_proof_prefix(rows, wiki_root, cards, start)):
+        logging.getLogger(__name__).warning('discarding invalid wiki source census')
         start, rows = 0, {}
     for index in range(start, len(cards)):
         if index > start and time.monotonic() >= deadline:
@@ -203,7 +283,18 @@ def _retirement_census(root, wiki_root, deadline):
         return None
     if previous:
         workspace_files.write_state_atomic(checkpoint, {'signature': signature, 'seen': len(cards), 'rows': rows})
-    return [(wiki_root / path, proof) for path, proof in rows.items()]
+    return signature, [(wiki_root / path, proof) for path, proof in rows.items()]
+
+
+def _valid_proof_prefix(rows, wiki_root, cards, start):
+    if not isinstance(rows, dict) or len(rows) > start:
+        return False
+    prefix = {card.relative_to(wiki_root).as_posix() for card in cards[:start]}
+    return all(path in prefix and isinstance(proof, list) and proof
+               and all(item is None or (isinstance(item, dict)
+                                         and isinstance(item.get('collection'), str)
+                                         and isinstance(item.get('path'), str)) for item in proof)
+               for path, proof in rows.items())
 
 
 def retire_deleted_source(root: Path, config: dict, selected, collection: str,
@@ -251,37 +342,22 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
         wiki_selected_laya.recheck(selected)
         scan_deadline = time.monotonic() + SCAN_SECONDS
         deadline = scan_deadline if deadline is None else min(deadline, scan_deadline)
-        retiring = []
-        shared_cards = []
-        ownership_blockers = []
         try:
-            observed = _retirement_census(root, wiki_root, deadline)
+            census = _retirement_census(root, wiki_root, deadline)
         except (OSError, ValueError, UnicodeError):
             return {'state': 'blocked', 'survivors': []}
-        if observed is None:
+        if census is None:
             return deadline_hit
-        for card, normalized in observed:
-            if time.monotonic() >= deadline:
-                return deadline_hit
-            # A source may have several historical card revisions. The deleted
-            # path, not only the last observed revision, is retired once absence
-            # is rechecked under this mutation lock.
-            if not any(item is not None and key(item) == deleted
-                       for item in normalized):
-                continue
-            text = _read_retire_page(card)
-            writable, findings = wiki_card.auto_writable_text(text)
-            if not writable and 'non_qmd_created_by' in findings:
-                # A human-maintained page is not owned by this retirement flow.
-                continue
-            if not writable or any(item is None for item in normalized):
-                return {'state': 'blocked', 'survivors': []}
-            if not pipeline.card_image_matches(root, card, text):
-                ownership_blockers.append((card, 'card_image_unproved'))
-            if len(normalized) > 1:
-                shared_cards.append((card, text, normalized))
-                continue
-            retiring.append((card, text))
+        signature, observed = census
+        try:
+            ledger = pipeline.open_pipeline(root, readonly=True)
+        except (OSError, ValueError, sqlite3.Error):
+            ledger = None
+        with ledger if ledger is not None else nullcontext():
+            classified = _classify_retirements(root, wiki_root, observed, key, deleted, deadline, ledger)
+        if isinstance(classified, dict):
+            return classified
+        retiring, shared_cards, ownership_blockers = classified
 
         citing = retiring + [(card, text) for card, text, _ in shared_cards]
         blockers = _lineage_blockers(lineage, rel, [card for card, _ in citing])
@@ -293,7 +369,7 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
         if ownership_blockers:
             return {'state': 'held_ownership', 'survivors': [], 'reason': 'card_image_unproved'}
         pending = _uncovered_shared_cards(root, wiki_root, selected, shared_cards, observed,
-                                          retiring, key, deleted, deadline)
+                                          retiring, key, deleted, deadline, signature)
         if pending is not None:
             return pending
         if source.is_symlink() or source.exists():
@@ -306,7 +382,7 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
             if (not stat.S_ISREG(before.st_mode) or card.is_symlink()
                     or card.read_bytes() != text.encode('utf-8')):
                 return {'state': 'blocked', 'survivors': []}
-            if not pipeline.card_image_matches(root, card, text):
+            if not pipeline.card_image_matches(root, card, text, retirement_wiki_root=wiki_root):
                 return {'state': 'held_ownership', 'survivors': []}
             if not archive_card(root, card, text, prior_hash):
                 return {'state': 'blocked', 'survivors': []}
@@ -324,6 +400,35 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
     # Also reconciles an old sidecar row whose canonical card disappeared.
     wiki_selected_laya.request_sync(root, selected)
     return deadline_hit if expired else {'state': 'retired', 'survivors': []}
+
+
+def _classify_retirements(root, wiki_root, observed, key, deleted, deadline, ledger):
+    retiring, shared_cards, ownership_blockers = [], [], []
+    for card, normalized in observed:
+        if time.monotonic() >= deadline:
+            return {'state': 'retire_scan_deadline', 'survivors': []}
+        # A source may have several historical card revisions. The deleted
+        # path, not only the last observed revision, is retired once absence
+        # is rechecked under this mutation lock.
+        if not any(item is not None and key(item) == deleted
+                   for item in normalized):
+            continue
+        text = _read_retire_page(card)
+        writable, findings = wiki_card.auto_writable_text(text)
+        if not writable and 'non_qmd_created_by' in findings:
+            # A human-maintained page is not owned by this retirement flow.
+            continue
+        if not writable or any(item is None for item in normalized):
+            return {'state': 'blocked', 'survivors': []}
+        if ledger is None or not pipeline.card_image_matches(
+                root, card, text, store=ledger, retirement_wiki_root=wiki_root):
+            ownership_blockers.append((card, 'card_image_unproved'))
+        if len(normalized) > 1:
+            shared_cards.append((card, text, normalized))
+            continue
+        retiring.append((card, text))
+
+    return retiring, shared_cards, ownership_blockers
 
 
 def retire_card(root: Path, wiki_root: Path, selected, card: Path,
@@ -389,7 +494,8 @@ def _unlink_owned(root, wiki_root, selected, card, expected, *, archive_hash, ac
             return 'blocked'
         if not wiki_card.auto_writable_text(text, automatic_source=action == 'deleted')[0]:
             return 'blocked'
-        if not pipeline.card_image_matches(root, card, text):
+        if not pipeline.card_image_matches(root, card, text,
+                                           retirement_wiki_root=wiki_root if action == 'retired' else None):
             return 'blocked'
         if action == 'deleted':
             from memvane.wiki.lifecycle import prune_unlink
