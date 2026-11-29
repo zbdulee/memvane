@@ -345,10 +345,9 @@ def delete_card(root: Path, wiki_root: Path, selected, card: Path, expected: str
     """Unlink one machine card whose bytes are still ``expected``, with no archive copy.
 
     The same locks, path checks, byte comparison and ownership recheck as
-    ``retire_card``. ``allowed()``, when given, runs under those locks right
-    before the unlink; False returns ``held`` and leaves the card. The activity
-    log gets one ``deleted`` line with ``reason``. The caller requests the
-    laya-sync wake.
+    ``retire_card``. ``allowed()`` runs under those locks just before the rename.
+    False returns ``held`` and leaves the card. The caller reports the run's
+    activity and requests the laya-sync wake.
     """
     return _unlink_owned(root, wiki_root, selected, card, expected, archive_hash=None,
                          action='deleted', reason=reason, allowed=allowed, compile_cfg=compile_cfg)
@@ -413,8 +412,8 @@ def _unlink_owned(root, wiki_root, selected, card, expected, *, archive_hash, ac
                 os.fsync(directory)
             finally:
                 os.close(directory)
-    _record_retired(root, None, selected, card, text, reason, wiki_root=wiki_root,
-                    action='deleted' if action == 'deleted_unconfirmed' else action)
+    if action == 'retired':
+        _record_retired(root, None, selected, card, text, reason, wiki_root=wiki_root)
     return action
 
 

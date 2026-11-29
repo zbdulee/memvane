@@ -178,7 +178,11 @@ class AgePrune(FixtureCase):
         return sorted(row['payload']['targetPath'].rsplit('/', 1)[-1][:-3] for row in rows)
 
     def pruned(self):
-        return [name for action, name, reason in self.activity if action == 'deleted' and reason == 'pruned_by_age']
+        if not self.lifecycle_log.exists():
+            return []
+        return [Path(line.split(' PRUNE pruned_by_age ', 1)[1].split(' (updated=', 1)[0]).stem
+                for line in self.lifecycle_log.read_text(encoding='utf-8').splitlines()
+                if ' PRUNE pruned_by_age ' in line and line.endswith((': deleted', ': deleted_unconfirmed'))]
 
     def queue_rows(self):
         from tests.support.queue_files import pending_text
@@ -524,6 +528,31 @@ class AgePrune(FixtureCase):
         self.assertEqual((result['pruned'], result['judged']), (0, 5))
         self.assertEqual(result['prune']['reason'], 'prune_clock_ahead')
 
+    def test_clock_sanity_holds_a_large_1100_day_jump_then_allows_stable_dormancy(self):
+        self.cards_of(5)
+        clock_wall, clock_mono = wall_time.time(), wall_time.monotonic()
+        with mock.patch.object(wall_time, 'time', return_value=clock_wall):
+            with mock.patch.object(wall_time, 'monotonic', return_value=clock_mono):
+                held = self.lifecycle(1100)
+        self.assertEqual((held['pruned'], held['judged'], held['prune']['reason']),
+                         (0, 5, 'prune_clock_ahead'))
+        with mock.patch.object(wall_time, 'time', return_value=clock_wall + 86_401):
+            with mock.patch.object(wall_time, 'monotonic', return_value=clock_mono + 86_401):
+                allowed = self.lifecycle(1101)
+        self.assertEqual((allowed['pruned'], len(self.cards())), (1, 4))
+
+    def test_prune_writes_one_activity_summary_without_displacing_the_wiki_tail(self):
+        from memvane.diagnostics import api as diagnostics
+        self.cards_of(8, step=1)
+        state = self.home / 'prune-events'
+        state.mkdir(mode=0o700)
+        self.decision['journalPath'] = str(state / 'journal.sqlite')
+        self.assertTrue(diagnostics.wiki(state, 'updated', 'concepts/real-card.md', 'Useful earlier write'))
+        self.assertEqual(self.lifecycle(739)['pruned'], 4)
+        rows = [row for row in diagnostics.build_progress_events(state) if row.get('reason') == 'pruned_by_age']
+        self.assertEqual([(row['event'], row.get('count')) for row in rows], [('wiki_prune', 4)])
+        self.assertIn('Useful earlier write', diagnostics.wiki_tail(state))
+
     def test_source_deletion_guard_counts_the_remaining_decided_cards(self):
         self.cards_of(16)
         self.cards_of(4, prefix='missing', day=700)
@@ -802,4 +831,3 @@ class AgePrune(FixtureCase):
         result = self.lifecycle(6 + 731)
         self.assertEqual((result['pruned'], result['cards']), (2, 4))
         self.assertEqual(self.pruned(), ['topic-0', 'topic-1', 'topic-2'])
-

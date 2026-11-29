@@ -561,6 +561,8 @@ def overview(*, home=None, reconcile=False, now=None, max_installs=64, observe=N
                 for code, count in digest['warnings'].items():
                     message = (f'위키 게시 용량의 90% 기준에 걸린 새 카드 추출 {count}건이 대기 중입니다.'
                                if code == 'wiki_store_capacity_near' else f'{code} ({count})')
+                    if code == 'prune_clock_ahead':
+                        message = '오래된 카드가 많아 나이 정리를 보류했습니다. 시스템 시계의 UTC 시각을 확인하세요.'
                     alerts.append({'code': code, 'severity': 'warn',
                                    'scope': {'kind': 'install', 'installId': group['installId']},
                                    'message': message, 'retryInSeconds': None})

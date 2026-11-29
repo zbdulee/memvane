@@ -394,7 +394,7 @@ E = 추출, V = 검수. 유료 열은 첫 시도와 원문이 그대로일 때�
 ### 판정
 
 - lifecycle, 원문 삭제 은퇴, compile 증명, supersession, dedup scan에는 카드 수 상한이 없다. lifecycle의 run 예산은 180초다. 원문 삭제 은퇴는 60초와 호출자가 남긴 시간 중 짧은 쪽을 쓴다. 시간이 다하면 `retire_scan_deadline`으로 큐나 커서에서 잇는다.
-- 나이 정리는 10,000장을 넘을 때만 돈다. `updated`를 읽을 수 있고, `updated`·`created`·`verifiedAt` 중 가장 최근 UTC 날짜가 730일을 넘은 기계 카드를 오래된 순으로 run당 최대 500장 완전 삭제한다. 최신 날짜 증거와 현재 시계의 간격이 5×366일을 넘으면 나이 정리를 보류한다. 열린 verify 행, 사람 글과 검수 지문이 달라진 카드, manual 카드, CRLF 또는 16KiB 읽기 범위에서 닫히지 않은 frontmatter는 후보에서 제외한다.
+- 나이 정리는 10,000장을 넘을 때만 돈다. `updated`를 읽을 수 있고, `updated`·`created`·`verifiedAt` 중 가장 최근 UTC 날짜가 730일을 넘은 기계 카드를 오래된 순으로 run당 최대 500장 완전 삭제한다. 최신 날짜가 5×366일보다 오래됐거나, 3×365일보다 오래됐고 기계 카드의 절반을 넘는 카드가 후보면 시계를 확인할 때까지 보류한다. 열린 verify 행, 사람 글과 검수 지문이 달라진 카드, manual 카드, CRLF 또는 16KiB 읽기 범위에서 닫히지 않은 frontmatter는 후보에서 제외한다.
 - 삭제 수 계획은 census의 카드 수를 기준으로 하고, 삭제 잠금 아래 현재 목록이 계획의 잔존 목록과 일치하는지 확인한다. 목록이 달라지면 남은 계획을 보류한다. 일반 lifecycle은 현재 위키를 판정한다. 원문 삭제 가드의 분모는 나이 정리 이후의 살아 있는 위키다. 읽기 전용 preview의 원문 상태·가드 수치는 삭제 전 census에 대한 값이다.
 - 삭제 전에 카드 경로·inode·전체 SHA와 임시 이름을 원장에 기록한다. 분리한 파일을 대조한 뒤 원문 경로와 SHA별 `pruned_revision`을 확정하고 sync를 요청한다. `pruned_by_age` 활동은 운영 로그에 남고 추출기 입력에서는 빠진다.
 - 증명 스캔은 같은 SHA에 30초·60초·90초를 쓴다. timeout이면 `source_proof_deadline`으로 마지막 위치를 큐에 남긴다. 세 번째 이후도 90초 예산을 쓰며, 증명 완료 전까지 refresh나 초기 backfill을 완료로 처리하지 않는다.
@@ -446,9 +446,9 @@ E = 추출, V = 검수. 유료 열은 첫 시도와 원문이 그대로일 때�
 | 검수 `run`, `process_row`, `_publish_pass` | compile의 `_run_verify_pass`와 verify CLI, claim 처리와 검수 게시 | verify 행·provenance 시험, `test_age_prune.py`의 검수 날짜 주입 |
 | `wiki_tail`, Overview 경고 | workspace의 `tail`→compile payload, UI의 install digest·Overview | `test_diagnostic_records.py`, `test_overview.py` |
 
-카드의 `updated` writer는 `markdown_page`와 `compose_generated_card`다. 첫 게시와 검수 뒤 교체에 같은 생성 날짜를 전달한다. verify의 `render_verification_text`는 기존 `verifiedAt`을 쓴다. 나이 정리는 두 필드와 `created`를 읽고, compile의 검수 지문은 관리 본문을 해시한다.
+카드 `updated`는 compile의 처음 생성과 수정, verify 게시, dedup 라벨·출처 이전, lifecycle의 원문 revision 보완에서 UTC 날짜로 기록한다. verify는 기존 `verifiedAt`에도 시각을 기록한다. 나이 정리는 두 필드와 `created`를 읽고, compile의 검수 지문은 관리 본문을 해시한다.
 
-`pruned_revision` writer는 lifecycle의 나이 삭제 경로다. 현재 compile이 SHA별 행을 읽으며 원장의 보존 정리는 이 kind를 유지한다. 출시 1.1.4~1.1.6의 보존 정리와 1.1.6 요약은 같은 원장에서 이 행을 처리할 수 있다. 출시 compile은 새 kind를 판정에 사용하지 않는다. 카드 필드, 원장 DDL, 퇴역 archive 계약은 [1.x 릴리스 계약](contexts/release.md)을 따른다.
+`pruned_revision` writer는 lifecycle의 나이 삭제 경로다. 현재 compile이 SHA별 행을 읽으며 원장의 보존 정리는 이 kind를 유지한다. 출시 1.1.4~1.1.6의 보존 정리와 1.1.6 요약은 같은 원장에서 이 행을 처리할 수 있다. 출시 compile은 기존 `verify` 억제 행을 본다. 현 compile은 원문이 바뀌거나 명시적 재생성 요청이 오면 두 증거를 함께 해제한다. 카드 필드, 원장 DDL, 퇴역 archive 계약은 [1.x 릴리스 계약](contexts/release.md)을 따른다.
 
 ### 읽기 전용 실측
 

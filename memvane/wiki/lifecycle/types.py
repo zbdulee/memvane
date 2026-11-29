@@ -20,3 +20,5 @@ MAX_PRUNE_PER_RUN = 500
 PRUNE_REASON = 'pruned_by_age'
 # A wall clock decades ahead must not authorize mass age pruning.
 PRUNE_CLOCK_MAX_GAP_DAYS = 5 * 366
+PRUNE_CLOCK_RATIO_GAP_DAYS = 3 * 365
+PRUNE_CLOCK_CONFIRM_SECONDS = 24 * 3600

@@ -9,7 +9,7 @@ import stat
 import time
 from pathlib import Path
 
-from memvane.wiki.card import api as card_api
+from memvane.wiki.card import api as card_api, types as card_types
 from memvane.wiki.lifecycle import types as lifecycle_types
 from memvane.wiki.lifecycle.types import PRUNE_REASON
 from memvane.wiki.pipeline import api as pipeline
@@ -58,6 +58,10 @@ def _dates(text: str) -> tuple[date | None, date | None]:
     meta, ok = card_api.parse_frontmatter(text)
     if not ok:
         return None, None
+    return _metadata_dates(meta)
+
+
+def _metadata_dates(meta):
     updated = updated_date(meta.get('updated'))
     latest = max((stamp for stamp in (updated, updated_date(meta.get('verifiedAt')),
                                       updated_date(meta.get('created'))) if stamp is not None),
@@ -130,21 +134,22 @@ def _advance_census(root, wiki_root, pages, open_targets, now, max_bytes, store,
     seen = state.get('seen')
     if state.get('signature') != signature or type(seen) is not int or not 0 <= seen <= len(pages):
         state, seen = {}, 0
-    found, held, newest, processed = _collect_candidates(
+    found, held, newest, processed, machines = _collect_candidates(
         root, pages[seen:], open_targets, now, max_bytes, store, expired=expired)
     previous = [(date.fromisoformat(stamp), wiki_root / rel, None) for stamp, rel in state.get('found', [])]
     found = previous + found
     held += state.get('held', 0)
+    machines += state.get('machines', 0)
     newest = max(newest, updated_date(state.get('newest')) or date.min)
     seen += processed
     if state or seen < len(pages):
         workspace.write_state_atomic(path, {
-            'signature': signature, 'seen': seen, 'held': held, 'newest': newest.isoformat(),
+            'signature': signature, 'seen': seen, 'held': held, 'newest': newest.isoformat(), 'machines': machines,
             'found': [[stamp.isoformat(), page.relative_to(wiki_root).as_posix()] for stamp, page, _ in found],
         })
     if seen < len(pages):
         raise CensusPending(seen)
-    return _finish_census(wiki_root, now, found, held, newest)
+    return _finish_census(wiki_root, now, found, held, newest, machines)
 
 
 def _collect_candidates(root, pages, open_targets, now, max_bytes, store, *, expired=None):
@@ -152,6 +157,7 @@ def _collect_candidates(root, pages, open_targets, now, max_bytes, store, *, exp
     held = 0
     newest = date.min
     processed = 0
+    machines = 0
     for page in pages:
         if processed and expired is not None and expired():
             break
@@ -162,7 +168,16 @@ def _collect_candidates(root, pages, open_targets, now, max_bytes, store, *, exp
         end = head.find('\n---\n', 4)
         if end < 0:
             continue
-        updated, stamp = _dates(head[:end + 5])
+        meta, valid = card_api.parse_frontmatter(head[:end + 5])
+        if not valid:
+            continue
+        triggers = meta.get('triggers')
+        creator = meta.get('createdBy')
+        machines += bool(isinstance(creator, str) and creator in card_types.CREATED_BY_NAMES
+                         and isinstance(triggers, list) and triggers
+                         and all(isinstance(trigger, str) and trigger in card_types.AUTO_SOURCE_TRIGGERS
+                                 for trigger in triggers))
+        updated, stamp = _metadata_dates(meta)
         if stamp is not None:
             newest = max(newest, stamp)
         if updated is None or stamp is None or (now - stamp).days <= lifecycle_types.PRUNE_AGE_DAYS:
@@ -177,14 +192,41 @@ def _collect_candidates(root, pages, open_targets, now, max_bytes, store, *, exp
             held += 1
             continue
         found.append((stamp, page, text))
-    return found, held, newest, processed
+    return found, held, newest, processed, machines
 
 
-def _finish_census(wiki_root, now, found, held, newest):
+def _finish_census(wiki_root, now, found, held, newest, machines):
     found.sort(key=lambda item: (item[0], item[1].relative_to(wiki_root).as_posix()))
-    reason = ('prune_clock_ahead' if found and (now - newest).days > lifecycle_types.PRUNE_CLOCK_MAX_GAP_DAYS
-              else None)
+    gap = (now - newest).days
+    suspected = (gap > lifecycle_types.PRUNE_CLOCK_MAX_GAP_DAYS
+                 or (gap > lifecycle_types.PRUNE_CLOCK_RATIO_GAP_DAYS and len(found) * 2 > machines))
+    reason = 'prune_clock_ahead' if found and suspected else None
     return found, held, reason
+
+
+def _clock_guard(root, wiki_root, today_utc, reason, *, write):
+    key = workspace.project_key(str(root), str(wiki_root))
+    path = workspace.state_dir() / (key + '-wiki-prune-clock.json')
+    state = workspace.read_state(path)
+    wall, tick = time.time(), time.monotonic()
+    if reason is None:
+        if write:
+            workspace.write_state_atomic(path, {'lastSane': [today_utc.toordinal(), tick]})
+        return None
+    sane = state.get('lastSane')
+    if isinstance(sane, list) and len(sane) == 2 and all(isinstance(x, (float, int)) for x in sane):
+        if tick >= sane[1] and today_utc.toordinal() - sane[0] - (tick - sane[1]) / 86_400 > 7:
+            return reason  # An observed jump calls for fixing the UTC clock.
+    first = state.get('pending')
+    if isinstance(first, list) and len(first) == 2 and all(isinstance(x, (float, int)) for x in first):
+        elapsed, monotonic = wall - first[0], tick - first[1]
+        if monotonic >= lifecycle_types.PRUNE_CLOCK_CONFIRM_SECONDS and abs(elapsed - monotonic) <= 300:
+            return None
+        if monotonic >= 0 and abs(elapsed - monotonic) <= 300:
+            return reason
+    if write:
+        workspace.write_state_atomic(path, {**state, 'pending': [wall, tick]})
+    return reason
 
 
 def plan(card_count: int, found: list) -> int:
@@ -215,8 +257,11 @@ def prune(root: Path, wiki_root: Path, selected, pages: list[Path], *, deadline_
         return result
     result['candidates'] = len(found)
     result['verifyHeld'] = held
+    hold = _clock_guard(root, wiki_root, now or today(), hold, write=True)
     if hold is not None:
         log(f'DEFER prune {PRUNE_REASON}: {hold}')
+        from memvane.diagnostics import api as diagnostics
+        diagnostics.emit('wiki_prune', outcome='deferred', reason=hold, decision=selected[0])
         result['reason'] = hold
         return result
     need = plan(len(pages), found)
@@ -246,6 +291,9 @@ def prune(root: Path, wiki_root: Path, selected, pages: list[Path], *, deadline_
             if current != expected_paths:
                 result['reason'] = 'prune_census_changed'
                 return False
+            if deadline_passed():
+                result['reason'] = 'prune_mutation_deadline'
+                return False
             return len(current) > lifecycle_types.PRUNE_CARD_LIMIT
         # Counted only (rule 3): a card left in place is judged again on the next run.
         outcome = wiki_source_retire.delete_card(root, wiki_root, selected, page, text, PRUNE_REASON,
@@ -256,6 +304,8 @@ def prune(root: Path, wiki_root: Path, selected, pages: list[Path], *, deadline_
             expected_paths.remove(page)
         else:
             result['skipped'] += 1
+        if result.get('reason') == 'prune_mutation_deadline':
+            break
         if outcome == 'gone' or result.get('reason') == 'prune_census_changed':
             result['reason'] = 'prune_census_changed'
             break
@@ -294,6 +344,10 @@ def _locked_run_step(root, wiki_root, selected, pages, *, deadline, log, max_byt
                    log=log, max_bytes=max_bytes, recount=recount, now=now, compile_cfg=compile_cfg,
                    census_expired=lambda: time.monotonic() >= census_deadline)
     prune_unlink.request_pending_sync(root, selected, log)
+    if pruned['deleted']:
+        from memvane.diagnostics import api as diagnostics
+        diagnostics.emit('wiki_prune', outcome='deleted', reason=PRUNE_REASON,
+                         count=pruned['deleted'], decision=selected[0])
     log(f"PRUNE cards={pruned['cards']} limit={limit} candidates={pruned['candidates']} "
         f"planned={pruned['planned']} deleted={pruned['deleted']} verifyHeld={pruned['verifyHeld']} "
         f"skipped={pruned['skipped']}")
@@ -315,8 +369,10 @@ def report(root: Path, wiki_root: Path, pages: list[Path], *, max_bytes: int,
     try:
         open_targets = open_verify_targets(root, store=preview_store)
         today_utc = now or today()
-        found, held, newest, _ = _collect_candidates(root, pages, open_targets, today_utc, max_bytes, preview_store)
-        found, held, hold = _finish_census(wiki_root, today_utc, found, held, newest)
+        found, held, newest, _, machines = _collect_candidates(
+            root, pages, open_targets, today_utc, max_bytes, preview_store)
+        found, held, hold = _finish_census(wiki_root, today_utc, found, held, newest, machines)
+        hold = _clock_guard(root, wiki_root, today_utc, hold, write=False)
     except LedgerUnavailable as exc:
         result['ledger'] = 'unavailable:' + str(exc)
         return result
