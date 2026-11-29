@@ -426,12 +426,14 @@ def resolve_pending_refresh(
         return False
 
 
-def snapshot_bytes(path: Path) -> tuple[dict, bytes] | None:
+def snapshot_bytes(path: Path, *, strict=False) -> tuple[dict, bytes] | None:
     """Read one stable file image as ``(revision, bytes)`` or return ``None``.
 
     The two fstats are deliberately on the same opened descriptor.  Callers
     that need bounded source text must use these returned bytes, not re-open
     the path after receiving the revision.
+    Strict callers also check that the name still refers to the sampled
+    image and receive I/O errors separately from unstable snapshots.
     """
     try:
         with path.open("rb") as handle:
@@ -439,11 +441,20 @@ def snapshot_bytes(path: Path) -> tuple[dict, bytes] | None:
             data = handle.read()
             after = os.fstat(handle.fileno())
     except OSError:
+        if strict:
+            raise
         return None
     if (before.st_ino, before.st_size, before.st_mtime_ns) != (
         after.st_ino, after.st_size, after.st_mtime_ns,
     ):
         return None
+    if strict:
+        named = path.stat()
+        if (not os.path.samestat(named, after) or len(data) != after.st_size
+                or before.st_ctime_ns != after.st_ctime_ns
+                or (named.st_size, named.st_mtime_ns, named.st_ctime_ns) != (
+                    after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+            return None
     return {
         "sha256": hashlib.sha256(data).hexdigest(),
         "size": after.st_size,

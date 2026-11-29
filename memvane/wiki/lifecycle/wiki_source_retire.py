@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from datetime import datetime, timezone
 import hashlib
 import logging
@@ -387,7 +387,8 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
         return label(item['collection'], item['path']), item['path']
     deleted = key({'collection': collection, 'path': rel})
     expired = False
-    with cp.card_write_lock(root), workspace_files.mutation_lock(root):
+    sync_scheduled = False
+    with ExitStack() as after_unlock, cp.card_write_lock(root), workspace_files.mutation_lock(root):
         wiki_selected_laya.recheck(selected)
         scan_deadline = time.monotonic() + SCAN_SECONDS
         deadline = scan_deadline if deadline is None else min(deadline, scan_deadline)
@@ -465,14 +466,19 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
             else:
                 return {'state': 'source_reappeared', 'survivors': []}
             card.unlink()
+            if not sync_scheduled:
+                # Even a later hold or fsync failure leaves this path absent.
+                after_unlock.callback(wiki_selected_laya.request_sync, root, selected)
+                sync_scheduled = True
             directory = os.open(card.parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
             try:
                 os.fsync(directory)
             finally:
                 os.close(directory)
             _record_retired(root, config, selected, card, text, 'source_deleted')
-    # Also reconciles an old sidecar row whose canonical card disappeared.
-    wiki_selected_laya.request_sync(root, selected)
+        if not sync_scheduled:
+            # Also reconciles an old sidecar row whose canonical card disappeared.
+            after_unlock.callback(wiki_selected_laya.request_sync, root, selected)
     return deadline_hit if expired else {'state': 'retired', 'survivors': []}
 
 

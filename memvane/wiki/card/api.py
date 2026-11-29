@@ -146,9 +146,9 @@ def same_revision(left, right):
     from memvane.wiki.card.wiki_freshness import same_revision as implementation
     return implementation(left, right)
 
-def snapshot_bytes(path):
+def snapshot_bytes(path, *, strict=False):
     from memvane.wiki.card.wiki_freshness import snapshot_bytes as implementation
-    return implementation(path)
+    return implementation(path, strict=True) if strict else implementation(path)
 
 def snapshot_file(path):
     from memvane.wiki.card.wiki_freshness import snapshot_file as implementation

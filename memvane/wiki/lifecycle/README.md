@@ -10,9 +10,9 @@
 
 흔한 경우는 git 호출 한 번으로 증명한다. 모든 tip에서 `^HEAD`로 거른 `git log --full-history -m`이 그 경로를 바꾼 커밋을 하나도 내지 않으면 모든 tip이 merge-base와 같은 entry를 가진다. 바꾼 커밋이 있으면 그 커밋을 가진 tip만 merge-base를 직접 대조한다. 판정 git 호출은 git 판정 예산(`git_branch_safety.RUN_BUDGET_SECONDS`, 20초) 안에서 돌고, 시간이 바닥나면 보류한다.
 
-같은 원문을 인용한 카드는 묶어서 판정한다(`wiki_source_retire.retire_deleted_source`). 한 장이라도 보류면 전부 보류한다. 인용 카드가 둘 이상이면 막은 카드마다 `wiki` 활동 이벤트(`outcome: held`)를 남긴다. 같은 원문의 막은 카드 집합이 바뀔 때만 남기고, 마지막으로 남긴 집합은 scan-state 디렉터리의 `<project key>-wiki-held.json`에 둔다. 이 파일은 지워도 다시 만들어지는 파생물이다. 이벤트는 추출기 `logTail`에 들어가지 않는다.
+같은 원문을 인용한 카드는 묶어서 판정한다(`wiki_source_retire.retire_deleted_source`). 사전 판정에서 하나라도 막히면 묶음 전체를 보류한다. 퇴역 도중 보류되거나 오류가 나면 남은 카드는 보존하고, 이미 제거한 카드가 있으면 카드·위키 잠금을 해제한 뒤 동기화를 요청한다. 인용 카드가 둘 이상이면 막은 카드마다 `wiki` 활동 이벤트(`outcome: held`)를 남긴다. 같은 원문의 막은 카드 집합이 바뀔 때만 남기고, 마지막으로 남긴 집합은 scan-state 디렉터리의 `<project key>-wiki-held.json`에 둔다. 이 파일은 지워도 다시 만들어지는 파생물이다. 이벤트는 추출기 `logTail`에 들어가지 않는다.
 
-일반 퇴역과 supersession은 카드를 `retired-wiki/`에 보관한다. `card_image` 또는 남아 있는 게시 체인이 있으면 현재 전체 바이트와 inode를 대조한다. 불일치는 `card_image_unproved`로 보존한다. 게시 증거가 없으면 출시 1.1.6의 자동 작성 카드 판정을 적용한다. 출시 카드 갱신은 최초 생성부터 교체 직전까지 이어지는 게시 체인이 일치하면 durable 이미지를 남긴다. 확인된 불일치는 `unowned_card`에 남겨 게시 이력이 만료된 뒤에도 카드를 보존한다. 같은 경로에 실제로 새 카드를 생성하면 새 이미지와 함께 이 기록을 정리한다.
+일반 퇴역과 supersession은 카드를 `retired-wiki/`에 보관한다. 보관본은 활성 파일과 독립된 사본이다. 재시도는 같은 이름의 카드 바이트와 경로·증명 해시를 대조하며, 이전 버전의 같은 보관 쌍이 활성 파일과 inode를 공유하면 보관본을 사본으로 교체한다. `card_image` 또는 남아 있는 게시 체인이 있으면 현재 전체 바이트와 inode를 대조한다. 불일치는 `card_image_unproved`로 보존한다. 게시 증거가 없으면 출시 1.1.6의 자동 작성 카드 판정을 적용한다. 출시 카드 갱신은 최초 생성부터 교체 직전까지 이어지는 게시 체인이 일치하면 durable 이미지를 남긴다. 확인된 불일치는 `unowned_card`에 남겨 게시 이력이 만료된 뒤에도 카드를 보존한다. 같은 경로에 실제로 새 카드를 생성하면 새 이미지와 함께 이 기록을 정리한다.
 
 compile worker도 같은 은퇴 writer(`retire_card`)를 쓴다. 원문의 새 revision 추출이 다시 내지 않은 대체 대상 카드를, 다시 쓴 카드가 검수를 통과한 뒤 `superseded_by_revision` 사유로 은퇴시킨다([compile 문서](../compile/README.md)).
 

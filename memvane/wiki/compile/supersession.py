@@ -423,6 +423,24 @@ class _RetireBudget:
         return self.retired < MAX_RETIRE_PER_RUN and self.attempted < MAX_RETIRE_ATTEMPTS
 
 
+def _source_matches(path: Path, sha: str) -> bool | None:
+    """Match a stable source, or defer when the observation is inconclusive."""
+    try:
+        snapshot = card_api.snapshot_bytes(path, strict=True)
+    except (FileNotFoundError, NotADirectoryError):
+        # The name may have come back or still be a dangling symlink.
+        try:
+            path.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except OSError:
+            pass
+        return None
+    except OSError:
+        return None
+    return None if snapshot is None else snapshot[0]['sha256'] == sha
+
+
 def _settle_one(root: Path, selected, path: str, sha: str, payload: dict, open_targets: set, budget: _RetireBudget,
                 log) -> None:
     from memvane.wiki.lifecycle import api as wiki_source_retire
@@ -430,8 +448,11 @@ def _settle_one(root: Path, selected, path: str, sha: str, payload: dict, open_t
                                                   'collection': payload.get('collection', '')}}
     revision = {'kind': 'file', 'path': path, 'collection': payload.get('collection', ''),
                 'sha256': sha, 'size': payload.get('size')}
-    snapshot = card_api.snapshot_bytes(root / path)
-    if snapshot is None or snapshot[0]['sha256'] != sha:
+    source = root / path
+    current = _source_matches(source, sha)
+    if current is None:
+        return
+    if not current:
         _record(root, revision, 'source_changed', log, job, **{k: payload.get(k) for k in ('written', 'named')})
         return
     same_source = _source_judge(selected[0], revision)
@@ -482,11 +503,9 @@ def _settle_one(root: Path, selected, path: str, sha: str, payload: dict, open_t
         if not budget.available():
             break
         card, text = remaining[rel]
-        now = card_api.snapshot_bytes(root / path)
-        if now is None or now[0]['sha256'] != sha:
-            # Edited while this pass retires: the answer no longer describes the source.
-            _record(root, revision, 'source_changed', log, job, **fields)
-            return
+        current = _source_matches(source, sha)
+        if current is not True:
+            break
         moved = True
         cursor = rel
         budget.attempted += 1
@@ -505,6 +524,9 @@ def _settle_one(root: Path, selected, path: str, sha: str, payload: dict, open_t
     if retired:
         log.append({**_diagnostic_row('retired', job, RETIRE_REASON), 'retiredCards': retired[:20],
                     'retiredCount': len(retired)})
+    if current is False:
+        _record(root, revision, 'source_changed', log, job, **fields)
+        return
     fields['retired'] = int(payload.get('retired') or 0) + len(retired)
     if held:
         fields.update(heldCards=sorted(held), reason='card_image_unproved')

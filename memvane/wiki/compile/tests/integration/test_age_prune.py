@@ -12,6 +12,7 @@ from __future__ import annotations
 import builtins
 import contextlib
 from datetime import date, datetime, time, timedelta, timezone
+import errno
 import io
 import json
 import os
@@ -407,7 +408,7 @@ class AgePrune(FixtureCase):
         result = lifecycle.retire_deleted_source(self.root, self.config, self.bound, self.project.raw_name, rel, sha)
         self.assertEqual((result['state'], page.exists(), len(self.archived())), ('retired', False, 2))
 
-    def pending_supersessions(self, *, released=True):
+    def pending_supersessions(self, *, released=True, extra_old_card=False):
         first, second = 'docs/source.md', 'docs/z-source.md'
         self.project.write_note(first, 'Old source for the first pending attempt.\n')
         if released:
@@ -418,6 +419,8 @@ class AgePrune(FixtureCase):
                                            wall_time.time() + 31 * 86400)['terminal']['publishTxns'], 2)
         else:
             self.assertEqual(self.compile(first, 'Legacy Topic')[0][:2], (True, False))
+        if extra_old_card:
+            self.direct(first, 'Additional Legacy Record', trigger='session_start_source')
         self.project.write_note(second, 'Old source for the second pending attempt.\n')
         self.assertEqual(self.compile(second, 'Modern Topic')[0][:2], (True, False))
         self.run_verify()
@@ -453,6 +456,53 @@ class AgePrune(FixtureCase):
         self.assertEqual(supersession.settle(self.root, self.bound), 1)
         self.assertEqual([row['outcome'] for row in states()], ['retired', 'retired'])
         self.assertEqual((self.cards(), len(self.archived())), (['new-header-a', 'new-header-b'], 4))
+        self.assertEqual((self.calls('extract'), self.calls('verify')), (0, 0))
+
+    def test_transient_supersession_source_open_keeps_pending(self):
+        states = self.pending_supersessions(released=False)
+        source = self.root / 'docs/source.md'
+        real_open = Path.open
+
+        def open_file(path, *args, **kwargs):
+            if path == source:
+                raise OSError(errno.EIO, 'temporary raw source I/O failure')
+            return real_open(path, *args, **kwargs)
+
+        self.fake.calls.clear()
+        with mock.patch.object(Path, 'open', open_file):
+            self.assertEqual(supersession.settle(self.root, self.bound), 1)
+        self.assertEqual([row['outcome'] for row in states()], ['pending', 'retired'])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.meta_get(supersession.SETTLE_CURSOR), 'docs/z-source.md')
+        self.assertIn('legacy-topic', self.cards())
+        self.assertEqual(supersession.settle(self.root, self.bound), 1)
+        self.assertEqual([row['outcome'] for row in states()], ['retired', 'retired'])
+        self.assertNotIn('legacy-topic', self.cards())
+        self.assertEqual((self.calls('extract'), self.calls('verify')), (0, 0))
+
+    def test_transient_supersession_recheck_preserves_completed_retirements(self):
+        states = self.pending_supersessions(released=False, extra_old_card=True)
+        source = self.root / 'docs/source.md'
+        first_page = self.path('additional-legacy-record')
+        real_open = Path.open
+
+        def open_file(path, *args, **kwargs):
+            if path == source and not first_page.exists():
+                raise OSError(errno.EIO, 'temporary raw source I/O failure after retirement')
+            return real_open(path, *args, **kwargs)
+
+        self.fake.calls.clear()
+        workspace.request_sync.reset_mock()
+        with mock.patch.object(Path, 'open', open_file):
+            self.assertEqual(supersession.settle(self.root, self.bound), 2)
+        first, second = states()
+        self.assertEqual((first['outcome'], first.get('retired'), first.get('wouldRetire'), second['outcome']),
+                         ('pending', 1, 1, 'retired'))
+        self.assertEqual(first['retireCursor'], first_page.relative_to(self.wiki).as_posix())
+        self.assertEqual((self.cards(), len(self.archived())), (['legacy-topic', 'new-header-a', 'new-header-b'], 4))
+        workspace.request_sync.assert_called_once_with(self.root, self.bound)
+        self.assertEqual(supersession.settle(self.root, self.bound), 1)
+        self.assertEqual([(row['outcome'], row['retired']) for row in states()], [('retired', 2), ('retired', 1)])
         self.assertEqual((self.calls('extract'), self.calls('verify')), (0, 0))
 
     def test_supersession_budget_one_rotates_past_a_transient_archive_failure(self):
@@ -995,12 +1045,40 @@ class AgePrune(FixtureCase):
                     self.assertEqual(retire()['state'], expected)
                 self.assertEqual(shared.read_bytes(), original)
                 self.assertEqual(len(self.archived()), 2)
+                saved = next(path for path in self.archived() if path.suffix == '.md')
+                link_count, inode = shared.stat().st_nlink, shared.stat().st_ino
                 live.write_bytes(live_bytes)
                 deleted.unlink(missing_ok=True)
+                self.assertEqual((link_count, saved.read_bytes()), (1, original))
+                self.assertNotEqual(inode, saved.stat().st_ino)
 
         self.assertEqual((retire()['state'], self.cards(), len(self.archived())),
                          ('retired', ['independent'], 2))
         self.assertEqual(next(path for path in self.archived() if path.suffix == '.md').read_bytes(), original)
+        self.assertEqual((self.calls('extract'), self.calls('verify')), (0, 0))
+
+    def test_partial_source_retirement_requests_sync_after_the_second_card_is_held(self):
+        retire = self.shared_coverage_fixture()
+        deleted = self.root / 'docs/deleted.md'
+        raw = b'A durable decision still needs coverage.\n'
+        deleted.write_bytes(raw)
+        self.direct('docs/deleted.md', 'A Solo', trigger='session_start_source')
+        self.run_verify()
+        deleted.unlink()
+        archive_card = wiki_source_retire.archive_card
+
+        def archive_then_restore(root, card, text, proof_hash):
+            result = archive_card(root, card, text, proof_hash)
+            if card.stem == 'shared-coverage' and result:
+                deleted.write_bytes(raw)
+            return result
+
+        self.fake.calls.clear()
+        workspace.request_sync.reset_mock()
+        with mock.patch.object(wiki_source_retire, 'archive_card', archive_then_restore):
+            self.assertEqual(retire()['state'], 'source_reappeared')
+        self.assertEqual((self.cards(), len(self.archived())), (['independent', 'shared-coverage'], 4))
+        workspace.request_sync.assert_called_once_with(self.root, self.bound)
         self.assertEqual((self.calls('extract'), self.calls('verify')), (0, 0))
 
     def test_shared_coverage_rechecks_a_forged_positive_before_archive(self):
