@@ -33,8 +33,8 @@
 
 ### 2.2 데이터 범위와 방법
 
-- 대상: `~/.local/state/memvane/v1/installs/*/events.jsonl*`와 `v2/installs/*/events.jsonl`의 `event == "recall"` 행 2,043건 중 need 필드가 있는 1,334건. 기간 2026-11-21T00:23Z ~ 2026-11-28T05:52Z(7.2일). 버전 1.0.22 ~ 1.1.4(1.0.24 497, 1.1.0 427, 1.1.1 365, 1.1.4 26, 기타 19).
-- 설치 묶음: 카나리 `qmd-auto-context` 558건, 대형 `service-engineering` 766건, 기타 8개 설치 합계 10건. 기타 설치는 표본이 작아 판정 근거에서 뺀다.
+- 구버전 설치별 이벤트 로그(회전 로그 포함)와 현행 설치별 이벤트 로그의 `event == "recall"` 행 2,043건 중 need 필드가 있는 1,334건을 집계한다. 기간 2026-11-21T00:23Z ~ 2026-11-28T05:52Z(7.2일). 버전 1.0.22 ~ 1.1.4(1.0.24 497, 1.1.0 427, 1.1.1 365, 1.1.4 26, 기타 19).
+- 설치 묶음은 카나리 558건, 대형 766건, 기타 8개 설치 합계 10건이다.
 - 읽기 전용 Python 스크립트가 숫자 필드와 `outcome`·`reason`·`selection`·`semantic`, `cards` 길이, `prompt.chars`, `injectedCosine`만 읽었다. 프롬프트 원문과 카드 본문은 읽지 않았다(로그에는 `{sha256, chars}`만 있다).
 - `injectedCosine`(주입 카드의 코사인)은 1.1.0 이후 행에만 있다. 이 문서는 프롬프트별 최댓값을 "최대 코사인"으로 쓴다(served 572건).
 - 수동 query는 세션 id가 없는 `recall` 행(`skills/query/scripts/query.sh`의 payload에는 세션이 없다)으로 센다.
