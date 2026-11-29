@@ -264,6 +264,8 @@ _TEST_G1_EXCEPTIONS = {
     ('memvane/diagnostics/tests/integration/test_dispatch_worker_diagnostics.py', 'entry.run'): 'dispatch entry diagnostics boundary',
     ('memvane/diagnostics/tests/integration/test_hermes_diagnostics.py', 'hermes_adapter.core_bridge.recall_context'): 'Hermes adapter diagnostics boundary',
     ('memvane/diagnostics/tests/integration/test_recall_retry_event.py', 'entry.run'): 'recall entry retry event boundary',
+    ('memvane/ui/tests/integration/test_overview.py', 'entry.run'): 'compile worker to dashboard warning boundary',
+    ('memvane/wiki/compile/tests/integration/test_age_prune.py', 'entry.run'): 'dedup writer to age pruning boundary',
     # 1.0.19 selector budget: the real hook entry drives recall into the learning
     # selector and a model-free in-process inference service.
     ('memvane/host/tests/integration/test_selector_budget_119.py', 'memvane.learning.context_learning'): 'selector client and inference service boundary',

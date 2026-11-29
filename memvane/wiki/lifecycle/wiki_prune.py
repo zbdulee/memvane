@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from functools import lru_cache
 import os
 import re
 import sqlite3
 import stat
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -204,28 +207,42 @@ def _finish_census(wiki_root, now, found, held, newest, machines):
     return found, held, reason
 
 
+@lru_cache(maxsize=1)
+def _boot_session():
+    try:
+        if sys.platform == 'darwin':
+            result = subprocess.run(['/usr/sbin/sysctl', '-n', 'kern.bootsessionuuid'],
+                                    capture_output=True, text=True, check=True, timeout=1)
+            return result.stdout.strip() or None
+        return Path('/proc/sys/kernel/random/boot_id').read_text(encoding='ascii').strip() or None
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return None
+
+
 def _clock_guard(root, wiki_root, today_utc, reason, *, write):
     key = workspace.project_key(str(root), str(wiki_root))
     path = workspace.state_dir() / (key + '-wiki-prune-clock.json')
     state = workspace.read_state(path)
-    wall, tick = time.time(), time.monotonic()
+    boot, wall, tick = _boot_session(), time.time(), time.monotonic()
     if reason is None:
         if write:
-            workspace.write_state_atomic(path, {'lastSane': [today_utc.toordinal(), tick]})
+            workspace.write_state_atomic(path, {'lastSane': [boot, today_utc.toordinal(), tick]})
         return None
     sane = state.get('lastSane')
-    if isinstance(sane, list) and len(sane) == 2 and all(isinstance(x, (float, int)) for x in sane):
-        if tick >= sane[1] and today_utc.toordinal() - sane[0] - (tick - sane[1]) / 86_400 > 7:
+    if (boot is not None and isinstance(sane, list) and len(sane) == 3
+            and sane[0] == boot and all(isinstance(x, (float, int)) for x in sane[1:])):
+        if tick >= sane[2] and today_utc.toordinal() - sane[1] - (tick - sane[2]) / 86_400 > 7:
             return reason  # An observed jump calls for fixing the UTC clock.
     first = state.get('pending')
-    if isinstance(first, list) and len(first) == 2 and all(isinstance(x, (float, int)) for x in first):
-        elapsed, monotonic = wall - first[0], tick - first[1]
+    if (isinstance(first, list) and len(first) == 3
+            and first[0] == boot and all(isinstance(x, (float, int)) for x in first[1:])):
+        elapsed, monotonic = wall - first[1], tick - first[2]
         if monotonic >= lifecycle_types.PRUNE_CLOCK_CONFIRM_SECONDS and abs(elapsed - monotonic) <= 300:
             return None
         if monotonic >= 0 and abs(elapsed - monotonic) <= 300:
             return reason
     if write:
-        workspace.write_state_atomic(path, {**state, 'pending': [wall, tick]})
+        workspace.write_state_atomic(path, {**state, 'pending': [boot, wall, tick]})
     return reason
 
 

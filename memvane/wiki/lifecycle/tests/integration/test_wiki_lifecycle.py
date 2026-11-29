@@ -33,6 +33,24 @@ class WikiLifecycle(FixtureCase):
         for value in ('20240101', '2024-W01-1', '2024-02-30', '2024/01/01'):
             self.assertIsNone(wiki_prune.updated_date(value), value)
 
+    def test_clock_check_does_not_treat_a_long_absence_across_reboot_as_a_jump(self):
+        from datetime import timedelta
+        start = date(2023, 1, 1)
+        later = start + timedelta(days=1100)
+        fresh = SimpleNamespace(time=lambda: 10_000_000.0, monotonic=lambda: 10.0)
+        after_reboot = SimpleNamespace(time=lambda: 10_000_000.0 + 1100 * 86400, monotonic=lambda: 50_000.0)
+        stable = SimpleNamespace(time=lambda: after_reboot.time() + 86_401, monotonic=lambda: 136_401.0)
+        with patch.object(wiki_prune, '_boot_session', return_value='before', create=True):
+            with patch.object(wiki_prune, 'time', fresh):
+                self.assertIsNone(wiki_prune._clock_guard(self.root, self.wiki, start, None, write=True))
+        with patch.object(wiki_prune, '_boot_session', return_value='after', create=True):
+            with patch.object(wiki_prune, 'time', after_reboot):
+                self.assertEqual(wiki_prune._clock_guard(self.root, self.wiki, later,
+                                                         'prune_clock_ahead', write=True), 'prune_clock_ahead')
+            with patch.object(wiki_prune, 'time', stable):
+                self.assertIsNone(wiki_prune._clock_guard(self.root, self.wiki, later + timedelta(days=1),
+                                                          'prune_clock_ahead', write=True))
+
     def setUp(self):
         super().setUp()
         self.project = make_project(self.home, git=False)
