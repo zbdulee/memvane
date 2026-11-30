@@ -135,9 +135,11 @@ class SecurityTests(ServerCase):
         self.assertEqual(status, 200)
         script = body.decode('utf-8')
         for label in ('경로 없음 · 재확인 대기', '재확인 기준 시각', '색인 데이터 보존 중', '등록 해제 확정',
-                      '전용 색인 정리 예정', '공유 참조', '전용 색인 삭제 완료', 'main과 색인 공유'):
+                      '전용 색인 정리 예정', '공유 참조', '전용 색인 DB 정리 완료',
+                      '전용 색인 DB 정리 완료 · 벡터 캐시 보존', '전용 색인 DB와 벡터 캐시 정리 완료',
+                      '전용 색인 정리 미완료', '일부 정리됨 · 복구 확인 필요', 'main과 색인 공유'):
             with self.subTest(label=label):
-                self.assertIn(label, script)
+                self.assertTrue(label in script, f'배포 번들에 상태 문구가 없습니다: {label}')
 
 
 class AuthTests(ServerCase):
