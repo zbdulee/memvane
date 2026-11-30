@@ -33,7 +33,7 @@ function add(scores, file, label, value) {
 function measureComplexity() {
   const scores = new Map();
   const python = JSON.parse(run('ruff', [
-    'check', '--select', 'C901', '--output-format', 'json', ...pythonSources,
+    'check', '--select', 'C901', '--ignore-noqa', '--output-format', 'json', ...pythonSources,
   ], { violations: true }));
   for (const issue of python) {
     const match = /^`(.+)` is too complex \((\d+) > \d+\)$/.exec(issue.message);
