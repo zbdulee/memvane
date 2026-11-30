@@ -40,3 +40,8 @@ def attached_service():
 def ensure_service(*, root=None, python=None, learning_root=None, spawn=None):
     from memvane.resident.resident_service import ensure_service as implementation
     return implementation(root=root, python=python, learning_root=learning_root, spawn=spawn)
+
+
+def serve(argv, *, maintenance):
+    from memvane.resident.resident_service import main
+    return main(argv, maintenance=maintenance)

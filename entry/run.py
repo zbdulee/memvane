@@ -23,7 +23,7 @@ TARGETS = {
     'learning-capture-worker': ('memvane.app.capture_entry:learning_capture_worker', (), False),
     'learning-shared': ('memvane.app.entry_commands:learning_shared', (), False),
     'prepare-inference': ('memvane.learning.prepare_laya_inference:main', (), False),
-    'resident-service': ('memvane.resident.resident_service:main', (), True),
+    'resident-service': ('memvane.app.entry_commands:resident_service', (), True),
     'runtime-work': ('memvane.app.entry_commands:runtime_work', (), False),
     'runtime-monitor': ('memvane.runtime.runtime_monitor:main', (), True),
     'extractor-claude': ('memvane.wiki.engines.extractors.claude_adapter:main', (), False),

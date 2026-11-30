@@ -744,6 +744,7 @@ class Service:
         self.control = None
         self.control_inode = None
         self.threads = []
+        self.project_cleanup = None
 
     # ------------------------------------------------------------ lifecycle
     def acquire(self, *, successor_fd=None, wait=None):
@@ -1015,6 +1016,8 @@ class Service:
                 self.tick()
             except Exception:
                 pass
+            if check and self.project_cleanup is not None and not self.draining.is_set():
+                self.project_cleanup.run()
             self.wake.wait(self.tick_seconds)
             self.wake.clear()
 
@@ -1600,7 +1603,7 @@ def _learning_host(learning_root):
     return host
 
 
-def main(argv=None):
+def main(argv=None, *, maintenance=None):
     args = sys.argv[1:] if argv is None else argv
     if (len(args) != 4 or args[0] != 'serve' or
             not all(arg.isdigit() for arg in args[3:])):
@@ -1625,6 +1628,9 @@ def main(argv=None):
     if not service.acquire(successor_fd=successor_fd):
         return 75
     try:
+        if maintenance is not None:
+            service.project_cleanup = maintenance(
+                owner=lambda: not service.draining.is_set() and service.home_intact())
         service.run()
     except Exception:
         service.close()

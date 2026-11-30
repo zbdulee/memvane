@@ -40,6 +40,8 @@
 
 계약 밖의 파생물(없거나 깨지면 다시 만들거나 0부터 세고, 지워도 된다): `<install state root>/vector-cache/`(vector arena. 레코드·헤더 모양을 바꾸면 `vectorcache.types.FORMAT`을 올리고 같은 번호로 모양을 바꾸지 않는다. 더 높은 번호의 arena는 건드리지 않는다), `<install state root>/linked-reoffer.json`, `<install state root>/edit-recall-sessions/`(24시간 단명 세션 카드 기록 `<sha256(session id)>.json`과 compact/clear 시 생성되는 `<세션 파일>.reset.<nonce>` 마커), `<state base>/wake/runtime-wake-progress.json`(wake 큐 compile 진척 기록), 프로젝트의 `.memvane/compile/wiki-retrieval/cards.sqlite`(카드 FTS 캐시), 학습 namespace의 `apply-failures.json`·`worker-retry.json`·`rollback-announce.json`(되돌리기의 `rolled_back` 행을 아직 남기지 못한 적용, 없으면 남길 행이 없다)·`trainer-footprint.json`(trainer 명령별 측정 peak RSS, 없으면 시작 승인이 policy `maxRssMib`를 쓴다), 로컬 웹 대시보드 상태 `$HOME/.local/state/memvane/v2/ui/`(`server.json`·`server.lock`·`preferences.json`·`auto-open-state.json`. 없으면 기본 preferences로 읽고 서버를 새로 띄운다).
 
+프로젝트 전용 색인 정리는 `<state base>/auto-context/project-cleanup/<installId>.json`에 비공개 `memvane-project-cleanup-v1` 관측·실행 의도·완료 영수증을 기록한다. 같은 부팅의 단조 시계, 설치·프로젝트 정체성, 단계와 파일별 SHA-256 및 진행 위치를 담는다. resident service가 기록하고 `install.api.project_cleanup_status`가 읽는다. 중단된 파일은 설치 내 `.project-cleanup-<token>-<file>`이라는 다른 이름으로 유지한다. 1.x 수동 정리의 `.removing-*` 이름과 `stateFormat` 2의 기존 레코드·잠금·wake 형식은 별도 계약이다. 알 수 없는 관측·실행 의도와 파일은 보존한다.
+
 임베딩 정체성(모델·토크나이저·chunker·차원·pooling·정규화·최대 토큰 길이·질의 및 문서 템플릿·context 여유)이 바뀌면 재빌드가 필요하다. 실행 방식만 바뀌면 백그라운드 sync owner가 정체성을 확인하고 재봉인한다.
 
 릴리스마다 직전 버전의 worker·provider SHA 쌍과 해당 코드에서 확인한 정체성을 알려진 이전 쌍 표에 넣고, 모르는 쌍은 거절한다.

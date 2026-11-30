@@ -65,7 +65,8 @@ def store_identity(store, handle=None):
     return identity
 
 
-def read_header(path, *, project_root=None, worktree_id=None, recover=False, timeout=2):
+def read_header(path, *, project_root=None, worktree_id=None, recover=False, timeout=2,
+                all_worktrees=False):
     """The store header and worktree rows in one query_only snapshot, or None.
 
     Opens ``path`` itself: ``kernel.errors._query_only_uri`` (``mode=ro``, or
@@ -80,7 +81,7 @@ def read_header(path, *, project_root=None, worktree_id=None, recover=False, tim
     Returns None when the database has no ``store_meta`` row, else a dict
     with ``types.STORE_HEADER_KEYS``: ``worktree`` is the ``worktree_id`` row
     (None when absent or not asked) and ``worktrees`` the ``project_root``
-    rows (empty when not asked); each row has ``types.STORE_WORKTREE_KEYS``.
+    rows unless ``all_worktrees`` requests the full census (at most 256 rows).
     """
     import sqlite3
     from contextlib import closing
@@ -99,8 +100,13 @@ def read_header(path, *, project_root=None, worktree_id=None, recover=False, tim
             return None
         tree = None if worktree_id is None else db.execute(
             f'SELECT {columns} FROM worktrees WHERE worktree_id=?', (worktree_id,)).fetchone()
-        trees = () if project_root is None else db.execute(
-            f'SELECT {columns} FROM worktrees WHERE project_root=?', (project_root,)).fetchall()
+        if all_worktrees:
+            trees = db.execute(f'SELECT {columns} FROM worktrees ORDER BY worktree_id LIMIT 257').fetchall()
+            if len(trees) > 256:
+                raise ValueError('store_worktree_census_incomplete')
+        else:
+            trees = () if project_root is None else db.execute(
+                f'SELECT {columns} FROM worktrees WHERE project_root=?', (project_root,)).fetchall()
     def row(values):
         return dict(zip(STORE_WORKTREE_KEYS, values))
     return dict(zip(STORE_HEADER_KEYS, (*meta, None if tree is None else row(tree),

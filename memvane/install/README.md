@@ -40,6 +40,12 @@ live `v1/`에 쓰는 setup·writer·wake 큐·sync owner lock·resident service�
 - 삭제가 유일한 효과이므로 남은 것은 `failed`에 사유와 함께 싣고 `partial`로 끝낸다. 프로젝트의 `.memvane/`과 `~/.config/memvane`은 어느 범위에서도 건드리지 않는다.
 - 임베딩 runtime 세대 정리(`provider.api.collect`)는 app 층의 setup 진입점이 같은 결과의 `indexRuntime`에 합친다.
 
+### 사라진 프로젝트의 전용 색인
+
+resident service가 소유한 유지보수에서 원래 프로젝트의 직접 부모와 설치 정체성을 확인한다. 같은 부팅에서 실제 경로 소실(`ENOENT`)을 60초 이상 간격으로 두 번 확인하고 벽시계와 단조 시계 모두에서 첫 확인 이후 24시간이 경과해야 한다. 기존 레지스트리 행의 벽시계 시각만 있으면 유지보수의 첫 확인부터 센다. 원래 경로의 복귀·교체, 저장소나 부모 정체성 변경, 시계 불일치, 살아 있는 연결 체크아웃·다른 설치·빌드·wake·lease 또는 불완전한 증거는 보존으로 기록한다.
+
+선택 완료 journal·ledger·build와 store의 소유·바인딩을 대조한 뒤 install, build, sync, reader lifetime, events lock을 비대기로 잡는다. 정확히 일치하는 완료 빌드 포인터만 기존 보관 절차로 퇴역시킨다. 파일 목록은 설치 루트의 `store.sqlite`, `journal.sqlite`, 해당 SQLite 보조 파일과 `events.jsonl` 및 두 회전본이다. 합계 512 MiB까지 각 파일의 inode·정체성·SHA-256을 대조해 별도 이름으로 이동하고 다시 확인한 뒤 제거한다. 프로젝트 원문·위키, 학습, 공유 런타임·캐시, 기타 파일은 보존한다. `install.api.project_cleanup_status`는 소실 관측, 예약, 보존과 영수증이 있는 완료를 읽기 전용으로 노출한다.
+
 ## 온보딩 use case
 
 plan·prepare·finalize·activate·recover·restore는 모두 `install.api`에 있다. 설치 ledger(`ledger.json`, `memvane-install-ledger-v1`)는 install만 쓴다(`application/onboarding_activation.py`의 finalize·activate, `application/onboarding_restore.py`의 restore). finalize는 원문 관측(`wiki.intake.api.schema3_wiki_cards`·`schema3_sources`)을 직접 부르고, 위 층의 sync dispatch 확인 하나만 `resolve_sync_target` keyword port로 받는다. `activate_origin_selection`·`recover_origin_selection`은 호출자가 state root의 `install_lock`을 쥔 채 부르고, `select_origin`은 route를 읽고 그 lock을 직접 잡는 CLI용 입구다.

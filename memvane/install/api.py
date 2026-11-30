@@ -18,6 +18,16 @@ def install_lock(parent):
     return implementation(parent)
 
 
+def project_cleanup_status(home=None):
+    from memvane.install.project_cleanup import status
+    return status(home)
+
+
+def project_cleanup_maintenance(*, owner):
+    from memvane.install.project_cleanup import Maintenance
+    return Maintenance(owner=owner)
+
+
 def state_cleanup(home=None, *, approve=False, only=None, everything=False):
     """Preview (and with ``approve`` remove) per-user state; ``only`` is the previewed list approved.
 

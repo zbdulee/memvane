@@ -1,0 +1,492 @@
+"""Resident-owned cleanup for dedicated indexes of persistently missing projects."""
+from __future__ import annotations
+
+from contextlib import ExitStack, nullcontext
+from functools import lru_cache
+import math
+import os
+from pathlib import Path
+import pwd
+import sqlite3
+import subprocess
+import sys
+import time
+from uuid import uuid4
+
+from memvane.install import project_cleanup_evidence as evidence
+from memvane.install.locks import install_lock
+from memvane.install.project_cleanup_files import (
+    DIGEST, FILES, HASH_BYTES, INSTALL_ID, Hold, check_image, directory,
+    events_owner, file_info, has, holding, inventory, json_value, named, named_image,
+    read_file, rename_noreplace, require, same_directory, write_record,
+)
+from memvane.kernel.memvane_paths import STATE_FORMAT, state_base
+
+SCHEMA = 'memvane-project-cleanup-v1'
+GRACE = 24 * 60 * 60
+GAP = 60
+SKEW = 60
+RECORD_DIR = 'project-cleanup'
+WAITING = ('first_missing', 'grace_period')
+RESET = ('project_returned', 'project_replaced', 'project_moved', 'project_parent_changed',
+         'project_unobservable', 'clock_unproved', 'install_identity_changed', 'registry_changed')
+BUSY = ('busy', 'install_busy', 'initial_build_busy', 'reader_lifetime_busy')
+FAILURES = (OSError, ValueError, RuntimeError, sqlite3.Error, TypeError, KeyError, AttributeError)
+KNOWN = (*WAITING, *RESET, 'busy', 'other_install', 'linked_checkout', 'live_build',
+         'build_unproved', 'evidence_incomplete', 'wake_evidence_unavailable',
+         'install_file_changed', 'unsafe_install_file', 'image_budget_exceeded', 'removed')
+
+
+def _base(home=None):
+    base = state_base(home)
+    if os.environ.get('QMD_SETUP_GUARD_FIXTURE') == '1':
+        account = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
+        actual = base.resolve()
+        require(actual != account and account not in actual.parents)
+    return base
+
+
+def _path(base):
+    return base / 'auto-context' / RECORD_DIR
+
+
+def _number(value):
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def _node(value):
+    return (isinstance(value, list) and len(value) == 2 and
+            all(type(item) is int and item >= 0 for item in value) and value[1] > 0)
+
+
+def _hex(value, regex):
+    return isinstance(value, str) and regex.fullmatch(value)
+
+
+def _load(fd, install_id):
+    raw = read_file(fd, install_id + '.json')
+    if raw is None:
+        return None
+    value = json_value(raw)
+    require(set(value) == {'schema', 'installId', 'projectRoot', 'phase', 'reason',
+                           'clock', 'parent', 'proof', 'transaction', 'completedAt'}
+            and value['schema'] == SCHEMA and value['installId'] == install_id
+            and value['reason'] in KNOWN)
+    project = evidence.path_value(value['projectRoot'])
+    phase = value['phase']
+    require(phase in ('tracking', 'staging', 'purging', 'completed'))
+    anchor = value['clock']
+    if anchor is not None:
+        require(isinstance(anchor, dict) and set(anchor) ==
+                {'boot', 'firstWall', 'firstTick', 'seen'} and
+                isinstance(anchor['boot'], str) and 0 < len(anchor['boot']) <= 64 and
+                _number(anchor['firstWall']) and _number(anchor['firstTick']) and
+                type(anchor['seen']) is int and anchor['seen'] in (1, 2))
+    proof = value['proof']
+    if proof is not None:
+        require(isinstance(proof, dict) and set(proof) ==
+                {'projectRoot', 'projectNode', 'routeSha256', 'metadataSha256', 'stateNode', 'worktrees'} and
+                proof['projectRoot'] == str(project) and _node(proof['projectNode']) and
+                _node(proof['stateNode']) and _hex(proof['routeSha256'], DIGEST) and
+                _hex(proof['metadataSha256'], DIGEST) and isinstance(proof['worktrees'], list)
+                and len(proof['worktrees']) <= 256)
+        for item in proof['worktrees']:
+            require(isinstance(item, list) and len(item) == 2 and _node(item[1]))
+            evidence.path_value(item[0])
+    parent = value['parent']
+    require(parent is None or _node(parent))
+    transaction = value['transaction']
+    if phase == 'tracking':
+        require(transaction is None and value['completedAt'] is None and value['reason'] != 'removed')
+        return value
+    require(proof is not None and parent is not None and isinstance(transaction, dict)
+            and set(transaction) == {'token', 'files', 'purged'} and _hex(transaction['token'], INSTALL_ID))
+    files = transaction['files']
+    require(isinstance(files, dict) and set(files) <= set(FILES)
+            and {'store.sqlite', 'journal.sqlite'} <= set(files))
+    for image in files.values():
+        require(isinstance(image, list) and len(image) == 6
+                and all(type(n) is int and n >= 0 for n in image[:-1])
+                and image[0] > 0 and image[1] <= HASH_BYTES and _hex(image[-1], DIGEST))
+    count = transaction['purged']
+    require(type(count) is int and 0 <= count <= len(files))
+    if phase == 'completed':
+        require(count == len(files) and _number(value['completedAt']) and value['reason'] == 'removed')
+    else:
+        require(value['completedAt'] is None and value['reason'] != 'removed'
+                and (phase != 'staging' or count == 0))
+    return value
+
+
+def _public(record):
+    anchor = record['clock']
+    reason = record['reason']
+    state = ('completed' if record['phase'] == 'completed' else
+             'observing' if reason == 'first_missing' else
+             'scheduled' if reason == 'grace_period' else 'preserved')
+    return {
+        'installId': record['installId'], 'projectRoot': record['projectRoot'],
+        'state': state, 'reason': reason,
+        'firstMissingAt': anchor['firstWall'] if anchor else None,
+        'eligibleAt': (anchor['firstWall'] + GRACE if anchor and anchor['seen'] == 2 else None),
+        'completedAt': record['completedAt'],
+    }
+
+
+def status(home=None):
+    """UI reader: no mkdir, lock, registry reconciliation or source inspection."""
+    try:
+        with directory(_path(_base(home)), private=True) as fd:
+            names = sorted(os.listdir(fd))
+            require(len(names) <= evidence.MAX_INSTALLS)
+            installs = []
+            for name in names:
+                if not name.endswith('.json') or not INSTALL_ID.fullmatch(name[:-5]):
+                    continue
+                record = _load(fd, name[:-5])
+                require(record is not None)
+                installs.append(_public(record))
+            return {'status': 'ok', 'installs': installs}
+    except FileNotFoundError:
+        return {'status': 'absent', 'installs': []}
+    except FAILURES:
+        return {'status': 'unavailable', 'installs': []}
+
+
+@lru_cache(maxsize=1)
+def _boot():
+    try:
+        if sys.platform == 'darwin':
+            result = subprocess.run(['/usr/sbin/sysctl', '-n', 'kern.bootsessionuuid'],
+                                    capture_output=True, text=True, check=True, timeout=1)
+            return result.stdout.strip() or None
+        return Path('/proc/sys/kernel/random/boot_id').read_text(encoding='ascii').strip() or None
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return None
+
+
+def _clock():
+    return _boot(), time.time(), time.monotonic()
+
+
+def _advance(record, clock):
+    boot, wall, tick = clock
+    require(isinstance(boot, str) and 0 < len(boot) <= 64 and _number(wall) and _number(tick),
+            'clock_unproved')
+    first = record['clock']
+    if first is None:
+        record['clock'] = {'boot': boot, 'firstWall': wall, 'firstTick': tick, 'seen': 1}
+        record['reason'] = 'first_missing'
+        return False
+    elapsed, monotonic = wall - first['firstWall'], tick - first['firstTick']
+    require(first['boot'] == boot and elapsed >= 0 and monotonic >= 0
+            and abs(elapsed - monotonic) <= SKEW, 'clock_unproved')
+    if min(elapsed, monotonic) < GAP:
+        return False
+    first['seen'] = 2
+    record['reason'] = 'grace_period'
+    return min(elapsed, monotonic) >= GRACE
+
+
+def _reason(error):
+    code = str(error)
+    if code in BUSY:
+        return 'busy'
+    return code if code in KNOWN else 'evidence_incomplete'
+
+
+class Maintenance:
+    """A bounded resident tick. Only the live service owner wires this instance."""
+
+    def __init__(self, *, clock=_clock, owner=None):
+        self.clock = clock
+        self.owner = owner
+        self.cursor = ''
+
+    def _assert_owner(self):
+        if self.owner is None:
+            require(os.environ.get('QMD_SETUP_GUARD_FIXTURE') == '1')
+        else:
+            require(self.owner(), 'busy')
+
+    def run(self):
+        from memvane.kernel.memvane_execution_guard import require_cached_plugin_for_live_write
+        from memvane.registry import api as registry
+
+        try:
+            self._assert_owner()
+            base = _base()
+            require_cached_plugin_for_live_write(base)
+            with directory(base, private=True) as fd:
+                layout = ('{"stateFormat":%d}\n' % STATE_FORMAT).encode('ascii')
+                require(read_file(fd, 'layout.json') == layout)
+            view = registry.snapshot(reconcile=False)
+            rows = view['rows']
+            require(view['status'] == 'ok' and len(rows) < evidence.MAX_REGISTRY_ROWS)
+            candidates = sorted((row for row in rows if row['kind'] == 'main' and
+                                 _hex(row['installId'], INSTALL_ID)),
+                                key=lambda row: row['installId'])
+            next_rows = [row for row in candidates if row['installId'] > self.cursor]
+            if not next_rows:
+                self.cursor = ''
+                next_rows = candidates
+            for row in next_rows[:8]:
+                self.cursor = row['installId']
+                try:
+                    self._candidate(base, rows, row)
+                except FAILURES:
+                    # An unreadable record or namespace freezes only that install.
+                    continue
+        except FAILURES:
+            pass
+
+    def _candidate(self, base, rows, row):
+        install_id = row['installId']
+        project = evidence.path_value(row['projectRoot'])
+        state = base / 'installs' / install_id
+        require(row['stateRoot'] == str(state), 'registry_changed')
+        path = _path(base)
+        try:
+            with directory(path, private=True) as fd:
+                record = _load(fd, install_id)
+        except FileNotFoundError:
+            record = None
+        if record is None:
+            if row['status'] == 'detached' and row['reason'] not in ('missing', 'root_moved'):
+                return
+            # Live roots need no state. Treat an unknown parent and every
+            # non-ENOENT condition as missing evidence, not an observation.
+            try:
+                with directory(project.parent) as fd:
+                    if named(project.name, fd=fd) is not None and row['reason'] != 'root_moved':
+                        return
+            except (OSError, Hold):
+                pass  # The checked observation below records the preservation reason.
+            record = {'schema': SCHEMA, 'installId': install_id, 'projectRoot': str(project),
+                      'phase': 'tracking', 'reason': 'evidence_incomplete', 'clock': None,
+                      'parent': None, 'proof': None, 'transaction': None, 'completedAt': None}
+        if record['phase'] == 'completed':
+            return
+        with directory(path, private=True, create=True) as records:
+            def save():
+                self._assert_owner()
+                require(same_directory(records, path))
+                write_record(records, install_id + '.json', record)
+
+            try:
+                require(record['projectRoot'] == str(project), 'registry_changed')
+                require(row['status'] != 'conflict', 'other_install')
+                require(row['status'] != 'detached' or row['reason'] in ('missing', 'root_moved'),
+                        'registry_changed')
+                require(record['reason'] not in ('registry_changed', 'project_replaced',
+                                                 'install_identity_changed', 'project_moved'),
+                        record['reason'])
+                now = self.clock()
+                require(record['clock'] is None or record['clock']['boot'] == now[0],
+                        'clock_unproved')
+                with directory(state, private=True) as fd:
+                    if record['proof'] is None:
+                        record['proof'] = evidence.prove(state, fd, row)
+                    proof = record['proof']
+                    parent, present = evidence.project_absence(project, proof['projectNode'],
+                                                               parent=record['parent'])
+                    if present:
+                        record['clock'] = None
+                        if record['transaction'] is not None:
+                            self._restore(state, fd, record, save)
+                        raise Hold(present)
+                    record['parent'] = parent
+                    evidence.metadata_matches(state, fd, proof)
+                    _, present = evidence.project_absence(project, proof['projectNode'],
+                                                          parent=parent, census=True)
+                    require(present is None, present)
+                    evidence.reference_targets(rows, row, proof)
+                    if _advance(record, now):
+                        self._execute(base, state, fd, project, row, record, save, now)
+            except FAILURES as exc:
+                if record['phase'] == 'completed':
+                    record['phase'] = 'purging'
+                    record['completedAt'] = None
+                record['reason'] = _reason(exc)
+                if record['reason'] in RESET:
+                    record['clock'] = None
+                if record['reason'] == 'clock_unproved' and record['phase'] == 'tracking':
+                    record['proof'] = None
+                    record['parent'] = None
+            save()
+
+    def _final_proof(self, state, fd, project, record, *, census=False):
+        self._assert_owner()
+        require(same_directory(fd, state), 'install_identity_changed')
+        proof = record['proof']
+        _, present = evidence.project_absence(project, proof['projectNode'],
+                                              parent=record['parent'], census=census)
+        require(present is None, present)
+
+    def _queue(self, state, fd, transaction):
+        canonical = file_info(fd, 'store.sqlite') is not None
+        if transaction is None:
+            require(canonical, 'install_file_changed')
+            return state / 'store.sqlite'
+        aside = holding(transaction['token'], 'store.sqlite')
+        staged = file_info(fd, aside) is not None
+        require(not (canonical and staged), 'install_file_changed')
+        if canonical:
+            return state / 'store.sqlite'
+        if staged:
+            return state / aside
+        require(transaction['purged'] >= len(transaction['files']) - 1, 'install_file_changed')
+        return None
+
+    def _reference_check(self, base, state, route, row, proof):
+        from memvane.registry import api as registry
+        latest = registry.snapshot(reconcile=False)
+        require(latest['status'] == 'ok' and len(latest['rows']) < evidence.MAX_REGISTRY_ROWS)
+        candidates = [item for item in latest['rows'] if item['kind'] == 'main' and
+                      item['installId'] == state.name and item['targetRoot'] == proof['projectRoot']]
+        require(len(candidates) == 1 and all(candidates[0][key] == row[key] for key in
+                ('projectRoot', 'stateRoot', 'inode', 'incarnation')), 'registry_changed')
+        current = candidates[0]
+        evidence.references(base, state, route, latest['rows'], current, proof)
+        return current
+
+    def _execute(self, base, state, fd, project, row, record, save, now):
+        from memvane.journal import api as journal
+        from memvane.runtime import api as runtime
+
+        install_id = state.name
+        with install_lock(state), journal.build_owner(state) as built, ExitStack() as pins:
+            require(built, 'busy')
+            queue = self._queue(state, fd, record['transaction'])
+
+            def current_queue():
+                return self._queue(state, fd, record['transaction'])
+
+            owner = runtime.sync_owner(queue, recheck_queue=current_queue) if queue else nullcontext(None)
+            with owner as claimed:
+                require(queue is None or claimed is not None, 'busy')
+                pins.enter_context(journal.reader_lifetime(install_id, exclusive=True))
+                pins.enter_context(events_owner(fd))
+                self._final_proof(state, fd, project, record, census=True)
+                route, build = evidence.metadata_matches(state, fd, record['proof'])
+                current = self._reference_check(base, state, route, row, record['proof'])
+                if record['transaction'] is None:
+                    require(evidence.prove(state, fd, current) == record['proof'],
+                            'install_identity_changed')
+                    record['transaction'] = {'token': uuid4().hex, 'files': inventory(fd), 'purged': 0}
+                    record['phase'] = 'staging'
+                    save()  # Persist the exact images before renaming any name.
+                self._stage(state, fd, project, record)
+                self._final_proof(state, fd, project, record, census=True)
+                self._reference_check(base, state, route, row, record['proof'])
+                self._final_proof(state, fd, project, record)
+                require(journal.build_retire_project_pointer(build) in ('retired', 'absent'), 'other_install')
+                if record['phase'] != 'purging':
+                    record['phase'] = 'purging'
+                    save()
+                stamps = self._staged_images(fd, record, purging=True)
+                self._purge(state, fd, project, record, save, stamps, store=False)
+            # The sync owner's final validation requires its inode still named.
+            # No released writer can open the canonical store: all source names
+            # are absent, while install/build/reader/events exclusions stay held.
+            self._purge(state, fd, project, record, save, stamps, store=True)
+            self._final_proof(state, fd, project, record)
+            record['phase'] = 'completed'
+            record['reason'] = 'removed'
+            record['completedAt'] = now[1]
+            save()
+
+    def _stage(self, state, fd, project, record):
+        if record['phase'] != 'staging':
+            return
+        transaction = record['transaction']
+        token, images = transaction['token'], transaction['files']
+        for name in FILES:
+            aside = holding(token, name)
+            live, staged = has(fd, name), has(fd, aside)
+            if name not in images:
+                require(not live and not staged, 'install_file_changed')
+                continue
+            require(live != staged, 'install_file_changed')
+            if live:
+                self._final_proof(state, fd, project, record)
+                check_image(fd, name, images[name], moved=False)
+                self._final_proof(state, fd, project, record)
+                named_image(fd, name, images[name], moved=False)
+                rename_noreplace(fd, name, aside)
+                os.fsync(fd)
+                named_image(fd, aside, images[name], moved=True)
+        self._staged_images(fd, record, purging=False)
+
+    def _staged_images(self, fd, record, *, purging):
+        transaction = record['transaction']
+        token, images, count = (transaction[key] for key in ('token', 'files', 'purged'))
+        stamps = {}
+        for index, name in enumerate(name for name in FILES if name in images):
+            aside = holding(token, name)
+            if not has(fd, aside):
+                # A crash can follow one successful unlink before its
+                # progress is checkpointed. No later missing image is valid.
+                require(purging and index <= count, 'install_file_changed')
+            else:
+                require(index >= count, 'install_file_changed')
+                stamps[name] = check_image(fd, aside, images[name], moved=True)
+        require(not any(has(fd, name) for name in FILES), 'install_file_changed')
+        return stamps
+
+    def _purge(self, state, fd, project, record, save, stamps, *, store):
+        transaction = record['transaction']
+        token, images = transaction['token'], transaction['files']
+        names = [name for name in FILES if name in images]
+        stop = len(names) if store else len(names) - 1
+        for index in range(transaction['purged'], stop):
+            name = names[index]
+            self._final_proof(state, fd, project, record)
+            aside = holding(token, name)
+            require(not any(has(fd, target) for target in FILES), 'install_file_changed')
+            if name in stamps:
+                require(named_image(fd, aside, images[name], moved=True) == stamps[name],
+                        'install_file_changed')
+                os.unlink(aside, dir_fd=fd)
+                os.fsync(fd)
+            else:
+                require(not has(fd, aside), 'install_file_changed')
+            transaction['purged'] = index + 1
+            save()
+
+    def _restore(self, state, fd, record, save):
+        # Before the first unlink, a returning directory can have its
+        # unchanged images put back. A collided or edited image stays held.
+        transaction = record['transaction']
+        if transaction['purged']:
+            return
+        from memvane.journal import api as journal
+        from memvane.runtime import api as runtime
+        with install_lock(state), journal.build_owner(state) as built:
+            require(built, 'busy')
+            queue = self._queue(state, fd, transaction)
+            require(queue is not None, 'install_file_changed')
+            with runtime.sync_owner(queue, recheck_queue=lambda: self._queue(state, fd, transaction)) as owner:
+                require(owner is not None, 'busy')
+                with journal.reader_lifetime(state.name, exclusive=True), events_owner(fd):
+                    evidence.metadata_matches(state, fd, record['proof'])
+                    token, images = transaction['token'], transaction['files']
+                    staged_names = {}
+                    for name in FILES:
+                        aside = holding(token, name)
+                        live, staged = has(fd, name), has(fd, aside)
+                        if name not in images:
+                            require(not live and not staged, 'install_file_changed')
+                            continue
+                        require(live != staged, 'install_file_changed')
+                        if staged:
+                            staged_names[name] = check_image(fd, aside, images[name], moved=True)
+                    for name, stamp in staged_names.items():
+                        aside = holding(token, name)
+                        require(named_image(fd, aside, images[name], moved=True) == stamp,
+                                'install_file_changed')
+                        rename_noreplace(fd, aside, name)
+                        os.fsync(fd)
+                    record['transaction'] = None
+                    record['phase'] = 'tracking'
+                    save()

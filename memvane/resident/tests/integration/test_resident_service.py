@@ -20,11 +20,13 @@ class ServiceChecks(Fixture):
         identity.preferred_background.return_value = False
         service = self.service(start=False)
         self.assertTrue(service.acquire(wait=5))
+        service.project_cleanup = Mock()
         with patch.object(svc, 'BACKGROUND_BUNDLE', identity), \
                 patch.object(svc, '_spawn', return_value=True) as successor:
             service.start()
             self.assertTrue(service.stopped.wait(2), 'older resident did not drain')
             self.assertEqual(successor.call_count, 1)
+            service.project_cleanup.run.assert_not_called()
 
     def test_removed_bundle_drains_and_starts_one_successor(self):
         identity = Mock()
