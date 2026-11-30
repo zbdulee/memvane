@@ -1,0 +1,173 @@
+"""Observe the compile job's source path and checkout before extraction."""
+
+from __future__ import annotations
+
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+from memvane.settings import api as qmd_config, types as settings_types
+from memvane.settings.api import select_collections
+from memvane.wiki.card import api as wiki_freshness
+
+
+JobOutcome = tuple[bool, bool, list[str]]
+
+
+@dataclass(frozen=True)
+class SourceTarget:
+    relative_path: str
+    path: Path
+    collection: str
+
+
+@dataclass(frozen=True)
+class SourceRead:
+    revision: dict
+    source_bytes: bytes
+    fingerprint_spec: dict | None
+    pending_refresh: dict | None
+
+
+def is_hidden_source_path(rel_path: str) -> bool:
+    return any(part.startswith(".") for part in Path(rel_path).parts)
+
+
+SOURCE_FINGERPRINTS_KEY = "sourceFingerprints"
+SOURCE_FINGERPRINTS_SCHEMA = "memvane-compile-source-fingerprints-v1"
+
+
+class CheckoutChanged(RuntimeError):
+    """The checkout observed before the source read differs after it."""
+
+
+def source_fingerprints(root: Path, checkout, capture: dict, revisions: list[dict],
+                        observed_ns: int) -> dict:
+    """Observed ``source_fingerprints`` spec for the bytes this job just read.
+
+    ``revisions`` are the compiler-owned ``sourceRevisions`` of the same
+    ``snapshot_bytes`` read, so every row's path/sha/size equals its revision.
+    Each row has exactly the memvane-db ``source_fingerprints`` columns
+    (``fingerprint_id`` aside, which the store derives). ``scan_id`` names this
+    compile observation only; it is not a sync manifest ``scan_id``.
+
+    ``capture`` was taken before the read and ``checkout.matches(capture)``
+    re-observes branch, HEAD, index and operations after it: any change raises
+    ``CheckoutChanged`` and the caller keeps the job. Tracked state is read
+    against the captured HEAD; a non-git checkout has no tracking (untracked)
+    and a git failure or timeout answers ``unknown`` per path.
+    """
+    from memvane.wiki.lifecycle import api as git_branch_safety
+    paths = [revision["path"] for revision in revisions]
+    if capture["branchKey"] == "non-git":
+        tracked = {path: git_branch_safety.UNTRACKED for path in paths}
+    else:
+        tracked = git_branch_safety.tracked_states(root, paths, capture["headOid"])
+    if checkout.matches(capture) is not True:
+        raise CheckoutChanged("checkout_changed_during_read")
+    scan_id = uuid.uuid4().hex
+    return {
+        "schema": SOURCE_FINGERPRINTS_SCHEMA,
+        "viewId": capture["viewId"],
+        "checkoutDigest": capture["checkoutDigest"],
+        "gitObjectFormat": capture["gitObjectFormat"],
+        "fingerprints": [{
+            "worktree_id": capture["worktreeId"],
+            "branch_key": capture["branchKey"],
+            "path": revision["path"],
+            "source_sha": revision["sha256"],
+            "byte_length": revision["size"],
+            "head_oid": capture["headOid"],
+            "tracked_state": tracked[revision["path"]],
+            "binding_state": "observed",
+            "scan_id": scan_id,
+            "observed_ns": observed_ns,
+        } for revision in revisions],
+    }
+
+
+def validate_source(root: Path, config: dict, job: dict, selected_route,
+                    record) -> SourceTarget | JobOutcome:
+    """Resolve the queue's source within its configured compile collection."""
+    from memvane.wiki.card.api import card_sources_allowed
+    raw_source = job.get("source")
+    source = raw_source if isinstance(raw_source, dict) else {}
+    rel = source.get("path")
+    if not isinstance(rel, str) or not rel:
+        record("extractor_failed", "missing_source_path")
+        return True, False, []
+    src = (root / rel).resolve()
+    try:
+        src.relative_to(root)
+    except ValueError:
+        record("extractor_failed", "unsafe_source_path")
+        return True, False, []
+    if not qmd_config.is_source_text(src.name) or is_hidden_source_path(rel):
+        record("extractor_failed", "invalid_source_scope")
+        return True, False, []
+    if not card_sources_allowed({'path': rel}, report=True):
+        return False, True, []
+    skip_paths = qmd_config.generation_skip_paths(config, selected_route)
+    if skip_paths is not None and qmd_config.excluded_source(rel, skip_paths):
+        record('skipped', 'source_folder_excluded')
+        return True, False, []
+    selected = select_collections([str(src)], str(root), config) or {}
+    collection = source.get("collection", "")
+    if not collection or collection not in selected:
+        record("extractor_failed", "invalid_source_scope")
+        return True, False, []
+    # enqueue와 **같은 판정**이어야 한다(config.COMPILE_SOURCE_ROLES) — 갈리면 큐에는
+    # 들어가는데 worker가 매번 invalid_source_scope로 버리는 무한 왕복이 된다.
+    # role `source`는 인덱싱되지 않을 뿐 compile 입력으로는 정상이다.
+    roles = qmd_config.role_map(config)
+    if qmd_config.collection_role(roles, collection) not in settings_types.COMPILE_SOURCE_ROLES:
+        record("extractor_failed", "invalid_source_scope")
+        return True, False, []
+    return SourceTarget(rel, src, collection)
+
+
+def capture_source(root: Path, job: dict, target: SourceTarget, checkout,
+                   record) -> SourceRead | JobOutcome:
+    """Bind one stable source read to its checkout and pending refresh."""
+    checkout_capture = None
+    if checkout is not None:
+        try:
+            checkout_capture = checkout.capture()
+        except (OSError, RuntimeError, ValueError):
+            # Unobservable checkout: no spec can bind this read. Keep the job
+            # for a later pass instead of compiling without provenance.
+            record("deferred", "checkout_unavailable")
+            return False, True, []
+    # Bind the ledger's latest unresolved event immediately before the stable
+    # source capture.  A queue token is only transport metadata and may be stale
+    # after a crash/replay; it never decides which edit this compile resolves.
+    receipt = job.get("pendingRefresh")
+    event_id = receipt.get("eventId") if isinstance(receipt, dict) else None
+    bound_pending = wiki_freshness.latest_unresolved_pending(root, target.relative_path, event_id=event_id)
+    stable_source = wiki_freshness.snapshot_bytes(target.path)
+    observed_ns = time.time_ns()
+    if stable_source is None:
+        record("extractor_failed", "source_unreadable")
+        return True, False, []
+    revision_snapshot, source_bytes = stable_source
+    source_revision = {
+        "kind": "file",
+        "path": target.relative_path,
+        "collection": target.collection,
+        **revision_snapshot,
+    }
+    fingerprint_spec = None
+    if checkout_capture is not None:
+        # Same read as `sourceRevisions`: frontmatter and memvane-db provenance
+        # describe one byte image. Settled before any paid extractor call.
+        try:
+            fingerprint_spec = source_fingerprints(
+                root, checkout, checkout_capture, [source_revision], observed_ns)
+        except CheckoutChanged:
+            record("deferred", "checkout_changed_during_read")
+            return False, True, []
+        except (OSError, RuntimeError, ValueError):
+            record("deferred", "checkout_unavailable")
+            return False, True, []
+    return SourceRead(source_revision, source_bytes, fingerprint_spec, bound_pending)

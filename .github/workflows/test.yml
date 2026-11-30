@@ -116,3 +116,22 @@ jobs:
           npm --prefix ui run build
           git diff --exit-code ui/dist
           test -z "$(git status --porcelain --untracked-files=all ui/dist)"
+
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install development quality tools
+        run: |
+          python -m pip install -r requirements-quality.txt
+          npm --prefix ui ci --ignore-scripts
+      - name: Lint Python and UI
+        run: npm run lint
+      - name: Check complexity and duplication
+        run: npm run quality

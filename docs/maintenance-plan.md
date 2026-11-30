@@ -1,5 +1,7 @@
 # 유지·확장 계획
 
+[1.1.7](ROADMAP.md#117-코드-구조-개선) 범위는 1~3절이다.
+
 ## 기준 커밋
 
 `c73e2e37d94c32137d78f5ff0439346e8425e9fa` (1.1.6)
@@ -17,7 +19,7 @@
 
 ## 1. 코드베이스 구조 분석
 
-대상은 [1.1.7](ROADMAP.md#117-코드-구조-분석)이다. CodeGraphContext 0.6.13의 색인과 기존 [구조 경계 검사](../tests/structure/README.md)를 같은 기준 커밋에서 사용한다.
+CodeGraphContext 0.6.13의 색인과 기존 [구조 경계 검사](../tests/structure/README.md)를 같은 기준 커밋에서 사용한다.
 
 - CodeGraphContext `report`와 `diagram`은 저장소 전체를 대상으로 한다. 아래 호출 집중도·복잡도 표는 도메인 지도에 포함된 제품 Python만 대상으로 한다. 호출 수는 양쪽 파일이 이 범위에 있고 대상이 로컬 정의나 import로 해석되는 `CALLS` 관계 수다(`EXTRACTED`, `resolution_tier` 1·2·6). 색인된 1,847개 파일 중 도메인 지도에 있는 Python 파일 431개 모두를 포함한다.
 - 교차 import는 `tests/structure/context-map.json`에 분류된 Python 파일 간 정적 import를 집계한다. 하나 이상의 import가 있는 출발·도착 파일 쌍을 한 번 세며, 패키지 `__init__.py`도 도착점에 포함한다. 동적 import와 JS·TS 의존은 이 집계 범위 밖이다.
@@ -118,8 +120,17 @@ python3 -B tests/structure/structure_guard.py --root . --map tests/structure/con
 
 분리 변경마다 제품 호출부와 테스트 호출부를 대조한다. 영속 상태와 관련된 경계는 출시 버전의 실제 writer 출력으로 호환성을 확인한다. 병합 전에 영향을 받는 focused 검사와 최종 커밋의 전체 검사를 통과한다.
 
-## 3. 정적 분석·품질 도구 도입
+## 3. 정적 분석·품질 도구
 
-- 도구 후보는 Python `ruff`와 UI `eslint`다.
-- 목표 지표는 함수 복잡도 10 이하와 중복 라인 3% 이하다.
-- 2절의 대상을 분리한 뒤 CI의 lint·품질 검사 도입 범위를 정한다.
+CI의 `quality` 작업은 `lint`와 복잡도·중복 검사를 실행한다. 로컬에서도 같은 설정을 사용한다.
+
+```bash
+python3 -m pip install -r requirements-quality.txt
+npm --prefix ui ci --ignore-scripts
+npm run lint
+npm run quality
+```
+
+- Ruff는 `memvane/`·`entry/`·`hermes_adapter/`의 제품 Python을 3.9 기준으로 검사한다. ESLint는 `ui/src/`의 TypeScript·TSX를 검사한다.
+- 함수 복잡도 한도는 10이다. 기존 초과 함수는 [기준표](../scripts/code-quality-baseline.json)에 기록된 점수까지만 허용한다. 새 함수의 초과와 기존 점수 증가는 CI에서 실패한다.
+- jscpd의 중복 라인 비율 한도는 3%다. 제품 Python·JavaScript·TypeScript·TSX에서 5줄 이상·50토큰 이상의 중복을 검사한다. 테스트와 UI 빌드 산출물은 집계 범위 밖이다.

@@ -162,6 +162,15 @@ pass), `shared_dispatch.py`(durable worker 요청과 dispatcher step)다. 호출
 `shared.<이름>`을 가리킨다. 역할 모듈 본문은 `shared`와 공유하는 이름을 실행 시점에 `shared` 모듈에서
 읽으므로 `shared`의 patch가 모든 본문에 닿는다.
 
+`context_learning/shared_train_rules.py`는 입력 view와 재개 조건, 학습 주기,
+trainer 요청을 계산한다. `shared_train.py`가 DB와 artifact를 읽고 기록하며
+학습 실행을 조율한다. `context_learning/teacher_stream.py`는 teacher의 이벤트를
+검사하고 초기화·응답·완료 상태를 기록한다. `transport.py`는 실행 승인, 자식
+프로세스, stdin/stdout/stderr와 중단·정리를 맡는다.
+
+`wiki_card_budget_rules.py`는 카드 토큰 예산·측정 결과를 계산한다.
+`wiki_card_budget.py`는 selector 파일을 찾고 tokenizer 프로세스를 실행한다.
+
 공유 학습 `cases` 테이블은 상태와 무관하게 `CASE_LIMIT`(2,000행)에서 새 사례 수집을
 멈춘다(`queue_full`). default-teacher namespace의 worker pass는 행 수가 1,800
 (`case_rotation.ROTATE_LIMIT`)을 넘으면 teacher 호출 전에 이 프로젝트의

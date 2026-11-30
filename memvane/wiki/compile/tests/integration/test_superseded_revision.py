@@ -21,6 +21,7 @@ import sys
 import time
 from unittest import mock
 
+from memvane.learning import api as learning
 from memvane.wiki.compile import supersession, wiki_compile as writer, wiki_compile_worker as worker
 from memvane.wiki.compile.tests.release_tags import archived_tag
 from memvane.wiki.pipeline import api as pipeline
@@ -162,6 +163,39 @@ class SupersededRevision(FixtureCase):
             return None
         current = row['bodyHash'] == self.project.revision(self.source)['sha256']
         return row['payload']['outcome'] if current else None
+
+    def measure_for_split(self, text, _tokenizer=None, *, failure_fields=False):
+        oversized = "oversized original" in text
+        result = {"size": 701 if oversized else 100, "budget": 700, "method": "tokenizer",
+                  "fits": not oversized, "reason": "over_budget" if oversized else None}
+        return (result, {}) if failure_fields else result
+
+    def test_budget_split_publishes_only_the_replacement_parts(self):
+        with mock.patch.object(learning, 'measure_card', side_effect=self.measure_for_split):
+            outcome, _reasons = self.process(
+                [card('Original', summary='An oversized original with two topics.')],
+                [card('Alpha'), card('Beta')])
+        self.assertEqual(outcome[:2], (True, False))
+        self.assertEqual(self.calls('extract'), 2)
+        self.assertEqual(self.cards(), ['alpha', 'beta'])
+        self.assertEqual([name for _kind, name in self.open_rows()], ['alpha', 'beta'])
+        self.assertTrue(self.sha('alpha') and self.sha('beta'))
+
+    def test_budget_split_does_not_publish_after_source_changes(self):
+        def answer(payload, _argv):
+            if 'split' not in payload:
+                return {'candidates': [card('Original', summary='An oversized original.')]}
+            self.source.write_text(REV2, encoding='utf-8')
+            return {'candidates': [card('Alpha'), card('Beta')]}
+
+        self.fake.responses['extract'] = answer
+        with mock.patch.object(learning, 'measure_card', side_effect=self.measure_for_split):
+            outcome, reasons = self.process()
+        self.assertEqual(outcome, (False, True, []))
+        self.assertEqual(self.calls('extract'), 2)
+        self.assertIn('source_changed_during_extract', reasons)
+        self.assertEqual(self.cards(), [])
+        self.assertEqual(self.open_rows(), [])
 
     # -- observation ---------------------------------------------------------------------------
     def log(self):

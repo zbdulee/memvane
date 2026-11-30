@@ -21,6 +21,8 @@ from .contracts import validate_request
 from .offline import save_provisional_batch
 from .store import canonical, database
 from .teacher import prompt, validate_response
+from .teacher_stream import TeacherStream, TransportFailure
+from .teacher_stream import _numeric_usage as _numeric_usage, _unique_object as _unique_object
 
 _SERIAL = threading.Lock()
 MAX_OUTPUT_BYTES = 131072
@@ -29,29 +31,19 @@ _CLAUDE_BUILTINS = ('cc-plugin-agents-md@builtin', 'cc-plugin-telemetry@builtin'
                     'cc-plugin-plugin-authoring@builtin')
 
 
-class TransportFailure(Exception):
-    pass
-
-
-
-
-def _unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise TransportFailure('duplicate_event_key')
-        result[key] = value
-    return result
-
-
-def _numeric_usage(value):
-    if not isinstance(value, dict):
-        return {}
-    allowed = {'input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens',
-               'cached_input_tokens', 'cache_write_input_tokens', 'output_tokens',
-               'reasoning_output_tokens', 'thinking_tokens'}
-    return {k: v for k, v in value.items()
-            if k in allowed and type(v) is int and v >= 0}
+def _validate_invocation(sample, host, optional_hooks_audited, timeout, cancel):
+    """Check the invocation contract before acquiring the transport lock."""
+    validate_request(sample)
+    if host not in ('claude', 'codex') or host != sample['host']:
+        raise TransportFailure('host_mismatch')
+    if type(optional_hooks_audited) is not bool:
+        raise TransportFailure('invalid_authorization')
+    if host == 'codex' and not optional_hooks_audited:
+        raise TransportFailure('optional_hooks_not_audited')
+    if type(timeout) not in (int, float) or not 0 < timeout <= DEFAULT_TIMEOUT:
+        raise TransportFailure('invalid_timeout')
+    if cancel is not None and not callable(cancel):
+        raise TransportFailure('invalid_cancellation')
 
 
 def run_teacher(sample, *, enabled=False, **options):
@@ -83,17 +75,7 @@ def _run_teacher_admitted(sample, *, enabled=False, host=None, timeout=DEFAULT_T
     process = None
     locked = False
     try:
-        validate_request(sample)
-        if host not in ('claude', 'codex') or host != sample['host']:
-            raise TransportFailure('host_mismatch')
-        if type(optional_hooks_audited) is not bool:
-            raise TransportFailure('invalid_authorization')
-        if host == 'codex' and not optional_hooks_audited:
-            raise TransportFailure('optional_hooks_not_audited')
-        if type(timeout) not in (int, float) or not 0 < timeout <= DEFAULT_TIMEOUT:
-            raise TransportFailure('invalid_timeout')
-        if cancel is not None and not callable(cancel):
-            raise TransportFailure('invalid_cancellation')
+        _validate_invocation(sample, host, optional_hooks_audited, timeout, cancel)
         if cancel is not None and cancel():
             raise TransportFailure('cancelled')
         locked = _SERIAL.acquire(blocking=False)
@@ -134,10 +116,7 @@ def _run_teacher_admitted(sample, *, enabled=False, host=None, timeout=DEFAULT_T
             report['cli_invocations'] = 1
             total = 0
             buffer = b''
-            parts = []
-            initialized = False
-            completed = False
-            turn_started = False
+            events = TeacherStream(host, report, disabled_plugin_ids=disabled_plugin_ids)
             with selectors.DefaultSelector() as selector:
                 for stream, tag in ((process.stdout, 'stdout'), (process.stderr, 'stderr')):
                     os.set_blocking(stream.fileno(), False)
@@ -179,83 +158,7 @@ def _run_teacher_admitted(sample, *, enabled=False, host=None, timeout=DEFAULT_T
                         buffer += chunk
                         while b'\n' in buffer:
                             line, buffer = buffer.split(b'\n', 1)
-                            if not line.strip():
-                                continue
-                            try:
-                                event = json.loads(line, object_pairs_hook=_unique_object)
-                            except (UnicodeError, json.JSONDecodeError):
-                                raise TransportFailure('invalid_event_json')
-                            if not isinstance(event, dict):
-                                raise TransportFailure('invalid_event')
-                            kind = event.get('type')
-                            known = ('system', 'assistant', 'stream_event', 'rate_limit_event', 'result') if host == 'claude' else ('thread.started', 'turn.started', 'turn.completed', 'item.started', 'item.updated', 'item.completed', 'turn.failed', 'error')
-                            if kind not in known:
-                                raise TransportFailure('unexpected_event')
-                            if completed:
-                                raise TransportFailure('event_after_completion')
-                            report['events'][kind] = report['events'].get(kind, 0)+1
-                            if host == 'claude':
-                                try:
-                                    metadata = claude_adapter.inspect_event(event,
-                                        inventory_ids=disabled_plugin_ids)
-                                except claude_adapter.StartupRejected as exc:
-                                    report['startup'] = exc.metadata
-                                    raise TransportFailure('startup_rejected')
-                                except (ValueError, TypeError, AttributeError):
-                                    raise TransportFailure('unsafe_or_invalid_event')
-                                # Streaming tool blocks are not covered by message.content.
-                                stream = event.get('event', {})
-                                if isinstance(stream, dict) and isinstance(stream.get('content_block'), dict) and stream['content_block'].get('type') in ('tool_use', 'server_tool_use', 'tool_result'):
-                                    raise TransportFailure('unexpected_tool_block')
-                                if metadata:
-                                    if initialized:
-                                        raise TransportFailure('duplicate_init')
-                                    initialized = True
-                                    report['startup'] = metadata
-                                    report['catalog_evidence'] = 'runtime-empty-except-plugins' if metadata['plugin_warnings'] else 'runtime-empty'
-                                    report['plugin_warnings'] = metadata['plugin_warnings']
-                                    report['resolved_model'] = metadata['resolved_model']
-                                    report['resolved_effort'] = metadata['reported_effort']
-                                elif kind != 'system' and not initialized:
-                                    raise TransportFailure('response_before_init')
-                                if kind == 'system' and not metadata:
-                                    raise TransportFailure('unexpected_system_event')
-                                if kind == 'result':
-                                    if event.get('is_error') is not False or event.get('subtype') != 'success':
-                                        raise TransportFailure('provider_error')
-                                    turns = event.get('num_turns')
-                                    if turns is not None and (type(turns) is not int or turns != 1):
-                                        raise TransportFailure('turn_budget')
-                                    text = event.get('result')
-                                    if not isinstance(text, str):
-                                        raise TransportFailure('invalid_result')
-                                    parts = [text]
-                                    report['usage'] = _numeric_usage(event.get('usage'))
-                                    completed = True
-                            else:
-                                try:
-                                    checked = codex_adapter.inspect_event(event)
-                                except (ValueError, TypeError, AttributeError):
-                                    raise TransportFailure('unsafe_or_invalid_event')
-                                if kind == 'thread.started':
-                                    if initialized:
-                                        raise TransportFailure('duplicate_init')
-                                    initialized = True
-                                elif not initialized:
-                                    raise TransportFailure('response_before_init')
-                                if kind == 'turn.started':
-                                    if turn_started:
-                                        raise TransportFailure('turn_budget')
-                                    turn_started = True
-                                if kind.startswith('item.') and not turn_started:
-                                    raise TransportFailure('item_before_turn')
-                                if 'response' in checked:
-                                    parts.append(checked['response'])
-                                if kind == 'turn.completed':
-                                    if not turn_started:
-                                        raise TransportFailure('completion_before_turn')
-                                    report['usage'] = checked['usage']
-                                    completed = True
+                            events.accept(line)
                     report['stream_bytes'] = total
             if buffer.strip():
                 raise TransportFailure('unterminated_event')
@@ -274,12 +177,12 @@ def _run_teacher_admitted(sample, *, enabled=False, host=None, timeout=DEFAULT_T
                     pass
             if process.returncode != 0:
                 raise TransportFailure('cli_failed')
-            if not initialized or not completed:
+            if not events.initialized or not events.completed:
                 raise TransportFailure('incomplete_stream')
             if cancel is not None and cancel():
                 raise TransportFailure('cancelled')
             try:
-                labels = validate_response('\n'.join(parts).encode(), sample)
+                labels = validate_response('\n'.join(events.parts).encode(), sample)
             except (ValueError, TypeError, AttributeError):
                 raise TransportFailure('invalid_labels')
             report.update(status='completed', labels=labels, label_status='provisional',

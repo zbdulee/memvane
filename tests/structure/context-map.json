@@ -32,6 +32,12 @@
     "entry/run.py"
   ],
   "modules": {
+    "memvane/learning/context_learning/shared_train_rules.py": {"context": "learning", "layer": "domain", "pinned": false},
+    "memvane/learning/context_learning/teacher_stream.py": {"context": "learning", "layer": "adapter", "pinned": false},
+    "memvane/learning/wiki_card_budget_rules.py": {"context": "learning", "layer": "domain", "pinned": false},
+    "memvane/sync/view_ingest.py": {"context": "sync", "layer": "adapter", "pinned": false},
+    "memvane/wiki/compile/job_extraction.py": {"context": "wiki/compile", "layer": "adapter", "pinned": false},
+    "memvane/wiki/compile/job_source.py": {"context": "wiki/compile", "layer": "adapter", "pinned": false},
     "memvane/ui/__init__.py": {"context": "ui", "layer": "adapter", "pinned": false},
     "memvane/ui/api.py": {"context": "ui", "layer": "adapter", "pinned": false},
     "memvane/ui/auth.py": {"context": "ui", "layer": "adapter", "pinned": false},
@@ -1936,12 +1942,12 @@
     },
     "memvane/learning/wiki_card_budget.py": {
       "context": "learning",
-      "layer": "domain",
+      "layer": "adapter",
       "pinned": false
     },
     "memvane/wiki/card/source_revisions.py": {
       "context": "wiki/card",
-      "layer": "domain",
+      "layer": "adapter",
       "pinned": false
     },
     "memvane/wiki/verify/review_queue.py": {

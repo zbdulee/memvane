@@ -895,51 +895,6 @@ def _consume_compile_intents(store, writer, proof, marks, decision, handle, memb
         ingest_limit=SCHEMA3_MAX_INGEST)
 
 
-def _schema3_card_source_match(path, raw, decision, current_sources):
-    """Return observed match and expected revisions; None means unknown."""
-    if current_sources is None:
-        return None
-    from memvane.wiki.card import api as card
-    from memvane.wiki.card.types import FRONTMATTER_RE
-    try:
-        body = raw.decode('utf8').replace('\r\n', '\n').replace('\r', '\n')
-        if card.verified_wiki_locations({'path': path, 'body': body}, decision, frozenset(),
-                                        tuple(decision['recallSettings']['skipPaths']),
-                                        current_source=False) is None:
-            return None
-        match = FRONTMATTER_RE.match(body)
-        if match is None:
-            return None
-        revisions = card.frontmatter_source_revisions(match.group(1))
-        groups = {}
-        for revision in revisions:
-            groups.setdefault(revision['path'], set()).add((revision['sha256'], revision['size']))
-        if any(tuple(current_sources[p]) not in versions for p, versions in groups.items()
-               if p in current_sources):
-            return False, None
-        if groups and all(p in current_sources for p in groups):
-            return True, {(p, *current_sources[p]) for p in groups}
-        return None
-    except (UnicodeError, ValueError, KeyError, TypeError):
-        return None
-
-
-def _schema3_reclassified(paths, changed, old, carry, current, decision, sources):
-    from memvane.wiki.card.api import card_sources_allowed
-    result = {}
-    for path in paths:
-        # Existing heads and partially prepared generations may carry trust from an older binary.
-        if (path in old and old[path]['trust_digest']) or (path in carry and carry[path]['trust_digest']):
-            if not card_sources_allowed(current[path][1].decode('utf8', errors='replace'), ()):
-                result[path] = False, None
-                continue
-        if sources is not None and path not in changed:
-            verdict = _schema3_card_source_match(path, current[path][1], decision, sources)
-            if verdict is not None and verdict[0] != bool(old[path]['trust_digest']):
-                result[path] = verdict
-    return result
-
-
 def _staged_vector_result(store, writer, proof, marks, handle, baseline, vectors, deadline,
                           head, generation, ingested, removed, pending, skipped, provenance, window):
     result = {'state': 'pending', 'reason': 'schema3_changes_staged', 'storeFormat': 'schema3',
@@ -971,6 +926,7 @@ def _publish_schema3_view(store, writer, decision, proof, worktree_id, binding, 
     """
     from memvane.store import api as v
     from memvane.store.api import regular as _regular
+    from memvane.sync.view_ingest import classify_cards
     if vectors is None:
         vectors = {'spec': None}
     try:
@@ -978,7 +934,6 @@ def _publish_schema3_view(store, writer, decision, proof, worktree_id, binding, 
         head = store.head(handle)
         cold = head['gen_id'] is None
         row, baseline, _ordinal = v.read_view_baseline(store, handle, head, worktree_id=worktree_id)
-        old, carry = baseline['old'], baseline['carry']
         if row is None or (binding is not None and row['binding_digest'] != binding):
             raise store_types.BlobStoreError('wiki_binding_changed')
         root = row['wiki_root']
@@ -988,14 +943,8 @@ def _publish_schema3_view(store, writer, decision, proof, worktree_id, binding, 
         usage = {}
         found, skipped = _profile_call(profile, 'scan', _schema3_wiki_cards, root, usage=usage,
                                       select_paths=lambda paths: v.admitted_paths(dict(row), paths))
-        # skipPaths is read each pass, outside the binding: a card it newly
-        # covers leaves the generation (not a file removal), one it no longer
-        # covers is ingested like a new card.
         paths = usage['paths']
-        removed = sorted(set(old) - set(found))
-        excluded = sorted(set(old) & (set(found) - set(paths)))
         current = _profile_read_cards(profile, root, paths, _regular)
-        changed = {p for p in paths if p not in old or old[p]['blob_sha'] != current[p][0]}
         scanned = {}
         observed = _profile_call(profile, 'scan', _schema3_sources, decision, handle, deadline, raw_scan=scanned)
         if raw_scan is not None and 'snapshot' in scanned:
@@ -1004,120 +953,13 @@ def _publish_schema3_view(store, writer, decision, proof, worktree_id, binding, 
         current_sources = ({source: (sha, length) for source, (sha, length, _tracked) in observed.items()}
                            if 'snapshot' in scanned else None)
         same_observation = not cold and v.head_same(store, head, baseline, observed, handle)
-        reclassified = _schema3_reclassified(paths, changed, old, carry, current, decision,
-                                              None if same_observation else current_sources)
-        changed.update(reclassified)
-        if (not changed and not removed and not excluded and not cold
-                and same_observation):
-            provenance = _consume_compile_intents(store, writer, proof, marks, decision, handle, old, current)
-            if window:
-                # The main view has nothing to ingest: its vector fill (and the
-                # generation it may publish) gets the vector window. Linked
-                # views keep the pass deadline (``_publish_schema3``).
-                deadline = max(deadline, time.monotonic() + SCHEMA3_VECTOR_SECONDS)
-            sealed = baseline['vector_spec']
-            # Row heads fill their own eligible cards; the manifest is built only to publish.
-            vector = _schema3_vectors(store, writer, proof, marks, handle, None, sealed, vectors, deadline,
-                                      window=window)
-            if vector['state'] != 'complete':
-                return {'state': 'unchanged', 'storeFormat': 'schema3', 'generation': head['gen_id'],
-                        'vector': vector, 'provenance': provenance,
-                        'ingestProgress': {'done': len(paths), 'total': len(paths)}}
-            # The last fill call may run past the pass deadline: the vector
-            # generation it completed gets a fresh publish reserve.
-            deadline = max(deadline, time.monotonic() + SCHEMA3_PUBLISH_RESERVE)
-            manifest = baseline.get('manifest')
-            if manifest is None:
-                _mark_schema3_write(writer, proof, marks)
-                scan = {'id': uuid.uuid4().hex, 'observed_ns': time.time_ns()}
-                manifest = dict(scan_id=scan['id'], policy_digest=handle.policy_digest, revocation_epoch=0,
-                                complete=True, sources=v.put_source_fingerprints(store, handle, scan, observed),
-                                members=[old[p] for p in sorted(old)])
-            started = time.monotonic()
-            generation = _profile_call(profile, 'publish', store.prepare_generation, handle, manifest, expected_head=head,
-                                       vector_spec=vectors['spec'], deadline=deadline)
-            writer.validate()
-            _publish_generation(vectors, store, handle, generation, manifest, head, deadline)
-            vector = dict(vector, state='published', publishMs=int((time.monotonic() - started) * 1000))
-            return {'state': 'indexed', 'storeFormat': 'schema3', 'generation': generation,
-                    'ingested': 0, 'removed': 0, 'pending': 0, 'skipped': skipped,
-                    'sources': len(observed), 'vector': vector,
-                    'provenance': provenance, 'ingestProgress': {'done': len(paths), 'total': len(paths)}}
-        # First store write of this pass: the journal fence comes first.
-        _mark_schema3_write(writer, proof, marks)
-        scan = {'id': uuid.uuid4().hex, 'observed_ns': time.time_ns()}
-        members, pending, ingested, held = {}, 0, 0, 0
-        keys = ('path', 'blob_sha', 'display_title', 'trust_digest')
-        for path in paths:
-            sha, raw = current[path]
-            if path not in changed:
-                members[path] = {k: old[path][k] for k in keys}
-                continue
-            if path in carry and carry[path]['blob_sha'] == sha:
-                verdict = reclassified.get(path)
-                sources = baseline['carry_sources']
-                if (verdict is None or (path in sources and sources[path] == verdict[1]
-                                        and bool(carry[path]['trust_digest']) == verdict[0])):
-                    members[path] = {k: carry[path][k] for k in keys}
-                    continue
-            if (pending or ingested >= SCHEMA3_MAX_INGEST
-                    or time.monotonic() >= deadline - SCHEMA3_PUBLISH_RESERVE):
-                # Left for the next wake. No generation may name its old blob
-                # (prepare checks current bytes); while it is in the head, this
-                # pass publishes nothing and the head keeps serving it.
-                pending += 1
-                held += path in old
-                continue
-            admitted = store.ingest_attested_card(worktree_id, path, decision=decision,
-                                                  provenance_scan=scan, current_sources=current_sources)
-            ingested += 1
-            body = (raw.decode('utf8') if admitted['blob_sha'] == sha
-                    else store.document(admitted['blob_sha'])['body'])
-            members[path] = dict(path=path, blob_sha=admitted['blob_sha'],
-                                 display_title=v.markdown_title(body, admitted['blob_sha']),
-                                 trust_digest=admitted['trust_digest'])
-        if pending and not ingested and not removed and not excluded:
-            return {'state': 'deferred', 'reason': 'schema3_pass_budget', 'storeFormat': 'schema3'}
-        provenance = _consume_compile_intents(store, writer, proof, marks, decision, handle, members, current)
-        sources = v.put_source_fingerprints(store, handle, scan, observed)
-        manifest = dict(scan_id=scan['id'], policy_digest=handle.policy_digest, revocation_epoch=0,
-                        complete=True, sources=sources, members=[members[p] for p in sorted(members)])
-        staging = pending and (cold or held)
-        vector = {'state': 'pending', 'reason': 'schema3_view_preparing'}
-        if not staging:
-            # A row head fills its own cards: the vector generation follows the
-            # lexical one unless every eligible set is already stored.
-            vector = _schema3_rows_covered(store, manifest, baseline['vector_spec'], vectors,
-                                           {members[p]['blob_sha'] for p in changed if p in members})
-            if vector['state'] == 'lexical_first' and baseline['vector_spec'] == vectors.get('spec'):
-                vector = _schema3_prefill_changed(store, writer, proof, marks, handle, manifest, head,
-                                                  {members[p]['blob_sha'] for p in changed if p in members},
-                                                  vectors, deadline)
-        spec = vectors['spec'] if vector['state'] == 'complete' else None
-        if not staging:
-            # The last fill call may run past the pass deadline (one document):
-            # this pass's generation, lexical or vector, gets a fresh reserve.
-            deadline = max(deadline, time.monotonic() + SCHEMA3_PUBLISH_RESERVE)
-        started = time.monotonic()
-        generation = _profile_call(profile, 'publish', store.prepare_generation, handle, manifest, expected_head=head,
-                                   vector_spec=spec, deadline=deadline)
-        writer.validate()
-        if cold and pending:
-            # No partial first generation: recall answers view_preparing until complete.
-            return {'state': 'pending', 'reason': 'schema3_view_preparing', 'storeFormat': 'schema3',
-                    **({'progressKind': 'ingest'} if ingested else {}),
-                    'generation': None, 'prepared': generation, 'ingested': ingested,
-                    'removed': len(removed), 'pending': pending, 'skipped': skipped, 'provenance': provenance,
-                    'ingestProgress': {'done': len(members), 'total': len(paths)}}
-        if staging:
-            # Published cards wait for new bytes: the head stays, the prepared
-            # progress is the next pass's carry.
-            return _staged_vector_result(store, writer, proof, marks, handle, baseline, vectors, deadline,
-                                         head, generation, ingested, len(removed), pending, skipped, provenance, window)
-        _publish_generation(vectors, store, handle, generation, manifest, head, deadline)
-        if vector['state'] == 'lexical_first':
-            generation, vector = _schema3_rows_vector_publish(store, writer, proof, marks, handle, manifest,
-                                                              vectors, deadline, window=window)
+        cards = classify_cards(paths, found, current, baseline, decision, current_sources,
+                               same_observation=same_observation)
+        if same_observation and not (cards.changed or cards.removed or cards.excluded):
+            return _fill_unchanged_view(store, writer, decision, proof, marks, handle, head, baseline,
+                                         cards, observed, skipped, vectors, deadline, window=window)
+        return _publish_changed_view(store, writer, decision, proof, worktree_id, marks, handle, head,
+                                     baseline, cards, observed, skipped, vectors, deadline, window=window)
     except store_types.BlobStoreError as exc:
         if exc.reason in SCHEMA3_BINDING_REASONS:
             return {'state': 'deferred', 'reason': 'schema3_binding_changed',
@@ -1125,16 +967,113 @@ def _publish_schema3_view(store, writer, decision, proof, worktree_id, binding, 
         if exc.reason in SCHEMA3_TRANSIENT_REASONS:
             return {'state': 'deferred', 'reason': exc.reason, 'storeFormat': 'schema3'}
         raise
+
+
+def _fill_unchanged_view(store, writer, decision, proof, marks, handle, head, baseline,
+                         cards, observed, skipped, vectors, deadline, *, window):
+    """Fill and, when complete, publish vectors for the current unchanged head."""
+    from memvane.store.api import put_source_fingerprints
+    old = baseline['old']
+    profile = vectors.get('profile')
+    provenance = _consume_compile_intents(store, writer, proof, marks, decision, handle, old, cards.current)
+    if window:
+        # The main view has nothing to ingest: its vector fill (and the
+        # generation it may publish) gets the vector window. Linked
+        # views keep the pass deadline (``_publish_schema3``).
+        deadline = max(deadline, time.monotonic() + SCHEMA3_VECTOR_SECONDS)
+    sealed = baseline['vector_spec']
+    # Row heads fill their own eligible cards; the manifest is built only to publish.
+    vector = _schema3_vectors(store, writer, proof, marks, handle, None, sealed, vectors, deadline,
+                              window=window)
+    if vector['state'] != 'complete':
+        return {'state': 'unchanged', 'storeFormat': 'schema3', 'generation': head['gen_id'],
+                'vector': vector, 'provenance': provenance,
+                'ingestProgress': {'done': len(cards.paths), 'total': len(cards.paths)}}
+    # The last fill call may run past the pass deadline: the vector
+    # generation it completed gets a fresh publish reserve.
+    deadline = max(deadline, time.monotonic() + SCHEMA3_PUBLISH_RESERVE)
+    manifest = baseline.get('manifest')
+    if manifest is None:
+        _mark_schema3_write(writer, proof, marks)
+        scan = {'id': uuid.uuid4().hex, 'observed_ns': time.time_ns()}
+        manifest = dict(scan_id=scan['id'], policy_digest=handle.policy_digest, revocation_epoch=0,
+                        complete=True, sources=put_source_fingerprints(store, handle, scan, observed),
+                        members=[old[p] for p in sorted(old)])
+    started = time.monotonic()
+    generation = _profile_call(profile, 'publish', store.prepare_generation, handle, manifest, expected_head=head,
+                               vector_spec=vectors['spec'], deadline=deadline)
+    writer.validate()
+    _publish_generation(vectors, store, handle, generation, manifest, head, deadline)
+    vector = dict(vector, state='published', publishMs=int((time.monotonic() - started) * 1000))
+    return {'state': 'indexed', 'storeFormat': 'schema3', 'generation': generation,
+            'ingested': 0, 'removed': 0, 'pending': 0, 'skipped': skipped,
+            'sources': len(observed), 'vector': vector,
+            'provenance': provenance, 'ingestProgress': {'done': len(cards.paths), 'total': len(cards.paths)}}
+
+
+def _publish_changed_view(store, writer, decision, proof, worktree_id, marks, handle, head, baseline,
+                          cards, observed, skipped, vectors, deadline, *, window):
+    """Ingest and stage this view before publishing its eligible generations."""
+    from memvane.store.api import put_source_fingerprints
+    from memvane.sync.view_ingest import ingest_members
+
+    cold = head['gen_id'] is None
+    profile = vectors.get('profile')
+    # First store write of this pass: the journal fence comes first.
+    _mark_schema3_write(writer, proof, marks)
+    scan = {'id': uuid.uuid4().hex, 'observed_ns': time.time_ns()}
+    members, pending, ingested, held = ingest_members(
+        store, worktree_id, decision, scan, baseline, cards, limit=SCHEMA3_MAX_INGEST,
+        deadline=deadline - SCHEMA3_PUBLISH_RESERVE)
+    if pending and not ingested and not cards.removed and not cards.excluded:
+        return {'state': 'deferred', 'reason': 'schema3_pass_budget', 'storeFormat': 'schema3'}
+    provenance = _consume_compile_intents(store, writer, proof, marks, decision, handle, members, cards.current)
+    sources = put_source_fingerprints(store, handle, scan, observed)
+    manifest = dict(scan_id=scan['id'], policy_digest=handle.policy_digest, revocation_epoch=0,
+                    complete=True, sources=sources, members=[members[p] for p in sorted(members)])
+    staging = pending and (cold or held)
+    vector = {'state': 'pending', 'reason': 'schema3_view_preparing'}
+    if not staging:
+        changed_blobs = {members[p]['blob_sha'] for p in cards.changed if p in members}
+        # A row head fills its own cards: the vector generation follows the
+        # lexical one unless every eligible set is already stored.
+        vector = _schema3_rows_covered(store, manifest, baseline['vector_spec'], vectors, changed_blobs)
+        if vector['state'] == 'lexical_first' and baseline['vector_spec'] == vectors.get('spec'):
+            vector = _schema3_prefill_changed(store, writer, proof, marks, handle, manifest, head,
+                                              changed_blobs, vectors, deadline)
+    spec = vectors['spec'] if vector['state'] == 'complete' else None
+    if not staging:
+        # The last fill call may run past the pass deadline (one document):
+        # this pass's generation, lexical or vector, gets a fresh reserve.
+        deadline = max(deadline, time.monotonic() + SCHEMA3_PUBLISH_RESERVE)
+    started = time.monotonic()
+    generation = _profile_call(profile, 'publish', store.prepare_generation, handle, manifest, expected_head=head,
+                               vector_spec=spec, deadline=deadline)
+    writer.validate()
+    if cold and pending:
+        # No partial first generation: recall answers view_preparing until complete.
+        return {'state': 'pending', 'reason': 'schema3_view_preparing', 'storeFormat': 'schema3',
+                **({'progressKind': 'ingest'} if ingested else {}),
+                'generation': None, 'prepared': generation, 'ingested': ingested,
+                'removed': len(cards.removed), 'pending': pending, 'skipped': skipped, 'provenance': provenance,
+                'ingestProgress': {'done': len(members), 'total': len(cards.paths)}}
+    if staging:
+        # Published cards wait for new bytes: the head stays, the prepared
+        # progress is the next pass's carry.
+        return _staged_vector_result(store, writer, proof, marks, handle, baseline, vectors, deadline,
+                                     head, generation, ingested, len(cards.removed), pending, skipped, provenance, window)
+    _publish_generation(vectors, store, handle, generation, manifest, head, deadline)
+    if vector['state'] == 'lexical_first':
+        generation, vector = _schema3_rows_vector_publish(store, writer, proof, marks, handle, manifest,
+                                                          vectors, deadline, window=window)
     if vector['state'] == 'complete':
         vector = dict(vector, state='published', publishMs=int((time.monotonic() - started) * 1000))
     result = {'state': 'pending' if pending else 'indexed', 'storeFormat': 'schema3',
-              'generation': generation, 'ingested': ingested, 'removed': len(removed),
+              'generation': generation, 'ingested': ingested, 'removed': len(cards.removed),
               'pending': pending, 'skipped': skipped, 'sources': len(sources), 'vector': vector,
-              'provenance': provenance, 'ingestProgress': {'done': len(members), 'total': len(paths)}}
+              'provenance': provenance, 'ingestProgress': {'done': len(members), 'total': len(cards.paths)}}
     if pending:
-        result['reason'] = 'schema3_ingest_backlog'
-        if ingested:
-            result['progressKind'] = 'ingest'
+        result.update(reason='schema3_ingest_backlog', **({'progressKind': 'ingest'} if ingested else {}))
     return result
 
 
