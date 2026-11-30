@@ -68,7 +68,7 @@ database-backed CLI commands.
 ### 잠금 해제 후 실행 순서
 
 ```bash
-codegraphcontext index /Users/dulee/work/qmd-auto-context
+codegraphcontext index <저장소 루트>
 codegraphcontext report                          # CGC_REPORT.md 생성
 codegraphcontext diagram > docs/architecture/dependency-graph.mmd
 ```
