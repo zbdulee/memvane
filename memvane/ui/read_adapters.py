@@ -497,7 +497,7 @@ def _cleanup_view(row):
     if row is None:
         return None
     state, reason = row.get('state'), row.get('reason')
-    if state not in ('observing', 'scheduled', 'preserved', 'completed'):
+    if state not in ('observing', 'scheduled', 'preserved', 'interrupted', 'completed'):
         return None
     if not isinstance(reason, str) or not re.fullmatch(r'[a-z][a-z0-9_]{0,79}', reason):
         reason = None

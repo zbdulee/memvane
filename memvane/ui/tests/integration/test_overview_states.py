@@ -126,6 +126,7 @@ class OverviewStateTests(FixtureCase):
             ('observing', None, {'state': 'observing', 'reason': None}),
             ('scheduled', None, {'state': 'scheduled', 'reason': None, 'eligibleAt': '2026-01-01T23:59:30+00:00'}),
             ('preserved', 'linked_checkout', {'state': 'preserved', 'reason': 'linked_checkout'}),
+            ('interrupted', 'purge_irreversible', {'state': 'interrupted', 'reason': 'purge_irreversible'}),
             ('completed', None, {'state': 'completed', 'reason': None, 'completedAt': '2026-01-02T00:00:00+00:00',
                                  'vectorCache': 'preserved'}),
         )
@@ -135,6 +136,8 @@ class OverviewStateTests(FixtureCase):
                        'eligibleAt': eligible, 'completedAt': eligible + 30}
                 if state == 'completed':
                     row['vectorCache'] = 'preserved'
+                if state == 'interrupted':
+                    row['vectorCache'] = 'removed'
                 with patch.object(installer, 'project_cleanup_status', create=True,
                                   return_value={'status': 'ok', 'installs': [*decoys, row]}):
                     nodes = self.nodes(read_adapters.overview(home=self.home))

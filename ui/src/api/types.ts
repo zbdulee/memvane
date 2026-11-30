@@ -105,7 +105,7 @@ export interface MainCheckoutNode extends CheckoutNodeBase {
   pathLoss?: {status: 'pending'; recheckAt: IsoTime | null} | {status: 'detached'};
   indexCleanup?:
     | {state: 'unavailable'}
-    | {state: 'observing' | 'preserved'; reason: string | null}
+    | {state: 'observing' | 'preserved' | 'interrupted'; reason: string | null}
     | {state: 'scheduled'; reason: string | null; eligibleAt: IsoTime | null}
     | {
       state: 'completed'; reason: string | null; completedAt: IsoTime | null;

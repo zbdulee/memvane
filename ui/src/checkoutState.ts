@@ -50,6 +50,7 @@ const PRESERVATION_REASONS = new Map([
   ['project_returned', {label: '경로 복귀', title: '기존 프로젝트 경로가 돌아왔습니다'}],
   ['project_replaced', {label: '경로 교체', title: '같은 경로에서 다른 디렉터리를 관측했습니다'}],
   ['clock_unproved', {label: '시각 확인 필요', title: '확인 가능한 시계로 유예 시간을 증명하지 못했습니다'}],
+  ['registry_pending', {label: '등록 해제 대기', title: '경로 소실에 따른 등록 해제를 기다립니다'}],
 ]);
 
 export function indexCleanupDetails(node: WorktreeNode) {
@@ -66,6 +67,8 @@ export function indexCleanupDetails(node: WorktreeNode) {
       const reason = cleanup.reason === null ? undefined : PRESERVATION_REASONS.get(cleanup.reason);
       return {label: `색인 데이터 보존 · ${reason?.label ?? '확인 필요'}`, title: reason?.title ?? title};
     }
+    case 'interrupted':
+      return {label: cleanup.reason === 'purge_irreversible' ? '일부 정리됨 · 복구 확인 필요' : '전용 색인 정리 미완료', title};
     case 'completed': {
       let label = '전용 색인 DB 정리 완료';
       if (cleanup.vectorCache === 'removed') label = '전용 색인 DB와 벡터 캐시 정리 완료';
