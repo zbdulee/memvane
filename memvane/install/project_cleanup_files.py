@@ -11,6 +11,8 @@ import stat
 from uuid import uuid4
 
 from memvane.kernel.atomic_rename import rename_noreplace
+from memvane.vectorcache import api as vectorcache
+from memvane.vectorcache.types import CURRENT
 
 # The store is staged and purged last: before staging it, the legacy pathname
 # still names the inode held by sync_owner. After staging, resume locks that
@@ -39,9 +41,15 @@ def node(info):
     return [info.st_dev, info.st_ino]
 
 
+def _leaf(name):
+    require(isinstance(name, str) and name not in ('', '.', '..')
+            and '/' not in name and '\x00' not in name, 'unsafe_install_file')
+    return name
+
+
 def named(name, *, fd):
     try:
-        return os.stat(name, dir_fd=fd, follow_symlinks=False)
+        return os.stat(_leaf(name), dir_fd=fd, follow_symlinks=False)
     except FileNotFoundError:
         return None
 
@@ -175,21 +183,95 @@ def events_owner(fd):
 
 
 def holding(token, name):
-    return '.project-cleanup-' + token + '-' + name
+    return '.project-cleanup-' + token + '-' + _leaf(name)
 
 
-def inventory(fd):
+def _inventory(fd, names, budget):
     total, images = 0, {}
-    for name in FILES:
+    for name in names:
         info = file_info(fd, name)
         if info is not None:
             total += info.st_size
-            require(total <= HASH_BYTES, 'image_budget_exceeded')
+            require(total <= budget, 'image_budget_exceeded')
             image = _read(fd, name, info.st_size, digest=True)
             require(image is not None, 'install_file_changed')
             images[name] = image
+    return images
+
+
+def inventory(fd):
+    images = _inventory(fd, FILES, HASH_BYTES)
     require('store.sqlite' in images and 'journal.sqlite' in images)
     return images
+
+
+def _directory_node(install_fd, info):
+    require(info is not None and stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+            and stat.S_IMODE(info.st_mode) == 0o700 and info.st_dev == os.fstat(install_fd).st_dev,
+            'unsafe_install_file')
+    return node(info)
+
+
+def cache_recheck(install_fd, cache_fd, expected):
+    if cache_fd is None:
+        return
+    named_cache = named(vectorcache.DIRECTORY, fd=install_fd)
+    require(_directory_node(install_fd, named_cache) == expected ==
+            _directory_node(install_fd, os.fstat(cache_fd)), 'install_file_changed')
+
+
+@contextmanager
+def cache_directory(install_fd, *, expected=None):
+    info = named(vectorcache.DIRECTORY, fd=install_fd)
+    if info is None and expected is None:
+        yield None
+        return
+    observed = _directory_node(install_fd, info)
+    fd = os.open(vectorcache.DIRECTORY, DIR_FLAGS, dir_fd=install_fd)
+    try:
+        cache_recheck(install_fd, fd, observed if expected is None else expected)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def arena_paths(arena):
+    if arena is None or arena['status'] != 'included':
+        return ()
+    return tuple(vectorcache.DIRECTORY + '/' + name for name in
+                 (*vectorcache.names(arena['nonce']), CURRENT))
+
+
+def arena_inventory(install_fd, incarnation, files):
+    """Return the arena scope and its images, within the existing combined budget."""
+    try:
+        with cache_directory(install_fd) as fd:
+            if fd is None:
+                return {'status': 'absent'}, {}
+            with os.scandir(fd) as entries:
+                if next(entries, None) is None:
+                    return {'status': 'absent'}, {}
+            nonce = vectorcache.cleanup_nonce(fd, incarnation)
+            require(nonce is not None)
+            arena = {'status': 'included', 'node': node(os.fstat(fd)), 'nonce': nonce}
+            paths = arena_paths(arena)
+            names = [path.rsplit('/', 1)[1] for path in paths]
+            images = _inventory(fd, names, HASH_BYTES - sum(image[1] for image in files.values()))
+            require(set(images) == set(names) and vectorcache.cleanup_nonce(fd, incarnation) == nonce)
+            cache_recheck(install_fd, fd, arena['node'])
+            return arena, {path: images[name] for path, name in zip(paths, names)}
+    except (OSError, ValueError):
+        # Derived data without complete evidence stays intact; it cannot block the DB transaction.
+        return {'status': 'preserved'}, {}
+
+
+def cleanup_targets(transaction, install_fd, cache_fd):
+    """Return ordered keys, descriptors and leaves. The store must stay last."""
+    arena = arena_paths(transaction.get('arena'))
+    require(not arena or cache_fd is not None, 'install_file_changed')
+    root = [(name, install_fd, name) for name in FILES[:-1]]
+    nested = [(key, cache_fd, key.rsplit('/', 1)[1]) for key in arena]
+    return [*root, *nested, (FILES[-1], install_fd, FILES[-1])]
 
 
 def check_image(fd, name, image, *, moved):

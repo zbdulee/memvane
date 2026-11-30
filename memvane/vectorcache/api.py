@@ -58,3 +58,8 @@ def writer(directory, *, profile_id, recipe_id, dimension, store_incarnation):
     from memvane.vectorcache.writer import Writer
     return Writer(directory, profile_id=profile_id, recipe_id=recipe_id, dimension=dimension,
                   store_incarnation=store_incarnation)
+
+
+def cleanup_nonce(directory_fd, store_incarnation):
+    from memvane.vectorcache.arena import cleanup_nonce as implementation
+    return implementation(directory_fd, store_incarnation)

@@ -44,7 +44,9 @@ live `v1/`에 쓰는 setup·writer·wake 큐·sync owner lock·resident service�
 
 resident service가 소유한 유지보수에서 원래 프로젝트의 직접 부모와 설치 정체성을 확인한다. 같은 부팅에서 실제 경로 소실(`ENOENT`)을 60초 이상 간격으로 두 번 확인하고 벽시계와 단조 시계 모두에서 첫 확인 이후 24시간이 경과해야 한다. 기존 레지스트리 행의 벽시계 시각만 있으면 유지보수의 첫 확인부터 센다. 원래 경로의 복귀·교체, 저장소나 부모 정체성 변경, 시계 불일치, 살아 있는 연결 체크아웃·다른 설치·빌드·wake·lease 또는 불완전한 증거는 보존으로 기록한다.
 
-선택 완료 journal·ledger·build와 store의 소유·바인딩을 대조한 뒤 install, build, sync, reader lifetime, events lock을 비대기로 잡는다. 정확히 일치하는 완료 빌드 포인터만 기존 보관 절차로 퇴역시킨다. 파일 목록은 설치 루트의 `store.sqlite`, `journal.sqlite`, 해당 SQLite 보조 파일과 `events.jsonl` 및 두 회전본이다. 합계 512 MiB까지 각 파일의 inode·정체성·SHA-256을 대조해 별도 이름으로 이동하고 다시 확인한 뒤 제거한다. 프로젝트 원문·위키, 학습, 공유 런타임·캐시, 기타 파일은 보존한다. `install.api.project_cleanup_status`는 소실 관측, 예약, 보존과 영수증이 있는 완료를 읽기 전용으로 노출한다.
+선택 완료 journal·ledger·build와 store의 소유·바인딩을 대조한 뒤 install, build, sync, reader lifetime, events lock을 비대기로 잡는다. 정확히 일치하는 완료 빌드 포인터만 기존 보관 절차로 퇴역시킨다. 파일 목록에는 설치 루트의 `store.sqlite`, `journal.sqlite`, 해당 SQLite 보조 파일, `events.jsonl`과 두 회전본이 있다. 설치의 `vector-cache/`에 같은 store가 소유한 활성 arena 파일 세 개만 있고 manifest와 두 헤더의 형식·정체성이 일치하면 같은 거래에 포함한다. 근거가 부족한 arena나 알 수 없는 파일이 섞인 캐시는 보존한다.
+
+파일 합계 상한은 512 MiB다. UID 공유 sync owner와 reader·events 잠금 아래 원래 이미지, 격리 이미지와 삭제 직전 파일을 SHA-256으로 대조하므로 한 거래가 잠금을 보유하며 읽는 양을 제한한다. DB·로그가 상한 안에 들고 arena를 더했을 때 초과하면 arena를 보존한다. 처리 파일은 inode·정체성·바이트를 대조해 이름을 분리한 뒤 제거한다. 프로젝트 원문·위키, 학습, 공유 런타임·캐시, 기타 파일은 보존한다. `install.api.project_cleanup_status`는 소실 관측, 예약, 보존과 영수증이 있는 완료를 읽기 전용으로 노출한다. `vectorCache=removed`는 확인한 세 arena 파일의 제거까지 완료한 영수증을 뜻한다.
 
 ## 온보딩 use case
 

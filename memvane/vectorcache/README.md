@@ -18,3 +18,5 @@ view store 옆의 파생 vector 파일(arena)을 읽고 scan한다. store는 vec
   - quota: 설치당 max(살아 있는 vector 바이트 × 2, 256MiB), 모든 설치의 합(install state root의 형제 `*/vector-cache/`) 2GiB. 합을 넘으면 `current.json`의 mtime(writer가 pass마다 갱신하는 마지막 사용 시각)이 14일 넘게 오래된 다른 설치의 arena를 오래된 순으로 지우고, 그래도 넘으면 append하지 않는다(`skipped`·`quota`).
   - 남은 set이 있는데 catch-up이 한 행도 못 한 pass는 `skipped`와 사유(`quota`·`format_newer`·`write_unavailable`·`set_unreadable`)를 낸다. writer의 어떤 실패도 게시를 막지 않는다.
 - 이 도메인은 store와 sync를 부르지 않는다. recall의 reader(store)와 sync owner의 writer가 `api`로 쓴다.
+
+설치 전용 정리는 `api.cleanup_nonce`에서 설치의 store incarnation, `current.json`과 두 arena 헤더, 알려진 세 파일만 있는지를 확인한다. 형식이나 소유가 불명확한 cache는 보존한다. 설치 정리의 격리 이름과 완료 영수증은 [설치 정리 계약](../install/README.md)을 따른다. 기존 quota 퇴역은 사용량을 줄이는 별도 경로이며 프로젝트 정리 영수증을 만들지 않는다.

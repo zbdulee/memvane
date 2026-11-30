@@ -1,5 +1,6 @@
 """Exercise the background collector with real synthetic install and registry writers."""
 import errno
+import json
 import os
 from pathlib import Path
 import shutil
@@ -7,10 +8,12 @@ from unittest.mock import patch
 
 from memvane.diagnostics import api as diagnostics
 from memvane.install import api as install_api
-from memvane.install import project_cleanup
+from memvane.install import project_cleanup, project_cleanup_files
 from memvane.install.tests.support import InstallCase
 from memvane.journal import api as journal
 from memvane.registry import api as registry
+from memvane.runtime import api as runtime
+from memvane.vectorcache import api as vectorcache
 from tests.support.install_builder import build_install
 
 
@@ -42,6 +45,99 @@ class ProjectCleanup(InstallCase):
         self.assertEqual(self.pass_after()['state'], 'observing')
         self.assertEqual(self.pass_after(59)['state'], 'observing')
         self.assertEqual(self.pass_after(1)['state'], 'scheduled')
+
+    def write_arena(self):
+        cache = self.state / vectorcache.DIRECTORY
+        route = json.loads((self.state / 'route.json').read_bytes())
+        with runtime.sync_owner(self.installation.store_path) as owner:
+            self.assertIsNotNone(owner)
+            writer = vectorcache.writer(cache, profile_id='a' * 64, recipe_id='b' * 64,
+                                        dimension=2, store_incarnation=route['storeIncarnation'])
+            try:
+                writer.start({}, lambda _blob: None)
+                self.assertIsNone(writer.summary()['skipped'])
+            finally:
+                writer.close()
+        self.assertEqual(len(list(cache.iterdir())), 3)
+        return cache
+
+    def test_owned_writer_arena_and_store_share_one_completion_receipt(self):
+        cache = self.write_arena()
+        self.miss()
+        with journal.reader_lifetime(self.installation.install_id, exclusive=False):
+            self.assertEqual(self.pass_after(86_340)['reason'], 'busy')
+        self.assertEqual(len(list(cache.iterdir())), 3)
+        done = self.pass_after(60)
+        self.assertEqual((done['state'], done['vectorCache']), ('completed', 'removed'))
+        self.assertEqual(list(cache.iterdir()), [])
+        self.assertEqual(self.pass_after(60), done)
+
+    def test_unrecognized_cache_entry_keeps_the_complete_arena(self):
+        cache = self.write_arena()
+        (cache / 'future-metadata.json').write_bytes(b'preserve this')
+        before = {path.name: path.read_bytes() for path in cache.iterdir()}
+        self.miss()
+        done = self.pass_after(86_340)
+        self.assertEqual((done['state'], done['vectorCache']), ('completed', 'preserved'))
+        self.assertEqual({path.name: path.read_bytes() for path in cache.iterdir()}, before)
+
+    def test_hardlinked_arena_pair_is_outside_the_receipt(self):
+        cache = self.write_arena()
+        vec, = cache.glob('arena-*.vec')
+        other = self.tmp / 'shared-arena'
+        os.link(vec, other)
+        self.miss()
+        done = self.pass_after(86_340)
+        self.assertEqual((done['state'], done['vectorCache']), ('completed', 'preserved'))
+        self.assertTrue(os.path.samefile(vec, other))
+        self.assertEqual(len(list(cache.iterdir())), 3)
+
+    def test_a_future_format_cache_is_preserved(self):
+        cache = self.write_arena()
+        manifest = cache / 'current.json'
+        value = json.loads(manifest.read_bytes())
+        value['format'] += 1
+        manifest.write_text(json.dumps(value, sort_keys=True))
+        before = {path.name: path.read_bytes() for path in cache.iterdir()}
+        self.miss()
+        self.assertEqual(self.pass_after(86_340)['vectorCache'], 'preserved')
+        self.assertEqual({path.name: path.read_bytes() for path in cache.iterdir()}, before)
+
+    def test_a_symlinked_cache_directory_is_preserved_without_traversal(self):
+        cache = self.write_arena()
+        moved = self.tmp / 'another-install-cache'
+        cache.rename(moved)
+        cache.symlink_to(moved, target_is_directory=True)
+        before = {path.name: path.read_bytes() for path in moved.iterdir()}
+        self.miss()
+        self.assertEqual(self.pass_after(86_340)['vectorCache'], 'preserved')
+        self.assertTrue(cache.is_symlink())
+        self.assertEqual({path.name: path.read_bytes() for path in moved.iterdir()}, before)
+
+    def test_cache_resume_after_a_real_rename_requires_a_completed_receipt(self):
+        cache = self.write_arena()
+        self.miss()
+        original = project_cleanup.rename_noreplace
+
+        def interrupted(parent_fd, source, target, **options):
+            original(parent_fd, source, target, **options)
+            if source == 'current.json':
+                raise OSError(errno.EIO, 'interrupted after cache rename')
+
+        with patch.object(project_cleanup, 'rename_noreplace', interrupted):
+            waiting = self.pass_after(86_340)
+        self.assertEqual((waiting['state'], waiting['vectorCache'], waiting['completedAt']),
+                         ('preserved', 'included', None))
+        self.assertTrue(list(cache.glob('.project-cleanup-*-current.json')))
+        done = self.pass_after(60)
+        self.assertEqual((done['state'], done['vectorCache']), ('completed', 'removed'))
+        self.assertEqual(list(cache.iterdir()), [])
+
+    def test_read_helpers_reject_nested_paths_even_when_leaf_is_regular(self):
+        self.write_arena()
+        with project_cleanup_files.directory(self.state, private=True) as fd:
+            with self.assertRaises(project_cleanup_files.Hold):
+                project_cleanup_files.read_file(fd, 'vector-cache/current.json')
 
     def test_existing_tombstone_starts_fresh_and_only_known_install_files_leave(self):
         diagnostics.emit('sync.profile', state_root=self.state)

@@ -16,13 +16,15 @@ from uuid import uuid4
 from memvane.install import project_cleanup_evidence as evidence
 from memvane.install.locks import install_lock
 from memvane.install.project_cleanup_files import (
-    DIGEST, FILES, HASH_BYTES, INSTALL_ID, Hold, check_image, directory,
+    DIGEST, FILES, HASH_BYTES, INSTALL_ID, Hold, arena_inventory, arena_paths,
+    cache_directory, cache_recheck, check_image, cleanup_targets, directory,
     events_owner, file_info, has, holding, inventory, json_value, named, named_image,
     read_file, rename_noreplace, require, same_directory, write_record,
 )
 from memvane.kernel.memvane_paths import STATE_FORMAT, state_base
 
 SCHEMA = 'memvane-project-cleanup-v1'
+ARENA_SCHEMA = 'memvane-project-cleanup-v2'
 GRACE = 24 * 60 * 60
 GAP = 60
 SKEW = 60
@@ -70,7 +72,7 @@ def _load(fd, install_id):
     value = json_value(raw)
     require(set(value) == {'schema', 'installId', 'projectRoot', 'phase', 'reason',
                            'clock', 'parent', 'proof', 'transaction', 'completedAt'}
-            and value['schema'] == SCHEMA and value['installId'] == install_id
+            and value['schema'] in (SCHEMA, ARENA_SCHEMA) and value['installId'] == install_id
             and value['reason'] in KNOWN)
     project = evidence.path_value(value['projectRoot'])
     phase = value['phase']
@@ -97,17 +99,31 @@ def _load(fd, install_id):
     require(parent is None or _node(parent))
     transaction = value['transaction']
     if phase == 'tracking':
-        require(transaction is None and value['completedAt'] is None and value['reason'] != 'removed')
+        require(value['schema'] == SCHEMA and transaction is None and
+                value['completedAt'] is None and value['reason'] != 'removed')
         return value
+    fields = {'token', 'files', 'purged'}
+    if value['schema'] == ARENA_SCHEMA:
+        fields.add('arena')
     require(proof is not None and parent is not None and isinstance(transaction, dict)
-            and set(transaction) == {'token', 'files', 'purged'} and _hex(transaction['token'], INSTALL_ID))
+            and set(transaction) == fields and _hex(transaction['token'], INSTALL_ID))
+    arena = transaction.get('arena')
+    if 'arena' in fields:
+        require(isinstance(arena, dict) and arena.get('status') in ('absent', 'included', 'preserved'))
+        if arena['status'] == 'included':
+            require(set(arena) == {'status', 'node', 'nonce'} and _node(arena['node'])
+                    and _hex(arena['nonce'], INSTALL_ID))
+        else:
+            require(set(arena) == {'status'})
+    nested = set(arena_paths(arena))
     files = transaction['files']
-    require(isinstance(files, dict) and set(files) <= set(FILES)
-            and {'store.sqlite', 'journal.sqlite'} <= set(files))
+    require(isinstance(files, dict) and set(files) <= set(FILES) | nested
+            and {'store.sqlite', 'journal.sqlite'} | nested <= set(files))
     for image in files.values():
         require(isinstance(image, list) and len(image) == 6
                 and all(type(n) is int and n >= 0 for n in image[:-1])
                 and image[0] > 0 and image[1] <= HASH_BYTES and _hex(image[-1], DIGEST))
+    require(sum(image[1] for image in files.values()) <= HASH_BYTES)
     count = transaction['purged']
     require(type(count) is int and 0 <= count <= len(files))
     if phase == 'completed':
@@ -124,12 +140,17 @@ def _public(record):
     state = ('completed' if record['phase'] == 'completed' else
              'observing' if reason == 'first_missing' else
              'scheduled' if reason == 'grace_period' else 'preserved')
+    arena = (record['transaction'] or {}).get('arena', {})
+    cache_state = arena.get('status', 'not_checked')
+    if cache_state == 'included' and state == 'completed':
+        cache_state = 'removed'
     return {
         'installId': record['installId'], 'projectRoot': record['projectRoot'],
         'state': state, 'reason': reason,
         'firstMissingAt': anchor['firstWall'] if anchor else None,
         'eligibleAt': (anchor['firstWall'] + GRACE if anchor and anchor['seen'] == 2 else None),
         'completedAt': record['completedAt'],
+        'vectorCache': cache_state,
     }
 
 
@@ -373,10 +394,24 @@ class Maintenance:
                 if record['transaction'] is None:
                     require(evidence.prove(state, fd, current) == record['proof'],
                             'install_identity_changed')
-                    record['transaction'] = {'token': uuid4().hex, 'files': inventory(fd), 'purged': 0}
+                    files = inventory(fd)
+                    arena, vector_files = arena_inventory(fd, route['storeIncarnation'], files)
+                    record['transaction'] = {'token': uuid4().hex, 'files': {**files, **vector_files},
+                                             'purged': 0, 'arena': arena}
+                    record['schema'] = ARENA_SCHEMA
                     record['phase'] = 'staging'
                     save()  # Persist the exact images before renaming any name.
-                self._stage(state, fd, project, record)
+                transaction = record['transaction']
+                expected_cache = transaction.get('arena', {}).get('node')
+                cache_fd = (pins.enter_context(cache_directory(fd, expected=expected_cache))
+                            if expected_cache is not None else None)
+                targets = cleanup_targets(transaction, fd, cache_fd)
+
+                def recheck():
+                    self._final_proof(state, fd, project, record)
+                    cache_recheck(fd, cache_fd, expected_cache)
+
+                self._stage(targets, record, recheck)
                 self._final_proof(state, fd, project, record, census=True)
                 self._reference_check(base, state, route, row, record['proof'])
                 self._final_proof(state, fd, project, record)
@@ -384,45 +419,45 @@ class Maintenance:
                 if record['phase'] != 'purging':
                     record['phase'] = 'purging'
                     save()
-                stamps = self._staged_images(fd, record, purging=True)
-                self._purge(state, fd, project, record, save, stamps, store=False)
+                stamps = self._staged_images(targets, record, purging=True)
+                self._purge(targets, record, save, stamps, recheck, store=False)
             # The sync owner's final validation requires its inode still named.
             # No released writer can open the canonical store: all source names
             # are absent, while install/build/reader/events exclusions stay held.
-            self._purge(state, fd, project, record, save, stamps, store=True)
-            self._final_proof(state, fd, project, record)
+            self._purge(targets, record, save, stamps, recheck, store=True)
+            recheck()
             record['phase'] = 'completed'
             record['reason'] = 'removed'
             record['completedAt'] = now[1]
             save()
 
-    def _stage(self, state, fd, project, record):
+    def _stage(self, targets, record, recheck):
         if record['phase'] != 'staging':
             return
         transaction = record['transaction']
         token, images = transaction['token'], transaction['files']
-        for name in FILES:
+        for key, fd, name in targets:
             aside = holding(token, name)
             live, staged = has(fd, name), has(fd, aside)
-            if name not in images:
+            if key not in images:
                 require(not live and not staged, 'install_file_changed')
                 continue
             require(live != staged, 'install_file_changed')
             if live:
-                self._final_proof(state, fd, project, record)
-                check_image(fd, name, images[name], moved=False)
-                self._final_proof(state, fd, project, record)
-                named_image(fd, name, images[name], moved=False)
+                recheck()
+                check_image(fd, name, images[key], moved=False)
+                recheck()
+                named_image(fd, name, images[key], moved=False)
                 rename_noreplace(fd, name, aside)
                 os.fsync(fd)
-                named_image(fd, aside, images[name], moved=True)
-        self._staged_images(fd, record, purging=False)
+                named_image(fd, aside, images[key], moved=True)
+        self._staged_images(targets, record, purging=False)
 
-    def _staged_images(self, fd, record, *, purging):
+    def _staged_images(self, targets, record, *, purging):
         transaction = record['transaction']
         token, images, count = (transaction[key] for key in ('token', 'files', 'purged'))
         stamps = {}
-        for index, name in enumerate(name for name in FILES if name in images):
+        for index, (key, fd, name) in enumerate(target for target in targets if target[0] in images):
             aside = holding(token, name)
             if not has(fd, aside):
                 # A crash can follow one successful unlink before its
@@ -430,22 +465,22 @@ class Maintenance:
                 require(purging and index <= count, 'install_file_changed')
             else:
                 require(index >= count, 'install_file_changed')
-                stamps[name] = check_image(fd, aside, images[name], moved=True)
-        require(not any(has(fd, name) for name in FILES), 'install_file_changed')
+                stamps[key] = check_image(fd, aside, images[key], moved=True)
+        require(not any(has(fd, name) for _, fd, name in targets), 'install_file_changed')
         return stamps
 
-    def _purge(self, state, fd, project, record, save, stamps, *, store):
+    def _purge(self, targets, record, save, stamps, recheck, *, store):
         transaction = record['transaction']
         token, images = transaction['token'], transaction['files']
-        names = [name for name in FILES if name in images]
-        stop = len(names) if store else len(names) - 1
+        pending = [target for target in targets if target[0] in images]
+        stop = len(pending) if store else len(pending) - 1
         for index in range(transaction['purged'], stop):
-            name = names[index]
-            self._final_proof(state, fd, project, record)
+            key, fd, name = pending[index]
+            recheck()
             aside = holding(token, name)
-            require(not any(has(fd, target) for target in FILES), 'install_file_changed')
-            if name in stamps:
-                require(named_image(fd, aside, images[name], moved=True) == stamps[name],
+            require(not any(has(parent, leaf) for _, parent, leaf in targets), 'install_file_changed')
+            if key in stamps:
+                require(named_image(fd, aside, images[key], moved=True) == stamps[key],
                         'install_file_changed')
                 os.unlink(aside, dir_fd=fd)
                 os.fsync(fd)
@@ -468,25 +503,30 @@ class Maintenance:
             require(queue is not None, 'install_file_changed')
             with runtime.sync_owner(queue, recheck_queue=lambda: self._queue(state, fd, transaction)) as owner:
                 require(owner is not None, 'busy')
-                with journal.reader_lifetime(state.name, exclusive=True), events_owner(fd):
+                expected_cache = transaction.get('arena', {}).get('node')
+                cache = cache_directory(fd, expected=expected_cache) if expected_cache else nullcontext(None)
+                with journal.reader_lifetime(state.name, exclusive=True), events_owner(fd), cache as cache_fd:
                     evidence.metadata_matches(state, fd, record['proof'])
                     token, images = transaction['token'], transaction['files']
-                    staged_names = {}
-                    for name in FILES:
+                    staged_names = []
+                    for key, parent, name in cleanup_targets(transaction, fd, cache_fd):
                         aside = holding(token, name)
-                        live, staged = has(fd, name), has(fd, aside)
-                        if name not in images:
+                        live, staged = has(parent, name), has(parent, aside)
+                        if key not in images:
                             require(not live and not staged, 'install_file_changed')
                             continue
                         require(live != staged, 'install_file_changed')
                         if staged:
-                            staged_names[name] = check_image(fd, aside, images[name], moved=True)
-                    for name, stamp in staged_names.items():
+                            stamp = check_image(parent, aside, images[key], moved=True)
+                            staged_names.append((key, parent, name, stamp))
+                    for key, parent, name, stamp in staged_names:
                         aside = holding(token, name)
-                        require(named_image(fd, aside, images[name], moved=True) == stamp,
+                        cache_recheck(fd, cache_fd, expected_cache)
+                        require(named_image(parent, aside, images[key], moved=True) == stamp,
                                 'install_file_changed')
-                        rename_noreplace(fd, aside, name)
-                        os.fsync(fd)
+                        rename_noreplace(parent, aside, name)
+                        os.fsync(parent)
                     record['transaction'] = None
+                    record['schema'] = SCHEMA
                     record['phase'] = 'tracking'
                     save()
