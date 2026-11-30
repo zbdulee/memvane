@@ -114,6 +114,11 @@ wake와 합쳐지면 due probe와 기존 큐 backoff로 유지하며 일반 학�
 바이트 그대로 두며, default-teacher는 동의 파일과 공유 동의 파일을 시작할 때와
 intent를 지우기 직전에 plan과 대조하고 쓰지 않는다. 수동·custom·명시 teacher·
 opt-out·만료된 승인은 자동 갱신하지 않는다. settings와 최초 setup 승인 기록은 쓰지 않는다.
+v1 설치에서 v2 설치로 전환할 때는 이전 설치의 선택 저널과 기본 학습 결속,
+현재 선택의 프로젝트 inode와 컬렉션이 일치하는 경우에만 기존 namespace를 사용한다.
+현재 설치의 `default-learning.json`은 활성 namespace를 기록하며, 이전 namespace의
+`default-learning-binding.json`은 처음 등록한 설치를 가리킨다. 학습 이력·모델·동의와
+teacher 스위치는 그 namespace에서 이어진다.
 기본 grant는 해당 host가 프로젝트에서 선택한 MemVane marketplace와
 출처·설치 바이트에 결속하며 다른 marketplace 항목은 결속하지 않는다.
 다른 host의 사본이 갱신하면 marketplace id·scope·projectPath가 같고 두

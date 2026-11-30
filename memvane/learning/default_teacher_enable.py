@@ -381,8 +381,10 @@ class _Locks:
 def _namespace(project, root, install_id):
     project = Path(project).resolve(strict=True)
     root = setup._path(root, private=True, directory=True)
-    if install_id is not None and root != enrollment.default_namespace(project, install_id):
-        raise ValueError('teacher_enable_namespace_invalid')
+    if install_id is not None:
+        from memvane.kernel.memvane_paths import install_root
+        if root != enrollment.selected_namespace(project, install_root(install_id), install_id):
+            raise ValueError('teacher_enable_namespace_invalid')
     return project, root
 
 
@@ -453,7 +455,8 @@ def restore_project(project, *, plan_only=False):
     decision = select_route(str(project), action='update')
     if not isinstance(decision, dict) or not decision.get('installId'):
         raise ValueError('teacher_enable_route_required')
-    root = enrollment.default_namespace(project, decision['installId'])
+    from memvane.kernel.memvane_paths import install_root
+    root = enrollment.selected_namespace(project, install_root(decision['installId']), decision['installId'])
     if not os.path.lexists(root):
         return {'status': 'no_enable_intent', 'changesApplied': 0}
     return restore(root, project, plan_only=plan_only)
@@ -512,7 +515,7 @@ def maintain(project, state, install_id, *, lease_fd, recover_only=False):
     from memvane.kernel.memvane_version import plugin_version
     os.fstat(lease_fd)
     project = Path(project).resolve(strict=True)
-    root = enrollment.default_namespace(project, install_id)
+    root = enrollment.selected_namespace(project, state, install_id)
     try:
         version = plugin_version()
     except Exception:

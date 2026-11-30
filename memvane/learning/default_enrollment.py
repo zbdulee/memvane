@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import stat
 from pathlib import Path
 
@@ -19,6 +20,70 @@ def default_namespace(project, install_id):
     from memvane.learning.context_learning.runtime_setup import learning_state_base
     scope = json.dumps([str(project), install_id], separators=(',', ':'), ensure_ascii=False)
     return learning_state_base() / 'live-selection' / hashlib.sha256(scope.encode()).hexdigest()
+
+
+def _intent(project, root, install_id):
+    return {'schema': SCHEMA, 'projectRoot': str(project), 'installId': install_id,
+            'namespaceRoot': str(root), 'choice': 'local-auto-apply'}
+
+
+def _previous_binding(project, root):
+    """Recognize only an existing default namespace, never an arbitrary configured root."""
+    from memvane.learning import project_learning_setup as setup
+    try:
+        root = setup._path(root, directory=True, private=True)
+        row = read_private_json(root / BINDING)
+    except (OSError, ValueError):
+        return None
+    previous = row.get('installId') if isinstance(row, dict) else None
+    if (not isinstance(previous, str) or not re.fullmatch(r'[0-9a-f]{32}', previous)
+            or root != default_namespace(project, previous)
+            or row != _intent(project, root, previous)):
+        return None
+    return row
+
+
+def predecessor_namespace(project, install_id):
+    """The configured, activated default profile belonging to another install."""
+    from memvane.learning import project_learning_setup as setup
+    project = Path(project).resolve(strict=True)
+    try:
+        raw = learning_profile._settings(project)
+        validate_preferences(raw)
+        shared = raw.get('sharedLearning', {})
+        configured = shared.get('root')
+        if shared.get('profile') != learning_profile.SCHEMA or not isinstance(configured, str):
+            return None
+        root = Path(configured)
+        if root == default_namespace(project, install_id) or not learning_profile.present(root):
+            return None
+        if _previous_binding(project, root) is None:
+            return None
+        for mode in setup.DEFAULT_MODES:
+            found = _default_plan(root, mode)
+            if found is not None:
+                row, plan = found
+                if (row.get('phase') == 'activated' and row.get('acceptedSha256') == setup.proposal_sha256(plan)
+                        and plan.get('projectRoot') == str(project) and plan.get('namespaceRoot') == str(root)):
+                    return root
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return None
+
+
+def selected_namespace(project, state, install_id):
+    """Use the carried namespace only after the selected install has recorded it."""
+    project = Path(project).resolve(strict=True)
+    own = default_namespace(project, install_id)
+    if learning_profile.present(own) or not os.path.lexists(Path(state) / NAME):
+        return own
+    from memvane.learning.context_learning.teacher_state import SWITCH_NAME
+    if os.path.lexists(own / SWITCH_NAME):
+        return own
+    previous = predecessor_namespace(project, install_id)
+    if previous is not None and read_private_json(Path(state) / NAME) == _intent(project, previous, install_id):
+        return previous
+    return own
 
 
 def validate_preferences(raw):
@@ -129,14 +194,75 @@ def authorized(project, root):
     decision = select_route(str(project), action='update')
     proof = verify_selected_route_for_write(decision)
     install_id = decision['installId']
-    if proof['installId'] != install_id or root != default_namespace(project, install_id):
+    if proof['installId'] != install_id:
         return False
     state = Path(decision['journalPath']).parent
-    intent = read_private_json(state / NAME)
-    binding = read_private_json(root / BINDING)
-    expected = {'schema': SCHEMA, 'projectRoot': str(project), 'installId': install_id,
-                'namespaceRoot': str(root), 'choice': 'local-auto-apply'}
-    return intent == expected and binding == expected
+    if root != default_namespace(project, install_id):
+        return proof.get('stateFormat') == 2 and selected_namespace(project, state, install_id) == root
+    expected = _intent(project, root, install_id)
+    return read_private_json(state / NAME) == expected and read_private_json(root / BINDING) == expected
+
+
+def carry_forward(project, root, state, install_id):
+    """Attach the old namespace while the caller holds the settings and profile locks."""
+    from memvane.journal import api as journal
+    from memvane.kernel.atomic_rename import canonical_json_bytes, write_new_file
+    from memvane.kernel.memvane_paths import install_root
+    from memvane.learning import project_learning_setup as setup
+    from memvane.learning.context_learning import teacher_state
+    from memvane.route.api import read_regular
+
+    state = setup._path(state, directory=True, private=True)
+    decision = journal.select_route(str(project), action='update')
+    proof = journal.verify_selected_route_for_write(decision)
+    own = default_namespace(project, install_id)
+    if (proof['stateFormat'] != 2 or proof['installId'] != install_id
+            or Path(proof['journalPath']).parent != state or state != install_root(install_id)
+            or predecessor_namespace(project, install_id) != root
+            or learning_profile.present(own) or os.path.lexists(own / teacher_state.SWITCH_NAME)):
+        raise ValueError('renewal_carryover_selection_changed')
+    path, expected = state / NAME, _intent(project, root, install_id)
+    if os.path.lexists(path):
+        if read_private_json(path) != expected:
+            raise ValueError('renewal_carryover_intent_conflict')
+        return
+    if (os.path.lexists(root / learning_profile.RENEWAL)
+            or os.path.lexists(root / learning_profile.TEACHER_ENABLE)):
+        raise ValueError('renewal_carryover_origin_pending')
+
+    binding = _previous_binding(project, root)
+    if binding is None:
+        raise ValueError('renewal_carryover_binding_changed')
+    previous_id = binding['installId']
+    previous = state.parent.parent.with_name('v1') / 'installs' / previous_id
+    try:
+        previous = setup._path(previous, directory=True, private=True)
+        if read_private_json(previous / NAME) != binding:
+            raise ValueError('renewal_carryover_binding_changed')
+        old_journal = previous / 'journal.sqlite'
+        route_path = setup._path(previous / 'route.json', private=True)
+        old_route, route_sha = journal.route_record(read_regular(route_path, 8192), old_journal)
+        build = journal.build_read_v1(previous)
+        ledger = journal.ledger_read_json(previous / 'ledger.json')
+        row = journal.inspect_journal(old_journal)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError('renewal_carryover_origin_unavailable') from exc
+    if (not build or build['phase'] != 'ready' or ledger.get('phase') != 'selected'
+            or ledger.get('identity') != build['identity'] or row['state'] != 'selected'
+            or row['projectInode'] != project.stat().st_ino or old_route['stateNode'][1] != previous.stat().st_ino
+            or old_route['installId'] != previous_id or old_route['stateFormat'] != 1
+            or old_route['projectRoot'] != str(project) or old_route['collections'] != decision['collections']
+            or route_sha != row['routeSha256'] or route_sha != build['identity']['routeSha256']
+            or any(old_route[key] != row[key] or old_route[key] != build['identity'][key]
+                   for key in ('projectRoot', 'installId', 'scopeId', 'storeIncarnation', 'storePath'))
+            or row['stateFormat'] != 1 or row['attestationSha256'] != build['identity']['attestationSha256']):
+        raise ValueError('renewal_carryover_scope_changed')
+    if journal.select_route(str(project), action='update') != decision:
+        raise ValueError('renewal_carryover_selection_changed')
+    try:
+        write_new_file(path, canonical_json_bytes(expected))
+    except FileExistsError as exc:
+        raise ValueError('renewal_carryover_intent_conflict') from exc
 
 
 def record(project, state, install_id):
@@ -166,8 +292,7 @@ def record(project, state, install_id):
     if learning_profile.present(namespace(project)):
         return {'status': 'preserved'}
     path = state / NAME
-    row = {'schema': SCHEMA, 'projectRoot': str(project), 'installId': install_id,
-           'namespaceRoot': str(own_root), 'choice': 'local-auto-apply'}
+    row = _intent(project, own_root, install_id)
     if path.exists() or path.is_symlink():
         if read_private_json(path) != row:
             raise ValueError('default_learning_scope_changed')

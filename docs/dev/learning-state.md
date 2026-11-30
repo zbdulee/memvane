@@ -284,6 +284,8 @@ teacher)만 담는다.
 - lock: sync owner lock
 - 쓰는 주체: session, sync and wake requests; the maintenance child (result)
 - 상태: `(absent)`, `requested`, `backoff`, `busy_retry`
+- 같은 버전에서 기존 기본 학습을 연결하는 요청은 `carryoverPending: true`를 기록한다.
+  selector 갱신과 warm이 완료되면 이 표시를 지운다. 완료 전에 중단된 요청은 다시 처리한다.
 
 | 상태 | 사건 | 다음 | 쓰는 곳 |
 |---|---|---|---|

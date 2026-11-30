@@ -10,6 +10,7 @@ import time
 
 REQUEST_SECONDS = 600
 REQUEST_FILE = 'selector-heal-request.json'
+CARRYOVER_PENDING = 'carryoverPending'
 # A held prepare lease (``learning_prepare_busy``) is another install's turn, not
 # a failure. The request comes back after about one maintenance run, without the
 # ten-minute floor and without growing the failure backoff, at most this many
@@ -131,9 +132,9 @@ def _request_owned(decision, owner, *, force, origin='session', reoffer=True):
     if running < highest:
         _request_event(decision, 'skipped', 'version_behind', origin=origin)
         return dict(_SKIPPED)
-    from memvane.learning.default_enrollment import record
-    enrollment = record(decision['projectRoot'], Path(decision['journalPath']).parent,
-                        decision['installId'])
+    from memvane.learning import default_enrollment
+    state = Path(decision['journalPath']).parent
+    enrollment = default_enrollment.record(decision['projectRoot'], state, decision['installId'])
     if enrollment.get('status') == 'disabled':
         _request_event(decision, 'skipped', 'learning_disabled', origin=origin)
         return dict(_SKIPPED)
@@ -151,11 +152,6 @@ def _request_owned(decision, owner, *, force, origin='session', reoffer=True):
     retry = running == highest and (enrollment.get('status') == 'pending_runtime'
                                     or _missing_warm_receipt(decision['projectRoot'])
                                     or _teacher_enable_needed(decision))
-    if not force and running == highest and not retry:
-        if origin not in ('sync', 'wake'):
-            _request_event(decision, 'skipped', 'version_current', origin=origin)
-        return dict(_SKIPPED)
-    state = Path(decision['journalPath']).parent
     path = state / REQUEST_FILE
     now = time.time_ns()
     previous = {}
@@ -165,6 +161,19 @@ def _request_owned(decision, owner, *, force, origin='session', reoffer=True):
     except (OSError, ValueError, RuntimeError):
         last = None
     retry_after = previous.get('retryAfterNs', 0) if isinstance(previous, dict) else 0
+    carryover = False
+    if running == highest and enrollment.get('status') == 'preserved' and decision.get('stateFormat') == 2:
+        from memvane.learning.context_learning.learning_profile import RENEWAL
+        predecessor = default_enrollment.predecessor_namespace(decision['projectRoot'], decision['installId'])
+        carryover = predecessor is not None and (
+            not os.path.lexists(state / default_enrollment.NAME) or os.path.lexists(predecessor / RENEWAL)
+            or _failure_count(previous) > 0 or
+            (isinstance(previous, dict) and previous.get(CARRYOVER_PENDING) is True))
+    retry = retry or carryover
+    if not force and running == highest and not retry:
+        if origin not in ('sync', 'wake'):
+            _request_event(decision, 'skipped', 'version_current', origin=origin)
+        return dict(_SKIPPED)
     # The short floor belongs to a recorded busy deferral (``retryAfterNs`` set). An
     # attempt row has no result yet: its run may still hold the lease, or died
     # without one, and waits the ten-minute floor whatever its busy count.
@@ -183,6 +192,10 @@ def _request_owned(decision, owner, *, force, origin='session', reoffer=True):
             _offer_retry(decision, {'retryAfterNs': due})
         return {'status': 'waiting', 'dueNs': due}
     attempt = {'requestedNs': now, 'failures': _failure_count(previous), 'retryAfterNs': 0}
+    if carryover:
+        # Linking the namespace precedes renewal and warm. A killed child
+        # must remain pending even when this install already reports the same version.
+        attempt[CARRYOVER_PENDING] = True
     if _busy_count(previous):
         # The run of busy retries continues across attempts.
         attempt['busyRetries'] = _busy_count(previous)
@@ -201,6 +214,8 @@ def _request_owned(decision, owner, *, force, origin='session', reoffer=True):
                              start_new_session=True, env=env, cwd='/')
     except OSError as exc:
         updated = _retry_row(attempt, now, deferred=False)
+        if carryover:
+            updated[CARRYOVER_PENDING] = True
         _write(path, updated, replace=True)
         _request_event(decision, 'failed', 'spawn_failed', origin=origin)
         if not reoffer:
@@ -210,6 +225,11 @@ def _request_owned(decision, owner, *, force, origin='session', reoffer=True):
         exc._selector_request_logged = True
         raise
     _request_event(decision, 'spawned', origin=origin, requestNs=now)
+    if carryover:
+        due = now + REQUEST_SECONDS * 10**9
+        if not reoffer:
+            return {'status': 'waiting', 'dueNs': due}
+        _offer_retry(decision, {'retryAfterNs': due})
     return {'status': 'spawned'}
 
 
@@ -268,13 +288,13 @@ def _teacher_enable_needed(decision):
     journal, the teacher switch, the intent's presence and the enable failure
     counter. Five same-reason failures stop requests until the version changes.
     """
-    from memvane.learning.default_enrollment import default_namespace
+    from memvane.learning.default_enrollment import selected_namespace
     from memvane.learning.context_learning import teacher_state
     from memvane.learning.context_learning.dataset import read_private_json
     from memvane.kernel.memvane_version import plugin_version
     try:
-        root = default_namespace(Path(decision['projectRoot']).resolve(strict=True),
-                                 decision['installId'])
+        root = selected_namespace(decision['projectRoot'], Path(decision['journalPath']).parent,
+                                  decision['installId'])
         if teacher_state.enable_requests_stopped(teacher_state.read_state(root), plugin_version()):
             return False
         if teacher_state.enable_intent_present(root):
@@ -306,7 +326,8 @@ def _pending_request(row, decision):
     retry_after = row.get('retryAfterNs', 0)
     if not all(type(value) is int and value >= 0 for value in (requested, failures, retry_after)):
         return None
-    return (retry_after > 0 or failures > 0 or _missing_warm_receipt(decision['projectRoot'])
+    return (retry_after > 0 or failures > 0 or row.get(CARRYOVER_PENDING) is True
+            or _missing_warm_receipt(decision['projectRoot'])
             or _unpublished_version(decision) or _missing_default_warm(decision)
             or _teacher_enable_needed(decision))
 
@@ -550,6 +571,8 @@ def _record_request_result(decision, *, deferred=False, completed=False, resched
                     if busy:
                         # The run is spent: later busy deferrals stay ordinary until one completes.
                         updated['busyRetries'] = BUSY_RETRY_LIMIT
+                if not completed and row.get(CARRYOVER_PENDING) is True:
+                    updated[CARRYOVER_PENDING] = True
                 ledger_write(path, updated, replace=True)
                 diagnostics.emit('learning.selector.request', outcome='completed' if completed else
                                  'deferred' if deferred else 'failed', requestNs=int(value),

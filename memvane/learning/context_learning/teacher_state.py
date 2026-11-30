@@ -319,8 +319,9 @@ def _private_directory(path):
 
 def _default_root(project, install_id):
     # Lazy: the enrollment module is not part of this module's hook-safe imports.
-    from memvane.learning.default_enrollment import default_namespace
-    return default_namespace(Path(project).resolve(strict=True), install_id)
+    from memvane.kernel.memvane_paths import install_root
+    from memvane.learning.default_enrollment import selected_namespace
+    return selected_namespace(project, install_root(install_id), install_id)
 
 
 def session_notices_for(decision, host):
@@ -333,12 +334,16 @@ def session_notices_for(decision, host):
 def switch_project(project, enabled):
     """``set_switch`` for the selected install's default namespace of ``project``."""
     from memvane.journal.api import select_route
+    from memvane.settings.api import settings_lock
     from .runtime_setup import learning_state_base
     project = Path(project).resolve(strict=True)
     decision = select_route(str(project), action='update')
     if not isinstance(decision, dict) or not decision.get('installId'):
         raise ValueError('teacher_switch_route_required')
-    return set_switch(_default_root(project, decision['installId']), learning_state_base(), enabled)
+    with settings_lock(project):
+        if select_route(str(project), action='update') != decision:
+            raise ValueError('teacher_switch_route_required')
+        return set_switch(_default_root(project, decision['installId']), learning_state_base(), enabled)
 
 
 def set_switch(root, base, enabled):

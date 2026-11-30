@@ -123,13 +123,18 @@ def renew(project, state, install_id, *, lease_fd):
     os.fstat(lease_fd)
     project = Path(project).resolve(strict=True)
     root = enrollment.default_namespace(project, install_id)
-    if not profile.present(root):
-        return {'status': 'not_default'}
+    carried = not profile.present(root)
+    if carried:
+        root = enrollment.predecessor_namespace(project, install_id)
+        if root is None:
+            return {'status': 'not_default'}
     root = setup._path(root, private=True, directory=True)
     with setup._locked(root), settings_lock(project):
         fd = coordination_lock(root/'learning-profile.lock')
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
+            if carried:
+                enrollment.carry_forward(project, root, state, install_id)
             if os.path.lexists(root/profile.TEACHER_ENABLE):
                 # The default-teacher enable transaction owns the targets until it settles.
                 return {'status': 'teacher_enable_pending'}
