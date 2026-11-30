@@ -6,8 +6,10 @@ import {
   branchText,
   dormantToggleLabel,
   dotTone,
+  indexCleanupDetails,
   isDormant,
   isServable,
+  pathLossDetails,
   shownNodes,
   stateTitle,
   unservableTitle,
@@ -15,7 +17,7 @@ import {
 import {useShowDormant} from '../dormantPref';
 import {navigate} from '../router';
 import {allNodes} from '../scope';
-import {safeText} from '../text';
+import {formatClock, safeText} from '../text';
 import {Badge, Dot, type Tone} from './Badge';
 
 interface Props {
@@ -47,6 +49,9 @@ function TreeNode(props: {node: WorktreeNode; active: boolean; tab: TabId; toggl
     if (servable) navigate({tab, target: node.targetId});
   };
   const view = viewBadge(node);
+  const loss = pathLossDetails(node);
+  const cleanup = indexCleanupDetails(node);
+  const note = cleanup?.label ?? loss?.retention;
   return (
     <div
       class={`tree-item${node.kind === 'worktree' ? ' tree-wt' : ''}${active ? ' active' : ''}${servable ? '' : ' tree-disabled'}`}
@@ -83,10 +88,22 @@ function TreeNode(props: {node: WorktreeNode; active: boolean; tab: TabId; toggl
         <Dot tone={dotTone(node)} />
         <div class="tree-item-text">
           <span class="tree-name">{safeText(node.name)}</span>
-          <span class={`tree-branch${isDormant(node) ? '' : ' mono'}`}>{safeText(branchText(node))}</span>
+          <span class={`tree-branch${isDormant(node) ? '' : ' mono'}`}>{loss?.label ?? safeText(branchText(node))}</span>
+          {note !== undefined ? <span class="tree-branch" title={cleanup?.title}>{note}</span> : null}
+          {node.kind === 'worktree' && node.sharedIndex ? <span class="tree-branch">main과 색인 공유</span> : null}
+          {loss?.recheckAt ? (
+            <time class="tree-branch" dateTime={loss.recheckAt} title={formatClock(loss.recheckAt)}>
+              재확인 기준 시각 {formatClock(loss.recheckAt)}
+            </time>
+          ) : null}
+          {cleanup?.at ? (
+            <time class="tree-branch" dateTime={cleanup.at} title={formatClock(cleanup.at)}>
+              {cleanup.timeLabel} {formatClock(cleanup.at)}
+            </time>
+          ) : null}
         </div>
       </div>
-      {view !== null ? <Badge tone={view.tone} title={stateTitle(node)}>{view.label}</Badge> : null}
+      {loss === null && view !== null ? <Badge tone={view.tone} title={stateTitle(node)}>{view.label}</Badge> : null}
     </div>
   );
 }

@@ -130,6 +130,15 @@ class SecurityTests(ServerCase):
             status, _f, _b = self.raw('GET', path, [f'Host: localhost:{self.port}'])
             self.assertEqual(status, 404, path)
 
+    def test_served_dashboard_bundle_includes_main_path_loss_labels(self):
+        status, _, body = self.raw('GET', '/assets/app.js', [f'Host: localhost:{self.port}'])
+        self.assertEqual(status, 200)
+        script = body.decode('utf-8')
+        for label in ('경로 없음 · 재확인 대기', '재확인 기준 시각', '색인 데이터 보존 중', '등록 해제 확정',
+                      '전용 색인 정리 예정', '공유 참조', '전용 색인 삭제 완료', 'main과 색인 공유'):
+            with self.subTest(label=label):
+                self.assertIn(label, script)
+
 
 class AuthTests(ServerCase):
     def test_a_code_becomes_a_session_cookie_once(self):

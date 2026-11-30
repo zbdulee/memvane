@@ -101,11 +101,20 @@ interface CheckoutNodeBase {
 
 export interface MainCheckoutNode extends CheckoutNodeBase {
   kind: 'main';
+  /** Registry observation, with the UTC grace threshold when the first sighting is known. */
+  pathLoss?: {status: 'pending'; recheckAt: IsoTime | null} | {status: 'detached'};
+  indexCleanup?:
+    | {state: 'unavailable'}
+    | {state: 'observing' | 'preserved'; reason: string | null}
+    | {state: 'scheduled'; reason: string | null; eligibleAt: IsoTime | null}
+    | {state: 'completed'; reason: string | null; completedAt: IsoTime | null};
 }
 
 export interface LinkedWorktreeNode extends CheckoutNodeBase {
   kind: 'worktree';
   parentTargetId: TargetId;
+  /** Points to the main installation's store when its path loss or cleanup is shown. */
+  sharedIndex?: true;
 }
 
 export type WorktreeNode = MainCheckoutNode | LinkedWorktreeNode;
