@@ -1,14 +1,17 @@
 """Replace foreign pointers, and withdraw or abandon a 1.0 install selection."""
 from __future__ import annotations
 
+from contextlib import suppress
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+from uuid import uuid4
 
 from memvane.install.application import onboarding_workflow as _workflow
 from memvane.journal.types import V1_BUILD_FILE
+from memvane.kernel.atomic_rename import rename_noreplace
 
 _checked_project = _workflow._checked_project
 _fail = _workflow._fail
@@ -94,6 +97,36 @@ def _retire_foreign_pointer(path):
         os.close(directory)
 
 
+def _reviewed_pointer(fd, name, expected):
+    from memvane.route.api import read_regular
+    from memvane.route.types import MAX_RECORD_BYTES
+
+    raw = read_regular(name, MAX_RECORD_BYTES, dir_fd=fd)
+    if hashlib.sha256(raw).hexdigest() != expected:
+        _fail('reviewed_origin_plan_changed')
+
+
+def _remove_reviewed_pointer(fd, name, expected, check_project):
+    holding = f'.{name}.retiring-{uuid4().hex}'
+    before = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    rename_noreplace(fd, name, holding)
+    try:
+        # Verify the name actually moved, including a replacement that raced
+        # the rename. A different file must never reach unlink.
+        if not os.path.samestat(before, os.stat(holding, dir_fd=fd, follow_symlinks=False)):
+            _fail('reviewed_origin_plan_changed')
+        _reviewed_pointer(fd, holding, expected)
+        check_project()
+        os.unlink(holding, dir_fd=fd)
+    except (OSError, ValueError, _workflow.InstallBlocked):
+        # If another writer already recreated the canonical name, keep both.
+        with suppress(FileExistsError):
+            rename_noreplace(fd, holding, name)
+        os.fsync(fd)
+        raise
+    os.fsync(fd)
+
+
 def retire_foreign_pointers(plan):
     """Remove the reviewed foreign pointers: the route first, the marker last.
 
@@ -102,12 +135,32 @@ def retire_foreign_pointers(plan):
     foreign = plan.get('replacesForeignPointers')
     if not foreign:
         return
+    from memvane.wiki.workspace import api as workspace_files
     project = Path(plan['projectRoot'])
-    if foreign_pointers(project) != foreign:
+    auto = project_dir.folder(project)
+    try:
+        with workspace_files.mutation_lock(project):
+            root = os.lstat(project)
+            fd = os.open(auto, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                def check_project():
+                    if (not os.path.samestat(root, os.lstat(project))
+                            or not os.path.samestat(os.fstat(fd), os.lstat(auto))):
+                        _fail('reviewed_origin_plan_changed')
+
+                if foreign_pointers(project) != foreign:
+                    _fail('reviewed_origin_plan_changed')
+                check_project()
+                for name, expected in foreign.items():
+                    _reviewed_pointer(fd, name, expected)
+                for name in _POINTER_NAMES:
+                    if name in foreign:
+                        check_project()
+                        _remove_reviewed_pointer(fd, name, foreign[name], check_project)
+            finally:
+                os.close(fd)
+    except (OSError, ValueError):
         _fail('reviewed_origin_plan_changed')
-    for name in _POINTER_NAMES:
-        if name in foreign:
-            _retire_foreign_pointer(project_dir.folder(project) / name)
 
 
 

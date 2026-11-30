@@ -29,9 +29,9 @@ def pairs(items):
     return implementation(items)
 
 
-def read_regular(path, limit):
+def read_regular(path, limit, *, dir_fd=None):
     from memvane.route.index_host_route import _read_regular as implementation
-    return implementation(path, limit)
+    return implementation(path, limit, dir_fd=dir_fd)
 
 
 def source_for_collection(root, relative):
