@@ -40,13 +40,14 @@ class CompileSecretBoundaryTests(FixtureCase):
             with self.subTest(number=number):
                 card = compile_card('Leaky Card %d' % number, secret, 'leaky-card-%d' % number)
                 self.assertFalse(card.exists())
-        ledger = json.dumps(pipeline.log_rows(project.root, 'candidate'), ensure_ascii=False)
-        records = {row['title']: row for row in pipeline.log_rows(project.root, 'candidate')}
-        self.assertEqual(records['Extractor Auth Config']['summary'], benign)
-        self.assertEqual(records['Extractor Auth Config']['redactions'], [])
-        for number, secret in enumerate(secrets):
-            with self.subTest(number=number):
-                row = records['Leaky Card %d' % number]
-                self.assertIn('[REDACTED]', row['summary'])
-                self.assertIn('secret_like', json.dumps(row))
-                self.assertNotIn(secret, ledger)
+        records = pipeline.log_rows(project.root, 'candidate')
+        kept, = [row for row in records if row['title'] == 'Extractor Auth Config']
+        self.assertEqual((kept['summary'], kept['redactions']), (benign, []))
+        rejected = [row for row in records if row.get('action') == 'rejected']
+        self.assertEqual(len(rejected), len(secrets))
+        self.assertTrue(all(row['title'] == row['summary'] == '[REDACTED]' for row in rejected))
+        self.assertTrue(all('secret_like' in row['lint']['findings'] for row in rejected))
+        ledger = json.dumps(records, ensure_ascii=False)
+        self.assertNotIn('Leaky Card', ledger)
+        for secret in secrets:
+            self.assertNotIn(secret, ledger)

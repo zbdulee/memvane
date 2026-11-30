@@ -10,12 +10,15 @@ written by setup's registration. No DTO is built by hand.
 from __future__ import annotations
 
 import contextlib
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import shutil
 import sqlite3
 import time
+from unittest.mock import patch
 
+from memvane.install import api as installer
 from memvane.registry import api as registry
 from memvane.ui import read_adapters
 from memvane.ui.types import target_id
@@ -64,6 +67,105 @@ class OverviewStateTests(FixtureCase):
             for node in (group['main'], *group['worktrees']):
                 found[node['targetId']] = node
         return found
+
+    def test_main_path_loss_reports_observation_threshold_and_detach_without_attributing_storage_to_worktree(self):
+        project, install, (linked,) = self.onboard('lost', '8' * 32, worktrees=('linked',))
+        linked_id = target_id(install.install_id, str(linked.root), 'worktree')
+        project.root.rename(project.root.with_name('lost-away'))
+
+        nodes = self.nodes(read_adapters.overview(home=self.home))
+        self.assertEqual(nodes[install.install_id]['viewState'], 'path_missing')
+        self.assertNotIn('pathLoss', nodes[install.install_id])
+
+        first_seen = datetime(2025, 12, 31, 23, 59, 30, tzinfo=timezone.utc).timestamp()
+        self.reconcile(first_seen)
+        self.reconcile(first_seen + DAY - 1)
+        nodes = self.nodes(read_adapters.overview(home=self.home))
+        self.assertEqual(nodes[install.install_id]['pathLoss'], {
+            'status': 'pending', 'recheckAt': '2026-01-01T23:59:30+00:00',
+        })
+        self.assertNotIn('pathLoss', nodes[linked_id])
+
+        self.reconcile(first_seen + DAY)
+        nodes = self.nodes(read_adapters.overview(home=self.home))
+        self.assertEqual(nodes[install.install_id]['pathLoss'], {'status': 'detached'})
+        self.assertEqual(nodes[linked_id]['viewState'], 'path_missing')
+        self.assertEqual(nodes[linked_id]['installId'], install.install_id)
+        self.assertIs(nodes[linked_id]['sharedIndex'], True)
+        self.assertNotIn('pathLoss', nodes[linked_id])
+
+    def test_pending_main_with_no_usable_first_observation_has_no_recheck_time(self):
+        project, install, _ = self.onboard('lost', '8' * 32)
+        away = project.root.rename(project.root.with_name('lost-away'))
+        self.reconcile(time.time())
+        snapshot = registry.snapshot(home=self.home, reconcile=False)
+        (main,) = snapshot['rows']
+        for invalid in (None, '1750000000', float('nan'), float('inf'), 1e30, True):
+            with self.subTest(missing_since=invalid):
+                row = {**main, 'missingSince': invalid}
+                if invalid is None:
+                    row.pop('missingSince')
+                with patch.object(registry, 'snapshot', return_value={**snapshot, 'rows': [row]}):
+                    node = read_adapters.overview(home=self.home)['projects'][0]['main']
+                self.assertEqual(node['pathLoss'], {'status': 'pending', 'recheckAt': None})
+        away.rename(project.root)
+        self.reconcile(time.time())
+        node = self.nodes(read_adapters.overview(home=self.home))[install.install_id]
+        self.assertEqual(node['viewState'], 'ready')
+        self.assertNotIn('pathLoss', node)
+
+    def test_cleanup_status_is_bound_to_install_and_project_and_never_copied_to_linked_worktree(self):
+        project, install, (linked,) = self.onboard('owner', '8' * 32, worktrees=('shared',))
+        linked_id = target_id(install.install_id, str(linked.root), 'worktree')
+        owner = {'installId': install.install_id, 'projectRoot': str(project.root)}
+        decoys = [{**owner, 'projectRoot': str(linked.root), 'state': 'completed'},
+                  {**owner, 'installId': FOREIGN, 'state': 'completed'}]
+        first_missing = datetime(2025, 12, 31, 23, 59, 30, tzinfo=timezone.utc).timestamp()
+        eligible = datetime(2026, 1, 1, 23, 59, 30, tzinfo=timezone.utc).timestamp()
+        cases = (
+            ('observing', None, {'state': 'observing', 'reason': None}),
+            ('scheduled', None, {'state': 'scheduled', 'reason': None, 'eligibleAt': '2026-01-01T23:59:30+00:00'}),
+            ('preserved', 'linked_checkout', {'state': 'preserved', 'reason': 'linked_checkout'}),
+            ('interrupted', 'purge_irreversible', {'state': 'interrupted', 'reason': 'purge_irreversible'}),
+            ('completed', None, {'state': 'completed', 'reason': None, 'completedAt': '2026-01-02T00:00:00+00:00',
+                                 'vectorCache': 'preserved'}),
+        )
+        for state, reason, expected in cases:
+            with self.subTest(state=state):
+                row = {**owner, 'state': state, 'reason': reason, 'firstMissingAt': first_missing,
+                       'eligibleAt': eligible, 'completedAt': eligible + 30}
+                if state == 'completed':
+                    row['vectorCache'] = 'preserved'
+                if state == 'interrupted':
+                    row['vectorCache'] = 'removed'
+                with patch.object(installer, 'project_cleanup_status', create=True,
+                                  return_value={'status': 'ok', 'installs': [*decoys, row]}):
+                    nodes = self.nodes(read_adapters.overview(home=self.home))
+                self.assertEqual(nodes[install.install_id]['indexCleanup'], expected)
+                self.assertEqual(nodes[install.install_id]['viewState'], 'ready')
+                self.assertNotIn('indexCleanup', nodes[linked_id])
+                self.assertIs(nodes[linked_id]['sharedIndex'], True)
+
+        for rows in (decoys, [*decoys, {**owner, 'state': 'observing'}, {**owner, 'state': 'completed'}]):
+            with patch.object(installer, 'project_cleanup_status', create=True,
+                              return_value={'status': 'ok', 'installs': rows}):
+                nodes = self.nodes(read_adapters.overview(home=self.home))
+            self.assertNotIn('indexCleanup', nodes[install.install_id])
+            self.assertNotIn('sharedIndex', nodes[linked_id])
+
+    def test_absent_or_unavailable_cleanup_keeps_registry_threshold_separate_from_deletion(self):
+        project, install, _ = self.onboard('lost', '8' * 32)
+        project.root.rename(project.root.with_name('lost-away'))
+        self.reconcile(datetime(2025, 12, 31, 23, 59, 30, tzinfo=timezone.utc).timestamp())
+        for status in ('absent', 'unavailable'):
+            with self.subTest(status=status), patch.object(installer, 'project_cleanup_status', create=True,
+                                                         return_value={'status': status, 'installs': []}):
+                main = self.nodes(read_adapters.overview(home=self.home))[install.install_id]
+                self.assertEqual(main['pathLoss'], {'status': 'pending', 'recheckAt': '2026-01-01T23:59:30+00:00'})
+                if status == 'unavailable':
+                    self.assertEqual(main['indexCleanup'], {'state': 'unavailable'})
+                else:
+                    self.assertNotIn('indexCleanup', main)
 
     def test_registry_states_map_to_view_states(self):
         live, live_install, (ready_wt, gone_wt, pruned_wt) = self.onboard(

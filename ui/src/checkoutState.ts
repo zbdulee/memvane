@@ -19,7 +19,7 @@ export const CHECKOUT_STATE: Record<CheckoutViewState, StateInfo> = {
   proof_failed: {tone: 'red', label: '증명 실패', title: '경로는 있지만 route 재증명에 실패한 체크아웃', dormant: false},
   unreadable: {tone: 'amber', label: '확인 불가', title: '체크아웃 경로를 읽을 수 없음(권한 등)', dormant: false},
   unknown: {tone: 'amber', label: '알 수 없음', title: '대시보드가 모르는 레지스트리 상태', dormant: false},
-  path_missing: {tone: 'red', label: '경로 없음', title: '체크아웃 경로가 사라짐(삭제 추정)', dormant: true},
+  path_missing: {tone: 'red', label: '경로 없음', title: '체크아웃 경로를 찾을 수 없음', dormant: true},
   released: {tone: 'muted', label: '해제됨', title: '온보딩 해제나 worktree 정리로 조회 대상에서 빠짐', dormant: true},
   moved: {tone: 'muted', label: '이동됨', title: '같은 경로에 다른 디렉터리가 들어섬(root inode 변경)', dormant: true},
   conflict: {tone: 'red', label: '충돌', title: '두 설치가 같은 경로를 주장해 어느 쪽도 조회 대상이 아님', dormant: true},
@@ -32,6 +32,50 @@ function reasonSuffix(node: WorktreeNode): string {
 
 export function stateTitle(node: WorktreeNode): string {
   return CHECKOUT_STATE[node.viewState].title + reasonSuffix(node);
+}
+
+export function pathLossDetails(node: WorktreeNode) {
+  if (node.kind !== 'main' || node.viewState !== 'path_missing' || node.pathLoss === undefined) return null;
+  if (node.pathLoss.status === 'pending') {
+    return {label: '경로 없음 · 재확인 대기', retention: '색인 데이터 보존 중', recheckAt: node.pathLoss.recheckAt};
+  }
+  return {label: '등록 해제 확정', retention: '전용 색인 데이터 보존 중', recheckAt: null};
+}
+
+const PRESERVATION_REASONS = new Map([
+  ['other_install', {label: '공유 참조', title: '다른 설치가 이 색인을 참조합니다'}],
+  ['linked_checkout', {label: '공유 참조', title: '연결 체크아웃이 이 색인을 참조합니다'}],
+  ['busy', {label: '사용 중', title: '색인을 사용하는 작업이 끝날 때까지 보류합니다'}],
+  ['evidence_incomplete', {label: '확인 필요', title: '경로 또는 색인 참조를 확인하지 못했습니다'}],
+  ['project_returned', {label: '경로 복귀', title: '기존 프로젝트 경로가 돌아왔습니다'}],
+  ['project_replaced', {label: '경로 교체', title: '같은 경로에서 다른 디렉터리를 관측했습니다'}],
+  ['clock_unproved', {label: '시각 확인 필요', title: '확인 가능한 시계로 유예 시간을 증명하지 못했습니다'}],
+  ['registry_pending', {label: '등록 해제 대기', title: '경로 소실에 따른 등록 해제를 기다립니다'}],
+]);
+
+export function indexCleanupDetails(node: WorktreeNode) {
+  if (node.kind !== 'main' || node.indexCleanup === undefined) return null;
+  const cleanup = node.indexCleanup;
+  if (cleanup.state === 'unavailable') return {label: '자동 정리 상태 확인 불가'};
+  const title = cleanup.reason === null ? undefined : `사유 코드: ${cleanup.reason}`;
+  switch (cleanup.state) {
+    case 'observing':
+      return {label: '전용 색인 정리 확인 대기', title};
+    case 'scheduled':
+      return {label: '전용 색인 정리 예정', title, timeLabel: '정리 기준 시각', at: cleanup.eligibleAt};
+    case 'preserved': {
+      const reason = cleanup.reason === null ? undefined : PRESERVATION_REASONS.get(cleanup.reason);
+      return {label: `색인 데이터 보존 · ${reason?.label ?? '확인 필요'}`, title: reason?.title ?? title};
+    }
+    case 'interrupted':
+      return {label: cleanup.reason === 'purge_irreversible' ? '일부 정리됨 · 복구 확인 필요' : '전용 색인 정리 미완료', title};
+    case 'completed': {
+      let label = '전용 색인 DB 정리 완료';
+      if (cleanup.vectorCache === 'removed') label = '전용 색인 DB와 벡터 캐시 정리 완료';
+      if (cleanup.vectorCache === 'preserved') label = '전용 색인 DB 정리 완료 · 벡터 캐시 보존';
+      return {label, title, timeLabel: '정리 완료 시각', at: cleanup.completedAt};
+    }
+  }
 }
 
 export function isDormant(node: WorktreeNode): boolean {

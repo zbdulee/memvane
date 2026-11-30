@@ -40,6 +40,10 @@
 
 계약 밖의 파생물(없거나 깨지면 다시 만들거나 0부터 세고, 지워도 된다): `<install state root>/vector-cache/`(vector arena. 레코드·헤더 모양을 바꾸면 `vectorcache.types.FORMAT`을 올리고 같은 번호로 모양을 바꾸지 않는다. 더 높은 번호의 arena는 건드리지 않는다), `<install state root>/linked-reoffer.json`, `<install state root>/edit-recall-sessions/`(24시간 단명 세션 카드 기록 `<sha256(session id)>.json`과 compact/clear 시 생성되는 `<세션 파일>.reset.<nonce>` 마커), `<state base>/wake/runtime-wake-progress.json`(wake 큐 compile 진척 기록), 프로젝트의 `.memvane/compile/wiki-retrieval/cards.sqlite`(카드 FTS 캐시), 학습 namespace의 `apply-failures.json`·`worker-retry.json`·`rollback-announce.json`(되돌리기의 `rolled_back` 행을 아직 남기지 못한 적용, 없으면 남길 행이 없다)·`trainer-footprint.json`(trainer 명령별 측정 peak RSS, 없으면 시작 승인이 policy `maxRssMib`를 쓴다), 로컬 웹 대시보드 상태 `$HOME/.local/state/memvane/v2/ui/`(`server.json`·`server.lock`·`preferences.json`·`auto-open-state.json`. 없으면 기본 preferences로 읽고 서버를 새로 띄운다).
 
+프로젝트 전용 색인 정리는 `<state base>/auto-context/project-cleanup/<installId>.json`에 관측·실행 의도·완료 영수증을 기록한다. 비공개 `memvane-project-cleanup-v1`은 관측과 DB 범위 거래를 읽으며 `memvane-project-cleanup-v2` 거래는 `arena` 범위와 설치 전용 cache 이미지까지 담을 수 있다. v2에서 분리한 arena 파일은 증명된 `vector-cache/` 디렉터리 안에 `.project-cleanup-<token>-<file>` 이름으로 유지한다. cache 밖의 파일도 원래 디렉터리 안에서 같은 이름 규칙을 쓴다. 8e52ee43의 v1 전용 loader는 v2를 거절하고, 현 loader는 진행 중인 v1 거래와 완료 영수증을 기존 범위대로 읽는다. 다른 1.x 수동 정리의 `.removing-*`, 기존 `stateFormat` 2·잠금·wake 계약은 유지한다.
+
+resident service가 기록하고 `install.api.project_cleanup_status`가 읽는다. 파일 삭제 단계인 `purging`과 보류된 `interrupted`는 조회에서 `interrupted`로 표시한다. 완료 파일의 부재가 증명되기 전에는 `completedAt`을 쓰지 않는다. `purge_irreversible`은 복원에 필요한 DB 이미지가 이미 제거되어 원래 이름으로 복구할 수 없는 경우다. `registry_pending`은 기존 레지스트리 관측이 분리 조건을 입증할 때까지 보존하는 경우다. `vectorCache`의 `not_checked`는 관측 중이거나 v1 영수증인 행, `absent`는 거래의 cache 조사에서 대상이 없던 행, `preserved`는 cache 증거나 예산이 부족해 범위에서 제외한 행, `included`는 실행 의도에 arena 이미지가 남은 행, `removed`는 검증된 세 파일까지 완료한 영수증이다. 알 수 없는 실행 의도와 파일은 보존한다.
+
 임베딩 정체성(모델·토크나이저·chunker·차원·pooling·정규화·최대 토큰 길이·질의 및 문서 템플릿·context 여유)이 바뀌면 재빌드가 필요하다. 실행 방식만 바뀌면 백그라운드 sync owner가 정체성을 확인하고 재봉인한다.
 
 릴리스마다 직전 버전의 worker·provider SHA 쌍과 해당 코드에서 확인한 정체성을 알려진 이전 쌍 표에 넣고, 모르는 쌍은 거절한다.

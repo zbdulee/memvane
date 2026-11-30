@@ -29,6 +29,12 @@ def runtime_work():
         return 75
 
 
+def resident_service(argv):
+    from memvane.install.api import project_cleanup_maintenance
+    from memvane.resident.api import serve
+    return serve(argv, maintenance=project_cleanup_maintenance)
+
+
 def selector_maintenance():
     from memvane.learning.api import run_selector_maintenance as run
     from memvane.learning.api import bind_service_starter

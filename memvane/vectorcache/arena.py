@@ -29,6 +29,7 @@ sync: the recall reader (store) and the sync owner's writer both use it.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from itertools import islice
 import json
 import mmap
 import os
@@ -119,6 +120,58 @@ def _read(fd, size, limit):
             break
         data += part
     return data
+
+
+def _cleanup_prefix(directory_fd, name, length):
+    fd = os.open(name, os.O_RDONLY | _NOFOLLOW | _CLOEXEC | os.O_NONBLOCK, dir_fd=directory_fd)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or info.st_mode & 0o077
+                or info.st_dev != os.fstat(directory_fd).st_dev):
+            raise ValueError('arena_file_unsafe')
+        raw = os.pread(fd, length, 0)
+        named = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+        if (not os.path.samestat(info, named) or info.st_ctime_ns != named.st_ctime_ns):
+            raise ValueError('arena_file_changed')
+        return raw, info.st_size
+    finally:
+        os.close(fd)
+
+
+def cleanup_nonce(directory_fd, store_incarnation):
+    """Prove the active triplet made by Writer, without mapping or deleting it."""
+    try:
+        with os.scandir(directory_fd) as entries:
+            found = {entry.name for entry in islice(entries, 4)}
+        if len(found) != 3 or CURRENT not in found:
+            return None
+        raw, size = _cleanup_prefix(directory_fd, CURRENT, _MAX_CURRENT + 1)
+        if len(raw) != size or size > _MAX_CURRENT:
+            return None
+        value = json.loads(raw)
+        if not isinstance(value, dict) or set(value) != set(IDENTITY_KEYS):
+            return None
+        nonce, dimension = value['nonce'], value['dimension']
+        if (type(value['format']) is not int or value['format'] != FORMAT
+                or value['dtype'] != DTYPE or value['store_incarnation'] != store_incarnation
+                or type(nonce) is not str or not _NONCE.fullmatch(nonce)
+                or type(dimension) is not int or dimension <= 0
+                or not all(type(value[key]) is str and 0 < len(value[key]) <= 128
+                           for key in ('profile_id', 'recipe_id'))
+                or json.dumps(value, sort_keys=True).encode('ascii') != raw):
+            return None
+        vec, idx = names(nonce)
+        if found != {CURRENT, vec, idx}:
+            return None
+        vec_bytes, vec_size = _cleanup_prefix(directory_fd, vec, PAGE)
+        idx_bytes, idx_size = _cleanup_prefix(directory_fd, idx, IDX_HEADER)
+        if (vec_bytes != vec_header(value) or (vec_size - PAGE) % (dimension * 4)
+                or idx_bytes != idx_header(value) or (idx_size - IDX_HEADER) % RECORD_BYTES):
+            return None
+        return nonce
+    except (OSError, ValueError, OverflowError, RecursionError):
+        return None
 
 
 class Arena:

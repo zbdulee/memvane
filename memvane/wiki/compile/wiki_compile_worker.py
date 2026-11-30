@@ -726,7 +726,7 @@ def _capacity_deferred(selected, source, job, cpath) -> bool:
 def _bounded_candidates(candidates, max_cards, job, cpath):
     if len(candidates) > max_cards:
         overflow = [
-            str(item.get("title") or "")[:120] for item in candidates[max_cards:]
+            wc.redact(str(item.get("title") or ""))[0][:120] for item in candidates[max_cards:]
             if isinstance(item, dict)
         ]
         cpath.append({
@@ -1157,6 +1157,8 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     superseding = supersession.Outcomes(root, source_revision, candidates, max_cards)
     candidates = _bounded_candidates(candidates, max_cards, job, cpath)
     failed_compile = False
+    secret_rejected = False
+    accepted_candidate = False
     capacity_wait = False
     refresh_complete = bool(candidates)
     extracted_qmd = extracted.get("_qmd") if isinstance(extracted, dict) else None
@@ -1176,7 +1178,7 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         split falls back to the original card) instead of the job's
         ``partialCompile`` retry.
         """
-        nonlocal failed_compile, refresh_complete, capacity_wait
+        nonlocal failed_compile, refresh_complete, capacity_wait, secret_rejected, accepted_candidate
         written = 0
         refused: list[dict] = []
         outcomes: list[str] = []
@@ -1268,11 +1270,18 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
                                    ("title", "canonicalKey", "size", "reason")},
                                 "_candidate": original})
                 continue
+            if (action == 'rejected' and isinstance(result.get('findings'), list)
+                    and 'secret_like' in result['findings']):
+                # The writer already rejected this answer. Reusing the same candidate cannot fix it.
+                secret_rejected = True
+                refresh_complete = False
+                continue
             if not isinstance(result, dict) or result.get("action") in {"rejected", "conflict"}:
                 if not own_rejects:
                     failed_compile = True
                     refresh_complete = False
                 continue
+            accepted_candidate |= action in ('created', 'updated', 'candidate', 'merge-needed')
             if result.get("action") not in {"created", "updated"}:
                 refresh_complete = False
             returned_revisions = result.get("sourceRevisions")
@@ -1328,6 +1337,10 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         job["partialCompile"] = True
         return False, True, verify_targets
     supersession.record_after(root, job, source_revision, selected_route, cpath, superseding, source_truncated)
+    if secret_rejected:
+        if not accepted_candidate:
+            job['_backfillSkipped'] = True
+        cpath.append(bounded_failure('skipped', job, 'writer_secret_rejected'))
     result = _finish_refresh(root, refresh_complete, bound_pending, source_revision, verify_targets)
     if (isinstance(frozen, backfill_work.CapacityWork) and not result[1]
             and _EXTRACTOR_BUDGET.get() is None):
@@ -1460,7 +1473,7 @@ _NOT_AN_ATTEMPT = frozenset(('initial_backfill_already_settled', 'initial_backfi
 # engine's ``selected``): those are recorded as ``not_refreshed``.
 _SETTLING = frozenset(('not_refreshed', 'verify_inconclusive_suppressed', 'source_unreadable', 'invalid_source_scope',
                        'unsafe_source_path', 'missing_source_path', 'missing_extractor', 'missing_candidates',
-                       'extractor_unavailable', 'writer_rejected', 'unknown_host_exhausted',
+                       'extractor_unavailable', 'writer_rejected', 'writer_secret_rejected', 'unknown_host_exhausted',
                        'source_folder_excluded', 'already_compiled_revision', 'awaiting_pending_verification',
                        'supersession_recorded', 'pruned_same_revision', 'source_proof_deadline_held'))
 

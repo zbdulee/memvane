@@ -233,6 +233,55 @@ class ForeignPointers(InstallCase):
         self.assertEqual(self.pointers()['selection.json'], changed)
         self.assertIn('route.json', self.pointers())
 
+    def test_project_replaced_after_pointer_proof_keeps_both_projects(self):
+        original_pointers = self.write_foreign_pair()
+        plan = install.plan_fresh_wiki_origin(self.project)
+        parked = self.tmp / 'parked-foreign-project'
+        prove = onboarding_restore.foreign_pointers
+        new_pointers = {}
+
+        def replace_project(project):
+            proof = prove(project)
+            project.rename(parked)
+            self.folder.mkdir(parents=True)
+            new_pointers.update(self.write_foreign_pair('b' * 32))
+            return proof
+
+        with mock.patch.object(onboarding_restore, 'foreign_pointers', replace_project):
+            self.blocked('reviewed_origin_plan_changed', onboarding_restore.retire_foreign_pointers, plan)
+        self.assertEqual(self.pointers(project=parked), original_pointers)
+        self.assertEqual(self.pointers(), new_pointers)
+
+    def test_marker_replaced_after_pointer_proof_keeps_the_new_marker(self):
+        original_pointers = self.write_foreign_pair()
+        plan = install.plan_fresh_wiki_origin(self.project)
+        prove = onboarding_restore.foreign_pointers
+
+        def replace_marker(project):
+            proof = prove(project)
+            original_pointers['selection.json'] = self.write_pointer('selection.json', self.marker('b' * 32))
+            return proof
+
+        with mock.patch.object(onboarding_restore, 'foreign_pointers', replace_marker):
+            self.blocked('reviewed_origin_plan_changed', onboarding_restore.retire_foreign_pointers, plan)
+        self.assertEqual(self.pointers(), original_pointers)
+
+    def test_pointer_changed_during_rename_is_restored(self):
+        original_pointers = self.write_foreign_pair()
+        plan = install.plan_fresh_wiki_origin(self.project)
+        rename = onboarding_restore.rename_noreplace
+
+        def replace_route(fd, source, target):
+            if source == 'route.json':
+                original_pointers['route.json'] = self.write_pointer(
+                    'route.json', self.foreign_route('b' * 32))
+            rename(fd, source, target)
+
+        with mock.patch.object(onboarding_restore, 'rename_noreplace', replace_route):
+            self.blocked('reviewed_origin_plan_changed', onboarding_restore.retire_foreign_pointers, plan)
+        self.assertEqual(self.pointers(), original_pointers)
+        self.assertFalse(list(self.folder.glob('.*.retiring-*')))
+
 
 if __name__ == '__main__':
     unittest.main()

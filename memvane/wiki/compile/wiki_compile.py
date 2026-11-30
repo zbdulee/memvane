@@ -1009,6 +1009,15 @@ def _verify_job(root, selected, candidate, record, *, kind, expected_target_hash
 def _compile_locked(root: Path, config: dict, compile_cfg: dict,
                     wiki_root: Path, candidate: dict, *,
                     budget_final: str | None = None, check: bool = False) -> int:
+    if any(has_secret_like(str(candidate.get(field) or '')) for field in ('title', 'summary')):
+        # Reject before resolving a path or recording model-provided identity fields.
+        lint = {'verdict': 'reject', 'findings': ['secret_like']}
+        if not check:
+            pipeline.audit_log(root, 'candidate').append({
+                'ts': now_iso(), 'action': 'rejected', 'lint': lint, 'redactions': ['secret_like'],
+                'title': '[REDACTED]', 'summary': '[REDACTED]',
+            })
+        return _checked('rejected', lint['findings'])
     from memvane.wiki.workspace import api as wiki_selected_laya
     selected = wiki_selected_laya.selected(root)
     if selected is not None:

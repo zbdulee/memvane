@@ -14,8 +14,10 @@ import {
   branchText,
   dormantToggleLabel,
   dotTone,
+  indexCleanupDetails,
   isDormant,
   isServable,
+  pathLossDetails,
   shownNodes,
   stateTitle,
   unservableTitle,
@@ -62,10 +64,24 @@ function latest(values: readonly (string | null)[]): string | null {
 
 function StateBadge({node}: {node: WorktreeNode}) {
   const info = CHECKOUT_STATE[node.viewState];
-  if (node.viewState === 'ready') {
-    return <Badge tone={node.kind === 'main' ? 'blue' : 'green'} title={stateTitle(node)}>{node.kind === 'main' ? 'main' : 'linked'}</Badge>;
-  }
-  return <Badge tone={info.tone} title={stateTitle(node)}>{info.label}</Badge>;
+  const loss = pathLossDetails(node);
+  const cleanup = indexCleanupDetails(node);
+  const note = cleanup?.label ?? loss?.retention;
+  const tone = node.viewState === 'ready' && node.kind === 'main' ? 'blue' : info.tone;
+  const label = node.viewState === 'ready' ? (node.kind === 'main' ? 'main' : 'linked') : (loss?.label ?? info.label);
+  return (
+    <>
+      <Badge tone={tone} title={stateTitle(node)}>{label}</Badge>
+      {note !== undefined ? <div class="cell-sub" title={cleanup?.title}>{note}</div> : null}
+      {node.kind === 'worktree' && node.sharedIndex ? <div class="cell-sub">main과 색인 공유</div> : null}
+      {loss?.recheckAt ? (
+        <div class="cell-sub">재확인 기준 시각 <time dateTime={loss.recheckAt}>{formatClock(loss.recheckAt)}</time></div>
+      ) : null}
+      {cleanup?.at ? (
+        <div class="cell-sub">{cleanup.timeLabel} <time dateTime={cleanup.at}>{formatClock(cleanup.at)}</time></div>
+      ) : null}
+    </>
+  );
 }
 
 function Kpis({scoped, overview}: {scoped: readonly WorktreeNode[]; overview: OverviewResponse}) {

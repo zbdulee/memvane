@@ -98,10 +98,12 @@ def store_identity(store, handle=None):
     return implementation(store, handle)
 
 
-def read_header(path, *, project_root=None, worktree_id=None, recover=False, timeout=2):
+def read_header(path, *, project_root=None, worktree_id=None, recover=False, timeout=2,
+                all_worktrees=False):
     from memvane.store.application.store_ops import read_header as implementation
+    scope = {'all_worktrees': True} if all_worktrees else {}
     return implementation(path, project_root=project_root, worktree_id=worktree_id, recover=recover,
-                          timeout=timeout)
+                          timeout=timeout, **scope)
 
 
 def wiki_binding_changed(path, project_root):

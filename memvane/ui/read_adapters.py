@@ -26,6 +26,8 @@ PROVED_STATES = ('candidate', 'worktree', 'preview')
 REGISTRY_TROUBLE = ('absent', 'busy', 'recovery_required')
 CARD_STATUSES = ('verified', 'generated')
 WORKTREE_PROOF_SECONDS = 2.0
+# The registry's 24-hour eligibility threshold only concerns registration.
+MISSING_RECHECK_SECONDS = 24 * 60 * 60
 STATUS_LINE = re.compile(rb'^status:[ \t]*"?([A-Za-z_-]+)"?[ \t]*$', re.M)
 SHA_HEAD = re.compile(r'[0-9a-f]{40}(?:[0-9a-f]{24})?')
 BRANCH = re.compile(r'ref: refs/heads/(.+)')
@@ -446,6 +448,70 @@ def _view_state(row, failure=None, *, proved_live=False):
     return 'unknown', f'{status}/{reason}'
 
 
+def _timestamp_iso(value, *, after=0):
+    if type(value) in (int, float):
+        try:
+            return datetime.fromtimestamp(value + after, timezone.utc).isoformat()
+        except (OSError, OverflowError, ValueError):
+            return None
+    return None
+
+
+def _path_loss(row):
+    status, reason = row['status'], row['reason']
+    if (status, reason) == ('detached', 'missing'):
+        return {'status': 'detached'}
+    if (status, reason) == ('missing_pending', None):
+        return {'status': 'pending', 'recheckAt': _timestamp_iso(row['missingSince'], after=MISSING_RECHECK_SECONDS)}
+    return None
+
+
+def _cleanup_snapshot(home):
+    from memvane.install import api as installer
+    read = getattr(installer, 'project_cleanup_status', None)
+    if read is None:
+        return 'absent', {}
+    try:
+        snapshot = read(home=home)
+    except Exception:  # Cleanup status is optional; leave registry reads available.
+        return 'unavailable', {}
+    if not isinstance(snapshot, dict):
+        return 'unavailable', {}
+    status, installs = snapshot.get('status'), snapshot.get('installs')
+    if status == 'absent':
+        return 'absent', {}
+    if status != 'ok' or not isinstance(installs, list):
+        return 'unavailable', {}
+    entries = {}
+    for row in installs:
+        if not isinstance(row, dict):
+            continue
+        install, project = row.get('installId'), row.get('projectRoot')
+        if isinstance(install, str) and isinstance(project, str):
+            key = (install, project)
+            entries[key] = None if key in entries else row
+    return 'ok', entries
+
+
+def _cleanup_view(row):
+    if row is None:
+        return None
+    state, reason = row.get('state'), row.get('reason')
+    if state not in ('observing', 'scheduled', 'preserved', 'interrupted', 'completed'):
+        return None
+    if not isinstance(reason, str) or not re.fullmatch(r'[a-z][a-z0-9_]{0,79}', reason):
+        reason = None
+    detail = {'state': state, 'reason': reason}
+    if state == 'scheduled':
+        detail['eligibleAt'] = _timestamp_iso(row.get('eligibleAt'))
+    if state == 'completed':
+        detail['completedAt'] = _timestamp_iso(row.get('completedAt'))
+        vector_cache = row.get('vectorCache')
+        if vector_cache in ('not_checked', 'absent', 'preserved', 'removed'):
+            detail['vectorCache'] = vector_cache
+    return detail
+
+
 def _node_view(row, *, digest=None, pending=0, parent_id=None, failure=None, proved_live=False):
     raw_cards = row.get('cards') or {}
     cards = {'verified': int(raw_cards.get('verified', 0)),
@@ -471,6 +537,10 @@ def _node_view(row, *, digest=None, pending=0, parent_id=None, failure=None, pro
     }
     if parent_id is not None:
         node['parentTargetId'] = parent_id
+    else:
+        path_loss = _path_loss(row)
+        if path_loss is not None:
+            node['pathLoss'] = path_loss
     return node
 
 
@@ -528,12 +598,14 @@ def _target_row(row, home=None):
             'present': present, 'rootError': root_error,
             'displayPath': row['targetRoot'], 'projectRoot': row.get('projectRoot'),
             'branch': read_branch(row['targetRoot'], home) if live else 'unknown',
-            'observedAt': row.get('observedAt'), 'cards': card_counts(row['targetRoot']) if live else None}
+            'observedAt': row.get('observedAt'), 'missingSince': row.get('missingSince'),
+            'cards': card_counts(row['targetRoot']) if live else None}
 
 
 def overview(*, home=None, reconcile=False, now=None, max_installs=64, observe=None):
     """OverviewResponse DTO matching ``ui/src/api/types.ts``."""
     snapshot = _registry(home, reconcile=reconcile)
+    cleanup_status, cleanup_entries = _cleanup_snapshot(home)
     alerts = _alerts(snapshot)
     groups = {}
     for row in _rows(snapshot):
@@ -570,8 +642,18 @@ def overview(*, home=None, reconcile=False, now=None, max_installs=64, observe=N
                     recent_errors.append(_error_item(group['installId'], err))
         main_node = _node_view(main, digest=digest, pending=pending, failure=failure,
                                proved_live=proved_live)
+        project_root = main['projectRoot']
+        key = (group['installId'], project_root) if isinstance(project_root, str) else None
+        cleanup = _cleanup_view(cleanup_entries.get(key))
+        if cleanup is not None:
+            main_node['indexCleanup'] = cleanup
+        elif 'pathLoss' in main_node and (cleanup_status == 'unavailable' or key in cleanup_entries):
+            main_node['indexCleanup'] = {'state': 'unavailable'}
         wt_rows = sorted(group['worktrees'], key=lambda item: item['displayPath'])
         wt_nodes = [_node_view(wt, digest=digest, parent_id=main_node['targetId']) for wt in wt_rows]
+        if 'pathLoss' in main_node or 'indexCleanup' in main_node:
+            for node in wt_nodes:
+                node['sharedIndex'] = True
         projects.append({'installId': group['installId'], 'main': main_node, 'worktrees': wt_nodes})
         installs.append({
             'installId': group['installId'],

@@ -1,14 +1,17 @@
 """Replace foreign pointers, and withdraw or abandon a 1.0 install selection."""
 from __future__ import annotations
 
+from contextlib import suppress
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+from uuid import uuid4
 
 from memvane.install.application import onboarding_workflow as _workflow
 from memvane.journal.types import V1_BUILD_FILE
+from memvane.kernel.atomic_rename import rename_noreplace
 
 _checked_project = _workflow._checked_project
 _fail = _workflow._fail
@@ -22,12 +25,11 @@ _POINTER_NAMES = ('route.json', 'selection.json')
 
 
 def foreign_pointers(project):
-    """``{name: sha256}`` of project pointers that name an install missing here, else None.
+    """``{name: sha256}`` of project pointers to an unavailable install, else None.
 
-    Only a route the hook classifies ``legacy``/``foreign_install`` (B5)
-    qualifies, and only when every present pointer is a 1.x record naming one
-    install whose state root does not exist on this machine. A pointer of a
-    live install, of another major or of an unreadable shape never does.
+    Every pointer must identify the same 1.x install. A local install
+    additionally needs a cleanup receipt tied to the original root and the
+    exact route bytes. This includes resuming after removing just the route.
     """
     from memvane.journal.api import select_route
     from memvane.kernel import memvane_paths
@@ -36,9 +38,10 @@ def foreign_pointers(project):
     from memvane.route.types import MAX_RECORD_BYTES, SCHEMA_V4, SELECTION_SCHEMA_V1
     auto = project_dir.folder(project)
     decision = select_route(str(project), action='update')
-    if decision.get('state') != 'legacy' or decision.get('reason') != 'foreign_install':
+    foreign = (decision.get('state'), decision.get('reason')) == ('legacy', 'foreign_install')
+    if not foreign and decision.get('reason') != 'selection_route_missing':
         return None
-    found, installs = {}, set()
+    found, records = {}, {}
     for name, schema in zip(_POINTER_NAMES, (SCHEMA_V4, SELECTION_SCHEMA_V1)):
         path = auto / name
         if not os.path.lexists(path):
@@ -59,14 +62,30 @@ def foreign_pointers(project):
                     return None
             except ValueError:
                 return None
-            if not isinstance(state_root, str) or (os.path.isabs(state_root)
-                                                   and os.path.lexists(state_root)):
+            if not isinstance(state_root, str):
                 return None
-        if os.path.lexists(memvane_paths.install_root(record['installId'])):
-            return None
-        installs.add(record['installId'])
+            if (os.path.isabs(state_root) and os.path.lexists(state_root)
+                    and state_root != str(memvane_paths.install_root(record['installId']))):
+                return None
+        records[name] = record
         found[name] = hashlib.sha256(raw).hexdigest()
-    return found if len(installs) == 1 else None
+    installs = {record['installId'] for record in records.values()}
+    if len(installs) != 1:
+        return None
+    install_id, = installs
+    if not os.path.lexists(memvane_paths.install_root(install_id)):
+        return found if foreign else None
+    if any(record.get('projectRoot') != str(project) for record in records.values()):
+        return None
+    route_sha = found.get('route.json')
+    marker = records.get('selection.json')
+    if marker is not None:
+        if (set(marker) != {'schema', 'projectRoot', 'installId', 'routeSha256'}
+                or (route_sha is not None and marker['routeSha256'] != route_sha)):
+            return None
+        route_sha = marker['routeSha256']
+    from memvane.install.project_cleanup import retired_project_route
+    return found if retired_project_route(project, install_id, route_sha) else None
 
 
 def _retire_foreign_pointer(path):
@@ -78,6 +97,36 @@ def _retire_foreign_pointer(path):
         os.close(directory)
 
 
+def _reviewed_pointer(fd, name, expected):
+    from memvane.route.api import read_regular
+    from memvane.route.types import MAX_RECORD_BYTES
+
+    raw = read_regular(name, MAX_RECORD_BYTES, dir_fd=fd)
+    if hashlib.sha256(raw).hexdigest() != expected:
+        _fail('reviewed_origin_plan_changed')
+
+
+def _remove_reviewed_pointer(fd, name, expected, check_project):
+    holding = f'.{name}.retiring-{uuid4().hex}'
+    before = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    rename_noreplace(fd, name, holding)
+    try:
+        # Verify the name actually moved, including a replacement that raced
+        # the rename. A different file must never reach unlink.
+        if not os.path.samestat(before, os.stat(holding, dir_fd=fd, follow_symlinks=False)):
+            _fail('reviewed_origin_plan_changed')
+        _reviewed_pointer(fd, holding, expected)
+        check_project()
+        os.unlink(holding, dir_fd=fd)
+    except (OSError, ValueError, _workflow.InstallBlocked):
+        # If another writer already recreated the canonical name, keep both.
+        with suppress(FileExistsError):
+            rename_noreplace(fd, holding, name)
+        os.fsync(fd)
+        raise
+    os.fsync(fd)
+
+
 def retire_foreign_pointers(plan):
     """Remove the reviewed foreign pointers: the route first, the marker last.
 
@@ -86,12 +135,32 @@ def retire_foreign_pointers(plan):
     foreign = plan.get('replacesForeignPointers')
     if not foreign:
         return
+    from memvane.wiki.workspace import api as workspace_files
     project = Path(plan['projectRoot'])
-    if foreign_pointers(project) != foreign:
+    auto = project_dir.folder(project)
+    try:
+        with workspace_files.mutation_lock(project):
+            root = os.lstat(project)
+            fd = os.open(auto, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                def check_project():
+                    if (not os.path.samestat(root, os.lstat(project))
+                            or not os.path.samestat(os.fstat(fd), os.lstat(auto))):
+                        _fail('reviewed_origin_plan_changed')
+
+                if foreign_pointers(project) != foreign:
+                    _fail('reviewed_origin_plan_changed')
+                check_project()
+                for name, expected in foreign.items():
+                    _reviewed_pointer(fd, name, expected)
+                for name in _POINTER_NAMES:
+                    if name in foreign:
+                        check_project()
+                        _remove_reviewed_pointer(fd, name, foreign[name], check_project)
+            finally:
+                os.close(fd)
+    except (OSError, ValueError):
         _fail('reviewed_origin_plan_changed')
-    for name in _POINTER_NAMES:
-        if name in foreign:
-            _retire_foreign_pointer(project_dir.folder(project) / name)
 
 
 

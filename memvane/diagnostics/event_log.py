@@ -63,6 +63,7 @@ dropped from every line.
 from __future__ import annotations
 
 import contextvars
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -302,6 +303,23 @@ def _try_lock(fd: int, kind: int, attempts: int = 1) -> bool:
             if attempt + 1 < attempts:
                 time.sleep(LOCK_WAIT)
     return False
+
+
+@contextmanager
+def cleanup_owner(dfd):
+    """Nonblocking exclusive owner on the already-proved install directory."""
+    lock_fd, opened = _open_private(dfd, LOCK_NAME, os.O_RDWR | os.O_CREAT)
+    try:
+        if opened.st_nlink != 1 or opened.st_mode & 0o077:
+            raise Unsafe('events_lock_unsafe')
+        owned = _try_lock(lock_fd, fcntl.LOCK_EX)
+        if owned:
+            named = os.stat(LOCK_NAME, dir_fd=dfd, follow_symlinks=False)
+            if not os.path.samestat(opened, named) or named.st_nlink != 1 or named.st_mode & 0o077:
+                raise Unsafe('events_lock_changed')
+        yield owned
+    finally:
+        os.close(lock_fd)
 
 
 def _rotate(dfd, lock_fd: int, size_hint: int) -> bool:

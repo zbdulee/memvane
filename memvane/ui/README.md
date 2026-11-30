@@ -62,6 +62,8 @@ SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 
 
 체크아웃 노드(main·worktree)의 `viewState`는 레지스트리 status·reason과 route 증명으로 정한다. `ready`(active, 증명됨), `proof_failed`(루트는 있으나 route 재증명 실패), `unreadable`(active인데 루트를 관측할 수 없음, 예: 권한 거부), `path_missing`(`missing_pending`, `detached/missing`, 루트가 사라진 active 행), `released`(`detached/released`·`detached/withdrawn`), `moved`(`detached/root_moved`), `conflict`, `unknown`(그 밖의 status·reason 조합)이다. `stateReason`은 `proof_failed`의 이유 코드, `unreadable`의 errno 이름, `unknown`의 `<status>/<reason>`을 담는다. main은 Overview가 실시간으로 증명하고, 증명을 건너뛴 행(`max_installs` 초과)은 레지스트리의 `proof`(`unproved:<code>`)를 쓴다. `view_preparing`은 프런트 계약에 있으나 레지스트리만 읽는 Overview는 내지 않는다. 프런트는 `path_missing`·`released`·`moved`·`conflict` 행을 기본으로 숨기고 "해제·없는 체크아웃 n개 보기" 토글(사이드바·Overview 공용, 브라우저 localStorage에 저장)로 펼친다. 선택된 행과, 보이는 worktree가 남은 숨김 main(그룹 머리)은 늘 보인다. `ready`·`view_preparing`이 아닌 행은 서버 target 증명에 실패하므로 선택과 Wiki·Recall 바로 가기를 막고 툴팁에 상태를 적는다. 이벤트 행은 `diagnostics.api`의 가시성 규칙(`diagnostic.part`·저장된 `prompt.text` 제외)을 거친다.
 
+숨긴 main을 펼치면 `missing_pending`에는 재확인 대기를, `detached/missing`에는 등록 해제 확정을 표시한다. 첫 소실 관측 시각이 있으면 24시간 뒤의 레지스트리 재확인 기준을 브라우저의 로컬 시각으로 표시한다. 자동 정리 상태와 예정·완료 시각은 설치 ID와 프로젝트 경로가 둘 다 일치하는 설치 API의 조회 결과에서 가져온다. 해당 상태가 없으면 색인 보존을 표시하고, 조회에 실패하면 자동 정리 상태 확인 불가를 표시한다. 같은 설치의 연결 worktree에는 main과 색인을 공유한다는 표시를 붙인다.
+
 ## 명령
 
 `entry/run.py ui {open,status,stop,serve,pref}`. 모든 명령은 stdout에 JSON 하나를 쓴다. `open`의 `url`에는 1회성 code가 없다. 브라우저를 열지 않았을 때(`--no-open`, 헤드리스·SSH·시험 환경, 오픈 실패)만 120초 `manualUrl`을 준다. `serve`는 포그라운드 실행이며 사람이 보는 터미널(stderr)에만 수동 접속 URL을 한 번 출력한다.

@@ -282,6 +282,19 @@ class SupersededRevision(FixtureCase):
         self.assertEqual(self.process()[1], ['already_compiled_revision'])
         self.assertEqual((self.calls('extract'), self.calls('verify')), (1, 1))
 
+    def test_rejected_sibling_cannot_prove_that_an_old_card_should_retire(self):
+        self.legacy_state()
+        rejected = card('Rejected', summary='Contains sk-' + 'synthetic' * 3)
+        result, reasons = self.process([card('Beta'), rejected])
+        self.assertEqual(result[:2], (True, False))
+        self.assertIn('writer_secret_rejected', reasons)
+        self.assertEqual(self.open_rows(), [('replace', 'beta')])
+        self.run_verify()
+        self.assertEqual((self.cards(), self.archived(), self.record()),
+                         (['alpha', 'beta', 'gamma'], [], 'incomplete'))
+        self.assertEqual(self.process()[1], ['already_compiled_revision'])
+        self.assertEqual((self.calls('extract'), self.calls('verify')), (1, 1))
+
     # -- H1/H2: every card comes back ----------------------------------------------------------
     def test_h1_single_card_refresh_replaces_it_and_retires_nothing(self):
         self.process([card('Alpha')])

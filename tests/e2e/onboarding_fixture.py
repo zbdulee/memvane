@@ -666,9 +666,9 @@ class FixtureOnboarding(FixtureCase):
                          {name: hashlib.sha256(raw).hexdigest() for name, raw in saved.items()})
         self.use_install(THIRD_INSTALL)
         from memvane.install.application import onboarding_restore
-        with mock.patch.object(onboarding_restore, '_retire_foreign_pointer',
-                               _crash_once(onboarding_restore._retire_foreign_pointer,
-                                           lambda path: path.name == 'selection.json')):
+        with mock.patch.object(onboarding_restore, '_remove_reviewed_pointer',
+                               _crash_once(onboarding_restore._remove_reviewed_pointer,
+                                           lambda _fd, name, *_args: name == 'selection.json')):
             with self.assertRaises(_Crash):
                 self.prepare()
         self.assertEqual(self.project_pointers(), ['selection.json'], 'the route goes first')
