@@ -1,19 +1,23 @@
 """Released bundle trees and a selected-project fixture for tests that run them.
 
-``archived_tag`` extracts ``memvane/`` and ``package.json`` of a release tag
-once per directory, so a test runs the released writer's own code.
+``archived_tag`` extracts ``memvane/`` and ``package.json`` of a published
+release once per directory, so a test runs the released writer's own code.
 """
 from __future__ import annotations
 
 from pathlib import Path
 import subprocess
 
+# The 1.1.6 tag can move. These fixtures exercise its original published writer.
+ARCHIVE_REVISIONS = {'v1.1.6': '6ee85d2bfb9241daa62644ae9343b4f9eb0e86b1'}
+
 
 def archived_tag(repo, directory, tag):
     bundle = Path(directory) / tag
     if not bundle.exists():
         bundle.mkdir()
-        archive = subprocess.run(['git', '-C', str(repo), 'archive', tag, 'memvane', 'package.json'],
+        revision = ARCHIVE_REVISIONS.get(tag, tag)
+        archive = subprocess.run(['git', '-C', str(repo), 'archive', revision, 'memvane', 'package.json'],
                                  check=True, capture_output=True)
         subprocess.run(['tar', '-x', '-C', str(bundle)], input=archive.stdout, check=True)
     return bundle
