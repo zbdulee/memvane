@@ -40,6 +40,8 @@ FAIL = {'verdict': 'fail', 'claims': [{**CLAIM, 'supported': False}], 'reasons':
 REV1 = '# Source\n\nDurable decision: cards cite source.\n'
 REV2 = '# Source\n\nDurable decision: cards cite source.\n\nSecond revision.\n'
 REV3 = '# Source\n\nDurable decision: cards cite source.\n\nThird revision.\n'
+# This fixture compares against the first published 1.1.6 writer and retention.
+FIRST_RELEASE_116 = '6ee85d2bfb9241daa62644ae9343b4f9eb0e86b1'
 
 
 def card(title, **extra):
@@ -224,12 +226,13 @@ class SupersededRevision(FixtureCase):
 
     # -- H3/H4: the sibling proof no longer hides superseded cards -----------------------------
     def test_lane_c_after_released_retention_matches_main_settle(self):
-        self.assertEqual(self.released_writer('v1.1.6', '--verify', 'Alpha', 'Beta', 'Gamma'),
+        self.assertEqual(self.released_writer(FIRST_RELEASE_116, '--verify', 'Alpha', 'Beta', 'Gamma'),
                          ['created'] * 3)
         self.project.write_note('docs/source.md', REV2)
-        self.assertEqual(self.released_writer('v1.1.6', '--verify', 'Alpha'), ['updated'])
+        self.assertEqual(self.released_writer(FIRST_RELEASE_116, '--verify', 'Alpha'), ['updated'])
         self.assertEqual(self.released('tagged_retirement.py', 'retain',
-                                       time.time() + 31 * 86400)['terminal']['publishTxns'], 7)
+                                       time.time() + 31 * 86400,
+                                       tag=FIRST_RELEASE_116)['terminal']['publishTxns'], 7)
         self.assertEqual(self.process([card('Gamma')])[0][:2], (True, False))
         verify.run(self.root, self.config, self.config['compile'])
         self.assertEqual((self.record(), self.open_rows(), self.calls('extract'), self.calls('verify')),
@@ -238,7 +241,7 @@ class SupersededRevision(FixtureCase):
         state = self.root / '.memvane'
         saved = self.tmp / 'pre-settle'
         shutil.copytree(state, saved)
-        retired = self.released('tagged_retirement.py', 'settle')
+        retired = self.released('tagged_retirement.py', 'settle', tag=FIRST_RELEASE_116)
         baseline = (retired, self.record(), self.cards(), self.archived())
         self.assertEqual(baseline, (1, 'retired', ['alpha', 'gamma'], [('beta', 'superseded_by_revision')]))
         shutil.rmtree(state)

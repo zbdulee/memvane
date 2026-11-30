@@ -119,6 +119,9 @@ v1 설치에서 v2 설치로 전환할 때는 이전 설치의 선택 저널과 
 현재 설치의 `default-learning.json`은 활성 namespace를 기록하며, 이전 namespace의
 `default-learning-binding.json`은 처음 등록한 설치를 가리킨다. 학습 이력·모델·동의와
 teacher 스위치는 그 namespace에서 이어진다.
+같은 버전에서 기존 기본 학습을 연결하는 요청은 `selector-heal-request.json`에
+`carryoverPending: true`를 기록한다. 갱신과 warm이 완료되면 표시를 지우고,
+완료 전에 중단된 요청은 다시 처리한다.
 기본 grant는 해당 host가 프로젝트에서 선택한 MemVane marketplace와
 출처·설치 바이트에 결속하며 다른 marketplace 항목은 결속하지 않는다.
 다른 host의 사본이 갱신하면 marketplace id·scope·projectPath가 같고 두
