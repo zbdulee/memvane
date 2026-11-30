@@ -71,6 +71,8 @@ class BackfillBudgetContinuation(FixtureCase):
         queue = project.root / '.memvane/compile/source-queue.jsonl'
         bound, compiled = workspace.selected(project.root), []
         candidates = [{'title': 'Candidate %d' % n, 'summary': 'Synthetic fact'} for n in range(14)]
+        secret = 'sk-' + 'synthetic' * 3
+        candidates[-1]['title'] = secret
         def write(root, candidate, **kwargs):
             compiled.append(candidate['title'])
             return {'action': 'created', 'sourceRevisions': candidate['sourceRevisions']}
@@ -86,6 +88,7 @@ class BackfillBudgetContinuation(FixtureCase):
         capped = next(row for row in rows if row.get('reason') == 'cards_per_source_cap')
         self.assertEqual((capped['cardsReturned'], capped['cardsCompiled']), (14, 4))
         self.assertEqual(len(capped['skippedTitles']), 10)
+        self.assertEqual(capped['skippedTitles'][-1], '[REDACTED]')
         self.assertEqual(capped['source']['path'], 'docs/note.md')
 
     def test_mixed_host_attempts_are_bounded_and_request_a_continuation(self):

@@ -17,6 +17,7 @@ REQUEST_FILE = 'selector-heal-request.json'
 BUSY_RETRY_SECONDS = 60
 BUSY_RETRY_LIMIT = 30
 PREPARE_BUSY = 'learning_prepare_busy'
+PROFILE_REBIND_REQUIRED = 'learning_profile_rebind_required'
 # The whole run of one maintenance child. Past it the run ends as a failure
 # (``maintenance_timeout``): the request backs off and the prepare lease, which
 # every install of the user waits on, is released.
@@ -414,16 +415,18 @@ def _run_recorded(project, *, force=False):
             pass
         return
     except (Exception, MaintenanceTimeout) as exc:
-        from memvane.learning.context_learning.selector_heal import HealDeferred as _Deferred
+        from memvane.learning.context_learning.selector_heal import HealDeferred, HealRefused
         # Another install holds the prepare lease: recorded below, never a worker error.
-        busy = isinstance(exc, _Deferred) and str(exc) == PREPARE_BUSY
+        busy = isinstance(exc, HealDeferred) and str(exc) == PREPARE_BUSY
+        # Only the owner can change an approved profile's scope. Keep the request
+        # floor for later triggers, and end this run without offering its own retry.
+        owner_review = isinstance(exc, HealRefused) and str(exc) == PROFILE_REBIND_REQUIRED
         # Diagnostics cannot authorize work; report only after selected proof.
         try:
             from memvane.journal.api import select_route, verify_selected_route_for_write
             from memvane.diagnostics import api as diagnostics
             from memvane.kernel.resource_deferred import ResourceDeferred
             from memvane.runtime.types import ServiceFailure
-            from memvane.learning.context_learning.selector_heal import HealDeferred
             decision = select_route(str(Path(project).resolve(strict=True)), action='update')
             deferred = isinstance(exc, (ResourceDeferred, HealDeferred))
             settled = None
@@ -431,11 +434,12 @@ def _run_recorded(project, *, force=False):
                 settled = (_release_deferred_request(decision, busy=True) if busy
                            else _release_deferred_request(decision))
             else:
-                _record_request_result(decision)
+                _record_request_result(decision, reschedule=not owner_review,
+                                       reason=PROFILE_REBIND_REQUIRED if owner_review else None)
             verify_selected_route_for_write(decision)
             fixed = ('learning_prepare_memory_pressure', PREPARE_BUSY, 'learning_pending_changed',
                      'starting', 'deadline_expired', 'learning_runtime_not_installed',
-                     'learning_runtime_not_official', 'learning_runtime_changed', 'learning_profile_rebind_required',
+                     'learning_runtime_not_official', 'learning_runtime_changed', PROFILE_REBIND_REQUIRED,
                      'learning_prepare_lock_unsafe', 'selector_policy_invalid', 'selector_warm_lock_unsafe',
                      'adapter_not_official', 'inference_prepare_failed', 'inference_prepare_unverified',
                      'host_inventory_unavailable', MAINTENANCE_TIMEOUT)
@@ -467,7 +471,7 @@ def _run_recorded(project, *, force=False):
                              **_failure_timing(exc))
         except Exception:
             pass
-        if busy or isinstance(exc, MaintenanceTimeout):
+        if busy or owner_review or isinstance(exc, MaintenanceTimeout):
             return
         raise
 
@@ -508,7 +512,8 @@ def _release_deferred_request(decision, *, busy=False):
     return _record_request_result(decision, deferred=True, busy=busy)
 
 
-def _record_request_result(decision, *, deferred=False, completed=False, reschedule=True, busy=False):
+def _record_request_result(decision, *, deferred=False, completed=False, reschedule=True, busy=False,
+                           reason=None):
     """Settle only the selected install's owning request, not product work proof.
 
     Returns the row it wrote, or None when nothing was written.
@@ -548,7 +553,7 @@ def _record_request_result(decision, *, deferred=False, completed=False, resched
                 ledger_write(path, updated, replace=True)
                 diagnostics.emit('learning.selector.request', outcome='completed' if completed else
                                  'deferred' if deferred else 'failed', requestNs=int(value),
-                                 reason=PREPARE_BUSY if busy and not completed else None,
+                                 reason=PREPARE_BUSY if busy and not completed else reason,
                                  failures=updated['failures'], retryAfterNs=updated['retryAfterNs'],
                                  busyRetries=updated.get('busyRetries'), decision=decision)
                 if not completed and reschedule:

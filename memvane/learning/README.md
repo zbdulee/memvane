@@ -98,6 +98,9 @@ wake와 합쳐지면 due probe와 기존 큐 backoff로 유지하며 일반 학�
 재시도 대상으로 확인한다. 학습 runtime이나
 모델이 없는 설치는 자동 polling을 예약하지 않고 자연스러운 다음 요청을
 기다린다. 큐 용량 때문에 예약이 버려지면 `retry_offer_dropped`를 기록한다.
+승인 프로필 변경에 소유자 검토가 필요하면 요청과 유지보수에
+`learning_profile_rebind_required`를 기록하고 현재 요청의 backoff를 남긴다.
+그 유지보수 결과는 다음 학습 wake를 스스로 예약하지 않는다.
 
 기본 namespace의 adapter 경로만 달라진 정책은 heal의 내용·승인 범위
 검증으로 재결속한다. 미활성 기본 namespace는 profile을 만들기 전에

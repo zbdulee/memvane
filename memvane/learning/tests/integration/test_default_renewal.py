@@ -1,5 +1,5 @@
 """Synthetic installed-host updates through maintenance and shared entry paths."""
-from contextlib import ExitStack, redirect_stdout, redirect_stderr
+from contextlib import ExitStack, nullcontext, redirect_stdout, redirect_stderr
 from copy import deepcopy
 import hashlib
 import io
@@ -12,10 +12,11 @@ import time
 from unittest import mock
 
 from tests.support.case import FixtureCase
-from memvane.learning import default_enrollment, project_learning_setup as setup
+from memvane.learning import default_enrollment, project_learning_setup as setup, selector_maintenance
 from memvane.learning.context_learning import adapter, dataset, host_inventory
 from memvane.learning.context_learning import learning_profile, project_scope, selector_heal, shared
 from memvane.learning.context_learning.inference_identity import file_sha
+from memvane.learning.context_learning.selector_heal import heal
 from memvane.learning.context_learning.store import canonical
 
 
@@ -88,6 +89,103 @@ class DefaultRenewal(RenewalFixture):
         shutil.rmtree(old)
         self.maintenance()
         self.assertTrue(project_scope.require(self.root,shared._policy(self.root),'local_train'))
+
+    def test_removed_approved_anchor_of_previous_install_needs_owner_without_self_retry(self):
+        from memvane.diagnostics import api as diagnostics
+        from memvane.journal import api as journal
+        from memvane.learning import api as learning
+        from memvane.runtime import api as runtime
+
+        old_anchor = self.running / 'memvane/learning/context_learning/adapter.py'
+        self.select()
+        old_anchor.unlink()
+        new_install = self.home / 'next-install'
+        new_install.mkdir(mode=0o700)
+        new_install_id = 'next-fixture'
+        new_root = default_enrollment.default_namespace(self.project, new_install_id)
+        self.decision.update(journalPath=str(new_install / 'journal'),
+                             storePath=str(new_install / 'store'), installId=new_install_id)
+        request_path = new_install / selector_maintenance.REQUEST_FILE
+        second = 10 ** 9
+        with (mock.patch.object(journal, 'verify_selected_route_for_write',
+                                return_value={'installId': new_install_id}),
+              mock.patch.object(journal, 'inspect_journal', return_value={
+                  'state': 'selected', 'maxPluginVersion': '1.0.15', 'installId': new_install_id}),
+              mock.patch.object(runtime, 'validate_sync_owner'),
+              mock.patch.object(runtime, 'sync_owner', side_effect=lambda *args, **kwargs: nullcontext(object())),
+              mock.patch.object(learning, 'ready', return_value=True),
+              mock.patch.object(learning, 'learning_worker_step', return_value={'status': 'idle'}),
+              mock.patch.object(runtime, 'request') as offer,
+              mock.patch.object(selector_heal, 'heal', side_effect=heal),
+              mock.patch.object(selector_maintenance.subprocess, 'Popen') as spawn,
+              mock.patch.object(selector_maintenance.time, 'time_ns', return_value=1000 * second) as clock):
+            result = selector_maintenance._request_owned(self.decision, object(), force=True)
+            self.assertEqual(result['status'], 'spawned')
+            # Produce the already-scheduled wake with the ordinary failure writer.
+            clock.return_value = 1001 * second
+            with mock.patch.dict(os.environ, {'MEMVANE_SELECTOR_REQUEST_NS': str(1000 * second)}):
+                previous = selector_maintenance._record_request_result(self.decision)
+            offer.assert_called_once()
+            offer.reset_mock()
+            spawn.reset_mock()
+
+            clock.return_value = previous['retryAfterNs']
+            entry = Path(__file__).resolve().parents[4] / 'entry/run.py'
+
+            def drain_one(argv, *, execute, **callbacks):
+                self.assertTrue(execute({'kind': 'learning', 'target': str(self.project), 'revision': 1}))
+                return 0
+
+            with (mock.patch.dict(os.environ, {'QMD_SETUP_GUARD_FIXTURE': '0'}),
+                  mock.patch.object(sys, 'argv', [str(entry), 'runtime-work', 'worker', '0']),
+                  mock.patch.object(runtime, 'runtime_main', side_effect=drain_one),
+                  self.assertRaises(SystemExit) as wake_exit):
+                runpy.run_path(str(entry), run_name='__main__')
+            self.assertEqual(wake_exit.exception.code, 0)
+            spawn.assert_called_once()
+
+            with mock.patch.dict(os.environ, {
+                    'MEMVANE_SELECTOR_REQUEST_NS': spawn.call_args.kwargs['env']['MEMVANE_SELECTOR_REQUEST_NS']}):
+                _, stderr = self.maintenance()
+
+            settled = journal.ledger_read_json(request_path)
+            self.assertEqual(settled['failures'], 2)
+            self.assertGreater(settled['retryAfterNs'], settled['requestedNs'])
+            self.assertEqual(self.snapshot_targets(), self.original)
+            self.assertEqual(self.settings.read_bytes(), self.settings_before[0])
+            self.assertFalse(new_root.exists())
+            journal.publish_plugin_version.assert_not_called()
+            offer.assert_not_called()
+            events = {(call.args[0], call.kwargs.get('outcome'), call.kwargs.get('reason'))
+                      for call in diagnostics.emit.call_args_list}
+            for event in ('learning.selector.request', 'learning.selector.maintenance'):
+                self.assertIn((event, 'failed', 'learning_profile_rebind_required'), events)
+            self.assertNotIn('Traceback', stderr)
+
+            # Model an owner changing the namespace preference outside maintenance.
+            # The ordinary selected-install writer still creates the new approval.
+            from memvane.learning.context_learning import teacher_state
+            self.assertEqual(teacher_state.switch_project(self.project, False)['status'], 'teacher_off')
+            preferences = json.loads(self.settings.read_text())
+            del preferences['sharedLearning']['root']
+            self.write(self.settings, preferences)
+            with mock.patch.object(selector_heal, 'heal', return_value={'status': 'selector_ready'}):
+                self.assertEqual(default_enrollment.prepare(
+                    self.project, new_install, new_install_id, lease_fd=-1)['status'], 'selected')
+            self.assertTrue(learning_profile.require(new_root, shared._policy(new_root), 'local_train'))
+            self.assertEqual(self.snapshot_targets(), self.original)
+
+            spawn.reset_mock()
+            due = settled['retryAfterNs']
+            clock.return_value = due - second
+            result = selector_maintenance._request_owned(self.decision, object(), force=False, origin='sync')
+            self.assertEqual(result, {'status': 'waiting', 'dueNs': due})
+            spawn.assert_not_called()
+            offer.assert_called_once_with('learning', str(self.project), delay=1)
+            clock.return_value = due
+            result = selector_maintenance._request_owned(self.decision, object(), force=False, origin='sync')
+            self.assertEqual(result['status'], 'spawned')
+            spawn.assert_called_once()
 
     def test_same_version_other_host_does_not_rewrite_approval(self):
         self.select('claude','1.0.15','A')

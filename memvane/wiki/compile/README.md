@@ -46,3 +46,14 @@
   - **`compile.maxSourceChars`는 12,000자 유지.** 상한을 올리면 extractor+verifier 두 번의 host CLI 호출이 모두 커져 편집당 토큰 비용(사용자 계정 청구)이 선형 증가한다. 대신 절단 사실을 payload `source.truncated`로 전달해 프롬프트가 "보이는 범위만 요약, 부재를 단정하지 말라"로 동작하게 한다(verify는 이전부터 truncated 소스를 `inconclusive`로 처리). 문서 후반부 커버리지는 bulk 재컴파일(P6)이나 소스 분할로 해결할 문제다.
 
 선택 설치의 frozen backfill은 원장의 `backfill_checkpoints` 행 하나(binding digest마다)를 재개 checkpoint로 쓴다(`backfill_work.FrozenWork`). 첫 writer 전에 유료 추출 답을 저장하고(단계 `claimed`), 성공한 형제 카드를 기록한다(단계 `siblings`). 원문과 실행 권한이 일치하는 재시도는 저장한 답으로 남은 형제의 writer만 호출하고 다시 추출하지 않는다. 답 쓰기가 실패하면 `claimed` 단계에 머물러 다음 회차가 다시 추출한다. settle하면 행을 지운다. 변조된 checkpoint는 `OSError`로 거절한다.
+
+게시기가 `secret_like`로 거부한 후보의 감사 행에는 고정된 가림 문구와 판정 사유만 남긴다. 편집 갱신에서 후보가 하나라도 거부되면 recall이 읽는 최신성 이벤트는 미해결로 남기고, 워커는 해당 이벤트와 원문 바이트의 컴파일 시도를 `writer_secret_rejected`로 정산한다. 새 원문 바이트는 다시 처리한다. 비밀로 거부한 후보를 포함한 추출 답은 이전 카드의 퇴역 근거가 되지 않는다.
+
+| 같은 원문 바이트의 백필 상태 | 워커 판정 | 다음 처리의 추출 호출 |
+|---|---|---|
+| 저장 답의 후보가 모두 `secret_like` | 백필 항목을 `skipped`로 정산하고 checkpoint를 지운다. 대기 중인 다음 묶음을 깨운다. | 0 |
+| `secret_like` 후보와 게시 또는 검토 대상이 되는 형제 | 형제의 기존 결과를 유지하고 항목을 `settled`로 정산한다. 이전 카드는 보관하거나 퇴역시키지 않는다. | 0 |
+| `secret_like` 후보와 다시 시도해야 할 형제 | 항목과 checkpoint를 유지한다. 복구된 형제의 게시 뒤 정산한다. | 0 |
+| checkpoint를 쓰기 전에 저장이 실패 | 기존 작업을 보존하고 추출부터 시도한다. | 최대 1 |
+
+백필 cohort와 `backfill_checkpoints`의 기록 형식을 유지한다. 1.1.4~1.1.6 워커가 남긴 답은 같은 writer 검사와 정산 경로로 처리하고, 구버전은 기존의 `settled`·`skipped`를 읽는다.

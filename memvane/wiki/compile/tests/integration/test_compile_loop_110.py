@@ -175,6 +175,18 @@ class CompileLoop(FixtureCase):
         self.assertEqual((self.selected_pass()['state'], len(self.calls)), ('drained', 1))
         self.assert_attempted_once(event, calls=1, reason='not_refreshed')
 
+    def test_a_secret_rejection_settles_the_exact_refresh_without_another_extraction(self):
+        token = 'sk-' + 'synthetic' * 3
+        self.answer = {'candidates': [{
+            'title': 'Canoe technology ' + token, 'summary': 'Candidate copied ' + token,
+            'canonicalKey': token, 'aliases': [token],
+            'targetPath': '.memvane/wiki/concepts/canoe-' + token + '.md'}]}
+        event = self.edit()
+        self.assertEqual(self.selected_pass()['state'], 'drained')
+        self.assert_attempted_once(event, calls=1, reason='writer_secret_rejected')
+        self.assertNotIn(token, json.dumps(self.audit()))
+        self.assertEqual(list(self.project.wiki.rglob('canoe*.md')), [])
+
     def test_content_the_verifier_suppressed_is_skipped_once(self):
         event = self.edit()
         body = (self.root / SOURCE).read_text(encoding='utf-8')

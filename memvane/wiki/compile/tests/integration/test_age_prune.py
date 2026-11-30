@@ -1484,6 +1484,57 @@ class AgePrune(FixtureCase):
     def test_frozen_answer_survives_three_proof_timeouts_and_writer_retry(self):
         self.check_frozen_writer_retry()
 
+    def test_secret_rejection_drains_frozen_backfill_and_preserves_a_transient_sibling(self):
+        self.config['compile'].update(triggers=['post_sync_source'], mode='auto-wiki')
+        install = self.home / 'install'
+        install.mkdir(mode=0o700)
+        journal = install / 'journal.sqlite'
+        journal.touch()
+        self.decision.update(journalPath=str(journal), storePath=str(install / 'store.sqlite'))
+        snapshot = {}
+        for name in ('a-blocked', 'b-mixed', 'c-later'):
+            rel = f'docs/{name}.md'
+            source = self.project.write_note(rel, f'Durable source decision {name}.\n')
+            snapshot[self.project.raw_name + '/' + rel] = self.project.revision(source)['sha256']
+        intake.seed_source_snapshot(self.decision, snapshot, generation='g1')
+        grant = intake.record_grant(self.decision, 'sync', engine='claude')
+        self.assertTrue(intake.activate_grant(self.decision, 'sync', grant))
+        env = mock.patch.dict(os.environ, {'QMD_SYNC_COMPILE_MAX': '1'})
+        env.start()
+        self.addCleanup(env.stop)
+
+        def dispatch():
+            return intake.drain_after_sync(
+                self.decision, intake.observe_grants(self.decision), recheck=lambda: None,
+                view_generation='g1', raw_snapshot=snapshot)['initialBackfill']
+
+        blocked = {'title': 'Secret sk-' + 'synthetic' * 3, 'summary': 'Synthetic rejected answer.'}
+        mixed = {'title': 'Safe sibling', 'summary': 'The other candidate can safely publish.'}
+        later = {'title': 'Later card', 'summary': 'Following source can proceed.'}
+        self.answers[:] = [[blocked], [blocked, mixed], [later]]
+        self.assertEqual((dispatch()['dispatched'], len(self.queue_rows())), (1, 1))
+        with mock.patch.object(worker, 'compile_candidate', return_value=None):
+            self.assertEqual((self.run_compile_queue()['remaining'], self.calls('extract')), (1, 1))
+        self.assertEqual((self.run_compile_queue()['remaining'], self.calls('extract')), (0, 1))
+        progress = dispatch()
+        self.assertEqual((progress['skipped'], progress['dispatched'], progress['pending']), (1, 1, 1))
+
+        def unavailable(root, candidate, **kwargs):
+            return None if candidate['title'] == mixed['title'] else self.write(root, candidate, **kwargs)
+
+        with mock.patch.object(worker, 'compile_candidate', side_effect=unavailable):
+            self.assertEqual((self.run_compile_queue()['remaining'], self.calls('extract')), (1, 2))
+            progress = dispatch()
+            self.assertEqual((progress['dispatched'], progress['pending']), (1, 1))
+        self.assertEqual((self.run_compile_queue()['remaining'], self.calls('extract')), (0, 2))
+        progress = dispatch()
+        self.assertEqual((progress['settled'], progress['skipped'], progress['dispatched']), (1, 1, 1))
+        self.assertEqual((self.run_compile_queue()['remaining'], self.calls('extract')), (0, 3))
+        self.assertEqual(self.cards(), ['later-card', 'safe-sibling'])
+        self.assertEqual(dispatch()['state'], 'complete_with_skips')
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store._conn.execute('SELECT COUNT(*) FROM backfill_checkpoints').fetchone()[0], 0)
+
     def test_frozen_retry_migrates_a_paid_checkpoint_from_the_old_binding(self):
         from memvane.wiki.compile import backfill_work
         current = getattr(backfill_work, '_source_binding', dict)
