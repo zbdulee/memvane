@@ -1,0 +1,19 @@
+%% Baseline: c73e2e37d94c32137d78f5ff0439346e8425e9fa
+%% Top 15 directed domain pairs from tests/structure/structure_guard.py.
+%% Labels count unique Python source/destination file pairs. Arrow: importer to imported.
+flowchart LR
+    learning["learning"] -->|47| runtime["runtime"]
+    learning["learning"] -->|44| kernel["kernel"]
+    learning["learning"] -->|31| settings["settings"]
+    runtime["runtime"] -->|28| kernel["kernel"]
+    journal["journal"] -->|25| kernel["kernel"]
+    install["install"] -->|22| kernel["kernel"]
+    wiki_compile["wiki/compile"] -->|22| wiki_card["wiki/card"]
+    learning["learning"] -->|21| diagnostics["diagnostics"]
+    wiki_compile["wiki/compile"] -->|18| settings["settings"]
+    wiki_compile["wiki/compile"] -->|18| wiki_workspace["wiki/workspace"]
+    host["host"] -->|16| kernel["kernel"]
+    learning["learning"] -->|16| journal["journal"]
+    provider["provider"] -->|16| kernel["kernel"]
+    install["install"] -->|14| journal["journal"]
+    wiki_compile["wiki/compile"] -->|14| kernel["kernel"]
