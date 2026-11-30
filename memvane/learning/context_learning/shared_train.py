@@ -6,9 +6,15 @@ each name it shares with ``shared`` through that module when it runs.
 from __future__ import annotations
 
 import json
-import re
 import time
 from pathlib import Path
+
+from .shared_train_rules import (
+    due_threshold as _due_threshold,
+    initial_input_view,
+    resumed_input_view,
+    training_request,
+)
 
 
 def _regression_reason(incumbent, candidate):
@@ -58,37 +64,55 @@ def _cadence(policy, threshold, incumbent, candidate):
     return min(policy["batchMax"], max(policy["batchMin"], proposed)), reason
 
 
-def _due_threshold(rows, threshold, policy):
-    """Fresh document/revision families advance a review, but still need N cases."""
-    prior = [row for row in rows if row[10] is not None]
-    incoming = [row for row in rows if row[10] is None]
-    if not prior or not incoming:
-        return threshold, "count"
-    known = set().union(*(set(json.loads(row[9])) for row in prior))
-    known_corpora = {row[8] for row in prior}
-    for row in incoming:
-        keys = json.loads(row[9])
-        if row[8] not in known_corpora:
-            return min(threshold, policy["batchMin"]), "corpus_change"
-        if any(key.startswith(("document:", "revision:", "body:")) and key not in known
-               for key in keys):
-            return min(threshold, policy["batchMin"]), "document_change"
-    # Cheap subject-shift signal for questions about unchanged documents.
-    # It cannot establish semantic novelty; low lexical overlap only changes
-    # scheduling and never counts as evidence of better model quality.
-    stop = {"what", "which", "where", "when", "who", "why", "how", "does",
-            "about", "from", "with", "this", "that", "the", "and", "for"}
-    def topic(row):
-        prompt = json.loads(row[3])["prompt"]["text"].casefold()
-        return {word for word in re.findall(r"[^\W_]{2,}", prompt) if word not in stop}
-    previous = [topic(row) for row in prior]
-    for row in incoming:
-        current = topic(row)
-        if (len(current) >= 2 and previous
-                and max((len(current & old) / len(current | old) if old else 0)
-                        for old in previous) < .2):
-            return min(threshold, policy["batchMin"]), "new_question_topic"
-    return threshold, "count"
+def _fit_candidate(root, policy, trainer, folder, incumbent, report, train, *,
+                   current, cycle_id, evidence, input_view):
+    """Run the trainer and seal its artifact before a later evaluation can resume."""
+    # A killed local trainer can leave an incomplete artifact. Its
+    # output is never trusted until the trained phase records its hash.
+    artifact = folder / "candidate.artifact"
+    train_meta = {"job_id": cycle_id + ":train", "parent_id": cycle_id,
+                  "op": "laya_train", "runtime_kind": "local_trainer",
+                  "model_version": "laya",
+                  "source_version": current["cycle_id"] if current else "base",
+                  "destination_version": cycle_id}
+    queued_at = time.monotonic()
+    _shared.telemetry_emit(root / "job-telemetry.jsonl", "queued", **train_meta)
+    train_resources = None
+    train_status = "error"
+    started_at = queued_at
+    try:
+        artifact.unlink(missing_ok=True)
+        (folder / "train.json").unlink(missing_ok=True)
+        started_at = time.monotonic()
+        _shared.telemetry_emit(root / "job-telemetry.jsonl", "started",
+                           queue_wait_ms=(started_at - queued_at) * 1000,
+                           **train_meta)
+        request = training_request(train, str(artifact), evidence, input_view)
+        answer, train_resources = trainer.call("train", request,
+                                               folder / "train.json", cwd=folder)
+        if answer != {"schema_version": 1, "status": "trained"}:
+            raise ValueError("invalid_shared_train_result")
+        with _shared._db(root) as db:
+            db.execute("UPDATE cycles SET status='trained',evidence=? WHERE cycle_id=? AND status IN ('training','failed','deferred')",
+                       (_shared.canonical({"input_sha256": evidence, "artifact_sha256": _shared._hash(artifact),
+                                   "incumbent_sha256": _shared._hash(incumbent),
+                                   "model_input_view": input_view}), cycle_id))
+        train_status = "success"
+    finally:
+        try:
+            after_report = _shared.resource_report(policy, detailed=True)
+        except Exception:
+            after_report = {}
+        _shared.telemetry_emit(root / "job-telemetry.jsonl", "finished",
+                           status=train_status,
+                           error_code="train_failed" if train_status == "error" else None,
+                           exit_code=getattr(trainer, "last_exit_code", None),
+                           resources={**(train_resources or getattr(
+                               trainer, "last_resources", None) or {}),
+                                      "before": report, "after": after_report},
+                           run_ms=(time.monotonic() - started_at) * 1000,
+                           **train_meta)
+    return train_resources
 
 
 def train_due(root, policy, *, trainer_factory=None):
@@ -113,14 +137,10 @@ def train_due(root, policy, *, trainer_factory=None):
     pointer_path = root / "experimental-checkpoint.json"
     current = _shared.read_private_json(pointer_path) if pointer_path.exists() else None
     from .adapter import EXPERIMENT_INPUT_VIEW, EDIT_INPUT_VIEW, model_identity
-    input_view = current.get("model_input_view") if current else policy.get(
-        'modelInputView', EXPERIMENT_INPUT_VIEW)
-    if (policy.get('modelInputView') == EDIT_INPUT_VIEW and current is not None
-            and input_view != EDIT_INPUT_VIEW):
-        return {'status': 'multilingual_migration_required'}
-    if (input_view == EDIT_INPUT_VIEW and
-            policy.get('modelInputView') != EDIT_INPUT_VIEW):
-        return {'status': 'multilingual_policy_revoked'}
+    requested_view = policy.get('modelInputView', EXPERIMENT_INPUT_VIEW)
+    input_view, blocked = initial_input_view(current, requested_view, EDIT_INPUT_VIEW)
+    if blocked:
+        return {"status": blocked}
     if current and (not _shared._valid_training_provenance(current) or not _shared.trial_eligible(root, max_seconds=5)):
         return {"status": "uncertain_training_provenance"}
     with _shared._db(root) as db:
@@ -144,16 +164,7 @@ def train_due(root, policy, *, trainer_factory=None):
         if old and old[0] in ("complete", "retained"):
             return {"status": "already_complete" if old[0] == "complete"
                     else "already_retained", "cycle_id": cycle_id}
-        # A cycle created by the original adapter has no view marker. Its
-        # already-trained head must resume with the legacy 512-token view.
-        # A merely started or failed cycle has no committed head, so a
-        # pre-upgrade row can retry under the requested experimental view.
-        if old and old[0] in ("trained", "evaluated"):
-            old_evidence = json.loads(old[1])
-            old_pointer = old_evidence.get("pointer") if old[0] == "evaluated" else None
-            input_view = (old_pointer or old_evidence).get("model_input_view")
-        elif old and old[0] in ("training", "failed", "deferred"):
-            input_view = json.loads(old[1]).get("model_input_view", input_view)
+        input_view = resumed_input_view(old, input_view)
         if old and old[0] == "evaluated":
             evaluated = json.loads(old[1])
             previous = evaluated["prior_pointer"]
@@ -224,54 +235,9 @@ def train_due(root, policy, *, trainer_factory=None):
                 raise ValueError("shared_trained_artifact_changed")
             train_resources = {"resumed": True}
         else:
-            # A killed local trainer can leave an incomplete artifact. Its
-            # output is never trusted until the trained phase records its hash.
-            train_meta = {"job_id": cycle_id + ":train", "parent_id": cycle_id,
-                          "op": "laya_train", "runtime_kind": "local_trainer",
-                          "model_version": "laya",
-                          "source_version": current["cycle_id"] if current else "base",
-                          "destination_version": cycle_id}
-            queued_at = time.monotonic()
-            _shared.telemetry_emit(root / "job-telemetry.jsonl", "queued", **train_meta)
-            train_resources = None
-            train_status = "error"
-            started_at = queued_at
-            try:
-                artifact.unlink(missing_ok=True)
-                (folder / "train.json").unlink(missing_ok=True)
-                started_at = time.monotonic()
-                _shared.telemetry_emit(root / "job-telemetry.jsonl", "started",
-                                   queue_wait_ms=(started_at - queued_at) * 1000,
-                                   **train_meta)
-                train_request = {"schema_version": 1,
-                    "train": [{k: v for k, v in case.items() if k != "project_key"} for case in train],
-                    "artifact_path": str(artifact), "manifest_sha256": evidence}
-                if input_view is not None:
-                    train_request["model_input_view"] = input_view
-                answer, train_resources = trainer.call("train", train_request,
-                                                       folder / "train.json", cwd=folder)
-                if answer != {"schema_version": 1, "status": "trained"}:
-                    raise ValueError("invalid_shared_train_result")
-                with _shared._db(root) as db:
-                    db.execute("UPDATE cycles SET status='trained',evidence=? WHERE cycle_id=? AND status IN ('training','failed','deferred')",
-                               (_shared.canonical({"input_sha256": evidence, "artifact_sha256": _shared._hash(artifact),
-                                           "incumbent_sha256": _shared._hash(incumbent),
-                                           "model_input_view": input_view}), cycle_id))
-                train_status = "success"
-            finally:
-                try:
-                    after_report = _shared.resource_report(policy, detailed=True)
-                except Exception:
-                    after_report = {}
-                _shared.telemetry_emit(root / "job-telemetry.jsonl", "finished",
-                                   status=train_status,
-                                   error_code="train_failed" if train_status == "error" else None,
-                                   exit_code=getattr(trainer, "last_exit_code", None),
-                                   resources={**(train_resources or getattr(
-                                       trainer, "last_resources", None) or {}),
-                                              "before": report, "after": after_report},
-                                   run_ms=(time.monotonic() - started_at) * 1000,
-                                   **train_meta)
+            train_resources = _fit_candidate(
+                root, policy, trainer, folder, incumbent, report, train,
+                current=current, cycle_id=cycle_id, evidence=evidence, input_view=input_view)
         before, before_resources = _shared._predict(trainer, folder, incumbent, holdout,
                                             "incumbent", input_view=input_view)
         after, after_resources = _shared._predict(trainer, folder, artifact, holdout,
@@ -371,7 +337,6 @@ def rollback(root):
                  {"schema": _shared.SCHEMA, "cycle_id": current["cycle_id"],
                   "previous_sha256": previous["artifact_sha256"], "at": time.time()})
     return {"status": "rolled_back", "cycle_id": current["cycle_id"]}
-
 
 
 

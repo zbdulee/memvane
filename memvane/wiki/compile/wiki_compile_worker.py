@@ -8,6 +8,8 @@ source markdown in queue/failure records.
 from __future__ import annotations
 
 from contextvars import ContextVar
+from dataclasses import dataclass, field
+from functools import partial
 
 import argparse
 import fcntl
@@ -20,28 +22,28 @@ import stat
 import subprocess
 import sys
 import traceback
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from memvane.kernel.paths import now_iso
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.wiki.workspace import api as cp, types as ct
 from memvane.wiki.engines import api as engines_api
-from memvane.wiki.engines.api import (builtin_adapter_argv as _builtin_adapter_argv,
+from memvane.wiki.engines.api import (
     reasoning_effort_audit, resolve_extractor_argv, budget_of, decode_source_bounded)
 from memvane.settings import api as qmd_config, types as settings_types
 from memvane.kernel import cooldown as qmd_cooldown
 from memvane.settings import api as source_text
-from memvane.settings.api import select_collections
 from memvane.wiki.intake.api import append_source_jobs, coalesce_claimed_jobs as dedup_jobs
 from memvane.wiki.intake.api import source_record as _source_record
 from memvane.wiki.workspace.api import (queue_lock_path as _queue_lock_path, safe_queue_path as _safe_queue_path,
                                         read_queue, claim_queue,
                                         parse_ts as _parse_ts)
-from memvane.wiki.compile import backfill_work, capacity, proof_progress, supersession, wiki_compile as wc
+from memvane.wiki.compile import backfill_work, capacity, job_extraction, proof_progress, supersession, wiki_compile as wc
 from memvane.wiki.verify import api as wiki_verify
-from memvane.learning.api import card_prompt_budget, emit_card_budget
-from memvane.wiki.card import api as wiki_freshness, types as wiki_markers
+from memvane.wiki.compile.job_source import SOURCE_FINGERPRINTS_KEY, capture_source, validate_source
+from memvane.wiki.compile.job_source import source_fingerprints as source_fingerprints
+from memvane.learning.api import card_prompt_budget
+from memvane.wiki.card import api as wiki_freshness
 from memvane.wiki.card import api as yaml_scalars
 
 
@@ -420,10 +422,6 @@ def read_source_bounded(path: Path, max_chars: int) -> tuple[str, bool] | None:
 
 
 
-def is_hidden_source_path(rel_path: str) -> bool:
-    return any(part.startswith(".") for part in Path(rel_path).parts)
-
-
 CARD_RULES_DIR = Path(__file__).resolve().parents[3] / "memvane/wiki/card/rules"
 CARD_RULES_PRESETS = ("default", "novel")
 # Primary novel marker: a numbered manuscript directory at the project root
@@ -614,59 +612,6 @@ def batch_wake_after_seconds(kept: list, idle_seconds: int, max_items: int, flus
     return max(1, int(math.ceil(idle_seconds - oldest_age)))
 
 
-SOURCE_FINGERPRINTS_KEY = "sourceFingerprints"
-SOURCE_FINGERPRINTS_SCHEMA = "memvane-compile-source-fingerprints-v1"
-
-
-class CheckoutChanged(RuntimeError):
-    """The checkout observed before the source read differs after it."""
-
-
-def source_fingerprints(root: Path, checkout, capture: dict, revisions: list[dict],
-                        observed_ns: int) -> dict:
-    """Observed ``source_fingerprints`` spec for the bytes this job just read.
-
-    ``revisions`` are the compiler-owned ``sourceRevisions`` of the same
-    ``snapshot_bytes`` read, so every row's path/sha/size equals its revision.
-    Each row has exactly the memvane-db ``source_fingerprints`` columns
-    (``fingerprint_id`` aside, which the store derives). ``scan_id`` names this
-    compile observation only; it is not a sync manifest ``scan_id``.
-
-    ``capture`` was taken before the read and ``checkout.matches(capture)``
-    re-observes branch, HEAD, index and operations after it: any change raises
-    ``CheckoutChanged`` and the caller keeps the job. Tracked state is read
-    against the captured HEAD; a non-git checkout has no tracking (untracked)
-    and a git failure or timeout answers ``unknown`` per path.
-    """
-    from memvane.wiki.lifecycle import api as git_branch_safety
-    paths = [revision["path"] for revision in revisions]
-    if capture["branchKey"] == "non-git":
-        tracked = {path: git_branch_safety.UNTRACKED for path in paths}
-    else:
-        tracked = git_branch_safety.tracked_states(root, paths, capture["headOid"])
-    if checkout.matches(capture) is not True:
-        raise CheckoutChanged("checkout_changed_during_read")
-    scan_id = uuid.uuid4().hex
-    return {
-        "schema": SOURCE_FINGERPRINTS_SCHEMA,
-        "viewId": capture["viewId"],
-        "checkoutDigest": capture["checkoutDigest"],
-        "gitObjectFormat": capture["gitObjectFormat"],
-        "fingerprints": [{
-            "worktree_id": capture["worktreeId"],
-            "branch_key": capture["branchKey"],
-            "path": revision["path"],
-            "source_sha": revision["sha256"],
-            "byte_length": revision["size"],
-            "head_oid": capture["headOid"],
-            "tracked_state": tracked[revision["path"]],
-            "binding_state": "observed",
-            "scan_id": scan_id,
-            "observed_ns": observed_ns,
-        } for revision in revisions],
-    }
-
-
 def is_same_file_source(item, rel: str) -> bool:
     """모델이 준 `sources` 항목이 큐 잡의 실제 소스와 같은 파일을 가리키는가.
 
@@ -814,6 +759,67 @@ def _retire_source_for_job(root, config, job, selected_route, collection, rel, c
         else (False, True, [])
 
 
+def _extract_for_job(root, config, compile_cfg, job, target, source_revision, selected_route,
+                     content, source_truncated, *, frozen, continuing, record):
+    """Prepare the prompt and route it through the source's extraction attempts."""
+    extractor = compile_cfg.get("extractor") if isinstance(compile_cfg.get("extractor"), dict) else {}
+    # 폴백은 settings_types.DEFAULT_CONFIG["compile"]["extractor"]["timeout"]와 같아야 한다.
+    _default_timeout = settings_types.DEFAULT_CONFIG["compile"]["extractor"]["timeout"]
+    timeout = int(extractor.get("timeout", _default_timeout) or _default_timeout)
+    engine = frozen.state['engine'] if continuing else job.get("engine", settings_types.UNKNOWN_ENGINE)
+    engines = generation_engine_order(engine)
+    prior_attempts = job_extraction.fallback_attempts(job, target, source_revision, engines)
+    if prior_attempts is None:
+        record('skipped', 'invalid_fallback_attempt_receipt')
+        job['_backfillSkipped'] = True
+        return True, False, []
+    available = [(name, resolve_extractor_argv(compile_cfg, name)) for name in engines]
+    if not continuing and len(engines) == 1 and available[0][1] is None:
+        record("needs_extractor", "missing_extractor")
+        return (False, True, []) if selected_route is not None else (True, False, [])
+    if not continuing and cooldown_active(root):
+        record("needs_extractor", "cooldown_active")
+        return False, True, []
+
+    wiki_root = (root / config.get("wikiPath", settings_types.WIKI_REL)).resolve()
+    wiki_ctx = orientation(root, wiki_root, config, selected_route)
+    # topK·similarPageMaxChars는 설정이 아니라 상수다(settings types) — daemon score가 순위
+    # 기반이라 사용자가 조정할 의미가 없었다.
+    similar_pages = gather_similar_pages(
+        root, wiki_root, config, compile_cfg, content,
+        settings_types.DEDUP_TOP_K,
+        settings_types.DEDUP_SIMILAR_PAGE_MAX_CHARS,
+    )
+    if similar_pages:
+        wiki_ctx["similarPages"] = similar_pages
+    payload = {
+        "cwd": str(root),
+        "engine": job.get("engine", settings_types.UNKNOWN_ENGINE),
+        "trigger": job.get("trigger", "post_tool_source"),
+        "source": {
+            "kind": "file",
+            "path": target.relative_path,
+            "collection": target.collection,
+            "content": content,
+            "truncated": source_truncated,
+        },
+        "wiki": wiki_ctx,
+        # Prompt states the same line budget the lint enforces, so a verbatim-heavy
+        # summary does not overshoot into too_many_lines.
+        "maxLines": int(compile_cfg.get("maxAutoPageLines", 120) or 120),
+        # The selector body budget the writer enforces (wiki_card_budget).
+        "cardBudget": card_prompt_budget(),
+        "_qmd": {"reasoningEffort": {
+            "requested": qmd_config.resolve_reasoning_effort(compile_cfg, engine, "generation"),
+        }},
+    }
+    plan = job_extraction.ExtractionPlan(engine, payload, available, prior_attempts, timeout, extractor)
+    return job_extraction.extract(
+        root, compile_cfg, job, target, source_revision, selected_route, plan,
+        continuing=continuing, work=frozen, get_budget=_EXTRACTOR_BUDGET.get,
+        run_extractor=run_extractor, set_cooldown=set_cooldown, record=record)
+
+
 def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
                 checkout=None) -> tuple[bool, bool, list[str]]:
     """Return (processed, preserve_job, verify_target_paths).
@@ -855,86 +861,23 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         if laya_wiki_backfill.settled_job(selected_route, job):
             cpath.append(bounded_failure('skipped', job, 'initial_backfill_already_settled'))
             return True, False, []
-    raw_source = job.get("source")
-    source = raw_source if isinstance(raw_source, dict) else {}
-    rel = source.get("path")
-    if not isinstance(rel, str) or not rel:
-        cpath.append(bounded_failure("extractor_failed", job, "missing_source_path"))
-        return True, False, []
-    src = (root / rel).resolve()
-    try:
-        src.relative_to(root)
-    except ValueError:
-        cpath.append(bounded_failure("extractor_failed", job, "unsafe_source_path"))
-        return True, False, []
-    if not source_text.is_source_text(src.name):
-        cpath.append(bounded_failure("extractor_failed", job, "invalid_source_scope"))
-        return True, False, []
-    if is_hidden_source_path(rel):
-        cpath.append(bounded_failure("extractor_failed", job, "invalid_source_scope"))
-        return True, False, []
-    if not card_sources_allowed({'path': rel}, report=True):
-        return False, True, []
-    skip_paths = qmd_config.generation_skip_paths(config, selected_route)
-    if skip_paths is not None:
-        from memvane.settings.api import excluded_source
-        if excluded_source(rel, skip_paths):
-            cpath.append(bounded_failure('skipped', job, 'source_folder_excluded'))
-            return True, False, []
-    selected = select_collections([str(src)], str(root), config) or {}
-    collection = source.get("collection", "")
-    if not collection or collection not in selected:
-        cpath.append(bounded_failure("extractor_failed", job, "invalid_source_scope"))
-        return True, False, []
-    # enqueue와 **같은 판정**이어야 한다(config.COMPILE_SOURCE_ROLES) — 갈리면 큐에는
-    # 들어가는데 worker가 매번 invalid_source_scope로 버리는 무한 왕복이 된다.
-    # role `source`는 인덱싱되지 않을 뿐 compile 입력으로는 정상이다.
-    roles = qmd_config.role_map(config)
-    if qmd_config.collection_role(roles, collection) not in settings_types.COMPILE_SOURCE_ROLES:
-        cpath.append(bounded_failure("extractor_failed", job, "invalid_source_scope"))
-        return True, False, []
+
+    def record(action: str, reason: str, **details):
+        cpath.append({**bounded_failure(action, job, reason), **details})
+
+    target = validate_source(root, config, job, selected_route, record)
+    if isinstance(target, tuple):
+        return target
+    rel = target.relative_path
+    collection = target.collection
     if job.get('sourceDelete') is True:
         return _retire_source_for_job(root, config, job, selected_route, collection, rel, cpath)
-    checkout_capture = None
-    if checkout is not None:
-        try:
-            checkout_capture = checkout.capture()
-        except (OSError, RuntimeError, ValueError):
-            # Unobservable checkout: no spec can bind this read. Keep the job
-            # for a later pass instead of compiling without provenance.
-            cpath.append(bounded_failure("deferred", job, "checkout_unavailable"))
-            return False, True, []
-    # Bind the ledger's latest unresolved event immediately before the stable
-    # source capture.  A queue token is only transport metadata and may be stale
-    # after a crash/replay; it never decides which edit this compile resolves.
-    receipt = job.get("pendingRefresh")
-    event_id = receipt.get("eventId") if isinstance(receipt, dict) else None
-    bound_pending = wiki_freshness.latest_unresolved_pending(root, rel, event_id=event_id)
-    stable_source = wiki_freshness.snapshot_bytes(src)
-    observed_ns = time.time_ns()
-    if stable_source is None:
-        cpath.append(bounded_failure("extractor_failed", job, "source_unreadable"))
-        return True, False, []
-    revision_snapshot, source_bytes = stable_source
-    source_revision = {
-        "kind": "file",
-        "path": rel,
-        "collection": source.get("collection", ""),
-        **revision_snapshot,
-    }
-    fingerprint_spec = None
-    if checkout_capture is not None:
-        # Same read as `sourceRevisions`: frontmatter and memvane-db provenance
-        # describe one byte image. Settled before any paid extractor call.
-        try:
-            fingerprint_spec = source_fingerprints(
-                root, checkout, checkout_capture, [source_revision], observed_ns)
-        except CheckoutChanged:
-            cpath.append(bounded_failure("deferred", job, "checkout_changed_during_read"))
-            return False, True, []
-        except (OSError, RuntimeError, ValueError):
-            cpath.append(bounded_failure("deferred", job, "checkout_unavailable"))
-            return False, True, []
+    observed = capture_source(root, job, target, checkout, record)
+    if isinstance(observed, tuple):
+        return observed
+    bound_pending = observed.pending_refresh
+    source_revision = observed.revision
+    source_bytes = observed.source_bytes
     if (isinstance(previous_revision, str) and re.fullmatch(r'[a-f0-9]{64}', previous_revision)
             and previous_revision != source_revision['sha256']):
         job.pop('partialCompile', None)
@@ -981,159 +924,164 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     if selected_route is not None and _capacity_deferred(selected_route, source_revision, job, cpath):
         return False, True, []
 
-    extractor = compile_cfg.get("extractor") if isinstance(compile_cfg.get("extractor"), dict) else {}
-    # 폴백은 settings_types.DEFAULT_CONFIG["compile"]["extractor"]["timeout"]와 같아야 한다.
-    _default_timeout = settings_types.DEFAULT_CONFIG["compile"]["extractor"]["timeout"]
-    timeout = int(extractor.get("timeout", _default_timeout) or _default_timeout)
-    engine = frozen.state['engine'] if continuing else job.get("engine", settings_types.UNKNOWN_ENGINE)
-    engines = generation_engine_order(engine)
-    prior_attempts = []
-    receipt = job.get('_fallbackAttempts')
-    if len(engines) > 1 and receipt is not None:
-        expected_source = {'path': rel, 'collection': source.get('collection', '')}
-        if (not isinstance(receipt, dict) or set(receipt) !=
-                {'source', 'revision', 'selectedRoute', 'engines'}
-                or receipt['source'] != expected_source
-                or receipt['selectedRoute'] != job.get('selectedRoute')
-                or not isinstance(receipt['revision'], str)
-                or re.fullmatch(r'[a-f0-9]{64}', receipt['revision']) is None
-                or not isinstance(receipt['engines'], list)
-                or any(not isinstance(item, str) or item not in engines for item in receipt['engines'])
-                or len(set(receipt['engines'])) != len(receipt['engines'])
-                or receipt['engines'] != sorted(receipt['engines'], key=engines.index)):
-            cpath.append(bounded_failure('skipped', job, 'invalid_fallback_attempt_receipt'))
-            job['_backfillSkipped'] = True
-            return True, False, []
-        if receipt['revision'] == source_revision['sha256']:
-            prior_attempts = list(receipt['engines'])
-        else:
-            job.pop('_fallbackAttempts', None)  # New bytes are a new extraction cycle.
-    available = [(name, resolve_extractor_argv(compile_cfg, name)) for name in engines]
-    if not continuing and len(engines) == 1 and available[0][1] is None:
-        cpath.append(bounded_failure("needs_extractor", job, "missing_extractor"))
-        return (False, True, []) if selected_route is not None else (True, False, [])
-    if not continuing and cooldown_active(root):
-        cpath.append(bounded_failure("needs_extractor", job, "cooldown_active"))
-        return False, True, []
+    answer = _extract_for_job(
+        root, config, compile_cfg, job, target, source_revision, selected_route,
+        content, source_truncated, frozen=frozen, continuing=continuing, record=record)
+    if isinstance(answer, tuple):
+        return answer
+    return _publish_extracted(
+        root, compile_cfg, job, target, observed, answer, selected_route, cpath,
+        frozen=frozen, continuing=continuing, capacity_queue=capacity_queue,
+        source_truncated=source_truncated, record=record)
 
-    wiki_root = (root / config.get("wikiPath", settings_types.WIKI_REL)).resolve()
-    wiki_ctx = orientation(root, wiki_root, config, selected_route)
-    # topK·similarPageMaxChars는 설정이 아니라 상수다(settings types) — daemon score가 순위
-    # 기반이라 사용자가 조정할 의미가 없었다.
-    similar_pages = gather_similar_pages(
-        root, wiki_root, config, compile_cfg, content,
-        settings_types.DEDUP_TOP_K,
-        settings_types.DEDUP_SIMILAR_PAGE_MAX_CHARS,
-    )
-    if similar_pages:
-        wiki_ctx["similarPages"] = similar_pages
-    payload = {
-        "cwd": str(root),
-        "engine": job.get("engine", settings_types.UNKNOWN_ENGINE),
-        "trigger": job.get("trigger", "post_tool_source"),
-        "source": {
-            "kind": "file",
-            "path": rel,
-            "collection": source.get("collection", ""),
-            "content": content,
-            "truncated": source_truncated,
-        },
-        "wiki": wiki_ctx,
-        # Prompt states the same line budget the lint enforces, so a verbatim-heavy
-        # summary does not overshoot into too_many_lines.
-        "maxLines": int(compile_cfg.get("maxAutoPageLines", 120) or 120),
-        # The selector body budget the writer enforces (wiki_card_budget).
-        "cardBudget": card_prompt_budget(),
-        "_qmd": {"reasoningEffort": {
-            "requested": qmd_config.resolve_reasoning_effort(compile_cfg, engine, "generation"),
-        }},
+
+def _bind_candidate_source(candidate, job, target, observed, payload, extracted_qmd):
+    """Attach the worker's source evidence and producer identity to one candidate."""
+    # Only the worker can request the final pass or carry the capacity receipt.
+    candidate.pop("budgetFinal", None)
+    candidate.pop("budgetFinalReason", None)
+    candidate.pop(capacity.BUDGET, None)
+    if capacity.BUDGET in job:
+        candidate[capacity.BUDGET] = job[capacity.BUDGET]
+    file_source = {"kind": "file", "path": target.relative_path, "collection": target.collection}
+    raw_sources = candidate.get("sources")
+    model_sources = raw_sources if isinstance(raw_sources, list) else []
+    if job.get('forceRecompile') is True:
+        # The survivor refresh keeps only the proven source after a deletion.
+        model_sources = []
+    # The verifier always sees the queue's actual source before model hints.
+    candidate["sources"] = [file_source] + [
+        item for item in model_sources if not is_same_file_source(item, target.relative_path)
+    ]
+    candidate["authoritativeSources"] = [dict(file_source)]
+    # These fields come from the queue and the stable read, outside model authority.
+    candidate["sourceRevisions"] = [dict(observed.revision)]
+    if observed.pending_refresh is not None:
+        candidate["sourceRefreshEventId"] = observed.pending_refresh["eventId"]
+    candidate["trigger"] = job.get("trigger", "post_tool_source")
+    candidate["engine"] = job.get("engine", "")
+    candidate.pop(SOURCE_FINGERPRINTS_KEY, None)
+    if observed.fingerprint_spec is not None:
+        candidate[SOURCE_FINGERPRINTS_KEY] = json.loads(json.dumps(observed.fingerprint_spec))
+    candidate["_qmd"] = {
+        "reasoningEffort": reasoning_effort_audit(
+            extracted_qmd.get("reasoningEffort") if isinstance(extracted_qmd, dict) else {},
+            payload["_qmd"]["reasoningEffort"].get("requested"),
+            capability_declared=payload["_qmd"]["reasoningEffort"].get("capabilityDeclared") is True,
+        )
     }
-    extracted, reason, returncode = None, 'missing_extractor', 127
-    attempts = list(prior_attempts)
-    for attempt_engine, attempt_argv in available:
-        cached = continuing and attempt_engine == frozen.state['engine']
-        if not cached and (attempt_argv is None or attempt_engine in prior_attempts):
-            continue
-        budget = _EXTRACTOR_BUDGET.get()
-        if continuing and not cached:
-            continue
-        if budget is not None and not cached:
-            if budget['remaining'] <= 0:
-                budget['deferred'] = True
-                if len(engines) > 1:
-                    job['_fallbackAttempts'] = {
-                        'source': {'path': rel, 'collection': source.get('collection', '')},
-                        'revision': source_revision['sha256'], 'selectedRoute': job.get('selectedRoute'),
-                        'engines': attempts,
-                    }
-                cpath.append(bounded_failure('deferred', job, 'extractor_budget_deferred'))
-                return False, True, []
-            budget['remaining'] -= 1
-        # Use the actual extraction as the trial. No extra paid health prompt,
-        # no repeated host in this bounded fallback cycle.
-        attempt_payload = {**payload, 'engine': attempt_engine, '_qmd': {'reasoningEffort': {
-            'requested': qmd_config.resolve_reasoning_effort(compile_cfg, attempt_engine, 'generation'),
-            'capabilityDeclared': attempt_argv == _builtin_adapter_argv(attempt_engine),
-        }}}
-        if cached:
-            extracted, reason, returncode = frozen.answer(), None, 0
-        else:
-            extracted, reason, returncode = run_extractor(attempt_argv, attempt_payload, timeout, root)
-        attempts.append(attempt_engine)
-        if len(engines) > 1 and reason == 'resource_deferred':
-            job['_fallbackAttempts'] = {
-                'source': {'path': rel, 'collection': source.get('collection', '')},
-                'revision': source_revision['sha256'], 'selectedRoute': job.get('selectedRoute'),
-                'engines': attempts[:-1],  # This host deferred; retry it rather than exhaust it.
-            }
-        wiki_selected_laya.recheck(selected_route)
-        freshness, _ = wiki_freshness.compare_revision(src, source_revision)
-        if reason == 'resource_deferred' or freshness != wiki_markers.FRESH:
-            break
-        if reason is None and (not isinstance(extracted, dict) or
-                               not isinstance(extracted.get('candidates'), list)):
-            reason = 'missing_candidates'
-        if reason is None:
-            engine, argv, payload = attempt_engine, attempt_argv, attempt_payload
-            # The source intent may have been unknown, but card/verify producer
-            # identity is the CLI that actually returned the valid candidates.
-            job['engine'] = engine
-            job.pop('_fallbackAttempts', None)
-            break
-    if len(engines) > 1:
-        cpath.append({**bounded_failure('extractor_attempts', job,
-                     'selected' if reason is None else 'unknown_host_attempts'),
-                     'attemptedEngines': attempts, 'selectedEngine': engine if reason is None else None})
-    if reason == "resource_deferred":
-        return False, True, []  # retain job; no failure cooldown or provider fallback
-    freshness, _ = wiki_freshness.compare_revision(src, source_revision)
-    if freshness != wiki_markers.FRESH:
-        cpath.append(bounded_failure(
-            "extractor_failed", job, "source_changed_during_extract"))
-        return False, True, []
-    if len(engines) > 1 and reason is not None:
-        cpath.append(bounded_failure('skipped', job, 'unknown_host_exhausted'))
-        job['_backfillSkipped'] = True
-        return True, False, []
-    if returncode == 127:
-        cpath.append(bounded_failure("needs_extractor", job, "extractor_unavailable"))
-        return False, True, []  # CLI absent: preserve for when it's installed
-    if reason:
-        cpath.append(bounded_failure("extractor_failed", job, reason))
-        if reason in ("invalid_extractor_json", "missing_candidates"):
-            job['_backfillSkipped'] = True
-            return True, False, []  # permanent: drop
-        cooldown_seconds = int(extractor.get("cooldownSeconds", 600) or 600)
-        if not set_cooldown(root, cooldown_seconds):
-            # Working-rules 1: without the pause the next run re-bills the failing extractor.
-            cpath.append({**bounded_failure("extractor_failed", job, reason), "cooldownWriteFailed": True})
-        return False, True, []  # transient: cooldown + preserve
 
-    candidates = extracted.get("candidates") if isinstance(extracted, dict) else None
-    if not isinstance(candidates, list):
-        cpath.append(bounded_failure("extractor_failed", job, "missing_candidates"))
-        job['_backfillSkipped'] = True
-        return True, False, []  # permanent: drop
+
+@dataclass
+class _RoundState:
+    refresh_complete: bool
+    failed_compile: bool = False
+    secret_rejected: bool = False
+    accepted_candidate: bool = False
+    capacity_wait: bool = False
+    verify_targets: list[str] = field(default_factory=list)
+
+
+def _refresh_matches(result, observed):
+    revisions = result.get("sourceRevisions")
+    return (
+        result.get("action") in {"created", "updated"}
+        and isinstance(revisions, list) and len(revisions) == 1
+        and wiki_freshness.same_revision(revisions[0], observed.revision)
+        and (observed.pending_refresh is None
+             or result.get("sourceRefreshEventId") == observed.pending_refresh.get("eventId"))
+    )
+
+
+def _account_for_write(state, result, action, original, observed, own_rejects):
+    if action == 'capacity-deferred':
+        state.capacity_wait = True
+        return None
+    if action == 'split-required':
+        # The candidate can be retried as parts or written once on a final pass.
+        return {**{key: result.get(key) for key in ("title", "canonicalKey", "size", "reason")},
+                "_candidate": original}
+    if (action == 'rejected' and isinstance(result.get('findings'), list)
+            and 'secret_like' in result['findings']):
+        # Reusing the same rejected answer cannot fix it.
+        state.secret_rejected = True
+        state.refresh_complete = False
+        return None
+    if not isinstance(result, dict) or action in {"rejected", "conflict"}:
+        if not own_rejects:
+            state.failed_compile = True
+            state.refresh_complete = False
+        return None
+    state.accepted_candidate |= action in ('created', 'updated', 'candidate', 'merge-needed')
+    if not _refresh_matches(result, observed):
+        state.refresh_complete = False
+    # The writer only emits verifyQueued after actually queueing this card.
+    if result.get("verifyQueued") is True and isinstance(result.get("targetPath"), str):
+        state.verify_targets.append(result["targetPath"])
+    return None
+
+
+def _publish_round(root, job, target, observed, payload, selected_route, frozen, superseding, state,
+                   candidates, extracted_qmd, final_reason=None, *, check=False, own_rejects=False):
+    """Return (written, budget refusals, outcomes) for the writer or its dry run."""
+    from memvane.wiki.workspace import api as wiki_selected_laya
+    written = 0
+    refused = []
+    outcomes = []
+    for index, candidate in enumerate(candidates):
+        if state.capacity_wait and not check:
+            break
+        if not isinstance(candidate, dict):
+            outcomes.append("rejected")
+            if not check:
+                state.refresh_complete = False
+            continue
+        original = json.loads(json.dumps(candidate, ensure_ascii=False))
+        _bind_candidate_source(candidate, job, target, observed, payload, extracted_qmd)
+        wiki_selected_laya.recheck(selected_route)
+        if check:
+            result = compile_candidate(root, candidate, check=True)
+            outcomes.append(result.get("action") if isinstance(result, dict)
+                            and isinstance(result.get("action"), str) else "rejected")
+            continue
+        result = superseding.note(_write_round_candidate(root, candidate, final_reason, frozen, index, original))
+        action = result.get("action") if isinstance(result, dict) else None
+        saved = action in ("created", "updated")
+        outcomes.append("written" if saved else action if isinstance(action, str) else "rejected")
+        refusal = _account_for_write(state, result, action, original, observed, own_rejects)
+        if refusal is not None:
+            refused.append(refusal)
+        written += saved
+    return written, refused, outcomes
+
+
+def _finish_over_budget(root, refused, compile_round, extracted_qmd, state,
+                        answer, target, source_revision, selected_route, *,
+                        remaining_slots, work, allow_extraction, record):
+    # A smaller summary cannot fix an over-budget hand-written section.
+    manual = [card for card in refused if card.get("reason") == "manual_section_over_budget"]
+    splittable = [card for card in refused if card not in manual]
+    if manual and not state.capacity_wait:
+        compile_round([card["_candidate"] for card in manual], extracted_qmd,
+                      final_reason="manual_section_over_budget")
+    if not splittable or state.capacity_wait:
+        return True
+    # The split may use leftover slots plus the cards it replaces.
+    return job_extraction.split_over_budget(
+        root, splittable, compile_round, extracted_qmd, answer=answer, target=target,
+        source_revision=source_revision, selected_route=selected_route,
+        max_cards=max(0, remaining_slots + len(splittable)), work=work,
+        allow_extraction=allow_extraction, budget=_EXTRACTOR_BUDGET.get(),
+        run_extractor=run_extractor, record=record)
+
+
+def _publish_extracted(root, compile_cfg, job, target, observed, answer, selected_route, cpath, *,
+                       frozen, continuing, capacity_queue, source_truncated, record):
+    """Freeze an answer before publishing candidates, then settle its refresh."""
+    extracted = answer.answer
+    candidates = extracted['candidates']
+    source_revision = observed.revision
+    bound_pending = observed.pending_refresh
     # **모델 출력 순회에 상한을 둔다.** `candidates` 길이는 extractor(모델)가 정하고 예전에는
     # 어디에도 슬라이스가 없었다. 카드 1장마다 write-time dedup judge(유료)가 붙고 각 카드가
     # verify 큐(유료)로 가므로, 상한이 없으면 **모델이 한 run의 과금 규모를 정한다**(실측: 큐
@@ -1152,196 +1100,38 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         frozen = backfill_work.CapacityWork.open(capacity_queue, job, source_revision, resume_only=False)
     if frozen is not None:
         # Persist the complete answer before the first writer can change a card.
-        extracted = frozen.prepare(extracted, engine)
+        extracted = frozen.prepare(extracted, answer.engine)
         candidates = extracted['candidates']
     superseding = supersession.Outcomes(root, source_revision, candidates, max_cards)
     candidates = _bounded_candidates(candidates, max_cards, job, cpath)
-    failed_compile = False
-    secret_rejected = False
-    accepted_candidate = False
-    capacity_wait = False
-    refresh_complete = bool(candidates)
+    state = _RoundState(refresh_complete=bool(candidates))
     extracted_qmd = extracted.get("_qmd") if isinstance(extracted, dict) else None
-    verify_targets: list[str] = []
 
-    def compile_round(round_candidates: list, extracted_qmd, final_reason: str | None = None,
-                      *, check: bool = False, own_rejects: bool = False
-                      ) -> tuple[int, list[dict], list[str]]:
-        """Compile one extractor answer; returns (written, budget refusals, outcomes).
-
-        ``outcomes`` holds one writer outcome per candidate: ``written`` (created or
-        updated), ``candidate``, ``merge-needed``, ``rejected``, ``split-required``,
-        ... . ``final_reason`` set: the writer writes an over-budget card instead
-        of holding it back (best effort after the one split attempt) and logs why.
-        ``check``: only predict each outcome (``wiki_compile.py --check``); nothing
-        is written. ``own_rejects``: the caller handles writer rejections (the
-        split falls back to the original card) instead of the job's
-        ``partialCompile`` retry.
-        """
-        nonlocal failed_compile, refresh_complete, capacity_wait, secret_rejected, accepted_candidate
-        written = 0
-        refused: list[dict] = []
-        outcomes: list[str] = []
-        for index, candidate in enumerate(round_candidates):
-            if capacity_wait and not check:
-                break
-            if not isinstance(candidate, dict):
-                outcomes.append("rejected")
-                if not check:
-                    refresh_complete = False
-                continue
-            original = json.loads(json.dumps(candidate, ensure_ascii=False))
-            # The final pass is a worker-owned CLI flag; a candidate field never
-            # requests it. Drop look-alike model fields from the card record.
-            candidate.pop("budgetFinal", None)
-            candidate.pop("budgetFinalReason", None)
-            candidate.pop(capacity.BUDGET, None)
-            if capacity.BUDGET in job:
-                candidate[capacity.BUDGET] = job[capacity.BUDGET]
-            # **검증 근거의 권위는 큐가 갖는다.** `candidate["sources"]`는 extractor(모델)
-            # 출력이고, verifier(`wiki_verify_worker.load_sources`)는 목록 **앞에서**
-            # `MAX_SOURCES`(3)개만 읽는다. 모델 목록을 앞에 두고 실제 소스를 뒤에 붙이던
-            # 동안에는 모델이 decoy 3개를 내면 카드가 실제 원문 없이 검증되고
-            # `verified`(= `recallVerifiedOnly` 기본값에서 인용 가능한 캐논)가 됐다
-            # (재현: decoy `d1,d2,d3` + 실제 `real.md` → verifier가 읽은 것은 d1·d2·d3,
-            # 실제 소스 미포함). `engine`/`trigger`를 setdefault → 대입으로 바꾼 것과 같은
-            # 결이다 — 사실은 큐가 정하고 모델은 의견만 낸다.
-            #
-            # 같은 경로를 가리키는 모델 항목은 버린다(`collection`만 다른 중복도 포함).
-            # 예전의 `file_source not in sources`는 dict 완전 일치라 `collection`이 다른
-            # 중복을 남겨 같은 파일을 두 번 읽게 했다.
-            file_source = {"kind": "file", "path": rel, "collection": source.get("collection", "")}
-            raw_sources = candidate.get("sources")
-            model_sources = raw_sources if isinstance(raw_sources, list) else []
-            if job.get('forceRecompile') is True:
-                # A deleted source can survive in the model's similar-page hints.
-                # The survivor refresh is proved against this live source only;
-                # never carry an obsolete model-suggested source into its card.
-                model_sources = []
-            candidate["sources"] = [file_source] + [
-                item for item in model_sources if not is_same_file_source(item, rel)
-            ]
-            # 순서만으로도 밀려나지 않지만 그 보장이 **목록 순서**라는 암묵 계약에 걸려 있으면
-            # 다음 편집에서 조용히 깨진다. 실제 소스를 별도 필드로 못박아 verifier가
-            # `MAX_SOURCES`와 무관하게 반드시 읽게 한다(wiki_compile이 verify 잡으로 전달).
-            candidate["authoritativeSources"] = [dict(file_source)]
-            # Trusted provenance is worker-owned.  Never accept model-provided
-            # revisions: the extractor only saw the bounded source body, while this
-            # record was captured from the complete file before the extractor ran.
-            candidate["sourceRevisions"] = [dict(source_revision)]
-            if bound_pending is not None:
-                candidate["sourceRefreshEventId"] = bound_pending["eventId"]
-            # **모델 출력을 신뢰 판정에 쓰지 않는다.** candidate는 extractor(모델) 출력이므로
-            # setdefault면 모델이 낸 값이 이긴다 — `engine`이 그렇게 위조되면 자기검증이
-            # `verifiedMode: cross-engine`으로 승격된다(생성 엔진은 job이 정하는 사실이고 모델의
-            # 의견이 아니다). 2단계에서 `triggers` raw 방출로 모델이 `status: verified`를 위조할
-            # 수 있었던 것과 같은 클래스다. trigger도 큐 잡이 SSOT다.
-            candidate["trigger"] = job.get("trigger", "post_tool_source")
-            candidate["engine"] = job.get("engine", "")
-            # Observed fingerprints are a worker fact like `engine`/`trigger`: the
-            # model's field is always dropped and only this run's read is assigned.
-            candidate.pop(SOURCE_FINGERPRINTS_KEY, None)
-            if fingerprint_spec is not None:
-                candidate[SOURCE_FINGERPRINTS_KEY] = json.loads(json.dumps(fingerprint_spec))
-            candidate["_qmd"] = {
-                "reasoningEffort": reasoning_effort_audit(
-                    extracted_qmd.get("reasoningEffort") if isinstance(extracted_qmd, dict) else {},
-                    payload["_qmd"]["reasoningEffort"].get("requested"),
-                    capability_declared=payload["_qmd"]["reasoningEffort"].get("capabilityDeclared") is True,
-                )
-            }
-            wiki_selected_laya.recheck(selected_route)
-            if check:
-                result = compile_candidate(root, candidate, check=True)
-                outcomes.append(result.get("action") if isinstance(result, dict)
-                                and isinstance(result.get("action"), str) else "rejected")
-                continue
-            result = superseding.note(_write_round_candidate(root, candidate, final_reason, frozen, index, original))
-            action = result.get("action") if isinstance(result, dict) else None
-            outcomes.append("written" if action in ("created", "updated")
-                            else action if isinstance(action, str) else "rejected")
-            if action == 'capacity-deferred':
-                capacity_wait = True
-                break
-            if isinstance(result, dict) and result.get("action") == "split-required":
-                # Over the card budget and not written yet: the one split
-                # re-prompt below replaces it, or it is written as it is.
-                refused.append({**{key: result.get(key) for key in
-                                   ("title", "canonicalKey", "size", "reason")},
-                                "_candidate": original})
-                continue
-            if (action == 'rejected' and isinstance(result.get('findings'), list)
-                    and 'secret_like' in result['findings']):
-                # The writer already rejected this answer. Reusing the same candidate cannot fix it.
-                secret_rejected = True
-                refresh_complete = False
-                continue
-            if not isinstance(result, dict) or result.get("action") in {"rejected", "conflict"}:
-                if not own_rejects:
-                    failed_compile = True
-                    refresh_complete = False
-                continue
-            accepted_candidate |= action in ('created', 'updated', 'candidate', 'merge-needed')
-            if result.get("action") not in {"created", "updated"}:
-                refresh_complete = False
-            returned_revisions = result.get("sourceRevisions")
-            if (
-                not isinstance(returned_revisions, list)
-                or len(returned_revisions) != 1
-                or not wiki_freshness.same_revision(returned_revisions[0], source_revision)
-            ):
-                refresh_complete = False
-            if (
-                bound_pending is not None
-                and result.get("sourceRefreshEventId") != bound_pending.get("eventId")
-            ):
-                refresh_complete = False
-            # wiki_compile은 verify 큐에 실제로 넣었을 때만 이 플래그를 준다(generated 카드 +
-            # verify.enabled + 안전한 큐 경로). 카드 수를 세거나 큐 파일 줄 수를 재는 대신
-            # 쓰는 쪽의 사실을 그대로 받는다 — 판정 조건을 여기 복제하면 어긋난다.
-            # 경로까지 받는 이유: verify 예산을 늘린 목적이 "그 run의 카드를 그 run이 검수한다"
-            # 이므로 어느 카드인지 알아야 한다(개수만으로는 FIFO가 backlog를 먼저 먹는다).
-            if result.get("verifyQueued") is True and isinstance(result.get("targetPath"), str):
-                verify_targets.append(result["targetPath"])
-            if result.get("action") in {"created", "updated"}:
-                written += 1
-        return written, refused, outcomes
+    compile_round = partial(
+        _publish_round, root, job, target, observed, answer.payload, selected_route, frozen, superseding, state)
 
     _written, refused, _outcomes = compile_round(candidates, extracted_qmd)
-    # Best effort: every refused card ends written. A hand-written section over
-    # the budget is not something a smaller summary fixes, so it is written now.
-    manual = [card for card in refused if card.get("reason") == "manual_section_over_budget"]
-    splittable = [card for card in refused if card not in manual]
-    if manual and not capacity_wait:
-        compile_round([card["_candidate"] for card in manual], extracted_qmd,
-                      final_reason="manual_section_over_budget")
-    if splittable and not capacity_wait:
-        # cardsPerSource covers both answers: the split gets only the slots
-        # the first answer did not use for cards that reached the writer.
-        used = len(candidates) - len(splittable)
-        if not _split_over_budget(
-                root, job, cpath, splittable, compile_round, extracted_qmd,
-                payload=payload, argv=argv, timeout=timeout, src=src,
-                source_revision=source_revision, selected_route=selected_route,
-                rel=rel, max_cards=max(0, max_cards - used), work=frozen,
-                allow_extraction=not continuing):
-            return False, True, verify_targets
-    if capacity_wait:
+    if not _finish_over_budget(
+            root, refused, compile_round, extracted_qmd, state, answer, target, source_revision,
+            selected_route, remaining_slots=max_cards - len(candidates), work=frozen,
+            allow_extraction=not continuing, record=record):
+        return False, True, state.verify_targets
+    if state.capacity_wait:
         job[capacity.HOLD] = True
         cpath.append(bounded_failure('deferred', job, capacity.NEAR))
-        return False, True, verify_targets
-    if failed_compile:
+        return False, True, state.verify_targets
+    if state.failed_compile:
         cpath.append(bounded_failure("compile_failed", job, "writer_rejected"))
         # Kept for retry with a marker: a card from this run may get verified
         # before the retry, and the revision guard must not read that as done.
         job["partialCompile"] = True
-        return False, True, verify_targets
+        return False, True, state.verify_targets
     supersession.record_after(root, job, source_revision, selected_route, cpath, superseding, source_truncated)
-    if secret_rejected:
-        if not accepted_candidate:
+    if state.secret_rejected:
+        if not state.accepted_candidate:
             job['_backfillSkipped'] = True
         cpath.append(bounded_failure('skipped', job, 'writer_secret_rejected'))
-    result = _finish_refresh(root, refresh_complete, bound_pending, source_revision, verify_targets)
+    result = _finish_refresh(root, state.refresh_complete, bound_pending, source_revision, state.verify_targets)
     if (isinstance(frozen, backfill_work.CapacityWork) and not result[1]
             and _EXTRACTOR_BUDGET.get() is None):
         _prune_capacity_answers(root)
@@ -1357,111 +1147,6 @@ def _finish_refresh(root, refresh_complete, bound_pending, source_revision, veri
         ):
             return True, True, verify_targets
     return True, False, verify_targets
-
-
-_SPLIT_NEVER_CLEAN = frozenset(('merge-needed', 'rejected', 'conflict'))
-
-
-def _split_expected(compile_round, splittable: list[dict], extracted_qmd) -> str:
-    """The single outcome every split part must reach: the original's own.
-
-    ``--check`` on the originals; the over-budget hold does not run in a check,
-    so this is what the original's final-pass write would reach.
-    """
-    originals = json.loads(json.dumps([card['_candidate'] for card in splittable],
-                                      ensure_ascii=False))
-    outcomes = compile_round(originals, extracted_qmd, check=True)[2]
-    return outcomes[0] if outcomes and len(set(outcomes)) == 1 else 'written'
-
-
-def _split_clean(outcomes: list[str], expected: str) -> bool:
-    return bool(outcomes) and all(item == expected and item not in _SPLIT_NEVER_CLEAN
-                                  for item in outcomes)
-
-
-def _split_over_budget(root: Path, job: dict, cpath, splittable: list[dict],
-                       compile_round, extracted_qmd, *, payload: dict, argv: list[str],
-                       timeout: int, src: Path, source_revision: dict, selected_route,
-                       rel: str, max_cards: int, work=None, allow_extraction=True) -> bool:
-    """One split re-prompt for cards the writer held back as over budget; best effort.
-
-    At most one more paid extraction, counted against the run's extractor budget,
-    with only the ``cardsPerSource`` slots the first answer left (``max_cards``).
-    The split is all or nothing so no content is lost: its parts are written (on
-    the final pass, so a part still over the budget is written too and the writer
-    logs ``wiki.card over_budget_written``) only when they all fit the slots and
-    the writer predicts for every part the outcome it predicts for the original
-    (``--check``; ``merge-needed``/``rejected``/``conflict`` never qualify). A
-    If the parts do not qualify, or when the split cannot run
-    (run budget exhausted, no slot left, extractor failure or
-    ``resource_deferred``, empty answer), the original cards are written on the
-    final pass with that reason. Nothing here is retried: the revision ends
-    written. Returns False only when the source changed during the re-prompt; the
-    caller keeps the job for the new revision.
-    """
-    from memvane.wiki.workspace import api as wiki_selected_laya
-    written = parts = 0
-    split_reason = None
-    budget = _EXTRACTOR_BUDGET.get()
-    cached_split = work.split_answer() if work is not None else None
-    if max_cards <= 0:
-        split_reason = 'cards_per_source_cap'
-    elif cached_split is None and (not allow_extraction or (budget is not None and budget['remaining'] <= 0)):
-        split_reason = 'extractor_budget_exhausted'
-    else:
-        if cached_split is None:
-            if budget is not None:
-                budget['remaining'] -= 1
-            split_payload = {**payload, 'split': {'cards': [
-                {k: v for k, v in card.items() if k != '_candidate'} for card in splittable[:20]]}}
-            extracted, split_reason, _ = run_extractor(argv, split_payload, timeout, root)
-        else:
-            extracted, split_reason = cached_split
-        wiki_selected_laya.recheck(selected_route)
-        freshness, _ = wiki_freshness.compare_revision(src, source_revision)
-        if freshness != wiki_markers.FRESH:
-            cpath.append(bounded_failure(
-                'extractor_failed', job, 'source_changed_during_extract'))
-            return False
-        if work is not None and cached_split is None:
-            work.remember_split(extracted, split_reason)
-        candidates = extracted.get('candidates') if isinstance(extracted, dict) else None
-        if split_reason is None and not isinstance(candidates, list):
-            split_reason = 'missing_candidates'
-        elif split_reason is None and not candidates:
-            split_reason = 'split_empty'
-        if split_reason is None:
-            parts = len(candidates)
-            if parts > max_cards:
-                # Writing a subset would drop topics; the original keeps them all.
-                split_reason = 'split_exceeds_slots'
-            else:
-                expected = _split_expected(compile_round, splittable, extracted_qmd)
-                predicted = compile_round(json.loads(json.dumps(candidates, ensure_ascii=False)),
-                                          extracted.get('_qmd'), check=True)[2]
-                if not _split_clean(predicted, expected):
-                    split_reason = 'split_not_writable'
-                else:
-                    written, _, actual = compile_round(
-                        candidates, extracted.get('_qmd'),
-                        final_reason='split_part_over_budget', own_rejects=True)
-                    if not _split_clean(actual, expected):
-                        # A part ended otherwise than predicted (judge merge-needed,
-                        # write failure): the original is written too, so no
-                        # topic is lost.
-                        split_reason = 'split_not_writable'
-    if split_reason is not None:
-        written_original, _, _ = compile_round([card['_candidate'] for card in splittable],
-                                               extracted_qmd, final_reason=split_reason)
-        written += written_original
-        cpath.append({**bounded_failure('skipped', job, split_reason),
-                             'splitParts': parts,
-                             'writtenOriginals': [str(card.get('title') or '')[:120]
-                                                  for card in splittable][:20]})
-    emit_card_budget(root, 'split' if split_reason is None else 'split_unavailable',
-                     bound=selected_route, path=rel, reason=split_reason,
-                     requested=len(splittable), parts=parts, written=written)
-    return True
 
 
 # Ends of a job that tried nothing of the pending content (a backfill or delete row
