@@ -1,7 +1,9 @@
 """Proof that a missing project has a completed, dedicated installation."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
+from itertools import islice
 import os
 from pathlib import Path
 import re
@@ -9,9 +11,10 @@ import stat
 import time
 
 from memvane.install.project_cleanup_files import (
-    Hold, INSTALL_ID, directory, file_info, json_value, named, node, read_file,
+    DIR_FLAGS, FILE_FLAGS, Hold, INSTALL_ID, directory, file_info, json_value, named, node, read_file,
     require, same_directory,
 )
+from memvane.kernel.persistent_identity import persistent_node_equal
 
 MAX_INSTALLS = 4096
 MAX_REGISTRY_ROWS = 8192
@@ -83,11 +86,13 @@ def _selected_metadata(state, fd):
     return route, sha, identity, hashlib.sha256(ledger_raw + b'\0' + build_raw).hexdigest()
 
 
-def metadata_matches(state, fd, proof):
+def metadata_matches(state, fd, proof, *, persisted=False):
     route, sha, build, metadata = _selected_metadata(state, fd)
+    live = node(os.fstat(fd))
+    stable_node = (persistent_node_equal(live, proof['stateNode']) if persisted
+                   else live == proof['stateNode'])
     require(route['projectRoot'] == proof['projectRoot'] and sha == proof['routeSha256']
-            and metadata == proof['metadataSha256'] and
-            node(os.fstat(fd)) == proof['stateNode'], 'install_identity_changed')
+            and metadata == proof['metadataSha256'] and stable_node, 'install_identity_changed')
     return route, build
 
 
@@ -174,7 +179,7 @@ def _repository(project, repository, main):
                 and repository['projectRoot']['ino'] == main['project']['ino'])
 
 
-def reference_targets(rows, row, proof):
+def reference_targets(rows, row, proof, *, completed):
     project = proof['projectRoot']
     require(row['targetRoot'] == row['projectRoot'] == project and row['kind'] == 'main'
             and row['inode'] == proof['projectNode'][1] and row['status'] in
@@ -197,8 +202,10 @@ def reference_targets(rows, row, proof):
             else:
                 require(entry == row, 'registry_changed')
         elif (entry['stateRoot'] == row['stateRoot'] or entry['targetRoot'] == project):
-            require(entry['status'] == 'detached' and entry['reason'] == 'released' and
-                    entry['stateRoot'] != row['stateRoot'], 'other_install')
+            retired = entry['kind'] == 'main' and entry['reason'] in ('missing', 'root_moved')
+            require(entry['status'] == 'detached' and entry['stateRoot'] != row['stateRoot'] and
+                    (entry['reason'] == 'released' or (retired and
+                     completed(entry['stateRoot'], project, inode=entry['inode']))), 'other_install')
     for target, identity in known.items():
         _parent, present = project_absence(path_value(target), identity)
         require(present is None, 'linked_checkout')
@@ -231,7 +238,47 @@ def _build_pointers(base, state, project):
         pass  # A selected/ready build can have had its exact pointer retired.
 
 
-def _other_installs(state, route):
+def _unpublished_prepare(fd):
+    """Recognize only the empty prefix left before the install writer stages route/store."""
+    before = os.fstat(fd)
+    with os.scandir(fd) as entries:
+        names = {entry.name for entry in islice(entries, 3)}
+    if names - {'laya-install.lock', 'runtime'}:
+        return False
+    lock = None
+    try:
+        if 'laya-install.lock' in names:
+            identity = file_info(fd, 'laya-install.lock', maximum=0)
+            require(identity is not None)
+            lock = os.open('laya-install.lock', FILE_FLAGS, dir_fd=fd)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise Hold('busy') from exc
+            current = file_info(fd, 'laya-install.lock', maximum=0)
+            require(current is not None and os.path.samestat(identity, os.fstat(lock)) and
+                    os.path.samestat(identity, current))
+        if 'runtime' in names:
+            runtime = os.open('runtime', DIR_FLAGS, dir_fd=fd)
+            try:
+                info = os.fstat(runtime)
+                current = named('runtime', fd=fd)
+                require(current is not None and info.st_uid == os.getuid() and info.st_mode & 0o077 == 0
+                        and info.st_dev == before.st_dev and os.path.samestat(info, current))
+                with os.scandir(runtime) as entries:
+                    if next(entries, None) is not None:
+                        return False
+            finally:
+                os.close(runtime)
+        with os.scandir(fd) as entries:
+            current_names = {entry.name for entry in islice(entries, 3)}
+        return before.st_ctime_ns == os.fstat(fd).st_ctime_ns and names == current_names
+    finally:
+        if lock is not None:
+            os.close(lock)
+
+
+def _other_installs(state, route, *, completed):
     from memvane.journal import api as journal
     with directory(state.parent, private=True) as parent:
         names = os.listdir(parent)
@@ -242,13 +289,17 @@ def _other_installs(state, route):
             other = state.parent / name
             with directory(other, private=True) as fd:
                 raw = read_file(fd, 'route.json')
-                require(raw is not None)
+                if raw is None:
+                    require(_unpublished_prepare(fd))
+                    continue
                 record = json_value(raw)
                 require(record['installId'] == name and record['schema'] == 'memvane-route-v4')
                 if (record['stateRoot'] == str(state) or record['storePath'] == route['storePath']
                         or record['storeIncarnation'] == route['storeIncarnation']):
                     raise Hold('other_install')
                 if record['projectRoot'] == route['projectRoot']:
+                    if completed(other, route['projectRoot']):
+                        continue
                     with journal.read_only_journals(time.monotonic() + .3):
                         previous = journal.inspect_journal(other / 'journal.sqlite')
                     require(previous['state'] == 'restored', 'other_install')
@@ -268,8 +319,8 @@ def _wakes(targets):
         require(not any(row['target'] in targets for row in view[key]), 'busy')
 
 
-def references(base, state, route, rows, row, proof):
-    targets = reference_targets(rows, row, proof)
-    _other_installs(state, route)
+def references(base, state, route, rows, row, proof, *, completed):
+    targets = reference_targets(rows, row, proof, completed=completed)
     _build_pointers(base, state, proof['projectRoot'])
+    _other_installs(state, route, completed=completed)
     _wakes(targets)

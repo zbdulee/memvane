@@ -10,11 +10,14 @@ from memvane.diagnostics import api as diagnostics
 from memvane.install import api as install_api
 from memvane.install import project_cleanup, project_cleanup_files
 from memvane.install.tests.support import InstallCase
+from memvane.install.types import InstallBlocked
 from memvane.journal import api as journal
 from memvane.registry import api as registry
 from memvane.runtime import api as runtime
 from memvane.vectorcache import api as vectorcache
 from tests.support.install_builder import build_install
+from tests.support.fake_provider import REVIEW_SHA
+from tests.support.project import make_project
 
 
 class ProjectCleanup(InstallCase):
@@ -139,6 +142,119 @@ class ProjectCleanup(InstallCase):
             with self.assertRaises(project_cleanup_files.Hold):
                 project_cleanup_files.read_file(fd, 'vector-cache/current.json')
 
+    def interrupt_rename(self, selected):
+        rename = project_cleanup.rename_noreplace
+
+        def interrupted(fd, source, target, **options):
+            rename(fd, source, target, **options)
+            if source == selected:
+                raise OSError(errno.EIO, 'synthetic interruption')
+        return interrupted
+
+    def test_return_after_journal_unlink_reports_interrupted_and_keeps_remaining_images(self):
+        parked = self.tmp / 'parked-after-purge'
+        self.project.rename(parked)
+        self.pass_after()
+        self.pass_after(60)
+        unlink = os.unlink
+
+        def returned(name, **options):
+            unlink(name, **options)
+            if os.fspath(name).endswith('-journal.sqlite'):
+                parked.rename(self.project)
+
+        with patch.object(project_cleanup.os, 'unlink', returned):
+            found = self.pass_after(86_340)
+        self.assertEqual((found['state'], found['completedAt']), ('interrupted', None), found)
+        self.assertTrue(self.project.is_dir())
+        held, = self.state.glob('.project-cleanup-*-store.sqlite')
+        intact = held.read_bytes()
+        self.assertEqual(self.pass_after(60)['reason'], 'purge_irreversible')
+        self.assertEqual(held.read_bytes(), intact)
+        self.assertFalse(self.installation.journal.exists())
+        self.project.rename(parked)
+        self.assertEqual(self.pass_after()['state'], 'interrupted')
+        self.assertEqual(self.pass_after(86_400)['state'], 'completed')
+
+    def test_regenerated_log_and_staged_log_do_not_block_intact_data_rollback(self):
+        diagnostics.emit('sync.profile', state_root=self.state)
+        previous = (self.state / 'events.jsonl').read_bytes()
+        parked = self.tmp / 'parked-log-collision'
+        self.project.rename(parked)
+        self.pass_after()
+        self.pass_after(60)
+        with patch.object(project_cleanup, 'rename_noreplace', self.interrupt_rename('store.sqlite')):
+            self.pass_after(86_340)
+        diagnostics.emit('sync.profile', outcome='new-log', state_root=self.state)
+        new = (self.state / 'events.jsonl').read_bytes()
+        self.assertNotEqual(new, previous)
+        parked.rename(self.project)
+        self.assertEqual(self.pass_after(60)['reason'], 'project_returned')
+        self.assertEqual(self.installation.select()['state'], 'candidate')
+        self.assertEqual((self.state / 'events.jsonl').read_bytes(), new)
+        kept, = self.state.glob('.project-cleanup-*-events.jsonl')
+        self.assertEqual(kept.read_bytes(), previous)
+
+    def test_boot_device_renumber_with_same_inodes_keeps_staged_rollback_possible(self):
+        cache = self.write_arena()
+        parked = self.tmp / 'parked-boot'
+        self.project.rename(parked)
+        self.pass_after()
+        self.pass_after(60)
+        with patch.object(project_cleanup, 'rename_noreplace', self.interrupt_rename('store.sqlite')):
+            self.pass_after(86_340)
+        path = project_cleanup._path(self.state.parent.parent) / (self.installation.install_id + '.json')
+        # The real writer produced this interrupted transaction. Simulate the
+        # APFS re-numbering by making its saved device different from the live one.
+        saved = json.loads(path.read_bytes())
+        for node in (saved['proof']['stateNode'], saved['proof']['projectNode'], saved['parent'],
+                     saved['transaction']['arena']['node']):
+            node[0] += 1
+        path.write_text(json.dumps(saved))
+        self.boot = 'b' * 32
+        parked.rename(self.project)
+        self.assertEqual(self.pass_after(60)['reason'], 'project_returned')
+        self.assertEqual(self.installation.select()['state'], 'candidate')
+        self.assertEqual(len(list(cache.iterdir())), 3)
+
+    def test_recreated_project_registers_normally_and_can_later_be_cleaned(self):
+        self.miss()
+        self.assertEqual(self.pass_after(86_340)['state'], 'completed')
+        recreated = make_project(self.home, name='fixture')
+        recreated.write_note('new.md', 'Another synthetic generation.\n')
+        recreated.commit()
+        current = build_install(self, recreated, install_id='e' * 32)
+        result = registry.after_setup('activate-index-origin', str(recreated.root), str(current.state),
+                                      {'status': 'selected', 'phase': 'selected'})
+        self.assertEqual(result['status'], 'registered')
+        rows = {row['installId']: row for row in registry.snapshot(reconcile=False)['rows'] if row['kind'] == 'main'}
+        self.assertEqual(rows[self.installation.install_id]['status'], 'detached')
+        self.assertEqual(rows[current.install_id]['status'], 'active')
+        shutil.rmtree(recreated.root)
+        for delta in (0, 60, 86_340):
+            self.wall += delta
+            self.tick += delta
+            self.owner.run()
+        records = {row['installId']: row for row in install_api.project_cleanup_status()['installs']}
+        self.assertEqual(records[current.install_id]['state'], 'completed')
+
+    def test_real_failed_prepare_before_route_does_not_block_another_install(self):
+        other = make_project(self.home, name='other', dirname='other-project')
+        candidate = self.install(install_id='f' * 32, fixture=other)
+        plugin = Path(project_cleanup.__file__).resolve().parents[2]
+        with self.assertRaisesRegex(InstallBlocked, 'reviewed_origin_plan_changed'):
+            install_api.prepare_fresh_wiki_origin(
+                project_root=str(other.root), plugin_root=str(plugin), state_root=str(candidate.state),
+                expected_proposal_sha256='0' * 64, install_id=candidate.install_id,
+                accepted_provider_sha256=REVIEW_SHA, dimension=candidate.provider.dimension,
+                provider=candidate.provider)
+        self.assertEqual({path.name for path in candidate.state.iterdir()}, {'laya-install.lock', 'runtime'})
+        self.miss()
+        with install_api.install_lock(candidate.state):
+            self.assertEqual(self.pass_after(86_340)['reason'], 'busy')
+        self.assertEqual(self.pass_after(60)['state'], 'completed')
+        self.assertTrue(candidate.state.is_dir())
+
     def test_existing_tombstone_starts_fresh_and_only_known_install_files_leave(self):
         diagnostics.emit('sync.profile', state_root=self.state)
         keep = self.state / 'unknown.bin'
@@ -249,11 +365,12 @@ class ProjectCleanup(InstallCase):
 
         def interrupted(name, **kwargs):
             original(name, **kwargs)
-            if name.endswith('-journal.sqlite'):
+            if os.fspath(name).endswith('-journal.sqlite'):
                 raise OSError(errno.EIO, 'interrupted after unlink')
 
         with patch.object(project_cleanup.os, 'unlink', interrupted):
             self.assertNotEqual(self.pass_after(86_340)['state'], 'completed')
+        self.assertFalse(any(self.state.glob('.project-cleanup-*-journal.sqlite')))
         done = self.pass_after(60)
         self.assertEqual(done['state'], 'completed')
         self.assertEqual(self.pass_after(120), done)

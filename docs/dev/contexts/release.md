@@ -42,7 +42,7 @@
 
 프로젝트 전용 색인 정리는 `<state base>/auto-context/project-cleanup/<installId>.json`에 관측·실행 의도·완료 영수증을 기록한다. 비공개 `memvane-project-cleanup-v1`은 관측과 DB 범위 거래를 읽으며 `memvane-project-cleanup-v2` 거래는 `arena` 범위와 설치 전용 cache 이미지까지 담을 수 있다. v2에서 분리한 arena 파일은 증명된 `vector-cache/` 디렉터리 안에 `.project-cleanup-<token>-<file>` 이름으로 유지한다. cache 밖의 파일도 원래 디렉터리 안에서 같은 이름 규칙을 쓴다. 8e52ee43의 v1 전용 loader는 v2를 거절하고, 현 loader는 진행 중인 v1 거래와 완료 영수증을 기존 범위대로 읽는다. 다른 1.x 수동 정리의 `.removing-*`, 기존 `stateFormat` 2·잠금·wake 계약은 유지한다.
 
-resident service가 기록하고 `install.api.project_cleanup_status`가 읽는다. `vectorCache`의 `not_checked`는 관측 중이거나 v1 영수증인 행, `absent`는 거래의 cache 조사에서 대상이 없던 행, `preserved`는 cache 증거나 예산이 부족해 범위에서 제외한 행, `included`는 실행 의도에 arena 이미지가 남은 행, `removed`는 검증된 세 파일까지 완료한 영수증이다. 알 수 없는 실행 의도와 파일은 보존한다.
+resident service가 기록하고 `install.api.project_cleanup_status`가 읽는다. 파일 삭제 단계인 `purging`과 보류된 `interrupted`는 조회에서 `interrupted`로 표시한다. 완료 파일의 부재가 증명되기 전에는 `completedAt`을 쓰지 않는다. `purge_irreversible`은 복원에 필요한 DB 이미지가 이미 제거되어 원래 이름으로 복구할 수 없는 경우다. `registry_pending`은 기존 레지스트리 관측이 분리 조건을 입증할 때까지 보존하는 경우다. `vectorCache`의 `not_checked`는 관측 중이거나 v1 영수증인 행, `absent`는 거래의 cache 조사에서 대상이 없던 행, `preserved`는 cache 증거나 예산이 부족해 범위에서 제외한 행, `included`는 실행 의도에 arena 이미지가 남은 행, `removed`는 검증된 세 파일까지 완료한 영수증이다. 알 수 없는 실행 의도와 파일은 보존한다.
 
 임베딩 정체성(모델·토크나이저·chunker·차원·pooling·정규화·최대 토큰 길이·질의 및 문서 템플릿·context 여유)이 바뀌면 재빌드가 필요하다. 실행 방식만 바뀌면 백그라운드 sync owner가 정체성을 확인하고 재봉인한다.
 

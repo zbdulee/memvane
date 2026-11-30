@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextlib import ExitStack, nullcontext
-from functools import lru_cache
+from functools import lru_cache, partial
 import math
 import os
 from pathlib import Path
@@ -18,10 +18,11 @@ from memvane.install.locks import install_lock
 from memvane.install.project_cleanup_files import (
     DIGEST, FILES, HASH_BYTES, INSTALL_ID, Hold, arena_inventory, arena_paths,
     cache_directory, cache_recheck, check_image, cleanup_targets, directory,
-    events_owner, file_info, has, holding, inventory, json_value, named, named_image,
+    events_owner, file_info, has, holding, inventory, json_value, named, named_image, node,
     read_file, rename_noreplace, require, same_directory, write_record,
 )
 from memvane.kernel.memvane_paths import STATE_FORMAT, state_base
+from memvane.kernel.persistent_identity import persistent_node_equal
 
 SCHEMA = 'memvane-project-cleanup-v1'
 ARENA_SCHEMA = 'memvane-project-cleanup-v2'
@@ -35,7 +36,8 @@ RESET = ('project_returned', 'project_replaced', 'project_moved', 'project_paren
 BUSY = ('busy', 'install_busy', 'initial_build_busy', 'reader_lifetime_busy')
 FAILURES = (OSError, ValueError, RuntimeError, sqlite3.Error, TypeError, KeyError, AttributeError)
 KNOWN = (*WAITING, *RESET, 'busy', 'other_install', 'linked_checkout', 'live_build',
-         'build_unproved', 'evidence_incomplete', 'wake_evidence_unavailable',
+         'build_unproved', 'evidence_incomplete', 'wake_evidence_unavailable', 'registry_pending',
+         'purge_irreversible',
          'install_file_changed', 'unsafe_install_file', 'image_budget_exceeded', 'removed')
 
 
@@ -76,7 +78,7 @@ def _load(fd, install_id):
             and value['reason'] in KNOWN)
     project = evidence.path_value(value['projectRoot'])
     phase = value['phase']
-    require(phase in ('tracking', 'staging', 'purging', 'completed'))
+    require(phase in ('tracking', 'staging', 'purging', 'interrupted', 'completed'))
     anchor = value['clock']
     if anchor is not None:
         require(isinstance(anchor, dict) and set(anchor) ==
@@ -135,9 +137,11 @@ def _load(fd, install_id):
 
 
 def _public(record):
-    anchor = record['clock']
     reason = record['reason']
-    state = ('completed' if record['phase'] == 'completed' else
+    anchor = None if reason in RESET else record['clock']
+    phase = record['phase']
+    state = ('completed' if phase == 'completed' else
+             'interrupted' if phase in ('purging', 'interrupted') else
              'observing' if reason == 'first_missing' else
              'scheduled' if reason == 'grace_period' else 'preserved')
     arena = (record['transaction'] or {}).get('arena', {})
@@ -216,6 +220,59 @@ def _reason(error):
     return code if code in KNOWN else 'evidence_incomplete'
 
 
+def _critical(key):
+    return key.startswith(('store.sqlite', 'journal.sqlite'))
+
+
+def _completed_predecessor(base, state, project, *, inode=None):
+    """Retired install proof for reference census; never repairs a registry row."""
+    state = Path(state)
+    try:
+        require(state.parent == base / 'installs' and _hex(state.name, INSTALL_ID))
+        with directory(_path(base), private=True) as fd:
+            receipt = _load(fd, state.name)
+        require(receipt is not None and receipt['phase'] == 'completed' and
+                receipt['projectRoot'] == project and
+                (inode is None or receipt['proof']['projectNode'][1] == inode))
+        with directory(state, private=True) as fd:
+            evidence.metadata_matches(state, fd, receipt['proof'], persisted=True)
+            token = receipt['transaction']['token']
+            return not any(has(fd, name) or has(fd, holding(token, name))
+                           for name in FILES if _critical(name))
+    except FAILURES:
+        return False
+
+
+def _rebind_after_boot(state, fd, project, record):
+    """Keep an existing intent with inode/manifest evidence across a renumbered device."""
+    proof = record['proof']
+    evidence.metadata_matches(state, fd, proof, persisted=True)
+    current_state = node(os.fstat(fd))
+    previous_dev = proof['stateNode'][0]
+    with directory(project.parent) as parent_fd:
+        current_parent = node(os.fstat(parent_fd))
+        require(persistent_node_equal(record['parent'], current_parent) and
+                same_directory(parent_fd, project.parent), 'project_parent_changed')
+    project_dev = proof['projectNode'][0]
+    expected_dev = current_state[0] if project_dev == previous_dev else project_dev
+    require(current_parent[0] == expected_dev, 'project_parent_changed')
+    arena = record['transaction'].get('arena', {})
+    if 'node' in arena:
+        with cache_directory(fd) as cache_fd:
+            require(cache_fd is not None, 'install_file_changed')
+            current_cache = node(os.fstat(cache_fd))
+            require(persistent_node_equal(arena['node'], current_cache), 'install_file_changed')
+            cache_recheck(fd, cache_fd, current_cache)
+        arena['node'] = current_cache
+    proof['stateNode'] = current_state
+    proof['projectNode'][0] = expected_dev
+    for _, identity in proof['worktrees']:
+        if identity[0] == previous_dev:
+            identity[0] = current_state[0]
+    record['parent'] = current_parent
+    record['clock'] = None
+
+
 class Maintenance:
     """A bounded resident tick. Only the live service owner wires this instance."""
 
@@ -242,6 +299,9 @@ class Maintenance:
                 layout = ('{"stateFormat":%d}\n' % STATE_FORMAT).encode('ascii')
                 require(read_file(fd, 'layout.json') == layout)
             view = registry.snapshot(reconcile=False)
+            if view['status'] == 'ok' and _number(wall := self.clock()[1]):
+                registry.reconcile(now=wall, worktrees=False, backfill_page=0)
+                view = registry.snapshot(reconcile=False)
             rows = view['rows']
             require(view['status'] == 'ok' and len(rows) < evidence.MAX_REGISTRY_ROWS)
             candidates = sorted((row for row in rows if row['kind'] == 'main' and
@@ -254,7 +314,8 @@ class Maintenance:
             for row in next_rows[:8]:
                 self.cursor = row['installId']
                 try:
-                    self._candidate(base, rows, row)
+                    if self._candidate(base, rows, row):
+                        break  # At most one hash/stage/purge or rollback attempt per resident tick.
                 except FAILURES:
                     # An unreadable record or namespace freezes only that install.
                     continue
@@ -288,6 +349,7 @@ class Maintenance:
                       'parent': None, 'proof': None, 'transaction': None, 'completedAt': None}
         if record['phase'] == 'completed':
             return
+        heavy = rebinding = False
         with directory(path, private=True, create=True) as records:
             def save():
                 self._assert_owner()
@@ -303,9 +365,17 @@ class Maintenance:
                                                  'install_identity_changed', 'project_moved'),
                         record['reason'])
                 now = self.clock()
-                require(record['clock'] is None or record['clock']['boot'] == now[0],
-                        'clock_unproved')
                 with directory(state, private=True) as fd:
+                    anchor, proof = record['clock'], record['proof']
+                    new_boot = anchor is not None and anchor['boot'] != now[0]
+                    unanchored_device_change = (anchor is None and record['transaction'] is not None and
+                                                proof['stateNode'][0] != os.fstat(fd).st_dev)
+                    if new_boot or unanchored_device_change:
+                        require(record['transaction'] is not None and isinstance(now[0], str) and now[0],
+                                'clock_unproved')
+                        rebinding = True
+                        _rebind_after_boot(state, fd, project, record)
+                        rebinding = False
                     if record['proof'] is None:
                         record['proof'] = evidence.prove(state, fd, row)
                     proof = record['proof']
@@ -314,6 +384,7 @@ class Maintenance:
                     if present:
                         record['clock'] = None
                         if record['transaction'] is not None:
+                            heavy = True
                             self._restore(state, fd, record, save)
                         raise Hold(present)
                     record['parent'] = parent
@@ -321,20 +392,25 @@ class Maintenance:
                     _, present = evidence.project_absence(project, proof['projectNode'],
                                                           parent=parent, census=True)
                     require(present is None, present)
-                    evidence.reference_targets(rows, row, proof)
+                    evidence.reference_targets(rows, row, proof,
+                                               completed=partial(_completed_predecessor, base))
                     if _advance(record, now):
+                        heavy = True
                         self._execute(base, state, fd, project, row, record, save, now)
             except FAILURES as exc:
                 if record['phase'] == 'completed':
                     record['phase'] = 'purging'
                     record['completedAt'] = None
+                if record['phase'] == 'purging' or str(exc) == 'purge_irreversible':
+                    record['phase'] = 'interrupted'
                 record['reason'] = _reason(exc)
-                if record['reason'] in RESET:
+                if record['reason'] in RESET and not rebinding:
                     record['clock'] = None
                 if record['reason'] == 'clock_unproved' and record['phase'] == 'tracking':
                     record['proof'] = None
                     record['parent'] = None
             save()
+        return heavy
 
     def _final_proof(self, state, fd, project, record, *, census=False):
         self._assert_owner()
@@ -368,7 +444,9 @@ class Maintenance:
         require(len(candidates) == 1 and all(candidates[0][key] == row[key] for key in
                 ('projectRoot', 'stateRoot', 'inode', 'incarnation')), 'registry_changed')
         current = candidates[0]
-        evidence.references(base, state, route, latest['rows'], current, proof)
+        require(current['status'] == 'detached' and current['reason'] == 'missing', 'registry_pending')
+        evidence.references(base, state, route, latest['rows'], current, proof,
+                            completed=partial(_completed_predecessor, base))
         return current
 
     def _execute(self, base, state, fd, project, row, record, save, now):
@@ -412,6 +490,7 @@ class Maintenance:
                     cache_recheck(fd, cache_fd, expected_cache)
 
                 self._stage(targets, record, recheck)
+                stamps = self._staged_images(targets, record, purging=record['phase'] != 'staging')
                 self._final_proof(state, fd, project, record, census=True)
                 self._reference_check(base, state, route, row, record['proof'])
                 self._final_proof(state, fd, project, record)
@@ -419,13 +498,18 @@ class Maintenance:
                 if record['phase'] != 'purging':
                     record['phase'] = 'purging'
                     save()
-                stamps = self._staged_images(targets, record, purging=True)
                 self._purge(targets, record, save, stamps, recheck, store=False)
             # The sync owner's final validation requires its inode still named.
             # No released writer can open the canonical store: all source names
             # are absent, while install/build/reader/events exclusions stay held.
             self._purge(targets, record, save, stamps, recheck, store=True)
-            recheck()
+            # A return after the last durable unlink cannot undo the actual
+            # effect. Finish its receipt without another destructive step.
+            self._assert_owner()
+            require(same_directory(fd, state), 'install_identity_changed')
+            cache_recheck(fd, cache_fd, expected_cache)
+            require(not any(has(parent, name) or has(parent, holding(transaction['token'], name))
+                            for _, parent, name in targets), 'install_file_changed')
             record['phase'] = 'completed'
             record['reason'] = 'removed'
             record['completedAt'] = now[1]
@@ -451,7 +535,6 @@ class Maintenance:
                 rename_noreplace(fd, name, aside)
                 os.fsync(fd)
                 named_image(fd, aside, images[key], moved=True)
-        self._staged_images(targets, record, purging=False)
 
     def _staged_images(self, targets, record, *, purging):
         transaction = record['transaction']
@@ -490,43 +573,73 @@ class Maintenance:
             save()
 
     def _restore(self, state, fd, record, save):
-        # Before the first unlink, a returning directory can have its
-        # unchanged images put back. A collided or edited image stays held.
+        # A returning project gets the entire intact SQLite image back. Logs
+        # and the derived arena can collide with older writers independently.
         transaction = record['transaction']
-        if transaction['purged']:
-            return
         from memvane.journal import api as journal
         from memvane.runtime import api as runtime
         with install_lock(state), journal.build_owner(state) as built:
             require(built, 'busy')
             queue = self._queue(state, fd, transaction)
-            require(queue is not None, 'install_file_changed')
+            require(queue is not None, 'purge_irreversible')
             with runtime.sync_owner(queue, recheck_queue=lambda: self._queue(state, fd, transaction)) as owner:
                 require(owner is not None, 'busy')
-                expected_cache = transaction.get('arena', {}).get('node')
-                cache = cache_directory(fd, expected=expected_cache) if expected_cache else nullcontext(None)
-                with journal.reader_lifetime(state.name, exclusive=True), events_owner(fd), cache as cache_fd:
+                with journal.reader_lifetime(state.name, exclusive=True), events_owner(fd):
                     evidence.metadata_matches(state, fd, record['proof'])
                     token, images = transaction['token'], transaction['files']
-                    staged_names = []
-                    for key, parent, name in cleanup_targets(transaction, fd, cache_fd):
+                    staged = {}
+                    for name in (name for name in FILES if _critical(name)):
                         aside = holding(token, name)
-                        live, staged = has(parent, name), has(parent, aside)
-                        if key not in images:
-                            require(not live and not staged, 'install_file_changed')
+                        live, held = has(fd, name), has(fd, aside)
+                        if name not in images:
+                            require(not live and not held, 'install_file_changed')
                             continue
-                        require(live != staged, 'install_file_changed')
-                        if staged:
-                            stamp = check_image(parent, aside, images[key], moved=True)
-                            staged_names.append((key, parent, name, stamp))
-                    for key, parent, name, stamp in staged_names:
+                        missing = 'purge_irreversible' if record['phase'] != 'staging' else 'install_file_changed'
+                        require(live or held, missing)
+                        require(not (live and held), 'install_file_changed')
+                        stamp = check_image(fd, aside if held else name, images[name], moved=True)
+                        if held:
+                            staged[name] = stamp
+                    for name, stamp in staged.items():
+                        self._assert_owner()
+                        require(same_directory(fd, state), 'install_identity_changed')
                         aside = holding(token, name)
-                        cache_recheck(fd, cache_fd, expected_cache)
-                        require(named_image(parent, aside, images[key], moved=True) == stamp,
+                        require(named_image(fd, aside, images[name], moved=True) == stamp,
                                 'install_file_changed')
-                        rename_noreplace(parent, aside, name)
-                        os.fsync(parent)
+                        rename_noreplace(fd, aside, name)
+                        os.fsync(fd)
+                    self._restore_derived(state, fd, transaction)
                     record['transaction'] = None
                     record['schema'] = SCHEMA
                     record['phase'] = 'tracking'
                     save()
+
+    def _restore_derived(self, state, fd, transaction):
+        token, images = transaction['token'], transaction['files']
+        expected_cache = transaction.get('arena', {}).get('node')
+        with ExitStack() as stack:
+            cache_fd = None
+            if expected_cache is not None:
+                try:
+                    cache_fd = stack.enter_context(cache_directory(fd, expected=expected_cache))
+                except (OSError, ValueError):
+                    pass  # A moved cache cannot prevent reattachment of intact database files.
+            scope = transaction if cache_fd is not None else {}
+            for key, parent, name in cleanup_targets(scope, fd, cache_fd):
+                if _critical(key) or key not in images:
+                    continue
+                aside = holding(token, name)
+                try:
+                    if has(parent, name) or not has(parent, aside):
+                        continue  # Leave both the regenerated file and the staged image intact.
+                    stamp = check_image(parent, aside, images[key], moved=True)
+                    self._assert_owner()
+                    require(same_directory(fd, state), 'install_identity_changed')
+                    if parent == cache_fd:
+                        cache_recheck(fd, cache_fd, expected_cache)
+                    require(named_image(parent, aside, images[key], moved=True) == stamp,
+                            'install_file_changed')
+                    rename_noreplace(parent, aside, name)
+                    os.fsync(parent)
+                except (OSError, ValueError):
+                    continue  # The derived image stays held when its name or bytes cannot be reused.

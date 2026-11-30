@@ -46,7 +46,13 @@ resident service가 소유한 유지보수에서 원래 프로젝트의 직접 �
 
 선택 완료 journal·ledger·build와 store의 소유·바인딩을 대조한 뒤 install, build, sync, reader lifetime, events lock을 비대기로 잡는다. 정확히 일치하는 완료 빌드 포인터만 기존 보관 절차로 퇴역시킨다. 파일 목록에는 설치 루트의 `store.sqlite`, `journal.sqlite`, 해당 SQLite 보조 파일, `events.jsonl`과 두 회전본이 있다. 설치의 `vector-cache/`에 같은 store가 소유한 활성 arena 파일 세 개만 있고 manifest와 두 헤더의 형식·정체성이 일치하면 같은 거래에 포함한다. 근거가 부족한 arena나 알 수 없는 파일이 섞인 캐시는 보존한다.
 
-파일 합계 상한은 512 MiB다. UID 공유 sync owner와 reader·events 잠금 아래 원래 이미지, 격리 이미지와 삭제 직전 파일을 SHA-256으로 대조하므로 한 거래가 잠금을 보유하며 읽는 양을 제한한다. DB·로그가 상한 안에 들고 arena를 더했을 때 초과하면 arena를 보존한다. 처리 파일은 inode·정체성·바이트를 대조해 이름을 분리한 뒤 제거한다. 프로젝트 원문·위키, 학습, 공유 런타임·캐시, 기타 파일은 보존한다. `install.api.project_cleanup_status`는 소실 관측, 예약, 보존과 영수증이 있는 완료를 읽기 전용으로 노출한다. `vectorCache=removed`는 확인한 세 arena 파일의 제거까지 완료한 영수증을 뜻한다.
+파일 합계 상한은 512 MiB다. UID 공유 sync owner와 reader·events 잠금 아래 원래 이미지를 봉인하고 이동 전후에 SHA-256을 대조하므로 한 거래가 잠금을 보유하며 읽는 양을 제한한다. 한 resident tick에서 해시·격리·삭제 또는 복원에 들어가는 설치는 최대 한 개다. DB·로그가 상한 안에 들고 arena를 더했을 때 초과하면 arena를 보존한다. 프로젝트 원문·위키, 학습, 공유 런타임·캐시, 기타 파일은 보존한다.
+
+삭제 전에 기존 레지스트리 reconcile이 해당 선택을 `detached/missing`으로 관측해야 한다. 같은 경로의 이전 설치는 완료 영수증, 일치하는 설치 증거, DB 이름의 실제 부재를 확인한 경우 정리의 공유 참조로 세지 않는다. 다른 설치에 있는 빈 준비 폴더는 기존 install lock을 검사해 진행 중인 작업과 구분한다.
+
+삭제 단계 전에 원래 경로가 복귀하면 온전한 SQLite 이미지 전체를 복구한다. 구버전 writer가 먼저 만든 로그와 격리 로그가 충돌하면 둘을 보존하고 DB·저널을 복구한다. 필수 이미지가 삭제된 뒤 경로가 돌아오면 추가 삭제를 중단하고 남은 이미지와 정리 의도를 유지한다. 새 부팅에서 설치 manifest·디렉터리 inode와 프로젝트 부모가 일치하면 분리된 거래의 장치 번호를 재검증한다. 경로가 다시 없으면 새 관측으로 24시간을 센다.
+
+`install.api.project_cleanup_status`는 소실 관측, 예약, 보존, 삭제 단계 미완료(`interrupted`)와 영수증이 있는 완료를 읽기 전용으로 노출한다. `vectorCache=removed`는 확인한 세 arena 파일의 제거까지 완료한 영수증을 뜻한다.
 
 ## 온보딩 use case
 
