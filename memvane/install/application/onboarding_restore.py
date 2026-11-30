@@ -22,12 +22,11 @@ _POINTER_NAMES = ('route.json', 'selection.json')
 
 
 def foreign_pointers(project):
-    """``{name: sha256}`` of project pointers that name an install missing here, else None.
+    """``{name: sha256}`` of project pointers to an unavailable install, else None.
 
-    Only a route the hook classifies ``legacy``/``foreign_install`` (B5)
-    qualifies, and only when every present pointer is a 1.x record naming one
-    install whose state root does not exist on this machine. A pointer of a
-    live install, of another major or of an unreadable shape never does.
+    Every pointer must identify the same 1.x install. A local install
+    additionally needs a cleanup receipt tied to the original root and the
+    exact route bytes. This includes resuming after removing just the route.
     """
     from memvane.journal.api import select_route
     from memvane.kernel import memvane_paths
@@ -36,9 +35,10 @@ def foreign_pointers(project):
     from memvane.route.types import MAX_RECORD_BYTES, SCHEMA_V4, SELECTION_SCHEMA_V1
     auto = project_dir.folder(project)
     decision = select_route(str(project), action='update')
-    if decision.get('state') != 'legacy' or decision.get('reason') != 'foreign_install':
+    foreign = (decision.get('state'), decision.get('reason')) == ('legacy', 'foreign_install')
+    if not foreign and decision.get('reason') != 'selection_route_missing':
         return None
-    found, installs = {}, set()
+    found, records = {}, {}
     for name, schema in zip(_POINTER_NAMES, (SCHEMA_V4, SELECTION_SCHEMA_V1)):
         path = auto / name
         if not os.path.lexists(path):
@@ -59,14 +59,30 @@ def foreign_pointers(project):
                     return None
             except ValueError:
                 return None
-            if not isinstance(state_root, str) or (os.path.isabs(state_root)
-                                                   and os.path.lexists(state_root)):
+            if not isinstance(state_root, str):
                 return None
-        if os.path.lexists(memvane_paths.install_root(record['installId'])):
-            return None
-        installs.add(record['installId'])
+            if (os.path.isabs(state_root) and os.path.lexists(state_root)
+                    and state_root != str(memvane_paths.install_root(record['installId']))):
+                return None
+        records[name] = record
         found[name] = hashlib.sha256(raw).hexdigest()
-    return found if len(installs) == 1 else None
+    installs = {record['installId'] for record in records.values()}
+    if len(installs) != 1:
+        return None
+    install_id, = installs
+    if not os.path.lexists(memvane_paths.install_root(install_id)):
+        return found if foreign else None
+    if any(record.get('projectRoot') != str(project) for record in records.values()):
+        return None
+    route_sha = found.get('route.json')
+    marker = records.get('selection.json')
+    if marker is not None:
+        if (set(marker) != {'schema', 'projectRoot', 'installId', 'routeSha256'}
+                or (route_sha is not None and marker['routeSha256'] != route_sha)):
+            return None
+        route_sha = marker['routeSha256']
+    from memvane.install.project_cleanup import retired_project_route
+    return found if retired_project_route(project, install_id, route_sha) else None
 
 
 def _retire_foreign_pointer(path):

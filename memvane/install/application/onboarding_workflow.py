@@ -111,8 +111,9 @@ def plan_fresh_wiki_origin(project_root, *, _bound_marker=False):
     installer builds a separate private generation from the canonical wiki
     root. No QMD database is read, copied, or selected. A project route or
     selection marker refuses (``project_selection_already_exists``) unless
-    it names an install that does not exist on this machine; the plan then
-    lists those pointers (``replacesForeignPointers``) and prepare removes them.
+    it names a missing foreign install or a local install conclusively retired
+    by project cleanup. The plan lists those pointers
+    (``replacesForeignPointers``), and prepare removes them.
     """
     from memvane.settings import api as config
     from memvane.route.api import (multi_settings_supported as _multi_settings_supported,

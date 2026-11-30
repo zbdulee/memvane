@@ -224,21 +224,45 @@ def _critical(key):
     return key.startswith(('store.sqlite', 'journal.sqlite'))
 
 
-def _completed_predecessor(base, state, project, *, inode=None):
-    """Retired install proof for reference census; never repairs a registry row."""
+def _retired_predecessor(base, state, project, *, inode=None, route_sha=None):
+    """Prove that a previous install has completed or irreversibly begun removal."""
     state = Path(state)
     try:
         require(state.parent == base / 'installs' and _hex(state.name, INSTALL_ID))
         with directory(_path(base), private=True) as fd:
             receipt = _load(fd, state.name)
-        require(receipt is not None and receipt['phase'] == 'completed' and
+        require(receipt is not None and receipt['phase'] in ('completed', 'interrupted') and
                 receipt['projectRoot'] == project and
-                (inode is None or receipt['proof']['projectNode'][1] == inode))
+                (inode is None or receipt['proof']['projectNode'][1] == inode) and
+                (route_sha is None or receipt['proof']['routeSha256'] == route_sha))
         with directory(state, private=True) as fd:
             evidence.metadata_matches(state, fd, receipt['proof'], persisted=True)
-            token = receipt['transaction']['token']
-            return not any(has(fd, name) or has(fd, holding(token, name))
-                           for name in FILES if _critical(name))
+            transaction = receipt['transaction']
+
+            def missing(name):
+                return not has(fd, name) and not has(fd, holding(transaction['token'], name))
+
+            if receipt['phase'] == 'completed':
+                return all(missing(name) for name in FILES if _critical(name))
+            # The canonical route stays unavailable while an acknowledged
+            # missing SQLite image makes the old staged selection unrestorable.
+            ordered = (*FILES[:-1], *arena_paths(transaction.get('arena')), FILES[-1])
+            written = [name for name in ordered if name in transaction['files']]
+            deleted = transaction['purged'] + (receipt['reason'] == 'purge_irreversible')
+            return (not has(fd, 'store.sqlite') and
+                    any(_critical(name) and missing(name) for name in written[:deleted]))
+    except FAILURES:
+        return False
+
+
+def retired_project_route(project, install_id, route_sha):
+    """Allow only the exact returned project's old route to be replaced by setup."""
+    try:
+        require(_hex(install_id, INSTALL_ID) and _hex(route_sha, DIGEST))
+        base = _base()
+        with directory(project) as fd:
+            return _retired_predecessor(base, base / 'installs' / install_id, str(project),
+                                        inode=os.fstat(fd).st_ino, route_sha=route_sha)
     except FAILURES:
         return False
 
@@ -392,11 +416,18 @@ class Maintenance:
                     _, present = evidence.project_absence(project, proof['projectNode'],
                                                           parent=parent, census=True)
                     require(present is None, present)
-                    evidence.reference_targets(rows, row, proof,
-                                               completed=partial(_completed_predecessor, base))
-                    if _advance(record, now):
-                        heavy = True
-                        self._execute(base, state, fd, project, row, record, save, now)
+                    try:
+                        evidence.reference_targets(rows, row, proof,
+                                                   completed=partial(_retired_predecessor, base))
+                        if _advance(record, now):
+                            heavy = True
+                            self._execute(base, state, fd, project, row, record, save, now)
+                    except evidence.LinkedCheckoutReturned:
+                        record['clock'] = None
+                        if record['transaction'] is not None:
+                            heavy = True
+                            self._restore(state, fd, record, save)
+                        raise
             except FAILURES as exc:
                 if record['phase'] == 'completed':
                     record['phase'] = 'purging'
@@ -446,7 +477,7 @@ class Maintenance:
         current = candidates[0]
         require(current['status'] == 'detached' and current['reason'] == 'missing', 'registry_pending')
         evidence.references(base, state, route, latest['rows'], current, proof,
-                            completed=partial(_completed_predecessor, base))
+                            completed=partial(_retired_predecessor, base))
         return current
 
     def _execute(self, base, state, fd, project, row, record, save, now):
@@ -489,6 +520,10 @@ class Maintenance:
                     self._final_proof(state, fd, project, record)
                     cache_recheck(fd, cache_fd, expected_cache)
 
+                def recheck_purge():
+                    self._reference_check(base, state, route, row, record['proof'])
+                    recheck()
+
                 self._stage(targets, record, recheck)
                 stamps = self._staged_images(targets, record, purging=record['phase'] != 'staging')
                 self._final_proof(state, fd, project, record, census=True)
@@ -498,11 +533,11 @@ class Maintenance:
                 if record['phase'] != 'purging':
                     record['phase'] = 'purging'
                     save()
-                self._purge(targets, record, save, stamps, recheck, store=False)
+                self._purge(targets, record, save, stamps, recheck_purge, store=False)
             # The sync owner's final validation requires its inode still named.
             # No released writer can open the canonical store: all source names
             # are absent, while install/build/reader/events exclusions stay held.
-            self._purge(targets, record, save, stamps, recheck, store=True)
+            self._purge(targets, record, save, stamps, recheck_purge, store=True)
             # A return after the last durable unlink cannot undo the actual
             # effect. Finish its receipt without another destructive step.
             self._assert_owner()

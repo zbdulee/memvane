@@ -179,6 +179,10 @@ def _repository(project, repository, main):
                 and repository['projectRoot']['ino'] == main['project']['ino'])
 
 
+class LinkedCheckoutReturned(Hold):
+    """The same installation's known checkout is live again."""
+
+
 def reference_targets(rows, row, proof, *, completed):
     project = proof['projectRoot']
     require(row['targetRoot'] == row['projectRoot'] == project and row['kind'] == 'main'
@@ -197,7 +201,11 @@ def reference_targets(rows, row, proof, *, completed):
                     # Registry-only historical rows have no trustworthy device
                     # identity. Their original parent must still be reachable.
                     with directory(target.parent) as fd:
-                        require(named(target.name, fd=fd) is None, 'linked_checkout')
+                        live = named(target.name, fd=fd)
+                        if (live is not None and stat.S_ISDIR(live.st_mode) and
+                                live.st_uid == os.getuid() and live.st_ino == entry['inode']):
+                            raise LinkedCheckoutReturned('linked_checkout')
+                        require(live is None, 'linked_checkout')
                     continue
             else:
                 require(entry == row, 'registry_changed')
@@ -208,6 +216,8 @@ def reference_targets(rows, row, proof, *, completed):
                      completed(entry['stateRoot'], project, inode=entry['inode']))), 'other_install')
     for target, identity in known.items():
         _parent, present = project_absence(path_value(target), identity)
+        if present == 'project_returned':
+            raise LinkedCheckoutReturned('linked_checkout')
         require(present is None, 'linked_checkout')
     return targets
 

@@ -172,9 +172,30 @@ class ProjectCleanup(InstallCase):
         self.assertEqual(self.pass_after(60)['reason'], 'purge_irreversible')
         self.assertEqual(held.read_bytes(), intact)
         self.assertFalse(self.installation.journal.exists())
+        pointers = self.pointers()
+        self.assertEqual(set(pointers), {'route.json', 'selection.json'})
+        plan = install_api.plan_fresh_wiki_origin(self.project)
+        self.assertEqual(set(plan['replacesForeignPointers']), set(pointers))
+        self.assertEqual(self.pointers(), pointers)
         self.project.rename(parked)
         self.assertEqual(self.pass_after()['state'], 'interrupted')
         self.assertEqual(self.pass_after(86_400)['state'], 'completed')
+
+    def test_returned_original_project_can_select_a_new_install_after_cleanup(self):
+        parked = self.tmp / 'parked-until-complete'
+        self.project.rename(parked)
+        self.pass_after()
+        self.pass_after(60)
+        self.assertEqual(self.pass_after(86_340)['state'], 'completed')
+        parked.rename(self.project)
+
+        current = build_install(self, self.fixture, install_id='e' * 32)
+        self.assertEqual(current.select()['storePath'], str(current.store_path))
+        self.assertEqual(registry.after_setup(
+            'activate-index-origin', str(self.project), str(current.state),
+            {'status': 'selected', 'phase': 'selected'})['status'], 'registered')
+        self.assertFalse(self.installation.store_path.exists())
+        self.assertTrue((self.project / 'notes.md').exists())
 
     def test_regenerated_log_and_staged_log_do_not_block_intact_data_rollback(self):
         diagnostics.emit('sync.profile', state_root=self.state)
@@ -408,6 +429,31 @@ class ProjectCleanup(InstallCase):
         held = self.pass_after(86_400)
         self.assertEqual((held['state'], held['reason']), ('preserved', 'linked_checkout'))
         self.assertTrue(self.installation.store_path.exists())
+
+    def test_linked_checkout_returning_at_purge_restores_the_database(self):
+        linked = self.fixture.linked_worktree('secondary', 'secondary')
+        registry.after_setup('activate-index-origin', str(self.project), str(self.state),
+                             {'status': 'selected', 'phase': 'selected'})
+        rows = registry.snapshot(reconcile=False)['rows']
+        self.assertTrue(any(row['targetRoot'] == str(linked.root) for row in rows))
+        parked = self.tmp / 'parked-worktree'
+        linked.root.rename(parked)
+        self.miss()
+        original = journal.build_retire_project_pointer
+
+        def returning_linked_checkout(build):
+            result = original(build)
+            parked.rename(linked.root)
+            return result
+
+        with patch.object(journal, 'build_retire_project_pointer', returning_linked_checkout):
+            found = self.pass_after(86_340)
+        self.assertEqual((found['state'], found['reason'], found['completedAt']),
+                         ('preserved', 'linked_checkout', None), found)
+        self.assertTrue(linked.root.exists())
+        self.assertTrue(self.installation.store_path.exists())
+        self.assertTrue((self.state / 'journal.sqlite').exists())
+        self.assertFalse(list(self.state.glob('.project-cleanup-*')))
 
     def test_without_an_owner_pass_status_does_not_create_state(self):
         from memvane.kernel.memvane_paths import state_base
