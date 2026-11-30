@@ -506,6 +506,9 @@ def _cleanup_view(row):
         detail['eligibleAt'] = _timestamp_iso(row.get('eligibleAt'))
     if state == 'completed':
         detail['completedAt'] = _timestamp_iso(row.get('completedAt'))
+        vector_cache = row.get('vectorCache')
+        if vector_cache in ('not_checked', 'absent', 'preserved', 'removed'):
+            detail['vectorCache'] = vector_cache
     return detail
 
 

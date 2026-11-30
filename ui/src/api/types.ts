@@ -107,7 +107,10 @@ export interface MainCheckoutNode extends CheckoutNodeBase {
     | {state: 'unavailable'}
     | {state: 'observing' | 'preserved'; reason: string | null}
     | {state: 'scheduled'; reason: string | null; eligibleAt: IsoTime | null}
-    | {state: 'completed'; reason: string | null; completedAt: IsoTime | null};
+    | {
+      state: 'completed'; reason: string | null; completedAt: IsoTime | null;
+      vectorCache?: 'not_checked' | 'absent' | 'preserved' | 'removed';
+    };
 }
 
 export interface LinkedWorktreeNode extends CheckoutNodeBase {

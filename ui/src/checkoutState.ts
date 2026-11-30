@@ -66,8 +66,12 @@ export function indexCleanupDetails(node: WorktreeNode) {
       const reason = cleanup.reason === null ? undefined : PRESERVATION_REASONS.get(cleanup.reason);
       return {label: `색인 데이터 보존 · ${reason?.label ?? '확인 필요'}`, title: reason?.title ?? title};
     }
-    case 'completed':
-      return {label: '전용 색인 삭제 완료', title, timeLabel: '정리 완료 시각', at: cleanup.completedAt};
+    case 'completed': {
+      let label = '전용 색인 DB 정리 완료';
+      if (cleanup.vectorCache === 'removed') label = '전용 색인 DB와 벡터 캐시 정리 완료';
+      if (cleanup.vectorCache === 'preserved') label = '전용 색인 DB 정리 완료 · 벡터 캐시 보존';
+      return {label, title, timeLabel: '정리 완료 시각', at: cleanup.completedAt};
+    }
   }
 }
 
