@@ -5,10 +5,9 @@ aliases:
   - "웹 UI G1 G2 G5 경계"
   - "ui: 12 계층"
 related:
-  - "memvane-local-web-ui-architecture"
-  - "memvane-local-web-ui-kernel-boundary"
-  - "memvane-local-web-ui-review-p0-02-api-g5-learning"
-  - "memvane-runtime-readonly-snapshot"
+  - "memvane-local-web-ui-backend-modules"
+  - "memvane-local-web-ui-saturated-domain-reads"
+  - "memvane-local-web-ui-static-http-guards"
 type: concept
 status: verified
 created: 2026-11-24
@@ -18,26 +17,38 @@ confidence: high
 sources:
   - {kind: "file", path: "docs/design-local-web-ui.md", collection: "qmd-auto-context"}
 sourceRevisions:
-  - {kind: "file", path: "docs/design-local-web-ui.md", collection: "qmd-auto-context", sha256: "a0730f662737cf0f8f69881743d8e25ca7ab3c29782447fe56c384538eb01dff", size: 62118, mtimeNs: 1795503236849920184}
+  - {kind: "file", path: "docs/design-local-web-ui.md", collection: "qmd-auto-context", sha256: "20d7b8d9d273046e4dcdbbca52b5a3cfa024d1c0ef67501d214d1bbb0c956f14", size: 67409, mtimeNs: 1795602397446855599}
 triggers:
   - "session_start_source"
 redactions:
-verifiedBy: "codex"
-verifiedAt: "2026-11-24T07:05:46.837736Z"
+verifiedBy: "claude"
+verifiedAt: "2026-11-27T07:31:57.439861Z"
 verifiedMode: "self"
-verifiedBodyHash: "804210df07cb5948ea1156b6786a0091bc490c9b027d5a42200f7180194d1faf"
+verifiedBodyHash: "8f91e65fb4f783f2195e2558a298bb3943967859a7e67408530c74a50cba19c6"
 sourceSpans:
-  - {path: "docs/design-local-web-ui.md", sourceSha256: "a0730f662737cf0f8f69881743d8e25ca7ab3c29782447fe56c384538eb01dff", startLine: 56, endLine: 56, spanSha256: "70edec3bb9f413bab2524681505149207c2938a8b14012438e3d7d2ce04f56e4"}
-  - {path: "docs/design-local-web-ui.md", sourceSha256: "a0730f662737cf0f8f69881743d8e25ca7ab3c29782447fe56c384538eb01dff", startLine: 83, endLine: 85, spanSha256: "b138143258c8bd9ef8ddf6fc12dfd43fd9a2f116e5efde836d3e658c5b22ea96"}
-  - {path: "docs/design-local-web-ui.md", sourceSha256: "a0730f662737cf0f8f69881743d8e25ca7ab3c29782447fe56c384538eb01dff", startLine: 85, endLine: 85, spanSha256: "ebf33796339a1ac08879996006077c453c26d94e0365511964c0cb5706527520"}
-  - {path: "docs/design-local-web-ui.md", sourceSha256: "a0730f662737cf0f8f69881743d8e25ca7ab3c29782447fe56c384538eb01dff", startLine: 86, endLine: 86, spanSha256: "960d4e4799f067f3d6d01576cdac6ad4186071b5ccf288191bffae13667f143f"}
-  - {path: "docs/design-local-web-ui.md", sourceSha256: "a0730f662737cf0f8f69881743d8e25ca7ab3c29782447fe56c384538eb01dff", startLine: 88, endLine: 89, spanSha256: "b5ede9f02d0d849fe1fb9287571e27971b87c61eba2b6217ce79e71d8f40faa9"}
-  - {path: "docs/design-local-web-ui.md", sourceSha256: "a0730f662737cf0f8f69881743d8e25ca7ab3c29782447fe56c384538eb01dff", startLine: 89, endLine: 89, spanSha256: "4ec86855aa43864c673ed9e17ea7fdcc2669dc8d8b8512a7b227209a818866d5"}
+  - {path: "docs/design-local-web-ui.md", sourceSha256: "20d7b8d9d273046e4dcdbbca52b5a3cfa024d1c0ef67501d214d1bbb0c956f14", startLine: 83, endLine: 85, spanSha256: "b138143258c8bd9ef8ddf6fc12dfd43fd9a2f116e5efde836d3e658c5b22ea96"}
+  - {path: "docs/design-local-web-ui.md", sourceSha256: "20d7b8d9d273046e4dcdbbca52b5a3cfa024d1c0ef67501d214d1bbb0c956f14", startLine: 85, endLine: 85, spanSha256: "ebf33796339a1ac08879996006077c453c26d94e0365511964c0cb5706527520"}
+  - {path: "docs/design-local-web-ui.md", sourceSha256: "20d7b8d9d273046e4dcdbbca52b5a3cfa024d1c0ef67501d214d1bbb0c956f14", startLine: 86, endLine: 86, spanSha256: "960d4e4799f067f3d6d01576cdac6ad4186071b5ccf288191bffae13667f143f"}
+  - {path: "docs/design-local-web-ui.md", sourceSha256: "20d7b8d9d273046e4dcdbbca52b5a3cfa024d1c0ef67501d214d1bbb0c956f14", startLine: 87, endLine: 87, spanSha256: "f799d4a259fa542fdddacccb4fcc47ed633d03816d529968c697e61b2330a899"}
+  - {path: "docs/design-local-web-ui.md", sourceSha256: "20d7b8d9d273046e4dcdbbca52b5a3cfa024d1c0ef67501d214d1bbb0c956f14", startLine: 98, endLine: 98, spanSha256: "baa3195d43ebe42104d67a45cffbd12a774ffe698b6880671bffe5b5651b7989"}
+  - {path: "docs/design-local-web-ui.md", sourceSha256: "20d7b8d9d273046e4dcdbbca52b5a3cfa024d1c0ef67501d214d1bbb0c956f14", startLine: 99, endLine: 99, spanSha256: "f2fd03dba34cff14680a3db03ef062cade4dcb8ef735fb0b72a0b06768213e18"}
+  - {path: "docs/design-local-web-ui.md", sourceSha256: "20d7b8d9d273046e4dcdbbca52b5a3cfa024d1c0ef67501d214d1bbb0c956f14", startLine: 101, endLine: 101, spanSha256: "ff4a87ddde80be64172817128ba8fe3a08e73ad2069bcef729fe28cb2e021a53"}
+  - {path: "docs/design-local-web-ui.md", sourceSha256: "20d7b8d9d273046e4dcdbbca52b5a3cfa024d1c0ef67501d214d1bbb0c956f14", startLine: 102, endLine: 102, spanSha256: "faaf48bba59bf8bd1d85024c1522b0faa09772f3e668e3eca5a4328bef637c34"}
+  - {path: "docs/design-local-web-ui.md", sourceSha256: "20d7b8d9d273046e4dcdbbca52b5a3cfa024d1c0ef67501d214d1bbb0c956f14", startLine: 104, endLine: 104, spanSha256: "9858d01f129a33edad0e0ace4bee4e31d6e832c44245bafb6600cf702a3d776a"}
+  - {path: "docs/design-local-web-ui.md", sourceSha256: "20d7b8d9d273046e4dcdbbca52b5a3cfa024d1c0ef67501d214d1bbb0c956f14", startLine: 105, endLine: 105, spanSha256: "ee1a8423f9611f1af724e50b5a25c49d56babb950320757d71e595aadcabe3db"}
+  - {path: "docs/design-local-web-ui.md", sourceSha256: "20d7b8d9d273046e4dcdbbca52b5a3cfa024d1c0ef67501d214d1bbb0c956f14", startLine: 106, endLine: 106, spanSha256: "bcfc9a8debc70b20c00ea2d7a60fe8a353fbb60a6d7b752ed58fad9774afe8ae"}
 ---
 
 > Auto-generated by MemVane from conversation/work context. Review, edit, or delete if wrong.
 
-<!-- qmd:auto:start id="main" sourceHash="74ccf06030a61f08" -->
+<!-- qmd:auto:start id="main" sourceHash="9716aee3ca2a04e6" -->
 ## Summary
-`tests/structure/context-map.json`에서 `ui: 12`는 최상위 presentation 계층이다. `app: 11`과 순환 없이 `entry/run.py`와 `memvane/ui/cli.py`만 연결한다. G1 / G2에 따라 `memvane/ui/`가 import할 수 있는 범위는 하위 도메인의 공개 `api.py`·`types.py`와 `memvane/kernel/`이다. G5 필수 파일 3종은 `README.md`, `api.py`, `types.py`이며 `ui/api.py` 공개 속성은 30개 미만(목표 ≤ 10개)으로 유지한다. `types.py`는 G7에 따라 IO를 수행하지 않는다.
+`docs/design-local-web-ui.md` §2.2:
+- `tests/structure/context-map.json`에서 `ui: 12`로 최상위 presentation 계층에 둔다. `app: 11`과 순환하지 않도록 `entry/run.py`와 `memvane/ui/cli.py`만 연결한다.
+- G1/G2: 하위 도메인은 공개 `api.py`·`types.py`와 `memvane/kernel/`만 import한다.
+- G3: `memvane/kernel/`은 14개 모듈 / 1,499줄(한도 14 / 1,500)이다. 그래서 OS 추상화는 `memvane/ui/platform_io.py`에 격리한다.
+- G6: `memvane/host/`(계층 10)와 `hermes_adapter/`는 `memvane/ui/`를 import하지 않는다. SessionStart opt-in 게이트(`host_response.py`)는 `action == 'update-queued'` 함수 본문 안에서만 lazy import를 한다. 따라서 `v1-baseline.json`의 `hook-classify`·`hook-serve` `hook_closures`는 늘지 않는다.
+- G9: `memvane/ui/`는 타 도메인 SQLite를 직접 SQL로 읽지 않는다. 읽기 연결은 `memvane.kernel.errors._query_only_uri`와 `PRAGMA query_only=ON`을 쓰며 `?mode=ro` 리터럴은 금지한다.
+- `N-09`: loopback 제어는 `socket.create_connection(('127.0.0.1', port), timeout=...)` 기반 `memvane/ui/local_client.py`로 처리해 `DOWNLOADERS`를 회피한다. `/api/internal/*`는 `Content-Length` + `Connection: close`로 응답한다. `memvane/ui/*.py`에는 주석을 포함해 `https://`·`http://[::1]` 리터럴을 쓰지 않으며, 링크 스킴 검증은 `ui/src/`에서 한다.
+- Python 3.9: 모든 `.py` 최상단에 `from __future__ import annotations`를 둔다. `match`/`except*`와 런타임 `X | Y`는 금지한다.
 <!-- qmd:auto:end -->

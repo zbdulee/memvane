@@ -6,10 +6,8 @@ aliases:
   - "릴리스 gate 기록 양식"
   - "release-gate-run.md"
 related:
+  - "release-gate-run-record-sections"
   - "release-gate-run-items"
-  - "release-post-release-smoke-q-items"
-  - "release-evidence-retention"
-  - "release-agent-qa-run-template"
 type: entity
 status: verified
 created: 2026-11-24
@@ -19,36 +17,37 @@ confidence: high
 sources:
   - {kind: "file", path: "docs/templates/release-gate-run.md", collection: "qmd-auto-context"}
 sourceRevisions:
-  - {kind: "file", path: "docs/templates/release-gate-run.md", collection: "qmd-auto-context", sha256: "e9084dd10799c0a7939b4d8bc781a025af923bab82239380ee721573c45e522b", size: 3285, mtimeNs: 1795479671856007903}
+  - {kind: "file", path: "docs/templates/release-gate-run.md", collection: "qmd-auto-context", sha256: "d79e7525c9a81202a51c0987f19dd15c107a017cfb35ec49e257b3b872577b20", size: 3285, mtimeNs: 1795566413313378301}
 triggers:
   - "post_sync_source"
 redactions:
 verifiedBy: "claude"
-verifiedAt: "2026-11-24T03:14:51.277519Z"
+verifiedAt: "2026-11-27T08:08:33.460768Z"
 verifiedMode: "self"
-verifiedBodyHash: "36102ae8087d07dc81481c995fa5faaa763f4eef2eb5260b6571286e6dbf41ed"
+verifiedBodyHash: "91b28291fd15ec306feee7102edb3f90671e7b3b1ddedc84432d6dc8e71f27b9"
 sourceSpans:
-  - {path: "docs/templates/release-gate-run.md", sourceSha256: "e9084dd10799c0a7939b4d8bc781a025af923bab82239380ee721573c45e522b", startLine: 3, endLine: 4, spanSha256: "a6ae8a75f14ad432791829331fee5a56bbcbdea9577877d111b4ef3e3dd90cd9"}
-  - {path: "docs/templates/release-gate-run.md", sourceSha256: "e9084dd10799c0a7939b4d8bc781a025af923bab82239380ee721573c45e522b", startLine: 4, endLine: 5, spanSha256: "dbe7aa013638cf2fc85cada8c54f1575f4965c454730ef9a6a584209958d4409"}
-  - {path: "docs/templates/release-gate-run.md", sourceSha256: "e9084dd10799c0a7939b4d8bc781a025af923bab82239380ee721573c45e522b", startLine: 5, endLine: 6, spanSha256: "c1e992db22fee44a6279001a01ab51bb6a939c6e0e5857c8dcbfd866f865e5b7"}
-  - {path: "docs/templates/release-gate-run.md", sourceSha256: "e9084dd10799c0a7939b4d8bc781a025af923bab82239380ee721573c45e522b", startLine: 6, endLine: 7, spanSha256: "cb4f39bb697bd4415390f9640c4a13ae5d7c819e159472578194b1435e456996"}
-  - {path: "docs/templates/release-gate-run.md", sourceSha256: "e9084dd10799c0a7939b4d8bc781a025af923bab82239380ee721573c45e522b", startLine: 13, endLine: 13, spanSha256: "f88f7db771cae9f9e330762410696acf6c48913b2e1aeb8b236185f4b7a1e66c"}
-  - {path: "docs/templates/release-gate-run.md", sourceSha256: "e9084dd10799c0a7939b4d8bc781a025af923bab82239380ee721573c45e522b", startLine: 14, endLine: 14, spanSha256: "9d67151e77370380b11bd6438c564e959ebc4fed13a5480f9ac9180ab4893d1f"}
-  - {path: "docs/templates/release-gate-run.md", sourceSha256: "e9084dd10799c0a7939b4d8bc781a025af923bab82239380ee721573c45e522b", startLine: 15, endLine: 15, spanSha256: "b76a5b88ccda84c3600606259ab4769655792bd0c011719cd90f689d97f3cdfb"}
-  - {path: "docs/templates/release-gate-run.md", sourceSha256: "e9084dd10799c0a7939b4d8bc781a025af923bab82239380ee721573c45e522b", startLine: 16, endLine: 16, spanSha256: "548b2305de55c5f5f2777c6921cde806c7420cd564bd56a11c4a270e420be370"}
-  - {path: "docs/templates/release-gate-run.md", sourceSha256: "e9084dd10799c0a7939b4d8bc781a025af923bab82239380ee721573c45e522b", startLine: 17, endLine: 17, spanSha256: "3f20bce2c9c0ec4da0e8c5ebc1c6d63ccbe76d2b68002d3bf433b22e16db8098"}
-  - {path: "docs/templates/release-gate-run.md", sourceSha256: "e9084dd10799c0a7939b4d8bc781a025af923bab82239380ee721573c45e522b", startLine: 18, endLine: 18, spanSha256: "0fb2c6915540d8187e37f63f3e967710af73da2a7f0be4b361ab7d7037c5a80f"}
-  - {path: "docs/templates/release-gate-run.md", sourceSha256: "e9084dd10799c0a7939b4d8bc781a025af923bab82239380ee721573c45e522b", startLine: 19, endLine: 19, spanSha256: "8433442690ae43a543532060c9e439df0fd80f52a1f0487176337e3ffd22868e"}
-  - {path: "docs/templates/release-gate-run.md", sourceSha256: "e9084dd10799c0a7939b4d8bc781a025af923bab82239380ee721573c45e522b", startLine: 20, endLine: 20, spanSha256: "9d8e5ac65f3d50a17aac12523acaa76e24a56f849ff27e8b2fb1572ca9b44b9f"}
-  - {path: "docs/templates/release-gate-run.md", sourceSha256: "e9084dd10799c0a7939b4d8bc781a025af923bab82239380ee721573c45e522b", startLine: 21, endLine: 21, spanSha256: "7750fb9d08794fe09122e37abd615c245aace7129f8c1e77fc406c5a678cfc7e"}
-  - {path: "docs/templates/release-gate-run.md", sourceSha256: "e9084dd10799c0a7939b4d8bc781a025af923bab82239380ee721573c45e522b", startLine: 22, endLine: 22, spanSha256: "5776d29ef667c9410e8c0d38ddbf00b6f23c46dfcef415a447f33608f7946563"}
+  - {path: "docs/templates/release-gate-run.md", sourceSha256: "d79e7525c9a81202a51c0987f19dd15c107a017cfb35ec49e257b3b872577b20", startLine: 1, endLine: 1, spanSha256: "6e66f3bcb86f5acfaf4e1b74285e11ff0d376fe870fcec6ea6f4d53688c7fd86"}
+  - {path: "docs/templates/release-gate-run.md", sourceSha256: "d79e7525c9a81202a51c0987f19dd15c107a017cfb35ec49e257b3b872577b20", startLine: 3, endLine: 4, spanSha256: "a6ae8a75f14ad432791829331fee5a56bbcbdea9577877d111b4ef3e3dd90cd9"}
+  - {path: "docs/templates/release-gate-run.md", sourceSha256: "d79e7525c9a81202a51c0987f19dd15c107a017cfb35ec49e257b3b872577b20", startLine: 4, endLine: 5, spanSha256: "dbe7aa013638cf2fc85cada8c54f1575f4965c454730ef9a6a584209958d4409"}
+  - {path: "docs/templates/release-gate-run.md", sourceSha256: "d79e7525c9a81202a51c0987f19dd15c107a017cfb35ec49e257b3b872577b20", startLine: 5, endLine: 6, spanSha256: "c1e992db22fee44a6279001a01ab51bb6a939c6e0e5857c8dcbfd866f865e5b7"}
+  - {path: "docs/templates/release-gate-run.md", sourceSha256: "d79e7525c9a81202a51c0987f19dd15c107a017cfb35ec49e257b3b872577b20", startLine: 6, endLine: 7, spanSha256: "cb4f39bb697bd4415390f9640c4a13ae5d7c819e159472578194b1435e456996"}
+  - {path: "docs/templates/release-gate-run.md", sourceSha256: "d79e7525c9a81202a51c0987f19dd15c107a017cfb35ec49e257b3b872577b20", startLine: 13, endLine: 13, spanSha256: "f88f7db771cae9f9e330762410696acf6c48913b2e1aeb8b236185f4b7a1e66c"}
+  - {path: "docs/templates/release-gate-run.md", sourceSha256: "d79e7525c9a81202a51c0987f19dd15c107a017cfb35ec49e257b3b872577b20", startLine: 14, endLine: 14, spanSha256: "9d67151e77370380b11bd6438c564e959ebc4fed13a5480f9ac9180ab4893d1f"}
+  - {path: "docs/templates/release-gate-run.md", sourceSha256: "d79e7525c9a81202a51c0987f19dd15c107a017cfb35ec49e257b3b872577b20", startLine: 15, endLine: 15, spanSha256: "b76a5b88ccda84c3600606259ab4769655792bd0c011719cd90f689d97f3cdfb"}
+  - {path: "docs/templates/release-gate-run.md", sourceSha256: "d79e7525c9a81202a51c0987f19dd15c107a017cfb35ec49e257b3b872577b20", startLine: 16, endLine: 16, spanSha256: "548b2305de55c5f5f2777c6921cde806c7420cd564bd56a11c4a270e420be370"}
+  - {path: "docs/templates/release-gate-run.md", sourceSha256: "d79e7525c9a81202a51c0987f19dd15c107a017cfb35ec49e257b3b872577b20", startLine: 17, endLine: 17, spanSha256: "3f20bce2c9c0ec4da0e8c5ebc1c6d63ccbe76d2b68002d3bf433b22e16db8098"}
+  - {path: "docs/templates/release-gate-run.md", sourceSha256: "d79e7525c9a81202a51c0987f19dd15c107a017cfb35ec49e257b3b872577b20", startLine: 18, endLine: 18, spanSha256: "0fb2c6915540d8187e37f63f3e967710af73da2a7f0be4b361ab7d7037c5a80f"}
+  - {path: "docs/templates/release-gate-run.md", sourceSha256: "d79e7525c9a81202a51c0987f19dd15c107a017cfb35ec49e257b3b872577b20", startLine: 19, endLine: 19, spanSha256: "8433442690ae43a543532060c9e439df0fd80f52a1f0487176337e3ffd22868e"}
+  - {path: "docs/templates/release-gate-run.md", sourceSha256: "d79e7525c9a81202a51c0987f19dd15c107a017cfb35ec49e257b3b872577b20", startLine: 20, endLine: 20, spanSha256: "9d8e5ac65f3d50a17aac12523acaa76e24a56f849ff27e8b2fb1572ca9b44b9f"}
+  - {path: "docs/templates/release-gate-run.md", sourceSha256: "d79e7525c9a81202a51c0987f19dd15c107a017cfb35ec49e257b3b872577b20", startLine: 21, endLine: 21, spanSha256: "7750fb9d08794fe09122e37abd615c245aace7129f8c1e77fc406c5a678cfc7e"}
+  - {path: "docs/templates/release-gate-run.md", sourceSha256: "d79e7525c9a81202a51c0987f19dd15c107a017cfb35ec49e257b3b872577b20", startLine: 22, endLine: 22, spanSha256: "5776d29ef667c9410e8c0d38ddbf00b6f23c46dfcef415a447f33608f7946563"}
 ---
 
 > Auto-generated by MemVane from conversation/work context. Review, edit, or delete if wrong.
 
-<!-- qmd:auto:start id="main" sourceHash="266378b6983de6a9" -->
+<!-- qmd:auto:start id="main" sourceHash="4a6e988e007c0b99" -->
 ## Summary
-`docs/templates/release-gate-run.md`(Release gate run record — TEMPLATE)는 작성 전에 private release evidence store에 복사하는 빈 양식이다(one directory per version). 작성본은 smoke machine과 그 account 이름을 담으므로 절대 커밋하지 않는다. 규칙은 `../release.md`(`docs/release.md`)에 있다. 상태는 `PASS`, `FAIL`, `BLOCKED`, `NOT RUN`이며 missing 또는 partial result는 절대 `PASS`가 아니다.
+`docs/templates/release-gate-run.md`(Release gate run record — TEMPLATE)는 작성 전에 private release evidence store에 복사하는 빈 양식이다(one directory per version). 작성본은 smoke machine과 그 account 이름을 담으므로 절대 커밋하지 않는다. 규칙은 [../release.md](../release.md)(`docs/release.md`)에 있다. 상태는 `PASS`, `FAIL`, `BLOCKED`, `NOT RUN`이며, missing 또는 partial result는 절대 `PASS`가 아니다.
 기록 옆에 보관하는 파일:
 - `gate.json`: commit, sessions, 모든 item의 status와 note. `scripts/release_smoke.py verdict`가 쓴다.
 - `gate-after-release.md`: 그 verdict의 RS-* 표.
@@ -57,7 +56,7 @@ sourceSpans:
 - `identity.json`: release commit 대비 installed plugin files.
 - `model-url.json`: pinned model address의 size와 sha256.
 - `events-fixture.jsonl`: project event rows의 복사한 fields(prompt나 card text 없음).
-- `aged.json`: update 전후의 long-lived install, stored and live device numbers 포함.
+- `aged.json`: update 전후의 long-lived install. stored and live device numbers를 포함한다.
 - `slo-*.txt`: working machine installs의 SLO summaries(day 0, 24 hours, 7 days).
 - `ps-before.txt`, `ps-after.txt`: update 전후 version별 MemVane processes.
 <!-- qmd:auto:end -->

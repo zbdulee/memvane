@@ -6,10 +6,8 @@ aliases:
   - "Release Checklist"
   - "GitHub Release 전 점검"
 related:
-  - "release-post-release-smoke-q-items"
-  - "release-rs-core-smoke-procedure"
-  - "release-q5-affected-paths"
-  - "release-evidence-retention"
+  - "release-checklist-pre-merge-p1-p6"
+  - "release-checklist-publishing-and-model-smoke"
 type: concept
 status: verified
 created: 2026-11-18
@@ -19,43 +17,33 @@ confidence: high
 sources:
   - {kind: "file", path: "docs/release.md", collection: "qmd-auto-context"}
 sourceRevisions:
-  - {kind: "file", path: "docs/release.md", collection: "qmd-auto-context", sha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", size: 11083, mtimeNs: 1795479671854671109}
+  - {kind: "file", path: "docs/release.md", collection: "qmd-auto-context", sha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", size: 11412, mtimeNs: 1795602397448059893}
 triggers:
   - "post_sync_source"
 redactions:
 verifiedBy: "claude"
-verifiedAt: "2026-11-24T03:10:16.020520Z"
+verifiedAt: "2026-11-27T08:02:48.594143Z"
 verifiedMode: "self"
-verifiedBodyHash: "5f3035f1494b78712bd0dce227bd3353f2835887a48aa0b49652b5b2d306b079"
+verifiedBodyHash: "c0f85fdd45ea635eed3a2fee2ba344fd7cfca8eb14d583e4bf48411a171dcee4"
 sourceSpans:
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 3, endLine: 4, spanSha256: "77dcc114a9025d93d595d82fca111884d65482348c9a764cae2e8c7ab38e190f"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 4, endLine: 6, spanSha256: "81751172e26c475c25d6922887ff61d3199d687aaba38f9178b6a6f505d2df0b"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 6, endLine: 6, spanSha256: "2319ad7318f0f96a7f55a7117cf3e0c108a5a4bf84bde99f3175b42c5bde4af0"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 8, endLine: 9, spanSha256: "d02abbcc9be3a0b5121bf4980bc81c8d086a4013052895b4c571f9845bdc0119"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 9, endLine: 12, spanSha256: "8e963e7cf08da8d4732bee783fd418094cfafe4276b24e5a904b5fba7121b72f"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 12, endLine: 13, spanSha256: "734c95ef1bac6a77a7d5d7276f14db10b9abdd40efb4364a1ea7560f7b8f928f"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 19, endLine: 19, spanSha256: "3cf48ec62971cf9bba0238cfe567991e7f3fdd68ea74924080932b8d0f163013"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 20, endLine: 20, spanSha256: "1930ffc27f62cb034508de4d2ec9d7458aa496967485ce67be59a2c77a7c1c15"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 21, endLine: 21, spanSha256: "346b1ea31aa727fff75dc01b3b1be67a359cb3b1a2f08e31e760c23a5a741229"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 22, endLine: 22, spanSha256: "f1ba7594091be1309490a39a394b58f81ee7022a0508411b627452a8959ae95a"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 23, endLine: 23, spanSha256: "12011dbd494ef8d49f68bd7b7beb542c88e1d53db7e18706627c8c7ed36eba0e"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 24, endLine: 24, spanSha256: "7ca4fe67c4f5019327dee67dcbff59bd21670fd856ffd8c47e566b8cc0943cb8"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 26, endLine: 30, spanSha256: "02f82e42a9c3e4f525d931ecd941f152fb56bdd662890917471598d1fc83bb19"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 34, endLine: 35, spanSha256: "037f27e1b9dfd98f094814052f487adfadf625b436f0f353b29e37a405fa8c05"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 37, endLine: 37, spanSha256: "e55871ee7f64a0b164b00d9cffefbc2c9ff475a989ba0766d9e2188dbe5eb4e7"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 41, endLine: 43, spanSha256: "7e47988e062d79f50059db48721b6f79b42402dd8eea6e56e3f2f41703555390"}
+  - {path: "docs/release.md", sourceSha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", startLine: 3, endLine: 3, spanSha256: "a713fd180ce3b8288c9e765aa37125f6f0a15b6357f79eee37fc36d917a528bd"}
+  - {path: "docs/release.md", sourceSha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", startLine: 3, endLine: 4, spanSha256: "77dcc114a9025d93d595d82fca111884d65482348c9a764cae2e8c7ab38e190f"}
+  - {path: "docs/release.md", sourceSha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", startLine: 4, endLine: 6, spanSha256: "81751172e26c475c25d6922887ff61d3199d687aaba38f9178b6a6f505d2df0b"}
+  - {path: "docs/release.md", sourceSha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", startLine: 6, endLine: 6, spanSha256: "2319ad7318f0f96a7f55a7117cf3e0c108a5a4bf84bde99f3175b42c5bde4af0"}
+  - {path: "docs/release.md", sourceSha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", startLine: 8, endLine: 8, spanSha256: "bc2ff40f28519f1ecb043540af8c31eb90ed5406fd338bed8f9fdbd3564b1f39"}
+  - {path: "docs/release.md", sourceSha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", startLine: 8, endLine: 9, spanSha256: "d02abbcc9be3a0b5121bf4980bc81c8d086a4013052895b4c571f9845bdc0119"}
+  - {path: "docs/release.md", sourceSha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", startLine: 9, endLine: 10, spanSha256: "26ba0dc9fc836365766a18a080ae2654744a9df7168ab74b00d2d4440e298993"}
+  - {path: "docs/release.md", sourceSha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", startLine: 10, endLine: 12, spanSha256: "4e000c2920d4216b7a3bebc803ce3ec873b758cfe47baa4f4a2b6c8e1ee4d4d3"}
+  - {path: "docs/release.md", sourceSha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", startLine: 12, endLine: 13, spanSha256: "734c95ef1bac6a77a7d5d7276f14db10b9abdd40efb4364a1ea7560f7b8f928f"}
+  - {path: "docs/release.md", sourceSha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", startLine: 23, endLine: 23, spanSha256: "12011dbd494ef8d49f68bd7b7beb542c88e1d53db7e18706627c8c7ed36eba0e"}
+  - {path: "docs/release.md", sourceSha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", startLine: 24, endLine: 24, spanSha256: "7ca4fe67c4f5019327dee67dcbff59bd21670fd856ffd8c47e566b8cc0943cb8"}
 ---
 
 > Auto-generated by MemVane from conversation/work context. Review, edit, or delete if wrong.
 
-<!-- qmd:auto:start id="main" sourceHash="64a249d95ef46875" -->
+<!-- qmd:auto:start id="main" sourceHash="0657b41bb244ee9c" -->
 ## Summary
-`docs/release.md` Release Checklist는 두 층이다. 병합 전 체크는 필수이며 병합을 막는다. 릴리스 후 체크는 설치 버전에서 백그라운드로 돌고 병합·릴리스를 막지 않으며 실패는 다음 패치로 고친다. announcement 단계는 없다. 상태는 `PASS`, `FAIL`, `BLOCKED`, `NOT RUN`이며 누락·부분 결과는 `PASS`가 아니다. 모든 결과는 release commit SHA와 설치된 `artifactManifestSha256`에 묶이고 event log rows, process lists, hashes로만 판정한다(model output, prompt text, card bodies 금지). 기록은 `templates/release-gate-run.md`.
-- P1 static(PR CI): 모든 host manifest, marketplace entries, `teacher_model_tiers.RELEASE`가 `package.json` 버전과 일치(테스트가 단정). old-bundle compatibility tags는 직전 세 릴리스. 문서 링크 resolve. provider file 변경 시 known worker/provider SHA pair table에 이전 릴리스 포함. 외부 다운로드 주소 pin·목록화(structure tests). teacher tier table을 각 host 모델 문서와 대조(사람이 날짜 기록).
-- P2 focused: 변경 도메인과 영향 범위를 Python 3.13과 `/usr/bin/python3`(3.9)에서(guard run ids).
-- P3 PR CI: macOS arm64 system Python 3.9 job 포함 전 job green(run URL).
-- P4 full suite: 최종 커밋에서 편집하지 않는 별도 worktree로 `npm test`(four guard run ids).
-- P5 real model: resident embedding smoke `npm run dev:guard -- --kind model-test -- node --test --test-concurrency=1 memvane/resident/tests/resident-model-smoke.test.mjs`를 승인된 기계에서 단독 실행. learning cycle path 변경 시 real-model learning check도. guard refusal·stop은 pass 아님. `ready`, guard refusal, guard stop을 따로 기록.
-- P6 independent review: 최종 패치에 blocking finding 없는 리뷰 문서.
-P4·P5 뒤 최종 커밋이 바뀌면 새 커밋에서 재실행한다. Publishing: 병합 → compatibility notes, user-visible changes, upgrade notes, known limitations를 담은 GitHub Release → working machine과 smoke account의 plugin 업데이트. 업데이트 단위는 계정 전체(Codex plugin은 프로젝트별이 아니고 per-user resident는 설치된 최고 버전을 실행).
+`docs/release.md` Release Checklist는 두 층이다. 병합 전 체크(Before the merge)는 필수이며 병합을 막는다. 릴리스 후 체크(After the release)는 설치된 버전에서 백그라운드로 실행된다. 이 체크는 병합이나 릴리스를 막지 않으며, 실패는 다음 패치로 고친다. announcement 단계는 없다.
+상태는 `PASS`, `FAIL`, `BLOCKED`, `NOT RUN`이다. 누락되거나 부분적인 결과는 절대 `PASS`로 기록하지 않는다. 모든 결과는 release commit SHA와 설치된 `artifactManifestSha256`에 묶인다. 판정은 event log rows, process lists, hashes로만 하며 model output, prompt text, card bodies로는 판정하지 않는다. 실행 기록은 gate run template(`templates/release-gate-run.md`)으로 남긴다.
+병합 전 항목 P1~P6은 `release-checklist-pre-merge-p1-p6`, Publishing과 resident embedding smoke는 `release-checklist-publishing-and-model-smoke`에 있다.
 <!-- qmd:auto:end -->

@@ -6,8 +6,8 @@ aliases:
   - "ingest delta화"
   - "resident 선행 요청"
 related:
-  - "memvane-roadmap-1-0-x-patches-5-to-9"
-  - "memvane-roadmap-conventions"
+  - "memvane-roadmap-1-0-x-1-linked-worktree-wait"
+  - "memvane-roadmap-1-0-x-2-resident-prefetch"
 type: entity
 status: verified
 created: 2026-11-24
@@ -17,39 +17,29 @@ confidence: high
 sources:
   - {kind: "file", path: "docs/ROADMAP.md", collection: "qmd-auto-context"}
 sourceRevisions:
-  - {kind: "file", path: "docs/ROADMAP.md", collection: "qmd-auto-context", sha256: "758f772d84d4983f1f890f161139a2734aacd1b90c05ae3e4962250d1ece0628", size: 36767, mtimeNs: 1795483649838058416}
+  - {kind: "file", path: "docs/ROADMAP.md", collection: "qmd-auto-context", sha256: "00f6adae1cc6652466485dc744ab2350089204efb9563cc7f0de505f657012b3", size: 41185, mtimeNs: 1795767850041281538}
 triggers:
   - "post_sync_source"
 redactions:
 verifiedBy: "claude"
-verifiedAt: "2026-11-24T02:11:01.418865Z"
+verifiedAt: "2026-11-27T15:04:24.755471Z"
 verifiedMode: "self"
-verifiedBodyHash: "e95adbd84e525d7cbd4ebf874ffac2e35f2812c3cb24cc2b2ec64d24ca17fb1c"
+verifiedBodyHash: "86eb371d04b42335c5835627f52134669577169fd9ef8e5d04c028baf3a93abd"
 sourceSpans:
-  - {path: "docs/ROADMAP.md", sourceSha256: "758f772d84d4983f1f890f161139a2734aacd1b90c05ae3e4962250d1ece0628", startLine: 55, endLine: 55, spanSha256: "ca4c5c29a0281bc7d1d61b9a001da2467a411323d8c56c281b95e3effaa3b600"}
-  - {path: "docs/ROADMAP.md", sourceSha256: "758f772d84d4983f1f890f161139a2734aacd1b90c05ae3e4962250d1ece0628", startLine: 56, endLine: 56, spanSha256: "9fdbbbfcc8eb01d2fc2f3f1db2b5bf30bea771452c6622949c0ad69483954091"}
-  - {path: "docs/ROADMAP.md", sourceSha256: "758f772d84d4983f1f890f161139a2734aacd1b90c05ae3e4962250d1ece0628", startLine: 57, endLine: 57, spanSha256: "2060e1668be21e17832d8fc84fbae9d963dace4a5a1baa4ef7298fc5ea4d0d33"}
-  - {path: "docs/ROADMAP.md", sourceSha256: "758f772d84d4983f1f890f161139a2734aacd1b90c05ae3e4962250d1ece0628", startLine: 58, endLine: 58, spanSha256: "c599f59db0fee0b45075c8f5e2e3945c4ae473bf9d2c27ca2db83d991534891d"}
-  - {path: "docs/ROADMAP.md", sourceSha256: "758f772d84d4983f1f890f161139a2734aacd1b90c05ae3e4962250d1ece0628", startLine: 120, endLine: 120, spanSha256: "a485d1775e4c66e4cbcd66f1ab77321b6b8d31df2f9881b409a6e613e89580fc"}
-  - {path: "docs/ROADMAP.md", sourceSha256: "758f772d84d4983f1f890f161139a2734aacd1b90c05ae3e4962250d1ece0628", startLine: 124, endLine: 124, spanSha256: "c3365a00a18b9c5024998c89ab13379bfc9a8619b5af6eb7358ed343b0cecdf8"}
-  - {path: "docs/ROADMAP.md", sourceSha256: "758f772d84d4983f1f890f161139a2734aacd1b90c05ae3e4962250d1ece0628", startLine: 126, endLine: 126, spanSha256: "4bb097cb45cad72924d7ddaa4a23ecfaad5aedc9049e259fac12ae4497e01d8b"}
-  - {path: "docs/ROADMAP.md", sourceSha256: "758f772d84d4983f1f890f161139a2734aacd1b90c05ae3e4962250d1ece0628", startLine: 128, endLine: 128, spanSha256: "a0d488d54f8065a25d17cf4c133a597eaf0e7a9fe971444f56919c8f4d8b382c"}
-  - {path: "docs/ROADMAP.md", sourceSha256: "758f772d84d4983f1f890f161139a2734aacd1b90c05ae3e4962250d1ece0628", startLine: 134, endLine: 134, spanSha256: "f1aa50e83787568cca6e3f68175ec429110dfd75fd8d6ed671d5ff30be8f833e"}
-  - {path: "docs/ROADMAP.md", sourceSha256: "758f772d84d4983f1f890f161139a2734aacd1b90c05ae3e4962250d1ece0628", startLine: 136, endLine: 136, spanSha256: "f8877061a1bb6db734dd847f16089c5218fdb61d71407a658eb63d5d31a06dc2"}
-  - {path: "docs/ROADMAP.md", sourceSha256: "758f772d84d4983f1f890f161139a2734aacd1b90c05ae3e4962250d1ece0628", startLine: 140, endLine: 140, spanSha256: "c49716cc4fd82831b8aecbdd65eddf99955415aad1a312f1287dcb4c6a6f0400"}
-  - {path: "docs/ROADMAP.md", sourceSha256: "758f772d84d4983f1f890f161139a2734aacd1b90c05ae3e4962250d1ece0628", startLine: 142, endLine: 142, spanSha256: "728879e8cbdfd407e4658128b3f712984a48552e049e30de1d33140db0d3c29e"}
-  - {path: "docs/ROADMAP.md", sourceSha256: "758f772d84d4983f1f890f161139a2734aacd1b90c05ae3e4962250d1ece0628", startLine: 145, endLine: 145, spanSha256: "7e3e6b5611572a5d5d6f0ab6ef9486294e3aa1bb6a462df3686c5eef12abd1ca"}
-  - {path: "docs/ROADMAP.md", sourceSha256: "758f772d84d4983f1f890f161139a2734aacd1b90c05ae3e4962250d1ece0628", startLine: 150, endLine: 150, spanSha256: "90f05ed16c2fe1da3dd168cd5f6236c6e803461c1e8b528d2336bd6ad26a14b4"}
-  - {path: "docs/ROADMAP.md", sourceSha256: "758f772d84d4983f1f890f161139a2734aacd1b90c05ae3e4962250d1ece0628", startLine: 153, endLine: 153, spanSha256: "67dedca57deeebe2c4fcf92e9b5c1929b2ab7834451f2b1493bcf6b64275445e"}
+  - {path: "docs/ROADMAP.md", sourceSha256: "00f6adae1cc6652466485dc744ab2350089204efb9563cc7f0de505f657012b3", startLine: 61, endLine: 61, spanSha256: "2060e1668be21e17832d8fc84fbae9d963dace4a5a1baa4ef7298fc5ea4d0d33"}
+  - {path: "docs/ROADMAP.md", sourceSha256: "00f6adae1cc6652466485dc744ab2350089204efb9563cc7f0de505f657012b3", startLine: 76, endLine: 76, spanSha256: "8339698d96ab3f283af1b9ed607df81300243422e97ba138e9643c3525b98fb6"}
+  - {path: "docs/ROADMAP.md", sourceSha256: "00f6adae1cc6652466485dc744ab2350089204efb9563cc7f0de505f657012b3", startLine: 152, endLine: 152, spanSha256: "c49716cc4fd82831b8aecbdd65eddf99955415aad1a312f1287dcb4c6a6f0400"}
+  - {path: "docs/ROADMAP.md", sourceSha256: "00f6adae1cc6652466485dc744ab2350089204efb9563cc7f0de505f657012b3", startLine: 153, endLine: 153, spanSha256: "5c0afaab487cff272b1332ff6515380c32f686495decc476aa5835993a084359"}
+  - {path: "docs/ROADMAP.md", sourceSha256: "00f6adae1cc6652466485dc744ab2350089204efb9563cc7f0de505f657012b3", startLine: 154, endLine: 154, spanSha256: "728879e8cbdfd407e4658128b3f712984a48552e049e30de1d33140db0d3c29e"}
 ---
 
 > Auto-generated by MemVane from conversation/work context. Review, edit, or delete if wrong.
 
-<!-- qmd:auto:start id="main" sourceHash="69a33d189f9fb7e9" -->
+<!-- qmd:auto:start id="main" sourceHash="d3d6fe4c82d34094" -->
 ## Summary
-`docs/ROADMAP.md` 1.0.x 패치(번호는 권장 순서).
-1.0.x-1 연결 worktree view 대기의 실패 기록(S, 불변 없음): main view가 게시된 pass도 연결 view 대기 시 `wake.sync`가 `indexed`·`unchanged`로 기록되고, 대기는 `linked` 필드(`waiting`·`held`·`reasons`)와 SLO `sync` 줄의 `linkedWaiting`에 남는다. 목표는 main 게시 성공과 연결 view 대기를 분리 기록, `pending`에 사유 채우기. 합격: service-engineering 24시간 `wake.sync`에서 main 게시 pass의 `failed` 0건.
-1.0.x-2 resident 선행 요청(M, 없음): 다음 target 요청을 이전 commit·검증과 겹쳐 보낸다. protocol `1` 유지, deadline 뒤 결과는 게시 안 함. 합격: `sync.profile` provider 시간이 pass 벽시계의 70% 이상(현재 약 45%), 새 카드 1장당 0.3초 이하.
-1.0.x-3 ingest delta화와 원문 지문 누적 정지(M, 확인): 현재 카드 한 장 변경 pass도 전부 해시하고 FTS 행을 pass당 4회 재생성(고정비 16~20초), `source_fingerprints`는 service-engineering에서 source 1,991개에 225,612행. 같은 `(worktree, branch, path, sha, tracked_state)` 관측은 다시 쓰지 않는다. 누적 행 회수는 1.1-4. 합격: 카드 1장 변경 pass scan+plan+publish 합 5초 이하, 편집 없는 24시간 행 증가 0.
-1.0.x-4 학습과 색인의 경합 계측(S, 없음): 10개 설치 7일의 `learning_*` 사유 deferral을 logs 요약으로 낸다. busy 사유에 게이트(provider·control·trainer)를 싣는다. recall 미룸 0건이고 sync 대기 중앙값 30초 이하면 1.1-3을 미루고, 넘으면 1.1 첫 항목으로 올린다.
+`docs/ROADMAP.md` 1.0.x-3:
+- **현재 동작.** 카드 한 장이 바뀐 pass도 카드 전부를 읽고 해시하며 FTS 행을 pass당 4회 다시 만든다. 고정비가 16~20초다. `source_fingerprints`는 pass마다 source 수만큼 행이 늘어 service-engineering에서 source 1,991개에 225,612행이다.
+- **목표.** ingest pass 비용이 바뀐 카드 수에 비례하고, 원문 지문 행 수가 관측 내용이 바뀔 때만 는다.
+- **범위.** FTS 행과 wiki 파일 대조를 delta로 만든다. 같은 `(worktree, branch, path, sha, tracked_state)` 관측은 행을 다시 쓰지 않는다. 이미 쌓인 행의 회수는 1.1-4(공유 content GC)가 맡는다.
+- 한눈에 표 기준 크기 M, 불변 `확인`.
 <!-- qmd:auto:end -->

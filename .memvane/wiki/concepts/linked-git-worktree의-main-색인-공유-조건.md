@@ -14,29 +14,48 @@ confidence: high
 sources:
   - {kind: "file", path: "docs/git-worktree-search-sync-policy.md", collection: "qmd-auto-context"}
 sourceRevisions:
-  - {kind: "file", path: "docs/git-worktree-search-sync-policy.md", collection: "qmd-auto-context", sha256: "beb080159a85d59406c422a036322747a32d2a9e6282d4f47ba62697a3444bb2", size: 9644, mtimeNs: 1794183670388147628}
+  - {kind: "file", path: "docs/git-worktree-search-sync-policy.md", collection: "qmd-auto-context", sha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", size: 9054, mtimeNs: 1795867383271317985}
 triggers:
   - "session_start_source"
 redactions:
 related:
-  - "laya-worktree-reader-behavior"
-verifiedBy: "codex"
-verifiedAt: "2026-11-15T16:44:48.187825Z"
+  - "laya-sync-hook-wake-triggers"
+  - "laya-checkout-search-consistency-goals"
+verifiedBy: "claude"
+verifiedAt: "2026-11-28T15:49:07.252352Z"
 verifiedMode: "self"
-verifiedBodyHash: "3a10f60ff87307e4a3587c704ccfeeee50b95f103577b2a879f0dc70033ba6fe"
+verifiedBodyHash: "e5d693b85ee97e7fb3cbf6318ba79fb18c060b645fe957b2ab3e20e93c89da3e"
 sourceSpans:
-  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "beb080159a85d59406c422a036322747a32d2a9e6282d4f47ba62697a3444bb2", startLine: 57, endLine: 58, spanSha256: "6bec2a93336bd7cc2d11150c3dc46a1277635587429ae70c0634c7d8dac2afa5"}
-  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "beb080159a85d59406c422a036322747a32d2a9e6282d4f47ba62697a3444bb2", startLine: 58, endLine: 62, spanSha256: "532a3b7d99a553d561f11b90ccb250f3c9ad7f502b7310acc949bdeb8315ab2f"}
-  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "beb080159a85d59406c422a036322747a32d2a9e6282d4f47ba62697a3444bb2", startLine: 63, endLine: 65, spanSha256: "5b401d65ed028891af68d4f5fec5a5b6442aca099e806b6944446981e155d570"}
-  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "beb080159a85d59406c422a036322747a32d2a9e6282d4f47ba62697a3444bb2", startLine: 65, endLine: 67, spanSha256: "12dcd9633208c97a6040220c2f9fad6dc7bf3402cc988284113681b77144323d"}
-  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "beb080159a85d59406c422a036322747a32d2a9e6282d4f47ba62697a3444bb2", startLine: 69, endLine: 74, spanSha256: "08c2d5ac19b46e81b8cf0992ee92b24e32022f5af7a364b4a67c5653f21c0399"}
-  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "beb080159a85d59406c422a036322747a32d2a9e6282d4f47ba62697a3444bb2", startLine: 85, endLine: 86, spanSha256: "b2012387d75b54ab1cb1dcdc2a94fcd4e574f3fcfee7d6a3c3c44021e38f5fb0"}
-  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "beb080159a85d59406c422a036322747a32d2a9e6282d4f47ba62697a3444bb2", startLine: 86, endLine: 87, spanSha256: "424b852612b3721fb1c56002afa925205a9257610a7ead274d8765730c96230c"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 54, endLine: 55, spanSha256: "6bec2a93336bd7cc2d11150c3dc46a1277635587429ae70c0634c7d8dac2afa5"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 55, endLine: 56, spanSha256: "cc2378856b92e51e0bec34c118f1e2825bab40910b02a62875e65984600d7043"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 58, endLine: 58, spanSha256: "ca6e8a7a315ba4da9ed311bb224c899149e22d2289a82151d2cd17853148a185"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 59, endLine: 59, spanSha256: "308ac33ad888fc293a1f74223109ee5897d65832bfc7c34b67f1b9e67937a435"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 60, endLine: 60, spanSha256: "ed2f923d0c133df0f31d050bbb23ae18b35316a9655bbb8f5abb97402b8f9a92"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 61, endLine: 61, spanSha256: "0c6b6491bac141859548b73c229d11837c3746cda2be2eff1f487b57b347c484"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 62, endLine: 62, spanSha256: "f37328ba17f8f7c1d9bd4e50b008215708355048b2429f2193a8c19910925a2b"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 66, endLine: 68, spanSha256: "bf401be1747c68ccd8ad9752518ae4d5a46d05975a557ea3c69c5156480b0193"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 68, endLine: 69, spanSha256: "4b1561fb918ec3dc1872058ef1633ea21a6f986e0f75516507c8da681eff7363"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 70, endLine: 71, spanSha256: "5a59153fe545300a0baffb0b6f5ff66f3664ff254aa1b5e28563749ba8d7ffad"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 71, endLine: 72, spanSha256: "51f5eb919d78fe3b8722580e1fbe449bad55e98696365952cb163f8f318b1ca3"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 73, endLine: 73, spanSha256: "c1deee994f246f6120a366c66f2f95c59ba5f181bbd2229fc716db32bc9a86f7"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 73, endLine: 75, spanSha256: "73a342bf578e4dd7d7d180095e3484235f5776d6ee47f4fef67d78cf60a74acf"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 75, endLine: 75, spanSha256: "8784bb72b2cc775474a82fdf1e2b057ea7d3b05b4ac779573a979e69c297ca50"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 77, endLine: 78, spanSha256: "b2012387d75b54ab1cb1dcdc2a94fcd4e574f3fcfee7d6a3c3c44021e38f5fb0"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 78, endLine: 79, spanSha256: "424b852612b3721fb1c56002afa925205a9257610a7ead274d8765730c96230c"}
 ---
 
 > Auto-generated by MemVane from conversation/work context. Review, edit, or delete if wrong.
 
-<!-- qmd:auto:start id="main" sourceHash="3c6d6c805009d82d" -->
+<!-- qmd:auto:start id="main" sourceHash="997e4fde60143d0f" -->
 ## Summary
-추적되지 않는 route record·selection marker는 linked worktree에 자체적으로 없다. `laya_index_host_route._worktree_route`는 Git이 linked worktree로 보고하고 common git dir이 main checkout의 git dir이며 cwd와 worktree 루트 사이에 route record·selection marker가 없을 때 검사한다. 프로젝트 상대 경로가 같고 main 분류가 정확히 `candidate`이며 settings의 이름·collection·경로·role·위키 경로가 같으면 `worktree` route다. `.memvane`·`.auto-context`는 동등하게 취급한다. 조건 불일치는 자기 cwd 기준 분류를 따른다. wiki compile·wiki lifecycle·학습은 main checkout에서만 실행하며 worktree에서만 바뀐 원문은 compile 대상이 아니다. 검색 동작은 main checkout journal이 선택한 v6 reader 또는 schema3 reader에 따른다.
+`docs/git-worktree-search-sync-policy.md`: route record와 selection marker는 추적되지 않는 런타임 파일이라 linked worktree에는 자체 route가 없다. 다음 조건이 모두 맞으면 worktree cwd는 `worktree` route로 분류된다(`route_selection._worktree_route`).
+- git이 linked worktree로 보고하고, 공통 git dir이 main checkout의 git dir이다.
+- cwd와 worktree 루트 사이에 route record나 selection marker가 없다.
+- worktree 안 프로젝트가 main 프로젝트와 같은 상대 경로에 있다.
+- main 프로젝트가 정확히 `candidate`로 분류된다.
+- 양쪽 settings가 같은 이름·collection·경로·role·위키 경로를 유도한다.
+
+`worktree` route는 같은 view store 안의 자기 view만 읽고 main view나 다른 worktree view로 폴백하지 않는다. 게시된 head가 없으면(처음 보는 worktree·브랜치) `view_preparing`, 읽는 동안 checkout이 두 번 바뀌면 `checkout_changed`로 컨텍스트 없이 끝난다. worktree의 SessionStart, 성공한 편집(`index`), Claude의 성공한 Bash는 main checkout의 `laya-sync` wake를 기록한다. main의 sync owner가 main view를 게시한 뒤 `git worktree list` 순서로 연결 worktree view를 pass당 최대 16개 등록·게시한다. view binding이 바뀐 worktree는 그 view만 마지막 head로 보류된다. recall은 wake를 남기지 않으므로 `git switch` 직후에는 다음 SessionStart나 편집 전까지 `view_preparing`이다. 다른 worktree·branch view의 카드 trust는 빌리지 않는다.
+
+wiki compile, wiki lifecycle, 학습은 main checkout에서만 실행되며, worktree에서만 바뀐 원문은 위키 compile 대상이 아니다. 조건이 맞지 않으면 worktree는 자기 cwd 기준 분류를 따른다.
 <!-- qmd:auto:end -->

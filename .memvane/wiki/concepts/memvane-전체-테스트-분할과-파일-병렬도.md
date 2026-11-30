@@ -7,6 +7,7 @@ aliases:
   - "테스트 part 분할"
 related:
   - "memvane-development-guard-command-routing"
+  - "memvane-development-guard"
 type: concept
 status: verified
 created: 2026-11-24
@@ -16,29 +17,33 @@ confidence: high
 sources:
   - {kind: "file", path: "docs/development-resource-safety.md", collection: "qmd-auto-context"}
 sourceRevisions:
-  - {kind: "file", path: "docs/development-resource-safety.md", collection: "qmd-auto-context", sha256: "37ff5f6268d5de888c0727d5ae4309ecc4714b2e6a8bc0d7a8bcb36cb979df06", size: 10410, mtimeNs: 1795479671852384230}
+  - {kind: "file", path: "docs/development-resource-safety.md", collection: "qmd-auto-context", sha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", size: 10410, mtimeNs: 1795566413311163113}
 triggers:
   - "session_start_source"
 redactions:
-verifiedBy: "codex"
-verifiedAt: "2026-11-24T06:26:01.621209Z"
+verifiedBy: "claude"
+verifiedAt: "2026-11-27T08:37:28.590755Z"
 verifiedMode: "self"
-verifiedBodyHash: "fe0785cee71d2d529dbb672b514fe9c6fd41422db67cc4eb06154296b8cf9404"
+verifiedBodyHash: "16c0861ec2c81b613ffde82f9d55c9821177d8a111a49dacd3c1fe8fadeddf76"
 sourceSpans:
-  - {path: "docs/development-resource-safety.md", sourceSha256: "37ff5f6268d5de888c0727d5ae4309ecc4714b2e6a8bc0d7a8bcb36cb979df06", startLine: 25, endLine: 26, spanSha256: "9b5ce7b1d72a3a0ac48dbc31618dc7c6db452160e970cc1c71f8cf31ac0e3f1f"}
-  - {path: "docs/development-resource-safety.md", sourceSha256: "37ff5f6268d5de888c0727d5ae4309ecc4714b2e6a8bc0d7a8bcb36cb979df06", startLine: 27, endLine: 27, spanSha256: "6b68f454284546e66a1582c9f1cf0586d29a0f7d9628c412a1e1b5243d09906e"}
-  - {path: "docs/development-resource-safety.md", sourceSha256: "37ff5f6268d5de888c0727d5ae4309ecc4714b2e6a8bc0d7a8bcb36cb979df06", startLine: 28, endLine: 28, spanSha256: "99e5be3f013f3e0f893fee456fd103ef55df4cf0a4fd12943600faba3c29e444"}
-  - {path: "docs/development-resource-safety.md", sourceSha256: "37ff5f6268d5de888c0727d5ae4309ecc4714b2e6a8bc0d7a8bcb36cb979df06", startLine: 29, endLine: 30, spanSha256: "3dc4bdf839d6d9f415850d808acc3d2edd32131f8cb856336ea6b42a826058ac"}
-  - {path: "docs/development-resource-safety.md", sourceSha256: "37ff5f6268d5de888c0727d5ae4309ecc4714b2e6a8bc0d7a8bcb36cb979df06", startLine: 30, endLine: 33, spanSha256: "0aaf0bb6456c4d3ff6b7f30836704c971cadad70c17fe4f2d9bd36749b8b669f"}
-  - {path: "docs/development-resource-safety.md", sourceSha256: "37ff5f6268d5de888c0727d5ae4309ecc4714b2e6a8bc0d7a8bcb36cb979df06", startLine: 33, endLine: 33, spanSha256: "b0fdfc5fc8de3c18d4502585b54b1b43beb2b4bbe5650c60dea56236a5ba3803"}
-  - {path: "docs/development-resource-safety.md", sourceSha256: "37ff5f6268d5de888c0727d5ae4309ecc4714b2e6a8bc0d7a8bcb36cb979df06", startLine: 34, endLine: 34, spanSha256: "86a79e9070699ed30d5bbafb0c9dd50ad14a17d310437d4587eeb210b1e882af"}
-  - {path: "docs/development-resource-safety.md", sourceSha256: "37ff5f6268d5de888c0727d5ae4309ecc4714b2e6a8bc0d7a8bcb36cb979df06", startLine: 34, endLine: 35, spanSha256: "c4001602104a811acabd27ea942f9b08f9dd1b1e7184e4f11d91c4eae391b0b6"}
-  - {path: "docs/development-resource-safety.md", sourceSha256: "37ff5f6268d5de888c0727d5ae4309ecc4714b2e6a8bc0d7a8bcb36cb979df06", startLine: 37, endLine: 38, spanSha256: "9bdee7453d002a95fcef938eb3ecd86eef938f9741bec394e85ec8e5f8680af3"}
+  - {path: "docs/development-resource-safety.md", sourceSha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", startLine: 23, endLine: 24, spanSha256: "de701b9e2e0a4e8e55f86de0c378d04b5a3859195f1809f1f35d8b8ac7f01c2a"}
+  - {path: "docs/development-resource-safety.md", sourceSha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", startLine: 24, endLine: 24, spanSha256: "f0e1dbc9d67b99f996a0d4fe48b272bccc552913a5ebb4641f1d8afa96de3d9e"}
+  - {path: "docs/development-resource-safety.md", sourceSha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", startLine: 25, endLine: 26, spanSha256: "9b5ce7b1d72a3a0ac48dbc31618dc7c6db452160e970cc1c71f8cf31ac0e3f1f"}
+  - {path: "docs/development-resource-safety.md", sourceSha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", startLine: 26, endLine: 27, spanSha256: "d3e9982f3ac8c60347e26e479e5bdf945d0bf1475572e9f39a626e2f6de8148d"}
+  - {path: "docs/development-resource-safety.md", sourceSha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", startLine: 28, endLine: 28, spanSha256: "99e5be3f013f3e0f893fee456fd103ef55df4cf0a4fd12943600faba3c29e444"}
+  - {path: "docs/development-resource-safety.md", sourceSha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", startLine: 29, endLine: 30, spanSha256: "587c9f76c3021d5396d5b11642c29f02b2dbdc621185dec1e80da32433cde2f4"}
+  - {path: "docs/development-resource-safety.md", sourceSha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", startLine: 30, endLine: 31, spanSha256: "968a8d4f4fa62ed4698672084f8a180e70169c7cd4c96145b66b49af5c01464f"}
+  - {path: "docs/development-resource-safety.md", sourceSha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", startLine: 31, endLine: 33, spanSha256: "0d618d5506e3bb7e534072d405d16507b7afccb5b187cbfad9eb211e1922cdf1"}
+  - {path: "docs/development-resource-safety.md", sourceSha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", startLine: 33, endLine: 33, spanSha256: "b0fdfc5fc8de3c18d4502585b54b1b43beb2b4bbe5650c60dea56236a5ba3803"}
+  - {path: "docs/development-resource-safety.md", sourceSha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", startLine: 34, endLine: 34, spanSha256: "86a79e9070699ed30d5bbafb0c9dd50ad14a17d310437d4587eeb210b1e882af"}
+  - {path: "docs/development-resource-safety.md", sourceSha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", startLine: 35, endLine: 35, spanSha256: "2d011822a99b31114f525a3fad48cc1ec9ecab09f3d25c591c975e7ccf7fd51a"}
+  - {path: "docs/development-resource-safety.md", sourceSha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", startLine: 37, endLine: 38, spanSha256: "3964b98b6a9a539e748a2d23163e1b94a79401f6a5573769563187551f3cac47"}
+  - {path: "docs/development-resource-safety.md", sourceSha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", startLine: 69, endLine: 69, spanSha256: "f33d0b694bfc0501ec6ae2e6d0a545f6099fb671fa91a1a40ca54c662b267352"}
 ---
 
 > Auto-generated by MemVane from conversation/work context. Review, edit, or delete if wrong.
 
-<!-- qmd:auto:start id="main" sourceHash="c9dd520d77758036" -->
+<!-- qmd:auto:start id="main" sourceHash="a892ae28e6916886" -->
 ## Summary
-`docs/development-resource-safety.md`의 `npm test`는 `--exclusive`로 `test:part1`부터 `test:part4`까지 4개 part를 실행하며 각 예산은 1,800초다. 초기 샘플의 memory pressure가 `normal`이면 파일 3개를 병렬 실행하고 그 외에는 1개씩 실행한다. 상태에는 `testConcurrencyRequested`, `testConcurrency`, `pressure`를 기록한다. CI는 `MEMVANE_TEST_CONCURRENCY=1`로 설정하고 Node 버전마다 `npm run test:partN`을 4개 job으로 나눈다. `scripts/test_part.mjs <k>/<n>`은 `tests/support/durations.json`의 기록에 따라 오래 걸리는 Python 테스트 모듈부터 누적 시간이 가장 짧은 part에 배정한다. 마지막 part는 나머지 node 테스트 파일도 실행한다. `node scripts/test_part.mjs --plan`은 part별 기록 시간을 초 단위로 출력하며 구조 검사는 각 part를 1,200초 이하로 유지한다.
+`docs/development-resource-safety.md`의 `npm test`는 `--exclusive`로 실행되며, guarded part 5개(`test:part1`부터 `test:part5`)를 실행한다. 각 part의 예산은 1,800초다. full suite는 파일 3개 병렬 실행을 요청한다. guard는 baseline sample의 memory pressure가 `normal`이면 파일 3개를 병렬로 실행하고, 그 외에는 1개씩 실행한다. 이 경우에도 run을 거절하지 않는다. run state에는 `testConcurrencyRequested`, `testConcurrency`, `pressure`를 기록한다. CI는 `MEMVANE_TEST_CONCURRENCY=1`로 1개만 요청하고 suite를 shard로 나눈다. CI는 Node 버전마다 `npm run test:partN`을 5개 job으로 실행한다. `scripts/test_part.mjs <k>/<n>`은 part 하나를 실행한다. Python 테스트 모듈은 `tests/support/durations.json`에 기록된 시간을 기준으로, 오래 걸리는 모듈부터 누적 load가 가장 작은 part에 배정한다. 마지막 part는 나머지 node 테스트 파일도 모두 실행한다. `node scripts/test_part.mjs --plan`은 part별 기록 시간을 초 단위로 출력한다. structure test는 모든 part를 1,200초 이하로 유지한다. focused·model test는 `node --test --test-concurrency=1`을 강제한다.
 <!-- qmd:auto:end -->

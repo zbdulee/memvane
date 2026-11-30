@@ -5,11 +5,13 @@ aliases:
   - "Release agent QA run record — TEMPLATE"
   - "릴리스 QA 기록 양식"
 related:
-  - "release-qa-artifact-identity"
   - "release-qa-run-environment-record"
-  - "release-qa-preflight-contract"
+  - "release-qa-candidate-identity-record"
+  - "release-qa-artifact-identity"
+  - "release-qa-preflight-record-trust-scope"
   - "release-qa-scenario-timeouts"
   - "release-qa-search-result-proof"
+  - "release-qa-reruns-deployed-identity-decision"
   - "release-qa-cleanup-and-recovery-evidence"
   - "release-qa-approval-and-release-gate"
 type: entity
@@ -25,29 +27,48 @@ sourceRevisions:
 triggers:
   - "session_start_source"
 redactions:
-verifiedBy: "codex"
-verifiedAt: "2026-11-24T04:41:51.269025Z"
+verifiedBy: "claude"
+verifiedAt: "2026-11-27T08:08:19.871334Z"
 verifiedMode: "self"
-verifiedBodyHash: "60be80b686305d9735a08a2511c97ab2c942bc73f26c664ce4f95bee26a80be3"
+verifiedBodyHash: "aeb604c2f7dd693d011623fc7515fc786329ff9ded38b6cde9c6c85cdc5f5a8b"
 sourceSpans:
-  - {path: "docs/templates/release-agent-qa-run.md", sourceSha256: "e46707088e91ac030f9804958431de83da68060fec8f06a9d3b703726021905f", startLine: 1, endLine: 5, spanSha256: "33343e65d1e8f99329cb12d1a90df0d5ff351f0d647e03009106a49aa0df79f2"}
-  - {path: "docs/templates/release-agent-qa-run.md", sourceSha256: "e46707088e91ac030f9804958431de83da68060fec8f06a9d3b703726021905f", startLine: 3, endLine: 7, spanSha256: "932722ebe2e50fd83643b98cc765038ad4187bf3254634cba56bd02d020cc9e5"}
-  - {path: "docs/templates/release-agent-qa-run.md", sourceSha256: "e46707088e91ac030f9804958431de83da68060fec8f06a9d3b703726021905f", startLine: 5, endLine: 6, spanSha256: "35ade2ee7f2f97cbeff45f3904504c1e8c0f1dd60c9486d45220f49eb3735a6e"}
+  - {path: "docs/templates/release-agent-qa-run.md", sourceSha256: "e46707088e91ac030f9804958431de83da68060fec8f06a9d3b703726021905f", startLine: 3, endLine: 3, spanSha256: "398b6a0b804120a96bb036194ab44be1a888327705bcef45d72608c8c65c5c9c"}
+  - {path: "docs/templates/release-agent-qa-run.md", sourceSha256: "e46707088e91ac030f9804958431de83da68060fec8f06a9d3b703726021905f", startLine: 4, endLine: 6, spanSha256: "574710efb5f53fff48942cc681564547ca18ead2057ba77469b691ae732a28a6"}
   - {path: "docs/templates/release-agent-qa-run.md", sourceSha256: "e46707088e91ac030f9804958431de83da68060fec8f06a9d3b703726021905f", startLine: 6, endLine: 6, spanSha256: "bfed0aad32b1da6d7574ec63c4cca20b2f1259a2b1de39cb028200f09ac631fa"}
   - {path: "docs/templates/release-agent-qa-run.md", sourceSha256: "e46707088e91ac030f9804958431de83da68060fec8f06a9d3b703726021905f", startLine: 7, endLine: 8, spanSha256: "a6aae0f6045ecab5492d418a6a147a9c5623d5d053dfc11b2cd46b12b001bad8"}
-  - {path: "docs/templates/release-agent-qa-run.md", sourceSha256: "e46707088e91ac030f9804958431de83da68060fec8f06a9d3b703726021905f", startLine: 14, endLine: 14, spanSha256: "b6028c7fd9d8eafc8c363044c11fd8342a5d5bc060c51d53eebfa1108dbbabe7"}
-  - {path: "docs/templates/release-agent-qa-run.md", sourceSha256: "e46707088e91ac030f9804958431de83da68060fec8f06a9d3b703726021905f", startLine: 15, endLine: 15, spanSha256: "95aae665f8aee674af21fb991325e9f8d0f31ad18e49bc820a16b8116ef86d27"}
-  - {path: "docs/templates/release-agent-qa-run.md", sourceSha256: "e46707088e91ac030f9804958431de83da68060fec8f06a9d3b703726021905f", startLine: 16, endLine: 16, spanSha256: "fce86b6614fa715f9d4d1cb493f7bf509e066024dfd256f3f2562f9341bae141"}
-  - {path: "docs/templates/release-agent-qa-run.md", sourceSha256: "e46707088e91ac030f9804958431de83da68060fec8f06a9d3b703726021905f", startLine: 17, endLine: 17, spanSha256: "b6c3555cd25183acc990d55d4f749c241760f9c085e8aba5656a21ed710ea01b"}
-  - {path: "docs/templates/release-agent-qa-run.md", sourceSha256: "e46707088e91ac030f9804958431de83da68060fec8f06a9d3b703726021905f", startLine: 18, endLine: 19, spanSha256: "6d727718874efd6471b11cc26331560c41ddde24f1abc7b5932d6bb4ebf4ed54"}
-  - {path: "docs/templates/release-agent-qa-run.md", sourceSha256: "e46707088e91ac030f9804958431de83da68060fec8f06a9d3b703726021905f", startLine: 20, endLine: 20, spanSha256: "6cb651fdb42235afd9fe1241ebe9847a408fba7f5ad37d3364dfa1fbec2aac21"}
-  - {path: "docs/templates/release-agent-qa-run.md", sourceSha256: "e46707088e91ac030f9804958431de83da68060fec8f06a9d3b703726021905f", startLine: 21, endLine: 21, spanSha256: "bf8ae691bbc4e77664c3bf89e21c44c383321980037682e8799b417f42d1bda7"}
-  - {path: "docs/templates/release-agent-qa-run.md", sourceSha256: "e46707088e91ac030f9804958431de83da68060fec8f06a9d3b703726021905f", startLine: 23, endLine: 30, spanSha256: "87956cad4c99fde0fdabbe55047b88388b2acfd6fb2695f129579766cc35d79e"}
+  - {path: "docs/templates/release-agent-qa-run.md", sourceSha256: "e46707088e91ac030f9804958431de83da68060fec8f06a9d3b703726021905f", startLine: 14, endLine: 21, spanSha256: "23aa9e704f6b1cf392a101b0c04aa9fc415591733208daa8eaad54ece30d2f96"}
+  - {path: "docs/templates/release-agent-qa-run.md", sourceSha256: "e46707088e91ac030f9804958431de83da68060fec8f06a9d3b703726021905f", startLine: 25, endLine: 30, spanSha256: "9fe29ffb2e772fbf41d8cd31e3e34617b3151ace09622c67f60ad51abac929b5"}
+  - {path: "docs/templates/release-agent-qa-run.md", sourceSha256: "e46707088e91ac030f9804958431de83da68060fec8f06a9d3b703726021905f", startLine: 46, endLine: 48, spanSha256: "f7524cfda1aa64d0336d2713fe8733ca79419fdd3d8215499020e0e230230d2c"}
+  - {path: "docs/templates/release-agent-qa-run.md", sourceSha256: "e46707088e91ac030f9804958431de83da68060fec8f06a9d3b703726021905f", startLine: 50, endLine: 58, spanSha256: "cd380736cbf16240f4f40e846a56b8514a49dd02f5d2c8386495078c0a8e40ee"}
 ---
 
 > Auto-generated by MemVane from conversation/work context. Review, edit, or delete if wrong.
 
-<!-- qmd:auto:start id="main" sourceHash="61e872c604d01101" -->
+<!-- qmd:auto:start id="main" sourceHash="9ca2952377c6ade1" -->
 ## Summary
-`docs/templates/release-agent-qa-run.md`의 Release agent QA run record — TEMPLATE는 private release evidence store에 복사해 작성하는 빈 양식이다. private paths 또는 transcripts가 담긴 작성본은 커밋하지 않는다. 사양 링크는 `../release-agent-qa.md`이며 Gate spec revision에는 `docs/release-agent-qa.md`의 commit을 기록한다. Run ID는 `rqa-YYYYMMDD-<short>`, 시간은 ISO 8601 with offset이다. Matrix cell(section 4)은 T1 / T1-node / T1-py / N26 / U-intel / U-linux / H-hermes다. Operator agent(host, model ID, session IDs), Human approver, `$EVID`, `evidence-index.sha256` hash를 기록한다. 상태는 `PASS`, `FAIL`, `BLOCKED`, `NOT RUN`이고 기본값은 `NOT RUN`이다. 누락·부분 증거와 missing log / wrong path는 non-PASS다. 실행 전 QA host use + host-session cost cap, Package execution / lifecycle scripts (if used), Wiki extractor/verifier cost cap, Learning + safe test resources (RQA-RES-02)의 Reference, Scope / cap, Status와 date를 기록한다.
+`docs/templates/release-agent-qa-run.md`의 Release agent QA run record — TEMPLATE는 실행 기록이 아니라 빈 양식이다. 작성 전에 private release evidence store에 복사한다. private paths 또는 transcripts가 담긴 작성본은 커밋하지 않는다. 사양은 [release-agent-qa.md](../release-agent-qa.md)이다. 상태는 `PASS`, `FAIL`, `BLOCKED`, `NOT RUN`뿐이며 기본값은 `NOT RUN`이다. Missing or partial evidence는 절대 `PASS`가 아니다.
+
+섹션 구성은 다음과 같다. 1. Run, 2. Candidate identity, 3. Installed identity (per host: Claude Code / Codex), 4. Environment와 Preflight 및 Exact trust scope, 5. Scenario results, 6. Per-scenario detail, 7. Search-result proof, 8. Reruns and invalidations, 9. Deployed identity (after publication), 10. Cleanup, 11. Release decision.
+
+1. Run에는 다음을 기록한다.
+- Run ID `rqa-YYYYMMDD-<short>`
+- Gate spec revision(commit of `docs/release-agent-qa.md`)
+- Matrix cell(section 4 of spec): T1 / T1-node / T1-py / N26 / U-intel / U-linux / H-hermes
+- Start / end (ISO 8601 with offset)
+- Operator agent(host, model ID, session IDs)
+- Human approver
+- Evidence directory(`$EVID`)와 `evidence-index.sha256` hash
+- Evidence calibration(missing log / wrong path both non-PASS)
+
+실행 전 승인은 Reference, Scope / cap, Status로 기록한다. 대상은 QA host use + host-session cost cap, Package execution / lifecycle scripts (if used), Wiki extractor/verifier cost cap, Learning + safe test resources (RQA-RES-02)이다.
+
+3. Installed identity는 host별로 다음을 기록한다.
+- Install route
+- `INSTALL_PATH`
+- `installed-blobs-<host>.txt` SHA-256
+- `identity-diff-<host>.txt` empty?
+- Host-metadata allowlist
+- Matches `artifactManifestSha256`?
+- Hook trust confirmed
+- Loaded hook path and unique log marker per fresh session
 <!-- qmd:auto:end -->

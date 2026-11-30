@@ -5,9 +5,8 @@ aliases:
   - "checkout별 검색 일관성 목표"
   - "raw 즉시 검색 미구현"
 related:
-  - "laya-reader-format-generation"
-  - "laya-worktree-reader-behavior"
-  - "linked-worktree-card-lifecycle"
+  - "laya-sync-read-failure-deletion-policy"
+  - "laya-linked-worktree-route"
 type: concept
 status: verified
 created: 2026-11-02
@@ -17,29 +16,38 @@ confidence: high
 sources:
   - {kind: "file", path: "docs/git-worktree-search-sync-policy.md", collection: "qmd-auto-context"}
 sourceRevisions:
-  - {kind: "file", path: "docs/git-worktree-search-sync-policy.md", collection: "qmd-auto-context", sha256: "6e8934ec6f471be86caacd590672b6cfe0c288242b42e2719c396684ad95a598", size: 8827, mtimeNs: 1795479671853005731}
+  - {kind: "file", path: "docs/git-worktree-search-sync-policy.md", collection: "qmd-auto-context", sha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", size: 9054, mtimeNs: 1795867383271317985}
 triggers:
   - "session_start_source"
 redactions:
-verifiedBy: "codex"
-verifiedAt: "2026-11-24T01:28:36.601746Z"
+verifiedBy: "claude"
+verifiedAt: "2026-11-28T15:49:26.482233Z"
 verifiedMode: "self"
-verifiedBodyHash: "03855409cb95c2943cf863a0eb64533a5c30a339950611e352a4b0436eed1ea4"
+verifiedBodyHash: "3b2a02599572873055fee0fec6c56ecbac8a6d8db6b1052d052551fbd495ab02"
 sourceSpans:
-  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "6e8934ec6f471be86caacd590672b6cfe0c288242b42e2719c396684ad95a598", startLine: 83, endLine: 87, spanSha256: "6dc2b462e1d6d57ded752d3378b094e551df89cc20017a8be34dc7980a5e3e6f"}
-  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "6e8934ec6f471be86caacd590672b6cfe0c288242b42e2719c396684ad95a598", startLine: 87, endLine: 88, spanSha256: "2000352c3ce8b0b102da8a9bea73fb8faea3c24e1f67bebb73a03dff3fc8ae21"}
-  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "6e8934ec6f471be86caacd590672b6cfe0c288242b42e2719c396684ad95a598", startLine: 88, endLine: 89, spanSha256: "e820f7d34bc897aa7c9588e70c00b0a70e37a729450cba70f7a4d64ee62268d0"}
-  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "6e8934ec6f471be86caacd590672b6cfe0c288242b42e2719c396684ad95a598", startLine: 89, endLine: 90, spanSha256: "3f5ee4c16cd71d702da63b64bd46a97d98d7e5ab26222cf73fc51a1cb68da06c"}
-  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "6e8934ec6f471be86caacd590672b6cfe0c288242b42e2719c396684ad95a598", startLine: 98, endLine: 99, spanSha256: "cdb2e88fa354fee97a7afcab896ccd9583a9045429e908a1d78849323dec8c79"}
-  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "6e8934ec6f471be86caacd590672b6cfe0c288242b42e2719c396684ad95a598", startLine: 100, endLine: 101, spanSha256: "30f42d9d594ab19f6e5137ce24ddaabc8e3c8c63015f579e82d9a6fc6843fbfb"}
-  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "6e8934ec6f471be86caacd590672b6cfe0c288242b42e2719c396684ad95a598", startLine: 102, endLine: 104, spanSha256: "fb8d201acbe56db9bea52e67a2a23dcf7fa98848e76c2b9de252636abc034746"}
-  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "6e8934ec6f471be86caacd590672b6cfe0c288242b42e2719c396684ad95a598", startLine: 103, endLine: 103, spanSha256: "6157456737436e51ecf737b9a600b340b2adb5aade126263b357e72e1a55a1ca"}
-  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "6e8934ec6f471be86caacd590672b6cfe0c288242b42e2719c396684ad95a598", startLine: 104, endLine: 104, spanSha256: "1a69403fc6ce137bf7f4351c1e46d866eb79daea781b2ff21038f282dd5d88cf"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 83, endLine: 84, spanSha256: "d6d36eec507ec4bc8528155aa6a82c4cb290b9e564c756a6f3a2a3d7726a6030"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 86, endLine: 88, spanSha256: "d8db9a2969d1872018259e4a791f566f91f2506882e090ea45da747c5166f13a"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 88, endLine: 90, spanSha256: "2b782cdbfed8ccf49b1fd57a89b07a7bdd707a3b5efcb788011b5b2bd5b70923"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 91, endLine: 92, spanSha256: "026ae87cba5430e7beeeede2c87c58bdbd4e794dfa3fbea58f9968c6934888ad"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 92, endLine: 93, spanSha256: "48ae93ce654002d419d46c27a344a3c19bcba29260f456960e2240429617501e"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 94, endLine: 96, spanSha256: "f920ffdb41df6671fb8ec6d64fe86fcbdd68e139f182fc8ba09e8f3f53c8f78a"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 98, endLine: 99, spanSha256: "cdb2e88fa354fee97a7afcab896ccd9583a9045429e908a1d78849323dec8c79"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 102, endLine: 104, spanSha256: "fb8d201acbe56db9bea52e67a2a23dcf7fa98848e76c2b9de252636abc034746"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 105, endLine: 106, spanSha256: "bd1c7d0ce68617fa563e40c9b438cc800fe4b238bfe10bf86c16a78c1ceb92c4"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 107, endLine: 108, spanSha256: "bd9d12d2b1685c839a29932396873812500b4410aabe41606cd48f27aef4979b"}
+  - {path: "docs/git-worktree-search-sync-policy.md", sourceSha256: "8a1db6c12bdf5b35e299c85f61c3188bc46d29b01168cfc0fdcf5f0a98e60a97", startLine: 115, endLine: 116, spanSha256: "20b387f5bbd15089bac6d0ababfbf78cc1d9509f3b70ae972ce000179bf91a69"}
 ---
 
 > Auto-generated by MemVane from conversation/work context. Review, edit, or delete if wrong.
 
-<!-- qmd:auto:start id="main" sourceHash="08d3dac449cad79b" -->
+<!-- qmd:auto:start id="main" sourceHash="cf17e4df7dae9f21" -->
 ## Summary
-checkout/worktree별 현재 파일 집합과 허용된 collection의 dirty 파일을 검색에 반영하는 것은 정책 목표다. schema3는 커밋하지 않은 위키 카드 변경도 해당 checkout의 sync pass에서 게시하며 원문 변경은 main checkout의 위키 compile을 거친다. raw 즉시 검색 fallback과 새 파일 즉시 주입은 미구현이다. 한 recall은 자기 view의 마지막 게시 generation 하나만 pin하며 게시 head가 없으면 `view_preparing`으로 끝난다. 게시본은 현재 checkout보다 뒤처질 수 있다.
+`docs/git-worktree-search-sync-policy.md`의 **정책 목표**이며, schema3 reader로 성립한다고 적힌 부분 외에는 구현된 기능으로 해석하면 안 된다.
+- 검색 가시성: checkout/worktree별 현재 파일 집합과 허용된 collection의 dirty 파일을 따른다. schema3: 각 worktree view는 그 checkout의 현재 위키 카드 파일(커밋하지 않은 변경 포함)을 sync pass에서 게시하며, 원문 변경은 main checkout의 위키 compile을 거쳐야 카드에 반영된다.
+- 콘텐츠 캐시 재사용 키는 바이트 해시와 파서·청킹·임베딩 모델의 버전·설정을 포함한다. rename은 새 경로로 교체하되 유효 파생물은 재사용하고, 삭제는 해당 view에서만 제외한다. schema3: chunk·vector set은 카드 blob SHA와 recipe(tokenizer/chunker artifact SHA 포함)·profile(model bytes SHA 포함)로 묶여 view·경로가 달라도 재사용된다. 공유 set의 GC는 없다.
+- **raw 즉시 검색 fallback이나 새 파일의 즉시 주입은 구현하지 않는다.** 검색은 게시된 위키 generation만 읽는다.
+- 한 recall은 한 view의 게시 세대 하나만 pin하고, 게시 head가 없으면 폴백 없이 `view_preparing`으로 끝난다. 게시 세대는 현재 checkout보다 뒤처질 수 있다.
+- main 공유 위키는 현재 checkout과 모든 원문 의존성이 일치할 때만 재사용하는 것이 목표다. schema3: 다른 view의 카드 trust는 같은 blob이라도 빌리지 않으며, 의존 집합 전체 대조 판정은 없다.
+
+미구현: 공유 set GC, raw 즉시 검색, 공유 위키의 완전한 의존성 판정.
 <!-- qmd:auto:end -->

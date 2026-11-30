@@ -6,9 +6,8 @@ aliases:
   - "레지스트리 소실 유예"
   - "missing_pending 규칙"
 related:
-  - "memvane-project-registry"
-  - "memvane-project-registry-write-points"
-  - "memvane-project-registry-worktree-reconcile"
+  - "memvane-project-registry-reconcile-pass"
+  - "memvane-project-registry-reconcile-worktree"
 type: concept
 status: verified
 created: 2026-11-18
@@ -18,32 +17,41 @@ confidence: high
 sources:
   - {kind: "file", path: "docs/project-registry.md", collection: "qmd-auto-context"}
 sourceRevisions:
-  - {kind: "file", path: "docs/project-registry.md", collection: "qmd-auto-context", sha256: "ba684fcf65c07b1756bb6bc6c7a9c53ac2ea61126b1e968e5a3d45efc09f35f8", size: 9188, mtimeNs: 1795479671853757316}
+  - {kind: "file", path: "docs/project-registry.md", collection: "qmd-auto-context", sha256: "6ecc59c9b12c4459d75e575ea19697e1e6292ebe7e57e07aa5c50cd673b3fa51", size: 9188, mtimeNs: 1795745282492911542}
 triggers:
   - "post_sync_source"
 redactions:
-verifiedBy: "codex"
-verifiedAt: "2026-11-24T03:47:06.435393Z"
+verifiedBy: "claude"
+verifiedAt: "2026-11-27T08:01:25.020562Z"
 verifiedMode: "self"
-verifiedBodyHash: "2c01f831ce0cf83d5269168a80f8dccc1124330bfb9f79d208f512499ab5dd0f"
+verifiedBodyHash: "d3881905b65d5efa3d6924aec041b5497dacb573a740774702131001e776b81c"
 sourceSpans:
-  - {path: "docs/project-registry.md", sourceSha256: "ba684fcf65c07b1756bb6bc6c7a9c53ac2ea61126b1e968e5a3d45efc09f35f8", startLine: 61, endLine: 62, spanSha256: "c2fceabc4a791b4bfb19970b74cda9ce608c56577dd7027810f1155f791515ef"}
-  - {path: "docs/project-registry.md", sourceSha256: "ba684fcf65c07b1756bb6bc6c7a9c53ac2ea61126b1e968e5a3d45efc09f35f8", startLine: 62, endLine: 63, spanSha256: "7394c7b8c381d7b850b02a3bda2c3436110f0ee847635254a4515a54c0d4bf9c"}
-  - {path: "docs/project-registry.md", sourceSha256: "ba684fcf65c07b1756bb6bc6c7a9c53ac2ea61126b1e968e5a3d45efc09f35f8", startLine: 63, endLine: 64, spanSha256: "1a96180b25028536385646e97a2e66aa241a3fa08ec063c3dfecbe1e2911739f"}
-  - {path: "docs/project-registry.md", sourceSha256: "ba684fcf65c07b1756bb6bc6c7a9c53ac2ea61126b1e968e5a3d45efc09f35f8", startLine: 65, endLine: 66, spanSha256: "219aa1e25191a94cfb0e36c26eb8b30dac0b75654f603765c597f7c25f14a896"}
-  - {path: "docs/project-registry.md", sourceSha256: "ba684fcf65c07b1756bb6bc6c7a9c53ac2ea61126b1e968e5a3d45efc09f35f8", startLine: 66, endLine: 67, spanSha256: "11ff76e5b3661d0ac9117713f456425f31dd2675ae3c1d2deedf188db9cbda1b"}
-  - {path: "docs/project-registry.md", sourceSha256: "ba684fcf65c07b1756bb6bc6c7a9c53ac2ea61126b1e968e5a3d45efc09f35f8", startLine: 67, endLine: 70, spanSha256: "ceddb97a3396c6cbffd675180c8602178b711e52065f09bc811c6dca1a9bf4e7"}
-  - {path: "docs/project-registry.md", sourceSha256: "ba684fcf65c07b1756bb6bc6c7a9c53ac2ea61126b1e968e5a3d45efc09f35f8", startLine: 71, endLine: 72, spanSha256: "3acdbca72668ac5e50db07737d509a175775872e1e40f070980e2c0845c28c74"}
-  - {path: "docs/project-registry.md", sourceSha256: "ba684fcf65c07b1756bb6bc6c7a9c53ac2ea61126b1e968e5a3d45efc09f35f8", startLine: 73, endLine: 75, spanSha256: "cabf61f38cec37a13e40cbc768ca6d260ea0e1081d26d892cad5bf752e97f6df"}
-  - {path: "docs/project-registry.md", sourceSha256: "ba684fcf65c07b1756bb6bc6c7a9c53ac2ea61126b1e968e5a3d45efc09f35f8", startLine: 76, endLine: 77, spanSha256: "3ff4f5eb4905547e2d60d0711ba23f3693bfdaffca48e08749b3100283d3d4ea"}
-  - {path: "docs/project-registry.md", sourceSha256: "ba684fcf65c07b1756bb6bc6c7a9c53ac2ea61126b1e968e5a3d45efc09f35f8", startLine: 87, endLine: 87, spanSha256: "c2bdebf5df6602050c590245f7992faafb1ac60f3397ff84c62e52aa38e09245"}
+  - {path: "docs/project-registry.md", sourceSha256: "6ecc59c9b12c4459d75e575ea19697e1e6292ebe7e57e07aa5c50cd673b3fa51", startLine: 65, endLine: 65, spanSha256: "1854426872be090d8d5619344f2f03f8882fa6d37e17112e4f0974b654269e09"}
+  - {path: "docs/project-registry.md", sourceSha256: "6ecc59c9b12c4459d75e575ea19697e1e6292ebe7e57e07aa5c50cd673b3fa51", startLine: 65, endLine: 66, spanSha256: "219aa1e25191a94cfb0e36c26eb8b30dac0b75654f603765c597f7c25f14a896"}
+  - {path: "docs/project-registry.md", sourceSha256: "6ecc59c9b12c4459d75e575ea19697e1e6292ebe7e57e07aa5c50cd673b3fa51", startLine: 66, endLine: 67, spanSha256: "11ff76e5b3661d0ac9117713f456425f31dd2675ae3c1d2deedf188db9cbda1b"}
+  - {path: "docs/project-registry.md", sourceSha256: "6ecc59c9b12c4459d75e575ea19697e1e6292ebe7e57e07aa5c50cd673b3fa51", startLine: 67, endLine: 68, spanSha256: "4fac54db2cc779118b0ad1757e939132d1d14c0adc856e980ae003f5fca19ea7"}
+  - {path: "docs/project-registry.md", sourceSha256: "6ecc59c9b12c4459d75e575ea19697e1e6292ebe7e57e07aa5c50cd673b3fa51", startLine: 68, endLine: 70, spanSha256: "e5035c4f19521d9f9d515c7b732e61a678f4ccce9408bdbffe70f2a5aa5873ee"}
+  - {path: "docs/project-registry.md", sourceSha256: "6ecc59c9b12c4459d75e575ea19697e1e6292ebe7e57e07aa5c50cd673b3fa51", startLine: 70, endLine: 70, spanSha256: "c721833a28f53ef856e2d53f48bdbb45c04746f7c5c55da81badc6eab32146ef"}
+  - {path: "docs/project-registry.md", sourceSha256: "6ecc59c9b12c4459d75e575ea19697e1e6292ebe7e57e07aa5c50cd673b3fa51", startLine: 71, endLine: 71, spanSha256: "40a610900b5d8c978412373e84b0aa84a0b918109b6942e9d995d5b52f6253d1"}
+  - {path: "docs/project-registry.md", sourceSha256: "6ecc59c9b12c4459d75e575ea19697e1e6292ebe7e57e07aa5c50cd673b3fa51", startLine: 71, endLine: 72, spanSha256: "3acdbca72668ac5e50db07737d509a175775872e1e40f070980e2c0845c28c74"}
 ---
 
 > Auto-generated by MemVane from conversation/work context. Review, edit, or delete if wrong.
 
-<!-- qmd:auto:start id="main" sourceHash="354d6b4d6a158c73" -->
+<!-- qmd:auto:start id="main" sourceHash="eece7545d4a79a89" -->
 ## Summary
-`docs/project-registry.md`의 reconcile은 저장된 커서 다음부터 `active`·`missing_pending` main 행을 행 수·시간 예산 안에서 확인하고 남은 예산으로 backfill한다. 한 행이 실패해도 다음 행을 확인한다. 파일·git·journal 검사는 트랜잭션 밖에서 수행하고, 관측 당시 행 버전으로 compare-and-set한다. 경쟁에서 진 행은 다음 pass가 확인한다.
-root 부재는 즉시 `missing_pending`이다. 60초 이상 떨어진 독립 관측 2회와 최초 소실 뒤 24시간이 모두 충족되면 `detached`(`missing`)다. 유예 안에 같은 inode와 선택 증명이 돌아오면 `active`다. 유예 뒤 root가 돌아오면 reconcile·암묵 등록은 상태를 복구하거나 소실 정보를 초기화하지 않는다. 관측 2회를 채운 행은 `detached`(`missing`), 나머지는 `missing_pending`으로 남으며 복귀에는 명시적 재등록이 필요하다. 권한 오류 등 관측 불가는 소실로 세지 않고, 저장된 소실 시각이 미래면 현재 관측을 첫 관측으로 센다.
-같은 경로의 inode가 바뀌면 `detached`(`root_moved`)다. SessionStart seed·backfill도 이 규칙을 따르며 프로젝트 root 이동으로 경로를 자동 변경하지 않는다. route 증명 실패 시 해제가 증명된 경우만 `detached`(`released`)로 바꾸고 그 밖에는 상태를 유지하며 `proof`에 `unproved:<사유>`를 남긴다. backfill은 state base를 페이지 단위로 훑고 journal이 선택한 install을 route 증명 뒤 등록한다. 열거 실패·중단 시 완료로 표시하지 않는다.
+`docs/project-registry.md`의 Reconcile 규칙 중 root 소실 처리다.
+
+- root가 없으면 행은 즉시 `missing_pending`이 된다.
+- 다음 두 조건이 모두 충족되면 `detached`(`missing`)가 된다.
+  - 60초 이상 떨어진 독립 관측 2회
+  - 최초 소실 뒤 24시간 경과
+- 유예(최초 소실 뒤 24시간) 안에 같은 inode와 선택 증명이 돌아오면 `active`로 복구한다.
+- 유예가 지난 뒤 root가 돌아오면 reconcile도 암묵 등록도 복구하거나 소실 정보를 초기화하지 않는다.
+  - 관측 2회를 채운 행은 `detached`(`missing`)가 된다.
+  - 그렇지 않은 행은 `missing_pending`으로 남는다.
+  - 명시적 재등록만 행을 되살린다.
+- `detached` 뒤에는 자동으로 복귀하지 않는다.
+- 권한 오류 같은 관측 불가는 소실로 세지 않는다.
+- 저장된 소실 시각이 미래면 그 관측을 첫 관측으로 다시 센다.
 <!-- qmd:auto:end -->

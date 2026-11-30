@@ -6,8 +6,8 @@ aliases:
   - "개발 가드 cleanup"
   - "sleptSeconds"
 related:
-  - "memvane-development-guard-process-ownership"
   - "memvane-development-guard-run-records"
+  - "memvane-development-guard-process-ownership"
 type: concept
 status: verified
 created: 2026-11-24
@@ -17,32 +17,30 @@ confidence: high
 sources:
   - {kind: "file", path: "docs/development-resource-safety.md", collection: "qmd-auto-context"}
 sourceRevisions:
-  - {kind: "file", path: "docs/development-resource-safety.md", collection: "qmd-auto-context", sha256: "37ff5f6268d5de888c0727d5ae4309ecc4714b2e6a8bc0d7a8bcb36cb979df06", size: 10410, mtimeNs: 1795479671852384230}
+  - {kind: "file", path: "docs/development-resource-safety.md", collection: "qmd-auto-context", sha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", size: 10410, mtimeNs: 1795566413311163113}
 triggers:
   - "post_sync_source"
 redactions:
 verifiedBy: "claude"
-verifiedAt: "2026-11-24T02:52:09.026103Z"
+verifiedAt: "2026-11-27T08:37:57.077249Z"
 verifiedMode: "self"
-verifiedBodyHash: "a6fca203d475937d8239f6af8dc9a0ccb5832f1ce2198200afec452b445f1794"
+verifiedBodyHash: "01c7e0960d640bbc7cf2aaae25cb6bd0d013c5606a1ec71b5a472111d2e6665b"
 sourceSpans:
-  - {path: "docs/development-resource-safety.md", sourceSha256: "37ff5f6268d5de888c0727d5ae4309ecc4714b2e6a8bc0d7a8bcb36cb979df06", startLine: 120, endLine: 121, spanSha256: "83072cddb0fd010943f8090aa4a51267986a0ee746d999e32c10a601dbf5ecf6"}
-  - {path: "docs/development-resource-safety.md", sourceSha256: "37ff5f6268d5de888c0727d5ae4309ecc4714b2e6a8bc0d7a8bcb36cb979df06", startLine: 121, endLine: 123, spanSha256: "de25821beec993a116dcd256296fb8e8763040e592a3d66357af02c3b9f78e26"}
-  - {path: "docs/development-resource-safety.md", sourceSha256: "37ff5f6268d5de888c0727d5ae4309ecc4714b2e6a8bc0d7a8bcb36cb979df06", startLine: 123, endLine: 124, spanSha256: "fba7e0b6b7da0263f2ecab24f2836accf68008c964eabe7282985f676e4ceffa"}
-  - {path: "docs/development-resource-safety.md", sourceSha256: "37ff5f6268d5de888c0727d5ae4309ecc4714b2e6a8bc0d7a8bcb36cb979df06", startLine: 124, endLine: 125, spanSha256: "bd69358cb6cb252845599983e5823a6e7a19002ded32811a6917d047ad459caa"}
-  - {path: "docs/development-resource-safety.md", sourceSha256: "37ff5f6268d5de888c0727d5ae4309ecc4714b2e6a8bc0d7a8bcb36cb979df06", startLine: 125, endLine: 126, spanSha256: "651890b90172d2a61de3a2010687eb66b7f1816d4439e6d1779a267840b61681"}
-  - {path: "docs/development-resource-safety.md", sourceSha256: "37ff5f6268d5de888c0727d5ae4309ecc4714b2e6a8bc0d7a8bcb36cb979df06", startLine: 126, endLine: 128, spanSha256: "aa3e88ce626552ad241d128f0df9edf1bcc0c007954917449727c0ce6258444c"}
-  - {path: "docs/development-resource-safety.md", sourceSha256: "37ff5f6268d5de888c0727d5ae4309ecc4714b2e6a8bc0d7a8bcb36cb979df06", startLine: 129, endLine: 129, spanSha256: "5d94589e7f1507558d068ca673ffcb82dea5f82fbcab30d0fa6da725ea0fa02b"}
-  - {path: "docs/development-resource-safety.md", sourceSha256: "37ff5f6268d5de888c0727d5ae4309ecc4714b2e6a8bc0d7a8bcb36cb979df06", startLine: 129, endLine: 131, spanSha256: "6c0b340a316a22d82ede1182d168148952fb0a4998250d0f7937719c0c78d639"}
-  - {path: "docs/development-resource-safety.md", sourceSha256: "37ff5f6268d5de888c0727d5ae4309ecc4714b2e6a8bc0d7a8bcb36cb979df06", startLine: 133, endLine: 134, spanSha256: "847e6b20c2914be7fdb7849c09f4055fdb0750afc90be7ae0c5941e0d0da4d2f"}
-  - {path: "docs/development-resource-safety.md", sourceSha256: "37ff5f6268d5de888c0727d5ae4309ecc4714b2e6a8bc0d7a8bcb36cb979df06", startLine: 134, endLine: 135, spanSha256: "e9d86f3e1a3e75b7908b114c5f6168964cafb1afd5e24d4e3fe6b86a98d4d05b"}
+  - {path: "docs/development-resource-safety.md", sourceSha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", startLine: 120, endLine: 121, spanSha256: "83072cddb0fd010943f8090aa4a51267986a0ee746d999e32c10a601dbf5ecf6"}
+  - {path: "docs/development-resource-safety.md", sourceSha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", startLine: 121, endLine: 123, spanSha256: "de25821beec993a116dcd256296fb8e8763040e592a3d66357af02c3b9f78e26"}
+  - {path: "docs/development-resource-safety.md", sourceSha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", startLine: 123, endLine: 124, spanSha256: "fba7e0b6b7da0263f2ecab24f2836accf68008c964eabe7282985f676e4ceffa"}
+  - {path: "docs/development-resource-safety.md", sourceSha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", startLine: 124, endLine: 125, spanSha256: "bd69358cb6cb252845599983e5823a6e7a19002ded32811a6917d047ad459caa"}
+  - {path: "docs/development-resource-safety.md", sourceSha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", startLine: 125, endLine: 126, spanSha256: "651890b90172d2a61de3a2010687eb66b7f1816d4439e6d1779a267840b61681"}
+  - {path: "docs/development-resource-safety.md", sourceSha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", startLine: 126, endLine: 128, spanSha256: "aa3e88ce626552ad241d128f0df9edf1bcc0c007954917449727c0ce6258444c"}
+  - {path: "docs/development-resource-safety.md", sourceSha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", startLine: 129, endLine: 129, spanSha256: "5d94589e7f1507558d068ca673ffcb82dea5f82fbcab30d0fa6da725ea0fa02b"}
+  - {path: "docs/development-resource-safety.md", sourceSha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", startLine: 129, endLine: 131, spanSha256: "6c0b340a316a22d82ede1182d168148952fb0a4998250d0f7937719c0c78d639"}
+  - {path: "docs/development-resource-safety.md", sourceSha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", startLine: 133, endLine: 134, spanSha256: "847e6b20c2914be7fdb7849c09f4055fdb0750afc90be7ae0c5941e0d0da4d2f"}
+  - {path: "docs/development-resource-safety.md", sourceSha256: "8516c14501f6a2ac57b40561498b46f7c594f0f6709da4cf10dcce41dc107c60", startLine: 134, endLine: 135, spanSha256: "e9d86f3e1a3e75b7908b114c5f6168964cafb1afd5e24d4e3fe6b86a98d4d05b"}
 ---
 
 > Auto-generated by MemVane from conversation/work context. Review, edit, or delete if wrong.
 
-<!-- qmd:auto:start id="main" sourceHash="d18b1a7d56fde393" -->
+<!-- qmd:auto:start id="main" sourceHash="69294f39069b5d34" -->
 ## Summary
-`docs/development-resource-safety.md`: run은 관측이 연속 3회 실패(`MONITOR_FAILURE_LIMIT`)하거나 최근 10회 중 5회 실패할 때만 `monitor_unavailable`로 중지한다. 부하 중 느린 `ps`나 `memory_pressure` 한 번은 해당 샘플만 건너뛰며 총계는 `monitorFailures`에 기록한다. 실패 관측은 `samples.jsonl`의 한 줄(`monitor_failed: true`와 reason)이다. process list는 읽고 system sample만 실패하면 process-count 한도는 계속 판정한다. wall-time 예산과 stop 요청은 실패 샘플에서도 적용된다.
-중지 원인과 무관하게 cleanup은 소유 tree에 신호하고, 실패한 process listing을 다시 읽으며, KILL 후 tree가 사라지거나 30초가 지날 때까지 읽는다. tree가 비어 보이면 settled다. listing이 계속 읽히지 않으면 가드가 시작하고 reap하지 않은 root에만 신호하고 run은 unsettled로 남는다.
-`--max-seconds`는 `time.monotonic()`을 세므로 장비 sleep 시간은 테스트 시간이 아니다. state와 각 sample은 `sleptSeconds` / `slept_seconds`(sleep 포함 clock − awake clock)를 기록한다.
+`docs/development-resource-safety.md`: 관측이 연속 3회 실패하거나(`MONITOR_FAILURE_LIMIT`) 최근 10회 중 5회 실패하면 run은 `monitor_unavailable`로 멈춘다. 부하 중 `ps`나 `memory_pressure`가 한 번 느리면 해당 sample만 건너뛰고, 전체 실패 횟수는 state의 `monitorFailures`에 기록한다. 실패한 관측은 `samples.jsonl`에 한 줄로 남으며 `monitor_failed: true`와 reason을 포함한다. process list를 읽었고 system sample만 실패했다면 process-count limit은 계속 판정한다. 실패한 sample에서도 wall-time budget과 stop request는 반영한다. 어떤 이유로 멈추든 cleanup은 소유한 tree에 signal을 보내고, 실패한 process listing을 다시 읽는다. KILL 뒤에는 tree가 사라지거나 30초가 지날 때까지 계속 읽으며, tree가 비어 있음을 확인하면 settled로 처리한다. listing을 계속 읽을 수 없으면 guard가 launch했고 아직 reap하지 않은 root에만 signal을 보내고 run은 unsettled로 남긴다. `--max-seconds`는 `time.monotonic()` 기준이므로 기계가 sleep한 시간은 테스트 시간에 포함되지 않는다. state와 각 sample은 sleep 포함 clock에서 awake clock을 뺀 값을 `sleptSeconds` / `slept_seconds`로 기록한다.
 <!-- qmd:auto:end -->

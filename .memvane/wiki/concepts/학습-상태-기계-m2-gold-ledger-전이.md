@@ -7,7 +7,6 @@ aliases:
   - "gold ledger 상태"
 related:
   - "memvane-learning-state-machine-overview"
-  - "memvane-learning-state-m1-case"
 type: concept
 status: verified
 created: 2026-11-24
@@ -17,29 +16,28 @@ confidence: high
 sources:
   - {kind: "file", path: "docs/dev/learning-state.md", collection: "qmd-auto-context"}
 sourceRevisions:
-  - {kind: "file", path: "docs/dev/learning-state.md", collection: "qmd-auto-context", sha256: "7d02cecf3ec98df9d5c9345c6cad3b1adabd25e14586ef3550a609d9fdf1c675", size: 28982, mtimeNs: 1795479671852064979}
+  - {kind: "file", path: "docs/dev/learning-state.md", collection: "qmd-auto-context", sha256: "3939cd9c6d99a415edc061a8da3dd513a042f6a612d1c690e0343d3da46dcd06", size: 29421, mtimeNs: 1795779391608748975}
 triggers:
   - "post_sync_source"
 redactions:
 verifiedBy: "claude"
-verifiedAt: "2026-11-24T02:50:51.185080Z"
+verifiedAt: "2026-11-28T04:25:04.885782Z"
 verifiedMode: "self"
 verifiedBodyHash: "f5b8baef69877b3c14b52653cee3fb7122cd03af2ef9daa4c4ff328b8572a72c"
 sourceSpans:
-  - {path: "docs/dev/learning-state.md", sourceSha256: "7d02cecf3ec98df9d5c9345c6cad3b1adabd25e14586ef3550a609d9fdf1c675", startLine: 78, endLine: 78, spanSha256: "627c96019df8b5e73bec8ce7baf66d834cf6f8593ff77167a9a4c8404cd67d13"}
-  - {path: "docs/dev/learning-state.md", sourceSha256: "7d02cecf3ec98df9d5c9345c6cad3b1adabd25e14586ef3550a609d9fdf1c675", startLine: 79, endLine: 80, spanSha256: "6f034389a8588eab4c8501a584988805685419aebcbd8d528e736d5084a86d05"}
-  - {path: "docs/dev/learning-state.md", sourceSha256: "7d02cecf3ec98df9d5c9345c6cad3b1adabd25e14586ef3550a609d9fdf1c675", startLine: 81, endLine: 81, spanSha256: "3120ac70b14745897e46e29a62e4495b4a272159065e9ec57fb70ce02aefcaa9"}
-  - {path: "docs/dev/learning-state.md", sourceSha256: "7d02cecf3ec98df9d5c9345c6cad3b1adabd25e14586ef3550a609d9fdf1c675", startLine: 85, endLine: 85, spanSha256: "6270e8f09610bdb7547b6f1963161543f5b2534626de10c1d8860f3b717579a5"}
-  - {path: "docs/dev/learning-state.md", sourceSha256: "7d02cecf3ec98df9d5c9345c6cad3b1adabd25e14586ef3550a609d9fdf1c675", startLine: 86, endLine: 86, spanSha256: "af64b0699046d6cd3faddf1d5067edf0ce01dd5d34888a125246b76595616e2a"}
-  - {path: "docs/dev/learning-state.md", sourceSha256: "7d02cecf3ec98df9d5c9345c6cad3b1adabd25e14586ef3550a609d9fdf1c675", startLine: 87, endLine: 87, spanSha256: "a1e8b053e36488526ac8b5ea14d9c1ba1fe2678a02aac36b0a449f23b769b2d9"}
-  - {path: "docs/dev/learning-state.md", sourceSha256: "7d02cecf3ec98df9d5c9345c6cad3b1adabd25e14586ef3550a609d9fdf1c675", startLine: 91, endLine: 91, spanSha256: "94bd0f09cb9d7d7d800ce8d6a7b93d79d9a6727e7ea5f42336fcfc011dd755bd"}
-  - {path: "docs/dev/learning-state.md", sourceSha256: "7d02cecf3ec98df9d5c9345c6cad3b1adabd25e14586ef3550a609d9fdf1c675", startLine: 96, endLine: 96, spanSha256: "9f7628e85c7cbe596e54047b68b2489bce51b3846b7d1f79dd0dd8e1d4044b5f"}
-  - {path: "docs/dev/learning-state.md", sourceSha256: "7d02cecf3ec98df9d5c9345c6cad3b1adabd25e14586ef3550a609d9fdf1c675", startLine: 101, endLine: 101, spanSha256: "f23287279b45d0cac5677248f687f8bd4e12cccd9ae8474380d50819def827a6"}
-  - {path: "docs/dev/learning-state.md", sourceSha256: "7d02cecf3ec98df9d5c9345c6cad3b1adabd25e14586ef3550a609d9fdf1c675", startLine: 102, endLine: 102, spanSha256: "13a205adc5b9494b66573e644fa7eb5689a1aa059d89611a719ef9d6a869660a"}
-  - {path: "docs/dev/learning-state.md", sourceSha256: "7d02cecf3ec98df9d5c9345c6cad3b1adabd25e14586ef3550a609d9fdf1c675", startLine: 104, endLine: 106, spanSha256: "58736c6b863ce1e396542b711c9a539bb3739015aef3d66a502045852faee7d2"}
-  - {path: "docs/dev/learning-state.md", sourceSha256: "7d02cecf3ec98df9d5c9345c6cad3b1adabd25e14586ef3550a609d9fdf1c675", startLine: 107, endLine: 107, spanSha256: "03f16fde4232b64ed663ce7e56a1803491fa31211fa53431b7ffe394c01d4d84"}
-  - {path: "docs/dev/learning-state.md", sourceSha256: "7d02cecf3ec98df9d5c9345c6cad3b1adabd25e14586ef3550a609d9fdf1c675", startLine: 108, endLine: 108, spanSha256: "f1a274c6abab3b520c2e578759898dfc36859c1d8650fa5ada1426ed76615249"}
-  - {path: "docs/dev/learning-state.md", sourceSha256: "7d02cecf3ec98df9d5c9345c6cad3b1adabd25e14586ef3550a609d9fdf1c675", startLine: 109, endLine: 110, spanSha256: "b9230cdcc581c0444808525931692a87c98d63c9cb36cf7167e444671b2cf175"}
+  - {path: "docs/dev/learning-state.md", sourceSha256: "3939cd9c6d99a415edc061a8da3dd513a042f6a612d1c690e0343d3da46dcd06", startLine: 78, endLine: 78, spanSha256: "627c96019df8b5e73bec8ce7baf66d834cf6f8593ff77167a9a4c8404cd67d13"}
+  - {path: "docs/dev/learning-state.md", sourceSha256: "3939cd9c6d99a415edc061a8da3dd513a042f6a612d1c690e0343d3da46dcd06", startLine: 81, endLine: 81, spanSha256: "3120ac70b14745897e46e29a62e4495b4a272159065e9ec57fb70ce02aefcaa9"}
+  - {path: "docs/dev/learning-state.md", sourceSha256: "3939cd9c6d99a415edc061a8da3dd513a042f6a612d1c690e0343d3da46dcd06", startLine: 85, endLine: 85, spanSha256: "6270e8f09610bdb7547b6f1963161543f5b2534626de10c1d8860f3b717579a5"}
+  - {path: "docs/dev/learning-state.md", sourceSha256: "3939cd9c6d99a415edc061a8da3dd513a042f6a612d1c690e0343d3da46dcd06", startLine: 86, endLine: 86, spanSha256: "af64b0699046d6cd3faddf1d5067edf0ce01dd5d34888a125246b76595616e2a"}
+  - {path: "docs/dev/learning-state.md", sourceSha256: "3939cd9c6d99a415edc061a8da3dd513a042f6a612d1c690e0343d3da46dcd06", startLine: 88, endLine: 90, spanSha256: "aacafc813545791ef11c2a3d3ad1c9815334b5e96b9b11c0cae1430cf0925c17"}
+  - {path: "docs/dev/learning-state.md", sourceSha256: "3939cd9c6d99a415edc061a8da3dd513a042f6a612d1c690e0343d3da46dcd06", startLine: 91, endLine: 91, spanSha256: "94bd0f09cb9d7d7d800ce8d6a7b93d79d9a6727e7ea5f42336fcfc011dd755bd"}
+  - {path: "docs/dev/learning-state.md", sourceSha256: "3939cd9c6d99a415edc061a8da3dd513a042f6a612d1c690e0343d3da46dcd06", startLine: 96, endLine: 96, spanSha256: "9f7628e85c7cbe596e54047b68b2489bce51b3846b7d1f79dd0dd8e1d4044b5f"}
+  - {path: "docs/dev/learning-state.md", sourceSha256: "3939cd9c6d99a415edc061a8da3dd513a042f6a612d1c690e0343d3da46dcd06", startLine: 101, endLine: 101, spanSha256: "f23287279b45d0cac5677248f687f8bd4e12cccd9ae8474380d50819def827a6"}
+  - {path: "docs/dev/learning-state.md", sourceSha256: "3939cd9c6d99a415edc061a8da3dd513a042f6a612d1c690e0343d3da46dcd06", startLine: 102, endLine: 102, spanSha256: "13a205adc5b9494b66573e644fa7eb5689a1aa059d89611a719ef9d6a869660a"}
+  - {path: "docs/dev/learning-state.md", sourceSha256: "3939cd9c6d99a415edc061a8da3dd513a042f6a612d1c690e0343d3da46dcd06", startLine: 103, endLine: 103, spanSha256: "9d0eff587dea14a03da3006af8defece06e20d960780749ea91d56a507f20710"}
+  - {path: "docs/dev/learning-state.md", sourceSha256: "3939cd9c6d99a415edc061a8da3dd513a042f6a612d1c690e0343d3da46dcd06", startLine: 107, endLine: 107, spanSha256: "03f16fde4232b64ed663ce7e56a1803491fa31211fa53431b7ffe394c01d4d84"}
+  - {path: "docs/dev/learning-state.md", sourceSha256: "3939cd9c6d99a415edc061a8da3dd513a042f6a612d1c690e0343d3da46dcd06", startLine: 108, endLine: 108, spanSha256: "f1a274c6abab3b520c2e578759898dfc36859c1d8650fa5ada1426ed76615249"}
+  - {path: "docs/dev/learning-state.md", sourceSha256: "3939cd9c6d99a415edc061a8da3dd513a042f6a612d1c690e0343d3da46dcd06", startLine: 109, endLine: 110, spanSha256: "b9230cdcc581c0444808525931692a87c98d63c9cb36cf7167e444671b2cf175"}
 ---
 
 > Auto-generated by MemVane from conversation/work context. Review, edit, or delete if wrong.

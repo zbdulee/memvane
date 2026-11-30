@@ -7,8 +7,9 @@ aliases:
   - "smoke-codex"
   - "릴리스 smoke 절차"
 related:
-  - "release-rs-core-pass-criteria"
-  - "release-post-release-smoke-q-items"
+  - "release-checklist-pre-github-release"
+  - "release-checklist-after-release-q-items"
+  - "release-checklist-affected-paths-evidence"
 type: concept
 status: verified
 created: 2026-11-24
@@ -18,33 +19,34 @@ confidence: high
 sources:
   - {kind: "file", path: "docs/release.md", collection: "qmd-auto-context"}
 sourceRevisions:
-  - {kind: "file", path: "docs/release.md", collection: "qmd-auto-context", sha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", size: 11083, mtimeNs: 1795479671854671109}
+  - {kind: "file", path: "docs/release.md", collection: "qmd-auto-context", sha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", size: 11412, mtimeNs: 1795602397448059893}
 triggers:
   - "post_sync_source"
 redactions:
 verifiedBy: "claude"
-verifiedAt: "2026-11-24T03:12:18.142878Z"
+verifiedAt: "2026-11-27T08:02:17.196900Z"
 verifiedMode: "self"
-verifiedBodyHash: "1acff65c27b9144104e968a538600d3d371ab8d6236e3ad8e3e3e58a40c980ef"
+verifiedBodyHash: "41710fc2f8527fc91ea96516d9e2d55d6429c0fafcc6a9541b74dbaa4f41451e"
 sourceSpans:
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 70, endLine: 70, spanSha256: "80bbfc1b26784d1da6373135a823414ae3aaa0654f5035db8885a3bb56534331"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 93, endLine: 93, spanSha256: "b7792f26bb94362c6fd99d967a82f1061abff93b5e114d326935c428b49a8034"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 94, endLine: 94, spanSha256: "9c54609bfe70954870935372b8f13f3a12a86073c8a27ac4e4070826b291a000"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 95, endLine: 95, spanSha256: "7fc14d0c263f74a8e02ce00ac432754f597d6a6cc3274bf2bb737305ea553319"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 96, endLine: 96, spanSha256: "18902004cda0b6dc9bdb66236303dcf7b8f537a76ee5aee24ab49698f2669be0"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 97, endLine: 97, spanSha256: "d5ff106209e6af3dc9593ed6b306c527f56168cfd86bbc8f6fa64f1e450607d6"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 99, endLine: 99, spanSha256: "d0ad78a8978bc2fd60abd6b98b25fa372ff18fccc899d11197189fb2ed66efbe"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 100, endLine: 100, spanSha256: "791dfdb20c0597a1537d04170464b88ddc7233825bd5d3f2536712d5a452ba82"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 102, endLine: 102, spanSha256: "d9f174325413b9715b560c76073e816e0bd9677c421a718756d98a60b248a9c8"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 103, endLine: 103, spanSha256: "cf79169acfc5ed844972b7182979b88bb11daec497fe21d3d00425a1f50eb725"}
-  - {path: "docs/release.md", sourceSha256: "b48ffeed772996d64bb93454a77d16668ec670eec720a7887ed744b12d2d9559", startLine: 104, endLine: 104, spanSha256: "6fba7f40f8d81061516df00e5be09751de96908598f38f486beb179a0888fd22"}
+  - {path: "docs/release.md", sourceSha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", startLine: 70, endLine: 70, spanSha256: "80bbfc1b26784d1da6373135a823414ae3aaa0654f5035db8885a3bb56534331"}
+  - {path: "docs/release.md", sourceSha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", startLine: 93, endLine: 93, spanSha256: "b7792f26bb94362c6fd99d967a82f1061abff93b5e114d326935c428b49a8034"}
+  - {path: "docs/release.md", sourceSha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", startLine: 94, endLine: 94, spanSha256: "9c54609bfe70954870935372b8f13f3a12a86073c8a27ac4e4070826b291a000"}
+  - {path: "docs/release.md", sourceSha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", startLine: 95, endLine: 95, spanSha256: "12217c7264d0095b40e82e4fd98dfc27e3bef4fa8bfe24ac95ce11f36b5e2d38"}
+  - {path: "docs/release.md", sourceSha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", startLine: 96, endLine: 96, spanSha256: "18902004cda0b6dc9bdb66236303dcf7b8f537a76ee5aee24ab49698f2669be0"}
+  - {path: "docs/release.md", sourceSha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", startLine: 97, endLine: 97, spanSha256: "6356ab353f7036d47750cdf04ad58d1bccba7d54de9f5a2ea1b15eebe30687ab"}
+  - {path: "docs/release.md", sourceSha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", startLine: 98, endLine: 98, spanSha256: "55e5e3f222183002741bf7a4a83eeca1a07662f92c0ede369bac28452cc88458"}
+  - {path: "docs/release.md", sourceSha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", startLine: 99, endLine: 99, spanSha256: "d0ad78a8978bc2fd60abd6b98b25fa372ff18fccc899d11197189fb2ed66efbe"}
+  - {path: "docs/release.md", sourceSha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", startLine: 100, endLine: 100, spanSha256: "de7a0584d74842e7e95e99718e33d332edeffa54156deef6842bb4eb97853127"}
+  - {path: "docs/release.md", sourceSha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", startLine: 101, endLine: 101, spanSha256: "672bd1ab7b12cf8a4731217187a6fdb7cdff6456f992b7acb103bf6d900ccc6e"}
+  - {path: "docs/release.md", sourceSha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", startLine: 102, endLine: 102, spanSha256: "061c03b17c4fd9cd7828623a4cc1ee175b4dc861e5ac47bd46d5d5a657f9e956"}
+  - {path: "docs/release.md", sourceSha256: "3f253834ef744c25b35ed744fd4a57bc584ff12b327ce09506f73c4f0d6312c7", startLine: 103, endLine: 103, spanSha256: "4b8451b47d47fe087af9143014df3c95d93ba6b5eb323e9162178561ffd11eff"}
 ---
 
 > Auto-generated by MemVane from conversation/work context. Review, edit, or delete if wrong.
 
-<!-- qmd:auto:start id="main" sourceHash="f78eaa1b0c340394" -->
+<!-- qmd:auto:start id="main" sourceHash="73e8834b15bd3d59" -->
 ## Summary
-`docs/release.md` RS-core: 제품은 hooks와 자연어 요청으로만 진행한다. operator는 단계를 진행시키려고 product entry point나 skill script를 실행하지 않으며, 판정용 읽기(event rows, hashes, process lists)만 허용된다. 세션은 smoke account의 terminal multiplexer 안 interactive host CLI로 login shell에서 시작한다. headless는 쓰지 않는다(hook이 조용히 끝나고 실제 사용 방식이 아님).
-operator는 프로젝트 디렉터리에서 host별 `screen` 세션 `smoke-claude`, `smoke-codex`를 UTF-8 mode, detached, login shell 명령으로 시작한다. tool은 세션 이름으로 window 0을 지정해 prompt를 paste하고, window가 바뀐 뒤 멈출 때까지 기다리며 짧은 prompt는 자신의 token이 보이는지 확인한 뒤 Enter를 따로 보낸다. paste를 관측하고, hook이 보는 prompt는 prompt hash의 event row까지 관측해야 성공이며 아니면 non-zero exit, 항목 `BLOCKED`. prompt는 한 줄이고 run token을 담아 이전 run row와 매칭되지 않는다. 전송 전 input line이 보이고 permission·trust 화면이 없는지 확인한다.
-단계: prepare(sandbox·test 변수 없음 확인, verified card가 붙은 raw 문서로 synthetic project 생성; forbidden variable은 run 무효) → update(README대로 업데이트·프로젝트 활성화, Codex hook trust는 사용자가 승인; RS-UPDATE) → identity(RS-ID) → model address(pinned 주소 fetch, size·sha256; RS-MODELURL) → sessions(SessionStart row; RS-HOSTENV, 없으면 해당 host 이후 `BLOCKED`) → onboarding(RS-ONBOARD) → new sessions 재시작(RS-HOSTENV) → recall(vector generation publish 후 짧은 prompt와 12,000 character prompt; RS-RECALL) → repeat(RS-DEDUP) → edit(edit tool로 고정 문단 추가; RS-EDIT) → sync(문서 3개·카드만 write/remove/commit, 최신 event row 시각 기록, host 세션에 index refresh 요청, 그 이후 indexed sync pass와 publish 대기, 없으면 non-zero; 중단 시 같은 record directory로 재실행; RS-SYNC) → verdict(gate files 작성).
+`docs/release.md` RS-core: hooks와 natural-language requests만 제품을 진행시킨다. operator는 product entry point나 skill script를 실행하지 않으며 판정용 읽기(event rows, hashes, process lists)만 허용된다. headless run은 hook이 조용히 끝나므로 쓰지 않는다. host마다 `screen` session `smoke-claude`·`smoke-codex`를 project directory에서 UTF-8·detached, login shell의 host CLI로 띄우고 window 0을 이름으로 다룬다. tool은 prompt를 paste하고 화면이 안정되길 기다린 뒤 Enter를 따로 보낸다. paste와 prompt hash의 event row를 관측해야 성공이며 아니면 non-zero exit, item `BLOCKED`. prompt는 한 줄이고 run token을 포함한다. 전송 전 input line 표시와 permission/trust screen 부재를 확인한다.
+단계: prepare(sandbox/test variable 있으면 run 무효, verified card 딸린 raw documents로 synthetic project) → update(RS-UPDATE, Codex hook trust는 사용자가 승인, agent 금지) → identity(RS-ID) → model address(RS-MODELURL, size·sha256) → sessions(RS-HOSTENV, SessionStart row 없으면 그 host 이후 item `BLOCKED`; Codex는 첫 turn에 `SessionStart`) → onboarding(RS-ONBOARD) → new sessions(재시작) → recall(short prompt와 12,000 character prompt, RS-RECALL per host) → repeat(RS-DEDUP) → edit(`Edit` 또는 `apply_patch`, shell 금지, RS-EDIT per host) → sync(정확히 세 문서·card 변경 commit, 최신 event row 시각 기록 후 index refresh 요청, 그 이후 indexed sync pass와 publish 필요, `P4-added`·`P4-changed`·`P4-deleted` prompt, RS-SYNC) → verdict.
+RS-RECALL은 candidate 최소 1개; complete/partial semantic search는 targeted card의 path·hash 제공 시 pass, complete search는 explicit zero-card selection도 pass. long prompt는 query chunks 2개 이상. 시간 임계값은 version line 첫 run이 기록한다. host outage, expired login, unreachable account, hook trust 승인 전 Codex item은 `BLOCKED`. learning off면 RS-EDIT의 `learning.capture`는 `NOT RUN`.
 <!-- qmd:auto:end -->

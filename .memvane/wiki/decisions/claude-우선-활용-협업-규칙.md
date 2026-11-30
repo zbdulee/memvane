@@ -13,29 +13,54 @@ confidence: high
 sources:
   - {kind: "file", path: "docs/dev/contexts/working-rules.md", collection: "qmd-auto-context"}
 sourceRevisions:
-  - {kind: "file", path: "docs/dev/contexts/working-rules.md", collection: "qmd-auto-context", sha256: "2c2df646912c79f0bbe65f9728c5f702632f402599788d87d39115845f9a37cb", size: 20092, mtimeNs: 1794981800086713763}
+  - {kind: "file", path: "docs/dev/contexts/working-rules.md", collection: "qmd-auto-context", sha256: "2679034de926ffc8954cfa33954f358b990795e42f70372a9fd07d758f9dfb0e", size: 24135, mtimeNs: 1795745282490717089}
 triggers:
   - "post_sync_source"
 redactions:
+related:
+  - "memvane-required-development-docs"
+  - "memvane-development-guard-concurrency"
 verifiedBy: "claude"
-verifiedAt: "2026-11-18T11:54:39.164991Z"
+verifiedAt: "2026-11-27T09:09:41.373884Z"
 verifiedMode: "self"
-verifiedBodyHash: "d212d3374a710f086ef771824ecaa2dd2f9cbda056025a1ee8e41b07204f2bf0"
+verifiedBodyHash: "0a6583cdae7a6ace7f28a4ec21c73ed5b4ffa7d1d31257192d99a64d26ef0d2d"
 sourceSpans:
-  - {path: "docs/dev/contexts/working-rules.md", sourceSha256: "2c2df646912c79f0bbe65f9728c5f702632f402599788d87d39115845f9a37cb", startLine: 10, endLine: 10, spanSha256: "574009b9ddeaeb32e4a49077710992f59259c29d5cc07293018741965301e5d8"}
-  - {path: "docs/dev/contexts/working-rules.md", sourceSha256: "2c2df646912c79f0bbe65f9728c5f702632f402599788d87d39115845f9a37cb", startLine: 12, endLine: 12, spanSha256: "e4e5e7bb94379d81ae3e733bd13767a39e7c088fb2de90611adc276207809000"}
-  - {path: "docs/dev/contexts/working-rules.md", sourceSha256: "2c2df646912c79f0bbe65f9728c5f702632f402599788d87d39115845f9a37cb", startLine: 13, endLine: 13, spanSha256: "d4d2cb17ce41546beedc05cbdbbfb5d14e108b48a3888497e69d7f2e9077aed9"}
-  - {path: "docs/dev/contexts/working-rules.md", sourceSha256: "2c2df646912c79f0bbe65f9728c5f702632f402599788d87d39115845f9a37cb", startLine: 14, endLine: 14, spanSha256: "0bb6f4c35dce5574197637c4fb933de68f7f2229809c17d5b6ca4ee201cefaee"}
-  - {path: "docs/dev/contexts/working-rules.md", sourceSha256: "2c2df646912c79f0bbe65f9728c5f702632f402599788d87d39115845f9a37cb", startLine: 15, endLine: 15, spanSha256: "b8156db3317d2542f6c92db684e334662d6ced7a5c06b7e52837b42d423d679c"}
-  - {path: "docs/dev/contexts/working-rules.md", sourceSha256: "2c2df646912c79f0bbe65f9728c5f702632f402599788d87d39115845f9a37cb", startLine: 16, endLine: 16, spanSha256: "3f742b06b7156be1d1a8cd20b7cef6140f826da0fb4510f5edd27b680252f0ae"}
-  - {path: "docs/dev/contexts/working-rules.md", sourceSha256: "2c2df646912c79f0bbe65f9728c5f702632f402599788d87d39115845f9a37cb", startLine: 17, endLine: 17, spanSha256: "89e9cf9a25e48009a539085fae6a6eccefdb6376877afac4d5ceaac3ca9c3482"}
-  - {path: "docs/dev/contexts/working-rules.md", sourceSha256: "2c2df646912c79f0bbe65f9728c5f702632f402599788d87d39115845f9a37cb", startLine: 18, endLine: 18, spanSha256: "3d288f35c53fd59f52537898c50bf59a9e8a1675912fdf39d94dad9351942abb"}
-  - {path: "docs/dev/contexts/working-rules.md", sourceSha256: "2c2df646912c79f0bbe65f9728c5f702632f402599788d87d39115845f9a37cb", startLine: 19, endLine: 19, spanSha256: "78a0d0e665229a6f80ca95900dc0374c9bc3e5ce9833dc3032ef09ad0510e967"}
+  - {path: "docs/dev/contexts/working-rules.md", sourceSha256: "2679034de926ffc8954cfa33954f358b990795e42f70372a9fd07d758f9dfb0e", startLine: 10, endLine: 10, spanSha256: "574009b9ddeaeb32e4a49077710992f59259c29d5cc07293018741965301e5d8"}
+  - {path: "docs/dev/contexts/working-rules.md", sourceSha256: "2679034de926ffc8954cfa33954f358b990795e42f70372a9fd07d758f9dfb0e", startLine: 12, endLine: 12, spanSha256: "e4e5e7bb94379d81ae3e733bd13767a39e7c088fb2de90611adc276207809000"}
+  - {path: "docs/dev/contexts/working-rules.md", sourceSha256: "2679034de926ffc8954cfa33954f358b990795e42f70372a9fd07d758f9dfb0e", startLine: 13, endLine: 13, spanSha256: "d4d2cb17ce41546beedc05cbdbbfb5d14e108b48a3888497e69d7f2e9077aed9"}
+  - {path: "docs/dev/contexts/working-rules.md", sourceSha256: "2679034de926ffc8954cfa33954f358b990795e42f70372a9fd07d758f9dfb0e", startLine: 14, endLine: 14, spanSha256: "0bb6f4c35dce5574197637c4fb933de68f7f2229809c17d5b6ca4ee201cefaee"}
+  - {path: "docs/dev/contexts/working-rules.md", sourceSha256: "2679034de926ffc8954cfa33954f358b990795e42f70372a9fd07d758f9dfb0e", startLine: 15, endLine: 15, spanSha256: "b8156db3317d2542f6c92db684e334662d6ced7a5c06b7e52837b42d423d679c"}
+  - {path: "docs/dev/contexts/working-rules.md", sourceSha256: "2679034de926ffc8954cfa33954f358b990795e42f70372a9fd07d758f9dfb0e", startLine: 16, endLine: 16, spanSha256: "3f742b06b7156be1d1a8cd20b7cef6140f826da0fb4510f5edd27b680252f0ae"}
+  - {path: "docs/dev/contexts/working-rules.md", sourceSha256: "2679034de926ffc8954cfa33954f358b990795e42f70372a9fd07d758f9dfb0e", startLine: 17, endLine: 17, spanSha256: "89e9cf9a25e48009a539085fae6a6eccefdb6376877afac4d5ceaac3ca9c3482"}
+  - {path: "docs/dev/contexts/working-rules.md", sourceSha256: "2679034de926ffc8954cfa33954f358b990795e42f70372a9fd07d758f9dfb0e", startLine: 18, endLine: 18, spanSha256: "3d288f35c53fd59f52537898c50bf59a9e8a1675912fdf39d94dad9351942abb"}
+  - {path: "docs/dev/contexts/working-rules.md", sourceSha256: "2679034de926ffc8954cfa33954f358b990795e42f70372a9fd07d758f9dfb0e", startLine: 19, endLine: 19, spanSha256: "78a0d0e665229a6f80ca95900dc0374c9bc3e5ce9833dc3032ef09ad0510e967"}
+  - {path: "docs/dev/contexts/working-rules.md", sourceSha256: "2679034de926ffc8954cfa33954f358b990795e42f70372a9fd07d758f9dfb0e", startLine: 20, endLine: 20, spanSha256: "7c73b6880d9c20864fe1d9012efdd1edcc266cad813247aadd5dc4831f405026"}
 ---
 
 > Auto-generated by MemVane from conversation/work context. Review, edit, or delete if wrong.
 
-<!-- qmd:auto:start id="main" sourceHash="a7d64ae0697e4057" -->
+<!-- qmd:auto:start id="main" sourceHash="4b1731d045f5922e" -->
 ## Summary
-`docs/dev/contexts/working-rules.md`의 개발 협업 규칙이다. 다른 에이전트의 토큰 예산이 부족하므로 Claude를 우선 활용한다. 구현, 결함 수정, 테스트 작성, 문서 정리, 근본 원인 분석, 설계·코드 리뷰는 대부분 Claude Opus에 맡긴다. 단순한 한 파일 수정에는 과도하게 위임하지 않는다. 주 에이전트는 작업 범위와 의존성을 정하고, 결과의 조율·통합·검토, 필수 저장소 가드 검증, 릴리스 관리, 사용자 보고를 직접 책임진다. 새 서브에이전트 생성이나 자동 에이전트 분산은 권장하지 않는다. 각 호출에는 변경 가능한 파일·모듈, 기대 입력·출력, 완료 조건과 금지 범위를 명시한다. 주 에이전트에게 거부된 권한을 Claude를 통해 우회하지 않는다. 좁은 호출은 서로 다른 파일을 다룰 때만 병행하고, 같은 파일을 동시에 수정하지 않는다. 같은 대상의 중복 리뷰와 토큰 소진 자체를 목표로 한 호출은 피한다. 확인되지 않은 모델 이름을 추정하지 않고, 실제 모델과 실행 결과를 기록하며 `modelUsage`가 제공되면 함께 남긴다. 응답이 늦어지면 프로세스·로그·출력을 확인하며, 정상 진행 중이면 임의의 시간만을 이유로 중단하지 않는다. 로그인·인증 실패와 샌드박스 DNS·네트워크 관측 실패를 구분한다. 외부 모델에는 작업에 필요한 코드와 합성 자료만 보내고 비밀·인증 정보·원고·운영 DB 내용은 보내지 않는다. Claude의 결과는 그대로 채택하지 않고 직접 검토하며, 구체적 지적은 재현한 뒤 가드 검사를 수행한다.
+`docs/dev/contexts/working-rules.md`의 "개발 협업 방식과 Claude 활용" 절은 프로젝트 개발 작업의 협업 방식을 정한다. 이 절은 기존 권한·보안·자원 규칙을 완화하지 않는다. 사용자 승인 범위를 넘는 실행은 별도로 확인한다. 사용자의 다른 에이전트 토큰 예산이 부족하므로 Claude를 우선 활용한다.
+
+역할 분담:
+- 구현, 결함 수정, 테스트 작성, 문서 정리, 근본 원인 분석, 설계·코드 리뷰는 대부분 Claude Opus에 우선 맡긴다. 단순한 한 파일 수정에는 과도한 위임을 만들지 않는다.
+- 주 에이전트는 작업 범위와 의존성을 정하고, 각 Claude 호출에 맡길 범위를 배정한다.
+- 결과의 조율·통합·검토, 필수 저장소 가드 검증, 릴리스 관리, 사용자 보고는 주 에이전트가 직접 책임진다.
+- 새 서브에이전트 생성이나 자동 에이전트 분산은 권장하지 않는다.
+
+위임 범위:
+- 각 Claude 호출에는 변경 가능한 파일·모듈, 기대 입력·출력, 완료 조건, 금지 범위를 명시한다.
+- 주 에이전트에게 거부된 접근이나 권한을 Claude를 통해 우회하지 않는다.
+- 좁은 Claude 호출은 서로 다른 파일을 다룰 때만 병행하며, 같은 파일을 동시에 수정하지 않는다.
+- 독립 리뷰는 모든 검사가 끝난 뒤 순서대로 진행한다. 중복 리뷰와 토큰 소진 자체를 목표로 한 호출은 피한다.
+
+외부 모델 호출:
+- 호출 전 지원 모델과 옵션을 확인하고, 확인되지 않은 모델 이름을 추정하지 않는다.
+- 실제 모델과 실행 결과를 기록하고, `modelUsage`가 제공되면 함께 남긴다.
+- 응답이 늦어도 바로 종료로 간주하지 않는다. 프로세스·로그·출력을 확인하고, 정상 진행 중이면 계속 기다린다.
+- 로그인·인증 실패와 샌드박스 DNS·네트워크 관측 실패를 구분한다. Claude를 쓸 수 없으면 정확한 사유를 보고하며, 사용한 척하지 않는다.
+- 외부 모델에는 작업에 필요한 코드와 합성 자료만 보낸다. 비밀·인증 정보·원고·운영 DB 내용은 보내지 않는다.
+- Claude 결과는 그대로 채택하지 않는다. 직접 검토하고, 지적 사항은 재현한 뒤 가드 검사를 수행한다.
+- 구현 상태, 검증 근거, 실패한 검사와 그 출력, 남은 차단 항목을 구분해 정직하게 보고한다.
 <!-- qmd:auto:end -->

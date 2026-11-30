@@ -14,29 +14,35 @@ confidence: high
 sources:
   - {kind: "file", path: "memvane/learning/README.md", collection: "qmd-auto-context"}
 sourceRevisions:
-  - {kind: "file", path: "memvane/learning/README.md", collection: "qmd-auto-context", sha256: "5e4bde217c63a9166b613feab1dd4ece6f18114dc18ca089be55af337c8374c3", size: 34526, mtimeNs: 1795479671866336004}
+  - {kind: "file", path: "memvane/learning/README.md", collection: "qmd-auto-context", sha256: "c3f88d1195c2c5c44ca790591349fe22e58cfef50ef84bb8aad9cb9ebfeb3c3a", size: 38721, mtimeNs: 1795830838943341377}
 triggers:
   - "post_sync_source"
 redactions:
 verifiedBy: "claude"
-verifiedAt: "2026-11-24T03:23:42.022746Z"
+verifiedAt: "2026-11-28T03:11:01.116128Z"
 verifiedMode: "self"
-verifiedBodyHash: "13cb72dbcb597878387d9797d16d5c70ca048c179d9dbe68980c2ed635fae39e"
+verifiedBodyHash: "8573838bcb7f47e331584622cc745482f0a7080c7425d70717ba02f8beb1e7c6"
 sourceSpans:
-  - {path: "memvane/learning/README.md", sourceSha256: "5e4bde217c63a9166b613feab1dd4ece6f18114dc18ca089be55af337c8374c3", startLine: 67, endLine: 68, spanSha256: "d774f8d544511e2466c118514f90697753c3a6df89d81b70c08e8a5146719032"}
-  - {path: "memvane/learning/README.md", sourceSha256: "5e4bde217c63a9166b613feab1dd4ece6f18114dc18ca089be55af337c8374c3", startLine: 68, endLine: 69, spanSha256: "6cb96e56f1acbdfbf8a5e23aba0c7b01775f791872fc9da74fc781fa5dc7345b"}
-  - {path: "memvane/learning/README.md", sourceSha256: "5e4bde217c63a9166b613feab1dd4ece6f18114dc18ca089be55af337c8374c3", startLine: 69, endLine: 71, spanSha256: "e15242dd7eb69ccc3eeceffadbbfb733c1d19ee7112defb26ac017281bf12e3d"}
-  - {path: "memvane/learning/README.md", sourceSha256: "5e4bde217c63a9166b613feab1dd4ece6f18114dc18ca089be55af337c8374c3", startLine: 72, endLine: 72, spanSha256: "301c25d61f639cf889baab6474c8f327588fe799e371676305cdc7f792dea520"}
-  - {path: "memvane/learning/README.md", sourceSha256: "5e4bde217c63a9166b613feab1dd4ece6f18114dc18ca089be55af337c8374c3", startLine: 73, endLine: 73, spanSha256: "ed5e3c0c23a886e67657a968c60d7bdda47b6857fd868c2397d0bf7b5490325e"}
-  - {path: "memvane/learning/README.md", sourceSha256: "5e4bde217c63a9166b613feab1dd4ece6f18114dc18ca089be55af337c8374c3", startLine: 73, endLine: 74, spanSha256: "eb4bb7939e7396d3bf813fc8c7a601f09cf5e0750b2d9579d5c6ada73e3e2859"}
-  - {path: "memvane/learning/README.md", sourceSha256: "5e4bde217c63a9166b613feab1dd4ece6f18114dc18ca089be55af337c8374c3", startLine: 74, endLine: 75, spanSha256: "86a929eeb956a2e9ef527dcb679c13f1c3687ab865441a3aca22173d4e4e5c3c"}
-  - {path: "memvane/learning/README.md", sourceSha256: "5e4bde217c63a9166b613feab1dd4ece6f18114dc18ca089be55af337c8374c3", startLine: 77, endLine: 78, spanSha256: "ffc93274812913a4a0d7cdea65076bf327708202b9319e3ce15fa2ab842e7d51"}
-  - {path: "memvane/learning/README.md", sourceSha256: "5e4bde217c63a9166b613feab1dd4ece6f18114dc18ca089be55af337c8374c3", startLine: 79, endLine: 79, spanSha256: "82eb23b65899c56223ca3e25c13ab988ff70314ff7c38ee624c664a7a3439c88"}
+  - {path: "memvane/learning/README.md", sourceSha256: "c3f88d1195c2c5c44ca790591349fe22e58cfef50ef84bb8aad9cb9ebfeb3c3a", startLine: 74, endLine: 75, spanSha256: "d774f8d544511e2466c118514f90697753c3a6df89d81b70c08e8a5146719032"}
+  - {path: "memvane/learning/README.md", sourceSha256: "c3f88d1195c2c5c44ca790591349fe22e58cfef50ef84bb8aad9cb9ebfeb3c3a", startLine: 75, endLine: 76, spanSha256: "6cb96e56f1acbdfbf8a5e23aba0c7b01775f791872fc9da74fc781fa5dc7345b"}
+  - {path: "memvane/learning/README.md", sourceSha256: "c3f88d1195c2c5c44ca790591349fe22e58cfef50ef84bb8aad9cb9ebfeb3c3a", startLine: 76, endLine: 78, spanSha256: "e15242dd7eb69ccc3eeceffadbbfb733c1d19ee7112defb26ac017281bf12e3d"}
+  - {path: "memvane/learning/README.md", sourceSha256: "c3f88d1195c2c5c44ca790591349fe22e58cfef50ef84bb8aad9cb9ebfeb3c3a", startLine: 78, endLine: 78, spanSha256: "e3c53c0b0ecaeca8b6ea3f361c9039dd69c24969482c38c72e43d03ef3019f75"}
+  - {path: "memvane/learning/README.md", sourceSha256: "c3f88d1195c2c5c44ca790591349fe22e58cfef50ef84bb8aad9cb9ebfeb3c3a", startLine: 79, endLine: 80, spanSha256: "7ab5250d6ac5f12182d4077ffda9cfaa17d905da61d7015c48df87e4b2337d6b"}
+  - {path: "memvane/learning/README.md", sourceSha256: "c3f88d1195c2c5c44ca790591349fe22e58cfef50ef84bb8aad9cb9ebfeb3c3a", startLine: 80, endLine: 82, spanSha256: "0a17140e1f8363a3c4f3b1bd582a2511e395f6c492a2d15c22c115dfb02b9335"}
+  - {path: "memvane/learning/README.md", sourceSha256: "c3f88d1195c2c5c44ca790591349fe22e58cfef50ef84bb8aad9cb9ebfeb3c3a", startLine: 82, endLine: 84, spanSha256: "f349168d1c65e1bc5274eba8541e87e88904c5d21ed835cc72e63a010587d9f4"}
+  - {path: "memvane/learning/README.md", sourceSha256: "c3f88d1195c2c5c44ca790591349fe22e58cfef50ef84bb8aad9cb9ebfeb3c3a", startLine: 84, endLine: 86, spanSha256: "bd75a5290d79b78f73b2bf6b41ef713bae99ff92e9618083a78f865b27391ac4"}
+  - {path: "memvane/learning/README.md", sourceSha256: "c3f88d1195c2c5c44ca790591349fe22e58cfef50ef84bb8aad9cb9ebfeb3c3a", startLine: 86, endLine: 86, spanSha256: "82eb23b65899c56223ca3e25c13ab988ff70314ff7c38ee624c664a7a3439c88"}
 ---
 
 > Auto-generated by MemVane from conversation/work context. Review, edit, or delete if wrong.
 
-<!-- qmd:auto:start id="main" sourceHash="e0a459d0647512e2" -->
+<!-- qmd:auto:start id="main" sourceHash="5c934148b78c91fc" -->
 ## Summary
-`memvane/learning/README.md`: 학습 승인과 갱신은 host plugin 목록을 쓴다. 이 목록은 프로젝트에서 실행한 `claude|codex plugin list --json`과 Codex의 `--marketplace` 목록이다. 목록은 host·종류·프로젝트마다 기록한다(`host_inventory.py`, learning state의 `host-inventory/`, 0600). CLI 실행 파일과 host 설치 기록 파일(Codex `config.toml`과 plugin cache 디렉터리, Claude settings·plugin 기록)의 stat stamp가 같으면 CLI를 부르지 않는다. 느린 CLI를 기다리는 곳은 selector maintenance뿐이다. 기록이 없거나 stamp가 바뀐 목록은 120초 안에서 다시 받는다. 실패하면 7일 안의 기록을 쓰거나(`stale`) 해당 단계를 `host_inventory_unavailable`로 미룬다. 결과는 `learning.selector.inventory`(`refreshed`·`stale`·`unavailable`)로 남는다. 그 밖의 호출부는 기록이 없을 때만 짧은 제한으로 CLI를 부른다. 제한은 프로젝트 목록 10초, Codex marketplace 목록 2초다. setup은 시간 초과를 `deferred`·`host_inventory_unavailable`로 끝낸다.
+`memvane/learning/README.md`: 학습 승인과 갱신은 host plugin 목록을 쓴다. 목록은 프로젝트에서 실행한 `claude|codex plugin list --json` 결과와 Codex의 `--marketplace` 목록이다. 이 목록은 host·종류·프로젝트마다 기록한다(`host_inventory.py`, learning state의 `host-inventory/`, 0600).
+
+stat stamp 대상은 CLI 실행 파일과 host 설치 기록 파일이다. 설치 기록 파일은 Codex의 `config.toml`과 plugin cache 디렉터리, Claude의 settings·plugin 기록이다. stamp가 같으면 CLI를 부르지 않는다. 목록이 가리키는 설치는 매번 설치 기록과 대조한다.
+
+느린 CLI를 기다리는 곳은 selector maintenance뿐이다. maintenance는 짧은 준비 예산 단계 전에, 기록이 없거나 stamp가 바뀐 목록을 120초 안에서 다시 받는다. 실패하면 7일 안의 기록을 쓰거나(`stale`), 그 목록이 필요한 단계를 `host_inventory_unavailable`로 미룬다. 결과는 `learning.selector.inventory`(`refreshed`·`stale`·`unavailable`)로 남는다.
+
+그 밖의 호출부는 기록을 쓴다. 해당 호출부는 index 뒤 wake, project worker, capture worker, recall의 adapter 확인, setup이다. stamp가 바뀌었으면 7일 안의 기록을 쓴다. 기록이 아예 없을 때만 원래의 짧은 제한으로 CLI를 부른다. 그 제한은 프로젝트 목록 10초, Codex marketplace 목록 2초 또는 남은 예산이다. 이 경우의 실패는 원래 오류 그대로다. setup 명령은 목록 시간 초과를 `deferred`·`host_inventory_unavailable`로 끝낸다.
 <!-- qmd:auto:end -->

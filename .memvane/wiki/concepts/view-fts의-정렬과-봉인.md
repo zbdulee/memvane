@@ -5,7 +5,8 @@ aliases:
   - "View FTS 봉인"
   - "View BM25"
 related:
-  - "laya-view-store"
+  - "laya-view-generation-sealing"
+  - "laya-view-row-generations"
 type: concept
 status: verified
 created: 2026-11-15
@@ -15,32 +16,32 @@ confidence: high
 sources:
   - {kind: "file", path: "docs/development-view-candidate.md", collection: "qmd-auto-context"}
 sourceRevisions:
-  - {kind: "file", path: "docs/development-view-candidate.md", collection: "qmd-auto-context", sha256: "2c76e63aaf28e7d691637d3d12a981d2a81558335ddc9e3acd00e692b4915335", size: 19547, mtimeNs: 1795479671852677314}
+  - {kind: "file", path: "docs/development-view-candidate.md", collection: "qmd-auto-context", sha256: "58ae87cdae97b935238431851a2a42553fc88c1a3e4e28760a3bb7ba30c09b17", size: 20916, mtimeNs: 1795778852956683156}
 triggers:
   - "session_start_source"
 redactions:
-verifiedBy: "codex"
-verifiedAt: "2026-11-24T01:26:19.480045Z"
+verifiedBy: "claude"
+verifiedAt: "2026-11-28T03:04:47.521595Z"
 verifiedMode: "self"
-verifiedBodyHash: "d1697e4a8328f3997b25a38a8f2ff0b930fc70f2b765615fb0e33280dc708cd2"
+verifiedBodyHash: "ac7221c968b5ed8ad103b04fd25c0f524a38f1ea7b7486eea72b4617496ec0ad"
 sourceSpans:
-  - {path: "docs/development-view-candidate.md", sourceSha256: "2c76e63aaf28e7d691637d3d12a981d2a81558335ddc9e3acd00e692b4915335", startLine: 128, endLine: 128, spanSha256: "3ccbd5e46f194159f6cb27eaa5b7126a5615c70b4e9e94d3bcce584244cebfa3"}
-  - {path: "docs/development-view-candidate.md", sourceSha256: "2c76e63aaf28e7d691637d3d12a981d2a81558335ddc9e3acd00e692b4915335", startLine: 129, endLine: 129, spanSha256: "d6e780f70c3b7becd07ddebb047115a6c19f282f89c67771f948af3b953d1a81"}
-  - {path: "docs/development-view-candidate.md", sourceSha256: "2c76e63aaf28e7d691637d3d12a981d2a81558335ddc9e3acd00e692b4915335", startLine: 130, endLine: 130, spanSha256: "ae238f281a9d51f7f6aef0d61afbda081924875267908afc8e3ddea443b91c37"}
-  - {path: "docs/development-view-candidate.md", sourceSha256: "2c76e63aaf28e7d691637d3d12a981d2a81558335ddc9e3acd00e692b4915335", startLine: 130, endLine: 131, spanSha256: "dd5ea319a95fdc123df6c10ad3cabbc8abd0b5e9d893d801ea8e24e6f358e9ec"}
-  - {path: "docs/development-view-candidate.md", sourceSha256: "2c76e63aaf28e7d691637d3d12a981d2a81558335ddc9e3acd00e692b4915335", startLine: 131, endLine: 132, spanSha256: "94214adc325a0dbca0b5daf4a7c6f08ae002b611c082ef9ef1a4c220df269149"}
-  - {path: "docs/development-view-candidate.md", sourceSha256: "2c76e63aaf28e7d691637d3d12a981d2a81558335ddc9e3acd00e692b4915335", startLine: 132, endLine: 133, spanSha256: "d6e1c2e22d780b7a8521e49c271b2aa77d39fd108bd0c62baa29f779eb72a2ae"}
-  - {path: "docs/development-view-candidate.md", sourceSha256: "2c76e63aaf28e7d691637d3d12a981d2a81558335ddc9e3acd00e692b4915335", startLine: 135, endLine: 135, spanSha256: "122b9ab87deee94186a277e9b35e2e25a47e66637a97d71732ae0b2b7c339f1f"}
-  - {path: "docs/development-view-candidate.md", sourceSha256: "2c76e63aaf28e7d691637d3d12a981d2a81558335ddc9e3acd00e692b4915335", startLine: 136, endLine: 137, spanSha256: "2b712d9ee52730100696e094485da7aed1110816fd88ac44487362ae1b30c627"}
-  - {path: "docs/development-view-candidate.md", sourceSha256: "2c76e63aaf28e7d691637d3d12a981d2a81558335ddc9e3acd00e692b4915335", startLine: 140, endLine: 140, spanSha256: "c33cc9cd7a9da45a8202f172d9d88aa3de7d71bfe5d484d5945f774344a41684"}
-  - {path: "docs/development-view-candidate.md", sourceSha256: "2c76e63aaf28e7d691637d3d12a981d2a81558335ddc9e3acd00e692b4915335", startLine: 141, endLine: 142, spanSha256: "8a9d0287d102363251cded606ad4335de24b1aa4c7449d05036028410d288bb2"}
-  - {path: "docs/development-view-candidate.md", sourceSha256: "2c76e63aaf28e7d691637d3d12a981d2a81558335ddc9e3acd00e692b4915335", startLine: 142, endLine: 142, spanSha256: "2a1a627759ba1f0231bde253fd73917ad795f2dbc64169217713c0b2d601b3ff"}
-  - {path: "docs/development-view-candidate.md", sourceSha256: "2c76e63aaf28e7d691637d3d12a981d2a81558335ddc9e3acd00e692b4915335", startLine: 143, endLine: 144, spanSha256: "d8346d7508db443745b14c3cbf474d96d5fbf1b2f3cd04c3a156068511add0cb"}
+  - {path: "docs/development-view-candidate.md", sourceSha256: "58ae87cdae97b935238431851a2a42553fc88c1a3e4e28760a3bb7ba30c09b17", startLine: 117, endLine: 118, spanSha256: "8fe8c0d2dcd86e9ac6ff3cfa0762662aafc474fa21aac25b7fb001a348324151"}
+  - {path: "docs/development-view-candidate.md", sourceSha256: "58ae87cdae97b935238431851a2a42553fc88c1a3e4e28760a3bb7ba30c09b17", startLine: 134, endLine: 134, spanSha256: "3ccbd5e46f194159f6cb27eaa5b7126a5615c70b4e9e94d3bcce584244cebfa3"}
+  - {path: "docs/development-view-candidate.md", sourceSha256: "58ae87cdae97b935238431851a2a42553fc88c1a3e4e28760a3bb7ba30c09b17", startLine: 135, endLine: 135, spanSha256: "d6e780f70c3b7becd07ddebb047115a6c19f282f89c67771f948af3b953d1a81"}
+  - {path: "docs/development-view-candidate.md", sourceSha256: "58ae87cdae97b935238431851a2a42553fc88c1a3e4e28760a3bb7ba30c09b17", startLine: 136, endLine: 137, spanSha256: "dd5ea319a95fdc123df6c10ad3cabbc8abd0b5e9d893d801ea8e24e6f358e9ec"}
+  - {path: "docs/development-view-candidate.md", sourceSha256: "58ae87cdae97b935238431851a2a42553fc88c1a3e4e28760a3bb7ba30c09b17", startLine: 137, endLine: 138, spanSha256: "94214adc325a0dbca0b5daf4a7c6f08ae002b611c082ef9ef1a4c220df269149"}
+  - {path: "docs/development-view-candidate.md", sourceSha256: "58ae87cdae97b935238431851a2a42553fc88c1a3e4e28760a3bb7ba30c09b17", startLine: 142, endLine: 143, spanSha256: "d02f5ed07065cf78b5a238536f2a9d6264bdab25152102b657984f6e6c8f24cd"}
+  - {path: "docs/development-view-candidate.md", sourceSha256: "58ae87cdae97b935238431851a2a42553fc88c1a3e4e28760a3bb7ba30c09b17", startLine: 143, endLine: 145, spanSha256: "521d3609de1d4779df50d8e8513f4c84a5fbdd23440d77bca3c3f35d6e2adb0c"}
+  - {path: "docs/development-view-candidate.md", sourceSha256: "58ae87cdae97b935238431851a2a42553fc88c1a3e4e28760a3bb7ba30c09b17", startLine: 145, endLine: 146, spanSha256: "d8742fc061cd24e878f119838fdc9f602e7f2a5c87fb90620313b4480ff4132a"}
+  - {path: "docs/development-view-candidate.md", sourceSha256: "58ae87cdae97b935238431851a2a42553fc88c1a3e4e28760a3bb7ba30c09b17", startLine: 146, endLine: 147, spanSha256: "beb32266e14a46957b7330cdfd571eb8458ac6f7c6e4a7d44dbc9ca9eaf2c36d"}
+  - {path: "docs/development-view-candidate.md", sourceSha256: "58ae87cdae97b935238431851a2a42553fc88c1a3e4e28760a3bb7ba30c09b17", startLine: 149, endLine: 149, spanSha256: "c33cc9cd7a9da45a8202f172d9d88aa3de7d71bfe5d484d5945f774344a41684"}
+  - {path: "docs/development-view-candidate.md", sourceSha256: "58ae87cdae97b935238431851a2a42553fc88c1a3e4e28760a3bb7ba30c09b17", startLine: 150, endLine: 151, spanSha256: "8a9d0287d102363251cded606ad4335de24b1aa4c7449d05036028410d288bb2"}
+  - {path: "docs/development-view-candidate.md", sourceSha256: "58ae87cdae97b935238431851a2a42553fc88c1a3e4e28760a3bb7ba30c09b17", startLine: 151, endLine: 153, spanSha256: "24b740a256ee8fac02fbe92f512fd15c656824e530fa0f8cce1dab2d2de33def"}
 ---
 
 > Auto-generated by MemVane from conversation/work context. Review, edit, or delete if wrong.
 
-<!-- qmd:auto:start id="main" sourceHash="4f933fae64a6d936" -->
+<!-- qmd:auto:start id="main" sourceHash="53d3d05cfa642861" -->
 ## Summary
-view별 head FTS5는 `porter unicode61`과 공통 CJK spacing helper를 사용한다. BM25 path/title/body 가중치는 `1.5/4.0/1.0`이며 동점은 binary path 오름차순이다. FTS title과 결과의 `display_title`은 owner가 실제 경로·카드에서 정한 manifest의 `display_title`을 쓴다. 고정 schema manifest와 head FTS DDL·shadow 구성을 검사하고 FTS `integrity-check` 후 logical rows와 opaque physical shadow commitment를 봉인한다. 쓰기 연결은 SQL statement cache 없이 범위를 제한한 authorizer를 쓴다. FTS 변경 capability는 같은 connection·view·thread의 head 게시와 commit 중 FTS sync에 유효하다. shadow 직접 쓰기와 shadow trigger는 지원 범위 밖이며 reader는 physical commitment를 가상 테이블 조회 전에 확인한다.
+`docs/development-view-candidate.md`: 각 view는 head FTS5와 SQLite shadow tables를 가진다. tokenizer는 `porter unicode61`, CJK spacing은 공통 텍스트 helper. BM25 path/title/body 가중치는 `1.5/4.0/1.0`, 동점은 binary path 오름차순. FTS title과 결과 `display_title`은 해당 세대 manifest의 `display_title`을 쓴다. 봉인 전 FTS `integrity-check`를 실행하고 logical rows와 opaque physical shadow commitment를 함께 봉인한다. head가 있는 게시는 바뀐 카드의 FTS 행만 만들고, head FTS 누적값+변경분이 테이블 전체 누적값과 같아야 봉인한다(`fts_rows_mismatch`). 첫 게시는 전체 행을 만들어 대조한다. shadow 값은 SQLite 저장 바이트의 commitment일 뿐 외부 신뢰 attestation이 아니다. 쓰기 연결은 SQL statement cache 없이 범위 제한 authorizer를 설치하며, FTS 변경 capability는 같은 connection·view·thread의 head 게시와 commit 중 FTS sync에만 유효하다. shadow 직접 쓰기·shadow trigger는 지원하지 않고 reader는 physical commitment를 가상 테이블 조회보다 먼저 확인한다. publish는 prepare 때 읽은 wiki 파일 node(장치·inode·크기·mtime·ctime)와 wiki root가 같으면 그 읽기를 재사용한다.
 <!-- qmd:auto:end -->
