@@ -38,6 +38,14 @@
 - 재봉인 호환 기록 `provider-reattest.json`: schema `memvane-provider-reattest-v1`, 키 `schema`·`attested`·`current`·`attestedIdentity`·`currentIdentity`·`outcome`·`timeNs`. 정체성 키는 `modelSha256`·`tokenizer`·`chunkerSha256`·`chunkRules`·`dimension`·`metric`·`pooling`·`normalization`·`maxTokens`다. 쌍별 기록 `provider-reattest-pairs.json`: schema `memvane-provider-reattest-pairs-v1`, 최상위 키 `schema`·`records`, 각 행 키 `attested`·`current`·`attestedIdentity`·`currentIdentity`·`outcome`·`timeNs`. 쌍별 정체성은 v1 키에 `queryTemplate`·`documentTemplate`·`contextMargin`을 더한다. 각 쌍은 `worker`·`provider` SHA를 담고 최대 16행이다.
 - compile intent(`<install state root>/provenance-intents/`)의 필수 키 집합(`kind`·`viewId`·`targetPath`·`cardSha`·`expectedTargetHash`·`sourceFingerprints`·`sourceSpans`·`verifiedMode`·`verifyEngine`·`producingEngine`·`verdict_digest`·`result_digest`), 이름의 id 입력, 결과 접미사(`.consumed`·`.rejected`·`.superseded`). 추가 키는 허용한다: consumer는 필수 키만 읽고 나머지는 무시하며, `result_digest`는 필수 키로만 계산한다. 한 호스트의 verify worker가 쓴 intent를 다른 1.x 호스트의 sync가 소비한다.
 
+명시적인 Selector 체크포인트 전환은 학습 namespace의 `manual-selector-switch.json`에
+`memvane-manual-selector-switch-v1` 의도와 프로젝트·namespace 경로, 이전과 선택한 포인터·영수증을 기록한다.
+현 학습 worker와 수동 전환은 같은 적용·포인터 잠금으로 기존 포인터·영수증·binding의 합의를 복구한다.
+이전 1.x worker는 이 의도를 읽지 않으며, 합의된 포인터와 증명은 기존 형식으로 읽고 쓴다.
+현 worker는 이전 worker가 다른 유효한 포인터나 영수증을 먼저 커밋하면 남은 의도만 제거한다.
+아직 적용하지 않은 평가 모델의 명시적 전환은 기존 후보 적용 저널에 선택적 `manual: true`를 기록한다.
+이전 1.x resident는 수동 점수 조건을 이해하지 못해 커밋 전의 해당 적용을 거절한다.
+
 계약 밖의 파생물(없거나 깨지면 다시 만들거나 0부터 세고, 지워도 된다): `<install state root>/vector-cache/`(vector arena. 레코드·헤더 모양을 바꾸면 `vectorcache.types.FORMAT`을 올리고 같은 번호로 모양을 바꾸지 않는다. 더 높은 번호의 arena는 건드리지 않는다), `<install state root>/linked-reoffer.json`, `<install state root>/edit-recall-sessions/`(24시간 단명 세션 카드 기록 `<sha256(session id)>.json`과 compact/clear 시 생성되는 `<세션 파일>.reset.<nonce>` 마커), `<state base>/wake/runtime-wake-progress.json`(wake 큐 compile 진척 기록), 프로젝트의 `.memvane/compile/wiki-retrieval/cards.sqlite`(카드 FTS 캐시), 학습 namespace의 `apply-failures.json`·`worker-retry.json`·`rollback-announce.json`(되돌리기의 `rolled_back` 행을 아직 남기지 못한 적용, 없으면 남길 행이 없다)·`trainer-footprint.json`(trainer 명령별 측정 peak RSS, 없으면 시작 승인이 policy `maxRssMib`를 쓴다), 로컬 웹 대시보드 상태 `$HOME/.local/state/memvane/v2/ui/`(`server.json`·`server.lock`·`preferences.json`·`auto-open-state.json`. 없으면 기본 preferences로 읽고 서버를 새로 띄운다).
 
 프로젝트 전용 색인 정리는 `<state base>/auto-context/project-cleanup/<installId>.json`에 관측·실행 의도·완료 영수증을 기록한다. 비공개 `memvane-project-cleanup-v1`은 관측과 DB 범위 거래를 읽으며 `memvane-project-cleanup-v2` 거래는 `arena` 범위와 설치 전용 cache 이미지까지 담을 수 있다. v2에서 분리한 arena 파일은 증명된 `vector-cache/` 디렉터리 안에 `.project-cleanup-<token>-<file>` 이름으로 유지한다. cache 밖의 파일도 원래 디렉터리 안에서 같은 이름 규칙을 쓴다. 8e52ee43의 v1 전용 loader는 v2를 거절하고, 현 loader는 진행 중인 v1 거래와 완료 영수증을 기존 범위대로 읽는다. 다른 1.x 수동 정리의 `.removing-*`, 기존 `stateFormat` 2·잠금·wake 계약은 유지한다.

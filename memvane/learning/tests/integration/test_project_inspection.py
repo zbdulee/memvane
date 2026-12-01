@@ -5,6 +5,7 @@ from contextlib import closing
 import json
 import os
 import sqlite3
+from unittest import mock
 
 from memvane.learning import api
 from memvane.learning.context_learning import invariants, prequential, project_scope, shared
@@ -13,6 +14,7 @@ from memvane.learning.context_learning.dataset import read_private_json
 from memvane.learning.context_learning.store import canonical
 from memvane.learning.tests.fake_teacher_cli_121 import edit_sample
 from memvane.learning.tests.old_bundle_121 import EnabledInstall
+from memvane.learning.tests.integration.test_carry_122 import CarryFixture, FakeTrainer
 
 
 class InspectProject(EnabledInstall):
@@ -134,3 +136,46 @@ class InspectProject(EnabledInstall):
 def api_needs():
     from memvane.learning.project_inspection import PROMOTION_NEEDS
     return tuple(PROMOTION_NEEDS)
+
+
+class InspectTraining(CarryFixture):
+    def test_real_training_records_show_committed_groups_and_cycle_history(self):
+        from memvane.learning.context_learning import automatic_staging, training_cursor
+
+        self.golds('training', 100, empty=20)
+        observed = []
+
+        class RecordingTrainer(FakeTrainer):
+            def call(self, mode, request, result_path, *, cwd):
+                if mode == 'train':
+                    folder = cwd
+                    cursor = training_cursor.UpdateCursor(request, [[0], [1], [2]])
+                    observed.append(api.inspect_project(self.case.project)['trainingProgress'])
+
+                    def save_head(path):
+                        path.write_bytes(b'committed head')
+                        path.chmod(0o600)
+
+                    cursor.commit(1, save_head, {'cpu': [1], 'mps': None})
+                    observed.append(api.inspect_project(self.case.project)['trainingProgress'])
+                    intent_path = folder / 'train-intent.json'
+                    original = read_private_json(intent_path)
+                    self.case.write(intent_path, {**original, 'request_sha256': '0' * 64})
+                    observed.append(api.inspect_project(self.case.project)['trainingProgress'])
+                    self.case.write(intent_path, original)
+                return super().call(mode, request, result_path, cwd=cwd)
+
+        with mock.patch.object(automatic_staging, '_trainer', return_value=RecordingTrainer(self)):
+            self.worker()
+        cycle = self.jobs()[0]['id']
+        self.assertEqual(observed, [
+            {'cycleId': cycle, 'completedGroups': 0, 'totalGroups': 3},
+            {'cycleId': cycle, 'completedGroups': 1, 'totalGroups': 3},
+            None,
+        ])
+        view = api.inspect_project(self.project)
+        self.assertIsNone(view['trainingProgress'])
+        self.assertEqual(len(view['trainingHistory']), 1)
+        row = view['trainingHistory'][0]
+        self.assertEqual((row['cycleId'], row['status'], row['trainCases']), (cycle, 'trained', 100))
+        self.assertIsInstance(row['at'], str)

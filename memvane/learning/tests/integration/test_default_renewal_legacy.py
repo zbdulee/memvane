@@ -65,3 +65,82 @@ class LegacyRenewal(RenewalFixture):
         with mock.patch.object(planning,'LEGACY_RELEASE',release):
             with self.assertRaisesRegex(ValueError,'previous_bundle_changed'):self.renew()
         self.assertEqual(before,self.snapshot_targets())
+
+
+class PublishedSameVersionRenewal(RenewalFixture):
+    initial_version = '1.1.7'
+
+    def published_release(self):
+        row = self.read(project_scope.NAME)['proposal']['binding']['installations'][0]
+        return {**{key: row[key] for key in ('version', 'codeSha256', 'executableSha256', 'adapterSha256')},
+                row['host']: row['manifestSha256']}
+
+    def replace_cache(self, *, host='codex', marker='B'):
+        self.select(host=host, version=self.initial_version, marker=marker)
+
+    def test_official_same_version_replacement_preserves_approved_authority(self):
+        original = self.read(project_scope.NAME)['proposal']
+        release = self.published_release()
+        self.replace_cache()
+        with mock.patch.object(planning, 'PUBLISHED_PREDECESSORS', (release,)):
+            self.assertEqual(self.renew()['status'], 'renewed')
+        updated = self.read(project_scope.NAME)['proposal']
+        self.assertEqual(planning._without(updated, {'binding'}), planning._without(original, {'binding'}))
+        self.assertEqual(updated['binding']['hostRegistry'], original['binding']['hostRegistry'])
+        self.assertEqual(updated['binding']['codeSha256'], self.code())
+        self.assertNotEqual(updated['binding']['codeSha256'], original['binding']['codeSha256'])
+        self.assertEqual(self.original['project-learning-setup.json'],
+                         (self.root / 'project-learning-setup.json').read_bytes())
+        self.assertEqual(self.renew()['status'], 'current')
+
+    def test_unpinned_or_partial_same_version_predecessor_is_refused(self):
+        release = self.published_release()
+        self.replace_cache()
+        before = self.snapshot_targets()
+        for field in ('codeSha256', 'executableSha256', 'adapterSha256', 'codex'):
+            with self.subTest(field=field), mock.patch.object(
+                planning, 'PUBLISHED_PREDECESSORS', ({**release, field: '0' * 64},)
+            ):
+                with self.assertRaisesRegex(ValueError, 'previous_bundle_changed'):
+                    self.renew()
+                self.assertEqual(self.snapshot_targets(), before)
+                self.assertFalse((self.root / learning_profile.RENEWAL).exists())
+
+    def test_pin_does_not_allow_cross_host_or_changed_marketplace(self):
+        release = self.published_release()
+        before = self.snapshot_targets()
+        self.replace_cache(host='claude')
+        with mock.patch.object(planning, 'PUBLISHED_PREDECESSORS', (release,)):
+            with self.assertRaisesRegex(ValueError, 'same_version_changed'):
+                self.renew()
+            self.replace_cache()
+            self.codex['source']['url'] = 'https://github.com/different/source.git'
+            with self.assertRaises(ValueError):
+                self.renew()
+        self.assertEqual(self.snapshot_targets(), before)
+        self.assertFalse((self.root / learning_profile.RENEWAL).exists())
+
+    def test_same_version_crash_replays_only_the_same_proven_replacement(self):
+        from memvane.learning import default_renewal
+
+        release = self.published_release()
+        self.replace_cache()
+        restore = default_renewal._restore_bytes
+
+        def interrupted(*args, **kwargs):
+            restore(*args, **kwargs)
+            raise InterruptedError('synthetic write interruption')
+
+        with mock.patch.object(planning, 'PUBLISHED_PREDECESSORS', (release,)):
+            with mock.patch.object(default_renewal, '_restore_bytes', side_effect=interrupted):
+                with self.assertRaises(InterruptedError):
+                    self.renew()
+            before = self.snapshot_targets()
+            self.replace_cache(marker='unapproved different B')
+            with self.assertRaisesRegex(ValueError, 'same_version_changed'):
+                self.renew()
+            self.assertEqual(self.snapshot_targets(), before)
+            self.assertTrue((self.root / learning_profile.RENEWAL).exists())
+            self.replace_cache()
+            self.assertEqual(self.renew()['status'], 'renewed')
+        self.assertFalse((self.root / learning_profile.RENEWAL).exists())

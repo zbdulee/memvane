@@ -104,7 +104,8 @@ class RenewalFixture(FixtureCase):
         self.runtime=self.home/'python'
         self.runtime.write_text('synthetic interpreter',encoding='utf8')
         self.runtime.chmod(0o700)
-        self.select(host=getattr(self,'initial_host','codex'),version='1.0.15',marker='A')
+        self.select(host=getattr(self,'initial_host','codex'),
+                    version=getattr(self,'initial_version','1.0.15'),marker='A')
         stack=ExitStack()
         self.addCleanup(stack.close)
         for target,kwargs in (

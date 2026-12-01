@@ -88,7 +88,7 @@ def train_due_staged(root, policy, grant, *, trainer_factory=None, coordinator=N
         record_resource_defer(Path(root),exc.report,reason=str(exc))
         return {'status':'deferred_resource','reason':str(exc)}
     if isinstance(prepared,dict):return prepared
-    root,queue,job,train,validation,cohort_train=prepared
+    root,queue,job,train,validation,cohort_train,continuation=prepared
     if job['status']=='staged':
         return evaluate_pending(root,policy,job['id'],trainer_factory=trainer_factory,coordinator=coordinator)
     report=resource_report(policy,detailed=True)
@@ -104,7 +104,7 @@ def train_due_staged(root, policy, grant, *, trainer_factory=None, coordinator=N
             from .trainer_footprint import admission_view
             with coordinator.training(admission_view(root,policy),report) as lease:
                 return _train_pinned(root,policy,grant,job,queue,train,validation,cohort_train,
-                    trainer_factory=trainer_factory,claim_fd=claim,coordination=(coordinator,lease))
+                    trainer_factory=trainer_factory,claim_fd=claim,coordination=(coordinator,lease),continuation=continuation)
         except ResourceDeferred as exc:
             queue.defer(job['id'],'inference' if 'inference' in str(exc) else 'resource')
             # The admission result names the inner reason; the observation it judged is kept
@@ -186,7 +186,7 @@ def _prepare_staged(root,policy,grant):
         # Below the promotion size no candidate can be judged: train once at the size.
         return {'status':'waiting_fresh_train','train':len(cohort_train),
                 'required':grant['cohort']['minQualityTrainCases']}
-    family=job_family(policy)
+    base_family=job_family(policy)
     from . import learning_profile
     minimum=policy['batchMin']
     if learning_profile.present(root):
@@ -209,6 +209,8 @@ def _prepare_staged(root,policy,grant):
         if existing and (existing['status']=='blocked' or existing['attempts']>=5):
             return {'status':'synthetic_training_budget_exhausted'}
     from .project_scope import SCOPE
+    from .training_source import continued_family, planning_family
+    family = planning_family(queue, base_family, proposal_sha256(grant), grant['cohort']['id'])
     if frozen is not None:
         # A promotion-sized candidate stays pinned until applied or rejected (S2).
         job=queue.get(frozen['id'])
@@ -242,12 +244,13 @@ def _prepare_staged(root,policy,grant):
     if job['status']=='blocked':return _blocked_result(root,grant,job)
     if synthetic and sum(len(json.loads(row[3])['candidates']) for row in train)>100:
         return {'status':'synthetic_training_budget_exhausted'}
-    return root,queue,job,train,validation,cohort_train
+    return root,queue,job,train,validation,cohort_train,job['family']==continued_family(base_family)
 
 
-def _train_pinned(root,policy,grant,job,queue,train,validation,cohort_train,*,trainer_factory=None,claim_fd=None,coordination=None):
-    from .shared import _case, _case_active, _db, _predict
+def _train_pinned(root,policy,grant,job,queue,train,validation,cohort_train,*,trainer_factory=None,claim_fd=None,coordination=None,continuation=False):
+    from .shared import _case_active, _db, read_only_validation
     from .adapter import EDIT_INPUT_VIEW
+    from .training_source import stage_authorization, training_cutoff, training_request
     from memvane.runtime.api import admission_policy
     controller,(coord_fd,admission)=coordination
     from .trainer_footprint import record
@@ -291,7 +294,7 @@ def _train_pinned(root,policy,grant,job,queue,train,validation,cohort_train,*,tr
     if old and old[0] in ('staged', 'staged_evaluated'):
         stage = json.loads(old[1])
         if (stage.get('trainEvidenceSha256') != train_sha
-                or stage.get('authorizationSha256') != grant_sha
+                or stage.get('authorizationSha256') != stage_authorization(grant_sha, stage)
                 or stage.get('baseArtifactSha256') != base_sha
                 or stage.get('artifactSha256') != _hash(artifact)):
             return {'status': 'staged_artifact_changed', 'cycle_id': cycle_id}
@@ -308,15 +311,13 @@ def _train_pinned(root,policy,grant,job,queue,train,validation,cohort_train,*,tr
             require_operation(root, policy, 'local_train',
                               approval_sha256=grant_sha)
             trainer = _trainer(policy, trainer_factory,root=root,control=control,fds=fds,coordination_fd=coord_fd)
-            cases = [_case(row[:6]) for row in train]
-            request = {'schema_version': 1,
-                'train': [{k: v for k, v in case.items() if k != 'project_key'}
-                          for case in cases],
-                'artifact_path': str(artifact), 'manifest_sha256': train_sha,
-                'model_input_view': EDIT_INPUT_VIEW,'learning_control':control}
+            with read_only_validation(), _db(root) as db:
+                request, initializer = training_request(db, artifact, project, incumbent, EDIT_INPUT_VIEW,
+                                                        train, train_sha, control, continuation=continuation)
             meta = {'job_id': cycle_id + ':train', 'parent_id': cycle_id,
                     'op': 'laya_train', 'runtime_kind': 'local_trainer',
-                    'model_version': 'laya', 'source_version': 'base',
+                    'model_version': 'laya',
+                    'source_version': initializer.get('initial_head', {}).get('cycle_id', 'base'),
                     'destination_version': cycle_id}
             telemetry_emit(root / 'job-telemetry.jsonl', 'queued', **meta)
             start = time.monotonic()
@@ -329,10 +330,12 @@ def _train_pinned(root,policy,grant,job,queue,train,validation,cohort_train,*,tr
             source_active = all(_case_active(root, (r[7], r[1], r[3]))
                                 for r in train)
             stage = {'schema_version': 1, 'cohort_id': grant['cohort']['id'],
-                'authorizationSha256': grant_sha,
+                'authorizationSha256': stage_authorization(grant_sha, initializer),
                 'trainEvidenceSha256': train_sha,
                 'artifactPath': str(artifact), 'artifactSha256': _hash(artifact),
                 'baseArtifactSha256': base_sha,
+                **initializer,
+                'trainingCutoff': training_cutoff(train, initializer),
                 'model_input_view': EDIT_INPUT_VIEW,
                 'trainCases': [{'projectRoot': row[7], 'requestId': row[1],
                                 'inputSha256': row[2]} for row in train],
@@ -398,9 +401,12 @@ def _train_pinned(root,policy,grant,job,queue,train,validation,cohort_train,*,tr
 def _evaluate_staged(root,policy,grant,job,stage,train,validation,cohort_train,*,trainer_factory,coordination):
     from .evaluation_queue import EvaluationQueue
     from memvane.runtime.api import admission_policy
-    from .shared import _db,_predict,_case,_case_active
+    from .shared import _db,_predict,_case,_case_active,read_only_validation
     from .adapter import EDIT_INPUT_VIEW
+    from .training_source import comparison_holdout
     cycle_id=job['id'];project=_project(root, grant);grant_sha=proposal_sha256(grant)
+    with read_only_validation(), _db(root) as db:
+        validation = comparison_holdout(db, root, project, stage, validation)
     try:require_operation(root,policy,'quality_evaluate',approval_sha256=grant_sha)
     except ResourceDeferred as exc:return {'status':'staged_evaluation_deferred','cycle_id':cycle_id,'reason':str(exc)}
     except ValueError:return {'status':'staged_authorization_expired','cycle_id':cycle_id}
@@ -465,7 +471,7 @@ def evaluate_pending(root,policy,cycle_id,*,trainer_factory=None,coordinator=Non
 
 
 def _prepare_evaluation(root,policy,cycle_id):
-    from .shared import _db,_case_active
+    from .shared import _db,_case_active,read_only_validation
     from .learning_queue import LearningQueue
     from .evaluation_queue import EvaluationQueue
     from memvane.runtime.api import coordinator as Coordinator
@@ -479,7 +485,10 @@ def _prepare_evaluation(root,policy,cycle_id):
     if old is None or old[0] not in ('staged','staged_evaluated'):return {'status':'evaluation_stage_unavailable','cycle_id':cycle_id}
     from . import prequential
     sequential=prequential.default_teacher_grant(grant)
+    from .training_source import comparison_holdout
     stage=json.loads(old[1])
+    with read_only_validation(), _db(root) as db:
+        validation = comparison_holdout(db, root, _project(root, grant), stage, validation)
     try:train=queue.rows(job,cohort_train)
     except ValueError:
         if not sequential:raise
@@ -512,8 +521,9 @@ def _prepare_evaluation(root,policy,cycle_id):
 
 
 def _evaluate_impl(root,policy,grant,stage,train,validation,cohort_train,*,cycle_id,project,grant_sha,folder,incumbent,trainer_factory,control,fds,coord_fd,quality_epoch,job=None):
-    from .shared import _db,_predict,_case,_case_active
+    from .shared import _db,_predict,_case,_case_active,read_only_validation
     from .adapter import EDIT_INPUT_VIEW
+    from .training_source import comparison_holdout
     artifact=Path(stage['artifactPath'])
     from .learning_profile import present,require
     active_anchor=None
@@ -527,6 +537,8 @@ def _evaluate_impl(root,policy,grant,stage,train,validation,cohort_train,*,cycle
         if incumbent_damaged(active_anchor):
             return {'status':'staged_evaluation_deferred','cycle_id':cycle_id,'reason':INCUMBENT_DAMAGED,'failure':True}
         incumbent=Path(active_anchor['artifact_path'])
+    with read_only_validation(), _db(root) as db:
+        validation = comparison_holdout(db, root, project, stage, validation, reference=active_anchor)
     try:
         require_operation(root, policy, 'quality_evaluate',
                           approval_sha256=grant_sha)
@@ -580,6 +592,8 @@ def _evaluate_impl(root,policy,grant,stage,train,validation,cohort_train,*,cycle
                 return {'status':'staged_cohort_changed','cycle_id':cycle_id}
             latest_train, latest_validation = training_and_validation(
                 db, project, grant, job)
+            latest_validation = comparison_holdout(
+                db, root, project, stage, latest_validation, reference=active_anchor)
             if (_case_evidence(latest_train) != _case_evidence(cohort_train)
                     or _case_evidence(latest_validation) !=
                        _case_evidence(validation)):
@@ -641,10 +655,12 @@ def _train_once(trainer,request,folder):
     from .dataset import read_private_json
     from .local_cycle import _atomic_json
     from .training_cursor import request_identity, completion,recover_completed
-    key=request_identity(request)
-    intent={'schema':1,'request_sha256':key}
-    path=folder/'train-intent.json'
-    if path.exists() and read_private_json(path)!=intent:
+    from .training_source import INITIAL_HEAD, TRAIN_INTENT
+    intent = {'schema': 1, 'request_sha256': request_identity(request)}
+    if INITIAL_HEAD in request:
+        intent[INITIAL_HEAD] = request[INITIAL_HEAD]
+    path = folder / TRAIN_INTENT
+    if (path.exists() or path.is_symlink()) and read_private_json(path) != intent:
         raise ValueError('learning_train_intent_changed')
     _atomic_json(path,intent)
     done=completion(request)

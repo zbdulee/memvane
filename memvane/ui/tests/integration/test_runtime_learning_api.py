@@ -20,8 +20,9 @@ from memvane.runtime import api as runtime
 from memvane.ui import read_adapters, runtime_adapters
 from tests.support.case import FixtureCase
 
-RUNTIME_KEYS = {'sharedWorkers', 'proofs', 'wakes', 'disk'}
-LEARNING_KEYS = {'installId', 'checkpoint', 'gates', 'caseRows', 'caseRowsCap', 'metrics', 'teacher'}
+RUNTIME_KEYS = {'sharedWorkers', 'proofs', 'wakes', 'wakesObserved', 'disk'}
+LEARNING_KEYS = {'installId', 'checkpoint', 'gates', 'goldCases', 'caseRows', 'caseRowsCap', 'metrics', 'teacher',
+                 'trainingProgress', 'trainingHistory'}
 WAKE_KEYS = {'kind', 'label', 'installId', 'projectName', 'state', 'attempt', 'dueAt', 'deferrals'}
 
 
@@ -308,8 +309,9 @@ class LearningMonitorTests(FixtureCase):
         self.assertEqual(tree_digest(self.home), before)
         self.assertEqual(set(view), LEARNING_KEYS)
         self.assertEqual([(gate['code'], gate['current'], gate['required']) for gate in view['gates']],
-                         [('candidateTrain', 0, 100), ('candidateEval', 0, 50),
-                          ('candidateEvalNonEmpty', 0, 10), ('candidateEvalEmpty', 0, 10)])
+                         [('candidateTrain', None, 100), ('candidateEval', None, 50),
+                          ('candidateEvalNonEmpty', None, 10), ('candidateEvalEmpty', None, 10)])
+        self.assertIsNone(view['goldCases'])
         self.assertEqual((view['caseRows'], view['caseRowsCap']), (0, 1800))
         self.assertEqual(view['metrics'], {'exactRate': None, 'microF1': None, 'rankExactRate': None})
         self.assertNotIn('invariants', view)
@@ -339,6 +341,7 @@ class LearningMonitorTests(FixtureCase):
         }
         view = runtime_adapters.learning_view(self.id, inspection)
         self.assertEqual(view['checkpoint'], 'c-7')
+        self.assertEqual(view['goldCases'], 90)
         self.assertEqual([gate['current'] for gate in view['gates']], [64, 26, 20, 6])
         self.assertEqual(view['metrics'], {'exactRate': 0.5, 'microF1': 0.7, 'rankExactRate': 0.4})
         self.assertEqual(view['teacher'], [{'host': 'claude', 'callsToday': 3, 'waitingReason': None},

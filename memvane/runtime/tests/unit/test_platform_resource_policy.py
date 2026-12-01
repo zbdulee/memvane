@@ -178,6 +178,52 @@ class PlatformObservation(unittest.TestCase):
         self.assertEqual(row['memory_admission']['required_additional_mib'], 3209)
         self.assertNotIn('system_free_percent', row['memory_pressure'])
 
+    def test_wake_resources_reflect_the_shared_gate_without_acquiring_it(self):
+        from time import monotonic
+        from memvane.runtime import api, resource_coordination, resource_platform
+        from memvane.runtime.runtime_work import POLICY
+
+        minimum = POLICY['minAvailableMib'] + POLICY['maxRssMib']
+        observation = {
+            'available_mib': minimum, 'total_mib': 16384, 'load_per_cpu': POLICY['maxLoadPerCpu'],
+            'platform': {'os': 'darwin'}, 'query_status': {'memory_pressure': 'ok'},
+            'memory_pressure': {'level': 'warning', 'system_free_percent': 10},
+        }
+
+        def observe(**_kwargs):
+            return {**observation, 'observed_at_mono': monotonic()}
+
+        def snapshot():
+            rows = []
+            self.assertEqual(api.runtime_main(['wake-resources-readonly'], execute=rows.append), 0)
+            return rows[0]
+
+        with patch.object(resource_platform, 'adapter_for') as adapter, \
+             patch.object(resource_coordination, 'Coordinator', side_effect=AssertionError('gate acquired')):
+            adapter.return_value.observe.side_effect = observe
+            view = snapshot()
+            self.assertEqual(view['memory'], {'availableMib': minimum, 'minAvailableMib': minimum})
+            self.assertEqual(view['cpu'], {'loadPerCore': POLICY['maxLoadPerCpu'],
+                                           'maxLoadPerCore': POLICY['maxLoadPerCpu']})
+            self.assertEqual(view['pressure'], {'kind': 'macos', 'percent': 10, 'limitPercent': 10,
+                                                'level': 'warning', 'ready': True})
+            self.assertTrue(view['ready'])
+
+            observation['available_mib'] = minimum - 1
+            self.assertFalse(snapshot()['ready'])
+            observation['available_mib'] = minimum
+            observation['memory_pressure'] = None
+            view = snapshot()
+            self.assertIsNone(view['pressure']['ready'])
+            self.assertIsNone(view['ready'])
+
+            observation['platform'] = {'os': 'linux'}
+            observation['memory_pressure'] = {'level': 'warning', 'psi_full_avg10': 1.0}
+            view = snapshot()
+            self.assertEqual(view['pressure'], {'kind': 'linux', 'percent': 1.0, 'limitPercent': 1,
+                                                'level': 'warning', 'ready': False})
+            self.assertFalse(view['ready'])
+
     def test_common_wrapper_does_not_admit_unsupported_windows(self):
         from memvane.runtime import api, resource_report
         platform = self.module()

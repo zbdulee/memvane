@@ -62,6 +62,7 @@ def carry_candidate(root, policy, grant, project):
     from .runtime_authorization import proposal_sha256, require_operation
     from .shared import _db
     from .store import canonical
+    from .training_source import continued_family, stage_authorization
     if not prequential.default_teacher_grant(grant):
         return None
     root = Path(root)
@@ -88,7 +89,8 @@ def carry_candidate(root, policy, grant, project):
     try:
         stage = json.loads(evidence)
         artifact = root / 'cycles' / cycle / 'candidate.artifact'
-        if (job.get('lineage') != lineage(grant) or job.get('family') != job_family(policy)
+        base_family = job_family(policy)
+        if (job.get('lineage') != lineage(grant) or job.get('family') not in (base_family, continued_family(base_family))
                 or stage.get('baseArtifactSha256') != _hash(policy['baseArtifact'])
                 or stage.get('model_input_view') != EDIT_INPUT_VIEW
                 or stage.get('artifactPath') != str(artifact)
@@ -108,7 +110,7 @@ def carry_candidate(root, policy, grant, project):
     require_operation(root, policy, 'local_train', approval_sha256=approval)
     carried = [value for value in stage.get('carriedFrom', []) if isinstance(value, str)]
     stage = {key: value for key, value in stage.items() if key not in ('metrics', 'validationCases')}
-    stage.update(authorizationSha256=approval, carriedFrom=carried + [approved])
+    stage.update(authorizationSha256=stage_authorization(approval, stage), carriedFrom=carried + [approved])
     moved = dict(job, approval=approval)
     # Checked writes in one transaction: a lost write would drop the candidate.
     with _db(root) as db:

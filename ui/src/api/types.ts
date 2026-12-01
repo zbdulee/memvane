@@ -431,19 +431,66 @@ export interface RuntimeResponse {
   sharedWorkers: SharedWorkerState[];
   proofs: ProviderProofState[];
   wakes: WakeQueueItem[];
+  wakesObserved: boolean;
   disk: DiskUsageItem[];
+}
+
+export interface WakeResources {
+  sampledAt: string;
+  memory: {availableMib: number | null; minAvailableMib: number};
+  cpu: {loadPerCore: number | null; maxLoadPerCore: number};
+  pressure: {
+    kind: 'macos' | 'linux';
+    percent: number | null;
+    limitPercent: number;
+    level: 'normal' | 'warning' | 'critical' | null;
+    ready: boolean | null;
+  } | null;
+  ready: boolean | null;
 }
 
 export interface PromotionGate {
   code: 'candidateTrain' | 'candidateEval' | 'candidateEvalNonEmpty' | 'candidateEvalEmpty';
-  current: number;
+  current: number | null;
   required: number;
+}
+
+export interface SelectorTrainingProgress {
+  cycleId: string;
+  completedGroups: number;
+  totalGroups: number;
+}
+
+export interface SelectorTrainingHistory {
+  cycleId: string;
+  status: 'trained' | 'evaluated' | 'applied' | 'failed' | 'rejected';
+  at: string | null;
+  trainCases: number | null;
+}
+
+export interface SelectorModel {
+  id: string;
+  exactRate: number | null;
+  microF1: number | null;
+  cases: number | null;
+  scoreKind: 'operating' | 'evaluation' | null;
+  available?: boolean;
+}
+
+export interface SelectorModels {
+  status: string;
+  activeId: string | null;
+  choices: SelectorModel[];
+  revision: string | null;
 }
 
 export interface LearningResponse {
   installId: InstallId;
   checkpoint: string | null;
   gates: PromotionGate[];
+  goldCases: number | null;
+  trainingProgress: SelectorTrainingProgress | null;
+  trainingHistory: SelectorTrainingHistory[] | null;
   caseRows: number;
   caseRowsCap: number;
   metrics: {exactRate: number | null; microF1: number | null; rankExactRate: number | null};

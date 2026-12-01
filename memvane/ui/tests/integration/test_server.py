@@ -368,7 +368,7 @@ class Phase1RouteTests(ServerCase):
         with mock.patch.object(runtime_adapters, 'disk_usage', side_effect=AssertionError('disk walked')):
             status, _f, body = self.browser('GET', '/api/runtime', cookie=cookie)
         self.assertEqual(status, 200)
-        self.assertEqual(set(body), {'wakes', 'sharedWorkers', 'proofs', 'disk'})
+        self.assertEqual(set(body), {'wakes', 'wakesObserved', 'sharedWorkers', 'proofs', 'disk'})
         self.assertEqual(body['disk'], [])
 
         install = 'a' * 32
@@ -445,6 +445,20 @@ class Phase1RouteTests(ServerCase):
             status, _headers, payload = self.browser('GET', path, cookie=cookie)
             self.assertEqual((status, payload['code']), (409, 'target_scope_mismatch'))
 
+    def test_wake_resource_snapshot_requires_a_session(self):
+        from memvane.runtime import api as runtime
+
+        path = '/api/runtime/resources'
+        cookie = self.login()
+        snapshot = {'ready': None}
+        with mock.patch.object(runtime, 'runtime_main', side_effect=lambda argv, execute: execute(snapshot)) as read:
+            self.assertEqual(self.browser('GET', path)[0], 401)
+            read.assert_not_called()
+            status, headers, body = self.browser('GET', path, cookie=cookie)
+            self.assertEqual((status, body), (200, snapshot))
+            self.assertEqual(headers['cache-control'], ['no-store'])
+            self.assertEqual(read.call_args.args, (['wake-resources-readonly'],))
+
     def test_runtime_disk_route_caches_refreshes_and_validates(self):
         cookie = self.login()
         rows = [{'label': '설치별 상태 (installs)', 'bytes': 7}]
@@ -466,6 +480,35 @@ class Phase1RouteTests(ServerCase):
             self.assertEqual(walk.call_args, mock.call(self.app.home))
         status, _f, _b = self.browser('POST', '/api/runtime/disk', cookie=cookie, body={})
         self.assertEqual(status, 405)
+
+    def test_selector_model_choice_requires_confirmation_and_expected_revision(self):
+        from memvane.learning import api as learning
+        from memvane.ui import read_adapters
+
+        install = 'a' * 32
+        path = f'/api/installs/{install}/learning/models'
+        select_path = path + '/select'
+        revision = 'd' * 64
+        current = {'status': 'ready', 'activeId': 'base', 'revision': revision, 'choices': []}
+        project = str(self.home / 'project')
+        request = {'modelId': 'cohort-' + '2' * 20, 'revision': revision, 'confirmed': True}
+        cookie = self.login()
+        outcomes = [current, {'status': 'conflict', 'reason': 'selection_changed'}]
+        with mock.patch.object(read_adapters, '_install', return_value={'targetRoot': project}) as resolve, \
+             mock.patch.object(learning, 'learning_main', side_effect=lambda argv, execute: execute(outcomes.pop(0))) as command:
+            self.assertEqual(self.browser('GET', path)[0], 401)
+            self.assertEqual(self.browser('POST', select_path, body=request)[0], 401)
+            self.assertEqual(self.browser('POST', select_path, cookie=cookie, body={**request, 'confirmed': False})[0], 400)
+            self.assertEqual(self.browser('POST', select_path, cookie=cookie, body={**request, 'modelId': '../foreign'})[0], 400)
+            resolve.assert_not_called()
+            command.assert_not_called()
+            status, _, body = self.browser('GET', path, cookie=cookie)
+            self.assertEqual((status, body), (200, current))
+            status, _, body = self.browser('POST', select_path, cookie=cookie, body=request)
+            self.assertEqual((status, body['status']), (409, 'conflict'))
+            self.assertEqual([call.args[0] for call in command.call_args_list],
+                             [['selector-models-readonly', project],
+                              ['select-selector-model', project, request['modelId'], revision, install]])
 
     def test_session_started_accepts_gemini(self):
         status, value = self.control('POST', '/api/internal/session-started',

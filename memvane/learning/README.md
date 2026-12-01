@@ -192,6 +192,20 @@ default-local namespace는 순환하지 않는다. `seam._store`가 `queued`·`d
 더하는 키 목록은 `runtime_admission.PROVIDER_ENV_KEYS`에 고정한다. CLI에는
 `--accept-security-policy` 플래그를 두지 않는다.
 
+새 학습 회차는 해당 프로젝트에서 현재 적용 중인 Selector head를 초기값으로
+사용한다. 적용 모델이 기본 모델인 프로젝트는 기본 head에서 시작한다. 학습
+intent는 시작 head의 cycle과 SHA-256, 상속한 학습 사례의 마지막 캡처
+시각을 학습 요청 해시에 고정한다. 같은 회차를 재개할 때는 저장된
+초기 head와 optimizer cursor를 사용한다. 초기 head를 기록하지 않은
+기존 intent는 기본 head를 사용한다. 이어 학습 회차의 작업 family와
+승격 증명은 구버전의 기본 head 회차와 다른 식별자를 사용한다. 새
+후보의 검증에는 이번 회차의 기존 검증 조건을 만족하면서 시작 head와
+현재 비교 모델 양쪽의 이전 학습 사례보다 나중에 캡처된 사례를 사용한다. 시작 head가 기존 적용 모델이고 학습 경계를
+복원할 수 없으면 해당 회차를 시작하지 않는다.
+
+TODO: 같은 학습·검증 사례로 기본 head부터 학습한 후보와 적용 head에서
+이어 학습한 후보의 품질과 소요 시간을 비교한다.
+
 저장된 recall capture의 후보 출처는 별도 `learning.capture.sources` 진단
 이벤트에 기록한다. `request_id`로 기존 표본과 연결하며 후보 id의 SHA-256과
 `store`·`python`·`lexical` 값만 담는다. 표본 스키마·학습 입력은 그대로다.

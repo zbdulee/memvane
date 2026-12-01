@@ -58,6 +58,10 @@ def _count(value):
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
 
 
+def _optional_count(value):
+    return value if type(value) is int and value >= 0 else None
+
+
 def _rate(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -140,16 +144,23 @@ def _project_index(snapshot):
 # ------------------------------------------------------------------ wakes
 
 
-def wake_snapshot(root=None):
-    """The read-only wake queue snapshot dict, or None when the runtime answered nothing."""
+def _runtime_snapshot(argv):
     from memvane.runtime import api as runtime
     collected = []
-    argv = ['snapshot-readonly'] if root is None else ['snapshot-readonly', str(root)]
     try:
         runtime.runtime_main(argv, execute=collected.append)
-    except Exception:  # noqa: BLE001 - a diagnostic read; an unreadable queue reads as empty
+    except Exception:  # noqa: BLE001 - a diagnostic read; an unreadable source has no snapshot
         return None
     return collected[0] if collected and isinstance(collected[0], dict) else None
+
+
+def wake_snapshot(root=None):
+    """The read-only wake queue snapshot dict, or None when the runtime answered nothing."""
+    return _runtime_snapshot(['snapshot-readonly'] if root is None else ['snapshot-readonly', str(root)])
+
+
+def wake_resource_view():
+    return _runtime_snapshot(['wake-resources-readonly'])
 
 
 def _wake_state(row):
@@ -335,10 +346,12 @@ def runtime_overview(*, home=None, wake_root=None, include_disk=True):
     """``RuntimeResponse`` DTO matching ``ui/src/api/types.ts``; ``include_disk=False`` skips the disk walk."""
     snapshot, installs = _proved_installs(home)
     workers, proofs = resident_states(installs)
+    wakes = wake_snapshot(wake_root)
     return {
         'sharedWorkers': workers,
         'proofs': proofs,
-        'wakes': wake_items(wake_snapshot(wake_root), _project_index(snapshot)),
+        'wakes': wake_items(wakes, _project_index(snapshot)),
+        'wakesObserved': wakes is not None and wakes.get('status') in ('read', 'absent'),
         'disk': disk_usage(home) if include_disk else [],
     }
 
@@ -391,8 +404,11 @@ def learning_view(install_id, inspection, *, check_invariants=False):
     result = {
         'installId': install_id,
         'checkpoint': checkpoint if isinstance(checkpoint, str) else None,
-        'gates': [{'code': code, 'current': _count(promotion.get(code)),
+        'gates': [{'code': code, 'current': _optional_count(promotion.get(code)),
                    'required': _count(needs.get(code)) or GATE_NEEDS[code]} for code in GATE_CODES],
+        'goldCases': _optional_count(promotion.get('gold')),
+        'trainingProgress': inspection.get('trainingProgress'),
+        'trainingHistory': inspection.get('trainingHistory'),
         'caseRows': _count(inspection.get('caseRows')),
         'caseRowsCap': cap if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0 else CASE_ROWS_CAP,
         'metrics': _metrics(inspection),

@@ -14,9 +14,11 @@ import type {
   RecallOutcome,
   RecallsResponse,
   RuntimeResponse,
+  SelectorModels,
   SessionMeta,
   TargetId,
   UiPreferences,
+  WakeResources,
   WikiCardDetail,
   WikiExtractorCli,
   WikiExtractorEffortSetting,
@@ -256,6 +258,10 @@ export function getRuntime(): Promise<RuntimeResponse> {
   return requestJson<RuntimeResponse>('/api/runtime');
 }
 
+export function getWakeResources(signal: AbortSignal): Promise<WakeResources> {
+  return requestJson<WakeResources>('/api/runtime/resources', {signal});
+}
+
 /** Disk usage is computed separately from `/api/runtime` because walking the state tree can be slow. */
 export function getRuntimeDisk(refresh = false): Promise<{disk: DiskUsageItem[]}> {
   return requestJson<{disk: DiskUsageItem[]}>(`/api/runtime/disk?refresh=${refresh ? '1' : '0'}`);
@@ -267,6 +273,14 @@ export function getInstallLearning(installId: InstallId): Promise<LearningView> 
 
 export function checkInstallLearning(installId: InstallId): Promise<LearningView> {
   return postJson<LearningView>(`${installPath(installId)}/learning/check`, {});
+}
+
+export function getSelectorModels(installId: InstallId, signal: AbortSignal): Promise<SelectorModels> {
+  return requestJson<SelectorModels>(`${installPath(installId)}/learning/models`, {signal});
+}
+
+export function selectSelectorModel(installId: InstallId, modelId: string, revision: string): Promise<unknown> {
+  return postJson<unknown>(`${installPath(installId)}/learning/models/select`, {modelId, revision, confirmed: true});
 }
 
 export async function putPreferences(changes: Partial<UiPreferences>): Promise<UiPreferences> {

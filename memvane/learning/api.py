@@ -70,7 +70,18 @@ def run_automatic_learning(project):
     from memvane.learning.context_learning_auto import run as implementation
     return implementation(project)
 
-def learning_main(argv):
+def learning_main(argv, *, execute=None):
+    if execute is not None:
+        from memvane.learning.context_learning import manual_selection
+
+        if len(argv) == 2 and argv[0] == 'selector-models-readonly':
+            execute(manual_selection.models(argv[1]))
+            return 0
+        if len(argv) == 5 and argv[0] == 'select-selector-model':
+            _, project, model, revision, install_id = argv
+            execute(manual_selection.select(project, model, expected_revision=revision, install_id=install_id))
+            return 0
+        raise ValueError('learning_response_command_invalid')
     from memvane.learning.context_learning.shared import main as implementation
     return implementation(argv)
 

@@ -281,6 +281,22 @@ def wake_after_index(project):
         return {"status": "ignored"}
 
 
+def _resume_selector_transactions(root, project):
+    from . import candidate_rollback, manual_selection
+
+    try:
+        switched = manual_selection.resume(root, project)
+    except (OSError, ValueError, KeyError, TypeError):
+        return {'status':'deferred_resource','reason':'selector_switch_recovery_pending'}
+    if switched is not None:
+        manual_selection.announce_project(project, switched)
+    restore = candidate_rollback.resume(root)
+    if restore is not None and restore.get('status') != 'restored':
+        # The next pass must settle the owner's pointer change before doing any evaluation.
+        return {'status':'rollback_pending','reason':restore.get('reason')}
+    return None
+
+
 def run_training_pending(root,project):
     """Retry local training only, never teacher/observation or enrollment."""
     from memvane.settings import api as config
@@ -323,12 +339,10 @@ def run_training_pending(root,project):
         try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:return {'status':'busy'}
         if selected_profile:
-            from . import candidate_apply,candidate_rollback
-            restore=candidate_rollback.resume(root)  # An owner's restore that stopped.
-            if restore is not None and restore.get('status')!='restored':
-                # Not finished: the pointer is still the model being undone, so nothing is
-                # evaluated or applied over it. The owner's request or a later pass finishes it.
-                return {'status':'rollback_pending','reason':restore.get('reason')}
+            from . import candidate_apply
+            recovery = _resume_selector_transactions(root, project)
+            if recovery is not None:
+                return recovery
             path=root/candidate_apply.JOURNAL
             if path.exists() or path.is_symlink():
                 intent=candidate_apply.read_journal(root)
