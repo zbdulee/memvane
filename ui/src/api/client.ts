@@ -10,6 +10,7 @@ import type {
   HostName,
   InstallId,
   OverviewResponse,
+  RecallEditInput,
   RecallOutcome,
   RecallsResponse,
   RuntimeResponse,
@@ -194,6 +195,11 @@ export function setWikiExtractorEffort(change: WikiExtractorEffortSetting): Prom
 export function getInstallErrors(installId: InstallId, opts: {details: boolean; hours?: number}): Promise<ErrorsResponse> {
   const query = new URLSearchParams({hours: String(opts.hours ?? 24), details: opts.details ? '1' : '0'});
   return requestJson<ErrorsResponse>(`${installPath(installId)}/errors?${query.toString()}`);
+}
+
+export function getRecallEditInput(installId: InstallId, request: string, signal: AbortSignal):
+  Promise<RecallEditInput | null> {
+  return requestJson(`${installPath(installId)}/recalls/edit?${new URLSearchParams({request})}`, {signal});
 }
 
 export function getInstallRecalls(query: {

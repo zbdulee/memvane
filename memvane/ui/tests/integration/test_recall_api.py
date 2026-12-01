@@ -104,6 +104,39 @@ class QueryPlaygroundTests(FixtureCase):
         self.assertTrue(all(isinstance(note, str) for note in view['notes']))
         self.assertTrue(all(type(value) in (int, float) for value in view['timings'].values()))
 
+    def test_edit_preview_proves_the_selected_install_without_opening_its_store(self):
+        from memvane.diagnostics import api as diagnostics
+        from memvane.journal import api as journal
+        from memvane.learning import api as learning
+
+        request_id = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        self.assertTrue(diagnostics.emit('recall.edit', state_root=self.install.state,
+                                         install=self.id, host='codex', request_id=request_id))
+        preview = {'text': 'Synthetic edit', 'truncated': False}
+        with mock.patch.object(journal, 'select_route', side_effect=AssertionError('opened the index store')), \
+                mock.patch.object(learning, 'inspect_project', return_value=preview):
+            result = recall_adapters.install_edit_case(self.id, request_id, home=self.home)
+        self.assertEqual(result, preview)
+        self.assertEqual(self.wakes, [])
+
+    def test_edit_preview_refuses_a_project_replaced_at_the_same_path(self):
+        from shutil import copytree
+        from memvane.diagnostics import api as diagnostics
+        from memvane.learning import api as learning
+
+        request_id = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        self.assertTrue(diagnostics.emit('recall.edit', state_root=self.install.state,
+                                         install=self.id, host='codex', request_id=request_id))
+        root = self.project.root
+        original = root.with_name(root.name + '-original')
+        root.rename(original)
+        copytree(original, root, symlinks=True)
+        self.assertNotEqual(original.stat().st_ino, root.stat().st_ino)
+        with mock.patch.object(learning, 'inspect_project') as read, self.assertRaises(TargetError) as failed:
+            recall_adapters.install_edit_case(self.id, request_id, home=self.home)
+        self.assertEqual((failed.exception.status, str(failed.exception)), (409, 'target_unproved'))
+        read.assert_not_called()
+
     def test_a_dry_run_keeps_the_response_shape_and_writes_nothing(self):
         self.install.provider.admit_queries()
         view = self.run_playground({'prompt': PROMPT})

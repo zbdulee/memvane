@@ -385,6 +385,66 @@ class Phase1RouteTests(ServerCase):
             status, _f, body = self.browser(method, path, cookie=cookie, body=payload)
             self.assertEqual((status, body['error']), (404, 'target_unknown'), path)
 
+    def test_edit_preview_requires_a_session_and_valid_request_id(self):
+        from memvane.diagnostics import api as diagnostics
+        from memvane.journal import api as journal
+        from memvane.learning import api as learning
+        from memvane.ui import read_adapters
+
+        install_id = 'a' * 32
+        request_id = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        base = f'/api/installs/{install_id}/recalls/edit'
+        path = f'{base}?request={request_id}'
+        status, _headers, payload = self.browser('GET', path)
+        self.assertEqual((status, payload['code']), (401, 'session_required'))
+        cookie = self.login()
+        for invalid in (base, f'{base}?request=missing', f'{path}&request={request_id}'):
+            status, _headers, payload = self.browser('GET', invalid, cookie=cookie)
+            self.assertEqual((status, payload['code']), (400, 'edit_request_id_invalid'))
+        status, _headers, payload = self.browser('GET', path, cookie=cookie)
+        self.assertEqual((status, payload['code']), (404, 'target_unknown'))
+
+        recorded = {'text': 'Synthetic edit text', 'truncated': False}
+        project = self.home / 'project'
+        project.mkdir()
+        root = str(project)
+        state = self.home / 'state'
+        state.mkdir(mode=0o700)
+        row = {'targetRoot': root, 'installId': install_id, 'kind': 'main',
+               'status': 'active', 'incarnation': 'b' * 32}
+        proof = {'projectRoot': root, 'installId': install_id, 'scopeId': row['incarnation'],
+                 'journalPath': str(state / 'journal.sqlite3'), 'selectionEpoch': 1}
+        record = {'state': 'selected', 'epoch': 1, 'installId': install_id, 'scopeId': row['incarnation'],
+                  'projectInode': project.stat().st_ino}
+        self.assertTrue(diagnostics.emit('recall.edit', state_root=state, install='d' * 32,
+                                         host='codex', request_id=request_id))
+        with mock.patch.object(read_adapters, '_registry', return_value={'rows': [row]}), \
+                mock.patch.object(journal, 'select_notification_route'), \
+                mock.patch.object(journal, 'verify_notification_target', return_value=proof) as verify, \
+                mock.patch.object(journal, 'inspect_journal', return_value=record) as inspect, \
+                mock.patch.object(learning, 'inspect_project', return_value=recorded) as preview:
+            status, _headers, payload = self.browser('GET', path, cookie=cookie)
+            self.assertEqual((status, payload), (200, None))
+            preview.assert_not_called()
+            self.assertTrue(diagnostics.emit('recall.edit', state_root=state, install=install_id,
+                                             host='codex', request_id=request_id))
+
+            verify.side_effect = ValueError('selection_transition_pending')
+            status, _headers, payload = self.browser('GET', path, cookie=cookie)
+            self.assertEqual((status, payload['code']), (409, 'target_unproved'))
+            preview.assert_not_called()
+
+            verify.side_effect = None
+            status, headers, payload = self.browser('GET', path, cookie=cookie)
+            self.assertEqual((status, payload), (200, recorded))
+            self.assertEqual(headers['cache-control'], ['no-store'])
+            preview.assert_called_once_with(root, edit_request_id=request_id, home=self.home)
+
+            verify.side_effect = (proof, {**proof, 'selectionEpoch': 2})
+            inspect.side_effect = (record, {**record, 'epoch': 2})
+            status, _headers, payload = self.browser('GET', path, cookie=cookie)
+            self.assertEqual((status, payload['code']), (409, 'target_scope_mismatch'))
+
     def test_runtime_disk_route_caches_refreshes_and_validates(self):
         cookie = self.login()
         rows = [{'label': '설치별 상태 (installs)', 'bytes': 7}]

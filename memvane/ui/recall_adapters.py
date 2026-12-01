@@ -11,8 +11,11 @@ never a card body.
 from __future__ import annotations
 
 import math
+from pathlib import Path
+import sqlite3
 import time
 
+from memvane.ui import read_adapters
 from memvane.ui.read_adapters import TargetError, resolve_target
 
 MAX_PROMPT_CHARS = 32768
@@ -127,3 +130,50 @@ def query_playground(target_id, body, *, home=None):
                                    deadline=time.monotonic() + timeout_ms / 1000.0,
                                    use_semantic=use_semantic, use_selector=use_selector)
     return playground_response(result.as_dict())
+
+
+def _edit_install_proof(row, install_id):
+    from memvane.journal import api as journal
+
+    # This proof checks the selected journal and route metadata without opening
+    # the recipient index store, taking a writer lease, or repairing a journal.
+    try:
+        with journal.read_only_journals(deadline=time.monotonic() + 0.25):
+            decision = journal.select_notification_route(row['targetRoot'])
+            proof = journal.verify_notification_target(decision)
+            record = journal.inspect_journal(proof['journalPath'])
+            identity = (record['state'], record['epoch'], record['installId'], record['scopeId'], record['projectInode'])
+            expected = ('selected', proof['selectionEpoch'], install_id, proof['scopeId'],
+                        Path(row['targetRoot']).stat().st_ino)
+            if identity != expected:
+                raise ValueError('selected_project_identity_changed')
+    except (OSError, ValueError, TypeError, KeyError):
+        raise TargetError('target_unproved', 409) from None
+    if (proof.get('installId') != install_id or proof.get('projectRoot') != row['targetRoot']
+            or proof.get('scopeId') != row.get('incarnation')):
+        raise TargetError('target_scope_mismatch', 409)
+    return proof
+
+
+def install_edit_case(install_id, request_id, *, home=None):
+    from memvane.learning import api as learning
+
+    if read_adapters.edit_request_id(request_id) is None:
+        raise TargetError('edit_request_id_invalid', 400)
+    row = next((row for row in read_adapters._rows(read_adapters._registry(home)) if row['installId'] == install_id
+                and row.get('kind') == 'main' and row.get('status') == 'active'), None)
+    if row is None:
+        raise TargetError('target_unknown', 404)
+    proof = _edit_install_proof(row, install_id)
+    events = read_adapters._raw_events(Path(proof['journalPath']).parent)
+    if events is None:
+        raise TargetError('events_unreadable', 503)
+    if not any(read_adapters._edit_event_request(event, install_id) == request_id for event in events):
+        return None
+    try:
+        value = learning.inspect_project(row['targetRoot'], edit_request_id=request_id, home=home)
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
+        raise TargetError('edit_input_unavailable', 503) from None
+    if _edit_install_proof(row, install_id) != proof:
+        raise TargetError('target_scope_mismatch', 409)
+    return value

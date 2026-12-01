@@ -232,8 +232,14 @@ export interface RecallEventItem {
   degraded: ('worktree' | 'reader_endpoint' | 'preview')[];
   cards: InjectedCard[];
   prompt: {sha256: string; chars: number};
+  editRequestId?: string | null;
   timings: RecallStageTimings;
   totalMs: number | null;
+}
+
+export interface RecallEditInput {
+  text: string;
+  truncated: boolean;
 }
 
 export interface RecallsResponse {

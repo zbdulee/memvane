@@ -342,6 +342,19 @@ def _error_item(install_id, row, detail=None):
     return item
 
 
+_EDIT_REQUEST = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
+
+
+def edit_request_id(value):
+    return value if isinstance(value, str) and _EDIT_REQUEST.fullmatch(value) else None
+
+
+def _edit_event_request(row, install_id):
+    if row.get('event') != 'recall.edit' or row.get('install') != install_id:
+        return None
+    return edit_request_id(row.get('request_id'))
+
+
 def _recall_item(install_id, row):
     host = row.get('host')
     degraded_raw = row.get('degraded')
@@ -366,6 +379,7 @@ def _recall_item(install_id, row):
         'degraded': degraded,
         'cards': [card for card in (row.get('cards') or ()) if isinstance(card, dict)],
         'prompt': {'sha256': str(prompt.get('sha256') or ''), 'chars': int(prompt.get('chars') or 0)},
+        'editRequestId': _edit_event_request(row, install_id),
         'timings': {key: row.get(key) for key in (
             'pinMs', 'lexicalMs', 'stillCurrentMs', 'checkoutMs',
             'queryEmbeddingMs', 'semanticMs', 'selectorResidentSeconds')},

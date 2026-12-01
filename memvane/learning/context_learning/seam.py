@@ -1,5 +1,6 @@
 """Opt-in capture of current source snapshots; never changes recall selection."""
 import hashlib
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -14,11 +15,11 @@ _SHARED_FAILURE_CODES = frozenset({'preparation_budget', 'invalid_preparation_bu
     'project_scope_code_changed', 'project_scope_binding_changed', 'project_scope_model_changed',
     'project_scope_installation_invalid', 'project_scope_installation_changed'})
 
-def _private_state(config, root, *, create=True):
+def _private_state(config, root, *, create=True, home=None):
     options = config.get('contextLearning', {})
     if 'stateRoot' not in options:
         from .runtime_setup import learning_state_base
-        parent = learning_state_base() / 'live-selection'
+        parent = learning_state_base(home) / 'live-selection'
     else:
         configured = options['stateRoot']
         if not isinstance(configured, str):
@@ -55,6 +56,44 @@ def _private_state(config, root, *, create=True):
     if info.st_uid != os.getuid() or info.st_mode & 0o077:
         return None
     return state
+
+
+def edit_case_text(project, request_id, *, home=None):
+    """Read one captured edit from the existing private DB without a writer lease."""
+    from memvane.settings import api as settings
+    from .contracts import EDIT_SCHEMA, MAX_EDIT_QUERY_CHARS
+    from .learning_db import read_database
+
+    root = Path(project).resolve(strict=True)
+    found = settings.find_project_config(str(root))
+    if found['projectRoot'] != str(root):
+        return None
+    state = _private_state(found['config'], root, create=False, home=home)
+    if state is None:
+        return None
+    try:
+        with read_database(state / 'learning.sqlite3') as db:
+            row = db.execute(
+                'SELECT body FROM samples WHERE request_id=? AND schema_version=? '
+                'AND NOT EXISTS (SELECT 1 FROM tombstones WHERE request_id=?)',
+                (request_id, EDIT_SCHEMA, request_id)).fetchone()
+    except FileNotFoundError:
+        return None
+    return edit_text_from_sample(row, request_id, MAX_EDIT_QUERY_CHARS)
+
+
+def edit_text_from_sample(row, request_id, limit):
+    if row is None:
+        return None
+    sample = json.loads(row[0])
+    if sample.get('request_id') != request_id or sample.get('context_origin') != 'tool_edit':
+        return None
+    prompt = sample['prompt']
+    text = prompt['text']
+    if type(text) is not str or not 0 < len(text) <= limit:
+        return None
+    return {'text': text, 'truncated': prompt.get('truncated') is True
+            or sample['edit_event'].get('truncated') is True}
 
 
 def local_checkpoint_prepared(config, root):

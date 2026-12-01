@@ -74,7 +74,11 @@ def learning_main(argv):
     from memvane.learning.context_learning.shared import main as implementation
     return implementation(argv)
 
-def inspect_project(project_root, *, check_invariants=False):
+def inspect_project(project_root, *, check_invariants=False, edit_request_id=None, home=None):
+    """Read project learning status or a single captured edit by request ID."""
+    if edit_request_id is not None:
+        from memvane.learning.context_learning.seam import edit_case_text
+        return edit_case_text(project_root, edit_request_id, home=home)
     from memvane.learning.project_inspection import inspect_project as implementation
     given = {'check_invariants': check_invariants} if check_invariants is not False else {}
     return implementation(project_root, **given)
