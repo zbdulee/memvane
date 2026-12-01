@@ -227,15 +227,16 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
     if (selected === null) return;
     const targetId = selected.targetId;
     const request = ++openCardRequest.current;
+    const origin = window.location.hash;
     const rel = path.startsWith('.memvane/wiki/') ? path.slice('.memvane/wiki/'.length) : path;
     // Recall events may name a card as `<wiki_collection>/<rel>`; the Wiki list keys cards by `<rel>`.
     // A card that really lives under such a directory keeps its rel: the list is asked first.
     const parts = rel.split('/');
     const prefixed = parts.length >= 2 && (parts[0]?.endsWith('-wiki') === true || parts[0] === selected.name);
     const open = (cardRel: string) => {
-      if (request !== openCardRequest.current) return;
+      if (request !== openCardRequest.current || window.location.hash !== origin) return;
       const hash = cardHash(targetId, cardRel);
-      if (hash !== null) window.location.hash = hash;
+      if (hash !== null) window.location.hash = `${hash}&from=recall`;
     };
     if (!prefixed) {
       open(rel);
