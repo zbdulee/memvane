@@ -59,7 +59,7 @@ def claim(root) -> dict | None:
     return {"requestedAt": stamp, "trigger": trigger}
 
 
-def request(decision: dict, trigger: str) -> str | None:
+def request(decision: dict, trigger: str, *, delay=0) -> str | None:
     """Hook side for a selected candidate route with a wiki collection.
 
     Writes the request before offering the wake, so a pass that picks the
@@ -77,5 +77,5 @@ def request(decision: dict, trigger: str) -> str | None:
     outcome = record(root, trigger)
     if outcome != "coalesced":
         from memvane.runtime.api import request
-        request("laya-compile", root, start=False)
+        request("laya-compile", root, start=False, **({'delay': delay} if delay else {}))
     return outcome

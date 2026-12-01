@@ -30,4 +30,7 @@ def run_lifecycle(project: Path) -> dict:
     except ValueError:
         answer = None
     eligible = isinstance(answer, dict) and answer.get('route') == 'selected'
-    return {"state": "ran", **({"dedupEligible": True} if eligible else {})}
+    if not eligible:
+        return {"state": "ran"}
+    return {"state": "ran", "dedupEligible": True,
+            "dedupScanPending": answer.get('dedupScanPending') is True}

@@ -37,7 +37,7 @@ class AutomaticDedup(FixtureCase):
                 mock.patch.object(workspace, 'recheck'), mock.patch.object(workspace, 'request_sync'), \
                 mock.patch.object(wiki_dedup_review.judge, 'is_available', return_value=True), \
                 mock.patch.object(wiki_dedup_review.judge, 'judge_pair', side_effect=verdict) as call:
-            wiki_dedup_review.run(str(self.root), **kwargs)
+            self.retry_delay = wiki_dedup_review.run(str(self.root), **kwargs)
         return call
 
     @staticmethod
@@ -90,3 +90,39 @@ class AutomaticDedup(FixtureCase):
         self.review(lambda *args: (None, {'outcome': 'transient', 'reason': 'timeout'}))
         self.assertTrue(self.loser.exists())
         self.assertEqual(len(pipeline.dedup_queue(self.root)), 1)
+
+    def test_next_pass_finishes_pairs_beyond_the_default_budget(self):
+        for number in range(8):
+            rel_a, rel_b = f'a-{number}.md', f'b-{number}.md'
+            for rel in (rel_a, rel_b):
+                (self.wiki / rel).write_text('Matching handwritten note.\n', encoding='utf-8')
+            pipeline.queue_dedup_pairs(self.root, [{'pageA': rel_a, 'pageB': rel_b, 'score': 1.0}])
+        self.assertEqual(self.review(self.duplicate).call_count, 8)
+        self.assertEqual(self.retry_delay, 30)
+        self.assertEqual(len(pipeline.dedup_queue(self.root)), 1)
+        self.assertEqual(self.review(self.duplicate).call_count, 1)
+        self.assertEqual(self.retry_delay, 0)
+        self.assertEqual(pipeline.dedup_queue(self.root), [])
+
+    def test_a_persistent_alias_collision_settles_without_rebilling(self):
+        (self.wiki / 'third.md').write_text('---\ntitle: Generated\n---\nThird card.\n', encoding='utf-8')
+        self.assertEqual(self.review(self.duplicate).call_count, 1)
+        self.assertTrue(self.keeper.exists())
+        self.assertTrue(self.loser.exists())
+        self.assertEqual(pipeline.dedup_queue(self.root), [])
+        self.assertEqual(self.review(self.duplicate).call_count, 0)
+
+    def test_verified_legacy_body_without_digest_is_preserved(self):
+        from memvane.wiki.card import api as card
+        row = pipeline.dedup_queue(self.root)[0]
+        pipeline.finish_dedup_pair(self.root, row['pairKey'])
+        source = self.project.write_note('legacy.md', 'Extra fact: port 3939.\n')
+        revisions = card.dump_source_revisions([self.project.revision(source)])
+        text = self.loser.read_text(encoding='utf-8').replace(
+            'status: generated\n', 'status: verified\nsourceRevisions:\n  - ' + revisions[0] + '\n')
+        older = self.project.publish_card_text('legacy-verified.md', text)
+        pipeline.queue_dedup_pairs(self.root, [
+            {'pageA': 'handwritten.md', 'pageB': older.name, 'score': 0.97}])
+        self.assertEqual(self.review(self.duplicate).call_count, 1)
+        self.assertTrue(older.exists())
+        self.assertEqual(pipeline.dedup_queue(self.root), [])

@@ -823,7 +823,9 @@ def main() -> int:
     try:
         from memvane.wiki.dedup import api as wiki_dedup_scan
         if result is not None and not result.get('gitOperation') and result.get('route') != 'worktree':
-            wiki_dedup_scan.run(args.cwd)
+            scan = wiki_dedup_scan.run(args.cwd)
+            if scan.get('indexProgress') is not None or (scan.get('pending') and scan.get('compared')):
+                result['dedupScanPending'] = True
     except Exception as exc:
         try:
             from memvane.wiki.dedup import api as wiki_dedup_scan

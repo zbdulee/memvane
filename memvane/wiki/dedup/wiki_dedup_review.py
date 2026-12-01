@@ -66,86 +66,117 @@ def _queue_local_pairs(root, wiki, bound, local_pairs, deadline):
         known.add(key)
         return True
 
-    pairs = local_pairs(root, wiki, bound, deadline, accept)
+    pairs, pending = local_pairs(root, wiki, bound, deadline, accept)
     if pairs:
         pipeline.queue_dedup_pairs(root, pairs)
+    return pending
 
 
-def run(cwd: str, *, deadline=None, local_pairs=None) -> None:
-    if deadline is None:
-        deadline = time.monotonic() + judge.DEFAULT_TIMEOUT
+def review_context(cwd):
     found = settings.find_project_config(cwd)
     root, config = Path(found['projectRoot']).resolve(), found['config']
     compile_cfg = config.get('compile', {})
     if config.get('indexing') is not True or not settings.compile_active(compile_cfg):
-        return
+        return None
     if not compile_cfg.get('semanticDedup', {}).get('enabled', True):
-        return
+        return None
     bound = workspace.selected(root)
     if bound is None:
-        return
+        return None
     wiki = safe_managed_dir(root, config.get('wikiPath', settings_types.WIKI_REL))
     selected_wiki = next(item['sourceRoot'] for item in bound[0]['collections'] if item['role'] == 'wiki')
     if wiki is None or str(wiki) != selected_wiki:
-        return
-    if local_pairs is not None and deadline - time.monotonic() > 7:
-        _queue_local_pairs(root, wiki, bound, local_pairs,
-                           min(deadline - 2, time.monotonic() + 6))
+        return None
+    folder = settings.compile_dir(root, create=True)
+    return (root, wiki, folder, bound, compile_cfg) if folder is not None else None
+
+
+def run(cwd: str, *, deadline=None, local_pairs=None) -> int:
+    """Return the delay in seconds for another pass, or zero when settled."""
+    context = review_context(cwd)
+    if context is None:
+        return 0
+    root, wiki, folder, bound, compile_cfg = context
+    if deadline is None:
+        deadline = time.monotonic() + judge.DEFAULT_TIMEOUT
+    scanning = local_pairs is not None and (
+        deadline - time.monotonic() <= 7
+        or _queue_local_pairs(root, wiki, bound, local_pairs, time.monotonic() + 6))
     rows = pipeline.dedup_queue(root)
     if not rows:
-        return
-    folder = settings.compile_dir(root, create=True)
-    if folder is None:
-        return
+        return 30 if scanning else 0
     cli = engines.extractor_settings()['cli']
     candidates = ('codex', 'claude', 'hermes') if cli == 'host' else (cli,)
     available = [item for item in candidates if judge.is_available(compile_cfg, item)]
     if not available:
         scan.log('DEFER: duplicate review CLI unavailable')
-        return
+        return 30 if scanning else 0
+    return max(30 if scanning else 0,
+               drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadline))
 
-    # One project worker drains the queue, without holding card locks while a
-    # CLI runs. The resolver rechecks both file images under its write locks.
+
+def drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadline):
     limit = judge.max_pairs_per_scan(compile_cfg)
-    judged = 0
+    if limit <= 0:
+        return 0
+    judged = retry = 0
     for row in rows:
         if judged >= limit or deadline - time.monotonic() <= 2:
-            break
+            return max(retry, 30)
         entry = {key: row[key] for key in ('pageA', 'pageB', 'score')}
-        pair = (entry['pageA'], entry['pageB'])
-        if resolver.pair_missing(wiki, entry):
-            result = resolver.resolve_entry(root, wiki, folder, entry, 'skip', None, laya_bound=bound)
+        called, delay, result = review_pair(root, wiki, folder, bound, compile_cfg, entry, available, deadline)
+        judged += called
+        if delay:
+            retry = max(retry, delay)
+        if result is None:
+            if delay or not available:
+                break  # the CLI failed, so defer the rest of this batch too
+            continue
+        if finishable(wiki, entry, result):
+            if not pipeline.finish_dedup_pair(root, row['pairKey']):
+                retry = max(retry, 30)
         else:
-            snapshots = {rel: resolver.card_snapshot(wiki, rel) for rel in pair}
-            if any(value is None for value in snapshots.values()):
-                continue
-            max_chars = max(500, _positive_int(judge.judge_cfg_of(compile_cfg).get('maxCharsPerPage'),
-                                            judge.DEFAULT_MAX_CHARS))
-            pages = [{'path': rel, 'content': scan.extract_body_text(snapshots[rel][1])} for rel in pair]
-            # A truncated comparison cannot authorize moving a whole card.
-            if (any(not page['content'] or len(page['content']) > max_chars for page in pages)
-                    or any(card_status(snapshot[1]) in scan.EXCLUDED_STATUSES
-                           for snapshot in snapshots.values())):
-                action, loser = 'skip', None
-            else:
-                judged += 1
-                verdict, info = judge_with_cli(root, compile_cfg, pages, available, deadline)
-                if info.get('outcome') != judge.OUTCOME_OK:
-                    scan.log(f"DEFER: duplicate review ({info.get('reason', 'judge_unavailable')})")
-                    break
-                owned = ([rel for rel in pair if machine_owned(root, wiki, rel, snapshots[rel])]
-                         if verdict == 'duplicate' else [])
-                loser = owned[-1] if verdict == 'duplicate' and owned else None
-                action = 'merge' if loser else 'skip'
-            result = resolver.resolve_entry(root, wiki, folder, entry, action, loser,
-                                            laya_bound=bound, reviewed=snapshots)
-        if result['action'] == 'rejected' or (result['action'] == 'kept_separate'
-                                              and not result['recorded']):
-            scan.log(f"DEFER: duplicate resolution ({result['reason']})")
-            continue
-        if result['action'] == 'skipped' and not result.get('recorded') and not resolver.pair_missing(wiki, entry):
-            continue
-        pipeline.finish_dedup_pair(root, row['pairKey'])
+            scan.log(f"DEFER: duplicate resolution ({result.get('reason', 'write_failed')})")
+            retry = max(retry, 60)
+    return retry
+
+
+def finishable(wiki, entry, result):
+    if result['action'] == 'rejected':
+        return False
+    if result.get('recorded') or result['action'] == 'deleted':
+        return True
+    return result['action'] == 'skipped' and resolver.pair_missing(wiki, entry)
+
+
+def review_pair(root, wiki, folder, bound, compile_cfg, entry, available, deadline):
+    if resolver.pair_missing(wiki, entry):
+        return 0, 0, resolver.resolve_entry(root, wiki, folder, entry, 'skip', None, laya_bound=bound)
+    pair = (entry['pageA'], entry['pageB'])
+    snapshots = {rel: resolver.card_snapshot(wiki, rel) for rel in pair}
+    if any(value is None for value in snapshots.values()):
+        return 0, 0, None
+    options = judge.judge_cfg_of(compile_cfg)
+    max_chars = max(500, _positive_int(options.get('maxCharsPerPage'), judge.DEFAULT_MAX_CHARS))
+    pages = [{'path': rel, 'content': scan.extract_body_text(snapshots[rel][1])} for rel in pair]
+    # A truncated comparison cannot authorize moving a whole card.
+    can_judge = (all(0 < len(page['content']) <= max_chars for page in pages)
+                 and all(card_status(snapshot[1]) not in scan.EXCLUDED_STATUSES
+                         for snapshot in snapshots.values()))
+    loser = None
+    if can_judge:
+        verdict, info = judge_with_cli(root, compile_cfg, pages, available, deadline)
+        if info.get('outcome') != judge.OUTCOME_OK:
+            scan.log(f"DEFER: duplicate review ({info.get('reason', 'judge_unavailable')})")
+            delay = _positive_int(options.get('cooldownSeconds'), judge.DEFAULT_COOLDOWN_SECONDS)
+            return 1, max(30, delay) if info.get('outcome') == judge.OUTCOME_TRANSIENT else 0, None
+        if verdict == 'duplicate':
+            owned = [rel for rel in pair if machine_owned(root, wiki, rel, snapshots[rel])]
+            loser = owned[-1] if owned else None
+    action = 'merge' if loser else 'skip'
+    result = resolver.resolve_entry(root, wiki, folder, entry, action, loser,
+                                    laya_bound=bound, reviewed=snapshots)
+    return int(can_judge), 0, result
 
 
 def judge_with_cli(root, compile_cfg, pages, available, deadline):
