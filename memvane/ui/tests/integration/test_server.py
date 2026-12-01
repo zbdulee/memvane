@@ -135,6 +135,29 @@ class SecurityTests(ServerCase):
                          {'cli': 'hermes', 'model': None})
         self.assertEqual(json.loads(path.read_text()), initial)
 
+    @mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': ''})
+    def test_effort_selection_updates_one_phase_and_preserves_the_other_settings(self):
+        url = '/api/wiki-extractor-settings'
+        path = self.home / '.config/memvane/extractor-settings.json'
+        path.parent.mkdir(parents=True)
+        initial = {'cli': 'hermes', 'models': {'hermes': 'openai-codex:gpt-6.2-sol'},
+                   'reasoningEffort': {'claude': {'verify': 'high'}, 'hermes': {'generation': 'low'}}}
+        path.write_text(json.dumps(initial), encoding='utf-8')
+        choice = {'cli': 'hermes', 'phase': 'verify', 'effort': 'xhigh'}
+        self.assertEqual(self.browser('POST', url + '/effort', body=choice)[0], 401)
+        cookie = self.login()
+        for invalid in ({'phase': 'unknown'}, {'cli': 'host'}, {'effort': []}, {'effort': 'max'}):
+            self.assertEqual(self.browser('POST', url + '/effort', cookie=cookie,
+                                          body={**choice, **invalid})[0], 400)
+        self.assertEqual(self.browser('POST', url + '/effort', cookie=cookie, body=choice)[2], choice)
+        stored = json.loads(path.read_text())
+        self.assertEqual(stored, {**initial, 'reasoningEffort': {
+            'claude': {'verify': 'high'}, 'hermes': {'generation': 'low', 'verify': 'xhigh'},
+        }})
+        settings = self.browser('GET', url, cookie=cookie)[2]
+        self.assertEqual(settings['reasoningEffort']['hermes'],
+                         {'generation': 'low', 'verify': 'xhigh', 'semanticDedup': 'medium'})
+
     def test_health_is_minimal_and_carries_the_security_headers(self):
         status, found, body = self.raw('GET', '/api/health', [f'Host: 127.0.0.1:{self.port}'])
         self.assertEqual((status, json.loads(body)), (200, {'status': 'ok'}))

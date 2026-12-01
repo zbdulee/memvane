@@ -10,6 +10,8 @@ from memvane.wiki.engines.extractors import lib
 # ~/.hermes. Add a suppression flag here if/when hermes exposes one.
 def build_command(b, p, effort=None, *, model=None):
     command = [b, "-z", p, "--safe-mode", "--ignore-user-config", "--ignore-rules", "-t", ""]
+    if effort:
+        command.extend(["--reasoning", effort])
     if model:
         provider, _, model_id = model.partition(":")
         command.extend(["--provider", provider, "--model", model_id])
@@ -22,7 +24,7 @@ def main():
         "MEMVANE_EXTRACTOR_HERMES_BIN",
         build_command,
         engine="hermes",
-        supports_effort=False,
+        supports_effort=True,
     )
 
 

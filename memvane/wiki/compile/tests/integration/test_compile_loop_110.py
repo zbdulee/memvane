@@ -278,6 +278,7 @@ class CompileLoop(FixtureCase):
         with patch.object(worker, 'cooldown_active', return_value=True):
             results = [self.selected_pass() for _ in range(3)]
         self.assertEqual([(r['state'], r.get('reason')) for r in results], [('pending', None)] * 3)
+        self.assertEqual([r['compilePass'] for r in results], [{'processed': 0, 'sourceRemaining': 1}] * 3)
         self.assertEqual((len(self.calls), self.settled()), (0, {}))
         self.assertEqual(len(self.queued()), 1)
         self.assertEqual(self.selected_pass()['state'], 'drained')

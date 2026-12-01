@@ -287,7 +287,7 @@ function groupErrors(errors: readonly ErrorEventItem[]): ErrorGroup[] {
 }
 
 function errorKey(item: ErrorEventItem): string {
-  return `${item.installId}|${item.diagId ?? ''}|${item.ts}|${item.event}`;
+  return `${item.installId}|${item.diagId ?? ''}|${item.ts}|${item.event}|${item.reason}`;
 }
 
 interface ErrorListProps {
@@ -366,7 +366,7 @@ function ErrorList({errors, projectName, totals}: ErrorListProps) {
     if (state === undefined || state.state === 'loading') return <span class="muted">불러오는 중…</span>;
     if (state.state === 'failed') return <span class="text-red">{safeText(state.message)}</span>;
     const match = state.items.find(row => row.diagId !== null && row.diagId === item.diagId)
-      ?? state.items.find(row => row.ts === item.ts && row.event === item.event);
+      ?? state.items.find(row => errorKey(row) === errorKey(item));
     return match?.detail === undefined
       ? <span class="muted">이 이벤트에는 상세 진단이 없습니다.</span>
       : <pre class="code-block">{safeMultiline(match.detail)}</pre>;

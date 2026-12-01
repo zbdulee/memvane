@@ -9,7 +9,7 @@ from tests.support.case import FixtureCase
 
 
 class ExtractorEntryTests(FixtureCase):
-    def check_adapter(self, name, expected, *, model_option=None):
+    def check_adapter(self, name, expected, *, model_option=None, effort='high'):
         log = self.tmp / (name + '.json')
         fake = self.tmp / ('fake-' + name)
         fake.write_text('#!/usr/bin/env python3\n'
@@ -32,17 +32,17 @@ class ExtractorEntryTests(FixtureCase):
         self.assertEqual(response['candidates'][0]['title'], 'fixture')
         self.assertNotIn('PRIVATE_BODY', result.stdout)
         audit = response['_qmd']['reasoningEffort']
-        self.assertEqual(audit['requested'], 'high')
-        self.assertEqual(audit['status'], 'unsupported' if name == 'hermes' else 'applied')
-        self.assertEqual(audit['applied'], None if name == 'hermes' else 'high')
+        self.assertEqual(audit['requested'], effort)
+        self.assertEqual(audit['status'], 'applied')
+        self.assertEqual(audit['applied'], effort)
         observed = json.loads(log.read_text(encoding='utf-8'))
         if name == 'claude':
             self.assertIn('--effort', observed['args'])
-            self.assertIn('high', observed['args'])
+            self.assertIn(effort, observed['args'])
         elif name == 'codex':
-            self.assertIn('model_reasoning_effort=high', observed['args'])
+            self.assertIn('model_reasoning_effort=' + effort, observed['args'])
         else:
-            self.assertFalse(any('effort' in arg for arg in observed['args']))
+            self.assertEqual(observed['args'][observed['args'].index('--reasoning') + 1], effort)
         if model_option:
             provider_flag = observed['args'].index('--provider')
             model_flag = observed['args'].index('--model')
@@ -65,9 +65,12 @@ class ExtractorEntryTests(FixtureCase):
     def test_hermes_route_is_passed_to_isolated_cli(self):
         path = self.home / '.config/memvane/extractor-settings.json'
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({'models': {'hermes': 'openrouter:vendor/family-3'}}), encoding='utf-8')
+        path.write_text(json.dumps({
+            'models': {'hermes': 'openrouter:vendor/family-3'},
+            'reasoningEffort': {'hermes': {'generation': 'low'}},
+        }), encoding='utf-8')
         self.check_adapter('hermes', ['--safe-mode', '--ignore-user-config', '--ignore-rules'],
-                           model_option=('openrouter', 'vendor/family-3'))
+                           model_option=('openrouter', 'vendor/family-3'), effort='low')
 
     def test_catalog_uses_cli_metadata_without_submitting_a_prompt(self):
         from memvane.wiki.engines import api as engines
@@ -105,6 +108,58 @@ else:
             self.assertEqual(engines.extractor_models('codex'), expected)
             self.assertEqual(engines.extractor_models('claude'), expected)
             self.assertEqual(engines.extractor_models('hermes'), {'status': 'unavailable', 'models': []})
+
+    def test_hermes_catalog_uses_the_native_picker_and_active_codex_account(self):
+        from memvane.wiki.engines import api as engines
+
+        installed = self.tmp / 'hermes-install'
+        cli = installed / 'hermes_cli'
+        cli.mkdir(parents=True)
+        (cli / '__init__.py').touch()
+        fixtures = {
+            'config.py': 'def load_env(): pass',
+            'inventory.py': """
+from types import SimpleNamespace
+def load_picker_context():
+    return SimpleNamespace(current_provider="openai-codex", current_model="gpt-6.2-sol")
+def build_models_payload(context, *, for_picker, **kwargs):
+    assert for_picker is True
+    return {"providers": [
+        {"slug": "anthropic", "authenticated": True, "models": ["claude-haiku-5-5"]},
+        {"slug": "openai-codex", "authenticated": True, "models": ["gpt-6-luna", "hidden"],
+         "unavailable_models": ["hidden"]},
+        {"slug": "private", "authenticated": True, "is_user_defined": True, "models": ["other"]},
+    ]}
+""",
+            'auth.py': """
+def resolve_codex_runtime_credentials(*, read_only):
+    assert read_only is True
+    return {"api_key": "fixture-token", "base_url": "fixture-route"}
+""",
+            'codex_models.py': """
+def get_codex_model_ids(*, access_token, base_url):
+    assert (access_token, base_url) == ("fixture-token", "fixture-route")
+    return ["gpt-6.2-sol", "gpt-6-luna"]
+""",
+            'models_catalog_static.py': 'class CuratedFallbackModels(list): pass',
+        }
+        for name, source in fixtures.items():
+            (cli / name).write_text(source, encoding='utf-8')
+        launcher = self.tmp / 'fake-hermes-launcher'
+        launcher.write_text(
+            f"#!{sys.executable}\nimport json, sys\n"
+            f"if sys.argv[1:] == ['--version']: print('Install directory:', {str(installed)!r})\n"
+            f"elif sys.argv[1:] == ['--print-runtime-command']: print(json.dumps([{sys.executable!r}]))\n"
+            "else: sys.exit(1)\n", encoding='utf-8',
+        )
+        launcher.chmod(0o700)
+        with mock.patch.dict(os.environ, {'MEMVANE_EXTRACTOR_HERMES_BIN': str(launcher)}):
+            result = engines.extractor_models('hermes')
+        self.assertEqual(result['status'], 'available')
+        self.assertEqual(result['activeProvider'], 'openai-codex')
+        self.assertEqual([row['id'] for row in result['models']],
+                         ['openai-codex:gpt-6.2-sol', 'openai-codex:gpt-6-luna', 'anthropic:claude-haiku-5-5'])
+        self.assertNotIn('fixture-token', json.dumps(result))
 
     def test_claude_verify_entry_uses_verification_prompt(self):
         log = self.tmp / 'verify-args.json'

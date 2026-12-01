@@ -18,6 +18,7 @@ import type {
   UiPreferences,
   WikiCardDetail,
   WikiExtractorCli,
+  WikiExtractorEffortSetting,
   WikiExtractorModelCatalog,
   WikiExtractorSettings,
   WikiListFilter,
@@ -184,6 +185,10 @@ export function getWikiExtractorModels(cli: WikiExtractorCli, signal: AbortSigna
 
 export function setWikiExtractorModel(cli: WikiExtractorCli, model: string | null): Promise<{cli: WikiExtractorCli; model: string | null}> {
   return postJson('/api/wiki-extractor-settings/model', {cli, model});
+}
+
+export function setWikiExtractorEffort(change: WikiExtractorEffortSetting): Promise<WikiExtractorEffortSetting> {
+  return postJson('/api/wiki-extractor-settings/effort', change);
 }
 
 export function getInstallErrors(installId: InstallId, opts: {details: boolean; hours?: number}): Promise<ErrorsResponse> {

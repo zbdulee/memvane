@@ -222,6 +222,7 @@ ROUTES = (
     ('POST', re.compile(r'/api/wiki-extractor-settings/cli'), 'put_wiki_extractor_cli'),
     ('GET', re.compile(r'/api/wiki-extractor-settings/models'), 'wiki_extractor_models'),
     ('POST', re.compile(r'/api/wiki-extractor-settings/model'), 'put_wiki_extractor_model'),
+    ('POST', re.compile(r'/api/wiki-extractor-settings/effort'), 'put_wiki_extractor_effort'),
     ('GET', re.compile(rf'/api/targets/{_TARGET_RE}/wiki'), 'wiki_list'),
     ('GET', re.compile(rf'/api/targets/{_TARGET_RE}/wiki/card'), 'wiki_card'),
     ('GET', re.compile(rf'/api/targets/{_TARGET_RE}/wiki/source'), 'wiki_source'),
@@ -442,6 +443,19 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, ValueError, RecursionError):
             return self._error(409, 'extractor_settings_unavailable')
         return self._json(200, {'cli': cli, 'model': model})
+
+    def _put_wiki_extractor_effort(self, query):
+        from memvane.wiki.engines import api as engines, types as engine_types
+        body = self._body()
+        if body is None:
+            return None
+        if query or set(body) != {'cli', 'phase', 'effort'} or not engine_types.valid_effort_choice(**body):
+            return self._error(400, 'extractor_effort_invalid')
+        try:
+            engines.set_extractor_effort(**body, home=self.app.home)
+        except (OSError, ValueError, RecursionError):
+            return self._error(409, 'extractor_settings_unavailable')
+        return self._json(200, body)
 
     def _wiki_list(self, target_id, query):
         first = {key: values[0] for key, values in query.items() if values}

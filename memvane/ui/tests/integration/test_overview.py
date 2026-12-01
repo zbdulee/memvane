@@ -151,6 +151,31 @@ class OverviewTests(FixtureCase):
         with self.assertRaises(read_adapters.TargetError):
             read_adapters.install_summary(self.id, home=self.home, hours='-1')
 
+    def test_wake_deferral_details_show_stored_codes_and_counts_on_request(self):
+        self.emit('wake.compile', outcome='failed', reason='target_deferred', ms=49939,
+                  detail='deferred:pending:unlabeled', path='private/source.md')
+        self.emit('wake.compile', outcome='failed', reason='target_deferred', ms=25,
+                  detail='deferred:pending:unlabeled',
+                  compilePass={'processed': 2, 'sourceRemaining': 7, 'hold': 'extractor_budget'},
+                  path='private/source.md')
+        self.emit('wake.sync', outcome='failed', reason='target_deferred', ms=12,
+                  detail='deferred:blocked:owner_busy', path='private/source.md')
+        self.emit('wake.compile', outcome='failed', reason='target_deferred', ms=7,
+                  detail='untrusted private text', compilePass={'processed': True, 'sourceRemaining': -1})
+        brief = read_adapters.install_errors(self.id, home=self.home)
+        self.assertTrue(all('detail' not in item for item in brief['items']))
+        rich = read_adapters.install_errors(self.id, home=self.home, details=True)
+        text = '\n'.join(item['detail'] for item in rich['items'])
+        self.assertIn('deferred:pending:unlabeled', text)
+        self.assertIn('49.939초', text)
+        self.assertIn('이번 회차의 추출 호출 예산', text)
+        self.assertIn('처리  2건', text)
+        self.assertIn('잔여 원문  7건', text)
+        self.assertIn('deferred:blocked:owner_busy', text)
+        self.assertNotIn('private', text)
+        self.assertNotIn('-1건', text)
+        self.assertTrue(all(item['diagId'] is None for item in rich['items']))
+
     def test_a_route_that_no_longer_proves_the_install_is_refused(self):
         route = self.project.root / '.memvane' / 'route.json'
         self.assertTrue(route.exists())

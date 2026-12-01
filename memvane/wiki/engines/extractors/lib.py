@@ -38,6 +38,10 @@ EFFORT_REJECTION_PATTERNS = {
         r"(?i)model_reasoning_effort.*(?:unknown|unrecognized|unsupported|invalid)",
         r"(?i)unexpected\s+(?:argument|option).*model_reasoning_effort",
     ),
+    "hermes": (
+        r"(?i)(?:unknown|unrecognized|unsupported|invalid|unexpected|no such)\s+(?:options?|flags?|arguments?).*--reasoning",
+        r"(?i)--reasoning.*(?:unknown|unrecognized|unsupported|invalid)",
+    ),
 }
 
 # suggestedType의 SSOT. **정의와 목록을 한 dict로 묶는 이유**: 예전에는 프롬프트가 타입
@@ -490,8 +494,6 @@ def _configured_call(build_cmd, engine, payload):
     phase = "verify" if task == "verify" else "semanticDedup" if task == "dedup" else "generation"
     policy = settings(request=(engine, phase, requested))
     model = policy["models"][engine] or DEFAULT_MODELS[engine]
-    if engine == "hermes":
-        return partial(build_cmd, model=model), requested
     return partial(build_cmd, model=model), policy["reasoningEffort"][engine][phase]
 
 

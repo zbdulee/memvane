@@ -44,6 +44,20 @@ def _worker_failure_code(stderr):
             'ResourceDeferred': 'worker_resource_deferred'}.get(match.group(1), 'worker_error') if match else 'worker_error'
 
 
+def _compile_pass_summary(answer):
+    """Counts and a fixed hold code from the worker's report."""
+    summary = {'processed': answer['processed']}
+    if answer.get('busy') is True:
+        summary['hold'] = 'worker_busy'
+        return summary
+    remaining = answer.get('remaining')
+    if type(remaining) is int and remaining >= 0:
+        summary['sourceRemaining'] = remaining
+    if answer.get('budgetDeferred') is True:
+        summary['hold'] = 'extractor_budget'
+    return summary
+
+
 def run(project: Path):
     try:
         return _run(project)
@@ -118,6 +132,7 @@ def _run(project: Path):
         # ``backlog`` lets the wake queue tell a backlog that keeps shrinking from
         # one that is worked off and put back.
         return {'state': 'pending', 'processed': answer['processed'],
+                'compilePass': _compile_pass_summary(answer),
                 **({'reason': 'compile_progress', 'backlog': after} if progressed else {})}
     return {'state': 'drained', 'processed': answer['processed']}
 

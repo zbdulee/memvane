@@ -24,12 +24,17 @@ class DispatchWorkerDiagnosticsTests(FixtureCase):
         fake = self.tmp / 'synthetic-child.py'
         if mode == 'preparing':
             fake.write_text('import json\nprint(json.dumps({"state":"deferred","reason":"laya_service_preparing"}))\n')
+        elif mode == 'deferred-compile':
+            fake.write_text('import json\nprint(json.dumps({"state":"pending","compilePass":'
+                            '{"processed":2,"sourceRemaining":7,"hold":"extractor_budget",'
+                            '"private":"synthetic-privileged-source"}}))\n')
         elif mode == 'indexed':
             fake.write_text('import json\nprint(json.dumps({"state":"indexed","generation":"g2"}))\n')
         else:
             fake.write_text('import sys\nsys.stderr.write("synthetic-child-private-error\\n")\nsys.exit(17)\n')
         queue = runtime.wake_queue()
-        self.assertEqual(queue.offer('laya-sync', str(project.root)), 'queued')
+        kind = 'laya-compile' if mode == 'deferred-compile' else 'laya-sync'
+        self.assertEqual(queue.offer(kind, str(project.root)), 'queued')
         lease = os.open(queue.root / 'runtime-worker.lock', os.O_CREAT | os.O_RDWR, 0o600)
         before = len(install.events())
         real_popen = subprocess.Popen
@@ -58,7 +63,7 @@ class DispatchWorkerDiagnosticsTests(FixtureCase):
                 pass
         self.assertEqual(spawned, ['wake'])
         rows = install.events()[before:]
-        event = next(row for row in rows if row.get('event') == 'wake.sync')
+        event = next(row for row in rows if row.get('event') == 'wake.' + kind.removeprefix('laya-'))
         return event, rows
 
     def test_successful_sync_records_wake_and_publish(self):
@@ -77,6 +82,14 @@ class DispatchWorkerDiagnosticsTests(FixtureCase):
         self.assertEqual((detail['status'], detail['kind']), ('complete', 'child_stderr_tail'))
         self.assertIn('synthetic-child-private-error', detail['text'])
         self.assertLessEqual(len(detail['text'].encode('utf-8')), 4096)
+
+    def test_compile_deferral_writes_only_the_bounded_pass_summary(self):
+        event, rows = self.dispatch_fixture('deferred-compile')
+        self.assertEqual((event['outcome'], event['reason'], event['detail']),
+                         ('failed', 'target_deferred', 'deferred:pending:unlabeled'))
+        self.assertEqual(event['compilePass'], {'processed': 2, 'sourceRemaining': 7, 'hold': 'extractor_budget'})
+        self.assertNotIn('diagnostic_id', event)
+        self.assertNotIn('synthetic-privileged-source', json.dumps(rows))
 
     def test_preparing_records_warning_and_origin(self):
         event, rows = self.dispatch_fixture('preparing')

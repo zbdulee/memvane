@@ -313,6 +313,17 @@ def _provenance(result):
     return total
 
 
+def _compile_pass_evidence(kind, value):
+    """The wake event carries only the documented counts and hold codes."""
+    if kind != 'laya-compile' or not isinstance(value, dict):
+        return None
+    counts = {key: value.get(key) for key in ('processed', 'sourceRemaining')}
+    summary = {key: count for key, count in counts.items() if type(count) is int and 0 <= count <= 2**53 - 1}
+    if value.get('hold') in ('worker_busy', 'extractor_budget'):
+        summary['hold'] = value['hold']
+    return summary or None
+
+
 def _event(target, kind, started, *, outcome, reason=None, result=None, extra=None):
     """One ``wake.*`` event (and ``index.publish``) in the target install's log."""
     try:
@@ -329,6 +340,7 @@ def _event(target, kind, started, *, outcome, reason=None, result=None, extra=No
                        previousGeneration=target.get('generation'),
                        detail=result.get('detail'), path=result.get('path'),
                        cause=result.get('cause'), provenance=_provenance(result),
+                       compilePass=_compile_pass_evidence(kind, result.get('compilePass')),
                        linked=_linked(result), reoffer=True if result.get('vectorReoffer') is True else None,
                        **(extra if isinstance(extra, dict) else {}), **common)
         if result.get('state') == 'indexed':
@@ -396,7 +408,8 @@ def run(kind, value, *, owner_fd=None):
                reason=exc.code,
                result={'detail': getattr(exc, 'detail', None),
                        'path': getattr(exc, 'member_path', None),
-                       'cause': getattr(exc, 'member_cause', None)}
+                       'cause': getattr(exc, 'member_cause', None),
+                       'compilePass': getattr(exc, 'compile_pass', None)}
                if exc.code in ('target_deferred', 'target_preparing') else None,
                extra=diagnostic_fields)
         raise
@@ -450,6 +463,7 @@ def _run_target(kind, value, target, owner_fd):
         failure.member_path = _member_path(result.get('path'))
         failure.member_cause = (_code(result.get('cause'))
                                 if failure.member_path is not None else None)
+        failure.compile_pass = result.get('compilePass')
         backlog = result.get('backlog')
         # What a compile pass left to work off (``compile_progress``), for the queue's streak.
         failure.backlog = backlog if type(backlog) is int and backlog >= 0 else None

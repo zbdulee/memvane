@@ -7,14 +7,18 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from memvane.wiki.engines.extractors import claude_adapter, codex_adapter, lib
+from memvane.wiki.engines.extractors import claude_adapter, codex_adapter, hermes_adapter, lib
 
 
 class AdapterEffortTests(unittest.TestCase):
     def run_adapter(self, engine, outcomes):
         payload = {'source': {'path': 'docs/x.md', 'content': 'secret source'}, 'wiki': {},
                    '_qmd': {'reasoningEffort': {'requested': 'high'}}}
-        builder = claude_adapter.build_command if engine == 'claude' else codex_adapter.build_command
+        builder = {
+            'claude': claude_adapter.build_command,
+            'codex': codex_adapter.build_command,
+            'hermes': hermes_adapter.build_command,
+        }[engine]
         out, err = io.StringIO(), io.StringIO()
         with patch.object(lib, 'read_payload', return_value=payload), \
                 patch.object(lib, 'resolve_bin', return_value='/synthetic/cli'), \
@@ -37,6 +41,17 @@ class AdapterEffortTests(unittest.TestCase):
                          {'requested': 'high', 'applied': None,
                           'status': 'retried_without_effort', 'reason': 'effort_option_rejected'})
         self.assertNotIn('secret source', output)
+
+    def test_hermes_retries_legacy_cli_only_when_reasoning_flag_is_rejected(self):
+        code, output, _, calls = self.run_adapter('hermes', [
+            (None, 2, 'hermes: error: unrecognized arguments: --reasoning high'),
+            ('{"candidates":[]}', 0, ''),
+        ])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(calls), 2)
+        self.assertIn('--reasoning', calls[0].args[0])
+        self.assertNotIn('--reasoning', calls[1].args[0])
+        self.assertEqual(json.loads(output)['_qmd']['reasoningEffort']['status'], 'retried_without_effort')
 
     def test_user_model_and_effort_override_and_default_timeout(self):
         with tempfile.TemporaryDirectory() as temp:
