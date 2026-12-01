@@ -405,18 +405,23 @@ class Phase1RouteTests(ServerCase):
         self.assertEqual((status, payload['code']), (404, 'target_unknown'))
 
         recorded = {'text': 'Synthetic edit text', 'truncated': False}
-        root = str(self.home / 'project')
+        project = self.home / 'project'
+        project.mkdir()
+        root = str(project)
         state = self.home / 'state'
         state.mkdir(mode=0o700)
         row = {'targetRoot': root, 'installId': install_id, 'kind': 'main',
                'status': 'active', 'incarnation': 'b' * 32}
         proof = {'projectRoot': root, 'installId': install_id, 'scopeId': row['incarnation'],
                  'journalPath': str(state / 'journal.sqlite3'), 'selectionEpoch': 1}
+        record = {'state': 'selected', 'epoch': 1, 'installId': install_id, 'scopeId': row['incarnation'],
+                  'projectInode': project.stat().st_ino}
         self.assertTrue(diagnostics.emit('recall.edit', state_root=state, install='d' * 32,
                                          host='codex', request_id=request_id))
         with mock.patch.object(read_adapters, '_registry', return_value={'rows': [row]}), \
                 mock.patch.object(journal, 'select_notification_route'), \
                 mock.patch.object(journal, 'verify_notification_target', return_value=proof) as verify, \
+                mock.patch.object(journal, 'inspect_journal', return_value=record) as inspect, \
                 mock.patch.object(learning, 'inspect_project', return_value=recorded) as preview:
             status, _headers, payload = self.browser('GET', path, cookie=cookie)
             self.assertEqual((status, payload), (200, None))
@@ -436,6 +441,7 @@ class Phase1RouteTests(ServerCase):
             preview.assert_called_once_with(root, edit_request_id=request_id, home=self.home)
 
             verify.side_effect = (proof, {**proof, 'selectionEpoch': 2})
+            inspect.side_effect = (record, {**record, 'epoch': 2})
             status, _headers, payload = self.browser('GET', path, cookie=cookie)
             self.assertEqual((status, payload['code']), (409, 'target_scope_mismatch'))
 

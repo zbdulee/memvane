@@ -141,6 +141,12 @@ def _edit_install_proof(row, install_id):
         with journal.read_only_journals(deadline=time.monotonic() + 0.25):
             decision = journal.select_notification_route(row['targetRoot'])
             proof = journal.verify_notification_target(decision)
+            record = journal.inspect_journal(proof['journalPath'])
+            identity = (record['state'], record['epoch'], record['installId'], record['scopeId'], record['projectInode'])
+            expected = ('selected', proof['selectionEpoch'], install_id, proof['scopeId'],
+                        Path(row['targetRoot']).stat().st_ino)
+            if identity != expected:
+                raise ValueError('selected_project_identity_changed')
     except (OSError, ValueError, TypeError, KeyError):
         raise TargetError('target_unproved', 409) from None
     if (proof.get('installId') != install_id or proof.get('projectRoot') != row['targetRoot']
