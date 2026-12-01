@@ -36,8 +36,6 @@ from .safe_source import snapshot_beneath
 
 POLICY_NAME = "shared-policy.json"
 DATABASE_NAME = "shared-learning.sqlite3"
-# Set by the owned-worker spawn when the session redirected CODEX_HOME.
-CODEX_HOME_REDIRECTED = "MEMVANE_CODEX_HOME_REDIRECTED"
 SCHEMA = "qmd-shared-learning-v1"
 STATUSES = ("awaiting_local", "queued", "first_running", "first_done", "second_running",
             "gold", "pending_review", "failed")
@@ -106,16 +104,6 @@ def _safe_root(config, project):
     if info.st_uid != os.getuid() or info.st_mode & 0o077:
         return None
     return root
-
-
-def _validated_root(raw):
-    root = Path(raw)
-    if not root.is_absolute() or not root.is_dir() or any(p.is_symlink() for p in (root, *root.parents)):
-        raise ValueError("unsafe_shared_root")
-    info = root.stat()
-    if info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise ValueError("unsafe_shared_root")
-    return root.resolve(strict=True)
 
 
 def _policy(root, *, capture=False):
@@ -338,8 +326,8 @@ def _current_config(root, project):
         return None
 
 
-# Role modules. Every moved name stays an attribute of this module: callers and
-# patches address ``shared``, and the moved bodies read their shared names here.
+# Role modules keep their existing entry points here. Only the case, queue,
+# train and run modules resolve their shared dependencies through this module.
 from .shared_cases import (  # noqa: E402
     _case_active, _family_keys, _rows_for_model_view, _gold_fact_keys, _evaluation_keys,
     _query_family_keys, _candidate_exposure_keys, _training_exposure_keys, _selection_exposure_keys,
@@ -355,9 +343,10 @@ from .shared_train import (  # noqa: E402
 from .shared_run import (  # noqa: E402
     _SelfMeter, run, _run_impl, launch, wake_after_index, run_training_pending)
 from .shared_dispatch import (  # noqa: E402
-    FULL_WORKER_SCHEMA, FULL_WORKER_REQUEST, FULL_WORKER_STATE, FULL_WORKER_LOCK,
+    CODEX_HOME_REDIRECTED, FULL_WORKER_SCHEMA, FULL_WORKER_REQUEST, FULL_WORKER_STATE, FULL_WORKER_LOCK,
     MAX_FULL_WORKER_STARTS, TRAINING_WORKER_SCHEMA, TRAINING_WORKER_STATE, TRAINING_HANDOFF,
-    _FULL_WORKER_JOB_KEYS, _full_worker_request, _valid_worker_state, _full_worker_state,
+    _FULL_WORKER_JOB_KEYS, _validated_root, _check_owned_lease, _settle_owned,
+    _full_worker_request, _valid_worker_state, _full_worker_state,
     _training_worker_state, _quarantine, _spawn_owned, _full_step, _training_step,
     learning_worker_step)
 
@@ -380,38 +369,6 @@ def _owned_root(project):
     project = Path(project).resolve(strict=True)
     cfg = config.find_project_config(str(project))["config"]
     return project, cfg, _safe_root(cfg, project)
-
-
-def _check_owned_lease(root, fd):
-    info, expected = os.fstat(fd), (root / FULL_WORKER_LOCK).stat()
-    if (info.st_dev, info.st_ino) != (expected.st_dev, expected.st_ino):
-        raise ValueError("full_worker_lease_changed")
-
-
-def _settle_owned(root, name, state, result, project, *, handoff=False):
-    """Record one child outcome under the lease; retries keep a durable wake."""
-    from memvane.runtime.types import RETRY
-    status = result.get("status") if isinstance(result, dict) else None
-    status = status[:80] if isinstance(status, str) and status else "failed"
-    from .worker_retry import again  # The same retry result too many times in a row settles the request.
-    retry = again(root, project, status, status in RETRY)
-    # Only a retryable result hands off; a finished cycle settles normally.
-    handoff = handoff and retry
-    if retry and not handoff:
-        # Completed without a crash: the restart budget starts over, and
-        # the request stays pending for the next admitted dispatch.
-        _atomic_json(root / name, {**state, "starts": 0, "outcome": None, "acked": False})
-    else:
-        _atomic_json(root / name, {**state, "outcome": TRAINING_HANDOFF if handoff else status,
-                                   "acked": False})
-    if not retry:
-        return result
-    from memvane.runtime import api as runtime_work
-    receipt = runtime_work.request('learning', str(project))
-    lost = isinstance(receipt, dict) and receipt.get("status") == "deferred_queue_capacity"
-    return {**result, "learning_retry": {"status": "wake_dropped_until_next_hook" if lost else
-                                         "training_only_handoff" if handoff else
-                                         "durable_wake_pending"}}
 
 
 def _run_owned_worker(project, lease_fd):

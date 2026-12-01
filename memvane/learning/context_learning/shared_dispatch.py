@@ -1,8 +1,4 @@
-"""Durable worker requests and the dispatcher step that starts the owned child.
-
-``shared`` re-exports every name here and keeps the patch seams: a body reads
-each name it shares with ``shared`` through that module when it runs.
-"""
+"""Durable learning worker requests, lease, dispatch and settlement."""
 from __future__ import annotations
 
 import fcntl
@@ -12,6 +8,11 @@ import secrets
 import stat
 import subprocess
 from pathlib import Path
+
+from memvane.diagnostics.api import telemetry_emit
+from memvane.kernel.atomic_rename import atomic_json
+
+from .dataset import read_private_json
 
 
 # A newer request replaces the file (new nonce). Only the full-worker lease
@@ -34,17 +35,37 @@ TRAINING_HANDOFF = "training_handoff"
 _FULL_WORKER_JOB_KEYS = ("QMD_JOB_ID", "QMD_JOB_PARENT_ID", "QMD_JOB_EPISODE",
                          "QMD_JOB_QUEUED_AT", "QMD_JOB_MODEL_VERSION")
 
+# Set by the owned-worker spawn when the session redirected CODEX_HOME.
+CODEX_HOME_REDIRECTED = "MEMVANE_CODEX_HOME_REDIRECTED"
+
+
+def _validated_root(raw):
+    root = Path(raw)
+    if not root.is_absolute() or not root.is_dir() or any(p.is_symlink() for p in (root, *root.parents)):
+        raise ValueError("unsafe_shared_root")
+    info = root.stat()
+    if info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("unsafe_shared_root")
+    return root.resolve(strict=True)
+
+
+def write_full_worker_request(root, *, after_index, job):
+    """Replace the pending full request with a new nonce before the runtime wake."""
+    atomic_json(root / FULL_WORKER_REQUEST, {
+        "schema": FULL_WORKER_SCHEMA, "nonce": secrets.token_hex(16),
+        "afterIndex": bool(after_index), "job": job})
+
 
 def _full_worker_request(root):
-    path = root / _shared.FULL_WORKER_REQUEST
+    path = root / FULL_WORKER_REQUEST
     if not path.exists() and not path.is_symlink():
         return None
-    request = _shared.read_private_json(path)
+    request = read_private_json(path)
     job = request.get("job") if isinstance(request, dict) else None
-    if (not isinstance(job, dict) or request.get("schema") != _shared.FULL_WORKER_SCHEMA
+    if (not isinstance(job, dict) or request.get("schema") != FULL_WORKER_SCHEMA
             or not re.fullmatch(r"[0-9a-f]{32}", str(request.get("nonce")))
             or not isinstance(request.get("afterIndex"), bool)
-            or set(job) != set(_shared._FULL_WORKER_JOB_KEYS)
+            or set(job) != set(_FULL_WORKER_JOB_KEYS)
             or any(not isinstance(v, str) or len(v) > 256 or "\x00" in v
                    for v in job.values())):
         raise ValueError("invalid_full_worker_request")
@@ -55,19 +76,19 @@ def _valid_worker_state(state, *, training=False):
     keys = {"nonce", "starts", "outcome", "acked"} | ({"schema", "revision"} if training else set())
     return (isinstance(state, dict) and set(state) == keys
             and isinstance(state["nonce"], str) and re.fullmatch(r"[0-9a-f]{32}", state["nonce"]) is not None
-            and type(state["starts"]) is int and 0 <= state["starts"] <= _shared.MAX_FULL_WORKER_STARTS
+            and type(state["starts"]) is int and 0 <= state["starts"] <= MAX_FULL_WORKER_STARTS
             and (state["outcome"] is None or (isinstance(state["outcome"], str)
                                               and 0 < len(state["outcome"]) <= 80))
             and type(state["acked"]) is bool
-            and (not training or (state["schema"] == _shared.TRAINING_WORKER_SCHEMA
+            and (not training or (state["schema"] == TRAINING_WORKER_SCHEMA
                                   and type(state["revision"]) is int and state["revision"] >= 0)))
 
 
 def _full_worker_state(root, nonce):
-    path = root / _shared.FULL_WORKER_STATE
+    path = root / FULL_WORKER_STATE
     if path.exists() or path.is_symlink():
-        state = _shared.read_private_json(path)
-        if not _shared._valid_worker_state(state):
+        state = read_private_json(path)
+        if not _valid_worker_state(state):
             raise ValueError("invalid_full_worker_state")
         if state["nonce"] == nonce:
             return state
@@ -75,11 +96,11 @@ def _full_worker_state(root, nonce):
 
 
 def _training_worker_state(root):
-    path = root / _shared.TRAINING_WORKER_STATE
+    path = root / TRAINING_WORKER_STATE
     if not path.exists() and not path.is_symlink():
         return None
-    state = _shared.read_private_json(path)
-    if not _shared._valid_worker_state(state, training=True):
+    state = read_private_json(path)
+    if not _valid_worker_state(state, training=True):
         raise ValueError("invalid_training_worker_state")
     return state
 
@@ -117,7 +138,7 @@ def _spawn_owned(root, project, command, lease_fd, spawn, *, job, job_id):
             if Path(codex_home) == Path(env["HOME"]) / ".codex":
                 env["CODEX_HOME"] = codex_home
             else:
-                env[_shared.CODEX_HOME_REDIRECTED] = "1"
+                env[CODEX_HOME_REDIRECTED] = "1"
         env.update(PYTHONDONTWRITEBYTECODE="1", HF_HUB_OFFLINE="1",
                    TRANSFORMERS_OFFLINE="1", HF_DATASETS_OFFLINE="1", **job)
         from memvane.kernel.bundle_paths import entry_argv
@@ -126,10 +147,10 @@ def _spawn_owned(root, project, command, lease_fd, spawn, *, job, job_id):
                   stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env,
                   start_new_session=True, close_fds=True, pass_fds=(lease_fd,))
         except Exception:
-            _shared.telemetry_emit(root / "job-telemetry.jsonl", "finished",
-                               status="error", error_code="worker_spawn_failed",
-                               job_id=job_id, op="shared_worker",
-                               runtime_kind="local_worker")
+            telemetry_emit(root / "job-telemetry.jsonl", "finished",
+                           status="error", error_code="worker_spawn_failed",
+                           job_id=job_id, op="shared_worker",
+                           runtime_kind="local_worker")
             raise
     finally:
         os.close(log)
@@ -143,35 +164,34 @@ def _full_step(root, project, fd, spawn):
     request. A settled ``TRAINING_HANDOFF`` continues as a training-only retry.
     """
     try:
-        request = _shared._full_worker_request(root)
+        request = _full_worker_request(root)
     except (OSError, ValueError):
-        _shared._quarantine(root, _shared.FULL_WORKER_REQUEST)
+        _quarantine(root, FULL_WORKER_REQUEST)
         return {"status": "invalid_request"}
     if request is None:
         return {"status": "none"}
     try:
-        state = _shared._full_worker_state(root, request["nonce"])
+        state = _full_worker_state(root, request["nonce"])
     except (OSError, ValueError):
         # Unknown start count: never restart a teacher phase blindly. Queued
         # cases stay in the ledger; the next hook launch writes a new nonce.
-        _shared._quarantine(root, _shared.FULL_WORKER_STATE)
-        _shared._atomic_json(root / _shared.FULL_WORKER_STATE, {"nonce": request["nonce"], "starts": 0,
-                                                "outcome": "abandoned_invalid_state", "acked": True})
+        _quarantine(root, FULL_WORKER_STATE)
+        atomic_json(root / FULL_WORKER_STATE, {
+            "nonce": request["nonce"], "starts": 0, "outcome": "abandoned_invalid_state", "acked": True})
         return {"status": "invalid_state"}
     if state["outcome"] is not None:
         if state["acked"]:
             return {"status": "none"}
-        _shared._atomic_json(root / _shared.FULL_WORKER_STATE, {**state, "acked": True})
+        atomic_json(root / FULL_WORKER_STATE, {**state, "acked": True})
         return {"status": "settled", "outcome": state["outcome"]}
-    if state["starts"] >= _shared.MAX_FULL_WORKER_STARTS:
+    if state["starts"] >= MAX_FULL_WORKER_STARTS:
         # Queued cases stay in the ledger; the next hook launch retries.
-        _shared._atomic_json(root / _shared.FULL_WORKER_STATE, {**state, "outcome": "abandoned_after_restarts",
-                                                "acked": True})
+        atomic_json(root / FULL_WORKER_STATE, {**state, "outcome": "abandoned_after_restarts", "acked": True})
         return {"status": "abandoned_after_restarts"}
     # Counted before spawning: a crash between here and exit still counts.
     state = {**state, "starts": state["starts"] + 1}
-    _shared._atomic_json(root / _shared.FULL_WORKER_STATE, state)
-    _shared._spawn_owned(root, project, "run-owned-worker", fd, spawn,
+    atomic_json(root / FULL_WORKER_STATE, state)
+    _spawn_owned(root, project, "run-owned-worker", fd, spawn,
                  job=request["job"], job_id=request["job"]["QMD_JOB_ID"])
     return {"status": "started", "mode": "full", "starts": state["starts"]}
 
@@ -183,27 +203,27 @@ def _training_step(root, project, revision, fd, spawn, *, handoff=False):
     exactly the revision that last started it. Any other revision (a wake
     re-put during or after that run) coalesces into one new request.
     """
-    path = root / _shared.TRAINING_WORKER_STATE
+    path = root / TRAINING_WORKER_STATE
     try:
-        state = _shared._training_worker_state(root)
+        state = _training_worker_state(root)
     except (OSError, ValueError):
-        _shared._quarantine(root, _shared.TRAINING_WORKER_STATE)
+        _quarantine(root, TRAINING_WORKER_STATE)
         return {"status": "invalid_state", "mode": "training"}
     if state is None or state["outcome"] is not None:
         if state is not None and state["revision"] == revision and not handoff:
             if state["acked"]:
                 return {"status": "none"}
-            _shared._atomic_json(path, {**state, "acked": True})
+            atomic_json(path, {**state, "acked": True})
             return {"status": "settled", "mode": "training", "outcome": state["outcome"]}
         # A replaced settled record needs no separate ACK: this request covers it.
-        state = {"schema": _shared.TRAINING_WORKER_SCHEMA, "nonce": secrets.token_hex(16),
+        state = {"schema": TRAINING_WORKER_SCHEMA, "nonce": secrets.token_hex(16),
                  "revision": revision, "starts": 0, "outcome": None, "acked": False}
-    elif state["starts"] >= _shared.MAX_FULL_WORKER_STARTS:
-        _shared._atomic_json(path, {**state, "outcome": "abandoned_after_restarts", "acked": True})
+    elif state["starts"] >= MAX_FULL_WORKER_STARTS:
+        atomic_json(path, {**state, "outcome": "abandoned_after_restarts", "acked": True})
         return {"status": "abandoned_after_restarts", "mode": "training"}
     state = {**state, "starts": state["starts"] + 1, "revision": revision}
-    _shared._atomic_json(path, state)
-    _shared._spawn_owned(root, project, "run-owned-training", fd, spawn,
+    atomic_json(path, state)
+    _spawn_owned(root, project, "run-owned-training", fd, spawn,
                  job={}, job_id="training-worker:" + state["nonce"])
     return {"status": "started", "mode": "training", "starts": state["starts"]}
 
@@ -216,25 +236,52 @@ def learning_worker_step(root, project, revision, *, spawn=None):
     the wake is a training-only retry. ``running``/``started`` keep the wake.
     """
     from memvane.runtime.api import coordination_lock as _lock
-    root, project = _shared._validated_root(root), Path(project).resolve(strict=True)
+    root, project = _validated_root(root), Path(project).resolve(strict=True)
     if type(revision) is not int or revision < 0:
         raise ValueError("invalid_runtime_revision")
-    fd = _lock(root / _shared.FULL_WORKER_LOCK)
+    fd = _lock(root / FULL_WORKER_LOCK)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return {"status": "running"}
         spawn = spawn or subprocess.Popen
-        full = _shared._full_step(root, project, fd, spawn)
-        handoff = full.get("outcome") == _shared.TRAINING_HANDOFF
+        full = _full_step(root, project, fd, spawn)
+        handoff = full.get("outcome") == TRAINING_HANDOFF
         if full["status"] != "none" and not handoff:
             return full
-        return _shared._training_step(root, project, revision, fd, spawn, handoff=handoff)
+        return _training_step(root, project, revision, fd, spawn, handoff=handoff)
     finally:
         os.close(fd)
 
 
-# Bound last: ``shared`` imports this module while it initializes, and a body
-# reads ``_shared`` only when it runs.
-from . import shared as _shared  # noqa: E402
+def _check_owned_lease(root, fd):
+    info, expected = os.fstat(fd), (root / FULL_WORKER_LOCK).stat()
+    if (info.st_dev, info.st_ino) != (expected.st_dev, expected.st_ino):
+        raise ValueError("full_worker_lease_changed")
+
+
+def _settle_owned(root, name, state, result, project, *, handoff=False):
+    """Record one child outcome under the lease; retries keep a durable wake."""
+    from memvane.runtime.types import RETRY
+    status = result.get("status") if isinstance(result, dict) else None
+    status = status[:80] if isinstance(status, str) and status else "failed"
+    from .worker_retry import again  # The same retry result too many times in a row settles the request.
+    retry = again(root, project, status, status in RETRY)
+    # Only a retryable result hands off; a finished cycle settles normally.
+    handoff = handoff and retry
+    if retry and not handoff:
+        # Completed without a crash: the restart budget starts over, and
+        # the request stays pending for the next admitted dispatch.
+        atomic_json(root / name, {**state, "starts": 0, "outcome": None, "acked": False})
+    else:
+        atomic_json(root / name, {**state, "outcome": TRAINING_HANDOFF if handoff else status,
+                                  "acked": False})
+    if not retry:
+        return result
+    from memvane.runtime import api as runtime_work
+    receipt = runtime_work.request('learning', str(project))
+    lost = isinstance(receipt, dict) and receipt.get("status") == "deferred_queue_capacity"
+    return {**result, "learning_retry": {"status": "wake_dropped_until_next_hook" if lost else
+                                         "training_only_handoff" if handoff else
+                                         "durable_wake_pending"}}

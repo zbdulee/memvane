@@ -154,13 +154,13 @@ code/executable/manifest/adapter 지문과 기본 승인 체인, 현재 공식 r
 
 구현: `context_learning_auto.py`, `context_learning_cli.py`, `prepare_laya_inference.py`, `project_learning_setup.py`, `project_learning_recovery.py`, `selector_maintenance.py`, `default_teacher_enable.py`, `candidate_close.py`, `case_rotation.py`, `project_inspection.py`.
 
-공유 학습 queue는 `context_learning/shared.py`가 진입점이다. `shared.py`는 경로·policy·DB·동의 같은
-공통 seam, owned worker 자식 본문과 CLI `main`을 두고, 역할 모듈의 이름을 모두 다시 내보낸다.
-역할 모듈은 `shared_cases.py`(사례 수락·학습 출처·holdout), `shared_queue.py`(capture queue·상태·후보 채점),
-`shared_train.py`(학습 주기·학습 한 번·되돌리기·trial 관찰), `shared_run.py`(계측 run·hook launch·학습 전용
-pass), `shared_dispatch.py`(durable worker 요청과 dispatcher step)다. 호출부와 시험의 patch는
-`shared.<이름>`을 가리킨다. 역할 모듈 본문은 `shared`와 공유하는 이름을 실행 시점에 `shared` 모듈에서
-읽으므로 `shared`의 patch가 모든 본문에 닿는다.
+공유 학습 queue의 기존 진입점은 `context_learning/shared.py`다. 이 모듈은 policy·DB·동의,
+owned worker 자식에서 실행할 학습과 CLI `main`을 두고 역할 모듈의 기존 이름을 다시 내보낸다.
+`shared_cases.py`는 사례 수락·학습 출처·holdout, `shared_queue.py`는 capture queue·상태·후보 채점,
+`shared_train.py`는 학습 주기·학습 실행·되돌리기·trial 관찰, `shared_run.py`는 계측·hook launch·학습 전용
+pass를 맡는다. 이 네 모듈은 공통 이름을 실행 시점에 `shared`에서 읽는다.
+`shared_dispatch.py`는 전체 워커 요청 기록, 두 실행 모드가 공유하는 lease, 자식 시작과 결과 기록을 맡는다.
+hook은 요청을 기록하고 wake를 예약한다. dispatcher와 자식은 같은 lease 아래에서 상태를 갱신한다.
 
 `context_learning/shared_train_rules.py`는 입력 view와 재개 조건, 학습 주기,
 trainer 요청을 계산한다. `shared_train.py`가 DB와 artifact를 읽고 기록하며

@@ -76,6 +76,12 @@ class FullWorkerChecks(unittest.TestCase):
              patch.object(shared,'run_training_pending',side_effect=train), \
              patch.object(shared.subprocess,'Popen',side_effect=self.spawn):
             yield
+    def test_dispatch_import_does_not_load_shared_learning(self):
+        subprocess.run([sys.executable, '-B', '-c',
+                        'import sys; from memvane.learning.context_learning import shared_dispatch; '
+                        'assert "memvane.learning.context_learning.shared" not in sys.modules'],
+                       check=True, timeout=10)
+
     def test_launch_persists_request_and_wake_without_direct_popen(self):
         self.assertNotIn('Popen',inspect.getsource(shared.launch))
         with patch.object(shared,'_policy',return_value={'checked':True}), \
