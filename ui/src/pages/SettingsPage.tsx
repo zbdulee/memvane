@@ -6,6 +6,7 @@ import type {
   WikiExtractorCli, WikiExtractorEffort, WikiExtractorEffortSetting, WikiExtractorModelCatalog, WikiExtractorPhase,
   WikiExtractorSettings,
 } from '../api/types';
+import {TeacherModelPanel} from '../components/TeacherModelPanel';
 import {safeText} from '../text';
 
 const EXTRACTOR_CLI_NAMES = {claude: 'Claude', codex: 'Codex', hermes: 'Hermes'} as const;
@@ -108,6 +109,15 @@ function applySettingsChange(settings: WikiExtractorSettings, change: SettingsCh
 }
 
 export function SettingsPage() {
+  return (
+    <>
+      <WikiExtractorSettingsCard />
+      <TeacherModelPanel />
+    </>
+  );
+}
+
+function WikiExtractorSettingsCard() {
   const [load, setLoad] = useState<SettingsLoadState>({status: 'loading'});
   const [attempt, setAttempt] = useState(0);
   const [notice, setNotice] = useState('');

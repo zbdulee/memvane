@@ -220,6 +220,8 @@ ROUTES = (
     ('GET', re.compile(r'/api/installs/([0-9a-f]{32})/(summary|recalls|errors)'), 'install'),
     ('GET', re.compile(r'/api/installs/([0-9a-f]{32})/recalls/edit'), 'edit_case'),
     ('GET', re.compile(r'/api/wiki-extractor-settings'), 'wiki_extractor_settings'),
+    ('GET', re.compile(r'/api/teacher-model-settings'), 'teacher_model_settings'),
+    ('POST', re.compile(r'/api/teacher-model-settings/model'), 'put_teacher_model'),
     ('POST', re.compile(r'/api/wiki-extractor-settings/cli'), 'put_wiki_extractor_cli'),
     ('GET', re.compile(r'/api/wiki-extractor-settings/models'), 'wiki_extractor_models'),
     ('POST', re.compile(r'/api/wiki-extractor-settings/model'), 'put_wiki_extractor_model'),
@@ -418,6 +420,29 @@ class Handler(BaseHTTPRequestHandler):
         if query:
             return self._error(400, 'query_invalid')
         return self._json(200, engines.extractor_settings(home=self.app.home))
+
+    def _teacher_model_settings(self, query):
+        from memvane.learning.teacher_settings import api as teacher
+        if query:
+            return self._error(400, 'query_invalid')
+        return self._json(200, teacher.settings(home=self.app.home))
+
+    def _put_teacher_model(self, query):
+        from memvane.learning.teacher_settings import api as teacher
+        body = self._body()
+        if body is None:
+            return None
+        if query or set(body) != {'host', 'model'}:
+            return self._error(400, 'teacher_model_invalid')
+        try:
+            selected = teacher.set_model(**body, home=self.app.home)
+        except ValueError as exc:
+            if str(exc) in ('teacher_model_invalid', 'teacher_model_unavailable'):
+                return self._error(400, str(exc))
+            return self._error(409, 'teacher_model_settings_unavailable')
+        except (OSError, RecursionError):
+            return self._error(409, 'teacher_model_settings_unavailable')
+        return self._json(200, {'host': body['host'], 'model': selected})
 
     def _put_wiki_extractor_cli(self, query):
         from memvane.wiki.engines import api as engines, types as engine_types

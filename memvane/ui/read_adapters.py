@@ -22,7 +22,7 @@ import time
 from memvane.ui.types import (BANNER_CODES, BANNER_PREFIXES, CARD_SCAN_LIMIT, HEAD_LIMIT, INSTALL_ID,
                               MAX_HOURS, MAX_RECALLS, parse_target_id, target_id, worktree_hash)
 
-from memvane.ui.wake_details import wake_deferral_detail
+from memvane.ui.wake_details import wake_deferral_detail, writer_failure_detail
 
 PROVED_STATES = ('candidate', 'worktree', 'preview')
 REGISTRY_TROUBLE = ('absent', 'busy', 'recovery_required')
@@ -773,7 +773,7 @@ def install_errors(install_id, *, hours=None, details=False, home=None, now=None
         detail = None
         if details:
             detail = (diagnostics.reassemble_diagnostic(raw, ident) if isinstance(ident, str)
-                      else wake_deferral_detail(row))
+                      else wake_deferral_detail(row) or writer_failure_detail(row))
         items.append(_error_item(install_id, row, detail=detail))
     return {'installId': install_id, 'hours': hours, 'details': bool(details), 'items': items}
 

@@ -6,6 +6,7 @@ _WAKE_DEFERRED = re.compile(
     r'deferred:(pending|deferred|blocked|indexed|drained|unchanged|unlabeled):'
     r'([a-z0-9_.-]{1,80})(?::[a-z0-9_.:-]{1,161})?'
 )
+_FINDING_CODE = re.compile(r'[a-z][a-z0-9_]{0,63}')
 _COMPILE_HOLDS = {
     'worker_busy': '다른 위키 워커가 작업 중입니다.',
     'extractor_budget': '이번 회차의 추출 호출 예산에 도달했습니다.',
@@ -47,3 +48,21 @@ def wake_deferral_detail(row):
         lines.append(f'소요 시간  {ms // 1000}.{ms % 1000:03d}초')
     lines.extend(_compile_pass_lines(summary))
     return '\n'.join(lines)
+
+
+def writer_failure_detail(row):
+    if row.get('event') != 'wiki.compile.write':
+        return None
+    lines = []
+    reason = row.get('reason')
+    if isinstance(reason, str) and _FINDING_CODE.fullmatch(reason):
+        lines.append(f'작성기 실패 코드  {reason}')
+    findings = row.get('findings')
+    if isinstance(findings, list):
+        codes = [code for code in findings[:12] if isinstance(code, str) and _FINDING_CODE.fullmatch(code)]
+        if codes:
+            lines.append('후보 검사 결과  ' + ', '.join(codes))
+    exit_code = row.get('writerExitCode')
+    if type(exit_code) is int and -255 <= exit_code <= 255:
+        lines.append(f'프로세스 종료 코드  {exit_code}')
+    return '\n'.join(lines) or None

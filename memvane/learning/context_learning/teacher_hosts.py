@@ -156,6 +156,8 @@ def user_instructions_bytes(env):
 
 def prepare(host, *, project, environ, system_prompt, read_quota=None):
     """Once per pass: ``{'ready': True, ...}`` or ``{'ready': False, 'reason': ...}``."""
+    from memvane.learning.teacher_settings import api as teacher_model_settings
+
     if host not in HOSTS:
         return {'ready': False, 'reason': UNAVAILABLE}
     if host == 'codex' and environ.get('MEMVANE_CODEX_HOME_REDIRECTED') == '1':
@@ -169,15 +171,16 @@ def prepare(host, *, project, environ, system_prompt, read_quota=None):
         return {'ready': False, 'reason': UNSAFE_PATH if refused else UNAVAILABLE}
     result = {'ready': True, 'host': host, 'executable': executable, 'tier': tiers.TIER,
               'env': env}
+    preferred = teacher_model_settings.preferred_model(host, environ)
     if host == 'codex':
         try:
-            resolved = tiers.resolve_codex(env)
+            resolved = tiers.resolve_codex(env, preferred=preferred)
         except ValueError:
             return {'ready': False, 'reason': tiers.UNRESOLVED}
         result.update(model=resolved['model'], catalogAgeDays=resolved['catalogAgeDays'],
                       modelReported=False)
     else:
-        result.update(model=tiers.claude_request(), modelReported=True)
+        result.update(model=preferred or tiers.claude_request(), modelReported=True)
     folder = _new_folder()
     try:
         isolation.assert_isolated(host, build_argv(host, executable, result['model'], system_prompt),

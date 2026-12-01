@@ -162,6 +162,8 @@ class OverviewTests(FixtureCase):
                   detail='deferred:blocked:owner_busy', path='private/source.md')
         self.emit('wake.compile', outcome='failed', reason='target_deferred', ms=7,
                   detail='untrusted private text', compilePass={'processed': True, 'sourceRemaining': -1})
+        self.emit('wiki.compile.write', outcome='failed', reason='missing_title',
+                  findings=['missing_title', 'missing_summary', 'untrusted private text'], writerExitCode=0)
         brief = read_adapters.install_errors(self.id, home=self.home)
         self.assertTrue(all('detail' not in item for item in brief['items']))
         rich = read_adapters.install_errors(self.id, home=self.home, details=True)
@@ -172,6 +174,9 @@ class OverviewTests(FixtureCase):
         self.assertIn('처리  2건', text)
         self.assertIn('잔여 원문  7건', text)
         self.assertIn('deferred:blocked:owner_busy', text)
+        self.assertIn('작성기 실패 코드  missing_title', text)
+        self.assertIn('후보 검사 결과  missing_title, missing_summary', text)
+        self.assertIn('프로세스 종료 코드  0', text)
         self.assertNotIn('private', text)
         self.assertNotIn('-1건', text)
         self.assertTrue(all(item['diagId'] is None for item in rich['items']))

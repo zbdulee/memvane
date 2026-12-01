@@ -505,6 +505,37 @@ def orientation(root: Path, wiki_root: Path, config: dict, bound) -> dict:
 
 
 
+_WRITER_REASONS = (
+    'unsafe_managed_path', 'pipeline_migration_pending', 'card_write_lock_unavailable',
+    'source_folder_excluded', 'target_source_folder_excluded', 'unsafe_compile_path',
+    'pending_refresh_unknown', 'history_row_incompatible', 'replacement_render_failed',
+)
+_WRITER_FINDINGS = (
+    'missing_title', 'missing_summary', 'unsafe_target_path', 'transcript_like',
+    'secret_like', 'too_many_lines',
+)
+
+
+def _log_writer_failure(result, returncode):
+    from memvane.diagnostics import api as diagnostics
+
+    result = result if isinstance(result, dict) else {}
+    raw_findings = result.get('findings')
+    findings = []
+    if isinstance(raw_findings, list):
+        findings = [code for code in _WRITER_FINDINGS if code in raw_findings]
+    reason = result.get('reason')
+    if reason not in _WRITER_REASONS:
+        reason = next(iter(findings), None)
+    if reason is None:
+        reason = 'writer_process_failed' if returncode else {
+            'rejected': 'writer_rejected', 'conflict': 'writer_conflict',
+            'write-failed': 'writer_write_failed', 'deferred': 'writer_deferred',
+        }.get(str(result.get('action')), 'writer_result_invalid')
+    diagnostics.emit('wiki.compile.write', outcome='failed', reason=reason,
+                     findings=findings or None, writerExitCode=returncode)
+
+
 def compile_candidate(root: Path, candidate: dict, *, final_reason: str | None = None,
                       check: bool = False) -> dict | None:
     """Run the writer for one candidate.
@@ -525,13 +556,14 @@ def compile_candidate(root: Path, candidate: dict, *, final_reason: str | None =
         capture_output=True,
         shell=False,
     )
-    if proc.returncode != 0:
-        return None
     try:
         parsed = json.loads(proc.stdout or "{}")
     except json.JSONDecodeError:
-        return None
-    return parsed if isinstance(parsed, dict) else None
+        parsed = None
+    valid = not proc.returncode and isinstance(parsed, dict)
+    if not check and (not valid or parsed.get('action') in (None, 'rejected', 'conflict', 'write-failed', 'deferred')):
+        _log_writer_failure(parsed, proc.returncode)
+    return parsed if valid else None
 
 
 def _partition_selected_jobs(rows, bound):
