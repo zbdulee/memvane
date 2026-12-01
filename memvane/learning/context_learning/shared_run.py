@@ -15,6 +15,8 @@ import threading
 import time
 from pathlib import Path
 
+from .shared_dispatch import write_full_worker_request
+
 
 class _SelfMeter:
     """Sample only this detached worker; CLI and Laya children have own meters."""
@@ -246,13 +248,11 @@ def launch(config, project, *, parent_id=None, episode=None,
                 "runtime_kind": "local_worker", "model_version": version}
     _shared.telemetry_emit(root / "job-telemetry.jsonl", "queued",
                        ts=queued_at, **metadata)
-    _shared._atomic_json(root / _shared.FULL_WORKER_REQUEST, {
-        "schema": _shared.FULL_WORKER_SCHEMA, "nonce": secrets.token_hex(16),
-        "afterIndex": bool(after_index),
-        "job": {"QMD_JOB_ID": job_id, "QMD_JOB_PARENT_ID": parent_id or "",
-                "QMD_JOB_EPISODE": str(episode) if episode is not None else "",
-                "QMD_JOB_QUEUED_AT": str(queued_at),
-                "QMD_JOB_MODEL_VERSION": str(version)}})
+    write_full_worker_request(root, after_index=after_index, job={
+        "QMD_JOB_ID": job_id, "QMD_JOB_PARENT_ID": parent_id or "",
+        "QMD_JOB_EPISODE": str(episode) if episode is not None else "",
+        "QMD_JOB_QUEUED_AT": str(queued_at),
+        "QMD_JOB_MODEL_VERSION": str(version)})
     from memvane.runtime import api as runtime_work
     receipt = runtime_work.request('learning', str(Path(project).resolve()))
     return receipt or {'status': 'deferred_resource'}
