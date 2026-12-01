@@ -1,6 +1,9 @@
 import contextlib
 import io
 import json
+import os
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -27,10 +30,33 @@ class AdapterEffortTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertIn('--effort', calls[0].args[0])
         self.assertNotIn('--effort', calls[1].args[0])
+        for call in calls:
+            argv = call.args[0]
+            self.assertEqual(argv[argv.index('--model') + 1], 'claude-haiku-5-5')
         self.assertEqual(json.loads(output)['_qmd']['reasoningEffort'],
                          {'requested': 'high', 'applied': None,
                           'status': 'retried_without_effort', 'reason': 'effort_option_rejected'})
         self.assertNotIn('secret source', output)
+
+    def test_user_model_and_effort_override_and_default_timeout(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / '.config/memvane'
+            folder.mkdir(parents=True)
+            (folder / 'extractor-settings.json').write_text(json.dumps({
+                'models': {'codex': 'gpt-6.2-sol'},
+                'reasoningEffort': {'codex': {'generation': 'low'}},
+            }), encoding='utf-8')
+            with patch.dict(os.environ, {
+                'HOME': temp, 'XDG_CONFIG_HOME': str(folder.parent),
+                'MEMVANE_EXTRACTOR_TIMEOUT': '17', 'QMD_EXTRACTOR_TIMEOUT': '21',
+            }):
+                code, output, _, calls = self.run_adapter('codex', [('{"candidates":[]}', 0, '')])
+        self.assertEqual(code, 0)
+        argv, timeout = calls[0].args
+        self.assertEqual(argv[argv.index('--model') + 1], 'gpt-6.2-sol')
+        self.assertIn('model_reasoning_effort=low', argv)
+        self.assertEqual(timeout, 17)
+        self.assertEqual(json.loads(output)['_qmd']['reasoningEffort']['applied'], 'low')
 
     def test_generic_or_other_engine_rejection_does_not_retry(self):
         for engine, stderr in (('claude', 'network failure'),

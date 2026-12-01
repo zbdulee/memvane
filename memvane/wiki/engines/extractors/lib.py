@@ -2,7 +2,7 @@
 
 Adapters are pure functions: read one payload JSON on stdin, run a host CLI in an
 isolated temp cwd with tools/writes disabled, emit {"candidates": [...]} on stdout.
-They never touch the project filesystem.
+They read the optional user model policy before starting the isolated CLI.
 
 The same adapters double as card verifiers: a payload with {"task": "verify"}
 switches to the adversarial verify prompt and emits {"verdict": ...} instead,
@@ -21,7 +21,9 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
+from memvane.wiki.engines.types import DEFAULT_MODELS
 
 CLI_ABSENT = 127
 REASONING_EFFORTS = frozenset({"low", "medium", "high", "xhigh"})
@@ -364,8 +366,12 @@ def extract_dedup_verdict(text: str) -> dict:
     return _extract_verdict_in(text, DEDUP_VERDICT_VALUES)
 
 
+def _extractor_env(key):
+    return os.environ.get(key) or os.environ.get(key.replace("MEMVANE_EXTRACTOR_", "QMD_EXTRACTOR_", 1))
+
+
 def resolve_bin(name: str, env_override: str) -> str | None:
-    override = os.environ.get(env_override)
+    override = _extractor_env(env_override)
     if override:
         return override
     path = os.environ.get("PATH", "")
@@ -472,10 +478,24 @@ def _run_isolated_admitted(cmd: list[str], timeout: int) -> tuple[str | None, in
 
 
 
-def _qmd_reasoning_effort(payload: dict, *, applied=None, status="unsupported", reason="not_requested") -> dict:
+def _configured_call(build_cmd, engine, payload):
     raw = payload.get("_qmd") if isinstance(payload.get("_qmd"), dict) else {}
     raw_effort = raw.get("reasoningEffort") if isinstance(raw.get("reasoningEffort"), dict) else {}
-    requested = raw_effort.get("requested") if raw_effort.get("requested") in REASONING_EFFORTS else None
+    requested = raw_effort.get("requested")
+    requested = requested if isinstance(requested, str) and requested in REASONING_EFFORTS else None
+    if engine not in DEFAULT_MODELS:
+        return build_cmd, requested
+    from memvane.wiki.engines.user_settings import settings
+    task = payload.get("task")
+    phase = "verify" if task == "verify" else "semanticDedup" if task == "dedup" else "generation"
+    policy = settings(request=(engine, phase, requested))
+    model = policy["models"][engine] or DEFAULT_MODELS[engine]
+    if engine == "hermes":
+        return partial(build_cmd, model=model), requested
+    return partial(build_cmd, model=model), policy["reasoningEffort"][engine][phase]
+
+
+def _qmd_reasoning_effort(requested, *, applied=None, status="unsupported", reason="not_requested") -> dict:
     applied = applied if applied in REASONING_EFFORTS else None
     status = status if status in REASONING_EFFORT_STATUSES else "unsupported"
     return {"requested": requested, "applied": applied, "status": status, "reason": str(reason or "")[:120]}
@@ -555,10 +575,10 @@ def run_adapter(
     binary = resolve_bin(cli_name, env_override)
     if not binary:
         return CLI_ABSENT
-    timeout = int(payload.get("timeout") or os.environ.get("QMD_EXTRACTOR_TIMEOUT") or 120)
-    requested = _qmd_reasoning_effort(payload)["requested"]
+    timeout = int(payload.get("timeout") or _extractor_env("MEMVANE_EXTRACTOR_TIMEOUT") or 120)
+    build_cmd, requested = _configured_call(build_cmd, engine, payload)
     effort = _qmd_reasoning_effort(
-        payload,
+        requested,
         applied=requested if supports_effort and requested else None,
         status="applied" if supports_effort and requested else "unsupported",
         reason="capability_flag" if supports_effort and requested else (
@@ -578,7 +598,7 @@ def run_adapter(
         out, code, _stderr = run_isolated_detailed(build_cmd(binary, prompt, None), timeout)
         if out is not None and code == 0:
             effort = _qmd_reasoning_effort(
-                payload, status="retried_without_effort", reason="effort_option_rejected"
+                requested, status="retried_without_effort", reason="effort_option_rejected"
             )
     if out is None:
         return code

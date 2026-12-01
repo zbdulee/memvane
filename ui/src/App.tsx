@@ -98,15 +98,21 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
   const [eventsRefreshToken, setEventsRefreshToken] = useState(0);
   const [runtimeRefreshToken, setRuntimeRefreshToken] = useState(0);
   const refreshTimer = useRef<number | null>(null);
+  const overviewRequest = useRef(0);
 
-  const refresh = useCallback(async () => {
+  const loadOverview = useCallback(async (request: () => Promise<OverviewResponse>) => {
+    const version = ++overviewRequest.current;
     try {
-      setOverview(await getOverview());
+      const next = await request();
+      if (version !== overviewRequest.current) return;
+      setOverview(next);
       setLoadError(null);
     } catch (error) {
-      setLoadError(describe(error));
+      if (version === overviewRequest.current) setLoadError(describe(error));
     }
   }, []);
+
+  const refresh = useCallback(() => loadOverview(getOverview), [loadOverview]);
 
   const scheduleRefresh = useCallback(() => {
     if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
@@ -118,6 +124,7 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
 
   useEffect(() => {
     void refresh();
+    window.addEventListener('focus', scheduleRefresh);
     const coordinator = new SseCoordinator();
     const offStatus = coordinator.onStatus(setSse);
     const offEvent = coordinator.onEvent(event => {
@@ -142,6 +149,7 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
     });
     coordinator.start();
     return () => {
+      window.removeEventListener('focus', scheduleRefresh);
       offStatus();
       offEvent();
       coordinator.dispose();
@@ -157,10 +165,7 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
   const reconcile = async () => {
     setReconciling(true);
     try {
-      setOverview(await reconcileOverview());
-      setLoadError(null);
-    } catch (error) {
-      setLoadError(describe(error));
+      await loadOverview(reconcileOverview);
     } finally {
       setReconciling(false);
     }
@@ -250,7 +255,8 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
           {route.tab === 'overview'
             ? overview === null
               ? <div class="empty-note">{loadError === null ? '현황을 불러오는 중…' : ''}</div>
-              : <OverviewPage overview={overview} selected={selected} tab={route.tab} reconciling={reconciling} onReconcile={() => void reconcile()} />
+              : <OverviewPage overview={overview} selected={selected} tab={route.tab} reconciling={reconciling}
+                  onReconcile={() => void reconcile()} onRefresh={refresh} />
             : null}
           {route.tab === 'wiki'
             ? <WikiPage selected={selected} loadList={getWikiList} loadCard={getWikiCard} loadSource={getWikiSource} />

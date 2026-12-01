@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+from unittest import mock
 import subprocess
 import sys
 
@@ -8,7 +9,7 @@ from tests.support.case import FixtureCase
 
 
 class ExtractorEntryTests(FixtureCase):
-    def check_adapter(self, name, expected):
+    def check_adapter(self, name, expected, *, model_option=None):
         log = self.tmp / (name + '.json')
         fake = self.tmp / ('fake-' + name)
         fake.write_text('#!/usr/bin/env python3\n'
@@ -18,8 +19,8 @@ class ExtractorEntryTests(FixtureCase):
                         '"sandbox":os.environ.get("QMD_SANDBOX")}, f)\n'
                         'print(\'{"candidates":[{"title":"fixture"}]}\')\n', encoding='utf-8')
         fake.chmod(0o755)
-        env = dict(os.environ, FIXTURE_ADAPTER_LOG=str(log))
-        env['QMD_EXTRACTOR_' + name.upper() + '_BIN'] = str(fake)
+        env = dict(os.environ, FIXTURE_ADAPTER_LOG=str(log), XDG_CONFIG_HOME=str(self.home / ".config"))
+        env['MEMVANE_EXTRACTOR_' + name.upper() + '_BIN'] = str(fake)
         root = Path(__file__).resolve().parents[5]
         payload = json.dumps({'source': {'path': 'docs/a.md', 'content': 'PRIVATE_BODY'}, 'wiki': {},
                               '_qmd': {'reasoningEffort': {'requested': 'high'}}})
@@ -42,6 +43,11 @@ class ExtractorEntryTests(FixtureCase):
             self.assertIn('model_reasoning_effort=high', observed['args'])
         else:
             self.assertFalse(any('effort' in arg for arg in observed['args']))
+        if model_option:
+            provider_flag = observed['args'].index('--provider')
+            model_flag = observed['args'].index('--model')
+            self.assertEqual(observed['args'][provider_flag + 1], model_option[0])
+            self.assertEqual(observed['args'][model_flag + 1], model_option[1])
         self.assertEqual(observed['sandbox'], '1')
         self.assertNotEqual(observed['cwd'], str(root))
         for flag in expected:
@@ -56,6 +62,50 @@ class ExtractorEntryTests(FixtureCase):
     def test_hermes_entry_isolated(self):
         self.check_adapter('hermes', ['-z', '--safe-mode', '--ignore-user-config', '--ignore-rules'])
 
+    def test_hermes_route_is_passed_to_isolated_cli(self):
+        path = self.home / '.config/memvane/extractor-settings.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'models': {'hermes': 'openrouter:vendor/family-3'}}), encoding='utf-8')
+        self.check_adapter('hermes', ['--safe-mode', '--ignore-user-config', '--ignore-rules'],
+                           model_option=('openrouter', 'vendor/family-3'))
+
+    def test_catalog_uses_cli_metadata_without_submitting_a_prompt(self):
+        from memvane.wiki.engines import api as engines
+
+        fake = self.tmp / 'fake-model-picker'
+        fake.write_text("""#!/usr/bin/env python3
+import json
+import sys
+
+args = sys.argv[1:]
+if args == ["debug", "models"]:
+    print(json.dumps({"models": [
+        {"visibility": "hide", "slug": "hidden"},
+        {"visibility": "list", "slug": "fixture-mini", "display_name": "Fixture Mini"},
+        {"visibility": "list", "slug": "--wrong"},
+    ]}))
+elif "--input-format" in args:
+    assert "--safe-mode" in args and "--no-session-persistence" in args
+    request = json.loads(sys.stdin.readline())
+    assert request["request"] == {"subtype": "initialize"} and not sys.stdin.read()
+    print(json.dumps({"type": "control_response", "response": {
+        "request_id": request["request_id"], "subtype": "success",
+        "response": {"models": [
+            {"value": "default", "resolvedModel": "fixture-mini"},
+            {"value": "mini", "resolvedModel": "fixture-mini", "displayName": "Fixture Mini"},
+        ]},
+    }}))
+else:
+    sys.exit(1)
+""", encoding='utf-8')
+        fake.chmod(0o700)
+        env = {f'MEMVANE_EXTRACTOR_{name}_BIN': str(fake) for name in ('CODEX', 'CLAUDE', 'HERMES')}
+        with mock.patch.dict(os.environ, env):
+            expected = {'status': 'available', 'models': [{'id': 'fixture-mini', 'label': 'Fixture Mini'}]}
+            self.assertEqual(engines.extractor_models('codex'), expected)
+            self.assertEqual(engines.extractor_models('claude'), expected)
+            self.assertEqual(engines.extractor_models('hermes'), {'status': 'unavailable', 'models': []})
+
     def test_claude_verify_entry_uses_verification_prompt(self):
         log = self.tmp / 'verify-args.json'
         fake = self.tmp / 'fake-claude-verify'
@@ -64,7 +114,7 @@ class ExtractorEntryTests(FixtureCase):
                         'open(os.environ["FIXTURE_ADAPTER_LOG"],"w").write(json.dumps(sys.argv[1:]))\n'
                         'print(\'{"verdict":"pass","claims":[{"claim":"c1","supported":true,"quote":"q","sourcePath":"docs/s.md"}],"reasons":[]}\')\n')
         fake.chmod(0o755)
-        env = dict(os.environ, FIXTURE_ADAPTER_LOG=str(log), QMD_EXTRACTOR_CLAUDE_BIN=str(fake))
+        env = dict(os.environ, FIXTURE_ADAPTER_LOG=str(log), MEMVANE_EXTRACTOR_CLAUDE_BIN=str(fake))
         root = Path(__file__).resolve().parents[5]
         payload = {'task': 'verify', 'card': {'path': 'wiki/x.md', 'content': 'CARD_BODY'},
                    'sources': [{'path': 'docs/s.md', 'content': 'SRC_BODY', 'truncated': False}]}
@@ -80,7 +130,7 @@ class ExtractorEntryTests(FixtureCase):
 
     def test_missing_claude_cli_returns_127(self):
         root = Path(__file__).resolve().parents[5]
-        env = dict(os.environ, QMD_EXTRACTOR_CLAUDE_BIN='/nonexistent/claude-synthetic', PATH='/usr/bin:/bin')
+        env = dict(os.environ, MEMVANE_EXTRACTOR_CLAUDE_BIN='/nonexistent/claude-synthetic', PATH='/usr/bin:/bin')
         result = subprocess.run([sys.executable, '-B', str(root / 'entry/run.py'), 'extractor-claude'],
                                 input='{"source":{"path":"x","content":"y"},"wiki":{}}',
                                 text=True, capture_output=True, env=env, timeout=30)
@@ -91,7 +141,7 @@ class ExtractorEntryTests(FixtureCase):
         fake.write_text('#!/bin/sh\nkill -KILL $$\n', encoding='utf-8')
         fake.chmod(0o700)
         root = Path(__file__).resolve().parents[5]
-        env = dict(os.environ, QMD_EXTRACTOR_CODEX_BIN=str(fake))
+        env = dict(os.environ, MEMVANE_EXTRACTOR_CODEX_BIN=str(fake))
         payload = {'task': 'verify', 'card': {'content': 'PRIVATE_SYNTHETIC_BODY'}, 'sources': []}
         result = subprocess.run([sys.executable, '-B', str(root / 'entry/run.py'), 'extractor-codex'],
                                 input=json.dumps(payload), text=True, capture_output=True, env=env, timeout=30)
@@ -110,7 +160,7 @@ class ExtractorEntryTests(FixtureCase):
         fake.write_text('#!/bin/sh\nexit 7\n', encoding='utf-8')
         fake.chmod(0o700)
         root = Path(__file__).resolve().parents[5]
-        env = dict(os.environ, QMD_EXTRACTOR_CODEX_BIN='fake-codex',
+        env = dict(os.environ, MEMVANE_EXTRACTOR_CODEX_BIN='fake-codex',
                    PATH=str(self.tmp) + os.pathsep + os.environ.get('PATH', ''))
         result = subprocess.run([sys.executable, '-B', str(root / 'entry/run.py'), 'extractor-codex'],
                                 input=json.dumps({'task': 'verify', 'card': {}, 'sources': []}),

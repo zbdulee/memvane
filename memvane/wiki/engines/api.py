@@ -35,3 +35,29 @@ def budget_of(compile_cfg):
 def decode_source_bounded(data, max_chars):
     from memvane.wiki.engines.call_budget import decode_source_bounded as implementation
     return implementation(data, max_chars)
+
+
+def extractor_settings(*, home=None):
+    from memvane.wiki.engines.user_settings import settings
+    return settings(home=home)
+
+
+def settings_editor_path(*, home=None):
+    from memvane.wiki.engines.user_settings import open_path
+    return open_path(home=home)
+
+
+def set_extractor_cli(cli, *, home=None):
+    from memvane.wiki.engines.user_settings import set_cli
+    return set_cli(cli, home=home)
+
+
+
+def extractor_models(cli):
+    from memvane.wiki.engines.model_catalog import discover
+    return discover(cli)
+
+
+def set_extractor_model(cli, model, *, home=None):
+    from memvane.wiki.engines.user_settings import set_model
+    return set_model(cli, model, home=home)

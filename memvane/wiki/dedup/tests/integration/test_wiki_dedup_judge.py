@@ -236,7 +236,7 @@ class ClaudeAdapterProcess(JudgeCase):
         cli.write_text('#!%s\n' % sys.executable + FAKE_CLAUDE % {'log': str(log), 'answer': answer},
                        encoding='utf-8')
         os.chmod(cli, stat.S_IRWXU)
-        with mock.patch.dict(os.environ, {'QMD_EXTRACTOR_CLAUDE_BIN': str(cli)}):
+        with mock.patch.dict(os.environ, {'MEMVANE_EXTRACTOR_CLAUDE_BIN': str(cli)}):
             verdict, info = dedup.judge_pair(self.root, self.compile_cfg,
                                              {'path': 'entities/a.md', 'content': 'BODY_A'},
                                              {'path': 'entities/b.md', 'content': 'BODY_B'}, 'claude')

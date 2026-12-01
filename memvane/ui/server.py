@@ -218,6 +218,10 @@ ROUTES = (
     ('GET', re.compile(r'/api/overview'), 'overview'),
     ('POST', re.compile(r'/api/overview/reconcile'), 'reconcile'),
     ('GET', re.compile(r'/api/installs/([0-9a-f]{32})/(summary|recalls|errors)'), 'install'),
+    ('POST', re.compile(r'/api/wiki-extractor-settings/open'), 'open_wiki_extractor_settings'),
+    ('POST', re.compile(r'/api/wiki-extractor-settings/cli'), 'put_wiki_extractor_cli'),
+    ('GET', re.compile(r'/api/wiki-extractor-settings/models'), 'wiki_extractor_models'),
+    ('POST', re.compile(r'/api/wiki-extractor-settings/model'), 'put_wiki_extractor_model'),
     ('GET', re.compile(rf'/api/targets/{_TARGET_RE}/wiki'), 'wiki_list'),
     ('GET', re.compile(rf'/api/targets/{_TARGET_RE}/wiki/card'), 'wiki_card'),
     ('GET', re.compile(rf'/api/targets/{_TARGET_RE}/wiki/source'), 'wiki_source'),
@@ -396,6 +400,55 @@ class Handler(BaseHTTPRequestHandler):
             value = read_adapters.install_errors(install_id, hours=first.get('hours'), details=details == '1',
                                                  home=home)
         return self._json(200, value)
+
+    def _open_wiki_extractor_settings(self, query):
+        from memvane.wiki.engines import api as engines
+        body = self._body()
+        if body is None:
+            return None
+        if body or query:
+            return self._error(400, 'body_invalid')
+        try:
+            path = engines.settings_editor_path(home=self.app.home)
+        except (OSError, ValueError):
+            return self._error(409, 'extractor_settings_unavailable')
+        return self._json(200, {'opened': platform_io.open_text_file(path), 'path': str(path)})
+
+    def _put_wiki_extractor_cli(self, query):
+        from memvane.wiki.engines import api as engines, types as engine_types
+        body = self._body()
+        if body is None:
+            return None
+        if query or set(body) != {'cli'} or body['cli'] not in engine_types.CLI_CHOICES:
+            return self._error(400, 'extractor_cli_invalid')
+        try:
+            cli = engines.set_extractor_cli(body['cli'], home=self.app.home)
+        except (OSError, ValueError, RecursionError):
+            return self._error(409, 'extractor_settings_unavailable')
+        return self._json(200, {'cli': cli})
+
+    def _wiki_extractor_models(self, query):
+        from memvane.wiki.engines import api as engines, types as engine_types
+        values = query.get('cli', [])
+        if set(query) != {'cli'} or len(values) != 1 or values[0] not in engine_types.DEFAULT_MODELS:
+            return self._error(400, 'extractor_cli_invalid')
+        return self._json(200, engines.extractor_models(values[0]))
+
+    def _put_wiki_extractor_model(self, query):
+        from memvane.wiki.engines import api as engines, types as engine_types
+        body = self._body()
+        if body is None:
+            return None
+        if query or set(body) != {'cli', 'model'} or body['cli'] not in tuple(engine_types.DEFAULT_MODELS):
+            return self._error(400, 'extractor_cli_invalid')
+        cli, model = body['cli'], body['model']
+        if model is not None and not engine_types.valid_model(cli, model):
+            return self._error(400, 'extractor_model_invalid')
+        try:
+            engines.set_extractor_model(cli, model, home=self.app.home)
+        except (OSError, ValueError, RecursionError):
+            return self._error(409, 'extractor_settings_unavailable')
+        return self._json(200, {'cli': cli, 'model': model})
 
     def _wiki_list(self, target_id, query):
         first = {key: values[0] for key, values in query.items() if values}

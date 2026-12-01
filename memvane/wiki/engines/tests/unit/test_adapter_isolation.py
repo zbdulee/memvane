@@ -26,6 +26,12 @@ class AdapterIsolationTests(FixtureCase):
             os.environ['FIXTURE_OVERRIDE'] = '/explicit/codex'
             self.assertEqual(lib.resolve_bin('codex', 'FIXTURE_OVERRIDE'), '/explicit/codex')
 
+    def test_extractor_override_prefers_new_name_and_accepts_legacy_name(self):
+        with patch.dict(os.environ, {'QMD_EXTRACTOR_CODEX_BIN': '/legacy/codex'}, clear=True):
+            self.assertEqual(lib.resolve_bin('codex', 'MEMVANE_EXTRACTOR_CODEX_BIN'), '/legacy/codex')
+            os.environ['MEMVANE_EXTRACTOR_CODEX_BIN'] = '/current/codex'
+            self.assertEqual(lib.resolve_bin('codex', 'MEMVANE_EXTRACTOR_CODEX_BIN'), '/current/codex')
+
     def test_audit_records_child_identity_without_prompt_or_stderr(self):
         from memvane.runtime import api as runtime
         for code in (0, -9):

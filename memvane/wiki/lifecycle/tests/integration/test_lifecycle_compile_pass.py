@@ -51,8 +51,8 @@ class LifecycleCompilePass(FixtureCase):
         lifecycle_log = self.home / ('lifecycle-' + trigger + '.log')
         env = {'QMD_ENGINE': 'claude', 'QMD_SYNC_STATE_DIR': str(self.home / ('scan-' + trigger)),
                'FIXTURE_SEEN': str(seen), 'QMD_WIKI_LIFECYCLE_LOG': str(lifecycle_log),
-               'QMD_EXTRACTOR_CLAUDE_BIN': str(fake),
-               'QMD_EXTRACTOR_CODEX_BIN': str(fake), 'QMD_EXTRACTOR_HERMES_BIN': str(fake)}
+               'MEMVANE_EXTRACTOR_CLAUDE_BIN': str(fake),
+               'MEMVANE_EXTRACTOR_CODEX_BIN': str(fake), 'MEMVANE_EXTRACTOR_HERMES_BIN': str(fake)}
         if trigger == 'session':
             action = 'update-queued'
             payload = {'hook_event_name': 'SessionStart', 'cwd': str(project.root), 'session_id': 'fixture'}

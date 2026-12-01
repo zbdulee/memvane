@@ -113,6 +113,22 @@ export interface MainCheckoutNode extends CheckoutNodeBase {
     };
 }
 
+export type WikiExtractorCli = 'claude' | 'codex' | 'hermes';
+
+export interface WikiExtractorModelCatalog {
+  models: {id: string; label: string}[];
+  status: 'available' | 'unavailable';
+}
+
+export interface WikiExtractorSettings {
+  cli: 'host' | WikiExtractorCli;
+  models: Record<WikiExtractorCli, string | null>;
+  defaultModels: Record<WikiExtractorCli, string | null>;
+  reasoningEffort: Record<'claude' | 'codex', Record<'generation' | 'verify' | 'semanticDedup', string>>;
+  exists: boolean;
+  path: string;
+}
+
 export interface LinkedWorktreeNode extends CheckoutNodeBase {
   kind: 'worktree';
   parentTargetId: TargetId;
@@ -168,6 +184,7 @@ export interface OverviewResponse {
   snapshot: SnapshotMeta;
   projects: ProjectGroup[];
   installs: InstallSummary[];
+  wikiExtractor?: WikiExtractorSettings;
   alerts: AlertBannerItem[];
   /** Metadata only; `diagnostic.part` details load through the errors endpoint. */
   recentErrors: ErrorEventItem[];
