@@ -386,6 +386,8 @@ class Phase1RouteTests(ServerCase):
             self.assertEqual((status, body['error']), (404, 'target_unknown'), path)
 
     def test_edit_preview_requires_a_session_and_valid_request_id(self):
+        from memvane.diagnostics import api as diagnostics
+        from memvane.journal import api as journal
         from memvane.learning import api as learning
         from memvane.ui import read_adapters
 
@@ -404,12 +406,38 @@ class Phase1RouteTests(ServerCase):
 
         recorded = {'text': 'Synthetic edit text', 'truncated': False}
         root = str(self.home / 'project')
-        with mock.patch.object(read_adapters, 'resolve_target', return_value={'targetRoot': root}), \
+        state = self.home / 'state'
+        state.mkdir(mode=0o700)
+        row = {'targetRoot': root, 'installId': install_id, 'kind': 'main',
+               'status': 'active', 'incarnation': 'b' * 32}
+        proof = {'projectRoot': root, 'installId': install_id, 'scopeId': row['incarnation'],
+                 'journalPath': str(state / 'journal.sqlite3'), 'selectionEpoch': 1}
+        self.assertTrue(diagnostics.emit('recall.edit', state_root=state, install='d' * 32,
+                                         host='codex', request_id=request_id))
+        with mock.patch.object(read_adapters, '_registry', return_value={'rows': [row]}), \
+                mock.patch.object(journal, 'select_notification_route'), \
+                mock.patch.object(journal, 'verify_notification_target', return_value=proof) as verify, \
                 mock.patch.object(learning, 'inspect_project', return_value=recorded) as preview:
+            status, _headers, payload = self.browser('GET', path, cookie=cookie)
+            self.assertEqual((status, payload), (200, None))
+            preview.assert_not_called()
+            self.assertTrue(diagnostics.emit('recall.edit', state_root=state, install=install_id,
+                                             host='codex', request_id=request_id))
+
+            verify.side_effect = ValueError('selection_transition_pending')
+            status, _headers, payload = self.browser('GET', path, cookie=cookie)
+            self.assertEqual((status, payload['code']), (409, 'target_unproved'))
+            preview.assert_not_called()
+
+            verify.side_effect = None
             status, headers, payload = self.browser('GET', path, cookie=cookie)
-        self.assertEqual((status, payload), (200, recorded))
-        self.assertEqual(headers['cache-control'], ['no-store'])
-        preview.assert_called_once_with(root, edit_request_id=request_id, home=self.home)
+            self.assertEqual((status, payload), (200, recorded))
+            self.assertEqual(headers['cache-control'], ['no-store'])
+            preview.assert_called_once_with(root, edit_request_id=request_id, home=self.home)
+
+            verify.side_effect = (proof, {**proof, 'selectionEpoch': 2})
+            status, _headers, payload = self.browser('GET', path, cookie=cookie)
+            self.assertEqual((status, payload['code']), (409, 'target_scope_mismatch'))
 
     def test_runtime_disk_route_caches_refreshes_and_validates(self):
         cookie = self.login()

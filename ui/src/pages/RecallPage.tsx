@@ -617,7 +617,7 @@ export function RecallPage({selected, loadRecalls, runPlayground, onOpenCard, re
   }
   return (
     <>
-      <Timeline selected={selected} loadRecalls={loadRecalls} onOpenCard={onOpenCard} refreshToken={refreshToken ?? 0} />
+      <Timeline key={selected.targetId} selected={selected} loadRecalls={loadRecalls} onOpenCard={onOpenCard} refreshToken={refreshToken ?? 0} />
       <Playground selected={selected} runPlayground={runPlayground} onOpenCard={onOpenCard} />
     </>
   );

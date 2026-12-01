@@ -407,7 +407,7 @@ class Handler(BaseHTTPRequestHandler):
         requests = query.get('request', [])
         if set(query) != {'request'} or len(requests) != 1:
             return self._error(400, 'edit_request_id_invalid')
-        return self._json(200, read_adapters.install_edit_case(
+        return self._json(200, recall_adapters.install_edit_case(
             install_id, requests[0], home=self.app.home))
 
     def _wiki_extractor_settings(self, query):
