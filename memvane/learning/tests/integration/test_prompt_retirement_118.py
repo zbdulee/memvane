@@ -61,6 +61,28 @@ def prompt_sample(request_id, version):
                    request_id=request_id, sampling=meta)
 
 
+class EditPreviewRead(FixtureCase):
+    def test_preview_reads_captured_edit_while_a_writer_transaction_is_open(self):
+        from memvane.learning import api as learning
+        from memvane.learning.context_learning.runtime_setup import learning_state_base
+        from memvane.learning.context_learning.store import database
+        from tests.support.project import make_project
+
+        project = make_project(self.home, git=False).root
+        parent = learning_state_base(self.home) / 'live-selection'
+        parent.mkdir(mode=0o700, parents=True)
+        state = parent / digest(str(project))
+        state.mkdir(mode=0o700)
+        sample = edit_sample('sample-for-preview')
+        self.assertEqual(capture(sample, enabled=True, state_dir=state), 'stored')
+        self.assertEqual(capture(prompt_sample('prompt-only', 3), enabled=True, state_dir=state), 'stored')
+        with database(state):
+            self.assertEqual(learning.inspect_project(project, edit_request_id=sample['request_id'], home=self.home),
+                             {'text': sample['prompt']['text'], 'truncated': False})
+            self.assertIsNone(learning.inspect_project(project, edit_request_id='prompt-only', home=self.home))
+            self.assertIsNone(learning.inspect_project(project, edit_request_id='unknown', home=self.home))
+
+
 class EditSampleContract(unittest.TestCase):
     def test_edit_sample_is_v5_with_hashes_only(self):
         sample = edit_sample('edit-1', injected=['wiki/card0.md'])

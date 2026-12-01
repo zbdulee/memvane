@@ -1,9 +1,10 @@
-import {useEffect, useRef, useState} from 'preact/hooks';
-import {ApiError} from '../api/client';
+import {useEffect, useId, useRef, useState} from 'preact/hooks';
+import {ApiError, getRecallEditInput} from '../api/client';
 import type {
   DryRunRecallResponse,
   HostName,
   InstallId,
+  RecallEditInput,
   RecallEventItem,
   RecallOutcome,
   RecallStageTimings,
@@ -12,7 +13,7 @@ import type {
   WorktreeNode,
 } from '../api/types';
 import {Badge, type Tone} from '../components/Badge';
-import {formatClock, formatCount, formatMs, formatRelative, safeText} from '../text';
+import {formatClock, formatCount, formatMs, formatRelative, safeMultiline, safeText} from '../text';
 
 // ---------------------------------------------------------------- props
 
@@ -152,6 +153,76 @@ function LatencyBar({timings, totalMs}: {timings: RecallStageTimings; totalMs: n
 
 // ---------------------------------------------------------------- timeline
 
+function previewPosition(anchor: HTMLElement): StyleMap {
+  const rect = anchor.getBoundingClientRect();
+  const width = Math.min(520, window.innerWidth - 24);
+  const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
+  return {width: `${width}px`, left: `${left}px`,
+    ...(rect.top > window.innerHeight / 2
+      ? {bottom: `${window.innerHeight - rect.top}px`}
+      : {top: `${rect.bottom}px`})};
+}
+
+function EditInputPreview({installId, requestId}: {installId: InstallId; requestId: string}) {
+  const anchor = useRef<HTMLButtonElement | null>(null);
+  const id = useId();
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [position, setPosition] = useState<StyleMap>({});
+  const [input, setInput] = useState<RecallEditInput | null | 'loading' | 'failed'>('loading');
+  const showing = hovered || focused;
+
+  useEffect(() => {
+    if (!showing) return;
+    const controller = new AbortController();
+    setInput('loading');
+    getRecallEditInput(installId, requestId, controller.signal).then(
+      value => { if (!controller.signal.aborted) setInput(value); },
+      () => { if (!controller.signal.aborted) setInput('failed'); },
+    );
+    return () => controller.abort();
+  }, [installId, requestId, showing]);
+
+  const place = () => {
+    if (anchor.current !== null) setPosition(previewPosition(anchor.current));
+  };
+
+  const dismiss = () => {
+    setHovered(false);
+    setFocused(false);
+  };
+
+  return (
+    <div class="recall-edit-preview-anchor" onMouseEnter={() => { place(); setHovered(true); }}
+      onMouseLeave={() => setHovered(false)}>
+      <button ref={anchor} type="button" class="btn btn-sm"
+        aria-describedby={showing ? id : undefined}
+        onFocus={() => { place(); setFocused(true); }} onBlur={() => setFocused(false)}
+        onClick={() => { place(); setFocused(true); }}
+        onKeyDown={event => { if (event.key === 'Escape') dismiss(); }}>
+        편집 원문
+      </button>
+      {showing ? (
+        <div id={id} class="recall-edit-preview" role="tooltip" ref={styled(position)}>
+          <EditInputContent input={input} />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function EditInputContent({input}: {input: RecallEditInput | null | 'loading' | 'failed'}) {
+  if (input === 'loading') return <span class="muted">편집 원문 불러오는 중…</span>;
+  if (input === 'failed') return <span class="muted">편집 원문을 불러오지 못했습니다.</span>;
+  if (input === null) return <span class="muted">저장된 편집 원문 없음</span>;
+  return (
+    <>
+      <pre class="code-block">{safeMultiline(input.text)}</pre>
+      {input.truncated ? <span class="muted">저장 한도까지 표시</span> : null}
+    </>
+  );
+}
+
 function TimelineRow({item, onOpenCard}: {item: RecallEventItem; onOpenCard: (path: string) => void}) {
   const edit = item.event === 'recall.edit';
   const hash = safeText(item.prompt.sha256);
@@ -189,12 +260,7 @@ function TimelineRow({item, onOpenCard}: {item: RecallEventItem; onOpenCard: (pa
         <LatencyBar timings={item.timings} totalMs={item.totalMs} />
       </td>
       <td class="mono">
-        {hash.length === 0 ? <span class="muted">—</span> : (
-          <>
-            <div>{formatCount(item.prompt.chars)}자</div>
-            <div class="cell-sub" title={`입력 식별용 SHA-256 ${hash}`}>{hash.slice(0, 12)}</div>
-          </>
-        )}
+        <RecallInput item={item} hash={hash} />
       </td>
       <td>
         {item.cards.length === 0
@@ -202,6 +268,19 @@ function TimelineRow({item, onOpenCard}: {item: RecallEventItem; onOpenCard: (pa
           : <div class="cell-badges">{item.cards.map(card => <CardLink key={card.path} path={card.path} onOpenCard={onOpenCard} />)}</div>}
       </td>
     </tr>
+  );
+}
+
+function RecallInput({item, hash}: {item: RecallEventItem; hash: string}) {
+  if (typeof item.editRequestId === 'string') {
+    return <EditInputPreview installId={item.installId} requestId={item.editRequestId} />;
+  }
+  if (hash.length === 0) return <span class="muted">—</span>;
+  return (
+    <>
+      <div>{formatCount(item.prompt.chars)}자</div>
+      <div class="cell-sub" title={`입력 식별용 SHA-256 ${hash}`}>{hash.slice(0, 12)}</div>
+    </>
   );
 }
 

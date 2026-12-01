@@ -215,6 +215,9 @@ tr.detail-row td { background: var(--bg-surface-2); }
 .recall-latency-legend dt { color: var(--text-muted); }
 .recall-latency-legend dt > span { width: 7px; height: 7px; border-radius: 2px; }
 .recall-latency-legend dd { margin: 0; }
+.recall-edit-preview-anchor { display: inline-block; }
+.recall-edit-preview { position: fixed; z-index: 30; padding: 8px; white-space: normal; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--bg-surface); box-shadow: 0 12px 36px #0004; }
+.recall-edit-preview .code-block { max-height: 38vh; overflow: auto; }
 .cell-action { text-align: right; }
 .row-links { display: inline-flex; gap: 4px; }
 .filter-row { flex-wrap: wrap; margin-bottom: 10px; }

@@ -218,6 +218,7 @@ ROUTES = (
     ('GET', re.compile(r'/api/overview'), 'overview'),
     ('POST', re.compile(r'/api/overview/reconcile'), 'reconcile'),
     ('GET', re.compile(r'/api/installs/([0-9a-f]{32})/(summary|recalls|errors)'), 'install'),
+    ('GET', re.compile(r'/api/installs/([0-9a-f]{32})/recalls/edit'), 'edit_case'),
     ('GET', re.compile(r'/api/wiki-extractor-settings'), 'wiki_extractor_settings'),
     ('POST', re.compile(r'/api/wiki-extractor-settings/cli'), 'put_wiki_extractor_cli'),
     ('GET', re.compile(r'/api/wiki-extractor-settings/models'), 'wiki_extractor_models'),
@@ -401,6 +402,13 @@ class Handler(BaseHTTPRequestHandler):
             value = read_adapters.install_errors(install_id, hours=first.get('hours'), details=details == '1',
                                                  home=home)
         return self._json(200, value)
+
+    def _edit_case(self, install_id, query):
+        requests = query.get('request', [])
+        if set(query) != {'request'} or len(requests) != 1:
+            return self._error(400, 'edit_request_id_invalid')
+        return self._json(200, read_adapters.install_edit_case(
+            install_id, requests[0], home=self.app.home))
 
     def _wiki_extractor_settings(self, query):
         from memvane.wiki.engines import api as engines

@@ -385,6 +385,32 @@ class Phase1RouteTests(ServerCase):
             status, _f, body = self.browser(method, path, cookie=cookie, body=payload)
             self.assertEqual((status, body['error']), (404, 'target_unknown'), path)
 
+    def test_edit_preview_requires_a_session_and_valid_request_id(self):
+        from memvane.learning import api as learning
+        from memvane.ui import read_adapters
+
+        install_id = 'a' * 32
+        request_id = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+        base = f'/api/installs/{install_id}/recalls/edit'
+        path = f'{base}?request={request_id}'
+        status, _headers, payload = self.browser('GET', path)
+        self.assertEqual((status, payload['code']), (401, 'session_required'))
+        cookie = self.login()
+        for invalid in (base, f'{base}?request=missing', f'{path}&request={request_id}'):
+            status, _headers, payload = self.browser('GET', invalid, cookie=cookie)
+            self.assertEqual((status, payload['code']), (400, 'edit_request_id_invalid'))
+        status, _headers, payload = self.browser('GET', path, cookie=cookie)
+        self.assertEqual((status, payload['code']), (404, 'target_unknown'))
+
+        recorded = {'text': 'Synthetic edit text', 'truncated': False}
+        root = str(self.home / 'project')
+        with mock.patch.object(read_adapters, 'resolve_target', return_value={'targetRoot': root}), \
+                mock.patch.object(learning, 'inspect_project', return_value=recorded) as preview:
+            status, headers, payload = self.browser('GET', path, cookie=cookie)
+        self.assertEqual((status, payload), (200, recorded))
+        self.assertEqual(headers['cache-control'], ['no-store'])
+        preview.assert_called_once_with(root, edit_request_id=request_id, home=self.home)
+
     def test_runtime_disk_route_caches_refreshes_and_validates(self):
         cookie = self.login()
         rows = [{'label': '설치별 상태 (installs)', 'bytes': 7}]

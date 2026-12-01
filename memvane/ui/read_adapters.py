@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import stat
 import time
 
@@ -342,6 +343,13 @@ def _error_item(install_id, row, detail=None):
     return item
 
 
+_EDIT_REQUEST = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
+
+
+def edit_request_id(value):
+    return value if isinstance(value, str) and _EDIT_REQUEST.fullmatch(value) else None
+
+
 def _recall_item(install_id, row):
     host = row.get('host')
     degraded_raw = row.get('degraded')
@@ -366,6 +374,7 @@ def _recall_item(install_id, row):
         'degraded': degraded,
         'cards': [card for card in (row.get('cards') or ()) if isinstance(card, dict)],
         'prompt': {'sha256': str(prompt.get('sha256') or ''), 'chars': int(prompt.get('chars') or 0)},
+        'editRequestId': edit_request_id(row.get('request_id')) if row.get('event') == 'recall.edit' else None,
         'timings': {key: row.get(key) for key in (
             'pinMs', 'lexicalMs', 'stillCurrentMs', 'checkoutMs',
             'queryEmbeddingMs', 'semanticMs', 'selectorResidentSeconds')},
@@ -740,6 +749,18 @@ def install_recalls(install_id, *, hours=None, limit=100, outcome=None, host=Non
     rows.sort(key=lambda row: str(row.get('ts') or ''), reverse=True)
     return {'installId': install_id, 'hours': hours, 'total': len(rows),
             'items': [_recall_item(install_id, row) for row in rows[:limit]]}
+
+
+def install_edit_case(install_id, request_id, *, home=None):
+    from memvane.learning import api as learning
+
+    if edit_request_id(request_id) is None:
+        raise TargetError('edit_request_id_invalid', 400)
+    target = _install(install_id, home)
+    try:
+        return learning.inspect_project(target['targetRoot'], edit_request_id=request_id, home=home)
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
+        raise TargetError('edit_input_unavailable', 503) from None
 
 
 def install_errors(install_id, *, hours=None, details=False, home=None, now=None, limit=200):
