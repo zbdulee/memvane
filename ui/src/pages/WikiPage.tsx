@@ -18,6 +18,7 @@ import type {
 } from '../api/types';
 import {Badge} from '../components/Badge';
 import {SafeMarkdown, cardHash} from '../components/SafeMarkdown';
+import {routeHash} from '../router';
 import {formatClock, formatCount, formatRelative, safeText} from '../text';
 
 export interface WikiListQuery {
@@ -368,6 +369,7 @@ export function WikiPage({selected, loadList, loadCard, loadSource}: WikiPagePro
   const [sourcePath, setSourcePath] = useState<string | null>(null);
   const [source, setSource] = useState<Load<WikiSourceResponse>>({state: 'idle'});
   const activeCard = useCardParam(targetId);
+  const fromRecall = new URLSearchParams(window.location.hash.split('?', 2)[1]).get('from') === 'recall';
   const detailRef = useRef<HTMLDivElement | null>(null);
   const listRequest = useRef(0);
   const cardRequest = useRef(0);
@@ -542,7 +544,12 @@ export function WikiPage({selected, loadList, loadCard, loadSource}: WikiPagePro
               <div>
                 <div class="card-title mono">{safeText(activeCard)}</div>
               </div>
-              <button type="button" class="btn btn-sm" onClick={() => openCard(targetId, null)}>닫기</button>
+              <div class="cell-badges">
+                {fromRecall
+                  ? <a class="btn btn-sm" href={routeHash({tab: 'recall', target: targetId})}>← Recall로 돌아가기</a>
+                  : null}
+                <button type="button" class="btn btn-sm" onClick={() => openCard(targetId, null)}>닫기</button>
+              </div>
             </div>
             {detail.state === 'loading' || detail.state === 'idle' ? <div class="muted">불러오는 중…</div> : null}
             {detail.state === 'failed' ? <div class="inline-error text-red">{safeText(detail.message)}</div> : null}

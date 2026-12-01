@@ -115,7 +115,7 @@ const STAGES: readonly {key: keyof RecallStageTimings; label: string; color: str
   {key: 'checkoutMs', label: 'checkout', color: 'var(--amber)'},
   {key: 'queryEmbeddingMs', label: 'queryEmbedding', color: 'var(--purple)'},
   {key: 'semanticMs', label: 'semantic', color: 'var(--red)'},
-  {key: 'selectorResidentSeconds', label: 'selectorResident', color: 'var(--border-strong)', seconds: true},
+  {key: 'selectorResidentSeconds', label: 'selectorResident', color: 'var(--recall-selector)', seconds: true},
 ];
 
 function LatencyBar({timings, totalMs}: {timings: RecallStageTimings; totalMs: number | null}) {
@@ -130,22 +130,22 @@ function LatencyBar({timings, totalMs}: {timings: RecallStageTimings; totalMs: n
   // Time the stages do not account for (hook start-up, I/O, rendering) as its own segment.
   const rest = totalMs === null ? 0 : totalMs - staged;
   if (rest >= 1) parts.push({id: 'overhead', label: '기타/오버헤드', color: 'var(--text-secondary)', ms: rest});
-  const summary = parts.map(part => `${part.label} ${formatMs(part.ms)}`).join(' · ');
   return (
-    <div ref={styled({display: 'flex', 'flex-direction': 'column', gap: '3px', 'min-width': '180px'})}>
-      <div
-        role="img"
-        aria-label={summary}
-        title={summary}
-        ref={styled({display: 'flex', height: '8px', width: '100%', 'border-radius': '4px', overflow: 'hidden',
-          background: 'var(--bg-surface-2)', border: '1px solid var(--border)'})}
-      >
+    <div class="recall-latency">
+      <div class="recall-latency-bar" aria-hidden="true">
         {parts.map(part => (
           <span key={part.id} title={`${part.label} ${formatMs(part.ms)}`}
-            ref={styled({width: `${((part.ms / scale) * 100).toFixed(2)}%`, background: part.color, height: '100%'})} />
+            ref={styled({width: `${((part.ms / scale) * 100).toFixed(2)}%`, background: part.color})} />
         ))}
       </div>
-      <div class="mono muted" ref={styled({'font-size': '10.5px'})}>{summary}</div>
+      <dl class="recall-latency-legend" aria-label="단계별 소요 시간">
+        {parts.map(part => (
+          <div key={part.id}>
+            <dt><span aria-hidden="true" ref={styled({background: part.color})} />{part.label}</dt>
+            <dd class="mono">{formatMs(part.ms)}</dd>
+          </div>
+        ))}
+      </dl>
     </div>
   );
 }
@@ -153,6 +153,8 @@ function LatencyBar({timings, totalMs}: {timings: RecallStageTimings; totalMs: n
 // ---------------------------------------------------------------- timeline
 
 function TimelineRow({item, onOpenCard}: {item: RecallEventItem; onOpenCard: (path: string) => void}) {
+  const edit = item.event === 'recall.edit';
+  const hash = safeText(item.prompt.sha256);
   return (
     <tr>
       <td class="nowrap">
@@ -162,7 +164,7 @@ function TimelineRow({item, onOpenCard}: {item: RecallEventItem; onOpenCard: (pa
       <td>
         <div class="cell-badges">
           <Badge tone="muted">{item.host}</Badge>
-          {item.event === 'recall.edit' ? <Badge tone="purple" mono>edit</Badge> : null}
+          <Badge tone={edit ? "purple" : "muted"}>{edit ? "파일 편집" : "프롬프트"}</Badge>
         </div>
       </td>
       <td>
@@ -183,12 +185,16 @@ function TimelineRow({item, onOpenCard}: {item: RecallEventItem; onOpenCard: (pa
         </div>
       </td>
       <td>
+        <div class="recall-latency-total"><span class="muted">전체</span> <strong class="mono">{formatMs(item.totalMs)}</strong></div>
         <LatencyBar timings={item.timings} totalMs={item.totalMs} />
-        <div class="cell-sub mono">total {formatMs(item.totalMs)}</div>
       </td>
       <td class="mono">
-        <div title={safeText(item.prompt.sha256)}>{safeText(item.prompt.sha256.slice(0, 12)) || '—'}</div>
-        <div class="cell-sub">{formatCount(item.prompt.chars)}자</div>
+        {hash.length === 0 ? <span class="muted">—</span> : (
+          <>
+            <div>{formatCount(item.prompt.chars)}자</div>
+            <div class="cell-sub" title={`입력 식별용 SHA-256 ${hash}`}>{hash.slice(0, 12)}</div>
+          </>
+        )}
       </td>
       <td>
         {item.cards.length === 0
