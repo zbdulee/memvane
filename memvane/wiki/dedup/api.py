@@ -37,3 +37,8 @@ def run(cwd):
 def log(message):
     from memvane.wiki.dedup.wiki_dedup_scan import log as implementation
     return implementation(message)
+
+
+def review(cwd, *, deadline, local_pairs):
+    from memvane.wiki.dedup.wiki_dedup_review import run as implementation
+    return implementation(cwd, deadline=deadline, local_pairs=local_pairs)

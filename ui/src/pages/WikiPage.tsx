@@ -68,7 +68,7 @@ const LEDGER_LABELS: readonly {key: keyof WikiLedgerSummary; label: string; filt
   {key: 'verifyJobs', label: '검수 대기', filter: 'pending', hint: '누르면 검수·교체 대기 카드만 봅니다.'},
   {key: 'publishTxns', label: '게시 진행', filter: null, hint: '게시 중인 트랜잭션입니다. 끝나면 목록에 반영됩니다.'},
   {key: 'refreshEvents', label: '원문 변경 대기', filter: 'stale', hint: '누르면 원문과 어긋난 카드만 봅니다.'},
-  {key: 'dedupPairs', label: '중복 후보', filter: null, hint: '중복 후보 쌍은 "위키 중복 정리해줘" 요청(wiki-dedup)으로 정리합니다. 목록 필터는 없습니다.'},
+  {key: 'dedupPairs', label: '중복 후보', filter: null, hint: '중복 후보 쌍은 백그라운드에서 검토하고 병합합니다.'},
 ];
 
 const WIDE_LAYOUT = '(min-width: 1200px)';

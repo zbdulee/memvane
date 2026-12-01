@@ -822,7 +822,8 @@ def main() -> int:
     # It logs to its own file and never changes this exit code or output.
     try:
         from memvane.wiki.dedup import api as wiki_dedup_scan
-        wiki_dedup_scan.run(args.cwd)
+        if result is not None and not result.get('gitOperation') and result.get('route') != 'worktree':
+            wiki_dedup_scan.run(args.cwd)
     except Exception as exc:
         try:
             from memvane.wiki.dedup import api as wiki_dedup_scan

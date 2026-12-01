@@ -6,10 +6,9 @@ first), applies one action to the row at --index, and marks that row done
 when the action applied. Never touches rows other than the one resolved
 this run.
 
-This script's `merge` action DELETES a file. The caller (the
-wiki-dedup-resolver subagent) has already folded any unique content into the
-page it is keeping via its own Edit tool before invoking this CLI. Before the
-delete, the CLI moves the deleted card's canonicalKey, title and aliases into
+Automatic resolution folds the duplicate body into the keeper first. The
+internal CLI expects that its caller has folded the unique content. Before
+removing a duplicate, both paths move its canonicalKey, title and aliases into
 the keeper's aliases and its sources into the keeper's sources, so a later
 compile of the deleted card's source resolves to the keeper. When that move
 fails or a moved label already names a third card, nothing is deleted.
@@ -28,6 +27,7 @@ from memvane.wiki.workspace import api as cp
 from memvane.settings import api as project_dir, types as project_types
 from memvane.settings import api as qmd_config
 from memvane.wiki.workspace import api as workspace_files
+from memvane.kernel.atomic_rename import rename_noreplace
 from memvane.kernel.paths import safe_managed_dir
 from contextlib import nullcontext
 import hashlib
@@ -46,7 +46,7 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
-def record_skip(root: Path, wiki_root: Path, compile_dir: Path, entry: dict) -> bool:
+def record_skip(root: Path, wiki_root: Path, compile_dir: Path, entry: dict, *, reviewed=None) -> bool:
     """Record the skip judgment as a ``dedup`` suppression so the scanner does
     not re-queue this pair while both bodies are unchanged.
 
@@ -68,6 +68,9 @@ def record_skip(root: Path, wiki_root: Path, compile_dir: Path, entry: dict) -> 
         return False
     texts: dict[str, str] = {}
     for rel in (page_a, page_b):
+        if reviewed is not None:
+            texts[rel] = reviewed[rel][1]
+            continue
         target = (wiki_root / rel).resolve()
         try:
             target.relative_to(wiki_root)
@@ -121,17 +124,18 @@ def record_recovery(compile_dir: Path, delete_rel: str, paired_with: str, conten
     return path
 
 
-def keeper_over_budget(root: Path, wiki_root: Path, keeper_rel) -> dict | None:
+def keeper_over_budget(root: Path, wiki_root: Path, keeper_rel, *, text=None) -> dict | None:
     """The keeper's budget measurement when its body is over the card budget, else None."""
     from memvane.learning.api import measure_card, selector_tokenizers
     if not isinstance(keeper_rel, str):
         return None
     keeper = (wiki_root / keeper_rel).resolve()
-    try:
-        keeper.relative_to(wiki_root)
-        text = keeper.read_text(encoding="utf-8")
-    except (ValueError, OSError, UnicodeError):
-        return None
+    if text is None:
+        try:
+            keeper.relative_to(wiki_root)
+            text = keeper.read_text(encoding="utf-8")
+        except (ValueError, OSError, UnicodeError):
+            return None
     tokenizer = None
     try:
         found = qmd_config.find_project_config(str(root))
@@ -180,7 +184,8 @@ def _label_owners(wiki_root: Path, keys: set[str]) -> set[Path]:
     return owners
 
 
-def transfer_labels(root: Path, wiki_root: Path, keeper_rel: str, loser: Path, loser_text: str) -> str | None:
+def transfer_labels(root: Path, wiki_root: Path, keeper_rel: str, loser: Path, loser_text: str,
+                    *, expected_text=None, folded_body="") -> str | None:
     """Move the loser's identity labels and sources into the keeper; None on success.
 
     Runs under the card locks the caller holds. The keeper is rewritten through
@@ -194,6 +199,8 @@ def transfer_labels(root: Path, wiki_root: Path, keeper_rel: str, loser: Path, l
         text = raw.decode('utf-8')
     except (ValueError, OSError, UnicodeError):
         return 'keeper_unreadable'
+    if expected_text is not None and text != expected_text:
+        return 'card_changed'
     # A page without frontmatter has no labels or sources; one whose frontmatter
     # does not parse cannot be read safely and refuses the merge.
     meta_a, ok_a = parse_frontmatter(text) if FRONTMATTER_RE.match(text) else ({}, True)
@@ -228,11 +235,15 @@ def transfer_labels(root: Path, wiki_root: Path, keeper_rel: str, loser: Path, l
     if added:
         kept = [entry for entry in sources_a if entry != UNKNOWN_SOURCE]
         blocks['sources'] = kept + added
-    if not blocks:
+    if not blocks and not folded_body:
         return None
     if not FRONTMATTER_RE.match(text):
-        return 'keeper_frontmatter_missing'
-    rewritten = cards.render_frontmatter_fields(text, {'updated': datetime.now(timezone.utc).date()}, blocks)
+        if expected_text is None:
+            return 'keeper_frontmatter_missing'
+        text = '---\n' + f'title: {cards.dump(keeper.stem)}\n' + '---\n\n' + text
+    rewritten = cards.render_frontmatter_fields(
+        text + folded_body + '\n' if folded_body else text,
+        {'updated': datetime.now(timezone.utc).date()}, blocks)
     if rewritten is None or not parse_frontmatter(rewritten)[1]:
         return 'label_transfer_failed'
     from memvane.wiki.pipeline import api as pipeline
@@ -244,6 +255,58 @@ def transfer_labels(root: Path, wiki_root: Path, keeper_rel: str, loser: Path, l
         # 1번 기준: 이름표를 옮기지 못하면 loser를 지우지 않는다(원장 busy 포함).
         return 'label_transfer_failed'
     return None if outcome.state == 'published' else 'label_transfer_failed'
+
+
+def would_lose_verified_card(keeper_text, loser_text, folded):
+    def verified(text):
+        meta, ok = parse_frontmatter(text)
+        digest = meta.get('verifiedBodyHash')
+        return ok and meta.get('status') == 'verified' and digest and digest == cards.card_body_hash(text)
+
+    # Folding more text invalidates a verdict bound to the old body. Keep
+    # currently searchable cards until there is a verified replacement.
+    keep_verified, lose_verified = verified(keeper_text), verified(loser_text)
+    return bool((folded and (keep_verified or lose_verified)) or (lose_verified and not keep_verified))
+
+
+def card_snapshot(wiki_root: Path, rel: str) -> tuple[int, str] | None:
+    path = wiki_root / rel
+    try:
+        if not path.is_relative_to(wiki_root) or path.resolve() != path or path.suffix != '.md':
+            return None
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as handle:
+            stamp = os.fstat(handle.fileno())
+            if not stat.S_ISREG(stamp.st_mode) or stamp.st_nlink != 1:
+                return None
+            data = handle.read(128 * 1024 + 1)
+        if len(data) > 128 * 1024:
+            return None
+        return stamp.st_ino, data.decode('utf-8')
+    except (OSError, UnicodeError, ValueError):
+        return None
+
+
+def archive_reviewed_card(target: Path, archive: Path, expected: tuple[int, str]) -> bool:
+    # Move the real file, preserving even an edit made between validation and
+    # rename. Restore a changed file unless an editor has filled its old path.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = os.open(target.parent, flags)
+    try:
+        backup = os.open(archive.parent, flags)
+        try:
+            rename_noreplace(parent, target.name, archive.name, target_parent_fd=backup)
+            if card_snapshot(archive.parent, archive.name) == expected:
+                return True
+            try:
+                rename_noreplace(backup, archive.name, target.name, target_parent_fd=parent)
+            except FileExistsError:
+                pass  # Both versions remain available.
+            return False
+        finally:
+            os.close(backup)
+    finally:
+        os.close(parent)
 
 
 def pair_missing(wiki_root: Path, entry: dict) -> bool:
@@ -261,27 +324,33 @@ def pair_missing(wiki_root: Path, entry: dict) -> bool:
     return False
 
 
-def resolve_entry(root: Path, wiki_root: Path, compile_dir: Path, entry: dict, action: str, delete_rel: str | None, *, laya_bound=None) -> dict:
+def resolve_entry(root: Path, wiki_root: Path, compile_dir: Path, entry: dict, action: str, delete_rel: str | None, *, laya_bound=None, reviewed=None) -> dict:
     # Match compiler/verifier/retirement lock order. Queueing a wake performs
     # journal proof checks, so do it only after both card locks are released.
     with cp.card_write_lock(root), workspace_files.mutation_lock(root):
         if laya_bound is not None:
             wiki_selected_laya.recheck(laya_bound)
         result = _resolve_entry_locked(root, wiki_root, compile_dir, entry, action,
-                                       delete_rel, laya_bound=laya_bound)
+                                       delete_rel, laya_bound=laya_bound, reviewed=reviewed)
     sync_needed = result.pop('_syncAfterMutation', False)
     if laya_bound is not None and sync_needed:
         wiki_selected_laya.request_sync(root, laya_bound)
     return result
 
 
-def _resolve_entry_locked(root: Path, wiki_root: Path, compile_dir: Path, entry: dict, action: str, delete_rel: str | None, *, laya_bound=None) -> dict:
+def _resolve_entry_locked(root: Path, wiki_root: Path, compile_dir: Path, entry: dict, action: str, delete_rel: str | None, *, laya_bound=None, reviewed=None) -> dict:
     page_a = entry.get("pageA")
     page_b = entry.get("pageB")
     valid_choices = {p for p in (page_a, page_b) if isinstance(p, str)}
 
+    if reviewed is not None and laya_bound is None:
+        return {"action": "rejected", "reason": "selected_route_required"}
+    if reviewed is not None and any(
+            card_snapshot(wiki_root, rel) != snapshot for rel, snapshot in reviewed.items()):
+        return {"action": "rejected", "reason": "card_changed"}
+
     if action == "skip":
-        recorded = record_skip(root, wiki_root, compile_dir, entry)
+        recorded = record_skip(root, wiki_root, compile_dir, entry, reviewed=reviewed)
         # A prior merge may have deleted the loser before its wake could be
         # queued. Stale pairs are retried as skips by the resolver agent.
         stale = laya_bound is not None and not recorded and pair_missing(wiki_root, entry)
@@ -301,11 +370,24 @@ def _resolve_entry_locked(root: Path, wiki_root: Path, compile_dir: Path, entry:
                     "_syncAfterMutation": laya_bound is not None}
 
         paired_with = page_b if delete_rel == page_a else page_a
-        refused = keeper_over_budget(root, wiki_root, paired_with)
+        folded = ""
+        expected_text = None
+        if reviewed is not None:
+            expected_text = reviewed[paired_with][1]
+            body = dedup_scan.extract_body_text(reviewed[delete_rel][1])
+            keeper_body = dedup_scan.extract_body_text(expected_text)
+            if body and ("\n" + body + "\n") not in ("\n" + keeper_body + "\n"):
+                folded = "\n\n## 병합된 카드 내용\n\n" + body
+            if would_lose_verified_card(expected_text, reviewed[delete_rel][1], folded):
+                recorded = record_skip(root, wiki_root, compile_dir, entry, reviewed=reviewed)
+                return {"action": "kept_separate", "reason": "verified_card_needs_review",
+                        "recorded": recorded}
+        refused = keeper_over_budget(root, wiki_root, paired_with,
+                                     text=expected_text + folded if folded else None)
         if refused is not None:
             # A keeper the local selector cannot score keeps the pair as two
             # cards: the loser stays, and the pair is recorded as skipped.
-            recorded = record_skip(root, wiki_root, compile_dir, entry)
+            recorded = record_skip(root, wiki_root, compile_dir, entry, reviewed=reviewed)
             from memvane.learning.api import emit_card_budget
             emit_card_budget(root, "merge_kept_separate", bound=laya_bound,
                              path=paired_with, reason=refused["reason"],
@@ -315,13 +397,17 @@ def _resolve_entry_locked(root: Path, wiki_root: Path, compile_dir: Path, entry:
                     "keeper": paired_with, "kept": delete_rel, "recorded": recorded,
                     "size": refused["size"], "budget": refused["budget"],
                     "method": refused["method"]}
-        content = target.read_text(encoding="utf-8")
-        refusal = transfer_labels(root, wiki_root, paired_with, target, content)
+        content = target.read_text(encoding="utf-8") if reviewed is None else reviewed[delete_rel][1]
+        refusal = transfer_labels(root, wiki_root, paired_with, target, content,
+                                  expected_text=expected_text, folded_body=folded)
         if refusal is not None:
             # 1번 기준: 이름표가 옮겨지지 않으면 지운 카드의 원문이 새 카드를 다시 만든다.
             return {"action": "rejected", "reason": refusal, "kept": delete_rel}
         if laya_bound is not None:
-            record_recovery(compile_dir, delete_rel, paired_with, content)
+            recovery = record_recovery(compile_dir, delete_rel, paired_with, content)
+        if reviewed is not None:
+            if not archive_reviewed_card(target, recovery.with_suffix('.md'), reviewed[delete_rel]):
+                return {"action": "rejected", "reason": "card_changed"}
         # Log row only (working-rules 3): no decision reads it.
         from memvane.wiki.pipeline import api as pipeline
         pipeline.audit_log(root, 'dedup_deleted').append({
@@ -332,7 +418,8 @@ def _resolve_entry_locked(root: Path, wiki_root: Path, compile_dir: Path, entry:
             "score": entry.get("score"),
             "resolvedAt": now_iso(),
         })
-        target.unlink()
+        if reviewed is None:
+            target.unlink()
         meta, _ = parse_frontmatter(content)
         title = str(meta.get("title") or Path(delete_rel).stem)
         workspace_files.append_activity(root, "deleted", target.relative_to(wiki_root).as_posix(),

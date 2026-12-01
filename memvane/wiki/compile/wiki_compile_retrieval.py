@@ -608,3 +608,47 @@ def matches(root, wiki, text, top_k, cap_chars, bound):
                     (os.fstat(current).st_dev, os.fstat(current).st_ino)):
                 raise ValueError('selected_wiki_root_changed')
         return result
+
+
+def local_duplicate_pairs(root, wiki, bound, deadline, accept):
+    """Find lexical candidates in local cards, including cards outside recall."""
+    pairs = []
+    with opened_directory(wiki) as wiki_fd, overlay(root, bound) as db:
+        refresh(db, wiki_fd, bound, wiki, min(deadline - 1, time.monotonic() + 3))
+        row = db.execute("SELECT value FROM state WHERE key='dedup_cursor'").fetchone()
+        cursor = row[0] if row else ''
+        paths = db.execute('SELECT path, sha FROM cards WHERE path > ? ORDER BY path LIMIT 50',
+                           (cursor,)).fetchall()
+        if not paths:
+            cursor = ''
+        for rel, sha in paths:
+            if time.monotonic() >= deadline or len(pairs) >= 10:
+                break
+            live = read_live(wiki_fd, rel) if sha else None
+            body = (meaningful(live[0]) if live and live[1] == sha and
+                    card_sources_allowed(live[0], bound[0]['recallSettings']['skipPaths']) else '')
+            if not body:
+                cursor = rel
+                continue
+            found = overlay_paths(db, body, deadline, (frozenset(), frozenset()), '')
+            if found is None:
+                break
+            cursor = rel
+            left = terms(body)
+            for other, other_sha in found:
+                if time.monotonic() >= deadline:
+                    break
+                if other == rel:
+                    continue
+                current = read_live(wiki_fd, other)
+                if (current is None or current[1] != other_sha
+                        or not card_sources_allowed(current[0], bound[0]['recallSettings']['skipPaths'])):
+                    continue
+                right = terms(meaningful(current[0]))
+                union = left | right
+                score = len(left & right) / len(union) if union else 0
+                if score >= 0.65 and accept(rel, live[0], other, current[0]):
+                    pairs.append({'pageA': rel, 'pageB': other, 'score': round(score, 6)})
+                    break
+        db.execute("INSERT OR REPLACE INTO state VALUES ('dedup_cursor', ?)", (cursor,))
+    return pairs

@@ -9,7 +9,7 @@
 ## 1. 배경 · 목표 · 비목표
 
 ### 1.1 배경
-MemVane은 현재 CLI/스킬(`logs`, `query`, `update`, `setup`, `wiki-compile`, `wiki-dedup`) 중심의 텍스트 인터페이스를 제공한다. 실제 운영·개발 과정에서는 다음 가시성과 탐색 한계가 존재한다([ROADMAP.md](ROADMAP.md) `1.0.x-8` 운영 가시성 및 recall 순위·학습 관측 요구).
+MemVane은 현재 CLI/스킬(`logs`, `query`, `update`, `setup`, `wiki-compile`) 중심의 텍스트 인터페이스를 제공한다. 실제 운영·개발 과정에서는 다음 가시성과 탐색 한계가 존재한다([ROADMAP.md](ROADMAP.md) `1.0.x-8` 운영 가시성 및 recall 순위·학습 관측 요구).
 
 - 백그라운드 sync, 초기 빌드, wiki backfill, 학습 유지보수(`learning.cycle`), resident 상태가 멈추거나 지연될 때 사용자가 로그 명령을 수동으로 조합해야 원인을 알 수 있다.
 - Recall 결과의 `lexical` vs `semantic` vs `selector` 단계별 순위 변화와 세션 중복 제외(`sessionExcluded`)를 한눈에 대조하기 어렵다.

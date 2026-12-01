@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 import re
 import subprocess
+import time
 
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.wiki.workspace.api import selected, recheck, queue_busy as _queue_busy, deferred_result
@@ -87,8 +88,17 @@ def _run(project: Path):
         lifecycle = None
     if lifecycle is not None:
         # Before the compile worker, so the rows it enqueues compile in this pass.
-        wiki_lifecycle_request.run_lifecycle(project)
+        from memvane.wiki.workspace.types import LIFECYCLE_SECONDS
+        deadline = time.monotonic() + LIFECYCLE_SECONDS - 5
+        lifecycle_result = wiki_lifecycle_request.run_lifecycle(project)
         recheck(bound)
+        if lifecycle_result.get('dedupEligible'):
+            from memvane.wiki.dedup import api as dedup
+            from memvane.wiki.compile.wiki_compile_retrieval import local_duplicate_pairs
+            try:
+                dedup.review(str(project), deadline=deadline, local_pairs=local_duplicate_pairs)
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                dedup.log(f'DEFER: existing card review ({type(exc).__name__})')
         idle = _compile_idle(project, source, verify, bound)
         if idle is None:
             return {'state': 'deferred', 'reason': 'compile_refresh_ledger_unavailable'}
