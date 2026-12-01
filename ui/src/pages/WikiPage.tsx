@@ -359,6 +359,17 @@ function SourceView({source, onClose}: {source: Load<WikiSourceResponse>; onClos
 
 // ---------------------------------------------------------------- page
 
+function WikiDetailActions({targetId, fromRecall}: {targetId: TargetId; fromRecall: boolean}) {
+  return (
+    <div class="cell-badges">
+      {fromRecall
+        ? <a class="btn btn-sm" href={routeHash({tab: 'recall', target: targetId})}>← Recall로 돌아가기</a>
+        : null}
+      <button type="button" class="btn btn-sm" onClick={() => openCard(targetId, null)}>닫기</button>
+    </div>
+  );
+}
+
 export function WikiPage({selected, loadList, loadCard, loadSource}: WikiPageProps) {
   const targetId = selected?.targetId ?? null;
   const [filter, setFilter] = useState<WikiListFilter>('all');
@@ -544,12 +555,7 @@ export function WikiPage({selected, loadList, loadCard, loadSource}: WikiPagePro
               <div>
                 <div class="card-title mono">{safeText(activeCard)}</div>
               </div>
-              <div class="cell-badges">
-                {fromRecall
-                  ? <a class="btn btn-sm" href={routeHash({tab: 'recall', target: targetId})}>← Recall로 돌아가기</a>
-                  : null}
-                <button type="button" class="btn btn-sm" onClick={() => openCard(targetId, null)}>닫기</button>
-              </div>
+              <WikiDetailActions targetId={targetId} fromRecall={fromRecall} />
             </div>
             {detail.state === 'loading' || detail.state === 'idle' ? <div class="muted">불러오는 중…</div> : null}
             {detail.state === 'failed' ? <div class="inline-error text-red">{safeText(detail.message)}</div> : null}
