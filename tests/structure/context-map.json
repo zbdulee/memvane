@@ -1680,6 +1680,16 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/wiki/engines/model_catalog.py": {
+      "context": "wiki/engines",
+      "layer": "adapter",
+      "pinned": false
+    },
+    "memvane/wiki/engines/user_settings.py": {
+      "context": "wiki/engines",
+      "layer": "adapter",
+      "pinned": false
+    },
     "memvane/wiki/engines/extractors/__init__.py": {
       "context": "wiki/engines",
       "layer": "adapter",

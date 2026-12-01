@@ -17,6 +17,9 @@ import type {
   TargetId,
   UiPreferences,
   WikiCardDetail,
+  WikiExtractorCli,
+  WikiExtractorModelCatalog,
+  WikiExtractorSettings,
   WikiListFilter,
   WikiListResponse,
   WikiSourceResponse,
@@ -165,6 +168,22 @@ export function getOverview(): Promise<OverviewResponse> {
 
 export function reconcileOverview(): Promise<OverviewResponse> {
   return postJson<OverviewResponse>('/api/overview/reconcile', {});
+}
+
+export function openWikiExtractorSettings(): Promise<{opened: boolean; path: string}> {
+  return postJson('/api/wiki-extractor-settings/open', {});
+}
+
+export function setWikiExtractorCli(cli: WikiExtractorSettings['cli']): Promise<{cli: WikiExtractorSettings['cli']}> {
+  return postJson('/api/wiki-extractor-settings/cli', {cli});
+}
+
+export function getWikiExtractorModels(cli: WikiExtractorCli, signal: AbortSignal): Promise<WikiExtractorModelCatalog> {
+  return requestJson(`/api/wiki-extractor-settings/models?${new URLSearchParams({cli})}`, {signal});
+}
+
+export function setWikiExtractorModel(cli: WikiExtractorCli, model: string | null): Promise<{cli: WikiExtractorCli; model: string | null}> {
+  return postJson('/api/wiki-extractor-settings/model', {cli, model});
 }
 
 export function getInstallErrors(installId: InstallId, opts: {details: boolean; hours?: number}): Promise<ErrorsResponse> {

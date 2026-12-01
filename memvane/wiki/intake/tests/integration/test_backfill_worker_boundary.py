@@ -46,7 +46,7 @@ class BackfillWorkerBoundary(FixtureCase):
         fake.chmod(0o700)
         root = Path(__file__).resolve().parents[5]
         env = {**os.environ, 'QMD_ENGINE': 'codex', 'FIXTURE_MARKER': str(marker),
-               'QMD_EXTRACTOR_CODEX_BIN': str(fake), 'QMD_FORCE_DEAD_PIDS': '99999999'}
+               'MEMVANE_EXTRACTOR_CODEX_BIN': str(fake), 'QMD_FORCE_DEAD_PIDS': '99999999'}
         child = subprocess.run([sys.executable, '-B', str(root / 'entry/run.py'),
                                 'wiki-compile-worker', '--cwd', str(project.root), '--json', '--flush-all'],
                                cwd=str(project.root), env=env, capture_output=True, text=True, timeout=90)
@@ -93,7 +93,7 @@ class BackfillWorkerBoundary(FixtureCase):
         fake.chmod(0o700)
         root = Path(__file__).resolve().parents[5]
         env = {**os.environ, 'QMD_ENGINE': 'codex', 'FIXTURE_MARKER': str(marker),
-               'QMD_EXTRACTOR_CODEX_BIN': str(fake)}
+               'MEMVANE_EXTRACTOR_CODEX_BIN': str(fake)}
         child = subprocess.run([sys.executable, '-B', str(root / 'entry/run.py'),
                                 'wiki-compile-worker', '--cwd', str(project.root), '--json', '--flush-all'],
                                cwd=str(project.root), env=env, capture_output=True, text=True, timeout=90)
@@ -122,8 +122,8 @@ class BackfillWorkerBoundary(FixtureCase):
         fake.chmod(0o700)
         root = Path(__file__).resolve().parents[5]
         env = {**os.environ, 'QMD_ENGINE': 'codex', 'FIXTURE_MARKER': str(marker),
-               'QMD_EXTRACTOR_CODEX_BIN': str(fake), 'QMD_EXTRACTOR_CLAUDE_BIN': str(fake),
-               'QMD_EXTRACTOR_HERMES_BIN': str(fake)}
+               'MEMVANE_EXTRACTOR_CODEX_BIN': str(fake), 'MEMVANE_EXTRACTOR_CLAUDE_BIN': str(fake),
+               'MEMVANE_EXTRACTOR_HERMES_BIN': str(fake)}
         child = subprocess.run([sys.executable, '-B', str(root / 'entry/run.py'),
                                 'wiki-compile-worker', '--cwd', str(project.root), '--json', '--flush-all'],
                                cwd=str(project.root), env=env, capture_output=True, text=True, timeout=90)
@@ -156,8 +156,8 @@ class BackfillWorkerBoundary(FixtureCase):
         fake.chmod(0o700)
         root = Path(__file__).resolve().parents[5]
         env = {**os.environ, 'QMD_ENGINE': 'codex', 'FIXTURE_MARKER': str(marker),
-               'QMD_EXTRACTOR_CODEX_BIN': str(fake), 'QMD_EXTRACTOR_CLAUDE_BIN': str(fake),
-               'QMD_EXTRACTOR_HERMES_BIN': str(fake)}
+               'MEMVANE_EXTRACTOR_CODEX_BIN': str(fake), 'MEMVANE_EXTRACTOR_CLAUDE_BIN': str(fake),
+               'MEMVANE_EXTRACTOR_HERMES_BIN': str(fake)}
         for field in ('installId', 'scopeId', 'storeIncarnation'):
             with self.subTest(field=field):
                 changed = copy.deepcopy(job)
@@ -196,8 +196,8 @@ class BackfillWorkerBoundary(FixtureCase):
             scripts[engine] = str(fake)
         root = Path(__file__).resolve().parents[5]
         env = {**os.environ, 'QMD_ENGINE': 'codex', 'FIXTURE_CALLS': str(calls),
-               'QMD_EXTRACTOR_CODEX_BIN': scripts['codex'], 'QMD_EXTRACTOR_CLAUDE_BIN': scripts['claude'],
-               'QMD_EXTRACTOR_HERMES_BIN': scripts['hermes']}
+               'MEMVANE_EXTRACTOR_CODEX_BIN': scripts['codex'], 'MEMVANE_EXTRACTOR_CLAUDE_BIN': scripts['claude'],
+               'MEMVANE_EXTRACTOR_HERMES_BIN': scripts['hermes']}
         child = subprocess.run([sys.executable, '-B', str(root / 'entry/run.py'),
                                 'wiki-compile-worker', '--cwd', str(project.root), '--json', '--flush-all'],
                                cwd=str(project.root), env=env, capture_output=True, text=True, timeout=90)
@@ -234,8 +234,8 @@ class BackfillWorkerBoundary(FixtureCase):
             scripts[engine] = str(fake)
         root = Path(__file__).resolve().parents[5]
         env = {**os.environ, 'QMD_ENGINE': '', 'FIXTURE_CALLS': str(calls),
-               'QMD_EXTRACTOR_CODEX_BIN': scripts['codex'], 'QMD_EXTRACTOR_CLAUDE_BIN': scripts['claude'],
-               'QMD_EXTRACTOR_HERMES_BIN': scripts['hermes']}
+               'MEMVANE_EXTRACTOR_CODEX_BIN': scripts['codex'], 'MEMVANE_EXTRACTOR_CLAUDE_BIN': scripts['claude'],
+               'MEMVANE_EXTRACTOR_HERMES_BIN': scripts['hermes']}
         child = subprocess.run([sys.executable, '-B', str(root / 'entry/run.py'),
                                 'wiki-compile-worker', '--cwd', str(project.root), '--json', '--flush-all'],
                                cwd=str(project.root), env=env, capture_output=True, text=True, timeout=90)
@@ -277,8 +277,8 @@ class BackfillWorkerBoundary(FixtureCase):
             scripts[engine] = str(fake)
         root = Path(__file__).resolve().parents[5]
         env = {**os.environ, 'QMD_ENGINE': '', 'FIXTURE_CALLS': str(calls),
-               'QMD_EXTRACTOR_CODEX_BIN': scripts['codex'], 'QMD_EXTRACTOR_CLAUDE_BIN': scripts['claude'],
-               'QMD_EXTRACTOR_HERMES_BIN': scripts['hermes']}
+               'MEMVANE_EXTRACTOR_CODEX_BIN': scripts['codex'], 'MEMVANE_EXTRACTOR_CLAUDE_BIN': scripts['claude'],
+               'MEMVANE_EXTRACTOR_HERMES_BIN': scripts['hermes']}
         child = subprocess.run([sys.executable, '-B', str(root / 'entry/run.py'),
                                 'wiki-compile-worker', '--cwd', str(project.root), '--json', '--flush-all'],
                                cwd=str(project.root), env=env, capture_output=True, text=True, timeout=90)
@@ -313,8 +313,8 @@ class BackfillWorkerBoundary(FixtureCase):
             scripts[engine] = str(fake)
         root = Path(__file__).resolve().parents[5]
         env = {**os.environ, 'QMD_ENGINE': '', 'FIXTURE_CALLS': str(calls),
-               'QMD_EXTRACTOR_CODEX_BIN': scripts['codex'], 'QMD_EXTRACTOR_CLAUDE_BIN': scripts['claude'],
-               'QMD_EXTRACTOR_HERMES_BIN': scripts['hermes']}
+               'MEMVANE_EXTRACTOR_CODEX_BIN': scripts['codex'], 'MEMVANE_EXTRACTOR_CLAUDE_BIN': scripts['claude'],
+               'MEMVANE_EXTRACTOR_HERMES_BIN': scripts['hermes']}
         child = subprocess.run([sys.executable, '-B', str(root / 'entry/run.py'),
                                 'wiki-compile-worker', '--cwd', str(project.root), '--json', '--flush-all'],
                                cwd=str(project.root), env=env, capture_output=True, text=True, timeout=90)
@@ -351,8 +351,8 @@ class BackfillWorkerBoundary(FixtureCase):
             scripts[engine] = str(fake)
         root = Path(__file__).resolve().parents[5]
         env = {**os.environ, 'QMD_ENGINE': '', 'FIXTURE_CALLS': str(calls),
-               'QMD_EXTRACTOR_CODEX_BIN': scripts['codex'], 'QMD_EXTRACTOR_CLAUDE_BIN': scripts['claude'],
-               'QMD_EXTRACTOR_HERMES_BIN': scripts['hermes']}
+               'MEMVANE_EXTRACTOR_CODEX_BIN': scripts['codex'], 'MEMVANE_EXTRACTOR_CLAUDE_BIN': scripts['claude'],
+               'MEMVANE_EXTRACTOR_HERMES_BIN': scripts['hermes']}
         command = [sys.executable, '-B', str(root / 'entry/run.py'),
                    'wiki-compile-worker', '--cwd', str(project.root), '--json', '--flush-all']
         child = subprocess.run(command, cwd=str(project.root), env=env, capture_output=True, text=True, timeout=90)
@@ -414,8 +414,8 @@ class BackfillWorkerBoundary(FixtureCase):
                     scripts[engine] = str(fake)
                 root = Path(__file__).resolve().parents[5]
                 env = {**os.environ, 'QMD_ENGINE': '', 'FIXTURE_CALLS': str(calls),
-                       'QMD_EXTRACTOR_CODEX_BIN': scripts['codex'], 'QMD_EXTRACTOR_CLAUDE_BIN': scripts['claude'],
-                       'QMD_EXTRACTOR_HERMES_BIN': scripts['hermes']}
+                       'MEMVANE_EXTRACTOR_CODEX_BIN': scripts['codex'], 'MEMVANE_EXTRACTOR_CLAUDE_BIN': scripts['claude'],
+                       'MEMVANE_EXTRACTOR_HERMES_BIN': scripts['hermes']}
                 command = [sys.executable, '-B', str(root / 'entry/run.py'),
                            'wiki-compile-worker', '--cwd', str(project.root), '--json', '--flush-all']
                 first = subprocess.run(command, cwd=str(project.root), env=env,

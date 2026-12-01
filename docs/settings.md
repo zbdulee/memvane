@@ -31,7 +31,26 @@
 
 `diagnostics.enabled`가 `true`일 때 상세 진단을 허용합니다. 기본값은 꺼짐입니다. 상세 진단에는 예외 메시지와 자식 프로세스 stderr가 포함될 수 있으며 설치별 비공개 이벤트 로그에 저장합니다.
 
-프로젝트 루트가 raw 원천이고 `.memvane/wiki`가 wiki 원천입니다. 검색 색인에는 위키 카드만 게시합니다. 원문은 카드 생성과 출처·최신성 확인에 쓰입니다. 카드 생성·검증의 동작과 한도는 플러그인 기본값으로 정합니다. 기본 예산에서 한 run의 유료 호출 최악 상한은 최대 141회이며, 검증 backlog의 기아 방지 예약 한 번을 포함합니다.
+프로젝트 루트가 raw 원천이고 `.memvane/wiki`가 wiki 원천입니다. 검색 색인에는 위키 카드만 게시합니다. 원문은 카드 생성과 출처·최신성 확인에 쓰입니다. 카드 생성·검증에는 플러그인의 기본 호출 예산이 적용됩니다. 기본 예산에서 한 run의 유료 호출 최악 상한은 최대 141회이며, 검증 backlog의 기아 방지 예약 한 번을 포함합니다.
+
+### 위키 모델과 effort
+
+대시보드의 **위키 모델 설정**은 모든 프로젝트에 적용되는 값입니다. **설정 열기**는 `~/.config/memvane/extractor-settings.json`을 기본 편집기로 엽니다. `XDG_CONFIG_HOME`이 지정된 계정은 그 아래 `memvane/extractor-settings.json`을 씁니다. 파일이 없으면 빈 설정을 만들어 엽니다.
+
+```json
+{
+  "cli": "host",
+  "models": {"claude": "claude-haiku-5-5", "codex": "gpt-6-luna", "hermes": null},
+  "reasoningEffort": {
+    "claude": {"generation": "low", "verify": "low", "semanticDedup": "medium"},
+    "codex": {"generation": "low", "verify": "low", "semanticDedup": "medium"}
+  }
+}
+```
+
+예시에 나온 값이 기본값입니다. 파일 또는 항목을 생략하면 기본값을 사용합니다. 변경한 값은 다음 위키 모델 호출부터 적용됩니다. Hermes 기본값은 Hermes 실행 경로의 기본 모델입니다. Hermes 모델을 지정할 때는 `공급자:모델ID`를 사용합니다. effort에는 `low`, `medium`, `high`, `xhigh`를 적을 수 있습니다. 설정값은 이 파일에 저장됩니다.
+
+**위키 생성·검수 CLI**에서 호스트 따라가기, Claude, Codex, Hermes를 선택할 수 있습니다. 호스트 따라가기는 작업을 등록한 호스트를 사용합니다. 특정 CLI를 고르면 아래에 해당 CLI가 제시하는 모델 목록이 표시됩니다. 모델 목록은 CLI나 공급자의 캐시를 사용할 수 있으며, Hermes는 격리 실행에서 지정 가능한 인증된 공급자의 모델을 표시합니다. 새 카드 생성은 설정에 지정한 CLI가 수행하고, 검수는 카드에 기록된 생성 CLI가 맡습니다.
 
 선택된 route는 설정에서 유도한 프로젝트·collection·wiki 루트 identity를 묶습니다. `name` 변경으로 identity가 달라지면 route가 거절됩니다. `skipPaths` 변경은 다음 sync가 게시하는 색인에 반영되며, 필요한 reader 재봉인이 끝날 때까지 recall은 컨텍스트 없이 끝날 수 있습니다.
 

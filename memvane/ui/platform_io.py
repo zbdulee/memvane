@@ -274,3 +274,16 @@ def open_browser(url):
     except Exception:  # noqa: BLE001 - any opener failure falls back to the manual URL
         return False, 'open_failed'
     return (True, None) if opened else (False, 'open_failed')
+
+
+def open_text_file(path):
+    """Hand a server-selected local file to the system opener."""
+    if browser_blocker():
+        return False
+    argv = ['/usr/bin/open', '-t'] if sys.platform == 'darwin' else ['xdg-open']
+    try:
+        result = subprocess.run([*argv, str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=5, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0

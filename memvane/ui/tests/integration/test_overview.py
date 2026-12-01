@@ -71,6 +71,21 @@ class OverviewTests(FixtureCase):
         self.assertEqual((main['targetId'], main['kind'], main['branch'], main['displayRoot']),
                          (self.id, 'main', 'main', str(self.project.root)))
         self.assertEqual((main['cards']['verified'], main['cards']['generated']), (1, 1))
+        self.assertIsNone(view['wikiExtractor']['models']['codex'])
+        self.assertEqual(view['wikiExtractor']['defaultModels']['codex'], 'gpt-6-luna')
+        self.assertEqual(view['wikiExtractor']['reasoningEffort']['claude']['verify'], 'low')
+        self.assertEqual(view['wikiExtractor']['cli'], 'host')
+        self.assertFalse(view['wikiExtractor']['exists'])
+        extractor_settings = Path(view['wikiExtractor']['path'])
+        extractor_settings.parent.mkdir(parents=True, exist_ok=True)
+        extractor_settings.write_text(json.dumps({
+            'models': {'codex': 'gpt-6.2-sol', 'claude': '--bad-option'},
+            'reasoningEffort': {'codex': {'verify': 'high'}},
+        }), encoding='utf-8')
+        updated = read_adapters.overview(home=self.home)['wikiExtractor']
+        self.assertEqual(updated['models'], {'codex': 'gpt-6.2-sol', 'claude': None, 'hermes': None})
+        self.assertEqual(updated['reasoningEffort']['codex']['verify'], 'high')
+        self.assertEqual(updated['reasoningEffort']['claude']['verify'], 'low')
         inst = view['installs'][0]
         self.assertEqual(inst['recalls24h'], 2)
         self.assertGreaterEqual(inst['errors24h'], 1)
@@ -95,7 +110,7 @@ class OverviewTests(FixtureCase):
         fake = self.home / 'no-paid-extractor'
         fake.write_text('#!/bin/sh\nexit 99\n')
         fake.chmod(0o700)
-        with patch.dict(os.environ, {'QMD_EXTRACTOR_CLAUDE_BIN': str(fake)}):
+        with patch.dict(os.environ, {'MEMVANE_EXTRACTOR_CLAUDE_BIN': str(fake)}):
             with patch.object(store_types, 'MAX_MEMBERS', 2):
                 with patch.object(sys, 'argv', ['run.py', 'wiki-compile-worker', '--cwd', str(root),
                                                '--json', '--flush-all']):

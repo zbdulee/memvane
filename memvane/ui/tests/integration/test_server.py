@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import stat
 import threading
@@ -74,6 +75,65 @@ class ServerCase(FixtureCase):
 
 
 class SecurityTests(ServerCase):
+    def test_extractor_settings_actions_touch_only_the_users_file(self):
+        from memvane.ui import platform_io
+
+        path = self.home / '.config/memvane/extractor-settings.json'
+        url = '/api/wiki-extractor-settings/open'
+        self.assertEqual(self.browser('POST', url)[0], 401)
+        cookie = self.login()
+        with mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': ''}), \
+                mock.patch.object(platform_io, 'open_text_file', return_value=True) as opener:
+            self.assertEqual(self.browser('POST', url, cookie=cookie, body={'path': '/other'})[0], 400)
+            self.assertFalse(path.exists())
+            self.assertEqual(self.browser('POST', url, cookie=cookie)[2], {'opened': True, 'path': str(path)})
+            self.assertTrue(path.is_file())
+            path.write_text('{"models":{"codex":"gpt-6.2-sol"}}\n', encoding='utf-8')
+            self.assertEqual(self.browser('POST', url, cookie=cookie)[0], 200)
+            self.assertEqual(json.loads(path.read_text())['models']['codex'], 'gpt-6.2-sol')
+            self.assertEqual(opener.call_count, 2)
+            opener.assert_called_with(path)
+        choose = url.removesuffix('/open') + '/cli'
+        self.assertEqual(self.browser('POST', choose, body={'cli': 'codex'})[0], 401)
+        with mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': ''}):
+            self.assertEqual(self.browser('POST', choose, cookie=cookie, body={'cli': '--arg'})[0], 400)
+            self.assertEqual(self.browser('POST', choose, cookie=cookie, body={'cli': 'codex'})[2],
+                             {'cli': 'codex'})
+            self.assertEqual(json.loads(path.read_text()), {'models': {'codex': 'gpt-6.2-sol'}, 'cli': 'codex'})
+            self.assertEqual(self.browser('POST', choose, cookie=cookie, body={'cli': 'host'})[2],
+                             {'cli': 'host'})
+
+    def test_model_catalog_and_choice_require_an_authenticated_dashboard(self):
+        from memvane.wiki.engines import api as engines
+
+        base = '/api/wiki-extractor-settings'
+        catalog = {'models': [{'id': 'anthropic:claude-haiku-5-5', 'label': 'Haiku (Anthropic)'}],
+                   'status': 'available'}
+        self.assertEqual(self.browser('GET', base + '/models?cli=hermes')[0], 401)
+        self.assertEqual(self.browser('POST', base + '/model', body={'cli': 'hermes', 'model': None})[0], 401)
+        cookie = self.login()
+        with mock.patch.object(engines, 'extractor_models', return_value=catalog) as discover:
+            self.assertEqual(self.browser('GET', base + '/models?cli=host', cookie=cookie)[0], 400)
+            self.assertEqual(self.browser('GET', base + '/models?cli=hermes', cookie=cookie)[2], catalog)
+            discover.assert_called_once_with('hermes')
+        path = self.home / '.config/memvane/extractor-settings.json'
+        path.parent.mkdir(parents=True)
+        initial = {'cli': 'hermes', 'models': {'codex': 'gpt-6.2-sol'},
+                   'reasoningEffort': {'claude': {'verify': 'high'}}}
+        path.write_text(json.dumps(initial), encoding='utf-8')
+        model = catalog['models'][0]['id']
+        for invalid in ('-z', 'custom:private:model', 'anthropic:--model', []):
+            self.assertEqual(self.browser('POST', base + '/model', cookie=cookie,
+                                          body={'cli': 'hermes', 'model': invalid})[0], 400)
+        self.assertEqual(self.browser('POST', base + '/model', cookie=cookie,
+                                      body={'cli': 'hermes', 'model': model})[2],
+                         {'cli': 'hermes', 'model': model})
+        self.assertEqual(json.loads(path.read_text()), {**initial, 'models': {**initial['models'], 'hermes': model}})
+        self.assertEqual(self.browser('POST', base + '/model', cookie=cookie,
+                                      body={'cli': 'hermes', 'model': None})[2],
+                         {'cli': 'hermes', 'model': None})
+        self.assertEqual(json.loads(path.read_text()), initial)
+
     def test_health_is_minimal_and_carries_the_security_headers(self):
         status, found, body = self.raw('GET', '/api/health', [f'Host: 127.0.0.1:{self.port}'])
         self.assertEqual((status, json.loads(body)), (200, {'status': 'ok'}))

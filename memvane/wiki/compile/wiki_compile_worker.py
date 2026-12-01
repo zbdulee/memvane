@@ -637,6 +637,13 @@ def generation_engine_order(engine):
     return (host,)
 
 
+def _configured_generation_engine(job, frozen, continuing):
+    if continuing:
+        return frozen.state['engine']
+    cli = engines_api.extractor_settings()["cli"]
+    return job.get("engine", settings_types.UNKNOWN_ENGINE) if cli == "host" else cli
+
+
 def _prune_source_outcome(root, selected, revision, job, cpath, *, deleted=False):
     from memvane.wiki.pipeline import api as pipeline
     from memvane.wiki.workspace import api as workspace
@@ -766,7 +773,7 @@ def _extract_for_job(root, config, compile_cfg, job, target, source_revision, se
     # 폴백은 settings_types.DEFAULT_CONFIG["compile"]["extractor"]["timeout"]와 같아야 한다.
     _default_timeout = settings_types.DEFAULT_CONFIG["compile"]["extractor"]["timeout"]
     timeout = int(extractor.get("timeout", _default_timeout) or _default_timeout)
-    engine = frozen.state['engine'] if continuing else job.get("engine", settings_types.UNKNOWN_ENGINE)
+    engine = _configured_generation_engine(job, frozen, continuing)
     engines = generation_engine_order(engine)
     prior_attempts = job_extraction.fallback_attempts(job, target, source_revision, engines)
     if prior_attempts is None:
