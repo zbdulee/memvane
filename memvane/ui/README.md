@@ -42,7 +42,7 @@ SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 
 | `GET /api/overview`, `POST /api/overview/reconcile` | 세션 | 레지스트리 스냅샷(`reconcile=False`/`True`), 설치별 24시간 요약, 경고 배너, 카드 수 |
 | `GET /api/installs/<id>/summary` | 세션 | SLO 줄, summary 줄, 위키 원장 대기 수 |
 | `GET /api/installs/<id>/recalls` | 세션 | `recall`·`recall.edit` 타임라인(`hours`·`limit`·`outcome`·`host`·`target`) |
-| `GET /api/installs/<id>/errors?details=0\|1` | 세션 | 오류·거절 행, `details=1`일 때만 진단 본문 재조립 |
+| `GET /api/installs/<id>/errors?details=0\|1` | 세션 | 오류·거절 행. `details=1`에서 상세 진단을 재조립하거나 wake 보류의 기록 코드·소요 시간·회차 집계를 표시 |
 | `GET /api/targets/<targetId>/wiki` | 세션 | 위키 카드 목록(`status`·`q`·`limit`)과 원장 요약. 카드마다 `wiki.card.check_card`의 `stale` 판정과 `staleReason`(`source_deleted`: 원문 파일 없음, `source_changed`: 해시 불일치)을 준다. `unknown` 판정은 stale이 아니다 |
 | `GET /api/targets/<targetId>/wiki/card?rel=` | 세션 | 카드 메타데이터·auto/수동 블록·연관 카드·근거 위치 |
 | `GET /api/targets/<targetId>/wiki/source?rel=&highlights=` | 세션 | 체크아웃 경계(`O_NOFOLLOW`) 내 원문 파일과 강조 범위 |
@@ -52,6 +52,7 @@ SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 
 | `GET /api/installs/<id>/learning`, `POST /api/installs/<id>/learning/check` | 세션 | Selector 승격 게이트·지표·teacher 및 on-demand 무결성 점검 |
 | `GET /api/wiki-extractor-settings/models?cli=…` | 세션 | 지정한 CLI의 모델 목록 조회 |
 | `POST /api/wiki-extractor-settings/cli`, `POST /api/wiki-extractor-settings/model` | 세션 | 사용자 공통 위키 CLI·모델 설정 |
+| `POST /api/wiki-extractor-settings/effort` | 세션 | CLI별 생성·검수·중복 검토 effort 설정 |
 | `GET /api/wiki-extractor-settings` | 세션 | 사용자 공통 위키 CLI·모델·effort 조회 |
 | `GET /api/events/stream` | 세션 | SSE(`heartbeat`·`session_started`·`events_updated`·`runtime_updated`·`server_draining`) |
 | `PUT /api/preferences`, `POST /api/shutdown` | 세션 | preferences 변경, 서버 종료 |

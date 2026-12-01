@@ -21,20 +21,25 @@ CLAUDE_INIT = {
 }
 # Hermes' TUI and dashboard use the same inventory. Query through the installed
 # Hermes interpreter so it uses its native authentication and dependency set.
-HERMES_PROBE = """
+HERMES_SETUP = """
 import importlib.util, json, sys
 sys.path.insert(0, sys.argv[1])
 if importlib.util.find_spec("hermes_bootstrap"):
     import hermes_bootstrap
 from hermes_cli.config import load_env
+load_env()
+"""
+HERMES_PROBE = HERMES_SETUP + """
 from hermes_cli.inventory import build_models_payload, load_picker_context
 
-load_env()
+context = load_picker_context()
+active = context.current_provider
 data = build_models_payload(
-    load_picker_context(), picker_hints=True, non_blocking_catalogs=True,
+    context, picker_hints=True, for_picker=True, non_blocking_catalogs=True,
     probe_custom_providers=False, probe_current_custom_provider=False,
 )
-for row in data["providers"]:
+print(json.dumps({"activeProvider": active, "activeModel": context.current_model}))
+for row in sorted(data["providers"], key=lambda row: row["slug"] != active):
     if row.get("authenticated") and not row.get("is_user_defined") and not row.get("free_tier_row"):
         slug = row["slug"]
         if slug in {"custom", "moa"}:
@@ -43,6 +48,19 @@ for row in data["providers"]:
         for model in row["models"]:
             if model not in unavailable:
                 print(json.dumps({"id": f"{slug}:{model}", "label": f"{model} ({slug})"}))
+"""
+
+
+HERMES_CODEX_PROBE = HERMES_SETUP + """
+from hermes_cli.auth import resolve_codex_runtime_credentials
+from hermes_cli.codex_models import get_codex_model_ids
+from hermes_cli.models_catalog_static import CuratedFallbackModels
+
+credentials = resolve_codex_runtime_credentials(read_only=True)
+models = get_codex_model_ids(access_token=credentials["api_key"], base_url=credentials.get("base_url"))
+if not isinstance(models, CuratedFallbackModels):
+    for model in models:
+        print(json.dumps({"id": f"openai-codex:{model}", "label": f"{model} (openai-codex)"}))
 """
 
 
@@ -124,39 +142,63 @@ def _hermes_interpreter(binary, root, cwd):
     return None
 
 
+def _hermes_models(python, root, cwd, script, *, timeout=8):
+    return list(_rows(_run([python, "-I", "-B", "-c", script, str(root)], cwd, timeout=timeout)))
+
+
+def _refresh_hermes_codex(python, root, cwd, models, profile):
+    ids = {row["id"] for row in models if isinstance(row.get("id"), str)}
+    current = profile.get("activeModel")
+    if (profile.get("activeProvider") != "openai-codex" or not current
+            or f"openai-codex:{current}" in ids
+            or not any(model.startswith("openai-codex:") for model in ids)):
+        return models
+    try:
+        return _hermes_models(python, root, cwd, HERMES_CODEX_PROBE, timeout=5) + models
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return models
+
+
 def _hermes(binary, cwd):
     root = _hermes_install(binary, cwd)
     python = _hermes_interpreter(binary, root, cwd) if root else None
     if python is None:
-        return []
-    raw = _run([python, "-I", "-B", "-c", HERMES_PROBE, str(root)], cwd)
-    return [(row.get("id"), row.get("label")) for row in _rows(raw)]
+        return [], None
+    rows = _hermes_models(python, root, cwd, HERMES_PROBE)
+    profile = next((row for row in rows if isinstance(row.get("activeProvider"), str)), {})
+    models = _refresh_hermes_codex(python, root, cwd, rows, profile)
+    return [(row.get("id"), row.get("label")) for row in models if "id" in row], profile.get("activeProvider")
 
 
 def _catalog_rows(cli, probe):
     # Catalog discovery sends only metadata commands. It does not reserve an
     # inference slot or start a learning job.
     if probe is None or not CATALOG_SLOTS.acquire(blocking=False):
-        return []
+        return [], None
     try:
         binary = resolve_bin(cli, f"MEMVANE_EXTRACTOR_{cli.upper()}_BIN")
         if binary:
             with tempfile.TemporaryDirectory(prefix="memvane-models-") as cwd:
-                return probe(binary, cwd)
+                rows = probe(binary, cwd)
+                return rows if cli == "hermes" else (rows, None)
     except (OSError, ValueError, RecursionError, TypeError, subprocess.TimeoutExpired):
-        return []
+        return [], None
     finally:
         CATALOG_SLOTS.release()
-    return []
+    return [], None
 
 
 def discover(cli):
     probe = {"codex": _codex, "claude": _claude, "hermes": _hermes}.get(cli)
     models = {}
-    for model, label in _catalog_rows(cli, probe):
+    rows, active = _catalog_rows(cli, probe)
+    for model, label in rows:
         if valid_model(cli, model):
             models.setdefault(model, label[:200] if isinstance(label, str) and label else model)
         if len(models) == MAX_MODELS:
             break
-    return {"models": [{"id": model, "label": label} for model, label in models.items()],
-            "status": "available" if models else "unavailable"}
+    result = {"models": [{"id": model, "label": label} for model, label in models.items()],
+              "status": "available" if models else "unavailable"}
+    if active:
+        result["activeProvider"] = active[:128]
+    return result

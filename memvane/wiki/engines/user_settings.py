@@ -11,7 +11,7 @@ import stat
 from memvane.kernel.atomic_rename import atomic_json, canonical_json_bytes, private_lock
 from memvane.kernel.safe_rmtree import open_root
 from memvane.settings.types import DEFAULT_CONFIG, REASONING_EFFORTS
-from memvane.wiki.engines.types import CLI_CHOICES, DEFAULT_MODELS, valid_model
+from memvane.wiki.engines.types import CLI_CHOICES, DEFAULT_MODELS, EFFORT_PHASES, valid_effort_choice, valid_model
 
 NAME = "extractor-settings.json"
 LIMIT = 8192
@@ -76,11 +76,11 @@ def settings(*, home=None, request=None):
         for engine in DEFAULT_MODELS
     }
     effort_settings = {}
-    for engine in ("claude", "codex"):
+    for engine in DEFAULT_MODELS:
         overrides = _object(efforts.get(engine))
         effort_settings[engine] = {
             phase: _effort(overrides.get(phase), request, engine, phase)
-            for phase in DEFAULT_EFFORTS
+            for phase in EFFORT_PHASES
         }
     return {"cli": cli if cli in CLI_CHOICES else "host", "models": model_settings,
             "defaultModels": dict(DEFAULT_MODELS), "reasoningEffort": effort_settings,
@@ -150,3 +150,14 @@ def set_model(cli, model, *, home=None):
         if models or "models" in value:
             value["models"] = models
     return model
+
+
+def set_effort(cli, phase, effort, *, home=None):
+    """Update one phase for one CLI in the user's common settings."""
+    if not valid_effort_choice(cli, phase, effort):
+        raise ValueError("extractor_effort_invalid")
+    with _update(home) as value:
+        efforts = _object(value.get("reasoningEffort")).copy()
+        efforts[cli] = {**_object(efforts.get(cli)), phase: effort}
+        value["reasoningEffort"] = efforts
+    return effort

@@ -114,17 +114,26 @@ export interface MainCheckoutNode extends CheckoutNodeBase {
 }
 
 export type WikiExtractorCli = 'claude' | 'codex' | 'hermes';
+export type WikiExtractorPhase = 'generation' | 'verify' | 'semanticDedup';
+export type WikiExtractorEffort = 'low' | 'medium' | 'high' | 'xhigh';
+
+export interface WikiExtractorEffortSetting {
+  cli: WikiExtractorCli;
+  phase: WikiExtractorPhase;
+  effort: WikiExtractorEffort;
+}
 
 export interface WikiExtractorModelCatalog {
   models: {id: string; label: string}[];
   status: 'available' | 'unavailable';
+  activeProvider?: string;
 }
 
 export interface WikiExtractorSettings {
   cli: 'host' | WikiExtractorCli;
   models: Record<WikiExtractorCli, string | null>;
   defaultModels: Record<WikiExtractorCli, string | null>;
-  reasoningEffort: Record<'claude' | 'codex', Record<'generation' | 'verify' | 'semanticDedup', string>>;
+  reasoningEffort: Record<WikiExtractorCli, Record<WikiExtractorPhase, WikiExtractorEffort>>;
 }
 
 export interface LinkedWorktreeNode extends CheckoutNodeBase {

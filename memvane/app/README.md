@@ -8,6 +8,8 @@ capture supervisor는 45초 제한 뒤 TERM을 보내고 최대 5초 뒤에도 �
 
 구현: `runtime_dispatch.py`, `setup_entry.py`, `setup_activation.py`, `wake_entry.py`.
 
+위키 wake 보류 이벤트의 `compilePass`는 해당 회차 워커가 보고한 처리 건수, 잔여 원문 건수와 고정 보류 코드만 담는다. 이 집계는 진단과 화면 표시에 쓰인다.
+
 `wiring.learning`은 기존 요청 파일의 selector 재시도를 먼저 확인한다.
 아직 하한 전이거나 owner가 바쁘면 wake를 유지하며 일반 학습 step도
 실행한다. wake 처리 중에는 자기 행을 긴 delay로 재예약하지 않는다.

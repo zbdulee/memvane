@@ -1,11 +1,20 @@
 import {useEffect, useState} from 'preact/hooks';
 import {
-  getWikiExtractorModels, getWikiExtractorSettings, setWikiExtractorCli, setWikiExtractorModel,
+  getWikiExtractorModels, getWikiExtractorSettings, setWikiExtractorCli, setWikiExtractorEffort, setWikiExtractorModel,
 } from '../api/client';
-import type {WikiExtractorCli, WikiExtractorModelCatalog, WikiExtractorSettings} from '../api/types';
+import type {
+  WikiExtractorCli, WikiExtractorEffort, WikiExtractorEffortSetting, WikiExtractorModelCatalog, WikiExtractorPhase,
+  WikiExtractorSettings,
+} from '../api/types';
 import {safeText} from '../text';
 
 const EXTRACTOR_CLI_NAMES = {claude: 'Claude', codex: 'Codex', hermes: 'Hermes'} as const;
+const EFFORT_COLUMNS: readonly [WikiExtractorPhase, string][] = [
+  ['generation', '생성 effort'],
+  ['verify', '검수 effort'],
+  ['semanticDedup', '중복 검토 effort'],
+];
+const EFFORT_OPTIONS: readonly WikiExtractorEffort[] = ['low', 'medium', 'high', 'xhigh'];
 
 interface WikiExtractorModelSelectProps {
   cli: WikiExtractorCli;
@@ -13,6 +22,24 @@ interface WikiExtractorModelSelectProps {
   defaultModel: string | null;
   disabled: boolean;
   onChange: (model: string | null) => void;
+}
+
+function ModelCatalogStatus({cli, catalog, onRetry}: {
+  cli: WikiExtractorCli;
+  catalog: WikiExtractorModelCatalog | null;
+  onRetry: () => void;
+}) {
+  if (catalog === null) return <span class="card-sub" role="status">모델 목록 조회 중…</span>;
+  const activeProvider = cli === 'hermes' ? catalog.activeProvider : undefined;
+  return (
+    <>
+      {activeProvider && <span class="card-sub">현재 공급자 {safeText(activeProvider)}</span>}
+      {catalog.status === 'unavailable' && <>
+        <span class="card-sub" role="status">모델 목록을 불러올 수 없습니다.</span>
+        <button class="btn btn-sm" type="button" onClick={onRetry}>다시 조회</button>
+      </>}
+    </>
+  );
 }
 
 function WikiExtractorModelSelect({cli, model, defaultModel, disabled, onChange}: WikiExtractorModelSelectProps) {
@@ -50,11 +77,7 @@ function WikiExtractorModelSelect({cli, model, defaultModel, disabled, onChange}
           {Array.from(models, ([id, label]) => <option key={id} value={id}>{safeText(label || id)}</option>)}
         </select>
       </label>
-      {catalog === null && <span class="card-sub" role="status">모델 목록 조회 중…</span>}
-      {catalog?.status === 'unavailable' && <>
-        <span class="card-sub" role="status">모델 목록을 불러올 수 없습니다.</span>
-        <button class="btn btn-sm" type="button" onClick={retry}>다시 조회</button>
-      </>}
+      <ModelCatalogStatus cli={cli} catalog={catalog} onRetry={retry} />
     </div>
   );
 }
@@ -64,7 +87,25 @@ type SettingsLoadState =
   | {status: 'failed'}
   | {status: 'ready'; settings: WikiExtractorSettings};
 
-type SettingsChange = {cli: WikiExtractorSettings['cli']} | {cli: WikiExtractorCli; model: string | null};
+type SettingsChange =
+  | {cli: WikiExtractorSettings['cli']}
+  | {cli: WikiExtractorCli; model: string | null}
+  | WikiExtractorEffortSetting;
+
+function applySettingsChange(settings: WikiExtractorSettings, change: SettingsChange): WikiExtractorSettings {
+  if ('effort' in change) {
+    const {cli, phase, effort} = change;
+    return {
+      ...settings,
+      reasoningEffort: {
+        ...settings.reasoningEffort,
+        [cli]: {...settings.reasoningEffort[cli], [phase]: effort},
+      },
+    };
+  }
+  if ('model' in change) return {...settings, models: {...settings.models, [change.cli]: change.model}};
+  return {...settings, cli: change.cli};
+}
 
 export function SettingsPage() {
   const [load, setLoad] = useState<SettingsLoadState>({status: 'loading'});
@@ -93,18 +134,12 @@ export function SettingsPage() {
     setSaving(true);
     setNotice('');
     try {
-      const updated = 'model' in change
-        ? await setWikiExtractorModel(change.cli, change.model)
+      const updated = 'effort' in change ? await setWikiExtractorEffort(change)
+        : 'model' in change ? await setWikiExtractorModel(change.cli, change.model)
         : await setWikiExtractorCli(change.cli);
       setLoad(current => {
         if (current.status !== 'ready') return current;
-        const settings = current.settings;
-        return {
-          status: 'ready',
-          settings: 'model' in updated
-            ? {...settings, models: {...settings.models, [updated.cli]: updated.model}}
-            : {...settings, cli: updated.cli},
-        };
+        return {status: 'ready', settings: applySettingsChange(current.settings, updated)};
       });
     } catch {
       setNotice('위키 설정을 저장할 수 없습니다.');
@@ -162,18 +197,27 @@ function WikiExtractorPanel({settings, saving, onSave}: {
       )}
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>호스트</th><th>모델</th><th>생성 effort</th><th>검수 effort</th><th>중복 검토 effort</th></tr></thead>
+          <thead>
+            <tr><th>호스트</th><th>모델</th>
+              {EFFORT_COLUMNS.map(([phase, label]) => <th key={phase}>{label}</th>)}
+            </tr>
+          </thead>
           <tbody>
             {(['claude', 'codex', 'hermes'] as const).map(engine => {
               const model = settings.models[engine] ?? settings.defaultModels[engine];
-              const effort = engine === 'hermes' ? null : settings.reasoningEffort[engine];
+              const effort = settings.reasoningEffort[engine];
               return (
                 <tr key={engine}>
                   <td>{EXTRACTOR_CLI_NAMES[engine]}</td>
                   <td class="mono">{safeText(model ?? `${EXTRACTOR_CLI_NAMES[engine]} 기본 모델`)}</td>
-                  <td>{safeText(effort?.generation ?? '—')}</td>
-                  <td>{safeText(effort?.verify ?? '—')}</td>
-                  <td>{safeText(effort?.semanticDedup ?? '—')}</td>
+                  {EFFORT_COLUMNS.map(([phase, label]) => (
+                    <td key={phase}>
+                      <select aria-label={`${EXTRACTOR_CLI_NAMES[engine]} ${label}`} value={effort[phase]} disabled={saving}
+                        onChange={event => onSave({cli: engine, phase, effort: event.currentTarget.value as WikiExtractorEffort})}>
+                        {EFFORT_OPTIONS.map(level => <option key={level} value={level}>{level}</option>)}
+                      </select>
+                    </td>
+                  ))}
                 </tr>
               );
             })}
