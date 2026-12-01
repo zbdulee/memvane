@@ -229,8 +229,11 @@ ROUTES = (
     ('GET', re.compile(rf'/api/targets/{_TARGET_RE}/wiki/source'), 'wiki_source'),
     ('POST', re.compile(rf'/api/targets/{_TARGET_RE}/query-playground'), 'query_playground'),
     ('GET', re.compile(r'/api/runtime'), 'runtime'),
+    ('GET', re.compile(r'/api/runtime/resources'), 'runtime_resources'),
     ('GET', re.compile(r'/api/runtime/disk'), 'runtime_disk'),
     ('GET', re.compile(r'/api/installs/([0-9a-f]{32})/learning'), 'learning'),
+    ('GET', re.compile(r'/api/installs/([0-9a-f]{32})/learning/models'), 'learning_models'),
+    ('POST', re.compile(r'/api/installs/([0-9a-f]{32})/learning/models/select'), 'select_learning_model'),
     ('POST', re.compile(r'/api/installs/([0-9a-f]{32})/learning/check'), 'learning_check'),
     ('GET', re.compile(r'/api/events/stream'), 'stream'),
     ('PUT', re.compile(r'/api/preferences'), 'put_preferences'),
@@ -492,6 +495,12 @@ class Handler(BaseHTTPRequestHandler):
     def _runtime(self, query):
         return self._json(200, runtime_adapters.runtime_overview(home=self.app.home, include_disk=False))
 
+    def _runtime_resources(self, query):
+        if query:
+            return self._error(400, 'query_invalid')
+        snapshot = runtime_adapters.wake_resource_view()
+        return self._json(200, snapshot) if snapshot is not None else self._error(503, 'resources_unavailable')
+
     def _runtime_disk(self, query):
         first = {key: values[0] for key, values in query.items() if values}
         refresh = first.get('refresh', '0')
@@ -509,6 +518,33 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return self._json(200, runtime_adapters.learning_overview(
             install_id, check_invariants=True, home=self.app.home))
+
+    def _learning_models(self, install_id, query):
+        from memvane.learning import api as learning
+
+        if query:
+            return self._error(400, 'query_invalid')
+        project = read_adapters._install(install_id, self.app.home)['targetRoot']
+        result = {}
+        learning.learning_main(['selector-models-readonly', project], execute=result.update)
+        return self._json(200, result)
+
+    def _select_learning_model(self, install_id, query):
+        from memvane.learning import api as learning
+
+        body = self._body()
+        if body is None:
+            return None
+        if query or set(body) != {'modelId', 'revision', 'confirmed'} or body['confirmed'] is not True:
+            return self._error(400, 'learning_model_confirmation_required')
+        model, revision = body['modelId'], body['revision']
+        if not (isinstance(model, str) and re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}', model)
+                and isinstance(revision, str) and re.fullmatch(r'[0-9a-f]{64}', revision)):
+            return self._error(400, 'learning_model_invalid')
+        project = read_adapters._install(install_id, self.app.home)['targetRoot']
+        result = {}
+        learning.learning_main(['select-selector-model', project, model, revision, install_id], execute=result.update)
+        return self._json(200 if result['status'] in ('selected', 'unchanged') else 409, result)
 
     def _put_preferences(self, query):
         body = self._body()

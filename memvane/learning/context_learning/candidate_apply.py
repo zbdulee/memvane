@@ -15,6 +15,7 @@ JOURNAL='candidate-apply.json'
 # ``apply_quality_below_target`` is no longer raised: it stays for journals an older bundle wrote.
 JUDGED=('apply_quality_regression','apply_quality_not_improved','apply_quality_below_target',
         'apply_quality_invalid','candidate_rejected')
+MANUAL_SCORE_REFUSALS = ('apply_quality_regression','apply_quality_not_improved','apply_quality_below_target')
 # The resident answered a prepare or activate request with a failure: it refused this
 # candidate. Its momentary states (busy, starting, out of time) reach here as
 # ``ResourceDeferred``, and an evaluation it found stale as ``STALE`` (nothing is decided). A request that got no usable answer (a closing resident, another
@@ -130,7 +131,11 @@ def readable(root):
             or read_private_json(root/identity.BINDING)!={'schema':identity.SCHEMA,'receipt_sha256':digest(receipt)}):
         raise ValueError('apply_activation_pending')
 
-def validate_candidate(root,policy,cycle_id,*,expected=None):
+def _manual_intent(expected, manual):
+    return manual if expected is None else expected.get('manual') is True
+
+
+def validate_candidate(root,policy,cycle_id,*,expected=None,manual=False):
     """Recheck real admission, actual trained batch, fresh disjoint quality."""
     from . import learning_profile
     from .runtime_authorization import require_operation,proposal_sha256
@@ -139,6 +144,8 @@ def validate_candidate(root,policy,cycle_id,*,expected=None):
     from .automatic_staging import _case_evidence,_quality_ready
     from .prequential import min_nonempty_validation
     from .shared import _db,_case_active,read_only_validation
+    from .training_source import comparison_holdout,stage_authorization
+    manual = _manual_intent(expected, manual)
     root=Path(root)
     if any(p.is_symlink() for p in (root,*root.parents)):raise ValueError('apply_unsafe_path')
     if not re.fullmatch(r'cohort-[a-f0-9]{20}',cycle_id):raise ValueError('apply_cycle_invalid')
@@ -169,9 +176,12 @@ def validate_candidate(root,policy,cycle_id,*,expected=None):
         if stage['artifactPath']!=str(artifact) or _hash(artifact)!=stage['artifactSha256']:
             raise ValueError('apply_source_or_artifact_changed')
         train=None
-    else:train=LearningQueue(root).rows(job,train_rows)
+    else:
+        train = LearningQueue(root).rows(job, train_rows)
+        with read_only_validation(), _db(root) as db:
+            validation = comparison_holdout(db, root, profile['projectRoot'], stage, validation, reference=current)
     if not decided and (stage['artifactPath']!=str(artifact) or _hash(artifact)!=stage['artifactSha256']
-            or not stage['sourceActiveAtStage'] or stage['authorizationSha256']!=proposal_sha256(grant)
+            or not stage['sourceActiveAtStage'] or stage['authorizationSha256']!=stage_authorization(proposal_sha256(grant),stage)
             or job['approval']!=proposal_sha256(grant) or profile['runtimeApprovalSha256']!=proposal_sha256(grant)
             or stage['model_input_view']!=profile['view']
             or stage['baseArtifactSha256']!=_hash(policy['baseArtifact'])
@@ -191,11 +201,11 @@ def validate_candidate(root,policy,cycle_id,*,expected=None):
     for metric in () if decided else ('exact_rate','necessary_recall','irrelevant_injection_rate','none_exact_rate'):
         if any(type(score.get(metric))not in(int,float) or not math.isfinite(score[metric]) or not 0<=score[metric]<=(3 if metric=='irrelevant_injection_rate' else 1) for score in (before,after)):
             raise ValueError('apply_quality_invalid')
-        if (after[metric]>before[metric] if metric=='irrelevant_injection_rate' else after[metric]<before[metric]):
+        if not manual and (after[metric]>before[metric] if metric=='irrelevant_injection_rate' else after[metric]<before[metric]):
             raise ValueError('apply_quality_regression')
     # Applied only when exact improves; equal is not an improvement. The policy file's
     # ``targetExact`` stays in the file and is not read here.
-    if not decided and not after['exact_rate']>before['exact_rate']:raise ValueError('apply_quality_not_improved')
+    if not decided and not manual and not after['exact_rate']>before['exact_rate']:raise ValueError('apply_quality_not_improved')
     incumbent=expected['old_pointer'] if expected else current
     if metrics.get('incumbentArtifactSha256')!=incumbent['artifact_sha256']:
         raise ValueError('apply_incumbent_changed')
@@ -213,7 +223,7 @@ def validate_candidate(root,policy,cycle_id,*,expected=None):
                 or expected['old_receipt']['checkpoint_sha256']!=digest(incumbent)):
             raise ValueError('apply_journal_binding_changed')
     elif expected:
-        apply_id=digest([str(root),cycle_id,digest(profile),digest(stage),incumbent])[:32]
+        apply_id=_apply_id(root,cycle_id,profile,stage,incumbent,manual)
         pointer=_new_pointer(stage,profile,cycle_id,apply_id)
         stamp=expected['new_receipt'].get('createdAt')
         if (expected['namespace_root']!=str(root) or expected['cycle_id']!=cycle_id or expected['apply_id']!=apply_id
@@ -237,21 +247,26 @@ def _new_pointer(stage,profile,cycle_id,apply_id):
     return {'schema_version':1,'artifact_path':stage['artifactPath'],'artifact_sha256':stage['artifactSha256'],
          'cycle_id':cycle_id,'model_input_view':profile['view'],'application':{'schema':SCHEMA,'id':apply_id}}
 
-def _intent(root,policy,cycle_id):
-    profile,stage,old=validate_candidate(root,policy,cycle_id)
+def _apply_id(root,cycle_id,profile,stage,incumbent,manual):
+    parts = [str(root),cycle_id,digest(profile),digest(stage),incumbent]
+    return digest(parts + ['manual'] if manual else parts)[:32]
+
+def _intent(root,policy,cycle_id,*,manual=False):
+    profile,stage,old=validate_candidate(root,policy,cycle_id,manual=manual)
     receipt=read_private_json(root/identity.RECEIPT)
     if (receipt['schema']!=identity.SCHEMA or receipt['view']!=profile['view']
             or receipt['verified']['base_model_sha256']!=profile['modelIdentitySha256']
             or receipt['checkpoint_sha256']!=digest(old)
             or read_private_json(root/identity.BINDING)!={'schema':identity.SCHEMA,'receipt_sha256':digest(receipt)}):
         raise ValueError('apply_prepared_inference_required')
-    apply_id=digest([str(root),cycle_id,digest(profile),digest(stage),old])[:32]
+    apply_id=_apply_id(root,cycle_id,profile,stage,old,manual)
     new=_new_pointer(stage,profile,cycle_id,apply_id)
     new_receipt={**deepcopy(receipt),'checkpoint_sha256':digest(new),'createdAt':time.time()}
     return {'schema':SCHEMA,'apply_id':apply_id,'cycle_id':cycle_id,'namespace_root':str(root),
         'profile_sha256':digest(profile),'profile_stable_sha256':_stable(profile),
         'stage_sha256':digest(stage),'old_pointer':old,'new_pointer':new,
-        'old_receipt':receipt,'new_receipt':new_receipt,'phase':'intent','token':None,'attempts':0,'retry_at':0}
+        'old_receipt':receipt,'new_receipt':new_receipt,'phase':'intent','token':None,'attempts':0,'retry_at':0,
+        **({'manual':True} if manual else {})}
 
 def _bound_to_new(root,row):
     """Whether the receipt bound now names the journal's new pointer (its own, or one prepared again since)."""
@@ -272,7 +287,7 @@ def _finish_cycle(root,cycle_id):
     from .shared import _db
     with _db(root) as db:db.execute("UPDATE cycles SET status='applied' WHERE cycle_id=? AND status='staged_evaluated'",(cycle_id,))
 
-def apply_candidate(root,policy,cycle_id,*,transport=None,fault=lambda _:None):
+def apply_candidate(root,policy,cycle_id,*,transport=None,fault=lambda _:None,manual=False):
     root=resident._private_state(Path(root));transport=transport or service_transport(root,policy)
     if any(p.is_symlink() for p in (root,root/'cycles',*root.parents)):
         return {'status':'apply_blocked','reason':'apply_unsafe_path','cycle_id':cycle_id}
@@ -291,7 +306,9 @@ def apply_candidate(root,policy,cycle_id,*,transport=None,fault=lambda _:None):
         uncommitted=(row is not None and row['phase'] in ('intent','prepared')
                      and read_private_json(root/'active-checkpoint.json')==row['old_pointer'])
         carried=0
-        if row and row['cycle_id']!=cycle_id:
+        scored_refusal=(manual and row is not None and row['phase']=='rejected'
+                        and row.get('reason') in MANUAL_SCORE_REFUSALS)
+        if row and (row['cycle_id']!=cycle_id or scored_refusal):
             # Another candidate's uncommitted journal is replaced; a finished one is archived.
             if row['phase'] not in ('activated','rejected') and not uncommitted:raise ValueError('apply_other_transaction_pending')
             if not uncommitted:_archive(root,row)
@@ -308,7 +325,7 @@ def apply_candidate(root,policy,cycle_id,*,transport=None,fault=lambda _:None):
         if row is None or uncommitted:
             # It is formed again from what is true now, so a re-evaluation never leaves a
             # journal that can only fail. Its count of failures is kept.
-            fresh=_intent(root,policy,cycle_id)
+            fresh=_intent(root,policy,cycle_id,manual=manual)
             fresh['failures']=row.get('failures',0) if row is not None else carried
             row=fresh;put(path,row);fault('intent')
         validate_candidate(root,policy,cycle_id,expected=row);_check_receipts(root,row)

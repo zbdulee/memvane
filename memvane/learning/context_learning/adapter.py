@@ -448,6 +448,7 @@ def _training_guard(request):
 
 def train(model_dir, request, *, max_updates=None, verification=False):
     from memvane.runtime.api import validate_calibration_request as validate_request
+    from memvane.learning.context_learning.training_source import load_initial_model
     validate_request(request)
     guard = _training_guard(request)
     torch=_torch()
@@ -465,13 +466,13 @@ def train(model_dir, request, *, max_updates=None, verification=False):
     limits = _training_limits(request, base_sha, _device(torch))
     before=_allocation(torch) if guard is not None else None
     with guard.step() if guard is not None else nullcontext():
-        model, tok, cfg = _load(model_dir, input_view=input_view)
+        model, tok, cfg = load_initial_model(model_dir, request, base_sha, input_view)
     if guard is not None:guard.mark_loaded(before,_allocation(torch))
     _check_mps_budget(torch, limits)
     items = _pairs(request.get('train'), tok, cfg, with_gold=True)
     if input_view == EDIT_INPUT_VIEW:
-        # A gold card's positive pair is chosen once, by the base head every
-        # run starts from, so a resumed cursor sees the same groups.
+        # Every attempt uses the same initial head to choose the positive
+        # pairs, so a resumed cursor sees the same groups.
         from memvane.learning.context_learning import pairing
         items = pairing.single_positive(items, pairing.head_scorer(
             torch, model, tok, guard=guard, limits=limits))

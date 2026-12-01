@@ -12,6 +12,9 @@ import type {
   WakeState,
 } from '../api/types';
 import {Badge, type Tone} from '../components/Badge';
+import {SelectorTrainingLog, SelectorTrainingStatus, type LearningWorkState} from '../components/SelectorLearningStatus';
+import {SelectorModelChoice} from '../components/SelectorModelChoice';
+import {WakeResourceStatus} from '../components/WakeResourceStatus';
 import {formatCount, formatDuration, safeText} from '../text';
 
 /** `invariants` arrives only from the on-demand integrity check. */
@@ -82,6 +85,7 @@ function WakeTable({wakes}: {wakes: readonly WakeQueueItem[]}) {
           <p class="card-sub">색인·위키·학습 작업이 지금 무엇을 하고 언제 다시 도는지 보여 줍니다.</p>
         </div>
       </div>
+      <WakeResourceStatus />
       {wakes.length === 0 ? (
         <div class="empty-note">대기 중인 작업이 없습니다.</div>
       ) : (
@@ -337,7 +341,7 @@ function percent(value: number | null): string {
 
 function GateRow({gate}: {gate: PromotionGate}) {
   const text = GATE_TEXT[gate.code];
-  const done = gate.current >= gate.required;
+  const done = gate.current !== null && gate.current >= gate.required;
   return (
     <div class="kpi-box">
       <div class="kpi-label kpi-label-wrap" title={gate.code}>
@@ -345,9 +349,10 @@ function GateRow({gate}: {gate: PromotionGate}) {
         <span class="mono kpi-code">{gate.code}</span>
       </div>
       <div class="kpi-value">
-        {formatCount(gate.current)}<span class="kpi-unit"> / {formatCount(gate.required)}</span>
+        {gate.current === null ? '—' : formatCount(gate.current)}<span class="kpi-unit"> / {formatCount(gate.required)}</span>
       </div>
-      <progress max={gate.required} value={Math.min(gate.current, gate.required)} aria-label={text.title} />
+      {gate.current === null ? null
+        : <progress max={gate.required} value={Math.min(gate.current, gate.required)} aria-label={text.title} />}
       <div class="kpi-foot">
         {done ? <Badge tone="green">충족</Badge> : null}
         <span>{text.meaning}</span>
@@ -385,39 +390,120 @@ function Invariants({value}: {value: LearningInvariants | null}) {
   );
 }
 
-function LearningCard(props: {installId: InstallId} & Pick<RuntimePageProps, 'loadLearning' | 'runLearningCheck'>) {
+function LearningResults({installId, view, onModelApplied}: {
+  installId: InstallId;
+  view: LearningView;
+  onModelApplied: () => void;
+}) {
+  return (
+    <>
+      {view.goldCases !== null && view.gates.every(gate => gate.current === null) ? (
+        <p class="card-sub">승격 평가할 새 모델이 없습니다. 정답 사례는 아래에서 확인할 수 있습니다.</p>
+      ) : null}
+      <div class="kpi-grid">
+        {view.gates.map(gate => <GateRow key={gate.code} gate={gate} />)}
+      </div>
+      <div class="kpi-foot">
+        <span>
+          활성 체크포인트{' '}
+          {view.checkpoint === null ? '없음 (기본 순위)'
+            : view.checkpoint === 'base' ? '기본 모델'
+            : <span class="mono">{safeText(view.checkpoint)}</span>}
+        </span>
+        <span>
+          사례 {formatCount(view.caseRows)} / {formatCount(view.caseRowsCap)} 순환 보관
+        </span>
+        {view.goldCases === null ? null : <span>정답 사례 {formatCount(view.goldCases)}건</span>}
+      </div>
+      <SelectorModelChoice installId={installId} checkpoint={view.checkpoint}
+        onApplied={onModelApplied} />
+      <div class="metric-chips" aria-label="평가 지표">
+        <MetricChip label="정확 일치율" code="exactRate" value={view.metrics.exactRate} />
+        <MetricChip label="카드 F1" code="microF1" value={view.metrics.microF1} />
+        <MetricChip label="기본 순위 기준선" code="rankExactRate" value={view.metrics.rankExactRate} />
+      </div>
+      {view.teacher.length === 0 ? null : (
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Teacher 호스트</th>
+                <th>오늘 라벨링 호출</th>
+                <th>대기 사유</th>
+              </tr>
+            </thead>
+            <tbody>
+              {view.teacher.map(row => (
+                <tr key={row.host}>
+                  <td>{row.host}</td>
+                  <td>{formatCount(row.callsToday)}</td>
+                  <td>{row.waitingReason === null ? '—' : <span class="mono">{safeText(row.waitingReason)}</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {view.invariants === undefined ? null : <Invariants value={view.invariants} />}
+      <SelectorTrainingLog history={view.trainingHistory} />
+    </>
+  );
+}
+
+function LearningCard(props: {installId: InstallId; workState: LearningWorkState} & Pick<RuntimePageProps, 'loadLearning' | 'runLearningCheck'>) {
   const [learning, setLearning] = useState<Load<LearningView>>({state: 'loading'});
   const [checking, setChecking] = useState(false);
   const [checkError, setCheckError] = useState<string | null>(null);
+  const [modelRevision, setModelRevision] = useState(0);
   const ticketRef = useRef(0);
-  const {installId, loadLearning, runLearningCheck} = props;
+  const checkRunning = useRef(false);
+  const {installId, loadLearning, runLearningCheck, workState} = props;
 
   useEffect(() => {
-    const ticket = ++ticketRef.current;
-    setLearning({state: 'loading'});
-    setChecking(false);
-    setCheckError(null);
-    loadLearning(installId).then(
-      value => ticket === ticketRef.current && setLearning({state: 'ready', value}),
-      (reason: unknown) => ticket === ticketRef.current && setLearning({state: 'failed', message: failure(reason)}),
-    );
-    return () => {
-      ticketRef.current += 1;
+    let live = true;
+    let pending = false;
+    const refresh = () => {
+      if (document.hidden || pending || checkRunning.current) return;
+      pending = true;
+      const ticket = ++ticketRef.current;
+      loadLearning(installId).then(
+        value => {
+          if (!live || ticket !== ticketRef.current) return;
+          setLearning(previous => {
+            const invariants = previous.state === 'ready' ? previous.value.invariants : undefined;
+            return {state: 'ready', value: invariants === undefined ? value : {...value, invariants}};
+          });
+        },
+        (reason: unknown) => {
+          if (live && ticket === ticketRef.current) setLearning({state: 'failed', message: failure(reason)});
+        },
+      ).finally(() => { pending = false; });
     };
-  }, [installId, loadLearning]);
+    refresh();
+    const timer = workState === 'running' ? window.setInterval(refresh, 5000) : undefined;
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      live = false;
+      if (timer !== undefined) window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [installId, loadLearning, workState, modelRevision]);
 
   const check = () => {
     const ticket = ++ticketRef.current;
+    checkRunning.current = true;
     setChecking(true);
     setCheckError(null);
     runLearningCheck(installId).then(
       value => {
         if (ticket !== ticketRef.current) return;
+        checkRunning.current = false;
         setLearning({state: 'ready', value});
         setChecking(false);
       },
       (reason: unknown) => {
         if (ticket !== ticketRef.current) return;
+        checkRunning.current = false;
         setCheckError(failure(reason));
         setChecking(false);
       },
@@ -440,51 +526,11 @@ function LearningCard(props: {installId: InstallId} & Pick<RuntimePageProps, 'lo
           </button>
         </div>
       </div>
+      <SelectorTrainingStatus state={workState} progress={learning.state === 'ready' ? learning.value.trainingProgress : null} />
       {learning.state === 'loading' ? <div class="empty-note">불러오는 중…</div> : null}
       {learning.state === 'failed' ? <div class="inline-error">{learning.message}</div> : null}
       {learning.state === 'ready' ? (
-        <>
-          <div class="kpi-grid">
-            {learning.value.gates.map(gate => <GateRow key={gate.code} gate={gate} />)}
-          </div>
-          <div class="kpi-foot">
-            <span>
-              활성 체크포인트{' '}
-              {learning.value.checkpoint === null ? '없음 (기본 순위)' : <span class="mono">{safeText(learning.value.checkpoint)}</span>}
-            </span>
-            <span>
-              사례 {formatCount(learning.value.caseRows)} / {formatCount(learning.value.caseRowsCap)} 순환 보관
-            </span>
-          </div>
-          <div class="metric-chips" aria-label="평가 지표">
-            <MetricChip label="정확 일치율" code="exactRate" value={learning.value.metrics.exactRate} />
-            <MetricChip label="카드 F1" code="microF1" value={learning.value.metrics.microF1} />
-            <MetricChip label="기본 순위 기준선" code="rankExactRate" value={learning.value.metrics.rankExactRate} />
-          </div>
-          {learning.value.teacher.length === 0 ? null : (
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Teacher 호스트</th>
-                    <th>오늘 라벨링 호출</th>
-                    <th>대기 사유</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {learning.value.teacher.map(row => (
-                    <tr key={row.host}>
-                      <td>{row.host}</td>
-                      <td>{formatCount(row.callsToday)}</td>
-                      <td>{row.waitingReason === null ? '—' : <span class="mono">{safeText(row.waitingReason)}</span>}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-          {learning.value.invariants === undefined ? null : <Invariants value={learning.value.invariants} />}
-        </>
+        <LearningResults installId={installId} view={learning.value} onModelApplied={() => setModelRevision(previous => previous + 1)} />
       ) : null}
       {checkError === null ? null : <div class="inline-error">{checkError}</div>}
     </section>
@@ -508,6 +554,10 @@ export function RuntimePage(props: RuntimePageProps) {
     };
   }, [loadRuntime]);
 
+  const workState = runtime.state === 'ready' && runtime.value.wakesObserved
+    ? runtime.value.wakes.find(item => item.kind === 'learning' && item.installId === props.installId)?.state ?? 'idle'
+    : 'unknown';
+
   return (
     <>
       {runtime.state === 'loading' ? <section class="card"><div class="empty-note">런타임 상태를 불러오는 중…</div></section> : null}
@@ -521,7 +571,8 @@ export function RuntimePage(props: RuntimePageProps) {
       {props.installId === null ? (
         <section class="card"><div class="empty-note">학습 모니터는 사이드바에서 프로젝트를 고르면 보입니다.</div></section>
       ) : (
-        <LearningCard installId={props.installId} loadLearning={props.loadLearning} runLearningCheck={props.runLearningCheck} />
+        <LearningCard key={props.installId} installId={props.installId} workState={workState}
+          loadLearning={props.loadLearning} runLearningCheck={props.runLearningCheck} />
       )}
       <DiskCard loadDisk={props.loadDisk} />
       <SettingsCard

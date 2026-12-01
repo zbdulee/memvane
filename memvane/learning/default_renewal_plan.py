@@ -29,6 +29,36 @@ LEGACY_RELEASE = {
 }
 
 
+# Same-version replacements of immutable, previously published 1.1.7 bytes.
+# The source cache path is reused, so it no longer contains these files.
+PUBLISHED_PREDECESSORS = (
+    {   # 4ce0242dd697a61ca6de53b5aee0a2926c2c5f17
+        'version': '1.1.7',
+        'codeSha256': '9034f3e917b5873defaa293a046cf2e1ebefff93bc2e5378108bc9f8464bc0ed',
+        'executableSha256': '56311fe378732e80b50a3f7486540110f28f0b75ca75c0ab7f8f9777a247cf09',
+        'adapterSha256': 'aeb3bc295991fe83083285c27efdf6a8de7cc1b615fda05d165e5a0513c7e35e',
+        'claude': '87cc1cbff6d352a40179f9f6224e80be8df31cc9107885730efa3533cac73d6b',
+        'codex': '021ab2f26b072ca6050b87e44826b16a16360aed6ef00bce1a9ba992603e44c2',
+    },
+    {   # 0183bdbcda7ccb06319350769223f9378c78e2b3
+        'version': '1.1.7',
+        'codeSha256': '5756a99a003bc2f250ded85938e914669c0709a81e7ae84491825b1052c06721',
+        'executableSha256': '10598244256d319eeaf02374932db008ed3d7724bf7762a602cf1e3625aec89f',
+        'adapterSha256': 'aeb3bc295991fe83083285c27efdf6a8de7cc1b615fda05d165e5a0513c7e35e',
+        'claude': 'f064fa961eff2faabe24a8cb0f57f6b164cf32e7235cd9018cd8fe1efe2ddc84',
+        'codex': 'c1b2dcb747386ddd1f9c5c7f20d62432bc4531eb7e69d475f0e8fe221af390eb',
+    },
+    {   # bbf3bc5510bde3ce91f69c37fde5c9f32929e9b0
+        'version': '1.1.7',
+        'codeSha256': 'd850db919b41bc26a39b85869ae1bda6589741a90fbb9bc9ec545d0773000f2c',
+        'executableSha256': '272d4a26ceaeb74ce9fb8ee3571ca43f87f946c0daa5896c1b0f918589f70759',
+        'adapterSha256': 'aeb3bc295991fe83083285c27efdf6a8de7cc1b615fda05d165e5a0513c7e35e',
+        'claude': 'f064fa961eff2faabe24a8cb0f57f6b164cf32e7235cd9018cd8fe1efe2ddc84',
+        'codex': 'c1b2dcb747386ddd1f9c5c7f20d62432bc4531eb7e69d475f0e8fe221af390eb',
+    },
+)
+
+
 def raw(value):
     return (canonical(value)+'\n').encode()
 
@@ -104,13 +134,13 @@ def _authority(project, root, values):
     return grant, accepted, journal
 
 
-def _previous_bundle(row):
+def _previous_bundle(row, *, cache_bytes=True):
     if set(row) != {'host', 'root', 'version', 'manifestSha256', 'adapterSha256', 'codeSha256', 'executableSha256'}:
         raise ValueError('renewal_previous_bundle_invalid')
     host, root = row['host'], Path(row['root'])
     if host not in ('claude', 'codex') or not root.is_absolute() or version_key(row['version']) is None:
         raise ValueError('renewal_previous_bundle_invalid')
-    if os.path.lexists(root):
+    if cache_bytes and os.path.lexists(root):
         root = scope._path(root, directory=True)
         files, fingerprint = scope._code_snapshot(root, Path.home())
         manifest = root/('.'+host+'-plugin/plugin.json')
@@ -121,18 +151,51 @@ def _previous_bundle(row):
             raise ValueError('renewal_previous_bundle_changed')
 
 
-def _legacy(row, binding, projection):
+def _matches_release(row, binding, release):
+    return (all(row.get(key) == release[key] for key in ('version', 'codeSha256', 'executableSha256', 'adapterSha256'))
+            and row['manifestSha256'] == release[row['host']]
+            and binding['codeSha256'] == release['codeSha256'])
+
+
+def _official_user_cache(row, projection):
     from memvane.learning.context_learning import adapter_binding
-    release = LEGACY_RELEASE
+
     host = row['host']
     expected_root = Path.home()/('.'+host)/'plugins/cache'/adapter_binding.MARKETPLACE/'memvane'/row['version']
-    source = projection['marketplace']['source']
-    if (row['root'] != str(expected_root) or projection['marketplace']['id'] != adapter_binding.MARKETPLACE
-            or not adapter_binding._official_source(source)
-            or projection['scope'] != 'user' or projection['projectPath'] is not None
-            or any(row.get(key) != release[key] for key in ('version', 'codeSha256', 'executableSha256', 'adapterSha256'))
-            or row['manifestSha256'] != release[host] or binding['codeSha256'] != release['codeSha256']):
+    market = projection['marketplace']
+    return (row['root'] == str(expected_root) and market['id'] == adapter_binding.MARKETPLACE
+            and adapter_binding._official_source(market['source'])
+            and projection['scope'] == 'user' and projection['projectPath'] is None)
+
+
+def _legacy(row, binding, projection):
+    if not _official_user_cache(row, projection) or not _matches_release(row, binding, LEGACY_RELEASE):
         raise ValueError('renewal_legacy_provenance_unproved')
+
+
+def _previous_provenance(old, current, binding, projection):
+    """Exact published provenance for an overwritten same-host official cache."""
+    same_cache = all(current[key] == old[key] for key in ('root', 'version', 'host'))
+    replaced_code = (current['codeSha256'], current['executableSha256']) != (
+        old['codeSha256'], old['executableSha256'])
+    if (same_cache and replaced_code and binding.get('hostRegistry') == projection
+            and _official_user_cache(old, projection)
+            and any(_matches_release(old, binding, release) for release in PUBLISHED_PREDECESSORS)):
+        return True
+    _previous_bundle(old)
+    return False
+
+
+def _unchanged_same_version(project, old, current, binding, fresh):
+    if current['host'] != old['host']:
+        selected, old_projection = host_self.selection(project, host=old['host'])
+        if (selected != [{'host': old['host'], 'root': old['root']}]
+                or old_projection != binding['hostRegistry']
+                or current['codeSha256'] != old['codeSha256']
+                or current['executableSha256'] != old['executableSha256']):
+            raise ValueError('renewal_same_version_changed')
+    elif fresh != binding:
+        raise ValueError('renewal_same_version_changed')
 
 
 def plan(project, root, values):
@@ -143,7 +206,7 @@ def plan(project, root, values):
     if not isinstance(previous, list) or len(previous) != 1:
         raise ValueError('renewal_previous_bundle_invalid')
     old = previous[0]
-    _previous_bundle(old)
+    _previous_bundle(old, cache_bytes=False)
     if binding.get('codeSha256') != old['codeSha256']:
         raise ValueError('renewal_previous_bundle_invalid')
     rows, projection = host_self.selection(project)
@@ -155,6 +218,7 @@ def plan(project, root, values):
     policy['trainerArgv'][1] = str(heal.running_adapter())
     fresh = scope._binding(project, root, policy, rows, local_only=True, policy_disk=policy)
     current = fresh['installations'][0]
+    replacement = _previous_provenance(old, current, binding, projection)
     before, after = version_key(old['version']), version_key(current['version'])
     if after < before:
         raise ValueError('renewal_owner_newer')
@@ -182,23 +246,15 @@ def plan(project, root, values):
             raise ValueError('renewal_source_changed')
     if _without(binding, BINDING_DERIVED) != _without(fresh, BINDING_DERIVED):
         raise ValueError('renewal_binding_changed')
-    if after == before and not legacy:
-        if current['host'] != old['host']:
-            selected, old_projection = host_self.selection(project, host=old['host'])
-            if (selected != [{'host': old['host'], 'root': old['root']}]
-                    or old_projection != binding['hostRegistry']
-                    or current['codeSha256'] != old['codeSha256']
-                    or current['executableSha256'] != old['executableSha256']):
-                raise ValueError('renewal_same_version_changed')
+    if after == before and not replacement:
+        if not legacy:
+            _unchanged_same_version(project, old, current, binding, fresh)
             return None
-        if fresh != binding:
+        if current['host'] != old['host']:
+            raise ValueError('renewal_owner_newer')
+        if (current['codeSha256'] != old['codeSha256']
+                or current['executableSha256'] != old['executableSha256']):
             raise ValueError('renewal_same_version_changed')
-        return None
-    if after == before and current['host'] != old['host']:
-        raise ValueError('renewal_owner_newer')
-    if after == before and (current['codeSha256'] != old['codeSha256']
-                            or current['executableSha256'] != old['executableSha256']):
-        raise ValueError('renewal_same_version_changed')
     new_grant = {**grant, 'binding': fresh}
     live = deepcopy(values['live-selector.json'])
     live['trainerArgv'][1] = policy['trainerArgv'][1]

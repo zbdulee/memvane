@@ -14,6 +14,9 @@ import sys
 import time
 from memvane.runtime.resource_controls import capabilities
 
+MACOS_MIN_FREE_PERCENT = 10
+LINUX_MAX_FULL_PSI_PERCENT = 1
+
 
 def number(value):
     return type(value)in(int,float) and math.isfinite(value) and value>=0
@@ -30,10 +33,10 @@ def normal_pressure(report):
             or not isinstance(pressure,dict) or pressure.get('level') not in ('normal','warning')):return False
     if 'system_free_percent' in pressure:
         value=pressure['system_free_percent']
-        return number(value) and 10<=value<=100
+        return number(value) and MACOS_MIN_FREE_PERCENT<=value<=100
     if 'psi_full_avg10' in pressure and pressure['level']=='normal':
         value=pressure['psi_full_avg10']
-        return number(value) and value<1
+        return number(value) and value<LINUX_MAX_FULL_PSI_PERCENT
     return False
 
 
@@ -111,7 +114,8 @@ class ObservationAdapter:
             pressure=path_factory('/proc/pressure/memory').read_text()
             match=re.search(r'full avg10=([0-9.]+)',pressure)
             if match:
-                value=float(match[1]);row['memory_pressure']={'level':'normal' if value<1 else 'warning','psi_full_avg10':value}
+                value=float(match[1]);row['memory_pressure']={
+                    'level':'normal' if value<LINUX_MAX_FULL_PSI_PERCENT else 'warning','psi_full_avg10':value}
                 status['memory_pressure']='ok'
         except (OSError,KeyError,ValueError):pass
 

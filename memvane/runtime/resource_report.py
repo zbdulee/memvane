@@ -1,4 +1,5 @@
 """One bounded OS observation with the configured admission policy applied."""
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import subprocess
@@ -33,3 +34,40 @@ def report(policy, *, detailed=False, admission=True, deadline=None):
     result['ready'] = (result['ready'] and result['observation_status'] == 'fresh'
                        and time.monotonic() < end)
     return result
+
+
+def _wake_pressure(observed):
+    from memvane.runtime.resource_platform import LINUX_MAX_FULL_PSI_PERCENT, MACOS_MIN_FREE_PERCENT, normal_pressure
+
+    platform = observed['platform']['os']
+    pressure = observed.get('memory_pressure') or {}
+    if platform == 'darwin':
+        kind, field, limit = 'macos', 'system_free_percent', MACOS_MIN_FREE_PERCENT
+    elif platform.startswith('linux'):
+        kind, field, limit = 'linux', 'psi_full_avg10', LINUX_MAX_FULL_PSI_PERCENT
+    else:
+        return None
+    percent = pressure.get(field)
+    level = pressure.get('level')
+    known = observed['query_status'].get('memory_pressure') == 'ok' and percent is not None and level is not None
+    return {'kind': kind, 'percent': percent, 'limitPercent': limit, 'level': level,
+            'ready': normal_pressure(observed) if known else None}
+
+
+def wake_resources():
+    """Read the shared wake policy and OS sample without entering the gate."""
+    from memvane.runtime.resource_coordination import decision
+    from memvane.runtime.runtime_work import POLICY
+
+    observed = report(POLICY, admission=False)
+    pressure = _wake_pressure(observed)
+    available, load = observed['available_mib'], observed['load_per_cpu']
+    known = (observed['observation_status'] == 'fresh' and available is not None and load is not None
+             and observed['total_mib'] is not None and pressure is not None and pressure['ready'] is not None)
+    return {
+        'sampledAt': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+        'memory': {'availableMib': available, 'minAvailableMib': POLICY['minAvailableMib'] + POLICY['maxRssMib']},
+        'cpu': {'loadPerCore': load, 'maxLoadPerCore': POLICY['maxLoadPerCpu']},
+        'pressure': pressure,
+        'ready': decision(POLICY, observed)['ready'] if known else None,
+    }

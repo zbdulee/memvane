@@ -30,13 +30,15 @@ class FakeTrainer:
     def call(self, mode, request, result_path, *, cwd):
         if mode == 'train':
             self.case.trained.append(len(request['train']))
+            self.case.initial_heads.append(request.get('initial_head'))
             path = request['artifact_path']
             with open(path, 'wb') as out:
                 out.write(b'candidate-' + request['manifest_sha256'].encode())
             os.chmod(path, 0o600)
             return {'schema_version': 1, 'status': 'trained'}, {'fake': True}
         assert mode == 'predict', mode
-        base = request['artifact_path'] == self.case.policy()['baseArtifact']
+        base = (request['artifact_path'] == self.case.policy()['baseArtifact']
+                or request['artifact_path'] in self.case.empty_heads)
         style = self.case.base_style if base else self.case.candidate_style
         self.case.predicted.append(len(request['cases']))
         return {'predictions': [{'request_id': c['request_id'], 'input_sha256': c['input_sha256'],
@@ -50,8 +52,8 @@ class CarryFixture(RenewalFixture):
 
     def setUp(self):
         super().setUp()
-        self.trained, self.predicted, self.recorded = [], [], []
-        self.gold_ids = {}
+        self.trained, self.predicted, self.recorded, self.initial_heads = [], [], [], []
+        self.gold_ids, self.empty_heads = {}, set()
         self.base_style, self.candidate_style = 'empty', 'gold'
         self.clock = time.time()
         self.due = mock.Mock(side_effect=shared.train_due)
@@ -217,6 +219,83 @@ class Carry(CarryFixture):
         self.assertEqual((result['status'], result['cycle_id']), ('applied', job['id']), result)
         self.assertEqual(self.trained, [100])
         self.assertEqual(self.predicted, [50, 50])
+
+    def test_next_cycle_initializes_from_the_applied_head(self):
+        first = self.frozen()
+        self.golds('v', 50, empty=10)
+        applied = self.worker()['cycle']
+        self.assertEqual((applied['status'], applied['cycle_id']), ('applied', first['id']))
+        active = self.read('active-checkpoint.json')
+        result = self.worker()['cycle']
+        second = self.jobs()[-1]['id']
+        self.assertNotEqual(second, first['id'], result)
+        self.assertEqual(first['family'], automatic_staging.job_family(self.policy()))
+        self.assertNotEqual(self.jobs()[-1]['family'], first['family'])
+        with shared._db(self.root) as db:
+            prior_stage = json.loads(db.execute(
+                'SELECT evidence FROM cycles WHERE cycle_id=?', (first['id'],)).fetchone()[0])
+        expected = {'cycle_id': first['id'], 'artifact_sha256': active['artifact_sha256'],
+                    'training_cutoff': prior_stage['trainingCutoff']}
+        self.assertEqual(self.initial_heads, [None, expected])
+        intent = json.loads((self.root / 'cycles' / second / 'train-intent.json').read_text())
+        self.assertEqual(intent['initial_head'], expected)
+
+    def test_delayed_gold_never_validates_on_legacy_parent_training_rows(self):
+        early = self.clock
+        self.clock += 2000
+        first = self.frozen()
+        self.golds('v', 50, empty=10)
+        self.assertEqual(self.worker()['cycle']['status'], 'applied')
+        with shared._db(self.root) as db:
+            evidence = db.execute('SELECT evidence FROM cycles WHERE cycle_id=?', (first['id'],)).fetchone()[0]
+            legacy = json.loads(evidence)
+            cutoff = legacy.pop('trainingCutoff')
+            db.execute('UPDATE cycles SET evidence=? WHERE cycle_id=?', (canonical(legacy), first['id']))
+        self.empty_heads.add(self.read('active-checkpoint.json')['artifact_path'])
+        self.clock = early
+        self.golds('late-labeled', 128)
+        report = self.worker()
+        self.assertEqual(report['cycle']['status'], 'applied', report)
+        second = self.jobs()[-1]['id']
+        self.assertNotEqual(first['id'], second, report)
+        self.assertEqual(self.initial_heads[-1]['training_cutoff'], cutoff)
+        with shared._db(self.root) as db:
+            evidence = db.execute('SELECT evidence FROM cycles WHERE cycle_id=?', (second,)).fetchone()[0]
+        stage = json.loads(evidence)
+        self.assertEqual(stage['trainingCutoff'], cutoff)
+        self.assertNotEqual(stage['authorizationSha256'], self.approval())
+        self.assertEqual({case['requestId'] for case in stage['validationCases']},
+                         {'v-%03d' % index for index in range(50)})
+        self.worker()
+        self.assertEqual(self.initial_heads[-1]['cycle_id'], second)
+        self.assertEqual(self.initial_heads[-1]['training_cutoff'], cutoff)
+
+    def test_open_legacy_base_job_resumes_and_holds_out_learned_reference_training(self):
+        early = self.clock
+        self.clock += 2000
+        first = self.frozen()
+        self.golds('v', 50, empty=10)
+        self.assertEqual(self.worker()['cycle']['status'], 'applied')
+        self.clock = early
+        self.golds('late-labeled', 128)
+        grant = self.grant()
+        with shared._db(self.root) as db:
+            rows = prequential.training_rows(db, self.project, grant)
+        old = LearningQueue(self.root).plan(
+            rows, approval=self.approval(), cohort=grant['cohort']['id'],
+            family=first['family'], minimum=5, maximum=128, cumulative=True,
+            recent_replay=True, minimum_members=100, lineage=candidate_close.lineage(grant),
+            roles=['train'] * len(rows))
+        self.worker()
+        self.assertEqual(self.jobs()[-1]['id'], old['id'])
+        self.assertEqual(self.initial_heads, [None, None])
+        evidence = json.loads((self.root / 'cycles' / old['id'] / 'train-intent.json').read_text())
+        self.assertEqual(set(evidence), {'schema', 'request_sha256'})
+        with shared._db(self.root) as db:
+            stage = json.loads(db.execute(
+                'SELECT evidence FROM cycles WHERE cycle_id=?', (old['id'],)).fetchone()[0])
+        self.assertEqual({case['requestId'] for case in stage['validationCases']},
+                         {'v-%03d' % index for index in range(50)})
 
     def test_t2_4_another_job_family_is_not_carried_and_a_new_job_trains(self):
         job = self.frozen()

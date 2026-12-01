@@ -1,4 +1,5 @@
 """No live model/process/OS probe; disposable resource and analytical tests."""
+import hashlib
 import json
 import math
 from contextlib import nullcontext
@@ -97,6 +98,32 @@ class Accumulation(unittest.TestCase):
             self.assertEqual(len(model.calls),2 if cap==1 else 5)
             self.assertTrue(all(len(group)==1 for group in model.calls))
             save.assert_called_once()
+
+    def test_load_uses_verified_initial_head(self):
+        from memvane.learning.context_learning.training_source import load_initial_model
+
+        with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
+            cycles = Path(tmp).resolve() / 'cycles'
+            source_cycle = 'cohort-' + 'a' * 20
+            parent = cycles / source_cycle / 'candidate.artifact'
+            parent.parent.mkdir(parents=True)
+            parent.write_bytes(b'prior head')
+            parent.chmod(0o600)
+            source = {'cycle_id': source_cycle, 'artifact_sha256': hashlib.sha256(b'prior head').hexdigest(),
+                      'training_cutoff': 1}
+            request = {'artifact_path': str(cycles / ('cohort-' + 'b' * 20) / 'candidate.artifact'),
+                       'initial_head': source}
+            view = laya_adapter.EDIT_INPUT_VIEW
+            with patch.object(laya_adapter, '_head_path', return_value=parent) as proof, patch.object(
+                    laya_adapter, '_load', return_value=('model', 'tok', 'cfg')) as load:
+                result = load_initial_model(tmp, request, 'a' * 64, view)
+                self.assertEqual(result, ('model', 'tok', 'cfg'))
+                proof.assert_called_once_with(parent, 'a' * 64, view)
+                load.assert_called_once_with(tmp, head_artifact=parent, input_view=view)
+                parent.write_bytes(b'changed head')
+                with self.assertRaisesRegex(ValueError, 'learning_initial_head_changed'):
+                    load_initial_model(tmp, request, 'a' * 64, view)
+                self.assertEqual(load.call_count, 1)
 
     def test_profile_change_and_unknown_mps_never_continue(self):
         limits={'microbatchSize':1,'effectiveBatchSize':2,'device':'mps',

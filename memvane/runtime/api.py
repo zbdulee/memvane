@@ -26,6 +26,10 @@ def wake_queue(root=None):
     return implementation(*args)
 
 def runtime_main(argv, *, execute, on_drop=None, on_stall=None):
+    if argv == ['wake-resources-readonly']:
+        from memvane.runtime.resource_report import wake_resources
+        execute(wake_resources())
+        return 0
     from memvane.runtime.runtime_work import main as implementation
     given = {key: value for key, value, default in (
         ('on_drop', on_drop, None), ('on_stall', on_stall, None)) if value is not default}

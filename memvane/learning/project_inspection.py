@@ -95,13 +95,17 @@ def _tables(db):
 def _promotion(db, project, grant, tables):
     """``prequential.progress`` counts and the newest candidate's evaluation metrics."""
     from memvane.learning.context_learning import prequential
+    from memvane.learning.context_learning.training_source import comparison_holdout
     gold = _gold_rows(db, project, grant)
     counts = {'gold': len(gold), **{key: None for key in PROMOTION_NEEDS}}
     evaluation = None
     if {'learning_jobs', 'cycles'} <= tables:
         job = prequential.candidate_job(db, grant)
         if job is not None:
-            rows = prequential.split(gold, job)
+            evidence = db.execute('SELECT evidence FROM cycles WHERE cycle_id=?', (job['id'],)).fetchone()
+            stage = json.loads(evidence[0]) if evidence else {}
+            rows = comparison_holdout(db, grant['namespaceRoot'], project, stage,
+                                       prequential.split(gold, job))
             empty = sum(not json.loads(row[5])['selected_ids'] for row in rows)
             counts.update(candidateTrain=len(job['members']), candidateEval=len(rows),
                           candidateEvalNonEmpty=len(rows) - empty, candidateEvalEmpty=empty)
@@ -175,7 +179,8 @@ def inspect_project(project_root, *, check_invariants=False):
     ``needs``; ``caseRows``/``caseLimit`` the case table; ``pointers`` the active and
     pending checkpoint pointers; ``teacher`` the teacher switch and host state;
     ``scores`` the operating score per checkpoint and ``evaluation`` the newest
-    candidate's evaluation. ``invariants`` (``invariants.project_counts``, which hashes
+    candidate's evaluation. Training progress uses committed optimizer groups, and cycle history records
+    the outcome and start time of each recent completed cycle. ``invariants`` (``invariants.project_counts``, which hashes
     artifacts) is read only with ``check_invariants``.
     """
     try:
@@ -184,11 +189,15 @@ def inspect_project(project_root, *, check_invariants=False):
         return {'status': 'unreadable', 'error': _code(exc)}
     if root is None:
         return {'status': 'no_namespace'}
+    from memvane.learning import project_training_inspection
     from memvane.learning.context_learning import shared
     result = {'status': 'read', 'caseRows': None, 'caseLimit': shared.CASE_LIMIT,
-              'promotion': None, 'evaluation': None, 'scores': None}
+              'promotion': None, 'evaluation': None, 'scores': None,
+              'trainingProgress': None, 'trainingHistory': None}
     try:
         grant = _grant(root)
+        if grant is not None and (grant.get('projectRoot') != str(project) or grant.get('namespaceRoot') != str(root)):
+            raise ValueError('project_cohort_scope_changed')
     except Exception as exc:  # An unreadable grant hides only the grant-scoped counts.
         grant = None
         result.setdefault('errors', {})['grant'] = _code(exc)
@@ -201,6 +210,8 @@ def inspect_project(project_root, *, check_invariants=False):
                 gold, counts, evaluation = _promotion(db, project, grant, tables)
                 result.update(promotion={**counts, 'needs': dict(PROMOTION_NEEDS)}, evaluation=evaluation)
                 _section(result, 'scores', lambda: _scores(db, project, root, gold, tables))
+                _section(result, 'trainingProgress', lambda: project_training_inspection.progress(db, root, grant, tables))
+                _section(result, 'trainingHistory', lambda: project_training_inspection.history(db, root, grant, tables))
     except Exception as exc:  # The file-backed sections below still read.
         result.setdefault('errors', {})['database'] = _code(exc)
     _section(result, 'pointers', lambda: _pointers(root))
