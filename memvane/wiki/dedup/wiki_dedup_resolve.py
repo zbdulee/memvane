@@ -262,7 +262,7 @@ def render_keeper(text, keeper, blocks, folded_body, allow_new_frontmatter):
     return rewritten, None
 
 
-def would_lose_verified_card(keeper_text, loser_text, folded):
+def would_lose_verified_card(root, bound, keeper_text, loser_text, folded):
     def verified(text):
         meta, ok = parse_frontmatter(text)
         digest = meta.get('verifiedBodyHash')
@@ -274,7 +274,7 @@ def would_lose_verified_card(keeper_text, loser_text, folded):
         return True
     if not lose_verified:
         return False
-    if not keep_verified:
+    if not keep_verified or not keeper_is_recallable(root, bound, keeper_text):
         return True
     # A text-equivalent keeper must already carry every verified source anchor.
     for key in ('sourceRevisions', 'sourceSpans'):
@@ -283,6 +283,19 @@ def would_lose_verified_card(keeper_text, loser_text, folded):
         if current is None or previous is None or not set(previous).issubset(current):
             return True
     return False
+
+
+def keeper_is_recallable(root, bound, text):
+    try:
+        pending = cards.unresolved_pending_refreshes_strict(root)
+        if pending is None:
+            return False
+        decision = bound[0]
+        return cards.verified_wiki_row(
+            {'body': text}, decision, frozenset(row['sourcePath'] for row in pending),
+            source_skip_paths=decision['recallSettings']['skipPaths'], current_source=True)
+    except (KeyError, OSError, ValueError, sqlite3.Error):
+        return False
 
 
 def card_snapshot(wiki_root: Path, rel: str) -> tuple[int, str] | None:
@@ -401,7 +414,8 @@ def merge_entry_locked(root, wiki_root, compile_dir, entry, delete_rel, laya_bou
 
     paired_with = page_b if delete_rel == page_a else page_a
     expected_text, folded = fold_duplicate(reviewed, paired_with, delete_rel)
-    if reviewed is not None and would_lose_verified_card(expected_text, reviewed[delete_rel][1], folded):
+    if reviewed is not None and would_lose_verified_card(
+            root, laya_bound, expected_text, reviewed[delete_rel][1], folded):
         recorded = record_skip(root, wiki_root, compile_dir, entry, reviewed=reviewed)
         return {"action": "kept_separate", "reason": "verified_card_needs_review",
                 "recorded": recorded}

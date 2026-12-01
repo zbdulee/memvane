@@ -126,3 +126,22 @@ class AutomaticDedup(FixtureCase):
         self.assertEqual(self.review(self.duplicate).call_count, 1)
         self.assertTrue(older.exists())
         self.assertEqual(pipeline.dedup_queue(self.root), [])
+
+
+    def test_same_body_in_a_foreign_keeper_does_not_replace_a_verified_card(self):
+        from memvane.wiki.card import api as card
+        row = pipeline.dedup_queue(self.root)[0]
+        pipeline.finish_dedup_pair(self.root, row['pairKey'])
+        source = self.project.write_note('verified.md', 'Extra fact: port 3939.\n')
+        revisions = card.dump_source_revisions([self.project.revision(source)])
+        verified = self.loser.read_text(encoding='utf-8').replace(
+            'status: generated\n', 'status: verified\nsourceRevisions:\n  - ' + revisions[0] + '\n')
+        trusted = self.project.publish_card_text('trusted.md', verified)
+        foreign = verified.replace('createdBy: memvane\n', '').replace('title: Generated', 'title: Handwritten')
+        self.keeper.write_text(foreign, encoding='utf-8')
+        pipeline.queue_dedup_pairs(self.root, [
+            {'pageA': self.keeper.name, 'pageB': trusted.name, 'score': 0.99}])
+        self.assertEqual(self.review(self.duplicate).call_count, 1)
+        self.assertTrue(trusted.exists())
+        self.assertEqual(self.keeper.read_text(encoding='utf-8'), foreign)
+        self.assertEqual(pipeline.dedup_queue(self.root), [])
