@@ -100,8 +100,8 @@ def remember_card_image(cur, image: tuple[str, int | None], publish, now: int) -
 
 
 class DecisionLedgerMixin:
-    def release_card_image_matches(self, target, inode, digest) -> bool | None:
-        return _release_card_image(self._conn, target, inode, digest)
+    def release_card_image_matches(self, target, inode, digest, *, require_creation=False) -> bool | None:
+        return _release_card_image(self._conn, target, inode, digest, require_creation=require_creation)
 
     def pending_supersessions(self, after, limit):
         rows = self._conn.execute(

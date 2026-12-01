@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 import re
 import subprocess
+import time
 
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.wiki.workspace.api import selected, recheck, queue_busy as _queue_busy, deferred_result
@@ -79,16 +80,7 @@ def _run(project: Path):
     verify = _safe_queue_path(project, cp.rel(ct.VERIFY_QUEUE))
     if source is None or verify is None:
         return {'state': 'deferred', 'reason': 'unsafe_compile_queues'}
-    from memvane.wiki.lifecycle import api as wiki_lifecycle_request
-    from memvane.wiki.workspace.api import claim_lifecycle
-    try:
-        lifecycle = claim_lifecycle(project)
-    except (OSError, ValueError):
-        lifecycle = None
-    if lifecycle is not None:
-        # Before the compile worker, so the rows it enqueues compile in this pass.
-        wiki_lifecycle_request.run_lifecycle(project)
-        recheck(bound)
+    if _service_lifecycle(project, bound):
         idle = _compile_idle(project, source, verify, bound)
         if idle is None:
             return {'state': 'deferred', 'reason': 'compile_refresh_ledger_unavailable'}
@@ -135,6 +127,43 @@ def _run(project: Path):
                 'compilePass': _compile_pass_summary(answer),
                 **({'reason': 'compile_progress', 'backlog': after} if progressed else {})}
     return {'state': 'drained', 'processed': answer['processed']}
+
+
+def _service_lifecycle(project, bound):
+    from memvane.wiki.lifecycle import api as lifecycle
+    from memvane.wiki.workspace import api as workspace
+    from memvane.wiki.workspace.types import LIFECYCLE_SECONDS
+
+    try:
+        request = workspace.claim_lifecycle(project)
+    except (OSError, ValueError):
+        return False
+    if request is None:
+        return False
+    # Before the compile worker, so any source rows can compile in this pass.
+    deadline = time.monotonic() + LIFECYCLE_SECONDS - 5
+    result = lifecycle.run_lifecycle(project)
+    recheck(bound)
+    if result.get('dedupEligible'):
+        _review_existing_cards(project, bound, request, result, deadline)
+    return True
+
+
+def _review_existing_cards(project, bound, request, result, deadline):
+    from memvane.wiki.dedup import api as dedup
+    from memvane.wiki.compile.api import local_duplicate_pairs
+    from memvane.wiki.workspace import api as workspace
+
+    try:
+        delay = dedup.review(str(project), deadline=deadline, local_pairs=local_duplicate_pairs)
+        if result.get('dedupScanPending'):
+            delay = max(delay, 30)
+        if delay:
+            # A delayed offer updates the running wake's revision. The current
+            # pass can ACK, and the successor reclaims the lifecycle request.
+            workspace.request_lifecycle(bound[0], request.get('trigger') or 'session_start', delay=delay)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        dedup.log(f'DEFER: existing card review ({type(exc).__name__})')
 
 
 def _backlog(project: Path, source: Path, bound):

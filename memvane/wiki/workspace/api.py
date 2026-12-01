@@ -57,9 +57,9 @@ def claim_queue(path, *, receipt_writer=None):
     return implementation(path, receipt_writer=receipt_writer)
 
 
-def request_lifecycle(decision, trigger):
+def request_lifecycle(decision, trigger, *, delay=0):
     from memvane.wiki.workspace.lifecycle_requests import request as implementation
-    return implementation(decision, trigger)
+    return implementation(decision, trigger, delay=delay)
 
 
 def claim_lifecycle(root):

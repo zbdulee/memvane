@@ -608,3 +608,56 @@ def matches(root, wiki, text, top_k, cap_chars, bound):
                     (os.fstat(current).st_dev, os.fstat(current).st_ino)):
                 raise ValueError('selected_wiki_root_changed')
         return result
+
+
+def local_duplicate_pairs(root, wiki, bound, deadline, accept):
+    """Return local lexical candidates and whether the current census has work left."""
+    pairs = []
+    skips = bound[0]['recallSettings']['skipPaths']
+    with opened_directory(wiki) as wiki_fd, overlay(root, bound) as db:
+        status = refresh(db, wiki_fd, bound, wiki, min(deadline - 1, time.monotonic() + 3))
+        if status['state'] != 'ready':
+            return [], True  # finish populating the corpus before advancing the pair cursor
+        row = db.execute("SELECT value FROM state WHERE key='dedup_cursor'").fetchone()
+        cursor = row[0] if row else ''
+        paths = db.execute('SELECT path, sha FROM cards WHERE path > ? ORDER BY path LIMIT 51',
+                           (cursor,)).fetchall()
+        pending = len(paths) > 50
+        for rel, sha in paths[:50]:
+            if time.monotonic() >= deadline or len(pairs) >= 10:
+                pending = True
+                break
+            found = _local_duplicate_for(db, wiki_fd, rel, sha, skips, deadline, accept)
+            if time.monotonic() >= deadline:
+                pending = True
+                break
+            cursor = rel
+            if found is not None:
+                pairs.append(found)
+        db.execute("INSERT OR REPLACE INTO state VALUES ('dedup_cursor', ?)", (cursor if pending else '',))
+    return pairs, pending
+
+
+def _local_duplicate_for(db, wiki_fd, rel, sha, skips, deadline, accept):
+    live = read_live(wiki_fd, rel) if sha else None
+    if live is None or live[1] != sha or not card_sources_allowed(live[0], skips):
+        return None
+    body = meaningful(live[0])
+    if not body:
+        return None
+    found = overlay_paths(db, body, deadline, (frozenset(), frozenset()), '')
+    left = terms(body)
+    for other, other_sha in found or ():
+        if time.monotonic() >= deadline:
+            break
+        if other == rel:
+            continue
+        current = read_live(wiki_fd, other)
+        if current is None or current[1] != other_sha or not card_sources_allowed(current[0], skips):
+            continue
+        right = terms(meaningful(current[0]))
+        union = left | right
+        score = len(left & right) / len(union) if union else 0
+        if score >= 0.65 and accept(rel, live[0], other, current[0]):
+            return {'pageA': rel, 'pageB': other, 'score': round(score, 6)}
+    return None

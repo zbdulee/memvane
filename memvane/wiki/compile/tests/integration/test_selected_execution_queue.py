@@ -36,6 +36,23 @@ class SelectedExecutionQueue(FixtureCase):
         self.assertIn('wiki-compile-worker', spawn.call_args.args[0])
         self.assertIn('pending', pending_text(self.source))
 
+    def test_lifecycle_worker_connects_dedup_review_to_the_compile_pass(self):
+        from memvane.wiki.dedup import api as dedup
+        child = SimpleNamespace(returncode=0, stdout='{"route":"selected"}', stderr='')
+        with patch.object(execution, 'selected', return_value=self.bound), \
+             patch.object(execution, 'recheck'), patch.object(workspace, 'claim_lifecycle', return_value={}), \
+             patch.object(execution.subprocess, 'run', return_value=child) as spawn, \
+             patch.object(card, 'unresolved_pending_refreshes_strict', return_value=[]), \
+             patch.object(dedup, 'review', return_value=30) as review, \
+             patch.object(workspace, 'request_lifecycle') as reoffer:
+            result = execution.run(self.root)
+        self.assertEqual(result['state'], 'drained')
+        self.assertIn('wiki-lifecycle', spawn.call_args.args[0])
+        review.assert_called_once()
+        self.assertEqual(review.call_args.args, (str(self.root),))
+        self.assertTrue(callable(review.call_args.kwargs['local_pairs']))
+        reoffer.assert_called_once_with(self.bound[0], 'session_start', delay=30)
+
     def test_running_compile_worker_is_not_idle(self):
         held = workspace.try_compile_run_lock(self.root)
         self.assertIsNotNone(held)

@@ -7,7 +7,7 @@ use; ``load_skip_suppressions`` reads the ledger's ``dedup`` suppressions.
 
 ``run`` finds near-duplicate wiki cards that already sit on disk and queues
 each pair as a ledger ``dedup_pairs`` row for the
-wiki-dedup-resolver agent (``skills/wiki-dedup``). It runs in the wiki
+background reviewer. It runs in the wiki
 lifecycle child (``wiki_lifecycle.main``), which the project's
 ``laya-compile`` wake starts after SessionStart or a source edit; it has no
 wake kind of its own.
@@ -15,8 +15,7 @@ wake kind of its own.
 Similarity is the cosine between per-card centroids of the chunk vectors the
 selected route already stored for its sealed head generation
 (``gen_vector_rows`` and ``vector_chunks``). The scan loads no model, sends
-nothing to a provider and makes no paid call; the resolver agent judges every
-queued pair. Only cards whose bytes on disk still hash to the indexed hash are
+nothing to a provider and makes no paid call; the background reviewer judges queued pairs. Only cards whose bytes on disk still hash to the indexed hash are
 compared, so a card edited after the last publish waits for the next one.
 A schema3-selected install reads the pinned main-view head of its selected
 reader endpoint instead (``indexed_cards_schema3``): the head's sealed vector

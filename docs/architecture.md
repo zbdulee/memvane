@@ -71,10 +71,7 @@ locks/
   Pinned npm lock for the Laya embedding runtime (`locks/laya-embed-runtime`).
 
 skills/
-  Manual workflows (setup, query, update, wiki-compile, wiki-dedup, logs).
-
-agents/
-  Resolver prompt for wiki-dedup queue cleanup.
+  Manual workflows (setup, query, update, wiki-compile, logs).
 
 tests/
   Repository-wide checks, end-to-end process tests, structure guard and the shared test support.
@@ -427,8 +424,11 @@ They are intentionally fail-open so wiki maintenance does not break normal agent
 turns. After each wiki lifecycle run, the same child runs the retroactive dedup
 scan (`memvane/wiki/dedup/wiki_dedup_scan.py`): it compares the stored memvane-db chunk-vector
 centroids of the sealed head's wiki cards and queues pairs at cosine 0.9 or
-above to the ledger's `dedup_pairs` queue for the `wiki-dedup`
-resolver. It makes no model or paid call.
+above in the ledger's `dedup_pairs` queue. Local lexical search
+also supplies candidates from cards outside the published index. The
+background reviewer compares queued pairs with the configured wiki CLI.
+It archives a duplicate only after publishing the preserved content and
+metadata to the keeper.
 
 #### Card Body Budget
 
@@ -658,7 +658,6 @@ version; it does not pin the exact version. Before release, run `npm test`.
 | `query` | `skills/query/scripts/query.sh` → selected-route recall |
 | `update` | `skills/update/scripts/update.sh` → full-scan laya-sync wake |
 | `wiki-compile` | `memvane/wiki/compile/wiki_extract.py` and `memvane/wiki/compile/wiki_compile.py` (selected route only) |
-| `wiki-dedup` | `memvane/wiki/dedup/wiki_dedup_resolve.py` via resolver workflow |
 | `logs` | `skills/logs/scripts/logs.py` (read-only views of the install event log) |
 
 `query` and `update` act only on a selected route; a project that is not
