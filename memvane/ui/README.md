@@ -52,7 +52,7 @@ SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 
 | `GET /api/installs/<id>/learning`, `POST /api/installs/<id>/learning/check` | 세션 | Selector 승격 게이트·지표·teacher 및 on-demand 무결성 점검 |
 | `GET /api/wiki-extractor-settings/models?cli=…` | 세션 | 지정한 CLI의 모델 목록 조회 |
 | `POST /api/wiki-extractor-settings/cli`, `POST /api/wiki-extractor-settings/model` | 세션 | 사용자 공통 위키 CLI·모델 설정 |
-| `POST /api/wiki-extractor-settings/open` | 세션 | 사용자 공통 파일을 기본 텍스트 편집기로 열기 |
+| `GET /api/wiki-extractor-settings` | 세션 | 사용자 공통 위키 CLI·모델·effort 조회 |
 | `GET /api/events/stream` | 세션 | SSE(`heartbeat`·`session_started`·`events_updated`·`runtime_updated`·`server_draining`) |
 | `PUT /api/preferences`, `POST /api/shutdown` | 세션 | preferences 변경, 서버 종료 |
 | `/api/internal/status`·`code`·`shutdown`·`session-started` | control secret | CLI 제어 |

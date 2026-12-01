@@ -50,7 +50,7 @@ HEARTBEAT_SECONDS = 15
 WATCH_SECONDS = 2
 CONTROL_HEADER = 'X-MemVane-Control'
 UI_HEADER = 'X-MemVane-UI'
-TABS = ('overview', 'recall', 'wiki', 'runtime')
+TABS = ('overview', 'recall', 'wiki', 'runtime', 'settings')
 
 SSE_EVENTS = ('heartbeat', 'session_started', 'events_updated', 'runtime_updated', 'server_draining')
 DRAIN_REASONS = ('bundle_upgraded', 'user_stop', 'idle')

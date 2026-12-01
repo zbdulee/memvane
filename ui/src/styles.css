@@ -76,6 +76,8 @@ button:disabled { cursor: default; opacity: 0.6; }
 
 /* Shell */
 .app-shell { display: grid; grid-template-columns: 268px minmax(0, 1fr); grid-template-rows: 50px minmax(0, 1fr); height: 100vh; }
+.app-shell-global { grid-template-columns: minmax(0, 1fr); }
+.app-shell-global .main-scroll > .card { width: min(100%, 900px); }
 .topbar { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 14px; background: var(--bg-sidebar); border-bottom: 1px solid var(--border); min-width: 0; }
 .topbar-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .topbar-right { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
@@ -270,9 +272,11 @@ tr.detail-row td { background: var(--bg-surface-2); }
 
 @media (max-width: 760px) {
   .app-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); height: auto; min-height: 100vh; }
+  .app-shell-global { grid-template-rows: auto minmax(0, 1fr); }
   .sidebar { border-right: none; border-bottom: 1px solid var(--border); max-height: 40vh; }
   .topbar-left, .topbar-right { flex-wrap: wrap; }
   .topbar-right { flex-shrink: 1; }
+  .tab-nav { flex-wrap: wrap; max-width: 100%; }
   .kpi-grid { grid-template-columns: minmax(0, 1fr); }
   .main-scroll { padding: 12px 16px 32px; }
 }

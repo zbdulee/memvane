@@ -42,11 +42,6 @@ def extractor_settings(*, home=None):
     return settings(home=home)
 
 
-def settings_editor_path(*, home=None):
-    from memvane.wiki.engines.user_settings import open_path
-    return open_path(home=home)
-
-
 def set_extractor_cli(cli, *, home=None):
     from memvane.wiki.engines.user_settings import set_cli
     return set_cli(cli, home=home)

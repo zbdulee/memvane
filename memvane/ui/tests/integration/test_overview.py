@@ -52,7 +52,6 @@ class OverviewTests(FixtureCase):
         self.assertTrue(diagnostics.emit(event, state_root=self.state, install=self.id, host='claude',
                                          session='s' * 32, **fields))
 
-    @patch.dict(os.environ, {'XDG_CONFIG_HOME': ''})
     def test_overview_proves_the_install_and_summarizes_its_last_day(self):
         self.emit('recall', outcome='served', reason='selected', ms=120, count=2,
                   prompt=diagnostics.prompt_fields('secret prompt text'))
@@ -72,21 +71,7 @@ class OverviewTests(FixtureCase):
         self.assertEqual((main['targetId'], main['kind'], main['branch'], main['displayRoot']),
                          (self.id, 'main', 'main', str(self.project.root)))
         self.assertEqual((main['cards']['verified'], main['cards']['generated']), (1, 1))
-        self.assertIsNone(view['wikiExtractor']['models']['codex'])
-        self.assertEqual(view['wikiExtractor']['defaultModels']['codex'], 'gpt-6-luna')
-        self.assertEqual(view['wikiExtractor']['reasoningEffort']['claude']['verify'], 'low')
-        self.assertEqual(view['wikiExtractor']['cli'], 'host')
-        self.assertFalse(view['wikiExtractor']['exists'])
-        extractor_settings = Path(view['wikiExtractor']['path'])
-        extractor_settings.parent.mkdir(parents=True, exist_ok=True)
-        extractor_settings.write_text(json.dumps({
-            'models': {'codex': 'gpt-6.2-sol', 'claude': '--bad-option'},
-            'reasoningEffort': {'codex': {'verify': 'high'}},
-        }), encoding='utf-8')
-        updated = read_adapters.overview(home=self.home)['wikiExtractor']
-        self.assertEqual(updated['models'], {'codex': 'gpt-6.2-sol', 'claude': None, 'hermes': None})
-        self.assertEqual(updated['reasoningEffort']['codex']['verify'], 'high')
-        self.assertEqual(updated['reasoningEffort']['claude']['verify'], 'low')
+        self.assertNotIn('wikiExtractor', view)
         inst = view['installs'][0]
         self.assertEqual(inst['recalls24h'], 2)
         self.assertGreaterEqual(inst['errors24h'], 1)

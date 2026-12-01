@@ -6,14 +6,15 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from threading import BoundedSemaphore
 
-from memvane.kernel.resource_deferred import ResourceDeferred
-from memvane.runtime.api import provider_run
+from memvane.kernel.process import stop_owned
 from memvane.wiki.engines.extractors.lib import resolve_bin
 from memvane.wiki.engines.types import valid_model
 
 MAX_OUTPUT = 2 * 1024 * 1024
 MAX_MODELS = 400
+CATALOG_SLOTS = BoundedSemaphore(2)
 CLAUDE_INIT = {
     "type": "control_request", "request_id": "memvane-models",
     "request": {"subtype": "initialize"},
@@ -48,13 +49,18 @@ for row in data["providers"]:
 def _run(argv, cwd, *, data=None, timeout=8):
     env = {**os.environ, "QMD_SANDBOX": "1", "HERMES_SAFE_MODE": "1"}
     with tempfile.TemporaryFile() as output:
-        result = provider_run(
-            argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, input=data,
-            stdout=output, stderr=subprocess.DEVNULL, timeout=timeout,
-        )
+        stdin = subprocess.DEVNULL if data is None else subprocess.PIPE
+        with subprocess.Popen(
+            argv, cwd=cwd, env=env, stdin=stdin, stdout=output, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        ) as child:
+            try:
+                child.communicate(data, timeout=timeout)
+            finally:
+                stop_owned(child)
         output.seek(0)
         raw = output.read(MAX_OUTPUT + 1)
-    if result.returncode != 0 or len(raw) > MAX_OUTPUT:
+    if child.returncode != 0 or len(raw) > MAX_OUTPUT:
         return ""
     return raw.decode("utf-8")
 
@@ -127,21 +133,30 @@ def _hermes(binary, cwd):
     return [(row.get("id"), row.get("label")) for row in _rows(raw)]
 
 
+def _catalog_rows(cli, probe):
+    # Catalog discovery sends only metadata commands. It does not reserve an
+    # inference slot or start a learning job.
+    if probe is None or not CATALOG_SLOTS.acquire(blocking=False):
+        return []
+    try:
+        binary = resolve_bin(cli, f"MEMVANE_EXTRACTOR_{cli.upper()}_BIN")
+        if binary:
+            with tempfile.TemporaryDirectory(prefix="memvane-models-") as cwd:
+                return probe(binary, cwd)
+    except (OSError, ValueError, RecursionError, TypeError, subprocess.TimeoutExpired):
+        return []
+    finally:
+        CATALOG_SLOTS.release()
+    return []
+
+
 def discover(cli):
     probe = {"codex": _codex, "claude": _claude, "hermes": _hermes}.get(cli)
     models = {}
-    if probe is not None:
-        try:
-            binary = resolve_bin(cli, f"MEMVANE_EXTRACTOR_{cli.upper()}_BIN")
-            if binary:
-                with tempfile.TemporaryDirectory(prefix="memvane-models-") as cwd:
-                    pairs = probe(binary, cwd)
-                for model, label in pairs:
-                    if valid_model(cli, model):
-                        models.setdefault(model, label[:200] if isinstance(label, str) and label else model)
-                    if len(models) == MAX_MODELS:
-                        break
-        except (OSError, ResourceDeferred, ValueError, RecursionError, TypeError, subprocess.TimeoutExpired):
-            pass
+    for model, label in _catalog_rows(cli, probe):
+        if valid_model(cli, model):
+            models.setdefault(model, label[:200] if isinstance(label, str) and label else model)
+        if len(models) == MAX_MODELS:
+            break
     return {"models": [{"id": model, "label": label} for model, label in models.items()],
             "status": "available" if models else "unavailable"}

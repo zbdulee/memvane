@@ -1,4 +1,4 @@
-// App routes live in the URL hash as `#<tab>` or `#<tab>?target=<targetId>`.
+// Project tabs may carry a target. Settings is always user-wide.
 
 import {useEffect, useState} from 'preact/hooks';
 import type {TabId, TargetId} from './api/types';
@@ -8,6 +8,7 @@ export const TABS: readonly {id: TabId; label: string}[] = [
   {id: 'wiki', label: 'Wiki'},
   {id: 'recall', label: 'Recall'},
   {id: 'runtime', label: 'Runtime'},
+  {id: 'settings', label: 'Settings'},
 ];
 
 export interface Route {
@@ -31,11 +32,13 @@ export function parseRoute(hash: string): Route {
   const tab = question === -1 ? raw : raw.slice(0, question);
   const params = new URLSearchParams(question === -1 ? '' : raw.slice(question + 1));
   const target = params.get('target');
+  if (tab === 'settings') return {tab, target: null};
   return {tab: isTab(tab) ? tab : 'overview', target: isTargetId(target) ? target : null};
 }
 
 export function routeHash(route: Route): string {
-  return route.target === null ? `#${route.tab}` : `#${route.tab}?target=${encodeURIComponent(route.target)}`;
+  return route.tab === 'settings' || route.target === null
+    ? `#${route.tab}` : `#${route.tab}?target=${encodeURIComponent(route.target)}`;
 }
 
 export function navigate(route: Route): void {
@@ -46,7 +49,14 @@ export function navigate(route: Route): void {
 export function useRoute(): Route {
   const [route, setRoute] = useState<Route>(() => parseRoute(window.location.hash));
   useEffect(() => {
-    const onChange = () => setRoute(parseRoute(window.location.hash));
+    const onChange = () => {
+      const next = parseRoute(window.location.hash);
+      if (next.tab === 'settings' && window.location.hash !== '#settings') {
+        window.history.replaceState(window.history.state, '', '#settings');
+      }
+      setRoute(next);
+    };
+    onChange();
     window.addEventListener('hashchange', onChange);
     return () => window.removeEventListener('hashchange', onChange);
   }, []);

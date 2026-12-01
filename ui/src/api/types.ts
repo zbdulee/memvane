@@ -11,7 +11,7 @@ export type IsoTime = string;
 
 export type HostName = 'claude' | 'codex' | 'hermes' | 'gemini';
 export type SloVerdict = 'ok' | 'over' | 'no-data';
-export type TabId = 'overview' | 'wiki' | 'recall' | 'runtime';
+export type TabId = 'overview' | 'wiki' | 'recall' | 'runtime' | 'settings';
 
 export interface ApiErrorBody {
   error: string;
@@ -125,8 +125,6 @@ export interface WikiExtractorSettings {
   models: Record<WikiExtractorCli, string | null>;
   defaultModels: Record<WikiExtractorCli, string | null>;
   reasoningEffort: Record<'claude' | 'codex', Record<'generation' | 'verify' | 'semanticDedup', string>>;
-  exists: boolean;
-  path: string;
 }
 
 export interface LinkedWorktreeNode extends CheckoutNodeBase {
@@ -184,7 +182,6 @@ export interface OverviewResponse {
   snapshot: SnapshotMeta;
   projects: ProjectGroup[];
   installs: InstallSummary[];
-  wikiExtractor?: WikiExtractorSettings;
   alerts: AlertBannerItem[];
   /** Metadata only; `diagnostic.part` details load through the errors endpoint. */
   recentErrors: ErrorEventItem[];

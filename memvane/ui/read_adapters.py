@@ -604,7 +604,6 @@ def _target_row(row, home=None):
 
 def overview(*, home=None, reconcile=False, now=None, max_installs=64, observe=None):
     """OverviewResponse DTO matching ``ui/src/api/types.ts``."""
-    from memvane.wiki.engines import api as engines
     snapshot = _registry(home, reconcile=reconcile)
     cleanup_status, cleanup_entries = _cleanup_snapshot(home)
     alerts = _alerts(snapshot)
@@ -672,7 +671,6 @@ def overview(*, home=None, reconcile=False, now=None, max_installs=64, observe=N
         'snapshot': _snapshot_meta(snapshot),
         'projects': projects,
         'installs': installs,
-        'wikiExtractor': engines.extractor_settings(home=home),
         'alerts': alerts,
         'recentErrors': recent_errors[:50],
     }

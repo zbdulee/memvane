@@ -218,7 +218,7 @@ ROUTES = (
     ('GET', re.compile(r'/api/overview'), 'overview'),
     ('POST', re.compile(r'/api/overview/reconcile'), 'reconcile'),
     ('GET', re.compile(r'/api/installs/([0-9a-f]{32})/(summary|recalls|errors)'), 'install'),
-    ('POST', re.compile(r'/api/wiki-extractor-settings/open'), 'open_wiki_extractor_settings'),
+    ('GET', re.compile(r'/api/wiki-extractor-settings'), 'wiki_extractor_settings'),
     ('POST', re.compile(r'/api/wiki-extractor-settings/cli'), 'put_wiki_extractor_cli'),
     ('GET', re.compile(r'/api/wiki-extractor-settings/models'), 'wiki_extractor_models'),
     ('POST', re.compile(r'/api/wiki-extractor-settings/model'), 'put_wiki_extractor_model'),
@@ -401,18 +401,11 @@ class Handler(BaseHTTPRequestHandler):
                                                  home=home)
         return self._json(200, value)
 
-    def _open_wiki_extractor_settings(self, query):
+    def _wiki_extractor_settings(self, query):
         from memvane.wiki.engines import api as engines
-        body = self._body()
-        if body is None:
-            return None
-        if body or query:
-            return self._error(400, 'body_invalid')
-        try:
-            path = engines.settings_editor_path(home=self.app.home)
-        except (OSError, ValueError):
-            return self._error(409, 'extractor_settings_unavailable')
-        return self._json(200, {'opened': platform_io.open_text_file(path), 'path': str(path)})
+        if query:
+            return self._error(400, 'query_invalid')
+        return self._json(200, engines.extractor_settings(home=self.app.home))
 
     def _put_wiki_extractor_cli(self, query):
         from memvane.wiki.engines import api as engines, types as engine_types
