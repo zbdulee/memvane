@@ -17,6 +17,8 @@ import type {
   SelectorModels,
   SessionMeta,
   TargetId,
+  TeacherModelHost,
+  TeacherModelSettings,
   UiPreferences,
   WakeResources,
   WikiCardDetail,
@@ -176,6 +178,14 @@ export function reconcileOverview(): Promise<OverviewResponse> {
 
 export function getWikiExtractorSettings(signal: AbortSignal): Promise<WikiExtractorSettings> {
   return requestJson('/api/wiki-extractor-settings', {signal});
+}
+
+export function getTeacherModelSettings(signal: AbortSignal): Promise<TeacherModelSettings> {
+  return requestJson('/api/teacher-model-settings', {signal});
+}
+
+export function setTeacherModel(host: TeacherModelHost, model: string | null): Promise<{model: string | null}> {
+  return postJson('/api/teacher-model-settings/model', {host, model});
 }
 
 export function setWikiExtractorCli(cli: WikiExtractorSettings['cli']): Promise<{cli: WikiExtractorSettings['cli']}> {

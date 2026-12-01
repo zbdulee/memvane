@@ -244,17 +244,19 @@ def resident_states(installs):
     """``(sharedWorkers, proofs)`` of the proved installs, one shared worker row per socket."""
     from memvane.resident import api as resident
     workers, proofs = {}, []
-    for install_id, _name, _root, decision in installs:
+    for install_id, name, _root, decision in installs:
         manifest = _provider_manifest(decision)
         if manifest is None:
-            proofs.append({'installId': install_id, 'state': 'unavailable', 'reproofInSeconds': None})
+            proofs.append({'installId': install_id, 'projectName': name, 'modelId': None,
+                           'state': 'unavailable', 'reproofInSeconds': None})
             continue
         try:
             view = resident.inspect_owner_state(manifest)
         except Exception:  # noqa: BLE001 - the facade never raises; a defect reads as unavailable
             view = None
         proof, worker = owner_views(install_id, view)
-        proofs.append(proof)
+        model_id = manifest.get('modelId')
+        proofs.append(dict(proof, projectName=name, modelId=model_id if isinstance(model_id, str) else None))
         if worker is not None:
             known = workers.get(worker['socket'])
             workers[worker['socket']] = dict(worker, running=worker['running'] or bool(known and known['running']))

@@ -16,3 +16,5 @@
 escape 규칙: 제어·format(Bidi 제어 포함)·surrogate·줄/문단 구분 문자는 `\xNN`·`\uNNNN` 형태 텍스트가 된다. JSON 출력은 같은 문자를 `\u` escape로 바꾼다. 저장된 바이트는 바꾸지 않는다.
 
 `skills/logs/scripts/logs.py`는 이 함수로 화면을 그린다. `--all`의 다중 대상 해석(`registry.log_targets`)과 `--register`, `--learning-check`는 상위 도메인을 쓰므로 skill에 남는다. `skills/logs/scripts/logs_slo.py`는 `slo.py`의 이름을 다시 내보낸다.
+
+`wiki.compile.write` 오류는 후보 작성기의 고정 실패 코드, 검사 결과 코드와 프로세스 종료 코드를 기록한다. 카드 제목·본문·작성기의 stderr는 기록하지 않는다.

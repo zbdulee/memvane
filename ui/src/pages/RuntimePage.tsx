@@ -122,10 +122,14 @@ function WakeTable({wakes}: {wakes: readonly WakeQueueItem[]}) {
 // ---------------------------------------------------------------- resident
 
 const PROOF_STATE: Record<ProviderProofState['state'], {label: string; tone: Tone}> = {
-  proved: {label: '증명됨', tone: 'green'},
-  attestation_invalid: {label: '증명 실패 (자동 재증명 대기)', tone: 'amber'},
-  unavailable: {label: '사용 불가', tone: 'muted'},
+  proved: {label: '사용 확인됨', tone: 'green'},
+  attestation_invalid: {label: '자동 재확인 대기', tone: 'amber'},
+  unavailable: {label: '상태 확인 불가', tone: 'muted'},
 };
+
+function embeddingModelName(modelId: string): string {
+  return (modelId.split('/').pop() || modelId).replace(/\.gguf$/i, '');
+}
 
 function ResidentCard(props: {
   workers: readonly SharedWorkerState[];
@@ -133,19 +137,53 @@ function ResidentCard(props: {
   installId: InstallId | null;
 }) {
   const proofs = props.installId === null ? props.proofs : props.proofs.filter(p => p.installId === props.installId);
+  const models = [...new Set(proofs.flatMap(proof => proof.modelId ? [proof.modelId] : []))];
+  const multipleModels = models.length > 1;
   return (
     <section class="card">
       <div class="card-header">
         <div>
-          <div class="card-title">임베딩 런타임</div>
-          <p class="card-sub">공유 임베딩 워커와 설치별 provider 증명 상태를 따로 보여 줍니다.</p>
+          <div class="card-title">의미 검색 엔진</div>
+          <p class="card-sub">
+            임베딩 모델 · {multipleModels ? `${models.length}종` : models[0]
+              ? <strong title={safeText(models[0])}>{safeText(embeddingModelName(models[0]))}</strong>
+              : '확인 불가'}
+          </p>
         </div>
       </div>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>공유 워커 소켓</th>
+              <th>프로젝트</th>
+              {multipleModels && <th>임베딩 모델</th>}
+              <th>모델 확인 상태</th>
+              <th>다음 확인</th>
+            </tr>
+          </thead>
+          <tbody>
+            {proofs.length === 0 ? (
+              <tr><td colSpan={3} class="muted">확인할 프로젝트가 없습니다.</td></tr>
+            ) : (
+              proofs.map(proof => (
+                <tr key={proof.installId}>
+                  <td>{safeText(proof.projectName || '이름 확인 불가')}</td>
+                  {multipleModels && <td>{proof.modelId
+                    ? <span title={safeText(proof.modelId)}>{safeText(embeddingModelName(proof.modelId))}</span>
+                    : '—'}</td>}
+                  <td><Badge tone={PROOF_STATE[proof.state].tone}>{PROOF_STATE[proof.state].label}</Badge></td>
+                  <td>{proof.reproofInSeconds === null ? '—' : formatDuration(proof.reproofInSeconds)}</td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>공유 워커</th>
               <th>상태</th>
               <th>PID</th>
               <th>번들 버전</th>
@@ -161,30 +199,6 @@ function ResidentCard(props: {
                   <td>{worker.running ? <Badge tone="green">실행 중</Badge> : <Badge tone="muted">멈춤</Badge>}</td>
                   <td>{worker.pid === null ? '—' : String(worker.pid)}</td>
                   <td>{worker.bundleVersion === null ? '—' : safeText(worker.bundleVersion)}</td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>설치</th>
-              <th>provider 증명</th>
-              <th>재증명까지</th>
-            </tr>
-          </thead>
-          <tbody>
-            {proofs.length === 0 ? (
-              <tr><td colSpan={3} class="muted">증명된 설치가 없습니다.</td></tr>
-            ) : (
-              proofs.map(proof => (
-                <tr key={proof.installId}>
-                  <td class="mono">{safeText(proof.installId.slice(0, 12))}</td>
-                  <td><Badge tone={PROOF_STATE[proof.state].tone}>{PROOF_STATE[proof.state].label}</Badge></td>
-                  <td>{proof.reproofInSeconds === null ? '—' : formatDuration(proof.reproofInSeconds)}</td>
                 </tr>
               ))
             )}

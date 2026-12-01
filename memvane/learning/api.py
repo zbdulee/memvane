@@ -49,6 +49,14 @@ def run_selector_maintenance(project, *, force=False):
 
 # Learning worker and wakes.
 
+def teacher_model_settings(*, home=None):
+    from memvane.learning.context_learning.teacher_model_settings import settings as implementation
+    return implementation(home=home)
+
+def set_teacher_model(host, model, *, home=None):
+    from memvane.learning.context_learning.teacher_model_settings import set_model as implementation
+    return implementation(host, model, home=home)
+
 def ready(project):
     from memvane.learning.context_learning.learning import ready as implementation
     return implementation(project)

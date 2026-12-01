@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 
+from memvane.learning import api as learning
 from memvane.learning.context_learning import prequential, teacher_model_tiers as tiers
 from memvane.learning.tests.fake_teacher_cli_121 import TeacherFixture, edit_sample
 
@@ -126,6 +127,31 @@ class Hosts(TeacherFixture):
         self.assertEqual(argv[argv.index('--model') + 1], 'gpt-5.6-luna')
         self.assertEqual(json.loads(self.cases()['x'][5])['teacher'],
                          {'host': 'codex', 'model': 'gpt-5.6-luna', 'tier': 1})
+
+    def test_saved_teacher_model_applies_to_queued_cases_and_can_be_reset(self):
+        offered = [{'slug': slug, 'visibility': 'list', 'supported_reasoning_levels': [{'effort': 'low'}]}
+                   for slug in ('gpt-6-luna', 'gpt-5.6-luna')]
+        self.catalog(offered)
+        self.add('queued', host='codex', tag='q')
+        learning.set_teacher_model('codex', 'gpt-5.6-luna', home=self.user)
+        self.run_pass()
+        first = self.records('codex')[0]['argv']
+        self.assertEqual(first[first.index('--model') + 1], 'gpt-5.6-luna')
+        self.assertEqual(json.loads(self.cases()['queued'][5])['teacher'],
+                         {'host': 'codex', 'model': 'gpt-5.6-luna', 'tier': 1})
+
+        self.catalog(offered[:1])
+        self.add('waiting', host='codex', tag='w')
+        self.assertEqual(self.run_pass()['hosts']['codex'], tiers.UNRESOLVED)
+        self.assertEqual(self.runs('codex'), 1)
+        self.assertEqual(self.cases()['waiting'][0], 'queued')
+        self.assertEqual(learning.teacher_model_settings(home=self.user)['codex'],
+                         {'model': 'gpt-5.6-luna', 'options': ['gpt-6-luna']})
+        learning.set_teacher_model('codex', None, home=self.user)
+        self.run_pass()
+        next_call = self.records('codex')[1]['argv']
+        self.assertEqual(next_call[next_call.index('--model') + 1], 'gpt-6-luna')
+        self.assertEqual(self.cases()['waiting'][0], 'gold')
 
     def test_h7_gold_and_event_name_host_model_tier(self):
         self.add('cl', host='claude', tag='c', selected=1)

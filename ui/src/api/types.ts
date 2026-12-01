@@ -114,6 +114,8 @@ export interface MainCheckoutNode extends CheckoutNodeBase {
 }
 
 export type WikiExtractorCli = 'claude' | 'codex' | 'hermes';
+export type TeacherModelHost = 'claude' | 'codex';
+export type TeacherModelSettings = Record<TeacherModelHost, {model: string | null; options: string[]}>;
 export type WikiExtractorPhase = 'generation' | 'verify' | 'semanticDedup';
 export type WikiExtractorEffort = 'low' | 'medium' | 'high' | 'xhigh';
 
@@ -418,6 +420,8 @@ export interface SharedWorkerState {
 
 export interface ProviderProofState {
   installId: InstallId;
+  projectName: string;
+  modelId: string | null;
   state: 'proved' | 'attestation_invalid' | 'unavailable';
   reproofInSeconds: number | null;
 }

@@ -164,8 +164,13 @@ class RuntimeMonitorTests(FixtureCase):
         self.assertEqual(tree_digest(self.home), before)
         self.assertEqual(set(view), RUNTIME_KEYS)
         self.assertEqual(view['wakes'], [])
-        self.assertEqual([proof['installId'] for proof in view['proofs']], [self.id])
-        self.assertIn(view['proofs'][0]['state'], ('proved', 'attestation_invalid', 'unavailable'))
+        self.assertEqual(len(view['proofs']), 1)
+        proof = view['proofs'][0]
+        self.assertEqual((proof['installId'], proof['projectName']), (self.id, 'rtproj'))
+        self.assertIn(proof['state'], ('proved', 'attestation_invalid', 'unavailable'))
+        from memvane.journal import api as journal
+        manifest = journal.verify_selected_route(self.install.decision)['providerManifest']
+        self.assertEqual(proof['modelId'], manifest['modelId'])
         installs = [item for item in view['disk'] if item['label'].startswith('설치별 상태')]
         self.assertEqual(len(installs), 1)
         self.assertGreater(installs[0]['bytes'], 0)

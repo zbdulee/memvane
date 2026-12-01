@@ -13,8 +13,10 @@ assertion is a count of extractor calls, audit rows, queue rows or events.
 """
 import argparse
 from contextlib import redirect_stdout
+from contextvars import copy_context
 import io
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -271,6 +273,27 @@ class CompileLoop(FixtureCase):
         self.assertEqual(self.selected_pass()['state'], 'drained')
         self.assertEqual((len(self.calls), self.settled()), (1, {}))
         self.assertEqual(wiki_freshness.unresolved_pending_refreshes_strict(self.root), [])
+
+    def test_writer_failure_logs_the_real_rejection_without_candidate_text(self):
+        from memvane.diagnostics import api as diagnostics
+
+        event_log = Path(self.bound[0]['journalPath']).parent / 'events.jsonl'
+        candidate = {'title': 'Canoe route is private fixture text', 'summary': ''}
+        def write():
+            diagnostics.bind(decision=self.bound[0], host='worker')
+            return worker.compile_candidate(self.root, candidate)
+
+        result = copy_context().run(write)
+        self.assertEqual(result['action'], 'rejected')
+        self.assertIn('missing_summary', result['findings'])
+        rows = [row for line in event_log.read_text().splitlines()
+                if (row := json.loads(line))['event'] == 'wiki.compile.write']
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['outcome'], 'failed')
+        self.assertIn(rows[0]['reason'], result['findings'])
+        self.assertCountEqual(rows[0]['findings'], result['findings'])
+        self.assertEqual(rows[0]['writerExitCode'], 0)
+        self.assertNotIn(candidate['title'], json.dumps(rows[0]))
 
     def test_a_kept_job_is_not_settled_and_is_not_progress(self):
         # A cooling-down extractor keeps the job: the event stays to be attempted.

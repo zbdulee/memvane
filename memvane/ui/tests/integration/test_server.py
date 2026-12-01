@@ -75,6 +75,38 @@ class ServerCase(FixtureCase):
 
 
 class SecurityTests(ServerCase):
+    def test_teacher_model_settings_require_auth_and_only_offer_supported_choices(self):
+        url = '/api/teacher-model-settings'
+        save = url + '/model'
+        path = self.home / '.config/memvane/teacher-model-settings.json'
+        cache = self.home / '.codex/models_cache.json'
+        cache.parent.mkdir()
+        cache.write_text(json.dumps({'models': [
+            {'slug': slug, 'visibility': 'list', 'supported_reasoning_levels': [{'effort': effort}]}
+            for slug, effort in (('gpt-6-luna', 'low'), ('gpt-5.6-luna', 'high'), ('gpt-6-sol', 'low'))
+        ]}))
+        choice = {'host': 'codex', 'model': 'gpt-6-luna'}
+        self.assertEqual(self.browser('GET', url)[0], 401)
+        self.assertEqual(self.browser('POST', save, body=choice)[0], 401)
+        cookie = self.login()
+        self.assertEqual(self.browser('GET', url, cookie=cookie)[2], {
+            'claude': {'model': None, 'options': ['haiku']},
+            'codex': {'model': None, 'options': ['gpt-6-luna']},
+        })
+        self.assertFalse(path.exists())
+        self.assertEqual(self.browser('POST', save, cookie=cookie,
+                         body={**choice, 'model': 'gpt-5.6-luna'})[0], 400)
+        self.assertEqual(self.browser('POST', save, cookie=cookie,
+                         body={**choice, 'host': 'hermes'})[0], 400)
+        self.assertEqual(self.browser('POST', save, cookie=cookie, body=choice)[2], choice)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(self.browser('GET', url, cookie=cookie)[2]['codex']['model'], choice['model'])
+        self.assertEqual(self.browser('POST', save, cookie=cookie,
+                         body={'host': 'claude', 'model': 'haiku'})[0], 200)
+        self.assertEqual(json.loads(path.read_text()), {'claude': 'haiku', 'codex': 'gpt-6-luna'})
+        self.assertEqual(self.browser('POST', save, cookie=cookie, body={**choice, 'model': None})[0], 200)
+        self.assertEqual(json.loads(path.read_text()), {'claude': 'haiku'})
+
     @mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': ''})
     def test_extractor_settings_are_authenticated_and_global(self):
         path = self.home / '.config/memvane/extractor-settings.json'
