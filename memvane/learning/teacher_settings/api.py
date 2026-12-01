@@ -8,8 +8,8 @@ import stat
 
 from memvane.kernel.atomic_rename import atomic_json, private_lock
 
-from . import teacher_model_tiers as tiers
-from .dataset import read_private_json
+from memvane.learning.context_learning import teacher_model_tiers as tiers
+from memvane.learning.context_learning.dataset import read_private_json
 
 NAME = 'teacher-model-settings.json'
 HOSTS = ('claude', 'codex')

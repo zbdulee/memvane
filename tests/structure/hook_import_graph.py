@@ -19,7 +19,7 @@ ENTRIES = ('memvane.host.host_response', 'memvane.host.route_input',
            'memvane.host.onboarding_notice')
 FORBIDDEN = ('memvane.learning.context_learning.teacher_hosts',
              'memvane.learning.context_learning.teacher_isolation',
-             'memvane.learning.context_learning.teacher_model_settings',
+             'memvane.learning.teacher_settings.api',
              'memvane.learning.context_learning.teacher_model_tiers',
              'memvane.learning.default_teacher_enable',
              'memvane.learning.context_learning.general_teacher',

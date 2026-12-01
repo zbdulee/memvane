@@ -156,7 +156,7 @@ def user_instructions_bytes(env):
 
 def prepare(host, *, project, environ, system_prompt, read_quota=None):
     """Once per pass: ``{'ready': True, ...}`` or ``{'ready': False, 'reason': ...}``."""
-    from . import teacher_model_settings
+    from memvane.learning.teacher_settings import api as teacher_model_settings
 
     if host not in HOSTS:
         return {'ready': False, 'reason': UNAVAILABLE}

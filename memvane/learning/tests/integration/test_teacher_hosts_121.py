@@ -5,8 +5,8 @@ import json
 import os
 from unittest import mock
 
-from memvane.learning import api as learning
 from memvane.learning.context_learning import prequential, teacher_model_tiers as tiers
+from memvane.learning.teacher_settings import api as teacher
 from memvane.learning.tests.fake_teacher_cli_121 import TeacherFixture, edit_sample
 
 
@@ -140,9 +140,9 @@ class Hosts(TeacherFixture):
         with mock.patch.dict(os.environ, {
             'HOME': str(self.user), 'XDG_CONFIG_HOME': str(xdg), 'CODEX_HOME': str(redirected),
         }):
-            self.assertEqual(learning.teacher_model_settings()['codex']['options'],
+            self.assertEqual(teacher.settings()['codex']['options'],
                              ['gpt-6-luna', 'gpt-5.6-luna'])
-            learning.set_teacher_model('codex', 'gpt-5.6-luna')
+            teacher.set_model('codex', 'gpt-5.6-luna')
         self.assertFalse(xdg.exists())
         self.run_pass()
         first = self.records('codex')[0]['argv']
@@ -155,9 +155,9 @@ class Hosts(TeacherFixture):
         self.assertEqual(self.run_pass()['hosts']['codex'], tiers.UNRESOLVED)
         self.assertEqual(self.runs('codex'), 1)
         self.assertEqual(self.cases()['waiting'][0], 'queued')
-        self.assertEqual(learning.teacher_model_settings(home=self.user)['codex'],
+        self.assertEqual(teacher.settings(home=self.user)['codex'],
                          {'model': 'gpt-5.6-luna', 'options': ['gpt-6-luna']})
-        learning.set_teacher_model('codex', None, home=self.user)
+        teacher.set_model('codex', None, home=self.user)
         self.run_pass()
         next_call = self.records('codex')[1]['argv']
         self.assertEqual(next_call[next_call.index('--model') + 1], 'gpt-6-luna')

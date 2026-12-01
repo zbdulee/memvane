@@ -59,7 +59,7 @@ test('hook entry modules do not import teacher modules at module level', t => {
 const TEACHER_MODULES = [
   'memvane.learning.api', 'memvane.learning.context_learning.teacher_state',
   'memvane.learning.context_learning.teacher_consent', 'memvane.learning.context_learning.teacher_model_tiers',
-  'memvane.learning.context_learning.teacher_model_settings',
+  'memvane.learning.teacher_settings.api',
   'memvane.learning.context_learning.teacher_isolation', 'memvane.learning.context_learning.teacher_hosts',
   'memvane.learning.context_learning.prequential', 'memvane.learning.context_learning.candidate_close',
   'memvane.learning.context_learning.case_rotation',
