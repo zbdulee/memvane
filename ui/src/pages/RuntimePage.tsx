@@ -122,7 +122,7 @@ function WakeTable({wakes}: {wakes: readonly WakeQueueItem[]}) {
 // ---------------------------------------------------------------- resident
 
 const PROOF_STATE: Record<ProviderProofState['state'], {label: string; tone: Tone}> = {
-  proved: {label: '사용 확인됨', tone: 'green'},
+  proved: {label: '등록 정보 확인됨', tone: 'green'},
   attestation_invalid: {label: '자동 재확인 대기', tone: 'amber'},
   unavailable: {label: '상태 확인 불가', tone: 'muted'},
 };

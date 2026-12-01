@@ -18,17 +18,16 @@ UNAVAILABLE = 'teacher_model_unavailable'
 
 
 def _environment(home):
-    if home is None:
-        return {**os.environ, 'HOME': str(Path.home())}
-    return {'HOME': str(home)}
+    # The owned Teacher worker only supports the user's default Codex catalog.
+    return {'HOME': str(Path.home() if home is None else home)}
 
 
 def _path(environ, *, create=False):
     home = Path(environ.get('HOME') or '')
     if not home.is_absolute():
         raise ValueError('teacher_settings_home_invalid')
-    config = Path(environ.get('XDG_CONFIG_HOME') or '')
-    directory = (config if config.is_absolute() else home / '.config').resolve() / 'memvane'
+    # Dashboard and worker share HOME even when the worker drops XDG overrides.
+    directory = home / '.config' / 'memvane'
     if create:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = directory.lstat()

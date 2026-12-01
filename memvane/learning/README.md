@@ -271,7 +271,7 @@ teacher는 학습 worker에서만 돈다(`general_teacher.process_pending_defaul
 모델만 요청하며, 호출마다 격리 사전 점검(`teacher_isolation.py`)을 지나야 보낸다. 호스트
 호출·대기·차단기는 `teacher_hosts.py`와 namespace의 `teacher-host-state.json`이 맡는다.
 대시보드의 정답지 생성 모델 설정은 사용자 공통으로 적용된다. 호스트별 선택은
-`$XDG_CONFIG_HOME/memvane/teacher-model-settings.json`(기본 `~/.config/memvane/` 아래)에
+`~/.config/memvane/teacher-model-settings.json`에
 저장되며 작업 회차에서 호스트를 준비할 때 읽는다. 기본 자동 선택을 적용하면 번들의 모델
 우선순위를 따른다. 선택한 Codex 모델이 로컬 카탈로그에 없으면 해당 호스트 작업을 보류한다.
 실행 중 guard는 `prequential.admitted_one`으로 해당 사례 한 행만 읽는다. 본문 전송 뒤(`sent=True`)

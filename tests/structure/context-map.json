@@ -681,6 +681,11 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/learning/context_learning/teacher_model_settings.py": {
+      "context": "learning",
+      "layer": "adapter",
+      "pinned": false
+    },
     "memvane/learning/context_learning/teacher_model_tiers.py": {
       "context": "learning",
       "layer": "adapter",

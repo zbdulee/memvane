@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+from unittest import mock
 
 from memvane.learning import api as learning
 from memvane.learning.context_learning import prequential, teacher_model_tiers as tiers
@@ -133,7 +135,15 @@ class Hosts(TeacherFixture):
                    for slug in ('gpt-6-luna', 'gpt-5.6-luna')]
         self.catalog(offered)
         self.add('queued', host='codex', tag='q')
-        learning.set_teacher_model('codex', 'gpt-5.6-luna', home=self.user)
+        xdg = self.user / 'dashboard-config'
+        redirected = self.user / 'dashboard-codex'
+        with mock.patch.dict(os.environ, {
+            'HOME': str(self.user), 'XDG_CONFIG_HOME': str(xdg), 'CODEX_HOME': str(redirected),
+        }):
+            self.assertEqual(learning.teacher_model_settings()['codex']['options'],
+                             ['gpt-6-luna', 'gpt-5.6-luna'])
+            learning.set_teacher_model('codex', 'gpt-5.6-luna')
+        self.assertFalse(xdg.exists())
         self.run_pass()
         first = self.records('codex')[0]['argv']
         self.assertEqual(first[first.index('--model') + 1], 'gpt-5.6-luna')
