@@ -35,7 +35,7 @@
 
 ### 위키 모델과 effort
 
-대시보드의 **위키 모델 설정**은 모든 프로젝트에 적용되는 값입니다. **설정 열기**는 `~/.config/memvane/extractor-settings.json`을 기본 편집기로 엽니다. `XDG_CONFIG_HOME`이 지정된 계정은 그 아래 `memvane/extractor-settings.json`을 씁니다. 파일이 없으면 빈 설정을 만들어 엽니다.
+대시보드 상단의 **설정**에서 모든 프로젝트에 적용하는 위키 실행 CLI와 모델을 선택하고 effort를 확인할 수 있습니다. 값은 `~/.config/memvane/extractor-settings.json`에 저장합니다. `XDG_CONFIG_HOME`이 절대 경로로 지정된 계정은 그 아래 `memvane/extractor-settings.json`을 씁니다. effort를 바꾸려면 이 파일의 `reasoningEffort`를 편집합니다.
 
 ```json
 {

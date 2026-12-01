@@ -27,6 +27,25 @@ const SSE_LABEL: Record<SseStatus, {tone: Tone; label: string; title: string}> =
   unauthorized: {tone: 'red', label: 'Signed out', title: '세션이 만료되었습니다. 새 링크로 다시 여세요'},
 };
 
+function ProjectBreadcrumb({selected, projectName}: Pick<Props, 'selected' | 'projectName'>) {
+  return (
+    <nav class="breadcrumb" aria-label="선택한 대상">
+      {selected === null
+        ? <strong>All Projects</strong>
+        : (
+          <>
+            {selected.kind === 'worktree' && projectName !== null
+              ? <><span>{safeText(projectName)}</span><span aria-hidden="true">›</span></>
+              : null}
+            <strong>{safeText(selected.name)}</strong>
+            <span class="badge badge-muted">{selected.kind === 'main' ? 'main' : 'worktree'}</span>
+            <span class={`badge badge-muted${isDormant(selected) ? '' : ' mono'}`}>{safeText(branchText(selected))}</span>
+          </>
+        )}
+    </nav>
+  );
+}
+
 export function Topbar(props: Props) {
   const {tab, selected, projectName, session, sse, idleSecondsRemaining, theme, onToggleTheme} = props;
   const sseLabel = SSE_LABEL[sse];
@@ -41,20 +60,7 @@ export function Topbar(props: Props) {
           <span class="brand-mark" aria-hidden="true">M</span>
           <span>MemVane</span>
         </div>
-        <nav class="breadcrumb" aria-label="선택한 대상">
-          {selected === null
-            ? <strong>All Projects</strong>
-            : (
-              <>
-                {selected.kind === 'worktree' && projectName !== null
-                  ? <><span>{safeText(projectName)}</span><span aria-hidden="true">›</span></>
-                  : null}
-                <strong>{safeText(selected.name)}</strong>
-                <span class="badge badge-muted">{selected.kind === 'main' ? 'main' : 'worktree'}</span>
-                <span class={`badge badge-muted${isDormant(selected) ? '' : ' mono'}`}>{safeText(branchText(selected))}</span>
-              </>
-            )}
-        </nav>
+        {tab !== 'settings' && <ProjectBreadcrumb selected={selected} projectName={projectName} />}
         <nav class="tab-nav" aria-label="화면">
           {TABS.map(item => (
             <button

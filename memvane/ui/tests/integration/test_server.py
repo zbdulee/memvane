@@ -75,33 +75,33 @@ class ServerCase(FixtureCase):
 
 
 class SecurityTests(ServerCase):
-    def test_extractor_settings_actions_touch_only_the_users_file(self):
-        from memvane.ui import platform_io
-
+    @mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': ''})
+    def test_extractor_settings_are_authenticated_and_global(self):
         path = self.home / '.config/memvane/extractor-settings.json'
-        url = '/api/wiki-extractor-settings/open'
-        self.assertEqual(self.browser('POST', url)[0], 401)
+        url = '/api/wiki-extractor-settings'
+        self.assertEqual(self.browser('GET', url)[0], 401)
+        self.assertEqual(self.browser('POST', url + '/cli', body={'cli': 'codex'})[0], 401)
         cookie = self.login()
-        with mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': ''}), \
-                mock.patch.object(platform_io, 'open_text_file', return_value=True) as opener:
-            self.assertEqual(self.browser('POST', url, cookie=cookie, body={'path': '/other'})[0], 400)
-            self.assertFalse(path.exists())
-            self.assertEqual(self.browser('POST', url, cookie=cookie)[2], {'opened': True, 'path': str(path)})
-            self.assertTrue(path.is_file())
-            path.write_text('{"models":{"codex":"gpt-6.2-sol"}}\n', encoding='utf-8')
-            self.assertEqual(self.browser('POST', url, cookie=cookie)[0], 200)
-            self.assertEqual(json.loads(path.read_text())['models']['codex'], 'gpt-6.2-sol')
-            self.assertEqual(opener.call_count, 2)
-            opener.assert_called_with(path)
-        choose = url.removesuffix('/open') + '/cli'
-        self.assertEqual(self.browser('POST', choose, body={'cli': 'codex'})[0], 401)
-        with mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': ''}):
-            self.assertEqual(self.browser('POST', choose, cookie=cookie, body={'cli': '--arg'})[0], 400)
-            self.assertEqual(self.browser('POST', choose, cookie=cookie, body={'cli': 'codex'})[2],
-                             {'cli': 'codex'})
-            self.assertEqual(json.loads(path.read_text()), {'models': {'codex': 'gpt-6.2-sol'}, 'cli': 'codex'})
-            self.assertEqual(self.browser('POST', choose, cookie=cookie, body={'cli': 'host'})[2],
-                             {'cli': 'host'})
+        self.assertEqual(self.browser('GET', url + '?target=project', cookie=cookie)[0], 400)
+        status, _, defaults = self.browser('GET', url, cookie=cookie)
+        self.assertEqual(status, 200)
+        self.assertEqual(defaults['cli'], 'host')
+        self.assertEqual(defaults['defaultModels'], {'codex': 'gpt-6-luna', 'claude': 'claude-haiku-5-5', 'hermes': None})
+        self.assertEqual(defaults['reasoningEffort']['claude']['verify'], 'low')
+        self.assertIsNone(defaults['models']['codex'])
+        self.assertFalse(path.exists())
+        self.assertEqual(self.browser('POST', url + '/open', cookie=cookie)[0], 404)
+        path.parent.mkdir(parents=True)
+        path.write_text('{"models":{"codex":"gpt-6.2-sol","claude":"--invalid"}}\n', encoding='utf-8')
+        self.assertEqual(self.browser('POST', url + '/cli', cookie=cookie, body={'cli': '--arg'})[0], 400)
+        self.assertEqual(self.browser('POST', url + '/cli', cookie=cookie, body={'cli': 'codex'})[2],
+                         {'cli': 'codex'})
+        updated = self.browser('GET', url, cookie=cookie)[2]
+        self.assertEqual(updated['cli'], 'codex')
+        self.assertEqual(updated['models'], {'codex': 'gpt-6.2-sol', 'claude': None, 'hermes': None})
+        self.assertEqual(json.loads(path.read_text()), {
+            'models': {'codex': 'gpt-6.2-sol', 'claude': '--invalid'}, 'cli': 'codex',
+        })
 
     @mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': ''})
     def test_model_catalog_and_choice_require_an_authenticated_dashboard(self):

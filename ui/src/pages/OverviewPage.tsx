@@ -1,17 +1,11 @@
 import {useEffect, useMemo, useState} from 'preact/hooks';
-import {
-  ApiError, getInstallErrors, getWikiExtractorModels, openWikiExtractorSettings,
-  setWikiExtractorCli, setWikiExtractorModel,
-} from '../api/client';
+import {ApiError, getInstallErrors} from '../api/client';
 import type {
   ErrorEventItem,
   InstallId,
   OverviewResponse,
   SloVerdict,
   TabId,
-  WikiExtractorCli,
-  WikiExtractorModelCatalog,
-  WikiExtractorSettings,
   WorktreeNode,
 } from '../api/types';
 import {
@@ -40,7 +34,6 @@ interface Props {
   tab: TabId;
   reconciling: boolean;
   onReconcile: () => void;
-  onRefresh: () => Promise<void>;
 }
 
 const SLO_TONE: Record<SloVerdict, Tone> = {ok: 'green', over: 'red', 'no-data': 'muted'};
@@ -470,159 +463,7 @@ function ErrorList({errors, projectName, totals}: ErrorListProps) {
   );
 }
 
-const EXTRACTOR_CLI_NAMES = {claude: 'Claude', codex: 'Codex', hermes: 'Hermes'} as const;
-
-interface WikiExtractorModelSelectProps {
-  cli: WikiExtractorCli;
-  model: string | null;
-  defaultModel: string | null;
-  disabled: boolean;
-  onChange: (model: string | null) => void;
-}
-
-function WikiExtractorModelSelect({cli, model, defaultModel, disabled, onChange}: WikiExtractorModelSelectProps) {
-  const [catalog, setCatalog] = useState<WikiExtractorModelCatalog | null>(null);
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController();
-    void getWikiExtractorModels(cli, controller.signal).then(
-      result => {
-        if (!controller.signal.aborted) setCatalog(result);
-      },
-      () => {
-        if (!controller.signal.aborted) setCatalog({models: [], status: 'unavailable'});
-      },
-    );
-    return () => controller.abort();
-  }, [cli, attempt]);
-
-  const models = new Map(catalog?.models.map(({id, label}) => [id, label]));
-  if (model !== null && !models.has(model)) models.set(model, model);
-  const defaultLabel = defaultModel === null
-    ? `${EXTRACTOR_CLI_NAMES[cli]} 기본 모델`
-    : `기본값 (${safeText(defaultModel)})`;
-  const retry = () => {
-    setCatalog(null);
-    setAttempt(value => value + 1);
-  };
-
-  return (
-    <div class="setting-row">
-      <label>{EXTRACTOR_CLI_NAMES[cli]} 모델
-        <select value={model ?? ''} disabled={disabled}
-          onChange={event => onChange(event.currentTarget.value || null)}>
-          <option value="">{defaultLabel}</option>
-          {Array.from(models, ([id, label]) => <option key={id} value={id}>{safeText(label || id)}</option>)}
-        </select>
-      </label>
-      {catalog === null && <span class="card-sub" role="status">모델 목록 조회 중…</span>}
-      {catalog?.status === 'unavailable' && <>
-        <span class="card-sub" role="status">모델 목록을 불러올 수 없습니다.</span>
-        <button class="btn btn-sm" type="button" onClick={retry}>다시 조회</button>
-      </>}
-    </div>
-  );
-}
-
-function WikiExtractorPanel({settings, onRefresh}: {settings: WikiExtractorSettings; onRefresh: () => Promise<void>}) {
-  const [opening, setOpening] = useState(false);
-  const [notice, setNotice] = useState('');
-  const [saving, setSaving] = useState(false);
-
-  const open = async () => {
-    setOpening(true);
-    setNotice('');
-    try {
-      const result = await openWikiExtractorSettings();
-      if (!result.opened) setNotice(`편집기를 열 수 없습니다. ${safeText(result.path)}`);
-      await onRefresh();
-    } catch {
-      setNotice('설정 파일을 열 수 없습니다.');
-    } finally {
-      setOpening(false);
-    }
-  };
-
-  const changeCli = async (cli: WikiExtractorSettings['cli']) => {
-    setSaving(true);
-    setNotice('');
-    try {
-      await setWikiExtractorCli(cli);
-      await onRefresh();
-    } catch {
-      setNotice('위키 CLI 설정을 저장할 수 없습니다.');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const changeModel = async (cli: WikiExtractorCli, model: string | null) => {
-    setSaving(true);
-    setNotice('');
-    try {
-      await setWikiExtractorModel(cli, model);
-      await onRefresh();
-    } catch {
-      setNotice('위키 모델 설정을 저장할 수 없습니다.');
-    } finally {
-      setSaving(false);
-    }
-  };
-  const cli = settings.cli;
-
-  return (
-    <section class="card" aria-label="위키 모델 설정">
-      <div class="card-header">
-        <div>
-          <div class="card-title">위키 모델 설정</div>
-          <div class="card-sub mono" title={safeText(settings.path)}>{safeText(settings.path)}</div>
-        </div>
-        <button class="btn btn-sm" type="button" disabled={opening} onClick={() => void open()}>
-          {settings.exists ? '설정 열기' : '설정 파일 만들고 열기'}
-        </button>
-      </div>
-      <div class="setting-row">
-        <label>위키 생성·검수 CLI
-          <select value={cli} disabled={saving}
-            onChange={event => void changeCli(event.currentTarget.value as WikiExtractorSettings['cli'])}>
-            <option value="host">호스트 따라가기</option>
-            <option value="claude">Claude</option>
-            <option value="codex">Codex</option>
-            <option value="hermes">Hermes</option>
-          </select>
-        </label>
-      </div>
-      {cli !== 'host' && (
-        <WikiExtractorModelSelect key={cli} cli={cli} model={settings.models[cli]}
-          defaultModel={settings.defaultModels[cli]} disabled={saving}
-          onChange={model => void changeModel(cli, model)} />
-      )}
-      <div class="table-wrap">
-        <table class="data-table">
-          <thead><tr><th>호스트</th><th>모델</th><th>생성 effort</th><th>검수 effort</th><th>중복 검토 effort</th></tr></thead>
-          <tbody>
-            {(['claude', 'codex', 'hermes'] as const).map(engine => {
-              const model = settings.models[engine] ?? settings.defaultModels[engine];
-              const effort = engine === 'hermes' ? null : settings.reasoningEffort[engine];
-              return (
-                <tr key={engine}>
-                  <td>{EXTRACTOR_CLI_NAMES[engine]}</td>
-                  <td class="mono">{safeText(model ?? `${EXTRACTOR_CLI_NAMES[engine]} 기본 모델`)}</td>
-                  <td>{safeText(effort?.generation ?? '—')}</td>
-                  <td>{safeText(effort?.verify ?? '—')}</td>
-                  <td>{safeText(effort?.semanticDedup ?? '—')}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-      {notice && <div class="empty-note" role="status">{notice}</div>}
-    </section>
-  );
-}
-
-export function OverviewPage({overview, selected, tab, reconciling, onReconcile, onRefresh}: Props) {
+export function OverviewPage({overview, selected, tab, reconciling, onReconcile}: Props) {
   const [showDormant, setShowDormant] = useShowDormant();
   const scoped = nodesInScope(overview.projects, selected);
   // The sidebar's rule: active rows, the selected row, and a dormant main heading a shown worktree.
@@ -670,7 +511,6 @@ export function OverviewPage({overview, selected, tab, reconciling, onReconcile,
           ? <div class="empty-note">표시할 체크아웃이 없습니다.</div>
           : <CheckoutTable nodes={nodes} selected={selected} tab={tab} />}
       </section>
-      {overview.wikiExtractor && <WikiExtractorPanel settings={overview.wikiExtractor} onRefresh={onRefresh} />}
       <section class="card" aria-label="최근 오류">
         <div class="card-header">
           <div>

@@ -113,17 +113,6 @@ def _locked(home):
         os.close(directory)
 
 
-def open_path(*, home=None):
-    """Prepare the fixed editor target, creating an empty override only if absent."""
-    with _locked(home) as (path, directory):
-        try:
-            with _open_file(directory):
-                pass
-        except FileNotFoundError:
-            atomic_json(path, {"models": {}, "reasoningEffort": {}})
-        return path
-
-
 @contextmanager
 def _update(home):
     with _locked(home) as (path, directory):

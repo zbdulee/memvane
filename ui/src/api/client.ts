@@ -170,8 +170,8 @@ export function reconcileOverview(): Promise<OverviewResponse> {
   return postJson<OverviewResponse>('/api/overview/reconcile', {});
 }
 
-export function openWikiExtractorSettings(): Promise<{opened: boolean; path: string}> {
-  return postJson('/api/wiki-extractor-settings/open', {});
+export function getWikiExtractorSettings(signal: AbortSignal): Promise<WikiExtractorSettings> {
+  return requestJson('/api/wiki-extractor-settings', {signal});
 }
 
 export function setWikiExtractorCli(cli: WikiExtractorSettings['cli']): Promise<{cli: WikiExtractorSettings['cli']}> {

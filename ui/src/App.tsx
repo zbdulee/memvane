@@ -17,7 +17,7 @@ import {
   runQueryPlayground,
 } from './api/client';
 import {SseCoordinator, type SseStatus} from './api/sse';
-import type {OverviewResponse, SessionMeta, UiPreferences} from './api/types';
+import type {OverviewResponse, SessionMeta, UiPreferences, WorktreeNode} from './api/types';
 import {AlertBanner} from './components/AlertBanner';
 import {cardHash} from './components/SafeMarkdown';
 import {SidebarTree} from './components/SidebarTree';
@@ -25,6 +25,7 @@ import {Topbar} from './components/Topbar';
 import {OverviewPage} from './pages/OverviewPage';
 import {RecallPage} from './pages/RecallPage';
 import {RuntimePage} from './pages/RuntimePage';
+import {SettingsPage} from './pages/SettingsPage';
 import {WikiPage} from './pages/WikiPage';
 import {isTab, isTargetId, routeHash, useRoute} from './router';
 import {alertsInScope, findGroup, findNode} from './scope';
@@ -87,16 +88,12 @@ export function App() {
   );
 }
 
-function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme: 'dark' | 'light'; onToggleTheme: () => void}) {
-  const route = useRoute();
+function useOverview(enabled: boolean) {
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reconciling, setReconciling] = useState(false);
-  const [sse, setSse] = useState<SseStatus>('connecting');
-  const [idle, setIdle] = useState<number | null>(session.idleSecondsRemaining);
-  const [preferences, setPreferences] = useState<UiPreferences>(session.preferences);
-  const [eventsRefreshToken, setEventsRefreshToken] = useState(0);
-  const [runtimeRefreshToken, setRuntimeRefreshToken] = useState(0);
   const refreshTimer = useRef<number | null>(null);
   const overviewRequest = useRef(0);
 
@@ -112,18 +109,64 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
     }
   }, []);
 
-  const refresh = useCallback(() => loadOverview(getOverview), [loadOverview]);
+  const refresh = useCallback(() => {
+    if (enabledRef.current) void loadOverview(getOverview);
+  }, [loadOverview]);
+
+  useEffect(() => {
+    if (enabled) refresh();
+    return () => {
+      if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
+      refreshTimer.current = null;
+    };
+  }, [enabled, refresh]);
 
   const scheduleRefresh = useCallback(() => {
+    if (!enabledRef.current) return;
     if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
     refreshTimer.current = window.setTimeout(() => {
       refreshTimer.current = null;
-      void refresh();
+      refresh();
     }, REFRESH_DEBOUNCE_MS);
   }, [refresh]);
 
+  const reconcile = async () => {
+    setReconciling(true);
+    try {
+      await loadOverview(reconcileOverview);
+    } finally {
+      setReconciling(false);
+    }
+  };
+
+  return {overview, loadError, reconciling, reconcile, scheduleRefresh};
+}
+
+function OverviewRoute({overview, selected, loadError, reconciling, onReconcile}: {
+  overview: OverviewResponse | null;
+  selected: WorktreeNode | null;
+  loadError: string | null;
+  reconciling: boolean;
+  onReconcile: () => void;
+}) {
+  if (overview !== null) {
+    return <OverviewPage overview={overview} selected={selected} tab="overview" reconciling={reconciling}
+      onReconcile={onReconcile} />;
+  }
+  return loadError === null ? <div class="empty-note">현황을 불러오는 중…</div> : null;
+}
+
+function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme: 'dark' | 'light'; onToggleTheme: () => void}) {
+  const route = useRoute();
+  const showingSettings = route.tab === 'settings';
+  const {overview, loadError, reconciling, reconcile, scheduleRefresh} = useOverview(!showingSettings);
+  const [sse, setSse] = useState<SseStatus>('connecting');
+  const [idle, setIdle] = useState<number | null>(session.idleSecondsRemaining);
+  const [preferences, setPreferences] = useState<UiPreferences>(session.preferences);
+  const [eventsRefreshToken, setEventsRefreshToken] = useState(0);
+  const [runtimeRefreshToken, setRuntimeRefreshToken] = useState(0);
+
   useEffect(() => {
-    void refresh();
     window.addEventListener('focus', scheduleRefresh);
     const coordinator = new SseCoordinator();
     const offStatus = coordinator.onStatus(setSse);
@@ -153,23 +196,13 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
       offStatus();
       offEvent();
       coordinator.dispose();
-      if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
     };
-  }, [refresh, scheduleRefresh]);
+  }, [scheduleRefresh]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setIdle(value => (value === null ? null : Math.max(0, value - 1))), 1000);
     return () => window.clearInterval(timer);
   }, []);
-
-  const reconcile = async () => {
-    setReconciling(true);
-    try {
-      await loadOverview(reconcileOverview);
-    } finally {
-      setReconciling(false);
-    }
-  };
 
   const projects = overview?.projects ?? [];
   const selected = useMemo(() => findNode(projects, route.target), [projects, route.target]);
@@ -219,18 +252,29 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
     );
   }, [selected]);
 
+  const topbar = (
+    <Topbar
+      tab={route.tab}
+      selected={selected}
+      projectName={projectName}
+      session={session}
+      sse={sse}
+      idleSecondsRemaining={idle}
+      theme={theme}
+      onToggleTheme={onToggleTheme}
+    />
+  );
+  if (showingSettings) {
+    return (
+      <div class="app-shell app-shell-global">
+        {topbar}
+        <main class="main-wrap"><div class="main-scroll"><SettingsPage /></div></main>
+      </div>
+    );
+  }
   return (
     <div class="app-shell">
-      <Topbar
-        tab={route.tab}
-        selected={selected}
-        projectName={projectName}
-        session={session}
-        sse={sse}
-        idleSecondsRemaining={idle}
-        theme={theme}
-        onToggleTheme={onToggleTheme}
-      />
+      {topbar}
       <SidebarTree
         projects={projects}
         tab={route.tab}
@@ -253,10 +297,8 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
             ? <div class="inline-error" role="alert">선택한 대상을 찾지 못했습니다. 전체 현황을 표시합니다.</div>
             : null}
           {route.tab === 'overview'
-            ? overview === null
-              ? <div class="empty-note">{loadError === null ? '현황을 불러오는 중…' : ''}</div>
-              : <OverviewPage overview={overview} selected={selected} tab={route.tab} reconciling={reconciling}
-                  onReconcile={() => void reconcile()} onRefresh={refresh} />
+            ? <OverviewRoute overview={overview} selected={selected} loadError={loadError} reconciling={reconciling}
+                onReconcile={() => void reconcile()} />
             : null}
           {route.tab === 'wiki'
             ? <WikiPage selected={selected} loadList={getWikiList} loadCard={getWikiCard} loadSource={getWikiSource} />
