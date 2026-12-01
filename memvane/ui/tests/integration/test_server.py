@@ -103,6 +103,7 @@ class SecurityTests(ServerCase):
             self.assertEqual(self.browser('POST', choose, cookie=cookie, body={'cli': 'host'})[2],
                              {'cli': 'host'})
 
+    @mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': ''})
     def test_model_catalog_and_choice_require_an_authenticated_dashboard(self):
         from memvane.wiki.engines import api as engines
 

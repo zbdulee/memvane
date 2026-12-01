@@ -52,6 +52,7 @@ class OverviewTests(FixtureCase):
         self.assertTrue(diagnostics.emit(event, state_root=self.state, install=self.id, host='claude',
                                          session='s' * 32, **fields))
 
+    @patch.dict(os.environ, {'XDG_CONFIG_HOME': ''})
     def test_overview_proves_the_install_and_summarizes_its_last_day(self):
         self.emit('recall', outcome='served', reason='selected', ms=120, count=2,
                   prompt=diagnostics.prompt_fields('secret prompt text'))

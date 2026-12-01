@@ -19,7 +19,7 @@ class ExtractorEntryTests(FixtureCase):
                         '"sandbox":os.environ.get("QMD_SANDBOX")}, f)\n'
                         'print(\'{"candidates":[{"title":"fixture"}]}\')\n', encoding='utf-8')
         fake.chmod(0o755)
-        env = dict(os.environ, FIXTURE_ADAPTER_LOG=str(log))
+        env = dict(os.environ, FIXTURE_ADAPTER_LOG=str(log), XDG_CONFIG_HOME=str(self.home / ".config"))
         env['MEMVANE_EXTRACTOR_' + name.upper() + '_BIN'] = str(fake)
         root = Path(__file__).resolve().parents[5]
         payload = json.dumps({'source': {'path': 'docs/a.md', 'content': 'PRIVATE_BODY'}, 'wiki': {},
