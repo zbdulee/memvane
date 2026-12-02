@@ -16,9 +16,15 @@ const PHASES: readonly [WikiExtractorPhase, string][] = [
   ['semanticDedup', '중복 검토'],
 ];
 const EFFORT_OPTIONS: readonly WikiExtractorEffort[] = ['low', 'medium', 'high', 'xhigh'];
+const ALL_CLIS: readonly WikiExtractorCli[] = ['claude', 'codex', 'hermes'];
+const DEFAULT_EFFORTS: Record<WikiExtractorPhase, WikiExtractorEffort> = {
+  generation: 'low',
+  verify: 'low',
+  semanticDedup: 'medium',
+};
 
-function WikiExtractorCliOptions() {
-  return <>{Object.entries(EXTRACTOR_CLI_NAMES).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</>;
+function WikiExtractorCliOptions({clis}: {clis: readonly WikiExtractorCli[]}) {
+  return <>{clis.map(id => <option key={id} value={id}>{EXTRACTOR_CLI_NAMES[id]}</option>)}</>;
 }
 
 interface WikiExtractorModelSelectProps {
@@ -54,7 +60,7 @@ function WikiExtractorModelSelect({label, models, model, defaultLabel, disabled,
       onChange={event => onChange(event.currentTarget.value || null)}>
       <option value="">{defaultLabel}</option>
       {model !== null && !models.has(model) && <option value={model}>{safeText(model)}</option>}
-      {Array.from(models, ([id, label]) => <option key={id} value={id}>{safeText(label || id)}</option>)}
+      {Array.from(models, ([id, text]) => <option key={id} value={id}>{safeText(text || id)}</option>)}
     </select>
   );
 }
@@ -87,31 +93,24 @@ function getPhaseClis(settings: WikiExtractorSettings): Record<WikiExtractorPhas
   return settings.phaseClis ?? {generation: settings.cli, verify: 'host', semanticDedup: 'host'};
 }
 
-function PhaseCliSelect({label, choice, cli, legacyBackground, saving, onSelect, onHostEdit}: {
+function PhaseCliSelect({label, choice, installedClis, legacyBackground, saving, onSelect}: {
   label: string;
   choice: WikiExtractorCliChoice;
-  cli: WikiExtractorCli;
+  installedClis: readonly WikiExtractorCli[];
   legacyBackground: WikiExtractorCliChoice;
   saving: boolean;
   onSelect: (value: WikiExtractorCliChoice) => void;
-  onHostEdit: (value: WikiExtractorCli) => void;
 }) {
+  const missingSaved = choice !== 'host' && !installedClis.includes(choice);
   return (
     <div class="wiki-settings-control">
       <select aria-label={`${label} 실행 CLI`} value={choice} disabled={saving}
         aria-describedby={choice === 'host' ? 'wiki-host-mode-note' : undefined}
         onChange={event => onSelect(event.currentTarget.value as WikiExtractorCliChoice)}>
         <option value="host">호스트 따라가기</option>
-        <WikiExtractorCliOptions />
+        <WikiExtractorCliOptions clis={installedClis} />
+        {missingSaved && <option value={choice}>{EXTRACTOR_CLI_NAMES[choice]} (미설치)</option>}
       </select>
-      {choice === 'host' && (
-        <label class="card-sub">호스트 설정 편집
-          <select aria-label={`${label} 호스트 설정 편집`} value={cli} disabled={saving}
-            onChange={event => onHostEdit(event.currentTarget.value as WikiExtractorCli)}>
-            <WikiExtractorCliOptions />
-          </select>
-        </label>
-      )}
       {legacyBackground !== 'host' && (
         <div class="card-sub">
           기존 백그라운드 설정 {EXTRACTOR_CLI_NAMES[legacyBackground]}
@@ -123,34 +122,88 @@ function PhaseCliSelect({label, choice, cli, legacyBackground, saving, onSelect,
   );
 }
 
+function hostDefaultSummary(installedClis: readonly WikiExtractorCli[], defaultModels: WikiExtractorSettings['defaultModels']): string {
+  return installedClis
+    .map(cli => `${EXTRACTOR_CLI_NAMES[cli]}: ${defaultModels[cli] ?? '기본 모델'}`)
+    .join(' · ');
+}
+
+function defaultModelLabel(settings: WikiExtractorSettings, cli: WikiExtractorCli): string {
+  const fallback = settings.models[cli] ?? settings.defaultModels[cli];
+  return fallback === null ? `${EXTRACTOR_CLI_NAMES[cli]} 기본 모델` : `기본값 (${safeText(fallback)})`;
+}
+
+function PhaseRow({phase, label, choice, settings, installedClis, catalogs, firstForCli, saving, onSave}: {
+  phase: WikiExtractorPhase;
+  label: string;
+  choice: WikiExtractorCliChoice;
+  settings: WikiExtractorSettings;
+  installedClis: readonly WikiExtractorCli[];
+  catalogs: Record<WikiExtractorCli, ReturnType<typeof useModelCatalog>>;
+  firstForCli: boolean;
+  saving: boolean;
+  onSave: (change: SettingsChange) => void;
+}) {
+  const legacyBackground = phase === 'semanticDedup' && choice === 'host'
+    ? settings.backgroundDedupCli ?? settings.cli : 'host';
+  return (
+    <tr>
+      <th scope="row">{label}</th>
+      <td>
+        <PhaseCliSelect label={label} choice={choice} installedClis={installedClis}
+          legacyBackground={legacyBackground} saving={saving}
+          onSelect={value => onSave({phase, cli: value})} />
+      </td>
+      <td>
+        {choice === 'host' ? (
+          <span class="wiki-auto-value">자동 (호스트 기본 모델)</span>
+        ) : (
+          <div class="wiki-settings-control">
+            <WikiExtractorModelSelect label={`${label} 모델`} models={catalogs[choice].models}
+              model={settings.phaseModels?.[choice]?.[phase] ?? null}
+              defaultLabel={defaultModelLabel(settings, choice)}
+              disabled={saving} onChange={model => onSave({cli: choice, phase, model})} />
+            {firstForCli && <ModelCatalogStatus cli={choice} catalog={catalogs[choice].catalog} onRetry={catalogs[choice].retry} />}
+          </div>
+        )}
+      </td>
+      <td>
+        {choice === 'host' ? (
+          <span class="wiki-auto-value">자동 ({DEFAULT_EFFORTS[phase]})</span>
+        ) : (
+          <select aria-label={`${label} effort`} value={settings.reasoningEffort[choice][phase]} disabled={saving}
+            onChange={event => onSave({cli: choice, phase, effort: event.currentTarget.value as WikiExtractorEffort})}>
+            {EFFORT_OPTIONS.map(level => <option key={level} value={level}>{level}</option>)}
+          </select>
+        )}
+      </td>
+    </tr>
+  );
+}
+
 function WikiExtractorModelPanel({settings, saving, onSave}: {
   settings: WikiExtractorSettings;
   saving: boolean;
   onSave: (change: SettingsChange) => void;
 }) {
-  const [hostEditors, setHostEditors] = useState<Partial<Record<WikiExtractorPhase, WikiExtractorCli>>>({});
-  const [commonCli, setCommonCli] = useState<WikiExtractorCli>('codex');
-  const [commonOpen, setCommonOpen] = useState(false);
+  const installedClis = settings.installedClis ?? ALL_CLIS;
   const phaseClis = getPhaseClis(settings);
-  const rows = PHASES.map(([phase, label]) => {
-    const choice = phaseClis[phase];
-    const cli = choice === 'host' ? hostEditors[phase] ?? 'codex' : choice;
-    return {phase, label, choice, cli};
-  });
-  const activeClis = new Set(rows.map(row => row.cli));
-  if (commonOpen) activeClis.add(commonCli);
+  const rows = PHASES.map(([phase, label]) => ({phase, label, choice: phaseClis[phase]}));
+  const activeClis = new Set(rows.map(row => row.choice).filter((choice): choice is WikiExtractorCli => choice !== 'host'));
   const catalogs = {
     claude: useModelCatalog('claude', activeClis.has('claude')),
     codex: useModelCatalog('codex', activeClis.has('codex')),
     hermes: useModelCatalog('hermes', activeClis.has('hermes')),
   };
-  const commonCatalog = catalogs[commonCli];
-  const defaultModel = settings.defaultModels[commonCli];
+  const hostSummary = hostDefaultSummary(installedClis, settings.defaultModels);
 
   return (
     <>
       {rows.some(row => row.choice === 'host') && (
-        <p class="card-sub" id="wiki-host-mode-note">호스트 따라가기에서는 생성은 작업을 등록한 CLI가, 검수는 카드를 생성한 CLI가 맡습니다.</p>
+        <p class="card-sub" id="wiki-host-mode-note">
+          호스트 따라가기에서는 생성은 작업을 등록한 CLI가, 검수는 카드를 생성한 CLI가 맡으며 각 호스트의 기본 모델·effort를 자동 적용합니다.
+          {hostSummary ? ` (${safeText(hostSummary)})` : ''}
+        </p>
       )}
       <div class="table-wrap">
         <table class="wiki-settings-table" aria-label="단계별 위키 실행 설정">
@@ -158,52 +211,15 @@ function WikiExtractorModelPanel({settings, saving, onSave}: {
             <tr><th scope="col">단계</th><th scope="col">실행 CLI</th><th scope="col">모델</th><th scope="col">Effort</th></tr>
           </thead>
           <tbody>
-            {rows.map(({phase, label, choice, cli}, index) => {
-              const {catalog, models, retry} = catalogs[cli];
-              const commonModel = settings.models[cli] ?? settings.defaultModels[cli] ?? `${EXTRACTOR_CLI_NAMES[cli]} 기본 모델`;
-              const firstForCli = rows.findIndex(row => row.cli === cli) === index;
-              const legacyBackground = phase === 'semanticDedup' && choice === 'host'
-                ? settings.backgroundDedupCli ?? settings.cli : 'host';
-              return (
-                <tr key={phase}>
-                  <th scope="row">{label}</th>
-                  <td>
-                    <PhaseCliSelect label={label} choice={choice} cli={cli} legacyBackground={legacyBackground}
-                      saving={saving} onSelect={value => onSave({phase, cli: value})}
-                      onHostEdit={host => setHostEditors(current => ({...current, [phase]: host}))} />
-                  </td>
-                  <td>
-                    <div class="wiki-settings-control">
-                      <WikiExtractorModelSelect label={`${label} 모델`} models={models}
-                        model={settings.phaseModels?.[cli]?.[phase] ?? null}
-                        defaultLabel={`공통 모델 (${safeText(commonModel)})`}
-                        disabled={saving} onChange={model => onSave({cli, phase, model})} />
-                      {firstForCli && <ModelCatalogStatus cli={cli} catalog={catalog} onRetry={retry} />}
-                    </div>
-                  </td>
-                  <td><select aria-label={`${label} effort`} value={settings.reasoningEffort[cli][phase]} disabled={saving}
-                    onChange={event => onSave({cli, phase, effort: event.currentTarget.value as WikiExtractorEffort})}>
-                    {EFFORT_OPTIONS.map(level => <option key={level} value={level}>{level}</option>)}
-                  </select></td>
-                </tr>
-              );
-            })}
+            {rows.map(({phase, label, choice}, index) => (
+              <PhaseRow key={phase} phase={phase} label={label} choice={choice} settings={settings}
+                installedClis={installedClis} catalogs={catalogs}
+                firstForCli={choice !== 'host' && rows.findIndex(row => row.choice === choice) === index}
+                saving={saving} onSave={onSave} />
+            ))}
           </tbody>
         </table>
       </div>
-      <details class="wiki-settings-common" onToggle={event => setCommonOpen(event.currentTarget.open)}>
-        <summary>CLI별 공통 모델</summary>
-        <div class="setting-row">
-          <select aria-label="공통 모델을 편집할 CLI" value={commonCli} disabled={saving}
-            onChange={event => setCommonCli(event.currentTarget.value as WikiExtractorCli)}>
-            <WikiExtractorCliOptions />
-          </select>
-          <WikiExtractorModelSelect label="공통 모델" models={commonCatalog.models} model={settings.models[commonCli]}
-            defaultLabel={defaultModel === null ? `${EXTRACTOR_CLI_NAMES[commonCli]} 기본 모델` : `기본값 (${safeText(defaultModel)})`}
-            disabled={saving} onChange={model => onSave({cli: commonCli, model})} />
-          <ModelCatalogStatus cli={commonCli} catalog={commonCatalog.catalog} onRetry={commonCatalog.retry} />
-        </div>
-      </details>
     </>
   );
 }

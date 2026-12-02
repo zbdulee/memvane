@@ -74,6 +74,7 @@ class ExtractorEntryTests(FixtureCase):
         path = self.home / '.config/memvane/extractor-settings.json'
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({
+            'phaseClis': {'generation': 'hermes'},
             'models': {'hermes': 'openrouter:vendor/family-3'},
             'reasoningEffort': {'hermes': {'generation': 'low'}},
         }), encoding='utf-8')
@@ -86,6 +87,8 @@ class ExtractorEntryTests(FixtureCase):
 
         engines.set_extractor_model('codex', 'fixture-common', home=self.home)
         phases = ((None, 'generation'), ('verify', 'verify'), ('dedup', 'semanticDedup'))
+        for _task, phase in phases:
+            engines.set_extractor_cli('codex', phase=phase, home=self.home)
         engines.set_extractor_model('codex', 'fixture-verify', phase='verify', home=self.home)
         engines.set_extractor_model('codex', 'fixture-generation', phase='generation', home=self.home)
         engines.set_extractor_model('codex', 'fixture-semanticDedup', phase='semanticDedup', home=self.home)
@@ -96,6 +99,19 @@ class ExtractorEntryTests(FixtureCase):
         engines.set_extractor_model('codex', None, phase='verify', home=self.home)
         args = self.check_adapter('codex', ['--ephemeral'], task='verify')
         self.assertEqual(args[args.index('--model') + 1], 'fixture-common')
+
+    @mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': ''})
+    def test_host_phase_uses_default_model_and_effort_ignoring_saved_overrides(self):
+        path = self.home / '.config/memvane/extractor-settings.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            'phaseClis': {'generation': 'host', 'verify': 'host'},
+            'models': {'codex': 'fixture-common'},
+            'phaseModels': {'codex': {'generation': 'fixture-generation'}},
+            'reasoningEffort': {'codex': {'generation': 'low'}},
+        }), encoding='utf-8')
+        args = self.check_adapter('codex', ['--ephemeral'], effort='high')
+        self.assertEqual(args[args.index('--model') + 1], 'gpt-6-luna')
 
     def test_catalog_uses_cli_metadata_without_submitting_a_prompt(self):
         from memvane.wiki.engines import api as engines

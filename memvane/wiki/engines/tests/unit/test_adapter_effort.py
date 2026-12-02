@@ -58,6 +58,7 @@ class AdapterEffortTests(unittest.TestCase):
             folder = Path(temp) / '.config/memvane'
             folder.mkdir(parents=True)
             (folder / 'extractor-settings.json').write_text(json.dumps({
+                'phaseClis': {'generation': 'codex'},
                 'models': {'codex': 'gpt-6.2-sol'},
                 'reasoningEffort': {'codex': {'generation': 'low'}},
             }), encoding='utf-8')
@@ -72,6 +73,23 @@ class AdapterEffortTests(unittest.TestCase):
         self.assertIn('model_reasoning_effort=low', argv)
         self.assertEqual(timeout, 17)
         self.assertEqual(json.loads(output)['_qmd']['reasoningEffort']['applied'], 'low')
+
+    def test_host_phase_uses_default_model_and_requested_effort(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / '.config/memvane'
+            folder.mkdir(parents=True)
+            (folder / 'extractor-settings.json').write_text(json.dumps({
+                'phaseClis': {'generation': 'host'},
+                'models': {'codex': 'gpt-6.2-sol'},
+                'reasoningEffort': {'codex': {'generation': 'low'}},
+            }), encoding='utf-8')
+            with patch.dict(os.environ, {'HOME': temp, 'XDG_CONFIG_HOME': str(folder.parent)}):
+                code, output, _, calls = self.run_adapter('codex', [('{"candidates":[]}', 0, '')])
+        self.assertEqual(code, 0)
+        argv, _timeout = calls[0].args
+        self.assertEqual(argv[argv.index('--model') + 1], 'gpt-6-luna')
+        self.assertIn('model_reasoning_effort=high', argv)
+        self.assertEqual(json.loads(output)['_qmd']['reasoningEffort']['applied'], 'high')
 
     def test_generic_or_other_engine_rejection_does_not_retry(self):
         for engine, stderr in (('claude', 'network failure'),
