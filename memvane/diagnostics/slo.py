@@ -219,7 +219,7 @@ def _semantic_shares(rows):
 
 def _semantic(prompt, window=()):
     stated = [row for row in prompt if _text(row.get('semantic'))]
-    asked = [row for row in stated if row['semantic'] != 'provider_absent']
+    asked = [row for row in stated if row['semantic'] not in ('provider_absent', 'skipped')]
     counts = Counter(row['semantic'] for row in stated)
     values = {name: counts.get(name, 0) for name in SEMANTIC_COUNTS}
     # Older lexical-only rows may name the selected kernel's source even though it read no vectors.
@@ -301,6 +301,115 @@ def _selector_detail(ran):
     if reused:
         values.update(identityReused=round(sum(reused) / len(reused), 4), identityReusedN=len(reused))
     return values
+
+
+_SAVED_MS_KEYS = ('queryEmbeddingMs', 'semanticMs', 'selectorMs', 'locationsMs')
+_NEED_DECISIONS = frozenset(('search', 'skip', 'shadow_skip', 'unavailable'))
+
+
+def _max_cosine(row):
+    raw = row.get('injectedCosine')
+    if isinstance(raw, (list, tuple)):
+        vals = [v for v in raw if type(v) in (int, float) and math.isfinite(v)]
+        return max(vals) if vals else None
+    return raw if type(raw) in (int, float) and math.isfinite(raw) else None
+
+
+def _saved_ms(shadows):
+    totals = []
+    for row in shadows:
+        parts = [_number(row.get(key)) for key in _SAVED_MS_KEYS]
+        if any(part is not None for part in parts):
+            totals.append(sum(part or 0 for part in parts))
+    return round(_percentile(totals, .5), 3) if totals else None
+
+
+def _shadow_metrics(shadows):
+    values = {}
+    saved = _saved_ms(shadows)
+    if saved is not None:
+        values['savedMsP50'] = saved
+    if not shadows:
+        return values
+    cosines = [c for c in (_max_cosine(row) for row in shadows) if c is not None]
+    if cosines:
+        values['shadowHighCosine'] = round(sum(1 for c in cosines if c >= 0.75) / len(cosines), 4)
+    values['shadowSelectorAnswered'] = round(
+        sum(1 for row in shadows if row.get('selection') == 'selected') / len(shadows), 4)
+    return values
+
+
+def _manual_after_skip(window, skipped):
+    if not skipped:
+        return None
+    manual_ts = sorted(t for row in window
+                       if row.get('event') == 'recall' and not _text(row.get('session'))
+                       for t in [_ts(row)] if t is not None)
+    hits = 0
+    for row in skipped:
+        t = _ts(row)
+        if t is None:
+            continue
+        idx = bisect_left(manual_ts, t)
+        if idx < len(manual_ts) and (manual_ts[idx] - t).total_seconds() <= 600:
+            hits += 1
+    return round(hits / len(skipped), 4)
+
+
+def _is_reask_hit(prev_row, next_row, prev_ts, next_ts):
+    if (next_ts - prev_ts).total_seconds() > 120:
+        return False
+    if next_row.get('needDecision') != 'search' or next_row.get('outcome') != 'served':
+        return False
+    rare = _number(next_row.get('needAtomsRare')) or 0
+    cosine = _max_cosine(next_row)
+    return rare >= 1 or (cosine is not None and cosine >= 0.75)
+
+
+def _reask_after_skip(window, skipped):
+    with_session = [row for row in skipped if _text(row.get('session'))]
+    if not with_session:
+        return None
+    by_session = {}
+    for idx, row in enumerate(window):
+        session = _text(row.get('session'))
+        t = _ts(row) if row.get('event') == 'recall' else None
+        if session and t is not None:
+            by_session.setdefault(session, []).append((t, idx, row))
+    hits = 0
+    for seq in by_session.values():
+        seq.sort(key=lambda item: (item[0], item[1]))
+        for pos, (t, _idx, row) in enumerate(seq[:-1]):
+            if row.get('needDecision') in ('skip', 'shadow_skip'):
+                next_t, _next_idx, next_row = seq[pos + 1]
+                if _is_reask_hit(row, next_row, t, next_t):
+                    hits += 1
+    return round(hits / len(with_session), 4)
+
+
+def _search_need(window):
+    decided = [row for row in window if row.get('event') == 'recall'
+               and _text(row.get('needDecision')) in _NEED_DECISIONS]
+    n = len(decided)
+    if n == 0:
+        return _line('searchNeed', 'no-data', 0)
+    skips = [row for row in decided if row.get('needDecision') == 'skip']
+    shadows = [row for row in decided if row.get('needDecision') == 'shadow_skip']
+    values = {'skipRate': round(len(skips) / n, 4),
+              'shadowSkipRate': round(len(shadows) / n, 4)}
+    skip_ms = _values(skips, 'ms')
+    if skip_ms:
+        values['skipMsP50'] = round(_percentile(skip_ms, .5), 3)
+        values['skipMsP95'] = round(_percentile(skip_ms, .95), 3)
+    values.update(_shadow_metrics(shadows))
+    skipped = skips + shadows
+    manual = _manual_after_skip(window, skipped)
+    if manual is not None:
+        values['manualAfterSkip'] = manual
+    reask = _reask_after_skip(window, skipped)
+    if reask is not None:
+        values['reaskAfterSkip'] = reask
+    return _line('searchNeed', 'no-data' if n < FLOOR else 'shown', n, **values)
 
 
 def _hosts(prompt):
@@ -711,9 +820,11 @@ def lines(rows, hours, *, state_root=None, now=None):
     floor_time = now - timedelta(hours=hours)
     window = [row for row in rows if (_ts(row) or floor_time) >= floor_time]
     prompt = [row for row in window if row.get('event') == 'recall']
+    searched = [row for row in prompt if row.get('needDecision') != 'skip']
     size = install_size(state_root) if state_root is not None else None
     return [_line('install', 'shown', size=size or 'unknown'),
-            *_hook(prompt, size), _stage(prompt, size), _semantic(prompt, window), _selector(prompt), *_hosts(prompt),
+            *_hook(searched, size), _stage(searched, size), _semantic(searched, window), _selector(searched),
+            _search_need(window), *_hosts(searched),
             _dedup(rows, floor_time), _sync(rows, window, now), _owner(rows, window, now), _linked(window),
             _contention(rows, window, now), _failed(window),
             _learning(rows, window), _identity(state_root) if state_root is not None else _line('identity', 'no-data')]

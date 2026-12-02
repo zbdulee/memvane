@@ -98,12 +98,13 @@ def lines(rows, hours=None, *, unified=False, now=None):
 
 
 def _hook_lines(out, action_rows, action):
-    elapsed = _values(action_rows, 'ms')
+    rows = [row for row in action_rows if row.get('needDecision') != 'skip'] if action == 'recall' else action_rows
+    elapsed = _values(rows, 'ms')
     if not elapsed:
         return
     extra = ''
     if action == 'recall':
-        semantic = [row for row in action_rows if isinstance(row.get('semantic'), str)]
+        semantic = [row for row in rows if isinstance(row.get('semantic'), str) and row['semantic'] != 'skipped']
         if semantic:
             used = sum(row['semantic'] in slo.SEMANTIC_USED for row in semantic)
             full = sum(slo.full_coverage(row) for row in semantic)
@@ -114,10 +115,10 @@ def _hook_lines(out, action_rows, action):
                f' n={len(elapsed)}{extra}')
     if action != 'recall':
         return
-    for source in sorted({row['vectorSource'] for row in action_rows
+    for source in sorted({row['vectorSource'] for row in rows
                           if row.get('vectorSource') in ('arena', 'store', 'python')}):
-        sourced = [row for row in action_rows if row.get('vectorSource') == source
-                   and isinstance(row.get('semantic'), str)]
+        sourced = [row for row in rows if row.get('vectorSource') == source
+                   and isinstance(row.get('semantic'), str) and row['semantic'] != 'skipped']
         if not sourced:
             continue
         used = sum(row['semantic'] in slo.SEMANTIC_USED for row in sourced)
@@ -128,7 +129,7 @@ def _hook_lines(out, action_rows, action):
                    f'({100 * used / len(sourced):.1f}%){latency}')
     # The same nearest-rank p50 as the observation line below: ``lexical`` is in both.
     for title, labels in (('recall stage p50: ', _STAGE_LABELS), ('recall observation p50: ', _OBSERVED)):
-        stages = [(label, _values(action_rows, key)) for key, label in labels]
+        stages = [(label, _values(rows, key)) for key, label in labels]
         present = [f'{label}={_percentile(data, .5):g}ms' for label, data in stages if data]
         if present:
             out.append(title + ' '.join(present))
@@ -143,6 +144,13 @@ def _recall_outcomes(out, recalls):
                f"empty/refused={len(empty)}"
                + (' (' + ', '.join(f'{esc(k)} {v}' for k, v in reasons.most_common(5)) + ')'
                   if reasons else ''))
+    decisions = [row['needDecision'] for row in recalls if slo._text(row.get('needDecision'))]
+    if decisions:
+        counts = Counter(decisions)
+        parts = [f'{key}={counts.get(key, 0)}' for key in ('skip', 'shadow_skip', 'search')]
+        if counts.get('unavailable', 0):
+            parts.append(f"unavailable={counts['unavailable']}")
+        out.append('search need: ' + ' '.join(parts))
     degraded = Counter(str(row.get('degraded') or row.get('vector_fallback'))
                        for row in recalls
                        if row.get('degraded') or row.get('vector_fallback'))
