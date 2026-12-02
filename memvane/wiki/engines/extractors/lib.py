@@ -493,7 +493,7 @@ def _configured_call(build_cmd, engine, payload):
     task = payload.get("task")
     phase = "verify" if task == "verify" else "semanticDedup" if task == "dedup" else "generation"
     policy = settings(request=(engine, phase, requested))
-    model = policy["models"][engine] or DEFAULT_MODELS[engine]
+    model = policy["phaseModels"][engine].get(phase) or policy["models"][engine] or DEFAULT_MODELS[engine]
     return partial(build_cmd, model=model), policy["reasoningEffort"][engine][phase]
 
 

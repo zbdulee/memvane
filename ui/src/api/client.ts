@@ -25,6 +25,7 @@ import type {
   WikiExtractorCli,
   WikiExtractorEffortSetting,
   WikiExtractorModelCatalog,
+  WikiExtractorModelSetting,
   WikiExtractorSettings,
   WikiListFilter,
   WikiListResponse,
@@ -196,8 +197,8 @@ export function getWikiExtractorModels(cli: WikiExtractorCli, signal: AbortSigna
   return requestJson(`/api/wiki-extractor-settings/models?${new URLSearchParams({cli})}`, {signal});
 }
 
-export function setWikiExtractorModel(cli: WikiExtractorCli, model: string | null): Promise<{cli: WikiExtractorCli; model: string | null}> {
-  return postJson('/api/wiki-extractor-settings/model', {cli, model});
+export function setWikiExtractorModel(change: WikiExtractorModelSetting): Promise<WikiExtractorModelSetting> {
+  return postJson('/api/wiki-extractor-settings/model', change);
 }
 
 export function setWikiExtractorEffort(change: WikiExtractorEffortSetting): Promise<WikiExtractorEffortSetting> {

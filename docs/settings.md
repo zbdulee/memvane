@@ -35,7 +35,7 @@
 
 ### 위키 모델과 effort
 
-대시보드 상단의 **설정**에서 모든 프로젝트에 적용하는 위키 실행 CLI와 모델을 선택할 수 있습니다. 생성·검수·중복 검토 effort는 CLI마다 따로 설정할 수 있습니다. 값은 `~/.config/memvane/extractor-settings.json`에 저장합니다. `XDG_CONFIG_HOME`이 절대 경로로 지정된 계정은 그 아래 `memvane/extractor-settings.json`을 씁니다.
+대시보드 상단의 **설정**에서 모든 프로젝트에 적용하는 위키 실행 CLI와 모델을 선택할 수 있습니다. **설정할 CLI**를 고르면 생성·검수·중복 검토의 모델과 effort를 각각 설정할 수 있습니다. 단계별 모델은 `phaseModels`에 저장합니다. 단계를 공통 모델로 두면 해당 CLI의 `models` 값이나 CLI 기본값을 따릅니다. 값은 `~/.config/memvane/extractor-settings.json`에 저장합니다. `XDG_CONFIG_HOME`이 절대 경로로 지정된 계정은 그 아래 `memvane/extractor-settings.json`을 씁니다.
 
 ```json
 {
@@ -51,7 +51,7 @@
 
 예시에 나온 값이 기본값입니다. 파일 또는 항목을 생략하면 기본값을 사용합니다. 변경한 값은 다음 위키 모델 호출부터 적용됩니다. Hermes 기본값은 Hermes 실행 경로의 기본 모델입니다. Hermes 모델을 지정할 때는 `공급자:모델ID`를 사용합니다. effort에는 `low`, `medium`, `high`, `xhigh`를 적을 수 있습니다. 설정값은 이 파일에 저장됩니다.
 
-**위키 생성·검수 CLI**에서 호스트 따라가기, Claude, Codex, Hermes를 선택할 수 있습니다. 호스트 따라가기는 작업을 등록한 호스트를 사용합니다. 특정 CLI를 고르면 아래에 해당 CLI가 제시하는 모델 목록이 표시됩니다. 모델 목록은 CLI나 공급자의 캐시를 사용할 수 있으며, Hermes는 현재 프로필 공급자를 표시하고, 격리 실행에서 지정 가능한 인증된 공급자의 모델 중 해당 공급자의 모델을 먼저 보여 줍니다. 새 카드 생성은 설정에 지정한 CLI가 수행하고, 검수는 카드에 기록된 생성 CLI가 맡습니다.
+**위키 실행 CLI**에서 호스트 따라가기, Claude, Codex, Hermes를 선택할 수 있습니다. 호스트 따라가기는 작업을 등록한 호스트를 사용합니다. 모델 목록은 CLI나 공급자의 캐시를 사용할 수 있으며, Hermes는 현재 프로필 공급자를 표시하고, 격리 실행에서 지정 가능한 인증된 공급자의 모델 중 해당 공급자의 모델을 먼저 보여 줍니다. 새 카드 생성은 설정에 지정한 CLI가 수행하고, 검수는 카드에 기록된 생성 CLI가 맡습니다.
 
 선택된 route는 설정에서 유도한 프로젝트·collection·wiki 루트 identity를 묶습니다. `name` 변경으로 identity가 달라지면 route가 거절됩니다. `skipPaths` 변경은 다음 sync가 게시하는 색인에 반영되며, 필요한 reader 재봉인이 끝날 때까지 recall은 컨텍스트 없이 끝날 수 있습니다.
 
