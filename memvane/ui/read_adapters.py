@@ -355,6 +355,10 @@ def _edit_event_request(row, install_id):
     return edit_request_id(row.get('request_id'))
 
 
+def _opt_str(value):
+    return value if isinstance(value, str) else None
+
+
 def _recall_item(install_id, row):
     host = row.get('host')
     degraded_raw = row.get('degraded')
@@ -374,6 +378,9 @@ def _recall_item(install_id, row):
         'reason': str(row.get('reason') or ''),
         'notes': [str(note) for note in (row.get('notes') or ())],
         'semantic': row.get('semantic'),
+        'needMode': _opt_str(row.get('needMode')),
+        'needDecision': _opt_str(row.get('needDecision')),
+        'needRule': _opt_str(row.get('needRule')),
         'vectorCoveredMembers': row.get('vectorCoveredMembers'),
         'vectorEligibleMembers': row.get('vectorEligibleMembers'),
         'degraded': degraded,

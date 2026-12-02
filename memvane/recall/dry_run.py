@@ -55,29 +55,37 @@ def _ms(started) -> float:
     return round((time.monotonic() - started) * 1000, 3)
 
 
-def dry_run_recall(target_root, prompt, *, deadline, use_semantic=True, use_selector=False):
+def _validate_dry_run_args(prompt, deadline, target_root, search_need):
+    if search_need not in ('observe', 'apply'):
+        _fail('invalid_search_need_mode')
+    if not isinstance(prompt, str) or not prompt.strip():
+        _fail('invalid_query_prompt')
+    if (type(deadline) not in (int, float) or not math.isfinite(deadline)
+            or deadline <= time.monotonic()):
+        _fail('invalid_deadline')
+    if not isinstance(target_root, (str, Path)) or not Path(target_root).is_absolute():
+        _fail('invalid_target_root')
+    try:
+        return Path(target_root).resolve(strict=True)
+    except OSError:
+        _fail('invalid_target_root')
+
+
+def dry_run_recall(target_root, prompt, *, deadline, use_semantic=True, use_selector=False,
+                   search_need='observe'):
     """The ``DryRunRecallResult`` of ``prompt`` in the checkout at ``target_root``.
 
     ``deadline`` is an absolute ``time.monotonic()`` bound. ``use_semantic``
     asks an already warm provider for the query vector; ``use_selector`` asks
     an already warm, admitted selector (cold: ``selector_not_warm`` or
-    ``selector_not_prepared`` without asking). A refusal of the selected
-    recall is the result's ``refused`` outcome with its fixed code.
+    ``selector_not_prepared`` without asking). ``search_need`` is ``'observe'``
+    or ``'apply'``. A refusal of the selected recall is the result's
+    ``refused`` outcome with its fixed code.
     """
     started = time.monotonic()
     route = None
     try:
-        if not isinstance(prompt, str) or not prompt.strip():
-            _fail('invalid_query_prompt')
-        if (type(deadline) not in (int, float) or not math.isfinite(deadline)
-                or deadline <= time.monotonic()):
-            _fail('invalid_deadline')
-        if not isinstance(target_root, (str, Path)) or not Path(target_root).is_absolute():
-            _fail('invalid_target_root')
-        try:
-            target = Path(target_root).resolve(strict=True)
-        except OSError:
-            _fail('invalid_target_root')
+        target = _validate_dry_run_args(prompt, deadline, target_root, search_need)
         from memvane.journal import api as journal
         decision = journal.select_route(str(target), action='recall', deadline=deadline)
         route = decision.get('state') if isinstance(decision, dict) else None
@@ -98,7 +106,8 @@ def dry_run_recall(target_root, prompt, *, deadline, use_semantic=True, use_sele
             # No sync wake from this recall scope, whatever a helper asks for.
             set_writer_allowed(False)
             result = _dry_run_selected(main, linked, target, prompt, deadline=deadline,
-                                       use_semantic=use_semantic, use_selector=use_selector)
+                                       use_semantic=use_semantic, use_selector=use_selector,
+                                       search_need=search_need)
         if linked is not None and journal.select_route(
                 str(target), action='recall', deadline=deadline) != decision:
             _fail('selected_route_changed')
@@ -122,7 +131,8 @@ def _empty(reason, *, notes=(), timings=None, **fields):
                 timings={} if timings is None else timings, **fields)
 
 
-def _dry_run_selected(main, linked, target, prompt, *, deadline, use_semantic, use_selector):
+def _dry_run_selected(main, linked, target, prompt, *, deadline, use_semantic, use_selector,
+                      search_need):
     """The selected route's proof, reader endpoint and the four stages (``_serve_endpoint_recall``)."""
     from memvane.journal import api as journal
     from memvane.recall.domain.rules import reader_reseal_candidate
@@ -157,7 +167,8 @@ def _dry_run_selected(main, linked, target, prompt, *, deadline, use_semantic, u
             _fail('reader_selection_unproved')
         return _dry_run_schema3(endpoint, reader_proof, main, linked, project, prompt,
                                 route_proof=proof, deadline=deadline, use_semantic=use_semantic,
-                                use_selector=use_selector, stack=stack, epoch=_recall_epoch)
+                                use_selector=use_selector, search_need=search_need,
+                                stack=stack, epoch=_recall_epoch)
 
 
 def _provider(proof, vector_off):
@@ -201,8 +212,55 @@ def _provider_state_code(proof) -> str:
     return 'selected_provider_preparing'
 
 
+def _make_dry_run_vector_source(stack, endpoint, decision, provider, vector_off, prompt,
+                                deadline, timings):
+    """Memoized lazy query-vector supplier for dry_run_recall; never admits or wakes."""
+    from memvane.recall import reader_dispatch
+    state = {'called': False, 'vector': None}
+
+    def vector_source():
+        if state['called']:
+            return state['vector']
+        state['called'] = True
+        if provider is None or vector_off:
+            return None
+        started, chunks = time.monotonic(), {}
+        try:
+            # Asks the already warm worker over its socket (``query_vectors``); it never starts one.
+            state['vector'] = stack.enter_context(reader_dispatch.approved_query_vector(
+                authority=endpoint, snapshot=None, decision=decision, provider=provider,
+                prompt=prompt, deadline=deadline, info=chunks))
+        finally:
+            timings.update(queryEmbeddingMs=_ms(started), **chunks)
+        if state['vector'] is None and not vector_off:
+            vector_off.append('provider_unavailable')
+        return state['vector']
+
+    return vector_source
+
+
+def _dry_run_skipped(result, stages, notes, timings):
+    """Return the empty dry-run payload when the search-need gate skips downstream search."""
+    lexical, _semantic, _fused = _stages(stages, result)
+    return _empty(
+        'search_not_needed',
+        notes=notes,
+        timings=timings,
+        generation=result.data_generation,
+        lexical_lists=lexical,
+        semantic_list=None,
+        fused_list=[],
+        semantic_status='skipped',
+        vector_covered_members=None,
+        vector_eligible_members=None,
+        fallback_reason=None,
+        selector_result={'ran': False, 'reason': 'search_not_needed', 'final': [], 'decisions': []},
+        search_need=stages.get('searchNeed'),
+    )
+
+
 def _dry_run_schema3(endpoint, proof, decision, linked, project, prompt, *, route_proof, deadline,
-                     use_semantic, use_selector, stack, epoch):
+                     use_semantic, use_selector, search_need, stack, epoch):
     """``serve_schema3_recall`` without its wakes, stderr lines or capture."""
     from memvane.settings import api as config
     from memvane.journal import api as reader
@@ -221,26 +279,20 @@ def _dry_run_schema3(endpoint, proof, decision, linked, project, prompt, *, rout
         _fail('selected_recall_settings_unsupported')
     vector_off: list[str] = []
     provider = _provider(proof, vector_off) if use_semantic else None
-    vector = None
-    if provider is not None and not vector_off:
-        started, chunks = time.monotonic(), {}
-        try:
-            # Asks the already warm worker over its socket (``query_vectors``); it never starts one.
-            vector = stack.enter_context(reader_dispatch.approved_query_vector(
-                authority=endpoint, snapshot=None, decision=decision, provider=provider,
-                prompt=prompt, deadline=deadline, info=chunks))
-        finally:
-            timings.update(queryEmbeddingMs=_ms(started), **chunks)
-        if vector is None:
-            vector_off.append('provider_unavailable')
+    vector_source = (
+        _make_dry_run_vector_source(
+            stack, endpoint, decision, provider, vector_off, prompt, deadline, timings)
+        if use_semantic else None
+    )
     stages = {}
     for attempt in range(2):
         read = {}
         try:
             result = reader_dispatch.query_endpoint(
-                endpoint, checkout=project, prompt=prompt, query_vector=vector, deadline=deadline,
+                endpoint, checkout=project, prompt=prompt, query_vector=None, deadline=deadline,
                 snapshot=None, decision=decision, provider=provider, authority=endpoint,
-                linked=linked, timings=read, stages=stages)
+                linked=linked, timings=read, stages=stages, vector_source=vector_source,
+                search_need=search_need)
             break
         except Exception as exc:
             reason = getattr(exc, 'reason', None)
@@ -254,6 +306,8 @@ def _dry_run_schema3(endpoint, proof, decision, linked, project, prompt, *, rout
         finally:
             timings = _timings(timings, read)
     status = result.semantic_status
+    if status == 'skipped':
+        return _dry_run_skipped(result, stages, notes, timings)
     fallback = None
     if status == 'embedding_set_invalid':
         fallback = 'selected_embedding_set_invalid'
@@ -265,7 +319,7 @@ def _dry_run_schema3(endpoint, proof, decision, linked, project, prompt, *, rout
         fallback = 'selected_reader_endpoint_' + vector_off[0]
     elif vector_off:
         fallback = _provider_state_code(route_proof)
-    elif vector is not None and status == 'lexical_only':
+    elif vector_source is not None and vector_source() is not None and status == 'lexical_only':
         fallback = 'selected_view_vectors_pending'
     if fallback is not None and fallback != SEMANTIC_DISABLED:
         notes.append('laya_vector_' + fallback)
@@ -276,7 +330,7 @@ def _dry_run_schema3(endpoint, proof, decision, linked, project, prompt, *, rout
                   fused_list=fused, semantic_status=status,
                   vector_covered_members=timings.get('vectorCoveredMembers'),
                   vector_eligible_members=timings.get('vectorEligibleMembers'),
-                  fallback_reason=fallback)
+                  fallback_reason=fallback, search_need=stages.get('searchNeed'))
     rows = list(result.rows)
     if not rows:
         reason = ('no_candidates_after_exclusion' if timings.get('sessionExcludedHits')

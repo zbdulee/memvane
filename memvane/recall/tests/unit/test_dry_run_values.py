@@ -54,8 +54,13 @@ class ResultValue(unittest.TestCase):
         self.assertEqual(set(view), {'route', 'linked', 'outcome', 'reason', 'generation', 'lexicalLists',
                                      'semanticList', 'fusedList', 'selectorResult', 'semanticStatus',
                                      'vectorCoveredMembers', 'vectorEligibleMembers', 'fallbackReason',
-                                     'notes', 'timings'})
+                                     'notes', 'timings', 'searchNeed'})
+        self.assertIsNone(view['searchNeed'])
         self.assertEqual(json.loads(json.dumps(view)), view)
+        with_need = self.value(search_need={'mode': 'observe', 'decision': 'search', 'rule': 'ok'})
+        self.assertEqual(with_need.as_dict()['searchNeed']['decision'], 'search')
+        with self.assertRaises(TypeError):
+            with_need.search_need['decision'] = 'skip'
 
 
 if __name__ == '__main__':

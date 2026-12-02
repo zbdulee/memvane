@@ -45,10 +45,11 @@ def query_endpoint(endpoint, *, checkout, prompt, query_vector=None, deadline, s
                           vector_source=vector_source, search_need=search_need)
 
 
-def dry_run_recall(target_root, prompt, *, deadline, use_semantic=True, use_selector=False):
+def dry_run_recall(target_root, prompt, *, deadline, use_semantic=True, use_selector=False,
+                   search_need='observe'):
     from memvane.recall.dry_run import dry_run_recall as implementation
     return implementation(target_root, prompt, deadline=deadline, use_semantic=use_semantic,
-                          use_selector=use_selector)
+                          use_selector=use_selector, search_need=search_need)
 
 
 def serve_endpoint_recall(host, payload, *, cwd, trace, route_decision=None, main_proof=None,

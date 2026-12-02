@@ -14,6 +14,9 @@ import type {
   RecallOutcome,
   RecallsResponse,
   RuntimeResponse,
+  SearchNeedGlobalMode,
+  SearchNeedMode,
+  SearchNeedSettings,
   SelectorModels,
   SessionMeta,
   TargetId,
@@ -190,6 +193,14 @@ export function setTeacherModel(host: TeacherModelHost, model: string | null): P
   return postJson('/api/teacher-model-settings/model', {host, model});
 }
 
+export function getSearchNeedSettings(signal: AbortSignal): Promise<SearchNeedSettings> {
+  return requestJson('/api/search-need-settings', {signal});
+}
+
+export function setSearchNeedMode(mode: SearchNeedGlobalMode): Promise<SearchNeedSettings> {
+  return postJson('/api/search-need-settings/mode', {mode});
+}
+
 export function setWikiExtractorCli(change: WikiExtractorCliSetting): Promise<WikiExtractorCliSetting> {
   return postJson('/api/wiki-extractor-settings/cli', change);
 }
@@ -261,7 +272,7 @@ export function getWikiSource(
 
 export function runQueryPlayground(
   targetId: TargetId,
-  body: {prompt: string; useSemantic: boolean; useSelector: boolean; timeoutMs?: number},
+  body: {prompt: string; useSemantic: boolean; useSelector: boolean; searchNeed?: SearchNeedMode; timeoutMs?: number},
 ): Promise<DryRunRecallResponse> {
   return postJson<DryRunRecallResponse>(`${targetPath(targetId)}/query-playground`, body);
 }

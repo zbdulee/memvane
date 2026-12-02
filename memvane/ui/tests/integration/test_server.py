@@ -107,6 +107,29 @@ class SecurityTests(ServerCase):
         self.assertEqual(self.browser('POST', save, cookie=cookie, body={**choice, 'model': None})[0], 200)
         self.assertEqual(json.loads(path.read_text()), {'claude': 'haiku'})
 
+    @mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': '', 'MEMVANE_SEARCH_NEED': ''})
+    def test_search_need_settings_are_authenticated_and_global(self):
+        url = '/api/search-need-settings'
+        save = url + '/mode'
+        path = self.home / '.config/memvane/search-need-settings.json'
+        self.assertEqual(self.browser('GET', url)[0], 401)
+        self.assertEqual(self.browser('POST', save, body={'mode': 'shadow'})[0], 401)
+        cookie = self.login()
+        self.assertEqual(self.browser('GET', url, cookie=cookie)[2],
+                         {'mode': 'on', 'defaultMode': 'on', 'envOverride': None})
+        self.assertEqual(self.browser('GET', url + '?extra=1', cookie=cookie)[0], 400)
+        self.assertEqual(self.browser('POST', save, cookie=cookie, body={'mode': 'invalid'})[0], 400)
+        self.assertEqual(self.browser('POST', save, cookie=cookie, body={'mode': 'on', 'extra': 1})[0], 400)
+        self.assertEqual(self.browser('POST', save + '?x=1', cookie=cookie, body={'mode': 'shadow'})[0], 400)
+        status, _headers, saved = self.browser('POST', save, cookie=cookie, body={'mode': 'shadow'})
+        self.assertEqual((status, saved),
+                         (200, {'mode': 'shadow', 'defaultMode': 'on', 'envOverride': None}))
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(self.browser('GET', url, cookie=cookie)[2]['mode'], 'shadow')
+        with mock.patch.dict(os.environ, {'MEMVANE_SEARCH_NEED': 'off'}):
+            self.assertEqual(self.browser('GET', url, cookie=cookie)[2],
+                             {'mode': 'shadow', 'defaultMode': 'on', 'envOverride': 'off'})
+
     @mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': ''})
     def test_extractor_settings_are_authenticated_and_global(self):
         path = self.home / '.config/memvane/extractor-settings.json'

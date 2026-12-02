@@ -308,3 +308,30 @@ class DryRunPreview(FixtureCase):
         self.assertEqual((result.route, result.outcome, result.reason),
                          ('preview', 'empty', 'initial_build_preview'))
         self.assertEqual(len(install.events()), before)
+
+
+class DryRunSearchNeed(DryRunCase):
+    CARDS = 1
+
+    def test_observe_and_apply_search_need_modes(self):
+        observed = recall_api.dry_run_recall(
+            str(self.fixture.root), 'ok', deadline=time.monotonic() + 10, search_need='observe')
+        self.assertIsNotNone(observed.search_need)
+        self.assertEqual(observed.search_need['mode'], 'observe')
+        self.assertEqual(observed.search_need['decision'], 'shadow_skip')
+
+        with mock.patch('memvane.recall.reader_dispatch.approved_query_vector',
+                        side_effect=AssertionError('vector fetched on skip')):
+            skipped = recall_api.dry_run_recall(
+                str(self.fixture.root), 'ok', deadline=time.monotonic() + 10, search_need='apply')
+        self.assertEqual((skipped.outcome, skipped.reason, skipped.semantic_status),
+                         ('empty', 'search_not_needed', 'skipped'))
+        self.assertIsNone(skipped.semantic_list)
+        self.assertEqual(skipped.fused_list, ())
+        self.assertEqual(skipped.selector_result['reason'], 'search_not_needed')
+        self.assertEqual(skipped.search_need['mode'], 'apply')
+        self.assertEqual(skipped.search_need['decision'], 'skip')
+
+        bad = recall_api.dry_run_recall(
+            str(self.fixture.root), PROMPT, deadline=time.monotonic() + 10, search_need='bogus')
+        self.assertEqual((bad.outcome, bad.reason), ('refused', 'invalid_search_need_mode'))

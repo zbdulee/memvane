@@ -24,7 +24,7 @@ import time
 from urllib.parse import parse_qs
 
 from memvane.ui import (auth, lifecycle, platform_io, preferences, read_adapters, recall_adapters,
-                        runtime_adapters, wiki_adapters)
+                        runtime_adapters, settings_handlers, wiki_adapters)
 from memvane.ui.sse import FileWatcher, SseHub, now_iso
 from memvane.ui.types import (BIND_HOST, CODE_TTLS, DRAIN_REASONS, HEARTBEAT_SECONDS, MANUAL_CODE_TTL_SECONDS,
                               MAX_BODY_BYTES, MAX_STATIC_BYTES, MAX_WORKERS, REQUEST_TIMEOUT_SECONDS,
@@ -220,6 +220,8 @@ ROUTES = (
     ('GET', re.compile(r'/api/installs/([0-9a-f]{32})/(summary|recalls|errors)'), 'install'),
     ('GET', re.compile(r'/api/installs/([0-9a-f]{32})/recalls/edit'), 'edit_case'),
     ('GET', re.compile(r'/api/wiki-extractor-settings'), 'wiki_extractor_settings'),
+    ('GET', re.compile(r'/api/search-need-settings'), 'search_need_settings'),
+    ('POST', re.compile(r'/api/search-need-settings/mode'), 'put_search_need_mode'),
     ('GET', re.compile(r'/api/teacher-model-settings'), 'teacher_model_settings'),
     ('POST', re.compile(r'/api/teacher-model-settings/model'), 'put_teacher_model'),
     ('POST', re.compile(r'/api/wiki-extractor-settings/cli'), 'put_wiki_extractor_cli'),
@@ -416,86 +418,31 @@ class Handler(BaseHTTPRequestHandler):
             install_id, requests[0], home=self.app.home))
 
     def _wiki_extractor_settings(self, query):
-        from memvane.wiki.engines import api as engines
-        if query:
-            return self._error(400, 'query_invalid')
-        return self._json(200, engines.extractor_settings(home=self.app.home))
+        return settings_handlers.wiki_extractor_settings(self, query)
+
+    def _search_need_settings(self, query):
+        return settings_handlers.search_need_settings(self, query)
+
+    def _put_search_need_mode(self, query):
+        return settings_handlers.put_search_need_mode(self, query)
 
     def _teacher_model_settings(self, query):
-        from memvane.learning.teacher_settings import api as teacher
-        if query:
-            return self._error(400, 'query_invalid')
-        return self._json(200, teacher.settings(home=self.app.home))
+        return settings_handlers.teacher_model_settings(self, query)
 
     def _put_teacher_model(self, query):
-        from memvane.learning.teacher_settings import api as teacher
-        body = self._body()
-        if body is None:
-            return None
-        if query or set(body) != {'host', 'model'}:
-            return self._error(400, 'teacher_model_invalid')
-        try:
-            selected = teacher.set_model(**body, home=self.app.home)
-        except ValueError as exc:
-            if str(exc) in ('teacher_model_invalid', 'teacher_model_unavailable'):
-                return self._error(400, str(exc))
-            return self._error(409, 'teacher_model_settings_unavailable')
-        except (OSError, RecursionError):
-            return self._error(409, 'teacher_model_settings_unavailable')
-        return self._json(200, {'host': body['host'], 'model': selected})
+        return settings_handlers.put_teacher_model(self, query)
 
     def _put_wiki_extractor_cli(self, query):
-        from memvane.wiki.engines import api as engines, types as engine_types
-        body = self._body()
-        if body is None:
-            return None
-        if query or set(body) - {'phase'} != {'cli'} or body['cli'] not in engine_types.CLI_CHOICES:
-            return self._error(400, 'extractor_cli_invalid')
-        if 'phase' in body and body['phase'] not in engine_types.EFFORT_PHASES:
-            return self._error(400, 'extractor_cli_phase_invalid')
-        try:
-            engines.set_extractor_cli(**body, home=self.app.home)
-        except (OSError, ValueError, RecursionError):
-            return self._error(409, 'extractor_settings_unavailable')
-        return self._json(200, body)
+        return settings_handlers.put_wiki_extractor_cli(self, query)
 
     def _wiki_extractor_models(self, query):
-        from memvane.wiki.engines import api as engines, types as engine_types
-        values = query.get('cli', [])
-        if set(query) != {'cli'} or len(values) != 1 or values[0] not in engine_types.DEFAULT_MODELS:
-            return self._error(400, 'extractor_cli_invalid')
-        return self._json(200, engines.extractor_models(values[0]))
+        return settings_handlers.wiki_extractor_models(self, query)
 
     def _put_wiki_extractor_model(self, query):
-        from memvane.wiki.engines import api as engines, types as engine_types
-        body = self._body()
-        if body is None:
-            return None
-        if query or set(body) - {'phase'} != {'cli', 'model'} or body['cli'] not in tuple(engine_types.DEFAULT_MODELS):
-            return self._error(400, 'extractor_cli_invalid')
-        cli, model = body['cli'], body['model']
-        if 'phase' in body and body['phase'] not in engine_types.EFFORT_PHASES:
-            return self._error(400, 'extractor_model_phase_invalid')
-        if model is not None and not engine_types.valid_model(cli, model):
-            return self._error(400, 'extractor_model_invalid')
-        try:
-            engines.set_extractor_model(cli, model, phase=body.get('phase'), home=self.app.home)
-        except (OSError, ValueError, RecursionError):
-            return self._error(409, 'extractor_settings_unavailable')
-        return self._json(200, body)
+        return settings_handlers.put_wiki_extractor_model(self, query)
 
     def _put_wiki_extractor_effort(self, query):
-        from memvane.wiki.engines import api as engines, types as engine_types
-        body = self._body()
-        if body is None:
-            return None
-        if query or set(body) != {'cli', 'phase', 'effort'} or not engine_types.valid_effort_choice(**body):
-            return self._error(400, 'extractor_effort_invalid')
-        try:
-            engines.set_extractor_effort(**body, home=self.app.home)
-        except (OSError, ValueError, RecursionError):
-            return self._error(409, 'extractor_settings_unavailable')
-        return self._json(200, body)
+        return settings_handlers.put_wiki_extractor_effort(self, query)
 
     def _wiki_list(self, target_id, query):
         first = {key: values[0] for key, values in query.items() if values}
