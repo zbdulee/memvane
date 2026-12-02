@@ -1,4 +1,6 @@
 """Pinned lexical reads of immutable candidate generations, never live authority."""
+from __future__ import annotations
+
 from contextlib import contextmanager
 from dataclasses import dataclass
 import json
@@ -15,6 +17,16 @@ from memvane.store.view import view_fts as fts
 from memvane.store.view import view_values as vals
 
 MAX_PINS = 128
+PROBE_PROGRESS_STEPS = 64
+
+
+def _busy_timeout_ms(deadline: float, previous: int) -> int:
+    remaining_ms = max(1, int(math.ceil(max(0.0, deadline - time.monotonic()) * 1000)))
+    return min(previous, remaining_ms) if previous > 0 else remaining_ms
+
+
+def _set_busy_timeout(db, timeout_ms: int) -> None:
+    db.execute(f'PRAGMA busy_timeout={int(timeout_ms)}').close()
 
 
 @dataclass(frozen=True)
@@ -85,13 +97,16 @@ def _card_locations(db, gen_id, paths):
 
 class ReaderMixin:
     @contextmanager
-    def _reading(self, deadline):
+    def _reading(self, deadline, *, progress_steps=1000, bound_busy=False):
         if self._closed:
             v.fail('view_store_closed')
         _remaining(deadline)
         query_only = self._db.execute('PRAGMA query_only').fetchone()[0]
         self._db.execute('PRAGMA query_only=ON').close()
-        self._db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+        prev_busy = self._db.execute('PRAGMA busy_timeout').fetchone()[0] if bound_busy else None
+        if prev_busy is not None:
+            _set_busy_timeout(self._db, _busy_timeout_ms(deadline, prev_busy))
+        self._db.set_progress_handler(lambda: int(time.monotonic() >= deadline), progress_steps)
         try:
             with self._session() as db:
                 yield db
@@ -102,6 +117,8 @@ class ReaderMixin:
             raise
         finally:
             self._db.set_progress_handler(None, 0)
+            if prev_busy is not None:
+                _set_busy_timeout(self._db, prev_busy)
             if not query_only:
                 self._db.execute('PRAGMA query_only=OFF').close()
 
@@ -225,7 +242,7 @@ class ReaderMixin:
         record = self._pinned(pin)
         answer = []
         try:
-            with self._reading(deadline) as db:
+            with self._reading(deadline, progress_steps=PROBE_PROGRESS_STEPS, bound_busy=True) as db:
                 head = self._rows_head_row(db, pin.view_id)
                 if (head.ordinal, head.gen_id, head.epoch) != (record['ordinal'], pin.gen_id, pin.epoch):
                     v.fail('view_head_changed')
