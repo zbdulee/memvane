@@ -119,6 +119,7 @@ class SecurityTests(ServerCase):
         self.assertEqual(status, 200)
         self.assertEqual(defaults['cli'], 'host')
         self.assertEqual(defaults['phaseClis'], {'generation': 'host', 'verify': 'host', 'semanticDedup': 'host'})
+        self.assertIsInstance(defaults['installedClis'], list)
         self.assertEqual(defaults['defaultModels'], {'codex': 'gpt-6-luna', 'claude': 'claude-haiku-5-5', 'hermes': None})
         self.assertEqual(defaults['reasoningEffort']['claude']['verify'], 'low')
         self.assertIsNone(defaults['models']['codex'])

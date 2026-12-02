@@ -22,9 +22,9 @@ class GenerationWorkerEntryTests(FixtureCase):
         self.check_generation('claude', 'codex', 'gpt-6.2-sol', stage='codex')
 
     def test_generation_host_follows_the_job_host(self):
-        self.check_generation('codex', 'codex', 'gpt-6.2-sol', stage='host')
+        self.check_generation('codex', 'codex', 'gpt-6-luna', stage='host', effort='low')
 
-    def check_generation(self, origin, chosen, model, *, stage=None):
+    def check_generation(self, origin, chosen, model, *, stage=None, effort='medium'):
         project = make_project(self.home, git=False)
         settings_path = self.home / '.config/memvane/extractor-settings.json'
         settings_path.parent.mkdir(parents=True, exist_ok=True)
@@ -65,9 +65,9 @@ class GenerationWorkerEntryTests(FixtureCase):
         args = json.loads(log.read_text().splitlines()[0])
         self.assertEqual(args[args.index('--model') + 1], model)
         if chosen == 'codex':
-            self.assertIn('model_reasoning_effort=medium', args)
+            self.assertIn('model_reasoning_effort=' + effort, args)
         else:
-            self.assertEqual(args[args.index('--effort') + 1], 'medium')
+            self.assertEqual(args[args.index('--effort') + 1], effort)
         prompt = ' '.join(args)
         self.assertIn('SOURCE FILE: docs/source.md (truncated: true', prompt)
         self.assertIn('up to 120 lines and within the CARD BUDGET', prompt)

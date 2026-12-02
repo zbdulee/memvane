@@ -79,7 +79,7 @@ button:disabled { cursor: default; opacity: 0.6; }
 /* Shell */
 .app-shell { display: grid; grid-template-columns: 268px minmax(0, 1fr); grid-template-rows: 50px minmax(0, 1fr); height: 100vh; }
 .app-shell-global { grid-template-columns: minmax(0, 1fr); }
-.app-shell-global .main-scroll > .card { width: min(100%, 900px); }
+.app-shell-global .main-scroll > .card { width: min(100%, 960px); margin-inline: auto; }
 .topbar { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 14px; background: var(--bg-sidebar); border-bottom: 1px solid var(--border); min-width: 0; }
 .topbar-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .topbar-right { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
@@ -203,19 +203,18 @@ tr.dormant-row td { color: var(--text-muted); }
 .selector-model-choice select { max-width: 100%; min-width: 0; }
 .setting-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
 .setting-row label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
-.wiki-settings-table { table-layout: fixed; min-width: 500px; margin-top: 6px; }
-.wiki-settings-table thead th:first-child { width: 82px; }
-.wiki-settings-table thead th:nth-child(2) { width: 162px; }
-.wiki-settings-table thead th:last-child { width: 86px; }
-.wiki-settings-table tbody th { font-size: 12px; color: var(--text-primary); }
-.wiki-settings-table tbody th, .wiki-settings-table td { vertical-align: top; }
-.wiki-settings-table tbody th { padding-top: 12px; }
+.wiki-settings-table { table-layout: fixed; width: 100%; margin-top: 6px; }
+.wiki-settings-table thead th:first-child { width: 92px; }
+.wiki-settings-table thead th:nth-child(2) { width: 172px; }
+.wiki-settings-table thead th:last-child { width: 112px; }
+.wiki-settings-table tbody th { font-size: 12.5px; color: var(--text-primary); }
+.wiki-settings-table tbody th, .wiki-settings-table td { vertical-align: middle; }
 .wiki-settings-control { display: grid; justify-items: start; gap: 5px; }
-.wiki-settings-control select, .wiki-settings-common select { max-width: 100%; min-width: 0; }
-.wiki-settings-control label { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
-.wiki-settings-common { margin-top: 10px; }
-.wiki-settings-common summary { width: fit-content; cursor: pointer; }
-.wiki-settings-common .setting-row { margin-top: 8px; }
+.wiki-settings-control select { max-width: 100%; min-width: 0; }
+.wiki-auto-value { font-size: 12px; color: var(--text-secondary); }
+.teacher-grid { display: grid; grid-template-columns: 136px minmax(0, 260px) auto; gap: 8px 12px; align-items: center; }
+.teacher-grid label { font-size: 12.5px; color: var(--text-primary); }
+.teacher-grid select { width: 100%; }
 .kpi-value { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
 .kpi-unit { font-size: 13px; font-weight: 500; color: var(--text-secondary); }
 .kpi-foot { font-size: 11px; color: var(--text-muted); margin-top: 5px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -311,6 +310,8 @@ tr.detail-row td { background: var(--bg-surface-2); }
 }
 
 @media (max-width: 760px) {
+  .wiki-settings-table { min-width: 540px; }
+  .teacher-grid { grid-template-columns: minmax(0, 1fr); }
   .app-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); height: auto; min-height: 100vh; }
   .app-shell-global { grid-template-rows: auto minmax(0, 1fr); }
   .sidebar { border-right: none; border-bottom: 1px solid var(--border); max-height: 40vh; }

@@ -62,24 +62,30 @@ export function TeacherModelPanel() {
           <button type="button" class="btn btn-sm" onClick={retry}>다시 조회</button>
         </div>
         : settings === null && <div class="empty-note" role="status">설정을 불러오는 중…</div>}
-      {settings !== null && HOSTS.map(([host, label]) => {
-        const {model, options} = settings[host];
-        const unavailable = model !== null && !options.includes(model);
-        const automatic = options[0] ? `기본 자동 선택 (${safeText(options[0])})` : '기본 자동 선택';
-        return (
-          <div class="setting-row" key={host}>
-            <label>{label} 정답지 모델
-              <select value={model ?? ''} disabled={saving}
-                onChange={event => void save(host, event.currentTarget.value || null)}>
-                <option value="">{automatic}</option>
-                {unavailable && <option value={model} disabled>{safeText(model)} (사용 불가)</option>}
-                {options.map(option => <option key={option} value={option}>{safeText(option)}</option>)}
-              </select>
-            </label>
-            {options.length === 0 && <span class="card-sub">지원되는 모델을 찾을 수 없습니다.</span>}
-          </div>
-        );
-      })}
+      {settings !== null && (
+        <div class="teacher-grid">
+          {HOSTS.map(([host, label]) => {
+            const {model, options} = settings[host];
+            const unavailable = model !== null && !options.includes(model);
+            const automatic = options[0] ? `기본 자동 선택 (${safeText(options[0])})` : '기본 자동 선택';
+            const selectId = `teacher-model-${host}`;
+            return (
+              <>
+                <label for={selectId}>{label} 정답지 모델</label>
+                <select id={selectId} value={model ?? ''} disabled={saving}
+                  onChange={event => void save(host, event.currentTarget.value || null)}>
+                  <option value="">{automatic}</option>
+                  {unavailable && <option value={model} disabled>{safeText(model)} (사용 불가)</option>}
+                  {options.map(option => <option key={option} value={option}>{safeText(option)}</option>)}
+                </select>
+                {options.length === 0
+                  ? <span class="card-sub">지원되는 모델을 찾을 수 없습니다.</span>
+                  : <span />}
+              </>
+            );
+          })}
+        </div>
+      )}
       {notice && <div class="empty-note" role="status">{notice}</div>}
     </section>
   );

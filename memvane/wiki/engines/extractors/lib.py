@@ -482,17 +482,29 @@ def _run_isolated_admitted(cmd: list[str], timeout: int) -> tuple[str | None, in
 
 
 
-def _configured_call(build_cmd, engine, payload):
+def _requested_effort(payload):
     raw = payload.get("_qmd") if isinstance(payload.get("_qmd"), dict) else {}
     raw_effort = raw.get("reasoningEffort") if isinstance(raw.get("reasoningEffort"), dict) else {}
     requested = raw_effort.get("requested")
-    requested = requested if isinstance(requested, str) and requested in REASONING_EFFORTS else None
+    return requested if isinstance(requested, str) and requested in REASONING_EFFORTS else None
+
+
+def _task_phase(payload):
+    task = payload.get("task")
+    if task == "verify":
+        return "verify"
+    return "semanticDedup" if task == "dedup" else "generation"
+
+
+def _configured_call(build_cmd, engine, payload):
+    requested = _requested_effort(payload)
     if engine not in DEFAULT_MODELS:
         return build_cmd, requested
-    from memvane.wiki.engines.user_settings import settings
-    task = payload.get("task")
-    phase = "verify" if task == "verify" else "semanticDedup" if task == "dedup" else "generation"
+    from memvane.wiki.engines.user_settings import DEFAULT_EFFORTS, settings
+    phase = _task_phase(payload)
     policy = settings(request=(engine, phase, requested))
+    if policy["phaseClis"][phase] == "host":
+        return partial(build_cmd, model=DEFAULT_MODELS[engine]), requested or DEFAULT_EFFORTS[phase]
     model = policy["phaseModels"][engine].get(phase) or policy["models"][engine] or DEFAULT_MODELS[engine]
     return partial(build_cmd, model=model), policy["reasoningEffort"][engine][phase]
 

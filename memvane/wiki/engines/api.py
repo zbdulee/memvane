@@ -38,8 +38,9 @@ def decode_source_bounded(data, max_chars):
 
 
 def extractor_settings(*, home=None):
+    from memvane.wiki.engines.model_catalog import installed_clis
     from memvane.wiki.engines.user_settings import settings
-    return settings(home=home)
+    return {**settings(home=home), "installedClis": installed_clis()}
 
 
 def set_extractor_cli(cli, *, phase=None, home=None):

@@ -10,7 +10,7 @@ from threading import BoundedSemaphore
 
 from memvane.kernel.process import stop_owned
 from memvane.wiki.engines.extractors.lib import resolve_bin
-from memvane.wiki.engines.types import valid_model
+from memvane.wiki.engines.types import DEFAULT_MODELS, valid_model
 
 MAX_OUTPUT = 2 * 1024 * 1024
 MAX_MODELS = 400
@@ -186,6 +186,11 @@ def _catalog_rows(cli, probe):
     finally:
         CATALOG_SLOTS.release()
     return [], None
+
+
+def installed_clis():
+    return [cli for cli in DEFAULT_MODELS
+            if resolve_bin(cli, f"MEMVANE_EXTRACTOR_{cli.upper()}_BIN") is not None]
 
 
 def discover(cli):

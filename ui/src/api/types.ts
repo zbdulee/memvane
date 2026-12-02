@@ -147,6 +147,7 @@ export interface WikiExtractorSettings {
   cli: WikiExtractorCliChoice;
   phaseClis?: Record<WikiExtractorPhase, WikiExtractorCliChoice>;
   backgroundDedupCli?: WikiExtractorCliChoice;
+  installedClis?: WikiExtractorCli[];
   models: Record<WikiExtractorCli, string | null>;
   phaseModels?: Partial<Record<WikiExtractorCli, Partial<Record<WikiExtractorPhase, string | null>>>>;
   defaultModels: Record<WikiExtractorCli, string | null>;
