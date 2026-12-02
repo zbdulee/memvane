@@ -1061,6 +1061,11 @@
       "layer": "domain",
       "pinned": false
     },
+    "memvane/recall/domain/search_need.py": {
+      "context": "recall",
+      "layer": "domain",
+      "pinned": false
+    },
     "memvane/recall/keywords.py": {
       "context": "recall",
       "layer": "adapter",
