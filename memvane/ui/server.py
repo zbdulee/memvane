@@ -469,16 +469,18 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body()
         if body is None:
             return None
-        if query or set(body) != {'cli', 'model'} or body['cli'] not in tuple(engine_types.DEFAULT_MODELS):
+        if query or set(body) - {'phase'} != {'cli', 'model'} or body['cli'] not in tuple(engine_types.DEFAULT_MODELS):
             return self._error(400, 'extractor_cli_invalid')
         cli, model = body['cli'], body['model']
+        if 'phase' in body and body['phase'] not in engine_types.EFFORT_PHASES:
+            return self._error(400, 'extractor_model_phase_invalid')
         if model is not None and not engine_types.valid_model(cli, model):
             return self._error(400, 'extractor_model_invalid')
         try:
-            engines.set_extractor_model(cli, model, home=self.app.home)
+            engines.set_extractor_model(cli, model, phase=body.get('phase'), home=self.app.home)
         except (OSError, ValueError, RecursionError):
             return self._error(409, 'extractor_settings_unavailable')
-        return self._json(200, {'cli': cli, 'model': model})
+        return self._json(200, body)
 
     def _put_wiki_extractor_effort(self, query):
         from memvane.wiki.engines import api as engines, types as engine_types

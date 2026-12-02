@@ -9,7 +9,7 @@ from tests.support.case import FixtureCase
 
 
 class ExtractorEntryTests(FixtureCase):
-    def check_adapter(self, name, expected, *, model_option=None, effort='high'):
+    def check_adapter(self, name, expected, *, model_option=None, effort='high', task=None):
         log = self.tmp / (name + '.json')
         fake = self.tmp / ('fake-' + name)
         fake.write_text('#!/usr/bin/env python3\n'
@@ -17,19 +17,26 @@ class ExtractorEntryTests(FixtureCase):
                         'with open(os.environ["FIXTURE_ADAPTER_LOG"], "w") as f:\n'
                         ' json.dump({"args":sys.argv[1:], "cwd":os.getcwd(), '
                         '"sandbox":os.environ.get("QMD_SANDBOX")}, f)\n'
-                        'print(\'{"candidates":[{"title":"fixture"}]}\')\n', encoding='utf-8')
+                        'print(os.environ["FIXTURE_ADAPTER_ANSWER"])\n', encoding='utf-8')
         fake.chmod(0o755)
         env = dict(os.environ, FIXTURE_ADAPTER_LOG=str(log), XDG_CONFIG_HOME=str(self.home / ".config"))
         env['MEMVANE_EXTRACTOR_' + name.upper() + '_BIN'] = str(fake)
+        verdict = {'verify': 'pass', 'dedup': 'distinct'}.get(task)
+        env['FIXTURE_ADAPTER_ANSWER'] = json.dumps(
+            {'verdict': verdict} if verdict else {'candidates': [{'title': 'fixture'}]})
         root = Path(__file__).resolve().parents[5]
         payload = json.dumps({'source': {'path': 'docs/a.md', 'content': 'PRIVATE_BODY'}, 'wiki': {},
+                              'task': task,
                               '_qmd': {'reasoningEffort': {'requested': 'high'}}})
         result = subprocess.run([sys.executable, '-B', str(root / 'entry/run.py'),
                                  'extractor-' + name], input=payload, text=True,
                                 capture_output=True, env=env, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         response = json.loads(result.stdout)
-        self.assertEqual(response['candidates'][0]['title'], 'fixture')
+        if verdict:
+            self.assertEqual(response['verdict'], verdict)
+        else:
+            self.assertEqual(response['candidates'][0]['title'], 'fixture')
         self.assertNotIn('PRIVATE_BODY', result.stdout)
         audit = response['_qmd']['reasoningEffort']
         self.assertEqual(audit['requested'], effort)
@@ -52,6 +59,7 @@ class ExtractorEntryTests(FixtureCase):
         self.assertNotEqual(observed['cwd'], str(root))
         for flag in expected:
             self.assertIn(flag, observed['args'])
+        return observed['args']
 
     def test_claude_entry_isolated(self):
         self.check_adapter('claude', ['--safe-mode', '--no-session-persistence'])
@@ -71,6 +79,23 @@ class ExtractorEntryTests(FixtureCase):
         }), encoding='utf-8')
         self.check_adapter('hermes', ['--safe-mode', '--ignore-user-config', '--ignore-rules'],
                            model_option=('openrouter', 'vendor/family-3'), effort='low')
+
+    @mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': ''})
+    def test_phase_models_reach_the_cli_and_reset_to_the_shared_model(self):
+        from memvane.wiki.engines import api as engines
+
+        engines.set_extractor_model('codex', 'fixture-common', home=self.home)
+        phases = ((None, 'generation'), ('verify', 'verify'), ('dedup', 'semanticDedup'))
+        engines.set_extractor_model('codex', 'fixture-verify', phase='verify', home=self.home)
+        engines.set_extractor_model('codex', 'fixture-generation', phase='generation', home=self.home)
+        engines.set_extractor_model('codex', 'fixture-semanticDedup', phase='semanticDedup', home=self.home)
+        for task, phase in phases:
+            with self.subTest(phase=phase):
+                args = self.check_adapter('codex', ['--ephemeral'], task=task)
+                self.assertEqual(args[args.index('--model') + 1], 'fixture-' + phase)
+        engines.set_extractor_model('codex', None, phase='verify', home=self.home)
+        args = self.check_adapter('codex', ['--ephemeral'], task='verify')
+        self.assertEqual(args[args.index('--model') + 1], 'fixture-common')
 
     def test_catalog_uses_cli_metadata_without_submitting_a_prompt(self):
         from memvane.wiki.engines import api as engines

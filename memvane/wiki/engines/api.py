@@ -53,9 +53,9 @@ def extractor_models(cli):
     return discover(cli)
 
 
-def set_extractor_model(cli, model, *, home=None):
+def set_extractor_model(cli, model, *, phase=None, home=None):
     from memvane.wiki.engines.user_settings import set_model
-    return set_model(cli, model, home=home)
+    return set_model(cli, model, phase=phase, home=home)
 
 
 def set_extractor_effort(cli, phase, effort, *, home=None):

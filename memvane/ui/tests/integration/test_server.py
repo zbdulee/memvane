@@ -168,6 +168,24 @@ class SecurityTests(ServerCase):
         self.assertEqual(json.loads(path.read_text()), initial)
 
     @mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': ''})
+    def test_phase_model_selection_preserves_common_models_and_other_phases(self):
+        url = '/api/wiki-extractor-settings'
+        choice = {'cli': 'codex', 'phase': 'verify', 'model': 'fixture-verify'}
+        self.assertEqual(self.browser('POST', url + '/model', body=choice)[0], 401)
+        cookie = self.login()
+        for invalid in ('unknown', None, []):
+            self.assertEqual(self.browser('POST', url + '/model', cookie=cookie,
+                                          body={**choice, 'phase': invalid})[0], 400)
+        for update in (choice, {**choice, 'phase': 'generation', 'model': 'fixture-generation'},
+                       {'cli': 'codex', 'model': 'fixture-common'}):
+            self.assertEqual(self.browser('POST', url + '/model', cookie=cookie, body=update)[2], update)
+        reset = {**choice, 'model': None}
+        self.assertEqual(self.browser('POST', url + '/model', cookie=cookie, body=reset)[2], reset)
+        settings = self.browser('GET', url, cookie=cookie)[2]
+        self.assertEqual(settings['models']['codex'], 'fixture-common')
+        self.assertEqual(settings['phaseModels']['codex'], {'generation': 'fixture-generation'})
+
+    @mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': ''})
     def test_effort_selection_updates_one_phase_and_preserves_the_other_settings(self):
         url = '/api/wiki-extractor-settings'
         path = self.home / '.config/memvane/extractor-settings.json'

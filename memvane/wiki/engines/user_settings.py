@@ -70,6 +70,7 @@ def settings(*, home=None, request=None):
     raw = _object(raw)
     cli = raw.get("cli")
     models = _object(raw.get("models"))
+    phase_models = _object(raw.get("phaseModels"))
     efforts = _object(raw.get("reasoningEffort"))
     model_settings = {
         engine: models.get(engine) if valid_model(engine, models.get(engine)) else None
@@ -83,6 +84,11 @@ def settings(*, home=None, request=None):
             for phase in EFFORT_PHASES
         }
     return {"cli": cli if cli in CLI_CHOICES else "host", "models": model_settings,
+            "phaseModels": {
+                engine: {phase: model for phase, model in _object(phase_models.get(engine)).items()
+                         if phase in EFFORT_PHASES and valid_model(engine, model)}
+                for engine in DEFAULT_MODELS
+            },
             "defaultModels": dict(DEFAULT_MODELS), "reasoningEffort": effort_settings,
             "exists": exists, "path": str(_config_dir(home) / NAME)}
 
@@ -137,19 +143,31 @@ def set_cli(cli, *, home=None):
     return cli
 
 
-def set_model(cli, model, *, home=None):
-    """Set or clear one CLI model without changing the other preferences."""
-    if cli not in DEFAULT_MODELS or (model is not None and not valid_model(cli, model)):
+def set_model(cli, model, *, phase=None, home=None):
+    """Set or clear the common model or a phase override for one CLI."""
+    if cli not in tuple(DEFAULT_MODELS) or (model is not None and not valid_model(cli, model)):
         raise ValueError("extractor_model_invalid")
+    if phase is not None and phase not in EFFORT_PHASES:
+        raise ValueError("extractor_model_phase_invalid")
     with _update(home) as value:
-        models = _object(value.get("models")).copy()
-        if model is not None:
-            models[cli] = model
+        field = "models" if phase is None else "phaseModels"
+        models = _object(value.get(field)).copy()
+        if phase is None:
+            _assign_model(models, cli, model)
         else:
-            models.pop(cli, None)
-        if models or "models" in value:
-            value["models"] = models
+            overrides = _object(models.get(cli)).copy()
+            _assign_model(overrides, phase, model)
+            _assign_model(models, cli, overrides or None)
+        if models or field in value:
+            value[field] = models
     return model
+
+
+def _assign_model(models, key, value):
+    if value is None:
+        models.pop(key, None)
+    else:
+        models[key] = value
 
 
 def set_effort(cli, phase, effort, *, home=None):

@@ -119,6 +119,12 @@ export type TeacherModelSettings = Record<TeacherModelHost, {model: string | nul
 export type WikiExtractorPhase = 'generation' | 'verify' | 'semanticDedup';
 export type WikiExtractorEffort = 'low' | 'medium' | 'high' | 'xhigh';
 
+export interface WikiExtractorModelSetting {
+  cli: WikiExtractorCli;
+  model: string | null;
+  phase?: WikiExtractorPhase;
+}
+
 export interface WikiExtractorEffortSetting {
   cli: WikiExtractorCli;
   phase: WikiExtractorPhase;
@@ -134,6 +140,7 @@ export interface WikiExtractorModelCatalog {
 export interface WikiExtractorSettings {
   cli: 'host' | WikiExtractorCli;
   models: Record<WikiExtractorCli, string | null>;
+  phaseModels?: Partial<Record<WikiExtractorCli, Partial<Record<WikiExtractorPhase, string | null>>>>;
   defaultModels: Record<WikiExtractorCli, string | null>;
   reasoningEffort: Record<WikiExtractorCli, Record<WikiExtractorPhase, WikiExtractorEffort>>;
 }
