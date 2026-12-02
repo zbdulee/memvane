@@ -91,43 +91,59 @@ function WikiExtractorModelPanel({settings, saving, onSave}: {
   };
 
   return (
-    <>
-      <div class="setting-row">
-        <label>설정할 CLI
-          <select value={cli} disabled={saving}
-            onChange={event => {
-              setCatalog(null);
-              setCli(event.currentTarget.value as WikiExtractorCli);
-            }}>
-            {Object.entries(EXTRACTOR_CLI_NAMES).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-          </select>
-        </label>
-        <label>공통 모델
-          <WikiExtractorModelSelect label="공통 모델" models={models} model={model}
-            defaultLabel={defaultLabel} disabled={saving} onChange={model => onSave({cli, model})} />
-        </label>
-        <ModelCatalogStatus cli={cli} catalog={catalog} onRetry={retry} />
-      </div>
-      <div class="table-wrap">
-        <table class="data-table">
-          <thead><tr><th scope="col">단계</th><th scope="col">모델</th><th scope="col">Effort</th></tr></thead>
-          <tbody>
-            {PHASES.map(([phase, label]) => (
-              <tr key={phase}>
-                <th scope="row">{label}</th>
-                <td><WikiExtractorModelSelect label={`${label} 모델`} models={models}
-                  model={phaseModels?.[phase] ?? null} defaultLabel={`공통 모델 (${safeText(commonModel)})`}
-                  disabled={saving} onChange={model => onSave({cli, phase, model})} /></td>
-                <td><select aria-label={`${label} effort`} value={settings.reasoningEffort[cli][phase]} disabled={saving}
-                  onChange={event => onSave({cli, phase, effort: event.currentTarget.value as WikiExtractorEffort})}>
-                  {EFFORT_OPTIONS.map(level => <option key={level} value={level}>{level}</option>)}
-                </select></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </>
+    <div class="table-wrap">
+      <table class="data-table" aria-label="위키 모델 및 effort 설정">
+        <thead>
+          <tr>
+            <th scope="row">위키 실행 CLI</th>
+            <td colSpan={2}>
+              <select aria-label="위키 실행 CLI" value={settings.cli} disabled={saving}
+                onChange={event => onSave({cli: event.currentTarget.value as WikiExtractorSettings['cli']})}>
+                <option value="host">호스트 따라가기</option>
+                {Object.entries(EXTRACTOR_CLI_NAMES).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+              </select>
+            </td>
+          </tr>
+          <tr>
+            <th scope="row">설정할 CLI</th>
+            <td colSpan={2}>
+              <select aria-label="설정할 CLI" value={cli} disabled={saving}
+                onChange={event => {
+                  setCatalog(null);
+                  setCli(event.currentTarget.value as WikiExtractorCli);
+                }}>
+                {Object.entries(EXTRACTOR_CLI_NAMES).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+              </select>
+            </td>
+          </tr>
+          <tr>
+            <th scope="row">공통 모델</th>
+            <td colSpan={2}>
+              <div class="setting-row">
+                <WikiExtractorModelSelect label="공통 모델" models={models} model={model}
+                  defaultLabel={defaultLabel} disabled={saving} onChange={model => onSave({cli, model})} />
+                <ModelCatalogStatus cli={cli} catalog={catalog} onRetry={retry} />
+              </div>
+            </td>
+          </tr>
+          <tr><th scope="col">단계</th><th scope="col">모델</th><th scope="col">Effort</th></tr>
+        </thead>
+        <tbody>
+          {PHASES.map(([phase, label]) => (
+            <tr key={phase}>
+              <th scope="row">{label}</th>
+              <td><WikiExtractorModelSelect label={`${label} 모델`} models={models}
+                model={phaseModels?.[phase] ?? null} defaultLabel={`공통 모델 (${safeText(commonModel)})`}
+                disabled={saving} onChange={model => onSave({cli, phase, model})} /></td>
+              <td><select aria-label={`${label} effort`} value={settings.reasoningEffort[cli][phase]} disabled={saving}
+                onChange={event => onSave({cli, phase, effort: event.currentTarget.value as WikiExtractorEffort})}>
+                {EFFORT_OPTIONS.map(level => <option key={level} value={level}>{level}</option>)}
+              </select></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -229,33 +245,10 @@ function WikiExtractorSettingsCard() {
         </div>
       )}
       {load.status === 'ready' && (
-        <WikiExtractorPanel settings={load.settings} saving={saving} onSave={change => void save(change)} />
+        <WikiExtractorModelPanel key={load.settings.cli} settings={load.settings} saving={saving}
+          onSave={change => void save(change)} />
       )}
       {notice && <div class="empty-note" role="status">{notice}</div>}
     </section>
-  );
-}
-
-function WikiExtractorPanel({settings, saving, onSave}: {
-  settings: WikiExtractorSettings;
-  saving: boolean;
-  onSave: (change: SettingsChange) => void;
-}) {
-  const cli = settings.cli;
-  return (
-    <>
-      <div class="setting-row">
-        <label>위키 실행 CLI
-          <select value={cli} disabled={saving}
-            onChange={event => onSave({cli: event.currentTarget.value as WikiExtractorSettings['cli']})}>
-            <option value="host">호스트 따라가기</option>
-            <option value="claude">Claude</option>
-            <option value="codex">Codex</option>
-            <option value="hermes">Hermes</option>
-          </select>
-        </label>
-      </div>
-      <WikiExtractorModelPanel key={cli} settings={settings} saving={saving} onSave={onSave} />
-    </>
   );
 }
