@@ -105,7 +105,7 @@ def put_search_need_mode(handler, query):
     body = handler._body()
     if body is None:
         return None
-    if query or set(body) != {'mode'} or body['mode'] not in SEARCH_NEED_MODES:
+    if query or set(body) != {'mode'} or not isinstance(body['mode'], str) or body['mode'] not in SEARCH_NEED_MODES:
         return handler._error(400, 'search_need_mode_invalid')
     try:
         updated = recall.set_search_need_mode(body['mode'], home=handler.app.home)

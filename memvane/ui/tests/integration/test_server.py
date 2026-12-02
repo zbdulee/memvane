@@ -119,6 +119,7 @@ class SecurityTests(ServerCase):
                          {'mode': 'on', 'defaultMode': 'on', 'envOverride': None})
         self.assertEqual(self.browser('GET', url + '?extra=1', cookie=cookie)[0], 400)
         self.assertEqual(self.browser('POST', save, cookie=cookie, body={'mode': 'invalid'})[0], 400)
+        self.assertEqual(self.browser('POST', save, cookie=cookie, body={'mode': ['on']})[0], 400)
         self.assertEqual(self.browser('POST', save, cookie=cookie, body={'mode': 'on', 'extra': 1})[0], 400)
         self.assertEqual(self.browser('POST', save + '?x=1', cookie=cookie, body={'mode': 'shadow'})[0], 400)
         status, _headers, saved = self.browser('POST', save, cookie=cookie, body={'mode': 'shadow'})

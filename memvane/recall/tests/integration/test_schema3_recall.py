@@ -253,7 +253,7 @@ class Schema3Recall(RecallInstallCase):
         self.install.provider.admit_queries()
         self.install.provider.bound_queries()
         for switch in ('on', 'store', 'off'):
-            with self.subTest(switch=switch), mock.patch.dict(os.environ, {'MEMVANE_VECTOR_ACCEL': switch}):
+            with self.subTest(switch=switch), mock.patch.dict(os.environ, {'MEMVANE_VECTOR_ACCEL': switch, 'MEMVANE_SEARCH_NEED': 'off'}):
                 context, _err, event = self.recall('zqnoftsmatchx')
                 self.assertIn('zqheronx', context)
                 self.assertNotIn('zqneweditionx', context)
@@ -491,7 +491,7 @@ class Schema3Recall(RecallInstallCase):
         from types import SimpleNamespace
         self.publish_changed_lexical_head()
         self.install.provider.admit_queries()
-        with mock.patch.dict(os.environ, {'MEMVANE_VECTOR_ACCEL': 'off'}):
+        with mock.patch.dict(os.environ, {'MEMVANE_VECTOR_ACCEL': 'off', 'MEMVANE_SEARCH_NEED': 'off'}):
             context, _, event = self.recall('zqnoftsmatchx')
         self.assertIn('zqheronx', context)
         self.assertEqual((event['semantic'], event['semanticOnlyInjected']), ('partial', 1))
