@@ -309,6 +309,8 @@ tr.detail-row td { background: var(--bg-surface-2); }
   .app-shell { grid-template-rows: auto minmax(0, 1fr); }
 }
 
+.stage-dimmed { opacity: 0.55; }
+
 @media (max-width: 760px) {
   .wiki-settings-table { min-width: 540px; }
   .teacher-grid { grid-template-columns: minmax(0, 1fr); }

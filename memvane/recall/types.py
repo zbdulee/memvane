@@ -87,22 +87,23 @@ class DryRunRecallResult:
     __slots__ = ('route', 'linked', 'outcome', 'reason', 'generation', 'lexical_lists',
                  'semantic_list', 'fused_list', 'selector_result', 'semantic_status',
                  'vector_covered_members', 'vector_eligible_members', 'fallback_reason',
-                 'notes', 'timings')
+                 'notes', 'timings', 'search_need')
 
     _NAMES = {'vector_covered_members': 'vectorCoveredMembers',
               'vector_eligible_members': 'vectorEligibleMembers',
               'lexical_lists': 'lexicalLists', 'semantic_list': 'semanticList',
               'fused_list': 'fusedList', 'selector_result': 'selectorResult',
-              'semantic_status': 'semanticStatus', 'fallback_reason': 'fallbackReason'}
+              'semantic_status': 'semanticStatus', 'fallback_reason': 'fallbackReason',
+              'search_need': 'searchNeed'}
 
     def __init__(self, *, route, outcome, reason, linked=False, generation=None, lexical_lists=(),
                  semantic_list=None, fused_list=(), selector_result=None, semantic_status=None,
                  vector_covered_members=None, vector_eligible_members=None,
-                 fallback_reason=None, notes=(), timings=None):
+                 fallback_reason=None, notes=(), timings=None, search_need=None):
         values = (route, bool(linked), outcome, reason, generation, lexical_lists, semantic_list,
                   fused_list, {} if selector_result is None else selector_result, semantic_status,
                   vector_covered_members, vector_eligible_members, fallback_reason, notes,
-                  {} if timings is None else timings)
+                  {} if timings is None else timings, search_need)
         for name, value in zip(self.__slots__, values):
             object.__setattr__(self, name, _frozen(value))
 

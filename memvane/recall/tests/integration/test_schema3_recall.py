@@ -253,7 +253,7 @@ class Schema3Recall(RecallInstallCase):
         self.install.provider.admit_queries()
         self.install.provider.bound_queries()
         for switch in ('on', 'store', 'off'):
-            with self.subTest(switch=switch), mock.patch.dict(os.environ, {'MEMVANE_VECTOR_ACCEL': switch}):
+            with self.subTest(switch=switch), mock.patch.dict(os.environ, {'MEMVANE_VECTOR_ACCEL': switch, 'MEMVANE_SEARCH_NEED': 'off'}):
                 context, _err, event = self.recall('zqnoftsmatchx')
                 self.assertIn('zqheronx', context)
                 self.assertNotIn('zqneweditionx', context)
@@ -286,12 +286,26 @@ class Schema3Recall(RecallInstallCase):
 
     def observed_reads(self):
         reads = []
-        real = recall_api.query_endpoint
+        vectors = []
+        real_read = recall_api.query_endpoint
+        real_embed = recall_api.approved_query_vector
+
+        def observed_embed(*args, **kwargs):
+            ctx = real_embed(*args, **kwargs)
+            class _Wrap:
+                def __enter__(self_inner):
+                    vec = ctx.__enter__()
+                    vectors.append(vec)
+                    return vec
+                def __exit__(self_inner, *exc):
+                    return ctx.__exit__(*exc)
+            return _Wrap()
 
         def observed(*args, **kwargs):
-            reads.append((kwargs['query_vector'], real(*args, **kwargs)))
-            return reads[-1][1]
-        return reads, mock.patch('memvane.recall.api.query_endpoint', side_effect=observed)
+            result = real_read(*args, **kwargs)
+            reads.append((vectors[-1] if vectors else kwargs.get('query_vector'), result))
+            return result
+        return reads, mock.patch.multiple(recall_api, query_endpoint=observed, approved_query_vector=observed_embed)
 
     def test_an_admitted_provider_embeds_the_query_and_the_read_is_semantic(self):
         self.install.provider.admit_queries()
@@ -477,7 +491,7 @@ class Schema3Recall(RecallInstallCase):
         from types import SimpleNamespace
         self.publish_changed_lexical_head()
         self.install.provider.admit_queries()
-        with mock.patch.dict(os.environ, {'MEMVANE_VECTOR_ACCEL': 'off'}):
+        with mock.patch.dict(os.environ, {'MEMVANE_VECTOR_ACCEL': 'off', 'MEMVANE_SEARCH_NEED': 'off'}):
             context, _, event = self.recall('zqnoftsmatchx')
         self.assertIn('zqheronx', context)
         self.assertEqual((event['semantic'], event['semanticOnlyInjected']), ('partial', 1))

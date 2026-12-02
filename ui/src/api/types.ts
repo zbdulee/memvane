@@ -117,6 +117,30 @@ export type WikiExtractorCli = 'claude' | 'codex' | 'hermes';
 export type WikiExtractorCliChoice = 'host' | WikiExtractorCli;
 export type TeacherModelHost = 'claude' | 'codex';
 export type TeacherModelSettings = Record<TeacherModelHost, {model: string | null; options: string[]}>;
+export type SearchNeedGlobalMode = 'on' | 'shadow' | 'off';
+
+export interface SearchNeedSettings {
+  mode: SearchNeedGlobalMode;
+  defaultMode: SearchNeedGlobalMode;
+  envOverride: SearchNeedGlobalMode | null;
+}
+
+export type SearchNeedMode = 'observe' | 'apply';
+export type SearchNeedDecision = 'search' | 'skip' | 'shadow_skip' | 'unavailable';
+
+export interface SearchNeedResult {
+  mode: SearchNeedMode;
+  decision: SearchNeedDecision;
+  rule: string;
+  terms: number;
+  span: string | null;
+  atoms: number;
+  hit: number;
+  rare: number;
+  truncated: boolean;
+  probeMs: number | null;
+  score: number | null;
+}
 export type WikiExtractorPhase = 'generation' | 'verify' | 'semanticDedup';
 export type WikiExtractorEffort = 'low' | 'medium' | 'high' | 'xhigh';
 
@@ -217,7 +241,7 @@ export interface OverviewResponse {
 // ---------------------------------------------------------------- events
 
 export type RecallOutcome = 'served' | 'empty' | 'refused';
-export type SemanticStatus = 'complete' | 'partial' | 'lexical_only' | 'provider_absent';
+export type SemanticStatus = 'complete' | 'partial' | 'lexical_only' | 'provider_absent' | 'skipped';
 
 export interface RecallStageTimings {
   pinMs: number | null;
@@ -245,6 +269,9 @@ export interface RecallEventItem {
   reason: string;
   notes: string[];
   semantic: SemanticStatus | null;
+  needMode?: string | null;
+  needDecision?: SearchNeedDecision | string | null;
+  needRule?: string | null;
   vectorCoveredMembers: number | null;
   vectorEligibleMembers: number | null;
   degraded: ('worktree' | 'reader_endpoint' | 'preview')[];
@@ -406,6 +433,7 @@ export interface DryRunRecallResponse {
   vectorCoveredMembers: number | null;
   vectorEligibleMembers: number | null;
   fallbackReason: string | null;
+  searchNeed: SearchNeedResult | null;
   notes: string[];
   timings: Record<string, number>;
 }

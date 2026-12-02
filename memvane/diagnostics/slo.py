@@ -219,7 +219,7 @@ def _semantic_shares(rows):
 
 def _semantic(prompt, window=()):
     stated = [row for row in prompt if _text(row.get('semantic'))]
-    asked = [row for row in stated if row['semantic'] != 'provider_absent']
+    asked = [row for row in stated if row['semantic'] not in ('provider_absent', 'skipped')]
     counts = Counter(row['semantic'] for row in stated)
     values = {name: counts.get(name, 0) for name in SEMANTIC_COUNTS}
     # Older lexical-only rows may name the selected kernel's source even though it read no vectors.
@@ -301,6 +301,12 @@ def _selector_detail(ran):
     if reused:
         values.update(identityReused=round(sum(reused) / len(reused), 4), identityReusedN=len(reused))
     return values
+
+
+def _search_need(window):
+    from memvane.diagnostics.search_need_slo import search_need_line
+    return search_need_line(window, floor=FLOOR, line_fn=_line, text_fn=_text,
+                            number_fn=_number, values_fn=_values, percentile_fn=_percentile, ts_fn=_ts)
 
 
 def _hosts(prompt):
@@ -711,9 +717,11 @@ def lines(rows, hours, *, state_root=None, now=None):
     floor_time = now - timedelta(hours=hours)
     window = [row for row in rows if (_ts(row) or floor_time) >= floor_time]
     prompt = [row for row in window if row.get('event') == 'recall']
+    searched = [row for row in prompt if row.get('needDecision') != 'skip']
     size = install_size(state_root) if state_root is not None else None
     return [_line('install', 'shown', size=size or 'unknown'),
-            *_hook(prompt, size), _stage(prompt, size), _semantic(prompt, window), _selector(prompt), *_hosts(prompt),
+            *_hook(searched, size), _stage(searched, size), _semantic(searched, window), _selector(searched),
+            _search_need(window), *_hosts(searched),
             _dedup(rows, floor_time), _sync(rows, window, now), _owner(rows, window, now), _linked(window),
             _contention(rows, window, now), _failed(window),
             _learning(rows, window), _identity(state_root) if state_root is not None else _line('identity', 'no-data')]

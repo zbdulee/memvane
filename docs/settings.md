@@ -35,6 +35,14 @@
 
 프로젝트 루트가 raw 원천이고 `.memvane/wiki`가 wiki 원천입니다. 검색 색인에는 위키 카드만 게시합니다. 원문은 카드 생성과 출처·최신성 확인에 쓰입니다. 카드 생성·검증에는 플러그인의 기본 호출 예산이 적용됩니다. 기본 예산에서 한 run의 유료 호출 최악 상한은 최대 141회이며, 검증 backlog의 기아 방지 예약 한 번을 포함합니다.
 
+### 프롬프트 검색 게이트
+
+프롬프트 검색 게이트는 `UserPromptSubmit` 프롬프트 recall에서 **카드 Selector**보다 먼저 실행되어, 검색할 거리가 없는 프롬프트에서 불필요한 위키 검색(질의 임베딩·provider wake·semantic 검색·카드 Selector)을 건너뛰고 아무것도 주입하지 않습니다.
+
+이 설정은 모든 프로젝트에 공통 적용되며 `~/.config/memvane/search-need-settings.json`(`XDG_CONFIG_HOME`이 절대 경로이면 그 아래 `memvane/search-need-settings.json`)에 저장됩니다. 기본값은 `on`이며, 대시보드 **설정** 탭의 **프롬프트 검색 게이트** 카드에서 `on`(검색 건너뛰기 적용)·`shadow`(판정만 기록하고 검색은 그대로 실행)·`off`(비활성) 중 하나를 선택할 수 있습니다. 파일이 없거나 형식이 틀리면 기본값 `on`을 사용합니다.
+
+프로세스 단위로 모드를 바꾸려면 `MEMVANE_SEARCH_NEED` 환경 변수를 지정합니다(`on`·`shadow`·`off`). 유효한 `MEMVANE_SEARCH_NEED` 값은 `search-need-settings.json`과 기본값 `on`보다 우선합니다.
+
 ### 위키 모델과 effort
 
 대시보드 **설정**에서 생성, 검수, 중복 검토 행마다 실행 CLI, 모델, effort를 순서대로 선택합니다. 이 설정은 모든 프로젝트에 적용됩니다. 실행 CLI는 `phaseClis`에, 단계별 모델은 `phaseModels`에 저장합니다. 모델을 공통 모델로 두면 해당 CLI의 `models` 값이나 CLI 기본값을 따릅니다. 설정 파일은 `~/.config/memvane/extractor-settings.json`입니다. `XDG_CONFIG_HOME`이 절대 경로이면 그 아래 `memvane/extractor-settings.json`을 씁니다.

@@ -35,18 +35,21 @@ def approved_query_vector(*, authority, snapshot, decision, provider, prompt, de
                           prompt=prompt, deadline=deadline, info=info)
 
 
-def query_endpoint(endpoint, *, checkout, prompt, query_vector, deadline, snapshot=None, decision=None,
-                   provider=None, authority=None, linked=None, timings=None):
+def query_endpoint(endpoint, *, checkout, prompt, query_vector=None, deadline, snapshot=None, decision=None,
+                   provider=None, authority=None, linked=None, timings=None, stages=None,
+                   vector_source=None, search_need=None):
     from memvane.recall.reader_dispatch import query_endpoint as implementation
     return implementation(endpoint, checkout=checkout, prompt=prompt, query_vector=query_vector,
                           deadline=deadline, snapshot=snapshot, decision=decision, provider=provider,
-                          authority=authority, linked=linked, timings=timings)
+                          authority=authority, linked=linked, timings=timings, stages=stages,
+                          vector_source=vector_source, search_need=search_need)
 
 
-def dry_run_recall(target_root, prompt, *, deadline, use_semantic=True, use_selector=False):
+def dry_run_recall(target_root, prompt, *, deadline, use_semantic=True, use_selector=False,
+                   search_need='observe'):
     from memvane.recall.dry_run import dry_run_recall as implementation
     return implementation(target_root, prompt, deadline=deadline, use_semantic=use_semantic,
-                          use_selector=use_selector)
+                          use_selector=use_selector, search_need=search_need)
 
 
 def serve_endpoint_recall(host, payload, *, cwd, trace, route_decision=None, main_proof=None,
@@ -94,3 +97,13 @@ def recall_sync_wake(project_root):
 def wake_provider(decision, proof, *, transition=False):
     from memvane.recall.recall_scope import _wake_provider as implementation
     return implementation(decision, proof, transition=transition)
+
+
+def search_need_settings(*, home=None):
+    from memvane.recall.user_settings import settings as implementation
+    return implementation(home=home)
+
+
+def set_search_need_mode(mode, *, home=None):
+    from memvane.recall.user_settings import set_mode as implementation
+    return implementation(mode, home=home)

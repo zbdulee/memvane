@@ -41,13 +41,13 @@ SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 
 | `GET /api/session` | 세션 | 번들 버전, SSE 수, 설치 캐시 여부, 읽기 전용, preferences |
 | `GET /api/overview`, `POST /api/overview/reconcile` | 세션 | 레지스트리 스냅샷(`reconcile=False`/`True`), 설치별 24시간 요약, 경고 배너, 카드 수 |
 | `GET /api/installs/<id>/summary` | 세션 | SLO 줄, summary 줄, 위키 원장 대기 수 |
-| `GET /api/installs/<id>/recalls` | 세션 | `recall`·`recall.edit` 타임라인(`hours`·`limit`·`outcome`·`host`·`target`) |
+| `GET /api/installs/<id>/recalls` | 세션 | `recall`·`recall.edit` 타임라인(`hours`·`limit`·`outcome`·`host`·`target`). 프롬프트 검색 게이트 판정(`needMode`·`needDecision`·`needRule`)과 `search_not_needed` 사유를 함께 표시 |
 | `GET /api/installs/<id>/recalls/edit?request=…` | 세션 | 연결이 활성 상태임을 확인하고 그 설치에 기록된 편집 Recall의 사례 ID로 비공개 학습 DB에서 캡처된 텍스트를 읽는다. 학습 실행 잠금을 사용하지 않는다. |
 | `GET /api/installs/<id>/errors?details=0\|1` | 세션 | 오류·거절 행. `details=1`에서 상세 진단을 재조립하거나 wake 보류의 기록 코드·소요 시간·회차 집계를 표시 |
 | `GET /api/targets/<targetId>/wiki` | 세션 | 위키 카드 목록(`status`·`q`·`limit`)과 원장 요약. 카드마다 `wiki.card.check_card`의 `stale` 판정과 `staleReason`(`source_deleted`: 원문 파일 없음, `source_changed`: 해시 불일치)을 준다. `unknown` 판정은 stale이 아니다 |
 | `GET /api/targets/<targetId>/wiki/card?rel=` | 세션 | 카드 메타데이터·auto/수동 블록·연관 카드·근거 위치 |
 | `GET /api/targets/<targetId>/wiki/source?rel=&highlights=` | 세션 | 체크아웃 경계(`O_NOFOLLOW`) 내 원문 파일과 강조 범위 |
-| `POST /api/targets/<targetId>/query-playground` | 세션 | 부작용 없는 dry run(`prompt`·`useSemantic`·`useSelector`) 4단계 비교 |
+| `POST /api/targets/<targetId>/query-playground` | 세션 | 부작용 없는 dry run(`prompt`·`useSemantic`·`useSelector`·`searchNeed`) 4단계 비교 및 프롬프트 검색 게이트(`searchNeed`) 결과 표시 |
 | `GET /api/runtime` | 세션 | wake 대기열(read-only), resident 증명·worker. 디스크 집계 없이 즉시 응답하며 `disk`는 빈 배열 |
 | `GET /api/runtime/resources` | 세션 | 학습·자동 유지보수의 공통 실행 기준과 현재 OS 자원 스냅샷. 실행 잠금이나 큐를 사용하지 않는다. |
 | `GET /api/runtime/disk` | 세션 | 디스크 사용량. 60초 TTL 프로세스 캐시를 쓰고 `?refresh=1`이면 다시 집계(`refresh`는 `0`·`1`만, 그 밖은 400 `refresh_invalid`) |
@@ -58,6 +58,7 @@ SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 
 | `POST /api/wiki-extractor-settings/cli`, `POST /api/wiki-extractor-settings/model` | 세션 | 사용자 공통 위키 CLI·공통 모델 또는 단계별(phase) 모델 설정 |
 | `POST /api/wiki-extractor-settings/effort` | 세션 | CLI별 생성·검수·중복 검토 effort 설정 |
 | `GET /api/wiki-extractor-settings` | 세션 | 사용자 공통 위키 CLI·공통 모델·단계별 모델(phaseModels)·effort 조회 |
+| `GET /api/search-need-settings`, `POST /api/search-need-settings/mode` | 세션 | **설정** 탭의 **프롬프트 검색 게이트** 카드에서 전역 모드(`on`·`shadow`·`off`) 및 `MEMVANE_SEARCH_NEED` env override 상태를 조회하거나 변경 |
 | `GET /api/events/stream` | 세션 | SSE(`heartbeat`·`session_started`·`events_updated`·`runtime_updated`·`server_draining`) |
 | `PUT /api/preferences`, `POST /api/shutdown` | 세션 | preferences 변경, 서버 종료 |
 | `/api/internal/status`·`code`·`shutdown`·`session-started` | control secret | CLI 제어 |

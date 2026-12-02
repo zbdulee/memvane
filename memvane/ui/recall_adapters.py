@@ -22,7 +22,8 @@ MAX_PROMPT_CHARS = 32768
 TIMEOUT_MS_DEFAULT = 5000
 TIMEOUT_MS_MIN = 200
 TIMEOUT_MS_MAX = 15000
-BODY_KEYS = frozenset({'prompt', 'useSemantic', 'useSelector', 'timeoutMs'})
+BODY_KEYS = frozenset({'prompt', 'useSemantic', 'useSelector', 'timeoutMs', 'searchNeed'})
+SEARCH_NEED_MODES = frozenset({'observe', 'apply'})
 # Decisions of a card the dry run would inject: chosen by the selector, or ranked into the answer without it.
 PICKED_DECISIONS = frozenset({'selected', 'ranked_top'})
 
@@ -35,7 +36,7 @@ def _flag(body, key, default):
 
 
 def parse_body(body):
-    """``(prompt, use_semantic, use_selector, timeout_ms)`` of a playground request, or ``TargetError`` 400."""
+    """``(prompt, use_semantic, use_selector, timeout_ms, search_need)`` of a playground request."""
     if not isinstance(body, dict):
         raise TargetError('body_invalid', 400)
     if not set(body) <= BODY_KEYS:
@@ -50,7 +51,10 @@ def parse_body(body):
     timeout_ms = body.get('timeoutMs', TIMEOUT_MS_DEFAULT)
     if type(timeout_ms) is not int or not TIMEOUT_MS_MIN <= timeout_ms <= TIMEOUT_MS_MAX:
         raise TargetError('timeoutMs_invalid', 400)
-    return prompt, use_semantic, use_selector, timeout_ms
+    search_need = body.get('searchNeed', 'observe')
+    if not isinstance(search_need, str) or search_need not in SEARCH_NEED_MODES:
+        raise TargetError('searchNeed_invalid', 400)
+    return prompt, use_semantic, use_selector, timeout_ms, search_need
 
 
 def _number(value):
@@ -91,6 +95,28 @@ def _selector(raw):
             'decisions': decisions}
 
 
+def _search_need(raw):
+    if not isinstance(raw, dict):
+        return None
+    terms = _count(raw.get('terms'))
+    atoms = _count(raw.get('atoms'))
+    hit = _count(raw.get('hit'))
+    rare = _count(raw.get('rare'))
+    return {
+        'mode': str(raw.get('mode') or ''),
+        'decision': str(raw.get('decision') or ''),
+        'rule': str(raw.get('rule') or ''),
+        'terms': 0 if terms is None else terms,
+        'span': _text(raw.get('span')),
+        'atoms': 0 if atoms is None else atoms,
+        'hit': 0 if hit is None else hit,
+        'rare': 0 if rare is None else rare,
+        'truncated': raw.get('truncated') is True,
+        'probeMs': _number(raw.get('probeMs')),
+        'score': _number(raw.get('score')),
+    }
+
+
 def playground_response(view):
     """``DryRunRecallResponse`` of a ``DryRunRecallResult.as_dict()`` view."""
     semantic = view.get('semanticList')
@@ -116,6 +142,7 @@ def playground_response(view):
         'vectorCoveredMembers': _count(view.get('vectorCoveredMembers')),
         'vectorEligibleMembers': _count(view.get('vectorEligibleMembers')),
         'fallbackReason': _text(view.get('fallbackReason')),
+        'searchNeed': _search_need(view.get('searchNeed')),
         'notes': [str(note) for note in view.get('notes') or ()],
         'timings': timings,
     }
@@ -124,11 +151,12 @@ def playground_response(view):
 def query_playground(target_id, body, *, home=None):
     """The dry run of ``body['prompt']`` in the proved checkout of ``target_id`` (``DryRunRecallResponse``)."""
     from memvane.recall import api as recall
-    prompt, use_semantic, use_selector, timeout_ms = parse_body(body)
+    prompt, use_semantic, use_selector, timeout_ms, search_need = parse_body(body)
     resolved = resolve_target(target_id, home=home)
     result = recall.dry_run_recall(resolved['targetRoot'], prompt,
                                    deadline=time.monotonic() + timeout_ms / 1000.0,
-                                   use_semantic=use_semantic, use_selector=use_selector)
+                                   use_semantic=use_semantic, use_selector=use_selector,
+                                   search_need=search_need)
     return playground_response(result.as_dict())
 
 

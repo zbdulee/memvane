@@ -622,8 +622,8 @@ class Skill(FixtureCase):
         self.assertEqual(lines[0], 'slo (last 24h)')
         self.assertEqual([line.split(':')[0] for line in lines[1:]],
                          ['slo install', 'slo hook', 'slo hook+selector', 'slo stage', 'slo semantic', 'slo selector',
-                          'slo host claude', 'slo dedup', 'slo sync', 'slo owner', 'slo linked', 'slo contention',
-                          'slo failed', 'slo learning', 'slo identity'])
+                          'slo searchNeed', 'slo host claude', 'slo dedup', 'slo sync', 'slo owner', 'slo linked',
+                          'slo contention', 'slo failed', 'slo learning', 'slo identity'])
         self.assertIn('slo owner: no-data', out)
         self.assertIn('slo linked: no-data', out)
         self.assertIn('slo contention: ok n=0 sync=0 compile=0 recall=0 targetSyncWaitP50Seconds=30', out)

@@ -9,6 +9,8 @@ import type {
   RecallOutcome,
   RecallStageTimings,
   RecallsResponse,
+  SearchNeedMode,
+  SearchNeedResult,
   TargetId,
   WorktreeNode,
 } from '../api/types';
@@ -31,6 +33,7 @@ export interface PlaygroundRequest {
   prompt: string;
   useSemantic: boolean;
   useSelector: boolean;
+  searchNeed?: SearchNeedMode;
   timeoutMs?: number;
 }
 
@@ -60,6 +63,7 @@ function semanticTone(status: string | null): Tone {
     case 'lexical_only':
       return 'amber';
     case 'provider_absent':
+    case 'skipped':
     case null:
       return 'muted';
     default:
@@ -96,6 +100,39 @@ function SemanticBadge({status, covered, eligible}: {status: string | null; cove
     <Badge tone={semanticTone(status)} mono title="semantic · vectorCoveredMembers/vectorEligibleMembers">
       {safeText(status ?? 'semantic —')}{coverage}
     </Badge>
+  );
+}
+
+const NEED_DECISION_TONE: Record<string, Tone> = {
+  search: 'green',
+  skip: 'amber',
+  shadow_skip: 'purple',
+  unavailable: 'muted',
+};
+
+function NeedDecisionBadge({decision, rule}: {decision?: string | null | undefined; rule?: string | null | undefined}) {
+  if (!decision) return null;
+  const tone = NEED_DECISION_TONE[decision] ?? 'muted';
+  return (
+    <Badge tone={tone} mono title={rule ? `프롬프트 검색 게이트: ${safeText(rule)}` : '프롬프트 검색 게이트'}>
+      게이트: {safeText(decision)}
+    </Badge>
+  );
+}
+
+function SearchNeedSummary({info}: {info: SearchNeedResult | null}) {
+  if (info === null) return null;
+  const probeText = info.probeMs !== null ? ` · ${formatMs(info.probeMs)}` : '';
+  return (
+    <div ref={styled(ROW)}>
+      <strong>프롬프트 검색 게이트</strong>
+      <NeedDecisionBadge decision={info.decision} rule={info.rule} />
+      <span class="mono">{safeText(info.rule) || '—'}</span>
+      <Badge tone="muted" mono>mode: {safeText(info.mode)}</Badge>
+      <span class="card-sub mono">
+        terms {formatCount(info.terms)} · atoms {formatCount(info.hit)}/{formatCount(info.atoms)} · rare {formatCount(info.rare)}{probeText}
+      </span>
+    </div>
   );
 }
 
@@ -252,6 +289,7 @@ function TimelineRow({item, onOpenCard}: {item: RecallEventItem; onOpenCard: (pa
       <td>
         <div class="cell-badges">
           <SemanticBadge status={item.semantic} covered={item.vectorCoveredMembers} eligible={item.vectorEligibleMembers} />
+          <NeedDecisionBadge decision={item.needDecision} rule={item.needRule} />
           {item.degraded.map(kind => <Badge key={kind} tone="amber" mono>degraded: {kind}</Badge>)}
         </div>
       </td>
@@ -481,8 +519,32 @@ function GenerationBadge({generation}: {generation: string}) {
 
 const RUN_SHORTCUT = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ + Enter' : 'Ctrl + Enter';
 
-function PlaygroundResult({result, onOpenCard}: {result: DryRunRecallResponse; onOpenCard: (path: string) => void}) {
+function PlaygroundDownstream({result, onOpenCard}: {result: DryRunRecallResponse; onOpenCard: (path: string) => void}) {
   const selector = result.selectorResult;
+  const decision = result.searchNeed?.decision;
+  const dimmed = decision === 'skip' || decision === 'shadow_skip';
+  return (
+    <div class={dimmed ? 'stage-dimmed' : ''} ref={styled(STACK)}>
+      {result.lexicalLists.length > 0 && (
+        <div class="card-sub mono">
+          {result.lexicalLists.map((lane, index) => (
+            <div key={index}>FTS #{index + 1}: {safeText(lane.query) || '—'} ({formatCount(lane.rows.length)}건)</div>
+          ))}
+        </div>
+      )}
+      <div ref={styled(ROW)}>
+        <strong>카드 Selector</strong>
+        <Badge tone={selector.ran ? 'green' : 'muted'}>{selector.ran ? '실행됨' : '실행 안 함'}</Badge>
+        <span class="mono">{safeText(selector.reason) || '—'}</span>
+        {selector.checkpoint !== null ? <Badge tone="muted" mono>checkpoint {safeText(selector.checkpoint)}</Badge> : null}
+        <span class="muted">최종 {formatCount(selector.final.length)}장</span>
+      </div>
+      <StageTable result={result} onOpenCard={onOpenCard} />
+    </div>
+  );
+}
+
+function PlaygroundResult({result, onOpenCard}: {result: DryRunRecallResponse; onOpenCard: (path: string) => void}) {
   const total = result.timings['totalMs'];
   return (
     <div ref={styled(STACK)}>
@@ -499,23 +561,8 @@ function PlaygroundResult({result, onOpenCard}: {result: DryRunRecallResponse; o
       {result.notes.length > 0
         ? <div class="cell-badges">{result.notes.map(note => <Badge key={note} tone="muted" mono>{safeText(note)}</Badge>)}</div>
         : null}
-      {result.lexicalLists.length > 0
-        ? (
-          <div class="card-sub mono">
-            {result.lexicalLists.map((lane, index) => (
-              <div key={index}>FTS #{index + 1}: {safeText(lane.query) || '—'} ({formatCount(lane.rows.length)}건)</div>
-            ))}
-          </div>
-        )
-        : null}
-      <div ref={styled(ROW)}>
-        <strong>Selector</strong>
-        <Badge tone={selector.ran ? 'green' : 'muted'}>{selector.ran ? '실행됨' : '실행 안 함'}</Badge>
-        <span class="mono">{safeText(selector.reason) || '—'}</span>
-        {selector.checkpoint !== null ? <Badge tone="muted" mono>checkpoint {safeText(selector.checkpoint)}</Badge> : null}
-        <span class="muted">최종 {formatCount(selector.final.length)}장</span>
-      </div>
-      <StageTable result={result} onOpenCard={onOpenCard} />
+      <SearchNeedSummary info={result.searchNeed} />
+      <PlaygroundDownstream result={result} onOpenCard={onOpenCard} />
     </div>
   );
 }
@@ -528,6 +575,7 @@ function Playground({selected, runPlayground, onOpenCard}: {
   const [prompt, setPrompt] = useState('');
   const [useSemantic, setUseSemantic] = useState(true);
   const [useSelector, setUseSelector] = useState(false);
+  const [searchNeed, setSearchNeed] = useState<SearchNeedMode>('observe');
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<DryRunRecallResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -547,7 +595,7 @@ function Playground({selected, runPlayground, onOpenCard}: {
     const ticket = ++latest.current;
     setRunning(true);
     setError(null);
-    runPlayground(selected.targetId, {prompt, useSemantic, useSelector})
+    runPlayground(selected.targetId, {prompt, useSemantic, useSelector, searchNeed})
       .then(response => {
         if (ticket === latest.current) setResult(response);
       })
@@ -589,7 +637,15 @@ function Playground({selected, runPlayground, onOpenCard}: {
           </label>
           <label ref={styled(ROW)} title="useSelector: 학습된 Selector로 최종 카드를 고릅니다">
             <input type="checkbox" checked={useSelector} onChange={event => setUseSelector(event.currentTarget.checked)} />
-            Selector 적용
+            카드 Selector 적용
+          </label>
+          <label ref={styled(ROW)} title="프롬프트 검색 게이트: 짧은 맞장구·단순 지시에서 위키 검색 생략 여부를 확인하거나 적용합니다">
+            <span>프롬프트 검색 게이트</span>
+            <select aria-label="프롬프트 검색 게이트 모드" value={searchNeed}
+              onChange={event => setSearchNeed(event.currentTarget.value as SearchNeedMode)}>
+              <option value="observe">관찰 (observe)</option>
+              <option value="apply">적용 (apply)</option>
+            </select>
           </label>
           <span class="muted mono">{formatCount(prompt.length)} / {formatCount(MAX_PROMPT_CHARS)}</span>
           <button type="button" class="btn" disabled={trimmed === '' || tooLong || running} onClick={run} title={RUN_SHORTCUT}>

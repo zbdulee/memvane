@@ -64,6 +64,37 @@ def _vector_off_fallback(decision, main_proof, vector_off, trace):
             if vector_off[0] == 'resource_deferred' else code)
 
 
+def _make_vector_source(stack, endpoint, decision, provider, vector_off, prompt, deadline, trace):
+    """Build a memoized lazy query-vector supplier for schema3 recall."""
+    from memvane.recall import api as dispatch
+    from memvane.resident.api import admit_query
+    state = {'called': False, 'vector': None}
+
+    def vector_source():
+        if state['called']:
+            return state['vector']
+        state['called'] = True
+        if provider is None or vector_off:
+            return None
+        try:
+            admit_query()
+        except Exception:
+            vector_off.append('resource_deferred')
+            return None
+        started, chunks = time.monotonic(), {}
+        try:
+            state['vector'] = stack.enter_context(dispatch.approved_query_vector(
+                authority=endpoint, snapshot=None, decision=decision, provider=provider,
+                prompt=prompt, deadline=deadline, info=chunks))
+        finally:
+            trace.fields(queryEmbeddingMs=round((time.monotonic() - started) * 1000, 3), **chunks)
+        if state['vector'] is None and not vector_off:
+            vector_off.append('provider_unavailable')
+        return state['vector']
+
+    return vector_source
+
+
 def serve_schema3_recall(*, endpoint, proof, decision, project, prompt, deadline, main_proof,
                          trace, linked=None):
     """Recall from a journal-selected schema3 view; no v6 store or source file is opened.
@@ -113,31 +144,18 @@ def serve_schema3_recall(*, endpoint, proof, decision, project, prompt, deadline
             provider = None
             vector_off.append('provider_manifest_' + (str(exc) if re.fullmatch(
                 r'[a-z0-9_]{1,60}', str(exc)) else 'invalid'))
-    from memvane.resident.api import admit_query
-    try:
-        admit_query()
-    except Exception:
-        vector_off.append('resource_deferred')
     with ExitStack() as stack:
-        vector = None
-        if provider is not None and not vector_off:
-            started, chunks = time.monotonic(), {}
-            try:
-                vector = stack.enter_context(dispatch.approved_query_vector(
-                    authority=endpoint, snapshot=None, decision=decision, provider=provider,
-                    prompt=prompt, deadline=deadline, info=chunks))
-            finally:
-                trace.fields(queryEmbeddingMs=round((time.monotonic() - started) * 1000, 3), **chunks)
-            if vector is None and not vector_off:
-                vector_off.append('provider_unavailable')
+        vector_source = _make_vector_source(
+            stack, endpoint, decision, provider, vector_off, prompt, deadline, trace)
         for attempt in range(2):
             try:
                 timings = {}
                 try:
                     result = dispatch.query_endpoint(
-                        endpoint, checkout=project, prompt=prompt, query_vector=vector,
+                        endpoint, checkout=project, prompt=prompt, query_vector=None,
                         deadline=deadline, snapshot=None, decision=decision, provider=provider,
-                        authority=endpoint, linked=linked, timings=timings)
+                        authority=endpoint, linked=linked, timings=timings,
+                        vector_source=vector_source)
                 finally:
                     semantic_sources, semantic_only, excluded_hits = _search_trace(trace, timings)
                 break
@@ -165,6 +183,10 @@ def serve_schema3_recall(*, endpoint, proof, decision, project, prompt, deadline
                       file=sys.stderr)
                 return RecallAnswer(decision, own_view=own_view)
     trace.fields(semantic=result.semantic_status)
+    if result.semantic_status == 'skipped':
+        trace.fields(candidates=0, generation=result.data_generation)
+        trace.final('search_not_needed')
+        return RecallAnswer(decision, own_view=own_view)
     vector_fallback = None
     if result.semantic_status == 'embedding_set_invalid':
         if main_proof is not None:
@@ -181,7 +203,7 @@ def serve_schema3_recall(*, endpoint, proof, decision, project, prompt, deadline
         vector_fallback = 'selected_reader_endpoint_' + vector_off[0]
     elif vector_off:
         vector_fallback = _vector_off_fallback(decision, main_proof, vector_off, trace)
-    elif vector is not None and result.semantic_status == 'lexical_only':
+    elif vector_source() is not None and result.semantic_status == 'lexical_only':
         vector_fallback = 'selected_view_vectors_pending'
     if vector_fallback is not None:
         trace.note('laya_vector_' + vector_fallback)

@@ -6,6 +6,7 @@ import type {
   WikiExtractorCli, WikiExtractorCliChoice, WikiExtractorCliSetting, WikiExtractorEffort, WikiExtractorEffortSetting,
   WikiExtractorModelCatalog, WikiExtractorModelSetting, WikiExtractorPhase, WikiExtractorSettings,
 } from '../api/types';
+import {SearchNeedSettingsPanel} from '../components/SearchNeedSettingsPanel';
 import {TeacherModelPanel} from '../components/TeacherModelPanel';
 import {safeText} from '../text';
 
@@ -264,6 +265,7 @@ export function SettingsPage() {
   return (
     <>
       <WikiExtractorSettingsCard />
+      <SearchNeedSettingsPanel />
       <TeacherModelPanel />
     </>
   );

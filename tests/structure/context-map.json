@@ -50,6 +50,7 @@
     "memvane/ui/recall_adapters.py": {"context": "ui", "layer": "adapter", "pinned": false},
     "memvane/ui/runtime_adapters.py": {"context": "ui", "layer": "adapter", "pinned": false},
     "memvane/ui/server.py": {"context": "ui", "layer": "adapter", "pinned": false},
+    "memvane/ui/settings_handlers.py": {"context": "ui", "layer": "adapter", "pinned": false},
     "memvane/ui/sse.py": {"context": "ui", "layer": "adapter", "pinned": false},
     "memvane/ui/types.py": {"context": "ui", "layer": "domain", "pinned": false},
     "memvane/ui/wake_details.py": {"context": "ui", "layer": "adapter", "pinned": false},
@@ -187,6 +188,11 @@
       "pinned": false
     },
     "memvane/diagnostics/slo.py": {
+      "context": "diagnostics",
+      "layer": "adapter",
+      "pinned": false
+    },
+    "memvane/diagnostics/search_need_slo.py": {
       "context": "diagnostics",
       "layer": "adapter",
       "pinned": false
@@ -1061,6 +1067,11 @@
       "layer": "domain",
       "pinned": false
     },
+    "memvane/recall/domain/search_need.py": {
+      "context": "recall",
+      "layer": "domain",
+      "pinned": false
+    },
     "memvane/recall/keywords.py": {
       "context": "recall",
       "layer": "adapter",
@@ -1094,6 +1105,11 @@
     "memvane/recall/types.py": {
       "context": "recall",
       "layer": "domain",
+      "pinned": false
+    },
+    "memvane/recall/user_settings.py": {
+      "context": "recall",
+      "layer": "adapter",
       "pinned": false
     },
     "memvane/registry/__init__.py": {

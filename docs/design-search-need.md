@@ -1,19 +1,19 @@
-# 검색 필요 판단기 설계 (L3)
+# 프롬프트 검색 게이트 설계 (L3)
 
-**상태**는 [로드맵](ROADMAP.md)의 "L3 검색 필요 판단기 (1.1.x)" 설계안이다. 2절의 수치는 로컬 설치 로그의 실측이고, 4절 이후의 임계값·목표치는 그 실측에 근거한 제안값이다. 구현과 live 결과는 아직 없다.
+**상태**는 [로드맵](ROADMAP.md)의 "L3 검색 필요 판단기 (1.1.x)"에 해당하는 **프롬프트 검색 게이트** 설계 문서다. Phase 1(M0+M1)은 기본 모드 `on`으로 동작하며, 2절의 수치는 로컬 설치 로그의 실측이고 Phase 2(M2)는 후속 단계다.
 
 ## 1. 배경과 목표
 
-프롬프트 recall은 모든 UserPromptSubmit에서 질의 임베딩, semantic exact 검색, selector를 차례로 실행한다. "ㅇㅇ", "진행해", "커밋해 줘"처럼 과거 기록이 필요 없는 프롬프트도 같은 비용을 치른다. exact 검색에는 점수 하한이 없으므로 이런 프롬프트에도 카드 3장이 주입된다(2.4절의 코사인 분포).
+프롬프트 recall은 모든 UserPromptSubmit에서 질의 임베딩, semantic exact 검색, **카드 Selector**(후단 카드 선택 모델)를 차례로 실행한다. "ㅇㅇ", "진행해", "커밋해 줘"처럼 과거 기록이 필요 없는 프롬프트도 같은 비용을 치른다. exact 검색에는 점수 하한이 없으므로 이런 프롬프트에도 카드 3장이 주입된다(2.4절의 코사인 분포).
 
-**목표.** 검색할 거리가 없는 프롬프트에서 질의 임베딩·provider wake·semantic 검색·selector를 건너뛰고 아무것도 주입하지 않는다. 판정은 애매하면 검색한다(fail-open).
+**목표.** 프롬프트 검색 게이트는 검색할 거리가 없는 프롬프트에서 질의 임베딩·provider wake·semantic 검색·카드 Selector를 건너뛰고 아무것도 주입하지 않는다. 판정은 애매하면 검색한다(fail-open).
 
 **비목표.**
 
 - 편집 recall(`edit_recall() is not None`)에는 적용하지 않는다. 편집 recall의 pool은 학습 사례다.
-- teacher(유료 호스트 모델)를 판정·라벨링에 쓰지 않는다.
+- **정답지 생성 모델**(Teacher, 유료 호스트 모델)을 판정·라벨링에 쓰지 않는다.
 - 문자열 정규식·단어 목록으로 맞장구를 고르지 않는다. 판정 입력은 기존 질의어 구성(`keywords.build_lexical_terms`)의 개수, lexical 색인의 개수 전용 탐침(`store.probe_terms`), 프롬프트 길이 같은 수치뿐이다.
-- 주입 카드 수, 순위, selector 규칙은 바꾸지 않는다. 판단기는 "검색할지"만 정한다.
+- 주입 카드 수, 순위, 카드 Selector 규칙은 바꾸지 않는다. 프롬프트 검색 게이트는 전단에서 "검색할지"만 정하고, 검색이 실행된 뒤 카드 선택은 카드 Selector가 맡는다.
 
 ## 2. 현재 상태와 실측 신호 분포
 
@@ -109,7 +109,7 @@ need 행 전체(1,334건)의 단계 중앙값과 p95(ms)다.
 
 | 계약 | 판정 |
 |---|---|
-| `.memvane/settings.json` 허용 키 5개(`name`·`skipPaths`·`diagnostics`·`contextLearning`·`sharedLearning`) | 새 키를 추가하지 않는다. 모드는 환경 변수로만 정한다. |
+| `.memvane/settings.json` 허용 키 5개(`name`·`skipPaths`·`diagnostics`·`contextLearning`·`sharedLearning`) | 새 키를 추가하지 않는다. 사용자 전역 설정 `~/.config/memvane/search-need-settings.json`(`XDG_CONFIG_HOME` 지원)과 대시보드 **설정** 탭(`프롬프트 검색 게이트` 카드), `MEMVANE_SEARCH_NEED` 환경 변수로 모드를 정한다. |
 | `stateFormat` 2, `layout.json`, store·journal DDL | 바꾸지 않는다. 판정은 기존 pin의 개수 읽기만 한다. |
 | `hook_closures`(`tests/structure/v1-baseline.json`) | 규칙 모듈 `memvane/recall/domain/search_need.py`(순수 함수)는 `reader_dispatch`·`dry_run` 함수 본문에서 지연 import한다. `hook-classify`·`hook-serve`의 top-level closure는 늘지 않는다. |
 | `events.jsonl` 기존 소비자 | `outcome` 값 집합(`served`/`empty`/`refused`)은 그대로다. 건너뛴 recall은 `outcome: "empty"`, `reason: "search_not_needed"`다. 새 필드는 추가만 한다. |
@@ -136,20 +136,23 @@ need 행 전체(1,334건)의 단계 중앙값과 p95(ms)다.
 - 기존 `semantic` 필드에는 값 `skipped`가 추가된다. `slo._semantic`은 `SEMANTIC_USED`(`complete`·`partial`)만 사용으로 세므로, skip 행을 빼지 않아도 semantic 비율의 분모만 늘어난다. 그래서 위의 skip 행 제외를 semantic 줄에도 적용한다.
 - 새 필드를 모르는 이전 1.x 버전의 `memvane:logs`는 새 사유를 다른 empty 사유처럼 센다.
 
-### 3.1 kill-switch와 모드
+### 3.1 kill-switch, 사용자 전역 설정과 모드
 
-`MEMVANE_SEARCH_NEED`는 hook 프로세스가 읽는다(`MEMVANE_NEED_SIGNALS`와 같은 방식).
+프롬프트 검색 게이트의 모드는 **`MEMVANE_SEARCH_NEED` 환경 변수 > `~/.config/memvane/search-need-settings.json` > 기본값 `on`** 우선순위로 결정한다(`memvane/recall/user_settings.py`).
+
+- **사용자 전역 설정(`~/.config/memvane/search-need-settings.json`)**: 모든 프로젝트에 공통 적용된다. `XDG_CONFIG_HOME`이 절대 경로이면 그 아래 `memvane/search-need-settings.json`을 사용한다. 대시보드 **설정** 탭의 **프롬프트 검색 게이트** 카드(`GET /api/search-need-settings`, `POST /api/search-need-settings/mode`)에서 `on`·`shadow`·`off`를 선택해 저장할 수 있다. 파일이 없거나 형식이 틀리면 기본값 `on`을 사용한다.
+- **프로세스별 환경 변수(`MEMVANE_SEARCH_NEED`)**: hook 프로세스가 읽으며(`MEMVANE_NEED_SIGNALS`와 같은 방식), 유효한 값(`on`·`shadow`·`off`)이 설정되면 전역 설정 파일보다 우선한다. 설정 파일과 state는 바꾸지 않는다.
 
 | 값 | 동작 |
 |---|---|
-| `off` | 판정을 계산하지 않는다. 기존 동작과 같다. |
-| `shadow` | 판정을 계산해 `needDecision`(`search`/`shadow_skip`)을 남기고 검색은 그대로 한다. 결과·순서·주입이 `off`와 같다. |
-| `on` | `skip`이면 검색을 건너뛴다. |
-| 없음·그 밖의 값 | 출시 기본값. M0·M1 출시는 `shadow`, 합격 뒤 기본값을 `on`으로 올린다. |
+| `on` | 기본값. `skip`이면 검색을 건너뛴다. |
+| `shadow` | 관측 모드. 판정을 계산해 `needDecision`(`search`/`shadow_skip`)을 남기고 검색은 그대로 한다. 결과·순서·주입이 `off`와 같다. |
+| `off` | opt-out. 판정을 계산하지 않는다. 기존 동작과 같다. |
+| 없음·그 밖의 값 | 저장된 사용자 설정(`search-need-settings.json`)을 따르며, 유효한 설정이 없으면 기본값 `on`을 사용한다. |
 
 - `MEMVANE_NEED_SIGNALS=off`면 신호가 없으므로 판정은 항상 `search`이고 `needDecision`은 `unavailable`이다.
 - 편집 recall은 모드와 무관하게 판정하지 않는다.
-- 기본값을 `on`으로 올린 뒤에도 사용자는 host 환경에 `MEMVANE_SEARCH_NEED=off`를 두어 즉시 끌 수 있다. 설정 파일·state는 바뀌지 않는다.
+- 기본값이 `on`이므로 사용자는 대시보드 **설정** 탭의 **프롬프트 검색 게이트** 카드에서 모드를 바꾸거나, host 환경에 `MEMVANE_SEARCH_NEED=off`(또는 `shadow`)를 두어 프로세스 단위로 즉시 끄거나 관측 모드로 전환할 수 있다.
 
 ## 4. 단계적 아키텍처
 
@@ -192,7 +195,7 @@ need 행 전체(1,334건)의 단계 중앙값과 p95(ms)다.
 - `api.dry_run_recall`에 인자 `search_need`를 추가한다. 기본값은 `"observe"`로, 판정을 계산해 결과에 담고 4단계는 끝까지 실행한다. 그래서 Playground가 "건너뛰었을 프롬프트"와 그때 버려졌을 카드를 함께 보여 준다. `"apply"`면 `skip`일 때 거기서 멈추고 `outcome: "empty"`, `reason: "search_not_needed"`를 돌려준다.
 - `DryRunRecallResult`에 `search_need` 필드(JSON `searchNeed`)를 추가한다: `{mode, decision, rule, terms, span, atoms, hit, rare, truncated, probeMs, score}`. 용어 문자열은 담지 않는다.
 - dry run은 환경 변수 모드를 읽지 않는다. 결과의 `mode`는 호출 인자(`observe`/`apply`)다.
-- 대시보드 Query Playground는 Lexical 단계 앞에 "검색 필요 판단" 줄을 두고 결정·규칙 코드·개수를 보인다. `skip`이면 "이 프롬프트는 검색을 건너뜀(규칙 `p1_short_no_rare`)"과 함께 아래 단계를 흐리게 표시한다. Recall 인스펙터는 이벤트의 `needDecision`·`needRule`을 같은 라벨로 보인다.
+- 대시보드 Query Playground는 Lexical 단계 앞에 "프롬프트 검색 게이트" 줄을 두고 결정·규칙 코드·개수를 보인다. `skip`이면 "이 프롬프트는 검색을 건너뜀(규칙 `p1_short_no_rare`)"과 함께 아래 단계를 흐리게 표시한다. Recall 인스펙터는 이벤트의 `needDecision`·`needRule`을 같은 라벨로 보인다.
 
 ### 4.2 Phase 2: 질의 임베딩 위의 경량 분류기
 
@@ -242,8 +245,9 @@ Phase 1은 내용어가 2개 이하인 프롬프트만 본다. 원자 ≥3이고
 | 구조적 식별자·EP 용어 | `search`(`p1_identifier`) | 기존 검색 |
 | 편집 recall(`edit_recall() is not None`) | 판정 안 함 | 기존 검색 |
 | `MEMVANE_NEED_SIGNALS=off` | `unavailable` → 검색 | 기존 검색 |
-| `MEMVANE_SEARCH_NEED=off` | 판정 안 함 | 기존 검색 |
-| `MEMVANE_SEARCH_NEED=shadow`(출시 기본) | 계산·기록만 | 결과·순서·주입이 `off`와 같다 |
+| `MEMVANE_SEARCH_NEED=off` (또는 설정 `off`) | 판정 안 함 | 기존 검색 |
+| `MEMVANE_SEARCH_NEED=shadow` (또는 설정 `shadow`, 관측 모드) | 계산·기록만 | 결과·순서·주입이 `off`와 같다 |
+| 기본 모드 `on` (설정·환경 변수 없음 또는 `on`) | 규칙 판정 후 `skip`이면 검색 생략 | `outcome: "empty"`, `reason: "search_not_needed"`, provider wake·카드 Selector 생략 |
 | provider 미기동·terminal 실패 | 판정은 provider보다 먼저 | `skip`이면 provider wake를 내지 않는다. 다음 검색 프롬프트가 wake한다 |
 | 세션 기주입 카드 제외 | 탐침은 세션 제외를 적용하지 않는다 | 원자 개수는 세션 상태와 무관하다 |
 | `view_head_changed` 재시도 | 새 pin에서 다시 판정 | 임베딩은 콜백이 기억해 한 번만 |
@@ -272,14 +276,14 @@ Phase 1은 내용어가 2개 이하인 프롬프트만 본다. 원자 ≥3이고
 
 ### 6.2 합격 기준(live)
 
-**shadow(M0·M1 출시) 7일 →** 기본값을 `on`으로 올리는 조건:
+**shadow(관측 모드) 7일 기준**(`on` 동작 검증 및 회귀 기준선):
 
 - 카나리·대형 각각 `shadow_skip` 20건 이상.
 - `shadowHighCosine` ≤ 2%.
-- `shadowSelectorAnswered`를 기록하고 표본을 사람이 검토한다(2절 데이터에서는 23%. 잡음 카드에도 selector가 답하는지 확인하는 항목이며, 이것만으로 승격을 막지는 않는다).
+- `shadowSelectorAnswered`를 기록하고 표본을 사람이 검토한다(2절 데이터에서는 23%. 잡음 카드에도 카드 Selector가 답하는지 확인하는 항목이며, 이것만으로 전환을 막지는 않는다).
 - shadow 행의 결과·순서·주입이 `off`와 같다(회귀 시험으로 고정).
 
-**on 7일 →** 합격:
+**on(M0+M1 기본값) 7일 기준:**
 
 - `skipRate` 3% 이상(카나리·대형 각각).
 - `manualAfterSkip` ≤ 기준선 + 1%p.
@@ -287,25 +291,25 @@ Phase 1은 내용어가 2개 이하인 프롬프트만 본다. 원자 ≥3이고
 - `skipMsP50` ≤ 700ms, `skipMsP95` ≤ 1,200ms(`HOOK['withoutSelector']` 목표).
 - 건너뛰지 않은 행의 hook p50·p95가 shadow 기간보다 나빠지지 않는다(pin 안 임베딩의 영향 확인).
 
-어느 하나라도 어기면 기본값을 `shadow`로 되돌리는 패치를 낸다.
+어느 하나라도 어기면 기본값을 `shadow`로 되돌리거나 사용자가 `search-need-settings.json`·`MEMVANE_SEARCH_NEED`로 `shadow`·`off`를 선택한다.
 
 ## 7. 구현 마일스톤과 리뷰
 
 ### 7.1 마일스톤
 
-**M0 — shadow 관측(동작 변화 없음).** 기본 모드 `shadow`.
+**M0 — shadow 관측(동작 변화 없음).**
 
 - 대형 설치의 탐침 예산 초과 원인을 찾아 고친다(`store.probe_terms`의 deadline 확인 간격). 합격: 대형 fixture에서 `needProbeMs`가 예산을 넘는 행 수가 0(벽시계 단정 대신 진행 handler 호출 수·답한 원자 수로 단정).
 - `search_need.decide` 순수 함수와 상수.
-- `reader_dispatch._need_signals` 뒤에서 판정을 계산해 `needMode`·`needDecision`·`needRule`·`needTerms`·`needSpan`을 남긴다. 검색은 그대로다.
+- `reader_dispatch._need_signals` 뒤에서 판정을 계산해 `needMode`·`needDecision`·`needRule`·`needTerms`·`needSpan`을 남긴다.
 - `dry_run_recall(search_need="observe")`와 `DryRunRecallResult.search_need`, 대시보드 표시.
-- `slo.py`의 `searchNeed` 줄과 skip 행 제외, `event_summary`·logs 표시.
+- `slo.py`(`search_need_slo.py`)의 `searchNeed` 줄과 skip 행 제외, `event_summary`·logs 표시.
 
-**M1 — Phase 1 적용.** 출시 기본은 여전히 `shadow`이고 `on`은 환경 변수로 켠다.
+**M1 — Phase 1 적용(기본 모드 `on`).**
 
 - `query_endpoint`의 `vector_source` 콜백, pin 안 임베딩, 재시도 시 기억, `admit_query` 이동.
-- `skip` 경로: 빈 `ReaderResult`, provider wake·selector 생략, `search_not_needed`.
-- 6.2절 shadow 기준 충족 뒤 기본값을 `on`으로 올리는 별도 패치.
+- `skip` 경로: 빈 `ReaderResult`, provider wake·카드 Selector 생략, `search_not_needed`.
+- 사용자 전역 설정 `~/.config/memvane/search-need-settings.json`(`XDG_CONFIG_HOME` 지원, 기본값 `on`), 대시보드 **설정** 탭 `프롬프트 검색 게이트` 카드, `MEMVANE_SEARCH_NEED` 우선순위 적용(`shadow`는 관측 모드, `off`는 opt-out).
 
 **M2 — Phase 2.**
 

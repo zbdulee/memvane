@@ -22,7 +22,7 @@ NOTE = 'Field notes: the emerald heron nests beside the reed pond.\n'
 PROMPT = 'what marker does the heron protocol keep?'
 TOP_KEYS = {'route', 'linked', 'outcome', 'reason', 'generation', 'lexicalLists', 'semanticList',
             'fusedList', 'selectorResult', 'semanticStatus', 'vectorCoveredMembers',
-            'vectorEligibleMembers', 'fallbackReason', 'notes', 'timings'}
+            'vectorEligibleMembers', 'fallbackReason', 'searchNeed', 'notes', 'timings'}
 
 
 def tree_digest(root):
@@ -101,6 +101,10 @@ class QueryPlaygroundTests(FixtureCase):
             self.assertIsInstance(decision['picked'], bool)
         for key in ('vectorCoveredMembers', 'vectorEligibleMembers'):
             self.assertTrue(view[key] is None or type(view[key]) is int)
+        if view['searchNeed'] is not None:
+            self.assertEqual(set(view['searchNeed']), {
+                'mode', 'decision', 'rule', 'terms', 'span', 'atoms', 'hit', 'rare',
+                'truncated', 'probeMs', 'score'})
         self.assertTrue(all(isinstance(note, str) for note in view['notes']))
         self.assertTrue(all(type(value) in (int, float) for value in view['timings'].values()))
 
@@ -205,6 +209,7 @@ class QueryPlaygroundTests(FixtureCase):
             ({'prompt': PROMPT, 'timeoutMs': 15001}, 'timeoutMs_invalid'),
             ({'prompt': PROMPT, 'timeoutMs': 1000.0}, 'timeoutMs_invalid'),
             ({'prompt': PROMPT, 'timeoutMs': True}, 'timeoutMs_invalid'),
+            ({'prompt': PROMPT, 'searchNeed': 'bogus'}, 'searchNeed_invalid'),
             ({'prompt': PROMPT, 'extra': 1}, 'body_unknown_field'),
         )
         with mock.patch('memvane.recall.api.dry_run_recall', dry_run):
@@ -233,3 +238,24 @@ class QueryPlaygroundTests(FixtureCase):
         self.assert_schema(view)
         self.assertEqual((view['outcome'], view['reason']), ('refused', 'selected_product_unavailable'))
         self.assertEqual((view['fusedList'], view['selectorResult']['final']), ([], []))
+
+    def test_search_need_apply_skips_and_recall_item_carries_need_fields(self):
+        from memvane.ui import read_adapters
+        view = self.run_playground({'prompt': 'ok', 'searchNeed': 'apply'})
+        self.assert_schema(view)
+        self.assertEqual((view['outcome'], view['reason'], view['semanticStatus']),
+                         ('empty', 'search_not_needed', 'skipped'))
+        self.assertEqual(view['searchNeed']['mode'], 'apply')
+        self.assertEqual(view['searchNeed']['decision'], 'skip')
+        item = read_adapters._recall_item(self.id, {
+            'ts': '2026-01-01T00:00:00Z',
+            'event': 'recall',
+            'host': 'claude',
+            'outcome': 'empty',
+            'reason': 'search_not_needed',
+            'needMode': 'on',
+            'needDecision': 'skip',
+            'needRule': 'trivial_ack',
+        })
+        self.assertEqual((item['needMode'], item['needDecision'], item['needRule']),
+                         ('on', 'skip', 'trivial_ack'))
