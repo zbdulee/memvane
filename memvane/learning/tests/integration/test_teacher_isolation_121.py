@@ -15,7 +15,7 @@ from memvane.learning.context_learning import (claude_adapter, codex_adapter, ge
 from memvane.learning.tests.fake_teacher_cli_121 import TeacherFixture
 
 CLAUDE_GOLDEN = [
-    '-p', '--model', 'haiku', '--effort', 'low', '--safe-mode', '--tools', '',
+    '-p', '--model', 'haiku', '--effort', 'high', '--safe-mode', '--tools', '',
     '--disallowedTools', '*', '--disable-slash-commands', '--strict-mcp-config',
     '--mcp-config', '{"mcpServers":{}}', '--setting-sources', '',
     '--settings', isolation.CLAUDE_SETTINGS, '--system-prompt', general_teacher.INSTRUCTION_V2,
@@ -82,7 +82,8 @@ class Isolation(TeacherFixture):
         self.assertEqual(built[1:], CLAUDE_GOLDEN)
         built = teacher_hosts.build_argv('codex', '/x/codex', 'gpt-6-luna', general_teacher.INSTRUCTION_V2)
         self.assertEqual(built[1:], CODEX_GOLDEN)
-        self.assertEqual(codex_adapter.OVERRIDES, isolation.CODEX_OVERRIDES)
+        self.assertEqual(codex_adapter.overrides('high'), isolation.CODEX_OVERRIDES)
+        self.assertEqual(codex_adapter.overrides('low'), isolation.codex_overrides('low'))
         self.assertEqual(len(isolation.CODEX_OVERRIDES), 19)
         self.add('cl', host='claude', tag='c')
         self.add('cx', host='codex', tag='x')
@@ -100,7 +101,7 @@ class Isolation(TeacherFixture):
                                          model='haiku' if host == 'claude' else 'gpt-6-luna',
                                          system_prompt=general_teacher.INSTRUCTION_V2)
                 with mock.patch.object(teacher_hosts, 'build_argv',
-                                       side_effect=lambda h, exe, *a: [exe] + tail):
+                                       side_effect=lambda h, exe, *a, **kw: [exe] + tail):
                     result = self.run_pass()
                 self.assertEqual(result['hosts'][host], isolation.REASON)
                 self.assertEqual(self.runs(), 0)
@@ -147,7 +148,7 @@ class Isolation(TeacherFixture):
                       {'CLAUDE_CODE_MAX_RETRIES': '3'}, {'CODEX_HOME': '/tmp'}):
             with self.subTest(extra=extra):
                 with mock.patch.object(teacher_hosts, 'child_environment',
-                                       side_effect=lambda h, e: dict(base(h, e), **extra)):
+                                       side_effect=lambda h, e, **kw: dict(base(h, e, **kw), **extra)):
                     result = self.run_pass()
                 self.assertEqual(result['hosts']['claude'], isolation.REASON)
                 self.assertEqual(self.runs(), 0)
@@ -169,7 +170,13 @@ class Isolation(TeacherFixture):
         env = self.records('claude')[0]['env']
         self.assertEqual(env['HOME'], str(self.user))
         self.assertEqual(env['QMD_SANDBOX'], '1')
+        self.assertEqual(env['CLAUDE_CODE_EFFORT_LEVEL'], 'high')
+        self.assertEqual(env['CLAUDE_CODE_MAX_OUTPUT_TOKENS'], '8192')
         self.assertNotIn('CODEX_HOME', env)
+        with self.assertRaises(isolation.IsolationRefused):
+            isolation.check_env('claude', {**env, 'CLAUDE_CODE_MAX_OUTPUT_TOKENS': '1200'}, parent=self.environ)
+        with self.assertRaises(isolation.IsolationRefused):
+            isolation.check_env('claude', {**env, 'CLAUDE_CODE_EFFORT_LEVEL': 'low'}, parent=self.environ)
         record = self.records('claude')[0]
         self.assertEqual(record['entries'], [])
 
@@ -396,7 +403,7 @@ class Isolation(TeacherFixture):
             self.addCleanup(os.environ.pop, name, None)
         broken = CLAUDE_GOLDEN[:]
         broken.remove('--safe-mode')
-        with mock.patch.object(teacher_hosts, 'build_argv', side_effect=lambda h, exe, *a: [exe] + broken):
+        with mock.patch.object(teacher_hosts, 'build_argv', side_effect=lambda h, exe, *a, **kw: [exe] + broken):
             result = self.run_pass()
         self.assertEqual(result['hosts']['claude'], isolation.REASON)
         self.assertEqual(self.runs(), 0)

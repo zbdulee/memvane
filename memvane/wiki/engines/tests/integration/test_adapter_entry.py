@@ -266,3 +266,59 @@ def get_codex_model_ids(*, access_token, base_url):
         audit = next(json.loads(line) for line in result.stderr.splitlines() if line.startswith('{'))
         self.assertEqual(audit['command'], 'fake-codex')
         self.assertEqual(audit['executable'], str(fake.resolve()))
+
+    def test_concurrent_three_cli_catalog_discovery_succeeds_for_hermes(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from memvane.wiki.engines import api as engines
+
+        installed = self.tmp / 'hermes-install'
+        cli = installed / 'hermes_cli'
+        cli.mkdir(parents=True)
+        (cli / '__init__.py').touch()
+        (cli / 'config.py').write_text('def load_env(): pass\n', encoding='utf-8')
+        (cli / 'inventory.py').write_text(
+            'from types import SimpleNamespace\n'
+            'def load_picker_context(): return SimpleNamespace(current_provider="openai-codex", current_model="gpt-6-luna")\n'
+            'def build_models_payload(context, **kw): return {"providers": [{"slug": "openai-codex", "authenticated": True, "models": ["gpt-6-luna"]}]}\n',
+            encoding='utf-8',
+        )
+        fake = self.tmp / 'fake-slow-cli'
+        fake.write_text(
+            f"#!{sys.executable}\nimport json, sys, time\n"
+            "time.sleep(0.15)\n"
+            "if sys.argv[1:3] == ['debug', 'models']:\n"
+            "    print(json.dumps({'models': [{'slug': 'fixture-mini', 'display_name': 'Fixture Mini', 'visibility': 'list'}]}))\n"
+            "elif '--input-format' in sys.argv:\n"
+            "    req = json.loads(sys.stdin.readline())\n"
+            "    print(json.dumps({'type': 'control_response', 'response': {\n"
+            "        'request_id': req['request_id'], 'subtype': 'success',\n"
+            "        'response': {'models': [{'resolvedModel': 'fixture-mini', 'displayName': 'Fixture Mini'}]}}})\n"
+            "    )\n"
+            f"elif sys.argv[1:] == ['--version']: print('Install directory:', {str(installed)!r})\n"
+            f"elif sys.argv[1:] == ['--print-runtime-command']: print(json.dumps([{sys.executable!r}]))\n"
+            "else: sys.exit(1)\n",
+            encoding='utf-8',
+        )
+        fake.chmod(0o700)
+        env = {f'MEMVANE_EXTRACTOR_{name}_BIN': str(fake) for name in ('CODEX', 'CLAUDE', 'HERMES')}
+        with mock.patch.dict(os.environ, env):
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                results = dict(zip(('claude', 'codex', 'hermes'),
+                                   pool.map(engines.extractor_models, ('claude', 'codex', 'hermes'))))
+        for name in ('claude', 'codex', 'hermes'):
+            self.assertEqual(results[name]['status'], 'available', name)
+        self.assertEqual(results['hermes']['activeProvider'], 'openai-codex')
+
+    def test_resolve_bin_finds_hermes_in_home_local_bin_under_minimal_path(self):
+        from memvane.wiki.engines.extractors import lib
+
+        fake_home = self.tmp / 'home'
+        local_bin = fake_home / '.local' / 'bin'
+        local_bin.mkdir(parents=True)
+        hermes = local_bin / 'hermes'
+        hermes.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+        hermes.chmod(0o700)
+        with mock.patch.dict(os.environ, {'PATH': '/usr/bin:/bin'}, clear=False), \
+                mock.patch.object(Path, 'home', return_value=fake_home):
+            os.environ.pop('MEMVANE_EXTRACTOR_HERMES_BIN', None)
+            self.assertEqual(lib.resolve_bin('hermes', 'MEMVANE_EXTRACTOR_HERMES_BIN'), str(hermes))

@@ -15,13 +15,16 @@ import stat
 import time
 
 SCHEMA = 'memvane-teacher-model-tiers-v1'
-RELEASE = '1.1.7'
+RELEASE = '1.1.8'
 TIER = 1
+EFFORTS = ('low', 'medium', 'high', 'xhigh')
+DEFAULT_EFFORT = 'high'
 TIER1 = {
     'claude': {'request': 'haiku',                # value passed to --model
-               'ids': ('claude-haiku-5-5',)},     # exact ids the CLI may resolve to
+               'ids': ('claude-haiku-5-5',),      # exact ids the CLI may resolve to
+               'effort': DEFAULT_EFFORT},
     'codex': {'slugs': ('gpt-6-luna', 'gpt-5.6-luna'),  # preference order
-              'effort': 'low'},
+              'effort': DEFAULT_EFFORT},
 }
 CATALOG_NAME = 'models_cache.json'
 MAX_CATALOG_BYTES = 4 * 1024 * 1024
@@ -86,15 +89,16 @@ def _age_days(fetched_at, now):
     return max(0, int(age))
 
 
-def _codex_options(environ):
-    """Tier 1 choices exposed by the user's catalog with low effort."""
+def _codex_options(environ, *, effort=DEFAULT_EFFORT):
+    """Tier 1 choices exposed by the user's catalog supporting ``effort``."""
+    if not isinstance(effort, str) or effort not in EFFORTS:
+        raise ValueError(UNRESOLVED)
     try:
         value = _read_catalog(codex_home(environ) / CATALOG_NAME)
     except (OSError, ValueError, RecursionError) as exc:
         raise ValueError(UNRESOLVED) from exc
     if not isinstance(value, dict) or not isinstance(value.get('models'), list):
         raise ValueError(UNRESOLVED)
-    effort = TIER1['codex']['effort']
     offered = set()
     for model in value['models']:
         if not isinstance(model, dict) or model.get('visibility') != 'list':
@@ -108,22 +112,24 @@ def _codex_options(environ):
     return tuple(slug for slug in TIER1['codex']['slugs'] if slug in offered), value.get('fetched_at')
 
 
-def model_options(host, environ):
+def model_options(host, environ, *, effort=DEFAULT_EFFORT):
+    if not isinstance(effort, str) or effort not in EFFORTS:
+        return ()
     if host == 'claude':
         return (claude_request(),)
     if host != 'codex':
         return ()
     try:
-        return _codex_options(environ)[0]
+        return _codex_options(environ, effort=effort)[0]
     except ValueError:
         return ()
 
 
-def resolve_codex(environ, now=None, *, preferred=None) -> dict:
+def resolve_codex(environ, now=None, *, preferred=None, effort=DEFAULT_EFFORT) -> dict:
     """Resolve the selected tier model or the first eligible catalog choice."""
-    choices, fetched_at = _codex_options(environ)
+    choices, fetched_at = _codex_options(environ, effort=effort)
     if not choices or (preferred is not None and preferred not in choices):
         raise ValueError(UNRESOLVED)
     return {'host': 'codex', 'model': preferred or choices[0], 'tier': TIER,
-            'effort': TIER1['codex']['effort'],
+            'effort': effort,
             'catalogAgeDays': _age_days(fetched_at, time.time() if now is None else now)}

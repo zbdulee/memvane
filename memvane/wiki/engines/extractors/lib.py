@@ -391,6 +391,9 @@ def resolve_bin(name: str, env_override: str) -> str | None:
     bun = Path.home() / ".bun" / "bin"
     if bun.exists():
         extra.append(str(bun))
+    local_bin = Path.home() / ".local" / "bin"
+    if local_bin.exists():
+        extra.append(str(local_bin))
     # These locations help when the host shell omits a CLI, not when it has
     # already selected one. Prepending fnm silently selected an older Codex
     # instead of the user's working standalone installation on macOS.

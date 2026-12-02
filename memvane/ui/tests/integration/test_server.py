@@ -78,34 +78,49 @@ class SecurityTests(ServerCase):
     def test_teacher_model_settings_require_auth_and_only_offer_supported_choices(self):
         url = '/api/teacher-model-settings'
         save = url + '/model'
+        save_effort = url + '/effort'
         path = self.home / '.config/memvane/teacher-model-settings.json'
         cache = self.home / '.codex/models_cache.json'
         cache.parent.mkdir()
         cache.write_text(json.dumps({'models': [
             {'slug': slug, 'visibility': 'list', 'supported_reasoning_levels': [{'effort': effort}]}
-            for slug, effort in (('gpt-6-luna', 'low'), ('gpt-5.6-luna', 'high'), ('gpt-6-sol', 'low'))
+            for slug, effort in (('gpt-6-luna', 'high'), ('gpt-5.6-luna', 'low'), ('gpt-6-sol', 'high'))
         ]}))
         choice = {'host': 'codex', 'model': 'gpt-6-luna'}
         self.assertEqual(self.browser('GET', url)[0], 401)
         self.assertEqual(self.browser('POST', save, body=choice)[0], 401)
+        self.assertEqual(self.browser('POST', save_effort, body={'host': 'codex', 'effort': 'low'})[0], 401)
         cookie = self.login()
+        efforts = ['low', 'medium', 'high', 'xhigh']
         self.assertEqual(self.browser('GET', url, cookie=cookie)[2], {
-            'claude': {'model': None, 'options': ['haiku']},
-            'codex': {'model': None, 'options': ['gpt-6-luna']},
+            'claude': {'model': None, 'options': ['haiku'], 'effort': 'high', 'defaultEffort': 'high', 'effortOptions': efforts},
+            'codex': {'model': None, 'options': ['gpt-6-luna'], 'effort': 'high', 'defaultEffort': 'high', 'effortOptions': efforts},
         })
         self.assertFalse(path.exists())
         self.assertEqual(self.browser('POST', save, cookie=cookie,
                          body={**choice, 'model': 'gpt-5.6-luna'})[0], 400)
         self.assertEqual(self.browser('POST', save, cookie=cookie,
                          body={**choice, 'host': 'hermes'})[0], 400)
+        self.assertEqual(self.browser('POST', save_effort, cookie=cookie,
+                         body={'host': 'hermes', 'effort': 'low'})[0], 400)
+        self.assertEqual(self.browser('POST', save_effort, cookie=cookie,
+                         body={'host': 'codex', 'effort': 'max'})[0], 400)
+        self.assertEqual(self.browser('POST', save_effort, cookie=cookie,
+                         body={'host': 'codex', 'effort': ['low']})[0], 400)
+        self.assertEqual(self.browser('POST', save_effort, cookie=cookie,
+                         body={'host': 'codex', 'effort': 'low', 'extra': 1})[0], 400)
         self.assertEqual(self.browser('POST', save, cookie=cookie, body=choice)[2], choice)
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         self.assertEqual(self.browser('GET', url, cookie=cookie)[2]['codex']['model'], choice['model'])
         self.assertEqual(self.browser('POST', save, cookie=cookie,
                          body={'host': 'claude', 'model': 'haiku'})[0], 200)
-        self.assertEqual(json.loads(path.read_text()), {'claude': 'haiku', 'codex': 'gpt-6-luna'})
+        self.assertEqual(self.browser('POST', save_effort, cookie=cookie,
+                         body={'host': 'codex', 'effort': 'low'})[2],
+                         {'host': 'codex', 'effort': 'low', 'options': ['gpt-5.6-luna']})
+        self.assertEqual(json.loads(path.read_text()),
+                         {'claude': 'haiku', 'codex': 'gpt-6-luna', 'efforts': {'codex': 'low'}})
         self.assertEqual(self.browser('POST', save, cookie=cookie, body={**choice, 'model': None})[0], 200)
-        self.assertEqual(json.loads(path.read_text()), {'claude': 'haiku'})
+        self.assertEqual(json.loads(path.read_text()), {'claude': 'haiku', 'efforts': {'codex': 'low'}})
 
     @mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': '', 'MEMVANE_SEARCH_NEED': ''})
     def test_search_need_settings_are_authenticated_and_global(self):

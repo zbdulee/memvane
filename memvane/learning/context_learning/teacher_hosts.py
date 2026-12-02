@@ -64,11 +64,11 @@ class CallFailure(Exception):
         self.detail = detail
 
 
-def child_environment(host, environ):
+def child_environment(host, environ, *, effort=tiers.DEFAULT_EFFORT):
     env = codex_adapter.child_environment(environ)
     if host == 'claude':
         env.pop('CODEX_HOME', None)
-        env.update(isolation.CLAUDE_ENV_FIXED)
+        env.update(isolation.claude_env_fixed(effort))
     return env
 
 
@@ -109,13 +109,13 @@ def _scan_path(host, env, project=None):
     return None, refused
 
 
-def build_argv(host, executable, model, system_prompt):
+def build_argv(host, executable, model, system_prompt, *, effort=tiers.DEFAULT_EFFORT):
     if host == 'claude':
         args = claude_adapter.argv(disabled_plugin_ids=isolation.CLAUDE_BUILTIN_PLUGINS,
-                                   model=model, system_prompt=system_prompt,
+                                   model=model, effort=effort, system_prompt=system_prompt,
                                    input_format='stream-json')
     else:
-        args = codex_adapter.argv(model=model)
+        args = codex_adapter.argv(model=model, effort=effort)
     args[0] = executable
     return args
 
@@ -164,17 +164,18 @@ def prepare(host, *, project, environ, system_prompt, read_quota=None):
         # The worker did not get the session's redirected CODEX_HOME; calling with
         # ~/.codex could reach another account, so only the Codex host rests.
         return {'ready': False, 'reason': CODEX_HOME_REDIRECTED}
-    env = child_environment(host, environ)
+    effort = teacher_model_settings.preferred_effort(host, environ)
+    env = child_environment(host, environ, effort=effort)
     executable, refused = _scan_path(host, env, project)
     if executable is None:
         # Acceptance is unchanged; only the notice tells a refused CLI from a missing one.
         return {'ready': False, 'reason': UNSAFE_PATH if refused else UNAVAILABLE}
     result = {'ready': True, 'host': host, 'executable': executable, 'tier': tiers.TIER,
-              'env': env}
+              'effort': effort, 'env': env}
     preferred = teacher_model_settings.preferred_model(host, environ)
     if host == 'codex':
         try:
-            resolved = tiers.resolve_codex(env, preferred=preferred)
+            resolved = tiers.resolve_codex(env, preferred=preferred, effort=effort)
         except ValueError:
             return {'ready': False, 'reason': tiers.UNRESOLVED}
         result.update(model=resolved['model'], catalogAgeDays=resolved['catalogAgeDays'],
@@ -183,8 +184,8 @@ def prepare(host, *, project, environ, system_prompt, read_quota=None):
         result.update(model=preferred or tiers.claude_request(), modelReported=True)
     folder = _new_folder()
     try:
-        isolation.assert_isolated(host, build_argv(host, executable, result['model'], system_prompt),
-                                  env, folder, model=result['model'],
+        isolation.assert_isolated(host, build_argv(host, executable, result['model'], system_prompt, effort=effort),
+                                  env, folder, model=result['model'], effort=effort,
                                   system_prompt=system_prompt, parent=environ, project=project)
     except isolation.IsolationRefused as exc:
         return {'ready': False, 'reason': isolation.REASON, 'detail': exc.detail}
@@ -208,10 +209,11 @@ def call_plan(prepared, *, system_prompt, environ, project):
     """A fresh empty folder plus argv/env, checked again right before reservation."""
     folder = _new_folder()
     host = prepared['host']
+    effort = prepared.get('effort', tiers.DEFAULT_EFFORT)
     try:
-        args = build_argv(host, prepared['executable'], prepared['model'], system_prompt)
+        args = build_argv(host, prepared['executable'], prepared['model'], system_prompt, effort=effort)
         isolation.assert_isolated(host, args, prepared['env'], folder, model=prepared['model'],
-                                  system_prompt=system_prompt, parent=environ, project=project)
+                                  effort=effort, system_prompt=system_prompt, parent=environ, project=project)
     except isolation.IsolationRefused:
         _remove_folder(folder)
         raise
@@ -219,7 +221,7 @@ def call_plan(prepared, *, system_prompt, environ, project):
         _remove_folder(folder)
         raise isolation.IsolationRefused('argv_unbuildable') from exc
     return {'host': host, 'argv': args, 'env': dict(prepared['env']), 'cwd': folder,
-            'model': prepared['model']}
+            'model': prepared['model'], 'effort': effort}
 
 
 def release(plan):

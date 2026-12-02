@@ -23,10 +23,14 @@ CLAUDE_SETTINGS = ('{"disableAllHooks":true,"enabledPlugins":{'
                    '"cc-plugin-plugin-authoring@builtin":false,'
                    '"cc-plugin-privacy@builtin":false,'
                    '"cc-plugin-telemetry@builtin":false}}')
-# flag -> exact value (None: a flag without a value). '--model' and
+EFFORTS = frozenset({'low', 'medium', 'high', 'xhigh'})
+DEFAULT_EFFORT = 'high'
+CLAUDE_MAX_OUTPUT_TOKENS = '8192'
+
+# flag -> exact value (None: a flag without a value). '--model', '--effort' and
 # '--system-prompt' are compared with the caller's expected values.
 CLAUDE_REQUIRED = {
-    '-p': None, '--model': None, '--effort': 'low', '--safe-mode': None,
+    '-p': None, '--model': None, '--effort': None, '--safe-mode': None,
     '--tools': '', '--disallowedTools': '*', '--disable-slash-commands': None,
     '--strict-mcp-config': None, '--mcp-config': '{"mcpServers":{}}',
     '--setting-sources': '', '--settings': CLAUDE_SETTINGS, '--system-prompt': None,
@@ -41,8 +45,8 @@ CLAUDE_VALUE_FLAGS = frozenset({'--model', '--effort', '--tools', '--disallowedT
 CLAUDE_FORBIDDEN = ('--add-dir', '--plugin-dir', '--agents', '--append-system-prompt',
                     '--chrome', '--resume', '--continue', '--bare', '-r', '-c')
 
-CODEX_OVERRIDES = (
-    'model_reasoning_effort="low"', 'approval_policy="never"', 'project_doc_max_bytes=0',
+CODEX_BASE_OVERRIDES = (
+    'approval_policy="never"', 'project_doc_max_bytes=0',
     'web_search="disabled"', 'features.plugins=false', 'features.apps=false',
     'features.browser_use=false', 'features.in_app_browser=false',
     'features.computer_use=false', 'features.shell_tool=false', 'features.multi_agent=false',
@@ -51,6 +55,19 @@ CODEX_OVERRIDES = (
     'features.goals=false', 'model_provider="openai"',
     'suppress_unstable_features_warning=true', 'skills.include_instructions=false',
 )
+
+
+def _valid_effort(effort):
+    if not isinstance(effort, str) or effort not in EFFORTS:
+        raise IsolationRefused('effort_invalid')
+    return effort
+
+
+def codex_overrides(effort=DEFAULT_EFFORT):
+    return (f'model_reasoning_effort="{_valid_effort(effort)}"', *CODEX_BASE_OVERRIDES)
+
+
+CODEX_OVERRIDES = codex_overrides(DEFAULT_EFFORT)
 CODEX_REQUIRED = {
     '--ignore-user-config': None, '--ignore-rules': None, '--ephemeral': None,
     '--skip-git-repo-check': None, '--sandbox': 'read-only', '--json': None,
@@ -61,8 +78,18 @@ CODEX_FORBIDDEN = ('--add-dir', '-C', '--cd', '--trust', '--profile', '-p', '--o
                    '--image', '-i', '--worktree', '--enable', '--full-auto', '--yolo')
 
 ENV_BASE = frozenset({'HOME', 'PATH', 'TMPDIR', 'LANG', 'USER', 'LOGNAME', 'QMD_SANDBOX'})
-CLAUDE_ENV_FIXED = {'CLAUDE_CODE_EFFORT_LEVEL': 'low', 'CLAUDE_CODE_MAX_OUTPUT_TOKENS': '1200',
-                    'CLAUDE_CODE_MAX_RETRIES': '0', 'CLAUDE_CODE_AUTO_CONNECT_IDE': '0'}
+
+
+def claude_env_fixed(effort=DEFAULT_EFFORT):
+    return {
+        'CLAUDE_CODE_EFFORT_LEVEL': _valid_effort(effort),
+        'CLAUDE_CODE_MAX_OUTPUT_TOKENS': CLAUDE_MAX_OUTPUT_TOKENS,
+        'CLAUDE_CODE_MAX_RETRIES': '0',
+        'CLAUDE_CODE_AUTO_CONNECT_IDE': '0',
+    }
+
+
+CLAUDE_ENV_FIXED = claude_env_fixed(DEFAULT_EFFORT)
 FOLDER_MARKERS = ('.git', 'CLAUDE.md', 'AGENTS.md', '.claude', '.codex', '.mcp.json')
 
 
@@ -116,15 +143,16 @@ def _check_required(pairs, required, expected):
             raise IsolationRefused('argv_value:' + flag)
 
 
-def check_argv(host, argv, *, model, system_prompt=None):
+def check_argv(host, argv, *, model, effort=DEFAULT_EFFORT, system_prompt=None):
     if not isinstance(argv, (list, tuple)) or len(argv) < 2:
         raise IsolationRefused('argv_invalid')
+    effort = _valid_effort(effort)
     if host == 'claude':
         if not isinstance(system_prompt, str) or not system_prompt:
             raise IsolationRefused('argv_system_prompt_unknown')
         pairs = _pairs(list(argv[1:]), CLAUDE_VALUE_FLAGS, CLAUDE_FORBIDDEN)
         _check_required(pairs, CLAUDE_REQUIRED,
-                        {'--model': model, '--system-prompt': system_prompt})
+                        {'--model': model, '--effort': effort, '--system-prompt': system_prompt})
         return
     if host != 'codex':
         raise IsolationRefused('host_unknown')
@@ -140,23 +168,26 @@ def check_argv(host, argv, *, model, system_prompt=None):
     overrides = [value for flag, value in pairs if flag == '-c']
     if len(overrides) != len(set(overrides)):
         raise IsolationRefused('argv_repeated:-c')
-    for override in CODEX_OVERRIDES:
+    expected_overrides = codex_overrides(effort)
+    for override in expected_overrides:
         if override not in overrides:
             raise IsolationRefused('argv_missing:-c ' + override.split('=', 1)[0])
-    if len(overrides) != len(CODEX_OVERRIDES):
+    if len(overrides) != len(expected_overrides):
         raise IsolationRefused('argv_unexpected:-c')
 
 
-def check_env(host, env, *, parent=None):
+def check_env(host, env, *, effort=DEFAULT_EFFORT, parent=None):
     if not isinstance(env, dict) or any(not isinstance(k, str) or not isinstance(v, str)
                                         for k, v in env.items()):
         raise IsolationRefused('env_invalid')
+    effort = _valid_effort(effort)
     allowed = set(ENV_BASE)
     if host == 'codex':
         allowed.add('CODEX_HOME')
     elif host == 'claude':
-        allowed.update(CLAUDE_ENV_FIXED)
-        for key, value in CLAUDE_ENV_FIXED.items():
+        fixed = claude_env_fixed(effort)
+        allowed.update(fixed)
+        for key, value in fixed.items():
             if env.get(key) != value:
                 raise IsolationRefused('env_value:' + key)
     extra = sorted(set(env) - allowed)
@@ -211,10 +242,10 @@ def check_executable(path, *, project=None):
             raise IsolationRefused('executable_in_project')
 
 
-def assert_isolated(host, argv, env, cwd, *, model, system_prompt=None, parent=None,
-                    project=None):
+def assert_isolated(host, argv, env, cwd, *, model, effort=DEFAULT_EFFORT, system_prompt=None,
+                    parent=None, project=None):
     """Raise IsolationRefused unless every launch condition holds; start nothing."""
-    check_argv(host, argv, model=model, system_prompt=system_prompt)
+    check_argv(host, argv, model=model, effort=effort, system_prompt=system_prompt)
     check_executable(argv[0], project=project)
-    check_env(host, env, parent=parent)
+    check_env(host, env, effort=effort, parent=parent)
     check_cwd(cwd)

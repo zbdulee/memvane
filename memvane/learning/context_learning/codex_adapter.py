@@ -33,8 +33,9 @@ def _provider_failure(event, fallback):
     return fallback
 
 
-OVERRIDES = (
-    'model_reasoning_effort="low"', 'approval_policy="never"',
+EFFORTS = ('low', 'medium', 'high', 'xhigh')
+BASE_OVERRIDES = (
+    'approval_policy="never"',
     'project_doc_max_bytes=0', 'web_search="disabled"',
     'features.plugins=false', 'features.apps=false',
     'features.browser_use=false', 'features.in_app_browser=false',
@@ -47,15 +48,24 @@ OVERRIDES = (
     # Skills may still exist and an explicit invocation may load one.
     'skills.include_instructions=false',
 )
+
+
+def overrides(effort='low'):
+    if not isinstance(effort, str) or effort not in EFFORTS:
+        raise ValueError('invalid_effort')
+    return (f'model_reasoning_effort="{effort}"', *BASE_OVERRIDES)
+
+
+OVERRIDES = overrides('low')
 FLAGS = ('exec', '--ignore-user-config', '--ignore-rules', '--ephemeral',
          '--skip-git-repo-check', '--sandbox', 'read-only', '--json', '--color', 'never')
 
 
-def argv(*, model=MODEL):
+def argv(*, model=MODEL, effort='low'):
     if not isinstance(model, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}', model):
         raise ValueError('invalid_model')
     result = ['codex', *FLAGS, '--model', model]
-    for override in OVERRIDES:
+    for override in overrides(effort):
         result.extend(('-c', override))
     return result + ['-']
 

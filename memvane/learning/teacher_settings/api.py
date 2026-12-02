@@ -15,6 +15,7 @@ NAME = 'teacher-model-settings.json'
 HOSTS = ('claude', 'codex')
 INVALID = 'teacher_model_invalid'
 UNAVAILABLE = 'teacher_model_unavailable'
+EFFORT_INVALID = 'teacher_effort_invalid'
 
 
 def _environment(home):
@@ -61,25 +62,46 @@ def _preferred(host, models):
     return value if _valid(host, value) else None
 
 
+def _valid_effort(effort):
+    return isinstance(effort, str) and effort in tiers.EFFORTS
+
+
+def _preferred_effort(host, data):
+    efforts = data.get('efforts') if isinstance(data.get('efforts'), dict) else {}
+    value = efforts.get(host)
+    return value if _valid_effort(value) else tiers.DEFAULT_EFFORT
+
+
 def preferred_model(host, environ):
     return _preferred(host, _models(environ))
+
+
+def preferred_effort(host, environ):
+    return _preferred_effort(host, _models(environ)) if host in HOSTS else tiers.DEFAULT_EFFORT
 
 
 def settings(*, home=None):
     environ = _environment(home)
     models = _models(environ)
-    return {
-        host: {'model': _preferred(host, models),
-               'options': list(tiers.model_options(host, environ))}
-        for host in HOSTS
-    }
+    result = {}
+    for host in HOSTS:
+        effort = _preferred_effort(host, models)
+        result[host] = {
+            'model': _preferred(host, models),
+            'options': list(tiers.model_options(host, environ, effort=effort)),
+            'effort': effort,
+            'defaultEffort': tiers.DEFAULT_EFFORT,
+            'effortOptions': list(tiers.EFFORTS),
+        }
+    return result
 
 
 def set_model(host, model, *, home=None):
-    if host not in HOSTS or (model is not None and not _valid(host, model)):
+    if not isinstance(host, str) or host not in HOSTS or (model is not None and not _valid(host, model)):
         raise ValueError(INVALID)
     environ = _environment(home)
-    if model is not None and model not in tiers.model_options(host, environ):
+    effort = _preferred_effort(host, _models(environ))
+    if model is not None and model not in tiers.model_options(host, environ, effort=effort):
         raise ValueError(UNAVAILABLE)
     path = _path(environ, create=True)
     lock = private_lock(path.with_name('.teacher-model-settings.lock'))
@@ -99,3 +121,26 @@ def set_model(host, model, *, home=None):
     finally:
         os.close(lock)
     return model
+
+
+def set_effort(host, effort, *, home=None):
+    if not isinstance(host, str) or host not in HOSTS or not _valid_effort(effort):
+        raise ValueError(EFFORT_INVALID)
+    environ = _environment(home)
+    path = _path(environ, create=True)
+    lock = private_lock(path.with_name('.teacher-model-settings.lock'))
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            previous = _read(path)
+        except FileNotFoundError:
+            previous = {}
+        value = previous.copy()
+        efforts = dict(previous.get('efforts')) if isinstance(previous.get('efforts'), dict) else {}
+        efforts[host] = effort
+        value['efforts'] = efforts
+        if value != previous:
+            atomic_json(path, value)
+    finally:
+        os.close(lock)
+    return effort

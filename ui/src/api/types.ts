@@ -116,7 +116,15 @@ export interface MainCheckoutNode extends CheckoutNodeBase {
 export type WikiExtractorCli = 'claude' | 'codex' | 'hermes';
 export type WikiExtractorCliChoice = 'host' | WikiExtractorCli;
 export type TeacherModelHost = 'claude' | 'codex';
-export type TeacherModelSettings = Record<TeacherModelHost, {model: string | null; options: string[]}>;
+export type TeacherEffort = WikiExtractorEffort;
+export interface TeacherHostSettings {
+  model: string | null;
+  options: string[];
+  effort: TeacherEffort;
+  defaultEffort: TeacherEffort;
+  effortOptions: TeacherEffort[];
+}
+export type TeacherModelSettings = Record<TeacherModelHost, TeacherHostSettings>;
 export type SearchNeedGlobalMode = 'on' | 'shadow' | 'off';
 
 export interface SearchNeedSettings {

@@ -20,6 +20,7 @@ import type {
   SelectorModels,
   SessionMeta,
   TargetId,
+  TeacherEffort,
   TeacherModelHost,
   TeacherModelSettings,
   UiPreferences,
@@ -191,6 +192,11 @@ export function getTeacherModelSettings(signal: AbortSignal): Promise<TeacherMod
 
 export function setTeacherModel(host: TeacherModelHost, model: string | null): Promise<{model: string | null}> {
   return postJson('/api/teacher-model-settings/model', {host, model});
+}
+
+export function setTeacherEffort(host: TeacherModelHost, effort: TeacherEffort):
+  Promise<{host: TeacherModelHost; effort: TeacherEffort; options: string[]}> {
+  return postJson('/api/teacher-model-settings/effort', {host, effort});
 }
 
 export function getSearchNeedSettings(signal: AbortSignal): Promise<SearchNeedSettings> {

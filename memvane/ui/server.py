@@ -224,6 +224,7 @@ ROUTES = (
     ('POST', re.compile(r'/api/search-need-settings/mode'), 'put_search_need_mode'),
     ('GET', re.compile(r'/api/teacher-model-settings'), 'teacher_model_settings'),
     ('POST', re.compile(r'/api/teacher-model-settings/model'), 'put_teacher_model'),
+    ('POST', re.compile(r'/api/teacher-model-settings/effort'), 'put_teacher_effort'),
     ('POST', re.compile(r'/api/wiki-extractor-settings/cli'), 'put_wiki_extractor_cli'),
     ('GET', re.compile(r'/api/wiki-extractor-settings/models'), 'wiki_extractor_models'),
     ('POST', re.compile(r'/api/wiki-extractor-settings/model'), 'put_wiki_extractor_model'),
@@ -431,6 +432,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _put_teacher_model(self, query):
         return settings_handlers.put_teacher_model(self, query)
+
+    def _put_teacher_effort(self, query):
+        return settings_handlers.put_teacher_effort(self, query)
 
     def _put_wiki_extractor_cli(self, query):
         return settings_handlers.put_wiki_extractor_cli(self, query)
