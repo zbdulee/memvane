@@ -23,6 +23,7 @@ import type {
   WakeResources,
   WikiCardDetail,
   WikiExtractorCli,
+  WikiExtractorCliSetting,
   WikiExtractorEffortSetting,
   WikiExtractorModelCatalog,
   WikiExtractorModelSetting,
@@ -189,8 +190,8 @@ export function setTeacherModel(host: TeacherModelHost, model: string | null): P
   return postJson('/api/teacher-model-settings/model', {host, model});
 }
 
-export function setWikiExtractorCli(cli: WikiExtractorSettings['cli']): Promise<{cli: WikiExtractorSettings['cli']}> {
-  return postJson('/api/wiki-extractor-settings/cli', {cli});
+export function setWikiExtractorCli(change: WikiExtractorCliSetting): Promise<WikiExtractorCliSetting> {
+  return postJson('/api/wiki-extractor-settings/cli', change);
 }
 
 export function getWikiExtractorModels(cli: WikiExtractorCli, signal: AbortSignal): Promise<WikiExtractorModelCatalog> {

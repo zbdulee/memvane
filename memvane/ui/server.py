@@ -449,13 +449,15 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body()
         if body is None:
             return None
-        if query or set(body) != {'cli'} or body['cli'] not in engine_types.CLI_CHOICES:
+        if query or set(body) - {'phase'} != {'cli'} or body['cli'] not in engine_types.CLI_CHOICES:
             return self._error(400, 'extractor_cli_invalid')
+        if 'phase' in body and body['phase'] not in engine_types.EFFORT_PHASES:
+            return self._error(400, 'extractor_cli_phase_invalid')
         try:
-            cli = engines.set_extractor_cli(body['cli'], home=self.app.home)
+            engines.set_extractor_cli(**body, home=self.app.home)
         except (OSError, ValueError, RecursionError):
             return self._error(409, 'extractor_settings_unavailable')
-        return self._json(200, {'cli': cli})
+        return self._json(200, body)
 
     def _wiki_extractor_models(self, query):
         from memvane.wiki.engines import api as engines, types as engine_types

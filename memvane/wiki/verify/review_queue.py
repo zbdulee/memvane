@@ -182,15 +182,14 @@ def _fresh(root: Path, config: dict, revisions: list) -> bool:
 
 
 def _resolvable(config: dict):
-    """``engine -> bool``: the verifier can call this producing engine (``plan_verify_attempts``)."""
+    """Check verifier availability for a row with a recorded host."""
     from memvane.wiki.engines import api as engines
+    from memvane.wiki.verify.wiki_verify_worker import plan_verify_attempts, verify_cfg_of
     compile_cfg = config.get('compile') if isinstance(config.get('compile'), dict) else {}
-    builtins = []
-    for block in (compile_cfg.get('extractor'), compile_cfg.get('verify')):
-        if isinstance(block, dict) and isinstance(block.get('builtins'), list):
-            builtins += [e for e in block['builtins'] if isinstance(e, str) and e]
-    return lambda engine: (isinstance(engine, str) and engine != settings_types.UNKNOWN_ENGINE
-                           and engines.resolve_extractor_argv(compile_cfg, engine, builtins=builtins) is not None)
+    vcfg = verify_cfg_of(compile_cfg)
+    cli = engines.extractor_settings()['phaseClis']['verify']
+    return lambda engine: (isinstance(engine, str) and engine and engine != settings_types.UNKNOWN_ENGINE
+                           and bool(plan_verify_attempts(compile_cfg, vcfg, engine, cli=cli)[0]))
 
 
 def v1_reviews(root: Path, config: dict):
@@ -248,8 +247,7 @@ def reload_payloads(root: Path, config: dict) -> tuple[list[dict], dict]:
     The producing engine is the latest one a verify row of that target names, else the
     project's only engine; with neither the payload's ``engine`` is None. The ledger
     transaction (``pipeline.reload_reviews``) drops the payloads whose bytes something already
-    settles, then leaves a None-engine card alone as ``engineUnknown``: the verifier never
-    reviews with another engine, and an unresolvable row would stay queued every pass.
+    settles, then leaves a None-engine card alone as ``engineUnknown``.
     """
     root = Path(root)
     wiki = _wiki_dir(root, config)

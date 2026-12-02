@@ -23,6 +23,19 @@ from memvane.wiki.verify.tests.support import (
 
 
 class Pass(VerifyCase):
+    @mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': ''})
+    def test_configured_verify_cli_checks_cards_from_another_host(self):
+        self.setup(engine='claude')
+        engines.set_extractor_cli('codex', phase='verify', home=self.home)
+        fake = self.fake()
+        self.assertEqual(self.run_verify()['processed'], 1)
+        self.assertEqual([call['argv'] for call in fake.calls], [engines.builtin_adapter_argv('codex')])
+        self.assertRegex(self.frontmatter(), r'(?m)^verifiedBy: "?codex"?$')
+        self.assertRegex(self.frontmatter(), r'(?m)^verifiedMode: "?cross-engine"?$')
+        row = self.log()[0]
+        self.assertEqual((row['producedBy'], row['engine'], row['verifiedMode']),
+                         ('claude', 'codex', 'cross-engine'))
+
     def test_pass_stamps_verified_with_its_proof_fields_and_empties_the_queue(self):
         self.setup()
         fake = self.fake()

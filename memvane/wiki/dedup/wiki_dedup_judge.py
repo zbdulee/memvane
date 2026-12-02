@@ -96,11 +96,6 @@ def _int(value, fallback: int) -> int:
         return fallback
 
 
-# 판정 엔진 정책. 판정은 신규 후보를 만든 엔진 하나가 한다(교차 엔진 선택지는 settings로
-# 고를 수 없다). 진단 행의 `crossEngine` 필드는 이 값을 그대로 남긴다.
-CROSS_ENGINE_POLICY = "off"
-
-
 def diagnostics(info: dict) -> dict:
     """판정이 안 나왔거나 degrade가 일어난 사실을 남길 최소 필드(없으면 빈 dict).
 
@@ -140,32 +135,23 @@ def set_cooldown(root: Path, seconds: int) -> bool:
 
 
 def plan_judge_attempts(
-    compile_cfg: dict, producing: str = "", cooled=()
+    compile_cfg: dict, producing: str = "", cooled=(), *, cli: str = "host"
 ) -> tuple[list[dict], str, str]:
-    """Judge attempt → ([{engine, argv, mode, key}], crossEngine policy, empty reason).
-
-    The producing engine of the new candidate judges it (`mode: self`). The producer is
-    a fact the worker assigns from the queue job, never model output. An unknown or
-    unresolvable producer has no attempt (`producing_engine_unavailable`); another
-    installed CLI is not paid instead.
-
-    `cooled` are cooldown keys whose last PAID call failed; a cooled producer yields
-    `engines_cooling`, which callers map onto `transient`.
-    """
+    """Resolve the configured judge or the recorded host to one attempt."""
     from memvane.wiki.engines import api as wcw
 
-    # `extractor.argv`(모든 엔진 공용 단일 argv)·`extractor.default`(엔진 무관 폴백)는
-    # 스키마에 없다 — 모든 argv는 이름 있는 엔진에서 온다.
-    primary = None
-    if producing and producing != settings_types.UNKNOWN_ENGINE:
-        primary = wcw.resolve_extractor_argv(compile_cfg, producing)
+    engine = producing if cli == "host" else cli
+    policy = "off" if cli == "host" else "configured"
+    primary = wcw.resolve_extractor_argv(compile_cfg, engine)
     if primary is None:
-        return [], CROSS_ENGINE_POLICY, "producing_engine_unavailable"
-    if producing in set(cooled):
-        return [], CROSS_ENGINE_POLICY, "engines_cooling"
-    return ([{"engine": producing, "argv": primary,
-              "mode": settings_types.VERIFIED_MODE_SELF, "key": producing}],
-            CROSS_ENGINE_POLICY, "")
+        reason = "producing_engine_unavailable" if cli == "host" else "extractor_unavailable"
+        return [], policy, reason
+    if engine in cooled:
+        return [], policy, "engines_cooling"
+    mode = settings_types.VERIFIED_MODE_UNKNOWN
+    if producing and producing != settings_types.UNKNOWN_ENGINE:
+        mode = settings_types.VERIFIED_MODE_SELF if engine == producing else settings_types.VERIFIED_MODE_CROSS
+    return [{"engine": engine, "argv": primary, "mode": mode, "key": engine}], policy, ""
 
 
 def is_available(compile_cfg: dict, engine: str = "") -> bool:
@@ -178,7 +164,9 @@ def is_available(compile_cfg: dict, engine: str = "") -> bool:
     """
     if not is_enabled(compile_cfg):
         return False
-    attempts, _, _ = plan_judge_attempts(compile_cfg, engine)
+    from memvane.wiki.engines import api as wcw
+    cli = wcw.extractor_settings()["phaseClis"]["semanticDedup"]
+    attempts, _, _ = plan_judge_attempts(compile_cfg, engine, cli=cli)
     return bool(attempts)
 
 
@@ -192,7 +180,7 @@ def judge_pair(
     """Ask the host CLI whether two card bodies record the same fact.
 
     page_a/page_b: {"path": <display path>, "content": <full card text>}
-    `engine` is the PRODUCING engine of page_a (write-time gate); that engine judges.
+    `engine` is the producing CLI at write time, or the CLI considered by the scan.
 
     Returns (verdict_or_None, info) where info carries `outcome`, `engine` (who judged),
     `mode` (self / cross-engine / unknown), `producedBy`, `reason`, and the judge's
@@ -214,7 +202,8 @@ def judge_pair(
     producing = engine if isinstance(engine, str) else ""
     from memvane.wiki.pipeline import api as pipeline
     cooled = pipeline.cooling_keys(root, 'dedup_judge_engine')
-    attempts, mode, empty_reason = plan_judge_attempts(compile_cfg, producing, cooled)
+    cli = wcw.extractor_settings()["phaseClis"]["semanticDedup"]
+    attempts, mode, empty_reason = plan_judge_attempts(compile_cfg, producing, cooled, cli=cli)
     provenance = {
         "engine": "", "mode": settings_types.VERIFIED_MODE_UNKNOWN, "producedBy": producing,
         "crossEngine": mode, "enginesAttempted": [], "enginesCooling": sorted(cooled),

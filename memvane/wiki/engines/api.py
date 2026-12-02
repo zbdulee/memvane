@@ -42,9 +42,9 @@ def extractor_settings(*, home=None):
     return settings(home=home)
 
 
-def set_extractor_cli(cli, *, home=None):
+def set_extractor_cli(cli, *, phase=None, home=None):
     from memvane.wiki.engines.user_settings import set_cli
-    return set_cli(cli, home=home)
+    return set_cli(cli, phase=phase, home=home)
 
 
 

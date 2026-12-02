@@ -672,7 +672,7 @@ def generation_engine_order(engine):
 def _configured_generation_engine(job, frozen, continuing):
     if continuing:
         return frozen.state['engine']
-    cli = engines_api.extractor_settings()["cli"]
+    cli = engines_api.extractor_settings()["phaseClis"]["generation"]
     return job.get("engine", settings_types.UNKNOWN_ENGINE) if cli == "host" else cli
 
 

@@ -69,6 +69,10 @@ def settings(*, home=None, request=None):
     raw, exists = _load(home)
     raw = _object(raw)
     cli = raw.get("cli")
+    cli = cli if cli in CLI_CHOICES else "host"
+    cli_overrides = {phase: selected for phase, selected in _object(raw.get("phaseClis")).items()
+                     if phase in EFFORT_PHASES and selected in CLI_CHOICES}
+    phase_clis = {"generation": cli, "verify": "host", "semanticDedup": "host", **cli_overrides}
     models = _object(raw.get("models"))
     phase_models = _object(raw.get("phaseModels"))
     efforts = _object(raw.get("reasoningEffort"))
@@ -83,7 +87,8 @@ def settings(*, home=None, request=None):
             phase: _effort(overrides.get(phase), request, engine, phase)
             for phase in EFFORT_PHASES
         }
-    return {"cli": cli if cli in CLI_CHOICES else "host", "models": model_settings,
+    return {"cli": cli, "phaseClis": phase_clis, "models": model_settings,
+            "backgroundDedupCli": cli_overrides.get("semanticDedup", cli),
             "phaseModels": {
                 engine: {phase: model for phase, model in _object(phase_models.get(engine)).items()
                          if phase in EFFORT_PHASES and valid_model(engine, model)}
@@ -134,12 +139,17 @@ def _update(home):
             atomic_json(path, value)
 
 
-def set_cli(cli, *, home=None):
-    """Write one field without replacing model or effort preferences."""
+def set_cli(cli, *, phase=None, home=None):
+    """Set the common CLI or one phase override."""
     if cli not in CLI_CHOICES:
         raise ValueError("extractor_cli_invalid")
+    if phase is not None and phase not in EFFORT_PHASES:
+        raise ValueError("extractor_cli_phase_invalid")
     with _update(home) as value:
-        value["cli"] = cli
+        if phase is None:
+            value["cli"] = cli
+        else:
+            value["phaseClis"] = {**_object(value.get("phaseClis")), phase: cli}
     return cli
 
 

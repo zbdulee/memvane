@@ -203,6 +203,19 @@ tr.dormant-row td { color: var(--text-muted); }
 .selector-model-choice select { max-width: 100%; min-width: 0; }
 .setting-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
 .setting-row label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.wiki-settings-table { table-layout: fixed; min-width: 500px; margin-top: 6px; }
+.wiki-settings-table thead th:first-child { width: 82px; }
+.wiki-settings-table thead th:nth-child(2) { width: 162px; }
+.wiki-settings-table thead th:last-child { width: 86px; }
+.wiki-settings-table tbody th { font-size: 12px; color: var(--text-primary); }
+.wiki-settings-table tbody th, .wiki-settings-table td { vertical-align: top; }
+.wiki-settings-table tbody th { padding-top: 12px; }
+.wiki-settings-control { display: grid; justify-items: start; gap: 5px; }
+.wiki-settings-control select, .wiki-settings-common select { max-width: 100%; min-width: 0; }
+.wiki-settings-control label { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.wiki-settings-common { margin-top: 10px; }
+.wiki-settings-common summary { width: fit-content; cursor: pointer; }
+.wiki-settings-common .setting-row { margin-top: 8px; }
 .kpi-value { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
 .kpi-unit { font-size: 13px; font-weight: 500; color: var(--text-secondary); }
 .kpi-foot { font-size: 11px; color: var(--text-muted); margin-top: 5px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }

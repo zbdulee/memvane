@@ -35,11 +35,11 @@
 
 ### 위키 모델과 effort
 
-대시보드 상단의 **설정**에서 모든 프로젝트에 적용하는 위키 실행 CLI와 모델을 선택할 수 있습니다. **설정할 CLI**를 고르면 생성·검수·중복 검토의 모델과 effort를 각각 설정할 수 있습니다. 단계별 모델은 `phaseModels`에 저장합니다. 단계를 공통 모델로 두면 해당 CLI의 `models` 값이나 CLI 기본값을 따릅니다. 값은 `~/.config/memvane/extractor-settings.json`에 저장합니다. `XDG_CONFIG_HOME`이 절대 경로로 지정된 계정은 그 아래 `memvane/extractor-settings.json`을 씁니다.
+대시보드 **설정**에서 생성, 검수, 중복 검토 행마다 실행 CLI, 모델, effort를 순서대로 선택합니다. 이 설정은 모든 프로젝트에 적용됩니다. 실행 CLI는 `phaseClis`에, 단계별 모델은 `phaseModels`에 저장합니다. 모델을 공통 모델로 두면 해당 CLI의 `models` 값이나 CLI 기본값을 따릅니다. 설정 파일은 `~/.config/memvane/extractor-settings.json`입니다. `XDG_CONFIG_HOME`이 절대 경로이면 그 아래 `memvane/extractor-settings.json`을 씁니다.
 
 ```json
 {
-  "cli": "host",
+  "phaseClis": {"generation": "host", "verify": "host", "semanticDedup": "host"},
   "models": {"claude": "claude-haiku-5-5", "codex": "gpt-6-luna", "hermes": null},
   "reasoningEffort": {
     "claude": {"generation": "low", "verify": "low", "semanticDedup": "medium"},
@@ -49,9 +49,9 @@
 }
 ```
 
-예시에 나온 값이 기본값입니다. 파일 또는 항목을 생략하면 기본값을 사용합니다. 변경한 값은 다음 위키 모델 호출부터 적용됩니다. Hermes 기본값은 Hermes 실행 경로의 기본 모델입니다. Hermes 모델을 지정할 때는 `공급자:모델ID`를 사용합니다. effort에는 `low`, `medium`, `high`, `xhigh`를 적을 수 있습니다. 설정값은 이 파일에 저장됩니다.
+예시에 나온 값이 기본값입니다. 기존 파일의 공통 `cli`는 단계별 설정을 저장하기 전까지 생성과 기존 카드의 백그라운드 중복 검토에 적용됩니다. 변경한 설정은 다음 위키 모델 호출부터 읽습니다. Hermes 기본 모델은 Hermes 프로필이 정합니다. Hermes 모델을 지정할 때는 `공급자:모델ID`를 사용합니다. effort에는 `low`, `medium`, `high`, `xhigh`를 적을 수 있습니다.
 
-**위키 실행 CLI**에서 호스트 따라가기, Claude, Codex, Hermes를 선택할 수 있습니다. 호스트 따라가기는 작업을 등록한 호스트를 사용합니다. 모델 목록은 CLI나 공급자의 캐시를 사용할 수 있으며, Hermes는 현재 프로필 공급자를 표시하고, 격리 실행에서 지정 가능한 인증된 공급자의 모델 중 해당 공급자의 모델을 먼저 보여 줍니다. 새 카드 생성은 설정에 지정한 CLI가 수행하고, 검수는 카드에 기록된 생성 CLI가 맡습니다.
+실행 CLI는 **호스트 따라가기**, **Claude**, **Codex**, **Hermes** 중에서 선택할 수 있습니다. 호스트 따라가기에서는 생성은 작업을 등록한 호스트로, 검수와 신규 카드의 중복 검토는 카드를 생성한 CLI로 실행합니다. 카드 쌍을 훑는 백그라운드 중복 검토는 등록 호스트가 없으므로 사용 가능한 CLI를 고릅니다. 호스트 따라가기 행에서는 CLI별 모델과 effort를 설정할 수 있습니다. 모델 목록에는 CLI나 공급자의 캐시가 사용될 수 있으며, Hermes는 현재 프로필 공급자의 모델을 먼저 표시합니다.
 
 선택된 route는 설정에서 유도한 프로젝트·collection·wiki 루트 identity를 묶습니다. `name` 변경으로 identity가 달라지면 route가 거절됩니다. `skipPaths` 변경은 다음 sync가 게시하는 색인에 반영되며, 필요한 reader 재봉인이 끝날 때까지 recall은 컨텍스트 없이 끝날 수 있습니다.
 
