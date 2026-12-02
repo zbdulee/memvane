@@ -96,3 +96,13 @@ def recall_sync_wake(project_root):
 def wake_provider(decision, proof, *, transition=False):
     from memvane.recall.recall_scope import _wake_provider as implementation
     return implementation(decision, proof, transition=transition)
+
+
+def search_need_settings(*, home=None):
+    from memvane.recall.user_settings import settings as implementation
+    return implementation(home=home)
+
+
+def set_search_need_mode(mode, *, home=None):
+    from memvane.recall.user_settings import set_mode as implementation
+    return implementation(mode, home=home)

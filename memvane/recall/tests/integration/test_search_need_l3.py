@@ -12,7 +12,7 @@ from memvane.recall import domain, reader_dispatch, recall_scope, selected_recal
 from memvane.recall.tests.support import RecallInstallCase
 from memvane.recall.types import RecallTrace
 from memvane.store.types import BlobStoreError
-from tests.support.install_builder import ROOT, settle_index
+from tests.support.install_builder import ROOT
 
 NEED_FIELDS = (
     'needAtoms',
@@ -87,29 +87,34 @@ class SearchNeedL3(RecallInstallCase):
                 else:
                     self.assertEqual(paths, baseline_paths)
 
-    def test_2_shadow_and_default_match_off_and_record_shadow_skip(self):
+    def test_2_shadow_matches_off_and_default_on_skips_short_non_rare(self):
+        self.install.provider.admit_queries()
         for prompt in ('ㅇㅇ', '진행해', 'zqheronx zqsharedx'):
             with self.subTest(prompt=prompt):
                 off_ctx, _off_err, off_ev = self._recall_with_mode(prompt, 'off')
                 sh_ctx, _sh_err, sh_ev = self._recall_with_mode(prompt, 'shadow')
                 def_ctx, _def_err, def_ev = self._recall_with_mode(prompt, None)
                 self.assertEqual(sh_ctx, off_ctx)
-                self.assertEqual(def_ctx, off_ctx)
                 self.assertEqual(sh_ev.get('cards'), off_ev.get('cards'))
-                self.assertEqual(def_ev.get('cards'), off_ev.get('cards'))
                 self.assertEqual(off_ev['needMode'], 'off')
                 self.assertNotIn('needDecision', off_ev)
                 self.assertEqual(sh_ev['needMode'], 'shadow')
-                self.assertEqual(def_ev['needMode'], 'shadow')
+                self.assertEqual(def_ev['needMode'], 'on')
                 if prompt in ('ㅇㅇ', '진행해'):
                     self.assertEqual(sh_ev['needDecision'], 'shadow_skip')
                     self.assertEqual(sh_ev['needRule'], 'p1_short_no_rare')
-                    self.assertEqual(def_ev['needDecision'], 'shadow_skip')
+                    self.assertEqual(def_ctx, '')
+                    self.assertEqual(def_ev['outcome'], 'empty')
+                    self.assertEqual(def_ev['reason'], 'search_not_needed')
+                    self.assertEqual(def_ev['needDecision'], 'skip')
                     self.assertEqual(def_ev['needRule'], 'p1_short_no_rare')
+                else:
+                    self.assertEqual(def_ctx, off_ctx)
+                    self.assertEqual(def_ev['needDecision'], 'search')
 
     def test_3_on_short_non_rare_skips_with_zero_side_effects(self):
         self.install.provider.admit_queries()
-        sessions_dir = self.install.root / 'sessions'
+        sessions_dir = self.install.state / 'edit-recall-sessions'
         before_sessions = sorted(sessions_dir.rglob('*')) if sessions_dir.exists() else []
         for prompt in ('ㅇㅇ', '진행해'):
             with self.subTest(prompt=prompt):
@@ -180,13 +185,14 @@ class SearchNeedL3(RecallInstallCase):
         # 4e. EP term -> p1_identifier (with ep pattern)
         sig_ep = {'needAtoms': 1, 'needAtomsHit': 0, 'needAtomsRare': 0,
                   'needProbeTruncated': False, 'needProbeMs': 1.0}
-        built_ep = domain.keywords.build_lexical_terms('EP12', ['ep'])
+        from memvane.recall import keywords
+        built_ep = keywords.build_lexical_terms('EP12', ['ep'])
         self.assertTrue(built_ep['epTerms'])
         judge_sig = reader_dispatch._judge_signals('EP12', built_ep, ['"EP12"*'], sig_ep)
         self.assertEqual(domain.search_need.decide(judge_sig, 'on'), ('search', 'p1_identifier'))
 
         # 4f. keywordSpan == 'question' -> p1_question_span
-        _ctx, _err, ev = self._recall_with_mode('first line\nwhat is zqheronx?', 'on')
+        _ctx, _err, ev = self._recall_with_mode('Answer without tools or context.\nwhich zqheronx marker?', 'on')
         self.assertEqual((ev['needDecision'], ev['needRule']), ('search', 'p1_question_span'))
         self.assertNotEqual(ev['semantic'], 'skipped')
 
@@ -238,7 +244,6 @@ class SearchNeedL3(RecallInstallCase):
 
     def test_6_view_preparing_cold_view_exits_before_judge(self):
         self.fixture.git('checkout', '-q', '-b', 'cold-side')
-        settle_index(self.project)
         ctx, _err, ev = self._recall_with_mode('진행해', 'on')
         self.assertEqual(ctx, '')
         self.assertEqual((ev['outcome'], ev['reason']), ('empty', 'view_preparing'))
@@ -252,3 +257,22 @@ class SearchNeedL3(RecallInstallCase):
                 dumped = json.dumps(ev, ensure_ascii=False)
                 for secret in ('zqheronx', 'zqsharedx', '진행해'):
                     self.assertNotIn(secret, dumped)
+
+    def test_8_global_user_settings_persistence_and_env_override(self):
+        from memvane.recall import api as recall_api, user_settings
+        with mock.patch.dict(os.environ, {'HOME': str(self.home)}, clear=False):
+            os.environ.pop('MEMVANE_SEARCH_NEED', None)
+            os.environ.pop('XDG_CONFIG_HOME', None)
+            initial = recall_api.search_need_settings(home=self.home)
+            self.assertEqual(initial, {'mode': 'on', 'defaultMode': 'on', 'envOverride': None})
+            saved = recall_api.set_search_need_mode('off', home=self.home)
+            self.assertEqual(saved['mode'], 'off')
+            path = self.home / '.config' / 'memvane' / user_settings.NAME
+            self.assertTrue(path.is_file())
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            _ctx, _err, ev_off = self._recall_with_mode('진행해', None)
+            self.assertEqual(ev_off['needMode'], 'off')
+            self.assertNotIn('needDecision', ev_off)
+            _ctx, _err, ev_override = self._recall_with_mode('진행해', 'shadow')
+            self.assertEqual(ev_override['needMode'], 'shadow')
+            self.assertEqual(ev_override['needDecision'], 'shadow_skip')

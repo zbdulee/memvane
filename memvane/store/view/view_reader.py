@@ -1,6 +1,5 @@
 """Pinned lexical reads of immutable candidate generations, never live authority."""
 from __future__ import annotations
-
 from contextlib import contextmanager
 from dataclasses import dataclass
 import json
@@ -8,25 +7,22 @@ import math
 import sqlite3
 import time
 import uuid
-
 from memvane.store.blob import blob_values as v
 from memvane.store.blob.blob_values import BlobStoreError
 from memvane.store.blob.blob_store import _worktree_record
 from memvane.store.checkout import checkout_view as checkout
 from memvane.store.view import view_fts as fts
 from memvane.store.view import view_values as vals
-
 MAX_PINS = 128
 PROBE_PROGRESS_STEPS = 64
 
-
-def _busy_timeout_ms(deadline: float, previous: int) -> int:
-    remaining_ms = max(1, int(math.ceil(max(0.0, deadline - time.monotonic()) * 1000)))
-    return min(previous, remaining_ms) if previous > 0 else remaining_ms
-
-
-def _set_busy_timeout(db, timeout_ms: int) -> None:
-    db.execute(f'PRAGMA busy_timeout={int(timeout_ms)}').close()
+def _bound_busy(db, deadline, previous=None):
+    if previous is None:
+        previous = db.execute('PRAGMA busy_timeout').fetchone()[0]
+        ms = max(1, int(math.ceil(max(0.0, deadline - time.monotonic()) * 1000)))
+        db.execute(f'PRAGMA busy_timeout={min(previous, ms) if previous > 0 else ms}').close()
+        return previous
+    db.execute(f'PRAGMA busy_timeout={int(previous)}').close()
 
 
 @dataclass(frozen=True)
@@ -103,9 +99,7 @@ class ReaderMixin:
         _remaining(deadline)
         query_only = self._db.execute('PRAGMA query_only').fetchone()[0]
         self._db.execute('PRAGMA query_only=ON').close()
-        prev_busy = self._db.execute('PRAGMA busy_timeout').fetchone()[0] if bound_busy else None
-        if prev_busy is not None:
-            _set_busy_timeout(self._db, _busy_timeout_ms(deadline, prev_busy))
+        prev_busy = _bound_busy(self._db, deadline) if bound_busy else None
         self._db.set_progress_handler(lambda: int(time.monotonic() >= deadline), progress_steps)
         try:
             with self._session() as db:
@@ -118,7 +112,7 @@ class ReaderMixin:
         finally:
             self._db.set_progress_handler(None, 0)
             if prev_busy is not None:
-                _set_busy_timeout(self._db, prev_busy)
+                _bound_busy(self._db, deadline, prev_busy)
             if not query_only:
                 self._db.execute('PRAGMA query_only=OFF').close()
 
@@ -196,48 +190,37 @@ class ReaderMixin:
         return record
 
     def release(self, pin):
-        self._pinned(pin)
-        del self._pins[pin.token]
+        self._pinned(pin); del self._pins[pin.token]
 
     def pin_verification(self, pin):
         """Transient ``{pinVerified: receipt|full}`` of the pin's generation check."""
         return {'pinVerified': self._pinned(pin)['verified']['pinVerified']}
 
     def _snapshot_state(self, current, original, deadline):
-        if current['checkoutDigest'] == original['checkoutDigest']:
-            return 'published_snapshot'
-        if current['headOid'] == original['headOid']:
-            return 'stale_snapshot'
-        if current['headOid'] is None or original['headOid'] is None:
-            return 'lineage_unverified'
+        if current['checkoutDigest'] == original['checkoutDigest']: return 'published_snapshot'
+        if current['headOid'] == original['headOid']: return 'stale_snapshot'
+        if current['headOid'] is None or original['headOid'] is None: return 'lineage_unverified'
         _remaining(deadline)
         try:
-            code, _ = checkout._git(['merge-base', '--is-ancestor', original['headOid'], current['headOid']],
-                current['projectRoot'], deadline, ok=(0, 1))
+            code, _ = checkout._git(['merge-base', '--is-ancestor', original['headOid'], current['headOid']], current['projectRoot'], deadline, ok=(0, 1))
         except checkout.CheckoutUnavailable:
             _remaining(deadline)
             return 'lineage_unverified'
         return 'stale_snapshot' if code == 0 else 'lineage_changed'
 
-    def search(self, pin, fts_query, limit, *, path_prefixes=None, excluded_paths=None,
-               deadline_seconds=2, excluded_cards=None):
-        return self._rows_search(pin, fts_query, limit, path_prefixes=path_prefixes,
-                                 excluded_paths=excluded_paths, deadline_seconds=deadline_seconds,
-                                 excluded_cards=excluded_cards)
+    def search(self, pin, fts_query, limit, *, path_prefixes=None, excluded_paths=None, deadline_seconds=2, excluded_cards=None):
+        return self._rows_search(pin, fts_query, limit, path_prefixes=path_prefixes, excluded_paths=excluded_paths, deadline_seconds=deadline_seconds, excluded_cards=excluded_cards)
 
     def probe_terms(self, pin, fts_queries, limit, *, excluded_paths=None, deadline_seconds=2):
         """``[(hit count up to limit, best bm25 score or None), ...]`` of each query, in order.
 
-        A count-only diagnostic read in one read session on the pinned head:
-        no card body, checkout observation or snapshot state is read, so it
-        proves nothing about any card. A deadline ends it early with the
-        queries finished so far (a shorter list). The lowest bm25 is the best.
+        A count-only diagnostic read in one read session on the pinned head: no card body,
+        checkout observation or snapshot state is read, so it proves nothing about any card.
+        A deadline ends it early with the queries finished so far. The lowest bm25 is best.
         """
         from memvane.store.view.view_rows import _pin_seal
-        if type(fts_queries) is not list or not 1 <= len(fts_queries) <= 16:
-            v.fail('fts_query_invalid')
-        for query in fts_queries:
-            _query(query, limit, None, excluded_paths, deadline_seconds)
+        if type(fts_queries) is not list or not 1 <= len(fts_queries) <= 16: v.fail('fts_query_invalid')
+        for query in fts_queries: _query(query, limit, None, excluded_paths, deadline_seconds)
         deadline = time.monotonic() + deadline_seconds
         record = self._pinned(pin)
         answer = []

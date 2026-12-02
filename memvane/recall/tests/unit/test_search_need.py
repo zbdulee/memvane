@@ -59,10 +59,10 @@ class SearchNeedTests(unittest.TestCase):
         self.assertEqual(search_need.parse_mode('off'), 'off')
         self.assertEqual(search_need.parse_mode('  ON  '), 'on')
         self.assertEqual(search_need.parse_mode('Shadow'), 'shadow')
-        self.assertEqual(search_need.parse_mode(None), 'shadow')
-        self.assertEqual(search_need.parse_mode(''), 'shadow')
-        self.assertEqual(search_need.parse_mode('invalid'), 'shadow')
-        self.assertEqual(search_need.parse_mode('invalid', default='on'), 'on')
+        self.assertEqual(search_need.parse_mode(None), 'on')
+        self.assertEqual(search_need.parse_mode(''), 'on')
+        self.assertEqual(search_need.parse_mode('invalid'), 'on')
+        self.assertEqual(search_need.parse_mode('invalid', default='shadow'), 'shadow')
 
     def test_off_mode_always_searches_with_off_rule(self):
         self.assertEqual(search_need.decide(_base_signals(), 'off'), ('search', 'off'))

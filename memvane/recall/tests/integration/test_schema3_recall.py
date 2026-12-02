@@ -286,12 +286,26 @@ class Schema3Recall(RecallInstallCase):
 
     def observed_reads(self):
         reads = []
-        real = recall_api.query_endpoint
+        vectors = []
+        real_read = recall_api.query_endpoint
+        real_embed = recall_api.approved_query_vector
+
+        def observed_embed(*args, **kwargs):
+            ctx = real_embed(*args, **kwargs)
+            class _Wrap:
+                def __enter__(self_inner):
+                    vec = ctx.__enter__()
+                    vectors.append(vec)
+                    return vec
+                def __exit__(self_inner, *exc):
+                    return ctx.__exit__(*exc)
+            return _Wrap()
 
         def observed(*args, **kwargs):
-            reads.append((kwargs['query_vector'], real(*args, **kwargs)))
-            return reads[-1][1]
-        return reads, mock.patch('memvane.recall.api.query_endpoint', side_effect=observed)
+            result = real_read(*args, **kwargs)
+            reads.append((vectors[-1] if vectors else kwargs.get('query_vector'), result))
+            return result
+        return reads, mock.patch.multiple(recall_api, query_endpoint=observed, approved_query_vector=observed_embed)
 
     def test_an_admitted_provider_embeds_the_query_and_the_read_is_semantic(self):
         self.install.provider.admit_queries()

@@ -471,8 +471,8 @@ def _dry_run_search_need(judge, build_lexical_terms, store, pin, prompt, pattern
 def _live_search_need(judge, build_lexical_terms, store, pin, prompt, patterns, queries,
                       timings, deadline, limit, roots):
     """Evaluate search-need for live prompt recall and record need* fields in timings."""
-    import os
-    mode = judge.parse_mode(os.environ.get(judge.SWITCH))
+    from memvane.recall import user_settings
+    mode = user_settings.effective_mode()
     timings['needMode'] = mode
     signals_on = _need_signals_on()
     if signals_on:

@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from unittest import mock
 
 from memvane.store.tests.support import GenerationCase
-from memvane.store.view.view_reader import PROBE_PROGRESS_STEPS, _busy_timeout_ms
+from memvane.store.view.view_reader import PROBE_PROGRESS_STEPS, _bound_busy
 
 
 class _ConnectionSpy:
@@ -106,8 +106,10 @@ class ProbeTermsBudgetChecks(GenerationCase):
         store, pin = self._publish_many()
         store._db.execute('PRAGMA busy_timeout=5000').close()
         with mock.patch('memvane.store.view.view_reader.time.monotonic', return_value=100.0):
-            self.assertEqual(_busy_timeout_ms(100.25, 5000), 250)
-            self.assertEqual(_busy_timeout_ms(100.25, 0), 250)
+            self.assertEqual(_bound_busy(store._db, 100.25), 5000)
+            self.assertEqual(store._db.execute('PRAGMA busy_timeout').fetchone()[0], 250)
+            _bound_busy(store._db, 100.25, 5000)
+            self.assertEqual(store._db.execute('PRAGMA busy_timeout').fetchone()[0], 5000)
             with _spy_db(store) as spy:
                 store.probe_terms(pin, ['zqcommon'], 10, deadline_seconds=0.25)
         self.assertGreaterEqual(len(spy.busy_timeouts_seen), 2)

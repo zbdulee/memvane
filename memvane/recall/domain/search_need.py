@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 SWITCH = 'MEMVANE_SEARCH_NEED'
-DEFAULT_MODE = 'shadow'
+DEFAULT_MODE = 'on'
 MODES = frozenset(('off', 'shadow', 'on'))
 DRY_RUN_MODES = frozenset(('observe', 'apply'))
 SKIP_MAX_CHARS = 80

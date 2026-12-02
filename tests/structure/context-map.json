@@ -191,6 +191,11 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/diagnostics/search_need_slo.py": {
+      "context": "diagnostics",
+      "layer": "adapter",
+      "pinned": false
+    },
     "memvane/diagnostics/types.py": {
       "context": "diagnostics",
       "layer": "domain",
@@ -1099,6 +1104,11 @@
     "memvane/recall/types.py": {
       "context": "recall",
       "layer": "domain",
+      "pinned": false
+    },
+    "memvane/recall/user_settings.py": {
+      "context": "recall",
+      "layer": "adapter",
       "pinned": false
     },
     "memvane/registry/__init__.py": {
