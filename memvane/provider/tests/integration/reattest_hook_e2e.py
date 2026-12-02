@@ -125,6 +125,19 @@ class ReattestHook(FixtureCase):
         self.assertIn('확인하는 중',json.loads(hook.stdout)['hookSpecificOutput']['additionalContext'])
         wakes = [r for r in queue.pending() if r['kind']=='laya-sync' and r['target']==str(project.root)]
         self.assertEqual(len(wakes),1)
+        for update_host in ('claude', 'hermes'):
+            manual = subprocess.run(
+                ['bash', str(ROOT / 'skills/update/scripts/update.sh'), str(project.root), update_host],
+                text=True, capture_output=True, env=env, cwd=project.root, timeout=60)
+            self.assertEqual(manual.returncode, 0, manual.stderr)
+            self.assertNotIn('다시 온보딩', manual.stdout)
+            parsed = json.loads(manual.stdout)
+            if update_host == 'hermes':
+                self.assertEqual(parsed['status'], 'queued')
+                self.assertIn('확인하는 중', parsed['notice'])
+            else:
+                self.assertIn('확인하는 중', parsed['hookSpecificOutput']['additionalContext'])
+        self.assertEqual(len([r for r in queue.pending() if r['kind']=='laya-sync' and r['target']==str(project.root)]), 1)
         recall = {'cwd':str(project.root),'session_id':'fixture-lexical','hook_event_name':'UserPromptSubmit',
                   'prompt':'recoverybeacon'}
         lexical = subprocess.run(['bash',str(ROOT/'hooks/run-hook'),'recall','claude'],
@@ -141,6 +154,10 @@ class ReattestHook(FixtureCase):
         self.assertIn(result.get('state'), ('indexed','unchanged','pending'))
         self.assertTrue((install.state/'provider-reattest.json').is_file())
         self.assertEqual((install.state/'provider-attestation.json').read_bytes(),original)
+        reattest_events = [row for row in install.events() if row.get('event') == 'provider.reattest']
+        self.assertLessEqual(len(reattest_events), 2)
+        self.assertGreaterEqual(len(reattest_events), 1)
+        self.assertEqual(reattest_events[-1].get('outcome'), 'accepted')
         # Keep the product start chain intact. Only artifact validation and
         # the model process use synthetic fixtures in this isolated HOME.
         from memvane.resident import resident_service as resident

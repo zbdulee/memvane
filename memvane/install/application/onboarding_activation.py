@@ -25,6 +25,41 @@ _request_build_wake = _workflow._request_build_wake
 _write_or_verify_private = _workflow._write_or_verify_private
 _project_pointers_present = _workflow._project_pointers_present
 
+GITIGNORE_ENTRIES = (
+    '.memvane/route.json',
+    '.memvane/selection.json',
+    '.memvane/wiki/.memvane-root',
+    '.memvane/compile/',
+    '.memvane/wiki/**/.*',
+)
+
+
+def _ensure_prepared_provider_manifest(state, attestation, profile):
+    """Verify a prepared install's provider manifest, reattesting execution-only updates under the owner."""
+    from memvane.journal import api as journal
+    from memvane.journal.types import JournalEvidenceError
+    from memvane.provider import api as provider
+    try:
+        manifest, available = journal.provider_manifest(attestation, profile, allow_local_unavailable=True)
+    except JournalEvidenceError as exc:
+        if str(exc) == 'provider_identity_changed':
+            _fail('initial_build_provider_changed')
+        raise
+    if available:
+        return manifest
+    if provider.fixture_port() is not None:
+        return journal.provider_manifest(attestation, profile)
+    try:
+        provider.reattestation_update(state, manifest)
+    except (ValueError, KeyError, TypeError, OSError):
+        _fail('initial_build_provider_changed')
+    try:
+        return journal.provider_manifest(attestation, profile)
+    except JournalEvidenceError as exc:
+        if str(exc) in ('provider_identity_changed', 'worker_attestation_invalid'):
+            _fail('initial_build_provider_changed')
+        raise
+
 
 def finalize_initial_build(*, project_root, state_root, resolve_sync_target):
     """Seal the ready single-store head in the prepared journal and ledger.
@@ -62,7 +97,7 @@ def finalize_initial_build(*, project_root, state_root, resolve_sync_target):
                 attestation, digest = journal.journal_attestation(Path(identity['journalPath']))
                 if digest != identity['attestationSha256'] or row['state'] != 'prepared':
                     _fail('initial_build_journal_changed')
-                manifest = journal.provider_manifest(attestation, row['vectorProfile'])
+                manifest = _ensure_prepared_provider_manifest(state, attestation, row['vectorProfile'])
                 spec = provider_spec(manifest, row['vectorProfile'])
                 if spec is None:
                     _fail('initial_build_vector_spec_unavailable')
@@ -202,7 +237,7 @@ def activate_origin_selection(project_root, journal_path, route_bytes):
                 attestation, att_sha = journal_module.journal_attestation(journal)
                 if att_sha != identity['attestationSha256']:
                     _fail('worker_attestation_changed')
-                journal_module.provider_manifest(attestation, row['vectorProfile'])
+                _ensure_prepared_provider_manifest(state, attestation, row['vectorProfile'])
                 decision = _classify_v4(project, project_dir.settings_path(project), route)
                 if decision.get('state') != 'candidate':
                     _fail('initial_build_route_changed')
@@ -244,8 +279,7 @@ def activate_origin_selection(project_root, journal_path, route_bytes):
                 return {'status': 'selected', 'phase': 'selected', 'journalPath': str(path),
                         'selectionEpoch': proof['selectionEpoch'],
                         'syncWake': _request_build_wake(str(project)),
-                        'gitignoreEntries': ['.memvane/route.json', '.memvane/selection.json',
-                                             '.memvane/wiki/.memvane-root']}
+                        'gitignoreEntries': list(GITIGNORE_ENTRIES)}
 
 
 def recover_origin_selection(project_root, journal_path, route_bytes):

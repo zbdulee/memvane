@@ -18,7 +18,7 @@ def offer(action, decision, proof, payload, *, allowed, successful):
         attempts = [row for row in diagnostics.build_progress_events(state)
                     if row.get('event') == 'provider.reattest' and row.get('pluginVersion') == version
                     and row.get('outcome') in ('accepted', 'rejected')]
-        if len(attempts) >= 2 and all(row['outcome'] == 'rejected' for row in attempts[-2:]):
+        if attempts and attempts[-1]['outcome'] == 'rejected':
             return False
         if reattestation_differences(state, proof['providerManifest']):
             return False
@@ -40,7 +40,10 @@ def mismatch_response(action, host, *, pending=False, host_payload):
                   '[memvane] 임베딩 환경을 확인하는 중입니다.' if pending else
                   '[memvane] 임베딩 환경이 바뀌었습니다. 기존 설치를 복원한 뒤 다시 온보딩해 주세요.')
         if host == 'hermes':
-            return {'status': 'provider_identity_changed', 'notice': notice}
+            status = ('queued' if pending is True else
+                      'unavailable' if pending == 'unavailable' else
+                      'provider_identity_changed')
+            return {'status': status, 'notice': notice}
         return {'hookSpecificOutput': {'hookEventName': 'SessionStart',
                                        'additionalContext': notice}}
     if action == 'gate':

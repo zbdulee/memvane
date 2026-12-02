@@ -20,6 +20,12 @@ from memvane.app import setup_entry
 from memvane.learning.context_learning import host_inventory, host_self, selector_heal
 
 DEFERRED = {'status': 'deferred', 'reason': 'host_inventory_unavailable', 'changesApplied': 0}
+_HOST_ENV_EXACT = frozenset((
+    'CLAUDECODE', 'CLAUDE_CONFIG_DIR', 'CLAUDE_PLUGIN_ROOT', 'PLUGIN_ROOT',
+    'CLAUDE_SANDBOX', 'CLAUDE_HEADLESS',
+    'CODEX_HOME', 'CODEX_THREAD_ID', 'CODEX_SANDBOX',
+    'HERMES_HOME', 'HERMES_SESSION_ID', 'HERMES_SANDBOX', 'HERMES_HEADLESS',
+))
 HANG = '''#!/bin/sh
 if [ "$1" = "--warm" ]; then exit 0; fi
 echo "$*" >> '{counter}'
@@ -40,6 +46,9 @@ class SetupInventoryDeferral(FixtureCase):
             patcher = mock.patch.dict(target, **kwargs)
             patcher.start()
             self.addCleanup(patcher.stop)
+        for key in list(os.environ):
+            if key in _HOST_ENV_EXACT or key.startswith('CLAUDE_CODE_'):
+                os.environ.pop(key, None)
         registry = mock.patch('memvane.registry.api.after_setup')
         registry.start()
         self.addCleanup(registry.stop)
@@ -106,3 +115,11 @@ class SetupInventoryDeferral(FixtureCase):
             code, out, _err = self.call('plan-learning-profile')
         row = json.loads(out)
         self.assertEqual((code, row['status'], row['reason']), (1, 'rejected', 'host_inventory_other'))
+
+    def test_claude_code_host_env_does_not_affect_inventory_deferral(self):
+        with mock.patch.dict(os.environ, {
+                'CLAUDECODE': '1',
+                'CLAUDE_CODE_ENTRYPOINT': 'cli',
+                'CLAUDE_PLUGIN_ROOT': '/nonexistent',
+        }):
+            self.test_hanging_inventory_defers_plan()
