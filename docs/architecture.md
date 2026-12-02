@@ -56,7 +56,7 @@ memvane/
   Domain behavior: route classification, selected-route host
   responses, memvane-db install and sync, embedding runtime, runtime wake
   queue and resource admission, wiki compile/verify/dedup, extractor adapters,
-  context learning.
+  context learning, local web dashboard server and adapters.
 
 hooks/
   Claude/Codex command hook manifests plus the shared dispatcher. The
@@ -71,7 +71,11 @@ locks/
   Pinned npm lock for the Laya embedding runtime (`locks/laya-embed-runtime`).
 
 skills/
-  Manual workflows (setup, query, update, wiki-compile, logs).
+  Manual workflows (setup, query, update, wiki-compile, logs, ui).
+
+ui/
+  Local web dashboard frontend (Preact, TypeScript, Vite). Build-time package;
+  the plugin serves the committed `ui/dist/` bundle.
 
 tests/
   Repository-wide checks, end-to-end process tests, structure guard and the shared test support.
@@ -861,6 +865,8 @@ npm run test:focused -- memvane/recall/tests/run.test.mjs
 npm run test:focused -- memvane/provider/tests/run.test.mjs
 npm run test:focused -- tests/e2e/recall-e2e.test.mjs
 npm run test:focused -- tests/structure/static.test.mjs
+npm run lint
+npm run quality
 ```
 
 ## Change Checklist

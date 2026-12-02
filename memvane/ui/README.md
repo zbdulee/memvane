@@ -1,8 +1,8 @@
 # UI
 
-로컬 웹 대시보드의 백엔드다. `127.0.0.1`에만 바인딩하는 사용자 단위 싱글톤 HTTP/SSE 서버, 읽기 전용 조회 DTO, `entry/run.py ui` 명령을 담는다. 설계는 [로컬 웹 대시보드 설계](../../docs/design-local-web-ui.md)를 따른다. 계층 번호는 12이며 다른 도메인의 `api.py`·`types.py`와 `memvane/kernel/`만 import한다. `memvane/host/`와 `hermes_adapter/`는 이 도메인을 import하지 않는다.
+로컬 웹 대시보드의 백엔드다. `127.0.0.1`에만 바인딩하는 사용자 단위 싱글톤 HTTP/SSE 서버, 읽기 전용 조회 DTO와 사용자 설정·모델 선택 엔드포인트, `entry/run.py ui` 명령을 담는다. 설계는 [로컬 웹 대시보드 설계](../../docs/design-local-web-ui.md)를 따른다. 계층 번호는 12이며 다른 도메인의 `api.py`·`types.py`와 `memvane/kernel/`만 import한다. `memvane/host/`와 `hermes_adapter/`는 이 도메인을 import하지 않는다.
 
-구현: `types.py`(값·상수, I/O 없음), `platform_io.py`(상태 경로·0600 파일·`server.lock`·프로세스·브라우저 오픈), `preferences.py`, `auth.py`, `sse.py`, `lifecycle.py`, `local_client.py`, `read_adapters.py`, `server.py`, `cli.py`.
+구현: `api.py`, `types.py`(값·상수, I/O 없음), `platform_io.py`(상태 경로·0600 파일·`server.lock`·프로세스·브라우저 오픈), `preferences.py`, `auth.py`, `sse.py`, `lifecycle.py`, `local_client.py`, `read_adapters.py`, `wiki_adapters.py`, `recall_adapters.py`, `runtime_adapters.py`, `wake_details.py`, `server.py`, `cli.py`.
 
 ## 상태 파일
 
@@ -32,7 +32,7 @@ SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 
 
 `local_client.py`는 `socket.create_connection(('127.0.0.1', port))` 위의 HTTP/1.1 요청(`Connection: close`)만 보낸다.
 
-## 엔드포인트 (Phase 1)
+## 엔드포인트
 
 | 경로 | 인증 | 내용 |
 |---|---|---|
@@ -55,9 +55,9 @@ SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 
 | `GET /api/installs/<id>/learning/models`, `POST /api/installs/<id>/learning/models/select` | 세션 | 프로젝트 Selector 체크포인트와 점수 조회, 확인한 revision에 한해 모델 변경 |
 | `GET /api/wiki-extractor-settings/models?cli=…` | 세션 | 지정한 CLI의 모델 목록 조회 |
 | `GET /api/teacher-model-settings`, `POST /api/teacher-model-settings/model` | 세션 | 사용자 공통 정답지 모델의 호스트별 선택과 지원 목록을 조회하거나 변경 |
-| `POST /api/wiki-extractor-settings/cli`, `POST /api/wiki-extractor-settings/model` | 세션 | 사용자 공통 위키 CLI·모델 설정 |
+| `POST /api/wiki-extractor-settings/cli`, `POST /api/wiki-extractor-settings/model` | 세션 | 사용자 공통 위키 CLI·공통 모델 또는 단계별(phase) 모델 설정 |
 | `POST /api/wiki-extractor-settings/effort` | 세션 | CLI별 생성·검수·중복 검토 effort 설정 |
-| `GET /api/wiki-extractor-settings` | 세션 | 사용자 공통 위키 CLI·모델·effort 조회 |
+| `GET /api/wiki-extractor-settings` | 세션 | 사용자 공통 위키 CLI·공통 모델·단계별 모델(phaseModels)·effort 조회 |
 | `GET /api/events/stream` | 세션 | SSE(`heartbeat`·`session_started`·`events_updated`·`runtime_updated`·`server_draining`) |
 | `PUT /api/preferences`, `POST /api/shutdown` | 세션 | preferences 변경, 서버 종료 |
 | `/api/internal/status`·`code`·`shutdown`·`session-started` | control secret | CLI 제어 |

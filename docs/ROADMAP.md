@@ -50,12 +50,12 @@
 | 1.1.4 | 위키 파이프라인 v2(`stateFormat` 2, `~/.local/state/memvane/v2` 0700 생성·넓은 권한 복구), 훅 경량화(`edit-inbox.jsonl` 단일 append·discovery 중복 스킵), 단일 SQLite 원장(`.memvane/compile/wiki-pipeline.sqlite3`·큐/검수/게시/억제/쿨다운/dedup/생성 이력/보존 정리), 단일 교환 게시·행 단위 복구·교환 미지원 파일시스템 보호, tombstone 제거와 dedup 이름표 이전, 1.x 일회성 마이그레이션, `entry/run.py wiki-ledger` 조회 CLI |
 | 1.1.5 | 학습·색인 경합 및 sync owner 점유 계측, 연결 worktree view 대기 분리, recall 지시문 문장 필터링(표지어·코드 펜스 보호), ingest delta와 `source_fingerprints` 재사용, `checkout_view.py`·`shared.py` 분해, 학습 안정화 4종(이중 고장 되돌리기·손상 기본 모델·재시도 계수 영속과 진척·실측 trainer peak 승인과 유휴 모델 해제) |
 | 1.1.6 | 로컬 웹 대시보드(UI) Phase 1(좌측 프로젝트·worktree 트리, Overview, Wiki Browser·원문 대조·SafeMarkdown, Recall 인스펙터·무오염 4단계 Query Playground, Runtime·Learning 모니터, opt-in SessionStart 자동 오픈, `memvane:ui` 스킬 및 온디맨드 보안 싱글톤 서버, `diagnostics`·`recall`·`learning`·`resident`·`wiki/pipeline` read-only 파사드), 대시보드 체크아웃 상태 표시(해제·경로 없음 숨김, 상위 `.git` 브랜치)·원문 삭제/변경 배지·디스크 집계 분리, 원문을 고치지 않은 옛 브랜치를 보유 근거에서 뺀 원문 삭제 카드 은퇴, 옛 revision 카드 재추출과 `superseded_by_revision` 은퇴, 검수 행 없는 generated 카드의 cutover 이관과 1회 재적재, 위키 카드 수 상한 제거와 회차별 lifecycle·dedup, 부분 퇴역 색인 반영과 추출 결과 재사용, 비밀정보 의심 후보로 인한 백필 정체 해소, selector 재승인 대기의 자동 반복 요청 중단, 경로 소실 24시간 뒤 미참조 전용 색인 자동 정리 및 대시보드 상태 표시 |
+| 1.1.7 | 코드 구조 분석(CodeGraphContext)·핵심 모듈 분리(카드 예산·원문 revision·위키 추출·view 게시·학습 워커 상태 관리)·CI 품질 검사(Ruff·ESLint·복잡도 기준선·jscpd 중복 검사), 사용자 공통 위키 실행 CLI·모델·단계별 effort 설정 및 작업 보류 진단, 기존 위키 카드 자동 중복 검토·병합, 로컬 웹 대시보드 확장(전역 Settings 탭, Recall 시간 범례·Wiki 복귀 링크·편집 원문 미리보기, Runtime OS 자원 스냅샷·임베딩/Teacher 모델·Selector 이어 학습 및 체크포인트 모델 선택) |
 
 ## 한눈에
 
 | 릴리스 | 항목 | 크기 | 불변 |
 |---|---|---|---|
-| 1.1.7 | 코드 구조 분석·모듈 분리·CI 품질 검사 | M | 없음 |
 | 1.1.x | L3 검색 필요 판단기 | M | 없음 |
 | 1.1.x | 1.1.0 이월 항목 | S~M | 확인 |
 | 1.0.x | 2 resident 선행 요청 | M | 없음 |
@@ -81,19 +81,7 @@
 ```
 L2 후속 ── L3
 1.1-1 C2 (resident 메모리 vector 검색)
-1.1.7 코드 구조 분석 → 모듈 분리 → CI 품질 검사
 ```
-
-## 다음 단계
-
-- **1.1.7**의 분석 기준과 모듈 분리 순서, CI 품질 검사 기준은 [유지·확장 계획](maintenance-plan.md) 1~3절에 있다.
-
-## 1.1.7 코드 구조 개선
-
-- **목표.** 모듈 의존과 도메인 간 교차 import를 실측하고, 계산·판정과 I/O·조율 경계를 분리한다.
-- **범위.** CodeGraphContext 분석, 카드 예산·원문 revision 처리, 위키 추출·게시, 색인 view 게시, 학습 승인·훈련의 모듈 분리, Ruff·ESLint 및 중복 검사 도입.
-- **불변.** 기존 호스트 진입점, 공개 API 동작과 1.x 영속 계약을 유지한다.
-- **합격.** [유지·확장 계획](maintenance-plan.md) 1절의 분석과 2절의 모듈 분리를 검증하고, 3절의 lint·품질 검사 및 최종 릴리스 검증을 통과한다.
 
 ## 학습 개편
 
