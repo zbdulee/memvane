@@ -193,9 +193,9 @@ def approved_query_vector(*,authority,snapshot,decision,provider,prompt,deadline
         _approved_vectors.reset(token)
 
 
-def query_endpoint(endpoint, *, checkout, prompt, query_vector, deadline,
+def query_endpoint(endpoint, *, checkout, prompt, query_vector=None, deadline,
                    snapshot=None, decision=None, provider=None, authority=None, linked=None, timings=None,
-                   stages=None):
+                   stages=None, vector_source=None, search_need=None):
     """Read the journal-selected view for this checkout.
 
     ``stages`` (the dry run's) receives the lists the fusion read: ``queries``,
@@ -207,7 +207,7 @@ def query_endpoint(endpoint, *, checkout, prompt, query_vector, deadline,
     return _query_persisted_schema3(endpoint, checkout=checkout, prompt=prompt,
         query_vector=query_vector, deadline=deadline, snapshot=snapshot,
         decision=decision, provider=provider, authority=authority, linked=linked, timings=timings,
-        stages=stages)
+        stages=stages, vector_source=vector_source, search_need=search_need)
 
 
 def auxiliary_wiki_row(path: str, body: str, wiki_roots) -> bool:
@@ -387,8 +387,196 @@ def _proved_search_spec(store, record, vector, proof, *, partial):
     return vector
 
 
-def _query_persisted_schema3(endpoint,*,checkout,prompt,query_vector,deadline,snapshot,decision,
-                             provider,authority,linked=None,timings=None,stages=None):
+def _validate_approved_vector(query_vector, *, authority, endpoint, decision, provider, prompt, deadline):
+    """Validate an approved query vector against the caller's authority and deadline."""
+    from memvane.store.api import query_values
+    key = _vector_key(query_vector)
+    for item in key:
+        query_values(item)
+    now = time.monotonic()
+    valid = [
+        entry for entry in _approved_vectors.get()
+        if entry[0] is authority and authority is endpoint and entry[1] is None
+        and entry[2] == decision and entry[3] is provider and entry[4] == prompt
+        and entry[5] == key and entry[8][0] and now < entry[6]
+    ]
+    if not valid:
+        raise ValueError('reader_vector_caller_unproved')
+    entry = valid[-1]
+    return entry, min(deadline, entry[6])
+
+
+def _resolve_search_vector(store, record, pin, partial, query_vector, vector_source, *,
+                           authority, endpoint, decision, provider, prompt, deadline):
+    """Lazily obtain and validate the query vector and proved search spec."""
+    from memvane.store import api as store_api
+    qv = query_vector
+    if qv is None and vector_source is not None:
+        qv = vector_source()
+    vector = store_api.pinned_vector(store, pin)
+    if qv is None:
+        return None, vector, None, deadline
+    valid_entry, deadline = _validate_approved_vector(
+        qv, authority=authority, endpoint=endpoint, decision=decision,
+        provider=provider, prompt=prompt, deadline=deadline)
+    proof = _vector_proof(authority, None, decision, provider, deadline)
+    if proof != valid_entry[7]:
+        raise ValueError('reader_vector_caller_unproved')
+    vector = _proved_search_spec(store, record, vector, proof, partial=partial)
+    return qv, vector, proof, deadline
+
+
+def _judge_signals(prompt, built, queries, sig):
+    """Assemble pure search-need judge input without prompt or term text."""
+    return {
+        'signals_off': False,
+        'probe_truncated': bool(sig.get('needProbeTruncated')),
+        'probe_failed': bool(sig.get('needProbeTruncated')),
+        'atoms': sig.get('needAtoms'),
+        'rare': sig.get('needAtomsRare'),
+        'terms': len(built['lexicalTerms']),
+        'prompt_chars': len(prompt),
+        'query_count': len(queries),
+        'keyword_span': built['keywordSpan'],
+        'identifiers': built['identifiers'],
+        'ep_terms': built['epTerms'],
+    }
+
+
+def _dry_run_search_need(judge, build_lexical_terms, store, pin, prompt, patterns, queries,
+                         timings, stages, deadline, limit, roots, search_need):
+    """Evaluate search-need for dry_run_recall without touching env or MEMVANE_NEED_SIGNALS."""
+    sig = {}
+    _need_signals(store, pin, queries, sig, deadline, limit, roots)
+    if timings is not None:
+        timings.update(sig)
+    built = build_lexical_terms(prompt, list(patterns))
+    decision, rule = judge.decide(_judge_signals(prompt, built, queries, sig), search_need)
+    if stages is not None:
+        stages['searchNeed'] = judge.dry_run_payload(
+            search_need,
+            decision,
+            rule,
+            terms=len(built['lexicalTerms']),
+            span=built['keywordSpan'],
+            atoms=sig.get('needAtoms', 0),
+            hit=sig.get('needAtomsHit', 0),
+            rare=sig.get('needAtomsRare', 0),
+            truncated=bool(sig.get('needProbeTruncated')),
+            probe_ms=sig.get('needProbeMs'),
+        )
+    return decision
+
+
+def _live_search_need(judge, build_lexical_terms, store, pin, prompt, patterns, queries,
+                      timings, deadline, limit, roots):
+    """Evaluate search-need for live prompt recall and record need* fields in timings."""
+    import os
+    mode = judge.parse_mode(os.environ.get(judge.SWITCH))
+    timings['needMode'] = mode
+    signals_on = _need_signals_on()
+    if signals_on:
+        _need_signals(store, pin, queries, timings, deadline, limit, roots)
+    if mode == 'off':
+        return None
+    if not signals_on:
+        timings['needDecision'] = 'unavailable'
+        timings['needRule'] = 'p1_signals_off'
+        return 'unavailable'
+    built = build_lexical_terms(prompt, list(patterns))
+    decision, rule = judge.decide(_judge_signals(prompt, built, queries, timings), mode)
+    timings.update(
+        needDecision=decision,
+        needRule=rule,
+        needTerms=len(built['lexicalTerms']),
+        needSpan=built['keywordSpan'],
+    )
+    return decision
+
+
+def _evaluate_search_need(store, pin, prompt, patterns, queries, timings, stages,
+                          deadline, limit, roots, search_need):
+    """Run Phase 1 search-need judge for live prompt recall or dry-run modes."""
+    from memvane.recall.domain import search_need as judge
+    from memvane.recall.keywords import build_lexical_terms
+    from memvane.recall.recall_scope import edit_recall
+    if edit_recall() is not None:
+        return None
+    if search_need in judge.DRY_RUN_MODES:
+        return _dry_run_search_need(
+            judge, build_lexical_terms, store, pin, prompt, patterns, queries,
+            timings, stages, deadline, limit, roots, search_need)
+    if timings is not None:
+        return _live_search_need(
+            judge, build_lexical_terms, store, pin, prompt, patterns, queries,
+            timings, deadline, limit, roots)
+    return None
+
+
+def _resolve_wiki_name(store, handle, record, linked, deadline):
+    """Resolve the single selected wiki root name for this pin/worktree."""
+    from memvane.recall.domain.rules import _fail
+    from memvane.store import api as store_api
+    saved = store_api.worktree_wiki_root(
+        store, handle.worktree_id, deadline=time.monotonic() + _reader_remaining(deadline))
+
+    def rooted(source):
+        if linked is None:
+            return str(Path(source))
+        try:
+            return str(Path(linked['worktreeProjectRoot']) / Path(source).relative_to(record['project']))
+        except ValueError:
+            return None
+
+    names = [item['name'] for item in record['roots'] if item.get('role') == 'wiki'
+             and saved is not None and rooted(item['sourceRoot']) == saved[0]]
+    if len(names) != 1:
+        _fail('selected_wiki_required')
+    return names[0]
+
+
+def _run_exact_semantic(store, pin, qv, vector, partial, lexical, name, excluded,
+                        shaped, timings, deadline):
+    """Run exact vector search when a proved query vector and pinned spec exist."""
+    from memvane.recall.types import HYBRID_LIST_LIMIT
+    from memvane.store.types import BlobStoreError
+    status = 'provider_absent' if qv is None else 'lexical_only' if vector is None else 'complete'
+    if qv is None or vector is None:
+        return status, None
+    nearest = None
+    started = time.monotonic()
+    try:
+        # Reserve time for lexical locations, selector and rendering.
+        remaining = min(30, deadline - time.monotonic()) - 1.0
+        if remaining <= 0:
+            raise BlobStoreError('vector_deadline_exceeded')
+        preferred = list(dict.fromkeys(row['path'][len(name) + 1:]
+                                       for lane in lexical for row in lane))[:100]
+        # Bound large scans before they consume the semantic time budget.
+        stats = timings if timings is not None else {}
+        partial_args = {'partial_recipe_id': vector['recipe_id']} if partial else {}
+        nearest = shaped(store.search_exact(
+            pin, qv, HYBRID_LIST_LIMIT,
+            profile_id=vector['profile_id'],
+            max_float_work=6000000,
+            deadline_seconds=min(SEMANTIC_DEADLINE_SECONDS, remaining),
+            timings=stats,
+            preferred_paths=preferred,
+            excluded_cards=excluded,
+            **partial_args))
+        if partial:
+            status = 'partial' if stats['vectorCoveredMembers'] else 'lexical_only'
+    except (BlobStoreError, ValueError) as exc:
+        status = _semantic_error_status(exc, timings)
+    finally:
+        if timings is not None:
+            timings['semanticMs'] = round((time.monotonic() - started) * 1000, 3)
+    return status, nearest
+
+
+def _query_persisted_schema3(endpoint, *, checkout, prompt, query_vector, deadline, snapshot, decision,
+                             provider, authority, linked=None, timings=None, stages=None,
+                             vector_source=None, search_need=None):
     """Read the journal-selected schema3 endpoint at its current view head.
 
     Rows leave in the recall row shape (``scope, generation, path, hash, body,
@@ -401,139 +589,104 @@ def _query_persisted_schema3(endpoint,*,checkout,prompt,query_vector,deadline,sn
     worktree project root. A lexical-first view can use the selected provider's
     complete content sets for members of this pin.
     """
-    selected=journal.reader_selection(endpoint)
+    selected = journal.reader_selection(endpoint)
     if (not _persisted_schema3(endpoint) or selected is None
-            or selected.preferred_endpoint!=endpoint.endpoint_id):
+            or selected.preferred_endpoint != endpoint.endpoint_id):
         raise ValueError('reader_endpoint_not_issued')
-    if (snapshot is not None or type(deadline) not in (int,float) or not math.isfinite(deadline)
-            or Path(checkout)!=Path(endpoint.record['project']) or time.monotonic()>=deadline):
+    if (snapshot is not None or type(deadline) not in (int, float) or not math.isfinite(deadline)
+            or Path(checkout) != Path(endpoint.record['project']) or time.monotonic() >= deadline):
         raise ValueError('reader_endpoint_invalid')
     journal.bind_schema3(endpoint)
-    record,_raw,_proof=journal.recheck_reader(endpoint)
-    if (not isinstance(decision,dict) or decision.get('scopeId')!=record['scope']
-            or decision.get('projectRoot')!=record['project']
-            or decision.get('collections')!=record['roots']
-            or not isinstance(decision.get('recallSettings'),dict)):
+    record, _raw, _proof = journal.recheck_reader(endpoint)
+    if (not isinstance(decision, dict) or decision.get('scopeId') != record['scope']
+            or decision.get('projectRoot') != record['project']
+            or decision.get('collections') != record['roots']
+            or not isinstance(decision.get('recallSettings'), dict)):
         raise ValueError('reader_endpoint_invalid')
-    valid=None
-    if query_vector is not None:
-        from memvane.store.api import query_values
-        for item in _vector_key(query_vector):
-            query_values(item)
-        valid=[entry for entry in _approved_vectors.get()
-               if entry[0] is authority and authority is endpoint and entry[1] is None
-               and entry[2]==decision and entry[3] is provider and entry[4]==prompt
-               and entry[5]==_vector_key(query_vector) and entry[8][0] and time.monotonic()<entry[6]]
-        if not valid:
-            raise ValueError('reader_vector_caller_unproved')
-        deadline=min(deadline,valid[-1][6])
     from memvane.recall.types import HYBRID_LIST_LIMIT
-    from memvane.recall.domain.rules import _hybrid_fts_queries, _fail
+    from memvane.recall.domain.rules import _hybrid_fts_queries
     from memvane.route.api import wiki_index_roots
     from memvane.store.types import BlobStoreError
     from memvane.store import api as store_api
-    queries=[query for query in _hybrid_fts_queries(
-        prompt,tuple(decision['recallSettings'].get('lexicalPatterns',())) ) if query]
+    patterns = tuple(decision['recallSettings'].get('lexicalPatterns', ()))
+    queries = [query for query in _hybrid_fts_queries(prompt, patterns) if query]
 
     def attempt():
         opened = time.monotonic()
-        with journal.pin_schema3(record,deadline=deadline,linked=linked,timings=timings) as (store,handle,pin):
+        with journal.pin_schema3(record, deadline=deadline, linked=linked, timings=timings) as (store, handle, pin):
             if timings is not None:
                 timings['readerSetupMs'] = round(max(0, (time.monotonic() - opened) * 1000
                     - timings.get('checkoutMs', 0) - timings.get('pinMs', 0)), 3)
-            vector=store_api.pinned_vector(store,pin)
-            partial = vector is None or record.get('vector_profile') is None
-            if query_vector is not None:
-                proof=_vector_proof(authority,None,decision,provider,deadline)
-                if proof != valid[-1][7]:
-                    raise ValueError('reader_vector_caller_unproved')
-                vector = _proved_search_spec(store, record, vector, proof, partial=partial)
-            saved=store_api.worktree_wiki_root(store,handle.worktree_id,deadline=time.monotonic()+_reader_remaining(deadline))
-            def rooted(source):
-                if linked is None:
-                    return str(Path(source))
-                try:
-                    return str(Path(linked['worktreeProjectRoot'])/Path(source).relative_to(record['project']))
-                except ValueError:
-                    return None
-            names=[item['name'] for item in record['roots'] if item.get('role')=='wiki'
-                   and saved is not None and rooted(item['sourceRoot'])==saved[0]]
-            if len(names)!=1:
-                _fail('selected_wiki_required')
-            name=names[0]
-            roots=wiki_index_roots(decision['collections'])
+            name = _resolve_wiki_name(store, handle, record, linked, deadline)
+            roots = wiki_index_roots(decision['collections'])
 
             def shaped(rows):
-                answer=[]
+                answer = []
                 for row in rows:
-                    full=name+'/'+row['path']
-                    if auxiliary_wiki_row(full,row['body'],roots):
+                    full = name + '/' + row['path']
+                    if auxiliary_wiki_row(full, row['body'], roots):
                         continue
-                    answer.append({'scope':decision['scopeId'],'generation':pin.gen_id,'path':full,
-                                   'hash':row['blob_sha'],'body':row['body'],'score':row['score']})
+                    answer.append({'scope': decision['scopeId'], 'generation': pin.gen_id, 'path': full,
+                                   'hash': row['blob_sha'], 'body': row['body'], 'score': row['score']})
                 return answer
-            excluded=_session_excluded(name)
+
+            excluded = _session_excluded(name)
             started = time.monotonic()
             try:
-                lexical=[shaped(store.search(pin, query, HYBRID_LIST_LIMIT, deadline_seconds=_reader_remaining(deadline), excluded_cards=excluded))
-                         for query in queries]
+                lexical = [shaped(store.search(
+                    pin, query, HYBRID_LIST_LIMIT,
+                    deadline_seconds=_reader_remaining(deadline), excluded_cards=excluded))
+                    for query in queries]
                 if timings is not None:
                     _lexical_signals(timings, queries, lexical)
-                lexical=_atom_fallback(store,pin,queries,lexical,shaped,excluded,query_vector,timings,deadline)
             finally:
                 if timings is not None:
                     timings['lexicalMs'] = round((time.monotonic() - started) * 1000, 3)
-            if timings is not None and _need_signals_on():
-                _need_signals(store, pin, queries, timings, deadline, HYBRID_LIST_LIMIT, roots)  # Diagnostic only, never checked.
-            status='provider_absent' if query_vector is None else 'lexical_only' if vector is None else 'complete'
-            nearest=None
-            if query_vector is not None and vector is not None:
-                started = time.monotonic()
-                try:
-                    # Reserve time for lexical locations, selector and rendering.
-                    remaining = min(30, deadline - time.monotonic()) - 1.0
-                    if remaining <= 0:
-                        raise BlobStoreError('vector_deadline_exceeded')
-                    preferred = list(dict.fromkeys(row['path'][len(name) + 1:]
-                                                   for lane in lexical for row in lane))[:100]
-                    # Bound large scans before they consume the semantic time budget.
-                    stats = timings if timings is not None else {}
-                    partial_args = {'partial_recipe_id': vector['recipe_id']} if partial else {}
-                    nearest=shaped(store.search_exact(pin,query_vector,HYBRID_LIST_LIMIT,
-                                                      profile_id=vector['profile_id'],
-                                                      max_float_work=6000000,
-                                                      deadline_seconds=min(SEMANTIC_DEADLINE_SECONDS, remaining), timings=stats,
-                                                      preferred_paths=preferred, excluded_cards=excluded, **partial_args))
-                    if partial:
-                        status = 'partial' if stats['vectorCoveredMembers'] else 'lexical_only'
-                except (BlobStoreError, ValueError) as exc:
-                    status = _semantic_error_status(exc, timings)
-                finally:
-                    if timings is not None:
-                        timings['semanticMs'] = round((time.monotonic() - started) * 1000, 3)
 
-            if status == 'lexical_only' and query_vector is not None:
-                lexical = _atom_fallback(store,pin,queries,lexical,shaped,excluded,None,timings,deadline)
-            rows = _fused_sources(lexical, nearest, timings, emptied=(store, pin, queries, excluded, status, deadline), stages=stages)
+            need_decision = _evaluate_search_need(
+                store, pin, prompt, patterns, queries, timings, stages,
+                deadline, HYBRID_LIST_LIMIT, roots, search_need)
+            if need_decision == 'skip':
+                if stages is not None:
+                    stages.update(queries=list(queries), lexical=lexical, semantic=None, status='skipped')
+                return ReaderResult('schema3', endpoint.endpoint_id, selected.epoch, pin.gen_id,
+                                    [], 'skipped', frozenset(), {})
+
+            partial = store_api.pinned_vector(store, pin) is None or record.get('vector_profile') is None
+            qv, vector, proof, eff_deadline = _resolve_search_vector(
+                store, record, pin, partial, query_vector, vector_source,
+                authority=authority, endpoint=endpoint, decision=decision,
+                provider=provider, prompt=prompt, deadline=deadline)
+            fb_started = time.monotonic()
+            lexical_after = _atom_fallback(store, pin, queries, lexical, shaped, excluded, qv, timings, eff_deadline)
+            if timings is not None and lexical_after is not lexical:
+                timings['lexicalMs'] = round(timings['lexicalMs'] + (time.monotonic() - fb_started) * 1000, 3)
+            lexical = lexical_after
+            status, nearest = _run_exact_semantic(
+                store, pin, qv, vector, partial, lexical, name, excluded, shaped, timings, eff_deadline)
+            if status == 'lexical_only' and qv is not None:
+                lexical = _atom_fallback(store, pin, queries, lexical, shaped, excluded, None, timings, eff_deadline)
+            rows = _fused_sources(lexical, nearest, timings,
+                                  emptied=(store, pin, queries, excluded, status, eff_deadline), stages=stages)
             started = time.monotonic()
             try:
-                spans = _card_spans(store, pin, rows, name, status, deadline)
+                spans = _card_spans(store, pin, rows, name, status, eff_deadline)
             finally:
                 if timings is not None:
                     timings['locationsMs'] = round((time.monotonic() - started) * 1000, 3)
-            if time.monotonic()>=deadline and status != 'deferred_deadline':
+            if time.monotonic() >= eff_deadline and status != 'deferred_deadline':
                 raise ValueError('reader_snapshot_deadline')
-            if nearest is not None and _vector_proof(authority,None,decision,provider,deadline)!=proof:
+            if nearest is not None and _vector_proof(authority, None, decision, provider, eff_deadline) != proof:
                 raise ValueError('reader_vector_caller_unproved')
-            locations={name+'/'+path:tuple(found) for path,found in spans.items() if found}
-            return ReaderResult('schema3',endpoint.endpoint_id,selected.epoch,pin.gen_id,
-                                rows,status,frozenset(),locations)
+            locations = {name + '/' + path: tuple(found) for path, found in spans.items() if found}
+            return ReaderResult('schema3', endpoint.endpoint_id, selected.epoch, pin.gen_id,
+                                rows, status, frozenset(), locations)
 
     # A row-format head that moved between the pin and its read refuses with
     # view_head_changed; recall pins the new head once and never serves another view.
     try:
         return attempt()
     except BlobStoreError as exc:
-        if exc.reason!='view_head_changed':
+        if exc.reason != 'view_head_changed':
             raise
     return attempt()

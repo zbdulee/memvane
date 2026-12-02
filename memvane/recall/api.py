@@ -35,12 +35,14 @@ def approved_query_vector(*, authority, snapshot, decision, provider, prompt, de
                           prompt=prompt, deadline=deadline, info=info)
 
 
-def query_endpoint(endpoint, *, checkout, prompt, query_vector, deadline, snapshot=None, decision=None,
-                   provider=None, authority=None, linked=None, timings=None):
+def query_endpoint(endpoint, *, checkout, prompt, query_vector=None, deadline, snapshot=None, decision=None,
+                   provider=None, authority=None, linked=None, timings=None, stages=None,
+                   vector_source=None, search_need=None):
     from memvane.recall.reader_dispatch import query_endpoint as implementation
     return implementation(endpoint, checkout=checkout, prompt=prompt, query_vector=query_vector,
                           deadline=deadline, snapshot=snapshot, decision=decision, provider=provider,
-                          authority=authority, linked=linked, timings=timings)
+                          authority=authority, linked=linked, timings=timings, stages=stages,
+                          vector_source=vector_source, search_need=search_need)
 
 
 def dry_run_recall(target_root, prompt, *, deadline, use_semantic=True, use_selector=False):
