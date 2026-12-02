@@ -80,6 +80,7 @@ class ExtractorEntryTests(FixtureCase):
         self.check_adapter('hermes', ['--safe-mode', '--ignore-user-config', '--ignore-rules'],
                            model_option=('openrouter', 'vendor/family-3'), effort='low')
 
+    @mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': ''})
     def test_phase_models_reach_the_cli_and_reset_to_the_shared_model(self):
         from memvane.wiki.engines import api as engines
 
