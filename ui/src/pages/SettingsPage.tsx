@@ -71,6 +71,7 @@ function useModelCatalog(cli: WikiExtractorCli, enabled: boolean) {
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!enabled) return;
+    setCatalog(current => (current?.status === 'available' ? current : null));
     const controller = new AbortController();
     void getWikiExtractorModels(cli, controller.signal).then(
       result => {

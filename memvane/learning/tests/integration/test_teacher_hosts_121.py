@@ -90,11 +90,11 @@ class Hosts(TeacherFixture):
             ('malformed', 'not json'),
             ('no-list', {'models': {}}),
             ('hidden', {'models': [{'slug': 'gpt-6-luna', 'visibility': 'hide',
-                                    'supported_reasoning_levels': [{'effort': 'low'}]}]}),
-            ('no-low', {'models': [{'slug': 'gpt-6-luna', 'visibility': 'list',
                                     'supported_reasoning_levels': [{'effort': 'high'}]}]}),
-            ('outside', {'models': [{'slug': 'gpt-6-sol', 'visibility': 'list',
+            ('no-high', {'models': [{'slug': 'gpt-6-luna', 'visibility': 'list',
                                      'supported_reasoning_levels': [{'effort': 'low'}]}]}),
+            ('outside', {'models': [{'slug': 'gpt-6-sol', 'visibility': 'list',
+                                     'supported_reasoning_levels': [{'effort': 'high'}]}]}),
         ]
         main = self.user / '.codex' / 'models_cache.json'
         good = main.read_text()
@@ -122,16 +122,17 @@ class Hosts(TeacherFixture):
 
     def test_h6_codex_prefers_table_order(self):
         self.catalog([{'slug': 'gpt-5.6-luna', 'visibility': 'list',
-                       'supported_reasoning_levels': [{'effort': 'low'}]}])
+                       'supported_reasoning_levels': [{'effort': 'high'}]}])
         self.add('x', host='codex')
         self.run_pass()
         argv = self.records('codex')[0]['argv']
         self.assertEqual(argv[argv.index('--model') + 1], 'gpt-5.6-luna')
+        self.assertIn('model_reasoning_effort="high"', argv)
         self.assertEqual(json.loads(self.cases()['x'][5])['teacher'],
                          {'host': 'codex', 'model': 'gpt-5.6-luna', 'tier': 1})
 
     def test_saved_teacher_model_applies_to_queued_cases_and_can_be_reset(self):
-        offered = [{'slug': slug, 'visibility': 'list', 'supported_reasoning_levels': [{'effort': 'low'}]}
+        offered = [{'slug': slug, 'visibility': 'list', 'supported_reasoning_levels': [{'effort': 'high'}]}
                    for slug in ('gpt-6-luna', 'gpt-5.6-luna')]
         self.catalog(offered)
         self.add('queued', host='codex', tag='q')
@@ -156,12 +157,45 @@ class Hosts(TeacherFixture):
         self.assertEqual(self.runs('codex'), 1)
         self.assertEqual(self.cases()['waiting'][0], 'queued')
         self.assertEqual(teacher.settings(home=self.user)['codex'],
-                         {'model': 'gpt-5.6-luna', 'options': ['gpt-6-luna']})
+                         {'model': 'gpt-5.6-luna', 'options': ['gpt-6-luna'],
+                          'effort': 'high', 'defaultEffort': 'high',
+                          'effortOptions': ['low', 'medium', 'high', 'xhigh']})
         teacher.set_model('codex', None, home=self.user)
         self.run_pass()
         next_call = self.records('codex')[1]['argv']
         self.assertEqual(next_call[next_call.index('--model') + 1], 'gpt-6-luna')
         self.assertEqual(self.cases()['waiting'][0], 'gold')
+
+    def test_saved_teacher_effort_applies_to_claude_and_codex_and_updates_codex_options(self):
+        self.catalog([{'slug': 'gpt-6-luna', 'visibility': 'list', 'supported_reasoning_levels': [{'effort': 'high'}]},
+                      {'slug': 'gpt-5.6-luna', 'visibility': 'list', 'supported_reasoning_levels': [{'effort': 'low'}]}])
+        self.add('c1', host='claude', tag='c1')
+        self.add('x1', host='codex', tag='x1')
+        self.run_pass()
+        c_first = self.records('claude')[0]
+        x_first = self.records('codex')[0]
+        self.assertEqual(c_first['argv'][c_first['argv'].index('--effort') + 1], 'high')
+        self.assertEqual(c_first['env']['CLAUDE_CODE_EFFORT_LEVEL'], 'high')
+        self.assertEqual(c_first['env']['CLAUDE_CODE_MAX_OUTPUT_TOKENS'], '8192')
+        self.assertIn('model_reasoning_effort="high"', x_first['argv'])
+        self.assertEqual(x_first['argv'][x_first['argv'].index('--model') + 1], 'gpt-6-luna')
+
+        teacher.set_effort('claude', 'medium', home=self.user)
+        teacher.set_effort('codex', 'low', home=self.user)
+        self.assertEqual(teacher.settings(home=self.user)['claude']['effort'], 'medium')
+        self.assertEqual(teacher.settings(home=self.user)['codex']['effort'], 'low')
+        self.assertEqual(teacher.settings(home=self.user)['codex']['options'], ['gpt-5.6-luna'])
+
+        self.add('c2', host='claude', tag='c2')
+        self.add('x2', host='codex', tag='x2')
+        self.run_pass()
+        c_second = self.records('claude')[1]
+        x_second = self.records('codex')[1]
+        self.assertEqual(c_second['argv'][c_second['argv'].index('--effort') + 1], 'medium')
+        self.assertEqual(c_second['env']['CLAUDE_CODE_EFFORT_LEVEL'], 'medium')
+        self.assertEqual(c_second['env']['CLAUDE_CODE_MAX_OUTPUT_TOKENS'], '8192')
+        self.assertIn('model_reasoning_effort="low"', x_second['argv'])
+        self.assertEqual(x_second['argv'][x_second['argv'].index('--model') + 1], 'gpt-5.6-luna')
 
     def test_h7_gold_and_event_name_host_model_tier(self):
         self.add('cl', host='claude', tag='c', selected=1)

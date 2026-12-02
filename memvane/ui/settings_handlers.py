@@ -36,6 +36,25 @@ def put_teacher_model(handler, query):
     return handler._json(200, {'host': body['host'], 'model': selected})
 
 
+def put_teacher_effort(handler, query):
+    from memvane.learning.teacher_settings import api as teacher
+    body = handler._body()
+    if body is None:
+        return None
+    if query or set(body) != {'host', 'effort'}:
+        return handler._error(400, 'teacher_effort_invalid')
+    try:
+        selected = teacher.set_effort(**body, home=handler.app.home)
+    except ValueError as exc:
+        if str(exc) == 'teacher_effort_invalid':
+            return handler._error(400, str(exc))
+        return handler._error(409, 'teacher_model_settings_unavailable')
+    except (OSError, RecursionError):
+        return handler._error(409, 'teacher_model_settings_unavailable')
+    updated = teacher.settings(home=handler.app.home)[body['host']]
+    return handler._json(200, {'host': body['host'], 'effort': selected, 'options': updated['options']})
+
+
 def put_wiki_extractor_cli(handler, query):
     from memvane.wiki.engines import api as engines, types as engine_types
     body = handler._body()

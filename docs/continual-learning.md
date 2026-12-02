@@ -414,8 +414,11 @@ checks do not count.
 - **Model.** `teacher_model_tiers.py` is the bundled tier table, reviewed each
   release: Claude requests `haiku` and accepts only `claude-haiku-5-5`
   (optionally with a date suffix); Codex uses the first of `gpt-6-luna` and
-  `gpt-5.6-luna` listed in the user's `models_cache.json`, with `low`
-  effort. A model outside the table is never requested.
+  `gpt-5.6-luna` listed in the user's `models_cache.json`. Both default to
+  `high` effort (`CLAUDE_CODE_MAX_OUTPUT_TOKENS=8192` for Claude), and users
+  can select `low`/`medium`/`high`/`xhigh` per host via
+  `~/.config/memvane/teacher-model-settings.json`. A model outside the table
+  is never requested.
 - **Isolation.** Before each call `teacher_isolation.py` checks the argv
   (each host adapter's isolation options), the child environment allow list
   and an empty temporary working folder with no `.git`, `CLAUDE.md` or

@@ -111,7 +111,8 @@ class PromptExclusion(SessionCase):
         # Another session starts from nothing; a query no excluded card matches is an ordinary empty recall.
         _text, other = self.recall('s-two')
         self.assertEqual((other['outcome'], other['sessionExcluded']), ('served', 0))
-        _text, unrelated = self.recall('s-one', prompt='what does zqnowherex mean?')
+        with mock.patch.dict(os.environ, {'MEMVANE_SEARCH_NEED': 'off'}):
+            _text, unrelated = self.recall('s-one', prompt='what does zqnowherex mean?')
         self.assertEqual((unrelated['outcome'], unrelated['reason'], unrelated['sessionExcluded']),
                          ('empty', 'no_candidates', len(injected)), unrelated)
 

@@ -14,7 +14,8 @@ from memvane.wiki.engines.types import DEFAULT_MODELS, valid_model
 
 MAX_OUTPUT = 2 * 1024 * 1024
 MAX_MODELS = 400
-CATALOG_SLOTS = BoundedSemaphore(2)
+CATALOG_WAIT_SECONDS = 10
+CATALOG_SLOTS = BoundedSemaphore(3)
 CLAUDE_INIT = {
     "type": "control_request", "request_id": "memvane-models",
     "request": {"subtype": "initialize"},
@@ -122,7 +123,7 @@ def _claude(binary, cwd):
 
 
 def _hermes_install(binary, cwd):
-    for line in _run([binary, "--version"], cwd, timeout=3).splitlines():
+    for line in _run([binary, "--version"], cwd, timeout=6).splitlines():
         if line.startswith("Install directory: "):
             root = Path(line.removeprefix("Install directory: "))
             if root.is_absolute() and (root / "hermes_cli" / "inventory.py").is_file():
@@ -131,7 +132,7 @@ def _hermes_install(binary, cwd):
 
 
 def _hermes_interpreter(binary, root, cwd):
-    command = _run([binary, "--print-runtime-command"], cwd, timeout=3)
+    command = _run([binary, "--print-runtime-command"], cwd, timeout=6)
     if command:
         argv = json.loads(command)
         if isinstance(argv, list) and argv and isinstance(argv[0], str) and Path(argv[0]).is_absolute():
@@ -173,7 +174,7 @@ def _hermes(binary, cwd):
 def _catalog_rows(cli, probe):
     # Catalog discovery sends only metadata commands. It does not reserve an
     # inference slot or start a learning job.
-    if probe is None or not CATALOG_SLOTS.acquire(blocking=False):
+    if probe is None or not CATALOG_SLOTS.acquire(timeout=CATALOG_WAIT_SECONDS):
         return [], None
     try:
         binary = resolve_bin(cli, f"MEMVANE_EXTRACTOR_{cli.upper()}_BIN")

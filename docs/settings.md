@@ -27,7 +27,7 @@
 
 `settings.json`에는 teacher 키가 없습니다. teacher를 끄려면 에이전트에게 "MemVane teacher 꺼줘"처럼 요청하세요. setup skill이 그 프로젝트의 학습 namespace에 끄기 표시를 남기고, "다시 켜줘"로 되돌립니다. 끄는 방법은 이 요청 하나이고, 환경 변수로는 끌 수 없습니다. 꺼져 있어도 수집·recall·로컬 학습은 계속되고, 이미 teacher로 바뀐 학습 설정은 그대로 둡니다. 학습 전체를 끄는 것은 위의 `contextLearning`·`sharedLearning` 값입니다.
 
-호스트별 teacher 모델은 대시보드 **Runtime** 탭의 지원 tier 목록 안에서 선택할 수 있으며, 설정은 `~/.config/memvane/teacher-model-settings.json`에 저장합니다. 파일이나 항목이 없으면 번들 tier 기본값을 사용합니다.
+호스트별 teacher 모델과 effort(`low`·`medium`·`high`·`xhigh`, 기본값 `high`)는 대시보드 **설정** 탭의 **정답지 생성 모델 설정** 카드에서 선택할 수 있으며, 설정은 `~/.config/memvane/teacher-model-settings.json`에 저장됩니다. 파일이나 항목이 없으면 번들 tier 기본값과 기본 effort `high`를 사용합니다.
 
 ### diagnostics — 상세 진단 동의 (opt-in)
 
