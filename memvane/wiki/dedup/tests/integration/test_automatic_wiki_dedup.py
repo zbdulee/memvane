@@ -1,9 +1,11 @@
 """Real card publication, queue rows and resolution with a fixture judge."""
 from __future__ import annotations
 
+import os
 from unittest import mock
 
 from memvane.wiki.card.types import AUTO_START_TEMPLATE
+from memvane.wiki.engines import api as engines
 from memvane.wiki.pipeline import api as pipeline
 from memvane.wiki.workspace import api as workspace
 from tests.support.case import FixtureCase
@@ -54,6 +56,25 @@ class AutomaticDedup(FixtureCase):
         self.assertIn('Generated', content)
         self.assertTrue(list((self.root / '.memvane/compile/dedup-recovery').glob('*.json')))
         self.assertEqual(pipeline.dedup_queue(self.root), [])
+
+    @mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': ''})
+    def test_automatic_review_uses_the_dedup_cli_only(self):
+        engines.set_extractor_cli('codex', home=self.home)
+        engines.set_extractor_cli('hermes', phase='semanticDedup', home=self.home)
+        call = self.review(lambda *args: (None, {'outcome': 'unavailable', 'reason': 'cli_absent'}))
+        self.assertEqual([invocation.args[-1] for invocation in call.call_args_list], ['hermes'])
+        self.assertEqual(len(pipeline.dedup_queue(self.root)), 1)
+
+    @mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': ''})
+    def test_background_review_inherits_the_legacy_cli_until_a_phase_is_selected(self):
+        def unavailable(*_args):
+            return None, {'outcome': 'unavailable', 'reason': 'cli_absent'}
+
+        engines.set_extractor_cli('claude', home=self.home)
+        self.assertEqual([call.args[-1] for call in self.review(unavailable).call_args_list], ['claude'])
+        engines.set_extractor_cli('host', phase='semanticDedup', home=self.home)
+        self.assertEqual([call.args[-1] for call in self.review(unavailable).call_args_list],
+                         ['codex', 'claude', 'hermes'])
 
     def test_preserves_a_card_edited_during_judgment(self):
         def edited(*args):

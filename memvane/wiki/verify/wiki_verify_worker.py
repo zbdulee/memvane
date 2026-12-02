@@ -69,9 +69,6 @@ MAX_SOURCES = 3
 # "호출은 됐지만 출력이 판정으로 쓸 수 없다" — 같은 입력에서 재현되는 설정 오류이므로
 # 후보가 다 떨어지면 종점이 있다(defer_or_drop). transient(timeout·실행 실패)와 구분된다.
 UNUSABLE_OUTPUT_REASONS = {"invalid_extractor_json", "invalid_verdict"}
-# 검수 엔진 정책. 카드를 만든 엔진이 검수한다(교차 엔진 선택지는 settings로 고를 수 없다).
-# 판정 행의 `crossEngine` 필드는 이 값을 그대로 남긴다.
-CROSS_ENGINE_POLICY = "off"
 
 
 def extractor_builtins(compile_cfg: dict) -> list[str]:
@@ -81,32 +78,23 @@ def extractor_builtins(compile_cfg: dict) -> list[str]:
 
 
 def plan_verify_attempts(
-    compile_cfg: dict, vcfg: dict, producing: str, cooled=()
+    compile_cfg: dict, vcfg: dict, producing: str, cooled=(), *, cli: str = "host"
 ) -> tuple[list[dict], str, str]:
-    """Verify attempt → ([{engine, argv, mode, key}], crossEngine policy, empty reason).
-
-    The engine that wrote the card verifies it in a separate call (`mode: self`).
-    `producing` must resolve to a per-engine argv from `compile.extractor.builtins` or
-    `compile.verify.builtins`; the `"unknown"` sentinel (config.UNKNOWN_ENGINE, what
-    enqueue writes when the host is unknown) and an unresolvable label defer with
-    `producing_engine_unavailable` instead of paying another installed CLI.
-
-    `cooled` are cooldown keys whose last paid call failed (non-127); a cooled producer
-    defers with `engines_cooling` until its cooldown expires, so a failing engine is
-    not re-billed every run.
-    """
+    """Resolve the configured verifier or the recorded host to one attempt."""
     builtins = extractor_builtins(compile_cfg)
     builtins += [e for e in (vcfg.get("builtins") or []) if isinstance(e, str) and e]
-    primary = None
-    if producing and producing != settings_types.UNKNOWN_ENGINE:
-        primary = engines.resolve_extractor_argv(compile_cfg, producing, builtins=builtins)
+    engine = producing if cli == "host" else cli
+    policy = "off" if cli == "host" else "configured"
+    primary = engines.resolve_extractor_argv(compile_cfg, engine, builtins=builtins)
     if primary is None:
-        return [], CROSS_ENGINE_POLICY, "producing_engine_unavailable"
-    if producing in set(cooled):
-        return [], CROSS_ENGINE_POLICY, "engines_cooling"
-    return ([{"engine": producing, "argv": primary,
-              "mode": settings_types.VERIFIED_MODE_SELF, "key": producing}],
-            CROSS_ENGINE_POLICY, "")
+        reason = "producing_engine_unavailable" if cli == "host" else "extractor_unavailable"
+        return [], policy, reason
+    if engine in cooled:
+        return [], policy, "engines_cooling"
+    mode = settings_types.VERIFIED_MODE_UNKNOWN
+    if producing and producing != settings_types.UNKNOWN_ENGINE:
+        mode = settings_types.VERIFIED_MODE_SELF if engine == producing else settings_types.VERIFIED_MODE_CROSS
+    return [{"engine": engine, "argv": primary, "mode": mode, "key": engine}], policy, ""
 
 
 def verify_cfg_of(compile_cfg: dict) -> dict:
@@ -114,9 +102,7 @@ def verify_cfg_of(compile_cfg: dict) -> dict:
     return raw if isinstance(raw, dict) else {}
 
 
-# Verify cooldowns are per engine (``verify_engine`` rows), separate from compile:
-# a preferred engine that keeps failing (an unauthenticated CLI) degrades to the
-# next candidate instead of stopping every review of the project.
+# Verify cooldowns are per engine (``verify_engine`` rows), separate from compile.
 def cooling_engines(root: Path) -> set:
     from memvane.wiki.pipeline import api as pipeline
     return pipeline.cooling_keys(root, 'verify_engine')
@@ -479,11 +465,12 @@ def _paid_verdict(root: Path, config: dict, compile_cfg: dict, vcfg: dict, job: 
 
     producing = job.get("engine") if isinstance(job.get("engine"), str) else ""
     cooled = cooling_engines(root)
-    attempts, cross_mode, empty_reason = plan_verify_attempts(compile_cfg, vcfg, producing, cooled)
+    cli = engines.extractor_settings()["phaseClis"]["verify"]
+    attempts, cross_mode, empty_reason = plan_verify_attempts(compile_cfg, vcfg, producing, cooled, cli=cli)
     if not attempts:
         log_verdict(log_path, {**base_record(job), "result": "deferred", "reason": empty_reason,
                                "crossEngine": cross_mode, "enginesCooling": sorted(cooled)})
-        # 생산 엔진 해석 불가·식힘 중은 설치/시간의 함수이므로 행을 보존한다.
+        # CLI 설치나 cooldown 상태가 바뀌면 다시 검수할 수 있다.
         return "queued", empty_reason, False
 
     timeout = int(vcfg.get("timeout", 120) or 120)

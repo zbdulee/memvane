@@ -105,7 +105,7 @@ def run(cwd: str, *, deadline=None, local_pairs=None) -> int:
     rows = pipeline.dedup_queue(root)
     if not rows:
         return 30 if scanning else 0
-    cli = engines.extractor_settings()['cli']
+    cli = engines.extractor_settings()['backgroundDedupCli']
     candidates = ('codex', 'claude', 'hermes') if cli == 'host' else (cli,)
     available = [item for item in candidates if judge.is_available(compile_cfg, item)]
     if not available:

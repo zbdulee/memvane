@@ -72,6 +72,14 @@ PUBLISHED_PREDECESSORS = (
         'claude': 'f064fa961eff2faabe24a8cb0f57f6b164cf32e7235cd9018cd8fe1efe2ddc84',
         'codex': 'c1b2dcb747386ddd1f9c5c7f20d62432bc4531eb7e69d475f0e8fe221af390eb',
     },
+    {   # 3ea3cc9a48497c9d433f8c14b8d60f598e67f1f5
+        'version': '1.1.7',
+        'codeSha256': 'efcda072ff6bd39adb1ae185591bb64e5776416b29edfb4ce7451ac1114d6965',
+        'executableSha256': 'a33f3bd13f662bd255d362d8aa5cfb4f8b9a407c8ea88e6140ec1660ed19e203',
+        'adapterSha256': '79fc1f8f883be10eb57cb8b8a9303cc2b0e4013fa2b0cb1a00d855658fa02166',
+        'claude': 'f064fa961eff2faabe24a8cb0f57f6b164cf32e7235cd9018cd8fe1efe2ddc84',
+        'codex': 'c1b2dcb747386ddd1f9c5c7f20d62432bc4531eb7e69d475f0e8fe221af390eb',
+    },
 )
 
 

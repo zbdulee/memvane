@@ -114,10 +114,16 @@ export interface MainCheckoutNode extends CheckoutNodeBase {
 }
 
 export type WikiExtractorCli = 'claude' | 'codex' | 'hermes';
+export type WikiExtractorCliChoice = 'host' | WikiExtractorCli;
 export type TeacherModelHost = 'claude' | 'codex';
 export type TeacherModelSettings = Record<TeacherModelHost, {model: string | null; options: string[]}>;
 export type WikiExtractorPhase = 'generation' | 'verify' | 'semanticDedup';
 export type WikiExtractorEffort = 'low' | 'medium' | 'high' | 'xhigh';
+
+export interface WikiExtractorCliSetting {
+  cli: WikiExtractorCliChoice;
+  phase: WikiExtractorPhase;
+}
 
 export interface WikiExtractorModelSetting {
   cli: WikiExtractorCli;
@@ -138,7 +144,9 @@ export interface WikiExtractorModelCatalog {
 }
 
 export interface WikiExtractorSettings {
-  cli: 'host' | WikiExtractorCli;
+  cli: WikiExtractorCliChoice;
+  phaseClis?: Record<WikiExtractorPhase, WikiExtractorCliChoice>;
+  backgroundDedupCli?: WikiExtractorCliChoice;
   models: Record<WikiExtractorCli, string | null>;
   phaseModels?: Partial<Record<WikiExtractorCli, Partial<Record<WikiExtractorPhase, string | null>>>>;
   defaultModels: Record<WikiExtractorCli, string | null>;

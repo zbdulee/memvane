@@ -118,6 +118,7 @@ class SecurityTests(ServerCase):
         status, _, defaults = self.browser('GET', url, cookie=cookie)
         self.assertEqual(status, 200)
         self.assertEqual(defaults['cli'], 'host')
+        self.assertEqual(defaults['phaseClis'], {'generation': 'host', 'verify': 'host', 'semanticDedup': 'host'})
         self.assertEqual(defaults['defaultModels'], {'codex': 'gpt-6-luna', 'claude': 'claude-haiku-5-5', 'hermes': None})
         self.assertEqual(defaults['reasoningEffort']['claude']['verify'], 'low')
         self.assertIsNone(defaults['models']['codex'])
@@ -130,10 +131,42 @@ class SecurityTests(ServerCase):
                          {'cli': 'codex'})
         updated = self.browser('GET', url, cookie=cookie)[2]
         self.assertEqual(updated['cli'], 'codex')
+        self.assertEqual(updated['phaseClis'], {'generation': 'codex', 'verify': 'host', 'semanticDedup': 'host'})
+        self.assertEqual(updated['backgroundDedupCli'], 'codex')
         self.assertEqual(updated['models'], {'codex': 'gpt-6.2-sol', 'claude': None, 'hermes': None})
         self.assertEqual(json.loads(path.read_text()), {
             'models': {'codex': 'gpt-6.2-sol', 'claude': '--invalid'}, 'cli': 'codex',
         })
+
+    @mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': ''})
+    def test_phase_cli_selection_persists_independently_of_the_common_settings(self):
+        url = '/api/wiki-extractor-settings'
+        choice = {'cli': 'hermes', 'phase': 'verify'}
+        self.assertEqual(self.browser('POST', url + '/cli', body=choice)[0], 401)
+        cookie = self.login()
+        for invalid in ({'phase': None}, {'phase': []}, {'phase': 'unknown'}, {'cli': 'unknown'}, {'extra': True}):
+            self.assertEqual(self.browser('POST', url + '/cli', cookie=cookie, body={**choice, **invalid})[0], 400)
+
+        updates = (
+            ('cli', {'cli': 'codex'}),
+            ('model', {'cli': 'codex', 'phase': 'generation', 'model': 'fixture-model'}),
+            ('effort', {'cli': 'codex', 'phase': 'generation', 'effort': 'high'}),
+            ('cli', choice),
+            ('cli', {'cli': 'host', 'phase': 'generation'}),
+            ('cli', {'cli': 'claude'}),
+        )
+        for endpoint, body in updates:
+            status, _, payload = self.browser('POST', f'{url}/{endpoint}', cookie=cookie, body=body)
+            self.assertEqual((status, payload), (200, body))
+
+        saved = self.home / '.config/memvane/extractor-settings.json'
+        self.assertEqual(json.loads(saved.read_text())['phaseClis'], {'generation': 'host', 'verify': 'hermes'})
+        settings = self.browser('GET', url, cookie=self.login())[2]
+        self.assertEqual(settings['cli'], 'claude')
+        self.assertEqual(settings['phaseClis'], {'generation': 'host', 'verify': 'hermes', 'semanticDedup': 'host'})
+        self.assertEqual(settings['backgroundDedupCli'], 'claude')
+        self.assertEqual(settings['phaseModels']['codex'], {'generation': 'fixture-model'})
+        self.assertEqual(settings['reasoningEffort']['codex']['generation'], 'high')
 
     @mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': ''})
     def test_model_catalog_and_choice_require_an_authenticated_dashboard(self):

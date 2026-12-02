@@ -56,6 +56,24 @@ class JudgeCase(FixtureCase):
 
 
 class Reach(JudgeCase):
+    @mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': ''})
+    def test_legacy_cli_keeps_inline_judging_on_the_producer(self):
+        engines.set_extractor_cli('codex', home=self.home)
+        fake = self.fake()
+        verdict, _ = self.judge('claude')
+        self.assertEqual(verdict, 'duplicate')
+        self.assertEqual([call['argv'] for call in fake.calls], [engines.builtin_adapter_argv('claude')])
+
+    @mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': ''})
+    def test_configured_dedup_cli_overrides_the_producing_host(self):
+        engines.set_extractor_cli('hermes', phase='semanticDedup', home=self.home)
+        fake = self.fake()
+        verdict, info = self.judge('claude')
+        self.assertEqual(verdict, 'duplicate')
+        self.assertEqual([call['argv'] for call in fake.calls], [engines.builtin_adapter_argv('hermes')])
+        self.assertEqual((info['producedBy'], info['engine'], info['mode']),
+                         ('claude', 'hermes', 'cross-engine'))
+
     def test_fake_engines_reach_dedup_judge(self):
         seen = []
 

@@ -24,7 +24,7 @@ class JudgeAttempts(unittest.TestCase):
                                  {'engine': producing, 'mode': settings_types.VERIFIED_MODE_SELF,
                                   'key': producing})
                 self.assertTrue(attempts[0]['argv'])
-                self.assertEqual((policy, reason), (judge.CROSS_ENGINE_POLICY, ''))
+                self.assertEqual((policy, reason), ('off', ''))
                 self.assertEqual(policy, 'off')
 
     def test_an_unknown_or_unresolvable_producer_has_no_attempt(self):
