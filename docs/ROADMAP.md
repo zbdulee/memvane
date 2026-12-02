@@ -104,7 +104,6 @@ L2 후속 ── L3
 - **세션 밖 변경의 즉시 반영.** 세션 밖 변경(에디터 편집, 터미널의 `git pull`·checkout)은 다음 SessionStart, 프로젝트 안 편집(`index`), Claude의 성공한 Bash(`file-change-event`) 때 full-scan sync로 반영된다. 프롬프트(UserPromptSubmit)는 sync를 깨우지 않아서, 열린 세션에서 에이전트가 편집·Bash를 하기 전까지 색인이 옛 상태로 남는다. 후보는 셋이다. (A) resident가 선택된 프로젝트를 OS 파일 이벤트(macOS FSEvents)로 감시해 sync를 깨운다. (B) recall hook이 sync 요청을 함께 남기고 짧은 간격의 중복은 합친다. (C) resident의 주기 점검. A를 기본, B를 보조로 검토한다.
 - **resident 상시 기동(OS 로그인 항목).** 지금 resident는 hook이 처음 필요할 때 띄우고, 재부팅 뒤 첫 프롬프트가 기동과 모델 로드를 기다리며, 죽거나 영구 실패에 빠지면 다음 hook 전까지 되살리는 주체가 없다. OS 로그인 항목으로 상시 기동하는 안을 위 감시 항목과 함께 검토한다. macOS는 launchd 사용자 agent(`~/Library/LaunchAgents`, KeepAlive), Windows는 작업 스케줄러 로그온 작업 또는 시작 프로그램, Linux는 systemd `--user` unit이다(Windows·Linux는 지원 플랫폼이 되면 적용). 검토할 것: 등록·해제를 setup의 명시 승인으로만 하고 플러그인 제거 때 함께 지우는 방법, 플러그인 버전이 바뀔 때 실행 경로를 갱신하는 방법(지금의 번들 인계와의 관계), 쓰지 않는 날의 메모리(resident 약 350MB, 학습 resident는 수 GB), hook 기동 방식과의 공존. 새 로그인 항목과 설정 키는 사용자 결정 사항이다.
 - **compile 진척.** compile 진척 streak은 상태 파일을 쓰지 못하는 동안 쌓이지 않는다.
-- **시험 격리.** `test_setup_entry_inventory_119`가 Claude Code 안에서 돌면 `CLAUDECODE`·`CLAUDE_CODE_*` 환경 변수 때문에 실패한다. 시험이 host 환경 변수를 지우지 않고, host 판별이 환경 변수에 기대는지 확인한다.
 - **리뷰 범위.** `vectorcache/writer.py`의 compaction·append, teacher와 `automatic_staging`의 유료 호출 경로를 독립 리뷰한다.
 - **일반 편집 후보의 부분 실패.** 한 원문에서 나온 두 후보 중 하나의 첫 쓰기가 실패하면, 재시도가 원문을 다시 추출하고 남은 후보가 사라진다. 원래 응답과 후보별 완료 기록, 혼합 버전의 재시도 경계를 설계한다.
 - **Hermes.** 설치 manifest가 `plugin.json`과 `plugin.yaml`로 갈리고, `pre_llm_call`이 cwd를 넘기지 않아 recall이 일어나지 않는다.
@@ -120,12 +119,6 @@ L2 후속 ── L3
 - **범위.** 다음 target의 요청을 이전 target의 commit·검증과 겹쳐 보낸다. protocol `1`과 요청 모양을 유지한다. content claim은 임베딩 동안 보유하고, deadline 뒤에 끝난 결과는 게시하지 않으며, provider 호출 경계의 초기 빌드 양보 검사를 선행 요청에도 적용한다.
 - **의존.** 없음. **크기.** M. **불변.** 없음.
 - **합격(live).** service-engineering의 fill pass에서 `sync.profile`의 provider 시간이 pass 벽시계의 70% 이상이다(현재 약 45%). 새 카드 1장당 벽시계가 0.3초 이하다.
-
-### 1.0.x-6 재봉인·온보딩 안내 정리
-
-- **범위.** prepare 뒤 activate 전인 설치도 재봉인 대상에 넣거나, 진행 중 온보딩은 다시 시작한다는 안내를 낸다. 수동 `update` skill이 재봉인 가능한 설치에 "다시 온보딩"을 내지 않는다. `provider.reattest rejected` 이벤트를 설치당 한 번만 남긴다. 재봉인 검사 실패를 resident가 `attestation_invalid`로 분류한다. 유효한 기록이 있으면 sync pass가 owner 획득 없이 재봉인 준비를 건너뛴다. setup skill의 버전 전환 서술을 현재형으로 고친다.
-- **의존.** 없음. **크기.** S. **불변.** 없음.
-- **합격(live).** 업데이트 한 번에 설치당 `provider.reattest` 이벤트가 2건 이하다. 재봉인 가능한 설치에서 `update` skill이 queued를 보고한다.
 
 ### 1.0.x-7 GPU 폴백 후속
 
@@ -159,13 +152,6 @@ L2 후속 ── L3
 - **범위.** fixture provider seam 게이트의 temp-root 조건. reader 경로 `journal_directory(create=True)`의 경로 모양 검사. journal `_open`의 `mode=ro` 예외 전제를 단정으로 고정. fill call 범위에서 store header 검증 결과를 `schema_version`·`data_version`이 같을 때 재사용한다(카드당 약 10 ms).
 - **의존.** 없음. **크기.** S. **불변.** 없음.
 - **합격.** focused 시험. 고정비는 `sync.profile`의 storage 시간이 카드당 10 ms 이상 줄 때만 유지한다.
-
-### 1.0.x-13 setup gitignore 안내 보강
-
-- **운영 근거.** 프로젝트 포인터 외에도 compile 작업 파일(`wiki-pipeline.sqlite3`·`edit-inbox.jsonl`·lock 등)과 wiki 게시 중 임시 숨김 파일(`.publish-*.tmp`)이 Git 미추적 항목으로 나타날 수 있다.
-- **범위.** setup의 `.gitignore` 안내에 `.memvane/compile/`과 `.memvane/wiki/**/.*`를 더한다. 기존 안내와 추적 파일은 유지한다.
-- **의존.** 없음. **크기.** S. **불변.** 없음.
-- **합격.** setup 안내에 두 줄이 각각 한 번 나오고, 적용 뒤 compile과 숨김 임시 파일은 무시되며 일반 wiki 카드와 이미 추적된 파일은 유지된다.
 
 ### 1.0.x-14 머신 간 중복 카드 정리
 

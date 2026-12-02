@@ -379,6 +379,55 @@ def _run_cold_build(decision, *, coordinator=None, report=None,
         return _deferred(exc)
 
 
+def _reattest_fast_valid(state, manifest):
+    from memvane.provider import api as reattest
+    original = {'worker': manifest['workerSha256'], 'provider': manifest['providerArtifactSha256']}
+    try:
+        current, identity = reattest.reattestation_current(manifest)
+        return bool(reattest.reattestation_valid(state, original, current, identity, require_legacy=True))
+    except (ValueError, KeyError, TypeError, OSError):
+        return False
+
+
+def _reattest_rejected_already(state):
+    from memvane.diagnostics import api as diagnostics
+    from memvane.kernel.memvane_version import plugin_version
+    try:
+        version = plugin_version()
+        attempts = [row for row in diagnostics.build_progress_events(state)
+                    if row.get('event') == 'provider.reattest'
+                    and row.get('pluginVersion') == version
+                    and row.get('outcome') in ('accepted', 'rejected')]
+        return bool(attempts and attempts[-1]['outcome'] == 'rejected')
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
+def _apply_provider_reattest(state, decision, proof):
+    from memvane.diagnostics import api as diagnostics
+    from memvane.provider import api as reattest
+    manifest = proof['providerManifest']
+    original = {'worker': manifest['workerSha256'], 'provider': manifest['providerArtifactSha256']}
+    try:
+        current, identity = reattest.reattestation_current(manifest)
+        if reattest.reattestation_valid(state, original, current, identity, require_legacy=True):
+            return
+        reattest.reattestation_update(state, manifest)
+        changed = [key for key in ('provider', 'worker') if original[key] != current[key]]
+        diagnostics.emit('provider.reattest', outcome='accepted', decision=decision, changed=changed)
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        try:
+            changed = reattest.reattestation_differences(state, manifest) or ['manifest']
+        except (ValueError, KeyError, TypeError, OSError):
+            changed = ['manifest']
+        if not _reattest_rejected_already(state):
+            diagnostics.emit('provider.reattest', outcome='rejected', decision=decision,
+                             reason=str(exc), changed=changed)
+        # Existing refusal path remains authoritative.
+        if not proof.get('providerAvailable'):
+            raise IndexContractError('provider_identity_changed') from exc
+
+
 def _prepare_provider_reattest(project):
     """Reattest under the sync owner, after proving the selected installation."""
     from memvane.provider.api import fixture_port
@@ -386,41 +435,23 @@ def _prepare_provider_reattest(project):
         return
     from memvane.journal.api import verify_selected_route
     from memvane.kernel.memvane_execution_guard import require_cached_plugin_for_live_write
-    from memvane.provider import api as reattest
-    from memvane.diagnostics import api as diagnostics
+    from memvane.kernel.memvane_version import writer_floor_allows
     decision = select_route(str(project), action='update')
     if decision.get('state') != 'candidate':
         return
     proof = verify_selected_route(decision)
     state = Path(proof['journalPath']).parent
     require_cached_plugin_for_live_write(state)
-    from memvane.kernel.memvane_version import writer_floor_allows
     if not writer_floor_allows(proof['writerFloor']):
         raise IndexContractError('writer_floor')
+    if _reattest_fast_valid(state, proof['providerManifest']):
+        return
     with _sync_owner(decision['storePath']) as owner:
         if owner is None:
             raise ResourceDeferred('owner_busy')
         if verify_selected_route(decision) != proof:
             raise IndexContractError('selected_proof_changed')
-        manifest = proof['providerManifest']
-        original = {'worker': manifest['workerSha256'], 'provider': manifest['providerArtifactSha256']}
-        try:
-            current, identity = reattest.reattestation_current(manifest)
-            if reattest.reattestation_valid(state, original, current, identity, require_legacy=True):
-                return
-            reattest.reattestation_update(state, manifest)
-            changed = [key for key in ('provider', 'worker') if original[key] != current[key]]
-            diagnostics.emit('provider.reattest', outcome='accepted', decision=decision, changed=changed)
-        except (ValueError, KeyError, TypeError, OSError) as exc:
-            try:
-                changed = reattest.reattestation_differences(state, manifest) or ['manifest']
-            except (ValueError, KeyError, TypeError, OSError):
-                changed = ['manifest']
-            diagnostics.emit('provider.reattest', outcome='rejected', decision=decision,
-                             reason=str(exc), changed=changed)
-            # Existing refusal path remains authoritative.
-            if not proof.get('providerAvailable'):
-                raise IndexContractError('provider_identity_changed') from exc
+        _apply_provider_reattest(state, decision, proof)
 
 
 def _run_sync(project, *, coordinator=None, report=None, start_service=start_owned_embed_service):

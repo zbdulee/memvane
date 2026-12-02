@@ -32,10 +32,20 @@ export function fixtureHome(prefix = 'mvt') {
   return { home, runtime };
 }
 
+const STRIPPED_ENV = new Set([
+  'QMD_SANDBOX', 'GEMINI_SANDBOX', 'MEMVANE_TEST_ALLOW_UNINSTALLED_ROOT',
+  'CLAUDECODE', 'CLAUDE_CONFIG_DIR', 'CLAUDE_PLUGIN_ROOT', 'PLUGIN_ROOT',
+  'CLAUDE_SANDBOX', 'CLAUDE_HEADLESS',
+  'CODEX_HOME', 'CODEX_THREAD_ID', 'CODEX_SANDBOX',
+  'HERMES_HOME', 'HERMES_SESSION_ID', 'HERMES_SANDBOX', 'HERMES_HEADLESS',
+]);
+
 /** The environment of a fixture run rooted at `home` (see `fixtureHome`). */
 export function fixtureEnv({ home, runtime }, extra = {}) {
   const env = { ...process.env };
-  for (const key of ['QMD_SANDBOX', 'GEMINI_SANDBOX', 'MEMVANE_TEST_ALLOW_UNINSTALLED_ROOT']) delete env[key];
+  for (const key of Object.keys(env)) {
+    if (STRIPPED_ENV.has(key) || key.startsWith('CLAUDE_CODE_')) delete env[key];
+  }
   return {
     ...env, HOME: home, TMPDIR: home, XDG_RUNTIME_DIR: runtime, MEMVANE_TEST_RUNTIME_ROOT: runtime,
     QMD_SETUP_GUARD_FIXTURE: '1', PYTHONDONTWRITEBYTECODE: '1', QMD_REAL_MODEL_TESTS: '', QMD_RECALL_LOG: '',

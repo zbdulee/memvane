@@ -41,9 +41,11 @@ The installation pointers and wiki keeper must remain untracked so the keeper pr
 .memvane/route.json
 .memvane/selection.json
 .memvane/wiki/.memvane-root
+.memvane/compile/
+.memvane/wiki/**/.*
 ```
 
-Activation returns these paths in `gitignoreEntries`; include the recommendation when reporting the completed onboarding. If a 1.0.1 setup session is waiting for vectors after a 1.0.2+ worker has prepared the lexical head, finish setup from the newer host session.
+Activation returns these paths in `gitignoreEntries`; include the recommendation when reporting the completed onboarding. Complete setup from a host session whose plugin version meets the prepared installation's requirements.
 
 A project inside an already selected project cannot be onboarded as a separate nested install. An initial build may report `selected_route_unavailable`; explain that the parent project is already selected and use that project or a separate directory outside it. Multiple route records in one ancestor chain are refused as `ambiguous_route_records`.
 
@@ -117,4 +119,4 @@ Background maintenance moves a default local profile to the default teacher prof
 
 `update` refreshes an already selected index; it does not replace this setup flow. Never activate a teacher, private checkpoint, or operating plugin hook as a side effect of preparing a runtime.
 
-For updates, execution-only provider or worker changes are reattested by the background sync owner while retaining the existing index. If the embedding identity changes or cannot be verified, restore and onboard again.
+For updates, execution-only provider or worker changes are reattested by the background sync owner (and during `finalize-index-origin` or `activate-index-origin` for prepared installs) while retaining the existing index. If the embedding identity changes or cannot be verified (`initial_build_provider_changed` during in-progress onboarding, or `provider_identity_changed` on a selected install), restore and onboard again.

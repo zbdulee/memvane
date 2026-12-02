@@ -59,3 +59,32 @@ class ReattestOwner(TestCase):
             with self.assertRaisesRegex(IndexContractError, 'provider_identity_changed'):
                 worker._prepare_provider_reattest(Path('/private/tmp/project'))
         self.assertEqual(self.emit.call_args.kwargs['outcome'], 'rejected')
+
+    def test_valid_record_skips_sync_owner(self):
+        from memvane.provider import api as provider
+        with self.patches(), patch.object(provider, 'reattestation_valid', return_value=True):
+            worker._prepare_provider_reattest(Path('/private/tmp/project'))
+        self.assertEqual(self.order, [])
+        self.update.assert_not_called()
+        self.emit.assert_not_called()
+
+    def test_rejected_event_emitted_once_per_plugin_version(self):
+        from memvane.diagnostics import api as diagnostics
+        from memvane.kernel import memvane_version
+        rejected = {'event': 'provider.reattest', 'outcome': 'rejected', 'pluginVersion': '1.1.9'}
+        with self.patches(), \
+                patch.object(diagnostics, 'build_progress_events', return_value=[]) as events, \
+                patch.object(memvane_version, 'plugin_version', return_value='1.1.9') as version:
+            self.update.side_effect = ValueError('reattest_identity_changed')
+            with self.assertRaisesRegex(IndexContractError, 'provider_identity_changed'):
+                worker._prepare_provider_reattest(Path('/private/tmp/project'))
+            self.assertEqual(self.emit.call_count, 1)
+            self.assertEqual(self.emit.call_args.kwargs['outcome'], 'rejected')
+            events.return_value = [rejected]
+            with self.assertRaisesRegex(IndexContractError, 'provider_identity_changed'):
+                worker._prepare_provider_reattest(Path('/private/tmp/project'))
+            self.assertEqual(self.emit.call_count, 1)
+            version.return_value = '1.1.10'
+            with self.assertRaisesRegex(IndexContractError, 'provider_identity_changed'):
+                worker._prepare_provider_reattest(Path('/private/tmp/project'))
+            self.assertEqual(self.emit.call_count, 2)

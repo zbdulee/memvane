@@ -269,7 +269,8 @@ def get_codex_model_ids(*, access_token, base_url):
 
     def test_concurrent_three_cli_catalog_discovery_succeeds_for_hermes(self):
         from concurrent.futures import ThreadPoolExecutor
-        from memvane.wiki.engines import api as engines
+        import threading
+        from memvane.wiki.engines import api as engines, model_catalog
 
         installed = self.tmp / 'hermes-install'
         cli = installed / 'hermes_cli'
@@ -284,8 +285,7 @@ def get_codex_model_ids(*, access_token, base_url):
         )
         fake = self.tmp / 'fake-slow-cli'
         fake.write_text(
-            f"#!{sys.executable}\nimport json, sys, time\n"
-            "time.sleep(0.15)\n"
+            f"#!{sys.executable}\nimport json, sys\n"
             "if sys.argv[1:3] == ['debug', 'models']:\n"
             "    print(json.dumps({'models': [{'slug': 'fixture-mini', 'display_name': 'Fixture Mini', 'visibility': 'list'}]}))\n"
             "elif '--input-format' in sys.argv:\n"
@@ -300,8 +300,19 @@ def get_codex_model_ids(*, access_token, base_url):
             encoding='utf-8',
         )
         fake.chmod(0o700)
+        barrier = threading.Barrier(3, timeout=15)
+
+        def synced(fn):
+            def wrapped(binary, cwd):
+                barrier.wait()
+                return fn(binary, cwd)
+            return wrapped
+
         env = {f'MEMVANE_EXTRACTOR_{name}_BIN': str(fake) for name in ('CODEX', 'CLAUDE', 'HERMES')}
-        with mock.patch.dict(os.environ, env):
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(model_catalog, '_claude', synced(model_catalog._claude)), \
+                mock.patch.object(model_catalog, '_codex', synced(model_catalog._codex)), \
+                mock.patch.object(model_catalog, '_hermes', synced(model_catalog._hermes)):
             with ThreadPoolExecutor(max_workers=3) as pool:
                 results = dict(zip(('claude', 'codex', 'hermes'),
                                    pool.map(engines.extractor_models, ('claude', 'codex', 'hermes'))))
