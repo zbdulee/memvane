@@ -52,6 +52,7 @@
 | 1.1.6 | 로컬 웹 대시보드(UI) Phase 1(좌측 프로젝트·worktree 트리, Overview, Wiki Browser·원문 대조·SafeMarkdown, Recall 인스펙터·무오염 4단계 Query Playground, Runtime·Learning 모니터, opt-in SessionStart 자동 오픈, `memvane:ui` 스킬 및 온디맨드 보안 싱글톤 서버, `diagnostics`·`recall`·`learning`·`resident`·`wiki/pipeline` read-only 파사드), 대시보드 체크아웃 상태 표시(해제·경로 없음 숨김, 상위 `.git` 브랜치)·원문 삭제/변경 배지·디스크 집계 분리, 원문을 고치지 않은 옛 브랜치를 보유 근거에서 뺀 원문 삭제 카드 은퇴, 옛 revision 카드 재추출과 `superseded_by_revision` 은퇴, 검수 행 없는 generated 카드의 cutover 이관과 1회 재적재, 위키 카드 수 상한 제거와 회차별 lifecycle·dedup, 부분 퇴역 색인 반영과 추출 결과 재사용, 비밀정보 의심 후보로 인한 백필 정체 해소, selector 재승인 대기의 자동 반복 요청 중단, 경로 소실 24시간 뒤 미참조 전용 색인 자동 정리 및 대시보드 상태 표시 |
 | 1.1.7 | 코드 구조 분석(CodeGraphContext)·핵심 모듈 분리(카드 예산·원문 revision·위키 추출·view 게시·학습 워커 상태 관리)·CI 품질 검사(Ruff·ESLint·복잡도 기준선·jscpd 중복 검사), 사용자 공통 위키 실행 CLI·모델·단계별 effort 설정 및 작업 보류 진단, 기존 위키 카드 자동 중복 검토·병합, 로컬 웹 대시보드 확장(전역 Settings 탭, Recall 시간 범례·Wiki 복귀 링크·편집 원문 미리보기, Runtime OS 자원 스냅샷·임베딩/Teacher 모델·Selector 이어 학습 및 체크포인트 모델 선택) |
 | 1.1.8 | L3 프롬프트 검색 게이트(Phase 1 규칙, 기본값 `on`, 전역 설정·대시보드 Settings/Recall UI·SLO·`probe_terms` 예산 가드), 위키 모델 카탈로그 3-CLI 동시 조회(`CATALOG_SLOTS=3` 대기)·`~/.local/bin` 경로 탐색(Hermes 조회 수정), 정답지 생성 모델(Teacher) 호스트별 effort 설정(기본값 `high`, Claude 출력 토큰 `8192`) |
+| 1.1.9 | 학습·색인 admission 분리(1.1-3: `index_check`·`index-demand.json`·`learning-reservation.json`·협조 양보 5초 상한 및 cursor 재개·대기 사유 상세), 로컬 웹 대시보드 Phase 2 제어 액션(sync·최소 settings 편집/미리보기·복구·상태 정리·Teacher on/off·체크포인트 롤백·온보딩 위저드·`previewSha256` 2단계 확인·`readOnlyReason` 가드), 소형 운영 패치 묶음(재봉인·온보딩 안내·`setup` gitignore 안내·호스트 env 격리·CI 타이밍 테스트 안정화) |
 
 ## 한눈에
 
@@ -60,13 +61,11 @@
 | 1.1.x | L3 검색 필요 판단기 | M | 없음 |
 | 1.1.x | 1.1.0 이월 항목 | S~M | 확인 |
 | 1.0.x | 2 resident 선행 요청 | M | 없음 |
-| 1.0.x | 6 재봉인·온보딩 안내 정리 | S | 없음 |
 | 1.0.x | 7 GPU 폴백 후속 | S | 없음 |
 | 1.0.x | 8 운영 가시성 | M | 없음 |
 | 1.0.x | 9 시험 기반 | M | 없음 |
 | 1.0.x | 10 문서와 릴리스 절차 정합 | S | 없음 |
 | 1.0.x | 11 방어 심화, 세션당 고정비 | S | 없음 |
-| 1.0.x | 13 setup gitignore 안내 보강 | S | 없음 |
 | 1.0.x | 14 머신 간 중복 카드 정리 | M | 확인 |
 | 1.0.x | 15 학습 유지보수의 전체 시간 상한 | S | 없음 |
 | 1.1 | 1 대형 프로젝트 semantic 검색 구조 | L | 확인 |
@@ -232,7 +231,7 @@ L2 후속 ── L3
 |---|---|---|---|
 | 세션 위치와 무관한 recall(미온보딩 루트, 프로젝트 간 편집) | L | 확인 | 1.1-7 뒤. 설계 문서 선행 |
 | 연결 worktree의 카드 수명 주기 | L | 확인 | 위 항목 뒤 |
-| 대시보드 제어 액션·편집·알림 ([설계](design-local-web-ui.md) M2) | M | 확인 | 1.1.6 Phase 1 대시보드·1.1-7 뒤 |
+| 대시보드 카드 편집·알림 ([설계](design-local-web-ui.md)) | S~M | 확인 | 1.1-7 뒤 |
 | 도메인 `domain/` 층 실체화 | L | 없음 | 패치 릴리스 간격이 1주 이상으로 안정된 뒤. 도메인 단위로 나눈다 |
 | 원문 소실 보류(`held_missing`)와 삭제 receipt | L | 확인 | 삭제 근거를 store에서 찾아야 하는 사례가 생길 때 |
 | 코드 구조 신호를 쓰는 recall([설계](design-code-structure-recall.md)) | L | 없음 | 카나리와 service-engineering에서 편집 recall이 놓친 직접 import 이웃의 정답 카드를 확인하고, 게시된 출처 또는 명시적 문서 인용으로 연결할 수 있을 때 |
