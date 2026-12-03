@@ -97,6 +97,27 @@ class EnginePolicyTests(unittest.TestCase):
         for term in ('CARD', 'SOURCE', 'truncated: true', '"verdict"', 'REFUTE'):
             self.assertIn(term, verify)
 
+    def test_extract_prompt_forbids_unsupported_extrapolation(self):
+        from memvane.wiki.engines.extractors import lib
+        prompt = lib.build_prompt({'source': {'path': 'docs/x.md', 'content': 'SOURCE'},
+                                   'wiki': {'schema': 'RULES'}})
+        for term in ('Do NOT add extrapolations', 'unquoted "default rule"',
+                     'linked or referenced document that is not present in SOURCE CONTENT'):
+            self.assertIn(term, prompt)
+
+    def test_verify_prompt_accepts_faithful_paraphrase_and_keeps_fail_and_truncation(self):
+        from memvane.wiki.engines.extractors import lib
+        verify = lib.build_verify_prompt({'card': {'path': 'wiki/x.md', 'content': 'CARD'},
+                                          'sources': [{'path': 'docs/x.md', 'content': 'SOURCE'}]})
+        for term in ('faithful summary/paraphrase', 'supporting source excerpt', 'in "quote"',
+                     'A faithful paraphrase is NOT a reason for null',
+                     'scope expansion', 'linked or referenced file that is not provided here',
+                     'supported=false ONLY when the source CONTRADICTS the claim',
+                     '"fail" if ANY substantive claim contradicts the source',
+                     'when a source is marked truncated'):
+            self.assertIn(term, verify)
+        self.assertNotIn('backed by a verbatim quote (all supported=true)', verify)
+
     def test_candidate_parser_handles_braces_inside_quoted_strings(self):
         from memvane.wiki.engines.extractors import lib
         parsed = lib.extract_candidates('text {"candidates":[{"summary":"function foo() {"}]}')

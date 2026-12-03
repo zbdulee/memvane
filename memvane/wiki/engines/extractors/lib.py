@@ -114,6 +114,7 @@ VERBATIM RULES (critical — these cards are keyword-searched, so identifiers AR
   - names of people, places, entities and short quoted lines — reproduce the wording exactly
 - Prefer keeping an identifier over being brief. A longer summary that carries the identifiers is strictly better than a shorter abstract one; never drop an identifier to save space.
 - Do NOT invent identifiers. Copy only what literally appears in the source.
+- Write only what SOURCE CONTENT states. Do NOT add extrapolations or inferences beyond it, do NOT compare it to an unquoted "default rule" or common practice, and do NOT assert the contents or behavior of a linked or referenced document that is not present in SOURCE CONTENT.
 - Length: use as many lines as the identifiers require, up to {max_lines} lines and within the CARD BUDGET below (longer summaries are rejected). There is no reward for brevity.
 - Never include secrets, API keys, tokens, or credentials — this OUTRANKS the verbatim rules. Name the key but write the value as <REDACTED>, or omit it entirely.
 - If SOURCE FILE below is marked truncated, summarize only what is shown and never assert that something is absent from the document.
@@ -143,11 +144,12 @@ Output RULES (strict):
 - Output ONLY a single JSON object: {{"verdict": "pass"|"fail"|"inconclusive", "claims": [{{"claim": str, "supported": true|false|null, "quote": str, "sourcePath": str}}], "reasons": [str]}}. No prose, no code fence.
 - Decompose the card (title, summary, body) into its substantive factual claims.
 - For each claim, search the SOURCE content for evidence. "quote" MUST be a verbatim excerpt copied from the source ("" when none).
+- supported=true when the claim is directly grounded in the source: either stated verbatim or a faithful summary/paraphrase of what the source says, without introducing a new fact or broadening its scope. Put the source excerpt that supports it in "quote". The claim itself need not be copied word for word; the quote must be.
 - supported=false ONLY when the source CONTRADICTS the claim or states the opposite.
-- supported=null when the source neither confirms nor denies it.
+- supported=null ONLY for a genuinely ungrounded fact (the source neither confirms nor denies it), a scope expansion beyond what the source says, an assertion about a linked or referenced file that is not provided here, or when a source is marked truncated and the missing part could hold the evidence. A faithful paraphrase is NOT a reason for null.
 - verdict rules:
   - "fail" if ANY substantive claim contradicts the source (some supported=false).
-  - "pass" if every substantive claim is backed by a verbatim quote (all supported=true).
+  - "pass" if every substantive claim is supported=true, each with a supporting source excerpt in "quote".
   - "inconclusive" otherwise — including when a source is marked truncated and the missing part could hold the evidence.
 - Frontmatter metadata and style are NOT claims. Judge only factual/semantic content.
 - Never include secrets, API keys, tokens, or credentials in output.

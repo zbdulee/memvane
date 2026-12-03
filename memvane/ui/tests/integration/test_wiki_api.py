@@ -74,11 +74,15 @@ class WikiApiTests(FixtureCase):
         self.assertEqual(self.rels(view), ['concepts/alpha.md', 'concepts/beta.md', 'concepts/drift.md',
                                            'concepts/long.md', 'concepts/secret.md'])
         self.assertEqual(set(view['ledger']), {'compileJobs', 'verifyJobs', 'publishTxns', 'refreshEvents',
-                                               'dedupPairs'})
-        self.assertTrue(all(isinstance(count, int) for count in view['ledger'].values()))
+                                               'dedupPairs', 'v1PendingMigration', 'v1VerifyQueueCount'})
+        self.assertEqual((view['ledger']['v1PendingMigration'], view['ledger']['v1VerifyQueueCount']), (False, 0))
+        self.assertTrue(all(isinstance(count, int) for key, count in view['ledger'].items()
+                            if key != 'v1PendingMigration'))
         alpha = view['cards'][0]
         self.assertEqual(set(alpha), {'rel', 'title', 'status', 'tokens', 'overBudget', 'stale', 'staleReason',
-                                      'hidden', 'updatedAt'})
+                                      'hidden', 'updatedAt', 'verifyVerdict', 'verifyResult', 'verifyJobState'})
+        self.assertEqual((alpha['verifyVerdict'], alpha['verifyResult'], alpha['verifyJobState']),
+                         (None, None, None))
         self.assertIsNone(alpha['staleReason'])
         self.assertEqual((alpha['title'], alpha['status'], alpha['stale'], alpha['hidden']),
                          ('Alpha', 'verified', False, False))

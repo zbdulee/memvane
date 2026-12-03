@@ -56,6 +56,7 @@
     "memvane/ui/settings_handlers.py": {"context": "ui", "layer": "adapter", "pinned": false},
     "memvane/ui/sse.py": {"context": "ui", "layer": "adapter", "pinned": false},
     "memvane/ui/types.py": {"context": "ui", "layer": "domain", "pinned": false},
+    "memvane/ui/wiki_actions.py": {"context": "ui", "layer": "adapter", "pinned": false},
     "memvane/ui/wake_details.py": {"context": "ui", "layer": "adapter", "pinned": false},
     "memvane/ui/wiki_adapters.py": {"context": "ui", "layer": "adapter", "pinned": false},
     "memvane/learning/context_learning/host_self.py": {"context": "learning", "layer": "adapter", "pinned": false},

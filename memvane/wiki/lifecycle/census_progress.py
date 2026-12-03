@@ -6,6 +6,9 @@ import json
 import logging
 from pathlib import Path
 
+# frontmatter만 보는 ineligible 집계의 읽기 창(실코퍼스 frontmatter는 수백 바이트).
+FRONTMATTER_READ_LIMIT = 16384
+
 
 def _stamp(path):
     try:
@@ -108,3 +111,30 @@ def lifecycle_census(root, wiki_root, rels, window, checkpoint, *, inspect, qual
     window = [rel for rel in window if rel in fresh]
     checkpoint = {'token': token, 'seen': seen, 'totals': totals, 'parents': parents}
     return fresh, window, lineage, checkpoint
+
+
+def count_recall_ineligible(pages: list[Path]) -> int:
+    """Cards `wiki_card.is_auto_trusted_card` rejects, over **all** cards (not the window).
+
+    This is the user-facing total behind the `wiki-ineligible` notice, so a
+    partial count would report a wrong number. The judgement is recall's own.
+    """
+    from memvane.wiki.card import api as wiki_card
+
+    ineligible = 0
+    for page in pages:
+        try:
+            with open(page, "r", encoding="utf-8", errors="replace") as handle:
+                head = handle.read(FRONTMATTER_READ_LIMIT)
+        except OSError:
+            ineligible += 1
+            continue
+        if not head.startswith("---"):
+            ineligible += 1
+            continue
+        end = head.find("\n---", 3)
+        meta = wiki_card.parse_frontmatter_scalars(head[4:end] if end > 0 else head)
+        meta["sourceRevisions"] = ["present"] if "\nsourceRevisions:\n" in head else []
+        if not wiki_card.is_auto_trusted_card(meta):
+            ineligible += 1
+    return ineligible

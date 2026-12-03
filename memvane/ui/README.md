@@ -2,7 +2,7 @@
 
 로컬 웹 대시보드의 백엔드다. `127.0.0.1`에만 바인딩하는 사용자 단위 싱글톤 HTTP/SSE 서버, 읽기 전용 조회 DTO와 사용자 설정·모델 선택 엔드포인트, `entry/run.py ui` 명령을 담는다. 설계는 [로컬 웹 대시보드 설계](../../docs/design-local-web-ui.md)를 따른다. 계층 번호는 12이며 다른 도메인의 `api.py`·`types.py`와 `memvane/kernel/`만 import한다. `memvane/host/`와 `hermes_adapter/`는 이 도메인을 import하지 않는다.
 
-구현: `api.py`, `types.py`(값·상수, I/O 없음), `platform_io.py`(상태 경로·0600 파일·`server.lock`·프로세스·브라우저 오픈), `preferences.py`, `auth.py`, `sse.py`, `lifecycle.py`, `local_client.py`, `read_adapters.py`, `wiki_adapters.py`, `recall_adapters.py`, `runtime_adapters.py`, `wake_details.py`, `action_runner.py`, `project_settings.py`, `action_handlers.py`, `server.py`, `cli.py`.
+구현: `api.py`, `types.py`(값·상수, I/O 없음), `platform_io.py`(상태 경로·0600 파일·`server.lock`·프로세스·브라우저 오픈), `preferences.py`, `auth.py`, `sse.py`, `lifecycle.py`, `local_client.py`, `read_adapters.py`, `wiki_adapters.py`, `recall_adapters.py`, `runtime_adapters.py`, `wake_details.py`, `action_runner.py`, `project_settings.py`, `wiki_actions.py`, `action_handlers.py`, `server.py`, `cli.py`.
 
 ## 상태 파일
 
@@ -44,8 +44,8 @@ SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 
 | `GET /api/installs/<id>/recalls` | 세션 | `recall`·`recall.edit` 타임라인(`hours`·`limit`·`outcome`·`host`·`target`). 프롬프트 검색 게이트 판정(`needMode`·`needDecision`·`needRule`)과 `search_not_needed` 사유를 함께 표시 |
 | `GET /api/installs/<id>/recalls/edit?request=…` | 세션 | 연결이 활성 상태임을 확인하고 그 설치에 기록된 편집 Recall의 사례 ID로 비공개 학습 DB에서 캡처된 텍스트를 읽는다. 학습 실행 잠금을 사용하지 않는다. |
 | `GET /api/installs/<id>/errors?details=0\|1` | 세션 | 오류·거절 행. `details=1`에서 상세 진단을 재조립하거나 wake 보류의 기록 코드·소요 시간·회차 집계를 표시 |
-| `GET /api/targets/<targetId>/wiki` | 세션 | 위키 카드 목록(`status`·`q`·`limit`)과 원장 요약. 카드마다 `wiki.card.check_card`의 `stale` 판정과 `staleReason`(`source_deleted`: 원문 파일 없음, `source_changed`: 해시 불일치)을 준다. `unknown` 판정은 stale이 아니다 |
-| `GET /api/targets/<targetId>/wiki/card?rel=` | 세션 | 카드 메타데이터·auto/수동 블록·연관 카드·근거 위치 |
+| `GET /api/targets/<targetId>/wiki` | 세션 | 위키 카드 목록(`status`·`q`·`limit`)과 원장 요약. 카드마다 `wiki.card.check_card`의 `stale` 판정과 `staleReason`(`source_deleted`: 원문 파일 없음, `source_changed`: 해시 불일치), 최신 검수 결과(`verifyVerdict`·`verifyResult`·`verifyJobState`, 없으면 `null`)를 준다. `unknown` 판정은 stale이 아니다. 원장 요약에는 `v1PendingMigration`(1.x cutover 대기)과 `v1VerifyQueueCount`(1.x `verify-queue.jsonl`의 대기 줄 수)가 들어 있으며, 둘은 SQLite 원장이 아직 없어도 채워진다 |
+| `GET /api/targets/<targetId>/wiki/card?rel=` | 세션 | 카드 메타데이터·auto/수동 블록·연관 카드·근거 위치, `stale`·`staleReason`, 최신 검수 결과 `verifyOutcome`(`verdict`·`result`·`reasons`·`engine`·`ts`·`jobState`·`jobReason`) |
 | `GET /api/targets/<targetId>/wiki/source?rel=&highlights=` | 세션 | 체크아웃 경계(`O_NOFOLLOW`) 내 원문 파일과 강조 범위 |
 | `POST /api/targets/<targetId>/query-playground` | 세션 | 부작용 없는 dry run(`prompt`·`useSemantic`·`useSelector`·`searchNeed`) 4단계 비교 및 프롬프트 검색 게이트(`searchNeed`) 결과 표시 |
 | `GET /api/runtime` | 세션 | wake 대기열(read-only), resident 증명·worker. 디스크 집계 없이 즉시 응답하며 `disk`는 빈 배열 |
@@ -63,6 +63,8 @@ SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 
 | `PUT /api/preferences`, `POST /api/shutdown` | 세션 | preferences 변경, 서버 종료 |
 | `POST /api/targets/<targetId>/actions/sync` | 세션 | 수동 `laya-sync` wake 큐잉 (`entry/run.py ui action-sync`) |
 | `GET /api/targets/<targetId>/actions/settings`, `POST .../preview`, `POST .../apply` | 세션 | minimal `.memvane/settings.json`(`skipPaths`·`diagnostics`) 카드 영향 미리보기 및 `previewSha256` 승인 저장 |
+| `POST /api/targets/<targetId>/actions/wiki-reverify/preview`, `POST .../apply` | 세션 | main 체크아웃 카드 하나의 수동 재검수(`enqueue_manual_review`). 본문 `{"rel"}`(apply는 `previewSha256` 추가), apply는 `entry/run.py ui action-wiki-reverify`로 위임 |
+| `POST /api/targets/<targetId>/actions/wiki-recompile/preview`, `POST .../apply` | 세션 | main 체크아웃 카드 하나의 수동 원문 재추출(`enqueue_manual_recompile`). 형식은 `wiki-reverify`와 같고 `action-wiki-recompile`로 위임 |
 | `POST /api/targets/<targetId>/actions/restore/preview`, `POST .../apply` | 세션 | main 체크아웃 온보딩 해제(`restore-index-origin`) |
 | `POST /api/actions/cleanup/preview`, `POST .../apply` | 세션 | 해제된 설치 상태(`state-cleanup`) 또는 임베딩 런타임 세대(`gc-index-runtime`) 정리 |
 | `POST /api/installs/<id>/actions/learning/teacher/preview`, `POST .../apply` | 세션 | 프로젝트 기본 네임스페이스 Teacher ON/OFF 전환 |
@@ -82,4 +84,8 @@ SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 
 
 ## 명령
 
-`entry/run.py ui {open,status,stop,serve,pref,action-sync,action-settings-apply}`. 모든 명령은 stdout에 JSON 하나를 쓴다. `open`의 `url`에는 1회성 code가 없다. 브라우저를 열지 않았을 때(`--no-open`, 헤드리스·SSH·시험 환경, 오픈 실패)만 120초 `manualUrl`을 준다. `serve`는 포그라운드 실행이며 사람이 보는 터미널(stderr)에만 수동 접속 URL을 한 번 출력한다. `action-sync`·`action-settings-apply`와 Phase 2 쓰기 액션은 설치된 플러그인 캐시에서만 실행되고, `readOnly`(`dev_checkout`·`cli_flag`·`preference`)일 때는 HTTP API가 `403 ui_read_only`로 막는다.
+`entry/run.py ui {open,status,stop,serve,pref,action-sync,action-settings-apply,action-wiki-reverify,action-wiki-recompile}`. 모든 명령은 stdout에 JSON 하나를 쓴다. `open`의 `url`에는 1회성 code가 없다. 브라우저를 열지 않았을 때(`--no-open`, 헤드리스·SSH·시험 환경, 오픈 실패)만 120초 `manualUrl`을 준다. `serve`는 포그라운드 실행이며 사람이 보는 터미널(stderr)에만 수동 접속 URL을 한 번 출력한다. `action-sync`·`action-settings-apply`·`action-wiki-reverify`·`action-wiki-recompile`와 Phase 2 쓰기 액션은 설치된 플러그인 캐시에서만 실행되고, `readOnly`(`dev_checkout`·`cli_flag`·`preference`)일 때는 HTTP API가 `403 ui_read_only`로 막는다.
+
+## 위키 카드 수동 복구
+
+`wiki_actions.py`는 카드 하나를 지정한 재검수(`reverify`)와 원문 재추출(`recompile`)을 preview → apply로 나눈다. 둘 다 main 체크아웃에서만 허용하며 연결 worktree 대상은 `400 main_target_required`다. preview는 카드 바이트를 체크아웃 경계(`O_NOFOLLOW`) 안에서 읽어 `cardSha256`, `staleReason`, 최신 `verifyOutcome`을 돌려주고 `previewSha256`을 계산할 뿐 아무것도 쓰지 않는다(읽기 전용 모드에서도 허용). apply는 설치된 플러그인 캐시에서만 실행되고(`require_cached_plugin_for_live_write`), 카드가 preview 이후 바뀌었으면 `wiki_action_preview_changed`로 거절한다. 일치하면 `wiki.verify.api`의 `enqueue_manual_review`·`enqueue_manual_recompile`로 원장 행을 넣고, 결과가 `queued`일 때만 `laya-compile` wake(`pull_due=True`)를 요청한다. 거절 결과(`rejected`)는 원장에도 wake에도 흔적을 남기지 않는다. HTTP apply는 `403 ui_read_only`, 거절·비정상 종료는 `409`(`error`·`code`에 거절 사유)로 응답하고 성공하면 `runtime_updated`를 방송한다. 두 명령은 `queued`일 때 종료 코드 0, 그 밖에는 1이다.

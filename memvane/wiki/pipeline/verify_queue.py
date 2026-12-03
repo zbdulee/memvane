@@ -108,3 +108,11 @@ class VerifyQueueMixin:
     def verify_job(self, job_id: str) -> dict | None:
         row = self._conn.execute('SELECT * FROM verify_jobs WHERE job_id = ?', (job_id,)).fetchone()
         return None if row is None else {**_row(row), 'reason': row['reason']}
+
+    def latest_verify_job_states(self) -> dict[str, dict]:
+        """Newest ``{'state', 'reason'}`` per ``target_path`` across all verify states (no blobs read)."""
+        rows = self._conn.execute(
+            'SELECT target_path, state, reason FROM verify_jobs ORDER BY created_ns, job_id'
+        ).fetchall()
+        return {str(r['target_path']): {'state': r['state'], 'reason': r['reason']}
+                for r in rows if isinstance(r['target_path'], str) and r['target_path']}

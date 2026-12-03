@@ -51,6 +51,8 @@
 
 게시기가 `secret_like`로 거부한 후보의 감사 행에는 고정된 가림 문구와 판정 사유만 남긴다. 편집 갱신에서 후보가 하나라도 거부되면 recall이 읽는 최신성 이벤트는 미해결로 남기고, 워커는 해당 이벤트와 원문 바이트의 컴파일 시도를 `writer_secret_rejected`로 정산한다. 새 원문 바이트는 다시 처리한다. 비밀로 거부한 후보를 포함한 추출 답은 이전 카드의 퇴역 근거가 되지 않는다.
 
+게시기가 `source_folder_excluded` 또는 `target_source_folder_excluded`로 거부한 후보(기존 대상 카드의 출처가 `skipPaths`에 걸린 경우 포함)는 같은 답으로 고칠 수 없는 거부다. 워커는 `partialCompile`을 세우지 않고 해당 이벤트와 원문 바이트의 시도를 `target_source_folder_excluded`로 정산한다. 같은 작업의 다른 후보가 정상 게시되면 그 카드는 유지하고, 게시된 후보가 없으면 백필 항목을 `skipped`로 정산한다. `skipPaths`에서 폴더를 빼면 새 원문 바이트부터 다시 compile한다.
+
 | 같은 원문 바이트의 백필 상태 | 워커 판정 | 다음 처리의 추출 호출 |
 |---|---|---|
 | 저장 답의 후보가 모두 `secret_like` | 백필 항목을 `skipped`로 정산하고 checkpoint를 지운다. 대기 중인 다음 묶음을 깨운다. | 0 |

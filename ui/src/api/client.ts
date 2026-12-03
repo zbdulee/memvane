@@ -36,6 +36,8 @@ import type {
   TeacherModelSettings,
   UiPreferences,
   WakeResources,
+  WikiCardActionApplyResponse,
+  WikiCardActionPreview,
   WikiCardDetail,
   WikiExtractorCli,
   WikiExtractorCliSetting,
@@ -353,6 +355,30 @@ export function applyProjectSettings(
   proposed: {skipPaths?: string[]; diagnostics?: boolean | null},
 ): Promise<{status: string; previewSha256: string}> {
   return postJson(`${targetPath(targetId)}/actions/settings/apply`, {previewSha256, proposed});
+}
+
+export function previewWikiReverify(targetId: TargetId, rel: string): Promise<WikiCardActionPreview> {
+  return postJson<WikiCardActionPreview>(`${targetPath(targetId)}/actions/wiki-reverify/preview`, {rel});
+}
+
+export function applyWikiReverify(
+  targetId: TargetId,
+  rel: string,
+  previewSha256: string,
+): Promise<WikiCardActionApplyResponse> {
+  return postJson<WikiCardActionApplyResponse>(`${targetPath(targetId)}/actions/wiki-reverify/apply`, {rel, previewSha256});
+}
+
+export function previewWikiRecompile(targetId: TargetId, rel: string): Promise<WikiCardActionPreview> {
+  return postJson<WikiCardActionPreview>(`${targetPath(targetId)}/actions/wiki-recompile/preview`, {rel});
+}
+
+export function applyWikiRecompile(
+  targetId: TargetId,
+  rel: string,
+  previewSha256: string,
+): Promise<WikiCardActionApplyResponse> {
+  return postJson<WikiCardActionApplyResponse>(`${targetPath(targetId)}/actions/wiki-recompile/apply`, {rel, previewSha256});
 }
 
 export function previewRestoreTarget(targetId: TargetId): Promise<RestoreActionPreview> {

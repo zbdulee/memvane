@@ -371,16 +371,31 @@ def _open_publishes(main_root):
             if isinstance(row, dict) and row.get('target_path')}
 
 
+def _v1_state(main_root):
+    """``(v1PendingMigration, v1VerifyQueueCount)`` of an unmigrated 1.x project; ``(False, 0)`` otherwise."""
+    from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.verify import api as verify
+    try:
+        pending = bool(pipeline.needs_v1_migration(main_root))
+        queued = int(verify.v1_pending_verify_count(main_root)) if pending else 0
+    except Exception:  # noqa: BLE001 - an absent or unreadable root reads as no pending migration
+        return False, 0
+    return pending, queued
+
+
 def ledger_summary(main_root):
     """Open-work counts of the main checkout's wiki ledger; zeros when absent or unreadable."""
     from memvane.wiki.pipeline import api as pipeline
     counts = {key: 0 for key in LEDGER_OPEN}
+    counts['v1PendingMigration'], counts['v1VerifyQueueCount'] = (
+        _v1_state(main_root) if main_root else (False, 0))
     if not main_root:
         return counts
     try:
         summary = pipeline.pipeline_summary(main_root)
     except Exception:  # noqa: BLE001 - shown as zero, never raised
         return counts
+    # An unmigrated 1.x project has no sqlite ledger yet: ``tables`` is absent but the v1 fields above stand.
     tables = summary.get('tables') if isinstance(summary, dict) else None
     if not isinstance(tables, dict):
         return counts
@@ -389,6 +404,41 @@ def ledger_summary(main_root):
         counts[key] = sum(by_state.get(state, 0) for state in states
                           if isinstance(by_state.get(state, 0), int))
     return counts
+
+
+def verify_outcomes(main_root):
+    """Latest verify outcome per project-relative card path of the main checkout's ledger; ``{}`` on any failure."""
+    from memvane.wiki.verify import api as verify
+    if not main_root:
+        return {}
+    try:
+        found = verify.latest_verify_outcomes(main_root)
+    except Exception:  # noqa: BLE001 - a missing or unreadable ledger shows no outcome
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def verify_outcome_of(outcomes, rel):
+    """The outcome of the card at wiki-relative ``rel``, or None."""
+    outcome = outcomes.get(f'.memvane/wiki/{rel}')
+    return outcome if isinstance(outcome, dict) else None
+
+
+def _verify_fields(outcomes, rel):
+    outcome = verify_outcome_of(outcomes, rel)
+    return {
+        'verifyVerdict': outcome.get('verdict') if outcome else None,
+        'verifyResult': outcome.get('result') if outcome else None,
+        'verifyJobState': outcome.get('jobState') if outcome else None,
+    }
+
+
+def project_config(root):
+    from memvane.settings import api as settings
+    try:
+        return settings.load_project_config(str(root))
+    except Exception:  # noqa: BLE001 - freshness then reads with no extra allow roots
+        return {}
 
 
 def _card_meta(rel, path, root, *, config, skip, publishing):
@@ -456,15 +506,12 @@ def _list_args(status, q, limit):
 
 def wiki_list(target_id, *, status='', q='', limit=200, home=None):
     """WikiListResponse DTO matching ``ui/src/api/types.ts``."""
-    from memvane.settings import api as settings
     status, needle, limit = _list_args(status, q, limit)
     target = _target(target_id, home)
     root = target['targetRoot']
     main_root = _main_root(target)
-    try:
-        config = settings.load_project_config(str(root))
-    except Exception:  # noqa: BLE001 - freshness then reads with no extra allow roots
-        config = {}
+    config = project_config(root)
+    outcomes = verify_outcomes(main_root)
     skip = _merged_skip(target, main_root)
     publishing = _open_publishes(main_root) if target['kind'] == 'main' and main_root else set()
     entries, truncated = _scan_cards(root)
@@ -476,7 +523,8 @@ def wiki_list(target_id, *, status='', q='', limit=200, home=None):
         if len(cards) >= limit:
             truncated = True
             break
-        cards.append({key: value for key, value in meta.items() if not key.startswith('_')})
+        card = {key: value for key, value in meta.items() if not key.startswith('_')}
+        cards.append({**card, **_verify_fields(outcomes, rel)})
     parsed = parse_target_id(target_id)
     return {
         'targetId': target_id,
@@ -509,29 +557,36 @@ def _resolve_related(names, root):
     return out
 
 
-def wiki_card(target_id, rel, *, home=None):
-    """WikiCardDetail DTO: frontmatter fields and the auto/manual blocks of one card."""
+def read_card_below(target, rel):
+    """``(card bytes, effective wiki-relative rel)`` of one card, with the collection-prefix fallback."""
     parts = _rel_parts(rel, suffix='.md')
-    target = _target(target_id, home)
     root = target['targetRoot']
-    effective_rel = '/'.join(parts)
     try:
         data, truncated, _ = _read_below(root, list(WIKI_PARTS) + parts, CARD_LIMIT, missing='card_not_found')
     except TargetError as exc:
         if exc.status == 404 and len(parts) >= 2 and parts[0] in (target.get('wikiCollections') or ()):
             parts = parts[1:]
-            effective_rel = '/'.join(parts)
             data, truncated, _ = _read_below(root, list(WIKI_PARTS) + parts, CARD_LIMIT, missing='card_not_found')
         else:
             raise
     if truncated:
         raise TargetError('card_too_large', 413)
+    return data, '/'.join(parts)
+
+
+def wiki_card(target_id, rel, *, home=None):
+    """WikiCardDetail DTO: frontmatter fields and the auto/manual blocks of one card."""
+    target = _target(target_id, home)
+    root = target['targetRoot']
+    data, effective_rel = read_card_below(target, rel)
     parsed = _parse_card(data)
     status = parsed['scalars'].get('status')
     if status not in CARD_STATUSES:
         raise TargetError('card_status_unsupported', 422)
     created_by = parsed['scalars'].get('createdBy')
-    revisions = {item['path']: str(item.get('sha256') or '') for item in _revisions(parsed['block'])}
+    block_revisions = _revisions(parsed['block'])
+    revisions = {item['path']: str(item.get('sha256') or '') for item in block_revisions}
+    stale_reason = _stale_reason(block_revisions, root, project_config(root))
     return {
         'targetId': target_id,
         'rel': effective_rel,
@@ -544,6 +599,9 @@ def wiki_card(target_id, rel, *, home=None):
             'aliases': _string_list(parsed['meta'].get('aliases')),
         },
         'blocks': split_blocks(parsed['body']),
+        'stale': stale_reason is not None,
+        'staleReason': stale_reason,
+        'verifyOutcome': verify_outcome_of(verify_outcomes(_main_root(target)), effective_rel),
     }
 
 
