@@ -99,10 +99,16 @@ def read_private_json(path, *, max_bytes=MAX_PRIVATE_JSON):
     return value
 
 
-def write_private_json(path, value):
+def private_json_bytes(value):
+    return (json.dumps(value, sort_keys=True, ensure_ascii=False) + '\n').encode('utf-8')
+
+
+def write_private_json(path, value, *, max_bytes=None):
     """Atomically replace ``path`` with ``value`` as a 0600 file in its own directory."""
     path = Path(path)
-    data = (json.dumps(value, sort_keys=True, ensure_ascii=False) + '\n').encode('utf-8')
+    data = private_json_bytes(value)
+    if max_bytes is not None and len(data) > max_bytes:
+        raise UiStateRefused('ui_file_too_large')
     fd, temp = tempfile.mkstemp(prefix='.' + path.name + '.', suffix='.tmp', dir=str(path.parent))
     try:
         os.fchmod(fd, 0o600)

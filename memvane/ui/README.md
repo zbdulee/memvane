@@ -10,10 +10,14 @@
 
 - `server.json`(0600, schema `memvane-ui-server-v1`): `pid`·`port`·`bundleRoot`·`bundleVersion`·`startedAt`·`instanceNonce`·`controlSecret`. 서버가 listen한 뒤 직접 쓰고, 종료할 때 자기 `instanceNonce`일 때만 지운다.
 - `server.lock`: 기동·교체를 직렬화하는 `flock`.
-- `preferences.json`(0600, schema `memvane-ui-preferences-v1`): 기본값은 `autoOpenOnSessionStart: false`, `idleShutdownMinutes: 30`, `autoOpenCooldownMinutes: 240`, `reconnectGraceSeconds: 10`, `readOnlyDefault: true`, `feedbackCommentsEnabled: false`. 없거나 형식이 틀리면 기본값으로 읽는다(자동 열기와 피드백 코멘트 모드는 꺼진 채).
+- `preferences.json`(0600, schema `memvane-ui-preferences-v1`)의 기본값은 `autoOpenOnSessionStart: false`, `autoOpenScope: onboarded_sessions`, `idleShutdownMinutes: 30`, `autoOpenCooldownMinutes: 240`, `reconnectGraceSeconds: 10`, `readOnlyDefault: true`다. 없거나 형식이 틀리면 기본값으로 읽는다.
+- `feedback-preferences.json`(0600)에 `feedbackCommentsEnabled`를 저장한다. 파일이 없거나 유효하지 않으면 OFF다. API와 CLI는 이 값을 기존 preferences와 함께 반환한다. `preferences.json`에 섞인 코멘트 설정은 읽을 때 무시하고 유효한 기존 설정을 저장할 때 제거한다.
+- `preferences.lock`으로 현재 버전의 설정 쓰기를 직렬화한다. 기존 설정과 코멘트 설정을 함께 바꾸면 기존 설정을 먼저 원자적으로 저장한 후 코멘트 설정을 별도로 저장한다. 두 번째 저장이 실패하면 기존 설정의 변경은 적용되며 같은 요청으로 재시도할 수 있다. v1.1.9와 v1.1.10은 기존 설정 파일만 읽고 쓴다. 이 버전들이 기존 설정 파일에 동시에 쓰면 마지막 파일 교체가 적용된다.
+- `serve-policy.json`(0600)은 명시적으로 요청한 읽기 전용 실행을 기록한다. 자동 기동과 교체 시 이 제한을 승계하고, 플래그 없이 포그라운드의 `serve`를 실행하면 해제한다.
 - `auto-open-state.json`(0600): `lastAutoOpenAt`·`lastUserClosedAt`.
 - `comments.json`(0600, schema `memvane-ui-comments-v1`)은 사용자가 대시보드에서 남긴 UI 피드백 코멘트(`id`·`status`·`body`·`context`, 화면 요소는 `context.element`)를 저장한다.
 - `comments.lock`은 코멘트 생성·수정·삭제를 직렬화하는 `flock`이다.
+- 코멘트 파일의 일반 저장 상한은 512 KiB다. 이보다 큰 기존 파일은 8 MiB까지 읽고 삭제하거나 내용을 줄일 수 있다. 일반 상한을 초과하면서 크기가 줄지 않는 저장은 `409 ui_comments_limit_reached`로 거절한다.
 
 시험 프로세스(`QMD_SETUP_GUARD_FIXTURE=1` 또는 `MEMVANE_TEST_RUNTIME_ROOT`)는 HOME이 계정 실제 홈이면 이 디렉터리를 읽거나 쓰지 않고(`ui_fixture_live_home`), 브라우저를 열지 않는다.
 
@@ -22,6 +26,8 @@
 `lifecycle.ensure_server`는 `server.lock` 아래에서 기록된 서버의 pid 생존과 `GET /api/internal/status`의 `instanceNonce` 일치를 확인해 재사용한다. 실행 중인 번들보다 버전이 엄격히 높거나(`version_key` 비교, `bundle_lifecycle.newer`와 같은 규칙) 실행 중인 `bundleRoot`가 사라졌거나 손상됐을 때만 drain 후 교체한다. 같은 버전이나 낮은 버전의 호스트는 기존 서버를 재사용한다. 새 서버는 `python3 -B`, `DEVNULL`, `close_fds=True`, 새 세션으로 분리 기동한다.
 
 SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 지났으며 마지막 요청 후 `idleShutdownMinutes`가 지나면 서버가 스스로 종료한다. 설치 캐시에서 실행 중일 때는 30초마다 최신 설치 번들을 확인해, 무접속 상태에서 상위 버전이 설치되면 `bundle_upgraded`로 자동 종료하고 접속 중이면 `bundle_update_available` SSE와 상단 `재기동` 버튼(`POST /api/upgrade`)으로 새 번들 전환을 안내한다. 모든 호스트에서 제거되면 `bundle_uninstalled`로 종료한다.
+
+업그레이드는 현재 서버의 명시적 `--read-only`를 다음 실행에 전달한다. `readOnlyDefault`와 개발 체크아웃 상태는 새 서버에서 다시 평가한다.
 
 ## 요청 보안
 
@@ -53,7 +59,7 @@ SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 
 | `GET /api/runtime` | 세션 | wake 대기열(read-only), resident 증명·worker. 디스크 집계 없이 즉시 응답하며 `disk`는 빈 배열 |
 | `GET /api/runtime/resources` | 세션 | 학습·자동 유지보수의 공통 실행 기준과 현재 OS 자원 스냅샷. 실행 잠금이나 큐를 사용하지 않는다. |
 | `GET /api/runtime/disk` | 세션 | 디스크 사용량. 60초 TTL 프로세스 캐시를 쓰고 `?refresh=1`이면 다시 집계(`refresh`는 `0`·`1`만, 그 밖은 400 `refresh_invalid`) |
-| `GET /api/installs/<id>/learning`, `POST /api/installs/<id>/learning/check` | 세션 | Selector 승격 게이트·지표·teacher(`callsToday` 24h 호출 수 + `queued` 대기 수)·최근 7일 사례 수집/제외 요약(`captureSummary`) 및 on-demand 무결성 점검 |
+| `GET /api/installs/<id>/learning`, `POST /api/installs/<id>/learning/check` | 세션 | Selector 승격 게이트·지표·teacher(`callsToday` 최근 24시간 라벨링 호출 수 + `queued` 대기 수), 최근 7일 사례 수집·제외 요약(`captureSummary`), 집계 범위(`learningEventCoverage`)와 요청 시 무결성 점검 |
 | `GET /api/installs/<id>/learning/models`, `POST /api/installs/<id>/learning/models/select` | 세션 | 프로젝트 Selector 체크포인트와 점수 조회, 확인한 revision에 한해 모델 변경 |
 | `GET /api/wiki-extractor-settings/models?cli=…` | 세션 | 지정한 CLI의 모델 목록 조회 |
 | `GET /api/teacher-model-settings`, `POST /api/teacher-model-settings/model`, `POST /api/teacher-model-settings/effort` | 세션 | 사용자 공통 정답지 모델·effort의 호스트별 선택과 지원 목록을 조회하거나 변경 |
@@ -78,6 +84,8 @@ SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 
 | `/api/internal/status`·`code`·`shutdown`·`session-started` | control secret | CLI 제어 |
 
 `ui/dist/`가 없으면 `/`는 안내 HTML을 주고 API는 그대로 동작한다.
+
+학습 집계는 설치 이벤트의 현재 파일과 `.1`·`.2` 세대를 최신순으로 최대 8 MiB 읽는다. 순환 또는 읽기 예산 때문에 집계 기간 시작점까지 닿지 않거나 로그의 누락이 확인되면 `learningEventCoverage.teacher24hPartial`·`capture7dPartial`에 표시한다. 보관된 정답은 호출을 일으킨 `parked` 행의 시각에 한 번 집계한다. 보관 답을 재사용하는 `parked_answer`와 전송 없이 소진된 `gold_attempts_exhausted`는 호출 수에 넣지 않는다.
 
 ## 조회 경계
 

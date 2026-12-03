@@ -122,6 +122,19 @@ class ServerRecordTests(FixtureCase):
         self.assertTrue(lifecycle.should_replace(current, gone))
         self.assertTrue(lifecycle.should_replace(current, self.record(bundleVersion=current, bundleRoot='rel')))
 
+    def test_replacement_inherits_legacy_cli_flag_without_inheriting_preferences(self):
+        old = self.record(bundleVersion='0.0.1')
+        new = self.record(bundleVersion='999.0.0')
+        for reason in ('preference', 'dev_checkout', 'cli_flag'):
+            with self.subTest(reason=reason):
+                spawn = mock.Mock(return_value=new['pid'])
+                with mock.patch.object(lifecycle, 'running', return_value=(old, {'readOnlyReason': reason})), \
+                        mock.patch.object(lifecycle, '_retire_server'), \
+                        mock.patch.object(lifecycle, '_wait_started', return_value=(new, {})):
+                    replacement = lifecycle.ensure_server(self.home, spawn=spawn)
+                self.assertTrue(replacement['replaced'])
+                self.assertEqual('--read-only' in spawn.call_args.args[0], reason == 'cli_flag')
+
     def test_idle_shutdown_needs_no_stream_no_grace_and_the_idle_time(self):
         due = dict(active_clients=0, grace_active=False, idle_seconds=1800, idle_minutes=30)
         self.assertTrue(lifecycle.idle_due(**due))

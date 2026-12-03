@@ -17,7 +17,7 @@ import time
 
 from memvane.kernel.memvane_version import version_key
 from memvane.ui import local_client, platform_io
-from memvane.ui.types import LOCK_FILE, SERVER_FILE, SERVER_KEYS, SERVER_SCHEMA
+from memvane.ui.types import LOCK_FILE, SERVE_POLICY_FILE, SERVER_FILE, SERVER_KEYS, SERVER_SCHEMA
 
 START_WAIT_SECONDS = 15.0
 STOP_WAIT_SECONDS = 10.0
@@ -76,7 +76,7 @@ def probe_installed_bundle(home=None):
     }
 
 
-def spawn_upgrade(new_root, *, running_version, cwd=None, tab='overview', spawn=None):
+def spawn_upgrade(new_root, *, running_version, cwd=None, tab='overview', read_only=False, spawn=None):
     """Spawn ``entry/run.py ui open`` from a newer intact installed bundle."""
     from memvane.kernel.memvane_execution_guard import installed_plugin_root
     from memvane.ui.types import TABS
@@ -87,6 +87,8 @@ def spawn_upgrade(new_root, *, running_version, cwd=None, tab='overview', spawn=
         raise LifecycleError('ui_upgrade_invalid')
     target_tab = tab if tab in TABS else 'overview'
     extra = ['--cwd', str(cwd)] if isinstance(cwd, str) and os.path.isdir(cwd) else []
+    if read_only:
+        extra.append('--read-only')
     argv = platform_io.python_argv(Path(new_root) / 'entry' / 'run.py', 'ui', 'open', '--tab', target_tab, *extra)
     (spawn or platform_io.spawn_detached)(argv)
     return new_ver
@@ -98,6 +100,24 @@ def server_path(home=None, *, create=False):
 
 def lock_path(home=None):
     return platform_io.ui_dir(home, create=True) / LOCK_FILE
+
+
+def _serve_policy_path(home):
+    return platform_io.ui_dir(home) / SERVE_POLICY_FILE
+
+
+def _read_only_policy(home):
+    # A policy survives a drain without a live server record.
+    return platform_io.read_private_json(_serve_policy_path(home)) is not None
+
+
+def record_serve_policy(home, read_only):
+    """Under server.lock, persist an explicit serve restriction or clear it on a foreground serve."""
+    path = _serve_policy_path(home)
+    if read_only:
+        platform_io.write_private_json(path, {'readOnly': True})
+    else:
+        platform_io.remove_file(path)
 
 
 def valid_server(value):
@@ -194,6 +214,21 @@ def serve_argv(*, port=0, read_only=False):
     return argv
 
 
+def _retire_server(server, home):
+    request_shutdown(server, 'bundle_upgraded')
+    if not wait_gone(server['pid'], STOP_WAIT_SECONDS):
+        if not platform_io.is_ui_server(server['pid'], server['bundleRoot']):
+            raise LifecycleError('ui_server_replace_failed')
+        platform_io.terminate(server['pid'])
+        if not wait_gone(server['pid'], STOP_WAIT_SECONDS):
+            raise LifecycleError('ui_server_replace_failed')
+    clear_server(home, server['instanceNonce'])
+
+
+def _explicit_read_only(status):
+    return status.get('explicitReadOnly') is True or status.get('readOnlyReason') == 'cli_flag'
+
+
 def ensure_server(home=None, *, port=0, read_only=False, spawn=None, wait_seconds=START_WAIT_SECONDS):
     """``{server, status, reused, replaced}``: a live server, started or replaced under ``server.lock``."""
     spawn = spawn or platform_io.spawn_detached
@@ -202,19 +237,19 @@ def ensure_server(home=None, *, port=0, read_only=False, spawn=None, wait_second
         raise LifecycleError('ui_bundle_version_unreadable')
     with platform_io.server_lock(lock_path(home)):
         server, status = running(home)
-        replaced = False
-        if server is not None:
-            if not should_replace(candidate, server):
-                return {'server': server, 'status': status, 'reused': True, 'replaced': False}
-            request_shutdown(server, 'bundle_upgraded')
-            if not wait_gone(server['pid'], STOP_WAIT_SECONDS):
-                if not platform_io.is_ui_server(server['pid'], server['bundleRoot']):
-                    raise LifecycleError('ui_server_replace_failed')
-                platform_io.terminate(server['pid'])
-                if not wait_gone(server['pid'], STOP_WAIT_SECONDS):
-                    raise LifecycleError('ui_server_replace_failed')
-            clear_server(home, server['instanceNonce'])
-            replaced = True
+        explicit = _explicit_read_only(status or {})
+        read_only = read_only or explicit or _read_only_policy(home)
+        if server is not None and not should_replace(candidate, server):
+            if read_only and not explicit:
+                raise LifecycleError('ui_server_read_only_conflict')
+            if explicit:
+                record_serve_policy(home, True)
+            return {'server': server, 'status': status, 'reused': True, 'replaced': False}
+        if read_only:
+            record_serve_policy(home, True)
+        replaced = server is not None
+        if replaced:
+            _retire_server(server, home)
         previous = read_server(home)
         pid = spawn(serve_argv(port=port, read_only=read_only))
         server, status = _wait_started(home, previous['instanceNonce'] if previous else None, pid, wait_seconds)

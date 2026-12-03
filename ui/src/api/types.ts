@@ -646,6 +646,7 @@ export interface LearningResponse {
   teacher: {host: HostName; callsToday: number; queued?: number; waitingReason: string | null}[];
   teacherEnabled?: boolean;
   captureSummary?: LearningCaptureSummary | null;
+  learningEventCoverage?: {teacher24hPartial: boolean; capture7dPartial: boolean};
 }
 
 // ---------------------------------------------------------------- Phase 2 control actions

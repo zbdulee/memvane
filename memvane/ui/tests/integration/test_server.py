@@ -674,7 +674,7 @@ class Phase1RouteTests(ServerCase):
         with mock.patch('memvane.kernel.memvane_execution_guard.installed_plugin_root', return_value=True), \
                 mock.patch('memvane.ui.lifecycle.bundle_intact', return_value=True), \
                 mock.patch('memvane.ui.lifecycle.bundle_version', return_value='999.0.0'):
-            conn = http.client.HTTPConnection('127.0.0.1', server_app.port, timeout=5.0)
+            conn = http.client.HTTPConnection('127.0.0.1', server_app.port, timeout=scaled(5))
             conn.request('GET', '/api/events/stream',
                          headers={'Cookie': f'memvane_ui_session={cookie}', 'X-MemVane-UI': '1'})
             resp = conn.getresponse()
@@ -690,13 +690,27 @@ class Phase1RouteTests(ServerCase):
             st, _, up = self.browser('POST', '/api/upgrade', cookie=cookie, body={'tab': 'wiki'})
             self.assertEqual((st, up['upgrading'], up['targetVersion']), (200, True, '999.0.0'))
             self.assertEqual(len(spawned), 1)
+            self.assertNotIn('--read-only', spawned[0])
             idle_app, _ = self._start_probe_server(lambda: dict(probe_state), lambda argv: None)
             idle_app.bundle_version = '1.0.0'
             self.assertTrue(idle_app.tick(idle_app.clock() + 120))
             self.assertEqual(idle_app.stop_reason, 'bundle_upgraded')
 
-    def _start_probe_server(self, probe, spawner):
-        httpd, app = server.make_server(home=self.home, bundle_probe=probe, upgrade_spawner=spawner)
+    def test_upgrade_passes_only_the_explicit_read_only_flag(self):
+        spawned = []
+        probe = lambda: {'version': '999.0.0', 'root': str(server.lifecycle.bundle_root())}
+        app, cookie = self._start_probe_server(probe, spawned.append, read_only=True)
+        old_port, self.port = self.port, app.port
+        self.addCleanup(setattr, self, 'port', old_port)
+        with mock.patch('memvane.kernel.memvane_execution_guard.installed_plugin_root', return_value=True), \
+                mock.patch('memvane.ui.lifecycle.bundle_version', return_value='999.0.0'):
+            st, _, data = self.browser('POST', '/api/upgrade', cookie=cookie, body={'tab': 'settings'})
+        self.assertEqual((st, data['upgrading']), (200, True))
+        self.assertEqual(spawned[0][-4:], ['open', '--tab', 'settings', '--read-only'])
+
+    def _start_probe_server(self, probe, spawner, *, read_only=False):
+        httpd, app = server.make_server(home=self.home, bundle_probe=probe, upgrade_spawner=spawner,
+                                       read_only=read_only)
         app.port = httpd.server_address[1]
         app.server = httpd
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
@@ -739,3 +753,36 @@ class Phase1RouteTests(ServerCase):
         self.assertEqual((st, len(listed['comments']), listed['resolvedCount']), (200, 1, 1))
         st, _, deleted = self.browser('POST', '/api/comments/delete', cookie=cookie, body={'id': cid})
         self.assertEqual((st, deleted['deleted']), (200, True))
+
+    def test_comment_byte_limit_and_oversized_file_recovery(self):
+        from memvane.ui import comments, platform_io
+        cookie = self.login()
+        self.assertEqual(self.browser('PUT', '/api/preferences', cookie=cookie,
+                                      body={'feedbackCommentsEnabled': True})[0], 200)
+        body = {'body': '🟢' * 2000}
+        limit = comments.MAX_COMMENT_FILE_BYTES
+        path = platform_io.ui_dir(self.home) / 'comments.json'
+        with mock.patch.object(comments, 'MAX_COMMENT_FILE_BYTES', comments.MAX_LEGACY_COMMENT_FILE_BYTES):
+            first = comments.create_comment({'body': 'short'}, home=self.home)
+            while path.stat().st_size <= limit:
+                last = comments.create_comment(body, home=self.home)
+        original = path.read_bytes()
+        self.assertGreater(len(original), limit)
+        code, _, listed = self.browser('GET', '/api/comments', cookie=cookie)
+        self.assertEqual((code, listed['comments'][0]['body']), (200, body['body']))
+        for route, request in (('/api/comments', body),
+                               ('/api/comments/update', {'id': first['id'], 'status': 'resolved'})):
+            code, _, payload = self.browser('POST', route, cookie=cookie, body=request)
+            self.assertEqual((code, payload['code']), (409, 'ui_comments_limit_reached'))
+            self.assertEqual(path.read_bytes(), original)
+        code, _, shortened = self.browser('POST', '/api/comments/update', cookie=cookie,
+                                          body={'id': last['id'], 'body': 'shortened'})
+        self.assertEqual((code, shortened['comment']['body']), (200, 'shortened'))
+        self.assertLess(path.stat().st_size, len(original))
+        code, _, deleted = self.browser('POST', '/api/comments/delete', cookie=cookie, body={'id': first['id']})
+        self.assertEqual((code, deleted['deleted']), (200, True))
+        self.assertLessEqual(path.stat().st_size, limit)
+        before = path.read_bytes()
+        code, _, payload = self.browser('POST', '/api/comments', cookie=cookie, body=body)
+        self.assertEqual((code, payload['code']), (409, 'ui_comments_limit_reached'))
+        self.assertEqual(path.read_bytes(), before)

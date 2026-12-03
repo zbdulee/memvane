@@ -17,7 +17,7 @@ from unittest import mock
 
 from memvane.kernel import memvane_paths
 from memvane.ui import lifecycle, local_client, platform_io
-from tests.support.case import FixtureCase, scaled
+from tests.support.case import FixtureCase, scaled, wait_until
 
 ROOT = Path(__file__).resolve().parents[4]
 
@@ -89,6 +89,35 @@ class CliTests(FixtureCase):
         self.assertEqual((code, status['running']), (0, False))
         code, stopped = self.ui('stop')
         self.assertEqual((code, stopped['how']), (0, 'not_running'))
+
+    def _foreground_read_only(self, *args):
+        command = [sys.executable, '-B', str(ROOT / 'entry' / 'run.py'), 'ui', 'serve', *args]
+        with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              cwd=self.tmp, env=dict(os.environ)) as child:
+            try:
+                record, status = wait_until(lambda: self._child_server(child.pid))
+                self.assertTrue(lifecycle.request_shutdown(record, 'user_stop'))
+                self.assertEqual(child.wait(timeout=scaled(10)), 0)
+                return status['explicitReadOnly']
+            finally:
+                if child.poll() is None:
+                    child.kill()
+
+    def _child_server(self, pid):
+        record, status = lifecycle.running(self.home)
+        return (record, status) if record is not None and record['pid'] == pid else None
+
+    def test_explicit_read_only_is_retained_when_reopened(self):
+        self.assertEqual(self.ui('pref', '--read-only', 'off')[0], 0)
+        self.assertTrue(self._foreground_read_only('--read-only'))
+        exit_code, reopened = self.ui('open', '--no-open')
+        self.assertEqual((exit_code, reopened['reused']), (0, False))
+        self.assertTrue(lifecycle.running(self.home)[1]['explicitReadOnly'])
+        self.assertEqual(self.ui('stop')[0], 0)
+        self.assertFalse(self._foreground_read_only())
+        self.assertEqual(self.ui('open', '--no-open')[0], 0)
+        self.assertFalse(lifecycle.running(self.home)[1]['explicitReadOnly'])
+        self.assertEqual(self.ui('stop')[0], 0)
 
     def test_preferences_through_the_command(self):
         code, shown = self.ui('pref')

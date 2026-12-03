@@ -20,6 +20,9 @@ from memvane.ui.types import (
 )
 
 COMMENT_ID = re.compile(r'cmt_[0-9a-f]{12}')
+MAX_COMMENT_FILE_BYTES = 512 * 1024
+# The old writer could fill all 200 rows with text escaping to six bytes per character.
+MAX_LEGACY_COMMENT_FILE_BYTES = 8 * 1024 * 1024
 
 
 class CommentError(ValueError):
@@ -101,7 +104,7 @@ def _clean_context(raw, bundle_version=None):
 
 def _read_rows(home=None):
     try:
-        data = platform_io.read_private_json(_comments_path(home), max_bytes=512 * 1024)
+        data = platform_io.read_private_json(_comments_path(home), max_bytes=MAX_LEGACY_COMMENT_FILE_BYTES)
     except FileNotFoundError:
         return []
     if data is None:
@@ -111,8 +114,23 @@ def _read_rows(home=None):
     return [row for row in data['comments'] if isinstance(row, dict)]
 
 
-def _write_rows(rows, home=None):
-    platform_io.write_private_json(_comments_path(home, create=True), {'schema': COMMENTS_SCHEMA, 'comments': rows})
+def _document(rows):
+    return {'schema': COMMENTS_SCHEMA, 'comments': rows}
+
+
+def _recovery_limit(rows):
+    # While above the normal ceiling, accept only strictly smaller documents.
+    size = len(platform_io.private_json_bytes(_document(rows)))
+    return max(MAX_COMMENT_FILE_BYTES, size - 1)
+
+
+def _write_rows(rows, home, *, limit):
+    try:
+        platform_io.write_private_json(_comments_path(home, create=True), _document(rows), max_bytes=limit)
+    except platform_io.UiStateRefused as exc:
+        if str(exc) == 'ui_file_too_large':
+            raise CommentError('ui_comments_limit_reached') from exc
+        raise
 
 
 def _counts(rows):
@@ -158,7 +176,7 @@ def create_comment(payload, *, bundle_version=None, home=None):
             'context': context,
         }
         rows.append(item)
-        _write_rows(rows, home)
+        _write_rows(rows, home, limit=MAX_COMMENT_FILE_BYTES)
         return item
 
 
@@ -183,12 +201,13 @@ def update_comment(comment_id, *, status=None, body=None, home=None):
         for row in rows:
             if row.get('id') != comment_id:
                 continue
+            limit = _recovery_limit(rows)
             if status is not None:
                 row['status'] = status
             if cleaned_body is not None:
                 row['body'] = cleaned_body
             row['updatedAt'] = _now_iso()
-            _write_rows(rows, home)
+            _write_rows(rows, home, limit=limit)
             return row
     raise CommentError('ui_comment_not_found')
 
@@ -202,7 +221,7 @@ def delete_comment(comment_id, *, home=None):
         kept = [row for row in rows if row.get('id') != comment_id]
         if len(kept) == len(rows):
             raise CommentError('ui_comment_not_found')
-        _write_rows(kept, home)
+        _write_rows(kept, home, limit=_recovery_limit(rows))
     return {'deleted': True, 'id': comment_id}
 
 

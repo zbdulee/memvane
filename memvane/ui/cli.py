@@ -67,7 +67,7 @@ def _session_start_refusal(home):
 
 
 def open_dashboard(*, cwd=None, tab='overview', no_open=False, port=0, from_session_start=False,
-                   host=None, home=None, opener=None):
+                   host=None, home=None, opener=None, read_only=False):
     """Start or reuse the server and open (or describe) the dashboard; returns the JSON result."""
     from memvane.ui import lifecycle, local_client, platform_io
     from memvane.ui.server import page_url
@@ -77,7 +77,7 @@ def open_dashboard(*, cwd=None, tab='overview', no_open=False, port=0, from_sess
         if refused is not None:
             return {'status': 'ok', 'opened': False, 'reason': refused}
     target = _target_of(cwd) if cwd else None
-    started = lifecycle.ensure_server(home, port=port)
+    started = lifecycle.ensure_server(home, port=port, read_only=read_only)
     server, status = started['server'], started['status']
     result = {'status': 'ok', 'port': server['port'], 'reused': started['reused'],
               'replaced': started['replaced'], 'bundleVersion': server['bundleVersion'],
@@ -221,6 +221,7 @@ def _parser():
     opened.add_argument('--tab', choices=TABS, default='overview')
     opened.add_argument('--no-open', action='store_true')
     opened.add_argument('--port', type=int, default=0)
+    opened.add_argument('--read-only', action='store_true')
     opened.add_argument('--from-session-start', action='store_true')
     opened.add_argument('--host', choices=('claude', 'codex', 'hermes', 'gemini'), default=None)
     commands.add_parser('status', help='the running server and the preferences')
@@ -297,7 +298,8 @@ def _dispatch_simple(args):
 def _dispatch_cli(args):
     if args.command == 'open':
         _print(open_dashboard(cwd=args.cwd or os.getcwd(), tab=args.tab, no_open=args.no_open,
-                              port=args.port, from_session_start=args.from_session_start, host=args.host))
+                              port=args.port, from_session_start=args.from_session_start, host=args.host,
+                              read_only=args.read_only))
         return 0
     if args.command == 'comments':
         _print(_run_comments(args))

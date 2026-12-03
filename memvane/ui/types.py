@@ -8,6 +8,9 @@ UI_DIR = 'ui'
 SERVER_FILE = 'server.json'
 LOCK_FILE = 'server.lock'
 PREFERENCES_FILE = 'preferences.json'
+PREFERENCES_LOCK_FILE = 'preferences.lock'
+FEEDBACK_PREFERENCES_FILE = 'feedback-preferences.json'
+SERVE_POLICY_FILE = 'serve-policy.json'
 AUTO_OPEN_FILE = 'auto-open-state.json'
 COMMENTS_FILE = 'comments.json'
 COMMENTS_LOCK_FILE = 'comments.lock'
@@ -20,7 +23,7 @@ COMMENTS_SCHEMA = 'memvane-ui-comments-v1'
 SERVER_KEYS = ('schema', 'pid', 'port', 'bundleRoot', 'bundleVersion', 'startedAt',
                'instanceNonce', 'controlSecret')
 
-DEFAULT_PREFERENCES = {
+BASE_PREFERENCES = {
     'schema': PREFERENCES_SCHEMA,
     'autoOpenOnSessionStart': False,
     'autoOpenScope': 'onboarded_sessions',
@@ -28,15 +31,16 @@ DEFAULT_PREFERENCES = {
     'autoOpenCooldownMinutes': 240,
     'reconnectGraceSeconds': 10,
     'readOnlyDefault': True,
-    'feedbackCommentsEnabled': False,
 }
+FEEDBACK_PREFERENCE = 'feedbackCommentsEnabled'
+DEFAULT_PREFERENCES = {**BASE_PREFERENCES, FEEDBACK_PREFERENCE: False}
 # Integer preferences: (minimum, maximum).
 PREFERENCE_RANGES = {
     'idleShutdownMinutes': (1, 1440),
     'autoOpenCooldownMinutes': (0, 10080),
     'reconnectGraceSeconds': (1, 300),
 }
-PREFERENCE_BOOLS = ('autoOpenOnSessionStart', 'readOnlyDefault', 'feedbackCommentsEnabled')
+PREFERENCE_BOOLS = ('autoOpenOnSessionStart', 'readOnlyDefault', FEEDBACK_PREFERENCE)
 AUTO_OPEN_SCOPES = ('onboarded_sessions',)
 
 BIND_HOST = '127.0.0.1'

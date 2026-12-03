@@ -487,8 +487,11 @@ function GoldCollectionProgress({goldCases}: {goldCases: number}) {
   );
 }
 
-function CaptureFunnelSummary({summary}: {summary: LearningCaptureSummary | null | undefined}) {
-  if (!summary) return null;
+function CaptureFunnelSummary({summary, partial = false}: {
+  summary: LearningCaptureSummary | null | undefined;
+  partial?: boolean;
+}) {
+  if (!summary) return partial ? <div class="cell-sub">최근 7일 편집 사례 기록을 읽을 수 없습니다.</div> : null;
   const chips: {label: string; count: number; tone: Tone; title: string}[] = [
     {label: '저장됨', count: summary.stored, tone: 'green', title: '편집 학습 사례로 저장된 건수'},
     {label: 'worktree 분기', count: summary.editViewDiverged, tone: summary.editViewDiverged > 0 ? 'amber' : 'muted',
@@ -502,7 +505,9 @@ function CaptureFunnelSummary({summary}: {summary: LearningCaptureSummary | null
   ];
   return (
     <div class="capture-funnel" aria-label="최근 7일 편집 사례 수집 요약">
-      <div class="cell-sub">최근 {formatCount(summary.windowDays)}일 편집 사례 수집·제외 현황</div>
+      <div class="cell-sub">
+        최근 {formatCount(summary.windowDays)}일 편집 사례 수집·제외 현황{partial ? ' · 읽은 기록만 집계' : ''}
+      </div>
       <div class="cell-badges">
         {chips.map(chip => (
           <Badge key={chip.label} tone={chip.tone} title={chip.title}>
@@ -510,6 +515,34 @@ function CaptureFunnelSummary({summary}: {summary: LearningCaptureSummary | null
           </Badge>
         ))}
       </div>
+    </div>
+  );
+}
+
+function TeacherCalls({rows, partial}: {rows: LearningView['teacher']; partial: boolean}) {
+  if (rows.length === 0) return null;
+  return (
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Teacher 호스트</th>
+            <th>최근 24시간 라벨링 호출{partial ? ' · 읽은 기록만 집계' : ''}</th>
+            <th>라벨링 대기</th>
+            <th>대기 사유</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(row => (
+            <tr key={row.host}>
+              <td>{row.host}</td>
+              <td>{formatCount(row.callsToday)}</td>
+              <td>{formatCount(row.queued ?? 0)}</td>
+              <td>{row.waitingReason === null ? '—' : <span class="mono">{safeText(row.waitingReason)}</span>}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
@@ -538,7 +571,7 @@ function LearningResults({installId, view, onModelApplied}: {
         </span>
         {view.goldCases === null ? null : <span>정답 사례 {formatCount(view.goldCases)}건</span>}
       </div>
-      <CaptureFunnelSummary summary={view.captureSummary} />
+      <CaptureFunnelSummary summary={view.captureSummary} partial={view.learningEventCoverage?.capture7dPartial === true} />
       <SelectorModelChoice installId={installId} checkpoint={view.checkpoint}
         onApplied={onModelApplied} />
       <div class="metric-chips" aria-label="평가 지표">
@@ -546,30 +579,7 @@ function LearningResults({installId, view, onModelApplied}: {
         <MetricChip label="카드 F1" code="microF1" value={view.metrics.microF1} />
         <MetricChip label="기본 순위 기준선" code="rankExactRate" value={view.metrics.rankExactRate} />
       </div>
-      {view.teacher.length === 0 ? null : (
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Teacher 호스트</th>
-                <th>오늘 라벨링 호출</th>
-                <th>라벨링 대기</th>
-                <th>대기 사유</th>
-              </tr>
-            </thead>
-            <tbody>
-              {view.teacher.map(row => (
-                <tr key={row.host}>
-                  <td>{row.host}</td>
-                  <td>{formatCount(row.callsToday)}</td>
-                  <td>{formatCount(row.queued ?? 0)}</td>
-                  <td>{row.waitingReason === null ? '—' : <span class="mono">{safeText(row.waitingReason)}</span>}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      <TeacherCalls rows={view.teacher} partial={view.learningEventCoverage?.teacher24hPartial === true} />
       {view.invariants === undefined ? null : <Invariants value={view.invariants} />}
       <SelectorTrainingLog history={view.trainingHistory} />
     </>

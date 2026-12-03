@@ -7,22 +7,28 @@ checked against a tree digest: the monitor writes nothing.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import threading
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
+from memvane.diagnostics import api as diagnostics
 from memvane.kernel import bundle_paths
 from memvane.provider import api as provider
 from memvane.registry import api as registry
 from memvane.resident import api as resident
 from memvane.runtime import api as runtime
 from memvane.ui import read_adapters, runtime_adapters
-from tests.support.case import FixtureCase
+from memvane.ui.tests.tagged_bundles import old_bundle
+from tests.support.case import FixtureCase, scaled
 
 RUNTIME_KEYS = {'sharedWorkers', 'proofs', 'wakes', 'wakesObserved', 'disk'}
 LEARNING_KEYS = {'installId', 'checkpoint', 'gates', 'goldCases', 'caseRows', 'caseRowsCap', 'metrics', 'teacher',
-                 'teacherEnabled', 'trainingProgress', 'trainingHistory', 'captureSummary'}
+                 'teacherEnabled', 'trainingProgress', 'trainingHistory', 'captureSummary', 'learningEventCoverage'}
 WAKE_KEYS = {'kind', 'label', 'installId', 'projectName', 'state', 'attempt', 'dueAt', 'deferrals'}
 
 
@@ -308,6 +314,9 @@ class LearningMonitorTests(FixtureCase):
                              {'status': 'selected', 'phase': 'selected'})
         self.id = self.install.install_id
 
+    def emit(self, event, **fields):
+        self.assertTrue(diagnostics.emit(event, state_root=self.install.state, **fields))
+
     def test_a_project_without_learning_reads_as_empty_gates(self):
         before = tree_digest(self.home)
         view = runtime_adapters.learning_overview(self.id, home=self.home)
@@ -355,25 +364,15 @@ class LearningMonitorTests(FixtureCase):
         ])
 
     def test_learning_overview_aggregates_24h_teacher_calls_and_7d_capture_summary(self):
-        import json
-        from datetime import datetime, timedelta, timezone
-        now = datetime(2026, 12, 3, 6, 0, 0, tzinfo=timezone.utc)
-        recent = (now - timedelta(hours=2)).isoformat().replace('+00:00', 'Z')
-        old = (now - timedelta(days=2)).isoformat().replace('+00:00', 'Z')
-        stale = (now - timedelta(days=10)).isoformat().replace('+00:00', 'Z')
-        rows = [
-            {'ts': recent, 'v': 1, 'event': 'learning.teacher', 'outcome': 'gold', 'teacherHost': 'claude'},
-            {'ts': recent, 'v': 1, 'event': 'learning.teacher', 'outcome': 'pass', 'teacherHost': 'claude'},
-            {'ts': old, 'v': 1, 'event': 'learning.teacher', 'outcome': 'gold', 'teacherHost': 'codex'},
-            {'ts': recent, 'v': 1, 'event': 'learning.capture', 'outcome': 'stored'},
-            {'ts': old, 'v': 1, 'event': 'learning.capture', 'outcome': 'edit_view_diverged'},
-            {'ts': stale, 'v': 1, 'event': 'learning.capture', 'outcome': 'edit_view_diverged'},
-            {'ts': recent, 'v': 1, 'event': 'recall.edit', 'outcome': 'empty', 'reason': 'view_preparing'},
-            {'ts': recent, 'v': 1, 'event': 'posttool', 'outcome': 'ok', 'editRecall': 'skip_throttled'},
-            {'ts': recent, 'v': 1, 'event': 'posttool', 'outcome': 'ok', 'editRecall': 'skip_dot_path'},
-        ]
-        (self.install.state / 'events.jsonl').write_text(
-            '\n'.join(json.dumps(r) for r in rows) + '\n', encoding='utf-8')
+        self.emit('learning.teacher', outcome='gold', reason='single_pass',
+                  request_id='current-call', teacherHost='claude')
+        self.emit('learning.teacher', outcome='pass', teacherHost='claude')
+        self.emit('learning.capture', outcome='stored')
+        self.emit('learning.capture', outcome='edit_view_diverged')
+        self.emit('recall.edit', outcome='empty', reason='view_preparing')
+        self.emit('posttool', outcome='ok', editRecall='skip_throttled')
+        self.emit('posttool', outcome='ok', editRecall='skip_dot_path')
+        now = datetime.now(timezone.utc)
         inspection = {'status': 'read', 'caseRows': 1, 'caseLimit': 2000, 'promotion': {'gold': 1},
                       'teacher': {'off': False, 'hosts': {'claude': {'queued': 2, 'reason': None}}}}
         with mock.patch('memvane.learning.api.inspect_project', return_value=inspection):
@@ -385,3 +384,53 @@ class LearningMonitorTests(FixtureCase):
             'windowDays': 7, 'stored': 1, 'editViewDiverged': 1, 'viewPreparing': 1,
             'throttled': 1, 'outsideProject': 0, 'shortEdit': 0, 'dotPath': 1, 'otherSkipped': 0,
         })
+        self.assertEqual(view['learningEventCoverage'], {'teacher24hPartial': False, 'capture7dPartial': False})
+        week_calls, week_capture, _ = runtime_adapters._learning_events_summary(
+            self.install.state, now=now + timedelta(days=2))
+        self.assertEqual(week_calls, {})
+        self.assertEqual(week_capture, view['captureSummary'])
+        _, expired, _ = runtime_adapters._learning_events_summary(self.install.state, now=now + timedelta(days=8))
+        self.assertEqual(expired['stored'], 0)
+
+    def test_rotated_logs_and_byte_budget_report_independent_window_coverage(self):
+        live = self.install.state / 'events.jsonl'
+        previous = live.with_suffix('.jsonl.1')
+        oldest = live.with_suffix('.jsonl.2')
+        for _ in range(3):
+            self.emit('learning.capture', outcome='stored')
+            if previous.exists():
+                previous.replace(oldest)
+            live.replace(previous)
+        self.emit('learning.capture', outcome='stored')
+        now = datetime.now(timezone.utc)
+        _, summary, coverage = runtime_adapters._learning_events_summary(
+            self.install.state, now=now + timedelta(days=2))
+        self.assertEqual(summary['stored'], 3)
+        self.assertEqual(coverage, {'teacher24hPartial': False, 'capture7dPartial': True})
+        with mock.patch.object(runtime_adapters, 'LEARNING_EVENT_BUDGET', live.stat().st_size):
+            _, summary, coverage = runtime_adapters._learning_events_summary(self.install.state, now=now)
+        self.assertEqual(summary['stored'], 1)
+        self.assertEqual(coverage, {'teacher24hPartial': True, 'capture7dPartial': True})
+
+    def test_v1110_teacher_writer_counts_parked_once_and_excludes_no_send(self):
+        bundle = old_bundle('v1.1.10')
+        repo = Path(__file__).resolve().parents[4]
+        script = repo / 'memvane/learning/tests/tagged_ui_teacher_fixture.py'
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join((str(bundle), str(repo))))
+        child = subprocess.run([sys.executable, '-B', str(script), str(self.install.state)], env=env,
+                               cwd=bundle, capture_output=True, text=True, timeout=scaled(30))
+        self.assertEqual(child.returncode, 0, child.stderr)
+        evidence = json.loads(child.stdout)
+        self.assertEqual(evidence['launches'], 2)
+        self.assertTrue(Path(evidence['source']).is_relative_to(bundle))
+        rows = diagnostics.build_progress_events(self.install.state)
+        keys = {(row.get('outcome'), row.get('reason')) for row in rows if row.get('event') == 'learning.teacher'}
+        self.assertTrue({('parked', 'resource_deferred'), ('gold', 'parked_answer'),
+                         ('pending_review', 'gold_attempts_exhausted'), ('gold', 'single_pass')} <= keys)
+        calls, _, _ = runtime_adapters._learning_events_summary(self.install.state)
+        self.assertEqual(calls, {'claude': 2})
+        live = self.install.state / 'events.jsonl'
+        with mock.patch.object(runtime_adapters, 'LEARNING_EVENT_BUDGET', live.stat().st_size):
+            calls, _, coverage = runtime_adapters._learning_events_summary(self.install.state)
+        self.assertEqual(calls, {'claude': 1})
+        self.assertTrue(coverage['teacher24hPartial'])

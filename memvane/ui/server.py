@@ -140,6 +140,7 @@ class UiApp:
                 'pid': os.getpid(), 'port': self.port, 'startedAt': self.started_at,
                 'activeClients': self.hub.active_clients, 'lastSseClosedAt': self.hub.last_closed_at,
                 'readOnly': self.read_only(), 'readOnlyReason': self.read_only_reason(),
+                'explicitReadOnly': self.read_only_flag,
                 'idleSecondsRemaining': self.idle_remaining()}
 
     def probe_bundle(self):
@@ -564,6 +565,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, str(exc))
         except platform_io.UiStateRefused as exc:
             return self._error(409, str(exc))
+        except OSError:
+            return self._error(409, 'ui_preferences_write_failed')
         return self._json(200, {'preferences': value})
 
     def _invoke(self, target, groups, query):
@@ -590,7 +593,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.app._upgrade_spawned:
             try:
                 lifecycle.spawn_upgrade(new_root, running_version=self.app.bundle_version,
-                                        cwd=cwd, tab=tab, spawn=self.app._upgrade_spawner)
+                                        cwd=cwd, tab=tab, read_only=self.app.read_only_flag,
+                                        spawn=self.app._upgrade_spawner)
             except lifecycle.LifecycleError as exc:
                 return self._error(409, str(exc))
             self.app._upgrade_spawned = True
@@ -757,6 +761,7 @@ def serve(*, port=0, read_only=False, home=None, spawned=False, announce=None):
                 raise lifecycle.LifecycleError('ui_server_already_running')
             httpd, app = make_server(port=port, read_only=read_only, home=home)
             lifecycle.write_server(app.record(), home)
+            lifecycle.record_serve_policy(home, read_only)
     _install_signal_handlers(app)
     ticker = threading.Thread(target=app.run_ticks, name='memvane-ui-tick', daemon=True)
     ticker.start()
