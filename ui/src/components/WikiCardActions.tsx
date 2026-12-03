@@ -362,15 +362,18 @@ function BulkConfirmModal(props: {
 }) {
   if (props.pending === null) return null;
   const copy = ACTION_COPY[props.pending.action];
+  const description = props.pending.action === 'recompile'
+    ? '대상 카드가 인용한 원문의 재추출 작업을 대기열에 등록합니다. 새로 생성된 카드는 자동 검수를 받을 수 있습니다.'
+    : '대상 카드의 재검수 작업을 대기열에 등록합니다.';
   return (
     <ActionConfirmModal
       title={`${copy.title} (일괄 ${formatCount(props.pending.count)}건)`}
-      description={copy.description}
-      items={[{label: '대상 카드 수', value: `${formatCount(props.pending.count)}건`}]}
+      description={description}
+      items={[{label: '등록 대상 카드', value: `${formatCount(props.pending.count)}건`}]}
       {...(props.pending.sampleRels.length > 0 ? {listTitle: '대상 예시 (최대 20건)'} : {})}
       list={props.pending.sampleRels}
       previewSha256={props.pending.previewSha256}
-      warning="대상 카드 수만큼 백그라운드 LLM 호출이 순차 실행됩니다."
+      warning="작업이 실행되면 모델 사용량이 발생할 수 있습니다."
       confirmLabel={copy.confirm}
       busy={props.busy}
       error={props.error}

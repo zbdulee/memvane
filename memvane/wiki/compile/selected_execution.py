@@ -111,6 +111,10 @@ def _run(project: Path):
         return {'state': 'deferred', 'reason': 'compile_worker_result_invalid'}
     if not isinstance(answer, dict) or type(answer.get('processed')) is not int:
         return {'state': 'deferred', 'reason': 'compile_worker_result_invalid'}
+    if answer.get('busy') is True:
+        # The worker could not take the compile run lock, even if it is free now.
+        return {'state': 'deferred', 'reason': 'owner_busy',
+                'compilePass': _compile_pass_summary(answer)}
     idle = _compile_idle(project, source, verify, bound)
     if idle is None:
         return {'state': 'deferred', 'reason': 'compile_refresh_ledger_unavailable'}
@@ -190,7 +194,7 @@ def _backlog(project: Path, source: Path, bound):
 
 
 def _compile_idle(project: Path, source: Path, verify: Path, bound):
-    """True when no worker, queue row, claim or active refresh is left; None if unknown."""
+    """True when drained, None if unknown, or owner_busy when the run lock is held."""
     from memvane.wiki.compile import wiki_compile_worker as wcw
     run_lock = None
     try:
@@ -199,7 +203,7 @@ def _compile_idle(project: Path, source: Path, verify: Path, bound):
             # none starts while the refresh ledger and both queues are read.
             run_lock = wcw.try_run_lock(project)
             if run_lock is None:
-                return False
+                raise ResourceDeferred('owner_busy')
         return _idle_locked(project, source, verify, bound)
     except OSError:
         return None

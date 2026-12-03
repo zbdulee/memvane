@@ -22,6 +22,10 @@ retry cap을 따른다. backlog를 싣지 않는 worker의 답은 매 pass를 �
 따른다. wake kind·저장 형식은 그대로이며, 이 detail을 모르는 구 worker는
 기존 실패 집계 규칙으로 처리한다.
 
+`laya-compile`이 compile run 잠금 경합을 확인하면 `deferred:deferred:owner_busy`로
+유예한다. worker 시작 시의 경합과 종료 뒤 idle 확인 시의 경합 모두 현재 실패
+횟수에 따른 backoff를 사용하며, 실패 횟수를 늘리거나 wake를 폐기하지 않는다.
+
 wake 이벤트의 `outcome`은 dispatcher(`memvane/app/runtime_dispatch.py`)가 정한다.
 다음 pass로 일을 넘긴 정상 handoff는 `progress`다: `laya-sync`의
 `schema3_progress_ingest`·`schema3_progress_vector`·`schema3_vector_budget`·
