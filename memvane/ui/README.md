@@ -2,7 +2,7 @@
 
 로컬 웹 대시보드의 백엔드다. `127.0.0.1`에만 바인딩하는 사용자 단위 싱글톤 HTTP/SSE 서버, 읽기 전용 조회 DTO와 사용자 설정·모델 선택 엔드포인트, `entry/run.py ui` 명령을 담는다. 설계는 [로컬 웹 대시보드 설계](../../docs/design-local-web-ui.md)를 따른다. 계층 번호는 12이며 다른 도메인의 `api.py`·`types.py`와 `memvane/kernel/`만 import한다. `memvane/host/`와 `hermes_adapter/`는 이 도메인을 import하지 않는다.
 
-구현: `api.py`, `types.py`(값·상수, I/O 없음), `platform_io.py`(상태 경로·0600 파일·`server.lock`·프로세스·브라우저 오픈), `preferences.py`, `auth.py`, `sse.py`, `lifecycle.py`, `local_client.py`, `read_adapters.py`, `wiki_adapters.py`, `recall_adapters.py`, `runtime_adapters.py`, `wake_details.py`, `action_runner.py`, `project_settings.py`, `wiki_actions.py`, `action_handlers.py`, `server.py`, `cli.py`.
+구현 파일은 `api.py`, `types.py`(값·상수, I/O 없음), `platform_io.py`(상태 경로·0600 파일·잠금·프로세스·브라우저 오픈), `preferences.py`, `comments.py`(피드백 코멘트 저장·조회·변경), `settings_handlers.py`(사용자 공통 위키·정답지 모델 및 검색 게이트 설정 HTTP 핸들러), `auth.py`, `sse.py`, `lifecycle.py`, `local_client.py`, `read_adapters.py`, `wiki_adapters.py`, `recall_adapters.py`, `runtime_adapters.py`, `wake_details.py`, `action_runner.py`, `project_settings.py`, `wiki_actions.py`, `action_handlers.py`, `server.py`, `cli.py`다.
 
 ## 상태 파일
 
@@ -12,7 +12,8 @@
 - `server.lock`: 기동·교체를 직렬화하는 `flock`.
 - `preferences.json`(0600, schema `memvane-ui-preferences-v1`): 기본값은 `autoOpenOnSessionStart: false`, `idleShutdownMinutes: 30`, `autoOpenCooldownMinutes: 240`, `reconnectGraceSeconds: 10`, `readOnlyDefault: true`, `feedbackCommentsEnabled: false`. 없거나 형식이 틀리면 기본값으로 읽는다(자동 열기와 피드백 코멘트 모드는 꺼진 채).
 - `auto-open-state.json`(0600): `lastAutoOpenAt`·`lastUserClosedAt`.
-- `comments.json`(0600, schema `memvane-ui-comments-v1`, lock `comments.lock`): 사용자가 대시보드에서 남긴 UI 피드백 코멘트(`id`·`status`·`body`·`context`·`element`)를 저장한다.
+- `comments.json`(0600, schema `memvane-ui-comments-v1`)은 사용자가 대시보드에서 남긴 UI 피드백 코멘트(`id`·`status`·`body`·`context`, 화면 요소는 `context.element`)를 저장한다.
+- `comments.lock`은 코멘트 생성·수정·삭제를 직렬화하는 `flock`이다.
 
 시험 프로세스(`QMD_SETUP_GUARD_FIXTURE=1` 또는 `MEMVANE_TEST_RUNTIME_ROOT`)는 HOME이 계정 실제 홈이면 이 디렉터리를 읽거나 쓰지 않고(`ui_fixture_live_home`), 브라우저를 열지 않는다.
 
@@ -67,8 +68,8 @@ SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 
 | `GET /api/targets/<targetId>/actions/settings`, `POST .../preview`, `POST .../apply` | 세션 | minimal `.memvane/settings.json`(`skipPaths`·`diagnostics`) 카드 영향 미리보기 및 `previewSha256` 승인 저장 |
 | `POST /api/targets/<targetId>/actions/wiki-reverify/preview`, `POST .../apply` | 세션 | main 체크아웃 카드 하나의 수동 재검수(`enqueue_manual_review`). 본문 `{"rel"}`(apply는 `previewSha256` 추가), apply는 `entry/run.py ui action-wiki-reverify`로 위임 |
 | `POST /api/targets/<targetId>/actions/wiki-recompile/preview`, `POST .../apply` | 세션 | main 체크아웃 카드 하나의 수동 원문 재추출(`enqueue_manual_recompile`). 형식은 `wiki-reverify`와 같고 `action-wiki-recompile`로 위임 |
-| `POST /api/targets/<targetId>/actions/wiki-reverify-bulk/preview`, `POST .../apply` | 세션 | main 체크아웃 내 적격 `generated` 카드 일괄 재검수(`action-wiki-reverify-bulk` 위임, 마지막 `laya-compile` wake 1회) |
-| `POST /api/targets/<targetId>/actions/wiki-recompile-bulk/preview`, `POST .../apply` | 세션 | main 체크아웃 내 적격 `generated` 카드 일괄 재추출(`action-wiki-recompile-bulk` 위임, 마지막 `laya-compile` wake 1회) |
+| `POST /api/targets/<targetId>/actions/wiki-reverify-bulk/preview`, `POST .../apply` | 세션 | main 체크아웃 내 적격 `generated` 카드 일괄 재검수(`action-wiki-reverify-bulk` 위임, 신규 등록 시 `laya-compile` wake 1회) |
+| `POST /api/targets/<targetId>/actions/wiki-recompile-bulk/preview`, `POST .../apply` | 세션 | main 체크아웃 내 적격 `generated` 카드 일괄 재추출(`action-wiki-recompile-bulk` 위임, 신규 등록 시 `laya-compile` wake 1회) |
 | `POST /api/targets/<targetId>/actions/restore/preview`, `POST .../apply` | 세션 | main 체크아웃 온보딩 해제(`restore-index-origin`) |
 | `POST /api/actions/cleanup/preview`, `POST .../apply` | 세션 | 해제된 설치 상태(`state-cleanup`) 또는 임베딩 런타임 세대(`gc-index-runtime`) 정리 |
 | `POST /api/installs/<id>/actions/learning/teacher/preview`, `POST .../apply` | 세션 | 프로젝트 기본 네임스페이스 Teacher ON/OFF 전환 |
@@ -93,3 +94,7 @@ SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 
 ## 위키 카드 수동 복구
 
 `wiki_actions.py`는 카드 하나를 지정한 재검수(`reverify`)와 원문 재추출(`recompile`)을 preview → apply로 나눈다. 둘 다 main 체크아웃에서만 허용하며 연결 worktree 대상은 `400 main_target_required`다. preview는 카드 바이트를 체크아웃 경계(`O_NOFOLLOW`) 안에서 읽어 `cardSha256`, `staleReason`, 최신 `verifyOutcome`을 돌려주고 `previewSha256`을 계산할 뿐 아무것도 쓰지 않는다(읽기 전용 모드에서도 허용). apply는 설치된 플러그인 캐시에서만 실행되고(`require_cached_plugin_for_live_write`), 카드가 preview 이후 바뀌었으면 `wiki_action_preview_changed`로 거절한다. 일치하면 `wiki.verify.api`의 `enqueue_manual_review`·`enqueue_manual_recompile`로 원장 행을 넣고, 결과가 `queued`일 때만 `laya-compile` wake(`pull_due=True`)를 요청한다. 거절 결과(`rejected`)는 원장에도 wake에도 흔적을 남기지 않는다. HTTP apply는 `403 ui_read_only`, 거절·비정상 종료는 `409`(`error`·`code`에 거절 사유)로 응답하고 성공하면 `runtime_updated`를 방송한다. 두 명령은 `queued`일 때 종료 코드 0, 그 밖에는 1이다.
+
+일괄 복구는 main 체크아웃의 적격 `generated` 카드를 대상으로 한다. preview는 전체 건수(`count`)와 경로 예시(`sampleRels`, 최대 20건)를 반환하고, 동작·대상·각 카드의 경로와 내용 해시를 `previewSha256`에 묶는다. apply는 같은 계획을 다시 계산해 해시가 달라졌으면 `wiki_action_preview_changed`로 거절한다. 일치하면 `queued`·`alreadyQueued`·`rejected`를 집계하고 실제로 등록한 카드가 있을 때만 `laya-compile` wake를 한 번 요청한다.
+
+`action-wiki-reverify-bulk`와 `action-wiki-recompile-bulk`는 `queued`와 `noop`에서 종료 코드 0을 반환한다. `noop`은 새로 대기열에 등록한 카드가 0건인 결과다. HTTP apply는 두 결과 모두 200으로 반환하고 `runtime_updated`를 방송한다.

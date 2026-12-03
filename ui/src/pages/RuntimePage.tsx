@@ -467,18 +467,21 @@ function Invariants({value}: {value: LearningInvariants | null}) {
 const FIRST_TRAIN_TARGET = 100;
 
 function GoldCollectionProgress({goldCases}: {goldCases: number}) {
+  const collected = Math.min(goldCases, FIRST_TRAIN_TARGET);
+  const targetMet = goldCases >= FIRST_TRAIN_TARGET;
   return (
     <div class="kpi-box" aria-label="첫 후보 학습 수집 진행도">
       <div class="kpi-label kpi-label-wrap">
         <span>첫 후보 모델 학습까지 정답 사례 수집</span>
-        <span class="mono kpi-code">gold &lt; 100</span>
+        <span class="mono kpi-code">gold {targetMet ? '≥' : '<'} {FIRST_TRAIN_TARGET}</span>
       </div>
       <div class="kpi-value">
-        {formatCount(goldCases)}<span class="kpi-unit"> / {formatCount(FIRST_TRAIN_TARGET)}</span>
+        {formatCount(collected)}<span class="kpi-unit"> / {formatCount(FIRST_TRAIN_TARGET)}</span>
       </div>
-      <progress max={FIRST_TRAIN_TARGET} value={Math.min(goldCases, FIRST_TRAIN_TARGET)} aria-label="정답 사례 수집 진행도" />
+      <progress max={FIRST_TRAIN_TARGET} value={collected} aria-label="정답 사례 수집 진행도" />
       <div class="kpi-foot">
-        <span>편집 recall 정답 사례가 100건 모이면 첫 후보 모델 학습이 시작됩니다.</span>
+        <span>{targetMet ? '편집 Recall 정답 사례 수집 기준을 충족했습니다.'
+          : `첫 후보 모델 학습에는 편집 Recall 정답 사례가 ${formatCount(FIRST_TRAIN_TARGET)}건 이상 필요합니다.`}</span>
       </div>
     </div>
   );
@@ -495,6 +498,7 @@ function CaptureFunnelSummary({summary}: {summary: LearningCaptureSummary | null
     {label: 'dot 경로', count: summary.dotPath, tone: 'muted', title: 'skip_dot_path: 숨김/설정 경로 편집 제외'},
     {label: '짧은 편집', count: summary.shortEdit, tone: 'muted', title: 'skip_short_edit: 최소 길이 미만 편집 제외'},
     {label: '프로젝트 밖', count: summary.outsideProject, tone: 'muted', title: 'skip_outside_project: 프로젝트 외부 경로 편집 제외'},
+    {label: '기타 제외', count: summary.otherSkipped, tone: 'muted', title: '그 밖의 사유로 수집에서 제외된 건수'},
   ];
   return (
     <div class="capture-funnel" aria-label="최근 7일 편집 사례 수집 요약">

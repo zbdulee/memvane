@@ -1,7 +1,7 @@
 // Wiki verify visibility and manual recovery: the 1.x migration banner, the verify badge and the
 // re-verify / re-compile panel of a generated card. Every action is preview -> confirm -> apply.
 
-import {useEffect, useRef, useState} from 'preact/hooks';
+import {useEffect, useLayoutEffect, useRef, useState} from 'preact/hooks';
 import {
   applyWikiBulkRecompile,
   applyWikiBulkReverify,
@@ -295,38 +295,56 @@ function useBulkRecovery(targetId: string, onDone: () => void) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const generation = useRef(0);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setPending(null);
     setBusy(false);
     setNotice(null);
     setError(null);
+    // A target can be selected again while its previous request is pending.
+    return () => { generation.current += 1; };
   }, [targetId]);
 
   const open = (kind: WikiCardActionKind) => {
+    const requestGeneration = generation.current;
     setBusy(true);
     setNotice(null);
     setError(null);
     const call = kind === 'reverify' ? previewWikiBulkReverify : previewWikiBulkRecompile;
     call(targetId).then(
-      preview => { setBusy(false); setPending(preview); },
-      err => { setBusy(false); setError(failure(err, '일괄 복구 미리보기에 실패했습니다.')); },
+      preview => {
+        if (requestGeneration !== generation.current) return;
+        setBusy(false);
+        setPending(preview);
+      },
+      err => {
+        if (requestGeneration !== generation.current) return;
+        setBusy(false);
+        setError(failure(err, '일괄 복구 미리보기에 실패했습니다.'));
+      },
     );
   };
 
   const confirm = () => {
     if (pending === null) return;
+    const requestGeneration = generation.current;
     setBusy(true);
     setError(null);
     const call = pending.action === 'reverify' ? applyWikiBulkReverify : applyWikiBulkRecompile;
     call(targetId, pending.previewSha256).then(
       res => {
+        if (requestGeneration !== generation.current) return;
         setBusy(false);
         setPending(null);
         setNotice(`대기열 등록 ${formatCount(res.queued)}건 (기존 대기 ${formatCount(res.alreadyQueued)}건, 거절 ${formatCount(res.rejected)}건)`);
         onDone();
       },
-      err => { setBusy(false); setError(failure(err, '일괄 복구 요청에 실패했습니다.')); },
+      err => {
+        if (requestGeneration !== generation.current) return;
+        setBusy(false);
+        setError(failure(err, '일괄 복구 요청에 실패했습니다.'));
+      },
     );
   };
 

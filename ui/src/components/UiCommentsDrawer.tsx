@@ -2,7 +2,7 @@
 
 import {useState} from 'preact/hooks';
 import type {UiComment, UiCommentContext, UiCommentElement, UiCommentStatus} from '../api/types';
-import {formatClock, formatCount, safeText} from '../text';
+import {formatClock, formatCount, safeMultiline, safeText} from '../text';
 import {Badge} from './Badge';
 
 export interface UiCommentsDrawerProps {
@@ -78,7 +78,7 @@ function CommentRow(props: {
       </div>
       {where ? <div class="cell-sub">{safeText(where)}</div> : null}
       <ElementPreview element={ctx.element} />
-      <p class="comment-body">{safeText(item.body)}</p>
+      <p class="comment-body">{safeMultiline(item.body)}</p>
       <div class="card-actions">
         {ctx.routeHash ? (
           <button type="button" class="btn btn-sm" onClick={() => props.onNavigate(ctx.routeHash as string)}>

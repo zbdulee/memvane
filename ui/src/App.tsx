@@ -503,11 +503,18 @@ function Dashboard({session: initialSession, theme, onToggleTheme}: {session: Se
     />
   );
   const pickBanner = <PickBanner picking={commentsEnabled && commentsState.picking} onCancel={() => commentsState.setPicking(false)} />;
+  const drainBanner = drainNotice ? <div class="pill pill-warn" role="status">{safeText(drainNotice)}</div> : null;
   if (showingSettings) {
     return (
       <div class="app-shell app-shell-global">
         {topbar}
-        <main class="main-wrap"><div class="main-scroll">{pickBanner}<SettingsPage /></div></main>
+        <main class="main-wrap">
+          <div class="main-scroll">
+            {pickBanner}
+            {drainBanner}
+            <SettingsPage />
+          </div>
+        </main>
         {drawer}
       </div>
     );
@@ -524,7 +531,7 @@ function Dashboard({session: initialSession, theme, onToggleTheme}: {session: Se
       <main class="main-wrap">
         <div class="main-scroll">
           {pickBanner}
-          {drainNotice ? <div class="pill pill-warn" role="status">{safeText(drainNotice)}</div> : null}
+          {drainBanner}
           <AlertBanner
             alerts={alerts}
             snapshot={overview?.snapshot ?? null}
