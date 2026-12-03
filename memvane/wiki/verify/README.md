@@ -37,8 +37,8 @@
 
 사람이 카드 하나를 지정할 때만 쓰는 진입이다(`api.enqueue_manual_review`·`api.enqueue_manual_recompile`). 자동 loop·hook·worker는 부르지 않는다. 반환은 `{'status': 'queued'|'rejected', 'reason', 'targetPath', 'engine'}`이고, 거절은 원장에 아무것도 쓰지 않는다. 상태 조합표는 `review_queue.py` 수동 requeue 절에 있다.
 
-- `enqueue_manual_review(root, config, target_rel, *, engine=None)`: 기계 소유 `status: generated`·fresh 카드에 `kind: review` 행(`expectedTargetHash`=live SHA, `trigger: manual_reverify`)을 넣는다. 이전 `done/kept`(`inconclusive`·`fail`)나 Git checkout이 만든 `done/verified` 행은 막지 않는다. 열린(`queued`·`claimed`) 행 검사와 삽입은 한 트랜잭션이다. 거절 사유: `card_not_found`·`not_machine_generated`·`not_generated`·`source_stale`·`already_queued`·`engine_unknown`(`engine`은 생산 엔진: 지정값, 없으면 그 카드의 최근 verify 행, 없으면 프로젝트의 유일한 엔진).
-- `enqueue_manual_recompile(root, config, target_rel)`: 카드가 인용한 원문 중 처음으로 남아 있는 것에 `forceRecompile` compile 행(`trigger: manual_recompile`)을 넣는다. 원문이 바뀐 카드도 받는다(재컴파일의 목적). 거절 사유: 카드 쪽 세 가지, `source_deleted`(인용 원문이 전부 없음), `source_unavailable`, `source_not_eligible`, `already_queued`(그 원문의 열린 compile 행).
+- `enqueue_manual_review(root, config, target_rel, *, engine=None)`: 기계 소유 `status: generated`·fresh 카드에 `kind: review` 행(`expectedTargetHash`=live SHA, `trigger: manual_reverify`)을 넣는다. 이전 `done/kept`(`inconclusive`·`fail`)나 Git checkout이 만든 `done/verified` 행은 막지 않는다. 열린(`queued`·`claimed`) 행 검사와 삽입은 한 트랜잭션이다. 거절 사유: `card_not_found`·`not_machine_generated`·`not_generated`·`verify_disabled`·`source_stale`·`already_queued`·`engine_unknown`(`engine`은 생산 엔진: 지정값, 없으면 그 카드의 최근 verify 행, 없으면 프로젝트의 유일한 엔진).
+- `enqueue_manual_recompile(root, config, target_rel)`: 카드가 인용한 원문 중 루트 상대·stale 원문을 우선해 남아 있는 첫 원문에 `forceRecompile` compile 행(`trigger: manual_recompile`)을 넣는다. 원문이 바뀐 카드도 받는다(재컴파일의 목적). 거절 사유: 카드 쪽 세 가지, `source_deleted`(인용 원문이 전부 없음), `source_unavailable`, `source_not_eligible`, `route_unavailable`, `already_queued`(그 원문의 열린 compile 행).
 
 ## 읽기 전용 조회
 

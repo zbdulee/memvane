@@ -396,7 +396,9 @@ their individually atomic writes cannot be composed from stale revisions.
 
 The verify worker is the automatic second filter for generated cards, not a
 human approval step. It rechecks the generated card against its source through
-the configured host extractor:
+the configured host extractor (accepting faithful, source-grounded summaries and
+paraphrases while keeping `fail` for contradictions and `inconclusive` for
+truncated sources or ungrounded claims):
 
 - `pass` patches the card to `status: verified` with `verifiedBy`,
   `verifiedAt`, `verifiedMode` and `verifiedBodyHash`;
@@ -404,6 +406,9 @@ the configured host extractor:
   promote it to verified;
 - missing CLIs, timeouts or stale jobs preserve the queue item or leave the card
   as `generated` according to the worker contract.
+- excluded-folder rejections (`target_source_folder_excluded` /
+  `source_folder_excluded`) settle their refresh and compile rows rather than
+  looping endlessly.
 
 Recall admits a wiki card only when it is `status: verified`, was created by
 the plugin (`createdBy: memvane`, or the earlier plugin name `qmd-auto-context`), and has non-empty compiler-owned `sourceRevisions`. Source
@@ -414,11 +419,13 @@ the published generation.
 `generated`, `tentative`, `contested`, `discarded`, and `superseded` remain
 excluded. A provenance-free legacy `verified` is `unknown` and drops. Foreign
 cards are never trusted or injected, even with `recallVerifiedOnly: false`.
-There is no human wiki lifecycle: automatic cards
-do not use `reviewed:` or human statuses, and no `wiki-review` UI, skill, or
-agent exists. The `merge_needed` audit log is only a bounded non-trusted
-collision diagnostic: no candidate is auto-merged, trusted, or queued for human
-approval.
+There is no human approval status (`reviewed:` etc.) on automatic cards and no
+`wiki-review` skill or agent. The local web dashboard Wiki tab surfaces each
+card's latest automatic verify outcome and lets users explicitly queue one-card
+re-verify or source re-compile through `memvane/wiki/verify/api.py`, which
+still runs through the automatic extractor and verifier. The `merge_needed`
+audit log is only a bounded non-trusted collision diagnostic: no candidate is
+auto-merged, trusted, or queued for human approval.
 
 `.env` files are not registered as a source. Wiki output makes no
 repository-config claim from `prod.env` and no runtime-current claim.

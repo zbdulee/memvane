@@ -428,6 +428,58 @@ function useReloadableLoad<T>(
   return state;
 }
 
+function listKeyOf(targetId: TargetId | null, filter: WikiListFilter, q: string): string | null {
+  return targetId === null ? null : `${targetId}\0${filter}\0${q}`;
+}
+
+function cardKeyOf(targetId: TargetId | null, activeCard: string | null): string | null {
+  return targetId === null || activeCard === null ? null : `${targetId}\0${activeCard}`;
+}
+
+function WikiDetailSplit(props: {
+  activeCard: string | null;
+  targetId: TargetId;
+  fromRecall: boolean;
+  detail: Load<WikiCardDetail>;
+  source: Load<WikiSourceResponse>;
+  sourcePath: string | null;
+  detailRef: {current: HTMLDivElement | null};
+  resolveCard: (name: string) => string | null;
+  onSource: (path: string) => void;
+  onCloseSource: () => void;
+  gate: WikiActionGate;
+  onActionDone: () => void;
+}) {
+  if (props.activeCard === null) return null;
+  const {detail} = props;
+  return (
+    <div class={`wiki-split${props.sourcePath !== null ? ' wiki-split-open' : ''}`} ref={props.detailRef}>
+      <section class="card" aria-label="카드 상세">
+        <div class="card-header">
+          <div>
+            <div class="card-title mono">{safeText(props.activeCard)}</div>
+          </div>
+          <WikiDetailActions targetId={props.targetId} fromRecall={props.fromRecall} />
+        </div>
+        {detail.state === 'loading' || detail.state === 'idle' ? <div class="muted">불러오는 중…</div> : null}
+        {detail.state === 'failed' ? <div class="inline-error text-red">{safeText(detail.message)}</div> : null}
+        {detail.state === 'loaded' ? (
+          <CardDetail
+            detail={detail.data}
+            targetId={props.targetId}
+            resolveCard={props.resolveCard}
+            openSource={props.sourcePath}
+            onSource={props.onSource}
+            gate={props.gate}
+            onActionDone={props.onActionDone}
+          />
+        ) : null}
+      </section>
+      <SourceView source={props.source} onClose={props.onCloseSource} />
+    </div>
+  );
+}
+
 export function WikiPage({selected, readOnly, readOnlyReason, loadList, loadCard, loadSource}: WikiPageProps) {
   const targetId = selected?.targetId ?? null;
   const [filter, setFilter] = useState<WikiListFilter>('all');
@@ -465,13 +517,13 @@ export function WikiPage({selected, readOnly, readOnlyReason, loadList, loadCard
     element.scrollIntoView({block: wide && !topHidden ? 'nearest' : 'start'});
   }, [activeCard]);
 
-  const listKey = targetId === null ? null : `${targetId}\0${filter}\0${appliedQuery}`;
+  const listKey = listKeyOf(targetId, filter, appliedQuery);
   const list = useReloadableLoad(
     listKey,
     reloadTick,
     () => loadList(targetId as TargetId, {status: filter, q: appliedQuery, limit: LIST_LIMIT}),
   );
-  const cardKey = targetId === null || activeCard === null ? null : `${targetId}\0${activeCard}`;
+  const cardKey = cardKeyOf(targetId, activeCard);
   const detail = useReloadableLoad(
     cardKey,
     reloadTick,
@@ -586,38 +638,23 @@ export function WikiPage({selected, readOnly, readOnlyReason, loadList, loadCard
           </>
         ) : null}
       </section>
-      {activeCard !== null ? (
-        <div class={`wiki-split${sourcePath !== null ? ' wiki-split-open' : ''}`} ref={detailRef}>
-          <section class="card" aria-label="카드 상세">
-            <div class="card-header">
-              <div>
-                <div class="card-title mono">{safeText(activeCard)}</div>
-              </div>
-              <WikiDetailActions targetId={targetId} fromRecall={fromRecall} />
-            </div>
-            {detail.state === 'loading' || detail.state === 'idle' ? <div class="muted">불러오는 중…</div> : null}
-            {detail.state === 'failed' ? <div class="inline-error text-red">{safeText(detail.message)}</div> : null}
-            {detail.state === 'loaded' ? (
-              <CardDetail
-                detail={detail.data}
-                targetId={targetId}
-                resolveCard={resolveCard}
-                openSource={sourcePath}
-                onSource={showSource}
-                gate={gate}
-                onActionDone={reload}
-              />
-            ) : null}
-          </section>
-          <SourceView
-            source={source}
-            onClose={() => {
-              setSourcePath(null);
-              setSource({state: 'idle'});
-            }}
-          />
-        </div>
-      ) : null}
+      <WikiDetailSplit
+        activeCard={activeCard}
+        targetId={targetId}
+        fromRecall={fromRecall}
+        detail={detail}
+        source={source}
+        sourcePath={sourcePath}
+        detailRef={detailRef}
+        resolveCard={resolveCard}
+        onSource={showSource}
+        onCloseSource={() => {
+          setSourcePath(null);
+          setSource({state: 'idle'});
+        }}
+        gate={gate}
+        onActionDone={reload}
+      />
     </div>
   );
 }
