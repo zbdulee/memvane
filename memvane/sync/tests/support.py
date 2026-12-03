@@ -54,6 +54,14 @@ class Coordinator:
     def check(self, policy, report):
         return {'ready': True}
 
+    @contextmanager
+    def index_activity(self, policy, report):
+        with self.activity('index', policy, report):
+            yield
+
+    def index_check(self, policy, report):
+        return {'ready': True}
+
 
 class SyncCase(FixtureCase):
     """A selected, settled install with ``BASE_CARDS``."""

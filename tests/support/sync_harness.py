@@ -20,6 +20,13 @@ class _Coordinator:
     def check(self, policy, report):
         return {'ready': True}
 
+    @contextmanager
+    def index_activity(self, policy, report):
+        yield
+
+    def index_check(self, policy, report):
+        return {'ready': True}
+
 
 class _Service:
     def stop(self):

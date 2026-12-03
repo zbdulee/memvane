@@ -48,9 +48,9 @@ class ProductSyncWorker(SyncCase):
 
     def test_a_provider_lane_refusal_defers_only_the_vectors(self):
         self.card(self.CARDS[0][0], 'falconprobe')
-        refused = self.run_pass(Coordinator(refuse='learning_deferred_resource'))
+        refused = self.run_pass(Coordinator(refuse='index_deferred_resource'))
         self.assertEqual((refused['state'], refused['reason'], refused['ingested']),
-                         ('deferred', 'learning_deferred_resource', 1), refused)
+                         ('deferred', 'index_deferred_resource', 1), refused)
         self.assertEqual(self.head()[0], refused['generation'])
         self.assertEqual(self.coverage(refused['generation'])[1], 'lexical')
 
@@ -61,8 +61,8 @@ class ProductSyncWorker(SyncCase):
         from memvane.kernel.resource_deferred import ResourceDeferred
 
         class Criterion(Coordinator):
-            def activity(self, lane, policy, report):
-                raise ResourceDeferred('learning_deferred_resource', {'ready': False, 'reason': 'memory_reserve'})
+            def index_activity(self, policy, report):
+                raise ResourceDeferred('index_deferred_resource', {'ready': False, 'reason': 'memory_reserve'})
         self.card(self.CARDS[0][0], 'falconprobe')
         refused = self.run_pass(Criterion())
         self.assertIn('memory_reserve', refused.get('detail', ''), refused)
@@ -71,12 +71,12 @@ class ProductSyncWorker(SyncCase):
         from memvane.kernel.resource_deferred import ResourceDeferred
 
         class Busy(Coordinator):
-            def activity(self, lane, policy, report):
-                raise ResourceDeferred('learning_compute_busy', {'gate': 'provider'})
+            def index_activity(self, policy, report):
+                raise ResourceDeferred('index_deferred_resource', {'gate': 'provider'})
         self.card(self.CARDS[0][0], 'falconprobe')
         refused = self.run_pass(Busy())
-        self.assertEqual((refused['state'], refused['reason']), ('deferred', 'learning_compute_busy'), refused)
-        # The wake event's detail carries the gate (``vec_deferred_learning_compute_busy:gate_provider``).
+        self.assertEqual((refused['state'], refused['reason']), ('deferred', 'index_deferred_resource'), refused)
+        # The wake event's detail carries the gate (``vec_deferred_index_deferred_resource:gate_provider``).
         self.assertIn('gate_provider', refused.get('detail', ''), refused)
 
 

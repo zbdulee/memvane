@@ -690,9 +690,8 @@ def default_admit():
     from memvane.runtime.api import coordinator as Coordinator
     from memvane.runtime.api import resource_report
     from memvane.resident.types import EMBED_POLICY
-    # Memory/pressure admission and learning demand, under control.lock only.
-    # The service never holds the provider lane: one cold load per service.
-    return Coordinator().check(EMBED_POLICY, resource_report(EMBED_POLICY, detailed=True))['ready']
+    # Indexing memory/pressure admission only; independent of learning demand and locks.
+    return Coordinator().index_check(EMBED_POLICY, resource_report(EMBED_POLICY, detailed=True))['ready']
 
 
 def default_start_worker(manifest, admit, *, execution_state=None):

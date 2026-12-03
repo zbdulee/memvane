@@ -16,7 +16,7 @@ class _Coordinator:
     def __init__(self):
         self.checks = 0
 
-    def check(self, policy, report):
+    def index_check(self, policy, report):
         self.checks += 1
         return {'ready': True}
 

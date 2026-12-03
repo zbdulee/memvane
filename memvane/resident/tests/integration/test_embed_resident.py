@@ -126,11 +126,12 @@ class ResidentChecks(FixtureCase):
 
     def test_query_pressure_defers_without_stopping_loaded_model(self):
         controller = Mock()
-        controller.check.return_value = {'ready': False, 'reason': 'os_memory_pressure'}
+        controller.index_check.return_value = {'ready': False, 'reason': 'os_memory_pressure'}
         with self.assertRaisesRegex(ResourceDeferred, 'laya_query_resource_deferred'):
             admit_query(coordinator=controller, report={'synthetic': True})
-        controller.check.return_value = {'ready': True}
+        controller.index_check.return_value = {'ready': True}
         self.assertIsNone(admit_query(coordinator=controller, report={'synthetic': True}))
+        controller.check.assert_not_called()
 
     def test_cold_service_asks_the_user_service_once_per_call(self):
         with patch('memvane.resident.embed_resident.probe', return_value='absent'), \

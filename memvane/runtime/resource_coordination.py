@@ -28,6 +28,11 @@ RECOVERY_MAX_GAP=7
 # Admissible but above the calm load threshold: a longer continuous window
 # still recovers, so a steadily busy machine never latches paused forever.
 RECOVERY_BUSY_SECONDS=60
+INDEX_DEMAND_TTL_SECONDS=10
+INDEX_DEMAND_MAX_SECONDS=30
+_LEARNING_RESERVATION='learning-reservation.json'
+_INDEX_RECOVERY='index-recovery.json'
+_INDEX_DEMAND='index-demand.json'
 _COMPUTE_OWNER=ContextVar('qmd_compute_owner',default=None)
 _INFERENCE_OWNER=ContextVar('qmd_inference_owner',default=None)
 _STARTUP_OWNER=ContextVar('qmd_startup_owner',default=None)
@@ -162,28 +167,63 @@ class Coordinator:
             result=self._admit(policy,report)
             if not result['ready']:raise ResourceDeferred('learning_deferred_resource',result)
 
-    def _admit(self,policy,report,*,resident_credit=0):
-        """Called only under control.lock; one recovery latch across sessions."""
-        result=decision(policy,report,resident_credit=resident_credit,now=self.clock())
-        path=self.root/'resource-recovery.json'
+    def _save_private(self,path,state,value):
+        if value!=state:
+            _atomic_json(path,value)
+            fd=os.open(self.root,os.O_RDONLY)
+            try:os.fsync(fd)
+            finally:os.close(fd)
+
+    def _with_reclaimable(self,report,reclaimable_mib):
+        if not isinstance(report,dict) or not reclaimable_mib or reclaimable_mib<=0:return report
+        avail,total=report.get('available_mib'),report.get('total_mib')
+        if any(type(v) not in (int,float) or not math.isfinite(v) for v in (avail,total)) or total<=0 or avail<0:
+            return report
+        return {**report,'available_mib':min(total,avail+reclaimable_mib)}
+
+    def _trainer_lock_held(self):
+        lock_path=self.root/'trainer.lock'
+        if not _present(lock_path):return False
+        fd=_lock(lock_path)
         try:
-            state=read_private_json(path) if _present(path) else {'paused':False}
-            if not isinstance(state,dict) or type(state.get('paused')) is not bool:raise ValueError('invalid_recovery_state')
-        except (OSError,ValueError,TypeError):raise ResourceDeferred('resource_recovery_unknown',{}) from None
-        def save(value):
-            if value!=state:
-                _atomic_json(path,value)
-                fd=os.open(self.root,os.O_RDONLY)
-                try:os.fsync(fd)
-                finally:os.close(fd)
-        paused={'paused':True,'stable_since':None,'wall_since':None,'last_observed':None}
-        if not result['ready']:
-            save(paused);return result
-        if not state['paused']:return result
-        # Different recovery thresholds prevent threshold-edge restart flapping:
-        # a calm machine (load at most 0.65 of the limit) recovers after
-        # RECOVERY_SECONDS; an admissible but busier one only after
-        # RECOVERY_BUSY_SECONDS of the same continuous observation.
+            try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:return True
+            return False
+        finally:os.close(fd)
+
+    def _learning_reclaimable_mib(self):
+        path=self.root/_LEARNING_RESERVATION
+        if not _present(path) or not self._trainer_lock_held():return 0
+        try:row=read_private_json(path)
+        except (OSError,ValueError,TypeError):return 0
+        if not isinstance(row,dict) or row.get('schema')!=1:return 0
+        value=row.get('reservedMib')
+        return value if type(value) is int and 0<value<=65536 else 0
+
+    def record_training_memory(self,rss_mib):
+        path=self.root/_LEARNING_RESERVATION
+        if rss_mib==0:
+            try:path.unlink()
+            except FileNotFoundError:pass
+            return
+        if type(rss_mib) is not int or not 0<rss_mib<=65536 or not self._trainer_lock_held():return
+        _atomic_json(path,{'schema':1,'reservedMib':rss_mib})
+
+    def _signal_index_demand(self):
+        until=self.wall()+INDEX_DEMAND_TTL_SECONDS
+        _atomic_json(self.root/_INDEX_DEMAND,{'schema':1,'until':until})
+
+    def _index_demand_active(self):
+        path=self.root/_INDEX_DEMAND
+        if not _present(path):return False
+        try:row=read_private_json(path)
+        except (OSError,ValueError,TypeError):return False
+        if not isinstance(row,dict) or row.get('schema')!=1:return False
+        until=row.get('until')
+        now=self.wall()
+        return type(until) in (int,float) and math.isfinite(until) and now<until<=now+INDEX_DEMAND_MAX_SECONDS
+
+    def _recovery_wait(self,path,state,result,report,policy):
         calm=report['load_per_cpu']<=policy.get('maxLoadPerCpu',1)*.65
         since,wall_since,last=state.get('stable_since'),state.get('wall_since'),state.get('last_observed')
         valid=all(type(x) in (int,float) and math.isfinite(x) for x in (since,wall_since,last))
@@ -191,20 +231,51 @@ class Coordinator:
         observed=report['observed_at_mono']
         if (not valid or now<since or observed<last or observed-last>RECOVERY_MAX_GAP
                 or abs((wall-wall_since)-(now-since))>2):
-            save({'paused':True,'stable_since':observed,'wall_since':wall-(now-observed),
-                  'last_observed':observed,'busy':not calm})
+            self._save_private(path,state,{'paused':True,'stable_since':observed,'wall_since':wall-(now-observed),
+                'last_observed':observed,'busy':not calm})
             return {**result,'ready':False,'reason':'resource_recovery_hysteresis'}
         busy=state.get('busy') is True or not calm
         if observed-since<(RECOVERY_BUSY_SECONDS if busy else RECOVERY_SECONDS):
-            save({**state,'last_observed':observed,'busy':busy})
+            self._save_private(path,state,{**state,'last_observed':observed,'busy':busy})
             return {**result,'ready':False,'reason':'resource_recovery_hysteresis'}
-        save({'paused':False});return result
+        self._save_private(path,state,{'paused':False});return result
+
+    def _admit(self,policy,report,*,resident_credit=0,latch_name='resource-recovery.json',reclaimable_mib=0):
+        """Called under control.lock (learning) or with an index latch; keeps separate recovery state."""
+        checked=self._with_reclaimable(report,reclaimable_mib)
+        result=decision(policy,checked,resident_credit=resident_credit,now=self.clock())
+        if reclaimable_mib and isinstance(result.get('memory_admission'),dict):
+            result={**result,'memory_admission':{**result['memory_admission'],'reclaimable_learning_mib':reclaimable_mib}}
+        path=self.root/latch_name
+        try:
+            state=read_private_json(path) if _present(path) else {'paused':False}
+            if not isinstance(state,dict) or type(state.get('paused')) is not bool:raise ValueError('invalid_recovery_state')
+        except (OSError,ValueError,TypeError):raise ResourceDeferred('resource_recovery_unknown',{}) from None
+        if not result['ready']:
+            self._save_private(path,state,{'paused':True,'stable_since':None,'wall_since':None,'last_observed':None})
+            return result
+        if not state['paused']:return result
+        return self._recovery_wait(path,state,result,report,policy)
 
     def check(self,policy,report):
         with self._gate('control.lock'):
             self.startup_barrier()
             if self.demand():return {'ready':False,'reason':'learning_deferred_inference'}
             return self._admit(policy,report)
+
+    def index_check(self,policy,report):
+        """Indexing admission: never checks learning demand or waits on learning locks."""
+        self.startup_barrier()
+        reclaimable=self._learning_reclaimable_mib()
+        if reclaimable>0:self._signal_index_demand()
+        return self._admit(policy,report,latch_name=_INDEX_RECOVERY,reclaimable_mib=reclaimable)
+
+    @contextmanager
+    def index_activity(self,policy,report):
+        """Indexing vector lane admission without acquiring learning or provider CLI gates."""
+        admission=self.index_check(policy,report)
+        if not admission['ready']:raise ResourceDeferred('index_deferred_resource',admission)
+        yield None
 
     @contextmanager
     def _gate(self,name,*,deadline=None):
@@ -243,12 +314,13 @@ class Coordinator:
         return False
 
     def priority_work(self):
-        """A due Laya sync or compile asks training to yield at its next group.
+        """A due Laya sync, compile, or active indexing demand asks training to yield at its next group.
 
         Read only: the runtime dispatcher owns ACK and the QMD command keeps
         its own resource admission. An unreadable/unsafe queue is uncertainty,
         never evidence that training may continue.
         """
+        if self._index_demand_active():return True
         path=self.root/'runtime-wakes.sqlite3'
         try:info=path.lstat()
         except FileNotFoundError:return False
@@ -310,7 +382,10 @@ class Coordinator:
                     if self.priority_work():raise ResourceDeferred('learning_deferred_priority_work')
                     report=self._admit(policy,report)
                     if not report['ready']:raise ResourceDeferred('learning_deferred_resource',report)
-                yield fd,report
+                try:yield fd,report
+                finally:
+                    try:(self.root/_LEARNING_RESERVATION).unlink()
+                    except FileNotFoundError:pass
         except ResourceDeferred:raise
 
     @contextmanager
