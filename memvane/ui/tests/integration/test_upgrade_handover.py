@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from http.client import HTTPConnection
 import json
 import os
@@ -21,10 +22,11 @@ ROOT = Path(__file__).resolve().parents[4]
 # the browser received a cookie, never the code or either server's secrets.
 OPENER_FIXTURE = """
 import json
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPException
 import os
 from pathlib import Path
 import threading
+import time
 from urllib.parse import parse_qs, urlsplit
 
 from memvane.ui import lifecycle, platform_io, server
@@ -33,14 +35,32 @@ from tests.support.case import scaled, wait_until
 platform_io.browser_blocker = lambda: None
 mode = os.environ['UI_FIXTURE_OPEN_MODE']
 files = Path(os.environ['UI_FIXTURE_OPEN_FILES'])
+elapsed = 0.0
+
+def expire_handoff():
+    global elapsed
+    elapsed = lifecycle.UPGRADE_WAIT_SECONDS + 1
+
+def browser_request(address, method, path, headers, data=None):
+    conn = HTTPConnection(address.hostname, address.port, timeout=scaled(25))
+    try:
+        conn.request(method, path, body=None if data is None else json.dumps(data), headers=headers)
+        response = conn.getresponse()
+        return response.status, response.getheader('Set-Cookie'), json.loads(response.read())
+    except (HTTPException, OSError):
+        return None, None, {}
+    finally:
+        conn.close()
 
 def browser_open(url):
     if mode == 'browser_blocked':
         return False, 'open_failed'
     if mode == 'no_exchange':
-        lifecycle.UPGRADE_WAIT_SECONDS = 0.1
         (files / 'opener-returned').touch()
+        expire_handoff()
         return True, None
+    if mode == 'before_exchange':
+        os._exit(23)
 
     def exchange():
         address = urlsplit(url)
@@ -48,23 +68,35 @@ def browser_open(url):
         headers = {'X-MemVane-UI': '1', 'Host': address.netloc}
         if mode != 'wrong_browser':
             headers['Cookie'] = platform_io.read_private_json(files / 'cookie.json')['cookie']
-            (files / 'opened').touch()
-            wait_until((files / 'continue').exists)
-        conn = HTTPConnection(address.hostname, address.port, timeout=scaled(20))
-        try:
-            conn.request('POST', '/api/auth/exchange', body=json.dumps(data), headers=headers)
-            response = conn.getresponse()
-            response.read()
-        finally:
-            conn.close()
-        platform_io.write_private_json(files / (mode + '-result'), {
-            'status': response.status, 'cookie': response.getheader('Set-Cookie') is not None,
-            'host': address.hostname,
-        })
+            if mode == 'success':
+                (files / 'opened').touch()
+                wait_until((files / 'continue').exists)
+        status, cookie, body = browser_request(address, 'POST', '/api/auth/exchange', headers, data)
+        proof = body.get('upgradeProof')
+        result = {'status': status, 'cookie': bool(cookie), 'proof': bool(proof), 'host': address.hostname}
+        platform_io.write_private_json(files / (mode + '-result'), result)
+        if mode == 'after_exchange':
+            os._exit(23)
+        if not proof:
+            return
+        confirmation = {'upgradeProof': proof}
+        if mode == 'success':
+            result['session_only'] = browser_request(address, 'GET', '/api/session', headers)[0]
+            proof_only = {name: value for name, value in headers.items() if name != 'Cookie'}
+            result['proof_only'] = browser_request(address, 'POST', '/api/auth/exchange', proof_only, confirmation)[0]
+            result['unauthorized_other_api'] = browser_request(address, 'GET', '/api/overview', headers)[0]
+        status, confirmation_cookie, _ = browser_request(address, 'POST', '/api/auth/exchange', headers, confirmation)
+        result['confirmation'] = status
+        result['confirmation_cookie'] = bool(confirmation_cookie)
+        if status == 200:
+            result['reconnect'] = browser_request(address, 'GET', '/api/session', headers)[0]
+            result['replay'] = browser_request(address, 'POST', '/api/auth/exchange', headers, confirmation)[0]
+        platform_io.write_private_json(files / (mode + '-confirmation'), result)
 
-    if mode == 'wrong_browser':
-        lifecycle.UPGRADE_WAIT_SECONDS = scaled(1)
     threading.Thread(target=exchange, daemon=True).start()
+    if mode in ('exchange_expired', 'wrong_browser', 'disconnected_exchange'):
+        wait_until((files / (mode + '-result')).exists)
+        expire_handoff()
     return True, None
 
 def bad_url(port, **options):
@@ -73,6 +105,47 @@ def bad_url(port, **options):
 platform_io.open_browser = browser_open
 if mode == 'bad_url':
     server.page_url = bad_url
+if mode in ('exchange_expired', 'wrong_browser', 'disconnected_exchange', 'no_exchange'):
+    make_server = server.make_server
+
+    def make_with_clock(**kwargs):
+        return make_server(clock=lambda: time.monotonic() + elapsed, **kwargs)
+
+    server.make_server = make_with_clock
+if mode == 'exchange_expired':
+    exchange = server.Handler._exchange
+
+    def expire_exchange(handler):
+        expire_handoff()
+        return exchange(handler)
+
+    server.Handler._exchange = expire_exchange
+if mode in ('during_exchange', 'disconnected_exchange'):
+    send_json = server.Handler._json
+
+    def interrupt_exchange(handler, status, value, extra=()):
+        if handler.path == '/api/auth/exchange':
+            if mode == 'during_exchange':
+                os._exit(23)
+            handler.send_response(200)
+            handler.send_header('Content-Type', 'application/json')
+            handler.send_header('Content-Length', '32')
+            handler.send_header('Connection', 'close')
+            handler.end_headers()
+            handler.wfile.write(b'{"ok":true,')
+            handler.close_connection = True
+            return None
+        return send_json(handler, status, value, extra)
+
+    server.Handler._json = interrupt_exchange
+if mode == 'activation_failed':
+    await_publication = lifecycle._await_publication
+
+    def crash_after_publication(*args):
+        await_publication(*args)
+        os._exit(23)
+
+    lifecycle._await_publication = crash_after_publication
 """
 
 
@@ -142,6 +215,74 @@ class UpgradeHandoverTests(FixtureCase):
         self.children.append(child)
         return child
 
+    def test_exchange_expiration_cannot_publish_after_opener_and_lock_wait(self):
+        original = lifecycle.read_server(self.home)
+        self.mode = 'exchange_expired'
+        release = threading.Event()
+        lock_entered = threading.Event()
+        real_lock = platform_io.server_lock
+
+        @contextmanager
+        def delayed_lock(path, **kwargs):
+            lock_entered.set()
+            self.assertTrue(release.wait(scaled(10)))
+            with real_lock(path, **kwargs):
+                yield
+
+        with mock.patch('memvane.kernel.memvane_execution_guard.installed_plugin_root', return_value=True), \
+                mock.patch.object(platform_io, 'browser_blocker', return_value=None), \
+                mock.patch.object(platform_io, 'server_lock', side_effect=delayed_lock), \
+                ThreadPoolExecutor(max_workers=1) as workers:
+            upgrade = workers.submit(self.click)
+            try:
+                wait_until(lambda: lock_entered.is_set() or upgrade.done())
+                self.assertEqual(lifecycle.read_server(self.home), original)
+                self.assertEqual(self.request('GET', '/api/session', cookie=self.cookie)[0], 200)
+            finally:
+                release.set()
+            self.assertEqual(upgrade.result(timeout=scaled(10))[0], 409)
+
+        self.assertEqual(lifecycle.read_server(self.home), original)
+        self.assertEqual(self.request('GET', '/api/session', cookie=self.cookie)[0], 200)
+        self.assertFalse(self.app.stopping.is_set())
+        self.assertFalse(lock_entered.is_set())
+        result = platform_io.read_private_json(self.opener_files / 'exchange_expired-result')
+        self.assertEqual((result['status'], result['cookie']), (503, False))
+
+    def test_expired_lock_wait_keeps_browser_cookie_and_predecessor(self):
+        original = lifecycle.read_server(self.home)
+        self.mode = 'late_lock'
+        now = [self.app.clock()]
+        self.app.clock = lambda: now[0]
+        waiting = threading.Event()
+        release = threading.Event()
+        real_lock = platform_io.server_lock
+
+        @contextmanager
+        def delayed_lock(path, **kwargs):
+            waiting.set()
+            self.assertTrue(release.wait(scaled(10)))
+            with real_lock(path, **kwargs):
+                yield
+
+        with mock.patch('memvane.kernel.memvane_execution_guard.installed_plugin_root', return_value=True), \
+                mock.patch.object(platform_io, 'browser_blocker', return_value=None), \
+                mock.patch.object(platform_io, 'server_lock', side_effect=delayed_lock), \
+                ThreadPoolExecutor(max_workers=1) as workers:
+            upgrade = workers.submit(self.click)
+            try:
+                self.assertTrue(waiting.wait(scaled(10)))
+                self.assertEqual(lifecycle.read_server(self.home), original)
+                self.assertEqual(self.request('GET', '/api/session', cookie=self.cookie)[0], 200)
+                now[0] += lifecycle.UPGRADE_WAIT_SECONDS + 1
+            finally:
+                release.set()
+            self.assertEqual(upgrade.result(timeout=scaled(10))[0], 409)
+        self.assertEqual(lifecycle.read_server(self.home), original)
+        self.assertEqual(self.request('GET', '/api/session', cookie=self.cookie)[0], 200)
+        self.assertFalse(self.app.stopping.is_set())
+        self.assertIsNotNone(self.children[-1].poll())
+
     def test_failures_keep_the_live_cookie_then_concurrent_retry_promotes_once(self):
         original = lifecycle.read_server(self.home)
         arrived = threading.Event()
@@ -156,11 +297,21 @@ class UpgradeHandoverTests(FixtureCase):
 
         with mock.patch('memvane.kernel.memvane_execution_guard.installed_plugin_root', return_value=True), \
                 mock.patch.object(platform_io, 'browser_blocker', return_value=None):
-            for mode in ('spawn_failed', 'startup_failed', 'bad_url', 'browser_blocked', 'no_exchange', 'wrong_browser'):
+            failure_modes = ('spawn_failed', 'startup_failed', 'bad_url', 'browser_blocked', 'no_exchange',
+                             'wrong_browser', 'before_exchange', 'during_exchange', 'disconnected_exchange',
+                             'after_exchange', 'activation_failed')
+            for mode in failure_modes:
                 with self.subTest(mode=mode):
                     self.mode = mode
-                    self.assertEqual(self.click(), (409, {'error': 'ui_upgrade_handoff_failed',
-                                                         'code': 'ui_upgrade_handoff_failed'}))
+                    if mode == 'activation_failed':
+                        with mock.patch.object(lifecycle, 'write_server', wraps=lifecycle.write_server) as write:
+                            failure = self.click()
+                        self.assertEqual(write.call_count, 2)
+                        self.assertEqual(write.call_args.args[0]['instanceNonce'], original['instanceNonce'])
+                    else:
+                        failure = self.click()
+                    self.assertEqual(failure, (409, {'error': 'ui_upgrade_handoff_failed',
+                                                    'code': 'ui_upgrade_handoff_failed'}))
                     self.assertEqual(lifecycle.read_server(self.home), original)
                     self.assertEqual(self.request('GET', '/api/session', cookie=self.cookie)[0], 200)
                     self.assertFalse(self.app.stopping.is_set())
@@ -168,7 +319,11 @@ class UpgradeHandoverTests(FixtureCase):
 
             self.assertTrue((self.opener_files / 'opener-returned').exists())
             self.assertEqual(platform_io.read_private_json(self.opener_files / 'wrong_browser-result'),
-                             {'status': 403, 'cookie': False, 'host': 'localhost'})
+                             {'status': 403, 'cookie': False, 'proof': False, 'host': 'localhost'})
+            dropped = platform_io.read_private_json(self.opener_files / 'disconnected_exchange-result')
+            self.assertEqual((dropped['status'], dropped['cookie'], dropped['proof']), (None, False, False))
+            delivered = platform_io.read_private_json(self.opener_files / 'after_exchange-result')
+            self.assertEqual((delivered['status'], delivered['cookie'], delivered['proof']), (200, False, True))
             self.mode = 'success'
             with ThreadPoolExecutor(max_workers=2) as workers, \
                     mock.patch.object(lifecycle, 'prepare_browser_upgrade', side_effect=observe):
@@ -186,7 +341,7 @@ class UpgradeHandoverTests(FixtureCase):
                 finally:
                     (self.opener_files / 'continue').touch()
 
-        self.assertEqual(len(self.commands), 7)
+        self.assertEqual(len(self.commands), len(failure_modes) + 1)
         self.assertEqual(self.commands[-1][-3:], ['--tab', 'settings', '--read-only'])
         self.assertNotIn(original['controlSecret'], self.commands[-1])
         self.assertNotIn(self.cookie, self.commands[-1])
@@ -196,9 +351,13 @@ class UpgradeHandoverTests(FixtureCase):
         self.assertNotEqual(candidate['port'], original['port'])
         self.assertTrue(status['explicitReadOnly'])
         self.assertTrue(lifecycle._read_only_policy(self.home))
-        result = self.opener_files / 'success-result'
+        result = self.opener_files / 'success-confirmation'
         wait_until(result.exists)
-        self.assertEqual(platform_io.read_private_json(result), {'status': 200, 'cookie': True, 'host': 'localhost'})
+        self.assertEqual(platform_io.read_private_json(result), {
+            'status': 200, 'cookie': False, 'proof': True, 'host': 'localhost',
+            'session_only': 401, 'proof_only': 403, 'unauthorized_other_api': 401,
+            'confirmation': 200, 'confirmation_cookie': False, 'reconnect': 200, 'replay': 401,
+        })
         reopened = cli.open_dashboard(home=self.home, no_open=True)
         self.assertEqual(reopened['port'], candidate['port'])
         self.assertTrue(reopened['reused'])

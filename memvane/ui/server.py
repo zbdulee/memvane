@@ -411,7 +411,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(*refusal)
             if path == '/api/auth/exchange':
                 return self._exchange() if method == 'POST' else self._not_allowed()
-            if not self.app.sessions.valid(auth.cookie_value(self.headers.get('Cookie'))):
+            if (self.app.upgrade_activation is not None
+                    or not self.app.sessions.valid(auth.cookie_value(self.headers.get('Cookie')))):
                 return self._error(401, 'session_required')
             target, groups, matched_path = self._route_match(method, path)
             if target is not None:
@@ -434,20 +435,28 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body()
         if body is None:
             return None
+        handoff = self.app.upgrade_activation
+        if handoff is not None and 'upgradeProof' in body:
+            return self._confirm_handoff(handoff, body['upgradeProof'])
         if not self.app.codes.consume(body.get('code')):
             return self._error(401, 'code_invalid')
-        activation = self.app.upgrade_activation
-        if activation is not None:
-            arrived, committed, digest = activation
-            if not lifecycle.upgrade_browser_matches(digest, auth.cookie_value(self.headers.get('Cookie'))):
-                return self._error(403, 'ui_upgrade_browser_mismatch')
-            arrived.set()
-            if not committed.wait(lifecycle.UPGRADE_WAIT_SECONDS) or self.app.stopping.is_set():
+        if handoff is not None:
+            if not handoff.remaining() or self.app.stopping.is_set():
                 return self._error(503, 'ui_upgrade_handoff_failed')
-            self.app.upgrade_activation = None
+            challenge = handoff.challenge(self.headers.get('Cookie'))
+            if challenge is None:
+                return self._error(403, 'ui_upgrade_browser_mismatch')
+            return self._json(200, {'ok': True, 'upgradeProof': challenge})
         token = self.app.sessions.create()
         self.app.touch()
         return self._json(200, {'ok': True}, extra=[('Set-Cookie', auth.session_cookie(token))])
+
+    def _confirm_handoff(self, handoff, proof):
+        if not handoff.confirm(self.headers.get('Cookie'), proof, self.app.sessions):
+            return self._error(403, 'ui_upgrade_browser_mismatch')
+        if not handoff.published.wait(handoff.remaining()) or self.app.stopping.is_set():
+            return self._error(503, 'ui_upgrade_handoff_failed')
+        return self._json(200, {'ok': True})
 
     def _session(self, query):
         app = self.app
@@ -655,6 +664,8 @@ class Handler(BaseHTTPRequestHandler):
     def _internal_status(self):
         value = self.app.status()
         value['preferences'] = self.app.preferences()
+        value['upgradePending'] = self.app.upgrade_activation is not None
+        value['stopping'] = self.app.stopping.is_set()
         return self._json(200, value)
 
     def _internal_code(self):

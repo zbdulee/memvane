@@ -154,7 +154,7 @@ export function parseLaunchHash(hash: string): LaunchHash {
 export type ExchangeOutcome = 'none' | 'exchanged' | 'rejected' | 'failed';
 
 /**
- * Exchanges a `#code=` one-time code for the session cookie, then removes the
+ * Exchanges a `#code=` one-time code for dashboard access, then removes the
  * code from the address bar and history as soon as the server has answered
  * (success or rejection), so the code never lingers in history or bookmarks.
  * `routeHash` builds the app route kept in its place.
@@ -182,7 +182,14 @@ export async function exchangeLaunchCode(routeHash: (launch: LaunchHash) => stri
   if (!response.ok) return 'rejected';
   try {
     const body = (await response.json()) as AuthExchangeResponse;
-    return body.ok === true ? 'exchanged' : 'rejected';
+    if (body.ok !== true) return 'rejected';
+    if (typeof body.upgradeProof !== 'string') return 'exchanged';
+    const confirmation = await apiFetch('/api/auth/exchange', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({upgradeProof: body.upgradeProof}),
+    });
+    return confirmation.ok ? 'exchanged' : 'rejected';
   } catch {
     return 'rejected';
   }

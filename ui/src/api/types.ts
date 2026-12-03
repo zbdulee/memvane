@@ -47,6 +47,7 @@ export interface SessionMeta {
 
 export interface AuthExchangeResponse {
   ok: true;
+  upgradeProof?: string;
 }
 
 // ---------------------------------------------------------------- overview
