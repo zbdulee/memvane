@@ -321,7 +321,13 @@ adapter에서는 `low` 요청과 지원 불가 사실을 기록하며 실제 적
 도구/메타데이터 경로는 자동 compile 대상에서 제외됩니다.
 
 선택된 색인에서 자동 검증이 실패하거나 판단이 불확실해도 카드 파일은 삭제하지
-않습니다. 검증기가 없거나 timeout이 나면 큐나 `generated` 상태가 보존됩니다. `generated` 카드처럼 자동 신뢰 조건(`status: verified`,
+않습니다. 검증기가 없거나 timeout이 나면 큐나 `generated` 상태가 보존됩니다.
+`skipPaths` 또는 제외된 경로로 판정된 compile 거절은 재시도를 반복하지 않고
+종결됩니다. 로컬 웹 대시보드의 **Wiki** 탭에서는 1.x 검수 큐 이관 대기
+배너와 `generated` 카드별 최신 검수 판정(`검수 보류`·`검수 실패`·`원장 불일치`·
+`검수 이력 없음`) 및 사유를 확인할 수 있고, main checkout에서 2단계 확인 후
+**다시 검수**(fresh `generated` 카드)나 **원문 재추출**(원문 변경 또는 `fail` 카드)을
+수동으로 요청할 수 있습니다. `generated` 카드처럼 자동 신뢰 조건(`status: verified`,
 `createdBy: memvane` 또는 이전 플러그인 이름 `qmd-auto-context`, 비어 있지 않은 `sourceRevisions`)을 갖추지 못한
 카드는 `recallVerifiedOnly` 값과 관계없이 recall에 주입되지 않습니다.
 
@@ -340,7 +346,7 @@ adapter에서는 `low` 요청과 지원 불가 사실을 기록하며 실제 적
 | `MemVane 학습 모델을 이전 것으로 되돌려줘.` | 가장 최근에 적용된 선택 모델을 그 앞의 모델로 되돌림(미리보기 후 실행) |
 | `MemVane state 정리해줘.` | 쓰지 않는 설치 state와 런타임 세대의 목록 확인 후 승인 삭제 |
 | `MemVane 로그 보여줘.` / `왜 recall이 비었는지 로그 확인해줘.` | 설치 이벤트 로그 요약(recall·오류·동기화) |
-| `MemVane 대시보드 열어줘.` | 로컬 웹 대시보드에서 프로젝트 상태·위키·Recall·학습·모델 설정 확인 |
+| `MemVane 대시보드 열어줘.` | 로컬 웹 대시보드에서 프로젝트 상태·위키(검수 상태 확인 및 다시 검수/원문 재추출)·Recall·학습·모델 설정·제어 액션 확인 |
 
 ## 문제 해결
 

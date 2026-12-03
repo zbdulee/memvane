@@ -37,5 +37,5 @@ Open the MemVane local web dashboard: one window for every onboarded project and
 ## Rules
 
 - Do not paste `manualUrl` into files, commits or logs; it is a one-time login link.
-- The dashboard inspects project state and lets users adjust wiki/teacher/selector model settings and UI preferences; onboarding, index sync, wiki compile, and learning toggle or rollback stay with the other MemVane skills.
+- The dashboard inspects project state and lets users adjust wiki/teacher/selector/search-need model settings and UI preferences. When running from an installed plugin cache with write controls enabled (`readOnlyDefault: false`), it also supports explicit `previewSha256`-confirmed controls: manual sync, minimal project settings, onboarding/restore, state/runtime cleanup, teacher toggle, selector rollback, and per-card wiki re-verify (`다시 검수`) or re-compile (`원문 재추출`) on the main checkout. Standalone onboarding, index sync, wiki compile, and learning flows also remain available through the other MemVane skills.
 - `pref --auto-open on|off` stores the session-start auto-open preference; it is off by default.

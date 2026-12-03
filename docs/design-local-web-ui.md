@@ -226,10 +226,11 @@ flowchart TD
 #### 3) Wiki 카드 브라우저 & 출처 검증 뷰어 (`targetId` 컨텍스트, `N-06` 반영)
 - **소유권 구분 (Main vs Linked Worktree)**:
   - **체크아웃(`targetId`) 단위 읽기**: `.memvane/wiki/*.md`, 원문 파일(`wiki/source`), schema3 view 상태는 선택된 main 또는 worktree 체크아웃 자체의 디렉터리에서 읽는다.
-  - **설치(`installId`) 단위 읽기**: `.memvane/compile/wiki-pipeline.sqlite3`·`edit-inbox.jsonl`, `wiki.backfill`, `wiki.card` 이벤트는 main checkout(`installId`)에만 존재하므로([host_response.py](../memvane/host/host_response.py) `_serve_worktree`, [.gitignore](../.gitignore#L17)), worktree 선택 시 UI 배지로 `"Compile·Backfill·위키 원장 기록은 main checkout 기준"`임을 명확히 안내하고 main에서 조회한다. `wiki/pipeline/api.py` read-only 요약 파사드로 `compile_jobs`·`verify_jobs`·`publish_txns`·`refresh_events`·`dedup_pairs` 집계를 조회한다.
-- **목록 & 필터**: `verified` / `generated` / 검수·교체 대기(`verify_jobs` · 진행 중 `publish_txns`) / 원문 불일치(`stale`) / `skipPaths` 숨김 / `over_budget`(700토큰 목표 초과) 필터 및 전문 검색.
-- **카드 상세 + 원문 나란히 대조**:
+  - **설치(`installId`) 단위 읽기**: `.memvane/compile/wiki-pipeline.sqlite3`·`edit-inbox.jsonl`, `wiki.backfill`, `wiki.card` 이벤트는 main checkout(`installId`)에만 존재하므로([host_response.py](../memvane/host/host_response.py) `_serve_worktree`, [.gitignore](../.gitignore#L17)), worktree 선택 시 UI 배지로 `"Compile·Backfill·위키 원장 기록은 main checkout 기준"`임을 명확히 안내하고 main에서 조회한다. `wiki/pipeline/api.py` read-only 요약 파사드로 `compile_jobs`·`verify_jobs`·`publish_txns`·`refresh_events`·`dedup_pairs` 집계를 조회하며, SQLite 원장이 아직 없는 미이관 1.x 프로젝트에서도 `v1PendingMigration`과 `v1VerifyQueueCount`를 먼저 계산해 1.x 검수 큐 이관 배너를 표시한다.
+- **목록 & 필터**: `verified` / `generated` / 검수·교체 대기(`verify_jobs` · 진행 중 `publish_txns`) / 원문 불일치(`stale`) / `skipPaths` 숨김 / `over_budget`(700토큰 목표 초과) 필터 및 전문 검색. `generated` 카드마다 최신 검수 상태 배지(`검수 대기`·`검수 보류`·`검수 실패`·`원장 불일치`·`검수 이력 없음`)를 함께 표시한다.
+- **카드 상세 + 원문 나란히 대조 + 수동 검수/재추출 제어**:
   - Frontmatter(`status`, `createdBy`, `sourceRevisions`, `sourceSpans`, `related`, `aliases`), 안전 마크다운 렌더, auto 블록(`<!-- qmd:auto:start -->` ~ `<!-- qmd:auto:end -->`)과 수동 보존 블록 시각 구분, `related` 카드 인라인 링크.
+  - `generated` 카드 상세에서는 최신 `verifyOutcome`(verdict, result, jobState, engine, ts, reasons)과 함께 main checkout 전용 **다시 검수**(fresh 카드) 및 **원문 재추출**(원문 변경 또는 `fail` 카드) 버튼을 `previewSha256` 2단계 확인 모달로 제공한다.
   - **원문 파일 나란히 보기(On-demand)**: `"원문 보기"` 버튼 클릭 시에만 서버가 안전 경계 검증(§7.3) 후 원문 내용과 `sourceSpans` 줄 범위 하이라이트를 반환한다.
 
 #### 4) 런타임 · 학습 · 디스크 모니터 (사용자 UI 피드백 2·3번 반영)
@@ -260,6 +261,7 @@ Phase 2에서도 **UI 백엔드가 index/journal/route/learning/settings 파일�
    - **학습 제어**: Teacher on/off, 직전 selector 모델 롤백(미리보기 후 실행).
    - **온보딩 & 설정 편집기**: `.memvane/settings.json` minimal schema(허용 5키) 검증, `skipPaths` 변경 시 숨겨질 카드 미리보기, 온보딩(`plan`→`review`→`prepare`→`finalize`→`activate`) 및 `restore` 마법사.
    - **읽기 전용 안전 스위치**: `preferences.json`의 `readOnlyDefault: true` 및 `--read-only` CLI 플래그 지원.
+   - **위키 카드 수동 복구**: `entry/run.py ui action-wiki-reverify` / `action-wiki-recompile`로 `previewSha256` 검증 후 main checkout 카드의 단건 재검수·원문 재추출을 원장에 등록하고 `laya-compile` wake를 요청한다.
 
 ---
 
@@ -298,6 +300,9 @@ Phase 2에서도 **UI 백엔드가 index/journal/route/learning/settings 파일�
 | `entry/run.py ui serve [--port N] [--read-only]` | 포그라운드 서버 실행 (SSH 포트포워딩·디버깅·테스트용). 시작 시 stderr 또는 TTY에만 120초 TTL 초기 접속 `manualUrl` 1회 출력 |
 | `entry/run.py ui pref [--auto-open on\|off] [--idle-minutes N] [--cooldown-minutes N]` | `preferences.json` 조회·수정 |
 | `entry/run.py ui action-sync --target <targetId>` | Phase 2 수동 full-scan sync wake 큐잉 전용 커맨드 |
+| `entry/run.py ui action-settings-apply --target <targetId> --preview-sha256 <sha>` | minimal `.memvane/settings.json` 미리보기 승인 저장 |
+| `entry/run.py ui action-wiki-reverify --target <targetId> --rel <rel> --preview-sha256 <sha>` | main 체크아웃 `generated` 카드 수동 재검수 큐잉 + `laya-compile` wake |
+| `entry/run.py ui action-wiki-recompile --target <targetId> --rel <rel> --preview-sha256 <sha>` | main 체크아웃 `generated` 카드 수동 원문 재추출 큐잉 + `laya-compile` wake |
 
 #### 싱글톤 재사용 · 번들 버전 혼재 교체 · 유휴 종료
 1. **기존 서버 재사용**: `server.json`의 `pid` 생존 + `local_client.py`로 `GET /api/internal/status`(`X-MemVane-Control`)를 호출해 `instanceNonce` 일치를 검증해 PID 재사용 오탐을 방지한다.
@@ -374,8 +379,8 @@ http://127.0.0.1:<port>/#code=<one_time_code>&target=<targetId>&tab=overview
 | `GET /api/installs/<installId>/errors?hours=24&details=0` | 세션 쿠키 + Origin/Header | 오류/거부 이벤트 (`details=1`은 클릭 시에만 `diagnostic.part` 재조립) |
 | `GET /api/installs/<installId>/learning` | 세션 쿠키 + Origin/Header | 학습 체크포인트, 4종 승격 지표(한글 설명 메타 포함), teacher 상태, score 추이 |
 | `POST /api/installs/<installId>/learning/check` | 세션 쿠키 + Origin/Header | On-demand `--learning-check` 불변식 위반 개수 조회 |
-| `GET /api/targets/<targetId>/wiki?status=&q=&limit=200` | 세션 쿠키 + Origin/Header | 해당 `targetId`의 카드 메타·예산 + main(`installId`) 기준 `wiki.backfill` 및 `wiki-pipeline.sqlite3` 원장 대기·검수·게시 요약 |
-| `GET /api/targets/<targetId>/wiki/card?rel=<path>` | 세션 쿠키 + Origin/Header | 카드 상세(frontmatter, auto/수동 블록 분리, `related`) |
+| `GET /api/targets/<targetId>/wiki?status=&q=&limit=200` | 세션 쿠키 + Origin/Header | 해당 `targetId`의 카드 메타(`verifyVerdict`·`verifyResult`·`verifyJobState` 포함)·예산 + main(`installId`) 기준 `wiki-pipeline.sqlite3` 원장 요약 및 1.x `v1PendingMigration`·`v1VerifyQueueCount` |
+| `GET /api/targets/<targetId>/wiki/card?rel=<path>` | 세션 쿠키 + Origin/Header | 카드 상세(frontmatter, `stale`·`staleReason`, 최신 `verifyOutcome`, auto/수동 블록 분리, `related`) |
 | `GET /api/targets/<targetId>/wiki/source?rel=<path>` | 세션 쿠키 + Origin/Header | 원문 파일 나란히 보기(명시적 클릭 시만 로드, §7.3 경계 적용) |
 | `POST /api/targets/<targetId>/query-playground` | 세션 쿠키 + Origin/Header | `recall.api.dry_run_recall` 격리 실행(4단계 결과, `semanticStatus`: `complete`/`partial`/`lexical_only`/`provider_absent`, `vectorCoveredMembers`/`vectorEligibleMembers` + fallback 사유) |
 | `GET /api/runtime` | 세션 쿠키 + Origin/Header | 공유 worker vs 설치별 증명 상태(1시간 재증명 남은 시간), `runtime-wakes.sqlite3` read-only 스냅샷(작업명/상태/다음 실행 설명), 디스크 사용량 |
@@ -391,6 +396,8 @@ http://127.0.0.1:<port>/#code=<one_time_code>&target=<targetId>&tab=overview
 | `POST /api/internal/session-started` | `X-MemVane-Control` | `ui open --from-session-start`가 기존 열린 창에 `session_started` SSE 푸시 |
 | `POST /api/targets/<targetId>/actions/sync` | 세션 쿠키 + Origin/Header | Phase 2 수동 sync wake 큐잉 (`entry/run.py ui action-sync`) |
 | `POST /api/targets/<targetId>/actions/settings/preview` · `apply` | 세션 쿠키 + Origin/Header | `.memvane/settings.json` 검증 및 `skipPaths` 영향 미리보기 후 저장 |
+| `POST /api/targets/<targetId>/actions/wiki-reverify/preview` · `apply` | 세션 쿠키 + Origin/Header | main 체크아웃 `generated` 카드 1건 수동 재검수 미리보기 및 큐잉 (`action-wiki-reverify`) |
+| `POST /api/targets/<targetId>/actions/wiki-recompile/preview` · `apply` | 세션 쿠키 + Origin/Header | main 체크아웃 `generated` 카드 1건 원문 재추출 미리보기 및 큐잉 (`action-wiki-recompile`) |
 | `POST /api/actions/cleanup/preview` · `apply` | 세션 쿠키 + Origin/Header | `state-cleanup` / `gc-index-runtime` (`previewSha256` 승인) |
 | `POST /api/installs/<installId>/actions/learning/teacher` · `rollback` | 세션 쿠키 + Origin/Header | Teacher on/off 및 직전 selector 롤백 |
 | `POST /api/onboarding/preview` · `apply` | 세션 쿠키 + Origin/Header | 신규 프로젝트 온보딩(`setup_entry`) |
