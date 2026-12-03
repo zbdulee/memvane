@@ -22,6 +22,8 @@ compile worker도 같은 은퇴 writer(`retire_card`)를 쓴다. 원문의 새 r
 
 - lifecycle run은 `types.RUN_SECONDS`(180초)를 예산으로 쓴다. 가드용 census를 마지막 판정 위치부터 이어가고, 전체 판정이 끝나야 퇴역을 허용한다. 회전 창(`compile.sourceScan.maxCardsPerScan`, 기본 300장)은 별도 위치에서 이어간다.
 - 은퇴는 run당 `MAX_RETIRE_PER_RUN`(25장), 백필은 `MAX_BACKFILL_PER_RUN`(200장), enqueue는 compile wake당 상한으로 묶는다. 상한이나 시간에 걸린 run은 마지막으로 끝낸 카드에 커서를 두고 다음 run이 그다음 카드부터 잇는다.
+- 원문이 바뀐 카드의 refresh는 같은 원문 해시에 대해 7일(`REFRESH_RETRY_SECONDS`)에 한 번만 enqueue한다. 편집 훅이나 sync가 같은 revision의 행을 먼저 큐에 넣어 이번 run이 넣을 새 행이 없어도 이 간격이 시작된다. worker가 카드를 고치지 못해도 매 run 다시 유료 compile이 돌지 않는다. 원문 해시가 다시 바뀌면 새 revision이라 바로 enqueue한다.
+- enqueue가 compile wake당 상한에 걸려 원문이 보류된 카드가 있고 이번 run이 행을 하나 이상 넣었으면 커서는 그 카드 바로 앞에 멈춘다. 다음 run이 보류된 카드부터 다시 판정한다. 아무 행도 넣지 못한 run(상한 0, 살아 있는 행으로 찬 큐)은 커서를 전진시켜 은퇴 판정이 막히지 않는다.
 - 원문 삭제 은퇴(`retire_deleted_source`)의 위키 스캔은 카드·위키 잠금 아래 `SCAN_SECONDS`(60초)와 호출자의 남은 시간 중 짧은 예산을 쓴다. 시간이 다하면 `retire_scan_deadline`을 반환한다. compile은 행을 남기며, 다음 run은 같은 위키 서명일 때 마지막 판정 위치부터 잇는다. 공유 원문의 대체 카드는 선택 route와 게시의 `skipPaths`에 따라 찾는다. 캐시의 양성 결과는 탐색 순서에 쓰며, 현재 파일과 원문 바이트를 확인한 대체 카드만 증거로 쓴다. 보관 전과 활성 경로에서 제거하기 직전에 대체 카드와 원문의 지문을 재대조한다. 마지막 제거 시점에 삭제된 원문의 부재도 확인한다.
 - 원문 삭제 가드는 살아 있는 위키에서 판정을 완료한 카드의 25%와 최소 3장을 기준으로 한다. 두 조건을 모두 넘으면 일반 퇴역을 보류한다. 게시 이력 만료에 영향을 받지 않도록 이미지 보류 전의 일반 퇴역 후보를 센다.
 
