@@ -1,7 +1,7 @@
 // Wiki verify visibility and manual recovery: the 1.x migration banner, the verify badge and the
 // re-verify / re-compile panel of a generated card. Every action is preview -> confirm -> apply.
 
-import {useState} from 'preact/hooks';
+import {useEffect, useRef, useState} from 'preact/hooks';
 import {
   applyWikiRecompile,
   applyWikiReverify,
@@ -59,14 +59,16 @@ function failure(error: unknown, fallback: string): string {
 
 export function WikiV1MigrationBanner(props: {ledger: WikiLedgerSummary; gate: WikiActionGate; onSynced: () => void}) {
   const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   if (!props.ledger.v1PendingMigration) return null;
   const lock = lockReason(props.gate);
   const sync = () => {
     setBusy(true);
+    setNotice(null);
     setError(null);
     syncTarget(props.gate.selected.targetId).then(
-      () => { setBusy(false); props.onSynced(); },
+      () => { setBusy(false); setNotice('동기화 작업이 대기열에 등록되었습니다.'); props.onSynced(); },
       err => { setBusy(false); setError(failure(err, '동기화 요청에 실패했습니다.')); },
     );
   };
@@ -78,6 +80,7 @@ export function WikiV1MigrationBanner(props: {ledger: WikiLedgerSummary; gate: W
       <button type="button" class="btn btn-sm btn-primary" disabled={lock !== undefined || busy} {...(lock !== undefined ? {title: lock} : {})} onClick={sync}>
         {busy ? '요청 중…' : '지금 동기화'}
       </button>
+      {notice !== null ? <span class="action-feedback" role="status">{safeText(notice)}</span> : null}
       {error !== null ? <span class="inline-error">{safeText(error)}</span> : null}
     </div>
   );
@@ -153,13 +156,18 @@ function useCardAction(targetId: string, rel: string, onDone: () => void) {
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, [targetId, rel]);
   const open = (kind: WikiCardActionKind) => {
     setBusy(true);
     setError(null);
     setNotice(null);
     previewer(kind)(targetId, rel).then(
-      preview => { setBusy(false); setPending({kind, preview}); },
-      err => { setBusy(false); setError(failure(err, '미리보기에 실패했습니다.')); },
+      preview => { if (alive.current) { setBusy(false); setPending({kind, preview}); } },
+      err => { if (alive.current) { setBusy(false); setError(failure(err, '미리보기에 실패했습니다.')); } },
     );
   };
   const confirm = () => {
@@ -168,15 +176,16 @@ function useCardAction(targetId: string, rel: string, onDone: () => void) {
     setError(null);
     applier(pending.kind)(targetId, rel, pending.preview.previewSha256).then(
       () => {
+        if (!alive.current) return;
         setBusy(false);
         setNotice(`${ACTION_COPY[pending.kind].title} 작업이 원장 대기열에 등록되었습니다.`);
         setPending(null);
         onDone();
       },
-      err => { setBusy(false); setError(failure(err, '요청에 실패했습니다.')); },
+      err => { if (alive.current) { setBusy(false); setError(failure(err, '요청에 실패했습니다.')); } },
     );
   };
-  return {busy, pending, error, notice, open, confirm, cancel: () => setPending(null)};
+  return {busy, pending, error, notice, open, confirm, cancel: () => { setPending(null); setError(null); }};
 }
 
 function ConfirmFor(props: {pending: PendingAction; busy: boolean; error: string | null; onConfirm: () => void; onCancel: () => void}) {
@@ -202,8 +211,17 @@ function ConfirmFor(props: {pending: PendingAction; busy: boolean; error: string
   );
 }
 
-function recompileAllowed(detail: WikiCardDetail): boolean {
-  return detail.stale || detail.verifyOutcome?.verdict === 'fail';
+function isOpenJob(detail: WikiCardDetail): boolean {
+  const state = detail.verifyOutcome?.jobState;
+  return state !== null && state !== undefined && OPEN_JOB_STATES.includes(state);
+}
+
+function hasRemainingSource(detail: WikiCardDetail): boolean {
+  return detail.staleReason !== 'source_deleted' || Object.keys(detail.frontmatter.sourceRevisions).length > 1;
+}
+
+function recompileEligible(detail: WikiCardDetail): boolean {
+  return hasRemainingSource(detail) && (detail.stale || detail.verifyOutcome?.verdict === 'fail');
 }
 
 interface ButtonState {
@@ -211,14 +229,28 @@ interface ButtonState {
   title: string | undefined;
 }
 
+function reverifyReason(detail: WikiCardDetail, lock: string | undefined): string | undefined {
+  if (lock !== undefined) return lock;
+  if (detail.stale) return '원문이 바뀐 카드는 원문 재추출로 갱신합니다.';
+  if (isOpenJob(detail)) return '이미 검수 작업이 대기 중입니다.';
+  return undefined;
+}
+
+function recompileReason(detail: WikiCardDetail, lock: string | undefined): string | undefined {
+  if (lock !== undefined) return lock;
+  if (!hasRemainingSource(detail)) return '인용한 원문 파일이 삭제되어 재추출할 수 없습니다.';
+  if (!recompileEligible(detail)) return '원문이 바뀌었거나 검수가 실패한 카드에서 쓸 수 있습니다.';
+  return undefined;
+}
+
 /** Why each action is unavailable (`title`) or undefined when it can run. */
 function reverifyState(detail: WikiCardDetail, lock: string | undefined, busy: boolean): ButtonState {
-  const why = lock ?? (detail.stale ? '원문이 바뀐 카드는 원문 재추출로 갱신합니다.' : undefined);
+  const why = reverifyReason(detail, lock);
   return {disabled: why !== undefined || busy, title: why};
 }
 
 function recompileState(detail: WikiCardDetail, lock: string | undefined, busy: boolean): ButtonState {
-  const why = lock ?? (recompileAllowed(detail) ? undefined : '원문이 바뀌었거나 검수가 실패한 카드에서 쓸 수 있습니다.');
+  const why = recompileReason(detail, lock);
   return {disabled: why !== undefined || busy, title: why};
 }
 

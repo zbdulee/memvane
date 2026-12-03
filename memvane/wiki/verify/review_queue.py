@@ -151,11 +151,14 @@ def _wiki_dir(root: Path, config: dict) -> Path:
 
 def _card_at(root: Path, wiki: Path, rel) -> tuple[bytes, str] | None:
     """The bytes and text of a visible card at project-relative ``rel``, or None."""
-    if not isinstance(rel, str) or not rel or Path(rel).is_absolute():
+    if not isinstance(rel, str) or not rel or '\\' in rel or rel.startswith('/'):
         return None
-    live = root / rel
+    rel_path = Path(rel)
+    if rel_path.as_posix() != rel or '..' in rel_path.parts:
+        return None
+    live = Path(root).resolve() / rel_path
     try:
-        if live.is_symlink() or live.resolve() != live.absolute():
+        if live.is_symlink() or live.resolve() != live:
             return None
         inside = live.relative_to(wiki)
         if any(part.startswith('.') for part in inside.parts):
@@ -237,7 +240,7 @@ def _engines(root: Path) -> tuple[dict, set]:
     with pipeline.open_pipeline(root, readonly=True) as store:
         for row in store.queued_jobs('verify', states=('queued', 'claimed', 'done', 'dropped')):
             engine, target = row['payload'].get('engine'), row['payload'].get('targetPath')
-            if isinstance(engine, str) and engine:
+            if isinstance(engine, str) and engine and engine != settings_types.UNKNOWN_ENGINE:
                 every.add(engine)
                 by_target[target] = engine
     return by_target, every
@@ -355,6 +358,12 @@ def _latest_engines(root: Path) -> tuple[dict, set]:
         return {}, set()  # No readable ledger: no recorded engine; the caller decides.
 
 
+def _verify_enabled(config: dict) -> bool:
+    compile_cfg = config.get('compile') if isinstance(config.get('compile'), dict) else {}
+    vcfg = compile_cfg.get('verify') if isinstance(compile_cfg.get('verify'), dict) else {}
+    return bool(vcfg.get('enabled', True))
+
+
 def enqueue_manual_review(root: Path, config: dict, target_rel: str, *, engine: str | None = None) -> dict:
     """Queue one ``kind: review`` row for a machine-owned, ``generated``, fresh card.
 
@@ -363,9 +372,11 @@ def enqueue_manual_review(root: Path, config: dict, target_rel: str, *, engine: 
     the producing engine (default: the target's latest verify row, else the project's only
     engine). Returns ``{'status': 'queued'|'rejected', 'reason', 'targetPath', 'engine'}``;
     ``reason`` is ``card_not_found``, ``not_machine_generated``, ``not_generated``,
-    ``source_stale``, ``already_queued`` or ``engine_unknown`` when rejected. A rejection
-    writes nothing. Manual only: no background loop calls this.
+    ``verify_disabled``, ``source_stale``, ``already_queued`` or ``engine_unknown`` when
+    rejected. A rejection writes nothing. Manual only: no background loop calls this.
     """
+    if not _verify_enabled(config):
+        return _manual_result('rejected', target_rel, engine, 'verify_disabled')
     root = Path(root)
     owned, reason = _owned_generated(root, config, target_rel)
     if owned is None:
@@ -376,7 +387,8 @@ def enqueue_manual_review(root: Path, config: dict, target_rel: str, *, engine: 
     resolvable = _resolvable(config)
     if engine is None:
         by_target, every = _latest_engines(root)
-        engine = by_target.get(target_rel) or (next(iter(every)) if len(every) == 1 else None)
+        candidate = by_target.get(target_rel)
+        engine = candidate if resolvable(candidate) else (next(iter(every)) if len(every) == 1 else None)
     if not resolvable(engine):
         return _manual_result('rejected', target_rel, engine, 'engine_unknown')
     sources = [{'kind': 'file', 'collection': r['collection'], 'path': r['path']} for r in revisions]
@@ -393,15 +405,26 @@ def enqueue_manual_review(root: Path, config: dict, target_rel: str, *, engine: 
                           None if queued else 'already_queued')
 
 
+def _source_priority(root_resolved: Path, resolved: Path, stale: bool) -> tuple[int, int]:
+    return (0 if stale else 1, 0 if resolved.is_relative_to(root_resolved) else 1)
+
+
 def _first_source(root: Path, config: dict, revisions: list):
-    """(resolved path, its revision, None) of the first present cited source, else (None, None, reason)."""
-    reasons = []
-    for revision in revisions:
-        resolved, why = yaml_scalars.resolve_existing_source(
-            revision['path'], root, yaml_scalars.allow_roots_of(config))
-        if resolved is not None:
-            return resolved, revision, None
-        reasons.append(why)
+    """(resolved path, its revision, None) preferring stale root-relative sources, else (None, None, reason)."""
+    allow = yaml_scalars.allow_roots_of(config)
+    root_resolved = Path(root).resolve()
+    reasons, found = [], []
+    for index, revision in enumerate(revisions):
+        resolved, why = yaml_scalars.resolve_existing_source(revision['path'], root, allow)
+        if resolved is None:
+            reasons.append(why)
+            continue
+        state = yaml_scalars.check_card({'sourceRevisions': [revision]}, root, allow).get('state')
+        found.append((*_source_priority(root_resolved, resolved, state == wiki_markers.STALE),
+                      index, resolved, revision))
+    if found:
+        _, _, _, resolved, revision = min(found, key=lambda item: item[:3])
+        return resolved, revision, None
     return None, None, 'source_deleted' if all(why == 'missing' for why in reasons) else 'source_unavailable'
 
 
@@ -422,7 +445,10 @@ def _compile_record(root: Path, config: dict, resolved: Path, revision: dict, en
     record = {'ts': _now_iso(), 'trigger': MANUAL_RECOMPILE_TRIGGER, 'engine': engine, 'cwd': str(root.resolve()),
               'source': {'kind': 'file', 'path': path, 'collection': revision['collection']},
               'contentRevision': stable[0]['sha256'], 'forceRecompile': True}
-    selected = workspace.selected(root)
+    try:
+        selected = workspace.selected(root)
+    except (OSError, ValueError, RuntimeError, sqlite3.Error):
+        return None, 'route_unavailable'
     if selected is not None:
         record['selectedRoute'] = workspace.route_identity(selected)
     return record, None
@@ -487,14 +513,12 @@ def latest_verify_outcomes(project_root) -> dict:
         if not pipeline.pipeline_db_path(project_root).exists():
             return {}
         logs = {}
-        for payload in pipeline.log_rows(project_root, 'verify_log'):  # write order: the newest wins
-            if isinstance(payload, dict) and isinstance(payload.get('targetPath'), str):
-                logs[payload['targetPath']] = payload
-        jobs = {}
         with pipeline.open_pipeline(project_root, readonly=True) as store:
-            for row in store.queued_jobs('verify', states=('queued', 'claimed', 'done', 'dropped')):
-                reason = (store.verify_job(row['jobId']) or {}).get('reason')  # queue order: newest last
-                jobs[row['payload'].get('targetPath')] = {'state': row['state'], 'reason': reason}
+            for row in store.query_audit('verify_log'):  # write order: the newest wins
+                payload = row.get('payload')
+                if isinstance(payload, dict) and isinstance(payload.get('targetPath'), str):
+                    logs[payload['targetPath']] = payload
+            jobs = store.latest_verify_job_states()
     except (OSError, ValueError, RuntimeError, sqlite3.Error):
         return {}  # PipelineError is a RuntimeError: a foreign or symlinked ledger reads as empty.
     outcomes = {}
@@ -515,8 +539,9 @@ def v1_pending_verify_count(project_root) -> int:
     try:
         if not pipeline.needs_v1_migration(project_root):
             return 0
+        queue_path = pipeline.pipeline_db_path(project_root).parent / 'verify-queue.jsonl'
         flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0)
-        with os.fdopen(os.open(Path(project_root) / _V1_VERIFY_QUEUE, flags), 'rb') as reader:
+        with os.fdopen(os.open(queue_path, flags), 'rb') as reader:
             if not stat.S_ISREG(os.fstat(reader.fileno()).st_mode):
                 return 0
             return sum(1 for line in reader if line.strip())

@@ -181,7 +181,7 @@ function LedgerSummary(props: {
 }) {
   return (
     <div class="wiki-ledger" aria-label="위키 원장 요약">
-      <WikiV1MigrationBanner ledger={props.ledger} gate={props.gate} onSynced={props.onSynced} />
+      <WikiV1MigrationBanner key={props.gate.selected.targetId} ledger={props.ledger} gate={props.gate} onSynced={props.onSynced} />
       {props.worktree
         ? <Badge tone="amber" title={`ledger: ${props.ledgerFrom}`}>Compile·Backfill·위키 원장 기록은 main checkout 기준</Badge>
         : null}
@@ -306,7 +306,7 @@ function CardDetail(props: {
   return (
     <div class="wiki-detail">
       <Frontmatter detail={detail} targetId={targetId} resolveCard={props.resolveCard} />
-      <WikiVerifyStatusPanel detail={detail} gate={props.gate} onActionDone={props.onActionDone} />
+      <WikiVerifyStatusPanel key={`${detail.targetId}:${detail.rel}`} detail={detail} gate={props.gate} onActionDone={props.onActionDone} />
       {paths.length > 0 ? (
         <div class="card-actions wiki-sources">
           {paths.map(path => (
@@ -391,21 +391,50 @@ function WikiDetailActions({targetId, fromRecall}: {targetId: TargetId; fromReca
   );
 }
 
+function useReloadableLoad<T>(
+  key: string | null,
+  reloadTick: number,
+  fetcher: () => Promise<T>,
+): Load<T> {
+  const [state, setState] = useState<Load<T>>({state: 'idle'});
+  const reqRef = useRef(0);
+  const keyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (key === null) {
+      keyRef.current = null;
+      setState({state: 'idle'});
+      return;
+    }
+    const request = ++reqRef.current;
+    if (keyRef.current !== key) {
+      keyRef.current = key;
+      setState({state: 'loading'});
+    }
+    fetcher().then(
+      data => {
+        if (request === reqRef.current) setState({state: 'loaded', data});
+      },
+      error => {
+        if (request === reqRef.current) setState({state: 'failed', message: failure(error)});
+      },
+    );
+    // `fetcher` intentionally reflects `key` and `reloadTick`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, reloadTick]);
+  return state;
+}
+
 export function WikiPage({selected, readOnly, readOnlyReason, loadList, loadCard, loadSource}: WikiPageProps) {
   const targetId = selected?.targetId ?? null;
   const [filter, setFilter] = useState<WikiListFilter>('all');
   const [query, setQuery] = useState('');
   const [appliedQuery, setAppliedQuery] = useState('');
-  const [list, setList] = useState<Load<WikiListResponse>>({state: 'idle'});
-  const [detail, setDetail] = useState<Load<WikiCardDetail>>({state: 'idle'});
   const [sourcePath, setSourcePath] = useState<string | null>(null);
   const [source, setSource] = useState<Load<WikiSourceResponse>>({state: 'idle'});
   const [reloadTick, setReloadTick] = useState(0);
   const activeCard = useCardParam(targetId);
   const fromRecall = new URLSearchParams(window.location.hash.split('?', 2)[1]).get('from') === 'recall';
   const detailRef = useRef<HTMLDivElement | null>(null);
-  const listRequest = useRef(0);
-  const cardRequest = useRef(0);
   const sourceRequest = useRef(0);
 
   useEffect(() => {
@@ -432,39 +461,18 @@ export function WikiPage({selected, readOnly, readOnlyReason, loadList, loadCard
     element.scrollIntoView({block: wide && !topHidden ? 'nearest' : 'start'});
   }, [activeCard]);
 
-  useEffect(() => {
-    if (targetId === null) {
-      setList({state: 'idle'});
-      return;
-    }
-    const request = ++listRequest.current;
-    setList({state: 'loading'});
-    loadList(targetId, {status: filter, q: appliedQuery, limit: LIST_LIMIT}).then(
-      data => {
-        if (request === listRequest.current) setList({state: 'loaded', data});
-      },
-      error => {
-        if (request === listRequest.current) setList({state: 'failed', message: failure(error)});
-      },
-    );
-  }, [targetId, filter, appliedQuery, loadList, reloadTick]);
-
-  useEffect(() => {
-    if (targetId === null || activeCard === null) {
-      setDetail({state: 'idle'});
-      return;
-    }
-    const request = ++cardRequest.current;
-    setDetail({state: 'loading'});
-    loadCard(targetId, activeCard).then(
-      data => {
-        if (request === cardRequest.current) setDetail({state: 'loaded', data});
-      },
-      error => {
-        if (request === cardRequest.current) setDetail({state: 'failed', message: failure(error)});
-      },
-    );
-  }, [targetId, activeCard, loadCard, reloadTick]);
+  const listKey = targetId === null ? null : `${targetId}\0${filter}\0${appliedQuery}`;
+  const list = useReloadableLoad(
+    listKey,
+    reloadTick,
+    () => loadList(targetId as TargetId, {status: filter, q: appliedQuery, limit: LIST_LIMIT}),
+  );
+  const cardKey = targetId === null || activeCard === null ? null : `${targetId}\0${activeCard}`;
+  const detail = useReloadableLoad(
+    cardKey,
+    reloadTick,
+    () => loadCard(targetId as TargetId, activeCard as string),
+  );
 
   const cards = list.state === 'loaded' ? list.data.cards : [];
   const resolveCard = useMemo(() => {

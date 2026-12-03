@@ -68,6 +68,8 @@ class VerifyOutcomes(FixtureCase):
 
     # -- latest_verify_outcomes ------------------------------------------------------------------
     def test_an_absent_or_unreadable_ledger_is_empty_and_creates_nothing(self):
+        import gc
+        import warnings
         self.project = make_project(self.home, git=False, dirname='project-empty')
         root = self.project.root.resolve()
         self.assertEqual(verify.latest_verify_outcomes(root), {})
@@ -75,8 +77,20 @@ class VerifyOutcomes(FixtureCase):
         compile_dir = root / '.memvane/compile'
         compile_dir.mkdir(parents=True)
         (compile_dir / 'wiki-pipeline.sqlite3').write_bytes(b'not a database' * 100)
-        self.assertEqual(verify.latest_verify_outcomes(root), {})
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always', ResourceWarning)
+            self.assertEqual(verify.latest_verify_outcomes(root), {})
+            gc.collect()
+        self.assertEqual([w for w in caught if issubclass(w.category, ResourceWarning)], [])
         self.assertEqual(verify.v1_pending_verify_count(root), 0)
+
+    def test_deferred_verify_job_state_is_surfaced(self):
+        target = self.project_with_card('alpha')
+        with pipeline.open_pipeline(self.root) as store:
+            store._conn.execute("UPDATE verify_jobs SET state = 'deferred', reason = 'engine_cooldown'")
+            store._conn.commit()
+        outcome = verify.latest_verify_outcomes(self.root)[target]
+        self.assertEqual((outcome['jobState'], outcome['jobReason']), ('deferred', 'engine_cooldown'))
 
     def test_an_empty_ledger_is_empty(self):
         self.project_with_card('alpha')

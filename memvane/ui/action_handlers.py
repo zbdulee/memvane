@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import secrets
 
-from memvane.ui import project_settings, read_adapters, runtime_adapters, wiki_actions
+from memvane.ui import project_settings, read_adapters, runtime_adapters, wiki_actions, wiki_adapters
 from memvane.ui.action_runner import ActionError, preview_digest, valid_sha256
 from memvane.ui.sse import now_iso
 
@@ -459,11 +459,8 @@ def _wiki_rel(handler, query):
     body = _read_json_body(handler, query)
     if body is None:
         return None
-    rel = body.get('rel')
-    if not isinstance(rel, str) or not rel:
-        handler._error(400, 'wiki_action_invalid')
-        return None
-    return body, rel
+    parts = wiki_adapters._rel_parts(body.get('rel'), suffix='.md')
+    return body, '/'.join(parts)
 
 
 def _wiki_preview(action):
@@ -488,7 +485,7 @@ def _wiki_apply(action):
         if not valid_sha256(sha):
             return handler._error(400, 'wiki_action_invalid')
         _main_target(target_id, handler.app.home)
-        ran = _run(handler, ['ui', f'action-wiki-{action}', '--target', target_id, '--rel', rel,
+        ran = _run(handler, ['ui', f'action-wiki-{action}', '--target', target_id, f'--rel={rel}',
                              '--preview-sha256', sha])
         if ran is None:
             return None

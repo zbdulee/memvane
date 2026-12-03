@@ -110,22 +110,30 @@ class PipelineStore(DecisionLedgerMixin, JobQueueMixin, VerifyQueueMixin, Retent
                 _query_only_uri(db_path), uri=True,
                 timeout=max(0.05, self.timeout_ms / 1000.0), isolation_level=None,
             )
-            self._conn.row_factory = sqlite3.Row
-            self._conn.execute('PRAGMA query_only=ON')
-            self._conn.execute(f'PRAGMA busy_timeout={self.timeout_ms}')
-            self._validate_schema()
+            try:
+                self._conn.row_factory = sqlite3.Row
+                self._conn.execute('PRAGMA query_only=ON')
+                self._conn.execute(f'PRAGMA busy_timeout={self.timeout_ms}')
+                self._validate_schema()
+            except BaseException:
+                self.close()
+                raise
         else:
             self._conn = sqlite3.connect(
                 str(db_path),
                 timeout=max(0.05, self.timeout_ms / 1000.0), isolation_level=None,
             )
-            self._conn.row_factory = sqlite3.Row
-            self._conn.execute(f'PRAGMA busy_timeout={self.timeout_ms}')
-            # Takes effect only on a database without tables: it must precede WAL.
-            self._conn.execute('PRAGMA auto_vacuum=INCREMENTAL')
-            self._conn.execute('PRAGMA journal_mode=WAL')
-            self._conn.execute('PRAGMA synchronous=FULL')
-            self._init_or_validate()
+            try:
+                self._conn.row_factory = sqlite3.Row
+                self._conn.execute(f'PRAGMA busy_timeout={self.timeout_ms}')
+                # Takes effect only on a database without tables: it must precede WAL.
+                self._conn.execute('PRAGMA auto_vacuum=INCREMENTAL')
+                self._conn.execute('PRAGMA journal_mode=WAL')
+                self._conn.execute('PRAGMA synchronous=FULL')
+                self._init_or_validate()
+            except BaseException:
+                self.close()
+                raise
 
     def _validate_schema(self) -> None:
         app_id = self._conn.execute('PRAGMA application_id').fetchone()[0]

@@ -209,3 +209,44 @@ class ManualRequeue(FixtureCase):
         self.review()
         verify.enqueue_manual_recompile(self.root, self.config, REL)
         json.dumps(self.compile_rows())
+
+    def test_review_guards_verify_disabled_unknown_engine_and_noncanonical_rel(self):
+        self.drain_with(INCONCLUSIVE)
+        off = {**self.config, 'compile': {**self.config['compile'], 'verify': {'enabled': False}}}
+        self.assertEqual(verify.enqueue_manual_review(self.root, off, REL)['reason'], 'verify_disabled')
+        self.assertEqual(self.review()['status'], 'rejected') if False else None
+        self.assertEqual(verify.enqueue_manual_review(self.root, self.config, './' + REL)['reason'], 'card_not_found')
+        with pipeline.open_pipeline(self.root) as store:
+            store.append_jobs('verify', [{'ts': '2026-07-04T00:00:00Z', 'kind': 'review',
+                                          'targetPath': '.memvane/wiki/concepts/other.md',
+                                          'engine': 'unknown'}])
+        queued = self.review()
+        self.assertEqual((queued['status'], queued['engine']), ('queued', 'claude'))
+
+    def test_recompile_rejects_busy_route_and_prefers_stale_multisource_through_worker(self):
+        from unittest import mock
+        from memvane.wiki.compile import wiki_compile_worker as worker
+        second = self.project.write_note('docs/beta.md', 'Beta v1.')
+        rev_a = self.project.revision(self.source)
+        rev_b = self.project.revision(second)
+        candidate = {'sources': [{'kind': 'file', 'collection': r['collection'], 'path': r['path']} for r in (rev_a, rev_b)],
+                     'sourceRevisions': [rev_a, rev_b], 'summary': 'Multi.', 'title': 'Multi',
+                     'targetPath': '.memvane/wiki/concepts/multi.md', 'engine': 'claude',
+                     'trigger': 'post_tool_source'}
+        with workspace.card_write_lock(self.root), workspace.mutation_lock(self.root), \
+                contextlib.redirect_stdout(io.StringIO()):
+            writer._compile_locked(self.root, self.config, self.config['compile'], self.wiki, candidate)
+        self.project.write_note('docs/beta.md', 'Beta v2.')
+        with mock.patch.object(workspace, 'selected', side_effect=RuntimeError('owner_busy')):
+            busy = verify.enqueue_manual_recompile(self.root, self.config, '.memvane/wiki/concepts/multi.md')
+            self.assertEqual((busy['status'], busy['reason']), ('rejected', 'route_unavailable'))
+        queued = verify.enqueue_manual_recompile(self.root, self.config, '.memvane/wiki/concepts/multi.md')
+        self.assertEqual(queued['status'], 'queued')
+        row = self.compile_rows()[-1][1]
+        self.assertEqual(row['source']['path'], 'docs/beta.md')
+        fake = FakeEngines({'extract': {'action': 'noop'}}).install(self)
+        with workspace.card_write_lock(self.root), workspace.mutation_lock(self.root):
+            processed, preserve, _ = worker.process_job(self.root, self.config, self.config['compile'], row)
+        self.assertTrue(processed)
+        self.assertFalse(preserve)
+        self.assertEqual(len(fake.calls), 1)

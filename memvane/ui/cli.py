@@ -240,7 +240,7 @@ def _serve(args):
 
 
 def main(argv=None):
-    from memvane.ui import lifecycle, local_client, platform_io, preferences
+    from memvane.ui import lifecycle, local_client, platform_io, preferences, read_adapters
     args = _parser().parse_args(sys.argv[1:] if argv is None else argv)
     try:
         if args.command == 'open':
@@ -266,7 +266,8 @@ def main(argv=None):
             _print({'preferences': prefs, 'status': state})
         return 0
     except (lifecycle.LifecycleError, local_client.LocalClientError, platform_io.UiStateRefused,
-            preferences.PreferenceError, TimeoutError, OSError, ValueError, RuntimeError) as exc:
+            preferences.PreferenceError, read_adapters.TargetError,
+            TimeoutError, OSError, ValueError, RuntimeError) as exc:
         _print({'status': 'error', 'error': str(exc) or type(exc).__name__})
         return 1
 

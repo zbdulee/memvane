@@ -135,8 +135,8 @@ class _WikiVerifyCase(_Phase2Case):
     def post(self, app, cookie, tid, name, body):
         return self._browser(app.port, 'POST', f'/api/targets/{tid}/actions/{name}', cookie=cookie, body=body)
 
-    def start(self, *, read_only=False):
-        _httpd, app = self._start_server(read_only=read_only, installed=True, runner=self.runner)
+    def start(self, *, read_only=False, runner=None):
+        _httpd, app = self._start_server(read_only=read_only, installed=True, runner=runner or self.runner)
         cookie = self._login(app)
         if not read_only:
             self._browser(app.port, 'PUT', '/api/preferences', cookie=cookie, body={'readOnlyDefault': False})
@@ -229,8 +229,8 @@ class ManualActionTests(_WikiVerifyCase):
                                        {'rel': 'concepts/inconc.md', 'previewSha256': preview['previewSha256']})
         self.assertEqual((status, applied['status'], applied['targetPath'], applied['rel']),
                          (200, 'queued', f'{WIKI}concepts/inconc.md', 'concepts/inconc.md'))
-        self.assertEqual(self.calls[-1][0], ['ui', 'action-wiki-reverify', '--target', self.id, '--rel',
-                                             'concepts/inconc.md', '--preview-sha256', preview['previewSha256']])
+        self.assertEqual(self.calls[-1][0], ['ui', 'action-wiki-reverify', '--target', self.id,
+                                             '--rel=concepts/inconc.md', '--preview-sha256', preview['previewSha256']])
         self.assertEqual(self.rows().count(('queued', 'manual_reverify')), 1)
         self.assertEqual([(c.args, c.kwargs) for c in self.wakes()][-1][1], {'pull_due': True})
         self.assertEqual(len(self.wakes()), 1)
@@ -324,3 +324,24 @@ class ManualActionTests(_WikiVerifyCase):
             rejected = cli.main([*args, '0' * 64])
         self.assertEqual((queued, rejected), (0, 1))
         self.assertEqual(len(self.wakes()), 1)
+
+    def test_deleted_card_apply_returns_409_and_bad_rel_returns_400(self):
+        from memvane.ui import action_runner
+        app, cookie = self.start()
+        _, _, preview = self.preview(app, cookie, 'reverify', 'concepts/inconc.md')
+        (self.root / WIKI / 'concepts/inconc.md').unlink()
+        status, _, deleted = self.post(app, cookie, self.id, 'wiki-reverify/apply',
+                                       {'rel': 'concepts/inconc.md', 'previewSha256': preview['previewSha256']})
+        self.assertEqual((status, deleted['code']), (409, 'card_not_found'))
+        for bad_rel in ('../x.md', '--help'):
+            status, _, bad = self.post(app, cookie, self.id, 'wiki-reverify/apply',
+                                       {'rel': bad_rel, 'previewSha256': '0' * 64})
+            self.assertEqual((status, bad['code']), (400, 'rel_invalid'), bad_rel)
+        # Real entry/run.py subprocess returns structured 409 JSON (never 502 action_subprocess_failed).
+        env = {**os.environ, 'HOME': str(self.home)}
+        with mock.patch('memvane.ui.action_runner.os.environ', env):
+            sub_app, sub_cookie = self.start(runner=action_runner.run_entry)
+            status, _, sub_err = self.post(sub_app, sub_cookie, self.id, 'wiki-reverify/apply',
+                                           {'rel': 'concepts/inconc.md', 'previewSha256': preview['previewSha256']})
+            self.assertEqual(status, 409)
+            self.assertIn('error', sub_err)
