@@ -1,6 +1,8 @@
 """Global settings HTTP handlers for wiki extractor, teacher model, and search-need gate."""
 from __future__ import annotations
 
+import re
+
 SEARCH_NEED_MODES = frozenset({'on', 'shadow', 'off'})
 
 
@@ -131,3 +133,17 @@ def put_search_need_mode(handler, query):
     except (OSError, ValueError, RecursionError):
         return handler._error(409, 'search_need_settings_unavailable')
     return handler._json(200, updated)
+
+
+ROUTES = (
+    ('GET', re.compile(r'/api/wiki-extractor-settings'), wiki_extractor_settings),
+    ('GET', re.compile(r'/api/search-need-settings'), search_need_settings),
+    ('POST', re.compile(r'/api/search-need-settings/mode'), put_search_need_mode),
+    ('GET', re.compile(r'/api/teacher-model-settings'), teacher_model_settings),
+    ('POST', re.compile(r'/api/teacher-model-settings/model'), put_teacher_model),
+    ('POST', re.compile(r'/api/teacher-model-settings/effort'), put_teacher_effort),
+    ('POST', re.compile(r'/api/wiki-extractor-settings/cli'), put_wiki_extractor_cli),
+    ('GET', re.compile(r'/api/wiki-extractor-settings/models'), wiki_extractor_models),
+    ('POST', re.compile(r'/api/wiki-extractor-settings/model'), put_wiki_extractor_model),
+    ('POST', re.compile(r'/api/wiki-extractor-settings/effort'), put_wiki_extractor_effort),
+)

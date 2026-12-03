@@ -468,6 +468,7 @@ def _card_meta(rel, path, root, *, config, skip, publishing):
         'hidden': _is_hidden(paths, skip),
         'updatedAt': _iso(mtime),
         '_pending': status == 'generated' or rel in publishing,
+        '_revCount': len(revisions),
         '_text': parsed['text'].lower(),
     }
 
@@ -504,34 +505,82 @@ def _list_args(status, q, limit):
 # ----------------------------------------------------------------- endpoints
 
 
+def _quick_is_generated(path):
+    try:
+        with open(path, 'rb') as handle:
+            head = handle.read(2048)
+    except OSError:
+        return False
+    return b'status: generated' in head or b'status: "generated"' in head or b"status: 'generated'" in head
+
+
+def _generated_bucket(meta, outcome):
+    if meta['status'] != 'generated':
+        return None
+    job_state = outcome.get('jobState') if outcome else None
+    if job_state in ('queued', 'claimed', 'deferred'):
+        return 'openJobs'
+    sr = meta['staleReason']
+    nrev = meta['_revCount']
+    if sr == 'source_deleted' and nrev <= 1:
+        return 'sourceDeleted'
+    if sr is not None or (outcome and outcome.get('verdict') == 'fail'):
+        return 'recompileEligible'
+    return 'unactionable' if nrev == 0 else 'reverifyEligible'
+
+
+def _empty_generated_summary():
+    return {
+        'total': 0, 'reverifyEligible': 0, 'recompileEligible': 0,
+        'openJobs': 0, 'sourceDeleted': 0, 'unactionable': 0,
+    }
+
+
+def _record_generated(summary, meta, outcomes, rel):
+    bucket = _generated_bucket(meta, verify_outcome_of(outcomes, rel))
+    if bucket is not None:
+        summary['total'] += 1
+        summary[bucket] += 1
+
+
+def _collect_wiki_cards(entries, root, config, skip, publishing, outcomes, status, needle, limit, truncated):
+    cards, summary, full = [], _empty_generated_summary(), False
+    for rel, path in entries:
+        if full and not _quick_is_generated(path):
+            continue
+        meta = _card_meta(rel, path, root, config=config, skip=skip, publishing=publishing)
+        if meta is None:
+            continue
+        _record_generated(summary, meta, outcomes, rel)
+        if full or not _keep(meta, status, needle):
+            continue
+        if len(cards) >= limit:
+            truncated, full = True, True
+            continue
+        card = {key: value for key, value in meta.items() if not key.startswith('_')}
+        cards.append({**card, **_verify_fields(outcomes, rel)})
+    return cards, summary, truncated
+
+
 def wiki_list(target_id, *, status='', q='', limit=200, home=None):
     """WikiListResponse DTO matching ``ui/src/api/types.ts``."""
     status, needle, limit = _list_args(status, q, limit)
     target = _target(target_id, home)
-    root = target['targetRoot']
-    main_root = _main_root(target)
-    config = project_config(root)
-    outcomes = verify_outcomes(main_root)
+    root, main_root = target['targetRoot'], _main_root(target)
+    config, outcomes = project_config(root), verify_outcomes(main_root)
     skip = _merged_skip(target, main_root)
     publishing = _open_publishes(main_root) if target['kind'] == 'main' and main_root else set()
     entries, truncated = _scan_cards(root)
-    cards = []
-    for rel, path in entries:
-        meta = _card_meta(rel, path, root, config=config, skip=skip, publishing=publishing)
-        if meta is None or not _keep(meta, status, needle):
-            continue
-        if len(cards) >= limit:
-            truncated = True
-            break
-        card = {key: value for key, value in meta.items() if not key.startswith('_')}
-        cards.append({**card, **_verify_fields(outcomes, rel)})
-    parsed = parse_target_id(target_id)
+    cards, summary, truncated = _collect_wiki_cards(
+        entries, root, config, skip, publishing, outcomes, status, needle, limit, truncated,
+    )
     return {
         'targetId': target_id,
-        'ledgerFrom': parsed[0],
+        'ledgerFrom': parse_target_id(target_id)[0],
         'cards': cards,
         'truncated': truncated,
         'ledger': ledger_summary(main_root),
+        'generatedSummary': summary,
     }
 
 

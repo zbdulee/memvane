@@ -76,6 +76,19 @@ class BundleIdentity:
     def preferred_background(self):
         return self.preferred(background=True)
 
+    def latest_background(self):
+        """``(version_str, bundle_root)`` of the newest enabled host install, or None."""
+        if os.environ.get('MEMVANE_TEST_RUNTIME_ROOT') or os.environ.get('QMD_SETUP_GUARD_FIXTURE') == '1':
+            return None
+        root = background_installed()
+        if root is None:
+            return None
+        try:
+            version = _read_json(root / 'plugin.json', limit=65536).get('version')
+        except (OSError, ValueError, TypeError, AttributeError, UnicodeError):
+            return None
+        return (version, str(root)) if isinstance(version, str) and version else None
+
     def uninstalled(self):
         """No host has MemVane enabled, and has not for the grace: background processes end, no successor.
 

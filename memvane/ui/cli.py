@@ -163,6 +163,22 @@ def action_wiki(action, target_id, rel, preview_sha256, *, home=None):
     return wiki_actions.apply_wiki_action(target_id, rel, preview_sha256, action, home=home)
 
 
+def action_wiki_bulk(action, target_id, preview_sha256, *, home=None):
+    from memvane.ui import wiki_actions
+    return wiki_actions.apply_wiki_bulk_action(target_id, preview_sha256, action, home=home)
+
+
+def _run_comments(args, home=None):
+    from memvane.ui import comments
+    if args.resolve:
+        return {'comment': comments.update_comment(args.resolve, status='resolved', home=home)}
+    if args.reopen:
+        return {'comment': comments.update_comment(args.reopen, status='open', home=home)}
+    if args.delete:
+        return comments.delete_comment(args.delete, home=home)
+    return comments.list_comments(home=home, status=args.status)
+
+
 def _run_action(args):
     """Exit code of an ``action-*`` command; each prints its JSON result."""
     if args.command == 'action-sync':
@@ -172,6 +188,11 @@ def _run_action(args):
         result = action_settings_apply(args.target, args.preview_sha256)
         _print(result)
         return 0 if result.get('status') == 'applied' else 1
+    if args.command.endswith('-bulk'):
+        action = args.command.replace('action-wiki-', '').replace('-bulk', '')
+        result = action_wiki_bulk(action, args.target, args.preview_sha256)
+        _print(result)
+        return 0 if result.get('status') in ('queued', 'noop') else 1
     result = action_wiki(args.command.replace('action-wiki-', ''), args.target, args.rel, args.preview_sha256)
     _print(result)
     return 0 if result.get('status') == 'queued' else 1
@@ -187,6 +208,8 @@ def _pref_changes(args):
         changes['autoOpenCooldownMinutes'] = args.cooldown_minutes
     if args.read_only is not None:
         changes['readOnlyDefault'] = args.read_only == 'on'
+    if args.comments is not None:
+        changes['feedbackCommentsEnabled'] = args.comments == 'on'
     return changes
 
 
@@ -211,6 +234,7 @@ def _parser():
     pref.add_argument('--idle-minutes', type=int)
     pref.add_argument('--cooldown-minutes', type=int)
     pref.add_argument('--read-only', choices=('on', 'off'))
+    pref.add_argument('--comments', choices=('on', 'off'))
     sync_cmd = commands.add_parser('action-sync', help='queue a manual laya-sync wake for a proved target')
     sync_cmd.add_argument('--target', required=True)
     settings_cmd = commands.add_parser('action-settings-apply', help='apply minimal project settings after preview')
@@ -222,6 +246,17 @@ def _parser():
         wiki_cmd.add_argument('--target', required=True)
         wiki_cmd.add_argument('--rel', required=True)
         wiki_cmd.add_argument('--preview-sha256', required=True)
+    for name, text in (('action-wiki-reverify-bulk', 're-verify all eligible generated wiki cards after preview'),
+                       ('action-wiki-recompile-bulk', 're-compile all eligible generated wiki cards after preview')):
+        bulk_cmd = commands.add_parser(name, help=text)
+        bulk_cmd.add_argument('--target', required=True)
+        bulk_cmd.add_argument('--preview-sha256', required=True)
+    cmt_cmd = commands.add_parser('comments', help='list or update UI feedback comments')
+    cmt_cmd.add_argument('--status', choices=('open', 'resolved', 'all'), default='all')
+    cmt_group = cmt_cmd.add_mutually_exclusive_group()
+    cmt_group.add_argument('--resolve', metavar='ID')
+    cmt_group.add_argument('--reopen', metavar='ID')
+    cmt_group.add_argument('--delete', metavar='ID')
     return parser
 
 
@@ -239,33 +274,45 @@ def _serve(args):
     return 0
 
 
+def _dispatch_simple(args):
+    from memvane.ui import preferences
+    if args.command == 'status':
+        _print(status())
+        return 0
+    if args.command == 'stop':
+        result = stop()
+        _print(result)
+        return 0 if result['stopped'] or result['how'] in ('not_running', 'stale_record_removed') else 1
+    if args.command == 'serve':
+        return _serve(args)
+    changes = _pref_changes(args)
+    if changes:
+        _print({'preferences': update_preferences(changes)})
+    else:
+        prefs, state = preferences.load()
+        _print({'preferences': prefs, 'status': state})
+    return 0
+
+
+def _dispatch_cli(args):
+    if args.command == 'open':
+        _print(open_dashboard(cwd=args.cwd or os.getcwd(), tab=args.tab, no_open=args.no_open,
+                              port=args.port, from_session_start=args.from_session_start, host=args.host))
+        return 0
+    if args.command == 'comments':
+        _print(_run_comments(args))
+        return 0
+    if args.command.startswith('action-'):
+        return _run_action(args)
+    return _dispatch_simple(args)
+
+
 def main(argv=None):
-    from memvane.ui import lifecycle, local_client, platform_io, preferences, read_adapters
+    from memvane.ui import comments, lifecycle, local_client, platform_io, preferences, read_adapters
     args = _parser().parse_args(sys.argv[1:] if argv is None else argv)
     try:
-        if args.command == 'open':
-            _print(open_dashboard(cwd=args.cwd or os.getcwd(), tab=args.tab, no_open=args.no_open,
-                                  port=args.port, from_session_start=args.from_session_start, host=args.host))
-            return 0
-        if args.command == 'status':
-            _print(status())
-            return 0
-        if args.command == 'stop':
-            result = stop()
-            _print(result)
-            return 0 if result['stopped'] or result['how'] in ('not_running', 'stale_record_removed') else 1
-        if args.command == 'serve':
-            return _serve(args)
-        if args.command.startswith('action-'):
-            return _run_action(args)
-        changes = _pref_changes(args)
-        if changes:
-            _print({'preferences': update_preferences(changes)})
-        else:
-            prefs, state = preferences.load()
-            _print({'preferences': prefs, 'status': state})
-        return 0
-    except (lifecycle.LifecycleError, local_client.LocalClientError, platform_io.UiStateRefused,
+        return _dispatch_cli(args)
+    except (comments.CommentError, lifecycle.LifecycleError, local_client.LocalClientError, platform_io.UiStateRefused,
             preferences.PreferenceError, read_adapters.TargetError,
             TimeoutError, OSError, ValueError, RuntimeError) as exc:
         _print({'status': 'error', 'error': str(exc) or type(exc).__name__})

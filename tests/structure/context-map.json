@@ -44,6 +44,7 @@
     "memvane/ui/api.py": {"context": "ui", "layer": "adapter", "pinned": false},
     "memvane/ui/auth.py": {"context": "ui", "layer": "adapter", "pinned": false},
     "memvane/ui/cli.py": {"context": "ui", "layer": "adapter", "pinned": false},
+    "memvane/ui/comments.py": {"context": "ui", "layer": "adapter", "pinned": false},
     "memvane/ui/lifecycle.py": {"context": "ui", "layer": "adapter", "pinned": false},
     "memvane/ui/local_client.py": {"context": "ui", "layer": "adapter", "pinned": false},
     "memvane/ui/platform_io.py": {"context": "ui", "layer": "adapter", "pinned": false},

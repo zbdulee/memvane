@@ -22,7 +22,7 @@ from tests.support.case import FixtureCase
 
 RUNTIME_KEYS = {'sharedWorkers', 'proofs', 'wakes', 'wakesObserved', 'disk'}
 LEARNING_KEYS = {'installId', 'checkpoint', 'gates', 'goldCases', 'caseRows', 'caseRowsCap', 'metrics', 'teacher',
-                 'teacherEnabled', 'trainingProgress', 'trainingHistory'}
+                 'teacherEnabled', 'trainingProgress', 'trainingHistory', 'captureSummary'}
 WAKE_KEYS = {'kind', 'label', 'installId', 'projectName', 'state', 'attempt', 'dueAt', 'deferrals'}
 
 
@@ -349,5 +349,39 @@ class LearningMonitorTests(FixtureCase):
         self.assertEqual(view['goldCases'], 90)
         self.assertEqual([gate['current'] for gate in view['gates']], [64, 26, 20, 6])
         self.assertEqual(view['metrics'], {'exactRate': 0.5, 'microF1': 0.7, 'rankExactRate': 0.4})
-        self.assertEqual(view['teacher'], [{'host': 'claude', 'callsToday': 3, 'waitingReason': None},
-                                           {'host': 'codex', 'callsToday': 0, 'waitingReason': 'cli_unavailable'}])
+        self.assertEqual(view['teacher'], [
+            {'host': 'claude', 'callsToday': 0, 'queued': 3, 'waitingReason': None},
+            {'host': 'codex', 'callsToday': 0, 'queued': 0, 'waitingReason': 'cli_unavailable'},
+        ])
+
+    def test_learning_overview_aggregates_24h_teacher_calls_and_7d_capture_summary(self):
+        import json
+        from datetime import datetime, timedelta, timezone
+        now = datetime(2026, 12, 3, 6, 0, 0, tzinfo=timezone.utc)
+        recent = (now - timedelta(hours=2)).isoformat().replace('+00:00', 'Z')
+        old = (now - timedelta(days=2)).isoformat().replace('+00:00', 'Z')
+        stale = (now - timedelta(days=10)).isoformat().replace('+00:00', 'Z')
+        rows = [
+            {'ts': recent, 'v': 1, 'event': 'learning.teacher', 'outcome': 'gold', 'teacherHost': 'claude'},
+            {'ts': recent, 'v': 1, 'event': 'learning.teacher', 'outcome': 'pass', 'teacherHost': 'claude'},
+            {'ts': old, 'v': 1, 'event': 'learning.teacher', 'outcome': 'gold', 'teacherHost': 'codex'},
+            {'ts': recent, 'v': 1, 'event': 'learning.capture', 'outcome': 'stored'},
+            {'ts': old, 'v': 1, 'event': 'learning.capture', 'outcome': 'edit_view_diverged'},
+            {'ts': stale, 'v': 1, 'event': 'learning.capture', 'outcome': 'edit_view_diverged'},
+            {'ts': recent, 'v': 1, 'event': 'recall.edit', 'outcome': 'empty', 'reason': 'view_preparing'},
+            {'ts': recent, 'v': 1, 'event': 'posttool', 'outcome': 'ok', 'editRecall': 'skip_throttled'},
+            {'ts': recent, 'v': 1, 'event': 'posttool', 'outcome': 'ok', 'editRecall': 'skip_dot_path'},
+        ]
+        (self.install.state / 'events.jsonl').write_text(
+            '\n'.join(json.dumps(r) for r in rows) + '\n', encoding='utf-8')
+        inspection = {'status': 'read', 'caseRows': 1, 'caseLimit': 2000, 'promotion': {'gold': 1},
+                      'teacher': {'off': False, 'hosts': {'claude': {'queued': 2, 'reason': None}}}}
+        with mock.patch('memvane.learning.api.inspect_project', return_value=inspection):
+            view = runtime_adapters.learning_overview(self.id, home=self.home, now=now)
+        self.assertEqual(view['teacher'], [
+            {'host': 'claude', 'callsToday': 1, 'queued': 2, 'waitingReason': None},
+        ])
+        self.assertEqual(view['captureSummary'], {
+            'windowDays': 7, 'stored': 1, 'editViewDiverged': 1, 'viewPreparing': 1,
+            'throttled': 1, 'outsideProject': 0, 'shortEdit': 0, 'dotPath': 1, 'otherSkipped': 0,
+        })

@@ -61,6 +61,37 @@ def should_replace(candidate_version, server):
     return newer(candidate_version, server.get('bundleVersion')) or not bundle_intact(server.get('bundleRoot'))
 
 
+def probe_installed_bundle(home=None):
+    """``{'version', 'root', 'uninstalled'}`` of enabled host installs, or empty under test guards."""
+    if (platform_io.fixture_live_home(home) or os.environ.get('QMD_SETUP_GUARD_FIXTURE') == '1'
+            or os.environ.get('MEMVANE_TEST_RUNTIME_ROOT')):
+        return {'version': None, 'root': None, 'uninstalled': False}
+    from memvane.runtime import api as runtime
+    ident = runtime.background_bundle()
+    latest = ident.latest_background()
+    return {
+        'version': latest[0] if latest else None,
+        'root': latest[1] if latest else None,
+        'uninstalled': bool(ident.uninstalled()),
+    }
+
+
+def spawn_upgrade(new_root, *, running_version, cwd=None, tab='overview', spawn=None):
+    """Spawn ``entry/run.py ui open`` from a newer intact installed bundle."""
+    from memvane.kernel.memvane_execution_guard import installed_plugin_root
+    from memvane.ui.types import TABS
+    if not isinstance(new_root, str) or not installed_plugin_root(new_root) or not bundle_intact(new_root):
+        raise LifecycleError('ui_upgrade_invalid')
+    new_ver = bundle_version(Path(new_root))
+    if not newer(new_ver, running_version):
+        raise LifecycleError('ui_upgrade_invalid')
+    target_tab = tab if tab in TABS else 'overview'
+    extra = ['--cwd', str(cwd)] if isinstance(cwd, str) and os.path.isdir(cwd) else []
+    argv = platform_io.python_argv(Path(new_root) / 'entry' / 'run.py', 'ui', 'open', '--tab', target_tab, *extra)
+    (spawn or platform_io.spawn_detached)(argv)
+    return new_ver
+
+
 def server_path(home=None, *, create=False):
     return platform_io.ui_dir(home, create=create) / SERVER_FILE
 

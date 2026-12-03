@@ -345,3 +345,23 @@ class ManualActionTests(_WikiVerifyCase):
                                            {'rel': 'concepts/inconc.md', 'previewSha256': preview['previewSha256']})
             self.assertEqual(status, 409)
             self.assertIn('error', sub_err)
+
+    def test_bulk_reverify_and_recompile_roundtrip_and_single_wake(self):
+        app, cookie = self.start()
+        status, _, prev_rev = self.post(app, cookie, self.id, 'wiki-reverify-bulk/preview', {})
+        self.assertEqual((status, prev_rev['action'], prev_rev['count']), (200, 'reverify', 2))
+        self.assertEqual(sorted(prev_rev['sampleRels']), ['concepts/inconc.md', 'concepts/mismatch.md'])
+        status, _, bad_sha = self.post(app, cookie, self.id, 'wiki-reverify-bulk/apply',
+                                       {'previewSha256': '0' * 64})
+        self.assertEqual((status, bad_sha['code']), (409, 'wiki_action_preview_changed'))
+        status, _, applied = self.post(app, cookie, self.id, 'wiki-reverify-bulk/apply',
+                                       {'previewSha256': prev_rev['previewSha256']})
+        self.assertEqual((status, applied['status'], applied['queued']), (200, 'queued', 2))
+        self.assertEqual(len(self.wakes()), 1)
+        status, _, prev_rec = self.post(app, cookie, self.id, 'wiki-recompile-bulk/preview', {})
+        self.assertEqual((status, prev_rec['action'], prev_rec['count']), (200, 'recompile', 1))
+        self.assertEqual(prev_rec['sampleRels'], ['concepts/failed.md'])
+        status, _, rec_applied = self.post(app, cookie, self.id, 'wiki-recompile-bulk/apply',
+                                           {'previewSha256': prev_rec['previewSha256']})
+        self.assertEqual((status, rec_applied['status'], rec_applied['queued']), (200, 'queued', 1))
+        self.assertEqual(len(self.wakes()), 2)

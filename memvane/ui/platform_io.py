@@ -274,3 +274,37 @@ def open_browser(url):
     except Exception:  # noqa: BLE001 - any opener failure falls back to the manual URL
         return False, 'open_failed'
     return (True, None) if opened else (False, 'open_failed')
+
+
+def read_static_file(dist, parts, max_bytes):
+    """Read ``dist/<parts>`` component by component without following a symlink."""
+    nofollow = getattr(os, 'O_NOFOLLOW', 0)
+    directory = getattr(os, 'O_DIRECTORY', 0)
+    try:
+        fd = os.open(dist, os.O_RDONLY | directory)
+    except OSError:
+        return None
+    try:
+        for part in parts[:-1]:
+            child = os.open(part, os.O_RDONLY | directory | nofollow, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        leaf = os.open(parts[-1], os.O_RDONLY | nofollow | getattr(os, 'O_NONBLOCK', 0), dir_fd=fd)
+        try:
+            info = os.fstat(leaf)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
+                return None
+            chunks, left = [], info.st_size
+            while left > 0:
+                chunk = os.read(leaf, min(left, 1 << 20))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                left -= len(chunk)
+            return b''.join(chunks)
+        finally:
+            os.close(leaf)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)

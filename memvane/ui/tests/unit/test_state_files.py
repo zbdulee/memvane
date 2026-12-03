@@ -21,6 +21,7 @@ class PreferenceTests(FixtureCase):
         value, status = preferences.load()
         self.assertEqual((value, status), (DEFAULT_PREFERENCES, 'absent'))
         self.assertFalse(value['autoOpenOnSessionStart'])
+        self.assertFalse(value['feedbackCommentsEnabled'])
         self.assertFalse(memvane_paths.state_base(self.home).exists())
 
     def test_update_writes_an_owner_only_file(self):

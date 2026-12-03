@@ -29,13 +29,20 @@ import type {
   SelectorModels,
   SessionMeta,
   SyncActionResponse,
+  TabId,
   TargetId,
   TeacherActionPreview,
   TeacherEffort,
   TeacherModelHost,
   TeacherModelSettings,
+  UiComment,
+  UiCommentContext,
+  UiCommentsResponse,
+  UiCommentStatus,
   UiPreferences,
   WakeResources,
+  WikiBulkActionApplyResponse,
+  WikiBulkActionPreview,
   WikiCardActionApplyResponse,
   WikiCardActionPreview,
   WikiCardDetail,
@@ -334,6 +341,26 @@ export function shutdownServer(): Promise<{stopping: boolean}> {
   return postJson<{stopping: boolean}>('/api/shutdown', {});
 }
 
+export function upgradeServer(payload: {tab?: TabId; targetId?: TargetId | null}): Promise<{upgrading: boolean; targetVersion: string}> {
+  return postJson('/api/upgrade', payload);
+}
+
+export function getUiComments(status: 'open' | 'resolved' | 'all' = 'all'): Promise<UiCommentsResponse> {
+  return requestJson<UiCommentsResponse>(`/api/comments?status=${encodeURIComponent(status)}`);
+}
+
+export function createUiComment(body: string, context: Partial<UiCommentContext>): Promise<{comment: UiComment}> {
+  return postJson('/api/comments', {body, context});
+}
+
+export function updateUiComment(id: string, changes: {status?: UiCommentStatus; body?: string}): Promise<{comment: UiComment}> {
+  return postJson('/api/comments/update', {id, ...changes});
+}
+
+export function deleteUiComment(id: string): Promise<{deleted: boolean; id: string}> {
+  return postJson('/api/comments/delete', {id});
+}
+
 export function syncTarget(targetId: TargetId): Promise<SyncActionResponse> {
   return postJson<SyncActionResponse>(`${targetPath(targetId)}/actions/sync`, {});
 }
@@ -379,6 +406,28 @@ export function applyWikiRecompile(
   previewSha256: string,
 ): Promise<WikiCardActionApplyResponse> {
   return postJson<WikiCardActionApplyResponse>(`${targetPath(targetId)}/actions/wiki-recompile/apply`, {rel, previewSha256});
+}
+
+export function previewWikiBulkReverify(targetId: TargetId): Promise<WikiBulkActionPreview> {
+  return postJson<WikiBulkActionPreview>(`${targetPath(targetId)}/actions/wiki-reverify-bulk/preview`, {});
+}
+
+export function applyWikiBulkReverify(
+  targetId: TargetId,
+  previewSha256: string,
+): Promise<WikiBulkActionApplyResponse> {
+  return postJson<WikiBulkActionApplyResponse>(`${targetPath(targetId)}/actions/wiki-reverify-bulk/apply`, {previewSha256});
+}
+
+export function previewWikiBulkRecompile(targetId: TargetId): Promise<WikiBulkActionPreview> {
+  return postJson<WikiBulkActionPreview>(`${targetPath(targetId)}/actions/wiki-recompile-bulk/preview`, {});
+}
+
+export function applyWikiBulkRecompile(
+  targetId: TargetId,
+  previewSha256: string,
+): Promise<WikiBulkActionApplyResponse> {
+  return postJson<WikiBulkActionApplyResponse>(`${targetPath(targetId)}/actions/wiki-recompile-bulk/apply`, {previewSha256});
 }
 
 export function previewRestoreTarget(targetId: TargetId): Promise<RestoreActionPreview> {

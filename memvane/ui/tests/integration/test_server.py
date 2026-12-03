@@ -661,3 +661,81 @@ class Phase1RouteTests(ServerCase):
         self.assertEqual((status, json.loads(body)['error']), (400, 'content_length_invalid'))
         self.app.codes.issue(60)
         self.assertFalse(self.app.codes.consume('\ud800'))
+
+    def test_bundle_probe_triggers_auto_drain_sse_and_upgrade(self):
+        import http.client
+        probe_state = {'version': '1.0.0', 'root': None, 'uninstalled': False}
+        spawned = []
+        server_app, cookie = self._start_probe_server(lambda: dict(probe_state), lambda argv: spawned.append(argv))
+        old_port = self.port
+        self.port = server_app.port
+        self.addCleanup(setattr, self, 'port', old_port)
+        probe_state.update(version='999.0.0', root=server_app.bundle_root)
+        with mock.patch('memvane.kernel.memvane_execution_guard.installed_plugin_root', return_value=True), \
+                mock.patch('memvane.ui.lifecycle.bundle_intact', return_value=True), \
+                mock.patch('memvane.ui.lifecycle.bundle_version', return_value='999.0.0'):
+            conn = http.client.HTTPConnection('127.0.0.1', server_app.port, timeout=5.0)
+            conn.request('GET', '/api/events/stream',
+                         headers={'Cookie': f'memvane_ui_session={cookie}', 'X-MemVane-UI': '1'})
+            resp = conn.getresponse()
+            buf = b''
+            while b'event: heartbeat\n' not in buf:
+                buf += resp.read1(4096)
+            self.assertFalse(server_app.tick(server_app.clock() + 60))
+            while b'event: bundle_update_available\n' not in buf:
+                buf += resp.read1(4096)
+            conn.close()
+            st, _, sess = self.browser('GET', '/api/session', cookie=cookie)
+            self.assertEqual((st, sess['latestInstalledVersion']), (200, '999.0.0'))
+            st, _, up = self.browser('POST', '/api/upgrade', cookie=cookie, body={'tab': 'wiki'})
+            self.assertEqual((st, up['upgrading'], up['targetVersion']), (200, True, '999.0.0'))
+            self.assertEqual(len(spawned), 1)
+            idle_app, _ = self._start_probe_server(lambda: dict(probe_state), lambda argv: None)
+            idle_app.bundle_version = '1.0.0'
+            self.assertTrue(idle_app.tick(idle_app.clock() + 120))
+            self.assertEqual(idle_app.stop_reason, 'bundle_upgraded')
+
+    def _start_probe_server(self, probe, spawner):
+        httpd, app = server.make_server(home=self.home, bundle_probe=probe, upgrade_spawner=spawner)
+        app.port = httpd.server_address[1]
+        app.server = httpd
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (httpd.shutdown(), httpd.server_close()))
+        old_port = self.port
+        self.port = app.port
+        try:
+            code = app.codes.issue(60)
+            st, hdrs, _ = self.browser('POST', '/api/auth/exchange', body={'code': code})
+            self.assertEqual(st, 200)
+            return app, hdrs['set-cookie'][0].split(';', 1)[0].split('=', 1)[1]
+        finally:
+            self.port = old_port
+
+    def test_comments_crud_and_validation(self):
+        cookie = self.login()
+        st, _, empty = self.browser('GET', '/api/comments', cookie=cookie)
+        self.assertEqual(st, 200, empty)
+        self.assertEqual((empty['comments'], empty['openCount']), ([], 0))
+        st, _, off = self.browser('POST', '/api/comments', cookie=cookie, body={'body': 'off'})
+        self.assertEqual((st, off['code']), (403, 'ui_comments_disabled'))
+        st, _, _ = self.browser('PUT', '/api/preferences', cookie=cookie, body={'feedbackCommentsEnabled': True})
+        self.assertEqual(st, 200)
+        st, _, bad = self.browser('POST', '/api/comments', cookie=cookie, body={'body': '   '})
+        self.assertEqual((st, bad['code']), (400, 'ui_comment_body_required'))
+        st, _, created = self.browser('POST', '/api/comments', cookie=cookie, body={
+            'body': 'Wiki 버튼이 안 보여요',
+            'context': {
+                'tab': 'wiki', 'routeHash': '#wiki', 'projectName': 'demo',
+                'element': {'selector': 'button.btn', 'tag': 'button', 'ariaLabel': 'Wiki', 'textSnippet': 'Wiki'},
+            },
+        })
+        self.assertEqual(st, 200)
+        cid = created['comment']['id']
+        st, _, upd = self.browser('POST', '/api/comments/update', cookie=cookie,
+                                   body={'id': cid, 'status': 'resolved'})
+        self.assertEqual((st, upd['comment']['status']), (200, 'resolved'))
+        st, _, listed = self.browser('GET', '/api/comments?status=resolved', cookie=cookie)
+        self.assertEqual((st, len(listed['comments']), listed['resolvedCount']), (200, 1, 1))
+        st, _, deleted = self.browser('POST', '/api/comments/delete', cookie=cookie, body={'id': cid})
+        self.assertEqual((st, deleted['deleted']), (200, True))

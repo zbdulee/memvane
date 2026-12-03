@@ -32,6 +32,13 @@ GATE_CODES = ('candidateTrain', 'candidateEval', 'candidateEvalNonEmpty', 'candi
 GATE_NEEDS = {'candidateTrain': 100, 'candidateEval': 50, 'candidateEvalNonEmpty': 10, 'candidateEvalEmpty': 10}
 CASE_ROWS_CAP = 1800
 TEACHER_HOSTS = ('claude', 'codex', 'hermes', 'gemini')
+_TEACHER_SKIP_OUTCOMES = ('pass', 'deferred', 'pre_send_rejected')
+_POSTTOOL_CAPTURE_MAP = {
+    'skip_throttled': 'throttled',
+    'skip_outside_project': 'outsideProject',
+    'skip_short_edit': 'shortEdit',
+    'skip_dot_path': 'dotPath',
+}
 MAX_WAKE_ITEMS = 256
 SCAN_ENTRY_LIMIT = 200000
 SCAN_DEPTH_LIMIT = 64
@@ -385,9 +392,54 @@ def _metrics(inspection):
     return {name: _rate(group.get(name)) for name in empty}
 
 
-def _teacher(inspection):
+def _teacher_calls_24h(rows):
+    counts = {}
+    for row in rows:
+        if row.get('event') != 'learning.teacher':
+            continue
+        host = row.get('teacherHost')
+        if host not in TEACHER_HOSTS or row.get('outcome') in _TEACHER_SKIP_OUTCOMES:
+            continue
+        counts[host] = counts.get(host, 0) + 1
+    return counts
+
+
+def _capture_summary_7d(rows):
+    summary = {
+        'windowDays': 7, 'stored': 0, 'editViewDiverged': 0, 'viewPreparing': 0,
+        'throttled': 0, 'outsideProject': 0, 'shortEdit': 0, 'dotPath': 0, 'otherSkipped': 0,
+    }
+    for row in rows:
+        event = row.get('event')
+        if event == 'learning.capture':
+            outcome = row.get('outcome')
+            key = 'stored' if outcome == 'stored' else ('editViewDiverged' if outcome == 'edit_view_diverged' else 'otherSkipped')
+            summary[key] += 1
+        elif event == 'recall.edit' and row.get('outcome') == 'empty' and row.get('reason') == 'view_preparing':
+            summary['viewPreparing'] += 1
+        elif event == 'posttool':
+            mapped = _POSTTOOL_CAPTURE_MAP.get(row.get('editRecall'))
+            if mapped is not None:
+                summary[mapped] += 1
+    return summary
+
+
+def _learning_events_summary(state_root, *, now=None):
+    from memvane.diagnostics import api as diagnostics
+    from memvane.ui import read_adapters
+    try:
+        raw = read_adapters._raw_events(state_root)
+        rows_24h = diagnostics.query_events(raw, None, hours=24, raw=True, now=now)
+        rows_7d = diagnostics.query_events(raw, None, hours=24 * 7, raw=True, now=now)
+    except Exception:  # noqa: BLE001 - unreadable events log falls back cleanly
+        return {}, None
+    return _teacher_calls_24h(rows_24h), _capture_summary_7d(rows_7d)
+
+
+def _teacher(inspection, teacher_calls=None):
     teacher = inspection.get('teacher') if isinstance(inspection.get('teacher'), dict) else {}
     hosts = teacher.get('hosts') if isinstance(teacher.get('hosts'), dict) else {}
+    calls = teacher_calls or {}
     rows = []
     for host in TEACHER_HOSTS:
         row = hosts.get(host)
@@ -396,12 +448,12 @@ def _teacher(inspection):
         reason = row.get('reason') if isinstance(row.get('reason'), str) else None
         if teacher.get('off') is True:
             reason = reason or 'teacher_off'
-        # The teacher state keeps no per-day call count; the queued labelling requests stand in.
-        rows.append({'host': host, 'callsToday': _count(row.get('queued')), 'waitingReason': reason})
+        rows.append({'host': host, 'callsToday': _count(calls.get(host)),
+                     'queued': _count(row.get('queued')), 'waitingReason': reason})
     return rows
 
 
-def learning_view(install_id, inspection, *, check_invariants=False):
+def learning_view(install_id, inspection, *, check_invariants=False, teacher_calls=None, capture_summary=None):
     """``LearningResponse`` DTO of one ``inspect_project`` answer."""
     inspection = inspection if isinstance(inspection, dict) else {'status': 'unreadable'}
     promotion = inspection.get('promotion') if isinstance(inspection.get('promotion'), dict) else {}
@@ -421,15 +473,16 @@ def learning_view(install_id, inspection, *, check_invariants=False):
         'caseRows': _count(inspection.get('caseRows')),
         'caseRowsCap': cap if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0 else CASE_ROWS_CAP,
         'metrics': _metrics(inspection),
-        'teacher': _teacher(inspection),
+        'teacher': _teacher(inspection, teacher_calls=teacher_calls),
         'teacherEnabled': not bool((inspection.get('teacher') or {}).get('off')),
+        'captureSummary': capture_summary,
     }
     if check_invariants:
         result['invariants'] = inspection.get('invariants') if isinstance(inspection.get('invariants'), dict) else None
     return result
 
 
-def learning_overview(install_id, *, check_invariants=False, home=None):
+def learning_overview(install_id, *, check_invariants=False, home=None, now=None):
     """The proved install's learning monitor; ``check_invariants`` hashes artifacts (explicit request only)."""
     from memvane.learning import api as learning
     from memvane.ui import read_adapters
@@ -438,4 +491,6 @@ def learning_overview(install_id, *, check_invariants=False, home=None):
         inspection = learning.inspect_project(target['targetRoot'], check_invariants=check_invariants)
     except Exception:  # noqa: BLE001 - the facade never raises; a defect reads as unreadable
         inspection = {'status': 'unreadable'}
-    return learning_view(install_id, inspection, check_invariants=check_invariants)
+    teacher_calls, capture_summary = _learning_events_summary(target['stateRoot'], now=now)
+    return learning_view(install_id, inspection, check_invariants=check_invariants,
+                         teacher_calls=teacher_calls, capture_summary=capture_summary)

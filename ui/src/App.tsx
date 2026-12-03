@@ -2,6 +2,8 @@ import {useCallback, useEffect, useMemo, useRef, useState} from 'preact/hooks';
 import {
   ApiError,
   checkInstallLearning,
+  createUiComment,
+  deleteUiComment,
   exchangeLaunchCode,
   getInstallLearning,
   getInstallRecalls,
@@ -9,19 +11,34 @@ import {
   getRuntime,
   getRuntimeDisk,
   getSession,
+  getUiComments,
   getWikiCard,
   getWikiList,
   getWikiSource,
   putPreferences,
   reconcileOverview,
   runQueryPlayground,
+  updateUiComment,
+  upgradeServer,
 } from './api/client';
 import {SseCoordinator, type SseStatus} from './api/sse';
-import type {OverviewResponse, SessionMeta, UiPreferences, WorktreeNode} from './api/types';
+import type {
+  OverviewResponse,
+  SessionMeta,
+  TabId,
+  UiComment,
+  UiCommentContext,
+  UiCommentElement,
+  UiCommentStatus,
+  UiPreferences,
+  WorktreeNode,
+} from './api/types';
+import {installElementPicker} from './commentPicker';
 import {AlertBanner} from './components/AlertBanner';
 import {cardHash} from './components/SafeMarkdown';
 import {SidebarTree} from './components/SidebarTree';
 import {Topbar} from './components/Topbar';
+import {UiCommentsDrawer} from './components/UiCommentsDrawer';
 import {OverviewPage} from './pages/OverviewPage';
 import {RecallPage} from './pages/RecallPage';
 import {RuntimePage} from './pages/RuntimePage';
@@ -158,53 +175,246 @@ function OverviewRoute({overview, selected, loadError, reconciling, readOnly, re
   return loadError === null ? <div class="empty-note">현황을 불러오는 중…</div> : null;
 }
 
+function useCommentsState(enabled: boolean) {
+  const [open, setOpen] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<UiCommentElement | null>(null);
+  const [comments, setComments] = useState<UiComment[]>([]);
+  const [openCount, setOpenCount] = useState(0);
+  const [resolvedCount, setResolvedCount] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const reload = useCallback(() => {
+    if (!enabled) return;
+    setLoading(true);
+    void getUiComments('all').then(
+      res => {
+        setComments(res.comments);
+        setOpenCount(res.openCount);
+        setResolvedCount(res.resolvedCount);
+        setError(null);
+      },
+      err => setError(describe(err)),
+    ).finally(() => setLoading(false));
+  }, [enabled]);
+
+  useEffect(() => {
+    if (!enabled) {
+      setOpen(false);
+      setPicking(false);
+      setPicked(null);
+      return;
+    }
+    reload();
+  }, [enabled, reload]);
+
+  useEffect(() => {
+    if (!picking) return;
+    return installElementPicker(
+      el => { setPicked(el); setPicking(false); setOpen(true); },
+      () => setPicking(false),
+    );
+  }, [picking]);
+
+  return {open, setOpen, picking, setPicking, picked, setPicked, comments, openCount, resolvedCount, loading, error, reload};
+}
+
+function commentContextOf(
+  tab: TabId,
+  selected: WorktreeNode | null,
+  projectName: string | null,
+  bundleVersion: string,
+  picked: UiCommentElement | null,
+): Partial<UiCommentContext> {
+  return {
+    tab,
+    routeHash: window.location.hash || `#${tab}`,
+    targetId: selected?.targetId ?? null,
+    projectName: selected === null ? null : (projectName ?? selected.name),
+    checkoutKind: selected?.kind ?? null,
+    branch: selected?.branch ?? null,
+    bundleVersion,
+    element: picked,
+  };
+}
+
+function useDashboardSse(handlers: {
+  scheduleRefresh: () => void;
+  reloadComments: () => void;
+  onIdle: (value: number | null) => void;
+  onEvents: () => void;
+  onRuntime: () => void;
+  onBundleUpdate: (version: string) => void;
+  onDraining: (reason: string) => void;
+}): SseStatus {
+  const [sse, setSse] = useState<SseStatus>('connecting');
+  const ref = useRef(handlers);
+  ref.current = handlers;
+  useEffect(() => {
+    const onFocus = () => ref.current.scheduleRefresh();
+    window.addEventListener('focus', onFocus);
+    const coordinator = new SseCoordinator();
+    const offStatus = coordinator.onStatus(setSse);
+    const offEvent = coordinator.onEvent(event => {
+      const h = ref.current;
+      if (event.type === 'heartbeat') h.onIdle(event.data.idleSecondsRemaining);
+      else if (event.type === 'events_updated') { h.scheduleRefresh(); h.onEvents(); }
+      else if (event.type === 'runtime_updated') { h.scheduleRefresh(); h.onRuntime(); }
+      else if (event.type === 'session_started') h.scheduleRefresh();
+      else if (event.type === 'bundle_update_available') h.onBundleUpdate(event.data.installedVersion);
+      else if (event.type === 'comments_updated') h.reloadComments();
+      else if (event.type === 'server_draining') h.onDraining(event.data.reason);
+    });
+    coordinator.start();
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      offStatus();
+      offEvent();
+      coordinator.dispose();
+    };
+  }, []);
+  return sse;
+}
+
+function PickBanner({picking, onCancel}: {picking: boolean; onCancel: () => void}) {
+  if (!picking) return null;
+  return (
+    <div class="ui-pick-banner" data-ui-comments-chrome="true" role="status">
+      <span>코멘트를 남길 화면 요소를 클릭하세요 (Esc 또는 취소 버튼으로 종료)</span>
+      <button type="button" class="btn btn-sm" onClick={onCancel}>취소</button>
+    </div>
+  );
+}
+
+function DashboardCommentsDrawer({
+  enabled,
+  state,
+  context,
+}: {
+  enabled: boolean;
+  state: ReturnType<typeof useCommentsState>;
+  context: Partial<UiCommentContext>;
+}) {
+  if (!enabled) return null;
+  return (
+    <UiCommentsDrawer
+      open={state.open}
+      picking={state.picking}
+      comments={state.comments}
+      openCount={state.openCount}
+      resolvedCount={state.resolvedCount}
+      loading={state.loading}
+      error={state.error}
+      context={context}
+      picked={state.picked}
+      onClose={() => state.setOpen(false)}
+      onTogglePick={() => state.setPicking(prev => !prev)}
+      onClearPicked={() => state.setPicked(null)}
+      onCreate={async body => {
+        await createUiComment(body, context);
+        state.setPicked(null);
+        state.reload();
+      }}
+      onToggleStatus={async (id, next: UiCommentStatus) => {
+        await updateUiComment(id, {status: next});
+        state.reload();
+      }}
+      onDelete={async id => {
+        await deleteUiComment(id);
+        state.reload();
+      }}
+      onNavigate={hash => {
+        if (hash.startsWith('#')) window.location.hash = hash;
+      }}
+    />
+  );
+}
+
+function DashboardTabs(props: {
+  tab: TabId;
+  overview: OverviewResponse | null;
+  selected: WorktreeNode | null;
+  loadError: string | null;
+  reconciling: boolean;
+  reconcile: () => void;
+  session: SessionMeta;
+  preferences: UiPreferences;
+  idle: number | null;
+  eventsRefreshToken: number;
+  loadRuntime: () => ReturnType<typeof getRuntime>;
+  loadDisk: (refreshDisk?: boolean) => Promise<Awaited<ReturnType<typeof getRuntimeDisk>>['disk']>;
+  savePreferences: (changes: Partial<Pick<UiPreferences, 'autoOpenOnSessionStart' | 'readOnlyDefault' | 'feedbackCommentsEnabled'>>) => Promise<UiPreferences>;
+  onOpenCard: (path: string) => void;
+  onSessionRefresh: () => void;
+}) {
+  const {tab, overview, selected, session} = props;
+  if (tab === 'overview') {
+    return (
+      <OverviewRoute overview={overview} selected={selected} loadError={props.loadError} reconciling={props.reconciling}
+        readOnly={session.readOnly} readOnlyReason={session.readOnlyReason} onReconcile={props.reconcile} />
+    );
+  }
+  if (tab === 'wiki') {
+    return <WikiPage selected={selected} readOnly={session.readOnly} readOnlyReason={session.readOnlyReason} loadList={getWikiList} loadCard={getWikiCard} loadSource={getWikiSource} />;
+  }
+  if (tab === 'recall') {
+    return <RecallPage selected={selected} loadRecalls={getInstallRecalls} runPlayground={runQueryPlayground} onOpenCard={props.onOpenCard} refreshToken={props.eventsRefreshToken} />;
+  }
+  if (tab === 'runtime') {
+    return (
+      <RuntimePage
+        installId={selected?.installId ?? null}
+        preferences={props.preferences}
+        readOnly={session.readOnly}
+        readOnlyReason={session.readOnlyReason}
+        idleSecondsRemaining={props.idle}
+        loadRuntime={props.loadRuntime}
+        loadDisk={props.loadDisk}
+        loadLearning={getInstallLearning}
+        runLearningCheck={checkInstallLearning}
+        savePreferences={props.savePreferences}
+        onSessionRefresh={props.onSessionRefresh}
+      />
+    );
+  }
+  return null;
+}
+
 function Dashboard({session: initialSession, theme, onToggleTheme}: {session: SessionMeta; theme: 'dark' | 'light'; onToggleTheme: () => void}) {
   const [session, setSession] = useState<SessionMeta>(initialSession);
   const route = useRoute();
   const showingSettings = route.tab === 'settings';
   const {overview, loadError, reconciling, reconcile, scheduleRefresh} = useOverview(!showingSettings);
-  const [sse, setSse] = useState<SseStatus>('connecting');
   const [idle, setIdle] = useState<number | null>(session.idleSecondsRemaining);
   const [preferences, setPreferences] = useState<UiPreferences>(session.preferences);
   const [eventsRefreshToken, setEventsRefreshToken] = useState(0);
   const [runtimeRefreshToken, setRuntimeRefreshToken] = useState(0);
+  const [latestInstalled, setLatestInstalled] = useState<string | null>(session.latestInstalledVersion ?? null);
+  const [upgrading, setUpgrading] = useState(false);
+  const [drainNotice, setDrainNotice] = useState<string | null>(null);
+  const commentsEnabled = Boolean(preferences.feedbackCommentsEnabled);
+  const commentsState = useCommentsState(commentsEnabled);
+
+  const sse = useDashboardSse({
+    scheduleRefresh,
+    reloadComments: commentsState.reload,
+    onIdle: setIdle,
+    onEvents: () => setEventsRefreshToken(n => n + 1),
+    onRuntime: () => setRuntimeRefreshToken(n => n + 1),
+    onBundleUpdate: setLatestInstalled,
+    onDraining: reason => {
+      if (reason === 'bundle_upgraded') setDrainNotice('새 버전으로 전환 중입니다. 새로 열린 대시보드 탭을 사용하세요.');
+    },
+  });
 
   const refreshSession = useCallback(() => {
-    void getSession().then(next => { setSession(next); setPreferences(next.preferences); }, () => {});
+    void getSession().then(next => {
+      setSession(next);
+      setPreferences(next.preferences);
+      setLatestInstalled(next.latestInstalledVersion ?? null);
+    }, () => {});
   }, []);
-
-  useEffect(() => {
-    window.addEventListener('focus', scheduleRefresh);
-    const coordinator = new SseCoordinator();
-    const offStatus = coordinator.onStatus(setSse);
-    const offEvent = coordinator.onEvent(event => {
-      switch (event.type) {
-        case 'heartbeat':
-          setIdle(event.data.idleSecondsRemaining);
-          break;
-        case 'events_updated':
-          scheduleRefresh();
-          setEventsRefreshToken(n => n + 1);
-          break;
-        case 'runtime_updated':
-          scheduleRefresh();
-          setRuntimeRefreshToken(n => n + 1);
-          break;
-        case 'session_started':
-          scheduleRefresh();
-          break;
-        case 'server_draining':
-          break;
-      }
-    });
-    coordinator.start();
-    return () => {
-      window.removeEventListener('focus', scheduleRefresh);
-      offStatus();
-      offEvent();
-      coordinator.dispose();
-    };
-  }, [scheduleRefresh]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setIdle(value => (value === null ? null : Math.max(0, value - 1))), 1000);
@@ -223,7 +433,7 @@ function Dashboard({session: initialSession, theme, onToggleTheme}: {session: Se
 
   const loadDisk = useCallback(async (refreshDisk = false) => (await getRuntimeDisk(refreshDisk)).disk, []);
 
-  const savePreferences = useCallback(async (changes: Partial<Pick<UiPreferences, 'autoOpenOnSessionStart' | 'readOnlyDefault'>>) => {
+  const savePreferences = useCallback(async (changes: Partial<Pick<UiPreferences, 'autoOpenOnSessionStart' | 'readOnlyDefault' | 'feedbackCommentsEnabled'>>) => {
     const updated = await putPreferences(changes);
     setPreferences(updated);
     return updated;
@@ -260,6 +470,17 @@ function Dashboard({session: initialSession, theme, onToggleTheme}: {session: Se
     );
   }, [selected]);
 
+  const triggerUpgrade = useCallback(() => {
+    setUpgrading(true);
+    void upgradeServer({tab: route.tab, targetId: selected?.targetId ?? null}).then(
+      () => setDrainNotice('새 버전으로 전환 중입니다. 새로 열린 대시보드 탭을 사용하세요.'),
+      () => setUpgrading(false),
+    );
+  }, [route.tab, selected?.targetId]);
+
+  const commentCtx = commentContextOf(route.tab, selected, projectName, session.bundleVersion, commentsState.picked);
+  const drawer = <DashboardCommentsDrawer enabled={commentsEnabled} state={commentsState} context={commentCtx} />;
+
   const topbar = (
     <Topbar
       tab={route.tab}
@@ -270,13 +491,24 @@ function Dashboard({session: initialSession, theme, onToggleTheme}: {session: Se
       idleSecondsRemaining={idle}
       theme={theme}
       onToggleTheme={onToggleTheme}
+      latestInstalledVersion={latestInstalled}
+      upgrading={upgrading}
+      onUpgrade={triggerUpgrade}
+      commentsEnabled={commentsEnabled}
+      openCommentCount={commentsState.openCount}
+      commentsOpen={commentsState.open}
+      picking={commentsState.picking}
+      onToggleComments={() => commentsState.setOpen(prev => !prev)}
+      onTogglePick={() => commentsState.setPicking(prev => !prev)}
     />
   );
+  const pickBanner = <PickBanner picking={commentsEnabled && commentsState.picking} onCancel={() => commentsState.setPicking(false)} />;
   if (showingSettings) {
     return (
       <div class="app-shell app-shell-global">
         {topbar}
-        <main class="main-wrap"><div class="main-scroll"><SettingsPage /></div></main>
+        <main class="main-wrap"><div class="main-scroll">{pickBanner}<SettingsPage /></div></main>
+        {drawer}
       </div>
     );
   }
@@ -291,6 +523,8 @@ function Dashboard({session: initialSession, theme, onToggleTheme}: {session: Se
       />
       <main class="main-wrap">
         <div class="main-scroll">
+          {pickBanner}
+          {drainNotice ? <div class="pill pill-warn" role="status">{safeText(drainNotice)}</div> : null}
           <AlertBanner
             alerts={alerts}
             snapshot={overview?.snapshot ?? null}
@@ -304,36 +538,26 @@ function Dashboard({session: initialSession, theme, onToggleTheme}: {session: Se
           {route.target !== null && overview !== null && selected === null
             ? <div class="inline-error" role="alert">선택한 대상을 찾지 못했습니다. 전체 현황을 표시합니다.</div>
             : null}
-          {route.tab === 'overview'
-            ? <OverviewRoute overview={overview} selected={selected} loadError={loadError} reconciling={reconciling}
-                readOnly={session.readOnly} readOnlyReason={session.readOnlyReason}
-                onReconcile={() => void reconcile()} />
-            : null}
-          {route.tab === 'wiki'
-            ? <WikiPage selected={selected} readOnly={session.readOnly} readOnlyReason={session.readOnlyReason} loadList={getWikiList} loadCard={getWikiCard} loadSource={getWikiSource} />
-            : null}
-          {route.tab === 'recall'
-            ? <RecallPage selected={selected} loadRecalls={getInstallRecalls} runPlayground={runQueryPlayground} onOpenCard={openWikiCard} refreshToken={eventsRefreshToken} />
-            : null}
-          {route.tab === 'runtime'
-            ? (
-              <RuntimePage
-                installId={selected?.installId ?? null}
-                preferences={preferences}
-                readOnly={session.readOnly}
-                readOnlyReason={session.readOnlyReason}
-                idleSecondsRemaining={idle}
-                loadRuntime={loadRuntime}
-                loadDisk={loadDisk}
-                loadLearning={getInstallLearning}
-                runLearningCheck={checkInstallLearning}
-                savePreferences={savePreferences}
-                onSessionRefresh={refreshSession}
-              />
-            )
-            : null}
+          <DashboardTabs
+            tab={route.tab}
+            overview={overview}
+            selected={selected}
+            loadError={loadError}
+            reconciling={reconciling}
+            reconcile={() => void reconcile()}
+            session={session}
+            preferences={preferences}
+            idle={idle}
+            eventsRefreshToken={eventsRefreshToken}
+            loadRuntime={loadRuntime}
+            loadDisk={loadDisk}
+            savePreferences={savePreferences}
+            onOpenCard={openWikiCard}
+            onSessionRefresh={refreshSession}
+          />
         </div>
       </main>
+      {drawer}
     </div>
   );
 }

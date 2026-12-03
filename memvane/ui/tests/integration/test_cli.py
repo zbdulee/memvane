@@ -131,3 +131,16 @@ class CliTests(FixtureCase):
             result = lifecycle.ensure_server(self.home, spawn=spawn)
             self.assertEqual((result['reused'], result['server']['instanceNonce']), (True, app.nonce))
             spawn.assert_not_called()
+
+    def test_ui_comments_cli_roundtrip(self):
+        from memvane.ui import comments
+        created = comments.create_comment({'body': '사이드바 정렬 확인', 'context': {'tab': 'overview'}}, home=self.home)
+        cid = created['id']
+        code, listed = self.ui('comments', '--status', 'open')
+        self.assertEqual((code, listed['openCount'], listed['comments'][0]['id']), (0, 1, cid))
+        code, resolved = self.ui('comments', '--resolve', cid)
+        self.assertEqual((code, resolved['comment']['status']), (0, 'resolved'))
+        code, reopened = self.ui('comments', '--reopen', cid)
+        self.assertEqual((code, reopened['comment']['status']), (0, 'open'))
+        code, deleted = self.ui('comments', '--delete', cid)
+        self.assertEqual((code, deleted['deleted']), (0, True))
