@@ -171,6 +171,7 @@ def _publish_candidate(app, predecessor, candidate, attempt, deadline):
                 record_serve_policy(app.home, True)
             _upgrade_remaining(app, deadline)
             write_server(candidate, app.home)
+            app._upgrade_successor = (candidate['pid'], candidate['instanceNonce'])
             app._upgraded_version = candidate['bundleVersion']
 
 
@@ -193,16 +194,28 @@ def _stop_candidate(child):
         child.wait(timeout=2)
 
 
+def _clear_stopped_successor(app, successor):
+    pid, nonce = successor
+    # Publication orders server.lock before the app lock. Compare and clear after the child has exited.
+    with platform_io.server_lock(lock_path(app.home)):
+        clear_server(app.home, nonce, pid=pid)
+    with app._lock:
+        app._upgrade_successor = None
+
+
 def stop_app(app, reason, reply=None):
     """Serialize shutdown and publication, and reap any candidate this stop owns."""
     with app._lock:
         if reason == 'user_stop' or app._upgraded_version is None:
             _discard_upgrade_attempt(app)
+        successor = app._upgrade_successor if app._upgrade_attempt is None else None
         first_stop = not app.stopping.is_set()
         if first_stop:
             app.stop_reason = reason
             app.stopping.set()
     try:
+        if successor is not None:
+            _clear_stopped_successor(app, successor)
         if reply is not None:
             reply()
     finally:
@@ -392,10 +405,12 @@ def write_server(record, home=None):
     platform_io.write_private_json(server_path(home, create=True), record)
 
 
-def clear_server(home=None, nonce=None):
-    """Remove ``server.json`` when it is still this server's (``nonce``) or when no nonce is given."""
+def clear_server(home=None, nonce=None, *, pid=None):
+    """Remove ``server.json`` when it matches the supplied identity fields."""
     current = read_server(home)
     if nonce is not None and (current is None or current['instanceNonce'] != nonce):
+        return False
+    if pid is not None and (current is None or current['pid'] != pid):
         return False
     try:
         return platform_io.remove_file(server_path(home))

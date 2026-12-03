@@ -37,7 +37,7 @@ if role == 'stop':
             platform_io.write_private_json(files / 'stop-snapshot', {
                 'pid': record['pid'], 'bundle': str(Path(lifecycle.__file__).resolve().parents[2]),
             })
-            if phase == 'stale':
+            if phase.startswith('stale'):
                 wait_until((files / 'send-stop').exists)
         return record
 
@@ -66,6 +66,14 @@ elif role == 'candidate':
     server._install_signal_handlers = pause_activation
     if phase in ('parent_before', 'parent_after'):
         lifecycle._await_publication = observe_after_parent_exit
+    if phase in ('stale_forced_exit', 'stale_force_kill', 'stale_new_record'):
+        def exit_before_clearing_record(*args):
+            (files / 'candidate-before-clear').touch()
+            if phase == 'stale_force_kill':
+                threading.Event().wait()
+            os._exit(23)
+
+        lifecycle.clear_server = exit_before_clearing_record
 else:
     root = os.environ['UI_FIXTURE_STOP_BUNDLE']
     memvane_execution_guard.installed_plugin_root = lambda *args: True
@@ -80,7 +88,7 @@ else:
 
     def pause_cutover(*args, **kwargs):
         (files / 'at-cutover').touch()
-        if phase in ('stale', 'parent_before'):
+        if phase.startswith('stale') or phase == 'parent_before':
             wait_until((files / 'allow-cutover').exists)
         publish(*args, **kwargs)
         (files / 'published').touch()
@@ -96,6 +104,16 @@ else:
     lifecycle._publish_candidate = pause_cutover
     if phase == 'parent_after':
         lifecycle.write_server = pause_after_replace
+    if phase in ('stale_force_kill', 'stale_new_record'):
+        stop_candidate = lifecycle._stop_candidate
+
+        def pause_after_reap(child):
+            stop_candidate(child)
+            platform_io.write_private_json(files / 'candidate-reaped', {'returncode': child.returncode})
+            if phase == 'stale_new_record':
+                wait_until((files / 'continue-cleanup').exists)
+
+        lifecycle._stop_candidate = pause_after_reap
 """
 
 
@@ -119,18 +137,22 @@ class StopDuringUpgradeTests(FixtureCase):
     def _wait_for_marker(self, files, name):
         return wait_until(lambda: platform_io.read_private_json(files / name))
 
-    def _stop_job(self, cli, env, files, phase, predecessor):
+    def _stop_job(self, cli, env, files, phase, predecessor, replace=None):
         cli_env = dict(env, PYTHONPATH=os.pathsep.join((str(files), str(cli), str(ROOT))))
         with subprocess.Popen(self._command(cli, 'stop'), env=cli_env, cwd=self.tmp,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as command:
             try:
                 snapshot = self._wait_for_marker(files, 'stop-snapshot')
                 self.assertEqual(Path(snapshot['bundle']), cli.resolve())
-                if phase == 'stale':
+                if phase.startswith('stale'):
                     self.assertEqual(snapshot['pid'], predecessor['pid'])
                     (files / 'allow-cutover').touch()
                     wait_until((files / 'published').exists)
                     (files / 'send-stop').touch()
+                if replace is not None:
+                    wait_until((files / 'candidate-reaped').exists)
+                    replace()
+                    (files / 'continue-cleanup').touch()
                 _out, _err = command.communicate(timeout=scaled(20))
             finally:
                 if command.poll() is None:
@@ -171,6 +193,16 @@ class StopDuringUpgradeTests(FixtureCase):
         # Match normal process reaping while the CLI polls the predecessor PID.
         reaper = threading.Thread(target=old.wait, daemon=True)
         reaper.start()
+        replacement = replacement_record = None
+
+        def start_replacement():
+            nonlocal replacement, replacement_record
+            replacement = subprocess.Popen(self._command(ROOT, 'serve', '--read-only'), cwd=self.tmp,
+                                           env=dict(os.environ, PYTHONPATH=str(ROOT)),
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            replacement_record = wait_until(lambda: lifecycle.running(self.home)[0])
+            self.assertEqual(replacement_record['pid'], replacement.pid)
+
         with ThreadPoolExecutor(max_workers=1) as workers:
             try:
                 predecessor = wait_until(lambda: lifecycle.running(self.home)[0])
@@ -183,7 +215,7 @@ class StopDuringUpgradeTests(FixtureCase):
                 cookie = headers['set-cookie'][0].split(';', 1)[0]
                 platform_io.write_private_json(files / 'cookie.json', {'cookie': cookie})
                 upgraded = workers.submit(self._upgrade_call, predecessor, cookie)
-                if phase in ('stale', 'parent_before'):
+                if phase.startswith('stale') or phase == 'parent_before':
                     wait_until((files / 'at-cutover').exists)
                 elif phase in ('published', 'parent_after'):
                     wait_until((files / 'published').exists)
@@ -201,18 +233,32 @@ class StopDuringUpgradeTests(FixtureCase):
                     return
                 if phase != 'published':
                     self.assertEqual(self._browser_request(candidate, 'GET', '/api/session', cookie=cookie)[0], 401)
-                snapshot, code, result = self._stop_job(cli, env, files, phase, predecessor)
+                replace = start_replacement if phase == 'stale_new_record' else None
+                snapshot, code, result = self._stop_job(cli, env, files, phase, predecessor, replace)
                 self.assertEqual((code, result), (0, {'stopped': True, 'how': 'shutdown'}))
                 self.assertEqual(snapshot, candidate['pid'] if phase == 'published' else old.pid)
                 self.assertFalse(platform_io.pid_alive(old.pid))
                 self.assertFalse(platform_io.pid_alive(candidate['pid']))
-                self.assertIsNone(lifecycle.read_server(self.home))
+                if phase in ('stale_forced_exit', 'stale_force_kill', 'stale_new_record'):
+                    self.assertTrue((files / 'candidate-before-clear').exists())
+                if phase == 'stale_force_kill':
+                    self.assertEqual(self._wait_for_marker(files, 'candidate-reaped')['returncode'], -signal.SIGKILL)
+                record = lifecycle.read_server(self.home)
+                if replacement is None:
+                    self.assertIsNone(record and record['pid'], 'a stopped server left a published record')
+                else:
+                    self.assertIsNone(replacement.poll())
+                    self.assertTrue(record == replacement_record, 'replacement server record changed')
                 self.assertEqual(list(platform_io.ui_dir(self.home).glob('upgrade-*')), [])
                 (files / 'allow-retirement').touch()
                 upgraded.result(timeout=scaled(5))
             finally:
-                for marker in ('allow-ready', 'allow-cutover', 'allow-retirement', 'send-stop', 'observe-publication'):
+                for marker in ('allow-ready', 'allow-cutover', 'allow-retirement', 'send-stop',
+                               'observe-publication', 'continue-cleanup'):
                     (files / marker).touch()
+                if replacement is not None and replacement.poll() is None:
+                    replacement.terminate()
+                    replacement.wait(timeout=scaled(5))
                 known = platform_io.read_private_json(files / 'candidate')
                 for pid in (old.pid, known['pid'] if known else None):
                     if pid is not None and platform_io.is_ui_server(pid, str(ROOT)):
@@ -234,6 +280,17 @@ class StopDuringUpgradeTests(FixtureCase):
         for cli in (ROOT, old_bundle('v1.1.10')):
             with self.subTest(cli=cli.name):
                 self._exercise(cli, 'stale')
+
+    def test_old_snapshot_stop_clears_record_when_successor_exits_before_cleanup(self):
+        for cli in (ROOT, old_bundle('v1.1.10')):
+            with self.subTest(cli=cli.name):
+                self._exercise(cli, 'stale_forced_exit')
+
+    def test_old_snapshot_stop_preserves_record_of_a_newer_process(self):
+        self._exercise(ROOT, 'stale_new_record')
+
+    def test_old_snapshot_stop_clears_record_after_force_kill(self):
+        self._exercise(ROOT, 'stale_force_kill')
 
     def test_stop_of_new_snapshot_after_publication_retires_the_predecessor(self):
         for cli in (ROOT, old_bundle('v1.1.10')):

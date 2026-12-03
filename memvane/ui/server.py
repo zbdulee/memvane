@@ -76,6 +76,7 @@ class UiApp:
         self._upgraded_version = None
         self._upgrade_attempt = None
         self._upgrade_predecessor = None
+        self._upgrade_successor = None
         self.upgrade_activation = None
         self._lock = threading.Lock()
 

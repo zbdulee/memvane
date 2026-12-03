@@ -95,8 +95,10 @@ class ServerRecordTests(FixtureCase):
         path = memvane_paths.state_base(self.home) / 'ui' / 'server.json'
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         self.assertFalse(lifecycle.clear_server(nonce='other'))
+        self.assertFalse(lifecycle.clear_server(nonce='other', pid=os.getpid()))
+        self.assertFalse(lifecycle.clear_server(nonce='n' * 32, pid=os.getpid() + 1))
         self.assertTrue(path.exists())
-        self.assertTrue(lifecycle.clear_server(nonce='n' * 32))
+        self.assertTrue(lifecycle.clear_server(nonce='n' * 32, pid=os.getpid()))
         self.assertFalse(path.exists())
 
     def test_malformed_records_are_ignored_or_refused(self):
