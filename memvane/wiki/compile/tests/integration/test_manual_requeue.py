@@ -214,7 +214,6 @@ class ManualRequeue(FixtureCase):
         self.drain_with(INCONCLUSIVE)
         off = {**self.config, 'compile': {**self.config['compile'], 'verify': {'enabled': False}}}
         self.assertEqual(verify.enqueue_manual_review(self.root, off, REL)['reason'], 'verify_disabled')
-        self.assertEqual(self.review()['status'], 'rejected') if False else None
         self.assertEqual(verify.enqueue_manual_review(self.root, self.config, './' + REL)['reason'], 'card_not_found')
         with pipeline.open_pipeline(self.root) as store:
             store.append_jobs('verify', [{'ts': '2026-07-04T00:00:00Z', 'kind': 'review',
@@ -250,3 +249,13 @@ class ManualRequeue(FixtureCase):
         self.assertTrue(processed)
         self.assertFalse(preserve)
         self.assertEqual(len(fake.calls), 1)
+
+    def test_manual_actions_succeed_under_symlinked_ancestor_root(self):
+        alias = self.home / 'alias'
+        alias.symlink_to(self.root.parent)
+        aliased_root = alias / self.root.name
+        self.drain_with(INCONCLUSIVE)
+        queued = verify.enqueue_manual_review(aliased_root, self.config, REL)
+        self.assertEqual(queued['status'], 'queued')
+        recompiled = verify.enqueue_manual_recompile(aliased_root, self.config, REL)
+        self.assertEqual(recompiled['status'], 'queued')

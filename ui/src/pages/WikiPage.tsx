@@ -399,8 +399,11 @@ function useReloadableLoad<T>(
   const [state, setState] = useState<Load<T>>({state: 'idle'});
   const reqRef = useRef(0);
   const keyRef = useRef<string | null>(null);
+  const fetcherRef = useRef(fetcher);
+  fetcherRef.current = fetcher;
   useEffect(() => {
     if (key === null) {
+      reqRef.current += 1;
       keyRef.current = null;
       setState({state: 'idle'});
       return;
@@ -410,7 +413,7 @@ function useReloadableLoad<T>(
       keyRef.current = key;
       setState({state: 'loading'});
     }
-    fetcher().then(
+    fetcherRef.current().then(
       data => {
         if (request === reqRef.current) setState({state: 'loaded', data});
       },
@@ -418,8 +421,9 @@ function useReloadableLoad<T>(
         if (request === reqRef.current) setState({state: 'failed', message: failure(error)});
       },
     );
-    // `fetcher` intentionally reflects `key` and `reloadTick`.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => {
+      reqRef.current += 1;
+    };
   }, [key, reloadTick]);
   return state;
 }

@@ -182,7 +182,8 @@ def _machine_generated(text: str) -> tuple[list, str] | None:
 
 
 def _fresh(root: Path, config: dict, revisions: list) -> bool:
-    state = yaml_scalars.check_card({'sourceRevisions': revisions}, root, yaml_scalars.allow_roots_of(config))
+    state = yaml_scalars.check_card(
+        {'sourceRevisions': revisions}, Path(root).resolve(), yaml_scalars.allow_roots_of(config))
     return state.get('state') == wiki_markers.FRESH
 
 
@@ -255,13 +256,14 @@ def reload_payloads(root: Path, config: dict) -> tuple[list[dict], dict]:
     settles, then leaves a None-engine card alone as ``engineUnknown``.
     """
     root = Path(root)
+    root_resolved = root.resolve()
     wiki = _wiki_dir(root, config)
     resolvable = _resolvable(config)
     by_target, every = _engines(root)
     project_engine = next(iter(every)) if len(every) == 1 else None
     payloads, counts = [], {'cards': 0, 'stale': 0}
     for path in sorted(wiki.rglob('*.md')):
-        rel = path.relative_to(root).as_posix()
+        rel = path.relative_to(root_resolved).as_posix()
         card = _card_at(root, wiki, rel)
         owned = _machine_generated(card[1]) if card is not None else None
         if owned is None:
@@ -415,11 +417,11 @@ def _first_source(root: Path, config: dict, revisions: list):
     root_resolved = Path(root).resolve()
     reasons, found = [], []
     for index, revision in enumerate(revisions):
-        resolved, why = yaml_scalars.resolve_existing_source(revision['path'], root, allow)
+        resolved, why = yaml_scalars.resolve_existing_source(revision['path'], root_resolved, allow)
         if resolved is None:
             reasons.append(why)
             continue
-        state = yaml_scalars.check_card({'sourceRevisions': [revision]}, root, allow).get('state')
+        state = yaml_scalars.check_card({'sourceRevisions': [revision]}, root_resolved, allow).get('state')
         found.append((*_source_priority(root_resolved, resolved, state == wiki_markers.STALE),
                       index, resolved, revision))
     if found:
@@ -498,9 +500,6 @@ def enqueue_manual_recompile(root: Path, config: dict, target_rel: str) -> dict:
 # | 1.x ``verify-queue.jsonl`` while a 1.x cutover waits | (not consulted)                         | its non-empty lines     |
 # | the same project after the cutover                   | (not consulted)                         | 0                       |
 # | queue file a symlink, not a regular file, or absent  | (not consulted)                         | 0                       |
-_V1_VERIFY_QUEUE = '.memvane/compile/verify-queue.jsonl'
-
-
 def latest_verify_outcomes(project_root) -> dict:
     """Read-only ``{target_path: outcome}`` of each card's newest ``verify_log`` row and verify job.
 
@@ -520,7 +519,7 @@ def latest_verify_outcomes(project_root) -> dict:
                     logs[payload['targetPath']] = payload
             jobs = store.latest_verify_job_states()
     except (OSError, ValueError, RuntimeError, sqlite3.Error):
-        return {}  # PipelineError is a RuntimeError: a foreign or symlinked ledger reads as empty.
+        return {}  # PipelineError is a ValueError: a foreign or symlinked ledger reads as empty.
     outcomes = {}
     for target in {*logs, *jobs}:
         log, job = logs.get(target, {}), jobs.get(target, {})
