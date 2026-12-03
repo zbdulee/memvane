@@ -1,4 +1,4 @@
-"""Read-only ledger views for the dashboard: ``latest_verify_outcomes`` and ``v1_pending_verify_count``.
+"""Read-only ledger views for the dashboard: ``verify.api.latest_verify_outcomes`` and ``verify.api.v1_pending_verify_count``.
 
 State table (every cell: zero paid calls, zero files created, ledger bytes unchanged):
 
@@ -70,42 +70,42 @@ class VerifyOutcomes(FixtureCase):
     def test_an_absent_or_unreadable_ledger_is_empty_and_creates_nothing(self):
         self.project = make_project(self.home, git=False, dirname='project-empty')
         root = self.project.root.resolve()
-        self.assertEqual(pipeline.latest_verify_outcomes(root), {})
+        self.assertEqual(verify.latest_verify_outcomes(root), {})
         self.assertFalse((root / '.memvane/compile').exists())
         compile_dir = root / '.memvane/compile'
         compile_dir.mkdir(parents=True)
         (compile_dir / 'wiki-pipeline.sqlite3').write_bytes(b'not a database' * 100)
-        self.assertEqual(pipeline.latest_verify_outcomes(root), {})
-        self.assertEqual(pipeline.v1_pending_verify_count(root), 0)
+        self.assertEqual(verify.latest_verify_outcomes(root), {})
+        self.assertEqual(verify.v1_pending_verify_count(root), 0)
 
     def test_an_empty_ledger_is_empty(self):
         self.project_with_card('alpha')
         with pipeline.open_pipeline(self.root) as store:
             store._conn.execute('DELETE FROM verify_jobs')
             store._conn.commit()
-        self.assertEqual(pipeline.latest_verify_outcomes(self.root), {})
+        self.assertEqual(verify.latest_verify_outcomes(self.root), {})
 
     def test_a_queued_row_without_a_verdict_reports_the_job_only(self):
         target = self.project_with_card('alpha')
-        self.assertEqual(pipeline.latest_verify_outcomes(self.root), {target: {
+        self.assertEqual(verify.latest_verify_outcomes(self.root), {target: {
             'verdict': None, 'result': None, 'reasons': [], 'engine': None, 'ts': None,
             'jobState': 'queued', 'jobReason': None}})
 
     def test_the_latest_log_row_and_latest_job_of_each_target_win(self):
         target = self.project_with_card('alpha')
         self.drain(INCONCLUSIVE)
-        first = pipeline.latest_verify_outcomes(self.root)[target]
+        first = verify.latest_verify_outcomes(self.root)[target]
         self.assertEqual((first['verdict'], first['result'], first['reasons'], first['engine'],
                           first['jobState'], first['jobReason']),
                          ('inconclusive', 'inconclusive', ['paraphrase not quoted'], 'claude', 'done', 'kept'))
         self.assertIsInstance(first['ts'], str)
         manual = verify.enqueue_manual_review(self.root, self.config, target)
         self.assertEqual(manual['status'], 'queued')
-        queued = pipeline.latest_verify_outcomes(self.root)[target]
+        queued = verify.latest_verify_outcomes(self.root)[target]
         # The new job is queued; the log still shows the previous verdict until it runs.
         self.assertEqual((queued['jobState'], queued['verdict']), ('queued', 'inconclusive'))
         self.drain(PASS)
-        final = pipeline.latest_verify_outcomes(self.root)[target]
+        final = verify.latest_verify_outcomes(self.root)[target]
         self.assertEqual((final['verdict'], final['result'], final['jobState'], final['jobReason']),
                          ('pass', 'verified', 'done', 'verified'))
         self.assertEqual(final['engine'], 'claude')
@@ -115,10 +115,10 @@ class VerifyOutcomes(FixtureCase):
         self.drain(INCONCLUSIVE)
         db = self.root / '.memvane/compile/wiki-pipeline.sqlite3'
         before = {p.name: p.read_bytes() for p in db.parent.iterdir() if p.name.startswith(db.name)}
-        pipeline.latest_verify_outcomes(self.root)
+        verify.latest_verify_outcomes(self.root)
         after = {p.name: p.read_bytes() for p in db.parent.iterdir() if p.name.startswith(db.name)}
         self.assertEqual(after.get(db.name), before.get(db.name))
-        self.assertIn(target, pipeline.latest_verify_outcomes(self.root))
+        self.assertIn(target, verify.latest_verify_outcomes(self.root))
 
     # -- v1_pending_verify_count -----------------------------------------------------------------
     def v1_project(self, tag='v1.1.0'):
@@ -138,14 +138,14 @@ class VerifyOutcomes(FixtureCase):
         rows = self.v1_project()
         self.assertEqual(len(rows), 5)
         self.assertTrue(pipeline.needs_v1_migration(self.root))
-        self.assertEqual(pipeline.v1_pending_verify_count(self.root), 5)
+        self.assertEqual(verify.v1_pending_verify_count(self.root), 5)
         queue = self.root / '.memvane/compile/verify-queue.jsonl'
         with queue.open('a', encoding='utf-8') as handle:
             handle.write('\n   \n')
-        self.assertEqual(pipeline.v1_pending_verify_count(self.root), 5)
+        self.assertEqual(verify.v1_pending_verify_count(self.root), 5)
         pipeline.migrate_from_v1(self.root, wiki_root=self.root / '.memvane/wiki')
         self.assertFalse(pipeline.needs_v1_migration(self.root))
-        self.assertEqual(pipeline.v1_pending_verify_count(self.root), 0)
+        self.assertEqual(verify.v1_pending_verify_count(self.root), 0)
 
     def test_a_queue_that_is_a_link_or_empty_counts_zero(self):
         self.v1_project()
@@ -154,13 +154,13 @@ class VerifyOutcomes(FixtureCase):
         queue.rename(real)
         queue.symlink_to(real)
         self.assertTrue(pipeline.needs_v1_migration(self.root))
-        self.assertEqual(pipeline.v1_pending_verify_count(self.root), 0)
+        self.assertEqual(verify.v1_pending_verify_count(self.root), 0)
         queue.unlink()
         queue.write_text('', encoding='utf-8')
         real.unlink()
-        self.assertEqual(pipeline.v1_pending_verify_count(self.root), 0)
+        self.assertEqual(verify.v1_pending_verify_count(self.root), 0)
 
     def test_a_project_without_1x_state_counts_zero(self):
         self.project_with_card('alpha')
         self.assertFalse(pipeline.needs_v1_migration(self.root))
-        self.assertEqual(pipeline.v1_pending_verify_count(self.root), 0)
+        self.assertEqual(verify.v1_pending_verify_count(self.root), 0)

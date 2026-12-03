@@ -40,6 +40,12 @@
 - `enqueue_manual_review(root, config, target_rel, *, engine=None)`: 기계 소유 `status: generated`·fresh 카드에 `kind: review` 행(`expectedTargetHash`=live SHA, `trigger: manual_reverify`)을 넣는다. 이전 `done/kept`(`inconclusive`·`fail`)나 Git checkout이 만든 `done/verified` 행은 막지 않는다. 열린(`queued`·`claimed`) 행 검사와 삽입은 한 트랜잭션이다. 거절 사유: `card_not_found`·`not_machine_generated`·`not_generated`·`source_stale`·`already_queued`·`engine_unknown`(`engine`은 생산 엔진: 지정값, 없으면 그 카드의 최근 verify 행, 없으면 프로젝트의 유일한 엔진).
 - `enqueue_manual_recompile(root, config, target_rel)`: 카드가 인용한 원문 중 처음으로 남아 있는 것에 `forceRecompile` compile 행(`trigger: manual_recompile`)을 넣는다. 원문이 바뀐 카드도 받는다(재컴파일의 목적). 거절 사유: 카드 쪽 세 가지, `source_deleted`(인용 원문이 전부 없음), `source_unavailable`, `source_not_eligible`, `already_queued`(그 원문의 열린 compile 행).
 
+## 읽기 전용 조회
+
+- `api.latest_verify_outcomes(project_root)`: 카드 경로마다 최신 `verify_log`와 최신 `verify_jobs` 행을 합쳐 `{target_path: {verdict, result, reasons, engine, ts, jobState, jobReason}}`로 돌려준다(없는 필드는 `None`, `reasons`는 `[]`). 원장이 없거나 읽을 수 없으면 `{}`이고 파일을 만들지 않는다.
+- `api.v1_pending_verify_count(project_root)`: `needs_v1_migration`이 참인 동안 1.x `.memvane/compile/verify-queue.jsonl`의 비지 않은 줄 수를, 아니면 0을 돌려준다(링크·일반 파일이 아닌 경로는 0).
+- 둘 다 표시용이다. 어떤 생성·삭제·재개 판정도 읽지 않는다. 상태 조합표는 `review_queue.py` 읽기 전용 조회 절에 있다.
+
 ## 예산과 엔진
 
 - per-run 예산은 `max(verify.maxPerRun, min(그 run이 만든 카드 수, VERIFY_PRODUCED_HARD_CAP))`다. 생산량은 모델 출력에서 나오므로 상한(30)을 씌운다. worker는 개수가 아니라 경로 목록(`produced_targets`)을 넘기고, verify는 그 카드를 먼저 처리한다. 생산이 없는 run에서는 예산이 커지지 않는다.

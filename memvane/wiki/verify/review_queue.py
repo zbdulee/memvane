@@ -9,8 +9,10 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 import hashlib
+import os
 from pathlib import Path
 import sqlite3
+import stat
 
 from memvane.kernel.paths import now_iso as _now_iso
 from memvane.settings import types as settings_types
@@ -453,3 +455,70 @@ def enqueue_manual_recompile(root: Path, config: dict, target_rel: str) -> dict:
         return _manual_result('rejected', target_rel, engine, 'ledger_unavailable')
     return _manual_result('queued' if queued else 'rejected', target_rel, engine,
                           None if queued else 'already_queued')
+
+
+# -- read-only views for the dashboard / CLI ---------------------------------------------------
+# Shown, never judged: no generation, deletion or resume decision reads these. State table
+# (zero paid calls, zero files created, ledger bytes unchanged):
+#
+# | ledger / project                                     | latest_verify_outcomes                  | v1_pending_verify_count |
+# |------------------------------------------------------|-----------------------------------------|-------------------------|
+# | no ``.memvane`` directory, no database               | {}, no file created                     | 0                       |
+# | foreign file where the database belongs              | {}                                      | 0                       |
+# | database, no rows                                    | {}                                      | 0                       |
+# | verify row queued, no log row                        | verdict/result None, jobState queued    | -                       |
+# | verify log row, no job row                           | log fields, jobState None               | -                       |
+# | two log rows / two job rows of a target              | the newest of each                      | -                       |
+# | 1.x ``verify-queue.jsonl`` while a 1.x cutover waits | (not consulted)                         | its non-empty lines     |
+# | the same project after the cutover                   | (not consulted)                         | 0                       |
+# | queue file a symlink, not a regular file, or absent  | (not consulted)                         | 0                       |
+_V1_VERIFY_QUEUE = '.memvane/compile/verify-queue.jsonl'
+
+
+def latest_verify_outcomes(project_root) -> dict:
+    """Read-only ``{target_path: outcome}`` of each card's newest ``verify_log`` row and verify job.
+
+    ``outcome`` is ``{'verdict', 'result', 'reasons', 'engine', 'ts', 'jobState', 'jobReason'}``;
+    a field the log or job lacks is ``None`` (``reasons``: ``[]``). An absent, foreign or unreadable
+    ledger is ``{}`` and nothing is created.
+    """
+    from memvane.wiki.pipeline import api as pipeline
+    try:
+        if not pipeline.pipeline_db_path(project_root).exists():
+            return {}
+        logs = {}
+        for payload in pipeline.log_rows(project_root, 'verify_log'):  # write order: the newest wins
+            if isinstance(payload, dict) and isinstance(payload.get('targetPath'), str):
+                logs[payload['targetPath']] = payload
+        jobs = {}
+        with pipeline.open_pipeline(project_root, readonly=True) as store:
+            for row in store.queued_jobs('verify', states=('queued', 'claimed', 'done', 'dropped')):
+                reason = (store.verify_job(row['jobId']) or {}).get('reason')  # queue order: newest last
+                jobs[row['payload'].get('targetPath')] = {'state': row['state'], 'reason': reason}
+    except (OSError, ValueError, RuntimeError, sqlite3.Error):
+        return {}  # PipelineError is a RuntimeError: a foreign or symlinked ledger reads as empty.
+    outcomes = {}
+    for target in {*logs, *jobs}:
+        log, job = logs.get(target, {}), jobs.get(target, {})
+        reasons = log.get('reasons')
+        outcomes[target] = {
+            'verdict': log.get('verdict'), 'result': log.get('result'),
+            'reasons': reasons if isinstance(reasons, list) else [],
+            'engine': log.get('engine'), 'ts': log.get('ts'),
+            'jobState': job.get('state'), 'jobReason': job.get('reason')}
+    return outcomes
+
+
+def v1_pending_verify_count(project_root) -> int:
+    """Non-empty lines of the 1.x ``verify-queue.jsonl`` while a 1.x cutover is pending, else 0."""
+    from memvane.wiki.pipeline import api as pipeline
+    try:
+        if not pipeline.needs_v1_migration(project_root):
+            return 0
+        flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0)
+        with os.fdopen(os.open(Path(project_root) / _V1_VERIFY_QUEUE, flags), 'rb') as reader:
+            if not stat.S_ISREG(os.fstat(reader.fileno()).st_mode):
+                return 0
+            return sum(1 for line in reader if line.strip())
+    except (OSError, ValueError, RuntimeError, sqlite3.Error):
+        return 0
