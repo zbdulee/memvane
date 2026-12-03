@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[4]
 # The child uses the normal launch code and session exchange. Record only whether
 # the browser received a cookie, never the code or either server's secrets.
 OPENER_FIXTURE = """
+from contextlib import contextmanager
 import json
 from http.client import HTTPConnection, HTTPException
 import os
@@ -143,6 +144,35 @@ if mode == 'activation_failed':
         os._exit(23)
 
     server._install_signal_handlers = crash_before_ready
+if mode == 'publication_expiry':
+    make_server = server.make_server
+    await_publication = lifecycle._await_publication
+    server_lock = platform_io.server_lock
+
+    def clock():
+        if (files / 'expire-publication').exists():
+            expire_handoff()
+        return time.monotonic() + elapsed
+
+    def observe_wait(*args):
+        try:
+            return await_publication(*args)
+        except lifecycle.LifecycleError:
+            (files / 'withdrawn').touch()
+            raise
+
+    @contextmanager
+    def observe_lock(path, **kwargs):
+        try:
+            with server_lock(path, **kwargs):
+                yield
+        except TimeoutError:
+            (files / 'publication-lock-busy').touch()
+            raise
+
+    server.make_server = lambda **kwargs: make_server(clock=clock, **kwargs)
+    lifecycle._await_publication = observe_wait
+    platform_io.server_lock = observe_lock
 """
 
 
@@ -279,6 +309,74 @@ class UpgradeHandoverTests(FixtureCase):
         self.assertEqual(self.request('GET', '/api/session', cookie=self.cookie)[0], 200)
         self.assertFalse(self.app.stopping.is_set())
         self.assertIsNotNone(self.children[-1].poll())
+
+    def _advance_candidate_deadline(self):
+        (self.opener_files / 'expire-publication').touch()
+        wait_until(lambda: any((self.opener_files / marker).exists()
+                               for marker in ('withdrawn', 'publication-lock-busy')))
+
+    def _assert_delayed_publication(self, boundary):
+        original = lifecycle.read_server(self.home)
+        self.mode = 'publication_expiry'
+        probe = lifecycle.probe
+        replace = os.replace
+        primary_path = lifecycle.server_path(self.home)
+
+        def probe_boundary(record, **kwargs):
+            status = probe(record, **kwargs)
+            if boundary == 'readiness' and status and status.get('upgradeReady'):
+                self._advance_candidate_deadline()
+            return status
+
+        def replace_boundary(source, dest, **kwargs):
+            if boundary == 'replace' and dest == primary_path:
+                self._advance_candidate_deadline()
+            return replace(source, dest, **kwargs)
+
+        with mock.patch('memvane.kernel.memvane_execution_guard.installed_plugin_root', return_value=True), \
+                mock.patch.object(platform_io, 'browser_blocker', return_value=None), \
+                mock.patch.object(lifecycle, 'probe', side_effect=probe_boundary), \
+                mock.patch.object(os, 'replace', side_effect=replace_boundary) as writes:
+            self.assertEqual(self.click()[0], 200)
+        self.assertFalse((self.opener_files / 'withdrawn').exists(), 'candidate withdrew during a locked publication')
+        self.assertTrue((self.opener_files / 'publication-lock-busy').exists())
+        self.assertEqual(sum(call.args[1] == primary_path for call in writes.call_args_list), 1)
+        result = self.opener_files / 'publication_expiry-confirmation'
+        wait_until(result.exists)
+        browser = platform_io.read_private_json(result)
+        self.assertEqual((browser['confirmation'], browser['confirmation_cookie'], browser['reconnect']), (200, False, 200))
+        candidate, status = lifecycle.running(self.home)
+        self.assertEqual(candidate['pid'], self.children[-1].pid)
+        self.assertNotEqual(candidate['pid'], original['pid'])
+        self.assertTrue(status['explicitReadOnly'])
+
+    def test_candidate_expiry_after_readiness_response_honors_publication(self):
+        self._assert_delayed_publication('readiness')
+
+    def test_candidate_expiry_after_fsync_honors_the_single_replace(self):
+        self._assert_delayed_publication('replace')
+
+    def test_candidate_can_withdraw_after_ready_before_publication_lock(self):
+        original = lifecycle.read_server(self.home)
+        self.mode = 'publication_expiry'
+        server_lock = platform_io.server_lock
+
+        @contextmanager
+        def expire_before_lock(path, **kwargs):
+            self._advance_candidate_deadline()
+            with server_lock(path, **kwargs):
+                yield
+
+        with mock.patch('memvane.kernel.memvane_execution_guard.installed_plugin_root', return_value=True), \
+                mock.patch.object(platform_io, 'browser_blocker', return_value=None), \
+                mock.patch.object(platform_io, 'server_lock', side_effect=expire_before_lock), \
+                mock.patch.object(lifecycle, 'write_server', wraps=lifecycle.write_server) as write:
+            self.assertEqual(self.click()[0], 409)
+            write.assert_not_called()
+        self.assertTrue((self.opener_files / 'withdrawn').exists())
+        self.assertEqual(lifecycle.read_server(self.home), original)
+        self.assertEqual(self.request('GET', '/api/session', cookie=self.cookie)[0], 200)
+        self.assertFalse(self.app.stopping.is_set())
 
     def test_failures_keep_the_live_cookie_then_concurrent_retry_promotes_once(self):
         original = lifecycle.read_server(self.home)

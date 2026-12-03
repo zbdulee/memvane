@@ -449,7 +449,8 @@ class Handler(BaseHTTPRequestHandler):
     def _confirm_handoff(self, handoff, proof):
         if not handoff.confirm(self.headers.get('Cookie'), proof, self.app.sessions):
             return self._error(403, 'ui_upgrade_browser_mismatch')
-        if not handoff.published.wait(handoff.remaining()) or self.app.stopping.is_set():
+        handoff.published.wait()
+        if self.app.stopping.is_set():
             return self._error(503, 'ui_upgrade_handoff_failed')
         return self._json(200, {'ok': True})
 

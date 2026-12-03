@@ -263,13 +263,27 @@ def _upgrade_stage_path(directory, home):
     return stage, previous
 
 
-def _await_publication(home, record, handoff):
-    while True:
-        if read_server(home) == record:
+def _await_publication(app, record, handoff):
+    predecessor_pid = app._upgrade_predecessor['pid']
+    while not app.stopping.is_set():
+        parent_alive = os.getppid() == predecessor_pid
+        if read_server(app.home) == record:
             return
+        if not parent_alive:
+            # Reparenting precedes the read above, so the only publisher can no longer write.
+            break
         if not handoff.remaining():
-            raise LifecycleError('ui_upgrade_handoff_failed')
-        time.sleep(0.05)
+            try:
+                with platform_io.server_lock(lock_path(app.home), wait_seconds=0):
+                    if read_server(app.home) == record:
+                        return
+                    app.request_stop('user_stop')
+                    break
+            except TimeoutError:
+                # A publisher already holding the lock may still commit the matching record.
+                pass
+        app.stopping.wait(0.05)
+    raise LifecycleError('ui_upgrade_handoff_failed')
 
 
 def _upgrade_browser(stage):
@@ -303,14 +317,19 @@ def serve_upgrade(directory, *, target=None, tab='overview', read_only=False, ho
     app.upgrade_activation = handoff
     listener = threading.Thread(target=httpd.serve_forever, daemon=True)
     listener.start()
+
+    def tick_when_published():
+        handoff.published.wait()
+        app.run_ticks()
+
     try:
         _connect_candidate(app, opener, target=target, tab=tab, host=browser['host'])
         server._install_signal_handlers(app)
-        threading.Thread(target=app.run_ticks, daemon=True).start()
+        threading.Thread(target=tick_when_published, daemon=True).start()
         app._upgrade_predecessor = predecessor
         record = app.record()
         platform_io.write_private_json(stage / SERVER_FILE, record)
-        _await_publication(home, record, handoff)
+        _await_publication(app, record, handoff)
         app.upgrade_activation = None
         handoff.published.set()
         listener.join()

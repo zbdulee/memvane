@@ -45,6 +45,7 @@ if role == 'stop':
 elif role == 'candidate':
     signal_handlers = server._install_signal_handlers
     make_server = server.make_server
+    await_publication = lifecycle._await_publication
 
     def expose_candidate(**kwargs):
         httpd, app = make_server(**kwargs)
@@ -57,13 +58,20 @@ elif role == 'candidate':
             wait_until((files / 'allow-ready').exists)
         signal_handlers(app)
 
+    def observe_after_parent_exit(*args):
+        wait_until((files / 'observe-publication').exists)
+        return await_publication(*args)
+
     server.make_server = expose_candidate
     server._install_signal_handlers = pause_activation
+    if phase in ('parent_before', 'parent_after'):
+        lifecycle._await_publication = observe_after_parent_exit
 else:
     root = os.environ['UI_FIXTURE_STOP_BUNDLE']
     memvane_execution_guard.installed_plugin_root = lambda *args: True
     make_server = server.make_server
     publish = lifecycle._publish_candidate
+    write_server = lifecycle.write_server
 
     def make_predecessor(**kwargs):
         httpd, app = make_server(bundle_probe=lambda: {'root': root, 'version': lifecycle.bundle_version()}, **kwargs)
@@ -72,14 +80,22 @@ else:
 
     def pause_cutover(*args, **kwargs):
         (files / 'at-cutover').touch()
-        if phase == 'stale':
+        if phase in ('stale', 'parent_before'):
             wait_until((files / 'allow-cutover').exists)
         publish(*args, **kwargs)
         (files / 'published').touch()
         wait_until((files / 'allow-retirement').exists)
 
+    def pause_after_replace(record, home=None):
+        write_server(record, home)
+        if record['pid'] != os.getpid():
+            (files / 'published').touch()
+            wait_until((files / 'allow-retirement').exists)
+
     server.make_server = make_predecessor
     lifecycle._publish_candidate = pause_cutover
+    if phase == 'parent_after':
+        lifecycle.write_server = pause_after_replace
 """
 
 
@@ -122,6 +138,27 @@ class StopDuringUpgradeTests(FixtureCase):
                     command.wait(timeout=scaled(5))
         return snapshot['pid'], command.returncode, json.loads(_out)
 
+    def _assert_orphan_resolves(self, files, phase, old, reaper, predecessor, candidate, cookie):
+        primary = lifecycle.read_server(self.home)
+        expected_pid = candidate['pid'] if phase == 'parent_after' else old.pid
+        self.assertEqual(primary['pid'], expected_pid)
+        old.kill()
+        reaper.join(timeout=scaled(5))
+        self.assertFalse(reaper.is_alive())
+
+        # The orphan must resolve the dead owner's record even if an unrelated reader now holds the lock.
+        with platform_io.server_lock(lifecycle.lock_path(self.home)):
+            (files / 'observe-publication').touch()
+            if phase == 'parent_before':
+                wait_until(lambda: not platform_io.pid_alive(candidate['pid']))
+                self.assertEqual(lifecycle.read_server(self.home), predecessor)
+                return
+            result = self._wait_for_marker(files, 'stop_race-confirmation')
+            self.assertEqual((result['confirmation'], result['confirmation_cookie'], result['reconnect']), (200, False, 200))
+            self.assertEqual(self._browser_request(candidate, 'GET', '/api/session', cookie=cookie)[0], 200)
+            self.assertTrue(platform_io.pid_alive(candidate['pid']))
+            self.assertEqual(lifecycle.read_server(self.home), primary)
+
     def _exercise(self, cli, phase):
         files = self.tmp / (cli.name + '-' + phase)
         files.mkdir()
@@ -146,9 +183,9 @@ class StopDuringUpgradeTests(FixtureCase):
                 cookie = headers['set-cookie'][0].split(';', 1)[0]
                 platform_io.write_private_json(files / 'cookie.json', {'cookie': cookie})
                 upgraded = workers.submit(self._upgrade_call, predecessor, cookie)
-                if phase == 'stale':
+                if phase in ('stale', 'parent_before'):
                     wait_until((files / 'at-cutover').exists)
-                elif phase == 'published':
+                elif phase in ('published', 'parent_after'):
                     wait_until((files / 'published').exists)
                 else:
                     wait_until((files / 'at-ready').exists)
@@ -158,6 +195,10 @@ class StopDuringUpgradeTests(FixtureCase):
                 code, _, result = self._browser_request(predecessor, 'GET', '/api/session', cookie=cookie)
                 self.assertEqual(code, 200)
                 self.assertTrue(json.loads(result)['readOnly'])
+                if phase in ('parent_before', 'parent_after'):
+                    self._assert_orphan_resolves(files, phase, old, reaper, predecessor, candidate, cookie)
+                    upgraded.result(timeout=scaled(5))
+                    return
                 if phase != 'published':
                     self.assertEqual(self._browser_request(candidate, 'GET', '/api/session', cookie=cookie)[0], 401)
                 snapshot, code, result = self._stop_job(cli, env, files, phase, predecessor)
@@ -170,7 +211,7 @@ class StopDuringUpgradeTests(FixtureCase):
                 (files / 'allow-retirement').touch()
                 upgraded.result(timeout=scaled(5))
             finally:
-                for marker in ('allow-ready', 'allow-cutover', 'allow-retirement', 'send-stop'):
+                for marker in ('allow-ready', 'allow-cutover', 'allow-retirement', 'send-stop', 'observe-publication'):
                     (files / marker).touch()
                 known = platform_io.read_private_json(files / 'candidate')
                 for pid in (old.pid, known['pid'] if known else None):
@@ -198,3 +239,9 @@ class StopDuringUpgradeTests(FixtureCase):
         for cli in (ROOT, old_bundle('v1.1.10')):
             with self.subTest(cli=cli.name):
                 self._exercise(cli, 'published')
+
+    def test_parent_death_before_replace_withdraws_without_publishing(self):
+        self._exercise(ROOT, 'parent_before')
+
+    def test_parent_death_after_replace_preserves_live_publication(self):
+        self._exercise(ROOT, 'parent_after')
