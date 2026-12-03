@@ -193,12 +193,11 @@ def process_command(pid):
 
 
 def is_ui_server(pid, bundle_root):
-    """A live server or browser upgrade candidate from ``bundle_root``."""
+    """A live process that runs ``entry/run.py ui serve`` of ``bundle_root``."""
     command = process_command(pid)
     if not command or not isinstance(bundle_root, str):
         return False
-    entry = str(Path(bundle_root) / 'entry' / 'run.py')
-    return any(f'{entry} ui {args}' in command + ' ' for args in ('serve ', 'open --upgrade-stage '))
+    return ' ui serve' in command and str(Path(bundle_root) / 'entry' / 'run.py') in command
 
 
 def terminate(pid):

@@ -115,7 +115,7 @@ def spawn_upgrade(new_root, *, app, browser, cwd=None, tab='overview', spawn=Non
 
 
 def _upgrade_argv(root, stage, cwd, tab, read_only):
-    args = ['ui', 'open', '--upgrade-stage', stage, '--tab', tab if tab in TABS else 'overview']
+    args = ['ui', 'serve', '--upgrade-stage', stage, '--tab', tab if tab in TABS else 'overview']
     if isinstance(cwd, str) and os.path.isdir(cwd):
         args.extend(('--cwd', cwd))
     if read_only:
@@ -261,7 +261,6 @@ def serve_upgrade(directory, *, target=None, tab='overview', read_only=False, ho
         listener.join()
         httpd.server_close()
         clear_server(home, app.nonce)
-    return {'status': 'stopped', 'reason': app.stop_reason}
 
 
 def server_path(home=None, *, create=False):
