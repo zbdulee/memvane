@@ -11,7 +11,7 @@ from tests.support.case import require_fixture_env, scaled
 ROOT = Path(__file__).resolve().parents[3]
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=3)
 def old_bundle(tag):
     dest = Path(tempfile.mkdtemp(prefix=tag + '-', dir=require_fixture_env()))
     archive = subprocess.run(['git', 'archive', tag, 'memvane', 'entry', 'package.json',

@@ -1,4 +1,4 @@
-"""Mixed dashboard preference writes with the actual two released bundle versions."""
+"""Mixed dashboard preference writes with the three previous release bundles."""
 from __future__ import annotations
 
 import json
@@ -12,7 +12,7 @@ from memvane.ui import platform_io, preferences
 from memvane.ui.tests.tagged_bundles import old_bundle
 from tests.support.case import FixtureCase, scaled, wait_until
 
-TAGS = ('v1.1.9', 'v1.1.10')
+TAGS = ('v1.1.8', 'v1.1.9', 'v1.1.10')
 PAUSED_WRITER = """
 from pathlib import Path
 import sys
