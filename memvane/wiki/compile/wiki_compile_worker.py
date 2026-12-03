@@ -1011,11 +1011,15 @@ def _bind_candidate_source(candidate, job, target, observed, payload, extracted_
     }
 
 
+_EXCLUDED_REASONS = ('source_folder_excluded', 'target_source_folder_excluded')
+
+
 @dataclass
 class _RoundState:
     refresh_complete: bool
     failed_compile: bool = False
     secret_rejected: bool = False
+    excluded_rejected: bool = False
     accepted_candidate: bool = False
     capacity_wait: bool = False
     verify_targets: list[str] = field(default_factory=list)
@@ -1032,6 +1036,23 @@ def _refresh_matches(result, observed):
     )
 
 
+def _account_permanent_rejection(state, result, action):
+    """Record a writer rejection that the same answer cannot fix; True when it was one."""
+    if action != 'rejected' or not isinstance(result, dict):
+        return False
+    if isinstance(result.get('findings'), list) and 'secret_like' in result['findings']:
+        # Reusing the same rejected answer cannot fix it.
+        state.secret_rejected = True
+    elif result.get('reason') in _EXCLUDED_REASONS:
+        # skipPaths excludes the source or the existing target card's source; only a settings
+        # change lifts it, so a retry would pay for the same extraction again.
+        state.excluded_rejected = True
+    else:
+        return False
+    state.refresh_complete = False
+    return True
+
+
 def _account_for_write(state, result, action, original, observed, own_rejects):
     if action == 'capacity-deferred':
         state.capacity_wait = True
@@ -1040,11 +1061,7 @@ def _account_for_write(state, result, action, original, observed, own_rejects):
         # The candidate can be retried as parts or written once on a final pass.
         return {**{key: result.get(key) for key in ("title", "canonicalKey", "size", "reason")},
                 "_candidate": original}
-    if (action == 'rejected' and isinstance(result.get('findings'), list)
-            and 'secret_like' in result['findings']):
-        # Reusing the same rejected answer cannot fix it.
-        state.secret_rejected = True
-        state.refresh_complete = False
+    if _account_permanent_rejection(state, result, action):
         return None
     if not isinstance(result, dict) or action in {"rejected", "conflict"}:
         if not own_rejects:
@@ -1114,6 +1131,16 @@ def _finish_over_budget(root, refused, compile_round, extracted_qmd, state,
         run_extractor=run_extractor, record=record)
 
 
+def _record_permanent_rejections(state, job, cpath):
+    """A rejection no retry can fix ends the job; only a job with no written card skips its backfill."""
+    for rejected, reason in ((state.secret_rejected, 'writer_secret_rejected'),
+                             (state.excluded_rejected, 'target_source_folder_excluded')):
+        if rejected:
+            if not state.accepted_candidate:
+                job['_backfillSkipped'] = True
+            cpath.append(bounded_failure('skipped', job, reason))
+
+
 def _publish_extracted(root, compile_cfg, job, target, observed, answer, selected_route, cpath, *,
                        frozen, continuing, capacity_queue, source_truncated, record):
     """Freeze an answer before publishing candidates, then settle its refresh."""
@@ -1166,10 +1193,7 @@ def _publish_extracted(root, compile_cfg, job, target, observed, answer, selecte
         job["partialCompile"] = True
         return False, True, state.verify_targets
     supersession.record_after(root, job, source_revision, selected_route, cpath, superseding, source_truncated)
-    if state.secret_rejected:
-        if not state.accepted_candidate:
-            job['_backfillSkipped'] = True
-        cpath.append(bounded_failure('skipped', job, 'writer_secret_rejected'))
+    _record_permanent_rejections(state, job, cpath)
     result = _finish_refresh(root, state.refresh_complete, bound_pending, source_revision, state.verify_targets)
     if (isinstance(frozen, backfill_work.CapacityWork) and not result[1]
             and _EXTRACTOR_BUDGET.get() is None):
@@ -1198,7 +1222,7 @@ _NOT_AN_ATTEMPT = frozenset(('initial_backfill_already_settled', 'initial_backfi
 _SETTLING = frozenset(('not_refreshed', 'verify_inconclusive_suppressed', 'source_unreadable', 'invalid_source_scope',
                        'unsafe_source_path', 'missing_source_path', 'missing_extractor', 'missing_candidates',
                        'extractor_unavailable', 'writer_rejected', 'writer_secret_rejected', 'unknown_host_exhausted',
-                       'source_folder_excluded', 'already_compiled_revision', 'awaiting_pending_verification',
+                       'source_folder_excluded', 'target_source_folder_excluded', 'already_compiled_revision', 'awaiting_pending_verification',
                        'supersession_recorded', 'pruned_same_revision', 'source_proof_deadline_held'))
 
 
