@@ -158,6 +158,25 @@ def action_settings_apply(target_id, preview_sha256, *, home=None):
     return project_settings.apply_project_settings(target_id, proposed, preview_sha256, home=home)
 
 
+def action_wiki(action, target_id, rel, preview_sha256, *, home=None):
+    from memvane.ui import wiki_actions
+    return wiki_actions.apply_wiki_action(target_id, rel, preview_sha256, action, home=home)
+
+
+def _run_action(args):
+    """Exit code of an ``action-*`` command; each prints its JSON result."""
+    if args.command == 'action-sync':
+        _print(action_sync(args.target))
+        return 0
+    if args.command == 'action-settings-apply':
+        result = action_settings_apply(args.target, args.preview_sha256)
+        _print(result)
+        return 0 if result.get('status') == 'applied' else 1
+    result = action_wiki(args.command.replace('action-wiki-', ''), args.target, args.rel, args.preview_sha256)
+    _print(result)
+    return 0 if result.get('status') == 'queued' else 1
+
+
 def _pref_changes(args):
     changes = {}
     if args.auto_open is not None:
@@ -197,6 +216,12 @@ def _parser():
     settings_cmd = commands.add_parser('action-settings-apply', help='apply minimal project settings after preview')
     settings_cmd.add_argument('--target', required=True)
     settings_cmd.add_argument('--preview-sha256', required=True)
+    for name, text in (('action-wiki-reverify', 're-verify one generated wiki card after preview'),
+                       ('action-wiki-recompile', 're-compile one wiki card from its source after preview')):
+        wiki_cmd = commands.add_parser(name, help=text)
+        wiki_cmd.add_argument('--target', required=True)
+        wiki_cmd.add_argument('--rel', required=True)
+        wiki_cmd.add_argument('--preview-sha256', required=True)
     return parser
 
 
@@ -231,13 +256,8 @@ def main(argv=None):
             return 0 if result['stopped'] or result['how'] in ('not_running', 'stale_record_removed') else 1
         if args.command == 'serve':
             return _serve(args)
-        if args.command == 'action-sync':
-            _print(action_sync(args.target))
-            return 0
-        if args.command == 'action-settings-apply':
-            result = action_settings_apply(args.target, args.preview_sha256)
-            _print(result)
-            return 0 if result.get('status') == 'applied' else 1
+        if args.command.startswith('action-'):
+            return _run_action(args)
         changes = _pref_changes(args)
         if changes:
             _print({'preferences': update_preferences(changes)})

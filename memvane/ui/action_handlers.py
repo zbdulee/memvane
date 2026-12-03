@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import secrets
 
-from memvane.ui import project_settings, read_adapters, runtime_adapters
+from memvane.ui import project_settings, read_adapters, runtime_adapters, wiki_actions
 from memvane.ui.action_runner import ActionError, preview_digest, valid_sha256
 from memvane.ui.sse import now_iso
 
@@ -451,6 +451,55 @@ def apply_onboarding(handler, query):
     return handler._json(200 if ran[0] == 0 else 409, ran[1])
 
 
+# ---------------------------------------------------------------- wiki card recovery
+
+
+def _wiki_rel(handler, query):
+    """``(body, rel)`` of a wiki card action request, or None after the error was sent."""
+    body = _read_json_body(handler, query)
+    if body is None:
+        return None
+    rel = body.get('rel')
+    if not isinstance(rel, str) or not rel:
+        handler._error(400, 'wiki_action_invalid')
+        return None
+    return body, rel
+
+
+def _wiki_preview(action):
+    def handle(handler, target_id, query):
+        parsed = _wiki_rel(handler, query)
+        if parsed is None:
+            return None
+        return handler._json(200, wiki_actions.preview_wiki_action(
+            target_id, parsed[1], action, home=handler.app.home))
+    return handle
+
+
+def _wiki_apply(action):
+    def handle(handler, target_id, query):
+        if not _require_writable(handler):
+            return None
+        parsed = _wiki_rel(handler, query)
+        if parsed is None:
+            return None
+        body, rel = parsed
+        sha = body.get('previewSha256')
+        if not valid_sha256(sha):
+            return handler._error(400, 'wiki_action_invalid')
+        _main_target(target_id, handler.app.home)
+        ran = _run(handler, ['ui', f'action-wiki-{action}', '--target', target_id, '--rel', rel,
+                             '--preview-sha256', sha])
+        if ran is None:
+            return None
+        code, result = ran
+        if code != 0 or result.get('status') != 'queued':
+            return handler._json(409, result)
+        _broadcast_runtime(handler)
+        return handler._json(200, result)
+    return handle
+
+
 ROUTES = (
     ('POST', re.compile(rf'/api/targets/{_TARGET_RE}/actions/sync'), _norm(action_sync)),
     ('GET', re.compile(rf'/api/targets/{_TARGET_RE}/actions/settings'), _norm(get_project_settings)),
@@ -458,6 +507,10 @@ ROUTES = (
     ('POST', re.compile(rf'/api/targets/{_TARGET_RE}/actions/settings/apply'), _norm(apply_project_settings)),
     ('POST', re.compile(rf'/api/targets/{_TARGET_RE}/actions/restore/preview'), _norm(preview_restore)),
     ('POST', re.compile(rf'/api/targets/{_TARGET_RE}/actions/restore/apply'), _norm(apply_restore)),
+    ('POST', re.compile(rf'/api/targets/{_TARGET_RE}/actions/wiki-reverify/preview'), _norm(_wiki_preview('reverify'))),
+    ('POST', re.compile(rf'/api/targets/{_TARGET_RE}/actions/wiki-reverify/apply'), _norm(_wiki_apply('reverify'))),
+    ('POST', re.compile(rf'/api/targets/{_TARGET_RE}/actions/wiki-recompile/preview'), _norm(_wiki_preview('recompile'))),
+    ('POST', re.compile(rf'/api/targets/{_TARGET_RE}/actions/wiki-recompile/apply'), _norm(_wiki_apply('recompile'))),
     ('POST', re.compile(r'/api/actions/cleanup/preview'), preview_cleanup),
     ('POST', re.compile(r'/api/actions/cleanup/apply'), apply_cleanup),
     ('POST', re.compile(r'/api/installs/([0-9a-f]{32})/actions/learning/teacher/preview'), preview_learning_teacher),
