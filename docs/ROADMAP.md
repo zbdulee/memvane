@@ -53,6 +53,7 @@
 | 1.1.7 | 코드 구조 분석(CodeGraphContext)·핵심 모듈 분리(카드 예산·원문 revision·위키 추출·view 게시·학습 워커 상태 관리)·CI 품질 검사(Ruff·ESLint·복잡도 기준선·jscpd 중복 검사), 사용자 공통 위키 실행 CLI·모델·단계별 effort 설정 및 작업 보류 진단, 기존 위키 카드 자동 중복 검토·병합, 로컬 웹 대시보드 확장(전역 Settings 탭, Recall 시간 범례·Wiki 복귀 링크·편집 원문 미리보기, Runtime OS 자원 스냅샷·임베딩/Teacher 모델·Selector 이어 학습 및 체크포인트 모델 선택) |
 | 1.1.8 | L3 프롬프트 검색 게이트(Phase 1 규칙, 기본값 `on`, 전역 설정·대시보드 Settings/Recall UI·SLO·`probe_terms` 예산 가드), 위키 모델 카탈로그 3-CLI 동시 조회(`CATALOG_SLOTS=3` 대기)·`~/.local/bin` 경로 탐색(Hermes 조회 수정), 정답지 생성 모델(Teacher) 호스트별 effort 설정(기본값 `high`, Claude 출력 토큰 `8192`) |
 | 1.1.9 | 학습·색인 admission 분리(1.1-3: `index_check`·`index-demand.json`·`learning-reservation.json`·협조 양보 5초 상한 및 cursor 재개·대기 사유 상세), 로컬 웹 대시보드 Phase 2 제어 액션(sync·최소 settings 편집/미리보기·복구·상태 정리·Teacher on/off·체크포인트 롤백·온보딩 위저드·`previewSha256` 2단계 확인·`readOnlyReason` 가드), 소형 운영 패치 묶음(재봉인·온보딩 안내·`setup` gitignore 안내·호스트 env 격리·CI 타이밍 테스트 안정화) |
+| 1.1.10 | 위키 검수 복구 및 제외 경로 정산(`target_source_folder_excluded`·`source_folder_excluded` compile 영구 종결, 추출 외삽 금지·검수 요약 허용 프롬프트 조정, 수동 `enqueue_manual_review`·`enqueue_manual_recompile` API 및 `latest_verify_outcomes`·`v1_pending_verify_count` 조회, stale `generated` 카드 `wakePending` 7일 쿨다운·cap 보류 커서 유지, 대시보드 Wiki 탭 1.x 이관 배너·검수 판정 배지·`previewSha256` 기반 다시 검수/원문 재추출 제어 및 `ui action-wiki-reverify`/`recompile` CLI) |
 
 ## 한눈에
 
