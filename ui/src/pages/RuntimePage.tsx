@@ -36,7 +36,7 @@ export interface RuntimePageProps {
   installId: InstallId | null;
   preferences: UiPreferences | null;
   readOnly?: boolean;
-  readOnlyReason?: ReadOnlyReason | null;
+  readOnlyReason?: ReadOnlyReason | null | undefined;
   /** Seconds until the idle server stops itself once every window closes; null when unknown. */
   idleSecondsRemaining?: number | null;
   loadRuntime: () => Promise<RuntimeResponse>;
@@ -579,6 +579,28 @@ function LearningCard(props: {installId: InstallId; workState: LearningWorkState
 
 // ---------------------------------------------------------------- page
 
+const NOOP = () => {};
+
+function learningWorkState(runtime: Load<RuntimeResponse>, installId: InstallId | null): LearningWorkState {
+  if (runtime.state !== 'ready' || !runtime.value.wakesObserved) return 'unknown';
+  return runtime.value.wakes.find(item => item.kind === 'learning' && item.installId === installId)?.state ?? 'idle';
+}
+
+function RuntimeSnapshot({runtime, installId}: {runtime: Load<RuntimeResponse>; installId: InstallId | null}) {
+  if (runtime.state === 'loading') {
+    return <section class="card"><div class="empty-note">런타임 상태를 불러오는 중…</div></section>;
+  }
+  if (runtime.state === 'failed') {
+    return <div class="inline-error">{runtime.message}</div>;
+  }
+  return (
+    <>
+      <WakeTable wakes={runtime.value.wakes} />
+      <ResidentCard workers={runtime.value.sharedWorkers} proofs={runtime.value.proofs} installId={installId} />
+    </>
+  );
+}
+
 export function RuntimePage(props: RuntimePageProps) {
   const [runtime, setRuntime] = useState<Load<RuntimeResponse>>({state: 'loading'});
   const {loadRuntime} = props;
@@ -594,35 +616,27 @@ export function RuntimePage(props: RuntimePageProps) {
     };
   }, [loadRuntime]);
 
-  const workState = runtime.state === 'ready' && runtime.value.wakesObserved
-    ? runtime.value.wakes.find(item => item.kind === 'learning' && item.installId === props.installId)?.state ?? 'idle'
-    : 'unknown';
+  const isReadOnly = props.readOnly !== false;
+  const workState = learningWorkState(runtime, props.installId);
 
   return (
     <>
-      {runtime.state === 'loading' ? <section class="card"><div class="empty-note">런타임 상태를 불러오는 중…</div></section> : null}
-      {runtime.state === 'failed' ? <div class="inline-error">{runtime.message}</div> : null}
-      {runtime.state === 'ready' ? (
-        <>
-          <WakeTable wakes={runtime.value.wakes} />
-          <ResidentCard workers={runtime.value.sharedWorkers} proofs={runtime.value.proofs} installId={props.installId} />
-        </>
-      ) : null}
+      <RuntimeSnapshot runtime={runtime} installId={props.installId} />
       {props.installId === null ? (
         <section class="card"><div class="empty-note">학습 모니터는 사이드바에서 프로젝트를 고르면 보입니다.</div></section>
       ) : (
         <LearningCard key={props.installId} installId={props.installId} workState={workState}
-          readOnly={props.readOnly !== false}
+          readOnly={isReadOnly}
           loadLearning={props.loadLearning} runLearningCheck={props.runLearningCheck} />
       )}
-      <DiskCard loadDisk={props.loadDisk} readOnly={props.readOnly !== false} />
+      <DiskCard loadDisk={props.loadDisk} readOnly={isReadOnly} />
       <SettingsCard
         preferences={props.preferences}
-        readOnly={props.readOnly !== false}
+        readOnly={isReadOnly}
         readOnlyReason={props.readOnlyReason ?? null}
         idleSecondsRemaining={props.idleSecondsRemaining ?? null}
         savePreferences={props.savePreferences}
-        onSessionRefresh={props.onSessionRefresh ?? (() => {})}
+        onSessionRefresh={props.onSessionRefresh ?? NOOP}
       />
     </>
   );

@@ -306,7 +306,7 @@ function Dashboard({session: initialSession, theme, onToggleTheme}: {session: Se
             : null}
           {route.tab === 'overview'
             ? <OverviewRoute overview={overview} selected={selected} loadError={loadError} reconciling={reconciling}
-                readOnly={session.readOnly} readOnlyReason={session.readOnlyReason ?? null}
+                readOnly={session.readOnly} readOnlyReason={session.readOnlyReason}
                 onReconcile={() => void reconcile()} />
             : null}
           {route.tab === 'wiki'
@@ -321,7 +321,7 @@ function Dashboard({session: initialSession, theme, onToggleTheme}: {session: Se
                 installId={selected?.installId ?? null}
                 preferences={preferences}
                 readOnly={session.readOnly}
-                readOnlyReason={session.readOnlyReason ?? null}
+                readOnlyReason={session.readOnlyReason}
                 idleSecondsRemaining={idle}
                 loadRuntime={loadRuntime}
                 loadDisk={loadDisk}
