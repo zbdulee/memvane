@@ -1270,11 +1270,11 @@ def _schema3_vector_context(decision, proof, lane, *, coordinator, report, start
                 ensure_running(decision['projectRoot'], manifest)
             controller = coordinator or Coordinator()
             observed = report if report is not None else resource_report(EMBED_POLICY, detailed=True)
-            lane.enter_context(controller.activity('provider', EMBED_POLICY, observed))
+            lane.enter_context(controller.index_activity(EMBED_POLICY, observed))
 
             def admit():
                 fresh = resource_report(EMBED_POLICY, detailed=True)
-                return controller.check(EMBED_POLICY, fresh)['ready']
+                return controller.index_check(EMBED_POLICY, fresh)['ready']
             service = _selected_service(decision, manifest, admit, start_service)
             lane.callback(service.stop)
         except (IndexContractError, JournalEvidenceError, OSError) as exc:

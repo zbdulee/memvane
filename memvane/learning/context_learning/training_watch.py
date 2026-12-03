@@ -8,6 +8,7 @@ import time
 from memvane.runtime.api import observation_fresh
 
 YIELD_GRACE=2.
+PRIORITY_YIELD_GRACE=5.
 PROBE_INTERVAL=1.
 PROBE_BUDGET=.5
 STATS_BUDGET=.25
@@ -60,11 +61,17 @@ class Watch:
                                 'process_group_cpu_budget' if cpu_pressure else
                                 'running_resource_pressure')
         if self.yielded_at is not None:
-            # A queued index/update/Laya sync is a cooperative checkpoint request. It
-            # must not kill an optimizer group before the head/cursor commit.
-            return {'action':'terminate' if self.urgent_since is not None and now-self.urgent_since>=YIELD_GRACE else 'yield',
-                    'reason':self.urgent_reason or 'priority_index_work'}
+            return self._yield_decision(now)
         return {'action':'continue','reason':'running_ready'}
+
+    def _yield_decision(self, now):
+        # A queued index/update/Laya sync is a cooperative checkpoint request,
+        # capped at PRIORITY_YIELD_GRACE so learning frees resources within one step.
+        if self.urgent_since is not None and now - self.urgent_since >= YIELD_GRACE:
+            return {'action': 'terminate', 'reason': self.urgent_reason}
+        if now - self.yielded_at >= PRIORITY_YIELD_GRACE:
+            return {'action': 'terminate', 'reason': 'priority_index_work'}
+        return {'action': 'yield', 'reason': self.urgent_reason or 'priority_index_work'}
 
 
 def poll_stop(fd):

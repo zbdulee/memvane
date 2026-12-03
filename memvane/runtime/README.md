@@ -33,7 +33,7 @@ wake 이벤트의 `outcome`은 dispatcher(`memvane/app/runtime_dispatch.py`)가 
 
 `wake_cancel.py`는 한 (kind, target)의 wake 행과 overflow 여부, 큐 DB에 남아 있을 수 있는 `wake_cancellations` 감사 행을 읽기 전용으로 보여 준다(install의 `build-wake-status`). wake 행을 지우는 경로는 없다.
 
-`Coordinator`의 gate(`provider.lock`·`control.lock`·`trainer.lock`·`compute.lock`)가 다른 holder에게 잡혀 있으면 `learning_compute_busy`(기한이 있는 대기는 `learning_inference_deadline`)로 미루고, `ResourceDeferred.report`의 `gate`에 그 gate 이름(`provider`·`control`·`trainer`·`compute`)을 싣는다. 사유 코드는 gate와 무관하게 같다.
+`Coordinator`의 gate(`provider.lock`·`control.lock`·`trainer.lock`·`compute.lock`)가 다른 holder에게 잡혀 있으면 `learning_compute_busy`(기한이 있는 대기는 `learning_inference_deadline`)로 미루고, `ResourceDeferred.report`의 `gate`에 그 gate 이름(`provider`·`control`·`trainer`·`compute`)을 싣는다. 사유 코드는 gate와 무관하게 같다. 색인·초기 빌드·recall 경로(`index_check`, `index_activity`)는 학습 gate나 추론 demand를 기다리지 않고 `index-recovery.json`으로 별도 hysteresis 상태를 유지하며, 거절 사유는 `index_deferred_resource`를 쓴다. 활성 학습(`trainer.lock` 보유 중 `LocalTrainer`가 기록한 `learning-reservation.json` RSS)은 색인 admission에서 `total_mib` 상한까지 회수 가능 메모리로 더하고, 이때 `index-demand.json`(TTL 10초)을 세워 `priority_work()`와 `Watch`(`PRIORITY_YIELD_GRACE` 5초)로 학습을 한 step 안에 양보시킨다.
 
 다른 도메인이 쓰는 자원 핸들(`Coordinator`, `WakeQueue`, `Supervisor`, `TrainingGuard`)의 공개 멤버는 `types.py`의 Protocol에 적힌 것뿐이다.
 

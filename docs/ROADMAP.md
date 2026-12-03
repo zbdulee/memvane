@@ -71,7 +71,6 @@
 | 1.0.x | 15 학습 유지보수의 전체 시간 상한 | S | 없음 |
 | 1.1 | 1 대형 프로젝트 semantic 검색 구조 | L | 확인 |
 | 1.1 | 2 worker 안 batch 임베딩 | M | 확인 |
-| 1.1 | 3 admission 분리와 busy 사유 | M | 없음 |
 | 1.1 | 4 공유 content GC | L | 없음 |
 | 1.1 | 5 진단과 deferral 정확성 | M | 없음 |
 | 1.1 | 6 recall·wiki 품질 | M | 확인 |
@@ -193,14 +192,6 @@ L2 후속 ── L3
 - **의존.** 1.0.x-2. **크기.** M. **불변.** 확인(worker 파일 이름과 요청 envelope을 유지한다).
 - **합격(live).** 업데이트 뒤 재빌드 0회. 초기 빌드의 fill 처리량이 1.0.x-2 대비 1.5배 이상이다.
 
-### 1.1-3 admission 분리와 busy 사유
-
-- **현재 동작.** 학습과 색인이 같은 wake 큐와 dispatcher lease를 쓴다. 학습 추론 슬롯이 차 있으면 sync·초기 빌드·recall admission이 `learning_*` 사유로 미뤄진다.
-- **목표.** 기존 큐·wake kind·lock을 유지한 채 학습이 recall·sync·초기 빌드를 막지 않는다.
-- **범위.** admission을 색인용과 학습용으로 나눈다. sync·초기 빌드·recall 경로에서 학습 수요 확인을 뺀다. 학습이 상위 수요에 한 step(5초 이하) 안에 양보한다. 학습 예약 메모리를 회수 가능으로 센다.
-- **의존.** 1.1.5(학습·색인 경합 계측). **크기.** M. **불변.** 없음(큐·lease 분리는 2.0이다).
-- **합격(live).** 7일 동안 `learning_*` 사유로 미뤄진 recall·sync 0건. 학습 cycle 완료 건수가 분리 전의 80% 이상이다.
-
 ### 1.1-4 공유 content GC
 
 - **현재 동작.** 여러 view가 공유하는 blob 본문·admission·attestation·원문 지문·chunk/embedding set은 지우지 않는다.
@@ -244,7 +235,6 @@ L2 후속 ── L3
 | 대시보드 제어 액션·편집·알림 ([설계](design-local-web-ui.md) M2) | M | 확인 | 1.1.6 Phase 1 대시보드·1.1-7 뒤 |
 | 도메인 `domain/` 층 실체화 | L | 없음 | 패치 릴리스 간격이 1주 이상으로 안정된 뒤. 도메인 단위로 나눈다 |
 | 원문 소실 보류(`held_missing`)와 삭제 receipt | L | 확인 | 삭제 근거를 store에서 찾아야 하는 사례가 생길 때 |
-| 학습 중지·재개의 end-to-end 증거, 학습 자식 부하 측정 | M | 없음 | 1.1-3과 함께 |
 | 코드 구조 신호를 쓰는 recall([설계](design-code-structure-recall.md)) | L | 없음 | 카나리와 service-engineering에서 편집 recall이 놓친 직접 import 이웃의 정답 카드를 확인하고, 게시된 출처 또는 명시적 문서 인용으로 연결할 수 있을 때 |
 | Python 하한 3.9 → 3.11 | M | 없음 | 1.1.4 다음의 별도 버전. 훅은 bare `python3`을 실행하고 macOS 시스템 Python이 3.9이므로, `hooks/run-hook`의 버전 검출·설치 안내와 CI 행렬(시스템 3.9 → 3.11)을 같은 버전에서 바꾼다. 그 전까지 새 모듈은 3.9 문법(PEP 604는 `from __future__ import annotations`, `match`·`except*` 금지)을 지킨다 |
 

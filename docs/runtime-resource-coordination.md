@@ -55,8 +55,10 @@ development execution guard is separate; see
   fill completed) with a fresh publish reserve. A linked view held only by
   the pass budget after such a pass gets the same re-offer.
 - Selected Laya route sync: `product_sync_worker.py` holds a Coordinator
-  `activity('provider', EMBED_POLICY)` around embedding work and rechecks the
-  policy immediately before the embed service loads its model. `EMBED_POLICY`
+  `index_activity(EMBED_POLICY)` around embedding work and rechecks
+  `index_check(EMBED_POLICY)` immediately before the embed service loads its
+  model (deferring with `index_deferred_resource` rather than holding
+  `provider.lock` or checking learning demand). `EMBED_POLICY`
   (`maxRssMib` 2048, `minAvailableMib` 768, `maxLoadPerCpu` 1,
   `targetHeadroomFraction` 0.35) is a conservative cold-start proxy, not a
   measured peak. One per-user resident service
@@ -66,9 +68,11 @@ development execution guard is separate; see
   installation and the learning inference service. It loads one exact worker
   per vector profile (provider identity, model and dimension) through
   `start_owned_embed_service`, one cold load at a time across the service;
-  the cold load passes `Coordinator.check(EMBED_POLICY)` (control lock,
-  learning demand, memory/pressure admission: under 10% free memory refuses)
-  and never holds the provider lane. The service-wide load lock is held from
+  the cold load passes `Coordinator.index_check(EMBED_POLICY)` (memory/pressure
+  admission plus active training's reclaimable RSS via
+  `learning-reservation.json`, without `control.lock` or learning demand; under
+  10% free memory refuses) and never holds the provider lane. The service-wide
+  load lock is held from
   that check until the worker is ready, so two loads never pass one check.
   Every worker start verifies the selected installation's provider and runtime
   attestation. A changed selection defers work for a fresh proof; an invalid
@@ -137,11 +141,14 @@ development execution guard is separate; see
   due 0 first. An initial build waits up to `SYNC_OWNER_WAIT_SECONDS` for the
   owner on each round.
 - Selected Laya route queries: `embed_resident.admit_query` checks
-  `EMBED_POLICY` with `Coordinator.check` within the hook's two-second provider
-  budget and acquires no compute lease. Refusal reports
+  `EMBED_POLICY` with `Coordinator.index_check` within the hook's two-second
+  provider budget and acquires no compute or control lease. Refusal reports
   `laya_query_resource_deferred`, keeps the loaded model, and persists no prompt.
   Laya recall does not call `runtime_work.foreground`, so it advertises no
-  foreground demand to background learning work.
+  foreground demand to background learning work; when active training holds
+  `trainer.lock` with a live RSS reservation, `index_check` counts that RSS as
+  reclaimable (except under critical pressure) and writes a short-lived
+  `index-demand.json` hint so training yields within one step.
 - Runtime OS reports include macOS pressure level plus `memory_pressure -Q`,
   total/available memory and system load. Linux keeps PSI semantics rather than
   inventing a macOS free percentage. Denied/unknown observations defer work.
@@ -358,8 +365,10 @@ threshold and five observed stable seconds; a machine that stays admissible
 (under the configured threshold) but above that65% recovers after sixty
 continuous observed seconds instead (`RECOVERY_BUSY_SECONDS`), so a steadily
 busy host never stays paused. A refusal or an observation gap over seven
-seconds restarts either window. The resident service checks this admission
-before it re-attests a deferred embedding start, so a paused retry does not
+seconds restarts either window. Indexing admission uses separate
+`index-recovery.json` hysteresis state so indexing and learning pauses never
+block each other. The resident service checks `index_check` before it
+re-attests a deferred embedding start, so a paused retry does not
 re-hash the runtime every few seconds. Recovery then wakes the
 existing bounded60-second/eight-dispatch worker. Queue capacity, revision ACK,
 claim leases and five-to300-second backoff are unchanged. It does not launch a
@@ -385,10 +394,12 @@ OS moving average, not instant app-launch detection. Foreground search demand
 is an explicit live kernel slot; no app surveillance permission is used.
 
 Routine warning/low background headroom, CPU overload or foreground demand sends
-one cooperative stop byte. If the child has not yielded within2seconds of that
-observation, cleanup sends TERM to its newly created process group, waits0.5s,
-then KILL and another0.5s. Critical OS memory pressure, free percentage<=5%,
-remaining memory below256MiB, RSS overflow or unavailable required
+one cooperative stop byte. If an urgent yield has not exited within2seconds
+(`YIELD_GRACE`), or a `priority_work()` / `index-demand.json` yield has not
+exited within5seconds (`PRIORITY_YIELD_GRACE`), cleanup sends TERM to its newly
+created process group, waits0.5s, then KILL and another0.5s. Critical OS memory
+pressure, free percentage<=5%, remaining memory below256MiB, RSS overflow or
+unavailable required
 monitoring skip that grace and use KILL plus a0.5s reap wait. After either path,
 an additional bounded0.5s group-presence check must prove the process group
 absent; leader exit alone never establishes success. These are

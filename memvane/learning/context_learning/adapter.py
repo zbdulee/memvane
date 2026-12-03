@@ -296,28 +296,12 @@ def _pair(prompt, candidate, tok, cfg, *, fit_body=False, cancelled=None):
 
 
 def _pairs(cases, tok, cfg, *, with_gold, cancelled=None, lane='edit', pair_budget=None,
-           stats=None):
+           stats=None, guard=None):
     """Tokenized pairs of every case; the edit view follows ``pairing.pair_plan``."""
     from memvane.learning.context_learning import pairing
-    if not isinstance(cases, list) or not cases or len(cases) > 2000:
-        raise ValueError('invalid_case_count')
-    if cfg.get('model_input_view') == EDIT_INPUT_VIEW:
-        return pairing.planned_pairs(cases, tok, cfg, with_gold=with_gold, cancelled=cancelled,
-                                     lane=lane, pair_budget=pair_budget, stats=stats)
-    result = []
-    for case in cases:
-        if cancelled is not None and cancelled():
-            raise ValueError('prediction_cancelled')
-        candidates, selected = pairing.case_pool(case, with_gold)
-        for candidate in candidates:
-            if cancelled is not None and cancelled():
-                raise ValueError('prediction_cancelled')
-            item = _pair(case.get('prompt'), candidate, tok, cfg, fit_body=not with_gold,
-                         cancelled=cancelled)
-            item.update(request_id=case['request_id'], candidate_id=candidate['id'])
-            if with_gold: item['gold_label'] = int(candidate['id'] in selected)
-            result.append(item)
-    return result
+    return pairing.collect_pairs(cases, tok, cfg, with_gold=with_gold, cancelled=cancelled,
+                                 lane=lane, pair_budget=pair_budget, stats=stats,
+                                 guard=guard, pair_fn=_pair)
 
 
 def _batch(items, tok, device):
@@ -469,7 +453,7 @@ def train(model_dir, request, *, max_updates=None, verification=False):
         model, tok, cfg = load_initial_model(model_dir, request, base_sha, input_view)
     if guard is not None:guard.mark_loaded(before,_allocation(torch))
     _check_mps_budget(torch, limits)
-    items = _pairs(request.get('train'), tok, cfg, with_gold=True)
+    items = _pairs(request.get('train'), tok, cfg, with_gold=True, guard=guard)
     if input_view == EDIT_INPUT_VIEW:
         # Every attempt uses the same initial head to choose the positive
         # pairs, so a resumed cursor sees the same groups.
@@ -612,6 +596,7 @@ def predict_loaded(model, tok, cfg, request, *, max_batch_size=4,
             or _request_view(request) != cfg.get('model_input_view', LEGACY_INPUT_VIEW)):
         raise ValueError('invalid_predict_request')
     from memvane.learning.context_learning import pairing
+    cancelled = pairing.guard_cancelled(compute_guard, cancelled)
     lane, pair_budget = pairing.request_lane(request)
     if cancelled is not None and cancelled():
         raise ValueError('prediction_cancelled')

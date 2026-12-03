@@ -49,6 +49,16 @@ class RunningTraining(unittest.TestCase):
                          {'action':'yield','reason':'priority_index_work'})
         self.clock[0]=2.1
         self.assertEqual(w.observe({**self.report,'observed_at_mono':2.1},priority_work=True)['action'],'yield')
+    def test_priority_yield_terminates_after_priority_grace(self):
+        w=self.watch().Watch(clock=lambda:self.clock[0])
+        self.assertEqual(w.observe(self.report,priority_work=True),
+                         {'action':'yield','reason':'priority_index_work'})
+        self.clock[0]=4.9
+        self.assertEqual(w.observe({**self.report,'observed_at_mono':4.9},priority_work=True),
+                         {'action':'yield','reason':'priority_index_work'})
+        self.clock[0]=5.0
+        self.assertEqual(w.observe({**self.report,'observed_at_mono':5.0},priority_work=True),
+                         {'action':'terminate','reason':'priority_index_work'})
     def test_pressure_after_priority_request_retains_bounded_stop(self):
         w=self.watch().Watch(clock=lambda:self.clock[0])
         self.assertEqual(w.observe(self.report,priority_work=True)['action'],'yield')

@@ -96,7 +96,7 @@ class SyncOwner(SyncCase):
                 mock.patch('memvane.wiki.intake.api.drain', drain):
             result = self.run_pass(coordinator)
         self.assertEqual((result['state'], result['vector']['state']), ('indexed', 'published'), result)
-        self.assertEqual(coordinator.lanes, ['provider'])
+        self.assertEqual(coordinator.lanes, ['index'])
         self.assertEqual(seen, {'provider': False, 'drain': False})
         self.assertTrue(waits)
         self.assertTrue(all(wait is True for wait in waits), waits)

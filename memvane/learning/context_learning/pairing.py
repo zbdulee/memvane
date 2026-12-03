@@ -367,3 +367,36 @@ def smoke_chunk_plan(tokenizer, checkpoint, encoder):
             or not stats['dropped_card'] or any(item['truncated'] for item in items)
             or any(len(item['ids']) > A.EDIT_INPUT_TOKENS for item in items)):
         raise ValueError('silent_model_token_truncation')
+
+
+def guard_cancelled(guard, cancelled=None):
+    """Wrap ``guard.poll()`` into a cancellation predicate alongside ``cancelled``."""
+    if guard is None:
+        return cancelled
+    return lambda: (guard.poll(), bool(cancelled is not None and cancelled()))[1]
+
+
+def collect_pairs(cases, tok, cfg, *, with_gold, cancelled=None, lane='edit',
+                  pair_budget=None, stats=None, guard=None, pair_fn=None):
+    """Tokenize case pairs with optional cooperative guard polling."""
+    if not isinstance(cases, list) or not cases or len(cases) > 2000:
+        raise ValueError('invalid_case_count')
+    cancelled = guard_cancelled(guard, cancelled)
+    if cfg.get('model_input_view') == A.EDIT_INPUT_VIEW:
+        return planned_pairs(cases, tok, cfg, with_gold=with_gold, cancelled=cancelled,
+                             lane=lane, pair_budget=pair_budget, stats=stats)
+    result = []
+    for case in cases:
+        if cancelled is not None and cancelled():
+            raise ValueError('prediction_cancelled')
+        candidates, selected = case_pool(case, with_gold)
+        for candidate in candidates:
+            if cancelled is not None and cancelled():
+                raise ValueError('prediction_cancelled')
+            item = pair_fn(case.get('prompt'), candidate, tok, cfg,
+                           fit_body=not with_gold, cancelled=cancelled)
+            item.update(request_id=case['request_id'], candidate_id=candidate['id'])
+            if with_gold:
+                item['gold_label'] = int(candidate['id'] in selected)
+            result.append(item)
+    return result

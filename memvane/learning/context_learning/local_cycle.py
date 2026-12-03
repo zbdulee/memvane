@@ -238,6 +238,7 @@ class LocalTrainer:
                 stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=inherited)
         except BaseException:
             if stop_write is not None:os.close(stop_write)
+            _publish_training_memory(Coordinator, control, 0, active=running_watch)
             cpu_scope.__exit__(None,None,None)
             raise
         finally:
@@ -289,6 +290,7 @@ class LocalTrainer:
                             peak_kib = max(peak_kib, rss)
                             peak_cpu = max(peak_cpu, cpu)
                             rss_sum += rss; cpu_sum += cpu; samples += 1
+                            _publish_training_memory(Coordinator, control, math.ceil(rss / 1024), active=running_watch)
                             if rss > self.max_rss_mib*1024:
                                 raise ResourceDeferred('trainer_memory_budget', {'reason':'process_group_rss_budget','emergency':True})
                     except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
@@ -358,9 +360,24 @@ class LocalTrainer:
             self.last_exit_code = proc.returncode
             self.last_resources = observed()
             if stop_write is not None:os.close(stop_write)
+            _publish_training_memory(Coordinator, control, 0, active=running_watch)
             cpu_scope.__exit__(None,None,None)
             try: request_path.unlink(missing_ok=True)
             except OSError: pass
+
+
+def _publish_training_memory(coordinator_factory, control, rss_mib, *, active=True):
+    """Report live trainer RSS so indexing admission can credit reclaimable memory."""
+    if not active:
+        return
+    root = control.get('root') if isinstance(control, dict) else None
+    try:
+        coord = coordinator_factory(root) if root is not None else coordinator_factory()
+        record = getattr(coord, 'record_training_memory', None)
+        if record is not None:
+            record(rss_mib)
+    except (OSError, ValueError, TypeError):
+        pass
 
 
 class VerifiedLayaTrainer(LocalTrainer):

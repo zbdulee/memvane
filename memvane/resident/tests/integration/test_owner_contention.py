@@ -156,15 +156,16 @@ class OwnerContention(FixtureCase):
         from unittest.mock import Mock, patch
         from memvane.runtime import api as runtime_api
         controller = Mock()
-        controller.check.return_value = {'ready': False}
+        controller.index_check.return_value = {'ready': False}
         controller.activity.side_effect = AssertionError('provider lane must remain free')
         report = {'ready': True, 'synthetic': True}
         with patch.object(runtime_api, 'coordinator', return_value=controller), \
              patch.object(runtime_api, 'resource_report', return_value=report) as observe:
             self.assertFalse(resident_service.default_admit())
-        self.assertEqual(controller.check.call_count, 1)
-        self.assertEqual(controller.check.call_args.args[1], report)
+        self.assertEqual(controller.index_check.call_count, 1)
+        self.assertEqual(controller.index_check.call_args.args[1], report)
         self.assertEqual(observe.call_args.kwargs, {'detailed': True})
+        controller.check.assert_not_called()
         controller.activity.assert_not_called()
 
     def test_default_worker_start_checks_provider_and_worker_hashes(self):

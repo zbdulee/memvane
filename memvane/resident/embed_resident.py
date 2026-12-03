@@ -482,13 +482,13 @@ def admit_query(*, coordinator=None, report=None):
     from memvane.resident.types import EMBED_POLICY
 
     try:
-        # The learning lane root may be mid-move (a sentinel where the old
-        # tree was): any failure to reach it is a deferral, never a refusal.
+        # Indexing admission stays separate from learning demand/gates; only
+        # missing/unreadable state defers the query.
         controller = coordinator or Coordinator()
         observed = (report if report is not None else
                     resource_report(EMBED_POLICY, detailed=True,
                                     deadline=time.monotonic() + 1))
-        verdict = controller.check(EMBED_POLICY, observed)
+        verdict = controller.index_check(EMBED_POLICY, observed)
     except Exception as exc:
         raise ResourceDeferred('laya_query_resource_deferred') from exc
     if verdict.get('ready') is not True:
