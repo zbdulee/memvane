@@ -4,22 +4,33 @@
 import type {
   ApiErrorBody,
   AuthExchangeResponse,
+  CleanupApplyResponse,
+  CleanupPreviewResponse,
+  CleanupScope,
   DiskUsageItem,
   DryRunRecallResponse,
   ErrorsResponse,
   HostName,
   InstallId,
+  OnboardingPreviewResponse,
+  OnboardingStepResult,
   OverviewResponse,
+  ProjectSettingsPreview,
+  ProjectSettingsState,
   RecallEditInput,
   RecallOutcome,
   RecallsResponse,
+  RestoreActionPreview,
+  RollbackActionPreview,
   RuntimeResponse,
   SearchNeedGlobalMode,
   SearchNeedMode,
   SearchNeedSettings,
   SelectorModels,
   SessionMeta,
+  SyncActionResponse,
   TargetId,
+  TeacherActionPreview,
   TeacherEffort,
   TeacherModelHost,
   TeacherModelSettings,
@@ -315,4 +326,83 @@ export function selectSelectorModel(installId: InstallId, modelId: string, revis
 export async function putPreferences(changes: Partial<UiPreferences>): Promise<UiPreferences> {
   const response = await putJson<{preferences: UiPreferences}>('/api/preferences', changes);
   return response.preferences;
+}
+
+export function shutdownServer(): Promise<{stopping: boolean}> {
+  return postJson<{stopping: boolean}>('/api/shutdown', {});
+}
+
+export function syncTarget(targetId: TargetId): Promise<SyncActionResponse> {
+  return postJson<SyncActionResponse>(`${targetPath(targetId)}/actions/sync`, {});
+}
+
+export function getProjectSettings(targetId: TargetId): Promise<ProjectSettingsState> {
+  return requestJson<ProjectSettingsState>(`${targetPath(targetId)}/actions/settings`);
+}
+
+export function previewProjectSettings(
+  targetId: TargetId,
+  proposed: {skipPaths?: string[]; diagnostics?: boolean | null},
+): Promise<ProjectSettingsPreview> {
+  return postJson<ProjectSettingsPreview>(`${targetPath(targetId)}/actions/settings/preview`, proposed);
+}
+
+export function applyProjectSettings(
+  targetId: TargetId,
+  previewSha256: string,
+  proposed: {skipPaths?: string[]; diagnostics?: boolean | null},
+): Promise<{status: string; previewSha256: string}> {
+  return postJson(`${targetPath(targetId)}/actions/settings/apply`, {previewSha256, proposed});
+}
+
+export function previewRestoreTarget(targetId: TargetId): Promise<RestoreActionPreview> {
+  return postJson<RestoreActionPreview>(`${targetPath(targetId)}/actions/restore/preview`, {});
+}
+
+export function applyRestoreTarget(targetId: TargetId, previewSha256: string): Promise<Record<string, unknown>> {
+  return postJson(`${targetPath(targetId)}/actions/restore/apply`, {previewSha256});
+}
+
+export function previewCleanup(scope: CleanupScope): Promise<CleanupPreviewResponse> {
+  return postJson<CleanupPreviewResponse>('/api/actions/cleanup/preview', {scope});
+}
+
+export function applyCleanup(scope: CleanupScope, previewSha256: string): Promise<CleanupApplyResponse> {
+  return postJson<CleanupApplyResponse>('/api/actions/cleanup/apply', {scope, previewSha256});
+}
+
+export function previewLearningTeacher(installId: InstallId, enabled: boolean): Promise<TeacherActionPreview> {
+  return postJson<TeacherActionPreview>(`${installPath(installId)}/actions/learning/teacher/preview`, {enabled});
+}
+
+export function applyLearningTeacher(
+  installId: InstallId,
+  enabled: boolean,
+  previewSha256: string,
+): Promise<Record<string, unknown>> {
+  return postJson(`${installPath(installId)}/actions/learning/teacher/apply`, {enabled, previewSha256});
+}
+
+export function previewLearningRollback(installId: InstallId): Promise<RollbackActionPreview> {
+  return postJson<RollbackActionPreview>(`${installPath(installId)}/actions/learning/rollback/preview`, {});
+}
+
+export function applyLearningRollback(installId: InstallId, previewSha256: string): Promise<Record<string, unknown>> {
+  return postJson(`${installPath(installId)}/actions/learning/rollback/apply`, {previewSha256});
+}
+
+export function previewOnboarding(projectPath: string): Promise<OnboardingPreviewResponse> {
+  return postJson<OnboardingPreviewResponse>('/api/onboarding/preview', {projectPath});
+}
+
+export function applyOnboardingStep(payload: {
+  step: 'prepare' | 'status' | 'finalize' | 'activate';
+  projectPath: string;
+  stateRoot: string;
+  installId?: string;
+  originSha256?: string;
+  providerSha256?: string;
+  previewSha256?: string;
+}): Promise<OnboardingStepResult> {
+  return postJson<OnboardingStepResult>('/api/onboarding/apply', payload);
 }

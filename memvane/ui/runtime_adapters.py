@@ -323,6 +323,13 @@ def _disk_lock(key):
         return lock
 
 
+def invalidate_disk_cache(home=None):
+    """Drop cached disk breakdown after an explicit cleanup action."""
+    key = os.fspath(home) if home is not None else ''
+    with _disk_lock(key):
+        _DISK_CACHE.pop(key, None)
+
+
 def disk_overview(*, home=None, refresh=False, ttl_seconds=DISK_CACHE_TTL_SECONDS):
     """``{'disk': [DiskUsageItem]}`` from a per-home in-process cache that rescans only on refresh or expiry.
 
@@ -415,6 +422,7 @@ def learning_view(install_id, inspection, *, check_invariants=False):
         'caseRowsCap': cap if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0 else CASE_ROWS_CAP,
         'metrics': _metrics(inspection),
         'teacher': _teacher(inspection),
+        'teacherEnabled': not bool((inspection.get('teacher') or {}).get('off')),
     }
     if check_invariants:
         result['invariants'] = inspection.get('invariants') if isinstance(inspection.get('invariants'), dict) else None

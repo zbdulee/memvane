@@ -5,6 +5,7 @@ import type {
   LearningResponse,
   PromotionGate,
   ProviderProofState,
+  ReadOnlyReason,
   RuntimeResponse,
   SharedWorkerState,
   UiPreferences,
@@ -12,6 +13,9 @@ import type {
   WakeState,
 } from '../api/types';
 import {Badge, type Tone} from '../components/Badge';
+import {CleanupActionPanel} from '../components/CleanupActionPanel';
+import {LearningActionsPanel} from '../components/LearningActionsPanel';
+import {ReadOnlyControl} from '../components/ReadOnlyControl';
 import {SelectorTrainingLog, SelectorTrainingStatus, type LearningWorkState} from '../components/SelectorLearningStatus';
 import {SelectorModelChoice} from '../components/SelectorModelChoice';
 import {WakeResourceStatus} from '../components/WakeResourceStatus';
@@ -31,6 +35,8 @@ export interface RuntimePageProps {
   /** Install of the selected checkout; null shows the runtime part only. */
   installId: InstallId | null;
   preferences: UiPreferences | null;
+  readOnly?: boolean;
+  readOnlyReason?: ReadOnlyReason | null | undefined;
   /** Seconds until the idle server stops itself once every window closes; null when unknown. */
   idleSecondsRemaining?: number | null;
   loadRuntime: () => Promise<RuntimeResponse>;
@@ -38,7 +44,8 @@ export interface RuntimePageProps {
   loadDisk: (refresh?: boolean) => Promise<DiskUsageItem[]>;
   loadLearning: (installId: InstallId) => Promise<LearningView>;
   runLearningCheck: (installId: InstallId) => Promise<LearningView>;
-  savePreferences: (changes: Partial<Pick<UiPreferences, 'autoOpenOnSessionStart'>>) => Promise<UiPreferences>;
+  savePreferences: (changes: Partial<Pick<UiPreferences, 'autoOpenOnSessionStart' | 'readOnlyDefault'>>) => Promise<UiPreferences>;
+  onSessionRefresh?: () => void;
 }
 
 type Load<T> = {state: 'loading'} | {state: 'ready'; value: T} | {state: 'failed'; message: string};
@@ -223,7 +230,7 @@ export function formatBytes(bytes: number): string {
   return `${unit === 0 ? value : value.toFixed(1)} ${BYTE_UNITS[unit]}`;
 }
 
-function DiskCard({loadDisk}: {loadDisk: RuntimePageProps['loadDisk']}) {
+function DiskCard({loadDisk, readOnly}: {loadDisk: RuntimePageProps['loadDisk']; readOnly: boolean}) {
   const [disk, setDisk] = useState<Load<DiskUsageItem[]>>({state: 'loading'});
   const ticketRef = useRef(0);
 
@@ -275,14 +282,18 @@ function DiskCard({loadDisk}: {loadDisk: RuntimePageProps['loadDisk']}) {
           </table>
         </div>
       ) : null}
+      <CleanupActionPanel readOnly={readOnly} onCleaned={() => run(true)} />
     </section>
   );
 }
 
 function SettingsCard(props: {
   preferences: UiPreferences | null;
+  readOnly: boolean;
+  readOnlyReason: ReadOnlyReason | null;
   idleSecondsRemaining: number | null;
   savePreferences: RuntimePageProps['savePreferences'];
+  onSessionRefresh: () => void;
 }) {
   const [autoOpen, setAutoOpen] = useState<boolean | null>(props.preferences?.autoOpenOnSessionStart ?? null);
   const [saving, setSaving] = useState(false);
@@ -336,6 +347,13 @@ function SettingsCard(props: {
         </p>
       )}
       {error === null ? null : <div class="inline-error">{error}</div>}
+      <ReadOnlyControl
+        preferences={props.preferences}
+        readOnly={props.readOnly}
+        readOnlyReason={props.readOnlyReason}
+        savePreferences={props.savePreferences}
+        onSessionRefresh={props.onSessionRefresh}
+      />
     </section>
   );
 }
@@ -464,7 +482,7 @@ function LearningResults({installId, view, onModelApplied}: {
   );
 }
 
-function LearningCard(props: {installId: InstallId; workState: LearningWorkState} & Pick<RuntimePageProps, 'loadLearning' | 'runLearningCheck'>) {
+function LearningCard(props: {installId: InstallId; workState: LearningWorkState; readOnly: boolean} & Pick<RuntimePageProps, 'loadLearning' | 'runLearningCheck'>) {
   const [learning, setLearning] = useState<Load<LearningView>>({state: 'loading'});
   const [checking, setChecking] = useState(false);
   const [checkError, setCheckError] = useState<string | null>(null);
@@ -544,7 +562,15 @@ function LearningCard(props: {installId: InstallId; workState: LearningWorkState
       {learning.state === 'loading' ? <div class="empty-note">불러오는 중…</div> : null}
       {learning.state === 'failed' ? <div class="inline-error">{learning.message}</div> : null}
       {learning.state === 'ready' ? (
-        <LearningResults installId={installId} view={learning.value} onModelApplied={() => setModelRevision(previous => previous + 1)} />
+        <>
+          <LearningActionsPanel
+            installId={installId}
+            teacherEnabled={learning.value.teacherEnabled !== false}
+            readOnly={props.readOnly}
+            onApplied={() => setModelRevision(previous => previous + 1)}
+          />
+          <LearningResults installId={installId} view={learning.value} onModelApplied={() => setModelRevision(previous => previous + 1)} />
+        </>
       ) : null}
       {checkError === null ? null : <div class="inline-error">{checkError}</div>}
     </section>
@@ -552,6 +578,28 @@ function LearningCard(props: {installId: InstallId; workState: LearningWorkState
 }
 
 // ---------------------------------------------------------------- page
+
+const NOOP = () => {};
+
+function learningWorkState(runtime: Load<RuntimeResponse>, installId: InstallId | null): LearningWorkState {
+  if (runtime.state !== 'ready' || !runtime.value.wakesObserved) return 'unknown';
+  return runtime.value.wakes.find(item => item.kind === 'learning' && item.installId === installId)?.state ?? 'idle';
+}
+
+function RuntimeSnapshot({runtime, installId}: {runtime: Load<RuntimeResponse>; installId: InstallId | null}) {
+  if (runtime.state === 'loading') {
+    return <section class="card"><div class="empty-note">런타임 상태를 불러오는 중…</div></section>;
+  }
+  if (runtime.state === 'failed') {
+    return <div class="inline-error">{runtime.message}</div>;
+  }
+  return (
+    <>
+      <WakeTable wakes={runtime.value.wakes} />
+      <ResidentCard workers={runtime.value.sharedWorkers} proofs={runtime.value.proofs} installId={installId} />
+    </>
+  );
+}
 
 export function RuntimePage(props: RuntimePageProps) {
   const [runtime, setRuntime] = useState<Load<RuntimeResponse>>({state: 'loading'});
@@ -568,31 +616,27 @@ export function RuntimePage(props: RuntimePageProps) {
     };
   }, [loadRuntime]);
 
-  const workState = runtime.state === 'ready' && runtime.value.wakesObserved
-    ? runtime.value.wakes.find(item => item.kind === 'learning' && item.installId === props.installId)?.state ?? 'idle'
-    : 'unknown';
+  const isReadOnly = props.readOnly !== false;
+  const workState = learningWorkState(runtime, props.installId);
 
   return (
     <>
-      {runtime.state === 'loading' ? <section class="card"><div class="empty-note">런타임 상태를 불러오는 중…</div></section> : null}
-      {runtime.state === 'failed' ? <div class="inline-error">{runtime.message}</div> : null}
-      {runtime.state === 'ready' ? (
-        <>
-          <WakeTable wakes={runtime.value.wakes} />
-          <ResidentCard workers={runtime.value.sharedWorkers} proofs={runtime.value.proofs} installId={props.installId} />
-        </>
-      ) : null}
+      <RuntimeSnapshot runtime={runtime} installId={props.installId} />
       {props.installId === null ? (
         <section class="card"><div class="empty-note">학습 모니터는 사이드바에서 프로젝트를 고르면 보입니다.</div></section>
       ) : (
         <LearningCard key={props.installId} installId={props.installId} workState={workState}
+          readOnly={isReadOnly}
           loadLearning={props.loadLearning} runLearningCheck={props.runLearningCheck} />
       )}
-      <DiskCard loadDisk={props.loadDisk} />
+      <DiskCard loadDisk={props.loadDisk} readOnly={isReadOnly} />
       <SettingsCard
         preferences={props.preferences}
+        readOnly={isReadOnly}
+        readOnlyReason={props.readOnlyReason ?? null}
         idleSecondsRemaining={props.idleSecondsRemaining ?? null}
         savePreferences={props.savePreferences}
+        onSessionRefresh={props.onSessionRefresh ?? NOOP}
       />
     </>
   );

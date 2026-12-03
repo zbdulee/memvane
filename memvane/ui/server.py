@@ -23,8 +23,9 @@ import threading
 import time
 from urllib.parse import parse_qs
 
-from memvane.ui import (auth, lifecycle, platform_io, preferences, read_adapters, recall_adapters,
-                        runtime_adapters, settings_handlers, wiki_adapters)
+from memvane.ui import (action_handlers, action_runner as action_runner_mod, auth, lifecycle, platform_io,
+                        preferences, read_adapters, recall_adapters, runtime_adapters, settings_handlers,
+                        wiki_adapters)
 from memvane.ui.sse import FileWatcher, SseHub, now_iso
 from memvane.ui.types import (BIND_HOST, CODE_TTLS, DRAIN_REASONS, HEARTBEAT_SECONDS, MANUAL_CODE_TTL_SECONDS,
                               MAX_BODY_BYTES, MAX_STATIC_BYTES, MAX_WORKERS, REQUEST_TIMEOUT_SECONDS,
@@ -44,9 +45,10 @@ The local API is running; build the frontend or use a released plugin copy.</p>
 class UiApp:
     """Shared state of one server: auth, streams, preferences and the identity in ``server.json``."""
 
-    def __init__(self, *, home=None, read_only=False, clock=time.monotonic):
+    def __init__(self, *, home=None, read_only=False, clock=time.monotonic, action_runner=None):
         self.home = home
         self.clock = clock
+        self._action_runner = action_runner or action_runner_mod.run_entry
         self.codes = auth.CodeBook(clock=clock)
         self.sessions = auth.SessionStore()
         self.hub = SseHub(clock=clock)
@@ -79,6 +81,18 @@ class UiApp:
 
     def read_only(self):
         return bool(self.read_only_flag or self.preferences().get('readOnlyDefault') or not self.installed())
+
+    def read_only_reason(self):
+        if not self.installed():
+            return 'dev_checkout'
+        if self.read_only_flag:
+            return 'cli_flag'
+        if self.preferences().get('readOnlyDefault'):
+            return 'preference'
+        return None
+
+    def run_action(self, args, *, stdin_payload=None, timeout=60):
+        return self._action_runner(self.bundle_root, args, home=self.home, stdin_payload=stdin_payload, timeout=timeout)
 
     def record(self):
         return {'schema': SERVER_SCHEMA, 'pid': os.getpid(), 'port': self.port, 'bundleRoot': self.bundle_root,
@@ -117,7 +131,8 @@ class UiApp:
         return {'instanceNonce': self.nonce, 'bundleVersion': self.bundle_version, 'bundleRoot': self.bundle_root,
                 'pid': os.getpid(), 'port': self.port, 'startedAt': self.started_at,
                 'activeClients': self.hub.active_clients, 'lastSseClosedAt': self.hub.last_closed_at,
-                'readOnly': self.read_only(), 'idleSecondsRemaining': self.idle_remaining()}
+                'readOnly': self.read_only(), 'readOnlyReason': self.read_only_reason(),
+                'idleSecondsRemaining': self.idle_remaining()}
 
     # -- stopping and the background tick
 
@@ -240,6 +255,7 @@ ROUTES = (
     ('GET', re.compile(r'/api/installs/([0-9a-f]{32})/learning/models'), 'learning_models'),
     ('POST', re.compile(r'/api/installs/([0-9a-f]{32})/learning/models/select'), 'select_learning_model'),
     ('POST', re.compile(r'/api/installs/([0-9a-f]{32})/learning/check'), 'learning_check'),
+    *action_handlers.ROUTES,
     ('GET', re.compile(r'/api/events/stream'), 'stream'),
     ('PUT', re.compile(r'/api/preferences'), 'put_preferences'),
     ('POST', re.compile(r'/api/shutdown'), 'shutdown'),
@@ -350,13 +366,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._exchange() if method == 'POST' else self._not_allowed()
             if not self.app.sessions.valid(auth.cookie_value(self.headers.get('Cookie'))):
                 return self._error(401, 'session_required')
-            for verb, pattern, name in ROUTES:
+            for verb, pattern, target in ROUTES:
                 match = pattern.fullmatch(path)
                 if match:
                     if verb != method:
                         return self._not_allowed()
                     self.app.touch()
-                    return getattr(self, '_' + name)(*match.groups(), query=parse_qs(query))
+                    return self._invoke(target, match.groups(), parse_qs(query))
             return self._error(404, 'not_found')
         except read_adapters.TargetError as exc:
             return self._error(exc.status, str(exc))
@@ -384,6 +400,7 @@ class Handler(BaseHTTPRequestHandler):
         app = self.app
         return self._json(200, {'bundleVersion': app.bundle_version, 'activeClients': app.hub.active_clients,
                                 'isInstalledPluginCache': app.installed(), 'readOnly': app.read_only(),
+                                'readOnlyReason': app.read_only_reason(),
                                 'preferences': app.preferences(), 'idleSecondsRemaining': app.idle_remaining(),
                                 'startedAt': app.started_at, 'tabs': list(TABS)})
 
@@ -538,6 +555,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(409, str(exc))
         return self._json(200, {'preferences': value})
 
+    def _invoke(self, target, groups, query):
+        if callable(target):
+            return target(self, *groups, query=query)
+        return getattr(self, '_' + target)(*groups, query=query)
+
     def _shutdown(self, query):
         self._json(200, {'stopping': True})
         self.app.request_stop('user_stop')
@@ -687,11 +709,11 @@ def _read_static(dist, parts):
         os.close(fd)
 
 
-def make_server(*, port=0, read_only=False, home=None, clock=time.monotonic):
+def make_server(*, port=0, read_only=False, home=None, clock=time.monotonic, action_runner=None):
     """A bound server (not yet serving) and its app; ``port`` 0 picks a free port."""
     if not isinstance(port, int) or isinstance(port, bool) or not 0 <= port < 65536:
         raise ValueError('ui_port_invalid')
-    app = UiApp(home=home, read_only=read_only, clock=clock)
+    app = UiApp(home=home, read_only=read_only, clock=clock, action_runner=action_runner)
     return UiServer(app, port), app
 
 

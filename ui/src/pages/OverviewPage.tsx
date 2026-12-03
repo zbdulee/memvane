@@ -24,6 +24,8 @@ import {
 } from '../checkoutState';
 import {useShowDormant} from '../dormantPref';
 import {Badge, Dot, type Tone} from '../components/Badge';
+import {OnboardingWizardModal} from '../components/OnboardingWizardModal';
+import {ProjectActionsBar} from '../components/ProjectActionsBar';
 import {navigate, routeHash} from '../router';
 import {nodesInScope} from '../scope';
 import {formatClock, formatCount, formatMs, formatRelative, safeMultiline, safeText} from '../text';
@@ -33,6 +35,8 @@ interface Props {
   selected: WorktreeNode | null;
   tab: TabId;
   reconciling: boolean;
+  readOnly?: boolean;
+  readOnlyReason?: import('../api/types').ReadOnlyReason | null;
   onReconcile: () => void;
 }
 
@@ -463,7 +467,17 @@ function ErrorList({errors, projectName, totals}: ErrorListProps) {
   );
 }
 
-export function OverviewPage({overview, selected, tab, reconciling, onReconcile}: Props) {
+function OnboardingButton({readOnly, onActivated}: {readOnly: boolean; onActivated: () => void}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" class="btn btn-sm" onClick={() => setOpen(true)}>+ 프로젝트 온보딩</button>
+      {open ? <OnboardingWizardModal readOnly={readOnly} onClose={() => setOpen(false)} onActivated={onActivated} /> : null}
+    </>
+  );
+}
+
+export function OverviewPage({overview, selected, tab, reconciling, readOnly = true, readOnlyReason = null, onReconcile}: Props) {
   const [showDormant, setShowDormant] = useShowDormant();
   const scoped = nodesInScope(overview.projects, selected);
   // The sidebar's rule: active rows, the selected row, and a dormant main heading a shown worktree.
@@ -505,8 +519,10 @@ export function OverviewPage({overview, selected, tab, reconciling, onReconcile}
             <button type="button" class="btn btn-sm" onClick={onReconcile} disabled={reconciling}>
               {reconciling ? '재스캔 중…' : '상태 재스캔'}
             </button>
+            <OnboardingButton readOnly={readOnly} onActivated={onReconcile} />
           </div>
         </div>
+        <ProjectActionsBar selected={selected} readOnly={readOnly} readOnlyReason={readOnlyReason} onRefresh={onReconcile} />
         {nodes.length === 0
           ? <div class="empty-note">표시할 체크아웃이 없습니다.</div>
           : <CheckoutTable nodes={nodes} selected={selected} tab={tab} />}
