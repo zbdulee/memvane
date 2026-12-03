@@ -516,13 +516,18 @@ def _wiki_bulk_apply(action):
         if not valid_sha256(sha):
             return handler._error(400, 'wiki_action_invalid')
         _main_target(target_id, handler.app.home)
-        ran = _run(handler, ['ui', f'action-wiki-{action}-bulk', '--target', target_id, '--preview-sha256', sha])
+        args = ['ui', f'action-wiki-{action}-bulk', '--target', target_id, '--preview-sha256', sha]
+        items = wiki_actions.bulk_preview_items(sha)
+        if items is not None:
+            args.append('--plan-stdin')
+        ran = _run(handler, args, stdin_payload=items)
         if ran is None:
             return None
         code, result = ran
         if code != 0 or result.get('status') not in ('queued', 'noop'):
             reason = result.get('reason') or result.get('error') or 'wiki_action_failed'
             return handler._json(409, {**result, 'error': reason, 'code': reason})
+        wiki_actions.bulk_preview_items(sha, consume=True)
         _broadcast_runtime(handler)
         return handler._json(200, result)
     return handle

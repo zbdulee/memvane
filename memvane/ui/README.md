@@ -101,8 +101,10 @@ SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 
 
 ## 위키 카드 수동 복구
 
-`wiki_actions.py`는 카드 하나를 지정한 재검수(`reverify`)와 원문 재추출(`recompile`)을 preview → apply로 나눈다. 둘 다 main 체크아웃에서만 허용하며 연결 worktree 대상은 `400 main_target_required`다. preview는 카드 바이트를 체크아웃 경계(`O_NOFOLLOW`) 안에서 읽어 `cardSha256`, `staleReason`, 최신 `verifyOutcome`을 돌려주고 `previewSha256`을 계산할 뿐 아무것도 쓰지 않는다(읽기 전용 모드에서도 허용). apply는 설치된 플러그인 캐시에서만 실행되고(`require_cached_plugin_for_live_write`), 카드가 preview 이후 바뀌었으면 `wiki_action_preview_changed`로 거절한다. 일치하면 `wiki.verify.api`의 `enqueue_manual_review`·`enqueue_manual_recompile`로 원장 행을 넣고, 결과가 `queued`일 때만 `laya-compile` wake(`pull_due=True`)를 요청한다. 거절 결과(`rejected`)는 원장에도 wake에도 흔적을 남기지 않는다. HTTP apply는 `403 ui_read_only`, 거절·비정상 종료는 `409`(`error`·`code`에 거절 사유)로 응답하고 성공하면 `runtime_updated`를 방송한다. 두 명령은 `queued`일 때 종료 코드 0, 그 밖에는 1이다.
+`wiki_actions.py`는 카드 하나를 지정한 재검수(`reverify`)와 원문 재추출(`recompile`)을 preview → apply로 나눈다. 둘 다 main 체크아웃에서만 허용하며 연결 worktree 대상은 `400 main_target_required`다. preview는 카드 바이트를 체크아웃 경계(`O_NOFOLLOW`) 안에서 읽어 `cardSha256`, `staleReason`, 최신 `verifyOutcome`을 돌려주고, 카드와 현재 원문 revision을 `previewSha256`에 묶는다. apply는 설치된 플러그인 캐시에서만 실행한다. `wiki.verify.api`는 원장 삽입 직전에 승인한 카드와 원문 revision을 대조하며, 변경됐으면 등록을 거절한다. 단건은 `queued`일 때 `laya-compile` wake(`pull_due=True`)를 요청하고 종료 코드 0을 반환한다. HTTP apply는 읽기 전용 모드에서 `403 ui_read_only`를, 작업이 거절되면 `409`와 사유를 반환한다.
 
-일괄 복구는 main 체크아웃의 적격 `generated` 카드를 대상으로 한다. preview는 전체 건수(`count`)와 경로 예시(`sampleRels`, 최대 20건)를 반환하고, 동작·대상·각 카드의 경로와 내용 해시를 `previewSha256`에 묶는다. apply는 같은 계획을 다시 계산해 해시가 달라졌으면 `wiki_action_preview_changed`로 거절한다. 일치하면 `queued`·`alreadyQueued`·`rejected`를 집계하고 실제로 등록한 카드가 있을 때만 `laya-compile` wake를 한 번 요청한다.
+일괄 복구 preview는 적격 `generated` 카드의 건수(`count`)와 경로 예시(`sampleRels`, 최대 20건)를 반환한다. 동작·대상·카드 경로·카드와 원문 revision을 24시간 유효한 `previewSha256`에 묶는다. 첫 apply가 계획을 원장에 보관하며, 한 호출은 최대 128개 항목과 18초의 새 항목 시작 예산을 사용한다. 같은 승인으로 다시 호출하면 원장 커서 뒤의 승인 항목부터 검사한다. 변경된 항목은 거절 집계에 포함하며, 이미 커밋한 항목과 같은 원문 revision은 반복 등록하지 않는다. 대기 중인 항목은 `remaining`으로 돌려주고 대시보드는 같은 승인으로 이어서 요청한다.
 
-`action-wiki-reverify-bulk`와 `action-wiki-recompile-bulk`는 `queued`와 `noop`에서 종료 코드 0을 반환한다. `noop`은 새로 대기열에 등록한 카드가 0건인 결과다. HTTP apply는 두 결과 모두 200으로 반환하고 `runtime_updated`를 방송한다.
+일괄 apply는 compile run 잠금을 잡고 첫 행을 커밋하기 전에 `laya-compile` wake를 등록한다. 작업 프로세스가 중단돼도 등록된 wake는 다음 compile 회차에 남는다. 원장 행과 해당 행을 넘긴 커서는 같은 SQLite 트랜잭션에 커밋된다. 잠금이 사용 중이거나 wake 등록이 일시적으로 실패하면 같은 승인으로 다시 적용할 수 있다.
+
+`action-wiki-reverify-bulk`와 `action-wiki-recompile-bulk`는 같은 승인에서 누적 등록 건수가 있으면 `queued`, 0건이면 `noop`을 반환한다. 두 결과는 종료 코드 0과 HTTP 200이며, HTTP apply는 `runtime_updated`를 방송한다.

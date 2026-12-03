@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 import hashlib
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -163,7 +164,11 @@ def _card_at(root: Path, wiki: Path, rel) -> tuple[bytes, str] | None:
         inside = live.relative_to(wiki)
         if any(part.startswith('.') for part in inside.parts):
             return None
-        data = live.read_bytes()
+        fd = os.open(live, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            data = stream.read()
         return data, data.decode('utf-8')
     except (OSError, ValueError):
         return None
@@ -366,7 +371,82 @@ def _verify_enabled(config: dict) -> bool:
     return bool(vcfg.get('enabled', True))
 
 
-def enqueue_manual_review(root: Path, config: dict, target_rel: str, *, engine: str | None = None) -> dict:
+def _observe_source(root, allow, revision):
+    resolved, reason = yaml_scalars.resolve_existing_source(revision['path'], root, allow)
+    if resolved is None:
+        return (None, None) if reason == 'missing' else None
+    try:
+        stable = yaml_scalars.snapshot_bytes(resolved, strict=True)
+    except OSError:
+        return None
+    if stable is None or yaml_scalars.resolve_existing_source(revision['path'], root, allow)[0] != resolved:
+        return None
+    return str(resolved), stable[0]['sha256']
+
+
+def _source_proof(root, config, revisions):
+    root = Path(root).resolve()
+    allow = yaml_scalars.allow_roots_of(config)
+    if not revisions or any(yaml_scalars.normalize_source_revision(item) is None for item in revisions):
+        return None, [], None
+    observations = [_observe_source(root, allow, revision) for revision in revisions]
+    if any(item is None for item in observations):
+        return None, [], None
+    encoded = json.dumps(observations, ensure_ascii=True, separators=(',', ':')).encode()
+    actual = [item[1] for item in observations]
+    if all(sha is None for sha in actual):
+        return None, [], 'source_deleted'
+    changed = any(sha != revision['sha256'] for sha, revision in zip(actual, revisions))
+    stale = 'source_deleted' if None in actual else 'source_changed' if changed else None
+    return hashlib.sha256(encoded).hexdigest(), observations, stale
+
+
+def manual_source_proof(root, config, revisions):
+    digest, _, stale = _source_proof(root, config, revisions)
+    return digest, stale
+
+
+class _ApprovalChanged(ValueError):
+    pass
+
+
+def _approved_writer(root, config, target_rel, approval, before_insert, record=None):
+    if approval is None:
+        return None
+
+    def check():
+        owned, _ = _owned_generated(root, config, target_rel)
+        if owned is None or hashlib.sha256(owned[0]).hexdigest() != approval[0]:
+            raise _ApprovalChanged
+        digest, observed, stale = _source_proof(root, config, owned[1])
+        if digest is None or digest != approval[1]:
+            raise _ApprovalChanged
+        if record is None and stale is not None:
+            raise _ApprovalChanged
+        if record is not None and not _compile_revision_matches(root, owned[1], observed, record):
+            raise _ApprovalChanged
+
+    def prepare():
+        check()
+        # The first wake can start another process. Recheck after that boundary.
+        if before_insert is not None and before_insert():
+            check()
+
+    return prepare
+
+
+def _compile_revision_matches(root, revisions, observed, record):
+    resolved_root = root.resolve()
+    candidates = [(*_source_priority(resolved_root, Path(name), sha != revision['sha256']), index)
+                  for index, (revision, (name, sha)) in enumerate(zip(revisions, observed)) if name is not None]
+    index = min(candidates)[2]
+    chosen, source = revisions[index], record['source']
+    return (chosen['path'] == source['path'] and chosen['collection'] == source['collection']
+            and observed[index][1] == record['contentRevision'])
+
+
+def enqueue_manual_review(root: Path, config: dict, target_rel: str, *, engine: str | None = None,
+                          approval=None, before_insert=None, progress=None, engine_context=None) -> dict:
     """Queue one ``kind: review`` row for a machine-owned, ``generated``, fresh card.
 
     Prior ``done: kept`` rows (``inconclusive``/``fail``) and a Git checkout that left the
@@ -388,7 +468,7 @@ def enqueue_manual_review(root: Path, config: dict, target_rel: str, *, engine: 
         return _manual_result('rejected', target_rel, engine, 'source_stale')
     resolvable = _resolvable(config)
     if engine is None:
-        by_target, every = _latest_engines(root)
+        by_target, every = _latest_engines(root) if engine_context is None else engine_context
         candidate = by_target.get(target_rel)
         engine = candidate if resolvable(candidate) else (next(iter(every)) if len(every) == 1 else None)
     if not resolvable(engine):
@@ -398,9 +478,17 @@ def enqueue_manual_review(root: Path, config: dict, target_rel: str, *, engine: 
                'expectedTargetHash': hashlib.sha256(data).hexdigest(),
                'sources': sources, 'sourceRevisions': revisions, 'authoritativeSources': sources,
                'sourceHash': source_hash, 'engine': engine, 'trigger': MANUAL_REVIEW_TRIGGER}
+    # The checked live bytes and the payload must also be the same if the file
+    # changed after it was read for the payload and was restored before the gate.
+    if approval is not None and payload['expectedTargetHash'] != approval[0]:
+        return _manual_result('rejected', target_rel, engine, 'wiki_action_preview_changed')
+    gate = _approved_writer(root, config, target_rel, approval, before_insert)
     try:
         with _open(root) as store:
-            queued = store.append_verify_unless_open(payload)
+            queued = (store.append_verify_unless_open(payload) if gate is None else
+                      store.append_verify_unless_open(payload, before_insert=gate, progress=progress))
+    except _ApprovalChanged:
+        return _manual_result('rejected', target_rel, engine, 'wiki_action_preview_changed')
     except (OSError, ValueError, sqlite3.Error):
         return _manual_result('rejected', target_rel, engine, 'ledger_unavailable')
     return _manual_result('queued' if queued else 'rejected', target_rel, engine,
@@ -456,7 +544,8 @@ def _compile_record(root: Path, config: dict, resolved: Path, revision: dict, en
     return record, None
 
 
-def enqueue_manual_recompile(root: Path, config: dict, target_rel: str) -> dict:
+def enqueue_manual_recompile(root: Path, config: dict, target_rel: str, *, approval=None,
+                             before_insert=None, progress=None, engine_context=None) -> dict:
     """Queue one forced ``compile_jobs`` row (``trigger='manual_recompile'``) for a card's source.
 
     A card cites its ``sourceRevisions``; the first one that still exists is recompiled. All
@@ -468,17 +557,23 @@ def enqueue_manual_recompile(root: Path, config: dict, target_rel: str) -> dict:
     owned, reason = _owned_generated(root, config, target_rel)
     if owned is None:
         return _manual_result('rejected', target_rel, None, reason)
+    if approval is not None and hashlib.sha256(owned[0]).hexdigest() != approval[0]:
+        return _manual_result('rejected', target_rel, None, 'wiki_action_preview_changed')
     resolved, revision, reason = _first_source(root, config, owned[1])
     if resolved is None:
         return _manual_result('rejected', target_rel, None, reason)
-    by_target, every = _latest_engines(root)
+    by_target, every = _latest_engines(root) if engine_context is None else engine_context
     engine = by_target.get(target_rel) or (next(iter(every)) if len(every) == 1 else settings_types.UNKNOWN_ENGINE)
     record, reason = _compile_record(root, config, resolved, revision, engine)
     if record is None:
         return _manual_result('rejected', target_rel, engine, reason)
+    gate = _approved_writer(root, config, target_rel, approval, before_insert, record=record)
     try:
         with _open(root) as store:
-            queued = store.append_compile_unless_open(record)
+            queued = (store.append_compile_unless_open(record) if gate is None else
+                      store.append_compile_unless_open(record, before_insert=gate, progress=progress))
+    except _ApprovalChanged:
+        return _manual_result('rejected', target_rel, engine, 'wiki_action_preview_changed')
     except (OSError, ValueError, sqlite3.Error):
         return _manual_result('rejected', target_rel, engine, 'ledger_unavailable')
     return _manual_result('queued' if queued else 'rejected', target_rel, engine,

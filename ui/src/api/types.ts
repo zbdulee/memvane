@@ -423,6 +423,7 @@ export interface WikiBulkActionApplyResponse {
   alreadyQueued: number;
   rejected: number;
   rejectedReasons: Record<string, number>;
+  remaining?: number;
   wake: unknown;
 }
 

@@ -24,6 +24,8 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
+import sqlite3
 import subprocess
 import sys
 from unittest import mock
@@ -123,12 +125,20 @@ class _WikiVerifyCase(_Phase2Case):
             return [(r['state'], r['payload'].get('trigger')) for r in store.queued_jobs(
                 'source', states=('queued', 'claimed', 'done', 'dropped'))]
 
+    def archive_release(self, tag):
+        bundle = self.tmp / tag
+        bundle.mkdir()
+        archive = subprocess.run(['git', '-C', str(REPO), 'archive', tag, 'memvane', 'package.json'],
+                                 check=True, capture_output=True)
+        subprocess.run(['tar', '-x', '-C', str(bundle)], input=archive.stdout, check=True)
+        return bundle
+
     def runner(self, bundle_root, args, *, home=None, stdin_payload=None, timeout=60):
         """The real ``entry/run.py ui`` command, run in process."""
         self.calls.append((list(args), stdin_payload))
         assert args[0] == 'ui'
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
+        with contextlib.redirect_stdout(out), mock.patch('sys.stdin', io.StringIO(json.dumps(stdin_payload))):
             code = cli.main(args[1:])
         return code, json.loads(out.getvalue())
 
@@ -174,11 +184,7 @@ class VerifyVisibilityTests(_WikiVerifyCase):
         self.assertEqual(view['ledger']['verifyJobs'], 1)
 
     def test_an_unmigrated_1x_project_reports_its_pending_queue_and_creates_no_database(self):
-        bundle = self.tmp / 'v1.1.0'
-        bundle.mkdir()
-        archive = subprocess.run(['git', '-C', str(REPO), 'archive', 'v1.1.0', 'memvane', 'package.json'],
-                                 check=True, capture_output=True)
-        subprocess.run(['tar', '-x', '-C', str(bundle)], input=archive.stdout, check=True)
+        bundle = self.archive_release('v1.1.0')
         scratch = self.tmp / 'v1-scratch'
         scratch.mkdir()
         env = {**os.environ, 'PYTHONPATH': os.pathsep.join((str(bundle), str(REPO)))}
@@ -365,3 +371,209 @@ class ManualActionTests(_WikiVerifyCase):
                                            {'previewSha256': prev_rec['previewSha256']})
         self.assertEqual((status, rec_applied['status'], rec_applied['queued']), (200, 'queued', 1))
         self.assertEqual(len(self.wakes()), 2)
+
+    def test_recompile_binds_stale_source_content_not_just_card_or_stale_reason(self):
+        source = self.root / 'docs/failed.md'
+        source.write_text('first edited source\n', encoding='utf-8')
+        app, cookie = self.start()
+        rel = 'concepts/failed.md'
+        _, _, preview = self.preview(app, cookie, 'recompile', rel)
+        self.assertEqual(preview['staleReason'], 'source_changed')
+        source.write_text('second edited source\n', encoding='utf-8')
+        status, _, result = self.post(app, cookie, self.id, 'wiki-recompile/apply',
+                                      {'rel': rel, 'previewSha256': preview['previewSha256']})
+        self.assertEqual((status, result.get('reason')), (409, 'wiki_action_preview_changed'))
+        self.assertEqual((self.compile_rows(), self.wakes()), ([], []))
+
+    def test_card_swap_between_apply_proof_and_writer_cannot_queue(self):
+        app, cookie = self.start()
+        rel = 'concepts/inconc.md'
+        _, _, preview = self.preview(app, cookie, 'reverify', rel)
+        target = self.root / WIKI / rel
+        enqueue = verify.enqueue_manual_review
+
+        def replace_card(*args, **kwargs):
+            target.write_bytes(target.read_bytes() + b'\nA later human edit.\n')
+            return enqueue(*args, **kwargs)
+
+        before = self.rows()
+        with mock.patch.object(verify, 'enqueue_manual_review', side_effect=replace_card):
+            status, _, result = self.post(app, cookie, self.id, 'wiki-reverify/apply',
+                                          {'rel': rel, 'previewSha256': preview['previewSha256']})
+        self.assertEqual((status, result.get('reason')), (409, 'wiki_action_preview_changed'))
+        self.assertEqual((self.rows(), self.wakes()), (before, []))
+
+    def test_bulk_hard_stop_preserves_wake_and_resumes_after_worker_finishes(self):
+        from memvane.runtime import api as runtime
+
+        self.card('third')
+        self.drain(INCONCLUSIVE)
+        preview = wiki_actions.preview_wiki_bulk_action(self.id, 'reverify', home=self.home)
+        self.assertEqual(preview['count'], 4)
+        runtime_dir = self.home / 'hard-stop-runtime'
+        runtime_dir.mkdir(mode=0o700)
+        script = """
+import os
+import signal
+from pathlib import Path
+import sys
+from memvane.runtime import api as runtime
+from memvane.ui import wiki_actions
+from memvane.wiki.workspace import api as workspace
+
+def request(kind, root, **kwargs):
+    assert workspace.try_compile_run_lock(Path(root)) is None
+    return {'status': runtime.wake_queue(Path(sys.argv[3])).offer(kind, str(root), **kwargs)}
+
+runtime.request = request
+enqueue = wiki_actions._enqueue
+def stop_after_commit(*args, **kwargs):
+    result = enqueue(*args, **kwargs)
+    if result['status'] == 'queued':
+        os.kill(os.getpid(), signal.SIGKILL)
+    return result
+
+wiki_actions._enqueue = stop_after_commit
+wiki_actions.apply_wiki_bulk_action(sys.argv[1], sys.argv[2], 'reverify')
+"""
+        aborted = subprocess.run(
+            [sys.executable, '-B', '-c', script, self.id, preview['previewSha256'], str(runtime_dir)],
+            cwd=REPO, env={**os.environ, 'HOME': str(self.home), 'MEMVANE_TEST_ALLOW_UNINSTALLED_ROOT': '1',
+                           'MEMVANE_TEST_RUNTIME_ROOT': str(runtime_dir)},
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(aborted.returncode, -signal.SIGKILL, aborted.stderr)
+        wake_rows = runtime.wake_queue(runtime_dir).pending()
+        self.assertEqual([(r['kind'], r['target']) for r in wake_rows], [('laya-compile', str(self.root))])
+        self.assertEqual(self.rows().count(('queued', 'manual_reverify')), 1)
+        # The released worker consumes and writes back the new UI's ordinary queue row.
+        bundle = self.archive_release('v1.1.10')
+        tool = REPO / 'memvane/wiki/compile/tests/tagged_released_pipeline.py'
+        released_reader = """
+import runpy
+import sys
+from unittest import mock
+sys.argv = sys.argv[1:]
+with mock.patch('memvane.wiki.workspace.api.selected', return_value=None):
+    runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        legacy = subprocess.run(
+            [sys.executable, '-B', '-c', released_reader, str(tool), str(bundle), 'verify', str(self.root),
+             '1', 'inconclusive'],
+            cwd=bundle, env={**os.environ, 'PYTHONPATH': os.pathsep.join((str(bundle), str(REPO)))},
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(legacy.returncode, 0, legacy.stderr)
+        self.assertEqual(json.loads(legacy.stdout)['calls'], [f'{WIKI}concepts/inconc.md'])
+        self.assertEqual(self.rows().count(('done', 'manual_reverify')), 1)
+        (self.root / 'docs/mismatch.md').write_text('new source revision\n', encoding='utf-8')
+        self.card('unapproved')
+        self.drain(INCONCLUSIVE)
+        result = wiki_actions.apply_wiki_bulk_action(self.id, preview['previewSha256'], 'reverify', home=self.home)
+        self.assertEqual((result['status'], result['queued'], result['rejected']), ('queued', 3, 1))
+        self.assertEqual(self.rows().count(('queued', 'manual_reverify')), 2)
+        self.assertEqual(self.rows().count(('done', 'manual_reverify')), 1)
+
+    def test_bulk_resume_rechecks_recompile_source_inside_writer(self):
+        for name in ('failed', 'mismatch'):
+            (self.root / f'docs/{name}.md').write_text(f'approved {name}\n', encoding='utf-8')
+        app, cookie = self.start()
+        _, _, preview = self.post(app, cookie, self.id, 'wiki-recompile-bulk/preview', {})
+        self.assertEqual(preview['count'], 2)
+        body = {'previewSha256': preview['previewSha256']}
+        with mock.patch.object(wiki_actions, '_BULK_ITEMS_PER_CALL', 1):
+            status, _, part = self.post(app, cookie, self.id, 'wiki-recompile-bulk/apply', body)
+        self.assertEqual((status, part['queued'], part['remaining']), (200, 1, 1))
+        open_pipeline = pipeline.open_pipeline
+
+        def inject_source_change(*args, **kwargs):
+            store = open_pipeline(*args, **kwargs)
+            append = store.append_compile_unless_open
+
+            def change_source(payload, **options):
+                (self.root / payload['source']['path']).unlink()
+                return append(payload, **options)
+
+            store.append_compile_unless_open = change_source
+            return store
+
+        with mock.patch.object(pipeline, 'open_pipeline', side_effect=inject_source_change):
+            status, _, final = self.post(app, cookie, self.id, 'wiki-recompile-bulk/apply', body)
+        self.assertEqual((status, final['queued'], final['remaining']), (200, 1, 0))
+        self.assertEqual(final['rejectedReasons'], {'wiki_action_preview_changed': 1})
+        self.assertEqual(self.compile_rows(), [('queued', 'manual_recompile')])
+        self.assertEqual(len(self.wakes()), 1)
+
+    def test_bulk_time_budget_and_same_approval_concurrency(self):
+        preview = wiki_actions.preview_wiki_bulk_action(self.id, 'reverify', home=self.home)
+        sha = preview['previewSha256']
+        competing = []
+
+        def wake(*args, **kwargs):
+            competing.append(wiki_actions.apply_wiki_bulk_action(self.id, sha, 'reverify', home=self.home))
+            return {'status': 'queued'}
+
+        clock = mock.Mock(wraps=wiki_actions.time)
+        clock.monotonic.side_effect = [0, 0, 0, wiki_actions._BULK_SECONDS_PER_CALL + 1]
+        with mock.patch.object(wiki_actions, 'time', clock), mock.patch.object(self.request, 'side_effect', wake):
+            part = wiki_actions.apply_wiki_bulk_action(self.id, sha, 'reverify', home=self.home)
+        self.assertEqual((part['queued'], part['remaining']), (1, 1))
+        self.assertEqual(competing[0]['reason'], 'wiki_action_busy')
+        final = wiki_actions.apply_wiki_bulk_action(self.id, sha, 'reverify', home=self.home)
+        self.assertEqual((final['queued'], final['remaining']), (2, 0))
+        self.assertEqual(self.rows().count(('queued', 'manual_reverify')), 2)
+
+    def test_bulk_cancel_after_first_commit_releases_lock_and_preserves_progress(self):
+        preview = wiki_actions.preview_wiki_bulk_action(self.id, 'reverify', home=self.home)
+        sha = preview['previewSha256']
+        enqueue = wiki_actions._enqueue
+
+        def cancel(*args, **kwargs):
+            if enqueue(*args, **kwargs)['status'] == 'queued':
+                raise KeyboardInterrupt
+            self.fail('fixture candidate could not be queued')
+
+        with mock.patch.object(wiki_actions, '_enqueue', side_effect=cancel), self.assertRaises(KeyboardInterrupt):
+            wiki_actions.apply_wiki_bulk_action(self.id, sha, 'reverify', home=self.home)
+        self.assertEqual((self.rows().count(('queued', 'manual_reverify')), len(self.wakes())), (1, 1))
+        final = wiki_actions.apply_wiki_bulk_action(self.id, sha, 'reverify', home=self.home)
+        replay = wiki_actions.apply_wiki_bulk_action(self.id, sha, 'reverify', home=self.home)
+        self.assertEqual((final['queued'], replay['queued'], replay['remaining']), (2, 2, 0))
+        self.assertEqual((self.rows().count(('queued', 'manual_reverify')), len(self.wakes())), (2, 2))
+
+    def test_bulk_recompile_same_approved_source_is_once_even_after_queue_row_is_consumed(self):
+        source = self.root / 'docs/failed.md'
+        self.project.publish_card('concepts/second.md', title='Second', body=AUTO,
+                                  sources=[source], status='generated')
+        source.write_text('the revision approved for both cards\n', encoding='utf-8')
+        preview = wiki_actions.preview_wiki_bulk_action(self.id, 'recompile', home=self.home)
+        self.assertEqual(preview['sampleRels'], ['concepts/failed.md', 'concepts/second.md'])
+        sha = preview['previewSha256']
+        with mock.patch.object(wiki_actions, '_BULK_ITEMS_PER_CALL', 1):
+            part = wiki_actions.apply_wiki_bulk_action(self.id, sha, 'recompile', home=self.home)
+        self.assertEqual((part['queued'], part['remaining']), (1, 1))
+        with pipeline.open_pipeline(self.root) as store:
+            jobs = store.claim_jobs('source', os.getpid(), 'fixture-compile')
+            self.assertEqual(len(jobs), 1)
+            self.assertEqual(jobs[0]['payload']['contentRevision'], hashlib.sha256(source.read_bytes()).hexdigest())
+            store.finish_claim('source', 'fixture-compile', [])
+        final = wiki_actions.apply_wiki_bulk_action(self.id, sha, 'recompile', home=self.home)
+        self.assertEqual((final['queued'], final['alreadyQueued'], final['remaining']), (1, 1, 0))
+        self.assertEqual((self.compile_rows(), len(self.wakes())), ([], 1))
+
+    def test_bulk_progress_write_failure_rolls_back_insert_with_same_plan_available(self):
+        preview = wiki_actions.preview_wiki_bulk_action(self.id, 'reverify', home=self.home)
+        sha = preview['previewSha256']
+        before = self.rows()
+        with contextlib.closing(sqlite3.connect(pipeline.pipeline_db_path(self.root))) as conn:
+            conn.execute("CREATE TRIGGER fail_progress BEFORE INSERT ON pipeline_meta "
+                         "WHEN NEW.key LIKE '%:progress' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END")
+            try:
+                interrupted = wiki_actions.apply_wiki_bulk_action(self.id, sha, 'reverify', home=self.home)
+            finally:
+                conn.execute('DROP TRIGGER fail_progress')
+        self.assertEqual(interrupted['reason'], 'ledger_unavailable')
+        self.assertEqual(self.rows(), before)
+        resumed = wiki_actions.apply_wiki_bulk_action(self.id, sha, 'reverify', home=self.home)
+        self.assertEqual((resumed['queued'], resumed['remaining']), (2, 0))
+        self.assertEqual(self.rows().count(('queued', 'manual_reverify')), 2)

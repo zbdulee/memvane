@@ -163,9 +163,10 @@ def action_wiki(action, target_id, rel, preview_sha256, *, home=None):
     return wiki_actions.apply_wiki_action(target_id, rel, preview_sha256, action, home=home)
 
 
-def action_wiki_bulk(action, target_id, preview_sha256, *, home=None):
+def action_wiki_bulk(action, target_id, preview_sha256, *, home=None, preview_items=None):
     from memvane.ui import wiki_actions
-    return wiki_actions.apply_wiki_bulk_action(target_id, preview_sha256, action, home=home)
+    return wiki_actions.apply_wiki_bulk_action(target_id, preview_sha256, action, home=home,
+                                               preview_items=preview_items)
 
 
 def _run_comments(args, home=None):
@@ -190,7 +191,8 @@ def _run_action(args):
         return 0 if result.get('status') == 'applied' else 1
     if args.command.endswith('-bulk'):
         action = args.command.replace('action-wiki-', '').replace('-bulk', '')
-        result = action_wiki_bulk(action, args.target, args.preview_sha256)
+        items = json.load(sys.stdin) if args.plan_stdin else None
+        result = action_wiki_bulk(action, args.target, args.preview_sha256, preview_items=items)
         _print(result)
         return 0 if result.get('status') in ('queued', 'noop') else 1
     result = action_wiki(args.command.replace('action-wiki-', ''), args.target, args.rel, args.preview_sha256)
@@ -252,6 +254,7 @@ def _parser():
         bulk_cmd = commands.add_parser(name, help=text)
         bulk_cmd.add_argument('--target', required=True)
         bulk_cmd.add_argument('--preview-sha256', required=True)
+        bulk_cmd.add_argument('--plan-stdin', action='store_true', help=argparse.SUPPRESS)
     cmt_cmd = commands.add_parser('comments', help='list or update UI feedback comments')
     cmt_cmd.add_argument('--status', choices=('open', 'resolved', 'all'), default='all')
     cmt_group = cmt_cmd.add_mutually_exclusive_group()

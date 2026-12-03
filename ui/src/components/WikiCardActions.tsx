@@ -326,26 +326,28 @@ function useBulkRecovery(targetId: string, onDone: () => void) {
     );
   };
 
-  const confirm = () => {
+  const confirm = async () => {
     if (pending === null) return;
     const requestGeneration = generation.current;
     setBusy(true);
     setError(null);
     const call = pending.action === 'reverify' ? applyWikiBulkReverify : applyWikiBulkRecompile;
-    call(targetId, pending.previewSha256).then(
-      res => {
+    try {
+      for (;;) {
+        const res = await call(targetId, pending.previewSha256);
         if (requestGeneration !== generation.current) return;
+        if ((res.remaining ?? 0) > 0) continue;
         setBusy(false);
         setPending(null);
         setNotice(`대기열 등록 ${formatCount(res.queued)}건 (기존 대기 ${formatCount(res.alreadyQueued)}건, 거절 ${formatCount(res.rejected)}건)`);
         onDone();
-      },
-      err => {
-        if (requestGeneration !== generation.current) return;
-        setBusy(false);
-        setError(failure(err, '일괄 복구 요청에 실패했습니다.'));
-      },
-    );
+        return;
+      }
+    } catch (err) {
+      if (requestGeneration !== generation.current) return;
+      setBusy(false);
+      setError(failure(err, '일괄 복구 요청에 실패했습니다.'));
+    }
   };
 
   return {pending, busy, notice, error, open, confirm, cancel: () => !busy && (setPending(null), setError(null))};

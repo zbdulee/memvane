@@ -53,16 +53,36 @@ def reload_unreviewed(root, config):
     return implementation(root, config)
 
 
-def enqueue_manual_review(root, config, target_rel, *, engine=None):
+def manual_source_proof(root, config, revisions):
+    """Digest and freshness of the current sources named by a card."""
+    from memvane.wiki.verify.review_queue import manual_source_proof as implementation
+    return implementation(root, config, revisions)
+
+
+def manual_engine_context(root):
+    """Read producing engine evidence once for a locked batch of manual requests."""
+    from memvane.wiki.verify.review_queue import _latest_engines
+    return _latest_engines(root)
+
+
+def enqueue_manual_review(root, config, target_rel, *, engine=None, approval=None,
+                          before_insert=None, progress=None, engine_context=None):
     """Explicit re-verify of one card (never from a background loop): see ``review_queue``."""
     from memvane.wiki.verify.review_queue import enqueue_manual_review as implementation
-    return implementation(root, config, target_rel, engine=engine)
+    if approval is None:
+        return implementation(root, config, target_rel, engine=engine)
+    return implementation(root, config, target_rel, engine=engine, approval=approval,
+                          before_insert=before_insert, progress=progress, engine_context=engine_context)
 
 
-def enqueue_manual_recompile(root, config, target_rel):
+def enqueue_manual_recompile(root, config, target_rel, *, approval=None, before_insert=None,
+                             progress=None, engine_context=None):
     """Explicit forced recompile of one card's source (never from a background loop)."""
     from memvane.wiki.verify.review_queue import enqueue_manual_recompile as implementation
-    return implementation(root, config, target_rel)
+    if approval is None:
+        return implementation(root, config, target_rel)
+    return implementation(root, config, target_rel, approval=approval, before_insert=before_insert,
+                          progress=progress, engine_context=engine_context)
 
 
 def latest_verify_outcomes(project_root):
