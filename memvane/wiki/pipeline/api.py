@@ -158,6 +158,18 @@ def finish_dedup_pair(project_root, pair_key):
     return implementation(project_root, pair_key)
 
 
+def latest_verify_outcomes(project_root):
+    """Read-only ``{target_path: {verdict, result, reasons, engine, ts, jobState, jobReason}}``."""
+    from memvane.wiki.pipeline.store import latest_verify_outcomes as implementation
+    return implementation(project_root)
+
+
+def v1_pending_verify_count(project_root):
+    """Non-empty lines of the 1.x ``verify-queue.jsonl`` while a 1.x migration is pending, else 0."""
+    from memvane.wiki.pipeline.store import v1_pending_verify_count as implementation
+    return implementation(project_root)
+
+
 def pipeline_summary(project_root):
     """Read-only counts of the ledger tables and the hook edit inbox; creates and locks nothing."""
     from memvane.wiki.pipeline.summary import pipeline_summary as implementation

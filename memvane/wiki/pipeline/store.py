@@ -590,6 +590,63 @@ class PipelineStore(DecisionLedgerMixin, JobQueueMixin, VerifyQueueMixin, Retent
         ).fetchall()
         return [dict(row) for row in rows]
 
+    def append_verify_unless_open(self, payload: dict) -> bool:
+        """Queue one verify row unless its target already has a queued or claimed row.
+
+        The open-row check and the insert share one transaction, so two manual requests
+        cannot both queue (``enqueue_manual_review``).
+        """
+        with self._write_tx() as cur:
+            open_row = cur.execute(
+                "SELECT 1 FROM verify_jobs WHERE target_path = ? AND state IN ('queued', 'claimed') LIMIT 1",
+                (str(payload.get('targetPath') or ''),),
+            ).fetchone()
+            if open_row is not None:
+                return False
+            self._insert_job(cur, 'verify', payload, time.time_ns())
+            return True
+
+    def append_compile_unless_open(self, payload: dict) -> bool:
+        """Queue one compile row unless its source already has a queued or claimed row.
+
+        Same single-transaction check-and-insert as ``append_verify_unless_open``
+        (``enqueue_manual_recompile``).
+        """
+        source = payload.get('source') if isinstance(payload.get('source'), dict) else {}
+        with self._write_tx() as cur:
+            open_row = cur.execute(
+                "SELECT 1 FROM compile_jobs WHERE source_collection = ? AND source_path = ? "
+                "AND state IN ('queued', 'claimed') LIMIT 1",
+                (str(source.get('collection') or ''), str(source.get('path') or '')),
+            ).fetchone()
+            if open_row is not None:
+                return False
+            self._insert_job(cur, 'source', payload, time.time_ns())
+            return True
+
+    def latest_verify_rows(self) -> dict[str, dict]:
+        """Newest ``verify_log`` payload and newest ``verify_jobs`` row of every target.
+
+        ``{target_path: {'log': payload | None, 'job': {'state', 'reason'} | None}}``. Newest
+        is the highest ``audit_events.id`` / the latest ``(created_ns, job_id)``.
+        """
+        out: dict[str, dict] = {}
+        for row in self._conn.execute(
+                "SELECT target_path, payload_json FROM audit_events WHERE kind = 'verify_log' "
+                'AND target_path IS NOT NULL AND id IN (SELECT MAX(id) FROM audit_events '
+                "WHERE kind = 'verify_log' AND target_path IS NOT NULL GROUP BY target_path)"):
+            payload = _loads(row['payload_json'], {})
+            out.setdefault(row['target_path'], {'log': None, 'job': None})['log'] = (
+                payload if isinstance(payload, dict) else {})
+        for row in self._conn.execute(
+                'SELECT target_path, state, reason FROM verify_jobs WHERE NOT EXISTS ('
+                'SELECT 1 FROM verify_jobs AS n WHERE n.target_path = verify_jobs.target_path AND '
+                '(n.created_ns > verify_jobs.created_ns OR '
+                '(n.created_ns = verify_jobs.created_ns AND n.job_id > verify_jobs.job_id)))'):
+            out.setdefault(row['target_path'], {'log': None, 'job': None})['job'] = {
+                'state': row['state'], 'reason': row['reason']}
+        return out
+
 
 def open_pipeline(project_root: Path | str, *, readonly: bool = False,
                   timeout_ms: int | None = None) -> PipelineStore:
@@ -617,6 +674,55 @@ def open_pipeline_dir(compile_dir: Path | str, *, readonly: bool = False,
         raise PipelineError('unsafe_pipeline_path')
     effective_timeout = WORKER_BUSY_TIMEOUT_MS if timeout_ms is None else int(timeout_ms)
     return PipelineStore(db_path, readonly=readonly, timeout_ms=effective_timeout)
+
+
+def latest_verify_outcomes(project_root: Path | str) -> dict[str, dict]:
+    """Read-only ``{target_path: outcome}`` of each card's latest verify log row and verify job.
+
+    ``outcome`` is ``{'verdict', 'result', 'reasons', 'engine', 'ts', 'jobState', 'jobReason'}``;
+    a field the log or job lacks is ``None`` (``reasons``: ``[]``). Opens the ledger read-only and
+    never creates it: an absent, foreign or unreadable ledger is ``{}``. No generation, deletion
+    or resume decision reads this view; the dashboard and CLI display it.
+    """
+    try:
+        db_path = pipeline_db_path(project_root)
+        if not db_path.exists():
+            return {}
+        with open_pipeline(project_root, readonly=True) as store:
+            rows = store.latest_verify_rows()
+    except (OSError, ValueError, sqlite3.Error, PipelineError):
+        return {}
+    outcomes = {}
+    for target, row in rows.items():
+        log, job = row['log'] or {}, row['job'] or {}
+        reasons = log.get('reasons')
+        outcomes[target] = {
+            'verdict': log.get('verdict'), 'result': log.get('result'),
+            'reasons': reasons if isinstance(reasons, list) else [],
+            'engine': log.get('engine'), 'ts': log.get('ts'),
+            'jobState': job.get('state'), 'jobReason': job.get('reason'),
+        }
+    return outcomes
+
+
+def v1_pending_verify_count(project_root: Path | str) -> int:
+    """Unfinished 1.x review rows still in ``verify-queue.jsonl`` while a 1.x migration is pending.
+
+    0 once nothing of 1.x remains (``needs_v1_migration`` False) or when the queue file is
+    absent, unreadable or a link. Counts only non-empty lines; creates and writes nothing.
+    """
+    from memvane.wiki.pipeline.migrate import needs_v1_migration
+    try:
+        if not needs_v1_migration(project_root):
+            return 0
+        queue = Path(project_root) / COMPILE_SUBDIR / 'verify-queue.jsonl'
+        flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0)
+        with os.fdopen(os.open(queue, flags), 'rb') as reader:
+            if not stat.S_ISREG(os.fstat(reader.fileno()).st_mode):
+                return 0
+            return sum(1 for line in reader if line.strip())
+    except (OSError, ValueError, sqlite3.Error, PipelineError):
+        return 0
 
 
 def _preview_stamp(path: Path):

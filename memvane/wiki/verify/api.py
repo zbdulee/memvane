@@ -51,3 +51,15 @@ def v1_reviews(root, config):
 def reload_unreviewed(root, config):
     from memvane.wiki.verify.review_queue import reload_unreviewed as implementation
     return implementation(root, config)
+
+
+def enqueue_manual_review(root, config, target_rel, *, engine=None):
+    """Explicit re-verify of one card (never from a background loop): see ``review_queue``."""
+    from memvane.wiki.verify.review_queue import enqueue_manual_review as implementation
+    return implementation(root, config, target_rel, engine=engine)
+
+
+def enqueue_manual_recompile(root, config, target_rel):
+    """Explicit forced recompile of one card's source (never from a background loop)."""
+    from memvane.wiki.verify.review_queue import enqueue_manual_recompile as implementation
+    return implementation(root, config, target_rel)
