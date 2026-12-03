@@ -134,6 +134,30 @@ def update_preferences(changes, home=None):
     return preferences.update(changes, home)
 
 
+def action_sync(target_id, *, home=None):
+    from memvane.kernel.memvane_execution_guard import require_cached_plugin_for_live_write
+    from memvane.runtime import api as runtime
+    from memvane.ui import read_adapters
+    target = read_adapters.resolve_target(target_id, home=home)
+    require_cached_plugin_for_live_write()
+    main_root = target['projectRoot'] or target['targetRoot']
+    wake = runtime.request('laya-sync', main_root, pull_due=True)
+    return {
+        'status': 'fixture_skipped' if wake is None else 'queued',
+        'targetId': target['targetId'],
+        'installId': target['installId'],
+        'kind': 'laya-sync',
+        'wake': wake,
+    }
+
+
+def action_settings_apply(target_id, preview_sha256, *, home=None):
+    from memvane.ui import project_settings
+    raw = sys.stdin.read() if sys.stdin is not None else ''
+    proposed = json.loads(raw) if raw.strip() else {}
+    return project_settings.apply_project_settings(target_id, proposed, preview_sha256, home=home)
+
+
 def _pref_changes(args):
     changes = {}
     if args.auto_open is not None:
@@ -168,6 +192,11 @@ def _parser():
     pref.add_argument('--idle-minutes', type=int)
     pref.add_argument('--cooldown-minutes', type=int)
     pref.add_argument('--read-only', choices=('on', 'off'))
+    sync_cmd = commands.add_parser('action-sync', help='queue a manual laya-sync wake for a proved target')
+    sync_cmd.add_argument('--target', required=True)
+    settings_cmd = commands.add_parser('action-settings-apply', help='apply minimal project settings after preview')
+    settings_cmd.add_argument('--target', required=True)
+    settings_cmd.add_argument('--preview-sha256', required=True)
     return parser
 
 
@@ -202,6 +231,13 @@ def main(argv=None):
             return 0 if result['stopped'] or result['how'] in ('not_running', 'stale_record_removed') else 1
         if args.command == 'serve':
             return _serve(args)
+        if args.command == 'action-sync':
+            _print(action_sync(args.target))
+            return 0
+        if args.command == 'action-settings-apply':
+            result = action_settings_apply(args.target, args.preview_sha256)
+            _print(result)
+            return 0 if result.get('status') == 'applied' else 1
         changes = _pref_changes(args)
         if changes:
             _print({'preferences': update_preferences(changes)})
@@ -210,7 +246,7 @@ def main(argv=None):
             _print({'preferences': prefs, 'status': state})
         return 0
     except (lifecycle.LifecycleError, local_client.LocalClientError, platform_io.UiStateRefused,
-            preferences.PreferenceError, TimeoutError, OSError, ValueError) as exc:
+            preferences.PreferenceError, TimeoutError, OSError, ValueError, RuntimeError) as exc:
         _print({'status': 'error', 'error': str(exc) or type(exc).__name__})
         return 1
 

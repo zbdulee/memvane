@@ -46,6 +46,17 @@ function ProjectBreadcrumb({selected, projectName}: Pick<Props, 'selected' | 'pr
   );
 }
 
+function ReadOnlyBadge({session}: {session: SessionMeta | null}) {
+  if (session === null) return null;
+  if (!session.isInstalledPluginCache) {
+    return <span class="pill pill-warn" title="설치된 플러그인 캐시가 아닌 개발 체크아웃에서 실행 중">Read-Only (Dev Checkout)</span>;
+  }
+  if (session.readOnly) {
+    return <span class="pill pill-warn" title="쓰기 제어가 잠겨 있습니다 (Runtime 탭에서 변경 가능)">Read-Only</span>;
+  }
+  return null;
+}
+
 export function Topbar(props: Props) {
   const {tab, selected, projectName, session, sse, idleSecondsRemaining, theme, onToggleTheme} = props;
   const sseLabel = SSE_LABEL[sse];
@@ -78,9 +89,7 @@ export function Topbar(props: Props) {
       <div class="topbar-right">
         <span class="pill" title={sseTitle}><Dot tone={sseLabel.tone} />SSE {sseLabel.label}</span>
         {session !== null ? <span class="pill mono" title="서버 번들 버전">v{safeText(session.bundleVersion)}</span> : null}
-        {session !== null && !session.isInstalledPluginCache
-          ? <span class="pill pill-warn" title="설치된 플러그인 캐시가 아닌 개발 체크아웃에서 실행 중">Read-Only (Dev Checkout)</span>
-          : null}
+        <ReadOnlyBadge session={session} />
         <button type="button" class="btn btn-sm" onClick={onToggleTheme} aria-label="테마 전환">
           {theme === 'dark' ? '라이트 테마' : '다크 테마'}
         </button>

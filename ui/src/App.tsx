@@ -142,21 +142,24 @@ function useOverview(enabled: boolean) {
   return {overview, loadError, reconciling, reconcile, scheduleRefresh};
 }
 
-function OverviewRoute({overview, selected, loadError, reconciling, onReconcile}: {
+function OverviewRoute({overview, selected, loadError, reconciling, readOnly, readOnlyReason, onReconcile}: {
   overview: OverviewResponse | null;
   selected: WorktreeNode | null;
   loadError: string | null;
   reconciling: boolean;
+  readOnly: boolean;
+  readOnlyReason: SessionMeta['readOnlyReason'];
   onReconcile: () => void;
 }) {
   if (overview !== null) {
     return <OverviewPage overview={overview} selected={selected} tab="overview" reconciling={reconciling}
-      onReconcile={onReconcile} />;
+      readOnly={readOnly} readOnlyReason={readOnlyReason ?? null} onReconcile={onReconcile} />;
   }
   return loadError === null ? <div class="empty-note">현황을 불러오는 중…</div> : null;
 }
 
-function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme: 'dark' | 'light'; onToggleTheme: () => void}) {
+function Dashboard({session: initialSession, theme, onToggleTheme}: {session: SessionMeta; theme: 'dark' | 'light'; onToggleTheme: () => void}) {
+  const [session, setSession] = useState<SessionMeta>(initialSession);
   const route = useRoute();
   const showingSettings = route.tab === 'settings';
   const {overview, loadError, reconciling, reconcile, scheduleRefresh} = useOverview(!showingSettings);
@@ -165,6 +168,10 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
   const [preferences, setPreferences] = useState<UiPreferences>(session.preferences);
   const [eventsRefreshToken, setEventsRefreshToken] = useState(0);
   const [runtimeRefreshToken, setRuntimeRefreshToken] = useState(0);
+
+  const refreshSession = useCallback(() => {
+    void getSession().then(next => { setSession(next); setPreferences(next.preferences); }, () => {});
+  }, []);
 
   useEffect(() => {
     window.addEventListener('focus', scheduleRefresh);
@@ -216,7 +223,7 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
 
   const loadDisk = useCallback(async (refreshDisk = false) => (await getRuntimeDisk(refreshDisk)).disk, []);
 
-  const savePreferences = useCallback(async (changes: Partial<Pick<UiPreferences, 'autoOpenOnSessionStart'>>) => {
+  const savePreferences = useCallback(async (changes: Partial<Pick<UiPreferences, 'autoOpenOnSessionStart' | 'readOnlyDefault'>>) => {
     const updated = await putPreferences(changes);
     setPreferences(updated);
     return updated;
@@ -299,6 +306,7 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
             : null}
           {route.tab === 'overview'
             ? <OverviewRoute overview={overview} selected={selected} loadError={loadError} reconciling={reconciling}
+                readOnly={session.readOnly} readOnlyReason={session.readOnlyReason ?? null}
                 onReconcile={() => void reconcile()} />
             : null}
           {route.tab === 'wiki'
@@ -312,12 +320,15 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
               <RuntimePage
                 installId={selected?.installId ?? null}
                 preferences={preferences}
+                readOnly={session.readOnly}
+                readOnlyReason={session.readOnlyReason ?? null}
                 idleSecondsRemaining={idle}
                 loadRuntime={loadRuntime}
                 loadDisk={loadDisk}
                 loadLearning={getInstallLearning}
                 runLearningCheck={checkInstallLearning}
                 savePreferences={savePreferences}
+                onSessionRefresh={refreshSession}
               />
             )
             : null}

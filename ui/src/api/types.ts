@@ -30,12 +30,15 @@ export interface UiPreferences {
   readOnlyDefault: boolean;
 }
 
+export type ReadOnlyReason = 'dev_checkout' | 'cli_flag' | 'preference';
+
 export interface SessionMeta {
   bundleVersion: string;
   activeClients: number;
   /** True when the server runs from an installed plugin cache, false for a development checkout. */
   isInstalledPluginCache: boolean;
   readOnly: boolean;
+  readOnlyReason?: ReadOnlyReason | null;
   idleSecondsRemaining: number | null;
   preferences: UiPreferences;
 }
@@ -551,6 +554,111 @@ export interface LearningResponse {
   caseRowsCap: number;
   metrics: {exactRate: number | null; microF1: number | null; rankExactRate: number | null};
   teacher: {host: HostName; callsToday: number; waitingReason: string | null}[];
+  teacherEnabled?: boolean;
+}
+
+// ---------------------------------------------------------------- Phase 2 control actions
+
+export interface SyncActionResponse {
+  status: 'queued' | 'fixture_skipped';
+  targetId: TargetId;
+  installId: InstallId;
+  kind: string;
+  wake: unknown;
+}
+
+export interface ProjectMinimalSettings {
+  name: string;
+  skipPaths: string[];
+  diagnostics: boolean | null;
+}
+
+export interface ProjectSettingsState {
+  targetId: TargetId;
+  installId: InstallId;
+  minimal: boolean;
+  editable: boolean;
+  settings: ProjectMinimalSettings;
+  hasLearningBlocks: boolean;
+  rawKeys: string[];
+}
+
+export interface ProjectSettingsPreview {
+  status: 'preview';
+  targetId: TargetId;
+  installId: InstallId;
+  current: ProjectMinimalSettings;
+  proposed: ProjectMinimalSettings;
+  changes: {
+    skipPathsAdded: string[];
+    skipPathsRemoved: string[];
+    diagnosticsChanged: boolean;
+  };
+  hiddenCards: string[];
+  hiddenCardsTotal: number;
+  unhiddenCards: string[];
+  unhiddenCardsTotal: number;
+  previewSha256: string;
+}
+
+export type CleanupScope = 'default' | 'index_runtime';
+
+export interface CleanupPreviewResponse {
+  scope: CleanupScope;
+  previewSha256: string | null;
+  removableCount: number;
+  reclaimableBytes: number;
+  result: Record<string, unknown>;
+}
+
+export interface CleanupApplyResponse {
+  scope: CleanupScope;
+  result: Record<string, unknown>;
+}
+
+export interface TeacherActionPreview {
+  status: 'preview';
+  installId: InstallId;
+  currentEnabled: boolean;
+  targetEnabled: boolean;
+  previewSha256: string;
+}
+
+export interface RollbackActionPreview {
+  status: 'preview';
+  installId: InstallId;
+  plan: Record<string, unknown>;
+  previewSha256: string;
+}
+
+export interface RestoreActionPreview {
+  status: 'preview';
+  targetId: TargetId;
+  installId: InstallId;
+  projectRoot: string;
+  stateRoot: string;
+  previewSha256: string;
+}
+
+export interface OnboardingPreviewResponse {
+  status: 'preview';
+  projectPath: string;
+  installId: InstallId;
+  stateRoot: string;
+  originPlan: Record<string, unknown>;
+  providerReview: Record<string, unknown>;
+  originSha256: string;
+  providerSha256: string;
+  previewSha256: string;
+}
+
+export interface OnboardingStepResult {
+  status: string;
+  reason?: string;
+  phase?: string;
+  stage?: string;
+  gitignoreEntries?: string[];
+  [key: string]: unknown;
 }
 
 // ---------------------------------------------------------------- SSE

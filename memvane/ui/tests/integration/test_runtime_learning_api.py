@@ -22,7 +22,7 @@ from tests.support.case import FixtureCase
 
 RUNTIME_KEYS = {'sharedWorkers', 'proofs', 'wakes', 'wakesObserved', 'disk'}
 LEARNING_KEYS = {'installId', 'checkpoint', 'gates', 'goldCases', 'caseRows', 'caseRowsCap', 'metrics', 'teacher',
-                 'trainingProgress', 'trainingHistory'}
+                 'teacherEnabled', 'trainingProgress', 'trainingHistory'}
 WAKE_KEYS = {'kind', 'label', 'installId', 'projectName', 'state', 'attempt', 'dueAt', 'deferrals'}
 
 
