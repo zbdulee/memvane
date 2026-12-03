@@ -310,7 +310,7 @@ function Dashboard({session: initialSession, theme, onToggleTheme}: {session: Se
                 onReconcile={() => void reconcile()} />
             : null}
           {route.tab === 'wiki'
-            ? <WikiPage selected={selected} loadList={getWikiList} loadCard={getWikiCard} loadSource={getWikiSource} />
+            ? <WikiPage selected={selected} readOnly={session.readOnly} readOnlyReason={session.readOnlyReason} loadList={getWikiList} loadCard={getWikiCard} loadSource={getWikiSource} />
             : null}
           {route.tab === 'recall'
             ? <RecallPage selected={selected} loadRecalls={getInstallRecalls} runPlayground={runQueryPlayground} onOpenCard={openWikiCard} refreshToken={eventsRefreshToken} />

@@ -12,7 +12,7 @@ interface Props {
   onRefresh: () => void;
 }
 
-function readOnlyHint(reason: ReadOnlyReason | null): string | undefined {
+export function readOnlyHint(reason: ReadOnlyReason | null): string | undefined {
   if (reason === 'dev_checkout') return '개발 체크아웃에서는 쓰기 제어가 잠겨 있습니다.';
   if (reason === 'cli_flag') return '--read-only 모드로 실행 중입니다.';
   if (reason === 'preference') return 'Runtime 탭 대시보드 설정에서 읽기 전용을 해제하면 실행할 수 있습니다.';

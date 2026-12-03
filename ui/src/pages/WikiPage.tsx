@@ -5,6 +5,7 @@
 
 import {useEffect, useMemo, useRef, useState} from 'preact/hooks';
 import type {
+  ReadOnlyReason,
   SourceSpan,
   TargetId,
   WikiCardDetail,
@@ -18,6 +19,12 @@ import type {
 } from '../api/types';
 import {Badge} from '../components/Badge';
 import {SafeMarkdown, cardHash} from '../components/SafeMarkdown';
+import {
+  WikiV1MigrationBanner,
+  WikiVerifyBadge,
+  WikiVerifyStatusPanel,
+  type WikiActionGate,
+} from '../components/WikiCardActions';
 import {routeHash} from '../router';
 import {formatClock, formatCount, formatRelative, safeText} from '../text';
 
@@ -37,6 +44,8 @@ export interface WikiLoaders {
 
 export interface WikiPageProps extends WikiLoaders {
   selected: WorktreeNode | null;
+  readOnly: boolean;
+  readOnlyReason: ReadOnlyReason | null | undefined;
 }
 
 type Load<T> = {state: 'idle'} | {state: 'loading'} | {state: 'loaded'; data: T} | {state: 'failed'; message: string};
@@ -64,7 +73,9 @@ const STALE_BADGE: Record<WikiStaleReason, {tone: 'red' | 'amber'; label: string
 };
 
 /** Ledger counts; `filter` names the card list filter that shows the affected cards, when one does. */
-const LEDGER_LABELS: readonly {key: keyof WikiLedgerSummary; label: string; filter: WikiListFilter | null; hint: string}[] = [
+type LedgerCountKey = 'compileJobs' | 'verifyJobs' | 'publishTxns' | 'refreshEvents' | 'dedupPairs';
+
+const LEDGER_LABELS: readonly {key: LedgerCountKey; label: string; filter: WikiListFilter | null; hint: string}[] = [
   {key: 'compileJobs', label: 'Compile 대기', filter: null, hint: '아직 카드로 만들어지지 않은 compile 작업입니다. 게시되면 목록에 나타납니다.'},
   {key: 'verifyJobs', label: '검수 대기', filter: 'pending', hint: '누르면 검수·교체 대기 카드만 봅니다.'},
   {key: 'publishTxns', label: '게시 진행', filter: null, hint: '게시 중인 트랜잭션입니다. 끝나면 목록에 반영됩니다.'},
@@ -116,6 +127,10 @@ function CardBadges({card}: {card: WikiCardMeta}) {
       {card.staleReason !== null
         ? <Badge tone={STALE_BADGE[card.staleReason].tone} title={STALE_BADGE[card.staleReason].title}>{STALE_BADGE[card.staleReason].label}</Badge>
         : null}
+      <WikiVerifyBadge
+        status={card.status}
+        fields={{verdict: card.verifyVerdict, result: card.verifyResult, jobState: card.verifyJobState}}
+      />
       {card.hidden ? <Badge tone="muted">skipPaths 숨김</Badge> : null}
       {card.overBudget ? <Badge tone="purple">700토큰 초과</Badge> : null}
     </div>
@@ -157,6 +172,8 @@ function CardList(props: {cards: readonly WikiCardMeta[]; active: string | null;
 
 function LedgerSummary(props: {
   ledger: WikiLedgerSummary;
+  gate: WikiActionGate;
+  onSynced: () => void;
   worktree: boolean;
   ledgerFrom: TargetId;
   filter: WikiListFilter;
@@ -164,6 +181,7 @@ function LedgerSummary(props: {
 }) {
   return (
     <div class="wiki-ledger" aria-label="위키 원장 요약">
+      <WikiV1MigrationBanner ledger={props.ledger} gate={props.gate} onSynced={props.onSynced} />
       {props.worktree
         ? <Badge tone="amber" title={`ledger: ${props.ledgerFrom}`}>Compile·Backfill·위키 원장 기록은 main checkout 기준</Badge>
         : null}
@@ -280,12 +298,15 @@ function CardDetail(props: {
   resolveCard: (name: string) => string | null;
   openSource: string | null;
   onSource: (path: string) => void;
+  gate: WikiActionGate;
+  onActionDone: () => void;
 }) {
   const {detail, targetId} = props;
   const paths = sourcePaths(detail);
   return (
     <div class="wiki-detail">
       <Frontmatter detail={detail} targetId={targetId} resolveCard={props.resolveCard} />
+      <WikiVerifyStatusPanel detail={detail} gate={props.gate} onActionDone={props.onActionDone} />
       {paths.length > 0 ? (
         <div class="card-actions wiki-sources">
           {paths.map(path => (
@@ -370,7 +391,7 @@ function WikiDetailActions({targetId, fromRecall}: {targetId: TargetId; fromReca
   );
 }
 
-export function WikiPage({selected, loadList, loadCard, loadSource}: WikiPageProps) {
+export function WikiPage({selected, readOnly, readOnlyReason, loadList, loadCard, loadSource}: WikiPageProps) {
   const targetId = selected?.targetId ?? null;
   const [filter, setFilter] = useState<WikiListFilter>('all');
   const [query, setQuery] = useState('');
@@ -379,6 +400,7 @@ export function WikiPage({selected, loadList, loadCard, loadSource}: WikiPagePro
   const [detail, setDetail] = useState<Load<WikiCardDetail>>({state: 'idle'});
   const [sourcePath, setSourcePath] = useState<string | null>(null);
   const [source, setSource] = useState<Load<WikiSourceResponse>>({state: 'idle'});
+  const [reloadTick, setReloadTick] = useState(0);
   const activeCard = useCardParam(targetId);
   const fromRecall = new URLSearchParams(window.location.hash.split('?', 2)[1]).get('from') === 'recall';
   const detailRef = useRef<HTMLDivElement | null>(null);
@@ -425,7 +447,7 @@ export function WikiPage({selected, loadList, loadCard, loadSource}: WikiPagePro
         if (request === listRequest.current) setList({state: 'failed', message: failure(error)});
       },
     );
-  }, [targetId, filter, appliedQuery, loadList]);
+  }, [targetId, filter, appliedQuery, loadList, reloadTick]);
 
   useEffect(() => {
     if (targetId === null || activeCard === null) {
@@ -442,7 +464,7 @@ export function WikiPage({selected, loadList, loadCard, loadSource}: WikiPagePro
         if (request === cardRequest.current) setDetail({state: 'failed', message: failure(error)});
       },
     );
-  }, [targetId, activeCard, loadCard]);
+  }, [targetId, activeCard, loadCard, reloadTick]);
 
   const cards = list.state === 'loaded' ? list.data.cards : [];
   const resolveCard = useMemo(() => {
@@ -489,6 +511,8 @@ export function WikiPage({selected, loadList, loadCard, loadSource}: WikiPagePro
 
   const worktree = selected.kind === 'worktree';
   const open = activeCard !== null;
+  const gate: WikiActionGate = {selected, readOnly, readOnlyReason};
+  const reload = () => setReloadTick(tick => tick + 1);
   return (
     <div class={`wiki-layout${open ? ' wiki-layout-open' : ''}`}>
       <section class="card wiki-list-card" aria-label="Wiki 카드 목록">
@@ -505,6 +529,8 @@ export function WikiPage({selected, loadList, loadCard, loadSource}: WikiPagePro
           ? (
             <LedgerSummary
               ledger={list.data.ledger}
+              gate={gate}
+              onSynced={reload}
               worktree={worktree}
               ledgerFrom={list.data.ledgerFrom}
               filter={filter}
@@ -566,6 +592,8 @@ export function WikiPage({selected, loadList, loadCard, loadSource}: WikiPagePro
                 resolveCard={resolveCard}
                 openSource={sourcePath}
                 onSource={showSource}
+                gate={gate}
+                onActionDone={reload}
               />
             ) : null}
           </section>

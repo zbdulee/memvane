@@ -494,7 +494,8 @@ def _wiki_apply(action):
             return None
         code, result = ran
         if code != 0 or result.get('status') != 'queued':
-            return handler._json(409, result)
+            reason = result.get('reason') or result.get('error') or 'wiki_action_failed'
+            return handler._json(409, {**result, 'error': reason, 'code': reason})
         _broadcast_runtime(handler)
         return handler._json(200, result)
     return handle

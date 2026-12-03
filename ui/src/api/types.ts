@@ -342,6 +342,11 @@ export interface WikiCardMeta {
   staleReason: WikiStaleReason | null;
   hidden: boolean;
   updatedAt: IsoTime | null;
+  /** Latest verify verdict (`pass`·`fail`·`inconclusive`) of the card's ledger rows, when one exists. */
+  verifyVerdict: string | null;
+  verifyResult: string | null;
+  /** State of the card's latest verify job row (`queued`·`claimed`·`deferred`·`done`·`dropped`). */
+  verifyJobState: string | null;
 }
 
 export interface WikiLedgerSummary {
@@ -350,6 +355,44 @@ export interface WikiLedgerSummary {
   publishTxns: number;
   refreshEvents: number;
   dedupPairs: number;
+  /** A 1.x project whose verify queue has not been imported into the wiki ledger yet. */
+  v1PendingMigration: boolean;
+  v1VerifyQueueCount: number;
+}
+
+export interface WikiVerifyOutcome {
+  verdict: string | null;
+  result: string | null;
+  reasons: string[];
+  engine: string | null;
+  ts: IsoTime | null;
+  jobState: string | null;
+  jobReason: string | null;
+}
+
+export type WikiCardActionKind = 'reverify' | 'recompile';
+
+export interface WikiCardActionPreview {
+  status: 'preview';
+  action: WikiCardActionKind;
+  targetId: TargetId;
+  rel: string;
+  targetPath: string;
+  cardStatus: WikiCardStatus;
+  staleReason: WikiStaleReason | null;
+  verifyOutcome: WikiVerifyOutcome | null;
+  cardSha256: string;
+  previewSha256: string;
+}
+
+export interface WikiCardActionApplyResponse {
+  status: 'queued';
+  reason: string | null;
+  targetId: TargetId;
+  rel: string;
+  targetPath: string;
+  engine: string | null;
+  wake: unknown;
 }
 
 export interface WikiListResponse {
@@ -383,6 +426,9 @@ export interface WikiCardDetail {
     aliases: string[];
   };
   blocks: WikiBlock[];
+  stale: boolean;
+  staleReason: WikiStaleReason | null;
+  verifyOutcome: WikiVerifyOutcome | null;
 }
 
 export interface WikiSourceResponse {
