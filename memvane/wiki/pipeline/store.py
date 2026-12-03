@@ -590,6 +590,40 @@ class PipelineStore(DecisionLedgerMixin, JobQueueMixin, VerifyQueueMixin, Retent
         ).fetchall()
         return [dict(row) for row in rows]
 
+    def append_verify_unless_open(self, payload: dict) -> bool:
+        """Queue one verify row unless its target already has a queued or claimed row.
+
+        The open-row check and the insert share one transaction, so two manual requests
+        cannot both queue (``enqueue_manual_review``).
+        """
+        with self._write_tx() as cur:
+            open_row = cur.execute(
+                "SELECT 1 FROM verify_jobs WHERE target_path = ? AND state IN ('queued', 'claimed') LIMIT 1",
+                (str(payload.get('targetPath') or ''),),
+            ).fetchone()
+            if open_row is not None:
+                return False
+            self._insert_job(cur, 'verify', payload, time.time_ns())
+            return True
+
+    def append_compile_unless_open(self, payload: dict) -> bool:
+        """Queue one compile row unless its source already has a queued or claimed row.
+
+        Same single-transaction check-and-insert as ``append_verify_unless_open``
+        (``enqueue_manual_recompile``).
+        """
+        source = payload.get('source') if isinstance(payload.get('source'), dict) else {}
+        with self._write_tx() as cur:
+            open_row = cur.execute(
+                "SELECT 1 FROM compile_jobs WHERE source_collection = ? AND source_path = ? "
+                "AND state IN ('queued', 'claimed') LIMIT 1",
+                (str(source.get('collection') or ''), str(source.get('path') or '')),
+            ).fetchone()
+            if open_row is not None:
+                return False
+            self._insert_job(cur, 'source', payload, time.time_ns())
+            return True
+
 
 def open_pipeline(project_root: Path | str, *, readonly: bool = False,
                   timeout_ms: int | None = None) -> PipelineStore:

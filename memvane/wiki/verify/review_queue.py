@@ -9,8 +9,10 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 import hashlib
+import os
 from pathlib import Path
 import sqlite3
+import stat
 
 from memvane.kernel.paths import now_iso as _now_iso
 from memvane.settings import types as settings_types
@@ -291,3 +293,232 @@ def reload_unreviewed(root: Path, config: dict) -> dict | None:
         return None
     payloads, counts = reload_payloads(root, config)
     return {**counts, **pipeline.reload_reviews(root, payloads)}
+
+
+# -- explicit manual requeue (dashboard / CLI) -----------------------------------------------
+# Never called from an automatic loop: a person asks for one card at a time. State table
+# (every rejected cell writes nothing and costs zero paid calls; a queued cell costs the one
+# review / extraction the request names):
+#
+# | live card / ledger                                              | enqueue_manual_review      | enqueue_manual_recompile |
+# |-----------------------------------------------------------------|----------------------------|--------------------------|
+# | no file, symlink, dot folder, outside the wiki, not utf-8       | rejected card_not_found    | rejected card_not_found  |
+# | human-written, no managed block, no sourceRevisions             | rejected not_machine_gen.  | rejected not_machine_gen.|
+# | machine card, status verified / other                           | rejected not_generated     | rejected not_generated   |
+# | generated, a source changed or is gone                          | rejected source_stale      | see sources below        |
+# | generated, fresh, engine unresolvable                           | rejected engine_unknown    | queued (engine unknown)  |
+# | generated, fresh, open queued/claimed verify row of the target  | rejected already_queued    | (not consulted)          |
+# | generated, fresh, last row done/kept (inconclusive / fail)      | queued manual_reverify     | queued manual_recompile  |
+# | generated, fresh, ledger says done/verified (git checkout)      | queued manual_reverify     | queued manual_recompile  |
+# | generated, fresh, last row dropped (requeue_exhausted)          | queued manual_reverify     | queued manual_recompile  |
+# | generated, fresh, no verify row at all                          | queued manual_reverify     | queued manual_recompile  |
+# | recompile: every cited source missing                           | -                          | rejected source_deleted  |
+# | recompile: a cited source unreadable / outside the allow roots  | -                          | rejected source_unavailable |
+# | recompile: cited path is not an allowed card source             | -                          | rejected source_not_eligible |
+# | recompile: open queued/claimed compile row of that source       | -                          | rejected already_queued  |
+# | recompile: first existing source, no open compile row           | -                          | queued manual_recompile  |
+# | crash between the checks and the insert                         | nothing queued             | nothing queued           |
+# | two requests race                                               | the second is already_queued (check and insert share one transaction) |
+#
+# ``expectedTargetHash`` is the live bytes, so a person who edits the card before the verifier
+# claims the row turns it into ``changed_before_verify`` instead of a verdict on stale bytes.
+MANUAL_REVIEW_TRIGGER = 'manual_reverify'
+MANUAL_RECOMPILE_TRIGGER = 'manual_recompile'
+
+
+def _manual_result(status: str, target: str, engine=None, reason=None) -> dict:
+    return {'status': status, 'reason': reason, 'targetPath': target, 'engine': engine}
+
+
+def _owned_generated(root: Path, config: dict, target_rel) -> tuple[tuple | None, str | None]:
+    """((bytes, revisions, sourceHash), None) of a machine-owned ``generated`` card, else (None, reason)."""
+    card = _card_at(root, _wiki_dir(root, config), target_rel)
+    if card is None:
+        return None, 'card_not_found'
+    data, text = card
+    meta, valid = yaml_scalars.parse_frontmatter(text)
+    front = wiki_markers.FRONTMATTER_RE.match(text)
+    marker = wiki_markers.AUTO_START_RE.search(text)
+    revisions = yaml_scalars.frontmatter_source_revisions(front.group(1)) if front else []
+    if not (valid and front and marker and revisions
+            and meta.get('createdBy') in wiki_markers.CREATED_BY_NAMES):
+        return None, 'not_machine_generated'
+    if meta.get('status') != 'generated':
+        return None, 'not_generated'
+    return (data, revisions, marker.group(1)), None
+
+
+def _latest_engines(root: Path) -> tuple[dict, set]:
+    try:
+        return _engines(root)
+    except (OSError, RuntimeError, ValueError, sqlite3.Error):
+        return {}, set()  # No readable ledger: no recorded engine; the caller decides.
+
+
+def enqueue_manual_review(root: Path, config: dict, target_rel: str, *, engine: str | None = None) -> dict:
+    """Queue one ``kind: review`` row for a machine-owned, ``generated``, fresh card.
+
+    Prior ``done: kept`` rows (``inconclusive``/``fail``) and a Git checkout that left the
+    ledger at ``done: verified`` beside a ``generated`` card do not block it. ``engine`` is
+    the producing engine (default: the target's latest verify row, else the project's only
+    engine). Returns ``{'status': 'queued'|'rejected', 'reason', 'targetPath', 'engine'}``;
+    ``reason`` is ``card_not_found``, ``not_machine_generated``, ``not_generated``,
+    ``source_stale``, ``already_queued`` or ``engine_unknown`` when rejected. A rejection
+    writes nothing. Manual only: no background loop calls this.
+    """
+    root = Path(root)
+    owned, reason = _owned_generated(root, config, target_rel)
+    if owned is None:
+        return _manual_result('rejected', target_rel, engine, reason)
+    data, revisions, source_hash = owned
+    if not _fresh(root, config, revisions):
+        return _manual_result('rejected', target_rel, engine, 'source_stale')
+    resolvable = _resolvable(config)
+    if engine is None:
+        by_target, every = _latest_engines(root)
+        engine = by_target.get(target_rel) or (next(iter(every)) if len(every) == 1 else None)
+    if not resolvable(engine):
+        return _manual_result('rejected', target_rel, engine, 'engine_unknown')
+    sources = [{'kind': 'file', 'collection': r['collection'], 'path': r['path']} for r in revisions]
+    payload = {'ts': _now_iso(), 'kind': 'review', 'targetPath': target_rel,
+               'expectedTargetHash': hashlib.sha256(data).hexdigest(),
+               'sources': sources, 'sourceRevisions': revisions, 'authoritativeSources': sources,
+               'sourceHash': source_hash, 'engine': engine, 'trigger': MANUAL_REVIEW_TRIGGER}
+    try:
+        with _open(root) as store:
+            queued = store.append_verify_unless_open(payload)
+    except (OSError, ValueError, sqlite3.Error):
+        return _manual_result('rejected', target_rel, engine, 'ledger_unavailable')
+    return _manual_result('queued' if queued else 'rejected', target_rel, engine,
+                          None if queued else 'already_queued')
+
+
+def _first_source(root: Path, config: dict, revisions: list):
+    """(resolved path, its revision, None) of the first present cited source, else (None, None, reason)."""
+    reasons = []
+    for revision in revisions:
+        resolved, why = yaml_scalars.resolve_existing_source(
+            revision['path'], root, yaml_scalars.allow_roots_of(config))
+        if resolved is not None:
+            return resolved, revision, None
+        reasons.append(why)
+    return None, None, 'source_deleted' if all(why == 'missing' for why in reasons) else 'source_unavailable'
+
+
+def _compile_record(root: Path, config: dict, resolved: Path, revision: dict, engine: str):
+    """(forced source-queue row, None) for one cited source, else (None, reason).
+
+    The row is the shape ``wiki_compile_enqueue._source_record`` writes plus the stable content
+    revision and ``forceRecompile``; the compile worker re-checks collection role and exclusion
+    when it claims the row.
+    """
+    from memvane.wiki.workspace import api as workspace
+    path = revision['path']
+    if not yaml_scalars.card_sources_allowed({'path': path}, report=True):
+        return None, 'source_not_eligible'
+    stable = yaml_scalars.snapshot_bytes(resolved)
+    if stable is None:
+        return None, 'source_unavailable'
+    record = {'ts': _now_iso(), 'trigger': MANUAL_RECOMPILE_TRIGGER, 'engine': engine, 'cwd': str(root.resolve()),
+              'source': {'kind': 'file', 'path': path, 'collection': revision['collection']},
+              'contentRevision': stable[0]['sha256'], 'forceRecompile': True}
+    selected = workspace.selected(root)
+    if selected is not None:
+        record['selectedRoute'] = workspace.route_identity(selected)
+    return record, None
+
+
+def enqueue_manual_recompile(root: Path, config: dict, target_rel: str) -> dict:
+    """Queue one forced ``compile_jobs`` row (``trigger='manual_recompile'``) for a card's source.
+
+    A card cites its ``sourceRevisions``; the first one that still exists is recompiled. All
+    sources deleted rejects ``source_deleted``; an open ``queued``/``claimed`` compile row of
+    that source rejects ``already_queued``. A stale source is the point of a recompile and
+    does not reject. Manual only: no background loop calls this.
+    """
+    root = Path(root)
+    owned, reason = _owned_generated(root, config, target_rel)
+    if owned is None:
+        return _manual_result('rejected', target_rel, None, reason)
+    resolved, revision, reason = _first_source(root, config, owned[1])
+    if resolved is None:
+        return _manual_result('rejected', target_rel, None, reason)
+    by_target, every = _latest_engines(root)
+    engine = by_target.get(target_rel) or (next(iter(every)) if len(every) == 1 else settings_types.UNKNOWN_ENGINE)
+    record, reason = _compile_record(root, config, resolved, revision, engine)
+    if record is None:
+        return _manual_result('rejected', target_rel, engine, reason)
+    try:
+        with _open(root) as store:
+            queued = store.append_compile_unless_open(record)
+    except (OSError, ValueError, sqlite3.Error):
+        return _manual_result('rejected', target_rel, engine, 'ledger_unavailable')
+    return _manual_result('queued' if queued else 'rejected', target_rel, engine,
+                          None if queued else 'already_queued')
+
+
+# -- read-only views for the dashboard / CLI ---------------------------------------------------
+# Shown, never judged: no generation, deletion or resume decision reads these. State table
+# (zero paid calls, zero files created, ledger bytes unchanged):
+#
+# | ledger / project                                     | latest_verify_outcomes                  | v1_pending_verify_count |
+# |------------------------------------------------------|-----------------------------------------|-------------------------|
+# | no ``.memvane`` directory, no database               | {}, no file created                     | 0                       |
+# | foreign file where the database belongs              | {}                                      | 0                       |
+# | database, no rows                                    | {}                                      | 0                       |
+# | verify row queued, no log row                        | verdict/result None, jobState queued    | -                       |
+# | verify log row, no job row                           | log fields, jobState None               | -                       |
+# | two log rows / two job rows of a target              | the newest of each                      | -                       |
+# | 1.x ``verify-queue.jsonl`` while a 1.x cutover waits | (not consulted)                         | its non-empty lines     |
+# | the same project after the cutover                   | (not consulted)                         | 0                       |
+# | queue file a symlink, not a regular file, or absent  | (not consulted)                         | 0                       |
+_V1_VERIFY_QUEUE = '.memvane/compile/verify-queue.jsonl'
+
+
+def latest_verify_outcomes(project_root) -> dict:
+    """Read-only ``{target_path: outcome}`` of each card's newest ``verify_log`` row and verify job.
+
+    ``outcome`` is ``{'verdict', 'result', 'reasons', 'engine', 'ts', 'jobState', 'jobReason'}``;
+    a field the log or job lacks is ``None`` (``reasons``: ``[]``). An absent, foreign or unreadable
+    ledger is ``{}`` and nothing is created.
+    """
+    from memvane.wiki.pipeline import api as pipeline
+    try:
+        if not pipeline.pipeline_db_path(project_root).exists():
+            return {}
+        logs = {}
+        for payload in pipeline.log_rows(project_root, 'verify_log'):  # write order: the newest wins
+            if isinstance(payload, dict) and isinstance(payload.get('targetPath'), str):
+                logs[payload['targetPath']] = payload
+        jobs = {}
+        with pipeline.open_pipeline(project_root, readonly=True) as store:
+            for row in store.queued_jobs('verify', states=('queued', 'claimed', 'done', 'dropped')):
+                reason = (store.verify_job(row['jobId']) or {}).get('reason')  # queue order: newest last
+                jobs[row['payload'].get('targetPath')] = {'state': row['state'], 'reason': reason}
+    except (OSError, ValueError, RuntimeError, sqlite3.Error):
+        return {}  # PipelineError is a RuntimeError: a foreign or symlinked ledger reads as empty.
+    outcomes = {}
+    for target in {*logs, *jobs}:
+        log, job = logs.get(target, {}), jobs.get(target, {})
+        reasons = log.get('reasons')
+        outcomes[target] = {
+            'verdict': log.get('verdict'), 'result': log.get('result'),
+            'reasons': reasons if isinstance(reasons, list) else [],
+            'engine': log.get('engine'), 'ts': log.get('ts'),
+            'jobState': job.get('state'), 'jobReason': job.get('reason')}
+    return outcomes
+
+
+def v1_pending_verify_count(project_root) -> int:
+    """Non-empty lines of the 1.x ``verify-queue.jsonl`` while a 1.x cutover is pending, else 0."""
+    from memvane.wiki.pipeline import api as pipeline
+    try:
+        if not pipeline.needs_v1_migration(project_root):
+            return 0
+        flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0)
+        with os.fdopen(os.open(Path(project_root) / _V1_VERIFY_QUEUE, flags), 'rb') as reader:
+            if not stat.S_ISREG(os.fstat(reader.fileno()).st_mode):
+                return 0
+            return sum(1 for line in reader if line.strip())
+    except (OSError, ValueError, RuntimeError, sqlite3.Error):
+        return 0
