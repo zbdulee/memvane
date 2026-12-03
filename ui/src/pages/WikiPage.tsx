@@ -10,6 +10,7 @@ import type {
   TargetId,
   WikiCardDetail,
   WikiCardMeta,
+  WikiGeneratedSummary,
   WikiLedgerSummary,
   WikiListFilter,
   WikiStaleReason,
@@ -20,6 +21,7 @@ import type {
 import {Badge} from '../components/Badge';
 import {SafeMarkdown, cardHash} from '../components/SafeMarkdown';
 import {
+  WikiGeneratedRecoveryBar,
   WikiV1MigrationBanner,
   WikiVerifyBadge,
   WikiVerifyStatusPanel,
@@ -172,6 +174,7 @@ function CardList(props: {cards: readonly WikiCardMeta[]; active: string | null;
 
 function LedgerSummary(props: {
   ledger: WikiLedgerSummary;
+  generatedSummary: WikiGeneratedSummary | undefined;
   gate: WikiActionGate;
   onSynced: () => void;
   worktree: boolean;
@@ -182,6 +185,12 @@ function LedgerSummary(props: {
   return (
     <div class="wiki-ledger" aria-label="위키 원장 요약">
       <WikiV1MigrationBanner key={props.gate.selected.targetId} ledger={props.ledger} gate={props.gate} onSynced={props.onSynced} />
+      <WikiGeneratedRecoveryBar
+        summary={props.generatedSummary}
+        gate={props.gate}
+        onShowGenerated={() => props.onFilter('generated')}
+        onDone={props.onSynced}
+      />
       {props.worktree
         ? <Badge tone="amber" title={`ledger: ${props.ledgerFrom}`}>Compile·Backfill·위키 원장 기록은 main checkout 기준</Badge>
         : null}
@@ -593,6 +602,7 @@ export function WikiPage({selected, readOnly, readOnlyReason, loadList, loadCard
           ? (
             <LedgerSummary
               ledger={list.data.ledger}
+              generatedSummary={list.data.generatedSummary}
               gate={gate}
               onSynced={reload}
               worktree={worktree}

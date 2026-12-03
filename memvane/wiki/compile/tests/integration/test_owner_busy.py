@@ -2,6 +2,7 @@
 from contextlib import redirect_stdout
 import io
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -47,6 +48,25 @@ class OwnerBusy(FixtureCase):
              redirect_stdout(output):
             self.assertEqual(worker.main(), 0)
         self.assertEqual(json.loads(output.getvalue()), {'state': 'deferred', 'reason': 'owner_busy'})
+
+    def test_wake_entry_reports_real_compile_run_lock_contention(self):
+        project = make_project(self.home, name='selected', dirname='selected')
+        project.git('add', '--', '.memvane/settings.json')
+        project.git('commit', '-qm', 'fixture')
+        build_install(self, project)
+        entry = Path(__file__).resolve().parents[5] / 'entry/run.py'
+        held = workspace.try_compile_run_lock(project.root)
+        self.assertIsNotNone(held)
+        try:
+            child = subprocess.run([sys.executable, '-B', str(entry), 'wake', 'laya-compile',
+                                    str(project.root)], capture_output=True, text=True, timeout=90)
+        finally:
+            os.close(held)
+        self.assertEqual(child.returncode, 0, child.stderr)
+        self.assertEqual(json.loads(child.stdout), {
+            'state': 'deferred', 'reason': 'owner_busy',
+            'compilePass': {'processed': 0, 'hold': 'worker_busy'},
+        })
 
     def test_post_lock_proof_deferral_is_not_swallowed(self):
         output = io.StringIO()

@@ -498,6 +498,41 @@ def _wiki_apply(action):
     return handle
 
 
+def _wiki_bulk_preview(action):
+    def handle(handler, target_id, query):
+        return handler._json(200, wiki_actions.preview_wiki_bulk_action(
+            target_id, action, home=handler.app.home))
+    return handle
+
+
+def _wiki_bulk_apply(action):
+    def handle(handler, target_id, query):
+        if not _require_writable(handler):
+            return None
+        body = _read_json_body(handler, query)
+        if body is None:
+            return None
+        sha = body.get('previewSha256')
+        if not valid_sha256(sha):
+            return handler._error(400, 'wiki_action_invalid')
+        _main_target(target_id, handler.app.home)
+        args = ['ui', f'action-wiki-{action}-bulk', '--target', target_id, '--preview-sha256', sha]
+        items = wiki_actions.bulk_preview_items(sha)
+        if items is not None:
+            args.append('--plan-stdin')
+        ran = _run(handler, args, stdin_payload=items)
+        if ran is None:
+            return None
+        code, result = ran
+        if code != 0 or result.get('status') not in ('queued', 'noop'):
+            reason = result.get('reason') or result.get('error') or 'wiki_action_failed'
+            return handler._json(409, {**result, 'error': reason, 'code': reason})
+        wiki_actions.bulk_preview_items(sha, consume=True)
+        _broadcast_runtime(handler)
+        return handler._json(200, result)
+    return handle
+
+
 ROUTES = (
     ('POST', re.compile(rf'/api/targets/{_TARGET_RE}/actions/sync'), _norm(action_sync)),
     ('GET', re.compile(rf'/api/targets/{_TARGET_RE}/actions/settings'), _norm(get_project_settings)),
@@ -509,6 +544,10 @@ ROUTES = (
     ('POST', re.compile(rf'/api/targets/{_TARGET_RE}/actions/wiki-reverify/apply'), _norm(_wiki_apply('reverify'))),
     ('POST', re.compile(rf'/api/targets/{_TARGET_RE}/actions/wiki-recompile/preview'), _norm(_wiki_preview('recompile'))),
     ('POST', re.compile(rf'/api/targets/{_TARGET_RE}/actions/wiki-recompile/apply'), _norm(_wiki_apply('recompile'))),
+    ('POST', re.compile(rf'/api/targets/{_TARGET_RE}/actions/wiki-reverify-bulk/preview'), _norm(_wiki_bulk_preview('reverify'))),
+    ('POST', re.compile(rf'/api/targets/{_TARGET_RE}/actions/wiki-reverify-bulk/apply'), _norm(_wiki_bulk_apply('reverify'))),
+    ('POST', re.compile(rf'/api/targets/{_TARGET_RE}/actions/wiki-recompile-bulk/preview'), _norm(_wiki_bulk_preview('recompile'))),
+    ('POST', re.compile(rf'/api/targets/{_TARGET_RE}/actions/wiki-recompile-bulk/apply'), _norm(_wiki_bulk_apply('recompile'))),
     ('POST', re.compile(r'/api/actions/cleanup/preview'), preview_cleanup),
     ('POST', re.compile(r'/api/actions/cleanup/apply'), apply_cleanup),
     ('POST', re.compile(r'/api/installs/([0-9a-f]{32})/actions/learning/teacher/preview'), preview_learning_teacher),

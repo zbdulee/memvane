@@ -1,20 +1,26 @@
 // Wiki verify visibility and manual recovery: the 1.x migration banner, the verify badge and the
 // re-verify / re-compile panel of a generated card. Every action is preview -> confirm -> apply.
 
-import {useEffect, useRef, useState} from 'preact/hooks';
+import {useEffect, useLayoutEffect, useRef, useState} from 'preact/hooks';
 import {
+  applyWikiBulkRecompile,
+  applyWikiBulkReverify,
   applyWikiRecompile,
   applyWikiReverify,
+  previewWikiBulkRecompile,
+  previewWikiBulkReverify,
   previewWikiRecompile,
   previewWikiReverify,
   syncTarget,
 } from '../api/client';
 import type {
   ReadOnlyReason,
+  WikiBulkActionPreview,
   WikiCardActionKind,
   WikiCardActionPreview,
   WikiCardDetail,
   WikiCardStatus,
+  WikiGeneratedSummary,
   WikiLedgerSummary,
   WikiVerifyOutcome,
   WorktreeNode,
@@ -275,6 +281,166 @@ function ActionButtons(props: {reverify: ButtonState; recompile: ButtonState; on
   );
 }
 
+function ReadOnlyUnlockLink({gate}: {gate: WikiActionGate}) {
+  if (!gate.readOnly || gate.readOnlyReason !== 'preference' || gate.selected.kind !== 'main') return null;
+  return (
+    <a class="btn btn-sm" href={`#runtime?target=${encodeURIComponent(gate.selected.targetId)}`}>
+      Runtime 설정에서 잠금 해제 →
+    </a>
+  );
+}
+
+function useBulkRecovery(targetId: string, onDone: () => void) {
+  const [pending, setPending] = useState<WikiBulkActionPreview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const generation = useRef(0);
+
+  useLayoutEffect(() => {
+    setPending(null);
+    setBusy(false);
+    setNotice(null);
+    setError(null);
+    // A target can be selected again while its previous request is pending.
+    return () => { generation.current += 1; };
+  }, [targetId]);
+
+  const open = (kind: WikiCardActionKind) => {
+    const requestGeneration = generation.current;
+    setBusy(true);
+    setNotice(null);
+    setError(null);
+    const call = kind === 'reverify' ? previewWikiBulkReverify : previewWikiBulkRecompile;
+    call(targetId).then(
+      preview => {
+        if (requestGeneration !== generation.current) return;
+        setBusy(false);
+        setPending(preview);
+      },
+      err => {
+        if (requestGeneration !== generation.current) return;
+        setBusy(false);
+        setError(failure(err, '일괄 복구 미리보기에 실패했습니다.'));
+      },
+    );
+  };
+
+  const confirm = async () => {
+    if (pending === null) return;
+    const requestGeneration = generation.current;
+    setBusy(true);
+    setError(null);
+    const call = pending.action === 'reverify' ? applyWikiBulkReverify : applyWikiBulkRecompile;
+    try {
+      for (;;) {
+        const res = await call(targetId, pending.previewSha256);
+        if (requestGeneration !== generation.current) return;
+        if ((res.remaining ?? 0) > 0) continue;
+        setBusy(false);
+        setPending(null);
+        setNotice(`대기열 등록 ${formatCount(res.queued)}건 (기존 대기 ${formatCount(res.alreadyQueued)}건, 거절 ${formatCount(res.rejected)}건)`);
+        onDone();
+        return;
+      }
+    } catch (err) {
+      if (requestGeneration !== generation.current) return;
+      setBusy(false);
+      setError(failure(err, '일괄 복구 요청에 실패했습니다.'));
+    }
+  };
+
+  return {pending, busy, notice, error, open, confirm, cancel: () => !busy && (setPending(null), setError(null))};
+}
+
+function BulkConfirmModal(props: {
+  pending: WikiBulkActionPreview | null;
+  busy: boolean;
+  error: string | null;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  if (props.pending === null) return null;
+  const copy = ACTION_COPY[props.pending.action];
+  const description = props.pending.action === 'recompile'
+    ? '대상 카드가 인용한 원문의 재추출 작업을 대기열에 등록합니다. 새로 생성된 카드는 자동 검수를 받을 수 있습니다.'
+    : '대상 카드의 재검수 작업을 대기열에 등록합니다.';
+  return (
+    <ActionConfirmModal
+      title={`${copy.title} (일괄 ${formatCount(props.pending.count)}건)`}
+      description={description}
+      items={[{label: '등록 대상 카드', value: `${formatCount(props.pending.count)}건`}]}
+      {...(props.pending.sampleRels.length > 0 ? {listTitle: '대상 예시 (최대 20건)'} : {})}
+      list={props.pending.sampleRels}
+      previewSha256={props.pending.previewSha256}
+      warning="작업이 실행되면 모델 사용량이 발생할 수 있습니다."
+      confirmLabel={copy.confirm}
+      busy={props.busy}
+      error={props.error}
+      onConfirm={props.onConfirm}
+      onCancel={props.onCancel}
+    />
+  );
+}
+
+function BulkActionButton(props: {
+  label: string;
+  count: number;
+  locked: boolean;
+  lockTitle: string | undefined;
+  busy: boolean;
+  onClick: () => void;
+}) {
+  const disabled = props.locked || props.count === 0 || props.busy;
+  const lockAttr = props.lockTitle ? {title: props.lockTitle} : {};
+  return (
+    <button type="button" class="btn btn-sm" disabled={disabled} {...lockAttr} onClick={props.onClick}>
+      {props.label} ({formatCount(props.count)}건)
+    </button>
+  );
+}
+
+export function WikiGeneratedRecoveryBar(props: {
+  summary: WikiGeneratedSummary | undefined;
+  gate: WikiActionGate;
+  onShowGenerated: () => void;
+  onDone: () => void;
+}) {
+  const {summary, gate} = props;
+  const bulk = useBulkRecovery(gate.selected.targetId, props.onDone);
+  if (!summary || summary.total === 0) return null;
+  const lock = lockReason(gate);
+  return (
+    <div class="wiki-recovery-bar" role="region" aria-label="generated 카드 일괄 복구">
+      <div class="cell-badges">
+        <button type="button" class="badge badge-amber badge-btn" onClick={props.onShowGenerated}>
+          generated {formatCount(summary.total)}건 보기
+        </button>
+        <BulkActionButton
+          label="일괄 다시 검수"
+          count={summary.reverifyEligible}
+          locked={lock !== undefined}
+          lockTitle={lock}
+          busy={bulk.busy}
+          onClick={() => bulk.open('reverify')}
+        />
+        <BulkActionButton
+          label="일괄 원문 재추출"
+          count={summary.recompileEligible}
+          locked={lock !== undefined}
+          lockTitle={lock}
+          busy={bulk.busy}
+          onClick={() => bulk.open('recompile')}
+        />
+        <ReadOnlyUnlockLink gate={gate} />
+      </div>
+      {bulk.notice ? <div class="action-feedback" role="status">{safeText(bulk.notice)}</div> : null}
+      {bulk.error && bulk.pending === null ? <div class="inline-error">{safeText(bulk.error)}</div> : null}
+      <BulkConfirmModal pending={bulk.pending} busy={bulk.busy} error={bulk.error} onConfirm={bulk.confirm} onCancel={bulk.cancel} />
+    </div>
+  );
+}
+
 export function WikiVerifyStatusPanel(props: {detail: WikiCardDetail; gate: WikiActionGate; onActionDone: () => void}) {
   const {detail, gate} = props;
   const action = useCardAction(detail.targetId, detail.rel, props.onActionDone);
@@ -291,6 +457,7 @@ export function WikiVerifyStatusPanel(props: {detail: WikiCardDetail; gate: Wiki
         recompile={recompileState(detail, lock, action.busy)}
         onOpen={action.open}
       />
+      <ReadOnlyUnlockLink gate={gate} />
       {action.notice !== null ? <div class="action-feedback" role="status">{safeText(action.notice)}</div> : null}
       {action.error !== null && action.pending === null ? <div class="inline-error">{safeText(action.error)}</div> : null}
       {action.pending !== null

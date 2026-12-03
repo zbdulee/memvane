@@ -661,3 +661,147 @@ class Phase1RouteTests(ServerCase):
         self.assertEqual((status, json.loads(body)['error']), (400, 'content_length_invalid'))
         self.app.codes.issue(60)
         self.assertFalse(self.app.codes.consume('\ud800'))
+
+    def test_bundle_probe_triggers_auto_drain_sse_and_upgrade(self):
+        import http.client
+        probe_state = {'version': '1.0.0', 'root': None, 'uninstalled': False}
+        server_app, cookie = self._start_probe_server(lambda: dict(probe_state), None)
+        old_port = self.port
+        self.port = server_app.port
+        self.addCleanup(setattr, self, 'port', old_port)
+        probe_state.update(version='999.0.0', root=server_app.bundle_root)
+        with mock.patch('memvane.kernel.memvane_execution_guard.installed_plugin_root', return_value=True), \
+                mock.patch.object(server.platform_io, 'browser_blocker', return_value=None), \
+                mock.patch.object(server.lifecycle, 'spawn_upgrade', return_value='999.0.0') as spawn:
+            conn = http.client.HTTPConnection('127.0.0.1', server_app.port, timeout=scaled(5))
+            conn.request('GET', '/api/events/stream',
+                         headers={'Cookie': f'memvane_ui_session={cookie}', 'X-MemVane-UI': '1'})
+            resp = conn.getresponse()
+            buf = b''
+            while b'event: heartbeat\n' not in buf:
+                buf += resp.read1(4096)
+            self.assertFalse(server_app.tick(server_app.clock() + 60))
+            while b'event: bundle_update_available\n' not in buf:
+                buf += resp.read1(4096)
+            conn.close()
+            st, _, sess = self.browser('GET', '/api/session', cookie=cookie)
+            self.assertEqual((st, sess['latestInstalledVersion']), (200, '999.0.0'))
+            st, _, up = self.browser('POST', '/api/upgrade', cookie=cookie, body={'tab': 'wiki'})
+            self.assertEqual((st, up['upgrading'], up['targetVersion']), (200, True, '999.0.0'))
+            spawn.assert_called_once_with(server_app.bundle_root, app=server_app, browser=mock.ANY,
+                                          cwd=None, tab='wiki', spawn=None)
+            self.assertFalse(server_app.read_only_flag)
+            idle_app, _ = self._start_probe_server(lambda: dict(probe_state), lambda argv: None)
+            idle_app.bundle_version = '1.0.0'
+            self.assertTrue(idle_app.tick(idle_app.clock() + 120))
+            self.assertEqual(idle_app.stop_reason, 'bundle_upgraded')
+
+    def test_upgrade_passes_only_the_explicit_read_only_flag(self):
+        probe = lambda: {'version': '999.0.0', 'root': str(server.lifecycle.bundle_root())}
+        app, cookie = self._start_probe_server(probe, None, read_only=True)
+        old_port, self.port = self.port, app.port
+        self.addCleanup(setattr, self, 'port', old_port)
+        with mock.patch('memvane.kernel.memvane_execution_guard.installed_plugin_root', return_value=True), \
+                mock.patch.object(server.platform_io, 'browser_blocker', return_value=None), \
+                mock.patch.object(server.lifecycle, 'spawn_upgrade', return_value='999.0.0') as spawn:
+            st, _, data = self.browser('POST', '/api/upgrade', cookie=cookie, body={'tab': 'settings'})
+        self.assertEqual((st, data['upgrading']), (200, True))
+        spawn.assert_called_once_with(app.bundle_root, app=app, browser=mock.ANY, cwd=None, tab='settings',
+                                      spawn=None)
+        self.assertTrue(app.read_only_flag)
+
+    def test_ssh_upgrade_preserves_the_current_session(self):
+        spawned = []
+        probe = lambda: {'version': '999.0.0', 'root': str(server.lifecycle.bundle_root())}
+        app, cookie = self._start_probe_server(probe, spawned.append, read_only=True)
+        old_port, self.port = self.port, app.port
+        self.addCleanup(setattr, self, 'port', old_port)
+        for env in ({'SSH_CONNECTION': '127.0.0.1 1200 127.0.0.1 22'}, {'CI': 'true'}, {'BROWSER': 'lynx'}):
+            blocked = server.platform_io.browser_blocker(env)
+            with mock.patch.object(server.platform_io, 'browser_blocker', return_value=blocked):
+                status, _, result = self.browser('POST', '/api/upgrade', cookie=cookie, body={'tab': 'settings'})
+            self.assertIsNotNone(blocked)
+            self.assertEqual((status, result.get('code')), (409, 'ui_upgrade_manual_required'))
+        self.assertEqual(spawned, [])
+        self.assertFalse(app.stopping.is_set())
+        self.assertFalse(app.tick(app.clock() + 120))
+        self.assertEqual(self.browser('GET', '/api/session', cookie=cookie)[0], 200)
+
+    def _start_probe_server(self, probe, spawner, *, read_only=False):
+        httpd, app = server.make_server(home=self.home, bundle_probe=probe, upgrade_spawner=spawner,
+                                       read_only=read_only)
+        app.port = httpd.server_address[1]
+        app.server = httpd
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (httpd.shutdown(), httpd.server_close()))
+        old_port = self.port
+        self.port = app.port
+        try:
+            code = app.codes.issue(60)
+            st, hdrs, _ = self.browser('POST', '/api/auth/exchange', body={'code': code})
+            self.assertEqual(st, 200)
+            return app, hdrs['set-cookie'][0].split(';', 1)[0].split('=', 1)[1]
+        finally:
+            self.port = old_port
+
+    def test_comments_crud_and_validation(self):
+        cookie = self.login()
+        st, _, empty = self.browser('GET', '/api/comments', cookie=cookie)
+        self.assertEqual(st, 200, empty)
+        self.assertEqual((empty['comments'], empty['openCount']), ([], 0))
+        st, _, off = self.browser('POST', '/api/comments', cookie=cookie, body={'body': 'off'})
+        self.assertEqual((st, off['code']), (403, 'ui_comments_disabled'))
+        st, _, _ = self.browser('PUT', '/api/preferences', cookie=cookie, body={'feedbackCommentsEnabled': True})
+        self.assertEqual(st, 200)
+        st, _, bad = self.browser('POST', '/api/comments', cookie=cookie, body={'body': '   '})
+        self.assertEqual((st, bad['code']), (400, 'ui_comment_body_required'))
+        st, _, created = self.browser('POST', '/api/comments', cookie=cookie, body={
+            'body': 'Wiki 버튼이 안 보여요',
+            'context': {
+                'tab': 'wiki', 'routeHash': '#wiki', 'projectName': 'demo',
+                'element': {'selector': 'button.btn', 'tag': 'button', 'ariaLabel': 'Wiki', 'textSnippet': 'Wiki'},
+            },
+        })
+        self.assertEqual(st, 200)
+        cid = created['comment']['id']
+        st, _, upd = self.browser('POST', '/api/comments/update', cookie=cookie,
+                                   body={'id': cid, 'status': 'resolved'})
+        self.assertEqual((st, upd['comment']['status']), (200, 'resolved'))
+        st, _, listed = self.browser('GET', '/api/comments?status=resolved', cookie=cookie)
+        self.assertEqual((st, len(listed['comments']), listed['resolvedCount']), (200, 1, 1))
+        st, _, deleted = self.browser('POST', '/api/comments/delete', cookie=cookie, body={'id': cid})
+        self.assertEqual((st, deleted['deleted']), (200, True))
+
+    def test_comment_byte_limit_and_oversized_file_recovery(self):
+        from memvane.ui import comments, platform_io
+        cookie = self.login()
+        self.assertEqual(self.browser('PUT', '/api/preferences', cookie=cookie,
+                                      body={'feedbackCommentsEnabled': True})[0], 200)
+        body = {'body': '🟢' * 2000}
+        limit = comments.MAX_COMMENT_FILE_BYTES
+        path = platform_io.ui_dir(self.home) / 'comments.json'
+        with mock.patch.object(comments, 'MAX_COMMENT_FILE_BYTES', comments.MAX_LEGACY_COMMENT_FILE_BYTES):
+            first = comments.create_comment({'body': 'short'}, home=self.home)
+            while path.stat().st_size <= limit:
+                last = comments.create_comment(body, home=self.home)
+        original = path.read_bytes()
+        self.assertGreater(len(original), limit)
+        code, _, listed = self.browser('GET', '/api/comments', cookie=cookie)
+        self.assertEqual((code, listed['comments'][0]['body']), (200, body['body']))
+        for route, request in (('/api/comments', body),
+                               ('/api/comments/update', {'id': first['id'], 'status': 'resolved'})):
+            code, _, payload = self.browser('POST', route, cookie=cookie, body=request)
+            self.assertEqual((code, payload['code']), (409, 'ui_comments_limit_reached'))
+            self.assertEqual(path.read_bytes(), original)
+        code, _, shortened = self.browser('POST', '/api/comments/update', cookie=cookie,
+                                          body={'id': last['id'], 'body': 'shortened'})
+        self.assertEqual((code, shortened['comment']['body']), (200, 'shortened'))
+        self.assertLess(path.stat().st_size, len(original))
+        code, _, deleted = self.browser('POST', '/api/comments/delete', cookie=cookie, body={'id': first['id']})
+        self.assertEqual((code, deleted['deleted']), (200, True))
+        self.assertLessEqual(path.stat().st_size, limit)
+        before = path.read_bytes()
+        code, _, payload = self.browser('POST', '/api/comments', cookie=cookie, body=body)
+        self.assertEqual((code, payload['code']), (409, 'ui_comments_limit_reached'))
+        self.assertEqual(path.read_bytes(), before)

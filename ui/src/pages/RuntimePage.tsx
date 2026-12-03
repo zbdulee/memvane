@@ -2,6 +2,7 @@ import {useEffect, useRef, useState} from 'preact/hooks';
 import type {
   DiskUsageItem,
   InstallId,
+  LearningCaptureSummary,
   LearningResponse,
   PromotionGate,
   ProviderProofState,
@@ -44,7 +45,7 @@ export interface RuntimePageProps {
   loadDisk: (refresh?: boolean) => Promise<DiskUsageItem[]>;
   loadLearning: (installId: InstallId) => Promise<LearningView>;
   runLearningCheck: (installId: InstallId) => Promise<LearningView>;
-  savePreferences: (changes: Partial<Pick<UiPreferences, 'autoOpenOnSessionStart' | 'readOnlyDefault'>>) => Promise<UiPreferences>;
+  savePreferences: (changes: Partial<Pick<UiPreferences, 'autoOpenOnSessionStart' | 'readOnlyDefault' | 'feedbackCommentsEnabled'>>) => Promise<UiPreferences>;
   onSessionRefresh?: () => void;
 }
 
@@ -287,6 +288,42 @@ function DiskCard({loadDisk, readOnly}: {loadDisk: RuntimePageProps['loadDisk'];
   );
 }
 
+function CommentsModeControl({preferences, savePreferences, onError}: {
+  preferences: UiPreferences | null;
+  savePreferences: RuntimePageProps['savePreferences'];
+  onError: (msg: string | null) => void;
+}) {
+  const [saving, setSaving] = useState(false);
+  const enabled = preferences?.feedbackCommentsEnabled === true;
+  const toggle = (next: boolean) => {
+    setSaving(true);
+    onError(null);
+    savePreferences({feedbackCommentsEnabled: next}).then(
+      () => setSaving(false),
+      (reason: unknown) => { onError(failure(reason)); setSaving(false); },
+    );
+  };
+  return (
+    <>
+      <div class="setting-row">
+        <label title="feedbackCommentsEnabled">
+          <input
+            type="checkbox"
+            checked={enabled}
+            disabled={preferences === null || saving}
+            onChange={event => toggle((event.currentTarget as HTMLInputElement).checked)}
+          />{' '}
+          UI 피드백 코멘트 모드 (MemVane 개발용)
+        </label>
+        {saving ? <span class="muted">저장 중…</span> : null}
+      </div>
+      <p class="card-sub">
+        켜면 상단에 요소 찍기·코멘트 드로어가 표시되어 MemVane UI 수정 요청을 남기고 에이전트(ui comments)가 읽어 반영할 수 있습니다. 기본값은 꺼짐입니다.
+      </p>
+    </>
+  );
+}
+
 function SettingsCard(props: {
   preferences: UiPreferences | null;
   readOnly: boolean;
@@ -354,6 +391,11 @@ function SettingsCard(props: {
         savePreferences={props.savePreferences}
         onSessionRefresh={props.onSessionRefresh}
       />
+      <CommentsModeControl
+        preferences={props.preferences}
+        savePreferences={props.savePreferences}
+        onError={setError}
+      />
     </section>
   );
 }
@@ -376,7 +418,7 @@ function GateRow({gate}: {gate: PromotionGate}) {
   const done = gate.current !== null && gate.current >= gate.required;
   return (
     <div class="kpi-box">
-      <div class="kpi-label kpi-label-wrap" title={gate.code}>
+      <div class="kpi-label kpi-label-wrap">
         <span>{text.title}</span>
         <span class="mono kpi-code">{gate.code}</span>
       </div>
@@ -422,16 +464,98 @@ function Invariants({value}: {value: LearningInvariants | null}) {
   );
 }
 
+const FIRST_TRAIN_TARGET = 100;
+
+function GoldCollectionProgress({goldCases}: {goldCases: number}) {
+  const collected = Math.min(goldCases, FIRST_TRAIN_TARGET);
+  const targetMet = goldCases >= FIRST_TRAIN_TARGET;
+  return (
+    <div class="kpi-box" aria-label="첫 후보 학습 수집 진행도">
+      <div class="kpi-label kpi-label-wrap">
+        <span>첫 후보 모델 학습까지 정답 사례 수집</span>
+        <span class="mono kpi-code">gold {targetMet ? '≥' : '<'} {FIRST_TRAIN_TARGET}</span>
+      </div>
+      <div class="kpi-value">
+        {formatCount(collected)}<span class="kpi-unit"> / {formatCount(FIRST_TRAIN_TARGET)}</span>
+      </div>
+      <progress max={FIRST_TRAIN_TARGET} value={collected} aria-label="정답 사례 수집 진행도" />
+      <div class="kpi-foot">
+        <span>{targetMet ? '편집 Recall 정답 사례 수집 기준을 충족했습니다.'
+          : `첫 후보 모델 학습에는 편집 Recall 정답 사례가 ${formatCount(FIRST_TRAIN_TARGET)}건 이상 필요합니다.`}</span>
+      </div>
+    </div>
+  );
+}
+
+function CaptureFunnelSummary({summary, partial = false}: {
+  summary: LearningCaptureSummary | null | undefined;
+  partial?: boolean;
+}) {
+  if (!summary) return partial ? <div class="cell-sub">최근 7일 편집 사례 기록을 읽을 수 없습니다.</div> : null;
+  const chips: {label: string; count: number; tone: Tone; title: string}[] = [
+    {label: '저장됨', count: summary.stored, tone: 'green', title: '편집 학습 사례로 저장된 건수'},
+    {label: 'worktree 분기', count: summary.editViewDiverged, tone: summary.editViewDiverged > 0 ? 'amber' : 'muted',
+     title: 'edit_view_diverged: worktree view가 main 게시 head와 달라 제외됨'},
+    {label: 'view 준비 중', count: summary.viewPreparing, tone: 'muted', title: 'view_preparing: worktree view 미준비로 제외됨'},
+    {label: 'throttle', count: summary.throttled, tone: 'muted', title: 'skip_throttled: 짧은 간격 연속 편집 제외'},
+    {label: 'dot 경로', count: summary.dotPath, tone: 'muted', title: 'skip_dot_path: 숨김/설정 경로 편집 제외'},
+    {label: '짧은 편집', count: summary.shortEdit, tone: 'muted', title: 'skip_short_edit: 최소 길이 미만 편집 제외'},
+    {label: '프로젝트 밖', count: summary.outsideProject, tone: 'muted', title: 'skip_outside_project: 프로젝트 외부 경로 편집 제외'},
+    {label: '기타 제외', count: summary.otherSkipped, tone: 'muted', title: '그 밖의 사유로 수집에서 제외된 건수'},
+  ];
+  return (
+    <div class="capture-funnel" aria-label="최근 7일 편집 사례 수집 요약">
+      <div class="cell-sub">
+        최근 {formatCount(summary.windowDays)}일 편집 사례 수집·제외 현황{partial ? ' · 읽은 기록만 집계' : ''}
+      </div>
+      <div class="cell-badges">
+        {chips.map(chip => (
+          <Badge key={chip.label} tone={chip.tone} title={chip.title}>
+            {chip.label} {formatCount(chip.count)}
+          </Badge>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function TeacherCalls({rows, partial}: {rows: LearningView['teacher']; partial: boolean}) {
+  if (rows.length === 0) return null;
+  return (
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Teacher 호스트</th>
+            <th>최근 24시간 라벨링 호출{partial ? ' · 읽은 기록만 집계' : ''}</th>
+            <th>라벨링 대기</th>
+            <th>대기 사유</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(row => (
+            <tr key={row.host}>
+              <td>{row.host}</td>
+              <td>{formatCount(row.callsToday)}</td>
+              <td>{formatCount(row.queued ?? 0)}</td>
+              <td>{row.waitingReason === null ? '—' : <span class="mono">{safeText(row.waitingReason)}</span>}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function LearningResults({installId, view, onModelApplied}: {
   installId: InstallId;
   view: LearningView;
   onModelApplied: () => void;
 }) {
+  const waitingFirstTrain = view.goldCases !== null && view.gates.every(gate => gate.current === null);
   return (
     <>
-      {view.goldCases !== null && view.gates.every(gate => gate.current === null) ? (
-        <p class="card-sub">승격 평가할 새 모델이 없습니다. 정답 사례는 아래에서 확인할 수 있습니다.</p>
-      ) : null}
+      {waitingFirstTrain ? <GoldCollectionProgress goldCases={view.goldCases as number} /> : null}
       <div class="kpi-grid">
         {view.gates.map(gate => <GateRow key={gate.code} gate={gate} />)}
       </div>
@@ -447,6 +571,7 @@ function LearningResults({installId, view, onModelApplied}: {
         </span>
         {view.goldCases === null ? null : <span>정답 사례 {formatCount(view.goldCases)}건</span>}
       </div>
+      <CaptureFunnelSummary summary={view.captureSummary} partial={view.learningEventCoverage?.capture7dPartial === true} />
       <SelectorModelChoice installId={installId} checkpoint={view.checkpoint}
         onApplied={onModelApplied} />
       <div class="metric-chips" aria-label="평가 지표">
@@ -454,28 +579,7 @@ function LearningResults({installId, view, onModelApplied}: {
         <MetricChip label="카드 F1" code="microF1" value={view.metrics.microF1} />
         <MetricChip label="기본 순위 기준선" code="rankExactRate" value={view.metrics.rankExactRate} />
       </div>
-      {view.teacher.length === 0 ? null : (
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Teacher 호스트</th>
-                <th>오늘 라벨링 호출</th>
-                <th>대기 사유</th>
-              </tr>
-            </thead>
-            <tbody>
-              {view.teacher.map(row => (
-                <tr key={row.host}>
-                  <td>{row.host}</td>
-                  <td>{formatCount(row.callsToday)}</td>
-                  <td>{row.waitingReason === null ? '—' : <span class="mono">{safeText(row.waitingReason)}</span>}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      <TeacherCalls rows={view.teacher} partial={view.learningEventCoverage?.teacher24hPartial === true} />
       {view.invariants === undefined ? null : <Invariants value={view.invariants} />}
       <SelectorTrainingLog history={view.trainingHistory} />
     </>

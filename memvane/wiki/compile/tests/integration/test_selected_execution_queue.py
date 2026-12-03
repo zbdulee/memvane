@@ -3,6 +3,7 @@ import os
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.wiki.card import api as card
 from memvane.wiki.compile import selected_execution as execution
 from memvane.wiki.workspace import api as workspace
@@ -57,8 +58,8 @@ class SelectedExecutionQueue(FixtureCase):
         held = workspace.try_compile_run_lock(self.root)
         self.assertIsNotNone(held)
         try:
-            with patch.object(card, 'unresolved_pending_refreshes_strict', return_value=[]):
-                self.assertIs(execution._compile_idle(self.root, self.source, self.verify, self.bound), False)
+            with self.assertRaisesRegex(ResourceDeferred, '^owner_busy$'):
+                execution._compile_idle(self.root, self.source, self.verify, self.bound)
         finally:
             os.close(held)
         with patch.object(card, 'unresolved_pending_refreshes_strict', return_value=[]):

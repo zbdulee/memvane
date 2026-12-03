@@ -10,6 +10,7 @@ constant time and codes are consumed on first use.
 from __future__ import annotations
 
 from collections import OrderedDict
+import hashlib
 import hmac
 import secrets
 import threading
@@ -75,11 +76,16 @@ class SessionStore:
 
     def create(self):
         token = secrets.token_urlsafe(32)
+        self.adopt(token)
+        return token
+
+    def adopt(self, token):
+        """Register a token already authenticated by the dashboard handoff."""
         with self._lock:
             self._tokens[token] = True
+            self._tokens.move_to_end(token)
             while len(self._tokens) > self._limit:
                 self._tokens.popitem(last=False)
-        return token
 
     def valid(self, token):
         if not isinstance(token, str) or not token or len(token) > 256:
@@ -97,6 +103,47 @@ class SessionStore:
     def __len__(self):
         with self._lock:
             return len(self._tokens)
+
+
+def session_digest(token):
+    return hashlib.sha256(token.encode()).hexdigest() if token else ''
+
+
+class UpgradeHandoff:
+    """Confirm receipt of the exchange response before granting the old session."""
+
+    def __init__(self, digest, *, clock, seconds):
+        self._digest = digest
+        self._clock = clock
+        self._deadline = clock() + seconds
+        self._proof = None
+        self._lock = threading.Lock()
+        self.ready = threading.Event()
+        self.published = threading.Event()
+
+    def remaining(self):
+        return max(0.0, self._deadline - self._clock())
+
+    def challenge(self, header):
+        with self._lock:
+            if self._proof is not None or self.ready.is_set() or not self.remaining() or not self._matches(header):
+                return None
+            self._proof = secrets.token_urlsafe(32)
+            return self._proof
+
+    def confirm(self, header, proof, sessions):
+        with self._lock:
+            if (not self.remaining() or not self._proof or not isinstance(proof, str)
+                    or len(proof) != len(self._proof) or not _safe_eq(self._proof, proof)
+                    or not self._matches(header)):
+                return False
+            sessions.adopt(cookie_value(header))
+            self._proof = None
+            self.ready.set()
+            return True
+
+    def _matches(self, header):
+        return hmac.compare_digest(self._digest, session_digest(cookie_value(header)))
 
 
 def allowed_hosts(port):

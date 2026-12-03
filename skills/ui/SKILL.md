@@ -27,6 +27,8 @@ Open the MemVane local web dashboard: one window for every onboarded project and
    python3 -B "$ROOT/skills/ui/scripts/ui.py" pref --auto-open on             # "세션 시작할 때 자동으로 열어줘"
    python3 -B "$ROOT/skills/ui/scripts/ui.py" pref --auto-open off            # "자동 열기 꺼줘"
    python3 -B "$ROOT/skills/ui/scripts/ui.py" status                          # is it running, which port
+   python3 -B "$ROOT/skills/ui/scripts/ui.py" comments --status open          # read open UI feedback comments
+   python3 -B "$ROOT/skills/ui/scripts/ui.py" comments --resolve <commentId>  # mark a UI comment resolved
    ```
 
 3. Report from the JSON on stdout:
@@ -37,5 +39,5 @@ Open the MemVane local web dashboard: one window for every onboarded project and
 ## Rules
 
 - Do not paste `manualUrl` into files, commits or logs; it is a one-time login link.
-- The dashboard inspects project state and lets users adjust wiki/teacher/selector/search-need model settings and UI preferences. When running from an installed plugin cache with write controls enabled (`readOnlyDefault: false`), it also supports explicit `previewSha256`-confirmed controls: manual sync, minimal project settings, onboarding/restore, state/runtime cleanup, teacher toggle, selector rollback, and per-card wiki re-verify (`다시 검수`) or re-compile (`원문 재추출`) on the main checkout. Standalone onboarding, index sync, wiki compile, and learning flows also remain available through the other MemVane skills.
+- The dashboard inspects project state and lets users adjust wiki/teacher/selector/search-need model settings and UI preferences. Users can opt in (`Runtime` settings or `pref --comments on`, off by default) to leave MemVane UI feedback comments anchored to any tab or picked element via the `코멘트` drawer (`comments --status open` / `--resolve <id>`). When running from an installed plugin cache with write controls enabled (`readOnlyDefault: false`), it also supports explicit `previewSha256`-confirmed controls: manual sync, minimal project settings, onboarding/restore, state/runtime cleanup, teacher toggle, selector rollback, and single-card or bulk wiki re-verify (`다시 검수`) / re-compile (`원문 재추출`) on the main checkout. Standalone onboarding, index sync, wiki compile, and learning flows also remain available through the other MemVane skills.
 - `pref --auto-open on|off` stores the session-start auto-open preference; it is off by default.

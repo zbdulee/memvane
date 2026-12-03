@@ -615,3 +615,11 @@ class HostBundleHandoff(FixtureCase):
             if child.poll() is None:
                 child.terminate()
                 child.communicate(timeout=10)
+
+    def test_latest_background_returns_none_under_test_guard_else_version_and_root(self):
+        bundle = self.bundle('codex', 'market', '1.2.3')
+        ident = host_bundle.BundleIdentity(bundle)
+        self.assertIsNone(ident.latest_background())
+        with mock.patch.dict(os.environ, {'MEMVANE_TEST_RUNTIME_ROOT': '', 'QMD_SETUP_GUARD_FIXTURE': ''}), \
+                mock.patch.object(host_bundle, 'background_installed', return_value=bundle):
+            self.assertEqual(ident.latest_background(), ('1.2.3', str(bundle)))

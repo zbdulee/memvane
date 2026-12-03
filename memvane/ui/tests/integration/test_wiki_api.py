@@ -283,3 +283,17 @@ class WikiApiTests(FixtureCase):
         with self.assertRaises(TargetError) as caught:
             wiki_adapters.wiki_source(self.id, 'Private/secret.md', home=self.home)
         self.assertEqual((str(caught.exception), caught.exception.status), ('source_skipped', 403))
+
+    def test_wiki_list_counts_generated_summary_even_when_truncated(self):
+        self.project.write_note('gamma-src.md', 'gamma source\n')
+        before = self.list(status='generated')['generatedSummary']
+        self.project.write_card(
+            'concepts/gamma.md', title='Gamma', body='G\n', status='generated',
+            sources=[self.project.root / 'gamma-src.md'],
+        )
+        (self.project.root / 'gamma-src.md').write_text('gamma changed\n', encoding='utf-8')
+        listed = self.list(status='generated', limit=1)
+        self.assertTrue(listed['truncated'])
+        self.assertEqual(len(listed['cards']), 1)
+        self.assertEqual(listed['generatedSummary']['total'], before['total'] + 1)
+        self.assertEqual(listed['generatedSummary']['recompileEligible'], before['recompileEligible'] + 1)

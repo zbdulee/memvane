@@ -17,7 +17,7 @@ from unittest import mock
 
 from memvane.kernel import memvane_paths
 from memvane.ui import lifecycle, local_client, platform_io
-from tests.support.case import FixtureCase, scaled
+from tests.support.case import FixtureCase, scaled, wait_until
 
 ROOT = Path(__file__).resolve().parents[4]
 
@@ -90,6 +90,35 @@ class CliTests(FixtureCase):
         code, stopped = self.ui('stop')
         self.assertEqual((code, stopped['how']), (0, 'not_running'))
 
+    def _foreground_read_only(self, *args):
+        command = [sys.executable, '-B', str(ROOT / 'entry' / 'run.py'), 'ui', 'serve', *args]
+        with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              cwd=self.tmp, env=dict(os.environ)) as child:
+            try:
+                record, status = wait_until(lambda: self._child_server(child.pid))
+                self.assertTrue(lifecycle.request_shutdown(record, 'user_stop'))
+                self.assertEqual(child.wait(timeout=scaled(10)), 0)
+                return status['explicitReadOnly']
+            finally:
+                if child.poll() is None:
+                    child.kill()
+
+    def _child_server(self, pid):
+        record, status = lifecycle.running(self.home)
+        return (record, status) if record is not None and record['pid'] == pid else None
+
+    def test_explicit_read_only_is_retained_when_reopened(self):
+        self.assertEqual(self.ui('pref', '--read-only', 'off')[0], 0)
+        self.assertTrue(self._foreground_read_only('--read-only'))
+        exit_code, reopened = self.ui('open', '--no-open')
+        self.assertEqual((exit_code, reopened['reused']), (0, False))
+        self.assertTrue(lifecycle.running(self.home)[1]['explicitReadOnly'])
+        self.assertEqual(self.ui('stop')[0], 0)
+        self.assertFalse(self._foreground_read_only())
+        self.assertEqual(self.ui('open', '--no-open')[0], 0)
+        self.assertFalse(lifecycle.running(self.home)[1]['explicitReadOnly'])
+        self.assertEqual(self.ui('stop')[0], 0)
+
     def test_preferences_through_the_command(self):
         code, shown = self.ui('pref')
         self.assertEqual((code, shown['status'], shown['preferences']['autoOpenOnSessionStart']),
@@ -131,3 +160,16 @@ class CliTests(FixtureCase):
             result = lifecycle.ensure_server(self.home, spawn=spawn)
             self.assertEqual((result['reused'], result['server']['instanceNonce']), (True, app.nonce))
             spawn.assert_not_called()
+
+    def test_ui_comments_cli_roundtrip(self):
+        from memvane.ui import comments
+        created = comments.create_comment({'body': '사이드바 정렬 확인', 'context': {'tab': 'overview'}}, home=self.home)
+        cid = created['id']
+        code, listed = self.ui('comments', '--status', 'open')
+        self.assertEqual((code, listed['openCount'], listed['comments'][0]['id']), (0, 1, cid))
+        code, resolved = self.ui('comments', '--resolve', cid)
+        self.assertEqual((code, resolved['comment']['status']), (0, 'resolved'))
+        code, reopened = self.ui('comments', '--reopen', cid)
+        self.assertEqual((code, reopened['comment']['status']), (0, 'open'))
+        code, deleted = self.ui('comments', '--delete', cid)
+        self.assertEqual((code, deleted['deleted']), (0, True))

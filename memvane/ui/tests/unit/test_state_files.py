@@ -21,6 +21,7 @@ class PreferenceTests(FixtureCase):
         value, status = preferences.load()
         self.assertEqual((value, status), (DEFAULT_PREFERENCES, 'absent'))
         self.assertFalse(value['autoOpenOnSessionStart'])
+        self.assertFalse(value['feedbackCommentsEnabled'])
         self.assertFalse(memvane_paths.state_base(self.home).exists())
 
     def test_update_writes_an_owner_only_file(self):
@@ -94,8 +95,10 @@ class ServerRecordTests(FixtureCase):
         path = memvane_paths.state_base(self.home) / 'ui' / 'server.json'
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         self.assertFalse(lifecycle.clear_server(nonce='other'))
+        self.assertFalse(lifecycle.clear_server(nonce='other', pid=os.getpid()))
+        self.assertFalse(lifecycle.clear_server(nonce='n' * 32, pid=os.getpid() + 1))
         self.assertTrue(path.exists())
-        self.assertTrue(lifecycle.clear_server(nonce='n' * 32))
+        self.assertTrue(lifecycle.clear_server(nonce='n' * 32, pid=os.getpid()))
         self.assertFalse(path.exists())
 
     def test_malformed_records_are_ignored_or_refused(self):
@@ -120,6 +123,19 @@ class ServerRecordTests(FixtureCase):
         gone = self.record(bundleVersion=current, bundleRoot=str(self.tmp / 'removed-bundle'))
         self.assertTrue(lifecycle.should_replace(current, gone))
         self.assertTrue(lifecycle.should_replace(current, self.record(bundleVersion=current, bundleRoot='rel')))
+
+    def test_replacement_inherits_legacy_cli_flag_without_inheriting_preferences(self):
+        old = self.record(bundleVersion='0.0.1')
+        new = self.record(bundleVersion='999.0.0')
+        for reason in ('preference', 'dev_checkout', 'cli_flag'):
+            with self.subTest(reason=reason):
+                spawn = mock.Mock(return_value=new['pid'])
+                with mock.patch.object(lifecycle, 'running', return_value=(old, {'readOnlyReason': reason})), \
+                        mock.patch.object(lifecycle, '_retire_server'), \
+                        mock.patch.object(lifecycle, '_wait_started', return_value=(new, {})):
+                    replacement = lifecycle.ensure_server(self.home, spawn=spawn)
+                self.assertTrue(replacement['replaced'])
+                self.assertEqual('--read-only' in spawn.call_args.args[0], reason == 'cli_flag')
 
     def test_idle_shutdown_needs_no_stream_no_grace_and_the_idle_time(self):
         due = dict(active_clients=0, grace_active=False, idle_seconds=1800, idle_minutes=30)

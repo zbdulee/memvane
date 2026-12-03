@@ -15,6 +15,15 @@ interface Props {
   idleSecondsRemaining: number | null;
   theme: Theme;
   onToggleTheme: () => void;
+  latestInstalledVersion: string | null;
+  upgrading: boolean;
+  onUpgrade: () => void;
+  commentsEnabled: boolean;
+  openCommentCount: number;
+  commentsOpen: boolean;
+  picking: boolean;
+  onToggleComments: () => void;
+  onTogglePick: () => void;
 }
 
 const SSE_LABEL: Record<SseStatus, {tone: Tone; label: string; title: string}> = {
@@ -57,6 +66,52 @@ function ReadOnlyBadge({session}: {session: SessionMeta | null}) {
   return null;
 }
 
+function TopbarUpgradeButton({version, upgrading, onUpgrade}: {version: string | null; upgrading: boolean; onUpgrade: () => void}) {
+  if (!version) return null;
+  return (
+    <button
+      type="button"
+      class="btn btn-sm btn-primary"
+      disabled={upgrading}
+      onClick={onUpgrade}
+      title="새로 설치된 번들로 대시보드 서버를 재기동합니다"
+    >
+      {upgrading ? '전환 중…' : `v${safeText(version)} 재기동`}
+    </button>
+  );
+}
+
+function TopbarCommentControls(props: {
+  enabled: boolean;
+  picking: boolean;
+  commentsOpen: boolean;
+  openCommentCount: number;
+  onTogglePick: () => void;
+  onToggleComments: () => void;
+}) {
+  if (!props.enabled) return null;
+  return (
+    <>
+      <button
+        type="button"
+        class={`btn btn-sm${props.picking ? ' btn-primary' : ''}`}
+        data-ui-comments-chrome="true"
+        onClick={props.onTogglePick}
+      >
+        {props.picking ? '찍기 취소' : '요소 찍기'}
+      </button>
+      <button
+        type="button"
+        class={`btn btn-sm${props.commentsOpen ? ' active' : ''}`}
+        data-ui-comments-chrome="true"
+        onClick={props.onToggleComments}
+      >
+        {props.openCommentCount > 0 ? `코멘트 (${props.openCommentCount})` : '코멘트'}
+      </button>
+    </>
+  );
+}
+
 export function Topbar(props: Props) {
   const {tab, selected, projectName, session, sse, idleSecondsRemaining, theme, onToggleTheme} = props;
   const sseLabel = SSE_LABEL[sse];
@@ -89,7 +144,16 @@ export function Topbar(props: Props) {
       <div class="topbar-right">
         <span class="pill" title={sseTitle}><Dot tone={sseLabel.tone} />SSE {sseLabel.label}</span>
         {session !== null ? <span class="pill mono" title="서버 번들 버전">v{safeText(session.bundleVersion)}</span> : null}
+        <TopbarUpgradeButton version={props.latestInstalledVersion} upgrading={props.upgrading} onUpgrade={props.onUpgrade} />
         <ReadOnlyBadge session={session} />
+        <TopbarCommentControls
+          enabled={props.commentsEnabled}
+          picking={props.picking}
+          commentsOpen={props.commentsOpen}
+          openCommentCount={props.openCommentCount}
+          onTogglePick={props.onTogglePick}
+          onToggleComments={props.onToggleComments}
+        />
         <button type="button" class="btn btn-sm" onClick={onToggleTheme} aria-label="테마 전환">
           {theme === 'dark' ? '라이트 테마' : '다크 테마'}
         </button>

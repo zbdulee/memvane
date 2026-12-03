@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -186,11 +187,19 @@ class PipelineStore(DecisionLedgerMixin, JobQueueMixin, VerifyQueueMixin, Retent
 
     def meta_set(self, key: str, value: str) -> None:
         with self._write_tx() as cur:
-            cur.execute(
-                'INSERT INTO pipeline_meta(key, value) VALUES(?, ?) '
-                'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-                (key, value),
-            )
+            self._write_meta(cur, key, value)
+
+    @staticmethod
+    def _write_meta(cur, key, value):
+        cur.execute(
+            'INSERT INTO pipeline_meta(key, value) VALUES(?, ?) '
+            'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+            (key, value),
+        )
+
+    def meta_delete_range(self, first: str, stop: str) -> None:
+        with self._write_tx() as cur:
+            cur.execute('DELETE FROM pipeline_meta WHERE key >= ? AND key < ?', (first, stop))
 
     def record_refresh(self, event_id: str, source_path: str, ts: str, engine: str) -> dict:
         with self._write_tx() as cur:
@@ -598,7 +607,7 @@ class PipelineStore(DecisionLedgerMixin, JobQueueMixin, VerifyQueueMixin, Retent
         ).fetchall()
         return [dict(row) for row in rows]
 
-    def append_verify_unless_open(self, payload: dict) -> bool:
+    def append_verify_unless_open(self, payload: dict, *, before_insert=None, progress=None) -> bool:
         """Queue one verify row unless its target already has a queued or claimed row.
 
         The open-row check and the insert share one transaction, so two manual requests
@@ -611,10 +620,9 @@ class PipelineStore(DecisionLedgerMixin, JobQueueMixin, VerifyQueueMixin, Retent
             ).fetchone()
             if open_row is not None:
                 return False
-            self._insert_job(cur, 'verify', payload, time.time_ns())
-            return True
+            return self._append_manual(cur, 'verify', payload, before_insert, progress)
 
-    def append_compile_unless_open(self, payload: dict) -> bool:
+    def append_compile_unless_open(self, payload: dict, *, before_insert=None, progress=None) -> bool:
         """Queue one compile row unless its source already has a queued or claimed row.
 
         Same single-transaction check-and-insert as ``append_verify_unless_open``
@@ -629,8 +637,24 @@ class PipelineStore(DecisionLedgerMixin, JobQueueMixin, VerifyQueueMixin, Retent
             ).fetchone()
             if open_row is not None:
                 return False
-            self._insert_job(cur, 'source', payload, time.time_ns())
-            return True
+            return self._append_manual(cur, 'source', payload, before_insert, progress)
+
+    def _append_manual(self, cur, queue, payload, before_insert, progress):
+        receipt = None
+        if progress is not None and queue == 'source':
+            source = payload['source']
+            revision = _dumps([source['collection'], source['path'], payload['contentRevision']])
+            receipt = progress[0] + ':' + hashlib.sha256(revision.encode()).hexdigest()
+            if cur.execute('SELECT 1 FROM pipeline_meta WHERE key = ?', (receipt,)).fetchone():
+                return False
+        if before_insert is not None:
+            before_insert()
+        self._insert_job(cur, queue, payload, time.time_ns())
+        if progress is not None:
+            self._write_meta(cur, *progress)
+        if receipt is not None:
+            self._write_meta(cur, receipt, 'queued')
+        return True
 
 
 def open_pipeline(project_root: Path | str, *, readonly: bool = False,

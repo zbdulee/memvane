@@ -8,16 +8,22 @@ UI_DIR = 'ui'
 SERVER_FILE = 'server.json'
 LOCK_FILE = 'server.lock'
 PREFERENCES_FILE = 'preferences.json'
+PREFERENCES_LOCK_FILE = 'preferences.lock'
+FEEDBACK_PREFERENCES_FILE = 'feedback-preferences.json'
+SERVE_POLICY_FILE = 'serve-policy.json'
 AUTO_OPEN_FILE = 'auto-open-state.json'
+COMMENTS_FILE = 'comments.json'
+COMMENTS_LOCK_FILE = 'comments.lock'
 
 SERVER_SCHEMA = 'memvane-ui-server-v1'
 PREFERENCES_SCHEMA = 'memvane-ui-preferences-v1'
 AUTO_OPEN_SCHEMA = 'memvane-ui-auto-open-v1'
+COMMENTS_SCHEMA = 'memvane-ui-comments-v1'
 
 SERVER_KEYS = ('schema', 'pid', 'port', 'bundleRoot', 'bundleVersion', 'startedAt',
                'instanceNonce', 'controlSecret')
 
-DEFAULT_PREFERENCES = {
+BASE_PREFERENCES = {
     'schema': PREFERENCES_SCHEMA,
     'autoOpenOnSessionStart': False,
     'autoOpenScope': 'onboarded_sessions',
@@ -26,13 +32,15 @@ DEFAULT_PREFERENCES = {
     'reconnectGraceSeconds': 10,
     'readOnlyDefault': True,
 }
+FEEDBACK_PREFERENCE = 'feedbackCommentsEnabled'
+DEFAULT_PREFERENCES = {**BASE_PREFERENCES, FEEDBACK_PREFERENCE: False}
 # Integer preferences: (minimum, maximum).
 PREFERENCE_RANGES = {
     'idleShutdownMinutes': (1, 1440),
     'autoOpenCooldownMinutes': (0, 10080),
     'reconnectGraceSeconds': (1, 300),
 }
-PREFERENCE_BOOLS = ('autoOpenOnSessionStart', 'readOnlyDefault')
+PREFERENCE_BOOLS = ('autoOpenOnSessionStart', 'readOnlyDefault', FEEDBACK_PREFERENCE)
 AUTO_OPEN_SCOPES = ('onboarded_sessions',)
 
 BIND_HOST = '127.0.0.1'
@@ -48,12 +56,14 @@ MANUAL_CODE_TTL_SECONDS = 120
 CODE_TTLS = (CODE_TTL_SECONDS, MANUAL_CODE_TTL_SECONDS)
 HEARTBEAT_SECONDS = 15
 WATCH_SECONDS = 2
+BUNDLE_CHECK_SECONDS = 30
 CONTROL_HEADER = 'X-MemVane-Control'
 UI_HEADER = 'X-MemVane-UI'
 TABS = ('overview', 'recall', 'wiki', 'runtime', 'settings')
 
-SSE_EVENTS = ('heartbeat', 'session_started', 'events_updated', 'runtime_updated', 'server_draining')
-DRAIN_REASONS = ('bundle_upgraded', 'user_stop', 'idle')
+SSE_EVENTS = ('heartbeat', 'session_started', 'events_updated', 'runtime_updated',
+              'bundle_update_available', 'comments_updated', 'server_draining')
+DRAIN_REASONS = ('bundle_upgraded', 'bundle_uninstalled', 'user_stop', 'idle')
 
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
        "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
@@ -83,7 +93,12 @@ TARGET_ID = re.compile(r'([0-9a-f]{32})(?::([0-9a-f]{12}))?')
 HEAD_LIMIT = 4096
 MAX_RECALLS = 500
 MAX_HOURS = 24 * 30
-CARD_SCAN_LIMIT = 4096
+CARD_SCAN_LIMIT = 20000
+MAX_COMMENTS = 200
+MAX_COMMENT_BODY_CHARS = 2000
+MAX_COMMENT_TEXT_CHARS = 240
+MAX_COMMENT_HASH_CHARS = 512
+COMMENT_STATUSES = ('open', 'resolved')
 
 # Overview banner: event reasons and notes worth a warning, by exact code or prefix.
 BANNER_CODES = ('needs_extractor', 'candidate_storage_full', 'selected_recall_settings_changed',

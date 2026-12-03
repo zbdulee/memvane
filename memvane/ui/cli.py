@@ -67,7 +67,7 @@ def _session_start_refusal(home):
 
 
 def open_dashboard(*, cwd=None, tab='overview', no_open=False, port=0, from_session_start=False,
-                   host=None, home=None, opener=None):
+                   host=None, home=None, opener=None, read_only=False):
     """Start or reuse the server and open (or describe) the dashboard; returns the JSON result."""
     from memvane.ui import lifecycle, local_client, platform_io
     from memvane.ui.server import page_url
@@ -77,7 +77,7 @@ def open_dashboard(*, cwd=None, tab='overview', no_open=False, port=0, from_sess
         if refused is not None:
             return {'status': 'ok', 'opened': False, 'reason': refused}
     target = _target_of(cwd) if cwd else None
-    started = lifecycle.ensure_server(home, port=port)
+    started = lifecycle.ensure_server(home, port=port, read_only=read_only)
     server, status = started['server'], started['status']
     result = {'status': 'ok', 'port': server['port'], 'reused': started['reused'],
               'replaced': started['replaced'], 'bundleVersion': server['bundleVersion'],
@@ -163,6 +163,23 @@ def action_wiki(action, target_id, rel, preview_sha256, *, home=None):
     return wiki_actions.apply_wiki_action(target_id, rel, preview_sha256, action, home=home)
 
 
+def action_wiki_bulk(action, target_id, preview_sha256, *, home=None, preview_items=None):
+    from memvane.ui import wiki_actions
+    return wiki_actions.apply_wiki_bulk_action(target_id, preview_sha256, action, home=home,
+                                               preview_items=preview_items)
+
+
+def _run_comments(args, home=None):
+    from memvane.ui import comments
+    if args.resolve:
+        return {'comment': comments.update_comment(args.resolve, status='resolved', home=home)}
+    if args.reopen:
+        return {'comment': comments.update_comment(args.reopen, status='open', home=home)}
+    if args.delete:
+        return comments.delete_comment(args.delete, home=home)
+    return comments.list_comments(home=home, status=args.status)
+
+
 def _run_action(args):
     """Exit code of an ``action-*`` command; each prints its JSON result."""
     if args.command == 'action-sync':
@@ -172,6 +189,12 @@ def _run_action(args):
         result = action_settings_apply(args.target, args.preview_sha256)
         _print(result)
         return 0 if result.get('status') == 'applied' else 1
+    if args.command.endswith('-bulk'):
+        action = args.command.replace('action-wiki-', '').replace('-bulk', '')
+        items = json.load(sys.stdin) if args.plan_stdin else None
+        result = action_wiki_bulk(action, args.target, args.preview_sha256, preview_items=items)
+        _print(result)
+        return 0 if result.get('status') in ('queued', 'noop') else 1
     result = action_wiki(args.command.replace('action-wiki-', ''), args.target, args.rel, args.preview_sha256)
     _print(result)
     return 0 if result.get('status') == 'queued' else 1
@@ -187,6 +210,8 @@ def _pref_changes(args):
         changes['autoOpenCooldownMinutes'] = args.cooldown_minutes
     if args.read_only is not None:
         changes['readOnlyDefault'] = args.read_only == 'on'
+    if args.comments is not None:
+        changes['feedbackCommentsEnabled'] = args.comments == 'on'
     return changes
 
 
@@ -198,6 +223,7 @@ def _parser():
     opened.add_argument('--tab', choices=TABS, default='overview')
     opened.add_argument('--no-open', action='store_true')
     opened.add_argument('--port', type=int, default=0)
+    opened.add_argument('--read-only', action='store_true')
     opened.add_argument('--from-session-start', action='store_true')
     opened.add_argument('--host', choices=('claude', 'codex', 'hermes', 'gemini'), default=None)
     commands.add_parser('status', help='the running server and the preferences')
@@ -206,11 +232,15 @@ def _parser():
     served.add_argument('--port', type=int, default=0)
     served.add_argument('--read-only', action='store_true')
     served.add_argument('--spawned', action='store_true', help=argparse.SUPPRESS)
+    served.add_argument('--upgrade-stage', help=argparse.SUPPRESS)
+    served.add_argument('--cwd', help=argparse.SUPPRESS)
+    served.add_argument('--tab', choices=TABS, default='overview', help=argparse.SUPPRESS)
     pref = commands.add_parser('pref', help='show or change the preferences')
     pref.add_argument('--auto-open', choices=('on', 'off'))
     pref.add_argument('--idle-minutes', type=int)
     pref.add_argument('--cooldown-minutes', type=int)
     pref.add_argument('--read-only', choices=('on', 'off'))
+    pref.add_argument('--comments', choices=('on', 'off'))
     sync_cmd = commands.add_parser('action-sync', help='queue a manual laya-sync wake for a proved target')
     sync_cmd.add_argument('--target', required=True)
     settings_cmd = commands.add_parser('action-settings-apply', help='apply minimal project settings after preview')
@@ -222,11 +252,29 @@ def _parser():
         wiki_cmd.add_argument('--target', required=True)
         wiki_cmd.add_argument('--rel', required=True)
         wiki_cmd.add_argument('--preview-sha256', required=True)
+    for name, text in (('action-wiki-reverify-bulk', 're-verify all eligible generated wiki cards after preview'),
+                       ('action-wiki-recompile-bulk', 're-compile all eligible generated wiki cards after preview')):
+        bulk_cmd = commands.add_parser(name, help=text)
+        bulk_cmd.add_argument('--target', required=True)
+        bulk_cmd.add_argument('--preview-sha256', required=True)
+        bulk_cmd.add_argument('--plan-stdin', action='store_true', help=argparse.SUPPRESS)
+    cmt_cmd = commands.add_parser('comments', help='list or update UI feedback comments')
+    cmt_cmd.add_argument('--status', choices=('open', 'resolved', 'all'), default='all')
+    cmt_group = cmt_cmd.add_mutually_exclusive_group()
+    cmt_group.add_argument('--resolve', metavar='ID')
+    cmt_group.add_argument('--reopen', metavar='ID')
+    cmt_group.add_argument('--delete', metavar='ID')
     return parser
 
 
 def _serve(args):
     from memvane.ui import server
+    if args.upgrade_stage is not None:
+        from memvane.ui import lifecycle, platform_io
+        target = _target_of(args.cwd or os.getcwd())
+        lifecycle.serve_upgrade(args.upgrade_stage, target=target, tab=args.tab, read_only=args.read_only,
+                                opener=platform_io.open_browser)
+        return 0
 
     def announce(url):
         # Only a person at this terminal sees the one-time URL; never stdout of a detached child.
@@ -239,33 +287,46 @@ def _serve(args):
     return 0
 
 
+def _dispatch_simple(args):
+    from memvane.ui import preferences
+    if args.command == 'status':
+        _print(status())
+        return 0
+    if args.command == 'stop':
+        result = stop()
+        _print(result)
+        return 0 if result['stopped'] or result['how'] in ('not_running', 'stale_record_removed') else 1
+    if args.command == 'serve':
+        return _serve(args)
+    changes = _pref_changes(args)
+    if changes:
+        _print({'preferences': update_preferences(changes)})
+    else:
+        prefs, state = preferences.load()
+        _print({'preferences': prefs, 'status': state})
+    return 0
+
+
+def _dispatch_cli(args):
+    if args.command == 'open':
+        _print(open_dashboard(cwd=args.cwd or os.getcwd(), tab=args.tab, no_open=args.no_open,
+                              port=args.port, from_session_start=args.from_session_start, host=args.host,
+                              read_only=args.read_only))
+        return 0
+    if args.command == 'comments':
+        _print(_run_comments(args))
+        return 0
+    if args.command.startswith('action-'):
+        return _run_action(args)
+    return _dispatch_simple(args)
+
+
 def main(argv=None):
-    from memvane.ui import lifecycle, local_client, platform_io, preferences, read_adapters
+    from memvane.ui import comments, lifecycle, local_client, platform_io, preferences, read_adapters
     args = _parser().parse_args(sys.argv[1:] if argv is None else argv)
     try:
-        if args.command == 'open':
-            _print(open_dashboard(cwd=args.cwd or os.getcwd(), tab=args.tab, no_open=args.no_open,
-                                  port=args.port, from_session_start=args.from_session_start, host=args.host))
-            return 0
-        if args.command == 'status':
-            _print(status())
-            return 0
-        if args.command == 'stop':
-            result = stop()
-            _print(result)
-            return 0 if result['stopped'] or result['how'] in ('not_running', 'stale_record_removed') else 1
-        if args.command == 'serve':
-            return _serve(args)
-        if args.command.startswith('action-'):
-            return _run_action(args)
-        changes = _pref_changes(args)
-        if changes:
-            _print({'preferences': update_preferences(changes)})
-        else:
-            prefs, state = preferences.load()
-            _print({'preferences': prefs, 'status': state})
-        return 0
-    except (lifecycle.LifecycleError, local_client.LocalClientError, platform_io.UiStateRefused,
+        return _dispatch_cli(args)
+    except (comments.CommentError, lifecycle.LifecycleError, local_client.LocalClientError, platform_io.UiStateRefused,
             preferences.PreferenceError, read_adapters.TargetError,
             TimeoutError, OSError, ValueError, RuntimeError) as exc:
         _print({'status': 'error', 'error': str(exc) or type(exc).__name__})

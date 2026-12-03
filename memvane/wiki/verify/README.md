@@ -40,6 +40,8 @@
 - `enqueue_manual_review(root, config, target_rel, *, engine=None)`: 기계 소유 `status: generated`·fresh 카드에 `kind: review` 행(`expectedTargetHash`=live SHA, `trigger: manual_reverify`)을 넣는다. 이전 `done/kept`(`inconclusive`·`fail`)나 Git checkout이 만든 `done/verified` 행은 막지 않는다. 열린(`queued`·`claimed`) 행 검사와 삽입은 한 트랜잭션이다. 거절 사유: `card_not_found`·`not_machine_generated`·`not_generated`·`verify_disabled`·`source_stale`·`already_queued`·`engine_unknown`(`engine`은 생산 엔진: 지정값, 없으면 그 카드의 최근 verify 행, 없으면 프로젝트의 유일한 엔진).
 - `enqueue_manual_recompile(root, config, target_rel)`: 카드가 인용한 원문 중 루트 상대·stale 원문을 우선해 남아 있는 첫 원문에 `forceRecompile` compile 행(`trigger: manual_recompile`)을 넣는다. 원문이 바뀐 카드도 받는다(재컴파일의 목적). 거절 사유: 카드 쪽 세 가지, `source_deleted`(인용 원문이 전부 없음), `source_unavailable`, `source_not_eligible`, `route_unavailable`, `already_queued`(그 원문의 열린 compile 행).
 
+대시보드는 두 진입에 승인한 카드 SHA와 `manual_source_proof`의 현재 원문 digest를 넘긴다. 원장 writer는 삽입 트랜잭션에서 두 값과 큐 payload가 가리키는 원문 revision을 다시 확인한다. 일괄 복구의 진행 위치는 원장 행과 함께 커밋한다.
+
 ## 읽기 전용 조회
 
 - `api.latest_verify_outcomes(project_root)`: 카드 경로마다 최신 `verify_log`와 최신 `verify_jobs` 행을 합쳐 `{target_path: {verdict, result, reasons, engine, ts, jobState, jobReason}}`로 돌려준다(없는 필드는 `None`, `reasons`는 `[]`). 원장이 없거나 읽을 수 없으면 `{}`이고 파일을 만들지 않는다.

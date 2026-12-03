@@ -2,16 +2,22 @@
 
 로컬 웹 대시보드의 백엔드다. `127.0.0.1`에만 바인딩하는 사용자 단위 싱글톤 HTTP/SSE 서버, 읽기 전용 조회 DTO와 사용자 설정·모델 선택 엔드포인트, `entry/run.py ui` 명령을 담는다. 설계는 [로컬 웹 대시보드 설계](../../docs/design-local-web-ui.md)를 따른다. 계층 번호는 12이며 다른 도메인의 `api.py`·`types.py`와 `memvane/kernel/`만 import한다. `memvane/host/`와 `hermes_adapter/`는 이 도메인을 import하지 않는다.
 
-구현: `api.py`, `types.py`(값·상수, I/O 없음), `platform_io.py`(상태 경로·0600 파일·`server.lock`·프로세스·브라우저 오픈), `preferences.py`, `auth.py`, `sse.py`, `lifecycle.py`, `local_client.py`, `read_adapters.py`, `wiki_adapters.py`, `recall_adapters.py`, `runtime_adapters.py`, `wake_details.py`, `action_runner.py`, `project_settings.py`, `wiki_actions.py`, `action_handlers.py`, `server.py`, `cli.py`.
+구현 파일은 `api.py`, `types.py`(값·상수, I/O 없음), `platform_io.py`(상태 경로·0600 파일·잠금·프로세스·브라우저 오픈), `preferences.py`, `comments.py`(피드백 코멘트 저장·조회·변경), `settings_handlers.py`(사용자 공통 위키·정답지 모델 및 검색 게이트 설정 HTTP 핸들러), `auth.py`, `sse.py`, `lifecycle.py`, `local_client.py`, `read_adapters.py`, `wiki_adapters.py`, `recall_adapters.py`, `runtime_adapters.py`, `wake_details.py`, `action_runner.py`, `project_settings.py`, `wiki_actions.py`, `action_handlers.py`, `server.py`, `cli.py`다.
 
 ## 상태 파일
 
 `<state base>/ui/`(`memvane_paths.state_base(home) / 'ui'`, 0700)에 둔다. 모두 1.x 계약 밖 파생물이라 지워도 된다.
 
-- `server.json`(0600, schema `memvane-ui-server-v1`): `pid`·`port`·`bundleRoot`·`bundleVersion`·`startedAt`·`instanceNonce`·`controlSecret`. 서버가 listen한 뒤 직접 쓰고, 종료할 때 자기 `instanceNonce`일 때만 지운다.
+- `server.json`(0600, schema `memvane-ui-server-v1`): `pid`·`port`·`bundleRoot`·`bundleVersion`·`startedAt`·`instanceNonce`·`controlSecret`. 일반 기동에서는 서버가 listen한 뒤 직접 쓰고, 브라우저 인계에서는 이전 서버가 준비된 후보의 기록을 게시한다. 종료할 때는 자기 `instanceNonce`가 기록된 경우에만 지운다.
 - `server.lock`: 기동·교체를 직렬화하는 `flock`.
-- `preferences.json`(0600, schema `memvane-ui-preferences-v1`): 기본값은 `autoOpenOnSessionStart: false`, `idleShutdownMinutes: 30`, `autoOpenCooldownMinutes: 240`, `reconnectGraceSeconds: 10`, `readOnlyDefault: true`. 없거나 형식이 틀리면 기본값으로 읽는다(자동 열기는 꺼진 채).
+- `preferences.json`(0600, schema `memvane-ui-preferences-v1`)의 기본값은 `autoOpenOnSessionStart: false`, `autoOpenScope: onboarded_sessions`, `idleShutdownMinutes: 30`, `autoOpenCooldownMinutes: 240`, `reconnectGraceSeconds: 10`, `readOnlyDefault: true`다. 없거나 형식이 틀리면 기본값으로 읽는다.
+- `feedback-preferences.json`(0600)에 `feedbackCommentsEnabled`를 저장한다. 파일이 없거나 유효하지 않으면 OFF다. API와 CLI는 이 값을 기존 preferences와 함께 반환한다. `preferences.json`에 섞인 코멘트 설정은 읽을 때 무시하고 유효한 기존 설정을 저장할 때 제거한다.
+- `preferences.lock`으로 현재 버전의 설정 쓰기를 직렬화한다. 기존 설정과 코멘트 설정을 함께 바꾸면 기존 설정을 먼저 원자적으로 저장한 후 코멘트 설정을 별도로 저장한다. 두 번째 저장이 실패하면 기존 설정의 변경은 적용되며 같은 요청으로 재시도할 수 있다. v1.1.9와 v1.1.10은 기존 설정 파일만 읽고 쓴다. 이 버전들이 기존 설정 파일에 동시에 쓰면 마지막 파일 교체가 적용된다.
+- `serve-policy.json`(0600)은 명시적으로 요청한 읽기 전용 실행을 기록한다. 자동 기동과 교체 시 이 제한을 승계하고, 플래그 없이 포그라운드의 `serve`를 실행하면 해제한다.
 - `auto-open-state.json`(0600): `lastAutoOpenAt`·`lastUserClosedAt`.
+- `comments.json`(0600, schema `memvane-ui-comments-v1`)은 사용자가 대시보드에서 남긴 UI 피드백 코멘트(`id`·`status`·`body`·`context`, 화면 요소는 `context.element`)를 저장한다.
+- `comments.lock`은 코멘트 생성·수정·삭제를 직렬화하는 `flock`이다.
+- 코멘트 파일의 일반 저장 상한은 512 KiB다. 이보다 큰 기존 파일은 8 MiB까지 읽고 삭제하거나 내용을 줄일 수 있다. 일반 상한을 초과하면서 크기가 줄지 않는 저장은 `409 ui_comments_limit_reached`로 거절한다.
 
 시험 프로세스(`QMD_SETUP_GUARD_FIXTURE=1` 또는 `MEMVANE_TEST_RUNTIME_ROOT`)는 HOME이 계정 실제 홈이면 이 디렉터리를 읽거나 쓰지 않고(`ui_fixture_live_home`), 브라우저를 열지 않는다.
 
@@ -19,7 +25,19 @@
 
 `lifecycle.ensure_server`는 `server.lock` 아래에서 기록된 서버의 pid 생존과 `GET /api/internal/status`의 `instanceNonce` 일치를 확인해 재사용한다. 실행 중인 번들보다 버전이 엄격히 높거나(`version_key` 비교, `bundle_lifecycle.newer`와 같은 규칙) 실행 중인 `bundleRoot`가 사라졌거나 손상됐을 때만 drain 후 교체한다. 같은 버전이나 낮은 버전의 호스트는 기존 서버를 재사용한다. 새 서버는 `python3 -B`, `DEVNULL`, `close_fds=True`, 새 세션으로 분리 기동한다.
 
-SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 지났으며 마지막 요청 후 `idleShutdownMinutes`가 지나면 서버가 스스로 종료한다.
+SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 지났으며 마지막 요청 후 `idleShutdownMinutes`가 지나면 서버가 스스로 종료한다. 설치 캐시에서 실행 중일 때는 30초마다 최신 설치 번들을 확인해, 무접속 상태에서 상위 버전이 설치되면 `bundle_upgraded`로 자동 종료하고 접속 중이면 `bundle_update_available` SSE와 상단 `재기동` 버튼(`POST /api/upgrade`)으로 새 번들 전환을 안내한다. 모든 호스트에서 제거되면 `bundle_uninstalled`로 종료한다.
+
+브라우저의 재기동 요청은 새 번들을 별도 loopback 포트에 준비한다. 같은 브라우저가 새 탭에서 일회용 코드와 기존 세션 쿠키를 제출하면 후보는 인증 응답 본문에 일회용 확인 값을 돌려준다. 새 탭이 응답 본문을 읽고 같은 쿠키와 확인 값을 제출하면 후보는 기존 세션을 승계한다. 기존 세션 쿠키는 그대로 사용한다. 기존 서버는 인계 시작 후 20초 안에 인증과 후보의 활성화 준비를 확인하고 `server.lock` 아래에서 `server.json` 교체를 시작한다. 마감 전에 시작한 교체는 파일 쓰기와 원자적 교체가 끝날 때까지 잠금을 유지하며, 후보는 기록과 일치하는 공개 결과를 따른다. 후보 서버 기록과 기존 쿠키의 해시는 인계 중에만 비공개 임시 디렉터리에 둔다. `--read-only`는 다음 실행에 전달하고 `readOnlyDefault`와 개발 체크아웃 상태는 새 서버에서 다시 평가한다.
+
+| 시점 | `server.json` 소유자 | 종료 요청과 실패 처리 |
+|---|---|---|
+| 후보 준비 중 | 기존 서버 | 종료 요청을 받은 기존 서버는 후보를 회수하고 종료한다. 준비나 잠금 획득 기한이 지나면 기존 접속을 유지하고 재시도할 수 있다. |
+| 공개 쓰기 중 후보 기한 경과 | 교체가 끝날 때까지 기존 서버 | 후보는 `server.lock`에서 공개 판단을 다시 읽는다. 잠금이 사용 중이면 판단을 기다리고, 자기 기록이 공개됐으면 활성화한다. 잠금을 잡았는데 공개되지 않았으면 후보만 철회한다. |
+| 공개 판단 중 기존 프로세스 종료 | 마지막으로 교체가 끝난 기록 | 기존 프로세스 종료를 확인한 후보는 기록을 다시 읽는다. 자기 기록이면 활성화하고 그 밖의 경우 후보만 종료한다. |
+| 후보 공개 및 이전 서버 종료 중 | 준비를 확인한 후보 | 이전 레코드로 도착한 `user_stop`은 이전 서버가 후속 프로세스까지 종료한다. 새 레코드로 도착한 `user_stop`은 새 서버가 이전 서버의 종료를 확인하고 종료한다. |
+| 인계 완료 | 새 서버 | 기존 브라우저 세션을 새 포트에서 사용하고 `user_stop`은 새 서버를 종료한다. |
+
+SSH·headless 환경에서는 브라우저 재기동 요청에 `ui_upgrade_manual_required`를 반환한다. 기동·브라우저 열기·접속 확인에 실패하거나 다른 브라우저 프로필이 열리면 기존 세션과 포트를 유지하고 재시도할 수 있다. 수동으로 전환하려면 새 버전 번들 디렉터리의 터미널에서 `python3 -B entry/run.py ui open --no-open`을 실행한다. SSH에서는 명령이 안내하는 포트로 포워딩하고 터미널의 수동 접속 URL을 120초 안에 한 번 사용한다. 브라우저 재기동 응답에는 이 URL이나 인증 정보가 포함되지 않는다.
 
 ## 요청 보안
 
@@ -44,14 +62,14 @@ SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 
 | `GET /api/installs/<id>/recalls` | 세션 | `recall`·`recall.edit` 타임라인(`hours`·`limit`·`outcome`·`host`·`target`). 프롬프트 검색 게이트 판정(`needMode`·`needDecision`·`needRule`)과 `search_not_needed` 사유를 함께 표시 |
 | `GET /api/installs/<id>/recalls/edit?request=…` | 세션 | 연결이 활성 상태임을 확인하고 그 설치에 기록된 편집 Recall의 사례 ID로 비공개 학습 DB에서 캡처된 텍스트를 읽는다. 학습 실행 잠금을 사용하지 않는다. |
 | `GET /api/installs/<id>/errors?details=0\|1` | 세션 | 오류·거절 행. `details=1`에서 상세 진단을 재조립하거나 wake 보류의 기록 코드·소요 시간·회차 집계를 표시 |
-| `GET /api/targets/<targetId>/wiki` | 세션 | 위키 카드 목록(`status`·`q`·`limit`)과 원장 요약. 카드마다 `wiki.card.check_card`의 `stale` 판정과 `staleReason`(`source_deleted`: 원문 파일 없음, `source_changed`: 해시 불일치), 최신 검수 결과(`verifyVerdict`·`verifyResult`·`verifyJobState`, 없으면 `null`)를 준다. `unknown` 판정은 stale이 아니다. 원장 요약에는 `v1PendingMigration`(1.x cutover 대기)과 `v1VerifyQueueCount`(1.x `verify-queue.jsonl`의 대기 줄 수)가 들어 있으며, 둘은 SQLite 원장이 아직 없어도 채워진다 |
+| `GET /api/targets/<targetId>/wiki` | 세션 | 위키 카드 목록(`status`·`q`·`limit`, `CARD_SCAN_LIMIT=20000`)과 원장 요약·`generatedSummary`. 카드마다 `wiki.card.check_card`의 `stale` 판정과 `staleReason`(`source_deleted`: 원문 파일 없음, `source_changed`: 해시 불일치), 최신 검수 결과(`verifyVerdict`·`verifyResult`·`verifyJobState`, 없으면 `null`)를 준다. `unknown` 판정은 stale이 아니다. 원장 요약에는 `v1PendingMigration`(1.x cutover 대기)과 `v1VerifyQueueCount`(1.x `verify-queue.jsonl`의 대기 줄 수)가 들어 있으며, 둘은 SQLite 원장이 아직 없어도 채워진다 |
 | `GET /api/targets/<targetId>/wiki/card?rel=` | 세션 | 카드 메타데이터·auto/수동 블록·연관 카드·근거 위치, `stale`·`staleReason`, 최신 검수 결과 `verifyOutcome`(`verdict`·`result`·`reasons`·`engine`·`ts`·`jobState`·`jobReason`) |
 | `GET /api/targets/<targetId>/wiki/source?rel=&highlights=` | 세션 | 체크아웃 경계(`O_NOFOLLOW`) 내 원문 파일과 강조 범위 |
 | `POST /api/targets/<targetId>/query-playground` | 세션 | 부작용 없는 dry run(`prompt`·`useSemantic`·`useSelector`·`searchNeed`) 4단계 비교 및 프롬프트 검색 게이트(`searchNeed`) 결과 표시 |
 | `GET /api/runtime` | 세션 | wake 대기열(read-only), resident 증명·worker. 디스크 집계 없이 즉시 응답하며 `disk`는 빈 배열 |
 | `GET /api/runtime/resources` | 세션 | 학습·자동 유지보수의 공통 실행 기준과 현재 OS 자원 스냅샷. 실행 잠금이나 큐를 사용하지 않는다. |
 | `GET /api/runtime/disk` | 세션 | 디스크 사용량. 60초 TTL 프로세스 캐시를 쓰고 `?refresh=1`이면 다시 집계(`refresh`는 `0`·`1`만, 그 밖은 400 `refresh_invalid`) |
-| `GET /api/installs/<id>/learning`, `POST /api/installs/<id>/learning/check` | 세션 | Selector 승격 게이트·지표·teacher 및 on-demand 무결성 점검 |
+| `GET /api/installs/<id>/learning`, `POST /api/installs/<id>/learning/check` | 세션 | Selector 승격 게이트·지표·teacher(`callsToday` 최근 24시간 라벨링 호출 수 + `queued` 대기 수), 최근 7일 사례 수집·제외 요약(`captureSummary`), 집계 범위(`learningEventCoverage`)와 요청 시 무결성 점검 |
 | `GET /api/installs/<id>/learning/models`, `POST /api/installs/<id>/learning/models/select` | 세션 | 프로젝트 Selector 체크포인트와 점수 조회, 확인한 revision에 한해 모델 변경 |
 | `GET /api/wiki-extractor-settings/models?cli=…` | 세션 | 지정한 CLI의 모델 목록 조회 |
 | `GET /api/teacher-model-settings`, `POST /api/teacher-model-settings/model`, `POST /api/teacher-model-settings/effort` | 세션 | 사용자 공통 정답지 모델·effort의 호스트별 선택과 지원 목록을 조회하거나 변경 |
@@ -59,12 +77,15 @@ SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 
 | `POST /api/wiki-extractor-settings/effort` | 세션 | CLI별 생성·검수·중복 검토 effort 설정 |
 | `GET /api/wiki-extractor-settings` | 세션 | 사용자 공통 위키 CLI·공통 모델·단계별 모델(phaseModels)·effort 조회 |
 | `GET /api/search-need-settings`, `POST /api/search-need-settings/mode` | 세션 | **설정** 탭의 **프롬프트 검색 게이트** 카드에서 전역 모드(`on`·`shadow`·`off`) 및 `MEMVANE_SEARCH_NEED` env override 상태를 조회하거나 변경 |
-| `GET /api/events/stream` | 세션 | SSE(`heartbeat`·`session_started`·`events_updated`·`runtime_updated`·`server_draining`) |
-| `PUT /api/preferences`, `POST /api/shutdown` | 세션 | preferences 변경, 서버 종료 |
+| `GET /api/events/stream` | 세션 | SSE(`heartbeat`·`session_started`·`events_updated`·`runtime_updated`·`bundle_update_available`·`comments_updated`·`server_draining`) |
+| `PUT /api/preferences`, `POST /api/upgrade`, `POST /api/shutdown` | 세션 | preferences 변경, 상위 번들로 재기동, 서버 종료 |
+| `GET /api/comments`, `POST /api/comments`, `POST /api/comments/update`, `POST /api/comments/delete` | 세션 | UI 피드백 코멘트 목록·생성·상태/본문 수정·삭제(`feedbackCommentsEnabled: true`일 때만 쓰기 허용, 기본 꺼짐 시 `403 ui_comments_disabled`) |
 | `POST /api/targets/<targetId>/actions/sync` | 세션 | 수동 `laya-sync` wake 큐잉 (`entry/run.py ui action-sync`) |
 | `GET /api/targets/<targetId>/actions/settings`, `POST .../preview`, `POST .../apply` | 세션 | minimal `.memvane/settings.json`(`skipPaths`·`diagnostics`) 카드 영향 미리보기 및 `previewSha256` 승인 저장 |
 | `POST /api/targets/<targetId>/actions/wiki-reverify/preview`, `POST .../apply` | 세션 | main 체크아웃 카드 하나의 수동 재검수(`enqueue_manual_review`). 본문 `{"rel"}`(apply는 `previewSha256` 추가), apply는 `entry/run.py ui action-wiki-reverify`로 위임 |
 | `POST /api/targets/<targetId>/actions/wiki-recompile/preview`, `POST .../apply` | 세션 | main 체크아웃 카드 하나의 수동 원문 재추출(`enqueue_manual_recompile`). 형식은 `wiki-reverify`와 같고 `action-wiki-recompile`로 위임 |
+| `POST /api/targets/<targetId>/actions/wiki-reverify-bulk/preview`, `POST .../apply` | 세션 | main 체크아웃 내 적격 `generated` 카드 일괄 재검수(`action-wiki-reverify-bulk` 위임, 신규 등록 시 `laya-compile` wake 1회) |
+| `POST /api/targets/<targetId>/actions/wiki-recompile-bulk/preview`, `POST .../apply` | 세션 | main 체크아웃 내 적격 `generated` 카드 일괄 재추출(`action-wiki-recompile-bulk` 위임, 신규 등록 시 `laya-compile` wake 1회) |
 | `POST /api/targets/<targetId>/actions/restore/preview`, `POST .../apply` | 세션 | main 체크아웃 온보딩 해제(`restore-index-origin`) |
 | `POST /api/actions/cleanup/preview`, `POST .../apply` | 세션 | 해제된 설치 상태(`state-cleanup`) 또는 임베딩 런타임 세대(`gc-index-runtime`) 정리 |
 | `POST /api/installs/<id>/actions/learning/teacher/preview`, `POST .../apply` | 세션 | 프로젝트 기본 네임스페이스 Teacher ON/OFF 전환 |
@@ -73,6 +94,8 @@ SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 
 | `/api/internal/status`·`code`·`shutdown`·`session-started` | control secret | CLI 제어 |
 
 `ui/dist/`가 없으면 `/`는 안내 HTML을 주고 API는 그대로 동작한다.
+
+학습 집계는 설치 이벤트의 현재 파일과 `.1`·`.2` 세대를 최신순으로 최대 8 MiB 읽는다. 순환 또는 읽기 예산 때문에 집계 기간 시작점까지 닿지 않거나 로그의 누락이 확인되면 `learningEventCoverage.teacher24hPartial`·`capture7dPartial`에 표시한다. 보관된 정답은 호출을 일으킨 `parked` 행의 시각에 한 번 집계한다. 보관 답을 재사용하는 `parked_answer`와 전송 없이 소진된 `gold_attempts_exhausted`는 호출 수에 넣지 않는다.
 
 ## 조회 경계
 
@@ -84,8 +107,14 @@ SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 
 
 ## 명령
 
-`entry/run.py ui {open,status,stop,serve,pref,action-sync,action-settings-apply,action-wiki-reverify,action-wiki-recompile}`. 모든 명령은 stdout에 JSON 하나를 쓴다. `open`의 `url`에는 1회성 code가 없다. 브라우저를 열지 않았을 때(`--no-open`, 헤드리스·SSH·시험 환경, 오픈 실패)만 120초 `manualUrl`을 준다. `serve`는 포그라운드 실행이며 사람이 보는 터미널(stderr)에만 수동 접속 URL을 한 번 출력한다. `action-sync`·`action-settings-apply`·`action-wiki-reverify`·`action-wiki-recompile`와 Phase 2 쓰기 액션은 설치된 플러그인 캐시에서만 실행되고, `readOnly`(`dev_checkout`·`cli_flag`·`preference`)일 때는 HTTP API가 `403 ui_read_only`로 막는다.
+`entry/run.py ui {open,status,stop,serve,pref,comments,action-sync,action-settings-apply,action-wiki-reverify,action-wiki-recompile,action-wiki-reverify-bulk,action-wiki-recompile-bulk}`. 모든 명령은 stdout에 JSON 하나를 쓴다. `open`의 `url`에는 1회성 code가 없다. 브라우저를 열지 않았을 때(`--no-open`, 헤드리스·SSH·시험 환경, 오픈 실패)만 120초 `manualUrl`을 준다. `serve`는 포그라운드 실행이며 사람이 보는 터미널(stderr)에만 수동 접속 URL을 한 번 출력한다. `action-sync`·`action-settings-apply`·`action-wiki-reverify`·`action-wiki-recompile`·`action-wiki-*-bulk`와 Phase 2 쓰기 액션은 설치된 플러그인 캐시에서만 실행되고, `readOnly`(`dev_checkout`·`cli_flag`·`preference`)일 때는 HTTP API가 `403 ui_read_only`로 막는다.
 
 ## 위키 카드 수동 복구
 
-`wiki_actions.py`는 카드 하나를 지정한 재검수(`reverify`)와 원문 재추출(`recompile`)을 preview → apply로 나눈다. 둘 다 main 체크아웃에서만 허용하며 연결 worktree 대상은 `400 main_target_required`다. preview는 카드 바이트를 체크아웃 경계(`O_NOFOLLOW`) 안에서 읽어 `cardSha256`, `staleReason`, 최신 `verifyOutcome`을 돌려주고 `previewSha256`을 계산할 뿐 아무것도 쓰지 않는다(읽기 전용 모드에서도 허용). apply는 설치된 플러그인 캐시에서만 실행되고(`require_cached_plugin_for_live_write`), 카드가 preview 이후 바뀌었으면 `wiki_action_preview_changed`로 거절한다. 일치하면 `wiki.verify.api`의 `enqueue_manual_review`·`enqueue_manual_recompile`로 원장 행을 넣고, 결과가 `queued`일 때만 `laya-compile` wake(`pull_due=True`)를 요청한다. 거절 결과(`rejected`)는 원장에도 wake에도 흔적을 남기지 않는다. HTTP apply는 `403 ui_read_only`, 거절·비정상 종료는 `409`(`error`·`code`에 거절 사유)로 응답하고 성공하면 `runtime_updated`를 방송한다. 두 명령은 `queued`일 때 종료 코드 0, 그 밖에는 1이다.
+`wiki_actions.py`는 카드 하나를 지정한 재검수(`reverify`)와 원문 재추출(`recompile`)을 preview → apply로 나눈다. 둘 다 main 체크아웃에서만 허용하며 연결 worktree 대상은 `400 main_target_required`다. preview는 카드 바이트를 체크아웃 경계(`O_NOFOLLOW`) 안에서 읽어 `cardSha256`, `staleReason`, 최신 `verifyOutcome`을 돌려주고, 카드와 현재 원문 revision을 `previewSha256`에 묶는다. apply는 설치된 플러그인 캐시에서만 실행한다. `wiki.verify.api`는 원장 삽입 직전에 승인한 카드와 원문 revision을 대조하며, 변경됐으면 등록을 거절한다. 단건은 `queued`일 때 `laya-compile` wake(`pull_due=True`)를 요청하고 종료 코드 0을 반환한다. HTTP apply는 읽기 전용 모드에서 `403 ui_read_only`를, 작업이 거절되면 `409`와 사유를 반환한다.
+
+일괄 복구 preview는 적격 `generated` 카드의 건수(`count`)와 경로 예시(`sampleRels`, 최대 20건)를 반환한다. 동작·대상·카드 경로·카드와 원문 revision을 24시간 유효한 `previewSha256`에 묶는다. 첫 apply가 계획을 원장에 보관하며, 한 호출은 최대 128개 항목과 18초의 새 항목 시작 예산을 사용한다. 같은 승인으로 다시 호출하면 원장 커서 뒤의 승인 항목부터 검사한다. 변경된 항목은 거절 집계에 포함하며, 이미 커밋한 항목과 같은 원문 revision은 반복 등록하지 않는다. 대기 중인 항목은 `remaining`으로 돌려주고 대시보드는 같은 승인으로 이어서 요청한다.
+
+일괄 apply는 compile run 잠금을 잡고 첫 행을 커밋하기 전에 `laya-compile` wake를 등록한다. 작업 프로세스가 중단돼도 등록된 wake는 다음 compile 회차에 남는다. 원장 행과 해당 행을 넘긴 커서는 같은 SQLite 트랜잭션에 커밋된다. 잠금이 사용 중이거나 wake 등록이 일시적으로 실패하면 같은 승인으로 다시 적용할 수 있다.
+
+`action-wiki-reverify-bulk`와 `action-wiki-recompile-bulk`는 같은 승인에서 누적 등록 건수가 있으면 `queued`, 0건이면 `noop`을 반환한다. 두 결과는 종료 코드 0과 HTTP 200이며, HTTP apply는 `runtime_updated`를 방송한다.

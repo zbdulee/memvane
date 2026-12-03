@@ -18,18 +18,18 @@ import re
 import secrets
 import socket
 import socketserver
-import stat
 import threading
 import time
 from urllib.parse import parse_qs
 
-from memvane.ui import (action_handlers, action_runner as action_runner_mod, auth, lifecycle, platform_io,
+from memvane.ui import (action_handlers, action_runner as action_runner_mod, auth, comments, lifecycle, platform_io,
                         preferences, read_adapters, recall_adapters, runtime_adapters, settings_handlers,
                         wiki_adapters)
 from memvane.ui.sse import FileWatcher, SseHub, now_iso
-from memvane.ui.types import (BIND_HOST, CODE_TTLS, DRAIN_REASONS, HEARTBEAT_SECONDS, MANUAL_CODE_TTL_SECONDS,
-                              MAX_BODY_BYTES, MAX_STATIC_BYTES, MAX_WORKERS, REQUEST_TIMEOUT_SECONDS,
-                              SERVER_SCHEMA, STATIC_TYPES, TABS, WATCH_SECONDS, parse_target_id)
+from memvane.ui.types import (BIND_HOST, BUNDLE_CHECK_SECONDS, CODE_TTLS, DRAIN_REASONS, HEARTBEAT_SECONDS,
+                              MANUAL_CODE_TTL_SECONDS, MAX_BODY_BYTES, MAX_STATIC_BYTES, MAX_WORKERS,
+                              REQUEST_TIMEOUT_SECONDS, SERVER_SCHEMA, STATIC_TYPES, TABS, TARGET_ID,
+                              WATCH_SECONDS, parse_target_id)
 
 STATIC_PART = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}')
 WATCH_LIMIT = 8
@@ -45,10 +45,13 @@ The local API is running; build the frontend or use a released plugin copy.</p>
 class UiApp:
     """Shared state of one server: auth, streams, preferences and the identity in ``server.json``."""
 
-    def __init__(self, *, home=None, read_only=False, clock=time.monotonic, action_runner=None):
+    def __init__(self, *, home=None, read_only=False, clock=time.monotonic, action_runner=None,
+                 bundle_probe=None, upgrade_spawner=None):
         self.home = home
         self.clock = clock
         self._action_runner = action_runner or action_runner_mod.run_entry
+        self._bundle_probe = bundle_probe
+        self._upgrade_spawner = upgrade_spawner
         self.codes = auth.CodeBook(clock=clock)
         self.sessions = auth.SessionStore()
         self.hub = SseHub(clock=clock)
@@ -65,6 +68,16 @@ class UiApp:
         self.stopping = threading.Event()
         self.stop_reason = None
         self.watched = {}
+        self.latest_installed_version = None
+        self._latest_installed_root = None
+        self._next_bundle_check = clock() + BUNDLE_CHECK_SECONDS
+        self._upgrade_lock = threading.Lock()
+        self._upgrade_requested = False
+        self._upgraded_version = None
+        self._upgrade_attempt = None
+        self._upgrade_predecessor = None
+        self._upgrade_successor = None
+        self.upgrade_activation = None
         self._lock = threading.Lock()
 
     # -- identity and state
@@ -129,22 +142,48 @@ class UiApp:
 
     def status(self):
         return {'instanceNonce': self.nonce, 'bundleVersion': self.bundle_version, 'bundleRoot': self.bundle_root,
+                'latestInstalledVersion': self.latest_installed_version,
                 'pid': os.getpid(), 'port': self.port, 'startedAt': self.started_at,
                 'activeClients': self.hub.active_clients, 'lastSseClosedAt': self.hub.last_closed_at,
                 'readOnly': self.read_only(), 'readOnlyReason': self.read_only_reason(),
+                'explicitReadOnly': self.read_only_flag,
                 'idleSecondsRemaining': self.idle_remaining()}
+
+    def probe_bundle(self):
+        try:
+            info = self._bundle_probe() if self._bundle_probe is not None else lifecycle.probe_installed_bundle(self.home)
+        except (OSError, ValueError, RuntimeError):
+            return {'version': None, 'root': None, 'uninstalled': False}
+        return info if isinstance(info, dict) else {'version': None, 'root': None, 'uninstalled': False}
+
+    def _check_bundle(self, now, prefs):
+        if now < self._next_bundle_check:
+            return False
+        self._next_bundle_check = now + BUNDLE_CHECK_SECONDS
+        if self._bundle_probe is None and not self.installed():
+            return False
+        info = self.probe_bundle()
+        if info.get('uninstalled') is True:
+            self.request_stop('bundle_uninstalled')
+            return True
+        ver = info.get('version')
+        if not (isinstance(ver, str) and lifecycle.newer(ver, self.bundle_version)):
+            return False
+        prev = self.latest_installed_version
+        self.latest_installed_version = ver
+        self._latest_installed_root = info.get('root')
+        if (not self._upgrade_requested and self.hub.active_clients == 0
+                and not self.hub.grace_active(prefs['reconnectGraceSeconds'])):
+            self.request_stop('bundle_upgraded')
+            return True
+        if prev != ver:
+            self.hub.broadcast('bundle_update_available', {'installedVersion': ver})
+        return False
 
     # -- stopping and the background tick
 
-    def request_stop(self, reason):
-        with self._lock:
-            if self.stopping.is_set():
-                return
-            self.stop_reason = reason
-            self.stopping.set()
-        self.hub.drain(reason)
-        if self.server is not None:
-            threading.Thread(target=self.server.shutdown, daemon=True).start()
+    def request_stop(self, reason, reply=None):
+        lifecycle.stop_app(self, reason, reply)
 
     def tick(self, now):
         """One background step: heartbeat, watched files, idle shutdown. Returns the next due times."""
@@ -155,6 +194,8 @@ class UiApp:
             self.hub.broadcast('events_updated', {'installIds': installs})
         if 'runtime' in changed:
             self.hub.broadcast('runtime_updated', {'ts': now_iso()})
+        if self._check_bundle(now, prefs):
+            return True
         if lifecycle.idle_due(active_clients=self.hub.active_clients,
                               grace_active=self.hub.grace_active(prefs['reconnectGraceSeconds']),
                               idle_seconds=now - self.last_activity,
@@ -234,16 +275,8 @@ ROUTES = (
     ('POST', re.compile(r'/api/overview/reconcile'), 'reconcile'),
     ('GET', re.compile(r'/api/installs/([0-9a-f]{32})/(summary|recalls|errors)'), 'install'),
     ('GET', re.compile(r'/api/installs/([0-9a-f]{32})/recalls/edit'), 'edit_case'),
-    ('GET', re.compile(r'/api/wiki-extractor-settings'), 'wiki_extractor_settings'),
-    ('GET', re.compile(r'/api/search-need-settings'), 'search_need_settings'),
-    ('POST', re.compile(r'/api/search-need-settings/mode'), 'put_search_need_mode'),
-    ('GET', re.compile(r'/api/teacher-model-settings'), 'teacher_model_settings'),
-    ('POST', re.compile(r'/api/teacher-model-settings/model'), 'put_teacher_model'),
-    ('POST', re.compile(r'/api/teacher-model-settings/effort'), 'put_teacher_effort'),
-    ('POST', re.compile(r'/api/wiki-extractor-settings/cli'), 'put_wiki_extractor_cli'),
-    ('GET', re.compile(r'/api/wiki-extractor-settings/models'), 'wiki_extractor_models'),
-    ('POST', re.compile(r'/api/wiki-extractor-settings/model'), 'put_wiki_extractor_model'),
-    ('POST', re.compile(r'/api/wiki-extractor-settings/effort'), 'put_wiki_extractor_effort'),
+    *settings_handlers.ROUTES,
+    *comments.ROUTES,
     ('GET', re.compile(rf'/api/targets/{_TARGET_RE}/wiki'), 'wiki_list'),
     ('GET', re.compile(rf'/api/targets/{_TARGET_RE}/wiki/card'), 'wiki_card'),
     ('GET', re.compile(rf'/api/targets/{_TARGET_RE}/wiki/source'), 'wiki_source'),
@@ -258,6 +291,7 @@ ROUTES = (
     *action_handlers.ROUTES,
     ('GET', re.compile(r'/api/events/stream'), 'stream'),
     ('PUT', re.compile(r'/api/preferences'), 'put_preferences'),
+    ('POST', re.compile(r'/api/upgrade'), 'upgrade'),
     ('POST', re.compile(r'/api/shutdown'), 'shutdown'),
 )
 INTERNAL = (
@@ -346,13 +380,22 @@ class Handler(BaseHTTPRequestHandler):
 
     do_OPTIONS = do_DELETE = do_PATCH = do_HEAD = _not_allowed
 
+    def _route_match(self, method, path):
+        matched_path = False
+        for verb, pattern, target in ROUTES:
+            match = pattern.fullmatch(path)
+            if not match:
+                continue
+            matched_path = True
+            if verb == method:
+                return target, match.groups(), False
+        return None, (), matched_path
+
     def _dispatch(self, method):
         try:
             path, _sep, query = self.path.partition('?')
             if not path.startswith('/api/'):
-                if method != 'GET':
-                    return self._not_allowed()
-                return self._static(path)
+                return self._not_allowed() if method != 'GET' else self._static(path)
             if path == '/api/health':
                 if not auth.host_ok(self.headers.get('Host'), self.app.port):
                     return self._error(403, 'host_refused')
@@ -364,16 +407,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(*refusal)
             if path == '/api/auth/exchange':
                 return self._exchange() if method == 'POST' else self._not_allowed()
-            if not self.app.sessions.valid(auth.cookie_value(self.headers.get('Cookie'))):
+            if (self.app.upgrade_activation is not None
+                    or not self.app.sessions.valid(auth.cookie_value(self.headers.get('Cookie')))):
                 return self._error(401, 'session_required')
-            for verb, pattern, target in ROUTES:
-                match = pattern.fullmatch(path)
-                if match:
-                    if verb != method:
-                        return self._not_allowed()
-                    self.app.touch()
-                    return self._invoke(target, match.groups(), parse_qs(query))
-            return self._error(404, 'not_found')
+            target, groups, matched_path = self._route_match(method, path)
+            if target is not None:
+                self.app.touch()
+                return self._invoke(target, groups, parse_qs(query))
+            return self._not_allowed() if matched_path else self._error(404, 'not_found')
         except read_adapters.TargetError as exc:
             return self._error(exc.status, str(exc))
         except (BrokenPipeError, ConnectionResetError, socket.timeout):
@@ -390,15 +431,35 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body()
         if body is None:
             return None
+        handoff = self.app.upgrade_activation
+        if handoff is not None and 'upgradeProof' in body:
+            return self._confirm_handoff(handoff, body['upgradeProof'])
         if not self.app.codes.consume(body.get('code')):
             return self._error(401, 'code_invalid')
+        if handoff is not None:
+            if not handoff.remaining() or self.app.stopping.is_set():
+                return self._error(503, 'ui_upgrade_handoff_failed')
+            challenge = handoff.challenge(self.headers.get('Cookie'))
+            if challenge is None:
+                return self._error(403, 'ui_upgrade_browser_mismatch')
+            return self._json(200, {'ok': True, 'upgradeProof': challenge})
         token = self.app.sessions.create()
         self.app.touch()
         return self._json(200, {'ok': True}, extra=[('Set-Cookie', auth.session_cookie(token))])
 
+    def _confirm_handoff(self, handoff, proof):
+        if not handoff.confirm(self.headers.get('Cookie'), proof, self.app.sessions):
+            return self._error(403, 'ui_upgrade_browser_mismatch')
+        handoff.published.wait()
+        if self.app.stopping.is_set():
+            return self._error(503, 'ui_upgrade_handoff_failed')
+        return self._json(200, {'ok': True})
+
     def _session(self, query):
         app = self.app
-        return self._json(200, {'bundleVersion': app.bundle_version, 'activeClients': app.hub.active_clients,
+        return self._json(200, {'bundleVersion': app.bundle_version,
+                                'latestInstalledVersion': app.latest_installed_version,
+                                'activeClients': app.hub.active_clients,
                                 'isInstalledPluginCache': app.installed(), 'readOnly': app.read_only(),
                                 'readOnlyReason': app.read_only_reason(),
                                 'preferences': app.preferences(), 'idleSecondsRemaining': app.idle_remaining(),
@@ -434,36 +495,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, 'edit_request_id_invalid')
         return self._json(200, recall_adapters.install_edit_case(
             install_id, requests[0], home=self.app.home))
-
-    def _wiki_extractor_settings(self, query):
-        return settings_handlers.wiki_extractor_settings(self, query)
-
-    def _search_need_settings(self, query):
-        return settings_handlers.search_need_settings(self, query)
-
-    def _put_search_need_mode(self, query):
-        return settings_handlers.put_search_need_mode(self, query)
-
-    def _teacher_model_settings(self, query):
-        return settings_handlers.teacher_model_settings(self, query)
-
-    def _put_teacher_model(self, query):
-        return settings_handlers.put_teacher_model(self, query)
-
-    def _put_teacher_effort(self, query):
-        return settings_handlers.put_teacher_effort(self, query)
-
-    def _put_wiki_extractor_cli(self, query):
-        return settings_handlers.put_wiki_extractor_cli(self, query)
-
-    def _wiki_extractor_models(self, query):
-        return settings_handlers.wiki_extractor_models(self, query)
-
-    def _put_wiki_extractor_model(self, query):
-        return settings_handlers.put_wiki_extractor_model(self, query)
-
-    def _put_wiki_extractor_effort(self, query):
-        return settings_handlers.put_wiki_extractor_effort(self, query)
 
     def _wiki_list(self, target_id, query):
         first = {key: values[0] for key, values in query.items() if values}
@@ -553,6 +584,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, str(exc))
         except platform_io.UiStateRefused as exc:
             return self._error(409, str(exc))
+        except OSError:
+            return self._error(409, 'ui_preferences_write_failed')
         return self._json(200, {'preferences': value})
 
     def _invoke(self, target, groups, query):
@@ -561,8 +594,30 @@ class Handler(BaseHTTPRequestHandler):
         return getattr(self, '_' + target)(*groups, query=query)
 
     def _shutdown(self, query):
-        self._json(200, {'stopping': True})
-        self.app.request_stop('user_stop')
+        return self._stop_and_reply('user_stop')
+
+    def _stop_and_reply(self, reason):
+        if reason == 'user_stop' and not lifecycle.retire_upgrade_predecessor(self.app):
+            return self._error(409, 'ui_upgrade_handoff_failed')
+        return self.app.request_stop(reason, lambda: self._json(200, {'stopping': True}))
+
+    def _upgrade(self, query):
+        if self.app._bundle_probe is None and not self.app.installed():
+            return self._error(403, 'ui_dev_checkout')
+        body = self._body()
+        if body is None:
+            return None
+        try:
+            version = lifecycle.prepare_browser_upgrade(
+                self.app, body, cookie=auth.cookie_value(self.headers.get('Cookie')), host=self.headers.get('Host'))
+        except lifecycle.LifecycleError as exc:
+            return self._error(409, str(exc))
+        except (OSError, ValueError):
+            return self._error(409, 'ui_upgrade_handoff_failed')
+        try:
+            return self._json(200, {'upgrading': True, 'targetVersion': version})
+        finally:
+            self.app.request_stop('bundle_upgraded')
 
     def _stream(self, query):
         client = self.app.hub.register()
@@ -610,6 +665,8 @@ class Handler(BaseHTTPRequestHandler):
     def _internal_status(self):
         value = self.app.status()
         value['preferences'] = self.app.preferences()
+        value['upgradeReady'] = self.app._upgrade_predecessor is not None
+        value['stopping'] = self.app.stopping.is_set()
         return self._json(200, value)
 
     def _internal_code(self):
@@ -628,9 +685,7 @@ class Handler(BaseHTTPRequestHandler):
         reason = body.get('reason', 'user_stop')
         if reason not in DRAIN_REASONS:
             return self._error(400, 'reason_invalid')
-        self._json(200, {'stopping': True})
-        self.app.request_stop(reason)
-        return None
+        return self._stop_and_reply(reason)
 
     def _internal_session_started(self):
         body = self._body()
@@ -661,7 +716,7 @@ class Handler(BaseHTTPRequestHandler):
         content_type = STATIC_TYPES.get(os.path.splitext(parts[-1])[1].lower())
         if content_type is None:
             return self._error(404, 'not_found')
-        data = _read_static(dist, parts)
+        data = platform_io.read_static_file(dist, parts, MAX_STATIC_BYTES)
         if data is None:
             if parts == ['index.html']:
                 return self._send(200, FALLBACK_HTML, STATIC_TYPES['.html'], html=True)
@@ -675,45 +730,13 @@ def _heartbeat(app):
                                'idleSecondsRemaining': app.idle_remaining()})
 
 
-def _read_static(dist, parts):
-    """The bytes of ``dist/<parts>`` opened component by component without following a symlink."""
-    nofollow = getattr(os, 'O_NOFOLLOW', 0)
-    directory = getattr(os, 'O_DIRECTORY', 0)
-    try:
-        fd = os.open(dist, os.O_RDONLY | directory)
-    except OSError:
-        return None
-    try:
-        for part in parts[:-1]:
-            child = os.open(part, os.O_RDONLY | directory | nofollow, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        leaf = os.open(parts[-1], os.O_RDONLY | nofollow | getattr(os, 'O_NONBLOCK', 0), dir_fd=fd)
-        try:
-            info = os.fstat(leaf)
-            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_STATIC_BYTES:
-                return None
-            chunks, left = [], info.st_size
-            while left > 0:
-                chunk = os.read(leaf, min(left, 1 << 20))
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                left -= len(chunk)
-            return b''.join(chunks)
-        finally:
-            os.close(leaf)
-    except OSError:
-        return None
-    finally:
-        os.close(fd)
-
-
-def make_server(*, port=0, read_only=False, home=None, clock=time.monotonic, action_runner=None):
+def make_server(*, port=0, read_only=False, home=None, clock=time.monotonic, action_runner=None,
+                bundle_probe=None, upgrade_spawner=None):
     """A bound server (not yet serving) and its app; ``port`` 0 picks a free port."""
     if not isinstance(port, int) or isinstance(port, bool) or not 0 <= port < 65536:
         raise ValueError('ui_port_invalid')
-    app = UiApp(home=home, read_only=read_only, clock=clock, action_runner=action_runner)
+    app = UiApp(home=home, read_only=read_only, clock=clock, action_runner=action_runner,
+                bundle_probe=bundle_probe, upgrade_spawner=upgrade_spawner)
     return UiServer(app, port), app
 
 
@@ -749,6 +772,7 @@ def serve(*, port=0, read_only=False, home=None, spawned=False, announce=None):
                 raise lifecycle.LifecycleError('ui_server_already_running')
             httpd, app = make_server(port=port, read_only=read_only, home=home)
             lifecycle.write_server(app.record(), home)
+            lifecycle.record_serve_policy(home, read_only)
     _install_signal_handlers(app)
     ticker = threading.Thread(target=app.run_ticks, name='memvane-ui-tick', daemon=True)
     ticker.start()

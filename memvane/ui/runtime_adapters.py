@@ -1,18 +1,20 @@
 """Read-only runtime, resident, disk and learning DTOs of the dashboard (``RuntimeResponse``, ``LearningResponse``).
 
-Every source is a public read facade: the wake queue through
+The runtime snapshots use public read facades: the wake queue through
 ``runtime.api.runtime_main(['snapshot-readonly'])`` (no mkdir, ``PRAGMA
 query_only``), the embedding owner through ``resident.api.inspect_owner_state``
 (no exhausted-start record, no owner lock), disk previews through
 ``install.api.state_cleanup`` and ``provider.api.collect`` without approval,
-and learning through ``learning.api.inspect_project``. Directory sizes come
+and learning through ``learning.api.inspect_project``. The learning event window
+reads retained log generations from the proved install. Directory sizes come
 from a bounded ``os.scandir`` walk that never follows a link. Nothing here
 writes, starts a process or raises for an unreadable source: that source reads
 as empty.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import stat
@@ -32,6 +34,17 @@ GATE_CODES = ('candidateTrain', 'candidateEval', 'candidateEvalNonEmpty', 'candi
 GATE_NEEDS = {'candidateTrain': 100, 'candidateEval': 50, 'candidateEvalNonEmpty': 10, 'candidateEvalEmpty': 10}
 CASE_ROWS_CAP = 1800
 TEACHER_HOSTS = ('claude', 'codex', 'hermes', 'gemini')
+_TEACHER_CALL_OUTCOMES = ('gold', 'parked', 'provider_refused', 'pending_review')
+_TEACHER_NO_CALL = ('parked_answer', 'gold_attempts_exhausted')
+_POSTTOOL_CAPTURE_MAP = {
+    'skip_throttled': 'throttled',
+    'skip_outside_project': 'outsideProject',
+    'skip_short_edit': 'shortEdit',
+    'skip_dot_path': 'dotPath',
+}
+LEARNING_EVENT_BUDGET = 8 * 1024 * 1024
+_EVENT_GENERATIONS = ('events.jsonl', 'events.jsonl.1', 'events.jsonl.2')
+_LEARNING_EVENTS = ('learning.teacher', 'learning.capture', 'recall.edit', 'posttool')
 MAX_WAKE_ITEMS = 256
 SCAN_ENTRY_LIMIT = 200000
 SCAN_DEPTH_LIMIT = 64
@@ -385,9 +398,155 @@ def _metrics(inspection):
     return {name: _rate(group.get(name)) for name in empty}
 
 
-def _teacher(inspection):
+def _teacher_calls_24h(rows):
+    counts = {}
+    for row in rows:
+        if row.get('event') != 'learning.teacher' or not row.get('request_id'):
+            continue
+        host = row.get('teacherHost')
+        if host not in TEACHER_HOSTS or row.get('outcome') not in _TEACHER_CALL_OUTCOMES:
+            continue
+        if row.get('reason') in _TEACHER_NO_CALL:
+            continue
+        counts[host] = counts.get(host, 0) + 1
+    return counts
+
+
+def _capture_summary_7d(rows):
+    summary = {
+        'windowDays': 7, 'stored': 0, 'editViewDiverged': 0, 'viewPreparing': 0,
+        'throttled': 0, 'outsideProject': 0, 'shortEdit': 0, 'dotPath': 0, 'otherSkipped': 0,
+    }
+    for row in rows:
+        event = row.get('event')
+        if event == 'learning.capture':
+            outcome = row.get('outcome')
+            key = 'stored' if outcome == 'stored' else ('editViewDiverged' if outcome == 'edit_view_diverged' else 'otherSkipped')
+            summary[key] += 1
+        elif event == 'recall.edit' and row.get('outcome') == 'empty' and row.get('reason') == 'view_preparing':
+            summary['viewPreparing'] += 1
+        elif event == 'posttool':
+            mapped = _POSTTOOL_CAPTURE_MAP.get(row.get('editRecall'))
+            if mapped is not None:
+                summary[mapped] += 1
+    return summary
+
+
+def _event_file_stat(directory, name):
+    try:
+        return os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def _event_tail(directory, name, expected, budget):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or not os.path.samestat(info, expected)):
+            raise OSError('ui_event_log_changed')
+        size = min(expected.st_size, budget)
+        start = expected.st_size - size
+        data = os.pread(fd, size, start)
+        if len(data) != size:
+            raise OSError('ui_event_log_changed')
+        return (data.partition(b'\n')[2] if start else data), size, bool(start)
+    finally:
+        os.close(fd)
+
+
+def _event_row(line):
+    try:
+        row = json.loads(line)
+        if not isinstance(row, dict) or row.get('v') != 1 or not isinstance(row.get('event'), str):
+            return None
+        stamp = datetime.fromisoformat(row['ts'].replace('Z', '+00:00'))
+        return (row, stamp) if stamp.tzinfo is not None else None
+    except (UnicodeError, ValueError, AttributeError, KeyError, RecursionError):
+        return None
+
+
+def _read_learning_events(directory):
+    files = [_event_file_stat(directory, name) for name in _EVENT_GENERATIONS]
+    identities = {(info.st_dev, info.st_ino) for info in files if info is not None}
+    if len(identities) != sum(info is not None for info in files):
+        raise OSError('ui_event_log_rotated')
+
+    rows, oldest, latest_drop = [], None, None
+    budget = LEARNING_EVENT_BUDGET
+    limited = files[-1] is not None
+    uncertain = files[-1] is not None and files[1] is None
+    for name, info in zip(_EVENT_GENERATIONS, files):
+        if info is None or info.st_size == 0:
+            continue
+        if not budget:
+            limited = True
+            break
+        try:
+            data, consumed, clipped = _event_tail(directory, name, info, budget)
+        except OSError:
+            uncertain = True
+            break
+        budget -= consumed
+        limited |= clipped
+        oldest, latest_drop, invalid = _collect_learning_events(data, rows, oldest, latest_drop)
+        uncertain |= invalid
+    return rows, oldest, latest_drop, limited, uncertain
+
+
+def _collect_learning_events(data, rows, oldest, latest_drop):
+    invalid = False
+    for line in data.splitlines():
+        event = _event_row(line)
+        if event is None:
+            invalid = True
+            continue
+        row, stamp = event
+        oldest = stamp if oldest is None else min(oldest, stamp)
+        dropped = row.get('dropped')
+        if type(dropped) is int and dropped > 0:
+            latest_drop = stamp if latest_drop is None else max(latest_drop, stamp)
+        if row['event'] in _LEARNING_EVENTS:
+            rows.append(row)
+    return oldest, latest_drop, invalid
+
+
+def _learning_event_snapshot(state_root):
+    """Read the proved install's live and rotated logs without writing or locking them."""
+    root = Path(state_root)
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(directory)
+        if (info.st_uid != os.getuid() or info.st_mode & 0o077 or root.resolve(strict=True) != root
+                or not os.path.samestat(info, root.lstat())):
+            raise OSError('ui_event_root_unsafe')
+        return _read_learning_events(directory)
+    finally:
+        os.close(directory)
+
+
+def _learning_events_summary(state_root, *, now=None):
+    from memvane.diagnostics import api as diagnostics
+    now = now or datetime.now(timezone.utc)
+    try:
+        raw, oldest, latest_drop, limited, uncertain = _learning_event_snapshot(state_root)
+    except (OSError, ValueError):
+        return {}, None, {'teacher24hPartial': True, 'capture7dPartial': True}
+    coverage = {}
+    for key, hours in (('teacher24hPartial', 24), ('capture7dPartial', 24 * 7)):
+        floor = now - timedelta(hours=hours)
+        coverage[key] = (uncertain or (limited and (oldest is None or oldest > floor))
+                         or (latest_drop is not None and latest_drop >= floor))
+    rows_24h = diagnostics.query_events(raw, hours=24, raw=True, now=now)
+    rows_7d = diagnostics.query_events(raw, hours=24 * 7, raw=True, now=now)
+    return _teacher_calls_24h(rows_24h), _capture_summary_7d(rows_7d), coverage
+
+
+def _teacher(inspection, teacher_calls=None):
     teacher = inspection.get('teacher') if isinstance(inspection.get('teacher'), dict) else {}
     hosts = teacher.get('hosts') if isinstance(teacher.get('hosts'), dict) else {}
+    calls = teacher_calls or {}
     rows = []
     for host in TEACHER_HOSTS:
         row = hosts.get(host)
@@ -396,12 +555,13 @@ def _teacher(inspection):
         reason = row.get('reason') if isinstance(row.get('reason'), str) else None
         if teacher.get('off') is True:
             reason = reason or 'teacher_off'
-        # The teacher state keeps no per-day call count; the queued labelling requests stand in.
-        rows.append({'host': host, 'callsToday': _count(row.get('queued')), 'waitingReason': reason})
+        rows.append({'host': host, 'callsToday': _count(calls.get(host)),
+                     'queued': _count(row.get('queued')), 'waitingReason': reason})
     return rows
 
 
-def learning_view(install_id, inspection, *, check_invariants=False):
+def learning_view(install_id, inspection, *, check_invariants=False, teacher_calls=None,
+                  capture_summary=None, event_coverage=None):
     """``LearningResponse`` DTO of one ``inspect_project`` answer."""
     inspection = inspection if isinstance(inspection, dict) else {'status': 'unreadable'}
     promotion = inspection.get('promotion') if isinstance(inspection.get('promotion'), dict) else {}
@@ -421,15 +581,18 @@ def learning_view(install_id, inspection, *, check_invariants=False):
         'caseRows': _count(inspection.get('caseRows')),
         'caseRowsCap': cap if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0 else CASE_ROWS_CAP,
         'metrics': _metrics(inspection),
-        'teacher': _teacher(inspection),
+        'teacher': _teacher(inspection, teacher_calls=teacher_calls),
         'teacherEnabled': not bool((inspection.get('teacher') or {}).get('off')),
+        'captureSummary': capture_summary,
     }
+    if event_coverage is not None:
+        result['learningEventCoverage'] = event_coverage
     if check_invariants:
         result['invariants'] = inspection.get('invariants') if isinstance(inspection.get('invariants'), dict) else None
     return result
 
 
-def learning_overview(install_id, *, check_invariants=False, home=None):
+def learning_overview(install_id, *, check_invariants=False, home=None, now=None):
     """The proved install's learning monitor; ``check_invariants`` hashes artifacts (explicit request only)."""
     from memvane.learning import api as learning
     from memvane.ui import read_adapters
@@ -438,4 +601,6 @@ def learning_overview(install_id, *, check_invariants=False, home=None):
         inspection = learning.inspect_project(target['targetRoot'], check_invariants=check_invariants)
     except Exception:  # noqa: BLE001 - the facade never raises; a defect reads as unreadable
         inspection = {'status': 'unreadable'}
-    return learning_view(install_id, inspection, check_invariants=check_invariants)
+    teacher_calls, capture_summary, coverage = _learning_events_summary(target['stateRoot'], now=now)
+    return learning_view(install_id, inspection, check_invariants=check_invariants,
+                         teacher_calls=teacher_calls, capture_summary=capture_summary, event_coverage=coverage)

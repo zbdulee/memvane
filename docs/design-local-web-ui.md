@@ -398,11 +398,15 @@ http://127.0.0.1:<port>/#code=<one_time_code>&target=<targetId>&tab=overview
 | `POST /api/targets/<targetId>/actions/settings/preview` · `apply` | 세션 쿠키 + Origin/Header | `.memvane/settings.json` 검증 및 `skipPaths` 영향 미리보기 후 저장 |
 | `POST /api/targets/<targetId>/actions/wiki-reverify/preview` · `apply` | 세션 쿠키 + Origin/Header | main 체크아웃 `generated` 카드 1건 수동 재검수 미리보기 및 큐잉 (`action-wiki-reverify`) |
 | `POST /api/targets/<targetId>/actions/wiki-recompile/preview` · `apply` | 세션 쿠키 + Origin/Header | main 체크아웃 `generated` 카드 1건 원문 재추출 미리보기 및 큐잉 (`action-wiki-recompile`) |
+| `POST /api/targets/<targetId>/actions/wiki-reverify-bulk/preview` · `apply` | 세션 쿠키 + Origin/Header | main 체크아웃 적격 `generated` 카드 일괄 재검수 미리보기 및 큐잉 (`action-wiki-reverify-bulk`) |
+| `POST /api/targets/<targetId>/actions/wiki-recompile-bulk/preview` · `apply` | 세션 쿠키 + Origin/Header | main 체크아웃 적격 `generated` 카드 일괄 원문 재추출 미리보기 및 큐잉 (`action-wiki-recompile-bulk`) |
 | `POST /api/actions/cleanup/preview` · `apply` | 세션 쿠키 + Origin/Header | `state-cleanup` / `gc-index-runtime` (`previewSha256` 승인) |
 | `POST /api/installs/<installId>/actions/learning/teacher` · `rollback` | 세션 쿠키 + Origin/Header | Teacher on/off 및 직전 selector 롤백 |
 | `POST /api/onboarding/preview` · `apply` | 세션 쿠키 + Origin/Header | 신규 프로젝트 온보딩(`setup_entry`) |
 | `PUT /api/preferences` | 세션 쿠키 + Origin/Header | `preferences.json` 갱신 |
+| `POST /api/upgrade` | 세션 쿠키 + Origin/Header | 감지된 상위 설치 번들로 대시보드 서버 재기동 |
 | `POST /api/shutdown` | 세션 쿠키 + Origin/Header | UI 내 "서버 종료" 버튼 |
+| `GET /api/comments`, `POST /api/comments`, `.../update`, `.../delete` | 세션 쿠키 + Origin/Header | 요소 찍기·현재 뷰 컨텍스트 기반 UI 피드백 코멘트 (`comments.json`, 기본값 `feedbackCommentsEnabled: false` 꺼짐 / `Runtime` 설정 또는 `ui pref --comments on\|off`로 활성화, CLI `ui comments` 연동) |
 
 ### 6.4 SSE 실시간 스트림 · `fetch` 스트림 & Web Locks 리더 선출 (`N-07` 반영)
 
@@ -418,7 +422,9 @@ http://127.0.0.1:<port>/#code=<one_time_code>&target=<targetId>&tab=overview
   - `event: session_started` (`{"targetId": "...", "installId": "...", "host": "claude|codex|hermes", "ts": "..."}`)
   - `event: events_updated` (`{"installIds": ["..."]}`) — 대상 파일 감시는 `(st_ino, st_size, st_mtime_ns)` 튜플 비교로 로테이션과 브랜치 전환을 감지하며, 감시 대상은 현재 보고 있는 프로젝트 + 최근 활성 N개의 `events.jsonl` 및 proved 체크아웃 `<gitdir>/HEAD`로 제한한다.
   - `event: runtime_updated` (`{"ts": "..."}`)
-  - `event: server_draining` (`{"reason": "bundle_upgraded|user_stop"}`) — 수신 시 프론트엔드 재연결 중단 및 안내 배너 표시.
+  - `event: bundle_update_available` (`{"installedVersion": "..."}`) — 상위 번들 설치 감지 시 상단 `재기동` 버튼 활성화.
+  - `event: comments_updated` (`{"ts": "..."}`) — UI 피드백 코멘트 목록 갱신.
+  - `event: server_draining` (`{"reason": "bundle_upgraded|bundle_uninstalled|user_stop|idle"}`) — 수신 시 프론트엔드 재연결 중단 및 안내 배너 표시.
 
 ---
 

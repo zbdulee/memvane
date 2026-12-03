@@ -28,12 +28,14 @@ export interface UiPreferences {
   autoOpenCooldownMinutes: number;
   reconnectGraceSeconds: number;
   readOnlyDefault: boolean;
+  feedbackCommentsEnabled?: boolean;
 }
 
 export type ReadOnlyReason = 'dev_checkout' | 'cli_flag' | 'preference';
 
 export interface SessionMeta {
   bundleVersion: string;
+  latestInstalledVersion?: string | null;
   activeClients: number;
   /** True when the server runs from an installed plugin cache, false for a development checkout. */
   isInstalledPluginCache: boolean;
@@ -45,6 +47,7 @@ export interface SessionMeta {
 
 export interface AuthExchangeResponse {
   ok: true;
+  upgradeProof?: string;
 }
 
 // ---------------------------------------------------------------- overview
@@ -395,6 +398,36 @@ export interface WikiCardActionApplyResponse {
   wake: unknown;
 }
 
+export interface WikiGeneratedSummary {
+  total: number;
+  reverifyEligible: number;
+  recompileEligible: number;
+  openJobs: number;
+  sourceDeleted: number;
+  unactionable: number;
+}
+
+export interface WikiBulkActionPreview {
+  status: 'preview';
+  action: WikiCardActionKind;
+  targetId: TargetId;
+  count: number;
+  sampleRels: string[];
+  previewSha256: string;
+}
+
+export interface WikiBulkActionApplyResponse {
+  status: 'queued' | 'noop';
+  action: WikiCardActionKind;
+  targetId: TargetId;
+  queued: number;
+  alreadyQueued: number;
+  rejected: number;
+  rejectedReasons: Record<string, number>;
+  remaining?: number;
+  wake: unknown;
+}
+
 export interface WikiListResponse {
   targetId: TargetId;
   /** Linked worktrees read compile/backfill ledgers from their main checkout. */
@@ -402,6 +435,7 @@ export interface WikiListResponse {
   cards: WikiCardMeta[];
   truncated: boolean;
   ledger: WikiLedgerSummary;
+  generatedSummary?: WikiGeneratedSummary;
 }
 
 export interface SourceSpan {
@@ -589,6 +623,18 @@ export interface SelectorModels {
   revision: string | null;
 }
 
+export interface LearningCaptureSummary {
+  windowDays: number;
+  stored: number;
+  editViewDiverged: number;
+  viewPreparing: number;
+  throttled: number;
+  outsideProject: number;
+  shortEdit: number;
+  dotPath: number;
+  otherSkipped: number;
+}
+
 export interface LearningResponse {
   installId: InstallId;
   checkpoint: string | null;
@@ -599,8 +645,10 @@ export interface LearningResponse {
   caseRows: number;
   caseRowsCap: number;
   metrics: {exactRate: number | null; microF1: number | null; rankExactRate: number | null};
-  teacher: {host: HostName; callsToday: number; waitingReason: string | null}[];
+  teacher: {host: HostName; callsToday: number; queued?: number; waitingReason: string | null}[];
   teacherEnabled?: boolean;
+  captureSummary?: LearningCaptureSummary | null;
+  learningEventCoverage?: {teacher24hPartial: boolean; capture7dPartial: boolean};
 }
 
 // ---------------------------------------------------------------- Phase 2 control actions
@@ -707,15 +755,54 @@ export interface OnboardingStepResult {
   [key: string]: unknown;
 }
 
+// ---------------------------------------------------------------- UI comments
+
+export type UiCommentStatus = 'open' | 'resolved';
+
+export interface UiCommentElement {
+  selector: string;
+  tag: string;
+  ariaLabel: string | null;
+  textSnippet: string | null;
+}
+
+export interface UiCommentContext {
+  tab: TabId | null;
+  routeHash: string | null;
+  targetId: TargetId | null;
+  projectName: string | null;
+  checkoutKind: 'main' | 'worktree' | null;
+  branch: string | null;
+  bundleVersion: string | null;
+  element: UiCommentElement | null;
+}
+
+export interface UiComment {
+  id: string;
+  status: UiCommentStatus;
+  body: string;
+  createdAt: IsoTime;
+  updatedAt: IsoTime;
+  context: UiCommentContext;
+}
+
+export interface UiCommentsResponse {
+  comments: UiComment[];
+  openCount: number;
+  resolvedCount: number;
+}
+
 // ---------------------------------------------------------------- SSE
 
-export type DrainReason = 'bundle_upgraded' | 'user_stop' | 'idle';
+export type DrainReason = 'bundle_upgraded' | 'bundle_uninstalled' | 'user_stop' | 'idle';
 
 export type SseEvent =
   | {type: 'heartbeat'; data: {ts: IsoTime; activeClients: number; idleSecondsRemaining: number | null}}
   | {type: 'session_started'; data: {targetId: TargetId | null; installId: InstallId | null; host: HostName | null; ts: IsoTime}}
   | {type: 'events_updated'; data: {installIds: InstallId[]}}
   | {type: 'runtime_updated'; data: {ts: IsoTime}}
+  | {type: 'bundle_update_available'; data: {installedVersion: string}}
+  | {type: 'comments_updated'; data: {ts: IsoTime}}
   | {type: 'server_draining'; data: {reason: DrainReason}};
 
 export type SseEventType = SseEvent['type'];
