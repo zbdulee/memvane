@@ -104,11 +104,9 @@ from memvane.settings import api as source_text
 from memvane.wiki.card import api as wc
 from memvane.wiki.card.types import FRONTMATTER_RE, SOURCE_KIND_FILE, SOURCES_INVALID, FRESH, STALE
 from memvane.wiki.lifecycle import types as lifecycle_types
-from memvane.wiki.lifecycle import wiki_source_retire
+from memvane.wiki.lifecycle import census_progress, wiki_source_retire
 
 DEFAULT_MAX_CARDS = 300
-# frontmatter만 보는 ineligible 집계의 읽기 창(실코퍼스 frontmatter는 수백 바이트).
-FRONTMATTER_READ_LIMIT = 16384
 # 카드 하나의 읽기 상한. 퇴역 helper와 같은 값이어야 한다 — 다르면 그 사이 카드가 매번 `blocked`가 된다.
 MAX_CARD_BYTES = wiki_source_retire.MAX_CARD_BYTES
 MAX_RETIRE_PER_RUN = 25
@@ -187,33 +185,6 @@ def card_paths(wiki_root: Path) -> list[Path]:
             if stat.S_ISREG(info.st_mode):
                 found.append(path)
     return sorted(found)
-
-
-def count_recall_ineligible(pages: list[Path]) -> int:
-    """Cards `wiki_card.is_auto_trusted_card` rejects, over **all** cards (not the window).
-
-    This is the user-facing total behind the `wiki-ineligible` notice, so a
-    partial count would report a wrong number. The judgement is recall's own.
-    """
-    from memvane.wiki.card import api as wiki_card
-
-    ineligible = 0
-    for page in pages:
-        try:
-            with open(page, "r", encoding="utf-8", errors="replace") as handle:
-                head = handle.read(FRONTMATTER_READ_LIMIT)
-        except OSError:
-            ineligible += 1
-            continue
-        if not head.startswith("---"):
-            ineligible += 1
-            continue
-        end = head.find("\n---", 3)
-        meta = wiki_card.parse_frontmatter_scalars(head[4:end] if end > 0 else head)
-        meta["sourceRevisions"] = ["present"] if "\nsourceRevisions:\n" in head else []
-        if not wiki_card.is_auto_trusted_card(meta):
-            ineligible += 1
-    return ineligible
 
 
 def rotate(rels: list[str], cursor: str, limit: int) -> list[str]:
@@ -528,11 +499,13 @@ def regeneration_config(config: dict) -> dict:
 
 def _apply_window(root, wiki_root, selected, config, window, infos, lineage, allow_roots,
                   *, deadline, refreshed, now, last, result, guard_complete=True):
-    """Apply the judged window and return the last completed card and pending source jobs."""
+    """Apply the judged window; return the last completed card, the source jobs to enqueue and
+    ``owners`` (refresh key -> first window card that needs it)."""
     retire_budget = MAX_RETIRE_PER_RUN
     backfill_budget = MAX_BACKFILL_PER_RUN
     changed_files: dict = {}
     pending_refresh: dict[str, str] = {}
+    owners: dict[str, str] = {}
     for rel in window:
         info = infos.get(rel)
         card = wiki_root / rel
@@ -604,7 +577,7 @@ def _apply_window(root, wiki_root, selected, config, window, infos, lineage, all
                 log(f"RETIRE source_missing {target} ({revision['path']}): {outcome}")
                 if outcome == 'retire_scan_deadline':
                     result['deferred'] += 1
-                    return last, changed_files, pending_refresh
+                    return last, changed_files, pending_refresh, owners
                 if outcome == "shared_pending":
                     # Live sources remain on this card. The compile worker refreshes
                     # them first for a `sourceDelete` row, then retires the card.
@@ -612,6 +585,7 @@ def _apply_window(root, wiki_root, selected, config, window, infos, lineage, all
                     if not _recently_refreshed(refreshed, key, revision["sha256"], now):
                         _add_change(changed_files, root, revision, revision["sha256"], "deleted")
                         pending_refresh[key] = revision["sha256"]
+                        owners.setdefault(key, rel)
                 elif outcome in ("held_branch", "held_ownership"):
                     result["held"] += 1
                 elif outcome != "retired":
@@ -633,9 +607,37 @@ def _apply_window(root, wiki_root, selected, config, window, infos, lineage, all
                     if not _recently_refreshed(refreshed, revision["path"], sha, now):
                         _add_change(changed_files, root, revision, sha, "updated")
                         pending_refresh[revision["path"]] = sha
+                        owners.setdefault(revision["path"], rel)
         last = rel
 
-    return last, changed_files, pending_refresh
+    return last, changed_files, pending_refresh, owners
+
+
+def _enqueue_refreshes(root, config, changed_files, pending_refresh, owners, refreshed, now, window,
+                       cursor, last, result):
+    """Enqueue the window's stale-source rows; return the cursor to save (`last`, or an earlier card)."""
+    from memvane.wiki.intake import api as wiki_compile_enqueue
+    outcome = wiki_compile_enqueue.enqueue_changed_sources(
+        str(root), regeneration_config(config), changed_files, session_start=True)
+    reason = outcome.get("reason")
+    deferred = {tuple(item)[1] for item in outcome.get("deferredFiles", [])}
+    log(f"ENQUEUE {reason}: queued={outcome.get('queued', 0)} deferred={len(deferred)} "
+        f"paths={sorted(pending_refresh)}")
+    result["enqueued"] = int(outcome.get("queued") or 0)
+    result["deferred"] += len(deferred)
+    # `wakePending`: the queue already holds this exact revision (an edit hook or sync got there
+    # first). It starts the cooldown too; otherwise a card the worker leaves stale is paid for again each run.
+    if reason in ("queued", "capped") or outcome.get("wakePending"):
+        for key, sha in pending_refresh.items():
+            if key.removeprefix("delete:") not in deferred:
+                refreshed[key] = {"sha256": sha, "ts": now}
+    # A cap-deferred card stops the cursor just before it, so the next run retries it. A run that
+    # queued nothing (cap 0, a queue full of live rows) advances: it must not stall retirement.
+    held = [window.index(rel) for key, rel in owners.items()
+            if key.removeprefix("delete:") in deferred and rel in window]
+    if not held or not result["enqueued"]:
+        return last
+    return window[min(held) - 1] if min(held) else cursor
 
 
 def run(cwd: str, *, now=None) -> dict:
@@ -663,7 +665,7 @@ def run(cwd: str, *, now=None) -> dict:
 
     pages = card_paths(wiki_root)
     result["cards"] = len(pages)
-    result["ineligible"] = count_recall_ineligible(pages)
+    result["ineligible"] = census_progress.count_recall_ineligible(pages)
     result["ineligibleMeasured"] = True
 
     if not scan_cfg.get("enabled", True):
@@ -732,24 +734,13 @@ def run(cwd: str, *, now=None) -> dict:
         return result
 
     now = time.time()
-    last, changed_files, pending_refresh = _apply_window(
+    last, changed_files, pending_refresh, owners = _apply_window(
         root, wiki_root, selected, config, window, infos, lineage, allow_roots,
         deadline=deadline, refreshed=refreshed, now=now, last=cursor, result=result, guard_complete=complete)
 
     if changed_files:
-        from memvane.wiki.intake import api as wiki_compile_enqueue
-        outcome = wiki_compile_enqueue.enqueue_changed_sources(
-            str(root), regeneration_config(config), changed_files, session_start=True)
-        reason = outcome.get("reason")
-        deferred = {tuple(item)[1] for item in outcome.get("deferredFiles", [])}
-        log(f"ENQUEUE {reason}: queued={outcome.get('queued', 0)} deferred={len(deferred)} "
-            f"paths={sorted(pending_refresh)}")
-        result["enqueued"] = int(outcome.get("queued") or 0)
-        result["deferred"] += len(deferred)
-        if reason in ("queued", "capped"):
-            for key, sha in pending_refresh.items():
-                if key.removeprefix("delete:") not in deferred:
-                    refreshed[key] = {"sha256": sha, "ts": now}
+        last = _enqueue_refreshes(root, config, changed_files, pending_refresh, owners,
+                                  refreshed, now, window, cursor, last, result)
 
     result["retired"] = sum(1 for page in pages if not os.path.lexists(page))
     if result["retired"]:
@@ -773,7 +764,6 @@ def run(cwd: str, *, now=None) -> dict:
 
 
 def _run_census(root, wiki_root, rels, window, state, allow_roots, known, label, deadline, facts, git_hold):
-    from memvane.wiki.lifecycle import census_progress
     from memvane.wiki.pipeline import api as pipeline
 
     def qualify(infos):
