@@ -8,7 +8,7 @@
 
 `<state base>/ui/`(`memvane_paths.state_base(home) / 'ui'`, 0700)에 둔다. 모두 1.x 계약 밖 파생물이라 지워도 된다.
 
-- `server.json`(0600, schema `memvane-ui-server-v1`): `pid`·`port`·`bundleRoot`·`bundleVersion`·`startedAt`·`instanceNonce`·`controlSecret`. 서버가 listen한 뒤 직접 쓰고, 종료할 때 자기 `instanceNonce`일 때만 지운다.
+- `server.json`(0600, schema `memvane-ui-server-v1`): `pid`·`port`·`bundleRoot`·`bundleVersion`·`startedAt`·`instanceNonce`·`controlSecret`. 일반 기동에서는 서버가 listen한 뒤 직접 쓰고, 브라우저 인계에서는 이전 서버가 준비된 후보의 기록을 게시한다. 종료할 때는 자기 `instanceNonce`가 기록된 경우에만 지운다.
 - `server.lock`: 기동·교체를 직렬화하는 `flock`.
 - `preferences.json`(0600, schema `memvane-ui-preferences-v1`)의 기본값은 `autoOpenOnSessionStart: false`, `autoOpenScope: onboarded_sessions`, `idleShutdownMinutes: 30`, `autoOpenCooldownMinutes: 240`, `reconnectGraceSeconds: 10`, `readOnlyDefault: true`다. 없거나 형식이 틀리면 기본값으로 읽는다.
 - `feedback-preferences.json`(0600)에 `feedbackCommentsEnabled`를 저장한다. 파일이 없거나 유효하지 않으면 OFF다. API와 CLI는 이 값을 기존 preferences와 함께 반환한다. `preferences.json`에 섞인 코멘트 설정은 읽을 때 무시하고 유효한 기존 설정을 저장할 때 제거한다.
@@ -27,7 +27,13 @@
 
 SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 지났으며 마지막 요청 후 `idleShutdownMinutes`가 지나면 서버가 스스로 종료한다. 설치 캐시에서 실행 중일 때는 30초마다 최신 설치 번들을 확인해, 무접속 상태에서 상위 버전이 설치되면 `bundle_upgraded`로 자동 종료하고 접속 중이면 `bundle_update_available` SSE와 상단 `재기동` 버튼(`POST /api/upgrade`)으로 새 번들 전환을 안내한다. 모든 호스트에서 제거되면 `bundle_uninstalled`로 종료한다.
 
-브라우저의 재기동 요청은 새 번들을 별도 loopback 포트에 준비한다. 같은 브라우저가 새 탭에서 일회용 코드와 기존 세션 쿠키를 제출하면 후보는 인증 응답 본문에 일회용 확인 값을 돌려준다. 새 탭이 응답 본문을 읽고 같은 쿠키와 확인 값을 제출하면 후보는 기존 세션을 승계한다. 기존 세션 쿠키를 다시 발급하지 않으므로 실패한 후보가 기존 탭의 인증에 영향을 주지 않는다. 인계 시작 후 20초 안에 인증 확인과 `server.lock` 아래의 게시 및 후보 활성화 확인을 마쳐야 기존 서버를 종료한다. 게시 후 활성화를 확인할 수 없으면 후보를 정리하고 기존 기록을 복구한다. 후보 서버 기록과 기존 쿠키의 해시는 인계 중에만 비공개 임시 디렉터리에 둔다. `--read-only`는 다음 실행에 전달하고 `readOnlyDefault`와 개발 체크아웃 상태는 새 서버에서 다시 평가한다.
+브라우저의 재기동 요청은 새 번들을 별도 loopback 포트에 준비한다. 같은 브라우저가 새 탭에서 일회용 코드와 기존 세션 쿠키를 제출하면 후보는 인증 응답 본문에 일회용 확인 값을 돌려준다. 새 탭이 응답 본문을 읽고 같은 쿠키와 확인 값을 제출하면 후보는 기존 세션을 승계한다. 기존 세션 쿠키는 그대로 사용한다. 인계 시작 후 20초 안에 인증과 후보의 활성화 준비를 확인하고 `server.lock` 아래에서 `server.json`을 한 번 교체한다. 후보 서버 기록과 기존 쿠키의 해시는 인계 중에만 비공개 임시 디렉터리에 둔다. `--read-only`는 다음 실행에 전달하고 `readOnlyDefault`와 개발 체크아웃 상태는 새 서버에서 다시 평가한다.
+
+| 시점 | `server.json` 소유자 | 종료 요청과 실패 처리 |
+|---|---|---|
+| 후보 준비 중 | 기존 서버 | 기존 서버가 후보를 회수하고 종료한다. 후보 준비가 실패하면 기존 접속으로 재시도할 수 있다. |
+| 후보 공개 및 이전 서버 종료 중 | 준비를 확인한 후보 | 이전 레코드로 도착한 `user_stop`은 이전 서버가 후속 프로세스까지 종료한다. 새 레코드로 도착한 `user_stop`은 새 서버가 이전 서버의 종료를 확인하고 종료한다. |
+| 인계 완료 | 새 서버 | 기존 브라우저 세션을 새 포트에서 사용하고 `user_stop`은 새 서버를 종료한다. |
 
 SSH·headless 환경에서는 브라우저 재기동 요청에 `ui_upgrade_manual_required`를 반환한다. 기동·브라우저 열기·접속 확인에 실패하거나 다른 브라우저 프로필이 열리면 기존 세션과 포트를 유지하고 재시도할 수 있다. 수동으로 전환하려면 새 버전 번들 디렉터리의 터미널에서 `python3 -B entry/run.py ui open --no-open`을 실행한다. SSH에서는 명령이 안내하는 포트로 포워딩하고 터미널의 수동 접속 URL을 120초 안에 한 번 사용한다. 브라우저 재기동 응답에는 이 URL이나 인증 정보가 포함되지 않는다.
 

@@ -139,13 +139,10 @@ if mode in ('during_exchange', 'disconnected_exchange'):
 
     server.Handler._json = interrupt_exchange
 if mode == 'activation_failed':
-    await_publication = lifecycle._await_publication
-
-    def crash_after_publication(*args):
-        await_publication(*args)
+    def crash_before_ready(app):
         os._exit(23)
 
-    lifecycle._await_publication = crash_after_publication
+    server._install_signal_handlers = crash_before_ready
 """
 
 
@@ -299,15 +296,14 @@ class UpgradeHandoverTests(FixtureCase):
                 mock.patch.object(platform_io, 'browser_blocker', return_value=None):
             failure_modes = ('spawn_failed', 'startup_failed', 'bad_url', 'browser_blocked', 'no_exchange',
                              'wrong_browser', 'before_exchange', 'during_exchange', 'disconnected_exchange',
-                             'after_exchange', 'activation_failed')
+                             'after_exchange', 'exchange_expired', 'activation_failed')
             for mode in failure_modes:
                 with self.subTest(mode=mode):
                     self.mode = mode
                     if mode == 'activation_failed':
                         with mock.patch.object(lifecycle, 'write_server', wraps=lifecycle.write_server) as write:
                             failure = self.click()
-                        self.assertEqual(write.call_count, 2)
-                        self.assertEqual(write.call_args.args[0]['instanceNonce'], original['instanceNonce'])
+                        write.assert_not_called()
                     else:
                         failure = self.click()
                     self.assertEqual(failure, (409, {'error': 'ui_upgrade_handoff_failed',
@@ -324,6 +320,8 @@ class UpgradeHandoverTests(FixtureCase):
             self.assertEqual((dropped['status'], dropped['cookie'], dropped['proof']), (None, False, False))
             delivered = platform_io.read_private_json(self.opener_files / 'after_exchange-result')
             self.assertEqual((delivered['status'], delivered['cookie'], delivered['proof']), (200, False, True))
+            expired = platform_io.read_private_json(self.opener_files / 'exchange_expired-result')
+            self.assertEqual((expired['status'], expired['cookie'], expired['proof']), (503, False, False))
             self.mode = 'success'
             with ThreadPoolExecutor(max_workers=2) as workers, \
                     mock.patch.object(lifecycle, 'prepare_browser_upgrade', side_effect=observe):

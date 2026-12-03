@@ -28,6 +28,7 @@ from memvane.ui.types import (CODE_TTL_SECONDS, LOCK_FILE, SERVE_POLICY_FILE, SE
 START_WAIT_SECONDS = 15.0
 STOP_WAIT_SECONDS = 10.0
 UPGRADE_WAIT_SECONDS = 20.0
+PREDECESSOR_STOP_SECONDS = 3.0
 _UPGRADE_DIR = re.compile(r'upgrade-([0-9a-f]{32})-[a-z0-9_]+')
 _UPGRADE_BROWSER = 'browser.json'
 _BROWSER_HOSTS = ('127.0.0.1', 'localhost')
@@ -98,17 +99,24 @@ def spawn_upgrade(new_root, *, app, browser, cwd=None, tab='overview', spawn=Non
         raise LifecycleError('ui_upgrade_invalid')
     root = platform_io.ui_dir(app.home).resolve()
     deadline = app.clock() + UPGRADE_WAIT_SECONDS
-    child = None
+    attempt = None
     try:
-        with tempfile.TemporaryDirectory(prefix='upgrade-' + predecessor['instanceNonce'] + '-', dir=root) as stage:
-            platform_io.write_private_json(Path(stage) / _UPGRADE_BROWSER, browser)
+        with app._lock:
+            if app.stopping.is_set():
+                raise LifecycleError('ui_upgrade_handoff_failed')
+            staging = tempfile.TemporaryDirectory(prefix='upgrade-' + predecessor['instanceNonce'] + '-', dir=root)
+            attempt = app._upgrade_attempt = (None, staging)
+            stage = Path(staging.name)
+            platform_io.write_private_json(stage / _UPGRADE_BROWSER, browser)
             argv = _upgrade_argv(new_root, stage, cwd, tab, app.read_only_flag)
             child = (spawn or platform_io.start_detached)(argv)
-            candidate = _wait_candidate(Path(stage), child, new_root, new_ver, app, deadline)
-        _publish_candidate(app, predecessor, candidate, child, deadline)
+            attempt = app._upgrade_attempt = (child, staging)
+        candidate = _wait_candidate(stage, child, new_root, new_ver, app, deadline)
+        _publish_candidate(app, predecessor, candidate, attempt, deadline)
     except BaseException:
-        if child is not None:
-            _stop_candidate(child)
+        with app._lock:
+            if attempt is not None and app._upgrade_attempt is attempt:
+                _discard_upgrade_attempt(app)
         raise
     return new_ver
 
@@ -150,27 +158,29 @@ def _candidate_status(app, candidate, child, deadline):
     return status
 
 
-def _publish_candidate(app, predecessor, candidate, child, deadline):
+def _publish_candidate(app, predecessor, candidate, attempt, deadline):
+    child, staging = attempt
     with platform_io.server_lock(lock_path(app.home), wait_seconds=_upgrade_remaining(app, deadline)):
         with app._lock:
-            if app.stopping.is_set() or read_server(app.home) != predecessor:
+            if app.stopping.is_set() or app._upgrade_attempt is not attempt or read_server(app.home) != predecessor:
                 raise LifecycleError('ui_upgrade_handoff_failed')
-            if _candidate_status(app, candidate, child, deadline).get('upgradePending') is not True:
+            if _candidate_status(app, candidate, child, deadline).get('upgradeReady') is not True:
                 raise LifecycleError('ui_upgrade_handoff_failed')
+            staging.cleanup()
+            if app.read_only_flag:
+                record_serve_policy(app.home, True)
+            _upgrade_remaining(app, deadline)
             write_server(candidate, app.home)
-            try:
-                while _candidate_status(app, candidate, child, deadline).get('upgradePending') is not False:
-                    time.sleep(0.05)
-                if app.read_only_flag:
-                    record_serve_policy(app.home, True)
-            except BaseException:
-                # Reap the candidate before restoring the predecessor, so candidate cleanup cannot remove it.
-                try:
-                    _stop_candidate(child)
-                finally:
-                    if read_server(app.home) in (None, candidate):
-                        write_server(predecessor, app.home)
-                raise
+            app._upgraded_version = candidate['bundleVersion']
+
+
+def _discard_upgrade_attempt(app):
+    if app._upgrade_attempt is not None:
+        child, staging = app._upgrade_attempt
+        if child is not None:
+            _stop_candidate(child)
+        staging.cleanup()
+        app._upgrade_attempt = None
 
 
 def _stop_candidate(child):
@@ -181,6 +191,38 @@ def _stop_candidate(child):
     except subprocess.TimeoutExpired:
         child.kill()
         child.wait(timeout=2)
+
+
+def stop_app(app, reason, reply=None):
+    """Serialize shutdown and publication, and reap any candidate this stop owns."""
+    with app._lock:
+        if reason == 'user_stop' or app._upgraded_version is None:
+            _discard_upgrade_attempt(app)
+        first_stop = not app.stopping.is_set()
+        if first_stop:
+            app.stop_reason = reason
+            app.stopping.set()
+    try:
+        if reply is not None:
+            reply()
+    finally:
+        if first_stop:
+            app.hub.drain(reason)
+            if app.server is not None:
+                threading.Thread(target=app.server.shutdown, daemon=True).start()
+
+
+def retire_upgrade_predecessor(app):
+    """A user stop on the new port also waits for its predecessor to retire."""
+    predecessor = app._upgrade_predecessor
+    if predecessor is None or not platform_io.pid_alive(predecessor['pid']):
+        return True
+    pid = predecessor['pid']
+    # A stale PID can be reused after an ordinary handover and process exit.
+    if not request_shutdown(predecessor, 'bundle_upgraded', timeout=1.0):
+        if not platform_io.is_ui_server(pid, predecessor['bundleRoot']):
+            return True
+    return wait_gone(pid, PREDECESSOR_STOP_SECONDS)
 
 
 def prepare_browser_upgrade(app, body, *, cookie, host):
@@ -204,9 +246,7 @@ def prepare_browser_upgrade(app, body, *, cookie, host):
             except read_adapters.TargetError:
                 pass
         browser = {'sessionDigest': auth.session_digest(cookie), 'host': host.split(':', 1)[0]}
-        app._upgraded_version = spawn_upgrade(root, app=app, browser=browser, cwd=cwd,
-                                              tab=body.get('tab'), spawn=app._upgrade_spawner)
-        return app._upgraded_version
+        return spawn_upgrade(root, app=app, browser=browser, cwd=cwd, tab=body.get('tab'), spawn=app._upgrade_spawner)
 
 
 def _upgrade_stage_path(directory, home):
@@ -220,15 +260,16 @@ def _upgrade_stage_path(directory, home):
     previous = read_server(home)
     if previous is None or previous['instanceNonce'] != match[1] or not newer(bundle_version(), previous['bundleVersion']):
         raise LifecycleError('ui_upgrade_invalid')
-    return stage
+    return stage, previous
 
 
 def _await_publication(home, record, handoff):
-    while handoff.remaining():
+    while True:
         if read_server(home) == record:
             return
+        if not handoff.remaining():
+            raise LifecycleError('ui_upgrade_handoff_failed')
         time.sleep(0.05)
-    raise LifecycleError('ui_upgrade_handoff_failed')
 
 
 def _upgrade_browser(stage):
@@ -240,7 +281,7 @@ def _upgrade_browser(stage):
     return browser
 
 
-def _connect_candidate(stage, app, opener, *, target, tab, host):
+def _connect_candidate(app, opener, *, target, tab, host):
     from memvane.ui.server import page_url
     handoff = app.upgrade_activation
     url = page_url(app.port, code=app.codes.issue(CODE_TTL_SECONDS), target=target, tab=tab)
@@ -248,15 +289,12 @@ def _connect_candidate(stage, app, opener, *, target, tab, host):
     opened, _reason = opener(url)
     if not opened or not handoff.ready.wait(handoff.remaining()) or not handoff.remaining():
         raise LifecycleError('ui_upgrade_handoff_failed')
-    record = app.record()
-    platform_io.write_private_json(stage / SERVER_FILE, record)
-    _await_publication(app.home, record, handoff)
 
 
 def serve_upgrade(directory, *, target=None, tab='overview', read_only=False, home=None, opener):
     """Serve the candidate on a new port while the predecessor still owns server.json."""
     from memvane.ui import server
-    stage = _upgrade_stage_path(directory, home)
+    stage, predecessor = _upgrade_stage_path(directory, home)
     if platform_io.browser_blocker() is not None:
         raise LifecycleError('ui_upgrade_manual_required')
     browser = _upgrade_browser(stage)
@@ -266,9 +304,13 @@ def serve_upgrade(directory, *, target=None, tab='overview', read_only=False, ho
     listener = threading.Thread(target=httpd.serve_forever, daemon=True)
     listener.start()
     try:
-        _connect_candidate(stage, app, opener, target=target, tab=tab, host=browser['host'])
+        _connect_candidate(app, opener, target=target, tab=tab, host=browser['host'])
         server._install_signal_handlers(app)
         threading.Thread(target=app.run_ticks, daemon=True).start()
+        app._upgrade_predecessor = predecessor
+        record = app.record()
+        platform_io.write_private_json(stage / SERVER_FILE, record)
+        _await_publication(home, record, handoff)
         app.upgrade_activation = None
         handoff.published.set()
         listener.join()
@@ -371,9 +413,9 @@ def wait_gone(pid, seconds):
     return True
 
 
-def request_shutdown(server, reason):
+def request_shutdown(server, reason, *, timeout=5.0):
     try:
-        status, _value = local_client.control(server, 'POST', '/api/internal/shutdown', {'reason': reason})
+        status, _value = local_client.control(server, 'POST', '/api/internal/shutdown', {'reason': reason}, timeout=timeout)
     except local_client.LocalClientError:
         return False
     return status == 200

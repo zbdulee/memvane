@@ -74,6 +74,8 @@ class UiApp:
         self._upgrade_lock = threading.Lock()
         self._upgrade_requested = False
         self._upgraded_version = None
+        self._upgrade_attempt = None
+        self._upgrade_predecessor = None
         self.upgrade_activation = None
         self._lock = threading.Lock()
 
@@ -179,15 +181,8 @@ class UiApp:
 
     # -- stopping and the background tick
 
-    def request_stop(self, reason):
-        with self._lock:
-            if self.stopping.is_set():
-                return
-            self.stop_reason = reason
-            self.stopping.set()
-        self.hub.drain(reason)
-        if self.server is not None:
-            threading.Thread(target=self.server.shutdown, daemon=True).start()
+    def request_stop(self, reason, reply=None):
+        lifecycle.stop_app(self, reason, reply)
 
     def tick(self, now):
         """One background step: heartbeat, watched files, idle shutdown. Returns the next due times."""
@@ -597,8 +592,12 @@ class Handler(BaseHTTPRequestHandler):
         return getattr(self, '_' + target)(*groups, query=query)
 
     def _shutdown(self, query):
-        self._json(200, {'stopping': True})
-        self.app.request_stop('user_stop')
+        return self._stop_and_reply('user_stop')
+
+    def _stop_and_reply(self, reason):
+        if reason == 'user_stop' and not lifecycle.retire_upgrade_predecessor(self.app):
+            return self._error(409, 'ui_upgrade_handoff_failed')
+        return self.app.request_stop(reason, lambda: self._json(200, {'stopping': True}))
 
     def _upgrade(self, query):
         if self.app._bundle_probe is None and not self.app.installed():
@@ -664,7 +663,7 @@ class Handler(BaseHTTPRequestHandler):
     def _internal_status(self):
         value = self.app.status()
         value['preferences'] = self.app.preferences()
-        value['upgradePending'] = self.app.upgrade_activation is not None
+        value['upgradeReady'] = self.app._upgrade_predecessor is not None
         value['stopping'] = self.app.stopping.is_set()
         return self._json(200, value)
 
@@ -684,9 +683,7 @@ class Handler(BaseHTTPRequestHandler):
         reason = body.get('reason', 'user_stop')
         if reason not in DRAIN_REASONS:
             return self._error(400, 'reason_invalid')
-        self._json(200, {'stopping': True})
-        self.app.request_stop(reason)
-        return None
+        return self._stop_and_reply(reason)
 
     def _internal_session_started(self):
         body = self._body()
