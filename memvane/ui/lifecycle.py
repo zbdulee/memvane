@@ -10,17 +10,29 @@ or older 1.x host reuses the running server). A new server starts detached
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
+import re
+import stat
+import subprocess
+import tempfile
+import threading
 import time
 
 from memvane.kernel.memvane_version import version_key
 from memvane.ui import local_client, platform_io
-from memvane.ui.types import LOCK_FILE, SERVE_POLICY_FILE, SERVER_FILE, SERVER_KEYS, SERVER_SCHEMA
+from memvane.ui.types import (CODE_TTL_SECONDS, LOCK_FILE, SERVE_POLICY_FILE, SERVER_FILE,
+                              SERVER_KEYS, SERVER_SCHEMA, TABS, TARGET_ID)
 
 START_WAIT_SECONDS = 15.0
 STOP_WAIT_SECONDS = 10.0
+UPGRADE_WAIT_SECONDS = 20.0
+_UPGRADE_DIR = re.compile(r'upgrade-([0-9a-f]{32})-[a-z0-9_]+')
+_UPGRADE_BROWSER = 'browser.json'
+_BROWSER_HOSTS = ('127.0.0.1', 'localhost')
 
 
 class LifecycleError(RuntimeError):
@@ -76,22 +88,180 @@ def probe_installed_bundle(home=None):
     }
 
 
-def spawn_upgrade(new_root, *, running_version, cwd=None, tab='overview', read_only=False, spawn=None):
-    """Spawn ``entry/run.py ui open`` from a newer intact installed bundle."""
+def spawn_upgrade(new_root, *, app, browser, cwd=None, tab='overview', spawn=None):
+    """Start a newer installed bundle and publish it only after browser handover."""
     from memvane.kernel.memvane_execution_guard import installed_plugin_root
-    from memvane.ui.types import TABS
     if not isinstance(new_root, str) or not installed_plugin_root(new_root) or not bundle_intact(new_root):
         raise LifecycleError('ui_upgrade_invalid')
-    new_ver = bundle_version(Path(new_root))
-    if not newer(new_ver, running_version):
+    new_root = str(Path(new_root).resolve())
+    predecessor = app.record()
+    new_ver = bundle_version(new_root)
+    if not newer(new_ver, predecessor['bundleVersion']):
         raise LifecycleError('ui_upgrade_invalid')
-    target_tab = tab if tab in TABS else 'overview'
-    extra = ['--cwd', str(cwd)] if isinstance(cwd, str) and os.path.isdir(cwd) else []
-    if read_only:
-        extra.append('--read-only')
-    argv = platform_io.python_argv(Path(new_root) / 'entry' / 'run.py', 'ui', 'open', '--tab', target_tab, *extra)
-    (spawn or platform_io.spawn_detached)(argv)
+    root = platform_io.ui_dir(app.home).resolve()
+    child = None
+    try:
+        with tempfile.TemporaryDirectory(prefix='upgrade-' + predecessor['instanceNonce'] + '-', dir=root) as stage:
+            platform_io.write_private_json(Path(stage) / _UPGRADE_BROWSER, browser)
+            argv = _upgrade_argv(new_root, stage, cwd, tab, app.read_only_flag)
+            child = (spawn or platform_io.start_detached)(argv)
+            candidate = _wait_candidate(Path(stage), child, new_root, new_ver, app.read_only_flag)
+        _publish_candidate(app, predecessor, candidate)
+    except BaseException:
+        if child is not None:
+            _stop_candidate(child)
+        raise
     return new_ver
+
+
+def _upgrade_argv(root, stage, cwd, tab, read_only):
+    args = ['ui', 'open', '--upgrade-stage', stage, '--tab', tab if tab in TABS else 'overview']
+    if isinstance(cwd, str) and os.path.isdir(cwd):
+        args.extend(('--cwd', cwd))
+    if read_only:
+        args.append('--read-only')
+    return platform_io.python_argv(Path(root) / 'entry' / 'run.py', *args)
+
+
+def _wait_candidate(stage, child, root, version, read_only):
+    deadline = time.monotonic() + UPGRADE_WAIT_SECONDS
+    while child.poll() is None and time.monotonic() < deadline:
+        record = platform_io.read_private_json(stage / SERVER_FILE)
+        if (valid_server(record) and record['pid'] == child.pid and record['bundleRoot'] == root
+                and record['bundleVersion'] == version):
+            status = probe(record)
+            if status is not None and (not read_only or status.get('explicitReadOnly') is True):
+                return record
+        time.sleep(0.05)
+    raise LifecycleError('ui_upgrade_handoff_failed')
+
+
+def _publish_candidate(app, predecessor, candidate):
+    with platform_io.server_lock(lock_path(app.home)):
+        if probe(candidate) is None:
+            raise LifecycleError('ui_upgrade_handoff_failed')
+        with app._lock:
+            if app.stopping.is_set() or read_server(app.home) != predecessor:
+                raise LifecycleError('ui_upgrade_handoff_failed')
+            if app.read_only_flag:
+                record_serve_policy(app.home, True)
+            write_server(candidate, app.home)
+
+
+def _stop_candidate(child):
+    if child.poll() is None:
+        child.terminate()
+    try:
+        child.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait(timeout=2)
+
+
+def _session_digest(cookie):
+    return hashlib.sha256(cookie.encode()).hexdigest() if cookie else ''
+
+
+def upgrade_browser_matches(expected, cookie):
+    return hmac.compare_digest(expected, _session_digest(cookie))
+
+
+def prepare_browser_upgrade(app, body, *, cookie, host):
+    """Serialize handovers and return the already-promoted version on duplicate requests."""
+    from memvane.ui import read_adapters
+    with app._upgrade_lock:
+        if app._upgraded_version is not None:
+            return app._upgraded_version
+        app._upgrade_requested = True
+        info = app.probe_bundle()
+        root = info.get('root')
+        if not isinstance(root, str) or not newer(info.get('version'), app.bundle_version):
+            raise LifecycleError('ui_already_latest')
+        if platform_io.browser_blocker() is not None:
+            raise LifecycleError('ui_upgrade_manual_required')
+        target = body.get('targetId')
+        cwd = None
+        if isinstance(target, str) and TARGET_ID.fullmatch(target):
+            try:
+                cwd = read_adapters.resolve_target(target, home=app.home).get('targetRoot')
+            except read_adapters.TargetError:
+                pass
+        browser = {'sessionDigest': _session_digest(cookie), 'host': host.split(':', 1)[0]}
+        app._upgraded_version = spawn_upgrade(root, app=app, browser=browser, cwd=cwd,
+                                              tab=body.get('tab'), spawn=app._upgrade_spawner)
+        return app._upgraded_version
+
+
+def _upgrade_stage_path(directory, home):
+    stage = Path(directory)
+    match = _UPGRADE_DIR.fullmatch(stage.name)
+    if match is None or stage.parent != platform_io.ui_dir(home).resolve():
+        raise LifecycleError('ui_upgrade_invalid')
+    info = stage.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise LifecycleError('ui_upgrade_invalid')
+    previous = read_server(home)
+    if previous is None or previous['instanceNonce'] != match[1] or not newer(bundle_version(), previous['bundleVersion']):
+        raise LifecycleError('ui_upgrade_invalid')
+    return stage
+
+
+def _await_publication(home, record):
+    deadline = time.monotonic() + UPGRADE_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        if read_server(home) == record:
+            return
+        time.sleep(0.05)
+    raise LifecycleError('ui_upgrade_handoff_failed')
+
+
+def _upgrade_browser(stage):
+    browser = platform_io.read_private_json(stage / _UPGRADE_BROWSER)
+    if (browser is None or browser.get('host') not in _BROWSER_HOSTS
+            or not isinstance(browser.get('sessionDigest'), str)
+            or not re.fullmatch(r'[0-9a-f]{64}', browser['sessionDigest'])):
+        raise LifecycleError('ui_upgrade_invalid')
+    return browser
+
+
+def _connect_candidate(stage, app, opener, *, target, tab, host):
+    from memvane.ui.server import page_url
+    arrived, committed, _digest = app.upgrade_activation
+    url = page_url(app.port, code=app.codes.issue(CODE_TTL_SECONDS), target=target, tab=tab)
+    url = url.replace('127.0.0.1:', host + ':', 1)
+    opened, _reason = opener(url)
+    if not opened or not arrived.wait(UPGRADE_WAIT_SECONDS):
+        raise LifecycleError('ui_upgrade_handoff_failed')
+    record = app.record()
+    platform_io.write_private_json(stage / SERVER_FILE, record)
+    _await_publication(app.home, record)
+    committed.set()
+
+
+def serve_upgrade(directory, *, target=None, tab='overview', read_only=False, home=None, opener):
+    """Serve the candidate on a new port while the predecessor still owns server.json."""
+    from memvane.ui import server
+    stage = _upgrade_stage_path(directory, home)
+    if platform_io.browser_blocker() is not None:
+        raise LifecycleError('ui_upgrade_manual_required')
+    browser = _upgrade_browser(stage)
+    httpd, app = server.make_server(home=home, read_only=read_only)
+    committed = threading.Event()
+    app.upgrade_activation = threading.Event(), committed, browser['sessionDigest']
+    listener = threading.Thread(target=httpd.serve_forever, daemon=True)
+    listener.start()
+    try:
+        _connect_candidate(stage, app, opener, target=target, tab=tab, host=browser['host'])
+        server._install_signal_handlers(app)
+        threading.Thread(target=app.run_ticks, daemon=True).start()
+        listener.join()
+    finally:
+        app.request_stop(app.stop_reason or 'user_stop')
+        committed.set()
+        listener.join()
+        httpd.server_close()
+        clear_server(home, app.nonce)
+    return {'status': 'stopped', 'reason': app.stop_reason}
 
 
 def server_path(home=None, *, create=False):

@@ -71,7 +71,10 @@ class UiApp:
         self.latest_installed_version = None
         self._latest_installed_root = None
         self._next_bundle_check = clock() + BUNDLE_CHECK_SECONDS
-        self._upgrade_spawned = False
+        self._upgrade_lock = threading.Lock()
+        self._upgrade_requested = False
+        self._upgraded_version = None
+        self.upgrade_activation = None
         self._lock = threading.Lock()
 
     # -- identity and state
@@ -166,7 +169,8 @@ class UiApp:
         prev = self.latest_installed_version
         self.latest_installed_version = ver
         self._latest_installed_root = info.get('root')
-        if self.hub.active_clients == 0 and not self.hub.grace_active(prefs['reconnectGraceSeconds']):
+        if (not self._upgrade_requested and self.hub.active_clients == 0
+                and not self.hub.grace_active(prefs['reconnectGraceSeconds'])):
             self.request_stop('bundle_upgraded')
             return True
         if prev != ver:
@@ -432,6 +436,15 @@ class Handler(BaseHTTPRequestHandler):
             return None
         if not self.app.codes.consume(body.get('code')):
             return self._error(401, 'code_invalid')
+        activation = self.app.upgrade_activation
+        if activation is not None:
+            arrived, committed, digest = activation
+            if not lifecycle.upgrade_browser_matches(digest, auth.cookie_value(self.headers.get('Cookie'))):
+                return self._error(403, 'ui_upgrade_browser_mismatch')
+            arrived.set()
+            if not committed.wait(lifecycle.UPGRADE_WAIT_SECONDS) or self.app.stopping.is_set():
+                return self._error(503, 'ui_upgrade_handoff_failed')
+            self.app.upgrade_activation = None
         token = self.app.sessions.create()
         self.app.touch()
         return self._json(200, {'ok': True}, extra=[('Set-Cookie', auth.session_cookie(token))])
@@ -584,29 +597,17 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body()
         if body is None:
             return None
-        info = self.app.probe_bundle()
-        ver, new_root = info.get('version'), info.get('root')
-        if not (isinstance(ver, str) and isinstance(new_root, str) and lifecycle.newer(ver, self.app.bundle_version)):
-            return self._error(409, 'ui_already_latest')
-        cwd = self._upgrade_cwd(body.get('targetId'))
-        tab = body.get('tab') if body.get('tab') in TABS else 'overview'
-        if not self.app._upgrade_spawned:
-            try:
-                lifecycle.spawn_upgrade(new_root, running_version=self.app.bundle_version,
-                                        cwd=cwd, tab=tab, read_only=self.app.read_only_flag,
-                                        spawn=self.app._upgrade_spawner)
-            except lifecycle.LifecycleError as exc:
-                return self._error(409, str(exc))
-            self.app._upgrade_spawned = True
-        return self._json(200, {'upgrading': True, 'targetVersion': ver})
-
-    def _upgrade_cwd(self, target_id):
-        if not isinstance(target_id, str) or not TARGET_ID.fullmatch(target_id):
-            return None
         try:
-            return read_adapters.resolve_target(target_id, home=self.app.home).get('targetRoot')
-        except read_adapters.TargetError:
-            return None
+            version = lifecycle.prepare_browser_upgrade(
+                self.app, body, cookie=auth.cookie_value(self.headers.get('Cookie')), host=self.headers.get('Host'))
+        except lifecycle.LifecycleError as exc:
+            return self._error(409, str(exc))
+        except (OSError, ValueError):
+            return self._error(409, 'ui_upgrade_handoff_failed')
+        try:
+            return self._json(200, {'upgrading': True, 'targetVersion': version})
+        finally:
+            self.app.request_stop('bundle_upgraded')
 
     def _stream(self, query):
         client = self.app.hub.register()

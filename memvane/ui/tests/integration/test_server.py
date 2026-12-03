@@ -665,15 +665,14 @@ class Phase1RouteTests(ServerCase):
     def test_bundle_probe_triggers_auto_drain_sse_and_upgrade(self):
         import http.client
         probe_state = {'version': '1.0.0', 'root': None, 'uninstalled': False}
-        spawned = []
-        server_app, cookie = self._start_probe_server(lambda: dict(probe_state), lambda argv: spawned.append(argv))
+        server_app, cookie = self._start_probe_server(lambda: dict(probe_state), None)
         old_port = self.port
         self.port = server_app.port
         self.addCleanup(setattr, self, 'port', old_port)
         probe_state.update(version='999.0.0', root=server_app.bundle_root)
         with mock.patch('memvane.kernel.memvane_execution_guard.installed_plugin_root', return_value=True), \
-                mock.patch('memvane.ui.lifecycle.bundle_intact', return_value=True), \
-                mock.patch('memvane.ui.lifecycle.bundle_version', return_value='999.0.0'):
+                mock.patch.object(server.platform_io, 'browser_blocker', return_value=None), \
+                mock.patch.object(server.lifecycle, 'spawn_upgrade', return_value='999.0.0') as spawn:
             conn = http.client.HTTPConnection('127.0.0.1', server_app.port, timeout=scaled(5))
             conn.request('GET', '/api/events/stream',
                          headers={'Cookie': f'memvane_ui_session={cookie}', 'X-MemVane-UI': '1'})
@@ -689,24 +688,44 @@ class Phase1RouteTests(ServerCase):
             self.assertEqual((st, sess['latestInstalledVersion']), (200, '999.0.0'))
             st, _, up = self.browser('POST', '/api/upgrade', cookie=cookie, body={'tab': 'wiki'})
             self.assertEqual((st, up['upgrading'], up['targetVersion']), (200, True, '999.0.0'))
-            self.assertEqual(len(spawned), 1)
-            self.assertNotIn('--read-only', spawned[0])
+            spawn.assert_called_once_with(server_app.bundle_root, app=server_app, browser=mock.ANY,
+                                          cwd=None, tab='wiki', spawn=None)
+            self.assertFalse(server_app.read_only_flag)
             idle_app, _ = self._start_probe_server(lambda: dict(probe_state), lambda argv: None)
             idle_app.bundle_version = '1.0.0'
             self.assertTrue(idle_app.tick(idle_app.clock() + 120))
             self.assertEqual(idle_app.stop_reason, 'bundle_upgraded')
 
     def test_upgrade_passes_only_the_explicit_read_only_flag(self):
+        probe = lambda: {'version': '999.0.0', 'root': str(server.lifecycle.bundle_root())}
+        app, cookie = self._start_probe_server(probe, None, read_only=True)
+        old_port, self.port = self.port, app.port
+        self.addCleanup(setattr, self, 'port', old_port)
+        with mock.patch('memvane.kernel.memvane_execution_guard.installed_plugin_root', return_value=True), \
+                mock.patch.object(server.platform_io, 'browser_blocker', return_value=None), \
+                mock.patch.object(server.lifecycle, 'spawn_upgrade', return_value='999.0.0') as spawn:
+            st, _, data = self.browser('POST', '/api/upgrade', cookie=cookie, body={'tab': 'settings'})
+        self.assertEqual((st, data['upgrading']), (200, True))
+        spawn.assert_called_once_with(app.bundle_root, app=app, browser=mock.ANY, cwd=None, tab='settings',
+                                      spawn=None)
+        self.assertTrue(app.read_only_flag)
+
+    def test_ssh_upgrade_preserves_the_current_session(self):
         spawned = []
         probe = lambda: {'version': '999.0.0', 'root': str(server.lifecycle.bundle_root())}
         app, cookie = self._start_probe_server(probe, spawned.append, read_only=True)
         old_port, self.port = self.port, app.port
         self.addCleanup(setattr, self, 'port', old_port)
-        with mock.patch('memvane.kernel.memvane_execution_guard.installed_plugin_root', return_value=True), \
-                mock.patch('memvane.ui.lifecycle.bundle_version', return_value='999.0.0'):
-            st, _, data = self.browser('POST', '/api/upgrade', cookie=cookie, body={'tab': 'settings'})
-        self.assertEqual((st, data['upgrading']), (200, True))
-        self.assertEqual(spawned[0][-4:], ['open', '--tab', 'settings', '--read-only'])
+        for env in ({'SSH_CONNECTION': '127.0.0.1 1200 127.0.0.1 22'}, {'CI': 'true'}, {'BROWSER': 'lynx'}):
+            blocked = server.platform_io.browser_blocker(env)
+            with mock.patch.object(server.platform_io, 'browser_blocker', return_value=blocked):
+                status, _, result = self.browser('POST', '/api/upgrade', cookie=cookie, body={'tab': 'settings'})
+            self.assertIsNotNone(blocked)
+            self.assertEqual((status, result.get('code')), (409, 'ui_upgrade_manual_required'))
+        self.assertEqual(spawned, [])
+        self.assertFalse(app.stopping.is_set())
+        self.assertFalse(app.tick(app.clock() + 120))
+        self.assertEqual(self.browser('GET', '/api/session', cookie=cookie)[0], 200)
 
     def _start_probe_server(self, probe, spawner, *, read_only=False):
         httpd, app = server.make_server(home=self.home, bundle_probe=probe, upgrade_spawner=spawner,

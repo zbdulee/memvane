@@ -193,11 +193,12 @@ def process_command(pid):
 
 
 def is_ui_server(pid, bundle_root):
-    """A live process that runs ``entry/run.py ui serve`` of ``bundle_root``."""
+    """A live server or browser upgrade candidate from ``bundle_root``."""
     command = process_command(pid)
     if not command or not isinstance(bundle_root, str):
         return False
-    return ' ui serve' in command and str(Path(bundle_root) / 'entry' / 'run.py') in command
+    entry = str(Path(bundle_root) / 'entry' / 'run.py')
+    return any(f'{entry} ui {args}' in command + ' ' for args in ('serve ', 'open --upgrade-stage '))
 
 
 def terminate(pid):
@@ -209,8 +210,8 @@ def terminate(pid):
         return False
 
 
-def spawn_detached(argv, *, env=None):
-    """Start ``argv`` detached from this process; returns the child pid without waiting."""
+def start_detached(argv, *, env=None):
+    """Start a detached child with no terminal streams and return its process handle."""
     options = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL,
                'stderr': subprocess.DEVNULL, 'close_fds': True, 'env': env, 'shell': False}
     if os.name == 'nt':
@@ -218,7 +219,12 @@ def spawn_detached(argv, *, env=None):
                                     | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0))
     else:
         options['start_new_session'] = True
-    return subprocess.Popen(list(argv), **options).pid
+    return subprocess.Popen(list(argv), **options)
+
+
+def spawn_detached(argv, *, env=None):
+    """Start ``argv`` detached from this process and return its pid."""
+    return start_detached(argv, env=env).pid
 
 
 def python_argv(script, *args):

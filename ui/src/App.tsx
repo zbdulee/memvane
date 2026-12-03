@@ -404,7 +404,9 @@ function Dashboard({session: initialSession, theme, onToggleTheme}: {session: Se
     onRuntime: () => setRuntimeRefreshToken(n => n + 1),
     onBundleUpdate: setLatestInstalled,
     onDraining: reason => {
-      if (reason === 'bundle_upgraded') setDrainNotice('새 버전으로 전환 중입니다. 새로 열린 대시보드 탭을 사용하세요.');
+      if (reason === 'bundle_upgraded') {
+        setDrainNotice(notice => notice ?? '새 버전으로 전환 중입니다. 새로 열린 대시보드 탭을 사용하세요.');
+      }
     },
   });
 
@@ -472,9 +474,13 @@ function Dashboard({session: initialSession, theme, onToggleTheme}: {session: Se
 
   const triggerUpgrade = useCallback(() => {
     setUpgrading(true);
+    setDrainNotice(null);
     void upgradeServer({tab: route.tab, targetId: selected?.targetId ?? null}).then(
       () => setDrainNotice('새 버전으로 전환 중입니다. 새로 열린 대시보드 탭을 사용하세요.'),
-      () => setUpgrading(false),
+      () => {
+        setUpgrading(false);
+        setDrainNotice(notice => notice ?? '새 탭을 확인하지 못했습니다. 새 버전 번들 디렉터리의 터미널에서 python3 -B entry/run.py ui open --no-open을 실행하세요. SSH에서는 안내된 포트를 포워딩한 뒤 수동 접속 주소를 여세요.');
+      },
     );
   }, [route.tab, selected?.targetId]);
 
@@ -503,7 +509,7 @@ function Dashboard({session: initialSession, theme, onToggleTheme}: {session: Se
     />
   );
   const pickBanner = <PickBanner picking={commentsEnabled && commentsState.picking} onCancel={() => commentsState.setPicking(false)} />;
-  const drainBanner = drainNotice ? <div class="pill pill-warn" role="status">{safeText(drainNotice)}</div> : null;
+  const drainBanner = drainNotice ? <div class="alert-banner" role="status">{safeText(drainNotice)}</div> : null;
   if (showingSettings) {
     return (
       <div class="app-shell app-shell-global">
