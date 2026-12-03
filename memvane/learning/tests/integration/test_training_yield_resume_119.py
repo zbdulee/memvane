@@ -70,6 +70,9 @@ class TrainingYieldResumeTests(unittest.TestCase):
         )
         self.env.start()
         self.addCleanup(self.env.stop)
+        topology = patch('os.cpu_count', return_value=18)
+        topology.start()
+        self.addCleanup(topology.stop)
         self.clock = [0.0]
         self.report = {
             'ready': True,
