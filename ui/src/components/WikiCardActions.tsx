@@ -33,6 +33,9 @@ const DEFERRED_REASON_LABELS: Record<string, string> = {
   invalid_extractor_json: '추출 응답 형식 오류',
   kept: '판정 기록 완료(보존)',
   verified: '검수 통과',
+  publish_held: '게시 보류(원문 변경)',
+  source_changed_during_verify: '검수 중 원문 변경',
+  stale_revision: '검수 중 원문 변경',
 };
 
 function reasonLabel(reason: string | null | undefined): string | null {
@@ -115,6 +118,13 @@ const STATIC_TERMINAL_BADGES: Record<string, BadgeInfo> = {
 };
 
 function terminalBadge(fields: VerifyFields): BadgeInfo | null {
+  if (fields.result === 'publish_held') {
+    return {
+      tone: 'amber',
+      label: '게시 보류',
+      title: '검수 통과 판정은 보존되었으나 검수 중 원문이 변경되어 게시가 보류된 정상 상태입니다. 원문이 돌아오면 추가 과금 없이 자동 게시되고, 변경된 원문은 새 revision으로 자동 갱신됩니다.',
+    };
+  }
   if (fields.verdict !== null && fields.verdict in STATIC_TERMINAL_BADGES) {
     return STATIC_TERMINAL_BADGES[fields.verdict]!;
   }
@@ -171,6 +181,7 @@ function generatedChips(summary: WikiGeneratedSummary): StatusChip[] {
     ['running', 'blue', '검수 처리 중', running, 'worker가 현재 검수 중인 generated 카드'],
     ['queued', 'blue', '검수 대기', queued + openFallback, '원장 검수 대기열에 등록된 generated 카드'],
     ['deferred', 'amber', '검수 보류', deferred, '엔진 식힘·일시 오류 등으로 자동 재시도 대기 중인 카드'],
+    ['publishHeld', 'amber', '게시 보류', summary.publishHeld, '검수는 통과했으나 검수 중 원문 변경으로 게시가 보류된 정상 상태(원문 복귀 시 무과금 자동 게시)'],
     ['awaiting', 'muted', '큐 등록 전', summary.awaitingQueue, '열린 작업이 없으며 다음 자동 유지보수 주기에서 검수 적격 여부를 확인하는 카드'],
     ['failed', 'red', '검수 실패', summary.verdictFailed, '검수 실패 판정으로 보존된 카드(원문 변경 시 자동 재생성)'],
     ['inconclusive', 'amber', '판정 유보', summary.verdictInconclusive, '판정 유보로 보존된 카드(원문 변경 시 자동 재검토)'],
@@ -237,6 +248,9 @@ function statusGuidance(detail: WikiCardDetail): string {
   if (outcome === null) return missingOutcomeGuidance(detail.staleReason);
   const openMsg = openOutcomeGuidance(outcome);
   if (openMsg !== null) return openMsg;
+  if (outcome.result === 'publish_held') {
+    return '검수 통과 판정은 원장에 보존되었으나 검수 중 원문이 변경되어 게시가 보류된 정상 상태입니다. 원문이 이전 revision으로 돌아오면 추가 유료 검수 없이 자동 게시되며, 변경된 원문이 유지되면 새 revision으로 자동 재생성·검수됩니다.';
+  }
   if (outcome.result === 'legacy_history_unverified') {
     return '이전 버전 기록 만료로 이 revision의 검수 이력을 확인할 수 없어 중복 유료 검수를 막기 위해 보존 중입니다. 원문 내용이 바뀌면 새 revision으로 자동 재생성·검수됩니다.';
   }
@@ -250,7 +264,7 @@ function statusGuidance(detail: WikiCardDetail): string {
 }
 
 function formatOutcomeResult(result: string | null): string {
-  if (result === 'requeue_exhausted' || result === 'legacy_history_unverified') {
+  if (result === 'publish_held' || result === 'requeue_exhausted' || result === 'legacy_history_unverified') {
     return reasonLabel(result) ?? result;
   }
   return result ?? '—';

@@ -294,3 +294,51 @@ class LifecycleRetireRaces(FixtureCase):
         self.assertEqual(counts['retiredCount'], 4)
         self.assertEqual(counts['retiredUnconfirmedCount'], 3)
         self.assertEqual(counts['retiredArchiveCount'], 7)
+
+    def test_unconfirmed_directory_fsync_counts_as_unconfirmed_until_recovered(self):
+        project, root, wiki, card, _ = self._project('dir-fsync-unconfirmed', 'u')
+        bound = workspace.selected(root)
+        # Force post-unlink directory fsync failure during real retirement.
+        with mock.patch.object(prune_unlink, 'fsync_dir', side_effect=OSError('dir fsync failed')):
+            outcome = lifecycle.retire_card(
+                root, wiki, bound, card, card.read_text(encoding='utf-8'),
+                'lifecycle:unverifiable_card', strict_ownership=True,
+            )
+        self.assertEqual(outcome, 'retired_unconfirmed')
+        self.assertFalse(card.exists())
+        self.assertTrue(prune_unlink.has_pending_retire_intents(root))
+        # Must NOT count as completed retirement while directory durability is unconfirmed.
+        self.assertEqual(prune_unlink.retirement_counts(root),
+                         {'retiredCount': 0, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 1})
+
+        # Recovery confirms directory fsync and promotes receipt to confirmed.
+        recovered = prune_unlink.recover_retirements(root, wiki, bound, lambda _msg: None)
+        self.assertEqual(recovered, 1)
+        self.assertFalse(prune_unlink.has_pending_retire_intents(root))
+        self.assertEqual(prune_unlink.retirement_counts(root),
+                         {'retiredCount': 1, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 0})
+
+        # Power-loss rollback case: unconfirmed receipt + live card still intact -> abort, do not confirm.
+        project2, root2, wiki2, card2, _ = self._project('dir-fsync-rollback', 'v')
+        bound2 = workspace.selected(root2)
+        orig_data = card2.read_bytes()
+        orig_text = orig_data.decode('utf-8')
+        orig_ino = card2.lstat().st_ino
+        self.assertTrue(wiki_card.archive_card(root2, card2, orig_text, 'power-loss-test'))
+        digest2 = prune_unlink.archive_digest(root2, card2, orig_text, 'power-loss-test')
+        intent2 = {
+            'targetPath': card2.relative_to(root2).as_posix(),
+            'tempName': '.retire-' + 'c' * 32 + '.tmp',
+            'cardSha': hashlib.sha256(orig_data).hexdigest(), 'inode': orig_ino,
+            'archiveDigest': digest2, 'proofHash': 'power-loss-test',
+            'reason': 'power-loss-test', 'state': 'prepared',
+        }
+        self.assertTrue(prune_unlink._save_retire_intent(root2, intent2))
+        self.assertTrue(prune_unlink._commit_retire_receipt(root2, intent2))
+        self.assertEqual(prune_unlink.retirement_counts(root2),
+                         {'retiredCount': 0, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 1})
+        self.assertEqual(prune_unlink.recover_retirements(root2, wiki2, bound2, lambda _msg: None), 0)
+        self.assertTrue(card2.exists())
+        self.assertFalse(prune_unlink.has_pending_retire_intents(root2))
+        self.assertEqual(prune_unlink.retirement_counts(root2),
+                         {'retiredCount': 0, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 1})

@@ -195,6 +195,53 @@ class VerifyRepairRegressions(ReviewReload):
         self.assertIn('Updated replacement summary.', (self.wiki / 'concepts/alpha.md').read_text(encoding='utf-8'))
         self.assertEqual(self.status('alpha'), 'verified')
 
+    def test_v1_pending_replacement_survives_transient_source_unreadable_and_resumes(self):
+        from memvane.wiki.card import wiki_freshness
+        scratch = self.tmp / f'pending-replace-unknown-{self.next()}'
+        scratch.mkdir()
+        data = self.released('v1.1.0', 'tagged_v1_same_second_and_pending.py', 'pending_replace', scratch)
+        self.use(Project(Path(data['root']), 'project', []))
+        pending_file = self.root / data['pendingPath']
+        self.assertTrue(pending_file.is_file())
+        live_before = (self.wiki / 'concepts/alpha.md').read_text(encoding='utf-8')
+        # Transient source snapshot failure during 1.x migration must preserve replace row & blob.
+        with mock.patch.object(wiki_freshness, 'snapshot_file', return_value=None):
+            self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
+        self.assertFalse(pending_file.exists())
+        self.assertFalse(pipeline.needs_v1_migration(self.root, wiki_root=self.wiki))
+        recs = self.records()
+        self.assertEqual(len(recs), 1)
+        self.assertEqual((recs[0]['state'], recs[0]['reason'], recs[0]['payload']['kind']),
+                         ('queued', 'source_unknown', 'replace'))
+        self.assertEqual(recs[0]['payload']['expectedTargetHash'], data['expectedTargetHash'])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.job_blob('verify', recs[0]['jobId']).decode('utf-8'), data['pendingBytes'])
+        # While source remains unreadable, verify holds with 0 paid calls and keeps blob.
+        fake = self.fake(PASS)
+        with mock.patch.object(wiki_freshness, 'snapshot_bytes', return_value=None):
+            self.run_verify()
+        self.assertEqual(len(fake.calls), 0)
+        recs_held = self.records()
+        self.assertEqual((recs_held[0]['state'], recs_held[0]['reason']), ('queued', 'source_unknown'))
+        self.assertEqual((self.wiki / 'concepts/alpha.md').read_text(encoding='utf-8'), live_before)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.job_blob('verify', recs_held[0]['jobId']).decode('utf-8'), data['pendingBytes'])
+        # Once source recovers, replacement resumes automatically with 1 paid call and exchanges card.
+        self.run_verify()
+        self.assertEqual(len(fake.calls), 1)
+        self.assertIn('Updated replacement summary.', (self.wiki / 'concepts/alpha.md').read_text(encoding='utf-8'))
+        self.assertEqual(self.status('alpha'), 'verified')
+        self.assertEqual((self.records()[0]['state'], self.records()[0]['reason']), ('done', 'verified'))
+
+        # Negative control: genuinely STALE (changed source) 1.x replacement is still discarded.
+        scratch2 = self.tmp / f'pending-replace-stale-{self.next()}'
+        scratch2.mkdir()
+        data2 = self.released('v1.1.0', 'tagged_v1_same_second_and_pending.py', 'pending_replace', scratch2)
+        self.use(Project(Path(data2['root']), 'project', []))
+        (self.root / 'docs/alpha.md').write_text('Source changed after 1.x compile.\n', encoding='utf-8')
+        self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
+        self.assertEqual(self.records(), [])
+
     def test_v1_already_marked_with_leftover_files_imports_missing_work_idempotently(self):
         self.v1_project('v1.1.0')
         # Simulate an older release that set migrated_from_v1_at without importing verify-queue.jsonl

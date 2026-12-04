@@ -171,13 +171,28 @@ class WikiLifecycle(FixtureCase):
         self.assertEqual(syncs, 0)
         self.assertEqual(compile_wakes, 1)
 
-    def test_card_without_source_revisions_is_retired(self):
+    def test_unproven_card_without_source_revisions_is_preserved(self):
+        from memvane.wiki.pipeline import api as pipeline
         card = self.card('legacy.md', provenance=False)
+        before = card.read_bytes()
+        # Even when a machine card has a positive card_image record, UNPROVEN lacks source-absence proof.
+        owned_text = before.decode('utf-8').replace('Legacy', 'Legacy Owned')
+        owned_card = self.wiki / 'concepts/legacy-owned.md'
+        outcome = pipeline.publish_card(
+            self.root, self.wiki, 'concepts/legacy-owned.md', owned_text, expected_target_sha=None)
+        self.assertEqual(outcome.state, 'published')
         result, syncs, _ = self.run_lifecycle()
-        self.assertFalse(card.exists())
-        self.assertEqual(result['retired'], 1)
-        self.assertEqual(syncs, 1)
-        self.assertEqual(len(self.archived()), 1)
+        self.assertTrue(card.exists())
+        self.assertEqual(card.read_bytes(), before)
+        self.assertTrue(owned_card.exists())
+        self.assertEqual(owned_card.read_text(encoding='utf-8'), owned_text)
+        self.assertEqual((result['retired'], result['undecidable'], syncs), (0, 2, 0))
+        self.assertEqual(self.archived(), [])
+        preview = lifecycle.dry_run(str(self.root))
+        self.assertEqual(preview['counts']['retire'], 0)
+        self.assertEqual(preview['counts']['undecidable'], 2)
+        self.assertEqual(preview['undecidableReasons'].get('unproven_no_source_absence_proof'), 2)
+        self.assertEqual((preview['guard']['wouldDelete'], preview['guard']['noSourceCards']), (0, 2))
 
     def test_unchanged_card_is_kept(self):
         self.source('same.md', b'stable')
@@ -236,8 +251,8 @@ class WikiLifecycle(FixtureCase):
         self.assertFalse(any(card.exists() for card in cards))
 
     def test_retire_cap_resumes_next_session(self):
-        # No-source cards count toward the guard, so the corpus stays at its floor.
-        cards = [self.card(f'u{i:02d}.md', provenance=False) for i in range(3)]
+        # 3 missing-source cards stay at the guard floor while exercising MAX_RETIRE_PER_RUN.
+        cards = [self.card(f'u{i:02d}.md', [self.revision(f'gone-{i:02d}.md', b'old')]) for i in range(3)]
         with patch.object(lifecycle, 'MAX_RETIRE_PER_RUN', 2):
             first, _, _ = self.run_lifecycle()
             self.assertEqual(first['retired'], 2)
@@ -292,34 +307,49 @@ class WikiLifecycle(FixtureCase):
         self.assertEqual([path.read_bytes() for path in self.archived()], [old])
         self.assertIn('RETIRE legacy_source_missing', self.log.read_text())
 
-    def test_both_legacy_retirements_count_unlink_on_directory_fsync_failure(self):
+    def test_legacy_missing_unconfirmed_dir_fsync_recovers_while_unproven_is_preserved(self):
+        from memvane.wiki.lifecycle import prune_unlink
         missing = self.card('missing-legacy.md', provenance=False,
                             sources=[('docs/gone.md', 'proj-docs')])
         unproven = self.card('unproven.md', provenance=False)
-        old = [card.read_bytes() for card in (missing, unproven)]
+        old_missing = missing.read_bytes()
+        old_unproven = unproven.read_bytes()
         parent_inode = missing.parent.stat().st_ino
         fsync = os.fsync
         failed = set()
 
         def sync(fd):
             if os.fstat(fd).st_ino == parent_inode:
-                for card in (missing, unproven):
-                    if not card.exists() and card not in failed:
-                        failed.add(card)
-                        raise OSError(errno.EIO, 'after lifecycle unlink')
+                if not missing.exists() and missing not in failed:
+                    failed.add(missing)
+                    raise OSError(errno.EIO, 'after lifecycle unlink')
             return fsync(fd)
 
         with patch.object(os, 'fsync', sync):
             result, syncs, compile_wakes = self.run_lifecycle()
-        self.assertEqual(failed, {missing, unproven})
-        self.assertEqual((result['retired'], syncs, compile_wakes), (2, 1, 0))
-        self.assertCountEqual([p.read_bytes() for p in self.archived()], old)
+        self.assertEqual(failed, {missing})
+        self.assertFalse(missing.exists())
+        self.assertTrue(unproven.exists())
+        self.assertEqual(unproven.read_bytes(), old_unproven)
+        self.assertEqual((result['retired'], result['undecidable'], syncs, compile_wakes), (1, 1, 1, 0))
+        self.assertEqual([p.read_bytes() for p in self.archived()], [old_missing])
         log = self.log.read_text()
         self.assertIn(f'RETIRE legacy_source_missing {missing.relative_to(self.root)} '
                       '(docs/gone.md): retired_unconfirmed', log)
-        self.assertIn(f'RETIRE no_source_revisions {unproven.relative_to(self.root)}: retired_unconfirmed', log)
+        self.assertIn(f'KEEP unproven {unproven.relative_to(self.root)}', log)
+        # Before directory fsync confirmation recovers, receipt is unconfirmed (not in retiredCount).
+        self.assertTrue(prune_unlink.has_pending_retire_intents(self.root))
+        self.assertEqual(prune_unlink.retirement_counts(self.root),
+                         {'retiredCount': 0, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 1})
+        # Next run confirms dir durability, promotes receipt, clears intent, and requests sync once.
         next_run, syncs, _ = self.run_lifecycle()
-        self.assertEqual((next_run['retired'], syncs), (0, 0))
+        self.assertEqual((next_run['retired'], syncs), (0, 1))
+        self.assertFalse(prune_unlink.has_pending_retire_intents(self.root))
+        self.assertEqual(prune_unlink.retirement_counts(self.root),
+                         {'retiredCount': 1, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 0})
+        # Steady state: no further retirements or sync wakes.
+        settled, syncs, _ = self.run_lifecycle()
+        self.assertEqual((settled['retired'], syncs), (0, 0))
 
     def test_legacy_card_with_partly_missing_sources_is_kept(self):
         self.source('live.md', b'live')
@@ -331,14 +361,14 @@ class WikiLifecycle(FixtureCase):
         self.assertEqual((result['retired'], result['backfilled'], result['undecidable']), (0, 0, 1))
         self.assertIn('legacy_partial_missing', self.log.read_text())
 
-    def test_session_only_card_survives_while_empty_legacy_card_retires(self):
+    def test_session_only_and_empty_unproven_legacy_cards_both_survive(self):
         empty = self.card('empty.md', provenance=False, sources=[])
         session = self.card('session.md', provenance=False,
                             sources=['{kind: "session", path: "", collection: ""}'])
         result, _, _ = self.run_lifecycle()
-        self.assertFalse(empty.exists())
+        self.assertTrue(empty.exists())
         self.assertTrue(session.exists())
-        self.assertEqual(result['retired'], 1)
+        self.assertEqual((result['retired'], result['undecidable']), (0, 1))
 
     def test_session_cards_do_not_block_regeneration_or_real_deletion(self):
         self.source('changed.md', b'before')
@@ -410,15 +440,15 @@ class WikiLifecycle(FixtureCase):
         self.assertEqual((result['retired'], result['undecidable']), (1, 1))
         self.assertIn('source_foreign_collection', self.log.read_text())
 
-    def test_guard_excludes_no_source_retirements(self):
+    def test_unproven_legacy_cards_are_preserved_and_excluded_from_would_delete(self):
         self.source('keep.md', b'k')
         self.card('keep.md', [self.revision('keep.md')])
         cards = [self.card(f'n{i}.md', provenance=False) for i in range(4)]
         result, syncs, _ = self.run_lifecycle()
-        self.assertTrue(all(not card.exists() for card in cards))
+        self.assertTrue(all(card.exists() for card in cards))
         self.assertIsNone(result['guard'])
-        self.assertEqual(result['retired'], 4)
-        self.assertGreaterEqual(syncs, 1)
+        self.assertEqual((result['retired'], result['undecidable'], syncs), (0, 4, 0))
+        self.assertEqual(self.archived(), [])
 
     def test_guard_does_not_count_backfillable_legacy_cards(self):
         for i in range(6):
@@ -493,15 +523,18 @@ class WikiLifecycle(FixtureCase):
         self.assertEqual(tree(), before)
         self.assertFalse(self.log.exists())
         self.assertEqual(report['counts'], {'keep': 1, 'changed': 1, 'backfill': 1, 'missing': 1,
-                                            'legacyMissing': 1, 'retire': 1, 'undecidable': 1,
+                                            'legacyMissing': 1, 'retire': 0, 'undecidable': 2,
                                             'manual': 1})
-        self.assertEqual(report['undecidableReasons'], {'source_foreign_collection': 1})
+        self.assertEqual(report['undecidableReasons'], {
+            'source_foreign_collection': 1,
+            'unproven_no_source_absence_proof': 1,
+        })
         self.assertEqual(report['guard'], {'wouldDelete': 2, 'decidedCards': 5, 'missingCards': 1,
                                            'legacyMissingCards': 1, 'unverifiableCards': 0,
                                            'noSourceCards': 1, 'tripped': False})
 
     def test_window_rotates_across_sessions(self):
-        cards = [self.card(f'w{i}.md', provenance=False) for i in range(3)]
+        cards = [self.card(f'w{i}.md', [self.revision(f'gone-w{i}.md', b'old')]) for i in range(3)]
         with patch.dict(os.environ, {'QMD_SOURCE_SCAN_MAX': '2'}):
             first, _, _ = self.run_lifecycle()
             self.assertEqual((first['examined'], first['retired']), (2, 2))
@@ -633,7 +666,7 @@ class WikiLifecycle(FixtureCase):
         self.assertEqual(result['retired'], 0)
 
     def test_legacy_route_and_kill_switch_do_not_act(self):
-        card = self.card('legacy.md', provenance=False)
+        card = self.card('legacy.md', [self.revision('gone-legacy.md', b'old')])
         result, syncs, _ = self.run_lifecycle(selected=None)
         self.assertTrue(card.exists())
         self.assertEqual((result['route'], result['ineligibleMeasured'], syncs),

@@ -167,6 +167,8 @@ def drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadlin
         else:
             scan.log(f"DEFER: duplicate resolution ({result.get('reason', 'write_failed')})")
             retry = max(retry, 60)
+            if delay:
+                break
     return retry
 
 
@@ -340,6 +342,18 @@ def _can_judge_pair(pages, snapshots, max_chars: int) -> bool:
                     for snapshot in snapshots.values()))
 
 
+def _hold_unpersisted_verdict(root: Path, options: dict, result: dict, *, paid: bool) -> int:
+    """Apply the existing ``dedup_judge`` cooldown when a paid verdict failed to persist."""
+    if not (paid and isinstance(result, dict) and result.get('checkpointSaved') is False):
+        return 0
+    seconds = max(30, _positive_int(options.get('cooldownSeconds'), judge.DEFAULT_COOLDOWN_SECONDS))
+    # 1번 기준: 판정 영수증 저장 전 중단 시 기존 전역 식힘 계약으로 동일 쌍의 무조건 재호출을 막는다.
+    cooled = judge.set_cooldown(root, seconds)
+    suffix = '' if cooled else ' (cooldownWriteFailed=true)'
+    scan.log(f"DEFER: dedup checkpoint write failed; holding judge {seconds}s{suffix}")
+    return seconds
+
+
 def _judge_and_resolve(root, wiki, folder, bound, compile_cfg, entry, pair, snapshots,
                        evidence, pair_key, base_payload, available, deadline):
     options = judge.judge_cfg_of(compile_cfg)
@@ -369,7 +383,7 @@ def _judge_and_resolve(root, wiki, folder, bound, compile_cfg, entry, pair, snap
     }
     result = resolver.resolve_entry(root, wiki, folder, entry, action, loser,
                                     laya_bound=bound, reviewed=snapshots, review_meta=meta)
-    return int(can_judge), 0, result
+    return int(can_judge), _hold_unpersisted_verdict(root, options, result, paid=can_judge), result
 
 
 def judge_with_cli(root, compile_cfg, pages, available, deadline):

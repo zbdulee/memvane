@@ -176,7 +176,26 @@ def _wiki_dir(root: Path, config: dict) -> Path:
     return (root / config.get('wikiPath', settings_types.WIKI_REL)).resolve()
 
 
-def _card_at(root: Path, wiki: Path, rel) -> tuple[bytes, str] | None:
+def _read_regular_file(path: Path, *, raise_transient: bool = False) -> tuple[bytes, str] | None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP or not raise_transient:
+            return None
+        raise
+    with os.fdopen(fd, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        data = stream.read()
+    try:
+        return data, data.decode('utf-8')
+    except UnicodeDecodeError:
+        return None
+
+
+def _card_at(root: Path, wiki: Path, rel, *, raise_transient: bool = False) -> tuple[bytes, str] | None:
     """The bytes and text of a visible card at project-relative ``rel``, or None."""
     if not isinstance(rel, str) or not rel or '\\' in rel or rel.startswith('/'):
         return None
@@ -190,14 +209,9 @@ def _card_at(root: Path, wiki: Path, rel) -> tuple[bytes, str] | None:
         inside = live.relative_to(wiki)
         if any(part.startswith('.') for part in inside.parts):
             return None
-        fd = os.open(live, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, 'rb') as stream:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return None
-            data = stream.read()
-        return data, data.decode('utf-8')
     except (OSError, ValueError):
         return None
+    return _read_regular_file(live, raise_transient=raise_transient)
 
 
 def _machine_generated(text: str) -> tuple[list, str] | None:
@@ -216,6 +230,30 @@ def _fresh(root: Path, config: dict, revisions: list) -> bool:
     state = yaml_scalars.check_card(
         {'sourceRevisions': revisions}, Path(root).resolve(), yaml_scalars.allow_roots_of(config))
     return state.get('state') == wiki_markers.FRESH
+
+
+_PERMANENT_SOURCE_UNKNOWN_REASONS = frozenset({
+    'invalid_card', 'missing_source_revisions', 'invalid_source_revision',
+    'outside_root', 'too_long',
+})
+
+
+def _v1_source_hold(root: Path, config: dict, revisions: list) -> tuple[bool, str | None]:
+    """Separate image proof from source freshness during 1.x migration.
+
+    ``FRESH`` is ready to verify/publish; ``STALE`` (proven missing/changed) drops the
+    obsolete row; transient ``UNKNOWN`` (e.g. ``source_snapshot_failed``) preserves the
+    queued row and pending replacement image under ``source_unknown`` so verification
+    resumes automatically when the source becomes readable again.
+    """
+    state = yaml_scalars.check_card(
+        {'sourceRevisions': revisions}, Path(root).resolve(), yaml_scalars.allow_roots_of(config))
+    if state.get('state') == wiki_markers.FRESH:
+        return True, None
+    if (state.get('state') == wiki_markers.UNKNOWN
+            and state.get('reason') not in _PERMANENT_SOURCE_UNKNOWN_REASONS):
+        return True, 'source_unknown'
+    return False, None
 
 
 def _verify_cli() -> str:
@@ -279,21 +317,9 @@ def _pending_card_at(root: Path, wiki: Path, target_rel: str, pending_rel) -> tu
     try:
         if pending.is_symlink() or pending.parent.resolve() != pending.parent or not pending.parent.is_relative_to(wiki):
             return None
-        fd = os.open(pending, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except FileNotFoundError:
+    except (OSError, ValueError):
         return None
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
-            return None
-        raise
-    with os.fdopen(fd, 'rb') as stream:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None
-        data = stream.read()
-    try:
-        return data, data.decode('utf-8')
-    except UnicodeDecodeError:
-        return None
+    return _read_regular_file(pending, raise_transient=True)
 
 
 def _convert_v1_replace(root: Path, wiki: Path, config: dict, row: dict, reason_for) -> dict | None:
@@ -301,33 +327,41 @@ def _convert_v1_replace(root: Path, wiki: Path, config: dict, row: dict, reason_
     expected = row.get('expectedTargetHash')
     if not isinstance(target, str) or not isinstance(expected, str) or len(expected) != 64:
         return None
-    live_card = _card_at(root, wiki, target)
+    live_card = _card_at(root, wiki, target, raise_transient=True)
     if live_card is None or hashlib.sha256(live_card[0]).hexdigest() != expected:
         return None
     pending = _pending_card_at(root, wiki, target, row.get('pendingPath'))
     if pending is None:
         return None
     pending_data, pending_text = pending
-    if not candidate_matches_job(pending_text, row) or not _fresh(root, config, job_revisions(row)):
+    if not candidate_matches_job(pending_text, row):
+        return None
+    keep, source_hold = _v1_source_hold(root, config, job_revisions(row))
+    if not keep:
         return None
     payload = {k: v for k, v in row.items() if k != 'pendingPath'}
     payload['kind'] = 'replace'
     payload['expectedTargetHash'] = expected
-    return {'_v1Import': True, 'payload': payload, 'pendingBlob': pending_data, 'reason': reason_for(row.get('engine'))}
+    return {'_v1Import': True, 'payload': payload, 'pendingBlob': pending_data,
+            'reason': source_hold or reason_for(row.get('engine'))}
 
 
 def _convert_v1_review(root: Path, wiki: Path, config: dict, row: dict, reason_for) -> dict | None:
     target = row.get('targetPath')
-    card = _card_at(root, wiki, target)
+    card = _card_at(root, wiki, target, raise_transient=True)
     if card is None:
         return None
     data, text = card
     sha = hashlib.sha256(data).hexdigest()
     if (row.get('expectedTargetHash') not in (None, sha) or _machine_generated(text) is None
-            or not candidate_matches_job(text, row) or not _fresh(root, config, job_revisions(row))):
+            or not candidate_matches_job(text, row)):
+        return None
+    keep, source_hold = _v1_source_hold(root, config, job_revisions(row))
+    if not keep:
         return None
     payload = {**row, 'kind': 'review', 'expectedTargetHash': sha}
-    return {'_v1Import': True, 'payload': payload, 'pendingBlob': None, 'reason': reason_for(row.get('engine'))}
+    return {'_v1Import': True, 'payload': payload, 'pendingBlob': None,
+            'reason': source_hold or reason_for(row.get('engine'))}
 
 
 def v1_reviews(root: Path, config: dict):

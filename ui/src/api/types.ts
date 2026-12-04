@@ -443,6 +443,7 @@ export interface WikiGeneratedSummary {
   queuedJobs?: number;
   runningJobs?: number;
   deferredJobs?: number;
+  publishHeld?: number;
   verdictFailed?: number;
   verdictInconclusive?: number;
   verdictPassedMismatch?: number;

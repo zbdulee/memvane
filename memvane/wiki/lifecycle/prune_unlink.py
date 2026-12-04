@@ -204,12 +204,17 @@ def _write_meta_dict(store, key: str, value: dict) -> None:
     store.meta_set(key, json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')))
 
 
+def _receipt_confirmed(record) -> bool:
+    """True for confirmed retirement receipts (pre-state records default to confirmed)."""
+    return isinstance(record, dict) and record.get('state', 'confirmed') == 'confirmed'
+
+
 def record_archive_aborted(root: Path, digest: str, target_rel: str, reason: str) -> None:
     """Mark an archive-only/rolled-back digest so it is never counted as a completed retirement."""
     try:
         with pipeline.open_pipeline(root) as store:
             receipts = _read_meta_dict(store, RETIRE_RECEIPTS_KEY)
-            if digest in receipts:
+            if _receipt_confirmed(receipts.get(digest)):
                 return
             aborted = _read_meta_dict(store, RETIRE_ABORTED_KEY)
             aborted[digest] = {'path': target_rel, 'reason': reason, 'at': time.time_ns()}
@@ -229,8 +234,8 @@ def _save_retire_intent(root: Path, intent: dict) -> bool:
         return False
 
 
-def _commit_retire_receipt(root: Path, intent: dict) -> bool:
-    """Persist the completed retirement receipt before removing the detached temp file."""
+def _commit_retire_receipt(root: Path, intent: dict, *, confirmed: bool = False) -> bool:
+    """Persist an unconfirmed retirement receipt before removing the detached temp file."""
     try:
         with pipeline.open_pipeline(root) as store:
             receipts = _read_meta_dict(store, RETIRE_RECEIPTS_KEY)
@@ -238,6 +243,7 @@ def _commit_retire_receipt(root: Path, intent: dict) -> bool:
                 'path': intent['targetPath'], 'cardSha': intent['cardSha'],
                 'proofHash': intent['proofHash'], 'reason': intent['reason'],
                 'retiredAt': time.time_ns(),
+                'state': 'confirmed' if confirmed else 'unconfirmed',
             }
             _write_meta_dict(store, RETIRE_RECEIPTS_KEY, receipts)
             intents = _read_meta_dict(store, RETIRE_INTENTS_KEY)
@@ -250,6 +256,50 @@ def _commit_retire_receipt(root: Path, intent: dict) -> bool:
         return True
     except (OSError, ValueError, sqlite3.Error):
         return False
+
+
+def _confirm_retire_receipt(root: Path, intent: dict) -> bool:
+    """Promote an unconfirmed receipt to confirmed and clear its intent after dir fsync."""
+    digest = intent['archiveDigest']
+    try:
+        with pipeline.open_pipeline(root) as store:
+            receipts = _read_meta_dict(store, RETIRE_RECEIPTS_KEY)
+            existing = receipts.get(digest)
+            base = existing if isinstance(existing, dict) else {
+                'path': intent['targetPath'], 'cardSha': intent['cardSha'],
+                'proofHash': intent['proofHash'], 'reason': intent['reason'],
+                'retiredAt': time.time_ns(),
+            }
+            receipts[digest] = {**base, 'state': 'confirmed', 'confirmedAt': time.time_ns()}
+            _write_meta_dict(store, RETIRE_RECEIPTS_KEY, receipts)
+            intents = _read_meta_dict(store, RETIRE_INTENTS_KEY)
+            if intents.pop(intent['tempName'], None) is not None:
+                _write_meta_dict(store, RETIRE_INTENTS_KEY, intents)
+            aborted = _read_meta_dict(store, RETIRE_ABORTED_KEY)
+            if aborted.pop(digest, None) is not None:
+                _write_meta_dict(store, RETIRE_ABORTED_KEY, aborted)
+        return True
+    except (OSError, ValueError, sqlite3.Error):
+        return False
+
+
+def _abort_unconfirmed_receipt(root: Path, intent: dict, reason: str) -> None:
+    """Drop an unconfirmed receipt when recovery sees the active card still intact."""
+    digest = intent['archiveDigest']
+    try:
+        with pipeline.open_pipeline(root) as store:
+            receipts = _read_meta_dict(store, RETIRE_RECEIPTS_KEY)
+            if digest in receipts and not _receipt_confirmed(receipts[digest]):
+                receipts.pop(digest, None)
+                _write_meta_dict(store, RETIRE_RECEIPTS_KEY, receipts)
+            aborted = _read_meta_dict(store, RETIRE_ABORTED_KEY)
+            aborted[digest] = {'path': intent['targetPath'], 'reason': reason, 'at': time.time_ns()}
+            _write_meta_dict(store, RETIRE_ABORTED_KEY, aborted)
+            intents = _read_meta_dict(store, RETIRE_INTENTS_KEY)
+            if intents.pop(intent['tempName'], None) is not None:
+                _write_meta_dict(store, RETIRE_INTENTS_KEY, intents)
+    except (OSError, ValueError, sqlite3.Error):
+        pass
 
 
 def _clear_retire_intent(root: Path, temp_name: str) -> None:
@@ -321,14 +371,17 @@ def _finalize_detached(root: Path, card: Path, temp: Path, intent: dict,
     except FileNotFoundError:
         pass
     except OSError:
+        # Leave intent and unconfirmed receipt so recover_retirements retries unlink & fsync.
         return 'retired_unconfirmed'
-    outcome = 'retired' if dir_synced else 'retired_unconfirmed'
     try:
         fsync_dir(card.parent)
     except OSError:
-        outcome = 'retired_unconfirmed'
-    _clear_retire_intent(root, intent['tempName'])
-    return outcome
+        # Leave intent and unconfirmed receipt so recover_retirements confirms dir durability.
+        return 'retired_unconfirmed'
+    if not dir_synced:
+        # Detach fsync did not complete; leave intent and unconfirmed receipt for recovery.
+        return 'retired_unconfirmed'
+    return 'retired' if _confirm_retire_receipt(root, intent) else 'retired_unconfirmed'
 
 
 def retire_detach_and_commit(root: Path, card: Path, data: bytes, inode: int, *,
@@ -396,6 +449,29 @@ def _valid_retire_intent(root: Path, wiki_root: Path, intent: dict) -> tuple[Pat
     return live, live.with_name(name)
 
 
+def _recover_committed_retirement(root: Path, wiki_root: Path, live: Path, temp: Path,
+                                  intent: dict, log) -> int:
+    if os.path.lexists(temp):
+        if not _matches_detached_sha(temp, intent['inode'], intent['cardSha']):
+            log('RETIRE detach_conflict: retained changed detached image')
+            _clear_retire_intent(root, intent['tempName'])
+            return 0
+        temp.unlink()
+        fsync_dir(temp.parent)
+    else:
+        state, active_bytes = _active_card_state(root, intent['targetPath'])
+        if (state == 'present' and active_bytes is not None
+                and hashlib.sha256(active_bytes).hexdigest() == intent['cardSha']):
+            _abort_unconfirmed_receipt(root, intent, 'live_card_still_present')
+            return 0
+        if state == 'unknown':
+            raise OSError('active_card_state_unknown')
+        fsync_dir(live.parent if live.parent.is_dir() else wiki_root)
+    if not _confirm_retire_receipt(root, intent):
+        raise OSError('confirm_receipt_failed')
+    return 1
+
+
 def _recover_one_retirement(root: Path, wiki_root: Path, intent: dict, receipts: dict, log) -> int:
     paths = _valid_retire_intent(root, wiki_root, intent)
     temp_name = intent.get('tempName', '')
@@ -412,14 +488,7 @@ def _recover_one_retirement(root: Path, wiki_root: Path, intent: dict, receipts:
             record_archive_aborted(root, digest, intent['targetPath'], 'recovered_rollback')
         _clear_retire_intent(root, temp_name)
         return 0
-    if os.path.lexists(temp):
-        if _matches_detached_sha(temp, intent['inode'], intent['cardSha']):
-            temp.unlink()
-            fsync_dir(temp.parent)
-        else:
-            log('RETIRE detach_conflict: retained changed detached image')
-    _clear_retire_intent(root, temp_name)
-    return 1
+    return _recover_committed_retirement(root, wiki_root, live, temp, intent, log)
 
 
 def has_pending_retire_intents(root: Path) -> bool:
@@ -610,7 +679,8 @@ def retirement_counts(main_root: Path | str, *, state_root: Path | str | None = 
     except (FileNotFoundError, OSError, ValueError, sqlite3.Error):
         pass
     archived = _scan_retired_markdown(root)
-    confirmed = set(receipts.keys())
+    confirmed = {key for key, record in receipts.items() if _receipt_confirmed(record)}
+    unconfirmed_receipts = set(receipts.keys()) - confirmed
     log_cache: list[set[str] | None] = [None]
 
     def retired_log() -> set[str]:
@@ -619,7 +689,7 @@ def retirement_counts(main_root: Path | str, *, state_root: Path | str | None = 
         return log_cache[0]
 
     for key, md_path in archived:
-        if key in confirmed or key in aborted:
+        if key in confirmed or key in unconfirmed_receipts or key in aborted:
             continue
         if _legacy_archive_proved(root, md_path, key, retired_log):
             confirmed.add(key)

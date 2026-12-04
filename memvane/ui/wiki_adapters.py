@@ -653,6 +653,10 @@ def _is_legacy_unverified(outcome):
     return bool(outcome and outcome.get('result') == 'legacy_history_unverified')
 
 
+def _is_publish_held(outcome):
+    return bool(outcome and outcome.get('result') == 'publish_held')
+
+
 def _generated_bucket(meta, outcome):
     if meta['status'] != 'generated':
         return None
@@ -677,6 +681,7 @@ def _empty_generated_summary():
         'total': 0, 'reverifyEligible': 0, 'recompileEligible': 0,
         'openJobs': 0, 'sourceDeleted': 0, 'unactionable': 0,
         'queuedJobs': 0, 'runningJobs': 0, 'deferredJobs': 0,
+        'publishHeld': 0,
         'verdictFailed': 0, 'verdictInconclusive': 0, 'verdictPassedMismatch': 0,
         'haltedJobs': 0, 'legacyUnverified': 0,
         'awaitingQueue': 0, 'staleSourceChanged': 0, 'skippedHidden': 0,
@@ -698,6 +703,8 @@ def _open_detail_key(outcome):
 def _closed_detail_key(meta, outcome):
     verdict = outcome.get('verdict') if outcome else None
     result = outcome.get('result') if outcome else None
+    if _is_publish_held(outcome):
+        return 'publishHeld'
     if verdict in _VERDICT_KEYS:
         return _VERDICT_KEYS[verdict]
     if result == 'verified':

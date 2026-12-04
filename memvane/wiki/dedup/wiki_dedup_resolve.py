@@ -196,8 +196,9 @@ def _publish_keeper(root: Path, wiki_root: Path, keeper: Path, raw: bytes, rewri
     from memvane.wiki.pipeline import api as pipeline
     planned_sha = hashlib.sha256(rewritten.encode('utf-8')).hexdigest()
     tx_id = uuid.uuid4().hex
-    if on_before_publish is not None:
-        on_before_publish(planned_sha, tx_id)
+    if on_before_publish is not None and on_before_publish(planned_sha, tx_id) is False:
+        # 1번 기준: 게시 준비 체크포인트 저장 실패 시 publish_card 호출 전에 멈춘다.
+        return 'checkpoint_write_failed'
     try:
         outcome = pipeline.publish_card(
             root, wiki_root, keeper.relative_to(wiki_root), rewritten,
@@ -207,8 +208,9 @@ def _publish_keeper(root: Path, wiki_root: Path, keeper: Path, raw: bytes, rewri
     except (OSError, ValueError, sqlite3.Error):
         # 1번 기준: 이름표를 옮기지 못하면 loser를 지우지 않는다(원장 busy 포함).
         return 'label_transfer_failed'
-    if on_publish_outcome is not None:
-        on_publish_outcome(outcome, planned_sha)
+    if on_publish_outcome is not None and on_publish_outcome(outcome, planned_sha) is False:
+        # 1번 기준: 게시 완료 체크포인트 저장 실패 시 loser 정리 전에 멈춘다.
+        return 'checkpoint_write_failed'
     return None if outcome.state == 'published' else 'label_transfer_failed'
 
 
@@ -265,8 +267,8 @@ def transfer_labels(root: Path, wiki_root: Path, keeper_rel: str, loser: Path, l
         kept = [entry for entry in sources_a if entry != UNKNOWN_SOURCE]
         blocks['sources'] = kept + added
     if not blocks and not folded_body:
-        if on_publish_outcome is not None:
-            on_publish_outcome(None, hashlib.sha256(raw).hexdigest())
+        if on_publish_outcome is not None and on_publish_outcome(None, hashlib.sha256(raw).hexdigest()) is False:
+            return 'checkpoint_write_failed'
         return None
     rewritten, render_error = render_keeper(text, keeper, blocks, folded_body, expected_text is not None)
     if rewritten is None or not parse_frontmatter(rewritten)[1]:
@@ -414,9 +416,10 @@ def _skip_entry_locked(root: Path, wiki_root: Path, compile_dir: Path, entry: di
     pair_key = meta.get("pairKey") or "\n".join(sorted(pair))
     verdict = meta.get("verdict")
     reason = meta.get("reason")
+    cp_saved = True
     if not (isinstance(checkpoint, dict) and checkpoint.get("fromSuppression")):
         state = _review_state("verdict_recorded", verdict, "skip", evidence, route_scope, reason=reason)
-        save_review_checkpoint(root, pair_key, meta.get("basePayload"), state)
+        cp_saved = save_review_checkpoint(root, pair_key, meta.get("basePayload"), state)
     existing = dedup_scan.dedup_suppression(root, pair_key)
     if suppression_matches(existing, pair, evidence, route_scope):
         recorded = True
@@ -424,7 +427,11 @@ def _skip_entry_locked(root: Path, wiki_root: Path, compile_dir: Path, entry: di
         recorded = record_skip(root, wiki_root, compile_dir, entry, reviewed=reviewed,
                                evidence=evidence, route_scope=route_scope,
                                verdict=verdict, reason=reason)
-    return {"action": "skipped", "recorded": recorded, "_syncAfterMutation": False}
+    if not recorded and not cp_saved:
+        return {"action": "rejected", "reason": "checkpoint_write_failed",
+                "recorded": False, "checkpointSaved": False}
+    return {"action": "skipped", "recorded": recorded, "checkpointSaved": cp_saved or recorded,
+            "_syncAfterMutation": False}
 
 
 def _kept_separate_locked(root: Path, wiki_root: Path, compile_dir: Path, entry: dict,
@@ -436,11 +443,15 @@ def _kept_separate_locked(root: Path, wiki_root: Path, compile_dir: Path, entry:
     verdict = meta.get("verdict") or "conflict"
     reason = meta.get("reason") or "merge_conflict"
     state = _review_state("kept_separate", verdict, "kept_separate", evidence, route_scope, reason=reason)
-    save_review_checkpoint(root, pair_key, meta.get("basePayload"), state)
+    cp_saved = save_review_checkpoint(root, pair_key, meta.get("basePayload"), state)
     recorded = record_skip(root, wiki_root, compile_dir, entry, reviewed=reviewed,
                            evidence=evidence, route_scope=route_scope,
                            verdict=verdict, reason=reason)
-    return {"action": "kept_separate", "reason": reason, "recorded": recorded}
+    if not recorded and not cp_saved:
+        return {"action": "rejected", "reason": "checkpoint_write_failed",
+                "recorded": False, "checkpointSaved": False}
+    return {"action": "kept_separate", "reason": reason, "recorded": recorded,
+            "checkpointSaved": cp_saved or recorded}
 
 
 def _resolve_entry_locked(root: Path, wiki_root: Path, compile_dir: Path, entry: dict, action: str,
@@ -479,11 +490,15 @@ def _record_merge_kept_separate(root, wiki_root, compile_dir, entry, reviewed, e
     pair_key = meta.get("pairKey") or "\n".join(sorted((entry["pageA"], entry["pageB"])))
     state = _review_state("kept_separate", "duplicate", "kept_separate", evidence,
                           route_scope, reason=reason)
-    save_review_checkpoint(root, pair_key, meta.get("basePayload"), state)
+    cp_saved = save_review_checkpoint(root, pair_key, meta.get("basePayload"), state)
     recorded = record_skip(root, wiki_root, compile_dir, entry, reviewed=reviewed,
                            evidence=evidence, route_scope=route_scope,
                            verdict="duplicate", reason=reason)
-    return {"action": "kept_separate", "reason": reason, "recorded": recorded, **(extra or {})}
+    if not recorded and not cp_saved:
+        return {"action": "rejected", "reason": "checkpoint_write_failed",
+                "recorded": False, "checkpointSaved": False}
+    return {"action": "kept_separate", "reason": reason, "recorded": recorded,
+            "checkpointSaved": cp_saved or recorded, **(extra or {})}
 
 
 def _resume_keeper_matches(checkpoint: dict, keeper_ev: dict) -> bool:
@@ -526,7 +541,9 @@ def _resume_merge_after_publish(root, wiki_root, compile_dir, entry, delete_rel,
         "recordedAt": now_iso(),
     }
     if checkpoint.get("stage") != "keeper_published":
-        save_review_checkpoint(root, pair_key, review_meta.get("basePayload"), promoted)
+        # 1번 기준: keeper_published 승격 저장 실패 시 loser 정리 전에 멈춘다.
+        if not save_review_checkpoint(root, pair_key, review_meta.get("basePayload"), promoted):
+            return {"action": "rejected", "reason": "checkpoint_write_failed", "checkpointSaved": True}
     return remove_duplicate(root, wiki_root, compile_dir, entry, delete_rel, target, paired_with,
                             reviewed[delete_rel][1], laya_bound, reviewed,
                             review_meta=review_meta, checkpoint=promoted)
@@ -553,7 +570,9 @@ def _merge_reviewed_locked(root, wiki_root, compile_dir, entry, delete_rel, targ
     base_payload = meta.get("basePayload")
     state = _review_state("verdict_recorded", "duplicate", "merge", evidence, route_scope,
                           keeper=paired_with, loser=delete_rel)
-    save_review_checkpoint(root, pair_key, base_payload, state)
+    # 1번 기준: 최초 판정 영수증 저장 실패 시 게시·정리 전에 멈춘다.
+    if not save_review_checkpoint(root, pair_key, base_payload, state):
+        return {"action": "rejected", "reason": "checkpoint_write_failed", "checkpointSaved": False}
     expected_text, folded = fold_duplicate(reviewed, paired_with, delete_rel)
     if would_lose_verified_card(root, laya_bound, expected_text, reviewed[delete_rel][1], folded):
         return _record_merge_kept_separate(root, wiki_root, compile_dir, entry, reviewed,
@@ -575,6 +594,26 @@ def _merge_reviewed_locked(root, wiki_root, compile_dir, entry, delete_rel, targ
                                         meta, state, expected_text, folded)
 
 
+def _published_state(wiki_root, paired_with, delete_rel, evidence, route_scope,
+                     outcome, planned_sha: str) -> dict:
+    if outcome is None:
+        return _review_state(
+            "keeper_published", "duplicate", "merge", evidence, route_scope,
+            keeper=paired_with, loser=delete_rel, planned_sha=planned_sha,
+            published_sha=evidence[paired_with]["rawSha256"],
+            published_inode=evidence[paired_with]["inode"], keeper_written=False,
+        )
+    snap = card_snapshot(wiki_root, paired_with)
+    pub_ino = snap[0] if snap is not None else None
+    pub_sha = hashlib.sha256(snap[1].encode("utf-8")).hexdigest() if snap is not None else planned_sha
+    return _review_state(
+        "keeper_published", "duplicate", "merge", evidence, route_scope,
+        keeper=paired_with, loser=delete_rel, planned_sha=planned_sha,
+        publish_tx_id=outcome.tx_id, published_sha=pub_sha,
+        published_inode=pub_ino, keeper_written=True,
+    )
+
+
 def _publish_and_remove_reviewed(root, wiki_root, compile_dir, entry, delete_rel, target, paired_with,
                                  laya_bound, reviewed, evidence, route_scope, meta, initial_state,
                                  expected_text, folded) -> dict:
@@ -582,39 +621,31 @@ def _publish_and_remove_reviewed(root, wiki_root, compile_dir, entry, delete_rel
     base_payload = meta.get("basePayload")
     holder = {"state": initial_state}
 
-    def on_before_publish(planned_sha: str, tx_id: str) -> None:
-        holder["state"] = _review_state(
+    def on_before_publish(planned_sha: str, tx_id: str) -> bool:
+        next_state = _review_state(
             "keeper_publishing", "duplicate", "merge", evidence, route_scope,
             keeper=paired_with, loser=delete_rel, planned_sha=planned_sha,
             publish_tx_id=tx_id, keeper_written=True,
         )
-        save_review_checkpoint(root, pair_key, base_payload, holder["state"])
+        # 1번 기준: 게시 준비 체크포인트 저장 실패 시 publish_card 호출 전에 멈춘다.
+        if not save_review_checkpoint(root, pair_key, base_payload, next_state):
+            return False
+        holder["state"] = next_state
+        return True
 
-    def on_publish_outcome(outcome, planned_sha: str) -> None:
-        if outcome is None:
-            holder["state"] = _review_state(
-                "keeper_published", "duplicate", "merge", evidence, route_scope,
-                keeper=paired_with, loser=delete_rel, planned_sha=planned_sha,
-                published_sha=evidence[paired_with]["rawSha256"],
-                published_inode=evidence[paired_with]["inode"], keeper_written=False,
-            )
-            save_review_checkpoint(root, pair_key, base_payload, holder["state"])
-            return
-        if outcome.state == "published":
-            snap = card_snapshot(wiki_root, paired_with)
-            pub_ino = snap[0] if snap is not None else None
-            pub_sha = hashlib.sha256(snap[1].encode("utf-8")).hexdigest() if snap is not None else planned_sha
-            holder["state"] = _review_state(
-                "keeper_published", "duplicate", "merge", evidence, route_scope,
-                keeper=paired_with, loser=delete_rel, planned_sha=planned_sha,
-                publish_tx_id=outcome.tx_id, published_sha=pub_sha,
-                published_inode=pub_ino, keeper_written=True,
-            )
-            save_review_checkpoint(root, pair_key, base_payload, holder["state"])
-            return
+    def on_publish_outcome(outcome, planned_sha: str) -> bool:
+        if outcome is None or outcome.state == "published":
+            next_state = _published_state(
+                wiki_root, paired_with, delete_rel, evidence, route_scope, outcome, planned_sha)
+            # 1번 기준: 게시 완료 체크포인트 저장 실패 시 loser 정리 전에 멈춘다.
+            if not save_review_checkpoint(root, pair_key, base_payload, next_state):
+                return False
+            holder["state"] = next_state
+            return True
         if outcome.state in ("conflict_user_edited", "aborted"):
-            holder["state"] = initial_state
-            save_review_checkpoint(root, pair_key, base_payload, initial_state)
+            if save_review_checkpoint(root, pair_key, base_payload, initial_state):
+                holder["state"] = initial_state
+        return True
 
     content = reviewed[delete_rel][1]
     refusal = transfer_labels(root, wiki_root, paired_with, target, content,
@@ -625,8 +656,8 @@ def _publish_and_remove_reviewed(root, wiki_root, compile_dir, entry, delete_rel
         return _record_merge_kept_separate(root, wiki_root, compile_dir, entry, reviewed,
                                            evidence, route_scope, meta, refusal)
     if refusal is not None:
-        # 1번 기준: 이름표가 옮겨지지 않으면 지운 카드의 원문이 새 카드를 다시 만든다.
-        return {"action": "rejected", "reason": refusal, "kept": delete_rel}
+        # 1번 기준: 이름표가 옮겨지지 않거나 체크포인트가 저장되지 않으면 loser를 지우지 않는다.
+        return {"action": "rejected", "reason": refusal, "kept": delete_rel, "checkpointSaved": True}
     return remove_duplicate(root, wiki_root, compile_dir, entry, delete_rel, target, paired_with,
                             content, laya_bound, reviewed, review_meta=meta, checkpoint=holder["state"])
 

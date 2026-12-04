@@ -129,7 +129,7 @@ LEGACY_MISSING = "legacy_missing"
 HELD = "held"
 # 가드 분모(판정이 끝난 카드)와 분자(이번 run이 지울 카드).
 DECIDED = (KEEP, MISSING, BACKFILL, LEGACY_MISSING, UNVERIFIABLE, HELD)
-DELETING = (MISSING, LEGACY_MISSING, UNPROVEN, UNVERIFIABLE)
+DELETING = (MISSING, LEGACY_MISSING, UNVERIFIABLE)
 
 
 def log_path() -> Path:
@@ -277,6 +277,7 @@ def inspect_legacy(info: dict, block: str, root: Path, allow_roots: list[Path],
             # Their lifetime cannot be decided by file disappearance.
             return None
         info["state"] = UNPROVEN
+        info["reason"] = "unproven_no_source_absence_proof"
         return info
     info["legacy"] = True
     for source in files:
@@ -580,7 +581,7 @@ def hold_unproved_ownership(infos: dict, wiki_root: Path, image_matches, *,
                             strict_image_matches=None) -> None:
     """Keep possible retirement candidates whose current image lacks writer proof."""
     for rel, info in infos.items():
-        if info is None or info["state"] not in (MISSING, LEGACY_MISSING, UNPROVEN, UNVERIFIABLE):
+        if info is None or info["state"] not in (MISSING, LEGACY_MISSING, UNVERIFIABLE):
             continue
         checker = strict_image_matches if (info["state"] == UNVERIFIABLE and strict_image_matches is not None) else image_matches
         if not checker(wiki_root / rel, info["text"]):
@@ -850,10 +851,10 @@ def _apply_window(root, wiki_root, selected, config, window, infos, lineage, all
                 stop_reason = "route_changed"
                 break
         elif kind == UNPROVEN:
-            retire_budget -= 1
-            outcome = wiki_source_retire.retire_card(
-                root, wiki_root, selected, card, info["text"], "lifecycle:no_source_revisions")
-            log(f"RETIRE no_source_revisions {target}: {outcome}")
+            # UNPROVEN has no declared file source, so neither source absence nor machine
+            # retirement eligibility can be proved; preserve the active card.
+            result["undecidable"] += 1
+            log(f"KEEP unproven {target}: {info.get('reason') or 'unproven_no_source_absence_proof'}")
         elif kind == MISSING:
             retire_budget -= 1
             for revision in info["missing"]:

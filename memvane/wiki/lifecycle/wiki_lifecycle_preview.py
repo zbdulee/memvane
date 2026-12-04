@@ -77,7 +77,7 @@ def dry_run(cwd: str, *, now=None) -> dict:
     counts = report["counts"]
     reasons = report["undecidableReasons"]
     names = {lifecycle.KEEP: "keep", lifecycle.BACKFILL: "backfill", lifecycle.MISSING: "missing",
-             lifecycle.LEGACY_MISSING: "legacyMissing", lifecycle.UNPROVEN: "retire",
+             lifecycle.LEGACY_MISSING: "legacyMissing", lifecycle.UNPROVEN: "undecidable",
              lifecycle.UNVERIFIABLE: "retire", lifecycle.REGENERATE_UNVERIFIABLE: "changed",
              lifecycle.UNDECIDABLE: "undecidable"}
     for info in infos.values():
@@ -100,7 +100,7 @@ def dry_run(cwd: str, *, now=None) -> dict:
                 counts["changed"] += 1
                 continue
         counts[names[state]] += 1
-        if state == lifecycle.UNDECIDABLE:
+        if state in (lifecycle.UNDECIDABLE, lifecycle.UNPROVEN):
             reasons[reason or "unknown"] = reasons.get(reason or "unknown", 0) + 1
     report["guard"] = lifecycle.guard_verdict(infos)
     return report

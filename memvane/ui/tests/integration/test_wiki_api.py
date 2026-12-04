@@ -406,3 +406,107 @@ class WikiApiTests(FixtureCase):
         self.assertEqual(view['pipelineStatus']['retiredCount'], 2)
         self.assertEqual(view['pipelineStatus']['retiredArchiveCount'], 3)
         self.assertEqual(view['pipelineStatus']['retiredUnconfirmedCount'], 1)
+
+    def test_wiki_list_and_detail_report_publish_held_distinct_from_mismatch(self):
+        import contextlib
+        import io
+        from memvane.wiki.compile import wiki_compile as writer
+        from memvane.wiki.engines import api as engines_api
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.verify import api as verify
+        from memvane.wiki.verify.verdict_proof import record_terminal_verdict
+        from memvane.wiki.workspace import api as workspace
+        from tests.support.settings_fake import expanded
+
+        root = self.project.root.resolve()
+        wiki = root / '.memvane/wiki'
+        cfg = expanded(self.project, compile={'semanticDedup': {'enabled': False}})
+
+        def compile_one(name: str, body: str):
+            note = self.project.write_note(f'{name}-src.md', body)
+            rev = self.project.revision(note)
+            cand = {
+                'sources': [{k: rev[k] for k in ('kind', 'collection', 'path')}],
+                'sourceRevisions': [rev], 'summary': f'{name} fact.', 'title': name.title(),
+                'targetPath': f'.memvane/wiki/concepts/{name}.md',
+                'engine': 'claude', 'trigger': 'post_tool_source',
+            }
+            with workspace.card_write_lock(root), workspace.mutation_lock(root), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                rc = writer._compile_locked(root, cfg, cfg['compile'], wiki, cand)
+            self.assertEqual(rc, 0)
+            return note, rev
+
+        held_note, _ = compile_one('held', 'Original A content.\n')
+
+        def mutate_source_during_verify(*_args, **_kwargs):
+            held_note.write_text('Changed B content during verify.\n', encoding='utf-8')
+            return ({'verdict': 'pass', 'claims': [{'claim': 'c', 'supported': True, 'quote': 'Original A'}],
+                     'reasons': []}, None, 0)
+
+        with mock.patch.object(engines_api, 'run_extractor', side_effect=mutate_source_during_verify):
+            verify.run(root, cfg, cfg['compile'])
+
+        # Second card: real ledger mismatch control (verdict=pass, result=verified while file stays generated).
+        _, mismatch_rev = compile_one('mismatch', 'Mismatch control source.\n')
+        mismatch_path = wiki / 'concepts/mismatch.md'
+        mismatch_sha = hashlib.sha256(mismatch_path.read_bytes()).hexdigest()
+        with pipeline.open_pipeline(root) as store:
+            for row in store.open_verify_jobs():
+                if row['payload'].get('targetPath') == '.memvane/wiki/concepts/mismatch.md':
+                    store.claim_verify_batch(os.getpid(), 'tok-mm', budget=10)
+                    store.finish_verify_job(row['jobId'], 'tok-mm', 'done', 'verified')
+            record_terminal_verdict(
+                root, '.memvane/wiki/concepts/mismatch.md', mismatch_sha, [mismatch_rev],
+                verdict='pass', result='verified', reasons=[], engine='claude', store=store,
+            )
+
+        view = self.list(status='generated')
+        summary = view['generatedSummary']
+        self.assertEqual(summary['publishHeld'], 1)
+        self.assertEqual(summary['verdictPassedMismatch'], 1)
+        by_rel = {c['rel']: c for c in view['cards']}
+        self.assertEqual((by_rel['concepts/held.md']['verifyVerdict'], by_rel['concepts/held.md']['verifyResult']),
+                         ('pass', 'publish_held'))
+        self.assertEqual((by_rel['concepts/mismatch.md']['verifyVerdict'],
+                          by_rel['concepts/mismatch.md']['verifyResult']),
+                         ('pass', 'verified'))
+        detail = self.card('concepts/held.md')
+        self.assertEqual((detail['verifyOutcome']['verdict'], detail['verifyOutcome']['result']),
+                         ('pass', 'publish_held'))
+
+    def test_wiki_list_excludes_unconfirmed_dir_fsync_retirement_until_recovered(self):
+        from memvane.wiki.card import api as wiki_card
+        from memvane.wiki.lifecycle import api as lifecycle, prune_unlink
+        from memvane.wiki.workspace import api as workspace
+
+        root = self.project.root.resolve()
+        wiki = root / '.memvane/wiki'
+        note = self.project.write_note('retire-fsync.md', 'fsync source\n')
+        rev_lines = ''.join('  - ' + line + '\n'
+                            for line in wiki_card.dump_source_revisions([self.project.revision(note)]))
+        text = (
+            '---\ntitle: "Retire Fsync"\nstatus: generated\ncreatedBy: qmd-auto-context\n'
+            'triggers:\n  - post_tool_source\nsourceRevisions:\n' + rev_lines + '---\n' + AUTO
+        )
+        card_path = self.project.publish_card_text('concepts/retire-fsync.md', text)
+        self.project.commit('add retire-fsync')
+        note.unlink()
+        self.project.commit('delete retire-fsync')
+        bound = workspace.selected(root)
+        with mock.patch.object(prune_unlink, 'fsync_dir', side_effect=OSError('dir fsync EIO')):
+            outcome = lifecycle.retire_card(
+                root, wiki, bound, card_path, card_path.read_text(encoding='utf-8'),
+                'lifecycle:unverifiable_card', strict_ownership=True,
+            )
+        self.assertEqual(outcome, 'retired_unconfirmed')
+        before = self.list()
+        self.assertEqual((before['retiredCount'], before['retiredUnconfirmedCount']), (0, 1))
+        self.assertEqual((before['pipelineStatus']['retiredCount'],
+                          before['pipelineStatus']['retiredUnconfirmedCount']), (0, 1))
+
+        self.assertEqual(prune_unlink.recover_retirements(root, wiki, bound, lambda _msg: None), 1)
+        after = self.list()
+        self.assertEqual((after['retiredCount'], after['retiredUnconfirmedCount']), (1, 0))
+        self.assertEqual((after['pipelineStatus']['retiredCount'],
+                          after['pipelineStatus']['retiredUnconfirmedCount']), (1, 0))

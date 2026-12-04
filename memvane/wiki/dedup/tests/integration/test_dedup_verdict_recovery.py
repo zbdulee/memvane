@@ -371,6 +371,89 @@ class DedupVerdictRecovery(FixtureCase):
         self.assertTrue(self.beta.exists(), 'valid skip suppression must override uncommitted merge')
         self.assertEqual(pipeline.dedup_queue(self.root), [])
 
+    # -- Checkpoint write failure handling ----------------------------------------------------
+
+    def test_merge_verdict_checkpoint_write_failure_stops_before_publish_and_holds_judge(self):
+        self._setup_project(install_char='a')
+        fake = FakeEngines({'dedup': DUPLICATE}).install(self)
+        orig_alpha = self.alpha.read_text(encoding='utf-8')
+        orig_beta = self.beta.read_text(encoding='utf-8')
+
+        with mock.patch.object(resolver, 'save_review_checkpoint', return_value=False), \
+                mock.patch.object(pipeline, 'publish_card', wraps=pipeline.publish_card) as pub_spy:
+            self._service_once()
+        self.assertEqual(self._dedup_calls(fake), 1)
+        self.assertEqual(pub_spy.call_count, 0, 'must not publish keeper when verdict checkpoint write fails')
+        self.assertEqual(self.alpha.read_text(encoding='utf-8'), orig_alpha)
+        self.assertEqual(self.beta.read_text(encoding='utf-8'), orig_beta)
+        self.assertNotIn('_review', self._queued_row()['payload'])
+        self.assertTrue(judge.cooldown_active(self.root), 'existing dedup_judge cooldown must hold immediate retry')
+
+        # Immediate subsequent run while held must NOT unconditionally re-invoke the paid judge.
+        self._service_once()
+        self.assertEqual(self._dedup_calls(fake), 1)
+        self.assertEqual(self.alpha.read_text(encoding='utf-8'), orig_alpha)
+        self.assertEqual(self.beta.read_text(encoding='utf-8'), orig_beta)
+
+        # Once cooldown expires and ledger writes succeed, pair settles cleanly.
+        with pipeline.open_pipeline(self.root) as store:
+            store.clear_cooldown('dedup_judge', 'global')
+        self._service_once()
+        self.assertEqual(self._dedup_calls(fake), 2)
+        self.assertFalse(self.beta.exists())
+        self.assertIn('beta-token', self.alpha.read_text(encoding='utf-8'))
+        self.assertEqual(pipeline.dedup_queue(self.root), [])
+
+    def test_merge_keeper_publishing_and_published_checkpoint_failures_stop_and_resume_zero_rejudge(self):
+        # Subcase A: keeper_publishing returns False -> stops before publish_card, resumes from verdict_recorded.
+        self._setup_project(install_char='b')
+        fake = FakeEngines({'dedup': DUPLICATE}).install(self)
+        orig_alpha = self.alpha.read_text(encoding='utf-8')
+        real_save = resolver.save_review_checkpoint
+
+        def fail_publishing(root, pair_key, base_payload, state):
+            if isinstance(state, dict) and state.get('stage') == 'keeper_publishing':
+                return False
+            return real_save(root, pair_key, base_payload, state)
+
+        with mock.patch.object(resolver, 'save_review_checkpoint', side_effect=fail_publishing), \
+                mock.patch.object(pipeline, 'publish_card', wraps=pipeline.publish_card) as pub_spy:
+            self._service_once()
+        self.assertEqual(self._dedup_calls(fake), 1)
+        self.assertEqual(pub_spy.call_count, 0)
+        self.assertEqual(self.alpha.read_text(encoding='utf-8'), orig_alpha)
+        self.assertTrue(self.beta.exists())
+        self.assertEqual(self._queued_row()['payload']['_review']['stage'], 'verdict_recorded')
+
+        self._service_once()
+        self.assertEqual(self._dedup_calls(fake), 1, 'must reuse verdict_recorded with 0 rejudges')
+        self.assertFalse(self.beta.exists())
+        self.assertIn('beta-token', self.alpha.read_text(encoding='utf-8'))
+        self.assertEqual(pipeline.dedup_queue(self.root), [])
+
+        # Subcase B: keeper_published returns False -> stops before loser cleanup, resumes with 0 double-publish.
+        self._setup_project(install_char='c')
+        fake2 = FakeEngines({'dedup': DUPLICATE}).install(self)
+
+        def fail_published(root, pair_key, base_payload, state):
+            if isinstance(state, dict) and state.get('stage') == 'keeper_published':
+                return False
+            return real_save(root, pair_key, base_payload, state)
+
+        with mock.patch.object(resolver, 'save_review_checkpoint', side_effect=fail_published):
+            self._service_once()
+        self.assertEqual(self._dedup_calls(fake2), 1)
+        self.assertIn('beta-token', self.alpha.read_text(encoding='utf-8'))
+        self.assertTrue(self.beta.exists(), 'loser must stay untouched when keeper_published checkpoint fails')
+        self.assertEqual(self._queued_row()['payload']['_review']['stage'], 'keeper_publishing')
+
+        with mock.patch.object(pipeline, 'publish_card', wraps=pipeline.publish_card) as pub_spy2:
+            self._service_once()
+        self.assertEqual(self._dedup_calls(fake2), 1)
+        self.assertEqual(pub_spy2.call_count, 0, 'resumed merge must not double-publish keeper')
+        self.assertFalse(self.beta.exists())
+        self.assertEqual(pipeline.dedup_queue(self.root), [])
+
 
 if __name__ == '__main__':
     unittest.main()
