@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState} from 'preact/hooks';
 import type {
   DiskUsageItem,
+  GlobalSelectorState,
   InstallId,
   LearningCaptureSummary,
   LearningResponse,
@@ -15,6 +16,7 @@ import type {
 } from '../api/types';
 import {Badge, type Tone} from '../components/Badge';
 import {CleanupActionPanel} from '../components/CleanupActionPanel';
+import {GlobalSelectorCard, ProjectGlobalSelectorBanner} from '../components/GlobalSelectorSection';
 import {LearningActionsPanel} from '../components/LearningActionsPanel';
 import {ReadOnlyControl} from '../components/ReadOnlyControl';
 import {SelectorTrainingLog, SelectorTrainingStatus, type LearningWorkState} from '../components/SelectorLearningStatus';
@@ -110,7 +112,9 @@ function WakeTable({wakes}: {wakes: readonly WakeQueueItem[]}) {
               {wakes.map((item, index) => (
                 <tr key={`${item.kind}:${item.installId ?? ''}:${index}`}>
                   <td>{safeText(item.label)}</td>
-                  <td>{item.projectName === null ? <span class="muted">—</span> : safeText(item.projectName)}</td>
+                  <td>{item.projectName !== null
+                    ? safeText(item.projectName)
+                    : item.kind === 'global-selector' ? '계정 전역' : <span class="muted">—</span>}</td>
                   <td><Badge tone={WAKE_STATE[item.state].tone}>{WAKE_STATE[item.state].label}</Badge></td>
                   <td>{nextRunText(item, now)}</td>
                 </tr>
@@ -539,12 +543,49 @@ function TeacherCalls({rows, partial}: {rows: LearningView['teacher']; partial: 
   );
 }
 
-function LearningResults({installId, view, onModelApplied}: {
+function ProjectCollectionResults({view, globalState, globalWake, wakesObserved}: {
+  view: LearningView;
+  globalState: GlobalSelectorState | null;
+  globalWake: WakeQueueItem | null;
+  wakesObserved: boolean;
+}) {
+  return (
+    <>
+      <ProjectGlobalSelectorBanner
+        state={globalState}
+        projectCheckpoint={view.projectCheckpoint ?? null}
+        wake={globalWake}
+        wakesObserved={wakesObserved}
+        wakeRunText={globalWake === null ? null : nextRunText(globalWake)}
+      />
+      <div class="kpi-foot">
+        <span>
+          수집된 정답 사례 {view.goldCases === null ? '—' : `${formatCount(view.goldCases)}건`}
+        </span>
+        <span>
+          사례 {formatCount(view.caseRows)} / {formatCount(view.caseRowsCap)} 순환 보관
+        </span>
+      </div>
+      <CaptureFunnelSummary summary={view.captureSummary} partial={view.learningEventCoverage?.capture7dPartial === true} />
+      <TeacherCalls rows={view.teacher} partial={view.learningEventCoverage?.teacher24hPartial === true} />
+      {view.invariants === undefined ? null : <Invariants value={view.invariants} />}
+    </>
+  );
+}
+
+function CheckpointLabel({model}: {model: string | null}) {
+  if (model === null) return <>없음 (기본 순위)</>;
+  if (model === 'base') return <>기본 모델</>;
+  return <span class="mono">{safeText(model)}</span>;
+}
+
+function ProjectScopedLearningResults({installId, view, onModelApplied}: {
   installId: InstallId;
   view: LearningView;
   onModelApplied: () => void;
 }) {
   const waitingFirstTrain = view.goldCases !== null && view.gates.every(gate => gate.current === null);
+  const projectModel = view.projectCheckpoint ?? view.checkpoint;
   return (
     <>
       {waitingFirstTrain ? <GoldCollectionProgress goldCases={view.goldCases as number} /> : null}
@@ -552,20 +593,14 @@ function LearningResults({installId, view, onModelApplied}: {
         {view.gates.map(gate => <GateRow key={gate.code} gate={gate} />)}
       </div>
       <div class="kpi-foot">
-        <span>
-          활성 체크포인트{' '}
-          {view.checkpoint === null ? '없음 (기본 순위)'
-            : view.checkpoint === 'base' ? '기본 모델'
-            : <span class="mono">{safeText(view.checkpoint)}</span>}
-        </span>
-        <span>
-          사례 {formatCount(view.caseRows)} / {formatCount(view.caseRowsCap)} 순환 보관
-        </span>
+        <span>활성 체크포인트 <CheckpointLabel model={projectModel} /></span>
+        <span>사례 {formatCount(view.caseRows)} / {formatCount(view.caseRowsCap)} 순환 보관</span>
         {view.goldCases === null ? null : <span>정답 사례 {formatCount(view.goldCases)}건</span>}
       </div>
       <CaptureFunnelSummary summary={view.captureSummary} partial={view.learningEventCoverage?.capture7dPartial === true} />
-      <SelectorModelChoice installId={installId} checkpoint={view.checkpoint}
-        onApplied={onModelApplied} />
+      {view.manualSelectionAllowed === true ? (
+        <SelectorModelChoice installId={installId} checkpoint={projectModel} onApplied={onModelApplied} />
+      ) : null}
       <div class="metric-chips" aria-label="평가 지표">
         <MetricChip label="정확 일치율" code="exactRate" value={view.metrics.exactRate} />
         <MetricChip label="카드 F1" code="microF1" value={view.metrics.microF1} />
@@ -578,7 +613,54 @@ function LearningResults({installId, view, onModelApplied}: {
   );
 }
 
-function LearningCard(props: {installId: InstallId; workState: LearningWorkState; readOnly: boolean} & Pick<RuntimePageProps, 'loadLearning' | 'runLearningCheck'>) {
+function LearningCardBody(props: {
+  installId: InstallId;
+  learning: Load<LearningView>;
+  workState: LearningWorkState;
+  globalSelector: GlobalSelectorState | null;
+  globalWake: WakeQueueItem | null;
+  wakesObserved: boolean;
+  readOnly: boolean;
+  onApplied: () => void;
+}) {
+  const {installId, learning, workState, globalSelector, globalWake, wakesObserved, readOnly, onApplied} = props;
+  if (learning.state === 'loading') return <div class="empty-note">불러오는 중…</div>;
+  if (learning.state === 'failed') return <div class="inline-error">{learning.message}</div>;
+  const view = learning.value;
+  const isProjectScoped = view.selectorScope === 'project';
+  const mergedGlobal = view.globalSelector ?? globalSelector;
+  return (
+    <>
+      {isProjectScoped ? <SelectorTrainingStatus state={workState} progress={view.trainingProgress} /> : null}
+      <LearningActionsPanel
+        installId={installId}
+        teacherEnabled={view.teacherEnabled !== false}
+        readOnly={readOnly}
+        allowRollback={view.manualSelectionAllowed === true}
+        onApplied={onApplied}
+      />
+      {isProjectScoped ? (
+        <ProjectScopedLearningResults installId={installId} view={view} onModelApplied={onApplied} />
+      ) : (
+        <ProjectCollectionResults
+          view={view}
+          globalState={mergedGlobal}
+          globalWake={globalWake}
+          wakesObserved={wakesObserved}
+        />
+      )}
+    </>
+  );
+}
+
+function LearningCard(props: {
+  installId: InstallId;
+  workState: LearningWorkState;
+  globalSelector: GlobalSelectorState | null;
+  globalWake: WakeQueueItem | null;
+  wakesObserved: boolean;
+  readOnly: boolean;
+} & Pick<RuntimePageProps, 'loadLearning' | 'runLearningCheck'>) {
   const [learning, setLearning] = useState<Load<LearningView>>({state: 'loading'});
   const [checking, setChecking] = useState(false);
   const [checkError, setCheckError] = useState<string | null>(null);
@@ -638,15 +720,18 @@ function LearningCard(props: {installId: InstallId; workState: LearningWorkState
     );
   };
 
+  const isProjectScoped = learning.state === 'ready' && learning.value.selectorScope === 'project';
+  const title = isProjectScoped ? '학습(Selector) 모니터' : '프로젝트 학습 수집 내역';
+  const subtitle = isProjectScoped
+    ? '프로젝트 전용(explicit/synthetic) Selector 경로의 승격 조건과 평가 지표입니다.'
+    : '이 프로젝트의 편집 사례 수집과 Teacher 라벨링 현황입니다. 모델 학습과 교체는 계정 전역 Selector가 관리합니다.';
+
   return (
     <section class="card">
       <div class="card-header">
         <div>
-          <div class="card-title">학습(Selector) 모니터</div>
-          <p class="card-sub">
-            새 Selector 후보 모델을 평가·자동 승격하기 위한 4가지 최소 데이터 조건입니다. 모두 충족되면 기존 모델과 비교해 더
-            나을 때만 자동 적용합니다.
-          </p>
+          <div class="card-title">{title}</div>
+          <p class="card-sub">{subtitle}</p>
         </div>
         <div class="card-actions">
           <button type="button" class="btn btn-sm" disabled={checking || learning.state !== 'ready'} onClick={check}>
@@ -654,20 +739,16 @@ function LearningCard(props: {installId: InstallId; workState: LearningWorkState
           </button>
         </div>
       </div>
-      <SelectorTrainingStatus state={workState} progress={learning.state === 'ready' ? learning.value.trainingProgress : null} />
-      {learning.state === 'loading' ? <div class="empty-note">불러오는 중…</div> : null}
-      {learning.state === 'failed' ? <div class="inline-error">{learning.message}</div> : null}
-      {learning.state === 'ready' ? (
-        <>
-          <LearningActionsPanel
-            installId={installId}
-            teacherEnabled={learning.value.teacherEnabled !== false}
-            readOnly={props.readOnly}
-            onApplied={() => setModelRevision(previous => previous + 1)}
-          />
-          <LearningResults installId={installId} view={learning.value} onModelApplied={() => setModelRevision(previous => previous + 1)} />
-        </>
-      ) : null}
+      <LearningCardBody
+        installId={installId}
+        learning={learning}
+        workState={workState}
+        globalSelector={props.globalSelector}
+        globalWake={props.globalWake}
+        wakesObserved={props.wakesObserved}
+        readOnly={props.readOnly}
+        onApplied={() => setModelRevision(previous => previous + 1)}
+      />
       {checkError === null ? null : <div class="inline-error">{checkError}</div>}
     </section>
   );
@@ -679,6 +760,11 @@ function LearningCard(props: {installId: InstallId; workState: LearningWorkState
 function learningWorkState(runtime: Load<RuntimeResponse>, installId: InstallId | null): LearningWorkState {
   if (runtime.state !== 'ready' || !runtime.value.wakesObserved) return 'unknown';
   return runtime.value.wakes.find(item => item.kind === 'learning' && item.installId === installId)?.state ?? 'idle';
+}
+
+function globalSelectorWake(runtime: Load<RuntimeResponse>): WakeQueueItem | null {
+  if (runtime.state !== 'ready') return null;
+  return runtime.value.wakes.find(item => item.kind === 'global-selector') ?? null;
 }
 
 function RuntimeSnapshot({runtime, installId}: {runtime: Load<RuntimeResponse>; installId: InstallId | null}) {
@@ -702,27 +788,69 @@ export function RuntimePage(props: RuntimePageProps) {
 
   useEffect(() => {
     let live = true;
+    const refresh = () => {
+      if (document.hidden) return;
+      loadRuntime().then(
+        value => live && setRuntime({state: 'ready', value}),
+        (reason: unknown) => live && setRuntime({state: 'failed', message: failure(reason)}),
+      );
+    };
     loadRuntime().then(
       value => live && setRuntime({state: 'ready', value}),
       (reason: unknown) => live && setRuntime({state: 'failed', message: failure(reason)}),
     );
+    document.addEventListener('visibilitychange', refresh);
     return () => {
       live = false;
+      document.removeEventListener('visibilitychange', refresh);
     };
   }, [loadRuntime]);
 
   const isReadOnly = props.readOnly !== false;
   const workState = learningWorkState(runtime, props.installId);
+  const globalWake = globalSelectorWake(runtime);
+  const wakesObserved = runtime.state === 'ready' && runtime.value.wakesObserved;
+  const globalState = runtime.state === 'ready' ? (runtime.value.globalSelector ?? null) : null;
+  const globalRunning = globalWake?.state === 'running';
+
+  useEffect(() => {
+    if (!globalRunning) return;
+    let live = true;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      loadRuntime().then(
+        value => live && setRuntime({state: 'ready', value}),
+        () => {},
+      );
+    }, 5000);
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+    };
+  }, [globalRunning, loadRuntime]);
 
   return (
     <>
       <RuntimeSnapshot runtime={runtime} installId={props.installId} />
       {props.installId === null ? (
-        <section class="card"><div class="empty-note">학습 모니터는 사이드바에서 프로젝트를 고르면 보입니다.</div></section>
+        <GlobalSelectorCard
+          state={globalState}
+          wake={globalWake}
+          wakesObserved={wakesObserved}
+          wakeRunText={globalWake === null ? null : nextRunText(globalWake)}
+        />
       ) : (
-        <LearningCard key={props.installId} installId={props.installId} workState={workState}
+        <LearningCard
+          key={props.installId}
+          installId={props.installId}
+          workState={workState}
+          globalSelector={globalState}
+          globalWake={globalWake}
+          wakesObserved={wakesObserved}
           readOnly={isReadOnly}
-          loadLearning={props.loadLearning} runLearningCheck={props.runLearningCheck} />
+          loadLearning={props.loadLearning}
+          runLearningCheck={props.runLearningCheck}
+        />
       )}
       <DiskCard loadDisk={props.loadDisk} readOnly={isReadOnly} />
       <SettingsCard

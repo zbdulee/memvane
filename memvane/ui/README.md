@@ -66,11 +66,11 @@ SSH·headless 환경에서는 브라우저 재기동 요청에 `ui_upgrade_manua
 | `GET /api/targets/<targetId>/wiki/card?rel=` | 세션 | 카드 메타데이터·auto/수동 블록·연관 카드·근거 위치, `stale`·`staleReason`, 최신 검수 결과 `verifyOutcome`(`verdict`·`result`·`reasons`·`engine`·`ts`·`jobState`·`jobReason`) |
 | `GET /api/targets/<targetId>/wiki/source?rel=&highlights=` | 세션 | 체크아웃 경계(`O_NOFOLLOW`) 내 원문 파일과 강조 범위 |
 | `POST /api/targets/<targetId>/query-playground` | 세션 | 부작용 없는 dry run(`prompt`·`useSemantic`·`useSelector`·`searchNeed`) 4단계 비교 및 프롬프트 검색 게이트(`searchNeed`) 결과 표시 |
-| `GET /api/runtime` | 세션 | wake 대기열(read-only), resident 증명·worker. 디스크 집계 없이 즉시 응답하며 `disk`는 빈 배열 |
+| `GET /api/runtime` | 세션 | wake 대기열(read-only), resident 증명·worker, 계정 전역 Selector 상태(`globalSelector`). 디스크 집계 없이 즉시 응답하며 `disk`는 빈 배열 |
 | `GET /api/runtime/resources` | 세션 | 학습·자동 유지보수의 공통 실행 기준과 현재 OS 자원 스냅샷. 실행 잠금이나 큐를 사용하지 않는다. |
 | `GET /api/runtime/disk` | 세션 | 디스크 사용량. 60초 TTL 프로세스 캐시를 쓰고 `?refresh=1`이면 다시 집계(`refresh`는 `0`·`1`만, 그 밖은 400 `refresh_invalid`) |
-| `GET /api/installs/<id>/learning`, `POST /api/installs/<id>/learning/check` | 세션 | Selector 승격 게이트·지표·teacher(`callsToday` 최근 24시간 라벨링 호출 수 + `queued` 대기 수), 최근 7일 사례 수집·제외 요약(`captureSummary`), 집계 범위(`learningEventCoverage`)와 요청 시 무결성 점검 |
-| `GET /api/installs/<id>/learning/models`, `POST /api/installs/<id>/learning/models/select` | 세션 | 프로젝트 Selector 체크포인트와 점수 조회, 확인한 revision에 한해 모델 변경 |
+| `GET /api/installs/<id>/learning`, `POST /api/installs/<id>/learning/check` | 세션 | 프로젝트의 적용 Selector 범위(`selectorScope`·`profileKind`·`manualSelectionAllowed`·`globalSelector`·`effectivePointer`), 사례 수집·제외 요약(`captureSummary`), teacher(`callsToday` 최근 24시간 라벨링 호출 수 + `queued` 대기 수), 집계 범위(`learningEventCoverage`), explicit/synthetic 경로의 승격 게이트·지표와 요청 시 무결성 점검 |
+| `GET /api/installs/<id>/learning/models`, `POST /api/installs/<id>/learning/models/select` | 세션 | explicit/synthetic 프로젝트의 Selector 체크포인트와 점수 조회, 확인한 revision에 한해 모델 변경(기본 전역 Selector 경로는 `global_selector_managed`로 제한) |
 | `GET /api/wiki-extractor-settings/models?cli=…` | 세션 | 지정한 CLI의 모델 목록 조회 |
 | `GET /api/teacher-model-settings`, `POST /api/teacher-model-settings/model`, `POST /api/teacher-model-settings/effort` | 세션 | 사용자 공통 정답지 모델·effort의 호스트별 선택과 지원 목록을 조회하거나 변경 |
 | `POST /api/wiki-extractor-settings/cli`, `POST /api/wiki-extractor-settings/model` | 세션 | 사용자 공통 위키 CLI·공통 모델 또는 단계별(phase) 모델 설정 |

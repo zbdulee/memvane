@@ -187,6 +187,30 @@ def profile_kind(root, project, policy):
     return 'explicit'
 
 
+def profile_kind_readonly(root, project):
+    """Read-only profile kind from the recorded setup journal without route re-proof."""
+    from memvane.learning import project_learning_setup as setup
+    root = Path(root)
+    path = root / setup.NAME
+    if not os.path.lexists(path):
+        return 'explicit'
+    try:
+        row = read_private_json(setup._path(path, private=True))
+    except (OSError, ValueError):
+        return 'explicit'
+    plan = row.get('plan') if isinstance(row, dict) else None
+    if (not isinstance(plan, dict) or row.get('phase') != 'activated'
+            or plan.get('projectRoot') != str(Path(project).resolve())
+            or plan.get('namespaceRoot') != str(root)):
+        return 'explicit'
+    mode = plan.get('mode')
+    if mode in setup.DEFAULT_MODES:
+        return mode
+    if mode == setup.SYNTHETIC_STAGED:
+        return 'synthetic'
+    return 'explicit'
+
+
 def authorized(project, root):
     """The intent belongs to the currently selected installation."""
     from memvane.journal.api import select_route, verify_selected_route_for_write

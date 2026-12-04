@@ -26,6 +26,7 @@ WAKE_LABELS = {
     'laya-sync': '색인 동기화 (laya-sync)',
     'laya-compile': '위키 생성 (laya-compile)',
     'learning': '학습 사이클 (learning)',
+    'global-selector': '전역 Selector 학습 (global-selector)',
     'auto': '자동 유지보수 (auto)',
 }
 # Wake reasons a resource admission wrote (``failure_reason`` of a ResourceDeferred).
@@ -364,6 +365,19 @@ def disk_overview(*, home=None, refresh=False, ttl_seconds=DISK_CACHE_TTL_SECOND
         return {'disk': [dict(item) for item in cached[1]]}
 
 
+def _global_selector_state(home=None):
+    """Read-only account-global Selector DTO via ``learning.api.inspect_project(global_only=True)``."""
+    from memvane.learning import api as learning
+    from memvane.ui import platform_io
+    if platform_io.fixture_live_home(home):
+        return None
+    try:
+        value = learning.inspect_project(global_only=True, home=home)
+    except Exception:  # noqa: BLE001 - diagnostic read; never breaks runtime overview
+        return None
+    return value if isinstance(value, dict) and value.get('scope') == 'global' else None
+
+
 def runtime_overview(*, home=None, wake_root=None, include_disk=True):
     """``RuntimeResponse`` DTO matching ``ui/src/api/types.ts``; ``include_disk=False`` skips the disk walk."""
     snapshot, installs = _proved_installs(home)
@@ -375,6 +389,7 @@ def runtime_overview(*, home=None, wake_root=None, include_disk=True):
         'wakes': wake_items(wakes, _project_index(snapshot)),
         'wakesObserved': wakes is not None and wakes.get('status') in ('read', 'absent'),
         'disk': disk_usage(home) if include_disk else [],
+        'globalSelector': _global_selector_state(home=home),
     }
 
 
@@ -387,8 +402,8 @@ def _metrics(inspection):
     if not isinstance(scores, dict) or not scores:
         return empty
     pointers = inspection.get('pointers') if isinstance(inspection.get('pointers'), dict) else {}
-    active = pointers.get('active') if isinstance(pointers.get('active'), dict) else {}
-    key = active.get('cycle_id')
+    active = pointers.get('effective') if isinstance(pointers.get('effective'), dict) else pointers.get('active')
+    key = active.get('cycle_id') if isinstance(active, dict) else None
     group = scores.get(key) if key in scores else None
     if not isinstance(group, dict):
         candidates = [value for value in scores.values() if isinstance(value, dict)]
@@ -560,29 +575,68 @@ def _teacher(inspection, teacher_calls=None):
     return rows
 
 
+def _effective_pointer(pointers, global_state, selector_scope):
+    effective = pointers.get('effective')
+    if isinstance(effective, dict):
+        return effective
+    if selector_scope == 'global' and isinstance(global_state, dict) and isinstance(global_state.get('active'), dict):
+        return global_state['active']
+    active = pointers.get('active')
+    return active if isinstance(active, dict) else None
+
+
+def _cycle_id_of(pointer):
+    cycle = pointer.get('cycle_id') if isinstance(pointer, dict) else None
+    return cycle if isinstance(cycle, str) else None
+
+
+def _valid_global_state(*candidates):
+    for item in candidates:
+        if isinstance(item, dict) and item.get('scope') == 'global':
+            return item
+    return None
+
+
+def _dict_field(mapping, key):
+    value = mapping.get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def _positive_int(value, default):
+    return value if type(value) is int and value > 0 else default
+
+
 def learning_view(install_id, inspection, *, check_invariants=False, teacher_calls=None,
-                  capture_summary=None, event_coverage=None):
+                  capture_summary=None, event_coverage=None, global_selector=None):
     """``LearningResponse`` DTO of one ``inspect_project`` answer."""
     inspection = inspection if isinstance(inspection, dict) else {'status': 'unreadable'}
-    promotion = inspection.get('promotion') if isinstance(inspection.get('promotion'), dict) else {}
-    needs = promotion.get('needs') if isinstance(promotion.get('needs'), dict) else {}
-    pointers = inspection.get('pointers') if isinstance(inspection.get('pointers'), dict) else {}
-    active = pointers.get('active') if isinstance(pointers.get('active'), dict) else {}
-    checkpoint = active.get('cycle_id')
-    cap = inspection.get('caseLimit')
+    promotion = _dict_field(inspection, 'promotion')
+    needs = _dict_field(promotion, 'needs')
+    pointers = _dict_field(inspection, 'pointers')
+    global_state = _valid_global_state(inspection.get('globalSelector'), global_selector)
+    selector_scope = 'project' if inspection.get('selectorScope') == 'project' else 'global'
+    effective = _effective_pointer(pointers, global_state, selector_scope)
+    project_active = pointers.get('active')
+    profile_kind = inspection.get('profileKind')
     result = {
         'installId': install_id,
-        'checkpoint': checkpoint if isinstance(checkpoint, str) else None,
+        'checkpoint': _cycle_id_of(effective),
+        'projectCheckpoint': _cycle_id_of(project_active),
+        'effectivePointer': effective,
+        'globalSelector': global_state,
+        'profileKind': profile_kind if isinstance(profile_kind, str) else None,
+        'selectorScope': selector_scope,
+        'manualSelectionAllowed': inspection.get('manualSelectionAllowed') is True,
         'gates': [{'code': code, 'current': _optional_count(promotion.get(code)),
                    'required': _count(needs.get(code)) or GATE_NEEDS[code]} for code in GATE_CODES],
         'goldCases': _optional_count(promotion.get('gold')),
         'trainingProgress': inspection.get('trainingProgress'),
         'trainingHistory': inspection.get('trainingHistory'),
         'caseRows': _count(inspection.get('caseRows')),
-        'caseRowsCap': cap if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0 else CASE_ROWS_CAP,
+        'caseRowsCap': _positive_int(inspection.get('caseLimit'), CASE_ROWS_CAP),
         'metrics': _metrics(inspection),
         'teacher': _teacher(inspection, teacher_calls=teacher_calls),
-        'teacherEnabled': not bool((inspection.get('teacher') or {}).get('off')),
+        'teacherEnabled': not bool(_dict_field(inspection, 'teacher').get('off')),
         'captureSummary': capture_summary,
     }
     if event_coverage is not None:
@@ -598,9 +652,16 @@ def learning_overview(install_id, *, check_invariants=False, home=None, now=None
     from memvane.ui import read_adapters
     target = read_adapters._install(install_id, home)
     try:
-        inspection = learning.inspect_project(target['targetRoot'], check_invariants=check_invariants)
+        options = {'check_invariants': check_invariants}
+        if home is not None:
+            options['home'] = home
+        inspection = learning.inspect_project(target['targetRoot'], **options)
     except Exception:  # noqa: BLE001 - the facade never raises; a defect reads as unreadable
         inspection = {'status': 'unreadable'}
+    raw_global = inspection.get('globalSelector') if isinstance(inspection, dict) else None
+    global_state = (raw_global if isinstance(raw_global, dict) and raw_global.get('scope') == 'global'
+                    else _global_selector_state(home=home))
     teacher_calls, capture_summary, coverage = _learning_events_summary(target['stateRoot'], now=now)
     return learning_view(install_id, inspection, check_invariants=check_invariants,
-                         teacher_calls=teacher_calls, capture_summary=capture_summary, event_coverage=coverage)
+                         teacher_calls=teacher_calls, capture_summary=capture_summary,
+                         event_coverage=coverage, global_selector=global_state)

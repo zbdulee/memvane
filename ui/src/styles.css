@@ -351,6 +351,10 @@ tr.detail-row td { background: var(--bg-surface-2); }
 
 .wiki-recovery-bar { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-surface); }
 .capture-funnel { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.global-selector-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.global-model-name { font-size: 15px; line-height: 1.35; overflow-wrap: anywhere; }
+.global-selector-banner { background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 12px 14px; margin: 10px 0; }
+@media (max-width: 900px) { .global-selector-grid { grid-template-columns: minmax(0, 1fr); } }
 
 .ui-comment-pick-hover { outline: 2px solid var(--accent, #2563eb); outline-offset: 2px; cursor: crosshair; }
 .ui-pick-banner { position: sticky; top: 0; z-index: 45; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; margin-bottom: 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--bg-surface); font-size: 12.5px; }

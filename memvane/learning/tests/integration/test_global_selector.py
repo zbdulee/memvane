@@ -321,9 +321,19 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
         self.assertEqual(ginfo['active']['completedAt'], '2026-12-03T19:30:00+00:00')
         self.assertEqual(ginfo['active']['displayName'], f"{applied['cycle_id']} (2026-12-04)")
         pinfo = learning_api.inspect_project(self.project)
+        self.assertEqual(pinfo['profileKind'], 'default-teacher')
+        self.assertEqual(pinfo['selectorScope'], 'global')
+        self.assertFalse(pinfo['manualSelectionAllowed'])
         self.assertEqual(pinfo['pointers']['global']['cycle_id'], applied['cycle_id'])
         self.assertEqual(pinfo['pointers']['effective']['cycle_id'], applied['cycle_id'])
         self.assertEqual(pinfo['pointers']['active']['cycle_id'], 'base')
+        # Per-project manual model selection is restricted to explicit/synthetic paths.
+        from memvane.learning.context_learning import manual_selection
+        models = manual_selection.models(self.project)
+        self.assertEqual((models['status'], models['reason'], models['choices']),
+                         ('global_managed', 'global_selector_managed', []))
+        selected = manual_selection.select(self.project, 'base', expected_revision='0' * 64)
+        self.assertEqual(selected, {'status': 'unavailable', 'reason': 'global_selector_managed'})
 
     def test_two_projects_contribute_single_model_and_preserve_recall_candidate_boundary(self):
         # Project A adds 1 gold -> trains G1; Project B adds 1 gold -> trains G2 combining A + B.

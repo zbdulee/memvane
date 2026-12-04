@@ -28,17 +28,24 @@ def _code(exc):
     return code if code.replace('_', '').isalnum() and code.islower() and len(code) <= 80 else type(exc).__name__
 
 
-def _namespace(project):
-    """``(project, root)`` of the learning namespace, root None when learning is not set up."""
+def _namespace_with_config(project):
+    """``(project, root, config)`` of the learning namespace, root None when learning is not set up."""
     from memvane.settings import api as settings
     from memvane.learning.context_learning import shared
     project = Path(project).resolve(strict=True)
     found = settings.find_project_config(str(project))
     project = Path(found.get('projectRoot') or project).resolve(strict=True)
-    root = shared._safe_root(found['config'], project)
+    config = found.get('config') if isinstance(found, dict) else None
+    root = shared._safe_root(config, project)
     if root is None or not (Path(root) / shared.DATABASE_NAME).is_file():
-        return project, None
-    return project, Path(root)
+        return project, None, config
+    return project, Path(root), config
+
+
+def _namespace(project):
+    """``(project, root)`` of the learning namespace, root None when learning is not set up."""
+    project, root, _config = _namespace_with_config(project)
+    return project, root
 
 
 def _open(path):
@@ -139,13 +146,13 @@ def _scores(db, project, root, gold, tables):
     return prequential.score(rows, spans, baseline=len(rows) > prequential.BASELINE_MIN_GOLD)
 
 
-def _global_pointer_fields(global_info, project_active):
+def _global_pointer_fields(global_info, project_active, *, uses_global=True):
     global_active = global_info.get('active') if isinstance(global_info, dict) else None
-    return {'global': global_active,
-            'effective': global_active if global_active is not None else project_active}
+    effective = (global_active if global_active is not None else project_active) if uses_global else project_active
+    return {'global': global_active, 'effective': effective}
 
 
-def _pointers(root, *, global_info=None):
+def _pointers(root, *, global_info=None, uses_global=True):
     from memvane.learning.context_learning import candidate_apply
     active = _private(root / ACTIVE_POINTER)
     journal = _private(root / candidate_apply.JOURNAL)
@@ -159,7 +166,7 @@ def _pointers(root, *, global_info=None):
     return {'active': project_active,
             'pending': pending,
             'journalPhase': journal.get('phase') if isinstance(journal, dict) else None,
-            **_global_pointer_fields(global_info, project_active)}
+            **_global_pointer_fields(global_info, project_active, uses_global=uses_global)}
 
 
 def _teacher(root):
@@ -179,7 +186,15 @@ def _section(result, name, read):
         result.setdefault('errors', {})[name] = _code(exc)
 
 
-def inspect_project(project_root, *, check_invariants=False):
+def _selector_mode(root, project, config):
+    from memvane.learning import default_enrollment
+    from memvane.learning.context_learning.global_selector import _project_uses_global
+    kind = default_enrollment.profile_kind_readonly(root, project)
+    uses_global = kind in ('default-teacher', 'default-local') and _project_uses_global(config)
+    return kind, uses_global, kind in ('explicit', 'synthetic')
+
+
+def inspect_project(project_root, *, check_invariants=False, home=None):
     """The learning status of ``project_root``; ``status`` ``read``, ``no_namespace`` or ``unreadable``.
 
     ``promotion`` holds the four promotion counts (``candidateTrain``, ``candidateEval``,
@@ -192,16 +207,20 @@ def inspect_project(project_root, *, check_invariants=False):
     artifacts) is read only with ``check_invariants``.
     """
     try:
-        project, root = _namespace(project_root)
+        project, root, config = _namespace_with_config(project_root)
     except Exception as exc:  # A status read: the answer names the failure and nothing else.
         return {'status': 'unreadable', 'error': _code(exc)}
     if root is None:
         return {'status': 'no_namespace'}
     from memvane.learning import project_training_inspection
     from memvane.learning.context_learning import shared
+    profile_kind, uses_global, manual_allowed = _selector_mode(root, project, config)
     result = {'status': 'read', 'caseRows': None, 'caseLimit': shared.CASE_LIMIT,
               'promotion': None, 'evaluation': None, 'scores': None,
-              'trainingProgress': None, 'trainingHistory': None}
+              'trainingProgress': None, 'trainingHistory': None,
+              'profileKind': profile_kind,
+              'selectorScope': 'global' if uses_global else 'project',
+              'manualSelectionAllowed': manual_allowed}
     try:
         grant = _grant(root)
         if grant is not None and (grant.get('projectRoot') != str(project) or grant.get('namespaceRoot') != str(root)):
@@ -223,8 +242,9 @@ def inspect_project(project_root, *, check_invariants=False):
     except Exception as exc:  # The file-backed sections below still read.
         result.setdefault('errors', {})['database'] = _code(exc)
     from memvane.learning.context_learning.global_selector import inspect_global_selector
-    _section(result, 'globalSelector', inspect_global_selector)
-    _section(result, 'pointers', lambda: _pointers(root, global_info=result.get('globalSelector')))
+    _section(result, 'globalSelector', lambda: inspect_global_selector(home=home))
+    _section(result, 'pointers', lambda: _pointers(root, global_info=result.get('globalSelector'),
+                                                   uses_global=uses_global))
     _section(result, 'teacher', lambda: _teacher(root))
     if check_invariants:
         from memvane.learning.context_learning import invariants

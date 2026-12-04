@@ -99,7 +99,11 @@ def inspect_project(project_root=None, *, check_invariants=False, edit_request_i
         from memvane.learning.context_learning.seam import edit_case_text
         return edit_case_text(project_root, edit_request_id, home=home)
     from memvane.learning.project_inspection import inspect_project as implementation
-    given = {'check_invariants': check_invariants} if check_invariants is not False else {}
+    given = {}
+    if check_invariants is not False:
+        given['check_invariants'] = check_invariants
+    if home is not None:
+        given['home'] = home
     return implementation(project_root, **given)
 
 def read_private_json(path):
