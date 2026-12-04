@@ -15,3 +15,10 @@ This file provides guidance to Codex and other coding agents when working with c
 | manifest·릴리스 | [release](docs/dev/contexts/release.md) |
 
 위에 없는 경로도 공통 규칙을 따르고 관련 context와 그 문서가 가리키는 개발 문서를 찾아 읽는다.
+
+## 검증 호스트와 smoke 분리
+
+- 무거운 개발 검증(P2 focused, P4 전체 스위트)은 로컬에 설정된 보조 원격 테스트 호스트에서 우선 실행한다.
+- 릴리스 smoke 계정·실행 환경은 개발 테스트와 분리해 유지한다. 개발 테스트가 smoke 계정이나 smoke 산출물 경로를 공유하지 않는다.
+- 원격 테스트 호스트와 smoke 환경의 호스트명·계정·경로는 로컬 비공개 설정·기록에만 두고, 공개 코드·문서에 적지 않는다.
+- 실행 명령·병렬도·자원 보호 기준은 [공통 개발 규칙](docs/dev/contexts/working-rules.md)과 [개발 자원 보호](docs/development-resource-safety.md)를 따른다.

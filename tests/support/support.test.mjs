@@ -4,12 +4,13 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { leftoverProcesses, moduleName, moduleTimeoutMs, recordedDurations, resultCommit, runModule,
-  testModules } from './runner.mjs';
+import { pathToFileURL } from 'node:url';
+import { appliedFileConcurrency, leftoverProcesses, moduleConcurrency, moduleName, moduleTimeoutMs,
+  recordedDurations, resultCommit, runModule, testModules } from './runner.mjs';
 import { fixtureEnv, fixtureHome, removeTemp } from './temp.mjs';
-import { REFERENCE_START_MS, TIME_SCALE_ENV, clampScale, scaleOf, timeScale } from './timing.mjs';
+import { REFERENCE_START_MS, TIME_SCALE_ENV, clampScale, scaleOf, timeScale, waitUntilAsync } from './timing.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -72,7 +73,7 @@ test('module timeout: three times the record, 60 s floor, 180 s unrecorded, scal
   assert.deepEqual(recordedDurations('/nonexistent/durations.json'), {});
 });
 
-test('a failing module is reported under its own name and the other module passes', () => {
+test('a failing module is reported under its own name and the other module passes', async () => {
   const fixture = fixtureHome('mvr');
   const saved = process.env.MEMVANE_TEST_RESULTS;
   try {
@@ -93,15 +94,16 @@ test('a failing module is reported under its own name and the other module passe
     assert.equal(moduleName(modules[0]), 'pkg.tests.unit.deep.test_c_ok');
     const results = join(fixture.home, 'results.jsonl');
     process.env.MEMVANE_TEST_RESULTS = results;
-    const outcome = modules.map((file) => {
+    const outcome = [];
+    for (const file of modules) {
       try {
-        runModule(file, { root, timeoutMs: 60000, label: `pkg unit python ${file}` });
-        return 'pass';
+        await runModule(file, { root, timeoutMs: 60000, label: `pkg unit python ${file}` });
+        outcome.push('pass');
       } catch (err) {
         assert.match(String(err.message), /pkg unit python pkg\/tests\/unit\/test_b_bad\.py exited 1/);
-        return 'fail';
+        outcome.push('fail');
       }
-    });
+    }
     assert.deepEqual(outcome, ['pass', 'pass', 'fail']);
     const rows = readFileSync(results, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
     assert.deepEqual(rows.map((row) => [row.module, row.status]),
@@ -111,6 +113,169 @@ test('a failing module is reported under its own name and the other module passe
     assert.ok(rows.every((row) => row.scale === timeScale() && row.commit === resultCommit()));
     assert.match(resultCommit(), /^[0-9a-f]{40}$/);
     assert.equal(resultCommit({ MEMVANE_TEST_COMMIT: 'pr-head' }), 'pr-head');
+  } finally {
+    if (saved === undefined) delete process.env.MEMVANE_TEST_RESULTS;
+    else process.env.MEMVANE_TEST_RESULTS = saved;
+    removeTemp(fixture.home);
+  }
+});
+
+test('moduleConcurrency defaults to 1, caps at 3, and couples with file concurrency and serial modes', () => {
+  for (const env of [{}, { MEMVANE_MODULE_CONCURRENCY: '' }, { MEMVANE_MODULE_CONCURRENCY: '0' },
+    { MEMVANE_MODULE_CONCURRENCY: '-1' }, { MEMVANE_MODULE_CONCURRENCY: 'abc' },
+    { MEMVANE_MODULE_CONCURRENCY: '2.5' }]) {
+    assert.equal(moduleConcurrency(env, []), 1);
+  }
+  assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '1' }, []), 1);
+  assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '2' }, []), 2);
+  assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3' }, []), 3);
+  assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '9' }, []), 3);
+
+  // Coupled with applied file concurrency so file * module <= 3.
+  assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3', MEMVANE_TEST_CONCURRENCY_APPLIED: '1' }, []), 3);
+  assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3', MEMVANE_TEST_CONCURRENCY_APPLIED: '2' }, []), 1);
+  assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3', MEMVANE_TEST_CONCURRENCY_APPLIED: '3' }, []), 1);
+  // Applied value from guard overrides a stale requested MEMVANE_TEST_CONCURRENCY env.
+  assert.equal(appliedFileConcurrency({ MEMVANE_TEST_CONCURRENCY_APPLIED: '1', MEMVANE_TEST_CONCURRENCY: '3' }, []), 1);
+  assert.equal(moduleConcurrency({
+    MEMVANE_MODULE_CONCURRENCY: '3',
+    MEMVANE_TEST_CONCURRENCY_APPLIED: '1',
+    MEMVANE_TEST_CONCURRENCY: '3',
+  }, []), 3);
+
+  // Without guard env, CLI --test-concurrency and MEMVANE_TEST_CONCURRENCY bound file concurrency.
+  assert.equal(appliedFileConcurrency({}, ['--test', '--test-concurrency=2']), 2);
+  assert.equal(appliedFileConcurrency({}, ['--test', '--test-concurrency', '3']), 3);
+  assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3' }, ['--test', '--test-concurrency=2']), 1);
+  assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3' }, ['--test', '--test-concurrency', '3']), 1);
+  assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3', MEMVANE_TEST_CONCURRENCY: '2' }, []), 1);
+
+  // Last part (part 5) and real model tests always stay serial.
+  assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3', MEMVANE_TEST_PART: '5/5' }, []), 1);
+  assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3', MEMVANE_TEST_PART: '2/5' }, []), 3);
+  assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3', QMD_DEVELOPMENT_GUARD_NONCE: 'nonce' }, []), 1);
+  assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3', QMD_REAL_MODEL_TESTS: '1' }, []), 1);
+  assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3', QMD_REAL_MODEL_TESTS: '' }, []), 3);
+});
+
+test('async runModule and runDomain run concurrently with isolated HOMEs, timeout and leftover cleanup', async () => {
+  const fixture = fixtureHome('mvc');
+  const saved = process.env.MEMVANE_TEST_RESULTS;
+  try {
+    const root = join(fixture.home, 'tree');
+    const tier = join(root, 'memvane', 'fakedom', 'tests', 'unit');
+    const barrier = join(fixture.home, 'barrier');
+    mkdirSync(tier, { recursive: true });
+    mkdirSync(barrier, { recursive: true });
+    for (const dir of ['memvane', 'memvane/fakedom', 'memvane/fakedom/tests', 'memvane/fakedom/tests/unit']) {
+      writeFileSync(join(root, dir, '__init__.py'), '');
+    }
+    const barrierModule = (mine, peer) => [
+      'import json, os, pathlib, select, time, unittest',
+      `BARRIER = pathlib.Path(${JSON.stringify(barrier)})`,
+      'class T(unittest.TestCase):',
+      '    def test_concurrent(self):',
+      `        (BARRIER / '${mine}.json').write_text(json.dumps({`,
+      "            'home': os.environ['HOME'],",
+      "            'runtime': os.environ['MEMVANE_TEST_RUNTIME_ROOT'],",
+      '        }))',
+      `        (BARRIER / '${mine}.ready').write_text('ok')`,
+      '        deadline = time.monotonic() + 10.0',
+      `        while not (BARRIER / '${peer}.ready').exists() and time.monotonic() < deadline:`,
+      '            select.select([], [], [], 0.02)',
+      `        self.assertTrue((BARRIER / '${peer}.ready').exists(), 'peer module did not run concurrently')`,
+      '',
+    ].join('\n');
+    writeFileSync(join(tier, 'test_a.py'), barrierModule('a', 'b'));
+    writeFileSync(join(tier, 'test_b.py'), barrierModule('b', 'a'));
+    const runnerUrl = pathToFileURL(join(ROOT, 'tests', 'support', 'runner.mjs')).href;
+    const domainRunner = join(root, 'memvane', 'fakedom', 'tests', 'run.test.mjs');
+    writeFileSync(domainRunner, [
+      `import { runDomain } from ${JSON.stringify(runnerUrl)};`,
+      `runDomain({ domain: 'fakedom', tiers: ['unit'], root: ${JSON.stringify(root)} });`,
+      '',
+    ].join('\n'));
+    const results = join(fixture.home, 'domain-results.jsonl');
+    const child = spawnSync('node', ['--test', '--test-concurrency=1', domainRunner], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 60000,
+      env: fixtureEnv(fixture, {
+        MEMVANE_MODULE_CONCURRENCY: '2',
+        MEMVANE_TEST_CONCURRENCY_APPLIED: '1',
+        MEMVANE_TEST_PART: '',
+        QMD_DEVELOPMENT_GUARD_NONCE: '',
+        MEMVANE_TEST_RESULTS: results,
+      }),
+    });
+    assert.equal(child.status, 0, `${child.stdout}\n${child.stderr}`);
+    assert.match(child.stderr, /module concurrency 2/);
+    const infoA = JSON.parse(readFileSync(join(barrier, 'a.json'), 'utf8'));
+    const infoB = JSON.parse(readFileSync(join(barrier, 'b.json'), 'utf8'));
+    assert.notEqual(infoA.home, infoB.home);
+    assert.notEqual(infoA.runtime, infoB.runtime);
+    assert.equal(existsSync(infoA.home), false);
+    assert.equal(existsSync(infoB.home), false);
+    const domainRows = readFileSync(results, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    assert.equal(domainRows.length, 2);
+    assert.deepEqual(domainRows.map((row) => row.status), ['pass', 'pass']);
+
+    // Timeout rejects with the limit diagnostic and records a fail row.
+    const hangFile = 'memvane/fakedom/tests/unit/test_hang.py';
+    writeFileSync(join(root, hangFile), [
+      'import select, unittest',
+      'class T(unittest.TestCase):',
+      '    def test_hang(self):',
+      '        select.select([], [], [], 30)',
+      '',
+    ].join('\n'));
+    const directResults = join(fixture.home, 'direct-results.jsonl');
+    process.env.MEMVANE_TEST_RESULTS = directResults;
+    await assert.rejects(
+      () => runModule(hangFile, { root, timeoutMs: 500, label: 'fakedom hang' }),
+      /fakedom hang ran past its \d+ s limit/,
+    );
+
+    // A process left running under the fixture HOME fails the module and is SIGKILLed.
+    const leakPidPath = join(barrier, 'leaked.pid');
+    const leakFile = 'memvane/fakedom/tests/unit/test_leak.py';
+    writeFileSync(join(root, leakFile), [
+      'import os, pathlib, subprocess, sys, unittest',
+      'class T(unittest.TestCase):',
+      '    def test_leak(self):',
+      "        p = subprocess.Popen([sys.executable, '-B', '-c',",
+      "            'import select; select.select([], [], [], 30)', os.environ['HOME']],",
+      '            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,',
+      '            start_new_session=True)',
+      "        pathlib.Path(os.environ['HOME'], 'leaked.pid').write_text(str(p.pid))",
+      `        pathlib.Path(${JSON.stringify(leakPidPath)}).write_text(str(p.pid))`,
+      '',
+    ].join('\n'));
+    let leakedPid = null;
+    try {
+      await assert.rejects(
+        () => runModule(leakFile, { root, timeoutMs: 60000, label: 'fakedom leak' }),
+        /processes left running under the fixture HOME/,
+      );
+      leakedPid = Number(readFileSync(leakPidPath, 'utf8').trim());
+      await waitUntilAsync(() => {
+        try {
+          process.kill(leakedPid, 0);
+          return false;
+        } catch (err) {
+          return err.code === 'ESRCH';
+        }
+      }, { timeoutMs: 5000 });
+    } finally {
+      if (leakedPid) {
+        try { process.kill(leakedPid, 'SIGKILL'); } catch { /* already gone */ }
+      }
+    }
+    const directRows = readFileSync(directResults, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    assert.deepEqual(directRows.map((row) => [row.module, row.status]), [
+      [hangFile, 'fail'],
+      [leakFile, 'fail'],
+    ]);
   } finally {
     if (saved === undefined) delete process.env.MEMVANE_TEST_RESULTS;
     else process.env.MEMVANE_TEST_RESULTS = saved;

@@ -75,6 +75,8 @@ def private_dir(root):
 
 
 TEST_SLOTS=3
+MAX_TEST_CONCURRENCY=3
+WARNING_FULL_AVAILABLE_PERCENT=35
 
 
 class Lease(AbstractContextManager):
@@ -319,6 +321,50 @@ def test_concurrency(command):
     return 1
 
 
+def test_concurrency_budget(sample,policy=None):
+    """Maximum total test concurrency (1..3) for ``--kind test`` from a baseline sample."""
+    policy=policy or Policy()
+    if not isinstance(sample,dict):return 1
+    pressure=sample.get('pressure')
+    available=sample.get('available_percent')
+    if pressure=='critical':return 1
+    if type(available) not in (int,float) or not math.isfinite(available):return 1
+    if available<policy.min_available_percent:return 1
+    if pressure=='normal':return MAX_TEST_CONCURRENCY
+    if pressure=='warning':
+        if available<WARNING_FULL_AVAILABLE_PERCENT:return 2
+        load=sample.get('load_per_cpu')
+        if type(load) in (int,float) and math.isfinite(load) and load<=policy.max_load_per_cpu:
+            return MAX_TEST_CONCURRENCY
+        return 1
+    return 1
+
+
+def applied_test_concurrency(kind,requested,sample,*,full=True,policy=None):
+    """Effective file concurrency for ``kind`` given ``requested`` and baseline ``sample``."""
+    if kind!='test' or not full:return 1
+    req=max(1,min(MAX_TEST_CONCURRENCY,int(requested)))
+    return min(req,test_concurrency_budget(sample,policy))
+
+
+def parse_module_concurrency(raw):
+    """Parse MEMVANE_MODULE_CONCURRENCY: default 1, clamped to 1..3."""
+    if raw is None:return 1
+    text=str(raw).strip()
+    if not re.fullmatch(r'\d+',text):return 1
+    value=int(text)
+    return max(1,min(MAX_TEST_CONCURRENCY,value)) if value>=1 else 1
+
+
+def applied_module_concurrency(kind,requested_module,applied_file,sample,*,full=True,policy=None):
+    """Effective per-file Python module concurrency so file * module <= budget <= 3."""
+    if kind!='test' or not full:return 1
+    budget=test_concurrency_budget(sample,policy)
+    files=max(1,int(applied_file))
+    limit=max(1,budget//files)
+    return min(parse_module_concurrency(requested_module),limit)
+
+
 def observe_log(run,system,owned,elapsed,slept=None):
     row={'elapsed_seconds':round(elapsed,2),'system':system,'owned':list(owned.values()),
          'tree_rss_bytes':sum(p['rss_bytes'] for p in owned.values()),
@@ -385,7 +431,7 @@ def state_root():
 
 def run_job(args,root):
     global PROBE_DEADLINE
-    full=args.kind=='test' and getattr(args,'exclusive',False)
+    full=args.kind=='test' and getattr(args,'exclusive',False) and not getattr(args,'calibration_envelope',None)
     command=command_for(args.kind,args.command,full)
     if execution_hold():raise GuardError('work_remains_on_hold')
     with Lease(root,shared=shared_test(args)) as lease:
@@ -454,16 +500,22 @@ def run_job(args,root):
                 if report['ready'] is not True:reason=reason or 'calibration_admission_budget'
             observe_log(run,baseline,{},0)
             if reason:raise GuardError(reason)
-            if args.kind in ('test','model-test'):
-                # More than one file at a time only under normal memory pressure;
-                # otherwise the run goes on one at a time instead of being refused.
-                requested=test_concurrency(command)
-                applied=requested if baseline['pressure']=='normal' else 1
-                if applied!=requested:command=command_for(args.kind,command,full,applied)
-                state.update(testConcurrencyRequested=requested,testConcurrency=applied,
-                             pressure=baseline['pressure']);save()
             environment=cpu_environment()
             if args.kind in ('test','model-test'):
+                # Exclusive --kind test scales file and per-file module concurrency
+                # within the baseline budget without refusing the run; shared focused
+                # tests, calibration and model tests stay at 1 x 1.
+                requested=test_concurrency(command)
+                applied=applied_test_concurrency(args.kind,requested,baseline,full=full,policy=policy)
+                if applied!=requested:command=command_for(args.kind,command,full,applied)
+                requested_module=parse_module_concurrency(environment.get('MEMVANE_MODULE_CONCURRENCY'))
+                applied_module=applied_module_concurrency(
+                    args.kind,requested_module,applied,baseline,full=full,policy=policy)
+                environment['MEMVANE_TEST_CONCURRENCY_APPLIED']=str(applied)
+                environment['MEMVANE_MODULE_CONCURRENCY']=str(applied_module)
+                state.update(testConcurrencyRequested=requested,testConcurrency=applied,
+                             moduleConcurrencyRequested=requested_module,moduleConcurrency=applied_module,
+                             pressure=baseline['pressure']);save()
                 # Every test process resolves the per-user runtime root (wake
                 # queue, worker lease, coordinator) here, never the user's. An
                 # inherited value is kept only when it is a usable private

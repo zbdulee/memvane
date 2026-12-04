@@ -471,13 +471,18 @@ class GuardChecks(unittest.TestCase):
             ['node','--test','--test-concurrency=3'],['node','--test','--test-concurrency','2'],
             ['node','--test'])],[3,2,1])
 
-    def _full(self,folder,pressure,command,exclusive=True,kind='test'):
+    def _full(self,folder,pressure,command,exclusive=True,kind='test',
+              sample_overrides=None,env_overrides=None):
         from types import SimpleNamespace
         child=SimpleNamespace(pid=500,poll=lambda:0)
         args=SimpleNamespace(kind=kind,command=command,max_seconds=60,sample_seconds=2,
                              exclusive=exclusive)
-        with patch.object(guard,'execution_hold',return_value=False), \
-             patch.object(guard,'system_sample',return_value=dict(self.SAMPLE,pressure=pressure)), \
+        sample=dict(self.SAMPLE,pressure=pressure,**(sample_overrides or {}))
+        env_patch={**{k:v for k,v in os.environ.items() if k!='MEMVANE_MODULE_CONCURRENCY'},
+                   **(env_overrides or {})}
+        with patch.dict(os.environ,env_patch,clear=True), \
+             patch.object(guard,'execution_hold',return_value=False), \
+             patch.object(guard,'system_sample',return_value=sample), \
              patch.object(guard,'processes',side_effect=[[],[proc(500,1,500)],[]]), \
              patch.object(guard.subprocess,'Popen',return_value=child) as launch, \
              patch.object(guard.time,'sleep'):
@@ -485,16 +490,81 @@ class GuardChecks(unittest.TestCase):
         name='active.json' if exclusive else 'active-test-slot-0.json'
         return code,launch,guard.json.loads((Path(folder)/name).read_text())
 
-    def test_the_full_suite_runs_three_files_at_a_time_only_under_normal_pressure(self):
-        command=['node','--test','--test-concurrency=3','one.test.mjs']
-        for pressure,applied in (('normal',3),('warning',1)):
-            with tempfile.TemporaryDirectory() as folder:
-                code,launch,state=self._full(folder,pressure,command)
+    def test_the_full_suite_scales_file_concurrency_on_pressure_available_and_load_boundaries(self):
+        cases=[
+            ('critical',{'available_percent':80,'load_per_cpu':0.0},3,1),
+            ('critical',{'available_percent':10,'load_per_cpu':0.0},3,1),
+            ('normal',{'available_percent':19.9,'load_per_cpu':0.0},3,1),
+            ('normal',{'available_percent':20,'load_per_cpu':2.0},3,3),
+            ('normal',{'available_percent':20,'load_per_cpu':2.0},2,2),
+            ('warning',{'available_percent':19.9,'load_per_cpu':0.0},3,1),
+            ('warning',{'available_percent':20,'load_per_cpu':0.0},3,2),
+            ('warning',{'available_percent':20,'load_per_cpu':2.5},3,2),
+            ('warning',{'available_percent':34.9,'load_per_cpu':2.5},3,2),
+            ('warning',{'available_percent':20,'load_per_cpu':2.5},1,1),
+            ('warning',{'available_percent':34.9,'load_per_cpu':0.1},2,2),
+            ('warning',{'available_percent':35,'load_per_cpu':0.75},3,3),
+            ('warning',{'available_percent':35,'load_per_cpu':0.75},2,2),
+            ('warning',{'available_percent':35,'load_per_cpu':0.76},3,1),
+            ('warning',{'available_percent':70,'load_per_cpu':0.751},3,1),
+            ('warning',{'available_percent':70,'load_per_cpu':0.0},3,3),
+        ]
+        for pressure,overrides,requested,applied in cases:
+            command=['node','--test',f'--test-concurrency={requested}','one.test.mjs']
+            with self.subTest(pressure=pressure,overrides=overrides,requested=requested), \
+                 tempfile.TemporaryDirectory() as folder:
+                code,launch,state=self._full(folder,pressure,command,sample_overrides=overrides)
                 self.assertEqual(code,0)
                 self.assertEqual(launch.call_args.args[0],
                                  ['node','--test',f'--test-concurrency={applied}','one.test.mjs'])
                 self.assertEqual((state['testConcurrencyRequested'],state['testConcurrency'],
-                                  state['pressure']),(3,applied,pressure))
+                                  state['pressure']),(requested,applied,pressure))
+                self.assertEqual(launch.call_args.kwargs['env']['MEMVANE_TEST_CONCURRENCY_APPLIED'],
+                                 str(applied))
+        # Malformed or unknown baseline fields stay serial.
+        for bad in (None,{},{'pressure':'unknown','available_percent':70,'load_per_cpu':0.0},
+                    {'pressure':'normal','available_percent':None,'load_per_cpu':0.0},
+                    {'pressure':'normal','available_percent':True,'load_per_cpu':0.0},
+                    {'pressure':'normal','available_percent':float('nan'),'load_per_cpu':0.0},
+                    {'pressure':'warning','available_percent':40,'load_per_cpu':None},
+                    {'pressure':'warning','available_percent':40,'load_per_cpu':float('nan')}):
+            self.assertEqual(guard.test_concurrency_budget(bad),1)
+            self.assertEqual(guard.applied_test_concurrency('test',3,bad,full=True),1)
+
+    def test_module_concurrency_couples_with_file_budget_and_never_offsets_limits(self):
+        for raw,expected in ((None,1),('',1),('0',1),('-1',1),('abc',1),('2.5',1),
+                             ('1',1),('2',2),('3',3),('9',3)):
+            self.assertEqual(guard.parse_module_concurrency(raw),expected)
+        cases=[
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},1,'3',1,3,True,'test'),
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},1,'2',1,2,True,'test'),
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},1,None,1,1,True,'test'),
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},2,'3',2,1,True,'test'),
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},3,'3',3,1,True,'test'),
+            ('warning',{'available_percent':25,'load_per_cpu':2.0},1,'3',1,2,True,'test'),
+            ('warning',{'available_percent':25,'load_per_cpu':2.0},3,'3',2,1,True,'test'),
+            ('warning',{'available_percent':35,'load_per_cpu':0.75},1,'3',1,3,True,'test'),
+            ('warning',{'available_percent':40,'load_per_cpu':0.80},1,'3',1,1,True,'test'),
+            ('critical',{'available_percent':80,'load_per_cpu':0.0},1,'3',1,1,True,'test'),
+            ('normal',{'available_percent':19.9,'load_per_cpu':0.0},1,'3',1,1,True,'test'),
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},1,'3',1,1,False,'test'),
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},1,'3',1,1,True,'model-test'),
+        ]
+        for pressure,overrides,req_file,req_mod,exp_file,exp_mod,exclusive,kind in cases:
+            command=['node','--test',f'--test-concurrency={req_file}','one.test.mjs']
+            env_overrides={} if req_mod is None else {'MEMVANE_MODULE_CONCURRENCY':req_mod}
+            with self.subTest(pressure=pressure,overrides=overrides,req_file=req_file,
+                              req_mod=req_mod,exclusive=exclusive,kind=kind), \
+                 tempfile.TemporaryDirectory() as folder:
+                code,launch,state=self._full(folder,pressure,command,exclusive=exclusive,kind=kind,
+                                             sample_overrides=overrides,env_overrides=env_overrides)
+                self.assertEqual(code,0)
+                env=launch.call_args.kwargs['env']
+                self.assertEqual(env['MEMVANE_TEST_CONCURRENCY_APPLIED'],str(exp_file))
+                self.assertEqual(env['MEMVANE_MODULE_CONCURRENCY'],str(exp_mod))
+                self.assertLessEqual(exp_file*exp_mod,3)
+                self.assertEqual((state['testConcurrency'],state['moduleConcurrency']),
+                                 (exp_file,exp_mod))
 
     def test_a_model_test_stays_one_file_at_a_time_even_when_exclusive(self):
         for form in (['--test-concurrency=3'],['--test-concurrency','2']):

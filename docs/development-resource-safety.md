@@ -20,17 +20,52 @@ completion evidence exists.
 `scripts/development_guard.py` and preserve the existing QMD fixture/log isolation. Backup and hash work must use
 `npm run dev:guard -- --kind backup -- COMMAND ...` or `--kind hash`.
 The wrapper launches an argv directly, never constructs a shell command.
-A focused or model test runs one test file at a time
-(`node --test --test-concurrency=1`, forced). The full suite asks for three:
-the guard runs three files at a time when the memory pressure of its baseline
-sample is `normal` and one at a time otherwise, without refusing the run. The
-run state records `testConcurrencyRequested`, `testConcurrency` and `pressure`.
-CI asks for one (`MEMVANE_TEST_CONCURRENCY=1`) and splits the suite by shard.
+Heavy verification (P2 focused and P4 full suite) runs preferentially on a
+locally configured secondary remote test host and stays isolated from any
+release smoke account or smoke state; hostnames, accounts and paths belong only
+in private local configuration, never in public code or documents.
+
+A shared focused test (`--kind test` without `--exclusive`) or a real model
+test (`--kind model-test`) runs one test file and one Python module at a time
+(`node --test --test-concurrency=1` and `MEMVANE_MODULE_CONCURRENCY=1`, forced),
+so up to three shared focused slots keep aggregate concurrency at most three and
+model tests stay serial. An exclusive `--kind test` run computes a baseline
+total concurrency budget (1 to 3) from its baseline OS sample without refusing
+the run:
+
+- `pressure == critical` or `available_percent < 20` (takes precedence over
+  `normal`) -> `1`
+- `pressure == normal` (and `available_percent >= 20`) -> `requested` (up to `3`)
+- `pressure == warning` and `20 <= available_percent < 35` -> `min(requested, 2)`
+  (independent of `load_per_cpu`)
+- `pressure == warning`, `available_percent >= 35` and `load_per_cpu <= 0.75` ->
+  `requested` (up to `3`)
+- any other `warning` (including `available_percent >= 35` with
+  `load_per_cpu > 0.75`) or unreadable baseline field -> `1`
+
+Domain Python runners (`tests/support/runner.mjs`) run each module with async
+`spawn` and `describe` concurrency controlled by `MEMVANE_MODULE_CONCURRENCY`
+(default `1`, max `3`). The guard exports `MEMVANE_TEST_CONCURRENCY_APPLIED`
+and caps `MEMVANE_MODULE_CONCURRENCY` to
+`floor(budget / applied_file_concurrency)`, and `runner.mjs` also enforces
+`applied_file * module <= 3` plus serial execution for part 5 and model tests,
+so nested module parallelism never exceeds the budget or offsets resource-driven
+reductions, shared focused slot limits, part 5 serialization or model-test
+serialization. The run state records `testConcurrencyRequested`,
+`testConcurrency`, `moduleConcurrencyRequested`, `moduleConcurrency` and
+`pressure`.
+
+CI asks for one (`MEMVANE_TEST_CONCURRENCY=1`, default
+`MEMVANE_MODULE_CONCURRENCY=1`) and splits the suite by shard.
 `npm test` runs five exclusive guarded parts (`test:part1` to `test:part5`),
 each with a 1,800-second budget. `scripts/test_part.mjs <k>/<n>` runs one
 part: the Python test modules are spread over the parts by their recorded
 durations (`tests/support/durations.json`, longest first to the part with the
-smallest load), and the last part also runs every other node test file.
+smallest load). Parts 1 to 4 run only the domain runners (default file
+concurrency `3`, overridable by `MEMVANE_TEST_CONCURRENCY` and paired with
+`MEMVANE_MODULE_CONCURRENCY` within the guard budget); part 5 (`5/5`) also runs
+every other node test file and stays serial (`MEMVANE_TEST_CONCURRENCY=1` and
+`MEMVANE_MODULE_CONCURRENCY=1`, forced).
 `node scripts/test_part.mjs --plan` prints the recorded seconds of each part;
 a structure test keeps every part at 1,200 seconds or less. Focused checks
 keep the wrapper's 900-second default; run the sync and registry runners in

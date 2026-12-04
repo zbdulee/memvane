@@ -18,13 +18,17 @@
 // (timing.mjs). With MEMVANE_TEST_RESULTS set, each
 // module appends one JSON line {module, status, seconds, commit, scale} to that file.
 // With MEMVANE_TEST_PART=<k>/<n> only the modules of that part run (parts.mjs).
-import { test } from 'node:test';
+// With MEMVANE_MODULE_CONCURRENCY (default 1, max 3) a domain runner runs up to
+// that many Python modules concurrently within its describe block, bounded so
+// applied file concurrency * module concurrency <= 3 and kept serial for model
+// tests, shared focused runs, resource-reduced runs and the last part (part 5).
+import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { appendFileSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { partFilter } from './parts.mjs';
+import { parsePart, partFilter } from './parts.mjs';
 import { fixtureEnv, fixtureHome, removeTemp } from './temp.mjs';
 import { timeScale } from './timing.mjs';
 
@@ -75,6 +79,63 @@ export function leftoverProcesses(home) {
 export const MODULE_TIMEOUT_FLOOR_SECONDS = 60;
 export const MODULE_TIMEOUT_UNMEASURED_SECONDS = 180;
 export const MODULE_TIMEOUT_FACTOR = 3;
+export const MAX_MODULE_CONCURRENCY = 3;
+export const MAX_TOTAL_CONCURRENCY = 3;
+export const MODULE_CONCURRENCY_ENV = 'MEMVANE_MODULE_CONCURRENCY';
+export const APPLIED_FILE_CONCURRENCY_ENV = 'MEMVANE_TEST_CONCURRENCY_APPLIED';
+
+const STDERR_TAIL_LIMIT = 65536;
+const TIMEOUT_KILL_GRACE_MS = 2000;
+const EXIT_DRAIN_GRACE_MS = 500;
+
+function parsePositiveInt(raw) {
+  if (raw === undefined || raw === null) return null;
+  const text = String(raw).trim();
+  if (!/^\d+$/.test(text)) return null;
+  const value = Number(text);
+  return Number.isSafeInteger(value) && value >= 1 ? value : null;
+}
+
+function argvConcurrency(execArgv) {
+  if (!Array.isArray(execArgv)) return null;
+  let found = null;
+  for (let i = 0; i < execArgv.length; i += 1) {
+    const arg = execArgv[i];
+    if (arg.startsWith('--test-concurrency=')) {
+      found = parsePositiveInt(arg.slice('--test-concurrency='.length));
+    } else if (arg === '--test-concurrency' && i + 1 < execArgv.length) {
+      found = parsePositiveInt(execArgv[i + 1]);
+      i += 1;
+    }
+  }
+  return found;
+}
+
+/** Applied file-level test concurrency for this process (guard env, CLI flag, or requested env; default 1). */
+export function appliedFileConcurrency(env = process.env, execArgv = process.execArgv) {
+  const fromGuard = parsePositiveInt(env?.[APPLIED_FILE_CONCURRENCY_ENV]);
+  if (fromGuard !== null) return fromGuard;
+  const fromArgv = argvConcurrency(execArgv);
+  if (fromArgv !== null) return fromArgv;
+  return parsePositiveInt(env?.MEMVANE_TEST_CONCURRENCY) ?? 1;
+}
+
+/** Effective Python module concurrency for one runner file: default 1, max 3, kept within file * module <= 3. */
+export function moduleConcurrency(env = process.env, execArgv = process.execArgv) {
+  const parsed = parsePositiveInt(env?.[MODULE_CONCURRENCY_ENV]);
+  const requested = parsed === null ? 1 : Math.min(MAX_MODULE_CONCURRENCY, parsed);
+  if (requested <= 1) return 1;
+  // Real model tests and the last full-suite part (part 5) always stay serial.
+  if (env?.QMD_DEVELOPMENT_GUARD_NONCE
+      || (env?.QMD_REAL_MODEL_TESTS && String(env.QMD_REAL_MODEL_TESTS).trim() !== '')) {
+    return 1;
+  }
+  const part = parsePart(env?.MEMVANE_TEST_PART);
+  if (part && part.index === part.count) return 1;
+  const files = appliedFileConcurrency(env, execArgv);
+  const limit = Math.max(1, Math.floor(MAX_TOTAL_CONCURRENCY / files));
+  return Math.min(requested, limit);
+}
 
 /** Timeout in ms of a module whose recorded duration is `seconds` (undefined: not recorded). */
 export function moduleTimeoutMs(seconds, scale = 1) {
@@ -140,20 +201,95 @@ function record(module, status, seconds) {
   } catch { /* a result record never fails a test */ }
 }
 
-/** Run one module in a fixture HOME; throws an assertion error naming what failed. */
-export function runModule(file, { root = ROOT, timeoutMs, label = file } = {}) {
+function spawnModule(file, { root, timeoutMs, env }) {
+  return new Promise((resolveRun) => {
+    let stderr = '';
+    let timedOut = false;
+    let settled = false;
+    let exited = false;
+    let exitStatus = null;
+    let exitSignal = null;
+    let timeoutTimer = null;
+    let killTimer = null;
+    let drainTimer = null;
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (killTimer) clearTimeout(killTimer);
+      if (drainTimer) clearTimeout(drainTimer);
+      resolveRun(result);
+    };
+
+    const child = spawn('python3', ['-B', '-m', 'unittest', moduleName(file), '-v'], {
+      cwd: root,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    // Drain stdout so a noisy test never blocks on a full pipe buffer.
+    child.stdout?.resume();
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (chunk) => {
+      stderr += chunk;
+      if (stderr.length > STDERR_TAIL_LIMIT) stderr = stderr.slice(-STDERR_TAIL_LIMIT);
+    });
+
+    if (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        try { child.kill('SIGTERM'); } catch { /* already gone */ }
+        killTimer = setTimeout(() => {
+          try { child.kill('SIGKILL'); } catch { /* already gone */ }
+        }, TIMEOUT_KILL_GRACE_MS);
+        killTimer.unref?.();
+      }, timeoutMs);
+    }
+
+    child.once('error', (error) => {
+      finish({ status: null, signal: null, error, stderr, timedOut });
+    });
+
+    child.once('exit', (code, signal) => {
+      exited = true;
+      exitStatus = code;
+      exitSignal = signal;
+      // If a leaked descendant keeps stdio open after python3 exits, stop waiting
+      // for pipe EOF so leftoverProcesses() can detect and SIGKILL it promptly.
+      drainTimer = setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        finish({ status: exitStatus, signal: exitSignal, error: null, stderr, timedOut });
+      }, EXIT_DRAIN_GRACE_MS);
+      drainTimer.unref?.();
+    });
+
+    child.once('close', (code, signal) => {
+      finish({
+        status: exited ? exitStatus : code,
+        signal: exited ? exitSignal : signal,
+        error: null,
+        stderr,
+        timedOut,
+      });
+    });
+  });
+}
+
+/** Run one module in a fixture HOME; rejects with an assertion error naming what failed. */
+export async function runModule(file, { root = ROOT, timeoutMs, label = file } = {}) {
   const fixture = fixtureHome('mvd');
   const started = process.hrtime.bigint();
   let status = 'fail';
   try {
-    const r = spawnSync('python3', ['-B', '-m', 'unittest', moduleName(file), '-v'],
-      { cwd: root, encoding: 'utf8', timeout: timeoutMs, env: fixtureEnv(fixture) });
+    const r = await spawnModule(file, { root, timeoutMs, env: fixtureEnv(fixture) });
     if (r.stderr) process.stderr.write(r.stderr.slice(-12000));
     const left = leftoverProcesses(fixture.home);
     for (const { pid } of left) {
       try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
     }
-    if (r.error && r.error.code === 'ETIMEDOUT') {
+    if (r.timedOut || (r.error && r.error.code === 'ETIMEDOUT')) {
       // Three times the recorded duration: a module that grew needs a new record.
       assert.fail(`${label} ran past its ${Math.round(timeoutMs / 1000)} s limit `
         + '(tests/support/durations.json; scripts/test_durations.py rewrites it from a run\'s module results)');
@@ -172,21 +308,24 @@ export function runModule(file, { root = ROOT, timeoutMs, label = file } = {}) {
   }
 }
 
-export function runDomain({ domain, tiers = ['unit', 'integration'] }) {
+export function runDomain({ domain, tiers = ['unit', 'integration'], root = ROOT }) {
   const durations = recordedDurations();
-  const inPart = partFilter(process.env.MEMVANE_TEST_PART, durations);
+  const inPart = partFilter(process.env.MEMVANE_TEST_PART, durations, root);
+  const concurrency = moduleConcurrency();
   // Once per test file: the scale every wait and timeout of this run is multiplied by.
-  process.stderr.write(`[tests] ${domain}: load scale ${timeScale()}\n`);
-  for (const tier of tiers) {
-    const start = join('memvane', domain, 'tests', tier);
-    const modules = testModules(join(ROOT, start));
-    if (modules.length === 0) {
-      test(`${domain} ${tier} python tests`, { skip: 'tier absent' }, () => {});
-      continue;
+  process.stderr.write(`[tests] ${domain}: load scale ${timeScale()}, module concurrency ${concurrency}\n`);
+  describe(`${domain} python tests`, { concurrency }, () => {
+    for (const tier of tiers) {
+      const start = join('memvane', domain, 'tests', tier);
+      const modules = testModules(join(root, start), root);
+      if (modules.length === 0) {
+        test(`${domain} ${tier} python tests`, { skip: 'tier absent' }, () => {});
+        continue;
+      }
+      for (const file of modules.filter(inPart)) {
+        const label = `${domain} ${tier} python ${relative(start, file)}`;
+        test(label, () => runModule(file, { root, timeoutMs: moduleTimeoutMs(durations[file], timeScale()), label }));
+      }
     }
-    for (const file of modules.filter(inPart)) {
-      const label = `${domain} ${tier} python ${relative(start, file)}`;
-      test(label, () => runModule(file, { timeoutMs: moduleTimeoutMs(durations[file], timeScale()), label }));
-    }
-  }
+  });
 }

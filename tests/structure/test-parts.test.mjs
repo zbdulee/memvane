@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { DEFAULT_SECONDS, PARTS, REST_SECONDS, TIERS, assign, parsePart, partFilter, pythonModules,
   runnerFiles } from '../support/parts.mjs';
 import { recordedDurations, testModules } from '../support/runner.mjs';
+import { partRunConfig } from '../../scripts/test_part.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 // The target of one part on the macOS CI job; the guard stops a part at 1,800 s.
@@ -81,4 +82,29 @@ test('npm test and CI run the same parts', () => {
   const workflow = readFileSync(join(ROOT, '.github', 'workflows', 'test.yml'), 'utf8');
   const shards = `shard: [${names.map((_, i) => i + 1).join(', ')}]`;
   assert.equal(workflow.split(shards).length - 1, 2, 'both CI jobs run every part');
+});
+
+test('part 1..4 pass requested concurrency while part 5 stays serial for files and modules', () => {
+  const runners = runnerFiles(ROOT);
+  const p1Default = partRunConfig({ index: 1, count: PARTS }, {}, ROOT);
+  assert.deepEqual(p1Default.files, runners);
+  assert.equal(p1Default.concurrency, '3');
+  assert.equal(p1Default.env.MEMVANE_TEST_PART, `1/${PARTS}`);
+
+  const p2Custom = partRunConfig({ index: 2, count: PARTS }, {
+    MEMVANE_TEST_CONCURRENCY: '1',
+    MEMVANE_MODULE_CONCURRENCY: '3',
+  }, ROOT);
+  assert.equal(p2Custom.concurrency, '1');
+  assert.equal(p2Custom.env.MEMVANE_MODULE_CONCURRENCY, '3');
+
+  const p5 = partRunConfig({ index: PARTS, count: PARTS }, {
+    MEMVANE_TEST_CONCURRENCY: '3',
+    MEMVANE_MODULE_CONCURRENCY: '3',
+  }, ROOT);
+  assert.deepEqual(p5.files, []);
+  assert.equal(p5.concurrency, '1');
+  assert.equal(p5.env.MEMVANE_TEST_CONCURRENCY, '1');
+  assert.equal(p5.env.MEMVANE_MODULE_CONCURRENCY, '1');
+  assert.equal(p5.env.MEMVANE_TEST_PART, `${PARTS}/${PARTS}`);
 });
