@@ -1,8 +1,8 @@
 """Review queued card pairs during a bounded background lifecycle pass."""
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
+import sqlite3
 import time
 
 from memvane.kernel.paths import safe_managed_dir
@@ -17,18 +17,11 @@ from memvane.wiki.workspace import api as workspace
 
 
 def machine_owned(root, wiki, rel, snapshot):
-    inode, text = snapshot
-    if not card.auto_writable_text(text, automatic_source=True)[0]:
+    try:
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            return resolver.machine_owned_in_store(root, wiki, rel, snapshot, store)
+    except FileNotFoundError:
         return False
-    path = wiki / rel
-    with pipeline.open_pipeline(root, readonly=True) as store:
-        if store.get_suppression('unowned_card', path.relative_to(root).as_posix()) is not None:
-            return False
-        if pipeline.card_image_matches(root, path, text, store=store):
-            return True
-        image = store.get_suppression('card_image', path.relative_to(root).as_posix())
-        return image is None and store.release_card_image_matches(
-            rel, inode, hashlib.sha256(text.encode('utf-8')).hexdigest(), require_creation=True) is True
 
 
 def _positive_int(value, fallback):
@@ -50,9 +43,28 @@ def card_status(text):
     return str(meta.get('status') or '').strip().lower()
 
 
+def _local_pair_suppressed(root, wiki, route_scope, suppression_rows, key, left, left_text, right, right_text):
+    row = suppression_rows.get(key[0] + '\n' + key[1])
+    if row is None:
+        return False
+    hashes = (scan.body_hash(left_text), scan.body_hash(right_text))
+    ordered = hashes if key[0] == left else hashes[::-1]
+    if row.get('bodyHash') != ordered[0] + ':' + ordered[1]:
+        return False
+    payload = row.get('payload') if isinstance(row.get('payload'), dict) else {}
+    if payload.get('evidence') is None:
+        return True
+    snapshots = {rel: resolver.card_snapshot(wiki, rel) for rel in (left, right)}
+    if any(value is None for value in snapshots.values()):
+        return False
+    evidence = resolver.pair_evidence(root, wiki, snapshots)
+    return resolver.suppression_matches(row, (left, right), evidence, route_scope)
+
+
 def _queue_local_pairs(root, wiki, bound, local_pairs, deadline):
     known = {scan.pair_key(row['pageA'], row['pageB']) for row in pipeline.dedup_queue(root)}
-    suppressions = scan.load_skip_suppressions(root)
+    suppression_rows = scan.dedup_suppression_rows(root)
+    route_scope = resolver.route_scope_of(wiki, bound)
 
     def accept(left, left_text, right, right_text):
         if any(card_status(text) in scan.EXCLUDED_STATUSES for text in (left_text, right_text)):
@@ -60,8 +72,7 @@ def _queue_local_pairs(root, wiki, bound, local_pairs, deadline):
         key = scan.pair_key(left, right)
         if key in known:
             return False
-        hashes = (scan.body_hash(left_text), scan.body_hash(right_text))
-        if suppressions.get(key) == (hashes if key[0] == left else hashes[::-1]):
+        if _local_pair_suppressed(root, wiki, route_scope, suppression_rows, key, left, left_text, right, right_text):
             return False
         known.add(key)
         return True
@@ -108,11 +119,29 @@ def run(cwd: str, *, deadline=None, local_pairs=None) -> int:
     cli = engines.extractor_settings()['backgroundDedupCli']
     candidates = ('codex', 'claude', 'hermes') if cli == 'host' else (cli,)
     available = [item for item in candidates if judge.is_available(compile_cfg, item)]
-    if not available:
-        scan.log('DEFER: duplicate review CLI unavailable')
-        return 30 if scanning else 0
     return max(30 if scanning else 0,
                drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadline))
+
+
+def _pair_entry(row: dict) -> dict:
+    raw_payload = row.get('payload') if isinstance(row.get('payload'), dict) else {}
+    base_payload = {key: value for key, value in raw_payload.items() if key != '_review'}
+    return {
+        **base_payload,
+        'pageA': row['pageA'],
+        'pageB': row['pageB'],
+        'score': row['score'],
+        'pairKey': row['pairKey'],
+        '_review': raw_payload.get('_review'),
+        '_basePayload': base_payload,
+    }
+
+
+def _finish_pair(root: Path, pair_key: str) -> bool:
+    try:
+        return bool(pipeline.finish_dedup_pair(root, pair_key))
+    except (OSError, sqlite3.Error):
+        return False
 
 
 def drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadline):
@@ -123,17 +152,17 @@ def drain_pairs(root, wiki, folder, bound, compile_cfg, rows, available, deadlin
     for row in rows:
         if judged >= limit or deadline - time.monotonic() <= 2:
             return max(retry, 30)
-        entry = {key: row[key] for key in ('pageA', 'pageB', 'score')}
+        entry = _pair_entry(row)
         called, delay, result = review_pair(root, wiki, folder, bound, compile_cfg, entry, available, deadline)
         judged += called
         if delay:
             retry = max(retry, delay)
         if result is None:
             if delay or not available:
-                break  # the CLI failed, so defer the rest of this batch too
+                break  # the CLI failed or is unavailable, so defer the rest of this batch too
             continue
         if finishable(wiki, entry, result):
-            if not pipeline.finish_dedup_pair(root, row['pairKey']):
+            if not _finish_pair(root, row['pairKey']):
                 retry = max(retry, 30)
         else:
             scan.log(f"DEFER: duplicate resolution ({result.get('reason', 'write_failed')})")
@@ -176,33 +205,170 @@ def _unsnapshottable_outcome(wiki, snapshots):
     return 0, 0, {'action': 'skipped', 'recorded': True, 'reason': 'card_unsnapshottable'}
 
 
+def _recover_keeper_publish_if_needed(root, wiki, checkpoint) -> dict[str, str]:
+    if not (isinstance(checkpoint, dict) and checkpoint.get('stage') == 'keeper_publishing'):
+        return {}
+    try:
+        outcomes = pipeline.recover_publishes(root, wiki)
+    except (OSError, ValueError, sqlite3.Error):
+        return {}
+    return {item.tx_id: item.state for item in outcomes}
+
+
+def _classify_merge_checkpoint(checkpoint, pair, evidence, supp_ok, recovered_txns):
+    stage = checkpoint.get('stage')
+    keeper, loser = checkpoint.get('keeper'), checkpoint.get('loser')
+    rec_evidence = checkpoint.get('evidence')
+    if keeper not in pair or loser not in pair or keeper == loser or not isinstance(rec_evidence, dict):
+        return 'stale', None
+    if stage == 'verdict_recorded':
+        if supp_ok:
+            return 'reuse_skip', {'action': 'skip', 'reason': 'suppression_conflict', 'fromSuppression': True}
+        if rec_evidence == evidence and evidence[loser]['machineOwned']:
+            return 'reuse_merge', checkpoint
+        return 'stale', None
+    if stage == 'keeper_publishing':
+        return _classify_publishing_checkpoint(checkpoint, keeper, loser, rec_evidence,
+                                               evidence, supp_ok, recovered_txns)
+    if stage == 'keeper_published':
+        keeper_ok = resolver._resume_keeper_matches(checkpoint, evidence[keeper])
+        loser_ok = evidence[loser] == rec_evidence.get(loser) and evidence[loser]['machineOwned']
+        if keeper_ok and loser_ok and not supp_ok:
+            return 'resume_after_publish', checkpoint
+        return 'conflict_after_publish', checkpoint
+    if stage == 'loser_archived':
+        return 'conflict_after_publish', checkpoint
+    return 'stale', None
+
+
+def _classify_publishing_checkpoint(checkpoint, keeper, loser, rec_evidence, evidence, supp_ok, recovered_txns):
+    if rec_evidence == evidence:
+        if supp_ok:
+            return 'reuse_skip', {'action': 'skip', 'reason': 'suppression_conflict', 'fromSuppression': True}
+        if evidence[loser]['machineOwned']:
+            return 'reuse_merge', checkpoint
+        return 'stale', None
+    if evidence[keeper] == rec_evidence.get(keeper):
+        # Keeper is still at its exact pre-merge image: publish did not land while loser changed.
+        return 'stale', None
+    planned = checkpoint.get('plannedKeeperSha256')
+    if planned is not None and evidence[keeper]['rawSha256'] == planned:
+        if evidence[loser] == rec_evidence.get(loser) and evidence[loser]['machineOwned'] and not supp_ok:
+            return 'resume_after_publish', checkpoint
+        return 'conflict_after_publish', checkpoint
+    tx_state = recovered_txns.get(checkpoint.get('publishTxId') or '')
+    if tx_state in ('aborted', 'conflict_user_edited'):
+        return 'stale', None
+    return 'conflict_after_publish', checkpoint
+
+
+def _classify_checkpoint(root, entry, evidence, route_scope, recovered_txns):
+    pair = (entry['pageA'], entry['pageB'])
+    pair_key = entry.get('pairKey') or '\n'.join(sorted(pair))
+    checkpoint = entry.get('_review') if isinstance(entry.get('_review'), dict) else None
+    supp_ok = resolver.suppression_matches(scan.dedup_suppression(root, pair_key), pair, evidence, route_scope)
+    if checkpoint is None:
+        if supp_ok:
+            return 'reuse_skip', {'action': 'skip', 'reason': 'suppressed', 'fromSuppression': True}
+        return 'none', None
+    if (checkpoint.get('version') != resolver.REVIEW_CHECKPOINT_VERSION
+            or checkpoint.get('stage') not in resolver.REVIEW_STAGES
+            or checkpoint.get('routeScope') != route_scope):
+        return 'stale', None
+    action = checkpoint.get('action')
+    if action in ('skip', 'kept_separate'):
+        if checkpoint.get('evidence') == evidence:
+            return 'reuse_skip', checkpoint
+        return 'stale', None
+    if action == 'merge':
+        return _classify_merge_checkpoint(checkpoint, pair, evidence, supp_ok, recovered_txns)
+    return 'stale', None
+
+
+def _apply_reused_checkpoint(root, wiki, folder, bound, entry, snapshots, mode, checkpoint):
+    pair_key = entry.get('pairKey') or '\n'.join(sorted((entry['pageA'], entry['pageB'])))
+    base_payload = entry.get('_basePayload') or {}
+    meta = {
+        'pairKey': pair_key,
+        'basePayload': base_payload,
+        'verdict': checkpoint.get('verdict') if isinstance(checkpoint, dict) else None,
+        'reason': checkpoint.get('reason') if isinstance(checkpoint, dict) else None,
+        'checkpoint': checkpoint,
+    }
+    if mode == 'reuse_skip':
+        return 0, 0, resolver.resolve_entry(root, wiki, folder, entry, 'skip', None,
+                                            laya_bound=bound, reviewed=snapshots, review_meta=meta)
+    if mode == 'reuse_merge':
+        return 0, 0, resolver.resolve_entry(root, wiki, folder, entry, 'merge', checkpoint['loser'],
+                                            laya_bound=bound, reviewed=snapshots, review_meta=meta)
+    if mode == 'resume_after_publish':
+        meta['resumeStage'] = 'keeper_published'
+        return 0, 0, resolver.resolve_entry(root, wiki, folder, entry, 'merge', checkpoint['loser'],
+                                            laya_bound=bound, reviewed=snapshots, review_meta=meta)
+    meta['verdict'] = 'conflict'
+    meta['reason'] = 'merge_conflict_card_changed'
+    return 0, 0, resolver.resolve_entry(root, wiki, folder, entry, 'kept_separate', None,
+                                        laya_bound=bound, reviewed=snapshots, review_meta=meta)
+
+
 def review_pair(root, wiki, folder, bound, compile_cfg, entry, available, deadline):
+    checkpoint = entry.get('_review') if isinstance(entry.get('_review'), dict) else None
+    recovered_txns = _recover_keeper_publish_if_needed(root, wiki, checkpoint)
     if resolver.pair_missing(wiki, entry):
         return 0, 0, resolver.resolve_entry(root, wiki, folder, entry, 'skip', None, laya_bound=bound)
     pair = (entry['pageA'], entry['pageB'])
     snapshots = {rel: resolver.card_snapshot(wiki, rel) for rel in pair}
     if any(value is None for value in snapshots.values()):
         return _unsnapshottable_outcome(wiki, snapshots)
+    evidence = resolver.pair_evidence(root, wiki, snapshots)
+    route_scope = resolver.route_scope_of(wiki, bound)
+    mode, active = _classify_checkpoint(root, entry, evidence, route_scope, recovered_txns)
+    if mode in ('reuse_skip', 'reuse_merge', 'resume_after_publish', 'conflict_after_publish'):
+        return _apply_reused_checkpoint(root, wiki, folder, bound, entry, snapshots, mode, active)
+    pair_key = entry.get('pairKey') or '\n'.join(sorted(pair))
+    base_payload = entry.get('_basePayload') or {}
+    if mode == 'stale':
+        resolver.save_review_checkpoint(root, pair_key, base_payload, None)
+    return _judge_and_resolve(root, wiki, folder, bound, compile_cfg, entry, pair, snapshots,
+                              evidence, pair_key, base_payload, available, deadline)
+
+
+def _can_judge_pair(pages, snapshots, max_chars: int) -> bool:
+    # A truncated comparison cannot authorize moving a whole card.
+    return (all(0 < len(page['content']) <= max_chars for page in pages)
+            and all(card_status(snapshot[1]) not in scan.EXCLUDED_STATUSES
+                    for snapshot in snapshots.values()))
+
+
+def _judge_and_resolve(root, wiki, folder, bound, compile_cfg, entry, pair, snapshots,
+                       evidence, pair_key, base_payload, available, deadline):
     options = judge.judge_cfg_of(compile_cfg)
     max_chars = max(500, _positive_int(options.get('maxCharsPerPage'), judge.DEFAULT_MAX_CHARS))
     pages = [{'path': rel, 'content': scan.extract_body_text(snapshots[rel][1])} for rel in pair]
-    # A truncated comparison cannot authorize moving a whole card.
-    can_judge = (all(0 < len(page['content']) <= max_chars for page in pages)
-                 and all(card_status(snapshot[1]) not in scan.EXCLUDED_STATUSES
-                         for snapshot in snapshots.values()))
+    can_judge = _can_judge_pair(pages, snapshots, max_chars)
+    verdict = None
     loser = None
     if can_judge:
+        if not available:
+            scan.log('DEFER: duplicate review CLI unavailable')
+            return 0, 0, None
         verdict, info = judge_with_cli(root, compile_cfg, pages, available, deadline)
         if info.get('outcome') != judge.OUTCOME_OK:
             scan.log(f"DEFER: duplicate review ({info.get('reason', 'judge_unavailable')})")
             delay = _positive_int(options.get('cooldownSeconds'), judge.DEFAULT_COOLDOWN_SECONDS)
             return 1, max(30, delay) if info.get('outcome') == judge.OUTCOME_TRANSIENT else 0, None
         if verdict == 'duplicate':
-            owned = [rel for rel in pair if machine_owned(root, wiki, rel, snapshots[rel])]
+            owned = [rel for rel in pair if evidence[rel]['machineOwned']]
             loser = owned[-1] if owned else None
     action = 'merge' if loser else 'skip'
+    meta = {
+        'pairKey': pair_key,
+        'basePayload': base_payload,
+        'verdict': verdict or 'unjudgeable',
+        'reason': None if can_judge else 'unjudgeable',
+    }
     result = resolver.resolve_entry(root, wiki, folder, entry, action, loser,
-                                    laya_bound=bound, reviewed=snapshots)
+                                    laya_bound=bound, reviewed=snapshots, review_meta=meta)
     return int(can_judge), 0, result
 
 

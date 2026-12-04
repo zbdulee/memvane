@@ -340,6 +340,17 @@ class DecisionLedgerMixin:
                         (state, time.time_ns(), pair_key))
             return cur.rowcount == 1
 
+    def update_dedup_pair_payload(self, pair_key: str, payload: dict) -> bool:
+        """Persist durable review/merge checkpoint metadata on a queued dedup pair."""
+        if not isinstance(payload, dict):
+            raise PipelineError('invalid_dedup_payload')
+        with self._write_tx() as cur:
+            cur.execute(
+                "UPDATE dedup_pairs SET payload_json = ?, updated_ns = ? WHERE pair_key = ? AND state = 'queued'",
+                (_dumps(payload), time.time_ns(), pair_key),
+            )
+            return cur.rowcount == 1
+
     # Backfill checkpoints: the paid extraction answer of one frozen backfill item.
     def backfill_checkpoint(self, binding_digest: str) -> dict | None:
         row = self._conn.execute(

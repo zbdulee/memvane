@@ -123,6 +123,20 @@ class DecisionLedgerTests(FixtureCase):
             self.assertEqual([p['pairKey'] for p in store.dedup_pairs()],
                              listed + [store.dedup_pair_key('a.md', 'b.md')])
 
+    def test_dedup_pair_payload_updates_only_while_queued_and_resets_on_requeue(self):
+        with pipeline.open_pipeline(self.project.root) as store:
+            self.assertTrue(store.enqueue_dedup_pair('a.md', 'b.md', 0.95))
+            key = store.dedup_pair_key('a.md', 'b.md')
+            checkpoint = {'_review': {'version': 1, 'stage': 'verdict_recorded', 'action': 'skip'}}
+            self.assertTrue(store.update_dedup_pair_payload(key, checkpoint))
+            self.assertEqual(store.dedup_pairs()[0]['payload'], checkpoint)
+            with self.assertRaises(PipelineError):
+                store.update_dedup_pair_payload(key, 'not-a-dict')
+            self.assertTrue(store.set_dedup_pair_state(key, 'done'))
+            self.assertFalse(store.update_dedup_pair_payload(key, {'_review': {'stage': 'stale'}}))
+            self.assertTrue(store.enqueue_dedup_pair('a.md', 'b.md', 0.92))
+            self.assertEqual(store.dedup_pairs()[0]['payload'], {})
+
 
 
 class VerifyQueueTests(FixtureCase):

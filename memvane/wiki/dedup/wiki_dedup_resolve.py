@@ -40,13 +40,42 @@ from memvane.wiki.dedup import wiki_dedup_scan as dedup_scan
 from memvane.wiki.workspace import api as wiki_selected_laya
 
 ACTIONS = {"merge", "skip"}
+PERMANENT_MERGE_REFUSALS = (
+    "alias_conflict",
+    "sources_unreadable",
+    "keeper_frontmatter_invalid",
+    "loser_frontmatter_invalid",
+)
+REVIEW_CHECKPOINT_VERSION = dedup_scan.REVIEW_CHECKPOINT_VERSION
+REVIEW_STAGES = dedup_scan.REVIEW_STAGES
+now_iso = dedup_scan.now_iso
+route_scope_of = dedup_scan.route_scope_of
+machine_owned_in_store = dedup_scan.machine_owned_in_store
+pair_evidence = dedup_scan.pair_evidence
+suppression_matches = dedup_scan.suppression_matches
+save_review_checkpoint = dedup_scan.save_review_checkpoint
+_review_state = dedup_scan.review_state
+_block_entries = dedup_scan.block_entries
 
 
-def now_iso() -> str:
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+def _skip_row(first: str, second: str, texts: dict[str, str], *,
+              evidence=None, route_scope=None, verdict=None, reason=None) -> dict:
+    row = {
+        "pageA": first,
+        "pageB": second,
+        "pageAHash": dedup_scan.body_hash(texts[first]),
+        "pageBHash": dedup_scan.body_hash(texts[second]),
+        "skippedAt": now_iso(),
+    }
+    extras = (("evidence", evidence), ("routeScope", route_scope), ("verdict", verdict), ("reason", reason))
+    for key, value in extras:
+        if value is not None and (key != "reason" or value):
+            row[key] = value
+    return row
 
 
-def record_skip(root: Path, wiki_root: Path, compile_dir: Path, entry: dict, *, reviewed=None) -> bool:
+def record_skip(root: Path, wiki_root: Path, compile_dir: Path, entry: dict, *,
+                reviewed=None, evidence=None, route_scope=None, verdict=None, reason=None) -> bool:
     """Record the skip judgment as a ``dedup`` suppression so the scanner does
     not re-queue this pair while both bodies are unchanged.
 
@@ -84,13 +113,8 @@ def record_skip(root: Path, wiki_root: Path, compile_dir: Path, entry: dict, *, 
             return False
     from memvane.wiki.pipeline import api as pipeline
     first, second = sorted((page_a, page_b))  # order-independent pair key
-    row = {
-        "pageA": first,
-        "pageB": second,
-        "pageAHash": dedup_scan.body_hash(texts[first]),
-        "pageBHash": dedup_scan.body_hash(texts[second]),
-        "skippedAt": now_iso(),
-    }
+    row = _skip_row(first, second, texts, evidence=evidence, route_scope=route_scope,
+                    verdict=verdict, reason=reason)
     return pipeline.set_suppression(root, 'dedup', first + '\n' + second,
                                     row['pageAHash'] + ':' + row['pageBHash'], row)
 
@@ -151,23 +175,6 @@ def keeper_over_budget(root: Path, wiki_root: Path, keeper_rel, *, text=None) ->
 UNKNOWN_SOURCE = '{kind: unknown}'
 
 
-def _block_entries(text: str, key: str) -> list[str] | None:
-    """Raw ``  - <entry>`` values of one top-level frontmatter block, or None when unreadable."""
-    match = FRONTMATTER_RE.match(text)
-    if match is None:
-        return []
-    sections = cards.frontmatter_sections(match.group(1))
-    if sections is None:
-        return None
-    for name, lines in sections:
-        if name != key:
-            continue
-        if lines[0].rstrip() in (f'{key}:', f'{key}: []') and all(line.startswith('  - ') for line in lines[1:]):
-            return [line[4:] for line in lines[1:]]
-        return None
-    return []
-
-
 def _label_owners(wiki_root: Path, keys: set[str]) -> set[Path]:
     """Cards whose canonicalKey, title or an alias has one of ``keys`` (compile's identity lookup)."""
     owners = set()
@@ -184,8 +191,30 @@ def _label_owners(wiki_root: Path, keys: set[str]) -> set[Path]:
     return owners
 
 
+def _publish_keeper(root: Path, wiki_root: Path, keeper: Path, raw: bytes, rewritten: str,
+                    on_before_publish=None, on_publish_outcome=None) -> str | None:
+    from memvane.wiki.pipeline import api as pipeline
+    planned_sha = hashlib.sha256(rewritten.encode('utf-8')).hexdigest()
+    tx_id = uuid.uuid4().hex
+    if on_before_publish is not None:
+        on_before_publish(planned_sha, tx_id)
+    try:
+        outcome = pipeline.publish_card(
+            root, wiki_root, keeper.relative_to(wiki_root), rewritten,
+            expected_target_sha=hashlib.sha256(raw).hexdigest(),
+            tx_id=tx_id, lock_context=nullcontext,
+        )
+    except (OSError, ValueError, sqlite3.Error):
+        # 1번 기준: 이름표를 옮기지 못하면 loser를 지우지 않는다(원장 busy 포함).
+        return 'label_transfer_failed'
+    if on_publish_outcome is not None:
+        on_publish_outcome(outcome, planned_sha)
+    return None if outcome.state == 'published' else 'label_transfer_failed'
+
+
 def transfer_labels(root: Path, wiki_root: Path, keeper_rel: str, loser: Path, loser_text: str,
-                    *, expected_text=None, folded_body="") -> str | None:
+                    *, expected_text=None, folded_body="",
+                    on_before_publish=None, on_publish_outcome=None) -> str | None:
     """Move the loser's identity labels and sources into the keeper; None on success.
 
     Runs under the card locks the caller holds. The keeper is rewritten through
@@ -236,19 +265,15 @@ def transfer_labels(root: Path, wiki_root: Path, keeper_rel: str, loser: Path, l
         kept = [entry for entry in sources_a if entry != UNKNOWN_SOURCE]
         blocks['sources'] = kept + added
     if not blocks and not folded_body:
+        if on_publish_outcome is not None:
+            on_publish_outcome(None, hashlib.sha256(raw).hexdigest())
         return None
     rewritten, render_error = render_keeper(text, keeper, blocks, folded_body, expected_text is not None)
     if rewritten is None or not parse_frontmatter(rewritten)[1]:
         return render_error or 'label_transfer_failed'
-    from memvane.wiki.pipeline import api as pipeline
-    try:
-        outcome = pipeline.publish_card(root, wiki_root, keeper.relative_to(wiki_root), rewritten,
-                                        expected_target_sha=hashlib.sha256(raw).hexdigest(),
-                                        lock_context=nullcontext)
-    except (OSError, ValueError, sqlite3.Error):
-        # 1번 기준: 이름표를 옮기지 못하면 loser를 지우지 않는다(원장 busy 포함).
-        return 'label_transfer_failed'
-    return None if outcome.state == 'published' else 'label_transfer_failed'
+    return _publish_keeper(root, wiki_root, keeper, raw, rewritten,
+                           on_before_publish=on_before_publish,
+                           on_publish_outcome=on_publish_outcome)
 
 
 def render_keeper(text, keeper, blocks, folded_body, allow_new_frontmatter):
@@ -353,21 +378,74 @@ def pair_missing(wiki_root: Path, entry: dict) -> bool:
     return False
 
 
-def resolve_entry(root: Path, wiki_root: Path, compile_dir: Path, entry: dict, action: str, delete_rel: str | None, *, laya_bound=None, reviewed=None) -> dict:
+def resolve_entry(root: Path, wiki_root: Path, compile_dir: Path, entry: dict, action: str,
+                  delete_rel: str | None, *, laya_bound=None, reviewed=None,
+                  review_meta: dict | None = None) -> dict:
     # Match compiler/verifier/retirement lock order. Queueing a wake performs
     # journal proof checks, so do it only after both card locks are released.
     with cp.card_write_lock(root), workspace_files.mutation_lock(root):
         if laya_bound is not None:
             wiki_selected_laya.recheck(laya_bound)
         result = _resolve_entry_locked(root, wiki_root, compile_dir, entry, action,
-                                       delete_rel, laya_bound=laya_bound, reviewed=reviewed)
+                                       delete_rel, laya_bound=laya_bound, reviewed=reviewed,
+                                       review_meta=review_meta)
     sync_needed = result.pop('_syncAfterMutation', False)
     if laya_bound is not None and sync_needed:
         wiki_selected_laya.request_sync(root, laya_bound)
     return result
 
 
-def _resolve_entry_locked(root: Path, wiki_root: Path, compile_dir: Path, entry: dict, action: str, delete_rel: str | None, *, laya_bound=None, reviewed=None) -> dict:
+def _skip_entry_locked(root: Path, wiki_root: Path, compile_dir: Path, entry: dict,
+                       laya_bound, reviewed, review_meta: dict | None) -> dict:
+    if reviewed is None:
+        recorded = record_skip(root, wiki_root, compile_dir, entry)
+        # A prior merge may have deleted the loser before its wake could be
+        # queued. Stale pairs are retried as skips by the resolver agent.
+        stale = laya_bound is not None and not recorded and pair_missing(wiki_root, entry)
+        return {"action": "skipped", "recorded": recorded, "_syncAfterMutation": stale}
+    meta = review_meta or {}
+    evidence = pair_evidence(root, wiki_root, reviewed)
+    route_scope = route_scope_of(wiki_root, laya_bound)
+    checkpoint = meta.get("checkpoint")
+    if isinstance(checkpoint, dict) and checkpoint.get("evidence") is not None:
+        if checkpoint["evidence"] != evidence or checkpoint.get("routeScope") != route_scope:
+            return {"action": "rejected", "reason": "card_changed"}
+    pair = (entry["pageA"], entry["pageB"])
+    pair_key = meta.get("pairKey") or "\n".join(sorted(pair))
+    verdict = meta.get("verdict")
+    reason = meta.get("reason")
+    if not (isinstance(checkpoint, dict) and checkpoint.get("fromSuppression")):
+        state = _review_state("verdict_recorded", verdict, "skip", evidence, route_scope, reason=reason)
+        save_review_checkpoint(root, pair_key, meta.get("basePayload"), state)
+    existing = dedup_scan.dedup_suppression(root, pair_key)
+    if suppression_matches(existing, pair, evidence, route_scope):
+        recorded = True
+    else:
+        recorded = record_skip(root, wiki_root, compile_dir, entry, reviewed=reviewed,
+                               evidence=evidence, route_scope=route_scope,
+                               verdict=verdict, reason=reason)
+    return {"action": "skipped", "recorded": recorded, "_syncAfterMutation": False}
+
+
+def _kept_separate_locked(root: Path, wiki_root: Path, compile_dir: Path, entry: dict,
+                          laya_bound, reviewed, review_meta: dict | None) -> dict:
+    meta = review_meta or {}
+    evidence = pair_evidence(root, wiki_root, reviewed)
+    route_scope = route_scope_of(wiki_root, laya_bound)
+    pair_key = meta.get("pairKey") or "\n".join(sorted((entry["pageA"], entry["pageB"])))
+    verdict = meta.get("verdict") or "conflict"
+    reason = meta.get("reason") or "merge_conflict"
+    state = _review_state("kept_separate", verdict, "kept_separate", evidence, route_scope, reason=reason)
+    save_review_checkpoint(root, pair_key, meta.get("basePayload"), state)
+    recorded = record_skip(root, wiki_root, compile_dir, entry, reviewed=reviewed,
+                           evidence=evidence, route_scope=route_scope,
+                           verdict=verdict, reason=reason)
+    return {"action": "kept_separate", "reason": reason, "recorded": recorded}
+
+
+def _resolve_entry_locked(root: Path, wiki_root: Path, compile_dir: Path, entry: dict, action: str,
+                          delete_rel: str | None, *, laya_bound=None, reviewed=None,
+                          review_meta: dict | None = None) -> dict:
     if reviewed is not None and laya_bound is None:
         return {"action": "rejected", "reason": "selected_route_required"}
     if reviewed is not None and any(
@@ -375,16 +453,13 @@ def _resolve_entry_locked(root: Path, wiki_root: Path, compile_dir: Path, entry:
         return {"action": "rejected", "reason": "card_changed"}
 
     if action == "skip":
-        recorded = record_skip(root, wiki_root, compile_dir, entry, reviewed=reviewed)
-        # A prior merge may have deleted the loser before its wake could be
-        # queued. Stale pairs are retried as skips by the resolver agent.
-        stale = laya_bound is not None and not recorded and pair_missing(wiki_root, entry)
-        return {"action": "skipped", "recorded": recorded,
-                "_syncAfterMutation": stale}
-
+        return _skip_entry_locked(root, wiki_root, compile_dir, entry, laya_bound, reviewed, review_meta)
+    if action == "kept_separate" and reviewed is not None:
+        return _kept_separate_locked(root, wiki_root, compile_dir, entry, laya_bound, reviewed, review_meta)
     if action != "merge":
         return {"action": "rejected", "reason": "unknown_action"}
-    return merge_entry_locked(root, wiki_root, compile_dir, entry, delete_rel, laya_bound, reviewed)
+    return merge_entry_locked(root, wiki_root, compile_dir, entry, delete_rel, laya_bound,
+                              reviewed, review_meta=review_meta)
 
 
 def fold_duplicate(reviewed, keeper, loser):
@@ -398,7 +473,166 @@ def fold_duplicate(reviewed, keeper, loser):
     return text, ""
 
 
-def merge_entry_locked(root, wiki_root, compile_dir, entry, delete_rel, laya_bound, reviewed):
+def _record_merge_kept_separate(root, wiki_root, compile_dir, entry, reviewed, evidence,
+                                route_scope, review_meta, reason, extra=None) -> dict:
+    meta = review_meta or {}
+    pair_key = meta.get("pairKey") or "\n".join(sorted((entry["pageA"], entry["pageB"])))
+    state = _review_state("kept_separate", "duplicate", "kept_separate", evidence,
+                          route_scope, reason=reason)
+    save_review_checkpoint(root, pair_key, meta.get("basePayload"), state)
+    recorded = record_skip(root, wiki_root, compile_dir, entry, reviewed=reviewed,
+                           evidence=evidence, route_scope=route_scope,
+                           verdict="duplicate", reason=reason)
+    return {"action": "kept_separate", "reason": reason, "recorded": recorded, **(extra or {})}
+
+
+def _resume_keeper_matches(checkpoint: dict, keeper_ev: dict) -> bool:
+    stage = checkpoint.get("stage")
+    if stage == "keeper_published":
+        pub_sha = checkpoint.get("publishedKeeperSha256")
+        pub_ino = checkpoint.get("publishedKeeperInode")
+        return (pub_sha is not None and keeper_ev["rawSha256"] == pub_sha
+                and (pub_ino is None or keeper_ev["inode"] == pub_ino))
+    if stage == "keeper_publishing":
+        planned = checkpoint.get("plannedKeeperSha256")
+        return planned is not None and keeper_ev["rawSha256"] == planned
+    return False
+
+
+def _resume_merge_after_publish(root, wiki_root, compile_dir, entry, delete_rel, target,
+                                paired_with, laya_bound, reviewed, evidence, route_scope,
+                                review_meta: dict) -> dict:
+    checkpoint = review_meta.get("checkpoint")
+    if not isinstance(checkpoint, dict) or checkpoint.get("routeScope") != route_scope:
+        return {"action": "rejected", "reason": "card_changed"}
+    rec_evidence = checkpoint.get("evidence")
+    if (checkpoint.get("keeper") != paired_with or checkpoint.get("loser") != delete_rel
+            or not isinstance(rec_evidence, dict)):
+        return {"action": "rejected", "reason": "card_changed"}
+    if (evidence[delete_rel] != rec_evidence.get(delete_rel)
+            or not evidence[delete_rel]["machineOwned"]
+            or not _resume_keeper_matches(checkpoint, evidence[paired_with])):
+        return {"action": "rejected", "reason": "card_changed"}
+    pair_key = review_meta.get("pairKey") or "\n".join(sorted((entry["pageA"], entry["pageB"])))
+    if suppression_matches(dedup_scan.dedup_suppression(root, pair_key),
+                           (entry["pageA"], entry["pageB"]), evidence, route_scope):
+        return {"action": "rejected", "reason": "suppression_conflict"}
+    promoted = {
+        **checkpoint,
+        "stage": "keeper_published",
+        "publishedKeeperSha256": evidence[paired_with]["rawSha256"],
+        "publishedKeeperInode": evidence[paired_with]["inode"],
+        "keeperWritten": checkpoint.get("keeperWritten") if checkpoint.get("keeperWritten") is not None else True,
+        "recordedAt": now_iso(),
+    }
+    if checkpoint.get("stage") != "keeper_published":
+        save_review_checkpoint(root, pair_key, review_meta.get("basePayload"), promoted)
+    return remove_duplicate(root, wiki_root, compile_dir, entry, delete_rel, target, paired_with,
+                            reviewed[delete_rel][1], laya_bound, reviewed,
+                            review_meta=review_meta, checkpoint=promoted)
+
+
+def _merge_reviewed_locked(root, wiki_root, compile_dir, entry, delete_rel, target, paired_with,
+                           laya_bound, reviewed, review_meta: dict | None) -> dict:
+    meta = review_meta or {}
+    evidence = pair_evidence(root, wiki_root, reviewed)
+    route_scope = route_scope_of(wiki_root, laya_bound)
+    if meta.get("resumeStage") == "keeper_published":
+        return _resume_merge_after_publish(root, wiki_root, compile_dir, entry, delete_rel, target,
+                                           paired_with, laya_bound, reviewed, evidence, route_scope, meta)
+    if not evidence[delete_rel]["machineOwned"]:
+        return {"action": "rejected", "reason": "ownership_changed"}
+    checkpoint = meta.get("checkpoint")
+    if isinstance(checkpoint, dict) and checkpoint.get("evidence") is not None:
+        if checkpoint["evidence"] != evidence or checkpoint.get("routeScope") != route_scope:
+            return {"action": "rejected", "reason": "card_changed"}
+    pair = (entry["pageA"], entry["pageB"])
+    pair_key = meta.get("pairKey") or "\n".join(sorted(pair))
+    if suppression_matches(dedup_scan.dedup_suppression(root, pair_key), pair, evidence, route_scope):
+        return {"action": "skipped", "recorded": True, "reason": "suppression_conflict"}
+    base_payload = meta.get("basePayload")
+    state = _review_state("verdict_recorded", "duplicate", "merge", evidence, route_scope,
+                          keeper=paired_with, loser=delete_rel)
+    save_review_checkpoint(root, pair_key, base_payload, state)
+    expected_text, folded = fold_duplicate(reviewed, paired_with, delete_rel)
+    if would_lose_verified_card(root, laya_bound, expected_text, reviewed[delete_rel][1], folded):
+        return _record_merge_kept_separate(root, wiki_root, compile_dir, entry, reviewed,
+                                           evidence, route_scope, meta, "verified_card_needs_review")
+    refused = keeper_over_budget(root, wiki_root, paired_with,
+                                 text=expected_text + folded if folded else None)
+    if refused is not None:
+        from memvane.learning.api import emit_card_budget
+        emit_card_budget(root, "merge_kept_separate", bound=laya_bound,
+                         path=paired_with, reason=refused["reason"],
+                         size=refused["size"], budget=refused["budget"],
+                         method=refused["method"], kept=delete_rel)
+        extra = {"keeper": paired_with, "kept": delete_rel, "size": refused["size"],
+                 "budget": refused["budget"], "method": refused["method"]}
+        return _record_merge_kept_separate(root, wiki_root, compile_dir, entry, reviewed,
+                                           evidence, route_scope, meta, "keeper_over_budget", extra)
+    return _publish_and_remove_reviewed(root, wiki_root, compile_dir, entry, delete_rel, target,
+                                        paired_with, laya_bound, reviewed, evidence, route_scope,
+                                        meta, state, expected_text, folded)
+
+
+def _publish_and_remove_reviewed(root, wiki_root, compile_dir, entry, delete_rel, target, paired_with,
+                                 laya_bound, reviewed, evidence, route_scope, meta, initial_state,
+                                 expected_text, folded) -> dict:
+    pair_key = meta.get("pairKey") or "\n".join(sorted((entry["pageA"], entry["pageB"])))
+    base_payload = meta.get("basePayload")
+    holder = {"state": initial_state}
+
+    def on_before_publish(planned_sha: str, tx_id: str) -> None:
+        holder["state"] = _review_state(
+            "keeper_publishing", "duplicate", "merge", evidence, route_scope,
+            keeper=paired_with, loser=delete_rel, planned_sha=planned_sha,
+            publish_tx_id=tx_id, keeper_written=True,
+        )
+        save_review_checkpoint(root, pair_key, base_payload, holder["state"])
+
+    def on_publish_outcome(outcome, planned_sha: str) -> None:
+        if outcome is None:
+            holder["state"] = _review_state(
+                "keeper_published", "duplicate", "merge", evidence, route_scope,
+                keeper=paired_with, loser=delete_rel, planned_sha=planned_sha,
+                published_sha=evidence[paired_with]["rawSha256"],
+                published_inode=evidence[paired_with]["inode"], keeper_written=False,
+            )
+            save_review_checkpoint(root, pair_key, base_payload, holder["state"])
+            return
+        if outcome.state == "published":
+            snap = card_snapshot(wiki_root, paired_with)
+            pub_ino = snap[0] if snap is not None else None
+            pub_sha = hashlib.sha256(snap[1].encode("utf-8")).hexdigest() if snap is not None else planned_sha
+            holder["state"] = _review_state(
+                "keeper_published", "duplicate", "merge", evidence, route_scope,
+                keeper=paired_with, loser=delete_rel, planned_sha=planned_sha,
+                publish_tx_id=outcome.tx_id, published_sha=pub_sha,
+                published_inode=pub_ino, keeper_written=True,
+            )
+            save_review_checkpoint(root, pair_key, base_payload, holder["state"])
+            return
+        if outcome.state in ("conflict_user_edited", "aborted"):
+            holder["state"] = initial_state
+            save_review_checkpoint(root, pair_key, base_payload, initial_state)
+
+    content = reviewed[delete_rel][1]
+    refusal = transfer_labels(root, wiki_root, paired_with, target, content,
+                              expected_text=expected_text, folded_body=folded,
+                              on_before_publish=on_before_publish,
+                              on_publish_outcome=on_publish_outcome)
+    if refusal in PERMANENT_MERGE_REFUSALS:
+        return _record_merge_kept_separate(root, wiki_root, compile_dir, entry, reviewed,
+                                           evidence, route_scope, meta, refusal)
+    if refusal is not None:
+        # 1번 기준: 이름표가 옮겨지지 않으면 지운 카드의 원문이 새 카드를 다시 만든다.
+        return {"action": "rejected", "reason": refusal, "kept": delete_rel}
+    return remove_duplicate(root, wiki_root, compile_dir, entry, delete_rel, target, paired_with,
+                            content, laya_bound, reviewed, review_meta=meta, checkpoint=holder["state"])
+
+
+def merge_entry_locked(root, wiki_root, compile_dir, entry, delete_rel, laya_bound, reviewed,
+                       *, review_meta: dict | None = None):
     page_a, page_b = entry.get("pageA"), entry.get("pageB")
     valid_choices = {p for p in (page_a, page_b) if isinstance(p, str)}
     if delete_rel not in valid_choices:
@@ -413,18 +647,14 @@ def merge_entry_locked(root, wiki_root, compile_dir, entry, delete_rel, laya_bou
                 "_syncAfterMutation": laya_bound is not None}
 
     paired_with = page_b if delete_rel == page_a else page_a
-    expected_text, folded = fold_duplicate(reviewed, paired_with, delete_rel)
-    if reviewed is not None and would_lose_verified_card(
-            root, laya_bound, expected_text, reviewed[delete_rel][1], folded):
-        recorded = record_skip(root, wiki_root, compile_dir, entry, reviewed=reviewed)
-        return {"action": "kept_separate", "reason": "verified_card_needs_review",
-                "recorded": recorded}
-    refused = keeper_over_budget(root, wiki_root, paired_with,
-                                 text=expected_text + folded if folded else None)
+    if reviewed is not None:
+        return _merge_reviewed_locked(root, wiki_root, compile_dir, entry, delete_rel, target,
+                                      paired_with, laya_bound, reviewed, review_meta)
+    refused = keeper_over_budget(root, wiki_root, paired_with)
     if refused is not None:
         # A keeper the local selector cannot score keeps the pair as two
         # cards: the loser stays, and the pair is recorded as skipped.
-        recorded = record_skip(root, wiki_root, compile_dir, entry, reviewed=reviewed)
+        recorded = record_skip(root, wiki_root, compile_dir, entry)
         from memvane.learning.api import emit_card_budget
         emit_card_budget(root, "merge_kept_separate", bound=laya_bound,
                          path=paired_with, reason=refused["reason"],
@@ -434,27 +664,45 @@ def merge_entry_locked(root, wiki_root, compile_dir, entry, delete_rel, laya_bou
                 "keeper": paired_with, "kept": delete_rel, "recorded": recorded,
                 "size": refused["size"], "budget": refused["budget"],
                 "method": refused["method"]}
-    content = target.read_text(encoding="utf-8") if reviewed is None else reviewed[delete_rel][1]
-    refusal = transfer_labels(root, wiki_root, paired_with, target, content,
-                              expected_text=expected_text, folded_body=folded)
-    if reviewed is not None and refusal in (
-            'alias_conflict', 'sources_unreadable', 'keeper_frontmatter_invalid', 'loser_frontmatter_invalid'):
-        recorded = record_skip(root, wiki_root, compile_dir, entry, reviewed=reviewed)
-        return {"action": "kept_separate", "reason": refusal, "recorded": recorded}
+    content = target.read_text(encoding="utf-8")
+    refusal = transfer_labels(root, wiki_root, paired_with, target, content)
     if refusal is not None:
         # 1번 기준: 이름표가 옮겨지지 않으면 지운 카드의 원문이 새 카드를 다시 만든다.
         return {"action": "rejected", "reason": refusal, "kept": delete_rel}
     return remove_duplicate(root, wiki_root, compile_dir, entry, delete_rel, target, paired_with,
-                            content, laya_bound, reviewed)
+                            content, laya_bound, None)
+
+
+def _archive_for_reviewed(compile_dir: Path, delete_rel: str, target: Path, paired_with: str,
+                          content: str, expected: tuple[int, str]) -> tuple[Path | None, str | None]:
+    recovery = None
+    archive = None
+    try:
+        recovery = record_recovery(compile_dir, delete_rel, paired_with, content)
+        archive = recovery.with_suffix('.md')
+        archived = archive_reviewed_card(target, archive, expected)
+    except OSError:
+        if recovery is not None and (archive is None or not archive.exists()):
+            recovery.unlink(missing_ok=True)
+        return None, "archive_failed"
+    if not archived:
+        if not archive.exists():
+            recovery.unlink(missing_ok=True)
+        return None, "card_changed"
+    return archive, None
 
 
 def remove_duplicate(root, wiki_root, compile_dir, entry, delete_rel, target, paired_with,
-                     content, laya_bound, reviewed):
-    if laya_bound is not None:
-        recovery = record_recovery(compile_dir, delete_rel, paired_with, content)
+                     content, laya_bound, reviewed, *, review_meta: dict | None = None,
+                     checkpoint: dict | None = None):
+    archive = None
     if reviewed is not None:
-        if not archive_reviewed_card(target, recovery.with_suffix('.md'), reviewed[delete_rel]):
-            return {"action": "rejected", "reason": "card_changed"}
+        archive, error = _archive_for_reviewed(compile_dir, delete_rel, target, paired_with,
+                                               content, reviewed[delete_rel])
+        if error is not None:
+            return {"action": "rejected", "reason": error}
+    elif laya_bound is not None:
+        record_recovery(compile_dir, delete_rel, paired_with, content)
     # Log row only (working-rules 3): no decision reads it.
     from memvane.wiki.pipeline import api as pipeline
     pipeline.audit_log(root, 'dedup_deleted').append({
@@ -470,7 +718,17 @@ def remove_duplicate(root, wiki_root, compile_dir, entry, delete_rel, target, pa
     meta, _ = parse_frontmatter(content)
     title = str(meta.get("title") or Path(delete_rel).stem)
     workspace_files.append_activity(root, "deleted", target.relative_to(wiki_root).as_posix(),
-                             title, bound=laya_bound, reason='dedup')
+                                    title, bound=laya_bound, reason='dedup')
+    if reviewed is not None and isinstance(checkpoint, dict):
+        meta_info = review_meta or {}
+        pair_key = meta_info.get("pairKey") or "\n".join(sorted((entry["pageA"], entry["pageB"])))
+        archived_state = {
+            **checkpoint,
+            "stage": "loser_archived",
+            "recoveryName": archive.name if archive is not None else None,
+            "recordedAt": now_iso(),
+        }
+        save_review_checkpoint(root, pair_key, meta_info.get("basePayload"), archived_state)
     # The caller requests sync after releasing the card locks but before
     # ACKing the dedup queue. A failure requeues this row for stale retry.
     return {"action": "deleted", "deletedPath": delete_rel,
