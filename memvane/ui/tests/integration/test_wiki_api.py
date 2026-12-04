@@ -80,22 +80,29 @@ class WikiApiTests(FixtureCase):
                             if key != 'v1PendingMigration'))
         alpha = view['cards'][0]
         self.assertEqual(set(alpha), {'rel', 'title', 'status', 'tokens', 'overBudget', 'stale', 'staleReason',
-                                      'hidden', 'updatedAt', 'verifyVerdict', 'verifyResult', 'verifyJobState'})
-        self.assertEqual((alpha['verifyVerdict'], alpha['verifyResult'], alpha['verifyJobState']),
-                         (None, None, None))
+                                      'hidden', 'updatedAt', 'verifyVerdict', 'verifyResult', 'verifyJobState',
+                                      'verifyJobReason'})
+        self.assertEqual((alpha['verifyVerdict'], alpha['verifyResult'], alpha['verifyJobState'],
+                          alpha['verifyJobReason']), (None, None, None, None))
         self.assertIsNone(alpha['staleReason'])
         self.assertEqual((alpha['title'], alpha['status'], alpha['stale'], alpha['hidden']),
                          ('Alpha', 'verified', False, False))
+        # Unqueued generated cards without an open verify job or publish txn are NOT reported as pending.
         expected = {
             'verified': ['concepts/alpha.md', 'concepts/drift.md', 'concepts/secret.md'],
             'generated': ['concepts/beta.md', 'concepts/long.md'],
-            'pending': ['concepts/beta.md', 'concepts/long.md'],
+            'pending': [],
             'stale': ['concepts/drift.md'],
             'hidden': ['concepts/secret.md'],
             'over_budget': ['concepts/long.md'],
         }
         for status, rels in expected.items():
             self.assertEqual(self.rels(self.list(status=status)), rels, status)
+        # beta and long have no sourceRevisions (unactionable); neither is awaitingQueue or openJobs.
+        self.assertEqual(view['generatedSummary']['unactionable'], 2)
+        self.assertEqual(view['generatedSummary']['openJobs'], 0)
+        self.assertEqual(view['retiredCount'], 0)
+        self.assertEqual(view['dedupStatus']['queued'], 0)
         self.assertEqual(self.rels(self.list(q='manual tail')), ['concepts/alpha.md'])
         limited = self.list(limit=2)
         self.assertEqual((len(limited['cards']), limited['truncated']), (2, True))

@@ -144,9 +144,8 @@ class ReviewReload(FixtureCase):
                                  ('verified', 'verified', 'generated'))
                 self.run_verify()
                 self.assertEqual(len(fake.calls), 2)
-                # This release's cutover closes the one-time reload with its import.
-                self.assertTrue(pipeline.review_reload_marked(self.root))
-                self.assertIsNone(self.reload())
+                # Continuous reconcile is idempotent: a verified card is never re-queued.
+                self.assertEqual(self.reload()['queued'], 0)
                 self.assertEqual(len(self.rows()), 2)
 
     def test_g2_cutover_without_a_filter_discards_the_rows(self):
@@ -169,8 +168,9 @@ class ReviewReload(FixtureCase):
                 self.assertEqual({k: counts[k] for k in ('cards', 'stale', 'engineUnknown', 'open', 'queued')},
                                  {'cards': 5, 'stale': 1, 'engineUnknown': 0, 'open': 1, 'queued': 3})
                 self.assertEqual(self.open_rows(), ['alpha.md', 'delta.md', 'gamma.md', 'zeta.md'])
-                # The marker: a second pass queues nothing.
-                self.assertIsNone(self.reload())
+                # Continuous reconcile is idempotent: already open rows are not duplicated.
+                second = self.reload()
+                self.assertEqual((second['open'], second['queued']), (4, 0))
                 self.assertEqual(len(self.rows()), 4)
                 # Rows of the released shape: that release's verifier pays once per card.
                 calls = self.released(tag, 'tagged_released_pipeline.py', 'verify', self.root, 2)['calls']
@@ -188,19 +188,18 @@ class ReviewReload(FixtureCase):
         self.released_cutover()
         counts = self.reload()
         self.assertEqual((counts['cards'], counts['engineUnknown'], counts['queued']), (4, 4, 0))
-        self.assertIsNone(self.reload())
+        self.assertEqual(self.reload()['queued'], 0)
         self.assertEqual(self.rows(), [])
 
     def test_a_failed_reload_writes_nothing_and_the_next_pass_reloads_once(self):
         self.v1_project('v1.1.0')
         self.released_cutover()
         self.compile_card('zeta')
-        with mock.patch.object(pipeline, 'reload_reviews', side_effect=sqlite3.OperationalError('locked')):
+        with mock.patch.object(pipeline, 'reconcile_reviews', side_effect=sqlite3.OperationalError('locked')):
             self.assertEqual(self.reload(), {'reviewReloadFailed': 'OperationalError'})
-        self.assertFalse(pipeline.review_reload_marked(self.root))
         self.assertEqual(self.open_rows(), ['zeta.md'])
         self.assertEqual(self.reload()['queued'], 4)
-        self.assertIsNone(self.reload())
+        self.assertEqual(self.reload()['queued'], 0)
         self.assertEqual(len(self.open_rows()), 5)
         logged = [row for row in pipeline.log_rows(self.root, 'migration') if 'reviewReload' in row]
         self.assertEqual(len(logged), 2)
@@ -212,7 +211,7 @@ class ReviewReload(FixtureCase):
         self.assertIsNone(self.reload())
         self.assertFalse(pipeline.review_reload_marked(self.root))
 
-    # -- B1: a project this release cuts over is never reloaded ----------------------------------
+    # -- B1: cutover imports queued rows + proven 1.x verdicts; unreviewed delta auto-queues ------
     def test_b1_cutover_imports_queued_rows_only_and_never_pays_for_consumed_or_rowless_cards(self):
         for tag in ('v1.0.24', 'v1.1.0'):
             with self.subTest(tag=tag):
@@ -225,15 +224,22 @@ class ReviewReload(FixtureCase):
                 fake = self.fake(PASS)
                 self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
                 # beta waits in the queue; gamma's queue row is newer than its claimed row.
-                # alpha's claimed row was judged by 1.x (log); delta never had a row.
+                # alpha's claimed row was judged by 1.x (proven verdict imported); delta never had a row.
                 self.assertEqual(self.open_rows(), ['beta.md', 'gamma.md'])
                 self.assertEqual({sha for _, _, sha in self.rows()}, {self.sha('beta'), self.sha('gamma')})
-                self.assertIsNone(self.reload())
+                # Continuous auto-catch-up queues unreviewed delta once, while skipping alpha's 1.x verdict.
+                counts = self.reload()
+                self.assertEqual((counts['reviewed'], counts['open'], counts['queued']), (1, 2, 1))
+                self.assertEqual(self.open_rows(), ['beta.md', 'delta.md', 'gamma.md'])
                 self.run_verify(2)
-                self.assertEqual(len(fake.calls), 2)
+                self.assertEqual(len(fake.calls), 3)
                 self.assertEqual([self.status(n) for n in ('alpha', 'beta', 'gamma', 'delta')],
-                                 ['generated', 'verified', 'verified', 'generated'])
+                                 ['generated', 'verified', 'verified', 'verified'])
                 self.assertEqual(self.open_rows(), [])
+                # A second reconcile never re-pays alpha (1.x inconclusive verdict).
+                self.assertEqual(self.reload()['queued'], 0)
+                self.run_verify()
+                self.assertEqual(len(fake.calls), 3)
 
     def test_a_1x_line_with_a_repeated_key_is_dropped(self):
         self.v1_project('v1.1.0')
@@ -260,9 +266,9 @@ class ReviewReload(FixtureCase):
                     # A later compile names the project's engine again.
                     self.compile_card('eta')
                 counts = self.reload()
-                # Retention took the only record of the kept verdict: the reload pays once more.
+                # Retention took the legacy 1.1.6 verifier's only row (1.1.6 did not write verify_verdict).
                 self.assertEqual((counts['reviewed'], counts['queued']), (0, 5) if retained else (1, 4))
-                self.assertIsNone(self.reload())
+                self.assertEqual(self.reload()['queued'], 0)
 
     # -- m1: a replace row reviewed its pending image, not the live card ---------------------------
     def test_a_settled_replace_row_does_not_count_as_a_review_of_the_live_card(self):
@@ -299,12 +305,20 @@ class ReviewReload(FixtureCase):
                     # A later compile names the project's engine again.
                     self.compile_card('beta')
                 counts = self.reload()
-                expected = {'stale': (1, 0, 0), 'reverted': (0, 1, 0), 'reverted_after_retention': (0, 0, 1)}[case]
+                # stale_revision spent 0 paid calls, so reverting the source allows one real review.
+                expected = {'stale': (1, 0, 0), 'reverted': (0, 0, 1), 'reverted_after_retention': (0, 0, 1)}[case]
                 self.assertEqual((counts['stale'], counts['reviewed'], counts['queued']), expected)
                 self.run_verify()
-                self.assertEqual(len([c for c in fake.calls]), 2 * expected[2])
+                expected_calls = {'stale': 0, 'reverted': 1, 'reverted_after_retention': 2}[case]
+                self.assertEqual(len(fake.calls), expected_calls)
+                if case != 'stale':
+                    self.assertEqual(self.status('alpha'), 'verified')
                 if case == 'reverted_after_retention':
-                    self.assertEqual((self.status('alpha'), self.status('beta')), ('verified', 'verified'))
+                    self.assertEqual(self.status('beta'), 'verified')
+                # After the real review, neither reconcile nor verify pays again.
+                self.assertEqual(self.reload()['queued'], 0)
+                self.run_verify()
+                self.assertEqual(len(fake.calls), expected_calls)
 
     # -- G6: a row whose card never landed ---------------------------------------------------------------
     def test_g6_a_row_without_its_card_closes_without_a_call_and_reloads_nothing(self):
@@ -330,7 +344,7 @@ class ReviewReload(FixtureCase):
     def test_the_worker_reloads_after_the_cutover_and_before_any_claim(self):
         source = Path(worker.__file__).read_text()
         main = source[source.index('def _main():'):source.index('def migrate_v1_state')]
-        call = main.index('reload_unreviewed_cards(root, config)')
+        call = main.index('reload_unreviewed_cards(root, config, selected_route=selected_route)')
         self.assertLess(main.index('migrated = migrate_v1_state(root, config)'), call)
         self.assertLess(call, main.index('return _main_locked('))
 

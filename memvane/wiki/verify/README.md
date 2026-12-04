@@ -8,7 +8,7 @@
   - `review`: 첫 카드. compile은 `review` 행을 먼저 넣고 `publish_card(expected=None)`로 `generated` 카드를 바로 게시한다(`publish_first_card`). 카드는 검수 전에도 보이고, `recallVerifiedOnly` 기본값 아래에서는 recall에 나오지 않는다. 행만 있고 게시 전에 멈추면 worker는 `card_missing`으로 행을 닫고, claim이 남은 compile job은 다음 claim이 되돌려 다시 compile한다.
   - `replace`: 기존 카드의 교체본. 새 이미지는 행의 `pending_blob`에 있고 `expectedTargetHash`는 교체 대상 카드의 SHA-256이다. 보이는 카드는 통과 게시 전까지 그대로다.
 - 종결 상태: `done`(+`reason`: `verified`·`kept`·`card_missing`·`changed_before_verify`·`changed_during_verify`·`stale_revision`·`stale_job`·`superseded`·`invalid_verdict`·`replacement_invalid`·`not_generated`·`source_folder_excluded`·`unsafe_target_path`), `queued`(식힘·127·timeout·잠금 경합·게시 보류로 보존), `dropped`(`requeue_exhausted`). `done`과 `dropped` 행은 `pending_blob`을 비운다.
-- 검수 행 없이 남은 `generated` 카드(1.x cutover가 `verify-queue.jsonl`을 가져오지 않던 프로젝트)는 `review_queue.py`가 compile과 같은 모양의 `review` 행으로 되살린다. 이 버전의 cutover 때는 `v1_reviews`가 1.x 큐에 남은 행만 고르고(재적재 마커를 함께 쓴다), 출시된 1.1.4~1.1.6 cutover를 이미 지난 프로젝트에서는 한 번 `reload_unreviewed`가 기계 소유·fresh 카드를 고른다(조건과 마커는 [pipeline](../pipeline/README.md)의 마이그레이션·재적재 절). 원문이 바뀐 카드는 넣지 않고 refresh compile이 이어받는다. 생산 엔진을 알 수 없는 카드도 넣지 않는다(다른 엔진으로 검수하지 않는다).
+- 검수 행 없이 남은 기계 소유·fresh `generated` 카드와 1.x 미완료 작업은 `review_queue.py`가 compile과 같은 모양의 `review` 행으로 자동 적재한다(`reconcile_unreviewed`, `v1_reviews`). 1.x 이관 때는 `v1_reviews`가 현재 카드 proof와 일치하는 미완료 행을 고르고(동일 초 미선점 큐 보존), `verdict_proof.v1_verdicts`가 `.claimed.*` 또는 `generated-manifest.jsonl`로 증명된 1.x `verify-log.jsonl` 최종 판정만 `suppressions(kind='verify_verdict')`로 함께 이관한다. 최종 판정(`verified`·`kept`·`invalid_verdict`·`invalid_extractor_json`·`source_folder_excluded`)은 `(targetPath, cardSha256, canonical sourceRevisions)` 증명 해시에 묶어 저장하므로 30일 작업 보존 정리 이후나 `mtime` 전용 변경에서도 중복 유료 호출을 하지 않는다. 원문이 바뀐 카드는 refresh compile이 이어받고, `skipPaths` 제외 카드와 검수 CLI를 해석할 수 없는 카드는 적재하지 않는다.
 - compile은 같은 원문 revision의 열린 `replace` 행이 있고 live 카드가 그 행의 기대값과 같으면 다시 추출하지 않는다(`pending_source_review`, `awaiting_pending_verification`).
 
 ## 한 run
@@ -44,9 +44,10 @@
 
 ## 읽기 전용 조회
 
-- `api.latest_verify_outcomes(project_root)`: 카드 경로마다 최신 `verify_log`와 최신 `verify_jobs` 행을 합쳐 `{target_path: {verdict, result, reasons, engine, ts, jobState, jobReason}}`로 돌려준다(없는 필드는 `None`, `reasons`는 `[]`). 원장이 없거나 읽을 수 없으면 `{}`이고 파일을 만들지 않는다.
+- `api.verify_outcome_index(project_root)` / `api.match_verify_outcome(index, target_path, card_sha256, revisions)`: `verify_verdict`·`verify_jobs`·`verify_log`를 카드 바이트 해시와 canonical `sourceRevisions`로 매칭해 revision별 검수 결과를 돌려준다(`path`나 `status` 단독 연결 금지).
+- `api.latest_verify_outcomes(project_root)`: 호환용 경로별 최신 검수 결과 조회다.
 - `api.v1_pending_verify_count(project_root)`: `needs_v1_migration`이 참인 동안 1.x `.memvane/compile/verify-queue.jsonl`의 비지 않은 줄 수를, 아니면 0을 돌려준다(링크·일반 파일이 아닌 경로는 0).
-- 둘 다 표시용이다. 어떤 생성·삭제·재개 판정도 읽지 않는다. 상태 조합표는 `review_queue.py` 읽기 전용 조회 절에 있다.
+- 모두 읽기 전용 표시용이며 파일을 만들지 않는다.
 
 ## 예산과 엔진
 
@@ -62,6 +63,7 @@
 
 ## 모듈
 
+- `verdict_proof.py` — canonical `sourceRevisions`·`verify_verdict` 증명 해시 기록, 1.x 증명 기반 판정 이관(`v1_verdicts`), revision 매칭 읽기 전용 조회(`verify_outcome_index`·`match_verify_outcome`).
 - `wiki_verify_worker.py` — `run`·`process_row`·유료 검수(`_paid_verdict`)·통과 게시(`_publish_pass`).
 - `review_queue.py` — compile 쪽 행 생산(`enqueue_review`·`publish_first_card`)과 추출 전 대기 판정(`pending_source_review`), 수동 requeue(`enqueue_manual_review`·`enqueue_manual_recompile`).
 - `verification_stamp.py` — 검수 status와 증명 필드를 한 벌의 바이트로 렌더하고 쓰는 유일한 writer(`render_verification_text`·`stamp_verification`·`write_rendered_verification`). 프런트매터 렌더 규칙은 card의 `render_frontmatter_fields`가 소유한다.

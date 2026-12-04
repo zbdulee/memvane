@@ -14,7 +14,9 @@
 
 일반 퇴역과 supersession은 카드를 `retired-wiki/`에 보관한다. 보관본은 활성 파일과 독립된 사본이다. 재시도는 같은 이름의 카드 바이트와 경로·증명 해시를 대조하며, 이전 버전의 같은 보관 쌍이 활성 파일과 inode를 공유하면 보관본을 사본으로 교체한다. `card_image` 또는 남아 있는 게시 체인이 있으면 현재 전체 바이트와 inode를 대조한다. 불일치는 `card_image_unproved`로 보존한다. 게시 증거가 없으면 출시 1.1.6의 자동 작성 카드 판정을 적용한다. 출시 카드 갱신은 최초 생성부터 교체 직전까지 이어지는 게시 체인이 일치하면 durable 이미지를 남긴다. 확인된 불일치는 `unowned_card`에 남겨 게시 이력이 만료된 뒤에도 카드를 보존한다. 같은 경로에 실제로 새 카드를 생성하면 새 이미지와 함께 이 기록을 정리한다.
 
-compile worker도 같은 은퇴 writer(`retire_card`)를 쓴다. 원문의 새 revision 추출이 다시 내지 않은 대체 대상 카드를, 다시 쓴 카드가 검수를 통과한 뒤 `superseded_by_revision` 사유로 은퇴시킨다. 보관을 확정하고 활성 경로를 제거한 뒤 부모 디렉터리의 내구성을 확인하지 못하면 `retired_unconfirmed`로 보고하고, compile 후보 진단에는 `superseded_retire_unconfirmed`를 남긴다. lifecycle과 compile은 실제 제거 건으로 집계하고 잠금 해제 뒤 회차별 동기화를 요청한다. [compile 문서](../compile/README.md)
+compile worker도 같은 은퇴 writer(`retire_card`)를 쓴다. 원문의 새 revision 추출이 다시 내지 않은 대체 대상 카드(증명된 `verified` 카드 및 `card_image_matches`로 순수 기계 소유가 증명된 `generated` 구버전)를, 다시 쓴 카드가 검수를 통과한 뒤 `superseded_by_revision` 사유로 은퇴시킨다. 보관을 확정하고 활성 경로를 제거한 뒤 부모 디렉터리의 내구성을 확인하지 못하면 `retired_unconfirmed`로 보고하고, compile 후보 진단에는 `superseded_retire_unconfirmed`를 남긴다. lifecycle과 compile은 실제 제거 건으로 집계하고 잠금 해제 뒤 회차별 동기화를 요청한다. [compile 문서](../compile/README.md)
+
+검수 불가능한 `generated` 카드(파손·누락된 `sourceRevisions`) 중 살아 있는 적격 원문이 확인되는 카드는 먼저 재생성(`REGENERATE_UNVERIFIABLE`) 큐에 연결한다. 순수 기계 소유(`auto_writable_text(..., automatic_source=True)` 및 strict `card_image_matches`), main checkout, git 이력 작업 없음, 브랜치 계보 안전성, 대량 삭제 가드(`unverifiableCards` 포함)를 모두 통과하고 재검수와 원문 재생성이 모두 영구 불가능한 카드만 `UNVERIFIABLE`로 판정해 `retire_card(..., strict_ownership=True)`로 `retired-wiki/`에 복구본과 사유를 남기고 활성 위키와 색인에서 제거한다. 사람 편집·수동 블록·`skipPaths` 제외·소유권 미증명·`fail`/`inconclusive` 판정 카드는 보존한다.
 
 ## 카드 수와 run 예산
 
