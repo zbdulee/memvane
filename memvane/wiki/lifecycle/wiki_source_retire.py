@@ -5,6 +5,7 @@ from collections import defaultdict
 from contextlib import ExitStack, nullcontext
 from datetime import datetime, timezone
 import hashlib
+import json
 import logging
 import os
 import sqlite3
@@ -557,26 +558,66 @@ def _skip_strings(values) -> tuple[str, ...]:
 
 
 def _route_skip_paths(selected) -> tuple[str, ...] | None:
-    if selected is None or not isinstance(selected[0], dict):
+    if not isinstance(selected, (tuple, list)) or not selected or not isinstance(selected[0], dict):
         return None
     recall = selected[0].get('recallSettings')
-    if isinstance(recall, dict) and isinstance(recall.get('skipPaths'), (list, tuple)):
-        return _skip_strings(recall['skipPaths'])
-    return None
+    if not isinstance(recall, dict) or not isinstance(recall.get('skipPaths'), (list, tuple)):
+        return None
+    raw = recall['skipPaths']
+    if any(not isinstance(item, str) or not item for item in raw):
+        return None
+    return tuple(raw)
+
+
+def _read_live_settings_skip_paths(root: Path) -> tuple[str, tuple[str, ...] | None]:
+    """Read this checkout's own ``.memvane/settings.json`` without upward fallback.
+
+    Returns ``('minimal', skips)``, ``('absent', None)``, ``('legacy', None)``,
+    or ``('invalid', None)`` when the file is corrupt, non-regular, symlinked,
+    unreadable, has duplicate keys, or fails minimal settings validation.
+    """
+    from memvane.route import api as route_api, types as route_types
+    from memvane.settings import api as settings
+
+    resolved = Path(root).resolve()
+    folder = settings.folder(resolved)
+    if folder.is_symlink():
+        return 'invalid', None
+    cfg_path = folder / project_types.SETTINGS
+    if not os.path.lexists(cfg_path):
+        return 'absent', None
+    try:
+        raw_bytes = route_api.read_regular(cfg_path, route_types.MAX_SETTINGS_BYTES)
+        parsed = json.loads(raw_bytes.decode('utf-8'), object_pairs_hook=route_api.pairs)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return 'invalid', None
+    if not isinstance(parsed, dict):
+        return 'invalid', None
+    if settings.is_minimal_settings(parsed):
+        return 'minimal', _skip_strings(parsed.get('skipPaths') or ())
+    if 'collections' in parsed and 'name' not in parsed:
+        return 'legacy', None
+    return 'invalid', None
+
+
+def _selected_skip_paths(selected, live_skips: tuple[str, ...]) -> tuple[str, ...] | None:
+    route_skips = _route_skip_paths(selected)
+    if route_skips is not None:
+        return live_skips if live_skips == route_skips else None
+    decision = selected[0] if isinstance(selected, (tuple, list)) and selected else None
+    if not isinstance(decision, dict) or 'recallSettings' in decision:
+        return None
+    return live_skips
 
 
 def _effective_skip_paths(root: Path, selected) -> tuple[str, ...] | None:
-    """Active ``skipPaths`` under lock; None when live minimal settings disagree with ``selected``."""
-    from memvane.settings import api as settings
-    route_skips = _route_skip_paths(selected)
-    try:
-        live_cfg = settings.load_project_config(str(root))
-    except Exception:  # noqa: BLE001 - unreadable settings fail closed when a route is bound
-        return None if selected is not None else ()
-    if settings.is_minimal_config(live_cfg):
-        live_skips = _skip_strings(live_cfg.get('skipPaths') or ())
-        return None if (route_skips is not None and live_skips != route_skips) else live_skips
-    return route_skips or ()
+    """Active ``skipPaths`` under lock; None unless live settings confirm agreement."""
+    status, live_skips = _read_live_settings_skip_paths(root)
+    if selected is not None:
+        return _selected_skip_paths(selected, live_skips) if status == 'minimal' else None
+    if status == 'minimal':
+        return live_skips
+    return () if status in ('absent', 'legacy') else None
 
 
 def _text_allowed_under_lock(root: Path, selected, text: str) -> bool:
