@@ -9,7 +9,9 @@ that forks, detaches and exits between samples can escape ancestry observation.
 Never use it as permission to start models or to bypass a sandbox denial.
 """
 import argparse
+from collections import deque
 from contextlib import AbstractContextManager
+import errno
 import fcntl
 import json
 import math
@@ -18,13 +20,18 @@ from pathlib import Path
 import pwd
 import re
 import secrets
+import selectors
 import signal
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
+
+_REAL_SLEEP=time.sleep
 
 sys.path[0:0]=[str(Path(__file__).resolve().parents[1]),str(Path(__file__).resolve().parents[1]/'memvane'/'learning')]
 from memvane.runtime.runtime_cpu import MAX_CPU_FRACTION,environment as cpu_environment
@@ -75,6 +82,254 @@ def private_dir(root):
 
 
 TEST_SLOTS=3
+MAX_TEST_CONCURRENCY=3
+WARNING_FULL_AVAILABLE_PERCENT=35
+MODULE_SLOT_SOCKET_ENV='MEMVANE_MODULE_SLOT_SOCKET'
+MODULE_SLOT_BUDGET_ENV='MEMVANE_MODULE_SLOT_BUDGET'
+
+
+class ModuleSlotBroker:
+    """Global shared module-slot lease over a private AF_UNIX stream socket.
+
+    One client connection equals one slot lease. A connected client receives
+    ``GRANT\\n`` once a slot is free and holds that slot until it sends an
+    explicit ``RELEASE\\n`` (after Python exit, descendant verification and
+    fixture HOME cleanup) or ``CANCEL\\n`` (pre-spawn abort race), receiving
+    ``ACK\\n`` before the broker grants the slot to a waiter.
+
+    An unacknowledged disconnect (e.g. SIGKILL/EOF of a holder), an explicit
+    ``FAULT <reason>\\n`` from a holder (pipe-held descendant, cleanup/syscall
+    error), a protocol error, or a broker loop failure permanently faults the
+    broker: no further grants are issued, all active/waiting clients are
+    notified with ``FAULT <reason>\\n`` and closed, and ``fault_event`` wakes
+    the guard to stop and settle the exact ``OwnedTree``.
+    Runs in one daemon thread inside the guard process (zero extra child PIDs).
+    """
+
+    def __init__(self,budget,*,base_dir=None):
+        self.budget=max(1,min(MAX_TEST_CONCURRENCY,int(budget)))
+        self._dir=os.path.realpath(tempfile.mkdtemp(prefix='mvslot-',dir=base_dir or trusted_temp_dir()))
+        os.chmod(self._dir,0o700)
+        self.socket_path=os.path.join(self._dir,'s.sock')
+        self._server=None;self._wake_r=None;self._wake_w=None;self._sel=None
+        self._holders=set();self._waiters=deque();self._buffers={}
+        self._lock=threading.Lock()
+        self.peak_active=0;self.total_grants=0
+        self._faulted=False;self.fault_reason=None
+        self.fault_event=threading.Event()
+        self._closed=False
+        try:
+            self._server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+            self._server.bind(self.socket_path)
+            os.chmod(self.socket_path,0o600)
+            self._server.listen(64)
+            self._server.setblocking(False)
+            self._wake_r,self._wake_w=socket.socketpair()
+            self._wake_r.setblocking(False);self._wake_w.setblocking(False)
+            self._sel=selectors.DefaultSelector()
+            self._sel.register(self._server,selectors.EVENT_READ,'accept')
+            self._sel.register(self._wake_r,selectors.EVENT_READ,'wake')
+        except BaseException:
+            self._cleanup_resources()
+            raise
+        self._thread=threading.Thread(target=self._serve,name='memvane-module-slots',daemon=True)
+        self._thread.start()
+
+    def fault(self):
+        with self._lock:
+            return self.fault_reason
+
+    def wait_fault(self,timeout):
+        return self.fault_event.wait(timeout=max(0.0,float(timeout)))
+
+    def active_count(self):
+        with self._lock:
+            return len(self._holders)
+
+    def waiting_count(self):
+        with self._lock:
+            return len(self._waiters)
+
+    def _drop(self,conn):
+        if self._sel is not None:
+            try:self._sel.unregister(conn)
+            except Exception:pass
+        try:conn.close()
+        except OSError:pass
+        with self._lock:
+            self._holders.discard(conn)
+            try:self._waiters.remove(conn)
+            except ValueError:pass
+        self._buffers.pop(conn,None)
+
+    def _send_and_drop(self,conn,payload):
+        try:conn.sendall(payload)
+        except OSError:pass
+        self._drop(conn)
+
+    def _trigger_fault(self,reason):
+        with self._lock:
+            if self._faulted:return
+            self._faulted=True
+            self.fault_reason=reason
+            targets=list(self._holders)+list(self._waiters)
+        payload=f'FAULT {reason}\n'.encode('ascii','replace')
+        for conn in targets:
+            self._send_and_drop(conn,payload)
+        self.fault_event.set()
+
+    def _grant_waiting(self):
+        if self._faulted or self._closed:return
+        while len(self._holders)<self.budget and self._waiters:
+            conn=self._waiters.popleft()
+            try:
+                conn.sendall(b'GRANT\n')
+            except OSError:
+                self._drop(conn)
+                continue
+            with self._lock:
+                self._holders.add(conn)
+                self.total_grants+=1
+                if len(self._holders)>self.peak_active:self.peak_active=len(self._holders)
+
+    def _close_listener(self):
+        with self._lock:
+            server=self._server
+            self._server=None
+        if server is not None:
+            if self._sel is not None:
+                try:self._sel.unregister(server)
+                except Exception:pass
+            try:server.close()
+            except OSError:pass
+
+    def _accept(self):
+        while True:
+            try:conn,_=self._server.accept()
+            except BlockingIOError:break
+            except OSError as exc:
+                if self._closed:return
+                if exc.errno in (errno.EAGAIN,errno.EWOULDBLOCK):break
+                raise
+            conn.setblocking(False)
+            if self._faulted:
+                try:conn.sendall(f'FAULT {self.fault_reason}\n'.encode('ascii','replace'))
+                except OSError:pass
+                try:conn.close()
+                except OSError:pass
+                continue
+            try:self._sel.register(conn,selectors.EVENT_READ,'client')
+            except Exception:
+                try:conn.close()
+                except OSError:pass
+                if not self._closed:raise
+                return
+            with self._lock:
+                self._waiters.append(conn)
+            self._buffers[conn]=b''
+        self._grant_waiting()
+
+    def _handle_client(self,conn):
+        if self._closed:return
+        with self._lock:
+            is_holder=conn in self._holders
+            is_waiter=conn in self._waiters
+        if not is_holder and not is_waiter:return
+        try:data=conn.recv(64)
+        except BlockingIOError:return
+        except OSError:data=b''
+        if not data:
+            self._drop(conn)
+            if is_holder:
+                self._trigger_fault('slot_holder_lost')
+            return
+        buf=self._buffers.get(conn,b'')+data
+        if len(buf)>256:
+            self._drop(conn)
+            self._trigger_fault('slot_protocol_error')
+            return
+        if b'\n' not in buf:
+            self._buffers[conn]=buf
+            return
+        line_bytes,rest=buf.split(b'\n',1)
+        self._buffers[conn]=rest
+        line=line_bytes.rstrip(b'\r')
+        if line in (b'RELEASE',b'CANCEL'):
+            if self._faulted:
+                self._send_and_drop(conn,f'FAULT {self.fault_reason}\n'.encode('ascii','replace'))
+                return
+            self._send_and_drop(conn,b'ACK\n')
+            self._grant_waiting()
+            return
+        if line==b'FAULT' or line.startswith(b'FAULT '):
+            detail=line[5:].strip().decode('ascii','replace')
+            safe=re.sub(r'[^A-Za-z0-9_.:-]','_',detail)[:80] if detail else ''
+            reason=f'slot_holder_fault:{safe}' if safe else 'slot_holder_fault'
+            self._send_and_drop(conn,f'FAULT {reason}\n'.encode('ascii','replace'))
+            self._trigger_fault(reason)
+            return
+        self._drop(conn)
+        self._trigger_fault('slot_protocol_error')
+
+    def _serve(self):
+        try:
+            while not self._closed:
+                try:events=self._sel.select(timeout=1.0)
+                except (OSError,ValueError):
+                    if not self._closed:
+                        self._trigger_fault('slot_broker_error')
+                    return
+                for key,_ in events:
+                    if key.data=='wake':
+                        try:self._wake_r.recv(64)
+                        except OSError:pass
+                        if self._closed:return
+                    elif key.data=='accept':
+                        self._accept()
+                    else:
+                        self._handle_client(key.fileobj)
+        except BaseException:
+            if not self._closed:
+                self._trigger_fault('slot_broker_error')
+        finally:
+            if not self._closed and not self._faulted:
+                self._trigger_fault('slot_broker_stopped')
+            if not self._closed:
+                self._close_listener()
+
+    def _cleanup_resources(self):
+        with self._lock:
+            targets=list(self._holders)+list(self._waiters)
+            self._holders.clear();self._waiters.clear()
+        self._buffers.clear()
+        for conn in targets:
+            try:conn.close()
+            except OSError:pass
+        if self._sel is not None:
+            try:self._sel.close()
+            except Exception:pass
+            self._sel=None
+        for sock in (self._server,self._wake_r,self._wake_w):
+            if sock is not None:
+                try:sock.close()
+                except OSError:pass
+        self._server=self._wake_r=self._wake_w=None
+        try:
+            if os.path.exists(self.socket_path):os.unlink(self.socket_path)
+        except OSError:pass
+        try:os.rmdir(self._dir)
+        except OSError:pass
+
+    def close(self):
+        if self._closed:return
+        self._closed=True
+        if self._wake_w is not None:
+            try:self._wake_w.send(b'x')
+            except OSError:pass
+        thread=getattr(self,'_thread',None)
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
+        self._cleanup_resources()
 
 
 class Lease(AbstractContextManager):
@@ -292,31 +547,176 @@ def signal_owned(tree,rows,sig,send=os.kill):
             except ProcessLookupError:pass
 
 
+_NODE_VALUE_OPTIONS=frozenset({
+    '--conditions','--cpu-prof-dir','--cpu-prof-interval','--cpu-prof-name',
+    '--diagnostic-dir','--env-file','--env-file-if-exists','--eval',
+    '--experimental-loader','--heap-prof-dir','--heap-prof-interval','--heap-prof-name',
+    '--heapsnapshot-near-heap-limit','--import','--input-type','--inspect-port',
+    '--loader','--max-http-header-size','--max-old-space-size','--print',
+    '--redirect-warnings','--report-directory','--report-filename','--report-signal',
+    '--require','--test-coverage-branches','--test-coverage-exclude',
+    '--test-coverage-functions','--test-coverage-include','--test-coverage-lines',
+    '--test-global-setup','--test-name-pattern','--test-random-seed',
+    '--test-reporter','--test-reporter-destination','--test-rerun-failures',
+    '--test-shard','--test-skip-pattern','--test-timeout','--title',
+})
+_NODE_SHORT_VALUE_OPTIONS=frozenset({'-C','-e','-p','-r'})
+
+
+def _canonical_long_option(arg):
+    """Normalize a Node ``--long_opt`` token (before ``=``) to ``(canonical, has_eq, value)``."""
+    if not arg.startswith('--') or len(arg)<=2:
+        return None,False,None
+    name,sep,value=arg.partition('=')
+    return '--'+name[2:].replace('_','-'),bool(sep),value if sep else None
+
+
+def _parse_node_test_argv(argv):
+    """Parse Node CLI options before the first positional argument or ``--``.
+
+    Returns ``(test_idx, matches, ambiguous_after_positional)`` where each match
+    is ``(index, separate, value, raw_name)`` for ``--test-concurrency`` and its
+    exact Node alias ``--test_concurrency``.
+    """
+    dashdash=next((i for i in range(1,len(argv)) if argv[i]=='--'),len(argv))
+    test_idx=None
+    matches=[]
+    i=1
+    while i<dashdash:
+        arg=argv[i]
+        if not arg.startswith('-') or arg=='-':
+            break
+        if arg.startswith('--'):
+            canonical,has_eq,value=_canonical_long_option(arg)
+            raw_name=arg.partition('=')[0]
+            if canonical=='--test':
+                if has_eq:raise GuardError('test_requires_direct_node_test')
+                if test_idx is None:test_idx=i
+                i+=1
+            elif canonical=='--test-concurrency':
+                if has_eq:
+                    matches.append((i,False,value,raw_name))
+                    i+=1
+                elif i+1<dashdash and not argv[i+1].startswith('-'):
+                    matches.append((i,True,argv[i+1],raw_name))
+                    i+=2
+                else:
+                    matches.append((i,True,None,raw_name))
+                    i+=1
+            elif canonical=='--no-test-concurrency':
+                raise GuardError('test_concurrency_must_be_one')
+            elif not has_eq and canonical in _NODE_VALUE_OPTIONS:
+                i+=2 if i+1<dashdash and not argv[i+1].startswith('-') else 1
+            else:
+                i+=1
+        elif arg in _NODE_SHORT_VALUE_OPTIONS:
+            i+=2 if i+1<dashdash and not argv[i+1].startswith('-') else 1
+        else:
+            i+=1
+    opt_end=i
+    ambiguous=False
+    for j in range(opt_end,dashdash):
+        canonical,_,_=_canonical_long_option(argv[j])
+        if canonical in ('--test-concurrency','--no-test-concurrency'):
+            ambiguous=True
+            break
+    return test_idx,matches,ambiguous
+
+
+def _test_concurrency_positions(argv):
+    """Locate every active ``--test-concurrency`` / ``--test_concurrency`` option."""
+    _,matches,ambiguous=_parse_node_test_argv(argv)
+    if ambiguous:
+        raise GuardError('duplicate_test_concurrency' if matches else 'test_concurrency_must_be_one')
+    return matches
+
+
 def command_for(kind,argv,full=False,apply=None):
     """The command to run. A test runs one file at a time; only the full suite
     (``full``) may ask for 2 or 3. ``apply`` rewrites the requested value."""
     if not argv:raise GuardError('missing_command')
     if kind not in ('test','model-test'):return argv
-    if Path(argv[0]).name!='node' or '--test' not in argv:raise GuardError('test_requires_direct_node_test')
+    if Path(argv[0]).name!='node':raise GuardError('test_requires_direct_node_test')
+    test_idx,matches,ambiguous=_parse_node_test_argv(argv)
+    if test_idx is None:raise GuardError('test_requires_direct_node_test')
+    if ambiguous:
+        raise GuardError('duplicate_test_concurrency' if matches else 'test_concurrency_must_be_one')
     # A model test loads a real model: one file at a time whatever the caller says.
     result=list(argv);allowed=('1','2','3') if full and kind=='test' else ('1',)
-    for i,arg in enumerate(result):
-        if arg.startswith('--test-concurrency='):
-            if arg.split('=',1)[1] not in allowed:raise GuardError('test_concurrency_must_be_one')
-            if apply is not None:result[i]=f'--test-concurrency={apply}'
-        if arg=='--test-concurrency':
-            if i+1>=len(result) or result[i+1] not in allowed:raise GuardError('test_concurrency_must_be_one')
-            if apply is not None:result[i+1]=str(apply)
-    if not any(arg.startswith('--test-concurrency') for arg in result):result.insert(result.index('--test')+1,'--test-concurrency=1')
+    if len(matches)>1:raise GuardError('duplicate_test_concurrency')
+    for idx,separate,value,raw_name in matches:
+        if value not in allowed:raise GuardError('test_concurrency_must_be_one')
+        effective=value if apply is None else str(apply)
+        if apply is not None or raw_name!='--test-concurrency':
+            if separate:
+                result[idx]='--test-concurrency'
+                result[idx+1]=effective
+            else:
+                result[idx]=f'--test-concurrency={effective}'
+    if not matches:result.insert(test_idx+1,f'--test-concurrency={1 if apply is None else apply}')
     return result
 
 
 def test_concurrency(command):
     """The file concurrency a test command carries (``command_for`` output)."""
-    for i,arg in enumerate(command):
-        if arg.startswith('--test-concurrency='):return int(arg.split('=',1)[1])
-        if arg=='--test-concurrency':return int(command[i+1])
+    matches=_test_concurrency_positions(command)
+    if len(matches)>1:raise GuardError('duplicate_test_concurrency')
+    if not matches:return 1
+    value=matches[0][2]
+    if value is None or not re.fullmatch(r'\d+',value):raise GuardError('test_concurrency_must_be_one')
+    return int(value)
+
+
+def test_concurrency_budget(sample,policy=None):
+    """Maximum total test concurrency (1..3) for ``--kind test`` from a baseline sample."""
+    policy=policy or Policy()
+    if not isinstance(sample,dict):return 1
+    pressure=sample.get('pressure')
+    available=sample.get('available_percent')
+    if pressure=='critical':return 1
+    if type(available) not in (int,float) or not math.isfinite(available):return 1
+    if available<policy.min_available_percent:return 1
+    if pressure=='normal':return MAX_TEST_CONCURRENCY
+    if pressure=='warning':
+        if available<WARNING_FULL_AVAILABLE_PERCENT:return 2
+        load=sample.get('load_per_cpu')
+        if type(load) in (int,float) and math.isfinite(load) and load<=policy.max_load_per_cpu:
+            return MAX_TEST_CONCURRENCY
+        return 1
     return 1
+
+
+def applied_test_concurrency(kind,requested,sample,*,full=True,policy=None):
+    """Effective file concurrency for ``kind`` given ``requested`` and baseline ``sample``."""
+    if kind!='test' or not full:return 1
+    req=max(1,min(MAX_TEST_CONCURRENCY,int(requested)))
+    return min(req,test_concurrency_budget(sample,policy))
+
+
+def parse_module_concurrency(raw):
+    """Parse MEMVANE_MODULE_CONCURRENCY: default 1, clamped to 1..3."""
+    if raw is None:return 1
+    text=str(raw).strip()
+    if not re.fullmatch(r'\d+',text):return 1
+    value=int(text)
+    return max(1,min(MAX_TEST_CONCURRENCY,value)) if value>=1 else 1
+
+
+def applied_module_concurrency(kind,requested_module,applied_file,sample,*,full=True,policy=None,shared_slots=False):
+    """Effective per-file Python module concurrency within the baseline budget.
+
+    With ``shared_slots=True`` the guard's global slot broker caps active Python
+    modules across all files to ``budget <= 3``, so a remaining long domain
+    runner can claim idle slots up to ``budget``. Without shared slots, the
+    static product cap ``file * module <= budget <= 3`` applies.
+    """
+    if kind!='test' or not full:return 1
+    budget=test_concurrency_budget(sample,policy)
+    if shared_slots:
+        return min(parse_module_concurrency(requested_module),budget)
+    files=max(1,int(applied_file))
+    limit=max(1,budget//files)
+    return min(parse_module_concurrency(requested_module),limit)
 
 
 def observe_log(run,system,owned,elapsed,slept=None):
@@ -385,7 +785,7 @@ def state_root():
 
 def run_job(args,root):
     global PROBE_DEADLINE
-    full=args.kind=='test' and getattr(args,'exclusive',False)
+    full=args.kind=='test' and getattr(args,'exclusive',False) and not getattr(args,'calibration_envelope',None)
     command=command_for(args.kind,args.command,full)
     if execution_hold():raise GuardError('work_remains_on_hold')
     with Lease(root,shared=shared_test(args)) as lease:
@@ -420,7 +820,7 @@ def run_job(args,root):
             slept=slept_seconds(asleep_from)
             if slept is not None:state['sleptSeconds']=slept
             save()
-        save();child=None;tree=None;interrupted=[];calibration_fd=None;test_runtime_root=None
+        save();child=None;tree=None;interrupted=[];calibration_fd=None;test_runtime_root=None;slot_broker=None
         original_calibration=os.environ.get('QMD_CALIBRATION_ENVELOPE')
         began=time.monotonic();PROBE_DEADLINE=began+args.max_seconds
         previous={sig:signal.getsignal(sig) for sig in (signal.SIGINT,signal.SIGTERM)}
@@ -454,16 +854,39 @@ def run_job(args,root):
                 if report['ready'] is not True:reason=reason or 'calibration_admission_budget'
             observe_log(run,baseline,{},0)
             if reason:raise GuardError(reason)
-            if args.kind in ('test','model-test'):
-                # More than one file at a time only under normal memory pressure;
-                # otherwise the run goes on one at a time instead of being refused.
-                requested=test_concurrency(command)
-                applied=requested if baseline['pressure']=='normal' else 1
-                if applied!=requested:command=command_for(args.kind,command,full,applied)
-                state.update(testConcurrencyRequested=requested,testConcurrency=applied,
-                             pressure=baseline['pressure']);save()
             environment=cpu_environment()
+            environment.pop(MODULE_SLOT_SOCKET_ENV,None)
+            environment.pop(MODULE_SLOT_BUDGET_ENV,None)
             if args.kind in ('test','model-test'):
+                # Exclusive --kind test scales file and per-file module concurrency
+                # within the baseline budget without refusing the run; shared focused
+                # tests, scale runs, calibration and model tests stay at 1 x 1.
+                scale_serial=bool(environment.get('MEMVANE_SCALE_TESTS','').strip())
+                effective_full=full and not scale_serial
+                requested=test_concurrency(command)
+                budget=test_concurrency_budget(baseline,policy) if effective_full else 1
+                applied=applied_test_concurrency(args.kind,requested,baseline,full=effective_full,policy=policy)
+                if applied!=requested:command=command_for(args.kind,command,full,applied)
+                requested_module=parse_module_concurrency(environment.get('MEMVANE_MODULE_CONCURRENCY'))
+                shared_slots=False
+                if effective_full and budget>1 and applied>1 and requested_module>1 and applied*min(requested_module,budget)>budget:
+                    try:
+                        slot_broker=ModuleSlotBroker(budget)
+                        shared_slots=True
+                    except OSError:
+                        slot_broker=None
+                applied_module=applied_module_concurrency(
+                    args.kind,requested_module,applied,baseline,full=effective_full,policy=policy,
+                    shared_slots=shared_slots)
+                environment['MEMVANE_TEST_CONCURRENCY_APPLIED']=str(applied)
+                environment['MEMVANE_MODULE_CONCURRENCY']=str(applied_module)
+                if slot_broker is not None:
+                    environment[MODULE_SLOT_SOCKET_ENV]=slot_broker.socket_path
+                    environment[MODULE_SLOT_BUDGET_ENV]=str(slot_broker.budget)
+                state.update(testConcurrencyRequested=requested,testConcurrency=applied,
+                             moduleConcurrencyRequested=requested_module,moduleConcurrency=applied_module,
+                             moduleSlotBudget=slot_broker.budget if slot_broker is not None else None,
+                             pressure=baseline['pressure']);save()
                 # Every test process resolves the per-user runtime root (wake
                 # queue, worker lease, coordinator) here, never the user's. An
                 # inherited value is kept only when it is a usable private
@@ -480,6 +903,12 @@ def run_job(args,root):
             if time.monotonic()>=PROBE_DEADLINE:raise GuardError('wall_time_budget')
             child=subprocess.Popen(command,start_new_session=True,env=environment,pass_fds=tuple(lease.fds))
             tree=OwnedTree(child.pid);state.update(status='running',pid=child.pid);save()
+            def pause_monitor():
+                remaining=sleep_budget(args.sample_seconds,PROBE_DEADLINE-time.monotonic())
+                if slot_broker is not None and time.sleep is _REAL_SLEEP and remaining>0:
+                    slot_broker.wait_fault(remaining)
+                else:
+                    time.sleep(remaining)
             failures=0;recent=[]
             while True:
                 owned=None
@@ -501,7 +930,9 @@ def run_job(args,root):
                             'monitor_failed':True,'reason':str(exc),
                             'owned_count':None if owned is None else len(owned)},sort_keys=True)+'\n')
                     (run/'samples.jsonl').chmod(0o600)
+                    broker_fault=slot_broker.fault() if slot_broker is not None else None
                     reason=('interrupted' if interrupted else
+                            broker_fault if broker_fault else
                             'wall_time_budget' if time.monotonic()-began>=args.max_seconds else
                             # The process list was read: its count is judged without the system sample.
                             'tree_process_count' if owned is not None and len(owned)>policy.max_processes else
@@ -509,20 +940,28 @@ def run_job(args,root):
                             str(exc) if failures>=MONITOR_FAILURE_LIMIT or sum(recent)>=5 else None)
                     if reason:
                         finish(status='stopped',reason=reason,settled=cleanup(tree,child));return 75
-                    time.sleep(sleep_budget(args.sample_seconds,PROBE_DEADLINE-time.monotonic()))
+                    pause_monitor()
                     continue
                 observe_log(run,sample,owned,elapsed,slept_seconds(asleep_from))
+                broker_fault=slot_broker.fault() if slot_broker is not None else None
                 if interrupted:reason='interrupted'
+                elif broker_fault:reason=broker_fault
                 elif elapsed>=args.max_seconds:reason='wall_time_budget'
                 if reason:
                     finish(status='stopped',reason=reason,settled=cleanup(tree,child));return 75
                 code=child.poll()
                 if code is not None and not owned:
+                    if slot_broker is not None:
+                        if not slot_broker.fault() and slot_broker.active_count()>0:
+                            slot_broker.wait_fault(0.05)
+                        broker_fault=slot_broker.fault() or ('slot_holder_lost' if slot_broker.active_count()>0 else None)
+                        if broker_fault:
+                            finish(status='stopped',reason=broker_fault,settled=cleanup(tree,child));return 75
                     if not tree.established:
                         finish(status='stopped',reason='root_identity_unconfirmed',settled=False);return 75
                     finish(status='passed' if code==0 else 'failed',exitCode=code,
                            completed=code==0,settled=True);return code
-                time.sleep(sleep_budget(args.sample_seconds,PROBE_DEADLINE-time.monotonic()))
+                pause_monitor()
         except BaseException as exc:
             settled=child is None
             if tree is not None:
@@ -532,6 +971,8 @@ def run_job(args,root):
             return 75
         finally:
             PROBE_DEADLINE=None
+            if slot_broker is not None:
+                slot_broker.close()
             if test_runtime_root is not None:
                 import shutil
                 shutil.rmtree(test_runtime_root,ignore_errors=True)

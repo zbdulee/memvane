@@ -470,14 +470,122 @@ class GuardChecks(unittest.TestCase):
         self.assertEqual([guard.test_concurrency(c) for c in (
             ['node','--test','--test-concurrency=3'],['node','--test','--test-concurrency','2'],
             ['node','--test'])],[3,2,1])
+        # Duplicate --test-concurrency / --test_concurrency flags (attached, separated, or mixed) are always refused.
+        duplicate_forms=(
+            ['--test-concurrency=1','--test-concurrency=3'],
+            ['--test-concurrency=1','--test-concurrency','3'],
+            ['--test-concurrency','1','--test-concurrency=3'],
+            ['--test-concurrency','1','--test-concurrency','2'],
+            ['--test-concurrency=2','--test-concurrency=2'],
+            ['--test-concurrency=3','--test_concurrency=3'],
+            ['--test-concurrency=1','--test_concurrency','3'],
+            ['--test_concurrency=1','--test-concurrency=3'],
+            ['--test_concurrency','1','--test-concurrency','3'],
+            ['--test_concurrency=2','--test_concurrency=2'],
+            ['--test-concurrency','--test_concurrency=3'],
+        )
+        for flags in duplicate_forms:
+            cmd=['node','--test',*flags,'one.test.mjs']
+            with self.subTest(flags=flags):
+                with self.assertRaisesRegex(guard.GuardError,'duplicate_test_concurrency'):
+                    guard.command_for('test',cmd,True)
+                with self.assertRaisesRegex(guard.GuardError,'duplicate_test_concurrency'):
+                    guard.test_concurrency(cmd)
+                for pressure,overrides in (
+                    ('critical',{'available_percent':80,'load_per_cpu':0.0}),
+                    ('warning',{'available_percent':25,'load_per_cpu':0.1}),
+                    ('warning',{'available_percent':40,'load_per_cpu':0.9}),
+                    ('normal',{'available_percent':70,'load_per_cpu':0.0}),
+                ):
+                    with tempfile.TemporaryDirectory() as folder:
+                        with self.assertRaisesRegex(guard.GuardError,'duplicate_test_concurrency'):
+                            self._full(folder,pressure,cmd,sample_overrides=overrides)
+                        self.assertEqual(list(Path(folder).iterdir()),[])
+        # Node underscore alias --test_concurrency (equals and split) is normalized and capped identically.
+        self.assertEqual(
+            guard.command_for('test',['node','--test','--test_concurrency=3','one.test.mjs'],True),
+            ['node','--test','--test-concurrency=3','one.test.mjs'])
+        self.assertEqual(
+            guard.command_for('test',['node','--test','--test_concurrency','2','one.test.mjs'],True),
+            ['node','--test','--test-concurrency','2','one.test.mjs'])
+        self.assertEqual(guard.test_concurrency(['node','--test','--test_concurrency=3']),3)
+        self.assertEqual(guard.test_concurrency(['node','--test','--test_concurrency','2']),2)
+        for form in (['--test_concurrency=3'],['--test_concurrency','2'],
+                     ['--no-test-concurrency'],['--no_test_concurrency'],
+                     ['--test_concurrency=0'],['--test_concurrency=4'],
+                     ['--test_concurrency','--','one.test.mjs']):
+            with self.subTest(refused_form=form):
+                with self.assertRaisesRegex(guard.GuardError,'test_concurrency_must_be_one'):
+                    guard.command_for('test',['node','--test',*form],False)
+        for bad_full in (['--no-test-concurrency'],['--no_test_concurrency'],
+                         ['--test_concurrency=0'],['--test_concurrency=4'],
+                         ['--test_concurrency','--test','one.test.mjs'],
+                         ['--test_concurrency','--','one.test.mjs']):
+            with self.subTest(bad_full=bad_full):
+                with self.assertRaisesRegex(guard.GuardError,'test_concurrency_must_be_one'):
+                    guard.command_for('test',['node','--test',*bad_full],True)
+        # CLI boundaries: option values, -- separator, and fail-closed positional ambiguity.
+        self.assertEqual(
+            guard.command_for('test',['node','--test','--test-name-pattern','foo','--test_concurrency=3','a.mjs'],True,2),
+            ['node','--test','--test-name-pattern','foo','--test-concurrency=2','a.mjs'])
+        self.assertEqual(
+            guard.command_for('test',['node','--test','-r','./preload.mjs','--test_concurrency','3','a.mjs'],True,1),
+            ['node','--test','-r','./preload.mjs','--test-concurrency','1','a.mjs'])
+        self.assertEqual(
+            guard.command_for('test',['node','--test','--test_concurrency=3','--','a.mjs'],True,2),
+            ['node','--test','--test-concurrency=2','--','a.mjs'])
+        self.assertEqual(
+            guard.command_for('test',['node','--test','--','--test_concurrency=3','a.mjs'],True,1),
+            ['node','--test','--test-concurrency=1','--','--test_concurrency=3','a.mjs'])
+        self.assertEqual(
+            guard.command_for('test',['node','--test','--test-name-pattern=--test_concurrency=3','a.mjs'],True,1),
+            ['node','--test','--test-concurrency=1','--test-name-pattern=--test_concurrency=3','a.mjs'])
+        with self.assertRaisesRegex(guard.GuardError,'test_concurrency_must_be_one'):
+            guard.command_for('test',['node','--test','a.mjs','--test_concurrency=3'],True)
+        with self.assertRaisesRegex(guard.GuardError,'test_concurrency_must_be_one'):
+            guard.command_for('test',['node','--test','--unknown-opt','val','--test_concurrency=3','a.mjs'],True)
+        with self.assertRaisesRegex(guard.GuardError,'duplicate_test_concurrency'):
+            guard.command_for('test',['node','--test','--test-concurrency=1','a.mjs','--test_concurrency=3'],True)
+        for bad_test_pos in (['node','--','--test','a.mjs'],['node','a.mjs','--test']):
+            with self.assertRaisesRegex(guard.GuardError,'test_requires_direct_node_test'):
+                guard.command_for('test',bad_test_pos,True)
+        # Single separated and underscore forms rewrite accurately under normal, warning, and critical.
+        for pressure,overrides,applied in (
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},3),
+            ('critical',{'available_percent':80,'load_per_cpu':0.0},1),
+            ('warning',{'available_percent':25,'load_per_cpu':0.1},2),
+            ('warning',{'available_percent':40,'load_per_cpu':0.9},1),
+        ):
+            for raw_flags,expected_flags in (
+                (['--test-concurrency','3'],['--test-concurrency',str(applied)]),
+                (['--test_concurrency=3'],[f'--test-concurrency={applied}']),
+                (['--test_concurrency','3'],['--test-concurrency',str(applied)]),
+                (['--test-name-pattern','probe','--test_concurrency=3'],
+                 ['--test-name-pattern','probe',f'--test-concurrency={applied}']),
+            ):
+                with self.subTest(pressure=pressure,raw_flags=raw_flags,applied=applied), \
+                     tempfile.TemporaryDirectory() as folder:
+                    code,launch,state=self._full(
+                        folder,pressure,['node','--test',*raw_flags,'one.test.mjs'],
+                        sample_overrides=overrides)
+                    self.assertEqual(code,0)
+                    self.assertEqual(launch.call_args.args[0],
+                                     ['node','--test',*expected_flags,'one.test.mjs'])
+                    self.assertEqual((state['testConcurrencyRequested'],state['testConcurrency']),(3,applied))
+                    self.assertEqual(launch.call_args.kwargs['env']['MEMVANE_TEST_CONCURRENCY_APPLIED'],str(applied))
 
-    def _full(self,folder,pressure,command,exclusive=True,kind='test'):
+    def _full(self,folder,pressure,command,exclusive=True,kind='test',
+              sample_overrides=None,env_overrides=None):
         from types import SimpleNamespace
         child=SimpleNamespace(pid=500,poll=lambda:0)
         args=SimpleNamespace(kind=kind,command=command,max_seconds=60,sample_seconds=2,
                              exclusive=exclusive)
-        with patch.object(guard,'execution_hold',return_value=False), \
-             patch.object(guard,'system_sample',return_value=dict(self.SAMPLE,pressure=pressure)), \
+        sample=dict(self.SAMPLE,pressure=pressure,**(sample_overrides or {}))
+        env_patch={**{k:v for k,v in os.environ.items() if k not in ('MEMVANE_MODULE_CONCURRENCY','MEMVANE_SCALE_TESTS')},
+                   **(env_overrides or {})}
+        with patch.dict(os.environ,env_patch,clear=True), \
+             patch.object(guard,'execution_hold',return_value=False), \
+             patch.object(guard,'system_sample',return_value=sample), \
              patch.object(guard,'processes',side_effect=[[],[proc(500,1,500)],[]]), \
              patch.object(guard.subprocess,'Popen',return_value=child) as launch, \
              patch.object(guard.time,'sleep'):
@@ -485,19 +593,471 @@ class GuardChecks(unittest.TestCase):
         name='active.json' if exclusive else 'active-test-slot-0.json'
         return code,launch,guard.json.loads((Path(folder)/name).read_text())
 
-    def test_the_full_suite_runs_three_files_at_a_time_only_under_normal_pressure(self):
-        command=['node','--test','--test-concurrency=3','one.test.mjs']
-        for pressure,applied in (('normal',3),('warning',1)):
-            with tempfile.TemporaryDirectory() as folder:
-                code,launch,state=self._full(folder,pressure,command)
+    def test_the_full_suite_scales_file_concurrency_on_pressure_available_and_load_boundaries(self):
+        cases=[
+            ('critical',{'available_percent':80,'load_per_cpu':0.0},3,1),
+            ('critical',{'available_percent':10,'load_per_cpu':0.0},3,1),
+            ('normal',{'available_percent':19.9,'load_per_cpu':0.0},3,1),
+            ('normal',{'available_percent':20,'load_per_cpu':2.0},3,3),
+            ('normal',{'available_percent':20,'load_per_cpu':2.0},2,2),
+            ('warning',{'available_percent':19.9,'load_per_cpu':0.0},3,1),
+            ('warning',{'available_percent':20,'load_per_cpu':0.0},3,2),
+            ('warning',{'available_percent':20,'load_per_cpu':2.5},3,2),
+            ('warning',{'available_percent':34.9,'load_per_cpu':2.5},3,2),
+            ('warning',{'available_percent':20,'load_per_cpu':2.5},1,1),
+            ('warning',{'available_percent':34.9,'load_per_cpu':0.1},2,2),
+            ('warning',{'available_percent':35,'load_per_cpu':0.75},3,3),
+            ('warning',{'available_percent':35,'load_per_cpu':0.75},2,2),
+            ('warning',{'available_percent':35,'load_per_cpu':0.76},3,1),
+            ('warning',{'available_percent':70,'load_per_cpu':0.751},3,1),
+            ('warning',{'available_percent':70,'load_per_cpu':0.0},3,3),
+        ]
+        for pressure,overrides,requested,applied in cases:
+            command=['node','--test',f'--test-concurrency={requested}','one.test.mjs']
+            with self.subTest(pressure=pressure,overrides=overrides,requested=requested), \
+                 tempfile.TemporaryDirectory() as folder:
+                code,launch,state=self._full(folder,pressure,command,sample_overrides=overrides)
                 self.assertEqual(code,0)
                 self.assertEqual(launch.call_args.args[0],
                                  ['node','--test',f'--test-concurrency={applied}','one.test.mjs'])
                 self.assertEqual((state['testConcurrencyRequested'],state['testConcurrency'],
-                                  state['pressure']),(3,applied,pressure))
+                                  state['pressure']),(requested,applied,pressure))
+                self.assertEqual(launch.call_args.kwargs['env']['MEMVANE_TEST_CONCURRENCY_APPLIED'],
+                                 str(applied))
+        # Malformed or unknown baseline fields stay serial.
+        for bad in (None,{},{'pressure':'unknown','available_percent':70,'load_per_cpu':0.0},
+                    {'pressure':'normal','available_percent':None,'load_per_cpu':0.0},
+                    {'pressure':'normal','available_percent':True,'load_per_cpu':0.0},
+                    {'pressure':'normal','available_percent':float('nan'),'load_per_cpu':0.0},
+                    {'pressure':'warning','available_percent':40,'load_per_cpu':None},
+                    {'pressure':'warning','available_percent':40,'load_per_cpu':float('nan')}):
+            self.assertEqual(guard.test_concurrency_budget(bad),1)
+            self.assertEqual(guard.applied_test_concurrency('test',3,bad,full=True),1)
+
+    def test_module_concurrency_couples_with_file_budget_and_never_offsets_limits(self):
+        for raw,expected in ((None,1),('',1),('0',1),('-1',1),('abc',1),('2.5',1),
+                             ('1',1),('2',2),('3',3),('9',3)):
+            self.assertEqual(guard.parse_module_concurrency(raw),expected)
+        # (pressure, overrides, req_file, req_mod, exp_file, exp_mod, exp_slot_budget, exclusive, kind)
+        cases=[
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},1,'3',1,3,None,True,'test'),
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},1,'2',1,2,None,True,'test'),
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},1,None,1,1,None,True,'test'),
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},2,'3',2,3,3,True,'test'),
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},3,'3',3,3,3,True,'test'),
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},3,'1',3,1,None,True,'test'),
+            ('warning',{'available_percent':25,'load_per_cpu':2.0},1,'3',1,2,None,True,'test'),
+            ('warning',{'available_percent':25,'load_per_cpu':2.0},3,'3',2,2,2,True,'test'),
+            ('warning',{'available_percent':35,'load_per_cpu':0.75},1,'3',1,3,None,True,'test'),
+            ('warning',{'available_percent':35,'load_per_cpu':0.75},3,'3',3,3,3,True,'test'),
+            ('warning',{'available_percent':40,'load_per_cpu':0.80},1,'3',1,1,None,True,'test'),
+            ('warning',{'available_percent':40,'load_per_cpu':0.80},3,'3',1,1,None,True,'test'),
+            ('critical',{'available_percent':80,'load_per_cpu':0.0},1,'3',1,1,None,True,'test'),
+            ('critical',{'available_percent':80,'load_per_cpu':0.0},3,'3',1,1,None,True,'test'),
+            ('normal',{'available_percent':19.9,'load_per_cpu':0.0},1,'3',1,1,None,True,'test'),
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},1,'3',1,1,None,False,'test'),
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},1,'3',1,1,None,True,'model-test'),
+        ]
+        for pressure,overrides,req_file,req_mod,exp_file,exp_mod,exp_slot,exclusive,kind in cases:
+            command=['node','--test',f'--test-concurrency={req_file}','one.test.mjs']
+            # Inherited stale slot env must always be stripped unless this run starts a broker.
+            env_overrides={
+                guard.MODULE_SLOT_SOCKET_ENV:'/tmp/stale-slot.sock',
+                guard.MODULE_SLOT_BUDGET_ENV:'9',
+            }
+            if req_mod is not None:env_overrides['MEMVANE_MODULE_CONCURRENCY']=req_mod
+            with self.subTest(pressure=pressure,overrides=overrides,req_file=req_file,
+                              req_mod=req_mod,exclusive=exclusive,kind=kind), \
+                 tempfile.TemporaryDirectory() as folder:
+                code,launch,state=self._full(folder,pressure,command,exclusive=exclusive,kind=kind,
+                                             sample_overrides=overrides,env_overrides=env_overrides)
+                self.assertEqual(code,0)
+                env=launch.call_args.kwargs['env']
+                self.assertEqual(env['MEMVANE_TEST_CONCURRENCY_APPLIED'],str(exp_file))
+                self.assertEqual(env['MEMVANE_MODULE_CONCURRENCY'],str(exp_mod))
+                self.assertEqual((state['testConcurrency'],state['moduleConcurrency'],
+                                  state['moduleSlotBudget']),
+                                 (exp_file,exp_mod,exp_slot))
+                if exp_slot is None:
+                    self.assertNotIn(guard.MODULE_SLOT_SOCKET_ENV,env)
+                    self.assertNotIn(guard.MODULE_SLOT_BUDGET_ENV,env)
+                    self.assertLessEqual(exp_file*exp_mod,3)
+                else:
+                    self.assertEqual(env[guard.MODULE_SLOT_BUDGET_ENV],str(exp_slot))
+                    self.assertNotEqual(env[guard.MODULE_SLOT_SOCKET_ENV],'/tmp/stale-slot.sock')
+                    self.assertFalse(Path(env[guard.MODULE_SLOT_SOCKET_ENV]).exists(),
+                                     'broker socket must be removed when run_job exits')
+        # If broker creation fails, guard falls back to static file * module <= budget.
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.object(guard,'ModuleSlotBroker',side_effect=OSError('no unix socket')):
+            code,launch,state=self._full(
+                folder,'normal',['node','--test','--test-concurrency=3','one.test.mjs'],
+                exclusive=True,kind='test',
+                sample_overrides={'available_percent':70,'load_per_cpu':0.0},
+                env_overrides={'MEMVANE_MODULE_CONCURRENCY':'3'})
+            self.assertEqual(code,0)
+            env=launch.call_args.kwargs['env']
+            self.assertEqual((env['MEMVANE_TEST_CONCURRENCY_APPLIED'],env['MEMVANE_MODULE_CONCURRENCY']),('3','1'))
+            self.assertNotIn(guard.MODULE_SLOT_SOCKET_ENV,env)
+            self.assertIsNone(state['moduleSlotBudget'])
+        # Scale runs (MEMVANE_SCALE_TESTS=1) stay serial 1 x 1 even under inherited MEMVANE_MODULE_CONCURRENCY=3.
+        with tempfile.TemporaryDirectory() as folder:
+            code,launch,state=self._full(
+                folder,'normal',['node','--test','--test-concurrency=1','tests/e2e/sync-profile-scale.test.mjs'],
+                exclusive=True,kind='test',
+                sample_overrides={'available_percent':70,'load_per_cpu':0.0},
+                env_overrides={'MEMVANE_SCALE_TESTS':'1','MEMVANE_MODULE_CONCURRENCY':'3'})
+            self.assertEqual(code,0)
+            env=launch.call_args.kwargs['env']
+            self.assertEqual((env['MEMVANE_TEST_CONCURRENCY_APPLIED'],env['MEMVANE_MODULE_CONCURRENCY']),('1','1'))
+            self.assertEqual((state['testConcurrency'],state['moduleConcurrency'],state['moduleSlotBudget']),(1,1,None))
+            self.assertNotIn(guard.MODULE_SLOT_SOCKET_ENV,env)
+
+    def test_module_slot_broker_requires_explicit_release_and_faults_on_lost_holder(self):
+        import selectors,socket
+        def read_line(sock):
+            buf=b''
+            while b'\n' not in buf:
+                chunk=sock.recv(64)
+                if not chunk:break
+                buf+=chunk
+            return buf
+        def connect_to(path,clients):
+            c=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+            c.settimeout(10)
+            c.connect(path)
+            clients.append(c)
+            return c
+        # 1. Baseline 3 cap, fragmented RELEASE\n, pre-grant CANCEL\n and waiter EOF.
+        with tempfile.TemporaryDirectory(prefix='mvb-',dir='/tmp') as base:
+            broker=guard.ModuleSlotBroker(3,base_dir=base)
+            sock_path=broker.socket_path
+            clients=[]
+            try:
+                c1=connect_to(sock_path,clients);c2=connect_to(sock_path,clients)
+                c3=connect_to(sock_path,clients);c4=connect_to(sock_path,clients)
+                c5=connect_to(sock_path,clients)
+                self.assertEqual(read_line(c1),b'GRANT\n')
+                self.assertEqual(read_line(c2),b'GRANT\n')
+                self.assertEqual(read_line(c3),b'GRANT\n')
+                sel=selectors.DefaultSelector()
+                sel.register(c4,selectors.EVENT_READ);sel.register(c5,selectors.EVENT_READ)
+                try:self.assertEqual(sel.select(0),[])
+                finally:sel.close()
+                self.assertEqual(broker.peak_active,3)
+                # Raw close of an ungranted waiter is safe (never spawned Python).
+                c5.close()
+                # Fragmented RELEASE\n does not free slot until newline completes.
+                c1.sendall(b'REL')
+                sel=selectors.DefaultSelector();sel.register(c4,selectors.EVENT_READ)
+                try:self.assertEqual(sel.select(0.05),[])
+                finally:sel.close()
+                self.assertIsNone(broker.fault())
+                c1.sendall(b'EASE\n')
+                self.assertEqual(read_line(c1),b'ACK\n')
+                self.assertEqual(read_line(c4),b'GRANT\n')
+                self.assertEqual(broker.peak_active,3)
+                self.assertEqual(broker.total_grants,4)
+                # Pre-spawn CANCEL\n on a granted holder cleanly frees slot for a queued waiter.
+                c6=connect_to(sock_path,clients)
+                c2.sendall(b'CANCEL\n')
+                self.assertEqual(read_line(c2),b'ACK\n')
+                self.assertEqual(read_line(c6),b'GRANT\n')
+                for c in (c3,c4,c6):
+                    c.sendall(b'RELEASE\n')
+                    self.assertEqual(read_line(c),b'ACK\n')
+                self.assertIsNone(broker.fault())
+                self.assertFalse(broker.fault_event.is_set())
+            finally:
+                for c in clients:
+                    try:c.close()
+                    except OSError:pass
+                broker.close()
+            self.assertFalse(Path(sock_path).exists())
+
+        # 2. Holder raw EOF (SIGKILL) faults broker, refuses waiter grant, notifies other holders.
+        for partial in (b'',b'REL'):
+            with self.subTest(partial=partial), tempfile.TemporaryDirectory(prefix='mvb-',dir='/tmp') as base:
+                broker=guard.ModuleSlotBroker(2,base_dir=base)
+                clients=[]
+                try:
+                    h1=connect_to(broker.socket_path,clients)
+                    h2=connect_to(broker.socket_path,clients)
+                    waiter=connect_to(broker.socket_path,clients)
+                    self.assertEqual(read_line(h1),b'GRANT\n')
+                    self.assertEqual(read_line(h2),b'GRANT\n')
+                    if partial:h1.sendall(partial)
+                    h1.close()
+                    self.assertTrue(broker.wait_fault(5.0))
+                    self.assertEqual(broker.fault(),'slot_holder_lost')
+                    self.assertEqual(read_line(waiter),b'FAULT slot_holder_lost\n')
+                    self.assertEqual(read_line(h2),b'FAULT slot_holder_lost\n')
+                    self.assertEqual(broker.total_grants,2)
+                    late=connect_to(broker.socket_path,clients)
+                    self.assertEqual(read_line(late),b'FAULT slot_holder_lost\n')
+                finally:
+                    for c in clients:
+                        try:c.close()
+                        except OSError:pass
+                    broker.close()
+
+        # 3. Explicit FAULT from a holder (e.g. cleanup error) halts broker and notifies peers.
+        with tempfile.TemporaryDirectory(prefix='mvb-',dir='/tmp') as base:
+            broker=guard.ModuleSlotBroker(2,base_dir=base)
+            clients=[]
+            try:
+                h1=connect_to(broker.socket_path,clients)
+                h2=connect_to(broker.socket_path,clients)
+                waiter=connect_to(broker.socket_path,clients)
+                self.assertEqual(read_line(h1),b'GRANT\n')
+                self.assertEqual(read_line(h2),b'GRANT\n')
+                h1.sendall(b'FAULT home_cleanup_failed\n')
+                self.assertTrue(broker.wait_fault(5.0))
+                self.assertEqual(broker.fault(),'slot_holder_fault:home_cleanup_failed')
+                self.assertEqual(read_line(h1),b'FAULT slot_holder_fault:home_cleanup_failed\n')
+                self.assertEqual(read_line(h2),b'FAULT slot_holder_fault:home_cleanup_failed\n')
+                self.assertEqual(read_line(waiter),b'FAULT slot_holder_fault:home_cleanup_failed\n')
+            finally:
+                for c in clients:
+                    try:c.close()
+                    except OSError:pass
+                broker.close()
+
+        # 4. Broker selector failure notifies active holder and sets fault_event.
+        with tempfile.TemporaryDirectory(prefix='mvb-',dir='/tmp') as base:
+            broker=guard.ModuleSlotBroker(2,base_dir=base)
+            clients=[]
+            try:
+                h1=connect_to(broker.socket_path,clients)
+                self.assertEqual(read_line(h1),b'GRANT\n')
+                broker._sel.close()
+                if broker._wake_w is not None:
+                    try:broker._wake_w.send(b'w')
+                    except OSError:pass
+                self.assertTrue(broker.wait_fault(10.0))
+                self.assertEqual(broker.fault(),'slot_broker_error')
+                self.assertEqual(read_line(h1),b'FAULT slot_broker_error\n')
+            finally:
+                for c in clients:
+                    try:c.close()
+                    except OSError:pass
+                broker.close()
+
+        # 5. Normal EAGAIN/BlockingIOError on accept() drains cleanly without faulting.
+        import errno
+        with tempfile.TemporaryDirectory(prefix='mvb-',dir='/tmp') as base:
+            broker=guard.ModuleSlotBroker(1,base_dir=base)
+            clients=[]
+            try:
+                class EagainOnce:
+                    def __init__(self,real):
+                        self.real=real
+                        self.eagain_injected=False
+                    def accept(self):
+                        if not self.eagain_injected:
+                            self.eagain_injected=True
+                            raise OSError(errno.EAGAIN,'transient eagain')
+                        return self.real.accept()
+                    def close(self):
+                        self.real.close()
+                wrapper=EagainOnce(broker._server)
+                broker._server=wrapper
+                c1=connect_to(broker.socket_path,clients)
+                # After transient EAGAIN the next select wakes and accepts normally.
+                self.assertEqual(read_line(c1),b'GRANT\n')
+                self.assertTrue(wrapper.eagain_injected)
+                self.assertIsNone(broker.fault())
+                self.assertFalse(broker.fault_event.is_set())
+                self.assertTrue(broker._thread.is_alive())
+                c1.sendall(b'RELEASE\n')
+                self.assertEqual(read_line(c1),b'ACK\n')
+            finally:
+                for c in clients:
+                    try:c.close()
+                    except OSError:pass
+                broker.close()
+
+        # 6. Real OSError (EMFILE) on accept() faults immediately, wakes holders/waiters/pending,
+        # stops the broker thread without spinning, and closes the listener.
+        with tempfile.TemporaryDirectory(prefix='mvb-',dir='/tmp') as base:
+            broker=guard.ModuleSlotBroker(1,base_dir=base)
+            clients=[]
+            try:
+                active=connect_to(broker.socket_path,clients)
+                self.assertEqual(read_line(active),b'GRANT\n')
+                queued=connect_to(broker.socket_path,clients)
+                # Wait until queued is registered in broker._waiters before injecting EMFILE.
+                deadline=guard.time.monotonic()+10.0
+                with selectors.DefaultSelector() as wait_sel:
+                    while broker.waiting_count()<1 and guard.time.monotonic()<deadline:
+                        wait_sel.select(0.01)
+                self.assertEqual(broker.waiting_count(),1)
+
+                class FailedAccept:
+                    def __init__(self,real):
+                        self.real=real
+                        self.calls=0
+                    def accept(self):
+                        self.calls+=1
+                        raise OSError(errno.EMFILE,'injected accept failure')
+                    def close(self):
+                        self.real.close()
+
+                failed=FailedAccept(broker._server)
+                broker._server=failed
+                pending=connect_to(broker.socket_path,clients)
+                self.assertTrue(broker.wait_fault(10.0))
+                broker._thread.join(timeout=10.0)
+                self.assertFalse(broker._thread.is_alive())
+                self.assertEqual(failed.calls,1)
+                self.assertEqual(broker.fault(),'slot_broker_error')
+                self.assertTrue(broker.fault_event.is_set())
+                self.assertEqual(read_line(active),b'FAULT slot_broker_error\n')
+                self.assertEqual(read_line(queued),b'FAULT slot_broker_error\n')
+                # Unaccepted pending client wakes promptly via closed listener (EOF or reset, never hangs).
+                try:
+                    pending_data=pending.recv(64)
+                except OSError:
+                    pending_data=b''
+                self.assertEqual(pending_data,b'')
+            finally:
+                for c in clients:
+                    try:c.close()
+                    except OSError:pass
+                broker.close()
+
+    def test_run_job_stops_and_settles_owned_tree_on_broker_accept_emfile(self):
+        import errno,socket
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as folder:
+            killed=[]
+            alive=[proc(500,1,500),proc(501,500,500)]
+            calls={'n':0}
+            def rows():
+                calls['n']+=1
+                if calls['n']==1:return []
+                return [] if len(killed)>=2 else alive
+            broker_ref={}
+            orig_broker=guard.ModuleSlotBroker
+            class CapturingBroker(orig_broker):
+                def __init__(self,*a,**kw):
+                    super().__init__(*a,**kw)
+                    broker_ref['broker']=self
+            class FailedAccept:
+                def __init__(self,real):
+                    self.real=real
+                    self.calls=0
+                def accept(self):
+                    self.calls+=1
+                    raise OSError(errno.EMFILE,'injected accept failure')
+                def close(self):
+                    self.real.close()
+            def fake_popen(_cmd,**kwargs):
+                sock_path=kwargs['env'][guard.MODULE_SLOT_SOCKET_ENV]
+                broker=broker_ref['broker']
+                active=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+                pending=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+                active.settimeout(10);pending.settimeout(10)
+                try:
+                    active.connect(sock_path)
+                    self.assertEqual(active.recv(16),b'GRANT\n')
+                    failed=FailedAccept(broker._server)
+                    broker._server=failed
+                    broker_ref['failed']=failed
+                    pending.connect(sock_path)
+                    self.assertTrue(broker.wait_fault(10.0))
+                    self.assertEqual(active.recv(64),b'FAULT slot_broker_error\n')
+                    try:pending_data=pending.recv(64)
+                    except OSError:pending_data=b''
+                    self.assertEqual(pending_data,b'')
+                finally:
+                    for s in (active,pending):
+                        try:s.close()
+                        except OSError:pass
+                return SimpleNamespace(pid=500,poll=lambda:None)
+            args=SimpleNamespace(
+                kind='test',exclusive=True,
+                command=['node','--test','--test-concurrency=2','one.test.mjs'],
+                max_seconds=60,sample_seconds=2)
+            env_patch={k:v for k,v in os.environ.items()
+                       if k not in ('MEMVANE_MODULE_CONCURRENCY','MEMVANE_SCALE_TESTS')}
+            env_patch['MEMVANE_MODULE_CONCURRENCY']='2'
+            with patch.dict(os.environ,env_patch,clear=True), \
+                 patch.object(guard,'ModuleSlotBroker',CapturingBroker), \
+                 patch.object(guard,'execution_hold',return_value=False), \
+                 patch.object(guard,'system_sample',return_value=self.SAMPLE), \
+                 patch.object(guard,'processes',side_effect=rows), \
+                 patch.object(guard.subprocess,'Popen',side_effect=fake_popen), \
+                 patch.object(guard.os,'kill',side_effect=lambda pid,sig:killed.append((pid,sig))), \
+                 patch.object(guard.time,'sleep'):
+                code=guard.run_job(args,Path(folder))
+            state=guard.json.loads((Path(folder)/'active.json').read_text())
+            self.assertEqual(code,75)
+            self.assertEqual((state['status'],state['reason'],state['settled']),
+                             ('stopped','slot_broker_error',True))
+            self.assertEqual(broker_ref['failed'].calls,1)
+            self.assertEqual(sorted(killed),[(500,guard.signal.SIGTERM),(501,guard.signal.SIGTERM)])
+
+    def test_run_job_stops_and_settles_owned_tree_when_slot_broker_faults(self):
+        import socket
+        from types import SimpleNamespace
+        for action,expected_reason in (
+            ('eof','slot_holder_lost'),
+            ('fault','slot_holder_fault:descendant_stdio_open'),
+        ):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as folder:
+                killed=[]
+                alive=[proc(500,1,500),proc(501,500,500)]
+                calls={'n':0}
+                def rows():
+                    calls['n']+=1
+                    if calls['n']==1:return []
+                    return [] if len(killed)>=2 else alive
+                def fake_popen(_cmd,**kwargs):
+                    sock_path=kwargs['env'][guard.MODULE_SLOT_SOCKET_ENV]
+                    c=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+                    peer=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+                    c.settimeout(5);peer.settimeout(5)
+                    try:
+                        c.connect(sock_path);peer.connect(sock_path)
+                        self.assertEqual(c.recv(16),b'GRANT\n')
+                        self.assertEqual(peer.recv(16),b'GRANT\n')
+                        if action=='fault':
+                            c.sendall(b'FAULT descendant_stdio_open\n')
+                            c.recv(64)
+                        c.close()
+                        # Wait until the broker thread has processed the fault and notified peer.
+                        self.assertEqual(peer.recv(64),f'FAULT {expected_reason}\n'.encode())
+                    finally:
+                        try:c.close()
+                        except OSError:pass
+                        try:peer.close()
+                        except OSError:pass
+                    return SimpleNamespace(pid=500,poll=lambda:None)
+                args=SimpleNamespace(
+                    kind='test',exclusive=True,
+                    command=['node','--test','--test-concurrency=2','one.test.mjs'],
+                    max_seconds=60,sample_seconds=2)
+                env_patch={k:v for k,v in os.environ.items()
+                           if k not in ('MEMVANE_MODULE_CONCURRENCY','MEMVANE_SCALE_TESTS')}
+                env_patch['MEMVANE_MODULE_CONCURRENCY']='2'
+                with patch.dict(os.environ,env_patch,clear=True), \
+                     patch.object(guard,'execution_hold',return_value=False), \
+                     patch.object(guard,'system_sample',return_value=self.SAMPLE), \
+                     patch.object(guard,'processes',side_effect=rows), \
+                     patch.object(guard.subprocess,'Popen',side_effect=fake_popen), \
+                     patch.object(guard.os,'kill',side_effect=lambda pid,sig:killed.append((pid,sig))), \
+                     patch.object(guard.time,'sleep'):
+                    code=guard.run_job(args,Path(folder))
+                state=guard.json.loads((Path(folder)/'active.json').read_text())
+                self.assertEqual(code,75)
+                self.assertEqual((state['status'],state['reason'],state['settled']),
+                                 ('stopped',expected_reason,True))
+                self.assertEqual(sorted(killed),[(500,guard.signal.SIGTERM),(501,guard.signal.SIGTERM)])
 
     def test_a_model_test_stays_one_file_at_a_time_even_when_exclusive(self):
-        for form in (['--test-concurrency=3'],['--test-concurrency','2']):
+        for form in (['--test-concurrency=3'],['--test-concurrency','2'],
+                     ['--test_concurrency=3'],['--test_concurrency','2']):
             args=['node','--test',*form,'one.test.mjs']
             with self.assertRaises(guard.GuardError):guard.command_for('model-test',args,True)
             with tempfile.TemporaryDirectory() as folder:
@@ -505,6 +1065,17 @@ class GuardChecks(unittest.TestCase):
                     self._full(folder,'normal',args,kind='model-test')
                 # Refused before the lease: no run record, nothing launched.
                 self.assertEqual(list(Path(folder).iterdir()),[])
+        # Scale runs with underscore alias also stay serial 1 x 1 with normalized argv.
+        with tempfile.TemporaryDirectory() as folder:
+            code,launch,state=self._full(
+                folder,'normal',['node','--test','--test_concurrency=3','tests/e2e/sync-profile-scale.test.mjs'],
+                exclusive=True,kind='test',
+                sample_overrides={'available_percent':70,'load_per_cpu':0.0},
+                env_overrides={'MEMVANE_SCALE_TESTS':'1','MEMVANE_MODULE_CONCURRENCY':'3'})
+            self.assertEqual(code,0)
+            self.assertEqual(launch.call_args.args[0],
+                             ['node','--test','--test-concurrency=1','tests/e2e/sync-profile-scale.test.mjs'])
+            self.assertEqual((state['testConcurrency'],state['moduleConcurrency'],state['moduleSlotBudget']),(1,1,None))
 
     def test_a_focused_test_stays_one_file_at_a_time(self):
         with tempfile.TemporaryDirectory() as folder:

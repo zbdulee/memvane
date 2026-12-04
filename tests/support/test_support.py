@@ -239,5 +239,403 @@ class Builders(FixtureCase):
         self.assertNotEqual(after['gen_id'], head['gen_id'])
 
 
+class SeedSnapshots(FixtureCase):
+    def _make_tree(self, name):
+        root = self.tmp / name
+        (root / '.git').mkdir(parents=True)
+        (root / 'notes').mkdir(parents=True)
+        (root / '.git' / 'HEAD').write_text('ref: refs/heads/main\n', encoding='utf-8')
+        route = root / 'route.json'
+        route.write_text('{"state":"selected"}\n', encoding='utf-8')
+        note = root / 'notes' / 'a.md'
+        note.write_text('original note\n', encoding='utf-8')
+        db_path = root / 'store.sqlite'
+        db = sqlite3.connect(str(db_path))
+        try:
+            db.execute('PRAGMA journal_mode=WAL')
+            db.execute('CREATE TABLE items (id INTEGER PRIMARY KEY, val TEXT)')
+            db.execute("INSERT INTO items(val) VALUES ('seed')")
+            db.commit()
+        finally:
+            db.close()
+        return root, route, note, db_path
+
+    def test_in_place_reset_preserves_pinned_inodes_and_cleans_extras(self):
+        from tests.support.seed_case import SeedSnapshot
+        root, route, note, db_path = self._make_tree('reset')
+        snap = SeedSnapshot.capture(root, allow_in_place_reset=True)
+        orig_db_ino = os.lstat(db_path).st_ino
+        orig_route_ino = os.lstat(route).st_ino
+        orig_note_mtime = os.lstat(note).st_mtime_ns
+        # Mutate DB, overwrite route.json in-place, unlink non-pinned note, add extra files/dirs.
+        db = sqlite3.connect(str(db_path))
+        try:
+            db.execute("INSERT INTO items(val) VALUES ('mutated')")
+            db.commit()
+        finally:
+            db.close()
+        route.write_text('{"state":"tampered"}\n', encoding='utf-8')
+        note.unlink()
+        extra_dir = root / 'registry'
+        extra_dir.mkdir()
+        (extra_dir / 'registry.sqlite').write_bytes(b'extra')
+        (root / 'events.jsonl').write_text('{}\n', encoding='utf-8')
+
+        snap.restore()
+
+        self.assertFalse(extra_dir.exists())
+        self.assertFalse((root / 'events.jsonl').exists())
+        self.assertFalse((root / 'store.sqlite-wal').exists())
+        self.assertEqual(os.lstat(db_path).st_ino, orig_db_ino)
+        self.assertEqual(os.lstat(route).st_ino, orig_route_ino)
+        self.assertEqual(route.read_text(encoding='utf-8'), '{"state":"selected"}\n')
+        self.assertEqual(note.read_text(encoding='utf-8'), 'original note\n')
+        self.assertEqual(os.lstat(note).st_mtime_ns, orig_note_mtime)
+        db = sqlite3.connect(str(db_path))
+        try:
+            rows = db.execute('SELECT val FROM items').fetchall()
+        finally:
+            db.close()
+        self.assertEqual(rows, [('seed',)])
+
+    def test_fails_closed_on_replaced_inode_git_edit_or_immutable_mutation(self):
+        from tests.support.seed_case import SeedSnapshot, SeedTamperedError
+        # 1. Replacing a pinned inode fails even with allow_in_place_reset=True.
+        root1, route1, _note1, _db1 = self._make_tree('inode')
+        snap1 = SeedSnapshot.capture(root1, allow_in_place_reset=True)
+        replacement = root1 / 'route.json.new'
+        replacement.write_text('{"state":"selected"}\n', encoding='utf-8')
+        os.replace(replacement, route1)
+        with self.assertRaises(SeedTamperedError):
+            snap1.restore()
+        with self.assertRaises(SeedTamperedError):
+            snap1.check_ready()
+
+        # 2. Mutating .git/** fails even with allow_in_place_reset=True.
+        root2, _route2, _note2, _db2 = self._make_tree('git')
+        snap2 = SeedSnapshot.capture(root2, allow_in_place_reset=True)
+        (root2 / '.git' / 'HEAD').write_text('ref: refs/heads/other\n', encoding='utf-8')
+        with self.assertRaises(SeedTamperedError):
+            snap2.restore()
+
+        # 3. Mutating any file fails when allow_in_place_reset=False.
+        root3, _route3, note3, _db3 = self._make_tree('strict')
+        snap3 = SeedSnapshot.capture(root3, allow_in_place_reset=False)
+        note3.write_text('changed\n', encoding='utf-8')
+        with self.assertRaises(SeedTamperedError):
+            snap3.restore()
+
+    def test_seed_home_shares_seed_and_isolates_fresh_home(self):
+        from tests.support.seed_case import SeedHome, fresh_home, uses_fresh_home
+        seen = []
+
+        class Probe(FixtureCase):
+            @classmethod
+            def setUpClass(cls):
+                super().setUpClass()
+                cls._seed = SeedHome.create(cls, lambda b: (b.home / 'marker.txt').write_text('seed', encoding='utf-8'))
+
+            def setUp(inner):
+                if uses_fresh_home(inner):
+                    super().setUp()
+                else:
+                    inner._seed.attach(inner)
+
+            def test_first(inner):
+                seen.append(('first', str(inner.home), (inner.home / 'extra.txt').exists()))
+                (inner.home / 'extra.txt').write_text('dirty', encoding='utf-8')
+
+            def test_second(inner):
+                seen.append(('second', str(inner.home), (inner.home / 'extra.txt').exists()))
+
+            @fresh_home
+            def test_isolated(inner):
+                seen.append(('isolated', str(inner.home), (inner.home / 'marker.txt').exists()))
+
+        suite = unittest.TestSuite([Probe('test_first'), Probe('test_second'), Probe('test_isolated')])
+        result = unittest.TestResult()
+        suite.run(result)
+        self.assertEqual((result.errors, result.failures), ([], []))
+        self.assertEqual(seen[0][1], seen[1][1])
+        self.assertFalse(seen[0][2])
+        self.assertFalse(seen[1][2])
+        self.assertNotEqual(seen[2][1], seen[0][1])
+        self.assertFalse(seen[2][2])
+
+    def test_partial_restore_oserror_poisons_seed_and_blocks_next_attach(self):
+        from unittest import mock
+        from tests.support import seed_case
+        from tests.support.seed_case import SeedHome, SeedTamperedError
+
+        # 1. Partial write failure: first file restores cleanly, second file fails with OSError.
+        executed = []
+        observed = {}
+
+        class WriteFailProbe(FixtureCase):
+            @classmethod
+            def setUpClass(cls):
+                super().setUpClass()
+
+                def build(b):
+                    notes = b.home / 'notes'
+                    notes.mkdir()
+                    (notes / 'a.md').write_text('seed-a\n', encoding='utf-8')
+                    (notes / 'b.md').write_text('seed-b\n', encoding='utf-8')
+                    return None
+
+                cls._seed = SeedHome.create(cls, build, allow_in_place_reset=True)
+
+            def setUp(inner):
+                if inner._testMethodName == 'test_second':
+                    observed['a'] = (inner._seed.home / 'notes' / 'a.md').read_text(encoding='utf-8')
+                    observed['b'] = (inner._seed.home / 'notes' / 'b.md').read_text(encoding='utf-8')
+                inner._seed.attach(inner)
+
+            def test_first(inner):
+                executed.append('first')
+                (inner.home / 'notes' / 'a.md').write_text('dirty-a\n', encoding='utf-8')
+                (inner.home / 'notes' / 'b.md').write_text('dirty-b\n', encoding='utf-8')
+
+            def test_second(inner):
+                executed.append('second')
+
+        real_open = os.open
+
+        def fail_on_b(path, flags, *args, **kwargs):
+            if Path(path).name == 'b.md' and (flags & os.O_RDWR):
+                raise OSError('injected write failure')
+            return real_open(path, flags, *args, **kwargs)
+
+        with mock.patch.object(seed_case.os, 'open', side_effect=fail_on_b):
+            suite = unittest.TestSuite([WriteFailProbe('test_first'), WriteFailProbe('test_second')])
+            result = unittest.TestResult()
+            suite.run(result)
+
+        snap = WriteFailProbe._seed.snapshot
+        self.assertEqual(executed, ['first'])
+        self.assertEqual(observed, {'a': 'seed-a\n', 'b': 'dirty-b\n'})
+        self.assertEqual(snap.poisoned_stage, 'restore_file:write')
+        self.assertEqual(snap.poisoned_path, 'notes/b.md')
+        self.assertIn('restore_file:write', snap.poisoned)
+        self.assertIn('notes/b.md', snap.poisoned)
+        self.assertIn('OSError: injected write failure', snap.poisoned)
+        self.assertTrue(issubclass(SeedTamperedError, AssertionError))
+        self.assertEqual(len(result.errors), 1)
+        self.assertEqual(len(result.failures), 1)
+        err_case, err_tb = result.errors[0]
+        fail_case, fail_tb = result.failures[0]
+        self.assertEqual(err_case._testMethodName, 'test_first')
+        self.assertIn('OSError: injected write failure', err_tb)
+        self.assertEqual(fail_case._testMethodName, 'test_second')
+        self.assertIn('SeedTamperedError', fail_tb)
+        self.assertIn('restore_file:write', fail_tb)
+        self.assertIn('notes/b.md', fail_tb)
+        self.assertIn('OSError: injected write failure', fail_tb)
+        with self.assertRaisesRegex(SeedTamperedError, r'restore_file:write.*notes/b\.md'):
+            snap.check_ready()
+
+        # 2. Partial delete failure: first extra file unlinks cleanly, second fails with OSError.
+        del_executed = []
+        del_observed = {}
+
+        class DeleteFailProbe(FixtureCase):
+            @classmethod
+            def setUpClass(cls):
+                super().setUpClass()
+
+                def build(b):
+                    (b.home / 'seed.txt').write_text('seed\n', encoding='utf-8')
+                    return None
+
+                cls._seed = SeedHome.create(cls, build, allow_in_place_reset=True)
+
+            def setUp(inner):
+                if inner._testMethodName == 'test_second':
+                    del_observed['a_exists'] = (inner._seed.home / 'extra_a.txt').exists()
+                    del_observed['b_exists'] = (inner._seed.home / 'extra_b.txt').exists()
+                inner._seed.attach(inner)
+
+            def test_first(inner):
+                del_executed.append('first')
+                (inner.home / 'extra_a.txt').write_text('a\n', encoding='utf-8')
+                (inner.home / 'extra_b.txt').write_text('b\n', encoding='utf-8')
+
+            def test_second(inner):
+                del_executed.append('second')
+
+        real_unlink = os.unlink
+        injected_delete = {'fired': False}
+
+        def fail_on_extra_b(path, *args, **kwargs):
+            if Path(path).name == 'extra_b.txt' and not injected_delete['fired']:
+                injected_delete['fired'] = True
+                raise OSError('injected delete failure')
+            return real_unlink(path, *args, **kwargs)
+
+        with mock.patch.object(seed_case.os, 'unlink', side_effect=fail_on_extra_b):
+            suite2 = unittest.TestSuite([DeleteFailProbe('test_first'), DeleteFailProbe('test_second')])
+            result2 = unittest.TestResult()
+            suite2.run(result2)
+
+        snap2 = DeleteFailProbe._seed.snapshot
+        self.assertEqual(del_executed, ['first'])
+        self.assertEqual(del_observed, {'a_exists': False, 'b_exists': True})
+        self.assertEqual(snap2.poisoned_stage, 'remove_extra_file')
+        self.assertEqual(snap2.poisoned_path, 'extra_b.txt')
+        self.assertIn('remove_extra_file', snap2.poisoned)
+        self.assertIn('extra_b.txt', snap2.poisoned)
+        self.assertIn('OSError: injected delete failure', snap2.poisoned)
+        self.assertEqual(len(result2.errors), 1)
+        self.assertEqual(len(result2.failures), 1)
+        del_err_case, del_err_tb = result2.errors[0]
+        del_fail_case, del_fail_tb = result2.failures[0]
+        self.assertEqual(del_err_case._testMethodName, 'test_first')
+        self.assertIn('OSError: injected delete failure', del_err_tb)
+        self.assertEqual(del_fail_case._testMethodName, 'test_second')
+        self.assertIn('SeedTamperedError', del_fail_tb)
+        self.assertIn('remove_extra_file', del_fail_tb)
+        self.assertIn('extra_b.txt', del_fail_tb)
+        self.assertIn('OSError: injected delete failure', del_fail_tb)
+        with self.assertRaisesRegex(SeedTamperedError, r'remove_extra_file.*extra_b\.txt'):
+            snap2.check_ready()
+
+    def test_walk_scandir_eio_poisons_seed_blocks_reattach_and_fails_capture(self):
+        import errno
+        from unittest import mock
+        from tests.support import seed_case
+        from tests.support.seed_case import SeedHome, SeedSnapshot, SeedTamperedError
+
+        # 1. Control: without scandir error, extra file in an existing subdir is removed cleanly.
+        ctrl_root = self.tmp / 'walk-control'
+        ctrl_sticky = ctrl_root / 'scratch'
+        ctrl_sticky.mkdir(parents=True)
+        (ctrl_sticky / 'original').write_text('seed', encoding='utf-8')
+        ctrl_snap = SeedSnapshot.capture(ctrl_root, allow_in_place_reset=True)
+        ctrl_extra = ctrl_sticky / 'case-one-extra'
+        ctrl_extra.write_text('first case', encoding='utf-8')
+        ctrl_snap.restore()
+        self.assertFalse(ctrl_extra.exists())
+        self.assertIsNone(ctrl_snap.poisoned)
+        ctrl_snap.check_ready()
+
+        # 2. Persistent EIO on existing dir during restore (ensure_traversable walk) poisons seed
+        # and blocks next class attach so second test body never runs.
+        executed = []
+        observed = {}
+
+        class WalkFailProbe(FixtureCase):
+            @classmethod
+            def setUpClass(cls):
+                super().setUpClass()
+
+                def build(b):
+                    sticky = b.home / 'scratch'
+                    sticky.mkdir()
+                    (sticky / 'original').write_text('seed', encoding='utf-8')
+                    return sticky
+
+                cls._seed = SeedHome.create(cls, build, allow_in_place_reset=True)
+
+            def setUp(inner):
+                if inner._testMethodName == 'test_second':
+                    observed['extra_exists'] = (inner._seed.state / 'case-one-extra').exists()
+                inner._seed.attach(inner)
+
+            def test_first(inner):
+                executed.append('first')
+                (inner._seed.state / 'case-one-extra').write_text('first case', encoding='utf-8')
+
+            def test_second(inner):
+                executed.append('second')
+
+        real_scandir = os.scandir
+        target_sticky = {'path': None}
+        attempts = {'count': 0}
+
+        def fail_sticky_scandir(path='.'):
+            if target_sticky['path'] is not None and Path(path).resolve() == target_sticky['path']:
+                attempts['count'] += 1
+                raise OSError(errno.EIO, 'injected scandir I/O error', str(path))
+            return real_scandir(path)
+
+        # Build the seed first, then arm persistent EIO for restore + reattach.
+        WalkFailProbe.setUpClass()
+        try:
+            target_sticky['path'] = WalkFailProbe._seed.state.resolve()
+            with mock.patch.object(seed_case.os, 'scandir', side_effect=fail_sticky_scandir):
+                result = unittest.TestResult()
+                WalkFailProbe('test_first').run(result)
+                WalkFailProbe('test_second').run(result)
+        finally:
+            WalkFailProbe.tearDownClass()
+            WalkFailProbe.doClassCleanups()
+
+        snap = WalkFailProbe._seed.snapshot
+        self.assertEqual(executed, ['first'])
+        self.assertEqual(attempts['count'], 1)
+        self.assertEqual(observed, {'extra_exists': True})
+        self.assertEqual(snap.poisoned_stage, 'ensure_traversable')
+        self.assertEqual(snap.poisoned_path, 'scratch')
+        self.assertIn('ensure_traversable', snap.poisoned)
+        self.assertIn('scratch', snap.poisoned)
+        self.assertIn('OSError', snap.poisoned)
+        self.assertEqual(len(result.errors), 1)
+        self.assertEqual(len(result.failures), 1)
+        self.assertEqual(result.errors[0][0]._testMethodName, 'test_first')
+        self.assertIn('injected scandir I/O error', result.errors[0][1])
+        self.assertEqual(result.failures[0][0]._testMethodName, 'test_second')
+        self.assertIn('SeedTamperedError', result.failures[0][1])
+        self.assertIn('ensure_traversable', result.failures[0][1])
+        self.assertIn('scratch', result.failures[0][1])
+        with self.assertRaisesRegex(SeedTamperedError, r'ensure_traversable.*scratch'):
+            snap.check_ready()
+
+        # 3. EIO on the second os.walk (remove_extra_walk) after ensure_traversable succeeds also poisons seed.
+        rem_root = self.tmp / 'walk-remove'
+        rem_sticky = rem_root / 'scratch'
+        rem_sticky.mkdir(parents=True)
+        (rem_sticky / 'original').write_text('seed', encoding='utf-8')
+        rem_snap = SeedSnapshot.capture(rem_root, allow_in_place_reset=True)
+        rem_extra = rem_sticky / 'extra'
+        rem_extra.write_text('dirty', encoding='utf-8')
+        seen = {'n': 0}
+
+        def fail_second_scan(path='.'):
+            if Path(path).resolve() == rem_sticky.resolve():
+                seen['n'] += 1
+                if seen['n'] >= 2:
+                    raise OSError(errno.EIO, 'injected remove walk I/O error', str(path))
+            return real_scandir(path)
+
+        with mock.patch.object(seed_case.os, 'scandir', side_effect=fail_second_scan):
+            with self.assertRaisesRegex(OSError, 'injected remove walk I/O error'):
+                rem_snap.restore()
+        self.assertTrue(rem_extra.exists())
+        self.assertEqual(rem_snap.poisoned_stage, 'remove_extra_walk')
+        self.assertEqual(rem_snap.poisoned_path, 'scratch')
+        with self.assertRaisesRegex(SeedTamperedError, r'remove_extra_walk.*scratch'):
+            rem_snap.check_ready()
+
+        # 4. Capture fails closed (never creates an incomplete snapshot) if scandir raises in either walk.
+        for fail_on_call in (1, 2):
+            cap_root = self.tmp / f'walk-capture-{fail_on_call}'
+            cap_sub = cap_root / 'sub'
+            cap_sub.mkdir(parents=True)
+            (cap_sub / 'a.txt').write_text('seed', encoding='utf-8')
+            cap_seen = {'n': 0}
+
+            def fail_capture_scan(path='.'):
+                if Path(path).resolve() == cap_sub.resolve():
+                    cap_seen['n'] += 1
+                    if cap_seen['n'] == fail_on_call:
+                        raise OSError(errno.EIO, 'injected capture I/O error', str(path))
+                return real_scandir(path)
+
+            with self.subTest(fail_on_call=fail_on_call), \
+                    mock.patch.object(seed_case.os, 'scandir', side_effect=fail_capture_scan):
+                with self.assertRaisesRegex(OSError, 'injected capture I/O error'):
+                    SeedSnapshot.capture(cap_root, allow_in_place_reset=True)
+
+
 if __name__ == '__main__':
     unittest.main()

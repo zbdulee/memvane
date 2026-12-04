@@ -256,7 +256,7 @@ class BundleSignatureTests(unittest.TestCase):
             copies = []
             for name in ('claude', 'codex', 'next'):
                 core = Path(temp) / name / 'memvane'
-                shutil.copytree(source, core, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+                shutil.copytree(source, core, ignore=shutil.ignore_patterns('tests', '__pycache__', '*.pyc'))
                 copies.append(core)
             host = sorted(p.name for p in copies[2].glob('*.py'))[0]
             (copies[2] / host).write_text((copies[2] / host).read_text() + '\n# next release\n')
@@ -273,7 +273,7 @@ class BundleSignatureTests(unittest.TestCase):
             for name, version in (('old', '1.0.0'), ('new', '1.0.1'), ('companion', '1.0.1')):
                 root = Path(temp).resolve() / name
                 shutil.copytree(source, root / 'memvane',
-                                ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+                                ignore=shutil.ignore_patterns('tests', '__pycache__', '*.pyc'))
                 (root / 'plugin.json').write_text(json.dumps({'version': version}))
                 roots.append(root)
             old, new, companion = [self.signature(root) for root in roots]

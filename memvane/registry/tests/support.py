@@ -34,8 +34,47 @@ class RegistryCase(FixtureCase):
     """Selected installs ``self.a``, ``self.b`` (built on first use) and no registry file yet."""
 
     installs = 1
+    SEED_INSTALLS = 0
+    SEED_ALLOW_IN_PLACE_RESET = False
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._seed = None
+        if cls.SEED_INSTALLS > 0:
+            from tests.support.install_builder import build_install
+            from tests.support.project import make_project
+            from tests.support.seed_case import SeedHome
+
+            def build(builder):
+                built = []
+                for n in range(cls.SEED_INSTALLS):
+                    project = make_project(builder.home, name=f'fixture{n}', dirname=f'project{n}')
+                    project.write_note('notes.md', f'Field notes of project {n}.\n')
+                    project.commit()
+                    install = build_install(builder, project, install_id='%x' % (n + 4) * 32)
+                    built.append((Selected(install), dict(install.decision) if install.decision else None,
+                                  dict(install.plan_result) if install.plan_result else None))
+                return {'built': built}
+
+            cls._seed = SeedHome.create(cls, build, allow_in_place_reset=cls.SEED_ALLOW_IN_PLACE_RESET)
 
     def setUp(self):
+        from tests.support.seed_case import uses_fresh_home
+        seed = self.__class__.__dict__.get('_seed')
+        if seed is not None and not uses_fresh_home(self):
+            seed.attach(self)
+            from tests.support.fake_provider import FixtureProvider
+            self.fixture_provider = FixtureProvider(2).install(self)
+            self._built = []
+            for selected, decision, plan_result in seed.state['built']:
+                selected.install.case = self
+                selected.install.provider = self.fixture_provider
+                selected.install._recall_sessions = 0
+                selected.install.decision = dict(decision) if decision is not None else None
+                selected.install.plan_result = dict(plan_result) if plan_result is not None else None
+                self._built.append(selected)
+            return
         super().setUp()
         self._built = []
         for _ in range(self.installs):

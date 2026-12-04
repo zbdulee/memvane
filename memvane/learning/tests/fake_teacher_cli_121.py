@@ -20,27 +20,32 @@ from memvane.learning.context_learning.contracts import digest, request
 from memvane.learning.context_learning.store import canonical
 from tests.support.case import FixtureCase
 
-FAKE = r'''#!__PYTHON__
+FAKE = r'''#!__PYTHON__ -BS
 import json, os, sys, time
-from pathlib import Path
 HOST = __HOST__
-LOGS = Path(__LOGS__)
+LOGS = __LOGS__
+
+
+def _read_json(path):
+    with open(path, 'r', encoding='utf-8') as handle:
+        return json.load(handle)
 
 
 def scenario():
-    queue = LOGS / (HOST + '-queue.json')
-    if queue.exists():
-        items = json.loads(queue.read_text())
+    queue = os.path.join(LOGS, HOST + '-queue.json')
+    if os.path.exists(queue):
+        items = _read_json(queue)
         if items:
             item = items.pop(0)
-            queue.write_text(json.dumps(items))
+            with open(queue, 'w', encoding='utf-8') as handle:
+                json.dump(items, handle)
             return item
-    path = LOGS / (HOST + '-scenario.json')
-    return json.loads(path.read_text()) if path.exists() else {}
+    path = os.path.join(LOGS, HOST + '-scenario.json')
+    return _read_json(path) if os.path.exists(path) else {}
 
 
 def log(record):
-    with open(LOGS / 'calls.jsonl', 'a') as out:
+    with open(os.path.join(LOGS, 'calls.jsonl'), 'a', encoding='utf-8') as out:
         out.write(json.dumps(record) + '\n')
 
 
@@ -63,8 +68,8 @@ record = {'host': HOST, 'stage': 'launch', 'argv': sys.argv[1:], 'env': dict(os.
 
 if HOST == 'codex' and sys.argv[1:2] == ['app-server']:
     # The quota read never consumes the exec queue.
-    path = LOGS / 'codex-scenario.json'
-    sc = json.loads(path.read_text()) if path.exists() else {}
+    path = os.path.join(LOGS, 'codex-scenario.json')
+    sc = _read_json(path) if os.path.exists(path) else {}
     record['stage'] = 'app-server'
     log(record)
     first = json.loads(sys.stdin.readline())

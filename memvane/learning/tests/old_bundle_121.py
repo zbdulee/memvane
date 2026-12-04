@@ -128,7 +128,8 @@ def old_bundle(tag):
     paths = [path for path in BUNDLE_PATHS if path in listed.stdout.split('\n')]
     # Under the run HOME: kept for the whole process, removed with the run.
     dest = Path(tempfile.mkdtemp(prefix='ob-%s-' % tag, dir=str(require_fixture_env()))).resolve()
-    archive = subprocess.run(['git', '-C', str(ROOT), 'archive', '--format=tar', tag, *paths],
+    archive = subprocess.run(['git', '-C', str(ROOT), 'archive', '--format=tar', tag, '--', *paths,
+                              ':(exclude)memvane/**/tests/**'],
                              capture_output=True)
     if archive.returncode != 0:
         raise AssertionError('git archive %s failed: %s' % (tag, archive.stderr.decode('utf8', 'replace')))

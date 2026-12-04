@@ -25,6 +25,7 @@ from memvane.recall.types import HostResponseError
 from memvane.recall.tests.support import NOTE, RecallInstallCase
 from tests.support.case import scaled
 from tests.support.project import settle_index
+from tests.support.seed_case import fresh_home
 from tests.support.sqlite_hot_journal import kill_mid_write
 
 HOSTS = ('claude', 'codex', 'hermes')
@@ -47,6 +48,7 @@ class CheckoutMoved(Exception):
 
 class Schema3Recall(RecallInstallCase):
     CARDS = 2
+    SHARED_SEED = True
 
     def test_semantic_sources_and_kernel_statistics_reach_all_host_events(self):
         self.install.provider.admit_queries()
@@ -368,6 +370,7 @@ class Schema3Recall(RecallInstallCase):
             call()
         return seen
 
+    @fresh_home
     def test_one_recall_starts_a_bounded_number_of_git_children(self):
         # A checkout observation is twelve Git children. Where the observation cache holds
         # (macOS on APFS) a recall of an unchanged checkout in a warm process starts none; without
@@ -384,6 +387,7 @@ class Schema3Recall(RecallInstallCase):
                 self.assertGreaterEqual(observations, 1)
 
     @unittest.skipUnless(sys.platform == 'darwin', 'the observation cache needs macOS on APFS')
+    @fresh_home
     def test_a_cold_thread_observes_the_checkout_once_and_a_warm_one_not_at_all(self):
         # The observation cache is per thread: a new thread is what a new hook process is.
         import threading
@@ -519,6 +523,7 @@ class Schema3Recall(RecallInstallCase):
         self.assertEqual(event['count'], 1)
         self.assertIsNone(event.get('selection_fallback'))
 
+    @fresh_home
     def test_a_new_branch_without_a_published_view_answers_preparing_without_context(self):
         self.fixture.git('checkout', '-q', '-b', 'cold-side')
         settle_index(self.project)
@@ -553,6 +558,7 @@ class Schema3Recall(RecallInstallCase):
                     self.assertEqual((event['outcome'], event['reason']), ('empty', 'checkout_changed'))
                     self.assertNotIn('request refused', err)
 
+    @fresh_home
     def test_recalls_during_a_publish_only_serve_recorded_generations(self):
         old = self.generation(self.recall(PROMPT)[0])
         self.fixture.write_note('notes.md', NOTE + 'The heron also keeps zqheronx near the glacier.\n')
@@ -599,6 +605,7 @@ class Schema3Recall(RecallInstallCase):
         self.assertLessEqual(set(seen), {old, *published, 'selected_proof_changed',
                                          'selected_route_changed', 'journal_changed'}, (seen, published))
 
+    @fresh_home
     def test_a_hot_store_journal_is_rolled_back_before_the_reader_serves(self):
         # A writer killed mid-commit leaves a torn store with a hot journal right
         # before the reader opens. The recall's own route proof recovers it

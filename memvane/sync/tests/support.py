@@ -69,8 +69,55 @@ class SyncCase(FixtureCase):
     NAME = 'syncfix'
     CARDS = BASE_CARDS
     PROVIDER = None  # FixtureProvider keyword arguments, e.g. {'query_admission': 'admit'}
+    SHARED_SEED = False
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._seed = None
+        if cls.SHARED_SEED:
+            from tests.support.seed_case import SeedHome
+
+            def build(builder):
+                if cls.PROVIDER is not None:
+                    from tests.support.fake_provider import FixtureProvider
+                    builder.fixture_provider = FixtureProvider(2, **cls.PROVIDER).install(builder)
+                fixture = make_project(builder.home, name=cls.NAME)
+                for rel, token in cls.CARDS:
+                    note = fixture.write_note('notes/' + token + '.md', 'Synthetic source for ' + token + '.\n')
+                    fixture.write_card(rel, title=token + ' card', body=token + ' verified body\n', sources=[note])
+                fixture.commit('fixture')
+                target = build_install(builder, fixture)
+                target.settle()
+                return {
+                    'fixture': fixture,
+                    'target': target,
+                    'decision': dict(target.decision) if target.decision is not None else None,
+                    'plan_result': dict(target.plan_result) if target.plan_result is not None else None,
+                }
+
+            cls._seed = SeedHome.create(cls, build, allow_in_place_reset=True)
 
     def setUp(self):
+        from tests.support.seed_case import uses_fresh_home
+        seed = self.__class__.__dict__.get('_seed')
+        if seed is not None and not uses_fresh_home(self):
+            seed.attach(self)
+            from tests.support.fake_provider import FixtureProvider
+            kwargs = dict(self.PROVIDER or {})
+            self.fixture_provider = FixtureProvider(2, **kwargs).install(self)
+            self.fixture = seed.state['fixture']
+            self.project = self.fixture.root
+            self.wiki = self.fixture.wiki
+            self.target = seed.state['target']
+            self.target.case = self
+            self.target.provider = self.fixture_provider
+            self.target._recall_sessions = 0
+            self.target.decision = (dict(seed.state['decision'])
+                                    if seed.state['decision'] is not None else None)
+            self.target.plan_result = (dict(seed.state['plan_result'])
+                                       if seed.state['plan_result'] is not None else None)
+            return
         super().setUp()
         if self.PROVIDER is not None:
             from tests.support.fake_provider import FixtureProvider

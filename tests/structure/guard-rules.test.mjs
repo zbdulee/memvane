@@ -422,23 +422,75 @@ test('strict G9 excuses only the listed read of another domain table', t => {
 });
 
 test('the product guard reports strict rules separately and filters them by rule and domain', t => {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), 'mv-guard-cli-')));
-  t.after(() => rmSync(home, {recursive: true, force: true}));
+  // Full-repo strict/non-strict checks run in tests/structure/static.test.mjs;
+  // this test exercises v1_guard.py CLI filtering and --strict exit status on a small synthetic tree.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'mv-guard-cli-')));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  const files = {
+    'memvane/__init__.py': '',
+    'memvane/alpha/README.md': '# alpha\n',
+    'memvane/alpha/types.py': '',
+    'memvane/alpha/api.py': '_secret = 1\n',
+    'memvane/alpha/schema.py': "DDL = 'CREATE TABLE alpha_jobs (id INTEGER)'\n",
+    'memvane/beta/README.md': '# beta\n',
+    'memvane/beta/types.py': '',
+    'memvane/beta/api.py': '',
+    'memvane/beta/schema.py': "DDL = 'CREATE TABLE beta_meta (k TEXT)'\n",
+    'memvane/gamma/README.md': '# gamma\n',
+    'memvane/gamma/types.py': '',
+    'memvane/gamma/api.py': '',
+    'memvane/gamma/worker.py': [
+      'from memvane.alpha.api import _secret',
+      "READ_ALPHA = 'SELECT id FROM alpha_jobs'",
+      "READ_BETA = 'SELECT k FROM beta_meta'",
+      ''].join('\n'),
+  };
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), {recursive: true});
+    writeFileSync(join(root, path), text);
+  }
+  const contextMap = join(root, 'context-map.json');
+  writeFileSync(contextMap, JSON.stringify({
+    contexts: {alpha: 1, beta: 1, gamma: 2},
+    entrypoints: [],
+    size_enforce_from: '2099-01-01',
+    modules: {
+      'memvane/__init__.py': {context: 'alpha', layer: 'domain'},
+      'memvane/alpha/types.py': {context: 'alpha', layer: 'domain'},
+      'memvane/alpha/api.py': {context: 'alpha', layer: 'entry'},
+      'memvane/alpha/schema.py': {context: 'alpha', layer: 'domain'},
+      'memvane/beta/types.py': {context: 'beta', layer: 'domain'},
+      'memvane/beta/api.py': {context: 'beta', layer: 'entry'},
+      'memvane/beta/schema.py': {context: 'beta', layer: 'domain'},
+      'memvane/gamma/types.py': {context: 'gamma', layer: 'domain'},
+      'memvane/gamma/api.py': {context: 'gamma', layer: 'entry'},
+      'memvane/gamma/worker.py': {context: 'gamma', layer: 'application'},
+    },
+    pinned_paths: [],
+  }));
+  const absentBaseline = join(root, 'no-baseline.json');
   const run = (...args) => {
-    const result = spawnSync(python, ['-B', guard, ...args], {encoding: 'utf8', env: env(home), timeout: 300000});
+    const result = spawnSync(python, ['-B', guard, '--root', root, '--context-map', contextMap,
+      '--baseline', absentBaseline, ...args], {encoding: 'utf8', env: env(root), timeout: 60000});
     assert.equal(result.error, undefined);
     assert.equal(result.signal, null, 'v1_guard.py timed out');
     return {status: result.status, report: JSON.parse(result.stdout)};
   };
-  const {status, report} = run('--rules', 'G9', '--domain', 'runtime');
+  const {status, report} = run('--rules', 'G9', '--domain', 'alpha');
   assert.equal(status, 0, 'strict findings do not fail without --strict');
   assert.deepEqual(Object.keys(report.counts), []);
   assert.deepEqual(Object.keys(report.strict_counts), ['G9']);
-  assert.ok(Object.keys(report.strict_by_domain).every(d => d === 'runtime'));
-  assert.ok(report.strict_issues.G9.every(x => x.split(':')[2] === 'runtime'), report.strict_issues.G9.join('\n'));
-  assert.equal(report.strict_counts.G9, report.strict_issues.G9.length);
-  const strict = run('--rules', 'G9', '--domain', 'runtime', '--strict');
-  assert.equal(strict.status, report.strict_counts.G9 ? 1 : 0);
+  assert.deepEqual(report.strict_by_domain, {alpha: {G9: 1}});
+  assert.equal(report.strict_counts.G9, 1);
+  assert.ok(report.strict_issues.G9.every(x => x.split(':')[2] === 'alpha'), report.strict_issues.G9.join('\n'));
+  const strict = run('--rules', 'G9', '--domain', 'alpha', '--strict');
+  assert.equal(strict.status, 1);
+  const g1 = run('--rules', 'G1', '--domain', 'alpha', '--strict');
+  assert.equal(g1.status, 1);
+  assert.deepEqual(g1.report.strict_by_domain, {alpha: {G1: 1}});
+  const clean = run('--rules', 'G9', '--domain', 'gamma', '--strict');
+  assert.equal(clean.status, 0);
+  assert.equal(clean.report.strict_counts.G9, 0);
 });
 
 function scanTests(t, files, exceptions) {

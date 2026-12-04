@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_SECONDS, PARTS, REST_SECONDS, TIERS, assign, parsePart, partFilter, pythonModules,
-  runnerFiles } from '../support/parts.mjs';
-import { recordedDurations, testModules } from '../support/runner.mjs';
+import { DEFAULT_SECONDS, PARTS, REST_SECONDS, TIERS, assign, moduleDomain, parsePart, partFilter,
+  pythonModules, runnerFiles, standaloneTestFiles } from '../support/parts.mjs';
+import { moduleName, recordedDurations, testModules } from '../support/runner.mjs';
+import { partRunConfig } from '../../scripts/test_part.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 // The target of one part on the macOS CI job; the guard stops a part at 1,800 s.
@@ -20,13 +21,29 @@ test('a part is <k>/<n> with k inside n', () => {
   }
 });
 
-test('modules go longest first to the lightest part and the last part carries the rest', () => {
+test('modules go longest first to parts 1..n-1 and the last part carries only the rest', () => {
   const durations = { a: 50, b: 40, c: 30, d: 20 };
   const { parts, loads } = assign(['d', 'new', 'c', 'b', 'a', 'a'], durations, 3, 45);
-  // a(50) -> 1, b(40) -> 2, c(30) -> 2 (40 < 45 < 50), d(20) -> 3 (45), new(10) -> 1 (50).
-  assert.deepEqual(parts, [['a', 'new'], ['b', 'c'], ['d']]);
-  assert.deepEqual(loads, [50 + DEFAULT_SECONDS, 70, 65]);
+  // a(50) -> 1, b(40) -> 2, c(30) -> 2 (40 < 50), d(20) -> 1 (50 < 70), new(10) -> 1 (70 <= 70); part 3 holds 0 modules.
+  assert.deepEqual(parts, [['a', 'd', 'new'], ['b', 'c'], []]);
+  assert.deepEqual(loads, [70 + DEFAULT_SECONDS, 70, 45]);
   assert.deepEqual(assign(['x'], {}, 1, 7), { parts: [['x']], loads: [7 + DEFAULT_SECONDS] });
+});
+
+test('assign spreads heavy modules of one domain across parts 1..n-1', () => {
+  const durations = {
+    'memvane/learning/tests/integration/test_a.py': 240,
+    'memvane/learning/tests/integration/test_b.py': 130,
+    'memvane/learning/tests/integration/test_c.py': 120,
+    'memvane/other/tests/integration/test_x.py': 180,
+    'memvane/other/tests/integration/test_y.py': 170,
+    'memvane/third/tests/integration/test_z.py': 160,
+  };
+  const { parts } = assign(Object.keys(durations), durations, 4, 450);
+  assert.deepEqual(parts[3], []);
+  const learningCounts = parts.slice(0, 3).map((part) =>
+    part.filter((mod) => moduleDomain(mod) === 'memvane/learning').length);
+  assert.deepEqual(learningCounts, [1, 1, 1], `learning modules piled up: ${JSON.stringify(parts)}`);
 });
 
 test('every Python test module of the domain runners runs in exactly one part', () => {
@@ -56,11 +73,60 @@ test('every Python test module of the domain runners runs in exactly one part', 
     }
     assert.equal(seen.size, started.size, `${count} parts cover every module`);
     assert.ok([...seen.values()].every((times) => times === 1), `${count} parts: no module twice`);
+    if (count > 1) {
+      const inLast = partFilter(`${count}/${count}`, durations, ROOT);
+      const lastModules = [...started].filter(inLast);
+      assert.deepEqual(lastModules, [], `${count} parts: last part runs no tier Python module`);
+    }
   }
   // Without a part every module runs; a module outside the tier directories runs in the last part.
   assert.ok(partFilter(undefined, durations, ROOT)('anything'));
   assert.ok(partFilter(`${PARTS}/${PARTS}`, durations, ROOT)('memvane/x/tests/other/test_y.py'));
   assert.ok(!partFilter(`1/${PARTS}`, durations, ROOT)('memvane/x/tests/other/test_y.py'));
+});
+
+test('standalone JS/e2e/model tests remain in part 5 and duplicate no tier Python runner module', () => {
+  const standalone = standaloneTestFiles(ROOT);
+  const standaloneSet = new Set(standalone);
+  for (const required of [
+    'memvane/provider/tests/laya-qmd-chunking.test.mjs',
+    'memvane/resident/tests/resident-model-smoke.test.mjs',
+    'memvane/resident/tests/resident-smoke-fixture.test.mjs',
+    'tests/e2e/checkout-cache.test.mjs',
+    'tests/e2e/handoff-four-processes.test.mjs',
+    'tests/e2e/onboarding-fixture.test.mjs',
+    'tests/e2e/onboarding-real.test.mjs',
+    'tests/e2e/query-skill.test.mjs',
+    'tests/e2e/reattest-hook.test.mjs',
+    'tests/e2e/recall-e2e.test.mjs',
+    'tests/e2e/run-hook-unselected-project.test.mjs',
+    'tests/e2e/sync-profile-scale.test.mjs',
+    'tests/e2e/update-skill.test.mjs',
+    'tests/e2e/wiki-db-provenance.test.mjs',
+    'tests/e2e/wiki-pipeline-e2e.test.mjs',
+    'tests/structure/static.test.mjs',
+    'tests/structure/test-parts.test.mjs',
+    'tests/support/support.test.mjs',
+  ]) {
+    assert.ok(standaloneSet.has(required), `missing standalone test ${required}`);
+  }
+  const tierModules = pythonModules(ROOT);
+  const tierDotted = new Set(tierModules.map(moduleName));
+  const tierFiles = new Set(tierModules);
+  const duplicates = [];
+  for (const file of standalone) {
+    const source = readFileSync(join(ROOT, file), 'utf8');
+    if (!/\bunittest\b/.test(source)) continue;
+    for (const dotted of tierDotted) {
+      if (source.includes(dotted)) duplicates.push(`${file} -> ${dotted}`);
+    }
+    const discover = /'-s',\s*'([^']+)'[\s\S]*?'-p',\s*'(test_[^']+\.py)'/.exec(source);
+    if (discover) {
+      const candidate = `${discover[1].replace(/\/$/, '')}/${discover[2]}`;
+      if (tierFiles.has(candidate)) duplicates.push(`${file} -> ${candidate}`);
+    }
+  }
+  assert.deepEqual(duplicates, []);
 });
 
 test('the recorded durations keep every part of npm test under its target', () => {
@@ -81,4 +147,51 @@ test('npm test and CI run the same parts', () => {
   const workflow = readFileSync(join(ROOT, '.github', 'workflows', 'test.yml'), 'utf8');
   const shards = `shard: [${names.map((_, i) => i + 1).join(', ')}]`;
   assert.equal(workflow.split(shards).length - 1, 2, 'both CI jobs run every part');
+  assert.match(scripts['test:scale'], /MEMVANE_SCALE_TESTS=1/);
+  assert.match(scripts['test:scale'], /MEMVANE_MODULE_CONCURRENCY=1/);
+  assert.match(scripts['test:scale'], /--test-concurrency=1/);
+  assert.match(scripts['test:scale'], /tests\/e2e\/sync-profile-scale\.test\.mjs/);
+});
+
+test('part 1..4 pass requested concurrency while part 5 stays serial for files and modules', () => {
+  const runners = runnerFiles(ROOT);
+  const p1Default = partRunConfig({ index: 1, count: PARTS }, {
+    MEMVANE_MODULE_SLOT_SOCKET: '/tmp/stale.sock',
+    MEMVANE_MODULE_SLOT_BUDGET: '3',
+  }, ROOT);
+  assert.deepEqual(p1Default.files, runners);
+  assert.equal(p1Default.concurrency, '3');
+  assert.equal(p1Default.env.MEMVANE_MODULE_CONCURRENCY, '3');
+  assert.equal(p1Default.env.MEMVANE_MODULE_SLOT_SOCKET, undefined);
+  assert.equal(p1Default.env.MEMVANE_MODULE_SLOT_BUDGET, undefined);
+  assert.equal(p1Default.env.MEMVANE_TEST_PART, `1/${PARTS}`);
+
+  const p1CiSerial = partRunConfig({ index: 1, count: PARTS }, {
+    MEMVANE_TEST_CONCURRENCY: '1',
+  }, ROOT);
+  assert.equal(p1CiSerial.concurrency, '1');
+  assert.equal(p1CiSerial.env.MEMVANE_MODULE_CONCURRENCY, '1');
+
+  const p2Custom = partRunConfig({ index: 2, count: PARTS }, {
+    MEMVANE_TEST_CONCURRENCY: '1',
+    MEMVANE_MODULE_CONCURRENCY: '3',
+  }, ROOT);
+  assert.equal(p2Custom.concurrency, '1');
+  assert.equal(p2Custom.env.MEMVANE_MODULE_CONCURRENCY, '3');
+
+  const p5 = partRunConfig({ index: PARTS, count: PARTS }, {
+    MEMVANE_TEST_CONCURRENCY: '3',
+    MEMVANE_MODULE_CONCURRENCY: '3',
+    MEMVANE_MODULE_SLOT_SOCKET: '/tmp/stale.sock',
+    MEMVANE_MODULE_SLOT_BUDGET: '3',
+    MEMVANE_SCALE_TESTS: '1',
+  }, ROOT);
+  assert.deepEqual(p5.files, []);
+  assert.equal(p5.concurrency, '1');
+  assert.equal(p5.env.MEMVANE_TEST_CONCURRENCY, '1');
+  assert.equal(p5.env.MEMVANE_MODULE_CONCURRENCY, '1');
+  assert.equal(p5.env.MEMVANE_MODULE_SLOT_SOCKET, undefined);
+  assert.equal(p5.env.MEMVANE_MODULE_SLOT_BUDGET, undefined);
+  assert.equal(p5.env.MEMVANE_SCALE_TESTS, '');
+  assert.equal(p5.env.MEMVANE_TEST_PART, `${PARTS}/${PARTS}`);
 });

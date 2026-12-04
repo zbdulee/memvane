@@ -34,6 +34,7 @@ export function fixtureHome(prefix = 'mvt') {
 
 const STRIPPED_ENV = new Set([
   'QMD_SANDBOX', 'GEMINI_SANDBOX', 'MEMVANE_TEST_ALLOW_UNINSTALLED_ROOT',
+  'MEMVANE_MODULE_SLOT_SOCKET', 'MEMVANE_MODULE_SLOT_BUDGET',
   'CLAUDECODE', 'CLAUDE_CONFIG_DIR', 'CLAUDE_PLUGIN_ROOT', 'PLUGIN_ROOT',
   'CLAUDE_SANDBOX', 'CLAUDE_HEADLESS',
   'CODEX_HOME', 'CODEX_THREAD_ID', 'CODEX_SANDBOX',
@@ -48,7 +49,8 @@ export function fixtureEnv({ home, runtime }, extra = {}) {
   }
   return {
     ...env, HOME: home, TMPDIR: home, XDG_RUNTIME_DIR: runtime, MEMVANE_TEST_RUNTIME_ROOT: runtime,
-    QMD_SETUP_GUARD_FIXTURE: '1', PYTHONDONTWRITEBYTECODE: '1', QMD_REAL_MODEL_TESTS: '', QMD_RECALL_LOG: '',
+    QMD_SETUP_GUARD_FIXTURE: '1', PYTHONDONTWRITEBYTECODE: '1', QMD_REAL_MODEL_TESTS: '', MEMVANE_SCALE_TESTS: '',
+    QMD_RECALL_LOG: '',
     GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_TERMINAL_PROMPT: '0',
     // The load scale of this run, for the waits and timeouts of tests/support.
     [TIME_SCALE_ENV]: String(timeScale()),

@@ -256,6 +256,8 @@ _TEST_G1_EXCEPTIONS = {
     # The learning wake's transition table drives the queue and the dispatcher that own the row.
     ('memvane/learning/tests/statemachine/test_m09_wake.py', 'memvane.runtime.runtime_work'): 'the wake row writers of the learning kind',
     ('memvane/learning/tests/statemachine/test_m09_wake.py', 'memvane.runtime.runtime_wake_policy'): 'the retry cap of the learning kind',
+    # LP-1 drives middle edits through the real in-process posttool hook capture slot after cold run-hook checks.
+    ('memvane/learning/tests/lp1.py', 'memvane.host.host_response'): 'posttool hook capture slot boundary',
     # Reattestation E2E drives the real resident with a model-free socket worker.
     ('memvane/provider/tests/integration/reattest_hook_e2e.py', 'memvane.resident.resident_service'): 'resident adoption boundary',
     ('memvane/provider/tests/integration/reattest_hook_e2e.py', 'memvane.resident.tests.support'): 'synthetic resident worker',
@@ -1145,11 +1147,11 @@ def strict_line(finding):
     return '{file}:{line}:{target}:{kind}:{name}'.format(**finding)
 
 
-def inspect(config, baseline=None):
-    snapshot, io, errors = old_guard.scan(ROOT, config)
+def inspect(config, baseline=None, root=ROOT):
+    snapshot, io, errors = old_guard.scan(root, config)
     files, ranks = snapshot['policy']['modules'], snapshot['policy']['contexts']
-    trees = {p: ast.parse((ROOT / p).read_text(encoding='utf8'), filename=p)
-             for p in files if (ROOT / p).is_file()}
+    trees = {p: ast.parse((root / p).read_text(encoding='utf8'), filename=p)
+             for p in files if (root / p).is_file()}
     issues = {f'G{i}': [] for i in range(1, 9)}
     stdlib = _stdlib()
     issues['G1'].extend(errors)
@@ -1203,7 +1205,7 @@ def inspect(config, baseline=None):
                 issues['G4'].append(f'{kind}:{name}:{amount}')
     domains = [x for x in ranks if x not in ('kernel', 'app')]
     for domain in domains:
-        directory = ROOT / 'memvane' / domain
+        directory = root / 'memvane' / domain
         for required in ('README.md', 'api.py', 'types.py'):
             if not (directory / required).is_file():
                 issues['G5'].append(f'{domain}:missing:{required}')
@@ -1265,7 +1267,7 @@ def inspect(config, baseline=None):
             if isinstance(node, ast.Import):
                 issues['G7'].extend(f'{path}:{node.lineno}:adapter_to_application' for item in node.names if '.application' in item.name)
     contexts = {p: files[p]['context'] for p in trees}
-    issues['G8'], unknown, test_g1 = test_checks(ROOT, trees, contexts)
+    issues['G8'], unknown, test_g1 = test_checks(root, trees, contexts)
     strict = strict_checks(trees, contexts)
     return (snapshot, closures, {key: sorted(set(value)) for key, value in issues.items()}, unknown, strict,
             test_g1)
@@ -1301,6 +1303,10 @@ def _csv(value):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--root', default=str(ROOT),
+                        help='repository root to inspect (default: this checkout)')
+    parser.add_argument('--context-map', default=str(Path(__file__).resolve().parent / 'context-map.json'),
+                        help='context map JSON path (default: tests/structure/context-map.json)')
     parser.add_argument('--baseline', default=str(Path(__file__).resolve().parent / 'v1-baseline.json'))
     parser.add_argument('--write-baseline', action='store_true')
     parser.add_argument('--rules', type=_csv, default=[],
@@ -1316,16 +1322,17 @@ def main():
     parser.add_argument('--strict', action='store_true',
                         help='count strict G1/G5/G9 findings toward the exit status')
     args = parser.parse_args()
-    config = json.loads((Path(__file__).resolve().parent / 'context-map.json').read_text(encoding='utf8'))
+    root = Path(args.root).resolve()
+    config = json.loads(Path(args.context_map).read_text(encoding='utf8'))
     baseline_path = Path(args.baseline)
     baseline = json.loads(baseline_path.read_text(encoding='utf8')) if baseline_path.exists() else None
-    snapshot, closures, issues, unknown, strict, test_g1 = inspect(config, baseline)
+    snapshot, closures, issues, unknown, strict, test_g1 = inspect(config, baseline, root=root)
     if args.write_baseline:
         exceptions = {kind: {p: n for p, n in snapshot[kind].items() if n > limit}
                       for kind, limit in (('file_sizes', 800), ('function_sizes', 150))}
         baseline = {'size_exceptions': exceptions, 'hook_closures': closures}
         baseline_path.write_text(json.dumps(baseline, ensure_ascii=False, indent=2, sort_keys=True) + '\n')
-        snapshot, closures, issues, unknown, strict, test_g1 = inspect(config, baseline)
+        snapshot, closures, issues, unknown, strict, test_g1 = inspect(config, baseline, root=root)
     if args.source:
         # G8 and test findings are located in test files; keep those of the chosen owners.
         located = lambda line: _test_source(line.split(':', 1)[0]) in args.source

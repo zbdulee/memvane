@@ -2,10 +2,10 @@
 //
 // A part is `<k>/<n>` (MEMVANE_TEST_PART, set by scripts/test_part.mjs). The
 // units are the Python test modules the domain runners start
-// (`memvane/**/tests/<tier>/**/test_*.py`); every other node test file runs in
-// the last part, which starts with REST_SECONDS for them. Modules go, longest
-// first, to the part with the smallest load so far. A module without a
-// recorded duration (tests/support/durations.json) counts DEFAULT_SECONDS.
+// (`memvane/**/tests/<tier>/**/test_*.py`). When `n > 1`, every tier Python
+// module is assigned strictly to parts `1..n-1` and the last part runs only the
+// non-runner node test files (`REST_SECONDS`). A module without a recorded
+// duration (tests/support/durations.json) counts DEFAULT_SECONDS.
 import { readdirSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,9 +14,10 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 export const TIERS = ['unit', 'integration', 'statemachine'];
 export const DEFAULT_SECONDS = 10;
-// The node test files outside the domain runners, measured on the macOS CI job.
-export const REST_SECONDS = 1000;
+// The standalone non-runner node test files in the last part.
+export const REST_SECONDS = 450;
 export const PARTS = 5;
+const DOMAIN_BALANCE_SLOTS = 3;
 
 /** `{ index, count }` of a `<k>/<n>` part with 1 <= k <= n, or null. */
 export function parsePart(value) {
@@ -65,6 +66,28 @@ export function pythonModules(root = ROOT) {
   return found.sort();
 }
 
+// Every non-runner `.test.mjs` file under `memvane/` and `tests/`, sorted, relative to `root`.
+export function standaloneTestFiles(root = ROOT) {
+  const runners = new Set(runnerFiles(root));
+  const found = [];
+  for (const base of ['memvane', 'tests']) {
+    walk(join(root, base), (path, entry, isDir) => {
+      if (!isDir && entry.name.endsWith('.test.mjs')) {
+        const rel = relative(root, path).split(/[\\/]/).join('/');
+        if (!runners.has(rel)) found.push(rel);
+      }
+    });
+  }
+  return found.sort();
+}
+
+/** Domain prefix of a module path (`memvane/<domain>/tests/...` -> `memvane/<domain>`). */
+export function moduleDomain(module) {
+  const parts = String(module).split('/');
+  const at = parts.lastIndexOf('tests');
+  return at > 0 ? parts.slice(0, at).join('/') : String(module);
+}
+
 /** `{ parts: [[module, ...], ...], loads: [seconds, ...] }` for `count` parts. */
 export function assign(modules, durations, count, restSeconds = REST_SECONDS) {
   const weight = (module) => {
@@ -74,12 +97,31 @@ export function assign(modules, durations, count, restSeconds = REST_SECONDS) {
   const parts = Array.from({ length: count }, () => []);
   const loads = parts.map(() => 0);
   loads[count - 1] = restSeconds;
+  const moduleParts = count > 1 ? count - 1 : 1;
+  const domainLoads = Array.from({ length: moduleParts }, () => new Map());
   const ordered = [...new Set(modules)].sort((a, b) => weight(b) - weight(a) || (a < b ? -1 : 1));
   for (const module of ordered) {
+    const w = weight(module);
+    const domain = moduleDomain(module);
     let target = 0;
-    for (let i = 1; i < count; i += 1) if (loads[i] < loads[target]) target = i;
+    let bestProjected = Infinity;
+    let bestLoad = Infinity;
+    let bestDomain = Infinity;
+    for (let i = 0; i < moduleParts; i += 1) {
+      const dLoad = domainLoads[i].get(domain) || 0;
+      const projected = Math.max((loads[i] + w) / DOMAIN_BALANCE_SLOTS, dLoad + w);
+      if (projected < bestProjected
+          || (projected === bestProjected && (loads[i] < bestLoad
+              || (loads[i] === bestLoad && dLoad < bestDomain)))) {
+        target = i;
+        bestProjected = projected;
+        bestLoad = loads[i];
+        bestDomain = dLoad;
+      }
+    }
     parts[target].push(module);
-    loads[target] += weight(module);
+    loads[target] += w;
+    domainLoads[target].set(domain, (domainLoads[target].get(domain) || 0) + w);
   }
   return { parts, loads };
 }

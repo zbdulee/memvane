@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory(prefix='qmd-adapter-binding-') as temporary:
             root = home / ('.'+host) / 'plugins/cache' / MARKET / 'memvane' / version
             root.mkdir(parents=True)
             shutil.copytree(SOURCE/'memvane', root/'memvane',
-                            ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+                            ignore=shutil.ignore_patterns('tests', '__pycache__', '*.pyc'))
             for directory in ('.claude-plugin', '.codex-plugin'):
                 private(root/directory/'plugin.json', {'name':'memvane','version':version})
             private(root/'package.json', {'name':'memvane','version':version})
