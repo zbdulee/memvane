@@ -471,9 +471,12 @@ class WikiApiTests(FixtureCase):
         self.assertEqual((by_rel['concepts/mismatch.md']['verifyVerdict'],
                           by_rel['concepts/mismatch.md']['verifyResult']),
                          ('pass', 'verified'))
-        detail = self.card('concepts/held.md')
+        detail = wiki_adapters.wiki_card(self.id, 'concepts/held.md', home=self.home)
         self.assertEqual((detail['verifyOutcome']['verdict'], detail['verifyOutcome']['result']),
                          ('pass', 'publish_held'))
+        mismatch_detail = wiki_adapters.wiki_card(self.id, 'concepts/mismatch.md', home=self.home)
+        self.assertEqual((mismatch_detail['verifyOutcome']['verdict'], mismatch_detail['verifyOutcome']['result']),
+                         ('pass', 'verified'))
 
     def test_wiki_list_excludes_unconfirmed_dir_fsync_retirement_until_recovered(self):
         from memvane.wiki.card import api as wiki_card

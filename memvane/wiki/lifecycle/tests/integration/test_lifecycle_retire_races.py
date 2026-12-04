@@ -296,11 +296,11 @@ class LifecycleRetireRaces(FixtureCase):
         self.assertEqual(counts['retiredArchiveCount'], 7)
 
     def test_unconfirmed_directory_fsync_counts_as_unconfirmed_until_recovered(self):
-        project, root, wiki, card, _ = self._project('dir-fsync-unconfirmed', 'u')
+        _, root, wiki, (card, _, _), _ = self._prepare_unverifiable('dir-fsync-unconfirmed')
         bound = workspace.selected(root)
         # Force post-unlink directory fsync failure during real retirement.
         with mock.patch.object(prune_unlink, 'fsync_dir', side_effect=OSError('dir fsync failed')):
-            outcome = lifecycle.retire_card(
+            outcome = wiki_source_retire.retire_card(
                 root, wiki, bound, card, card.read_text(encoding='utf-8'),
                 'lifecycle:unverifiable_card', strict_ownership=True,
             )
@@ -319,7 +319,7 @@ class LifecycleRetireRaces(FixtureCase):
                          {'retiredCount': 1, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 0})
 
         # Power-loss rollback case: unconfirmed receipt + live card still intact -> abort, do not confirm.
-        project2, root2, wiki2, card2, _ = self._project('dir-fsync-rollback', 'v')
+        _, root2, wiki2, (card2, _, _), _ = self._prepare_unverifiable('dir-fsync-rollback')
         bound2 = workspace.selected(root2)
         orig_data = card2.read_bytes()
         orig_text = orig_data.decode('utf-8')
