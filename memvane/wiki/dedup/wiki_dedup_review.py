@@ -149,13 +149,40 @@ def finishable(wiki, entry, result):
     return result['action'] == 'skipped' and resolver.pair_missing(wiki, entry)
 
 
+def _snapshot_transient_error(wiki: Path, rel: str) -> bool:
+    """True when reading ``rel`` failed due to a transient OS error (not oversize/symlink/encoding)."""
+    path = wiki / rel
+    try:
+        if not path.is_relative_to(wiki) or path.resolve() != path or path.suffix != '.md':
+            return False
+        info = path.lstat()
+        if not info.st_mode or path.is_symlink() or info.st_nlink != 1 or info.st_size > 128 * 1024:
+            return False
+        path.read_bytes().decode('utf-8')
+    except UnicodeError:
+        return False
+    except OSError:
+        return True
+    except ValueError:
+        return False
+    return False
+
+
+def _unsnapshottable_outcome(wiki, snapshots):
+    missing_rels = [rel for rel, value in snapshots.items() if value is None]
+    if any(_snapshot_transient_error(wiki, rel) for rel in missing_rels):
+        return 0, 60, None
+    scan.log('SKIP: duplicate pair unsnapshottable (kept separate)')
+    return 0, 0, {'action': 'skipped', 'recorded': True, 'reason': 'card_unsnapshottable'}
+
+
 def review_pair(root, wiki, folder, bound, compile_cfg, entry, available, deadline):
     if resolver.pair_missing(wiki, entry):
         return 0, 0, resolver.resolve_entry(root, wiki, folder, entry, 'skip', None, laya_bound=bound)
     pair = (entry['pageA'], entry['pageB'])
     snapshots = {rel: resolver.card_snapshot(wiki, rel) for rel in pair}
     if any(value is None for value in snapshots.values()):
-        return 0, 0, None
+        return _unsnapshottable_outcome(wiki, snapshots)
     options = judge.judge_cfg_of(compile_cfg)
     max_chars = max(500, _positive_int(options.get('maxCharsPerPage'), judge.DEFAULT_MAX_CHARS))
     pages = [{'path': rel, 'content': scan.extract_body_text(snapshots[rel][1])} for rel in pair]
@@ -180,14 +207,20 @@ def review_pair(root, wiki, folder, bound, compile_cfg, entry, available, deadli
 
 
 def judge_with_cli(root, compile_cfg, pages, available, deadline):
-    # An absent binary made no model call. A paid failure keeps the pair
-    # queued instead of paying a second CLI for the same work in this pass.
+    # An absent or cooling binary made no model call, so try the next candidate.
+    # A paid failure keeps the pair queued instead of paying a second CLI in this pass.
+    saw_cooling = False
     while available:
         remaining = int(deadline - time.monotonic()) - 2
         if remaining <= 0:
             break
         verdict, info = judge.judge_pair(root, review_config(compile_cfg, remaining), *pages, available[0])
-        if info.get('reason') != 'cli_absent':
+        reason = info.get('reason')
+        if reason not in ('cli_absent', 'engines_cooling'):
             return verdict, info
+        if reason == 'engines_cooling':
+            saw_cooling = True
         available.pop(0)
+    if saw_cooling:
+        return None, {"outcome": judge.OUTCOME_TRANSIENT, "reason": "engines_cooling"}
     return None, {"outcome": judge.OUTCOME_UNAVAILABLE, "reason": "cli_absent"}

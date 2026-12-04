@@ -121,32 +121,51 @@ def _settled_at(compile_dir: Path) -> dict[str, datetime]:
     return latest
 
 
+def _claimed_files(compile_dir: Path) -> list[Path]:
+    def mtime(path):
+        try:
+            return path.stat().st_mtime_ns
+        except OSError:
+            return 0
+    return sorted((p for p in compile_dir.glob('verify-queue.jsonl.claimed.*') if p.is_file()),
+                  key=lambda p: (mtime(p), p.name))
+
+
 def v1_review_rows(compile_dir: Path) -> list[dict]:
     """Unfinished 1.x verify rows, oldest first.
 
     A claimed file is the queue as it was at its claim, so the claimed files come first
     (oldest modification first) and the queue file last. A 1.x verifier that died, or
     could not clean up, leaves a claimed file whose rows it may already have judged: a
-    row whose target has a closing ``verify-log.jsonl`` entry at or after the row's own
-    ``ts`` (whole seconds in a 1.x row) is settled and left out; so is a row of such a
-    target whose ``ts`` cannot be read. A line with a repeated key is dropped.
+    claimed row whose target has a closing ``verify-log.jsonl`` entry at or after the
+    row's own ``ts`` is settled and left out (so is a claimed row with unreadable ``ts``).
+    An unclaimed row in ``verify-queue.jsonl`` is left out only when a closing log entry
+    is strictly newer than the row's ``ts``, so a new revision queued in the same second
+    as an earlier verdict is preserved. A line with a repeated key is dropped.
     """
-    def mtime(path):
-        try:
-            return path.stat().st_mtime_ns
-        except OSError:
-            return 0
-    claimed = sorted((p for p in compile_dir.glob('verify-queue.jsonl.claimed.*') if p.is_file()),
-                     key=lambda p: (mtime(p), p.name))
     settled = _settled_at(compile_dir)
     rows = []
-    for path in (*claimed, compile_dir / 'verify-queue.jsonl'):
+    for path in _claimed_files(compile_dir):
         for row in _strict_rows(path):
             target, moment = row.get('targetPath'), _instant(row.get('ts'))
             if isinstance(target, str) and target in settled and (moment is None or settled[target] >= moment):
                 continue
             rows.append(row)
+    for row in _strict_rows(compile_dir / 'verify-queue.jsonl'):
+        target, moment = row.get('targetPath'), _instant(row.get('ts'))
+        if isinstance(target, str) and target in settled and moment is not None and settled[target] > moment:
+            continue
+        rows.append(row)
     return rows
+
+
+def v1_verdict_context(compile_dir: Path) -> dict:
+    """Raw 1.x log, claimed/queued rows and manifest rows for proof-bound verdict import."""
+    claimed = [row for path in _claimed_files(compile_dir) for row in _strict_rows(path)]
+    queued = _strict_rows(compile_dir / 'verify-queue.jsonl')
+    logs = _strict_rows(compile_dir / 'verify-log.jsonl')
+    manifest = [row for _, _, row in _rows(compile_dir / 'generated-manifest.jsonl')]
+    return {'claimed': claimed, 'queued': queued, 'logs': logs, 'manifest': manifest}
 
 
 def _dedup_skips(compile_dir: Path) -> list[dict]:
@@ -220,27 +239,28 @@ def _marked(root: Path) -> bool:
 
 
 def migrate_from_v1(project_root: Path | str, *, wiki_root: Path | str | None = None,
-                    reviews: Callable[[list[dict]], list[dict]] | None = None) -> dict:
+                    reviews: Callable[[list[dict]], list[dict]] | None = None,
+                    verdicts: Callable[[dict], list[dict]] | None = None) -> dict:
     """Import the decision ledgers, commit the marker, then remove every 1.x artifact.
 
     Callers hold ``.compile-run.lock`` and the card/wiki locks, so no 1.1.4 writer runs
     concurrently and an in-flight 1.x worker has already released the run lock.
     ``reviews`` maps the unfinished 1.x verify rows to the review payloads queued with
-    the marker, and its presence also sets ``REVIEW_RELOAD_MARKER``: a project this
-    release cuts over never runs the one-time reload. Without it the 1.x rows are
-    discarded (the released 1.1.4~1.1.6 cutover).
+    the marker, and ``verdicts`` maps 1.x verify-log/manifest/claimed evidence to
+    proof-bound ``verify_verdict`` suppressions so already judged revisions are never
+    billed again. Without ``reviews`` the 1.x rows are discarded (the 1.1.4~1.1.6 cutover).
     """
     root = Path(project_root)
     compile_dir = root / '.memvane/compile'
     wiki = _wiki_root(root, wiki_root)
-    if reviews is not None and not v1_migration_marked(root):
-        payloads = reviews(v1_review_rows(compile_dir))
-    else:
-        payloads = []
+    not_marked = not v1_migration_marked(root)
+    payloads = reviews(v1_review_rows(compile_dir)) if (reviews is not None and not_marked) else []
+    imported_verdicts = verdicts(v1_verdict_context(compile_dir)) if (verdicts is not None and not_marked) else []
     with open_pipeline(root) as store:
         counts = store.import_v1_ledgers(
             _manifest(compile_dir), _verify_skips(compile_dir), _dedup_skips(compile_dir), MARKER,
-            reviews=payloads, extra_markers=(REVIEW_RELOAD_MARKER,) if reviews is not None else ())
+            reviews=payloads, verdicts=imported_verdicts,
+            extra_markers=(REVIEW_RELOAD_MARKER,) if reviews is not None else ())
     counts['removed'] = _remove_legacy(compile_dir, wiki)
     return counts
 

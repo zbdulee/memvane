@@ -270,8 +270,39 @@ def snapshot_revision_evidence(
 
 
 def base_record(job: dict) -> dict:
-    """Before a verifier is chosen, identify only the producing engine."""
-    return {"ts": now_iso(), "targetPath": job.get("targetPath", ""), "producedBy": job.get("engine", "")}
+    """Before a verifier is chosen, identify only the producing engine and revision proof."""
+    from memvane.wiki.verify.verdict_proof import revisions_digest
+    row = {"ts": now_iso(), "targetPath": job.get("targetPath", ""), "producedBy": job.get("engine", "")}
+    expected = job.get("expectedTargetHash")
+    if isinstance(expected, str) and len(expected) == 64:
+        row["cardSha256"] = expected
+    rev_digest = revisions_digest(job.get("sourceRevisions"))
+    if rev_digest is not None:
+        row["sourceRevisionsDigest"] = rev_digest
+    return row
+
+
+def _save_review_verdict(root: Path, job: dict, card_sha: str | None, *, verdict: str | None,
+                         result: str, reasons: list[str] | None = None,
+                         engine: str | None = None, ts: str | None = None) -> None:
+    """Persist a proof-bound terminal verdict for ``kind: review`` (never ``replace``)."""
+    if job.get('kind') == 'replace' or not isinstance(card_sha, str) or len(card_sha) != 64:
+        return
+    from memvane.wiki.verify.verdict_proof import record_terminal_verdict
+    # 3번 기준: 실패하면 30일 보존 기간 안에서는 terminal verify_jobs 행이 방어하고,
+    # 이 억제는 보존 정리 이후와 대시보드 표시의 영속 증명이다.
+    record_terminal_verdict(
+        root, str(job.get('targetPath') or ''), card_sha, job.get('sourceRevisions'),
+        verdict=verdict, result=result, reasons=reasons, engine=engine,
+        produced_by=job.get('engine') if isinstance(job.get('engine'), str) else None, ts=ts,
+    )
+
+
+def _finish_non_verdict(root: Path, job: dict, expected: str, outcome: tuple) -> tuple:
+    if outcome[0] == 'done' and outcome[1] in UNUSABLE_OUTPUT_REASONS:
+        _save_review_verdict(root, job, expected, verdict=None, result=outcome[1],
+                             reasons=[outcome[1]], engine=None, ts=now_iso())
+    return outcome
 
 
 def _provenance_gate(job, checkout):
@@ -608,7 +639,9 @@ def _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, 
         return "done", "changed_during_verify", True
     reindex_wiki(root, config)
     wake_pending_retirement(root)
-    log_verdict(log_path, {**record, "result": "verified", "sourceSpans": len(bound)})
+    log_verdict(log_path, {**record, "cardSha256": expected, "result": "verified", "sourceSpans": len(bound)})
+    _save_review_verdict(root, job, expected, verdict="pass", result="verified",
+                         reasons=recorded.get("reasons"), engine=engine, ts=record.get("ts"))
     return "done", "verified", True
 
 
@@ -632,6 +665,8 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
         reindex_wiki(root, config)
         wake_pending_retirement(root)
         log_verdict(log_path, {**base_record(job), "result": "verified_replay"})
+        _save_review_verdict(root, job, job.get('expectedTargetHash'), verdict='pass', result='verified',
+                             reasons=recorded.get('reasons'), engine=recorded.get('engine'), ts=now_iso())
         return "done", "verified", True
     if job.get('kind') == 'replace':
         blob = store.job_blob('verify', row['jobId'])
@@ -688,7 +723,7 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
     if recorded is None:
         outcome = _paid_verdict(root, config, compile_cfg, vcfg, job, text, log_path)
         if outcome[0] != 'verdict':
-            return outcome
+            return _finish_non_verdict(root, job, expected, outcome)
         recorded = outcome[1]
         # 3번 기준: 기록이 실패해도 판정은 이번 run에 그대로 적용된다. 잃는 것은 게시 전 중단 시
         # 재사용뿐이고 그 재검수도 claim 횟수 상한(4번째 claim에서 dropped) 안에 머문다.
@@ -700,15 +735,19 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
                                "reason": "source_changed_during_verify",
                                "freshnessReason": freshness.get("reason", "")})
         return ("done", "stale_revision", True) if stale else ("queued", "source_unknown", False)
-    record = {**base_record(job), **recorded["provenance"], "verifiedMode": recorded["mode"],
-              "verdict": recorded["verdict"], "claims": len(recorded["claims"]), "reasons": recorded["reasons"]}
+    record = {**base_record(job), "cardSha256": expected, **recorded["provenance"],
+              "verifiedMode": recorded["mode"], "verdict": recorded["verdict"],
+              "claims": len(recorded["claims"]), "reasons": recorded["reasons"]}
     if recorded["verdict"] == "pass":
         return _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, record,
                              log_path, checkout, now=now,
                              remember=lambda value: store.record_verify_verdict(row['jobId'], token, value))
     # fail·inconclusive: 카드를 지우지 않는다. 첫 카드는 generated로 남아 recallVerifiedOnly
     # 기본값 아래 recall에서 빠지고, 교체본은 행의 종결과 함께 버려진다.
-    log_verdict(log_path, {**record, "result": "inconclusive" if recorded["verdict"] == "inconclusive" else "kept"})
+    result_label = "inconclusive" if recorded["verdict"] == "inconclusive" else "kept"
+    log_verdict(log_path, {**record, "result": result_label})
+    _save_review_verdict(root, job, expected, verdict=recorded["verdict"], result=result_label,
+                         reasons=recorded["reasons"], engine=recorded["engine"], ts=record.get("ts"))
     return "done", "kept", True
 
 

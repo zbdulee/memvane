@@ -110,11 +110,18 @@ def _verified_body(meta: dict, text: str) -> bool | None:
     return digest == card_api.card_body_hash(text) and meta.get('status') == 'verified'
 
 
-def citation(text: str, same_source, current: dict) -> str | None:
+def _is_superseded_meta(meta: dict, image_owned: bool) -> bool:
+    return bool(meta.get('verifiedBodyHash')) or (image_owned and meta.get('status') == 'generated')
+
+
+def citation(text: str, same_source, current: dict, *, image_owned: bool = False) -> str | None:
     """How one card (LF text) cites the source whose bytes are now ``current``.
 
     ``same_source(revision)`` says whether a normalized revision names the
-    source. None: the card does not cite it.
+    source. None: the card does not cite it. ``image_owned`` is True only when
+    the pipeline ledger proves the current bytes and inode belong to a pure
+    machine publish, allowing a stale ``generated`` card to retire once the new
+    revision's rewritten cards pass verification.
     """
     match = FRONTMATTER_RE.match(text)
     if match is None:
@@ -131,7 +138,7 @@ def citation(text: str, same_source, current: dict) -> str | None:
     if len(normalized) != 1 or not card_api.auto_writable_text(text, automatic_source=True)[0]:
         return PROTECTED
     meta, _ = card_api.parse_frontmatter(text)
-    return SUPERSEDED if meta.get('verifiedBodyHash') else REFRESHABLE
+    return SUPERSEDED if _is_superseded_meta(meta, image_owned) else REFRESHABLE
 
 
 def _current_verified(text: str, same_source, current: dict) -> bool:
@@ -213,7 +220,9 @@ def scan(root, bound, source_revision: dict, *, retry_seconds: int | None = None
                 unreadable += 1  # Not a card this compiler wrote; counted for the diagnostic row.
                 saved['unreadable'] = unreadable
                 continue
-            state = citation(text, same_source, source_revision)
+            from memvane.wiki.pipeline import api as pipeline
+            image_owned = pipeline.card_image_matches(Path(root), path, text)
+            state = citation(text, same_source, source_revision, image_owned=image_owned)
             if state == SUPERSEDED:
                 superseded.append((path, text))
                 saved['superseded'] = rel_card.as_posix()

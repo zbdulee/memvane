@@ -66,7 +66,9 @@ def _valid_census(state, count, verdict):
             and all(type(totals[key]) is int and 0 <= totals[key] <= seen
                     for key in verdict if key != 'tripped')
             and type(totals['tripped']) is bool
-            and totals['wouldDelete'] == totals['missingCards'] + totals['legacyMissingCards']
+            and totals['wouldDelete'] == (
+                totals['missingCards'] + totals['legacyMissingCards'] + totals.get('unverifiableCards', 0)
+            )
             and totals['wouldDelete'] <= totals['decidedCards'])
 
 
@@ -74,7 +76,7 @@ def lifecycle_census(root, wiki_root, rels, window, checkpoint, *, inspect, qual
                      facts, git_hold):
     """Judge a new slice, then apply the mass-delete guard only to a complete census."""
     from memvane.wiki.lifecycle import wiki_lifecycle as lifecycle
-    token = [2, wiki_token(wiki_root, (wiki_root / rel for rel in rels)), _git_token(facts, git_hold)]
+    token = [3, wiki_token(wiki_root, (wiki_root / rel for rel in rels)), _git_token(facts, git_hold)]
     empty = lifecycle.guard_verdict({})
     parents = checkpoint.get('parents') if isinstance(checkpoint, dict) else None
     previous = {}

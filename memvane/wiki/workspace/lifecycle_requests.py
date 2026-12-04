@@ -75,7 +75,7 @@ def request(decision: dict, trigger: str, *, delay=0) -> str | None:
         return None
     root = decision["projectRoot"]
     outcome = record(root, trigger)
-    if outcome != "coalesced":
+    if outcome != "coalesced" or delay:
         from memvane.runtime.api import request
         request("laya-compile", root, start=False, **({'delay': delay} if delay else {}))
     return outcome

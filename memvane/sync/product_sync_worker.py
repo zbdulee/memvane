@@ -1628,9 +1628,34 @@ def _after_sync(decision, proof, grants, result, *, raw_snapshot=None):
     return result
 
 
-def _wake_capacity_jobs(decision, proof, owner):
+def _has_open_wiki_work(root: Path) -> bool:
+    """True when 1.x migration, capacity holds, or open compile/verify/dedup/refresh work awaits."""
     from memvane.wiki.pipeline import api as pipeline
+    if pipeline.needs_v1_migration(root):
+        return True
+    summary = pipeline.pipeline_summary(root)
+    if summary.get('capacityHeld'):
+        return True
+    inbox = summary.get('inbox') or {}
+    if inbox.get('pending') or inbox.get('consuming'):
+        return True
+    tables = summary.get('tables') or {}
+    open_checks = (
+        ('compileJobs', ('queued', 'claimed', 'deferred')),
+        ('verifyJobs', ('queued', 'claimed', 'deferred')),
+        ('refreshEvents', ('pending',)),
+        ('dedupPairs', ('queued', 'claimed')),
+    )
+    for table, states in open_checks:
+        by_state = (tables.get(table) or {}).get('byState') or {}
+        if any(by_state.get(state, 0) > 0 for state in states):
+            return True
+    return False
+
+
+def _wake_capacity_jobs(decision, proof, owner):
+    """Wake ``laya-compile`` when 1.x migration, capacity holds or open wiki ledger work awaits."""
     from memvane.wiki.workspace import api as workspace
     root = Path(decision['projectRoot'])
-    if pipeline.pipeline_summary(root).get('capacityHeld'):
+    if _has_open_wiki_work(root):
         workspace.request_compile(root, (decision, proof), owner=owner)

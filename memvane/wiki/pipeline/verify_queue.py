@@ -116,3 +116,25 @@ class VerifyQueueMixin:
         ).fetchall()
         return {str(r['target_path']): {'state': r['state'], 'reason': r['reason']}
                 for r in rows if isinstance(r['target_path'], str) and r['target_path']}
+
+    def verify_job_records(self) -> list[dict]:
+        """Read-only job metadata (no blobs) in creation order for revision-bound status lookup."""
+        rows = self._conn.execute(
+            'SELECT job_id, target_path, state, reason, payload_json, updated_ns FROM verify_jobs '
+            'ORDER BY created_ns, job_id'
+        ).fetchall()
+        out = []
+        for r in rows:
+            target = r['target_path']
+            if not isinstance(target, str) or not target:
+                continue
+            try:
+                payload = json.loads(r['payload_json'])
+            except ValueError:
+                continue
+            if isinstance(payload, dict):
+                out.append({
+                    'jobId': r['job_id'], 'targetPath': target, 'state': r['state'],
+                    'reason': r['reason'], 'payload': payload, 'updatedNs': r['updated_ns'],
+                })
+        return out

@@ -26,7 +26,7 @@ from typing import Callable, Iterable
 from memvane.kernel import cooldown as kernel_cooldown
 from memvane.wiki.pipeline.types import (AUDIT_KINDS, AUDIT_RETENTION, CAPACITY_ANSWER_KIND,
                                          GENERATIONS_PER_CARD, RETENTION_BATCH,
-                                         TERMINAL_RETENTION_NS, VACUUM_PAGES)
+                                         TERMINAL_RETENTION_NS, VACUUM_PAGES, VERIFY_VERDICT_KIND)
 
 SUPPRESSION_CURSOR = 'retention.suppressionCursor'
 TERMINAL_JOB_STATES = ('done', 'dropped')
@@ -209,22 +209,31 @@ def _absent(base: Path, rel: PurePosixPath) -> bool | None:
         return None
 
 
+def _dedup_gone(key: str, wiki_root: Path | None) -> bool:
+    pages = key.split('\n')
+    if wiki_root is None or len(pages) != 2:
+        return False
+    rels = [_relative(page) for page in pages]
+    return all(rel is not None for rel in rels) and any(_absent(wiki_root, rel) is True for rel in rels)
+
+
+def _verdict_card_gone(key: str, wiki_root: Path | None) -> bool:
+    if wiki_root is None or not key.startswith('.memvane/wiki/'):
+        return False
+    rel = _relative(key[len('.memvane/wiki/'):])
+    return rel is not None and _absent(wiki_root, rel) is True
+
+
 def source_gone(kind: str, key: str, *, wiki_root: Path | None,
                 source_roots: tuple[Path, ...]) -> bool:
     """A suppression's source is gone only on proof; unknown keeps the row."""
     if kind in ('verify', 'supersession'):
         rel = _relative(key)
-        if rel is None or not source_roots:
-            return False
-        return all(_absent(base, rel) is True for base in source_roots)
+        return bool(rel and source_roots and all(_absent(base, rel) is True for base in source_roots))
     if kind == 'dedup':
-        pages = key.split('\n')
-        if wiki_root is None or len(pages) != 2:
-            return False
-        rels = [_relative(page) for page in pages]
-        if any(rel is None for rel in rels):
-            return False
-        return any(_absent(wiki_root, rel) is True for rel in rels)
+        return _dedup_gone(key, wiki_root)
+    if kind == VERIFY_VERDICT_KIND:
+        return _verdict_card_gone(key, wiki_root)
     return False
 
 

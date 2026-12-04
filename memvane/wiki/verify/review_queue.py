@@ -192,15 +192,31 @@ def _fresh(root: Path, config: dict, revisions: list) -> bool:
     return state.get('state') == wiki_markers.FRESH
 
 
-def _resolvable(config: dict):
-    """Check verifier availability for a row with a recorded host."""
+def _verify_cli() -> str:
     from memvane.wiki.engines import api as engines
+    return engines.extractor_settings()['phaseClis']['verify']
+
+
+def _resolvable(config: dict):
+    """Check verifier availability for a row with a recorded host or configured verify CLI."""
     from memvane.wiki.verify.wiki_verify_worker import plan_verify_attempts, verify_cfg_of
     compile_cfg = config.get('compile') if isinstance(config.get('compile'), dict) else {}
     vcfg = verify_cfg_of(compile_cfg)
-    cli = engines.extractor_settings()['phaseClis']['verify']
+    cli = _verify_cli()
+    if cli != 'host':
+        configured_ok = bool(plan_verify_attempts(compile_cfg, vcfg, '', cli=cli)[0])
+        return lambda _engine: configured_ok
     return lambda engine: (isinstance(engine, str) and engine and engine != settings_types.UNKNOWN_ENGINE
                            and bool(plan_verify_attempts(compile_cfg, vcfg, engine, cli=cli)[0]))
+
+
+def _skip_paths_of(config: dict, selected_route=None) -> list[str]:
+    from memvane.settings import api as settings
+    try:
+        found = settings.generation_skip_paths(config, selected_route)
+    except Exception:  # noqa: BLE001 - unreadable skipPaths add no exclusion
+        return []
+    return [item for item in found or () if isinstance(item, str) and item]
 
 
 def v1_reviews(root: Path, config: dict):
@@ -240,10 +256,16 @@ def v1_reviews(root: Path, config: dict):
 
 
 def _engines(root: Path) -> tuple[dict, set]:
-    """(latest engine per target, every engine) named by this project's verify rows."""
+    """(latest engine per target, every engine) named by verify rows and card generations."""
     from memvane.wiki.pipeline import api as pipeline
     by_target, every = {}, set()
     with pipeline.open_pipeline(root, readonly=True) as store:
+        for gen in store.all_generations():
+            engine, target = gen.get('engine'), gen.get('targetPath')
+            if isinstance(engine, str) and engine and engine != settings_types.UNKNOWN_ENGINE:
+                every.add(engine)
+                if isinstance(target, str) and target:
+                    by_target[target] = engine
         for row in store.queued_jobs('verify', states=('queued', 'claimed', 'done', 'dropped')):
             engine, target = row['payload'].get('engine'), row['payload'].get('targetPath')
             if isinstance(engine, str) and engine and engine != settings_types.UNKNOWN_ENGINE:
@@ -252,19 +274,35 @@ def _engines(root: Path) -> tuple[dict, set]:
     return by_target, every
 
 
-def reload_payloads(root: Path, config: dict) -> tuple[list[dict], dict]:
-    """One ``kind: review`` payload per machine-owned, fresh ``generated`` card.
+def _resolve_card_engine(rel: str, by_target: dict, project_engine: str | None, resolvable, cli: str) -> str | None:
+    candidate = by_target.get(rel)
+    engine = candidate if resolvable(candidate) else project_engine
+    if resolvable(engine):
+        return engine or settings_types.UNKNOWN_ENGINE
+    if cli != 'host' and resolvable(settings_types.UNKNOWN_ENGINE):
+        return settings_types.UNKNOWN_ENGINE
+    return None
 
-    The producing engine is the latest one a verify row of that target names, else the
-    project's only engine; with neither the payload's ``engine`` is None. The ledger
-    transaction (``pipeline.reload_reviews``) drops the payloads whose bytes something already
-    settles, then leaves a None-engine card alone as ``engineUnknown``.
+
+def reload_payloads(root: Path, config: dict, *, selected_route=None) -> tuple[list[dict], dict]:
+    """One ``kind: review`` payload per machine-owned, fresh, non-excluded ``generated`` card.
+
+    The producing engine is the latest one a verify row or generation row of that target
+    names, else the project's only engine; when a verify CLI is explicitly configured
+    (not ``host``), ``unknown`` is also accepted because verification does not depend on
+    the producing host. The ledger transaction drops payloads already open or settled for
+    the same ``(cardSha256, sourceRevisions)`` proof digest.
     """
+    from memvane.wiki.verify.verdict_proof import revision_proof_digest, revisions_digest
     root = Path(root)
     root_resolved = root.resolve()
     wiki = _wiki_dir(root, config)
+    if not wiki.is_dir():
+        return [], {'cards': 0, 'stale': 0}
     resolvable = _resolvable(config)
-    by_target, every = _engines(root)
+    cli = _verify_cli()
+    skips = _skip_paths_of(config, selected_route)
+    by_target, every = _latest_engines(root)
     project_engine = next(iter(every)) if len(every) == 1 else None
     payloads, counts = [], {'cards': 0, 'stale': 0}
     for path in sorted(wiki.rglob('*.md')):
@@ -275,16 +313,17 @@ def reload_payloads(root: Path, config: dict) -> tuple[list[dict], dict]:
             continue
         counts['cards'] += 1
         revisions, source_hash = owned
+        if skips and not yaml_scalars.card_sources_allowed(card[1], skips):
+            continue
         if not _fresh(root, config, revisions):
             counts['stale'] += 1
             continue
-        engine = by_target.get(rel) if resolvable(by_target.get(rel)) else project_engine
-        # An unresolvable engine is left to the ledger transaction: it counts the card
-        # ``engineUnknown`` only when nothing settles its bytes already.
-        engine = engine if resolvable(engine) else None
+        sha = hashlib.sha256(card[0]).hexdigest()
+        engine = _resolve_card_engine(rel, by_target, project_engine, resolvable, cli)
         sources = [{'kind': 'file', 'collection': r['collection'], 'path': r['path']} for r in revisions]
         payloads.append({'ts': _now_iso(), 'kind': 'review', 'targetPath': rel,
-                         'expectedTargetHash': hashlib.sha256(card[0]).hexdigest(),
+                         'expectedTargetHash': sha, 'proofDigest': revision_proof_digest(sha, revisions),
+                         'sourceRevisionsDigest': revisions_digest(revisions),
                          'sources': sources, 'sourceRevisions': revisions, 'authoritativeSources': sources,
                          'sourceHash': source_hash, 'engine': engine, 'trigger': REVIEW_RELOAD_TRIGGER})
     return payloads, counts
@@ -297,12 +336,26 @@ def reload_unreviewed(root: Path, config: dict) -> dict | None:
     before the commit reloads again on the next pass and a pass after it reloads nothing.
     """
     from memvane.wiki.pipeline import api as pipeline
-    compile_cfg = config.get('compile') if isinstance(config.get('compile'), dict) else {}
-    vcfg = compile_cfg.get('verify') if isinstance(compile_cfg.get('verify'), dict) else {}
-    if not vcfg.get('enabled', True) or pipeline.review_reload_marked(root):
+    if not _verify_enabled(config) or pipeline.review_reload_marked(root):
         return None
     payloads, counts = reload_payloads(root, config)
     return {**counts, **pipeline.reload_reviews(root, payloads)}
+
+
+def reconcile_unreviewed(root: Path, config: dict, *, selected_route=None) -> dict | None:
+    """Continuously queue machine-owned, fresh ``generated`` cards lacking a matching verdict.
+
+    Idempotent: open rows and proof-bound terminal verdicts (``verify_verdict`` or terminal
+    ``kind: review`` jobs matching both ``cardSha256`` and ``sourceRevisions``) are skipped
+    with zero paid calls. Returns None when verification is disabled.
+    """
+    from memvane.wiki.pipeline import api as pipeline
+    if not _verify_enabled(config):
+        return None
+    payloads, counts = reload_payloads(root, config, selected_route=selected_route)
+    if not payloads:
+        return {**counts, 'queued': 0, 'open': 0, 'reviewed': 0, 'engineUnknown': 0}
+    return {**counts, **pipeline.reconcile_reviews(root, payloads)}
 
 
 # -- explicit manual requeue (dashboard / CLI) -----------------------------------------------

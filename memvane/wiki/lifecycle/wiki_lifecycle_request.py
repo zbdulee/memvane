@@ -33,4 +33,5 @@ def run_lifecycle(project: Path) -> dict:
     if not eligible:
         return {"state": "ran"}
     return {"state": "ran", "dedupEligible": True,
-            "dedupScanPending": answer.get('dedupScanPending') is True}
+            "dedupScanPending": answer.get('dedupScanPending') is True,
+            "unreviewedGenerated": int(answer.get('unreviewedGenerated') or 0)}

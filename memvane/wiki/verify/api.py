@@ -48,9 +48,29 @@ def v1_reviews(root, config):
     return implementation(root, config)
 
 
+def v1_verdicts(root, config):
+    from memvane.wiki.verify.verdict_proof import v1_verdicts as implementation
+    return implementation(root, config)
+
+
 def reload_unreviewed(root, config):
     from memvane.wiki.verify.review_queue import reload_unreviewed as implementation
     return implementation(root, config)
+
+
+def reconcile_unreviewed(root, config, *, selected_route=None):
+    from memvane.wiki.verify.review_queue import reconcile_unreviewed as implementation
+    return implementation(root, config, selected_route=selected_route)
+
+
+def verify_outcome_index(project_root):
+    from memvane.wiki.verify.verdict_proof import verify_outcome_index as implementation
+    return implementation(project_root)
+
+
+def match_verify_outcome(index, target_path, card_sha256, revisions):
+    from memvane.wiki.verify.verdict_proof import match_verify_outcome as implementation
+    return implementation(index, target_path, card_sha256, revisions)
 
 
 def manual_source_proof(root, config, revisions):

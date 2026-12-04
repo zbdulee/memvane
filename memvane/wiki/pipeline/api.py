@@ -55,9 +55,9 @@ def v1_migration_marked(project_root):
     return implementation(project_root)
 
 
-def migrate_from_v1(project_root, *, wiki_root=None, reviews=None):
+def migrate_from_v1(project_root, *, wiki_root=None, reviews=None, verdicts=None):
     from memvane.wiki.pipeline.migrate import migrate_from_v1 as implementation
-    return implementation(project_root, wiki_root=wiki_root, reviews=reviews)
+    return implementation(project_root, wiki_root=wiki_root, reviews=reviews, verdicts=verdicts)
 
 
 def review_reload_marked(project_root):
@@ -72,6 +72,13 @@ def review_reload_marked(project_root):
 
 def reload_reviews(project_root, payloads):
     from memvane.wiki.pipeline.review_reload import reload_reviews as implementation
+    from memvane.wiki.pipeline.store import open_pipeline
+    with open_pipeline(project_root) as store:
+        return implementation(store, payloads)
+
+
+def reconcile_reviews(project_root, payloads):
+    from memvane.wiki.pipeline.review_reload import reconcile_reviews as implementation
     from memvane.wiki.pipeline.store import open_pipeline
     with open_pipeline(project_root) as store:
         return implementation(store, payloads)

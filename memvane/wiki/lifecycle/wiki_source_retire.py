@@ -512,18 +512,20 @@ def _classify_retirements(root, wiki_root, observed, key, deleted, deadline, led
 
 
 def retire_card(root: Path, wiki_root: Path, selected, card: Path,
-                expected: str, proof_hash: str) -> str:
+                expected: str, proof_hash: str, *, strict_ownership: bool = False) -> str:
     """Archive and unlink one machine card whose bytes are still ``expected``.
 
     The SessionStart lifecycle uses this for a card it already judged; the
     judgement is repeated here under the card and wiki locks so a concurrent
     compiler rewrite or a human edit is never retired. Symlinks, dot paths,
-    wiki meta pages and paths outside ``wiki_root`` are refused. The caller
+    wiki meta pages and paths outside ``wiki_root`` are refused. When
+    ``strict_ownership`` is True, pure machine authorship (``automatic_source=True``)
+    and a positive ``card_image`` ledger match are required. The caller
     requests one laya-sync wake for the whole run. ``retired_unconfirmed``
     counts as an unlink with unconfirmed directory durability.
     """
     return _unlink_owned(root, wiki_root, selected, card, expected, archive_hash=proof_hash,
-                         action='retired', reason=proof_hash)
+                         action='retired', reason=proof_hash, strict_ownership=strict_ownership)
 
 
 def delete_card(root: Path, wiki_root: Path, selected, card: Path, expected: str,
@@ -539,8 +541,21 @@ def delete_card(root: Path, wiki_root: Path, selected, card: Path, expected: str
                          action='deleted', reason=reason, allowed=allowed, compile_cfg=compile_cfg)
 
 
+def _retire_ownership_error(root: Path, wiki_root: Path, card: Path, text: str, *, strict_ownership: bool) -> str | None:
+    if not wiki_card.auto_writable_text(text, automatic_source=strict_ownership)[0]:
+        return 'blocked'
+    try:
+        owned = pipeline.card_image_matches(
+            root, card, text,
+            retirement_wiki_root=None if strict_ownership else wiki_root,
+            require_read=True)
+    except (OSError, RuntimeError, ValueError, sqlite3.Error):
+        return 'blocked'
+    return None if owned else 'held_ownership'
+
+
 def _unlink_owned(root, wiki_root, selected, card, expected, *, archive_hash, action, reason,
-                  allowed=None, compile_cfg=None) -> str:
+                  allowed=None, compile_cfg=None, strict_ownership: bool = False) -> str:
     root = Path(root).resolve()
     wiki_root = Path(wiki_root)
     if wiki_root.is_symlink() or not wiki_root.is_dir():
@@ -585,15 +600,9 @@ def _unlink_owned(root, wiki_root, selected, card, expected, *, archive_hash, ac
             if action not in ('deleted', 'deleted_unconfirmed'):
                 return action
         else:
-            if not wiki_card.auto_writable_text(text)[0]:
-                return 'blocked'
-            try:
-                owned = pipeline.card_image_matches(root, card, text, retirement_wiki_root=wiki_root,
-                                                    require_read=True)
-            except (OSError, RuntimeError, ValueError, sqlite3.Error):
-                return 'blocked'
-            if not owned:
-                return 'held_ownership'
+            err = _retire_ownership_error(root, wiki_root, card, text, strict_ownership=strict_ownership)
+            if err is not None:
+                return err
             if archive_hash is not None and not archive_card(root, card, text, archive_hash):
                 return 'blocked'
             after = card.lstat()

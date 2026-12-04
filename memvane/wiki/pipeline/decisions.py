@@ -10,7 +10,7 @@ import json
 import time
 
 from memvane.wiki.pipeline.types import (CARD_IMAGE_KIND, DEDUP_STATES, SUPPRESSION_KINDS,
-                                         UNOWNED_CARD_KIND, PipelineError)
+                                         UNOWNED_CARD_KIND, VERIFY_VERDICT_KIND, PipelineError)
 
 
 def _dumps(value: object) -> str:
@@ -120,17 +120,19 @@ class DecisionLedgerMixin:
 
     def import_v1_ledgers(self, manifest: list[tuple[str, dict]], verify_skips: list[dict],
                           dedup_skips: list[dict], marker: str, *, reviews: list[dict] = (),
+                          verdicts: list[dict] = (),
                           extra_markers: tuple[str, ...] = ()) -> dict:
         """Import the 1.x decision ledgers and set ``marker`` in one transaction.
 
         ``manifest`` items are ``(origin_key, row)``; a repeated origin key is ignored, so a
         rerun after a crash before the commit imports the same rows exactly once.
         ``reviews`` are ``kind: review`` verify payloads queued with the marker; a target
-        that already has an open row keeps that row instead. ``extra_markers`` are set in
-        the same transaction (a cutover that imports the 1.x reviews also closes the
-        one-time review reload).
+        that already has an open row keeps that row instead. ``verdicts`` are proof-bound
+        1.x terminal verdicts imported into ``verify_verdict`` suppressions. ``extra_markers``
+        are set in the same transaction.
         """
-        counts = {'generations': 0, 'verifySuppressions': 0, 'dedupSuppressions': 0, 'reviews': 0}
+        counts = {'generations': 0, 'verifySuppressions': 0, 'dedupSuppressions': 0,
+                  'reviews': 0, 'verdicts': 0}
         now = time.time_ns()
         with self._write_tx() as cur:
             if cur.execute('SELECT 1 FROM pipeline_meta WHERE key = ?', (marker,)).fetchone():
@@ -144,7 +146,8 @@ class DecisionLedgerMixin:
                 self._insert_job(cur, 'verify', payload, now + index)
                 counts['reviews'] += 1
             for kind, rows, counter in (('verify', verify_skips, 'verifySuppressions'),
-                                        ('dedup', dedup_skips, 'dedupSuppressions')):
+                                        ('dedup', dedup_skips, 'dedupSuppressions'),
+                                        (VERIFY_VERDICT_KIND, verdicts, 'verdicts')):
                 for item in rows:
                     cur.execute(
                         'INSERT INTO suppressions(kind, key, body_hash, payload_json, updated_ns) '
@@ -218,6 +221,12 @@ class DecisionLedgerMixin:
     def suppressions(self, kind: str) -> dict[str, str]:
         rows = self._conn.execute('SELECT key, body_hash FROM suppressions WHERE kind = ?', (kind,)).fetchall()
         return {r['key']: r['body_hash'] for r in rows}
+
+    def suppression_rows(self, kind: str) -> dict[str, dict]:
+        rows = self._conn.execute(
+            'SELECT key, body_hash, payload_json FROM suppressions WHERE kind = ?', (kind,)
+        ).fetchall()
+        return {r['key']: {'bodyHash': r['body_hash'], 'payload': _loads(r['payload_json'], {})} for r in rows}
 
     @staticmethod
     def dedup_pair_key(page_a: str, page_b: str) -> str:

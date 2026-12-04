@@ -120,14 +120,16 @@ STATE_VERSION = 1
 KEEP = "keep"
 MISSING = "missing"
 UNPROVEN = "unproven"
+UNVERIFIABLE = "unverifiable"
+REGENERATE_UNVERIFIABLE = "regenerate_unverifiable"
 UNDECIDABLE = "undecidable"
 BACKFILL = "backfill"
 LEGACY_MISSING = "legacy_missing"
 # 원문이 다른 브랜치·워크트리에만 보이거나 git이 삭제를 증명하지 못한 카드. 지우지 않는다.
 HELD = "held"
 # 가드 분모(판정이 끝난 카드)와 분자(이번 run이 지울 카드).
-DECIDED = (KEEP, MISSING, BACKFILL, LEGACY_MISSING, HELD)
-DELETING = (MISSING, LEGACY_MISSING, UNPROVEN)
+DECIDED = (KEEP, MISSING, BACKFILL, LEGACY_MISSING, UNVERIFIABLE, HELD)
+DELETING = (MISSING, LEGACY_MISSING, UNPROVEN, UNVERIFIABLE)
 
 
 def log_path() -> Path:
@@ -303,6 +305,84 @@ def inspect_legacy(info: dict, block: str, root: Path, allow_roots: list[Path],
     return info
 
 
+def _raw_revision_candidates(block: str) -> list[dict]:
+    """Best-effort extract ``{path, collection}`` hints from a malformed ``sourceRevisions`` block."""
+    import json
+    found = []
+    in_block = False
+    for raw in block.splitlines():
+        if not in_block:
+            if raw.startswith("sourceRevisions:"):
+                in_block = True
+            continue
+        if not raw.startswith("  - "):
+            if raw.strip() and not raw.startswith(" "):
+                break
+            continue
+        item = raw[4:].strip()
+        try:
+            parsed = json.loads(item)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict) and isinstance(parsed.get("path"), str) and parsed["path"].strip():
+            found.append({
+                "path": parsed["path"].strip(),
+                "collection": parsed.get("collection") if isinstance(parsed.get("collection"), str) else "",
+            })
+    return found
+
+
+def _probe_raw_revisions(block: str, root: Path, allow_roots: list[Path]) -> tuple[list, list, bool]:
+    """``(present, missing, undecidable)`` for paths extracted from malformed ``sourceRevisions``."""
+    from memvane.wiki.card import api as wiki_card
+    present, missing = [], []
+    for cand in _raw_revision_candidates(block):
+        resolved, reason = wiki_card.resolve_existing_source(cand["path"], root, allow_roots)
+        if resolved is not None:
+            present.append((cand, resolved))
+        elif reason == "missing":
+            missing.append(cand)
+        else:
+            return [], [], True
+    return present, missing, False
+
+
+def _inspect_invalid_revisions(info: dict, text: str, block: str, root: Path,
+                               allow_roots: list[Path], known: frozenset[str], label) -> dict:
+    """Classify a card whose ``sourceRevisions`` block is malformed or empty.
+
+    Only pure machine-owned ``generated`` cards enter regeneration or retirement:
+    live declared sources (from ``sources:`` or malformed ``sourceRevisions:`` hints)
+    regenerate first; permanently unverifiable cards with no live eligible source
+    become ``UNVERIFIABLE`` (subject to strict ownership, git lineage, and mass-delete
+    guards). Everything else stays ``UNDECIDABLE``.
+    """
+    info["state"] = UNDECIDABLE
+    info["reason"] = "invalid_source_revisions"
+    meta, ok = wc.parse_frontmatter(text)
+    if not (ok and meta.get("status") == "generated"
+            and wc.auto_writable_text(text, automatic_source=True)[0]):
+        return info
+    probe = inspect_legacy({"text": text, "state": KEEP, "revisions": [], "missing": [], "present": []},
+                           block, root, allow_roots, known, label)
+    if probe is None:
+        return info
+    raw_present, raw_missing, raw_undecidable = _probe_raw_revisions(block, root, allow_roots)
+    if raw_undecidable:
+        return info
+    present = probe["present"] or raw_present
+    if present:
+        info["state"] = REGENERATE_UNVERIFIABLE
+        info["present"] = present
+        info["reason"] = "invalid_source_revisions_regenerate"
+        return info
+    if probe["state"] in (UNPROVEN, LEGACY_MISSING):
+        info["state"] = UNVERIFIABLE
+        info["missing"] = probe["missing"] or raw_missing
+        info["reason"] = "unverifiable_invalid_source_revisions"
+    return info
+
+
 def inspect_card(page: Path, root: Path, allow_roots: list[Path],
                  known: frozenset[str] = frozenset(), label=None) -> dict | None:
     """Ownership and provenance of one card, without hashing sources.
@@ -329,9 +409,7 @@ def inspect_card(page: Path, root: Path, allow_roots: list[Path],
         return inspect_legacy(info, block, root, allow_roots, known, label)
     revisions = wiki_card.frontmatter_source_revisions(block)
     if not revisions:
-        info["state"] = UNDECIDABLE
-        info["reason"] = "invalid_source_revisions"
-        return info
+        return _inspect_invalid_revisions(info, text, block, root, allow_roots, known, label)
     info["revisions"] = revisions
     for revision in revisions:
         resolved, reason = wiki_card.resolve_existing_source(revision["path"], root, allow_roots)
@@ -392,15 +470,23 @@ def guard_verdict(infos: dict) -> dict:
     """Mass-deletion guard over every decided card; `tripped` means defer the whole run."""
     # Retention can age out a release's image evidence without touching the
     # wiki. Count the potential retirement before this mutable ownership hold.
-    states = [info["heldFrom"] if info["state"] == HELD and info.get("reason") == "card_image_unproved" else info["state"]
-              for info in infos.values() if info is not None]
-    decided = sum(1 for state in states if state in DECIDED)
+    counts = {state: 0 for state in (MISSING, LEGACY_MISSING, UNVERIFIABLE, UNPROVEN)}
+    decided = 0
+    for info in infos.values():
+        if info is None:
+            continue
+        state = info["heldFrom"] if info["state"] == HELD and info.get("reason") == "card_image_unproved" else info["state"]
+        if state in DECIDED:
+            decided += 1
+        if state in counts:
+            counts[state] += 1
     verdict = {
-        "wouldDelete": sum(1 for state in states if state in (MISSING, LEGACY_MISSING)),
+        "wouldDelete": counts[MISSING] + counts[LEGACY_MISSING] + counts[UNVERIFIABLE],
         "decidedCards": decided,
-        "missingCards": sum(1 for state in states if state == MISSING),
-        "legacyMissingCards": sum(1 for state in states if state == LEGACY_MISSING),
-        "noSourceCards": sum(1 for state in states if state == UNPROVEN),
+        "missingCards": counts[MISSING],
+        "legacyMissingCards": counts[LEGACY_MISSING],
+        "unverifiableCards": counts[UNVERIFIABLE],
+        "noSourceCards": counts[UNPROVEN],
     }
     verdict["tripped"] = guard_tripped(verdict)
     return verdict
@@ -411,12 +497,14 @@ def guard_tripped(verdict):
             and verdict["wouldDelete"] > MASS_DELETE_FRACTION * verdict["decidedCards"])
 
 
-def hold_unproved_ownership(infos: dict, wiki_root: Path, image_matches) -> None:
+def hold_unproved_ownership(infos: dict, wiki_root: Path, image_matches, *,
+                            strict_image_matches=None) -> None:
     """Keep possible retirement candidates whose current image lacks writer proof."""
     for rel, info in infos.items():
-        if info is None or info["state"] not in (MISSING, LEGACY_MISSING, UNPROVEN):
+        if info is None or info["state"] not in (MISSING, LEGACY_MISSING, UNPROVEN, UNVERIFIABLE):
             continue
-        if not image_matches(wiki_root / rel, info["text"]):
+        checker = strict_image_matches if (info["state"] == UNVERIFIABLE and strict_image_matches is not None) else image_matches
+        if not checker(wiki_root / rel, info["text"]):
             info.update(state=HELD, heldFrom=info["state"], reason="card_image_unproved")
 
 
@@ -431,14 +519,15 @@ def git_facts(root: Path) -> tuple[dict | None, str | None]:
 
 def hold_invisible_sources(infos: dict, wiki_root: Path, root: Path,
                            facts: dict | None, git_hold: str | None):
-    """Turn MISSING/LEGACY_MISSING cards whose deletion git does not prove into HELD.
+    """Turn MISSING/LEGACY_MISSING/UNVERIFIABLE(with missing) cards whose deletion git does not prove into HELD.
 
     Returns the run's ``LineageJudge`` (None outside git or when git failed).
     Every source of a card must judge ``retire`` for the card to stay deletable.
     """
     from memvane.wiki.lifecycle import git_branch_safety
     pending = {rel: info for rel, info in infos.items()
-               if info is not None and info["state"] in (MISSING, LEGACY_MISSING)}
+               if info is not None and (info["state"] in (MISSING, LEGACY_MISSING)
+                                        or (info["state"] == UNVERIFIABLE and info.get("missing")))}
     if facts is None and git_hold is None:
         return None
     judge = None
@@ -497,6 +586,59 @@ def regeneration_config(config: dict) -> dict:
     return {**config, "compile": compile_cfg}
 
 
+def _enqueue_present_sources(info, root, changed_files, pending_refresh, owners, refreshed, now, rel) -> bool:
+    """Enqueue live declared sources of a legacy/unverifiable generated card for fresh compilation."""
+    revisions = backfill_revisions(info)
+    if not revisions:
+        return False
+    queued = False
+    for revision in revisions:
+        if not revision.get("collection"):
+            continue
+        if not _recently_refreshed(refreshed, revision["path"], revision["sha256"], now):
+            _add_change(changed_files, root, revision, revision["sha256"], "updated")
+            pending_refresh[revision["path"]] = revision["sha256"]
+            owners.setdefault(revision["path"], rel)
+            queued = True
+    return queued
+
+
+def _is_generated_card(text: str) -> bool:
+    meta, ok = wc.parse_frontmatter(text)
+    return ok and meta.get("status") == "generated"
+
+
+def _retire_unverifiable(root, wiki_root, selected, card, info, target, result) -> None:
+    outcome = wiki_source_retire.retire_card(
+        root, wiki_root, selected, card, info["text"],
+        "lifecycle:unverifiable_card", strict_ownership=True)
+    log(f"RETIRE unverifiable_card {target} ({info.get('reason')}): {outcome}")
+    if outcome == "held_ownership":
+        result["held"] += 1
+    elif outcome not in ("retired", "retired_unconfirmed"):
+        result["undecidable"] += 1
+
+
+def _apply_backfill(root, wiki_root, selected, card, info, target, rel,
+                    changed_files, pending_refresh, owners, refreshed, now, result) -> None:
+    revisions = backfill_revisions(info)
+    if revisions is None:
+        result["undecidable"] += 1
+        log(f"KEEP undecidable {target}: source_unreadable")
+        return
+    outcome = wiki_source_retire.record_source_revisions(
+        root, wiki_root, selected, card, info["text"], revisions)
+    log(f"BACKFILL source_revisions {target}: {outcome}")
+    if outcome == "recorded":
+        result["backfilled"] += 1
+    elif outcome == "schema3_selected":
+        if _is_generated_card(info["text"]):
+            _enqueue_present_sources(info, root, changed_files, pending_refresh, owners, refreshed, now, rel)
+        result["kept"] += 1
+    elif outcome != "gone":
+        result["undecidable"] += 1
+
+
 def _apply_window(root, wiki_root, selected, config, window, infos, lineage, allow_roots,
                   *, deadline, refreshed, now, last, result, guard_complete=True):
     """Apply the judged window; return the last completed card, the source jobs to enqueue and
@@ -525,7 +667,7 @@ def _apply_window(root, wiki_root, selected, config, window, infos, lineage, all
         if kind in DELETING and retire_budget <= 0:
             log(f"DEFER: retire cap {MAX_RETIRE_PER_RUN} reached at {target}; next run resumes here")
             break
-        if kind in (MISSING, LEGACY_MISSING) and lineage is not None and not lineage.still_valid():
+        if kind in (MISSING, LEGACY_MISSING, UNVERIFIABLE) and info.get("missing") and lineage is not None and not lineage.still_valid():
             log(f"DEFER: git HEAD moved or a history operation started at {target}; "
                 f"next run resumes here")
             break
@@ -538,20 +680,14 @@ def _apply_window(root, wiki_root, selected, config, window, infos, lineage, all
             log(f"HOLD source_not_deleted_in_lineage {target} ({info.get('reason')})")
         elif kind == BACKFILL:
             backfill_budget -= 1
-            revisions = backfill_revisions(info)
-            if revisions is None:
-                result["undecidable"] += 1
-                log(f"KEEP undecidable {target}: source_unreadable")
-            else:
-                outcome = wiki_source_retire.record_source_revisions(
-                    root, wiki_root, selected, card, info["text"], revisions)
-                log(f"BACKFILL source_revisions {target}: {outcome}")
-                if outcome == "recorded":
-                    result["backfilled"] += 1
-                elif outcome == "schema3_selected":
-                    result["kept"] += 1
-                elif outcome != "gone":
-                    result["undecidable"] += 1
+            _apply_backfill(root, wiki_root, selected, card, info, target, rel,
+                            changed_files, pending_refresh, owners, refreshed, now, result)
+        elif kind == REGENERATE_UNVERIFIABLE:
+            if not _enqueue_present_sources(info, root, changed_files, pending_refresh, owners, refreshed, now, rel):
+                result["kept"] += 1
+        elif kind == UNVERIFIABLE:
+            retire_budget -= 1
+            _retire_unverifiable(root, wiki_root, selected, card, info, target, result)
         elif kind == LEGACY_MISSING:
             retire_budget -= 1
             if not legacy_still_missing(info, root, allow_roots):
@@ -751,6 +887,7 @@ def run(cwd: str, *, now=None) -> dict:
         except ValueError as exc:
             log(f"WAKE laya-sync failed: {exc}")
 
+    result["unreviewedGenerated"] = _count_unreviewed_generated(root, config)
     if len(refreshed) > MAX_REFRESH_STATE:
         keep = sorted(refreshed.items(), key=lambda item: -float(item[1].get("ts") or 0))
         refreshed = dict(keep[:MAX_REFRESH_STATE])
@@ -763,13 +900,39 @@ def run(cwd: str, *, now=None) -> dict:
     return result
 
 
+def _count_unreviewed_generated(root: Path, config: dict) -> int:
+    """Count machine-owned fresh ``generated`` cards lacking any matching open job or terminal verdict."""
+    try:
+        from memvane.wiki.verify import api as verify, review_queue
+        compile_cfg = config.get("compile") if isinstance(config.get("compile"), dict) else {}
+        vcfg = compile_cfg.get("verify") if isinstance(compile_cfg.get("verify"), dict) else {}
+        if not vcfg.get("enabled", True):
+            return 0
+        payloads, _ = review_queue.reload_payloads(root, config)
+        if not payloads:
+            return 0
+        index = verify.verify_outcome_index(root)
+        return sum(
+            1 for item in payloads
+            if item.get("engine")
+            and verify.match_verify_outcome(
+                index, item["targetPath"], item["expectedTargetHash"], item["sourceRevisions"]
+            ) is None
+        )
+    except Exception:  # noqa: BLE001 - fail-open hint for selected_execution
+        return 0
+
+
 def _run_census(root, wiki_root, rels, window, state, allow_roots, known, label, deadline, facts, git_hold):
     from memvane.wiki.pipeline import api as pipeline
 
     def qualify(infos):
         lineage = hold_invisible_sources(infos, wiki_root, root, facts, git_hold)
-        hold_unproved_ownership(infos, wiki_root, lambda card, text: pipeline.card_image_matches(
-            root, card, text, retirement_wiki_root=wiki_root))
+        hold_unproved_ownership(
+            infos, wiki_root,
+            lambda card, text: pipeline.card_image_matches(root, card, text, retirement_wiki_root=wiki_root),
+            strict_image_matches=lambda card, text: pipeline.card_image_matches(root, card, text),
+        )
         return lineage
 
     return census_progress.lifecycle_census(
