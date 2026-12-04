@@ -665,7 +665,8 @@ def _validate_request(envelope):
             'artifact_sha256', 'policy_sha256', 'request', 'queued_at_epoch', 'deadline_epoch'}
             or envelope['schema'] != PROTOCOL or envelope['signature'] != _signature()
             or not isinstance(envelope['state_dir'], str)
-            or envelope['pointer_name'] not in ('active-checkpoint.json', 'experimental-checkpoint.json')):
+            or envelope['pointer_name'] not in (
+                'active-checkpoint.json', 'experimental-checkpoint.json', 'global-active-checkpoint.json')):
         raise ServiceFailure('request_rejected')
     deadline, _ = resident._request_window(envelope, now_epoch=time.time(), now_monotonic=time.monotonic())
     state = Path(envelope['state_dir'])
@@ -695,11 +696,8 @@ def _validate_request(envelope):
                                               or not 1 <= request['pair_budget'] <= P_HARD))
             or ('query_lane' in request and request['query_lane'] not in LANES)):
         raise ServiceFailure('request_rejected')
-    active = read_private_json(state / envelope['pointer_name'])
-    if envelope['pointer_name']=='active-checkpoint.json' and active.get('application') is not None:
-        from .learning_profile import NAME,selection_enabled
-        profile=read_private_json(state/NAME)['proposal']
-        if not selection_enabled(state,Path(profile['projectRoot'])):raise ServiceFailure('request_changed')
+    from .global_selector_apply import read_request_pointer
+    active = read_request_pointer(state, envelope['pointer_name'])
     if (not isinstance(active, dict) or active.get('schema_version') != 1
             or active.get('artifact_sha256') != envelope['artifact_sha256']
             or active.get('artifact_path') != request.get('artifact_path')
@@ -741,6 +739,9 @@ def _validate_request(envelope):
             max_rss_mib=policy['maxRssMib'], proof_cache_dir=state, deadline=deadline)
         verified = trainer.validate_prediction(cwd=state)
     identity_timing['validation_seconds'] = round(time.perf_counter()-identity_started, 6)
+    if (envelope['pointer_name'] == 'global-active-checkpoint.json'
+            and active.get('model_identity_sha256') != verified['base_model_sha256']):
+        raise ServiceFailure('model_family_mismatch')
     family = (verified['runtime_identity_sha256'], verified['base_model_sha256'], view)
     return {'namespace': scope, 'family': family,
             'generation': (*family, envelope['artifact_sha256']), 'policy': policy,
@@ -881,20 +882,13 @@ def _serve(root, *, engine=None, validate=None, ready=None, capacity=CAPACITY,ap
             try:
                 if resident._cancelled(conn, deadline):
                     raise ServiceFailure('deadline_expired')
-                if envelope.get('command') in ('apply_prepare','apply_activate'):
-                    from .local_cycle import ResourceDeferred
-                    # Background preparation yields to ordinary queued inference.
-                    reload_pending=(engine.pending is None or time.monotonic()>=engine.pending[-1])
-                    if (envelope['command']=='apply_prepare' or reload_pending) and coordinator.demand():
-                        raise ServiceFailure('resource_deferred')
-                    try:
-                        with coordinator.inference_compute(None):  # nonblocking compute.lock
-                            job=apply_validate(envelope)
-                            token=engine.prepare(job,cancelled=lambda:resident._cancelled(conn,deadline),revalidate=lambda:apply_validate(envelope))
-                            if envelope['command']=='apply_activate':
-                                job=apply_validate(envelope);engine.activate(token,job)
-                            respond(conn,{'status':'prepared' if envelope['command']=='apply_prepare' else 'activated','token':token,'generation':job['generation'][-1]})
-                    except ResourceDeferred:raise ServiceFailure('resource_deferred') from None
+                if envelope.get('command') in ('apply_prepare','apply_activate',
+                                               'global_apply_prepare','global_apply_activate'):
+                    from .global_selector_apply import handle_apply_command, validate_global_apply_envelope
+                    validator = (apply_validate if envelope['command'].startswith('apply_')
+                                 else lambda env: validate_global_apply_envelope(
+                                     env, service=sys.modules[__name__], identity_cache=_IDENTITY_CACHE))
+                    respond(conn, handle_apply_command(engine, coordinator, validator, envelope, conn, deadline))
                     continue
                 from .inference_score import infer
                 respond(conn, infer(engine, coordinator, validate, envelope, deadline, queue_wait,

@@ -297,6 +297,42 @@ def _resume_selector_transactions(root, project):
     return None
 
 
+def _global_handoff(root, project, policy, cfg):
+    from memvane.learning.default_enrollment import profile_kind
+    from . import global_selector, project_scope
+    if not project_scope.present(root):
+        return None
+    if profile_kind(root, project, policy) != 'default-teacher':
+        return None
+    if not global_selector.delegates_training(root, project, cfg):
+        return None
+    handed = global_selector.handoff_from_project(root, project)
+    status = ('global_selector_scheduled' if handed['status'] == 'global_selector_scheduled'
+              else 'global_selector_idle')
+    return {'status': status, 'global': handed['global']}
+
+
+def _scoped_precheck(root, project, policy, cfg):
+    from memvane.learning.default_enrollment import profile_kind
+    from .project_worker import setup_ready
+    flags = cfg.get('contextLearning', {})
+    if flags.get('capture') is not True or flags.get('autoCycle') is not True:
+        return {'status': 'disabled'}
+    if not setup_ready(root):
+        return {'status': 'setup_in_progress'}
+    if profile_kind(root, project, policy) == 'explicit':
+        from .general_teacher import read_weekly_quota
+        try:
+            read_weekly_quota()
+        except _shared.ResourceDeferred as exc:
+            return {'status': 'deferred_resource', 'reason': str(exc)}
+        except ValueError as exc:
+            msg = str(exc)
+            return {'status': 'deferred_quota',
+                    'reason': msg if msg in ('weekly_quota_checkpoint', 'weekly_quota_unavailable') else 'weekly_quota_unavailable'}
+    return None
+
+
 def run_training_pending(root,project):
     """Retry local training only, never teacher/observation or enrollment."""
     from memvane.settings import api as config
@@ -308,25 +344,14 @@ def run_training_pending(root,project):
     policy=_shared._policy(root)
     if policy.get('_runtime_authorization_v2') is not True:return {'status':'disabled'}
     from memvane.learning import project_learning_setup
-    from memvane.learning.default_enrollment import profile_kind
     if project_learning_setup.synthetic_local_only(root,project,policy):
         budget=project_learning_setup.synthetic_budget_status(root,project,policy)
         if budget['status']!='ready':return budget
     from . import project_scope
     if project_scope.present(root):
-        from .project_worker import setup_ready
-        flags=cfg.get('contextLearning',{})
-        if flags.get('capture') is not True or flags.get('autoCycle') is not True:
-            return {'status':'disabled'}
-        if not setup_ready(root):return {'status':'setup_in_progress'}
-        # Only an explicit profile's teacher spends the Codex weekly quota.
-        if profile_kind(root,project,policy)=='explicit':
-            from .general_teacher import read_weekly_quota
-            try:read_weekly_quota()
-            except _shared.ResourceDeferred as exc:return {'status':'deferred_resource','reason':str(exc)}
-            except ValueError as exc:
-                return {'status':'deferred_quota','reason':str(exc) if str(exc) in (
-                    'weekly_quota_checkpoint','weekly_quota_unavailable') else 'weekly_quota_unavailable'}
+        blocked = _scoped_precheck(root, project, policy, cfg)
+        if blocked is not None:
+            return blocked
     from . import learning_profile
     selected_profile=learning_profile.present(root) or cfg.get('sharedLearning',{}).get('profile')==learning_profile.SCHEMA
     profile=None
@@ -353,6 +378,9 @@ def run_training_pending(root,project):
                     return _shared._profile_apply(root,policy,profile,{'status':'already_staged_evaluated','cycle_id':intent['cycle_id']})
                 if intent['phase']=='activated':
                     candidate_apply.readable(root);candidate_apply._finish_cycle(root,intent['cycle_id'])
+            handed = _global_handoff(root, project, policy, cfg)
+            if handed is not None:
+                return handed
             if (root/_shared.DATABASE_NAME).exists():
                 # Before the staged selection: carry or close cycles of an earlier approval.
                 from .candidate_close import supersede

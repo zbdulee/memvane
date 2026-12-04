@@ -589,6 +589,8 @@ CYCLE_RESULTS = {
     'apply_deferred': ('retry', None, 'the application journal with its retry time and failures'),
     'disabled': ('waiting', None, 'nothing: capture or the cycle is off in the settings'),
     'waiting_fresh_train': ('waiting', _SCORE, 'gold cases below the training size'),
+    'global_selector_scheduled': ('waiting', None, 'gold delegated to the account-global selector 3-hour check'),
+    'global_selector_idle': ('waiting', None, 'no new gold for the account-global selector'),
     'waiting_fresh_batch': ('waiting', _SCORE, 'no new job: too few fresh gold cases'),
     'staged_waiting_quality_cohort': ('waiting', _SCORE, 'a staged cycle waiting for evaluation cases'),
     'staged_evaluated': ('waiting', _PROMOTION + ' evaluated', 'an evaluated cycle (applied by the next step when the profile applies)'),

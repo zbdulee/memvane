@@ -63,10 +63,11 @@ class PolicyDecisions(unittest.TestCase):
 
     def test_fixed_kinds_and_priority_classes(self):
         self.assertEqual(policy.KINDS, {'laya-sync': 2, 'laya-compile': 2,
-                                        'learning': 3, 'auto': 3})
+                                        'learning': 3, 'global-selector': 3, 'auto': 3})
 
     def test_validate_accepts_only_fixed_shapes(self):
         for kind, target in (('learning', '/synthetic/a'),
+                             ('global-selector', '/synthetic/a'),
                              ('auto', '/synthetic/a'),
                              ('laya-sync', '/synthetic/a'),
                              ('laya-compile', '/synthetic/a')):

@@ -349,3 +349,13 @@ hook은 teacher 전송·격리·tier·전환 모듈을 import하지 않는다. S
 상태 화면의 학습 조회는 `api.inspect_project(project_root, *, check_invariants=False)`(`project_inspection.py`)다. `invariants.project_counts`와 같은 namespace를 읽고 승격 4종 지표(`candidateTrain`·`candidateEval`·`candidateEvalNonEmpty`·`candidateEvalEmpty`)와 그 기준, `caseRows`·`caseLimit`, active 포인터와 열린 적용 journal의 pending 포인터, teacher 전환·host 상태, checkpoint별 운영 점수, 최근 후보의 평가 지표를 돌려준다. DB는 `_query_only_uri`와 `PRAGMA query_only`로 열고, 승인 파일은 기록된 그대로 읽으며(선택 route 증명은 반복하지 않는다), `@prepared` 준비 게이트를 거치지 않는다. DB·namespace를 만들거나 바꾸지 않고 예외를 던지지 않는다. artifact를 해싱하는 불변식 점검은 `check_invariants`일 때만 한다.
 
 `select_published(..., allow_admit_spawn=False)`(dry-run recall)는 추론 receipt가 없을 때 trainer의 예측 검증을 띄우지 않고 `selector_not_prepared`로 답한다.
+
+## 전역 Selector
+
+로컬 계정의 유효한 기본 등록 프로젝트(`default-teacher`·`default-local`, `synthetic`·`explicit` 제외)는 `<learning_state_base>/global-selector/`의 활성 전역 모델 하나(`active-checkpoint.json`)를 공유한다. 프로젝트별 `<live-selection>/<hash>/active-checkpoint.json`과 `shared-policy.json`(`batchMin >= 2`)은 1.x 공존과 fallback을 위해 그대로 둔다.
+
+- 구현: `context_learning/global_selector_rules.py`(순수 규칙), `context_learning/global_selector_apply.py`(로드 검증·원자적 전환·중단 복구), `context_learning/global_selector.py`(프로젝트 수집·3시간 점검·학습·읽기 전용 조회).
+- 기동과 주기: 기본 teacher가 프로젝트 DB에 gold를 적재하면 전역 학습(`global-selector` wake)으로 넘긴다. 미소비 유효 gold가 1건(`MIN_FRESH_GOLD = 1`) 이상이면 3시간(`CHECK_INTERVAL_SECONDS = 10800`) 단위로 유휴·자원 상태를 확인하고 충족 시 전역 학습을 실행한다. 새 gold가 없으면 학습하지 않고 wake도 예약하지 않는다.
+- 로드 검증과 원자적 전환: 학습 완료 직후 기여 프로젝트·사례의 유효성을 다시 확인하고(`verify_contributors`), 추론 서비스(`global_apply_prepare`·`global_apply_activate`)로 새 artifact 로드를 검증한 뒤 `global-apply.json` 저널과 함께 `active-checkpoint.json`을 원자적으로 교체한다. 중단된 전환은 `pointer_committed`에서 재개하고, 로드 실패나 교체 직전 기여 철회·프로젝트 해제 시 기존 활성 모델을 유지한다.
+- 완료 날짜와 내부 정체성: 전역 포인터는 `cycle_id`(`global-<20hex>`)와 `artifact_sha256`에 날짜를 섞지 않고 절대 완료 시각(`completed_at`, UTC ISO-8601)을 기록한다. 표시명은 `format_model_display_name(cycle_id, completed_at, tz=...)`로 로컬 시간대 날짜(`YYYY-MM-DD`)를 붙여 제공한다.
+- 경계와 조회: Recall(`select_published`)은 요청 프로젝트의 카드 후보만 전달하고 전역 활성 모델 실패 시 프로젝트 포인터와 hybrid 순위로 fallback한다. `api.inspect_project(global_only=True)`와 `api.inspect_project(project_root)`의 `globalSelector`·`pointers.global`·`pointers.effective`가 읽기 전용으로 상태를 반환한다.
