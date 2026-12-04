@@ -64,12 +64,12 @@ CI asks for one (`MEMVANE_TEST_CONCURRENCY=1`, default
 `MEMVANE_MODULE_CONCURRENCY=1`) and splits the suite by shard.
 `npm test` runs five exclusive guarded parts (`test:part1` to `test:part5`),
 each with a 1,800-second budget. `scripts/test_part.mjs <k>/<n>` runs one
-part: the Python test modules are spread over the parts by their recorded
-durations (`tests/support/durations.json`, longest first to the part with the
-smallest load). Parts 1 to 4 run only the domain runners (default file
-concurrency `3`, overridable by `MEMVANE_TEST_CONCURRENCY` and paired with
-`MEMVANE_MODULE_CONCURRENCY` within the guard budget); part 5 (`5/5`) also runs
-every other node test file and stays serial (`MEMVANE_TEST_CONCURRENCY=1` and
+part: the tier Python test modules are spread strictly across parts 1 to 4 by
+their recorded durations (`tests/support/durations.json`). Parts 1 to 4 run
+only the domain runners (default file concurrency `3`, overridable by
+`MEMVANE_TEST_CONCURRENCY` and paired with `MEMVANE_MODULE_CONCURRENCY` within
+the guard budget); part 5 (`5/5`) runs only the non-runner standalone node test
+files (zero tier Python modules) serially (`MEMVANE_TEST_CONCURRENCY=1` and
 `MEMVANE_MODULE_CONCURRENCY=1`, forced).
 `node scripts/test_part.mjs --plan` prints the recorded seconds of each part;
 a structure test keeps every part at 1,200 seconds or less. Focused checks

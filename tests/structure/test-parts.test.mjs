@@ -5,8 +5,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_SECONDS, PARTS, REST_SECONDS, TIERS, assign, parsePart, partFilter, pythonModules,
-  runnerFiles } from '../support/parts.mjs';
-import { recordedDurations, testModules } from '../support/runner.mjs';
+  runnerFiles, standaloneTestFiles } from '../support/parts.mjs';
+import { moduleName, recordedDurations, testModules } from '../support/runner.mjs';
 import { partRunConfig } from '../../scripts/test_part.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -21,12 +21,12 @@ test('a part is <k>/<n> with k inside n', () => {
   }
 });
 
-test('modules go longest first to the lightest part and the last part carries the rest', () => {
+test('modules go longest first to parts 1..n-1 and the last part carries only the rest', () => {
   const durations = { a: 50, b: 40, c: 30, d: 20 };
   const { parts, loads } = assign(['d', 'new', 'c', 'b', 'a', 'a'], durations, 3, 45);
-  // a(50) -> 1, b(40) -> 2, c(30) -> 2 (40 < 45 < 50), d(20) -> 3 (45), new(10) -> 1 (50).
-  assert.deepEqual(parts, [['a', 'new'], ['b', 'c'], ['d']]);
-  assert.deepEqual(loads, [50 + DEFAULT_SECONDS, 70, 65]);
+  // a(50) -> 1, b(40) -> 2, c(30) -> 2 (40 < 50), d(20) -> 1 (50 < 70), new(10) -> 1 (70 <= 70); part 3 holds 0 modules.
+  assert.deepEqual(parts, [['a', 'd', 'new'], ['b', 'c'], []]);
+  assert.deepEqual(loads, [70 + DEFAULT_SECONDS, 70, 45]);
   assert.deepEqual(assign(['x'], {}, 1, 7), { parts: [['x']], loads: [7 + DEFAULT_SECONDS] });
 });
 
@@ -57,11 +57,59 @@ test('every Python test module of the domain runners runs in exactly one part', 
     }
     assert.equal(seen.size, started.size, `${count} parts cover every module`);
     assert.ok([...seen.values()].every((times) => times === 1), `${count} parts: no module twice`);
+    if (count > 1) {
+      const inLast = partFilter(`${count}/${count}`, durations, ROOT);
+      const lastModules = [...started].filter(inLast);
+      assert.deepEqual(lastModules, [], `${count} parts: last part runs no tier Python module`);
+    }
   }
   // Without a part every module runs; a module outside the tier directories runs in the last part.
   assert.ok(partFilter(undefined, durations, ROOT)('anything'));
   assert.ok(partFilter(`${PARTS}/${PARTS}`, durations, ROOT)('memvane/x/tests/other/test_y.py'));
   assert.ok(!partFilter(`1/${PARTS}`, durations, ROOT)('memvane/x/tests/other/test_y.py'));
+});
+
+test('standalone JS/e2e/model tests remain in part 5 and duplicate no tier Python runner module', () => {
+  const standalone = standaloneTestFiles(ROOT);
+  const standaloneSet = new Set(standalone);
+  for (const required of [
+    'memvane/provider/tests/laya-qmd-chunking.test.mjs',
+    'memvane/resident/tests/resident-model-smoke.test.mjs',
+    'memvane/resident/tests/resident-smoke-fixture.test.mjs',
+    'tests/e2e/checkout-cache.test.mjs',
+    'tests/e2e/handoff-four-processes.test.mjs',
+    'tests/e2e/onboarding-fixture.test.mjs',
+    'tests/e2e/onboarding-real.test.mjs',
+    'tests/e2e/query-skill.test.mjs',
+    'tests/e2e/reattest-hook.test.mjs',
+    'tests/e2e/recall-e2e.test.mjs',
+    'tests/e2e/run-hook-unselected-project.test.mjs',
+    'tests/e2e/update-skill.test.mjs',
+    'tests/e2e/wiki-db-provenance.test.mjs',
+    'tests/e2e/wiki-pipeline-e2e.test.mjs',
+    'tests/structure/static.test.mjs',
+    'tests/structure/test-parts.test.mjs',
+    'tests/support/support.test.mjs',
+  ]) {
+    assert.ok(standaloneSet.has(required), `missing standalone test ${required}`);
+  }
+  const tierModules = pythonModules(ROOT);
+  const tierDotted = new Set(tierModules.map(moduleName));
+  const tierFiles = new Set(tierModules);
+  const duplicates = [];
+  for (const file of standalone) {
+    const source = readFileSync(join(ROOT, file), 'utf8');
+    if (!/\bunittest\b/.test(source)) continue;
+    for (const dotted of tierDotted) {
+      if (source.includes(dotted)) duplicates.push(`${file} -> ${dotted}`);
+    }
+    const discover = /'-s',\s*'([^']+)'[\s\S]*?'-p',\s*'(test_[^']+\.py)'/.exec(source);
+    if (discover) {
+      const candidate = `${discover[1].replace(/\/$/, '')}/${discover[2]}`;
+      if (tierFiles.has(candidate)) duplicates.push(`${file} -> ${candidate}`);
+    }
+  }
+  assert.deepEqual(duplicates, []);
 });
 
 test('the recorded durations keep every part of npm test under its target', () => {
