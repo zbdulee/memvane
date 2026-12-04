@@ -7,11 +7,11 @@
 
 - store·journal DDL, application id와 `user_version`.
 - route·ledger·build·attestation JSON의 키 집합과 schema id.
-- 프로젝트 settings 허용 키: `name`(필수), `skipPaths`, `diagnostics`, `contextLearning`, `sharedLearning`. `contextLearning`: `capture`(bool), `autoCycle`(bool). `sharedLearning`: `enabled`(bool), `root`(절대 경로 문자열), `profile`(`qmd-local-learning-profile-v1`만), `autoApply`(bool). 학습 블록 모양이 틀리면 capture·autoCycle·shared를 끄고, 그 밖의 키가 하나라도 있으면 설정 전체를 빈 설정으로 본다.
+- 프로젝트 settings 허용 키: `name`(필수), `skipPaths`, `diagnostics`, `contextLearning`, `sharedLearning`. `contextLearning`: `capture`(bool), `autoCycle`(bool). `sharedLearning`: `enabled`(bool), `root`(절대 경로 문자열), `profile`(`qmd-local-learning-profile-v1`만), `autoApply`(bool), `globalSelector`(bool). 학습 블록 모양이 틀리면 capture·autoCycle·shared를 끄고, 그 밖의 키가 하나라도 있으면 설정 전체를 빈 설정으로 본다.
 - plan `scopeId`: 배열(`"fresh-wiki-only"`, 프로젝트 경로, 프로젝트 `st_ino`, settings 파일 sha256)의 compact JSON을 sha256한 값의 앞 32 hex. `st_dev`는 넣지 않는다(APFS는 부팅마다 장치 번호를 바꿀 수 있다). 재실행한 plan과 prepare가 기록된 `scopeId`와 같은 값을 내야 한다.
 - initial build 기록 `build.json`(`memvane-initial-build-v1`)과 프로젝트 포인터 `<state base>/initial-builds/<프로젝트 루트 SHA-256 앞 32 hex>.json` 및 그 보관본 `retired-build-pointer.json`(`memvane-initial-build-pointer-v1`, 키 `schema`·`projectRoot`·`stateRoot`·`installId`).
 - sync owner·`sync.lock`·wiki mutation lock 및 socket의 이름과 위치. 설치별 socket은 `<state base>/run/<설치 id의 SHA-256 앞 16 hex>.sock`이다.
-- wake kind 집합(`laya-sync`·`laya-compile`·`learning`·`auto`)과 target 모양(절대 경로), `recipe_id`·`profile_id` 입력. 1.x 호스트는 모르는 kind의 행을 남겨 두고, 출시 전 빌드가 남긴 `index`·`update`·`cleanup` 행만 `retired_kind` 사유로 지운다.
+- wake kind 집합(`laya-sync`·`laya-compile`·`learning`·`global-selector`·`auto`)과 target 모양(절대 경로), `recipe_id`·`profile_id` 입력. 1.x 호스트는 모르는 kind의 행을 남겨 두고, 출시 전 빌드가 남긴 `index`·`update`·`cleanup` 행만 `retired_kind` 사유로 지운다.
 - vector recipe의 chunker 입력(`laya_qmd_chunking.mjs` 바이트와 `CHUNK_RULES`).
 - 모듈 이름에서 `laya_` 접두를 제거하는 규칙의 예외로, 보호 파일·attestation에 기록된 `laya_local_embed_worker.mjs`와 vector recipe에 묶인 `laya_qmd_chunking.mjs`는 파일 이름을 유지한다.
 - 사용자당 resident `service/`의 `service.lock`·`control.sock`·`successor.lock`·`service.pid.json`, protocol `1`, worker socket `w-<24 hex>.sock`.
@@ -45,6 +45,8 @@
 현 worker는 이전 worker가 다른 유효한 포인터나 영수증을 먼저 커밋하면 남은 의도만 제거한다.
 아직 적용하지 않은 평가 모델의 명시적 전환은 기존 후보 적용 저널에 선택적 `manual: true`를 기록한다.
 이전 1.x resident는 수동 점수 조건을 이해하지 못해 커밋 전의 해당 적용을 거절한다.
+
+계정 전역 Selector는 `<learning_state_base>/global-selector/`에 활성 포인터(`active-checkpoint.json`), 적용 저널(`global-apply.json`·`global-applications/`), 일정(`global-schedule.json`), 이력·소비 원장(`global-selector.sqlite3`)을 기록한다. 1.x 프로젝트별 `<live-selection>/<hash>/active-checkpoint.json`과 `stateFormat` 2·`reader-lifetime.lock` 계약은 유지하며, 이전 1.x 호스트는 `global-selector` wake 행을 보존한다.
 
 로컬 대시보드의 `preferences.json`은 `memvane-ui-preferences-v1` 필드 집합을 유지한다.
 코멘트 opt-in은 별도의 `feedback-preferences.json`에 저장하고 파일이 없으면 OFF다.

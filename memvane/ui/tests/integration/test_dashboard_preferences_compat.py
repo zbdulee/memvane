@@ -6,13 +6,15 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 from unittest import mock
 
 from memvane.ui import platform_io, preferences
 from memvane.ui.tests.tagged_bundles import old_bundle
 from tests.support.case import FixtureCase, scaled, wait_until
 
-TAGS = ('v1.1.8', 'v1.1.9', 'v1.1.10')
+TAGS = ('v1.1.9', 'v1.1.10', 'v1.1.11')
+LOCKED_TAGS = frozenset(('v1.1.11',))
 PAUSED_WRITER = """
 from pathlib import Path
 import sys
@@ -72,9 +74,21 @@ class DashboardPreferencesCompat(FixtureCase):
                                       cwd=bundle, env=self.child_env(), stdin=subprocess.PIPE, text=True) as old:
                     try:
                         wait_until(ready.is_file)
-                        preferences.update({'feedbackCommentsEnabled': True}, self.home)
-                        self.assertEqual(path.read_bytes(), before)
-                        old.communicate('continue\n', timeout=scaled(20))
+                        if tag in LOCKED_TAGS:
+                            errors = []
+                            worker = threading.Thread(
+                                target=lambda: errors.append(preferences.update({'feedbackCommentsEnabled': True}, self.home)),
+                            )
+                            worker.start()
+                            self.assertEqual(path.read_bytes(), before)
+                            old.communicate('continue\n', timeout=scaled(20))
+                            worker.join(timeout=scaled(20))
+                            self.assertFalse(worker.is_alive())
+                            self.assertEqual(len(errors), 1)
+                        else:
+                            preferences.update({'feedbackCommentsEnabled': True}, self.home)
+                            self.assertEqual(path.read_bytes(), before)
+                            old.communicate('continue\n', timeout=scaled(20))
                         self.assertEqual(old.returncode, 0)
                     finally:
                         if old.poll() is None:
