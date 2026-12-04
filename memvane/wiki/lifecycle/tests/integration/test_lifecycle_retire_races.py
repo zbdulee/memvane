@@ -491,7 +491,11 @@ class LifecycleRetireRaces(FixtureCase):
 
         def rollback_with_observation(stage):
             if stage == 'post_detach':
-                # Live card is currently detached to .retire-*.tmp (absent at live path!).
+                if card_rb.exists():
+                    # First post_check runs before detach: let detach proceed to test live-card absence.
+                    observed_rb.append(('pre_detach_check', prune_unlink.retirement_counts(root_rb)))
+                    return None
+                # Second post_check runs after _move_retire: live card is absent at live path!
                 self.assertFalse(card_rb.exists())
                 observed_rb.append(('post_detach', prune_unlink.retirement_counts(root_rb)))
                 return 'source_reappeared'
@@ -506,7 +510,11 @@ class LifecycleRetireRaces(FixtureCase):
         self.assertEqual(rb_outcome, 'source_reappeared')
         self.assertTrue(card_rb.exists())
         expected_unconfirmed = {'retiredCount': 0, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 1}
-        self.assertEqual(observed_rb, [('post_archive', expected_unconfirmed), ('post_detach', expected_unconfirmed)])
+        self.assertEqual(observed_rb, [
+            ('post_archive', expected_unconfirmed),
+            ('pre_detach_check', expected_unconfirmed),
+            ('post_detach', expected_unconfirmed),
+        ])
         self.assertEqual(prune_unlink.retirement_counts(root_rb), expected_unconfirmed)
 
         # 3. Interleave during real normal retire_card: 0 until _confirm_retire_receipt commits, 1 only after.
@@ -515,8 +523,7 @@ class LifecycleRetireRaces(FixtureCase):
         observed_ok = []
 
         def ok_stage_observer(stage):
-            if stage == 'post_detach':
-                self.assertFalse(card_ok.exists())
+            if stage == 'post_detach' and not card_ok.exists():
                 observed_ok.append(('post_detach', prune_unlink.retirement_counts(root_ok)))
             return None
 

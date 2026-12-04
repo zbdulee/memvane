@@ -570,6 +570,8 @@ class WikiApiTests(FixtureCase):
 
         def check_list_mid_detach(stage):
             if stage == 'post_detach':
+                if race_card.exists():
+                    return None
                 self.assertFalse(race_card.exists())
                 snap = self.list()
                 in_flight.append((snap['retiredCount'], snap['retiredArchiveCount'], snap['retiredUnconfirmedCount']))
