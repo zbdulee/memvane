@@ -741,17 +741,13 @@ def enqueue_manual_recompile(root: Path, config: dict, target_rel: str, *, appro
 # -- read-only views for the dashboard / CLI ---------------------------------------------------
 # Shown, never judged: no generation, deletion or resume decision reads these. State table
 # (zero paid calls, zero files created, ledger bytes unchanged):
-#
 # | ledger / project                                     | latest_verify_outcomes                  | v1_pending_verify_count |
 # |------------------------------------------------------|-----------------------------------------|-------------------------|
 # | no ``.memvane`` directory, no database               | {}, no file created                     | 0                       |
 # | foreign file where the database belongs              | {}                                      | 0                       |
 # | database, no rows                                    | {}                                      | 0                       |
-# | verify row queued, no log row                        | verdict/result None, jobState queued    | -                       |
-# | verify log row, no job row                           | log fields, jobState None               | -                       |
-# | two log rows / two job rows of a target              | the newest of each                      | -                       |
-# | 1.x ``verify-queue.jsonl`` while a 1.x cutover waits | (not consulted)                         | its non-empty lines     |
-# | the same project after the cutover                   | (not consulted)                         | 0                       |
+# | verify row queued / log row / two rows of a target   | newest of each (absent fields -> None)  | -                       |
+# | 1.x ``verify-queue.jsonl`` while cutover waits/after | (not consulted)                         | non-empty lines / 0     |
 # | queue file a symlink, not a regular file, or absent  | (not consulted)                         | 0                       |
 def latest_verify_outcomes(project_root) -> dict:
     """Read-only ``{target_path: outcome}`` of each card's newest ``verify_log`` row and verify job.
