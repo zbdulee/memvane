@@ -99,7 +99,7 @@ class LifecycleRestartRecovery(FixtureCase):
 
             with mock.patch.object(lifecycle, 'run_lifecycle',
                                    side_effect=OSError('simulated stop before census')):
-                runtime.runtime_main(['drain'], execute=execute_wake)
+                runtime.drain(queue, execute=execute_wake, ready=lambda: True)
 
             # Request was NOT lost: still pending, idle is False, wake row retained with backoff!
             self.assertTrue(workspace.claim_lifecycle(root, pending=True))
@@ -112,7 +112,7 @@ class LifecycleRestartRecovery(FixtureCase):
             # Pass 2: resident timer/restart pulls due wake automatically (ZERO new user trigger).
             self.assertTrue(queue.pull_first('laya-compile', str(root)))
             with mock.patch.object(workspace, 'request_sync', return_value=True):
-                runtime.runtime_main(['drain'], execute=execute_wake)
+                runtime.drain(queue, execute=execute_wake, ready=lambda: True)
 
             # Request completed & ACKed, card retired, wake ACKed, ZERO further wakes.
             self.assertFalse(cards[0].exists())

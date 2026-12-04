@@ -361,10 +361,12 @@ class VerifyRepairRegressions(ReviewReload):
         self.compile_card('gamma', 'Gamma created disabled then invalid verdict.')
         self.config = expanded(self.project, compile={'semanticDedup': {'enabled': False}})
         bad = self.fake({'verdict': 'pass', 'claims': [], 'reasons': []})
-        self.assertEqual(self.reload()['queued'], 1)
+        self.assertEqual(
+            worker.reload_unreviewed_cards(self.root, self.config, selected_route=selected_route)['queued'], 1)
         self.run_verify()
         self.assertEqual(len(bad.calls), 1)
-        self.assertEqual(self.reload()['queued'], 0)
+        self.assertEqual(
+            worker.reload_unreviewed_cards(self.root, self.config, selected_route=selected_route)['queued'], 0)
         # Source change creates a new revision that verifies normally.
         self.compile_card('gamma', 'Gamma source updated.')
         good = self.fake(PASS)
