@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import time
 
+from memvane.wiki.pipeline.review_reload import (_canonical_revisions, _generation_entry,
+                                                 proof_digest_of)
 from memvane.wiki.pipeline.types import (CARD_IMAGE_KIND, DEDUP_STATES, SUPPRESSION_KINDS,
                                          UNOWNED_CARD_KIND, VERIFY_VERDICT_KIND, PipelineError)
 
@@ -99,6 +101,60 @@ def remember_card_image(cur, image: tuple[str, int | None], publish, now: int) -
     )
 
 
+def _unpack_v1_review(item: dict) -> tuple[dict, bytes | None, str | None]:
+    if isinstance(item, dict) and item.get('_v1Import') is True:
+        return item['payload'], item.get('pendingBlob'), item.get('reason')
+    return item, None, None
+
+
+def _v1_review_already_tracked(cur, payload: dict, *, check_settled: bool) -> bool:
+    target = payload['targetPath']
+    if cur.execute("SELECT 1 FROM verify_jobs WHERE target_path = ? AND state IN ('queued', 'claimed', 'deferred')",
+                   (target,)).fetchone():
+        return True
+    if not check_settled:
+        return False
+    kind = payload.get('kind', 'review')
+    sha = payload.get('expectedTargetHash')
+    wanted = _canonical_revisions(payload.get('sourceRevisions'))
+    if kind == 'review':
+        proof = proof_digest_of(sha, payload.get('sourceRevisions'))
+        if proof and cur.execute(
+                'SELECT 1 FROM suppressions WHERE kind = ? AND key = ? AND body_hash = ? LIMIT 1',
+                (VERIFY_VERDICT_KIND, target, proof)).fetchone():
+            return True
+    for row in cur.execute("SELECT payload_json FROM verify_jobs WHERE target_path = ? AND state IN ('done', 'dropped')",
+                           (target,)):
+        try:
+            existing = json.loads(row['payload_json'])
+        except ValueError:
+            continue
+        if (isinstance(existing, dict) and existing.get('kind', 'review') == kind
+                and existing.get('expectedTargetHash') == sha):
+            existing_revs = _canonical_revisions(existing.get('sourceRevisions'))
+            if wanted is None or existing_revs is None or existing_revs == wanted:
+                return True
+    return False
+
+
+def _upsert_v1_suppression(cur, kind: str, item: dict, now: int, *, insert_only: bool) -> int:
+    if insert_only:
+        cur.execute(
+            'INSERT OR IGNORE INTO suppressions(kind, key, body_hash, payload_json, updated_ns) '
+            'VALUES(?, ?, ?, ?, ?)',
+            (kind, item['key'], item['bodyHash'], _dumps(item['row']), now),
+        )
+        return cur.rowcount
+    cur.execute(
+        'INSERT INTO suppressions(kind, key, body_hash, payload_json, updated_ns) '
+        'VALUES(?, ?, ?, ?, ?) ON CONFLICT(kind, key) DO UPDATE SET '
+        'body_hash = excluded.body_hash, payload_json = excluded.payload_json, '
+        'updated_ns = excluded.updated_ns',
+        (kind, item['key'], item['bodyHash'], _dumps(item['row']), now),
+    )
+    return 1
+
+
 class DecisionLedgerMixin:
     def release_card_image_matches(self, target, inode, digest, *, require_creation=False) -> bool | None:
         return _release_card_image(self._conn, target, inode, digest, require_creation=require_creation)
@@ -126,41 +182,35 @@ class DecisionLedgerMixin:
 
         ``manifest`` items are ``(origin_key, row)``; a repeated origin key is ignored, so a
         rerun after a crash before the commit imports the same rows exactly once.
-        ``reviews`` are ``kind: review`` verify payloads queued with the marker; a target
-        that already has an open row keeps that row instead. ``verdicts`` are proof-bound
-        1.x terminal verdicts imported into ``verify_verdict`` suppressions. ``extra_markers``
-        are set in the same transaction.
+        ``reviews`` are unfinished 1.x verify rows (``kind: review`` or ``kind: replace``
+        with ``pendingBlob``) queued with the marker; a target that already has an open row
+        keeps that row instead. When ``marker`` is already present (e.g. a restart with
+        leftover 1.x files still on disk), missing manifest/review/verdict items are
+        reconciled idempotently without duplicating open or settled work.
         """
         counts = {'generations': 0, 'verifySuppressions': 0, 'dedupSuppressions': 0,
                   'reviews': 0, 'verdicts': 0}
         now = time.time_ns()
         with self._write_tx() as cur:
-            if cur.execute('SELECT 1 FROM pipeline_meta WHERE key = ?', (marker,)).fetchone():
-                return {**counts, 'alreadyMigrated': True}
+            already = cur.execute('SELECT 1 FROM pipeline_meta WHERE key = ?', (marker,)).fetchone() is not None
             for origin_key, row in manifest:
                 counts['generations'] += insert_generation(cur, row, origin_key, now)
-            for index, payload in enumerate(reviews):
-                if cur.execute("SELECT 1 FROM verify_jobs WHERE target_path = ? AND state IN ('queued', 'claimed')",
-                               (payload['targetPath'],)).fetchone():
+            for index, item in enumerate(reviews):
+                payload, pending_blob, reason = _unpack_v1_review(item)
+                if _v1_review_already_tracked(cur, payload, check_settled=already):
                     continue
-                self._insert_job(cur, 'verify', payload, now + index)
+                self._insert_job(cur, 'verify', payload, now + index, pending_blob=pending_blob, reason=reason)
                 counts['reviews'] += 1
             for kind, rows, counter in (('verify', verify_skips, 'verifySuppressions'),
                                         ('dedup', dedup_skips, 'dedupSuppressions'),
                                         (VERIFY_VERDICT_KIND, verdicts, 'verdicts')):
                 for item in rows:
-                    cur.execute(
-                        'INSERT INTO suppressions(kind, key, body_hash, payload_json, updated_ns) '
-                        'VALUES(?, ?, ?, ?, ?) ON CONFLICT(kind, key) DO UPDATE SET '
-                        'body_hash = excluded.body_hash, payload_json = excluded.payload_json, '
-                        'updated_ns = excluded.updated_ns',
-                        (kind, item['key'], item['bodyHash'], _dumps(item['row']), now),
-                    )
-                    counts[counter] += 1
+                    counts[counter] += _upsert_v1_suppression(cur, kind, item, now, insert_only=already)
             stamp = str(time.time())
-            for key in (marker, *extra_markers):
+            markers = extra_markers if already else (marker, *extra_markers)
+            for key in markers:
                 cur.execute('INSERT OR IGNORE INTO pipeline_meta(key, value) VALUES(?, ?)', (key, stamp))
-        return {**counts, 'alreadyMigrated': False}
+        return {**counts, 'alreadyMigrated': already}
 
     def append_generation(self, row: dict, *, origin_key: str | None = None) -> int | None:
         """Append one generated-card history row; a repeated ``origin_key`` is ignored."""
@@ -200,19 +250,10 @@ class DecisionLedgerMixin:
 
     def generation_records(self) -> list[dict]:
         rows = self._conn.execute(
-            'SELECT target_path, source_hash, action, origin_key, created_ns '
+            'SELECT target_path, source_hash, action, origin_key, created_ns, row_json '
             'FROM card_generations ORDER BY id'
         ).fetchall()
-        return [
-            {
-                'targetPath': r['target_path'],
-                'sourceHash': r['source_hash'],
-                'action': r['action'],
-                'originKey': r['origin_key'],
-                'createdNs': r['created_ns'],
-            }
-            for r in rows
-        ]
+        return [_generation_entry(r) for r in rows]
 
     def set_suppression(self, kind: str, key: str, body_hash: str, payload: dict) -> None:
         """The last recorded body hash per (kind, key) wins, as in the 1.x append-only files."""

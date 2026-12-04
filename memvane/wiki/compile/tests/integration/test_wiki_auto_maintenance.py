@@ -172,19 +172,37 @@ class AutoWikiMaintenanceTests(FixtureCase):
         }
         self.assertEqual(convert(ctx_unproven), [])
 
-        # Matching manifest sourceHash at/before log timestamp -> imported with proof digest.
-        text = (self.wiki / 'concepts/a.md').read_text(encoding='utf-8')
+        # Matching manifest sourceHash alone (no cardSha256/jobKind/sourceRevisionsDigest)
+        # preserves paid-possible history as legacy_history_unverified, never a confirmed verdict.
+        card_bytes = (self.wiki / 'concepts/a.md').read_bytes()
+        text = card_bytes.decode('utf-8')
         from memvane.wiki.verify.review_queue import _machine_generated
-        _, source_hash = _machine_generated(text)
-        ctx_proven = {
+        revisions, source_hash = _machine_generated(text)
+        ctx_ambiguous = {
             **ctx_unproven,
             'manifest': [{'ts': '2026-07-04T00:00:05Z', 'targetPath': '.memvane/wiki/concepts/a.md',
                           'sourceHash': source_hash}],
+        }
+        ambiguous = convert(ctx_ambiguous)
+        self.assertEqual(len(ambiguous), 1)
+        self.assertIsNone(ambiguous[0]['row']['verdict'])
+        self.assertEqual(ambiguous[0]['row']['result'], 'legacy_history_unverified')
+        self.assertEqual(ambiguous[0]['row']['origin'], 'v1_log_unproved')
+
+        # Explicit jobKind='review' + full cardSha256 + canonical sourceRevisionsDigest -> confirmed verdict.
+        card_sha = hashlib.sha256(card_bytes).hexdigest()
+        rev_digest = verdict_proof.revisions_digest(revisions)
+        ctx_proven = {
+            **ctx_ambiguous,
+            'logs': [{'ts': '2026-07-04T00:00:10Z', 'targetPath': '.memvane/wiki/concepts/a.md',
+                      'verdict': 'fail', 'result': 'kept', 'engine': 'claude',
+                      'jobKind': 'review', 'cardSha256': card_sha, 'sourceRevisionsDigest': rev_digest}],
         }
         imported = convert(ctx_proven)
         self.assertEqual(len(imported), 1)
         self.assertEqual(imported[0]['key'], '.memvane/wiki/concepts/a.md')
         self.assertEqual(imported[0]['row']['verdict'], 'fail')
+        self.assertEqual(imported[0]['row']['origin'], 'v1_log')
 
     # -- 3. Unverifiable card auto-retirement vs regeneration vs human preservation --------------
 

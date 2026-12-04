@@ -41,14 +41,15 @@ def _columns(queue: str, payload: dict) -> tuple[list[str], list[object]]:
 
 
 class JobQueueMixin:
-    def _insert_job(self, cur, queue: str, payload: dict, created_ns: int, *, pending_blob=None) -> str:
+    def _insert_job(self, cur, queue: str, payload: dict, created_ns: int, *, pending_blob=None,
+                    reason: str | None = None) -> str:
         names, values = _columns(queue, payload)
         job_id = uuid.uuid4().hex
         extra = ['pending_blob'] if queue == 'verify' else []
         cur.execute(
-            f'INSERT INTO {_table(queue)}(job_id, {", ".join(names + extra)}, payload_json, state, '
-            f'created_ns, updated_ns) VALUES(?, {", ".join("?" for _ in names + extra)}, ?, ?, ?, ?)',
-            (job_id, *values, *([pending_blob] if extra else []), _dumps(payload), 'queued',
+            f'INSERT INTO {_table(queue)}(job_id, {", ".join(names + extra)}, payload_json, state, reason, '
+            f'created_ns, updated_ns) VALUES(?, {", ".join("?" for _ in names + extra)}, ?, ?, ?, ?, ?)',
+            (job_id, *values, *([pending_blob] if extra else []), _dumps(payload), 'queued', reason,
              created_ns, created_ns),
         )
         return job_id

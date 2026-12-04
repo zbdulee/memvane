@@ -8,6 +8,7 @@ image; the visible card stays until the verifier publishes the reviewed one.
 from __future__ import annotations
 
 from contextlib import nullcontext
+import errno
 import hashlib
 import json
 import os
@@ -56,13 +57,34 @@ def enqueue_review(root: Path, job: dict, image: bytes | None = None, *,
         return False
 
 
+def _first_card_generation(manifest: dict, job: dict, image: bytes, *, review: bool) -> dict:
+    """Attach exact revision/review-state proof to the first-card publish generation row."""
+    from memvane.wiki.verify.verdict_proof import revisions_digest
+    card_sha = hashlib.sha256(image).hexdigest()
+    rev_digest = revisions_digest(job.get('sourceRevisions'))
+    if review:
+        review_state = 'queued'
+    elif manifest.get('status') == 'generated' or (
+            manifest.get('status') is None and _machine_generated(image.decode('utf-8', 'ignore')) is not None):
+        review_state = 'unreviewed_disabled'
+    else:
+        review_state = None
+    out = {**manifest, 'cardSha256': card_sha}
+    if rev_digest is not None:
+        out['sourceRevisionsDigest'] = rev_digest
+    if review_state is not None:
+        out['reviewState'] = review_state
+    return out
+
+
 def publish_first_card(root: Path, wiki_root: Path, job: dict, image: bytes, *, review: bool,
                        manifest: dict) -> bool:
     """Queue the review row, then expose the generated card with one no-replace rename.
 
     The caller holds the card and mutation locks. A row left without its card is
     closed as ``card_missing`` by the verifier; the compile job is retried. The
-    ``manifest`` history row lands in ``card_generations`` with the publish.
+    ``manifest`` history row (enriched with exact ``cardSha256``, ``sourceRevisionsDigest``
+    and ``reviewState``) lands in ``card_generations`` atomically with the publish.
     """
     from memvane.wiki.card.api import unresolved_pending_refreshes_strict
     from memvane.wiki.pipeline import api as pipeline
@@ -71,11 +93,12 @@ def publish_first_card(root: Path, wiki_root: Path, job: dict, image: bytes, *, 
         return False
     if review and not enqueue_review(root, job):
         return False
+    generation = _first_card_generation(manifest, job, image, review=review) if isinstance(manifest, dict) else manifest
     try:
         wiki = Path(wiki_root).resolve()
         outcome = pipeline.publish_card(root, wiki, target.resolve().relative_to(wiki), image,
                                         expected_target_sha=None, lock_context=nullcontext,
-                                        generation=manifest)
+                                        generation=generation)
     except (OSError, ValueError, sqlite3.Error):
         return False
     return outcome.state == 'published'
@@ -219,38 +242,119 @@ def _skip_paths_of(config: dict, selected_route=None) -> list[str]:
     return [item for item in found or () if isinstance(item, str) and item]
 
 
+def _unavailable_reason_fn(config: dict):
+    """Return ``None`` when the verifier CLI is currently callable, else a durable hold reason."""
+    from memvane.wiki.verify.wiki_verify_worker import plan_verify_attempts, verify_cfg_of
+    compile_cfg = config.get('compile') if isinstance(config.get('compile'), dict) else {}
+    vcfg = verify_cfg_of(compile_cfg)
+    if not vcfg.get('enabled', True):
+        return lambda _engine: 'verify_disabled'
+    cli = _verify_cli()
+
+    def check(engine) -> str | None:
+        producing = engine if isinstance(engine, str) else ''
+        if cli == 'host' and (not producing or producing == settings_types.UNKNOWN_ENGINE):
+            return 'producing_engine_unavailable'
+        attempts, _, empty_reason = plan_verify_attempts(compile_cfg, vcfg, producing, cli=cli)
+        return None if attempts else (empty_reason or 'producing_engine_unavailable')
+
+    return check
+
+
+def _pending_card_at(root: Path, wiki: Path, target_rel: str, pending_rel) -> tuple[bytes, str] | None:
+    """Safely read a 1.x hidden ``.<card>.pending-<hash>`` replacement image beside ``target_rel``."""
+    if not isinstance(pending_rel, str) or not pending_rel or '\\' in pending_rel or pending_rel.startswith('/'):
+        return None
+    rel_path = Path(pending_rel)
+    if rel_path.as_posix() != pending_rel or '..' in rel_path.parts:
+        return None
+    root_resolved = Path(root).resolve()
+    live = root_resolved / target_rel
+    pending = root_resolved / rel_path
+    if pending.parent != live.parent or not pending.name.startswith('.' + live.name + '.pending-'):
+        return None
+    try:
+        if pending.is_symlink() or pending.parent.resolve() != pending.parent or not pending.parent.is_relative_to(wiki):
+            return None
+        fd = os.open(pending, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return None
+        raise
+    with os.fdopen(fd, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        data = stream.read()
+    try:
+        return data, data.decode('utf-8')
+    except UnicodeDecodeError:
+        return None
+
+
+def _convert_v1_replace(root: Path, wiki: Path, config: dict, row: dict, reason_for) -> dict | None:
+    target = row.get('targetPath')
+    expected = row.get('expectedTargetHash')
+    if not isinstance(target, str) or not isinstance(expected, str) or len(expected) != 64:
+        return None
+    live_card = _card_at(root, wiki, target)
+    if live_card is None or hashlib.sha256(live_card[0]).hexdigest() != expected:
+        return None
+    pending = _pending_card_at(root, wiki, target, row.get('pendingPath'))
+    if pending is None:
+        return None
+    pending_data, pending_text = pending
+    if not candidate_matches_job(pending_text, row) or not _fresh(root, config, job_revisions(row)):
+        return None
+    payload = {k: v for k, v in row.items() if k != 'pendingPath'}
+    payload['kind'] = 'replace'
+    payload['expectedTargetHash'] = expected
+    return {'_v1Import': True, 'payload': payload, 'pendingBlob': pending_data, 'reason': reason_for(row.get('engine'))}
+
+
+def _convert_v1_review(root: Path, wiki: Path, config: dict, row: dict, reason_for) -> dict | None:
+    target = row.get('targetPath')
+    card = _card_at(root, wiki, target)
+    if card is None:
+        return None
+    data, text = card
+    sha = hashlib.sha256(data).hexdigest()
+    if (row.get('expectedTargetHash') not in (None, sha) or _machine_generated(text) is None
+            or not candidate_matches_job(text, row) or not _fresh(root, config, job_revisions(row))):
+        return None
+    payload = {**row, 'kind': 'review', 'expectedTargetHash': sha}
+    return {'_v1Import': True, 'payload': payload, 'pendingBlob': None, 'reason': reason_for(row.get('engine'))}
+
+
 def v1_reviews(root: Path, config: dict):
     """The cutover filter (``pipeline.migrate_from_v1(reviews=...)``) for unfinished 1.x rows.
 
-    A row comes across as one ``kind: review`` payload when it names a first card (a
-    replacement's ``pendingPath`` image is discarded with the hidden wiki files), that card
-    is a machine-owned ``generated`` card whose managed block and ``sourceRevisions`` are the
-    row's, its bytes equal the row's ``expectedTargetHash`` when the row has one, its source
-    is fresh (a stale card waits for its refresh), and the verifier can call the row's engine
-    (an unresolvable engine would keep the row queued every pass). Rows come oldest first
-    (``pipeline.migrate.v1_review_rows``); the newest row of a target that matches its card
-    wins, and a row that does not match never hides an older one that does.
+    Preserves both first-card ``review`` rows and valid ``pendingPath`` replacement rows
+    (carrying the pending replacement image into ``verify_jobs.pending_blob``). Transient
+    engine or settings unavailability NEVER discards a valid unfinished row: it is imported
+    durably into ``verify_jobs`` with its hold ``reason`` so verification resumes once the
+    engine/settings recover. Rows come oldest first (``pipeline.migrate.v1_review_rows``);
+    the newest row of a target that matches its card/pending image wins, and a row that does
+    not match never hides an older one that does.
     """
     root = Path(root)
     wiki = _wiki_dir(root, config)
-    resolvable = _resolvable(config)
+    reason_for = _unavailable_reason_fn(config)
 
     def convert(rows: list[dict]) -> list[dict]:
         payloads, seen = [], set()
         for row in reversed(rows):
             target = row.get('targetPath')
-            if target in seen or 'pendingPath' in row or not resolvable(row.get('engine')):
+            if not isinstance(target, str) or target in seen:
                 continue
-            card = _card_at(root, wiki, target)
-            if card is None:
-                continue
-            data, text = card
-            sha = hashlib.sha256(data).hexdigest()
-            if (row.get('expectedTargetHash') not in (None, sha) or _machine_generated(text) is None
-                    or not candidate_matches_job(text, row) or not _fresh(root, config, job_revisions(row))):
+            item = (_convert_v1_replace(root, wiki, config, row, reason_for)
+                    if 'pendingPath' in row
+                    else _convert_v1_review(root, wiki, config, row, reason_for))
+            if item is None:
                 continue
             seen.add(target)
-            payloads.append({**row, 'kind': 'review', 'expectedTargetHash': sha})
+            payloads.append(item)
         return payloads[::-1]
     return convert
 

@@ -289,24 +289,48 @@ def base_record(job: dict) -> dict:
 
 def _save_review_verdict(root: Path, job: dict, card_sha: str | None, *, verdict: str | None,
                          result: str, reasons: list[str] | None = None,
-                         engine: str | None = None, ts: str | None = None) -> None:
+                         engine: str | None = None, ts: str | None = None,
+                         pending_publish: bool = False, publish_held: str | None = None,
+                         recorded: dict | None = None, store=None) -> bool:
     """Persist a proof-bound terminal verdict for ``kind: review`` (never ``replace``)."""
     if job.get('kind') == 'replace' or not isinstance(card_sha, str) or len(card_sha) != 64:
-        return
+        return False
     from memvane.wiki.verify.verdict_proof import record_terminal_verdict
-    # 3번 기준: 실패하면 30일 보존 기간 안에서는 terminal verify_jobs 행이 방어하고,
-    # 이 억제는 보존 정리 이후와 대시보드 표시의 영속 증명이다.
-    record_terminal_verdict(
+    # 3번 기준: 실패하면 30일 보존 기간 안에서는 terminal/stale verify_jobs 행의 _verdict가 방어하고,
+    # 이 억제는 보존 정리 이후·원문 복원·대시보드 표시의 영속 증명이다.
+    return record_terminal_verdict(
         root, str(job.get('targetPath') or ''), card_sha, job.get('sourceRevisions'),
         verdict=verdict, result=result, reasons=reasons, engine=engine,
         produced_by=job.get('engine') if isinstance(job.get('engine'), str) else None, ts=ts,
+        job_kind='review', pending_publish=pending_publish, publish_held=publish_held,
+        recorded=recorded, store=store,
     )
 
 
-def _finish_non_verdict(root: Path, job: dict, expected: str, outcome: tuple) -> tuple:
+def _persist_paid_verdict(root: Path, store, job: dict, expected: str, recorded: dict, *,
+                          publish_held: str | None = None, ts: str | None = None) -> None:
+    """Preserve a paid review verdict durably (as publish_held for pass, or kept/inconclusive)."""
+    verdict = recorded.get("verdict")
+    if verdict == "pass":
+        _save_review_verdict(
+            root, job, expected, verdict="pass", result="publish_held",
+            reasons=recorded.get("reasons"), engine=recorded.get("engine"), ts=ts,
+            pending_publish=True, publish_held=publish_held, recorded=recorded, store=store,
+        )
+        return
+    if verdict in ("fail", "inconclusive"):
+        result_label = "inconclusive" if verdict == "inconclusive" else "kept"
+        _save_review_verdict(
+            root, job, expected, verdict=verdict, result=result_label,
+            reasons=recorded.get("reasons"), engine=recorded.get("engine"), ts=ts,
+            publish_held=publish_held, store=store,
+        )
+
+
+def _finish_non_verdict(root: Path, store, job: dict, expected: str, outcome: tuple) -> tuple:
     if outcome[0] == 'done' and outcome[1] in UNUSABLE_OUTPUT_REASONS:
         _save_review_verdict(root, job, expected, verdict=None, result=outcome[1],
-                             reasons=[outcome[1]], engine=None, ts=now_iso())
+                             reasons=[outcome[1]], engine=None, ts=now_iso(), store=store)
     return outcome
 
 
@@ -584,7 +608,7 @@ def _paid_verdict(root: Path, config: dict, compile_cfg: dict, vcfg: dict, job: 
 
 
 def _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, record, log_path, checkout,
-                  remember=None, *, now=None):
+                  remember=None, *, now=None, store=None):
     """Publish the stamped bytes; ``remember`` keeps them on the row so a resumed row
     publishes (or recognizes) the very same bytes."""
     engine, mode = recorded["engine"], recorded["mode"]
@@ -647,8 +671,23 @@ def _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, 
     wake_pending_retirement(root)
     log_verdict(log_path, {**record, "cardSha256": expected, "result": "verified", "sourceSpans": len(bound)})
     _save_review_verdict(root, job, expected, verdict="pass", result="verified",
-                         reasons=recorded.get("reasons"), engine=engine, ts=record.get("ts"))
+                         reasons=recorded.get("reasons"), engine=engine, ts=record.get("ts"), store=store)
     return "done", "verified", True
+
+
+def _stale_after_verdict(root: Path, store, config: dict, job: dict, expected: str,
+                         recorded: dict, record: dict, log_path) -> tuple[str, str, bool] | None:
+    freshness = source_freshness(root, config, job)
+    if freshness is None or freshness.get("state") == wiki_markers.FRESH:
+        return None
+    stale = freshness.get("state") == wiki_markers.STALE
+    if stale:
+        _persist_paid_verdict(root, store, job, expected, recorded,
+                              publish_held="source_changed_during_verify", ts=record.get("ts"))
+    log_verdict(log_path, {**record, "result": "skipped" if stale else "deferred",
+                           "reason": "source_changed_during_verify",
+                           "freshnessReason": freshness.get("reason", "")})
+    return ("done", "stale_revision", True) if stale else ("queued", "source_unknown", False)
 
 
 def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, token: str,
@@ -672,7 +711,7 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
         wake_pending_retirement(root)
         log_verdict(log_path, {**base_record(job), "result": "verified_replay"})
         _save_review_verdict(root, job, job.get('expectedTargetHash'), verdict='pass', result='verified',
-                             reasons=recorded.get('reasons'), engine=recorded.get('engine'), ts=now_iso())
+                             reasons=recorded.get('reasons'), engine=recorded.get('engine'), ts=now_iso(), store=store)
         return "done", "verified", True
     if job.get('kind') == 'replace':
         blob = store.job_blob('verify', row['jobId'])
@@ -729,31 +768,28 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
     if recorded is None:
         outcome = _paid_verdict(root, config, compile_cfg, vcfg, job, text, log_path)
         if outcome[0] != 'verdict':
-            return _finish_non_verdict(root, job, expected, outcome)
+            return _finish_non_verdict(root, store, job, expected, outcome)
         recorded = outcome[1]
         # 3번 기준: 기록이 실패해도 판정은 이번 run에 그대로 적용된다. 잃는 것은 게시 전 중단 시
         # 재사용뿐이고 그 재검수도 claim 횟수 상한(4번째 claim에서 dropped) 안에 머문다.
         store.record_verify_verdict(row['jobId'], token, recorded)
-    freshness = source_freshness(root, config, job)
-    if freshness is not None and freshness.get("state") != wiki_markers.FRESH:
-        stale = freshness.get("state") == wiki_markers.STALE
-        log_verdict(log_path, {**base_record(job), "result": "skipped" if stale else "deferred",
-                               "reason": "source_changed_during_verify",
-                               "freshnessReason": freshness.get("reason", "")})
-        return ("done", "stale_revision", True) if stale else ("queued", "source_unknown", False)
+        _persist_paid_verdict(root, store, job, expected, recorded, ts=now_iso())
     record = {**base_record(job), "cardSha256": expected, **recorded["provenance"],
               "verifiedMode": recorded["mode"], "verdict": recorded["verdict"],
               "claims": len(recorded["claims"]), "reasons": recorded["reasons"]}
+    stale_outcome = _stale_after_verdict(root, store, config, job, expected, recorded, record, log_path)
+    if stale_outcome is not None:
+        return stale_outcome
     if recorded["verdict"] == "pass":
         return _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, record,
-                             log_path, checkout, now=now,
+                             log_path, checkout, now=now, store=store,
                              remember=lambda value: store.record_verify_verdict(row['jobId'], token, value))
     # fail·inconclusive: 카드를 지우지 않는다. 첫 카드는 generated로 남아 recallVerifiedOnly
     # 기본값 아래 recall에서 빠지고, 교체본은 행의 종결과 함께 버려진다.
     result_label = "inconclusive" if recorded["verdict"] == "inconclusive" else "kept"
     log_verdict(log_path, {**record, "result": result_label})
     _save_review_verdict(root, job, expected, verdict=recorded["verdict"], result=result_label,
-                         reasons=recorded["reasons"], engine=recorded["engine"], ts=record.get("ts"))
+                         reasons=recorded["reasons"], engine=recorded["engine"], ts=record.get("ts"), store=store)
     return "done", "kept", True
 
 
@@ -762,11 +798,16 @@ def _drop_exhausted_claims(root: Path, store, exhausted: list[dict], log_path) -
         payload = item['payload']
         log_verdict(log_path, {**base_record(payload), 'result': 'skipped',
                                'reason': 'requeue_exhausted', 'attempts': item['attempts']})
-        _save_review_verdict(
-            root, payload, payload.get('expectedTargetHash'),
-            verdict=None, result='requeue_exhausted',
-            reasons=['requeue_exhausted'], engine=None, ts=now_iso(),
-        )
+        recorded = payload.get('_verdict')
+        if isinstance(recorded, dict) and recorded.get('verdict') in ('fail', 'inconclusive'):
+            _persist_paid_verdict(root, store, payload, str(payload.get('expectedTargetHash') or ''),
+                                  recorded, ts=now_iso())
+        else:
+            _save_review_verdict(
+                root, payload, payload.get('expectedTargetHash'),
+                verdict=None, result='requeue_exhausted',
+                reasons=['requeue_exhausted'], engine=None, ts=now_iso(), store=store,
+            )
     store.drop_jobs('verify', [item['jobId'] for item in exhausted], 'requeue_exhausted')
 
 

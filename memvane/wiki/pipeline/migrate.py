@@ -106,19 +106,25 @@ def _instant(value) -> datetime | None:
     return moment if moment.tzinfo is not None else None
 
 
-def _settled_at(compile_dir: Path) -> dict[str, datetime]:
-    """Latest 1.x ``verify-log.jsonl`` time per target of a row the verifier closed.
+def _settled_at(compile_dir: Path) -> dict[str, tuple[datetime, str]]:
+    """Latest 1.x ``verify-log.jsonl`` ``(time, result)`` per target of a row the verifier closed.
 
     Only ``deferred`` keeps a 1.x row queued; every other result (a verdict, a skip,
     a deletion) ended the row that was being reviewed at that time.
     """
-    latest: dict[str, datetime] = {}
+    latest: dict[str, tuple[datetime, str]] = {}
     for row in _strict_rows(compile_dir / 'verify-log.jsonl'):
         target, moment = row.get('targetPath'), _instant(row.get('ts'))
-        if (isinstance(target, str) and moment is not None and row.get('result') != 'deferred'
-                and (target not in latest or moment > latest[target])):
-            latest[target] = moment
+        result = str(row.get('result') or '')
+        if (isinstance(target, str) and moment is not None and result != 'deferred'
+                and (target not in latest or moment > latest[target][0])):
+            latest[target] = (moment, result)
     return latest
+
+
+def _same_whole_second(raw_ts, moment: datetime, settled_ts: datetime) -> bool:
+    return (isinstance(raw_ts, str) and '.' not in raw_ts
+            and moment.microsecond == 0 and settled_ts.replace(microsecond=0) == moment)
 
 
 def _claimed_files(compile_dir: Path) -> list[Path]:
@@ -135,27 +141,35 @@ def v1_review_rows(compile_dir: Path) -> list[dict]:
     """Unfinished 1.x verify rows, oldest first.
 
     A claimed file is the queue as it was at its claim, so the claimed files come first
-    (oldest modification first) and the queue file last. A 1.x verifier that died, or
-    could not clean up, leaves a claimed file whose rows it may already have judged: a
-    claimed row whose target has a closing ``verify-log.jsonl`` entry at or after the
-    row's own ``ts`` is settled and left out (so is a claimed row with unreadable ``ts``).
-    An unclaimed row in ``verify-queue.jsonl`` is left out only when a closing log entry
-    is strictly newer than the row's ``ts``, so a new revision queued in the same second
-    as an earlier verdict is preserved. A line with a repeated key is dropped.
+    (oldest modification first) and the unclaimed queue file last. A 1.x verifier that
+    died, or could not clean up, leaves a claimed file whose rows it may already have
+    judged: a claimed row whose target has a closing ``verify-log.jsonl`` entry at or
+    after the row's own ``ts`` is settled and left out (so is a claimed row with
+    unreadable ``ts``), except a same-second ``pendingPath`` replacement beside an
+    earlier ``verified`` first-card log (the filter checks ``expectedTargetHash`` against
+    the live card). Rows still sitting in the unclaimed ``verify-queue.jsonl`` were
+    never claimed by a 1.x verifier (which always atomically renames the queue to
+    ``.claimed.*`` first), so they are NEVER dropped by timestamp comparison against
+    ``verify-log.jsonl`` (avoids whole-second compile vs subsecond audit truncation and
+    in-flight slow verifier races); the caller's ``reviews`` filter validates each row
+    against the exact live card / pending image bytes and ``sourceRevisions``. A line
+    with a repeated key is dropped.
     """
     settled = _settled_at(compile_dir)
     rows = []
     for path in _claimed_files(compile_dir):
         for row in _strict_rows(path):
             target, moment = row.get('targetPath'), _instant(row.get('ts'))
-            if isinstance(target, str) and target in settled and (moment is None or settled[target] >= moment):
-                continue
+            if isinstance(target, str) and target in settled:
+                settled_ts, settled_result = settled[target]
+                if moment is None:
+                    continue
+                if settled_ts >= moment and not (
+                        'pendingPath' in row and settled_result == 'verified'
+                        and _same_whole_second(row.get('ts'), moment, settled_ts)):
+                    continue
             rows.append(row)
-    for row in _strict_rows(compile_dir / 'verify-queue.jsonl'):
-        target, moment = row.get('targetPath'), _instant(row.get('ts'))
-        if isinstance(target, str) and target in settled and moment is not None and settled[target] > moment:
-            continue
-        rows.append(row)
+    rows.extend(_strict_rows(compile_dir / 'verify-queue.jsonl'))
     return rows
 
 
@@ -253,9 +267,10 @@ def migrate_from_v1(project_root: Path | str, *, wiki_root: Path | str | None = 
     root = Path(project_root)
     compile_dir = root / '.memvane/compile'
     wiki = _wiki_root(root, wiki_root)
-    not_marked = not v1_migration_marked(root)
-    payloads = reviews(v1_review_rows(compile_dir)) if (reviews is not None and not_marked) else []
-    imported_verdicts = verdicts(v1_verdict_context(compile_dir)) if (verdicts is not None and not_marked) else []
+    has_legacy = bool(_legacy_paths(compile_dir) or _hidden_wiki_files(wiki))
+    need_import = (not v1_migration_marked(root)) or has_legacy
+    payloads = reviews(v1_review_rows(compile_dir)) if (reviews is not None and need_import) else []
+    imported_verdicts = verdicts(v1_verdict_context(compile_dir)) if (verdicts is not None and need_import) else []
     with open_pipeline(root) as store:
         counts = store.import_v1_ledgers(
             _manifest(compile_dir), _verify_skips(compile_dir), _dedup_skips(compile_dir), MARKER,

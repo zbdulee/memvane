@@ -224,14 +224,14 @@ class ReviewReload(FixtureCase):
                 fake = self.fake(PASS)
                 self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
                 # beta waits in the queue; gamma's queue row is newer than its claimed row.
-                # alpha's claimed row was judged by 1.x (proven verdict imported); delta had no
-                # queue row and no verify-log proof, so it is conservatively preserved rather
-                # than blindly billed on absent history.
+                # alpha's 1.x log lacks explicit cardSha256/jobKind proof (cannot prove live
+                # bytes were not manually edited), and delta had no queue row or log proof;
+                # both are conservatively preserved as legacyUnverified with zero re-billing.
                 self.assertEqual(self.open_rows(), ['beta.md', 'gamma.md'])
                 self.assertEqual({sha for _, _, sha in self.rows()}, {self.sha('beta'), self.sha('gamma')})
                 counts = self.reload()
                 self.assertEqual((counts['reviewed'], counts['open'], counts['legacyUnverified'], counts['queued']),
-                                 (1, 2, 1, 0))
+                                 (0, 2, 2, 0))
                 self.assertEqual(self.open_rows(), ['beta.md', 'gamma.md'])
                 self.run_verify(2)
                 self.assertEqual(len(fake.calls), 2)
@@ -260,7 +260,7 @@ class ReviewReload(FixtureCase):
 
     # -- G4 / S2(B): a negative verdict by a released verifier, before and after 31d/91d retention --
     def test_g4_a_kept_card_is_skipped_until_retention_removes_its_row(self):
-        for mode in ('fresh', 'retained_31d', 'retained_91d_no_audit'):
+        for mode in ('fresh', 'retained_31d', 'retained_91d_no_audit', 'pre_upgrade_91d_no_audit'):
             with self.subTest(mode=mode):
                 self.v1_project('v1.1.0')
                 self.released_cutover()
@@ -270,17 +270,21 @@ class ReviewReload(FixtureCase):
                 self.assertEqual(self.rows(), [('zeta.md', 'done', self.sha('zeta'))])
                 if mode != 'fresh':
                     self.assertEqual(self.retention(31)['verifyJobs'], 1)
-                    if mode == 'retained_91d_no_audit':
+                    if mode in ('retained_91d_no_audit', 'pre_upgrade_91d_no_audit'):
                         with pipeline.open_pipeline(self.root) as store:
                             self.assertGreaterEqual(store.prune_audit(pipeline_now() + 91 * DAY_NS), 1)
+                            if mode == 'pre_upgrade_91d_no_audit':
+                                # Simulate pre-upgrade v1.1.6 retention that pruned without verify_verdict promotion.
+                                store._conn.execute("DELETE FROM suppressions WHERE kind = 'verify_verdict'")
+                                store._conn.commit()
                     # A later compile names the project's engine again.
                     self.compile_card('eta')
                 # mtime-only churn on zeta's source must never trigger a paid re-review.
                 note = self.root / 'docs/zeta.md'
                 os.utime(note, (note.stat().st_atime + 60, note.stat().st_mtime + 60))
                 counts = self.reload()
-                if mode == 'retained_91d_no_audit':
-                    # All verify_jobs and verify_log vanished: preserve conservatively, 0 re-billing on zeta.
+                if mode == 'pre_upgrade_91d_no_audit':
+                    # All verify_jobs, verify_log, and verify_verdict vanished pre-upgrade: preserve conservatively.
                     self.assertEqual((counts['reviewed'], counts['legacyUnverified'], counts['queued']), (0, 1, 4))
                     idx = verify.verify_outcome_index(self.root)
                     from memvane.wiki.card import types as card_types
@@ -290,7 +294,7 @@ class ReviewReload(FixtureCase):
                         [self.project.revision(note)], source_hash=sh)
                     self.assertEqual(matched['result'], 'legacy_history_unverified')
                 else:
-                    # Both before retention and at 31d (recovered from verify_log + card_image/card_generations),
+                    # Before retention, at 31d, and at 91d (promoted to verify_verdict before 30d prune),
                     # zeta's fail/kept verdict blocks re-billing with 0 new paid calls.
                     self.assertEqual((counts['reviewed'], counts['queued']), (1, 4))
                     idx = verify.verify_outcome_index(self.root)

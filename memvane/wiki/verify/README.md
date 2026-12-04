@@ -5,10 +5,10 @@
 ## 행 모델
 
 - compile이 행을 만든다(`review_queue.py`). payload의 `kind`는 둘 중 하나다.
-  - `review`: 첫 카드. compile은 `review` 행을 먼저 넣고 `publish_card(expected=None)`로 `generated` 카드를 바로 게시한다(`publish_first_card`). 카드는 검수 전에도 보이고, `recallVerifiedOnly` 기본값 아래에서는 recall에 나오지 않는다. 행만 있고 게시 전에 멈추면 worker는 `card_missing`으로 행을 닫고, claim이 남은 compile job은 다음 claim이 되돌려 다시 compile한다.
+  - `review`: 첫 카드. compile은 `review` 행을 먼저 넣고 `publish_card(expected=None)`로 `generated` 카드를 바로 게시한다(`publish_first_card`). 게시 트랜잭션의 `card_generations` 행에는 `cardSha256`·`sourceRevisionsDigest`와 함께 `reviewState`(`queued` 또는 검수 비활성 생성 시 `unreviewed_disabled`)를 원자적으로 기록한다. 카드는 검수 전에도 보이고, `recallVerifiedOnly` 기본값 아래에서는 recall에 나오지 않는다. 행만 있고 게시 전에 멈추면 worker는 `card_missing`으로 행을 닫고, claim이 남은 compile job은 다음 claim이 되돌려 다시 compile한다.
   - `replace`: 기존 카드의 교체본. 새 이미지는 행의 `pending_blob`에 있고 `expectedTargetHash`는 교체 대상 카드의 SHA-256이다. 보이는 카드는 통과 게시 전까지 그대로다.
-- 종결 상태: `done`(+`reason`: `verified`·`kept`·`card_missing`·`changed_before_verify`·`changed_during_verify`·`stale_revision`·`stale_job`·`superseded`·`invalid_verdict`·`replacement_invalid`·`not_generated`·`source_folder_excluded`·`unsafe_target_path`), `queued`(식힘·127·timeout·잠금 경합·게시 보류로 보존), `dropped`(`requeue_exhausted`). `done`과 `dropped` 행은 `pending_blob`을 비운다.
-- 검수 행 없이 남은 기계 소유·fresh `generated` 카드와 1.x 미완료 작업은 `review_queue.py`가 compile과 같은 모양의 `review` 행으로 자동 적재한다(`reconcile_unreviewed`, `v1_reviews`). 1.x 이관 때는 `v1_reviews`가 현재 카드 proof와 일치하는 미완료 행을 고르고(동일 초 미선점 큐 보존), `verdict_proof.v1_verdicts`가 `.claimed.*` 또는 `generated-manifest.jsonl`로 증명된 1.x `verify-log.jsonl` 최종 판정만 `suppressions(kind='verify_verdict')`로 함께 이관한다. 최종 판정(`verified`·`kept`·`invalid_verdict`·`invalid_extractor_json`)과 dead-claim 한도 초과 중단(`requeue_exhausted`)은 `(targetPath, cardSha256, canonical sourceRevisions)` 증명 해시에 묶어 저장하므로 30일 작업 보존 정리 이후나 `mtime` 전용 변경에서도 중복 유료 호출이나 재시도 cap 무력화가 일어나지 않는다. `source_folder_excluded`·일시 장애 같은 비판정 사유는 완료로 취급하지 않아 설정 변경·회복 시 자동 흐름이 재개된다. 이전 2.0/1.x 판정의 `verify_jobs` 행이 보존 정리된 경우 남은 `verify_log`와 `card_image`/`card_generations` 생성 증거로 먼저 판정을 회수하고, 모든 기록이 소실돼 미검수를 증명할 수 없는 동일 revision은 `legacy_history_unverified`로 보존한다. 원문이 바뀐 카드는 refresh compile이 이어받고, `skipPaths` 제외 카드와 검수 CLI를 해석할 수 없는 카드는 적재하지 않는다.
+- 종결 상태: `done`(+`reason`: `verified`·`kept`·`card_missing`·`changed_before_verify`·`changed_during_verify`·`stale_revision`·`stale_job`·`superseded`·`invalid_verdict`·`invalid_extractor_json`·`replacement_invalid`·`not_generated`·`source_folder_excluded`·`unsafe_target_path`), `queued`(식힘·127·timeout·잠금 경합·게시 보류·엔진 미해석 보류), `dropped`(`requeue_exhausted`). `done`과 `dropped` 행은 `pending_blob`을 비운다.
+- 검수 행 없이 남은 기계 소유·fresh `generated` 카드와 1.x 미완료 작업은 `review_queue.py`가 compile과 같은 모양의 `review`/`replace` 행으로 자동 적재한다(`reconcile_unreviewed`, `v1_reviews`). 1.x 이관 때는 `v1_reviews`가 현재 카드 proof와 일치하는 미완료 첫 카드(`review`)와 `pendingPath` 교체 이미지(`replace`, `pending_blob`)를 모두 이관하며, 일시적 엔진/설정 불가 때도 행을 버리지 않고 보류 사유와 함께 `verify_jobs`에 내구성 있게 남긴다. 미선점 `verify-queue.jsonl` 행은 `verify-log.jsonl` 시각 비교로 버리지 않는다(동일 초 compile/audit 정밀도 차이 방지). `verdict_proof.v1_verdicts`는 `jobKind == 'review'`·정확한 `cardSha256`·canonical `sourceRevisionsDigest`가 모두 있는 1.x 로그만 확정 판정(`origin='v1_log'`)으로 이관하고, SHA·role 증거가 없는 1.x 유료 가능 이력은 `legacy_history_unverified`(`origin='v1_log_unproved'`)로 보존해 수동 편집본에 확정 판정을 귀속하지 않는다. 최종 판정(`verified`·`kept`·`invalid_verdict`·`invalid_extractor_json`), 검수 중 원문 변경으로 게시가 보류된 유료 판정(`publish_held` / `kept`·`inconclusive`), dead-claim 한도 초과 중단(`requeue_exhausted`)은 `(targetPath, cardSha256, canonical sourceRevisions)` 증명 해시에 묶어 `verify_verdict`에 저장하므로 30일/90일 보존 정리 이후·`mtime` 전용 변경·원문 A→B→A 복원에서도 중복 유료 호출이 일어나지 않는다. `publish_held` `pass`는 원문이 복원되면 `reconcile_reviews`가 저장된 `_verdict`를 실은 `resume_pass_publish` 행으로 추가 유료 호출 없이 게시만 재개한다. 검수 비활성 상태에서 현재 writer가 만든 신규 카드(`reviewState='unreviewed_disabled'`)는 검수 재활성화 시 정확히 1회 검수되며, 기록이 소실된 과거 카드만 `legacy_history_unverified`로 보존한다. `source_folder_excluded`·일시 장애 같은 비판정 사유는 완료로 취급하지 않아 설정 변경·회복 시 자동 흐름이 재개된다. 원문이 바뀐 카드는 refresh compile이 이어받고, `skipPaths` 제외 카드와 검수 CLI를 해석할 수 없는 카드는 적재하지 않는다.
 - compile은 같은 원문 revision의 열린 `replace` 행이 있고 live 카드가 그 행의 기대값과 같으면 다시 추출하지 않는다(`pending_source_review`, `awaiting_pending_verification`).
 
 ## 한 run
@@ -21,9 +21,9 @@
 
 재확인은 유료 호출 전에 한다. `replace`는 live 카드 SHA가 `expectedTargetHash`와 같아야 하고, `review`는 카드가 있고 `generated`이며 기대값이 있으면 그 값과 같아야 한다. 다르면 사람이 고친 것으로 보고 `changed_before_verify`로 닫는다. 카드의 `sourceHash`가 행과 다르면 `stale_job`, 미해결 refresh가 있으면 보존한다.
 
-판정은 `_verdict`로 행 payload에 기록한다. 판정 뒤 게시 전에 멈춘 행은 다음 run이 기록된 판정을 재사용해 추가 유료 호출 없이 게시한다. 렌더한 stamp 바이트(`rendered`)도 같이 기록해, 게시가 이미 반영된 재개 행은 live SHA 대조만으로 `verified`로 닫는다(`verified_replay`). 유료 호출 뒤 판정 기록 전에 멈추면 다시 검수하고, claim 횟수 상한이 반복을 막는다.
+판정은 `_verdict`로 행 payload에 기록하고, `kind: review`는 즉시 `(targetPath, cardSha256, canonical sourceRevisions)`에 묶인 `verify_verdict` 억제에도 보존한다. 판정 뒤 게시 전에 멈춘 행은 다음 run이 기록된 판정을 재사용해 추가 유료 호출 없이 게시한다. 렌더한 stamp 바이트(`rendered`)도 같이 기록해, 게시가 이미 반영된 재개 행은 live SHA 대조만으로 `verified`로 닫는다(`verified_replay`). 유료 호출 뒤 판정 기록 전에 멈추면 다시 검수하고, claim 횟수 상한이 반복을 막는다.
 
-검수 중 원문이 바뀌면 게시하지 않고 `stale_revision`으로 닫는다. 새 revision은 refresh 원장과 compile이 새 행으로 낸다. 게시 CAS가 실패하면(검수 중 사람 편집) 사람 파일을 두고 `changed_during_verify`로 닫는다. 같은 행을 다시 검수하지 않는다.
+검수 중 원문이 바뀌면 게시하지 않고 `stale_revision`으로 닫되, `kind: review`의 유료 판정 증거는 `verify_verdict`(`pass`는 `publish_held`+`pendingPublish`, `fail`/`inconclusive`는 `kept`/`inconclusive`)와 행 `_verdict`에 유지된다. 원문이 원래 revision으로 돌아오면 `fail`/`inconclusive`는 이전 판정을 재사용하고, `pass`는 추가 유료 호출 없이 게시만 재개한다. 새 revision은 refresh 원장과 compile이 새 행으로 낸다. 게시 CAS가 실패하면(검수 중 사람 편집) 사람 파일을 두고 `changed_during_verify`로 닫는다. 같은 행을 다시 검수하지 않는다.
 
 ## 판정
 
@@ -44,7 +44,7 @@
 
 ## 읽기 전용 조회
 
-- `api.verify_outcome_index(project_root)` / `api.match_verify_outcome(index, target_path, card_sha256, revisions)`: `verify_verdict`·`verify_jobs`·`verify_log`를 카드 바이트 해시와 canonical `sourceRevisions`로 매칭해 revision별 검수 결과를 돌려준다(`path`나 `status` 단독 연결 금지).
+- `api.verify_outcome_index(project_root)` / `api.match_verify_outcome(index, target_path, card_sha256, revisions)`: `verify_verdict`·`verify_jobs`·`verify_log`를 카드 바이트 해시와 canonical `sourceRevisions`로 매칭해 revision별 검수 결과를 돌려준다(`path`나 `status` 단독 연결 금지). 동일 live 전문·원문 revision에 매칭된 `verify_jobs` 행의 `_verdict`는 role 미상 과거 감사 로그보다 우선한다.
 - `api.latest_verify_outcomes(project_root)`: 호환용 경로별 최신 검수 결과 조회다.
 - `api.v1_pending_verify_count(project_root)`: `needs_v1_migration`이 참인 동안 1.x `.memvane/compile/verify-queue.jsonl`의 비지 않은 줄 수를, 아니면 0을 돌려준다(링크·일반 파일이 아닌 경로는 0).
 - 모두 읽기 전용 표시용이며 파일을 만들지 않는다.

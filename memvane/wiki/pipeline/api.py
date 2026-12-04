@@ -94,9 +94,11 @@ def has_unpaid_skip_audit(logs, card_sha, rev_digest, source_hash, card_image, g
     return implementation(logs, card_sha, rev_digest, source_hash, card_image, generations)
 
 
-def is_legacy_history_unverified(card_sha, source_hash, card_image, generations, reload_marked):
+def is_legacy_history_unverified(card_sha, source_hash, card_image, generations, reload_marked, *,
+                                 rev_digest=None, logs=()):
     from memvane.wiki.pipeline.review_reload import is_legacy_history_unverified as implementation
-    return implementation(card_sha, source_hash, card_image, generations, reload_marked)
+    return implementation(card_sha, source_hash, card_image, generations, reload_marked,
+                          rev_digest=rev_digest, logs=logs)
 
 
 def audit_log(project_root, kind):
