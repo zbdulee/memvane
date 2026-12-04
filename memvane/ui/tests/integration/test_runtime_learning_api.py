@@ -341,6 +341,11 @@ class LearningMonitorTests(FixtureCase):
         self.assertNotIn('invariants', view)
 
     def test_invariants_appear_only_on_request(self):
+        from memvane.learning.context_learning import invariants
+        with mock.patch.object(invariants, 'project_counts', side_effect=AssertionError('must not hash on normal GET')):
+            light = runtime_adapters.learning_overview(self.id, home=self.home)
+        self.assertEqual(set(light), LEARNING_KEYS)
+        self.assertNotIn('invariants', light)
         view = runtime_adapters.learning_overview(self.id, check_invariants=True, home=self.home)
         self.assertEqual(set(view), LEARNING_KEYS | {'invariants'})
 

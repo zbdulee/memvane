@@ -1,7 +1,6 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'preact/hooks';
 import {
   ApiError,
-  checkInstallLearning,
   createUiComment,
   deleteUiComment,
   exchangeLaunchCode,
@@ -370,7 +369,6 @@ function DashboardTabs(props: {
         loadRuntime={props.loadRuntime}
         loadDisk={props.loadDisk}
         loadLearning={getInstallLearning}
-        runLearningCheck={checkInstallLearning}
         savePreferences={props.savePreferences}
       />
     );

@@ -14,11 +14,36 @@ interface Props {
   teacherEnabled: boolean;
   readOnly: boolean;
   allowRollback?: boolean;
+  plainTeacherLabel?: boolean;
   onApplied: () => void;
+}
+
+function teacherCopy(plain: boolean) {
+  if (plain) {
+    return {
+      on: '정답 판정(Teacher) 켜기',
+      off: '정답 판정(Teacher) 끄기',
+      modalOn: '정답 판정(Teacher) 켜기',
+      modalOff: '정답 판정(Teacher) 끄기',
+      description: '이 설치의 기본 네임스페이스 정답 판정(Teacher) 스위치를 전환합니다. 로컬 학습과 recall은 계속 동작합니다.',
+      noticeOn: '정답 판정(Teacher)이 켜졌습니다.',
+      noticeOff: '정답 판정(Teacher)이 꺼졌습니다.',
+    };
+  }
+  return {
+    on: 'Teacher 켜기',
+    off: 'Teacher 끄기',
+    modalOn: 'Teacher 라벨링 켜기',
+    modalOff: 'Teacher 라벨링 끄기',
+    description: '이 설치의 기본 네임스페이스 Teacher 스위치를 전환합니다. 로컬 학습과 recall은 계속 동작합니다.',
+    noticeOn: 'Teacher가 켜졌습니다.',
+    noticeOff: 'Teacher가 꺼졌습니다.',
+  };
 }
 
 function TeacherModal(props: {
   preview: TeacherActionPreview | null;
+  plain: boolean;
   busy: boolean;
   error: string | null;
   onConfirm: () => void;
@@ -26,17 +51,17 @@ function TeacherModal(props: {
 }) {
   const {preview} = props;
   if (preview === null) return null;
-  const label = preview.targetEnabled ? 'Teacher 켜기' : 'Teacher 끄기';
+  const copy = teacherCopy(props.plain);
   return (
     <ActionConfirmModal
-      title={preview.targetEnabled ? 'Teacher 라벨링 켜기' : 'Teacher 라벨링 끄기'}
-      description="이 설치의 기본 네임스페이스 Teacher 스위치를 전환합니다. 로컬 학습과 recall은 계속 동작합니다."
+      title={preview.targetEnabled ? copy.modalOn : copy.modalOff}
+      description={copy.description}
       items={[
         {label: '현재 상태', value: preview.currentEnabled ? '켜짐' : '꺼짐'},
         {label: '변경 후', value: preview.targetEnabled ? '켜짐' : '꺼짐'},
       ]}
       previewSha256={preview.previewSha256}
-      confirmLabel={label}
+      confirmLabel={preview.targetEnabled ? copy.on : copy.off}
       busy={props.busy}
       error={props.error}
       onConfirm={props.onConfirm}
@@ -72,7 +97,15 @@ function RollbackModal(props: {
   );
 }
 
-export function LearningActionsPanel({installId, teacherEnabled, readOnly, allowRollback = true, onApplied}: Props) {
+export function LearningActionsPanel({
+  installId,
+  teacherEnabled,
+  readOnly,
+  allowRollback = true,
+  plainTeacherLabel = false,
+  onApplied,
+}: Props) {
+  const copy = teacherCopy(plainTeacherLabel);
   const [teacherPreview, setTeacherPreview] = useState<TeacherActionPreview | null>(null);
   const [rollbackPreview, setRollbackPreview] = useState<RollbackActionPreview | null>(null);
   const [busy, setBusy] = useState(false);
@@ -97,7 +130,7 @@ export function LearningActionsPanel({installId, teacherEnabled, readOnly, allow
       () => {
         setBusy(false);
         setTeacherPreview(null);
-        setNotice(teacherPreview.targetEnabled ? 'Teacher가 켜졌습니다.' : 'Teacher가 꺼졌습니다.');
+        setNotice(teacherPreview.targetEnabled ? copy.noticeOn : copy.noticeOff);
         onApplied();
       },
       err => { setBusy(false); setError(err instanceof Error ? err.message : 'Teacher 설정 변경에 실패했습니다.'); },
@@ -128,7 +161,7 @@ export function LearningActionsPanel({installId, teacherEnabled, readOnly, allow
     <>
       <div class="action-row" aria-label="학습 제어">
         <button type="button" class="btn btn-sm" disabled={readOnly || busy} onClick={openTeacher}>
-          {teacherEnabled ? 'Teacher 끄기' : 'Teacher 켜기'}
+          {teacherEnabled ? copy.off : copy.on}
         </button>
         {allowRollback ? (
           <button type="button" class="btn btn-sm btn-danger" disabled={readOnly || busy} onClick={openRollback}>
@@ -138,7 +171,7 @@ export function LearningActionsPanel({installId, teacherEnabled, readOnly, allow
       </div>
       {notice ? <div class="action-feedback" role="status">{safeText(notice)}</div> : null}
       {error ? <div class="inline-error">{safeText(error)}</div> : null}
-      <TeacherModal preview={teacherPreview} busy={busy} error={error} onConfirm={confirmTeacher} onCancel={() => !busy && setTeacherPreview(null)} />
+      <TeacherModal preview={teacherPreview} plain={plainTeacherLabel} busy={busy} error={error} onConfirm={confirmTeacher} onCancel={() => !busy && setTeacherPreview(null)} />
       <RollbackModal preview={rollbackPreview} busy={busy} error={error} onConfirm={confirmRollback} onCancel={() => !busy && setRollbackPreview(null)} />
     </>
   );

@@ -29,16 +29,6 @@ import {SelectorModelChoice} from '../components/SelectorModelChoice';
 import {WakeResourceStatus} from '../components/WakeResourceStatus';
 import {formatCount, formatDuration, safeText} from '../text';
 
-/** `invariants` arrives only from the on-demand integrity check. */
-export interface LearningInvariants {
-  status: string;
-  violations?: number;
-  rules?: Record<string, number>;
-  error?: string;
-}
-
-export type LearningView = LearningResponse & {invariants?: LearningInvariants | null};
-
 export interface RuntimePageProps {
   /** Install of the selected checkout; null shows the runtime part only. */
   installId: InstallId | null;
@@ -50,8 +40,7 @@ export interface RuntimePageProps {
   loadRuntime: () => Promise<RuntimeResponse>;
   /** Disk usage loads apart from the runtime snapshot; `refresh` asks the server to recompute. */
   loadDisk: (refresh?: boolean) => Promise<DiskUsageItem[]>;
-  loadLearning: (installId: InstallId) => Promise<LearningView>;
-  runLearningCheck: (installId: InstallId) => Promise<LearningView>;
+  loadLearning: (installId: InstallId) => Promise<LearningResponse>;
   savePreferences: (changes: Partial<Pick<UiPreferences, 'autoOpenOnSessionStart' | 'feedbackCommentsEnabled'>>) => Promise<UiPreferences>;
 }
 
@@ -444,26 +433,6 @@ function MetricChip({label, code, value}: {label: string; code: string; value: n
   );
 }
 
-function Invariants({value}: {value: LearningInvariants | null}) {
-  if (value === null) return <div class="inline-error">무결성 점검 결과를 읽지 못했습니다.</div>;
-  if (value.status !== 'checked') {
-    return <div class="empty-note">무결성 점검: {safeText(value.status)}{value.error === undefined ? '' : ` (${safeText(value.error)})`}</div>;
-  }
-  const rules = Object.entries(value.rules ?? {}).filter(([, count]) => count > 0);
-  return (
-    <div class="kpi-foot">
-      {value.violations === 0 ? (
-        <Badge tone="green">위반 0건</Badge>
-      ) : (
-        <Badge tone="red">위반 {formatCount(value.violations ?? 0)}건</Badge>
-      )}
-      {rules.map(([rule, count]) => (
-        <span key={rule} class="mono">{safeText(rule)}: {formatCount(count)}</span>
-      ))}
-    </div>
-  );
-}
-
 const FIRST_TRAIN_TARGET = 100;
 
 function GoldCollectionProgress({goldCases}: {goldCases: number}) {
@@ -520,16 +489,24 @@ function CaptureFunnelSummary({summary, partial = false}: {
   );
 }
 
-function TeacherCalls({rows, partial}: {rows: LearningView['teacher']; partial: boolean}) {
+function TeacherCalls({rows, partial, plainLabels = false}: {
+  rows: LearningResponse['teacher'];
+  partial: boolean;
+  plainLabels?: boolean;
+}) {
   if (rows.length === 0) return null;
+  const hostCol = plainLabels ? '정답 판정 호스트' : 'Teacher 호스트';
+  const callsCol = plainLabels ? '최근 24시간 정답 판정 호출' : '최근 24시간 라벨링 호출';
+  const queuedCol = plainLabels ? '정답 판정 대기' : '라벨링 대기';
+  const titleAttr = plainLabels ? {title: 'Teacher 라벨링 집계'} : {};
   return (
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>Teacher 호스트</th>
-            <th>최근 24시간 라벨링 호출{partial ? ' · 읽은 기록만 집계' : ''}</th>
-            <th>라벨링 대기</th>
+            <th {...titleAttr}>{hostCol}</th>
+            <th {...titleAttr}>{callsCol}{partial ? ' · 읽은 기록만 집계' : ''}</th>
+            <th {...titleAttr}>{queuedCol}</th>
             <th>대기 사유</th>
           </tr>
         </thead>
@@ -549,7 +526,7 @@ function TeacherCalls({rows, partial}: {rows: LearningView['teacher']; partial: 
 }
 
 function ProjectCollectionResults({view, globalState, globalWake, wakesObserved}: {
-  view: LearningView;
+  view: LearningResponse;
   globalState: GlobalSelectorState | null;
   globalWake: WakeQueueItem | null;
   wakesObserved: boolean;
@@ -577,8 +554,7 @@ function ProjectCollectionResults({view, globalState, globalWake, wakesObserved}
         </span>
       </div>
       <CaptureFunnelSummary summary={view.captureSummary} partial={view.learningEventCoverage?.capture7dPartial === true} />
-      <TeacherCalls rows={view.teacher} partial={view.learningEventCoverage?.teacher24hPartial === true} />
-      {view.invariants === undefined ? null : <Invariants value={view.invariants} />}
+      <TeacherCalls rows={view.teacher} partial={view.learningEventCoverage?.teacher24hPartial === true} plainLabels />
     </>
   );
 }
@@ -591,7 +567,7 @@ function CheckpointLabel({model}: {model: string | null}) {
 
 function ProjectScopedLearningResults({installId, view, onModelApplied}: {
   installId: InstallId;
-  view: LearningView;
+  view: LearningResponse;
   onModelApplied: () => void;
 }) {
   const waitingFirstTrain = view.goldCases !== null && view.gates.every(gate => gate.current === null);
@@ -618,7 +594,6 @@ function ProjectScopedLearningResults({installId, view, onModelApplied}: {
         <MetricChip label="기본 순위 기준선" code="rankExactRate" value={view.metrics.rankExactRate} />
       </div>
       <TeacherCalls rows={view.teacher} partial={view.learningEventCoverage?.teacher24hPartial === true} />
-      {view.invariants === undefined ? null : <Invariants value={view.invariants} />}
       <SelectorTrainingLog history={view.trainingHistory} />
     </>
   );
@@ -626,7 +601,7 @@ function ProjectScopedLearningResults({installId, view, onModelApplied}: {
 
 function LearningCardBody(props: {
   installId: InstallId;
-  learning: Load<LearningView>;
+  learning: Load<LearningResponse>;
   workState: LearningWorkState;
   globalSelector: GlobalSelectorState | null;
   globalWake: WakeQueueItem | null;
@@ -648,6 +623,7 @@ function LearningCardBody(props: {
         teacherEnabled={view.teacherEnabled !== false}
         readOnly={readOnly}
         allowRollback={view.manualSelectionAllowed === true}
+        plainTeacherLabel={!isProjectScoped}
         onApplied={onApplied}
       />
       {isProjectScoped ? (
@@ -671,29 +647,22 @@ function LearningCard(props: {
   globalWake: WakeQueueItem | null;
   wakesObserved: boolean;
   readOnly: boolean;
-} & Pick<RuntimePageProps, 'loadLearning' | 'runLearningCheck'>) {
-  const [learning, setLearning] = useState<Load<LearningView>>({state: 'loading'});
-  const [checking, setChecking] = useState(false);
-  const [checkError, setCheckError] = useState<string | null>(null);
+} & Pick<RuntimePageProps, 'loadLearning'>) {
+  const [learning, setLearning] = useState<Load<LearningResponse>>({state: 'loading'});
   const [modelRevision, setModelRevision] = useState(0);
   const ticketRef = useRef(0);
-  const checkRunning = useRef(false);
-  const {installId, loadLearning, runLearningCheck, workState} = props;
+  const {installId, loadLearning, workState} = props;
 
   useEffect(() => {
     let live = true;
     let pending = false;
     const refresh = () => {
-      if (document.hidden || pending || checkRunning.current) return;
+      if (document.hidden || pending) return;
       pending = true;
       const ticket = ++ticketRef.current;
       loadLearning(installId).then(
         value => {
-          if (!live || ticket !== ticketRef.current) return;
-          setLearning(previous => {
-            const invariants = previous.state === 'ready' ? previous.value.invariants : undefined;
-            return {state: 'ready', value: invariants === undefined ? value : {...value, invariants}};
-          });
+          if (live && ticket === ticketRef.current) setLearning({state: 'ready', value});
         },
         (reason: unknown) => {
           if (live && ticket === ticketRef.current) setLearning({state: 'failed', message: failure(reason)});
@@ -710,32 +679,11 @@ function LearningCard(props: {
     };
   }, [installId, loadLearning, workState, modelRevision]);
 
-  const check = () => {
-    const ticket = ++ticketRef.current;
-    checkRunning.current = true;
-    setChecking(true);
-    setCheckError(null);
-    runLearningCheck(installId).then(
-      value => {
-        if (ticket !== ticketRef.current) return;
-        checkRunning.current = false;
-        setLearning({state: 'ready', value});
-        setChecking(false);
-      },
-      (reason: unknown) => {
-        if (ticket !== ticketRef.current) return;
-        checkRunning.current = false;
-        setCheckError(failure(reason));
-        setChecking(false);
-      },
-    );
-  };
-
   const isProjectScoped = learning.state === 'ready' && learning.value.selectorScope === 'project';
-  const title = isProjectScoped ? '학습(Selector) 모니터' : '프로젝트 학습 수집 내역';
+  const title = isProjectScoped ? '학습(Selector) 모니터' : '학습용 편집 사례';
   const subtitle = isProjectScoped
     ? '프로젝트 전용(explicit/synthetic) Selector 경로의 승격 조건과 평가 지표입니다.'
-    : '이 프로젝트의 편집 사례 수집과 Teacher 라벨링 현황입니다. 모델 학습과 교체는 계정 전역 Selector가 관리합니다.';
+    : '이 프로젝트의 학습용 편집 사례 수집과 정답 판정(Teacher) 현황입니다. 모델 학습과 교체는 계정 전역 Selector가 관리합니다.';
 
   return (
     <section class="card">
@@ -743,11 +691,6 @@ function LearningCard(props: {
         <div>
           <div class="card-title">{title}</div>
           <p class="card-sub">{subtitle}</p>
-        </div>
-        <div class="card-actions">
-          <button type="button" class="btn btn-sm" disabled={checking || learning.state !== 'ready'} onClick={check}>
-            {checking ? '점검 중…' : '무결성 점검 실행'}
-          </button>
         </div>
       </div>
       <LearningCardBody
@@ -760,7 +703,6 @@ function LearningCard(props: {
         readOnly={props.readOnly}
         onApplied={() => setModelRevision(previous => previous + 1)}
       />
-      {checkError === null ? null : <div class="inline-error">{checkError}</div>}
     </section>
   );
 }
@@ -860,7 +802,6 @@ export function RuntimePage(props: RuntimePageProps) {
           wakesObserved={wakesObserved}
           readOnly={isReadOnly}
           loadLearning={props.loadLearning}
-          runLearningCheck={props.runLearningCheck}
         />
       )}
       <DiskCard loadDisk={props.loadDisk} readOnly={isReadOnly} />
