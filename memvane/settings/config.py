@@ -185,10 +185,8 @@ def expand_minimal_settings(raw, folder=None):
         expanded["contextLearning"].update(learning.get("contextLearning", {}))
     if "sharedLearning" in learning:
         expanded["sharedLearning"] = learning["sharedLearning"]
-    # 진단 동의는 그대로 전달만 한다(해석은 `diagnostics_config`). 키가 없으면 펼친
-    # 모양도 예전과 바이트 단위로 같다.
-    if "diagnostics" in raw:
-        expanded["diagnostics"] = raw["diagnostics"]
+    # A valid project defaults to detailed diagnostics during debugging.
+    expanded["diagnostics"] = raw.get("diagnostics", {"enabled": True})
     return expanded
 
 

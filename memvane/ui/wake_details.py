@@ -11,6 +11,22 @@ _COMPILE_HOLDS = {
     'worker_busy': '다른 위키 워커가 작업 중입니다.',
     'extractor_budget': '이번 회차의 추출 호출 예산에 도달했습니다.',
 }
+_WAKE_REASONS = {
+    'compile_backlog_not_reduced': '이번 회차가 끝났지만 남은 위키 원문·갱신 대기가 줄어들지 않았습니다.',
+    'compile_backlog_unmeasured': '이번 회차가 끝났지만 원문·갱신 대기 수를 측정하지 못해 진행 여부를 확인할 수 없습니다.',
+    'compile_extractor_budget': '이번 회차의 추출 호출 예산에 도달해 남은 작업을 다음 회차로 넘겼습니다.',
+    'compile_verify_pending': '원문 추출 대기는 비었지만 카드 검수 대기열에 남은 작업이 있습니다.',
+    'compile_work_remaining': '원문 추출 대기는 비었지만 남은 위키 파이프라인 작업이 있습니다.',
+    'schema3_progress_ingest': '변경된 위키 문서를 색인에 반영 중입니다.',
+    'schema3_progress_vector': '의미 검색 벡터를 채우는 중입니다.',
+    'schema3_ingest_backlog': '변경된 위키 문서를 색인에 순차 반영하는 중입니다.',
+    'schema3_view_preparing': '초기 색인 뷰를 준비하는 중입니다.',
+    'schema3_vector_budget': '이번 회차의 벡터 생성 시간 예산에 도달해 다음 회차에서 이어서 처리합니다.',
+    'schema3_vector_deadline': '벡터 생성 제한 시간에 도달해 다음 회차에서 이어서 처리합니다.',
+    'schema3_vector_content_busy': '다른 작업이 같은 문서의 벡터를 생성 중이라 다음 회차에 다시 시도합니다.',
+    'schema3_pass_budget': '이번 색인 동기화 회차의 처리 예산을 모두 사용해 다음 회차에서 이어서 처리합니다.',
+    'owner_busy': '다른 작업자가 같은 색인을 사용 중입니다.',
+}
 _WORK_STATES = {
     'pending': '미완료',
     'deferred': '보류',
@@ -36,10 +52,11 @@ def wake_deferral_detail(row):
     state, reason = parsed.groups() if parsed else ('unlabeled', 'unlabeled')
     summary = row.get('compilePass')
     hold = summary.get('hold') if isinstance(summary, dict) else None
-    text = _COMPILE_HOLDS.get(hold) if isinstance(hold, str) else None
+    hold_text = _COMPILE_HOLDS.get(hold) if isinstance(hold, str) else None
+    text = hold_text or _WAKE_REASONS.get(reason, reason)
     lines = [
         '작업 상태  ' + _WORK_STATES.get(state, state),
-        '보류 사유  ' + (text or (reason if reason != 'unlabeled' else '세부 원인 미기록')),
+        '보류 사유  ' + (text if text != 'unlabeled' else '기존 이벤트에 원인 코드가 없습니다.'),
     ]
     if parsed:
         lines.append(f'기록 코드  deferred:{state}:{reason}')

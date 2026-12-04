@@ -344,9 +344,8 @@ function DashboardTabs(props: {
   eventsRefreshToken: number;
   loadRuntime: () => ReturnType<typeof getRuntime>;
   loadDisk: (refreshDisk?: boolean) => Promise<Awaited<ReturnType<typeof getRuntimeDisk>>['disk']>;
-  savePreferences: (changes: Partial<Pick<UiPreferences, 'autoOpenOnSessionStart' | 'readOnlyDefault' | 'feedbackCommentsEnabled'>>) => Promise<UiPreferences>;
+  savePreferences: (changes: Partial<Pick<UiPreferences, 'autoOpenOnSessionStart' | 'feedbackCommentsEnabled'>>) => Promise<UiPreferences>;
   onOpenCard: (path: string) => void;
-  onSessionRefresh: () => void;
 }) {
   const {tab, overview, selected, session} = props;
   if (tab === 'overview') {
@@ -374,15 +373,13 @@ function DashboardTabs(props: {
         loadLearning={getInstallLearning}
         runLearningCheck={checkInstallLearning}
         savePreferences={props.savePreferences}
-        onSessionRefresh={props.onSessionRefresh}
       />
     );
   }
   return null;
 }
 
-function Dashboard({session: initialSession, theme, onToggleTheme}: {session: SessionMeta; theme: 'dark' | 'light'; onToggleTheme: () => void}) {
-  const [session, setSession] = useState<SessionMeta>(initialSession);
+function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme: 'dark' | 'light'; onToggleTheme: () => void}) {
   const route = useRoute();
   const showingSettings = route.tab === 'settings';
   const {overview, loadError, reconciling, reconcile, scheduleRefresh} = useOverview(!showingSettings);
@@ -410,14 +407,6 @@ function Dashboard({session: initialSession, theme, onToggleTheme}: {session: Se
     },
   });
 
-  const refreshSession = useCallback(() => {
-    void getSession().then(next => {
-      setSession(next);
-      setPreferences(next.preferences);
-      setLatestInstalled(next.latestInstalledVersion ?? null);
-    }, () => {});
-  }, []);
-
   useEffect(() => {
     const timer = window.setInterval(() => setIdle(value => (value === null ? null : Math.max(0, value - 1))), 1000);
     return () => window.clearInterval(timer);
@@ -435,7 +424,7 @@ function Dashboard({session: initialSession, theme, onToggleTheme}: {session: Se
 
   const loadDisk = useCallback(async (refreshDisk = false) => (await getRuntimeDisk(refreshDisk)).disk, []);
 
-  const savePreferences = useCallback(async (changes: Partial<Pick<UiPreferences, 'autoOpenOnSessionStart' | 'readOnlyDefault' | 'feedbackCommentsEnabled'>>) => {
+  const savePreferences = useCallback(async (changes: Partial<Pick<UiPreferences, 'autoOpenOnSessionStart' | 'feedbackCommentsEnabled'>>) => {
     const updated = await putPreferences(changes);
     setPreferences(updated);
     return updated;
@@ -532,6 +521,9 @@ function Dashboard({session: initialSession, theme, onToggleTheme}: {session: Se
         projects={projects}
         tab={route.tab}
         selected={selected?.targetId ?? null}
+        readOnly={session.readOnly}
+        readOnlyReason={session.readOnlyReason ?? null}
+        onRestored={() => void reconcile()}
         loading={overview === null && loadError === null}
       />
       <main class="main-wrap">
@@ -566,7 +558,6 @@ function Dashboard({session: initialSession, theme, onToggleTheme}: {session: Se
             loadDisk={loadDisk}
             savePreferences={savePreferences}
             onOpenCard={openWikiCard}
-            onSessionRefresh={refreshSession}
           />
         </div>
       </main>

@@ -109,7 +109,11 @@ function badgeOf(fields: VerifyFields): {tone: Tone; label: string; title: strin
   if (fields.result === 'verified' || fields.verdict === 'pass') {
     return {tone: 'purple', label: '원장 불일치', title: '원장에는 검수 통과로 기록됐지만 카드 파일은 generated입니다.'};
   }
-  return {tone: 'muted', label: '검수 이력 없음', title: '이 카드의 검수 기록이 원장에 없습니다.'};
+  return {
+    tone: 'muted',
+    label: '검수 이력 없음',
+    title: '원장에서 이 카드의 검수 기록을 확인할 수 없습니다. 검수 대기 상태가 아니며, 레거시 1회 재적재나 수동 검수로 대기열에 넣을 수 있습니다.',
+  };
 }
 
 export function WikiVerifyBadge(props: {status: WikiCardStatus; fields: VerifyFields}) {
@@ -121,7 +125,13 @@ export function WikiVerifyBadge(props: {status: WikiCardStatus; fields: VerifyFi
 // ---------------------------------------------------------------- status panel
 
 function OutcomeRows({outcome}: {outcome: WikiVerifyOutcome | null}) {
-  if (outcome === null) return <div class="muted">검수 이력이 없습니다.</div>;
+  if (outcome === null) {
+    return (
+      <div class="muted">
+        원장에서 이 카드의 검수 대기·완료 기록을 확인할 수 없습니다. 자동 검수 대기 상태가 아니며, 필요하면 아래에서 수동 검수를 요청할 수 있습니다.
+      </div>
+    );
+  }
   const rows: readonly [string, string][] = [
     ['verdict', outcome.verdict ?? '—'],
     ['result', outcome.result ?? '—'],
@@ -281,15 +291,6 @@ function ActionButtons(props: {reverify: ButtonState; recompile: ButtonState; on
   );
 }
 
-function ReadOnlyUnlockLink({gate}: {gate: WikiActionGate}) {
-  if (!gate.readOnly || gate.readOnlyReason !== 'preference' || gate.selected.kind !== 'main') return null;
-  return (
-    <a class="btn btn-sm" href={`#runtime?target=${encodeURIComponent(gate.selected.targetId)}`}>
-      Runtime 설정에서 잠금 해제 →
-    </a>
-  );
-}
-
 function useBulkRecovery(targetId: string, onDone: () => void) {
   const [pending, setPending] = useState<WikiBulkActionPreview | null>(null);
   const [busy, setBusy] = useState(false);
@@ -432,7 +433,6 @@ export function WikiGeneratedRecoveryBar(props: {
           busy={bulk.busy}
           onClick={() => bulk.open('recompile')}
         />
-        <ReadOnlyUnlockLink gate={gate} />
       </div>
       {bulk.notice ? <div class="action-feedback" role="status">{safeText(bulk.notice)}</div> : null}
       {bulk.error && bulk.pending === null ? <div class="inline-error">{safeText(bulk.error)}</div> : null}
@@ -457,7 +457,6 @@ export function WikiVerifyStatusPanel(props: {detail: WikiCardDetail; gate: Wiki
         recompile={recompileState(detail, lock, action.busy)}
         onOpen={action.open}
       />
-      <ReadOnlyUnlockLink gate={gate} />
       {action.notice !== null ? <div class="action-feedback" role="status">{safeText(action.notice)}</div> : null}
       {action.error !== null && action.pending === null ? <div class="inline-error">{safeText(action.error)}</div> : null}
       {action.pending !== null

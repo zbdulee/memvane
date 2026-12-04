@@ -416,7 +416,8 @@ def _sync(rows, window, now):
         values.update(p50Seconds=round(_percentile(delays, .5), 1), p95Seconds=round(_percentile(delays, .95), 1),
                       targetSeconds=SYNC_SECONDS)
     if waiting:
-        values.update(unanswered=len(waiting), oldestUnansweredSeconds=round(max(waiting), 1))
+        values.update(unanswered=len(waiting), oldestUnansweredSeconds=round(max(waiting), 1),
+                      targetSeconds=SYNC_SECONDS)
     waited, waited_reasons, last, inside = 0, Counter(), None, {id(row) for row in window}
     for row in rows:
         if row.get('event') != 'wake.sync' or row.get('outcome') not in SYNC_OK:

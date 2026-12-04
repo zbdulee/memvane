@@ -11,6 +11,12 @@ export type IsoTime = string;
 
 export type HostName = 'claude' | 'codex' | 'hermes' | 'gemini';
 export type SloVerdict = 'ok' | 'over' | 'no-data';
+
+export interface SloBreach {
+  line: string;
+  n?: number | null;
+  [metric: string]: unknown;
+}
 export type TabId = 'overview' | 'wiki' | 'recall' | 'runtime' | 'settings';
 
 export interface ApiErrorBody {
@@ -231,6 +237,7 @@ export interface InstallSummary {
   p50Ms: number | null;
   p95Ms: number | null;
   slo: SloVerdict;
+  sloExceeded?: SloBreach[];
   errors24h: number;
   lastErrorAt: IsoTime | null;
 }

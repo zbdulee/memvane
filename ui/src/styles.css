@@ -149,6 +149,9 @@ tr.disabled-row { cursor: default; }
 tr.dormant-row td { color: var(--text-muted); }
 .nav-section-label { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); padding: 10px 8px 4px; display: flex; justify-content: space-between; align-items: center; }
 .tree-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; padding: 6px 8px; border-radius: var(--radius-sm); cursor: pointer; font-size: 12.5px; color: var(--text-secondary); margin-bottom: 2px; border: 1px solid transparent; }
+.tree-main-row { display: flex; align-items: center; gap: 4px; }
+.tree-main-row > .tree-item { flex: 1; min-width: 0; }
+.tree-release { flex-shrink: 0; white-space: nowrap; }
 .tree-item:hover { background: var(--bg-hover); color: var(--text-primary); }
 .tree-item.active { background: var(--accent-soft); color: var(--text-primary); border-color: var(--accent-ring); font-weight: 600; }
 .tree-item-main { display: flex; align-items: flex-start; gap: 7px; min-width: 0; flex: 1; }
@@ -168,6 +171,12 @@ tr.dormant-row td { color: var(--text-muted); }
 .card { background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 14px 16px; }
 .card-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
 .card-title { font-size: 13.5px; font-weight: 650; }
+.code-guide { margin: 8px 16px; }
+.code-guide summary, .slo-breaches summary { cursor: pointer; }
+.code-guide dl { margin: 8px 0; }
+.code-guide dl > div { margin-bottom: 8px; }
+.code-guide dd { margin-left: 0; color: var(--text-secondary); }
+.slo-breaches ul { margin: 4px 0; padding-left: 16px; }
 .card-sub { font-size: 11.5px; color: var(--text-secondary); margin: 0; }
 .card-actions { display: flex; gap: 8px; align-items: center; }
 .empty-note { color: var(--text-muted); font-size: 12px; padding: 8px 2px; }

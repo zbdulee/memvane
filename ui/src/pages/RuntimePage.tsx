@@ -45,8 +45,7 @@ export interface RuntimePageProps {
   loadDisk: (refresh?: boolean) => Promise<DiskUsageItem[]>;
   loadLearning: (installId: InstallId) => Promise<LearningView>;
   runLearningCheck: (installId: InstallId) => Promise<LearningView>;
-  savePreferences: (changes: Partial<Pick<UiPreferences, 'autoOpenOnSessionStart' | 'readOnlyDefault' | 'feedbackCommentsEnabled'>>) => Promise<UiPreferences>;
-  onSessionRefresh?: () => void;
+  savePreferences: (changes: Partial<Pick<UiPreferences, 'autoOpenOnSessionStart' | 'feedbackCommentsEnabled'>>) => Promise<UiPreferences>;
 }
 
 type Load<T> = {state: 'loading'} | {state: 'ready'; value: T} | {state: 'failed'; message: string};
@@ -326,11 +325,9 @@ function CommentsModeControl({preferences, savePreferences, onError}: {
 
 function SettingsCard(props: {
   preferences: UiPreferences | null;
-  readOnly: boolean;
   readOnlyReason: ReadOnlyReason | null;
   idleSecondsRemaining: number | null;
   savePreferences: RuntimePageProps['savePreferences'];
-  onSessionRefresh: () => void;
 }) {
   const [autoOpen, setAutoOpen] = useState<boolean | null>(props.preferences?.autoOpenOnSessionStart ?? null);
   const [saving, setSaving] = useState(false);
@@ -384,13 +381,7 @@ function SettingsCard(props: {
         </p>
       )}
       {error === null ? null : <div class="inline-error">{error}</div>}
-      <ReadOnlyControl
-        preferences={props.preferences}
-        readOnly={props.readOnly}
-        readOnlyReason={props.readOnlyReason}
-        savePreferences={props.savePreferences}
-        onSessionRefresh={props.onSessionRefresh}
-      />
+      <ReadOnlyControl readOnlyReason={props.readOnlyReason} />
       <CommentsModeControl
         preferences={props.preferences}
         savePreferences={props.savePreferences}
@@ -480,8 +471,9 @@ function GoldCollectionProgress({goldCases}: {goldCases: number}) {
       </div>
       <progress max={FIRST_TRAIN_TARGET} value={collected} aria-label="정답 사례 수집 진행도" />
       <div class="kpi-foot">
-        <span>{targetMet ? '편집 Recall 정답 사례 수집 기준을 충족했습니다.'
-          : `첫 후보 모델 학습에는 편집 Recall 정답 사례가 ${formatCount(FIRST_TRAIN_TARGET)}건 이상 필요합니다.`}</span>
+        <span>{targetMet
+          ? `현재 프로젝트 기본 정책의 유효 학습 사례 ${formatCount(FIRST_TRAIN_TARGET)}건 기준을 충족했습니다. 모델 교체에는 별도 평가 기준이 적용됩니다.`
+          : `현재 프로젝트 기본 정책은 유효한 학습용 편집 Recall 정답 사례 ${formatCount(FIRST_TRAIN_TARGET)}건을 기준으로 첫 학습을 시작합니다. 모델 교체에는 별도 평가 기준이 적용됩니다.`}</span>
       </div>
     </div>
   );
@@ -683,7 +675,6 @@ function LearningCard(props: {installId: InstallId; workState: LearningWorkState
 
 // ---------------------------------------------------------------- page
 
-const NOOP = () => {};
 
 function learningWorkState(runtime: Load<RuntimeResponse>, installId: InstallId | null): LearningWorkState {
   if (runtime.state !== 'ready' || !runtime.value.wakesObserved) return 'unknown';
@@ -736,11 +727,9 @@ export function RuntimePage(props: RuntimePageProps) {
       <DiskCard loadDisk={props.loadDisk} readOnly={isReadOnly} />
       <SettingsCard
         preferences={props.preferences}
-        readOnly={isReadOnly}
         readOnlyReason={props.readOnlyReason ?? null}
         idleSecondsRemaining={props.idleSecondsRemaining ?? null}
         savePreferences={props.savePreferences}
-        onSessionRefresh={props.onSessionRefresh ?? NOOP}
       />
     </>
   );

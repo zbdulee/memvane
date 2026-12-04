@@ -113,16 +113,16 @@ class ReadOnlyAndSessionTests(_Phase2Case):
                                      body={'scope': 'default', 'previewSha256': '0' * 64})
         self.assertEqual((st2, err2['code'], err2['reason']), (403, 'ui_read_only', 'cli_flag'))
 
-        # 3) preference (default readOnlyDefault=True -> PUT readOnlyDefault=False -> writable)
+        # 3) Installed dashboards are writable even with an old saved preference.
         _httpd3, app3 = self._start_server(read_only=False, installed=True)
         c3 = self._login(app3)
         s3, _, sess3 = self._browser(app3.port, 'GET', '/api/session', cookie=c3)
-        self.assertEqual((s3, sess3['readOnly'], sess3['readOnlyReason']), (200, True, 'preference'))
+        self.assertEqual((s3, sess3['readOnly'], sess3['readOnlyReason']), (200, False, None))
         # Previews stay allowed in read-only mode.
         st_prev, _, _ = self._browser(app3.port, 'POST', '/api/actions/cleanup/preview', cookie=c3, body={'scope': 'default'})
         self.assertEqual(st_prev, 200)
-        # Disabling readOnlyDefault unlocks writes immediately.
-        st_pref, _, _ = self._browser(app3.port, 'PUT', '/api/preferences', cookie=c3, body={'readOnlyDefault': False})
+        # The legacy key is still accepted for older installed bundles.
+        st_pref, _, _ = self._browser(app3.port, 'PUT', '/api/preferences', cookie=c3, body={'readOnlyDefault': True})
         self.assertEqual(st_pref, 200)
         s4, _, sess4 = self._browser(app3.port, 'GET', '/api/session', cookie=c3)
         self.assertEqual((s4, sess4['readOnly'], sess4['readOnlyReason']), (200, False, None))
@@ -173,7 +173,9 @@ class ProjectSettingsAndSyncTests(_Phase2Case):
             self.assertEqual(ok['status'], 'applied')
             saved = json.loads((project / '.memvane' / 'settings.json').read_text())
             self.assertEqual(saved, {'name': 'demo-proj', 'contextLearning': {'capture': True},
-                                     'skipPaths': ['vendor'], 'diagnostics': True})
+                                     'skipPaths': ['vendor'], 'diagnostics': {'enabled': True}})
+            self.assertEqual(project_settings.read_project_settings(install_id, home=self.home)
+                             ['settings']['diagnostics'], True)
 
             # Sync delegates to action-sync
             self.runner_reply = (0, {'status': 'queued', 'targetId': install_id, 'kind': 'laya-sync'})

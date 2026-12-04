@@ -30,7 +30,7 @@ BASE_PREFERENCES = {
     'idleShutdownMinutes': 30,
     'autoOpenCooldownMinutes': 240,
     'reconnectGraceSeconds': 10,
-    'readOnlyDefault': True,
+    'readOnlyDefault': False,  # Legacy preference for older dashboards.
 }
 FEEDBACK_PREFERENCE = 'feedbackCommentsEnabled'
 DEFAULT_PREFERENCES = {**BASE_PREFERENCES, FEEDBACK_PREFERENCE: False}

@@ -9,7 +9,7 @@ test("manual skills expose setup and existing skills; review and hint are not sk
     .filter((name) => name !== "qmd")
     .sort();
 
-  assert.deepEqual(skillDirs, ["logs", "query", "setup", "ui", "update", "wiki-compile"]);
+  assert.deepEqual(skillDirs, ["logs", "query", "setup", "skip-paths", "ui", "update", "wiki-compile"]);
   assert.equal(existsSync("skills/sync"), false);
   assert.equal(existsSync("skills/wiki-source-repair"), false);
   assert.equal(existsSync("skills/hint"), false);
@@ -26,7 +26,7 @@ test("plugin descriptions list manual skills without hint", () => {
 
   for (const file of files) {
     const text = readFileSync(file, "utf8");
-    assert.match(text, /setup\/query\/update\/wiki-compile\/logs\/ui manual skills/);
+    assert.match(text, /setup\/query\/update\/skip-paths\/wiki-compile\/logs\/ui manual skills/);
     assert.doesNotMatch(text, /wiki-source-repair/);
     assert.doesNotMatch(text, /wiki-review/);
   }
@@ -38,6 +38,14 @@ test("setup skill exposes the Laya onboarding entry", () => {
   assert.match(skill, /entry\/setup\.py/);
   assert.match(skill, /plan-fresh-wiki-origin.*review-index-provider.*prepare-fresh-wiki-origin.*finalize-index-origin.*activate-index-origin/s);
   assert.doesNotMatch(skill, /install_update|plan-install|enroll-store/);
+});
+
+test("skip-paths skill documents list, add, remove and preserving other settings", () => {
+  const skill = readFileSync("skills/skip-paths/SKILL.md", "utf8");
+  assert.match(skill, /^name: skip-paths$/m);
+  assert.match(skill, /skipPaths/);
+  assert.match(skill, /\.memvane\/settings\.json/);
+  assert.match(skill, /update skill/);
 });
 
 test("ui skill forwards to entry/run.py ui through a Python wrapper", () => {
