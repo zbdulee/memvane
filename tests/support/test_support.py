@@ -499,6 +499,143 @@ class SeedSnapshots(FixtureCase):
         with self.assertRaisesRegex(SeedTamperedError, r'remove_extra_file.*extra_b\.txt'):
             snap2.check_ready()
 
+    def test_walk_scandir_eio_poisons_seed_blocks_reattach_and_fails_capture(self):
+        import errno
+        from unittest import mock
+        from tests.support import seed_case
+        from tests.support.seed_case import SeedHome, SeedSnapshot, SeedTamperedError
+
+        # 1. Control: without scandir error, extra file in an existing subdir is removed cleanly.
+        ctrl_root = self.tmp / 'walk-control'
+        ctrl_sticky = ctrl_root / 'scratch'
+        ctrl_sticky.mkdir(parents=True)
+        (ctrl_sticky / 'original').write_text('seed', encoding='utf-8')
+        ctrl_snap = SeedSnapshot.capture(ctrl_root, allow_in_place_reset=True)
+        ctrl_extra = ctrl_sticky / 'case-one-extra'
+        ctrl_extra.write_text('first case', encoding='utf-8')
+        ctrl_snap.restore()
+        self.assertFalse(ctrl_extra.exists())
+        self.assertIsNone(ctrl_snap.poisoned)
+        ctrl_snap.check_ready()
+
+        # 2. Persistent EIO on existing dir during restore (ensure_traversable walk) poisons seed
+        # and blocks next class attach so second test body never runs.
+        executed = []
+        observed = {}
+
+        class WalkFailProbe(FixtureCase):
+            @classmethod
+            def setUpClass(cls):
+                super().setUpClass()
+
+                def build(b):
+                    sticky = b.home / 'scratch'
+                    sticky.mkdir()
+                    (sticky / 'original').write_text('seed', encoding='utf-8')
+                    return sticky
+
+                cls._seed = SeedHome.create(cls, build, allow_in_place_reset=True)
+
+            def setUp(inner):
+                if inner._testMethodName == 'test_second':
+                    observed['extra_exists'] = (inner._seed.state / 'case-one-extra').exists()
+                inner._seed.attach(inner)
+
+            def test_first(inner):
+                executed.append('first')
+                (inner._seed.state / 'case-one-extra').write_text('first case', encoding='utf-8')
+
+            def test_second(inner):
+                executed.append('second')
+
+        real_scandir = os.scandir
+        target_sticky = {'path': None}
+        attempts = {'count': 0}
+
+        def fail_sticky_scandir(path='.'):
+            if target_sticky['path'] is not None and Path(path).resolve() == target_sticky['path']:
+                attempts['count'] += 1
+                raise OSError(errno.EIO, 'injected scandir I/O error', str(path))
+            return real_scandir(path)
+
+        # Build the seed first, then arm persistent EIO for restore + reattach.
+        WalkFailProbe.setUpClass()
+        try:
+            target_sticky['path'] = WalkFailProbe._seed.state.resolve()
+            with mock.patch.object(seed_case.os, 'scandir', side_effect=fail_sticky_scandir):
+                result = unittest.TestResult()
+                WalkFailProbe('test_first').run(result)
+                WalkFailProbe('test_second').run(result)
+        finally:
+            WalkFailProbe.tearDownClass()
+            WalkFailProbe.doClassCleanups()
+
+        snap = WalkFailProbe._seed.snapshot
+        self.assertEqual(executed, ['first'])
+        self.assertEqual(attempts['count'], 1)
+        self.assertEqual(observed, {'extra_exists': True})
+        self.assertEqual(snap.poisoned_stage, 'ensure_traversable')
+        self.assertEqual(snap.poisoned_path, 'scratch')
+        self.assertIn('ensure_traversable', snap.poisoned)
+        self.assertIn('scratch', snap.poisoned)
+        self.assertIn('OSError', snap.poisoned)
+        self.assertEqual(len(result.errors), 1)
+        self.assertEqual(len(result.failures), 1)
+        self.assertEqual(result.errors[0][0]._testMethodName, 'test_first')
+        self.assertIn('injected scandir I/O error', result.errors[0][1])
+        self.assertEqual(result.failures[0][0]._testMethodName, 'test_second')
+        self.assertIn('SeedTamperedError', result.failures[0][1])
+        self.assertIn('ensure_traversable', result.failures[0][1])
+        self.assertIn('scratch', result.failures[0][1])
+        with self.assertRaisesRegex(SeedTamperedError, r'ensure_traversable.*scratch'):
+            snap.check_ready()
+
+        # 3. EIO on the second os.walk (remove_extra_walk) after ensure_traversable succeeds also poisons seed.
+        rem_root = self.tmp / 'walk-remove'
+        rem_sticky = rem_root / 'scratch'
+        rem_sticky.mkdir(parents=True)
+        (rem_sticky / 'original').write_text('seed', encoding='utf-8')
+        rem_snap = SeedSnapshot.capture(rem_root, allow_in_place_reset=True)
+        rem_extra = rem_sticky / 'extra'
+        rem_extra.write_text('dirty', encoding='utf-8')
+        seen = {'n': 0}
+
+        def fail_second_scan(path='.'):
+            if Path(path).resolve() == rem_sticky.resolve():
+                seen['n'] += 1
+                if seen['n'] >= 2:
+                    raise OSError(errno.EIO, 'injected remove walk I/O error', str(path))
+            return real_scandir(path)
+
+        with mock.patch.object(seed_case.os, 'scandir', side_effect=fail_second_scan):
+            with self.assertRaisesRegex(OSError, 'injected remove walk I/O error'):
+                rem_snap.restore()
+        self.assertTrue(rem_extra.exists())
+        self.assertEqual(rem_snap.poisoned_stage, 'remove_extra_walk')
+        self.assertEqual(rem_snap.poisoned_path, 'scratch')
+        with self.assertRaisesRegex(SeedTamperedError, r'remove_extra_walk.*scratch'):
+            rem_snap.check_ready()
+
+        # 4. Capture fails closed (never creates an incomplete snapshot) if scandir raises in either walk.
+        for fail_on_call in (1, 2):
+            cap_root = self.tmp / f'walk-capture-{fail_on_call}'
+            cap_sub = cap_root / 'sub'
+            cap_sub.mkdir(parents=True)
+            (cap_sub / 'a.txt').write_text('seed', encoding='utf-8')
+            cap_seen = {'n': 0}
+
+            def fail_capture_scan(path='.'):
+                if Path(path).resolve() == cap_sub.resolve():
+                    cap_seen['n'] += 1
+                    if cap_seen['n'] == fail_on_call:
+                        raise OSError(errno.EIO, 'injected capture I/O error', str(path))
+                return real_scandir(path)
+
+            with self.subTest(fail_on_call=fail_on_call), \
+                    mock.patch.object(seed_case.os, 'scandir', side_effect=fail_capture_scan):
+                with self.assertRaisesRegex(OSError, 'injected capture I/O error'):
+                    SeedSnapshot.capture(cap_root, allow_in_place_reset=True)
+
 
 if __name__ == '__main__':
     unittest.main()

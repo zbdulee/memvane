@@ -11,6 +11,7 @@ Never use it as permission to start models or to bypass a sandbox denial.
 import argparse
 from collections import deque
 from contextlib import AbstractContextManager
+import errno
 import fcntl
 import json
 import math
@@ -191,11 +192,25 @@ class ModuleSlotBroker:
                 self.total_grants+=1
                 if len(self._holders)>self.peak_active:self.peak_active=len(self._holders)
 
+    def _close_listener(self):
+        with self._lock:
+            server=self._server
+            self._server=None
+        if server is not None:
+            if self._sel is not None:
+                try:self._sel.unregister(server)
+                except Exception:pass
+            try:server.close()
+            except OSError:pass
+
     def _accept(self):
         while True:
             try:conn,_=self._server.accept()
             except BlockingIOError:break
-            except OSError:break
+            except OSError as exc:
+                if self._closed:return
+                if exc.errno in (errno.EAGAIN,errno.EWOULDBLOCK):break
+                raise
             conn.setblocking(False)
             if self._faulted:
                 try:conn.sendall(f'FAULT {self.fault_reason}\n'.encode('ascii','replace'))
@@ -207,7 +222,8 @@ class ModuleSlotBroker:
             except Exception:
                 try:conn.close()
                 except OSError:pass
-                continue
+                if not self._closed:raise
+                return
             with self._lock:
                 self._waiters.append(conn)
             self._buffers[conn]=b''
@@ -278,6 +294,8 @@ class ModuleSlotBroker:
         finally:
             if not self._closed and not self._faulted:
                 self._trigger_fault('slot_broker_stopped')
+            if not self._closed:
+                self._close_listener()
 
     def _cleanup_resources(self):
         with self._lock:
@@ -529,22 +547,88 @@ def signal_owned(tree,rows,sig,send=os.kill):
             except ProcessLookupError:pass
 
 
-def _test_concurrency_positions(argv):
-    """Locate every --test-concurrency option as ``(index, separate, value)``."""
-    found=[]
-    i=0
-    while i<len(argv):
+_NODE_VALUE_OPTIONS=frozenset({
+    '--conditions','--cpu-prof-dir','--cpu-prof-interval','--cpu-prof-name',
+    '--diagnostic-dir','--env-file','--env-file-if-exists','--eval',
+    '--experimental-loader','--heap-prof-dir','--heap-prof-interval','--heap-prof-name',
+    '--heapsnapshot-near-heap-limit','--import','--input-type','--inspect-port',
+    '--loader','--max-http-header-size','--max-old-space-size','--print',
+    '--redirect-warnings','--report-directory','--report-filename','--report-signal',
+    '--require','--test-coverage-branches','--test-coverage-exclude',
+    '--test-coverage-functions','--test-coverage-include','--test-coverage-lines',
+    '--test-global-setup','--test-name-pattern','--test-random-seed',
+    '--test-reporter','--test-reporter-destination','--test-rerun-failures',
+    '--test-shard','--test-skip-pattern','--test-timeout','--title',
+})
+_NODE_SHORT_VALUE_OPTIONS=frozenset({'-C','-e','-p','-r'})
+
+
+def _canonical_long_option(arg):
+    """Normalize a Node ``--long_opt`` token (before ``=``) to ``(canonical, has_eq, value)``."""
+    if not arg.startswith('--') or len(arg)<=2:
+        return None,False,None
+    name,sep,value=arg.partition('=')
+    return '--'+name[2:].replace('_','-'),bool(sep),value if sep else None
+
+
+def _parse_node_test_argv(argv):
+    """Parse Node CLI options before the first positional argument or ``--``.
+
+    Returns ``(test_idx, matches, ambiguous_after_positional)`` where each match
+    is ``(index, separate, value, raw_name)`` for ``--test-concurrency`` and its
+    exact Node alias ``--test_concurrency``.
+    """
+    dashdash=next((i for i in range(1,len(argv)) if argv[i]=='--'),len(argv))
+    test_idx=None
+    matches=[]
+    i=1
+    while i<dashdash:
         arg=argv[i]
-        if arg.startswith('--test-concurrency='):
-            found.append((i,False,arg.split('=',1)[1]))
-            i+=1
-        elif arg=='--test-concurrency':
-            value=argv[i+1] if i+1<len(argv) else None
-            found.append((i,True,value))
-            i+=2
+        if not arg.startswith('-') or arg=='-':
+            break
+        if arg.startswith('--'):
+            canonical,has_eq,value=_canonical_long_option(arg)
+            raw_name=arg.partition('=')[0]
+            if canonical=='--test':
+                if has_eq:raise GuardError('test_requires_direct_node_test')
+                if test_idx is None:test_idx=i
+                i+=1
+            elif canonical=='--test-concurrency':
+                if has_eq:
+                    matches.append((i,False,value,raw_name))
+                    i+=1
+                elif i+1<dashdash and not argv[i+1].startswith('-'):
+                    matches.append((i,True,argv[i+1],raw_name))
+                    i+=2
+                else:
+                    matches.append((i,True,None,raw_name))
+                    i+=1
+            elif canonical=='--no-test-concurrency':
+                raise GuardError('test_concurrency_must_be_one')
+            elif not has_eq and canonical in _NODE_VALUE_OPTIONS:
+                i+=2 if i+1<dashdash and not argv[i+1].startswith('-') else 1
+            else:
+                i+=1
+        elif arg in _NODE_SHORT_VALUE_OPTIONS:
+            i+=2 if i+1<dashdash and not argv[i+1].startswith('-') else 1
         else:
             i+=1
-    return found
+    opt_end=i
+    ambiguous=False
+    for j in range(opt_end,dashdash):
+        canonical,_,_=_canonical_long_option(argv[j])
+        if canonical in ('--test-concurrency','--no-test-concurrency'):
+            ambiguous=True
+            break
+    return test_idx,matches,ambiguous
+
+
+def _test_concurrency_positions(argv):
+    """Locate every active ``--test-concurrency`` / ``--test_concurrency`` option."""
+    _,matches,ambiguous=_parse_node_test_argv(argv)
+    if ambiguous:
+        raise GuardError('duplicate_test_concurrency' if matches else 'test_concurrency_must_be_one')
+    return matches
 
 
 def command_for(kind,argv,full=False,apply=None):
@@ -552,17 +636,24 @@ def command_for(kind,argv,full=False,apply=None):
     (``full``) may ask for 2 or 3. ``apply`` rewrites the requested value."""
     if not argv:raise GuardError('missing_command')
     if kind not in ('test','model-test'):return argv
-    if Path(argv[0]).name!='node' or '--test' not in argv:raise GuardError('test_requires_direct_node_test')
+    if Path(argv[0]).name!='node':raise GuardError('test_requires_direct_node_test')
+    test_idx,matches,ambiguous=_parse_node_test_argv(argv)
+    if test_idx is None:raise GuardError('test_requires_direct_node_test')
+    if ambiguous:
+        raise GuardError('duplicate_test_concurrency' if matches else 'test_concurrency_must_be_one')
     # A model test loads a real model: one file at a time whatever the caller says.
     result=list(argv);allowed=('1','2','3') if full and kind=='test' else ('1',)
-    matches=_test_concurrency_positions(result)
     if len(matches)>1:raise GuardError('duplicate_test_concurrency')
-    for idx,separate,value in matches:
+    for idx,separate,value,raw_name in matches:
         if value not in allowed:raise GuardError('test_concurrency_must_be_one')
-        if apply is not None:
-            if separate:result[idx+1]=str(apply)
-            else:result[idx]=f'--test-concurrency={apply}'
-    if not matches:result.insert(result.index('--test')+1,f'--test-concurrency={1 if apply is None else apply}')
+        effective=value if apply is None else str(apply)
+        if apply is not None or raw_name!='--test-concurrency':
+            if separate:
+                result[idx]='--test-concurrency'
+                result[idx+1]=effective
+            else:
+                result[idx]=f'--test-concurrency={effective}'
+    if not matches:result.insert(test_idx+1,f'--test-concurrency={1 if apply is None else apply}')
     return result
 
 

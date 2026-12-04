@@ -1,13 +1,14 @@
 // The shared fixtures in tests/support (test_support.py), in a fixture HOME.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { getSystemErrorMap } from 'node:util';
 import { acquireModuleSlot, activeSlotSocket, appliedFileConcurrency, leftoverProcesses,
   moduleConcurrency, moduleName, moduleTimeoutMs, recordedDurations, resultCommit, runModule,
   startModuleSlotBroker, testModules } from './runner.mjs';
@@ -145,11 +146,16 @@ test('moduleConcurrency defaults to 1, caps at 3, and couples with file concurre
     MEMVANE_TEST_CONCURRENCY: '3',
   }, []), 3);
 
-  // Without guard env, CLI --test-concurrency and MEMVANE_TEST_CONCURRENCY bound file concurrency.
+  // Without guard env, CLI --test-concurrency / --test_concurrency and MEMVANE_TEST_CONCURRENCY bound file concurrency.
   assert.equal(appliedFileConcurrency({}, ['--test', '--test-concurrency=2']), 2);
   assert.equal(appliedFileConcurrency({}, ['--test', '--test-concurrency', '3']), 3);
+  assert.equal(appliedFileConcurrency({}, ['--test', '--test_concurrency=2']), 2);
+  assert.equal(appliedFileConcurrency({}, ['--test', '--test_concurrency', '3']), 3);
+  assert.equal(appliedFileConcurrency({}, ['--test', '--test-concurrency=1', '--', '--test_concurrency=3']), 1);
   assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3' }, ['--test', '--test-concurrency=2']), 1);
   assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3' }, ['--test', '--test-concurrency', '3']), 1);
+  assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3' }, ['--test', '--test_concurrency=2']), 1);
+  assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3' }, ['--test', '--test_concurrency', '3']), 1);
   assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3', MEMVANE_TEST_CONCURRENCY: '2' }, []), 1);
 
   // Last part (part 5) and real model tests always stay serial.
@@ -1016,6 +1022,695 @@ test('runModule cleanup order: open stdio (missing/late PID), guard convergence,
     for (const dir of extraHomes) {
       try { removeTemp(dir); } catch { /* already gone */ }
     }
+    removeTemp(fixture.home);
+  }
+});
+
+test('runModule separates spawn failure from post-spawn signal errors and connects live child faults to guard OwnedTree', async () => {
+  const fixture = fixtureHome('mvp');
+  const savedResults = process.env.MEMVANE_TEST_RESULTS;
+  const originalKill = ChildProcess.prototype.kill;
+  const eperm = Array.from(getSystemErrorMap()).find(([, row]) => row[0] === 'EPERM')[0];
+  const verifyEntries = [];
+  const preserveHomes = [];
+  const helperProcs = [];
+
+  const inspectPid = (pid) => {
+    if (!Number.isInteger(pid) || pid <= 1) return null;
+    const r = spawnSync('ps', ['-p', String(pid), '-o', 'lstart=,command='], {
+      encoding: 'utf8',
+      env: { ...process.env, LC_ALL: 'C' },
+    });
+    if (r.error || r.status !== 0) return null;
+    const line = r.stdout.trim();
+    const match = line.match(/^(\S+\s+\S+\s+\S+\s+\S+\s+\S+)\s+([\s\S]+)$/);
+    if (!match) return null;
+    return { start: match[1].replace(/\s+/g, ' '), command: match[2].trim() };
+  };
+  const matchesRecorded = (entry) => {
+    if (!entry?.pid || !entry?.start || !entry?.marker) return false;
+    const info = inspectPid(entry.pid);
+    return info !== null && info.start === entry.start && info.command.includes(entry.marker);
+  };
+  const reapVerified = async (entry) => {
+    if (!matchesRecorded(entry)) return;
+    try { process.kill(entry.pid, 'SIGKILL'); } catch { /* already gone */ }
+    try {
+      await waitUntilAsync(() => !matchesRecorded(entry), { timeoutMs: 5000 });
+    } catch { /* best effort */ }
+  };
+
+  const startRealPyBroker = async (budget, tag) => {
+    const infoFile = join(fixture.home, `broker-${tag}.info`);
+    const stopFile = join(fixture.home, `broker-${tag}.stop`);
+    const statsFile = join(fixture.home, `broker-${tag}.stats`);
+    const script = join(fixture.home, `broker-${tag}.py`);
+    writeFileSync(script, [
+      'import json, pathlib, select, sys',
+      `sys.path.insert(0, ${JSON.stringify(ROOT)})`,
+      'from scripts.development_guard import ModuleSlotBroker',
+      `broker = ModuleSlotBroker(${budget}, base_dir=${JSON.stringify(fixture.home)})`,
+      'try:',
+      `    pathlib.Path(${JSON.stringify(infoFile)}).write_text(json.dumps({"socket": broker.socket_path}))`,
+      `    while not pathlib.Path(${JSON.stringify(stopFile)}).exists():`,
+      '        select.select([], [], [], 0.02)',
+      'finally:',
+      `    pathlib.Path(${JSON.stringify(statsFile)}).write_text(json.dumps({`,
+      '        "total_grants": broker.total_grants,',
+      '        "peak_active": broker.peak_active,',
+      '        "fault": broker.fault(),',
+      '        "fault_event": broker.fault_event.is_set(),',
+      '        "active": broker.active_count(),',
+      '    }))',
+      '    broker.close()',
+      '',
+    ].join('\n'));
+    const proc = spawn('python3', ['-B', script], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: fixtureEnv(fixture) });
+    helperProcs.push(proc);
+    let closed = false;
+    proc.once('close', () => { closed = true; });
+    await waitUntilAsync(() => existsSync(infoFile) || closed, { timeoutMs: 10000 });
+    assert.equal(existsSync(infoFile), true, 'real Python ModuleSlotBroker did not start');
+    const { socket: socketPath } = JSON.parse(readFileSync(infoFile, 'utf8'));
+    return {
+      socketPath,
+      stop: async () => {
+        writeFileSync(stopFile, 'stop');
+        await waitUntilAsync(() => closed, { timeoutMs: 10000 });
+        return JSON.parse(readFileSync(statsFile, 'utf8'));
+      },
+    };
+  };
+
+  try {
+    const root = join(fixture.home, 'tree');
+    const tier = join(root, 'memvane', 'sigdom', 'tests', 'unit');
+    const barrier = join(fixture.home, 'barrier');
+    mkdirSync(tier, { recursive: true });
+    mkdirSync(barrier, { recursive: true });
+    for (const dir of ['memvane', 'memvane/sigdom', 'memvane/sigdom/tests', 'memvane/sigdom/tests/unit']) {
+      writeFileSync(join(root, dir, '__init__.py'), '');
+    }
+    const writeWaitMod = (filename, readyFile, extraBody = 'select.select([], [], [], 30)') => {
+      const rel = `memvane/sigdom/tests/unit/${filename}`;
+      writeFileSync(join(root, rel), [
+        'import json, os, pathlib, select, subprocess, sys, unittest',
+        'def _identity(pid):',
+        '    r = subprocess.run(["ps", "-p", str(pid), "-o", "lstart=,command="],',
+        '        capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})',
+        '    parts = r.stdout.strip().split(None, 5)',
+        '    return (" ".join(parts[:5]), parts[5].strip()) if r.returncode == 0 and len(parts) == 6 else ("", "")',
+        'class T(unittest.TestCase):',
+        '    def test_wait(self):',
+        '        start, cmd = _identity(os.getpid())',
+        `        tmp = pathlib.Path(${JSON.stringify(readyFile + '.tmp')})`,
+        '        tmp.write_text(json.dumps({"pid": os.getpid(), "home": os.environ["HOME"], "start": start, "cmd": cmd}))',
+        `        os.replace(tmp, ${JSON.stringify(readyFile)})`,
+        `        ${extraBody}`,
+        '',
+      ].join('\n'));
+      return rel;
+    };
+
+    const capture = (p) => p.then((value) => ({ ok: true, value }), (error) => ({ ok: false, error }));
+
+    // 1. Spawn failure (process never created): rejects with ENOENT, releases slot cleanly, broker stays healthy.
+    const spawnBroker = await startRealPyBroker(1, 'spawn');
+    try {
+      const missingRoot = join(fixture.home, 'nonexistent-root');
+      const resFile = join(fixture.home, 'spawn.jsonl');
+      process.env.MEMVANE_TEST_RESULTS = resFile;
+      await assert.rejects(
+        () => runModule('memvane/sigdom/tests/unit/test_none.py', {
+          root: missingRoot, timeoutMs: 60000, label: 'spawn fail', slotSocketPath: spawnBroker.socketPath,
+        }),
+        /ENOENT/,
+      );
+      const nextSlot = await acquireModuleSlot(spawnBroker.socketPath);
+      await nextSlot.release();
+      const rows = readFileSync(resFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      assert.deepEqual(rows.map((r) => r.status), ['fail']);
+      const stats = await spawnBroker.stop();
+      assert.equal(stats.fault, null);
+      assert.equal(stats.total_grants, 2);
+      assert.equal(stats.peak_active, 1);
+    } finally {
+      await spawnBroker.stop().catch(() => {});
+    }
+
+    // 2. Normal control with UV_EPERM on SIGTERM only (SIGKILL succeeds):
+    // waiter starts ONLY AFTER existing Python ended, HOME is cleaned, and error is not swallowed.
+    const termReady = join(barrier, 'term_only.json');
+    const termMod = writeWaitMod('test_term_eperm.py', termReady);
+    const termBroker = await startRealPyBroker(1, 'term-only');
+    try {
+      const resFile = join(fixture.home, 'term-only.jsonl');
+      process.env.MEMVANE_TEST_RESULTS = resFile;
+      let injected = false;
+      ChildProcess.prototype.kill = function patchedKill(sig) {
+        if (this.spawnargs?.includes(moduleName(termMod)) && sig === 'SIGTERM') {
+          injected = true;
+          const handle = this._handle;
+          const actual = handle.kill;
+          handle.kill = () => eperm;
+          try { return originalKill.call(this, sig); } finally { handle.kill = actual; }
+        }
+        return originalKill.call(this, sig);
+      };
+      try {
+        const runP = capture(runModule(termMod, {
+          root, timeoutMs: 250, killGraceMs: 120, postKillWaitMs: 250,
+          label: 'term eperm', slotSocketPath: termBroker.socketPath,
+        }));
+        await waitUntilAsync(() => existsSync(termReady), { timeoutMs: 10000 });
+        const info = JSON.parse(readFileSync(termReady, 'utf8'));
+        const entry = { pid: info.pid, start: info.start, marker: 'test_term_eperm' };
+        verifyEntries.push(entry);
+        assert.equal(matchesRecorded(entry), true);
+        assert.match(info.cmd, /test_term_eperm/);
+        const waiter = acquireModuleSlot(termBroker.socketPath);
+        const granted = await waiter;
+        // At the moment the waiter receives GRANT, the first Python must already be dead and HOME removed.
+        assert.equal(matchesRecorded(entry), false, 'waiter must not start while first Python is still alive');
+        assert.equal(existsSync(info.home), false);
+        await granted.release();
+        const outcome = await runP;
+        assert.equal(injected, true);
+        assert.equal(outcome.ok, false);
+        assert.match(String(outcome.error?.message), /term eperm ran past its/);
+        assert.match(String(outcome.error?.message), /EPERM/);
+      } finally {
+        ChildProcess.prototype.kill = originalKill;
+      }
+      const stats = await termBroker.stop();
+      assert.equal(stats.fault, null);
+      assert.equal(stats.total_grants, 2);
+      assert.equal(stats.peak_active, 1);
+      const rows = readFileSync(resFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      assert.deepEqual(rows.map((r) => r.status), ['fail']);
+    } finally {
+      await termBroker.stop().catch(() => {});
+    }
+
+    // 3. Post-spawn UV_EPERM followed by normal exit 0 ("error then clean exit"):
+    // still fails (never swallows error), waiter waits until Python exits.
+    const exitReady = join(barrier, 'exit_after_err.json');
+    const exitFlag = join(barrier, 'exit_after_err.go');
+    const exitMod = writeWaitMod(
+      'test_exit_after_err.py',
+      exitReady,
+      `while not pathlib.Path(${JSON.stringify(exitFlag)}).exists(): select.select([], [], [], 0.02)`,
+    );
+    const exitBroker = await startRealPyBroker(1, 'exit-after-err');
+    try {
+      const resFile = join(fixture.home, 'exit-after-err.jsonl');
+      process.env.MEMVANE_TEST_RESULTS = resFile;
+      let injected = false;
+      ChildProcess.prototype.kill = function patchedKill(sig) {
+        if (this.spawnargs?.includes(moduleName(exitMod)) && sig === 'SIGTERM') {
+          injected = true;
+          const handle = this._handle;
+          const actual = handle.kill;
+          handle.kill = () => eperm;
+          try { return originalKill.call(this, sig); } finally { handle.kill = actual; }
+        }
+        return originalKill.call(this, sig);
+      };
+      try {
+        const runP = capture(runModule(exitMod, {
+          root, timeoutMs: 200, killGraceMs: 5000, postKillWaitMs: 500,
+          label: 'exit after err', slotSocketPath: exitBroker.socketPath,
+        }));
+        await waitUntilAsync(() => existsSync(exitReady), { timeoutMs: 10000 });
+        const info = JSON.parse(readFileSync(exitReady, 'utf8'));
+        const entry = { pid: info.pid, start: info.start, marker: 'test_exit_after_err' };
+        verifyEntries.push(entry);
+        const waiter = acquireModuleSlot(exitBroker.socketPath);
+        await waitUntilAsync(() => injected, { timeoutMs: 10000 });
+        assert.equal(matchesRecorded(entry), true);
+        writeFileSync(exitFlag, 'go');
+        const granted = await waiter;
+        assert.equal(matchesRecorded(entry), false);
+        assert.equal(existsSync(info.home), false);
+        await granted.release();
+        const outcome = await runP;
+        assert.equal(outcome.ok, false);
+        assert.match(String(outcome.error?.message), /exit after err ran past its/);
+        assert.match(String(outcome.error?.message), /EPERM/);
+      } finally {
+        ChildProcess.prototype.kill = originalKill;
+      }
+      const stats = await exitBroker.stop();
+      assert.equal(stats.fault, null);
+      assert.equal(stats.total_grants, 2);
+      const rows = readFileSync(resFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      assert.deepEqual(rows.map((r) => r.status), ['fail']);
+    } finally {
+      await exitBroker.stop().catch(() => {});
+    }
+
+    // 4. Failure control with UV_EPERM on BOTH SIGTERM and SIGKILL (timeout, abort, and single-run without broker):
+    // live Python stays alive -> NO waiter grant, broker faults with child_signal_failed, HOME preserved.
+    for (const mode of ['timeout', 'abort', 'single']) {
+      const readyFile = join(barrier, `deny_all_${mode}.json`);
+      const modFile = writeWaitMod(`test_deny_${mode}.py`, readyFile);
+      const modDotted = moduleName(modFile);
+      const pyBroker = mode === 'single' ? null : await startRealPyBroker(1, `deny-${mode}`);
+      try {
+        const resFile = join(fixture.home, `deny-${mode}.jsonl`);
+        process.env.MEMVANE_TEST_RESULTS = resFile;
+        const signalsDenied = [];
+        ChildProcess.prototype.kill = function patchedKill(sig) {
+          if (this.spawnargs?.includes(modDotted) && (sig === 'SIGTERM' || sig === 'SIGKILL')) {
+            signalsDenied.push(sig);
+            const handle = this._handle;
+            const actual = handle.kill;
+            handle.kill = () => eperm;
+            try { return originalKill.call(this, sig); } finally { handle.kill = actual; }
+          }
+          return originalKill.call(this, sig);
+        };
+        const abortCtrl = mode === 'abort' ? new AbortController() : null;
+        try {
+          const runP = capture(runModule(modFile, {
+            root,
+            timeoutMs: mode === 'abort' ? 60000 : 200,
+            killGraceMs: 80,
+            postKillWaitMs: 120,
+            label: `deny ${mode}`,
+            signal: abortCtrl?.signal,
+            slotSocketPath: pyBroker?.socketPath,
+          }));
+          await waitUntilAsync(() => existsSync(readyFile), { timeoutMs: 10000 });
+          const info = JSON.parse(readFileSync(readyFile, 'utf8'));
+          const entry = { pid: info.pid, start: info.start, marker: `test_deny_${mode}` };
+          verifyEntries.push(entry);
+          preserveHomes.push(info.home);
+          assert.equal(matchesRecorded(entry), true);
+          const waiterP = pyBroker ? capture(acquireModuleSlot(pyBroker.socketPath)) : null;
+          if (abortCtrl) abortCtrl.abort();
+          const outcome = await runP;
+          assert.equal(outcome.ok, false);
+          assert.match(String(outcome.error?.message), /child process remained unreaped after SIGKILL/);
+          assert.match(String(outcome.error?.message), /EPERM/);
+          assert.deepEqual(signalsDenied, ['SIGTERM', 'SIGKILL']);
+          // First Python is still alive and its HOME is preserved.
+          assert.equal(matchesRecorded(entry), true, `${mode}: first Python must still be alive`);
+          assert.equal(existsSync(info.home), true, `${mode}: HOME must be preserved while child is alive`);
+          if (waiterP) {
+            const wRes = await waiterP;
+            assert.equal(wRes.ok, false, `${mode}: waiter must never receive grant while child is alive`);
+            assert.match(String(wRes.error?.message), /broker faulted: slot_holder_fault:child_signal_failed/);
+          }
+          const rows = readFileSync(resFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+          assert.deepEqual(rows.map((r) => r.status), ['fail']);
+          if (pyBroker) {
+            const stats = await pyBroker.stop();
+            assert.equal(stats.fault, 'slot_holder_fault:child_signal_failed');
+            assert.equal(stats.fault_event, true);
+            assert.equal(stats.total_grants, 1);
+            assert.equal(stats.peak_active, 1);
+          }
+          await reapVerified(entry);
+        } finally {
+          ChildProcess.prototype.kill = originalKill;
+        }
+      } finally {
+        if (pyBroker) await pyBroker.stop().catch(() => {});
+      }
+    }
+
+    // 5. Post-spawn UV_EPERM on SIGTERM + descendant holding stdout open after SIGKILL kills Python:
+    // fails with descendant_stdio_open, faults broker, preserves HOME.
+    const fdReady = join(barrier, 'fd_after_eperm.json');
+    const fdDescPid = join(barrier, 'fd_after_eperm.desc.pid');
+    const fdMod = writeWaitMod(
+      'test_fd_after_eperm.py',
+      fdReady,
+      `p = subprocess.Popen([sys.executable, '-B', '-c', 'import select; select.select([], [], [], 30)'], stdin=subprocess.DEVNULL); pathlib.Path(${JSON.stringify(fdDescPid)}).write_text(str(p.pid)); select.select([], [], [], 30)`,
+    );
+    const fdBroker = await startRealPyBroker(1, 'fd-eperm');
+    try {
+      ChildProcess.prototype.kill = function patchedKill(sig) {
+        if (this.spawnargs?.includes(moduleName(fdMod)) && sig === 'SIGTERM') {
+          const handle = this._handle;
+          const actual = handle.kill;
+          handle.kill = () => eperm;
+          try { return originalKill.call(this, sig); } finally { handle.kill = actual; }
+        }
+        return originalKill.call(this, sig);
+      };
+      try {
+        const runP = capture(runModule(fdMod, {
+          root, timeoutMs: 250, killGraceMs: 100, drainGraceMs: 120,
+          label: 'fd eperm', slotSocketPath: fdBroker.socketPath,
+        }));
+        await waitUntilAsync(() => existsSync(fdReady) && existsSync(fdDescPid), { timeoutMs: 10000 });
+        const info = JSON.parse(readFileSync(fdReady, 'utf8'));
+        preserveHomes.push(info.home);
+        const outcome = await runP;
+        assert.equal(outcome.ok, false);
+        assert.match(String(outcome.error?.message), /descendant kept stdio open/);
+        assert.equal(existsSync(info.home), true);
+        const stats = await fdBroker.stop();
+        assert.equal(stats.fault, 'slot_holder_fault:descendant_stdio_open');
+        const dPid = Number(readFileSync(fdDescPid, 'utf8').trim());
+        const dInfo = inspectPid(dPid);
+        if (dInfo) await reapVerified({ pid: dPid, start: dInfo.start, marker: 'select.select' });
+      } finally {
+        ChildProcess.prototype.kill = originalKill;
+      }
+    } finally {
+      await fdBroker.stop().catch(() => {});
+    }
+
+    // 6. End-to-end real development_guard.run_job + real ModuleSlotBroker + OwnedTree cleanup:
+    // UV_EPERM on SIGTERM+SIGKILL faults broker, blocks queued 3rd module, preserves HOME,
+    // and guard stops with exit 75, settled=true, and terminates surviving Python via OwnedTree.
+    const guardState = join(fixture.home, 'guard-sig-state');
+    mkdirSync(guardState, { mode: 0o700, recursive: true });
+    const gBrokerReport = join(barrier, 'gsig-broker.json');
+    const gVictimReady = join(barrier, 'gsig-victim.json');
+    const gQueuedMarker = join(barrier, 'gsig-queued.started');
+    const runnerUrl = pathToFileURL(join(ROOT, 'tests', 'support', 'runner.mjs')).href;
+    for (const dom of ['gsig1', 'gsig2']) {
+      const dTier = join(root, 'memvane', dom, 'tests', 'unit');
+      mkdirSync(dTier, { recursive: true });
+      for (const dir of ['memvane', `memvane/${dom}`, `memvane/${dom}/tests`, `memvane/${dom}/tests/unit`]) {
+        writeFileSync(join(root, dir, '__init__.py'), '');
+      }
+    }
+    writeFileSync(join(root, 'memvane', 'gsig1', 'tests', 'unit', 'test_victim.py'), [
+      'import json, os, pathlib, select, subprocess, unittest',
+      'def _identity(pid):',
+      '    r = subprocess.run(["ps", "-p", str(pid), "-o", "lstart=,command="],',
+      '        capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})',
+      '    parts = r.stdout.strip().split(None, 5)',
+      '    return (" ".join(parts[:5]), parts[5].strip()) if r.returncode == 0 and len(parts) == 6 else ("", "")',
+      'class T(unittest.TestCase):',
+      '    def test_hold(self):',
+      '        start, cmd = _identity(os.getpid())',
+      `        tmp = pathlib.Path(${JSON.stringify(gVictimReady + '.tmp')})`,
+      '        tmp.write_text(json.dumps({"pid": os.getpid(), "home": os.environ["HOME"], "start": start, "cmd": cmd}))',
+      `        os.replace(tmp, ${JSON.stringify(gVictimReady)})`,
+      '        select.select([], [], [], 30)',
+      '',
+    ].join('\n'));
+    const gPeerReady = join(barrier, 'gsig-peer.ready');
+    const gWaiterQueued = join(barrier, 'gsig-waiter.queued');
+    writeFileSync(join(root, 'memvane', 'gsig2', 'tests', 'unit', 'test_peer.py'), [
+      'import pathlib, select, unittest',
+      'class T(unittest.TestCase):',
+      '    def test_hold(self):',
+      `        pathlib.Path(${JSON.stringify(gPeerReady)}).write_text("ready")`,
+      '        select.select([], [], [], 30)',
+      '',
+    ].join('\n'));
+    writeFileSync(join(root, 'memvane', 'gsig2', 'tests', 'unit', 'test_queued.py'), [
+      'import pathlib, unittest',
+      'class T(unittest.TestCase):',
+      '    def test_queued(self):',
+      `        pathlib.Path(${JSON.stringify(gQueuedMarker)}).write_text("started")`,
+      '',
+    ].join('\n'));
+    const gRunner1 = join(root, 'memvane', 'gsig1', 'tests', 'run.test.mjs');
+    const timingUrlForSig = pathToFileURL(join(ROOT, 'tests', 'support', 'timing.mjs')).href;
+    writeFileSync(gRunner1, [
+      `import { test } from 'node:test';`,
+      `import { ChildProcess } from 'node:child_process';`,
+      `import { existsSync } from 'node:fs';`,
+      `import { getSystemErrorMap } from 'node:util';`,
+      `import { activeSlotSocket, moduleName, runModule } from ${JSON.stringify(runnerUrl)};`,
+      `import { waitUntilAsync } from ${JSON.stringify(timingUrlForSig)};`,
+      `const eperm = Array.from(getSystemErrorMap()).find(([, row]) => row[0] === 'EPERM')[0];`,
+      `const origKill = ChildProcess.prototype.kill;`,
+      `const victimMod = 'memvane/gsig1/tests/unit/test_victim.py';`,
+      `const queuedMod = 'memvane/gsig2/tests/unit/test_queued.py';`,
+      `test('victim with EPERM signal and queued waiter', async () => {`,
+      `  const sock = activeSlotSocket();`,
+      `  const victimAbort = new AbortController();`,
+      `  ChildProcess.prototype.kill = function (sig) {`,
+      `    if (this.spawnargs?.includes(moduleName(victimMod)) && (sig === 'SIGTERM' || sig === 'SIGKILL')) {`,
+      `      const h = this._handle; const actual = h.kill; h.kill = () => eperm;`,
+      `      try { return origKill.call(this, sig); } finally { h.kill = actual; }`,
+      `    }`,
+      `    return origKill.call(this, sig);`,
+      `  };`,
+      `  try {`,
+      `    const victimP = runModule(victimMod, {`,
+      `      root: ${JSON.stringify(root)}, timeoutMs: 60000, killGraceMs: 80, postKillWaitMs: 120,`,
+      `      label: 'victim', signal: victimAbort.signal, slotSocketPath: sock,`,
+      `    });`,
+      `    await waitUntilAsync(() => existsSync(${JSON.stringify(gVictimReady)}) && existsSync(${JSON.stringify(gPeerReady)}), { timeoutMs: 10000 });`,
+      `    const queuedP = runModule(queuedMod, {`,
+      `      root: ${JSON.stringify(root)}, timeoutMs: 60000, label: 'queued', slotSocketPath: sock,`,
+      `    });`,
+      `    await waitUntilAsync(() => existsSync(${JSON.stringify(gWaiterQueued)}), { timeoutMs: 10000 });`,
+      `    victimAbort.abort();`,
+      `    await Promise.allSettled([victimP, queuedP]);`,
+      `    await victimP;`,
+      `  } finally { ChildProcess.prototype.kill = origKill; }`,
+      `});`,
+      '',
+    ].join('\n'));
+    const gRunner2 = join(root, 'memvane', 'gsig2', 'tests', 'run.test.mjs');
+    writeFileSync(gRunner2, [
+      `import { test } from 'node:test';`,
+      `import { activeSlotSocket, runModule } from ${JSON.stringify(runnerUrl)};`,
+      `test('peer holding second slot', () => runModule('memvane/gsig2/tests/unit/test_peer.py', {`,
+      `  root: ${JSON.stringify(root)}, timeoutMs: 60000, label: 'peer', slotSocketPath: activeSlotSocket(),`,
+      `}));`,
+      '',
+    ].join('\n'));
+    const gDriver = join(fixture.home, 'gsig_driver.py');
+    writeFileSync(gDriver, [
+      'import json, sys',
+      'from pathlib import Path',
+      'from types import SimpleNamespace',
+      `sys.path.insert(0, ${JSON.stringify(ROOT)})`,
+      'from scripts import development_guard as guard',
+      'SAMPLE = {"total_bytes": 16 * 1024**3, "available_percent": 25.0, "pressure": "warning",',
+      '          "swap_bytes": 0, "load_per_cpu": 0.1, "cpu_count": 4}',
+      'guard.system_sample = lambda: dict(SAMPLE)',
+      'guard.execution_hold = lambda: False',
+      'OrigBroker = guard.ModuleSlotBroker',
+      'class SpyBroker(OrigBroker):',
+      '    def _accept(self):',
+      '        super()._accept()',
+      '        if self.active_count() == 2 and self.waiting_count() >= 1:',
+      `            Path(${JSON.stringify(gWaiterQueued)}).write_text("1")`,
+      '    def close(self):',
+      `        Path(${JSON.stringify(gBrokerReport)}).write_text(json.dumps({`,
+      '            "peak_active": self.peak_active,',
+      '            "total_grants": self.total_grants,',
+      '            "fault_reason": self.fault(),',
+      '        }))',
+      '        super().close()',
+      'guard.ModuleSlotBroker = SpyBroker',
+      'args = SimpleNamespace(',
+      '    kind="test", exclusive=True, max_seconds=60, sample_seconds=2,',
+      '    calibration_envelope=None,',
+      `    command=["node", "--test", "--test-concurrency=2", ${JSON.stringify(gRunner1)}, ${JSON.stringify(gRunner2)}],`,
+      ')',
+      `raise SystemExit(guard.run_job(args, Path(${JSON.stringify(guardState)})))`,
+      '',
+    ].join('\n'));
+    const gEnv = fixtureEnv(fixture, {
+      MEMVANE_MODULE_CONCURRENCY: '2',
+      MEMVANE_TEST_PART: '',
+      QMD_DEVELOPMENT_GUARD_NONCE: '',
+    });
+    delete gEnv.NODE_TEST_CONTEXT;
+    delete gEnv.NODE_TEST_WORKER_ID;
+    const gRes = spawnSync('python3', ['-B', gDriver], {
+      cwd: root, encoding: 'utf8', timeout: 60000, env: gEnv,
+    });
+    assert.equal(gRes.status, 75, `${gRes.stdout}\n${gRes.stderr}`);
+    const gState = JSON.parse(readFileSync(join(guardState, 'active.json'), 'utf8'));
+    assert.equal(gState.status, 'stopped');
+    assert.equal(gState.reason, 'slot_holder_fault:child_signal_failed');
+    assert.equal(gState.settled, true);
+    const gBrokerStats = JSON.parse(readFileSync(gBrokerReport, 'utf8'));
+    assert.equal(gBrokerStats.fault_reason, 'slot_holder_fault:child_signal_failed');
+    assert.equal(gBrokerStats.total_grants, 2, JSON.stringify(gBrokerStats));
+    assert.equal(existsSync(gQueuedMarker), false, 'queued 3rd module must never run after child_signal_failed');
+    const victimInfo = JSON.parse(readFileSync(gVictimReady, 'utf8'));
+    preserveHomes.push(victimInfo.home);
+    assert.match(victimInfo.cmd, /test_victim/);
+    assert.equal(
+      matchesRecorded({ pid: victimInfo.pid, start: victimInfo.start, marker: 'test_victim' }),
+      false,
+      'surviving victim Python must be cleaned up by guard OwnedTree',
+    );
+    assert.equal(existsSync(victimInfo.home), true, 'victim HOME must be preserved by runModule when unreaped');
+  } finally {
+    ChildProcess.prototype.kill = originalKill;
+    if (savedResults === undefined) delete process.env.MEMVANE_TEST_RESULTS;
+    else process.env.MEMVANE_TEST_RESULTS = savedResults;
+    for (const entry of verifyEntries) {
+      await reapVerified(entry);
+    }
+    for (const proc of helperProcs) {
+      try { proc.kill('SIGKILL'); } catch { /* already gone */ }
+    }
+    for (const dir of preserveHomes) {
+      try { removeTemp(dir); } catch { /* already gone */ }
+    }
+    removeTemp(fixture.home);
+  }
+});
+
+test('guarded real Node argv enforces --test-concurrency and --test_concurrency caps and option boundaries', () => {
+  const fixture = fixtureHome('mva');
+  try {
+    const timingUrl = pathToFileURL(join(ROOT, 'tests', 'support', 'timing.mjs')).href;
+    const files = [0, 1, 2].map((idx) => {
+      const file = join(fixture.home, `probe_${idx}.test.mjs`);
+      writeFileSync(file, [
+        `import test from 'node:test';`,
+        `import { appendFileSync, readFileSync } from 'node:fs';`,
+        `import { waitUntilAsync } from ${JSON.stringify(timingUrl)};`,
+        `test('probe ${idx}', async () => {`,
+        `  const log = process.env.MV_ARGV_EVENTS;`,
+        `  const want = Number(process.env.MV_ARGV_WAIT_STARTS || '1');`,
+        `  appendFileSync(log, 'probe_${idx} start\\n');`,
+        `  try {`,
+        `    await waitUntilAsync(() => readFileSync(log, 'utf8').split(' start\\n').length - 1 >= want, { timeoutMs: 250, pollMs: 15 });`,
+        `  } catch { /* single-file cap reaches timeout once want > cap */ }`,
+        `  appendFileSync(log, 'probe_${idx} end\\n');`,
+        `});`,
+        '',
+      ].join('\n'));
+      return file;
+    });
+    const driver = join(fixture.home, 'argv_driver.py');
+    writeFileSync(driver, [
+      'import json, sys',
+      'from pathlib import Path',
+      'from types import SimpleNamespace',
+      `sys.path.insert(0, ${JSON.stringify(ROOT)})`,
+      'from scripts import development_guard as guard',
+      'cfg = json.loads(sys.argv[1])',
+      'guard.system_sample = lambda: dict(cfg["sample"])',
+      'guard.execution_hold = lambda: False',
+      'args = SimpleNamespace(kind=cfg["kind"], exclusive=cfg["exclusive"], max_seconds=30, sample_seconds=2,',
+      '    calibration_envelope=None, command=cfg["command"])',
+      'try:',
+      '    rc = guard.run_job(args, Path(cfg["state"]))',
+      'except guard.GuardError as exc:',
+      '    print(json.dumps({"refused": str(exc)}))',
+      '    raise SystemExit(75)',
+      'raise SystemExit(rc)',
+      '',
+    ].join('\n'));
+
+    const runCase = (tag, sample, flags, expectedWaitStarts, { kind = 'test', exclusive = true } = {}) => {
+      const stateDir = join(fixture.home, `state-${tag}`);
+      const eventFile = join(fixture.home, `events-${tag}.log`);
+      writeFileSync(eventFile, '');
+      const cfg = {
+        kind,
+        exclusive,
+        sample: { total_bytes: 16 * 1024 ** 3, swap_bytes: 0, load_per_cpu: 0.1, cpu_count: 8, ...sample },
+        command: ['node', '--test', ...flags, ...files],
+        state: stateDir,
+      };
+      const env = fixtureEnv(fixture, {
+        MV_ARGV_EVENTS: eventFile,
+        MV_ARGV_WAIT_STARTS: String(expectedWaitStarts),
+        MEMVANE_MODULE_CONCURRENCY: '1',
+        MEMVANE_TEST_PART: '',
+        QMD_DEVELOPMENT_GUARD_NONCE: '',
+      });
+      delete env.NODE_TEST_CONTEXT;
+      delete env.NODE_TEST_WORKER_ID;
+      const res = spawnSync('python3', ['-B', driver, JSON.stringify(cfg)], {
+        cwd: ROOT, encoding: 'utf8', timeout: 60000, env,
+      });
+      return { res, stateDir, eventFile };
+    };
+
+    const peakActiveFrom = (eventFile) => {
+      let active = 0;
+      let peak = 0;
+      for (const line of readFileSync(eventFile, 'utf8').trim().split('\n').filter(Boolean)) {
+        active += line.endsWith(' start') ? 1 : -1;
+        if (active > peak) peak = active;
+      }
+      return peak;
+    };
+
+    const matrix = [
+      ['normal', { pressure: 'normal', available_percent: 70.0 }, 3],
+      ['warn25', { pressure: 'warning', available_percent: 25.0 }, 2],
+      ['critical', { pressure: 'critical', available_percent: 50.0 }, 1],
+    ];
+    for (const [label, sample, cap] of matrix) {
+      for (const [formName, flags] of [
+        ['canonical', ['--test-concurrency=3']],
+        ['underscore_eq', ['--test_concurrency=3']],
+        ['underscore_split', ['--test_concurrency', '3']],
+        ['optval_underscore', ['--test-name-pattern', 'probe', '--test_concurrency=3']],
+        ['dashdash_before', ['--test_concurrency=3', '--']],
+      ]) {
+        const { res, stateDir, eventFile } = runCase(`${label}-${formName}`, sample, flags, cap === 3 ? 3 : 4);
+        assert.equal(res.status, 0, `${label}/${formName}: ${res.stdout}\n${res.stderr}`);
+        const ckpt = JSON.parse(readFileSync(join(stateDir, 'active.json'), 'utf8'));
+        assert.equal(ckpt.settled, true, `${label}/${formName}`);
+        assert.equal(ckpt.testConcurrencyRequested, 3, `${label}/${formName}`);
+        assert.equal(ckpt.testConcurrency, cap, `${label}/${formName}`);
+        const peak = peakActiveFrom(eventFile);
+        assert.equal(peak, cap, `${label}/${formName}: expected peak active files ${cap}, got ${peak}`);
+      }
+      for (const [dupName, flags] of [
+        ['mixed_eq', ['--test-concurrency=3', '--test_concurrency=3']],
+        ['mixed_split', ['--test-concurrency=1', '--test_concurrency', '3']],
+      ]) {
+        const { res, stateDir } = runCase(`${label}-${dupName}`, sample, flags, 3);
+        assert.equal(res.status, 75, `${label}/${dupName}`);
+        assert.match(res.stdout, /duplicate_test_concurrency/);
+        assert.equal(existsSync(stateDir), false, `${label}/${dupName} must refuse before creating guard state`);
+      }
+    }
+
+    // Standard --test -- ... keeps concurrency 1 when concurrency-like text only follows --.
+    {
+      const stateDir = join(fixture.home, 'state-after-dashdash');
+      const eventFile = join(fixture.home, 'events-after-dashdash.log');
+      writeFileSync(eventFile, '');
+      const cfg = {
+        kind: 'test',
+        exclusive: true,
+        sample: { total_bytes: 16 * 1024 ** 3, swap_bytes: 0, load_per_cpu: 0.1, cpu_count: 8, pressure: 'critical', available_percent: 50.0 },
+        command: ['node', '--test', '--', ...files],
+        state: stateDir,
+      };
+      const env = fixtureEnv(fixture, {
+        MV_ARGV_EVENTS: eventFile,
+        MV_ARGV_WAIT_STARTS: '2',
+        MEMVANE_MODULE_CONCURRENCY: '1',
+      });
+      delete env.NODE_TEST_CONTEXT;
+      delete env.NODE_TEST_WORKER_ID;
+      const res = spawnSync('python3', ['-B', driver, JSON.stringify(cfg)], {
+        cwd: ROOT, encoding: 'utf8', timeout: 60000, env,
+      });
+      assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`);
+      const ckpt = JSON.parse(readFileSync(join(stateDir, 'active.json'), 'utf8'));
+      assert.equal(ckpt.settled, true);
+      assert.equal(ckpt.testConcurrency, 1);
+      assert.equal(peakActiveFrom(eventFile), 1);
+    }
+
+    // model-test refuses --test_concurrency=3 before creating state.
+    {
+      const { res, stateDir } = runCase('model-underscore', { pressure: 'normal', available_percent: 70.0 },
+        ['--test_concurrency=3'], 1, { kind: 'model-test', exclusive: true });
+      assert.equal(res.status, 75);
+      assert.match(res.stdout, /test_concurrency_must_be_one/);
+      assert.equal(existsSync(stateDir), false);
+    }
+  } finally {
     removeTemp(fixture.home);
   }
 });

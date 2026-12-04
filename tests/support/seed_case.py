@@ -65,6 +65,20 @@ def _is_pinned(rel_posix):
     return len(parts) >= 2 and parts[-2] == '.memvane' and name == 'settings.json'
 
 
+def _raise_walk_error(exc):
+    raise exc
+
+
+def _error_rel_path(root, exc, fallback='.'):
+    filename = getattr(exc, 'filename', None)
+    if filename:
+        try:
+            return Path(filename).resolve().relative_to(root).as_posix() or '.'
+        except (OSError, ValueError):
+            return str(filename)
+    return fallback
+
+
 def _checkpoint_sqlite(root):
     """Flush WAL frames into main SQLite files before capturing a seed snapshot.
 
@@ -74,7 +88,7 @@ def _checkpoint_sqlite(root):
     ``busy == 0`` with zero remaining frames, ``-wal`` is absent or a regular
     0-byte file, and ``-shm`` is a regular file (fail-closed otherwise).
     """
-    for dirpath, _dirnames, filenames in os.walk(root, followlinks=False):
+    for dirpath, _dirnames, filenames in os.walk(root, followlinks=False, onerror=_raise_walk_error):
         for filename in filenames:
             if not filename.endswith(_SQLITE_SUFFIXES):
                 continue
@@ -122,7 +136,18 @@ def _write_in_place(path, data):
 
 def _ensure_traversable(root, context=None):
     """Ensure every real directory under ``root`` has owner rwx so cleanup cannot fail on chmod(0)."""
-    for dirpath, dirnames, _filenames in os.walk(root, topdown=True, followlinks=False):
+    if context is not None:
+        context[:] = ['ensure_traversable', '.']
+    root_st = os.lstat(root)
+    if not stat.S_ISLNK(root_st.st_mode) and (root_st.st_mode & 0o700) != 0o700:
+        os.chmod(root, stat.S_IMODE(root_st.st_mode) | 0o700)
+
+    def on_walk_error(exc):
+        if context is not None:
+            context[:] = ['ensure_traversable', _error_rel_path(root, exc, context[1])]
+        raise exc
+
+    for dirpath, dirnames, _filenames in os.walk(root, topdown=True, onerror=on_walk_error, followlinks=False):
         current = Path(dirpath)
         rel_dir = '' if current == root else current.relative_to(root).as_posix()
         if context is not None:
@@ -172,7 +197,7 @@ class SeedSnapshot:
         dirs, files, links = {}, {}, {}
         root_st = os.lstat(root)
         dirs[''] = (root_st.st_ino, stat.S_IMODE(root_st.st_mode))
-        for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+        for dirpath, dirnames, filenames in os.walk(root, topdown=True, onerror=_raise_walk_error, followlinks=False):
             current = Path(dirpath)
             rel_dir = '' if current == root else current.relative_to(root).as_posix()
             for name in sorted(dirnames):
@@ -232,7 +257,14 @@ class SeedSnapshot:
             raise SeedTamperedError('seed root missing or replaced: ' + str(self.root))
         _ensure_traversable(self.root, context)
         # 1. Remove every non-seed entry bottom-up.
-        for dirpath, dirnames, filenames in os.walk(self.root, topdown=False, followlinks=False):
+        def on_remove_walk_error(exc):
+            context[:] = ['remove_extra_walk', _error_rel_path(self.root, exc, '.')]
+            raise exc
+
+        context[:] = ['remove_extra_walk', '.']
+        for dirpath, dirnames, filenames in os.walk(
+            self.root, topdown=False, onerror=on_remove_walk_error, followlinks=False,
+        ):
             current = Path(dirpath)
             rel_dir = '' if current == self.root else current.relative_to(self.root).as_posix()
             for name in sorted(filenames):

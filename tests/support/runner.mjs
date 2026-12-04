@@ -181,9 +181,10 @@ function argvConcurrency(execArgv) {
   let found = null;
   for (let i = 0; i < execArgv.length; i += 1) {
     const arg = execArgv[i];
-    if (arg.startsWith('--test-concurrency=')) {
-      found = parsePositiveInt(arg.slice('--test-concurrency='.length));
-    } else if (arg === '--test-concurrency' && i + 1 < execArgv.length) {
+    if (arg === '--') break;
+    if (arg.startsWith('--test-concurrency=') || arg.startsWith('--test_concurrency=')) {
+      found = parsePositiveInt(arg.slice(arg.indexOf('=') + 1));
+    } else if ((arg === '--test-concurrency' || arg === '--test_concurrency') && i + 1 < execArgv.length) {
       found = parsePositiveInt(execArgv[i + 1]);
       i += 1;
     }
@@ -671,8 +672,19 @@ export function startModuleSlotBroker(budget, socketPath) {
   };
 
   return new Promise((resolveBroker, rejectBroker) => {
-    server.once('error', rejectBroker);
+    let listening = false;
+    server.on('error', (err) => {
+      if (!listening) {
+        rejectBroker(err);
+        return;
+      }
+      if (!closed) {
+        triggerFault('slot_broker_error');
+        try { server.close(); } catch { /* ignore */ }
+      }
+    });
     server.listen(socketPath, () => {
+      listening = true;
       try { chmodSync(socketPath, 0o600); } catch { /* ignore */ }
       resolveBroker({
         socketPath,
@@ -773,6 +785,8 @@ function spawnModule(file, {
         stdioOpenAfterExit: false,
         childUnreaped: false,
         spawned: false,
+        exited: false,
+        pid: null,
       });
       return;
     }
@@ -781,10 +795,12 @@ function spawnModule(file, {
     let aborted = false;
     let settled = false;
     let exited = false;
+    let stopping = false;
     let stdioOpenAfterExit = false;
     let childUnreaped = false;
     let exitStatus = null;
     let exitSignal = null;
+    let childError = null;
     let timeoutTimer = null;
     let killTimer = null;
     let postKillTimer = null;
@@ -795,7 +811,8 @@ function spawnModule(file, {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    const spawned = typeof child.pid === 'number' && child.pid > 0;
+    let spawned = typeof child.pid === 'number' && child.pid > 0;
+    let childPid = spawned ? child.pid : null;
 
     const finish = (result) => {
       if (settled) return;
@@ -808,37 +825,66 @@ function spawnModule(file, {
       resolveRun(result);
     };
 
+    const recordChildError = (err) => {
+      if (!childError) childError = err;
+    };
+
+    const schedulePostKill = () => {
+      if (postKillTimer || exited || settled) return;
+      postKillTimer = setTimeout(() => {
+        postKillTimer = null;
+        if (settled) return;
+        childUnreaped = spawned && !exited;
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        finish({
+          status: exitStatus,
+          signal: exitSignal,
+          error: childError,
+          stderr,
+          timedOut,
+          aborted,
+          stdioOpenAfterExit,
+          childUnreaped,
+          spawned,
+          exited,
+          pid: childPid,
+        });
+      }, postKillWaitMs);
+      postKillTimer.unref?.();
+    };
+
+    const sendSignal = (sig) => {
+      if (exited || settled || !spawned) return;
+      try {
+        child.kill(sig);
+      } catch (err) {
+        recordChildError(err);
+      }
+    };
+
     const stopChild = () => {
-      if (exited) return;
-      try { child.kill('SIGTERM'); } catch { /* already gone */ }
+      if (exited || settled || stopping || !spawned) return;
+      stopping = true;
+      sendSignal('SIGTERM');
+      if (exited || settled) return;
       if (!killTimer) {
         killTimer = setTimeout(() => {
-          if (exited) return;
-          try { child.kill('SIGKILL'); } catch { /* already gone */ }
-          if (!postKillTimer) {
-            postKillTimer = setTimeout(() => {
-              if (settled) return;
-              childUnreaped = !exited;
-              child.stdout?.destroy();
-              child.stderr?.destroy();
-              finish({
-                status: exitStatus,
-                signal: exitSignal,
-                error: null,
-                stderr,
-                timedOut,
-                aborted,
-                stdioOpenAfterExit,
-                childUnreaped,
-                spawned,
-              });
-            }, postKillWaitMs);
-            postKillTimer.unref?.();
-          }
+          killTimer = null;
+          if (exited || settled) return;
+          sendSignal('SIGKILL');
+          if (exited || settled) return;
+          schedulePostKill();
         }, killGraceMs);
         killTimer.unref?.();
       }
     };
+
+    child.once('spawn', () => {
+      spawned = true;
+      if (typeof child.pid === 'number' && child.pid > 0) childPid = child.pid;
+      if (timedOut || aborted) stopChild();
+    });
 
     const onAbort = () => {
       aborted = true;
@@ -865,18 +911,33 @@ function spawnModule(file, {
       }, timeoutMs);
     }
 
-    child.once('error', (error) => {
-      finish({
-        status: null,
-        signal: null,
-        error,
-        stderr,
-        timedOut,
-        aborted,
-        stdioOpenAfterExit: false,
-        childUnreaped: false,
-        spawned,
-      });
+    child.on('error', (error) => {
+      if (settled) return;
+      const hasSpawned = spawned || (typeof child.pid === 'number' && child.pid > 0);
+      if (!hasSpawned) {
+        // Spawn failure: OS never started a child process.
+        finish({
+          status: null,
+          signal: null,
+          error,
+          stderr,
+          timedOut,
+          aborted,
+          stdioOpenAfterExit: false,
+          childUnreaped: false,
+          spawned: false,
+          exited: false,
+          pid: null,
+        });
+        return;
+      }
+      // Post-spawn error (e.g. signal delivery UV_EPERM): process exists, so keep
+      // escalation timers active until exit+close prove it ended or postKillWaitMs
+      // expires with childUnreaped=true.
+      spawned = true;
+      if (typeof child.pid === 'number' && child.pid > 0) childPid = child.pid;
+      recordChildError(error);
+      if (!exited && !stopping) stopChild();
     });
 
     child.once('exit', (code, sig) => {
@@ -895,6 +956,7 @@ function spawnModule(file, {
       // for pipe EOF and flag stdioOpenAfterExit so runModule never passes, never
       // removes HOME prematurely, and faults the slot broker for guard OwnedTree cleanup.
       drainTimer = setTimeout(() => {
+        drainTimer = null;
         if (settled) return;
         stdioOpenAfterExit = true;
         child.stdout?.destroy();
@@ -902,29 +964,39 @@ function spawnModule(file, {
         finish({
           status: exitStatus,
           signal: exitSignal,
-          error: null,
+          error: childError,
           stderr,
           timedOut,
           aborted,
           stdioOpenAfterExit: true,
           childUnreaped: false,
           spawned,
+          exited: true,
+          pid: childPid,
         });
       }, drainGraceMs);
       drainTimer.unref?.();
     });
 
     child.once('close', (code, sig) => {
+      const closedWithExit = exited || code !== null || sig !== null;
+      let pidStillAlive = false;
+      if (spawned && !closedWithExit && childPid !== null) {
+        try { pidStillAlive = isPidAlive(childPid); } catch { pidStillAlive = true; }
+      }
+      const provenExited = !spawned || closedWithExit || !pidStillAlive;
       finish({
         status: exited ? exitStatus : code,
         signal: exited ? exitSignal : sig,
-        error: null,
+        error: childError,
         stderr,
         timedOut,
         aborted,
         stdioOpenAfterExit,
-        childUnreaped: false,
+        childUnreaped: spawned && !provenExited,
         spawned,
+        exited: closedWithExit || (spawned && !pidStillAlive),
+        pid: childPid,
       });
     });
   });
@@ -938,7 +1010,10 @@ function moduleFailure(label, timeoutMs, r, left, {
   slotReleaseError,
 }) {
   if (slotLostError) return slotLostError;
-  if (r.childUnreaped) return new assert.AssertionError({ message: `${label} child process remained unreaped after SIGKILL` });
+  if (r.childUnreaped || (r.spawned && !r.exited)) {
+    const detail = r.error ? ` (${r.error.message})` : '';
+    return new assert.AssertionError({ message: `${label} child process remained unreaped after SIGKILL${detail}` });
+  }
   if (r.stdioOpenAfterExit) {
     return new assert.AssertionError({ message: `${label} descendant kept stdio open after python exited` });
   }
@@ -956,11 +1031,16 @@ function moduleFailure(label, timeoutMs, r, left, {
   if (slotReleaseError) {
     return new assert.AssertionError({ message: `${label} slot release failed: ${slotReleaseError.message}` });
   }
-  if (r.aborted) return new assert.AssertionError({ message: `${label} aborted` });
+  if (r.aborted) {
+    const detail = r.error ? ` (${r.error.message})` : '';
+    return new assert.AssertionError({ message: `${label} aborted${detail}` });
+  }
   if (r.timedOut || (r.error && r.error.code === 'ETIMEDOUT')) {
+    const detail = r.error && r.error.code !== 'ETIMEDOUT' ? ` (${r.error.message})` : '';
     return new assert.AssertionError({
       message: `${label} ran past its ${Math.round(timeoutMs / 1000)} s limit `
-        + '(tests/support/durations.json; scripts/test_durations.py rewrites it from a run\'s module results)',
+        + '(tests/support/durations.json; scripts/test_durations.py rewrites it from a run\'s module results)'
+        + detail,
     });
   }
   if (r.error) return r.error;
@@ -992,6 +1072,7 @@ export async function runModule(file, {
   slotSocketPath,
   drainGraceMs,
   killGraceMs,
+  postKillWaitMs,
   leftoverWaitMs,
 } = {}) {
   if (signal?.aborted) assert.fail(`${label} aborted before starting`);
@@ -1035,6 +1116,7 @@ export async function runModule(file, {
       signal: runController.signal,
       drainGraceMs,
       killGraceMs,
+      postKillWaitMs,
     });
     if (r.stderr) process.stderr.write(r.stderr.slice(-12000));
 
@@ -1050,7 +1132,8 @@ export async function runModule(file, {
     } catch (err) {
       leftoverScanError = err;
     }
-    const processCleanupFault = r.childUnreaped ? 'child_unreaped'
+    const childNotProvenExited = Boolean(r.childUnreaped || (r.spawned && !r.exited));
+    const processCleanupFault = childNotProvenExited ? (r.error ? 'child_signal_failed' : 'child_unreaped')
       : r.stdioOpenAfterExit ? 'descendant_stdio_open'
       : leftoverScanError ? 'leftover_scan_failed'
       : unreapedLeftovers.length > 0 ? 'leftover_unreaped'
