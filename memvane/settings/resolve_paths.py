@@ -59,6 +59,28 @@ def allowed_roots(config: dict) -> list[Path]:
     return resolved
 
 
+def resolve_contained_path(base: Path, path_str: str, roots: list[Path]) -> tuple[Path | None, str]:
+    """path_str을 base 기준으로 해석해 containment 거부와 일시 resolve 오류를 구별한다.
+
+    base 또는 allowRoots 안이면 ``(resolved, "")``, 해석 결과 범위 밖이거나 경로 문자열이
+    유효하지 않으면(``ValueError``) ``(None, "outside_root")``, 경로 해석 자체가
+    ``OSError`` 또는 심볼릭 링크 순환(``RuntimeError``)으로 실패해 포함·부재를 증명할 수
+    없으면 ``(None, "resolve_failed")``를 반환한다.
+    """
+    try:
+        candidate = Path(path_str).expanduser()
+        if not candidate.is_absolute():
+            candidate = base / candidate
+        resolved = candidate.resolve()
+    except ValueError:
+        return None, "outside_root"
+    except (OSError, RuntimeError):
+        return None, "resolve_failed"
+    if is_within(resolved, base) or any(is_within(resolved, root) for root in roots):
+        return resolved, ""
+    return None, "outside_root"
+
+
 def contained_path(base: Path, path_str: str, roots: list[Path]) -> Path | None:
     """path_str을 base 기준으로 해석해 **base 또는 allowRoots 안**이면 그 경로를 반환한다.
 
@@ -68,16 +90,8 @@ def contained_path(base: Path, path_str: str, roots: list[Path]) -> Path | None:
     project root 기준이다(다른 base, 같은 규칙). cwd가 프로젝트 하위 디렉터리인 세션에서
     cwd를 base로 쓰면 정상 소스가 traversal로 오판된다.
     """
-    try:
-        candidate = Path(path_str).expanduser()
-        if not candidate.is_absolute():
-            candidate = base / candidate
-        resolved = candidate.resolve()
-    except (OSError, ValueError):
-        return None
-    if is_within(resolved, base) or any(is_within(resolved, root) for root in roots):
-        return resolved
-    return None
+    resolved, _reason = resolve_contained_path(base, path_str, roots)
+    return resolved
 
 
 def safe_collection_path(cwd: Path, path_str: str, roots: list[Path]) -> bool:

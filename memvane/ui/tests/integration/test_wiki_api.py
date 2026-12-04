@@ -26,7 +26,7 @@ AUTO = ('<!-- qmd:auto:start id="main" sourceHash="abc123" -->\n'
 def tree_digest(root):
     digest = hashlib.sha256()
     for path in sorted(Path(root).rglob('*')):
-        if path.is_file() and not path.is_symlink():
+        if path.is_file() and not path.is_symlink() and not path.name.endswith(('-wal', '-shm')):
             digest.update(str(path).encode() + path.read_bytes())
     return digest.hexdigest()
 
@@ -80,22 +80,29 @@ class WikiApiTests(FixtureCase):
                             if key != 'v1PendingMigration'))
         alpha = view['cards'][0]
         self.assertEqual(set(alpha), {'rel', 'title', 'status', 'tokens', 'overBudget', 'stale', 'staleReason',
-                                      'hidden', 'updatedAt', 'verifyVerdict', 'verifyResult', 'verifyJobState'})
-        self.assertEqual((alpha['verifyVerdict'], alpha['verifyResult'], alpha['verifyJobState']),
-                         (None, None, None))
+                                      'hidden', 'updatedAt', 'verifyVerdict', 'verifyResult', 'verifyJobState',
+                                      'verifyJobReason'})
+        self.assertEqual((alpha['verifyVerdict'], alpha['verifyResult'], alpha['verifyJobState'],
+                          alpha['verifyJobReason']), (None, None, None, None))
         self.assertIsNone(alpha['staleReason'])
         self.assertEqual((alpha['title'], alpha['status'], alpha['stale'], alpha['hidden']),
                          ('Alpha', 'verified', False, False))
+        # Unqueued generated cards without an open verify job or publish txn are NOT reported as pending.
         expected = {
             'verified': ['concepts/alpha.md', 'concepts/drift.md', 'concepts/secret.md'],
             'generated': ['concepts/beta.md', 'concepts/long.md'],
-            'pending': ['concepts/beta.md', 'concepts/long.md'],
+            'pending': [],
             'stale': ['concepts/drift.md'],
             'hidden': ['concepts/secret.md'],
             'over_budget': ['concepts/long.md'],
         }
         for status, rels in expected.items():
             self.assertEqual(self.rels(self.list(status=status)), rels, status)
+        # beta and long have no sourceRevisions (unactionable); neither is awaitingQueue or openJobs.
+        self.assertEqual(view['generatedSummary']['unactionable'], 2)
+        self.assertEqual(view['generatedSummary']['openJobs'], 0)
+        self.assertEqual(view['retiredCount'], 0)
+        self.assertEqual(view['dedupStatus']['queued'], 0)
         self.assertEqual(self.rels(self.list(q='manual tail')), ['concepts/alpha.md'])
         limited = self.list(limit=2)
         self.assertEqual((len(limited['cards']), limited['truncated']), (2, True))
@@ -297,3 +304,288 @@ class WikiApiTests(FixtureCase):
         self.assertEqual(len(listed['cards']), 1)
         self.assertEqual(listed['generatedSummary']['total'], before['total'] + 1)
         self.assertEqual(listed['generatedSummary']['recompileEligible'], before['recompileEligible'] + 1)
+
+    def test_generated_summary_aligns_halted_requeue_exhausted_and_legacy_unverified_records(self):
+        import contextlib
+        import io
+        from memvane.wiki.compile import wiki_compile as writer
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.verify import api as verify
+        from memvane.wiki.workspace import api as workspace
+        from tests.support.engines_fake import FakeEngines
+        from tests.support.settings_fake import expanded
+
+        root = self.project.root.resolve()
+        wiki = root / '.memvane/wiki'
+        cfg = expanded(self.project, compile={'semanticDedup': {'enabled': False}})
+
+        def compile_one(name: str):
+            note = self.project.write_note(f'{name}-src.md', f'{name} body\n')
+            rev = self.project.revision(note)
+            cand = {
+                'sources': [{k: rev[k] for k in ('kind', 'collection', 'path')}],
+                'sourceRevisions': [rev], 'summary': f'{name} fact.', 'title': name.title(),
+                'targetPath': f'.memvane/wiki/concepts/{name}.md',
+                'engine': 'claude', 'trigger': 'post_tool_source',
+            }
+            with workspace.card_write_lock(root), workspace.mutation_lock(root), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                rc = writer._compile_locked(root, cfg, cfg['compile'], wiki, cand)
+            self.assertEqual(rc, 0)
+
+        compile_one('halted')
+        dead_pid = 999_992
+        with mock.patch.dict(os.environ, {'QMD_FORCE_DEAD_PIDS': str(dead_pid)}):
+            for attempt in range(4):
+                with pipeline.open_pipeline(root) as store:
+                    store.recover_dead_claims('verify')
+                    store.claim_verify_batch(dead_pid, f'tok-{attempt}', budget=5)
+            FakeEngines({'verify': {'verdict': 'pass', 'claims': [{'claim': 'c', 'supported': True, 'quote': 'q'}],
+                                    'reasons': []}}).install(self)
+            verify.run(root, cfg, cfg['compile'])
+
+        view = self.list(status='generated')
+        summary = view['generatedSummary']
+        self.assertEqual(summary['haltedJobs'], 1)
+        self.assertEqual(summary['reverifyEligible'], 0)
+        self.assertEqual(summary['awaitingQueue'], 0)
+        self.assertEqual(view['pipelineStatus']['verifyDropped'], 1)
+        halted_card = next(c for c in view['cards'] if c['rel'] == 'concepts/halted.md')
+        self.assertEqual((halted_card['verifyJobState'], halted_card['verifyJobReason']),
+                         ('dropped', 'requeue_exhausted'))
+
+    def test_wiki_list_separates_completed_retirement_receipts_from_archive_only_copies(self):
+        import json
+        from memvane.wiki.card import api as wiki_card
+        from memvane.wiki.lifecycle import api as lifecycle
+        from memvane.wiki.workspace import api as workspace
+
+        root = self.project.root.resolve()
+        wiki = root / '.memvane/wiki'
+        # 1. Real completed retirement (writes durable receipt in pipeline_meta).
+        retire_note = self.project.write_note('retire-done.md', 'done source\n')
+        rev_lines = ''.join('  - ' + line + '\n'
+                            for line in wiki_card.dump_source_revisions([self.project.revision(retire_note)]))
+        retire_text = (
+            '---\ntitle: "Retire Done"\nstatus: generated\ncreatedBy: qmd-auto-context\n'
+            'triggers:\n  - post_tool_source\nsourceRevisions:\n' + rev_lines + '---\n' + AUTO
+        )
+        retire_card_path = self.project.publish_card_text('concepts/retire-done.md', retire_text)
+        self.project.commit('add retire-done')
+        retire_note.unlink()
+        self.project.commit('delete retire-done')
+        bound = workspace.selected(root)
+        outcome = lifecycle.retire_card(
+            root, wiki, bound, retire_card_path, retire_card_path.read_text(encoding='utf-8'),
+            'lifecycle:unverifiable_card', strict_ownership=True,
+        )
+        self.assertEqual(outcome, 'retired')
+        self.assertFalse(retire_card_path.exists())
+
+        # 2. Archive-only copy where active card still exists (no receipt, no retired event).
+        active_card = wiki / 'concepts/alpha.md'
+        active_text = active_card.read_text(encoding='utf-8')
+        self.assertTrue(wiki_card.archive_card(root, active_card, active_text, 'archive-only-race'))
+
+        # 3. Receiptless legacy v1.1.12 archive copy (active card absent, no receipt) stays preserved as unconfirmed.
+        legacy_dir = root / '.memvane/compile/retired-wiki'
+        legacy_rel = '.memvane/wiki/concepts/legacy-retired.md'
+        legacy_body = '# legacy retired card\n'
+        legacy_proof = 'legacy-source-deleted'
+        legacy_digest = hashlib.sha256((legacy_rel + '\0' + legacy_proof + '\0' + legacy_body).encode()).hexdigest()
+        (legacy_dir / f'{legacy_digest}.md').write_text(legacy_body, encoding='utf-8')
+        (legacy_dir / f'{legacy_digest}.json').write_text(
+            json.dumps({'path': legacy_rel, 'proofHash': legacy_proof}, sort_keys=True), encoding='utf-8')
+
+        before = tree_digest(root / '.memvane')
+        view = self.list()
+        self.assertEqual(tree_digest(root / '.memvane'), before)
+        self.assertEqual(view['retiredCount'], 1)
+        self.assertEqual(view['retiredArchiveCount'], 3)
+        self.assertEqual(view['retiredUnconfirmedCount'], 2)
+        self.assertEqual(view['pipelineStatus']['retiredCount'], 1)
+        self.assertEqual(view['pipelineStatus']['retiredArchiveCount'], 3)
+        self.assertEqual(view['pipelineStatus']['retiredUnconfirmedCount'], 2)
+
+    def test_wiki_list_and_detail_report_publish_held_distinct_from_mismatch(self):
+        import contextlib
+        import io
+        from memvane.wiki.compile import wiki_compile as writer
+        from memvane.wiki.engines import api as engines_api
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.verify import api as verify
+        from memvane.wiki.verify.verdict_proof import record_terminal_verdict
+        from memvane.wiki.workspace import api as workspace
+        from tests.support.settings_fake import expanded
+
+        root = self.project.root.resolve()
+        wiki = root / '.memvane/wiki'
+        cfg = expanded(self.project, compile={'semanticDedup': {'enabled': False}})
+
+        def compile_one(name: str, body: str):
+            note = self.project.write_note(f'{name}-src.md', body)
+            rev = self.project.revision(note)
+            cand = {
+                'sources': [{k: rev[k] for k in ('kind', 'collection', 'path')}],
+                'sourceRevisions': [rev], 'summary': f'{name} fact.', 'title': name.title(),
+                'targetPath': f'.memvane/wiki/concepts/{name}.md',
+                'engine': 'claude', 'trigger': 'post_tool_source',
+            }
+            with workspace.card_write_lock(root), workspace.mutation_lock(root), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                rc = writer._compile_locked(root, cfg, cfg['compile'], wiki, cand)
+            self.assertEqual(rc, 0)
+            return note, rev
+
+        held_note, _ = compile_one('held', 'Original A content.\n')
+
+        def mutate_source_during_verify(*_args, **_kwargs):
+            held_note.write_text('Changed B content during verify.\n', encoding='utf-8')
+            return ({'verdict': 'pass', 'claims': [{'claim': 'c', 'supported': True, 'quote': 'Original A'}],
+                     'reasons': []}, None, 0)
+
+        with mock.patch.object(engines_api, 'run_extractor', side_effect=mutate_source_during_verify):
+            verify.run(root, cfg, cfg['compile'])
+
+        # Second card: real ledger mismatch control (verdict=pass, result=verified while file stays generated).
+        _, mismatch_rev = compile_one('mismatch', 'Mismatch control source.\n')
+        mismatch_path = wiki / 'concepts/mismatch.md'
+        mismatch_sha = hashlib.sha256(mismatch_path.read_bytes()).hexdigest()
+        with pipeline.open_pipeline(root) as store:
+            for row in store.open_verify_jobs():
+                if row['payload'].get('targetPath') == '.memvane/wiki/concepts/mismatch.md':
+                    store.claim_verify_batch(os.getpid(), 'tok-mm', budget=10)
+                    store.finish_verify_job(row['jobId'], 'tok-mm', 'done', 'verified')
+            record_terminal_verdict(
+                root, '.memvane/wiki/concepts/mismatch.md', mismatch_sha, [mismatch_rev],
+                verdict='pass', result='verified', reasons=[], engine='claude', store=store,
+            )
+
+        view = self.list(status='generated')
+        summary = view['generatedSummary']
+        self.assertEqual(summary['publishHeld'], 1)
+        self.assertEqual(summary['verdictPassedMismatch'], 1)
+        by_rel = {c['rel']: c for c in view['cards']}
+        self.assertEqual((by_rel['concepts/held.md']['verifyVerdict'], by_rel['concepts/held.md']['verifyResult']),
+                         ('pass', 'publish_held'))
+        self.assertEqual((by_rel['concepts/mismatch.md']['verifyVerdict'],
+                          by_rel['concepts/mismatch.md']['verifyResult']),
+                         ('pass', 'verified'))
+        detail = wiki_adapters.wiki_card(self.id, 'concepts/held.md', home=self.home)
+        self.assertEqual((detail['verifyOutcome']['verdict'], detail['verifyOutcome']['result']),
+                         ('pass', 'publish_held'))
+        mismatch_detail = wiki_adapters.wiki_card(self.id, 'concepts/mismatch.md', home=self.home)
+        self.assertEqual((mismatch_detail['verifyOutcome']['verdict'], mismatch_detail['verifyOutcome']['result']),
+                         ('pass', 'verified'))
+
+    def test_wiki_list_excludes_unconfirmed_dir_fsync_retirement_until_recovered(self):
+        from memvane.wiki.card import api as wiki_card
+        from memvane.wiki.lifecycle import api as lifecycle, prune_unlink
+        from memvane.wiki.workspace import api as workspace
+
+        root = self.project.root.resolve()
+        wiki = root / '.memvane/wiki'
+        note = self.project.write_note('retire-fsync.md', 'fsync source\n')
+        rev_lines = ''.join('  - ' + line + '\n'
+                            for line in wiki_card.dump_source_revisions([self.project.revision(note)]))
+        text = (
+            '---\ntitle: "Retire Fsync"\nstatus: generated\ncreatedBy: qmd-auto-context\n'
+            'triggers:\n  - post_tool_source\nsourceRevisions:\n' + rev_lines + '---\n' + AUTO
+        )
+        card_path = self.project.publish_card_text('concepts/retire-fsync.md', text)
+        self.project.commit('add retire-fsync')
+        note.unlink()
+        self.project.commit('delete retire-fsync')
+        bound = workspace.selected(root)
+        with mock.patch.object(prune_unlink, 'fsync_dir', side_effect=OSError('dir fsync EIO')):
+            outcome = lifecycle.retire_card(
+                root, wiki, bound, card_path, card_path.read_text(encoding='utf-8'),
+                'lifecycle:unverifiable_card', strict_ownership=True,
+            )
+        self.assertEqual(outcome, 'retired_unconfirmed')
+        before = self.list()
+        self.assertEqual((before['retiredCount'], before['retiredArchiveCount'], before['retiredUnconfirmedCount']),
+                         (0, 1, 1))
+        self.assertEqual((before['pipelineStatus']['retiredCount'],
+                          before['pipelineStatus']['retiredArchiveCount'],
+                          before['pipelineStatus']['retiredUnconfirmedCount']), (0, 1, 1))
+
+        # Ledger read outage while unconfirmed must NOT promote the archive copy to retiredCount=1.
+        import sqlite3
+        from memvane.wiki.pipeline import api as pipeline
+        with mock.patch.object(prune_unlink.pipeline, 'open_pipeline',
+                               side_effect=sqlite3.OperationalError('database is locked')):
+            during_err = self.list()
+        self.assertEqual((during_err['retiredCount'], during_err['retiredArchiveCount'],
+                          during_err['retiredUnconfirmedCount']), (0, 1, 1))
+        self.assertEqual((during_err['pipelineStatus']['retiredCount'],
+                          during_err['pipelineStatus']['retiredUnconfirmedCount']), (0, 1))
+
+        with pipeline.open_pipeline(root) as store:
+            saved_receipts = store.meta_get(prune_unlink.RETIRE_RECEIPTS_KEY)
+            store.meta_set(prune_unlink.RETIRE_RECEIPTS_KEY, 'not-json')
+        try:
+            during_corrupt = self.list()
+            self.assertEqual((during_corrupt['retiredCount'], during_corrupt['retiredArchiveCount'],
+                              during_corrupt['retiredUnconfirmedCount']), (0, 1, 1))
+        finally:
+            with pipeline.open_pipeline(root) as store:
+                store.meta_set(prune_unlink.RETIRE_RECEIPTS_KEY, saved_receipts or '{}')
+
+        self.assertEqual(prune_unlink.recover_retirements(root, wiki, bound, lambda _msg: None), 1)
+        after = self.list()
+        self.assertEqual((after['retiredCount'], after['retiredArchiveCount'], after['retiredUnconfirmedCount']),
+                         (1, 1, 0))
+        self.assertEqual((after['pipelineStatus']['retiredCount'],
+                          after['pipelineStatus']['retiredUnconfirmedCount']), (1, 0))
+
+        # Receiptless legacy archive pair (active card absent, no receipt) stays preserved as unconfirmed.
+        legacy_note = self.project.write_note('retire-legacy.md', 'legacy source\n')
+        legacy_revs = ''.join('  - ' + line + '\n'
+                              for line in wiki_card.dump_source_revisions([self.project.revision(legacy_note)]))
+        legacy_text = (
+            '---\ntitle: "Legacy Retire"\nstatus: generated\ncreatedBy: qmd-auto-context\n'
+            'triggers:\n  - post_tool_source\nsourceRevisions:\n' + legacy_revs + '---\n' + AUTO
+        )
+        legacy_card = self.project.publish_card_text('concepts/retire-legacy.md', legacy_text)
+        self.assertTrue(wiki_card.archive_card(root, legacy_card, legacy_text, 'legacy-ui-proof'))
+        legacy_card.unlink()
+        with_legacy = self.list()
+        self.assertEqual((with_legacy['retiredCount'], with_legacy['retiredArchiveCount'],
+                          with_legacy['retiredUnconfirmedCount']), (1, 2, 1))
+
+        # Interleaved wiki_list during an in-flight detach (live card absent, then rolled back) never overcounts.
+        race_note = self.project.write_note('retire-race.md', 'race source\n')
+        race_revs = ''.join('  - ' + line + '\n'
+                            for line in wiki_card.dump_source_revisions([self.project.revision(race_note)]))
+        race_text = (
+            '---\ntitle: "Retire Race"\nstatus: generated\ncreatedBy: qmd-auto-context\n'
+            'triggers:\n  - post_tool_source\nsourceRevisions:\n' + race_revs + '---\n' + AUTO
+        )
+        race_card = self.project.publish_card_text('concepts/retire-race.md', race_text)
+        self.project.commit('add retire-race')
+        race_note.unlink()
+        self.project.commit('delete retire-race')
+        in_flight = []
+
+        def check_list_mid_detach(stage):
+            if stage == 'post_detach':
+                if race_card.exists():
+                    return None
+                self.assertFalse(race_card.exists())
+                snap = self.list()
+                in_flight.append((snap['retiredCount'], snap['retiredArchiveCount'], snap['retiredUnconfirmedCount']))
+                return 'source_reappeared'
+            return None
+
+        rb_out = lifecycle.retire_card(
+            root, wiki, bound, race_card, race_card.read_text(encoding='utf-8'),
+            'lifecycle:unverifiable_card', strict_ownership=True,
+            verify_before_detach=check_list_mid_detach,
+        )
+        self.assertEqual(rb_out, 'source_reappeared')
+        self.assertTrue(race_card.exists())
+        self.assertEqual(in_flight, [(1, 3, 2)])
+        after_rb = self.list()
+        self.assertEqual((after_rb['retiredCount'], after_rb['retiredArchiveCount'],
+                          after_rb['retiredUnconfirmedCount']), (1, 3, 2))

@@ -1,7 +1,6 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'preact/hooks';
 import {
   ApiError,
-  checkInstallLearning,
   createUiComment,
   deleteUiComment,
   exchangeLaunchCode,
@@ -159,18 +158,17 @@ function useOverview(enabled: boolean) {
   return {overview, loadError, reconciling, reconcile, scheduleRefresh};
 }
 
-function OverviewRoute({overview, selected, loadError, reconciling, readOnly, readOnlyReason, onReconcile}: {
+function OverviewRoute({overview, selected, loadError, reconciling, readOnly, onReconcile}: {
   overview: OverviewResponse | null;
   selected: WorktreeNode | null;
   loadError: string | null;
   reconciling: boolean;
   readOnly: boolean;
-  readOnlyReason: SessionMeta['readOnlyReason'];
   onReconcile: () => void;
 }) {
   if (overview !== null) {
     return <OverviewPage overview={overview} selected={selected} tab="overview" reconciling={reconciling}
-      readOnly={readOnly} readOnlyReason={readOnlyReason ?? null} onReconcile={onReconcile} />;
+      readOnly={readOnly} onReconcile={onReconcile} />;
   }
   return loadError === null ? <div class="empty-note">현황을 불러오는 중…</div> : null;
 }
@@ -351,11 +349,11 @@ function DashboardTabs(props: {
   if (tab === 'overview') {
     return (
       <OverviewRoute overview={overview} selected={selected} loadError={props.loadError} reconciling={props.reconciling}
-        readOnly={session.readOnly} readOnlyReason={session.readOnlyReason} onReconcile={props.reconcile} />
+        readOnly={session.readOnly} onReconcile={props.reconcile} />
     );
   }
   if (tab === 'wiki') {
-    return <WikiPage selected={selected} readOnly={session.readOnly} readOnlyReason={session.readOnlyReason} loadList={getWikiList} loadCard={getWikiCard} loadSource={getWikiSource} />;
+    return <WikiPage selected={selected} refreshToken={props.eventsRefreshToken} loadList={getWikiList} loadCard={getWikiCard} loadSource={getWikiSource} />;
   }
   if (tab === 'recall') {
     return <RecallPage selected={selected} loadRecalls={getInstallRecalls} runPlayground={runQueryPlayground} onOpenCard={props.onOpenCard} refreshToken={props.eventsRefreshToken} />;
@@ -371,7 +369,6 @@ function DashboardTabs(props: {
         loadRuntime={props.loadRuntime}
         loadDisk={props.loadDisk}
         loadLearning={getInstallLearning}
-        runLearningCheck={checkInstallLearning}
         savePreferences={props.savePreferences}
       />
     );
@@ -523,6 +520,7 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
         selected={selected?.targetId ?? null}
         readOnly={session.readOnly}
         readOnlyReason={session.readOnlyReason ?? null}
+        onSynced={() => void reconcile()}
         onRestored={() => void reconcile()}
         loading={overview === null && loadError === null}
       />

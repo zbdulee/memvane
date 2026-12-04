@@ -1333,7 +1333,7 @@ def recover_pending_refreshes(root: Path, config: dict, queue: Path) -> int:
 
 def _run_verify_pass(
     root: Path, config: dict, compile_cfg: dict, produced_targets: list[str] | None = None
-) -> None:
+) -> dict:
     """Piggyback the auto-verify queue drain after compile work (fail-open).
 
     verify must never break the compile worker — errors are swallowed after
@@ -1347,9 +1347,10 @@ def _run_verify_pass(
     run's own cards stayed `generated` and invisible to recall.
     """
     try:
-        wiki_verify.run(root, config, compile_cfg, produced_targets=produced_targets or [])
+        report = wiki_verify.run(root, config, compile_cfg, produced_targets=produced_targets or [])
         # After the reviews: superseded cards retire once their source's rewritten cards passed.
         supersession.settle(root)
+        return report if isinstance(report, dict) else {}
     except Exception as exc:
         # Exception class and failing frame only; the message may name paths.
         from memvane.diagnostics import api as event_log
@@ -1358,6 +1359,7 @@ def _run_verify_pass(
                        where=(f"{os.path.basename(frames[0].filename)}:{frames[0].lineno}"
                               if frames else None),
                        diagnostic_id=_verify_diagnostic(root, exc))
+        return {}
 
 
 def _verify_diagnostic(root: Path, exc: BaseException) -> str | None:
@@ -1501,7 +1503,7 @@ def _main():
             if args.json:
                 print(json.dumps({'processed': 0, 'remaining': 0, 'migration': migrated}, ensure_ascii=False))
             return 0
-        reload_unreviewed_cards(root, config)
+        reload_unreviewed_cards(root, config, selected_route=selected_route)
         return _main_locked(args, root, config, compile_cfg, queue, selected_route)
     finally:
         os.close(run_lock)
@@ -1523,7 +1525,8 @@ def migrate_v1_state(root: Path, config: dict):
             return True
         with cp.card_write_lock(root), cp.mutation_lock(root):
             counts = pipeline.migrate_from_v1(root, wiki_root=wiki_root,
-                                              reviews=wiki_verify.v1_reviews(root, config))
+                                              reviews=wiki_verify.v1_reviews(root, config),
+                                              verdicts=wiki_verify.v1_verdicts(root, config))
     except (OSError, ValueError, sqlite3.Error) as exc:
         return 'failed:' + type(exc).__name__
     # Log row only (working-rules 3): the marker, not this line, records the cutover.
@@ -1531,18 +1534,19 @@ def migrate_v1_state(root: Path, config: dict):
     return True
 
 
-def reload_unreviewed_cards(root: Path, config: dict):
-    """The one-time review reload right after the cutover check (verify ``review_queue``).
+def reload_unreviewed_cards(root: Path, config: dict, *, selected_route=None):
+    """Automatic review catch-up for machine-owned fresh generated cards without a verdict.
 
-    A failure leaves the marker unset, so a later pass reloads; compile continues either way.
+    Runs idempotently after the cutover check: open jobs and proof-bound terminal verdicts
+    are never queued again. Logs only when rows are queued or a failure occurred.
     """
     from memvane.wiki.pipeline import api as pipeline
     try:
-        counts = wiki_verify.reload_unreviewed(root, config)
+        counts = wiki_verify.reconcile_unreviewed(root, config, selected_route=selected_route)
     except (OSError, ValueError, sqlite3.Error) as exc:
         counts = {'reviewReloadFailed': type(exc).__name__}
-    if counts is not None:
-        # Log row only (working-rules 3): the marker, not this line, records the reload.
+    if counts is not None and (counts.get('queued') or counts.get('reviewReloadFailed')):
+        # Log row only (working-rules 3): the ledger rows, not this line, govern verification.
         pipeline.audit_log(root, 'migration').append({'reviewReload': counts})
     return counts
 
@@ -1599,6 +1603,13 @@ def _dedup_source_batch(rows, frozen_jobs):
     return kept
 
 
+def _verify_fields(verify_report: dict) -> dict:
+    processed, remaining = verify_report.get("processed"), verify_report.get("remaining")
+    if isinstance(processed, int) and isinstance(remaining, int):
+        return {"verifyProcessed": processed, "verifyRemaining": remaining}
+    return {}
+
+
 def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
                  selected_route) -> int:
     recover_pending_refreshes(root, config, queue)
@@ -1616,10 +1627,9 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
             rows.finish(queue, claimed, [])
         if selected_route is not None:
             _prune_capacity_answers(root)
-        if claimed is not None or selected_route is not None:
-            _run_verify_pass(root, config, compile_cfg)
+        verify_report = _run_verify_pass(root, config, compile_cfg) if (claimed is not None or selected_route is not None) else {}
         if args.json:
-            print(json.dumps({"processed": 0, "remaining": 0}, ensure_ascii=False))
+            print(json.dumps({"processed": 0, "remaining": 0, **_verify_fields(verify_report)}, ensure_ascii=False))
         return 0
 
     batch_cfg = compile_cfg.get("batch") if isinstance(compile_cfg.get("batch"), dict) else {}
@@ -1728,7 +1738,7 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
                              stale_lines=stale_lines, snapshot=original_rows)
     if selected_route is not None:
         _prune_capacity_answers(root)
-    _run_verify_pass(root, config, compile_cfg, produced_targets=verify_targets)
+    verify_report = _run_verify_pass(root, config, compile_cfg, produced_targets=verify_targets)
     if attempt_budget.get('deferred') and remaining and selected_route is not None:
         # Re-offer the existing kind for extractor-budget continuation. Whether the
         # pass made progress is the selected execution's count of what is left
@@ -1743,6 +1753,7 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
             "remaining": len(remaining),
             "deferred": len(overflow),
             "verifyQueued": len(verify_targets),
+            **_verify_fields(verify_report),
             **({'proofCursorAdvanced': True} if proof_moved else {}),
             **({'budgetDeferred': True} if attempt_budget.get('deferred') else {}),
         }, ensure_ascii=False))

@@ -169,7 +169,7 @@ class PipelineSummaryTests(FixtureCase):
         self.assertEqual(tables['dedupPairs'], {'total': 2, 'byState': {'queued': 1, 'claimed': 0, 'done': 1}})
         self.assertEqual(tables['suppressions'], {'total': 6, 'byKind': {
             'verify': 1, 'dedup': 1, 'supersession': 0, 'pruned_revision': 1, 'card_image': 2,
-            'prune_intent': 1, 'capacity_answer': 0, 'unowned_card': 0}})
+            'prune_intent': 1, 'capacity_answer': 0, 'unowned_card': 0, 'verify_verdict': 0}})
         self.assertEqual(tables['publishTxns'], {'total': 5, 'byState': {
             'publishing': 1, 'published': 3, 'published_user_edited': 0, 'conflict_user_edited': 1,
             'aborted': 0}})
@@ -227,3 +227,36 @@ class PipelineSummaryTests(FixtureCase):
         result = self.summary()
         self.assertEqual((result['inbox']['inbox'], result['inbox']['reason']), ('unreadable', 'ELOOP'))
         self.assertEqual(result['ledger'], 'absent')
+
+    def test_verify_verdict_suppression_follows_real_verifier_writer(self):
+        import contextlib
+        import io
+        from memvane.wiki.compile import wiki_compile as writer
+        from memvane.wiki.verify import api as verify
+        from memvane.wiki.workspace import api as workspace
+        from tests.support.engines_fake import FakeEngines
+        from tests.support.settings_fake import expanded
+
+        config = expanded(self.project, compile={'semanticDedup': {'enabled': False}})
+        note = self.project.write_note('docs/verdict.md', 'Source fact.\n')
+        rev = self.project.revision(note)
+        candidate = {
+            'sources': [{k: rev[k] for k in ('kind', 'collection', 'path')}],
+            'sourceRevisions': [rev], 'summary': 'Verdict fact.', 'title': 'Verdict',
+            'targetPath': '.memvane/wiki/concepts/verdict.md',
+            'engine': 'claude', 'trigger': 'post_tool_source',
+        }
+        with workspace.card_write_lock(self.root), workspace.mutation_lock(self.root), \
+                contextlib.redirect_stdout(io.StringIO()):
+            rc = writer._compile_locked(self.root, config, config['compile'], self.wiki, candidate)
+        self.assertEqual(rc, 0)
+        fail = {'verdict': 'fail', 'claims': [{'claim': 'c', 'supported': False, 'quote': 'q'}],
+                'reasons': ['contradicted']}
+        FakeEngines({'verify': fail}).install(self)
+        verify.run(self.root, config, config['compile'])
+
+        result = self.summary()
+        self.assertEqual(result['ledger'], 'ok')
+        self.assertEqual(result['tables']['suppressions'], {'total': 2, 'byKind': {
+            'verify': 0, 'dedup': 0, 'supersession': 0, 'pruned_revision': 0, 'card_image': 1,
+            'prune_intent': 0, 'capacity_answer': 0, 'unowned_card': 0, 'verify_verdict': 1}})

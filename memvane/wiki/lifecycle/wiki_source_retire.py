@@ -5,6 +5,7 @@ from collections import defaultdict
 from contextlib import ExitStack, nullcontext
 from datetime import datetime, timezone
 import hashlib
+import json
 import logging
 import os
 import sqlite3
@@ -390,6 +391,7 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
     sync_scheduled = False
     with ExitStack() as after_unlock, cp.card_write_lock(root), workspace_files.mutation_lock(root):
         wiki_selected_laya.recheck(selected)
+        skips = _effective_skip_paths(root, selected)
         scan_deadline = time.monotonic() + SCAN_SECONDS
         deadline = scan_deadline if deadline is None else min(deadline, scan_deadline)
         try:
@@ -407,7 +409,8 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
             return {'state': 'blocked', 'survivors': []}
         try:
             with ledger if ledger is not None else nullcontext():
-                classified = _classify_retirements(root, wiki_root, observed, key, deleted, deadline, ledger)
+                classified = _classify_retirements(root, wiki_root, observed, key, deleted, deadline, ledger,
+                                                   skip_paths=skips)
         except (OSError, RuntimeError, ValueError, sqlite3.Error):
             return {'state': 'blocked', 'survivors': []}
         if isinstance(classified, dict):
@@ -434,47 +437,20 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
             if time.monotonic() >= deadline:
                 expired = True
                 break
-            before = card.lstat()
-            if (not stat.S_ISREG(before.st_mode) or card.is_symlink()
-                    or card.read_bytes() != text.encode('utf-8')):
-                return {'state': 'blocked', 'survivors': []}
-            try:
-                owned = pipeline.card_image_matches(root, card, text, retirement_wiki_root=wiki_root,
-                                                    require_read=True)
-            except (OSError, RuntimeError, ValueError, sqlite3.Error):
-                return {'state': 'blocked', 'survivors': []}
-            if not owned:
-                return {'state': 'held_ownership', 'survivors': []}
-            survivors, evidence = coverage.get(card, ((), ()))
-            if not _coverage_still_valid(root, evidence):
+            survivors, _ = coverage.get(card, ((), ()))
+            outcome = _retire_one_deleted_card(
+                root, wiki_root, selected, card, text, prior_hash, source, rel, lineage, coverage)
+            if outcome == 'shared_pending':
                 return {'state': 'shared_pending', 'survivors': sorted(survivors)}
-            if not archive_card(root, card, text, prior_hash):
-                return {'state': 'blocked', 'survivors': []}
-            # Archive I/O can overlap edits outside the wiki mutation lock.
-            if not _coverage_still_valid(root, evidence):
-                return {'state': 'shared_pending', 'survivors': sorted(survivors)}
-            after = card.lstat()
-            if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
-                    after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
-                return {'state': 'blocked', 'survivors': []}
-            try:
-                source.lstat()
-            except FileNotFoundError:
-                pass
-            except OSError:
-                return {'state': 'blocked', 'survivors': []}
-            else:
-                return {'state': 'source_reappeared', 'survivors': []}
-            card.unlink()
+            if outcome == 'gone':
+                continue
+            if outcome not in ('retired', 'retired_unconfirmed'):
+                return {'state': outcome if outcome in ('source_reappeared', 'held_branch', 'held_ownership')
+                        else 'blocked', 'survivors': []}
             if not sync_scheduled:
                 # Even a later hold or fsync failure leaves this path absent.
                 after_unlock.callback(wiki_selected_laya.request_sync, root, selected)
                 sync_scheduled = True
-            directory = os.open(card.parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
             _record_retired(root, config, selected, card, text, 'source_deleted')
         if not sync_scheduled:
             # Also reconciles an old sidecar row whose canonical card disappeared.
@@ -482,7 +458,77 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
     return deadline_hit if expired else {'state': 'retired', 'survivors': []}
 
 
-def _classify_retirements(root, wiki_root, observed, key, deleted, deadline, ledger):
+def _post_retire_deleted_check(root, selected, card, text, source, rel, lineage, evidence):
+    wiki_selected_laya.recheck(selected)
+    if not _text_allowed_under_lock(root, selected, text):
+        return 'blocked'
+    if not _coverage_still_valid(root, evidence):
+        return 'shared_pending'
+    try:
+        source.lstat()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return 'blocked'
+    else:
+        return 'source_reappeared'
+    if lineage is not None and not lineage.recheck_retire_paths([rel], card):
+        return 'held_branch'
+    return None
+
+
+def _retire_one_deleted_card(root, wiki_root, selected, card, text, prior_hash,
+                             source, rel, lineage, coverage):
+    from memvane.wiki.lifecycle import prune_unlink
+    try:
+        loaded = prune_unlink.read_regular_bytes(card, max_bytes=MAX_CARD_BYTES)
+    except FileNotFoundError:
+        return 'gone'
+    except OSError:
+        return 'blocked'
+    data = text.encode('utf-8')
+    if loaded is None or card.is_symlink() or card.resolve() != card or loaded[1] != data:
+        return 'blocked'
+    before = loaded[0]
+    try:
+        owned = pipeline.card_image_matches(root, card, text, retirement_wiki_root=wiki_root, require_read=True)
+    except (OSError, RuntimeError, ValueError, sqlite3.Error):
+        return 'blocked'
+    if not owned:
+        return 'held_ownership'
+    survivors, evidence = coverage.get(card, ((), ()))
+    if not _coverage_still_valid(root, evidence):
+        return 'shared_pending'
+    if not archive_card(root, card, text, prior_hash):
+        return 'blocked'
+    post_check = lambda: _post_retire_deleted_check(root, selected, card, text, source, rel, lineage, evidence)  # noqa: E731
+    return prune_unlink.retire_detach_and_commit(
+        root, card, data, before.st_ino, archive_hash=prior_hash, reason='source_deleted',
+        post_detach_check=post_check)
+
+
+def _classify_one_card(root, wiki_root, card, normalized, ledger, skip_paths,
+                       retiring, shared_cards, ownership_blockers) -> bool:
+    text = _read_retire_page(card)
+    writable, findings = wiki_card.auto_writable_text(text)
+    if (skip_paths and wiki_card.card_has_excluded_source(text, skip_paths)) or (
+            not writable and 'non_qmd_created_by' in findings):
+        return True
+    if not writable or any(item is None for item in normalized):
+        return False
+    if not pipeline.card_image_matches(
+            root, card, text, store=ledger, retirement_wiki_root=wiki_root, require_read=True):
+        ownership_blockers.append((card, 'card_image_unproved'))
+    if len(normalized) > 1:
+        shared_cards.append((card, text, normalized))
+    else:
+        retiring.append((card, text))
+    return True
+
+
+def _classify_retirements(root, wiki_root, observed, key, deleted, deadline, ledger, *, skip_paths=()):
+    if skip_paths is None:
+        return {'state': 'blocked', 'survivors': []}
     retiring, shared_cards, ownership_blockers = [], [], []
     for card, normalized in observed:
         if time.monotonic() >= deadline:
@@ -490,40 +536,31 @@ def _classify_retirements(root, wiki_root, observed, key, deleted, deadline, led
         # A source may have several historical card revisions. The deleted
         # path, not only the last observed revision, is retired once absence
         # is rechecked under this mutation lock.
-        if not any(item is not None and key(item) == deleted
-                   for item in normalized):
+        if not any(item is not None and key(item) == deleted for item in normalized):
             continue
-        text = _read_retire_page(card)
-        writable, findings = wiki_card.auto_writable_text(text)
-        if not writable and 'non_qmd_created_by' in findings:
-            # A human-maintained page is not owned by this retirement flow.
-            continue
-        if not writable or any(item is None for item in normalized):
+        if not _classify_one_card(root, wiki_root, card, normalized, ledger, skip_paths,
+                                  retiring, shared_cards, ownership_blockers):
             return {'state': 'blocked', 'survivors': []}
-        if not pipeline.card_image_matches(
-                root, card, text, store=ledger, retirement_wiki_root=wiki_root, require_read=True):
-            ownership_blockers.append((card, 'card_image_unproved'))
-        if len(normalized) > 1:
-            shared_cards.append((card, text, normalized))
-            continue
-        retiring.append((card, text))
 
     return retiring, shared_cards, ownership_blockers
 
 
 def retire_card(root: Path, wiki_root: Path, selected, card: Path,
-                expected: str, proof_hash: str) -> str:
-    """Archive and unlink one machine card whose bytes are still ``expected``.
+                expected: str, proof_hash: str, *, strict_ownership: bool = False,
+                verify_before_detach=None) -> str:
+    """Archive and safely detach/remove one machine card whose bytes are still ``expected``.
 
-    The SessionStart lifecycle uses this for a card it already judged; the
-    judgement is repeated here under the card and wiki locks so a concurrent
-    compiler rewrite or a human edit is never retired. Symlinks, dot paths,
-    wiki meta pages and paths outside ``wiki_root`` are refused. The caller
-    requests one laya-sync wake for the whole run. ``retired_unconfirmed``
-    counts as an unlink with unconfirmed directory durability.
+    The judgement is repeated under the card and wiki locks so a concurrent
+    compiler rewrite, source reappearance, git/settings change or human edit is
+    never retired. When ``strict_ownership`` is True, pure machine authorship
+    (``automatic_source=True``) and a positive ``card_image`` ledger match are
+    required. ``verify_before_detach(stage)`` runs under those locks before
+    archival and again after archival/detach. ``retired_unconfirmed`` counts as
+    a completed retirement with unconfirmed directory durability.
     """
     return _unlink_owned(root, wiki_root, selected, card, expected, archive_hash=proof_hash,
-                         action='retired', reason=proof_hash)
+                         action='retired', reason=proof_hash, strict_ownership=strict_ownership,
+                         verify_before_detach=verify_before_detach)
 
 
 def delete_card(root: Path, wiki_root: Path, selected, card: Path, expected: str,
@@ -539,8 +576,157 @@ def delete_card(root: Path, wiki_root: Path, selected, card: Path, expected: str
                          action='deleted', reason=reason, allowed=allowed, compile_cfg=compile_cfg)
 
 
+def _skip_strings(values) -> tuple[str, ...]:
+    return tuple(item for item in values if isinstance(item, str) and item)
+
+
+def _route_skip_paths(selected) -> tuple[str, ...] | None:
+    if not isinstance(selected, (tuple, list)) or not selected or not isinstance(selected[0], dict):
+        return None
+    recall = selected[0].get('recallSettings')
+    if not isinstance(recall, dict) or not isinstance(recall.get('skipPaths'), (list, tuple)):
+        return None
+    raw = recall['skipPaths']
+    if any(not isinstance(item, str) or not item for item in raw):
+        return None
+    return tuple(raw)
+
+
+def _read_live_settings_skip_paths(root: Path) -> tuple[str, tuple[str, ...] | None]:
+    """Read this checkout's own ``.memvane/settings.json`` without upward fallback.
+
+    Returns ``('minimal', skips)``, ``('absent', None)``, ``('legacy', None)``,
+    or ``('invalid', None)`` when the file is corrupt, non-regular, symlinked,
+    unreadable, has duplicate keys, or fails minimal settings validation.
+    """
+    from memvane.route import api as route_api, types as route_types
+    from memvane.settings import api as settings
+
+    resolved = Path(root).resolve()
+    folder = settings.folder(resolved)
+    if folder.is_symlink():
+        return 'invalid', None
+    cfg_path = folder / project_types.SETTINGS
+    if not os.path.lexists(cfg_path):
+        return 'absent', None
+    try:
+        raw_bytes = route_api.read_regular(cfg_path, route_types.MAX_SETTINGS_BYTES)
+        parsed = json.loads(raw_bytes.decode('utf-8'), object_pairs_hook=route_api.pairs)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return 'invalid', None
+    if not isinstance(parsed, dict):
+        return 'invalid', None
+    if settings.is_minimal_settings(parsed):
+        return 'minimal', _skip_strings(parsed.get('skipPaths') or ())
+    if 'collections' in parsed and 'name' not in parsed:
+        return 'legacy', None
+    return 'invalid', None
+
+
+def _selected_skip_paths(selected, live_skips: tuple[str, ...]) -> tuple[str, ...] | None:
+    route_skips = _route_skip_paths(selected)
+    if route_skips is not None:
+        return live_skips if live_skips == route_skips else None
+    decision = selected[0] if isinstance(selected, (tuple, list)) and selected else None
+    if not isinstance(decision, dict) or 'recallSettings' in decision:
+        return None
+    return live_skips
+
+
+def _effective_skip_paths(root: Path, selected) -> tuple[str, ...] | None:
+    """Active ``skipPaths`` under lock; None unless live settings confirm agreement."""
+    status, live_skips = _read_live_settings_skip_paths(root)
+    if selected is not None:
+        return _selected_skip_paths(selected, live_skips) if status == 'minimal' else None
+    if status == 'minimal':
+        return live_skips
+    return () if status in ('absent', 'legacy') else None
+
+
+def _text_allowed_under_lock(root: Path, selected, text: str) -> bool:
+    if not wiki_card.card_sources_allowed(text, ()):
+        return False
+    skips = _effective_skip_paths(root, selected)
+    return skips is not None and not (skips and wiki_card.card_has_excluded_source(text, skips))
+
+
+def _retire_ownership_error(root: Path, wiki_root: Path, card: Path, text: str, *, strict_ownership: bool) -> str | None:
+    if strict_ownership:
+        meta, ok = wiki_card.parse_frontmatter(text)
+        if not (ok and meta.get('status') == 'generated'):
+            return 'blocked'
+    if not wiki_card.auto_writable_text(text, automatic_source=strict_ownership)[0]:
+        return 'blocked'
+    try:
+        owned = pipeline.card_image_matches(
+            root, card, text,
+            retirement_wiki_root=None if strict_ownership else wiki_root,
+            require_read=True)
+    except (OSError, RuntimeError, ValueError, sqlite3.Error):
+        return 'blocked'
+    return None if owned else 'held_ownership'
+
+
+def _live_matches_before(card: Path, before: os.stat_result, data: bytes) -> str | None:
+    from memvane.wiki.lifecycle import prune_unlink
+    try:
+        loaded = prune_unlink.read_regular_bytes(card, max_bytes=MAX_CARD_BYTES)
+    except FileNotFoundError:
+        return 'gone'
+    except OSError:
+        return 'card_changed'
+    if (loaded is None or loaded[0].st_dev != before.st_dev
+            or loaded[0].st_ino != before.st_ino or loaded[1] != data):
+        return 'card_changed'
+    return None
+
+
+def _post_retire_owned_check(root, selected, text, verify_before_detach):
+    wiki_selected_laya.recheck(selected)
+    if not _text_allowed_under_lock(root, selected, text):
+        return 'blocked'
+    return verify_before_detach('post_detach') if verify_before_detach is not None else None
+
+
+def _retire_owned_locked(root, wiki_root, selected, card, subpath, before, data, text, *,
+                         archive_hash, reason, strict_ownership, verify_before_detach) -> str:
+    from memvane.wiki.lifecycle import prune_unlink
+    err = _retire_ownership_error(root, wiki_root, card, text, strict_ownership=strict_ownership)
+    if err is not None:
+        return err
+    pre_err = verify_before_detach('pre_archive') if verify_before_detach is not None else None
+    if pre_err is not None:
+        return pre_err
+    if archive_hash is not None and not archive_card(root, card, text, archive_hash):
+        return 'blocked'
+    proof = archive_hash or reason
+    digest = prune_unlink.archive_digest(root, card, text, proof)
+    target = card.relative_to(root).as_posix()
+    post_check = lambda: _post_retire_owned_check(root, selected, text, verify_before_detach)  # noqa: E731
+    live_err = _live_matches_before(card, before, data)
+    if live_err is not None:
+        prune_unlink.record_archive_aborted(root, digest, target, live_err)
+        return 'gone' if live_err == 'gone' else 'blocked'
+    try:
+        pre_detach_err = post_check()
+    except ValueError:
+        prune_unlink.record_archive_aborted(root, digest, target, 'route_changed')
+        raise
+    if pre_detach_err is not None:
+        prune_unlink.record_archive_aborted(root, digest, target, pre_detach_err)
+        return pre_detach_err
+    outcome = prune_unlink.retire_detach_and_commit(
+        root, card, data, before.st_ino, archive_hash=proof, reason=reason,
+        post_detach_check=post_check)
+    if outcome == 'retired_unconfirmed':
+        logging.getLogger(__name__).warning(
+            'wiki retirement directory durability unconfirmed for %s', subpath)
+    return outcome
+
+
 def _unlink_owned(root, wiki_root, selected, card, expected, *, archive_hash, action, reason,
-                  allowed=None, compile_cfg=None) -> str:
+                  allowed=None, compile_cfg=None, strict_ownership: bool = False,
+                  verify_before_detach=None) -> str:
     root = Path(root).resolve()
     wiki_root = Path(wiki_root)
     if wiki_root.is_symlink() or not wiki_root.is_dir():
@@ -551,33 +737,30 @@ def _unlink_owned(root, wiki_root, selected, card, expected, *, archive_hash, ac
             subpath = card.relative_to(wiki_root)
         except ValueError:
             return 'blocked'
-        if (any(part.startswith('.') for part in subpath.parts)
-                or is_wiki_meta_page(subpath)):
+        if any(part.startswith('.') for part in subpath.parts) or is_wiki_meta_page(subpath):
             return 'blocked'
+        from memvane.wiki.lifecycle import prune_unlink
         try:
-            before = card.lstat()
+            loaded = prune_unlink.read_regular_bytes(card, max_bytes=MAX_CARD_BYTES)
         except FileNotFoundError:
             return 'gone'
-        if (not stat.S_ISREG(before.st_mode) or card.is_symlink()
-                or card.resolve() != card or before.st_size > MAX_CARD_BYTES):
+        except OSError:
             return 'blocked'
+        if loaded is None or card.is_symlink() or card.resolve() != card:
+            return 'blocked'
+        before, data = loaded
         try:
-            with card.open('rb') as handle:
-                data = handle.read(MAX_CARD_BYTES + 1)
-            if len(data) > MAX_CARD_BYTES:
-                return 'blocked'
             text = data.decode('utf-8')
-        except (OSError, UnicodeDecodeError):
+        except UnicodeDecodeError:
             return 'blocked'
         if text != expected:
             return 'changed'
-        if not wiki_card.card_sources_allowed(text, ()):
+        if not _text_allowed_under_lock(root, selected, text):
             return 'blocked'
         if action == 'deleted':
             if (not wiki_card.auto_writable_text(text, automatic_source=True)[0]
                     or not pipeline.card_image_matches(root, card, text)):
                 return 'blocked'
-            from memvane.wiki.lifecycle import prune_unlink
             revisions = prune_unlink.compatible_revisions(root, wiki_card.card_revisions(text), compile_cfg or {})
             if revisions is None:
                 return 'prune_legacy_guard_unproved'
@@ -585,33 +768,10 @@ def _unlink_owned(root, wiki_root, selected, card, expected, *, archive_hash, ac
             if action not in ('deleted', 'deleted_unconfirmed'):
                 return action
         else:
-            if not wiki_card.auto_writable_text(text)[0]:
-                return 'blocked'
-            try:
-                owned = pipeline.card_image_matches(root, card, text, retirement_wiki_root=wiki_root,
-                                                    require_read=True)
-            except (OSError, RuntimeError, ValueError, sqlite3.Error):
-                return 'blocked'
-            if not owned:
-                return 'held_ownership'
-            if archive_hash is not None and not archive_card(root, card, text, archive_hash):
-                return 'blocked'
-            after = card.lstat()
-            if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
-                    after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
-                return 'blocked'
-            card.unlink()
-            try:
-                directory = os.open(card.parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
-                try:
-                    os.fsync(directory)
-                finally:
-                    os.close(directory)
-            except OSError as exc:
-                # The archive is durable and the active name is already gone.
-                action = 'retired_unconfirmed'
-                logging.getLogger(__name__).warning(
-                    'wiki retirement directory durability unconfirmed for %s (errno=%s)', subpath, exc.errno)
+            action = _retire_owned_locked(
+                root, wiki_root, selected, card, subpath, before, data, text,
+                archive_hash=archive_hash, reason=reason, strict_ownership=strict_ownership,
+                verify_before_detach=verify_before_detach)
     if action in ('retired', 'retired_unconfirmed'):
         _record_retired(root, None, selected, card, text, reason, wiki_root=wiki_root)
     return action

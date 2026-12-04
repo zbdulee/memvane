@@ -5,27 +5,27 @@
 
 import {useEffect, useMemo, useRef, useState} from 'preact/hooks';
 import type {
-  ReadOnlyReason,
   SourceSpan,
   TargetId,
   WikiCardDetail,
   WikiCardMeta,
+  WikiDedupStatus,
   WikiGeneratedSummary,
   WikiLedgerSummary,
   WikiListFilter,
+  WikiPipelineStatus,
   WikiStaleReason,
   WikiListResponse,
   WikiSourceResponse,
   WorktreeNode,
 } from '../api/types';
-import {Badge} from '../components/Badge';
+import {Badge, type Tone} from '../components/Badge';
 import {SafeMarkdown, cardHash} from '../components/SafeMarkdown';
 import {
-  WikiGeneratedRecoveryBar,
+  WikiGeneratedStatusBar,
   WikiV1MigrationBanner,
   WikiVerifyBadge,
   WikiVerifyStatusPanel,
-  type WikiActionGate,
 } from '../components/WikiCardActions';
 import {routeHash} from '../router';
 import {formatClock, formatCount, formatRelative, safeText} from '../text';
@@ -46,8 +46,7 @@ export interface WikiLoaders {
 
 export interface WikiPageProps extends WikiLoaders {
   selected: WorktreeNode | null;
-  readOnly: boolean;
-  readOnlyReason: ReadOnlyReason | null | undefined;
+  refreshToken?: number;
 }
 
 type Load<T> = {state: 'idle'} | {state: 'loading'} | {state: 'loaded'; data: T} | {state: 'failed'; message: string};
@@ -78,16 +77,66 @@ const STALE_BADGE: Record<WikiStaleReason, {tone: 'red' | 'amber'; label: string
   source_changed: {tone: 'amber', label: '원문 변경', title: '원문 내용이 카드가 기록한 해시와 다릅니다.'},
 };
 
-/** Ledger counts; `filter` names the card list filter that shows the affected cards, when one does. */
-type LedgerCountKey = 'compileJobs' | 'verifyJobs' | 'publishTxns' | 'refreshEvents' | 'dedupPairs';
+interface StatusItem {
+  key: string;
+  label: string;
+  count: number;
+  tone: Tone;
+  hint: string;
+  always?: boolean;
+}
 
-const LEDGER_LABELS: readonly {key: LedgerCountKey; label: string; filter: WikiListFilter | null; hint: string}[] = [
-  {key: 'compileJobs', label: 'Compile 대기', filter: null, hint: '아직 카드로 만들어지지 않은 compile 작업입니다. 게시되면 목록에 나타납니다.'},
-  {key: 'verifyJobs', label: '검수 대기', filter: 'pending', hint: '누르면 검수·교체 대기 카드만 봅니다.'},
-  {key: 'publishTxns', label: '게시 진행', filter: null, hint: '게시 중인 트랜잭션입니다. 끝나면 목록에 반영됩니다.'},
-  {key: 'refreshEvents', label: '원문 변경 대기', filter: 'stale', hint: '누르면 원문과 어긋난 카드만 봅니다.'},
-  {key: 'dedupPairs', label: '중복 후보', filter: null, hint: '중복 후보 쌍은 백그라운드에서 검토하고 병합합니다.'},
-];
+function toneForCount(count: number, nonzero: Tone): Tone {
+  return count > 0 ? nonzero : 'muted';
+}
+
+function defaultPipeline(ledger: WikiLedgerSummary): WikiPipelineStatus {
+  return {
+    compileQueued: ledger.compileJobs, compileClaimed: 0, compileDeferred: 0, compileCapacityHeld: 0,
+    verifyQueued: ledger.verifyJobs, verifyClaimed: 0, verifyDeferred: 0, verifyDone: 0, verifyDropped: 0,
+    inboxPending: 0, retiredCount: 0,
+  };
+}
+
+function defaultDedup(ledger: WikiLedgerSummary): WikiDedupStatus {
+  return {queued: ledger.dedupPairs, claimed: 0, done: 0, merged: 0, keptSeparate: 0, cooling: false, coolingEngines: []};
+}
+
+function pipelineItems(ledger: WikiLedgerSummary, pipe: WikiPipelineStatus | undefined): StatusItem[] {
+  const p = pipe ?? defaultPipeline(ledger);
+  return [
+    {key: 'compileQueued', label: 'Compile 대기', count: p.compileQueued, tone: toneForCount(p.compileQueued, 'blue'), hint: '원장에서 생성·갱신을 기다리는 compile 작업 수입니다.', always: true},
+    {key: 'compileClaimed', label: 'Compile 처리 중', count: p.compileClaimed, tone: 'blue', hint: '백그라운드 worker가 현재 생성·갱신 중인 작업 수입니다.'},
+    {key: 'compileDeferred', label: 'Compile 보류', count: p.compileDeferred, tone: 'amber', hint: '일시 오류·엔진 식힘 등으로 재시도 대기 중인 compile 작업 수입니다.'},
+    {key: 'capacityHeld', label: '용량 보류', count: p.compileCapacityHeld, tone: 'amber', hint: '자원·비용 상한에 따라 다음 주기로 보류된 compile 작업 수입니다.'},
+    {key: 'verifyQueued', label: '검수 대기', count: p.verifyQueued, tone: toneForCount(p.verifyQueued, 'blue'), hint: '원장 검수 대기열에 등록된 작업 수입니다.', always: true},
+    {key: 'verifyClaimed', label: '검수 처리 중', count: p.verifyClaimed, tone: 'blue', hint: '백그라운드 worker가 현재 검수 중인 작업 수입니다.'},
+    {key: 'verifyDeferred', label: '검수 보류', count: p.verifyDeferred, tone: 'amber', hint: '엔진 일시 불가·시간 초과 등으로 재시도 대기 중인 검수 작업 수입니다.'},
+    {key: 'verifyDropped', label: '검수 중단', count: p.verifyDropped, tone: 'muted', hint: '워커 중단 등으로 재시도 한도를 초과해 중단된 검수 작업 수입니다.'},
+    {key: 'publishTxns', label: '게시 진행', count: ledger.publishTxns, tone: toneForCount(ledger.publishTxns, 'blue'), hint: '원자적 게시가 진행 중인 트랜잭션 수입니다.', always: true},
+    {key: 'refreshEvents', label: '원문 변경 대기', count: ledger.refreshEvents, tone: toneForCount(ledger.refreshEvents, 'blue'), hint: '원문 변경으로 자동 갱신을 기다리는 이벤트 수입니다.', always: true},
+    {key: 'inboxPending', label: '인박스 대기', count: p.inboxPending, tone: 'blue', hint: '훅이 기록해 아직 원장에 흡수 전인 편집 이벤트 수입니다.'},
+  ];
+}
+
+function dedupAndArchiveItems(
+  ledger: WikiLedgerSummary,
+  dedup: WikiDedupStatus | undefined,
+  retiredCount: number | undefined,
+  unconfirmedArchiveCount: number | undefined,
+): StatusItem[] {
+  const d = dedup ?? defaultDedup(ledger);
+  const retired = retiredCount ?? 0;
+  const unconfirmed = unconfirmedArchiveCount ?? 0;
+  return [
+    {key: 'dedupQueued', label: '중복 후보 대기', count: d.queued, tone: toneForCount(d.queued, 'blue'), hint: '자동 중복 판정을 기다리는 후보 쌍 수입니다.', always: true},
+    {key: 'dedupClaimed', label: '중복 검토 중', count: d.claimed, tone: 'blue', hint: '백그라운드 worker가 현재 중복 여부를 판정·병합 중인 쌍 수입니다.'},
+    {key: 'dedupMerged', label: '중복 병합 완료', count: d.merged, tone: 'green', hint: '고유 내용·출처·별칭을 보존 카드에 반영한 뒤 정리 완료된 중복 건수입니다.'},
+    {key: 'dedupSeparate', label: '중복 아님·보존', count: d.keptSeparate, tone: 'muted', hint: '중복 아님·판정 유보로 기록되어 새 내용 관측 전까지 재호출을 생략하는 쌍 수입니다.'},
+    {key: 'retired', label: '퇴역 완료', count: retired, tone: toneForCount(retired, 'purple'), hint: '활성 위키 파일 제거와 보관·디렉터리 영속성이 확정된 퇴역 영수증만 집계한 수입니다. 색인 반영은 별도의 백그라운드 동기화로 이어집니다.', always: true},
+    {key: 'retiredUnconfirmed', label: '복구본(퇴역 미확정)', count: unconfirmed, tone: 'amber', hint: '.memvane/compile/retired-wiki/에 남아 있으나 확정 영수증이 없는 복구본(디렉터리 동기화 미확정·롤백·경합·이전 이력 미확인) 수입니다.'},
+  ];
+}
 
 const WIDE_LAYOUT = '(min-width: 1200px)';
 
@@ -135,7 +184,12 @@ function CardBadges({card}: {card: WikiCardMeta}) {
         : null}
       <WikiVerifyBadge
         status={card.status}
-        fields={{verdict: card.verifyVerdict, result: card.verifyResult, jobState: card.verifyJobState}}
+        fields={{
+          verdict: card.verifyVerdict,
+          result: card.verifyResult,
+          jobState: card.verifyJobState,
+          jobReason: card.verifyJobReason ?? null,
+        }}
       />
       {card.hidden ? <Badge tone="muted">skipPaths 숨김</Badge> : null}
       {card.overBudget ? <Badge tone="purple" title={OVER_BUDGET_HINT}>700토큰 초과</Badge> : null}
@@ -179,48 +233,45 @@ function CardList(props: {cards: readonly WikiCardMeta[]; active: string | null;
 function LedgerSummary(props: {
   ledger: WikiLedgerSummary;
   generatedSummary: WikiGeneratedSummary | undefined;
-  gate: WikiActionGate;
-  onSynced: () => void;
+  pipelineStatus: WikiPipelineStatus | undefined;
+  dedupStatus: WikiDedupStatus | undefined;
+  retiredCount: number | undefined;
+  retiredUnconfirmedCount: number | undefined;
   worktree: boolean;
   ledgerFrom: TargetId;
-  filter: WikiListFilter;
-  onFilter: (filter: WikiListFilter) => void;
 }) {
+  const items = [
+    ...pipelineItems(props.ledger, props.pipelineStatus),
+    ...dedupAndArchiveItems(props.ledger, props.dedupStatus, props.retiredCount, props.retiredUnconfirmedCount),
+  ].filter(item => item.always || item.count > 0);
+  const coolingEngines = props.dedupStatus?.coolingEngines ?? [];
+  const dedupCooling = Boolean(props.dedupStatus?.cooling) || coolingEngines.length > 0;
   return (
-    <div class="wiki-ledger" aria-label="위키 원장 요약">
-      <WikiV1MigrationBanner key={props.gate.selected.targetId} ledger={props.ledger} gate={props.gate} onSynced={props.onSynced} />
-      <WikiGeneratedRecoveryBar
-        summary={props.generatedSummary}
-        gate={props.gate}
-        onShowGenerated={() => props.onFilter('generated')}
-        onDone={props.onSynced}
-      />
+    <div class="wiki-ledger" aria-label="위키 원장 자동 처리 상태">
+      <div class="card-sub wiki-auto-note">
+        위키 생성·검수·재검수·중복 정리·1.x 이관은 백그라운드에서 자동 처리되며 대시보드를 닫아도 이어집니다.
+      </div>
+      <WikiV1MigrationBanner ledger={props.ledger} />
+      <WikiGeneratedStatusBar summary={props.generatedSummary} />
       {props.worktree
         ? <Badge tone="amber" title={`ledger: ${props.ledgerFrom}`}>Compile·Backfill·위키 원장 기록은 main checkout 기준</Badge>
         : null}
-      <div class="cell-badges">
-        {LEDGER_LABELS.map(item => {
-          const count = props.ledger[item.key];
-          const tone = count > 0 ? 'blue' : 'muted';
-          const target = item.filter;
-          const active = target !== null && props.filter === target;
-          // An active filter keeps its button at zero, so it can be turned off where it was turned on.
-          if (target === null || (count === 0 && !active)) {
-            return <Badge key={item.key} tone={tone} title={item.hint}>{item.label} {formatCount(count)}</Badge>;
-          }
-          return (
-            <button
-              key={item.key}
-              type="button"
-              class={`badge badge-${tone} badge-btn${active ? ' badge-btn-active' : ''}`}
-              title={item.hint}
-              aria-pressed={active}
-              onClick={() => props.onFilter(active ? 'all' : target)}
-            >
-              {item.label} {formatCount(count)}
-            </button>
-          );
-        })}
+      <div class="cell-badges" aria-label="원장 큐·중복·보관 현황">
+        {items.map(item => (
+          <Badge key={item.key} tone={item.tone} title={item.hint}>
+            {item.label} {formatCount(item.count)}
+          </Badge>
+        ))}
+        {dedupCooling ? (
+          <Badge
+            tone="amber"
+            title={coolingEngines.length > 0
+              ? `중복 판정 엔진 식힘 대기 중: ${coolingEngines.join(', ')}`
+              : '중복 판정이 일시 식힘 대기 중이며 시간이 지나면 자동으로 재개됩니다.'}
+          >
+            중복 검토 보류(식힘 중)
+          </Badge>
+        ) : null}
       </div>
     </div>
   );
@@ -312,8 +363,6 @@ function CardDetail(props: {
   resolveCard: (name: string) => string | null;
   openSource: string | null;
   onSource: (path: string) => void;
-  gate: WikiActionGate;
-  onActionDone: () => void;
 }) {
   const {detail, targetId} = props;
   const paths = sourcePaths(detail);
@@ -321,7 +370,7 @@ function CardDetail(props: {
     <div class="wiki-detail">
       {props.overBudget ? <p class="card-sub">{OVER_BUDGET_HINT}</p> : null}
       <Frontmatter detail={detail} targetId={targetId} resolveCard={props.resolveCard} />
-      <WikiVerifyStatusPanel key={`${detail.targetId}:${detail.rel}`} detail={detail} gate={props.gate} onActionDone={props.onActionDone} />
+      <WikiVerifyStatusPanel key={`${detail.targetId}:${detail.rel}`} detail={detail} />
       {paths.length > 0 ? (
         <div class="card-actions wiki-sources">
           {paths.map(path => (
@@ -463,8 +512,6 @@ function WikiDetailSplit(props: {
   resolveCard: (name: string) => string | null;
   onSource: (path: string) => void;
   onCloseSource: () => void;
-  gate: WikiActionGate;
-  onActionDone: () => void;
 }) {
   if (props.activeCard === null) return null;
   const {detail} = props;
@@ -487,8 +534,6 @@ function WikiDetailSplit(props: {
             resolveCard={props.resolveCard}
             openSource={props.sourcePath}
             onSource={props.onSource}
-            gate={props.gate}
-            onActionDone={props.onActionDone}
           />
         ) : null}
       </section>
@@ -497,14 +542,13 @@ function WikiDetailSplit(props: {
   );
 }
 
-export function WikiPage({selected, readOnly, readOnlyReason, loadList, loadCard, loadSource}: WikiPageProps) {
+export function WikiPage({selected, refreshToken = 0, loadList, loadCard, loadSource}: WikiPageProps) {
   const targetId = selected?.targetId ?? null;
   const [filter, setFilter] = useState<WikiListFilter>('all');
   const [query, setQuery] = useState('');
   const [appliedQuery, setAppliedQuery] = useState('');
   const [sourcePath, setSourcePath] = useState<string | null>(null);
   const [source, setSource] = useState<Load<WikiSourceResponse>>({state: 'idle'});
-  const [reloadTick, setReloadTick] = useState(0);
   const activeCard = useCardParam(targetId);
   const fromRecall = new URLSearchParams(window.location.hash.split('?', 2)[1]).get('from') === 'recall';
   const detailRef = useRef<HTMLDivElement | null>(null);
@@ -537,13 +581,13 @@ export function WikiPage({selected, readOnly, readOnlyReason, loadList, loadCard
   const listKey = listKeyOf(targetId, filter, appliedQuery);
   const list = useReloadableLoad(
     listKey,
-    reloadTick,
+    refreshToken,
     () => loadList(targetId as TargetId, {status: filter, q: appliedQuery, limit: LIST_LIMIT}),
   );
   const cardKey = cardKeyOf(targetId, activeCard);
   const detail = useReloadableLoad(
     cardKey,
-    reloadTick,
+    refreshToken,
     () => loadCard(targetId as TargetId, activeCard as string),
   );
 
@@ -592,8 +636,6 @@ export function WikiPage({selected, readOnly, readOnlyReason, loadList, loadCard
 
   const worktree = selected.kind === 'worktree';
   const open = activeCard !== null;
-  const gate: WikiActionGate = {selected, readOnly, readOnlyReason};
-  const reload = () => setReloadTick(tick => tick + 1);
   return (
     <div class={`wiki-layout${open ? ' wiki-layout-open' : ''}`}>
       <section class="card wiki-list-card" aria-label="Wiki 카드 목록">
@@ -611,12 +653,12 @@ export function WikiPage({selected, readOnly, readOnlyReason, loadList, loadCard
             <LedgerSummary
               ledger={list.data.ledger}
               generatedSummary={list.data.generatedSummary}
-              gate={gate}
-              onSynced={reload}
+              pipelineStatus={list.data.pipelineStatus}
+              dedupStatus={list.data.dedupStatus}
+              retiredCount={list.data.retiredCount}
+              retiredUnconfirmedCount={list.data.retiredUnconfirmedCount ?? list.data.pipelineStatus?.retiredUnconfirmedCount}
               worktree={worktree}
               ledgerFrom={list.data.ledgerFrom}
-              filter={filter}
-              onFilter={setFilter}
             />
           )
           : worktree ? <Badge tone="amber">Compile·Backfill·위키 원장 기록은 main checkout 기준</Badge> : null}
@@ -671,8 +713,6 @@ export function WikiPage({selected, readOnly, readOnlyReason, loadList, loadCard
           setSourcePath(null);
           setSource({state: 'idle'});
         }}
-        gate={gate}
-        onActionDone={reload}
       />
     </div>
   );

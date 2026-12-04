@@ -1,0 +1,576 @@
+"""Regression suite for wiki verification verdicts, 1.x queue/image cutover, retention, and disabled-verify creation.
+
+Every test drives real product writers (including released ``v1.1.0`` / ``v1.1.2`` / ``v1.1.6`` / ``v1.1.12``
+tags) and stub verifiers (zero live models, zero paid calls, zero production paths).
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import time
+from unittest import mock
+
+from memvane.wiki.card import types as card_types
+from memvane.wiki.compile import wiki_compile as writer, wiki_compile_worker as worker
+from memvane.wiki.compile.tests.integration.test_review_reload import FAIL, PASS, ReviewReload
+from memvane.wiki.pipeline import api as pipeline, migrate
+from memvane.wiki.pipeline.types import DAY_NS, VERIFY_VERDICT_KIND
+from memvane.wiki.verify import api as verify, wiki_verify_worker
+from memvane.wiki.workspace import api as workspace
+from tests.support.project import Project
+from tests.support.settings_fake import expanded
+
+REPO = Path(__file__).resolve().parents[5]
+INCONCLUSIVE = {'verdict': 'inconclusive', 'claims': [], 'reasons': ['unclear']}
+
+
+class VerifyRepairRegressions(ReviewReload):
+    def records(self):
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            return store.verify_job_records()
+
+    def outcome(self, name: str):
+        text = (self.wiki / f'concepts/{name}.md').read_text(encoding='utf-8')
+        match = card_types.AUTO_START_RE.search(text)
+        return verify.match_verify_outcome(
+            verify.verify_outcome_index(self.root),
+            f'.memvane/wiki/concepts/{name}.md',
+            self.sha(name),
+            [self.project.revision(self.root / f'docs/{name}.md')],
+            source_hash=match.group(1) if match else None,
+        )
+
+    def _run_stale_round_trip(self, answer: dict, *, retain_days: int = 0) -> tuple[dict | None, dict, int]:
+        self.fresh_project()
+        original = 'Alpha source, original bytes.'
+        self.compile_card('alpha', original)
+
+        def mutate_then_answer(_payload, _argv):
+            if len(fake.calls) == 1:
+                self.project.write_note('docs/alpha.md', 'Changed while verifier model ran.')
+            return answer
+
+        fake = self.fake(mutate_then_answer)
+        self.run_verify()
+        rec = self.records()[0]
+        self.assertEqual((rec['state'], rec['reason'], rec['payload']['_verdict']['verdict']),
+                         ('done', 'stale_revision', answer['verdict']))
+        self.assertEqual(self.status('alpha'), 'generated')
+        if retain_days:
+            with pipeline.open_pipeline(self.root) as store:
+                store.prune_terminal(time.time_ns() + retain_days * DAY_NS)
+                if retain_days >= 90:
+                    store.prune_audit(time.time_ns() + retain_days * DAY_NS)
+        self.project.write_note('docs/alpha.md', original)
+        before_reconcile = self.outcome('alpha')
+        reconcile = self.reload()
+        self.run_verify()
+        return before_reconcile, reconcile, len(fake.calls)
+
+    # -- 1. Paid verdict preservation across A -> B -> A, crash, and 30d/90d retention -----------
+
+    def test_paid_fail_and_inconclusive_during_source_change_reuse_verdict_on_revert(self):
+        for answer, expected_result in ((FAIL, 'kept'), (INCONCLUSIVE, 'inconclusive')):
+            for retain_days in (0, 31, 91):
+                with self.subTest(verdict=answer['verdict'], retain_days=retain_days):
+                    before, reconcile, calls = self._run_stale_round_trip(answer, retain_days=retain_days)
+                    self.assertIsNotNone(before)
+                    self.assertEqual((before['verdict'], before['result']), (answer['verdict'], expected_result))
+                    self.assertEqual((reconcile['reviewed'], reconcile['queued']), (1, 0))
+                    self.assertEqual(calls, 1)
+                    self.assertEqual(self.status('alpha'), 'generated')
+
+    def test_paid_pass_during_source_change_resumes_publish_without_repaying(self):
+        for retain_days in (0, 31, 91):
+            with self.subTest(retain_days=retain_days):
+                before, reconcile, calls = self._run_stale_round_trip(PASS, retain_days=retain_days)
+                self.assertIsNotNone(before)
+                self.assertEqual((before['verdict'], before['result']), ('pass', 'publish_held'))
+                self.assertEqual(reconcile['queued'], 1)
+                self.assertEqual(calls, 1)
+                self.assertEqual(self.status('alpha'), 'verified')
+                # Subsequent reconcile + verify spend zero additional calls.
+                self.assertEqual(self.reload()['queued'], 0)
+                self.run_verify()
+                self.assertEqual(calls, 1)
+
+    def test_crash_after_record_verdict_and_legacy_stale_row_verdict_never_repay(self):
+        self.fresh_project()
+        original = 'Alpha crash-proof source.'
+        self.compile_card('alpha', original)
+        fake = self.fake(PASS)
+        with mock.patch.object(wiki_verify_worker, '_publish_pass', side_effect=RuntimeError('crash before publish')):
+            with self.assertRaises(RuntimeError):
+                self.run_verify()
+        self.assertEqual(len(fake.calls), 1)
+        self.assertEqual(self.status('alpha'), 'generated')
+        # Restart resumes from recorded _verdict and publishes with 0 additional calls.
+        self.run_verify()
+        self.assertEqual(len(fake.calls), 1)
+        self.assertEqual(self.status('alpha'), 'verified')
+
+        # Simulate a legacy v1.1.12 done/stale_revision row with _verdict and no verify_verdict row.
+        self.fresh_project()
+        self.compile_card('alpha', original)
+
+        def mutate_then_fail(_payload, _argv):
+            self.project.write_note('docs/alpha.md', 'Mutated during v1.1.12 verify.')
+            return FAIL
+
+        fake2 = self.fake(mutate_then_fail)
+        self.run_verify()
+        with pipeline.open_pipeline(self.root) as store:
+            store._conn.execute('DELETE FROM suppressions WHERE kind = ?', (VERIFY_VERDICT_KIND,))
+            store._conn.commit()
+        self.project.write_note('docs/alpha.md', original)
+        outcome = self.outcome('alpha')
+        self.assertIsNotNone(outcome)
+        self.assertEqual((outcome['verdict'], outcome['result']), ('fail', 'kept'))
+        res = self.reload()
+        self.assertEqual((res['reviewed'], res['queued']), (1, 0))
+        self.run_verify()
+        self.assertEqual(len(fake2.calls), 1)
+
+    # -- 2. 1.x queue/claimed & pending replacement migration durability + same-second precision -
+
+    def test_v1_cutover_preserves_queue_across_transient_engine_unavailability(self):
+        for tag in ('v1.1.0', 'v1.0.24'):
+            with self.subTest(tag=tag):
+                written = self.v1_project(tag)
+                self.assertEqual(len(written), 5)
+                with mock.patch.object(wiki_verify_worker, 'plan_verify_attempts',
+                                       return_value=([], 'off', 'producing_engine_unavailable')):
+                    self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
+                self.assertFalse(pipeline.needs_v1_migration(self.root))
+                self.assertEqual(self.open_rows(), ['alpha.md', 'beta.md', 'delta.md', 'gamma.md'])
+                self.assertTrue(all(r['reason'] == 'producing_engine_unavailable' for r in self.records()))
+                # Reconcile sees open rows (0 duplicates, 0 legacyUnverified).
+                reconcile = self.reload()
+                self.assertEqual((reconcile['open'], reconcile['queued'], reconcile['legacyUnverified']), (4, 0, 0))
+                # Once engine recovers, all 4 cards verify cleanly with 1 call each.
+                fake = self.fake(PASS)
+                self.run_verify(2)
+                self.assertEqual(len(fake.calls), 4)
+                self.assertEqual([self.status(n) for n in ('alpha', 'beta', 'gamma', 'delta')], ['verified'] * 4)
+
+    def test_v1_pending_replacement_image_migrates_durably_and_survives_restart(self):
+        scratch = self.tmp / f'pending-replace-{self.next()}'
+        scratch.mkdir()
+        data = self.released('v1.1.0', 'tagged_v1_same_second_and_pending.py', 'pending_replace', scratch)
+        self.use(Project(Path(data['root']), 'project', []))
+        pending_file = self.root / data['pendingPath']
+        self.assertTrue(pending_file.is_file())
+        # Crash after SQLite commit before removing 1.x files, with engine temporarily unavailable.
+        with mock.patch.object(wiki_verify_worker, 'plan_verify_attempts',
+                               return_value=([], 'off', 'producing_engine_unavailable')), \
+                mock.patch.object(migrate, '_remove_legacy', side_effect=RuntimeError('crash after commit')):
+            with self.assertRaises(RuntimeError):
+                pipeline.migrate_from_v1(
+                    self.root, wiki_root=self.wiki,
+                    reviews=verify.v1_reviews(self.root, self.config),
+                    verdicts=verify.v1_verdicts(self.root, self.config),
+                )
+        # Marker committed AND legacy files still remain on disk -> restart cleans up with 0 duplicates.
+        self.assertTrue(pipeline.v1_migration_marked(self.root))
+        self.assertTrue(pipeline.needs_v1_migration(self.root, wiki_root=self.wiki))
+        self.assertTrue(pending_file.exists())
+        self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
+        self.assertFalse(pending_file.exists())
+        self.assertFalse(pipeline.needs_v1_migration(self.root, wiki_root=self.wiki))
+        recs = self.records()
+        self.assertEqual(len(recs), 1)
+        self.assertEqual((recs[0]['payload']['kind'], recs[0]['payload']['expectedTargetHash']),
+                         ('replace', data['expectedTargetHash']))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.job_blob('verify', recs[0]['jobId']).decode('utf-8'), data['pendingBytes'])
+        # Engine recovers -> replacement image is verified and exchanged into live card.
+        fake = self.fake(PASS)
+        self.run_verify()
+        self.assertEqual(len(fake.calls), 1)
+        self.assertIn('Updated replacement summary.', (self.wiki / 'concepts/alpha.md').read_text(encoding='utf-8'))
+        self.assertEqual(self.status('alpha'), 'verified')
+
+    def test_v1_pending_replacement_survives_transient_source_unreadable_and_resumes(self):
+        from memvane.wiki.card import wiki_freshness
+        scratch = self.tmp / f'pending-replace-unknown-{self.next()}'
+        scratch.mkdir()
+        data = self.released('v1.1.0', 'tagged_v1_same_second_and_pending.py', 'pending_replace', scratch)
+        self.use(Project(Path(data['root']), 'project', []))
+        pending_file = self.root / data['pendingPath']
+        self.assertTrue(pending_file.is_file())
+        live_before = (self.wiki / 'concepts/alpha.md').read_text(encoding='utf-8')
+        # Transient source snapshot failure during 1.x migration must preserve replace row & blob.
+        with mock.patch.object(wiki_freshness, 'snapshot_file', return_value=None):
+            self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
+        self.assertFalse(pending_file.exists())
+        self.assertFalse(pipeline.needs_v1_migration(self.root, wiki_root=self.wiki))
+        recs = self.records()
+        self.assertEqual(len(recs), 1)
+        self.assertEqual((recs[0]['state'], recs[0]['reason'], recs[0]['payload']['kind']),
+                         ('queued', 'source_unknown', 'replace'))
+        self.assertEqual(recs[0]['payload']['expectedTargetHash'], data['expectedTargetHash'])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.job_blob('verify', recs[0]['jobId']).decode('utf-8'), data['pendingBytes'])
+        # While source remains unreadable, verify holds with 0 paid calls and keeps blob.
+        fake = self.fake(PASS)
+        with mock.patch.object(wiki_freshness, 'snapshot_bytes', return_value=None):
+            self.run_verify()
+        self.assertEqual(len(fake.calls), 0)
+        recs_held = self.records()
+        self.assertEqual((recs_held[0]['state'], recs_held[0]['reason']), ('queued', 'source_unknown'))
+        self.assertEqual((self.wiki / 'concepts/alpha.md').read_text(encoding='utf-8'), live_before)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.job_blob('verify', recs_held[0]['jobId']).decode('utf-8'), data['pendingBytes'])
+        # Once source recovers, replacement resumes automatically with 1 paid call and exchanges card.
+        self.run_verify()
+        self.assertEqual(len(fake.calls), 1)
+        self.assertIn('Updated replacement summary.', (self.wiki / 'concepts/alpha.md').read_text(encoding='utf-8'))
+        self.assertEqual(self.status('alpha'), 'verified')
+        self.assertEqual((self.records()[0]['state'], self.records()[0]['reason']), ('done', 'verified'))
+
+        # Negative control: genuinely STALE (changed source) 1.x replacement is still discarded.
+        scratch2 = self.tmp / f'pending-replace-stale-{self.next()}'
+        scratch2.mkdir()
+        data2 = self.released('v1.1.0', 'tagged_v1_same_second_and_pending.py', 'pending_replace', scratch2)
+        self.use(Project(Path(data2['root']), 'project', []))
+        (self.root / 'docs/alpha.md').write_text('Source changed after 1.x compile.\n', encoding='utf-8')
+        self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
+        self.assertEqual(self.records(), [])
+
+    def _assert_v1_replace_survives_source_error(self, label: str, patch_factory):
+        from memvane.sync import product_sync_worker
+        from memvane.wiki.compile import selected_execution
+        scratch = self.tmp / f'pending-replace-{label}-{self.next()}'
+        scratch.mkdir()
+        data = self.released('v1.1.0', 'tagged_v1_same_second_and_pending.py', 'pending_replace', scratch)
+        self.use(Project(Path(data['root']), 'project', []))
+        pending_file = self.root / data['pendingPath']
+        source_file = (self.root / 'docs/alpha.md').resolve()
+        live_before = (self.wiki / 'concepts/alpha.md').read_text(encoding='utf-8')
+        self.assertTrue(pending_file.is_file())
+        with patch_factory(source_file):
+            self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
+        self.assertFalse(pending_file.exists())
+        self.assertFalse(pipeline.needs_v1_migration(self.root, wiki_root=self.wiki))
+        recs = self.records()
+        self.assertEqual(len(recs), 1)
+        self.assertEqual((recs[0]['state'], recs[0]['reason'], recs[0]['payload']['kind']),
+                         ('queued', 'source_unknown', 'replace'))
+        self.assertEqual(recs[0]['payload']['expectedTargetHash'], data['expectedTargetHash'])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.job_blob('verify', recs[0]['jobId']).decode('utf-8'), data['pendingBytes'])
+        # Normal resident wake path recognizes the held verify row as open work.
+        self.assertTrue(product_sync_worker._has_open_wiki_work(self.root))
+        compile_dir = self.root / '.memvane/compile'
+        bound = ({'recallSettings': {'skipPaths': []}}, {})
+        self.assertFalse(selected_execution._idle_locked(
+            self.root, compile_dir / 'source-queue.jsonl', compile_dir / 'verify-queue.jsonl',
+            bound, include_lifecycle=False))
+        # While resolve/stat error persists, verify holds with 0 paid calls and keeps pending_blob.
+        fake = self.fake(PASS)
+        with patch_factory(source_file):
+            self.run_verify()
+        self.assertEqual(len(fake.calls), 0)
+        held = self.records()
+        self.assertEqual((held[0]['state'], held[0]['reason']), ('queued', 'source_unknown'))
+        self.assertEqual((self.wiki / 'concepts/alpha.md').read_text(encoding='utf-8'), live_before)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.job_blob('verify', held[0]['jobId']).decode('utf-8'), data['pendingBytes'])
+        # Once error clears, normal verify resumes automatically with 1 paid call and settles idle.
+        self.run_verify()
+        self.assertEqual(len(fake.calls), 1)
+        self.assertIn('Updated replacement summary.', (self.wiki / 'concepts/alpha.md').read_text(encoding='utf-8'))
+        self.assertEqual(self.status('alpha'), 'verified')
+        self.assertEqual((self.records()[0]['state'], self.records()[0]['reason']), ('done', 'verified'))
+        self.assertFalse(product_sync_worker._has_open_wiki_work(self.root))
+        self.assertTrue(selected_execution._idle_locked(
+            self.root, compile_dir / 'source-queue.jsonl', compile_dir / 'verify-queue.jsonl',
+            bound, include_lifecycle=False))
+
+    def test_v1_replace_and_current_verify_survive_resolve_and_stat_errors_vs_true_missing_outside(self):
+        import errno
+        real_resolve, real_stat = Path.resolve, Path.stat
+
+        def patch_resolve(source_file: Path):
+            def fail_resolve(path_obj, *args, **kwargs):
+                if path_obj.name == source_file.name and path_obj.parent.name == 'docs':
+                    raise OSError(errno.EIO, 'transient resolve failure')
+                return real_resolve(path_obj, *args, **kwargs)
+            return mock.patch.object(Path, 'resolve', autospec=True, side_effect=fail_resolve)
+
+        def patch_stat(source_file: Path):
+            def fail_stat(path_obj, *args, **kwargs):
+                if path_obj == source_file:
+                    raise PermissionError(errno.EACCES, 'transient stat denied')
+                return real_stat(path_obj, *args, **kwargs)
+            return mock.patch.object(Path, 'stat', autospec=True, side_effect=fail_stat)
+
+        # Real v1.1.0 writer pending replacement survives transient resolve() and stat() errors.
+        self._assert_v1_replace_survives_source_error('resolve-eio', patch_resolve)
+        self._assert_v1_replace_survives_source_error('stat-eacces', patch_stat)
+
+        # Negative controls on real v1.1.0 writer: verified missing (ENOENT) and outside_root drop row.
+        for kind in ('missing', 'outside_root'):
+            scratch = self.tmp / f'pending-replace-{kind}-{self.next()}'
+            scratch.mkdir()
+            data = self.released('v1.1.0', 'tagged_v1_same_second_and_pending.py', 'pending_replace', scratch)
+            self.use(Project(Path(data['root']), 'project', []))
+            src = self.root / 'docs/alpha.md'
+            if kind == 'missing':
+                src.unlink()
+            else:
+                outside = (self.tmp / f'outside-v1-{self.next()}.md').resolve()
+                outside.write_text('outside content\n', encoding='utf-8')
+                src.unlink()
+                src.symlink_to(outside)
+            self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
+            self.assertEqual(self.records(), [])
+
+        # Current verify job: transient resolve/stat holds as queued/source_unknown; true ENOENT closes stale_revision.
+        self.fresh_project()
+        self.compile_card('alpha', 'Current verify transient test.\n')
+        src = (self.root / 'docs/alpha.md').resolve()
+        fake = self.fake(PASS)
+        for patch_factory in (patch_resolve, patch_stat):
+            with patch_factory(src):
+                self.run_verify()
+            self.assertEqual(len(fake.calls), 0)
+            self.assertEqual((self.records()[0]['state'], self.records()[0]['reason']), ('queued', 'source_unknown'))
+        self.run_verify()
+        self.assertEqual(len(fake.calls), 1)
+        self.assertEqual(self.status('alpha'), 'verified')
+
+        self.fresh_project()
+        self.compile_card('beta', 'Truly deleted before verify.\n')
+        (self.root / 'docs/beta.md').unlink()
+        fake2 = self.fake(PASS)
+        self.run_verify()
+        self.assertEqual(len(fake2.calls), 0)
+        self.assertEqual((self.records()[0]['state'], self.records()[0]['reason']), ('done', 'stale_revision'))
+
+    def test_v1_already_marked_with_leftover_files_imports_missing_work_idempotently(self):
+        self.v1_project('v1.1.0')
+        # Simulate an older release that set migrated_from_v1_at without importing verify-queue.jsonl
+        # and crashed before removing legacy files.
+        with pipeline.open_pipeline(self.root) as store:
+            store.meta_set(migrate.MARKER, str(time.time()))
+        self.assertTrue(pipeline.v1_migration_marked(self.root))
+        self.assertTrue(pipeline.needs_v1_migration(self.root, wiki_root=self.wiki))
+        self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
+        self.assertEqual(self.open_rows(), ['alpha.md', 'beta.md', 'delta.md', 'gamma.md'])
+        self.assertFalse(pipeline.needs_v1_migration(self.root, wiki_root=self.wiki))
+
+    def test_v1_same_second_compile_vs_subsecond_audit_preserves_new_revision(self):
+        scratch = self.tmp / f'same-second-{self.next()}'
+        scratch.mkdir()
+        data = self.released('v1.1.0', 'tagged_v1_same_second_and_pending.py', 'same_second', scratch)
+        self.use(Project(Path(data['root']), 'project', []))
+        self.assertEqual((data['queueTs'], data['audit'][0][2]),
+                         ('2026-07-04T00:00:10Z', '2026-07-04T00:00:10.400000Z'))
+        self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
+        recs = self.records()
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(recs[0]['state'], 'queued')
+        reconcile = self.reload()
+        self.assertEqual((reconcile['open'], reconcile['reviewed'], reconcile['queued']), (1, 0, 0))
+        before = self.outcome('alpha')
+        self.assertIsNotNone(before)
+        self.assertIsNone(before['verdict'])
+        self.assertEqual(before['jobState'], 'queued')
+        fake = self.fake(PASS)
+        self.run_verify()
+        self.assertEqual(len(fake.calls), 1)
+        self.assertEqual(self.status('alpha'), 'verified')
+
+    # -- 3. 1.x verdict without SHA proof never attributed to manually edited live bytes --------
+
+    def test_v1_verdict_without_sha_proof_is_never_attributed_to_manual_edit(self):
+        scratch = self.tmp / f'human-edited-v1-{self.next()}'
+        scratch.mkdir()
+        data = self.released('v1.1.0', 'tagged_v1_consumed.py', scratch)
+        self.use(Project(Path(data['root']), 'project', []))
+        card = self.wiki / 'concepts/alpha.md'
+        original = self.sha('alpha')
+        card.write_text(card.read_text(encoding='utf-8') + '\n## Manual addition after verification\nClaim.\n',
+                        encoding='utf-8')
+        edited = self.sha('alpha')
+        self.assertNotEqual(original, edited)
+        self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
+        outcome = self.outcome('alpha')
+        self.assertIsNotNone(outcome)
+        self.assertIsNone(outcome['verdict'])
+        self.assertEqual(outcome['result'], 'legacy_history_unverified')
+        receipt = verify.verify_outcome_index(self.root)['verdicts']['.memvane/wiki/concepts/alpha.md']['payload']
+        self.assertIsNone(receipt['verdict'])
+        self.assertEqual(receipt['origin'], 'v1_log_unproved')
+        reconcile = self.reload()
+        self.assertEqual((reconcile['reviewed'], reconcile['legacyUnverified'], reconcile['queued']), (0, 2, 0))
+
+    # -- 4. v1.1.12 original fail + 5 unpublished replacements + retention & UI role ------------
+
+    def test_v1112_original_fail_with_five_replacements_survives_retention_and_keeps_role(self):
+        self.fresh_project()
+        self.compile_card('alpha', 'Original source.')
+        first = self.released('v1.1.12', 'tagged_released_pipeline.py', 'verify', self.root, 1, 'fail')
+        self.assertEqual(len(first['calls']), 1)
+        live = self.sha('alpha')
+        for idx in range(5):
+            self.compile_card('alpha', f'Replacement {idx}, different source revision.')
+            res = self.released('v1.1.12', 'tagged_released_pipeline.py', 'verify', self.root, 1, 'inconclusive')
+            self.assertEqual(len(res['calls']), 1)
+            self.assertEqual(self.sha('alpha'), live)
+        self.project.write_note('docs/alpha.md', 'Original source.')
+        # Before retention: matching review job's _verdict='fail' beats 5 roleless replacement logs.
+        before_ret = self.outcome('alpha')
+        self.assertEqual((before_ret['verdict'], before_ret['result']), ('fail', 'kept'))
+        # Retention: publish generation is NOT evicted by 5 replacement enqueues, and
+        # prune_terminal promotes the revision-confirmed fail/kept verdict before deletion.
+        with pipeline.open_pipeline(self.root) as store:
+            self.assertEqual(store.prune_generations(), 0)
+            store.prune_terminal(time.time_ns() + 31 * DAY_NS)
+            store.prune_audit(time.time_ns() + 91 * DAY_NS)
+        after_ret = self.outcome('alpha')
+        self.assertEqual((after_ret['verdict'], after_ret['result']), ('fail', 'kept'))
+        from memvane.wiki.engines import api as engines
+        with mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': str(self.home / 'engine-settings')}):
+            engines.set_extractor_cli('claude', phase='verify', home=self.home)
+            reconcile = self.reload()
+            fake = self.fake(FAIL)
+            self.run_verify()
+        self.assertEqual((reconcile['reviewed'], reconcile['queued'], len(fake.calls)), (1, 0, 0))
+
+    def test_pre_upgrade_v1112_evicted_generation_and_jobs_preserve_legacy_without_rebilling(self):
+        self.fresh_project()
+        self.compile_card('alpha', 'Original source.')
+        self.released('v1.1.12', 'tagged_released_pipeline.py', 'verify', self.root, 1, 'fail')
+        # Simulate pre-upgrade v1.1.12 retention having deleted verify_jobs and evicted publish: generation
+        # while leaving card_image and roleless verify_log rows.
+        with pipeline.open_pipeline(self.root) as store:
+            store._conn.execute('DELETE FROM verify_jobs')
+            store._conn.execute("DELETE FROM card_generations WHERE origin_key LIKE 'publish:%'")
+            store._conn.commit()
+        outcome = self.outcome('alpha')
+        self.assertIsNotNone(outcome)
+        self.assertIsNone(outcome['verdict'])
+        self.assertEqual(outcome['result'], 'legacy_history_unverified')
+        from memvane.wiki.engines import api as engines
+        with mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': str(self.home / 'engine-settings')}):
+            engines.set_extractor_cli('claude', phase='verify', home=self.home)
+            reconcile = self.reload()
+            fake = self.fake(PASS)
+            self.run_verify()
+        self.assertEqual((reconcile['legacyUnverified'], reconcile['queued'], len(fake.calls)), (1, 0, 0))
+
+    # -- 5. Current writer verify-disabled creation evidence & external auto entry point --------
+
+    def test_current_writer_verify_disabled_queues_once_on_reenable_with_controls(self):
+        self.fresh_project()
+        self.config = expanded(self.project, compile={'semanticDedup': {'enabled': False},
+                                                      'verify': {'enabled': False}})
+        self.compile_card('alpha', 'Alpha created while verify disabled.')
+        # Compile a card citing a folder excluded by skipPaths ('private').
+        secret_note = self.project.write_note('private/secret.md', 'Secret source under skipPaths.')
+        secret_rev = self.project.revision(secret_note)
+        secret_cand = {
+            'sources': [{k: secret_rev[k] for k in ('kind', 'collection', 'path')}],
+            'sourceRevisions': [secret_rev], 'summary': 'Secret fact.', 'title': 'Secret',
+            'targetPath': '.memvane/wiki/concepts/secret.md', 'engine': 'claude',
+            'trigger': 'post_tool_source',
+        }
+        with workspace.card_write_lock(self.root), workspace.mutation_lock(self.root), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(writer._compile_locked(self.root, self.config, self.config['compile'],
+                                                    self.wiki, secret_cand), 0, out.getvalue())
+        self.assertEqual(self.records(), [])
+        # Not misclassified as legacy_history_unverified.
+        self.assertIsNone(self.outcome('alpha'))
+
+        # Positive control: card created with verify enabled whose verify records later vanished
+        # stays legacy_history_unverified (never re-billed).
+        self.config = expanded(self.project, compile={'semanticDedup': {'enabled': False}})
+        self.compile_card('control', 'Control created with verify enabled.')
+        with pipeline.open_pipeline(self.root) as store:
+            store._conn.execute("DELETE FROM verify_jobs WHERE target_path LIKE '%control.md'")
+            store._conn.commit()
+        self.assertEqual(self.outcome('control')['result'], 'legacy_history_unverified')
+
+        # Re-enable verify with skipPaths excluding private/.
+        selected_route = ({'recallSettings': {'skipPaths': ['private']}}, {})
+        fake = self.fake(PASS)
+        reconcile = worker.reload_unreviewed_cards(self.root, self.config, selected_route=selected_route)
+        self.assertEqual((reconcile['queued'], reconcile['legacyUnverified']), (1, 1))
+        self.assertEqual(self.open_rows(), ['alpha.md'])
+        self.run_verify()
+        self.assertEqual(len(fake.calls), 1)
+        self.assertEqual((self.status('alpha'), self.status('secret'), self.status('control')),
+                         ('verified', 'generated', 'generated'))
+        # Idempotent second reconcile: 0 new calls.
+        self.assertEqual(worker.reload_unreviewed_cards(
+            self.root, self.config, selected_route=selected_route)['queued'], 0)
+
+        # Processing failure proof preservation on another disabled-verify card.
+        self.config = expanded(self.project, compile={'semanticDedup': {'enabled': False},
+                                                      'verify': {'enabled': False}})
+        self.compile_card('gamma', 'Gamma created disabled then invalid verdict.')
+        self.config = expanded(self.project, compile={'semanticDedup': {'enabled': False}})
+        bad = self.fake({'verdict': 'pass', 'claims': [], 'reasons': []})
+        self.assertEqual(
+            worker.reload_unreviewed_cards(self.root, self.config, selected_route=selected_route)['queued'], 1)
+        self.run_verify()
+        self.assertEqual(len(bad.calls), 1)
+        self.assertEqual(
+            worker.reload_unreviewed_cards(self.root, self.config, selected_route=selected_route)['queued'], 0)
+        # Source change creates a new revision that verifies normally once cooldown expires.
+        pipeline.set_cooldown(self.root, 'verify_engine', 0, key='claude')
+        self.compile_card('gamma', 'Gamma source updated.')
+        good = self.fake(PASS)
+        self.run_verify()
+        self.assertEqual(len(good.calls), 1)
+        self.assertEqual(self.status('gamma'), 'verified')
+
+    def test_external_auto_worker_entry_point_verifies_disabled_creation_once(self):
+        from tests.support.install_builder import build_install
+        from tests.support.project import make_project
+        self.use(make_project(self.home, name='ext-auto', dirname='ext-auto', git=True))
+        self.config = expanded(self.project, compile={'semanticDedup': {'enabled': False},
+                                                      'verify': {'enabled': False}})
+        self.compile_card('alpha', 'Alpha verified via external wiki-compile-worker.')
+        self.assertEqual(self.records(), [])
+        self.project.commit('initial disabled-verify card')
+        build_install(self, self.project, install_id='a' * 32)
+        calls_file = self.tmp / 'stub-claude-calls.log'
+        stub = self.tmp / 'stub-claude.py'
+        stub.write_text(
+            f'#!{sys.executable}\n'
+            'import json, pathlib, sys\n'
+            f'pathlib.Path({str(calls_file)!r}).open("a", encoding="utf-8").write("call\\n")\n'
+            f'sys.stdout.write(json.dumps({PASS!r}))\n',
+            encoding='utf-8',
+        )
+        os.chmod(stub, stat.S_IRWXU)
+        env = {k: v for k, v in os.environ.items() if k not in ('QMD_SANDBOX', 'GEMINI_SANDBOX')}
+        env.update({
+            'HOME': str(self.home),
+            'XDG_CONFIG_HOME': str(self.home / 'xdg'),
+            'QMD_SETUP_GUARD_FIXTURE': '1',
+            'MEMVANE_EXTRACTOR_CLAUDE_BIN': str(stub),
+        })
+        cmd = [sys.executable, '-B', str(REPO / 'entry/run.py'),
+               'wiki-compile-worker', '--cwd', str(self.root), '--json', '--flush-all']
+        first = subprocess.run(cmd, cwd=str(REPO), env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(first.returncode, 0, first.stderr + first.stdout)
+        self.assertEqual(self.status('alpha'), 'verified')
+        self.assertEqual(len(calls_file.read_text(encoding='utf-8').splitlines()), 1)
+        second = subprocess.run(cmd, cwd=str(REPO), env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(second.returncode, 0, second.stderr + second.stdout)
+        self.assertEqual(len(calls_file.read_text(encoding='utf-8').splitlines()), 1)
+
+
+if __name__ == '__main__':
+    import unittest
+    unittest.main()

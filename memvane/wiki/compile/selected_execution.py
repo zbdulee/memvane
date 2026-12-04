@@ -77,6 +77,84 @@ def _pending_reason(verify: Path, answer: dict, before, after) -> str:
     return 'compile_backlog_not_reduced'
 
 
+def _needs_v1_migration(project: Path) -> bool:
+    from memvane.wiki.pipeline import api as pipeline
+    try:
+        return bool(pipeline.needs_v1_migration(project))
+    except (OSError, ValueError, sqlite3.Error):
+        return False
+
+
+def _has_pending_dedup(project: Path) -> bool:
+    from memvane.wiki.pipeline import api as pipeline
+    try:
+        return bool(pipeline.dedup_queue(project))
+    except (OSError, ValueError, sqlite3.Error):
+        return False
+
+
+def _lifecycle_early_result(lc: dict) -> dict:
+    """Bounded outcome when compile/verify queues are idle but lifecycle has remaining/failed work."""
+    if lc.get('failed'):
+        return {'state': 'deferred', 'reason': lc.get('reason') or 'lifecycle_failed'}
+    if lc.get('reason') == 'owner_busy':
+        return {'state': 'deferred', 'reason': 'owner_busy'}
+    if lc.get('progressed'):
+        return {'state': 'pending', 'processed': 0, 'reason': 'compile_progress',
+                'backlog': max(1, int(lc.get('remaining') or 1))}
+    return {'state': 'pending', 'processed': 0,
+            'reason': lc.get('reason') or 'lifecycle_work_remaining'}
+
+
+def _progress_outcome(verify: Path, answer: dict, before, after, *, lifecycle=None) -> dict:
+    verify_done = answer.get('verifyProcessed')
+    verify_rem = answer.get('verifyRemaining')
+    verify_progressed = type(verify_done) is int and verify_done > 0
+    lc_incomplete = isinstance(lifecycle, dict) and lifecycle.get('incomplete') is True
+    lc_progressed = lc_incomplete and not lifecycle.get('failed') and lifecycle.get('progressed') is True
+    progressed = (answer.get('proofCursorAdvanced') is True
+                  or verify_progressed
+                  or (before is not None and after is not None and after < before)
+                  or lc_progressed)
+    if progressed:
+        backlog = after
+        if after is not None and verify_progressed and type(verify_rem) is int and verify_rem >= 0:
+            backlog = after + verify_rem
+        if backlog is not None and lc_incomplete:
+            backlog += max(1, int(lifecycle.get('remaining') or 1))
+        return {'reason': 'compile_progress', 'backlog': backlog}
+    if lc_incomplete and lifecycle.get('reason'):
+        return {'reason': lifecycle['reason']}
+    return {'reason': _pending_reason(verify, answer, before, after)}
+
+
+def _pre_worker_lifecycle(project: Path, source: Path, verify: Path, bound):
+    """Run lifecycle before the worker unless 1.x migration must happen first."""
+    if _needs_v1_migration(project):
+        return True, None, None
+    lc = _run_service_lifecycle(project, bound)
+    if lc['reason'] == 'owner_busy':
+        return False, lc, {'state': 'deferred', 'reason': 'owner_busy'}
+    if lc['failed'] and not lc['ran']:
+        queues_idle = _compile_idle(project, source, verify, bound, include_lifecycle=False)
+        if queues_idle is True:
+            return False, lc, _lifecycle_early_result(lc)
+        return False, lc, None
+    if not lc['ran'] or lc['unreviewed']:
+        return False, lc, None
+    idle = _compile_idle(project, source, verify, bound)
+    if idle is None:
+        return False, lc, {'state': 'deferred', 'reason': 'compile_refresh_ledger_unavailable'}
+    if idle:
+        # A lifecycle pass that finished and left nothing to compile or verify skips the worker.
+        return False, lc, {'state': 'drained', 'processed': 0}
+    if lc['failed'] or lc['incomplete']:
+        queues_idle = _compile_idle(project, source, verify, bound, include_lifecycle=False)
+        if queues_idle is True:
+            return False, lc, _lifecycle_early_result(lc)
+    return False, lc, None
+
+
 def _run(project: Path):
     """One bounded durable compile/verify pass; ACK only drained queues."""
     project = Path(project)
@@ -91,13 +169,9 @@ def _run(project: Path):
     verify = _safe_queue_path(project, cp.rel(ct.VERIFY_QUEUE))
     if source is None or verify is None:
         return {'state': 'deferred', 'reason': 'unsafe_compile_queues'}
-    if _service_lifecycle(project, bound):
-        idle = _compile_idle(project, source, verify, bound)
-        if idle is None:
-            return {'state': 'deferred', 'reason': 'compile_refresh_ledger_unavailable'}
-        if idle:
-            # A lifecycle pass that left nothing to compile skips the worker.
-            return {'state': 'drained', 'processed': 0}
+    migrating, lc, early = _pre_worker_lifecycle(project, source, verify, bound)
+    if early is not None:
+        return early
     # What this pass has to work off, counted before the worker recovers and claims. Events
     # the worker only then recovers into rows are not in it, so a first pass over more
     # recoveries than one run settles reads as no progress once (one attempt, a 5-second backoff).
@@ -126,43 +200,100 @@ def _run(project: Path):
         # The worker could not take the compile run lock, even if it is free now.
         return {'state': 'deferred', 'reason': 'owner_busy',
                 'compilePass': _compile_pass_summary(answer)}
+    if migrating:
+        lc = _run_service_lifecycle(project, bound)
     idle = _compile_idle(project, source, verify, bound)
     if idle is None:
         return {'state': 'deferred', 'reason': 'compile_refresh_ledger_unavailable'}
     if not idle:
         # A finished job is not progress by itself: one that ends with its
         # refresh event neither resolved nor settled comes back on the next
-        # pass. Progress is a smaller backlog than the pass started with.
+        # pass. Progress is a smaller backlog or verified rows shrinking the queue.
         after = _backlog(project, source, bound)
-        progressed = (answer.get('proofCursorAdvanced') is True
-                      or (before is not None and after is not None and after < before))
-        # ``backlog`` lets the wake queue tell a backlog that keeps shrinking from
-        # one that is worked off and put back.
         return {'state': 'pending', 'processed': answer['processed'],
                 'compilePass': _compile_pass_summary(answer),
-                **({'reason': 'compile_progress', 'backlog': after} if progressed
-                   else {'reason': _pending_reason(verify, answer, before, after)})}
+                **_progress_outcome(verify, answer, before, after, lifecycle=lc)}
     return {'state': 'drained', 'processed': answer['processed']}
 
 
-def _service_lifecycle(project, bound):
+def _empty_lc(**overrides) -> dict:
+    base = {'ran': False, 'unreviewed': 0, 'failed': False, 'incomplete': False,
+            'progressed': False, 'reason': None, 'remaining': 0}
+    base.update(overrides)
+    return base
+
+
+def _settle_lifecycle_result(project, bound, request, result, deadline) -> dict:
+    from memvane.wiki.workspace import api as workspace
+    if result.get('state') in ('failed', 'deferred'):
+        if request is not None:
+            workspace.claim_lifecycle(project, release=request)
+        return _empty_lc(ran=True, failed=True, incomplete=True,
+                         reason=result.get('reason') or 'lifecycle_failed', remaining=1)
+    unreviewed = int(result.get('unreviewedGenerated') or 0)
+    incomplete = result.get('incomplete') is True
+    if request is not None:
+        workspace.claim_lifecycle(project, **({'release': request} if incomplete else {'ack': request}))
+    if result.get('dedupEligible'):
+        _review_existing_cards(project, bound, request or {'trigger': 'session_start'}, result, deadline)
+    if incomplete:
+        return _empty_lc(
+            ran=True, unreviewed=unreviewed, incomplete=True,
+            progressed=result.get('progressed') is True,
+            reason=result.get('incompleteReason') or 'lifecycle_incomplete',
+            remaining=max(1, int(result.get('remainingEstimate') or 1)),
+        )
+    newer = workspace.claim_lifecycle(project, pending=True) is True
+    return _empty_lc(
+        ran=True, unreviewed=unreviewed, incomplete=newer,
+        progressed=True if newer else (result.get('progressed') is True),
+        reason='lifecycle_revision_arrived' if newer else None,
+        remaining=1 if newer else 0,
+    )
+
+
+def _execute_lifecycle(project, bound, request, deadline) -> dict:
     from memvane.wiki.lifecycle import api as lifecycle
+    from memvane.wiki.workspace import api as workspace
+
+    try:
+        result = lifecycle.run_lifecycle(project)
+        recheck(bound)
+    except BaseException:
+        if request is not None:
+            workspace.claim_lifecycle(project, release=request)
+        raise
+    return _settle_lifecycle_result(project, bound, request, result, deadline)
+
+
+def _run_service_lifecycle(project, bound) -> dict:
     from memvane.wiki.workspace import api as workspace
     from memvane.wiki.workspace.types import LIFECYCLE_SECONDS
 
     try:
         request = workspace.claim_lifecycle(project)
     except (OSError, ValueError):
-        return False
-    if request is None:
-        return False
-    # Before the compile worker, so any source rows can compile in this pass.
+        return _empty_lc(failed=True, incomplete=True, reason='lifecycle_claim_failed', remaining=1)
     deadline = time.monotonic() + LIFECYCLE_SECONDS - 5
-    result = lifecycle.run_lifecycle(project)
-    recheck(bound)
-    if result.get('dedupEligible'):
-        _review_existing_cards(project, bound, request, result, deadline)
-    return True
+    if request is None:
+        lc_state = workspace.claim_lifecycle(project, state=True)
+        if lc_state == 'in_flight':
+            return _empty_lc(incomplete=True, reason='owner_busy', remaining=1)
+        if lc_state == 'progress':
+            return _execute_lifecycle(project, bound, None, deadline)
+        if not _has_pending_dedup(project):
+            return _empty_lc()
+        # Revive staged dedup pairs even without a new lifecycle request.
+        _review_existing_cards(project, bound, {'trigger': 'session_start'},
+                               {'dedupEligible': True, 'dedupScanPending': False}, deadline)
+        return _empty_lc(ran=True)
+    # Before the compile worker, so any source rows can compile in this pass.
+    return _execute_lifecycle(project, bound, request, deadline)
+
+
+def _service_lifecycle(project, bound):
+    state = _run_service_lifecycle(project, bound)
+    return state['ran'], state['unreviewed']
 
 
 def _review_existing_cards(project, bound, request, result, deadline):
@@ -205,7 +336,7 @@ def _backlog(project: Path, source: Path, bound):
         return None
 
 
-def _compile_idle(project: Path, source: Path, verify: Path, bound):
+def _compile_idle(project: Path, source: Path, verify: Path, bound, *, include_lifecycle: bool = True):
     """True when drained, None if unknown, or owner_busy when the run lock is held."""
     from memvane.wiki.compile import wiki_compile_worker as wcw
     run_lock = None
@@ -216,7 +347,7 @@ def _compile_idle(project: Path, source: Path, verify: Path, bound):
             run_lock = wcw.try_run_lock(project)
             if run_lock is None:
                 raise ResourceDeferred('owner_busy')
-        return _idle_locked(project, source, verify, bound)
+        return _idle_locked(project, source, verify, bound, include_lifecycle=include_lifecycle)
     except OSError:
         return None
     finally:
@@ -224,12 +355,15 @@ def _compile_idle(project: Path, source: Path, verify: Path, bound):
             os.close(run_lock)
 
 
-def _idle_locked(project: Path, source: Path, verify: Path, bound):
+def _idle_locked(project: Path, source: Path, verify: Path, bound, *, include_lifecycle: bool = True):
     from memvane.wiki.card import api as wiki_freshness
     from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.workspace import api as workspace
     try:
         # Before the 1.x cutover marker the next worker pass still has the migration to run.
         if pipeline.needs_v1_migration(project):
+            return False
+        if include_lifecycle and workspace.claim_lifecycle(project, pending=True) is True:
             return False
     except (OSError, ValueError, sqlite3.Error):
         return None

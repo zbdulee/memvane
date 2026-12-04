@@ -24,9 +24,10 @@ import time
 from typing import Callable, Iterable
 
 from memvane.kernel import cooldown as kernel_cooldown
+from memvane.wiki.pipeline.review_reload import verdict_row_from_job
 from memvane.wiki.pipeline.types import (AUDIT_KINDS, AUDIT_RETENTION, CAPACITY_ANSWER_KIND,
                                          GENERATIONS_PER_CARD, RETENTION_BATCH,
-                                         TERMINAL_RETENTION_NS, VACUUM_PAGES)
+                                         TERMINAL_RETENTION_NS, VACUUM_PAGES, VERIFY_VERDICT_KIND)
 
 SUPPRESSION_CURSOR = 'retention.suppressionCursor'
 TERMINAL_JOB_STATES = ('done', 'dropped')
@@ -38,6 +39,65 @@ def _delete_ids(cur, table: str, column: str, select_sql: str, values: tuple) ->
         return 0
     cur.execute(f'DELETE FROM {table} WHERE {column} IN ({",".join("?" for _ in ids)})', ids)
     return cur.rowcount
+
+
+def _has_newer_settled_review(cur, target: str, created_ns: int, job_id: str,
+                              pruning_ids: set[str]) -> bool:
+    rows = cur.execute(
+        "SELECT job_id, state, reason, payload_json FROM verify_jobs "
+        "WHERE target_path = ? AND state IN ('done', 'dropped') "
+        'AND (created_ns > ? OR (created_ns = ? AND job_id > ?)) '
+        'ORDER BY created_ns DESC, job_id DESC',
+        (target, created_ns, created_ns, job_id),
+    ).fetchall()
+    for row in rows:
+        if row['job_id'] in pruning_ids:
+            continue
+        try:
+            payload = json.loads(row['payload_json'])
+        except ValueError:
+            continue
+        if verdict_row_from_job(target, row['state'], row['reason'], payload) is not None:
+            return True
+    return False
+
+
+def _promote_pruned_verify_verdicts(cur, job_ids: list[str], now_ns: int) -> None:
+    """Migrate revision-proven review verdicts to durable ``verify_verdict`` before 30d pruning."""
+    if not job_ids:
+        return
+    pruning = set(job_ids)
+    marks = ','.join('?' for _ in job_ids)
+    rows = cur.execute(
+        'SELECT job_id, target_path, state, reason, payload_json, created_ns '
+        f'FROM verify_jobs WHERE job_id IN ({marks}) ORDER BY created_ns DESC, job_id DESC',
+        job_ids,
+    ).fetchall()
+    seen: set[str] = set()
+    for row in rows:
+        target = row['target_path']
+        if not isinstance(target, str) or not target or target in seen:
+            continue
+        try:
+            payload = json.loads(row['payload_json'])
+        except ValueError:
+            continue
+        promoted = verdict_row_from_job(target, row['state'], row['reason'], payload)
+        if promoted is None:
+            continue
+        seen.add(target)
+        if cur.execute('SELECT 1 FROM suppressions WHERE kind = ? AND key = ? LIMIT 1',
+                       (VERIFY_VERDICT_KIND, target)).fetchone():
+            continue
+        if _has_newer_settled_review(cur, target, row['created_ns'], row['job_id'], pruning):
+            continue
+        proof, verdict_row = promoted
+        encoded = json.dumps(verdict_row, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+        cur.execute(
+            'INSERT OR IGNORE INTO suppressions(kind, key, body_hash, payload_json, updated_ns) '
+            'VALUES(?, ?, ?, ?, ?)',
+            (VERIFY_VERDICT_KIND, target, proof, encoded, now_ns),
+        )
 
 
 class RetentionMixin:
@@ -64,12 +124,13 @@ class RetentionMixin:
         return removed
 
     def prune_generations(self, budget: int = RETENTION_BATCH) -> int:
-        """Keep the newest rows of each card; ``id`` orders rows written in the same second."""
+        """Keep the newest rows of each card; separate live-write proof from replacement enqueues."""
         with self._write_tx() as cur:
             return _delete_ids(
                 cur, 'card_generations', 'id',
                 'SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY '
-                "COALESCE(target_path, 'k:' || canonical_key, 'h:' || source_hash, 'id:' || id) "
+                "COALESCE(target_path, 'k:' || canonical_key, 'h:' || source_hash, 'id:' || id), "
+                "CASE WHEN origin_key LIKE 'publish:%' OR origin_key LIKE 'v1-manifest:%' THEN 1 ELSE 0 END "
                 'ORDER BY id DESC) AS rank FROM card_generations) WHERE rank > ? ORDER BY id LIMIT ?',
                 (GENERATIONS_PER_CARD, budget))
 
@@ -92,13 +153,24 @@ class RetentionMixin:
                 f'SELECT job_id FROM compile_jobs WHERE state IN ({marks}) AND updated_ns < ? '
                 'ORDER BY updated_ns, job_id LIMIT ?', (*TERMINAL_JOB_STATES, cutoff, budget))
             # A newer row of any state supersedes an older queued row (verify_queue._NEWER).
-            counts['verifyJobs'] = _delete_ids(
-                cur, 'verify_jobs', 'job_id',
-                f'SELECT job_id FROM verify_jobs AS v WHERE state IN ({marks}) AND updated_ns < ? '
-                "AND NOT EXISTS (SELECT 1 FROM verify_jobs AS q WHERE q.state = 'queued' "
-                'AND q.target_path = v.target_path AND (q.created_ns < v.created_ns OR '
-                '(q.created_ns = v.created_ns AND q.job_id < v.job_id))) '
-                'ORDER BY updated_ns, job_id LIMIT ?', (*TERMINAL_JOB_STATES, cutoff, budget))
+            verify_ids = [
+                row[0] for row in cur.execute(
+                    f'SELECT job_id FROM verify_jobs AS v WHERE state IN ({marks}) AND updated_ns < ? '
+                    "AND NOT EXISTS (SELECT 1 FROM verify_jobs AS q WHERE q.state = 'queued' "
+                    'AND q.target_path = v.target_path AND (q.created_ns < v.created_ns OR '
+                    '(q.created_ns = v.created_ns AND q.job_id < v.job_id))) '
+                    'ORDER BY updated_ns, job_id LIMIT ?', (*TERMINAL_JOB_STATES, cutoff, budget)
+                ).fetchall()
+            ]
+            _promote_pruned_verify_verdicts(cur, verify_ids, now_ns)
+            if verify_ids:
+                cur.execute(
+                    f'DELETE FROM verify_jobs WHERE job_id IN ({",".join("?" for _ in verify_ids)})',
+                    verify_ids,
+                )
+                counts['verifyJobs'] = cur.rowcount
+            else:
+                counts['verifyJobs'] = 0
             counts['publishTxns'] = _delete_ids(
                 cur, 'publish_txns', 'tx_id',
                 "SELECT tx_id FROM publish_txns WHERE state != 'publishing' AND updated_ns < ? "
@@ -209,22 +281,31 @@ def _absent(base: Path, rel: PurePosixPath) -> bool | None:
         return None
 
 
+def _dedup_gone(key: str, wiki_root: Path | None) -> bool:
+    pages = key.split('\n')
+    if wiki_root is None or len(pages) != 2:
+        return False
+    rels = [_relative(page) for page in pages]
+    return all(rel is not None for rel in rels) and any(_absent(wiki_root, rel) is True for rel in rels)
+
+
+def _verdict_card_gone(key: str, wiki_root: Path | None) -> bool:
+    if wiki_root is None or not key.startswith('.memvane/wiki/'):
+        return False
+    rel = _relative(key[len('.memvane/wiki/'):])
+    return rel is not None and _absent(wiki_root, rel) is True
+
+
 def source_gone(kind: str, key: str, *, wiki_root: Path | None,
                 source_roots: tuple[Path, ...]) -> bool:
     """A suppression's source is gone only on proof; unknown keeps the row."""
     if kind in ('verify', 'supersession'):
         rel = _relative(key)
-        if rel is None or not source_roots:
-            return False
-        return all(_absent(base, rel) is True for base in source_roots)
+        return bool(rel and source_roots and all(_absent(base, rel) is True for base in source_roots))
     if kind == 'dedup':
-        pages = key.split('\n')
-        if wiki_root is None or len(pages) != 2:
-            return False
-        rels = [_relative(page) for page in pages]
-        if any(rel is None for rel in rels):
-            return False
-        return any(_absent(wiki_root, rel) is True for rel in rels)
+        return _dedup_gone(key, wiki_root)
+    if kind == VERIFY_VERDICT_KIND:
+        return _verdict_card_gone(key, wiki_root)
     return False
 
 

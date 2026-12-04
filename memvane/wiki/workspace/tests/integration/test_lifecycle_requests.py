@@ -49,3 +49,52 @@ class LifecycleRequests(FixtureCase):
             self.assertIsNone(workspace.request_lifecycle(decision, 'session_start'))
         self.assertIsNone(workspace.claim_lifecycle(self.project.root))
         self.wake.assert_not_called()
+
+    def test_release_and_dead_pid_reclaim_preserve_unacked_request(self):
+        self.assertEqual(workspace.request_lifecycle(self.decision, 'session_start'), 'recorded')
+        first = workspace.claim_lifecycle(self.project.root)
+        self.assertIsNotNone(first)
+        self.assertTrue(workspace.claim_lifecycle(self.project.root, pending=True))
+        self.assertEqual(workspace.claim_lifecycle(self.project.root, state=True), 'in_flight')
+        self.assertIsNone(workspace.claim_lifecycle(self.project.root))
+
+        # Releasing on exception returns the exact same stamp for immediate reclaim.
+        self.assertTrue(workspace.claim_lifecycle(self.project.root, release=first))
+        self.assertEqual(workspace.claim_lifecycle(self.project.root, state=True), 'pending')
+        second = workspace.claim_lifecycle(self.project.root)
+        self.assertEqual(second['requestedAt'], first['requestedAt'])
+
+        # Hard crash (dead claimPid) is reclaimed automatically on restart.
+        with patch.dict(os.environ, {'QMD_FORCE_DEAD_PIDS': str(os.getpid())}):
+            self.assertEqual(workspace.claim_lifecycle(self.project.root, state=True), 'pending')
+            reclaimed = workspace.claim_lifecycle(self.project.root)
+            self.assertEqual(reclaimed['requestedAt'], first['requestedAt'])
+
+        self.assertTrue(workspace.claim_lifecycle(self.project.root, ack=reclaimed))
+        self.assertFalse(workspace.claim_lifecycle(self.project.root, pending=True))
+        self.assertIsNone(workspace.claim_lifecycle(self.project.root))
+
+    def test_new_revision_arriving_while_in_flight_survives_prior_ack(self):
+        self.assertEqual(workspace.request_lifecycle(self.decision, 'session_start'), 'recorded')
+        first = workspace.claim_lifecycle(self.project.root)
+        self.assertEqual(workspace.request_lifecycle(self.decision, 'source_edit'), 'recorded')
+        # ACKing the first revision must leave the newer in-flight revision pending.
+        self.assertTrue(workspace.claim_lifecycle(self.project.root, ack=first))
+        self.assertTrue(workspace.claim_lifecycle(self.project.root, pending=True))
+        second = workspace.claim_lifecycle(self.project.root)
+        self.assertEqual(second['trigger'], 'source_edit')
+        self.assertGreater(second['requestedAt'], first['requestedAt'])
+        self.assertTrue(workspace.claim_lifecycle(self.project.root, ack=second))
+        self.assertFalse(workspace.claim_lifecycle(self.project.root, pending=True))
+
+    def test_delayed_request_waits_for_schedule_unless_plain_request_overrides(self):
+        self.assertEqual(workspace.request_lifecycle(self.decision, 'session_start', delay=30), 'recorded')
+        self.assertFalse(workspace.claim_lifecycle(self.project.root, pending=True))
+        self.assertIsNone(workspace.claim_lifecycle(self.project.root))
+        # A plain request overrides the delayed notBeforeNs so it runs immediately.
+        self.assertEqual(workspace.request_lifecycle(self.decision, 'source_edit'), 'recorded')
+        self.assertTrue(workspace.claim_lifecycle(self.project.root, pending=True))
+        claimed = workspace.claim_lifecycle(self.project.root)
+        self.assertEqual(claimed['trigger'], 'source_edit')
+        self.assertTrue(workspace.claim_lifecycle(self.project.root, ack=claimed))
+        self.assertFalse(workspace.claim_lifecycle(self.project.root, pending=True))

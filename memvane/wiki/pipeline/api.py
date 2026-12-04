@@ -55,9 +55,9 @@ def v1_migration_marked(project_root):
     return implementation(project_root)
 
 
-def migrate_from_v1(project_root, *, wiki_root=None, reviews=None):
+def migrate_from_v1(project_root, *, wiki_root=None, reviews=None, verdicts=None):
     from memvane.wiki.pipeline.migrate import migrate_from_v1 as implementation
-    return implementation(project_root, wiki_root=wiki_root, reviews=reviews)
+    return implementation(project_root, wiki_root=wiki_root, reviews=reviews, verdicts=verdicts)
 
 
 def review_reload_marked(project_root):
@@ -75,6 +75,30 @@ def reload_reviews(project_root, payloads):
     from memvane.wiki.pipeline.store import open_pipeline
     with open_pipeline(project_root) as store:
         return implementation(store, payloads)
+
+
+def reconcile_reviews(project_root, payloads):
+    from memvane.wiki.pipeline.review_reload import reconcile_reviews as implementation
+    from memvane.wiki.pipeline.store import open_pipeline
+    with open_pipeline(project_root) as store:
+        return implementation(store, payloads)
+
+
+def recover_audit_verdict(logs, card_sha, rev_digest, source_hash, card_image, generations):
+    from memvane.wiki.pipeline.review_reload import recover_audit_verdict as implementation
+    return implementation(logs, card_sha, rev_digest, source_hash, card_image, generations)
+
+
+def has_unpaid_skip_audit(logs, card_sha, rev_digest, source_hash, card_image, generations):
+    from memvane.wiki.pipeline.review_reload import has_unpaid_skip_audit as implementation
+    return implementation(logs, card_sha, rev_digest, source_hash, card_image, generations)
+
+
+def is_legacy_history_unverified(card_sha, source_hash, card_image, generations, reload_marked, *,
+                                 rev_digest=None, logs=()):
+    from memvane.wiki.pipeline.review_reload import is_legacy_history_unverified as implementation
+    return implementation(card_sha, source_hash, card_image, generations, reload_marked,
+                          rev_digest=rev_digest, logs=logs)
 
 
 def audit_log(project_root, kind):

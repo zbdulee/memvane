@@ -185,9 +185,39 @@ class PipelineStore(DecisionLedgerMixin, JobQueueMixin, VerifyQueueMixin, Retent
         row = self._conn.execute('SELECT value FROM pipeline_meta WHERE key = ?', (key,)).fetchone()
         return row['value'] if row is not None else None
 
+    def meta_get_many(self, keys: list[str] | tuple[str, ...]) -> dict[str, str | None]:
+        """Read ``keys`` from ``pipeline_meta`` in a single SQLite read snapshot."""
+        unique = list(dict.fromkeys(keys))
+        if not unique:
+            return {}
+        marks = ','.join('?' for _ in unique)
+        rows = self._conn.execute(
+            f'SELECT key, value FROM pipeline_meta WHERE key IN ({marks})',
+            unique,
+        ).fetchall()
+        found = {row['key']: row['value'] for row in rows}
+        return {key: found.get(key) for key in unique}
+
     def meta_set(self, key: str, value: str) -> None:
         with self._write_tx() as cur:
             self._write_meta(cur, key, value)
+
+    def meta_update_many(self, keys: list[str] | tuple[str, ...], updater) -> None:
+        """Read and atomically update ``pipeline_meta`` keys in one ``BEGIN IMMEDIATE`` tx."""
+        unique = list(dict.fromkeys(keys))
+        marks = ','.join('?' for _ in unique)
+        with self._write_tx() as cur:
+            found: dict[str, str | None] = {}
+            if unique:
+                rows = cur.execute(
+                    f'SELECT key, value FROM pipeline_meta WHERE key IN ({marks})',
+                    unique,
+                ).fetchall()
+                found = {row['key']: row['value'] for row in rows}
+            current = {key: found.get(key) for key in unique}
+            updates = updater(current) or {}
+            for key, value in updates.items():
+                self._write_meta(cur, key, value)
 
     @staticmethod
     def _write_meta(cur, key, value):

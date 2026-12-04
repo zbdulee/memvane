@@ -221,3 +221,76 @@ def card_sources_allowed(body, skip_paths=(), *, report=False, decision=None) ->
     return bool(normalized) and all(
         item is not None and not excluded_source(item['path'], skip_paths)
         for item in normalized)
+
+
+def _mapping_paths(raw_item: str) -> list[str]:
+    """Best-effort path extraction from one JSON or YAML flow mapping list item."""
+    import json
+    from memvane.wiki.card import yaml_scalars
+    parsed = None
+    try:
+        loaded = json.loads(raw_item)
+        if isinstance(loaded, dict):
+            parsed = loaded
+    except ValueError:
+        pass
+    if parsed is None:
+        loaded, problem = yaml_scalars.load_flow_mapping(raw_item)
+        if not problem and isinstance(loaded, dict):
+            parsed = loaded
+    if parsed is None:
+        return []
+    return [value.strip() for key in ('path', 'sourcePath')
+            for value in (parsed.get(key),) if isinstance(value, str) and value.strip()]
+
+
+def _raw_declared_section_paths(block: str) -> list[str]:
+    """Syntactically declared source paths across ``sources``/``sourceRevisions``/``sourceSpans``."""
+    from memvane.wiki.card import yaml_scalars
+    paths: list[str] = []
+    section = None
+    for line in block.split('\n'):
+        if line and line[0] not in ' \t':
+            section = line.partition(':')[0]
+        if section not in ('sources', 'sourceRevisions', 'sourceSpans'):
+            continue
+        for field in _PATH_FIELD.finditer(line):
+            raw = field['value']
+            if raw is None:
+                continue
+            stripped = raw.strip()
+            if stripped:
+                paths.append(stripped)
+            unquoted = yaml_scalars.load(raw)
+            if isinstance(unquoted, str) and unquoted.strip():
+                paths.append(unquoted.strip())
+        trimmed = line.strip()
+        if trimmed.startswith('- '):
+            paths.extend(_mapping_paths(trimmed[2:].strip()))
+    return paths
+
+
+def _block_declared_paths(block: str) -> list[str]:
+    from memvane.wiki.card import source_spans, wiki_card, wiki_source_missing
+    found = [item['path'] for item in wiki_card.frontmatter_source_revisions(block)
+             if isinstance(item.get('path'), str)]
+    records, _ = wiki_source_missing.declared_source_records(block)
+    found.extend(rec['path'] for rec in records if isinstance(rec.get('path'), str))
+    span_state, spans = source_spans.read_card_spans(block)
+    if span_state == 'present':
+        found.extend(span['path'] for span in spans if isinstance(span.get('path'), str))
+    found.extend(_raw_declared_section_paths(block))
+    return found
+
+
+def card_has_excluded_source(body: str, skip_paths) -> bool:
+    """True if any declared source in ``sources``, ``sourceRevisions`` (valid or broken), or ``sourceSpans`` is excluded."""
+    if not skip_paths or not isinstance(body, str):
+        return False
+    from memvane.settings.api import excluded_source
+    normalized_body = body.replace('\r\n', '\n').replace('\r', '\n')
+    end = normalized_body.find('\n---\n', 4) if normalized_body.startswith('---\n') else -1
+    if end <= 0:
+        return False
+    return any(excluded_source(path, skip_paths, wiki_source=True)
+               for path in _block_declared_paths(normalized_body[4:end]))

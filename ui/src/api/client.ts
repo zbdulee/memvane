@@ -12,6 +12,7 @@ import type {
   ErrorsResponse,
   HostName,
   InstallId,
+  LearningResponse,
   OnboardingPreviewResponse,
   OnboardingStepResult,
   OverviewResponse,
@@ -56,7 +57,6 @@ import type {
   WikiListResponse,
   WikiSourceResponse,
 } from './types';
-import type {LearningView} from '../pages/RuntimePage';
 
 export const UI_HEADER = 'X-MemVane-UI';
 
@@ -323,12 +323,8 @@ export function getRuntimeDisk(refresh = false): Promise<{disk: DiskUsageItem[]}
   return requestJson<{disk: DiskUsageItem[]}>(`/api/runtime/disk?refresh=${refresh ? '1' : '0'}`);
 }
 
-export function getInstallLearning(installId: InstallId): Promise<LearningView> {
-  return requestJson<LearningView>(`${installPath(installId)}/learning`);
-}
-
-export function checkInstallLearning(installId: InstallId): Promise<LearningView> {
-  return postJson<LearningView>(`${installPath(installId)}/learning/check`, {});
+export function getInstallLearning(installId: InstallId): Promise<LearningResponse> {
+  return requestJson<LearningResponse>(`${installPath(installId)}/learning`);
 }
 
 export function getSelectorModels(installId: InstallId, signal: AbortSignal): Promise<SelectorModels> {

@@ -62,9 +62,17 @@ def request_lifecycle(decision, trigger, *, delay=0):
     return implementation(decision, trigger, delay=delay)
 
 
-def claim_lifecycle(root):
-    from memvane.wiki.workspace.lifecycle_requests import claim as implementation
-    return implementation(root)
+def claim_lifecycle(root, *, ack=None, release=None, pending=False, state=False):
+    from memvane.wiki.workspace import lifecycle_requests
+    if state:
+        return lifecycle_requests.pending_state(root)
+    if pending:
+        return lifecycle_requests.pending(root)
+    if ack is not None:
+        return lifecycle_requests.ack(root, ack)
+    if release is not None:
+        return lifecycle_requests.release(root, release)
+    return lifecycle_requests.claim(root)
 
 
 def selected(root):

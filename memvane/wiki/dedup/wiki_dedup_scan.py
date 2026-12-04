@@ -40,18 +40,22 @@ from __future__ import annotations
 import argparse
 from array import array
 import base64
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import hashlib
+import json
 import math
 import operator
 import os
 from pathlib import Path
 import re
+import sqlite3
 import sys
 import time
 from memvane.kernel import memvane_paths
 from memvane.settings import api as source_text
 from memvane.kernel.paths import safe_managed_dir
+from memvane.wiki.card import api as cards
 from memvane.wiki.card.api import parse_frontmatter
 from memvane.wiki.card.types import FRONTMATTER_RE
 
@@ -112,6 +116,203 @@ def load_skip_suppressions(root: Path) -> dict[tuple[str, str], tuple[str, str]]
         if len(pages) == 2 and len(hashes) == 2 and all(pages) and all(hashes):
             suppressions[pair_key(*pages)] = (hashes[0], hashes[1])
     return suppressions
+
+
+REVIEW_CHECKPOINT_VERSION = 1
+REVIEW_STAGES = (
+    "verdict_recorded",
+    "keeper_publishing",
+    "keeper_published",
+    "loser_archived",
+    "kept_separate",
+)
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def block_entries(text: str, key: str) -> list[str] | None:
+    """Raw ``  - <entry>`` values of one top-level frontmatter block, or None when unreadable."""
+    match = FRONTMATTER_RE.match(text)
+    if match is None:
+        return []
+    sections = cards.frontmatter_sections(match.group(1))
+    if sections is None:
+        return None
+    for name, lines in sections:
+        if name != key:
+            continue
+        if lines[0].rstrip() in (f'{key}:', f'{key}: []') and all(line.startswith('  - ') for line in lines[1:]):
+            return [line[4:] for line in lines[1:]]
+        return None
+    return []
+
+
+def route_scope_of(wiki_root: Path, laya_bound) -> dict | None:
+    """Stable scope identity of the verified selected route."""
+    if laya_bound is None:
+        return None
+    decision = laya_bound[0] if isinstance(laya_bound, tuple) and laya_bound else None
+    if not isinstance(decision, dict):
+        return None
+    return {
+        "wikiRoot": str(wiki_root.resolve()),
+        "scopeId": decision.get("scopeId") or None,
+        "installId": decision.get("installId") or None,
+        "storeIncarnation": decision.get("storeIncarnation") or None,
+        "journalPath": decision.get("journalPath") or None,
+    }
+
+
+def _card_sources_digest(text: str) -> str:
+    meta, ok = parse_frontmatter(text) if FRONTMATTER_RE.match(text) else ({}, True)
+    payload = {
+        "ok": ok,
+        "title": meta.get("title") if ok else None,
+        "canonicalKey": meta.get("canonicalKey") if ok else None,
+        "aliases": meta.get("aliases") if ok else None,
+        "createdBy": meta.get("createdBy") if ok else None,
+        "status": str(meta.get("status") or "").strip().lower() if ok else "",
+        "verifiedBodyHash": meta.get("verifiedBodyHash") if ok else None,
+        "sources": block_entries(text, "sources"),
+        "sourceRevisions": block_entries(text, "sourceRevisions"),
+        "sourceSpans": block_entries(text, "sourceSpans"),
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _card_verify_verdict_token(store, rel_from_root: str) -> str | None:
+    from memvane.wiki.pipeline.types import VERIFY_VERDICT_KIND
+    row = store.get_suppression(VERIFY_VERDICT_KIND, rel_from_root)
+    if row is None:
+        return None
+    raw = json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def machine_owned_in_store(root: Path, wiki: Path, rel: str, snapshot: tuple[int, str], store) -> bool:
+    """True when ``rel`` is a machine-owned card whose live image matches the ledger."""
+    from memvane.wiki.pipeline import api as pipeline
+    inode, text = snapshot
+    if not cards.auto_writable_text(text, automatic_source=True)[0] or store is None:
+        return False
+    path = wiki / rel
+    key = path.relative_to(root).as_posix()
+    if store.get_suppression("unowned_card", key) is not None:
+        return False
+    if pipeline.card_image_matches(root, path, text, store=store):
+        return True
+    image = store.get_suppression("card_image", key)
+    return image is None and store.release_card_image_matches(
+        rel, inode, hashlib.sha256(text.encode("utf-8")).hexdigest(), require_creation=True) is True
+
+
+def pair_evidence(root: Path, wiki: Path, snapshots: dict[str, tuple[int, str]]) -> dict[str, dict]:
+    """Exact per-card body, source, role, inode and verify-verdict proof for a pair."""
+    from memvane.wiki.pipeline import api as pipeline
+    result: dict[str, dict] = {}
+    try:
+        ledger = pipeline.open_pipeline(root, readonly=True)
+    except FileNotFoundError:
+        ledger = None
+    with (ledger if ledger is not None else nullcontext()) as store:
+        for rel in sorted(snapshots):
+            inode, text = snapshots[rel]
+            meta, ok = parse_frontmatter(text) if FRONTMATTER_RE.match(text) else ({}, True)
+            status = str(meta.get("status") or "").strip().lower() if ok else ""
+            rel_key = (wiki / rel).relative_to(root).as_posix()
+            result[rel] = {
+                "inode": inode,
+                "rawSha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                "bodyHash": body_hash(text),
+                "sourcesDigest": _card_sources_digest(text),
+                "status": status,
+                "machineOwned": machine_owned_in_store(root, wiki, rel, snapshots[rel], store),
+                "verifyVerdict": _card_verify_verdict_token(store, rel_key) if store is not None else None,
+            }
+    return result
+
+
+def dedup_suppression(root: Path, pair_key_str: str) -> dict | None:
+    from memvane.wiki.pipeline import api as pipeline
+    try:
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            return store.get_suppression("dedup", pair_key_str)
+    except FileNotFoundError:
+        return None
+
+
+def dedup_suppression_rows(root: Path) -> dict[str, dict]:
+    from memvane.wiki.pipeline import api as pipeline
+    try:
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            return store.suppression_rows("dedup")
+    except FileNotFoundError:
+        return {}
+
+
+def suppression_matches(row: dict | None, pair: tuple[str, str],
+                        evidence: dict[str, dict], route_scope: dict | None) -> bool:
+    """True when a ``dedup`` suppression proves this exact pair was already skipped."""
+    if not isinstance(row, dict):
+        return False
+    first, second = sorted(pair)
+    expected_body = evidence[first]["bodyHash"] + ":" + evidence[second]["bodyHash"]
+    if row.get("bodyHash") != expected_body:
+        return False
+    payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+    recorded_evidence = payload.get("evidence")
+    if recorded_evidence is None:
+        # Legacy v1.1.12 / 1.x / CLI suppression row: body-hash match is its contract.
+        return True
+    if recorded_evidence != evidence:
+        return False
+    recorded_scope = payload.get("routeScope")
+    return recorded_scope is None or recorded_scope == route_scope
+
+
+def save_review_checkpoint(root: Path, pair_key_str: str | None, base_payload: dict | None,
+                           state: dict | None) -> bool:
+    """Persist or clear the ``_review`` checkpoint on a queued ``dedup_pairs`` row."""
+    if not pair_key_str:
+        return False
+    from memvane.wiki.pipeline import api as pipeline
+    updated = {key: value for key, value in (base_payload or {}).items() if key != "_review"}
+    if state is not None:
+        updated["_review"] = state
+    try:
+        with pipeline.open_pipeline(root) as store:
+            return store.update_dedup_pair_payload(pair_key_str, updated)
+    except (OSError, ValueError, TypeError, sqlite3.Error):
+        return False
+
+
+def review_state(stage: str, verdict: str | None, action: str, evidence: dict[str, dict],
+                 route_scope: dict | None, *, keeper: str | None = None, loser: str | None = None,
+                 reason: str | None = None, planned_sha: str | None = None,
+                 publish_tx_id: str | None = None, published_sha: str | None = None,
+                 published_inode: int | None = None, keeper_written: bool | None = None,
+                 recovery_name: str | None = None) -> dict:
+    return {
+        "version": REVIEW_CHECKPOINT_VERSION,
+        "stage": stage,
+        "verdict": verdict,
+        "action": action,
+        "keeper": keeper,
+        "loser": loser,
+        "reason": reason,
+        "routeScope": route_scope,
+        "evidence": evidence,
+        "plannedKeeperSha256": planned_sha,
+        "publishTxId": publish_tx_id,
+        "publishedKeeperSha256": published_sha,
+        "publishedKeeperInode": published_inode,
+        "keeperWritten": keeper_written,
+        "recoveryName": recovery_name,
+        "recordedAt": now_iso(),
+    }
 
 
 def log_path() -> Path:

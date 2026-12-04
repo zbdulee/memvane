@@ -1,13 +1,9 @@
-import {useState} from 'preact/hooks';
-import {syncTarget} from '../api/client';
 import type {ReadOnlyReason, WorktreeNode} from '../api/types';
-import {safeText} from '../text';
+import {formatClock, formatRelative, safeText} from '../text';
+import {Badge} from './Badge';
 
 interface Props {
   selected: WorktreeNode;
-  readOnly: boolean;
-  readOnlyReason: ReadOnlyReason | null;
-  onRefresh: () => void;
 }
 
 export function readOnlyHint(reason: ReadOnlyReason | null): string | undefined {
@@ -16,49 +12,28 @@ export function readOnlyHint(reason: ReadOnlyReason | null): string | undefined 
   return undefined;
 }
 
-const SYNC_HELP = '원문과 위키의 생성·수정·삭제를 반영하는 백그라운드 색인 동기화를 예약합니다.';
-const WORKTREE_SYNC_HELP = ' 연결 워크트리에서 요청해도 같은 설치의 main 프로젝트를 기준으로 동기화를 예약합니다.';
-
-export function ProjectActionsBar({selected, readOnly, readOnlyReason, onRefresh}: Props) {
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const queuedMessage = selected.kind === 'worktree'
-    ? '같은 설치의 main 프로젝트 기준으로 색인 동기화 작업을 예약했습니다.'
-    : '색인 동기화 작업을 예약했습니다.';
-  const runSync = async () => {
-    setBusy(true);
-    setNotice(null);
-    setError(null);
-    try {
-      const result = await syncTarget(selected.targetId);
-      setNotice(result.status === 'queued' ? queuedMessage : `동기화 상태: ${result.status}`);
-      onRefresh();
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : '동기화 요청에 실패했습니다.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
+export function ProjectActionsBar({selected}: Props) {
+  const scopeLabel = selected.kind === 'worktree' ? 'linked worktree · main 색인 공유' : 'main checkout 기준';
+  const lastSync = selected.lastSyncAt === null
+    ? '게시 완료 기록 없음'
+    : `마지막 게시 완료 ${formatRelative(selected.lastSyncAt)}`;
   return (
-    <>
-      <div class="action-row" aria-label="선택 대상 제어">
-        <button
-          type="button"
-          class="btn btn-sm btn-primary"
-          disabled={readOnly || busy}
-          title={readOnly ? readOnlyHint(readOnlyReason) : SYNC_HELP}
-          onClick={() => void runSync()}
+    <div class="project-status-bar" role="status" aria-label="선택 대상 동기화·자동 유지보수 안내">
+      <div class="cell-badges">
+        <Badge tone={selected.kind === 'worktree' ? 'purple' : 'blue'}>{scopeLabel}</Badge>
+        <Badge
+          tone="muted"
+          title={selected.lastSyncAt === null ? '아직 wake.sync 게시 완료 기록이 없습니다.' : formatClock(selected.lastSyncAt)}
         >
-          {busy ? '요청 중…' : '색인 동기화 요청'}
-        </button>
-        <span class="card-sub">
-          {SYNC_HELP}{selected.kind === 'worktree' ? WORKTREE_SYNC_HELP : ''}
-        </span>
+          {safeText(lastSync)}
+        </Badge>
       </div>
-      {notice ? <div class="action-feedback" role="status">{safeText(notice)}</div> : null}
-      {error ? <div class="inline-error" role="alert">{safeText(error)}</div> : null}
-    </>
+      <div class="card-sub">
+        일반 편집 후 색인 동기화와 위키 생성·검수·중복 정리는 백그라운드에서 자동 실행됩니다.
+        즉시 스캔을 예약하려면 왼쪽 프로젝트 트리의 해당 프로젝트 <span class="mono">···</span> 메뉴에서{' '}
+        <strong>색인 동기화 요청</strong>을 선택하세요. 요청은 같은 설치의 main 기준{' '}
+        <span class="mono">laya-sync</span> 예약이며 실제 게시 완료는 마지막 동기화 시각 갱신으로 확인합니다.
+      </div>
+    </div>
   );
 }

@@ -198,7 +198,7 @@ class WorktreeRouteBoundary(FixtureCase):
         self.assertEqual(result, {'state': 'drained', 'processed': 0})
         self.assertIsNone(workspace.claim_lifecycle(self.project.root))
 
-    def test_failed_lifecycle_child_does_not_leave_the_request_pending(self):
+    def test_failed_lifecycle_child_retains_request_for_bounded_recovery(self):
         import subprocess
         from unittest.mock import patch
         from memvane.wiki.compile import api as compile_api
@@ -212,10 +212,17 @@ class WorktreeRouteBoundary(FixtureCase):
                  patch.object(wiki_lifecycle, 'log') as log:
                 result = compile_api.run(self.project.root)
         child.assert_called_once()
-        self.assertEqual(result, {'state': 'drained', 'processed': 0})
-        self.assertIsNone(workspace.claim_lifecycle(self.project.root))
+        self.assertEqual(result['state'], 'deferred')
+        self.assertEqual(result['reason'], 'lifecycle_timeoutexpired')
+        self.assertTrue(workspace.claim_lifecycle(self.project.root, pending=True))
         log.assert_called_once_with('EXCEPTION: lifecycle child TimeoutExpired')
         self.assertTrue((self.project.wiki / 'concepts/note.md').exists())
+        # Recovery pass reclaims the exact same request without any new user trigger and ACKs it.
+        with patch.object(runtime, 'request', return_value={'status': 'queued'}):
+            recovered = compile_api.run(self.project.root)
+        self.assertEqual(recovered, {'state': 'drained', 'processed': 0})
+        self.assertIsNone(workspace.claim_lifecycle(self.project.root))
+        self.assertFalse(workspace.claim_lifecycle(self.project.root, pending=True))
         with patch.object(runtime, 'request', return_value={'status': 'queued'}):
             self.assertEqual(workspace.request_lifecycle(self.install.select(), 'session_start'), 'recorded')
 
