@@ -21,6 +21,7 @@ from memvane.sync.tests.support import SyncCase, sha
 from tests.support import sqlite_hot_journal as hot
 from tests.support.project import settle_index
 from tests.support.gc_fixture import GC_HELD_CHILD
+from tests.support.seed_case import fresh_home
 
 
 class _Store:
@@ -37,6 +38,8 @@ class _Store:
 
 
 class SyncPublish(SyncCase):
+    SHARED_SEED = True
+
     def test_previous_trust_is_removed_for_unchanged_mixed_cards_across_ingest_batches(self):
         from memvane.settings import api as settings
         normal = self.fixture.write_note('notes/clean.md', 'body\u2028only\n')
@@ -70,6 +73,7 @@ class SyncPublish(SyncCase):
         self.assertEqual(self.member_trust(current['generation'], neighbor)[1], 1)
         self.assertEqual(self.run_pass()['state'], 'unchanged')
 
+    @fresh_home
     def test_recall_hook_during_gc_pass(self):
         ready, release = self.home / 'gc-ready', self.home / 'gc-release'
         samples = []
@@ -132,6 +136,7 @@ class SyncPublish(SyncCase):
                 self.run_pass()
         self.assertEqual(calls, [])
 
+    @fresh_home
     def test_sync_restores_the_untracked_wiki_keeper(self):
         keeper = self.wiki / '.memvane-root'
         self.assertTrue(keeper.is_file())
@@ -225,6 +230,7 @@ class SyncPublish(SyncCase):
         self.assertEqual(remaining_file.read_text(encoding='utf-8'), 'preserved')
 
     # -- settings ----------------------------------------------------------------
+    @fresh_home
     def test_settings_bytes_and_skip_paths_edits_publish_and_recall_waits_for_the_reseal(self):
         settings = self.fixture.settings_path
         original = settings.read_bytes()
@@ -269,6 +275,7 @@ class SyncPublish(SyncCase):
         self.assertIn('concepts/heron-watch.md', self.recalled('heronwatchprobe'))
         self.assertGreater(self.head()[1], start[1])
 
+    @fresh_home
     def test_settings_identity_edit_publishes_nothing(self):
         settings = self.fixture.settings_path
         original = settings.read_bytes()
@@ -288,6 +295,7 @@ class SyncPublish(SyncCase):
         self.assertEqual((self.head(), self.epoch()), (start, epoch))
 
     # -- cold views and staged changes ------------------------------------------
+    @fresh_home
     def test_cold_view_publishes_only_complete_and_recall_is_preparing(self):
         cards = sorted(self.members(self.head()[0]))
         # A new branch is a new view with no published generation (D9).
@@ -535,6 +543,7 @@ class SyncPublish(SyncCase):
         self.assertEqual(idle['state'], 'unchanged', idle)
 
     # -- store recovery ----------------------------------------------------------
+    @fresh_home
     def test_hot_rollback_journal_is_recovered_and_the_owner_pass_is_unchanged(self):
         published = self.head()
         before, journal = hot.kill_mid_write(self.target.store_path)

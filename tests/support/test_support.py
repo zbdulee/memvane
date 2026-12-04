@@ -239,5 +239,129 @@ class Builders(FixtureCase):
         self.assertNotEqual(after['gen_id'], head['gen_id'])
 
 
+class SeedSnapshots(FixtureCase):
+    def _make_tree(self, name):
+        root = self.tmp / name
+        (root / '.git').mkdir(parents=True)
+        (root / 'notes').mkdir(parents=True)
+        (root / '.git' / 'HEAD').write_text('ref: refs/heads/main\n', encoding='utf-8')
+        route = root / 'route.json'
+        route.write_text('{"state":"selected"}\n', encoding='utf-8')
+        note = root / 'notes' / 'a.md'
+        note.write_text('original note\n', encoding='utf-8')
+        db_path = root / 'store.sqlite'
+        db = sqlite3.connect(str(db_path))
+        try:
+            db.execute('PRAGMA journal_mode=WAL')
+            db.execute('CREATE TABLE items (id INTEGER PRIMARY KEY, val TEXT)')
+            db.execute("INSERT INTO items(val) VALUES ('seed')")
+            db.commit()
+        finally:
+            db.close()
+        return root, route, note, db_path
+
+    def test_in_place_reset_preserves_pinned_inodes_and_cleans_extras(self):
+        from tests.support.seed_case import SeedSnapshot
+        root, route, note, db_path = self._make_tree('reset')
+        snap = SeedSnapshot.capture(root, allow_in_place_reset=True)
+        orig_db_ino = os.lstat(db_path).st_ino
+        orig_route_ino = os.lstat(route).st_ino
+        orig_note_mtime = os.lstat(note).st_mtime_ns
+        # Mutate DB, overwrite route.json in-place, unlink non-pinned note, add extra files/dirs.
+        db = sqlite3.connect(str(db_path))
+        try:
+            db.execute("INSERT INTO items(val) VALUES ('mutated')")
+            db.commit()
+        finally:
+            db.close()
+        route.write_text('{"state":"tampered"}\n', encoding='utf-8')
+        note.unlink()
+        extra_dir = root / 'registry'
+        extra_dir.mkdir()
+        (extra_dir / 'registry.sqlite').write_bytes(b'extra')
+        (root / 'events.jsonl').write_text('{}\n', encoding='utf-8')
+
+        snap.restore()
+
+        self.assertFalse(extra_dir.exists())
+        self.assertFalse((root / 'events.jsonl').exists())
+        self.assertFalse((root / 'store.sqlite-wal').exists())
+        self.assertEqual(os.lstat(db_path).st_ino, orig_db_ino)
+        self.assertEqual(os.lstat(route).st_ino, orig_route_ino)
+        self.assertEqual(route.read_text(encoding='utf-8'), '{"state":"selected"}\n')
+        self.assertEqual(note.read_text(encoding='utf-8'), 'original note\n')
+        self.assertEqual(os.lstat(note).st_mtime_ns, orig_note_mtime)
+        db = sqlite3.connect(str(db_path))
+        try:
+            rows = db.execute('SELECT val FROM items').fetchall()
+        finally:
+            db.close()
+        self.assertEqual(rows, [('seed',)])
+
+    def test_fails_closed_on_replaced_inode_git_edit_or_immutable_mutation(self):
+        from tests.support.seed_case import SeedSnapshot, SeedTamperedError
+        # 1. Replacing a pinned inode fails even with allow_in_place_reset=True.
+        root1, route1, _note1, _db1 = self._make_tree('inode')
+        snap1 = SeedSnapshot.capture(root1, allow_in_place_reset=True)
+        replacement = root1 / 'route.json.new'
+        replacement.write_text('{"state":"selected"}\n', encoding='utf-8')
+        os.replace(replacement, route1)
+        with self.assertRaises(SeedTamperedError):
+            snap1.restore()
+        with self.assertRaises(SeedTamperedError):
+            snap1.check_ready()
+
+        # 2. Mutating .git/** fails even with allow_in_place_reset=True.
+        root2, _route2, _note2, _db2 = self._make_tree('git')
+        snap2 = SeedSnapshot.capture(root2, allow_in_place_reset=True)
+        (root2 / '.git' / 'HEAD').write_text('ref: refs/heads/other\n', encoding='utf-8')
+        with self.assertRaises(SeedTamperedError):
+            snap2.restore()
+
+        # 3. Mutating any file fails when allow_in_place_reset=False.
+        root3, _route3, note3, _db3 = self._make_tree('strict')
+        snap3 = SeedSnapshot.capture(root3, allow_in_place_reset=False)
+        note3.write_text('changed\n', encoding='utf-8')
+        with self.assertRaises(SeedTamperedError):
+            snap3.restore()
+
+    def test_seed_home_shares_seed_and_isolates_fresh_home(self):
+        from tests.support.seed_case import SeedHome, fresh_home, uses_fresh_home
+        seen = []
+
+        class Probe(FixtureCase):
+            @classmethod
+            def setUpClass(cls):
+                super().setUpClass()
+                cls._seed = SeedHome.create(cls, lambda b: (b.home / 'marker.txt').write_text('seed', encoding='utf-8'))
+
+            def setUp(inner):
+                if uses_fresh_home(inner):
+                    super().setUp()
+                else:
+                    inner._seed.attach(inner)
+
+            def test_first(inner):
+                seen.append(('first', str(inner.home), (inner.home / 'extra.txt').exists()))
+                (inner.home / 'extra.txt').write_text('dirty', encoding='utf-8')
+
+            def test_second(inner):
+                seen.append(('second', str(inner.home), (inner.home / 'extra.txt').exists()))
+
+            @fresh_home
+            def test_isolated(inner):
+                seen.append(('isolated', str(inner.home), (inner.home / 'marker.txt').exists()))
+
+        suite = unittest.TestSuite([Probe('test_first'), Probe('test_second'), Probe('test_isolated')])
+        result = unittest.TestResult()
+        suite.run(result)
+        self.assertEqual((result.errors, result.failures), ([], []))
+        self.assertEqual(seen[0][1], seen[1][1])
+        self.assertFalse(seen[0][2])
+        self.assertFalse(seen[1][2])
+        self.assertNotEqual(seen[2][1], seen[0][1])
+        self.assertFalse(seen[2][2])
+
+
 if __name__ == '__main__':
     unittest.main()

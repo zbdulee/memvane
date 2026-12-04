@@ -27,22 +27,69 @@ class RecallInstallCase(FixtureCase):
     """``CARDS`` verified cards (``concepts/<topic>.md``), each naming its own and the shared marker."""
 
     CARDS = 1
+    SHARED_SEED = False
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._seed = None
+        if cls.SHARED_SEED:
+            from tests.support.seed_case import SeedHome
+
+            def build(builder):
+                fixture = make_project(builder.home)
+                note = fixture.write_note('notes.md', NOTE)
+                for topic in TOPICS[:cls.CARDS]:
+                    fixture.write_card(
+                        f'concepts/{topic}.md', title=topic.title() + ' protocol', sources=[note],
+                        body=f'The {topic} protocol keeps marker token zq{topic}x and {SHARED} for recall checks.\n')
+                fixture.commit('fixture')
+                install = build_install(builder, fixture)
+                install.settle()
+                return {
+                    'fixture': fixture,
+                    'note': note,
+                    'install': install,
+                    'decision': dict(install.decision) if install.decision is not None else None,
+                    'plan_result': dict(install.plan_result) if install.plan_result is not None else None,
+                }
+
+            cls._seed = SeedHome.create(cls, build, allow_in_place_reset=True)
 
     def setUp(self):
-        super().setUp()
+        from tests.support.seed_case import uses_fresh_home
+        seed = self.__class__.__dict__.get('_seed')
+        if seed is not None and not uses_fresh_home(self):
+            seed.attach(self)
+            from tests.support.fake_provider import FixtureProvider
+            self.fixture_provider = FixtureProvider(2).install(self)
+            self.fixture = seed.state['fixture']
+            self.note = seed.state['note']
+            self.project = self.fixture.root
+            self.install = seed.state['install']
+            self.install.case = self
+            self.install.provider = self.fixture_provider
+            self.install._recall_sessions = 0
+            self.install.decision = (dict(seed.state['decision'])
+                                     if seed.state['decision'] is not None else None)
+            self.install.plan_result = (dict(seed.state['plan_result'])
+                                        if seed.state['plan_result'] is not None else None)
+        else:
+            super().setUp()
+            self.fixture = make_project(self.home)
+            self.note = self.fixture.write_note('notes.md', NOTE)
+            for topic in TOPICS[:self.CARDS]:
+                self.write_card(topic)
+            self.fixture.commit('fixture')
+            self.project = self.fixture.root
+            self.install = build_install(self, self.fixture)
+            self.install.settle()
         from memvane.kernel import hook_budget
         # In process nothing arms the hook budget (as for Hermes).
         budget = mock.patch.object(hook_budget, '_deadline', None)
         budget.start()
         self.addCleanup(budget.stop)
-        self.fixture = make_project(self.home)
-        self.note = self.fixture.write_note('notes.md', NOTE)
-        for topic in TOPICS[:self.CARDS]:
-            self.write_card(topic)
-        self.fixture.commit('fixture')
-        self.project = self.fixture.root
-        self.install = build_install(self, self.fixture)
-        self.install.settle()
+        self._recall_sessions = 0
         self.wakes = []
         patcher = mock.patch('memvane.runtime.api.request', side_effect=self._request)
         patcher.start()

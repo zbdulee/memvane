@@ -21,11 +21,14 @@ from unittest import mock
 from memvane.kernel import memvane_paths
 from memvane.registry import memvane_registry as registry
 from memvane.registry.tests.support import DAY, RegistryCase, sha
+from tests.support.seed_case import fresh_home
 
 ROOT = Path(__file__).resolve().parents[4]
 
 
 class Store(RegistryCase):
+    SEED_INSTALLS = 2
+
     def test_absent_registry_refuses_reads_and_creates_nothing(self):
         with self.assertRaisesRegex(ValueError, 'registry_absent'):
             registry.routing_rows()
@@ -157,6 +160,7 @@ class Store(RegistryCase):
         self.register(self.b)
         self.assertEqual(registry.lookup(str(self.b.project / 'n.md'))['status'], 'ambiguous')
 
+    @fresh_home
     def test_concurrent_writers_lose_by_version_not_by_overwrite(self):
         self.register(self.a)
         version = self.row(self.a)['version']
@@ -187,6 +191,7 @@ class Store(RegistryCase):
         self.assertEqual({iid: row['status'] for (iid, root), row in self.rows().items()
                           if root == str(self.b.project)}, {'e' * 32: 'active'})
 
+    @fresh_home
     def test_a_release_racing_a_concurrent_reregistration_keeps_the_row(self):
         self.register(self.a)
         self.assertEqual(self.a.install.restore()['status'], 'restored')
@@ -217,12 +222,14 @@ class Store(RegistryCase):
 
 class Lifecycle(RegistryCase):
     installs = 2
+    SEED_INSTALLS = 2
 
     """``after_setup``: register on a selected activation, detach only on a proved release."""
 
     def after(self, action, selected, result):
         return registry.after_setup(action, str(selected.project), str(selected.state), result)
 
+    @fresh_home
     def test_a_proved_release_detaches_main_and_worktree_rows(self):
         self.register(self.a)
         self.insert(self.a.install_id, self.a.state, self.a.project, self.home / 'alpha-wt', kind='worktree',
@@ -277,6 +284,8 @@ class Lifecycle(RegistryCase):
 
 
 class Reconcile(RegistryCase):
+    SEED_INSTALLS = 2
+
     def away(self, selected, name='away'):
         moved = selected.project.with_name(selected.project.name + '-' + name)
         selected.project.rename(moved)
@@ -288,6 +297,7 @@ class Reconcile(RegistryCase):
         shutil.rmtree(selected.project)
         moved.rename(selected.project)
 
+    @fresh_home
     def test_a_missing_root_is_pending_at_once_and_detached_after_two_observations_and_a_day(self):
         self.register(self.a)
         away = self.away(self.a)
@@ -306,6 +316,7 @@ class Reconcile(RegistryCase):
         registry.reconcile(now=2000.0 + DAY + 3600, backfill_page=0)
         self.assertEqual(self.row(self.a)['status'], 'detached')
 
+    @fresh_home
     def test_a_day_alone_or_two_observations_alone_do_not_detach(self):
         self.register(self.a)
         self.away(self.a)
@@ -328,6 +339,7 @@ class Reconcile(RegistryCase):
         with self.assertRaisesRegex(ValueError, 'registry_corrupt'):
             registry.routing_rows()
 
+    @fresh_home
     def test_implicit_registration_never_adopts_a_replaced_root(self):
         self.register(self.a)
         inode = self.row(self.a)['inode']
@@ -349,6 +361,7 @@ class Reconcile(RegistryCase):
         self.assertEqual((row['status'], row['missing_seen']), ('missing_pending', 2))
         away.rename(self.a.project)  # the original inode returns after the grace
 
+    @fresh_home
     def test_a_root_back_after_the_grace_is_not_reactivated_by_reconcile(self):
         self.missing_twice_then_back()
         registry.reconcile(now=2000.0 + DAY + 10, backfill_page=0)
@@ -356,6 +369,7 @@ class Reconcile(RegistryCase):
         self.assertNotEqual(row['status'], 'active')
         self.assertEqual(row['missing_since'], 2000.0)
 
+    @fresh_home
     def test_a_root_back_after_the_grace_is_not_reactivated_by_implicit_registration(self):
         self.missing_twice_then_back()
         registry.reconcile(now=2000.0 + DAY + 10, max_rows=0, seconds=60.0, backfill_page=64)
@@ -366,6 +380,7 @@ class Reconcile(RegistryCase):
         self.assertEqual(self.register(self.a, explicit=True, now=2000.0 + DAY + 30)['status'], 'registered')
         self.assertEqual(self.row(self.a)['status'], 'active')
 
+    @fresh_home
     def test_one_sighting_and_a_day_neither_reactivates_nor_resets(self):
         self.register(self.a)
         away = self.away(self.a)
@@ -376,6 +391,7 @@ class Reconcile(RegistryCase):
         self.assertEqual((row['status'], row['missing_since'], row['missing_seen']),
                          ('missing_pending', 2000.0, 1))
 
+    @fresh_home
     def test_a_return_within_the_grace_restores_active_an_inode_change_detaches(self):
         self.register(self.a)
         self.register(self.b)
@@ -403,6 +419,7 @@ class Reconcile(RegistryCase):
         row = self.row(self.a)
         self.assertEqual((row['status'], row['missing_seen']), ('active', 0))
 
+    @fresh_home
     def test_a_future_missing_time_neither_sticks_nor_detaches_at_once(self):
         self.register(self.a)
         self.away(self.a)
@@ -414,6 +431,7 @@ class Reconcile(RegistryCase):
         registry.reconcile(now=5000.0 + DAY + 1, backfill_page=0)
         self.assertEqual(self.row(self.a)['status'], 'detached')
 
+    @fresh_home
     def test_reconcile_never_recovers_another_install_journal(self):
         self.register(self.b)
         # A crashed writer leaves the journal with a hot rollback file.
@@ -433,6 +451,7 @@ class Reconcile(RegistryCase):
         self.assertTrue(side.exists(), 'the registry rolled back another install journal')
         self.assertEqual((sha(self.b.journal), sha(side)), before)
 
+    @fresh_home
     def test_a_release_outside_setup_is_observed_as_released(self):
         from memvane.journal.api import select_route
         self.register(self.a)
@@ -442,6 +461,7 @@ class Reconcile(RegistryCase):
         row = self.row(self.a)
         self.assertEqual((row['status'], row['reason']), ('detached', 'released'))
 
+    @fresh_home
     def test_an_unproved_route_marks_the_proof_but_never_detaches(self):
         from memvane.journal.api import select_route
         self.register(self.a)
@@ -462,6 +482,7 @@ class Reconcile(RegistryCase):
                                     backfill_page=0)
         self.assertEqual(result['checked'], 1, result)
 
+    @fresh_home
     def test_one_failing_row_does_not_block_the_next(self):
         from memvane.journal import api as journal
         for selected in (self.a, self.b):
@@ -518,6 +539,7 @@ class Reconcile(RegistryCase):
         self.assertEqual(registry.lookup(str(self.b.project / 'n.md'))['status'], 'ambiguous')
         self.assertNotIn(self.b.install_id, [row['installId'] for row in registry.routing_rows()['rows']])
 
+    @fresh_home
     def test_linked_worktrees_register_with_main_and_detach_after_prune(self):
         from memvane.journal.api import select_route
         worktree = self.b.fixture.linked_worktree('wt', 'side')
@@ -561,6 +583,8 @@ class RowBudget(RegistryCase):
 
 class SessionStart(RegistryCase):
     """The selected SessionStart hook reconciles opportunistically and stays bounded."""
+
+    SEED_INSTALLS = 2
 
     def setUp(self):
         super().setUp()
@@ -653,6 +677,7 @@ class SessionStart(RegistryCase):
         with mock.patch('memvane.registry.api.reconcile', side_effect=RuntimeError('boom')):
             self.assertEqual(self.session_start(self.a), baseline)
 
+    @fresh_home
     def test_session_start_reconcile_runs_no_git(self):
         worktree = self.b.fixture.linked_worktree('wt', 'side')
         calls, results = [], []

@@ -9,28 +9,56 @@ from tests.support.case import FixtureCase
 from tests.support.queue_files import pending_text
 from tests.support.install_builder import build_install
 from tests.support.project import make_project
+from tests.support.seed_case import SeedHome, fresh_home, uses_fresh_home
 
 
 class ExternalInstallRouting(FixtureCase):
-    def setUp(self):
-        super().setUp()
-        self.installs = []
+    @staticmethod
+    def _build_seed(case):
+        installs = []
         for index, ident in enumerate(('4' * 32, '5' * 32)):
-            project = make_project(self.home, name='fixture%d' % index, dirname='project%d' % index)
+            project = make_project(case.home, name='fixture%d' % index, dirname='project%d' % index)
             project.write_note('docs/note.md', 'initial %d\n' % index)
             project.git('add', '--', '.memvane/settings.json', 'docs/note.md')
             project.git('commit', '-qm', 'fixture')
-            install = build_install(self, project, install_id=ident)
-            self.installs.append(install)
+            install = build_install(case, project, install_id=ident)
+            installs.append((install, dict(install.decision) if install.decision is not None else None,
+                             dict(install.plan_result) if install.plan_result is not None else None))
             registration = registry.after_setup('activate-index-origin', str(project.root),
                                                 str(install.state), {'phase': 'selected', 'status': 'selected'})
-            self.assertIsInstance(registration, dict)
-            self.assertNotIn(registration.get('status'), ('unproved', 'skipped', 'unavailable'))
+            case.assertIsInstance(registration, dict)
+            case.assertNotIn(registration.get('status'), ('unproved', 'skipped', 'unavailable'))
         for _ in range(8):
             if registry.reconcile(max_rows=64, seconds=60.0, backfill_page=64)['complete']:
                 break
         else:
-            self.fail('fixture registry did not complete')
+            case.fail('fixture registry did not complete')
+        return {'installs': installs}
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._seed = SeedHome.create(cls, cls._build_seed, allow_in_place_reset=True)
+
+    def setUp(self):
+        seed = self.__class__.__dict__.get('_seed')
+        if seed is not None and not uses_fresh_home(self):
+            seed.attach(self)
+            from tests.support.fake_provider import FixtureProvider
+            self.fixture_provider = FixtureProvider(2).install(self)
+            self.installs = []
+            for install, decision, plan_result in seed.state['installs']:
+                install.case = self
+                install.provider = self.fixture_provider
+                install._recall_sessions = 0
+                install.decision = dict(decision) if decision is not None else None
+                install.plan_result = dict(plan_result) if plan_result is not None else None
+                self.installs.append(install)
+            self.a, self.b = self.installs
+            return
+        super().setUp()
+        built = self._build_seed(self)['installs']
+        self.installs = [install for install, _decision, _plan in built]
         self.a, self.b = self.installs
 
     def test_changed_owner_route_or_attestation_never_wakes_owner(self):
@@ -59,6 +87,7 @@ class ExternalInstallRouting(FixtureCase):
             finally:
                 target.write_bytes(original)
 
+    @fresh_home
     def test_owner_linked_worktree_edits_never_route_to_main(self):
         linked = self.b.project.linked_worktree('external-linked', 'external-linked-branch')
         source = linked.write_note('docs/note.md', 'worktree edit\n')
@@ -69,6 +98,7 @@ class ExternalInstallRouting(FixtureCase):
         wake.assert_not_called()
         self.assertFalse(external._inbox_path(self.b.select()).exists())
 
+    @fresh_home
     def test_nested_owner_worktree_never_routes_to_parent(self):
         linked = self.b.project.root / 'worktrees/nested'
         linked.parent.mkdir(parents=True)
@@ -124,6 +154,7 @@ class ExternalInstallRouting(FixtureCase):
         self.assertEqual([json.loads(line)['source']['path'] for line in pending_text(queue).splitlines()],
                          ['docs/note.md'])
 
+    @fresh_home
     def test_unselected_disabled_or_corrupt_owner_does_not_route(self):
         import json
         import sqlite3
