@@ -1044,13 +1044,39 @@ class AgePrune(FixtureCase):
         retire = self.shared_coverage_fixture()
         self.run_verify()
         candidate = self.path('independent').relative_to(self.wiki).as_posix()
+
+        def set_skips(paths):
+            self.project.write_settings(skip_paths=paths)
+            self.decision['recallSettings']['skipPaths'] = list(paths)
+
+        # Route skipPaths disagreeing with live .memvane/settings.json fails closed under lock.
         self.decision['recallSettings']['skipPaths'] = [candidate]
+        self.assertEqual((retire()['state'], self.cards(), len(self.archived())),
+                         ('blocked', ['independent', 'shared-coverage'], 0))
+
+        set_skips([candidate])
         self.assertEqual(store.admitted_paths(None, [candidate], patterns=[candidate]), [])
         self.assertEqual((retire()['state'], self.cards(), len(self.archived())),
                          ('shared_pending', ['independent', 'shared-coverage'], 0))
-        self.decision['recallSettings']['skipPaths'] = ['docs/']
+        # When skipPaths excludes a source cited by the shared card itself, the shared card is preserved.
+        set_skips(['docs/'])
+        self.assertEqual((retire()['state'], self.cards(), len(self.archived())),
+                         ('retired', ['independent', 'shared-coverage'], 0))
+        # When skipPaths excludes an extra source on an otherwise admitted covering card, coverage rejects it.
+        self.project.write_note('private/extra.md', 'Extra private note.\n')
+        extra_revs = [self.project.revision(self.root / rel) for rel in ('docs/live.md', 'private/extra.md')]
+        extra_refs = [{k: item[k] for k in ('kind', 'path', 'collection')} for item in extra_revs]
+        set_skips([])
+        self.assertEqual(self.write(self.root, {
+            'title': 'Private cover', 'summary': 'Covers live with a private note.',
+            'sources': extra_refs, 'authoritativeSources': extra_refs, 'sourceRevisions': extra_revs,
+            'engine': 'claude', 'trigger': 'post_tool_source',
+        })['action'], 'created')
+        self.run_verify()
+        set_skips([candidate, 'private/'])
         self.assertEqual((retire()['state'], len(self.archived())), ('shared_pending', 0))
-        self.decision['recallSettings']['skipPaths'] = []
+        self.path('private-cover').unlink()
+        set_skips([])
         self.assertEqual((retire()['state'], self.cards(), len(self.archived())),
                          ('retired', ['independent'], 2))
 
