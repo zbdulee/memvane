@@ -4,7 +4,6 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import os
-from pathlib import Path
 from unittest import mock
 
 from memvane.host import api as host
@@ -60,12 +59,11 @@ class LifecycleRestartRecovery(FixtureCase):
     def test_claim_crash_before_census_recovers_via_resident_wake_without_user_trigger(self):
         project, root, install, cards = self._setup_selected_project('crash-resident')
         env = self._env('crash-resident')
-        runtime_root = os.environ['MEMVANE_TEST_RUNTIME_ROOT']
         source = root / '.memvane/compile/source-queue.jsonl'
         verify = root / '.memvane/compile/verify-queue.jsonl'
 
         with mock.patch.dict(os.environ, env):
-            queue = runtime.wake_queue(runtime_root)
+            queue = runtime.wake_queue()
 
             def fixture_request(kind, target='', *, start=True, pull_due=False, delay=0):
                 offered = (queue.offer(kind, target, pull_due=pull_due) if pull_due
@@ -100,11 +98,11 @@ class LifecycleRestartRecovery(FixtureCase):
                 raise failure
 
             def run_worker_drain():
-                timer_fd = os.open(Path(runtime_root) / 'runtime-timer.lock',
+                timer_fd = os.open(queue.root / 'runtime-timer.lock',
                                    os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
                 try:
                     fcntl.flock(timer_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    worker_fd = os.open(Path(runtime_root) / 'runtime-worker.lock',
+                    worker_fd = os.open(queue.root / 'runtime-worker.lock',
                                         os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
                     fcntl.flock(worker_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     rc = runtime.runtime_main(['worker', str(worker_fd)], execute=execute_wake)
