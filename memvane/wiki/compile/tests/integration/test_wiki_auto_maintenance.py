@@ -191,6 +191,7 @@ class AutoWikiMaintenanceTests(FixtureCase):
     def test_unverifiable_card_regenerates_when_source_live_and_retires_when_impossible(self):
         live_note = self.project.write_note('docs/live.md', 'Live source.\n')
         allow = [self.root]
+        known = lifecycle.known_collections(self.config)
         # Case A: corrupt sourceRevisions on machine card whose live source path exists -> REGENERATE_UNVERIFIABLE.
         corrupt_live = self.machine_card_text(
             'Corrupt Live',
@@ -200,7 +201,7 @@ class AutoWikiMaintenanceTests(FixtureCase):
         card_live = self.wiki / 'concepts/corrupt-live.md'
         card_live.parent.mkdir(parents=True, exist_ok=True)
         card_live.write_text(corrupt_live, encoding='utf-8')
-        info_live = lifecycle.inspect_card(card_live, self.root, allow, ())
+        info_live = lifecycle.inspect_card(card_live, self.root, allow, known)
         self.assertEqual(info_live['state'], lifecycle.REGENERATE_UNVERIFIABLE)
         self.assertEqual([s[0]['path'] for s in info_live['present']], [live_note.relative_to(self.root).as_posix()])
 
@@ -212,8 +213,26 @@ class AutoWikiMaintenanceTests(FixtureCase):
         )
         card_gone = self.wiki / 'concepts/corrupt-gone.md'
         card_gone.write_text(corrupt_gone, encoding='utf-8')
-        info_gone = lifecycle.inspect_card(card_gone, self.root, allow, ())
+        info_gone = lifecycle.inspect_card(card_gone, self.root, allow, known)
         self.assertEqual(info_gone['state'], lifecycle.UNVERIFIABLE)
+
+        # Case B2: format-only empty sourceRevisions or unparseable junk without proven missing backing source
+        # stays UNDECIDABLE (never auto-retired on format alone).
+        empty_rev = self.machine_card_text('Empty Rev', raw_revisions=[]).replace('---\n<!--', 'sourceRevisions: []\n---\n<!--')
+        card_empty = self.wiki / 'concepts/empty-rev.md'
+        card_empty.write_text(empty_rev, encoding='utf-8')
+        self.assertEqual(lifecycle.inspect_card(card_empty, self.root, allow, known)['state'], lifecycle.UNDECIDABLE)
+
+        junk_rev = self.machine_card_text('Junk Rev', raw_revisions=['not-a-mapping'])
+        card_junk = self.wiki / 'concepts/junk-rev.md'
+        card_junk.write_text(junk_rev, encoding='utf-8')
+        self.assertEqual(lifecycle.inspect_card(card_junk, self.root, allow, known)['state'], lifecycle.UNDECIDABLE)
+
+        # Case B3: syntactically declared skipPaths origin in broken revision is preserved (returns None).
+        skip_trunc = self.machine_card_text('Skip Trunc', raw_revisions=['{kind: file, path: private/secret.md, sha256:'])
+        card_skip = self.wiki / 'concepts/skip-trunc.md'
+        card_skip.write_text(skip_trunc, encoding='utf-8')
+        self.assertIsNone(lifecycle.inspect_card(card_skip, self.root, allow, known, skip_paths=('private/',)))
 
         # Case C: human edit / manual block outside qmd:auto -> UNDECIDABLE (preserved, never retired!).
         corrupt_human = self.machine_card_text(
@@ -224,7 +243,7 @@ class AutoWikiMaintenanceTests(FixtureCase):
         )
         card_human = self.wiki / 'concepts/corrupt-human.md'
         card_human.write_text(corrupt_human, encoding='utf-8')
-        info_human = lifecycle.inspect_card(card_human, self.root, allow, ())
+        info_human = lifecycle.inspect_card(card_human, self.root, allow, known)
         self.assertEqual(info_human['state'], lifecycle.UNDECIDABLE)
         self.assertNotIn(info_human['state'], lifecycle.DELETING)
 
@@ -242,18 +261,200 @@ class AutoWikiMaintenanceTests(FixtureCase):
         verdict = lifecycle.guard_verdict({'concepts/corrupt-gone.md': infos['concepts/corrupt-gone.md']})
         self.assertEqual((verdict['wouldDelete'], verdict['unverifiableCards']), (1, 1))
 
-    def test_supersession_classifies_machine_owned_generated_card_as_superseded(self):
+    def test_real_main_route_s4_fail_close_preserves_excluded_mixed_human_worktree_and_retires_only_unrecoverable(self):
+        from memvane.settings import api as qmd_config
+        from memvane.wiki.lifecycle import wiki_source_retire
+        from tests.support.install_builder import build_install
+
+        proj = make_project(self.home, name='s4proj', dirname='s4proj', git=True, skip_paths=[])
+        root = proj.root.resolve()
+        wiki = root / '.memvane/wiki'
+        cfg = qmd_config.load_project_config(str(root))
+        compile_cfg = {**cfg['compile'], 'semanticDedup': {'enabled': False}}
+
+        def compile_real(name: str, rel_sources: list[str], extra_spans: str = '') -> Path:
+            revs = [proj.revision(proj.write_note(src, f'{src} body.\n')) for src in rel_sources]
+            candidate = {
+                'sources': [{k: r[k] for k in ('kind', 'collection', 'path')} for r in revs],
+                'sourceRevisions': revs,
+                'summary': f'{name} summary.',
+                'title': name.title(),
+                'targetPath': f'.memvane/wiki/concepts/{name}.md',
+                'engine': 'claude',
+                'trigger': 'post_tool_source',
+            }
+            with workspace.card_write_lock(root), workspace.mutation_lock(root), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = writer._compile_locked(root, cfg, compile_cfg, wiki, candidate)
+            self.assertEqual(rc, 0, out.getvalue())
+            card = wiki / f'concepts/{name}.md'
+            # Corrupt sourceRevisions sha256 while preserving genuine publish_card card_image ownership.
+            old_bytes = card.read_bytes()
+            old_text = old_bytes.decode('utf-8')
+            corrupted = old_text
+            for r in revs:
+                corrupted = corrupted.replace(r['sha256'], 'broken-short-hash')
+            if extra_spans:
+                corrupted = corrupted.replace('\n---\n', f'\nsourceSpans:\n{extra_spans}\n---\n', 1)
+            outcome = pipeline.publish_card(
+                root, wiki, f'concepts/{name}.md', corrupted,
+                expected_target_sha=hashlib.sha256(old_bytes).hexdigest(),
+            )
+            self.assertEqual(outcome.state, 'published')
+            return card
+
+        c_skip = compile_real('corrupt-skip', ['private/secret.md'])
+        c_mixed = compile_real('corrupt-mixed', ['docs/live.md', 'private/secret.md'])
+        span_line = '  - {path: "private/secret.md", startLine: 1, endLine: 1, sourceSha256: "' + 'a' * 64 + '", spanSha256: "' + 'b' * 64 + '"}'
+        c_span = compile_real('corrupt-span', ['docs/gone-span.md'], extra_spans=span_line)
+        c_live = compile_real('corrupt-live', ['docs/live.md'])
+        c_gone = compile_real('corrupt-gone', ['docs/gone.md'])
+        c_human = compile_real('corrupt-human', ['docs/gone-human.md'])
+        c_human.write_text(c_human.read_text(encoding='utf-8') + '\nHuman edit preserved.\n', encoding='utf-8')
+        # External source outside checkout root -> undecidable/preserved.
+        c_ext = proj.publish_card_text(
+            'concepts/corrupt-ext.md',
+            self.machine_card_text(
+                'Corrupt Ext',
+                raw_revisions=[json.dumps({'kind': 'file', 'path': '../outside.md',
+                                           'collection': proj.raw_name, 'sha256': 'broken'})],
+            ),
+        )
+        proj.commit('initial cards and sources')
+        # Delete backing sources in HEAD lineage (and private/secret.md) so only eligible unrecoverable card retires.
+        for gone_rel in ('docs/gone.md', 'docs/gone-span.md', 'docs/gone-human.md', 'private/secret.md'):
+            (root / gone_rel).unlink()
+        proj.write_settings(skipPaths=['private/'])
+        proj.commit('delete sources and enable private skipPaths')
+        wt = proj.linked_worktree('wt-s4', 'feature-s4')
+        build_install(self, proj, install_id='7' * 32)
+
+        # Linked worktree must skip lifecycle completely.
+        wt_res = lifecycle.run(str(wt.root))
+        self.assertEqual((wt_res['route'], wt_res['retired']), ('worktree', 0))
+
+        # Real main route with skipPaths=['private/'].
+        with mock.patch.object(workspace, 'request_sync', return_value=True), \
+                mock.patch.object(workspace, 'request_compile'):
+            res = lifecycle.run(str(root))
+        self.assertEqual(res['route'], 'selected')
+        self.assertTrue(c_skip.exists(), 'corrupt skipPaths card must be preserved')
+        self.assertTrue(c_mixed.exists(), 'corrupt mixed-source card with skipPaths must be preserved')
+        self.assertTrue(c_span.exists(), 'corrupt card with excluded sourceSpans must be preserved')
+        self.assertTrue(c_human.exists(), 'human-edited card must be preserved')
+        self.assertTrue(c_ext.exists(), 'external-source card must be preserved')
+        self.assertTrue(c_live.exists(), 'recoverable live-source card must stay and regenerate')
+        self.assertGreaterEqual(res['enqueued'], 1)
+        self.assertFalse(c_gone.exists(), 'unrecoverable non-excluded machine card should retire')
+        self.assertEqual(res['retired'], 1)
+        archived = list((root / '.memvane/compile/retired-wiki').rglob('*.md'))
+        self.assertEqual(len(archived), 1)
+
+        # Mid-flight skipPaths change race: mutate settings after selected() is captured -> fail closed!
+        proj.write_settings(skipPaths=[])
+        proj.commit('temporarily remove skipPaths')
+        bound_before = workspace.selected(root)
+        # Re-add private/ mid-flight before retire_card runs under lock.
+        proj.write_settings(skipPaths=['private/'])
+        with self.assertRaises(ValueError):
+            wiki_source_retire.retire_card(
+                root, wiki, bound_before, c_skip, c_skip.read_text(encoding='utf-8'),
+                'lifecycle:unverifiable_card', strict_ownership=True,
+            )
+        self.assertTrue(c_skip.exists())
+        # Even if recheck is bypassed, live minimal settings mismatch under lock fails closed as 'blocked'.
+        with mock.patch.object(workspace, 'recheck'):
+            outcome = wiki_source_retire.retire_card(
+                root, wiki, bound_before, c_skip, c_skip.read_text(encoding='utf-8'),
+                'lifecycle:unverifiable_card', strict_ownership=True,
+            )
+        self.assertEqual(outcome, 'blocked')
+        self.assertTrue(c_skip.exists())
+
+    def test_supersession_preserves_generated_cards_as_refreshable_and_protects_human_edits(self):
         note = self.project.write_note('docs/spec.md', 'Spec v1.\n')
         card = self.project.publish_card_text('concepts/spec.md', self.machine_card_text('Spec', [note]))
         text = card.read_text(encoding='utf-8')
         self.project.write_note('docs/spec.md', 'Spec v2.\n')
         current = self.project.revision(self.root / 'docs/spec.md')
         same = lambda item: item.get('path') == 'docs/spec.md'  # noqa: E731
-        self.assertEqual(supersession.citation(text, same, current, image_owned=False), supersession.REFRESHABLE)
-        self.assertEqual(supersession.citation(text, same, current, image_owned=True), supersession.SUPERSEDED)
-        # Human-edited generated card stays PROTECTED even when image_owned=True.
-        self.assertEqual(supersession.citation(text + '\nManual note.\n', same, current, image_owned=True),
-                         supersession.PROTECTED)
+        # Generated cards without verifiedBodyHash stay REFRESHABLE (never auto-retired by supersession).
+        self.assertEqual(supersession.citation(text, same, current), supersession.REFRESHABLE)
+        # Human-edited generated card stays PROTECTED.
+        self.assertEqual(supersession.citation(text + '\nManual note.\n', same, current), supersession.PROTECTED)
+
+    def test_dropped_narrows_to_requeue_exhausted_durable_cap_and_non_verdict_recovery(self):
+        from memvane.wiki.pipeline import review_reload as rr
+        from memvane.wiki.verify import review_queue
+
+        # 1. Exact narrowing of _is_terminal_verdict_row and _is_halted_retry_row.
+        self.assertFalse(rr._is_terminal_verdict_row('dropped', 'requeue_exhausted'))
+        self.assertFalse(rr._is_terminal_verdict_row('dropped', 'other_reason'))
+        self.assertFalse(rr._is_terminal_verdict_row('dropped', None))
+        self.assertFalse(rr._is_terminal_verdict_row('done', 'source_folder_excluded'))
+        self.assertTrue(rr._is_terminal_verdict_row('done', 'kept'))
+        self.assertTrue(rr._is_halted_retry_row('dropped', 'requeue_exhausted'))
+        self.assertFalse(rr._is_halted_retry_row('dropped', 'other_reason'))
+        self.assertFalse(rr._is_halted_retry_row('dropped', None))
+
+        # 2. Real dead-claim exhaustion -> dropped/requeue_exhausted + durable cap proof across 31d retention.
+        card = self.compile_card('exhausted', 'Exhausted source.\n')
+        dead_pid = 999_991
+        with mock.patch.dict(os.environ, {'QMD_FORCE_DEAD_PIDS': str(dead_pid)}):
+            for attempt in range(4):
+                with pipeline.open_pipeline(self.root) as store:
+                    store.recover_dead_claims('verify')
+                    batch = store.claim_verify_batch(dead_pid, f'tok-{attempt}', budget=5)
+                    self.assertEqual(len(batch['claimed']), 1)
+            FakeEngines({'verify': PASS}).install(self)
+            verify.run(self.root, self.config, self.config['compile'])
+        counts = worker.reload_unreviewed_cards(self.root, self.config)
+        self.assertEqual((counts['halted'], counts['reviewed'], counts['queued']), (1, 0, 0))
+        # Prune verify_jobs after 31 days: durable proof still prevents retry-cap reset!
+        with pipeline.open_pipeline(self.root) as store:
+            self.assertEqual(store.prune_terminal(time.time_ns() + 31 * DAY_NS)['verifyJobs'], 1)
+        counts_after = worker.reload_unreviewed_cards(self.root, self.config)
+        self.assertEqual((counts_after['halted'], counts_after['reviewed'], counts_after['queued']), (1, 0, 0))
+        idx = verify.verify_outcome_index(self.root)
+        matched = verify.match_verify_outcome(
+            idx, '.memvane/wiki/concepts/exhausted.md', self.card_sha('concepts/exhausted.md'),
+            [self.project.revision(self.root / 'docs/exhausted.md')],
+        )
+        self.assertEqual((matched['jobState'], matched['jobReason'], matched['result']),
+                         ('dropped', 'requeue_exhausted', 'requeue_exhausted'))
+        self.assertTrue(card.exists())
+
+        # 3. Non-verdict skip (source_folder_excluded) recovers automatically once skipPaths opens.
+        skip_card = self.compile_card('reopen', 'Reopen source.\n')
+        excl_route = ({'recallSettings': {'skipPaths': ['docs/']}}, {})
+        with mock.patch.object(workspace, 'selected', return_value=excl_route), \
+                mock.patch.object(workspace, 'recheck'):
+            verify.run(self.root, self.config, self.config['compile'])
+        # While excluded, reload skips it.
+        c_excl = worker.reload_unreviewed_cards(self.root, self.config, selected_route=excl_route)
+        self.assertEqual(c_excl['queued'], 0)
+        # Once skipPaths removes 'docs/', source_folder_excluded does NOT falsely mark it complete!
+        open_route = ({'recallSettings': {'skipPaths': []}}, {})
+        with mock.patch.object(review_queue, '_verify_cli', return_value='codex'):
+            c_open = worker.reload_unreviewed_cards(self.root, self.config, selected_route=open_route)
+        self.assertEqual(c_open['queued'], 1)
+        fake = FakeEngines({'verify': PASS}).install(self)
+        with mock.patch.object(workspace, 'selected', return_value=open_route), \
+                mock.patch.object(workspace, 'recheck'):
+            verify.run(self.root, self.config, self.config['compile'])
+        self.assertEqual(len(fake.calls), 1)
+        self.assertIn('status: verified', skip_card.read_text(encoding='utf-8'))
+
+        # 4. Non-requeue_exhausted dropped row must NOT falsely terminate automatic flow.
+        other_card = self.compile_card('otherdrop', 'Other drop source.\n')
+        with pipeline.open_pipeline(self.root) as store:
+            open_jobs = [r for r in store.open_verify_jobs()
+                         if r['payload']['targetPath'] == '.memvane/wiki/concepts/otherdrop.md']
+            self.assertEqual(len(open_jobs), 1)
+            store.drop_jobs('verify', [open_jobs[0]['jobId']], 'transient_non_verdict')
+        c_other = worker.reload_unreviewed_cards(self.root, self.config)
+        self.assertEqual((c_other['queued'], c_other['halted'], c_other['reviewed']), (1, 1, 0))
+        self.assertTrue(other_card.exists())
 
     # -- 4. Dedup revival, coalesced delay wake, multi-CLI cooling fallback, sync wake ----------
 

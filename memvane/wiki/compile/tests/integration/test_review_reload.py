@@ -224,22 +224,29 @@ class ReviewReload(FixtureCase):
                 fake = self.fake(PASS)
                 self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
                 # beta waits in the queue; gamma's queue row is newer than its claimed row.
-                # alpha's claimed row was judged by 1.x (proven verdict imported); delta never had a row.
+                # alpha's claimed row was judged by 1.x (proven verdict imported); delta had no
+                # queue row and no verify-log proof, so it is conservatively preserved rather
+                # than blindly billed on absent history.
                 self.assertEqual(self.open_rows(), ['beta.md', 'gamma.md'])
                 self.assertEqual({sha for _, _, sha in self.rows()}, {self.sha('beta'), self.sha('gamma')})
-                # Continuous auto-catch-up queues unreviewed delta once, while skipping alpha's 1.x verdict.
                 counts = self.reload()
-                self.assertEqual((counts['reviewed'], counts['open'], counts['queued']), (1, 2, 1))
-                self.assertEqual(self.open_rows(), ['beta.md', 'delta.md', 'gamma.md'])
+                self.assertEqual((counts['reviewed'], counts['open'], counts['legacyUnverified'], counts['queued']),
+                                 (1, 2, 1, 0))
+                self.assertEqual(self.open_rows(), ['beta.md', 'gamma.md'])
                 self.run_verify(2)
-                self.assertEqual(len(fake.calls), 3)
+                self.assertEqual(len(fake.calls), 2)
                 self.assertEqual([self.status(n) for n in ('alpha', 'beta', 'gamma', 'delta')],
-                                 ['generated', 'verified', 'verified', 'verified'])
+                                 ['generated', 'verified', 'verified', 'generated'])
                 self.assertEqual(self.open_rows(), [])
-                # A second reconcile never re-pays alpha (1.x inconclusive verdict).
+                # A second reconcile never re-pays alpha (1.x verdict) or ambiguous legacy delta.
                 self.assertEqual(self.reload()['queued'], 0)
                 self.run_verify()
+                self.assertEqual(len(fake.calls), 2)
+                # Once delta's source bytes actually change, normal new-revision compile+verify runs.
+                self.compile_card('delta', 'Delta source, changed after cutover.')
+                self.run_verify()
                 self.assertEqual(len(fake.calls), 3)
+                self.assertEqual(self.status('delta'), 'verified')
 
     def test_a_1x_line_with_a_repeated_key_is_dropped(self):
         self.v1_project('v1.1.0')
@@ -251,24 +258,58 @@ class ReviewReload(FixtureCase):
         self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
         self.assertEqual(self.open_rows(), ['beta.md', 'delta.md', 'gamma.md'])
 
-    # -- G4: a negative verdict by a released verifier, before and after retention ----------------
+    # -- G4 / S2(B): a negative verdict by a released verifier, before and after 31d/91d retention --
     def test_g4_a_kept_card_is_skipped_until_retention_removes_its_row(self):
-        for retained in (False, True):
-            with self.subTest(retention=retained):
+        for mode in ('fresh', 'retained_31d', 'retained_91d_no_audit'):
+            with self.subTest(mode=mode):
                 self.v1_project('v1.1.0')
                 self.released_cutover()
                 self.compile_card('zeta')
                 calls = self.released('v1.1.6', 'tagged_released_pipeline.py', 'verify', self.root, 1, 'fail')['calls']
                 self.assertEqual([Path(c).name for c in calls], ['zeta.md'])
                 self.assertEqual(self.rows(), [('zeta.md', 'done', self.sha('zeta'))])
-                if retained:
-                    self.assertEqual(self.retention()['verifyJobs'], 1)
+                if mode != 'fresh':
+                    self.assertEqual(self.retention(31)['verifyJobs'], 1)
+                    if mode == 'retained_91d_no_audit':
+                        with pipeline.open_pipeline(self.root) as store:
+                            self.assertGreaterEqual(store.prune_audit(pipeline_now() + 91 * DAY_NS), 1)
                     # A later compile names the project's engine again.
                     self.compile_card('eta')
+                # mtime-only churn on zeta's source must never trigger a paid re-review.
+                note = self.root / 'docs/zeta.md'
+                os.utime(note, (note.stat().st_atime + 60, note.stat().st_mtime + 60))
                 counts = self.reload()
-                # Retention took the legacy 1.1.6 verifier's only row (1.1.6 did not write verify_verdict).
-                self.assertEqual((counts['reviewed'], counts['queued']), (0, 5) if retained else (1, 4))
+                if mode == 'retained_91d_no_audit':
+                    # All verify_jobs and verify_log vanished: preserve conservatively, 0 re-billing on zeta.
+                    self.assertEqual((counts['reviewed'], counts['legacyUnverified'], counts['queued']), (0, 1, 4))
+                    idx = verify.verify_outcome_index(self.root)
+                    from memvane.wiki.card import types as card_types
+                    sh = card_types.AUTO_START_RE.search((self.wiki / 'concepts/zeta.md').read_text()).group(1)
+                    matched = verify.match_verify_outcome(
+                        idx, '.memvane/wiki/concepts/zeta.md', self.sha('zeta'),
+                        [self.project.revision(note)], source_hash=sh)
+                    self.assertEqual(matched['result'], 'legacy_history_unverified')
+                else:
+                    # Both before retention and at 31d (recovered from verify_log + card_image/card_generations),
+                    # zeta's fail/kept verdict blocks re-billing with 0 new paid calls.
+                    self.assertEqual((counts['reviewed'], counts['queued']), (1, 4))
+                    idx = verify.verify_outcome_index(self.root)
+                    matched = verify.match_verify_outcome(
+                        idx, '.memvane/wiki/concepts/zeta.md', self.sha('zeta'),
+                        [self.project.revision(note)])
+                    self.assertEqual((matched['verdict'], matched['result']), ('fail', 'kept'))
+                self.assertNotIn('zeta.md', self.open_rows())
                 self.assertEqual(self.reload()['queued'], 0)
+                # After source content actually changes, zeta enters normal new-revision compile+verify.
+                self.compile_card('zeta', 'Zeta source, revised content.')
+                verified_paths = []
+                def record_pass(payload, _argv):
+                    verified_paths.append(payload['card']['path'])
+                    return PASS
+                self.fake(record_pass)
+                self.run_verify(3)
+                self.assertIn('.memvane/wiki/concepts/zeta.md', verified_paths)
+                self.assertEqual(self.status('zeta'), 'verified')
 
     # -- m1: a replace row reviewed its pending image, not the live card ---------------------------
     def test_a_settled_replace_row_does_not_count_as_a_review_of_the_live_card(self):

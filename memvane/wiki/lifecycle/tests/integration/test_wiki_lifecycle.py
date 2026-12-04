@@ -223,7 +223,8 @@ class WikiLifecycle(FixtureCase):
         self.assertTrue(all(card.exists() for card in cards))
         self.assertTrue(unproven.exists())
         self.assertEqual(result['guard'], {'wouldDelete': 5, 'decidedCards': 6, 'missingCards': 5,
-                                           'legacyMissingCards': 0, 'noSourceCards': 1})
+                                           'legacyMissingCards': 0, 'unverifiableCards': 0,
+                                           'noSourceCards': 1})
         self.assertEqual((result['retired'], syncs), (0, 0))
         self.assertEqual(self.queue_rows(), [])
         self.assertIn('mass-deletion guard', self.log.read_text())
@@ -496,8 +497,8 @@ class WikiLifecycle(FixtureCase):
                                             'manual': 1})
         self.assertEqual(report['undecidableReasons'], {'source_foreign_collection': 1})
         self.assertEqual(report['guard'], {'wouldDelete': 2, 'decidedCards': 5, 'missingCards': 1,
-                                           'legacyMissingCards': 1, 'noSourceCards': 1,
-                                           'tripped': False})
+                                           'legacyMissingCards': 1, 'unverifiableCards': 0,
+                                           'noSourceCards': 1, 'tripped': False})
 
     def test_window_rotates_across_sessions(self):
         cards = [self.card(f'w{i}.md', provenance=False) for i in range(3)]
@@ -676,3 +677,29 @@ class WikiLifecycle(FixtureCase):
         self.assertEqual(rows[0]['source']['path'], 'docs/a.md')
         self.assertEqual(rows[0]['contentRevision'], hashlib.sha256(b'edited').hexdigest())
         self.assertTrue(card.exists())
+
+    def test_unverifiable_card_guard_and_dry_run_count_actual_writer_card(self):
+        # Actual publish_card writer produces a machine-owned generated card whose broken
+        # sourceRevisions name a permanently absent source -> unverifiableCards == 1.
+        self.source('gone.md', b'gone')
+        rev = self.revision('gone.md')
+        broken_line = json.dumps({'kind': 'file', 'path': rev['path'],
+                                  'collection': rev['collection'], 'sha256': 'broken'})
+        card = self.card('broken.md', sources=[('docs/gone.md', 'proj-docs')],
+                         raw_revisions='  - ' + broken_line)
+        (self.root / 'docs/gone.md').unlink()
+        report = lifecycle.dry_run(str(self.root))
+        self.assertEqual(report['counts'], {'keep': 0, 'changed': 0, 'backfill': 0, 'missing': 0,
+                                            'legacyMissing': 0, 'retire': 1, 'undecidable': 0,
+                                            'manual': 0})
+        self.assertEqual(report['guard'], {'wouldDelete': 1, 'decidedCards': 1, 'missingCards': 0,
+                                           'legacyMissingCards': 0, 'unverifiableCards': 1,
+                                           'noSourceCards': 0, 'tripped': False})
+        # Combined with 3 missing cards, guard trips with exact additive counts including unverifiableCards=1.
+        for i in range(3):
+            self.card(f'm{i}.md', [self.revision(f'gone-{i}.md', b'g')])
+        result, _, _ = self.run_lifecycle()
+        self.assertTrue(card.exists())
+        self.assertEqual(result['guard'], {'wouldDelete': 4, 'decidedCards': 4, 'missingCards': 3,
+                                           'legacyMissingCards': 0, 'unverifiableCards': 1,
+                                           'noSourceCards': 0})

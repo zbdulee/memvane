@@ -304,3 +304,52 @@ class WikiApiTests(FixtureCase):
         self.assertEqual(len(listed['cards']), 1)
         self.assertEqual(listed['generatedSummary']['total'], before['total'] + 1)
         self.assertEqual(listed['generatedSummary']['recompileEligible'], before['recompileEligible'] + 1)
+
+    def test_generated_summary_aligns_halted_requeue_exhausted_and_legacy_unverified_records(self):
+        import contextlib
+        import io
+        from memvane.wiki.compile import wiki_compile as writer
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.verify import api as verify
+        from memvane.wiki.workspace import api as workspace
+        from tests.support.engines_fake import FakeEngines
+        from tests.support.settings_fake import expanded
+
+        root = self.project.root.resolve()
+        wiki = root / '.memvane/wiki'
+        cfg = expanded(self.project, compile={'semanticDedup': {'enabled': False}})
+
+        def compile_one(name: str):
+            note = self.project.write_note(f'{name}-src.md', f'{name} body\n')
+            rev = self.project.revision(note)
+            cand = {
+                'sources': [{k: rev[k] for k in ('kind', 'collection', 'path')}],
+                'sourceRevisions': [rev], 'summary': f'{name} fact.', 'title': name.title(),
+                'targetPath': f'.memvane/wiki/concepts/{name}.md',
+                'engine': 'claude', 'trigger': 'post_tool_source',
+            }
+            with workspace.card_write_lock(root), workspace.mutation_lock(root), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                rc = writer._compile_locked(root, cfg, cfg['compile'], wiki, cand)
+            self.assertEqual(rc, 0)
+
+        compile_one('halted')
+        dead_pid = 999_992
+        with mock.patch.dict(os.environ, {'QMD_FORCE_DEAD_PIDS': str(dead_pid)}):
+            for attempt in range(4):
+                with pipeline.open_pipeline(root) as store:
+                    store.recover_dead_claims('verify')
+                    store.claim_verify_batch(dead_pid, f'tok-{attempt}', budget=5)
+            FakeEngines({'verify': {'verdict': 'pass', 'claims': [{'claim': 'c', 'supported': True, 'quote': 'q'}],
+                                    'reasons': []}}).install(self)
+            verify.run(root, cfg, cfg['compile'])
+
+        view = self.list(status='generated')
+        summary = view['generatedSummary']
+        self.assertEqual(summary['haltedJobs'], 1)
+        self.assertEqual(summary['reverifyEligible'], 0)
+        self.assertEqual(summary['awaitingQueue'], 0)
+        self.assertEqual(view['pipelineStatus']['verifyDropped'], 1)
+        halted_card = next(c for c in view['cards'] if c['rel'] == 'concepts/halted.md')
+        self.assertEqual((halted_card['verifyJobState'], halted_card['verifyJobReason']),
+                         ('dropped', 'requeue_exhausted'))
