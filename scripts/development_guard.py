@@ -9,6 +9,7 @@ that forks, detaches and exits between samples can escape ancestry observation.
 Never use it as permission to start models or to bypass a sandbox denial.
 """
 import argparse
+from collections import deque
 from contextlib import AbstractContextManager
 import fcntl
 import json
@@ -18,11 +19,14 @@ from pathlib import Path
 import pwd
 import re
 import secrets
+import selectors
 import signal
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 
@@ -77,6 +81,132 @@ def private_dir(root):
 TEST_SLOTS=3
 MAX_TEST_CONCURRENCY=3
 WARNING_FULL_AVAILABLE_PERCENT=35
+MODULE_SLOT_SOCKET_ENV='MEMVANE_MODULE_SLOT_SOCKET'
+MODULE_SLOT_BUDGET_ENV='MEMVANE_MODULE_SLOT_BUDGET'
+
+
+class ModuleSlotBroker:
+    """Global shared module-slot lease over a private AF_UNIX stream socket.
+
+    One client connection equals one slot lease. A connected client receives
+    ``GRANT\\n`` once a slot is free and holds that slot until its socket
+    closes (normal release, cancellation, timeout or kernel EOF after SIGKILL).
+    Runs in one daemon thread inside the guard process (zero extra child PIDs).
+    """
+
+    def __init__(self,budget,*,base_dir=None):
+        self.budget=max(1,min(MAX_TEST_CONCURRENCY,int(budget)))
+        self._dir=os.path.realpath(tempfile.mkdtemp(prefix='mvslot-',dir=base_dir or trusted_temp_dir()))
+        os.chmod(self._dir,0o700)
+        self.socket_path=os.path.join(self._dir,'s.sock')
+        self._server=None;self._wake_r=None;self._wake_w=None;self._sel=None
+        self._holders=set();self._waiters=deque()
+        self._lock=threading.Lock()
+        self.peak_active=0;self.total_grants=0
+        self._closed=False
+        try:
+            self._server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+            self._server.bind(self.socket_path)
+            os.chmod(self.socket_path,0o600)
+            self._server.listen(64)
+            self._server.setblocking(False)
+            self._wake_r,self._wake_w=socket.socketpair()
+            self._wake_r.setblocking(False);self._wake_w.setblocking(False)
+            self._sel=selectors.DefaultSelector()
+            self._sel.register(self._server,selectors.EVENT_READ,'accept')
+            self._sel.register(self._wake_r,selectors.EVENT_READ,'wake')
+        except BaseException:
+            self._cleanup_resources()
+            raise
+        self._thread=threading.Thread(target=self._serve,name='memvane-module-slots',daemon=True)
+        self._thread.start()
+
+    def _drop(self,conn):
+        try:self._sel.unregister(conn)
+        except Exception:pass
+        try:conn.close()
+        except OSError:pass
+        self._holders.discard(conn)
+        try:self._waiters.remove(conn)
+        except ValueError:pass
+
+    def _grant_waiting(self):
+        while len(self._holders)<self.budget and self._waiters:
+            conn=self._waiters.popleft()
+            try:
+                conn.sendall(b'GRANT\n')
+            except OSError:
+                self._drop(conn)
+                continue
+            self._holders.add(conn)
+            with self._lock:
+                self.total_grants+=1
+                if len(self._holders)>self.peak_active:self.peak_active=len(self._holders)
+
+    def _accept(self):
+        while True:
+            try:conn,_=self._server.accept()
+            except BlockingIOError:break
+            except OSError:break
+            conn.setblocking(False)
+            try:self._sel.register(conn,selectors.EVENT_READ,'client')
+            except Exception:
+                try:conn.close()
+                except OSError:pass
+                continue
+            self._waiters.append(conn)
+        self._grant_waiting()
+
+    def _serve(self):
+        while not self._closed:
+            try:events=self._sel.select(timeout=1.0)
+            except (OSError,ValueError):break
+            for key,_ in events:
+                if key.data=='wake':
+                    try:self._wake_r.recv(64)
+                    except OSError:pass
+                    if self._closed:return
+                elif key.data=='accept':
+                    self._accept()
+                else:
+                    conn=key.fileobj
+                    try:data=conn.recv(64)
+                    except BlockingIOError:continue
+                    except OSError:data=b''
+                    if not data:
+                        self._drop(conn)
+                        self._grant_waiting()
+
+    def _cleanup_resources(self):
+        for conn in list(self._holders)+list(self._waiters):
+            try:conn.close()
+            except OSError:pass
+        self._holders.clear();self._waiters.clear()
+        if self._sel is not None:
+            try:self._sel.close()
+            except Exception:pass
+            self._sel=None
+        for sock in (self._server,self._wake_r,self._wake_w):
+            if sock is not None:
+                try:sock.close()
+                except OSError:pass
+        self._server=self._wake_r=self._wake_w=None
+        try:
+            if os.path.exists(self.socket_path):os.unlink(self.socket_path)
+        except OSError:pass
+        try:os.rmdir(self._dir)
+        except OSError:pass
+
+    def close(self):
+        if self._closed:return
+        self._closed=True
+        if self._wake_w is not None:
+            try:self._wake_w.send(b'x')
+            except OSError:pass
+        thread=getattr(self,'_thread',None)
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
+        self._cleanup_resources()
 
 
 class Lease(AbstractContextManager):
@@ -356,10 +486,18 @@ def parse_module_concurrency(raw):
     return max(1,min(MAX_TEST_CONCURRENCY,value)) if value>=1 else 1
 
 
-def applied_module_concurrency(kind,requested_module,applied_file,sample,*,full=True,policy=None):
-    """Effective per-file Python module concurrency so file * module <= budget <= 3."""
+def applied_module_concurrency(kind,requested_module,applied_file,sample,*,full=True,policy=None,shared_slots=False):
+    """Effective per-file Python module concurrency within the baseline budget.
+
+    With ``shared_slots=True`` the guard's global slot broker caps active Python
+    modules across all files to ``budget <= 3``, so a remaining long domain
+    runner can claim idle slots up to ``budget``. Without shared slots, the
+    static product cap ``file * module <= budget <= 3`` applies.
+    """
     if kind!='test' or not full:return 1
     budget=test_concurrency_budget(sample,policy)
+    if shared_slots:
+        return min(parse_module_concurrency(requested_module),budget)
     files=max(1,int(applied_file))
     limit=max(1,budget//files)
     return min(parse_module_concurrency(requested_module),limit)
@@ -466,7 +604,7 @@ def run_job(args,root):
             slept=slept_seconds(asleep_from)
             if slept is not None:state['sleptSeconds']=slept
             save()
-        save();child=None;tree=None;interrupted=[];calibration_fd=None;test_runtime_root=None
+        save();child=None;tree=None;interrupted=[];calibration_fd=None;test_runtime_root=None;slot_broker=None
         original_calibration=os.environ.get('QMD_CALIBRATION_ENVELOPE')
         began=time.monotonic();PROBE_DEADLINE=began+args.max_seconds
         previous={sig:signal.getsignal(sig) for sig in (signal.SIGINT,signal.SIGTERM)}
@@ -501,20 +639,35 @@ def run_job(args,root):
             observe_log(run,baseline,{},0)
             if reason:raise GuardError(reason)
             environment=cpu_environment()
+            environment.pop(MODULE_SLOT_SOCKET_ENV,None)
+            environment.pop(MODULE_SLOT_BUDGET_ENV,None)
             if args.kind in ('test','model-test'):
                 # Exclusive --kind test scales file and per-file module concurrency
                 # within the baseline budget without refusing the run; shared focused
                 # tests, calibration and model tests stay at 1 x 1.
                 requested=test_concurrency(command)
+                budget=test_concurrency_budget(baseline,policy) if full else 1
                 applied=applied_test_concurrency(args.kind,requested,baseline,full=full,policy=policy)
                 if applied!=requested:command=command_for(args.kind,command,full,applied)
                 requested_module=parse_module_concurrency(environment.get('MEMVANE_MODULE_CONCURRENCY'))
+                shared_slots=False
+                if full and budget>1 and requested_module>1 and applied*requested_module>budget:
+                    try:
+                        slot_broker=ModuleSlotBroker(budget)
+                        shared_slots=True
+                    except OSError:
+                        slot_broker=None
                 applied_module=applied_module_concurrency(
-                    args.kind,requested_module,applied,baseline,full=full,policy=policy)
+                    args.kind,requested_module,applied,baseline,full=full,policy=policy,
+                    shared_slots=shared_slots)
                 environment['MEMVANE_TEST_CONCURRENCY_APPLIED']=str(applied)
                 environment['MEMVANE_MODULE_CONCURRENCY']=str(applied_module)
+                if slot_broker is not None:
+                    environment[MODULE_SLOT_SOCKET_ENV]=slot_broker.socket_path
+                    environment[MODULE_SLOT_BUDGET_ENV]=str(slot_broker.budget)
                 state.update(testConcurrencyRequested=requested,testConcurrency=applied,
                              moduleConcurrencyRequested=requested_module,moduleConcurrency=applied_module,
+                             moduleSlotBudget=slot_broker.budget if slot_broker is not None else None,
                              pressure=baseline['pressure']);save()
                 # Every test process resolves the per-user runtime root (wake
                 # queue, worker lease, coordinator) here, never the user's. An
@@ -584,6 +737,8 @@ def run_job(args,root):
             return 75
         finally:
             PROBE_DEADLINE=None
+            if slot_broker is not None:
+                slot_broker.close()
             if test_runtime_root is not None:
                 import shutil
                 shutil.rmtree(test_runtime_root,ignore_errors=True)

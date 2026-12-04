@@ -1,14 +1,15 @@
 // The shared fixtures in tests/support (test_support.py), in a fixture HOME.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { appliedFileConcurrency, leftoverProcesses, moduleConcurrency, moduleName, moduleTimeoutMs,
-  recordedDurations, resultCommit, runModule, testModules } from './runner.mjs';
+import { acquireModuleSlot, activeSlotSocket, appliedFileConcurrency, leftoverProcesses,
+  moduleConcurrency, moduleName, moduleTimeoutMs, recordedDurations, resultCommit, runModule,
+  startModuleSlotBroker, testModules } from './runner.mjs';
 import { fixtureEnv, fixtureHome, removeTemp } from './temp.mjs';
 import { REFERENCE_START_MS, TIME_SCALE_ENV, clampScale, scaleOf, timeScale, waitUntilAsync } from './timing.mjs';
 
@@ -156,6 +157,164 @@ test('moduleConcurrency defaults to 1, caps at 3, and couples with file concurre
   assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3', QMD_DEVELOPMENT_GUARD_NONCE: 'nonce' }, []), 1);
   assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3', QMD_REAL_MODEL_TESTS: '1' }, []), 1);
   assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3', QMD_REAL_MODEL_TESTS: '' }, []), 3);
+
+  // With a shared slot broker, each runner may request up to slotBudget (<= 3) even when file > 1.
+  const shared = {
+    MEMVANE_MODULE_CONCURRENCY: '3',
+    MEMVANE_TEST_CONCURRENCY_APPLIED: '3',
+    MEMVANE_MODULE_SLOT_SOCKET: '/tmp/mv-slot-test.sock',
+    MEMVANE_MODULE_SLOT_BUDGET: '3',
+  };
+  assert.equal(activeSlotSocket(shared), '/tmp/mv-slot-test.sock');
+  assert.equal(moduleConcurrency(shared, []), 3);
+  assert.equal(moduleConcurrency({ ...shared, MEMVANE_MODULE_SLOT_BUDGET: '2' }, []), 2);
+  assert.equal(moduleConcurrency({ ...shared, MEMVANE_MODULE_SLOT_BUDGET: '9' }, []), 3);
+  // Missing or invalid slot budget falls back to static file * module <= 3.
+  assert.equal(activeSlotSocket({ ...shared, MEMVANE_MODULE_SLOT_BUDGET: '' }), null);
+  assert.equal(moduleConcurrency({ ...shared, MEMVANE_MODULE_SLOT_BUDGET: '' }, []), 1);
+  // Serial-only modes disable shared slots even if socket env is present.
+  assert.equal(activeSlotSocket({ ...shared, MEMVANE_TEST_PART: '5/5' }), null);
+  assert.equal(moduleConcurrency({ ...shared, MEMVANE_TEST_PART: '5/5' }, []), 1);
+  assert.equal(activeSlotSocket({ ...shared, QMD_DEVELOPMENT_GUARD_NONCE: 'nonce' }), null);
+  assert.equal(moduleConcurrency({ ...shared, QMD_DEVELOPMENT_GUARD_NONCE: 'nonce' }, []), 1);
+  assert.equal(activeSlotSocket({ ...shared, QMD_REAL_MODEL_TESTS: '1' }), null);
+  assert.equal(moduleConcurrency({ ...shared, QMD_REAL_MODEL_TESTS: '1' }, []), 1);
+});
+
+test('shared module slot broker bounds cross-runner concurrency, claims idle slots, and reclaims on cancel, timeout and SIGKILL', async () => {
+  const fixture = fixtureHome('mvs');
+  const sockPath = join(fixture.home, 'slots.sock');
+  const broker = await startModuleSlotBroker(2, sockPath);
+  try {
+    const root = join(fixture.home, 'tree');
+    const barrier = join(fixture.home, 'barrier');
+    mkdirSync(barrier, { recursive: true });
+    const runnerUrl = pathToFileURL(join(ROOT, 'tests', 'support', 'runner.mjs')).href;
+    for (const dom of ['doma', 'domb']) {
+      const tier = join(root, 'memvane', dom, 'tests', 'unit');
+      mkdirSync(tier, { recursive: true });
+      for (const dir of ['memvane', `memvane/${dom}`, `memvane/${dom}/tests`, `memvane/${dom}/tests/unit`]) {
+        writeFileSync(join(root, dir, '__init__.py'), '');
+      }
+      writeFileSync(join(root, 'memvane', dom, 'tests', 'run.test.mjs'), [
+        `import { runDomain } from ${JSON.stringify(runnerUrl)};`,
+        `runDomain({ domain: ${JSON.stringify(dom)}, tiers: ['unit'], root: ${JSON.stringify(root)} });`,
+        '',
+      ].join('\n'));
+    }
+    // Domain A runs one quick module; Domain B runs two modules that must overlap after A finishes.
+    writeFileSync(join(root, 'memvane', 'doma', 'tests', 'unit', 'test_a1.py'), [
+      'import pathlib, unittest',
+      `BARRIER = pathlib.Path(${JSON.stringify(barrier)})`,
+      'class T(unittest.TestCase):',
+      '    def test_quick(self):',
+      "        (BARRIER / 'a1.done').write_text('ok')",
+      '',
+    ].join('\n'));
+    const peerB = (mine, other) => [
+      'import pathlib, select, time, unittest',
+      `BARRIER = pathlib.Path(${JSON.stringify(barrier)})`,
+      'class T(unittest.TestCase):',
+      '    def test_overlap(self):',
+      `        (BARRIER / '${mine}.ready').write_text('ok')`,
+      '        deadline = time.monotonic() + 10.0',
+      `        while not (BARRIER / '${other}.ready').exists() and time.monotonic() < deadline:`,
+      '            select.select([], [], [], 0.02)',
+      `        self.assertTrue((BARRIER / '${other}.ready').exists(), 'long domain did not claim idle slot')`,
+      '',
+    ].join('\n');
+    writeFileSync(join(root, 'memvane', 'domb', 'tests', 'unit', 'test_b1.py'), peerB('b1', 'b2'));
+    writeFileSync(join(root, 'memvane', 'domb', 'tests', 'unit', 'test_b2.py'), peerB('b2', 'b1'));
+
+    const runnerA = join(root, 'memvane', 'doma', 'tests', 'run.test.mjs');
+    const runnerB = join(root, 'memvane', 'domb', 'tests', 'run.test.mjs');
+    const child = spawn('node', ['--test', '--test-concurrency=2', runnerA, runnerB], {
+      cwd: root,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: fixtureEnv(fixture, {
+        MEMVANE_TEST_CONCURRENCY_APPLIED: '2',
+        MEMVANE_MODULE_CONCURRENCY: '2',
+        MEMVANE_MODULE_SLOT_SOCKET: sockPath,
+        MEMVANE_MODULE_SLOT_BUDGET: '2',
+        MEMVANE_TEST_PART: '',
+        QMD_DEVELOPMENT_GUARD_NONCE: '',
+      }),
+    });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (chunk) => { out += chunk; });
+    child.stderr.on('data', (chunk) => { err += chunk; });
+    const status = await new Promise((done, fail) => {
+      child.once('error', fail);
+      child.once('close', (code) => done(code));
+    });
+    assert.equal(status, 0, `${out}\n${err}`);
+    assert.match(err, /shared slots/);
+    const afterRun = broker.stats();
+    assert.equal(afterRun.active, 0);
+    assert.equal(afterRun.waiting, 0);
+    assert.equal(afterRun.peakActive, 2);
+    assert.equal(afterRun.totalGrants, 3);
+
+    // Abort while waiting for a full broker does not leak waiters or slots.
+    const hold1 = await acquireModuleSlot(sockPath);
+    const hold2 = await acquireModuleSlot(sockPath);
+    const waitAbort = new AbortController();
+    const pendingWait = acquireModuleSlot(sockPath, { signal: waitAbort.signal });
+    await waitUntilAsync(() => broker.stats().waiting === 1, { timeoutMs: 5000 });
+    waitAbort.abort();
+    await assert.rejects(() => pendingWait, /aborted/);
+    await waitUntilAsync(() => broker.stats().waiting === 0, { timeoutMs: 5000 });
+    hold1.release();
+    hold2.release();
+    await waitUntilAsync(() => broker.stats().active === 0, { timeoutMs: 5000 });
+
+    // Timeout and abort inside runModule both release their shared slot.
+    const hangFile = 'memvane/doma/tests/unit/test_hang_slot.py';
+    writeFileSync(join(root, hangFile), [
+      'import select, unittest',
+      'class T(unittest.TestCase):',
+      '    def test_hang(self):',
+      '        select.select([], [], [], 30)',
+      '',
+    ].join('\n'));
+    await assert.rejects(
+      () => runModule(hangFile, { root, timeoutMs: 500, label: 'slot timeout', slotSocketPath: sockPath }),
+      /slot timeout ran past its/,
+    );
+    await waitUntilAsync(() => broker.stats().active === 0, { timeoutMs: 5000 });
+
+    const runAbort = new AbortController();
+    const running = runModule(hangFile, {
+      root, timeoutMs: 60000, label: 'slot abort', signal: runAbort.signal, slotSocketPath: sockPath,
+    });
+    await waitUntilAsync(() => broker.stats().active === 1, { timeoutMs: 5000 });
+    runAbort.abort();
+    await assert.rejects(() => running, /slot abort aborted/);
+    await waitUntilAsync(() => broker.stats().active === 0, { timeoutMs: 5000 });
+
+    // SIGKILL of a process holding a slot releases it via kernel EOF to a waiting acquirer.
+    const holder = spawn('node', ['-e',
+      `import('node:net').then(({ createConnection }) => {`
+      + `const s = createConnection(${JSON.stringify(sockPath)});`
+      + `s.on('data', (d) => { if (String(d).includes('GRANT')) process.stdout.write('HELD\\n'); });`
+      + `});`,
+    ], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let heldOut = '';
+    holder.stdout.on('data', (chunk) => { heldOut += chunk; });
+    await waitUntilAsync(() => heldOut.includes('HELD'), { timeoutMs: 5000 });
+    const other = await acquireModuleSlot(sockPath);
+    const waitingAfterKill = acquireModuleSlot(sockPath);
+    await waitUntilAsync(() => broker.stats().active === 2 && broker.stats().waiting === 1, { timeoutMs: 5000 });
+    holder.kill('SIGKILL');
+    const reclaimed = await waitingAfterKill;
+    reclaimed.release();
+    other.release();
+    await waitUntilAsync(() => broker.stats().active === 0, { timeoutMs: 5000 });
+  } finally {
+    await broker.close();
+    removeTemp(fixture.home);
+  }
 });
 
 test('async runModule and runDomain run concurrently with isolated HOMEs, timeout and leftover cleanup', async () => {

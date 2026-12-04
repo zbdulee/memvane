@@ -535,24 +535,34 @@ class GuardChecks(unittest.TestCase):
         for raw,expected in ((None,1),('',1),('0',1),('-1',1),('abc',1),('2.5',1),
                              ('1',1),('2',2),('3',3),('9',3)):
             self.assertEqual(guard.parse_module_concurrency(raw),expected)
+        # (pressure, overrides, req_file, req_mod, exp_file, exp_mod, exp_slot_budget, exclusive, kind)
         cases=[
-            ('normal',{'available_percent':70,'load_per_cpu':0.0},1,'3',1,3,True,'test'),
-            ('normal',{'available_percent':70,'load_per_cpu':0.0},1,'2',1,2,True,'test'),
-            ('normal',{'available_percent':70,'load_per_cpu':0.0},1,None,1,1,True,'test'),
-            ('normal',{'available_percent':70,'load_per_cpu':0.0},2,'3',2,1,True,'test'),
-            ('normal',{'available_percent':70,'load_per_cpu':0.0},3,'3',3,1,True,'test'),
-            ('warning',{'available_percent':25,'load_per_cpu':2.0},1,'3',1,2,True,'test'),
-            ('warning',{'available_percent':25,'load_per_cpu':2.0},3,'3',2,1,True,'test'),
-            ('warning',{'available_percent':35,'load_per_cpu':0.75},1,'3',1,3,True,'test'),
-            ('warning',{'available_percent':40,'load_per_cpu':0.80},1,'3',1,1,True,'test'),
-            ('critical',{'available_percent':80,'load_per_cpu':0.0},1,'3',1,1,True,'test'),
-            ('normal',{'available_percent':19.9,'load_per_cpu':0.0},1,'3',1,1,True,'test'),
-            ('normal',{'available_percent':70,'load_per_cpu':0.0},1,'3',1,1,False,'test'),
-            ('normal',{'available_percent':70,'load_per_cpu':0.0},1,'3',1,1,True,'model-test'),
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},1,'3',1,3,None,True,'test'),
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},1,'2',1,2,None,True,'test'),
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},1,None,1,1,None,True,'test'),
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},2,'3',2,3,3,True,'test'),
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},3,'3',3,3,3,True,'test'),
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},3,'1',3,1,None,True,'test'),
+            ('warning',{'available_percent':25,'load_per_cpu':2.0},1,'3',1,2,None,True,'test'),
+            ('warning',{'available_percent':25,'load_per_cpu':2.0},3,'3',2,2,2,True,'test'),
+            ('warning',{'available_percent':35,'load_per_cpu':0.75},1,'3',1,3,None,True,'test'),
+            ('warning',{'available_percent':35,'load_per_cpu':0.75},3,'3',3,3,3,True,'test'),
+            ('warning',{'available_percent':40,'load_per_cpu':0.80},1,'3',1,1,None,True,'test'),
+            ('warning',{'available_percent':40,'load_per_cpu':0.80},3,'3',1,1,None,True,'test'),
+            ('critical',{'available_percent':80,'load_per_cpu':0.0},1,'3',1,1,None,True,'test'),
+            ('critical',{'available_percent':80,'load_per_cpu':0.0},3,'3',1,1,None,True,'test'),
+            ('normal',{'available_percent':19.9,'load_per_cpu':0.0},1,'3',1,1,None,True,'test'),
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},1,'3',1,1,None,False,'test'),
+            ('normal',{'available_percent':70,'load_per_cpu':0.0},1,'3',1,1,None,True,'model-test'),
         ]
-        for pressure,overrides,req_file,req_mod,exp_file,exp_mod,exclusive,kind in cases:
+        for pressure,overrides,req_file,req_mod,exp_file,exp_mod,exp_slot,exclusive,kind in cases:
             command=['node','--test',f'--test-concurrency={req_file}','one.test.mjs']
-            env_overrides={} if req_mod is None else {'MEMVANE_MODULE_CONCURRENCY':req_mod}
+            # Inherited stale slot env must always be stripped unless this run starts a broker.
+            env_overrides={
+                guard.MODULE_SLOT_SOCKET_ENV:'/tmp/stale-slot.sock',
+                guard.MODULE_SLOT_BUDGET_ENV:'9',
+            }
+            if req_mod is not None:env_overrides['MEMVANE_MODULE_CONCURRENCY']=req_mod
             with self.subTest(pressure=pressure,overrides=overrides,req_file=req_file,
                               req_mod=req_mod,exclusive=exclusive,kind=kind), \
                  tempfile.TemporaryDirectory() as folder:
@@ -562,9 +572,70 @@ class GuardChecks(unittest.TestCase):
                 env=launch.call_args.kwargs['env']
                 self.assertEqual(env['MEMVANE_TEST_CONCURRENCY_APPLIED'],str(exp_file))
                 self.assertEqual(env['MEMVANE_MODULE_CONCURRENCY'],str(exp_mod))
-                self.assertLessEqual(exp_file*exp_mod,3)
-                self.assertEqual((state['testConcurrency'],state['moduleConcurrency']),
-                                 (exp_file,exp_mod))
+                self.assertEqual((state['testConcurrency'],state['moduleConcurrency'],
+                                  state['moduleSlotBudget']),
+                                 (exp_file,exp_mod,exp_slot))
+                if exp_slot is None:
+                    self.assertNotIn(guard.MODULE_SLOT_SOCKET_ENV,env)
+                    self.assertNotIn(guard.MODULE_SLOT_BUDGET_ENV,env)
+                    self.assertLessEqual(exp_file*exp_mod,3)
+                else:
+                    self.assertEqual(env[guard.MODULE_SLOT_BUDGET_ENV],str(exp_slot))
+                    self.assertNotEqual(env[guard.MODULE_SLOT_SOCKET_ENV],'/tmp/stale-slot.sock')
+                    self.assertFalse(Path(env[guard.MODULE_SLOT_SOCKET_ENV]).exists(),
+                                     'broker socket must be removed when run_job exits')
+        # If broker creation fails, guard falls back to static file * module <= budget.
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.object(guard,'ModuleSlotBroker',side_effect=OSError('no unix socket')):
+            code,launch,state=self._full(
+                folder,'normal',['node','--test','--test-concurrency=3','one.test.mjs'],
+                exclusive=True,kind='test',
+                sample_overrides={'available_percent':70,'load_per_cpu':0.0},
+                env_overrides={'MEMVANE_MODULE_CONCURRENCY':'3'})
+            self.assertEqual(code,0)
+            env=launch.call_args.kwargs['env']
+            self.assertEqual((env['MEMVANE_TEST_CONCURRENCY_APPLIED'],env['MEMVANE_MODULE_CONCURRENCY']),('3','1'))
+            self.assertNotIn(guard.MODULE_SLOT_SOCKET_ENV,env)
+            self.assertIsNone(state['moduleSlotBudget'])
+
+    def test_module_slot_broker_bounds_concurrency_and_reclaims_disconnected_slots(self):
+        import selectors,socket
+        with tempfile.TemporaryDirectory(prefix='mvb-',dir='/tmp') as base:
+            broker=guard.ModuleSlotBroker(2,base_dir=base)
+            sock_path=broker.socket_path
+            clients=[]
+            try:
+                def connect():
+                    c=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+                    c.settimeout(10)
+                    c.connect(sock_path)
+                    clients.append(c)
+                    return c
+                c1=connect();c2=connect();c3=connect();c4=connect()
+                self.assertEqual(c1.recv(16),b'GRANT\n')
+                self.assertEqual(c2.recv(16),b'GRANT\n')
+                # Third and fourth clients wait while 2 slots are held.
+                sel=selectors.DefaultSelector()
+                sel.register(c3,selectors.EVENT_READ)
+                sel.register(c4,selectors.EVENT_READ)
+                try:
+                    self.assertEqual(sel.select(0),[])
+                finally:
+                    sel.close()
+                self.assertEqual(broker.peak_active,2)
+                # Cancel waiting c4 before grant, then release c1 -> c3 gets granted immediately.
+                c4.close()
+                c1.close()
+                self.assertEqual(c3.recv(16),b'GRANT\n')
+                self.assertEqual(broker.peak_active,2)
+                self.assertEqual(broker.total_grants,3)
+                c2.close();c3.close()
+            finally:
+                for c in clients:
+                    try:c.close()
+                    except OSError:pass
+                broker.close()
+            self.assertFalse(Path(sock_path).exists())
 
     def test_a_model_test_stays_one_file_at_a_time_even_when_exclusive(self):
         for form in (['--test-concurrency=3'],['--test-concurrency','2']):

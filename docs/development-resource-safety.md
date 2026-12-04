@@ -45,15 +45,20 @@ the run:
 
 Domain Python runners (`tests/support/runner.mjs`) run each module with async
 `spawn` and `describe` concurrency controlled by `MEMVANE_MODULE_CONCURRENCY`
-(default `1`, max `3`). The guard exports `MEMVANE_TEST_CONCURRENCY_APPLIED`
-and caps `MEMVANE_MODULE_CONCURRENCY` to
-`floor(budget / applied_file_concurrency)`, and `runner.mjs` also enforces
-`applied_file * module <= 3` plus serial execution for part 5 and model tests,
-so nested module parallelism never exceeds the budget or offsets resource-driven
-reductions, shared focused slot limits, part 5 serialization or model-test
-serialization. The run state records `testConcurrencyRequested`,
-`testConcurrency`, `moduleConcurrencyRequested`, `moduleConcurrency` and
-`pressure`.
+(default `1`, max `3`; parts 1 to 4 default to the requested file concurrency so
+default runs request `3` while CI `MEMVANE_TEST_CONCURRENCY=1` stays `1`). For
+exclusive `--kind test` runs where `applied_file * requested_module > budget`
+and `budget > 1`, the guard hosts an in-process private `AF_UNIX` shared slot
+broker (`MEMVANE_MODULE_SLOT_SOCKET`, `MEMVANE_MODULE_SLOT_BUDGET`): every module
+acquires one of the `budget` (at most `3`) global slots before spawning
+`python3` and releases it on exit, timeout, cancellation or kernel EOF after
+`SIGKILL`, allowing a remaining long domain runner to claim idle slots without
+ever exceeding `budget` across all files. Without a broker (direct invocation or
+fallback), `runner.mjs` enforces the static `applied_file * module <= 3` cap.
+Part 5, shared focused runs, calibration envelopes and model tests never enable
+shared slots and stay serial (`1 x 1`). The run state records
+`testConcurrencyRequested`, `testConcurrency`, `moduleConcurrencyRequested`,
+`moduleConcurrency`, `moduleSlotBudget` and `pressure`.
 
 CI asks for one (`MEMVANE_TEST_CONCURRENCY=1`, default
 `MEMVANE_MODULE_CONCURRENCY=1`) and splits the suite by shard.

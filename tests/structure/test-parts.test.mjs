@@ -86,10 +86,22 @@ test('npm test and CI run the same parts', () => {
 
 test('part 1..4 pass requested concurrency while part 5 stays serial for files and modules', () => {
   const runners = runnerFiles(ROOT);
-  const p1Default = partRunConfig({ index: 1, count: PARTS }, {}, ROOT);
+  const p1Default = partRunConfig({ index: 1, count: PARTS }, {
+    MEMVANE_MODULE_SLOT_SOCKET: '/tmp/stale.sock',
+    MEMVANE_MODULE_SLOT_BUDGET: '3',
+  }, ROOT);
   assert.deepEqual(p1Default.files, runners);
   assert.equal(p1Default.concurrency, '3');
+  assert.equal(p1Default.env.MEMVANE_MODULE_CONCURRENCY, '3');
+  assert.equal(p1Default.env.MEMVANE_MODULE_SLOT_SOCKET, undefined);
+  assert.equal(p1Default.env.MEMVANE_MODULE_SLOT_BUDGET, undefined);
   assert.equal(p1Default.env.MEMVANE_TEST_PART, `1/${PARTS}`);
+
+  const p1CiSerial = partRunConfig({ index: 1, count: PARTS }, {
+    MEMVANE_TEST_CONCURRENCY: '1',
+  }, ROOT);
+  assert.equal(p1CiSerial.concurrency, '1');
+  assert.equal(p1CiSerial.env.MEMVANE_MODULE_CONCURRENCY, '1');
 
   const p2Custom = partRunConfig({ index: 2, count: PARTS }, {
     MEMVANE_TEST_CONCURRENCY: '1',
@@ -101,10 +113,14 @@ test('part 1..4 pass requested concurrency while part 5 stays serial for files a
   const p5 = partRunConfig({ index: PARTS, count: PARTS }, {
     MEMVANE_TEST_CONCURRENCY: '3',
     MEMVANE_MODULE_CONCURRENCY: '3',
+    MEMVANE_MODULE_SLOT_SOCKET: '/tmp/stale.sock',
+    MEMVANE_MODULE_SLOT_BUDGET: '3',
   }, ROOT);
   assert.deepEqual(p5.files, []);
   assert.equal(p5.concurrency, '1');
   assert.equal(p5.env.MEMVANE_TEST_CONCURRENCY, '1');
   assert.equal(p5.env.MEMVANE_MODULE_CONCURRENCY, '1');
+  assert.equal(p5.env.MEMVANE_MODULE_SLOT_SOCKET, undefined);
+  assert.equal(p5.env.MEMVANE_MODULE_SLOT_BUDGET, undefined);
   assert.equal(p5.env.MEMVANE_TEST_PART, `${PARTS}/${PARTS}`);
 });

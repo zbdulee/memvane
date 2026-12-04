@@ -28,9 +28,13 @@ export function partRunConfig(part, env = process.env, root = ROOT) {
     QMD_REAL_MODEL_TESTS: '',
     MEMVANE_TEST_PART: `${part.index}/${part.count}`,
   };
+  delete childEnv.MEMVANE_MODULE_SLOT_SOCKET;
+  delete childEnv.MEMVANE_MODULE_SLOT_BUDGET;
   if (isLast) {
     childEnv.MEMVANE_TEST_CONCURRENCY = '1';
     childEnv.MEMVANE_MODULE_CONCURRENCY = '1';
+  } else if (!childEnv.MEMVANE_MODULE_CONCURRENCY) {
+    childEnv.MEMVANE_MODULE_CONCURRENCY = concurrency;
   }
   return { files, concurrency, env: childEnv };
 }

@@ -19,16 +19,21 @@
 // module appends one JSON line {module, status, seconds, commit, scale} to that file.
 // With MEMVANE_TEST_PART=<k>/<n> only the modules of that part run (parts.mjs).
 // With MEMVANE_MODULE_CONCURRENCY (default 1, max 3) a domain runner runs up to
-// that many Python modules concurrently within its describe block, bounded so
-// applied file concurrency * module concurrency <= 3 and kept serial for model
-// tests, shared focused runs, resource-reduced runs and the last part (part 5).
+// that many Python modules concurrently within its describe block. When the
+// guard provides a shared slot broker (MEMVANE_MODULE_SLOT_SOCKET /
+// MEMVANE_MODULE_SLOT_BUDGET), every module acquires one of the budget slots
+// (<= 3) across all runner files so a long domain runner can claim idle slots
+// without exceeding the total budget; without a broker, applied file * module
+// stays <= 3. Model tests, shared focused runs, resource-reduced runs and the
+// last part (part 5) stay serial.
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, readdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { createConnection, createServer } from 'node:net';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parsePart, partFilter } from './parts.mjs';
+import { DEFAULT_SECONDS, parsePart, partFilter } from './parts.mjs';
 import { fixtureEnv, fixtureHome, removeTemp } from './temp.mjs';
 import { timeScale } from './timing.mjs';
 
@@ -83,6 +88,8 @@ export const MAX_MODULE_CONCURRENCY = 3;
 export const MAX_TOTAL_CONCURRENCY = 3;
 export const MODULE_CONCURRENCY_ENV = 'MEMVANE_MODULE_CONCURRENCY';
 export const APPLIED_FILE_CONCURRENCY_ENV = 'MEMVANE_TEST_CONCURRENCY_APPLIED';
+export const MODULE_SLOT_SOCKET_ENV = 'MEMVANE_MODULE_SLOT_SOCKET';
+export const MODULE_SLOT_BUDGET_ENV = 'MEMVANE_MODULE_SLOT_BUDGET';
 
 const STDERR_TAIL_LIMIT = 65536;
 const TIMEOUT_KILL_GRACE_MS = 2000;
@@ -120,21 +127,174 @@ export function appliedFileConcurrency(env = process.env, execArgv = process.exe
   return parsePositiveInt(env?.MEMVANE_TEST_CONCURRENCY) ?? 1;
 }
 
-/** Effective Python module concurrency for one runner file: default 1, max 3, kept within file * module <= 3. */
+function isSerialOnlyEnv(env) {
+  if (env?.QMD_DEVELOPMENT_GUARD_NONCE
+      || (env?.QMD_REAL_MODEL_TESTS && String(env.QMD_REAL_MODEL_TESTS).trim() !== '')) {
+    return true;
+  }
+  const part = parsePart(env?.MEMVANE_TEST_PART);
+  return Boolean(part && part.index === part.count);
+}
+
+/** Shared slot broker socket path when enabled and allowed, else null. */
+export function activeSlotSocket(env = process.env) {
+  if (isSerialOnlyEnv(env)) return null;
+  const raw = env?.[MODULE_SLOT_SOCKET_ENV];
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const budget = parsePositiveInt(env?.[MODULE_SLOT_BUDGET_ENV]);
+  return budget === null ? null : raw.trim();
+}
+
+/** Effective Python module concurrency for one runner file: default 1, max 3. */
 export function moduleConcurrency(env = process.env, execArgv = process.execArgv) {
   const parsed = parsePositiveInt(env?.[MODULE_CONCURRENCY_ENV]);
   const requested = parsed === null ? 1 : Math.min(MAX_MODULE_CONCURRENCY, parsed);
   if (requested <= 1) return 1;
   // Real model tests and the last full-suite part (part 5) always stay serial.
-  if (env?.QMD_DEVELOPMENT_GUARD_NONCE
-      || (env?.QMD_REAL_MODEL_TESTS && String(env.QMD_REAL_MODEL_TESTS).trim() !== '')) {
-    return 1;
+  if (isSerialOnlyEnv(env)) return 1;
+  if (activeSlotSocket(env) !== null) {
+    const budget = Math.min(MAX_TOTAL_CONCURRENCY, parsePositiveInt(env?.[MODULE_SLOT_BUDGET_ENV]));
+    return Math.min(requested, budget);
   }
-  const part = parsePart(env?.MEMVANE_TEST_PART);
-  if (part && part.index === part.count) return 1;
   const files = appliedFileConcurrency(env, execArgv);
   const limit = Math.max(1, Math.floor(MAX_TOTAL_CONCURRENCY / files));
   return Math.min(requested, limit);
+}
+
+const ACTIVE_SLOTS = new Set();
+
+function releaseAllSlots() {
+  for (const sock of ACTIVE_SLOTS) {
+    try { sock.destroy(); } catch { /* already closed */ }
+  }
+  ACTIVE_SLOTS.clear();
+}
+
+process.once('exit', releaseAllSlots);
+
+/** Acquire one slot from the shared module-slot broker; resolves to `{ release }`. */
+export function acquireModuleSlot(socketPath, { signal } = {}) {
+  return new Promise((resolveSlot, rejectSlot) => {
+    if (signal?.aborted) {
+      rejectSlot(new Error('module slot acquisition aborted'));
+      return;
+    }
+    let settled = false;
+    let granted = false;
+    let buffer = '';
+    const socket = createConnection(socketPath);
+    socket.setEncoding('utf8');
+    ACTIVE_SLOTS.add(socket);
+
+    const release = () => {
+      ACTIVE_SLOTS.delete(socket);
+      if (!socket.destroyed) socket.destroy();
+    };
+
+    const cleanupListeners = () => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
+      release();
+      rejectSlot(new Error('module slot acquisition aborted'));
+    };
+
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+    socket.on('data', (chunk) => {
+      if (granted) return;
+      buffer += chunk;
+      if (buffer.includes('GRANT\n')) {
+        granted = true;
+        settled = true;
+        cleanupListeners();
+        resolveSlot({ release });
+      }
+    });
+
+    socket.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
+      release();
+      rejectSlot(err);
+    });
+
+    socket.once('close', () => {
+      ACTIVE_SLOTS.delete(socket);
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
+      rejectSlot(new Error('module slot broker closed before granting a slot'));
+    });
+  });
+}
+
+/** In-process AF_UNIX module-slot broker matching development_guard.py (for synthetic tests). */
+export function startModuleSlotBroker(budget, socketPath) {
+  const limit = Math.max(1, Math.min(MAX_TOTAL_CONCURRENCY, Number(budget) || 1));
+  const holders = new Set();
+  const waiters = [];
+  let peakActive = 0;
+  let totalGrants = 0;
+
+  const grantWaiting = () => {
+    while (holders.size < limit && waiters.length > 0) {
+      const conn = waiters.shift();
+      if (conn.destroyed) continue;
+      holders.add(conn);
+      totalGrants += 1;
+      if (holders.size > peakActive) peakActive = holders.size;
+      try {
+        conn.write('GRANT\n');
+      } catch {
+        holders.delete(conn);
+        conn.destroy();
+      }
+    }
+  };
+
+  const server = createServer((conn) => {
+    const drop = () => {
+      holders.delete(conn);
+      const idx = waiters.indexOf(conn);
+      if (idx >= 0) waiters.splice(idx, 1);
+      grantWaiting();
+    };
+    conn.once('close', drop);
+    conn.once('error', () => {
+      if (!conn.destroyed) conn.destroy();
+    });
+    waiters.push(conn);
+    grantWaiting();
+  });
+
+  return new Promise((resolveBroker, rejectBroker) => {
+    server.once('error', rejectBroker);
+    server.listen(socketPath, () => {
+      try { chmodSync(socketPath, 0o600); } catch { /* ignore */ }
+      resolveBroker({
+        socketPath,
+        budget: limit,
+        stats: () => ({ active: holders.size, waiting: waiters.length, peakActive, totalGrants }),
+        close: () => new Promise((done) => {
+          for (const conn of [...holders, ...waiters]) {
+            try { conn.destroy(); } catch { /* ignore */ }
+          }
+          holders.clear();
+          waiters.length = 0;
+          server.close(() => {
+            try { rmSync(socketPath, { force: true }); } catch { /* ignore */ }
+            done();
+          });
+        }),
+      });
+    });
+  });
 }
 
 /** Timeout in ms of a module whose recorded duration is `seconds` (undefined: not recorded). */
@@ -201,10 +361,11 @@ function record(module, status, seconds) {
   } catch { /* a result record never fails a test */ }
 }
 
-function spawnModule(file, { root, timeoutMs, env }) {
+function spawnModule(file, { root, timeoutMs, env, signal }) {
   return new Promise((resolveRun) => {
     let stderr = '';
     let timedOut = false;
+    let aborted = false;
     let settled = false;
     let exited = false;
     let exitStatus = null;
@@ -213,20 +374,36 @@ function spawnModule(file, { root, timeoutMs, env }) {
     let killTimer = null;
     let drainTimer = null;
 
-    const finish = (result) => {
-      if (settled) return;
-      settled = true;
-      if (timeoutTimer) clearTimeout(timeoutTimer);
-      if (killTimer) clearTimeout(killTimer);
-      if (drainTimer) clearTimeout(drainTimer);
-      resolveRun(result);
-    };
-
     const child = spawn('python3', ['-B', '-m', 'unittest', moduleName(file), '-v'], {
       cwd: root,
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+
+    const stopChild = () => {
+      try { child.kill('SIGTERM'); } catch { /* already gone */ }
+      if (!killTimer) {
+        killTimer = setTimeout(() => {
+          try { child.kill('SIGKILL'); } catch { /* already gone */ }
+        }, TIMEOUT_KILL_GRACE_MS);
+        killTimer.unref?.();
+      }
+    };
+
+    const onAbort = () => {
+      aborted = true;
+      stopChild();
+    };
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (signal) signal.removeEventListener('abort', onAbort);
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (killTimer) clearTimeout(killTimer);
+      if (drainTimer) clearTimeout(drainTimer);
+      resolveRun(result);
+    };
 
     // Drain stdout so a noisy test never blocks on a full pipe buffer.
     child.stdout?.resume();
@@ -236,59 +413,67 @@ function spawnModule(file, { root, timeoutMs, env }) {
       if (stderr.length > STDERR_TAIL_LIMIT) stderr = stderr.slice(-STDERR_TAIL_LIMIT);
     });
 
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+
     if (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0) {
       timeoutTimer = setTimeout(() => {
         timedOut = true;
-        try { child.kill('SIGTERM'); } catch { /* already gone */ }
-        killTimer = setTimeout(() => {
-          try { child.kill('SIGKILL'); } catch { /* already gone */ }
-        }, TIMEOUT_KILL_GRACE_MS);
-        killTimer.unref?.();
+        stopChild();
       }, timeoutMs);
     }
 
     child.once('error', (error) => {
-      finish({ status: null, signal: null, error, stderr, timedOut });
+      finish({ status: null, signal: null, error, stderr, timedOut, aborted });
     });
 
-    child.once('exit', (code, signal) => {
+    child.once('exit', (code, sig) => {
       exited = true;
       exitStatus = code;
-      exitSignal = signal;
+      exitSignal = sig;
       // If a leaked descendant keeps stdio open after python3 exits, stop waiting
       // for pipe EOF so leftoverProcesses() can detect and SIGKILL it promptly.
       drainTimer = setTimeout(() => {
         child.stdout?.destroy();
         child.stderr?.destroy();
-        finish({ status: exitStatus, signal: exitSignal, error: null, stderr, timedOut });
+        finish({ status: exitStatus, signal: exitSignal, error: null, stderr, timedOut, aborted });
       }, EXIT_DRAIN_GRACE_MS);
       drainTimer.unref?.();
     });
 
-    child.once('close', (code, signal) => {
+    child.once('close', (code, sig) => {
       finish({
         status: exited ? exitStatus : code,
-        signal: exited ? exitSignal : signal,
+        signal: exited ? exitSignal : sig,
         error: null,
         stderr,
         timedOut,
+        aborted,
       });
     });
   });
 }
 
 /** Run one module in a fixture HOME; rejects with an assertion error naming what failed. */
-export async function runModule(file, { root = ROOT, timeoutMs, label = file } = {}) {
-  const fixture = fixtureHome('mvd');
-  const started = process.hrtime.bigint();
+export async function runModule(file, { root = ROOT, timeoutMs, label = file, signal, slotSocketPath } = {}) {
+  if (signal?.aborted) assert.fail(`${label} aborted before starting`);
+  const slot = slotSocketPath ? await acquireModuleSlot(slotSocketPath, { signal }) : null;
+  let fixture = null;
+  let started = null;
   let status = 'fail';
   try {
-    const r = await spawnModule(file, { root, timeoutMs, env: fixtureEnv(fixture) });
+    if (signal?.aborted) assert.fail(`${label} aborted before spawn`);
+    fixture = fixtureHome('mvd');
+    started = process.hrtime.bigint();
+    const r = await spawnModule(file, { root, timeoutMs, env: fixtureEnv(fixture), signal });
     if (r.stderr) process.stderr.write(r.stderr.slice(-12000));
     const left = leftoverProcesses(fixture.home);
     for (const { pid } of left) {
       try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
     }
+    if (r.aborted) assert.fail(`${label} aborted`);
     if (r.timedOut || (r.error && r.error.code === 'ETIMEDOUT')) {
       // Three times the recorded duration: a module that grew needs a new record.
       assert.fail(`${label} ran past its ${Math.round(timeoutMs / 1000)} s limit `
@@ -303,8 +488,9 @@ export async function runModule(file, { root = ROOT, timeoutMs, label = file } =
     assert.deepEqual(left, [], 'processes left running under the fixture HOME');
     status = 'pass';
   } finally {
-    record(file, status, Number(process.hrtime.bigint() - started) / 1e9);
-    removeTemp(fixture.home);
+    if (started !== null) record(file, status, Number(process.hrtime.bigint() - started) / 1e9);
+    if (fixture !== null) removeTemp(fixture.home);
+    slot?.release();
   }
 }
 
@@ -312,9 +498,15 @@ export function runDomain({ domain, tiers = ['unit', 'integration'], root = ROOT
   const durations = recordedDurations();
   const inPart = partFilter(process.env.MEMVANE_TEST_PART, durations, root);
   const concurrency = moduleConcurrency();
+  const socketPath = activeSlotSocket();
+  const weight = (file) => (typeof durations[file] === 'number' && Number.isFinite(durations[file]) && durations[file] >= 0
+    ? durations[file] : DEFAULT_SECONDS);
   // Once per test file: the scale every wait and timeout of this run is multiplied by.
-  process.stderr.write(`[tests] ${domain}: load scale ${timeScale()}, module concurrency ${concurrency}\n`);
+  process.stderr.write(
+    `[tests] ${domain}: load scale ${timeScale()}, module concurrency ${concurrency}${socketPath ? ' (shared slots)' : ''}\n`,
+  );
   describe(`${domain} python tests`, { concurrency }, () => {
+    const selected = [];
     for (const tier of tiers) {
       const start = join('memvane', domain, 'tests', tier);
       const modules = testModules(join(root, start), root);
@@ -323,9 +515,19 @@ export function runDomain({ domain, tiers = ['unit', 'integration'], root = ROOT
         continue;
       }
       for (const file of modules.filter(inPart)) {
-        const label = `${domain} ${tier} python ${relative(start, file)}`;
-        test(label, () => runModule(file, { root, timeoutMs: moduleTimeoutMs(durations[file], timeScale()), label }));
+        selected.push({ tier, start, file });
       }
+    }
+    selected.sort((a, b) => weight(b.file) - weight(a.file) || (a.file < b.file ? -1 : 1));
+    for (const { tier, start, file } of selected) {
+      const label = `${domain} ${tier} python ${relative(start, file)}`;
+      test(label, (t) => runModule(file, {
+        root,
+        timeoutMs: moduleTimeoutMs(durations[file], timeScale()),
+        label,
+        signal: t.signal,
+        slotSocketPath: socketPath,
+      }));
     }
   });
 }
