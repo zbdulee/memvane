@@ -713,6 +713,26 @@ def _rebase_folder(config, folder):
     return config
 
 
+def _normalize_shared_learning(shared):
+    rerank_target = shared.get('rerankTargetSeconds', 1.0)
+    if (type(rerank_target) not in (int, float)
+            or not math.isfinite(rerank_target)
+            or not .2 <= rerank_target <= 10):
+        rerank_target = 1.0
+    block = {
+        'enabled': shared.get('enabled') is True,
+        'root': shared.get('root') if isinstance(shared.get('root'), str) else None,
+        'trialSelection': shared.get('trialSelection') is True,
+        'rerankTargetSeconds': rerank_target,
+    }
+    if shared.get('profile') == 'qmd-local-learning-profile-v1':
+        block['profile'] = shared['profile']
+        block['autoApply'] = shared.get('autoApply') is True
+    if type(shared.get('globalSelector')) is bool:
+        block['globalSelector'] = shared['globalSelector']
+    return block
+
+
 def _normalize_expanded_config(input_config):
     config = dict(DEFAULT_CONFIG)
     # Missing remains on; explicit bool stays intact; an unreadable value is off.
@@ -734,20 +754,7 @@ def _normalize_expanded_config(input_config):
             config['contextLearning'].pop('stateRoot')
     shared = input_config.get('sharedLearning')
     if isinstance(shared, dict):
-        rerank_target = shared.get('rerankTargetSeconds', 1.0)
-        if (type(rerank_target) not in (int, float)
-                or not math.isfinite(rerank_target)
-                or not .2 <= rerank_target <= 10):
-            rerank_target = 1.0
-        config['sharedLearning'] = {
-            'enabled': shared.get('enabled') is True,
-            'root': shared.get('root') if isinstance(shared.get('root'), str) else None,
-            'trialSelection': shared.get('trialSelection') is True,
-            'rerankTargetSeconds': rerank_target,
-        }
-        if shared.get('profile') == 'qmd-local-learning-profile-v1':
-            config['sharedLearning']['profile'] = shared['profile']
-            config['sharedLearning']['autoApply'] = shared.get('autoApply') is True
+        config['sharedLearning'] = _normalize_shared_learning(shared)
         if (config['sharedLearning']['enabled'] and config['sharedLearning']['trialSelection']
                 and 'contextLearning' in config):
             config['contextLearning']['candidateTopK'] = 15

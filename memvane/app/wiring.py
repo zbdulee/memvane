@@ -73,6 +73,13 @@ def learning(row):
     return step['status'] not in ('running','started') and maintenance_done
 
 
+def global_selector(row):
+    from memvane.learning.api import bind_service_starter, run_automatic_learning
+    from memvane.resident.api import ensure_service
+    bind_service_starter(ensure_service)
+    return run_automatic_learning(row, global_selector=True)
+
+
 def auto(row):
     from memvane.learning.api import bind_service_starter, run_automatic_learning
     from memvane.resident.api import ensure_service
@@ -92,7 +99,8 @@ def stall_event(*args, **kwargs):
     return implementation(*args, **kwargs)
 
 
-HANDLERS={'laya-sync':'laya_sync','laya-compile':'laya_compile','learning':'learning','auto':'auto'}
+HANDLERS={'laya-sync':'laya_sync','laya-compile':'laya_compile','learning':'learning',
+          'global-selector':'global_selector','auto':'auto'}
 
 
 def dispatch(row):

@@ -60,8 +60,8 @@ KINDS=wake_policy.KINDS
 RETRY=wake_policy.RETRY
 MAX_WAKES=wake_policy.MAX_WAKES
 HANDOFF_SECONDS=180
-# Longest delay a handler may put on a wake it re-offers (``offer(delay=)``).
-MAX_OFFER_DELAY=3600
+# Longest delay for re-offered wakes (3 h = 10,800 s for global selector checks).
+MAX_OFFER_DELAY=10800
 # The reason a delayed re-offer leaves on its row; a plain offer runs it now.
 DELAYED_REASON='delayed'
 YIELD_FILE='runtime-worker-yield.json'

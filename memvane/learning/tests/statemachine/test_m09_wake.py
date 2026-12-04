@@ -130,7 +130,8 @@ class WakeTable(FixtureCase):
     def test_the_other_background_kind_keeps_no_cap(self):
         step = policy.settle(10 ** 6, done=False, now=0, kind='auto')
         self.assertEqual((step['ack'], step.get('drop')), (False, None))
-        self.assertEqual(policy.RETRY_CAPS, {'laya-sync': 144, 'laya-compile': 144, 'learning': 288})
+        self.assertEqual(policy.RETRY_CAPS, {'laya-sync': 144, 'laya-compile': 144, 'learning': 288,
+                                             'global-selector': 288})
 
     def test_a_request_while_the_row_runs_survives_its_acknowledgement(self):
         self.build('pending')

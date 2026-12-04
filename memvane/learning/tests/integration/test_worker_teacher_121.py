@@ -99,7 +99,9 @@ class WorkerFixture(TeacherFixture):
         self.weekly = mock.Mock(side_effect=AssertionError('weekly quota read by a default teacher'))
         real_remaining = general_teacher.read_weekly_remaining
         self.remaining = mock.Mock(side_effect=real_remaining)
+        from memvane.learning.context_learning import global_selector
         patches = (
+            (global_selector, 'delegates_training', mock.Mock(return_value=False)),
             (shared, '_policy', mock.Mock(side_effect=lambda root, **k: self.shared_policy)),
             (shared, '_safe_root', mock.Mock(return_value=self.root)),
             (shared, '_case_active', mock.Mock(return_value=True)),

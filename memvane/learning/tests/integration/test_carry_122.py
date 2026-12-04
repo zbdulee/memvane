@@ -63,7 +63,9 @@ class CarryFixture(RenewalFixture):
                  'memory_pressure': {'level': 'normal', 'system_free_percent': 70}}
         report = mock.Mock(side_effect=lambda *a, **k: dict(ready, observed_at_mono=time.monotonic()))
         record = lambda project, event, **f: self.recorded.append(dict(f, event=event))
+        from memvane.learning.context_learning import global_selector
         for target, name, value in (
+                (global_selector, 'delegates_training', mock.Mock(return_value=False)),
                 (shared, 'resource_report', report),
                 (general_teacher, 'resource_report', report),
                 (shared, '_case_active', mock.Mock(return_value=True)),

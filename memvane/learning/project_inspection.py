@@ -139,7 +139,13 @@ def _scores(db, project, root, gold, tables):
     return prequential.score(rows, spans, baseline=len(rows) > prequential.BASELINE_MIN_GOLD)
 
 
-def _pointers(root):
+def _global_pointer_fields(global_info, project_active):
+    global_active = global_info.get('active') if isinstance(global_info, dict) else None
+    return {'global': global_active,
+            'effective': global_active if global_active is not None else project_active}
+
+
+def _pointers(root, *, global_info=None):
     from memvane.learning.context_learning import candidate_apply
     active = _private(root / ACTIVE_POINTER)
     journal = _private(root / candidate_apply.JOURNAL)
@@ -148,10 +154,12 @@ def _pointers(root):
         new = journal.get('new_pointer') if isinstance(journal.get('new_pointer'), dict) else {}
         pending = {'phase': journal.get('phase'), 'cycle_id': journal.get('cycle_id'),
                    **{key: new.get(key) for key in POINTER_KEYS if key in new}}
-    return {'active': ({key: active.get(key) for key in POINTER_KEYS if key in active}
-                       if isinstance(active, dict) else None),
+    project_active = ({key: active.get(key) for key in POINTER_KEYS if key in active}
+                      if isinstance(active, dict) else None)
+    return {'active': project_active,
             'pending': pending,
-            'journalPhase': journal.get('phase') if isinstance(journal, dict) else None}
+            'journalPhase': journal.get('phase') if isinstance(journal, dict) else None,
+            **_global_pointer_fields(global_info, project_active)}
 
 
 def _teacher(root):
@@ -214,7 +222,9 @@ def inspect_project(project_root, *, check_invariants=False):
                 _section(result, 'trainingHistory', lambda: project_training_inspection.history(db, root, grant, tables))
     except Exception as exc:  # The file-backed sections below still read.
         result.setdefault('errors', {})['database'] = _code(exc)
-    _section(result, 'pointers', lambda: _pointers(root))
+    from memvane.learning.context_learning.global_selector import inspect_global_selector
+    _section(result, 'globalSelector', inspect_global_selector)
+    _section(result, 'pointers', lambda: _pointers(root, global_info=result.get('globalSelector')))
     _section(result, 'teacher', lambda: _teacher(root))
     if check_invariants:
         from memvane.learning.context_learning import invariants

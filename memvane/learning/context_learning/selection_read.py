@@ -33,6 +33,38 @@ def selector_prepared(config, project_root):
     return local_checkpoint_prepared(config, project_root)
 
 
+def _select_pointer(state, config, project_root):
+    from .candidate_apply import readable
+    from .global_selector import active_for_project
+    from .global_selector_rules import GLOBAL_POINTER_TOKEN
+    if active_for_project(state, config, project_root) is not None:
+        return GLOBAL_POINTER_TOKEN
+    readable(state)
+    return 'active-checkpoint.json'
+
+
+def _choose_with_fallback(choose, state, prompt, rows, *, fingerprint, deadline, pointer,
+                          ensure_service, skip_busy, pair_budget, lane, allow_admit_spawn):
+    from .candidate_apply import readable
+    from .global_selector_rules import GLOBAL_POINTER_TOKEN
+    options = {
+        'corpus_fingerprint': fingerprint, 'deadline': deadline, 'ensure_service': ensure_service,
+        **({'skip_busy': True} if skip_busy else {}),
+        **({'pair_budget': pair_budget} if pair_budget is not None else {}),
+        **({'lane': lane} if lane is not None else {}),
+        **({'allow_admit_spawn': False} if not allow_admit_spawn else {}),
+    }
+    ids, reason, resources = choose(state, prompt, rows, pointer_name=pointer, **options)
+    if ids is None and pointer == GLOBAL_POINTER_TOKEN and reason != 'service_busy':
+        # Global load/artifact failure falls back to the project's intact operational pointer.
+        try:
+            readable(state)
+        except ValueError:
+            return ids, reason, resources
+        return choose(state, prompt, rows, pointer_name='active-checkpoint.json', **options)
+    return ids, reason, resources
+
+
 def select_published(pool, *, prompt, config, project_root,
                      wiki_names, scope_id, deadline=None, ensure_service=None, skip_busy=False,
                      pair_budget=None, lane=None, allow_admit_spawn=True):
@@ -72,10 +104,9 @@ def select_published(pool, *, prompt, config, project_root,
         if isinstance(shared, dict) and shared.get('enabled') is True:
             if shared.get('profile') == 'qmd-local-learning-profile-v1':
                 from .learning_profile import selection_root
-                from .candidate_apply import readable
                 state = selection_root(config, project_root)
                 if state is not None:
-                    readable(state)
+                    pointer = _select_pointer(state, config, project_root)
             elif shared.get('trialSelection') is True:
                 from .shared import _safe_root, _policy, _current_config, trial_eligible
                 state = _safe_root(config, project_root)
@@ -95,12 +126,10 @@ def select_published(pool, *, prompt, config, project_root,
              for row, source in zip(rows, pool)]]))
         if deadline is None:
             deadline = time.monotonic() + min(30., max(.2, float(config.get('queryTimeout', 5))))
-        ids, reason, resources = choose(state, prompt, rows,
-            corpus_fingerprint=fingerprint, deadline=deadline, pointer_name=pointer,
-            ensure_service=ensure_service, **({'skip_busy': True} if skip_busy else {}),
-            **({'pair_budget': pair_budget} if pair_budget is not None else {}),
-            **({'lane': lane} if lane is not None else {}),
-            **({'allow_admit_spawn': False} if not allow_admit_spawn else {}))
+        ids, reason, resources = _choose_with_fallback(
+            choose, state, prompt, rows, fingerprint=fingerprint, deadline=deadline,
+            pointer=pointer, ensure_service=ensure_service, skip_busy=skip_busy,
+            pair_budget=pair_budget, lane=lane, allow_admit_spawn=allow_admit_spawn)
         out['reason'], out['resources'] = reason, resources
         if ids is not None:
             out['final_results'] = selection_port.apply_published_selection(pool, ids)

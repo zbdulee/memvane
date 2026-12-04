@@ -41,7 +41,8 @@ class RetiredKinds(unittest.TestCase):
                                   wall=lambda: wall, sleep=lambda _s: None, max_runs=max_runs)
 
     def test_policy_knows_only_the_served_kinds(self):
-        self.assertEqual(policy.KINDS, {'laya-sync': 2, 'laya-compile': 2, 'learning': 3, 'auto': 3})
+        self.assertEqual(policy.KINDS, {'laya-sync': 2, 'laya-compile': 2, 'learning': 3,
+                                        'global-selector': 3, 'auto': 3})
         for kind, target in (('index', ''), ('update', 'a' * 32), ('cleanup', TARGET)):
             with self.assertRaises(ValueError) as caught:
                 policy.validate_wake(kind, target)
