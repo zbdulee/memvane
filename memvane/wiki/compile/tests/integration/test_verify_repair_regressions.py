@@ -269,7 +269,7 @@ class VerifyRepairRegressions(ReviewReload):
         compile_dir = self.root / '.memvane/compile'
         bound = ({'recallSettings': {'skipPaths': []}}, {})
         self.assertFalse(selected_execution._idle_locked(
-            self.root, compile_dir / 'queue.jsonl', compile_dir / 'verify-queue.jsonl',
+            self.root, compile_dir / 'source-queue.jsonl', compile_dir / 'verify-queue.jsonl',
             bound, include_lifecycle=False))
         # While resolve/stat error persists, verify holds with 0 paid calls and keeps pending_blob.
         fake = self.fake(PASS)
@@ -289,7 +289,7 @@ class VerifyRepairRegressions(ReviewReload):
         self.assertEqual((self.records()[0]['state'], self.records()[0]['reason']), ('done', 'verified'))
         self.assertFalse(product_sync_worker._has_open_wiki_work(self.root))
         self.assertTrue(selected_execution._idle_locked(
-            self.root, compile_dir / 'queue.jsonl', compile_dir / 'verify-queue.jsonl',
+            self.root, compile_dir / 'source-queue.jsonl', compile_dir / 'verify-queue.jsonl',
             bound, include_lifecycle=False))
 
     def test_v1_replace_and_current_verify_survive_resolve_and_stat_errors_vs_true_missing_outside(self):
