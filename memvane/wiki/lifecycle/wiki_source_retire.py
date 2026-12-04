@@ -390,6 +390,7 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
     sync_scheduled = False
     with ExitStack() as after_unlock, cp.card_write_lock(root), workspace_files.mutation_lock(root):
         wiki_selected_laya.recheck(selected)
+        skips = _effective_skip_paths(root, selected)
         scan_deadline = time.monotonic() + SCAN_SECONDS
         deadline = scan_deadline if deadline is None else min(deadline, scan_deadline)
         try:
@@ -407,7 +408,8 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
             return {'state': 'blocked', 'survivors': []}
         try:
             with ledger if ledger is not None else nullcontext():
-                classified = _classify_retirements(root, wiki_root, observed, key, deleted, deadline, ledger)
+                classified = _classify_retirements(root, wiki_root, observed, key, deleted, deadline, ledger,
+                                                   skip_paths=skips)
         except (OSError, RuntimeError, ValueError, sqlite3.Error):
             return {'state': 'blocked', 'survivors': []}
         if isinstance(classified, dict):
@@ -482,7 +484,28 @@ def retire_deleted_source(root: Path, config: dict, selected, collection: str,
     return deadline_hit if expired else {'state': 'retired', 'survivors': []}
 
 
-def _classify_retirements(root, wiki_root, observed, key, deleted, deadline, ledger):
+def _classify_one_card(root, wiki_root, card, normalized, ledger, skip_paths,
+                       retiring, shared_cards, ownership_blockers) -> bool:
+    text = _read_retire_page(card)
+    writable, findings = wiki_card.auto_writable_text(text)
+    if (skip_paths and wiki_card.card_has_excluded_source(text, skip_paths)) or (
+            not writable and 'non_qmd_created_by' in findings):
+        return True
+    if not writable or any(item is None for item in normalized):
+        return False
+    if not pipeline.card_image_matches(
+            root, card, text, store=ledger, retirement_wiki_root=wiki_root, require_read=True):
+        ownership_blockers.append((card, 'card_image_unproved'))
+    if len(normalized) > 1:
+        shared_cards.append((card, text, normalized))
+    else:
+        retiring.append((card, text))
+    return True
+
+
+def _classify_retirements(root, wiki_root, observed, key, deleted, deadline, ledger, *, skip_paths=()):
+    if skip_paths is None:
+        return {'state': 'blocked', 'survivors': []}
     retiring, shared_cards, ownership_blockers = [], [], []
     for card, normalized in observed:
         if time.monotonic() >= deadline:
@@ -490,23 +513,11 @@ def _classify_retirements(root, wiki_root, observed, key, deleted, deadline, led
         # A source may have several historical card revisions. The deleted
         # path, not only the last observed revision, is retired once absence
         # is rechecked under this mutation lock.
-        if not any(item is not None and key(item) == deleted
-                   for item in normalized):
+        if not any(item is not None and key(item) == deleted for item in normalized):
             continue
-        text = _read_retire_page(card)
-        writable, findings = wiki_card.auto_writable_text(text)
-        if not writable and 'non_qmd_created_by' in findings:
-            # A human-maintained page is not owned by this retirement flow.
-            continue
-        if not writable or any(item is None for item in normalized):
+        if not _classify_one_card(root, wiki_root, card, normalized, ledger, skip_paths,
+                                  retiring, shared_cards, ownership_blockers):
             return {'state': 'blocked', 'survivors': []}
-        if not pipeline.card_image_matches(
-                root, card, text, store=ledger, retirement_wiki_root=wiki_root, require_read=True):
-            ownership_blockers.append((card, 'card_image_unproved'))
-        if len(normalized) > 1:
-            shared_cards.append((card, text, normalized))
-            continue
-        retiring.append((card, text))
 
     return retiring, shared_cards, ownership_blockers
 
@@ -541,7 +552,45 @@ def delete_card(root: Path, wiki_root: Path, selected, card: Path, expected: str
                          action='deleted', reason=reason, allowed=allowed, compile_cfg=compile_cfg)
 
 
+def _skip_strings(values) -> tuple[str, ...]:
+    return tuple(item for item in values if isinstance(item, str) and item)
+
+
+def _route_skip_paths(selected) -> tuple[str, ...] | None:
+    if selected is None or not isinstance(selected[0], dict):
+        return None
+    recall = selected[0].get('recallSettings')
+    if isinstance(recall, dict) and isinstance(recall.get('skipPaths'), (list, tuple)):
+        return _skip_strings(recall['skipPaths'])
+    return None
+
+
+def _effective_skip_paths(root: Path, selected) -> tuple[str, ...] | None:
+    """Active ``skipPaths`` under lock; None when live minimal settings disagree with ``selected``."""
+    from memvane.settings import api as settings
+    route_skips = _route_skip_paths(selected)
+    try:
+        live_cfg = settings.load_project_config(str(root))
+    except Exception:  # noqa: BLE001 - unreadable settings fail closed when a route is bound
+        return None if selected is not None else ()
+    if settings.is_minimal_config(live_cfg):
+        live_skips = _skip_strings(live_cfg.get('skipPaths') or ())
+        return None if (route_skips is not None and live_skips != route_skips) else live_skips
+    return route_skips or ()
+
+
+def _text_allowed_under_lock(root: Path, selected, text: str) -> bool:
+    if not wiki_card.card_sources_allowed(text, ()):
+        return False
+    skips = _effective_skip_paths(root, selected)
+    return skips is not None and not (skips and wiki_card.card_has_excluded_source(text, skips))
+
+
 def _retire_ownership_error(root: Path, wiki_root: Path, card: Path, text: str, *, strict_ownership: bool) -> str | None:
+    if strict_ownership:
+        meta, ok = wiki_card.parse_frontmatter(text)
+        if not (ok and meta.get('status') == 'generated'):
+            return 'blocked'
     if not wiki_card.auto_writable_text(text, automatic_source=strict_ownership)[0]:
         return 'blocked'
     try:
@@ -586,7 +635,7 @@ def _unlink_owned(root, wiki_root, selected, card, expected, *, archive_hash, ac
             return 'blocked'
         if text != expected:
             return 'changed'
-        if not wiki_card.card_sources_allowed(text, ()):
+        if not _text_allowed_under_lock(root, selected, text):
             return 'blocked'
         if action == 'deleted':
             if (not wiki_card.auto_writable_text(text, automatic_source=True)[0]

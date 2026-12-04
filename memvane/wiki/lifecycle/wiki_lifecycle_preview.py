@@ -15,8 +15,11 @@ def _preview_ownership(report, root, wiki_root, pages, infos, now):
             report["prune"] = wiki_prune.report(root, wiki_root, pages, max_bytes=lifecycle.MAX_CARD_BYTES,
                                                 now=now, preview_store=store)
             lifecycle.hold_unproved_ownership(
-                infos, wiki_root, lambda card, text: pipeline.card_image_matches(
-                    root, card, text, store=store, retirement_wiki_root=wiki_root))
+                infos, wiki_root,
+                lambda card, text: pipeline.card_image_matches(
+                    root, card, text, store=store, retirement_wiki_root=wiki_root),
+                strict_image_matches=lambda card, text: pipeline.card_image_matches(
+                    root, card, text, store=store))
         return
     except FileNotFoundError:
         report["prune"] = wiki_prune.report(root, wiki_root, pages, max_bytes=lifecycle.MAX_CARD_BYTES, now=now)
@@ -24,7 +27,8 @@ def _preview_ownership(report, root, wiki_root, pages, infos, now):
     except (OSError, ValueError, sqlite3.Error):
         report["pruneLedger"] = "unavailable"
     report["prune"] = wiki_prune.report(root, wiki_root, pages, max_bytes=lifecycle.MAX_CARD_BYTES, now=now)
-    lifecycle.hold_unproved_ownership(infos, wiki_root, lambda card, text: False)
+    lifecycle.hold_unproved_ownership(infos, wiki_root, lambda card, text: False,
+                                      strict_image_matches=lambda card, text: False)
 
 
 def dry_run(cwd: str, *, now=None) -> dict:
@@ -59,7 +63,9 @@ def dry_run(cwd: str, *, now=None) -> dict:
     allow_roots = wc.allow_roots_of(config)
     known = lifecycle.known_collections(config)
     label = qmd_config.resolver(root, config)
-    infos = {page: lifecycle.inspect_card(page, root, allow_roots, known, label) for page in pages}
+    skip_paths = tuple(qmd_config.generation_skip_paths(config) or ())
+    infos = {page: lifecycle.inspect_card(page, root, allow_roots, known, label, skip_paths=skip_paths)
+             for page in pages}
     facts, git_hold = lifecycle.git_facts(root)
     if facts is not None:
         from memvane.wiki.lifecycle import git_branch_safety
@@ -71,7 +77,9 @@ def dry_run(cwd: str, *, now=None) -> dict:
     counts = report["counts"]
     reasons = report["undecidableReasons"]
     names = {lifecycle.KEEP: "keep", lifecycle.BACKFILL: "backfill", lifecycle.MISSING: "missing",
-             lifecycle.LEGACY_MISSING: "legacyMissing", lifecycle.UNPROVEN: "retire", lifecycle.UNDECIDABLE: "undecidable"}
+             lifecycle.LEGACY_MISSING: "legacyMissing", lifecycle.UNPROVEN: "retire",
+             lifecycle.UNVERIFIABLE: "retire", lifecycle.REGENERATE_UNVERIFIABLE: "changed",
+             lifecycle.UNDECIDABLE: "undecidable"}
     for info in infos.values():
         if info is None:
             counts["manual"] += 1

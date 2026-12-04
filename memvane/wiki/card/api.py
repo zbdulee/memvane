@@ -119,6 +119,11 @@ def card_sources_allowed(body, skip_paths=(), *, report=False, decision=None):
     return implementation(body, skip_paths, report=report, decision=decision)
 
 
+def card_has_excluded_source(body, skip_paths=()):
+    from memvane.wiki.card.trust import card_has_excluded_source as implementation
+    return implementation(body, skip_paths)
+
+
 # Declared sources.
 def declared_source_records(block):
     from memvane.wiki.card.wiki_source_missing import declared_source_records as implementation
