@@ -419,11 +419,18 @@ class SeedSnapshots(FixtureCase):
         self.assertIn('restore_file:write', snap.poisoned)
         self.assertIn('notes/b.md', snap.poisoned)
         self.assertIn('OSError: injected write failure', snap.poisoned)
-        self.assertEqual(len(result.errors), 2)
-        self.assertIn('injected write failure', result.errors[0][1])
-        self.assertIn('SeedTamperedError', result.errors[1][1])
-        self.assertIn('notes/b.md', result.errors[1][1])
-        self.assertIn('restore_file:write', result.errors[1][1])
+        self.assertTrue(issubclass(SeedTamperedError, AssertionError))
+        self.assertEqual(len(result.errors), 1)
+        self.assertEqual(len(result.failures), 1)
+        err_case, err_tb = result.errors[0]
+        fail_case, fail_tb = result.failures[0]
+        self.assertEqual(err_case._testMethodName, 'test_first')
+        self.assertIn('OSError: injected write failure', err_tb)
+        self.assertEqual(fail_case._testMethodName, 'test_second')
+        self.assertIn('SeedTamperedError', fail_tb)
+        self.assertIn('restore_file:write', fail_tb)
+        self.assertIn('notes/b.md', fail_tb)
+        self.assertIn('OSError: injected write failure', fail_tb)
         with self.assertRaisesRegex(SeedTamperedError, r'restore_file:write.*notes/b\.md'):
             snap.check_ready()
 
@@ -477,11 +484,18 @@ class SeedSnapshots(FixtureCase):
         self.assertEqual(snap2.poisoned_path, 'extra_b.txt')
         self.assertIn('remove_extra_file', snap2.poisoned)
         self.assertIn('extra_b.txt', snap2.poisoned)
-        self.assertEqual(len(result2.errors), 2)
-        self.assertIn('injected delete failure', result2.errors[0][1])
-        self.assertIn('SeedTamperedError', result2.errors[1][1])
-        self.assertIn('extra_b.txt', result2.errors[1][1])
-        self.assertIn('remove_extra_file', result2.errors[1][1])
+        self.assertIn('OSError: injected delete failure', snap2.poisoned)
+        self.assertEqual(len(result2.errors), 1)
+        self.assertEqual(len(result2.failures), 1)
+        del_err_case, del_err_tb = result2.errors[0]
+        del_fail_case, del_fail_tb = result2.failures[0]
+        self.assertEqual(del_err_case._testMethodName, 'test_first')
+        self.assertIn('OSError: injected delete failure', del_err_tb)
+        self.assertEqual(del_fail_case._testMethodName, 'test_second')
+        self.assertIn('SeedTamperedError', del_fail_tb)
+        self.assertIn('remove_extra_file', del_fail_tb)
+        self.assertIn('extra_b.txt', del_fail_tb)
+        self.assertIn('OSError: injected delete failure', del_fail_tb)
         with self.assertRaisesRegex(SeedTamperedError, r'remove_extra_file.*extra_b\.txt'):
             snap2.check_ready()
 

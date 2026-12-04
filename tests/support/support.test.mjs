@@ -372,7 +372,7 @@ test('shared module slot broker bounds cross-runner concurrency, requires explic
   }
 });
 
-test('guarded SIGKILL of Node runner while Python is ready blocks queued waiter and settles surviving Python', async () => {
+test('guarded SIGKILL of Node runner while Python is ready blocks queued waiter and settles surviving Python', async (t) => {
   const fixture = fixtureHome('mvg');
   try {
     const root = join(fixture.home, 'tree');
@@ -394,20 +394,35 @@ test('guarded SIGKILL of Node runner while Python is ready blocks queued waiter 
         '',
       ].join('\n'));
     }
-    const sleeper = (name) => [
-      'import json, os, pathlib, select, unittest',
+    const sleeper = (dom, name) => [
+      'import json, os, pathlib, select, subprocess, unittest',
       `READY = pathlib.Path(${JSON.stringify(readyDir)})`,
+      `MODULE = 'memvane.${dom}.tests.unit.test_${name}'`,
+      'def _proc_identity(pid):',
+      '    r = subprocess.run(["ps", "-p", str(pid), "-o", "lstart=,command="],',
+      '        capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})',
+      '    if r.returncode != 0:',
+      '        return "", ""',
+      '    parts = r.stdout.strip().split(None, 5)',
+      '    return (" ".join(parts[:5]), parts[5].strip()) if len(parts) == 6 else ("", "")',
       'class T(unittest.TestCase):',
       '    def test_hold(self):',
+      '        py_pid, node_pid = os.getpid(), os.getppid()',
+      '        py_start, py_cmd = _proc_identity(py_pid)',
+      '        node_start, node_cmd = _proc_identity(node_pid)',
       `        tmp = READY / '${name}.tmp'`,
-      `        tmp.write_text(json.dumps({'name': '${name}', 'pyPid': os.getpid(), 'nodePid': os.getppid()}))`,
+      '        tmp.write_text(json.dumps({',
+      `            'name': '${name}', 'module': MODULE,`,
+      "            'pyPid': py_pid, 'pyStart': py_start, 'pyCmd': py_cmd,",
+      "            'nodePid': node_pid, 'nodeStart': node_start, 'nodeCmd': node_cmd,",
+      '        }))',
       `        os.replace(tmp, READY / '${name}.json')`,
       '        select.select([], [], [], 30)',
       '',
     ].join('\n');
-    writeFileSync(join(root, 'memvane', 'doma', 'tests', 'unit', 'test_a1.py'), sleeper('a1'));
-    writeFileSync(join(root, 'memvane', 'domb', 'tests', 'unit', 'test_b1.py'), sleeper('b1'));
-    writeFileSync(join(root, 'memvane', 'domb', 'tests', 'unit', 'test_b2.py'), sleeper('b2'));
+    writeFileSync(join(root, 'memvane', 'doma', 'tests', 'unit', 'test_a1.py'), sleeper('doma', 'a1'));
+    writeFileSync(join(root, 'memvane', 'domb', 'tests', 'unit', 'test_b1.py'), sleeper('domb', 'b1'));
+    writeFileSync(join(root, 'memvane', 'domb', 'tests', 'unit', 'test_b2.py'), sleeper('domb', 'b2'));
 
     const runnerA = join(root, 'memvane', 'doma', 'tests', 'run.test.mjs');
     const runnerB = join(root, 'memvane', 'domb', 'tests', 'run.test.mjs');
@@ -420,7 +435,7 @@ test('guarded SIGKILL of Node runner while Python is ready blocks queued waiter 
       'from types import SimpleNamespace',
       `sys.path.insert(0, ${JSON.stringify(ROOT)})`,
       'from scripts import development_guard as guard',
-      'SAMPLE = {"total_bytes": 16 * 1024**3, "available_percent": 70.0, "pressure": "normal",',
+      'SAMPLE = {"total_bytes": 16 * 1024**3, "available_percent": 25.0, "pressure": "warning",',
       '          "swap_bytes": 0, "load_per_cpu": 0.1, "cpu_count": 4}',
       'guard.system_sample = lambda: dict(SAMPLE)',
       'guard.execution_hold = lambda: False',
@@ -464,28 +479,104 @@ test('guarded SIGKILL of Node runner while Python is ready blocks queued waiter 
     guardProc.stdout.on('data', (chunk) => { gOut += chunk; });
     guardProc.stderr.on('data', (chunk) => { gErr += chunk; });
 
-    const readyEntries = () => readdirSync(readyDir)
-      .filter((f) => f.endsWith('.json'))
-      .map((f) => JSON.parse(readFileSync(join(readyDir, f), 'utf8')));
+    let guardClosed = false;
+    const guardClosePromise = new Promise((done) => {
+      guardProc.once('error', (error) => {
+        guardClosed = true;
+        done({ code: null, signal: null, error });
+      });
+      guardProc.once('close', (code, signal) => {
+        guardClosed = true;
+        done({ code, signal, error: null });
+      });
+    });
+    const waitGuardClose = async (timeoutMs) => {
+      let timer;
+      try {
+        return await Promise.race([
+          guardClosePromise,
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`guard did not exit within ${timeoutMs} ms`)), timeoutMs);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    const inspectPid = (pid) => {
+      if (!Number.isInteger(pid) || pid <= 1) return null;
+      const r = spawnSync('ps', ['-p', String(pid), '-o', 'lstart=,command='], {
+        encoding: 'utf8',
+        env: { ...process.env, LC_ALL: 'C' },
+      });
+      if (r.error || r.status !== 0) return null;
+      const line = r.stdout.trim();
+      const match = line.match(/^(\S+\s+\S+\s+\S+\s+\S+\s+\S+)\s+([\s\S]+)$/);
+      if (!match) return null;
+      return { start: match[1].replace(/\s+/g, ' '), command: match[2].trim() };
+    };
+    const matchesRecordedProcess = (pid, expectedStart, marker) => {
+      if (!expectedStart || !marker) return false;
+      const info = inspectPid(pid);
+      return info !== null && info.start === expectedStart && info.command.includes(marker);
+    };
+    const reapVerifiedProcess = async (pid, expectedStart, marker) => {
+      if (!matchesRecordedProcess(pid, expectedStart, marker)) return;
+      try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ }
+      try {
+        await waitUntilAsync(() => !matchesRecordedProcess(pid, expectedStart, marker), { timeoutMs: 1500 });
+        return;
+      } catch { /* escalate only if same verified synthetic process is still alive */ }
+      if (!matchesRecordedProcess(pid, expectedStart, marker)) return;
+      try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+      try {
+        await waitUntilAsync(() => !matchesRecordedProcess(pid, expectedStart, marker), { timeoutMs: 1500 });
+      } catch { /* best effort */ }
+    };
+
+    const readyEntries = () => {
+      if (!existsSync(readyDir)) return [];
+      return readdirSync(readyDir)
+        .filter((f) => f.endsWith('.json'))
+        .map((f) => JSON.parse(readFileSync(join(readyDir, f), 'utf8')));
+    };
 
     let victims = [];
     try {
-      await waitUntilAsync(() => readyEntries().length === 2 && existsSync(waiterQueued), { timeoutMs: 15000 });
+      await waitUntilAsync(() => {
+        if (guardClosed) {
+          throw new Error(`guard exited before ready barrier:\n${gOut}\n${gErr}`);
+        }
+        return readyEntries().length === 2 && existsSync(waiterQueued);
+      }, { timeoutMs: 15000 });
       victims = readyEntries();
-      // Confirm surviving Python is alive, then SIGKILL ONLY its Node runner parent.
+      // Confirm recorded ready-phase identity for both ready Python processes and their Node runners,
+      // then SIGKILL ONLY one Node runner parent.
+      for (const entry of victims) {
+        assert.ok(entry.pyStart && entry.nodeStart && entry.nodeCmd, JSON.stringify(entry));
+        assert.equal(matchesRecordedProcess(entry.pyPid, entry.pyStart, entry.module), true, JSON.stringify(entry));
+        assert.equal(matchesRecordedProcess(entry.nodePid, entry.nodeStart, entry.nodeCmd), true, JSON.stringify(entry));
+      }
       const target = victims[0];
-      assert.doesNotThrow(() => process.kill(target.pyPid, 0));
+      const killStartedNs = process.hrtime.bigint();
       process.kill(target.nodePid, 'SIGKILL');
 
-      const exitCode = await new Promise((done, fail) => {
-        guardProc.once('error', fail);
-        guardProc.once('close', (code) => done(code));
-      });
+      // Guard must settle well before the 30s sleeper or 60s wall-time budget expires;
+      // keep a generous non-flaky ceiling and record the observed duration as a diagnostic.
+      const settleLimitMs = 15000;
+      const { code: exitCode, signal: exitSignal, error: exitError } = await waitGuardClose(settleLimitMs);
+      const settleMs = Math.round(Number(process.hrtime.bigint() - killStartedNs) / 1e6);
+      t.diagnostic(`guarded SIGKILL slot_holder_lost settled in ${settleMs}ms`);
+      assert.ifError(exitError);
+      assert.equal(exitSignal, null, `${gOut}\n${gErr}`);
       assert.equal(exitCode, 75, `${gOut}\n${gErr}`);
+      assert.ok(settleMs < settleLimitMs, `expected settlement before sleeper/wall timeout, got ${settleMs}ms`);
       const state = JSON.parse(readFileSync(join(guardState, 'active.json'), 'utf8'));
       assert.equal(state.status, 'stopped');
       assert.equal(state.reason, 'slot_holder_lost');
       assert.equal(state.settled, true);
+      assert.equal(state.pressure, 'warning');
       assert.equal(state.moduleSlotBudget, 2);
 
       const brokerStats = JSON.parse(readFileSync(brokerReport, 'utf8'));
@@ -494,16 +585,36 @@ test('guarded SIGKILL of Node runner while Python is ready blocks queued waiter 
       assert.equal(brokerStats.fault_reason, 'slot_holder_lost');
       // Queued 3rd module never started.
       assert.equal(readyEntries().length, 2);
-      // Both ready Python children (including the orphaned one) were settled by guard OwnedTree cleanup.
-      for (const { pyPid } of victims) {
-        let alive = true;
-        try { process.kill(pyPid, 0); } catch (err) { alive = err.code !== 'ESRCH'; }
-        assert.equal(alive, false, `surviving python pid ${pyPid} was not cleaned up`);
+      // Both ready Python children (including the orphaned one) and killed runner were settled by guard OwnedTree cleanup.
+      for (const entry of victims) {
+        assert.equal(
+          matchesRecordedProcess(entry.pyPid, entry.pyStart, entry.module),
+          false,
+          `surviving python pid ${entry.pyPid} (${entry.module}) was not cleaned up`,
+        );
       }
+      assert.equal(
+        matchesRecordedProcess(target.nodePid, target.nodeStart, target.nodeCmd),
+        false,
+        `target node runner pid ${target.nodePid} still alive`,
+      );
     } finally {
-      try { guardProc.kill('SIGKILL'); } catch { /* already gone */ }
-      for (const { pyPid } of victims) {
-        try { process.kill(pyPid, 'SIGKILL'); } catch { /* already gone */ }
+      if (!guardClosed) {
+        try { guardProc.kill('SIGTERM'); } catch { /* already gone */ }
+        try {
+          await waitGuardClose(10000);
+        } catch {
+          try { guardProc.kill('SIGKILL'); } catch { /* already gone */ }
+          try { await waitGuardClose(2000); } catch { /* ignore */ }
+        }
+      }
+      const recorded = new Map();
+      for (const entry of [...victims, ...readyEntries()]) {
+        recorded.set(entry.name, entry);
+      }
+      for (const entry of recorded.values()) {
+        await reapVerifiedProcess(entry.pyPid, entry.pyStart, entry.module);
+        await reapVerifiedProcess(entry.nodePid, entry.nodeStart, entry.nodeCmd);
       }
     }
   } finally {
