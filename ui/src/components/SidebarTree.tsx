@@ -19,7 +19,7 @@ import {navigate} from '../router';
 import {allNodes} from '../scope';
 import {formatClock, safeText} from '../text';
 import {Badge, Dot, type Tone} from './Badge';
-import {ProjectReleaseControl} from './ProjectReleaseControl';
+import {ProjectMenuControl, type ProjectMenuFeedback} from './ProjectMenuControl';
 
 interface Props {
   projects: readonly ProjectGroup[];
@@ -27,6 +27,7 @@ interface Props {
   selected: TargetId | null;
   readOnly: boolean;
   readOnlyReason: ReadOnlyReason | null;
+  onSynced: () => void;
   onRestored: () => void;
   /** True until the first overview answer arrives; distinguishes "loading" from "no projects". */
   loading?: boolean;
@@ -112,9 +113,68 @@ function TreeNode(props: {node: WorktreeNode; active: boolean; tab: TabId; toggl
   );
 }
 
-export function SidebarTree({projects, tab, selected, loading = false, readOnly, readOnlyReason, onRestored}: Props) {
+function ProjectGroupItem(props: {
+  group: ProjectGroup;
+  worktrees: readonly WorktreeNode[];
+  open: boolean;
+  selected: TargetId | null;
+  tab: TabId;
+  readOnly: boolean;
+  readOnlyReason: ReadOnlyReason | null;
+  menuOpen: boolean;
+  feedback: ProjectMenuFeedback | undefined;
+  onToggle: () => void;
+  onMenuOpenChange: (nextOpen: boolean) => void;
+  onFeedback: (feedback: ProjectMenuFeedback | null) => void;
+  onSynced: () => void;
+  onRestored: () => void;
+}) {
+  const {group, worktrees, open, feedback} = props;
+  const feedbackClass = feedback?.kind === 'error' ? 'inline-error' : 'action-feedback';
+  const feedbackRole = feedback?.kind === 'error' ? 'alert' : 'status';
+  return (
+    <div role="group">
+      <div class="tree-main-row">
+        <TreeNode
+          node={group.main}
+          active={props.selected === group.main.targetId}
+          tab={props.tab}
+          {...(worktrees.length > 0 ? {toggle: {open, onToggle: props.onToggle}} : {})}
+        />
+        {group.main.viewState === 'ready' ? (
+          <ProjectMenuControl
+            node={group.main}
+            readOnly={props.readOnly}
+            readOnlyReason={props.readOnlyReason}
+            menuOpen={props.menuOpen}
+            onMenuOpenChange={props.onMenuOpenChange}
+            onFeedback={props.onFeedback}
+            onSynced={props.onSynced}
+            onRestored={props.onRestored}
+          />
+        ) : null}
+      </div>
+      {feedback ? (
+        <div class={`tree-menu-feedback ${feedbackClass}`} role={feedbackRole}>
+          {safeText(feedback.text)}
+        </div>
+      ) : null}
+      {open && worktrees.length > 0 ? (
+        <div class="tree-children">
+          {worktrees.map(node => (
+            <TreeNode key={node.targetId} node={node} active={props.selected === node.targetId} tab={props.tab} />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function SidebarTree({projects, tab, selected, loading = false, readOnly, readOnlyReason, onSynced, onRestored}: Props) {
   const [query, setQuery] = useState('');
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [feedbackById, setFeedbackById] = useState<Record<string, ProjectMenuFeedback>>({});
   const [showDormant, setShowDormant] = useShowDormant();
   const needle = query.trim().toLowerCase();
   const nodes = useMemo(() => allNodes(projects), [projects]);
@@ -141,6 +201,15 @@ export function SidebarTree({projects, tab, selected, loading = false, readOnly,
     if (next.has(installId)) next.delete(installId);
     else next.add(installId);
     setCollapsed(next);
+  };
+
+  const setProjectFeedback = (installId: string, feedback: ProjectMenuFeedback | null) => {
+    setFeedbackById(prev => {
+      const next = {...prev};
+      if (feedback === null) delete next[installId];
+      else next[installId] = feedback;
+      return next;
+    });
   };
 
   return (
@@ -184,34 +253,25 @@ export function SidebarTree({projects, tab, selected, loading = false, readOnly,
           ? <div class="sidebar-empty" role="status">프로젝트 목록을 불러오는 중…</div>
           : visible.length === 0
           ? <div class="sidebar-empty">{needle === '' ? '온보딩된 프로젝트가 없습니다.' : '검색 결과가 없습니다.'}</div>
-          : visible.map(({group, worktrees}) => {
-            const open = needle !== '' || !collapsed.has(group.installId);
-            return (
-              <div key={group.installId} role="group">
-                <div class="tree-main-row">
-                  <TreeNode
-                    node={group.main}
-                    active={selected === group.main.targetId}
-                    tab={tab}
-                    {...(worktrees.length > 0 ? {toggle: {open, onToggle: () => toggle(group.installId)}} : {})}
-                  />
-                  {group.main.viewState === 'ready' ? (
-                    <ProjectReleaseControl node={group.main} readOnly={readOnly}
-                      readOnlyReason={readOnlyReason} onRestored={onRestored} />
-                  ) : null}
-                </div>
-                {open && worktrees.length > 0
-                  ? (
-                    <div class="tree-children">
-                      {worktrees.map(node => (
-                        <TreeNode key={node.targetId} node={node} active={selected === node.targetId} tab={tab} />
-                      ))}
-                    </div>
-                  )
-                  : null}
-              </div>
-            );
-          })}
+          : visible.map(({group, worktrees}) => (
+            <ProjectGroupItem
+              key={group.installId}
+              group={group}
+              worktrees={worktrees}
+              open={needle !== '' || !collapsed.has(group.installId)}
+              selected={selected}
+              tab={tab}
+              readOnly={readOnly}
+              readOnlyReason={readOnlyReason}
+              menuOpen={openMenuId === group.installId}
+              feedback={feedbackById[group.installId]}
+              onToggle={() => toggle(group.installId)}
+              onMenuOpenChange={nextOpen => setOpenMenuId(prev => (nextOpen ? group.installId : prev === group.installId ? null : prev))}
+              onFeedback={feedback => setProjectFeedback(group.installId, feedback)}
+              onSynced={onSynced}
+              onRestored={onRestored}
+            />
+          ))}
         {!loading && hiddenMatches > 0
           ? (
             <button type="button" class="btn btn-sm sidebar-dormant" onClick={() => setShowDormant(true)}>

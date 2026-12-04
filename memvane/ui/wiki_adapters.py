@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import errno
+import hashlib
 import math
 import os
 from pathlib import PurePosixPath
@@ -383,27 +384,124 @@ def _v1_state(main_root):
     return pending, queued
 
 
-def ledger_summary(main_root):
-    """Open-work counts of the main checkout's wiki ledger; zeros when absent or unreadable."""
+def _int_count(mapping, key):
+    value = mapping.get(key, 0) if isinstance(mapping, dict) else 0
+    return value if isinstance(value, int) else 0
+
+
+def _retired_cards_count(main_root):
+    """Count archived ``.md`` cards under ``.memvane/compile/retired-wiki``, symlinks never followed."""
+    if not main_root:
+        return 0
+    try:
+        fd = _open_below(main_root, ('.memvane', 'compile', 'retired-wiki'), directory=True)
+    except OSError:
+        return 0
+    os.close(fd)
+    base = os.path.join(main_root, '.memvane', 'compile', 'retired-wiki')
+    count, stack = 0, [base]
+    while stack:
+        directory = stack.pop()
+        try:
+            entries = list(os.scandir(directory))
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.name.startswith('.'):
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                stack.append(entry.path)
+            elif entry.name.endswith('.md') and entry.is_file(follow_symlinks=False):
+                count += 1
+                if count >= CARD_SCAN_LIMIT:
+                    return count
+    return count
+
+
+def _empty_pipeline_status(retired=0):
+    return {
+        'compileQueued': 0, 'compileClaimed': 0, 'compileDeferred': 0, 'compileCapacityHeld': 0,
+        'verifyQueued': 0, 'verifyClaimed': 0, 'verifyDeferred': 0, 'verifyDone': 0, 'verifyDropped': 0,
+        'inboxPending': 0, 'retiredCount': retired,
+    }
+
+
+def _empty_dedup_status():
+    return {
+        'queued': 0, 'claimed': 0, 'done': 0, 'merged': 0,
+        'keptSeparate': 0, 'cooling': False, 'coolingEngines': [],
+    }
+
+
+def _cooling_dedup(main_root):
+    from memvane.wiki.pipeline import api as pipeline
+    try:
+        global_cool = bool(pipeline.cooling_keys(main_root, 'dedup_judge'))
+        engines = sorted(pipeline.cooling_keys(main_root, 'dedup_judge_engine'))
+    except Exception:  # noqa: BLE001 - unreadable cooldown reads as inactive
+        return False, []
+    return global_cool, engines
+
+
+def _populate_pipeline_and_dedup(main_root, summary, tables, pipe, dedup):
+    comp = (tables.get('compileJobs') or {}).get('byState') or {}
+    ver = (tables.get('verifyJobs') or {}).get('byState') or {}
+    dup = (tables.get('dedupPairs') or {}).get('byState') or {}
+    sup = (tables.get('suppressions') or {}).get('byKind') or {}
+    audit = (tables.get('auditEvents') or {}).get('byKind') or {}
+    pipe.update({
+        'compileQueued': _int_count(comp, 'queued'),
+        'compileClaimed': _int_count(comp, 'claimed'),
+        'compileDeferred': _int_count(comp, 'deferred'),
+        'verifyQueued': _int_count(ver, 'queued'),
+        'verifyClaimed': _int_count(ver, 'claimed'),
+        'verifyDeferred': _int_count(ver, 'deferred'),
+        'verifyDone': _int_count(ver, 'done'),
+        'verifyDropped': _int_count(ver, 'dropped'),
+    })
+    cooling, cooling_engines = _cooling_dedup(main_root) if summary.get('ledger') == 'ok' else (False, [])
+    dedup.update({
+        'queued': _int_count(dup, 'queued'),
+        'claimed': _int_count(dup, 'claimed'),
+        'done': _int_count(dup, 'done'),
+        'merged': _int_count(audit, 'dedup_deleted'),
+        'keptSeparate': _int_count(sup, 'dedup'),
+        'cooling': cooling,
+        'coolingEngines': cooling_engines,
+    })
+
+
+def _ledger_and_statuses(main_root):
+    """``(ledgerCounts, pipelineStatus, dedupStatus)`` from one read-only summary pass."""
     from memvane.wiki.pipeline import api as pipeline
     counts = {key: 0 for key in LEDGER_OPEN}
     counts['v1PendingMigration'], counts['v1VerifyQueueCount'] = (
         _v1_state(main_root) if main_root else (False, 0))
+    pipe = _empty_pipeline_status(_retired_cards_count(main_root) if main_root else 0)
+    dedup = _empty_dedup_status()
     if not main_root:
-        return counts
+        return counts, pipe, dedup
     try:
         summary = pipeline.pipeline_summary(main_root)
     except Exception:  # noqa: BLE001 - shown as zero, never raised
-        return counts
-    # An unmigrated 1.x project has no sqlite ledger yet: ``tables`` is absent but the v1 fields above stand.
-    tables = summary.get('tables') if isinstance(summary, dict) else None
+        return counts, pipe, dedup
+    if not isinstance(summary, dict):
+        return counts, pipe, dedup
+    pipe['inboxPending'] = _int_count(summary.get('inbox'), 'pending')
+    pipe['compileCapacityHeld'] = _int_count(summary, 'capacityHeld')
+    tables = summary.get('tables')
     if not isinstance(tables, dict):
-        return counts
+        return counts, pipe, dedup
     for key, states in LEDGER_OPEN.items():
         by_state = (tables.get(key) or {}).get('byState') or {}
-        counts[key] = sum(by_state.get(state, 0) for state in states
-                          if isinstance(by_state.get(state, 0), int))
-    return counts
+        counts[key] = sum(_int_count(by_state, state) for state in states)
+    _populate_pipeline_and_dedup(main_root, summary, tables, pipe, dedup)
+    return counts, pipe, dedup
+
+
+def ledger_summary(main_root):
+    """Open-work counts of the main checkout's wiki ledger; zeros when absent or unreadable."""
+    return _ledger_and_statuses(main_root)[0]
 
 
 def verify_outcomes(main_root):
@@ -418,18 +516,43 @@ def verify_outcomes(main_root):
     return found if isinstance(found, dict) else {}
 
 
+def verify_outcome_index(main_root):
+    """Revision-bound verify index of ``main_root``; empty structure on any failure."""
+    from memvane.wiki.verify import api as verify
+    empty = {'jobs': {}, 'verdicts': {}, 'logs': {}}
+    if not main_root:
+        return empty
+    try:
+        found = verify.verify_outcome_index(main_root)
+    except Exception:  # noqa: BLE001 - a missing or unreadable ledger shows no outcome
+        return empty
+    return found if isinstance(found, dict) else empty
+
+
+def match_card_outcome(index, rel, card_sha256, revisions):
+    """Revision-bound verify outcome for ``rel``, or None when no matching record exists."""
+    from memvane.wiki.verify import api as verify
+    if not card_sha256:
+        return None
+    try:
+        found = verify.match_verify_outcome(index, f'.memvane/wiki/{rel}', card_sha256, revisions)
+    except Exception:  # noqa: BLE001 - unreadable outcome reads as none
+        return None
+    return found if isinstance(found, dict) else None
+
+
 def verify_outcome_of(outcomes, rel):
     """The outcome of the card at wiki-relative ``rel``, or None."""
     outcome = outcomes.get(f'.memvane/wiki/{rel}')
     return outcome if isinstance(outcome, dict) else None
 
 
-def _verify_fields(outcomes, rel):
-    outcome = verify_outcome_of(outcomes, rel)
+def _verify_fields_of(outcome):
     return {
         'verifyVerdict': outcome.get('verdict') if outcome else None,
         'verifyResult': outcome.get('result') if outcome else None,
         'verifyJobState': outcome.get('jobState') if outcome else None,
+        'verifyJobReason': outcome.get('jobReason') if outcome else None,
     }
 
 
@@ -441,14 +564,15 @@ def project_config(root):
         return {}
 
 
-def _card_meta(rel, path, root, *, config, skip, publishing):
+def _card_meta(rel, path, root, *, config, skip, publishing, outcome_index):
     from memvane.ui.read_adapters import _read_small
     try:
         raw = _read_small(path, CARD_LIMIT)
         mtime = os.lstat(path).st_mtime
     except OSError:
         return None
-    parsed = _parse_card(raw[:CARD_LIMIT])
+    data = raw[:CARD_LIMIT]
+    parsed = _parse_card(data)
     status = parsed['scalars'].get('status')
     if status not in CARD_STATUSES:
         return None
@@ -457,6 +581,9 @@ def _card_meta(rel, path, root, *, config, skip, publishing):
     tokens = estimate_tokens(parsed['body'])
     stale_reason = _stale_reason(revisions, root, config)
     title = parsed['scalars'].get('title')
+    card_sha = hashlib.sha256(data).hexdigest() if len(raw) <= CARD_LIMIT else None
+    outcome = match_card_outcome(outcome_index, rel, card_sha, revisions)
+    open_job = outcome is not None and outcome.get('jobState') in OPEN_JOB_STATES
     return {
         'rel': rel,
         'title': title if isinstance(title, str) and title.strip() else PurePosixPath(rel).stem,
@@ -467,7 +594,8 @@ def _card_meta(rel, path, root, *, config, skip, publishing):
         'staleReason': stale_reason,
         'hidden': _is_hidden(paths, skip),
         'updatedAt': _iso(mtime),
-        '_pending': status == 'generated' or rel in publishing,
+        '_pending': rel in publishing or open_job,
+        '_outcome': outcome,
         '_revCount': len(revisions),
         '_text': parsed['text'].lower(),
     }
@@ -533,32 +661,61 @@ def _empty_generated_summary():
     return {
         'total': 0, 'reverifyEligible': 0, 'recompileEligible': 0,
         'openJobs': 0, 'sourceDeleted': 0, 'unactionable': 0,
+        'queuedJobs': 0, 'runningJobs': 0, 'deferredJobs': 0,
+        'verdictFailed': 0, 'verdictInconclusive': 0, 'verdictPassedMismatch': 0,
+        'awaitingQueue': 0, 'staleSourceChanged': 0, 'skippedHidden': 0,
     }
 
 
-def _record_generated(summary, meta, outcomes, rel):
-    bucket = _generated_bucket(meta, verify_outcome_of(outcomes, rel))
+_OPEN_STATE_KEYS = {'queued': 'queuedJobs', 'claimed': 'runningJobs', 'deferred': 'deferredJobs'}
+_VERDICT_KEYS = {'fail': 'verdictFailed', 'inconclusive': 'verdictInconclusive', 'pass': 'verdictPassedMismatch'}
+
+
+def _record_generated_detail(summary, meta, outcome):
+    job_state = outcome.get('jobState') if outcome else None
+    if job_state in _OPEN_STATE_KEYS:
+        summary[_OPEN_STATE_KEYS[job_state]] += 1
+        return
+    if meta['hidden']:
+        summary['skippedHidden'] += 1
+    verdict = outcome.get('verdict') if outcome else None
+    result = outcome.get('result') if outcome else None
+    if verdict in _VERDICT_KEYS:
+        summary[_VERDICT_KEYS[verdict]] += 1
+    elif result == 'verified':
+        summary['verdictPassedMismatch'] += 1
+    elif meta['staleReason'] == 'source_changed':
+        summary['staleSourceChanged'] += 1
+    elif outcome is None and meta['staleReason'] is None and meta['_revCount'] > 0 and not meta['hidden']:
+        summary['awaitingQueue'] += 1
+
+
+def _record_generated(summary, meta):
+    outcome = meta['_outcome']
+    bucket = _generated_bucket(meta, outcome)
     if bucket is not None:
         summary['total'] += 1
         summary[bucket] += 1
+        _record_generated_detail(summary, meta, outcome)
 
 
-def _collect_wiki_cards(entries, root, config, skip, publishing, outcomes, status, needle, limit, truncated):
+def _collect_wiki_cards(entries, root, config, skip, publishing, outcome_index, status, needle, limit, truncated):
     cards, summary, full = [], _empty_generated_summary(), False
     for rel, path in entries:
         if full and not _quick_is_generated(path):
             continue
-        meta = _card_meta(rel, path, root, config=config, skip=skip, publishing=publishing)
+        meta = _card_meta(rel, path, root, config=config, skip=skip,
+                          publishing=publishing, outcome_index=outcome_index)
         if meta is None:
             continue
-        _record_generated(summary, meta, outcomes, rel)
+        _record_generated(summary, meta)
         if full or not _keep(meta, status, needle):
             continue
         if len(cards) >= limit:
             truncated, full = True, True
             continue
         card = {key: value for key, value in meta.items() if not key.startswith('_')}
-        cards.append({**card, **_verify_fields(outcomes, rel)})
+        cards.append({**card, **_verify_fields_of(meta['_outcome'])})
     return cards, summary, truncated
 
 
@@ -567,20 +724,24 @@ def wiki_list(target_id, *, status='', q='', limit=200, home=None):
     status, needle, limit = _list_args(status, q, limit)
     target = _target(target_id, home)
     root, main_root = target['targetRoot'], _main_root(target)
-    config, outcomes = project_config(root), verify_outcomes(main_root)
+    config, outcome_index = project_config(root), verify_outcome_index(main_root)
     skip = _merged_skip(target, main_root)
     publishing = _open_publishes(main_root) if target['kind'] == 'main' and main_root else set()
     entries, truncated = _scan_cards(root)
     cards, summary, truncated = _collect_wiki_cards(
-        entries, root, config, skip, publishing, outcomes, status, needle, limit, truncated,
+        entries, root, config, skip, publishing, outcome_index, status, needle, limit, truncated,
     )
+    ledger, pipe_status, dedup_status = _ledger_and_statuses(main_root)
     return {
         'targetId': target_id,
         'ledgerFrom': parse_target_id(target_id)[0],
         'cards': cards,
         'truncated': truncated,
-        'ledger': ledger_summary(main_root),
+        'ledger': ledger,
         'generatedSummary': summary,
+        'pipelineStatus': pipe_status,
+        'dedupStatus': dedup_status,
+        'retiredCount': pipe_status['retiredCount'],
     }
 
 
@@ -636,6 +797,8 @@ def wiki_card(target_id, rel, *, home=None):
     block_revisions = _revisions(parsed['block'])
     revisions = {item['path']: str(item.get('sha256') or '') for item in block_revisions}
     stale_reason = _stale_reason(block_revisions, root, project_config(root))
+    card_sha = hashlib.sha256(data).hexdigest()
+    outcome = match_card_outcome(verify_outcome_index(_main_root(target)), effective_rel, card_sha, block_revisions)
     return {
         'targetId': target_id,
         'rel': effective_rel,
@@ -650,7 +813,7 @@ def wiki_card(target_id, rel, *, home=None):
         'blocks': split_blocks(parsed['body']),
         'stale': stale_reason is not None,
         'staleReason': stale_reason,
-        'verifyOutcome': verify_outcome_of(verify_outcomes(_main_root(target)), effective_rel),
+        'verifyOutcome': outcome,
     }
 
 

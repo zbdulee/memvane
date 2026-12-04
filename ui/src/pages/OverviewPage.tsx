@@ -39,7 +39,6 @@ interface Props {
   tab: TabId;
   reconciling: boolean;
   readOnly?: boolean;
-  readOnlyReason?: import('../api/types').ReadOnlyReason | null;
   onReconcile: () => void;
 }
 
@@ -510,7 +509,7 @@ function OnboardingButton({readOnly, onActivated}: {readOnly: boolean; onActivat
   );
 }
 
-export function OverviewPage({overview, selected, tab, reconciling, readOnly = true, readOnlyReason = null, onReconcile}: Props) {
+export function OverviewPage({overview, selected, tab, reconciling, readOnly = true, onReconcile}: Props) {
   const [showDormant, setShowDormant] = useShowDormant();
   const scoped = nodesInScope(overview.projects, selected);
   // The sidebar's rule: active rows, the selected row, and a dormant main heading a shown worktree.
@@ -557,8 +556,7 @@ export function OverviewPage({overview, selected, tab, reconciling, readOnly = t
           </div>
         </div>
         {selected?.viewState === 'ready' ? (
-          <ProjectActionsBar key={selected.targetId} selected={selected} readOnly={readOnly}
-            readOnlyReason={readOnlyReason} onRefresh={onReconcile} />
+          <ProjectActionsBar key={selected.targetId} selected={selected} />
         ) : null}
         {nodes.length === 0
           ? <div class="empty-note">표시할 체크아웃이 없습니다.</div>

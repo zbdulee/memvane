@@ -352,11 +352,37 @@ export interface WikiCardMeta {
   staleReason: WikiStaleReason | null;
   hidden: boolean;
   updatedAt: IsoTime | null;
-  /** Latest verify verdict (`pass`·`fail`·`inconclusive`) of the card's ledger rows, when one exists. */
+  /** Latest verify verdict (`pass`·`fail`·`inconclusive`) of the card's revision-matched ledger rows, when one exists. */
   verifyVerdict: string | null;
   verifyResult: string | null;
-  /** State of the card's latest verify job row (`queued`·`claimed`·`deferred`·`done`·`dropped`). */
+  /** State of the card's revision-matched verify job row (`queued`·`claimed`·`deferred`·`done`·`dropped`). */
   verifyJobState: string | null;
+  /** Reason code on the revision-matched verify job row (e.g. `engines_cooling`, `kept`, `verified`). */
+  verifyJobReason?: string | null;
+}
+
+export interface WikiPipelineStatus {
+  compileQueued: number;
+  compileClaimed: number;
+  compileDeferred: number;
+  compileCapacityHeld: number;
+  verifyQueued: number;
+  verifyClaimed: number;
+  verifyDeferred: number;
+  verifyDone: number;
+  verifyDropped: number;
+  inboxPending: number;
+  retiredCount: number;
+}
+
+export interface WikiDedupStatus {
+  queued: number;
+  claimed: number;
+  done: number;
+  merged: number;
+  keptSeparate: number;
+  cooling: boolean;
+  coolingEngines: string[];
 }
 
 export interface WikiLedgerSummary {
@@ -412,6 +438,15 @@ export interface WikiGeneratedSummary {
   openJobs: number;
   sourceDeleted: number;
   unactionable: number;
+  queuedJobs?: number;
+  runningJobs?: number;
+  deferredJobs?: number;
+  verdictFailed?: number;
+  verdictInconclusive?: number;
+  verdictPassedMismatch?: number;
+  awaitingQueue?: number;
+  staleSourceChanged?: number;
+  skippedHidden?: number;
 }
 
 export interface WikiBulkActionPreview {
@@ -443,6 +478,9 @@ export interface WikiListResponse {
   truncated: boolean;
   ledger: WikiLedgerSummary;
   generatedSummary?: WikiGeneratedSummary;
+  pipelineStatus?: WikiPipelineStatus;
+  dedupStatus?: WikiDedupStatus;
+  retiredCount?: number;
 }
 
 export interface SourceSpan {
