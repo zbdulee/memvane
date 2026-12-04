@@ -256,6 +256,8 @@ _TEST_G1_EXCEPTIONS = {
     # The learning wake's transition table drives the queue and the dispatcher that own the row.
     ('memvane/learning/tests/statemachine/test_m09_wake.py', 'memvane.runtime.runtime_work'): 'the wake row writers of the learning kind',
     ('memvane/learning/tests/statemachine/test_m09_wake.py', 'memvane.runtime.runtime_wake_policy'): 'the retry cap of the learning kind',
+    # LP-1 drives middle edits through the real in-process posttool hook capture slot after cold run-hook checks.
+    ('memvane/learning/tests/lp1.py', 'memvane.host.host_response'): 'posttool hook capture slot boundary',
     # Reattestation E2E drives the real resident with a model-free socket worker.
     ('memvane/provider/tests/integration/reattest_hook_e2e.py', 'memvane.resident.resident_service'): 'resident adoption boundary',
     ('memvane/provider/tests/integration/reattest_hook_e2e.py', 'memvane.resident.tests.support'): 'synthetic resident worker',

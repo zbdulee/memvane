@@ -180,16 +180,48 @@ class Lp1Fixture(EnabledInstall):
         return {'status': 'prepared' if command == 'prepare' else 'activated', 'token': record['apply_id']}
 
     # -- stimuli: real entry points --------------------------------------------------
-    def edit(self, count):
-        """``count`` new edits through the posttool hook; the capture outcomes."""
+    def _edit_in_process(self, payload):
+        """Run one selected posttool edit + learning capture in process through the real product path."""
+        from memvane.host import host_response
+        from memvane.journal import api as journal
+        from memvane.learning import api as learning
+        full_payload = {'cwd': str(self.project), **payload}
+        with mock.patch.dict(os.environ):
+            for key in ('QMD_SANDBOX', 'CLAUDE_SANDBOX', 'CLAUDE_HEADLESS',
+                        'CODEX_SANDBOX', 'GEMINI_SANDBOX', 'QMD_HOOK_DEADLINE_MONO',
+                        'MEMVANE_TEACHER', 'MEMVANE_CAPTURE_FDS'):
+                os.environ.pop(key, None)
+            decision = journal.select_route(str(self.project), action='posttool')
+            self.assertEqual(decision.get('state'), 'candidate', decision)
+            with host_response.learning_capture() as slot:
+                host_response.serve_selected('posttool', 'claude', decision, full_payload)
+            self.assertEqual(len(slot), 1, slot)
+            learning.capture_recall(*slot[0])
+
+    def edit(self, count, *, real_hook_head=None, real_hook_tail=None):
+        """``count`` new edits through the posttool hook; the capture outcomes.
+
+        By default every edit spawns ``hooks/run-hook posttool claude``. When
+        ``real_hook_head`` (and optionally ``real_hook_tail``) is given, the
+        boundary edits run through the full cold shell/hook/capture subprocess
+        chain while middle edits run the identical ``select_route`` ->
+        ``serve_selected`` -> ``capture_recall`` product path in process.
+        """
         outcomes = []
-        for _ in range(count):
+        head = count if real_hook_head is None else max(0, real_hook_head)
+        tail = 0 if real_hook_tail is None else max(0, real_hook_tail)
+        for index in range(count):
             self.edits += 1
             session, name = 'lp1-%04d' % self.edits, 'notes/pond-%04d.md' % self.edits
-            self.fixture.write_note(name, edit_text(self.edits))
+            text = edit_text(self.edits)
+            self.fixture.write_note(name, text)
             before = len(self.events())
-            code, _out, err = self.hook(ROOT, 'posttool', edit_payload(session, name, edit_text(self.edits)))
-            self.assertEqual(code, 0, err)
+            payload = edit_payload(session, name, text)
+            if index < head or index >= count - tail:
+                code, _out, err = self.hook(ROOT, 'posttool', payload)
+                self.assertEqual(code, 0, err)
+            else:
+                self._edit_in_process(payload)
             outcomes += [row['outcome'] for row in self.wait_capture(before, session)]
         return outcomes
 

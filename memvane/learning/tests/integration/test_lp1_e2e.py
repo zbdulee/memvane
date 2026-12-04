@@ -40,7 +40,7 @@ class LearningPath(Lp1Fixture):
         # Every fifth answer is an empty selection: the evaluation needs both kinds.
         (self.logs / 'claude-queue.json').write_text(json.dumps(
             [{'answer': 'empty'} if index % 5 == 0 else {} for index in range(EDITS)]))
-        self.assertEqual(self.edit(EDITS), ['stored'] * EDITS)
+        self.assertEqual(self.edit(EDITS, real_hook_head=8, real_hook_tail=1), ['stored'] * EDITS)
         self.assertEqual(self.counts(), {'cases': {'queued': EDITS}, 'jobs': {}, 'cycles': {}})
         # The capture's launch left the worker request the wake dispatcher reads.
         request = shared._full_worker_request(self.root)
@@ -114,19 +114,21 @@ class LearningPath(Lp1Fixture):
                   'deferred after progress': ('deferred', 'trainer_progress', 1, 0, later, 'deferred')}
         launches = len(self.launches())
         for name, row in states.items():
+            self.restore()
+            if row:
+                with shared._db(self.root) as db:
+                    db.execute('UPDATE learning_jobs SET status=?,reason=?,attempts=?,failures=?,retry_at=? '
+                               'WHERE job_id=?', (*row[:5], second))
+                    db.execute('UPDATE cycles SET status=? WHERE cycle_id=?', (row[5], second))
+            before = self.rows()
+            before_files = self.namespace_files()
             for tag in PREVIOUS:
                 with self.subTest(state=name, tag=tag):
-                    self.restore()
-                    if row:
-                        with shared._db(self.root) as db:
-                            db.execute('UPDATE learning_jobs SET status=?,reason=?,attempts=?,failures=?,retry_at=? '
-                                       'WHERE job_id=?', (*row[:5], second))
-                            db.execute('UPDATE cycles SET status=? WHERE cycle_id=?', (row[5], second))
-                    before = self.rows()
                     code, out, err = self.entry(old_bundle(tag), 'learning-shared', 'run-project', str(self.project),
                                                 patched=True, resource_ready=True)
                     self.assertEqual((code, json.loads(out)),
                                      (1, {'status': 'failed', 'reason': 'unselected_host_route'}), err)
                     self.assertEqual(self.rows(), before)
+                    self.assertEqual(self.namespace_files(), before_files)
                     self.assertEqual(len(self.launches()), launches)
         self.restore()
