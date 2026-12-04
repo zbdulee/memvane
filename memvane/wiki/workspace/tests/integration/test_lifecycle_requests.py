@@ -90,6 +90,7 @@ class LifecycleRequests(FixtureCase):
     def test_delayed_request_waits_for_schedule_unless_plain_request_overrides(self):
         self.assertEqual(workspace.request_lifecycle(self.decision, 'session_start', delay=30), 'recorded')
         self.assertFalse(workspace.claim_lifecycle(self.project.root, pending=True))
+        self.assertIsNone(workspace.claim_lifecycle(self.project.root))
         # A plain request overrides the delayed notBeforeNs so it runs immediately.
         self.assertEqual(workspace.request_lifecycle(self.decision, 'source_edit'), 'recorded')
         self.assertTrue(workspace.claim_lifecycle(self.project.root, pending=True))

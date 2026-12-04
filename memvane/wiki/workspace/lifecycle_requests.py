@@ -112,7 +112,7 @@ def claim(root) -> dict | None:
     stamp = _stamp(request_state)
     served = scan_state.read_state(served_path)
     acked = _stamp(served)
-    if stamp <= acked:
+    if stamp <= acked or _not_before(request_state) > now_ns:
         return None
     inflight = _active_inflight(served, acked, now_ns)
     if inflight is not None and _stamp(inflight) >= stamp:

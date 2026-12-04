@@ -37,10 +37,18 @@ class LifecycleRestartRecovery(FixtureCase):
             card = project.publish_card_text(f'concepts/gone-{idx}.md', text)
             sources.append(src)
             cards.append(card)
-        live = project.write_note('docs/live.md', 'stay live\n')
+        topics = (
+            ('alpha-network', 'TCP socket timeouts and retry backoff policies.'),
+            ('beta-storage', 'SQLite WAL checkpointing and page cache sizing.'),
+            ('gamma-parser', 'Markdown frontmatter parsing and delimiter escaping.'),
+            ('delta-metrics', 'Prometheus histogram buckets and scrape intervals.'),
+        )
         for idx in range(max(4, card_count * 4)):
+            slug, summary = topics[idx % len(topics)]
+            live = project.write_note(f'docs/live-{idx:02d}-{slug}.md', f'{summary} variant {idx}\n')
+            body = f'<!-- qmd:auto:start id="main" sourceHash="live{idx:02d}" -->\n{summary} ({idx})\n<!-- qmd:auto:end -->\n'
             project.publish_card(
-                f'concepts/live-{idx:02d}.md', title=f'Live {idx}', body=AUTO_MARKER,
+                f'concepts/live-{idx:02d}-{slug}.md', title=f'Live {idx} {slug}', body=body,
                 sources=(live,), status='verified', created_by='qmd-auto-context',
             )
         project.commit('initial cards')
@@ -124,7 +132,8 @@ class LifecycleRestartRecovery(FixtureCase):
 
             # Pass 2: resident timer/restart pulls due wake automatically (ZERO new user trigger).
             self.assertTrue(queue.pull_first('laya-compile', str(root)))
-            with mock.patch.object(workspace, 'request_sync', return_value=True):
+            with mock.patch.object(workspace, 'request_sync', return_value=True), \
+                    mock.patch.object(runtime, 'request', side_effect=fixture_request):
                 run_worker_drain()
 
             # Request completed & ACKed, card retired, wake ACKed, ZERO further wakes.
