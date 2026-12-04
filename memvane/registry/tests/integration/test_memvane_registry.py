@@ -585,6 +585,7 @@ class SessionStart(RegistryCase):
     """The selected SessionStart hook reconciles opportunistically and stays bounded."""
 
     SEED_INSTALLS = 2
+    SEED_ALLOW_IN_PLACE_RESET = True
 
     def setUp(self):
         super().setUp()

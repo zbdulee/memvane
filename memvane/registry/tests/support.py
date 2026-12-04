@@ -35,6 +35,7 @@ class RegistryCase(FixtureCase):
 
     installs = 1
     SEED_INSTALLS = 0
+    SEED_ALLOW_IN_PLACE_RESET = False
 
     @classmethod
     def setUpClass(cls):
@@ -56,7 +57,7 @@ class RegistryCase(FixtureCase):
                                   dict(install.plan_result) if install.plan_result else None))
                 return {'built': built}
 
-            cls._seed = SeedHome.create(cls, build, allow_in_place_reset=False)
+            cls._seed = SeedHome.create(cls, build, allow_in_place_reset=cls.SEED_ALLOW_IN_PLACE_RESET)
 
     def setUp(self):
         from tests.support.seed_case import uses_fresh_home
