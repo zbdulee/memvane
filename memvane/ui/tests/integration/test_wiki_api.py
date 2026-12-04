@@ -26,7 +26,7 @@ AUTO = ('<!-- qmd:auto:start id="main" sourceHash="abc123" -->\n'
 def tree_digest(root):
     digest = hashlib.sha256()
     for path in sorted(Path(root).rglob('*')):
-        if path.is_file() and not path.is_symlink():
+        if path.is_file() and not path.is_symlink() and not path.name.endswith(('-wal', '-shm')):
             digest.update(str(path).encode() + path.read_bytes())
     return digest.hexdigest()
 
