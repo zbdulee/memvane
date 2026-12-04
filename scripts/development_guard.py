@@ -424,6 +424,24 @@ def signal_owned(tree,rows,sig,send=os.kill):
             except ProcessLookupError:pass
 
 
+def _test_concurrency_positions(argv):
+    """Locate every --test-concurrency option as ``(index, separate, value)``."""
+    found=[]
+    i=0
+    while i<len(argv):
+        arg=argv[i]
+        if arg.startswith('--test-concurrency='):
+            found.append((i,False,arg.split('=',1)[1]))
+            i+=1
+        elif arg=='--test-concurrency':
+            value=argv[i+1] if i+1<len(argv) else None
+            found.append((i,True,value))
+            i+=2
+        else:
+            i+=1
+    return found
+
+
 def command_for(kind,argv,full=False,apply=None):
     """The command to run. A test runs one file at a time; only the full suite
     (``full``) may ask for 2 or 3. ``apply`` rewrites the requested value."""
@@ -432,23 +450,25 @@ def command_for(kind,argv,full=False,apply=None):
     if Path(argv[0]).name!='node' or '--test' not in argv:raise GuardError('test_requires_direct_node_test')
     # A model test loads a real model: one file at a time whatever the caller says.
     result=list(argv);allowed=('1','2','3') if full and kind=='test' else ('1',)
-    for i,arg in enumerate(result):
-        if arg.startswith('--test-concurrency='):
-            if arg.split('=',1)[1] not in allowed:raise GuardError('test_concurrency_must_be_one')
-            if apply is not None:result[i]=f'--test-concurrency={apply}'
-        if arg=='--test-concurrency':
-            if i+1>=len(result) or result[i+1] not in allowed:raise GuardError('test_concurrency_must_be_one')
-            if apply is not None:result[i+1]=str(apply)
-    if not any(arg.startswith('--test-concurrency') for arg in result):result.insert(result.index('--test')+1,'--test-concurrency=1')
+    matches=_test_concurrency_positions(result)
+    if len(matches)>1:raise GuardError('duplicate_test_concurrency')
+    for idx,separate,value in matches:
+        if value not in allowed:raise GuardError('test_concurrency_must_be_one')
+        if apply is not None:
+            if separate:result[idx+1]=str(apply)
+            else:result[idx]=f'--test-concurrency={apply}'
+    if not matches:result.insert(result.index('--test')+1,f'--test-concurrency={1 if apply is None else apply}')
     return result
 
 
 def test_concurrency(command):
     """The file concurrency a test command carries (``command_for`` output)."""
-    for i,arg in enumerate(command):
-        if arg.startswith('--test-concurrency='):return int(arg.split('=',1)[1])
-        if arg=='--test-concurrency':return int(command[i+1])
-    return 1
+    matches=_test_concurrency_positions(command)
+    if len(matches)>1:raise GuardError('duplicate_test_concurrency')
+    if not matches:return 1
+    value=matches[0][2]
+    if value is None or not re.fullmatch(r'\d+',value):raise GuardError('test_concurrency_must_be_one')
+    return int(value)
 
 
 def test_concurrency_budget(sample,policy=None):

@@ -470,6 +470,47 @@ class GuardChecks(unittest.TestCase):
         self.assertEqual([guard.test_concurrency(c) for c in (
             ['node','--test','--test-concurrency=3'],['node','--test','--test-concurrency','2'],
             ['node','--test'])],[3,2,1])
+        # Duplicate --test-concurrency flags (attached, separated, or mixed) are always refused.
+        duplicate_forms=(
+            ['--test-concurrency=1','--test-concurrency=3'],
+            ['--test-concurrency=1','--test-concurrency','3'],
+            ['--test-concurrency','1','--test-concurrency=3'],
+            ['--test-concurrency','1','--test-concurrency','2'],
+            ['--test-concurrency=2','--test-concurrency=2'],
+        )
+        for flags in duplicate_forms:
+            cmd=['node','--test',*flags,'one.test.mjs']
+            with self.subTest(flags=flags):
+                with self.assertRaisesRegex(guard.GuardError,'duplicate_test_concurrency'):
+                    guard.command_for('test',cmd,True)
+                with self.assertRaisesRegex(guard.GuardError,'duplicate_test_concurrency'):
+                    guard.test_concurrency(cmd)
+                for pressure,overrides in (
+                    ('critical',{'available_percent':80,'load_per_cpu':0.0}),
+                    ('warning',{'available_percent':25,'load_per_cpu':0.1}),
+                    ('warning',{'available_percent':40,'load_per_cpu':0.9}),
+                    ('normal',{'available_percent':70,'load_per_cpu':0.0}),
+                ):
+                    with tempfile.TemporaryDirectory() as folder:
+                        with self.assertRaisesRegex(guard.GuardError,'duplicate_test_concurrency'):
+                            self._full(folder,pressure,cmd,sample_overrides=overrides)
+                        self.assertEqual(list(Path(folder).iterdir()),[])
+        # Single separated --test-concurrency form also rewrites accurately under critical and warning.
+        for pressure,overrides,applied in (
+            ('critical',{'available_percent':80,'load_per_cpu':0.0},1),
+            ('warning',{'available_percent':25,'load_per_cpu':0.1},2),
+            ('warning',{'available_percent':40,'load_per_cpu':0.9},1),
+        ):
+            with self.subTest(separated_pressure=pressure,applied=applied), \
+                 tempfile.TemporaryDirectory() as folder:
+                code,launch,state=self._full(
+                    folder,pressure,['node','--test','--test-concurrency','3','one.test.mjs'],
+                    sample_overrides=overrides)
+                self.assertEqual(code,0)
+                self.assertEqual(launch.call_args.args[0],
+                                 ['node','--test','--test-concurrency',str(applied),'one.test.mjs'])
+                self.assertEqual((state['testConcurrencyRequested'],state['testConcurrency']),(3,applied))
+                self.assertEqual(launch.call_args.kwargs['env']['MEMVANE_TEST_CONCURRENCY_APPLIED'],str(applied))
 
     def _full(self,folder,pressure,command,exclusive=True,kind='test',
               sample_overrides=None,env_overrides=None):
