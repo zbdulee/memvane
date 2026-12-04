@@ -41,6 +41,13 @@ class LifecycleRetireRaces(FixtureCase):
 
         primary = make_broken_card(name)
         extras = [make_broken_card(f'extra-{idx}') for idx in range(extra_cards)]
+        # Keep enough healthy live cards so the 25% mass-deletion guard does not hold valid retirements.
+        live_src = project.write_note('docs/live.md', 'always live\n')
+        for idx in range(max(5, (1 + extra_cards) * 4)):
+            project.publish_card(
+                f'concepts/live-{idx:02d}.md', title=f'Live {idx}', body=AUTO_MARKER,
+                sources=(live_src,), status='verified', created_by='qmd-auto-context',
+            )
         project.commit('add sources and machine-owned unverifiable cards')
         for _, src, _ in [primary, *extras]:
             src.unlink()
@@ -209,15 +216,6 @@ class LifecycleRetireRaces(FixtureCase):
 
     def test_single_fixture_counts_completed_cap_recoveries_and_legacy_excluding_archive_only(self):
         project, root, wiki, primary, extras = self._prepare_unverifiable('combined', extra_cards=4)
-        # Keep 10 healthy cards so mass-deletion guard does not trip (5 / 15 < 25% would fail; use 20 healthy).
-        live_src = project.write_note('docs/live.md', 'always live\n')
-        for idx in range(20):
-            project.publish_card(
-                f'concepts/live-{idx:02d}.md', title=f'Live {idx}', body=AUTO_MARKER,
-                sources=(live_src,), status='verified', created_by='qmd-auto-context',
-            )
-        project.commit('add healthy control cards')
-        build_install(self, project, install_id='9' * 32)
 
         # Cap retirements at 2 per run: 2 complete with durable receipts, rest remain pending.
         with mock.patch.object(wiki_lifecycle, 'MAX_RETIRE_PER_RUN', 2):

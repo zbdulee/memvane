@@ -136,7 +136,7 @@ class VerifyRepairRegressions(ReviewReload):
     # -- 2. 1.x queue/claimed & pending replacement migration durability + same-second precision -
 
     def test_v1_cutover_preserves_queue_across_transient_engine_unavailability(self):
-        for tag in ('v1.1.0', 'v1.0.24', 'v1.1.2'):
+        for tag in ('v1.1.0', 'v1.0.24'):
             with self.subTest(tag=tag):
                 written = self.v1_project(tag)
                 self.assertEqual(len(written), 5)

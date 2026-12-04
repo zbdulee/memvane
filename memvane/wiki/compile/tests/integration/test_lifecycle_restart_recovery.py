@@ -46,18 +46,15 @@ class LifecycleRestartRecovery(FixtureCase):
         return project, root, install, cards
 
     def _env(self, label: str) -> dict:
-        runtime_root = self.home / f'runtime-{label}'
-        runtime_root.mkdir(parents=True, exist_ok=True)
         return {
             'QMD_SYNC_STATE_DIR': str(self.home / f'scan-{label}'),
             'QMD_WIKI_LIFECYCLE_LOG': str(self.home / f'lifecycle-{label}.log'),
-            'MEMVANE_TEST_RUNTIME_ROOT': str(runtime_root),
         }
 
     def test_claim_crash_before_census_recovers_via_resident_wake_without_user_trigger(self):
         project, root, install, cards = self._setup_selected_project('crash-resident')
         env = self._env('crash-resident')
-        runtime_root = env['MEMVANE_TEST_RUNTIME_ROOT']
+        runtime_root = os.environ['MEMVANE_TEST_RUNTIME_ROOT']
         source = root / '.memvane/compile/source-queue.jsonl'
         verify = root / '.memvane/compile/verify-queue.jsonl'
 

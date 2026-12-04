@@ -94,6 +94,10 @@ elif mode == 'pending_replace':
     selected = ({
         'projectRoot': str(root),
         'recallSettings': {'skipPaths': []},
+        'collectionRoots': {
+            project.wiki_name: str(project.wiki.resolve()),
+            project.raw_name: str(root),
+        },
         'collections': [
             {'name': project.wiki_name, 'role': 'wiki', 'sourceRoot': str(project.wiki.resolve())},
             {'name': project.raw_name, 'role': 'source', 'sourceRoot': str(root)},

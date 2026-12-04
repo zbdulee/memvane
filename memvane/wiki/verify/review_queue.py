@@ -70,6 +70,9 @@ def _first_card_generation(manifest: dict, job: dict, image: bytes, *, review: b
     else:
         review_state = None
     out = {**manifest, 'cardSha256': card_sha}
+    engine = job.get('engine')
+    if isinstance(engine, str) and engine and not manifest.get('engine'):
+        out['engine'] = engine
     if rev_digest is not None:
         out['sourceRevisionsDigest'] = rev_digest
     if review_state is not None:

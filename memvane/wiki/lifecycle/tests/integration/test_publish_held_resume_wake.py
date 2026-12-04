@@ -89,9 +89,9 @@ class PublishHeldResumeWake(FixtureCase):
             project.write_settings(skip_paths=[])
             bound = workspace.selected(root)
 
-            # 5. Obsolete cards: human edit, already verified, or deleted -> 0 (no repeated wake).
+            # 5. Obsolete cards: non-machine-owned edit, already verified, or deleted -> 0 (no repeated wake).
             original = card.read_text(encoding='utf-8')
-            card.write_text(original + '\n## Manual note\nHuman edit.\n', encoding='utf-8')
+            card.write_text(original.replace('createdBy: qmd-auto-context', 'createdBy: human', 1), encoding='utf-8')
             self.assertEqual(wiki_lifecycle._count_unreviewed_generated(root, cfg, selected_route=bound), 0)
             card.write_text(original.replace('status: generated', 'status: verified', 1), encoding='utf-8')
             self.assertEqual(wiki_lifecycle._count_unreviewed_generated(root, cfg, selected_route=bound), 0)
