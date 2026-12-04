@@ -22,11 +22,12 @@ ROOT = Path(__file__).resolve().parents[4]
 _CHILD_SCRIPT = r"""
 import json, os, select, sys
 from pathlib import Path
-from memvane.learning.context_learning import training_cursor as cursor
-from memvane.runtime import api as runtime_api
 
 mode, req_path, out_path = sys.argv[1:4]
 req = json.loads(Path(req_path).read_text())
+sys.path.insert(0, req['repo_root'])
+from memvane.learning.context_learning import training_cursor as cursor
+from memvane.runtime import api as runtime_api
 
 try:
     guard = runtime_api.training_guard(req['learning_control'])
@@ -130,6 +131,7 @@ class TrainingYieldResumeTests(unittest.TestCase):
             'job_id': 'job-1',
         }
         request = {
+            'repo_root': str(ROOT),
             'artifact_path': str(artifact),
             'learning_control': control,
             'trace_path': str(trace),
@@ -150,9 +152,12 @@ class TrainingYieldResumeTests(unittest.TestCase):
                 trainer.coordination_fd = coord_fd
                 trainer.inherited_fds = (coord_fd,)
                 with self.assertRaisesRegex(ResourceDeferred, 'trainer_failed:learning_yield'):
-                    trainer.call('train', request, self.root / 'result-1.json', cwd=ROOT)
+                    trainer.call('train', request, self.root / 'result-1.json', cwd=self.root)
         finally:
             helper.join(timeout=20)
+
+        self.assertTrue((self.root / 'resource-defer.json').is_file())
+        self.assertFalse((ROOT / 'resource-defer.json').exists())
 
         self.assertTrue(seen_admission and seen_admission[0]['ready'], seen_admission)
         self.assertGreater(seen_admission[0]['memory_admission'].get('reclaimable_learning_mib', 0), 0)
@@ -172,7 +177,7 @@ class TrainingYieldResumeTests(unittest.TestCase):
             trainer2.learning_control = control
             trainer2.coordination_fd = coord_fd
             trainer2.inherited_fds = (coord_fd,)
-            response, _obs = trainer2.call('train', request, self.root / 'result-2.json', cwd=ROOT)
+            response, _obs = trainer2.call('train', request, self.root / 'result-2.json', cwd=self.root)
 
         self.assertEqual(response['status'], 'trained')
         self.assertEqual(trace.read_text().splitlines(), ['g0', 'g1'])
