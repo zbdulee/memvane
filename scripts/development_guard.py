@@ -651,7 +651,7 @@ def run_job(args,root):
                 if applied!=requested:command=command_for(args.kind,command,full,applied)
                 requested_module=parse_module_concurrency(environment.get('MEMVANE_MODULE_CONCURRENCY'))
                 shared_slots=False
-                if full and budget>1 and requested_module>1 and applied*requested_module>budget:
+                if full and budget>1 and applied>1 and requested_module>1 and applied*min(requested_module,budget)>budget:
                     try:
                         slot_broker=ModuleSlotBroker(budget)
                         shared_slots=True

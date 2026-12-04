@@ -47,8 +47,9 @@ Domain Python runners (`tests/support/runner.mjs`) run each module with async
 `spawn` and `describe` concurrency controlled by `MEMVANE_MODULE_CONCURRENCY`
 (default `1`, max `3`; parts 1 to 4 default to the requested file concurrency so
 default runs request `3` while CI `MEMVANE_TEST_CONCURRENCY=1` stays `1`). For
-exclusive `--kind test` runs where `applied_file * requested_module > budget`
-and `budget > 1`, the guard hosts an in-process private `AF_UNIX` shared slot
+exclusive `--kind test` runs where `applied_file > 1`,
+`applied_file * min(requested_module, budget) > budget` and `budget > 1`, the
+guard hosts an in-process private `AF_UNIX` shared slot
 broker (`MEMVANE_MODULE_SLOT_SOCKET`, `MEMVANE_MODULE_SLOT_BUDGET`): every module
 acquires one of the `budget` (at most `3`) global slots before spawning
 `python3` and releases it on exit, timeout, cancellation or kernel EOF after

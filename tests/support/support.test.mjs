@@ -228,17 +228,20 @@ test('shared module slot broker bounds cross-runner concurrency, claims idle slo
 
     const runnerA = join(root, 'memvane', 'doma', 'tests', 'run.test.mjs');
     const runnerB = join(root, 'memvane', 'domb', 'tests', 'run.test.mjs');
+    const childEnv = fixtureEnv(fixture, {
+      MEMVANE_TEST_CONCURRENCY_APPLIED: '2',
+      MEMVANE_MODULE_CONCURRENCY: '2',
+      MEMVANE_MODULE_SLOT_SOCKET: sockPath,
+      MEMVANE_MODULE_SLOT_BUDGET: '2',
+      MEMVANE_TEST_PART: '',
+      QMD_DEVELOPMENT_GUARD_NONCE: '',
+    });
+    delete childEnv.NODE_TEST_CONTEXT;
+    delete childEnv.NODE_TEST_WORKER_ID;
     const child = spawn('node', ['--test', '--test-concurrency=2', runnerA, runnerB], {
       cwd: root,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: fixtureEnv(fixture, {
-        MEMVANE_TEST_CONCURRENCY_APPLIED: '2',
-        MEMVANE_MODULE_CONCURRENCY: '2',
-        MEMVANE_MODULE_SLOT_SOCKET: sockPath,
-        MEMVANE_MODULE_SLOT_BUDGET: '2',
-        MEMVANE_TEST_PART: '',
-        QMD_DEVELOPMENT_GUARD_NONCE: '',
-      }),
+      env: childEnv,
     });
     let out = '';
     let err = '';
@@ -355,17 +358,20 @@ test('async runModule and runDomain run concurrently with isolated HOMEs, timeou
       '',
     ].join('\n'));
     const results = join(fixture.home, 'domain-results.jsonl');
+    const childEnv = fixtureEnv(fixture, {
+      MEMVANE_MODULE_CONCURRENCY: '2',
+      MEMVANE_TEST_CONCURRENCY_APPLIED: '1',
+      MEMVANE_TEST_PART: '',
+      QMD_DEVELOPMENT_GUARD_NONCE: '',
+      MEMVANE_TEST_RESULTS: results,
+    });
+    delete childEnv.NODE_TEST_CONTEXT;
+    delete childEnv.NODE_TEST_WORKER_ID;
     const child = spawnSync('node', ['--test', '--test-concurrency=1', domainRunner], {
       cwd: root,
       encoding: 'utf8',
       timeout: 60000,
-      env: fixtureEnv(fixture, {
-        MEMVANE_MODULE_CONCURRENCY: '2',
-        MEMVANE_TEST_CONCURRENCY_APPLIED: '1',
-        MEMVANE_TEST_PART: '',
-        QMD_DEVELOPMENT_GUARD_NONCE: '',
-        MEMVANE_TEST_RESULTS: results,
-      }),
+      env: childEnv,
     });
     assert.equal(child.status, 0, `${child.stdout}\n${child.stderr}`);
     assert.match(child.stderr, /module concurrency 2/);
