@@ -286,8 +286,14 @@ test('shared module slot broker bounds cross-runner concurrency, requires explic
     const fragPeer = await acquireModuleSlot(sockPath);
     const fragWaiter = acquireModuleSlot(sockPath);
     await waitUntilAsync(() => broker.stats().active === 2 && broker.stats().waiting === 1, { timeoutMs: 5000 });
-    fragConn.write('REL');
-    await new Promise((done) => setTimeout(done, 50));
+    await new Promise((done, fail) => fragConn.write('REL', (err) => (err ? fail(err) : done())));
+    const fragProbeAbort = new AbortController();
+    const fragProbeWait = acquireModuleSlot(sockPath, { signal: fragProbeAbort.signal });
+    await waitUntilAsync(() => broker.stats().waiting === 2, { timeoutMs: 5000 });
+    fragProbeAbort.abort();
+    await assert.rejects(() => fragProbeWait, /aborted/);
+    await waitUntilAsync(() => broker.stats().waiting === 1, { timeoutMs: 5000 });
+    assert.equal(broker.stats().active, 2);
     assert.equal(broker.stats().waiting, 1);
     assert.equal(broker.stats().faulted, false);
     fragConn.end('EASE\n');
@@ -479,30 +485,14 @@ test('guarded SIGKILL of Node runner while Python is ready blocks queued waiter 
     guardProc.stdout.on('data', (chunk) => { gOut += chunk; });
     guardProc.stderr.on('data', (chunk) => { gErr += chunk; });
 
-    let guardClosed = false;
-    const guardClosePromise = new Promise((done) => {
-      guardProc.once('error', (error) => {
-        guardClosed = true;
-        done({ code: null, signal: null, error });
-      });
-      guardProc.once('close', (code, signal) => {
-        guardClosed = true;
-        done({ code, signal, error: null });
-      });
+    let guardExit = null;
+    guardProc.once('error', (error) => {
+      guardExit = { code: null, signal: null, error };
     });
-    const waitGuardClose = async (timeoutMs) => {
-      let timer;
-      try {
-        return await Promise.race([
-          guardClosePromise,
-          new Promise((_, reject) => {
-            timer = setTimeout(() => reject(new Error(`guard did not exit within ${timeoutMs} ms`)), timeoutMs);
-          }),
-        ]);
-      } finally {
-        clearTimeout(timer);
-      }
-    };
+    guardProc.once('close', (code, signal) => {
+      guardExit = { code, signal, error: null };
+    });
+    const waitGuardClose = (timeoutMs) => waitUntilAsync(() => guardExit, { timeoutMs });
 
     const inspectPid = (pid) => {
       if (!Number.isInteger(pid) || pid <= 1) return null;
@@ -545,7 +535,7 @@ test('guarded SIGKILL of Node runner while Python is ready blocks queued waiter 
     let victims = [];
     try {
       await waitUntilAsync(() => {
-        if (guardClosed) {
+        if (guardExit !== null) {
           throw new Error(`guard exited before ready barrier:\n${gOut}\n${gErr}`);
         }
         return readyEntries().length === 2 && existsSync(waiterQueued);
@@ -565,7 +555,9 @@ test('guarded SIGKILL of Node runner while Python is ready blocks queued waiter 
       // Guard must settle well before the 30s sleeper or 60s wall-time budget expires;
       // keep a generous non-flaky ceiling and record the observed duration as a diagnostic.
       const settleLimitMs = 15000;
-      const { code: exitCode, signal: exitSignal, error: exitError } = await waitGuardClose(settleLimitMs);
+      const { code: exitCode, signal: exitSignal, error: exitError } = await waitGuardClose(
+        Math.max(1000, Math.floor(settleLimitMs / timeScale())),
+      );
       const settleMs = Math.round(Number(process.hrtime.bigint() - killStartedNs) / 1e6);
       t.diagnostic(`guarded SIGKILL slot_holder_lost settled in ${settleMs}ms`);
       assert.ifError(exitError);
@@ -599,7 +591,7 @@ test('guarded SIGKILL of Node runner while Python is ready blocks queued waiter 
         `target node runner pid ${target.nodePid} still alive`,
       );
     } finally {
-      if (!guardClosed) {
+      if (guardExit === null) {
         try { guardProc.kill('SIGTERM'); } catch { /* already gone */ }
         try {
           await waitGuardClose(10000);

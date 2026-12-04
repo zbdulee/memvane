@@ -399,14 +399,14 @@ class SeedSnapshots(FixtureCase):
             def test_second(inner):
                 executed.append('second')
 
-        real_write_in_place = seed_case._write_in_place
+        real_open = os.open
 
-        def fail_on_b(path, data):
-            if Path(path).name == 'b.md':
+        def fail_on_b(path, flags, *args, **kwargs):
+            if Path(path).name == 'b.md' and (flags & os.O_RDWR):
                 raise OSError('injected write failure')
-            return real_write_in_place(path, data)
+            return real_open(path, flags, *args, **kwargs)
 
-        with mock.patch.object(seed_case, '_write_in_place', side_effect=fail_on_b):
+        with mock.patch.object(seed_case.os, 'open', side_effect=fail_on_b):
             suite = unittest.TestSuite([WriteFailProbe('test_first'), WriteFailProbe('test_second')])
             result = unittest.TestResult()
             suite.run(result)
