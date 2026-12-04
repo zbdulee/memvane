@@ -16,7 +16,12 @@ import type {
 } from '../api/types';
 import {Badge, type Tone} from '../components/Badge';
 import {CleanupActionPanel} from '../components/CleanupActionPanel';
-import {GlobalSelectorCard, ProjectGlobalSelectorBanner} from '../components/GlobalSelectorSection';
+import {
+  GlobalSelectorCard,
+  ProjectGlobalSelectorBanner,
+  ProjectSelectorDisabledBanner,
+  selectorReasonLabel,
+} from '../components/GlobalSelectorSection';
 import {LearningActionsPanel} from '../components/LearningActionsPanel';
 import {ReadOnlyControl} from '../components/ReadOnlyControl';
 import {SelectorTrainingLog, SelectorTrainingStatus, type LearningWorkState} from '../components/SelectorLearningStatus';
@@ -549,15 +554,20 @@ function ProjectCollectionResults({view, globalState, globalWake, wakesObserved}
   globalWake: WakeQueueItem | null;
   wakesObserved: boolean;
 }) {
+  const disabled = view.selectorScope === 'disabled';
   return (
     <>
-      <ProjectGlobalSelectorBanner
-        state={globalState}
-        projectCheckpoint={view.projectCheckpoint ?? null}
-        wake={globalWake}
-        wakesObserved={wakesObserved}
-        wakeRunText={globalWake === null ? null : nextRunText(globalWake)}
-      />
+      {disabled ? (
+        <ProjectSelectorDisabledBanner reason={view.selectorReason} globalState={globalState} />
+      ) : (
+        <ProjectGlobalSelectorBanner
+          state={globalState}
+          projectCheckpoint={view.projectCheckpoint ?? null}
+          wake={globalWake}
+          wakesObserved={wakesObserved}
+          wakeRunText={globalWake === null ? null : nextRunText(globalWake)}
+        />
+      )}
       <div class="kpi-foot">
         <span>
           수집된 정답 사례 {view.goldCases === null ? '—' : `${formatCount(view.goldCases)}건`}
@@ -588,6 +598,7 @@ function ProjectScopedLearningResults({installId, view, onModelApplied}: {
   const projectModel = view.projectCheckpoint ?? view.checkpoint;
   return (
     <>
+      {view.selectorReason ? <p class="card-sub">{selectorReasonLabel(view.selectorReason)}</p> : null}
       {waitingFirstTrain ? <GoldCollectionProgress goldCases={view.goldCases as number} /> : null}
       <div class="kpi-grid">
         {view.gates.map(gate => <GateRow key={gate.code} gate={gate} />)}

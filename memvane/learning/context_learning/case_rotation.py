@@ -78,9 +78,12 @@ def _jobs(db):
 
 def _plan(db, root, project, grant, key, excess):
     """``(request ids to delete, oldest first; protected case count)``."""
+    from . import global_selector
     from .learning_queue import semantic_key
     gold = prequential.training_rows(db, project, grant)
     keep = {row[1] for row in gold[-WINDOW:]}
+    global_consumed, global_protected, _ = global_selector.rotation_membership(project)
+    keep.update(global_protected)
     from .candidate_apply import JOURNAL
     jobs = _jobs(db)
     # Still to be judged: members and evaluation cases stay.
@@ -90,7 +93,7 @@ def _plan(db, root, project, grant, key, excess):
         pending.add(applied['id'])
     # Members only: the evaluation of these is over.
     members_only = {_state_cycle(root, 'active-checkpoint.json'), jobs[-1][0] if jobs else None}
-    consumed_members, consumed_keys, shapes = set(), set(), set()
+    consumed_members, consumed_keys, shapes = set(global_consumed), set(), set()
     for job_id, manifest, status, cycle_status, evaluation in jobs:
         job = json.loads(manifest)
         members = prequential._members(job)
@@ -130,7 +133,7 @@ def _plan(db, root, project, grant, key, excess):
     return doomed, len(keep)
 
 
-def _signature(db, root, grant, key, limit) -> str:
+def _signature(db, root, project, grant, key, limit) -> str:
     """Digest of every count and state a plan's outcome depends on.
 
     A case can become deletable, or leave a protected set, only when a closed
@@ -138,16 +141,19 @@ def _signature(db, root, grant, key, limit) -> str:
     file changes. New waiting cases change none of these.
     """
     import hashlib
+    from . import global_selector
     from .candidate_apply import JOURNAL
     applied = prequential.candidate_job(db, grant, applied=True)
     closed = db.execute(
         "SELECT status,use_state,COUNT(*),TOTAL(rowid) FROM cases WHERE project_key=? AND "
         "(status IN ('gold','pending_review') OR use_state='historical') "
         'GROUP BY status,use_state ORDER BY status,use_state', (key,)).fetchall()
+    _, _, global_sig = global_selector.rotation_membership(project)
     parts = {'limit': limit, 'window': WINDOW, 'closed': [list(row) for row in closed],
              'jobs': [[row[0], row[2], row[3], row[4]] for row in _jobs(db)],
              'applied': applied['id'] if applied is not None else None,
-             'states': [_state_cycle(root, JOURNAL), _state_cycle(root, 'active-checkpoint.json')]}
+             'states': [_state_cycle(root, JOURNAL), _state_cycle(root, 'active-checkpoint.json')],
+             'global': global_sig}
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode('utf-8')).hexdigest()
 
 
@@ -184,7 +190,7 @@ def rotate(root, project, grant, *, limit=None) -> dict:
         total = db.execute('SELECT COUNT(*) FROM cases').fetchone()[0]
         if total <= limit:
             return {'status': 'within_limit', 'count': 0, 'caseRows': total}
-        signature = _signature(db, root, grant, key, limit)
+        signature = _signature(db, root, project, grant, key, limit)
         if _idle_signature(root) == signature:
             return {'status': 'nothing_closed', 'count': 0, 'caseRows': total, 'unchanged': True}
         doomed, protected = _plan(db, root, project, grant, key, total - limit)

@@ -1,15 +1,11 @@
 """Atomic activation, load verification, crash recovery, and read checks for the global selector."""
 from __future__ import annotations
 
-from contextlib import closing
 import fcntl
 import os
 from pathlib import Path
-import sqlite3
-import stat
 import time
 
-from memvane.kernel.errors import _query_only_uri
 from memvane.runtime.api import coordination_lock as _lock
 
 from . import global_selector_rules as rules
@@ -433,6 +429,26 @@ def _record_post_commit_failure(groot, row, reason):
     }
 
 
+def abandon_pending(groot, *, reason='global_contributor_revoked'):
+    """Clean up a pending apply journal when no eligible contributors remain."""
+    groot = resident._private_state(Path(groot))
+    fd = _lock(groot / 'global-apply.lock')
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return {'status': 'apply_deferred', 'reason': 'apply_busy'}
+        row = read_journal(groot)
+        if row is None or row['phase'] in ('activated', 'rejected'):
+            return None
+        current = read_pointer(groot)
+        if current == row['new_pointer']:
+            return _restore_incumbent_and_reject(groot, row, reason)
+        return _reject_before_commit(groot, row, reason)
+    finally:
+        os.close(fd)
+
+
 def resume_committed(groot, policy, *, verifier=None, fault=lambda _: None, on_activated=None,
                      commit_with_contributors=None):
     """Complete a crash-interrupted switch whose pointer was already written, else None."""
@@ -587,85 +603,7 @@ def write_schedule(groot: Path, *, last_check=None, next_check=None, last_traine
     return updated
 
 
-def _schedule_summary(schedule):
-    if not isinstance(schedule, dict):
-        return None
-    def fmt(key):
-        val = schedule.get(key)
-        return rules.format_completed_at(val) if rules.finite_timestamp(val) else None
-    return {
-        'checkIntervalSeconds': schedule.get('checkIntervalSeconds', rules.CHECK_INTERVAL_SECONDS),
-        'lastCheckAt': fmt('lastCheckAtEpoch'),
-        'nextCheckAt': fmt('nextCheckAtEpoch'),
-        'lastTrainedAt': fmt('lastTrainedAtEpoch'),
-    }
-
-
-def _pending_summary(groot: Path, *, tz=None):
-    try:
-        row = read_journal(groot)
-    except (OSError, ValueError):
-        return None
-    if row is None or row['phase'] in ('activated', 'rejected'):
-        return None
-    summary = rules.pointer_summary(row['new_pointer'], tz=tz)
-    return {'phase': row['phase'], 'cycle_id': row['cycle_id'], **(summary or {})}
-
-
-def _recent_cycles(groot: Path, *, tz=None):
-    path = Path(groot) / rules.DATABASE_NAME
-    if not os.path.lexists(path):
-        return []
-    info = os.lstat(path)
-    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-            or info.st_nlink != 1 or info.st_mode & 0o077):
-        raise ValueError('unsafe_global_database')
-    rows = []
-    with closing(sqlite3.connect(_query_only_uri(path), uri=True, timeout=1)) as db:
-        db.execute('PRAGMA query_only=ON')
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='global_cycles'").fetchone():
-            return []
-        for cid, status, started, finished, completed in db.execute(
-                'SELECT cycle_id, status, started_at, finished_at, completed_at '
-                'FROM global_cycles ORDER BY started_at DESC LIMIT 10'):
-            completed_iso = rules.format_completed_at(completed) if rules.finite_timestamp(completed) else None
-            rows.append({
-                'cycleId': cid, 'status': status,
-                'startedAt': rules.format_completed_at(started) if rules.finite_timestamp(started) else None,
-                'finishedAt': rules.format_completed_at(finished) if rules.finite_timestamp(finished) else None,
-                'completedAt': completed_iso,
-                'completedDate': rules.local_date_string(completed_iso, tz=tz),
-                'displayName': rules.format_model_display_name(cid, completed_iso, tz=tz),
-            })
-    return rows
-
-
-def _inspect_envelope(status: str, **extra) -> dict:
-    return {
-        'status': status, 'scope': 'global', 'policy': dict(rules.POLICY_SUMMARY),
-        'active': None, 'pending': None, 'schedule': None, 'recentCycles': [], **extra,
-    }
-
-
 def inspect_global_state(groot: Path, *, tz=None):
     """Read-only inspection of the account-global selector; never writes or raises."""
-    try:
-        groot = Path(groot)
-        if not os.path.lexists(groot):
-            return _inspect_envelope('absent')
-        groot = resident._private_state(groot)
-        active = None
-        try:
-            pointer = readable(groot)
-            active = rules.pointer_summary(pointer, tz=tz) if pointer else None
-        except (OSError, ValueError):
-            active = None
-        return _inspect_envelope(
-            'read', active=active, pending=_pending_summary(groot, tz=tz),
-            schedule=_schedule_summary(read_schedule(groot)),
-            recentCycles=_recent_cycles(groot, tz=tz),
-        )
-    except Exception as exc:
-        code = str(exc)
-        err = code if code.replace('_', '').isalnum() and code.islower() and len(code) <= 80 else type(exc).__name__
-        return _inspect_envelope('unreadable', error=err)
+    from . import global_selector_read
+    return global_selector_read.inspect_global_state(groot, tz=tz)

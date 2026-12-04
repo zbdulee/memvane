@@ -117,10 +117,10 @@ def select_training_batch(cases, consumed_keys, *, minimum=MIN_FRESH_GOLD, maxim
     chosen_fresh = fresh[:maximum]
     replay_slots = maximum - len(chosen_fresh)
     if replay_slots <= 0:
-        return chosen_fresh, chosen_fresh
+        return chosen_fresh, fresh
     replayable = [item for item in unique if item['evidence_key'] in consumed]
     chosen_replay = replayable[max(0, len(replayable) - replay_slots):]
-    return chosen_fresh + chosen_replay, chosen_fresh
+    return chosen_fresh + chosen_replay, fresh
 
 
 def schedule_due(schedule, *, now, interval=CHECK_INTERVAL_SECONDS):

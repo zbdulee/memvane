@@ -576,13 +576,32 @@ def _teacher(inspection, teacher_calls=None):
 
 
 def _effective_pointer(pointers, global_state, selector_scope):
-    effective = pointers.get('effective')
-    if isinstance(effective, dict):
-        return effective
+    if 'effective' in pointers:
+        effective = pointers.get('effective')
+        return effective if isinstance(effective, dict) else None
+    if selector_scope == 'disabled':
+        return None
     if selector_scope == 'global' and isinstance(global_state, dict) and isinstance(global_state.get('active'), dict):
         return global_state['active']
     active = pointers.get('active')
     return active if isinstance(active, dict) else None
+
+
+def _selector_scope(inspection):
+    scope = inspection.get('selectorScope')
+    if scope in ('global', 'project', 'disabled'):
+        return scope
+    if inspection.get('status') in ('no_namespace', 'unreadable'):
+        return 'disabled'
+    return 'global'
+
+
+def _selector_reason(inspection):
+    reason = inspection.get('selectorReason')
+    if isinstance(reason, str):
+        return reason
+    status = inspection.get('status')
+    return status if status in ('no_namespace', 'unreadable') else None
 
 
 def _cycle_id_of(pointer):
@@ -614,7 +633,7 @@ def learning_view(install_id, inspection, *, check_invariants=False, teacher_cal
     needs = _dict_field(promotion, 'needs')
     pointers = _dict_field(inspection, 'pointers')
     global_state = _valid_global_state(inspection.get('globalSelector'), global_selector)
-    selector_scope = 'project' if inspection.get('selectorScope') == 'project' else 'global'
+    selector_scope = _selector_scope(inspection)
     effective = _effective_pointer(pointers, global_state, selector_scope)
     project_active = pointers.get('active')
     profile_kind = inspection.get('profileKind')
@@ -626,6 +645,7 @@ def learning_view(install_id, inspection, *, check_invariants=False, teacher_cal
         'globalSelector': global_state,
         'profileKind': profile_kind if isinstance(profile_kind, str) else None,
         'selectorScope': selector_scope,
+        'selectorReason': _selector_reason(inspection),
         'manualSelectionAllowed': inspection.get('manualSelectionAllowed') is True,
         'gates': [{'code': code, 'current': _optional_count(promotion.get(code)),
                    'required': _count(needs.get(code)) or GATE_NEEDS[code]} for code in GATE_CODES],

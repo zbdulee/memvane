@@ -21,6 +21,7 @@ from memvane.kernel.errors import _query_only_uri
 from memvane.runtime.api import coordination_lock as _lock
 
 from . import global_selector_apply as apply_mod
+from . import global_selector_read as read_mod
 from . import global_selector_rules as rules
 from . import resident
 from .contracts import digest
@@ -197,49 +198,7 @@ def eligible_projects(*, home=None, fresh_inventory=False, target_family=None):
     return found
 
 
-def _collect_project_cases(entry):
-    from . import prequential, shared
-    project, ns_root, grant, cfg = entry['project'], entry['ns_root'], entry['grant'], entry['cfg']
-    project_path, cutoff = prequential._scope(project, grant)
-    collected = []
-    with closing(_open_project_db(ns_root)) as db:
-        rows = db.execute(
-            'SELECT ' + prequential.COLUMNS + ' FROM cases WHERE project_root=? ORDER BY captured_at,request_id',
-            (str(project_path),),
-        ).fetchall()
-    for raw in rows:
-        admitted = prequential._admitted_row(raw, ('gold',), cutoff)
-        if admitted is None:
-            continue
-        row = admitted[1]
-        if not shared._case_active(ns_root, (str(project_path), row[1], row[3]),
-                                   cfg=cfg, create_private_state=False):
-            continue
-        gold_sha = digest(row[5])
-        payload = {k: v for k, v in shared._case(row[:6]).items() if k != 'project_key'}
-        collected.append({
-            'project_root': str(project_path),
-            'namespace_root': str(ns_root),
-            'request_id': row[1],
-            'input_sha256': row[2],
-            'gold_sha256': gold_sha,
-            'captured_at': row[11],
-            'evidence_key': rules.case_evidence_key(
-                str(project_path), row[1], row[2], gold_sha, entry['family']),
-            'train_payload': payload,
-        })
-    return collected
-
-
-def collect_gold_cases(projects):
-    """Collect active, consented, non-tombstoned gold cases across eligible projects."""
-    all_cases = []
-    for entry in projects:
-        try:
-            all_cases.extend(_collect_project_cases(entry))
-        except (OSError, ValueError, sqlite3.Error):
-            continue
-    return sorted(all_cases, key=lambda item: (item['captured_at'], item['project_root'], item['request_id']))
+collect_gold_cases = read_mod.collect_gold_cases
 
 
 def _verify_single_ref(ref, by_project):
@@ -273,32 +232,53 @@ def verify_contributors(source_refs, *, home=None, target_family=None):
         _verify_single_ref(ref, by_project)
 
 
-def _acquire_contributor_locks(stack: ExitStack, source_refs):
+def _enter_reader_lifetime(stack: ExitStack, project: Path):
+    """Hold the install's shared reader_lifetime lease to serialize against official restore."""
+    from memvane.journal.api import reader_lifetime, select_route
+    decision = select_route(str(project), action='update')
+    install_id = decision.get('installId') if isinstance(decision, dict) else None
+    if not isinstance(decision, dict) or decision.get('state') != 'candidate' or not isinstance(install_id, str):
+        raise ValueError('global_contributor_revoked')
+    try:
+        stack.enter_context(reader_lifetime(install_id, exclusive=False))
+    except ValueError as exc:
+        if str(exc) == 'reader_lifetime_busy':
+            raise ResourceDeferred('global_contributor_busy') from exc
+        raise ValueError('global_contributor_revoked') from exc
+    except OSError as exc:
+        raise ValueError('global_contributor_revoked') from exc
+
+
+def _lock_single_contributor(stack: ExitStack, project: Path, ns_root: Path):
     from memvane.settings.api import settings_lock
     from . import learning_db, seam, shared
+    if not project.is_dir() or not ns_root.is_dir():
+        raise ValueError('global_contributor_revoked')
+    stack.enter_context(settings_lock(project))
+    fd = _lock(ns_root / 'learning-profile.lock')
+    stack.callback(os.close, fd)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        raise ResourceDeferred('global_contributor_busy') from exc
+    _enter_reader_lifetime(stack, project)
+    cfg = shared._current_config(ns_root, project)
+    priv = seam._private_state(cfg, project, create=False) if cfg is not None else None
+    db_path = priv / 'learning.sqlite3' if priv is not None else None
+    if db_path is None or db_path.is_symlink() or not db_path.is_file():
+        raise ValueError('global_contributor_revoked')
+    try:
+        db = stack.enter_context(learning_db.read_database(db_path))
+        db.execute('BEGIN DEFERRED')
+        db.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone()
+    except sqlite3.OperationalError as exc:
+        raise ResourceDeferred('global_contributor_busy') from exc
+
+
+def _acquire_contributor_locks(stack: ExitStack, source_refs):
     pairs = sorted({(ref['projectRoot'], ref['namespaceRoot']) for ref in source_refs})
     for project_str, ns_str in pairs:
-        project, ns_root = Path(project_str), Path(ns_str)
-        if not project.is_dir() or not ns_root.is_dir():
-            raise ValueError('global_contributor_revoked')
-        stack.enter_context(settings_lock(project))
-        fd = _lock(ns_root / 'learning-profile.lock')
-        stack.callback(os.close, fd)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise ResourceDeferred('global_contributor_busy') from exc
-        cfg = shared._current_config(ns_root, project)
-        priv = seam._private_state(cfg, project, create=False) if cfg is not None else None
-        db_path = priv / 'learning.sqlite3' if priv is not None else None
-        if db_path is None or db_path.is_symlink() or not db_path.is_file():
-            raise ValueError('global_contributor_revoked')
-        try:
-            db = stack.enter_context(learning_db.read_database(db_path))
-            db.execute('BEGIN DEFERRED')
-            db.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone()
-        except sqlite3.OperationalError as exc:
-            raise ResourceDeferred('global_contributor_busy') from exc
+        _lock_single_contributor(stack, Path(project_str), Path(ns_str))
 
 
 def locked_contributor_commit(source_refs, commit_fn, *, home=None, target_family=None):
@@ -557,13 +537,31 @@ def _resume_pending_commit(groot: Path, policy: dict, load_verifier, fault, now:
     ptr = journal['new_pointer']
     family = _family_id(ptr['model_identity_sha256'], ptr['base_artifact_sha256'], ptr['model_input_view'])
     source_refs = list(journal.get('source_refs') or ())
+    try:
+        verify_contributors(source_refs, home=home, target_family=family)
+    except ValueError as exc:
+        abandoned = apply_mod.abandon_pending(groot, reason=str(exc) or 'global_contributor_revoked')
+        if abandoned is not None:
+            _record_apply_blocked(groot, abandoned.get('cycle_id', journal['cycle_id']), abandoned, now)
+        return abandoned
     source_cases = _journal_source_cases(journal)
-    return apply_mod.resume_committed(
+    result = apply_mod.resume_committed(
         groot, policy, verifier=load_verifier, fault=fault,
         commit_with_contributors=lambda fn: locked_contributor_commit(
             source_refs, fn, home=home, target_family=family),
         on_activated=lambda row: _record_activated(groot, row['cycle_id'], source_cases, row, now),
     )
+    if isinstance(result, dict):
+        _record_apply_blocked(groot, result.get('cycle_id', journal['cycle_id']), result, now)
+    return result
+
+
+def _recover_without_projects(groot: Path, now: float):
+    abandoned = apply_mod.abandon_pending(groot, reason='global_contributor_revoked')
+    if abandoned is not None:
+        _record_apply_blocked(groot, abandoned.get('cycle_id', ''), abandoned, now)
+        return abandoned
+    return {'status': 'no_eligible_projects'}
 
 
 def _ensure_trained(groot: Path, anchor: dict, cycle_id: str, folder: Path, artifact: Path,
@@ -647,7 +645,7 @@ def _execute_cycle_locked(groot: Path, *, home, now, live_clock, force_check, tr
     _reconcile_activated_journal(groot, now)
     projects = eligible_projects(home=home, target_family=_target_family(groot))
     if not projects:
-        return {'status': 'no_eligible_projects'}
+        return _recover_without_projects(groot, now)
     anchor = projects[0]
     policy = anchor['policy']
     resumed = _resume_pending_commit(groot, policy, load_verifier, fault, now, home=home)
@@ -742,43 +740,27 @@ def handoff_from_project(root, project, *, home=None, now=None, queue=None):
     return {'status': 'global_selector_idle', 'global': scheduled}
 
 
-def _project_uses_global(config) -> bool:
-    from . import learning_profile
-    shared_cfg = config.get('sharedLearning', {}) if isinstance(config, dict) else {}
-    return (isinstance(shared_cfg, dict) and shared_cfg.get('enabled') is True
-            and shared_cfg.get('profile') == learning_profile.SCHEMA
-            and shared_cfg.get('autoApply') is not False
-            and shared_cfg.get('globalSelector') is not False)
+_project_uses_global = read_mod.project_uses_global
+
+
+def project_selector_status(proj_state, config, project_root, *, home=None):
+    """Read-only selector eligibility matching Recall (``selection_read`` + ``active_for_project``)."""
+    return read_mod.project_selector_status(global_root(home, create=False), proj_state, config, project_root)
 
 
 def active_for_project(proj_state, config, project_root, *, home=None):
     """Return the active global pointer if ``project_root`` may read it, else None."""
-    from memvane.learning import default_enrollment
-    from . import adapter, learning_profile, shared
-    try:
-        project = Path(project_root).resolve(strict=True)
-        proj_state = Path(proj_state)
-        cfg = config if config is not None else shared._current_config(proj_state, project)
-        if not _project_uses_global(cfg) or not learning_profile.selection_enabled(proj_state, project):
-            return None
-        policy = read_private_json(proj_state / shared.POLICY_NAME)
-        if default_enrollment.profile_kind(proj_state, project, policy) not in ('default-teacher', 'default-local'):
-            return None
-        pointer = apply_mod.readable(global_root(home, create=False))
-        if pointer is None:
-            return None
-        live = read_private_json(proj_state / 'live-selector.json')
-        if (policy.get('modelInputView') != pointer['model_input_view']
-                or adapter.model_identity(live['trainerArgv'][2]) != pointer['model_identity_sha256']):
-            return None
-        return pointer
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
+    return read_mod.active_for_project(global_root(home, create=False), proj_state, config, project_root)
+
+
+def rotation_membership(project, *, home=None):
+    """Read-only ``(consumed_pairs, protected_request_ids, signature_token)`` for case rotation."""
+    return read_mod.rotation_membership(global_root(home, create=False), project)
 
 
 def inspect_global_selector(*, home=None, tz=None):
     """Read-only inspection of the account-global selector; never writes or raises."""
-    return apply_mod.inspect_global_state(global_root(home, create=False), tz=tz)
+    return read_mod.inspect_global_state(global_root(home, create=False), tz=tz)
 
 
 def run_wake(row):

@@ -280,6 +280,40 @@ function BannerActiveMeta({active, projectCheckpoint}: {
   );
 }
 
+const SELECTOR_REASON_TEXT: Record<string, string> = {
+  profile_settings_changed: '프로젝트 설정이 승인된 학습 프로필과 달라 Recall에서 Selector를 사용하지 않습니다.',
+  selector_disabled: '프로젝트 학습 프로필이 비활성 상태입니다.',
+  no_namespace: '이 프로젝트의 학습 네임스페이스가 아직 준비되지 않았습니다.',
+  unreadable: '프로젝트 학습 상태를 읽지 못했습니다.',
+  global_selector_opted_out: '프로젝트 설정(globalSelector: false)으로 전역 Selector 사용이 해제되었습니다.',
+  global_model_incompatible: '전역 모델의 입력 뷰 또는 기반 모델이 이 프로젝트와 달라 프로젝트 포인터를 사용합니다.',
+};
+
+export function selectorReasonLabel(reason: string | null | undefined): string {
+  if (!reason) return '현재 Recall에서 Selector를 사용하지 않고 기본 순위로 응답합니다.';
+  return SELECTOR_REASON_TEXT[reason] ?? `사유 코드: ${safeText(reason)}`;
+}
+
+export function ProjectSelectorDisabledBanner(props: {
+  reason: string | null | undefined;
+  globalState: GlobalSelectorState | null | undefined;
+}) {
+  const active = props.globalState?.active ?? null;
+  const globalName = active === null ? null : formatGlobalModelName(active.cycle_id, active.completedAt, active.completedDate);
+  return (
+    <div class="global-selector-banner" aria-label="Selector 비활성 안내">
+      <div class="selector-training-status">
+        <Badge tone="amber">Selector 비활성</Badge>
+        <span class="card-sub">{selectorReasonLabel(props.reason)}</span>
+      </div>
+      <div class="kpi-foot">
+        <span>적용 모델 <strong>없음 (기본 순위 사용)</strong></span>
+        {globalName === null ? null : <span>계정 전역 모델(미적용) <span class="mono">{globalName}</span></span>}
+      </div>
+    </div>
+  );
+}
+
 export function ProjectGlobalSelectorBanner(props: {
   state: GlobalSelectorState | null | undefined;
   projectCheckpoint: string | null;

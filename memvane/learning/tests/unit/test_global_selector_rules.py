@@ -48,6 +48,11 @@ class GlobalSelectorRulesTest(unittest.TestCase):
         self.assertEqual([c['project_root'] for c in fresh2], ['/proj-b'])
         self.assertEqual(sorted(c['project_root'] for c in batch2), ['/proj-a', '/proj-b'])
 
+        many = [item('/proj-a', f'r-{i}', float(i)) for i in range(rules.MAX_TRAIN_BATCH + 1)]
+        capped_batch, all_fresh = rules.select_training_batch(many, set())
+        self.assertEqual(len(capped_batch), rules.MAX_TRAIN_BATCH)
+        self.assertEqual(len(all_fresh), rules.MAX_TRAIN_BATCH + 1)
+
     def test_schedule_due_enforces_three_hour_cadence(self):
         due, rem = rules.schedule_due(None, now=1000.0)
         self.assertEqual((due, rem), (True, 0.0))

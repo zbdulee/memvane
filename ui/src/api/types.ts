@@ -698,7 +698,7 @@ export interface LearningCaptureSummary {
   otherSkipped: number;
 }
 
-export type SelectorScope = 'global' | 'project';
+export type SelectorScope = 'global' | 'project' | 'disabled';
 export type LearningProfileKind = 'default-teacher' | 'default-local' | 'synthetic' | 'explicit';
 
 export interface LearningResponse {
@@ -709,6 +709,7 @@ export interface LearningResponse {
   globalSelector?: GlobalSelectorState | null;
   profileKind?: LearningProfileKind | null;
   selectorScope?: SelectorScope;
+  selectorReason?: string | null;
   manualSelectionAllowed?: boolean;
   gates: PromotionGate[];
   goldCases: number | null;

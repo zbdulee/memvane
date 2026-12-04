@@ -120,7 +120,10 @@ function Kpis({scoped, overview}: {scoped: readonly WorktreeNode[]; overview: Ov
         </div>
       </div>
       <div class="kpi-box">
-        <div class="kpi-label"><span>24h Recall</span><SloStatus slo={slo} /></div>
+        <div class="kpi-label">
+          <span>24h Recall</span>
+          <SloStatus slo={slo} breaches={single?.sloExceeded ?? []} />
+        </div>
         <div class="kpi-value num">{formatCount(recalls)}<span class="kpi-unit"> 건</span></div>
         <div class="kpi-foot mono">
           {single !== undefined
@@ -146,12 +149,41 @@ function breachesFor(map: ReadonlyMap<InstallId, readonly SloBreach[]>, id: Inst
   return map.get(id) ?? [];
 }
 
+function CheckoutInstallCells({node, showInstallStats, breaches}: {
+  node: WorktreeNode;
+  showInstallStats: boolean;
+  breaches: readonly SloBreach[];
+}) {
+  if (!showInstallStats) {
+    return (
+      <>
+        <td><span class="muted" title="recall 수치는 main checkout과 같은 설치 단위로 집계됩니다">설치 공유</span></td>
+        <td><span class="muted" title="SLO는 설치 단위로 판정됩니다">설치 공유</span></td>
+      </>
+    );
+  }
+  const sharedSub = node.kind === 'worktree' ? <div class="cell-sub">설치 기준</div> : null;
+  return (
+    <>
+      <td class="mono num nowrap">
+        {formatCount(node.recalls24h)}건 · {formatMs(node.p50Ms)} / {formatMs(node.p95Ms)}
+        {sharedSub}
+      </td>
+      <td>
+        <SloStatus slo={node.slo} breaches={breaches} />
+        {sharedSub}
+      </td>
+    </>
+  );
+}
+
 function CheckoutTable({nodes, selected, tab, sloExceeded}: {
   nodes: readonly WorktreeNode[];
   selected: WorktreeNode | null;
   tab: TabId;
   sloExceeded: ReadonlyMap<InstallId, readonly SloBreach[]>;
 }) {
+  const mainShown = new Set(nodes.filter(node => node.kind === 'main').map(node => node.installId));
   return (
     <div class="table-wrap">
       <table>
@@ -208,21 +240,11 @@ function CheckoutTable({nodes, selected, tab, sloExceeded}: {
                 <span class="muted"> / {formatCount(node.cards.generated)} / {formatCount(node.cards.pending)}</span>
               </td>
               <td title={formatClock(node.lastSyncAt)}>{formatRelative(node.lastSyncAt)}</td>
-              {node.kind === 'main'
-                ? (
-                  <>
-                    <td class="mono num nowrap">
-                      {formatCount(node.recalls24h)}건 · {formatMs(node.p50Ms)} / {formatMs(node.p95Ms)}
-                    </td>
-                    <td><SloStatus slo={node.slo} breaches={breachesFor(sloExceeded, node.installId)} /></td>
-                  </>
-                )
-                : (
-                  <>
-                    <td><span class="muted" title="recall 수치는 main checkout과 같은 설치 단위로 집계됩니다">설치 공유</span></td>
-                    <td><span class="muted" title="SLO는 설치 단위로 판정됩니다">설치 공유</span></td>
-                  </>
-                )}
+              <CheckoutInstallCells
+                node={node}
+                showInstallStats={node.kind === 'main' || !mainShown.has(node.installId)}
+                breaches={breachesFor(sloExceeded, node.installId)}
+              />
               <td class="cell-action nowrap">
                 <div class="row-links">
                   {(['wiki', 'recall'] as const).map(target => (

@@ -28,9 +28,9 @@ from tests.support.case import FixtureCase, scaled
 
 RUNTIME_KEYS = {'sharedWorkers', 'proofs', 'wakes', 'wakesObserved', 'disk', 'globalSelector'}
 LEARNING_KEYS = {'installId', 'checkpoint', 'projectCheckpoint', 'effectivePointer', 'globalSelector',
-                 'profileKind', 'selectorScope', 'manualSelectionAllowed', 'gates', 'goldCases', 'caseRows',
-                 'caseRowsCap', 'metrics', 'teacher', 'teacherEnabled', 'trainingProgress', 'trainingHistory',
-                 'captureSummary', 'learningEventCoverage'}
+                 'profileKind', 'selectorScope', 'selectorReason', 'manualSelectionAllowed', 'gates', 'goldCases',
+                 'caseRows', 'caseRowsCap', 'metrics', 'teacher', 'teacherEnabled', 'trainingProgress',
+                 'trainingHistory', 'captureSummary', 'learningEventCoverage'}
 WAKE_KEYS = {'kind', 'label', 'installId', 'projectName', 'state', 'attempt', 'dueAt', 'deferrals'}
 
 
@@ -412,6 +412,18 @@ class LearningMonitorTests(FixtureCase):
         self.assertTrue(explicit_view['manualSelectionAllowed'])
         self.assertEqual(explicit_view['checkpoint'], 'cohort-' + '2' * 20)
         self.assertEqual(explicit_view['projectCheckpoint'], 'cohort-' + '2' * 20)
+
+        disabled_view = runtime_adapters.learning_view(self.id, {
+            'status': 'read', 'profileKind': 'default-teacher', 'selectorScope': 'disabled',
+            'selectorReason': 'profile_settings_changed', 'manualSelectionAllowed': False,
+            'globalSelector': global_dto,
+            'pointers': {'active': {'cycle_id': 'base'}, 'global': global_active, 'effective': None},
+        })
+        self.assertEqual(disabled_view['selectorScope'], 'disabled')
+        self.assertEqual(disabled_view['selectorReason'], 'profile_settings_changed')
+        self.assertIsNone(disabled_view['checkpoint'])
+        self.assertIsNone(disabled_view['effectivePointer'])
+        self.assertEqual(disabled_view['globalSelector'], global_dto)
 
     def test_learning_overview_aggregates_24h_teacher_calls_and_7d_capture_summary(self):
         self.emit('learning.teacher', outcome='gold', reason='single_pass',

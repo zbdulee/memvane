@@ -689,9 +689,115 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
         cfg_a_opt_out = settings_api.find_project_config(str(self.project))['config']
         self.assertIs(cfg_a_opt_out.get('sharedLearning', {}).get('globalSelector'), False)
         self.assertIsNone(global_selector.active_for_project(self.root, cfg_a_opt_out, self.project))
+        inspected_opt_out = learning_api.inspect_project(self.project)
+        self.assertEqual(inspected_opt_out['selectorScope'], 'disabled')
+        self.assertEqual(inspected_opt_out['selectorReason'], 'profile_settings_changed')
+        self.assertFalse(inspected_opt_out['manualSelectionAllowed'])
+        self.assertIsNone(inspected_opt_out['pointers']['effective'])
         with self.assertRaises(Exception) as ipc_exc:
             global_apply.read_request_pointer(self.root, rules.GLOBAL_POINTER_TOKEN)
         self.assertEqual(getattr(ipc_exc.exception, 'code', None), 'request_changed')
+
+    def test_p1_restore_serialization_reverse_lock_and_post_publish_retention(self):
+        from memvane.journal import api as journal_api
+        # 1) Activate G1, then attempt official restore during G2's activated journal publish:
+        #    shared reader_lifetime lease blocks restore with reader_lifetime_busy (same lock as v1.1.11).
+        self.capture_a()
+        self.run_project(self.project)
+        self.capture_b()
+        self.run_project(Path(self.proj_b.root).resolve())
+        original_put = global_apply.put_private
+        restore_errors = []
+
+        def contend_during_activated(path, row):
+            if Path(path).name == rules.APPLY_JOURNAL and row.get('phase') == 'activated':
+                try:
+                    self.built_b.restore()
+                except ValueError as exc:
+                    restore_errors.append(str(exc))
+            return original_put(path, row)
+
+        with mock.patch.object(global_apply, 'put_private', side_effect=contend_during_activated):
+            g1 = self.run_global(now=1796380000.0)
+        self.assertEqual(g1['status'], 'applied', g1)
+        self.assertEqual(restore_errors, ['reader_lifetime_busy'])
+        groot = global_selector.global_root(create=False)
+        self.assertEqual(global_apply.readable(groot)['cycle_id'], g1['cycle_id'])
+
+        # 2) Reverse order: an in-progress restore holding reader_lifetime(exclusive=True) defers
+        #    global publish without deadlocking and keeps incumbent G1 intact.
+        self.capture_a()
+        self.run_project(self.project)
+        with journal_api.reader_lifetime(self.built.install_id, exclusive=True):
+            deferred = self.run_global(now=1796390800.0)
+        self.assertEqual(deferred['status'], 'apply_deferred', deferred)
+        self.assertEqual(deferred['reason'], 'global_contributor_busy')
+        self.assertEqual(global_apply.readable(groot)['cycle_id'], g1['cycle_id'])
+
+        # 3) Normal completed restore AFTER publication succeeds and keeps the active global model G1.
+        self.assertEqual(self.built_b.restore()['status'], 'released')
+        self.assertEqual(global_apply.readable(groot)['cycle_id'], g1['cycle_id'])
+
+    def test_p2_rotation_pending_recovery_remainder_wake_and_effective_parity(self):
+        from memvane.learning.context_learning import case_rotation, project_scope
+        # 1) Globally consumed gold becomes rotatable beyond WINDOW while preserving recent replay.
+        for _ in range(2):
+            self.capture_a()
+            self.run_project(self.project)
+        g1 = self.run_global(now=1796400000.0)
+        self.assertEqual(g1['status'], 'applied', g1)
+        with mock.patch.object(case_rotation, 'WINDOW', 1):
+            rot = case_rotation.rotate(self.root, self.project, project_scope._envelope(self.root), limit=1)
+        self.assertEqual((rot['status'], rot['count'], rot['caseRows'], rot['protected']),
+                         ('deleted', 1, 1, 1))
+
+        # 2) Disabling capture makes inspect_project match active_for_project (None / disabled).
+        raw = json.loads(self.settings.read_text(encoding='utf-8'))
+        raw['contextLearning']['capture'] = False
+        _atomic_json(self.settings, raw)
+        inspected = learning_api.inspect_project(self.project)
+        self.assertEqual(inspected['selectorScope'], 'disabled')
+        self.assertEqual(inspected['selectorReason'], 'profile_settings_changed')
+        self.assertIsNone(inspected['pointers']['effective'])
+        self.assertIsNone(global_selector.active_for_project(self.root, None, self.project))
+        raw['contextLearning']['capture'] = True
+        _atomic_json(self.settings, raw)
+
+        # 3) 129 fresh cases schedule a follow-up 3h wake for the remainder.
+        many = [dict(evidence_key=f'ev-{i}', project_root='p', request_id=f'r-{i}', captured_at=i)
+                for i in range(rules.MAX_TRAIN_BATCH + 1)]
+        batch, fresh = rules.select_training_batch(many, set())
+        queue = mock.Mock()
+        res = {'status': 'applied'}
+        global_selector._schedule_remaining_fresh(Path('/unused'), batch, fresh, res, queue)
+        self.assertEqual((len(batch), len(fresh), res.get('remainingFreshGold')), (128, 129, 1))
+        self.assertEqual(queue.offer.call_count, 1)
+
+        # 4) Crash after replacement pointer write + detach all projects -> restores incumbent G1
+        #    and closes pending journal cleanly; wake ACKs.
+        self.capture_a()
+        self.run_project(self.project)
+
+        def stop_after_pointer(stage):
+            if stage == 'pointer_written':
+                raise _FaultStop(stage)
+
+        with self.assertRaises(_FaultStop):
+            self.run_global(now=1796410800.0, fault=stop_after_pointer)
+        groot = global_selector.global_root(create=False)
+        self.assertIsNotNone(global_apply.inspect_global_state(groot)['pending'])
+        # Pending global apply journal protects its referenced gold cases from rotation.
+        with mock.patch.object(case_rotation, 'WINDOW', 1):
+            protected_rot = case_rotation.rotate(self.root, self.project, project_scope._envelope(self.root), limit=1)
+        self.assertEqual(protected_rot['status'], 'nothing_closed')
+        self.built.restore()
+        self.built_b.restore()
+        recovered = self.run_global(now=1796410900.0)
+        self.assertEqual(recovered['status'], 'apply_blocked', recovered)
+        self.assertEqual(recovered['reason'], 'global_contributor_revoked')
+        self.assertIsNone(global_apply.inspect_global_state(groot)['pending'])
+        self.assertEqual(global_apply.readable(groot)['cycle_id'], g1['cycle_id'])
+        self.assertTrue(global_selector.run_wake({}))
 
 
 if __name__ == '__main__':

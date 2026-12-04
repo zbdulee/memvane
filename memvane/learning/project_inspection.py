@@ -146,13 +146,18 @@ def _scores(db, project, root, gold, tables):
     return prequential.score(rows, spans, baseline=len(rows) > prequential.BASELINE_MIN_GOLD)
 
 
-def _global_pointer_fields(global_info, project_active, *, uses_global=True):
+def _global_pointer_fields(global_info, project_active, *, uses_global=True, selection_enabled=True):
     global_active = global_info.get('active') if isinstance(global_info, dict) else None
-    effective = (global_active if global_active is not None else project_active) if uses_global else project_active
+    if not selection_enabled:
+        effective = None
+    elif uses_global:
+        effective = global_active if global_active is not None else project_active
+    else:
+        effective = project_active
     return {'global': global_active, 'effective': effective}
 
 
-def _pointers(root, *, global_info=None, uses_global=True):
+def _pointers(root, *, global_info=None, uses_global=True, selection_enabled=True):
     from memvane.learning.context_learning import candidate_apply
     active = _private(root / ACTIVE_POINTER)
     journal = _private(root / candidate_apply.JOURNAL)
@@ -166,7 +171,8 @@ def _pointers(root, *, global_info=None, uses_global=True):
     return {'active': project_active,
             'pending': pending,
             'journalPhase': journal.get('phase') if isinstance(journal, dict) else None,
-            **_global_pointer_fields(global_info, project_active, uses_global=uses_global)}
+            **_global_pointer_fields(global_info, project_active,
+                                     uses_global=uses_global, selection_enabled=selection_enabled)}
 
 
 def _teacher(root):
@@ -186,12 +192,9 @@ def _section(result, name, read):
         result.setdefault('errors', {})[name] = _code(exc)
 
 
-def _selector_mode(root, project, config):
-    from memvane.learning import default_enrollment
-    from memvane.learning.context_learning.global_selector import _project_uses_global
-    kind = default_enrollment.profile_kind_readonly(root, project)
-    uses_global = kind in ('default-teacher', 'default-local') and _project_uses_global(config)
-    return kind, uses_global, kind in ('explicit', 'synthetic')
+def _selector_mode(root, project, config, *, home=None):
+    from memvane.learning.context_learning.global_selector import project_selector_status
+    return project_selector_status(root, config, project, home=home)
 
 
 def inspect_project(project_root, *, check_invariants=False, home=None):
@@ -214,13 +217,14 @@ def inspect_project(project_root, *, check_invariants=False, home=None):
         return {'status': 'no_namespace'}
     from memvane.learning import project_training_inspection
     from memvane.learning.context_learning import shared
-    profile_kind, uses_global, manual_allowed = _selector_mode(root, project, config)
+    mode = _selector_mode(root, project, config, home=home)
     result = {'status': 'read', 'caseRows': None, 'caseLimit': shared.CASE_LIMIT,
               'promotion': None, 'evaluation': None, 'scores': None,
               'trainingProgress': None, 'trainingHistory': None,
-              'profileKind': profile_kind,
-              'selectorScope': 'global' if uses_global else 'project',
-              'manualSelectionAllowed': manual_allowed}
+              'profileKind': mode['profileKind'],
+              'selectorScope': mode['selectorScope'],
+              'selectorReason': mode['reason'],
+              'manualSelectionAllowed': mode['manualSelectionAllowed']}
     try:
         grant = _grant(root)
         if grant is not None and (grant.get('projectRoot') != str(project) or grant.get('namespaceRoot') != str(root)):
@@ -244,7 +248,8 @@ def inspect_project(project_root, *, check_invariants=False, home=None):
     from memvane.learning.context_learning.global_selector import inspect_global_selector
     _section(result, 'globalSelector', lambda: inspect_global_selector(home=home))
     _section(result, 'pointers', lambda: _pointers(root, global_info=result.get('globalSelector'),
-                                                   uses_global=uses_global))
+                                                   uses_global=mode['usesGlobal'],
+                                                   selection_enabled=mode['selectionEnabled']))
     _section(result, 'teacher', lambda: _teacher(root))
     if check_invariants:
         from memvane.learning.context_learning import invariants

@@ -16,19 +16,23 @@ export function readOnlyHint(reason: ReadOnlyReason | null): string | undefined 
   return undefined;
 }
 
-const SYNC_HELP = '생성·수정·삭제된 파일을 MemVane 색인에 반영하는 작업을 예약합니다.';
+const SYNC_HELP = '원문과 위키의 생성·수정·삭제를 반영하는 백그라운드 색인 동기화를 예약합니다.';
+const WORKTREE_SYNC_HELP = ' 연결 워크트리에서 요청해도 같은 설치의 main 프로젝트를 기준으로 동기화를 예약합니다.';
 
 export function ProjectActionsBar({selected, readOnly, readOnlyReason, onRefresh}: Props) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const queuedMessage = selected.kind === 'worktree'
+    ? '같은 설치의 main 프로젝트 기준으로 색인 동기화 작업을 예약했습니다.'
+    : '색인 동기화 작업을 예약했습니다.';
   const runSync = async () => {
     setBusy(true);
     setNotice(null);
     setError(null);
     try {
       const result = await syncTarget(selected.targetId);
-      setNotice(result.status === 'queued' ? '색인 동기화 작업을 예약했습니다.' : `동기화 상태: ${result.status}`);
+      setNotice(result.status === 'queued' ? queuedMessage : `동기화 상태: ${result.status}`);
       onRefresh();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '동기화 요청에 실패했습니다.');
@@ -50,7 +54,7 @@ export function ProjectActionsBar({selected, readOnly, readOnlyReason, onRefresh
           {busy ? '요청 중…' : '색인 동기화 요청'}
         </button>
         <span class="card-sub">
-          {SYNC_HELP}{selected.kind === 'worktree' ? ' 같은 프로젝트의 main과 색인을 공유합니다.' : ''}
+          {SYNC_HELP}{selected.kind === 'worktree' ? WORKTREE_SYNC_HELP : ''}
         </span>
       </div>
       {notice ? <div class="action-feedback" role="status">{safeText(notice)}</div> : null}
