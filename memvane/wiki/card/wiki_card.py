@@ -8,8 +8,10 @@ other stdlib-only card modules (``types``, ``wiki_freshness``,
 from __future__ import annotations
 
 from datetime import datetime
+import errno
 from pathlib import Path
 import re
+import stat
 
 from memvane.settings import api as qmd_resolve_paths
 from memvane.wiki.card import wiki_freshness
@@ -446,18 +448,25 @@ def resolve_existing_source(raw_path: str, project_root: Path,
     (`wiki_verify_worker`가 `wiki_source_missing`을 경유), SessionStart 수명 주기
     (`wiki_lifecycle`). 판정이 갈리면 "주입은 링크를 지웠는데 수명 주기는 정상으로 본다"
     같은 모순이 생긴다.
-    사유 값(`too_long`/`outside_root`/`missing`)과 검사 순서는 그대로 유지한다.
+    사유 값(`too_long`/`outside_root`/`missing`/`resolve_failed`/`stat_failed`)과
+    검사 순서를 유지한다. 일시 resolve/stat 오류는 검증된 부재(`missing`)나 범위 외
+    (`outside_root`)로 접지 않는다.
     """
     if len(raw_path) > MAX_SOURCE_PATH_CHARS:
         # resolve/stat 전에 본다 — 비정상 길이 입력에 syscall을 쓰지 않는다.
         return None, "too_long"
-    resolved = qmd_resolve_paths.contained_path(project_root, raw_path, allow_roots)
+    resolved, reason = qmd_resolve_paths.resolve_contained_path(
+        project_root, raw_path, allow_roots
+    )
     if resolved is None:
-        return None, "outside_root"
+        return None, reason or "outside_root"
     try:
-        if not resolved.is_file():
+        info = resolved.stat()
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR):
             return None, "missing"
-    except OSError:
+        return None, "stat_failed"
+    if not stat.S_ISREG(info.st_mode):
         return None, "missing"
     return resolved, ""
 

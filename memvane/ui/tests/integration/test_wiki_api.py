@@ -504,12 +504,52 @@ class WikiApiTests(FixtureCase):
             )
         self.assertEqual(outcome, 'retired_unconfirmed')
         before = self.list()
-        self.assertEqual((before['retiredCount'], before['retiredUnconfirmedCount']), (0, 1))
+        self.assertEqual((before['retiredCount'], before['retiredArchiveCount'], before['retiredUnconfirmedCount']),
+                         (0, 1, 1))
         self.assertEqual((before['pipelineStatus']['retiredCount'],
-                          before['pipelineStatus']['retiredUnconfirmedCount']), (0, 1))
+                          before['pipelineStatus']['retiredArchiveCount'],
+                          before['pipelineStatus']['retiredUnconfirmedCount']), (0, 1, 1))
+
+        # Ledger read outage while unconfirmed must NOT promote the archive copy to retiredCount=1.
+        import sqlite3
+        from memvane.wiki.pipeline import api as pipeline
+        with mock.patch.object(prune_unlink.pipeline, 'open_pipeline',
+                               side_effect=sqlite3.OperationalError('database is locked')):
+            during_err = self.list()
+        self.assertEqual((during_err['retiredCount'], during_err['retiredArchiveCount'],
+                          during_err['retiredUnconfirmedCount']), (0, 1, 1))
+        self.assertEqual((during_err['pipelineStatus']['retiredCount'],
+                          during_err['pipelineStatus']['retiredUnconfirmedCount']), (0, 1))
+
+        with pipeline.open_pipeline(root) as store:
+            saved_receipts = store.meta_get(prune_unlink.RETIRE_RECEIPTS_KEY)
+            store.meta_set(prune_unlink.RETIRE_RECEIPTS_KEY, 'not-json')
+        try:
+            during_corrupt = self.list()
+            self.assertEqual((during_corrupt['retiredCount'], during_corrupt['retiredArchiveCount'],
+                              during_corrupt['retiredUnconfirmedCount']), (0, 1, 1))
+        finally:
+            with pipeline.open_pipeline(root) as store:
+                store.meta_set(prune_unlink.RETIRE_RECEIPTS_KEY, saved_receipts or '{}')
 
         self.assertEqual(prune_unlink.recover_retirements(root, wiki, bound, lambda _msg: None), 1)
         after = self.list()
-        self.assertEqual((after['retiredCount'], after['retiredUnconfirmedCount']), (1, 0))
+        self.assertEqual((after['retiredCount'], after['retiredArchiveCount'], after['retiredUnconfirmedCount']),
+                         (1, 1, 0))
         self.assertEqual((after['pipelineStatus']['retiredCount'],
                           after['pipelineStatus']['retiredUnconfirmedCount']), (1, 0))
+
+        # Legacy archive pair with a readable ledger (key absent) still counts as retired alongside confirmed receipts.
+        legacy_note = self.project.write_note('retire-legacy.md', 'legacy source\n')
+        legacy_revs = ''.join('  - ' + line + '\n'
+                              for line in wiki_card.dump_source_revisions([self.project.revision(legacy_note)]))
+        legacy_text = (
+            '---\ntitle: "Legacy Retire"\nstatus: generated\ncreatedBy: qmd-auto-context\n'
+            'triggers:\n  - post_tool_source\nsourceRevisions:\n' + legacy_revs + '---\n' + AUTO
+        )
+        legacy_card = self.project.publish_card_text('concepts/retire-legacy.md', legacy_text)
+        self.assertTrue(wiki_card.archive_card(root, legacy_card, legacy_text, 'legacy-ui-proof'))
+        legacy_card.unlink()
+        with_legacy = self.list()
+        self.assertEqual((with_legacy['retiredCount'], with_legacy['retiredArchiveCount'],
+                          with_legacy['retiredUnconfirmedCount']), (2, 2, 0))

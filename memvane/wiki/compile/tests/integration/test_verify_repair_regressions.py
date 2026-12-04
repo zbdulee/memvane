@@ -242,6 +242,117 @@ class VerifyRepairRegressions(ReviewReload):
         self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
         self.assertEqual(self.records(), [])
 
+    def _assert_v1_replace_survives_source_error(self, label: str, patch_factory):
+        from memvane.sync import product_sync_worker
+        from memvane.wiki.compile import selected_execution
+        scratch = self.tmp / f'pending-replace-{label}-{self.next()}'
+        scratch.mkdir()
+        data = self.released('v1.1.0', 'tagged_v1_same_second_and_pending.py', 'pending_replace', scratch)
+        self.use(Project(Path(data['root']), 'project', []))
+        pending_file = self.root / data['pendingPath']
+        source_file = (self.root / 'docs/alpha.md').resolve()
+        live_before = (self.wiki / 'concepts/alpha.md').read_text(encoding='utf-8')
+        self.assertTrue(pending_file.is_file())
+        with patch_factory(source_file):
+            self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
+        self.assertFalse(pending_file.exists())
+        self.assertFalse(pipeline.needs_v1_migration(self.root, wiki_root=self.wiki))
+        recs = self.records()
+        self.assertEqual(len(recs), 1)
+        self.assertEqual((recs[0]['state'], recs[0]['reason'], recs[0]['payload']['kind']),
+                         ('queued', 'source_unknown', 'replace'))
+        self.assertEqual(recs[0]['payload']['expectedTargetHash'], data['expectedTargetHash'])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.job_blob('verify', recs[0]['jobId']).decode('utf-8'), data['pendingBytes'])
+        # Normal resident wake path recognizes the held verify row as open work.
+        self.assertTrue(product_sync_worker._has_open_wiki_work(self.root))
+        compile_dir = self.root / '.memvane/compile'
+        bound = ({'recallSettings': {'skipPaths': []}}, {})
+        self.assertFalse(selected_execution._idle_locked(
+            self.root, compile_dir / 'queue.jsonl', compile_dir / 'verify-queue.jsonl',
+            bound, include_lifecycle=False))
+        # While resolve/stat error persists, verify holds with 0 paid calls and keeps pending_blob.
+        fake = self.fake(PASS)
+        with patch_factory(source_file):
+            self.run_verify()
+        self.assertEqual(len(fake.calls), 0)
+        held = self.records()
+        self.assertEqual((held[0]['state'], held[0]['reason']), ('queued', 'source_unknown'))
+        self.assertEqual((self.wiki / 'concepts/alpha.md').read_text(encoding='utf-8'), live_before)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.job_blob('verify', held[0]['jobId']).decode('utf-8'), data['pendingBytes'])
+        # Once error clears, normal verify resumes automatically with 1 paid call and settles idle.
+        self.run_verify()
+        self.assertEqual(len(fake.calls), 1)
+        self.assertIn('Updated replacement summary.', (self.wiki / 'concepts/alpha.md').read_text(encoding='utf-8'))
+        self.assertEqual(self.status('alpha'), 'verified')
+        self.assertEqual((self.records()[0]['state'], self.records()[0]['reason']), ('done', 'verified'))
+        self.assertFalse(product_sync_worker._has_open_wiki_work(self.root))
+        self.assertTrue(selected_execution._idle_locked(
+            self.root, compile_dir / 'queue.jsonl', compile_dir / 'verify-queue.jsonl',
+            bound, include_lifecycle=False))
+
+    def test_v1_replace_and_current_verify_survive_resolve_and_stat_errors_vs_true_missing_outside(self):
+        import errno
+        real_resolve, real_stat = Path.resolve, Path.stat
+
+        def patch_resolve(source_file: Path):
+            def fail_resolve(path_obj, *args, **kwargs):
+                if path_obj.name == source_file.name and path_obj.parent.name == 'docs':
+                    raise OSError(errno.EIO, 'transient resolve failure')
+                return real_resolve(path_obj, *args, **kwargs)
+            return mock.patch.object(Path, 'resolve', autospec=True, side_effect=fail_resolve)
+
+        def patch_stat(source_file: Path):
+            def fail_stat(path_obj, *args, **kwargs):
+                if path_obj == source_file:
+                    raise PermissionError(errno.EACCES, 'transient stat denied')
+                return real_stat(path_obj, *args, **kwargs)
+            return mock.patch.object(Path, 'stat', autospec=True, side_effect=fail_stat)
+
+        # Real v1.1.0 writer pending replacement survives transient resolve() and stat() errors.
+        self._assert_v1_replace_survives_source_error('resolve-eio', patch_resolve)
+        self._assert_v1_replace_survives_source_error('stat-eacces', patch_stat)
+
+        # Negative controls on real v1.1.0 writer: verified missing (ENOENT) and outside_root drop row.
+        for kind in ('missing', 'outside_root'):
+            scratch = self.tmp / f'pending-replace-{kind}-{self.next()}'
+            scratch.mkdir()
+            data = self.released('v1.1.0', 'tagged_v1_same_second_and_pending.py', 'pending_replace', scratch)
+            self.use(Project(Path(data['root']), 'project', []))
+            src = self.root / 'docs/alpha.md'
+            if kind == 'missing':
+                src.unlink()
+            else:
+                outside = (self.tmp / f'outside-v1-{self.next()}.md').resolve()
+                outside.write_text('outside content\n', encoding='utf-8')
+                src.unlink()
+                src.symlink_to(outside)
+            self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
+            self.assertEqual(self.records(), [])
+
+        # Current verify job: transient resolve/stat holds as queued/source_unknown; true ENOENT closes stale_revision.
+        self.fresh_project()
+        self.compile_card('alpha', 'Current verify transient test.\n')
+        src = (self.root / 'docs/alpha.md').resolve()
+        fake = self.fake(PASS)
+        for patch_factory in (patch_resolve, patch_stat):
+            with patch_factory(src):
+                self.run_verify()
+            self.assertEqual(len(fake.calls), 0)
+            self.assertEqual((self.records()[0]['state'], self.records()[0]['reason']), ('queued', 'source_unknown'))
+        self.run_verify()
+        self.assertEqual(len(fake.calls), 1)
+        self.assertEqual(self.status('alpha'), 'verified')
+
+        self.fresh_project()
+        self.compile_card('beta', 'Truly deleted before verify.\n')
+        (self.root / 'docs/beta.md').unlink()
+        fake2 = self.fake(PASS)
+        self.run_verify()
+        self.assertEqual(len(fake2.calls), 0)
+        self.assertEqual((self.records()[0]['state'], self.records()[0]['reason']), ('done', 'stale_revision'))
+
     def test_v1_already_marked_with_leftover_files_imports_missing_work_idempotently(self):
         self.v1_project('v1.1.0')
         # Simulate an older release that set migrated_from_v1_at without importing verify-queue.jsonl

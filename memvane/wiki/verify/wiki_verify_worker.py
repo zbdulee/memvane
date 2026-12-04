@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import errno
 import hashlib
 import json
 import os
@@ -150,8 +151,29 @@ def wake_pending_retirement(root: Path) -> None:
         wiki_selected_laya.request_compile(root, selected)
 
 
+def _read_legacy_source(root: Path, rel: str, max_chars: int) -> tuple[dict | None, bool]:
+    """Read one legacy source path; returns ``(item, transient_error)``."""
+    try:
+        path = (root / rel).resolve()
+        path.relative_to(root)
+    except ValueError:
+        return None, False
+    except (OSError, RuntimeError):
+        return None, True
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return None, exc.errno not in (errno.ENOENT, errno.ENOTDIR)
+    return {
+        "path": rel,
+        "content": text[:max_chars],
+        "truncated": len(text) > max_chars,
+    }, False
+
+
 def load_sources(
-    root: Path, job: dict, max_chars: int, initial_sources: list[dict] | None = None
+    root: Path, job: dict, max_chars: int, initial_sources: list[dict] | None = None,
+    *, transient_errors: list[str] | None = None,
 ) -> list[dict]:
     """검증에 쓸 원문. **잡의 실제 소스가 모델 제공 항목에 밀려나지 않는다.**
 
@@ -184,22 +206,13 @@ def load_sources(
         rel = src.get("path")
         if not isinstance(rel, str) or not rel or rel in seen:
             continue
-        path = (root / rel).resolve()
-        try:
-            path.relative_to(root)
-        except ValueError:
-            continue
         # 읽기 실패해도 같은 경로를 다시 시도하지 않는다(결과가 같고 I/O만 늘어난다).
         seen.add(rel)
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        loaded.append({
-            "path": rel,
-            "content": text[:max_chars],
-            "truncated": len(text) > max_chars,
-        })
+        item, transient = _read_legacy_source(root, rel, max_chars)
+        if item is not None:
+            loaded.append(item)
+        elif transient and transient_errors is not None:
+            transient_errors.append(rel)
     return loaded
 
 
@@ -517,8 +530,14 @@ def _paid_verdict(root: Path, config: dict, compile_cfg: dict, vcfg: dict, job: 
                                "freshnessReason": freshness.get("reason", "")})
         # A newer revision has its own refresh event and compile; this row is spent.
         return ("done", "stale_revision", True) if stale else ("queued", "source_unknown", False)
-    sources = load_sources(root, job, max_chars, initial_sources=snapshot_sources)
+    transient_sources: list[str] = []
+    sources = load_sources(root, job, max_chars, initial_sources=snapshot_sources,
+                           transient_errors=transient_sources)
     if not sources:
+        if transient_sources:
+            log_verdict(log_path, {**base_record(job), "result": "deferred",
+                                   "reason": "source_unreadable_before_verify"})
+            return "queued", "source_unknown", False
         # 원문 없이는 대조 불가 — generated로 남겨 미검수 배지가 유지되게 한다. 원문 소실
         # 카드의 보관 후 삭제는 SessionStart `wiki_lifecycle`이 기록된 `sourceRevisions`로 판정한다.
         log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "source_missing"})

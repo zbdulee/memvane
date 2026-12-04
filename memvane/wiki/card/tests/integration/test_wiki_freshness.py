@@ -40,6 +40,65 @@ class WikiFreshnessTests(FixtureCase):
             with self.subTest(card=card):
                 self.assertEqual(api.check_card(card, project, [docs])['state'], 'unknown')
 
+    def test_transient_resolve_and_stat_errors_are_separated_from_missing_and_outside_root(self):
+        import errno
+        from memvane.settings import api as settings_api, resolve_paths
+        project = (self.tmp / 'project-transient').resolve()
+        docs = project / 'docs'
+        docs.mkdir(parents=True)
+        source = docs / 'source.md'
+        source.write_text('original\n', encoding='utf-8')
+        outside = (self.tmp / 'outside-target.md').resolve()
+        outside.write_text('outside\n', encoding='utf-8')
+        escape_link = docs / 'escape.md'
+        escape_link.symlink_to(outside)
+        revision = {'kind': 'file', 'path': 'docs/source.md', 'collection': 'raw',
+                    **api.snapshot_file(source)}
+
+        # Verified missing (ENOENT, ENOTDIR, directory) and verified outside_root stay exact.
+        self.assertEqual(api.resolve_existing_source('docs/absent.md', project, [docs]), (None, 'missing'))
+        self.assertEqual(api.resolve_existing_source('docs/source.md/child', project, [docs]), (None, 'missing'))
+        self.assertEqual(api.resolve_existing_source('docs', project, [docs]), (None, 'missing'))
+        self.assertEqual(api.resolve_existing_source('docs/escape.md', project, [docs]), (None, 'outside_root'))
+        self.assertEqual(api.resolve_existing_source('../outside-target.md', project, [docs]), (None, 'outside_root'))
+
+        # Transient resolve() OSError -> resolve_failed (UNKNOWN), while shared callers stay fail-closed.
+        real_resolve = Path.resolve
+
+        def fail_resolve(path_obj, *args, **kwargs):
+            if path_obj.name == 'source.md':
+                raise OSError(errno.EIO, 'transient resolve io')
+            return real_resolve(path_obj, *args, **kwargs)
+
+        with patch.object(Path, 'resolve', autospec=True, side_effect=fail_resolve):
+            self.assertEqual(settings_api.resolve_contained_path(project, 'docs/source.md', [docs]),
+                             (None, 'resolve_failed'))
+            self.assertIsNone(settings_api.contained_path(project, 'docs/source.md', [docs]))
+            self.assertFalse(resolve_paths.safe_collection_path(project, 'docs/source.md', [docs]))
+            self.assertIsNone(api.wiki_root_of(project, {'wikiPath': 'docs/source.md'}))
+            self.assertEqual(api.resolve_existing_source('docs/source.md', project, [docs]),
+                             (None, 'resolve_failed'))
+            self.assertEqual(api.check_card({'sourceRevisions': [revision]}, project, [docs]),
+                             {'state': 'unknown', 'reason': 'resolve_failed'})
+
+        # Transient stat() OSError (EACCES/EIO) -> stat_failed (UNKNOWN), never STALE/missing.
+        real_stat = Path.stat
+
+        def fail_stat(path_obj, *args, **kwargs):
+            if path_obj == source:
+                raise PermissionError(errno.EACCES, 'stat permission denied')
+            return real_stat(path_obj, *args, **kwargs)
+
+        with patch.object(Path, 'stat', autospec=True, side_effect=fail_stat):
+            self.assertEqual(api.resolve_existing_source('docs/source.md', project, [docs]),
+                             (None, 'stat_failed'))
+            self.assertEqual(api.check_card({'sourceRevisions': [revision]}, project, [docs]),
+                             {'state': 'unknown', 'reason': 'stat_failed'})
+
+        # Normal recovery returns FRESH again.
+        self.assertEqual(api.check_card({'sourceRevisions': [revision]}, project, [docs]),
+                         {'state': 'fresh', 'checked': 1})
+
     def test_snapshot_hash_detects_content_change(self):
         source = self.tmp / 'source.md'
         source.write_text('before', encoding='utf-8')

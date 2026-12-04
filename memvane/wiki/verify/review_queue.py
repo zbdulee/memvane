@@ -209,8 +209,12 @@ def _card_at(root: Path, wiki: Path, rel, *, raise_transient: bool = False) -> t
         inside = live.relative_to(wiki)
         if any(part.startswith('.') for part in inside.parts):
             return None
-    except (OSError, ValueError):
+    except ValueError:
         return None
+    except OSError as exc:
+        if not raise_transient or exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+            return None
+        raise
     return _read_regular_file(live, raise_transient=raise_transient)
 
 
@@ -317,8 +321,12 @@ def _pending_card_at(root: Path, wiki: Path, target_rel: str, pending_rel) -> tu
     try:
         if pending.is_symlink() or pending.parent.resolve() != pending.parent or not pending.parent.is_relative_to(wiki):
             return None
-    except (OSError, ValueError):
+    except ValueError:
         return None
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+            return None
+        raise
     return _read_regular_file(pending, raise_transient=True)
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from pathlib import Path
 from unittest import mock
 
 from memvane.wiki.card import api as wiki_card
@@ -342,3 +343,84 @@ class LifecycleRetireRaces(FixtureCase):
         self.assertFalse(prune_unlink.has_pending_retire_intents(root2))
         self.assertEqual(prune_unlink.retirement_counts(root2),
                          {'retiredCount': 0, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 1})
+
+    def test_unreadable_ledger_never_promotes_unconfirmed_archive_and_preserves_legacy_fallback(self):
+        import sqlite3
+
+        _, root, wiki, (card, _, _), _ = self._prepare_unverifiable('ledger-unreadable-unconfirmed')
+        bound = workspace.selected(root)
+        # Real writer stops with unconfirmed receipt + pending intent after dir fsync failure.
+        with mock.patch.object(prune_unlink, 'fsync_dir', side_effect=OSError('dir fsync failed')):
+            outcome = wiki_source_retire.retire_card(
+                root, wiki, bound, card, card.read_text(encoding='utf-8'),
+                'lifecycle:unverifiable_card', strict_ownership=True,
+            )
+        self.assertEqual(outcome, 'retired_unconfirmed')
+        self.assertFalse(card.exists())
+        expected_unconfirmed = {'retiredCount': 0, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 1}
+        self.assertEqual(prune_unlink.retirement_counts(root), expected_unconfirmed)
+
+        # Ledger open errors (SQLite busy/locked, PermissionError) must NOT fall back to legacy proof.
+        for err in (sqlite3.OperationalError('database is locked'), PermissionError('ledger denied')):
+            with mock.patch.object(prune_unlink.pipeline, 'open_pipeline', side_effect=err):
+                self.assertEqual(prune_unlink.retirement_counts(root), expected_unconfirmed)
+
+        # Corrupt retirement metadata JSON in pipeline_meta must NOT fall back to legacy proof.
+        with pipeline.open_pipeline(root) as store:
+            saved_receipts = store.meta_get(prune_unlink.RETIRE_RECEIPTS_KEY)
+            store.meta_set(prune_unlink.RETIRE_RECEIPTS_KEY, '{corrupt-json')
+        try:
+            self.assertEqual(prune_unlink.retirement_counts(root), expected_unconfirmed)
+        finally:
+            with pipeline.open_pipeline(root) as store:
+                store.meta_set(prune_unlink.RETIRE_RECEIPTS_KEY, saved_receipts or '{}')
+
+        # Corrupt SQLite file bytes on disk must NOT fall back to legacy proof.
+        db_path = pipeline.pipeline_db_path(root)
+        saved_db = db_path.read_bytes()
+        try:
+            db_path.write_bytes(b'corrupted-sqlite-bytes')
+            self.assertEqual(prune_unlink.retirement_counts(root), expected_unconfirmed)
+        finally:
+            db_path.write_bytes(saved_db)
+
+        # Recovery confirms receipt -> promotes cleanly to confirmed retirement.
+        self.assertEqual(prune_unlink.recover_retirements(root, wiki, bound, lambda _msg: None), 1)
+        self.assertEqual(prune_unlink.retirement_counts(root),
+                         {'retiredCount': 1, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 0})
+
+        # Interrupted prepared detach (active card detached to .retire-*.tmp, no receipt yet) stays unconfirmed.
+        _, root_prep, wiki_prep, (card_prep, _, _), _ = self._prepare_unverifiable('prepared-detach-unconfirmed')
+        prep_data = card_prep.read_bytes()
+        prep_text = prep_data.decode('utf-8')
+        prep_ino = card_prep.lstat().st_ino
+        self.assertTrue(wiki_card.archive_card(root_prep, card_prep, prep_text, 'prepared-proof'))
+        prep_digest = prune_unlink.archive_digest(root_prep, card_prep, prep_text, 'prepared-proof')
+        prep_temp = card_prep.with_name('.retire-' + 'd' * 32 + '.tmp')
+        self.assertTrue(prune_unlink._save_retire_intent(root_prep, {
+            'targetPath': card_prep.relative_to(root_prep).as_posix(),
+            'tempName': prep_temp.name, 'cardSha': hashlib.sha256(prep_data).hexdigest(),
+            'inode': prep_ino, 'archiveDigest': prep_digest, 'proofHash': 'prepared-proof',
+            'reason': 'prepared-proof', 'state': 'prepared',
+        }))
+        card_prep.rename(prep_temp)
+        self.assertEqual(prune_unlink.retirement_counts(root_prep), expected_unconfirmed)
+
+        # Legitimate legacy fallback: pre-ledger absent DB AND readable ledger without the key both count as retired.
+        _, root_leg, _wiki_leg, (card_leg, _, _), _ = self._prepare_unverifiable('legacy-absent-ledger')
+        leg_text = card_leg.read_text(encoding='utf-8')
+        self.assertTrue(wiki_card.archive_card(root_leg, card_leg, leg_text, 'legacy-proof'))
+        card_leg.unlink()
+        # With readable ledger that has no entry for this archive digest -> legacy fallback counts 1.
+        self.assertEqual(prune_unlink.retirement_counts(root_leg),
+                         {'retiredCount': 1, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 0})
+        # Same archive when ledger open fails -> conservative unconfirmed (0 retired, 1 unconfirmed).
+        with mock.patch.object(prune_unlink.pipeline, 'open_pipeline',
+                               side_effect=sqlite3.OperationalError('db busy')):
+            self.assertEqual(prune_unlink.retirement_counts(root_leg), expected_unconfirmed)
+        # Truly absent ledger (pre-ledger release) -> legacy fallback counts 1.
+        for suffix in ('', '-wal', '-shm'):
+            p = Path(str(pipeline.pipeline_db_path(root_leg)) + suffix)
+            p.unlink(missing_ok=True)
+        self.assertEqual(prune_unlink.retirement_counts(root_leg),
+                         {'retiredCount': 1, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 0})

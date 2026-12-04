@@ -200,6 +200,17 @@ def _read_meta_dict(store, key: str) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def _read_meta_dict_strict(store, key: str) -> dict:
+    """Read a JSON dict from ``pipeline_meta``; raise ``ValueError`` on corrupt payload."""
+    raw = store.meta_get(key)
+    if not raw:
+        return {}
+    parsed = json.loads(raw)
+    if not isinstance(parsed, dict):
+        raise ValueError(f'invalid_meta_dict:{key}')
+    return parsed
+
+
 def _write_meta_dict(store, key: str, value: dict) -> None:
     store.meta_set(key, json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')))
 
@@ -665,22 +676,41 @@ def _scan_retired_markdown(main_root: Path) -> list[tuple[str, Path]]:
     return found
 
 
+def _load_retirement_ledger(root: Path) -> tuple[bool, dict, dict, dict]:
+    """Return ``(trusted, receipts, aborted, intents)`` for read-only retirement counting.
+
+    ``trusted`` is True only when the ledger opened and every retirement metadata key parsed
+    cleanly, OR when the ledger file is genuinely absent (pre-ledger legacy project). Any
+    open/schema/SQLite/permission/JSON failure returns ``trusted=False`` so unconfirmed
+    archive copies are never promoted to confirmed retirements via legacy fallback.
+    """
+    try:
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            return (
+                True,
+                _read_meta_dict_strict(store, RETIRE_RECEIPTS_KEY),
+                _read_meta_dict_strict(store, RETIRE_ABORTED_KEY),
+                _read_meta_dict_strict(store, RETIRE_INTENTS_KEY),
+            )
+    except FileNotFoundError:
+        return True, {}, {}, {}
+    except (OSError, ValueError, sqlite3.Error):
+        return False, {}, {}, {}
+
+
 def retirement_counts(main_root: Path | str, *, state_root: Path | str | None = None) -> dict:
     """Read-only confirmed retirement vs unconfirmed archive-copy counts."""
     if not main_root:
         return {'retiredCount': 0, 'retiredArchiveCount': 0, 'retiredUnconfirmedCount': 0}
     root = Path(main_root)
-    receipts: dict = {}
-    aborted: dict = {}
-    try:
-        with pipeline.open_pipeline(root, readonly=True) as store:
-            receipts = _read_meta_dict(store, RETIRE_RECEIPTS_KEY)
-            aborted = _read_meta_dict(store, RETIRE_ABORTED_KEY)
-    except (FileNotFoundError, OSError, ValueError, sqlite3.Error):
-        pass
+    ledger_trusted, receipts, aborted, intents = _load_retirement_ledger(root)
     archived = _scan_retired_markdown(root)
     confirmed = {key for key, record in receipts.items() if _receipt_confirmed(record)}
     unconfirmed_receipts = set(receipts.keys()) - confirmed
+    pending_intents = {
+        record['archiveDigest'] for record in intents.values()
+        if isinstance(record, dict) and isinstance(record.get('archiveDigest'), str)
+    }
     log_cache: list[set[str] | None] = [None]
 
     def retired_log() -> set[str]:
@@ -688,11 +718,11 @@ def retirement_counts(main_root: Path | str, *, state_root: Path | str | None = 
             log_cache[0] = _retired_log_paths(Path(state_root) if state_root else None)
         return log_cache[0]
 
-    for key, md_path in archived:
-        if key in confirmed or key in unconfirmed_receipts or key in aborted:
-            continue
-        if _legacy_archive_proved(root, md_path, key, retired_log):
-            confirmed.add(key)
+    if ledger_trusted:
+        blocked = confirmed | unconfirmed_receipts | pending_intents | set(aborted.keys())
+        for key, md_path in archived:
+            if key not in blocked and _legacy_archive_proved(root, md_path, key, retired_log):
+                confirmed.add(key)
     unconfirmed = sum(1 for key, _ in archived if key not in confirmed)
     return {
         'retiredCount': len(confirmed),
