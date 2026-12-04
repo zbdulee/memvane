@@ -5,6 +5,8 @@ tags) and stub verifiers (zero live models, zero paid calls, zero production pat
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 from pathlib import Path
 import stat
@@ -14,11 +16,12 @@ import time
 from unittest import mock
 
 from memvane.wiki.card import types as card_types
-from memvane.wiki.compile import wiki_compile_worker as worker
+from memvane.wiki.compile import wiki_compile as writer, wiki_compile_worker as worker
 from memvane.wiki.compile.tests.integration.test_review_reload import FAIL, PASS, ReviewReload
 from memvane.wiki.pipeline import api as pipeline, migrate
 from memvane.wiki.pipeline.types import DAY_NS, VERIFY_VERDICT_KIND
 from memvane.wiki.verify import api as verify, wiki_verify_worker
+from memvane.wiki.workspace import api as workspace
 from tests.support.project import Project
 from tests.support.settings_fake import expanded
 
@@ -312,7 +315,19 @@ class VerifyRepairRegressions(ReviewReload):
         self.config = expanded(self.project, compile={'semanticDedup': {'enabled': False},
                                                       'verify': {'enabled': False}})
         self.compile_card('alpha', 'Alpha created while verify disabled.')
-        self.compile_card('secret', 'Secret source under skipPaths.')
+        # Compile a card citing a folder excluded by skipPaths ('private').
+        secret_note = self.project.write_note('private/secret.md', 'Secret source under skipPaths.')
+        secret_rev = self.project.revision(secret_note)
+        secret_cand = {
+            'sources': [{k: secret_rev[k] for k in ('kind', 'collection', 'path')}],
+            'sourceRevisions': [secret_rev], 'summary': 'Secret fact.', 'title': 'Secret',
+            'targetPath': '.memvane/wiki/concepts/secret.md', 'engine': 'claude',
+            'trigger': 'post_tool_source',
+        }
+        with workspace.card_write_lock(self.root), workspace.mutation_lock(self.root), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(writer._compile_locked(self.root, self.config, self.config['compile'],
+                                                    self.wiki, secret_cand), 0, out.getvalue())
         self.assertEqual(self.records(), [])
         # Not misclassified as legacy_history_unverified.
         self.assertIsNone(self.outcome('alpha'))
@@ -326,8 +341,8 @@ class VerifyRepairRegressions(ReviewReload):
             store._conn.commit()
         self.assertEqual(self.outcome('control')['result'], 'legacy_history_unverified')
 
-        # Re-enable verify with skipPaths excluding docs/secret.md.
-        selected_route = ({'recallSettings': {'skipPaths': ['docs/secret.md']}}, {})
+        # Re-enable verify with skipPaths excluding private/.
+        selected_route = ({'recallSettings': {'skipPaths': ['private']}}, {})
         fake = self.fake(PASS)
         reconcile = worker.reload_unreviewed_cards(self.root, self.config, selected_route=selected_route)
         self.assertEqual((reconcile['queued'], reconcile['legacyUnverified']), (1, 1))
@@ -358,11 +373,15 @@ class VerifyRepairRegressions(ReviewReload):
         self.assertEqual(self.status('gamma'), 'verified')
 
     def test_external_auto_worker_entry_point_verifies_disabled_creation_once(self):
-        self.fresh_project()
+        from tests.support.install_builder import build_install
+        from tests.support.project import make_project
+        self.use(make_project(self.home, name='ext-auto', dirname='ext-auto', git=True))
         self.config = expanded(self.project, compile={'semanticDedup': {'enabled': False},
                                                       'verify': {'enabled': False}})
         self.compile_card('alpha', 'Alpha verified via external wiki-compile-worker.')
         self.assertEqual(self.records(), [])
+        self.project.commit('initial disabled-verify card')
+        build_install(self, self.project, install_id='a' * 32)
         calls_file = self.tmp / 'stub-claude-calls.log'
         stub = self.tmp / 'stub-claude.py'
         stub.write_text(

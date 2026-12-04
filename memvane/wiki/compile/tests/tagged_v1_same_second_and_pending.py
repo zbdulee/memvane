@@ -100,7 +100,7 @@ elif mode == 'pending_replace':
         },
         'collections': [
             {'name': project.wiki_name, 'role': 'wiki', 'sourceRoot': str(project.wiki.resolve())},
-            {'name': project.raw_name, 'role': 'source', 'sourceRoot': str(root)},
+            {'name': project.raw_name, 'role': 'raw', 'sourceRoot': str(root)},
         ],
     }, {'productRouteAllowed': True})
     pass_ans = {'verdict': 'pass', 'claims': [{'claim': 'c', 'supported': True, 'quote': 'Alpha original'}],
