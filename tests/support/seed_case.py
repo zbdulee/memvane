@@ -120,15 +120,20 @@ def _write_in_place(path, data):
         os.close(fd)
 
 
-def _ensure_traversable(root):
+def _ensure_traversable(root, context=None):
     """Ensure every real directory under ``root`` has owner rwx so cleanup cannot fail on chmod(0)."""
     for dirpath, dirnames, _filenames in os.walk(root, topdown=True, followlinks=False):
         current = Path(dirpath)
+        rel_dir = '' if current == root else current.relative_to(root).as_posix()
+        if context is not None:
+            context[:] = ['ensure_traversable', rel_dir or '.']
         st = os.lstat(current)
         if not stat.S_ISLNK(st.st_mode) and (st.st_mode & 0o700) != 0o700:
             os.chmod(current, stat.S_IMODE(st.st_mode) | 0o700)
-        for name in dirnames:
+        for name in sorted(dirnames):
             child = current / name
+            if context is not None:
+                context[:] = ['ensure_traversable', name if not rel_dir else rel_dir + '/' + name]
             cst = os.lstat(child)
             if stat.S_ISDIR(cst.st_mode) and not stat.S_ISLNK(cst.st_mode) and (cst.st_mode & 0o700) != 0o700:
                 os.chmod(child, stat.S_IMODE(cst.st_mode) | 0o700)
@@ -157,6 +162,8 @@ class SeedSnapshot:
         self.links = links
         self.allow_in_place_reset = allow_in_place_reset
         self.poisoned = None
+        self.poisoned_stage = None
+        self.poisoned_path = None
 
     @classmethod
     def capture(cls, root, *, allow_in_place_reset=False):
@@ -197,39 +204,60 @@ class SeedSnapshot:
 
     def restore(self):
         self.check_ready()
+        context = ['check_root', '.']
         try:
-            self._restore_impl()
+            self._restore_impl(context)
         except SeedTamperedError as exc:
+            stage, target = context
+            self.poisoned_stage = stage
+            self.poisoned_path = target
             self.poisoned = str(exc)
             raise
+        except BaseException as exc:
+            stage, target = context
+            failing = target
+            if isinstance(exc, OSError) and exc.filename:
+                try:
+                    failing = Path(exc.filename).resolve().relative_to(self.root).as_posix() or '.'
+                except (OSError, ValueError):
+                    failing = str(exc.filename)
+            self.poisoned_stage = stage
+            self.poisoned_path = failing
+            self.poisoned = f'{stage} ({failing}): {type(exc).__name__}: {exc}'
+            raise
 
-    def _restore_impl(self):
+    def _restore_impl(self, context):
+        context[:] = ['check_root', '.']
         if not self.root.exists() or self.root.is_symlink():
             raise SeedTamperedError('seed root missing or replaced: ' + str(self.root))
-        _ensure_traversable(self.root)
+        _ensure_traversable(self.root, context)
         # 1. Remove every non-seed entry bottom-up.
         for dirpath, dirnames, filenames in os.walk(self.root, topdown=False, followlinks=False):
             current = Path(dirpath)
             rel_dir = '' if current == self.root else current.relative_to(self.root).as_posix()
-            for name in filenames:
+            for name in sorted(filenames):
                 rel = name if not rel_dir else rel_dir + '/' + name
                 if rel not in self.files and rel not in self.links:
+                    context[:] = ['remove_extra_file', rel]
                     full = current / name
                     try:
                         os.unlink(full)
                     except PermissionError:
                         os.chmod(full, 0o600)
                         os.unlink(full)
-            for name in dirnames:
+            for name in sorted(dirnames):
                 rel = name if not rel_dir else rel_dir + '/' + name
                 full = current / name
                 if full.is_symlink():
                     if rel not in self.links:
+                        context[:] = ['remove_extra_symlink', rel]
                         os.unlink(full)
                 elif rel not in self.dirs:
+                    context[:] = ['remove_extra_dir', rel]
                     shutil.rmtree(full)
         # 2. Verify all seeded directories keep their original inodes.
         for rel, (expected_ino, _mode) in sorted(self.dirs.items(), key=lambda kv: kv[0].count('/')):
+            context[:] = ['verify_dir', rel or '.']
             full = self.root if not rel else self.root / rel
             try:
                 st = os.lstat(full)
@@ -239,11 +267,13 @@ class SeedSnapshot:
                 raise SeedTamperedError('seeded directory inode changed: ' + (rel or '.'))
         # 3. Verify seeded symlinks.
         for rel, target in self.links.items():
+            context[:] = ['verify_symlink', rel]
             full = self.root / rel
             if not full.is_symlink() or os.readlink(full) != target:
                 raise SeedTamperedError('seeded symlink changed: ' + rel)
         # 4. Verify and (when allowed) reset every seeded file.
         for rel, entry in self.files.items():
+            context[:] = ['restore_file:stat', rel]
             full = self.root / rel
             try:
                 st = os.lstat(full)
@@ -254,12 +284,14 @@ class SeedSnapshot:
                     raise SeedTamperedError('pinned seed file missing or replaced: ' + rel)
                 if st.st_ino != entry.ino:
                     raise SeedTamperedError('pinned seed file inode changed: ' + rel)
+                context[:] = ['restore_file:read', rel]
                 if (st.st_mode & 0o600) != 0o600:
                     os.chmod(full, stat.S_IMODE(st.st_mode) | 0o600)
                 raw = full.read_bytes()
                 if raw != entry.data:
                     if entry.immutable or not self.allow_in_place_reset:
                         raise SeedTamperedError('pinned seed file modified: ' + rel)
+                    context[:] = ['restore_file:write', rel]
                     _write_in_place(full, entry.data)
                     if os.lstat(full).st_ino != entry.ino:
                         raise SeedTamperedError('pinned seed file inode drifted during reset: ' + rel)
@@ -267,20 +299,25 @@ class SeedSnapshot:
                 if st is None or not stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
                     if not self.allow_in_place_reset:
                         raise SeedTamperedError('seed file missing or replaced: ' + rel)
+                    context[:] = ['restore_file:write', rel]
                     if st is not None:
                         os.unlink(full)
                     full.write_bytes(entry.data)
                 else:
+                    context[:] = ['restore_file:read', rel]
                     if (st.st_mode & 0o600) != 0o600:
                         os.chmod(full, stat.S_IMODE(st.st_mode) | 0o600)
                     if full.read_bytes() != entry.data:
                         if not self.allow_in_place_reset:
                             raise SeedTamperedError('seed file modified: ' + rel)
+                        context[:] = ['restore_file:write', rel]
                         _write_in_place(full, entry.data)
+            context[:] = ['restore_file:metadata', rel]
             os.chmod(full, entry.mode)
             os.utime(full, ns=(entry.atime_ns, entry.mtime_ns))
         # 5. Restore seeded directory modes bottom-up (deepest first).
         for rel, (_ino, expected_mode) in sorted(self.dirs.items(), key=lambda kv: -kv[0].count('/')):
+            context[:] = ['restore_dir_mode', rel or '.']
             full = self.root if not rel else self.root / rel
             if stat.S_IMODE(os.lstat(full).st_mode) != expected_mode:
                 os.chmod(full, expected_mode)

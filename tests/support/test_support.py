@@ -362,6 +362,129 @@ class SeedSnapshots(FixtureCase):
         self.assertNotEqual(seen[2][1], seen[0][1])
         self.assertFalse(seen[2][2])
 
+    def test_partial_restore_oserror_poisons_seed_and_blocks_next_attach(self):
+        from unittest import mock
+        from tests.support import seed_case
+        from tests.support.seed_case import SeedHome, SeedTamperedError
+
+        # 1. Partial write failure: first file restores cleanly, second file fails with OSError.
+        executed = []
+        observed = {}
+
+        class WriteFailProbe(FixtureCase):
+            @classmethod
+            def setUpClass(cls):
+                super().setUpClass()
+
+                def build(b):
+                    notes = b.home / 'notes'
+                    notes.mkdir()
+                    (notes / 'a.md').write_text('seed-a\n', encoding='utf-8')
+                    (notes / 'b.md').write_text('seed-b\n', encoding='utf-8')
+                    return None
+
+                cls._seed = SeedHome.create(cls, build, allow_in_place_reset=True)
+
+            def setUp(inner):
+                if inner._testMethodName == 'test_second':
+                    observed['a'] = (inner._seed.home / 'notes' / 'a.md').read_text(encoding='utf-8')
+                    observed['b'] = (inner._seed.home / 'notes' / 'b.md').read_text(encoding='utf-8')
+                inner._seed.attach(inner)
+
+            def test_first(inner):
+                executed.append('first')
+                (inner.home / 'notes' / 'a.md').write_text('dirty-a\n', encoding='utf-8')
+                (inner.home / 'notes' / 'b.md').write_text('dirty-b\n', encoding='utf-8')
+
+            def test_second(inner):
+                executed.append('second')
+
+        real_write_in_place = seed_case._write_in_place
+
+        def fail_on_b(path, data):
+            if Path(path).name == 'b.md':
+                raise OSError('injected write failure')
+            return real_write_in_place(path, data)
+
+        with mock.patch.object(seed_case, '_write_in_place', side_effect=fail_on_b):
+            suite = unittest.TestSuite([WriteFailProbe('test_first'), WriteFailProbe('test_second')])
+            result = unittest.TestResult()
+            suite.run(result)
+
+        snap = WriteFailProbe._seed.snapshot
+        self.assertEqual(executed, ['first'])
+        self.assertEqual(observed, {'a': 'seed-a\n', 'b': 'dirty-b\n'})
+        self.assertEqual(snap.poisoned_stage, 'restore_file:write')
+        self.assertEqual(snap.poisoned_path, 'notes/b.md')
+        self.assertIn('restore_file:write', snap.poisoned)
+        self.assertIn('notes/b.md', snap.poisoned)
+        self.assertIn('OSError: injected write failure', snap.poisoned)
+        self.assertEqual(len(result.errors), 2)
+        self.assertIn('injected write failure', result.errors[0][1])
+        self.assertIn('SeedTamperedError', result.errors[1][1])
+        self.assertIn('notes/b.md', result.errors[1][1])
+        self.assertIn('restore_file:write', result.errors[1][1])
+        with self.assertRaisesRegex(SeedTamperedError, r'restore_file:write.*notes/b\.md'):
+            snap.check_ready()
+
+        # 2. Partial delete failure: first extra file unlinks cleanly, second fails with OSError.
+        del_executed = []
+        del_observed = {}
+
+        class DeleteFailProbe(FixtureCase):
+            @classmethod
+            def setUpClass(cls):
+                super().setUpClass()
+
+                def build(b):
+                    (b.home / 'seed.txt').write_text('seed\n', encoding='utf-8')
+                    return None
+
+                cls._seed = SeedHome.create(cls, build, allow_in_place_reset=True)
+
+            def setUp(inner):
+                if inner._testMethodName == 'test_second':
+                    del_observed['a_exists'] = (inner._seed.home / 'extra_a.txt').exists()
+                    del_observed['b_exists'] = (inner._seed.home / 'extra_b.txt').exists()
+                inner._seed.attach(inner)
+
+            def test_first(inner):
+                del_executed.append('first')
+                (inner.home / 'extra_a.txt').write_text('a\n', encoding='utf-8')
+                (inner.home / 'extra_b.txt').write_text('b\n', encoding='utf-8')
+
+            def test_second(inner):
+                del_executed.append('second')
+
+        real_unlink = os.unlink
+        injected_delete = {'fired': False}
+
+        def fail_on_extra_b(path, *args, **kwargs):
+            if Path(path).name == 'extra_b.txt' and not injected_delete['fired']:
+                injected_delete['fired'] = True
+                raise OSError('injected delete failure')
+            return real_unlink(path, *args, **kwargs)
+
+        with mock.patch.object(seed_case.os, 'unlink', side_effect=fail_on_extra_b):
+            suite2 = unittest.TestSuite([DeleteFailProbe('test_first'), DeleteFailProbe('test_second')])
+            result2 = unittest.TestResult()
+            suite2.run(result2)
+
+        snap2 = DeleteFailProbe._seed.snapshot
+        self.assertEqual(del_executed, ['first'])
+        self.assertEqual(del_observed, {'a_exists': False, 'b_exists': True})
+        self.assertEqual(snap2.poisoned_stage, 'remove_extra_file')
+        self.assertEqual(snap2.poisoned_path, 'extra_b.txt')
+        self.assertIn('remove_extra_file', snap2.poisoned)
+        self.assertIn('extra_b.txt', snap2.poisoned)
+        self.assertEqual(len(result2.errors), 2)
+        self.assertIn('injected delete failure', result2.errors[0][1])
+        self.assertIn('SeedTamperedError', result2.errors[1][1])
+        self.assertIn('extra_b.txt', result2.errors[1][1])
+        self.assertIn('remove_extra_file', result2.errors[1][1])
+        with self.assertRaisesRegex(SeedTamperedError, r'remove_extra_file.*extra_b\.txt'):
+            snap2.check_ready()
+
 
 if __name__ == '__main__':
     unittest.main()
