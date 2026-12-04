@@ -262,7 +262,7 @@ else:
         for host in ('claude', 'codex'):
             root = home / ('.'+host) / 'plugins/cache/memvane-marketplace/memvane/1.0.1'
             root.mkdir(parents=True)
-            shutil.copytree(Path.cwd()/'memvane', root/'memvane', ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+            shutil.copytree(Path.cwd()/'memvane', root/'memvane', ignore=shutil.ignore_patterns('tests', '__pycache__', '*.pyc'))
             private(root / ('.'+host+'-plugin/plugin.json'), {'name': 'memvane', 'version': '1.0.1'})
             private(root / 'package.json', {'name': 'memvane', 'version': '1.0.1'})
             private(root / 'plugin.json', {'name': 'memvane', 'version': '1.0.1'})

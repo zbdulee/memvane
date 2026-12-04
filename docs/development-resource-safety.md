@@ -74,8 +74,11 @@ files (zero tier Python modules) serially (`MEMVANE_TEST_CONCURRENCY=1` and
 `node scripts/test_part.mjs --plan` prints the recorded seconds of each part;
 a structure test keeps every part at 1,200 seconds or less. Focused checks
 keep the wrapper's 900-second default; run the sync and registry runners in
-separate focused runs. CI runs `npm run test:partN` as five jobs per Node
-version.
+separate focused runs. Large-scale synthetic fill tests
+(`tests/e2e/sync-profile-scale.test.mjs`, 3,751 cards x 7 chunks) stay skipped
+during ordinary `npm test` runs and execute explicitly via `npm run test:scale`
+(`MEMVANE_SCALE_TESTS=1`, exclusive guarded, 900 seconds, `1 x 1`). CI runs
+`npm run test:partN` as five jobs per Node version.
 
 Ordinary mock, regression and integration tests (`--kind test`, including CI),
 remote review (`--kind review`) and hash or staging work (`--kind hash`) do not

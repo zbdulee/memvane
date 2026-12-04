@@ -100,6 +100,7 @@ test('standalone JS/e2e/model tests remain in part 5 and duplicate no tier Pytho
     'tests/e2e/reattest-hook.test.mjs',
     'tests/e2e/recall-e2e.test.mjs',
     'tests/e2e/run-hook-unselected-project.test.mjs',
+    'tests/e2e/sync-profile-scale.test.mjs',
     'tests/e2e/update-skill.test.mjs',
     'tests/e2e/wiki-db-provenance.test.mjs',
     'tests/e2e/wiki-pipeline-e2e.test.mjs',
@@ -146,6 +147,8 @@ test('npm test and CI run the same parts', () => {
   const workflow = readFileSync(join(ROOT, '.github', 'workflows', 'test.yml'), 'utf8');
   const shards = `shard: [${names.map((_, i) => i + 1).join(', ')}]`;
   assert.equal(workflow.split(shards).length - 1, 2, 'both CI jobs run every part');
+  assert.match(scripts['test:scale'], /MEMVANE_SCALE_TESTS=1/);
+  assert.match(scripts['test:scale'], /tests\/e2e\/sync-profile-scale\.test\.mjs/);
 });
 
 test('part 1..4 pass requested concurrency while part 5 stays serial for files and modules', () => {
@@ -179,6 +182,7 @@ test('part 1..4 pass requested concurrency while part 5 stays serial for files a
     MEMVANE_MODULE_CONCURRENCY: '3',
     MEMVANE_MODULE_SLOT_SOCKET: '/tmp/stale.sock',
     MEMVANE_MODULE_SLOT_BUDGET: '3',
+    MEMVANE_SCALE_TESTS: '1',
   }, ROOT);
   assert.deepEqual(p5.files, []);
   assert.equal(p5.concurrency, '1');
@@ -186,5 +190,6 @@ test('part 1..4 pass requested concurrency while part 5 stays serial for files a
   assert.equal(p5.env.MEMVANE_MODULE_CONCURRENCY, '1');
   assert.equal(p5.env.MEMVANE_MODULE_SLOT_SOCKET, undefined);
   assert.equal(p5.env.MEMVANE_MODULE_SLOT_BUDGET, undefined);
+  assert.equal(p5.env.MEMVANE_SCALE_TESTS, '');
   assert.equal(p5.env.MEMVANE_TEST_PART, `${PARTS}/${PARTS}`);
 });

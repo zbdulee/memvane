@@ -30,6 +30,7 @@ MemVane 색인 기반 자동 컨텍스트 주입 훅을 **Claude Code · Codex �
 npm run test:guard-unit                    # 작은 합성 보호 장치 단위 검사만 순차 실행
 npm test                                   # guard 단독(--exclusive) 다섯 부분 test:part1~5(소요 기록으로 균등 배분), 각 1,800초, part1~4 파일 병렬 ≤3(표본 기준 1/2/3), part5 파일·모듈 모두 1
 npm run test:focused -- memvane/runtime/tests/run.test.mjs # 같은 guard, 최대 3개 동시, 파일·모듈 병렬 1, 900초
+npm run test:scale                         # guard 단독(--exclusive, 900초, 1×1) 대용량 sync-profile-scale(MEMVANE_SCALE_TESTS=1, 3,751카드×7청크 배치 검증)
 npm run lint                               # Ruff(Python 3.9) + ESLint(ui/src) 정적 검사
 npm run quality                            # 복잡도 기준선(한도 10) + jscpd 중복률(한도 3%) 검사
 npm run dev:guard -- --kind backup -- <명령> # 같은 잠금을 단독으로

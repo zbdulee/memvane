@@ -17,7 +17,7 @@ if 'QMD_SETUP_FIXTURE_PACKAGE' not in os.environ:
   outer=Path(outer).resolve();home=outer/'home'
   package=home/'.codex/plugins/cache/memvane-marketplace/memvane/test'
   package.mkdir(parents=True)
-  shutil.copytree(Path(setup.__file__).parents[1],package/'memvane',ignore=shutil.ignore_patterns('__pycache__'))
+  shutil.copytree(Path(setup.__file__).parents[1],package/'memvane',ignore=shutil.ignore_patterns('__pycache__','tests'))
   shutil.copytree(Path(setup.__file__).parents[2]/'hooks',package/'hooks')
   shutil.copytree(Path(setup.__file__).parents[2]/'entry',package/'entry')
   result=subprocess.run([sys.executable,__file__],env={**os.environ,'PYTHONPATH':str(package),'QMD_SETUP_FIXTURE_PACKAGE':str(package)},capture_output=True,text=True)
@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory(prefix='qmd-learning-setup-',dir='/tmp') as tem
  installs={}
  for host in ('claude','codex'):
   p=home/('.'+host)/'plugins/cache/memvane-marketplace/memvane/test';p.mkdir(parents=True,exist_ok=True)
-  if host=='claude':shutil.copytree(Path(project_scope.__file__).parents[2],p/'memvane',ignore=shutil.ignore_patterns('__pycache__'))
+  if host=='claude':shutil.copytree(Path(project_scope.__file__).parents[2],p/'memvane',ignore=shutil.ignore_patterns('__pycache__','tests'))
   if host=='claude':shutil.copytree(Path(project_scope.__file__).parents[3]/'hooks',p/'hooks')
   if host=='claude':shutil.copytree(Path(project_scope.__file__).parents[3]/'entry',p/'entry')
   save(p/('.'+host+'-plugin/plugin.json'),{'name':'memvane','version':'test'})

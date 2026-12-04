@@ -26,6 +26,7 @@ export function partRunConfig(part, env = process.env, root = ROOT) {
     ...env,
     QMD_SETUP_GUARD_FIXTURE: '1',
     QMD_REAL_MODEL_TESTS: '',
+    MEMVANE_SCALE_TESTS: '',
     MEMVANE_TEST_PART: `${part.index}/${part.count}`,
   };
   delete childEnv.MEMVANE_MODULE_SLOT_SOCKET;
