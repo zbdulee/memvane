@@ -24,12 +24,16 @@ class LifecycleRestartRecovery(FixtureCase):
         root = project.root.resolve()
         cards = []
         sources = []
+        from memvane.wiki.card import api as wiki_card
         for idx in range(card_count):
             src = project.write_note(f'docs/gone-{idx}.md', f'source {idx}\n')
-            card = project.publish_card(
-                f'concepts/gone-{idx}.md', title=f'Gone {idx}', body=AUTO_MARKER,
-                sources=(src,), status='generated', created_by='qmd-auto-context',
+            rev_lines = ''.join('  - ' + line + '\n'
+                                for line in wiki_card.dump_source_revisions([project.revision(src)]))
+            text = (
+                f'---\ntitle: "Gone {idx}"\nstatus: generated\ncreatedBy: qmd-auto-context\n'
+                f'triggers:\n  - post_tool_source\nsourceRevisions:\n{rev_lines}---\n{AUTO_MARKER}'
             )
+            card = project.publish_card_text(f'concepts/gone-{idx}.md', text)
             sources.append(src)
             cards.append(card)
         live = project.write_note('docs/live.md', 'stay live\n')

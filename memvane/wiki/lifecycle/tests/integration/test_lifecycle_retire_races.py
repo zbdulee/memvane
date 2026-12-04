@@ -26,10 +26,12 @@ class LifecycleRetireRaces(FixtureCase):
         def make_broken_card(stem: str):
             src = project.write_note(f'docs/{stem}.md', f'{stem} source body.\n')
             rev = project.revision(src)
-            card = project.publish_card(
-                f'concepts/{stem}.md', title=stem.title(), body=AUTO_MARKER,
-                sources=(src,), status='generated', created_by='qmd-auto-context',
+            rev_lines = ''.join('  - ' + line + '\n' for line in wiki_card.dump_source_revisions([rev]))
+            initial_text = (
+                f'---\ntitle: "{stem.title()}"\nstatus: generated\ncreatedBy: qmd-auto-context\n'
+                f'triggers:\n  - post_tool_source\nsourceRevisions:\n{rev_lines}---\n{AUTO_MARKER}'
             )
+            card = project.publish_card_text(f'concepts/{stem}.md', initial_text)
             raw = card.read_bytes()
             broken = raw.decode('utf-8').replace(rev['sha256'], 'broken-short-hash')
             published = pipeline.publish_card(

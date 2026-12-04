@@ -364,10 +364,13 @@ class WikiApiTests(FixtureCase):
         wiki = root / '.memvane/wiki'
         # 1. Real completed retirement (writes durable receipt in pipeline_meta).
         retire_note = self.project.write_note('retire-done.md', 'done source\n')
-        retire_card_path = self.project.publish_card(
-            'concepts/retire-done.md', title='Retire Done', body=AUTO,
-            sources=[retire_note], status='generated', created_by='qmd-auto-context',
+        rev_lines = ''.join('  - ' + line + '\n'
+                            for line in wiki_card.dump_source_revisions([self.project.revision(retire_note)]))
+        retire_text = (
+            '---\ntitle: "Retire Done"\nstatus: generated\ncreatedBy: qmd-auto-context\n'
+            'triggers:\n  - post_tool_source\nsourceRevisions:\n' + rev_lines + '---\n' + AUTO
         )
+        retire_card_path = self.project.publish_card_text('concepts/retire-done.md', retire_text)
         self.project.commit('add retire-done')
         retire_note.unlink()
         self.project.commit('delete retire-done')
