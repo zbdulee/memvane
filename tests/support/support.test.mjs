@@ -179,6 +179,8 @@ test('moduleConcurrency defaults to 1, caps at 3, and couples with file concurre
   assert.equal(moduleConcurrency({ ...shared, QMD_DEVELOPMENT_GUARD_NONCE: 'nonce' }, []), 1);
   assert.equal(activeSlotSocket({ ...shared, QMD_REAL_MODEL_TESTS: '1' }), null);
   assert.equal(moduleConcurrency({ ...shared, QMD_REAL_MODEL_TESTS: '1' }, []), 1);
+  assert.equal(activeSlotSocket({ ...shared, MEMVANE_SCALE_TESTS: '1' }), null);
+  assert.equal(moduleConcurrency({ ...shared, MEMVANE_SCALE_TESTS: '1' }, []), 1);
 });
 
 test('shared module slot broker bounds cross-runner concurrency, claims idle slots, and reclaims on cancel, timeout and SIGKILL', async () => {

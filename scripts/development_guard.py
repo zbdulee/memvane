@@ -644,21 +644,23 @@ def run_job(args,root):
             if args.kind in ('test','model-test'):
                 # Exclusive --kind test scales file and per-file module concurrency
                 # within the baseline budget without refusing the run; shared focused
-                # tests, calibration and model tests stay at 1 x 1.
+                # tests, scale runs, calibration and model tests stay at 1 x 1.
+                scale_serial=bool(environment.get('MEMVANE_SCALE_TESTS','').strip())
+                effective_full=full and not scale_serial
                 requested=test_concurrency(command)
-                budget=test_concurrency_budget(baseline,policy) if full else 1
-                applied=applied_test_concurrency(args.kind,requested,baseline,full=full,policy=policy)
+                budget=test_concurrency_budget(baseline,policy) if effective_full else 1
+                applied=applied_test_concurrency(args.kind,requested,baseline,full=effective_full,policy=policy)
                 if applied!=requested:command=command_for(args.kind,command,full,applied)
                 requested_module=parse_module_concurrency(environment.get('MEMVANE_MODULE_CONCURRENCY'))
                 shared_slots=False
-                if full and budget>1 and applied>1 and requested_module>1 and applied*min(requested_module,budget)>budget:
+                if effective_full and budget>1 and applied>1 and requested_module>1 and applied*min(requested_module,budget)>budget:
                     try:
                         slot_broker=ModuleSlotBroker(budget)
                         shared_slots=True
                     except OSError:
                         slot_broker=None
                 applied_module=applied_module_concurrency(
-                    args.kind,requested_module,applied,baseline,full=full,policy=policy,
+                    args.kind,requested_module,applied,baseline,full=effective_full,policy=policy,
                     shared_slots=shared_slots)
                 environment['MEMVANE_TEST_CONCURRENCY_APPLIED']=str(applied)
                 environment['MEMVANE_MODULE_CONCURRENCY']=str(applied_module)

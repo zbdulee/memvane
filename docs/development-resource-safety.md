@@ -56,7 +56,7 @@ acquires one of the `budget` (at most `3`) global slots before spawning
 `SIGKILL`, allowing a remaining long domain runner to claim idle slots without
 ever exceeding `budget` across all files. Without a broker (direct invocation or
 fallback), `runner.mjs` enforces the static `applied_file * module <= 3` cap.
-Part 5, shared focused runs, calibration envelopes and model tests never enable
+Part 5, scale runs (`MEMVANE_SCALE_TESTS=1`), shared focused runs, calibration envelopes and model tests never enable
 shared slots and stay serial (`1 x 1`). The run state records
 `testConcurrencyRequested`, `testConcurrency`, `moduleConcurrencyRequested`,
 `moduleConcurrency`, `moduleSlotBudget` and `pressure`.
@@ -78,7 +78,7 @@ keep the wrapper's 900-second default; run the sync and registry runners in
 separate focused runs. Large-scale synthetic fill tests
 (`tests/e2e/sync-profile-scale.test.mjs`, 3,751 cards x 7 chunks) stay skipped
 during ordinary `npm test` runs and execute explicitly via `npm run test:scale`
-(`MEMVANE_SCALE_TESTS=1`, exclusive guarded, 900 seconds, `1 x 1`). CI runs
+(`MEMVANE_SCALE_TESTS=1`, `MEMVANE_MODULE_CONCURRENCY=1`, exclusive guarded, 900 seconds, `1 x 1`). CI runs
 `npm run test:partN` as five jobs per Node version.
 
 Ordinary mock, regression and integration tests (`--kind test`, including CI),

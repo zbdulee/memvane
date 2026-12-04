@@ -129,7 +129,8 @@ export function appliedFileConcurrency(env = process.env, execArgv = process.exe
 
 function isSerialOnlyEnv(env) {
   if (env?.QMD_DEVELOPMENT_GUARD_NONCE
-      || (env?.QMD_REAL_MODEL_TESTS && String(env.QMD_REAL_MODEL_TESTS).trim() !== '')) {
+      || (env?.QMD_REAL_MODEL_TESTS && String(env.QMD_REAL_MODEL_TESTS).trim() !== '')
+      || (env?.MEMVANE_SCALE_TESTS && String(env.MEMVANE_SCALE_TESTS).trim() !== '')) {
     return true;
   }
   const part = parsePart(env?.MEMVANE_TEST_PART);

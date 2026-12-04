@@ -14,7 +14,7 @@
     "test:part4": "node scripts/test_part.mjs 4/5",
     "test:part5": "node scripts/test_part.mjs 5/5",
     "test:focused": "QMD_SETUP_GUARD_FIXTURE=1 QMD_REAL_MODEL_TESTS= python3 -B scripts/development_guard.py --kind test -- node --test --test-concurrency=1",
-    "test:scale": "QMD_SETUP_GUARD_FIXTURE=1 QMD_REAL_MODEL_TESTS= MEMVANE_SCALE_TESTS=1 python3 -B scripts/development_guard.py --kind test --exclusive --max-seconds 900 -- node --test --test-concurrency=1 tests/e2e/sync-profile-scale.test.mjs",
+    "test:scale": "QMD_SETUP_GUARD_FIXTURE=1 QMD_REAL_MODEL_TESTS= MEMVANE_SCALE_TESTS=1 MEMVANE_MODULE_CONCURRENCY=1 python3 -B scripts/development_guard.py --kind test --exclusive --max-seconds 900 -- node --test --test-concurrency=1 tests/e2e/sync-profile-scale.test.mjs",
     "test:guard-unit": "python3 -B -m unittest discover -s tests/guard -p development_guard_test.py",
     "dev:guard": "python3 -B scripts/development_guard.py",
     "lint": "ruff check memvane entry hermes_adapter && npm --prefix ui run lint",

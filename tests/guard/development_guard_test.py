@@ -478,7 +478,7 @@ class GuardChecks(unittest.TestCase):
         args=SimpleNamespace(kind=kind,command=command,max_seconds=60,sample_seconds=2,
                              exclusive=exclusive)
         sample=dict(self.SAMPLE,pressure=pressure,**(sample_overrides or {}))
-        env_patch={**{k:v for k,v in os.environ.items() if k!='MEMVANE_MODULE_CONCURRENCY'},
+        env_patch={**{k:v for k,v in os.environ.items() if k not in ('MEMVANE_MODULE_CONCURRENCY','MEMVANE_SCALE_TESTS')},
                    **(env_overrides or {})}
         with patch.dict(os.environ,env_patch,clear=True), \
              patch.object(guard,'execution_hold',return_value=False), \
@@ -597,6 +597,18 @@ class GuardChecks(unittest.TestCase):
             self.assertEqual((env['MEMVANE_TEST_CONCURRENCY_APPLIED'],env['MEMVANE_MODULE_CONCURRENCY']),('3','1'))
             self.assertNotIn(guard.MODULE_SLOT_SOCKET_ENV,env)
             self.assertIsNone(state['moduleSlotBudget'])
+        # Scale runs (MEMVANE_SCALE_TESTS=1) stay serial 1 x 1 even under inherited MEMVANE_MODULE_CONCURRENCY=3.
+        with tempfile.TemporaryDirectory() as folder:
+            code,launch,state=self._full(
+                folder,'normal',['node','--test','--test-concurrency=1','tests/e2e/sync-profile-scale.test.mjs'],
+                exclusive=True,kind='test',
+                sample_overrides={'available_percent':70,'load_per_cpu':0.0},
+                env_overrides={'MEMVANE_SCALE_TESTS':'1','MEMVANE_MODULE_CONCURRENCY':'3'})
+            self.assertEqual(code,0)
+            env=launch.call_args.kwargs['env']
+            self.assertEqual((env['MEMVANE_TEST_CONCURRENCY_APPLIED'],env['MEMVANE_MODULE_CONCURRENCY']),('1','1'))
+            self.assertEqual((state['testConcurrency'],state['moduleConcurrency'],state['moduleSlotBudget']),(1,1,None))
+            self.assertNotIn(guard.MODULE_SLOT_SOCKET_ENV,env)
 
     def test_module_slot_broker_bounds_concurrency_and_reclaims_disconnected_slots(self):
         import selectors,socket

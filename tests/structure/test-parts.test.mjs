@@ -148,6 +148,8 @@ test('npm test and CI run the same parts', () => {
   const shards = `shard: [${names.map((_, i) => i + 1).join(', ')}]`;
   assert.equal(workflow.split(shards).length - 1, 2, 'both CI jobs run every part');
   assert.match(scripts['test:scale'], /MEMVANE_SCALE_TESTS=1/);
+  assert.match(scripts['test:scale'], /MEMVANE_MODULE_CONCURRENCY=1/);
+  assert.match(scripts['test:scale'], /--test-concurrency=1/);
   assert.match(scripts['test:scale'], /tests\/e2e\/sync-profile-scale\.test\.mjs/);
 });
 
