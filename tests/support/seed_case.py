@@ -66,7 +66,14 @@ def _is_pinned(rel_posix):
 
 
 def _checkpoint_sqlite(root):
-    """Flush WAL frames into main SQLite files before capturing a seed snapshot."""
+    """Flush WAL frames into main SQLite files before capturing a seed snapshot.
+
+    On macOS Apple libsqlite3 (Python 3.9), closing a WAL database after
+    ``PRAGMA wal_checkpoint(TRUNCATE)`` can leave a 0-byte ``-wal`` and ``-shm``
+    sidecar on disk. Remove those sidecars only when the checkpoint reports
+    ``busy == 0`` with zero remaining frames, ``-wal`` is absent or a regular
+    0-byte file, and ``-shm`` is a regular file (fail-closed otherwise).
+    """
     for dirpath, _dirnames, filenames in os.walk(root, followlinks=False):
         for filename in filenames:
             if not filename.endswith(_SQLITE_SUFFIXES):
@@ -75,7 +82,29 @@ def _checkpoint_sqlite(root):
             if path.is_symlink() or not path.is_file():
                 continue
             with contextlib.closing(sqlite3.connect(str(path))) as db:
-                db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+                row = db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+            if row is None or len(row) < 3 or row[0] != 0 or row[1] != row[2]:
+                raise SeedTamperedError(f'sqlite checkpoint incomplete for {path.name}: {row!r}')
+            wal = Path(str(path) + '-wal')
+            try:
+                wal_st = os.lstat(wal)
+            except FileNotFoundError:
+                wal_st = None
+            if wal_st is not None:
+                if stat.S_ISLNK(wal_st.st_mode) or not stat.S_ISREG(wal_st.st_mode):
+                    raise SeedTamperedError(f'unexpected non-regular WAL sidecar: {wal.name}')
+                if wal_st.st_size != 0:
+                    raise SeedTamperedError(f'non-empty WAL sidecar after truncate ({wal_st.st_size} B): {wal.name}')
+                os.unlink(wal)
+            shm = Path(str(path) + '-shm')
+            try:
+                shm_st = os.lstat(shm)
+            except FileNotFoundError:
+                shm_st = None
+            if shm_st is not None:
+                if stat.S_ISLNK(shm_st.st_mode) or not stat.S_ISREG(shm_st.st_mode):
+                    raise SeedTamperedError(f'unexpected non-regular SHM sidecar: {shm.name}')
+                os.unlink(shm)
 
 
 def _write_in_place(path, data):

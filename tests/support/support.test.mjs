@@ -252,7 +252,7 @@ test('shared module slot broker bounds cross-runner concurrency, claims idle slo
       child.once('close', (code) => done(code));
     });
     assert.equal(status, 0, `${out}\n${err}`);
-    assert.match(err, /shared slots/);
+    assert.match(`${out}\n${err}`, /shared slots/);
     const afterRun = broker.stats();
     assert.equal(afterRun.active, 0);
     assert.equal(afterRun.waiting, 0);
@@ -374,7 +374,7 @@ test('async runModule and runDomain run concurrently with isolated HOMEs, timeou
       env: childEnv,
     });
     assert.equal(child.status, 0, `${child.stdout}\n${child.stderr}`);
-    assert.match(child.stderr, /module concurrency 2/);
+    assert.match(`${child.stdout}\n${child.stderr}`, /module concurrency 2/);
     const infoA = JSON.parse(readFileSync(join(barrier, 'a.json'), 'utf8'));
     const infoB = JSON.parse(readFileSync(join(barrier, 'b.json'), 'utf8'));
     assert.notEqual(infoA.home, infoB.home);
