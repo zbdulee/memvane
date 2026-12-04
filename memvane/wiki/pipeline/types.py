@@ -42,9 +42,13 @@ VERIFY_VERDICT_KIND = 'verify_verdict'
 SUPPRESSION_KINDS = ('verify', 'dedup', 'supersession', PRUNED_REVISION_KIND, CARD_IMAGE_KIND,
                      PRUNE_INTENT_KIND, CAPACITY_ANSWER_KIND, UNOWNED_CARD_KIND, VERIFY_VERDICT_KIND)
 # Terminal verify_jobs reasons that settled a (cardSha256, sourceRevisions) pair.
-# Pre-check closes (stale_revision, card_missing, changed_before_verify, superseded) did not judge it.
-TERMINAL_VERIFY_REASONS = ('verified', 'kept', 'invalid_verdict', 'invalid_extractor_json',
-                           'source_folder_excluded')
+# Pre-check closes (stale_revision, card_missing, changed_before_verify, superseded) and
+# non-verdict policy skips (source_folder_excluded) did not adjudicate the bytes.
+TERMINAL_VERIFY_REASONS = ('verified', 'kept', 'invalid_verdict', 'invalid_extractor_json')
+# Specific dropped reason that stops automatic requeue loops without marking a verdict complete.
+REQUEUE_EXHAUSTED_REASON = 'requeue_exhausted'
+# Conservative status for a legacy card whose verify history expired so unreviewed cannot be proved.
+LEGACY_HISTORY_UNVERIFIED = 'legacy_history_unverified'
 # ``pipeline_meta`` key set once the one-time review reload of unreviewed generated cards ran.
 REVIEW_RELOAD_MARKER = 'review_reload_v1_at'
 # Cooldown scopes; ``GLOBAL_COOLDOWN_KEY`` keys a scope-wide pause.
@@ -113,6 +117,7 @@ class PipelineHandle(Protocol):
     def latest_generation(self, target_path: str) -> dict | None: ...
     def release_card_image_matches(self, target: str, inode: int, digest: str, *, require_creation: bool = False) -> bool | None: ...
     def all_generations(self) -> list[dict]: ...
+    def generation_records(self) -> list[dict]: ...
     def set_suppression(self, kind: str, key: str, body_hash: str, payload: dict) -> None: ...
     def get_suppression(self, kind: str, key: str) -> dict | None: ...
     def suppressions(self, kind: str) -> dict[str, str]: ...

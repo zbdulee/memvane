@@ -313,7 +313,8 @@ def reload_payloads(root: Path, config: dict, *, selected_route=None) -> tuple[l
             continue
         counts['cards'] += 1
         revisions, source_hash = owned
-        if skips and not yaml_scalars.card_sources_allowed(card[1], skips):
+        if skips and (not yaml_scalars.card_sources_allowed(card[1], skips)
+                      or yaml_scalars.card_has_excluded_source(card[1], skips)):
             continue
         if not _fresh(root, config, revisions):
             counts['stale'] += 1

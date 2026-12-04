@@ -198,6 +198,22 @@ class DecisionLedgerMixin:
         rows = self._conn.execute('SELECT row_json FROM card_generations ORDER BY id').fetchall()
         return [_loads(r['row_json'], {}) for r in rows]
 
+    def generation_records(self) -> list[dict]:
+        rows = self._conn.execute(
+            'SELECT target_path, source_hash, action, origin_key, created_ns '
+            'FROM card_generations ORDER BY id'
+        ).fetchall()
+        return [
+            {
+                'targetPath': r['target_path'],
+                'sourceHash': r['source_hash'],
+                'action': r['action'],
+                'originKey': r['origin_key'],
+                'createdNs': r['created_ns'],
+            }
+            for r in rows
+        ]
+
     def set_suppression(self, kind: str, key: str, body_hash: str, payload: dict) -> None:
         """The last recorded body hash per (kind, key) wins, as in the 1.x append-only files."""
         if kind not in SUPPRESSION_KINDS or not key or not body_hash:
@@ -224,9 +240,16 @@ class DecisionLedgerMixin:
 
     def suppression_rows(self, kind: str) -> dict[str, dict]:
         rows = self._conn.execute(
-            'SELECT key, body_hash, payload_json FROM suppressions WHERE kind = ?', (kind,)
+            'SELECT key, body_hash, payload_json, updated_ns FROM suppressions WHERE kind = ?', (kind,)
         ).fetchall()
-        return {r['key']: {'bodyHash': r['body_hash'], 'payload': _loads(r['payload_json'], {})} for r in rows}
+        return {
+            r['key']: {
+                'bodyHash': r['body_hash'],
+                'payload': _loads(r['payload_json'], {}),
+                'updatedNs': r['updated_ns'],
+            }
+            for r in rows
+        }
 
     @staticmethod
     def dedup_pair_key(page_a: str, page_b: str) -> str:

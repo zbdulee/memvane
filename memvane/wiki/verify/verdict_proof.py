@@ -14,7 +14,9 @@ import sqlite3
 
 from memvane.kernel.paths import now_iso as _now_iso
 from memvane.wiki.card import api as yaml_scalars, types as wiki_markers
-from memvane.wiki.pipeline.types import TERMINAL_VERIFY_REASONS, VERIFY_VERDICT_KIND
+from memvane.wiki.pipeline.types import (CARD_IMAGE_KIND, LEGACY_HISTORY_UNVERIFIED,
+                                         REQUEUE_EXHAUSTED_REASON, REVIEW_RELOAD_MARKER,
+                                         TERMINAL_VERIFY_REASONS, VERIFY_VERDICT_KIND)
 
 _OPEN_STATES = frozenset(('queued', 'claimed', 'deferred'))
 _TERMINAL_V1_RESULTS = frozenset(('verified', 'kept', 'inconclusive', 'invalid_verdict', 'invalid_extractor_json'))
@@ -243,21 +245,38 @@ def v1_verdicts(root: Path, config: dict):
 def verify_outcome_index(project_root) -> dict:
     """Read-only index of verify jobs, proof-bound verdicts and logs; creates nothing."""
     from memvane.wiki.pipeline import api as pipeline
-    empty = {'jobs': {}, 'verdicts': {}, 'logs': {}}
+    empty = {
+        'jobs': {}, 'verdicts': {}, 'logs': {}, 'auditLogs': {},
+        'cardImages': {}, 'generations': {}, 'reloadMarked': False,
+    }
     try:
         if not pipeline.pipeline_db_path(project_root).exists():
             return empty
         jobs_by_target: dict[str, list[dict]] = {}
         logs_by_target: dict[str, list[dict]] = {}
+        audit_logs_by_target: dict[str, list[dict]] = {}
+        gens_by_target: dict[str, list[dict]] = {}
         with pipeline.open_pipeline(project_root, readonly=True) as store:
             verdicts = store.suppression_rows(VERIFY_VERDICT_KIND)
+            card_images = store.suppression_rows(CARD_IMAGE_KIND)
+            reload_marked = store.meta_get(REVIEW_RELOAD_MARKER) is not None
             for rec in store.verify_job_records():
                 jobs_by_target.setdefault(rec['targetPath'], []).append(rec)
             for row in store.query_audit('verify_log'):
                 payload = row.get('payload')
                 if isinstance(payload, dict) and isinstance(payload.get('targetPath'), str):
-                    logs_by_target.setdefault(payload['targetPath'], []).append(payload)
-        return {'jobs': jobs_by_target, 'verdicts': verdicts, 'logs': logs_by_target}
+                    target = payload['targetPath']
+                    logs_by_target.setdefault(target, []).append(payload)
+                    audit_logs_by_target.setdefault(target, []).append(row)
+            for gen in store.generation_records():
+                target = gen.get('targetPath')
+                if isinstance(target, str) and target:
+                    gens_by_target.setdefault(target, []).append(gen)
+        return {
+            'jobs': jobs_by_target, 'verdicts': verdicts, 'logs': logs_by_target,
+            'auditLogs': audit_logs_by_target, 'cardImages': card_images,
+            'generations': gens_by_target, 'reloadMarked': reload_marked,
+        }
     except (OSError, ValueError, RuntimeError, sqlite3.Error):
         return empty
 
@@ -284,23 +303,42 @@ def _open_job_for(jobs: list[dict], card_sha256: str, rev_digest: str | None) ->
 
 def _terminal_job_for(jobs: list[dict], card_sha256: str, rev_digest: str | None) -> dict | None:
     for rec in reversed(jobs):
-        if rec['state'] not in ('done', 'dropped'):
+        state, reason = rec['state'], rec['reason']
+        if state == 'done':
+            if reason not in TERMINAL_VERIFY_REASONS:
+                continue
+        elif not (state == 'dropped' and reason == REQUEUE_EXHAUSTED_REASON):
             continue
         payload = rec['payload']
         if payload.get('kind', 'review') != 'review':
-            continue
-        if rec['state'] == 'done' and rec['reason'] not in TERMINAL_VERIFY_REASONS:
             continue
         if _job_matches_revision(payload, card_sha256, rev_digest):
             return rec
     return None
 
 
+def _has_unpaid_done_job(jobs: list[dict], card_sha256: str, rev_digest: str | None) -> bool:
+    for rec in reversed(jobs):
+        state, reason = rec['state'], rec['reason']
+        if state == 'done' and reason in TERMINAL_VERIFY_REASONS:
+            continue
+        if state == 'dropped' and reason == REQUEUE_EXHAUSTED_REASON:
+            continue
+        if state not in ('done', 'dropped'):
+            continue
+        payload = rec['payload']
+        if payload.get('kind', 'review') == 'review' and _job_matches_revision(payload, card_sha256, rev_digest):
+            return True
+    return False
+
+
 def _matching_log(logs: list[dict], card_sha256: str, rev_digest: str | None, *, fallback_job: dict | None) -> dict:
     for row in reversed(logs):
+        if row.get('jobKind') == 'replace':
+            continue
         if row.get('cardSha256') == card_sha256:
             row_rev = row.get('sourceRevisionsDigest')
-            if rev_digest is None or row_rev in (None, rev_digest):
+            if rev_digest is None or row_rev == rev_digest:
                 return row
     if fallback_job is not None:
         # Legacy log rows before cardSha256: accept only when a matching terminal job proves this revision.
@@ -312,14 +350,32 @@ def _matching_log(logs: list[dict], card_sha256: str, rev_digest: str | None, *,
 
 def _outcome_from_verdict(verdict_row: dict, open_job: dict | None, terminal_job: dict | None) -> dict:
     job = open_job or terminal_job
+    result = verdict_row.get('result')
+    halted = result == REQUEUE_EXHAUSTED_REASON and verdict_row.get('verdict') is None
+    default_state = 'dropped' if halted else 'done'
+    default_reason = REQUEUE_EXHAUSTED_REASON if halted else result
     return {
         'verdict': verdict_row.get('verdict'),
-        'result': verdict_row.get('result'),
+        'result': result,
         'reasons': list(verdict_row.get('reasons') or ()),
         'engine': verdict_row.get('engine'),
         'ts': verdict_row.get('ts'),
-        'jobState': job['state'] if job else 'done',
-        'jobReason': job['reason'] if job else verdict_row.get('result'),
+        'jobState': job['state'] if job else default_state,
+        'jobReason': job['reason'] if job else default_reason,
+    }
+
+
+def _outcome_from_recovered_audit(row: dict) -> dict:
+    reasons = row.get('reasons')
+    result = row.get('result')
+    return {
+        'verdict': row.get('verdict') if isinstance(row.get('verdict'), str) else None,
+        'result': result if isinstance(result, str) else None,
+        'reasons': [str(r) for r in reasons] if isinstance(reasons, list) else [],
+        'engine': row.get('engine') if isinstance(row.get('engine'), str) else None,
+        'ts': row.get('ts') if isinstance(row.get('ts'), str) else None,
+        'jobState': 'done',
+        'jobReason': result if isinstance(result, str) else None,
     }
 
 
@@ -327,9 +383,11 @@ def _outcome_from_job(job: dict, log: dict) -> dict:
     recorded = job['payload'].get('_verdict')
     recorded = recorded if isinstance(recorded, dict) else {}
     reasons = log.get('reasons') if isinstance(log.get('reasons'), list) else recorded.get('reasons')
+    if not reasons and job['state'] == 'dropped' and job['reason'] == REQUEUE_EXHAUSTED_REASON:
+        reasons = [REQUEUE_EXHAUSTED_REASON]
     return {
         'verdict': log.get('verdict') or recorded.get('verdict'),
-        'result': log.get('result'),
+        'result': log.get('result') or (REQUEUE_EXHAUSTED_REASON if job['reason'] == REQUEUE_EXHAUSTED_REASON else None),
         'reasons': list(reasons) if isinstance(reasons, list) else [],
         'engine': log.get('engine') or recorded.get('engine') or job['payload'].get('engine'),
         'ts': log.get('ts'),
@@ -338,8 +396,10 @@ def _outcome_from_job(job: dict, log: dict) -> dict:
     }
 
 
-def match_verify_outcome(index: dict, target_path: str, card_sha256: str, revisions) -> dict | None:
+def match_verify_outcome(index: dict, target_path: str, card_sha256: str, revisions, *,
+                         source_hash: str | None = None) -> dict | None:
     """Revision-bound verify outcome for one card, or None when no matching record exists."""
+    from memvane.wiki.pipeline import api as pipeline
     jobs = index.get('jobs', {}).get(target_path, ())
     logs = index.get('logs', {}).get(target_path, ())
     rev_digest = revisions_digest(revisions)
@@ -354,4 +414,21 @@ def match_verify_outcome(index: dict, target_path: str, card_sha256: str, revisi
         return _outcome_from_job(open_job, _matching_log(logs, card_sha256, rev_digest, fallback_job=None))
     if terminal_job is not None:
         return _outcome_from_job(terminal_job, _matching_log(logs, card_sha256, rev_digest, fallback_job=terminal_job))
+    audit_logs = index.get('auditLogs', {}).get(target_path, ())
+    card_image = index.get('cardImages', {}).get(target_path)
+    generations = index.get('generations', {}).get(target_path, ())
+    recovered = pipeline.recover_audit_verdict(
+        audit_logs, card_sha256, rev_digest, source_hash, card_image, generations)
+    if recovered is not None:
+        return _outcome_from_recovered_audit(recovered)
+    unpaid = (_has_unpaid_done_job(jobs, card_sha256, rev_digest)
+              or pipeline.has_unpaid_skip_audit(
+                  audit_logs, card_sha256, rev_digest, source_hash, card_image, generations))
+    if not unpaid and pipeline.is_legacy_history_unverified(
+            card_sha256, source_hash, card_image, generations, bool(index.get('reloadMarked'))):
+        return {
+            'verdict': None, 'result': LEGACY_HISTORY_UNVERIFIED,
+            'reasons': [LEGACY_HISTORY_UNVERIFIED], 'engine': None, 'ts': None,
+            'jobState': None, 'jobReason': LEGACY_HISTORY_UNVERIFIED,
+        }
     return None

@@ -444,6 +444,8 @@ export interface WikiGeneratedSummary {
   verdictFailed?: number;
   verdictInconclusive?: number;
   verdictPassedMismatch?: number;
+  haltedJobs?: number;
+  legacyUnverified?: number;
   awaitingQueue?: number;
   staleSourceChanged?: number;
   skippedHidden?: number;

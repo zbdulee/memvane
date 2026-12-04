@@ -57,7 +57,7 @@ from memvane.wiki.engines import api as engines
 from memvane.wiki.card import api as wiki_freshness
 from memvane.wiki.card import api as wsm
 from memvane.wiki.card import api as source_spans
-from memvane.wiki.card.api import card_sources_allowed, parse_frontmatter
+from memvane.wiki.card.api import card_has_excluded_source, card_sources_allowed, parse_frontmatter
 from memvane.wiki.card import api as yaml_scalars
 from memvane.wiki.workspace.api import read_queue
 from memvane.wiki.verify.review_queue import candidate_matches_job
@@ -272,7 +272,12 @@ def snapshot_revision_evidence(
 def base_record(job: dict) -> dict:
     """Before a verifier is chosen, identify only the producing engine and revision proof."""
     from memvane.wiki.verify.verdict_proof import revisions_digest
-    row = {"ts": now_iso(), "targetPath": job.get("targetPath", ""), "producedBy": job.get("engine", "")}
+    row = {
+        "ts": now_iso(),
+        "targetPath": job.get("targetPath", ""),
+        "producedBy": job.get("engine", ""),
+        "jobKind": job.get("kind", "review"),
+    }
     expected = job.get("expectedTargetHash")
     if isinstance(expected, str) and len(expected) == 64:
         row["cardSha256"] = expected
@@ -463,7 +468,8 @@ def _excluded(selected_route, text: str, job: dict) -> bool:
     sources = job.get('sources')
     normalized = ([yaml_scalars.normalize_source_revision(item) for item in revisions]
                   if isinstance(revisions, list) else [])
-    return (not card_sources_allowed(text, skips) or not revisions
+    return (not card_sources_allowed(text, skips) or card_has_excluded_source(text, skips)
+            or not revisions
             or any(item is None or excluded_source(item['path'], skips) for item in normalized)
             or not isinstance(sources, list)
             or any(not isinstance(item, dict) or
@@ -751,6 +757,19 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
     return "done", "kept", True
 
 
+def _drop_exhausted_claims(root: Path, store, exhausted: list[dict], log_path) -> None:
+    for item in exhausted:
+        payload = item['payload']
+        log_verdict(log_path, {**base_record(payload), 'result': 'skipped',
+                               'reason': 'requeue_exhausted', 'attempts': item['attempts']})
+        _save_review_verdict(
+            root, payload, payload.get('expectedTargetHash'),
+            verdict=None, result='requeue_exhausted',
+            reasons=['requeue_exhausted'], engine=None, ts=now_iso(),
+        )
+    store.drop_jobs('verify', [item['jobId'] for item in exhausted], 'requeue_exhausted')
+
+
 def run(
     root: Path, config: dict, compile_cfg: dict, produced_targets: list[str] | None = None, *, now=None
 ) -> dict:
@@ -783,10 +802,7 @@ def run(
     with pipeline.open_pipeline(root) as store:
         recovered = store.recover_dead_claims('verify')
         if recovered['exhausted']:
-            for item in recovered['exhausted']:
-                log_verdict(log_path, {**base_record(item['payload']), 'result': 'skipped',
-                                       'reason': 'requeue_exhausted', 'attempts': item['attempts']})
-            store.drop_jobs('verify', [item['jobId'] for item in recovered['exhausted']], 'requeue_exhausted')
+            _drop_exhausted_claims(root, store, recovered['exhausted'], log_path)
         batch = store.claim_verify_batch(os.getpid(), token, budget=budget, produced=produced)
         try:
             for row in batch['claimed']:

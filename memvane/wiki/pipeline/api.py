@@ -84,6 +84,21 @@ def reconcile_reviews(project_root, payloads):
         return implementation(store, payloads)
 
 
+def recover_audit_verdict(logs, card_sha, rev_digest, source_hash, card_image, generations):
+    from memvane.wiki.pipeline.review_reload import recover_audit_verdict as implementation
+    return implementation(logs, card_sha, rev_digest, source_hash, card_image, generations)
+
+
+def has_unpaid_skip_audit(logs, card_sha, rev_digest, source_hash, card_image, generations):
+    from memvane.wiki.pipeline.review_reload import has_unpaid_skip_audit as implementation
+    return implementation(logs, card_sha, rev_digest, source_hash, card_image, generations)
+
+
+def is_legacy_history_unverified(card_sha, source_hash, card_image, generations, reload_marked):
+    from memvane.wiki.pipeline.review_reload import is_legacy_history_unverified as implementation
+    return implementation(card_sha, source_hash, card_image, generations, reload_marked)
+
+
 def audit_log(project_root, kind):
     from memvane.wiki.pipeline.records import AuditLog
     return AuditLog(project_root, kind)

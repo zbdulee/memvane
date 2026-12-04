@@ -112,6 +112,7 @@ function pipelineItems(ledger: WikiLedgerSummary, pipe: WikiPipelineStatus | und
     {key: 'verifyQueued', label: '검수 대기', count: p.verifyQueued, tone: toneForCount(p.verifyQueued, 'blue'), hint: '원장 검수 대기열에 등록된 작업 수입니다.', always: true},
     {key: 'verifyClaimed', label: '검수 처리 중', count: p.verifyClaimed, tone: 'blue', hint: '백그라운드 worker가 현재 검수 중인 작업 수입니다.'},
     {key: 'verifyDeferred', label: '검수 보류', count: p.verifyDeferred, tone: 'amber', hint: '엔진 일시 불가·시간 초과 등으로 재시도 대기 중인 검수 작업 수입니다.'},
+    {key: 'verifyDropped', label: '검수 중단', count: p.verifyDropped, tone: 'muted', hint: '워커 중단 등으로 재시도 한도를 초과해 중단된 검수 작업 수입니다.'},
     {key: 'publishTxns', label: '게시 진행', count: ledger.publishTxns, tone: toneForCount(ledger.publishTxns, 'blue'), hint: '원자적 게시가 진행 중인 트랜잭션 수입니다.', always: true},
     {key: 'refreshEvents', label: '원문 변경 대기', count: ledger.refreshEvents, tone: toneForCount(ledger.refreshEvents, 'blue'), hint: '원문 변경으로 자동 갱신을 기다리는 이벤트 수입니다.', always: true},
     {key: 'inboxPending', label: '인박스 대기', count: p.inboxPending, tone: 'blue', hint: '훅이 기록해 아직 원장에 흡수 전인 편집 이벤트 수입니다.'},

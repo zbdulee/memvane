@@ -15,9 +15,20 @@ import {Badge, type Tone} from './Badge';
 const DEFERRED_REASON_LABELS: Record<string, string> = {
   engines_cooling: '생산 엔진 식힘 대기',
   extractor_unavailable: '추출·검수 CLI 일시 불가',
+  producing_engine_unavailable: '생성 CLI 미설치·해석 불가',
   verify_timeout: '검수 응답 시간 초과',
   source_unreadable: '원문 일시 읽기 불가',
+  source_unknown: '원문 상태 일시 확인 불가',
+  card_unreadable: '카드 파일 일시 읽기 불가',
+  refresh_unresolved: '미처리 원문 변경 확인 대기',
+  publish_write_failed: '검수 결과 게시 일시 실패',
+  publish_exchange_unsupported: '파일 시스템 원자 교체 미지원',
+  provenance_intent_write_failed: '검수 출처 기록 일시 실패',
+  source_policy_incompatible: '원문 경로 정책 미호환',
+  resource_deferred: '시스템 자원 여유 대기',
   source_folder_excluded: 'skipPaths 제외 경로',
+  requeue_exhausted: '재시도 한도 초과(자동 중단)',
+  legacy_history_unverified: '이전 버전 검수 이력 미확인',
   invalid_verdict: '검수 응답 형식 오류',
   invalid_extractor_json: '추출 응답 형식 오류',
   kept: '판정 기록 완료(보존)',
@@ -76,19 +87,48 @@ function openJobBadge(jobState: string, jobReason: string | null | undefined): B
   return {tone: 'blue', label: '검수 대기', title: '위키 원장 검수 대기열에 등록되어 백그라운드 처리를 기다리고 있습니다.'};
 }
 
+function isHaltedVerify(fields: VerifyFields): boolean {
+  return (
+    (fields.jobState === 'dropped' && fields.jobReason === 'requeue_exhausted')
+    || fields.result === 'requeue_exhausted'
+    || fields.result === 'invalid_verdict'
+    || fields.result === 'invalid_extractor_json'
+  );
+}
+
+const STATIC_TERMINAL_BADGES: Record<string, BadgeInfo> = {
+  fail: {
+    tone: 'red',
+    label: '검수 실패',
+    title: '마지막 검수에서 원문 불일치로 판정되었습니다. 카드는 삭제되지 않고 원문 변경 시 자동 재생성됩니다.',
+  },
+  inconclusive: {
+    tone: 'amber',
+    label: '판정 유보',
+    title: '마지막 검수가 판정을 유보했습니다. 카드는 보존되며 원문 변경 시 자동 재검토됩니다.',
+  },
+  pass: {
+    tone: 'purple',
+    label: '원장 불일치',
+    title: '원장에는 검수 통과로 기록됐지만 카드 파일 상태는 generated입니다.',
+  },
+};
+
 function terminalBadge(fields: VerifyFields): BadgeInfo | null {
-  if (fields.verdict === 'fail') {
-    return {tone: 'red', label: '검수 실패', title: '마지막 검수에서 원문 불일치로 판정되었습니다. 카드는 삭제되지 않고 원문 변경 시 자동 재생성됩니다.'};
+  if (fields.verdict !== null && fields.verdict in STATIC_TERMINAL_BADGES) {
+    return STATIC_TERMINAL_BADGES[fields.verdict]!;
   }
-  if (fields.verdict === 'inconclusive') {
-    return {tone: 'amber', label: '판정 유보', title: '마지막 검수가 판정을 유보했습니다. 카드는 보존되며 원문 변경 시 자동 재검토됩니다.'};
+  if (fields.result === 'verified') return STATIC_TERMINAL_BADGES.pass!;
+  if (fields.result === 'legacy_history_unverified') {
+    return {
+      tone: 'muted',
+      label: '이전 이력 미확인',
+      title: '이전 버전 기록 만료로 이 revision의 검수 이력을 확인할 수 없어 중복 과금 방지를 위해 보존 중입니다. 원문 변경 시 자동 재생성·검수됩니다.',
+    };
   }
-  if (fields.result === 'verified' || fields.verdict === 'pass') {
-    return {tone: 'purple', label: '원장 불일치', title: '원장에는 검수 통과로 기록됐지만 카드 파일 상태는 generated입니다.'};
-  }
-  if (fields.jobState === 'dropped' || fields.result === 'invalid_verdict' || fields.result === 'invalid_extractor_json') {
+  if (isHaltedVerify(fields)) {
     const why = reasonLabel(fields.jobReason ?? fields.result) ?? '중단';
-    return {tone: 'muted', label: '검수 중단', title: `자동 검수가 종료되었습니다(${why}).`};
+    return {tone: 'muted', label: '검수 중단', title: `자동 검수가 중단되었습니다(${why}).`};
   }
   return null;
 }
@@ -134,6 +174,8 @@ function generatedChips(summary: WikiGeneratedSummary): StatusChip[] {
     ['awaiting', 'muted', '큐 등록 전', summary.awaitingQueue, '열린 작업이 없으며 다음 자동 유지보수 주기에서 검수 적격 여부를 확인하는 카드'],
     ['failed', 'red', '검수 실패', summary.verdictFailed, '검수 실패 판정으로 보존된 카드(원문 변경 시 자동 재생성)'],
     ['inconclusive', 'amber', '판정 유보', summary.verdictInconclusive, '판정 유보로 보존된 카드(원문 변경 시 자동 재검토)'],
+    ['halted', 'muted', '검수 중단', summary.haltedJobs, '재시도 한도 초과 또는 응답 형식 오류로 자동 검수가 중단된 카드(원문 변경 시 자동 재생성)'],
+    ['legacyUnverified', 'muted', '이전 이력 미확인', summary.legacyUnverified, '이전 버전 기록 만료로 검수 이력을 확인할 수 없어 중복 과금 방지를 위해 보존 중인 카드(원문 변경 시 자동 재검수)'],
     ['staleChanged', 'amber', '원문 변경·재생성 대기', summary.staleSourceChanged, '원문 내용이 바뀌어 자동 재생성 후 새 revision 검수를 기다리는 카드'],
     ['sourceDeleted', 'red', '원문 삭제', summary.sourceDeleted, '인용 원문이 사라진 카드(소유권·가드 충족 시 복구본 보관 후 자동 정리)'],
     ['mismatch', 'purple', '원장 불일치', summary.verdictPassedMismatch, '원장에는 통과로 기록됐으나 카드 파일이 generated인 항목'],
@@ -166,39 +208,66 @@ export function WikiGeneratedStatusBar(props: {summary: WikiGeneratedSummary | u
 
 // ---------------------------------------------------------------- detail status panel
 
-function statusGuidance(detail: WikiCardDetail): string {
-  const outcome = detail.verifyOutcome;
-  if (outcome === null) {
-    if (detail.staleReason === 'source_changed') {
-      return '원문이 변경되었습니다. 다음 자동 유지보수 주기에서 원문 기준 재생성 후 새 revision으로 검수됩니다.';
-    }
-    if (detail.staleReason === 'source_deleted') {
-      return '인용한 원문 파일이 삭제되었습니다. 자동 생성 전용 카드이고 삭제 가드를 통과하면 복구본을 남기고 자동 보관됩니다.';
-    }
-    return '현재 열린 검수 작업이 없고 아직 대기열에 등록되지 않았습니다. 다음 자동 유지보수 주기에서 소유권·설정을 확인해 자동으로 처리합니다.';
+function missingOutcomeGuidance(staleReason: WikiCardDetail['staleReason']): string {
+  if (staleReason === 'source_changed') {
+    return '원문이 변경되었습니다. 다음 자동 유지보수 주기에서 원문 기준 재생성 후 새 revision으로 검수됩니다.';
   }
-  if (outcome.jobState === 'claimed') return '백그라운드 worker가 이 카드를 검수하고 있습니다. 대시보드를 닫아도 완료됩니다.';
-  if (outcome.jobState === 'deferred') {
+  if (staleReason === 'source_deleted') {
+    return '인용한 원문 파일이 삭제되었습니다. 자동 생성 전용 카드이고 삭제 가드를 통과하면 복구본을 남기고 자동 보관됩니다.';
+  }
+  return '현재 열린 검수 작업이 없고 아직 대기열에 등록되지 않았습니다. 다음 자동 유지보수 주기에서 소유권·설정을 확인해 자동으로 처리합니다.';
+}
+
+function openOutcomeGuidance(outcome: WikiVerifyOutcome): string | null {
+  if (outcome.jobState === 'claimed') {
+    return '백그라운드 worker가 이 카드를 검수하고 있습니다. 대시보드를 닫아도 완료됩니다.';
+  }
+  if (outcome.jobState === 'deferred' || (outcome.jobState === 'queued' && outcome.jobReason !== null)) {
     const why = reasonLabel(outcome.jobReason);
     return `검수가 일시 보류되었습니다${why ? ` (${why})` : ''}. 원인이 해소되면 백그라운드에서 자동으로 재개됩니다.`;
   }
-  if (outcome.jobState === 'queued') return '위키 원장 검수 대기열에 등록되어 있습니다. 대시보드를 닫아도 백그라운드에서 처리됩니다.';
+  if (outcome.jobState === 'queued') {
+    return '위키 원장 검수 대기열에 등록되어 있습니다. 대시보드를 닫아도 백그라운드에서 처리됩니다.';
+  }
+  return null;
+}
+
+function statusGuidance(detail: WikiCardDetail): string {
+  const outcome = detail.verifyOutcome;
+  if (outcome === null) return missingOutcomeGuidance(detail.staleReason);
+  const openMsg = openOutcomeGuidance(outcome);
+  if (openMsg !== null) return openMsg;
+  if (outcome.result === 'legacy_history_unverified') {
+    return '이전 버전 기록 만료로 이 revision의 검수 이력을 확인할 수 없어 중복 유료 검수를 막기 위해 보존 중입니다. 원문 내용이 바뀌면 새 revision으로 자동 재생성·검수됩니다.';
+  }
+  if (isHaltedVerify(outcome)) {
+    return '워커 중단으로 재시도 한도를 초과해 자동 검수가 중단되었습니다. 원문 내용이 바뀌면 새 revision으로 자동 재생성·검수됩니다.';
+  }
   if (outcome.verdict === 'fail' || outcome.verdict === 'inconclusive') {
     return '이 revision의 최종 검수 판정이 기록되어 중복 유료 검수를 생략하며 카드를 삭제하지 않습니다. 원문 내용이 바뀌면 자동으로 재생성·재검수됩니다.';
   }
   return '위키 생성·검수·중복 정리·보관은 모두 백그라운드에서 자동으로 처리됩니다.';
 }
 
+function formatOutcomeResult(result: string | null): string {
+  if (result === 'requeue_exhausted' || result === 'legacy_history_unverified') {
+    return reasonLabel(result) ?? result;
+  }
+  return result ?? '—';
+}
+
+function formatOutcomeJobState(state: string | null, reason: string | null): string {
+  const why = reasonLabel(reason);
+  if (state === null) return why ?? '—';
+  return why === null ? state : `${state} · ${why}`;
+}
+
 function OutcomeRows({outcome}: {outcome: WikiVerifyOutcome | null}) {
   if (outcome === null) return null;
-  const why = reasonLabel(outcome.jobReason);
-  const jobLabel = outcome.jobState === null
-    ? '—'
-    : `${outcome.jobState}${why === null ? '' : ` · ${why}`}`;
   const rows: readonly [string, string][] = [
     ['verdict', outcome.verdict ?? '—'],
-    ['result', outcome.result ?? '—'],
-    ['jobState', jobLabel],
+    ['result', formatOutcomeResult(outcome.result)],
+    ['jobState', formatOutcomeJobState(outcome.jobState, outcome.jobReason)],
     ['engine', outcome.engine ?? '—'],
     ['ts', outcome.ts === null ? '—' : formatClock(outcome.ts)],
   ];
@@ -209,7 +278,7 @@ function OutcomeRows({outcome}: {outcome: WikiVerifyOutcome | null}) {
           {rows.map(([label, value]) => <tr key={label}><th>{label}</th><td class="mono">{safeText(value)}</td></tr>)}
           <tr>
             <th>reasons</th>
-            <td>{outcome.reasons.length === 0 ? '—' : outcome.reasons.map((reason, index) => <div key={index}>{safeText(reason)}</div>)}</td>
+            <td>{outcome.reasons.length === 0 ? '—' : outcome.reasons.map((reason, index) => <div key={index}>{safeText(reasonLabel(reason) ?? reason)}</div>)}</td>
           </tr>
         </tbody>
       </table>

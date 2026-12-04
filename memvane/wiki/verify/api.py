@@ -68,9 +68,9 @@ def verify_outcome_index(project_root):
     return implementation(project_root)
 
 
-def match_verify_outcome(index, target_path, card_sha256, revisions):
+def match_verify_outcome(index, target_path, card_sha256, revisions, *, source_hash=None):
     from memvane.wiki.verify.verdict_proof import match_verify_outcome as implementation
-    return implementation(index, target_path, card_sha256, revisions)
+    return implementation(index, target_path, card_sha256, revisions, source_hash=source_hash)
 
 
 def manual_source_proof(root, config, revisions):
