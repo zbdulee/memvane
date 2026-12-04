@@ -146,9 +146,35 @@ def has_unpaid_skip_audit(logs: list[dict], card_sha: str, rev_digest: str | Non
     )
 
 
-def _has_v1_manifest_origin(generations: list[dict]) -> bool:
-    return any(isinstance(g.get('originKey'), str) and g['originKey'].startswith('v1-manifest:')
-               for g in generations)
+def _is_v2_publish_creation(gen: dict) -> bool:
+    """True for a 2.0 first-card creation committed by ``finish_publish_txn``."""
+    origin = gen.get('originKey')
+    return (
+        gen.get('action') == 'created'
+        and isinstance(origin, str)
+        and origin.startswith('publish:')
+        and len(origin) > len('publish:')
+        and not any(ch.isspace() for ch in origin)
+    )
+
+
+def _is_v1_manifest_write(gen: dict) -> bool:
+    """True for a 1.x ``generated-manifest.jsonl`` card write imported at cutover."""
+    origin = gen.get('originKey')
+    return (
+        gen.get('action') in ('created', 'updated')
+        and isinstance(origin, str)
+        and origin.startswith('v1-manifest:')
+        and len(origin) > len('v1-manifest:')
+    )
+
+
+def _latest_live_write(generations: list[dict]) -> dict | None:
+    """Newest generation row that actually wrote the live card (excludes 2.0 ``replace`` rows)."""
+    for gen in reversed(generations):
+        if _is_v2_publish_creation(gen) or _is_v1_manifest_write(gen):
+            return gen
+    return None
 
 
 def is_legacy_history_unverified(card_sha: str, source_hash: str | None,
@@ -156,18 +182,24 @@ def is_legacy_history_unverified(card_sha: str, source_hash: str | None,
                                  reload_marked: bool) -> bool:
     """True when a rowless card has prior ledger ancestry whose verify history is completely gone.
 
-    Never proves a card from path/status/age alone: requires matching ``card_image`` (when
-    present) and matching ``card_generations`` ancestry so a genuinely unreviewed card or a
-    changed card revision is never misclassified.
+    Never proves a card from path/status/age/origin-prefix alone: requires matching
+    ``card_image`` (when present) and that the latest live-writing generation row
+    (a 2.0 first-card ``created`` publish ``originKey='publish:<tx_id>'`` or, once
+    ``reload_marked``, a 1.x ``v1-manifest:`` write) matches ``source_hash``.
+    Replacement enqueue rows (``action='updated'``, ``originKey=None``) never prove
+    live-card history.
     """
     if (card_image is not None and card_image.get('bodyHash') != card_sha) or (
             not source_hash and card_image is None):
         return False
-    matched = [g for g in generations if not source_hash or g.get('sourceHash') == source_hash]
-    if not matched:
+    latest = _latest_live_write(generations)
+    if latest is None:
         return False
-    return any(g.get('originKey') is None for g in matched) or (
-        reload_marked and _has_v1_manifest_origin(matched))
+    if source_hash and latest.get('sourceHash') != source_hash:
+        return False
+    if _is_v2_publish_creation(latest):
+        return True
+    return bool(reload_marked and source_hash)
 
 
 def _suppression_status(cur, target: str, proof_digest: str | None) -> str | None:

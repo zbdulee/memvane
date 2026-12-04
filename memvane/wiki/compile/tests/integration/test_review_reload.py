@@ -382,6 +382,41 @@ class ReviewReload(FixtureCase):
         self.run_verify(2)
         self.assertEqual(len(fake.calls), 1)
 
+    def test_legacy_history_unverified_requires_real_live_write_ancestry(self):
+        from memvane.wiki.pipeline import review_reload as rr
+        sha = 'a' * 64
+        other_sha = 'b' * 64
+        img = {'bodyHash': sha, 'payload': {'inode': 1}, 'updatedNs': 10}
+        # Real 2.0 first-card publish row (action='created', originKey='publish:'+tx_id).
+        v2_create = {'action': 'created', 'originKey': 'publish:tx1234', 'sourceHash': 'h1'}
+        # Real 2.0 replacement enqueue row (action='updated', originKey=None).
+        v2_replace = {'action': 'updated', 'originKey': None, 'sourceHash': 'h1'}
+        v1_create = {'action': 'created', 'originKey': 'v1-manifest:1:' + 'c' * 64, 'sourceHash': 'h1'}
+
+        self.assertTrue(rr.is_legacy_history_unverified(sha, 'h1', img, [v2_create], False))
+        # A failed replace row after a real 2.0 creation does not erase the live creation proof.
+        self.assertTrue(rr.is_legacy_history_unverified(sha, 'h1', img, [v2_create, v2_replace], False))
+        # Replace row alone (or over un-reloaded v1-manifest) never proves legacy status.
+        self.assertFalse(rr.is_legacy_history_unverified(sha, 'h1', None, [v2_replace], False))
+        self.assertFalse(rr.is_legacy_history_unverified(sha, 'h1', img, [v2_replace], True))
+        self.assertFalse(rr.is_legacy_history_unverified(sha, 'h1', None, [v1_create, v2_replace], False))
+        self.assertTrue(rr.is_legacy_history_unverified(sha, 'h1', None, [v1_create, v2_replace], True))
+        # Origin prefix alone or wrong action/image/sourceHash never suppresses review.
+        self.assertFalse(rr.is_legacy_history_unverified(
+            sha, 'h1', img, [{'action': 'created', 'originKey': 'publish:', 'sourceHash': 'h1'}], True))
+        self.assertFalse(rr.is_legacy_history_unverified(
+            sha, 'h1', img, [{'action': 'updated', 'originKey': 'publish:tx1234', 'sourceHash': 'h1'}], True))
+        self.assertFalse(rr.is_legacy_history_unverified(
+            sha, 'h1', img, [{'action': 'deleted', 'originKey': 'v1-manifest:2:dead', 'sourceHash': 'h1'}], True))
+        self.assertFalse(rr.is_legacy_history_unverified(
+            other_sha, 'h1', img, [v2_create], True))
+        self.assertFalse(rr.is_legacy_history_unverified(
+            sha, 'h2', img, [v2_create], True))
+        # A newer live creation supersedes an older sourceHash when card_image is absent.
+        newer_create = {'action': 'created', 'originKey': 'publish:tx5678', 'sourceHash': 'h2'}
+        self.assertFalse(rr.is_legacy_history_unverified(sha, 'h1', None, [v2_create, newer_create], True))
+        self.assertFalse(rr.is_legacy_history_unverified(sha, None, None, [v2_create], True))
+
     def test_the_worker_reloads_after_the_cutover_and_before_any_claim(self):
         source = Path(worker.__file__).read_text()
         main = source[source.index('def _main():'):source.index('def migrate_v1_state')]
