@@ -367,10 +367,10 @@ class VerifyRepairRegressions(ReviewReload):
         self.assertEqual(len(bad.calls), 1)
         self.assertEqual(
             worker.reload_unreviewed_cards(self.root, self.config, selected_route=selected_route)['queued'], 0)
-        # Source change creates a new revision that verifies normally.
+        # Source change creates a new revision that verifies normally (after invalid_verdict cooldown expires).
         self.compile_card('gamma', 'Gamma source updated.')
         good = self.fake(PASS)
-        self.run_verify()
+        verify.run(self.root, self.config, self.config['compile'], now=time.time() + 3600)
         self.assertEqual(len(good.calls), 1)
         self.assertEqual(self.status('gamma'), 'verified')
 

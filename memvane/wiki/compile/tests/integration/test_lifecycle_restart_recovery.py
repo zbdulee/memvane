@@ -1,8 +1,10 @@
 """Regression tests for durable lifecycle request execution, resident wake restart recovery, and backoff."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import os
+from pathlib import Path
 from unittest import mock
 
 from memvane.host import api as host
@@ -97,9 +99,22 @@ class LifecycleRestartRecovery(FixtureCase):
                     failure.backlog = res['backlog']
                 raise failure
 
+            def run_worker_drain():
+                timer_fd = os.open(Path(runtime_root) / 'runtime-timer.lock',
+                                   os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+                try:
+                    fcntl.flock(timer_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    worker_fd = os.open(Path(runtime_root) / 'runtime-worker.lock',
+                                        os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+                    fcntl.flock(worker_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    rc = runtime.runtime_main(['worker', str(worker_fd)], execute=execute_wake)
+                    self.assertEqual(rc, 0)
+                finally:
+                    os.close(timer_fd)
+
             with mock.patch.object(lifecycle, 'run_lifecycle',
                                    side_effect=OSError('simulated stop before census')):
-                runtime.drain(queue, execute=execute_wake, ready=lambda: True)
+                run_worker_drain()
 
             # Request was NOT lost: still pending, idle is False, wake row retained with backoff!
             self.assertTrue(workspace.claim_lifecycle(root, pending=True))
@@ -112,7 +127,7 @@ class LifecycleRestartRecovery(FixtureCase):
             # Pass 2: resident timer/restart pulls due wake automatically (ZERO new user trigger).
             self.assertTrue(queue.pull_first('laya-compile', str(root)))
             with mock.patch.object(workspace, 'request_sync', return_value=True):
-                runtime.drain(queue, execute=execute_wake, ready=lambda: True)
+                run_worker_drain()
 
             # Request completed & ACKed, card retired, wake ACKed, ZERO further wakes.
             self.assertFalse(cards[0].exists())
