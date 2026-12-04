@@ -63,12 +63,19 @@ class LifecycleRestartRecovery(FixtureCase):
         verify = root / '.memvane/compile/verify-queue.jsonl'
 
         with mock.patch.dict(os.environ, env):
+            queue = runtime.wake_queue(runtime_root)
+
+            def fixture_request(kind, target='', *, start=True, pull_due=False, delay=0):
+                offered = (queue.offer(kind, target, pull_due=pull_due) if pull_due
+                           else queue.offer(kind, target, delay=delay) if delay else queue.offer(kind, target))
+                return {'status': 'queued' if offered == 'queued' else offered}
+
             # External automatic entry: SessionStart hook records durable lifecycle request + wakes.
             payload = {'hook_event_name': 'SessionStart', 'cwd': str(root), 'session_id': 'auto-entry'}
-            with mock.patch.object(runtime, 'hook_wake', return_value=None):
+            with mock.patch.object(runtime, 'hook_wake', return_value=None), \
+                    mock.patch.object(runtime, 'request', side_effect=fixture_request):
                 host.serve_selected('update-queued', 'claude', install.select(), payload)
 
-            queue = runtime.wake_queue(runtime_root)
             compile_rows = [row for row in queue.pending() if row['kind'] == 'laya-compile']
             self.assertEqual(len(compile_rows), 1)
             self.assertTrue(workspace.claim_lifecycle(root, pending=True))
