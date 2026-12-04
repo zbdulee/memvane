@@ -195,3 +195,34 @@ class ManualSelection(Case):
         with changed.db(None) as db:
             db.execute('UPDATE cycles SET evidence=?', (canonical(changed.stage),))
         self.assertEqual(changed.run_apply(manual=True)['reason'], 'apply_source_or_artifact_changed')
+
+    def test_manual_selection_allows_synthetic_and_blocks_default_enrolled_projects(self):
+        from memvane.learning import project_learning_setup as setup
+
+        case = self.fixture()
+        self.configured(case)
+        self.assertEqual(case.run_apply()['status'], 'applied')
+        journal_path = case.root / setup.NAME
+
+        # Synthetic-staged projects keep per-project manual selection.
+        case.json(journal_path, {
+            'phase': 'activated',
+            'plan': {'mode': setup.SYNTHETIC_STAGED, 'projectRoot': str(case.project.resolve()),
+                     'namespaceRoot': str(case.root)},
+        })
+        catalog = manual_selection.models(case.project)
+        self.assertEqual(catalog['status'], 'ready')
+        self.assertEqual(self.select(case, 'base', revision=catalog['revision']),
+                         {'status': 'selected', 'activeId': 'base'})
+
+        # Default-enrolled projects are governed by the account-global Selector.
+        case.json(journal_path, {
+            'phase': 'activated',
+            'plan': {'mode': setup.DEFAULT_TEACHER, 'projectRoot': str(case.project.resolve()),
+                     'namespaceRoot': str(case.root)},
+        })
+        blocked_catalog = manual_selection.models(case.project)
+        self.assertEqual((blocked_catalog['status'], blocked_catalog['reason'], blocked_catalog['choices']),
+                         ('global_managed', 'global_selector_managed', []))
+        self.assertEqual(self.select(case, case.cycle),
+                         {'status': 'unavailable', 'reason': 'global_selector_managed'})

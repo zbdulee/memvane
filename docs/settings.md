@@ -29,9 +29,9 @@
 
 호스트별 teacher 모델과 effort(`low`·`medium`·`high`·`xhigh`, 기본값 `high`)는 대시보드 **설정** 탭의 **정답지 생성 모델 설정** 카드에서 선택할 수 있으며, 설정은 `~/.config/memvane/teacher-model-settings.json`에 저장됩니다. 파일이나 항목이 없으면 번들 tier 기본값과 기본 effort `high`를 사용합니다.
 
-### diagnostics — 상세 진단 동의 (opt-in)
+### diagnostics — 상세 진단
 
-`diagnostics.enabled`가 `true`일 때 상세 진단을 허용합니다. 기본값은 꺼짐입니다. 상세 진단에는 예외 메시지와 자식 프로세스 stderr가 포함될 수 있으며 설치별 비공개 이벤트 로그에 저장합니다.
+온보딩한 프로젝트의 상세 진단은 기본으로 켜져 있습니다. 프로젝트에서 끄려면 `"diagnostics": {"enabled": false}`를 설정합니다. 상세 진단에는 예외 메시지와 자식 프로세스 stderr가 포함될 수 있으며 설치별 비공개 이벤트 로그에 저장합니다.
 
 프로젝트 루트가 raw 원천이고 `.memvane/wiki`가 wiki 원천입니다. 검색 색인에는 위키 카드만 게시합니다. 원문은 카드 생성과 출처·최신성 확인에 쓰입니다. 카드 생성·검증에는 플러그인의 기본 호출 예산이 적용됩니다. 기본 예산에서 한 run의 유료 호출 최악 상한은 최대 141회이며, 검증 backlog의 기아 방지 예약 한 번을 포함합니다.
 

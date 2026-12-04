@@ -44,7 +44,8 @@ if _lp1:
     def _lp1_apply(config):
         import tempfile
         from unittest import mock
-        from memvane.learning.context_learning import automatic_staging, candidate_apply, general_teacher, shared
+        from memvane.learning.context_learning import (automatic_staging, candidate_apply,
+                                                       general_teacher, global_selector, shared)
         from memvane.learning.tests import lp1
         tempfile.tempdir = config['tmp']
         real = general_teacher.process_pending_default
@@ -52,6 +53,7 @@ if _lp1:
         for target, name, value in (
                 (general_teacher, 'process_pending_default',
                  lambda root, project, policy, **k: real(root, project, policy, environ=config['environ'], **k)),
+                (global_selector, 'delegates_training', lambda *a, **k: False),
                 (automatic_staging, '_trainer', lambda *a, **k: lp1.FakeTrainer(fixture)),
                 (candidate_apply, 'service_transport', lambda *a: fixture.transport)):
             mock.patch.object(target, name, value).start()
@@ -150,9 +152,11 @@ class Lp1Fixture(EnabledInstall):
         """The edges of a worker pass in this process: teacher environment, resources, trainer, transport."""
         real = general_teacher.process_pending_default
         report = mock.Mock(side_effect=lambda *a, **k: dict(READY, observed_at_mono=time.monotonic()))
+        from memvane.learning.context_learning import global_selector
         for target, name, value in (
                 (general_teacher, 'process_pending_default',
                  lambda root, project, policy, **k: real(root, project, policy, environ=self.environ, **k)),
+                (global_selector, 'delegates_training', lambda *a, **k: False),
                 (shared, 'resource_report', report),
                 (general_teacher, 'resource_report', report),
                 (automatic_staging, '_trainer', lambda *a, **k: FakeTrainer(self)),

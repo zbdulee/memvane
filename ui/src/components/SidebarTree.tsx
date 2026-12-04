@@ -1,5 +1,5 @@
 import {useMemo, useState} from 'preact/hooks';
-import type {ProjectGroup, TabId, TargetId, WorktreeNode} from '../api/types';
+import type {ProjectGroup, ReadOnlyReason, TabId, TargetId, WorktreeNode} from '../api/types';
 import {
   CHECKOUT_STATE,
   DORMANT_TOGGLE_TITLE,
@@ -19,11 +19,15 @@ import {navigate} from '../router';
 import {allNodes} from '../scope';
 import {formatClock, safeText} from '../text';
 import {Badge, Dot, type Tone} from './Badge';
+import {ProjectReleaseControl} from './ProjectReleaseControl';
 
 interface Props {
   projects: readonly ProjectGroup[];
   tab: TabId;
   selected: TargetId | null;
+  readOnly: boolean;
+  readOnlyReason: ReadOnlyReason | null;
+  onRestored: () => void;
   /** True until the first overview answer arrives; distinguishes "loading" from "no projects". */
   loading?: boolean;
 }
@@ -108,7 +112,7 @@ function TreeNode(props: {node: WorktreeNode; active: boolean; tab: TabId; toggl
   );
 }
 
-export function SidebarTree({projects, tab, selected, loading = false}: Props) {
+export function SidebarTree({projects, tab, selected, loading = false, readOnly, readOnlyReason, onRestored}: Props) {
   const [query, setQuery] = useState('');
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [showDormant, setShowDormant] = useShowDormant();
@@ -184,12 +188,18 @@ export function SidebarTree({projects, tab, selected, loading = false}: Props) {
             const open = needle !== '' || !collapsed.has(group.installId);
             return (
               <div key={group.installId} role="group">
-                <TreeNode
-                  node={group.main}
-                  active={selected === group.main.targetId}
-                  tab={tab}
-                  {...(worktrees.length > 0 ? {toggle: {open, onToggle: () => toggle(group.installId)}} : {})}
-                />
+                <div class="tree-main-row">
+                  <TreeNode
+                    node={group.main}
+                    active={selected === group.main.targetId}
+                    tab={tab}
+                    {...(worktrees.length > 0 ? {toggle: {open, onToggle: () => toggle(group.installId)}} : {})}
+                  />
+                  {group.main.viewState === 'ready' ? (
+                    <ProjectReleaseControl node={group.main} readOnly={readOnly}
+                      readOnlyReason={readOnlyReason} onRestored={onRestored} />
+                  ) : null}
+                </div>
                 {open && worktrees.length > 0
                   ? (
                     <div class="tree-children">

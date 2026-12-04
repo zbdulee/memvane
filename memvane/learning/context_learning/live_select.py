@@ -54,6 +54,44 @@ def _request(active, artifact, case, pair_budget, lane):
     return request
 
 
+def _read_active_pointer(state, pointer_name):
+    """Load and verify the selected pointer (project, experimental, or account-global)."""
+    from .global_selector_rules import GLOBAL_POINTER_TOKEN
+    if pointer_name == GLOBAL_POINTER_TOKEN:
+        from . import global_selector, global_selector_apply
+        from .learning_profile import NAME, selection_enabled
+        profile = read_private_json(state / NAME)['proposal']
+        if not selection_enabled(state, Path(profile['projectRoot'])):
+            return None, 'profile_selection_disabled'
+        active = global_selector_apply.readable(global_selector.global_root(create=False))
+        return (active, None) if isinstance(active, dict) else (None, 'no_active_checkpoint')
+    if pointer_name not in ('active-checkpoint.json', 'experimental-checkpoint.json'):
+        return None, 'invalid_pointer'
+    active = read_private_json(state / pointer_name)
+    if not isinstance(active, dict) or active.get('schema_version') != 1:
+        return None, 'no_active_checkpoint'
+    if pointer_name == 'active-checkpoint.json':
+        from .candidate_apply import readable
+        readable(state)
+        if active.get('application') is not None:
+            from .learning_profile import NAME, selection_enabled
+            profile = read_private_json(state / NAME)['proposal']
+            if not selection_enabled(state, Path(profile['projectRoot'])):
+                return None, 'profile_selection_disabled'
+    return active, None
+
+
+def _global_resource_meta(active):
+    if active.get('scope') != 'global':
+        return {}
+    from .global_selector_rules import format_model_display_name
+    return {
+        'model_scope': 'global',
+        'completed_at': active.get('completed_at'),
+        'display_name': format_model_display_name(active.get('cycle_id'), active.get('completed_at')),
+    }
+
+
 def choose(state_dir, prompt, rows, *, corpus_fingerprint, deadline=None,
            pointer_name='active-checkpoint.json', ensure_service=None, skip_busy=False,
            pair_budget=None, lane=None, allow_admit_spawn=True):
@@ -99,18 +137,9 @@ def choose(state_dir, prompt, rows, *, corpus_fingerprint, deadline=None,
                           else 'unsupported_adapter'), {}
         argv_seconds = time.perf_counter() - argv_started
         policy = {**policy, 'trainerArgv': argv}
-        if pointer_name not in ('active-checkpoint.json', 'experimental-checkpoint.json'):
-            return None, 'invalid_pointer', {}
-        active = read_private_json(state / pointer_name)
-        if not isinstance(active, dict) or active.get('schema_version') != 1:
-            return None, 'no_active_checkpoint', {}
-        if pointer_name=='active-checkpoint.json':
-            from .candidate_apply import readable
-            readable(state)
-            if active.get('application') is not None:
-                from .learning_profile import NAME,selection_enabled
-                profile=read_private_json(state/NAME)['proposal']
-                if not selection_enabled(state,Path(profile['projectRoot'])):return None,'profile_selection_disabled',{}
+        active, pointer_error = _read_active_pointer(state, pointer_name)
+        if pointer_error is not None:
+            return None, pointer_error, {}
         from .adapter import EDIT_INPUT_VIEW
         if (pointer_name == 'experimental-checkpoint.json'
                 and active.get('model_input_view') == EDIT_INPUT_VIEW):
@@ -181,7 +210,8 @@ def choose(state_dir, prompt, rows, *, corpus_fingerprint, deadline=None,
         return selected, 'selected', {
             **resources, 'client_identity_seconds': round(client_identity_seconds, 6), 'argv_seconds': round(argv_seconds, 6),
             'model_version': active.get('cycle_id'), 'model_input_view': active.get('model_input_view'),
-            'checkpoint': str(active.get('artifact_sha256'))[:12], 'selector_wall_seconds': round(time.perf_counter() - started, 6)}
+            'checkpoint': str(active.get('artifact_sha256'))[:12], 'selector_wall_seconds': round(time.perf_counter() - started, 6),
+            **_global_resource_meta(active)}
     except (OSError, ValueError, KeyError, TypeError, IndexError, json.JSONDecodeError) as exc:
         reason = str(exc)
         if reason == 'trainer_timeout':

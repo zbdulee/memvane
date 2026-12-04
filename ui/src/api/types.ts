@@ -11,6 +11,12 @@ export type IsoTime = string;
 
 export type HostName = 'claude' | 'codex' | 'hermes' | 'gemini';
 export type SloVerdict = 'ok' | 'over' | 'no-data';
+
+export interface SloBreach {
+  line: string;
+  n?: number | null;
+  [metric: string]: unknown;
+}
 export type TabId = 'overview' | 'wiki' | 'recall' | 'runtime' | 'settings';
 
 export interface ApiErrorBody {
@@ -231,6 +237,7 @@ export interface InstallSummary {
   p50Ms: number | null;
   p95Ms: number | null;
   slo: SloVerdict;
+  sloExceeded?: SloBreach[];
   errors24h: number;
   lastErrorAt: IsoTime | null;
 }
@@ -566,12 +573,68 @@ export interface DiskUsageItem {
   bytes: number;
 }
 
+export interface GlobalSelectorPolicy {
+  minFreshGold: number;
+  checkIntervalSeconds: number;
+  idleRequired: boolean;
+}
+
+export interface GlobalSelectorPointer {
+  scope: 'global';
+  cycle_id: string;
+  artifact_sha256: string;
+  schema_version: number;
+  model_input_view: string;
+  completedAt: IsoTime;
+  completedDate: string | null;
+  displayName: string;
+  contributingProjects: string[];
+  caseCount: number;
+}
+
+export interface GlobalSelectorPending {
+  phase: string;
+  cycle_id: string;
+  completedAt?: IsoTime | null;
+  completedDate?: string | null;
+  displayName?: string | null;
+}
+
+export interface GlobalSelectorSchedule {
+  checkIntervalSeconds: number;
+  lastCheckAt: IsoTime | null;
+  nextCheckAt: IsoTime | null;
+  lastTrainedAt: IsoTime | null;
+}
+
+export interface GlobalSelectorCycle {
+  cycleId: string;
+  status: string;
+  startedAt: IsoTime | null;
+  finishedAt: IsoTime | null;
+  completedAt: IsoTime | null;
+  completedDate: string | null;
+  displayName: string | null;
+}
+
+export interface GlobalSelectorState {
+  status: 'read' | 'absent' | 'unreadable';
+  scope: 'global';
+  policy: GlobalSelectorPolicy;
+  active: GlobalSelectorPointer | null;
+  pending: GlobalSelectorPending | null;
+  schedule: GlobalSelectorSchedule | null;
+  recentCycles: GlobalSelectorCycle[];
+  error?: string;
+}
+
 export interface RuntimeResponse {
   sharedWorkers: SharedWorkerState[];
   proofs: ProviderProofState[];
   wakes: WakeQueueItem[];
   wakesObserved: boolean;
   disk: DiskUsageItem[];
+  globalSelector?: GlobalSelectorState | null;
 }
 
 export interface WakeResources {
@@ -635,9 +698,19 @@ export interface LearningCaptureSummary {
   otherSkipped: number;
 }
 
+export type SelectorScope = 'global' | 'project' | 'disabled';
+export type LearningProfileKind = 'default-teacher' | 'default-local' | 'synthetic' | 'explicit';
+
 export interface LearningResponse {
   installId: InstallId;
   checkpoint: string | null;
+  projectCheckpoint?: string | null;
+  effectivePointer?: Record<string, unknown> | null;
+  globalSelector?: GlobalSelectorState | null;
+  profileKind?: LearningProfileKind | null;
+  selectorScope?: SelectorScope;
+  selectorReason?: string | null;
+  manualSelectionAllowed?: boolean;
   gates: PromotionGate[];
   goldCases: number | null;
   trainingProgress: SelectorTrainingProgress | null;

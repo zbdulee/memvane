@@ -309,12 +309,28 @@ class SelectedActions(HostInstallCase):
         self.assertEqual((outer, inner), ([], []))
 
     def test_main_serves_recall_and_logs_one_event_line(self):
+        from memvane.diagnostics import api as diagnostics
         code, out, err = self.main('recall', {'prompt': PROMPT, 'session_id': 'main-1'})
         self.assertEqual(code, 0, err)
         self.assertNotIn('request refused', err)
         self.assertIn('zqheronx', json.loads(out)['hookSpecificOutput']['additionalContext'])
-        lines = [line for line in self.install.events() if line.get('session') == 'main-1']
-        self.assertEqual([(line['event'], line['outcome']) for line in lines], [('recall', 'served')])
+        raw = [line for line in self.install.events() if line.get('session') == 'main-1']
+        product = [line for line in raw if not str(line.get('event', '')).startswith('diagnostic.')]
+        self.assertEqual([(line['event'], line['outcome']) for line in product], [('recall', 'served')])
+        # Default-on detailed diagnostics record the fixture provider fallback alongside the recall row.
+        diag_ids = product[0].get('diagnostic_ids') or []
+        self.assertEqual(len(diag_ids), 1, product[0])
+        diag_id = diag_ids[0]
+        parts = [line for line in raw if line.get('event') == 'diagnostic.part' and line.get('diagnostic_id') == diag_id]
+        headers = [line for line in raw
+                   if line.get('event') == 'diagnostic.header' and line.get('diagnostic_id') == diag_id]
+        self.assertEqual(len(headers), 1, headers)
+        self.assertEqual(headers[0]['source_event'], 'recall')
+        self.assertEqual(headers[0]['parts'], len(parts))
+        self.assertGreater(len(parts), 0)
+        self.assertEqual(len(raw), len(product) + len(parts) + len(headers))
+        rebuilt = diagnostics.reassemble_diagnostic(raw, diag_id)
+        self.assertEqual(rebuilt['status'], 'complete')
 
     def test_main_refuses_a_route_that_changed_under_the_hook_with_one_line(self):
         moved = dict(self.decision, scopeId='0' * 32)

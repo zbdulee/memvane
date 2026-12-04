@@ -399,7 +399,7 @@ def install_digest(state_root, *, now=None, project_root=None):
     from memvane.diagnostics import api as diagnostics
     raw = _raw_events(state_root)
     digest = {'events': 'ok' if raw is not None else 'unreadable', 'recalls24h': 0, 'p50Ms': None,
-              'p95Ms': None, 'slo': 'no-data', 'errors24h': 0, 'lastPublishAt': None, 'warnings': {},
+              'p95Ms': None, 'slo': 'no-data', 'sloExceeded': [], 'errors24h': 0, 'lastPublishAt': None, 'warnings': {},
               'hosts': [], 'lastErrorAt': None, '_errors': []}
     code = 'wiki_store_capacity_near'
     held = pending_cards(project_root) if project_root is not None else None
@@ -424,6 +424,9 @@ def install_digest(state_root, *, now=None, project_root=None):
     digest.update(
         recalls24h=sum(1 for row in rows if row.get('event') == 'recall'),
         p50Ms=hook.get('p50'), p95Ms=hook.get('p95'), slo=_verdict(lines),
+        sloExceeded=[{key: value for key, value in line.items()
+                      if key == 'line' or key.endswith('Status') or type(value) in (int, float)}
+                     for line in lines if line['status'] == 'over'],
         errors24h=len(errors), warnings=warnings, hosts=hosts,
         lastPublishAt=max((ts for ts in published if isinstance(ts, str)), default=None),
         lastErrorAt=errors[0].get('ts') if errors else None,
@@ -685,6 +688,7 @@ def overview(*, home=None, reconcile=False, now=None, max_installs=64, observe=N
             'p50Ms': digest['p50Ms'] if digest else None,
             'p95Ms': digest['p95Ms'] if digest else None,
             'slo': digest['slo'] if digest else 'no-data',
+            'sloExceeded': digest.get('sloExceeded', []) if digest else [],
             'errors24h': digest['errors24h'] if digest else 0,
             'lastErrorAt': digest['lastErrorAt'] if digest else None,
         })

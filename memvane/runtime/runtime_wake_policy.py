@@ -14,9 +14,9 @@ from pathlib import PurePath
 from memvane.runtime.types import (DROP_REASONS, Dropped, TargetMissing,
                                    RETRY, DISPATCH_REASONS, DispatchFailure)
 
-# Lower value runs first. learning and auto share a class on purpose: both are
-# best-effort background work that must never starve Laya sync/compile.
-KINDS = {'laya-sync': 2, 'laya-compile': 2, 'learning': 3, 'auto': 3}
+# Lower value runs first. learning, global-selector and auto share a class on
+# purpose: all are best-effort background work that must never starve Laya sync/compile.
+KINDS = {'laya-sync': 2, 'laya-compile': 2, 'learning': 3, 'global-selector': 3, 'auto': 3}
 # Kinds a pre-release build queued that no 1.x host serves: such a row is
 # dropped (``RETIRED_DROP_REASON``) instead of waiting for a host forever.
 # Any other unknown kind is left for the newer 1.x host that knows it.
@@ -43,7 +43,8 @@ RETRY_CAPPED_KINDS = frozenset(('laya-sync', 'laya-compile'))
 # re-offer creates a fresh row.
 LEARNING_RETRY_CAP_ATTEMPTS = 288
 RETRY_CAPS = {**{kind: RETRY_CAP_ATTEMPTS for kind in RETRY_CAPPED_KINDS},
-              'learning': LEARNING_RETRY_CAP_ATTEMPTS}
+              'learning': LEARNING_RETRY_CAP_ATTEMPTS,
+              'global-selector': LEARNING_RETRY_CAP_ATTEMPTS}
 # A project directory that is missing only proves it is gone once it stayed
 # missing across this long, from the first missing observation, and over this
 # many consecutive missing observations (an unmounted volume or a checkout
@@ -103,7 +104,7 @@ def needs_compute_admission(kind):
     admission and retained content queues in its handlers, so a
     training-sized memory reserve must not hold those wakes here.
     """
-    return kind in ('learning', 'auto')
+    return kind in ('learning', 'global-selector', 'auto')
 
 
 def due_rows(rows, now):

@@ -55,6 +55,10 @@ type Load<T> = {state: 'idle'} | {state: 'loading'} | {state: 'loaded'; data: T}
 const LIST_LIMIT = 200;
 const SEARCH_DELAY_MS = 300;
 
+const OVER_BUDGET_HINT =
+  '700토큰은 Selector의 카드 본문 목표입니다. 예산을 넘으면 Selector는 본문 앞부분으로 채점할 수 있습니다. '
+  + '카드 생성·갱신 때 분할을 한 차례 요청하며, 남아 있는 긴 카드는 자동으로 소급 분할하지 않습니다.';
+
 const FILTERS: readonly {id: WikiListFilter; label: string; title?: string}[] = [
   {id: 'all', label: '전체'},
   {id: 'verified', label: 'verified'},
@@ -66,7 +70,7 @@ const FILTERS: readonly {id: WikiListFilter; label: string; title?: string}[] = 
     title: '원문 삭제: 카드가 인용한 원문 파일이 사라짐 · 원문 변경: 원문 내용이 카드가 기록한 해시와 다름',
   },
   {id: 'hidden', label: 'skipPaths 숨김'},
-  {id: 'over_budget', label: '700토큰 초과'},
+  {id: 'over_budget', label: '700토큰 초과', title: OVER_BUDGET_HINT},
 ];
 
 const STALE_BADGE: Record<WikiStaleReason, {tone: 'red' | 'amber'; label: string; title: string}> = {
@@ -134,7 +138,7 @@ function CardBadges({card}: {card: WikiCardMeta}) {
         fields={{verdict: card.verifyVerdict, result: card.verifyResult, jobState: card.verifyJobState}}
       />
       {card.hidden ? <Badge tone="muted">skipPaths 숨김</Badge> : null}
-      {card.overBudget ? <Badge tone="purple">700토큰 초과</Badge> : null}
+      {card.overBudget ? <Badge tone="purple" title={OVER_BUDGET_HINT}>700토큰 초과</Badge> : null}
     </div>
   );
 }
@@ -303,6 +307,7 @@ function Frontmatter({detail, targetId, resolveCard}: {
 
 function CardDetail(props: {
   detail: WikiCardDetail;
+  overBudget: boolean;
   targetId: TargetId;
   resolveCard: (name: string) => string | null;
   openSource: string | null;
@@ -314,6 +319,7 @@ function CardDetail(props: {
   const paths = sourcePaths(detail);
   return (
     <div class="wiki-detail">
+      {props.overBudget ? <p class="card-sub">{OVER_BUDGET_HINT}</p> : null}
       <Frontmatter detail={detail} targetId={targetId} resolveCard={props.resolveCard} />
       <WikiVerifyStatusPanel key={`${detail.targetId}:${detail.rel}`} detail={detail} gate={props.gate} onActionDone={props.onActionDone} />
       {paths.length > 0 ? (
@@ -447,6 +453,7 @@ function cardKeyOf(targetId: TargetId | null, activeCard: string | null): string
 
 function WikiDetailSplit(props: {
   activeCard: string | null;
+  overBudget: boolean;
   targetId: TargetId;
   fromRecall: boolean;
   detail: Load<WikiCardDetail>;
@@ -475,6 +482,7 @@ function WikiDetailSplit(props: {
         {detail.state === 'loaded' ? (
           <CardDetail
             detail={detail.data}
+            overBudget={props.overBudget}
             targetId={props.targetId}
             resolveCard={props.resolveCard}
             openSource={props.sourcePath}
@@ -650,6 +658,7 @@ export function WikiPage({selected, readOnly, readOnlyReason, loadList, loadCard
       </section>
       <WikiDetailSplit
         activeCard={activeCard}
+        overBudget={cards.some(card => card.rel === activeCard && card.overBudget)}
         targetId={targetId}
         fromRecall={fromRecall}
         detail={detail}

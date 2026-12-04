@@ -10,7 +10,7 @@
 
 - `server.json`(0600, schema `memvane-ui-server-v1`): `pid`·`port`·`bundleRoot`·`bundleVersion`·`startedAt`·`instanceNonce`·`controlSecret`. 일반 기동에서는 서버가 listen한 뒤 직접 쓰고, 브라우저 인계에서는 이전 서버가 준비된 후보의 기록을 게시한다. 종료할 때는 자기 `instanceNonce`가 기록된 경우에만 지운다.
 - `server.lock`: 기동·교체를 직렬화하는 `flock`.
-- `preferences.json`(0600, schema `memvane-ui-preferences-v1`)의 기본값은 `autoOpenOnSessionStart: false`, `autoOpenScope: onboarded_sessions`, `idleShutdownMinutes: 30`, `autoOpenCooldownMinutes: 240`, `reconnectGraceSeconds: 10`, `readOnlyDefault: true`다. 없거나 형식이 틀리면 기본값으로 읽는다.
+- `preferences.json`(0600, schema `memvane-ui-preferences-v1`)의 기본값은 `autoOpenOnSessionStart: false`, `autoOpenScope: onboarded_sessions`, `idleShutdownMinutes: 30`, `autoOpenCooldownMinutes: 240`, `reconnectGraceSeconds: 10`, `readOnlyDefault: false`다. `readOnlyDefault`는 이전 버전 호환용 값이다. 없거나 형식이 틀리면 기본값으로 읽는다.
 - `feedback-preferences.json`(0600)에 `feedbackCommentsEnabled`를 저장한다. 파일이 없거나 유효하지 않으면 OFF다. API와 CLI는 이 값을 기존 preferences와 함께 반환한다. `preferences.json`에 섞인 코멘트 설정은 읽을 때 무시하고 유효한 기존 설정을 저장할 때 제거한다.
 - `preferences.lock`으로 현재 버전의 설정 쓰기를 직렬화한다. 기존 설정과 코멘트 설정을 함께 바꾸면 기존 설정을 먼저 원자적으로 저장한 후 코멘트 설정을 별도로 저장한다. 두 번째 저장이 실패하면 기존 설정의 변경은 적용되며 같은 요청으로 재시도할 수 있다. v1.1.9와 v1.1.10은 기존 설정 파일만 읽고 쓴다. 이 버전들이 기존 설정 파일에 동시에 쓰면 마지막 파일 교체가 적용된다.
 - `serve-policy.json`(0600)은 명시적으로 요청한 읽기 전용 실행을 기록한다. 자동 기동과 교체 시 이 제한을 승계하고, 플래그 없이 포그라운드의 `serve`를 실행하면 해제한다.
@@ -27,7 +27,7 @@
 
 SSE 연결이 0개이고 마지막 연결 종료 후 `reconnectGraceSeconds`가 지났으며 마지막 요청 후 `idleShutdownMinutes`가 지나면 서버가 스스로 종료한다. 설치 캐시에서 실행 중일 때는 30초마다 최신 설치 번들을 확인해, 무접속 상태에서 상위 버전이 설치되면 `bundle_upgraded`로 자동 종료하고 접속 중이면 `bundle_update_available` SSE와 상단 `재기동` 버튼(`POST /api/upgrade`)으로 새 번들 전환을 안내한다. 모든 호스트에서 제거되면 `bundle_uninstalled`로 종료한다.
 
-브라우저의 재기동 요청은 새 번들을 별도 loopback 포트에 준비한다. 같은 브라우저가 새 탭에서 일회용 코드와 기존 세션 쿠키를 제출하면 후보는 인증 응답 본문에 일회용 확인 값을 돌려준다. 새 탭이 응답 본문을 읽고 같은 쿠키와 확인 값을 제출하면 후보는 기존 세션을 승계한다. 기존 세션 쿠키는 그대로 사용한다. 기존 서버는 인계 시작 후 20초 안에 인증과 후보의 활성화 준비를 확인하고 `server.lock` 아래에서 `server.json` 교체를 시작한다. 마감 전에 시작한 교체는 파일 쓰기와 원자적 교체가 끝날 때까지 잠금을 유지하며, 후보는 기록과 일치하는 공개 결과를 따른다. 후보 서버 기록과 기존 쿠키의 해시는 인계 중에만 비공개 임시 디렉터리에 둔다. `--read-only`는 다음 실행에 전달하고 `readOnlyDefault`와 개발 체크아웃 상태는 새 서버에서 다시 평가한다.
+브라우저의 재기동 요청은 새 번들을 별도 loopback 포트에 준비한다. 같은 브라우저가 새 탭에서 일회용 코드와 기존 세션 쿠키를 제출하면 후보는 인증 응답 본문에 일회용 확인 값을 돌려준다. 새 탭이 응답 본문을 읽고 같은 쿠키와 확인 값을 제출하면 후보는 기존 세션을 승계한다. 기존 세션 쿠키는 그대로 사용한다. 기존 서버는 인계 시작 후 20초 안에 인증과 후보의 활성화 준비를 확인하고 `server.lock` 아래에서 `server.json` 교체를 시작한다. 마감 전에 시작한 교체는 파일 쓰기와 원자적 교체가 끝날 때까지 잠금을 유지하며, 후보는 기록과 일치하는 공개 결과를 따른다. 후보 서버 기록과 기존 쿠키의 해시는 인계 중에만 비공개 임시 디렉터리에 둔다. `--read-only`는 다음 실행에 전달하고 개발 체크아웃 상태는 새 서버에서 다시 평가한다.
 
 | 시점 | `server.json` 소유자 | 종료 요청과 실패 처리 |
 |---|---|---|
@@ -66,11 +66,11 @@ SSH·headless 환경에서는 브라우저 재기동 요청에 `ui_upgrade_manua
 | `GET /api/targets/<targetId>/wiki/card?rel=` | 세션 | 카드 메타데이터·auto/수동 블록·연관 카드·근거 위치, `stale`·`staleReason`, 최신 검수 결과 `verifyOutcome`(`verdict`·`result`·`reasons`·`engine`·`ts`·`jobState`·`jobReason`) |
 | `GET /api/targets/<targetId>/wiki/source?rel=&highlights=` | 세션 | 체크아웃 경계(`O_NOFOLLOW`) 내 원문 파일과 강조 범위 |
 | `POST /api/targets/<targetId>/query-playground` | 세션 | 부작용 없는 dry run(`prompt`·`useSemantic`·`useSelector`·`searchNeed`) 4단계 비교 및 프롬프트 검색 게이트(`searchNeed`) 결과 표시 |
-| `GET /api/runtime` | 세션 | wake 대기열(read-only), resident 증명·worker. 디스크 집계 없이 즉시 응답하며 `disk`는 빈 배열 |
+| `GET /api/runtime` | 세션 | wake 대기열(read-only), resident 증명·worker, 계정 전역 Selector 상태(`globalSelector`). 디스크 집계 없이 즉시 응답하며 `disk`는 빈 배열 |
 | `GET /api/runtime/resources` | 세션 | 학습·자동 유지보수의 공통 실행 기준과 현재 OS 자원 스냅샷. 실행 잠금이나 큐를 사용하지 않는다. |
 | `GET /api/runtime/disk` | 세션 | 디스크 사용량. 60초 TTL 프로세스 캐시를 쓰고 `?refresh=1`이면 다시 집계(`refresh`는 `0`·`1`만, 그 밖은 400 `refresh_invalid`) |
-| `GET /api/installs/<id>/learning`, `POST /api/installs/<id>/learning/check` | 세션 | Selector 승격 게이트·지표·teacher(`callsToday` 최근 24시간 라벨링 호출 수 + `queued` 대기 수), 최근 7일 사례 수집·제외 요약(`captureSummary`), 집계 범위(`learningEventCoverage`)와 요청 시 무결성 점검 |
-| `GET /api/installs/<id>/learning/models`, `POST /api/installs/<id>/learning/models/select` | 세션 | 프로젝트 Selector 체크포인트와 점수 조회, 확인한 revision에 한해 모델 변경 |
+| `GET /api/installs/<id>/learning`, `POST /api/installs/<id>/learning/check` | 세션 | 프로젝트의 실제 Recall 적용 Selector 범위(`selectorScope`·`selectorReason`·`profileKind`·`manualSelectionAllowed`·`globalSelector`·`effectivePointer`), 사례 수집·제외 요약(`captureSummary`), teacher(`callsToday` 최근 24시간 라벨링 호출 수 + `queued` 대기 수), 집계 범위(`learningEventCoverage`), explicit/synthetic 경로의 승격 게이트·지표와 요청 시 무결성 점검 |
+| `GET /api/installs/<id>/learning/models`, `POST /api/installs/<id>/learning/models/select` | 세션 | explicit/synthetic 프로젝트의 Selector 체크포인트와 점수 조회, 확인한 revision에 한해 모델 변경(기본 전역 Selector 경로는 `global_selector_managed`로 제한) |
 | `GET /api/wiki-extractor-settings/models?cli=…` | 세션 | 지정한 CLI의 모델 목록 조회 |
 | `GET /api/teacher-model-settings`, `POST /api/teacher-model-settings/model`, `POST /api/teacher-model-settings/effort` | 세션 | 사용자 공통 정답지 모델·effort의 호스트별 선택과 지원 목록을 조회하거나 변경 |
 | `POST /api/wiki-extractor-settings/cli`, `POST /api/wiki-extractor-settings/model` | 세션 | 사용자 공통 위키 CLI·공통 모델 또는 단계별(phase) 모델 설정 |
@@ -107,7 +107,7 @@ SSH·headless 환경에서는 브라우저 재기동 요청에 `ui_upgrade_manua
 
 ## 명령
 
-`entry/run.py ui {open,status,stop,serve,pref,comments,action-sync,action-settings-apply,action-wiki-reverify,action-wiki-recompile,action-wiki-reverify-bulk,action-wiki-recompile-bulk}`. 모든 명령은 stdout에 JSON 하나를 쓴다. `open`의 `url`에는 1회성 code가 없다. 브라우저를 열지 않았을 때(`--no-open`, 헤드리스·SSH·시험 환경, 오픈 실패)만 120초 `manualUrl`을 준다. `serve`는 포그라운드 실행이며 사람이 보는 터미널(stderr)에만 수동 접속 URL을 한 번 출력한다. `action-sync`·`action-settings-apply`·`action-wiki-reverify`·`action-wiki-recompile`·`action-wiki-*-bulk`와 Phase 2 쓰기 액션은 설치된 플러그인 캐시에서만 실행되고, `readOnly`(`dev_checkout`·`cli_flag`·`preference`)일 때는 HTTP API가 `403 ui_read_only`로 막는다.
+`entry/run.py ui {open,status,stop,serve,pref,comments,action-sync,action-settings-apply,action-wiki-reverify,action-wiki-recompile,action-wiki-reverify-bulk,action-wiki-recompile-bulk}`. 모든 명령은 stdout에 JSON 하나를 쓴다. `open`의 `url`에는 1회성 code가 없다. 브라우저를 열지 않았을 때(`--no-open`, 헤드리스·SSH·시험 환경, 오픈 실패)만 120초 `manualUrl`을 준다. `serve`는 포그라운드 실행이며 사람이 보는 터미널(stderr)에만 수동 접속 URL을 한 번 출력한다. `action-sync`·`action-settings-apply`·`action-wiki-reverify`·`action-wiki-recompile`·`action-wiki-*-bulk`와 Phase 2 쓰기 액션은 설치된 플러그인 캐시에서만 실행되고, `readOnly`(`dev_checkout`·`cli_flag`)일 때는 HTTP API가 `403 ui_read_only`로 막는다.
 
 ## 위키 카드 수동 복구
 

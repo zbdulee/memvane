@@ -33,6 +33,10 @@
   ],
   "modules": {
     "memvane/learning/context_learning/shared_train_rules.py": {"context": "learning", "layer": "domain", "pinned": false},
+    "memvane/learning/context_learning/global_selector_rules.py": {"context": "learning", "layer": "domain", "pinned": false},
+    "memvane/learning/context_learning/global_selector_apply.py": {"context": "learning", "layer": "adapter", "pinned": false},
+    "memvane/learning/context_learning/global_selector_read.py": {"context": "learning", "layer": "adapter", "pinned": false},
+    "memvane/learning/context_learning/global_selector.py": {"context": "learning", "layer": "adapter", "pinned": false},
     "memvane/learning/context_learning/teacher_stream.py": {"context": "learning", "layer": "adapter", "pinned": false},
     "memvane/learning/wiki_card_budget_rules.py": {"context": "learning", "layer": "domain", "pinned": false},
     "memvane/sync/view_ingest.py": {"context": "sync", "layer": "adapter", "pinned": false},

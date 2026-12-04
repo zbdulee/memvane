@@ -448,12 +448,24 @@ def _catalog_choices(root, project, active, historical, scored, scores):
     return choices
 
 
+MANUAL_ALLOWED_KINDS = frozenset(('explicit', 'synthetic'))
+
+
+def _manual_allowed(root, project) -> bool:
+    """Manual per-project Selector selection is restricted to explicit/synthetic paths."""
+    from memvane.learning import default_enrollment
+    return default_enrollment.profile_kind_readonly(root, project) in MANUAL_ALLOWED_KINDS
+
+
 def models(project):
     """Catalog without writes, resident requests or fresh predictions."""
     from memvane.learning.project_inspection import inspect_project
 
     try:
         project, root, policy = _scope(project)
+        if not _manual_allowed(root, project):
+            return {'status': 'global_managed', 'reason': 'global_selector_managed',
+                    'activeId': None, 'revision': None, 'choices': []}
         active, receipt = _current(root)
         historical = _historical(root, policy, active)
         scored = _scored_choices(root, policy, project)
@@ -470,6 +482,8 @@ def _select(project, root, model, revision, prove):
         _project, actual_root, policy = _scope(project, for_write=True)
         if actual_root != root:
             raise ValueError('project_scope_changed')
+        if not _manual_allowed(root, project):
+            raise ValueError('global_selector_managed')
         prove()
         recovered = resume(root, project)
         active, receipt = _current(root)
@@ -515,6 +529,8 @@ def select(project, model, *, expected_revision, install_id=None):
         return {'status': 'unavailable', 'reason': 'selector_model_invalid'}
     try:
         project, root, _policy = _scope(project)
+        if not _manual_allowed(root, project):
+            return {'status': 'unavailable', 'reason': 'global_selector_managed'}
         decision = selector_maintenance._selected_route(project)
         if decision is None or (install_id is not None and decision['installId'] != install_id):
             raise ValueError('selector_route_changed')
@@ -528,8 +544,9 @@ def select(project, model, *, expected_revision, install_id=None):
     except ResourceDeferred as exc:
         reason = 'selector_switch_pending' if str(exc) == 'selector_switch_pending' else 'selector_model_busy'
         return {'status': 'deferred', 'reason': reason}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, sqlite3.Error):
-        return {'status': 'unavailable', 'reason': 'selector_model_unavailable'}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, sqlite3.Error) as exc:
+        reason = 'global_selector_managed' if str(exc) == 'global_selector_managed' else 'selector_model_unavailable'
+        return {'status': 'unavailable', 'reason': reason}
     if status == 'selected':
         _announce(decision, active)
     return {'status': status, 'activeId': active}

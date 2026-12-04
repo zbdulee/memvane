@@ -395,6 +395,8 @@ pass의 결과는 cycle 단계의 결과다. 모든 결과 상태는 아래 다�
 | `apply_deferred` | retry(다시 깨움 요청) | — | the application journal with its retry time and failures |
 | `disabled` | waiting(입력 대기) | — | nothing: capture or the cycle is off in the settings |
 | `waiting_fresh_train` | waiting(입력 대기) | `learning.score` | gold cases below the training size |
+| `global_selector_scheduled` | waiting(입력 대기) | — | gold delegated to the account-global selector 3-hour check |
+| `global_selector_idle` | waiting(입력 대기) | — | no new gold for the account-global selector |
 | `waiting_fresh_batch` | waiting(입력 대기) | `learning.score` | no new job: too few fresh gold cases |
 | `staged_waiting_quality_cohort` | waiting(입력 대기) | `learning.score` | a staged cycle waiting for evaluation cases |
 | `staged_evaluated` | waiting(입력 대기) | `learning.promotion evaluated` | an evaluated cycle (applied by the next step when the profile applies) |

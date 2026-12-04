@@ -4,6 +4,7 @@ import type {
   ErrorEventItem,
   InstallId,
   OverviewResponse,
+  SloBreach,
   SloVerdict,
   TabId,
   WorktreeNode,
@@ -23,7 +24,9 @@ import {
   unservableTitle,
 } from '../checkoutState';
 import {useShowDormant} from '../dormantPref';
-import {Badge, Dot, type Tone} from '../components/Badge';
+import {Badge, Dot} from '../components/Badge';
+import {ErrorCodeGuide, errorCodeNote} from '../components/ErrorCodeGuide';
+import {SloStatus} from '../components/SloStatus';
 import {OnboardingWizardModal} from '../components/OnboardingWizardModal';
 import {ProjectActionsBar} from '../components/ProjectActionsBar';
 import {navigate, routeHash} from '../router';
@@ -38,12 +41,6 @@ interface Props {
   readOnly?: boolean;
   readOnlyReason?: import('../api/types').ReadOnlyReason | null;
   onReconcile: () => void;
-}
-
-const SLO_TONE: Record<SloVerdict, Tone> = {ok: 'green', over: 'red', 'no-data': 'muted'};
-
-function SloBadge({slo}: {slo: SloVerdict}) {
-  return <Badge tone={SLO_TONE[slo]}>{slo}</Badge>;
 }
 
 function worstSlo(values: readonly SloVerdict[]): SloVerdict {
@@ -123,7 +120,10 @@ function Kpis({scoped, overview}: {scoped: readonly WorktreeNode[]; overview: Ov
         </div>
       </div>
       <div class="kpi-box">
-        <div class="kpi-label"><span>24h Recall</span><SloBadge slo={slo} /></div>
+        <div class="kpi-label">
+          <span>24h Recall</span>
+          <SloStatus slo={slo} breaches={single?.sloExceeded ?? []} />
+        </div>
         <div class="kpi-value num">{formatCount(recalls)}<span class="kpi-unit"> 건</span></div>
         <div class="kpi-foot mono">
           {single !== undefined
@@ -145,7 +145,45 @@ function Kpis({scoped, overview}: {scoped: readonly WorktreeNode[]; overview: Ov
   );
 }
 
-function CheckoutTable({nodes, selected, tab}: {nodes: readonly WorktreeNode[]; selected: WorktreeNode | null; tab: TabId}) {
+function breachesFor(map: ReadonlyMap<InstallId, readonly SloBreach[]>, id: InstallId): readonly SloBreach[] {
+  return map.get(id) ?? [];
+}
+
+function CheckoutInstallCells({node, showInstallStats, breaches}: {
+  node: WorktreeNode;
+  showInstallStats: boolean;
+  breaches: readonly SloBreach[];
+}) {
+  if (!showInstallStats) {
+    return (
+      <>
+        <td><span class="muted" title="recall 수치는 main checkout과 같은 설치 단위로 집계됩니다">설치 공유</span></td>
+        <td><span class="muted" title="SLO는 설치 단위로 판정됩니다">설치 공유</span></td>
+      </>
+    );
+  }
+  const sharedSub = node.kind === 'worktree' ? <div class="cell-sub">설치 기준</div> : null;
+  return (
+    <>
+      <td class="mono num nowrap">
+        {formatCount(node.recalls24h)}건 · {formatMs(node.p50Ms)} / {formatMs(node.p95Ms)}
+        {sharedSub}
+      </td>
+      <td>
+        <SloStatus slo={node.slo} breaches={breaches} />
+        {sharedSub}
+      </td>
+    </>
+  );
+}
+
+function CheckoutTable({nodes, selected, tab, sloExceeded}: {
+  nodes: readonly WorktreeNode[];
+  selected: WorktreeNode | null;
+  tab: TabId;
+  sloExceeded: ReadonlyMap<InstallId, readonly SloBreach[]>;
+}) {
+  const mainShown = new Set(nodes.filter(node => node.kind === 'main').map(node => node.installId));
   return (
     <div class="table-wrap">
       <table>
@@ -202,21 +240,11 @@ function CheckoutTable({nodes, selected, tab}: {nodes: readonly WorktreeNode[]; 
                 <span class="muted"> / {formatCount(node.cards.generated)} / {formatCount(node.cards.pending)}</span>
               </td>
               <td title={formatClock(node.lastSyncAt)}>{formatRelative(node.lastSyncAt)}</td>
-              {node.kind === 'main'
-                ? (
-                  <>
-                    <td class="mono num nowrap">
-                      {formatCount(node.recalls24h)}건 · {formatMs(node.p50Ms)} / {formatMs(node.p95Ms)}
-                    </td>
-                    <td><SloBadge slo={node.slo} /></td>
-                  </>
-                )
-                : (
-                  <>
-                    <td><span class="muted" title="recall 수치는 main checkout과 같은 설치 단위로 집계됩니다">설치 공유</span></td>
-                    <td><span class="muted" title="SLO는 설치 단위로 판정됩니다">설치 공유</span></td>
-                  </>
-                )}
+              <CheckoutInstallCells
+                node={node}
+                showInstallStats={node.kind === 'main' || !mainShown.has(node.installId)}
+                breaches={breachesFor(sloExceeded, node.installId)}
+              />
               <td class="cell-action nowrap">
                 <div class="row-links">
                   {(['wiki', 'recall'] as const).map(target => (
@@ -299,6 +327,10 @@ interface ErrorListProps {
   projectName: (id: InstallId) => string;
   /** `errors24h` of each install in scope: the whole 24 h count, of which `errors` shows the newest part. */
   totals: ReadonlyMap<InstallId, number>;
+}
+
+function errorReasonLabel(reason: string): string {
+  return reason ? reason : '원인 코드 없음';
 }
 
 function ErrorList({errors, projectName, totals}: ErrorListProps) {
@@ -433,11 +465,12 @@ function ErrorList({errors, projectName, totals}: ErrorListProps) {
                           <Badge tone={errorKind(item) === 'refused' ? 'amber' : 'red'}>
                             {errorKind(item) === 'refused' ? '거절' : '오류'}
                           </Badge>
-                          <span class="mono">{safeText(item.event)} · {safeText(item.reason)}</span>
+                          <span class="mono">{safeText(item.event)} · {safeText(errorReasonLabel(item.reason))}</span>
                           {group.count > 1
                             ? <Badge tone="muted" mono title={sameEventTitle(group)}>×{group.count}</Badge>
                             : null}
                         </div>
+                        <div class="cell-sub">{errorCodeNote(item.reason)}</div>
                       </td>
                       <td class="cell-action">
                         <button type="button" class="btn btn-sm" onClick={() => void load(group)} aria-expanded={expanded}>
@@ -487,6 +520,7 @@ export function OverviewPage({overview, selected, tab, reconciling, readOnly = t
   const installIds = new Set(scoped.map(node => node.installId));
   const errors = overview.recentErrors.filter(item => installIds.has(item.installId)
     && (selected?.kind !== 'worktree' || item.targetId === null || item.targetId === selected.targetId));
+  const sloExceeded = new Map(overview.installs.map(install => [install.installId, install.sloExceeded ?? []]));
   const names = new Map(overview.installs.map(install => [install.installId, install.projectName]));
   const projectName = (id: InstallId) => names.get(id) ?? id.slice(0, 8);
   const totals = new Map(overview.installs
@@ -499,7 +533,7 @@ export function OverviewPage({overview, selected, tab, reconciling, readOnly = t
         <div class="card-header">
           <div>
             <div class="card-title">온보딩 프로젝트 & 연결 Git Worktree 현황</div>
-            <div class="card-sub">행을 누르면 그 체크아웃으로 전환합니다. 기본 조회는 git을 실행하지 않습니다.</div>
+            <div class="card-sub">SLO는 최근 24시간 설치 기준입니다. 기준 초과를 펼치면 해당 지표와 기준을 볼 수 있습니다.</div>
           </div>
           <div class="card-actions">
             <span class="card-sub mono">마지막 재스캔 {formatRelative(overview.snapshot.lastReconcileAt)}</span>
@@ -522,10 +556,13 @@ export function OverviewPage({overview, selected, tab, reconciling, readOnly = t
             <OnboardingButton readOnly={readOnly} onActivated={onReconcile} />
           </div>
         </div>
-        <ProjectActionsBar selected={selected} readOnly={readOnly} readOnlyReason={readOnlyReason} onRefresh={onReconcile} />
+        {selected?.viewState === 'ready' ? (
+          <ProjectActionsBar key={selected.targetId} selected={selected} readOnly={readOnly}
+            readOnlyReason={readOnlyReason} onRefresh={onReconcile} />
+        ) : null}
         {nodes.length === 0
           ? <div class="empty-note">표시할 체크아웃이 없습니다.</div>
-          : <CheckoutTable nodes={nodes} selected={selected} tab={tab} />}
+          : <CheckoutTable nodes={nodes} selected={selected} tab={tab} sloExceeded={sloExceeded} />}
       </section>
       <section class="card" aria-label="최근 오류">
         <div class="card-header">
@@ -534,6 +571,7 @@ export function OverviewPage({overview, selected, tab, reconciling, readOnly = t
             <div class="card-sub">기본은 요약만 보여 주고, 상세 진단은 요청할 때만 불러옵니다.</div>
           </div>
         </div>
+        <ErrorCodeGuide observed={errors.map(item => item.reason)} />
         <ErrorList errors={errors} projectName={projectName} totals={totals} />
       </section>
     </>

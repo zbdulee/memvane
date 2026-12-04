@@ -1,15 +1,11 @@
 import {useState} from 'preact/hooks';
 import {shutdownServer} from '../api/client';
-import type {ReadOnlyReason, UiPreferences} from '../api/types';
+import type {ReadOnlyReason} from '../api/types';
 import {safeText} from '../text';
 import {ActionConfirmModal} from './ActionConfirmModal';
 
 interface Props {
-  preferences: UiPreferences | null;
-  readOnly: boolean;
   readOnlyReason: ReadOnlyReason | null;
-  savePreferences: (changes: Partial<Pick<UiPreferences, 'autoOpenOnSessionStart' | 'readOnlyDefault'>>) => Promise<UiPreferences>;
-  onSessionRefresh: () => void;
 }
 
 function lockLabel(reason: ReadOnlyReason | null): string | null {
@@ -18,21 +14,11 @@ function lockLabel(reason: ReadOnlyReason | null): string | null {
   return null;
 }
 
-export function ReadOnlyControl({preferences, readOnly, readOnlyReason, savePreferences, onSessionRefresh}: Props) {
+export function ReadOnlyControl({readOnlyReason}: Props) {
   const [saving, setSaving] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const locked = readOnlyReason === 'dev_checkout' || readOnlyReason === 'cli_flag';
   const lockText = lockLabel(readOnlyReason);
-
-  const toggle = (next: boolean) => {
-    setSaving(true);
-    setError(null);
-    savePreferences({readOnlyDefault: next}).then(
-      () => { setSaving(false); onSessionRefresh(); },
-      err => { setError(err instanceof Error ? err.message : '설정을 바꾸지 못했습니다.'); setSaving(false); },
-    );
-  };
 
   const stop = () => {
     setSaving(true);
@@ -45,18 +31,6 @@ export function ReadOnlyControl({preferences, readOnly, readOnlyReason, savePref
 
   return (
     <>
-      <div class="setting-row">
-        <label title="readOnlyDefault">
-          <input
-            type="checkbox"
-            checked={preferences?.readOnlyDefault !== false}
-            disabled={preferences === null || saving || locked}
-            onChange={event => toggle((event.currentTarget as HTMLInputElement).checked)}
-          />{' '}
-          기본 읽기 전용 안전 스위치 (readOnlyDefault)
-        </label>
-        <span class="muted">{readOnly ? '현재 읽기 전용' : '제어 활성화됨'}</span>
-      </div>
       {lockText ? <p class="card-sub">{lockText}</p> : null}
       <div class="action-row">
         <button type="button" class="btn btn-sm btn-danger" disabled={saving} onClick={() => setConfirmStop(true)}>

@@ -79,6 +79,14 @@ class OverviewTests(FixtureCase):
         self.assertIn('needs_extractor', [alert['code'] for alert in view['alerts']])
         self.assertNotIn('secret prompt text', json.dumps(view))
 
+    def test_overview_explains_the_slo_metric_that_exceeded_its_target(self):
+        for _ in range(20):
+            self.emit('recall', outcome='served', reason='selected', ms=1250)
+        install, = read_adapters.overview(home=self.home)['installs']
+        self.assertEqual(install['slo'], 'over')
+        hook, = [line for line in install['sloExceeded'] if line['line'] == 'hook']
+        self.assertEqual((hook['p95'], hook['targetP95'], hook['n']), (1250, 1200, 20))
+
     def test_overview_warns_when_compile_reaches_wiki_publication_headroom(self):
         from entry import run as entry
         from memvane.store import types as store_types
@@ -154,6 +162,9 @@ class OverviewTests(FixtureCase):
     def test_wake_deferral_details_show_stored_codes_and_counts_on_request(self):
         self.emit('wake.compile', outcome='failed', reason='target_deferred', ms=49939,
                   detail='deferred:pending:unlabeled', path='private/source.md')
+        self.emit('wake.compile', outcome='failed', reason='target_deferred', ms=320,
+                  detail='deferred:pending:compile_backlog_not_reduced',
+                  compilePass={'processed': 0, 'sourceRemaining': 1})
         self.emit('wake.compile', outcome='failed', reason='target_deferred', ms=25,
                   detail='deferred:pending:unlabeled',
                   compilePass={'processed': 2, 'sourceRemaining': 7, 'hold': 'extractor_budget'},
@@ -169,6 +180,9 @@ class OverviewTests(FixtureCase):
         rich = read_adapters.install_errors(self.id, home=self.home, details=True)
         text = '\n'.join(item['detail'] for item in rich['items'])
         self.assertIn('deferred:pending:unlabeled', text)
+        self.assertIn('기존 이벤트에 원인 코드가 없습니다.', text)
+        self.assertIn('deferred:pending:compile_backlog_not_reduced', text)
+        self.assertIn('남은 위키 원문·갱신 대기가 줄어들지 않았습니다.', text)
         self.assertIn('49.939초', text)
         self.assertIn('이번 회차의 추출 호출 예산', text)
         self.assertIn('처리  2건', text)

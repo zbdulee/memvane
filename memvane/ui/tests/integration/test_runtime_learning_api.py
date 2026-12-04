@@ -26,9 +26,11 @@ from memvane.ui import read_adapters, runtime_adapters
 from memvane.ui.tests.tagged_bundles import old_bundle
 from tests.support.case import FixtureCase, scaled
 
-RUNTIME_KEYS = {'sharedWorkers', 'proofs', 'wakes', 'wakesObserved', 'disk'}
-LEARNING_KEYS = {'installId', 'checkpoint', 'gates', 'goldCases', 'caseRows', 'caseRowsCap', 'metrics', 'teacher',
-                 'teacherEnabled', 'trainingProgress', 'trainingHistory', 'captureSummary', 'learningEventCoverage'}
+RUNTIME_KEYS = {'sharedWorkers', 'proofs', 'wakes', 'wakesObserved', 'disk', 'globalSelector'}
+LEARNING_KEYS = {'installId', 'checkpoint', 'projectCheckpoint', 'effectivePointer', 'globalSelector',
+                 'profileKind', 'selectorScope', 'selectorReason', 'manualSelectionAllowed', 'gates', 'goldCases',
+                 'caseRows', 'caseRowsCap', 'metrics', 'teacher', 'teacherEnabled', 'trainingProgress',
+                 'trainingHistory', 'captureSummary', 'learningEventCoverage'}
 WAKE_KEYS = {'kind', 'label', 'installId', 'projectName', 'state', 'attempt', 'dueAt', 'deferrals'}
 
 
@@ -170,6 +172,10 @@ class RuntimeMonitorTests(FixtureCase):
         self.assertEqual(tree_digest(self.home), before)
         self.assertEqual(set(view), RUNTIME_KEYS)
         self.assertEqual(view['wakes'], [])
+        self.assertEqual(view['globalSelector']['status'], 'absent')
+        self.assertEqual(view['globalSelector']['scope'], 'global')
+        self.assertEqual(view['globalSelector']['policy'],
+                         {'minFreshGold': 1, 'checkIntervalSeconds': 10800, 'idleRequired': True})
         self.assertEqual(len(view['proofs']), 1)
         proof = view['proofs'][0]
         self.assertEqual((proof['installId'], proof['projectName']), (self.id, 'rtproj'))
@@ -231,11 +237,12 @@ class RuntimeMonitorTests(FixtureCase):
         queue = runtime.wake_queue()
         self.assertEqual(queue.offer('laya-sync', str(self.project.root), now=10), 'queued')
         self.assertEqual(queue.offer('learning', '/synthetic/elsewhere', now=20, delay=30), 'queued')
+        self.assertEqual(queue.offer('global-selector', '/synthetic/global-selector', now=25, delay=60), 'queued')
         root = runtime.service_root()
         before = tree_digest(root)
         wakes = runtime_adapters.runtime_overview(home=self.home)['wakes']
         self.assertEqual(tree_digest(root), before)
-        self.assertEqual(len(wakes), 2)
+        self.assertEqual(len(wakes), 3)
         for item in wakes:
             self.assertEqual(set(item), WAKE_KEYS)
             self.assertEqual(item['state'], 'waiting')
@@ -247,6 +254,9 @@ class RuntimeMonitorTests(FixtureCase):
         self.assertEqual(by_kind['learning']['label'], '학습 사이클 (learning)')
         self.assertIsNone(by_kind['learning']['installId'])
         self.assertTrue(by_kind['learning']['dueAt'].startswith('1970-01-01T00:00:50'))
+        self.assertEqual(by_kind['global-selector']['label'], '전역 Selector 학습 (global-selector)')
+        self.assertIsNone(by_kind['global-selector']['installId'])
+        self.assertIsNone(by_kind['global-selector']['projectName'])
 
     def test_wake_states_name_running_and_resource_deferrals(self):
         snapshot = {'status': 'read', 'wakes': [
@@ -355,6 +365,7 @@ class LearningMonitorTests(FixtureCase):
         }
         view = runtime_adapters.learning_view(self.id, inspection)
         self.assertEqual(view['checkpoint'], 'c-7')
+        self.assertEqual(view['projectCheckpoint'], 'c-7')
         self.assertEqual(view['goldCases'], 90)
         self.assertEqual([gate['current'] for gate in view['gates']], [64, 26, 20, 6])
         self.assertEqual(view['metrics'], {'exactRate': 0.5, 'microF1': 0.7, 'rankExactRate': 0.4})
@@ -362,6 +373,69 @@ class LearningMonitorTests(FixtureCase):
             {'host': 'claude', 'callsToday': 0, 'queued': 3, 'waitingReason': None},
             {'host': 'codex', 'callsToday': 0, 'queued': 0, 'waitingReason': 'cli_unavailable'},
         ])
+
+    def test_learning_view_exposes_global_selector_and_explicit_manual_flag(self):
+        global_active = {
+            'scope': 'global', 'cycle_id': 'global-' + '1' * 20, 'artifact_sha256': 'a' * 64,
+            'schema_version': 1, 'model_input_view': 'edit-v5',
+            'completedAt': '2026-12-03T19:30:00+00:00', 'completedDate': '2026-12-04',
+            'displayName': f"global-{'1' * 20} (2026-12-04)",
+            'contributingProjects': [str(self.project.root)], 'caseCount': 4,
+        }
+        global_dto = {
+            'status': 'read', 'scope': 'global',
+            'policy': {'minFreshGold': 1, 'checkIntervalSeconds': 10800, 'idleRequired': True},
+            'active': global_active, 'pending': None,
+            'schedule': {'checkIntervalSeconds': 10800, 'lastCheckAt': '2026-12-03T19:30:00+00:00',
+                         'nextCheckAt': '2026-12-03T22:30:00+00:00', 'lastTrainedAt': '2026-12-03T19:30:00+00:00'},
+            'recentCycles': [],
+        }
+        default_view = runtime_adapters.learning_view(self.id, {
+            'status': 'read', 'profileKind': 'default-teacher', 'selectorScope': 'global',
+            'manualSelectionAllowed': False, 'globalSelector': global_dto,
+            'pointers': {'active': {'cycle_id': 'base'}, 'global': global_active, 'effective': global_active},
+        })
+        self.assertEqual(default_view['selectorScope'], 'global')
+        self.assertFalse(default_view['manualSelectionAllowed'])
+        self.assertEqual(default_view['checkpoint'], global_active['cycle_id'])
+        self.assertEqual(default_view['projectCheckpoint'], 'base')
+        self.assertEqual(default_view['effectivePointer'], global_active)
+        self.assertEqual(default_view['globalSelector'], global_dto)
+
+        explicit_view = runtime_adapters.learning_view(self.id, {
+            'status': 'read', 'profileKind': 'explicit', 'selectorScope': 'project',
+            'manualSelectionAllowed': True, 'globalSelector': global_dto,
+            'pointers': {'active': {'cycle_id': 'cohort-' + '2' * 20}, 'global': global_active,
+                         'effective': {'cycle_id': 'cohort-' + '2' * 20}},
+        })
+        self.assertEqual(explicit_view['selectorScope'], 'project')
+        self.assertTrue(explicit_view['manualSelectionAllowed'])
+        self.assertEqual(explicit_view['checkpoint'], 'cohort-' + '2' * 20)
+        self.assertEqual(explicit_view['projectCheckpoint'], 'cohort-' + '2' * 20)
+
+        disabled_view = runtime_adapters.learning_view(self.id, {
+            'status': 'read', 'profileKind': 'default-teacher', 'selectorScope': 'disabled',
+            'selectorReason': 'profile_settings_changed', 'manualSelectionAllowed': False,
+            'globalSelector': global_dto,
+            'pointers': {'active': {'cycle_id': 'base'}, 'global': global_active, 'effective': None},
+        })
+        self.assertEqual(disabled_view['selectorScope'], 'disabled')
+        self.assertEqual(disabled_view['selectorReason'], 'profile_settings_changed')
+        self.assertIsNone(disabled_view['checkpoint'])
+        self.assertIsNone(disabled_view['effectivePointer'])
+
+        incompatible_view = runtime_adapters.learning_view(self.id, {
+            'status': 'read', 'profileKind': 'default-teacher', 'selectorScope': 'project',
+            'selectorReason': 'global_model_incompatible', 'manualSelectionAllowed': False,
+            'globalSelector': global_dto,
+            'pointers': {'active': {'cycle_id': 'base'}, 'global': global_active, 'effective': {'cycle_id': 'base'}},
+        })
+        self.assertEqual(incompatible_view['selectorScope'], 'project')
+        self.assertEqual(incompatible_view['selectorReason'], 'global_model_incompatible')
+        self.assertFalse(incompatible_view['manualSelectionAllowed'])
+        self.assertEqual(incompatible_view['checkpoint'], 'base')
+        self.assertEqual(incompatible_view['effectivePointer'], {'cycle_id': 'base'})
+        self.assertEqual(disabled_view['globalSelector'], global_dto)
 
     def test_learning_overview_aggregates_24h_teacher_calls_and_7d_capture_summary(self):
         self.emit('learning.teacher', outcome='gold', reason='single_pass',

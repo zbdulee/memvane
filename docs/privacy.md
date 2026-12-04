@@ -66,8 +66,11 @@ machine.
 A line records which hook action or background step ran and how it ended:
 outcome and fixed reason codes, elapsed time, the host session id, recall
 diagnostics with the injected card paths and content hashes, wiki card paths and
-titles written by compile and verification, and index publication. A hook failure records
-the exception class and code location, never the message.
+titles written by compile and verification, and index publication. Base hook failure events record the exception class
+and code location. Detailed diagnostics can include exception messages and
+child-process stderr. Detailed diagnostics default to on for onboarded
+projects and remain local. Set `"diagnostics": {"enabled": false}` in the
+project settings to disable detailed capture.
 
 The log holds no prompt text or document bodies. A prompt is recorded as its
 SHA-256 hash and character count, and extractor stderr the same way. Fields

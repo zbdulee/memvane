@@ -13,6 +13,7 @@ interface Props {
   installId: InstallId;
   teacherEnabled: boolean;
   readOnly: boolean;
+  allowRollback?: boolean;
   onApplied: () => void;
 }
 
@@ -71,7 +72,7 @@ function RollbackModal(props: {
   );
 }
 
-export function LearningActionsPanel({installId, teacherEnabled, readOnly, onApplied}: Props) {
+export function LearningActionsPanel({installId, teacherEnabled, readOnly, allowRollback = true, onApplied}: Props) {
   const [teacherPreview, setTeacherPreview] = useState<TeacherActionPreview | null>(null);
   const [rollbackPreview, setRollbackPreview] = useState<RollbackActionPreview | null>(null);
   const [busy, setBusy] = useState(false);
@@ -129,9 +130,11 @@ export function LearningActionsPanel({installId, teacherEnabled, readOnly, onApp
         <button type="button" class="btn btn-sm" disabled={readOnly || busy} onClick={openTeacher}>
           {teacherEnabled ? 'Teacher 끄기' : 'Teacher 켜기'}
         </button>
-        <button type="button" class="btn btn-sm btn-danger" disabled={readOnly || busy} onClick={openRollback}>
-          직전 모델 롤백
-        </button>
+        {allowRollback ? (
+          <button type="button" class="btn btn-sm btn-danger" disabled={readOnly || busy} onClick={openRollback}>
+            직전 모델 롤백
+          </button>
+        ) : null}
       </div>
       {notice ? <div class="action-feedback" role="status">{safeText(notice)}</div> : null}
       {error ? <div class="inline-error">{safeText(error)}</div> : null}

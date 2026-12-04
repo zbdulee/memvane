@@ -300,7 +300,8 @@ class CompileLoop(FixtureCase):
         event = self.edit()
         with patch.object(worker, 'cooldown_active', return_value=True):
             results = [self.selected_pass() for _ in range(3)]
-        self.assertEqual([(r['state'], r.get('reason')) for r in results], [('pending', None)] * 3)
+        self.assertEqual([(r['state'], r.get('reason')) for r in results],
+                         [('pending', 'compile_backlog_not_reduced')] * 3)
         self.assertEqual([r['compilePass'] for r in results], [{'processed': 0, 'sourceRemaining': 1}] * 3)
         self.assertEqual((len(self.calls), self.settled()), (0, {}))
         self.assertEqual(len(self.queued()), 1)
@@ -321,7 +322,8 @@ class CompileLoop(FixtureCase):
         with patch.object(self, 'extract', side_effect=extract):
             results = [self.selected_pass() for _ in range(PASSES)]
         # The first pass settles one of the two (a smaller backlog); none after it is progress.
-        self.assertEqual([(r['state'], r.get('reason')) for r in results[1:]], [('pending', None)] * (PASSES - 1))
+        self.assertEqual([(r['state'], r.get('reason')) for r in results[1:]],
+                         [('pending', 'compile_backlog_not_reduced')] * (PASSES - 1))
         self.assertEqual(sorted(self.calls), sorted([SOURCE, other]))
         self.assertEqual(list(self.settled()), [settled['eventId']])
         self.assertEqual(len(self.queued()), 1)
@@ -337,7 +339,8 @@ class CompileLoop(FixtureCase):
         self.assertEqual(len(self.calls), PASSES)
         self.assertEqual(self.settled(), {})
         # The backlog is the same after each pass: counted pending, never ``compile_progress``.
-        self.assertEqual([(r['state'], r.get('reason')) for r in results], [('pending', None)] * PASSES)
+        self.assertEqual([(r['state'], r.get('reason')) for r in results],
+                         [('pending', 'compile_backlog_not_reduced')] * PASSES)
 
 
     def test_a_settlement_that_cannot_be_written_leaves_counted_retries_not_progress(self):
@@ -348,7 +351,8 @@ class CompileLoop(FixtureCase):
         self.edit()
         with failing_ledger_method('settle_event', OSError('read-only ledger')):
             results = [self.selected_pass() for _ in range(PASSES)]
-        self.assertEqual([(r['state'], r.get('reason')) for r in results], [('pending', None)] * PASSES)
+        self.assertEqual([(r['state'], r.get('reason')) for r in results],
+                         [('pending', 'compile_backlog_not_reduced')] * PASSES)
         self.assertEqual(len(self.calls), PASSES)
         # Once the record can be written again one more attempt settles it.
         self.assertEqual(self.selected_pass()['state'], 'drained')
@@ -415,7 +419,24 @@ class Progress(FixtureCase):
             with self.subTest(before=before, after=after, report=report, claimed=claimed):
                 result = self.result(before, after, report, claimed=claimed)
                 self.assertEqual(result['state'], 'pending')
-                self.assertEqual(result.get('reason') == 'compile_progress', productive)
+                self.assertEqual(result.get('reason'),
+                                 'compile_progress' if productive else 'compile_backlog_not_reduced')
+
+    def test_non_progress_pending_reasons_report_observed_condition(self):
+        budget = self.result(2, 2, {'budgetDeferred': True})
+        self.assertEqual(budget.get('reason'), 'compile_extractor_budget')
+
+        with patch.object(execution, '_backlog', return_value=None):
+            unmeasured = self.result(1, 1, {})
+        self.assertEqual(unmeasured.get('reason'), 'compile_backlog_unmeasured')
+
+        with patch.object(execution, '_queue_busy', return_value=True):
+            verify_only = self.result(0, 0, {})
+        self.assertEqual(verify_only.get('reason'), 'compile_verify_pending')
+
+        with patch.object(execution, '_queue_busy', return_value=False):
+            remaining = self.result(0, 0, {})
+        self.assertEqual(remaining.get('reason'), 'compile_work_remaining')
 
     def test_an_unsettled_refresh_event_counts_and_a_settled_one_does_not(self):
         self.project.write_note('docs/a.md', 'A.\n')

@@ -66,7 +66,10 @@ def wake_after_index(project):
     from memvane.learning.context_learning.shared import wake_after_index as implementation
     return implementation(project)
 
-def run_automatic_learning(project):
+def run_automatic_learning(project, *, global_selector=False):
+    if global_selector:
+        from memvane.learning.context_learning.global_selector import run_wake as implementation
+        return implementation(project)
     from memvane.learning.context_learning_auto import run as implementation
     return implementation(project)
 
@@ -85,13 +88,22 @@ def learning_main(argv, *, execute=None):
     from memvane.learning.context_learning.shared import main as implementation
     return implementation(argv)
 
-def inspect_project(project_root, *, check_invariants=False, edit_request_id=None, home=None):
-    """Read project learning status or a single captured edit by request ID."""
+def inspect_project(project_root=None, *, check_invariants=False, edit_request_id=None, home=None,
+                    global_only=False, tz=None):
+    """Read project learning status, a single captured edit, or the account-global selector."""
+    if global_only or project_root is None:
+        from memvane.learning.context_learning.global_selector import inspect_global_selector as implementation
+        given = {key: value for key, value in (('home', home), ('tz', tz)) if value is not None}
+        return implementation(**given)
     if edit_request_id is not None:
         from memvane.learning.context_learning.seam import edit_case_text
         return edit_case_text(project_root, edit_request_id, home=home)
     from memvane.learning.project_inspection import inspect_project as implementation
-    given = {'check_invariants': check_invariants} if check_invariants is not False else {}
+    given = {}
+    if check_invariants is not False:
+        given['check_invariants'] = check_invariants
+    if home is not None:
+        given['home'] = home
     return implementation(project_root, **given)
 
 def read_private_json(path):

@@ -87,7 +87,7 @@ def _validate_proposed(raw_current, proposed, folder):
         if diag is None:
             merged.pop('diagnostics', None)
         elif type(diag) is bool:
-            merged['diagnostics'] = diag
+            merged['diagnostics'] = {'enabled': diag}
         else:
             raise ActionError('diagnostics_flag_invalid', 400)
     try:
@@ -135,10 +135,13 @@ def _card_visibility_diff(project_root, old_skip, new_skip):
 
 
 def _public_fields(raw):
+    diagnostic = raw.get('diagnostics')
+    if isinstance(diagnostic, dict):
+        diagnostic = diagnostic.get('enabled')
     return {
         'name': raw.get('name') if isinstance(raw.get('name'), str) else '',
         'skipPaths': list(raw.get('skipPaths') or []),
-        'diagnostics': raw.get('diagnostics') if type(raw.get('diagnostics')) is bool else None,
+        'diagnostics': diagnostic if type(diagnostic) is bool else None,
     }
 
 

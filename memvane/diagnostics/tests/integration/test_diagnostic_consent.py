@@ -37,11 +37,35 @@ class DiagnosticConsentTests(FixtureCase):
         self.assertFalse(settings.diagnostic_enabled(self.route))
 
     def test_diagnostics_only_changes_its_own_effective_configuration(self):
-        without = settings.normalize_config({'name': 'fixture'})
-        with_diagnostics = settings.normalize_config({'name': 'fixture', 'diagnostics': {'enabled': True}})
-        self.assertFalse(without.pop('diagnostics')['enabled'])
-        self.assertTrue(with_diagnostics.pop('diagnostics')['enabled'])
-        self.assertEqual(with_diagnostics, without)
+        default = settings.normalize_config({'name': 'fixture'})
+        disabled = settings.normalize_config({'name': 'fixture', 'diagnostics': {'enabled': False}})
+        self.assertTrue(default.pop('diagnostics')['enabled'])
+        self.assertFalse(disabled.pop('diagnostics')['enabled'])
+        self.assertEqual(default, disabled)
+
+    def test_verified_project_records_diagnostics_by_default(self):
+        from memvane.diagnostics import api as diagnostics
+        from memvane.diagnostics import event_log
+
+        self.project.settings_path.write_text('{"name":"fixture"}', encoding='utf-8')
+        self.assertTrue(settings.diagnostic_enabled(self.route))
+        default_id = diagnostics.capture(self.route, event='recall', reason='default_on_probe',
+                                         exc=RuntimeError('default diagnostic detail'),
+                                         consent=settings.diagnostic_enabled)
+        self.assertIsNotNone(default_id)
+        rows = event_log.read(self.tmp)
+        self.assertEqual(diagnostics.reassemble_diagnostic(rows, default_id)['status'], 'complete')
+
+        self.project.settings_path.write_text(
+            json.dumps({'name': 'fixture', 'diagnostics': {'enabled': False}}), encoding='utf-8')
+        self.assertFalse(settings.diagnostic_enabled(self.route))
+        disabled_id = diagnostics.capture(self.route, event='recall', reason='explicit_off_probe',
+                                          exc=RuntimeError('must not capture'),
+                                          consent=settings.diagnostic_enabled)
+        self.assertIsNone(disabled_id)
+
+        self.project.settings_path.write_text('{}', encoding='utf-8')
+        self.assertFalse(settings.diagnostic_enabled(self.route))
 
     def test_missing_or_unreadable_settings_fail_closed(self):
         from unittest.mock import patch

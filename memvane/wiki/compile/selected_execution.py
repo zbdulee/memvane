@@ -66,6 +66,17 @@ def run(project: Path):
         return deferred_result(exc)
 
 
+def _pending_reason(verify: Path, answer: dict, before, after) -> str:
+    """Observed non-progress condition for a pending compile pass."""
+    if answer.get('budgetDeferred') is True:
+        return 'compile_extractor_budget'
+    if before is None or after is None:
+        return 'compile_backlog_unmeasured'
+    if before == 0 and after == 0:
+        return 'compile_verify_pending' if _queue_busy(verify) else 'compile_work_remaining'
+    return 'compile_backlog_not_reduced'
+
+
 def _run(project: Path):
     """One bounded durable compile/verify pass; ACK only drained queues."""
     project = Path(project)
@@ -129,7 +140,8 @@ def _run(project: Path):
         # one that is worked off and put back.
         return {'state': 'pending', 'processed': answer['processed'],
                 'compilePass': _compile_pass_summary(answer),
-                **({'reason': 'compile_progress', 'backlog': after} if progressed else {})}
+                **({'reason': 'compile_progress', 'backlog': after} if progressed
+                   else {'reason': _pending_reason(verify, answer, before, after)})}
     return {'state': 'drained', 'processed': answer['processed']}
 
 

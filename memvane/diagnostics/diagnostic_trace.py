@@ -1,4 +1,4 @@
-"""Detailed diagnostic consent (opt-in) for one install.
+"""Detailed diagnostic capture for one install.
 
 The supplied consent callback decides whether a new detailed diagnostic may be
 recorded for the install the given route decision proves. Capture checks it
@@ -6,9 +6,9 @@ before collecting and again right before writing.
 
 Contract:
 
-- The only source of consent is the project's own ``settings.json``
-  ``diagnostics.enabled``, and only the JSON boolean ``true`` turns it on
-  (``config.diagnostics_config``). The settings are re-read on every call; no
+- A proved project with valid settings enables capture when the optional
+  ``diagnostics`` block is absent. An explicit block enables capture only with
+  ``enabled: true``. The settings are re-read on every call; no
   verdict is cached and the decision object is never mutated, so switching the
   setting off stops every later diagnostic.
 - The consenting project is the one a *proved* route names: a ``candidate`` or

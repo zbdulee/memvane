@@ -491,8 +491,10 @@ class Phase1RouteTests(ServerCase):
         with mock.patch.object(runtime_adapters, 'disk_usage', side_effect=AssertionError('disk walked')):
             status, _f, body = self.browser('GET', '/api/runtime', cookie=cookie)
         self.assertEqual(status, 200)
-        self.assertEqual(set(body), {'wakes', 'wakesObserved', 'sharedWorkers', 'proofs', 'disk'})
+        self.assertEqual(set(body), {'wakes', 'wakesObserved', 'sharedWorkers', 'proofs', 'disk', 'globalSelector'})
         self.assertEqual(body['disk'], [])
+        self.assertEqual(body['globalSelector']['scope'], 'global')
+        self.assertEqual(body['globalSelector']['policy']['checkIntervalSeconds'], 10800)
 
         install = 'a' * 32
         wt = f'{install}%3A0123456789ab'

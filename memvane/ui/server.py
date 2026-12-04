@@ -93,15 +93,13 @@ class UiApp:
         return preferences.load(self.home)[0]
 
     def read_only(self):
-        return bool(self.read_only_flag or self.preferences().get('readOnlyDefault') or not self.installed())
+        return self.read_only_flag or not self.installed()
 
     def read_only_reason(self):
         if not self.installed():
             return 'dev_checkout'
         if self.read_only_flag:
             return 'cli_flag'
-        if self.preferences().get('readOnlyDefault'):
-            return 'preference'
         return None
 
     def run_action(self, args, *, stdin_payload=None, timeout=60):

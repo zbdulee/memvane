@@ -12,6 +12,17 @@ class CompileProgressDetail(unittest.TestCase):
         self.assertEqual(dispatch._deferred_detail(result),
                          'deferred:pending:compile_progress')
 
+    def test_non_progress_compile_reasons_are_never_classified_as_progress(self):
+        from memvane.runtime.types import DispatchFailure
+
+        for code in ('compile_backlog_not_reduced', 'compile_extractor_budget',
+                     'compile_backlog_unmeasured', 'compile_verify_pending', 'compile_work_remaining'):
+            detail = dispatch._deferred_detail({'state': 'pending', 'processed': 0, 'reason': code})
+            self.assertEqual(detail, f'deferred:pending:{code}')
+            self.assertFalse(dispatch._progress('laya-compile', DispatchFailure('target_deferred', detail=detail)), code)
+        self.assertTrue(dispatch._progress(
+            'laya-compile', DispatchFailure('target_deferred', detail='deferred:pending:compile_progress')))
+
 
 class CompileProgressBacklog(unittest.TestCase):
     def failure(self, result):
