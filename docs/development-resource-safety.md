@@ -52,10 +52,18 @@ exclusive `--kind test` runs where `applied_file > 1`,
 guard hosts an in-process private `AF_UNIX` shared slot
 broker (`MEMVANE_MODULE_SLOT_SOCKET`, `MEMVANE_MODULE_SLOT_BUDGET`): every module
 acquires one of the `budget` (at most `3`) global slots before spawning
-`python3` and releases it on exit, timeout, cancellation or kernel EOF after
-`SIGKILL`, allowing a remaining long domain runner to claim idle slots without
-ever exceeding `budget` across all files. Without a broker (direct invocation or
-fallback), `runner.mjs` enforces the static `applied_file * module <= 3` cap.
+`python3` and sends an explicit `RELEASE\n` (acknowledged with `ACK\n`) only
+after Python exits, stdio pipes close cleanly, confirmed leftovers are verified
+stopped, and the fixture `HOME` is removed (pre-grant cancellation sends
+`CANCEL\n`). An unacknowledged holder disconnect (`SIGKILL`/EOF), a descendant
+keeping stdio open past the exit drain grace, a leftover/HOME cleanup failure
+(`FAULT <reason>\n`), or a broker error permanently faults the broker: no new
+grants are issued, active and waiting modules are notified to abort, and the
+guard wakes immediately to stop and settle the exact `OwnedTree`. Without a
+broker (direct invocation or fallback), `runner.mjs` enforces the static
+`applied_file * module <= 3` cap. Duplicate `--test-concurrency` flags are
+refused (`duplicate_test_concurrency`) so the Node argv and checkpoint always
+agree.
 Part 5, scale runs (`MEMVANE_SCALE_TESTS=1`), shared focused runs, calibration envelopes and model tests never enable
 shared slots and stay serial (`1 x 1`). The run state records
 `testConcurrencyRequested`, `testConcurrency`, `moduleConcurrencyRequested`,

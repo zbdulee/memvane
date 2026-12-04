@@ -30,6 +30,8 @@ import threading
 import time
 import uuid
 
+_REAL_SLEEP=time.sleep
+
 sys.path[0:0]=[str(Path(__file__).resolve().parents[1]),str(Path(__file__).resolve().parents[1]/'memvane'/'learning')]
 from memvane.runtime.runtime_cpu import MAX_CPU_FRACTION,environment as cpu_environment
 from memvane.runtime.runtime_lease import in_platform_temp,trusted_temp_dir
@@ -89,8 +91,17 @@ class ModuleSlotBroker:
     """Global shared module-slot lease over a private AF_UNIX stream socket.
 
     One client connection equals one slot lease. A connected client receives
-    ``GRANT\\n`` once a slot is free and holds that slot until its socket
-    closes (normal release, cancellation, timeout or kernel EOF after SIGKILL).
+    ``GRANT\\n`` once a slot is free and holds that slot until it sends an
+    explicit ``RELEASE\\n`` (after Python exit, descendant verification and
+    fixture HOME cleanup) or ``CANCEL\\n`` (pre-spawn abort race), receiving
+    ``ACK\\n`` before the broker grants the slot to a waiter.
+
+    An unacknowledged disconnect (e.g. SIGKILL/EOF of a holder), an explicit
+    ``FAULT <reason>\\n`` from a holder (pipe-held descendant, cleanup/syscall
+    error), a protocol error, or a broker loop failure permanently faults the
+    broker: no further grants are issued, all active/waiting clients are
+    notified with ``FAULT <reason>\\n`` and closed, and ``fault_event`` wakes
+    the guard to stop and settle the exact ``OwnedTree``.
     Runs in one daemon thread inside the guard process (zero extra child PIDs).
     """
 
@@ -100,9 +111,11 @@ class ModuleSlotBroker:
         os.chmod(self._dir,0o700)
         self.socket_path=os.path.join(self._dir,'s.sock')
         self._server=None;self._wake_r=None;self._wake_w=None;self._sel=None
-        self._holders=set();self._waiters=deque()
+        self._holders=set();self._waiters=deque();self._buffers={}
         self._lock=threading.Lock()
         self.peak_active=0;self.total_grants=0
+        self._faulted=False;self.fault_reason=None
+        self.fault_event=threading.Event()
         self._closed=False
         try:
             self._server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
@@ -121,16 +134,51 @@ class ModuleSlotBroker:
         self._thread=threading.Thread(target=self._serve,name='memvane-module-slots',daemon=True)
         self._thread.start()
 
+    def fault(self):
+        with self._lock:
+            return self.fault_reason
+
+    def wait_fault(self,timeout):
+        return self.fault_event.wait(timeout=max(0.0,float(timeout)))
+
+    def active_count(self):
+        with self._lock:
+            return len(self._holders)
+
+    def waiting_count(self):
+        with self._lock:
+            return len(self._waiters)
+
     def _drop(self,conn):
-        try:self._sel.unregister(conn)
-        except Exception:pass
+        if self._sel is not None:
+            try:self._sel.unregister(conn)
+            except Exception:pass
         try:conn.close()
         except OSError:pass
-        self._holders.discard(conn)
-        try:self._waiters.remove(conn)
-        except ValueError:pass
+        with self._lock:
+            self._holders.discard(conn)
+            try:self._waiters.remove(conn)
+            except ValueError:pass
+        self._buffers.pop(conn,None)
+
+    def _send_and_drop(self,conn,payload):
+        try:conn.sendall(payload)
+        except OSError:pass
+        self._drop(conn)
+
+    def _trigger_fault(self,reason):
+        with self._lock:
+            if self._faulted:return
+            self._faulted=True
+            self.fault_reason=reason
+            targets=list(self._holders)+list(self._waiters)
+        payload=f'FAULT {reason}\n'.encode('ascii','replace')
+        for conn in targets:
+            self._send_and_drop(conn,payload)
+        self.fault_event.set()
 
     def _grant_waiting(self):
+        if self._faulted or self._closed:return
         while len(self._holders)<self.budget and self._waiters:
             conn=self._waiters.popleft()
             try:
@@ -138,8 +186,8 @@ class ModuleSlotBroker:
             except OSError:
                 self._drop(conn)
                 continue
-            self._holders.add(conn)
             with self._lock:
+                self._holders.add(conn)
                 self.total_grants+=1
                 if len(self._holders)>self.peak_active:self.peak_active=len(self._holders)
 
@@ -149,39 +197,96 @@ class ModuleSlotBroker:
             except BlockingIOError:break
             except OSError:break
             conn.setblocking(False)
+            if self._faulted:
+                try:conn.sendall(f'FAULT {self.fault_reason}\n'.encode('ascii','replace'))
+                except OSError:pass
+                try:conn.close()
+                except OSError:pass
+                continue
             try:self._sel.register(conn,selectors.EVENT_READ,'client')
             except Exception:
                 try:conn.close()
                 except OSError:pass
                 continue
-            self._waiters.append(conn)
+            with self._lock:
+                self._waiters.append(conn)
+            self._buffers[conn]=b''
         self._grant_waiting()
 
+    def _handle_client(self,conn):
+        if self._closed:return
+        with self._lock:
+            is_holder=conn in self._holders
+            is_waiter=conn in self._waiters
+        if not is_holder and not is_waiter:return
+        try:data=conn.recv(64)
+        except BlockingIOError:return
+        except OSError:data=b''
+        if not data:
+            self._drop(conn)
+            if is_holder:
+                self._trigger_fault('slot_holder_lost')
+            return
+        buf=self._buffers.get(conn,b'')+data
+        if len(buf)>256:
+            self._drop(conn)
+            self._trigger_fault('slot_protocol_error')
+            return
+        if b'\n' not in buf:
+            self._buffers[conn]=buf
+            return
+        line_bytes,rest=buf.split(b'\n',1)
+        self._buffers[conn]=rest
+        line=line_bytes.rstrip(b'\r')
+        if line in (b'RELEASE',b'CANCEL'):
+            if self._faulted:
+                self._send_and_drop(conn,f'FAULT {self.fault_reason}\n'.encode('ascii','replace'))
+                return
+            self._send_and_drop(conn,b'ACK\n')
+            self._grant_waiting()
+            return
+        if line==b'FAULT' or line.startswith(b'FAULT '):
+            detail=line[5:].strip().decode('ascii','replace')
+            safe=re.sub(r'[^A-Za-z0-9_.:-]','_',detail)[:80] if detail else ''
+            reason=f'slot_holder_fault:{safe}' if safe else 'slot_holder_fault'
+            self._send_and_drop(conn,f'FAULT {reason}\n'.encode('ascii','replace'))
+            self._trigger_fault(reason)
+            return
+        self._drop(conn)
+        self._trigger_fault('slot_protocol_error')
+
     def _serve(self):
-        while not self._closed:
-            try:events=self._sel.select(timeout=1.0)
-            except (OSError,ValueError):break
-            for key,_ in events:
-                if key.data=='wake':
-                    try:self._wake_r.recv(64)
-                    except OSError:pass
-                    if self._closed:return
-                elif key.data=='accept':
-                    self._accept()
-                else:
-                    conn=key.fileobj
-                    try:data=conn.recv(64)
-                    except BlockingIOError:continue
-                    except OSError:data=b''
-                    if not data:
-                        self._drop(conn)
-                        self._grant_waiting()
+        try:
+            while not self._closed:
+                try:events=self._sel.select(timeout=1.0)
+                except (OSError,ValueError):
+                    if not self._closed:
+                        self._trigger_fault('slot_broker_error')
+                    return
+                for key,_ in events:
+                    if key.data=='wake':
+                        try:self._wake_r.recv(64)
+                        except OSError:pass
+                        if self._closed:return
+                    elif key.data=='accept':
+                        self._accept()
+                    else:
+                        self._handle_client(key.fileobj)
+        except BaseException:
+            if not self._closed:
+                self._trigger_fault('slot_broker_error')
+        finally:
+            if not self._closed and not self._faulted:
+                self._trigger_fault('slot_broker_stopped')
 
     def _cleanup_resources(self):
-        for conn in list(self._holders)+list(self._waiters):
+        with self._lock:
+            targets=list(self._holders)+list(self._waiters)
+            self._holders.clear();self._waiters.clear()
+        self._buffers.clear()
+        for conn in targets:
             try:conn.close()
             except OSError:pass
-        self._holders.clear();self._waiters.clear()
         if self._sel is not None:
             try:self._sel.close()
             except Exception:pass
@@ -707,6 +812,12 @@ def run_job(args,root):
             if time.monotonic()>=PROBE_DEADLINE:raise GuardError('wall_time_budget')
             child=subprocess.Popen(command,start_new_session=True,env=environment,pass_fds=tuple(lease.fds))
             tree=OwnedTree(child.pid);state.update(status='running',pid=child.pid);save()
+            def pause_monitor():
+                remaining=sleep_budget(args.sample_seconds,PROBE_DEADLINE-time.monotonic())
+                if slot_broker is not None and time.sleep is _REAL_SLEEP and remaining>0:
+                    slot_broker.wait_fault(remaining)
+                else:
+                    time.sleep(remaining)
             failures=0;recent=[]
             while True:
                 owned=None
@@ -728,7 +839,9 @@ def run_job(args,root):
                             'monitor_failed':True,'reason':str(exc),
                             'owned_count':None if owned is None else len(owned)},sort_keys=True)+'\n')
                     (run/'samples.jsonl').chmod(0o600)
+                    broker_fault=slot_broker.fault() if slot_broker is not None else None
                     reason=('interrupted' if interrupted else
+                            broker_fault if broker_fault else
                             'wall_time_budget' if time.monotonic()-began>=args.max_seconds else
                             # The process list was read: its count is judged without the system sample.
                             'tree_process_count' if owned is not None and len(owned)>policy.max_processes else
@@ -736,20 +849,28 @@ def run_job(args,root):
                             str(exc) if failures>=MONITOR_FAILURE_LIMIT or sum(recent)>=5 else None)
                     if reason:
                         finish(status='stopped',reason=reason,settled=cleanup(tree,child));return 75
-                    time.sleep(sleep_budget(args.sample_seconds,PROBE_DEADLINE-time.monotonic()))
+                    pause_monitor()
                     continue
                 observe_log(run,sample,owned,elapsed,slept_seconds(asleep_from))
+                broker_fault=slot_broker.fault() if slot_broker is not None else None
                 if interrupted:reason='interrupted'
+                elif broker_fault:reason=broker_fault
                 elif elapsed>=args.max_seconds:reason='wall_time_budget'
                 if reason:
                     finish(status='stopped',reason=reason,settled=cleanup(tree,child));return 75
                 code=child.poll()
                 if code is not None and not owned:
+                    if slot_broker is not None:
+                        if not slot_broker.fault() and slot_broker.active_count()>0:
+                            slot_broker.wait_fault(0.05)
+                        broker_fault=slot_broker.fault() or ('slot_holder_lost' if slot_broker.active_count()>0 else None)
+                        if broker_fault:
+                            finish(status='stopped',reason=broker_fault,settled=cleanup(tree,child));return 75
                     if not tree.established:
                         finish(status='stopped',reason='root_identity_unconfirmed',settled=False);return 75
                     finish(status='passed' if code==0 else 'failed',exitCode=code,
                            completed=code==0,settled=True);return code
-                time.sleep(sleep_budget(args.sample_seconds,PROBE_DEADLINE-time.monotonic()))
+                pause_monitor()
         except BaseException as exc:
             settled=child is None
             if tree is not None:

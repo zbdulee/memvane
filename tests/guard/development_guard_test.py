@@ -651,44 +651,192 @@ class GuardChecks(unittest.TestCase):
             self.assertEqual((state['testConcurrency'],state['moduleConcurrency'],state['moduleSlotBudget']),(1,1,None))
             self.assertNotIn(guard.MODULE_SLOT_SOCKET_ENV,env)
 
-    def test_module_slot_broker_bounds_concurrency_and_reclaims_disconnected_slots(self):
+    def test_module_slot_broker_requires_explicit_release_and_faults_on_lost_holder(self):
         import selectors,socket
+        def read_line(sock):
+            buf=b''
+            while b'\n' not in buf:
+                chunk=sock.recv(64)
+                if not chunk:break
+                buf+=chunk
+            return buf
+        def connect_to(path,clients):
+            c=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+            c.settimeout(10)
+            c.connect(path)
+            clients.append(c)
+            return c
+        # 1. Baseline 3 cap, fragmented RELEASE\n, pre-grant CANCEL\n and waiter EOF.
         with tempfile.TemporaryDirectory(prefix='mvb-',dir='/tmp') as base:
-            broker=guard.ModuleSlotBroker(2,base_dir=base)
+            broker=guard.ModuleSlotBroker(3,base_dir=base)
             sock_path=broker.socket_path
             clients=[]
             try:
-                def connect():
-                    c=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
-                    c.settimeout(10)
-                    c.connect(sock_path)
-                    clients.append(c)
-                    return c
-                c1=connect();c2=connect();c3=connect();c4=connect()
-                self.assertEqual(c1.recv(16),b'GRANT\n')
-                self.assertEqual(c2.recv(16),b'GRANT\n')
-                # Third and fourth clients wait while 2 slots are held.
+                c1=connect_to(sock_path,clients);c2=connect_to(sock_path,clients)
+                c3=connect_to(sock_path,clients);c4=connect_to(sock_path,clients)
+                c5=connect_to(sock_path,clients)
+                self.assertEqual(read_line(c1),b'GRANT\n')
+                self.assertEqual(read_line(c2),b'GRANT\n')
+                self.assertEqual(read_line(c3),b'GRANT\n')
                 sel=selectors.DefaultSelector()
-                sel.register(c3,selectors.EVENT_READ)
-                sel.register(c4,selectors.EVENT_READ)
-                try:
-                    self.assertEqual(sel.select(0),[])
-                finally:
-                    sel.close()
-                self.assertEqual(broker.peak_active,2)
-                # Cancel waiting c4 before grant, then release c1 -> c3 gets granted immediately.
-                c4.close()
-                c1.close()
-                self.assertEqual(c3.recv(16),b'GRANT\n')
-                self.assertEqual(broker.peak_active,2)
-                self.assertEqual(broker.total_grants,3)
-                c2.close();c3.close()
+                sel.register(c4,selectors.EVENT_READ);sel.register(c5,selectors.EVENT_READ)
+                try:self.assertEqual(sel.select(0),[])
+                finally:sel.close()
+                self.assertEqual(broker.peak_active,3)
+                # Raw close of an ungranted waiter is safe (never spawned Python).
+                c5.close()
+                # Fragmented RELEASE\n does not free slot until newline completes.
+                c1.sendall(b'REL')
+                sel=selectors.DefaultSelector();sel.register(c4,selectors.EVENT_READ)
+                try:self.assertEqual(sel.select(0.05),[])
+                finally:sel.close()
+                self.assertIsNone(broker.fault())
+                c1.sendall(b'EASE\n')
+                self.assertEqual(read_line(c1),b'ACK\n')
+                self.assertEqual(read_line(c4),b'GRANT\n')
+                self.assertEqual(broker.peak_active,3)
+                self.assertEqual(broker.total_grants,4)
+                # Pre-spawn CANCEL\n on a granted holder cleanly frees slot for a queued waiter.
+                c6=connect_to(sock_path,clients)
+                c2.sendall(b'CANCEL\n')
+                self.assertEqual(read_line(c2),b'ACK\n')
+                self.assertEqual(read_line(c6),b'GRANT\n')
+                for c in (c3,c4,c6):
+                    c.sendall(b'RELEASE\n')
+                    self.assertEqual(read_line(c),b'ACK\n')
+                self.assertIsNone(broker.fault())
+                self.assertFalse(broker.fault_event.is_set())
             finally:
                 for c in clients:
                     try:c.close()
                     except OSError:pass
                 broker.close()
             self.assertFalse(Path(sock_path).exists())
+
+        # 2. Holder raw EOF (SIGKILL) faults broker, refuses waiter grant, notifies other holders.
+        for partial in (b'',b'REL'):
+            with self.subTest(partial=partial), tempfile.TemporaryDirectory(prefix='mvb-',dir='/tmp') as base:
+                broker=guard.ModuleSlotBroker(2,base_dir=base)
+                clients=[]
+                try:
+                    h1=connect_to(broker.socket_path,clients)
+                    h2=connect_to(broker.socket_path,clients)
+                    waiter=connect_to(broker.socket_path,clients)
+                    self.assertEqual(read_line(h1),b'GRANT\n')
+                    self.assertEqual(read_line(h2),b'GRANT\n')
+                    if partial:h1.sendall(partial)
+                    h1.close()
+                    self.assertTrue(broker.wait_fault(5.0))
+                    self.assertEqual(broker.fault(),'slot_holder_lost')
+                    self.assertEqual(read_line(waiter),b'FAULT slot_holder_lost\n')
+                    self.assertEqual(read_line(h2),b'FAULT slot_holder_lost\n')
+                    self.assertEqual(broker.total_grants,2)
+                    late=connect_to(broker.socket_path,clients)
+                    self.assertEqual(read_line(late),b'FAULT slot_holder_lost\n')
+                finally:
+                    for c in clients:
+                        try:c.close()
+                        except OSError:pass
+                    broker.close()
+
+        # 3. Explicit FAULT from a holder (e.g. cleanup error) halts broker and notifies peers.
+        with tempfile.TemporaryDirectory(prefix='mvb-',dir='/tmp') as base:
+            broker=guard.ModuleSlotBroker(2,base_dir=base)
+            clients=[]
+            try:
+                h1=connect_to(broker.socket_path,clients)
+                h2=connect_to(broker.socket_path,clients)
+                waiter=connect_to(broker.socket_path,clients)
+                self.assertEqual(read_line(h1),b'GRANT\n')
+                self.assertEqual(read_line(h2),b'GRANT\n')
+                h1.sendall(b'FAULT home_cleanup_failed\n')
+                self.assertTrue(broker.wait_fault(5.0))
+                self.assertEqual(broker.fault(),'slot_holder_fault:home_cleanup_failed')
+                self.assertEqual(read_line(h1),b'FAULT slot_holder_fault:home_cleanup_failed\n')
+                self.assertEqual(read_line(h2),b'FAULT slot_holder_fault:home_cleanup_failed\n')
+                self.assertEqual(read_line(waiter),b'FAULT slot_holder_fault:home_cleanup_failed\n')
+            finally:
+                for c in clients:
+                    try:c.close()
+                    except OSError:pass
+                broker.close()
+
+        # 4. Broker selector failure notifies active holder and sets fault_event.
+        with tempfile.TemporaryDirectory(prefix='mvb-',dir='/tmp') as base:
+            broker=guard.ModuleSlotBroker(2,base_dir=base)
+            clients=[]
+            try:
+                h1=connect_to(broker.socket_path,clients)
+                self.assertEqual(read_line(h1),b'GRANT\n')
+                broker._sel.close()
+                if broker._wake_w is not None:
+                    try:broker._wake_w.send(b'w')
+                    except OSError:pass
+                self.assertTrue(broker.wait_fault(5.0))
+                self.assertEqual(broker.fault(),'slot_broker_error')
+                self.assertEqual(read_line(h1),b'FAULT slot_broker_error\n')
+            finally:
+                for c in clients:
+                    try:c.close()
+                    except OSError:pass
+                broker.close()
+
+    def test_run_job_stops_and_settles_owned_tree_when_slot_broker_faults(self):
+        import socket
+        from types import SimpleNamespace
+        for action,expected_reason in (
+            ('eof','slot_holder_lost'),
+            ('fault','slot_holder_fault:descendant_stdio_open'),
+        ):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as folder:
+                killed=[]
+                alive=[proc(500,1,500),proc(501,500,500)]
+                calls={'n':0}
+                def rows():
+                    calls['n']+=1
+                    if calls['n']==1:return []
+                    return [] if len(killed)>=2 else alive
+                def fake_popen(_cmd,**kwargs):
+                    sock_path=kwargs['env'][guard.MODULE_SLOT_SOCKET_ENV]
+                    c=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+                    peer=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+                    c.settimeout(5);peer.settimeout(5)
+                    try:
+                        c.connect(sock_path);peer.connect(sock_path)
+                        self.assertEqual(c.recv(16),b'GRANT\n')
+                        self.assertEqual(peer.recv(16),b'GRANT\n')
+                        if action=='fault':
+                            c.sendall(b'FAULT descendant_stdio_open\n')
+                            c.recv(64)
+                        c.close()
+                        # Wait until the broker thread has processed the fault and notified peer.
+                        self.assertEqual(peer.recv(64),f'FAULT {expected_reason}\n'.encode())
+                    finally:
+                        try:c.close()
+                        except OSError:pass
+                        try:peer.close()
+                        except OSError:pass
+                    return SimpleNamespace(pid=500,poll=lambda:None)
+                args=SimpleNamespace(
+                    kind='test',exclusive=True,
+                    command=['node','--test','--test-concurrency=2','one.test.mjs'],
+                    max_seconds=60,sample_seconds=2)
+                env_patch={k:v for k,v in os.environ.items()
+                           if k not in ('MEMVANE_MODULE_CONCURRENCY','MEMVANE_SCALE_TESTS')}
+                env_patch['MEMVANE_MODULE_CONCURRENCY']='2'
+                with patch.dict(os.environ,env_patch,clear=True), \
+                     patch.object(guard,'execution_hold',return_value=False), \
+                     patch.object(guard,'system_sample',return_value=self.SAMPLE), \
+                     patch.object(guard,'processes',side_effect=rows), \
+                     patch.object(guard.subprocess,'Popen',side_effect=fake_popen), \
+                     patch.object(guard.os,'kill',side_effect=lambda pid,sig:killed.append((pid,sig))), \
+                     patch.object(guard.time,'sleep'):
+                    code=guard.run_job(args,Path(folder))
+                state=guard.json.loads((Path(folder)/'active.json').read_text())
+                self.assertEqual(code,75)
+                self.assertEqual((state['status'],state['reason'],state['settled']),
+                                 ('stopped',expected_reason,True))
+                self.assertEqual(sorted(killed),[(500,guard.signal.SIGTERM),(501,guard.signal.SIGTERM)])
 
     def test_a_model_test_stays_one_file_at_a_time_even_when_exclusive(self):
         for form in (['--test-concurrency=3'],['--test-concurrency','2']):

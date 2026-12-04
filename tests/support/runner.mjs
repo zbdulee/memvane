@@ -9,8 +9,12 @@
 // HOME/TMPDIR, its 0700 test runtime root (MEMVANE_TEST_RUNTIME_ROOT),
 // QMD_SETUP_GUARD_FIXTURE=1, PYTHONDONTWRITEBYTECODE=1 and QMD_REAL_MODEL_TESTS
 // empty, so a failure names its module. A child killed by a signal reports it.
-// Afterwards no process named by a pid file under the HOME may still run (it is
-// killed and the module fails); the HOME is removed.
+// Afterwards no process named by a pid file under the HOME may still run (verified
+// leftovers are SIGKILLed, waited until gone, and the module fails); a descendant
+// holding stdio open after python exits or any leftover/HOME cleanup failure faults
+// the shared slot broker so the guard stops and settles the exact OwnedTree.
+// The HOME is removed only after confirmed descendants exit, and a passing result
+// row is recorded only after cleanup and explicit slot release succeed.
 //
 // A module's timeout is three times its recorded duration
 // (tests/support/durations.json, written by scripts/test_durations.py), at
@@ -22,10 +26,11 @@
 // that many Python modules concurrently within its describe block. When the
 // guard provides a shared slot broker (MEMVANE_MODULE_SLOT_SOCKET /
 // MEMVANE_MODULE_SLOT_BUDGET), every module acquires one of the budget slots
-// (<= 3) across all runner files so a long domain runner can claim idle slots
-// without exceeding the total budget; without a broker, applied file * module
-// stays <= 3. Model tests, shared focused runs, resource-reduced runs and the
-// last part (part 5) stay serial.
+// (<= 3) across all runner files and releases it only with explicit RELEASE\n
+// (acknowledged with ACK\n) after proven cleanup; unacknowledged disconnect or
+// cleanup failure faults the broker and stops the guard. Without a broker,
+// applied file * module stays <= 3. Model tests, scale runs, shared focused runs,
+// resource-reduced runs and the last part (part 5) stay serial.
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -43,8 +48,9 @@ function pidFiles(dir, found = []) {
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return found;
+  } catch (err) {
+    if (err?.code === 'ENOENT') return found;
+    throw err;
   }
   for (const entry of entries) {
     const path = join(dir, entry.name);
@@ -55,8 +61,15 @@ function pidFiles(dir, found = []) {
 }
 
 function recordedPid(path) {
+  let raw;
   try {
-    const raw = readFileSync(path, 'utf8').trim();
+    raw = readFileSync(path, 'utf8').trim();
+  } catch (err) {
+    if (err?.code === 'ENOENT') return null;
+    throw err;
+  }
+  if (!raw) return null;
+  try {
     const value = raw.startsWith('{') ? JSON.parse(raw).pid : Number(raw);
     return Number.isInteger(value) && value > 1 ? value : null;
   } catch {
@@ -64,9 +77,38 @@ function recordedPid(path) {
   }
 }
 
-function commandOf(pid) {
-  const r = spawnSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' });
-  return r.status === 0 ? r.stdout.trim() : null;
+function isPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    if (err?.code === 'ESRCH') return false;
+    if (err?.code === 'EPERM') return true;
+    throw err;
+  }
+}
+
+function inspectPid(pid) {
+  if (!isPidAlive(pid)) return null;
+  const r = spawnSync('ps', ['-p', String(pid), '-o', 'lstart=,command='], {
+    encoding: 'utf8',
+    env: { ...process.env, LC_ALL: 'C' },
+  });
+  if (r.error) throw new Error(`ps inspection failed for pid ${pid}: ${r.error.message}`);
+  if (r.status !== 0) {
+    if (!isPidAlive(pid)) return null;
+    throw new Error(`ps inspection failed for pid ${pid}: exit ${r.status}`);
+  }
+  const line = r.stdout.trim();
+  if (!line) {
+    if (!isPidAlive(pid)) return null;
+    throw new Error(`ps inspection returned empty output for live pid ${pid}`);
+  }
+  const match = line.match(/^(\S+\s+\S+\s+\S+\s+\S+\s+\S+)\s+([\s\S]+)$/);
+  if (!match) {
+    throw new Error(`ps inspection returned unparseable identity for pid ${pid}`);
+  }
+  return { start: match[1], command: match[2].trim() };
 }
 
 /** Live processes a pid file under `home` names whose command line mentions `home` (pid reuse is ignored). */
@@ -75,10 +117,37 @@ export function leftoverProcesses(home) {
   for (const file of pidFiles(home)) {
     const pid = recordedPid(file);
     if (pid === null || pid === process.pid) continue;
-    const command = commandOf(pid);
-    if (command && command.includes(home)) alive.push({ pid, file, command });
+    const info = inspectPid(pid);
+    if (info && info.command.includes(home)) {
+      alive.push({ pid, file, command: info.command, start: info.start });
+    }
   }
   return alive;
+}
+
+async function reapLeftovers(home, leftovers, { waitMs = 5000 } = {}) {
+  for (const { pid, start } of leftovers) {
+    // Refresh identity immediately before signalling so a reused PID is never touched.
+    const current = inspectPid(pid);
+    if (!current || current.start !== start || !current.command.includes(home)) continue;
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch (err) {
+      if (err?.code !== 'ESRCH') throw err;
+    }
+  }
+  const deadline = Date.now() + Math.max(0, waitMs);
+  while (true) {
+    const stillAlive = [];
+    for (const entry of leftovers) {
+      const current = inspectPid(entry.pid);
+      if (current && current.start === entry.start && current.command.includes(home)) {
+        stillAlive.push(entry);
+      }
+    }
+    if (stillAlive.length === 0 || Date.now() >= deadline) return stillAlive;
+    await new Promise((done) => setTimeout(done, 20));
+  }
 }
 
 export const MODULE_TIMEOUT_FLOOR_SECONDS = 60;
@@ -93,7 +162,11 @@ export const MODULE_SLOT_BUDGET_ENV = 'MEMVANE_MODULE_SLOT_BUDGET';
 
 const STDERR_TAIL_LIMIT = 65536;
 const TIMEOUT_KILL_GRACE_MS = 2000;
+const POST_KILL_WAIT_MS = 5000;
 const EXIT_DRAIN_GRACE_MS = 500;
+const SLOT_ACK_TIMEOUT_MS = 5000;
+const SLOT_FAULT_TIMEOUT_MS = 2000;
+const SLOT_LINE_LIMIT = 256;
 
 function parsePositiveInt(raw) {
   if (raw === undefined || raw === null) return null;
@@ -164,17 +237,30 @@ export function moduleConcurrency(env = process.env, execArgv = process.execArgv
 
 const ACTIVE_SLOTS = new Set();
 
-function releaseAllSlots() {
+function destroyActiveSlotsOnExit() {
   for (const sock of ACTIVE_SLOTS) {
     try { sock.destroy(); } catch { /* already closed */ }
   }
   ACTIVE_SLOTS.clear();
 }
 
-process.once('exit', releaseAllSlots);
+process.once('exit', destroyActiveSlotsOnExit);
 
-/** Acquire one slot from the shared module-slot broker; resolves to `{ release }`. */
-export function acquireModuleSlot(socketPath, { signal } = {}) {
+function sanitizeFaultToken(reason) {
+  const raw = String(reason || 'cleanup_failed').trim();
+  const clean = raw.replace(/[^A-Za-z0-9_.:-]/g, '_').slice(0, 80);
+  return clean || 'cleanup_failed';
+}
+
+/**
+ * Acquire one slot from the shared module-slot broker; resolves to
+ * `{ release, fault, onLost, isLost, lostError }`.
+ *
+ * Normal release sends explicit `RELEASE\n` and waits for `ACK\n`. Pre-grant
+ * abort sends `CANCEL\n` to prevent waiting-cancel vs grant races. Broker
+ * faults or disconnects after grant notify `onLost` listeners immediately.
+ */
+export function acquireModuleSlot(socketPath, { signal, ackTimeoutMs = SLOT_ACK_TIMEOUT_MS } = {}) {
   return new Promise((resolveSlot, rejectSlot) => {
     if (signal?.aborted) {
       rejectSlot(new Error('module slot acquisition aborted'));
@@ -182,55 +268,264 @@ export function acquireModuleSlot(socketPath, { signal } = {}) {
     }
     let settled = false;
     let granted = false;
+    let closingMode = null; // null | 'cancel' | 'release' | 'fault'
+    let lostErr = null;
     let buffer = '';
+    const lostListeners = new Set();
+    let ackResolve = null;
+    let ackReject = null;
+    let ackTimer = null;
+    let ackPromise = null;
+
     const socket = createConnection(socketPath);
     socket.setEncoding('utf8');
     ACTIVE_SLOTS.add(socket);
 
-    const release = () => {
-      ACTIVE_SLOTS.delete(socket);
-      if (!socket.destroyed) socket.destroy();
+    const clearAckTimer = () => {
+      if (ackTimer) {
+        clearTimeout(ackTimer);
+        ackTimer = null;
+      }
+    };
+
+    const resolveAck = () => {
+      clearAckTimer();
+      const fn = ackResolve;
+      ackResolve = null;
+      ackReject = null;
+      fn?.();
+    };
+
+    const rejectAck = (err) => {
+      clearAckTimer();
+      const fn = ackReject;
+      ackResolve = null;
+      ackReject = null;
+      fn?.(err);
+    };
+
+    const notifyLost = (err) => {
+      if (lostErr !== null) return;
+      lostErr = err;
+      for (const fn of [...lostListeners]) {
+        try { fn(err); } catch { /* listener errors must not mask slot loss */ }
+      }
+      lostListeners.clear();
+      if (closingMode === 'release') rejectAck(err);
+      else if (closingMode === 'fault') resolveAck();
     };
 
     const cleanupListeners = () => {
       if (signal) signal.removeEventListener('abort', onAbort);
     };
 
+    const sendPreGrantCancel = () => {
+      closingMode = 'cancel';
+      ACTIVE_SLOTS.delete(socket);
+      if (socket.destroyed) return;
+      const safety = setTimeout(() => {
+        if (!socket.destroyed) socket.destroy();
+      }, 1000);
+      safety.unref?.();
+      socket.once('close', () => clearTimeout(safety));
+      try {
+        socket.end('CANCEL\n');
+      } catch {
+        clearTimeout(safety);
+        socket.destroy();
+      }
+    };
+
     const onAbort = () => {
       if (settled) return;
       settled = true;
       cleanupListeners();
-      release();
+      sendPreGrantCancel();
       rejectSlot(new Error('module slot acquisition aborted'));
     };
 
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
-    socket.on('data', (chunk) => {
-      if (granted) return;
-      buffer += chunk;
-      if (buffer.includes('GRANT\n')) {
-        granted = true;
+    const release = () => {
+      if (ackPromise) return ackPromise;
+      if (lostErr !== null) return Promise.reject(lostErr);
+      if (socket.destroyed) {
+        const err = new Error('module slot socket closed before release');
+        notifyLost(err);
+        return Promise.reject(err);
+      }
+      closingMode = 'release';
+      ackPromise = new Promise((res, rej) => {
+        ackResolve = res;
+        ackReject = rej;
+        ackTimer = setTimeout(() => {
+          ACTIVE_SLOTS.delete(socket);
+          if (!socket.destroyed) socket.destroy();
+          rejectAck(new Error('module slot broker timed out acknowledging release'));
+        }, ackTimeoutMs);
+        ackTimer.unref?.();
+        try {
+          socket.end('RELEASE\n');
+        } catch (err) {
+          ACTIVE_SLOTS.delete(socket);
+          if (!socket.destroyed) socket.destroy();
+          rejectAck(err);
+        }
+      });
+      return ackPromise;
+    };
+
+    const fault = (reason = 'cleanup_failed') => {
+      if (closingMode === 'fault' && ackPromise) return ackPromise;
+      closingMode = 'fault';
+      ACTIVE_SLOTS.delete(socket);
+      if (socket.destroyed) {
+        ackPromise = Promise.resolve();
+        return ackPromise;
+      }
+      const token = sanitizeFaultToken(reason);
+      ackPromise = new Promise((res) => {
+        ackResolve = res;
+        ackReject = () => res();
+        ackTimer = setTimeout(() => {
+          if (!socket.destroyed) socket.destroy();
+          resolveAck();
+        }, SLOT_FAULT_TIMEOUT_MS);
+        ackTimer.unref?.();
+        try {
+          socket.end(`FAULT ${token}\n`);
+        } catch {
+          if (!socket.destroyed) socket.destroy();
+          resolveAck();
+        }
+      });
+      return ackPromise;
+    };
+
+    const handle = {
+      release,
+      fault,
+      isLost: () => lostErr !== null,
+      lostError: () => lostErr,
+      onLost: (fn) => {
+        if (lostErr !== null) {
+          fn(lostErr);
+          return () => {};
+        }
+        lostListeners.add(fn);
+        return () => lostListeners.delete(fn);
+      },
+    };
+
+    const handleLine = (rawLine) => {
+      const line = rawLine.replace(/\r$/, '');
+      if (!granted) {
+        if (settled) return;
+        if (line === 'GRANT') {
+          if (signal?.aborted) {
+            settled = true;
+            cleanupListeners();
+            sendPreGrantCancel();
+            rejectSlot(new Error('module slot acquisition aborted'));
+            return;
+          }
+          granted = true;
+          settled = true;
+          cleanupListeners();
+          resolveSlot(handle);
+          return;
+        }
+        if (line === 'FAULT' || line.startsWith('FAULT ')) {
+          const reason = line.slice(5).trim() || 'broker_fault';
+          settled = true;
+          cleanupListeners();
+          ACTIVE_SLOTS.delete(socket);
+          if (!socket.destroyed) socket.destroy();
+          rejectSlot(new Error(`module slot broker faulted: ${reason}`));
+          return;
+        }
         settled = true;
         cleanupListeners();
-        resolveSlot({ release });
+        ACTIVE_SLOTS.delete(socket);
+        if (!socket.destroyed) socket.destroy();
+        rejectSlot(new Error(`unexpected module slot broker response: ${line}`));
+        return;
+      }
+      if (line === 'ACK') {
+        ACTIVE_SLOTS.delete(socket);
+        if (!socket.destroyed) socket.destroy();
+        resolveAck();
+        return;
+      }
+      if (line === 'FAULT' || line.startsWith('FAULT ')) {
+        const reason = line.slice(5).trim() || 'broker_fault';
+        ACTIVE_SLOTS.delete(socket);
+        if (!socket.destroyed) socket.destroy();
+        if (closingMode === 'fault') {
+          resolveAck();
+        } else {
+          notifyLost(new Error(`module slot lost: broker faulted (${reason})`));
+        }
+      }
+    };
+
+    socket.on('data', (chunk) => {
+      buffer += chunk;
+      if (buffer.length > SLOT_LINE_LIMIT && !buffer.includes('\n')) {
+        ACTIVE_SLOTS.delete(socket);
+        if (!socket.destroyed) socket.destroy();
+        const err = new Error('module slot broker protocol error');
+        if (!settled) {
+          settled = true;
+          cleanupListeners();
+          rejectSlot(err);
+        } else {
+          notifyLost(err);
+        }
+        return;
+      }
+      let nl = buffer.indexOf('\n');
+      while (nl >= 0) {
+        const line = buffer.slice(0, nl);
+        buffer = buffer.slice(nl + 1);
+        handleLine(line);
+        nl = buffer.indexOf('\n');
       }
     });
 
     socket.once('error', (err) => {
-      if (settled) return;
-      settled = true;
-      cleanupListeners();
-      release();
-      rejectSlot(err);
+      ACTIVE_SLOTS.delete(socket);
+      if (!socket.destroyed) socket.destroy();
+      if (!settled) {
+        settled = true;
+        cleanupListeners();
+        rejectSlot(err);
+        return;
+      }
+      if (closingMode === 'fault') {
+        resolveAck();
+      } else if (granted) {
+        notifyLost(new Error(`module slot socket error: ${err.message}`));
+      }
     });
 
     socket.once('close', () => {
       ACTIVE_SLOTS.delete(socket);
-      if (settled) return;
-      settled = true;
-      cleanupListeners();
-      rejectSlot(new Error('module slot broker closed before granting a slot'));
+      if (!settled) {
+        settled = true;
+        cleanupListeners();
+        rejectSlot(new Error('module slot broker closed before granting a slot'));
+        return;
+      }
+      if (closingMode === 'fault') {
+        resolveAck();
+      } else if (closingMode === 'release') {
+        if (ackResolve || ackReject) {
+          notifyLost(new Error('module slot broker closed before acknowledging release'));
+        }
+      } else if (granted && closingMode === null) {
+        notifyLost(new Error('module slot broker disconnected while slot was held'));
+      }
     });
   });
 }
@@ -240,39 +535,140 @@ export function startModuleSlotBroker(budget, socketPath) {
   const limit = Math.max(1, Math.min(MAX_TOTAL_CONCURRENCY, Number(budget) || 1));
   const holders = new Set();
   const waiters = [];
+  const buffers = new Map();
   let peakActive = 0;
   let totalGrants = 0;
+  let faulted = false;
+  let faultReason = null;
+  let closed = false;
 
-  const grantWaiting = () => {
-    while (holders.size < limit && waiters.length > 0) {
-      const conn = waiters.shift();
-      if (conn.destroyed) continue;
-      holders.add(conn);
-      totalGrants += 1;
-      if (holders.size > peakActive) peakActive = holders.size;
-      try {
-        conn.write('GRANT\n');
-      } catch {
-        holders.delete(conn);
-        conn.destroy();
-      }
+  const drop = (conn) => {
+    holders.delete(conn);
+    const idx = waiters.indexOf(conn);
+    if (idx >= 0) waiters.splice(idx, 1);
+    buffers.delete(conn);
+  };
+
+  const sendAndClose = (conn, payload) => {
+    drop(conn);
+    if (conn.destroyed) return;
+    try {
+      conn.end(payload);
+    } catch {
+      try { conn.destroy(); } catch { /* ignore */ }
     }
   };
 
-  const server = createServer((conn) => {
-    const drop = () => {
-      holders.delete(conn);
-      const idx = waiters.indexOf(conn);
-      if (idx >= 0) waiters.splice(idx, 1);
+  const triggerFault = (reason) => {
+    if (faulted) return;
+    faulted = true;
+    faultReason = reason;
+    const payload = `FAULT ${reason}\n`;
+    for (const conn of [...holders, ...waiters]) {
+      sendAndClose(conn, payload);
+    }
+  };
+
+  const grantWaiting = () => {
+    if (faulted || closed) return;
+    while (holders.size < limit && waiters.length > 0) {
+      const conn = waiters.shift();
+      if (conn.destroyed) {
+        buffers.delete(conn);
+        continue;
+      }
+      try {
+        conn.write('GRANT\n');
+      } catch {
+        drop(conn);
+        try { conn.destroy(); } catch { /* ignore */ }
+        continue;
+      }
+      holders.add(conn);
+      totalGrants += 1;
+      if (holders.size > peakActive) peakActive = holders.size;
+    }
+  };
+
+  const handleLine = (conn, rawLine) => {
+    const line = rawLine.replace(/\r$/, '');
+    if (line === 'RELEASE' || line === 'CANCEL') {
+      if (faulted) {
+        sendAndClose(conn, `FAULT ${faultReason}\n`);
+        return;
+      }
+      sendAndClose(conn, 'ACK\n');
       grantWaiting();
-    };
-    conn.once('close', drop);
+      return;
+    }
+    if (line === 'FAULT' || line.startsWith('FAULT ')) {
+      const detail = line.slice(5).trim();
+      const reason = detail ? `slot_holder_fault:${sanitizeFaultToken(detail)}` : 'slot_holder_fault';
+      sendAndClose(conn, `FAULT ${reason}\n`);
+      triggerFault(reason);
+      return;
+    }
+    drop(conn);
+    try { conn.destroy(); } catch { /* ignore */ }
+    triggerFault('slot_protocol_error');
+  };
+
+  const server = createServer((conn) => {
+    if (faulted) {
+      try { conn.end(`FAULT ${faultReason}\n`); } catch { conn.destroy(); }
+      return;
+    }
+    conn.setEncoding('utf8');
+    buffers.set(conn, '');
+    conn.on('data', (chunk) => {
+      if (!holders.has(conn) && !waiters.includes(conn)) return;
+      const next = (buffers.get(conn) || '') + chunk;
+      if (next.length > SLOT_LINE_LIMIT && !next.includes('\n')) {
+        drop(conn);
+        try { conn.destroy(); } catch { /* ignore */ }
+        triggerFault('slot_protocol_error');
+        return;
+      }
+      const nl = next.indexOf('\n');
+      if (nl < 0) {
+        buffers.set(conn, next);
+        return;
+      }
+      buffers.set(conn, next.slice(nl + 1));
+      handleLine(conn, next.slice(0, nl));
+    });
+    conn.once('close', () => {
+      const wasHolder = holders.has(conn);
+      drop(conn);
+      if (wasHolder && !closed) {
+        triggerFault('slot_holder_lost');
+      }
+    });
     conn.once('error', () => {
       if (!conn.destroyed) conn.destroy();
     });
     waiters.push(conn);
     grantWaiting();
   });
+
+  let closePromise = null;
+  const close = () => {
+    if (closePromise) return closePromise;
+    closePromise = new Promise((done) => {
+      closed = true;
+      for (const conn of [...holders, ...waiters]) {
+        try { conn.destroy(); } catch { /* ignore */ }
+      }
+      holders.clear();
+      waiters.length = 0;
+      buffers.clear();
+      server.close(() => {
+        try { rmSync(socketPath, { force: true }); } catch { /* ignore */ }
+        done();
+      });
+    });
+    return closePromise;
+  };
 
   return new Promise((resolveBroker, rejectBroker) => {
     server.once('error', rejectBroker);
@@ -281,18 +677,15 @@ export function startModuleSlotBroker(budget, socketPath) {
       resolveBroker({
         socketPath,
         budget: limit,
-        stats: () => ({ active: holders.size, waiting: waiters.length, peakActive, totalGrants }),
-        close: () => new Promise((done) => {
-          for (const conn of [...holders, ...waiters]) {
-            try { conn.destroy(); } catch { /* ignore */ }
-          }
-          holders.clear();
-          waiters.length = 0;
-          server.close(() => {
-            try { rmSync(socketPath, { force: true }); } catch { /* ignore */ }
-            done();
-          });
+        stats: () => ({
+          active: holders.size,
+          waiting: waiters.length,
+          peakActive,
+          totalGrants,
+          faulted,
+          faultReason,
         }),
+        close,
       });
     });
   });
@@ -362,17 +755,39 @@ function record(module, status, seconds) {
   } catch { /* a result record never fails a test */ }
 }
 
-function spawnModule(file, { root, timeoutMs, env, signal }) {
+function spawnModule(file, {
+  root, timeoutMs, env, signal,
+  drainGraceMs = EXIT_DRAIN_GRACE_MS,
+  killGraceMs = TIMEOUT_KILL_GRACE_MS,
+  postKillWaitMs = POST_KILL_WAIT_MS,
+}) {
   return new Promise((resolveRun) => {
+    if (signal?.aborted) {
+      resolveRun({
+        status: null,
+        signal: null,
+        error: null,
+        stderr: '',
+        timedOut: false,
+        aborted: true,
+        stdioOpenAfterExit: false,
+        childUnreaped: false,
+        spawned: false,
+      });
+      return;
+    }
     let stderr = '';
     let timedOut = false;
     let aborted = false;
     let settled = false;
     let exited = false;
+    let stdioOpenAfterExit = false;
+    let childUnreaped = false;
     let exitStatus = null;
     let exitSignal = null;
     let timeoutTimer = null;
     let killTimer = null;
+    let postKillTimer = null;
     let drainTimer = null;
 
     const child = spawn('python3', ['-B', '-m', 'unittest', moduleName(file), '-v'], {
@@ -380,21 +795,7 @@ function spawnModule(file, { root, timeoutMs, env, signal }) {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-
-    const stopChild = () => {
-      try { child.kill('SIGTERM'); } catch { /* already gone */ }
-      if (!killTimer) {
-        killTimer = setTimeout(() => {
-          try { child.kill('SIGKILL'); } catch { /* already gone */ }
-        }, TIMEOUT_KILL_GRACE_MS);
-        killTimer.unref?.();
-      }
-    };
-
-    const onAbort = () => {
-      aborted = true;
-      stopChild();
-    };
+    const spawned = typeof child.pid === 'number' && child.pid > 0;
 
     const finish = (result) => {
       if (settled) return;
@@ -402,8 +803,46 @@ function spawnModule(file, { root, timeoutMs, env, signal }) {
       if (signal) signal.removeEventListener('abort', onAbort);
       if (timeoutTimer) clearTimeout(timeoutTimer);
       if (killTimer) clearTimeout(killTimer);
+      if (postKillTimer) clearTimeout(postKillTimer);
       if (drainTimer) clearTimeout(drainTimer);
       resolveRun(result);
+    };
+
+    const stopChild = () => {
+      if (exited) return;
+      try { child.kill('SIGTERM'); } catch { /* already gone */ }
+      if (!killTimer) {
+        killTimer = setTimeout(() => {
+          if (exited) return;
+          try { child.kill('SIGKILL'); } catch { /* already gone */ }
+          if (!postKillTimer) {
+            postKillTimer = setTimeout(() => {
+              if (settled) return;
+              childUnreaped = !exited;
+              child.stdout?.destroy();
+              child.stderr?.destroy();
+              finish({
+                status: exitStatus,
+                signal: exitSignal,
+                error: null,
+                stderr,
+                timedOut,
+                aborted,
+                stdioOpenAfterExit,
+                childUnreaped,
+                spawned,
+              });
+            }, postKillWaitMs);
+            postKillTimer.unref?.();
+          }
+        }, killGraceMs);
+        killTimer.unref?.();
+      }
+    };
+
+    const onAbort = () => {
+      aborted = true;
+      stopChild();
     };
 
     // Drain stdout so a noisy test never blocks on a full pipe buffer.
@@ -427,20 +866,51 @@ function spawnModule(file, { root, timeoutMs, env, signal }) {
     }
 
     child.once('error', (error) => {
-      finish({ status: null, signal: null, error, stderr, timedOut, aborted });
+      finish({
+        status: null,
+        signal: null,
+        error,
+        stderr,
+        timedOut,
+        aborted,
+        stdioOpenAfterExit: false,
+        childUnreaped: false,
+        spawned,
+      });
     });
 
     child.once('exit', (code, sig) => {
       exited = true;
       exitStatus = code;
       exitSignal = sig;
+      if (killTimer) {
+        clearTimeout(killTimer);
+        killTimer = null;
+      }
+      if (postKillTimer) {
+        clearTimeout(postKillTimer);
+        postKillTimer = null;
+      }
       // If a leaked descendant keeps stdio open after python3 exits, stop waiting
-      // for pipe EOF so leftoverProcesses() can detect and SIGKILL it promptly.
+      // for pipe EOF and flag stdioOpenAfterExit so runModule never passes, never
+      // removes HOME prematurely, and faults the slot broker for guard OwnedTree cleanup.
       drainTimer = setTimeout(() => {
+        if (settled) return;
+        stdioOpenAfterExit = true;
         child.stdout?.destroy();
         child.stderr?.destroy();
-        finish({ status: exitStatus, signal: exitSignal, error: null, stderr, timedOut, aborted });
-      }, EXIT_DRAIN_GRACE_MS);
+        finish({
+          status: exitStatus,
+          signal: exitSignal,
+          error: null,
+          stderr,
+          timedOut,
+          aborted,
+          stdioOpenAfterExit: true,
+          childUnreaped: false,
+          spawned,
+        });
+      }, drainGraceMs);
       drainTimer.unref?.();
     });
 
@@ -452,46 +922,193 @@ function spawnModule(file, { root, timeoutMs, env, signal }) {
         stderr,
         timedOut,
         aborted,
+        stdioOpenAfterExit,
+        childUnreaped: false,
+        spawned,
       });
     });
   });
 }
 
+function moduleFailure(label, timeoutMs, r, left, {
+  slotLostError,
+  leftoverScanError,
+  unreapedLeftovers,
+  homeCleanupError,
+  slotReleaseError,
+}) {
+  if (slotLostError) return slotLostError;
+  if (r.childUnreaped) return new assert.AssertionError({ message: `${label} child process remained unreaped after SIGKILL` });
+  if (r.stdioOpenAfterExit) {
+    return new assert.AssertionError({ message: `${label} descendant kept stdio open after python exited` });
+  }
+  if (leftoverScanError) {
+    return new assert.AssertionError({ message: `${label} leftover process check failed: ${leftoverScanError.message}` });
+  }
+  if (unreapedLeftovers.length > 0) {
+    return new assert.AssertionError({
+      message: `${label} leftover processes could not be verified stopped: ${unreapedLeftovers.map((p) => p.pid).join(', ')}`,
+    });
+  }
+  if (homeCleanupError) {
+    return new assert.AssertionError({ message: `${label} fixture HOME cleanup failed: ${homeCleanupError.message}` });
+  }
+  if (slotReleaseError) {
+    return new assert.AssertionError({ message: `${label} slot release failed: ${slotReleaseError.message}` });
+  }
+  if (r.aborted) return new assert.AssertionError({ message: `${label} aborted` });
+  if (r.timedOut || (r.error && r.error.code === 'ETIMEDOUT')) {
+    return new assert.AssertionError({
+      message: `${label} ran past its ${Math.round(timeoutMs / 1000)} s limit `
+        + '(tests/support/durations.json; scripts/test_durations.py rewrites it from a run\'s module results)',
+    });
+  }
+  if (r.error) return r.error;
+  if (r.signal !== null) return new assert.AssertionError({ message: `${label} killed by ${r.signal}` });
+  // Python 3.12+ exits 5 when a module holds no test yet (a skeleton).
+  const empty = r.status === 5 && /\nNO TESTS RAN\b/.test(r.stderr);
+  if (!(r.status === 0 || empty)) {
+    return new assert.AssertionError({ message: `${label} exited ${r.status}` });
+  }
+  if (!empty && !/\nOK\b/.test(r.stderr)) {
+    return new assert.AssertionError({ message: `${label} did not report OK` });
+  }
+  if (left.length > 0) {
+    try {
+      assert.deepEqual(left, [], 'processes left running under the fixture HOME');
+    } catch (err) {
+      return err;
+    }
+  }
+  return null;
+}
+
 /** Run one module in a fixture HOME; rejects with an assertion error naming what failed. */
-export async function runModule(file, { root = ROOT, timeoutMs, label = file, signal, slotSocketPath } = {}) {
+export async function runModule(file, {
+  root = ROOT,
+  timeoutMs,
+  label = file,
+  signal,
+  slotSocketPath,
+  drainGraceMs,
+  killGraceMs,
+  leftoverWaitMs,
+} = {}) {
   if (signal?.aborted) assert.fail(`${label} aborted before starting`);
   const slot = slotSocketPath ? await acquireModuleSlot(slotSocketPath, { signal }) : null;
+  const runController = new AbortController();
+  const onParentAbort = () => runController.abort(new Error(`${label} aborted`));
+  let slotLostError = slot?.lostError() ?? null;
+  const offLost = slot?.onLost((err) => {
+    slotLostError = err;
+    runController.abort(err);
+  });
+  if (signal) {
+    if (signal.aborted) onParentAbort();
+    else signal.addEventListener('abort', onParentAbort, { once: true });
+  }
   let fixture = null;
   let started = null;
-  let status = 'fail';
+  let slotSettled = false;
+
+  const detachListeners = () => {
+    if (signal) signal.removeEventListener('abort', onParentAbort);
+    offLost?.();
+  };
+
   try {
-    if (signal?.aborted) assert.fail(`${label} aborted before spawn`);
+    if (slotLostError) {
+      slotSettled = true;
+      throw slotLostError;
+    }
+    if (signal?.aborted) {
+      slotSettled = true;
+      if (slot) await slot.release();
+      assert.fail(`${label} aborted before spawn`);
+    }
     fixture = fixtureHome('mvd');
     started = process.hrtime.bigint();
-    const r = await spawnModule(file, { root, timeoutMs, env: fixtureEnv(fixture), signal });
+    const r = await spawnModule(file, {
+      root,
+      timeoutMs,
+      env: fixtureEnv(fixture),
+      signal: runController.signal,
+      drainGraceMs,
+      killGraceMs,
+    });
     if (r.stderr) process.stderr.write(r.stderr.slice(-12000));
-    const left = leftoverProcesses(fixture.home);
-    for (const { pid } of left) {
-      try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+
+    // Phase 1: Inspect and reap confirmed leftovers strictly before HOME removal or slot release.
+    let left = [];
+    let leftoverScanError = null;
+    let unreapedLeftovers = [];
+    try {
+      left = leftoverProcesses(fixture.home);
+      if (left.length > 0) {
+        unreapedLeftovers = await reapLeftovers(fixture.home, left, { waitMs: leftoverWaitMs });
+      }
+    } catch (err) {
+      leftoverScanError = err;
     }
-    if (r.aborted) assert.fail(`${label} aborted`);
-    if (r.timedOut || (r.error && r.error.code === 'ETIMEDOUT')) {
-      // Three times the recorded duration: a module that grew needs a new record.
-      assert.fail(`${label} ran past its ${Math.round(timeoutMs / 1000)} s limit `
-        + '(tests/support/durations.json; scripts/test_durations.py rewrites it from a run\'s module results)');
+    const processCleanupFault = r.childUnreaped ? 'child_unreaped'
+      : r.stdioOpenAfterExit ? 'descendant_stdio_open'
+      : leftoverScanError ? 'leftover_scan_failed'
+      : unreapedLeftovers.length > 0 ? 'leftover_unreaped'
+      : null;
+
+    // Phase 2: Remove fixture HOME only when no unverified/unreaped descendant remains.
+    let homeCleanupError = null;
+    if (processCleanupFault === null) {
+      try {
+        removeTemp(fixture.home);
+      } catch (err) {
+        homeCleanupError = err;
+      }
     }
-    assert.ifError(r.error);
-    assert.equal(r.signal, null, `${label} killed by ${r.signal}`);
-    // Python 3.12+ exits 5 when a module holds no test yet (a skeleton).
-    const empty = r.status === 5 && /\nNO TESTS RAN\b/.test(r.stderr);
-    assert.ok(r.status === 0 || empty, `${label} exited ${r.status}`);
-    if (!empty) assert.match(r.stderr, /\nOK\b/);
-    assert.deepEqual(left, [], 'processes left running under the fixture HOME');
-    status = 'pass';
+
+    // Phase 3: Settle shared slot lease (fault on any unverified/cleanup failure; release only when clean).
+    const cleanupFault = processCleanupFault || (homeCleanupError ? 'home_cleanup_failed' : null);
+    let slotReleaseError = null;
+    if (slot !== null) {
+      slotSettled = true;
+      if (slotLostError !== null) {
+        // Broker already faulted/disconnected; nothing to release.
+      } else if (cleanupFault !== null) {
+        await slot.fault(cleanupFault);
+      } else {
+        try {
+          await slot.release();
+        } catch (err) {
+          slotReleaseError = err;
+        }
+      }
+    }
+
+    // Phase 4 & 5: Judge outcome and record pass ONLY after cleanup and slot release succeeded.
+    const failure = moduleFailure(label, timeoutMs, r, left, {
+      slotLostError,
+      leftoverScanError,
+      unreapedLeftovers,
+      homeCleanupError,
+      slotReleaseError,
+    });
+    const status = failure === null ? 'pass' : 'fail';
+    record(file, status, Number(process.hrtime.bigint() - started) / 1e9);
+    if (failure !== null) throw failure;
+  } catch (err) {
+    if (slot !== null && !slotSettled) {
+      slotSettled = true;
+      if (slotLostError === null) {
+        if (fixture === null) {
+          try { await slot.release(); } catch { /* preserve original error */ }
+        } else {
+          await slot.fault('runner_error');
+        }
+      }
+    }
+    throw err;
   } finally {
-    if (started !== null) record(file, status, Number(process.hrtime.bigint() - started) / 1e9);
-    if (fixture !== null) removeTemp(fixture.home);
-    slot?.release();
+    detachListeners();
   }
 }
 
