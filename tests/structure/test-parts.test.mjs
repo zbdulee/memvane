@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_SECONDS, PARTS, REST_SECONDS, TIERS, assign, parsePart, partFilter, pythonModules,
-  runnerFiles, standaloneTestFiles } from '../support/parts.mjs';
+import { DEFAULT_SECONDS, PARTS, REST_SECONDS, TIERS, assign, moduleDomain, parsePart, partFilter,
+  pythonModules, runnerFiles, standaloneTestFiles } from '../support/parts.mjs';
 import { moduleName, recordedDurations, testModules } from '../support/runner.mjs';
 import { partRunConfig } from '../../scripts/test_part.mjs';
 
@@ -28,6 +28,22 @@ test('modules go longest first to parts 1..n-1 and the last part carries only th
   assert.deepEqual(parts, [['a', 'd', 'new'], ['b', 'c'], []]);
   assert.deepEqual(loads, [70 + DEFAULT_SECONDS, 70, 45]);
   assert.deepEqual(assign(['x'], {}, 1, 7), { parts: [['x']], loads: [7 + DEFAULT_SECONDS] });
+});
+
+test('assign spreads heavy modules of one domain across parts 1..n-1', () => {
+  const durations = {
+    'memvane/learning/tests/integration/test_a.py': 240,
+    'memvane/learning/tests/integration/test_b.py': 130,
+    'memvane/learning/tests/integration/test_c.py': 120,
+    'memvane/other/tests/integration/test_x.py': 180,
+    'memvane/other/tests/integration/test_y.py': 170,
+    'memvane/third/tests/integration/test_z.py': 160,
+  };
+  const { parts } = assign(Object.keys(durations), durations, 4, 450);
+  assert.deepEqual(parts[3], []);
+  const learningCounts = parts.slice(0, 3).map((part) =>
+    part.filter((mod) => moduleDomain(mod) === 'memvane/learning').length);
+  assert.deepEqual(learningCounts, [1, 1, 1], `learning modules piled up: ${JSON.stringify(parts)}`);
 });
 
 test('every Python test module of the domain runners runs in exactly one part', () => {
