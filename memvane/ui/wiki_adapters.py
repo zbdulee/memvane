@@ -403,7 +403,7 @@ def _retirement_counts(main_root, *, state_root=None):
 
 
 def _retired_cards_count(main_root, *, state_root=None):
-    """Confirmed completed retirements (durable receipts or proved legacy history); archive-only excluded."""
+    """Confirmed completed retirements (durable confirmed receipts); archive-only/unconfirmed excluded."""
     return _retirement_counts(main_root, state_root=state_root)['retiredCount']
 
 

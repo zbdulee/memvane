@@ -9,7 +9,6 @@ import re
 import sqlite3
 import stat
 import time
-from typing import Callable
 import uuid
 
 from memvane.kernel.atomic_rename import fsync_dir, rename_noreplace
@@ -19,12 +18,11 @@ from memvane.wiki.workspace import api as workspace
 RETIRE_INTENTS_KEY = 'retirement.intents.v1'
 RETIRE_RECEIPTS_KEY = 'retirement.receipts.v1'
 RETIRE_ABORTED_KEY = 'retirement.aborted.v1'
+_RETIRE_META_KEYS = (RETIRE_RECEIPTS_KEY, RETIRE_ABORTED_KEY, RETIRE_INTENTS_KEY)
 _RETIRE_TEMP_RE = re.compile(r'\.retire-[a-f0-9]{32}\.tmp\Z')
 _DIGEST_RE = re.compile(r'[a-f0-9]{64}\Z')
 _MAX_CARD_BYTES = 5_000_000
-_MAX_SIDECAR_BYTES = 65_536
 _MAX_RETIRE_SCAN = 20_000
-_MAX_EVENT_BYTES = 8 * 1024 * 1024
 
 
 def compatible_revisions(root, revisions, compile_cfg):
@@ -189,8 +187,7 @@ def read_regular_bytes(path: Path, max_bytes: int = _MAX_CARD_BYTES) -> tuple[os
     return None if len(data) > max_bytes else (info, data)
 
 
-def _read_meta_dict(store, key: str) -> dict:
-    raw = store.meta_get(key)
+def _parse_meta_dict(raw: str | None) -> dict:
     if not raw:
         return {}
     try:
@@ -200,9 +197,8 @@ def _read_meta_dict(store, key: str) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _read_meta_dict_strict(store, key: str) -> dict:
-    """Read a JSON dict from ``pipeline_meta``; raise ``ValueError`` on corrupt payload."""
-    raw = store.meta_get(key)
+def _parse_meta_dict_strict(raw: str | None, key: str) -> dict:
+    """Parse a JSON dict from ``pipeline_meta``; raise ``ValueError`` on corrupt payload."""
     if not raw:
         return {}
     parsed = json.loads(raw)
@@ -211,8 +207,12 @@ def _read_meta_dict_strict(store, key: str) -> dict:
     return parsed
 
 
-def _write_meta_dict(store, key: str, value: dict) -> None:
-    store.meta_set(key, json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')))
+def _dump_meta_dict(value: dict) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+
+
+def _read_meta_dict(store, key: str) -> dict:
+    return _parse_meta_dict(store.meta_get(key))
 
 
 def _receipt_confirmed(record) -> bool:
@@ -222,24 +222,30 @@ def _receipt_confirmed(record) -> bool:
 
 def record_archive_aborted(root: Path, digest: str, target_rel: str, reason: str) -> None:
     """Mark an archive-only/rolled-back digest so it is never counted as a completed retirement."""
+    def update(current: dict[str, str | None]) -> dict[str, str]:
+        receipts = _parse_meta_dict(current.get(RETIRE_RECEIPTS_KEY))
+        if _receipt_confirmed(receipts.get(digest)):
+            return {}
+        aborted = _parse_meta_dict(current.get(RETIRE_ABORTED_KEY))
+        aborted[digest] = {'path': target_rel, 'reason': reason, 'at': time.time_ns()}
+        return {RETIRE_ABORTED_KEY: _dump_meta_dict(aborted)}
+
     try:
         with pipeline.open_pipeline(root) as store:
-            receipts = _read_meta_dict(store, RETIRE_RECEIPTS_KEY)
-            if _receipt_confirmed(receipts.get(digest)):
-                return
-            aborted = _read_meta_dict(store, RETIRE_ABORTED_KEY)
-            aborted[digest] = {'path': target_rel, 'reason': reason, 'at': time.time_ns()}
-            _write_meta_dict(store, RETIRE_ABORTED_KEY, aborted)
+            store.meta_update_many((RETIRE_RECEIPTS_KEY, RETIRE_ABORTED_KEY), update)
     except (OSError, ValueError, sqlite3.Error):
         pass
 
 
 def _save_retire_intent(root: Path, intent: dict) -> bool:
+    def update(current: dict[str, str | None]) -> dict[str, str]:
+        intents = _parse_meta_dict(current.get(RETIRE_INTENTS_KEY))
+        intents[intent['tempName']] = intent
+        return {RETIRE_INTENTS_KEY: _dump_meta_dict(intents)}
+
     try:
         with pipeline.open_pipeline(root) as store:
-            intents = _read_meta_dict(store, RETIRE_INTENTS_KEY)
-            intents[intent['tempName']] = intent
-            _write_meta_dict(store, RETIRE_INTENTS_KEY, intents)
+            store.meta_update_many((RETIRE_INTENTS_KEY,), update)
         return True
     except (OSError, ValueError, sqlite3.Error):
         return False
@@ -247,23 +253,27 @@ def _save_retire_intent(root: Path, intent: dict) -> bool:
 
 def _commit_retire_receipt(root: Path, intent: dict, *, confirmed: bool = False) -> bool:
     """Persist an unconfirmed retirement receipt before removing the detached temp file."""
+    def update(current: dict[str, str | None]) -> dict[str, str]:
+        receipts = _parse_meta_dict(current.get(RETIRE_RECEIPTS_KEY))
+        receipts[intent['archiveDigest']] = {
+            'path': intent['targetPath'], 'cardSha': intent['cardSha'],
+            'proofHash': intent['proofHash'], 'reason': intent['reason'],
+            'retiredAt': time.time_ns(),
+            'state': 'confirmed' if confirmed else 'unconfirmed',
+        }
+        changes = {RETIRE_RECEIPTS_KEY: _dump_meta_dict(receipts)}
+        intents = _parse_meta_dict(current.get(RETIRE_INTENTS_KEY))
+        if intent['tempName'] in intents:
+            intents[intent['tempName']] = {**intent, 'state': 'committed'}
+            changes[RETIRE_INTENTS_KEY] = _dump_meta_dict(intents)
+        aborted = _parse_meta_dict(current.get(RETIRE_ABORTED_KEY))
+        if aborted.pop(intent['archiveDigest'], None) is not None:
+            changes[RETIRE_ABORTED_KEY] = _dump_meta_dict(aborted)
+        return changes
+
     try:
         with pipeline.open_pipeline(root) as store:
-            receipts = _read_meta_dict(store, RETIRE_RECEIPTS_KEY)
-            receipts[intent['archiveDigest']] = {
-                'path': intent['targetPath'], 'cardSha': intent['cardSha'],
-                'proofHash': intent['proofHash'], 'reason': intent['reason'],
-                'retiredAt': time.time_ns(),
-                'state': 'confirmed' if confirmed else 'unconfirmed',
-            }
-            _write_meta_dict(store, RETIRE_RECEIPTS_KEY, receipts)
-            intents = _read_meta_dict(store, RETIRE_INTENTS_KEY)
-            if intent['tempName'] in intents:
-                intents[intent['tempName']] = {**intent, 'state': 'committed'}
-                _write_meta_dict(store, RETIRE_INTENTS_KEY, intents)
-            aborted = _read_meta_dict(store, RETIRE_ABORTED_KEY)
-            if aborted.pop(intent['archiveDigest'], None) is not None:
-                _write_meta_dict(store, RETIRE_ABORTED_KEY, aborted)
+            store.meta_update_many(_RETIRE_META_KEYS, update)
         return True
     except (OSError, ValueError, sqlite3.Error):
         return False
@@ -272,23 +282,28 @@ def _commit_retire_receipt(root: Path, intent: dict, *, confirmed: bool = False)
 def _confirm_retire_receipt(root: Path, intent: dict) -> bool:
     """Promote an unconfirmed receipt to confirmed and clear its intent after dir fsync."""
     digest = intent['archiveDigest']
+
+    def update(current: dict[str, str | None]) -> dict[str, str]:
+        receipts = _parse_meta_dict(current.get(RETIRE_RECEIPTS_KEY))
+        existing = receipts.get(digest)
+        base = existing if isinstance(existing, dict) else {
+            'path': intent['targetPath'], 'cardSha': intent['cardSha'],
+            'proofHash': intent['proofHash'], 'reason': intent['reason'],
+            'retiredAt': time.time_ns(),
+        }
+        receipts[digest] = {**base, 'state': 'confirmed', 'confirmedAt': time.time_ns()}
+        changes = {RETIRE_RECEIPTS_KEY: _dump_meta_dict(receipts)}
+        intents = _parse_meta_dict(current.get(RETIRE_INTENTS_KEY))
+        if intents.pop(intent['tempName'], None) is not None:
+            changes[RETIRE_INTENTS_KEY] = _dump_meta_dict(intents)
+        aborted = _parse_meta_dict(current.get(RETIRE_ABORTED_KEY))
+        if aborted.pop(digest, None) is not None:
+            changes[RETIRE_ABORTED_KEY] = _dump_meta_dict(aborted)
+        return changes
+
     try:
         with pipeline.open_pipeline(root) as store:
-            receipts = _read_meta_dict(store, RETIRE_RECEIPTS_KEY)
-            existing = receipts.get(digest)
-            base = existing if isinstance(existing, dict) else {
-                'path': intent['targetPath'], 'cardSha': intent['cardSha'],
-                'proofHash': intent['proofHash'], 'reason': intent['reason'],
-                'retiredAt': time.time_ns(),
-            }
-            receipts[digest] = {**base, 'state': 'confirmed', 'confirmedAt': time.time_ns()}
-            _write_meta_dict(store, RETIRE_RECEIPTS_KEY, receipts)
-            intents = _read_meta_dict(store, RETIRE_INTENTS_KEY)
-            if intents.pop(intent['tempName'], None) is not None:
-                _write_meta_dict(store, RETIRE_INTENTS_KEY, intents)
-            aborted = _read_meta_dict(store, RETIRE_ABORTED_KEY)
-            if aborted.pop(digest, None) is not None:
-                _write_meta_dict(store, RETIRE_ABORTED_KEY, aborted)
+            store.meta_update_many(_RETIRE_META_KEYS, update)
         return True
     except (OSError, ValueError, sqlite3.Error):
         return False
@@ -297,28 +312,61 @@ def _confirm_retire_receipt(root: Path, intent: dict) -> bool:
 def _abort_unconfirmed_receipt(root: Path, intent: dict, reason: str) -> None:
     """Drop an unconfirmed receipt when recovery sees the active card still intact."""
     digest = intent['archiveDigest']
+
+    def update(current: dict[str, str | None]) -> dict[str, str]:
+        changes: dict[str, str] = {}
+        receipts = _parse_meta_dict(current.get(RETIRE_RECEIPTS_KEY))
+        if digest in receipts and not _receipt_confirmed(receipts[digest]):
+            receipts.pop(digest, None)
+            changes[RETIRE_RECEIPTS_KEY] = _dump_meta_dict(receipts)
+        aborted = _parse_meta_dict(current.get(RETIRE_ABORTED_KEY))
+        aborted[digest] = {'path': intent['targetPath'], 'reason': reason, 'at': time.time_ns()}
+        changes[RETIRE_ABORTED_KEY] = _dump_meta_dict(aborted)
+        intents = _parse_meta_dict(current.get(RETIRE_INTENTS_KEY))
+        if intents.pop(intent['tempName'], None) is not None:
+            changes[RETIRE_INTENTS_KEY] = _dump_meta_dict(intents)
+        return changes
+
     try:
         with pipeline.open_pipeline(root) as store:
-            receipts = _read_meta_dict(store, RETIRE_RECEIPTS_KEY)
-            if digest in receipts and not _receipt_confirmed(receipts[digest]):
-                receipts.pop(digest, None)
-                _write_meta_dict(store, RETIRE_RECEIPTS_KEY, receipts)
-            aborted = _read_meta_dict(store, RETIRE_ABORTED_KEY)
-            aborted[digest] = {'path': intent['targetPath'], 'reason': reason, 'at': time.time_ns()}
-            _write_meta_dict(store, RETIRE_ABORTED_KEY, aborted)
-            intents = _read_meta_dict(store, RETIRE_INTENTS_KEY)
-            if intents.pop(intent['tempName'], None) is not None:
-                _write_meta_dict(store, RETIRE_INTENTS_KEY, intents)
+            store.meta_update_many(_RETIRE_META_KEYS, update)
+    except (OSError, ValueError, sqlite3.Error):
+        pass
+
+
+def _clear_intent_and_record_aborted(root: Path, temp_name: str, digest: str,
+                                     target_rel: str, reason: str) -> None:
+    """Atomically clear a detached intent and record its digest as aborted."""
+    def update(current: dict[str, str | None]) -> dict[str, str]:
+        changes: dict[str, str] = {}
+        intents = _parse_meta_dict(current.get(RETIRE_INTENTS_KEY))
+        if temp_name and intents.pop(temp_name, None) is not None:
+            changes[RETIRE_INTENTS_KEY] = _dump_meta_dict(intents)
+        if digest:
+            receipts = _parse_meta_dict(current.get(RETIRE_RECEIPTS_KEY))
+            if not _receipt_confirmed(receipts.get(digest)):
+                aborted = _parse_meta_dict(current.get(RETIRE_ABORTED_KEY))
+                aborted[digest] = {'path': target_rel, 'reason': reason, 'at': time.time_ns()}
+                changes[RETIRE_ABORTED_KEY] = _dump_meta_dict(aborted)
+        return changes
+
+    try:
+        with pipeline.open_pipeline(root) as store:
+            store.meta_update_many(_RETIRE_META_KEYS, update)
     except (OSError, ValueError, sqlite3.Error):
         pass
 
 
 def _clear_retire_intent(root: Path, temp_name: str) -> None:
+    def update(current: dict[str, str | None]) -> dict[str, str]:
+        intents = _parse_meta_dict(current.get(RETIRE_INTENTS_KEY))
+        if intents.pop(temp_name, None) is not None:
+            return {RETIRE_INTENTS_KEY: _dump_meta_dict(intents)}
+        return {}
+
     try:
         with pipeline.open_pipeline(root) as store:
-            intents = _read_meta_dict(store, RETIRE_INTENTS_KEY)
-            if intents.pop(temp_name, None) is not None:
-                _write_meta_dict(store, RETIRE_INTENTS_KEY, intents)
+            store.meta_update_many((RETIRE_INTENTS_KEY,), update)
     except (OSError, ValueError, sqlite3.Error):
         pass
 
@@ -353,8 +401,7 @@ def _rollback_temp(live: Path, temp: Path) -> None:
 def _abort_detached(root: Path, card: Path, temp: Path, temp_name: str,
                     digest: str, target: str, reason: str) -> str:
     _rollback_temp(card, temp)
-    _clear_retire_intent(root, temp_name)
-    record_archive_aborted(root, digest, target, reason)
+    _clear_intent_and_record_aborted(root, temp_name, digest, target, reason)
     return reason
 
 
@@ -415,12 +462,10 @@ def retire_detach_and_commit(root: Path, card: Path, data: bytes, inode: int, *,
     try:
         dir_synced = _move_retire(card, temp)
     except FileNotFoundError:
-        _clear_retire_intent(root, temp_name)
-        record_archive_aborted(root, digest, target, 'gone')
+        _clear_intent_and_record_aborted(root, temp_name, digest, target, 'gone')
         return 'gone'
     except OSError:
-        _clear_retire_intent(root, temp_name)
-        record_archive_aborted(root, digest, target, 'detach_failed')
+        _clear_intent_and_record_aborted(root, temp_name, digest, target, 'detach_failed')
         return 'blocked'
     if not _matches_detached(temp, inode, data):
         _abort_detached(root, card, temp, temp_name, digest, target, 'card_changed')
@@ -495,9 +540,9 @@ def _recover_one_retirement(root: Path, wiki_root: Path, intent: dict, receipts:
     committed = intent.get('state') == 'committed' or digest in receipts
     if not committed:
         _rollback_temp(live, temp)
-        if isinstance(digest, str) and digest:
-            record_archive_aborted(root, digest, intent['targetPath'], 'recovered_rollback')
-        _clear_retire_intent(root, temp_name)
+        clean_digest = digest if isinstance(digest, str) else ''
+        _clear_intent_and_record_aborted(
+            root, temp_name, clean_digest, intent['targetPath'], 'recovered_rollback')
         return 0
     return _recover_committed_retirement(root, wiki_root, live, temp, intent, log)
 
@@ -520,8 +565,9 @@ def recover_retirements(root: Path, wiki_root: Path, selected, log) -> int:
         with workspace.card_write_lock(root), workspace.mutation_lock(root):
             workspace.recheck(selected)
             with pipeline.open_pipeline(root, readonly=True) as store:
-                intents = _read_meta_dict(store, RETIRE_INTENTS_KEY)
-                receipts = _read_meta_dict(store, RETIRE_RECEIPTS_KEY)
+                rows = store.meta_get_many((RETIRE_INTENTS_KEY, RETIRE_RECEIPTS_KEY))
+                intents = _parse_meta_dict(rows.get(RETIRE_INTENTS_KEY))
+                receipts = _parse_meta_dict(rows.get(RETIRE_RECEIPTS_KEY))
             for intent in list(intents.values()):
                 if isinstance(intent, dict):
                     try:
@@ -582,71 +628,6 @@ def _active_card_state(main_root: Path, target_rel: str) -> tuple[str, bytes | N
         os.close(parent_fd)
 
 
-def _retired_log_lines(raw: bytes, found: set[str]) -> None:
-    for line in raw.splitlines():
-        if b'"retired"' not in line or b'"wiki"' not in line:
-            continue
-        try:
-            row = json.loads(line.decode('utf-8'))
-        except (UnicodeDecodeError, ValueError):
-            continue
-        if (isinstance(row, dict) and row.get('event') == 'wiki'
-                and row.get('outcome') == 'retired' and isinstance(row.get('path'), str)):
-            found.add(row['path'])
-
-
-def _retired_log_paths(state_root: Path | None) -> set[str]:
-    """Wiki-relative card paths with a recorded ``wiki`` ``retired`` event in ``state_root``."""
-    if state_root is None:
-        return set()
-    found: set[str] = set()
-    budget = _MAX_EVENT_BYTES
-    for name in ('events.jsonl', 'events.jsonl.1', 'events.jsonl.2'):
-        if budget <= 0:
-            break
-        try:
-            loaded = read_regular_bytes(Path(state_root) / name, max_bytes=budget)
-        except OSError:
-            continue
-        if loaded is not None:
-            budget -= len(loaded[1])
-            _retired_log_lines(loaded[1], found)
-    return found
-
-
-def _legacy_archive_proved(main_root: Path, md_path: Path, digest: str,
-                           retired_log: Callable[[], set[str]]) -> bool:
-    """True when a pre-receipt ``retired-wiki/<digest>.{md,json}`` pair proves completed retirement."""
-    if not _DIGEST_RE.fullmatch(digest):
-        return False
-    sidecar = md_path.with_suffix('.json')
-    try:
-        meta_loaded = read_regular_bytes(sidecar, max_bytes=_MAX_SIDECAR_BYTES)
-        md_loaded = read_regular_bytes(md_path, max_bytes=_MAX_CARD_BYTES)
-    except OSError:
-        return False
-    if meta_loaded is None or md_loaded is None:
-        return False
-    try:
-        meta = json.loads(meta_loaded[1].decode('utf-8'))
-        text = md_loaded[1].decode('utf-8')
-    except (UnicodeDecodeError, ValueError):
-        return False
-    if not (isinstance(meta, dict) and isinstance(meta.get('path'), str)
-            and isinstance(meta.get('proofHash'), str)):
-        return False
-    expected = hashlib.sha256((meta['path'] + '\0' + meta['proofHash'] + '\0' + text).encode()).hexdigest()
-    if expected != digest:
-        return False
-    state, active_bytes = _active_card_state(main_root, meta['path'])
-    if state == 'absent':
-        return True
-    if state == 'present' and active_bytes != md_loaded[1]:
-        wiki_rel = meta['path'].removeprefix('.memvane/wiki/')
-        return wiki_rel in retired_log()
-    return False
-
-
 def _scan_retired_markdown(main_root: Path) -> list[tuple[str, Path]]:
     """Collect regular non-symlink ``.md`` files under ``.memvane/compile/retired-wiki``."""
     fd, _ = _open_dir_nofollow(main_root, ('.memvane', 'compile', 'retired-wiki'))
@@ -677,20 +658,21 @@ def _scan_retired_markdown(main_root: Path) -> list[tuple[str, Path]]:
 
 
 def _load_retirement_ledger(root: Path) -> tuple[bool, dict, dict, dict]:
-    """Return ``(trusted, receipts, aborted, intents)`` for read-only retirement counting.
+    """Read all three retirement metadata keys in one SQLite snapshot.
 
-    ``trusted`` is True only when the ledger opened and every retirement metadata key parsed
-    cleanly, OR when the ledger file is genuinely absent (pre-ledger legacy project). Any
-    open/schema/SQLite/permission/JSON failure returns ``trusted=False`` so unconfirmed
-    archive copies are never promoted to confirmed retirements via legacy fallback.
+    Returns ``(trusted, receipts, aborted, intents)``. ``trusted`` is True only when
+    the ledger opened and every retirement metadata key parsed cleanly, or when the
+    ledger file is absent. Any open/schema/SQLite/permission/JSON failure returns
+    ``trusted=False`` with empty dicts so counts stay strictly conservative.
     """
     try:
         with pipeline.open_pipeline(root, readonly=True) as store:
+            rows = store.meta_get_many(_RETIRE_META_KEYS)
             return (
                 True,
-                _read_meta_dict_strict(store, RETIRE_RECEIPTS_KEY),
-                _read_meta_dict_strict(store, RETIRE_ABORTED_KEY),
-                _read_meta_dict_strict(store, RETIRE_INTENTS_KEY),
+                _parse_meta_dict_strict(rows.get(RETIRE_RECEIPTS_KEY), RETIRE_RECEIPTS_KEY),
+                _parse_meta_dict_strict(rows.get(RETIRE_ABORTED_KEY), RETIRE_ABORTED_KEY),
+                _parse_meta_dict_strict(rows.get(RETIRE_INTENTS_KEY), RETIRE_INTENTS_KEY),
             )
     except FileNotFoundError:
         return True, {}, {}, {}
@@ -699,30 +681,33 @@ def _load_retirement_ledger(root: Path) -> tuple[bool, dict, dict, dict]:
 
 
 def retirement_counts(main_root: Path | str, *, state_root: Path | str | None = None) -> dict:
-    """Read-only confirmed retirement vs unconfirmed archive-copy counts."""
+    """Read-only confirmed retirement vs unconfirmed archive-copy counts.
+
+    Only explicit confirmed receipts in ``retirement.receipts.v1`` (not shadowed by
+    pending detach intents or aborted records in the same ledger snapshot) count as
+    completed retirements (``retiredCount``). Archive files under ``retired-wiki/``
+    without a confirmed receipt—including in-flight/unconfirmed/aborted copies and
+    pre-receipt legacy archives—remain preserved and are counted as
+    ``retiredUnconfirmedCount``; active-card absence alone never promotes an archive
+    copy to completed.
+    """
+    _ = state_root  # Preserved for caller API compatibility.
     if not main_root:
         return {'retiredCount': 0, 'retiredArchiveCount': 0, 'retiredUnconfirmedCount': 0}
     root = Path(main_root)
-    ledger_trusted, receipts, aborted, intents = _load_retirement_ledger(root)
     archived = _scan_retired_markdown(root)
-    confirmed = {key for key, record in receipts.items() if _receipt_confirmed(record)}
-    unconfirmed_receipts = set(receipts.keys()) - confirmed
+    ledger_trusted, receipts, aborted, intents = _load_retirement_ledger(root)
     pending_intents = {
         record['archiveDigest'] for record in intents.values()
         if isinstance(record, dict) and isinstance(record.get('archiveDigest'), str)
     }
-    log_cache: list[set[str] | None] = [None]
-
-    def retired_log() -> set[str]:
-        if log_cache[0] is None:
-            log_cache[0] = _retired_log_paths(Path(state_root) if state_root else None)
-        return log_cache[0]
-
-    if ledger_trusted:
-        blocked = confirmed | unconfirmed_receipts | pending_intents | set(aborted.keys())
-        for key, md_path in archived:
-            if key not in blocked and _legacy_archive_proved(root, md_path, key, retired_log):
-                confirmed.add(key)
+    confirmed = (
+        {
+            key for key, record in receipts.items()
+            if _receipt_confirmed(record) and key not in pending_intents and key not in aborted
+        }
+        if ledger_trusted else set()
+    )
     unconfirmed = sum(1 for key, _ in archived if key not in confirmed)
     return {
         'retiredCount': len(confirmed),

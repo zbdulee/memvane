@@ -387,7 +387,7 @@ class WikiApiTests(FixtureCase):
         active_text = active_card.read_text(encoding='utf-8')
         self.assertTrue(wiki_card.archive_card(root, active_card, active_text, 'archive-only-race'))
 
-        # 3. Legacy v1.1.12 completed retirement (valid hash pair, active card absent, no receipt).
+        # 3. Receiptless legacy v1.1.12 archive copy (active card absent, no receipt) stays preserved as unconfirmed.
         legacy_dir = root / '.memvane/compile/retired-wiki'
         legacy_rel = '.memvane/wiki/concepts/legacy-retired.md'
         legacy_body = '# legacy retired card\n'
@@ -400,12 +400,12 @@ class WikiApiTests(FixtureCase):
         before = tree_digest(root / '.memvane')
         view = self.list()
         self.assertEqual(tree_digest(root / '.memvane'), before)
-        self.assertEqual(view['retiredCount'], 2)
+        self.assertEqual(view['retiredCount'], 1)
         self.assertEqual(view['retiredArchiveCount'], 3)
-        self.assertEqual(view['retiredUnconfirmedCount'], 1)
-        self.assertEqual(view['pipelineStatus']['retiredCount'], 2)
+        self.assertEqual(view['retiredUnconfirmedCount'], 2)
+        self.assertEqual(view['pipelineStatus']['retiredCount'], 1)
         self.assertEqual(view['pipelineStatus']['retiredArchiveCount'], 3)
-        self.assertEqual(view['pipelineStatus']['retiredUnconfirmedCount'], 1)
+        self.assertEqual(view['pipelineStatus']['retiredUnconfirmedCount'], 2)
 
     def test_wiki_list_and_detail_report_publish_held_distinct_from_mismatch(self):
         import contextlib
@@ -539,7 +539,7 @@ class WikiApiTests(FixtureCase):
         self.assertEqual((after['pipelineStatus']['retiredCount'],
                           after['pipelineStatus']['retiredUnconfirmedCount']), (1, 0))
 
-        # Legacy archive pair with a readable ledger (key absent) still counts as retired alongside confirmed receipts.
+        # Receiptless legacy archive pair (active card absent, no receipt) stays preserved as unconfirmed.
         legacy_note = self.project.write_note('retire-legacy.md', 'legacy source\n')
         legacy_revs = ''.join('  - ' + line + '\n'
                               for line in wiki_card.dump_source_revisions([self.project.revision(legacy_note)]))
@@ -552,4 +552,38 @@ class WikiApiTests(FixtureCase):
         legacy_card.unlink()
         with_legacy = self.list()
         self.assertEqual((with_legacy['retiredCount'], with_legacy['retiredArchiveCount'],
-                          with_legacy['retiredUnconfirmedCount']), (2, 2, 0))
+                          with_legacy['retiredUnconfirmedCount']), (1, 2, 1))
+
+        # Interleaved wiki_list during an in-flight detach (live card absent, then rolled back) never overcounts.
+        race_note = self.project.write_note('retire-race.md', 'race source\n')
+        race_revs = ''.join('  - ' + line + '\n'
+                            for line in wiki_card.dump_source_revisions([self.project.revision(race_note)]))
+        race_text = (
+            '---\ntitle: "Retire Race"\nstatus: generated\ncreatedBy: qmd-auto-context\n'
+            'triggers:\n  - post_tool_source\nsourceRevisions:\n' + race_revs + '---\n' + AUTO
+        )
+        race_card = self.project.publish_card_text('concepts/retire-race.md', race_text)
+        self.project.commit('add retire-race')
+        race_note.unlink()
+        self.project.commit('delete retire-race')
+        in_flight = []
+
+        def check_list_mid_detach(stage):
+            if stage == 'post_detach':
+                self.assertFalse(race_card.exists())
+                snap = self.list()
+                in_flight.append((snap['retiredCount'], snap['retiredArchiveCount'], snap['retiredUnconfirmedCount']))
+                return 'source_reappeared'
+            return None
+
+        rb_out = lifecycle.retire_card(
+            root, wiki, bound, race_card, race_card.read_text(encoding='utf-8'),
+            'lifecycle:unverifiable_card', strict_ownership=True,
+            verify_before_detach=check_list_mid_detach,
+        )
+        self.assertEqual(rb_out, 'source_reappeared')
+        self.assertTrue(race_card.exists())
+        self.assertEqual(in_flight, [(1, 3, 2)])
+        after_rb = self.list()
+        self.assertEqual((after_rb['retiredCount'], after_rb['retiredArchiveCount'],
+                          after_rb['retiredUnconfirmedCount']), (1, 3, 2))

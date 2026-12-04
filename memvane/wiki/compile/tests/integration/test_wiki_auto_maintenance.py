@@ -609,7 +609,8 @@ class AutoWikiMaintenanceTests(FixtureCase):
         self.assertEqual(wiki_adapters._retired_cards_count(str(self.root)), 0)
         counts = wiki_adapters._retirement_counts(str(self.root))
         self.assertEqual(counts, {'retiredCount': 0, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 1})
-        # A hash-verified legacy archive pair whose active card is gone IS counted as retiredCount.
+        # A hash-verified legacy archive pair without a confirmed receipt stays in retiredUnconfirmedCount
+        # (active-card absence alone never promotes an archive copy to retiredCount).
         rel = '.memvane/wiki/concepts/legacy-gone.md'
         body = '# legacy retired\n'
         proof = 'legacy-proof'
@@ -617,6 +618,16 @@ class AutoWikiMaintenanceTests(FixtureCase):
         (retired / f'{digest}.md').write_text(body, encoding='utf-8')
         (retired / f'{digest}.json').write_text(
             json.dumps({'path': rel, 'proofHash': proof}, sort_keys=True), encoding='utf-8')
+        self.assertEqual(wiki_adapters._retired_cards_count(str(self.root)), 0)
+        counts_unconfirmed = wiki_adapters._retirement_counts(str(self.root))
+        self.assertEqual(counts_unconfirmed, {'retiredCount': 0, 'retiredArchiveCount': 2, 'retiredUnconfirmedCount': 2})
+        # Once a confirmed completion receipt exists in the ledger, it counts as retiredCount=1.
+        from memvane.wiki.lifecycle import prune_unlink
+        self.assertTrue(prune_unlink._confirm_retire_receipt(self.root, {
+            'targetPath': rel, 'tempName': '.retire-' + 'a' * 32 + '.tmp',
+            'cardSha': hashlib.sha256(body.encode()).hexdigest(), 'archiveDigest': digest,
+            'proofHash': proof, 'reason': 'source_deleted',
+        }))
         self.assertEqual(wiki_adapters._retired_cards_count(str(self.root)), 1)
         counts_after = wiki_adapters._retirement_counts(str(self.root))
         self.assertEqual(counts_after, {'retiredCount': 1, 'retiredArchiveCount': 2, 'retiredUnconfirmedCount': 1})

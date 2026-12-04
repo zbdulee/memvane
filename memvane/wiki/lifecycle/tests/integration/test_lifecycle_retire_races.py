@@ -289,11 +289,11 @@ class LifecycleRetireRaces(FixtureCase):
         self.assertFalse(committed_card.exists())
         self.assertFalse(cm_temp.exists())
 
-        # Counts: 2 capped + 1 committed recovery + 1 legacy proved = 4 retiredCount;
-        # 1 archive-only + 1 prepared rollback + 1 orphan = 3 unconfirmed archive copies.
+        # Counts: 2 capped + 1 committed recovery = 3 confirmed retiredCount;
+        # 1 archive-only + 1 prepared rollback + 1 receiptless legacy archive + 1 orphan = 4 unconfirmed copies.
         counts = prune_unlink.retirement_counts(root)
-        self.assertEqual(counts['retiredCount'], 4)
-        self.assertEqual(counts['retiredUnconfirmedCount'], 3)
+        self.assertEqual(counts['retiredCount'], 3)
+        self.assertEqual(counts['retiredUnconfirmedCount'], 4)
         self.assertEqual(counts['retiredArchiveCount'], 7)
 
     def test_unconfirmed_directory_fsync_counts_as_unconfirmed_until_recovered(self):
@@ -406,21 +406,155 @@ class LifecycleRetireRaces(FixtureCase):
         card_prep.rename(prep_temp)
         self.assertEqual(prune_unlink.retirement_counts(root_prep), expected_unconfirmed)
 
-        # Legitimate legacy fallback: pre-ledger absent DB AND readable ledger without the key both count as retired.
+        # Receiptless legacy archive (active card absent) stays preserved in retired-wiki/ as unconfirmed
+        # whether the ledger is readable, busy/unreadable, or absent; only confirmed receipts count as retired.
         _, root_leg, _wiki_leg, (card_leg, _, _), _ = self._prepare_unverifiable('legacy-absent-ledger')
         leg_text = card_leg.read_text(encoding='utf-8')
+        leg_rel = card_leg.relative_to(root_leg).as_posix()
         self.assertTrue(wiki_card.archive_card(root_leg, card_leg, leg_text, 'legacy-proof'))
+        leg_digest = prune_unlink.archive_digest(root_leg, card_leg, leg_text, 'legacy-proof')
         card_leg.unlink()
-        # With readable ledger that has no entry for this archive digest -> legacy fallback counts 1.
-        self.assertEqual(prune_unlink.retirement_counts(root_leg),
-                         {'retiredCount': 1, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 0})
-        # Same archive when ledger open fails -> conservative unconfirmed (0 retired, 1 unconfirmed).
+        # Even with a retired line in state_root/events.jsonl and active card absent, no confirmed receipt -> unconfirmed.
+        state_root = self.tmp / 'legacy-state-root'
+        state_root.mkdir(parents=True, exist_ok=True)
+        (state_root / 'events.jsonl').write_text(
+            json.dumps({'event': 'wiki', 'outcome': 'retired', 'path': leg_rel.removeprefix('.memvane/wiki/')}) + '\n',
+            encoding='utf-8',
+        )
+        self.assertEqual(prune_unlink.retirement_counts(root_leg, state_root=state_root), expected_unconfirmed)
         with mock.patch.object(prune_unlink.pipeline, 'open_pipeline',
                                side_effect=sqlite3.OperationalError('db busy')):
-            self.assertEqual(prune_unlink.retirement_counts(root_leg), expected_unconfirmed)
-        # Truly absent ledger (pre-ledger release) -> legacy fallback counts 1.
+            self.assertEqual(prune_unlink.retirement_counts(root_leg, state_root=state_root), expected_unconfirmed)
+        # Pre-state confirmed receipt (dict without explicit state key) IS counted as confirmed.
+        with pipeline.open_pipeline(root_leg) as store:
+            store.meta_set(prune_unlink.RETIRE_RECEIPTS_KEY, json.dumps({
+                leg_digest: {'path': leg_rel, 'proofHash': 'legacy-proof', 'retiredAt': 1},
+            }))
+        self.assertEqual(prune_unlink.retirement_counts(root_leg, state_root=state_root),
+                         {'retiredCount': 1, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 0})
+        # Truly absent ledger (pre-ledger release) has no confirmed receipt -> archive preserved as unconfirmed.
         for suffix in ('', '-wal', '-shm'):
             p = Path(str(pipeline.pipeline_db_path(root_leg)) + suffix)
             p.unlink(missing_ok=True)
-        self.assertEqual(prune_unlink.retirement_counts(root_leg),
+        self.assertEqual(prune_unlink.retirement_counts(root_leg, state_root=state_root), expected_unconfirmed)
+
+    def test_retirement_counts_never_overcounts_when_interleaved_with_real_retire_card_and_recovery(self):
+        # 1. Interleave real retire_card (dir fsync fails -> retired_unconfirmed) between scan and ledger read.
+        _, root_u, wiki_u, (card_u, _, _), _ = self._prepare_unverifiable('interleave-unconfirmed')
+        bound_u = workspace.selected(root_u)
+        real_scan = prune_unlink._scan_retired_markdown
+
+        def scan_then_retire_unconfirmed(main_root):
+            before_scan = real_scan(main_root)
+            with mock.patch.object(prune_unlink, 'fsync_dir', side_effect=OSError('dir fsync failed')):
+                outcome = wiki_source_retire.retire_card(
+                    root_u, wiki_u, bound_u, card_u, card_u.read_text(encoding='utf-8'),
+                    'lifecycle:unverifiable_card', strict_ownership=True,
+                )
+            self.assertEqual(outcome, 'retired_unconfirmed')
+            self.assertFalse(card_u.exists())
+            return before_scan
+
+        with mock.patch.object(prune_unlink, '_scan_retired_markdown', side_effect=scan_then_retire_unconfirmed):
+            counts_after_scan = prune_unlink.retirement_counts(root_u)
+        self.assertEqual(counts_after_scan, {'retiredCount': 0, 'retiredArchiveCount': 0, 'retiredUnconfirmedCount': 0})
+        self.assertEqual(prune_unlink.retirement_counts(root_u),
+                         {'retiredCount': 0, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 1})
+
+        # Recovery interleaved: count stays 0 right before _confirm_retire_receipt commits, becomes 1 after.
+        observed_before_confirm = []
+        real_confirm = prune_unlink._confirm_retire_receipt
+
+        def observe_before_confirm(r, intent):
+            observed_before_confirm.append(prune_unlink.retirement_counts(r))
+            return real_confirm(r, intent)
+
+        with mock.patch.object(prune_unlink, '_confirm_retire_receipt', side_effect=observe_before_confirm):
+            self.assertEqual(prune_unlink.recover_retirements(root_u, wiki_u, bound_u, lambda _msg: None), 1)
+        self.assertEqual(observed_before_confirm,
+                         [{'retiredCount': 0, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 1}])
+        self.assertEqual(prune_unlink.retirement_counts(root_u),
+                         {'retiredCount': 1, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 0})
+
+        # 2. Interleave during real retire_card that detaches (live card absent!) then rolls back in post_detach.
+        _, root_rb, wiki_rb, (card_rb, _, _), _ = self._prepare_unverifiable('interleave-rollback')
+        bound_rb = workspace.selected(root_rb)
+        observed_rb = []
+        real_archive = wiki_source_retire.archive_card
+
+        def archive_then_observe(*args, **kwargs):
+            ok = real_archive(*args, **kwargs)
+            self.assertTrue(ok)
+            # Archive exists on disk before _save_retire_intent runs; must not count as retired.
+            observed_rb.append(('post_archive', prune_unlink.retirement_counts(root_rb)))
+            return ok
+
+        def rollback_with_observation(stage):
+            if stage == 'post_detach':
+                # Live card is currently detached to .retire-*.tmp (absent at live path!).
+                self.assertFalse(card_rb.exists())
+                observed_rb.append(('post_detach', prune_unlink.retirement_counts(root_rb)))
+                return 'source_reappeared'
+            return None
+
+        with mock.patch.object(wiki_source_retire, 'archive_card', side_effect=archive_then_observe):
+            rb_outcome = wiki_source_retire.retire_card(
+                root_rb, wiki_rb, bound_rb, card_rb, card_rb.read_text(encoding='utf-8'),
+                'lifecycle:unverifiable_card', strict_ownership=True,
+                verify_before_detach=rollback_with_observation,
+            )
+        self.assertEqual(rb_outcome, 'source_reappeared')
+        self.assertTrue(card_rb.exists())
+        expected_unconfirmed = {'retiredCount': 0, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 1}
+        self.assertEqual(observed_rb, [('post_archive', expected_unconfirmed), ('post_detach', expected_unconfirmed)])
+        self.assertEqual(prune_unlink.retirement_counts(root_rb), expected_unconfirmed)
+
+        # 3. Interleave during real normal retire_card: 0 until _confirm_retire_receipt commits, 1 only after.
+        _, root_ok, wiki_ok, (card_ok, _, _), _ = self._prepare_unverifiable('interleave-normal')
+        bound_ok = workspace.selected(root_ok)
+        observed_ok = []
+
+        def ok_stage_observer(stage):
+            if stage == 'post_detach':
+                self.assertFalse(card_ok.exists())
+                observed_ok.append(('post_detach', prune_unlink.retirement_counts(root_ok)))
+            return None
+
+        def confirm_observer(r, intent):
+            observed_ok.append(('pre_confirm', prune_unlink.retirement_counts(r)))
+            ok = real_confirm(r, intent)
+            observed_ok.append(('post_confirm', prune_unlink.retirement_counts(r)))
+            return ok
+
+        with mock.patch.object(prune_unlink, '_confirm_retire_receipt', side_effect=confirm_observer):
+            ok_outcome = wiki_source_retire.retire_card(
+                root_ok, wiki_ok, bound_ok, card_ok, card_ok.read_text(encoding='utf-8'),
+                'lifecycle:unverifiable_card', strict_ownership=True,
+                verify_before_detach=ok_stage_observer,
+            )
+        self.assertEqual(ok_outcome, 'retired')
+        self.assertEqual(observed_ok, [
+            ('post_detach', expected_unconfirmed),
+            ('pre_confirm', expected_unconfirmed),
+            ('post_confirm', {'retiredCount': 1, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 0}),
+        ])
+
+        # 4. Normal retire_card completing between _scan_retired_markdown and _load_retirement_ledger:
+        # receipt really IS confirmed at the ledger snapshot -> retiredCount=1, retiredUnconfirmedCount=0.
+        _, root_mid, wiki_mid, (card_mid, _, _), _ = self._prepare_unverifiable('interleave-mid-confirm')
+        bound_mid = workspace.selected(root_mid)
+
+        def scan_then_retire_confirmed(main_root):
+            before_scan = real_scan(main_root)
+            out = wiki_source_retire.retire_card(
+                root_mid, wiki_mid, bound_mid, card_mid, card_mid.read_text(encoding='utf-8'),
+                'lifecycle:unverifiable_card', strict_ownership=True,
+            )
+            self.assertEqual(out, 'retired')
+            return before_scan
+
+        with mock.patch.object(prune_unlink, '_scan_retired_markdown', side_effect=scan_then_retire_confirmed):
+            mid_counts = prune_unlink.retirement_counts(root_mid)
+        self.assertEqual(mid_counts, {'retiredCount': 1, 'retiredArchiveCount': 0, 'retiredUnconfirmedCount': 0})
+        self.assertEqual(prune_unlink.retirement_counts(root_mid),
                          {'retiredCount': 1, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 0})

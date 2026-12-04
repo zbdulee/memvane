@@ -253,3 +253,23 @@ class JobQueueTests(FixtureCase):
             store.append_jobs('verify', [{'targetPath': 'concepts/b.md'}])
             store.claim_jobs('verify', os.getpid(), 'live')
             self.assertEqual(store.recover_dead_claims('verify', lambda pid: True), {'requeued': 0, 'exhausted': []})
+
+    def test_meta_get_many_and_meta_update_many_are_atomic(self):
+        with pipeline.open_pipeline(self.project.root) as store:
+            self.assertEqual(store.meta_get_many(()), {})
+            self.assertEqual(store.meta_get_many(('k1', 'k2')), {'k1': None, 'k2': None})
+
+            def write_both(current):
+                self.assertEqual(current, {'k1': None, 'k2': None})
+                return {'k1': 'v1', 'k2': 'v2'}
+
+            store.meta_update_many(('k1', 'k2'), write_both)
+            self.assertEqual(store.meta_get_many(('k1', 'k2', 'k3')), {'k1': 'v1', 'k2': 'v2', 'k3': None})
+
+            def fail_after_read(current):
+                self.assertEqual(current, {'k1': 'v1', 'k2': 'v2'})
+                raise RuntimeError('abort tx')
+
+            with self.assertRaises(RuntimeError):
+                store.meta_update_many(('k1', 'k2'), fail_after_read)
+            self.assertEqual(store.meta_get_many(('k1', 'k2')), {'k1': 'v1', 'k2': 'v2'})
