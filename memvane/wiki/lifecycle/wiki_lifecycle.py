@@ -1110,8 +1110,22 @@ def run(cwd: str, *, now=None) -> dict:
         recovered_retire, result)
 
 
+_OPEN_VERIFY_STATES = frozenset(("queued", "claimed", "deferred"))
+
+
+def _needs_auto_verify_or_publish(item: dict, outcome: dict | None) -> bool:
+    """True when a fresh generated card needs initial review or zero-cost publish resume."""
+    if outcome is None:
+        return bool(item.get("engine"))
+    return (
+        outcome.get("verdict") == "pass"
+        and outcome.get("result") == "publish_held"
+        and outcome.get("jobState") not in _OPEN_VERIFY_STATES
+    )
+
+
 def _count_unreviewed_generated(root: Path, config: dict, *, selected_route=None) -> int:
-    """Count machine-owned fresh ``generated`` cards lacking any matching open job or terminal verdict."""
+    """Count machine-owned fresh ``generated`` cards needing review or held-pass publish resume."""
     try:
         from memvane.wiki.verify import api as verify, review_queue
         compile_cfg = config.get("compile") if isinstance(config.get("compile"), dict) else {}
@@ -1124,11 +1138,13 @@ def _count_unreviewed_generated(root: Path, config: dict, *, selected_route=None
         index = verify.verify_outcome_index(root)
         return sum(
             1 for item in payloads
-            if item.get("engine")
-            and verify.match_verify_outcome(
-                index, item["targetPath"], item["expectedTargetHash"], item["sourceRevisions"],
-                source_hash=item.get("sourceHash"),
-            ) is None
+            if _needs_auto_verify_or_publish(
+                item,
+                verify.match_verify_outcome(
+                    index, item["targetPath"], item["expectedTargetHash"], item["sourceRevisions"],
+                    source_hash=item.get("sourceHash"),
+                ),
+            )
         )
     except Exception:  # noqa: BLE001 - fail-open hint for selected_execution
         return 0

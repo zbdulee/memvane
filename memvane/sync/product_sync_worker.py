@@ -1628,8 +1628,81 @@ def _after_sync(decision, proof, grants, result, *, raw_snapshot=None):
     return result
 
 
-def _has_open_wiki_work(root: Path) -> bool:
-    """True when 1.x migration, pending lifecycle, capacity holds, or open compile/verify/dedup/refresh work awaits."""
+def _is_publish_held_suppression(row) -> bool:
+    payload = row.get('payload') if isinstance(row, dict) else None
+    return (isinstance(payload, dict) and payload.get('verdict') == 'pass'
+            and (payload.get('pendingPublish') is True or payload.get('result') == 'publish_held'))
+
+
+def _read_regular_card_bytes(root: Path, target: str) -> bytes | None:
+    import os
+    import stat
+    parts = target.split('/')
+    if not target.endswith('.md') or len(parts) < 3 or parts[:2] != ['.memvane', 'wiki'] or any(p in ('', '.', '..') for p in parts):
+        return None
+    try:
+        fd = os.open(root.joinpath(*parts), os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0))
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 5_000_000:
+            return None
+        with os.fdopen(os.dup(fd), 'rb') as handle:
+            data = handle.read(5_000_001)
+    finally:
+        os.close(fd)
+    return None if len(data) > 5_000_000 else data
+
+
+def _publish_held_card_resumable(root: Path, allow_roots: list[Path],
+                                 skips: tuple[str, ...], index: dict, target: str) -> bool:
+    from memvane.wiki.card import api as wiki_card, types as card_types
+    from memvane.wiki.verify import api as verify
+    data = _read_regular_card_bytes(root, target)
+    try:
+        text = data.decode('utf-8') if data is not None else ''
+    except UnicodeDecodeError:
+        return False
+    meta, ok = wiki_card.parse_frontmatter(text) if text else ({}, False)
+    if not (ok and meta.get('status') == 'generated' and wiki_card.auto_writable_text(text)[0]):
+        return False
+    if skips and (not wiki_card.card_sources_allowed(text, skips) or wiki_card.card_has_excluded_source(text, skips)):
+        return False
+    revisions = wiki_card.card_revisions(text)
+    if not revisions or any((res := wiki_card.resolve_existing_source(rev['path'], root, allow_roots)[0]) is None
+                            or wiki_card.compare_revision(res, rev)[0] != card_types.FRESH for rev in revisions):
+        return False
+    match = card_types.AUTO_START_RE.search(text)
+    outcome = verify.match_verify_outcome(index, target, hashlib.sha256(data).hexdigest(), revisions,
+                                          source_hash=match.group(1) if match is not None else None)
+    return (isinstance(outcome, dict) and outcome.get('verdict') == 'pass'
+            and outcome.get('result') == 'publish_held'
+            and outcome.get('jobState') not in ('queued', 'claimed', 'deferred'))
+
+
+def _has_resumable_publish_held(root: Path, tables: dict, *, skip_paths=None) -> bool:
+    """True when a fresh, non-excluded generated card holds an approved pass awaiting publish."""
+    if not ((tables.get('suppressions') or {}).get('byKind') or {}).get('verify_verdict', 0):
+        return False
+    from memvane.settings import api as settings
+    from memvane.wiki.card import api as wiki_card
+    from memvane.wiki.verify import api as verify
+    try:
+        config = (settings.find_project_config(str(root)) or {}).get('config') or {}
+        vcfg = (config.get('compile') or {}).get('verify')
+        if isinstance(vcfg, dict) and not vcfg.get('enabled', True):
+            return False
+        index = verify.verify_outcome_index(root)
+        targets = [t for t, row in (index.get('verdicts') or {}).items() if _is_publish_held_suppression(row)]
+        skips = tuple(skip_paths) if skip_paths is not None else tuple(settings.generation_skip_paths(config) or ())
+        return bool(targets) and any(_publish_held_card_resumable(root, wiki_card.allow_roots_of(config), skips, index, t) for t in targets)
+    except Exception:  # noqa: BLE001 - fail-open hint; sync completion stays unaffected
+        return False
+
+
+def _has_open_wiki_work(root: Path, *, skip_paths=None) -> bool:
+    """True when 1.x migration, pending lifecycle, capacity holds, publish_held, or open ledger work awaits."""
     from memvane.wiki.pipeline import api as pipeline
     from memvane.wiki.workspace import api as workspace
     if pipeline.needs_v1_migration(root):
@@ -1640,28 +1713,23 @@ def _has_open_wiki_work(root: Path) -> bool:
     except (OSError, ValueError):
         pass
     summary = pipeline.pipeline_summary(root)
-    if summary.get('capacityHeld'):
-        return True
     inbox = summary.get('inbox') or {}
-    if inbox.get('pending') or inbox.get('consuming'):
+    if summary.get('capacityHeld') or inbox.get('pending') or inbox.get('consuming'):
         return True
     tables = summary.get('tables') or {}
-    open_checks = (
-        ('compileJobs', ('queued', 'claimed', 'deferred')),
-        ('verifyJobs', ('queued', 'claimed', 'deferred')),
-        ('refreshEvents', ('pending',)),
-        ('dedupPairs', ('queued', 'claimed')),
-    )
-    for table, states in open_checks:
-        by_state = (tables.get(table) or {}).get('byState') or {}
-        if any(by_state.get(state, 0) > 0 for state in states):
-            return True
-    return False
+    open_checks = (('compileJobs', ('queued', 'claimed', 'deferred')),
+                   ('verifyJobs', ('queued', 'claimed', 'deferred')),
+                   ('refreshEvents', ('pending',)), ('dedupPairs', ('queued', 'claimed')))
+    if any(any(((tables.get(t) or {}).get('byState') or {}).get(s, 0) > 0 for s in states)
+           for t, states in open_checks):
+        return True
+    return _has_resumable_publish_held(root, tables, skip_paths=skip_paths)
 
 
 def _wake_capacity_jobs(decision, proof, owner):
     """Wake ``laya-compile`` when 1.x migration, capacity holds or open wiki ledger work awaits."""
     from memvane.wiki.workspace import api as workspace
     root = Path(decision['projectRoot'])
-    if _has_open_wiki_work(root):
+    skip_paths = (decision.get('recallSettings') or {}).get('skipPaths')
+    if _has_open_wiki_work(root, skip_paths=skip_paths):
         workspace.request_compile(root, (decision, proof), owner=owner)
