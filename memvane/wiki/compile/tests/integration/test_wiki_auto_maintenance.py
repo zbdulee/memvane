@@ -324,10 +324,12 @@ class AutoWikiMaintenanceTests(FixtureCase):
         # Delete backing sources in HEAD lineage (and private/secret.md) so only eligible unrecoverable card retires.
         for gone_rel in ('docs/gone.md', 'docs/gone-span.md', 'docs/gone-human.md', 'private/secret.md'):
             (root / gone_rel).unlink()
-        proj.write_settings(skipPaths=['private/'])
+        proj.write_settings(skip_paths=['private/'])
+        self.assertEqual(json.loads(proj.settings_path.read_text(encoding='utf-8'))['skipPaths'], ['private/'])
         proj.commit('delete sources and enable private skipPaths')
         wt = proj.linked_worktree('wt-s4', 'feature-s4')
         build_install(self, proj, install_id='7' * 32)
+        self.assertEqual(workspace.selected(root)[0]['recallSettings']['skipPaths'], ['private/'])
 
         # Linked worktree must skip lifecycle completely.
         wt_res = lifecycle.run(str(wt.root))
@@ -351,11 +353,14 @@ class AutoWikiMaintenanceTests(FixtureCase):
         self.assertEqual(len(archived), 1)
 
         # Mid-flight skipPaths change race: mutate settings after selected() is captured -> fail closed!
-        proj.write_settings(skipPaths=[])
+        proj.write_settings(skip_paths=[])
+        self.assertEqual(json.loads(proj.settings_path.read_text(encoding='utf-8'))['skipPaths'], [])
         proj.commit('temporarily remove skipPaths')
         bound_before = workspace.selected(root)
+        self.assertEqual(bound_before[0]['recallSettings']['skipPaths'], [])
         # Re-add private/ mid-flight before retire_card runs under lock.
-        proj.write_settings(skipPaths=['private/'])
+        proj.write_settings(skip_paths=['private/'])
+        self.assertEqual(json.loads(proj.settings_path.read_text(encoding='utf-8'))['skipPaths'], ['private/'])
         with self.assertRaises(ValueError):
             wiki_source_retire.retire_card(
                 root, wiki, bound_before, c_skip, c_skip.read_text(encoding='utf-8'),
@@ -370,6 +375,43 @@ class AutoWikiMaintenanceTests(FixtureCase):
             )
         self.assertEqual(outcome, 'blocked')
         self.assertTrue(c_skip.exists())
+
+        # Corrupt JSON / invalid schema / deleted settings race: Layer 1 (recheck) and Layer 2 (lock) both fail closed.
+        for label, mutate in (
+            ('corrupt_json', lambda p: p.write_text('{not valid json', encoding='utf-8')),
+            ('invalid_skip_type', lambda p: p.write_text('{"name":"s4proj","skipPaths":"private/"}', encoding='utf-8')),
+            ('missing_settings', lambda p: p.unlink()),
+        ):
+            with self.subTest(race=label):
+                mutate(proj.settings_path)
+                with self.assertRaises(ValueError):
+                    wiki_source_retire.retire_card(
+                        root, wiki, bound_before, c_skip, c_skip.read_text(encoding='utf-8'),
+                        'lifecycle:unverifiable_card', strict_ownership=True,
+                    )
+                self.assertTrue(c_skip.exists())
+                with mock.patch.object(workspace, 'recheck'):
+                    outcome = wiki_source_retire.retire_card(
+                        root, wiki, bound_before, c_skip, c_skip.read_text(encoding='utf-8'),
+                        'lifecycle:unverifiable_card', strict_ownership=True,
+                    )
+                self.assertEqual(outcome, 'blocked')
+                self.assertTrue(c_skip.exists())
+
+        # Restoring valid minimal settings preserves relative-checkout agreement and normal single retirement.
+        proj.write_settings(skip_paths=['private/'])
+        bound_valid = workspace.selected(root)
+        self.assertEqual(bound_valid[0]['recallSettings']['skipPaths'], ['private/'])
+        rel_root = Path(os.path.relpath(root, os.getcwd()))
+        self.assertEqual(wiki_source_retire._effective_skip_paths(rel_root, bound_valid), ('private/',))
+        self.assertEqual(wiki_source_retire._effective_skip_paths(root, None), ('private/',))
+        legacy_dir = self.tmp / 'legacy-retire-settings'
+        (legacy_dir / '.memvane').mkdir(parents=True)
+        self.assertEqual(wiki_source_retire._effective_skip_paths(legacy_dir, None), ())
+        (legacy_dir / '.memvane/settings.json').write_text('{"collections": ["raw"]}\n', encoding='utf-8')
+        self.assertEqual(wiki_source_retire._effective_skip_paths(legacy_dir, None), ())
+        (legacy_dir / '.memvane/settings.json').write_text('{corrupt', encoding='utf-8')
+        self.assertIsNone(wiki_source_retire._effective_skip_paths(legacy_dir, None))
 
     def test_supersession_preserves_generated_cards_as_refreshable_and_protects_human_edits(self):
         note = self.project.write_note('docs/spec.md', 'Spec v1.\n')
@@ -425,28 +467,33 @@ class AutoWikiMaintenanceTests(FixtureCase):
         self.assertTrue(card.exists())
 
         # 3. Non-verdict skip (source_folder_excluded) recovers automatically once skipPaths opens.
+        from tests.support.install_builder import build_install
         skip_card = self.compile_card('reopen', 'Reopen source.\n')
-        excl_route = ({'recallSettings': {'skipPaths': ['docs/']}}, {})
-        with mock.patch.object(workspace, 'selected', return_value=excl_route), \
-                mock.patch.object(workspace, 'recheck'):
-            verify.run(self.root, self.config, self.config['compile'])
+        build_install(self, self.project, install_id='8' * 32)
+        self.project.write_settings(skip_paths=['docs/'])
+        excl_route = workspace.selected(self.root)
+        self.assertEqual(excl_route[0]['recallSettings']['skipPaths'], ['docs/'])
+        verify.run(self.root, self.config, self.config['compile'])
         # While excluded, reload skips it.
         c_excl = worker.reload_unreviewed_cards(self.root, self.config, selected_route=excl_route)
         self.assertEqual(c_excl['queued'], 0)
         # Once skipPaths removes 'docs/', source_folder_excluded does NOT falsely mark it complete!
-        open_route = ({'recallSettings': {'skipPaths': []}}, {})
+        self.project.write_settings(skip_paths=[])
+        open_route = workspace.selected(self.root)
+        self.assertEqual(open_route[0]['recallSettings']['skipPaths'], [])
         with mock.patch.object(review_queue, '_verify_cli', return_value='codex'):
             c_open = worker.reload_unreviewed_cards(self.root, self.config, selected_route=open_route)
         self.assertEqual(c_open['queued'], 1)
         fake = FakeEngines({'verify': PASS}).install(self)
-        with mock.patch.object(workspace, 'selected', return_value=open_route), \
-                mock.patch.object(workspace, 'recheck'):
+        with mock.patch('memvane.runtime.api.request', return_value={'status': 'queued'}) as wake:
             verify.run(self.root, self.config, self.config['compile'])
         self.assertEqual(len(fake.calls), 1)
         self.assertIn('status: verified', skip_card.read_text(encoding='utf-8'))
+        wake.assert_called_once_with('laya-sync', str(self.root))
 
         # 4. Non-requeue_exhausted dropped row must NOT falsely terminate automatic flow.
-        other_card = self.compile_card('otherdrop', 'Other drop source.\n')
+        with mock.patch('memvane.runtime.api.request', return_value={'status': 'queued'}):
+            other_card = self.compile_card('otherdrop', 'Other drop source.\n')
         with pipeline.open_pipeline(self.root) as store:
             open_jobs = [r for r in store.open_verify_jobs()
                          if r['payload']['targetPath'] == '.memvane/wiki/concepts/otherdrop.md']
