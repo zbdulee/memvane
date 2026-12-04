@@ -799,6 +799,136 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
         self.assertEqual(global_apply.readable(groot)['cycle_id'], g1['cycle_id'])
         self.assertTrue(global_selector.run_wake({}))
 
+    def test_rereview_final_lock_defer_resume_and_real_restore_rejection(self):
+        from contextlib import ExitStack
+        from memvane.journal import api as journal_api
+
+        # 1) Transient exclusive reader_lifetime at final publish defers (not permanent block),
+        #    run_wake returns False so the wake is not ACKed, and once released the same candidate resumes.
+        self.capture_a()
+        self.run_project(self.project)
+        groot = global_selector.global_root(create=True)
+        queue = runtime_api.wake_queue(self.runtime)
+        queue.offer(rules.WAKE_KIND, str(groot), now=1796500000.0)
+        real_run = global_selector.run_cycle
+        seen = []
+        with ExitStack() as stack:
+            def contend(stage):
+                if stage == 'service_activated':
+                    stack.enter_context(journal_api.reader_lifetime(self.built.install_id, exclusive=True))
+
+            def dispatch():
+                with mock.patch.object(global_selector, 'run_cycle', new=real_run):
+                    res = self.run_global(now=1796500000.0, fault=contend, queue=queue)
+                seen.append(res)
+                return res
+
+            with mock.patch.object(global_selector, 'run_cycle', side_effect=dispatch):
+                acked = global_selector.run_wake({})
+        self.assertFalse(acked)
+        self.assertEqual(len(queue.pending()), 1)
+        self.assertEqual((seen[0]['status'], seen[0]['reason']), ('apply_deferred', 'global_contributor_busy'))
+        self.assertEqual(global_apply.read_journal(groot)['phase'], 'pointer_committed')
+        resumed = self.run_global(now=1796500010.0)
+        self.assertEqual(resumed['status'], 'applied', resumed)
+        self.assertEqual(resumed['cycle_id'], seen[0]['cycle_id'])
+        self.assertEqual(global_apply.readable(groot)['cycle_id'], resumed['cycle_id'])
+
+        # 2) If exclusive lock belonged to a real restore that completes, resume rejects & keeps incumbent.
+        self.capture_b()
+        self.run_project(Path(self.proj_b.root).resolve())
+        with ExitStack() as stack:
+            def contend_b(stage):
+                if stage == 'service_activated':
+                    stack.enter_context(journal_api.reader_lifetime(self.built_b.install_id, exclusive=True))
+            deferred = self.run_global(now=1796510810.0, fault=contend_b)
+        self.assertEqual((deferred['status'], deferred['reason']), ('apply_deferred', 'global_contributor_busy'), deferred)
+        self.assertEqual(global_apply.readable(groot)['cycle_id'], resumed['cycle_id'])
+        self.assertEqual(self.built_b.restore()['status'], 'released')
+        rejected = self.run_global(now=1796510820.0)
+        self.assertEqual((rejected['status'], rejected['reason']), ('apply_blocked', 'global_contributor_revoked'))
+        self.assertEqual(global_apply.read_journal(groot)['phase'], 'rejected')
+        self.assertEqual(global_apply.readable(groot)['cycle_id'], resumed['cycle_id'])
+
+    def test_rereview_resumed_wake_model_change_parity_and_superseded_rotation(self):
+        import functools
+        from memvane.learning.context_learning import adapter, case_rotation, project_scope, selection_read
+
+        # 1) Interrupted publish resume schedules the same remainingFreshGold + single 3h delayed wake
+        #    and bumps the running SQLite wake revision so revision-scoped ACK preserves it.
+        for _ in range(3):
+            self.capture_a()
+        self.run_project(self.project)
+        groot = global_selector.global_root(create=True)
+        queue = runtime_api.wake_queue(self.runtime)
+        queue.offer(rules.WAKE_KIND, str(groot), now=1796600000.0)
+        real_select = rules.select_training_batch
+        real_offer = queue.offer
+
+        def stop_ptr(stage):
+            if stage == 'pointer_written':
+                raise _FaultStop(stage)
+
+        with mock.patch.object(rules, 'select_training_batch', wraps=functools.partial(real_select, maximum=2)):
+            with self.assertRaises(_FaultStop):
+                self.run_global(now=1796600000.0, fault=stop_ptr, queue=queue)
+            # Already-scheduled re-offer while pending still leaves one single row.
+            queue.offer(rules.WAKE_KIND, str(groot), now=1796600000.0)
+            claimed = queue.pending()
+            self.assertEqual(len(claimed), 1)
+            with queue.connect() as db:
+                db.execute("UPDATE wakes SET status='running' WHERE id=?", (claimed[0]['id'],))
+            with mock.patch.object(queue, 'offer', side_effect=lambda *a, **kw: real_offer(*a, now=1796600001.0, **kw)):
+                resumed = self.run_global(now=1796600001.0, queue=queue)
+        self.assertEqual((resumed['status'], resumed.get('remainingFreshGold')), ('applied', 1))
+        # Simulate drain's revision-scoped ACK: only the old claimed revision would be deleted.
+        with queue.connect() as db:
+            db.execute('DELETE FROM wakes WHERE id=? AND revision=?', (claimed[0]['id'], claimed[0]['revision']))
+            db.execute("UPDATE wakes SET status='pending' WHERE id=?", (claimed[0]['id'],))
+        pending_wakes = queue.pending()
+        self.assertEqual([(r['kind'], r['due'], r['reason']) for r in pending_wakes],
+                         [(rules.WAKE_KIND, 1796600001.0 + rules.CHECK_INTERVAL_SECONDS, 'delayed')])
+        self.assertGreater(pending_wakes[0]['revision'], claimed[0]['revision'])
+
+        # 2) Superseded trained job no longer pins consumed gold, while an unsuperseded trained job still protects it.
+        def stop_trained(stage):
+            if stage == 'trained':
+                raise _FaultStop(stage)
+
+        with self.assertRaises(_FaultStop):
+            self.run_global(now=1796610801.0, fault=stop_trained)
+        _, protected_before, _ = global_selector.rotation_membership(self.project)
+        self.assertEqual(len(protected_before), 3)
+        self.capture_a()
+        self.run_project(self.project)
+        winner = self.run_global(now=1796621601.0)
+        self.assertEqual(winner['status'], 'applied', winner)
+        consumed_after, protected_after, _ = global_selector.rotation_membership(self.project)
+        self.assertEqual(len(consumed_after), 4)
+        self.assertEqual(protected_after, set())
+        with mock.patch.object(case_rotation, 'WINDOW', 1):
+            rot = case_rotation.rotate(self.root, self.project, project_scope._envelope(self.root), limit=1)
+        self.assertEqual((rot['status'], rot['count'], rot['protected']), ('deleted', 3, 1), rot)
+
+        # 3) Modifying model bytes at the same path aligns Runtime effective pointer with Recall fallback
+        #    and caches the computed identity across repeated dashboard reads until file stamps move.
+        live = json.loads((self.root / 'live-selector.json').read_text(encoding='utf-8'))
+        weight = Path(live['trainerArgv'][2]) / adapter.MODEL_FILES[0]
+        weight.write_bytes(weight.read_bytes() + b'updated-local-model-bytes')
+        with mock.patch.object(adapter, '_digest', wraps=adapter._digest) as hashed:
+            inspected = learning_api.inspect_project(self.project)
+            first_hashes = hashed.call_count
+            inspected_again = learning_api.inspect_project(self.project)
+            self.assertEqual(hashed.call_count, first_hashes)
+        self.assertEqual(first_hashes, len(adapter.MODEL_FILES))
+        self.assertEqual(inspected_again['selectorReason'], 'global_model_incompatible')
+        self.assertIsNone(global_selector.active_for_project(self.root, None, self.project))
+        self.assertEqual(selection_read._select_pointer(self.root, None, self.project), 'active-checkpoint.json')
+        self.assertEqual(inspected['selectorScope'], 'project')
+        self.assertEqual(inspected['selectorReason'], 'global_model_incompatible')
+        self.assertEqual(inspected['pointers']['effective'], inspected['pointers']['active'])
+        self.assertNotEqual((inspected['pointers']['effective'] or {}).get('cycle_id'), winner['cycle_id'])
+
 
 if __name__ == '__main__':
     import unittest

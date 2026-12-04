@@ -423,6 +423,18 @@ class LearningMonitorTests(FixtureCase):
         self.assertEqual(disabled_view['selectorReason'], 'profile_settings_changed')
         self.assertIsNone(disabled_view['checkpoint'])
         self.assertIsNone(disabled_view['effectivePointer'])
+
+        incompatible_view = runtime_adapters.learning_view(self.id, {
+            'status': 'read', 'profileKind': 'default-teacher', 'selectorScope': 'project',
+            'selectorReason': 'global_model_incompatible', 'manualSelectionAllowed': False,
+            'globalSelector': global_dto,
+            'pointers': {'active': {'cycle_id': 'base'}, 'global': global_active, 'effective': {'cycle_id': 'base'}},
+        })
+        self.assertEqual(incompatible_view['selectorScope'], 'project')
+        self.assertEqual(incompatible_view['selectorReason'], 'global_model_incompatible')
+        self.assertFalse(incompatible_view['manualSelectionAllowed'])
+        self.assertEqual(incompatible_view['checkpoint'], 'base')
+        self.assertEqual(incompatible_view['effectivePointer'], {'cycle_id': 'base'})
         self.assertEqual(disabled_view['globalSelector'], global_dto)
 
     def test_learning_overview_aggregates_24h_teacher_calls_and_7d_capture_summary(self):

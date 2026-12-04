@@ -394,6 +394,8 @@ def _finish_committed(groot, row, policy, verifier, *, fault, on_activated,
     if commit_with_contributors is not None:
         try:
             commit_with_contributors(publish_activated)
+        except ResourceDeferred:
+            raise
         except ValueError as exc:
             return _restore_incumbent_and_reject(groot, row, _failure_code(exc))
     else:

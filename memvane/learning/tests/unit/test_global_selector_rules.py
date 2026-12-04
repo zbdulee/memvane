@@ -92,6 +92,18 @@ class GlobalSelectorRulesTest(unittest.TestCase):
         self.assertEqual(summary['contributingProjects'], ['/proj-a', '/proj-b'])
         self.assertEqual(summary['caseCount'], 2)
 
+    def test_job_refs_resumable_distinguishes_resumable_and_superseded_batches(self):
+        fam = 'a' * 64
+        r1 = {'projectRoot': '/p', 'requestId': 'r1', 'inputSha256': '1' * 64, 'goldSha256': '2' * 64}
+        r2 = {'projectRoot': '/p', 'requestId': 'r2', 'inputSha256': '3' * 64, 'goldSha256': '4' * 64}
+        k1 = rules.case_evidence_key('/p', 'r1', '1' * 64, '2' * 64, fam)
+        k2 = rules.case_evidence_key('/p', 'r2', '3' * 64, '4' * 64, fam)
+        self.assertTrue(rules.job_refs_resumable(fam, [r1], set()))
+        self.assertTrue(rules.job_refs_resumable(fam, [r1, r2], {k2}))
+        self.assertFalse(rules.job_refs_resumable(fam, [r1], {k1}))
+        self.assertFalse(rules.job_refs_resumable(fam, [r1, r2], {k1}))
+        self.assertFalse(rules.job_refs_resumable(fam, [r1, r2], {k1, k2}))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -26,10 +26,10 @@ from . import global_selector_rules as rules
 from . import resident
 from .contracts import digest
 from .dataset import read_private_json
-from .local_cycle import ResourceDeferred, VerifiedLayaTrainer, _atomic_json, _hash, _safe_file
+from .local_cycle import ResourceDeferred, VerifiedLayaTrainer, _hash, _safe_file
 from .store import canonical
 
-MAX_LIVE_SELECTION_DIRS = 256
+MAX_LIVE_SELECTION_DIRS = read_mod.MAX_LIVE_SELECTION_DIRS
 _UNCERTAIN_PREFIX = 'candidate.artifact.uncertain-'
 
 
@@ -106,98 +106,10 @@ def _db(groot: Path, *, read_only=False):
         db.close()
 
 
-def _open_project_db(ns_root: Path):
-    from . import shared
-    path = Path(ns_root) / shared.DATABASE_NAME
-    _private_regular(path)
-    db = sqlite3.connect(_query_only_uri(path), uri=True, timeout=1)
-    db.execute('PRAGMA query_only=ON')
-    return db
-
-
-def _family_id(model_sha: str, base_sha: str, view: str) -> str:
-    return rules.sha256_json([model_sha, base_sha, view])
-
-
-def _namespace_ready(ns_root: Path) -> bool:
-    from . import learning_profile, project_scope, project_worker, shared
-    return (project_scope.present(ns_root) and learning_profile.present(ns_root)
-            and project_worker.setup_ready(ns_root)
-            and (ns_root / shared.DATABASE_NAME).is_file())
-
-
-def _inspect_namespace(ns_root: Path, *, fresh_inventory=False):
-    """Validate one project namespace for global selector eligibility, or None."""
-    from memvane.learning import default_enrollment
-    from . import adapter, learning_profile, project_scope, shared
-    try:
-        ns_root = resident._private_state(ns_root)
-        if not _namespace_ready(ns_root):
-            return None
-        project = Path(project_scope._envelope(ns_root)['projectRoot']).resolve(strict=True)
-        ns_policy = shared._policy(ns_root)
-        if (ns_policy.get('_runtime_authorization_v2') is not True
-                or ns_policy.get('modelInputView') != adapter.EDIT_INPUT_VIEW):
-            return None
-        kind = default_enrollment.profile_kind(ns_root, project, ns_policy)
-        cfg = shared._current_config(ns_root, project)
-        if kind not in ('default-teacher', 'default-local') or cfg is None or not _settings_opted_in(cfg):
-            return None
-        grant = project_scope.require(ns_root, ns_policy, 'local_train', fresh_inventory=fresh_inventory)
-        profile = learning_profile.require(ns_root, ns_policy, 'local_train')
-        if profile.get('localTrain') is not True or profile.get('autoApply') is not True:
-            return None
-        model_sha = adapter.model_identity(ns_policy['trainerArgv'][2])
-        base_sha = _hash(ns_policy['baseArtifact'])
-    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
-        return None
-    return {
-        'project': project, 'ns_root': ns_root, 'cfg': cfg, 'policy': ns_policy,
-        'grant': grant, 'profile': profile, 'kind': kind,
-        'model_sha': model_sha, 'base_sha': base_sha, 'view': ns_policy['modelInputView'],
-        'family': _family_id(model_sha, base_sha, ns_policy['modelInputView']),
-    }
-
-
-def _settings_opted_in(cfg) -> bool:
-    learning_cfg = cfg.get('contextLearning', {})
-    shared_cfg = cfg.get('sharedLearning', {})
-    return (isinstance(learning_cfg, dict) and isinstance(shared_cfg, dict)
-            and cfg.get('indexing') is not False
-            and learning_cfg.get('capture') is True
-            and learning_cfg.get('autoCycle') is True
-            and shared_cfg.get('enabled') is True
-            and shared_cfg.get('autoApply') is not False
-            and shared_cfg.get('globalSelector') is not False)
-
-
-def eligible_projects(*, home=None, fresh_inventory=False, target_family=None):
-    """Discover all eligible default-enrolled projects compatible with one model family."""
-    from .runtime_setup import learning_state_base
-    parent = learning_state_base(home) / 'live-selection'
-    if not parent.is_dir() or parent.is_symlink():
-        return []
-    found = []
-    seen_projects = set()
-    entries = sorted(parent.iterdir(), key=lambda item: item.name)[:MAX_LIVE_SELECTION_DIRS]
-    for entry in entries:
-        if entry.is_symlink() or not entry.is_dir():
-            continue
-        item = _inspect_namespace(entry, fresh_inventory=fresh_inventory)
-        if item is None:
-            continue
-        key = str(item['project'])
-        if key in seen_projects:
-            continue
-        if target_family is None:
-            target_family = item['family']
-        if item['family'] != target_family:
-            continue
-        seen_projects.add(key)
-        found.append(item)
-    return found
-
-
+_open_project_db = read_mod._open_project_db
+_family_id = read_mod._family_id
+_inspect_namespace = read_mod._inspect_namespace
+eligible_projects = read_mod.eligible_projects
 collect_gold_cases = read_mod.collect_gold_cases
 
 
@@ -344,6 +256,30 @@ def _make_trainer(groot: Path, policy: dict, trainer_factory, *, control=None, f
     return trainer
 
 
+def _supersede_obsolete_jobs(db, cycle_id: str, now: float):
+    consumed_keys = {r[0] for r in db.execute('SELECT evidence_key FROM global_consumption')}
+    rows = db.execute(
+        "SELECT job_id, family, manifest FROM global_jobs "
+        "WHERE job_id != ? AND status IN ('queued', 'trained', 'deferred')",
+        (cycle_id,),
+    ).fetchall()
+    for old_id, old_family, raw_manifest in rows:
+        try:
+            refs = json.loads(raw_manifest).get('sourceRefs') or ()
+        except (ValueError, AttributeError):
+            refs = ()
+        if not rules.job_refs_resumable(old_family, refs, consumed_keys):
+            db.execute(
+                "UPDATE global_jobs SET status='superseded', reason='superseded_by_applied', updated_at=? WHERE job_id=?",
+                (now, old_id),
+            )
+            db.execute(
+                "UPDATE global_cycles SET status='rejected', finished_at=COALESCE(finished_at, ?) "
+                "WHERE cycle_id=? AND status IN ('training', 'trained', 'deferred')",
+                (now, old_id),
+            )
+
+
 def _record_activated(groot: Path, cycle_id: str, source_cases, row: dict, now: float):
     with _db(groot) as db:
         for item in source_cases:
@@ -356,6 +292,7 @@ def _record_activated(groot: Path, cycle_id: str, source_cases, row: dict, now: 
             "UPDATE global_cycles SET status='applied', finished_at=?, completed_at=? WHERE cycle_id=?",
             (now, row['new_pointer']['completed_at_epoch'], cycle_id),
         )
+        _supersede_obsolete_jobs(db, cycle_id, now)
     _write_schedule(groot, last_check=now, next_check=now + rules.CHECK_INTERVAL_SECONDS, last_trained=now)
 
 
@@ -539,6 +476,9 @@ def _resume_pending_commit(groot: Path, policy: dict, load_verifier, fault, now:
     source_refs = list(journal.get('source_refs') or ())
     try:
         verify_contributors(source_refs, home=home, target_family=family)
+    except ResourceDeferred as exc:
+        return {'status': 'apply_deferred', 'reason': str(exc) or 'global_contributor_busy',
+                'cycle_id': journal['cycle_id']}
     except ValueError as exc:
         abandoned = apply_mod.abandon_pending(groot, reason=str(exc) or 'global_contributor_revoked')
         if abandoned is not None:
@@ -640,6 +580,19 @@ def _schedule_remaining_fresh(groot: Path, batch: list, fresh: list, result: dic
         result['remainingFreshGold'] = remaining
 
 
+def _schedule_remaining_after_resume(groot: Path, projects: list, result: dict, queue):
+    if result.get('status') != 'applied':
+        return
+    consumed = _consumed_keys(groot)
+    remaining, seen = [], set()
+    for item in collect_gold_cases(projects):
+        key = item['evidence_key']
+        if key not in consumed and key not in seen:
+            seen.add(key)
+            remaining.append(item)
+    _schedule_remaining_fresh(groot, (), remaining, result, queue)
+
+
 def _execute_cycle_locked(groot: Path, *, home, now, live_clock, force_check, trainer_factory,
                           load_verifier, resource_probe, coordinator, queue, fault):
     _reconcile_activated_journal(groot, now)
@@ -650,6 +603,7 @@ def _execute_cycle_locked(groot: Path, *, home, now, live_clock, force_check, tr
     policy = anchor['policy']
     resumed = _resume_pending_commit(groot, policy, load_verifier, fault, now, home=home)
     if resumed is not None:
+        _schedule_remaining_after_resume(groot, projects, resumed, queue)
         return resumed
     cases = collect_gold_cases(projects)
     selected = rules.select_training_batch(cases, _consumed_keys(groot))

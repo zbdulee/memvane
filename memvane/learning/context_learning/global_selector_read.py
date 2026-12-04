@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,9 @@ from . import global_selector_rules as rules
 from . import resident
 from .contracts import digest
 from .dataset import read_private_json
+from .local_cycle import _hash
+
+MAX_LIVE_SELECTION_DIRS = 256
 
 
 def _private_db(path: Path) -> Path:
@@ -31,6 +35,88 @@ def _open_project_db(ns_root: Path):
     db = sqlite3.connect(_query_only_uri(path), uri=True, timeout=1)
     db.execute('PRAGMA query_only=ON')
     return db
+
+
+def _family_id(model_sha: str, base_sha: str, view: str) -> str:
+    return rules.sha256_json([model_sha, base_sha, view])
+
+
+def _namespace_ready(ns_root: Path) -> bool:
+    from . import learning_profile, project_scope, project_worker, shared
+    return (project_scope.present(ns_root) and learning_profile.present(ns_root)
+            and project_worker.setup_ready(ns_root)
+            and (ns_root / shared.DATABASE_NAME).is_file())
+
+
+def _settings_opted_in(cfg) -> bool:
+    learning_cfg = cfg.get('contextLearning', {})
+    shared_cfg = cfg.get('sharedLearning', {})
+    return (isinstance(learning_cfg, dict) and isinstance(shared_cfg, dict)
+            and cfg.get('indexing') is not False
+            and learning_cfg.get('capture') is True
+            and learning_cfg.get('autoCycle') is True
+            and shared_cfg.get('enabled') is True
+            and shared_cfg.get('autoApply') is not False
+            and shared_cfg.get('globalSelector') is not False)
+
+
+def _inspect_namespace(ns_root: Path, *, fresh_inventory=False):
+    """Validate one project namespace for global selector eligibility, or None."""
+    from memvane.learning import default_enrollment
+    from . import adapter, learning_profile, project_scope, shared
+    try:
+        ns_root = resident._private_state(ns_root)
+        if not _namespace_ready(ns_root):
+            return None
+        project = Path(project_scope._envelope(ns_root)['projectRoot']).resolve(strict=True)
+        ns_policy = shared._policy(ns_root)
+        if (ns_policy.get('_runtime_authorization_v2') is not True
+                or ns_policy.get('modelInputView') != adapter.EDIT_INPUT_VIEW):
+            return None
+        kind = default_enrollment.profile_kind(ns_root, project, ns_policy)
+        cfg = shared._current_config(ns_root, project)
+        if kind not in ('default-teacher', 'default-local') or cfg is None or not _settings_opted_in(cfg):
+            return None
+        grant = project_scope.require(ns_root, ns_policy, 'local_train', fresh_inventory=fresh_inventory)
+        profile = learning_profile.require(ns_root, ns_policy, 'local_train')
+        if profile.get('localTrain') is not True or profile.get('autoApply') is not True:
+            return None
+        model_sha = adapter.model_identity(ns_policy['trainerArgv'][2])
+        base_sha = _hash(ns_policy['baseArtifact'])
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+        return None
+    return {
+        'project': project, 'ns_root': ns_root, 'cfg': cfg, 'policy': ns_policy,
+        'grant': grant, 'profile': profile, 'kind': kind,
+        'model_sha': model_sha, 'base_sha': base_sha, 'view': ns_policy['modelInputView'],
+        'family': _family_id(model_sha, base_sha, ns_policy['modelInputView']),
+    }
+
+
+def eligible_projects(*, home=None, fresh_inventory=False, target_family=None):
+    """Discover all eligible default-enrolled projects compatible with one model family."""
+    from .runtime_setup import learning_state_base
+    parent = learning_state_base(home) / 'live-selection'
+    if not parent.is_dir() or parent.is_symlink():
+        return []
+    found, seen_projects = [], set()
+    entries = sorted(parent.iterdir(), key=lambda item: item.name)[:MAX_LIVE_SELECTION_DIRS]
+    for entry in entries:
+        if entry.is_symlink() or not entry.is_dir():
+            continue
+        item = _inspect_namespace(entry, fresh_inventory=fresh_inventory)
+        if item is None:
+            continue
+        key = str(item['project'])
+        if key in seen_projects:
+            continue
+        if target_family is None:
+            target_family = item['family']
+        if item['family'] != target_family:
+            continue
+        seen_projects.add(key)
+        found.append(item)
+    return found
 
 
 def _collect_project_cases(entry):
@@ -161,6 +247,7 @@ def inspect_global_state(groot: Path, *, tz=None):
 
 def _db_rotation_state(groot: Path, project_str: str):
     consumed, protected, consumed_sig, inflight_sig = set(), set(), [0, 0], []
+    all_consumed_keys = set()
     db_path = groot / rules.DATABASE_NAME
     if not os.path.lexists(db_path):
         return consumed, protected, consumed_sig, inflight_sig
@@ -169,6 +256,13 @@ def _db_rotation_state(groot: Path, project_str: str):
         db.execute('PRAGMA query_only=ON')
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if {'global_consumption', 'global_cycles'} <= tables:
+            all_consumed_keys = {
+                r[0] for r in db.execute(
+                    'SELECT gc.evidence_key FROM global_consumption gc '
+                    "JOIN global_cycles c ON c.cycle_id = gc.job_id "
+                    "WHERE c.status = 'applied'"
+                )
+            }
             rows = db.execute(
                 'SELECT gc.request_id, gc.input_sha256, gc.rowid FROM global_consumption gc '
                 "JOIN global_cycles c ON c.cycle_id = gc.job_id "
@@ -178,12 +272,15 @@ def _db_rotation_state(groot: Path, project_str: str):
             consumed = {(r[0], r[1]) for r in rows}
             consumed_sig = [len(rows), max((r[2] for r in rows), default=0)]
         if 'global_jobs' in tables:
-            for job_id, raw_manifest, status in db.execute(
-                    "SELECT job_id, manifest, status FROM global_jobs "
+            for job_id, family, raw_manifest, status in db.execute(
+                    "SELECT job_id, family, manifest, status FROM global_jobs "
                     "WHERE status IN ('queued', 'trained', 'deferred') ORDER BY job_id"):
-                inflight_sig.append([job_id, status])
                 manifest = json.loads(raw_manifest)
-                for ref in manifest.get('sourceRefs') or ():
+                refs = manifest.get('sourceRefs') or ()
+                if not rules.job_refs_resumable(family, refs, all_consumed_keys):
+                    continue
+                inflight_sig.append([job_id, status])
+                for ref in refs:
                     if ref.get('projectRoot') == project_str and isinstance(ref.get('requestId'), str):
                         protected.add(ref['requestId'])
     return consumed, protected, consumed_sig, inflight_sig
@@ -217,20 +314,97 @@ def project_uses_global(config) -> bool:
             and shared_cfg.get('globalSelector') is not False)
 
 
-def _global_model_compatible(proj_state: Path, pointer: dict) -> bool:
-    from . import adapter, learning_profile, shared
+_MODEL_IDENTITY_CACHE = {}
+_MODEL_IDENTITY_CACHE_LIMIT = 64
+
+
+def _model_file_stamps(model_dir: Path):
+    from . import adapter
+    if not model_dir.is_dir():
+        raise ValueError('missing_local_model_dir')
+    short_stamps, full_stamps = [], {}
+    for name in adapter.MODEL_FILES:
+        path = model_dir / name
+        if not path.is_file():
+            raise ValueError('missing_local_model_file:' + name)
+        info = path.stat()
+        short_stamps.append((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+        full_stamps[name] = [
+            info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
+            info.st_ctime_ns, info.st_mode, info.st_uid, info.st_nlink,
+        ]
+    return tuple(short_stamps), full_stamps
+
+
+def _manifest_model_identity(proj_state: Path, model_dir: Path, full_stamps: dict):
+    from memvane.kernel.persistent_identity import persistent_identity_equal
+    from . import adapter, inference_identity
+    paths = [proj_state / name for name in (inference_identity.BINDING, inference_identity.RECEIPT, inference_identity.MANIFEST)]
+    if not all(os.path.lexists(path) for path in paths):
+        return None
     try:
-        policy = read_private_json(proj_state / shared.POLICY_NAME)
+        binding, receipt, manifest = (read_private_json(path) for path in paths)
+        if (binding != {'schema': inference_identity.SCHEMA, 'receipt_sha256': inference_identity._sha(receipt)}
+                or receipt.get('schema') != inference_identity.SCHEMA
+                or Path(receipt.get('model_dir', '')).resolve(strict=False) != model_dir
+                or receipt.get('manifest_sha256') != inference_identity._sha(manifest)):
+            return None
+        files = {}
+        for name in adapter.MODEL_FILES:
+            entry = manifest.get(str(model_dir / name))
+            if (not isinstance(entry, list) or len(entry) != 2 or not isinstance(entry[1], str)
+                    or not persistent_identity_equal(entry[0], full_stamps[name], device_index=0)):
+                return None
+            files[name] = entry[1]
+        sha = hashlib.sha256(json.dumps(files, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        verified = receipt.get('verified') if isinstance(receipt.get('verified'), dict) else {}
+        return sha if sha == verified.get('base_model_sha256') else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _cache_model_identity(key: str, stamps: tuple, sha: str):
+    if len(_MODEL_IDENTITY_CACHE) >= _MODEL_IDENTITY_CACHE_LIMIT and key not in _MODEL_IDENTITY_CACHE:
+        _MODEL_IDENTITY_CACHE.clear()
+    _MODEL_IDENTITY_CACHE[key] = (stamps, sha)
+
+
+def _current_model_identity(proj_state: Path, model_dir_raw: str) -> str:
+    """Resolve current local model identity with stat-stamp & inference-manifest reuse."""
+    from . import adapter
+    if not isinstance(model_dir_raw, str) or not Path(model_dir_raw).is_absolute():
+        raise ValueError('missing_local_model_dir')
+    if getattr(adapter.model_identity, '__module__', None) != adapter.__name__:
+        return adapter.model_identity(model_dir_raw)
+    model_dir = Path(model_dir_raw).resolve(strict=True)
+    stamps, full_stamps = _model_file_stamps(model_dir)
+    key = str(model_dir)
+    cached = _MODEL_IDENTITY_CACHE.get(key)
+    if cached is not None and cached[0] == stamps:
+        return cached[1]
+    manifest_sha = _manifest_model_identity(proj_state, model_dir, full_stamps)
+    if manifest_sha is not None and _model_file_stamps(model_dir)[0] == stamps:
+        _cache_model_identity(key, stamps, manifest_sha)
+        return manifest_sha
+    sha = adapter.model_identity(str(model_dir))
+    if _model_file_stamps(model_dir)[0] == stamps:
+        _cache_model_identity(key, stamps, sha)
+    else:
+        _MODEL_IDENTITY_CACHE.pop(key, None)
+    return sha
+
+
+def _global_model_compatible(proj_state: Path, pointer: dict, *, policy=None) -> bool:
+    from . import shared
+    try:
+        pol = policy if isinstance(policy, dict) else read_private_json(proj_state / shared.POLICY_NAME)
         live = read_private_json(proj_state / 'live-selector.json')
-        profile = read_private_json(proj_state / learning_profile.NAME)['proposal']
         argv = live.get('trainerArgv') if isinstance(live, dict) else None
-        if not (isinstance(argv, list) and len(argv) == 3 and Path(argv[2]).is_dir()):
+        if not (isinstance(argv, list) and len(argv) == 3 and isinstance(argv[2], str)):
             return False
-        model_dir = Path(argv[2])
-        if not all((model_dir / name).is_file() for name in adapter.MODEL_FILES):
+        if pol.get('modelInputView') != pointer['model_input_view']:
             return False
-        return (policy.get('modelInputView') == pointer['model_input_view']
-                and profile.get('modelIdentitySha256') == pointer['model_identity_sha256'])
+        return _current_model_identity(proj_state, argv[2]) == pointer['model_identity_sha256']
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
@@ -279,7 +453,7 @@ def project_selector_status(groot: Path, proj_state, config, project_root):
 def active_for_project(groot: Path, proj_state, config, project_root):
     """Return the active global pointer if ``project_root`` may read it, else None."""
     from memvane.learning import default_enrollment
-    from . import adapter, learning_profile, shared
+    from . import learning_profile, shared
     try:
         project = Path(project_root).resolve(strict=True)
         proj_state = Path(proj_state)
@@ -290,11 +464,7 @@ def active_for_project(groot: Path, proj_state, config, project_root):
         if default_enrollment.profile_kind(proj_state, project, policy) not in ('default-teacher', 'default-local'):
             return None
         pointer = apply_mod.readable(groot)
-        if pointer is None:
-            return None
-        live = read_private_json(proj_state / 'live-selector.json')
-        if (policy.get('modelInputView') != pointer['model_input_view']
-                or adapter.model_identity(live['trainerArgv'][2]) != pointer['model_identity_sha256']):
+        if pointer is None or not _global_model_compatible(proj_state, pointer, policy=policy):
             return None
         return pointer
     except (OSError, ValueError, KeyError, TypeError):

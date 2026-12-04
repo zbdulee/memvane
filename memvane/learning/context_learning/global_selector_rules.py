@@ -98,6 +98,31 @@ def case_evidence_key(project_root, request_id, input_sha256, gold_sha256, famil
                         str(gold_sha256), str(family)])
 
 
+def job_refs_resumable(family, source_refs, consumed_keys) -> bool:
+    """True iff ``select_training_batch`` can still select this exact ref sequence."""
+    if not isinstance(family, str) or not family or not source_refs:
+        return False
+    seen_consumed = False
+    fresh_count = 0
+    for ref in source_refs:
+        if not isinstance(ref, dict):
+            return False
+        try:
+            key = case_evidence_key(
+                ref['projectRoot'], ref['requestId'],
+                ref['inputSha256'], ref['goldSha256'], family,
+            )
+        except KeyError:
+            return False
+        if key in consumed_keys:
+            seen_consumed = True
+        else:
+            if seen_consumed:
+                return False
+            fresh_count += 1
+    return fresh_count > 0
+
+
 def select_training_batch(cases, consumed_keys, *, minimum=MIN_FRESH_GOLD, maximum=MAX_TRAIN_BATCH):
     """Select fresh + recent-replay cases across projects; None when fresh < minimum."""
     if type(minimum) is not int or type(maximum) is not int or not 1 <= minimum <= maximum <= 500:
