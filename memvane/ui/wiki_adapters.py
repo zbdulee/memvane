@@ -389,40 +389,30 @@ def _int_count(mapping, key):
     return value if isinstance(value, int) else 0
 
 
-def _retired_cards_count(main_root):
-    """Count archived ``.md`` cards under ``.memvane/compile/retired-wiki``, symlinks never followed."""
+def _retirement_counts(main_root, *, state_root=None):
+    """Read-only confirmed retirement vs unconfirmed archive-copy counts."""
+    from memvane.wiki.lifecycle import api as lifecycle
+    empty = {'retiredCount': 0, 'retiredArchiveCount': 0, 'retiredUnconfirmedCount': 0}
     if not main_root:
-        return 0
+        return empty
     try:
-        fd = _open_below(main_root, ('.memvane', 'compile', 'retired-wiki'), directory=True)
-    except OSError:
-        return 0
-    os.close(fd)
-    base = os.path.join(main_root, '.memvane', 'compile', 'retired-wiki')
-    count, stack = 0, [base]
-    while stack:
-        directory = stack.pop()
-        try:
-            entries = list(os.scandir(directory))
-        except OSError:
-            continue
-        for entry in entries:
-            if entry.name.startswith('.'):
-                continue
-            if entry.is_dir(follow_symlinks=False):
-                stack.append(entry.path)
-            elif entry.name.endswith('.md') and entry.is_file(follow_symlinks=False):
-                count += 1
-                if count >= CARD_SCAN_LIMIT:
-                    return count
-    return count
+        found = lifecycle.retirement_counts(main_root, state_root=state_root)
+    except Exception:  # noqa: BLE001 - unreadable archive or ledger reads as zero
+        return empty
+    return {key: _int_count(found, key) for key in empty}
 
 
-def _empty_pipeline_status(retired=0):
+def _retired_cards_count(main_root, *, state_root=None):
+    """Confirmed completed retirements (durable receipts or proved legacy history); archive-only excluded."""
+    return _retirement_counts(main_root, state_root=state_root)['retiredCount']
+
+
+def _empty_pipeline_status(retired=0, *, archived=0, unconfirmed=0):
     return {
         'compileQueued': 0, 'compileClaimed': 0, 'compileDeferred': 0, 'compileCapacityHeld': 0,
         'verifyQueued': 0, 'verifyClaimed': 0, 'verifyDeferred': 0, 'verifyDone': 0, 'verifyDropped': 0,
         'inboxPending': 0, 'retiredCount': retired,
+        'retiredArchiveCount': archived, 'retiredUnconfirmedCount': unconfirmed,
     }
 
 
@@ -471,13 +461,15 @@ def _populate_pipeline_and_dedup(main_root, summary, tables, pipe, dedup):
     })
 
 
-def _ledger_and_statuses(main_root):
+def _ledger_and_statuses(main_root, *, state_root=None):
     """``(ledgerCounts, pipelineStatus, dedupStatus)`` from one read-only summary pass."""
     from memvane.wiki.pipeline import api as pipeline
     counts = {key: 0 for key in LEDGER_OPEN}
     counts['v1PendingMigration'], counts['v1VerifyQueueCount'] = (
         _v1_state(main_root) if main_root else (False, 0))
-    pipe = _empty_pipeline_status(_retired_cards_count(main_root) if main_root else 0)
+    ret = _retirement_counts(main_root, state_root=state_root)
+    pipe = _empty_pipeline_status(
+        ret['retiredCount'], archived=ret['retiredArchiveCount'], unconfirmed=ret['retiredUnconfirmedCount'])
     dedup = _empty_dedup_status()
     if not main_root:
         return counts, pipe, dedup
@@ -774,7 +766,7 @@ def wiki_list(target_id, *, status='', q='', limit=200, home=None):
     cards, summary, truncated = _collect_wiki_cards(
         entries, root, config, skip, publishing, outcome_index, status, needle, limit, truncated,
     )
-    ledger, pipe_status, dedup_status = _ledger_and_statuses(main_root)
+    ledger, pipe_status, dedup_status = _ledger_and_statuses(main_root, state_root=target.get('stateRoot'))
     return {
         'targetId': target_id,
         'ledgerFrom': parse_target_id(target_id)[0],
@@ -785,6 +777,8 @@ def wiki_list(target_id, *, status='', q='', limit=200, home=None):
         'pipelineStatus': pipe_status,
         'dedupStatus': dedup_status,
         'retiredCount': pipe_status['retiredCount'],
+        'retiredArchiveCount': pipe_status['retiredArchiveCount'],
+        'retiredUnconfirmedCount': pipe_status['retiredUnconfirmedCount'],
     }
 
 

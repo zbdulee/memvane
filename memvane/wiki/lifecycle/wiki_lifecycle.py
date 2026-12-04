@@ -682,35 +682,79 @@ def _enqueue_present_sources(info, root, changed_files, pending_refresh, owners,
     return queued
 
 
-def _apply_legacy_missing(root, wiki_root, selected, card, info, target, allow_roots, result) -> None:
+def _missing_source_verifier(root, allow_roots, info, card, lineage, facts):
+    """Under-lock recheck of missing sources and git lineage before/after archival & detach."""
+    from memvane.wiki.lifecycle import git_branch_safety
+    missing = list(info.get("missing") or ())
+
+    def check(_stage: str) -> str | None:
+        if not missing:
+            return "blocked"
+        for source in missing:
+            resolved, reason = wc.resolve_existing_source(source["path"], root, allow_roots)
+            if resolved is not None:
+                return "source_reappeared"
+            if reason != "missing":
+                return "blocked"
+        if lineage is not None:
+            if not lineage.recheck_retire_paths([item["path"] for item in missing], card):
+                return "held_branch"
+        elif facts is not None:
+            live_facts, live_hold = git_facts(root)
+            if live_hold is not None or (
+                    live_facts is not None and (live_facts["linked"]
+                                                or git_branch_safety.operation_in_progress(live_facts) is not None)):
+                return "held_branch"
+        return None
+
+    return check
+
+
+def _apply_legacy_missing(root, wiki_root, selected, card, info, target, allow_roots,
+                          lineage, facts, result) -> bool:
     if not legacy_still_missing(info, root, allow_roots):
         result["undecidable"] += 1
         log(f"KEEP legacy source reappeared {target}")
-        return
-    outcome = wiki_source_retire.retire_card(
-        root, wiki_root, selected, card, info["text"],
-        "lifecycle:legacy_source_missing")
+        return True
+    verifier = _missing_source_verifier(root, allow_roots, info, card, lineage, facts)
+    try:
+        outcome = wiki_source_retire.retire_card(
+            root, wiki_root, selected, card, info["text"],
+            "lifecycle:legacy_source_missing", verify_before_detach=verifier)
+    except ValueError as exc:
+        log(f"DEFER legacy_source_missing {target} (route_changed: {exc})")
+        result["deferred"] += 1
+        return False
     log(f"RETIRE legacy_source_missing {target} "
         f"({', '.join(source['path'] for source in info['missing'])}): {outcome}")
+    if outcome in ("held_branch", "held_ownership"):
+        result["held"] += 1
+        return not (outcome == "held_branch" and lineage is not None and not lineage.still_valid())
+    if outcome not in ("retired", "retired_unconfirmed"):
+        result["undecidable"] += 1
+    return True
 
 
-def _retire_unverifiable(root, wiki_root, selected, card, info, target, allow_roots, result) -> bool:
+def _retire_unverifiable(root, wiki_root, selected, card, info, target, allow_roots,
+                         lineage, facts, result) -> bool:
     if not info.get("missing") or not legacy_still_missing(info, root, allow_roots):
         result["undecidable"] += 1
         log(f"KEEP unverifiable source reappeared {target}")
         return True
+    verifier = _missing_source_verifier(root, allow_roots, info, card, lineage, facts)
     try:
         outcome = wiki_source_retire.retire_card(
             root, wiki_root, selected, card, info["text"],
-            "lifecycle:unverifiable_card", strict_ownership=True)
+            "lifecycle:unverifiable_card", strict_ownership=True, verify_before_detach=verifier)
     except ValueError as exc:
         log(f"DEFER unverifiable_card {target} (route_changed: {exc})")
         result["deferred"] += 1
         return False
     log(f"RETIRE unverifiable_card {target} ({info.get('reason')}): {outcome}")
-    if outcome == "held_ownership":
+    if outcome in ("held_branch", "held_ownership"):
         result["held"] += 1
-    elif outcome not in ("retired", "retired_unconfirmed"):
+        return not (outcome == "held_branch" and lineage is not None and not lineage.still_valid())
+    if outcome not in ("retired", "retired_unconfirmed"):
         result["undecidable"] += 1
     return True
 
@@ -741,14 +785,15 @@ def _apply_backfill(root, wiki_root, selected, card, info, target, rel,
 
 
 def _apply_window(root, wiki_root, selected, config, window, infos, lineage, allow_roots,
-                  *, deadline, refreshed, now, last, result, guard_complete=True):
-    """Apply the judged window; return the last completed card, the source jobs to enqueue and
-    ``owners`` (refresh key -> first window card that needs it)."""
+                  *, deadline, refreshed, now, last, result, guard_complete=True, facts=None):
+    """Apply the judged window; return cursor, enqueues, stop reason, and finished card count."""
     retire_budget = MAX_RETIRE_PER_RUN
     backfill_budget = MAX_BACKFILL_PER_RUN
     changed_files: dict = {}
     pending_refresh: dict[str, str] = {}
     owners: dict[str, str] = {}
+    stop_reason: str | None = None
+    finished = 0
     for rel in window:
         info = infos.get(rel)
         card = wiki_root / rel
@@ -756,25 +801,31 @@ def _apply_window(root, wiki_root, selected, config, window, infos, lineage, all
         # A retirement earlier in this run may already have removed this card.
         if info is None or not os.path.lexists(card):
             last = rel
+            finished += 1
             continue
         if result["examined"] and time.monotonic() >= deadline:
             log(f"DEFER: run deadline reached at {target}; next run resumes here")
+            stop_reason = "run_deadline"
             break
         result["examined"] += 1
         kind = info["state"]
         if not guard_complete and kind in DELETING:
             result["deferred"] += 1
+            stop_reason = stop_reason or "census_incomplete"
             continue
         if kind in DELETING and retire_budget <= 0:
             log(f"DEFER: retire cap {MAX_RETIRE_PER_RUN} reached at {target}; next run resumes here")
+            stop_reason = "retire_cap"
             break
         if kind in (MISSING, LEGACY_MISSING, UNVERIFIABLE) and info.get("missing") and lineage is not None and not lineage.still_valid():
             log(f"DEFER: git HEAD moved or a history operation started at {target}; "
                 f"next run resumes here")
+            stop_reason = "git_state_changed"
             break
         if kind == BACKFILL and backfill_budget <= 0:
             log(f"DEFER: backfill cap {MAX_BACKFILL_PER_RUN} reached at {target}; "
                 f"next run resumes here")
+            stop_reason = "backfill_cap"
             break
         if kind == HELD:
             result["held"] += 1
@@ -788,11 +839,16 @@ def _apply_window(root, wiki_root, selected, config, window, infos, lineage, all
                 result["kept"] += 1
         elif kind == UNVERIFIABLE:
             retire_budget -= 1
-            if not _retire_unverifiable(root, wiki_root, selected, card, info, target, allow_roots, result):
+            if not _retire_unverifiable(root, wiki_root, selected, card, info, target, allow_roots,
+                                        lineage, facts, result):
+                stop_reason = "route_changed"
                 break
         elif kind == LEGACY_MISSING:
             retire_budget -= 1
-            _apply_legacy_missing(root, wiki_root, selected, card, info, target, allow_roots, result)
+            if not _apply_legacy_missing(root, wiki_root, selected, card, info, target, allow_roots,
+                                         lineage, facts, result):
+                stop_reason = "route_changed"
+                break
         elif kind == UNPROVEN:
             retire_budget -= 1
             outcome = wiki_source_retire.retire_card(
@@ -807,7 +863,7 @@ def _apply_window(root, wiki_root, selected, config, window, infos, lineage, all
                 log(f"RETIRE source_missing {target} ({revision['path']}): {outcome}")
                 if outcome == 'retire_scan_deadline':
                     result['deferred'] += 1
-                    return last, changed_files, pending_refresh, owners
+                    return last, changed_files, pending_refresh, owners, 'retire_scan_deadline', finished
                 if outcome == "shared_pending":
                     # Live sources remain on this card. The compile worker refreshes
                     # them first for a `sourceDelete` row, then retires the card.
@@ -839,13 +895,14 @@ def _apply_window(root, wiki_root, selected, config, window, infos, lineage, all
                         pending_refresh[revision["path"]] = sha
                         owners.setdefault(revision["path"], rel)
         last = rel
+        finished += 1
 
-    return last, changed_files, pending_refresh, owners
+    return last, changed_files, pending_refresh, owners, stop_reason, finished
 
 
 def _enqueue_refreshes(root, config, changed_files, pending_refresh, owners, refreshed, now, window,
                        cursor, last, result):
-    """Enqueue the window's stale-source rows; return the cursor to save (`last`, or an earlier card)."""
+    """Enqueue the window's stale-source rows; return ``(cursor_to_save, held_by_cap)``."""
     from memvane.wiki.intake import api as wiki_compile_enqueue
     outcome = wiki_compile_enqueue.enqueue_changed_sources(
         str(root), regeneration_config(config), changed_files, session_start=True)
@@ -866,8 +923,78 @@ def _enqueue_refreshes(root, config, changed_files, pending_refresh, owners, ref
     held = [window.index(rel) for key, rel in owners.items()
             if key.removeprefix("delete:") in deferred and rel in window]
     if not held or not result["enqueued"]:
-        return last
-    return window[min(held) - 1] if min(held) else cursor
+        return last, False
+    return (window[min(held) - 1] if min(held) else cursor), True
+
+
+def _cycle_progress(state, census, rels, complete, stop_reason, enqueue_held, finished):
+    """Compute ``(incomplete, reason, remaining_estimate, next_cycle)`` for durable continuation."""
+    prev_cycle = state.get("cycle") if isinstance(state.get("cycle"), dict) else {}
+    visited = prev_cycle.get("visited", 0) if prev_cycle.get("token") == census["token"] else 0
+    if type(visited) is not int or visited < 0:
+        visited = 0
+    if not complete:
+        return True, "census_incomplete", max(1, len(rels) - census["seen"]), {
+            "token": census["token"], "visited": visited}
+    visited = min(len(rels), visited + finished)
+    if stop_reason is not None:
+        return True, stop_reason, max(1, len(rels) - visited), {
+            "token": census["token"], "visited": visited}
+    if enqueue_held:
+        return True, "enqueue_cap", max(1, len(rels) - visited), {
+            "token": census["token"], "visited": visited}
+    if visited < len(rels):
+        return True, "window_remaining", len(rels) - visited, {
+            "token": census["token"], "visited": visited}
+    return False, None, 0, {}
+
+
+def _load_run_state(state_file: Path) -> tuple[dict, str, dict]:
+    state = scan_state.read_state(state_file)
+    cursor = state.get("cursor") if isinstance(state.get("cursor"), str) else ""
+    raw = state.get("refreshed") if isinstance(state.get("refreshed"), dict) else {}
+    refreshed = {key: value for key, value in raw.items()
+                 if isinstance(value, dict) and isinstance(value.get("sha256"), str)
+                 and type(value.get("ts")) in (int, float) and 0 <= value["ts"] < math.inf}
+    return state, cursor, refreshed
+
+
+def _census_advanced(state: dict, census: dict) -> bool:
+    prev = state.get("guardCensus") if isinstance(state.get("guardCensus"), dict) else {}
+    prev_seen = prev.get("seen", 0) if type(prev.get("seen")) is int else 0
+    return (census["seen"] > prev_seen) if prev.get("token") == census["token"] else (census["seen"] > 0)
+
+
+def _finalize_run_state(root, wiki_root, selected, config, state_file, state, pages, rels,
+                        cursor, last, refreshed, census, complete, stop_reason, enqueue_held,
+                        finished, census_advanced, recovered_retire, result):
+    from memvane.wiki.workspace import api as wiki_selected_laya
+    result["retired"] = sum(1 for page in pages if not os.path.lexists(page))
+    if result["retired"] or recovered_retire:
+        # retire_deleted_source wakes laya-sync itself; retire_card does not. One
+        # coalesced wake covers both, and the full scan drops absent wiki files.
+        try:
+            wiki_selected_laya.request_sync(root, selected)
+        except ValueError as exc:
+            log(f"WAKE laya-sync failed: {exc}")
+    incomplete, incomplete_reason, remaining_estimate, next_cycle = _cycle_progress(
+        state, census, rels, complete, stop_reason, enqueue_held, finished)
+    progressed = bool(census_advanced or result["retired"] or result["backfilled"]
+                      or result["enqueued"] or recovered_retire or (finished > 0 and last != cursor))
+    result.update(incomplete=incomplete, incompleteReason=incomplete_reason,
+                  progressed=progressed, remainingEstimate=remaining_estimate)
+    result["unreviewedGenerated"] = _count_unreviewed_generated(root, config, selected_route=selected)
+    if len(refreshed) > MAX_REFRESH_STATE:
+        keep = sorted(refreshed.items(), key=lambda item: -float(item[1].get("ts") or 0))
+        refreshed = dict(keep[:MAX_REFRESH_STATE])
+    _write_progress(state_file, root, last, refreshed, census,
+                    incomplete=incomplete, incomplete_reason=incomplete_reason, cycle=next_cycle)
+    log(f"cards={result['cards']} examined={result['examined']} retired={result['retired']} "
+        f"enqueued={result['enqueued']} deferred={result['deferred']} kept={result['kept']} "
+        f"backfilled={result['backfilled']} undecidable={result['undecidable']} held={result['held']} "
+        f"ineligible={result['ineligible']} pruned={result['pruned']} judged={result['judged']} "
+        f"cursor={last}")
+    return result
 
 
 def run(cwd: str, *, now=None) -> dict:
@@ -927,7 +1054,10 @@ def run(cwd: str, *, now=None) -> dict:
         return result
     result["route"] = "selected"
 
-    from memvane.wiki.lifecycle import wiki_prune
+    from memvane.wiki.lifecycle import prune_unlink, wiki_prune
+    recovered_retire = prune_unlink.recover_retirements(root, wiki_root, selected, log)
+    if recovered_retire:
+        pages = card_paths(wiki_root)
     pages, pruned = wiki_prune.run_step(root, wiki_root, selected, pages, deadline=deadline, log=log,
                                         max_bytes=MAX_CARD_BYTES, recount=lambda: card_paths(wiki_root), now=now,
                                         compile_cfg=compile_cfg)
@@ -942,58 +1072,42 @@ def run(cwd: str, *, now=None) -> dict:
     label = source_text.resolver(root, config)
     project_key = scan_state.project_key(str(root), found.get("configPath"))
     state_file = state_path(project_key)
-    state = scan_state.read_state(state_file)
-    cursor = state.get("cursor") if isinstance(state.get("cursor"), str) else ""
-    refreshed = state.get("refreshed") if isinstance(state.get("refreshed"), dict) else {}
-    refreshed = {key: value for key, value in refreshed.items()
-                 if isinstance(value, dict) and isinstance(value.get("sha256"), str)
-                 and type(value.get("ts")) in (int, float) and 0 <= value["ts"] < math.inf}
+    state, cursor, refreshed = _load_run_state(state_file)
     window = rotate(rels, cursor, max_cards(scan_cfg))
     infos, window, lineage, census = _run_census(
         root, wiki_root, rels, window, state, allow_roots, known, label, deadline, facts, git_hold,
         skip_paths=skip_paths)
     complete = census["seen"] == len(rels)
+    census_advanced = _census_advanced(state, census)
     result.update(judged=len(infos), census={"seen": census["seen"], "complete": complete})
     verdict = census["totals"]
     if complete and verdict["tripped"]:
         result["guard"] = {key: value for key, value in verdict.items() if key != "tripped"}
         result["deferred"] = verdict["wouldDelete"]
+        result.update(incomplete=False, incompleteReason=None, progressed=False, remainingEstimate=0)
         log(f"DEFER: mass-deletion guard: {verdict['wouldDelete']}/{verdict['decidedCards']} "
             f"decided cards would be deleted (missing={verdict['missingCards']} "
             f"legacyMissing={verdict['legacyMissingCards']} noSource={verdict['noSourceCards']}); "
             f"nothing retired, backfilled or enqueued")
-        _write_progress(state_file, root, cursor, refreshed, census)
+        _write_progress(state_file, root, cursor, refreshed, census, incomplete=False)
         return result
 
     now = time.time()
-    last, changed_files, pending_refresh, owners = _apply_window(
+    last, changed_files, pending_refresh, owners, stop_reason, finished = _apply_window(
         root, wiki_root, selected, config, window, infos, lineage, allow_roots,
-        deadline=deadline, refreshed=refreshed, now=now, last=cursor, result=result, guard_complete=complete)
+        deadline=deadline, refreshed=refreshed, now=now, last=cursor, result=result,
+        guard_complete=complete, facts=facts)
 
+    enqueue_held = False
     if changed_files:
-        last = _enqueue_refreshes(root, config, changed_files, pending_refresh, owners,
-                                  refreshed, now, window, cursor, last, result)
+        last, enqueue_held = _enqueue_refreshes(
+            root, config, changed_files, pending_refresh, owners,
+            refreshed, now, window, cursor, last, result)
 
-    result["retired"] = sum(1 for page in pages if not os.path.lexists(page))
-    if result["retired"]:
-        # retire_deleted_source wakes laya-sync itself; retire_card does not. One
-        # coalesced wake covers both, and the full scan drops absent wiki files.
-        try:
-            wiki_selected_laya.request_sync(root, selected)
-        except ValueError as exc:
-            log(f"WAKE laya-sync failed: {exc}")
-
-    result["unreviewedGenerated"] = _count_unreviewed_generated(root, config, selected_route=selected)
-    if len(refreshed) > MAX_REFRESH_STATE:
-        keep = sorted(refreshed.items(), key=lambda item: -float(item[1].get("ts") or 0))
-        refreshed = dict(keep[:MAX_REFRESH_STATE])
-    _write_progress(state_file, root, last, refreshed, census)
-    log(f"cards={result['cards']} examined={result['examined']} retired={result['retired']} "
-        f"enqueued={result['enqueued']} deferred={result['deferred']} kept={result['kept']} "
-        f"backfilled={result['backfilled']} undecidable={result['undecidable']} held={result['held']} "
-        f"ineligible={result['ineligible']} pruned={result['pruned']} judged={result['judged']} "
-        f"cursor={last}")
-    return result
+    return _finalize_run_state(
+        root, wiki_root, selected, config, state_file, state, pages, rels, cursor, last,
+        refreshed, census, complete, stop_reason, enqueue_held, finished, census_advanced,
+        recovered_retire, result)
 
 
 def _count_unreviewed_generated(root: Path, config: dict, *, selected_route=None) -> int:
@@ -1040,11 +1154,19 @@ def _run_census(root, wiki_root, rels, window, state, allow_roots, known, label,
                                          skip_paths=skip_paths))
 
 
-def _write_progress(state_file, root, cursor, refreshed, census):
-    scan_state.write_state_atomic(state_file, {
+def _write_progress(state_file, root, cursor, refreshed, census, *,
+                    incomplete: bool = False, incomplete_reason: str | None = None,
+                    cycle: dict | None = None):
+    payload = {
         "version": STATE_VERSION, "projectRoot": str(root), "cursor": cursor,
         "refreshed": refreshed, "guardCensus": census,
-    })
+        "incomplete": bool(incomplete),
+    }
+    if incomplete and incomplete_reason:
+        payload["incompleteReason"] = incomplete_reason
+    if cycle:
+        payload["cycle"] = cycle
+    scan_state.write_state_atomic(state_file, payload)
 
 
 def dry_run(cwd: str, *, now=None) -> dict:

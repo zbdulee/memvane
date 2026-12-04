@@ -570,6 +570,13 @@ class AutoWikiMaintenanceTests(FixtureCase):
 
     def test_sync_detects_open_wiki_work_including_v1_migration_and_dedup(self):
         self.assertFalse(product_sync_worker._has_open_wiki_work(self.root))
+        with mock.patch.dict(os.environ, {'QMD_SYNC_STATE_DIR': str(self.tmp / 'sync-lc-state')}):
+            self.assertEqual(lifecycle_requests.record(self.root, 'session_start'), 'recorded')
+            self.assertTrue(product_sync_worker._has_open_wiki_work(self.root))
+            claimed = lifecycle_requests.claim(self.root)
+            self.assertTrue(product_sync_worker._has_open_wiki_work(self.root))
+            lifecycle_requests.ack(self.root, claimed)
+            self.assertFalse(product_sync_worker._has_open_wiki_work(self.root))
         with pipeline.open_pipeline(self.root) as store:
             store.enqueue_dedup_pair('concepts/a.md', 'concepts/b.md', 0.9,
                                      {'pageA': 'concepts/a.md', 'pageB': 'concepts/b.md', 'score': 0.9})
@@ -591,8 +598,25 @@ class AutoWikiMaintenanceTests(FixtureCase):
         self.assertTrue(source_gone(VERIFY_VERDICT_KIND, '.memvane/wiki/concepts/gamma.md',
                                     wiki_root=self.wiki, source_roots=(self.root,)))
 
-    def test_retired_cards_count_reads_archived_markdown_without_following_symlinks(self):
+    def test_retired_cards_count_separates_completed_retirements_from_unconfirmed_archives(self):
         retired = self.root / '.memvane/compile/retired-wiki'
         retired.mkdir(parents=True, exist_ok=True)
+        # Orphan archive .md without completion receipt or valid sidecar proof is unconfirmed, not retiredCount.
         (retired / 'old-card.md').write_text('# archived\n', encoding='utf-8')
+        outside = self.tmp / 'outside-retired.md'
+        outside.write_text('# outside\n', encoding='utf-8')
+        os.symlink(outside, retired / 'symlink.md')
+        self.assertEqual(wiki_adapters._retired_cards_count(str(self.root)), 0)
+        counts = wiki_adapters._retirement_counts(str(self.root))
+        self.assertEqual(counts, {'retiredCount': 0, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 1})
+        # A hash-verified legacy archive pair whose active card is gone IS counted as retiredCount.
+        rel = '.memvane/wiki/concepts/legacy-gone.md'
+        body = '# legacy retired\n'
+        proof = 'legacy-proof'
+        digest = hashlib.sha256((rel + '\0' + proof + '\0' + body).encode()).hexdigest()
+        (retired / f'{digest}.md').write_text(body, encoding='utf-8')
+        (retired / f'{digest}.json').write_text(
+            json.dumps({'path': rel, 'proofHash': proof}, sort_keys=True), encoding='utf-8')
         self.assertEqual(wiki_adapters._retired_cards_count(str(self.root)), 1)
+        counts_after = wiki_adapters._retirement_counts(str(self.root))
+        self.assertEqual(counts_after, {'retiredCount': 1, 'retiredArchiveCount': 2, 'retiredUnconfirmedCount': 1})

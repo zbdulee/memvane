@@ -353,3 +353,53 @@ class WikiApiTests(FixtureCase):
         halted_card = next(c for c in view['cards'] if c['rel'] == 'concepts/halted.md')
         self.assertEqual((halted_card['verifyJobState'], halted_card['verifyJobReason']),
                          ('dropped', 'requeue_exhausted'))
+
+    def test_wiki_list_separates_completed_retirement_receipts_from_archive_only_copies(self):
+        import json
+        from memvane.wiki.card import api as wiki_card
+        from memvane.wiki.lifecycle import api as lifecycle
+        from memvane.wiki.workspace import api as workspace
+
+        root = self.project.root.resolve()
+        wiki = root / '.memvane/wiki'
+        # 1. Real completed retirement (writes durable receipt in pipeline_meta).
+        retire_note = self.project.write_note('retire-done.md', 'done source\n')
+        retire_card_path = self.project.publish_card(
+            'concepts/retire-done.md', title='Retire Done', body=AUTO,
+            sources=[retire_note], status='generated', created_by='qmd-auto-context',
+        )
+        self.project.commit('add retire-done')
+        retire_note.unlink()
+        self.project.commit('delete retire-done')
+        bound = workspace.selected(root)
+        outcome = lifecycle.retire_card(
+            root, wiki, bound, retire_card_path, retire_card_path.read_text(encoding='utf-8'),
+            'lifecycle:unverifiable_card', strict_ownership=True,
+        )
+        self.assertEqual(outcome, 'retired')
+        self.assertFalse(retire_card_path.exists())
+
+        # 2. Archive-only copy where active card still exists (no receipt, no retired event).
+        active_card = wiki / 'concepts/alpha.md'
+        active_text = active_card.read_text(encoding='utf-8')
+        self.assertTrue(wiki_card.archive_card(root, active_card, active_text, 'archive-only-race'))
+
+        # 3. Legacy v1.1.12 completed retirement (valid hash pair, active card absent, no receipt).
+        legacy_dir = root / '.memvane/compile/retired-wiki'
+        legacy_rel = '.memvane/wiki/concepts/legacy-retired.md'
+        legacy_body = '# legacy retired card\n'
+        legacy_proof = 'legacy-source-deleted'
+        legacy_digest = hashlib.sha256((legacy_rel + '\0' + legacy_proof + '\0' + legacy_body).encode()).hexdigest()
+        (legacy_dir / f'{legacy_digest}.md').write_text(legacy_body, encoding='utf-8')
+        (legacy_dir / f'{legacy_digest}.json').write_text(
+            json.dumps({'path': legacy_rel, 'proofHash': legacy_proof}, sort_keys=True), encoding='utf-8')
+
+        before = tree_digest(root / '.memvane')
+        view = self.list()
+        self.assertEqual(tree_digest(root / '.memvane'), before)
+        self.assertEqual(view['retiredCount'], 2)
+        self.assertEqual(view['retiredArchiveCount'], 3)
+        self.assertEqual(view['retiredUnconfirmedCount'], 1)
+        self.assertEqual(view['pipelineStatus']['retiredCount'], 2)
+        self.assertEqual(view['pipelineStatus']['retiredArchiveCount'], 3)
+        self.assertEqual(view['pipelineStatus']['retiredUnconfirmedCount'], 1)

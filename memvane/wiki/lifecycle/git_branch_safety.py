@@ -213,6 +213,27 @@ class LineageJudge(BranchTips):
         except GitUnavailable:
             return False
 
+    def recheck_retire_paths(self, rels, card: Path) -> bool:
+        """Freshly re-verify checkout, HEAD, index and branch tips under the retirement lock."""
+        try:
+            if not self.still_valid():
+                return False
+            facts = repo_facts(self.root, deadline=self.deadline)
+            if facts is None or facts['linked'] or operation_in_progress(facts) is not None:
+                return False
+            git_paths = [self.git_path(rel) for rel in rels]
+            if any(path is None for path in git_paths):
+                return False
+            if self._index_lookup(git_paths) or any(path in self.head_paths for path in git_paths):
+                return False
+            self._tips = None
+            self._touched = None
+            self._busy = None
+            self._tip_entries.clear()
+            return all(self.judge(rel, card)[0] == RETIRE for rel in rels)
+        except GitUnavailable:
+            return False
+
     def git_path(self, path) -> str | None:
         return _git_relative(self.root, self.top, path)
 

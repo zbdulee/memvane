@@ -1629,10 +1629,16 @@ def _after_sync(decision, proof, grants, result, *, raw_snapshot=None):
 
 
 def _has_open_wiki_work(root: Path) -> bool:
-    """True when 1.x migration, capacity holds, or open compile/verify/dedup/refresh work awaits."""
+    """True when 1.x migration, pending lifecycle, capacity holds, or open compile/verify/dedup/refresh work awaits."""
     from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.workspace import api as workspace
     if pipeline.needs_v1_migration(root):
         return True
+    try:
+        if workspace.claim_lifecycle(root, pending=True) is True:
+            return True
+    except (OSError, ValueError):
+        pass
     summary = pipeline.pipeline_summary(root)
     if summary.get('capacityHeld'):
         return True

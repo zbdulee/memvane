@@ -123,15 +123,18 @@ function dedupAndArchiveItems(
   ledger: WikiLedgerSummary,
   dedup: WikiDedupStatus | undefined,
   retiredCount: number | undefined,
+  unconfirmedArchiveCount: number | undefined,
 ): StatusItem[] {
   const d = dedup ?? defaultDedup(ledger);
   const retired = retiredCount ?? 0;
+  const unconfirmed = unconfirmedArchiveCount ?? 0;
   return [
     {key: 'dedupQueued', label: '중복 후보 대기', count: d.queued, tone: toneForCount(d.queued, 'blue'), hint: '자동 중복 판정을 기다리는 후보 쌍 수입니다.', always: true},
     {key: 'dedupClaimed', label: '중복 검토 중', count: d.claimed, tone: 'blue', hint: '백그라운드 worker가 현재 중복 여부를 판정·병합 중인 쌍 수입니다.'},
     {key: 'dedupMerged', label: '중복 병합 완료', count: d.merged, tone: 'green', hint: '고유 내용·출처·별칭을 보존 카드에 반영한 뒤 정리 완료된 중복 건수입니다.'},
     {key: 'dedupSeparate', label: '중복 아님·보존', count: d.keptSeparate, tone: 'muted', hint: '중복 아님·판정 유보로 기록되어 새 내용 관측 전까지 재호출을 생략하는 쌍 수입니다.'},
-    {key: 'retired', label: '보관됨(퇴역)', count: retired, tone: toneForCount(retired, 'purple'), hint: '활성 위키와 색인에서 제거되고 .memvane/compile/retired-wiki/에 복구본이 보관된 카드 수입니다.', always: true},
+    {key: 'retired', label: '퇴역 완료', count: retired, tone: toneForCount(retired, 'purple'), hint: '활성 위키와 색인에서 실제 제거가 확정되고 퇴역 영수증·증거가 확인된 카드 수입니다.', always: true},
+    {key: 'retiredUnconfirmed', label: '복구본(퇴역 미확정)', count: unconfirmed, tone: 'amber', hint: '.memvane/compile/retired-wiki/에 남아 있으나 완료 영수증이나 퇴역 증거가 없는 복구본(롤백·경합·이전 이력 미확인) 수입니다.'},
   ];
 }
 
@@ -233,12 +236,13 @@ function LedgerSummary(props: {
   pipelineStatus: WikiPipelineStatus | undefined;
   dedupStatus: WikiDedupStatus | undefined;
   retiredCount: number | undefined;
+  retiredUnconfirmedCount: number | undefined;
   worktree: boolean;
   ledgerFrom: TargetId;
 }) {
   const items = [
     ...pipelineItems(props.ledger, props.pipelineStatus),
-    ...dedupAndArchiveItems(props.ledger, props.dedupStatus, props.retiredCount),
+    ...dedupAndArchiveItems(props.ledger, props.dedupStatus, props.retiredCount, props.retiredUnconfirmedCount),
   ].filter(item => item.always || item.count > 0);
   const coolingEngines = props.dedupStatus?.coolingEngines ?? [];
   const dedupCooling = Boolean(props.dedupStatus?.cooling) || coolingEngines.length > 0;
@@ -652,6 +656,7 @@ export function WikiPage({selected, refreshToken = 0, loadList, loadCard, loadSo
               pipelineStatus={list.data.pipelineStatus}
               dedupStatus={list.data.dedupStatus}
               retiredCount={list.data.retiredCount}
+              retiredUnconfirmedCount={list.data.retiredUnconfirmedCount ?? list.data.pipelineStatus?.retiredUnconfirmedCount}
               worktree={worktree}
               ledgerFrom={list.data.ledgerFrom}
             />

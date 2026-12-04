@@ -373,6 +373,8 @@ export interface WikiPipelineStatus {
   verifyDropped: number;
   inboxPending: number;
   retiredCount: number;
+  retiredArchiveCount?: number;
+  retiredUnconfirmedCount?: number;
 }
 
 export interface WikiDedupStatus {
@@ -483,6 +485,8 @@ export interface WikiListResponse {
   pipelineStatus?: WikiPipelineStatus;
   dedupStatus?: WikiDedupStatus;
   retiredCount?: number;
+  retiredArchiveCount?: number;
+  retiredUnconfirmedCount?: number;
 }
 
 export interface SourceSpan {
