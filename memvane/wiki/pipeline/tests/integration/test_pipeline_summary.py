@@ -229,9 +229,8 @@ class PipelineSummaryTests(FixtureCase):
         self.assertEqual(result['ledger'], 'absent')
 
     def test_verify_verdict_suppression_follows_real_verifier_writer(self):
-        import contextlib
-        import io
-        from memvane.wiki.compile import wiki_compile as writer
+        import hashlib
+        from memvane.wiki.card import api as wiki_card
         from memvane.wiki.verify import api as verify
         from memvane.wiki.workspace import api as workspace
         from tests.support.engines_fake import FakeEngines
@@ -240,16 +239,28 @@ class PipelineSummaryTests(FixtureCase):
         config = expanded(self.project, compile={'semanticDedup': {'enabled': False}})
         note = self.project.write_note('docs/verdict.md', 'Source fact.\n')
         rev = self.project.revision(note)
-        candidate = {
-            'sources': [{k: rev[k] for k in ('kind', 'collection', 'path')}],
-            'sourceRevisions': [rev], 'summary': 'Verdict fact.', 'title': 'Verdict',
-            'targetPath': '.memvane/wiki/concepts/verdict.md',
-            'engine': 'claude', 'trigger': 'post_tool_source',
+        rev_lines = ''.join('  - ' + line + '\n' for line in wiki_card.dump_source_revisions([rev]))
+        text = (
+            '---\ntitle: "Verdict"\nstatus: generated\ncreatedBy: qmd-auto-context\n'
+            'triggers:\n  - post_tool_source\nsourceRevisions:\n' + rev_lines + '---\n'
+            '<!-- qmd:auto:start id="main" sourceHash="v1" -->\nVerdict fact.\n<!-- qmd:auto:end -->\n'
+        )
+        image = text.encode('utf-8')
+        target_path = '.memvane/wiki/concepts/verdict.md'
+        sources = [{k: rev[k] for k in ('kind', 'collection', 'path')}]
+        job = {
+            'ts': '2026-07-04T00:00:00Z', 'kind': 'review', 'targetPath': target_path,
+            'expectedTargetHash': hashlib.sha256(image).hexdigest(),
+            'sources': sources, 'sourceRevisions': [rev], 'authoritativeSources': sources,
+            'sourceHash': 'v1', 'engine': 'claude', 'trigger': 'post_tool_source',
         }
-        with workspace.card_write_lock(self.root), workspace.mutation_lock(self.root), \
-                contextlib.redirect_stdout(io.StringIO()):
-            rc = writer._compile_locked(self.root, config, config['compile'], self.wiki, candidate)
-        self.assertEqual(rc, 0)
+        manifest = {
+            'action': 'created', 'targetPath': target_path, 'sourceHash': 'v1',
+            'status': 'generated', 'engine': 'claude',
+        }
+        with workspace.card_write_lock(self.root), workspace.mutation_lock(self.root):
+            ok = verify.publish_first_card(self.root, self.wiki, job, image, review=True, manifest=manifest)
+        self.assertTrue(ok)
         fail = {'verdict': 'fail', 'claims': [{'claim': 'c', 'supported': False, 'quote': 'q'}],
                 'reasons': ['contradicted']}
         FakeEngines({'verify': fail}).install(self)

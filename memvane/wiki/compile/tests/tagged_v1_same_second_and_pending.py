@@ -19,9 +19,9 @@ from pathlib import Path
 import sys
 from unittest import mock
 
+from memvane.kernel import paths as kernel_paths
 from memvane.wiki.compile import wiki_compile as writer
 from memvane.wiki.verify import api as verify
-from memvane.wiki.verify import wiki_verify_worker
 from memvane.wiki.workspace import api as workspace
 from tests.support.project import make_project
 from tests.support.settings_fake import expanded
@@ -73,9 +73,7 @@ if mode == 'same_second':
         live_before = (root / target).read_bytes()
         WallClock.fraction = 400000
         ans = {'verdict': 'inconclusive', 'claims': [], 'reasons': ['only first revision']}
-        with mock.patch.object(
-                wiki_verify_worker, 'now_iso',
-                side_effect=lambda: WallClock.now(timezone.utc).isoformat().replace('+00:00', 'Z')), \
+        with mock.patch.object(kernel_paths, 'datetime', WallClock), \
                 mock.patch('memvane.wiki.engines.api.run_extractor', return_value=(ans, None, 0)), \
                 contextlib.redirect_stdout(io.StringIO()):
             verify.run(root, _cfg(), _cfg()['compile'])

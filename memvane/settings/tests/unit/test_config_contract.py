@@ -69,3 +69,27 @@ class ConfigFileTests(FixtureCase):
         self.assertEqual(found['configFormat'], 'none')
         self.assertIsNone(found['configPath'])
         self.assertEqual(found['config']['collections'], [])
+
+    def test_transient_resolve_error_fails_closed_for_collection_path(self):
+        import errno
+        from pathlib import Path
+        from unittest.mock import patch
+        from memvane.settings import resolve_paths
+
+        project = (self.home / 'resolve-eio').resolve()
+        docs = project / 'docs'
+        docs.mkdir(parents=True)
+        source = docs / 'source.md'
+        source.write_text('body\n', encoding='utf-8')
+        real_resolve = Path.resolve
+
+        def fail_resolve(path_obj, *args, **kwargs):
+            if path_obj.name == 'source.md':
+                raise OSError(errno.EIO, 'transient resolve io')
+            return real_resolve(path_obj, *args, **kwargs)
+
+        with patch.object(Path, 'resolve', autospec=True, side_effect=fail_resolve):
+            self.assertEqual(api.contained_path(project, 'docs/source.md', [docs], with_reason=True),
+                             (None, 'resolve_failed'))
+            self.assertIsNone(api.contained_path(project, 'docs/source.md', [docs]))
+            self.assertFalse(resolve_paths.safe_collection_path(project, 'docs/source.md', [docs]))

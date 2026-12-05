@@ -136,3 +136,26 @@ class V1MigrationTests(FixtureCase):
         self.assertEqual((counts['generations'], counts['removed']), (0, 0))
         self.assertTrue(pipeline.v1_migration_marked(root))
         self.assertFalse(pipeline.needs_v1_migration(root))
+
+    def test_v1_same_second_unclaimed_queue_row_is_preserved(self):
+        import json
+        from memvane.wiki.pipeline import migrate
+
+        compile_dir = self.tmp / 'same-sec/.memvane/compile'
+        compile_dir.mkdir(parents=True, exist_ok=True)
+        ts = '2026-07-04T00:00:10Z'
+        (compile_dir / 'verify-log.jsonl').write_text(
+            json.dumps({'ts': ts, 'targetPath': '.memvane/wiki/concepts/a.md', 'result': 'inconclusive'}) + '\n',
+            encoding='utf-8',
+        )
+        (compile_dir / 'verify-queue.jsonl').write_text(
+            json.dumps({'ts': ts, 'targetPath': '.memvane/wiki/concepts/a.md', 'engine': 'claude'}) + '\n',
+            encoding='utf-8',
+        )
+        (compile_dir / 'verify-queue.jsonl.claimed.99.abcd').write_text(
+            json.dumps({'ts': ts, 'targetPath': '.memvane/wiki/concepts/a.md', 'engine': 'claude'}) + '\n',
+            encoding='utf-8',
+        )
+        rows = migrate.v1_review_rows(compile_dir)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['targetPath'], '.memvane/wiki/concepts/a.md')

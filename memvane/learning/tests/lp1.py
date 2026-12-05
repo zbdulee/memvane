@@ -306,8 +306,10 @@ class Lp1Fixture(EnabledInstall):
 
         def spawn(argv, **options):
             # The product's own environment (the job's variables), with the stand-ins of a fixture child.
+            # Keep QMD_SETUP_GUARD_FIXTURE so runtime_admission.preparation() does not probe live host load.
             options['env'] = {**options['env'], **{key: value for key, value in self.child_env(patched=True).items()
-                                                   if key in ('PYTHONPATH', 'MV121_CHILD', 'MV110_LP1', 'PATH')}}
+                                                   if key in ('PYTHONPATH', 'MV121_CHILD', 'MV110_LP1', 'PATH',
+                                                              'QMD_SETUP_GUARD_FIXTURE')}}
             children.append(subprocess.Popen(argv, **options))
             return children[-1]
         try:

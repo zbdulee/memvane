@@ -455,8 +455,8 @@ def resolve_existing_source(raw_path: str, project_root: Path,
     if len(raw_path) > MAX_SOURCE_PATH_CHARS:
         # resolve/stat 전에 본다 — 비정상 길이 입력에 syscall을 쓰지 않는다.
         return None, "too_long"
-    resolved, reason = qmd_resolve_paths.resolve_contained_path(
-        project_root, raw_path, allow_roots
+    resolved, reason = qmd_resolve_paths.contained_path(
+        project_root, raw_path, allow_roots, with_reason=True
     )
     if resolved is None:
         return None, reason or "outside_root"

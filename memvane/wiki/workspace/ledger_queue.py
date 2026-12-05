@@ -104,7 +104,7 @@ def live(queue: Path) -> list[tuple[str, dict]]:
     """Queued and claimed rows for readers that only count or inspect them."""
     from memvane.wiki.pipeline import api as pipeline
     queue = Path(queue)
-    if not pipeline.pipeline_db_path_in(queue.parent).exists():
+    if not pipeline.pipeline_db_path(queue, compile_dir=queue.parent).exists():
         return []
     with _store(queue, readonly=True) as store:
         return [(raw(item['payload']), item['payload'])

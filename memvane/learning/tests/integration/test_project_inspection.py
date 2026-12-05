@@ -59,6 +59,14 @@ class InspectProject(EnabledInstall):
         self.assertEqual(self.inspect(check_invariants=True), {'status': 'no_namespace'})
         self.assertFalse((self.root / shared.DATABASE_NAME).exists())
 
+    def test_default_inspection_does_not_hash_invariants_until_requested(self):
+        self.gold(2)
+        with mock.patch.object(invariants, 'project_counts', side_effect=AssertionError('must not hash by default')):
+            light = self.inspect()
+        self.assertNotIn('invariants', light)
+        full = self.inspect(check_invariants=True)
+        self.assertIn('invariants', full)
+
     def test_counts_pointers_and_teacher_match_the_writers_and_nothing_changes(self):
         self.seed_122_rows(include_queued=False)
         self.gold(4)

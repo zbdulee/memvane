@@ -273,3 +273,44 @@ class JobQueueTests(FixtureCase):
             with self.assertRaises(RuntimeError):
                 store.meta_update_many(('k1', 'k2'), fail_after_read)
             self.assertEqual(store.meta_get_many(('k1', 'k2')), {'k1': 'v1', 'k2': 'v2'})
+
+    def test_legacy_history_unverified_requires_real_live_write_ancestry(self):
+        from memvane.wiki.pipeline import review_reload as rr
+        sha = 'a' * 64
+        other_sha = 'b' * 64
+        img = {'bodyHash': sha, 'payload': {'inode': 1}, 'updatedNs': 10}
+        v2_create = {'action': 'created', 'originKey': 'publish:tx1234', 'sourceHash': 'h1'}
+        v2_replace = {'action': 'updated', 'originKey': None, 'sourceHash': 'h1'}
+        v1_create = {'action': 'created', 'originKey': 'v1-manifest:1:' + 'c' * 64, 'sourceHash': 'h1'}
+
+        self.assertTrue(rr.is_legacy_history_unverified(sha, 'h1', img, [v2_create], False))
+        self.assertTrue(rr.is_legacy_history_unverified(sha, 'h1', img, [v2_create, v2_replace], False))
+        self.assertFalse(rr.is_legacy_history_unverified(sha, 'h1', None, [v2_replace], False))
+        self.assertFalse(rr.is_legacy_history_unverified(sha, 'h1', img, [v2_replace], True))
+        self.assertFalse(rr.is_legacy_history_unverified(sha, 'h1', None, [v1_create, v2_replace], False))
+        self.assertTrue(rr.is_legacy_history_unverified(sha, 'h1', None, [v1_create, v2_replace], True))
+        self.assertFalse(rr.is_legacy_history_unverified(
+            sha, 'h1', img, [{'action': 'created', 'originKey': 'publish:', 'sourceHash': 'h1'}], True))
+        self.assertFalse(rr.is_legacy_history_unverified(
+            sha, 'h1', img, [{'action': 'updated', 'originKey': 'publish:tx1234', 'sourceHash': 'h1'}], True))
+        self.assertFalse(rr.is_legacy_history_unverified(
+            sha, 'h1', img, [{'action': 'deleted', 'originKey': 'v1-manifest:2:dead', 'sourceHash': 'h1'}], True))
+        self.assertFalse(rr.is_legacy_history_unverified(
+            other_sha, 'h1', img, [v2_create], True))
+        self.assertFalse(rr.is_legacy_history_unverified(
+            sha, 'h2', img, [v2_create], True))
+        newer_create = {'action': 'created', 'originKey': 'publish:tx5678', 'sourceHash': 'h2'}
+        self.assertFalse(rr.is_legacy_history_unverified(sha, 'h1', None, [v2_create, newer_create], True))
+        self.assertFalse(rr.is_legacy_history_unverified(sha, None, None, [v2_create], True))
+
+    def test_terminal_verdict_and_halted_retry_row_predicates_are_narrow(self):
+        from memvane.wiki.pipeline import review_reload as rr
+
+        self.assertFalse(rr._is_terminal_verdict_row('dropped', 'requeue_exhausted'))
+        self.assertFalse(rr._is_terminal_verdict_row('dropped', 'other_reason'))
+        self.assertFalse(rr._is_terminal_verdict_row('dropped', None))
+        self.assertFalse(rr._is_terminal_verdict_row('done', 'source_folder_excluded'))
+        self.assertTrue(rr._is_terminal_verdict_row('done', 'kept'))
+        self.assertTrue(rr._is_halted_retry_row('dropped', 'requeue_exhausted'))
+        self.assertFalse(rr._is_halted_retry_row('dropped', 'other_reason'))
+        self.assertFalse(rr._is_halted_retry_row('dropped', None))
