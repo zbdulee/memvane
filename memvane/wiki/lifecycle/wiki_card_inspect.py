@@ -60,6 +60,22 @@ def known_collections(config: dict) -> frozenset[str]:
     return frozenset(names)
 
 
+def _legacy_file_sources(records: list[dict]) -> list[dict]:
+    seen = set()
+    files = []
+    for record in records:
+        if record.get("kind") != SOURCE_KIND_FILE:
+            continue
+        collection = record.get("collection")
+        collection = collection if isinstance(collection, str) else ""
+        key = (record["path"], collection)
+        if key not in seen:
+            seen.add(key)
+            files.append({"kind": SOURCE_KIND_FILE, "path": record["path"],
+                          "collection": collection})
+    return files
+
+
 def inspect_legacy(info: dict, block: str, root: Path, allow_roots: list[Path],
                    known: frozenset[str], label=None) -> dict | None:
     """Judge a card without `sourceRevisions` by its declared `sources:` files.
@@ -78,18 +94,7 @@ def inspect_legacy(info: dict, block: str, root: Path, allow_roots: list[Path],
         info["state"] = UNDECIDABLE
         info["reason"] = "invalid_sources"
         return info
-    seen = set()
-    files = []
-    for record in records:
-        if record.get("kind") != SOURCE_KIND_FILE:
-            continue
-        collection = record.get("collection")
-        collection = collection if isinstance(collection, str) else ""
-        key = (record["path"], collection)
-        if key not in seen:
-            seen.add(key)
-            files.append({"kind": SOURCE_KIND_FILE, "path": record["path"],
-                          "collection": collection})
+    files = _legacy_file_sources(records)
     if not files:
         if records and all(record.get("kind") == "session" for record in records):
             # Durable session conclusions do not claim a file dependency.
