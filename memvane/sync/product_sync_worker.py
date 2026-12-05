@@ -1667,7 +1667,7 @@ def _publish_held_card_resumable(root: Path, allow_roots: list[Path],
     meta, ok = wiki_card.parse_frontmatter(text) if text else ({}, False)
     if not (ok and meta.get('status') == 'generated' and wiki_card.auto_writable_text(text)[0]):
         return False
-    if skips and (not wiki_card.card_sources_allowed(text, skips) or wiki_card.card_has_excluded_source(text, skips)):
+    if skips and not wiki_card.card_sources_allowed(text, skips, include_declared=True):
         return False
     revisions = wiki_card.card_revisions(text)
     if not revisions or any((res := wiki_card.resolve_existing_source(rev['path'], root, allow_roots)[0]) is None

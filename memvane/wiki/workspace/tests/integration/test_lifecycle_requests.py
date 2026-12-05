@@ -98,3 +98,15 @@ class LifecycleRequests(FixtureCase):
         self.assertEqual(claimed['trigger'], 'source_edit')
         self.assertTrue(workspace.claim_lifecycle(self.project.root, ack=claimed))
         self.assertFalse(workspace.claim_lifecycle(self.project.root, pending=True))
+
+    def test_coalesced_lifecycle_request_with_delay_still_offers_compile_wake(self):
+        from unittest import mock
+        from memvane.wiki.workspace import lifecycle_requests
+
+        decision = {'state': 'candidate', 'projectRoot': str(self.project.root), 'collections': [{'role': 'wiki'}]}
+        with mock.patch.object(lifecycle_requests, 'record', return_value='coalesced'), \
+                mock.patch('memvane.runtime.api.request', return_value={'status': 'queued'}) as req:
+            out = lifecycle_requests.request(decision, 'session_start', delay=30)
+        self.assertEqual(out, 'coalesced')
+        req.assert_called_once()
+        self.assertEqual(req.call_args.kwargs.get('delay'), 30)

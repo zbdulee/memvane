@@ -2,7 +2,11 @@
 from __future__ import annotations as _annotations
 
 
-def pipeline_db_path(project_root):
+def pipeline_db_path(project_root, *, compile_dir=None):
+    if compile_dir is not None:
+        from pathlib import Path
+        from memvane.wiki.pipeline.types import DB_NAME
+        return Path(compile_dir) / DB_NAME
     from memvane.wiki.pipeline.store import pipeline_db_path as implementation
     return implementation(project_root)
 
@@ -15,12 +19,6 @@ def open_pipeline(project_root, *, readonly=False, timeout_ms=None):
 def open_pipeline_preview(project_root):
     from memvane.wiki.pipeline.store import open_pipeline_preview as implementation
     return implementation(project_root)
-
-
-def pipeline_db_path_in(compile_dir):
-    from pathlib import Path
-    from memvane.wiki.pipeline.types import DB_NAME
-    return Path(compile_dir) / DB_NAME
 
 
 def open_pipeline_dir(compile_dir, *, readonly=False, timeout_ms=None):
@@ -70,35 +68,30 @@ def review_reload_marked(project_root):
         return store.meta_get(REVIEW_RELOAD_MARKER) is not None
 
 
-def reload_reviews(project_root, payloads):
-    from memvane.wiki.pipeline.review_reload import reload_reviews as implementation
+def reload_reviews(project_root, payloads, *, reconcile=False):
     from memvane.wiki.pipeline.store import open_pipeline
+    if reconcile:
+        from memvane.wiki.pipeline.review_reload import reconcile_reviews as implementation
+    else:
+        from memvane.wiki.pipeline.review_reload import reload_reviews as implementation
     with open_pipeline(project_root) as store:
         return implementation(store, payloads)
 
 
-def reconcile_reviews(project_root, payloads):
-    from memvane.wiki.pipeline.review_reload import reconcile_reviews as implementation
-    from memvane.wiki.pipeline.store import open_pipeline
-    with open_pipeline(project_root) as store:
-        return implementation(store, payloads)
-
-
-def recover_audit_verdict(logs, card_sha, rev_digest, source_hash, card_image, generations):
-    from memvane.wiki.pipeline.review_reload import recover_audit_verdict as implementation
-    return implementation(logs, card_sha, rev_digest, source_hash, card_image, generations)
-
-
-def has_unpaid_skip_audit(logs, card_sha, rev_digest, source_hash, card_image, generations):
-    from memvane.wiki.pipeline.review_reload import has_unpaid_skip_audit as implementation
-    return implementation(logs, card_sha, rev_digest, source_hash, card_image, generations)
-
-
-def is_legacy_history_unverified(card_sha, source_hash, card_image, generations, reload_marked, *,
-                                 rev_digest=None, logs=()):
-    from memvane.wiki.pipeline.review_reload import is_legacy_history_unverified as implementation
-    return implementation(card_sha, source_hash, card_image, generations, reload_marked,
-                          rev_digest=rev_digest, logs=logs)
+def classify_review_history(logs, card_sha, rev_digest, source_hash, card_image, generations,
+                            reload_marked, *, unpaid_done=False):
+    from memvane.wiki.pipeline.review_reload import (
+        has_unpaid_skip_audit, is_legacy_history_unverified, recover_audit_verdict,
+    )
+    recovered = recover_audit_verdict(logs, card_sha, rev_digest, source_hash, card_image, generations)
+    if recovered is not None:
+        return 'recovered', recovered
+    unpaid = unpaid_done or has_unpaid_skip_audit(logs, card_sha, rev_digest, source_hash, card_image, generations)
+    if not unpaid and is_legacy_history_unverified(
+            card_sha, source_hash, card_image, generations, reload_marked,
+            rev_digest=rev_digest, logs=logs):
+        return 'legacy_unverified', None
+    return None, None
 
 
 def audit_log(project_root, kind):

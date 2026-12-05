@@ -53,6 +53,11 @@ def v1_verdicts(root, config):
     return implementation(root, config)
 
 
+def reload_payloads(root, config, *, selected_route=None):
+    from memvane.wiki.verify.review_queue import reload_payloads as implementation
+    return implementation(root, config, selected_route=selected_route)
+
+
 def reload_unreviewed(root, config):
     from memvane.wiki.verify.review_queue import reload_unreviewed as implementation
     return implementation(root, config)

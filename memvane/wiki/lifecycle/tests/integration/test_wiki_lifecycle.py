@@ -736,3 +736,240 @@ class WikiLifecycle(FixtureCase):
         self.assertEqual(result['guard'], {'wouldDelete': 4, 'decidedCards': 4, 'missingCards': 3,
                                            'legacyMissingCards': 0, 'unverifiableCards': 1,
                                            'noSourceCards': 0})
+
+    def _machine_card_text(self, project, title: str, sources=(), *, status: str = 'generated',
+                           raw_revisions: list[str] | None = None, extra_tail: str = '') -> str:
+        from memvane.wiki.card import api as wiki_card
+        rev_lines = raw_revisions if raw_revisions is not None else wiki_card.dump_source_revisions(
+            [project.revision(p) for p in sources]
+        )
+        rev_block = ('sourceRevisions:\n' + ''.join(f'  - {line}\n' for line in rev_lines)) if rev_lines else ''
+        source_hash = hashlib.sha256(('|'.join(rev_lines) or title).encode('utf-8')).hexdigest()
+        return (
+            f'---\ntitle: "{title}"\nstatus: {status}\ncreatedBy: memvane\n'
+            f'triggers: [post_tool_source]\n'
+            f'{rev_block}---\n'
+            f'<!-- qmd:auto:start id="main" sourceHash="{source_hash}" -->\n'
+            f'# {title}\n\nFact from source.\n<!-- qmd:auto:end -->\n'
+            f'{extra_tail}'
+        )
+
+    def test_unverifiable_card_regenerates_when_source_live_and_retires_when_impossible(self):
+        from tests.support.project import make_project
+        from tests.support.settings_fake import expanded
+
+        proj = make_project(self.home, git=False, dirname='unverifiable-inspect')
+        root = proj.root.resolve()
+        wiki = root / '.memvane/wiki'
+        cfg = expanded(proj, compile={'semanticDedup': {'enabled': False}})
+        live_note = proj.write_note('docs/live.md', 'Live source.\n')
+        allow = [root]
+        known = lifecycle.known_collections(cfg)
+
+        corrupt_live = self._machine_card_text(
+            proj, 'Corrupt Live',
+            raw_revisions=[json.dumps({'kind': 'file', 'path': 'docs/live.md', 'collection': proj.raw_name,
+                                       'sha256': 'broken-short-hash'})],
+        )
+        card_live = wiki / 'concepts/corrupt-live.md'
+        card_live.parent.mkdir(parents=True, exist_ok=True)
+        card_live.write_text(corrupt_live, encoding='utf-8')
+        info_live = lifecycle.inspect_card(card_live, root, allow, known)
+        self.assertEqual(info_live['state'], lifecycle.REGENERATE_UNVERIFIABLE)
+        self.assertEqual([s[0]['path'] for s in info_live['present']], [live_note.relative_to(root).as_posix()])
+
+        corrupt_gone = self._machine_card_text(
+            proj, 'Corrupt Gone',
+            raw_revisions=[json.dumps({'kind': 'file', 'path': 'docs/deleted.md', 'collection': proj.raw_name,
+                                       'sha256': 'broken-short-hash'})],
+        )
+        card_gone = wiki / 'concepts/corrupt-gone.md'
+        card_gone.write_text(corrupt_gone, encoding='utf-8')
+        info_gone = lifecycle.inspect_card(card_gone, root, allow, known)
+        self.assertEqual(info_gone['state'], lifecycle.UNVERIFIABLE)
+
+        empty_rev = self._machine_card_text(proj, 'Empty Rev', raw_revisions=[]).replace('---\n<!--', 'sourceRevisions: []\n---\n<!--')
+        card_empty = wiki / 'concepts/empty-rev.md'
+        card_empty.write_text(empty_rev, encoding='utf-8')
+        self.assertEqual(lifecycle.inspect_card(card_empty, root, allow, known)['state'], lifecycle.UNDECIDABLE)
+
+        junk_rev = self._machine_card_text(proj, 'Junk Rev', raw_revisions=['not-a-mapping'])
+        card_junk = wiki / 'concepts/junk-rev.md'
+        card_junk.write_text(junk_rev, encoding='utf-8')
+        self.assertEqual(lifecycle.inspect_card(card_junk, root, allow, known)['state'], lifecycle.UNDECIDABLE)
+
+        skip_trunc = self._machine_card_text(proj, 'Skip Trunc', raw_revisions=['{kind: file, path: private/secret.md, sha256:'])
+        card_skip = wiki / 'concepts/skip-trunc.md'
+        card_skip.write_text(skip_trunc, encoding='utf-8')
+        self.assertIsNone(lifecycle.inspect_card(card_skip, root, allow, known, skip_paths=('private/',)))
+
+        corrupt_human = self._machine_card_text(
+            proj, 'Corrupt Human',
+            raw_revisions=[json.dumps({'kind': 'file', 'path': 'docs/deleted.md', 'collection': proj.raw_name,
+                                       'sha256': 'broken-short-hash'})],
+            extra_tail='\nHuman note preserved.\n',
+        )
+        card_human = wiki / 'concepts/corrupt-human.md'
+        card_human.write_text(corrupt_human, encoding='utf-8')
+        info_human = lifecycle.inspect_card(card_human, root, allow, known)
+        self.assertEqual(info_human['state'], lifecycle.UNDECIDABLE)
+        self.assertNotIn(info_human['state'], lifecycle.DELETING)
+
+        infos = {'concepts/corrupt-gone.md': info_gone}
+        lifecycle.hold_unproved_ownership(
+            infos, wiki,
+            image_matches=lambda _p, _t: True,
+            strict_image_matches=lambda _p, _t: False,
+        )
+        self.assertEqual(infos['concepts/corrupt-gone.md']['state'], lifecycle.HELD)
+        self.assertEqual(infos['concepts/corrupt-gone.md']['reason'], 'card_image_unproved')
+        verdict = lifecycle.guard_verdict({'concepts/corrupt-gone.md': infos['concepts/corrupt-gone.md']})
+        self.assertEqual((verdict['wouldDelete'], verdict['unverifiableCards']), (1, 1))
+
+    def test_real_main_route_s4_fail_close_preserves_excluded_mixed_human_worktree_and_retires_only_unrecoverable(self):
+        from unittest import mock
+        from memvane.wiki.lifecycle import wiki_source_retire
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.verify import api as verify
+        from memvane.wiki.workspace import api as workspace
+        from tests.support.install_builder import build_install
+        from tests.support.project import make_project
+
+        proj = make_project(self.home, name='s4proj', dirname='s4proj', git=True, skip_paths=[])
+        root = proj.root.resolve()
+        wiki = root / '.memvane/wiki'
+
+        def publish_corrupt(name: str, rel_sources: list[str], extra_spans: str = '') -> Path:
+            notes = [proj.write_note(src, f'{src} body.\n') for src in rel_sources]
+            revs = [proj.revision(note) for note in notes]
+            text = self._machine_card_text(proj, name.title(), notes)
+            image = text.encode('utf-8')
+            target_path = f'.memvane/wiki/concepts/{name}.md'
+            sources = [{k: r[k] for k in ('kind', 'collection', 'path')} for r in revs]
+            job = {
+                'ts': '2026-07-04T00:00:00Z', 'kind': 'review', 'targetPath': target_path,
+                'expectedTargetHash': hashlib.sha256(image).hexdigest(),
+                'sources': sources, 'sourceRevisions': revs, 'authoritativeSources': sources,
+                'sourceHash': 's4', 'engine': 'claude', 'trigger': 'post_tool_source',
+            }
+            manifest = {
+                'action': 'created', 'targetPath': target_path, 'sourceHash': 's4',
+                'status': 'generated', 'engine': 'claude',
+            }
+            with workspace.card_write_lock(root), workspace.mutation_lock(root):
+                ok = verify.publish_first_card(root, wiki, job, image, review=True, manifest=manifest)
+            self.assertTrue(ok)
+            card = wiki / f'concepts/{name}.md'
+            old_bytes = card.read_bytes()
+            corrupted = old_bytes.decode('utf-8')
+            for r in revs:
+                corrupted = corrupted.replace(r['sha256'], 'broken-short-hash')
+            if extra_spans:
+                corrupted = corrupted.replace('\n---\n', f'\nsourceSpans:\n{extra_spans}\n---\n', 1)
+            outcome = pipeline.publish_card(
+                root, wiki, f'concepts/{name}.md', corrupted,
+                expected_target_sha=hashlib.sha256(old_bytes).hexdigest(),
+            )
+            self.assertEqual(outcome.state, 'published')
+            return card
+
+        c_skip = publish_corrupt('corrupt-skip', ['private/secret.md'])
+        c_mixed = publish_corrupt('corrupt-mixed', ['docs/live.md', 'private/secret.md'])
+        span_line = '  - {path: "private/secret.md", startLine: 1, endLine: 1, sourceSha256: "' + 'a' * 64 + '", spanSha256: "' + 'b' * 64 + '"}'
+        c_span = publish_corrupt('corrupt-span', ['docs/gone-span.md'], extra_spans=span_line)
+        c_live = publish_corrupt('corrupt-live', ['docs/live.md'])
+        c_gone = publish_corrupt('corrupt-gone', ['docs/gone.md'])
+        c_human = publish_corrupt('corrupt-human', ['docs/gone-human.md'])
+        c_human.write_text(c_human.read_text(encoding='utf-8') + '\nHuman edit preserved.\n', encoding='utf-8')
+        c_ext = proj.publish_card_text(
+            'concepts/corrupt-ext.md',
+            self._machine_card_text(
+                proj, 'Corrupt Ext',
+                raw_revisions=[json.dumps({'kind': 'file', 'path': '../outside.md',
+                                           'collection': proj.raw_name, 'sha256': 'broken'})],
+            ),
+        )
+        proj.commit('initial cards and sources')
+        for gone_rel in ('docs/gone.md', 'docs/gone-span.md', 'docs/gone-human.md', 'private/secret.md'):
+            (root / gone_rel).unlink()
+        proj.write_settings(skip_paths=['private/'])
+        self.assertEqual(json.loads(proj.settings_path.read_text(encoding='utf-8'))['skipPaths'], ['private/'])
+        proj.commit('delete sources and enable private skipPaths')
+        wt = proj.linked_worktree('wt-s4', 'feature-s4')
+        build_install(self, proj, install_id='7' * 32)
+        self.assertEqual(workspace.selected(root)[0]['recallSettings']['skipPaths'], ['private/'])
+
+        wt_res = lifecycle.run(str(wt.root))
+        self.assertEqual((wt_res['route'], wt_res['retired']), ('worktree', 0))
+
+        with mock.patch.object(workspace, 'request_sync', return_value=True), \
+                mock.patch.object(workspace, 'request_compile'):
+            res = lifecycle.run(str(root))
+        self.assertEqual(res['route'], 'selected')
+        self.assertTrue(c_skip.exists(), 'corrupt skipPaths card must be preserved')
+        self.assertTrue(c_mixed.exists(), 'corrupt mixed-source card with skipPaths must be preserved')
+        self.assertTrue(c_span.exists(), 'corrupt card with excluded sourceSpans must be preserved')
+        self.assertTrue(c_human.exists(), 'human-edited card must be preserved')
+        self.assertTrue(c_ext.exists(), 'external-source card must be preserved')
+        self.assertTrue(c_live.exists(), 'recoverable live-source card must stay and regenerate')
+        self.assertGreaterEqual(res['enqueued'], 1)
+        self.assertFalse(c_gone.exists(), 'unrecoverable non-excluded machine card should retire')
+        self.assertEqual(res['retired'], 1)
+        archived = list((root / '.memvane/compile/retired-wiki').rglob('*.md'))
+        self.assertEqual(len(archived), 1)
+
+        proj.write_settings(skip_paths=[])
+        self.assertEqual(json.loads(proj.settings_path.read_text(encoding='utf-8'))['skipPaths'], [])
+        proj.commit('temporarily remove skipPaths')
+        bound_before = workspace.selected(root)
+        self.assertEqual(bound_before[0]['recallSettings']['skipPaths'], [])
+        proj.write_settings(skip_paths=['private/'])
+        self.assertEqual(json.loads(proj.settings_path.read_text(encoding='utf-8'))['skipPaths'], ['private/'])
+        with self.assertRaises(ValueError):
+            wiki_source_retire.retire_card(
+                root, wiki, bound_before, c_skip, c_skip.read_text(encoding='utf-8'),
+                'lifecycle:unverifiable_card', strict_ownership=True,
+            )
+        self.assertTrue(c_skip.exists())
+        with mock.patch.object(workspace, 'recheck'):
+            outcome = wiki_source_retire.retire_card(
+                root, wiki, bound_before, c_skip, c_skip.read_text(encoding='utf-8'),
+                'lifecycle:unverifiable_card', strict_ownership=True,
+            )
+        self.assertEqual(outcome, 'blocked')
+        self.assertTrue(c_skip.exists())
+
+        for label, mutate in (
+            ('corrupt_json', lambda p: p.write_text('{not valid json', encoding='utf-8')),
+            ('invalid_skip_type', lambda p: p.write_text('{"name":"s4proj","skipPaths":"private/"}', encoding='utf-8')),
+            ('missing_settings', lambda p: p.unlink()),
+        ):
+            with self.subTest(race=label):
+                mutate(proj.settings_path)
+                with self.assertRaises(ValueError):
+                    wiki_source_retire.retire_card(
+                        root, wiki, bound_before, c_skip, c_skip.read_text(encoding='utf-8'),
+                        'lifecycle:unverifiable_card', strict_ownership=True,
+                    )
+                self.assertTrue(c_skip.exists())
+                with mock.patch.object(workspace, 'recheck'):
+                    outcome = wiki_source_retire.retire_card(
+                        root, wiki, bound_before, c_skip, c_skip.read_text(encoding='utf-8'),
+                        'lifecycle:unverifiable_card', strict_ownership=True,
+                    )
+                self.assertEqual(outcome, 'blocked')
+                self.assertTrue(c_skip.exists())
+
+        proj.write_settings(skip_paths=['private/'])
+        bound_valid = workspace.selected(root)
+        self.assertEqual(bound_valid[0]['recallSettings']['skipPaths'], ['private/'])
+        rel_root = Path(os.path.relpath(root, os.getcwd()))
+        self.assertEqual(wiki_source_retire._effective_skip_paths(rel_root, bound_valid), ('private/',))
+        self.assertEqual(wiki_source_retire._effective_skip_paths(root, None), ('private/',))
+        legacy_dir = self.tmp / 'legacy-retire-settings'
+        (legacy_dir / '.memvane').mkdir(parents=True)
+        self.assertEqual(wiki_source_retire._effective_skip_paths(legacy_dir, None), ())
+        (legacy_dir / '.memvane/settings.json').write_text('{"collections": ["raw"]}\n', encoding='utf-8')
+        self.assertEqual(wiki_source_retire._effective_skip_paths(legacy_dir, None), ())
+        (legacy_dir / '.memvane/settings.json').write_text('{corrupt', encoding='utf-8')
+        self.assertIsNone(wiki_source_retire._effective_skip_paths(legacy_dir, None))

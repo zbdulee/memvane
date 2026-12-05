@@ -78,6 +78,45 @@ class RuntimeChecks(unittest.TestCase):
         self.assertEqual(result['status'],'deferred_resource');self.assertLessEqual(result['next_due'],105)
         write.assert_not_called()
 
+    def test_lp1_owned_pass_forwards_fixture_guard_while_production_spawn_strips_it(self):
+        from memvane.learning.context_learning import shared, shared_dispatch
+        from memvane.learning.tests.lp1 import Lp1Fixture
+
+        seen_prod = []
+        with patch.dict(os.environ, {'QMD_SETUP_GUARD_FIXTURE': '1'}):
+            shared_dispatch._spawn_owned(
+                self.root, self.root, 'run-owned-worker', 3,
+                lambda argv, **kw: seen_prod.append(kw['env']) or type('P', (), {'pid': 1})(),
+                job={'revision': 'rev-1'}, job_id='job-1',
+            )
+        self.assertEqual(len(seen_prod), 1)
+        self.assertNotIn('QMD_SETUP_GUARD_FIXTURE', seen_prod[0])
+
+        seen_lp1 = []
+
+        class _FakeProc:
+            pid = 42
+
+            def wait(self, _timeout):
+                return 0
+
+        fixture = object.__new__(Lp1Fixture)
+        fixture.tmp = self.root
+        fixture.root = self.root
+        fixture.project = self.root
+        fixture.environ = {'PATH': os.environ.get('PATH', '')}
+        fixture.child_env = lambda patched=True: {'QMD_SETUP_GUARD_FIXTURE': '1', 'PATH': '/bin'}
+        (self.root / shared.FULL_WORKER_STATE).write_text(json.dumps({'status': 'done'}), encoding='utf-8')
+
+        def fake_step(_root, _project, _rev, *, spawn):
+            spawn(['python3'], env={'HOME': str(self.root)})
+            return {'status': 'started'}
+
+        with patch.object(shared, 'learning_worker_step', side_effect=fake_step), \
+                patch.object(subprocess, 'Popen', side_effect=lambda argv, **kw: seen_lp1.append(kw['env']) or _FakeProc()):
+            fixture.owned_pass('rev-1')
+        self.assertEqual(len(seen_lp1), 1)
+        self.assertEqual(seen_lp1[0].get('QMD_SETUP_GUARD_FIXTURE'), '1')
 
 
 if __name__ == '__main__':

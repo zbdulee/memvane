@@ -305,35 +305,48 @@ class WikiApiTests(FixtureCase):
         self.assertEqual(listed['generatedSummary']['total'], before['total'] + 1)
         self.assertEqual(listed['generatedSummary']['recompileEligible'], before['recompileEligible'] + 1)
 
-    def test_generated_summary_aligns_halted_requeue_exhausted_and_legacy_unverified_records(self):
-        import contextlib
-        import io
-        from memvane.wiki.compile import wiki_compile as writer
-        from memvane.wiki.pipeline import api as pipeline
+    def _publish_generated_for_review(self, name: str, body: str | None = None):
+        from memvane.wiki.card import api as wiki_card
         from memvane.wiki.verify import api as verify
         from memvane.wiki.workspace import api as workspace
+
+        root = self.project.root.resolve()
+        wiki = root / '.memvane/wiki'
+        note = self.project.write_note(f'{name}-src.md', body if body is not None else f'{name} body\n')
+        rev = self.project.revision(note)
+        rev_lines = ''.join('  - ' + line + '\n' for line in wiki_card.dump_source_revisions([rev]))
+        text = (
+            f'---\ntitle: "{name.title()}"\nstatus: generated\ncreatedBy: qmd-auto-context\n'
+            'triggers:\n  - post_tool_source\nsourceRevisions:\n' + rev_lines + '---\n' + AUTO
+        )
+        image = text.encode('utf-8')
+        target_path = f'.memvane/wiki/concepts/{name}.md'
+        sources = [{k: rev[k] for k in ('kind', 'collection', 'path')}]
+        job = {
+            'ts': '2026-07-04T00:00:00Z', 'kind': 'review', 'targetPath': target_path,
+            'expectedTargetHash': hashlib.sha256(image).hexdigest(),
+            'sources': sources, 'sourceRevisions': [rev], 'authoritativeSources': sources,
+            'sourceHash': 'abc123', 'engine': 'claude', 'trigger': 'post_tool_source',
+        }
+        manifest = {
+            'action': 'created', 'targetPath': target_path, 'sourceHash': 'abc123',
+            'status': 'generated', 'engine': 'claude',
+        }
+        with workspace.card_write_lock(root), workspace.mutation_lock(root):
+            ok = verify.publish_first_card(root, wiki, job, image, review=True, manifest=manifest)
+        self.assertTrue(ok)
+        return note, rev
+
+    def test_generated_summary_aligns_halted_requeue_exhausted_and_legacy_unverified_records(self):
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.verify import api as verify
         from tests.support.engines_fake import FakeEngines
         from tests.support.settings_fake import expanded
 
         root = self.project.root.resolve()
-        wiki = root / '.memvane/wiki'
         cfg = expanded(self.project, compile={'semanticDedup': {'enabled': False}})
 
-        def compile_one(name: str):
-            note = self.project.write_note(f'{name}-src.md', f'{name} body\n')
-            rev = self.project.revision(note)
-            cand = {
-                'sources': [{k: rev[k] for k in ('kind', 'collection', 'path')}],
-                'sourceRevisions': [rev], 'summary': f'{name} fact.', 'title': name.title(),
-                'targetPath': f'.memvane/wiki/concepts/{name}.md',
-                'engine': 'claude', 'trigger': 'post_tool_source',
-            }
-            with workspace.card_write_lock(root), workspace.mutation_lock(root), \
-                    contextlib.redirect_stdout(io.StringIO()):
-                rc = writer._compile_locked(root, cfg, cfg['compile'], wiki, cand)
-            self.assertEqual(rc, 0)
-
-        compile_one('halted')
+        self._publish_generated_for_review('halted')
         dead_pid = 999_992
         with mock.patch.dict(os.environ, {'QMD_FORCE_DEAD_PIDS': str(dead_pid)}):
             for attempt in range(4):
@@ -408,36 +421,15 @@ class WikiApiTests(FixtureCase):
         self.assertEqual(view['pipelineStatus']['retiredUnconfirmedCount'], 2)
 
     def test_wiki_list_and_detail_report_publish_held_distinct_from_mismatch(self):
-        import contextlib
-        import io
-        from memvane.wiki.compile import wiki_compile as writer
         from memvane.wiki.engines import api as engines_api
-        from memvane.wiki.pipeline import api as pipeline
         from memvane.wiki.verify import api as verify
-        from memvane.wiki.verify.verdict_proof import record_terminal_verdict
-        from memvane.wiki.workspace import api as workspace
         from tests.support.settings_fake import expanded
 
         root = self.project.root.resolve()
         wiki = root / '.memvane/wiki'
         cfg = expanded(self.project, compile={'semanticDedup': {'enabled': False}})
 
-        def compile_one(name: str, body: str):
-            note = self.project.write_note(f'{name}-src.md', body)
-            rev = self.project.revision(note)
-            cand = {
-                'sources': [{k: rev[k] for k in ('kind', 'collection', 'path')}],
-                'sourceRevisions': [rev], 'summary': f'{name} fact.', 'title': name.title(),
-                'targetPath': f'.memvane/wiki/concepts/{name}.md',
-                'engine': 'claude', 'trigger': 'post_tool_source',
-            }
-            with workspace.card_write_lock(root), workspace.mutation_lock(root), \
-                    contextlib.redirect_stdout(io.StringIO()):
-                rc = writer._compile_locked(root, cfg, cfg['compile'], wiki, cand)
-            self.assertEqual(rc, 0)
-            return note, rev
-
-        held_note, _ = compile_one('held', 'Original A content.\n')
+        held_note, _ = self._publish_generated_for_review('held', 'Original A content.\n')
 
         def mutate_source_during_verify(*_args, **_kwargs):
             held_note.write_text('Changed B content during verify.\n', encoding='utf-8')
@@ -448,18 +440,16 @@ class WikiApiTests(FixtureCase):
             verify.run(root, cfg, cfg['compile'])
 
         # Second card: real ledger mismatch control (verdict=pass, result=verified while file stays generated).
-        _, mismatch_rev = compile_one('mismatch', 'Mismatch control source.\n')
+        self._publish_generated_for_review('mismatch', 'Mismatch control source.\n')
         mismatch_path = wiki / 'concepts/mismatch.md'
-        mismatch_sha = hashlib.sha256(mismatch_path.read_bytes()).hexdigest()
-        with pipeline.open_pipeline(root) as store:
-            for row in store.open_verify_jobs():
-                if row['payload'].get('targetPath') == '.memvane/wiki/concepts/mismatch.md':
-                    store.claim_verify_batch(os.getpid(), 'tok-mm', budget=10)
-                    store.finish_verify_job(row['jobId'], 'tok-mm', 'done', 'verified')
-            record_terminal_verdict(
-                root, '.memvane/wiki/concepts/mismatch.md', mismatch_sha, [mismatch_rev],
-                verdict='pass', result='verified', reasons=[], engine='claude', store=store,
-            )
+        generated_bytes = mismatch_path.read_bytes()
+        pass_ans = ({'verdict': 'pass',
+                     'claims': [{'claim': 'c', 'supported': True, 'quote': 'Mismatch control source.'}],
+                     'reasons': []}, None, 0)
+        with mock.patch.object(engines_api, 'run_extractor', return_value=pass_ans):
+            verify.run(root, cfg, cfg['compile'])
+        self.assertIn('status: verified', mismatch_path.read_text(encoding='utf-8'))
+        mismatch_path.write_bytes(generated_bytes)
 
         view = self.list(status='generated')
         summary = view['generatedSummary']
@@ -480,7 +470,8 @@ class WikiApiTests(FixtureCase):
 
     def test_wiki_list_excludes_unconfirmed_dir_fsync_retirement_until_recovered(self):
         from memvane.wiki.card import api as wiki_card
-        from memvane.wiki.lifecycle import api as lifecycle, prune_unlink
+        from memvane.wiki.lifecycle import api as lifecycle
+        from memvane.wiki.pipeline import api as pipeline
         from memvane.wiki.workspace import api as workspace
 
         root = self.project.root.resolve()
@@ -497,7 +488,15 @@ class WikiApiTests(FixtureCase):
         note.unlink()
         self.project.commit('delete retire-fsync')
         bound = workspace.selected(root)
-        with mock.patch.object(prune_unlink, 'fsync_dir', side_effect=OSError('dir fsync EIO')):
+        parent_ino = card_path.parent.stat().st_ino
+        real_fsync = os.fsync
+
+        def fail_parent_fsync(fd):
+            if os.fstat(fd).st_ino == parent_ino:
+                raise OSError('dir fsync EIO')
+            return real_fsync(fd)
+
+        with mock.patch.object(os, 'fsync', side_effect=fail_parent_fsync):
             outcome = lifecycle.retire_card(
                 root, wiki, bound, card_path, card_path.read_text(encoding='utf-8'),
                 'lifecycle:unverifiable_card', strict_ownership=True,
@@ -512,8 +511,7 @@ class WikiApiTests(FixtureCase):
 
         # Ledger read outage while unconfirmed must NOT promote the archive copy to retiredCount=1.
         import sqlite3
-        from memvane.wiki.pipeline import api as pipeline
-        with mock.patch.object(prune_unlink.pipeline, 'open_pipeline',
+        with mock.patch.object(pipeline, 'open_pipeline',
                                side_effect=sqlite3.OperationalError('database is locked')):
             during_err = self.list()
         self.assertEqual((during_err['retiredCount'], during_err['retiredArchiveCount'],
@@ -521,18 +519,19 @@ class WikiApiTests(FixtureCase):
         self.assertEqual((during_err['pipelineStatus']['retiredCount'],
                           during_err['pipelineStatus']['retiredUnconfirmedCount']), (0, 1))
 
+        receipts_key = 'retirement.receipts.v1'
         with pipeline.open_pipeline(root) as store:
-            saved_receipts = store.meta_get(prune_unlink.RETIRE_RECEIPTS_KEY)
-            store.meta_set(prune_unlink.RETIRE_RECEIPTS_KEY, 'not-json')
+            saved_receipts = store.meta_get(receipts_key)
+            store.meta_set(receipts_key, 'not-json')
         try:
             during_corrupt = self.list()
             self.assertEqual((during_corrupt['retiredCount'], during_corrupt['retiredArchiveCount'],
                               during_corrupt['retiredUnconfirmedCount']), (0, 1, 1))
         finally:
             with pipeline.open_pipeline(root) as store:
-                store.meta_set(prune_unlink.RETIRE_RECEIPTS_KEY, saved_receipts or '{}')
+                store.meta_set(receipts_key, saved_receipts or '{}')
 
-        self.assertEqual(prune_unlink.recover_retirements(root, wiki, bound, lambda _msg: None), 1)
+        lifecycle.run_pass(root)
         after = self.list()
         self.assertEqual((after['retiredCount'], after['retiredArchiveCount'], after['retiredUnconfirmedCount']),
                          (1, 1, 0))
@@ -589,3 +588,53 @@ class WikiApiTests(FixtureCase):
         after_rb = self.list()
         self.assertEqual((after_rb['retiredCount'], after_rb['retiredArchiveCount'],
                           after_rb['retiredUnconfirmedCount']), (1, 3, 2))
+
+    def test_retired_cards_count_ignores_symlinks_and_orphans_until_real_retirement(self):
+        import json
+        from memvane.wiki.card import api as wiki_card
+        from memvane.wiki.lifecycle import api as lifecycle
+        from memvane.wiki.workspace import api as workspace
+
+        root = self.project.root.resolve()
+        wiki = root / '.memvane/wiki'
+        retired = root / '.memvane/compile/retired-wiki'
+        retired.mkdir(mode=0o700, parents=True, exist_ok=True)
+        retired.chmod(0o700)
+        (retired / 'old-card.md').write_text('# archived\n', encoding='utf-8')
+        outside = self.tmp / 'outside-retired.md'
+        outside.write_text('# outside\n', encoding='utf-8')
+        os.symlink(outside, retired / 'symlink.md')
+        self.assertEqual(wiki_adapters._retired_cards_count(str(root)), 0)
+        self.assertEqual(wiki_adapters._retirement_counts(str(root)),
+                         {'retiredCount': 0, 'retiredArchiveCount': 1, 'retiredUnconfirmedCount': 1})
+
+        rel = '.memvane/wiki/concepts/legacy-gone.md'
+        body = '# legacy retired\n'
+        proof = 'legacy-proof'
+        digest = hashlib.sha256((rel + '\0' + proof + '\0' + body).encode()).hexdigest()
+        (retired / f'{digest}.md').write_text(body, encoding='utf-8')
+        (retired / f'{digest}.json').write_text(
+            json.dumps({'path': rel, 'proofHash': proof}, sort_keys=True), encoding='utf-8')
+        self.assertEqual(wiki_adapters._retired_cards_count(str(root)), 0)
+        self.assertEqual(wiki_adapters._retirement_counts(str(root)),
+                         {'retiredCount': 0, 'retiredArchiveCount': 2, 'retiredUnconfirmedCount': 2})
+
+        note = self.project.write_note('retire-confirmed.md', 'confirmed source\n')
+        rev_lines = ''.join('  - ' + line + '\n'
+                            for line in wiki_card.dump_source_revisions([self.project.revision(note)]))
+        text = (
+            '---\ntitle: "Retire Confirmed"\nstatus: generated\ncreatedBy: qmd-auto-context\n'
+            'triggers:\n  - post_tool_source\nsourceRevisions:\n' + rev_lines + '---\n' + AUTO
+        )
+        card = self.project.publish_card_text('concepts/retire-confirmed.md', text)
+        self.project.commit('add retire-confirmed')
+        note.unlink()
+        self.project.commit('delete retire-confirmed')
+        outcome = lifecycle.retire_card(
+            root, wiki, workspace.selected(root), card, card.read_text(encoding='utf-8'),
+            'lifecycle:unverifiable_card', strict_ownership=True,
+        )
+        self.assertEqual(outcome, 'retired')
+        self.assertEqual(wiki_adapters._retired_cards_count(str(root)), 1)
+        self.assertEqual(wiki_adapters._retirement_counts(str(root)),
+                         {'retiredCount': 1, 'retiredArchiveCount': 3, 'retiredUnconfirmedCount': 2})

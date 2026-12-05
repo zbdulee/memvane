@@ -454,6 +454,35 @@ class DedupVerdictRecovery(FixtureCase):
         self.assertFalse(self.beta.exists())
         self.assertEqual(pipeline.dedup_queue(self.root), [])
 
+    def test_dedup_judge_falls_through_cooling_cli_and_returns_transient_when_all_cool(self):
+        import time
+        from memvane.wiki.dedup import wiki_dedup_review as dedup_review
+
+        calls = []
+
+        def fake_judge(root, cfg, page_a, page_b, cli):
+            calls.append(cli)
+            if cli == 'claude':
+                return None, {'outcome': 'deferred', 'reason': 'engines_cooling'}
+            return 'distinct', {'outcome': 'ok', 'reason': 'distinct'}
+
+        with mock.patch.object(dedup_review.judge, 'judge_pair', side_effect=fake_judge):
+            verdict, info = dedup_review.judge_with_cli(
+                self.home, {}, [{'path': 'a', 'content': 'x'}, {'path': 'b', 'content': 'y'}],
+                ['claude', 'codex'], time.monotonic() + 30,
+            )
+        self.assertEqual(calls, ['claude', 'codex'])
+        self.assertEqual((verdict, info['outcome']), ('distinct', 'ok'))
+
+        with mock.patch.object(dedup_review.judge, 'judge_pair',
+                               return_value=(None, {'outcome': 'deferred', 'reason': 'engines_cooling'})):
+            verdict2, info2 = dedup_review.judge_with_cli(
+                self.home, {}, [{'path': 'a', 'content': 'x'}, {'path': 'b', 'content': 'y'}],
+                ['claude'], time.monotonic() + 30,
+            )
+        self.assertIsNone(verdict2)
+        self.assertEqual((info2['outcome'], info2['reason']), (dedup_review.judge.OUTCOME_TRANSIENT, 'engines_cooling'))
+
 
 if __name__ == '__main__':
     unittest.main()

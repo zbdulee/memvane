@@ -171,6 +171,58 @@ class CompileReads(VerifyCase):
         self.assertEqual(self.run_verify()['processed'], 1)
         self.assertEqual((fake.calls, self.rows()[-1]['reason']), ([], 'changed_before_verify'))
 
+    def test_v1_verdict_import_requires_revision_proof_and_never_matches_by_path_alone(self):
+        from memvane.wiki.card import api as wiki_card
+        from memvane.wiki.verify import review_queue, verdict_proof
+
+        note = self.project.write_note('docs/a.md', 'Version 2 source.\n')
+        rev_lines = wiki_card.dump_source_revisions([self.project.revision(note)])
+        rev_block = 'sourceRevisions:\n' + ''.join(f'  - {line}\n' for line in rev_lines)
+        source_hash = hashlib.sha256('|'.join(rev_lines).encode('utf-8')).hexdigest()
+        card_body = (
+            '---\ntitle: "A"\nstatus: generated\ncreatedBy: memvane\n'
+            f'triggers: [post_tool_source]\n{rev_block}---\n'
+            f'<!-- qmd:auto:start id="main" sourceHash="{source_hash}" -->\n'
+            '# A\n\nFact from source.\n<!-- qmd:auto:end -->\n'
+        )
+        self.project.publish_card_text('concepts/a.md', card_body)
+        convert = verdict_proof.v1_verdicts(self.root, self.config())
+        ctx_unproven = {
+            'logs': [{'ts': '2026-07-04T00:00:10Z', 'targetPath': '.memvane/wiki/concepts/a.md',
+                      'verdict': 'fail', 'result': 'kept', 'engine': 'claude'}],
+            'claimed': [], 'queued': [],
+            'manifest': [{'ts': '2026-07-04T00:00:05Z', 'targetPath': '.memvane/wiki/concepts/a.md',
+                          'sourceHash': '0' * 64}],
+        }
+        self.assertEqual(convert(ctx_unproven), [])
+
+        card_bytes = (self.root / '.memvane/wiki/concepts/a.md').read_bytes()
+        revisions, parsed_hash = review_queue._machine_generated(card_bytes.decode('utf-8'))
+        ctx_ambiguous = {
+            **ctx_unproven,
+            'manifest': [{'ts': '2026-07-04T00:00:05Z', 'targetPath': '.memvane/wiki/concepts/a.md',
+                          'sourceHash': parsed_hash}],
+        }
+        ambiguous = convert(ctx_ambiguous)
+        self.assertEqual(len(ambiguous), 1)
+        self.assertIsNone(ambiguous[0]['row']['verdict'])
+        self.assertEqual(ambiguous[0]['row']['result'], 'legacy_history_unverified')
+        self.assertEqual(ambiguous[0]['row']['origin'], 'v1_log_unproved')
+
+        card_sha = hashlib.sha256(card_bytes).hexdigest()
+        rev_digest = verdict_proof.revisions_digest(revisions)
+        ctx_proven = {
+            **ctx_ambiguous,
+            'logs': [{'ts': '2026-07-04T00:00:10Z', 'targetPath': '.memvane/wiki/concepts/a.md',
+                      'verdict': 'fail', 'result': 'kept', 'engine': 'claude',
+                      'jobKind': 'review', 'cardSha256': card_sha, 'sourceRevisionsDigest': rev_digest}],
+        }
+        imported = convert(ctx_proven)
+        self.assertEqual(len(imported), 1)
+        self.assertEqual(imported[0]['key'], '.memvane/wiki/concepts/a.md')
+        self.assertEqual(imported[0]['row']['verdict'], 'fail')
+        self.assertEqual(imported[0]['row']['origin'], 'v1_log')
+
 
 if __name__ == '__main__':
     unittest.main()

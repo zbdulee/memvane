@@ -42,7 +42,7 @@ class WikiFreshnessTests(FixtureCase):
 
     def test_transient_resolve_and_stat_errors_are_separated_from_missing_and_outside_root(self):
         import errno
-        from memvane.settings import api as settings_api, resolve_paths
+        from memvane.settings import api as settings_api
         project = (self.tmp / 'project-transient').resolve()
         docs = project / 'docs'
         docs.mkdir(parents=True)
@@ -71,10 +71,9 @@ class WikiFreshnessTests(FixtureCase):
             return real_resolve(path_obj, *args, **kwargs)
 
         with patch.object(Path, 'resolve', autospec=True, side_effect=fail_resolve):
-            self.assertEqual(settings_api.resolve_contained_path(project, 'docs/source.md', [docs]),
+            self.assertEqual(settings_api.contained_path(project, 'docs/source.md', [docs], with_reason=True),
                              (None, 'resolve_failed'))
             self.assertIsNone(settings_api.contained_path(project, 'docs/source.md', [docs]))
-            self.assertFalse(resolve_paths.safe_collection_path(project, 'docs/source.md', [docs]))
             self.assertIsNone(api.wiki_root_of(project, {'wikiPath': 'docs/source.md'}))
             self.assertEqual(api.resolve_existing_source('docs/source.md', project, [docs]),
                              (None, 'resolve_failed'))

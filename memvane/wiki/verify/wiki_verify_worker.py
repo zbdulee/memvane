@@ -58,7 +58,7 @@ from memvane.wiki.engines import api as engines
 from memvane.wiki.card import api as wiki_freshness
 from memvane.wiki.card import api as wsm
 from memvane.wiki.card import api as source_spans
-from memvane.wiki.card.api import card_has_excluded_source, card_sources_allowed, parse_frontmatter
+from memvane.wiki.card.api import card_sources_allowed, parse_frontmatter
 from memvane.wiki.card import api as yaml_scalars
 from memvane.wiki.workspace.api import read_queue
 from memvane.wiki.verify.review_queue import candidate_matches_job
@@ -505,7 +505,7 @@ def _excluded(selected_route, text: str, job: dict) -> bool:
     sources = job.get('sources')
     normalized = ([yaml_scalars.normalize_source_revision(item) for item in revisions]
                   if isinstance(revisions, list) else [])
-    return (not card_sources_allowed(text, skips) or card_has_excluded_source(text, skips)
+    return (not card_sources_allowed(text, skips, include_declared=True)
             or not revisions
             or any(item is None or excluded_source(item['path'], skips) for item in normalized)
             or not isinstance(sources, list)

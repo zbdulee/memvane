@@ -534,16 +534,12 @@ def match_verify_outcome(index: dict, target_path: str, card_sha256: str, revisi
     audit_logs = index.get('auditLogs', {}).get(target_path, ())
     card_image = index.get('cardImages', {}).get(target_path)
     generations = index.get('generations', {}).get(target_path, ())
-    recovered = pipeline.recover_audit_verdict(
-        audit_logs, card_sha256, rev_digest, source_hash, card_image, generations)
-    if recovered is not None:
+    kind, recovered = pipeline.classify_review_history(
+        audit_logs, card_sha256, rev_digest, source_hash, card_image, generations,
+        bool(index.get('reloadMarked')), unpaid_done=_has_unpaid_done_job(jobs, card_sha256, rev_digest))
+    if kind == 'recovered' and recovered is not None:
         return _outcome_from_recovered_audit(recovered)
-    unpaid = (_has_unpaid_done_job(jobs, card_sha256, rev_digest)
-              or pipeline.has_unpaid_skip_audit(
-                  audit_logs, card_sha256, rev_digest, source_hash, card_image, generations))
-    if not unpaid and pipeline.is_legacy_history_unverified(
-            card_sha256, source_hash, card_image, generations, bool(index.get('reloadMarked')),
-            rev_digest=rev_digest, logs=audit_logs):
+    if kind == 'legacy_unverified':
         return {
             'verdict': None, 'result': LEGACY_HISTORY_UNVERIFIED,
             'reasons': [LEGACY_HISTORY_UNVERIFIED], 'engine': None, 'ts': None,

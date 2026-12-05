@@ -114,14 +114,13 @@ def verified_wiki_locations(row, decision, pending_sources, source_skip_paths=()
     from memvane.wiki.card.trust import _verified_wiki_locations as implementation
     return implementation(row, decision, pending_sources, source_skip_paths, current_source=current_source, reasons=reasons)
 
-def card_sources_allowed(body, skip_paths=(), *, report=False, decision=None):
-    from memvane.wiki.card.trust import card_sources_allowed as implementation
-    return implementation(body, skip_paths, report=report, decision=decision)
-
-
-def card_has_excluded_source(body, skip_paths=()):
-    from memvane.wiki.card.trust import card_has_excluded_source as implementation
-    return implementation(body, skip_paths)
+def card_sources_allowed(body, skip_paths=(), *, report=False, decision=None,
+                         include_declared=False, declared_only=False):
+    from memvane.wiki.card.trust import card_has_excluded_source, card_sources_allowed as implementation
+    if declared_only:
+        return not card_has_excluded_source(body, skip_paths)
+    allowed = implementation(body, skip_paths, report=report, decision=decision)
+    return allowed and not (include_declared and card_has_excluded_source(body, skip_paths))
 
 
 # Declared sources.

@@ -143,13 +143,11 @@ def allowed_roots(config):
     return implementation(config)
 
 
-def contained_path(base, path_str, roots):
+def contained_path(base, path_str, roots, *, with_reason=False):
+    if with_reason:
+        from memvane.settings.resolve_paths import resolve_contained_path as implementation
+        return implementation(base, path_str, roots)
     from memvane.settings.resolve_paths import contained_path as implementation
-    return implementation(base, path_str, roots)
-
-
-def resolve_contained_path(base, path_str, roots):
-    from memvane.settings.resolve_paths import resolve_contained_path as implementation
     return implementation(base, path_str, roots)
 
 

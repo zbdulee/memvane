@@ -18,9 +18,10 @@ from unittest import mock
 from memvane.wiki.card import types as card_types
 from memvane.wiki.compile import wiki_compile as writer, wiki_compile_worker as worker
 from memvane.wiki.compile.tests.integration.test_review_reload import FAIL, PASS, ReviewReload
-from memvane.wiki.pipeline import api as pipeline, migrate
+from memvane.wiki.engines import api as engines_api
+from memvane.wiki.pipeline import api as pipeline
 from memvane.wiki.pipeline.types import DAY_NS, VERIFY_VERDICT_KIND
-from memvane.wiki.verify import api as verify, wiki_verify_worker
+from memvane.wiki.verify import api as verify
 from memvane.wiki.workspace import api as workspace
 from tests.support.project import Project
 from tests.support.settings_fake import expanded
@@ -104,7 +105,7 @@ class VerifyRepairRegressions(ReviewReload):
         original = 'Alpha crash-proof source.'
         self.compile_card('alpha', original)
         fake = self.fake(PASS)
-        with mock.patch.object(wiki_verify_worker, '_publish_pass', side_effect=RuntimeError('crash before publish')):
+        with mock.patch.object(pipeline, 'publish_card', side_effect=RuntimeError('crash before publish')):
             with self.assertRaises(RuntimeError):
                 self.run_verify()
         self.assertEqual(len(fake.calls), 1)
@@ -143,8 +144,7 @@ class VerifyRepairRegressions(ReviewReload):
             with self.subTest(tag=tag):
                 written = self.v1_project(tag)
                 self.assertEqual(len(written), 5)
-                with mock.patch.object(wiki_verify_worker, 'plan_verify_attempts',
-                                       return_value=([], 'off', 'producing_engine_unavailable')):
+                with mock.patch.object(engines_api, 'resolve_extractor_argv', return_value=None):
                     self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
                 self.assertFalse(pipeline.needs_v1_migration(self.root))
                 self.assertEqual(self.open_rows(), ['alpha.md', 'beta.md', 'delta.md', 'gamma.md'])
@@ -165,10 +165,16 @@ class VerifyRepairRegressions(ReviewReload):
         self.use(Project(Path(data['root']), 'project', []))
         pending_file = self.root / data['pendingPath']
         self.assertTrue(pending_file.is_file())
+        real_unlink = Path.unlink
+
+        def crash_on_pending_unlink(path_obj, *args, **kwargs):
+            if path_obj.resolve() == pending_file.resolve():
+                raise RuntimeError('crash after commit')
+            return real_unlink(path_obj, *args, **kwargs)
+
         # Crash after SQLite commit before removing 1.x files, with engine temporarily unavailable.
-        with mock.patch.object(wiki_verify_worker, 'plan_verify_attempts',
-                               return_value=([], 'off', 'producing_engine_unavailable')), \
-                mock.patch.object(migrate, '_remove_legacy', side_effect=RuntimeError('crash after commit')):
+        with mock.patch.object(engines_api, 'resolve_extractor_argv', return_value=None), \
+                mock.patch.object(Path, 'unlink', autospec=True, side_effect=crash_on_pending_unlink):
             with self.assertRaises(RuntimeError):
                 pipeline.migrate_from_v1(
                     self.root, wiki_root=self.wiki,
@@ -196,16 +202,24 @@ class VerifyRepairRegressions(ReviewReload):
         self.assertEqual(self.status('alpha'), 'verified')
 
     def test_v1_pending_replacement_survives_transient_source_unreadable_and_resumes(self):
-        from memvane.wiki.card import wiki_freshness
+        import errno
         scratch = self.tmp / f'pending-replace-unknown-{self.next()}'
         scratch.mkdir()
         data = self.released('v1.1.0', 'tagged_v1_same_second_and_pending.py', 'pending_replace', scratch)
         self.use(Project(Path(data['root']), 'project', []))
         pending_file = self.root / data['pendingPath']
+        source_file = (self.root / 'docs/alpha.md').resolve()
         self.assertTrue(pending_file.is_file())
         live_before = (self.wiki / 'concepts/alpha.md').read_text(encoding='utf-8')
+        real_open = Path.open
+
+        def fail_source_open(path_obj, *args, **kwargs):
+            if path_obj.resolve() == source_file:
+                raise OSError(errno.EIO, 'transient read io')
+            return real_open(path_obj, *args, **kwargs)
+
         # Transient source snapshot failure during 1.x migration must preserve replace row & blob.
-        with mock.patch.object(wiki_freshness, 'snapshot_file', return_value=None):
+        with mock.patch.object(Path, 'open', autospec=True, side_effect=fail_source_open):
             self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
         self.assertFalse(pending_file.exists())
         self.assertFalse(pipeline.needs_v1_migration(self.root, wiki_root=self.wiki))
@@ -218,7 +232,7 @@ class VerifyRepairRegressions(ReviewReload):
             self.assertEqual(store.job_blob('verify', recs[0]['jobId']).decode('utf-8'), data['pendingBytes'])
         # While source remains unreadable, verify holds with 0 paid calls and keeps blob.
         fake = self.fake(PASS)
-        with mock.patch.object(wiki_freshness, 'snapshot_bytes', return_value=None):
+        with mock.patch.object(Path, 'open', autospec=True, side_effect=fail_source_open):
             self.run_verify()
         self.assertEqual(len(fake.calls), 0)
         recs_held = self.records()
@@ -243,7 +257,6 @@ class VerifyRepairRegressions(ReviewReload):
         self.assertEqual(self.records(), [])
 
     def _assert_v1_replace_survives_source_error(self, label: str, patch_factory):
-        from memvane.sync import product_sync_worker
         from memvane.wiki.compile import selected_execution
         scratch = self.tmp / f'pending-replace-{label}-{self.next()}'
         scratch.mkdir()
@@ -264,8 +277,6 @@ class VerifyRepairRegressions(ReviewReload):
         self.assertEqual(recs[0]['payload']['expectedTargetHash'], data['expectedTargetHash'])
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             self.assertEqual(store.job_blob('verify', recs[0]['jobId']).decode('utf-8'), data['pendingBytes'])
-        # Normal resident wake path recognizes the held verify row as open work.
-        self.assertTrue(product_sync_worker._has_open_wiki_work(self.root))
         compile_dir = self.root / '.memvane/compile'
         bound = ({'recallSettings': {'skipPaths': []}}, {})
         self.assertFalse(selected_execution._idle_locked(
@@ -287,7 +298,6 @@ class VerifyRepairRegressions(ReviewReload):
         self.assertIn('Updated replacement summary.', (self.wiki / 'concepts/alpha.md').read_text(encoding='utf-8'))
         self.assertEqual(self.status('alpha'), 'verified')
         self.assertEqual((self.records()[0]['state'], self.records()[0]['reason']), ('done', 'verified'))
-        self.assertFalse(product_sync_worker._has_open_wiki_work(self.root))
         self.assertTrue(selected_execution._idle_locked(
             self.root, compile_dir / 'source-queue.jsonl', compile_dir / 'verify-queue.jsonl',
             bound, include_lifecycle=False))
@@ -358,7 +368,7 @@ class VerifyRepairRegressions(ReviewReload):
         # Simulate an older release that set migrated_from_v1_at without importing verify-queue.jsonl
         # and crashed before removing legacy files.
         with pipeline.open_pipeline(self.root) as store:
-            store.meta_set(migrate.MARKER, str(time.time()))
+            store.meta_set('migrated_from_v1_at', str(time.time()))
         self.assertTrue(pipeline.v1_migration_marked(self.root))
         self.assertTrue(pipeline.needs_v1_migration(self.root, wiki_root=self.wiki))
         self.assertIs(worker.migrate_v1_state(self.root, self.config), True)

@@ -64,6 +64,7 @@
     "memvane/ui/wiki_actions.py": {"context": "ui", "layer": "adapter", "pinned": false},
     "memvane/ui/wake_details.py": {"context": "ui", "layer": "adapter", "pinned": false},
     "memvane/ui/wiki_adapters.py": {"context": "ui", "layer": "adapter", "pinned": false},
+    "memvane/ui/wiki_generated_summary.py": {"context": "ui", "layer": "adapter", "pinned": false},
     "memvane/learning/context_learning/host_self.py": {"context": "learning", "layer": "adapter", "pinned": false},
     "memvane/learning/default_renewal_plan.py": {"context": "learning", "layer": "adapter", "pinned": false},
     "memvane/learning/default_renewal.py": {"context": "learning", "layer": "adapter", "pinned": false},
@@ -1701,6 +1702,11 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/wiki/dedup/wiki_dedup_records.py": {
+      "context": "wiki/dedup",
+      "layer": "adapter",
+      "pinned": false
+    },
     "memvane/wiki/dedup/wiki_dedup_resolve.py": {
       "context": "wiki/dedup",
       "layer": "adapter",
@@ -1856,6 +1862,11 @@
       "layer": "domain",
       "pinned": false
     },
+    "memvane/wiki/lifecycle/wiki_card_inspect.py": {
+      "context": "wiki/lifecycle",
+      "layer": "adapter",
+      "pinned": false
+    },
     "memvane/wiki/lifecycle/wiki_lifecycle.py": {
       "context": "wiki/lifecycle",
       "layer": "adapter",
@@ -1882,6 +1893,11 @@
       "pinned": false
     },
     "memvane/wiki/lifecycle/census_progress.py": {
+      "context": "wiki/lifecycle",
+      "layer": "adapter",
+      "pinned": false
+    },
+    "memvane/wiki/lifecycle/wiki_retire_guards.py": {
       "context": "wiki/lifecycle",
       "layer": "adapter",
       "pinned": false
@@ -2011,7 +2027,17 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/wiki/verify/manual_requeue.py": {
+      "context": "wiki/verify",
+      "layer": "application",
+      "pinned": false
+    },
     "memvane/wiki/verify/review_queue.py": {
+      "context": "wiki/verify",
+      "layer": "application",
+      "pinned": false
+    },
+    "memvane/wiki/verify/verdict_proof.py": {
       "context": "wiki/verify",
       "layer": "application",
       "pinned": false

@@ -254,3 +254,19 @@ class RetentionTests(FixtureCase):
             self.assertEqual(retention.maintain(store, wiki_root=other.wiki, source_roots=[],
                                                 now=lambda: NOW)['vacuum'], 'converted')
             self.assertEqual(store._conn.execute('PRAGMA auto_vacuum').fetchone()[0], 2)
+
+    def test_verify_verdict_source_gone_only_after_card_is_absent(self):
+        from memvane.wiki.pipeline.types import VERIFY_VERDICT_KIND
+
+        card = self.project.wiki / 'concepts/gamma.md'
+        card.parent.mkdir(parents=True, exist_ok=True)
+        card.write_text('# Gamma\n', encoding='utf-8')
+        self.assertFalse(retention.source_gone(
+            VERIFY_VERDICT_KIND, '.memvane/wiki/concepts/gamma.md',
+            wiki_root=self.project.wiki, source_roots=(self.project.root,),
+        ))
+        card.unlink()
+        self.assertTrue(retention.source_gone(
+            VERIFY_VERDICT_KIND, '.memvane/wiki/concepts/gamma.md',
+            wiki_root=self.project.wiki, source_roots=(self.project.root,),
+        ))

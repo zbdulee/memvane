@@ -341,12 +341,20 @@ class LearningMonitorTests(FixtureCase):
         self.assertNotIn('invariants', view)
 
     def test_invariants_appear_only_on_request(self):
-        from memvane.learning.context_learning import invariants
-        with mock.patch.object(invariants, 'project_counts', side_effect=AssertionError('must not hash on normal GET')):
+        from memvane.learning import api as learning
+        seen = []
+        real_inspect = learning.inspect_project
+
+        def spy(project, **kwargs):
+            seen.append(bool(kwargs.get('check_invariants')))
+            return real_inspect(project, **kwargs)
+
+        with mock.patch.object(learning, 'inspect_project', side_effect=spy):
             light = runtime_adapters.learning_overview(self.id, home=self.home)
+            view = runtime_adapters.learning_overview(self.id, check_invariants=True, home=self.home)
+        self.assertEqual(seen, [False, True])
         self.assertEqual(set(light), LEARNING_KEYS)
         self.assertNotIn('invariants', light)
-        view = runtime_adapters.learning_overview(self.id, check_invariants=True, home=self.home)
         self.assertEqual(set(view), LEARNING_KEYS | {'invariants'})
 
     def test_an_unknown_or_invalid_install_is_refused(self):

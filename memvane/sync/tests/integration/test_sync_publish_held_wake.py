@@ -70,3 +70,36 @@ class SyncPublishHeldWake(FixtureCase):
             self.assertFalse(product_sync_worker._has_open_wiki_work(root))
             card.unlink()
             self.assertFalse(product_sync_worker._has_open_wiki_work(root))
+
+    def test_has_open_wiki_work_detects_lifecycle_dedup_and_held_verify_rows(self):
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.workspace import api as workspace
+
+        project = make_project(self.home, name='sync-open', dirname='sync-open', git=False)
+        root = project.root.resolve()
+        decision = {'state': 'candidate', 'projectRoot': str(root), 'collections': [{'role': 'wiki'}]}
+        self.assertFalse(product_sync_worker._has_open_wiki_work(root))
+        with mock.patch.dict(os.environ, {'QMD_SYNC_STATE_DIR': str(self.home / 'sync-lc-state')}):
+            with mock.patch('memvane.runtime.api.request', return_value={'status': 'queued'}):
+                self.assertEqual(workspace.request_lifecycle(decision, 'session_start'), 'recorded')
+            self.assertTrue(product_sync_worker._has_open_wiki_work(root))
+            claimed = workspace.claim_lifecycle(root)
+            self.assertTrue(product_sync_worker._has_open_wiki_work(root))
+            workspace.claim_lifecycle(root, ack=claimed)
+            self.assertFalse(product_sync_worker._has_open_wiki_work(root))
+        with pipeline.open_pipeline(root) as store:
+            store.enqueue_dedup_pair('concepts/a.md', 'concepts/b.md', 0.9,
+                                     {'pageA': 'concepts/a.md', 'pageB': 'concepts/b.md', 'score': 0.9})
+        self.assertTrue(product_sync_worker._has_open_wiki_work(root))
+        with pipeline.open_pipeline(root) as store:
+            store._conn.execute('DELETE FROM dedup_pairs')
+            store.append_jobs('verify', [{'targetPath': '.memvane/wiki/concepts/a.md', 'kind': 'replace'}])
+            row = store.open_verify_jobs()[0]
+            store.claim_verify_batch(os.getpid(), 'tok-hold', budget=1)
+            store.finish_verify_job(row['jobId'], 'tok-hold', 'queued', 'source_unknown')
+        self.assertTrue(product_sync_worker._has_open_wiki_work(root))
+        with pipeline.open_pipeline(root) as store:
+            row = store.open_verify_jobs()[0]
+            store.claim_verify_batch(os.getpid(), 'tok-done', budget=1)
+            store.finish_verify_job(row['jobId'], 'tok-done', 'done', 'verified')
+        self.assertFalse(product_sync_worker._has_open_wiki_work(root))
