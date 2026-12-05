@@ -1,4 +1,6 @@
 """Wiki lifecycle retirement, backfill and refresh over synthetic projects."""
+from __future__ import annotations
+
 import errno
 import hashlib
 import json
