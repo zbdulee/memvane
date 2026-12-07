@@ -278,6 +278,9 @@ _TEST_G1_EXCEPTIONS = {
     ('memvane/app/tests/unit/test_setup_entry_inventory_119.py', 'memvane.learning.context_learning'): 'host inventory timeout and deferral boundary',
     # Machine-local learning settings: both strip commands share one write boundary and result.
     ('memvane/learning/tests/integration/test_local_learning_settings.py', 'memvane.app.setup_entry'): 'setup strip command result',
+    # The dashboard's settings writer lands between a stopped renewal and its next pass.
+    ('memvane/learning/tests/integration/test_local_learning_settings.py', 'memvane.ui.project_settings'): 'dashboard settings writer',
+    ('memvane/learning/tests/integration/test_local_learning_settings.py', 'memvane.ui.read_adapters'): 'dashboard target resolution stand-in',
     # Onboarding E2E injects interruption at durable write and transition boundaries.
     ('tests/e2e/onboarding_fixture.py', 'memvane.host.route_input.main'): 'hook classification entry',
     ('tests/e2e/onboarding_fixture.py', 'memvane.host.host_response.main'): 'hook response entry',
