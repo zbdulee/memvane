@@ -548,6 +548,19 @@ test('the guard or its unit tests add the guard unit step', () => {
   assert.deepEqual(realPlan(['scripts/development_guard.py']).commands.map((c) => c.script), ['test:guard-unit']);
 });
 
+// git's default core.quotepath=true (CI) quotes a non-ASCII path in line output; -z output never is.
+const QUOTEPATH = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.quotepath', GIT_CONFIG_VALUE_0: 'true' };
+/** Run `fn` with core.quotepath=true forced for every git the process starts. */
+function withQuotedPaths(fn) {
+  const saved = Object.fromEntries(Object.keys(QUOTEPATH).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, QUOTEPATH);
+  try {
+    return fn();
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+}
+
 test('worktree mode compares the working tree with untracked files; commit mode compares HEAD only', () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'memvane-affected-git-')));
   const git = (...args) => {
@@ -562,16 +575,20 @@ test('worktree mode compares the working tree with untracked files; commit mode 
     git('checkout', '-q', '-b', 'feature');
     writeFileSync(join(root, 'a.py'), 'A = 2\n');
     writeFileSync(join(root, 'odd "name".py'), 'B = 1\n');
-    git('add', 'a.py', 'odd "name".py');
+    writeFileSync(join(root, '문서.md'), '# 문서\n');
+    git('add', 'a.py', 'odd "name".py', '문서.md');
     git('commit', '-q', '-m', 'change');
     writeFileSync(join(root, 'a.py'), 'A = 1\n');
     writeFileSync(join(root, 'untracked.py'), 'C = 1\n');
     const worktree = changedFiles(root, { base: 'main', mode: 'worktree' });
-    assert.deepEqual(worktree.files, ['odd "name".py', 'untracked.py']);
+    assert.deepEqual(worktree.files, ['odd "name".py', 'untracked.py', '문서.md']);
     assert.equal(worktree.input.dirty, true);
-    assert.deepEqual(changedFiles(root, { base: 'main', mode: 'worktree', untracked: false }).files, ['odd "name".py']);
+    assert.deepEqual(changedFiles(root, { base: 'main', mode: 'worktree', untracked: false }).files, ['odd "name".py', '문서.md']);
     const commit = changedFiles(root, { base: 'main', mode: 'commit' });
-    assert.deepEqual(commit.files, ['a.py', 'odd "name".py']);
+    assert.deepEqual(commit.files, ['a.py', 'odd "name".py', '문서.md']);
+    // The same paths, unquoted, when git quotes non-ASCII paths in line output.
+    assert.deepEqual(withQuotedPaths(() => changedFiles(root, { base: 'main', mode: 'commit' })).files, commit.files);
+    assert.deepEqual(withQuotedPaths(() => changedFiles(root, { base: 'main', mode: 'worktree' })).files, worktree.files);
     assert.equal(commit.input.head.length, 40);
     assert.equal(commitInputProblem(commit.input), 'tracked changes are not committed');
     assert.equal(commitInputProblem(worktree.input), null);
@@ -814,8 +831,12 @@ test('the real repository: representative changes select exactly the tests that 
     'tests/structure/guard-rules.test.mjs', 'tests/structure/release-smoke.test.mjs', 'tests/structure/static.test.mjs'] });
   // This checkout's project data (its settings and wiki cards) is no file a product or a test reads:
   // the `.memvane/...` paths they name are a user's project.
-  const card = spawnSync('git', ['-C', ROOT, 'ls-files', '.memvane/wiki'], { encoding: 'utf8' }).stdout.split('\n').find((f) => f.endsWith('.md'));
+  const cards = () => spawnSync('git', ['-C', ROOT, 'ls-files', '-z', '.memvane/wiki'], { encoding: 'utf8', maxBuffer: 64 << 20 })
+    .stdout.split('\0').filter((f) => f.endsWith('.md'));
+  const card = cards()[0];
   assert.ok(card);
+  // Card names are Korean: with git's default core.quotepath=true the NUL list stays the same.
+  assert.deepEqual(withQuotedPaths(cards), cards());
   for (const data of ['.memvane/settings.json', card]) {
     const result = realPlan([data]);
     assert.deepEqual([result.scope, result.changes.map((c) => c.kind), result.affected, result.tests], ['selected', ['none'], [], []], data);
