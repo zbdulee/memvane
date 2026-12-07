@@ -41,8 +41,11 @@ from memvane.learning.context_learning.local_cycle import _atomic_json
 from memvane.learning.tests.old_bundle_121 import EnabledInstall, ROOT, edit_payload
 from memvane.runtime import api as runtime_api
 from memvane.settings import api as settings_api
+from memvane.learning.tests.support.seed import forget_path_keyed_caches
+from tests.support.case import FixtureCase
 from tests.support.install_builder import build_install
 from tests.support.project import make_project
+from tests.support.seed_case import SeedHome, fresh_home, uses_fresh_home
 
 READY = {
     'ready': True, 'available_mib': 10000, 'load_per_cpu': 0.1, 'total_mib': 16384,
@@ -106,13 +109,81 @@ class _RecordingTrainer:
         return {'schema_version': 1, 'status': 'trained'}, {'peak_rss_mib': 256}
 
 
-class _TwoProjectGlobalFixture(EnabledInstall):
-    """Two real default-teacher projects sharing one isolated fixture HOME."""
+# What ``_TwoProjectGlobalFixture`` builds on disk once per class: the two
+# enrolled, enabled installs and the fixture's files (``EnabledInstall``).
+SEEDED = ('fixture', 'project', 'settings', 'built', 'decision', 'install_id', 'state', 'root',
+          'model', 'runtime_file', 'version', 'bin', 'logs', 'user', 'proj_b', 'built_b', 'root_b')
 
-    def setUp(self):
-        super().setUp()
+
+class _TwoProjectGlobalFixture(EnabledInstall):
+    """Two real default-teacher projects sharing one isolated fixture HOME.
+
+    The HOME is built once per class (``SeedHome``): ``EnabledInstall.setUp``
+    and the second project's enrollment run there, and every test starts from
+    those bytes and inodes again. A test applies only this process's stand-ins.
+    A test that replaces a file the install binds by inode (an install restore
+    rewrites its ledger, an opt-out its project settings) builds its own HOME
+    (``@fresh_home``).
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+
+        def build(builder):
+            case = cls('_seed_builder')
+
+            def at_seed(self):
+                self.home, self.runtime, self.tmp = builder.home, builder.runtime, builder.tmp
+            try:
+                with mock.patch.object(FixtureCase, 'setUp', at_seed):
+                    case.build_two_projects()
+                return {name: getattr(case, name) for name in SEEDED}
+            finally:
+                case.doCleanups()
+        cls._class_seed = SeedHome.create(cls, build, allow_in_place_reset=True)
+
+    def _seed_builder(self):
+        """The method a class's seed builder instance is created for; never run as a test."""
+
+    def build_two_projects(self):
+        EnabledInstall.setUp(self)
         self.user = self.home / 'user'
         self.user.mkdir(mode=0o700)
+        self.outside_environ()
+        self._warm_receipt_for(self.root)
+        self.proj_b, self.built_b, self.root_b = self._enroll_second_project()
+        self._warm_receipt_for(self.root_b)
+
+    def setUp(self):
+        if uses_fresh_home(self):
+            self.build_two_projects()
+            self.teacher_stand_ins()
+            return
+        seed = self._class_seed
+        seed.attach(self)
+        forget_path_keyed_caches(self)
+        for name in SEEDED:
+            setattr(self, name, seed.state[name])
+        from tests.support.fake_provider import FixtureProvider
+        self.fixture_provider = FixtureProvider(2).install(self)
+        for built in (self.built, self.built_b):
+            built.case, built.provider = self, self.fixture_provider
+        self.built.decision = dict(self.built.decision)
+        self.decision = dict(self.decision)
+        # ``EnabledInstall.setUp``'s stand-ins of this process.
+        from memvane.kernel import hook_budget
+        original_shared = shared.__file__
+        self.addCleanup(setattr, shared, '__file__', original_shared)
+        budget = mock.patch.object(hook_budget, '_deadline', None)
+        budget.start()
+        self.addCleanup(budget.stop)
+        self.host_stand_ins()
+        self.outside_environ()
+        self.teacher_stand_ins()
+
+    def outside_environ(self):
+        """This test's temp directory outside the HOME and the teacher children's environment."""
         outside = Path(tempfile.mkdtemp(prefix='gs', dir=str(self.home.parent))).resolve()
         self.addCleanup(shutil.rmtree, outside, True)
         self.patches.enter_context(mock.patch.object(tempfile, 'tempdir', str(outside)))
@@ -120,9 +191,8 @@ class _TwoProjectGlobalFixture(EnabledInstall):
             'HOME': str(self.user), 'PATH': '%s:/usr/bin:/bin' % self.bin,
             'TMPDIR': str(outside), 'LANG': 'C', 'USER': 'fixture', 'LOGNAME': 'fixture',
         }
-        self._warm_receipt_for(self.root)
-        self.proj_b, self.built_b, self.root_b = self._enroll_second_project()
-        self._warm_receipt_for(self.root_b)
+
+    def teacher_stand_ins(self):
         self.edits_a = 0
         self.edits_b = 0
         self.train_calls = []
@@ -472,6 +542,7 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
         self.assertEqual(done['status'], 'applied', done)
         self.assertEqual(len(list(cycle_dir.glob('candidate.artifact.uncertain-*'))), 1)
 
+    @fresh_home  # It restores an install.
     def test_project_detachment_opt_out_and_source_revocation(self):
         project_b = Path(self.proj_b.root).resolve()
         self.capture_a()
@@ -618,6 +689,7 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
         self.assertEqual(pointers_tried, ['active-checkpoint.json'])
         self.assertEqual(res2['reason'], 'selected')
 
+    @fresh_home  # Its opt-out replaces the project settings file.
     def test_post_commit_recovery_incumbent_preservation_and_opt_out_parity(self):
         # 1) Activate G1 first.
         self.capture_a()
@@ -698,6 +770,7 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
             global_apply.read_request_pointer(self.root, rules.GLOBAL_POINTER_TOKEN)
         self.assertEqual(getattr(ipc_exc.exception, 'code', None), 'request_changed')
 
+    @fresh_home  # It restores an install.
     def test_p1_restore_serialization_reverse_lock_and_post_publish_retention(self):
         from memvane.journal import api as journal_api
         # 1) Activate G1, then attempt official restore during G2's activated journal publish:
@@ -738,6 +811,7 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
         self.assertEqual(self.built_b.restore()['status'], 'released')
         self.assertEqual(global_apply.readable(groot)['cycle_id'], g1['cycle_id'])
 
+    @fresh_home  # It restores an install.
     def test_p2_rotation_pending_recovery_remainder_wake_and_effective_parity(self):
         from memvane.learning.context_learning import case_rotation, project_scope
         # 1) Globally consumed gold becomes rotatable beyond WINDOW while preserving recent replay.
@@ -799,6 +873,7 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
         self.assertEqual(global_apply.readable(groot)['cycle_id'], g1['cycle_id'])
         self.assertTrue(global_selector.run_wake({}))
 
+    @fresh_home  # It restores an install.
     def test_rereview_final_lock_defer_resume_and_real_restore_rejection(self):
         from contextlib import ExitStack
         from memvane.journal import api as journal_api

@@ -11,6 +11,21 @@ from memvane.learning.context_learning.contracts import digest,request
 from memvane.learning.context_learning.store import canonical
 from memvane.learning.context_learning.adapter import MODEL_FILES,EDIT_INPUT_VIEW
 from memvane.learning.context_learning.shared import _db_at
+import subprocess
+# Run from a copy of the bundle without test sources, the shape an installed
+# bundle has: every authorization hashes the running and installed code trees
+# (and the copies below are made from the running one).
+if 'QMD_SCOPE_FIXTURE_PACKAGE' not in os.environ:
+ with tempfile.TemporaryDirectory(prefix='qmd-scope-bundle-',dir='/tmp') as outer:
+  package=Path(outer).resolve()/'bundle'
+  package.mkdir()
+  shutil.copytree(Path(scope.__file__).parents[2],package/'memvane',ignore=shutil.ignore_patterns('__pycache__','tests'))
+  shutil.copytree(Path(scope.__file__).parents[3]/'hooks',package/'hooks')
+  shutil.copytree(Path(scope.__file__).parents[3]/'entry',package/'entry')
+  result=subprocess.run([sys.executable,'-B',__file__],env={**os.environ,'PYTHONPATH':str(package),'QMD_SCOPE_FIXTURE_PACKAGE':str(package)},capture_output=True,text=True)
+  print(result.stdout,end='');print(result.stderr,end='',file=sys.stderr)
+  raise SystemExit(result.returncode)
+assert Path(scope.__file__).parents[3]==Path(os.environ['QMD_SCOPE_FIXTURE_PACKAGE']),'scope checks run from the copied bundle'
 
 
 def save(path,value):

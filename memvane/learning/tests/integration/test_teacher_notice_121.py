@@ -8,6 +8,10 @@ with ``teacher_state`` into the install's default namespace. A
 ``memvane`` modules at exit, so the hook's real import set is checked.
 Assertions are counts, files and lines; times are fixture values in the
 state, never elapsed time.
+
+The selected install is built once per class (``tests.support.seed_case.SeedHome``)
+and restored, inode-checked, after every test; each test writes its own teacher
+state into the seeded namespace.
 """
 from __future__ import annotations
 
@@ -21,9 +25,11 @@ from unittest import mock
 from memvane.kernel.memvane_version import plugin_version
 from memvane.learning import default_enrollment
 from memvane.learning.context_learning import teacher_state
+from memvane.learning.tests.support.seed import forget_path_keyed_caches
 from tests.support.case import FixtureCase
 from tests.support.install_builder import build_install
 from tests.support.project import make_project
+from tests.support.seed_case import SeedHome
 
 ROOT = Path(__file__).resolve().parents[4]
 HOUR_MS = 3600 * 1000
@@ -53,20 +59,30 @@ if _target:
 
 
 class TeacherNotice(FixtureCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+
+        def build(builder):
+            fixture = make_project(builder.home)
+            fixture.write_note('notes/heron.md', 'The heron nests by the pond.\n')
+            fixture.commit('fixture')
+            install = build_install(builder, fixture)
+            install.settle()
+            decision = install.select()
+            root = default_enrollment.default_namespace(Path(fixture.root).resolve(), decision['installId'])
+            root.parent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            for directory in (root.parent, root):
+                directory.mkdir(mode=0o700, exist_ok=True)
+            return {'project': fixture.root, 'root': root}
+        cls._seed = SeedHome.create(cls, build, allow_in_place_reset=True)
+
     def setUp(self):
-        super().setUp()
-        fixture = make_project(self.home)
-        fixture.write_note('notes/heron.md', 'The heron nests by the pond.\n')
-        fixture.commit('fixture')
-        self.project = fixture.root
-        self.install = build_install(self, fixture)
-        self.install.settle()
-        decision = self.install.select()
-        self.root = default_enrollment.default_namespace(Path(self.project).resolve(),
-                                                         decision['installId'])
-        self.root.parent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        for directory in (self.root.parent, self.root):
-            directory.mkdir(mode=0o700, exist_ok=True)
+        self._seed.attach(self)
+        forget_path_keyed_caches(self)
+        from tests.support.fake_provider import FixtureProvider
+        self.fixture_provider = FixtureProvider(2).install(self)
+        self.project, self.root = self._seed.state['project'], self._seed.state['root']
         stub = self.tmp / 'stub'
         stub.mkdir(mode=0o700)
         (stub / 'sitecustomize.py').write_text(SITECUSTOMIZE, encoding='utf-8')
