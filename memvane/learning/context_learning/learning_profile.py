@@ -46,9 +46,26 @@ def effective_settings(project):
     return project_types.merge_local_learning(raw,found.get('localLearning'))
 
 def local_namespaces(project):
-    """The namespaces the settings reader looks in for this project's learning blocks, in precedence order."""
+    """The namespaces the settings reader looks in for this project's learning blocks, in precedence order.
+
+    They are the reader's own (``find_project_config``'s ``localLearningRoots``)
+    for this project's settings file; none without one.
+    """
     from memvane.settings import api as project_dir
-    return [Path(root) for root in project_dir.local_learning_roots(Path(project))]
+    found=project_dir.find_project_config(str(project))
+    if found.get('projectRoot')!=str(project):return []
+    return [Path(root) for root in found.get('localLearningRoots') or ()]
+
+def _safe_root(project):
+    """The settings reader's safe-namespace test for ``project`` (``types.overlay_applies``' ``safe_root``)."""
+    from memvane.settings import api as project_dir
+    return lambda raw,paths:project_dir.safe_learning_root(raw,project,paths) is not None
+
+def overlaid(parsed,project,settings):
+    """``parsed`` with the signed profile ``settings``' learning blocks, by the settings reader's precedence."""
+    from memvane.settings import api as project_dir, types as project_types
+    normalized=project_dir.normalize_config(parsed,project_types.CURRENT)
+    return project_types.with_learning_profile(parsed,normalized,settings,_safe_root(project))
 
 def settings_with(project,row):
     """The file's settings with ``row``'s signed learning blocks, by the settings reader's precedence.
@@ -57,8 +74,7 @@ def settings_with(project,row):
     snapshot: the result does not depend on which profile bytes are on disk.
     The file's opt-outs (``false``) still win.
     """
-    from memvane.settings import api as project_dir
-    return project_dir.with_learning_profile(_settings(project),project,row.get('settings'))
+    return overlaid(_settings(project),project,row.get('settings'))
 
 def drop_foreign_root(settings,project):
     """Drop a configured root that is no usable namespace of ``project`` on this machine (another machine's)."""
@@ -80,9 +96,11 @@ def settings_target(project,root,current,signed):
     synthetic fixture, an explicit custom root) still writes the whole signed
     settings, root included.
     """
-    from memvane.settings import api as project_dir
+    from memvane.settings import api as project_dir, types as project_types
     from memvane.settings.types import LEARNING_BLOCK_FIELDS
-    if Path(root) not in local_namespaces(project) or not project_dir.overlay_applies(current,Path(project),str(root)):
+    normalized=project_dir.normalize_config(current,project_types.CURRENT)
+    if (Path(root) not in local_namespaces(project)
+            or not project_types.overlay_applies(current,normalized,str(root),_safe_root(project))):
         return None if current==signed else signed
     target=deepcopy(current)
     for key,fields in LEARNING_BLOCK_FIELDS.items():

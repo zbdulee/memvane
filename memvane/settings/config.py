@@ -10,7 +10,11 @@ from pathlib import Path
 
 from memvane.settings import project_dir
 from memvane.settings.types import (DEFAULT_CONFIG, DEDUP_AUTO_MERGE_THRESHOLD, LEARNING_BLOCK_FIELDS,
-                                    merge_local_learning,
+                                    merge_local_learning, intent_namespace, learning_namespace,
+                                    overlay_applies, profile_learning_blocks,
+                                    LOCAL_INTENT_NAME, LOCAL_INTENT_BINDING_NAME, LOCAL_PROFILE_NAME,
+                                    LOCAL_PROFILE_INSTALL_NAME, LOCAL_SETUP_JOURNAL_NAME,
+                                    LOCAL_ROUTE_SCHEMA, LOCAL_ROUTE_MAX_BYTES,
                                     VERIFIED_MODE_CROSS, VERIFIED_MODE_SELF,
                                     VERIFIED_MODE_UNKNOWN, VERIFIED_MODES,
                                     COLLECTION_ROLE_RAW, COLLECTION_ROLE_WIKI,
@@ -836,14 +840,14 @@ def _project_search_dirs(cwd):
 
 
 # Machine-local learning settings. The committed settings file does not name the
-# learning namespace. The rules that find it live here, below every reader and
-# writer, and the learning domain uses them as they are
-# (memvane.learning.default_enrollment, learning_profile):
+# learning namespace. The shared rules live in ``types`` (the learning writers
+# call them as they are) and the reader's search lives here; a writer gets the
+# reader's candidates from ``find_project_config``'s ``localLearningRoots``:
 #
-# - ``learning_namespace``: the explicit setup namespace
+# - ``types.learning_namespace``: the explicit setup namespace
 #   (``live-selection/<sha256(project)>``) and each install's default namespace
 #   (``live-selection/<sha256([project, install id])>``) under the learning state base.
-# - ``learning_intent`` / ``intent_namespace``: the selected install's default intent
+# - ``types.learning_intent`` / ``types.intent_namespace``: the selected install's default intent
 #   (``<install root>/default-learning.json``) names a namespace whose
 #   ``default-learning-binding.json`` is exactly that intent (the install's own
 #   namespace) or exactly an earlier install's intent for its own default
@@ -857,17 +861,7 @@ def _project_search_dirs(cwd):
 # - ``overlay_applies``: a root the file names wins when it is a safe namespace on
 #   this machine (``safe_learning_root``) other than the candidate; a file
 #   ``false`` always wins.
-_LOCAL_INTENT = "default-learning.json"
-_LOCAL_INTENT_BINDING = "default-learning-binding.json"
-LOCAL_INTENT_SCHEMA = "memvane-default-learning-v1"
-_LOCAL_PROFILE = "learning-profile.json"
-_LOCAL_PROFILE_INSTALL = "learning-profile-install.json"
-_LOCAL_SETUP_JOURNAL = "project-learning-setup.json"
 _LOCAL_MAX_BYTES = 1024 * 1024
-# The active route record (``memvane.route.types``: SCHEMA_V4, MAX_RECORD_BYTES, INCARNATION).
-_ROUTE_SCHEMA = "memvane-route-v4"
-_ROUTE_MAX_BYTES = 8192
-_INSTALL_ID = re.compile(r"[0-9a-f]{32}\Z")
 
 
 def _local_json(path, *, private=True, limit=_LOCAL_MAX_BYTES):
@@ -906,114 +900,10 @@ def _local_namespace(raw):
     return Path(raw)
 
 
-def learning_namespace(project, install_id=None, home=None):
-    """The explicit setup namespace of ``project``, or ``install_id``'s default namespace."""
-    home = Path(home) if home is not None else Path.home()
+def _state_base():
+    """This account's learning state directory (``runtime_setup.learning_state_base``)."""
     parts = ("Library", "Application Support") if sys.platform == "darwin" else (".local", "share")
-    seed = str(project) if install_id is None else json.dumps(
-        [str(project), install_id], separators=(",", ":"), ensure_ascii=False)
-    return home.joinpath(*parts, "memvane", "v1", "live-selection", hashlib.sha256(seed.encode()).hexdigest())
-
-
-def learning_intent(project, root, install_id):
-    """The default intent (and namespace binding) ``install_id`` records for ``root``."""
-    return {"schema": LOCAL_INTENT_SCHEMA, "projectRoot": str(project), "installId": install_id,
-            "namespaceRoot": str(root), "choice": "local-auto-apply"}
-
-
-def carried_from(project, root, binding):
-    """The earlier install id whose own default namespace ``root`` is, by its exact binding, or None."""
-    previous = binding.get("installId") if isinstance(binding, dict) else None
-    if (not isinstance(previous, str) or not _INSTALL_ID.match(previous)
-            or Path(root) != learning_namespace(project, previous)
-            or binding != learning_intent(project, root, previous)):
-        return None
-    return previous
-
-
-def intent_namespace(project, install_id, intent, read_binding):
-    """The namespace ``install_id``'s recorded ``intent`` selects, or None.
-
-    The intent must be exactly ``learning_intent``; the namespace's binding
-    (``read_binding(root)``) must be that same intent for the install's own
-    namespace, or an earlier install's exact intent for its own namespace (a
-    carried namespace).
-    """
-    raw = intent.get("namespaceRoot") if isinstance(intent, dict) else None
-    if not isinstance(raw, str) or not os.path.isabs(raw):
-        return None
-    root = Path(raw)
-    if intent != learning_intent(project, root, install_id):
-        return None
-    binding = read_binding(root)
-    if root == learning_namespace(project, install_id):
-        return root if binding == intent else None
-    return root if carried_from(project, root, binding) not in (None, install_id) else None
-
-
-def route_install_id(project):
-    """The install id the project's active state-format route record names, or None."""
-    from memvane.kernel.memvane_paths import STATE_FORMAT, install_root
-    record = _local_json(project_dir.folder(project) / "route.json", private=False, limit=_ROUTE_MAX_BYTES)
-    install_id = record.get("installId") if record else None
-    if (not isinstance(install_id, str) or not _INSTALL_ID.match(install_id)
-            or record.get("schema") != _ROUTE_SCHEMA or record.get("status") != "active"
-            or record.get("projectRoot") != str(project)
-            or type(record.get("stateFormat")) is not int or record["stateFormat"] != STATE_FORMAT
-            or record.get("stateRoot") != str(install_root(install_id))):
-        return None
-    return install_id
-
-
-def _intent_learning_namespace(project):
-    from memvane.kernel.memvane_paths import install_root
-    install_id = route_install_id(project)
-    if install_id is None:
-        return None
-    intent = _local_json(install_root(install_id) / _LOCAL_INTENT)
-
-    def binding(root):
-        root = _local_namespace(str(root))
-        return _local_json(root / _LOCAL_INTENT_BINDING) if root is not None else None
-    root = intent_namespace(project, install_id, intent, binding)
-    return None if root is None else str(root)
-
-
-def local_learning_roots(project):
-    """The namespaces the settings reader looks in for ``project``, in precedence order."""
-    roots = [str(learning_namespace(project))]
-    intent = _intent_learning_namespace(project)
-    if intent is not None and intent not in roots:
-        roots.append(intent)
-    return roots
-
-
-def _activated_learning_blocks(project, namespace):
-    """The signed learning blocks of ``namespace``'s activated profile for ``project``, or None."""
-    root = _local_namespace(namespace)
-    envelope = _local_json(root / _LOCAL_PROFILE) if root is not None else None
-    proposal = envelope.get("proposal") if envelope else None
-    if (not isinstance(proposal, dict) or set(envelope) != {"acceptedSha256", "proposal"}
-            or envelope["acceptedSha256"] != hashlib.sha256(json.dumps(
-                proposal, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-            or proposal.get("schema") != LEARNING_PROFILE_SCHEMA
-            or proposal.get("projectRoot") != str(project) or proposal.get("namespaceRoot") != str(root)
-            or _local_json(root / _LOCAL_PROFILE_INSTALL) != {**envelope, "phase": "activated"}):
-        return None
-    if os.path.lexists(root / _LOCAL_SETUP_JOURNAL):
-        journal = _local_json(root / _LOCAL_SETUP_JOURNAL)
-        if journal is None or journal.get("phase") != "activated":
-            return None
-    blocks = profile_learning_blocks(proposal.get("settings"))
-    if blocks.get("sharedLearning", {}).get("root") != str(root):
-        return None
-    return blocks
-
-
-def profile_learning_blocks(settings):
-    """The learning blocks of a signed profile's ``settings``."""
-    return {key: dict(settings[key]) for key in LEARNING_BLOCK_FIELDS
-            if isinstance(settings, dict) and isinstance(settings.get(key), dict)}
+    return Path.home().joinpath(*parts, "memvane", "v1")
 
 
 def safe_learning_root(raw, project, collection_paths):
@@ -1046,34 +936,62 @@ def safe_learning_root(raw, project, collection_paths):
     return root
 
 
-def overlay_applies(parsed, project, root):
-    """Whether a local profile at ``root`` supplies the learning blocks of the settings ``parsed``.
-
-    Not when the file's learning blocks are invalid, nor when the file names a
-    different root that is a safe namespace on this machine (it is read as
-    written). A root that is not one here (another machine's) yields.
-    """
-    if _learning_blocks(parsed)[1] is not None:
-        return False
-    shared = parsed.get("sharedLearning")
-    configured = shared.get("root") if isinstance(shared, dict) else None
-    if configured is None or configured == str(root):
-        return True
-    paths = normalize_config(parsed, project_dir.active_name(project)).get("collectionPaths", {})
-    return safe_learning_root(configured, project, paths) is None
+def route_install_id(project):
+    """The install id the project's active state-format route record names, or None."""
+    from memvane.kernel.memvane_paths import STATE_FORMAT, install_root
+    record = _local_json(project_dir.folder(project) / "route.json", private=False, limit=LOCAL_ROUTE_MAX_BYTES)
+    install_id = record.get("installId") if record else None
+    if (not isinstance(install_id, str) or not re.fullmatch(r"[0-9a-f]{32}", install_id)
+            or record.get("schema") != LOCAL_ROUTE_SCHEMA or record.get("status") != "active"
+            or record.get("projectRoot") != str(project)
+            or type(record.get("stateFormat")) is not int or record["stateFormat"] != STATE_FORMAT
+            or record.get("stateRoot") != str(install_root(install_id))):
+        return None
+    return install_id
 
 
-def with_learning_profile(parsed, project, settings):
-    """The settings ``parsed`` with a signed profile's learning blocks, by the reader's precedence.
+def _intent_learning_namespace(project):
+    from memvane.kernel.memvane_paths import install_root
+    install_id = route_install_id(project)
+    if install_id is None:
+        return None
+    intent = _local_json(install_root(install_id) / LOCAL_INTENT_NAME)
 
-    ``settings`` is the profile's signed ``settings`` (a transaction's snapshot);
-    the file's opt-outs (``false``) stay.
-    """
-    blocks = profile_learning_blocks(settings)
-    root = blocks.get("sharedLearning", {}).get("root")
-    if not isinstance(root, str) or not overlay_applies(parsed, Path(project), root):
-        return parsed
-    return merge_local_learning(parsed, blocks)
+    def binding(root):
+        root = _local_namespace(str(root))
+        return _local_json(root / LOCAL_INTENT_BINDING_NAME) if root is not None else None
+    return intent_namespace(_state_base(), project, install_id, intent, binding)
+
+
+def local_learning_roots(project):
+    """The namespaces the settings reader looks in for ``project``, in precedence order."""
+    roots = [learning_namespace(_state_base(), project)]
+    intent = _intent_learning_namespace(project)
+    if intent is not None and intent not in roots:
+        roots.append(intent)
+    return roots
+
+
+def _activated_learning_blocks(project, namespace):
+    """The signed learning blocks of ``namespace``'s activated profile for ``project``, or None."""
+    root = _local_namespace(namespace)
+    envelope = _local_json(root / LOCAL_PROFILE_NAME) if root is not None else None
+    proposal = envelope.get("proposal") if envelope else None
+    if (not isinstance(proposal, dict) or set(envelope) != {"acceptedSha256", "proposal"}
+            or envelope["acceptedSha256"] != hashlib.sha256(json.dumps(
+                proposal, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            or proposal.get("schema") != LEARNING_PROFILE_SCHEMA
+            or proposal.get("projectRoot") != str(project) or proposal.get("namespaceRoot") != str(root)
+            or _local_json(root / LOCAL_PROFILE_INSTALL_NAME) != {**envelope, "phase": "activated"}):
+        return None
+    if os.path.lexists(root / LOCAL_SETUP_JOURNAL_NAME):
+        journal = _local_json(root / LOCAL_SETUP_JOURNAL_NAME)
+        if journal is None or journal.get("phase") != "activated":
+            return None
+    blocks = profile_learning_blocks(proposal.get("settings"))
+    if blocks.get("sharedLearning", {}).get("root") != str(root):
+        return None
+    return blocks
 
 
 def _local_learning(project_root, parsed):
@@ -1089,7 +1007,9 @@ def _local_learning(project_root, parsed):
         for root in roots:
             blocks = _activated_learning_blocks(project, root)
             if blocks is not None:
-                return (blocks if overlay_applies(parsed, project, root) else None), roots
+                normalized = normalize_config(parsed, project_dir.active_name(project))
+                safe = lambda raw, paths: safe_learning_root(raw, project, paths) is not None  # noqa: E731
+                return (blocks if overlay_applies(parsed, normalized, root, safe) else None), roots
         return None, roots
     except Exception:
         # A settings read never fails on local learning state: the file alone applies.

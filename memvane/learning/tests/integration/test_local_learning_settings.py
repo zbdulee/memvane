@@ -384,13 +384,13 @@ class OverlayRules(LocalInstall):
 
     def test_route_record_names_the_install_only_with_every_field(self):
         """A route record that is not the active state-format record of this project gives no overlay."""
-        from memvane.settings import config as settings_config
+        from memvane.settings import api as settings
         self.enroll()
-        route = settings_config.project_dir.folder(self.project) / 'route.json'
+        route = settings.folder(self.project) / 'route.json'
         original = route.read_bytes()
         mode = route.stat().st_mode & 0o777
         record = json.loads(original)
-        self.assertIsNotNone(self.config()['localLearning'])
+        self.assertEqual(self.config()['localLearningRoots'][1:], [str(self.root)])
         try:
             for name, value in (('only id', {'installId': self.install_id}),
                                 ('format 1', {**record, 'stateFormat': 1}),
@@ -402,30 +402,29 @@ class OverlayRules(LocalInstall):
                 with self.subTest(record=name):
                     route.write_bytes(json.dumps(value).encode())
                     route.chmod(mode)
-                    self.assertIsNone(settings_config.route_install_id(self.project))
+                    self.assertEqual(self.config()['localLearningRoots'][1:], [])
                     self.assertIsNone(self.config()['localLearning'])
         finally:
             route.write_bytes(original)
             route.chmod(mode)
-        self.assertEqual(settings_config.route_install_id(self.project), self.install_id)
+        self.assertEqual(self.config()['localLearningRoots'][1:], [str(self.root)])
 
     def test_reader_and_writers_share_the_namespace_rules(self):
-        """The reader's copies of the route and namespace rules are the writers' own."""
+        """The reader's names for the route and namespace files are the writers' own; so are its namespaces."""
         from memvane.learning.context_learning import selector_heal
         from memvane.route import types as route_types
-        from memvane.settings import config as settings_config
         self.enroll()
-        self.assertEqual((settings_config._ROUTE_SCHEMA, settings_config._ROUTE_MAX_BYTES),
+        self.assertEqual((settings_types.LOCAL_ROUTE_SCHEMA, settings_types.LOCAL_ROUTE_MAX_BYTES),
                          (route_types.SCHEMA_V4, route_types.MAX_RECORD_BYTES))
-        self.assertEqual((settings_config._LOCAL_INTENT, settings_config._LOCAL_INTENT_BINDING,
-                          settings_config.LOCAL_INTENT_SCHEMA),
+        self.assertEqual((settings_types.LOCAL_INTENT_NAME, settings_types.LOCAL_INTENT_BINDING_NAME,
+                          settings_types.LOCAL_INTENT_SCHEMA),
                          (default_enrollment.NAME, default_enrollment.BINDING, default_enrollment.SCHEMA))
-        self.assertEqual((settings_config._LOCAL_PROFILE, settings_config._LOCAL_PROFILE_INSTALL,
-                          settings_config._LOCAL_SETUP_JOURNAL),
+        self.assertEqual((settings_types.LOCAL_PROFILE_NAME, settings_types.LOCAL_PROFILE_INSTALL_NAME,
+                          settings_types.LOCAL_SETUP_JOURNAL_NAME),
                          (learning_profile.NAME, learning_profile.INSTALL, setup.NAME))
-        self.assertEqual(settings_config.learning_namespace(self.project), selector_heal.namespace(self.project))
-        # Precedence: the explicit namespace first, then the selected install's intent namespace.
-        self.assertEqual(settings_config.local_learning_roots(self.project),
+        # Precedence: the explicit namespace first, then the selected install's intent namespace,
+        # both under the learning state base the writers use.
+        self.assertEqual(self.config()['localLearningRoots'],
                          [str(selector_heal.namespace(self.project)), str(self.root)])
         self.assertEqual(learning_profile.local_namespaces(self.project),
                          [selector_heal.namespace(self.project), self.root])

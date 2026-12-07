@@ -16,13 +16,18 @@ SCHEMA = 'memvane-default-learning-v1'
 BINDING = 'default-learning-binding.json'
 
 
+def _state_base():
+    from memvane.learning.context_learning.runtime_setup import learning_state_base
+    return learning_state_base()
+
+
 def default_namespace(project, install_id):
-    from memvane.settings.api import learning_namespace
-    return learning_namespace(project, install_id)
+    from memvane.settings.types import learning_namespace
+    return Path(learning_namespace(_state_base(), project, install_id))
 
 
 def _intent(project, root, install_id):
-    from memvane.settings.api import learning_intent
+    from memvane.settings.types import learning_intent
     return learning_intent(project, root, install_id)
 
 
@@ -37,9 +42,9 @@ def _binding_of(root):
 
 def _previous_binding(project, root):
     """Recognize only an existing default namespace, never an arbitrary configured root."""
-    from memvane.settings.api import carried_from
+    from memvane.settings.types import carried_from
     row = _binding_of(root)
-    return row if carried_from(project, root, row) is not None else None
+    return row if carried_from(_state_base(), project, root, row) is not None else None
 
 
 def _activated_default(project, root):
@@ -59,16 +64,17 @@ def carried_namespace(project, state, install_id):
     """The earlier install's namespace the selected install's recorded intent carries, or None.
 
     Found from the install state alone (``state``'s exact intent and the
-    namespace's exact binding, ``settings.api.intent_namespace``), never from the
+    namespace's exact binding, ``settings.types.intent_namespace``), never from the
     settings file or its local profile, so a transaction that rewrites the
     profile files keeps finding it.
     """
-    from memvane.settings.api import intent_namespace
+    from memvane.settings.types import intent_namespace
     project = Path(project).resolve(strict=True)
     path = Path(state) / NAME
     try:
         intent = read_private_json(path) if os.path.lexists(path) else None
-        root = intent_namespace(project, install_id, intent, _binding_of)
+        root = intent_namespace(_state_base(), project, install_id, intent, _binding_of)
+        root = None if root is None else Path(root)
         if (root is None or root == default_namespace(project, install_id)
                 or not learning_profile.present(root) or not _activated_default(project, root)):
             return None
@@ -477,8 +483,8 @@ def _strip_plan(project, raw):
     if chosen is None:
         raise ValueError('strip_local_learning_missing')
     row = _activated_profile(project, chosen)
-    before = settings.with_learning_profile(raw, project, row['settings'])
-    after = settings.with_learning_profile(stripped, project, row['settings'])
+    before = learning_profile.overlaid(raw, project, row['settings'])
+    after = learning_profile.overlaid(stripped, project, row['settings'])
     if not (learning_profile._binding_matches(row, before) and learning_profile._binding_matches(row, after)):
         raise ValueError('strip_effective_changed')
     if os.path.lexists(chosen / learning_profile.RENEWAL) or os.path.lexists(chosen / learning_profile.TEACHER_ENABLE):
