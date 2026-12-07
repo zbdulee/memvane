@@ -336,6 +336,7 @@
  "memvane/ui/tests/integration/test_upgrade_handover.py": 11.2,
  "memvane/ui/tests/integration/test_upgrade_stop.py": 16.3,
  "memvane/ui/tests/integration/test_wiki_api.py": 24.1,
+ "memvane/ui/tests/integration/test_wiki_list_reads.py": 8.4,
  "memvane/ui/tests/integration/test_wiki_verify_actions.py": 40.7,
  "memvane/ui/tests/unit/test_auth.py": 0.1,
  "memvane/ui/tests/unit/test_sse_and_reads.py": 0.5,

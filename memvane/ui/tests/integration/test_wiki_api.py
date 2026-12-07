@@ -31,7 +31,9 @@ def tree_digest(root):
     return digest.hexdigest()
 
 
-class WikiApiTests(FixtureCase):
+class WikiFixtureCase(FixtureCase):
+    """A selected install with six cards, a linked worktree and a changed source."""
+
     def setUp(self):
         super().setUp()
         from tests.support.install_builder import build_install
@@ -66,6 +68,8 @@ class WikiApiTests(FixtureCase):
     def rels(self, view):
         return [card['rel'] for card in view['cards']]
 
+
+class WikiApiTests(WikiFixtureCase):
     def test_main_list_filters_and_ledger(self):
         before = tree_digest(self.project.root / '.memvane')
         view = self.list()

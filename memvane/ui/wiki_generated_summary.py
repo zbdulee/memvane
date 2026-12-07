@@ -36,13 +36,53 @@ def _verify_fields_of(outcome):
     }
 
 
+QUICK_HEAD_BYTES = 2048
+
+
+def head_is_generated(head):
+    """The generated-status prefix check on a card's first ``QUICK_HEAD_BYTES`` bytes."""
+    head = head[:QUICK_HEAD_BYTES]
+    return b'status: generated' in head or b'status: "generated"' in head or b"status: 'generated'" in head
+
+
 def _quick_is_generated(path):
     try:
         with open(path, 'rb') as handle:
-            head = handle.read(2048)
+            head = handle.read(QUICK_HEAD_BYTES)
     except OSError:
         return False
-    return b'status: generated' in head or b'status: "generated"' in head or b"status: 'generated'" in head
+    return head_is_generated(head)
+
+
+class OutcomeIndex:
+    """Verify outcomes of the cards one list request matches, read from the ledger per batch of cards.
+
+    ``load(target_paths)`` returns a ``verify_outcome_index`` of only those cards.
+    A card's outcome reads only its own entries, so an index merged from batches
+    gives each card the outcome the whole-ledger index gives it.
+    """
+
+    def __init__(self, load):
+        self._load = load
+        self.index = {'jobs': {}, 'verdicts': {}, 'logs': {}}
+        self.loaded = set()
+        self.batches = 0
+
+    def ensure(self, rels):
+        missing = sorted({rel for rel in rels if rel not in self.loaded})
+        if not missing:
+            return
+        part = self._load([f'.memvane/wiki/{rel}' for rel in missing])
+        self.batches += 1
+        for key, value in (part.items() if isinstance(part, dict) else ()):
+            if isinstance(value, dict):
+                self.index.setdefault(key, {}).update(value)
+            else:
+                self.index[key] = value
+        self.loaded.update(missing)
+
+    def match(self, rel, card_sha256, revisions, source_hash):
+        return match_card_outcome(self.index, rel, card_sha256, revisions, source_hash=source_hash)
 
 
 def _is_halted_outcome(outcome):

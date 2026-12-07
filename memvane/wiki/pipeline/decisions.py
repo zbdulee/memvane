@@ -13,6 +13,7 @@ from memvane.wiki.pipeline.review_reload import (_canonical_revisions, _generati
                                                  proof_digest_of)
 from memvane.wiki.pipeline.types import (CARD_IMAGE_KIND, DEDUP_STATES, SUPPRESSION_KINDS,
                                          UNOWNED_CARD_KIND, VERIFY_VERDICT_KIND, PipelineError)
+from memvane.wiki.pipeline.verify_queue import IN_TARGET_LIST, target_list_param
 
 
 def _dumps(value: object) -> str:
@@ -248,11 +249,14 @@ class DecisionLedgerMixin:
         rows = self._conn.execute('SELECT row_json FROM card_generations ORDER BY id').fetchall()
         return [_loads(r['row_json'], {}) for r in rows]
 
-    def generation_records(self) -> list[dict]:
-        rows = self._conn.execute(
-            'SELECT target_path, source_hash, action, origin_key, created_ns, row_json '
-            'FROM card_generations ORDER BY id'
-        ).fetchall()
+    def generation_records(self, target_paths=None) -> list[dict]:
+        """Every generation row in id order; ``target_paths`` reads only those targets' rows."""
+        select = 'SELECT target_path, source_hash, action, origin_key, created_ns, row_json FROM card_generations '
+        if target_paths is None:
+            rows = self._conn.execute(select + 'ORDER BY id').fetchall()
+        else:
+            rows = self._conn.execute(select + f'WHERE target_path {IN_TARGET_LIST} ORDER BY id',
+                                      (target_list_param(target_paths),)).fetchall()
         return [_generation_entry(r) for r in rows]
 
     def set_suppression(self, kind: str, key: str, body_hash: str, payload: dict) -> None:
@@ -279,10 +283,14 @@ class DecisionLedgerMixin:
         rows = self._conn.execute('SELECT key, body_hash FROM suppressions WHERE kind = ?', (kind,)).fetchall()
         return {r['key']: r['body_hash'] for r in rows}
 
-    def suppression_rows(self, kind: str) -> dict[str, dict]:
-        rows = self._conn.execute(
-            'SELECT key, body_hash, payload_json, updated_ns FROM suppressions WHERE kind = ?', (kind,)
-        ).fetchall()
+    def suppression_rows(self, kind: str, keys=None) -> dict[str, dict]:
+        """Rows of one kind by key; ``keys`` reads only those keys."""
+        select = 'SELECT key, body_hash, payload_json, updated_ns FROM suppressions WHERE kind = ?'
+        if keys is None:
+            rows = self._conn.execute(select, (kind,)).fetchall()
+        else:
+            rows = self._conn.execute(select + f' AND key {IN_TARGET_LIST}',
+                                      (kind, target_list_param(keys))).fetchall()
         return {
             r['key']: {
                 'bodyHash': r['body_hash'],

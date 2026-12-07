@@ -304,43 +304,65 @@ def v1_verdicts(root: Path, config: dict):
 # -- read-only revision-bound outcome lookup ---------------------------------------------------
 
 
-def verify_outcome_index(project_root) -> dict:
-    """Read-only index of verify jobs, proof-bound verdicts and logs; creates nothing."""
-    from memvane.wiki.pipeline import api as pipeline
-    empty = {
+def _empty_outcome_index() -> dict:
+    return {
         'jobs': {}, 'verdicts': {}, 'logs': {}, 'auditLogs': {},
         'cardImages': {}, 'generations': {}, 'reloadMarked': False,
     }
+
+
+def _ledger_rows(store, target_paths):
+    """``(verdicts, cardImages, jobs, verify_log rows, generations)``, all or only ``target_paths``'."""
+    if target_paths is None:
+        return (store.suppression_rows(VERIFY_VERDICT_KIND), store.suppression_rows(CARD_IMAGE_KIND),
+                store.verify_job_records(), store.query_audit('verify_log'), store.generation_records())
+    return (store.suppression_rows(VERIFY_VERDICT_KIND, target_paths),
+            store.suppression_rows(CARD_IMAGE_KIND, target_paths),
+            store.verify_job_records(target_paths), store.query_audit_for_targets('verify_log', target_paths),
+            store.generation_records(target_paths))
+
+
+def verify_outcome_index(project_root, target_paths=None) -> dict:
+    """Read-only index of verify jobs, proof-bound verdicts and logs; creates nothing.
+
+    ``target_paths`` (project-relative card paths) reads only those cards' rows.
+    Every entry is keyed by its own target and ``match_verify_outcome`` reads only
+    the entries of the card it matches, so a card's outcome is the same whether
+    the index holds every target or only that card's; each target's rows keep
+    their creation order.
+    """
+    from memvane.wiki.pipeline import api as pipeline
+    if target_paths is not None:
+        target_paths = sorted({path for path in target_paths if isinstance(path, str) and path})
     try:
-        if not pipeline.pipeline_db_path(project_root).exists():
-            return empty
+        if not pipeline.pipeline_db_path(project_root).exists() or target_paths == []:
+            return _empty_outcome_index()
         jobs_by_target: dict[str, list[dict]] = {}
         logs_by_target: dict[str, list[dict]] = {}
         audit_logs_by_target: dict[str, list[dict]] = {}
         gens_by_target: dict[str, list[dict]] = {}
         with pipeline.open_pipeline(project_root, readonly=True) as store:
-            verdicts = store.suppression_rows(VERIFY_VERDICT_KIND)
-            card_images = store.suppression_rows(CARD_IMAGE_KIND)
             reload_marked = store.meta_get(REVIEW_RELOAD_MARKER) is not None
-            for rec in store.verify_job_records():
-                jobs_by_target.setdefault(rec['targetPath'], []).append(rec)
-            for row in store.query_audit('verify_log'):
-                payload = row.get('payload')
-                if isinstance(payload, dict) and isinstance(payload.get('targetPath'), str):
-                    target = payload['targetPath']
-                    logs_by_target.setdefault(target, []).append(payload)
-                    audit_logs_by_target.setdefault(target, []).append(row)
-            for gen in store.generation_records():
-                target = gen.get('targetPath')
-                if isinstance(target, str) and target:
-                    gens_by_target.setdefault(target, []).append(gen)
+            verdicts, card_images, job_records, log_rows, generations = _ledger_rows(store, target_paths)
+        for rec in job_records:
+            jobs_by_target.setdefault(rec['targetPath'], []).append(rec)
+        for row in log_rows:
+            payload = row.get('payload')
+            if isinstance(payload, dict) and isinstance(payload.get('targetPath'), str):
+                target = payload['targetPath']
+                logs_by_target.setdefault(target, []).append(payload)
+                audit_logs_by_target.setdefault(target, []).append(row)
+        for gen in generations:
+            target = gen.get('targetPath')
+            if isinstance(target, str) and target:
+                gens_by_target.setdefault(target, []).append(gen)
         return {
             'jobs': jobs_by_target, 'verdicts': verdicts, 'logs': logs_by_target,
             'auditLogs': audit_logs_by_target, 'cardImages': card_images,
             'generations': gens_by_target, 'reloadMarked': reload_marked,
         }
     except (OSError, ValueError, RuntimeError, sqlite3.Error):
-        return empty
+        return _empty_outcome_index()
 
 
 def _job_matches_revision(job_payload: dict, card_sha256: str, rev_digest: str | None) -> bool:

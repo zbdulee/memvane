@@ -17,7 +17,7 @@ from memvane.kernel.errors import _query_only_uri
 from memvane.wiki.pipeline.decisions import DecisionLedgerMixin, insert_generation, remember_card_image
 from memvane.wiki.pipeline.retention import RetentionMixin
 from memvane.wiki.pipeline.queues import JobQueueMixin
-from memvane.wiki.pipeline.verify_queue import VerifyQueueMixin
+from memvane.wiki.pipeline.verify_queue import IN_TARGET_LIST, VerifyQueueMixin, target_list_param
 from memvane.wiki.pipeline.schema import DDL_STATEMENTS
 from memvane.wiki.pipeline.types import (
     AUDIT_KINDS,
@@ -523,6 +523,28 @@ class PipelineStore(DecisionLedgerMixin, JobQueueMixin, VerifyQueueMixin, Retent
             item = dict(row)
             item['payload'] = _loads(item.pop('payload_json'), {})
             out.append(item)
+        return out
+
+    def query_audit_for_targets(self, kind: str, target_paths) -> list[dict]:
+        """``query_audit(kind)`` rows whose payload ``targetPath`` is one of ``target_paths``, in id order.
+
+        Readers key these rows by the payload's ``targetPath``, not the column, so
+        the filter reads the payload. A payload SQLite cannot parse is returned to
+        the Python check rather than dropped.
+        """
+        wanted = set(target_paths)
+        rows = self._conn.execute(
+            'SELECT * FROM audit_events WHERE kind = ? AND (NOT json_valid(payload_json) OR '
+            f"json_extract(payload_json, '$.targetPath') {IN_TARGET_LIST}) ORDER BY id",
+            (kind, target_list_param(wanted)),
+        ).fetchall()
+        out = []
+        for row in rows:
+            item = dict(row)
+            item['payload'] = _loads(item.pop('payload_json'), {})
+            target = item['payload'].get('targetPath') if isinstance(item['payload'], dict) else None
+            if isinstance(target, str) and target in wanted:
+                out.append(item)
         return out
 
     def set_cooldown(self, scope: str, key: str, until_ts: float, meta: dict | None = None) -> None:
