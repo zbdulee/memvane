@@ -111,16 +111,18 @@ SSH·headless 환경에서는 브라우저 재기동 요청에 `ui_upgrade_manua
 
 `상태 재스캔`(`POST /api/overview/reconcile`, `overview_check.py`)은 사용자의 명시적 요청이다. 요청 안에서 다음 순서로 한 번 확인한다.
 
-1. registry DB 옆에 `-journal`이 있으면 DB를 열기 전에 거절한다. 설치 base(`<state base>/installs`)의 어느 설치 디렉터리에든 `-journal`이 있어도 거절한다. route는 `<설치 base>/<installId>/store.sqlite`만 증명하고, registry backfill은 미등록 설치를 찾으러 이 base를 훑는다. 그래서 이 검사는 등록 행의 상태(활성·`missing_pending`·스냅샷 행 상한 밖)나 등록 여부와 상관없이 재스캔이 열 수 있는 store를 모두 덮는다.
-   - 응답은 `409`, `code: hot_journal`, 안내 문구(`error`), 그 경로(`paths`)다. 설치 base를 읽지 못하면 `409 precheck_unavailable`이다.
-   - 거절은 그 파일들을 열지 않는다. 검사는 디렉터리 항목만 보므로 검사 직후 생긴 sidecar는 보지 못한다.
+1. registry DB 옆에 `-journal`·`-wal`이 있으면 DB를 열기 전에 거절한다. 설치 base(`<state base>/installs`)의 어느 설치든 `store.sqlite`·`journal.sqlite` 옆에 `-journal`·`-wal`이 있어도 거절한다. route는 `<설치 base>/<installId>/store.sqlite`만 증명하고, registry backfill은 미등록 설치를 찾으러 이 base를 훑는다. 그래서 이 검사는 등록 행의 상태(활성·`missing_pending`·스냅샷 행 상한 밖)나 등록 여부와 상관없이 재스캔이 열 수 있는 store를 모두 덮는다.
+   - 검사는 route의 규칙을 따른다. base는 자기 정규 경로여야 한다(base나 조상에 symlink가 없다). 설치 ID 이름(32자 hex)이고, 사용자 소유이며, 그룹·기타 권한이 없는 디렉터리만 본다. route는 그 밖의 디렉터리를 열지 않는다.
+   - base는 symlink를 따라가지 않는 descriptor로 backfill과 같은 상한(`MAX_BASE_ENTRIES`, 4,096항목)까지 읽는다. sidecar는 정확한 이름으로 조회하므로 읽기 권한이 없는 설치 디렉터리도 확인한다.
+   - `-journal`·`-wal`이 있으면 `409`, `code: hot_journal`, 안내 문구(`error`), 그 경로(`paths`)다. 확실히 없다고 말할 수 없으면(base를 열지 못함, 상한 초과, "없음"이 아닌 조회 실패) `409 precheck_unavailable`이다.
+   - 거절은 그 파일들을 열지 않는다. 검사 직후 생긴 sidecar는 보지 못한다.
 2. 기본 예산(행 32개·백필 32개·2초)의 `registry.api.reconcile`을 한 번 돌린다.
 3. 연결 worktree view를 확인한다(아래).
 4. 새 Overview를 돌려준다.
 
-한 서버에서 확인은 한 번에 하나다. 진행 중에 들어온 요청은 `409 check_running`으로 거절한다. 프런트는 거절 이유를 배너에 "재스캔 보류"로 보인다. `check_running`이면 끝난 뒤 GET으로 한 번 다시 읽는다. `hot_journal`·`precheck_unavailable`이면 GET이 같은 DB를 열 수 있으므로 지금 화면을 그대로 두고 자동으로 다시 읽지 않는다. 이후의 SSE 갱신은 평소대로 GET을 보낸다. 색인 동기화 예약, 설정 해제, 온보딩 활성화가 성공하면 재스캔이 아니라 GET 한 번으로 다시 읽는다. setup 경로가 registry를 직접 갱신한다.
+한 서버에서 확인은 한 번에 하나다. 진행 중에 들어온 요청은 `409 check_running`으로 거절한다. 프런트는 거절 이유를 배너에 "재스캔 보류"로 보인다. `check_running`이면 이 요청의 409 응답 뒤 GET으로 한 번 다시 읽는다. 다른 탭의 재스캔이 끝나기를 기다리지는 않는다. `hot_journal`·`precheck_unavailable`이면 GET이 같은 DB를 열 수 있으므로 지금 화면을 그대로 둔다. 거절 전에 요청된 갱신(대기 중인 GET, 숨은 탭이 미룬 GET, debounce 타이머)도 모두 버린다. 거절 뒤에 받은 SSE 갱신은 평소대로 GET을 보낸다. 색인 동기화 예약, 설정 해제, 온보딩 활성화가 성공하면 재스캔이 아니라 GET 한 번으로 다시 읽는다. setup 경로가 registry를 직접 갱신한다.
 
-프런트는 탭마다 Overview GET을 하나만 보낸다. 요청 중에 온 SSE 갱신은 끝난 뒤 한 번으로 합친다. 재스캔 POST가 도는 동안에는 GET을 시작하지 않는다. 그동안 온 갱신은 POST 결과를 적용한 뒤 한 번 받는다. 그래서 POST보다 늦게 끝난 GET이 POST의 새 결과를 덮지 않는다. GET은 탭이 보일 때만 시작한다. 숨은 동안의 갱신과, 숨은 사이에 차례가 온 후속 갱신은 대기 하나로 남았다가 `visibilitychange`나 focus 때 한 번 받는다. 탭끼리는 합치지 않으므로, 보이는 창 둘은 같은 이벤트에 한 번씩 받는다.
+프런트는 탭마다 Overview GET을 하나만 보낸다(`overviewRefresh.ts`의 gate). SSE 갱신은 500ms debounce를 거쳐 gate에 들어가고, 요청 중에 온 갱신은 끝난 뒤 한 번으로 합친다. 재스캔 POST가 도는 동안에는 GET을 시작하지 않는다. 그동안 온 갱신은 POST 결과를 적용한 뒤 한 번 받는다. 그래서 POST보다 늦게 끝난 GET이 POST의 새 결과를 덮지 않는다. GET은 탭이 보일 때만 시작한다. 숨은 동안의 갱신과, 숨은 사이에 차례가 온 후속 갱신은 대기 하나로 남았다가 `visibilitychange`나 focus 때 한 번 받는다. 탭끼리는 합치지 않으므로, 보이는 창 둘은 같은 이벤트에 한 번씩 받는다.
 
 - **등록 정보**: 레지스트리가 `absent`·`busy`·`recovery_required`면 경고한다. `stale`은 경고가 아니라 "등록 정보가 오래되었습니다" 안내와 재스캔 버튼이다. KPI는 "오래됨"으로 적는다. 카드 헤더의 재스캔 버튼은 `busy`·`recovery_required`에서 숨긴다. 이 버튼은 다른 수동 쓰기 액션과 달리 read-only 모드에서도 동작하는 명시적 요청이다(기존 동작).
 - **준비 중인 연결 worktree**: 지난 24시간에 `view_preparing` recall이 있었던 설치의 `ready` 연결 worktree를 재스캔 때 확인한다.

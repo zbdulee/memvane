@@ -205,7 +205,7 @@ flowchart TD
 1차 출시 목표에 아래 **4개 화면 전부**를 포함한다.
 
 #### 1) Overview — 멀티 프로젝트 통합 현황판
-- **데이터 원천**: `memvane.registry.api.snapshot(reconcile=False)` + 설치별 최근 `events.jsonl` 요약. (기본 조회는 `reconcile=False`로 git 실행 없이 즉시 응답한다. 서버 배경 재스캔은 없다. `"상태 재스캔"` 버튼은 `POST /api/overview/reconcile`로 요청 안에서 재스캔하고 연결 worktree view를 확인한다. registry DB나 설치 base의 어느 설치 디렉터리에든 `-journal`이 있으면 `409`로 거절하고, 프런트는 지금 화면을 유지한다. `MAX_ROWS` 절단 여부와 스냅샷 상태를 표시)
+- **데이터 원천**: `memvane.registry.api.snapshot(reconcile=False)` + 설치별 최근 `events.jsonl` 요약. (기본 조회는 `reconcile=False`로 git 실행 없이 즉시 응답한다. 서버 배경 재스캔은 없다. `"상태 재스캔"` 버튼은 `POST /api/overview/reconcile`로 요청 안에서 재스캔하고 연결 worktree view를 확인한다. registry DB나 설치 base의 어느 설치의 store·journal DB에든 `-journal`·`-wal`이 있으면 `409 hot_journal`, 확인할 수 없으면 `409 precheck_unavailable`로 거절하고, 프런트는 지금 화면을 유지하며 거절 전에 요청된 갱신을 버린다. `MAX_ROWS` 절단 여부와 스냅샷 상태를 표시)
   - **체크아웃 현재 브랜치명 해석**: 기본 조회(`reconcile=False`)의 무-git 프로세스 원칙을 유지하기 위해, 레지스트리 `active`이고 루트 디렉터리가 있는 행만 루트에서 위로 올라가며 처음 만난 `.git`의 `<gitdir>/HEAD` 파일을 `O_NOFOLLOW` · 4 KiB 상한으로 경량 read-only 읽기한다. 탐색은 파일 시스템 경계에서 멈추고 HOME 아래 루트는 HOME 위로 올라가지 않는다. 결과는 `ref: refs/heads/<name>` → `<name>`, commit SHA → `detached@<short7>`, 탐색 범위에 `.git` 없음 → `non-git`, 읽기 불가·`.git` 심볼릭 링크 → `unknown`이다. 그 밖의 행은 `unknown`이고 화면에는 상태 라벨이 대신 보인다.
 - **내용**:
   - 전체 온보딩 프로젝트 및 하위 worktree 상태 그리드(체크아웃 상태, 카드 `verified`/`generated`/`pending` 수, 마지막 `wake.sync` 게시 시각, 24h recall 건수, p50/p95 지연, SLO 판정 `ok`/`over`/`no-data`). 체크아웃 상태는 `viewState` 9종(`ready`·`view_preparing`·`proof_failed`·`unreadable`·`unknown`·`path_missing`·`released`·`moved`·`conflict`)이다. 그리드는 사이드바와 같은 규칙으로 숨김 행을 토글로 펼치고, KPI는 토글과 상관없이 숨기지 않은 행만 세며 숨긴 수를 따로 적는다. `ready`·`view_preparing`이 아닌 행은 행 선택과 Wiki·Recall 바로 가기를 막는다.
@@ -373,7 +373,7 @@ http://127.0.0.1:<port>/#code=<one_time_code>&target=<targetId>&tab=overview
 | `POST /api/auth/exchange` | 1회성 코드 + Origin/CSRF | 1회성 코드 → `HttpOnly; SameSite=Strict` 세션 쿠키 발급 |
 | `GET /api/session` | 세션 쿠키 + Origin/Header | 서버 상세 메타(`bundleVersion`, `activeClients`, `isInstalledPluginCache`, `readOnly`, `preferences`) |
 | `GET /api/overview` | 세션 쿠키 + Origin/Header | `registry.snapshot(reconcile=False)` + 설치별 24h 요약 + 상단 경고 배너 |
-| `POST /api/overview/reconcile` | 세션 쿠키 + Origin/Header | hot journal 검사, 명시적 `registry.snapshot(reconcile=True)`, 연결 worktree view 확인 후 최신 overview 반환. 거절은 `409`(`hot_journal`·`check_running`) |
+| `POST /api/overview/reconcile` | 세션 쿠키 + Origin/Header | hot journal 검사, 명시적 `registry.snapshot(reconcile=True)`, 연결 worktree view 확인 후 최신 overview 반환. 거절은 `409`(`hot_journal`·`precheck_unavailable`·`check_running`) |
 | `GET /api/installs/<installId>/summary` | 세션 쿠키 + Origin/Header | 설치 단위 SLO 라인(`diagnostics.api.slo_lines`) + 빌드·상태 요약 |
 | `GET /api/installs/<installId>/recalls?hours=24&limit=100&outcome=&host=&target=` | 세션 쿠키 + Origin/Header | `recall`/`recall.edit` 타임라인 및 단계별 지연 |
 | `GET /api/installs/<installId>/errors?hours=24&details=0` | 세션 쿠키 + Origin/Header | 오류/거부 이벤트 (`details=1`은 클릭 시에만 `diagnostic.part` 재조립) |

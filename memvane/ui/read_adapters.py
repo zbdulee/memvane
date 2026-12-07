@@ -622,7 +622,7 @@ def overview(*, home=None, reconcile=False, now=None, max_installs=64, observe=N
     """OverviewResponse DTO matching ``ui/src/api/types.ts``.
 
     ``view_states`` (targetId: ``'preparing'``/``'ready'``) is the last explicit
-    linked-worktree view probe and ``view_check`` its ``{checked, total}``;
+    linked-worktree view probe and ``view_check`` its ``{total, known, unjudged}``;
     ``probe`` receives this request's probe candidates, ``(targetId,
     installId, targetRoot, storePath)`` of the active linked worktrees of
     installs with a ``view_preparing`` recall in the last 24 h. Only a

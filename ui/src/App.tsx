@@ -60,6 +60,11 @@ const REFRESH_DEBOUNCE_MS = 500;
 const WIKI_QUERY_MAX_CHARS = 256;
 const WIKI_LIST_MAX = 1000;
 
+/** A rescan refusal after which a GET could open a database the rescan would not (hot_journal, precheck_unavailable). */
+function isUnsafeRefusal(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409 && error.code !== 'check_running';
+}
+
 function describe(error: unknown): string {
   if (error instanceof ApiError) return `${error.code} (${error.status})`;
   return '서버에 연결하지 못했습니다.';
@@ -111,7 +116,6 @@ function useOverview(enabled: boolean) {
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reconciling, setReconciling] = useState(false);
-  const refreshTimer = useRef<number | null>(null);
   const overviewRequest = useRef(0);
 
   const loadOverview = useCallback(async (request: () => Promise<OverviewResponse>) => {
@@ -126,22 +130,23 @@ function useOverview(enabled: boolean) {
     }
   }, []);
 
-  // One GET in flight per tab, started only while the tab is visible; stream events during it
-  // collapse into one follow-up, and a hidden tab keeps one pending refresh for its return.
-  const gate = useRef<RefreshGate | null>(null);
-  if (gate.current === null) {
-    gate.current = new RefreshGate(() => (enabledRef.current ? loadOverview(getOverview) : Promise.resolve()),
-      () => document.visibilityState === 'visible');
+  // Every GET goes through the gate: one in flight per tab, started only while the tab is visible;
+  // stream events debounce into it, and a hidden tab keeps one pending refresh for its return.
+  const gateRef = useRef<RefreshGate | null>(null);
+  if (gateRef.current === null) {
+    gateRef.current = new RefreshGate(() => (enabledRef.current ? loadOverview(getOverview) : Promise.resolve()),
+      () => document.visibilityState === 'visible', undefined, REFRESH_DEBOUNCE_MS);
   }
+  const gate = gateRef.current;
 
   const refresh = useCallback(() => {
-    if (enabledRef.current) gate.current?.request();
-  }, []);
+    if (enabledRef.current) gate.request();
+  }, [gate]);
 
   useEffect(() => {
     // visibilitychange and the focus that follows run the one pending refresh once.
     const onVisible = () => {
-      if (document.visibilityState === 'visible') gate.current?.visible();
+      if (document.visibilityState === 'visible') gate.visible();
     };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', onVisible);
@@ -149,52 +154,41 @@ function useOverview(enabled: boolean) {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
     };
-  }, []);
+  }, [gate]);
 
   useEffect(() => {
     if (enabled) refresh();
-    return () => {
-      if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
-      refreshTimer.current = null;
-    };
-  }, [enabled, refresh]);
+    return () => gate.cancelScheduled();
+  }, [enabled, refresh, gate]);
 
   const scheduleRefresh = useCallback(() => {
-    if (!enabledRef.current) return;
-    if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
-    refreshTimer.current = window.setTimeout(() => {
-      refreshTimer.current = null;
-      refresh();
-    }, REFRESH_DEBOUNCE_MS);
-  }, [refresh]);
+    if (enabledRef.current) gate.schedule();
+  }, [gate]);
 
   // The rescan POST holds the gate, so no GET answers after it and hides its result. A refusal
   // (409) is a notice: for another rescan running the gate refreshes once after; for a hot
-  // -journal or an unverified install directory the screen stays as it is, since a GET would
-  // open the same databases.
+  // -journal or an unverified install directory the screen stays as it is and the gate drops every
+  // refresh asked before the refusal, since a GET would open the same databases.
   const [rescanNotice, setRescanNotice] = useState<string | null>(null);
   const reconcile = async () => {
     setReconciling(true);
     setRescanNotice(null);
-    gate.current?.hold();
     const version = ++overviewRequest.current;
-    let drop = false;
+    const apply = (next: OverviewResponse) => {
+      if (version !== overviewRequest.current) return;
+      setOverview(next);
+      setLoadError(null);
+    };
     try {
-      const next = await reconcileOverview();
-      if (version === overviewRequest.current) {
-        setOverview(next);
-        setLoadError(null);
-      }
+      await gate.rescan(reconcileOverview, apply, isUnsafeRefusal);
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         setRescanNotice(error.message);
-        drop = error.code !== 'check_running';
-        if (!drop) gate.current?.request();
+        if (!isUnsafeRefusal(error)) gate.request();
       } else if (version === overviewRequest.current) {
         setLoadError(describe(error));
       }
     } finally {
-      gate.current?.release(drop);
       setReconciling(false);
     }
   };

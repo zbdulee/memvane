@@ -12,11 +12,17 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import hashlib
+import os
 from pathlib import Path
+import shutil
+import sqlite3
+import tempfile
 import time
 
 from memvane.diagnostics import api as diagnostics
+from memvane.kernel import memvane_paths
 from memvane.registry import api as registry
+from memvane.registry.types import MAX_BASE_ENTRIES
 from memvane.ui import lifecycle, overview_alerts, overview_check, read_adapters, view_probe
 from memvane.ui.tests.integration.test_server import ServerCase
 from memvane.ui.types import RESOURCE_DEFERRED_BURST, VIEW_PROBE_LIMIT, VIEW_STATE_TTL_SECONDS, target_id
@@ -197,6 +203,62 @@ class ExplicitRescan(AlertMixin, FixtureCase):
         away.rename(root)
         self.assert_refused_and_kept(self.service(), self.install.store_path)
 
+    def assert_unverified(self, service, paths):
+        with self.assertRaises(overview_check.CheckRefused) as refused:
+            service.check()
+        self.assertEqual((refused.exception.code, refused.exception.paths), ('precheck_unavailable', paths))
+
+    def test_an_install_directory_without_the_read_bit_is_still_checked(self):
+        state = Path(self.install.state)
+        _old, sidecar = kill_mid_write(self.install.store_path)
+        torn, hot = Path(self.install.store_path).read_bytes(), sidecar.read_bytes()
+        os.chmod(state, 0o300)  # names cannot be listed; known paths can still be reached
+        self.addCleanup(os.chmod, state, 0o700)
+        with self.assertRaises(PermissionError):
+            os.listdir(state)
+        with self.assertRaises(overview_check.CheckRefused) as refused:
+            self.service().check()
+        self.assertEqual((refused.exception.code, refused.exception.paths), ('hot_journal', [str(sidecar)]))
+        os.chmod(state, 0o700)
+        self.assertEqual((Path(self.install.store_path).read_bytes(), sidecar.read_bytes()), (torn, hot))
+
+    def test_an_install_directory_that_cannot_be_searched_refuses(self):
+        state = Path(self.install.state)
+        before = self.scans()
+        os.chmod(state, 0o000)
+        self.addCleanup(os.chmod, state, 0o700)
+        self.assert_unverified(self.service(), [str(self.install.store_path) + '-journal'])
+        self.assertEqual(self.scans(), before)
+
+    def test_directories_the_route_would_not_open_are_not_checked(self):
+        base = Path(self.install.state).parent
+        # A name that is no install id, and an install id open to the group: the route refuses both.
+        for name, mode in (('scratch', 0o700), ('a' * 32, 0o750)):
+            other = base / name
+            other.mkdir()
+            os.chmod(other, mode)
+            with sqlite3.connect(other / 'store.sqlite') as db:
+                db.execute('CREATE TABLE seed(id INTEGER PRIMARY KEY)')
+            db.close()
+            kill_mid_write(other / 'store.sqlite')
+        self.assertEqual(self.service().check()['snapshot']['state'], 'complete')
+
+    def test_an_installs_base_reached_through_a_symlink_refuses(self):
+        other = Path(os.path.realpath(tempfile.mkdtemp()))
+        self.addCleanup(shutil.rmtree, other)
+        (other / '.local').symlink_to(Path(self.home) / '.local')
+        kill_mid_write(self.install.store_path)  # a walk through the link would report this sidecar
+        service = overview_check.OverviewService(other, host_root=lifecycle.bundle_root(), clock=Clock())
+        self.assert_unverified(service, [str(memvane_paths.installs_base(other))])
+
+    def test_an_installs_base_past_the_backfill_limit_refuses(self):
+        base = Path(self.install.state).parent
+        for n in range(MAX_BASE_ENTRIES):
+            (base / f'x{n:04d}').touch()
+        before = self.scans()
+        self.assert_unverified(self.service(), [str(base)])
+        self.assertEqual(self.scans(), before)
+
     def test_a_hot_registry_journal_refuses_before_the_registry_is_opened(self):
         service = self.service()
         database = registry.database_path(home=self.home)
@@ -228,7 +290,7 @@ class RescanOverHttp(AlertMixin, ServerCase):
         status, _found, body = self.browser('POST', '/api/overview/reconcile', cookie=cookie, body={})
         self.assertEqual((status, body['code'], body['paths']), (409, 'hot_journal', [str(sidecar)]))
         self.assertIn('-journal', body['error'])
-        # The dashboard keeps its screen after this refusal (overview-refresh.test.mjs): no GET follows.
+        # The dashboard's gate drops every refresh asked before this refusal (overview-refresh.test.mjs).
         self.assertEqual((Path(install.store_path).read_bytes(), sidecar.read_bytes()), (torn, hot))
 
 
@@ -358,6 +420,29 @@ class ViewProbeOrder(AlertMixin, FixtureCase):
         self.assertEqual(self.service_.view_check(), {'total': 2, 'known': 1, 'unjudged': 1})
         alert, = overview_alerts.view_check_alerts(self.service_.view_check())
         self.assertIn('2개 중 1개의 상태를 확인했습니다. 이번 재스캔에서 1개는 판정하지 못했습니다.', alert['message'])
+
+    def test_an_answer_past_the_ttl_is_not_counted_at_the_next_rescan(self):
+        names = [item[0] for item in self.targets]
+        self.check()
+        self.clock.now += VIEW_STATE_TTL_SECONDS + 1
+        self.assertEqual(self.check(), names[VIEW_PROBE_LIMIT:] + names[:VIEW_PROBE_LIMIT - 4])
+        # The four probed only at the first rescan have expired: they are neither shown nor counted.
+        self.assertEqual(set(self.service_.view_states()), set(names) - set(names[VIEW_PROBE_LIMIT - 4:VIEW_PROBE_LIMIT]))
+        self.assertEqual(self.service_.view_check(), {'total': len(names), 'known': VIEW_PROBE_LIMIT, 'unjudged': 0})
+        notice = self.codes(self.service_.overview())['view_check_partial']
+        self.assertIn(f'{len(names)}개 중 {VIEW_PROBE_LIMIT}개의 상태를 확인', notice['message'])
+
+    def test_a_read_after_answers_expire_counts_only_the_standing_ones(self):
+        names = [item[0] for item in self.targets]
+        self.check()
+        self.clock.now += VIEW_STATE_TTL_SECONDS - 10
+        self.check()
+        self.assertEqual(self.service_.view_check(), {'total': len(names), 'known': len(names), 'unjudged': 0})
+        self.assertNotIn('view_check_partial', self.codes(self.service_.overview()))
+        self.clock.now += 11  # the first rescan's answers for the four expire; the second's stand
+        view = self.service_.overview()
+        self.assertEqual(self.service_.view_check(), {'total': len(names), 'known': VIEW_PROBE_LIMIT, 'unjudged': 0})
+        self.assertIn(f'{len(names)}개 중 {VIEW_PROBE_LIMIT}개의 상태를 확인', self.codes(view)['view_check_partial']['message'])
 
     def test_targets_that_leave_the_candidates_are_dropped(self):
         self.check(self.targets[:3])

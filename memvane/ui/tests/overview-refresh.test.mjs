@@ -16,9 +16,44 @@ function slowLoads() {
     state.release.shift()();
     await new Promise(resolve => setImmediate(resolve));
   };
-  const gate = new RefreshGate(load, () => state.visible);
-  return { state, gate, finishOne };
+  const timers = fakeTimers();
+  const gate = new RefreshGate(load, () => state.visible, timers, 500);
+  return { state, gate, finishOne, timers };
 }
+
+// The debounce's timers, fired by hand.
+function fakeTimers() {
+  const pending = new Map();
+  let next = 0;
+  return {
+    set(run) { next += 1; pending.set(next, run); return next; },
+    clear(handle) { pending.delete(handle); },
+    get count() { return pending.size; },
+    fire() {
+      const runs = [...pending.values()];
+      pending.clear();
+      for (const run of runs) run();
+    },
+  };
+}
+
+// A rescan POST answered by hand, and what the gate saw of it.
+function pendingPost(gate, refusal) {
+  const seen = { applied: [], error: null };
+  let answer, refuse;
+  const post = () => new Promise((resolve, reject) => { answer = resolve; refuse = reject; });
+  const done = gate.rescan(post, value => seen.applied.push(value), error => error === refusal)
+    .catch(error => { seen.error = error; });
+  const settle = async () => { await done; await new Promise(resolve => setImmediate(resolve)); };
+  return {
+    seen,
+    answer: async value => { answer(value); await settle(); },
+    refuse: async error => { refuse(error); await settle(); },
+  };
+}
+
+const HOT = { code: 'hot_journal' };
+const RUNNING = { code: 'check_running' };
 
 test('requests during a running load coalesce into one follow-up', async () => {
   const { state, gate, finishOne } = slowLoads();
@@ -65,14 +100,14 @@ test('a follow-up queued while visible waits if the tab is hidden when its turn 
   assert.equal(state.started, 2);
 });
 
-test('refreshes asked during a rescan wait for it and run once after', async () => {
+test('refreshes asked during a rescan wait for its answer and run once after', async () => {
   const { state, gate, finishOne } = slowLoads();
-  gate.hold();
+  const rescan = pendingPost(gate, HOT);
   gate.request();
   gate.request();
   assert.equal(state.started, 0);
-  gate.release();
-  assert.equal(state.started, 1);
+  await rescan.answer('fresh');
+  assert.deepEqual([rescan.seen.applied, state.started], [['fresh'], 1]);
   await finishOne();
   assert.deepEqual([state.started, gate.busy], [1, false]);
 });
@@ -80,23 +115,63 @@ test('refreshes asked during a rescan wait for it and run once after', async () 
 test('a load in flight when a rescan starts runs no follow-up until the rescan ends', async () => {
   const { state, gate, finishOne } = slowLoads();
   gate.request();
-  gate.hold();
+  const rescan = pendingPost(gate, HOT);
   gate.request();
   await finishOne();
   assert.deepEqual([state.started, gate.busy], [1, false]);
-  gate.release();
+  await rescan.answer('fresh');
   assert.equal(state.started, 2);
   await finishOne();
 });
 
-test('a refused rescan drops the refreshes asked during it', async () => {
-  const { state, gate } = slowLoads();
-  gate.hold();
-  gate.request();
-  gate.release(true);
+test('a hot-journal refusal drops the event refreshes scheduled before it; later events load once', async () => {
+  const { state, gate, timers, finishOne } = slowLoads();
+  const rescan = pendingPost(gate, HOT);
+  gate.schedule();  // events_updated during the POST, its debounce not yet run out
+  await rescan.refuse(HOT);
+  assert.deepEqual([rescan.seen.error, timers.count], [HOT, 0]);
+  timers.fire();
   assert.deepEqual([state.started, gate.busy], [0, false]);
-  gate.request();  // a later event loads as usual
+  gate.schedule();  // an event after the refusal
+  timers.fire();
   assert.equal(state.started, 1);
+  await finishOne();
+});
+
+test('a hot-journal refusal drops the refresh queued and the one a hidden tab put off', async () => {
+  const { state, gate, timers } = slowLoads();
+  state.visible = false;
+  gate.request();  // put off while hidden
+  const rescan = pendingPost(gate, HOT);
+  gate.schedule();
+  timers.fire();  // the debounce ran out during the POST: queued behind the hold
+  await rescan.refuse(HOT);
+  state.visible = true;
+  gate.visible();
+  timers.fire();
+  assert.deepEqual([state.started, gate.busy], [0, false]);
+});
+
+test('a refusal because another rescan runs keeps the scheduled refresh', async () => {
+  const { state, gate, timers, finishOne } = slowLoads();
+  const rescan = pendingPost(gate, HOT);
+  gate.schedule();
+  await rescan.refuse(RUNNING);
+  assert.deepEqual([rescan.seen.error, timers.count], [RUNNING, 1]);
+  timers.fire();
+  assert.equal(state.started, 1);
+  await finishOne();
+});
+
+test('events within the debounce collapse into one load', async () => {
+  const { state, gate, timers, finishOne } = slowLoads();
+  gate.schedule();
+  gate.schedule();
+  gate.schedule();
+  assert.equal(timers.count, 1);
+  timers.fire();
+  assert.equal(state.started, 1);
+  await finishOne();
 });
 
 test('a failed load leaves the gate usable', async () => {
