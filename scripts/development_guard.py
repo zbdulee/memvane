@@ -55,6 +55,14 @@ MONITOR_REASONS=('monitor_unavailable','process_monitor_unavailable')
 # Stopping an owned tree: signals, then waiting until it is gone.
 CLEANUP_SECONDS=30
 CLEANUP_POLLS=100
+# A refused or stopped run exits 75 (EX_TEMPFAIL): the slot, pressure or a stop
+# request may differ next time. A run stopped by its own time limit exits 124,
+# as coreutils timeout does: retrying with the same limit stops the same way.
+EXIT_STOPPED=75
+EXIT_TIME_LIMIT=124
+
+
+def stop_code(reason):return EXIT_TIME_LIMIT if reason=='wall_time_budget' else EXIT_STOPPED
 
 class GuardError(Exception):pass
 
@@ -809,7 +817,8 @@ def run_job(args,root):
                 raise GuardError('previous_job_unsettled_review_checkpoint')
         run=private_dir(root/'runs'/uuid.uuid4().hex)
         state={'status':'preflight','completed':False,'settled':False,'kind':args.kind,
-               'resourceLimits':policy.resource_limits,'run':str(run)}
+               'resourceLimits':policy.resource_limits,'run':str(run),
+               'record':str(run/'checkpoint.json'),'maxSeconds':args.max_seconds}
         if lease.slot is not None:state['slot']=lease.slot
         if args.kind=='model-test':state['proofNonce']=secrets.token_hex(24)
         if calibration is not None:state['calibrationRunId']=calibration['runId']
@@ -817,6 +826,7 @@ def run_job(args,root):
         asleep_from=sleep_clocks()
         def finish(**fields):
             state.update(fields)
+            state['elapsedSeconds']=round(time.monotonic()-began,2)
             slept=slept_seconds(asleep_from)
             if slept is not None:state['sleptSeconds']=slept
             save()
@@ -939,7 +949,7 @@ def run_job(args,root):
                             # Three in a row, or five of the last ten samples.
                             str(exc) if failures>=MONITOR_FAILURE_LIMIT or sum(recent)>=5 else None)
                     if reason:
-                        finish(status='stopped',reason=reason,settled=cleanup(tree,child));return 75
+                        finish(status='stopped',reason=reason,settled=cleanup(tree,child));return stop_code(reason)
                     pause_monitor()
                     continue
                 observe_log(run,sample,owned,elapsed,slept_seconds(asleep_from))
@@ -948,7 +958,7 @@ def run_job(args,root):
                 elif broker_fault:reason=broker_fault
                 elif elapsed>=args.max_seconds:reason='wall_time_budget'
                 if reason:
-                    finish(status='stopped',reason=reason,settled=cleanup(tree,child));return 75
+                    finish(status='stopped',reason=reason,settled=cleanup(tree,child));return stop_code(reason)
                 code=child.poll()
                 if code is not None and not owned:
                     if slot_broker is not None:
@@ -956,9 +966,9 @@ def run_job(args,root):
                             slot_broker.wait_fault(0.05)
                         broker_fault=slot_broker.fault() or ('slot_holder_lost' if slot_broker.active_count()>0 else None)
                         if broker_fault:
-                            finish(status='stopped',reason=broker_fault,settled=cleanup(tree,child));return 75
+                            finish(status='stopped',reason=broker_fault,settled=cleanup(tree,child));return EXIT_STOPPED
                     if not tree.established:
-                        finish(status='stopped',reason='root_identity_unconfirmed',settled=False);return 75
+                        finish(status='stopped',reason='root_identity_unconfirmed',settled=False);return EXIT_STOPPED
                     finish(status='passed' if code==0 else 'failed',exitCode=code,
                            completed=code==0,settled=True);return code
                 pause_monitor()
@@ -968,7 +978,7 @@ def run_job(args,root):
                 try:settled=cleanup(tree,child)
                 except Exception:settled=False
             finish(status='stopped',reason=str(exc) if isinstance(exc,GuardError) else type(exc).__name__,settled=settled)
-            return 75
+            return stop_code(state['reason'])
         finally:
             PROBE_DEADLINE=None
             if slot_broker is not None:
@@ -980,8 +990,10 @@ def run_job(args,root):
             if original_calibration is None:os.environ.pop('QMD_CALIBRATION_ENVELOPE',None)
             else:os.environ['QMD_CALIBRATION_ENVELOPE']=original_calibration
             for sig,handler in previous.items():signal.signal(sig,handler)
-            print(json.dumps({key:value for key,value in state.items() if key!='proofNonce'},
-                             sort_keys=True),flush=True)
+            # The final record starts its own line even when the child left a
+            # partial line on the shared stdout: callers read the last line.
+            print('\n'+json.dumps({key:value for key,value in state.items() if key!='proofNonce'},
+                                   sort_keys=True),flush=True)
 
 
 def main():
@@ -1021,7 +1033,7 @@ def main():
         return run_job(args,root)
     except (GuardError,OSError,ValueError,KeyError) as exc:
         print(json.dumps({'status':'refused','completed':False,'reason':str(exc) if isinstance(exc,GuardError) else type(exc).__name__}),flush=True)
-        return 75
+        return EXIT_STOPPED
 
 
 if __name__=='__main__':raise SystemExit(main())

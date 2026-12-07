@@ -125,6 +125,26 @@ them. Older checkouts take `heavy.lock` exclusively as well, so they exclude and
 are excluded by shared tests. A request that finds no free lease exits 75 with
 `development_job_busy`; there is no queue, so callers wait and retry.
 
+### Exit signals
+
+The guard ends every request with one JSON record on its own line as the last
+line of stdout; a run that launched a child prints a newline first, so the record
+stays on its own line after any partial child output.
+
+| Outcome | Exit | Last stdout line |
+|---|---|---|
+| Refused before a run record exists (busy lease, hold, invalid request, unsettled previous job) | 75 | `{"status":"refused","completed":false,"reason":...}` |
+| Stopped by `--max-seconds` (`wall_time_budget`) | 124 | `{"status":"stopped","completed":false,"reason":"wall_time_budget",...}` |
+| Stopped for any other reason (stop signal, resource or process limit, monitor or slot-broker fault, lost root identity, guard error) | 75 | `{"status":"stopped","completed":false,"reason":...}` |
+| Child finished | child's code | `{"status":"passed","exitCode":0,...}` or `{"status":"failed","exitCode":...}` |
+
+A stopped record also carries `settled`, `elapsedSeconds`, `maxSeconds` and
+`record`, the run's own `checkpoint.json`. Exit 75 means a later attempt can
+behave differently; exit 124 means the same command under the same limit stops
+the same way, so split the work or raise the limit instead of retrying. A child
+may itself exit 75 or 124, so callers that need certainty read the `status` of
+the last line.
+
 Each run keeps its own `runs/ID` directory, checkpoint, samples, temporary
 runtime root and process tree. Exclusive runs record `active.json`; a shared test
 records `active-test-slot-N.json` for its slot. A shared test refuses an
