@@ -85,7 +85,9 @@ files (zero tier Python modules) serially (`MEMVANE_TEST_CONCURRENCY=1` and
 `MEMVANE_MODULE_CONCURRENCY=1`, forced).
 `node scripts/test_part.mjs --plan` prints the recorded seconds of each part;
 a structure test keeps every part at 1,200 seconds or less. Focused checks
-keep the wrapper's 900-second default; run the sync and registry runners in
+keep the wrapper's 900-second default; a domain whose serial run exceeds 900
+seconds (such as `memvane/learning`) uses `npm run test:focused:long`, the
+same command with `--max-seconds 1800`. Run the sync and registry runners in
 separate focused runs. Large-scale synthetic fill tests
 (`tests/e2e/sync-profile-scale.test.mjs`, 3,751 cards x 7 chunks) stay skipped
 during ordinary `npm test` runs and execute explicitly via `npm run test:scale`
