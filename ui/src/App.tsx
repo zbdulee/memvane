@@ -21,6 +21,7 @@ import {
   upgradeServer,
 } from './api/client';
 import {SseCoordinator, type SseStatus} from './api/sse';
+import {RefreshGate} from './overviewRefresh';
 import type {
   OverviewResponse,
   SessionMeta,
@@ -125,9 +126,24 @@ function useOverview(enabled: boolean) {
     }
   }, []);
 
+  // One GET in flight per tab; stream events during it collapse into one follow-up, and a hidden
+  // tab waits until it is shown again.
+  const gate = useRef<RefreshGate | null>(null);
+  if (gate.current === null) {
+    gate.current = new RefreshGate(() => (enabledRef.current ? loadOverview(getOverview) : Promise.resolve()));
+  }
+
   const refresh = useCallback(() => {
-    if (enabledRef.current) void loadOverview(getOverview);
-  }, [loadOverview]);
+    if (enabledRef.current) gate.current?.request(document.visibilityState === 'visible');
+  }, []);
+
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') gate.current?.visible();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, []);
 
   useEffect(() => {
     if (enabled) refresh();

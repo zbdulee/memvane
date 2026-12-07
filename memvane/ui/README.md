@@ -107,11 +107,13 @@ SSH·headless 환경에서는 브라우저 재기동 요청에 `ui_upgrade_manua
 
 ## Overview 경고
 
-Overview 요청은 기다리지 않는다. 필요한 확인은 `background.py`가 백그라운드 스레드에서 한 번에 하나씩, 정해진 간격(`types.py`)보다 자주 하지 않으며, 끝나면 `overview_updated` SSE를 낸다.
+Overview 요청은 기다리지 않는다. 필요한 확인은 `background.py`가 백그라운드 스레드에서 한 번에 하나씩, 정해진 간격(`types.py`)보다 자주 하지 않으며, 끝나면 `overview_updated` SSE를 낸다. 아직 끝나지 않은 확인(갱신되지 않은 스냅샷, 준비 중인 view, 상한에 걸려 남은 worktree)은 다음 회차를 스스로 남기고, 서버 tick이 대시보드 SSE 연결이 있는 동안에만 그 회차를 시작한다. 서버가 멈출 때는 새 회차와 알림을 막고 진행 중인 회차를 최대 5초 기다린다.
 
-- **등록 정보**: 레지스트리가 `absent`·`busy`·`recovery_required`면 경고한다. 스냅샷이 `stale`이기만 하면 경고하지 않고 기본 예산(행 32개·백필 32개·2초)의 `registry.api.reconcile`을 60초에 한 번 이하로 돌린다. 그 재스캔이 `ok`가 아니거나 예외로 끝났거나, 성공한 재스캔이 20번 연달아 스냅샷을 갱신하지 못하면(`registry_scan_stalled`) 스냅샷이 `stale`인 동안 `registry_rescan_failed`를 띄운다. 수동 `상태 재스캔`은 요청 안에서 재스캔한다.
-- **준비 중인 연결 worktree**: 지난 24시간에 `view_preparing` recall이 있었던 설치의 `ready` 연결 worktree(최대 16개)를 30초에 한 번 이하로 확인한다. 확인은 recall이 검색 전에 하는 읽기와 같다. linked route를 증명하고, `journal.api.resolve_endpoint`(공유 reader lifetime, journal 복구 없음)로 main checkout의 reader를 얻고, `journal.api.pin_schema3(..., pin_view=False)`로 그 worktree view의 head만 확인한다. 등록 행이나 게시 head가 없으면 준비 중이다. sync wake·쓰기를 하지 않지만 체크아웃 캡처가 git을 실행하므로 요청 경로에서는 부르지 않는다. 준비 중인 worktree마다 경로를 적은 `view_preparing` 안내(`target` 범위)를 띄우고 그 노드의 `viewState`를 `view_preparing`으로 바꾼다. view가 게시되면 다음 확인에서 사라진다.
-- **자원 미룸**: `laya_vector_*_resource_deferred` 메모는 설치마다 `laya_vector_resource_deferred` 한 줄로 모아 "머신 부하가 높아 recall N회가 벡터 대신 키워드 검색만 사용했습니다."라고 적는다. 기본은 안내(`info`)이고 최근 1시간에 10회 이상이면 경고(`warn`)다. 그 밖의 `laya_vector_*` 코드는 코드별 경고로 남고 메시지는 24시간 횟수다.
+프런트는 탭마다 Overview GET을 하나만 보낸다. 요청 중에 온 SSE·focus 갱신은 끝난 뒤 한 번으로 합치고, 숨은 탭은 다시 보일 때 한 번만 받는다.
+
+- **등록 정보**: 레지스트리가 `absent`·`busy`·`recovery_required`면 경고한다. 설치된 플러그인 사본에서 `--read-only` 없이 실행한 서버는 스냅샷이 `stale`이기만 하면 경고하지 않고 기본 예산(행 32개·백필 32개·2초)의 `registry.api.reconcile`을 60초에 한 번 이하로 돌린다. 재스캔이 `ok`가 아니거나 예외로 끝났거나, 스레드를 시작하지 못했거나, 재스캔 뒤 스냅샷을 읽지 못했거나, 성공한 재스캔이 3번 연달아 스캔 표지를 옮기지 못하면(`registry_scan_stalled`) 스냅샷이 `stale`인 동안 그 이유를 담은 `registry_rescan_failed`를 띄운다. read-only 모드와 설치 캐시 밖 실행에서는 자동 재스캔을 하지 않고(`snapshot.autoRescan: false`) `stale`을 "오래됨"으로 안내한다. 수동 `상태 재스캔`은 사용자의 명시적 요청이므로 어느 모드에서나 요청 안에서 같은 잠금 아래 재스캔하며, 서버가 스스로 재스캔하는 동안과 `busy`·`recovery_required`에서는 헤더 버튼을 숨긴다.
+- **준비 중인 연결 worktree**: 지난 24시간에 `view_preparing` recall이 있었던 설치의 `ready` 연결 worktree를 30초에 한 번 이하로 확인한다. 한 회차는 최대 16개, 전체 10초, worktree마다 2초 deadline 안에서 지난 결과가 준비 중인 worktree를 먼저, 나머지는 지난 회차가 멈춘 다음부터 돌아가며 확인한다. 결과는 다시 확인되거나 후보에서 빠지거나 10분이 지나면 바뀐다. 확인은 recall이 검색 전에 하는 읽기와 같다. linked route를 증명하고, `journal.api.resolve_endpoint`(공유 reader lifetime, journal 복구 없음)로 main checkout의 reader를 얻고, `journal.api.pin_schema3(..., pin_view=False)`로 그 worktree view의 head만 확인한다. 등록 행이나 게시 head가 없으면 준비 중이다. route의 store 읽기는 hot rollback journal을 되돌리므로 main store 옆에 `-journal`이 있으면 판정하지 않고 owner의 다음 회차에 맡긴다. sync wake를 내지 않으며, 체크아웃 캡처가 git을 실행하므로 요청 경로에서는 부르지 않는다. 준비 중인 worktree마다 경로를 적은 `view_preparing` 안내(`target` 범위)를 띄우고 그 노드의 `viewState`를 `view_preparing`으로 바꾼다. view가 게시되면 다음 확인에서 사라진다.
+- **자원 미룸**: `laya_vector_*_resource_deferred` 메모는 설치마다 `laya_vector_resource_deferred` 한 줄로 모아 "머신 부하가 높아 recall N회가 벡터 대신 키워드 검색만 사용했습니다."라고 적는다. 24시간과 1시간 모두 prompt(`recall`)·편집(`recall.edit`) 행을 세며, 한 행은 이유와 메모에 미룸이 몇 개 있어도 한 번이다. 기본은 안내(`info`)이고 최근 1시간에 10회 이상이면 경고(`warn`)다. 배너는 이 안내와 `view_preparing`을 설치·worktree마다 따로 한 줄씩 보여 횟수와 경로가 펼치지 않아도 보인다. 그 밖의 `laya_vector_*` 코드는 코드별 경고로 남고 메시지는 24시간 횟수다.
 
 ## 명령
 

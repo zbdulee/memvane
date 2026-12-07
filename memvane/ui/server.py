@@ -79,9 +79,7 @@ class UiApp:
         self._upgrade_successor = None
         self.upgrade_activation = None
         self._lock = threading.Lock()
-        self.overview_service = background.OverviewService(
-            home, host_root=self.bundle_root, clock=clock, spawn=spawn, probe=view_probe,
-            notify=lambda: self.hub.broadcast('overview_updated', {'ts': now_iso()}))
+        self.overview_service = background.for_app(self, clock=clock, spawn=spawn, probe=view_probe)
 
     # -- identity and state
 
@@ -127,9 +125,6 @@ class UiApp:
             self.watched[install_id] = str(state_root)
             while len(self.watched) > WATCH_LIMIT:
                 self.watched.pop(next(iter(self.watched)))
-
-    def overview(self, *, reconcile=False):
-        return self.overview_service.overview(reconcile=reconcile, observe=self.observe)
 
     def watched_files(self):
         with self._lock:
@@ -187,6 +182,7 @@ class UiApp:
     # -- stopping and the background tick
 
     def request_stop(self, reason, reply=None):
+        self.overview_service.close()
         lifecycle.stop_app(self, reason, reply)
 
     def tick(self, now):
@@ -200,6 +196,8 @@ class UiApp:
             self.hub.broadcast('runtime_updated', {'ts': now_iso()})
         if self._check_bundle(now, prefs):
             return True
+        if self.hub.active_clients:
+            self.overview_service.tick()
         if lifecycle.idle_due(active_clients=self.hub.active_clients,
                               grace_active=self.hub.grace_active(prefs['reconnectGraceSeconds']),
                               idle_seconds=now - self.last_activity,
@@ -470,7 +468,7 @@ class Handler(BaseHTTPRequestHandler):
                                 'startedAt': app.started_at, 'tabs': list(TABS)})
 
     def _overview(self, query, reconcile=False):
-        return self._json(200, self.app.overview(reconcile=reconcile))
+        return self._json(200, self.app.overview_service.overview(reconcile=reconcile, observe=self.app.observe))
 
     def _reconcile(self, query):
         return self._overview(query, reconcile=True)
@@ -785,6 +783,7 @@ def serve(*, port=0, read_only=False, home=None, spawned=False, announce=None):
         httpd.serve_forever(poll_interval=0.5)
     finally:
         app.request_stop(app.stop_reason or 'user_stop')
+        app.overview_service.join()
         httpd.server_close()
         lifecycle.clear_server(home, app.nonce)
     return app.stop_reason

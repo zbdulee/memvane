@@ -253,6 +253,8 @@ export interface SnapshotMeta {
   truncated: boolean;
   maxRows: number;
   lastReconcileAt: IsoTime | null;
+  /** The server rescans a stale registry by itself; false in read-only mode or outside the installed plugin. */
+  autoRescan: boolean;
 }
 
 export interface OverviewResponse {

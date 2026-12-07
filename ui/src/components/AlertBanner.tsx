@@ -7,7 +7,12 @@ import {Badge, type Tone} from './Badge';
 const TONE: Record<AlertSeverity, Tone> = {info: 'blue', warn: 'amber', error: 'red'};
 const SEVERITY_RANK: Record<AlertSeverity, number> = {info: 0, warn: 1, error: 2};
 
-/** A stale snapshot has no note: the server rescans it in the background and alerts only when that fails. */
+/**
+ * A stale snapshot has no note while the server rescans it in the background (it alerts only when
+ * that fails); a server that may not write leaves the rescan to the button.
+ */
+const STALE_NOTE = {tone: 'amber' as Tone, text: '등록 정보가 오래되었습니다. 상태 재스캔으로 갱신할 수 있습니다.'};
+
 const SNAPSHOT_NOTE: Partial<Record<SnapshotMeta['state'], {tone: Tone; text: string}>> = {
   absent: {tone: 'amber', text: '등록 정보가 없습니다. 온보딩된 프로젝트가 아직 없을 수 있습니다.'},
   busy: {tone: 'amber', text: '다른 작업이 등록 정보를 갱신하는 중입니다. 잠시 뒤 다시 읽습니다.'},
@@ -15,6 +20,12 @@ const SNAPSHOT_NOTE: Partial<Record<SnapshotMeta['state'], {tone: Tone; text: st
 };
 
 /** Alert codes the snapshot note already explains, keyed by the snapshot state that covers them. */
+function snapshotNoteFor(snapshot: SnapshotMeta | null): {tone: Tone; text: string} | undefined {
+  if (snapshot === null) return undefined;
+  if (snapshot.state === 'stale') return snapshot.autoRescan ? undefined : STALE_NOTE;
+  return SNAPSHOT_NOTE[snapshot.state];
+}
+
 const COVERED_BY_SNAPSHOT: Partial<Record<SnapshotMeta['state'], string>> = {
   absent: 'registry_absent',
   busy: 'registry_busy',
@@ -52,17 +63,24 @@ export function describeAlertCode(code: string): string | null {
 }
 
 interface AlertGroup {
+  key: string;
   code: string;
   severity: AlertSeverity;
   items: AlertBannerItem[];
 }
 
+/** Server-worded notices stay one row per scope, each with its own path, count and severity. */
+function groupKey(alert: AlertBannerItem): string {
+  return SERVER_WORDED.has(alert.code) ? `${alert.code}@${scopeText(alert)}` : alert.code;
+}
+
 function groupAlerts(alerts: readonly AlertBannerItem[]): AlertGroup[] {
   const groups = new Map<string, AlertGroup>();
   for (const alert of alerts) {
-    const group = groups.get(alert.code);
+    const key = groupKey(alert);
+    const group = groups.get(key);
     if (group === undefined) {
-      groups.set(alert.code, {code: alert.code, severity: alert.severity, items: [alert]});
+      groups.set(key, {key, code: alert.code, severity: alert.severity, items: [alert]});
     } else {
       group.items.push(alert);
       if (SEVERITY_RANK[alert.severity] > SEVERITY_RANK[group.severity]) group.severity = alert.severity;
@@ -97,6 +115,8 @@ interface GroupWords {
   detail: string | null;
   /** The raw code beside a shared description; server-worded notices leave it to the badge title. */
   rawCode: string | null;
+  /** The install or checkout a server-worded notice belongs to. */
+  scope: string | null;
 }
 
 function groupWords(group: AlertGroup, first: AlertBannerItem): GroupWords {
@@ -105,11 +125,12 @@ function groupWords(group: AlertGroup, first: AlertBannerItem): GroupWords {
   if (SERVER_WORDED.has(group.code)) {
     // One server-worded notice reads as is; a group of them leads with the shared description.
     const text = group.items.length > 1 ? description ?? message : message;
-    return {label: SEVERITY_LABEL[group.severity], text, detail: null, rawCode: null};
+    const scope = first.scope.kind === 'global' ? null : safeText(scopeText(first));
+    return {label: SEVERITY_LABEL[group.severity], text, detail: null, rawCode: null, scope};
   }
-  if (description === null) return {label: safeText(group.code), text: message, detail: null, rawCode: null};
+  if (description === null) return {label: safeText(group.code), text: message, detail: null, rawCode: null, scope: null};
   const detail = group.items.length === 1 && first.message !== group.code ? message : null;
-  return {label: SEVERITY_LABEL[group.severity], text: description, detail, rawCode: safeText(group.code)};
+  return {label: SEVERITY_LABEL[group.severity], text: description, detail, rawCode: safeText(group.code), scope: null};
 }
 
 function GroupRow({group, open, onToggle}: {group: AlertGroup; open: boolean; onToggle: () => void}) {
@@ -121,6 +142,7 @@ function GroupRow({group, open, onToggle}: {group: AlertGroup; open: boolean; on
     <div class="alert-group">
       <div class="alert-row">
         <Badge tone={TONE[group.severity]} title={safeText(group.code)}>{words.label}</Badge>
+        {words.scope !== null ? <span class="mono muted" title="범위">{words.scope}</span> : null}
         <span>{words.text}</span>
         {words.detail !== null ? <span class="muted">{words.detail}</span> : null}
         {words.rawCode !== null ? <span class="alert-code mono" title="원시 코드">{words.rawCode}</span> : null}
@@ -178,17 +200,17 @@ interface Props {
 
 export function AlertBanner({alerts, snapshot, sse, onReconcile, reconciling = false}: Props) {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
-  const snapshotNote = snapshot === null ? undefined : SNAPSHOT_NOTE[snapshot.state];
+  const snapshotNote = snapshotNoteFor(snapshot);
   const covered = snapshot === null ? undefined : COVERED_BY_SNAPSHOT[snapshot.state];
   const visible = covered === undefined ? alerts : alerts.filter(alert => alert.code !== covered);
   const groups = groupAlerts(visible);
   const draining = sse === 'draining';
   if (groups.length === 0 && snapshotNote === undefined && !draining && snapshot?.truncated !== true) return null;
   const worst = bannerTone(visible, snapshot, draining, snapshotNote !== undefined);
-  const toggle = (code: string) => {
+  const toggle = (key: string) => {
     const next = new Set(open);
-    if (next.has(code)) next.delete(code);
-    else next.add(code);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
     setOpen(next);
   };
   const rescan = onReconcile === undefined ? null : <RescanButton onReconcile={onReconcile} reconciling={reconciling} />;
@@ -203,7 +225,7 @@ export function AlertBanner({alerts, snapshot, sse, onReconcile, reconciling = f
           <div class="alert-row">
             <Badge tone={snapshotNote.tone} title={snapshot?.state ?? ''}>등록 정보</Badge>
             <span>{snapshotNote.text}</span>
-            {snapshot?.state === 'absent' ? rescan : null}
+            {snapshot?.state === 'absent' || snapshot?.state === 'stale' ? rescan : null}
           </div>
         )
         : null}
@@ -211,7 +233,7 @@ export function AlertBanner({alerts, snapshot, sse, onReconcile, reconciling = f
         ? <div class="alert-row"><Badge tone="amber" title="truncated">잘림</Badge><span>체크아웃이 {snapshot.maxRows}행 상한에서 잘렸습니다.</span></div>
         : null}
       {groups.map(group => (
-        <GroupRow key={group.code} group={group} open={open.has(group.code)} onToggle={() => toggle(group.code)} />
+        <GroupRow key={group.key} group={group} open={open.has(group.key)} onToggle={() => toggle(group.key)} />
       ))}
       {rescanFailed && rescan !== null ? <div class="alert-row">{rescan}</div> : null}
     </section>

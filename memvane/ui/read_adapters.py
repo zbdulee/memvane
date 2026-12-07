@@ -19,8 +19,8 @@ import re
 import stat
 import time
 
-from memvane.ui.overview_alerts import (install_alerts, registry_alerts, resource_deferred, view_preparing_row,
-                                        worktree_views)
+from memvane.ui.overview_alerts import (deferred_recalls, install_alerts, registry_alerts, row_codes,
+                                        view_preparing_row, worktree_views)
 from memvane.ui.types import (BANNER_CODES, BANNER_PREFIXES, CARD_SCAN_LIMIT, HEAD_LIMIT, INSTALL_ID,
                               MAX_HOURS, MAX_RECALLS, RESOURCE_DEFERRED_BURST_SECONDS, parse_target_id, target_id,
                               worktree_hash)
@@ -310,15 +310,10 @@ def _raw_events(state_root):
     return raw if isinstance(raw, list) else None
 
 
-def _row_codes(row):
-    notes = row.get('notes') if isinstance(row.get('notes'), list) else ()
-    return [code for code in (row.get('reason'), *notes) if isinstance(code, str)]
-
-
 def _warnings(rows):
     found = {}
     for row in rows:
-        for code in _row_codes(row):
+        for code in row_codes(row):
             if code in BANNER_CODES or code.startswith(BANNER_PREFIXES):
                 found[code] = found.get(code, 0) + 1
     return found
@@ -406,7 +401,8 @@ def install_digest(state_root, *, now=None, project_root=None):
     raw = _raw_events(state_root)
     digest = {'events': 'ok' if raw is not None else 'unreadable', 'recalls24h': 0, 'p50Ms': None,
               'p95Ms': None, 'slo': 'no-data', 'sloExceeded': [], 'errors24h': 0, 'lastPublishAt': None, 'warnings': {},
-              'hosts': [], 'lastErrorAt': None, '_errors': [], 'resourceDeferredRecent': 0, 'viewPreparing24h': 0}
+              'hosts': [], 'lastErrorAt': None, '_errors': [], 'resourceDeferred24h': 0, 'resourceDeferredRecent': 0,
+              'viewPreparing24h': 0}
     code = 'wiki_store_capacity_near'
     held = pending_cards(project_root) if project_root is not None else None
     if held and held.get('capacityHeld'):
@@ -438,8 +434,9 @@ def install_digest(state_root, *, now=None, project_root=None):
         lastPublishAt=max((ts for ts in published if isinstance(ts, str)), default=None),
         lastErrorAt=errors[0].get('ts') if errors else None,
         _errors=errors[:50],
-        resourceDeferredRecent=sum(1 for row in recent if any(map(resource_deferred, _row_codes(row)))),
-        viewPreparing24h=sum(1 for row in rows if view_preparing_row(row, _row_codes(row))),
+        resourceDeferred24h=deferred_recalls(rows),
+        resourceDeferredRecent=deferred_recalls(recent),
+        viewPreparing24h=sum(1 for row in rows if view_preparing_row(row)),
     )
     return digest
 
@@ -579,7 +576,7 @@ def _node_view(row, *, digest=None, pending=0, parent_id=None, failure=None, pro
     return node
 
 
-def _snapshot_meta(snapshot, rescanned_at=None):
+def _snapshot_meta(snapshot, rescanned_at=None, auto_rescan=False):
     status = snapshot.get('status')
     if status == 'ok':
         state = 'stale' if snapshot.get('stale') else 'complete'
@@ -590,6 +587,7 @@ def _snapshot_meta(snapshot, rescanned_at=None):
         'truncated': bool(snapshot.get('truncated', False)),
         'maxRows': int(snapshot.get('maxRows', 8192)),
         'lastReconcileAt': snapshot.get('lastReconcileAt') or rescanned_at,
+        'autoRescan': bool(auto_rescan),
     }
 
 
@@ -621,17 +619,18 @@ def _target_row(row, home=None):
 
 
 def overview(*, home=None, reconcile=False, now=None, max_installs=64, observe=None, view_states=None,
-             probe=None, rescan_failure=None, rescanned_at=None):
+             probe=None, rescan_failure=None, rescanned_at=None, auto_rescan=False):
     """OverviewResponse DTO matching ``ui/src/api/types.ts``.
 
     ``view_states`` (targetId: ``'preparing'``/``'ready'``) is the server's last
     linked-worktree view probe; ``probe`` receives this request's probe
-    candidates, ``(targetId, installId, targetRoot)`` of the active linked
-    worktrees of installs with a ``view_preparing`` recall in the last 24 h.
-    Only a candidate the last probe found preparing shows as
-    ``view_preparing``. ``rescan_failure`` is the reason the last automatic
-    registry rescan failed (an alert while the snapshot stays stale) and
-    ``rescanned_at`` when it last finished.
+    candidates, ``(targetId, installId, targetRoot, storePath)`` of the active
+    linked worktrees of installs with a ``view_preparing`` recall in the last
+    24 h. Only a candidate the last probe found preparing shows as
+    ``view_preparing``. ``rescan_failure`` is the reason the last registry
+    rescan failed (an alert while the snapshot stays stale), ``rescanned_at``
+    when it last finished and ``auto_rescan`` whether the server rescans a
+    stale snapshot by itself (``snapshot.autoRescan``).
     """
     snapshot = _registry(home, reconcile=reconcile)
     cleanup_status, cleanup_entries = _cleanup_snapshot(home)
@@ -657,6 +656,7 @@ def overview(*, home=None, reconcile=False, now=None, max_installs=64, observe=N
                 if observe is not None:
                     observe(group['installId'], state_root)
                 digest = install_digest(state_root, now=now, project_root=main['displayPath'])
+                digest['_storePath'] = decision.get('storePath')
                 pending_info = pending_cards(main['displayPath'])
                 pending = pending_info['pending'] if isinstance(pending_info, dict) else 0
                 alerts.extend(install_alerts(group['installId'], digest))
@@ -694,7 +694,7 @@ def overview(*, home=None, reconcile=False, now=None, max_installs=64, observe=N
         probe(candidates)
     return {
         'generatedAt': _now(now).isoformat(timespec='seconds'),
-        'snapshot': _snapshot_meta(snapshot, rescanned_at),
+        'snapshot': _snapshot_meta(snapshot, rescanned_at, auto_rescan),
         'projects': projects,
         'installs': installs,
         'alerts': alerts,

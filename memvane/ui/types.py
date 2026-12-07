@@ -111,30 +111,42 @@ BANNER_PREFIXES = ('laya_vector_',)
 # A ``laya_vector_*_resource_deferred`` note: the resource admission put the
 # query embedding off, so that recall used keyword search only. That is the
 # admission working as designed, so it is information; it becomes a warning
-# only when it repeats ``RESOURCE_DEFERRED_BURST`` times within the last
-# ``RESOURCE_DEFERRED_BURST_SECONDS``: ten recalls an hour means sustained
-# load is degrading the recalls of active work, not a passing spike.
+# only when ``RESOURCE_DEFERRED_BURST`` recalls (prompt or edit recall rows,
+# each counted once) had it within the last ``RESOURCE_DEFERRED_BURST_SECONDS``:
+# ten recalls an hour means sustained load is degrading the recalls of active
+# work, not a passing spike.
 RESOURCE_DEFERRED_SUFFIX = '_resource_deferred'
 RESOURCE_DEFERRED_BURST = 10
 RESOURCE_DEFERRED_BURST_SECONDS = 60 * 60
 
-# Automatic registry rescan when the snapshot is stale: one bounded
-# ``registry.api.reconcile`` pass (its default row, backfill and time budget)
-# at a time, at most once per ``REGISTRY_RESCAN_MIN_SECONDS``. A pass pages
-# 32 state-base entries, so a 512-entry base completes in 16 passes; after
-# ``REGISTRY_RESCAN_STALL_PASSES`` successful passes that leave the snapshot
-# stale the rescan reports ``registry_scan_stalled``.
+# Automatic registry rescan of a stale snapshot, only where the server may
+# write (an installed plugin copy, not ``--read-only``): one bounded
+# ``registry.api.reconcile`` pass at a time, started at most once per
+# ``REGISTRY_RESCAN_MIN_SECONDS`` and repeated by the server tick while a
+# dashboard stream is open and the snapshot stays stale. A pass that leaves
+# the registry's scan marks (cursor, completion) unchanged made no progress;
+# ``REGISTRY_RESCAN_STALL_PASSES`` such passes in a row report
+# ``registry_scan_stalled`` (a base the scan never pages through).
 REGISTRY_RESCAN_MIN_SECONDS = 60
-REGISTRY_RESCAN_STALL_PASSES = 20
+REGISTRY_RESCAN_STALL_PASSES = 3
 
 # Linked worktree view probe: installs with a ``view_preparing`` recall in the
 # last 24 h have their active linked worktrees checked through the journal's
-# reader (no wake, no write), at most ``VIEW_PROBE_LIMIT`` per pass, each
-# within ``VIEW_PROBE_SECONDS``, one pass at a time, at most once per
-# ``VIEW_PROBE_MIN_SECONDS``.
+# reader (no wake; skipped while the store has a rollback journal), at most
+# ``VIEW_PROBE_LIMIT`` per pass in rotation with preparing views first. A pass
+# starts no new check after ``VIEW_PROBE_PASS_SECONDS`` and gives each check
+# at most ``VIEW_PROBE_SECONDS`` of its remaining budget (the deadline the
+# journal reads take; reads without a deadline argument keep their own
+# bounds). One pass at a time, started at most once per
+# ``VIEW_PROBE_MIN_SECONDS``; a result not refreshed for
+# ``VIEW_STATE_TTL_SECONDS`` is dropped.
 VIEW_PROBE_LIMIT = 16
 VIEW_PROBE_SECONDS = 2.0
+VIEW_PROBE_PASS_SECONDS = 10.0
 VIEW_PROBE_MIN_SECONDS = 30
+VIEW_STATE_TTL_SECONDS = 600
+# Seconds a stopping server waits for a running background pass.
+BACKGROUND_JOIN_SECONDS = 5.0
 
 
 def worktree_hash(target_root):
