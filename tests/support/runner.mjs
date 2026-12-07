@@ -1195,9 +1195,23 @@ export async function runModule(file, {
   }
 }
 
+/**
+ * A predicate for the modules of `domain` that MEMVANE_TEST_MODULES selects: a
+ * JSON file `{ "<domain>": [module, ...] }` (scripts/affected_tests.mjs). Without
+ * the variable, or without an entry for `domain`, every module runs.
+ */
+export function moduleFilter(domain, value = process.env.MEMVANE_TEST_MODULES) {
+  if (!value) return () => true;
+  const selection = JSON.parse(readFileSync(value, 'utf8'));
+  if (!Object.hasOwn(selection, domain)) return () => true;
+  const modules = new Set(selection[domain]);
+  return (module) => modules.has(module.split('\\').join('/'));
+}
+
 export function runDomain({ domain, tiers = ['unit', 'integration'], root = ROOT }) {
   const durations = recordedDurations();
   const inPart = partFilter(process.env.MEMVANE_TEST_PART, durations, root);
+  const inSelection = moduleFilter(domain);
   const concurrency = moduleConcurrency();
   const socketPath = activeSlotSocket();
   const weight = (file) => (typeof durations[file] === 'number' && Number.isFinite(durations[file]) && durations[file] >= 0
@@ -1215,7 +1229,7 @@ export function runDomain({ domain, tiers = ['unit', 'integration'], root = ROOT
         test(`${domain} ${tier} python tests`, { skip: 'tier absent' }, () => {});
         continue;
       }
-      for (const file of modules.filter(inPart)) {
+      for (const file of modules.filter(inPart).filter(inSelection)) {
         selected.push({ tier, start, file });
       }
     }
