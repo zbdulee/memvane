@@ -46,28 +46,43 @@ def effective_settings(project):
     return project_types.merge_local_learning(raw,found.get('localLearning'))
 
 def local_namespaces(project):
-    """The namespaces the settings reader finds without a root in the file."""
+    """The namespaces the settings reader looks in for this project's learning blocks, in precedence order."""
     from memvane.settings import api as project_dir
-    return [Path(root) for root in project_dir.find_project_config(str(project)).get('localLearningRoots',())]
+    return [Path(root) for root in project_dir.local_learning_roots(Path(project))]
 
-def absent_root(shared):
-    """Drop a configured root that does not exist on this machine (another machine's namespace)."""
-    if isinstance(shared,dict) and isinstance(shared.get('root'),str) and not os.path.lexists(shared['root']):
-        shared.pop('root')
-    return shared
+def settings_with(project,row):
+    """The file's settings with ``row``'s signed learning blocks, by the settings reader's precedence.
+
+    ``row`` is an accepted profile proposal, e.g. a transaction's CAS-checked
+    snapshot: the result does not depend on which profile bytes are on disk.
+    The file's opt-outs (``false``) still win.
+    """
+    from memvane.settings import api as project_dir
+    return project_dir.with_learning_profile(_settings(project),project,row.get('settings'))
+
+def drop_foreign_root(settings,project):
+    """Drop a configured root that is no usable namespace of ``project`` on this machine (another machine's)."""
+    shared=settings.get('sharedLearning')
+    if project is None or not isinstance(shared,dict) or not isinstance(shared.get('root'),str):return settings
+    from memvane.settings import api as project_dir, types as project_types
+    paths=project_dir.normalize_config(settings,project_types.CURRENT).get('collectionPaths',{})
+    if project_dir.safe_learning_root(shared['root'],project,paths) is None:shared.pop('root')
+    return settings
 
 def settings_target(project,root,current,signed):
     """The settings file activation leaves, or None when it writes nothing.
 
     A namespace the settings reader finds (``local_namespaces``) is not written
     to the file: the file only gets the signed value of each learning flag it
-    already has, and loses fields outside the closed learning shape. Any other
-    namespace (a synthetic fixture, an explicit custom root) still writes the
-    whole signed settings, root included.
+    already has (its other learning fields stay as they are), and loses fields
+    outside the closed learning shape. That holds when the file names no root,
+    this root, or a root that is no namespace here. Any other namespace (a
+    synthetic fixture, an explicit custom root) still writes the whole signed
+    settings, root included.
     """
+    from memvane.settings import api as project_dir
     from memvane.settings.types import LEARNING_BLOCK_FIELDS
-    configured=current.get('sharedLearning',{}).get('root') if isinstance(current.get('sharedLearning'),dict) else None
-    if (isinstance(configured,str) and os.path.lexists(configured)) or Path(root) not in local_namespaces(project):
+    if Path(root) not in local_namespaces(project) or not project_dir.overlay_applies(current,Path(project),str(root)):
         return None if current==signed else signed
     target=deepcopy(current)
     for key,fields in LEARNING_BLOCK_FIELDS.items():
@@ -115,10 +130,10 @@ def closed_learning(raw):
             cfg[key]={name:value for name,value in cfg[key].items() if type(value) is fields.get(name)}
     return cfg,dropped
 
-def _preferences(raw,root,choice):
+def _preferences(raw,root,choice,project=None):
     cfg=deepcopy(raw);learning=cfg.setdefault('contextLearning',{});shared=cfg.setdefault('sharedLearning',{})
     if not isinstance(learning,dict) or not isinstance(shared,dict):raise ValueError('profile_settings_invalid')
-    absent_root(shared)
+    drop_foreign_root(cfg,project)
     if shared.get('root') not in (None,str(root)):raise ValueError('profile_namespace_changed')
     learning.setdefault('capture',False)
     learning.setdefault('autoCycle',choice!='off')
@@ -154,11 +169,12 @@ def proposal(project,root,*,choice,mode,expires_at_unix_ms,enable_learning=False
             (choice!='local-staged' or not enable_learning)):
         raise ValueError('profile_staged_scope_required')
     # Settings accept only the closed learning shape; the plan shows what it leaves out.
-    preferences,dropped=closed_learning(raw)
+    # This machine's current choices (the file with its local profile); new/preserve is judged on the file.
+    preferences,dropped=closed_learning(effective_settings(project))
     if enable_learning:
         preferences.setdefault('contextLearning',{}).update(capture=True,autoCycle=True)
         preferences.setdefault('sharedLearning',{})['enabled']=True
-    cfg,train,apply=_preferences(preferences,root,choice)
+    cfg,train,apply=_preferences(preferences,root,choice,project)
     from .shared import _policy,_safe_root
     from memvane.settings import api as config
     # A namespace cannot be a source collection or another project's store.

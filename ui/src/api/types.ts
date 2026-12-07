@@ -792,6 +792,7 @@ export interface ProjectSettingsState {
   editable: boolean;
   settings: ProjectMinimalSettings;
   hasLearningBlocks: boolean;
+  hasLocalLearning: boolean;
   rawKeys: string[];
 }
 

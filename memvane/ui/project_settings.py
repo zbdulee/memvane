@@ -157,9 +157,19 @@ def read_project_settings(target_id, *, home=None):
         'minimal': minimal,
         'editable': minimal,
         'settings': _public_fields(parsed),
+        # The file's own learning blocks, and apart from them whether this
+        # machine's local learning profile supplies the effective ones.
         'hasLearningBlocks': bool('contextLearning' in parsed or 'sharedLearning' in parsed),
+        'hasLocalLearning': _has_local_learning(target['targetRoot']),
         'rawKeys': sorted(str(k) for k in parsed),
     }
+
+
+def _has_local_learning(root):
+    from memvane.settings import api as settings_api
+    found = settings_api.find_project_config(str(root))
+    return (found.get('projectRoot') == str(Path(root).resolve())
+            and found.get('localLearning') is not None)
 
 
 def _build_preview(target, parsed, file_sha, proposed):

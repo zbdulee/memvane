@@ -28,6 +28,46 @@ def expand_minimal_settings(raw, folder=None):
     return implementation(raw, folder)
 
 
+def learning_namespace(project, install_id=None, home=None):
+    from memvane.settings.config import learning_namespace as implementation
+    return implementation(project, install_id, home)
+
+
+def learning_intent(project, root, install_id):
+    from memvane.settings.config import learning_intent as implementation
+    return implementation(project, root, install_id)
+
+
+def carried_from(project, root, binding):
+    from memvane.settings.config import carried_from as implementation
+    return implementation(project, root, binding)
+
+
+def intent_namespace(project, install_id, intent, read_binding):
+    from memvane.settings.config import intent_namespace as implementation
+    return implementation(project, install_id, intent, read_binding)
+
+
+def local_learning_roots(project):
+    from memvane.settings.config import local_learning_roots as implementation
+    return implementation(project)
+
+
+def safe_learning_root(raw, project, collection_paths):
+    from memvane.settings.config import safe_learning_root as implementation
+    return implementation(raw, project, collection_paths)
+
+
+def overlay_applies(parsed, project, root):
+    from memvane.settings.config import overlay_applies as implementation
+    return implementation(parsed, project, root)
+
+
+def with_learning_profile(parsed, project, settings):
+    from memvane.settings.config import with_learning_profile as implementation
+    return implementation(parsed, project, settings)
+
+
 def is_minimal_settings(raw):
     from memvane.settings.config import is_minimal_settings as implementation
     return implementation(raw)

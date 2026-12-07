@@ -125,7 +125,7 @@ def renew(project, state, install_id, *, lease_fd):
     root = enrollment.default_namespace(project, install_id)
     carried = not profile.present(root)
     if carried:
-        root = enrollment.predecessor_namespace(project, install_id)
+        root = enrollment.predecessor_namespace(project, install_id, state)
         if root is None:
             return {'status': 'not_default'}
     root = setup._path(root, private=True, directory=True)

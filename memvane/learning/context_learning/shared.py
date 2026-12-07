@@ -81,29 +81,8 @@ def _safe_root(config, project):
     opts = config.get("sharedLearning", {})
     if not isinstance(opts, dict) or opts.get("enabled") is not True:
         return None
-    raw = opts.get("root")
-    if not isinstance(raw, str) or not Path(raw).is_absolute():
-        return None
-    root = Path(raw)
-    if not root.is_dir() or any(p.is_symlink() for p in (root, *root.parents)):
-        return None
-    root = root.resolve(strict=True)
-    project = Path(project).resolve(strict=True)
-    if root == project:
-        return None
-    # The shared store may sit in a hidden project subdirectory, provided no
-    # configured collection can index it. This also rejects a collection that
-    # indexes the whole project root.
-    for base in config.get("collectionPaths", {}).values():
-        if not isinstance(base, str):
-            return None
-        collection_root = (project / base).resolve()
-        if root == collection_root or collection_root in root.parents:
-            return None
-    info = root.stat()
-    if info.st_uid != os.getuid() or info.st_mode & 0o077:
-        return None
-    return root
+    from memvane.settings.api import safe_learning_root
+    return safe_learning_root(opts.get("root"), project, config.get("collectionPaths", {}))
 
 
 def _policy(root, *, capture=False):
@@ -483,7 +462,8 @@ def main(argv):
         except Exception as exc:
             result = {"status": "failed", "reason": str(exc)[:80]}
         print(canonical(result), flush=True)
-        return 1 if result["status"] == "failed" else 0
+        # A strip refusal or an unverified replace is reported in the result, not raised.
+        return 1 if result["status"] in ("failed", "rejected", "stripped_unverified") else 0
     owned = {"run-owned-worker": _run_owned_worker, "run-owned-training": _run_owned_training}
     if argv[:1] and argv[0] in owned and len(argv) == 3:
         try:

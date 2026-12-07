@@ -186,22 +186,21 @@ def _strip_learning_settings(argv):
     """``strip-learning-settings --project P [--settings-sha256 SHA]``: take machine-local learning values out of the settings file.
 
     Explicit request only. Without ``--settings-sha256`` it lists what would be
-    removed and writes nothing; with the reviewed file hash it writes once.
+    removed and writes nothing; with the reviewed file hash it writes once. The
+    write conditions and the result are ``default_enrollment.strip_settings``'s,
+    the same as ``learning-shared strip-learning-settings``.
     """
     parser = argparse.ArgumentParser(prog='setup.py strip-learning-settings')
     parser.add_argument('--project', required=True)
     parser.add_argument('--settings-sha256')
     args = parser.parse_args(argv)
     try:
-        if args.settings_sha256:
-            from memvane.kernel.memvane_execution_guard import require_cached_plugin_for_live_write
-            require_cached_plugin_for_live_write()
         result = _learning_command(['strip-learning-settings', '--project', args.project,
                                     *(['--settings-sha256', args.settings_sha256] if args.settings_sha256 else [])])
     except Exception as exc:
         result = _failure(exc)
     print(json.dumps(result, sort_keys=True, ensure_ascii=False))
-    return 1 if result.get('status') == 'rejected' else 0
+    return 1 if result.get('status') in ('rejected', 'stripped_unverified') else 0
 
 
 _DIRECT = {'state-cleanup': _state_cleanup, 'restore-previous-model': _restore_previous_model,

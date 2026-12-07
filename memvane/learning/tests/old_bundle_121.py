@@ -141,6 +141,18 @@ def old_bundle(tag):
     return dest
 
 
+def released_settings_bytes(root):
+    """The settings file a released writer leaves for ``root``'s accepted profile.
+
+    Released ``learning_profile.activate`` writes the signed settings whole
+    (canonical JSON and one newline); ``test_local_learning_settings``
+    checks these bytes against the ``v1.1.12`` enrollment's own output.
+    """
+    from memvane.learning.context_learning import learning_profile
+    from memvane.learning.context_learning.dataset import read_private_json
+    return (canonical(read_private_json(root / learning_profile.NAME)['proposal']['settings']) + '\n').encode()
+
+
 def edit_payload(session, rel=EDIT_FILE, text=EDIT_TEXT):
     return {'hook_event_name': 'PostToolUse', 'session_id': session, 'tool_name': 'Write',
             'tool_input': {'file_path': rel, 'content': text}, 'tool_use_id': 'tool-' + session}

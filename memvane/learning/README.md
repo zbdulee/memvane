@@ -246,39 +246,69 @@ v5 사례는 teacher가 저장된 snapshot만으로 판정하므로 후보 카�
 ## 기계별 학습 설정
 
 커밋되는 `.memvane/settings.json`에는 기계별 학습 값(`sharedLearning.root`·
-`profile`·`autoApply`·`globalSelector` 등)을 쓰지 않는다. 학습 활성화는 파일에
-이미 있는 학습 bool 필드만 서명된 값으로 맞추고, 무효한 학습 필드는 지우며, 새
-필드는 더하지 않는다. 바꿀 값이 없으면 파일을 쓰지 않고 setup 저널의
-`targetSettingsSha256`은 원래 파일의 SHA와 같다. 프로젝트의 namespace를 찾을 수
-없거나(명시 namespace·route 설치 intent가 없는 경로) 파일의 root가 존재하는
-경로를 가리키면 이전처럼 학습 설정 전체를 파일에 쓴다.
+`profile`·`autoApply`·`globalSelector` 등)을 쓰지 않는다. 학습 활성화는 namespace가
+아래 overlay 후보이고 overlay가 그 파일에 적용될 때 파일에 이미 있는 학습 bool
+필드만 서명된 값으로 맞추고, 무효한 학습 필드는 지우며, 새 필드는 더하지 않는다.
+파일이 이 namespace를 root로 적었어도 키를 더하지 않는다. 바꿀 값이 없으면 파일을
+쓰지 않고 setup 저널의 `targetSettingsSha256`은 원래 파일의 SHA와 같다.
+namespace가 후보가 아니거나 파일이 이 기계의 다른 안전한 namespace를 root로 적었으면
+학습 설정 전체를 파일에 쓴다.
 
 실제 설정은 파일에 설치 state overlay를 더해 읽는다(`settings.config`의
-`localLearning`). overlay 후보는 프로젝트의 명시 namespace
+`localLearning`). overlay 후보는 순서대로 프로젝트의 명시 namespace
 (`live-selection/<project key>`)와 선택된 route 설치의 `default-learning.json`이
-가리키는 namespace다. 후보는 소유자 전용 디렉터리여야 하고, intent namespace는
-`default-learning-binding.json`도 일치해야 한다. 서명된 `learning-profile.json`
-(`acceptedSha256`·schema·projectRoot·namespaceRoot)과
-`learning-profile-install.json`의 `activated` 기록이 맞고, setup 저널이 있으면
-`activated`일 때만 그 서명 블록을 쓴다. 파일의 학습 블록이 무효하거나 파일 root가
-존재하면 overlay는 쓰지 않는다. 병합하면 서명 블록 값을 쓰고 파일의 `false`는
-opt-out으로 우선한다. profile 결속·renewal 권한 검사(`learning_profile._check_scope`·
+가리키는 namespace다(`local_learning_roots`). route 설치는 프로젝트의
+`route.json`이 `memvane-route-v4`·`active`·같은 `projectRoot`·현재 state format과
+그 설치의 `stateRoot`를 모두 적을 때만 쓴다. intent는 `learning_intent`와 정확히
+같아야 하고, namespace의 `default-learning-binding.json`은 그 설치의 intent(자기
+namespace)이거나 이전 설치가 자기 namespace에 남긴 intent(이어받은 namespace)와
+정확히 같아야 한다. 후보는 소유자 전용 디렉터리여야 한다. 서명된
+`learning-profile.json`(`acceptedSha256`·schema·projectRoot·namespaceRoot)과
+`learning-profile-install.json`의 `activated` 기록이 맞고 setup 저널이 있으면 그것도
+`activated`인 첫 후보가 정한다. 그 서명 블록은 파일의 학습 블록이 무효하거나 파일
+root가 이 기계의 다른 안전한 namespace일 때 쓰지 않는다(`overlay_applies`). 안전한
+namespace는 `safe_learning_root` 기준(절대 경로, 링크 없음, 이 사용자의 0700
+디렉터리, 프로젝트·컬렉션 밖)이고 학습 worker의 `_safe_root`도 같은 판정을 쓴다. 다른
+기계의 root, 권한이 열린 디렉터리, 일반 파일, 끊긴 링크는 root가 아니므로 이 기계의
+namespace가 적용된다. 병합하면 서명 블록 값을 쓰고 파일의 `false`는 opt-out으로
+우선한다. profile 결속·renewal 권한 검사(`learning_profile._check_scope`·
 `selection_enabled`, `default_renewal_plan._authority`)는 이 병합 결과로 판정하므로
-출시된 서명이 그대로 맞는다. 다른 기계의 root가 적힌 파일은 그 root가 이 기계에
-없으면 무시하고 이 기계의 namespace를 쓴다.
+출시된 서명이 그대로 맞는다. renewal 권한은 CAS로 확인한 intent의 이전 profile
+서명 블록과 현재 파일의 opt-out으로 판정한다.
+
+renewal·teacher-enable·carry-forward 트랜잭션은 namespace를 overlay가 아니라
+선택 설치의 intent와 binding(`carried_namespace`)으로 찾는다. 두 profile 파일
+(`learning-profile-install.json`·`learning-profile.json`) 사이에서 멈춰 overlay가
+비어도 다음 selector 유지보수가 같은 namespace를 찾아 이어 쓰거나 되돌린다.
 
 파일에 이미 있는 기계별 값은 계속 읽는다. 지우는 것은 명시 요청
-(`learning-shared strip-learning-settings`)뿐이다. 검토는 지울 키와 파일 SHA를
-돌려주고, 적용은 그 SHA를 받아 `settings_lock` 안에서 파일 SHA CAS 후 한 번의
-원자적 교체로 `false` 외의 학습 값을 지운다. 다음이면 거절하고 쓰지 않는다:
-파일이 무효하거나 SHA가 다름, overlay가 없거나 파일 root가 선택 설치의
-namespace와 다름, 지운 뒤 실제 설정이 달라짐, renewal·teacher-enable intent가
-남아 있음, 프로젝트에 이 번들보다 낮은 Claude·Codex host가 설치돼 있음.
+(`setup strip-learning-settings`, `learning-shared strip-learning-settings`)뿐이고 두
+명령은 `default_enrollment.strip_settings` 하나의 쓰기 경계와 결과를 쓴다. 검토는
+파일을 한 번 읽은 바이트로 지울 키(`removes`)와 `settingsSha256`을 함께 돌려준다.
+적용은 설치된 plugin 사본에서만 돌고, `settings_lock` 안에서 파일을 다시 읽어 SHA를
+대조한 뒤 그 바이트로 지울 목록과 결과를 계산하고, 교체 직전 SHA를 다시 확인해 한
+번의 원자적 교체로 `false` 외의 학습 값을 지운다. 결과는 `stripped`(쓴 바이트의
+`settingsSha256`)다. 교체 뒤 디렉터리 sync나 재확인 읽기가 실패하면
+`stripped_unverified`이고 파일은 이미 바뀐 상태다. 다음이면 `rejected`로 거절하고
+쓰지 않는다: 파일이 무효함(`strip_settings_invalid`), SHA가 다름
+(`strip_settings_changed`), 명시 namespace나 선택 설치의 intent가 가리키는
+namespace에 활성 profile이 없음(`strip_local_learning_missing`), 지우기 전후 실제
+설정이 그 profile과 결속되지 않음(`strip_effective_changed`), renewal·teacher-enable
+intent가 남아 있음(`strip_intent_pending`), 프로젝트에서 돌 수 있는 host 번들 중
+overlay를 읽지 않는 것이 있음(`strip_older_host_installed`), host 설치를 확인할 수
+없음(`strip_host_inventory_unavailable`). host 판정은 적용 시점에 새로 실행한
+Claude·Codex 목록(Claude의 다른 프로젝트 scope 제외)과 Hermes의
+`~/.hermes/plugins/memvane`(`HERMES_HOME`)의 모든 번들에서 `memvane/settings/types.py`의
+`LOCAL_LEARNING_OVERLAY` 표식을 읽는다. 버전 문자열은 쓰지 않는다. host CLI가 안전한
+PATH에 없으면 계정에 그 host의 MemVane 기록이 없을 때만 미설치로 본다.
 
 설치 id가 바뀌면 새 설치는 자기 namespace로 등록하고 이전 namespace는 건드리지
-않는다. state 1 설치에서 넘어오는 `carry_forward`는 출시 writer가 파일에 쓴 root로
-이전 namespace를 찾는다. 그 root는 새 설치의 intent가 기록되기 전에는 strip이
-거절하므로 남아 있다.
+않는다. state format 1 설치에서 넘어오는 `carry_forward`만 이전 namespace를 이어받고,
+출시 writer가 파일에 쓴 root로 그 namespace를 찾는다. 이어받기가 새 설치의 intent에
+기록되기 전에는 그 namespace가 overlay 후보가 아니므로 strip이 거절하고 root가 남는다.
+state format 2 설치끼리는 이어받지 않는다. 파일 root가 남아 있으면 새 설치는 그
+namespace를 보존하고 renewal은 매번 `renewal_carryover_origin_unavailable`로 거절한다.
+strip 뒤에는 새 설치가 자기 namespace로 새로 등록한다.
 
 ## 기본 teacher
 

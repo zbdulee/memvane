@@ -164,7 +164,7 @@ def _request_owned(decision, owner, *, force, origin='session', reoffer=True):
     carryover = False
     if running == highest and enrollment.get('status') == 'preserved' and decision.get('stateFormat') == 2:
         from memvane.learning.context_learning.learning_profile import RENEWAL
-        predecessor = default_enrollment.predecessor_namespace(decision['projectRoot'], decision['installId'])
+        predecessor = default_enrollment.predecessor_namespace(decision['projectRoot'], decision['installId'], state)
         carryover = predecessor is not None and (
             not os.path.lexists(state / default_enrollment.NAME) or os.path.lexists(predecessor / RENEWAL)
             or _failure_count(previous) > 0 or

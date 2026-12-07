@@ -262,6 +262,13 @@ LEARNING_BLOCK_FIELDS = {
 }
 
 
+# Bundle marker: this bundle's settings reader adds the machine-local learning
+# overlay (``config.local_learning_roots``). The settings strip reads it from
+# every installed host bundle's ``memvane/settings/types.py`` (as text, never
+# imported); a bundle without it reads only the file's learning blocks.
+LOCAL_LEARNING_OVERLAY = 1
+
+
 def merge_local_learning(raw, blocks):
     """``raw`` settings with machine-local learning ``blocks`` in place of the file's learning blocks.
 

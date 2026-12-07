@@ -17,38 +17,80 @@ BINDING = 'default-learning-binding.json'
 
 
 def default_namespace(project, install_id):
-    from memvane.learning.context_learning.runtime_setup import learning_state_base
-    scope = json.dumps([str(project), install_id], separators=(',', ':'), ensure_ascii=False)
-    return learning_state_base() / 'live-selection' / hashlib.sha256(scope.encode()).hexdigest()
+    from memvane.settings.api import learning_namespace
+    return learning_namespace(project, install_id)
 
 
 def _intent(project, root, install_id):
-    return {'schema': SCHEMA, 'projectRoot': str(project), 'installId': install_id,
-            'namespaceRoot': str(root), 'choice': 'local-auto-apply'}
+    from memvane.settings.api import learning_intent
+    return learning_intent(project, root, install_id)
+
+
+def _binding_of(root):
+    """A private namespace's default binding, or None."""
+    from memvane.learning import project_learning_setup as setup
+    try:
+        return read_private_json(setup._path(Path(root), directory=True, private=True) / BINDING)
+    except (OSError, ValueError):
+        return None
 
 
 def _previous_binding(project, root):
     """Recognize only an existing default namespace, never an arbitrary configured root."""
-    from memvane.learning import project_learning_setup as setup
-    try:
-        root = setup._path(root, directory=True, private=True)
-        row = read_private_json(root / BINDING)
-    except (OSError, ValueError):
-        return None
-    previous = row.get('installId') if isinstance(row, dict) else None
-    if (not isinstance(previous, str) or not re.fullmatch(r'[0-9a-f]{32}', previous)
-            or root != default_namespace(project, previous)
-            or row != _intent(project, root, previous)):
-        return None
-    return row
+    from memvane.settings.api import carried_from
+    row = _binding_of(root)
+    return row if carried_from(project, root, row) is not None else None
 
 
-def predecessor_namespace(project, install_id):
-    """The configured, activated default profile belonging to another install."""
+def _activated_default(project, root):
+    """``root`` holds an activated default setup of ``project``."""
     from memvane.learning import project_learning_setup as setup
+    for mode in setup.DEFAULT_MODES:
+        found = _default_plan(root, mode)
+        if found is not None:
+            row, plan = found
+            if (row.get('phase') == 'activated' and row.get('acceptedSha256') == setup.proposal_sha256(plan)
+                    and plan.get('projectRoot') == str(project) and plan.get('namespaceRoot') == str(root)):
+                return True
+    return False
+
+
+def carried_namespace(project, state, install_id):
+    """The earlier install's namespace the selected install's recorded intent carries, or None.
+
+    Found from the install state alone (``state``'s exact intent and the
+    namespace's exact binding, ``settings.api.intent_namespace``), never from the
+    settings file or its local profile, so a transaction that rewrites the
+    profile files keeps finding it.
+    """
+    from memvane.settings.api import intent_namespace
     project = Path(project).resolve(strict=True)
+    path = Path(state) / NAME
     try:
-        raw = learning_profile.effective_settings(project)
+        intent = read_private_json(path) if os.path.lexists(path) else None
+        root = intent_namespace(project, install_id, intent, _binding_of)
+        if (root is None or root == default_namespace(project, install_id)
+                or not learning_profile.present(root) or not _activated_default(project, root)):
+            return None
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return root
+
+
+def predecessor_namespace(project, install_id, state=None):
+    """The activated default namespace of an earlier install this install takes over, or None.
+
+    With ``state``, a namespace the selected install already carries
+    (``carried_namespace``). Otherwise the root a released writer put in the
+    settings file, when it is an earlier install's activated default namespace.
+    """
+    project = Path(project).resolve(strict=True)
+    if state is not None:
+        carried = carried_namespace(project, state, install_id)
+        if carried is not None:
+            return carried
+    try:
+        raw = learning_profile._settings(project)
         validate_preferences(raw)
         shared = raw.get('sharedLearning', {})
         configured = shared.get('root')
@@ -57,18 +99,11 @@ def predecessor_namespace(project, install_id):
         root = Path(configured)
         if root == default_namespace(project, install_id) or not learning_profile.present(root):
             return None
-        if _previous_binding(project, root) is None:
+        if _previous_binding(project, root) is None or not _activated_default(project, root):
             return None
-        for mode in setup.DEFAULT_MODES:
-            found = _default_plan(root, mode)
-            if found is not None:
-                row, plan = found
-                if (row.get('phase') == 'activated' and row.get('acceptedSha256') == setup.proposal_sha256(plan)
-                        and plan.get('projectRoot') == str(project) and plan.get('namespaceRoot') == str(root)):
-                    return root
+        return root
     except (OSError, ValueError, TypeError, KeyError):
-        pass
-    return None
+        return None
 
 
 def selected_namespace(project, state, install_id):
@@ -80,10 +115,7 @@ def selected_namespace(project, state, install_id):
     from memvane.learning.context_learning.teacher_state import SWITCH_NAME
     if os.path.lexists(own / SWITCH_NAME):
         return own
-    previous = predecessor_namespace(project, install_id)
-    if previous is not None and read_private_json(Path(state) / NAME) == _intent(project, previous, install_id):
-        return previous
-    return own
+    return carried_namespace(project, state, install_id) or own
 
 
 def validate_preferences(raw):
@@ -96,7 +128,7 @@ def validate_preferences(raw):
         raise ValueError('setup_learning_disabled')
 
 
-def desired_settings(raw, root, *, mode='default'):
+def desired_settings(raw, root, *, mode='default', project=None):
     from memvane.learning.project_learning_setup import DEFAULT_MODES, SYNTHETIC_STAGED
     if mode in DEFAULT_MODES:
         validate_preferences(raw)
@@ -104,7 +136,7 @@ def desired_settings(raw, root, *, mode='default'):
     learning = settings.setdefault('contextLearning', {})
     shared = settings.setdefault('sharedLearning', {})
     if not isinstance(learning,dict) or not isinstance(shared,dict):raise ValueError('setup_settings_invalid')
-    learning_profile.absent_root(shared)
+    learning_profile.drop_foreign_root(settings, project)
     if shared.get('root') not in (None,str(root)):raise ValueError('setup_namespace_changed')
     if settings.get('indexing') is False:raise ValueError('setup_indexing_disabled')
     learning.update(capture=True,autoCycle=True)
@@ -228,36 +260,16 @@ def authorized(project, root):
     return read_private_json(state / NAME) == expected and read_private_json(root / BINDING) == expected
 
 
-def carry_forward(project, root, state, install_id):
-    """Attach the old namespace while the caller holds the settings and profile locks."""
+def _earlier_install_selected(project, state, binding, decision):
+    """The earlier install that created the namespace was a selected state-format-1 install of ``project``.
+
+    Its records (``v1/installs/<id>``: intent, route, build, ledger, journal)
+    are written only by a released 1.x bundle; they prove the namespace this
+    install carries forward was that install's own.
+    """
     from memvane.journal import api as journal
-    from memvane.kernel.atomic_rename import canonical_json_bytes, write_new_file
-    from memvane.kernel.memvane_paths import install_root
     from memvane.learning import project_learning_setup as setup
-    from memvane.learning.context_learning import teacher_state
     from memvane.route.api import read_regular
-
-    state = setup._path(state, directory=True, private=True)
-    decision = journal.select_route(str(project), action='update')
-    proof = journal.verify_selected_route_for_write(decision)
-    own = default_namespace(project, install_id)
-    if (proof['stateFormat'] != 2 or proof['installId'] != install_id
-            or Path(proof['journalPath']).parent != state or state != install_root(install_id)
-            or predecessor_namespace(project, install_id) != root
-            or learning_profile.present(own) or os.path.lexists(own / teacher_state.SWITCH_NAME)):
-        raise ValueError('renewal_carryover_selection_changed')
-    path, expected = state / NAME, _intent(project, root, install_id)
-    if os.path.lexists(path):
-        if read_private_json(path) != expected:
-            raise ValueError('renewal_carryover_intent_conflict')
-        return
-    if (os.path.lexists(root / learning_profile.RENEWAL)
-            or os.path.lexists(root / learning_profile.TEACHER_ENABLE)):
-        raise ValueError('renewal_carryover_origin_pending')
-
-    binding = _previous_binding(project, root)
-    if binding is None:
-        raise ValueError('renewal_carryover_binding_changed')
     previous_id = binding['installId']
     previous = state.parent.parent.with_name('v1') / 'installs' / previous_id
     try:
@@ -282,6 +294,38 @@ def carry_forward(project, root, state, install_id):
                    for key in ('projectRoot', 'installId', 'scopeId', 'storeIncarnation', 'storePath'))
             or row['stateFormat'] != 1 or row['attestationSha256'] != build['identity']['attestationSha256']):
         raise ValueError('renewal_carryover_scope_changed')
+
+
+def carry_forward(project, root, state, install_id):
+    """Attach the old namespace while the caller holds the settings and profile locks."""
+    from memvane.journal import api as journal
+    from memvane.kernel.atomic_rename import canonical_json_bytes, write_new_file
+    from memvane.kernel.memvane_paths import install_root
+    from memvane.learning import project_learning_setup as setup
+    from memvane.learning.context_learning import teacher_state
+
+    state = setup._path(state, directory=True, private=True)
+    decision = journal.select_route(str(project), action='update')
+    proof = journal.verify_selected_route_for_write(decision)
+    own = default_namespace(project, install_id)
+    if (proof['stateFormat'] != 2 or proof['installId'] != install_id
+            or Path(proof['journalPath']).parent != state or state != install_root(install_id)
+            or predecessor_namespace(project, install_id, state) != root
+            or learning_profile.present(own) or os.path.lexists(own / teacher_state.SWITCH_NAME)):
+        raise ValueError('renewal_carryover_selection_changed')
+    path, expected = state / NAME, _intent(project, root, install_id)
+    if os.path.lexists(path):
+        if read_private_json(path) != expected:
+            raise ValueError('renewal_carryover_intent_conflict')
+        return
+    if (os.path.lexists(root / learning_profile.RENEWAL)
+            or os.path.lexists(root / learning_profile.TEACHER_ENABLE)):
+        raise ValueError('renewal_carryover_origin_pending')
+
+    binding = _previous_binding(project, root)
+    if binding is None:
+        raise ValueError('renewal_carryover_binding_changed')
+    _earlier_install_selected(project, state, binding, decision)
     if journal.select_route(str(project), action='update') != decision:
         raise ValueError('renewal_carryover_selection_changed')
     try:
@@ -306,9 +350,16 @@ def record(project, state, install_id):
         return {'status': 'disabled'}
     if shared.get('autoApply') is False:
         return {'status': 'preserved'}
-    existing = shared.get('root')
     own_root = default_namespace(project, install_id)
-    if existing and learning_profile.present(existing):
+    # The namespaces already serving this project: a root the file names (a
+    # released writer's, or an explicit one), and the one the selected install's
+    # intent records. Both are found without the local profile, so a profile
+    # transaction stopped between its two files still counts.
+    file_shared = learning_profile._settings(project).get('sharedLearning')
+    configured = file_shared.get('root') if isinstance(file_shared, dict) else None
+    for existing in (configured, selected_namespace(project, state, install_id)):
+        if not existing or not learning_profile.present(existing):
+            continue
         if Path(existing) != own_root:
             return {'status': 'preserved'}
         journal = own_root / 'project-learning-setup.json'
@@ -362,57 +413,73 @@ def _activated_profile(project, root):
     return row
 
 
-def _older_hosts(project):
-    """Enabled MemVane host installs older than this bundle: they read only the file's learning blocks."""
-    from memvane.kernel.memvane_version import plugin_version, version_key
-    from memvane.learning.context_learning import host_inventory
-    running, home, older = version_key(plugin_version()), Path.home().resolve(), []
-    for argv in (('claude', 'plugin', 'list', '--json'), ('codex', 'plugin', 'list', '--json')):
+_OVERLAY_MARKER = re.compile(rb'^LOCAL_LEARNING_OVERLAY = ([0-9]+)$', re.M)
+
+
+def _reads_local_learning(root):
+    """Whether the bundle at ``root`` reads the machine-local learning overlay.
+
+    Its ``memvane/settings/types.py`` carries ``LOCAL_LEARNING_OVERLAY``
+    (``settings.types``), read as text and never imported. A bundle without the
+    file or the marker reads only the settings file's learning blocks.
+    """
+    path = Path(root) / 'memvane' / 'settings' / 'types.py'
+    if not os.path.lexists(path):
+        return False
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         try:
-            listed = host_inventory._project_listing(argv, home, project)
-        except Exception as exc:
-            if isinstance(exc, ValueError) and str(exc) == 'history_project_cli_unavailable':
-                continue  # That host is not installed here: it runs no MemVane.
-            raise ValueError('strip_host_inventory_unavailable') from exc
-        rows = listed.get('plugins', listed.get('installed')) if isinstance(listed, dict) else listed
-        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-            raise ValueError('strip_host_inventory_unavailable')
-        for row in rows:
-            name = row.get('id', row.get('pluginId', row.get('name')))
-            if (not isinstance(name, str) or name.split('@', 1)[0] != 'memvane'
-                    or row.get('enabled') is not True or row.get('installed') is False):
-                continue
-            key = version_key(row.get('version'))
-            if key is None or key < running:
-                older.append(argv[0] + ':' + str(row.get('version')))
-    return older
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 1024 * 1024:
+                raise ValueError('bundle_settings_unreadable')
+            data = os.read(fd, 1024 * 1024 + 1)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError) as exc:
+        raise ValueError('strip_host_inventory_unavailable') from exc
+    match = _OVERLAY_MARKER.search(data)
+    return match is not None and int(match.group(1)) >= 1
 
 
-def _strip_review(project):
-    """``(stripped, removed)`` for the settings file, or a refusal.
+def _older_hosts(project):
+    """``host:root`` of every installed MemVane bundle a host runs in ``project`` that reads only the file.
+
+    The bundles come from the hosts' listings run now (``host_inventory.installed_bundles``),
+    never from a recorded listing; a host whose installation cannot be read refuses.
+    """
+    from memvane.learning.context_learning import host_inventory
+    try:
+        bundles = host_inventory.installed_bundles(project)
+    except ValueError as exc:
+        raise ValueError('strip_host_inventory_unavailable') from exc
+    return [host + ':' + str(root) for host, root in bundles if not _reads_local_learning(root)]
+
+
+def _strip_plan(project, raw):
+    """``(stripped, removed)`` for the settings ``raw`` (one read of the file), or a refusal.
 
     The file keeps only learning opt-outs. Refused unless the local profile the
-    settings reader then finds is this file's own activated namespace with an
-    unchanged binding, no renewal or teacher-enable intent holds its CAS on the
-    file bytes, and no older MemVane host (which reads only the file) is installed.
+    settings reader then uses is an activated namespace of this machine that it
+    already uses for these bytes (the explicit namespace, or the one the
+    selected install's recorded intent names: a namespace that a later install
+    can carry forward), its binding matches before and after, no renewal or
+    teacher-enable intent holds its CAS on the file bytes, and every installed
+    MemVane host bundle reads the local profile.
     """
-    from memvane.settings import api as settings, types as settings_types
-    raw = learning_profile._settings(project)
+    from memvane.settings import api as settings
     if not settings.is_minimal_settings(raw) or settings.normalize_config(raw, project.name).get('learningSettingsInvalid'):
         raise ValueError('strip_settings_invalid')
     stripped, removed = _stripped(raw)
     if not removed:
         return stripped, removed
-    configured = raw.get('sharedLearning', {}).get('root')
     chosen = next((root for root in learning_profile.local_namespaces(project)
                    if _activated_profile(project, root) is not None), None)
-    if chosen is None or (configured is not None and Path(configured) != chosen):
+    if chosen is None:
         raise ValueError('strip_local_learning_missing')
     row = _activated_profile(project, chosen)
-    after = settings_types.merge_local_learning(stripped, {key: row['settings'][key] for key in (
-        'contextLearning', 'sharedLearning') if isinstance(row['settings'].get(key), dict)})
-    if not (learning_profile._binding_matches(row, learning_profile.effective_settings(project))
-            and learning_profile._binding_matches(row, after)):
+    before = settings.with_learning_profile(raw, project, row['settings'])
+    after = settings.with_learning_profile(stripped, project, row['settings'])
+    if not (learning_profile._binding_matches(row, before) and learning_profile._binding_matches(row, after)):
         raise ValueError('strip_effective_changed')
     if os.path.lexists(chosen / learning_profile.RENEWAL) or os.path.lexists(chosen / learning_profile.TEACHER_ENABLE):
         raise ValueError('strip_intent_pending')
@@ -421,44 +488,84 @@ def _strip_review(project):
     return stripped, removed
 
 
+def _settings_bytes(path):
+    """The settings file bytes and their JSON object, from one read."""
+    from memvane.learning import project_learning_setup as setup
+    data = setup._path(path).read_bytes()
+    raw = learning_profile._json(data)
+    if not isinstance(raw, dict):
+        raise ValueError('strip_settings_invalid')
+    return data, raw
+
+
 def strip_settings(project, *, expected_sha256=None):
     """Remove machine-local learning values from the committed settings file (explicit request only).
 
-    Without ``expected_sha256`` this is the read-only review. With it, one
-    atomic write under the settings lock replaces exactly those file bytes.
+    The one write boundary of both ``strip-learning-settings`` commands; it
+    returns their result and never raises a refusal. Without
+    ``expected_sha256`` it is the read-only review: ``removes`` and
+    ``settingsSha256`` come from the same file bytes. With it, under the
+    settings lock, the file is read again, must have that hash, and one atomic
+    replace writes the result computed from those bytes. ``rejected`` means
+    nothing was written. After the replace the result is ``stripped`` (its
+    ``settingsSha256`` is of the bytes written) or, when the directory sync or
+    the read-back fails, ``stripped_unverified``: the file was replaced either
+    way, so it is never reported as not applied.
     """
+    try:
+        return _strip(Path(project).resolve(strict=True), expected_sha256)
+    except (OSError, ValueError) as exc:
+        reason = str(exc) if isinstance(exc, ValueError) and str(exc) else 'strip_settings_unreadable'
+        return {'status': 'rejected', 'reason': reason[:80], 'changesApplied': 0}
+
+
+def _strip(project, expected_sha256):
+    import hashlib
     import tempfile
+    from memvane.kernel.memvane_execution_guard import require_cached_plugin_for_live_write
     from memvane.learning import project_learning_setup as setup
-    from memvane.learning.context_learning.inference_identity import file_sha
     from memvane.learning.context_learning.training_cursor import _sync
     from memvane.settings.api import settings_lock
-    project = Path(project).resolve(strict=True)
     path = setup._path(setup._project_settings(project))
     if expected_sha256 is None:
-        _, removed = _strip_review(project)
-        return {'status': 'review_required' if removed else 'current', 'settingsSha256': file_sha(path),
-                'removes': removed, 'changesApplied': 0}
+        data, raw = _settings_bytes(path)
+        _, removed = _strip_plan(project, raw)
+        return {'status': 'review_required' if removed else 'current',
+                'settingsSha256': hashlib.sha256(data).hexdigest(), 'removes': removed, 'changesApplied': 0}
+    require_cached_plugin_for_live_write()
     with settings_lock(project):
-        if file_sha(path) != expected_sha256:
+        data, raw = _settings_bytes(path)
+        if hashlib.sha256(data).hexdigest() != expected_sha256:
             raise ValueError('strip_settings_changed')
-        stripped, removed = _strip_review(project)
+        stripped, removed = _strip_plan(project, raw)
         if not removed:
             return {'status': 'current', 'settingsSha256': expected_sha256, 'removes': [], 'changesApplied': 0}
+        out = (json.dumps(stripped, ensure_ascii=False, indent=2) + '\n').encode()
         fd, name = tempfile.mkstemp(prefix='.strip-', dir=path.parent)
         try:
             os.fchmod(fd, stat.S_IMODE(path.stat().st_mode))
-            with os.fdopen(fd, 'wb') as out:
-                out.write((json.dumps(stripped, ensure_ascii=False, indent=2) + '\n').encode())
-                out.flush()
-                os.fsync(out.fileno())
-            if file_sha(path) != expected_sha256:
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(out)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if hashlib.sha256(setup._path(path).read_bytes()).hexdigest() != expected_sha256:
                 raise ValueError('strip_settings_changed')
             os.replace(name, path)
         finally:
             if os.path.exists(name):
                 os.unlink(name)
-        _sync(path.parent)
-    return {'status': 'stripped', 'removed': removed, 'settingsSha256': file_sha(path), 'changesApplied': 1}
+        # Replaced: the write is this command's only effect, so from here it is
+        # reported as applied (working rule 2), with its durability checked.
+        result = {'status': 'stripped', 'removed': removed,
+                  'settingsSha256': hashlib.sha256(out).hexdigest(), 'changesApplied': 1}
+        try:
+            _sync(path.parent)
+            if setup._path(path).read_bytes() != out:
+                raise ValueError('strip_settings_readback_changed')
+        except (OSError, ValueError) as exc:
+            result.update(status='stripped_unverified',
+                          reason=str(exc)[:80] if isinstance(exc, ValueError) else 'strip_settings_sync_failed')
+        return result
 
 
 def _prepare_namespace(root, executable, model):

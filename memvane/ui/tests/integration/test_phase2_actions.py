@@ -139,7 +139,8 @@ class ProjectSettingsAndSyncTests(_Phase2Case):
             # GET current minimal settings
             st, _, loaded = self._browser(app.port, 'GET', f'/api/targets/{install_id}/actions/settings', cookie=cookie)
             self.assertEqual(st, 200)
-            self.assertEqual((loaded['minimal'], loaded['editable'], loaded['hasLearningBlocks']), (True, True, True))
+            self.assertEqual((loaded['minimal'], loaded['editable'], loaded['hasLearningBlocks'],
+                          loaded['hasLocalLearning']), (True, True, True, False))
             self.assertEqual(loaded['settings']['name'], 'demo-proj')
 
             # Preview skipPaths changing vendor/card.md visibility

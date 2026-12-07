@@ -231,9 +231,9 @@ def _inventory(root):
     return result
 
 
-def _desired_settings(raw,root,*,mode='default'):
+def _desired_settings(raw,root,*,mode='default',project=None):
     from memvane.learning.default_enrollment import desired_settings
-    return desired_settings(raw,root,mode=mode)
+    return desired_settings(raw,root,mode=mode,project=project)
 
 
 def _guard_state_root():
@@ -513,7 +513,7 @@ def prepare(project,root,*,expires_at_unix_ms,not_before_unix_ms,cohort_id='gene
         teacher=None
     elif memory_profile is not None or memory_evidence is not None:
         raise ValueError('setup_mode_invalid')
-    settings,dropped=_desired_settings(raw,root,mode=mode)
+    settings,dropped=_desired_settings(raw,root,mode=mode,project=project)
     return {**({'mode':mode,'bindingSha256':bound} if mode==SYNTHETIC_STAGED else
                {'mode':mode} if mode in DEFAULT_MODES else {}),
             'schema':SCHEMA,'projectRoot':str(project),'namespaceRoot':str(root),
