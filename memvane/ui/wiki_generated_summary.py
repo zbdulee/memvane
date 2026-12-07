@@ -55,31 +55,50 @@ def _quick_is_generated(path):
 
 
 class OutcomeIndex:
-    """Verify outcomes of the cards one list request matches, read from the ledger per batch of cards.
+    """Verify outcomes of the cards one list request matches.
 
-    ``load(target_paths)`` returns a ``verify_outcome_index`` of only those cards.
-    A card's outcome reads only its own entries, so an index merged from batches
-    gives each card the outcome the whole-ledger index gives it.
+    ``load(target_paths)`` returns a ``verify_outcome_index`` of only those cards,
+    ``load(None)`` the whole index. A card's outcome reads only its own entries,
+    so either gives each card the outcome the whole index gives it. A read that
+    failed (``readFailed``) leaves the cards it named without outcome, as a
+    failed whole-index read did, and never replaces what an earlier read found.
     """
 
     def __init__(self, load):
         self._load = load
         self.index = {'jobs': {}, 'verdicts': {}, 'logs': {}}
         self.loaded = set()
-        self.batches = 0
+        self.complete = False
+        self.reads = 0
+
+    def covers(self, rel):
+        return self.complete or rel in self.loaded
+
+    def _read(self, target_paths):
+        self.reads += 1
+        found = self._load(target_paths)
+        return found if isinstance(found, dict) and not found.get('readFailed') else None
 
     def ensure(self, rels):
-        missing = sorted({rel for rel in rels if rel not in self.loaded})
+        missing = sorted({rel for rel in rels if not self.covers(rel)})
         if not missing:
             return
-        part = self._load([f'.memvane/wiki/{rel}' for rel in missing])
-        self.batches += 1
-        for key, value in (part.items() if isinstance(part, dict) else ()):
-            if isinstance(value, dict):
-                self.index.setdefault(key, {}).update(value)
-            else:
-                self.index[key] = value
+        found = self._read([f'.memvane/wiki/{rel}' for rel in missing])
+        if found is not None:
+            for key, value in found.items():
+                if isinstance(value, dict):
+                    self.index.setdefault(key, {}).update(value)
+                else:
+                    self.index[key] = value
         self.loaded.update(missing)
+
+    def ensure_all(self):
+        if self.complete:
+            return
+        found = self._read(None)
+        if found is not None:
+            self.index = found
+        self.complete = True
 
     def match(self, rel, card_sha256, revisions, source_hash):
         return match_card_outcome(self.index, rel, card_sha256, revisions, source_hash=source_hash)

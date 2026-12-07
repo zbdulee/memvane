@@ -518,7 +518,7 @@ def verify_outcome_index(main_root, target_paths=None):
         found = (verify.verify_outcome_index(main_root) if target_paths is None
                  else verify.verify_outcome_index(main_root, target_paths=target_paths))
     except Exception:  # noqa: BLE001 - a missing or unreadable ledger shows no outcome
-        return empty
+        return {**empty, 'readFailed': True}
     return found if isinstance(found, dict) else empty
 
 

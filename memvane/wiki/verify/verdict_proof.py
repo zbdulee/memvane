@@ -329,7 +329,8 @@ def verify_outcome_index(project_root, target_paths=None) -> dict:
     Every entry is keyed by its own target and ``match_verify_outcome`` reads only
     the entries of the card it matches, so a card's outcome is the same whether
     the index holds every target or only that card's; each target's rows keep
-    their creation order.
+    their creation order. A read that failed returns the empty index with
+    ``readFailed: True``; an absent ledger returns it without.
     """
     from memvane.wiki.pipeline import api as pipeline
     if target_paths is not None:
@@ -362,7 +363,7 @@ def verify_outcome_index(project_root, target_paths=None) -> dict:
             'generations': gens_by_target, 'reloadMarked': reload_marked,
         }
     except (OSError, ValueError, RuntimeError, sqlite3.Error):
-        return _empty_outcome_index()
+        return {**_empty_outcome_index(), 'readFailed': True}
 
 
 def _job_matches_revision(job_payload: dict, card_sha256: str, rev_digest: str | None) -> bool:

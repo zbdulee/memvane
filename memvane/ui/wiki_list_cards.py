@@ -1,11 +1,17 @@
 """Card rows and the generated-card summary of one Wiki list request (``wiki_adapters.wiki_list``).
 
 Card-derived values come from ``wiki_card_digest`` (reread only when a card's
-change identifier moved); source freshness, skip settings and verify outcomes
-are computed per request. Verify outcomes are read for the cards the list
-matches only: those before the limit fills and every generated-prefix card,
-plus ``OUTCOME_BATCH`` more cards whenever a ledger-only filter or the search
-text delays the limit.
+change identifier moved). Every card's head is checked; a card is read and
+parsed whole only when the list matches it: before the limit fills, and after
+that only when its head says generated (as the uncached list did). Source
+freshness, skip settings and verify outcomes are computed per request.
+
+Verify outcomes: when the card filter alone decides the limit (``all``,
+``verified``, ``generated``, ``over_budget``, ``hidden`` without search text),
+the ledger rows of exactly the matched cards are read once. When the ledger,
+the sources or the search text decide it (``pending``, ``stale``, ``q``), or a
+card the plan did not name turns up, the whole index is read once instead.
+Either way one request reads the ledger at most twice.
 """
 from __future__ import annotations
 
@@ -70,11 +76,11 @@ def _card_meta(rel, digest, root, ctx):
     }
 
 
-OUTCOME_BATCH = 512
+LEDGER_DECIDED = ('pending', 'stale')
 
 
 def _may_keep(digest, status, skip):
-    """False only when ``wiki_adapters._keep`` rejects the card whatever its sources, ledger rows and text say."""
+    """Whether ``wiki_adapters._keep`` keeps the card, for the filters the card alone decides."""
     if status in ('verified', 'generated'):
         return digest['status'] == status
     if status == 'over_budget':
@@ -85,42 +91,50 @@ def _may_keep(digest, status, skip):
 
 
 def _listed(digest):
-    return digest is not None and digest['status'] in wa.CARD_STATUSES
+    return digest is not None and digest.get('status') in wa.CARD_STATUSES
 
 
-def _first_outcome_batch(items, status, skip, limit):
-    """Cards whose outcome the list will match: those before the limit fills, and every generated one."""
+def _full(digests, path, *, text=False):
+    return digests.full(path, _card_digest, limit=wa.CARD_LIMIT, text=text)
+
+
+def _planned_cards(heads, digests, status, skip, limit):
+    """The rels whose outcome the list matches: cards until the limit fills, then generated-head cards."""
     rels, kept = [], 0
-    for rel, _, digest in items:
-        if not _listed(digest):
+    for rel, path, head in heads:
+        if head is None:
             continue
-        if kept <= limit:
+        if kept > limit:
+            if head['quick']:
+                rels.append(rel)
+            continue
+        digest = _full(digests, path)
+        if _listed(digest):
             rels.append(rel)
             kept += 1 if _may_keep(digest, status, skip) else 0
-        elif digest['quick']:
-            rels.append(rel)
     return rels
 
 
-def _next_outcome_batch(items, start, full):
-    batch = [rel for rel, _, digest in items[start:] if _listed(digest) and (digest['quick'] or not full)]
-    return batch[:OUTCOME_BATCH]
+def _load_outcomes(ctx, heads, digests, status, needle, limit):
+    if needle or status in LEDGER_DECIDED:
+        ctx['outcomes'].ensure_all()
+    else:
+        ctx['outcomes'].ensure(_planned_cards(heads, digests, status, ctx['skip'], limit))
 
 
 def collect(entries, root, ctx, status, needle, limit, truncated):
     digests = CardDigests(root)
-    items = [(rel, path, digests.get(path, _card_digest, limit=wa.CARD_LIMIT)) for rel, path in entries]
-    ctx['outcomes'].ensure(_first_outcome_batch(items, status, ctx['skip'], limit))
+    heads = [(rel, path, digests.head(path)) for rel, path in entries]
+    _load_outcomes(ctx, heads, digests, status, needle, limit)
     cards, summary, full = [], _empty_generated_summary(), False
-    for position, (rel, path, digest) in enumerate(items):
-        if digest is None or (full and not digest['quick']):
+    for rel, path, head in heads:
+        if head is None or (full and not head['quick']):
             continue
-        if needle and not full:
-            digest = digests.get(path, _card_digest, limit=wa.CARD_LIMIT, fresh=True)
+        digest = _full(digests, path, text=bool(needle) and not full)
         if not _listed(digest):
             continue
-        if rel not in ctx['outcomes'].loaded:
-            ctx['outcomes'].ensure(_next_outcome_batch(items, position, full))
+        if not ctx['outcomes'].covers(rel):
+            ctx['outcomes'].ensure_all()
         meta = _card_meta(rel, digest, root, ctx)
         _record_generated(summary, meta)
         if full or not wa._keep(meta, status, needle):
