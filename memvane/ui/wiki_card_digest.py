@@ -12,9 +12,10 @@ changes its ctime and an atomic replace changes its inode. Bytes count only
 when the descriptor that was read is the file the path named: ``lstat`` before
 opening, ``fstat`` of the opened (last component no-follow) descriptor before and
 after reading, and ``lstat`` after closing all give the same identifier, and the
-read returned ``min(st_size, asked)`` bytes. A read that is not proved is tried
-once more and otherwise treated as unreadable, so bytes of another file never
-reach a digest. A file changed less than ``RACY_SECONDS`` before the read is not
+read returned ``min(st_size, asked)`` bytes. A read whose identifiers or length
+disagree is tried once more; if it still disagrees, or the read fails (for
+example the file disappears), its bytes are dropped and the card is treated as
+unreadable, so bytes of another file never reach a digest. A file changed less than ``RACY_SECONDS`` before the read is not
 kept, so a second write inside the file system's timestamp granularity cannot
 hide behind an unchanged identifier.
 
