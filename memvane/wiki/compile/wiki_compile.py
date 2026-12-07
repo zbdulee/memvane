@@ -330,6 +330,76 @@ def classify_explicit_target(raw: str, wiki_root: Path, suggested_type: str) -> 
     return "use", target
 
 
+def project_relative_wiki_path(root: Path, wiki_root: Path, raw: str) -> Path | None:
+    """The project-root-relative ``raw`` resolved, or None when it leaves ``wiki_root``."""
+    target = (root / raw).resolve()
+    try:
+        target.relative_to(wiki_root)
+    except ValueError:
+        return None
+    return target
+
+
+def suggested_type_of(candidate: dict) -> str:
+    """The candidate's card type; model output such as a list or dict falls back to concept."""
+    kind = candidate.get("suggestedType")
+    return kind if isinstance(kind, str) and kind in ALLOWED_TYPES else "concept"
+
+
+def _creatable(wiki_root: Path, target: Path) -> bool:
+    """The writer can create or replace a card at ``target``.
+
+    Name and path lengths are compared directly: a missing parent makes stat report
+    ENOENT before ENAMETOOLONG, and Path.exists() hides both on 3.12+. An existing
+    target must be a regular file and the nearest existing parent a directory.
+    """
+    def limit(name: str, fallback: int) -> int:
+        try:
+            return os.pathconf(wiki_root, name)
+        except (OSError, ValueError):
+            return fallback
+
+    if len(os.fsencode(str(target))) >= limit("PC_PATH_MAX", 1024):
+        return False
+    name_max = limit("PC_NAME_MAX", 255)
+    if any(len(os.fsencode(part)) > name_max for part in target.relative_to(wiki_root).parts):
+        return False
+    if os.path.lexists(target):
+        return target.is_file() and not target.is_symlink()
+    for parent in target.parents:
+        if os.path.lexists(parent):
+            return parent.is_dir()
+        if parent == wiki_root:
+            break
+    return True
+
+
+def drop_unusable_target_hint(root: Path, wiki_root: Path, candidate: dict) -> None:
+    """Remove an automatic extractor's ``targetPath`` unless it names a usable wiki path.
+
+    The worker calls this for model output only, in its own process; the writer's checks
+    stay strict for manual input. A hint such as the raw source path (``docs/qa/alpha.md``)
+    can never become a target, and the same frozen answer would be rejected on every retry.
+    Without it the card resolves by identity, then by slug under ``wiki_root``. Only a path
+    the writer would use as an explicit target and can stat passes through; any error while
+    judging the hint drops it rather than stopping the worker's batch.
+    """
+    if "targetPath" not in candidate:
+        return
+    raw = candidate["targetPath"]
+    suggested_type = suggested_type_of(candidate)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            outcome, target = classify_explicit_target(raw.strip(), wiki_root, suggested_type)
+            if outcome == "legacy":
+                target = project_relative_wiki_path(root, wiki_root, raw.strip())
+            if target is not None and _creatable(wiki_root, target):
+                return
+        except (OSError, ValueError, RuntimeError):
+            pass  # NUL byte, symlink loop: no card path
+    del candidate["targetPath"]
+
+
 def resolve_target(root: Path, wiki_root: Path, candidate: dict, suggested_type: str, identity_index: dict[str, set[Path]]) -> tuple[Path | None, str, list[Path]]:
     raw_target = candidate.get("targetPath")
     if isinstance(raw_target, str) and raw_target.strip():
@@ -337,10 +407,8 @@ def resolve_target(root: Path, wiki_root: Path, candidate: dict, suggested_type:
         if outcome == "use":
             return normalized, "explicit", []
         if outcome == "legacy":
-            target = (root / raw_target.strip()).resolve()
-            try:
-                target.relative_to(wiki_root)
-            except ValueError:
+            target = project_relative_wiki_path(root, wiki_root, raw_target.strip())
+            if target is None:
                 return None, "unsafe", []
             if not source_text.is_wiki_meta_page(target, wiki_root):
                 return target, "explicit", []
@@ -528,7 +596,7 @@ def markdown_page(candidate: dict, summary: str, status: str, redactions: list[s
     # 그 카드의 verify·dedup이 영구히 멈춘다).
     # type·confidence·status는 닫힌 집합이라 unquoted를 유지한다(TYPE_DIRS 조회와
     # frontmatter_patch_scalar의 status 표기 정책이 그 형태를 전제한다).
-    suggested_type = candidate.get("suggestedType") if candidate.get("suggestedType") in ALLOWED_TYPES else "concept"
+    suggested_type = suggested_type_of(candidate)
     confidence = candidate.get("confidence") if candidate.get("confidence") in ALLOWED_CONFIDENCE else "medium"
     status = status if status in settings_types.WIKI_STATUSES else "generated"
     sources = candidate.get("sources") if isinstance(candidate.get("sources"), list) else []
@@ -1034,7 +1102,7 @@ def _compile_locked(root: Path, config: dict, compile_cfg: dict,
                              ensure_ascii=False))
             return 0
 
-    suggested_type = candidate.get("suggestedType") if candidate.get("suggestedType") in ALLOWED_TYPES else "concept"
+    suggested_type = suggested_type_of(candidate)
     identity_index = build_identity_index(wiki_root)
     target, target_reason, target_matches = resolve_target(root, wiki_root, candidate, suggested_type, identity_index)
     if selected is not None and target is not None and target.exists():
@@ -1183,14 +1251,15 @@ def _compile_locked(root: Path, config: dict, compile_cfg: dict,
     target.parent.mkdir(parents=True, exist_ok=True)
     page = markdown_page(candidate, summary, status, redactions, h)
     action = "created"
-    if target.exists() and target_reason == "explicit":
+    if target.exists() and target_reason in ("explicit", "slug"):
         # 모델이 고른 경로가 **다른 카드**를 가리키면 갱신이 아니라 검토로 보낸다. 갱신의
         # 근거는 "같은 카드의 소스가 바뀌었다"이고, identity·source가 하나도 겹치지 않으면
         # 그 근거가 없다. 여기서 덮으면 (a) 다음 verify가 inconclusive를 내면 카드가 삭제되고
         # `auto:end` 밖 사람이 쓴 섹션이 영구 소실되며(원장에 본문이 없다), (b) pass를 내면
         # 본문은 새 소스의 사실인데 frontmatter의 sources·title은 옛 카드로 남아 provenance가
         # 조용히 틀린다(2단계 `↳` 원문 경로가 엉뚱한 파일을 가리킨다).
-        # identity 조회로 찾은 경로(`target_reason != "explicit"`)는 정의상 일치하므로 통과.
+        # slug 경로도 같다: identity 조회가 아무것도 못 찾은 뒤라 그 자리의 카드는 다른 카드다.
+        # identity 조회로 찾은 경로(canonicalKey·alias·title)는 정의상 일치하므로 통과.
         agrees, mismatch = explicit_target_agrees(target, candidate)
         if check and not agrees:
             return _checked("merge-needed", [mismatch])
