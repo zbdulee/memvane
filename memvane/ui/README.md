@@ -107,22 +107,24 @@ SSH·headless 환경에서는 브라우저 재기동 요청에 `ui_upgrade_manua
 
 ## Overview 경고
 
-`GET /api/overview`는 읽기만 한다. 레지스트리 스냅샷(`reconcile=False`)과 서버 메모리의 마지막 view 확인 결과를 읽고, 재스캔·view 확인·스레드를 시작하지 않는다. 서버 배경 작업은 없다. 읽기의 main route 증명과 registry 연결은 기존 경로를 그대로 쓰므로, hot rollback journal이 있는 main store나 registry DB를 읽기가 되돌릴 수 있다.
+`GET /api/overview`는 재스캔·view 확인·스레드를 시작하지 않는다. 레지스트리 스냅샷(`reconcile=False`)과 서버 메모리의 마지막 view 확인 결과를 읽는다. 서버 배경 작업은 없다. 읽기의 main route 증명과 registry 연결은 기존 경로를 그대로 쓰므로, hot rollback journal이 있는 main store나 registry DB를 읽기가 되돌릴 수 있다.
 
 `상태 재스캔`(`POST /api/overview/reconcile`, `overview_check.py`)은 사용자의 명시적 요청이다. 요청 안에서 다음 순서로 한 번 확인한다.
 
-1. registry DB 옆, 그리고 활성 main 체크아웃의 설치 state 디렉터리에 `-journal`이 있으면 거절한다. 응답은 `409`, `code: hot_journal`, 안내 문구(`error`), 그 경로(`paths`)다. 거절은 그 파일들을 열지 않는다. 검사는 디렉터리 항목만 보므로 검사 직후 생긴 sidecar는 보지 못한다.
+1. registry DB 옆에 `-journal`이 있으면 DB를 열기 전에 거절한다. 설치 base(`<state base>/installs`)의 어느 설치 디렉터리에든 `-journal`이 있어도 거절한다. route는 `<설치 base>/<installId>/store.sqlite`만 증명하고, registry backfill은 미등록 설치를 찾으러 이 base를 훑는다. 그래서 이 검사는 등록 행의 상태(활성·`missing_pending`·스냅샷 행 상한 밖)나 등록 여부와 상관없이 재스캔이 열 수 있는 store를 모두 덮는다.
+   - 응답은 `409`, `code: hot_journal`, 안내 문구(`error`), 그 경로(`paths`)다. 설치 base를 읽지 못하면 `409 precheck_unavailable`이다.
+   - 거절은 그 파일들을 열지 않는다. 검사는 디렉터리 항목만 보므로 검사 직후 생긴 sidecar는 보지 못한다.
 2. 기본 예산(행 32개·백필 32개·2초)의 `registry.api.reconcile`을 한 번 돌린다.
 3. 연결 worktree view를 확인한다(아래).
 4. 새 Overview를 돌려준다.
 
-한 서버에서 확인은 한 번에 하나다. 진행 중에 들어온 요청은 `409 check_running`으로 거절한다. 프런트는 거절 이유를 배너에 "재스캔 보류"로 보이고, 화면은 GET으로 다시 읽는다.
+한 서버에서 확인은 한 번에 하나다. 진행 중에 들어온 요청은 `409 check_running`으로 거절한다. 프런트는 거절 이유를 배너에 "재스캔 보류"로 보인다. `check_running`이면 끝난 뒤 GET으로 한 번 다시 읽는다. `hot_journal`·`precheck_unavailable`이면 GET이 같은 DB를 열 수 있으므로 지금 화면을 그대로 두고 자동으로 다시 읽지 않는다. 이후의 SSE 갱신은 평소대로 GET을 보낸다. 색인 동기화 예약, 설정 해제, 온보딩 활성화가 성공하면 재스캔이 아니라 GET 한 번으로 다시 읽는다. setup 경로가 registry를 직접 갱신한다.
 
-프런트는 탭마다 Overview GET을 하나만 보낸다. 요청 중에 온 SSE 갱신은 끝난 뒤 한 번으로 합친다. GET은 탭이 보일 때만 시작한다. 숨은 동안의 갱신과, 숨은 사이에 차례가 온 후속 갱신은 대기 하나로 남았다가 `visibilitychange`나 focus 때 한 번 받는다. 탭끼리는 합치지 않으므로, 보이는 창 둘은 같은 이벤트에 한 번씩 받는다.
+프런트는 탭마다 Overview GET을 하나만 보낸다. 요청 중에 온 SSE 갱신은 끝난 뒤 한 번으로 합친다. 재스캔 POST가 도는 동안에는 GET을 시작하지 않는다. 그동안 온 갱신은 POST 결과를 적용한 뒤 한 번 받는다. 그래서 POST보다 늦게 끝난 GET이 POST의 새 결과를 덮지 않는다. GET은 탭이 보일 때만 시작한다. 숨은 동안의 갱신과, 숨은 사이에 차례가 온 후속 갱신은 대기 하나로 남았다가 `visibilitychange`나 focus 때 한 번 받는다. 탭끼리는 합치지 않으므로, 보이는 창 둘은 같은 이벤트에 한 번씩 받는다.
 
 - **등록 정보**: 레지스트리가 `absent`·`busy`·`recovery_required`면 경고한다. `stale`은 경고가 아니라 "등록 정보가 오래되었습니다" 안내와 재스캔 버튼이다. KPI는 "오래됨"으로 적는다. 카드 헤더의 재스캔 버튼은 `busy`·`recovery_required`에서 숨긴다. 이 버튼은 다른 수동 쓰기 액션과 달리 read-only 모드에서도 동작하는 명시적 요청이다(기존 동작).
 - **준비 중인 연결 worktree**: 지난 24시간에 `view_preparing` recall이 있었던 설치의 `ready` 연결 worktree를 재스캔 때 확인한다.
-  - 상한과 순서: 한 번에 최대 16개를 보고, 지난 재스캔이 멈춘 다음 worktree부터 돌아가며 본다. 16개를 넘거나 시간 예산에서 멈추면 "연결 worktree N개 중 M개를 확인했습니다"(`view_check_partial`)를 띄우고, 다음 재스캔이 나머지를 잇는다.
+  - 상한과 순서: 한 번에 최대 16개를 보고, 지난 재스캔이 멈춘 다음 worktree부터 돌아가며 본다. 재스캔 뒤 결과가 있는 worktree가 후보보다 적으면 `view_check_partial`을 띄우고, 다음 재스캔이 나머지를 잇는다. 이유는 16개 상한, 시간 예산, 판정 불가다. 문구는 "연결 worktree N개 중 M개의 상태를 확인했습니다"다. M은 이번 재스캔 뒤 결과가 남아 있는 수이고 시도한 수가 아니다. 이번 재스캔에서 판정하지 못한 것이 있으면 "이번 재스캔에서 K개는 판정하지 못했습니다"를 덧붙인다.
   - 시간 예산: 새 확인은 시작 뒤 10초 안에서만 시작한다. worktree마다 남은 예산에서 최대 2초를 linked route의 git과 deadline을 받는 journal 읽기에 넘긴다. route의 store identity 대기, reader 재증명, store header·head 읽기는 각자의 상한을 따른다. 그래서 POST 응답은 10초에 진행 중이던 확인 하나의 그 상한만큼 더 걸릴 수 있다.
   - 확인 방법: recall이 검색 전에 하는 읽기와 같다. linked route를 증명하고, `journal.api.resolve_endpoint`(공유 reader lifetime, journal 복구 없음)로 main checkout의 reader를 얻고, `journal.api.pin_schema3(..., pin_view=False)`로 그 worktree view의 head만 확인한다. 등록 행이나 게시 head가 없으면 준비 중이다. main store 옆에 `-journal`이 있으면 판정하지 않는다. sync wake는 내지 않는다.
   - 표시: 준비 중인 worktree마다 경로를 적은 `view_preparing` 안내(`target` 범위)를 띄우고, 그 노드의 `viewState`를 `view_preparing`으로 바꾼다. 결과는 10분 동안 보인다. 다음 재스캔에서 그 worktree를 다시 확인하면 그 결과로 바뀌고, 판정하지 못하면 지난 결과를 버린다.

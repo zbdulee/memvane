@@ -168,40 +168,52 @@ function useOverview(enabled: boolean) {
     }, REFRESH_DEBOUNCE_MS);
   }, [refresh]);
 
-  // A refused rescan (409: a hot -journal, or another rescan running) is a notice; the overview stays.
+  // The rescan POST holds the gate, so no GET answers after it and hides its result. A refusal
+  // (409) is a notice: for another rescan running the gate refreshes once after; for a hot
+  // -journal or an unverified install directory the screen stays as it is, since a GET would
+  // open the same databases.
   const [rescanNotice, setRescanNotice] = useState<string | null>(null);
   const reconcile = async () => {
     setReconciling(true);
     setRescanNotice(null);
+    gate.current?.hold();
+    const version = ++overviewRequest.current;
+    let drop = false;
     try {
-      await loadOverview(async () => {
-        try {
-          return await reconcileOverview();
-        } catch (error) {
-          if (!(error instanceof ApiError) || error.status !== 409) throw error;
-          setRescanNotice(error.message);
-          return getOverview();
-        }
-      });
+      const next = await reconcileOverview();
+      if (version === overviewRequest.current) {
+        setOverview(next);
+        setLoadError(null);
+      }
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        setRescanNotice(error.message);
+        drop = error.code !== 'check_running';
+        if (!drop) gate.current?.request();
+      } else if (version === overviewRequest.current) {
+        setLoadError(describe(error));
+      }
     } finally {
+      gate.current?.release(drop);
       setReconciling(false);
     }
   };
 
-  return {overview, loadError, reconciling, reconcile, scheduleRefresh, rescanNotice};
+  return {overview, loadError, reconciling, reconcile, refresh, scheduleRefresh, rescanNotice};
 }
 
-function OverviewRoute({overview, selected, loadError, reconciling, readOnly, onReconcile}: {
+function OverviewRoute({overview, selected, loadError, reconciling, readOnly, onReconcile, onRefresh}: {
   overview: OverviewResponse | null;
   selected: WorktreeNode | null;
   loadError: string | null;
   reconciling: boolean;
   readOnly: boolean;
   onReconcile: () => void;
+  onRefresh: () => void;
 }) {
   if (overview !== null) {
     return <OverviewPage overview={overview} selected={selected} tab="overview" reconciling={reconciling}
-      readOnly={readOnly} onReconcile={onReconcile} />;
+      readOnly={readOnly} onReconcile={onReconcile} onRefresh={onRefresh} />;
   }
   return loadError === null ? <div class="empty-note">현황을 불러오는 중…</div> : null;
 }
@@ -366,6 +378,7 @@ function DashboardTabs(props: {
   loadError: string | null;
   reconciling: boolean;
   reconcile: () => void;
+  refresh: () => void;
   session: SessionMeta;
   preferences: UiPreferences;
   idle: number | null;
@@ -379,7 +392,7 @@ function DashboardTabs(props: {
   if (tab === 'overview') {
     return (
       <OverviewRoute overview={overview} selected={selected} loadError={props.loadError} reconciling={props.reconciling}
-        readOnly={session.readOnly} onReconcile={props.reconcile} />
+        readOnly={session.readOnly} onReconcile={props.reconcile} onRefresh={props.refresh} />
     );
   }
   if (tab === 'wiki') {
@@ -409,7 +422,8 @@ function DashboardTabs(props: {
 function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme: 'dark' | 'light'; onToggleTheme: () => void}) {
   const route = useRoute();
   const showingSettings = route.tab === 'settings';
-  const {overview, loadError, reconciling, reconcile, scheduleRefresh, rescanNotice} = useOverview(!showingSettings);
+  const {overview, loadError, reconciling, reconcile, refresh, scheduleRefresh, rescanNotice} =
+    useOverview(!showingSettings);
   const [idle, setIdle] = useState<number | null>(session.idleSecondsRemaining);
   const [preferences, setPreferences] = useState<UiPreferences>(session.preferences);
   const [eventsRefreshToken, setEventsRefreshToken] = useState(0);
@@ -550,8 +564,8 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
         selected={selected?.targetId ?? null}
         readOnly={session.readOnly}
         readOnlyReason={session.readOnlyReason ?? null}
-        onSynced={() => void reconcile()}
-        onRestored={() => void reconcile()}
+        onSynced={refresh}
+        onRestored={refresh}
         loading={overview === null && loadError === null}
       />
       <main class="main-wrap">
@@ -579,6 +593,7 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
             loadError={loadError}
             reconciling={reconciling}
             reconcile={() => void reconcile()}
+            refresh={refresh}
             session={session}
             preferences={preferences}
             idle={idle}

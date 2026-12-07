@@ -40,12 +40,14 @@ def registry_alerts(snapshot):
 
 
 def view_check_alerts(view_check):
-    """The last explicit view check reached only part of the linked worktrees (limit or time budget)."""
-    if not view_check or view_check['checked'] >= view_check['total']:
+    """After the last explicit view check, some linked worktrees have no result (limit, time budget, unjudged)."""
+    if not view_check or view_check['known'] >= view_check['total']:
         return []
+    message = f'연결 worktree {view_check["total"]}개 중 {view_check["known"]}개의 상태를 확인했습니다.'
+    if view_check['unjudged']:
+        message += f' 이번 재스캔에서 {view_check["unjudged"]}개는 판정하지 못했습니다.'
     return [{'code': 'view_check_partial', 'severity': 'info', 'scope': {'kind': 'global'},
-             'message': f'연결 worktree {view_check["total"]}개 중 {view_check["checked"]}개를 확인했습니다. '
-                        '상태 재스캔을 다시 하면 나머지를 이어서 확인합니다.',
+             'message': message + ' 상태 재스캔을 다시 하면 나머지를 이어서 확인합니다.',
              'retryInSeconds': None}]
 
 

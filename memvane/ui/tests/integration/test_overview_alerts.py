@@ -133,7 +133,8 @@ class ResourceDeferralAlerts(AlertMixin, FixtureCase):
 class ExplicitRescan(AlertMixin, FixtureCase):
     def setUp(self):
         super().setUp()
-        _project, self.install = self.onboard()
+        project, self.install = self.onboard()
+        self.project_root = str(project.root)
         self.make_stale()
 
     def make_stale(self):
@@ -165,6 +166,37 @@ class ExplicitRescan(AlertMixin, FixtureCase):
         self.assertEqual((Path(self.install.store_path).read_bytes(), sidecar.read_bytes()), (torn, hot))
         self.assertEqual(self.scans(), before)
 
+    def assert_refused_and_kept(self, service, store_path):
+        _old, sidecar = kill_mid_write(store_path)
+        torn, hot = Path(store_path).read_bytes(), sidecar.read_bytes()
+        with self.assertRaises(overview_check.CheckRefused) as refused:
+            service.check()
+        self.assertEqual((refused.exception.code, refused.exception.paths), ('hot_journal', [str(sidecar)]))
+        self.assertEqual((Path(store_path).read_bytes(), sidecar.read_bytes()), (torn, hot))
+
+    def test_an_unregistered_install_the_backfill_would_open_is_checked(self):
+        from tests.support.install_builder import build_install
+        from tests.support.project import make_project
+        project = make_project(self.home, name='loose', dirname='loose')
+        project.write_note('notes.md', 'Loose notes.\n')
+        project.commit()
+        loose = build_install(self, project, install_id='f' * 32)
+        rows = registry.snapshot(home=self.home, reconcile=False)['rows']
+        self.assertNotIn(str(loose.state), {row['stateRoot'] for row in rows})
+        self.assert_refused_and_kept(self.service(), loose.store_path)
+
+    def test_a_missing_checkout_that_came_back_is_checked(self):
+        root = Path(self.project_root)
+        away = root.with_name(root.name + '-away')
+        root.rename(away)
+        result = registry.reconcile(seconds=60.0)
+        self.assertEqual(result['status'], 'ok', result)
+        statuses = {row['status'] for row in registry.snapshot(home=self.home, reconcile=False)['rows']
+                    if row['targetRoot'] == str(root)}
+        self.assertEqual(statuses, {'missing_pending'})
+        away.rename(root)
+        self.assert_refused_and_kept(self.service(), self.install.store_path)
+
     def test_a_hot_registry_journal_refuses_before_the_registry_is_opened(self):
         service = self.service()
         database = registry.database_path(home=self.home)
@@ -192,11 +224,12 @@ class RescanOverHttp(AlertMixin, ServerCase):
         _project, install = self.onboard()
         cookie = self.login()
         _old, sidecar = kill_mid_write(install.store_path)
+        torn, hot = Path(install.store_path).read_bytes(), sidecar.read_bytes()
         status, _found, body = self.browser('POST', '/api/overview/reconcile', cookie=cookie, body={})
         self.assertEqual((status, body['code'], body['paths']), (409, 'hot_journal', [str(sidecar)]))
         self.assertIn('-journal', body['error'])
-        status, _found, body = self.browser('GET', '/api/overview', cookie=cookie)
-        self.assertEqual(status, 200)
+        # The dashboard keeps its screen after this refusal (overview-refresh.test.mjs): no GET follows.
+        self.assertEqual((Path(install.store_path).read_bytes(), sidecar.read_bytes()), (torn, hot))
 
 
 class PreparingWorktreeViews(AlertMixin, FixtureCase):
@@ -305,12 +338,15 @@ class ViewProbeOrder(AlertMixin, FixtureCase):
         names = [item[0] for item in self.targets]
         self.assertEqual(self.check(), names[:VIEW_PROBE_LIMIT])
         partial = self.service_.view_check()
-        self.assertEqual(partial, {'checked': VIEW_PROBE_LIMIT, 'total': len(names)})
+        self.assertEqual(partial, {'total': len(names), 'known': VIEW_PROBE_LIMIT, 'unjudged': 0})
         alert, = overview_alerts.view_check_alerts(partial)
         self.assertEqual((alert['code'], alert['severity']), ('view_check_partial', 'info'))
-        self.assertIn(f'{len(names)}개 중 {VIEW_PROBE_LIMIT}개', alert['message'])
+        self.assertIn(f'{len(names)}개 중 {VIEW_PROBE_LIMIT}개의 상태를 확인', alert['message'])
         self.assertEqual(self.check(), names[VIEW_PROBE_LIMIT:] + names[:VIEW_PROBE_LIMIT - 4])
         self.assertEqual(set(self.service_.view_states()), set(names))
+        # Every candidate now has a result: no partial notice although this pass probed 16.
+        self.assertEqual(self.service_.view_check(), {'total': len(names), 'known': len(names), 'unjudged': 0})
+        self.assertEqual(overview_alerts.view_check_alerts(self.service_.view_check()), [])
 
     def test_an_unjudged_probe_forgets_the_earlier_answer(self):
         self.answers['t00'] = 'preparing'
@@ -319,8 +355,9 @@ class ViewProbeOrder(AlertMixin, FixtureCase):
         self.answers['t00'] = None
         self.check(self.targets[:2])
         self.assertNotIn('t00', self.service_.view_states())
-        self.assertEqual(self.service_.view_check(), {'checked': 2, 'total': 2})
-        self.assertEqual(overview_alerts.view_check_alerts(self.service_.view_check()), [])
+        self.assertEqual(self.service_.view_check(), {'total': 2, 'known': 1, 'unjudged': 1})
+        alert, = overview_alerts.view_check_alerts(self.service_.view_check())
+        self.assertIn('2개 중 1개의 상태를 확인했습니다. 이번 재스캔에서 1개는 판정하지 못했습니다.', alert['message'])
 
     def test_targets_that_leave_the_candidates_are_dropped(self):
         self.check(self.targets[:3])
@@ -328,4 +365,5 @@ class ViewProbeOrder(AlertMixin, FixtureCase):
         self.check(self.targets[:1])
         self.assertEqual(set(self.service_.view_states()), {'t00'})
         self.check([])
-        self.assertEqual((self.service_.view_states(), self.service_.view_check()), ({}, {'checked': 0, 'total': 0}))
+        self.assertEqual((self.service_.view_states(), self.service_.view_check()),
+                         ({}, {'total': 0, 'known': 0, 'unjudged': 0}))

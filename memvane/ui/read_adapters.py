@@ -200,11 +200,6 @@ def pending_cards(project_root):
 # ------------------------------------------------------------ route proof
 
 
-def registry_snapshot(home=None):
-    """The registry snapshot without a rescan (``recovery_required`` when it cannot be read)."""
-    return _registry(home)
-
-
 def _registry(home=None, *, reconcile=False, now=None):
     from memvane.registry import api as registry
     try:

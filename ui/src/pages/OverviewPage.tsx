@@ -41,6 +41,8 @@ interface Props {
   reconciling: boolean;
   readOnly?: boolean;
   onReconcile: () => void;
+  /** One overview GET after another feature changed something (onboarding). */
+  onRefresh: () => void;
 }
 
 function worstSlo(values: readonly SloVerdict[]): SloVerdict {
@@ -525,7 +527,7 @@ function OnboardingButton({readOnly, onActivated}: {readOnly: boolean; onActivat
   );
 }
 
-export function OverviewPage({overview, selected, tab, reconciling, readOnly = true, onReconcile}: Props) {
+export function OverviewPage({overview, selected, tab, reconciling, readOnly = true, onReconcile, onRefresh}: Props) {
   const [showDormant, setShowDormant] = useShowDormant();
   const scoped = nodesInScope(overview.projects, selected);
   // The sidebar's rule: active rows, the selected row, and a dormant main heading a shown worktree.
@@ -572,7 +574,7 @@ export function OverviewPage({overview, selected, tab, reconciling, readOnly = t
                 </button>
               )
               : null}
-            <OnboardingButton readOnly={readOnly} onActivated={onReconcile} />
+            <OnboardingButton readOnly={readOnly} onActivated={onRefresh} />
           </div>
         </div>
         {selected?.viewState === 'ready' ? (
