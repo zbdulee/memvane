@@ -672,6 +672,7 @@ def _node_evidence(path):
     A node that is no stable regular file within the limit (a directory, link,
     FIFO, an oversized file or one changing while read) is its ``lstat``
     identity with no bytes; nothing is opened through a link or read unbounded.
+    A path under a file (a cache's ``.DS_Store``) is absent.
     """
     try:
         return _read_regular(path)
@@ -679,7 +680,7 @@ def _node_evidence(path):
         pass
     try:
         return _identity(os.lstat(path)), b''
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
 
 

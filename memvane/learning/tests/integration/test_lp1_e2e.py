@@ -123,6 +123,7 @@ class LearningPath(Lp1Fixture):
         for name, row in states.items():
             self.restore()
             if row:
+                # ``LearningQueue.defer``/``block`` move only an open job (a failed training): this one is staged.
                 with shared._db(self.root) as db:
                     db.execute('UPDATE learning_jobs SET status=?,reason=?,attempts=?,failures=?,retry_at=? '
                                'WHERE job_id=?', (*row[:5], second))

@@ -171,7 +171,7 @@ def _renewal_namespace(project, state, install_id):
     return root, True
 
 
-# Refusals only the owner's setup (or the settings returning) changes: recorded once, never retried.
+# Refusals only the owner's setup or the next plugin version changes: recorded once, never retried.
 REAPPROVAL = frozenset(('renewal_binding_changed', 'renewal_authority_changed', 'renewal_authority_expansion',
                         'renewal_policy_changed', 'setup_learning_disabled'))
 

@@ -9,8 +9,9 @@ The installed-host boundary is ``RenewalFixture``'s (synthetic host bundles,
 code identity, selector heal/warm), in this process and, through a
 ``sitecustomize``, in this bundle's hook children; selection, the install
 journal and store, enrollment, the setup journal, the enable CAS and the
-shared DB are real. Shared DB rows (cases, cohort, ledger) are seeded with
-product helpers.
+shared DB are real. ``seed_122_rows`` writes the ledger through its writer
+and inserts the 1.0.22 case, cohort, job and cycle rows no writer can make
+here (the reason is at each insert).
 
 Old bundles are the repository's ``v1.0.18``/``v1.0.19`` tags, extracted with
 ``git archive`` once per process. They run as child processes with this HOME,
@@ -157,6 +158,16 @@ def released_settings_bytes(root):
 def edit_payload(session, rel=EDIT_FILE, text=EDIT_TEXT):
     return {'hook_event_name': 'PostToolUse', 'session_id': session, 'tool_name': 'Write',
             'tool_input': {'file_path': rel, 'content': text}, 'tool_use_id': 'tool-' + session}
+
+
+def teacher_ledger(db, key, rid, input_sha, choice, last):
+    """The default teacher's ledger stages for one answer (``default_teacher._call``), ending at ``last``."""
+    ledger.reserve(db, key, rid, 'first', input_sha, None, rearm=True)
+    ledger.transition(db, key, rid, 'first', ('reserved',), 'dispatch_unknown')
+    ledger.transition(db, key, rid, 'first', ('dispatch_unknown',), 'dispatched', child_pid=os.getpid())
+    ledger.transition(db, key, rid, 'first', ('dispatched',), 'answer_received',
+                      answer_sha256=digest(canonical(choice)))
+    ledger.transition(db, key, rid, 'first', ('answer_received',), last)
 
 
 class EnabledInstall(RenewalFixture):
@@ -311,36 +322,6 @@ class EnabledInstall(RenewalFixture):
             return {table: (list(db.execute('SELECT * FROM %s ORDER BY rowid' % table))
                             if table in names else None) for table in TABLES}
 
-    def seed_rows(self):
-        """Queued, gold and trained v5 cases plus cohort and ledger rows."""
-        key = self.key()
-        with shared._db(self.root) as db:
-            general_cohort._tables(db)
-            ledger.ensure(db)
-            for index, status in enumerate(('queued', 'queued', 'gold', 'trained')):
-                rid = 'seed-%d' % index
-                sample, bodies = edit_sample(rid, host=('claude', 'codex')[index % 2])
-                input_sha = digest(canonical(sample))
-                gold = (canonical({'selected_ids': [sample['candidates'][0]['candidate_id']],
-                                   'input_sha256': input_sha, 'review': 'single_pass'})
-                        if status in ('gold', 'trained') else None)
-                db.execute('INSERT INTO cases (project_key,project_root,request_id,input_sha256,sample,'
-                           'bodies,corpus_fingerprint,captured_at,split,family_keys,use_state,status,gold,'
-                           'trained_cycle) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                           (key, str(self.project), rid, input_sha, canonical(sample), canonical(bodies),
-                            'corpus', 1000.0 + index, 'train', '[]', 'active', status, gold,
-                            'cycle-0' if status == 'trained' else None))
-                db.execute('INSERT INTO project_cohort_assignments VALUES (?,?,?,?,?)',
-                           ('scope-0', rid, input_sha, 'train', 'family-%d' % index))
-                db.execute('INSERT INTO project_cohort_exposure VALUES (?,?,?,?)',
-                           ('scope-0', 'question:' + digest(rid), 'train', 'family-%d' % index))
-                if status != 'queued':
-                    ledger.reserve(db, key, rid, 'first', input_sha, None, rearm=True)
-                    db.execute("UPDATE project_gold_attempts SET stage='committed' WHERE request_id=?", (rid,))
-        before = self.rows()
-        self.assertEqual([len(before[table]) for table in TABLES[:4]], [4, 4, 4, 2])
-        return before
-
     def seed_122_rows(self, *, include_queued=True):
         """Seed 1.0.22 rows (``first_done``, ``answer_parked``, ``lineage`` job, ``blocked`` evaluation)."""
         from memvane.learning.context_learning import candidate_close
@@ -369,12 +350,15 @@ class EnabledInstall(RenewalFixture):
                                        'modelReported': 'claude-haiku-5-5', 'toolWarnings': [],
                                        'pluginWarnings': [], 'event': {'teacherHost': 'claude', 'tier': 1},
                                        'rawBytes': 128})
+                # 1.0.22's capture and teacher wrote these; its bundle refuses this stateFormat-2 install
+                # (``unselected_host_route``, asserted in ``test_old_bundle_121``) before it writes a row.
                 db.execute('INSERT INTO cases (project_key,project_root,request_id,input_sha256,sample,'
                            'bodies,corpus_fingerprint,captured_at,split,family_keys,use_state,status,first,gold,'
                            'trained_cycle) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                            (key, str(self.project), rid, input_sha, canonical(sample), canonical(bodies),
                             'corpus', 1000.0 + index, 'train', '[]', 'active', status, first, gold,
                             'cycle-0' if status == 'trained' else None))
+                # No writer assigns a cohort to a v5 edit case (``general_cohort`` skips ``EDIT_SCHEMA``).
                 db.execute('INSERT INTO project_cohort_assignments VALUES (?,?,?,?,?)',
                            ('scope-0', rid, input_sha, 'train', 'family-%d' % index))
                 db.execute('INSERT INTO project_cohort_exposure VALUES (?,?,?,?)',
@@ -382,12 +366,11 @@ class EnabledInstall(RenewalFixture):
                 if status == 'first_done':
                     payload_sha = digest(canonical({'instruction': 'i', 'text': sample['prompt']['text'],
                                                     'candidates': []}))
-                    ledger.reserve(db, key, rid, 'first', payload_sha, None, rearm=True)
-                    ledger.transition(db, key, rid, 'first', ('reserved',), 'answer_parked',
-                                      answer_sha256=digest(canonical(choice)))
+                    teacher_ledger(db, key, rid, payload_sha, choice, 'answer_parked')
                 elif status != 'queued':
-                    ledger.reserve(db, key, rid, 'first', input_sha, None, rearm=True)
-                    db.execute("UPDATE project_gold_attempts SET stage='committed' WHERE request_id=?", (rid,))
+                    teacher_ledger(db, key, rid, input_sha,
+                                   {'selected_ids': [sample['candidates'][0]['candidate_id']], 'usage': {}},
+                                   'committed')
             cycle_id = 'cohort-' + 'a' * 20
             grant = {'projectRoot': str(self.project), 'namespaceRoot': str(self.root),
                      'operations': ['gold_default', 'local_train', 'quality_evaluate'],
@@ -395,6 +378,7 @@ class EnabledInstall(RenewalFixture):
             manifest = {'id': cycle_id, 'namespace': LearningQueue(self.root).scope,
                         'approval': 'b' * 64, 'cohort': 'default-v1', 'family': 'c' * 64,
                         'members': [], 'lineage': candidate_close.lineage(grant)}
+            # A staged lineage job and its cycle come from 1.0.22's training, which refuses here (as above).
             db.execute("INSERT INTO learning_jobs VALUES (?,?,?,?,?,?,'staged',NULL,0,0,0,NULL)",
                        (cycle_id, manifest['namespace'], manifest['approval'], manifest['cohort'],
                         manifest['family'], canonical(manifest)))

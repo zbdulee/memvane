@@ -125,10 +125,13 @@ teacher 스위치는 그 namespace에서 이어진다.
 renewal이 소유자의 재승인이 있어야 바뀌는 사유(`default_renewal.REAPPROVAL`:
 결속·권한·정책 변경, 학습 꺼짐)로 거절하면 selector 유지보수는 이전 쌍을 그대로 두고
 `renewal_reapproval_required`를 남긴 뒤 실행 중 버전을 게시한다. 요청은 완료되고 같은
-입력으로 다시 띄우지 않는다. 파일이 opt-out이어도 선택 namespace에 멈춘 renewal
+입력으로 다시 띄우지 않는다. 같은 버전에서는 설정을 되돌려도 다시 갱신하지 않고, 소유자의
+setup이나 다음 plugin 버전이 갱신한다. 파일이 opt-out이어도 선택 namespace에 멈춘 renewal
 intent가 남아 있으면 요청을 띄우고, 유지보수는 새 쌍 없이 이전 쌍만 되돌린다
 (`default_renewal.restore_stopped`). 이때 실행 중 버전은 게시하지 않으므로 같은 버전에서
-학습을 다시 켜면 renewal이 다시 돈다. 되돌린 뒤의 요청은 `learning_disabled`로 건너뛴다.
+학습을 다시 켜면 renewal이 다시 돈다. 요청의 `carryoverPending`도 지우지 않으므로 연결이
+끝나지 않은 namespace는 학습을 다시 켜면 연결 갱신을 이어 간다. 되돌린 뒤의 요청은
+`learning_disabled`로 건너뛴다.
 기본 grant는 해당 host가 프로젝트에서 선택한 MemVane marketplace와
 출처·설치 바이트에 결속하며 다른 marketplace 항목은 결속하지 않는다.
 다른 host의 사본이 갱신하면 marketplace id·scope·projectPath가 같고 두
@@ -304,8 +307,10 @@ renewal은 지금 파일로 다시 계획한다.
 가리키면 `prepare`에서 첫 쓰기 전에 `profile_namespace_changed`로 거절한다
 (`learning_profile.require_namespace`). `activate`의 proposal도 같은 규칙을 쓴다.
 `live-selection` 아래 namespace의 `activate`는 명시·기본 namespace를 가리지 않고
-프로젝트 하나에 한 setup lock(`<project key>.setup.lock`)을 잡은 뒤 그 안에서
-`prepare`를 다시 확인한다. 두 활성화가 겹치면 뒤의 것은 첫 쓰기 전에 거절된다.
+프로젝트 하나에 한 setup lock을 잡은 뒤 그 안에서 `prepare`를 다시 확인한다. 두
+활성화가 겹치면 뒤의 것은 첫 쓰기 전에 거절된다. `live-selection`은 비공개(0700)여야
+하고, lock 파일은 그 옆 `setup-locks/<project key>.lock`에 있어 `live-selection`의
+상한 있는 스캔은 namespace만 센다.
 
 파일에 이미 있는 기계별 값은 계속 읽는다. 지우는 것은 명시 요청
 (`setup strip-learning-settings`, `learning-shared strip-learning-settings`)뿐이고 두
@@ -334,7 +339,8 @@ namespace는 설치 id로 키가 정해지므로 파일 root가 그것을 다음
    같은 lease를 배타로 잡는 쓰기는 현재 major의 같은 설치에 대한 `restore-origin`뿐이라
    그것만 이 구간에서 배제된다. activation은 같은 lease를 공유로 잡으므로 함께 돌 수
    있고, route 후보가 없으면 lease를 잡지 않는다. 이 경우들은 4의 route 결정 대조가
-   거절한다.
+   거절한다. 그 대조는 4에서 확인하는 시점까지의 변경만 보고, 그 뒤의 route 변경은
+   판정하지 않는다.
 4. lock 안에서 파일을 다시 읽어 SHA를 대조하고, 그 바이트로 계획을 다시 세워 고른
    namespace와 profile 행, route 결정, host digest(1에서 고른 번들 루트로 다시 잰
    값)가 1과 같은지 짧게 확인한다.

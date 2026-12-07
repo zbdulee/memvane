@@ -22,17 +22,20 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import sys
+import time
 from unittest import mock
 
 from memvane.learning import default_enrollment, project_learning_setup as setup
 from memvane.learning.context_learning import host_inventory, learning_profile, selector_heal, shared, teacher_state
 from memvane.learning.context_learning.store import canonical
 from memvane.learning.tests.old_bundle_121 import EnabledInstall, Interrupted, old_bundle
-from memvane.settings import types as settings_types
+from memvane.settings import api as settings_api, types as settings_types
 from tests.support.case import FixtureCase
 from tests.support.install_builder import build_install
 from tests.support.project import make_project
+from tests.support.reboot import simulated_reboot
 
 RELEASED = 'v1.1.12'
 # The selector warm writer itself; ``LocalInstall`` stands in for it while enrolling.
@@ -54,6 +57,7 @@ print(json.dumps(default_enrollment.prepare(cfg['project'], cfg['state'], cfg['i
 '''
 CHILD_READ = '''import json, sys
 from pathlib import Path
+import stat
 cfg = json.loads(sys.argv[1])
 from memvane.settings import api as settings
 from memvane.journal import api as journal
@@ -189,7 +193,6 @@ class LocalInstall(EnabledInstall):
         in a child with the same host stand-ins, or this bundle's (stopped at
         ``fault`` when given; a callable ``fault`` is called at each point instead).
         """
-        import time
         from memvane.learning.context_learning import selector_heal
         root = selector_heal.namespace(self.project)
         default_enrollment._prepare_namespace(root, str(self.runtime_file), str(self.model))
@@ -478,8 +481,7 @@ class LocalLearningSettings(LocalInstall):
         self.assertEqual(self.settings.read_bytes(), self.source)
 
     def test_explicit_setup_refuses_a_live_selection_open_to_others(self):
-        """The project setup lock lives in ``live-selection``: a 0755 base refuses activation before any write."""
-        import time
+        """The project setup lock needs a private ``live-selection``: a 0755 base refuses activation before any write."""
         from memvane.learning.context_learning import project_scope
         root = selector_heal.namespace(self.project)
         default_enrollment._prepare_namespace(root, str(self.runtime_file), str(self.model))
@@ -494,6 +496,14 @@ class LocalLearningSettings(LocalInstall):
         for name in (setup.NAME, learning_profile.NAME, learning_profile.INSTALL, project_scope.NAME):
             self.assertFalse((root / name).exists(), name)
         self.assertEqual(self.settings.read_bytes(), self.source)
+
+    def test_explicit_setup_leaves_only_namespaces_in_live_selection(self):
+        """The project setup lock is in ``setup-locks``: a bounded ``live-selection`` scan lists namespaces only."""
+        root = self.explicit()
+        self.assertEqual([path.name for path in root.parent.iterdir() if not path.is_dir()], [])
+        locks = root.parent.parent / 'setup-locks'
+        self.assertEqual((stat.S_IMODE(locks.lstat().st_mode), [path.name for path in locks.iterdir()]),
+                         (0o700, [root.name + '.lock']))
 
     def reset_namespace(self):
         import shutil
@@ -1104,6 +1114,19 @@ class StripLearningSettings(LocalInstall):
             record.unlink()
             self.assertEqual(self.strip()['status'], 'review_required')
 
+    def test_a_file_where_a_cache_folder_goes_is_no_bundle(self):
+        """Finder's ``.DS_Store`` beside the marketplaces and the versions: a path under it is absent."""
+        cache = self.home / '.claude/plugins/cache'
+        plugin = cache / 'finder-market/memvane'
+        plugin.mkdir(parents=True, exist_ok=True)
+        for folder in (cache, plugin):
+            (folder / '.DS_Store').write_bytes(b'\0\0\0\1Bud1')
+        review = self.strip()
+        self.assertEqual(review['status'], 'review_required', review)
+        result = self.strip(review['settingsSha256'])
+        self.assertEqual((result['status'], result['changesApplied']), ('stripped', 1), result)
+
+
 class StripDuringTeacherEnable(LocalInstall):
     teacher_off = True
 
@@ -1571,6 +1594,14 @@ class CarryFixture(LocalInstall):
         supported.start()
         self.addCleanup(supported.stop)
 
+    def other_request(self, **kwargs):
+        """The selector request of the install built after the release (spawn stubbed by the caller)."""
+        from memvane.learning import selector_maintenance as maintenance
+        from memvane.runtime.api import sync_owner
+        with sync_owner(Path(self.other.decision['storePath']), wait=False) as owner:
+            self.assertIsNotNone(owner)
+            return maintenance._request_owned(self.other.decision, owner, **kwargs)
+
     def carry(self):
         self.maintain()
         self.assertEqual(self.carried, [default_enrollment._intent(self.project, self.root, self.install_id)])
@@ -1627,8 +1658,169 @@ class CarriedNamespace(CarryFixture):
 
 
 
+def written(root, intent):
+    """(inode, mtime, bytes) of every namespace file and the intent: the same bytes written again change the inode."""
+    paths = [path for path in sorted(Path(root).rglob('*')) if path.is_file() and '.sqlite' not in path.name]
+    return {str(path): (path.stat().st_ino, path.stat().st_mtime_ns, path.read_bytes()) for path in (*paths, intent)}
+
+
+def republish(path):
+    """``path``'s own bytes put back by an atomic replace (a new inode) with the same mtime: one second, one content."""
+    info = path.stat()
+    temp = path.with_name(path.name + '.same')
+    temp.write_bytes(path.read_bytes())
+    temp.chmod(stat.S_IMODE(info.st_mode))
+    os.replace(temp, path)
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+
+class SameBytesAndReboot(LocalInstall):
+    """Two axes of the state table on an enrolled install: one content in one second, and a reboot.
+
+    Every decision reads bytes and inodes, not a modification time alone, and
+    records compare nodes by inode (``st_dev`` is compared only within one
+    process): neither axis changes an outcome or makes a write.
+    """
+
+    teacher_off = True
+
+    def setUp(self):
+        super().setUp()
+        self.enroll()
+        self.warmed()
+
+    def outcome(self):
+        """The overlay, the enrollment record, the profile binding and the strip review."""
+        return self.config(), self.record(), self.binds(), self.strip()
+
+    def test_same_bytes_in_the_same_second_change_no_decision_and_no_write(self):
+        before = self.outcome()
+        folder = settings_api.folder(self.project)
+        for path in (self.settings, folder / 'route.json', folder / settings_types.LOCAL_SELECTION_MARKER,
+                     self.state / default_enrollment.NAME):
+            with self.subTest(path=path.name):
+                republish(path)
+                files = written(self.root, self.state / default_enrollment.NAME)
+                self.assertEqual(self.outcome(), before)
+                self.enroll(expect='preserved')
+                self.maintain()
+                self.assertEqual(written(self.root, self.state / default_enrollment.NAME), files)
+
+    def test_a_reboot_changes_no_decision_and_no_write(self):
+        before, files = self.outcome(), written(self.root, self.state / default_enrollment.NAME)
+        with simulated_reboot():
+            self.assertEqual(self.outcome(), before)
+            self.enroll(expect='preserved')
+            self.maintain()
+        self.assertEqual(written(self.root, self.state / default_enrollment.NAME), files)
+
+
+class CarryAcrossAxes(CarryFixture):
+    """The carry of an earlier install's namespace across the same two axes."""
+
+    def intent(self):
+        return self.other.state / default_enrollment.NAME
+
+    def test_a_carry_after_a_reboot_reads_the_earlier_records_and_its_next_pass_writes_nothing(self):
+        """The earlier install's records were sealed before the reboot; the carry and the next pass run after it."""
+        with simulated_reboot():
+            self.carry()
+            files = written(self.root, self.intent())
+            self.maintain()
+        self.assertEqual(written(self.root, self.intent()), files)
+        self.assertEqual(self.config()['config']['sharedLearning']['root'], str(self.root))
+        self.assertEqual(default_enrollment.record(self.project, self.other.state, self.other_id)['status'],
+                         'preserved')
+
+    def test_carry_records_republished_in_the_same_second_change_no_decision_and_no_write(self):
+        self.carry()
+        root = self.config()['config']['sharedLearning']['root']
+        for path in (self.intent(), self.root / default_enrollment.BINDING, self.settings):
+            with self.subTest(path=path.name):
+                republish(path)
+                files = written(self.root, self.intent())
+                self.maintain()
+                self.assertEqual(written(self.root, self.intent()), files)
+                self.assertEqual(self.config()['config']['sharedLearning']['root'], root)
+                self.assertEqual(default_enrollment.record(self.project, self.other.state, self.other_id)['status'],
+                                 'preserved')
+        self.assertEqual(len(self.carried), 1)
+
+
+class Killed(BaseException):
+    """The selector child killed mid-run: nothing after it settles the request row."""
+
+
+class CarryRestoredUnderOptOut(CarryFixture):
+    """Same version: the carry's renewal killed mid-write, the owner's opt-out, then learning on again."""
+
+    def test_opt_out_restore_keeps_the_carry_owed_until_learning_returns(self):
+        from memvane.journal.api import ledger_read_json
+        from memvane.learning import default_renewal as renewal
+        from memvane.learning import selector_maintenance as maintenance
+        path = self.other.state / maintenance.REQUEST_FILE
+        self.warmed()
+        old, source = self.targets(), self.settings.read_bytes()
+        spawned, clock, now = [], [0], time.time_ns
+
+        def request(expected, **kwargs):
+            # Each request comes after the previous one's floor.
+            clock[0] += (maintenance.REQUEST_SECONDS + 1) * 10**9
+            with mock.patch.object(maintenance.subprocess, 'Popen', side_effect=lambda *a, **k: spawned.append(a)), \
+                    mock.patch.object(maintenance.time, 'time_ns', side_effect=lambda: now() + clock[0]):
+                self.assertEqual(self.other_request(**kwargs)['status'], expected)
+            return ledger_read_json(path)
+
+        def run(row, *patches):
+            with ExitStack() as stack:
+                for patch in patches:
+                    stack.enter_context(patch)
+                stack.enter_context(mock.patch.dict(os.environ, {'MEMVANE_SELECTOR_REQUEST_NS': str(row['requestedNs'])}))
+                self.maintain()
+            return ledger_read_json(path)
+
+        def killed(*args, **kwargs):
+            raise Killed('renewal')
+        # A newer host version: the carried namespace's renewal has a new pair to write.
+        self.select(host='claude', version='9.9.1', marker='B9.9.1')
+        row = request('spawned', force=False, origin='session')
+        self.assertIs(row[maintenance.CARRYOVER_PENDING], True)
+        with self.assertRaises(Killed):
+            run(row, mock.patch.object(renewal, '_restore_bytes', side_effect=killed))
+        self.assertTrue((self.other.state / default_enrollment.NAME).is_file())
+        self.assertTrue((self.root / learning_profile.RENEWAL).is_file())
+        self.assertEqual(ledger_read_json(path), row)
+        # The owner's opt-out: one request restores the old pair and leaves the carry owed.
+        self.write(self.settings, {**self.file(), 'contextLearning': {'capture': False}})
+        self.assertEqual(default_enrollment.record(self.project, self.other.state, self.other_id)['status'],
+                         'disabled')
+        row = request('spawned', force=False, origin='session')
+        self.assertEqual(run(row), {'requestedNs': row['requestedNs'], 'failures': 0, 'retryAfterNs': 0,
+                                    maintenance.CARRYOVER_PENDING: True})
+        self.assertFalse((self.root / learning_profile.RENEWAL).exists())
+        self.assertEqual(self.targets(), old)
+        self.assertEqual(len(spawned), 2)
+        request('skipped', force=True)
+        with mock.patch.dict(os.environ, {'QMD_SETUP_GUARD_FIXTURE': ''}), \
+                mock.patch.object(maintenance.subprocess, 'Popen', side_effect=lambda *a, **k: spawned.append(a)):
+            self.assertEqual(maintenance.due_request(str(self.project)), {'status': 'none'})
+        self.assertEqual(len(spawned), 2)
+        # Learning on again at the same version: the owed carry renews the namespace once.
+        self.settings.write_bytes(source)
+        row = request('spawned', force=False, origin='session')
+        self.assertEqual(run(row), {'requestedNs': row['requestedNs'], 'failures': 0, 'retryAfterNs': 0})
+        self.assert_settled(self.root)
+        self.assertNotEqual(self.targets(), old)
+        self.assertEqual(default_enrollment.record(self.project, self.other.state, self.other_id)['status'],
+                         'preserved')
+        for origin in ('session', 'sync'):
+            request('skipped', force=False, origin=origin)
+        self.assertEqual(len(spawned), 3)
+
+
 CHILD_ENABLE_STOPPED = '''import json, sys
 from pathlib import Path
+import stat
 cfg = json.loads(sys.argv[1])
 from memvane.learning import default_teacher_enable as enable
 
@@ -1669,13 +1861,6 @@ class CarryOriginPending(CarryFixture):
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out.strip().splitlines()[-1]), {'stopped': 'intent'})
         self.assertTrue((self.root / enable.INTENT).is_file())
-
-    def other_request(self, **kwargs):
-        from memvane.learning import selector_maintenance as maintenance
-        from memvane.runtime.api import sync_owner
-        with sync_owner(Path(self.other.decision['storePath']), wait=False) as owner:
-            self.assertIsNotNone(owner)
-            return maintenance._request_owned(self.other.decision, owner, **kwargs)
 
     def test_stopped_origin_intent_settles_the_carry_until_the_owner_restores_it(self):
         from memvane.learning import default_teacher_enable as enable
@@ -1736,7 +1921,7 @@ class UpgradeStoppedRenewal(LocalInstall):
         self.write(self.settings, {**self.file(), 'contextLearning': {'capture': False}})
         self.assertEqual(self.record(), 'disabled')
         incomplete = []
-        self.assertIs(maintenance._run(str(self.project), force=True, incomplete=incomplete), True)
+        self.assertIs(maintenance._run(str(self.project), force=True, incomplete=incomplete), maintenance._RESTORED)
         self.assertEqual(incomplete, [])
         self.assertFalse((self.root / learning_profile.RENEWAL).exists())
         self.assertEqual(self.targets(), old)
@@ -1805,6 +1990,9 @@ class BundleEvidenceReads(FixtureCase):
                 host_inventory._file_evidence(self.path)
             self.assertEqual(host_inventory._node_evidence(self.path)[1], b'')
         self.assertEqual(reads, [])
+
+    def test_path_under_a_file_is_absent(self):
+        self.assertIsNone(host_inventory._node_evidence(self.path / 'memvane/settings/types.py'))
 
     def test_link_fifo_and_directory_are_identity_only_and_never_block(self):
         link = self.tmp / 'link.py'

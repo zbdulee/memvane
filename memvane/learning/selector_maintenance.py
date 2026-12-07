@@ -236,7 +236,9 @@ def _request_owned(decision, owner, *, force, origin='session', reoffer=True):
             _offer_retry(decision, {'retryAfterNs': due})
         return {'status': 'waiting', 'dueNs': due}
     attempt = {'requestedNs': now, 'failures': _failure_count(previous), 'retryAfterNs': 0}
-    if carryover:
+    # A carry still owed stays owed through a request made for something else (the opt-out's restore).
+    owed = carryover or (isinstance(previous, dict) and previous.get(CARRYOVER_PENDING) is True)
+    if owed:
         # Linking the namespace precedes renewal and warm. A killed child
         # must remain pending even when this install already reports the same version.
         attempt[CARRYOVER_PENDING] = True
@@ -258,7 +260,7 @@ def _request_owned(decision, owner, *, force, origin='session', reoffer=True):
                              start_new_session=True, env=env, cwd='/')
     except OSError as exc:
         updated = _retry_row(attempt, now, deferred=False)
-        if carryover:
+        if owed:
             updated[CARRYOVER_PENDING] = True
         _write(path, updated, replace=True)
         _request_event(decision, 'failed', 'spawn_failed', origin=origin)
@@ -467,12 +469,13 @@ def _run_recorded(project, *, force=False):
             from memvane.journal.api import select_route
             from memvane.diagnostics import api as diagnostics
             decision = select_route(str(Path(project).resolve(strict=True)), action='update')
-            _record_request_result(decision, completed=result is True, deferred=result is not True,
-                                   reschedule=result is not None)
+            done = result is True or result is _RESTORED
+            _record_request_result(decision, completed=done, deferred=not done, reschedule=result is not None,
+                                   keep_carryover=result is _RESTORED)
             why = incomplete[-1] if result is False and incomplete else None
             diagnostics.emit('learning.selector.maintenance', decision=decision,
-                             outcome='completed' if result is True else 'deferred',
-                             reason=None if result is True else
+                             outcome='completed' if done else 'deferred',
+                             reason=None if done else
                              'learning_runtime_pending' if result is None else 'maintenance_incomplete',
                              incomplete=why if why in _INCOMPLETE else None,
                              stage=_INCOMPLETE.get(why))
@@ -578,8 +581,10 @@ def _release_deferred_request(decision, *, busy=False):
 
 
 def _record_request_result(decision, *, deferred=False, completed=False, reschedule=True, busy=False,
-                           reason=None):
+                           reason=None, keep_carryover=False):
     """Settle only the selected install's owning request, not product work proof.
+
+    ``keep_carryover``: a completed run that left a pending carry owed keeps it pending.
 
     Returns the row it wrote, or None when nothing was written.
     """
@@ -615,7 +620,7 @@ def _record_request_result(decision, *, deferred=False, completed=False, resched
                     if busy:
                         # The run is spent: later busy deferrals stay ordinary until one completes.
                         updated['busyRetries'] = BUSY_RETRY_LIMIT
-                if not completed and row.get(CARRYOVER_PENDING) is True:
+                if (not completed or keep_carryover) and row.get(CARRYOVER_PENDING) is True:
                     updated[CARRYOVER_PENDING] = True
                 ledger_write(path, updated, replace=True)
                 diagnostics.emit('learning.selector.request', outcome='completed' if completed else
@@ -653,13 +658,19 @@ def _heal_and_warm(project, decision, lease, enable, unsettled):
 
 
 _PUBLISH = object()
+# Done under the owner's opt-out: the stopped renewal got its old pair back and
+# nothing else ran, so a carry the request still owed stays pending.
+_RESTORED = object()
 # Renewal outcomes that end the pass without a retry; the namespace stays as it is.
 _SETTLED_RENEWALS = {'carryover_unsupported': 'renewal_carryover_unsupported',
                      'carryover_origin_pending': 'renewal_carryover_origin_pending'}
 
 
 def _settle_namespace(project, decision, lease, enable, result, unsettled):
-    """The namespace step after ``prepare``: ``_PUBLISH`` to publish the running version, else ``_run``'s result."""
+    """The namespace step after ``prepare``: ``_PUBLISH`` to publish the running version, else ``_run``'s result.
+
+    ``_RESTORED`` when the owner's opt-out only let a stopped renewal restore its old pair.
+    """
     from memvane.diagnostics import api as diagnostics
     from memvane.learning import default_renewal
     from memvane.learning.context_learning import selector_heal
@@ -673,7 +684,7 @@ def _settle_namespace(project, decision, lease, enable, result, unsettled):
             return unsettled('renewal_refused')
         # Done without publishing: the version stays unpublished, so turning
         # learning back on at this version still renews the namespace.
-        return True
+        return _RESTORED
     if status not in ('selected', 'preserved'):
         # pending_runtime needs installation/model choice, not an hourly poll.
         return None if status == 'pending_runtime' else unsettled('prepare_status')
@@ -687,7 +698,7 @@ def _settle_namespace(project, decision, lease, enable, result, unsettled):
     except (ValueError, selector_heal.HealRefused) as exc:
         code = str(exc)
         if code in default_renewal.REAPPROVAL:
-            # The old pair stays; only the owner's setup (or the settings returning) changes this.
+            # The old pair stays until the owner's setup or the next plugin version.
             diagnostics.emit('learning.selector.maintenance', outcome='skipped',
                              reason='renewal_reapproval_required', decision=decision)
             return _PUBLISH
@@ -708,7 +719,8 @@ def _settle_namespace(project, decision, lease, enable, result, unsettled):
 def _run(project, *, force=False, incomplete=None):
     """Serialize selector repair and monotonic version publication off-hook.
 
-    True when done, None when the runtime is not installed, False when a step
+    True when done (``_RESTORED`` when the opt-out only let a stopped renewal
+    restore its old pair), None when the runtime is not installed, False when a step
     did not settle; ``incomplete`` (a list) then receives that step's fixed
     reason, a key of ``_INCOMPLETE``.
     """

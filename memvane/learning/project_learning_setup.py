@@ -7,7 +7,7 @@ configuration after compare-and-swap checks, preserving new captures/candidates.
 """
 from __future__ import annotations
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 import fcntl
 import hashlib
 import json
@@ -543,19 +543,19 @@ def _locked(root):
 
 @contextmanager
 def _project_locked(project,root):
-    """One activation per project across its namespaces in ``live-selection`` (explicit and default).
+    """One activation per project across its namespaces in a private ``live-selection`` (explicit and default).
 
-    The setup re-proves ``prepare`` under it, so the later of two racing
-    activations refuses before its first write; a root elsewhere is no overlay
-    candidate and takes only its own lock.
+    The setup re-proves ``prepare`` under it, so the later of two racing activations refuses before
+    its first write; a root elsewhere is no overlay candidate and takes only its own lock. The lock
+    file is in ``setup-locks`` beside ``live-selection``, whose bounded scans list namespaces only.
     """
     from memvane.learning.context_learning.runtime_setup import learning_state_base
-    from memvane.runtime.api import coordination_lock
-    from memvane.settings.types import learning_namespace
+    from memvane.runtime.api import coordination_lock;from memvane.settings.types import learning_namespace
     explicit=Path(learning_namespace(learning_state_base(),project))
-    if Path(root).parent!=explicit.parent:
-        yield;return
-    fd=coordination_lock(_path(explicit.parent,directory=True,private=True)/(explicit.name+'.setup.lock'))
+    if Path(root).parent!=explicit.parent:yield;return
+    locks=_path(explicit.parent,directory=True,private=True).parent/'setup-locks'
+    with suppress(FileExistsError):os.mkdir(locks,0o700)
+    fd=coordination_lock(_path(locks,directory=True,private=True)/(explicit.name+'.lock'))
     try:fcntl.flock(fd,fcntl.LOCK_EX);yield
     finally:os.close(fd)
 
