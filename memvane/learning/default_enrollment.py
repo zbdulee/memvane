@@ -48,7 +48,7 @@ def predecessor_namespace(project, install_id):
     from memvane.learning import project_learning_setup as setup
     project = Path(project).resolve(strict=True)
     try:
-        raw = learning_profile._settings(project)
+        raw = learning_profile.effective_settings(project)
         validate_preferences(raw)
         shared = raw.get('sharedLearning', {})
         configured = shared.get('root')
@@ -104,6 +104,7 @@ def desired_settings(raw, root, *, mode='default'):
     learning = settings.setdefault('contextLearning', {})
     shared = settings.setdefault('sharedLearning', {})
     if not isinstance(learning,dict) or not isinstance(shared,dict):raise ValueError('setup_settings_invalid')
+    learning_profile.absent_root(shared)
     if shared.get('root') not in (None,str(root)):raise ValueError('setup_namespace_changed')
     if settings.get('indexing') is False:raise ValueError('setup_indexing_disabled')
     learning.update(capture=True,autoCycle=True)
@@ -292,7 +293,7 @@ def carry_forward(project, root, state, install_id):
 def record(project, state, install_id):
     project = Path(project).resolve(strict=True)
     state = learning_profile.resident._private_state(Path(state))
-    raw = learning_profile._settings(project)
+    raw = learning_profile.effective_settings(project)
     from memvane.settings import api as settings
     if not settings.is_minimal_settings(raw):
         return {'status': 'disabled'}
@@ -323,6 +324,141 @@ def record(project, state, install_id):
     else:
         _atomic_json(path, row)
     return {'status': 'pending_runtime', 'choice': row['choice']}
+
+
+def _stripped(raw):
+    """``raw`` keeping only the learning opt-outs (``false``), and the removed ``block.field`` names."""
+    result, removed = dict(raw), []
+    for key in ('contextLearning', 'sharedLearning'):
+        block = raw.get(key)
+        if not isinstance(block, dict):
+            continue
+        kept = {name: value for name, value in block.items() if value is False}
+        removed += sorted(key + '.' + name for name in block if name not in kept)
+        if kept:
+            result[key] = kept
+        else:
+            result.pop(key)
+    return result, removed
+
+
+def _activated_profile(project, root):
+    """The accepted proposal of ``root``'s activated profile for ``project``, or None."""
+    from memvane.learning import project_learning_setup as setup
+    try:
+        root = setup._path(root, directory=True, private=True)
+        envelope = read_private_json(root / learning_profile.NAME)
+        install = read_private_json(root / learning_profile.INSTALL)
+        journal = root / setup.NAME
+        phase = read_private_json(journal).get('phase') if os.path.lexists(journal) else 'activated'
+    except (OSError, ValueError, AttributeError):
+        return None
+    row = envelope.get('proposal') if isinstance(envelope, dict) else None
+    if (not isinstance(row, dict) or phase != 'activated'
+            or envelope != {'acceptedSha256': learning_profile.digest(row), 'proposal': row}
+            or install != {**envelope, 'phase': 'activated'}
+            or row.get('projectRoot') != str(project) or row.get('namespaceRoot') != str(root)):
+        return None
+    return row
+
+
+def _older_hosts(project):
+    """Enabled MemVane host installs older than this bundle: they read only the file's learning blocks."""
+    from memvane.kernel.memvane_version import plugin_version, version_key
+    from memvane.learning.context_learning import host_inventory
+    running, home, older = version_key(plugin_version()), Path.home().resolve(), []
+    for argv in (('claude', 'plugin', 'list', '--json'), ('codex', 'plugin', 'list', '--json')):
+        try:
+            listed = host_inventory._project_listing(argv, home, project)
+        except Exception as exc:
+            if isinstance(exc, ValueError) and str(exc) == 'history_project_cli_unavailable':
+                continue  # That host is not installed here: it runs no MemVane.
+            raise ValueError('strip_host_inventory_unavailable') from exc
+        rows = listed.get('plugins', listed.get('installed')) if isinstance(listed, dict) else listed
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError('strip_host_inventory_unavailable')
+        for row in rows:
+            name = row.get('id', row.get('pluginId', row.get('name')))
+            if (not isinstance(name, str) or name.split('@', 1)[0] != 'memvane'
+                    or row.get('enabled') is not True or row.get('installed') is False):
+                continue
+            key = version_key(row.get('version'))
+            if key is None or key < running:
+                older.append(argv[0] + ':' + str(row.get('version')))
+    return older
+
+
+def _strip_review(project):
+    """``(stripped, removed)`` for the settings file, or a refusal.
+
+    The file keeps only learning opt-outs. Refused unless the local profile the
+    settings reader then finds is this file's own activated namespace with an
+    unchanged binding, no renewal or teacher-enable intent holds its CAS on the
+    file bytes, and no older MemVane host (which reads only the file) is installed.
+    """
+    from memvane.settings import api as settings, types as settings_types
+    raw = learning_profile._settings(project)
+    if not settings.is_minimal_settings(raw) or settings.normalize_config(raw, project.name).get('learningSettingsInvalid'):
+        raise ValueError('strip_settings_invalid')
+    stripped, removed = _stripped(raw)
+    if not removed:
+        return stripped, removed
+    configured = raw.get('sharedLearning', {}).get('root')
+    chosen = next((root for root in learning_profile.local_namespaces(project)
+                   if _activated_profile(project, root) is not None), None)
+    if chosen is None or (configured is not None and Path(configured) != chosen):
+        raise ValueError('strip_local_learning_missing')
+    row = _activated_profile(project, chosen)
+    after = settings_types.merge_local_learning(stripped, {key: row['settings'][key] for key in (
+        'contextLearning', 'sharedLearning') if isinstance(row['settings'].get(key), dict)})
+    if not (learning_profile._binding_matches(row, learning_profile.effective_settings(project))
+            and learning_profile._binding_matches(row, after)):
+        raise ValueError('strip_effective_changed')
+    if os.path.lexists(chosen / learning_profile.RENEWAL) or os.path.lexists(chosen / learning_profile.TEACHER_ENABLE):
+        raise ValueError('strip_intent_pending')
+    if _older_hosts(project):
+        raise ValueError('strip_older_host_installed')
+    return stripped, removed
+
+
+def strip_settings(project, *, expected_sha256=None):
+    """Remove machine-local learning values from the committed settings file (explicit request only).
+
+    Without ``expected_sha256`` this is the read-only review. With it, one
+    atomic write under the settings lock replaces exactly those file bytes.
+    """
+    import tempfile
+    from memvane.learning import project_learning_setup as setup
+    from memvane.learning.context_learning.inference_identity import file_sha
+    from memvane.learning.context_learning.training_cursor import _sync
+    from memvane.settings.api import settings_lock
+    project = Path(project).resolve(strict=True)
+    path = setup._path(setup._project_settings(project))
+    if expected_sha256 is None:
+        _, removed = _strip_review(project)
+        return {'status': 'review_required' if removed else 'current', 'settingsSha256': file_sha(path),
+                'removes': removed, 'changesApplied': 0}
+    with settings_lock(project):
+        if file_sha(path) != expected_sha256:
+            raise ValueError('strip_settings_changed')
+        stripped, removed = _strip_review(project)
+        if not removed:
+            return {'status': 'current', 'settingsSha256': expected_sha256, 'removes': [], 'changesApplied': 0}
+        fd, name = tempfile.mkstemp(prefix='.strip-', dir=path.parent)
+        try:
+            os.fchmod(fd, stat.S_IMODE(path.stat().st_mode))
+            with os.fdopen(fd, 'wb') as out:
+                out.write((json.dumps(stripped, ensure_ascii=False, indent=2) + '\n').encode())
+                out.flush()
+                os.fsync(out.fileno())
+            if file_sha(path) != expected_sha256:
+                raise ValueError('strip_settings_changed')
+            os.replace(name, path)
+        finally:
+            if os.path.exists(name):
+                os.unlink(name)
+        _sync(path.parent)
+    return {'status': 'stripped', 'removed': removed, 'settingsSha256': file_sha(path), 'changesApplied': 1}
 
 
 def _prepare_namespace(root, executable, model):

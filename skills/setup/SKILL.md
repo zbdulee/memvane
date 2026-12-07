@@ -95,9 +95,10 @@ is activated; a selected profile does not prove that training or model
 replacement has occurred. Resource admission still applies.
 
 When the user asks to turn off learning for this project, confirm the project
-root, then update only the existing settings fields `contextLearning.capture`
-and `contextLearning.autoCycle` to `false` and `sharedLearning.enabled` to
-`false`, preserving the other settings. Report that learning is disabled. This
+root, then set `contextLearning.capture`, `contextLearning.autoCycle` and
+`sharedLearning.enabled` to `false` (adding a field the file lacks), preserving
+the other settings. A `false` in the file wins over this machine's learning
+profile. Report that learning is disabled. This
 explicit request authorizes that settings edit.
 
 To activate an already staged managed learning runtime, review the staged
@@ -116,6 +117,8 @@ For an explicitly requested profile, run `plan-learning-profile --project "$PROJ
 For a manually proposed profile, use `activate-learning-profile` only on acceptance of that exact proposal, with identical options plus `--accepted-learning-profile` equal to its `proposalSha256`. An interrupted profile activation resumes with the identical accepted options; changed scope/expiry/settings require review. Report selected, waiting, deferred, blocked, staged and applied states separately. A selected profile is not evidence that real training, model replacement or host-hook operation passed.
 
 Background maintenance moves a default local profile to the default teacher profile in one recorded change. If that change stops partway, learning and the selection model stay paused and SessionStart says to ask this skill to recover the learning setup. On that request, first run `restore-teacher-enable --project "$PROJECT_ROOT" --plan` (read-only) and show each target's state (`old`, `new` or `other`). Run `restore-teacher-enable --project "$PROJECT_ROOT"` only on the user's explicit approval: it writes the saved previous bytes back to every target, removes the change record and reports `restored` with `changesApplied`. It leaves no off switch, so a later maintenance pass tries the change again unless the teacher is turned off.
+
+`.memvane/settings.json` is committed, so MemVane keeps this machine's learning values (namespace root, profile, application and Selector choices) in the install state and reads them together with the file. A file written by an earlier release can still hold those values; they keep working. When the user asks to remove them from the file, run `strip-learning-settings --project "$PROJECT_ROOT"` (read-only): `review_required` lists the keys in `removes` with `settingsSha256`, `current` means nothing to remove. Run `strip-learning-settings --project "$PROJECT_ROOT" --settings-sha256 <that settingsSha256>` only on the user's approval of that list; `stripped` reports the one write. A `rejected` reason means nothing changed: the file changed since review (`strip_settings_changed`), this machine has no matching local learning profile (`strip_local_learning_missing`), removing would change the effective settings (`strip_effective_changed`), a learning renewal or teacher change is still recorded (`strip_intent_pending`), an older MemVane host is installed for the project (`strip_older_host_installed`; update it first), the host list cannot be read (`strip_host_inventory_unavailable`), or the settings file is not valid (`strip_settings_invalid`).
 
 `update` refreshes an already selected index; it does not replace this setup flow. Never activate a teacher, private checkpoint, or operating plugin hook as a side effect of preparing a runtime.
 

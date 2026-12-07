@@ -12,7 +12,9 @@ This bundle's install lives in the ``stateFormat`` 2 state base
 (``memvane_paths.STATE_FORMAT``), which no 1.x bundle reads: its route proof
 finds no selected install (``unselected_host_route``), its hooks answer empty
 and capture nothing, and the only host CLI it starts is the legacy route's
-plugin listing.
+plugin listing. The committed settings file holds none of this machine's
+learning values, so each old worker finds learning off (``disabled``) and an old
+``selection_enabled`` refuses the profile binding (``profile_settings_changed``).
 """
 from __future__ import annotations
 
@@ -111,7 +113,7 @@ class OldBundles(EnabledInstall):
         rows = self.seed_122_rows(include_queued=True)
         files = self.namespace_files()
         refused = 'ValueError:project_scope_authorization_invalid'
-        for tag in ('v1.0.18', 'v1.0.19', 'v1.0.20'):
+        for starts, tag in enumerate(('v1.0.18', 'v1.0.19', 'v1.0.20'), 1):
             with self.subTest(tag=tag):
                 logged = len(self.log_lines())
                 seen = self.observe(tag)
@@ -126,26 +128,25 @@ class OldBundles(EnabledInstall):
                 # (b) no teacher CLI ran.
                 self.assertEqual(self.teacher_launches(), [])
                 # The old envelope refuses the new grant shape; the old consent check
-                # refuses the widened shared consent. Old selection_enabled does not read
-                # the grant: recall's version gate (older_plugin_version) keeps it off.
+                # refuses the widened shared consent. Old selection_enabled binds the
+                # profile to the committed file alone, which holds none of this
+                # machine's learning values, and refuses.
                 self.assertEqual(seen['gates'], {'policy': refused, 'local_train': refused,
-                                                 'selection': 'returned:True', 'consent': 'returned:False'})
+                                                 'selection': 'ValueError:profile_settings_changed',
+                                                 'consent': 'returned:False'})
                 code, out, err = seen['worker']
-                self.assertEqual((code, json.loads(out)),
-                                 (1, {'status': 'failed', 'reason': 'project_scope_authorization_invalid'}), err)
+                self.assertEqual((code, json.loads(out)), (0, {'status': 'disabled'}), err)
                 step = seen['step']
-                self.assertEqual(step['step'], {'status': 'started', 'mode': 'training', 'starts': 1})
-                # The old child's readiness is a verified selected route (``learning.ready``),
-                # checked before it reads resources: it finds none, settles
-                # ``setup_in_progress`` with a durable wake and records no outcome.
+                # The old child reads learning off from the committed file and stops
+                # (``disabled``) before it reads resources, settling no wake, so the
+                # old dispatcher's own start count carries over from the previous tag.
                 # It touches none of the rows, files or CLIs asserted above.
                 # The log is shared by the tags: only the lines this tag added count.
+                self.assertEqual(step['step'], {'status': 'started', 'mode': 'training', 'starts': starts})
                 lines = self.log_lines()[logged:]
                 self.assertEqual((step['children'], step['state']['outcome']), ([0], None), (step, lines[-3:]))
                 self.assertTrue(lines, step)
-                self.assertEqual(json.loads(lines[-1]), {'status': 'setup_in_progress',
-                                                         'learning_retry': {'status': 'durable_wake_pending'}},
-                                 lines[-3:])
+                self.assertEqual(json.loads(lines[-1]), {'status': 'disabled'}, lines[-3:])
                 self.assertEqual(step['state']['revision'], int(tag.split('.')[-1]))
                 # (c) hooks exit 0 with nothing to say and capture nothing.
                 self.assert_excluded(seen)
@@ -170,17 +171,18 @@ class OldBundles(EnabledInstall):
             self.assertEqual(self.namespace_files().get(name), files[name], name)
         self.assertEqual(seen['gates'], {'policy': 'JournalEvidenceError:' + REFUSED,
                                          'local_train': 'JournalEvidenceError:' + REFUSED,
-                                         'selection': 'returned:True', 'consent': 'returned:True'})
+                                         'selection': 'ValueError:profile_settings_changed',
+                                         'consent': 'returned:True'})
         code, out, err = seen['worker']
-        self.assertEqual((code, json.loads(out)), (1, {'status': 'failed', 'reason': REFUSED}), err)
+        self.assertEqual((code, json.loads(out)), (0, {'status': 'disabled'}), err)
         self.assert_excluded(seen)
 
         # (b) Patched 1.0.21 worker (the installed-host stand-ins and a ready resource
-        # report): its route proof still refuses before any teacher pass or training,
+        # report): it finds learning off before any teacher pass or training,
         # 0 CLI calls and every 1.0.22 row stays byte-equal.
         code, out, err = self.entry(bundle, 'learning-shared', 'run-project', str(self.project),
                                     patched=True, resource_ready=True)
-        self.assertEqual((code, json.loads(out)), (1, {'status': 'failed', 'reason': REFUSED}), err)
+        self.assertEqual((code, json.loads(out)), (0, {'status': 'disabled'}), err)
         self.assertEqual(self.teacher_launches(), [])
         self.assertEqual(self.rows(), rows)
         for name in self.watched_names():
@@ -195,7 +197,7 @@ class OldBundles(EnabledInstall):
         for name in self.watched_names():
             self.assertEqual(self.namespace_files().get(name), files[name], name)
         code, out, err = seen['worker']
-        self.assertEqual((code, json.loads(out)), (1, {'status': 'failed', 'reason': REFUSED}), err)
+        self.assertEqual((code, json.loads(out)), (0, {'status': 'disabled'}), err)
         self.assert_excluded(seen)
         # The ten-minute floor and three keys: the 1.0.22 shape, the busy count gone.
         self.assertEqual(self.driver(old_bundle('v1.0.22'), BUSY_ROW),
@@ -211,7 +213,7 @@ class OldBundles(EnabledInstall):
         for name in self.watched_names():
             self.assertEqual(self.namespace_files().get(name), files[name], name)
         code, out, err = seen['worker']
-        self.assertEqual((code, json.loads(out)), (1, {'status': 'failed', 'reason': REFUSED}), err)
+        self.assertEqual((code, json.loads(out)), (0, {'status': 'disabled'}), err)
         self.assert_excluded(seen)
 
 

@@ -261,4 +261,28 @@ LEARNING_BLOCK_FIELDS = {
     "sharedLearning": {"enabled": bool, "root": str, "profile": str, "autoApply": bool, "globalSelector": bool},
 }
 
+
+def merge_local_learning(raw, blocks):
+    """``raw`` settings with machine-local learning ``blocks`` in place of the file's learning blocks.
+
+    ``blocks`` are the signed learning blocks of the project's activated local
+    profile, or None (then ``raw`` is returned as is). The file keeps its
+    opt-outs: a field that is ``false`` in the file stays false. Every other
+    learning value, the namespace root and profile included, comes from
+    ``blocks``; the settings reader supplies them only when the file names no
+    root that exists on this machine.
+    """
+    if not isinstance(raw, dict) or not isinstance(blocks, dict):
+        return raw
+    merged = dict(raw)
+    for key, fields in LEARNING_BLOCK_FIELDS.items():
+        local, own = blocks.get(key), raw.get(key, {})
+        if not isinstance(local, dict) or not isinstance(own, dict):
+            continue
+        block = {name: value for name, value in local.items() if type(value) is fields.get(name)}
+        block.update({name: False for name, value in own.items()
+                      if value is False and fields.get(name) is bool})
+        merged[key] = block
+    return merged
+
 DEDUP_AUTO_MERGE_THRESHOLD = 0.9    # ← semanticDedup.autoMergeThreshold (scan cosine 후보 임계)

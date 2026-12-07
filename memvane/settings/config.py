@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
+import hashlib
 import json
 import math
+import os
+import re
+import stat
 import sys
 from pathlib import Path
 
 from memvane.settings import project_dir
 from memvane.settings.types import (DEFAULT_CONFIG, DEDUP_AUTO_MERGE_THRESHOLD, LEARNING_BLOCK_FIELDS,
+                                    merge_local_learning,
                                     VERIFIED_MODE_CROSS, VERIFIED_MODE_SELF,
                                     VERIFIED_MODE_UNKNOWN, VERIFIED_MODES,
                                     COLLECTION_ROLE_RAW, COLLECTION_ROLE_WIKI,
@@ -830,6 +835,141 @@ def _project_search_dirs(cwd):
 
 
 
+# Machine-local learning settings. The committed settings file does not name the
+# learning namespace: the learning domain finds it from the selected install's
+# default intent (``<install root>/default-learning.json`` with the namespace's
+# ``default-learning-binding.json``, memvane.learning.default_enrollment) or as
+# the explicit setup namespace (``live-selection/<sha256(project)>`` under the
+# learning state base, memvane.learning.context_learning.runtime_setup). An
+# activated signed profile there (``learning-profile.json`` with its
+# ``learning-profile-install.json``) supplies the learning blocks
+# (``types.merge_local_learning``). The formats belong to memvane.learning;
+# settings reads them without importing it.
+_LOCAL_INTENT = "default-learning.json"
+_LOCAL_INTENT_BINDING = "default-learning-binding.json"
+_LOCAL_INTENT_SCHEMA = "memvane-default-learning-v1"
+_LOCAL_PROFILE = "learning-profile.json"
+_LOCAL_PROFILE_INSTALL = "learning-profile-install.json"
+_LOCAL_SETUP_JOURNAL = "project-learning-setup.json"
+_LOCAL_MAX_BYTES = 1024 * 1024
+_LOCAL_INSTALL_ID = re.compile(r"[0-9A-Za-z_-]{1,64}\Z")
+
+
+def _local_json(path, *, private=True):
+    """An owned regular JSON object read without following a link, or None."""
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except (OSError, ValueError):
+        return None
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & (0o077 if private else 0o022) or info.st_size > _LOCAL_MAX_BYTES):
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read(_LOCAL_MAX_BYTES + 1)
+        value = json.loads(data.decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+    finally:
+        os.close(fd)
+    return value if isinstance(value, dict) else None
+
+
+def _local_namespace(raw):
+    """A private, owned, link-free namespace directory, or None."""
+    if not isinstance(raw, str) or not os.path.isabs(raw):
+        return None
+    try:
+        info = os.lstat(raw)
+        if os.path.realpath(raw) != raw:
+            return None
+    except (OSError, ValueError):
+        return None
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        return None
+    return Path(raw)
+
+
+def _explicit_learning_namespace(project):
+    parts = ("Library", "Application Support") if sys.platform == "darwin" else (".local", "share")
+    key = hashlib.sha256(str(project).encode()).hexdigest()
+    return str(Path.home().joinpath(*parts, "memvane", "v1", "live-selection", key))
+
+
+def _intent_learning_namespace(project):
+    from memvane.kernel.memvane_paths import install_root
+    route = _local_json(project_dir.folder(project) / "route.json", private=False)
+    install_id = route.get("installId") if route else None
+    if not isinstance(install_id, str) or not _LOCAL_INSTALL_ID.match(install_id):
+        return None
+    intent = _local_json(install_root(install_id) / _LOCAL_INTENT)
+    if (intent is None or intent.get("schema") != _LOCAL_INTENT_SCHEMA
+            or intent.get("projectRoot") != str(project) or intent.get("installId") != install_id):
+        return None
+    root = _local_namespace(intent.get("namespaceRoot"))
+    binding = _local_json(root / _LOCAL_INTENT_BINDING) if root is not None else None
+    # The binding names the install that created the namespace: this one, or
+    # the earlier install whose namespace this install carried forward.
+    if (binding is None or binding.get("schema") != _LOCAL_INTENT_SCHEMA
+            or binding.get("projectRoot") != str(project) or binding.get("namespaceRoot") != str(root)):
+        return None
+    return str(root)
+
+
+def _activated_learning_blocks(project, namespace):
+    """The signed learning blocks of ``namespace``'s activated profile for ``project``, or None."""
+    root = _local_namespace(namespace)
+    envelope = _local_json(root / _LOCAL_PROFILE) if root is not None else None
+    proposal = envelope.get("proposal") if envelope else None
+    if (not isinstance(proposal, dict) or set(envelope) != {"acceptedSha256", "proposal"}
+            or envelope["acceptedSha256"] != hashlib.sha256(json.dumps(
+                proposal, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            or proposal.get("schema") != LEARNING_PROFILE_SCHEMA
+            or proposal.get("projectRoot") != str(project) or proposal.get("namespaceRoot") != str(root)
+            or _local_json(root / _LOCAL_PROFILE_INSTALL) != {**envelope, "phase": "activated"}):
+        return None
+    if os.path.lexists(root / _LOCAL_SETUP_JOURNAL):
+        journal = _local_json(root / _LOCAL_SETUP_JOURNAL)
+        if journal is None or journal.get("phase") != "activated":
+            return None
+    settings = proposal.get("settings")
+    blocks = {key: dict(settings[key]) for key in LEARNING_BLOCK_FIELDS
+              if isinstance(settings, dict) and isinstance(settings.get(key), dict)}
+    if blocks.get("sharedLearning", {}).get("root") != str(root):
+        return None
+    return blocks
+
+
+def _local_learning(project_root, parsed):
+    """``(blocks, roots)``: the local learning blocks the file's settings take, and every local namespace.
+
+    ``roots`` are the namespaces the reader looks in, in order. ``blocks`` is
+    None when the file's learning blocks are invalid, when the file names a
+    root that exists on this machine (it is read as written), or when no
+    looked-at namespace holds an activated profile of this project.
+    """
+    try:
+        project = Path(project_root)
+        roots = [_explicit_learning_namespace(project)]
+        intent = _intent_learning_namespace(project)
+        if intent is not None and intent not in roots:
+            roots.append(intent)
+        shared = parsed.get("sharedLearning")
+        configured = shared.get("root") if isinstance(shared, dict) else None
+        if (_learning_blocks(parsed)[1] is not None
+                or (isinstance(configured, str) and os.path.lexists(configured))):
+            return None, roots
+        for root in roots:
+            blocks = _activated_learning_blocks(project, root)
+            if blocks is not None:
+                return blocks, roots
+        return None, roots
+    except Exception:
+        # A settings read never fails on local learning state: the file alone applies.
+        return None, []
+
+
 def _candidate_configs(directory):
     # Read `.memvane/settings.json`.
     return [(path, "auto-context-dir", directory)
@@ -880,7 +1020,9 @@ def _find_project_config_unsafe(cwd):
         try:
             with open(config_file, "r", encoding="utf-8") as f:
                 parsed = json.load(f)
-            config = normalize_config(parsed if is_minimal_settings(parsed) else {},
+            minimal = is_minimal_settings(parsed)
+            local, roots = _local_learning(project_root, parsed) if minimal else (None, [])
+            config = normalize_config(merge_local_learning(parsed, local) if minimal else {},
                                       project_dir.active_name(project_root))
             if config.get("indexing") is False:
                 config["collections"] = []
@@ -890,6 +1032,10 @@ def _find_project_config_unsafe(cwd):
                 "configFormat": config_format,
                 "projectRoot": str(project_root),
                 "projectOwner": str(project_root),
+                # The signed local learning blocks applied above (None: the file
+                # alone), and the local namespaces looked in.
+                "localLearning": local,
+                "localLearningRoots": roots,
             }
         except (json.JSONDecodeError, OSError):
             pass

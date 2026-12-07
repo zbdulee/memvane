@@ -453,11 +453,18 @@ def _profile_apply(root,policy,profile,result):
     return result
 
 
-TEACHER_COMMANDS = ("teacher-off", "teacher-on", "restore-teacher-enable", "restore-previous-model")
+TEACHER_COMMANDS = ("teacher-off", "teacher-on", "restore-teacher-enable", "restore-previous-model",
+                    "strip-learning-settings")
 
 
 def _teacher_command(argv):
-    """Setup skill commands: ``teacher-off|teacher-on --project P``, ``restore-teacher-enable|restore-previous-model --project P [--plan]``."""
+    """Setup skill commands: ``teacher-off|teacher-on --project P``, ``restore-teacher-enable|restore-previous-model --project P [--plan]``,
+    ``strip-learning-settings --project P [--settings-sha256 SHA]``."""
+    if argv[0] == "strip-learning-settings":
+        if len(argv) not in (3, 5) or argv[1] != "--project" or (len(argv) == 5 and argv[3] != "--settings-sha256"):
+            raise ValueError("teacher_setup_action_invalid")
+        from memvane.learning.default_enrollment import strip_settings
+        return strip_settings(argv[2], expected_sha256=argv[4] if len(argv) == 5 else None)
     plan = "--plan" in argv[1:]
     rest = [item for item in argv[1:] if item != "--plan"]
     if len(rest) != 2 or rest[0] != "--project" or (plan and not argv[0].startswith("restore-")):

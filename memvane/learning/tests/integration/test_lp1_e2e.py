@@ -94,10 +94,10 @@ class LearningPath(Lp1Fixture):
     def old_workers_meet_the_open_job(self, applied_job):
         """The three previous releases' workers on this bundle's open job states.
 
-        This bundle's install lives in the ``stateFormat`` 2 state base
-        (``memvane_paths.STATE_FORMAT``). A 1.x worker proves its selected route before
-        it reads any job, finds no install it can read and refuses with
-        ``unselected_host_route``. The second job is put in each state this bundle
+        This bundle keeps the machine's learning settings out of the committed
+        ``.memvane/settings.json``, so the file names no ``sharedLearning.root``. A 1.x
+        worker reads only that file, finds learning off and stops with ``disabled``
+        before it reads any job. The second job is put in each state this bundle
         leaves open; in every one the old worker changes no row of any table and
         starts no host CLI.
         """
@@ -127,7 +127,7 @@ class LearningPath(Lp1Fixture):
                     code, out, err = self.entry(old_bundle(tag), 'learning-shared', 'run-project', str(self.project),
                                                 patched=True, resource_ready=True)
                     self.assertEqual((code, json.loads(out)),
-                                     (1, {'status': 'failed', 'reason': 'unselected_host_route'}), err)
+                                     (0, {'status': 'disabled'}), err)
                     self.assertEqual(self.rows(), before)
                     self.assertEqual(self.namespace_files(), before_files)
                     self.assertEqual(len(self.launches()), launches)

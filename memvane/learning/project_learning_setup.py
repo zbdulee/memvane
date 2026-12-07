@@ -637,7 +637,10 @@ def activate(plan,*,accepted_sha256,fault=lambda _:None):
         # Pre-record both possible install journal representations for recovery.
         journal['profileProposal']=profile
         journal['written'][learning_profile.NAME]=hashlib.sha256((canonical({'acceptedSha256':learning_profile.digest(profile),'proposal':profile})+'\n').encode()).hexdigest()
-        journal['targetSettingsSha256']=hashlib.sha256((canonical(profile['settings'])+'\n').encode()).hexdigest()
+        # The file bytes activation leaves: the source bytes when it writes none.
+        target=learning_profile.settings_target(project,root,learning_profile._settings(project),profile['settings'])
+        journal['targetSettingsSha256']=(plan['sourceSettingsSha256'] if target is None
+                                         else hashlib.sha256((canonical(target)+'\n').encode()).hexdigest())
         _write(root/NAME,journal)
         learning_profile.activate(project,root,accepted_sha256=learning_profile.digest(profile),fault=fault,**kwargs)
         journal['written'][learning_profile.INSTALL]=file_sha(root/learning_profile.INSTALL)

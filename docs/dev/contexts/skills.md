@@ -3,7 +3,7 @@
 ### skills (`skills/`)
 - `query` — 프롬프트와 같은 Laya recall hook을 선택된 route에 수동 실행한다(선택된 main checkout의 연결 워크트리는 host route의 `worktree` 규칙을 따른다). 미온보딩 프로젝트는 온보딩 안내와 함께 exit 1, 증명이 실패한 선택 route는 exit 3이다. 다른 경로로 검색하지 않는다.
 - `update` — 선택된 MemVane 색인의 full-scan sync wake를 큐잉한다(생성·변경·삭제 파일 reconcile, 수동 sync·resync 요청도 이 skill). wake는 queued로 보고하고 실행은 hook 밖 durable worker가 한다. 미온보딩 프로젝트는 exit 1, 증명 실패는 exit 3이다.
-- `setup` — MemVane 색인 온보딩(minimal settings → `plan-fresh-wiki-origin` → `review-index-provider` → `prepare-fresh-wiki-origin` → `finalize-index-origin` → `activate-index-origin`, 되돌리기는 `restore-index-origin`: 활성화 전 abandon, 활성화 뒤 선택 해제와 이전 설치 보존), Laya embed runtime 준비·GC, 명시적 학습 프로필. 모든 동작은 `memvane/app/setup_entry.py`로 하고 적용은 명시 요청 시에만 한다. SessionStart 온보딩 안내가 가리키는 skill이다.
+- `setup` — MemVane 색인 온보딩(minimal settings → `plan-fresh-wiki-origin` → `review-index-provider` → `prepare-fresh-wiki-origin` → `finalize-index-origin` → `activate-index-origin`, 되돌리기는 `restore-index-origin`: 활성화 전 abandon, 활성화 뒤 선택 해제와 이전 설치 보존), Laya embed runtime 준비·GC, 명시적 학습 프로필, 커밋되는 settings에서 기계별 학습 값 제거(`strip-learning-settings`, 검토 후 SHA 지정 적용). 모든 동작은 `memvane/app/setup_entry.py`로 하고 적용은 명시 요청 시에만 한다. SessionStart 온보딩 안내가 가리키는 skill이다.
 - `skip-paths` — 프로젝트의 `skipPaths` 제외 경로를 조회·추가·삭제한다. 기존 설정 및 나머지 패턴을 보존한다.
 - `wiki-compile` — compact durable summary/candidate JSON을 `memvane/wiki/compile/wiki_extract.py` → `memvane/wiki/compile/wiki_compile.py`로 수동 실행한다. raw transcript를 입력하지 않으며 query-time hook에서는 쓰지 않는다.
 - `merge_needed` 로그(`audit_events`) — write-time semantic collision을 기록하는 passive, non-trusted diagnostic. 자동 merge·승격·SessionStart scan/notice/resolver가 없고 manual skill surface도 제공하지 않는다.

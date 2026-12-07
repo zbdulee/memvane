@@ -243,6 +243,43 @@ v5 사례는 teacher가 저장된 snapshot만으로 판정하므로 후보 카�
 `historical`로 바뀌지 않는다. 동의·설정·tombstone·private 표본 대조는 그대로
 적용한다.
 
+## 기계별 학습 설정
+
+커밋되는 `.memvane/settings.json`에는 기계별 학습 값(`sharedLearning.root`·
+`profile`·`autoApply`·`globalSelector` 등)을 쓰지 않는다. 학습 활성화는 파일에
+이미 있는 학습 bool 필드만 서명된 값으로 맞추고, 무효한 학습 필드는 지우며, 새
+필드는 더하지 않는다. 바꿀 값이 없으면 파일을 쓰지 않고 setup 저널의
+`targetSettingsSha256`은 원래 파일의 SHA와 같다. 프로젝트의 namespace를 찾을 수
+없거나(명시 namespace·route 설치 intent가 없는 경로) 파일의 root가 존재하는
+경로를 가리키면 이전처럼 학습 설정 전체를 파일에 쓴다.
+
+실제 설정은 파일에 설치 state overlay를 더해 읽는다(`settings.config`의
+`localLearning`). overlay 후보는 프로젝트의 명시 namespace
+(`live-selection/<project key>`)와 선택된 route 설치의 `default-learning.json`이
+가리키는 namespace다. 후보는 소유자 전용 디렉터리여야 하고, intent namespace는
+`default-learning-binding.json`도 일치해야 한다. 서명된 `learning-profile.json`
+(`acceptedSha256`·schema·projectRoot·namespaceRoot)과
+`learning-profile-install.json`의 `activated` 기록이 맞고, setup 저널이 있으면
+`activated`일 때만 그 서명 블록을 쓴다. 파일의 학습 블록이 무효하거나 파일 root가
+존재하면 overlay는 쓰지 않는다. 병합하면 서명 블록 값을 쓰고 파일의 `false`는
+opt-out으로 우선한다. profile 결속·renewal 권한 검사(`learning_profile._check_scope`·
+`selection_enabled`, `default_renewal_plan._authority`)는 이 병합 결과로 판정하므로
+출시된 서명이 그대로 맞는다. 다른 기계의 root가 적힌 파일은 그 root가 이 기계에
+없으면 무시하고 이 기계의 namespace를 쓴다.
+
+파일에 이미 있는 기계별 값은 계속 읽는다. 지우는 것은 명시 요청
+(`learning-shared strip-learning-settings`)뿐이다. 검토는 지울 키와 파일 SHA를
+돌려주고, 적용은 그 SHA를 받아 `settings_lock` 안에서 파일 SHA CAS 후 한 번의
+원자적 교체로 `false` 외의 학습 값을 지운다. 다음이면 거절하고 쓰지 않는다:
+파일이 무효하거나 SHA가 다름, overlay가 없거나 파일 root가 선택 설치의
+namespace와 다름, 지운 뒤 실제 설정이 달라짐, renewal·teacher-enable intent가
+남아 있음, 프로젝트에 이 번들보다 낮은 Claude·Codex host가 설치돼 있음.
+
+설치 id가 바뀌면 새 설치는 자기 namespace로 등록하고 이전 namespace는 건드리지
+않는다. state 1 설치에서 넘어오는 `carry_forward`는 출시 writer가 파일에 쓴 root로
+이전 namespace를 찾는다. 그 root는 새 설치의 intent가 기록되기 전에는 strip이
+거절하므로 남아 있다.
+
 ## 기본 teacher
 
 기본 namespace의 프로필 종류는 `default-local`, `default-teacher`, `synthetic`,

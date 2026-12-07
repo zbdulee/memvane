@@ -32,6 +32,58 @@ def _settings(project):
     if not isinstance(value,dict):raise ValueError('profile_settings_invalid')
     return value
 
+def effective_settings(project):
+    """The project's settings file with its machine-local learning blocks (``find_project_config``'s ``localLearning``).
+
+    Profile bindings and default-enrollment preferences read this; writers and
+    CAS checks read the file itself (``_settings``).
+    """
+    from memvane.settings import api as project_dir, types as project_types
+    raw=_settings(project)
+    found=project_dir.find_project_config(str(project))
+    path=project_dir.settings_path(project) or project_dir.folder(project)/project_types.SETTINGS
+    if found.get('configPath')!=str(path):return raw
+    return project_types.merge_local_learning(raw,found.get('localLearning'))
+
+def local_namespaces(project):
+    """The namespaces the settings reader finds without a root in the file."""
+    from memvane.settings import api as project_dir
+    return [Path(root) for root in project_dir.find_project_config(str(project)).get('localLearningRoots',())]
+
+def absent_root(shared):
+    """Drop a configured root that does not exist on this machine (another machine's namespace)."""
+    if isinstance(shared,dict) and isinstance(shared.get('root'),str) and not os.path.lexists(shared['root']):
+        shared.pop('root')
+    return shared
+
+def settings_target(project,root,current,signed):
+    """The settings file activation leaves, or None when it writes nothing.
+
+    A namespace the settings reader finds (``local_namespaces``) is not written
+    to the file: the file only gets the signed value of each learning flag it
+    already has, and loses fields outside the closed learning shape. Any other
+    namespace (a synthetic fixture, an explicit custom root) still writes the
+    whole signed settings, root included.
+    """
+    from memvane.settings.types import LEARNING_BLOCK_FIELDS
+    configured=current.get('sharedLearning',{}).get('root') if isinstance(current.get('sharedLearning'),dict) else None
+    if (isinstance(configured,str) and os.path.lexists(configured)) or Path(root) not in local_namespaces(project):
+        return None if current==signed else signed
+    target=deepcopy(current)
+    for key,fields in LEARNING_BLOCK_FIELDS.items():
+        block=current.get(key)
+        if not isinstance(block,dict):continue
+        wanted=signed.get(key,{})
+        target[key]={name:(wanted[name] if fields[name] is bool and type(wanted.get(name)) is bool else value)
+                     for name,value in block.items() if type(value) is fields.get(name)}
+    return None if target==current else target
+
+def _settled(project,root,current,signed):
+    """``current`` is the file activation of ``signed`` leaves (nothing left to write)."""
+    blocks=('contextLearning','sharedLearning')
+    return ({k:v for k,v in current.items() if k not in blocks}=={k:v for k,v in signed.items() if k not in blocks}
+            and settings_target(project,root,current,signed) is None)
+
 def binding(settings):
     result={key:deepcopy(settings.get(key)) for key in ('contextLearning','sharedLearning','indexing','collectionPaths')}
     if isinstance(result['contextLearning'],dict):result['contextLearning'].pop('liveSelection',None)
@@ -66,6 +118,7 @@ def closed_learning(raw):
 def _preferences(raw,root,choice):
     cfg=deepcopy(raw);learning=cfg.setdefault('contextLearning',{});shared=cfg.setdefault('sharedLearning',{})
     if not isinstance(learning,dict) or not isinstance(shared,dict):raise ValueError('profile_settings_invalid')
+    absent_root(shared)
     if shared.get('root') not in (None,str(root)):raise ValueError('profile_namespace_changed')
     learning.setdefault('capture',False)
     learning.setdefault('autoCycle',choice!='off')
@@ -156,7 +209,7 @@ def _check_scope(row,root,policy,operation,*,settings=True):
             or row['livePolicySha256']!=_hash(Path(root)/'live-selector.json')
             or time.time()*1000>=row['expiresAtUnixMs'] or operation not in row['operations']):
         raise ValueError('profile_scope_changed_or_revoked')
-    if settings and not _binding_matches(row,_settings(row['projectRoot'])):
+    if settings and not _binding_matches(row,effective_settings(row['projectRoot'])):
         raise ValueError('profile_settings_changed')
     return row
 
@@ -174,7 +227,7 @@ def selection_enabled(root,project):
             or row['namespaceRoot']!=str(root) or row['projectRoot']!=str(project)
             or time.time()*1000>=row['expiresAtUnixMs'] or row['choice']=='off'
             or row['settings'].get('indexing') is False
-            or not _binding_matches(row,_settings(project))):raise ValueError('profile_settings_changed')
+            or not _binding_matches(row,effective_settings(project))):raise ValueError('profile_settings_changed')
     return (row['choice']=='local-auto-apply'
             and row['settings']['sharedLearning'].get('autoApply') is True
             and row['settings']['sharedLearning']['enabled'] is True)
@@ -211,12 +264,15 @@ def activate(project,root,*,accepted_sha256,choice,mode,expires_at_unix_ms,
             if row['projectRoot']!=str(project) or row['namespaceRoot']!=str(root):raise ValueError('profile_scope_invalid')
             _check_scope(row,root,_policy(root),'quality_evaluate',settings=False)
             current=_settings(project)
-            if digest(current) not in (row['sourceSettingsSha256'],digest(row['settings'])):raise ValueError('profile_settings_cas_conflict')
+            if digest(current)!=row['sourceSettingsSha256'] and not _settled(project,root,current,row['settings']):
+                raise ValueError('profile_settings_cas_conflict')
+            target=settings_target(project,root,current,row['settings'])
             record={'acceptedSha256':accepted_sha256,'proposal':row,'phase':'intent'}
             _atomic_json(path,record);_sync(root);fault('intent')
             from memvane.settings import api as project_dir, types as project_types
             folder=project_dir.folder(project)
-            _atomic_json(folder/project_types.SETTINGS,row['settings']);_sync(folder)
+            if target is not None:
+                _atomic_json(folder/project_types.SETTINGS,target);_sync(folder)
             record['phase']='settings_written';_atomic_json(path,record);_sync(root);fault('settings_written')
             _atomic_json(root/NAME,{'acceptedSha256':accepted_sha256,'proposal':row});_sync(root);fault('profile_written')
             record['phase']='activated';_atomic_json(path,record);_sync(root)

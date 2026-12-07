@@ -113,7 +113,7 @@ def _authority(project, root, values):
     kind = enrollment.profile_kind(root, project, policy)
     if kind not in KIND_OPERATIONS:
         raise ValueError('renewal_default_required')
-    enrollment.validate_preferences(profile._settings(project))
+    enrollment.validate_preferences(profile.effective_settings(project))
     original = journal.get('profileProposal')
     plan = journal['plan']
     cohort = {'schema': scope.COHORT_SCHEMA, 'id': plan['cohortId'],
@@ -135,7 +135,7 @@ def _authority(project, root, values):
             or accepted.get('trainerArgv') != policy.get('trainerArgv')
             or accepted.get('codeSha256') != grant.get('binding', {}).get('codeSha256')
             or accepted.get('modelIdentitySha256') != grant['binding'].get('modelIdentitySha256')
-            or not profile._binding_matches(accepted, profile._settings(project))
+            or not profile._binding_matches(accepted, profile.effective_settings(project))
             or grant.get('operations') != KIND_OPERATIONS[kind]
             or grant.get('projectRoot') != str(project) or grant.get('namespaceRoot') != str(root)
             or grant.get('scope') != scope.SCOPE or grant.get('schema') != scope.SCHEMA

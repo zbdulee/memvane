@@ -753,7 +753,7 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
 
         # 2) Disabling capture makes inspect_project match active_for_project (None / disabled).
         raw = json.loads(self.settings.read_text(encoding='utf-8'))
-        raw['contextLearning']['capture'] = False
+        raw.setdefault('contextLearning', {})['capture'] = False
         _atomic_json(self.settings, raw)
         inspected = learning_api.inspect_project(self.project)
         self.assertEqual(inspected['selectorScope'], 'disabled')
