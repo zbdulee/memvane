@@ -21,8 +21,9 @@ completion evidence exists.
 `npm run dev:guard -- --kind backup -- COMMAND ...` or `--kind hash`.
 The wrapper launches an argv directly, never constructs a shell command.
 Heavy focused verification (P2) runs preferentially on a locally configured
-secondary remote test host. The full-suite gate (P4) is the pull request's CI;
-the remote host runs P4 only for conditions CI does not cover. Both stay
+secondary remote test host. The full suite (P4) is CI: it runs after the
+merge and gates the release tag, not the merge; the remote host runs P4 only
+for conditions CI does not cover. Both stay
 isolated from any release smoke account or smoke state; hostnames, accounts and
 paths belong only in private local configuration, never in public code or
 documents.
