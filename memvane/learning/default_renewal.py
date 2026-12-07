@@ -118,19 +118,27 @@ def _publish(project, root, install_id, intent):
     _drop(root)
 
 
+def _renewal_namespace(project, state, install_id):
+    """``(root, carried)`` of the namespace a renewal works on, or the settled status that ends it."""
+    root = enrollment.default_namespace(project, install_id)
+    if profile.present(root):
+        return root, False
+    root = enrollment.predecessor_namespace(project, install_id, state)
+    if root is None:
+        return {'status': 'not_default'}, None
+    if not os.path.lexists(Path(state) / enrollment.NAME) and not enrollment.carry_supported(project, root, state):
+        # Outside the supported carry range on every pass: a settled outcome, not a retry.
+        return {'status': 'carryover_unsupported'}, None
+    return root, True
+
+
 def renew(project, state, install_id, *, lease_fd):
     """Caller holds the existing prepare lease; no settings or setup writes."""
     os.fstat(lease_fd)
     project = Path(project).resolve(strict=True)
-    root = enrollment.default_namespace(project, install_id)
-    carried = not profile.present(root)
-    if carried:
-        root = enrollment.predecessor_namespace(project, install_id, state)
-        if root is None:
-            return {'status': 'not_default'}
-        if not os.path.lexists(Path(state) / enrollment.NAME) and not enrollment.carry_supported(project, root, state):
-            # Outside the supported carry range on every pass: a settled outcome, not a retry.
-            return {'status': 'carryover_unsupported'}
+    root, carried = _renewal_namespace(project, state, install_id)
+    if carried is None:
+        return root
     root = setup._path(root, private=True, directory=True)
     with setup._locked(root), settings_lock(project):
         fd = coordination_lock(root/'learning-profile.lock')

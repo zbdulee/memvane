@@ -419,6 +419,71 @@ def _project_claude_selection(account, project):
     value = _project_listing(('claude', 'plugin', 'list', '--json'), account, project)
     return _claude_selected(value, account, project, single=True)[0]
 
+def _claude_row_place(row, project):
+    """``'enabled'``, ``'foreign'`` (bound to another project) or None for one Claude listing row."""
+    ident = row.get('id', row.get('pluginId')) if isinstance(row, dict) else None
+    if not isinstance(ident, str):
+        raise ValueError('history_project_claude_invalid')
+    if not ident.startswith('memvane@'):
+        return None
+    if type(row.get('enabled')) is not bool:
+        raise ValueError('history_project_claude_invalid')
+    if not row['enabled']:
+        return None
+    # The listing is account-wide: a project/local install belongs only to
+    # its own projectPath, which the host never loads for this project.
+    # A row without a project binding stays a candidate that the account
+    # record below must match exactly, as before.
+    scope, recorded = row.get('scope'), row.get('projectPath')
+    if recorded is None and scope in (None, 'user'):
+        return 'enabled'
+    if scope in ('project', 'local') and isinstance(recorded, str) and recorded:
+        return 'enabled' if _same_directory(recorded, project) else 'foreign'
+    raise ValueError('history_project_claude_invalid')
+
+
+def _claude_check_row(row):
+    marketplace = row.get('id', row.get('pluginId')).split('@', 1)[1]
+    if (not _SAFE_SEGMENT.fullmatch(marketplace) or not isinstance(row.get('version'), str)
+            or not isinstance(row.get('installPath'), str)):
+        raise ValueError('history_project_claude_invalid')
+
+
+def _claude_foreign_recorded(inventory, other):
+    """Refuses unless an account record really binds ``other`` to its other project (an unrecorded claim fails closed)."""
+    items = inventory.get(other.get('id', other.get('pluginId')))
+    if not isinstance(items, list) or not any(
+            isinstance(item, dict) and item.get('scope') == other.get('scope')
+            and item.get('installPath') == other.get('installPath')
+            and isinstance(item.get('projectPath'), str)
+            and _same_directory(item['projectPath'], other['projectPath'], strict=False)
+            for item in items):
+        raise ValueError('history_project_claude_record_changed')
+
+
+def _claude_record(inventory, row, project):
+    """The one account record of the enabled ``row``."""
+    records = inventory.get(row.get('id', row.get('pluginId')))
+    if not isinstance(records, list):
+        raise ValueError('history_project_claude_record_missing')
+    matches = []
+    for item in records:
+        if (not isinstance(item, dict) or item.get('version') != row.get('version')
+                or item.get('installPath') != row.get('installPath')
+                or any(key in row and item.get(key) != row[key]
+                       for key in ('scope', 'projectPath'))):
+            continue
+        # A project-bound record must name this project, by resolved path.
+        recorded = item.get('projectPath')
+        if recorded is not None and (not isinstance(recorded, str)
+                                     or not _same_directory(recorded, project)):
+            raise ValueError('history_project_claude_record_changed')
+        matches.append(item)
+    if len(matches) != 1:
+        raise ValueError('history_project_claude_record_missing')
+    return matches[0]
+
+
 def _claude_selected(value, account, project, *, single):
     """``(root, marketplace, record, known marketplace)`` of each enabled MemVane install Claude loads in ``project``.
 
@@ -429,78 +494,28 @@ def _claude_selected(value, account, project, *, single):
         value = value.get('plugins', value.get('installed'))
     if not isinstance(value, list):
         raise ValueError('history_project_claude_invalid')
-    enabled = []
-    foreign = []
-    for row in value:
-        ident = row.get('id', row.get('pluginId')) if isinstance(row, dict) else None
-        if not isinstance(ident, str):
-            raise ValueError('history_project_claude_invalid')
-        if not ident.startswith('memvane@'):
-            continue
-        if type(row.get('enabled')) is not bool:
-            raise ValueError('history_project_claude_invalid')
-        if not row['enabled']:
-            continue
-        # The listing is account-wide: a project/local install belongs only to
-        # its own projectPath, which the host never loads for this project.
-        # A row without a project binding stays a candidate that the account
-        # record below must match exactly, as before.
-        scope, recorded = row.get('scope'), row.get('projectPath')
-        if recorded is None and scope in (None, 'user'):
-            enabled.append(row)
-        elif scope in ('project', 'local') and isinstance(recorded, str) and recorded:
-            (enabled if _same_directory(recorded, project) else foreign).append(row)
-        else:
-            raise ValueError('history_project_claude_invalid')
+    places = [(_claude_row_place(row, project), row) for row in value]
+    enabled = [row for place, row in places if place == 'enabled']
+    foreign = [row for place, row in places if place == 'foreign']
     # Never choose among enabled roots: the host would run each of them.
     if single and len(enabled) != 1:
         raise ValueError('history_project_claude_ambiguous')
     for row in enabled:
-        marketplace = row.get('id', row.get('pluginId')).split('@', 1)[1]
-        if (not _SAFE_SEGMENT.fullmatch(marketplace) or not isinstance(row.get('version'), str)
-                or not isinstance(row.get('installPath'), str)):
-            raise ValueError('history_project_claude_invalid')
+        _claude_check_row(row)
     if not enabled and not foreign:
         return []
     plugins = account / '.claude/plugins'
     inventory = _claude_inventory(plugins)['plugins']
     for other in foreign:
-        # A row is skipped only when an account record really binds that same
-        # install to its other project; an unrecorded claim fails closed.
-        items = inventory.get(other.get('id', other.get('pluginId')))
-        if not isinstance(items, list) or not any(
-                isinstance(item, dict) and item.get('scope') == other.get('scope')
-                and item.get('installPath') == other.get('installPath')
-                and isinstance(item.get('projectPath'), str)
-                and _same_directory(item['projectPath'], other['projectPath'], strict=False)
-                for item in items):
-            raise ValueError('history_project_claude_record_changed')
+        _claude_foreign_recorded(inventory, other)
     known = _known_loader(plugins)
     selected = []
     for row in enabled:
-        ident, version, install = row.get('id', row.get('pluginId')), row.get('version'), row.get('installPath')
-        marketplace = ident.split('@', 1)[1]
-        records = inventory.get(ident)
-        if not isinstance(records, list):
-            raise ValueError('history_project_claude_record_missing')
-        matches = []
-        for item in records:
-            if (not isinstance(item, dict) or item.get('version') != version
-                    or item.get('installPath') != install
-                    or any(key in row and item.get(key) != row[key]
-                           for key in ('scope', 'projectPath'))):
-                continue
-            # A project-bound record must name this project, by resolved path.
-            recorded = item.get('projectPath')
-            if recorded is not None and (not isinstance(recorded, str)
-                                         or not _same_directory(recorded, project)):
-                raise ValueError('history_project_claude_record_changed')
-            matches.append(item)
-        if len(matches) != 1:
-            raise ValueError('history_project_claude_record_missing')
+        marketplace = row.get('id', row.get('pluginId')).split('@', 1)[1]
+        record = _claude_record(inventory, row, project)
         # Only the effective record is resolved; other marketplaces stay unread.
-        root = _claude_load_root(plugins, marketplace, matches[0], known)
-        selected.append((root, marketplace, matches[0], known()[marketplace]))
+        root = _claude_load_root(plugins, marketplace, record, known)
+        selected.append((root, marketplace, record, known()[marketplace]))
     return selected
 
 def _project_claude_root(account, project):
@@ -510,39 +525,44 @@ def _project_codex_selection(account, project):
     value = _project_listing(('codex', 'plugin', 'list', '--json'), account, project)
     return _codex_selected(value, account, project, single=True)[0]
 
+def _codex_enabled(row, single):
+    """Whether the Codex listing ``row`` is an enabled MemVane install; refuses a row it cannot read."""
+    if not isinstance(row, dict):
+        raise ValueError('history_project_codex_invalid')
+    if row.get('name') != 'memvane':
+        return False
+    if not single and type(row.get('installed')) is not bool:
+        # The strip's whole-inventory read cannot tell such a row from an install.
+        raise ValueError('history_project_codex_invalid')
+    if row.get('installed') is not True:
+        return False
+    if type(row.get('enabled')) is not bool:
+        raise ValueError('history_project_codex_invalid')
+    return row['enabled']
+
+
+def _codex_cache_root(row, account):
+    """The cache copy an enabled Codex ``row`` names."""
+    marketplace, version = row.get('marketplaceName'), row.get('version')
+    if not all(isinstance(part, str) and _SAFE_SEGMENT.fullmatch(part)
+               for part in (marketplace, version)):
+        raise ValueError('history_project_codex_invalid')
+    root = account / '.codex/plugins/cache' / marketplace / 'memvane' / version
+    if not root.is_dir():
+        raise ValueError('history_project_codex_record_missing')
+    return root
+
+
 def _codex_selected(value, account, project, *, single):
     """``(root, marketplace, row, marketplace source)`` of each enabled MemVane install Codex lists."""
     rows = value.get('installed') if isinstance(value, dict) else None
     if not isinstance(rows, list):
         raise ValueError('history_project_codex_invalid')
-    enabled = []
-    for row in rows:
-        if not isinstance(row, dict):
-            raise ValueError('history_project_codex_invalid')
-        if row.get('name') != 'memvane':
-            continue
-        if not single and type(row.get('installed')) is not bool:
-            # The strip's whole-inventory read cannot tell such a row from an install.
-            raise ValueError('history_project_codex_invalid')
-        if row.get('installed') is not True:
-            continue
-        if type(row.get('enabled')) is not bool:
-            raise ValueError('history_project_codex_invalid')
-        if row['enabled']:
-            enabled.append(row)
+    enabled = [row for row in rows if _codex_enabled(row, single)]
     if single and len(enabled) != 1:
         raise ValueError('history_project_codex_ambiguous')
-    selected = []
-    for row in enabled:
-        marketplace, version = row.get('marketplaceName'), row.get('version')
-        if not all(isinstance(part, str) and _SAFE_SEGMENT.fullmatch(part)
-                   for part in (marketplace, version)):
-            raise ValueError('history_project_codex_invalid')
-        root = account / '.codex/plugins/cache' / marketplace / 'memvane' / version
-        if not root.is_dir():
-            raise ValueError('history_project_codex_record_missing')
-        selected.append((root, marketplace, row, row.get('marketplaceSource')))
-    return selected
+    return [(_codex_cache_root(row, account), row.get('marketplaceName'), row, row.get('marketplaceSource'))
+            for row in enabled]
 
 def _project_codex_root(account, project):
     return _project_codex_selection(account, project)[0]

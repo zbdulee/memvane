@@ -588,6 +588,28 @@ def _record_request_result(decision, *, deferred=False, completed=False, resched
             diagnostics.emit('learning.selector.request', outcome='failed', reason='retry_state_failed', decision=decision)
 
 
+def _heal_and_warm(project, decision, lease, enable, unsettled):
+    """Heal and warm the preserved namespace's selector, then a pending teacher enable; ``unsettled(reason)`` or None."""
+    from memvane.learning.context_learning import selector_heal
+    state = _selector_state(project)
+    if state is None:
+        return unsettled('selector_state_missing')
+    result = selector_heal.heal(project, state=state, _lease_fd=lease)
+    if result.get('status') not in ('selector_ready', 'selector_prepared', 'selector_not_prepared'):
+        return unsettled('heal_status')
+    if result.get('status') != 'selector_not_prepared':
+        warmed = selector_heal.warm(project, state=state)
+        if warmed.get('status') not in ('selector_warm', 'selector_warm_current'):
+            return unsettled('warm_status')
+        from memvane.diagnostics import api as diagnostics
+        from memvane.learning.context_learning.inference_timing import clean
+        diagnostics.emit('learning.selector.warm', outcome=warmed.get('status'), decision=decision,
+                         **clean(warmed.get('timing')))
+    if enable and _teacher_enable_needed(decision):
+        _teacher_enable(project, decision, lease)
+    return None
+
+
 def _run(project, *, force=False, incomplete=None):
     """Serialize selector repair and monotonic version publication off-hook.
 
@@ -669,22 +691,9 @@ def _run(project, *, force=False, incomplete=None):
                 diagnostics.emit('learning.selector.maintenance', outcome='skipped',
                                  reason='renewal_carryover_unsupported', decision=decision)
             else:
-                state = _selector_state(project)
-                if state is None:
-                    return unsettled('selector_state_missing')
-                result = selector_heal.heal(project, state=state, _lease_fd=lease)
-                if result.get('status') not in ('selector_ready', 'selector_prepared', 'selector_not_prepared'):
-                    return unsettled('heal_status')
-                if result.get('status') != 'selector_not_prepared':
-                    warmed = selector_heal.warm(project, state=state)
-                    if warmed.get('status') not in ('selector_warm', 'selector_warm_current'):
-                        return unsettled('warm_status')
-                    from memvane.diagnostics import api as diagnostics
-                    from memvane.learning.context_learning.inference_timing import clean
-                    diagnostics.emit('learning.selector.warm', outcome=warmed.get('status'), decision=decision,
-                                     **clean(warmed.get('timing')))
-                if enable and _teacher_enable_needed(decision):
-                    _teacher_enable(project, decision, lease)
+                step = _heal_and_warm(project, decision, lease, enable, unsettled)
+                if step is not None:
+                    return step
         with sync_owner(Path(decision['storePath']), wait=False) as owner:
             if owner is None:
                 return unsettled('publish_owner_busy')
