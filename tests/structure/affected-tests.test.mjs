@@ -264,9 +264,16 @@ test('each full rule widens to every runner module and every test file, and the 
   assert.equal(classifyChange('memvane/kernel/tests/unit/test_paths.py', contexts).kind, 'test');
   assert.equal(classifyChange('tests/structure/static.test.mjs', contexts).kind, 'test');
   assert.equal(classifyChange('tests/support/support.test.mjs', contexts).kind, 'test');
-  for (const path of ['memvane/kernel/README.md', 'memvane/settings/README.md', 'tests/support/README.md', 'hooks/README.md']) {
+  for (const path of ['memvane/kernel/README.md', 'memvane/settings/README.md', 'tests/support/README.md', 'hooks/README.md',
+    'tests/structure/README.md', 'tests/e2e/README.md']) {
     assert.equal(classifyChange(path, contexts).kind, 'docs', path);
   }
+  // The document guard reads every tracked document, a domain test directory's (kind test) included.
+  const docLinks = REPO_GUARDS.find(([file]) => file === 'tests/structure/doc-links.test.mjs')[1];
+  for (const path of ['memvane/store/tests/README.md', 'tests/structure/README.md', 'memvane/wiki/card/rules/default.md']) {
+    assert.ok(docLinks({ ...classifyChange(path, contexts), path }), path);
+  }
+  assert.ok(!docLinks({ kind: 'none', path: '.memvane/wiki/a.md' }));
   assert.equal(classifyChange('.github/ISSUE_TEMPLATE/bug.yml', contexts).kind, 'tool');
   withFixture((root) => {
     const all = [...runnerFiles(root), ...nodeTestFiles(root).filter((f) => !f.endsWith('/run.test.mjs'))]
@@ -785,6 +792,23 @@ test('the real repository: representative changes select exactly the tests that 
   assert.deepEqual(shape(realPlan(['memvane/kernel/README.md'])), { scope: 'selected', runners: {}, standalone: [
     'tests/memvane-naming-guard.test.mjs', 'tests/structure/affected-tests.test.mjs', 'tests/structure/doc-links.test.mjs',
     'tests/structure/guard-rules.test.mjs', 'tests/structure/release-smoke.test.mjs', 'tests/structure/static.test.mjs'] });
+  // A document of a test directory is a document: the link guard reads it.
+  const structureDoc = realPlan(['tests/structure/README.md']);
+  assert.equal(structureDoc.scope, 'selected');
+  assert.deepEqual(structureDoc.changes.map((c) => c.kind), ['docs']);
+  assert.ok(files(structureDoc).includes('tests/structure/doc-links.test.mjs'));
+  // A document a product file reads by path (a bundled card rule) selects what a change to its reader selects.
+  const reader = shape(realPlan(['memvane/wiki/compile/wiki_compile_worker.py']));
+  for (const rule of ['memvane/wiki/card/rules/default.md', 'memvane/wiki/card/rules/novel.md']) {
+    const result = realPlan([rule]);
+    assert.deepEqual(result.changes.map((c) => c.kind), ['docs'], rule);
+    assert.deepEqual(shape(result).runners, reader.runners, rule);
+    const compile = result.tests.find((t) => t.file === runner('wiki/compile'));
+    for (const module of ['unit/test_compile_decisions.py', 'integration/test_checkout_fingerprints.py']) {
+      assert.ok(compile.modules.includes(`memvane/wiki/compile/tests/${module}`), `${rule} ${module}`);
+    }
+    assert.ok(files(result).includes('tests/structure/doc-links.test.mjs'), rule);
+  }
   const support = realPlan(['tests/support/support.test.mjs']);
   assert.equal(support.scope, 'selected');
   assert.match(reasonOf(support, 'tests/support/support.test.mjs'), /^contains /);

@@ -122,7 +122,9 @@ const segments = (c) => c.path.split('/');
 export const REPO_GUARDS = [
   // Walks product code, scripts/, documents, test modules, tracked sources and ui/dist.
   ['tests/structure/static.test.mjs', (c) => !c.path.startsWith('.memvane/'), 'reads every tracked source, script, document and ui/dist'],
-  ['tests/structure/doc-links.test.mjs', (c) => c.kind === 'docs' || c.deleted, 'Markdown links and their targets'],
+  // Every tracked .md outside .memvane/, a test directory's and a bundled one's included.
+  ['tests/structure/doc-links.test.mjs', (c) => isDocument(c.path) && !c.path.startsWith('.memvane/') || c.deleted,
+    'Markdown links and their targets'],
   // sourceFiles(): .py .mjs .js .sh .json outside node_modules, .git, __pycache__, .memvane, docs.
   ['tests/structure/test-timing.test.mjs', (c) => /\.(py|mjs|js|sh|json)$/.test(c.path)
     && !segments(c).some((s) => ['node_modules', '.git', '__pycache__', '.memvane', 'docs'].includes(s)),
@@ -137,8 +139,8 @@ export const REPO_GUARDS = [
   ['tests/structure/learning-state.test.mjs', (c) => ext(/\.(py|mjs)$/)(c) && !segments(c).includes('tests'),
     'only tests and the renderer name the learning state model'],
   ['tests/manual-skills.test.mjs', (c) => c.path.startsWith('skills/') || c.path.startsWith('docs/dev/contexts/')
-    || c.kind === 'docs' && !c.path.includes('/'), 'the manual skills and the operator documents'],
-  ['tests/oss-launch-readiness.test.mjs', (c) => c.path.startsWith('.github/') || c.kind === 'docs' && !c.path.includes('/'),
+    || isDocument(c.path) && !c.path.includes('/'), 'the manual skills and the operator documents'],
+  ['tests/oss-launch-readiness.test.mjs', (c) => c.path.startsWith('.github/') || isDocument(c.path) && !c.path.includes('/'),
     'repository documents and workflow'],
   ...SUITE_STRUCTURE.map((file) => [file, (c) => c.path.endsWith('.test.mjs') && (c.deleted || isRunnerPath(c.path)),
     'the set of test files and domain runners']),
@@ -172,7 +174,6 @@ export function classifyChange(path, contexts) {
   const change = (kind, extra = {}) => ({ kind, path, ...extra });
   const full = !isDocument(path) && FULL_RULES.find(([, matches]) => matches(path));
   if (full) return change('full', { rule: full[0] });
-  if (path.startsWith('tests/structure/')) return change('test');
   if (prefixed(NONE_PREFIXES)(path)) return change('none');
   if (path.startsWith('memvane/')) {
     const parts = path.split('/').slice(1);
@@ -272,7 +273,8 @@ export function productEdges(changes, scan, contexts, graph) {
     }
     for (const node of graph.nodesOf(target.module)) edge(`cmd:${command}`, node);
   }
-  for (const change of changes.filter((c) => c.kind === 'product')) {
+  // A document a product file names by path is data it reads (a bundled rule file), so it seeds like a data file.
+  for (const change of changes.filter((c) => c.kind === 'product' || c.kind === 'docs')) {
     if (graph.product.includes(change.path)) {
       seeds.add(change.path);
     } else if (named.has(change.path)) {
@@ -281,7 +283,7 @@ export function productEdges(changes, scan, contexts, graph) {
       for (const file of graph.product) {
         if ((scan.refs[file] || []).some((ref) => ref.includes('/') && namesPath(ref, change.path))) seeds.add(file);
       }
-    } else if (change.domain) {
+    } else if (change.kind === 'product' && change.domain) {
       // A file of a domain that no product file names (a template, a bundle): the whole domain.
       for (const file of graph.product) if (classifyChange(file, contexts).domain === change.domain) seeds.add(file);
     }
