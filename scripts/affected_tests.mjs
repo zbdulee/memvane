@@ -5,7 +5,8 @@
 //   node scripts/affected_tests.mjs [--fail-fast] [options]      run it under the development guard
 //   options: --base <ref> (default origin/main)
 //            --mode worktree  merge-base of base and HEAD .. working tree, plus untracked files (default)
-//            --mode commit    merge-base .. HEAD only; the run mode refuses a dirty tracked tree
+//            --mode commit    merge-base .. HEAD only; refused (plan and run) when tracked changes
+//                             are not committed or untracked files lie under a checked tree
 //            --no-untracked   worktree mode without untracked files
 //            --files <a,b>    these paths instead of git (a non-empty list)
 //            --root <dir>
@@ -44,8 +45,8 @@
 // estimated above 900 s runs alone in `npm run test:focused:long` (1,800 s).
 // A standalone file has no record and counts REST_SECONDS / count. Batches run
 // one at a time, without an inherited part filter, and a batch passes only
-// with a `passed` guard result, exit 0 and a passing result row for every
-// Python module of its runners. `refused` + `development_job_busy` waits and
+// with a `passed` guard result, exit 0 without a signal and a passing result
+// row for every Python module of its runners. `refused` + `development_job_busy` waits and
 // retries; any other ending is final and the run exits with the first failed
 // step's own exit code. `npm run test:guard-unit` runs when the guard or its
 // unit tests change.
@@ -77,12 +78,11 @@ const FULL_PREFIXES = [
 const NONE_PREFIXES = [
   '.memvane/', 'LICENSE', '.gitignore', '.gitattributes', 'ruff.toml', 'requirements-quality.txt',
 ];
-// Maintenance scripts that no focused check runs, and what verifies them instead.
+// Maintenance files that no focused check reads, and what verifies them instead. The
+// structure test keeps this list free of files a test names.
 export const MAINTENANCE = {
   'scripts/code_quality.mjs': 'npm run quality',
   'scripts/code-quality-baseline.json': 'npm run quality',
-  'scripts/test_durations.py': 'writes tests/support/durations.json; no test runs it',
-  'scripts/test_flaky_report.py': 'reads CI module results; no test runs it',
   'scripts/synthetic-memory-calibration.mjs': 'an explicit calibration run',
 };
 // Product files outside memvane/ and the domain that owns them.
@@ -93,14 +93,10 @@ const PSEUDO_DOMAINS = [
   // memvane/ui serves the built ui/dist.
   ['ui/', 'ui'],
 ];
-// Dynamic imports whose module names are string literals the scanner already reads.
-export const DYNAMIC_RESOLVED = {
-  'entry/run.py': 'TARGETS names every module as a literal "memvane.x.y:function"',
-  // Split so tests/structure/learning-state.test.mjs, which greps the model's name, sees no consumer here.
-  [['memvane/learning/tests/unit/test_state', 'model.py'].join('_')]:
-    'resolves the writers the learning state model names; those names are learning product refs',
-  'tests/structure/import_all.py': 'imports every product module; static.test.mjs runs for every product Python change',
-};
+// Dynamic imports whose module names are string literals the scanner already reads:
+// `{ "<file>": { "calls": <count>, "reason": "..." } }`. An entry covers exactly that
+// many dynamic calls; a file with more or fewer is unresolved again.
+export const DYNAMIC_RESOLVED = JSON.parse(readFileSync(resolve(ROOT, 'scripts', 'affected-dynamic.json'), 'utf8'));
 // Env-gated test files: they skip in a focused run, so the plan lists them apart.
 export const GATED = {
   'tests/e2e/onboarding-real.test.mjs': 'real model only (QMD_REAL_MODEL_TESTS=1, npm run dev:guard -- --kind model-test)',
@@ -116,7 +112,12 @@ export const REPO_GUARDS = [
   ['tests/structure/test-timing.test.mjs', (c) => c.kind === 'test' && c.path.endsWith('.py'), 'time allowlist of Python test files'],
   ['tests/memvane-naming-guard.test.mjs', (c) => c.kind === 'docs' || c.kind === 'product', 'product name in tracked user-facing files'],
   ['tests/structure/release-smoke.test.mjs', (c) => c.kind === 'product', 'release smoke names stay out of product files'],
-  ['tests/structure/learning-state.test.mjs', (c) => c.kind === 'product' && c.path.endsWith('.py'), 'no hook path imports the learning state model'],
+  // The guard greps every tracked .py and .mjs file outside a tests directory.
+  ['tests/structure/learning-state.test.mjs', (c) => /\.(py|mjs)$/.test(c.path) && !c.path.split('/').includes('tests'),
+    'only tests and the renderer name the learning state model'],
+  // The test lists skills/ and reads the root and docs/dev/contexts documents.
+  ['tests/manual-skills.test.mjs', (c) => c.path.startsWith('skills/') || c.path.startsWith('docs/dev/contexts/')
+    || c.kind === 'docs' && !c.path.includes('/'), 'the manual skills and the operator documents'],
   ['tests/oss-launch-readiness.test.mjs', (c) => c.path.startsWith('.github/') || c.kind === 'docs' && !c.path.includes('/'),
     'repository documents and workflow'],
   ...SUITE_STRUCTURE.map((file) => [file, (c) => c.path.endsWith('.test.mjs') && (c.deleted || c.path.endsWith('/run.test.mjs')),
@@ -126,9 +127,11 @@ const GUARD_UNIT = (c) => c.path === 'scripts/development_guard.py' || c.path.st
 
 const startsWithAny = (path, prefixes) => prefixes.some((p) => path === p || p.endsWith('/') && path.startsWith(p));
 const isTestFile = (file) => file.startsWith('tests/') || /^memvane\/.+\/tests\//.test(file);
-// The test harness (runner, parts, guard) runs every test and names the whole tree; a change to it
-// widens to every test (FULL_PREFIXES), so closures do not pass through it.
-const isHarness = (file) => /^tests\/support\/[^/]+\.mjs$/.test(file) || file === 'scripts/development_guard.py' || file === 'scripts/test_part.mjs';
+// The harness that finds and runs the whole suite (runner, parts, guard) names the whole tree;
+// a change to it widens to every test (FULL_PREFIXES), so closures do not pass through it.
+// Other shared helpers (temp, timing, wiki_trust and the Python helpers) stay in closures.
+export const HARNESS = ['tests/support/runner.mjs', 'tests/support/parts.mjs', 'scripts/development_guard.py', 'scripts/test_part.mjs'];
+const isHarness = (file) => HARNESS.includes(file);
 const isHelperFile = (file) => (isTestFile(file) || file.startsWith('scripts/')) && !isHarness(file);
 const runnerDir = (runner) => runner.slice(0, -'run.test.mjs'.length);
 
@@ -177,19 +180,23 @@ export function refDomain(ref, contexts) {
   return pseudo ? pseudo[1] : null;
 }
 
-/** Does path ref `ref` name `path`: the path itself, a directory above it, or a relative fragment ending it. */
+/**
+ * Does path ref `ref` name `path`: the path itself (a root file name too), a
+ * directory above it, or a relative fragment ending it.
+ */
 export function namesPath(ref, path) {
-  return ref.includes('/') && (path === ref || path.startsWith(`${ref}/`) || path.endsWith(`/${ref}`));
+  if (path === ref) return true;
+  return ref.includes('/') && (path.startsWith(`${ref}/`) || path.endsWith(`/${ref}`));
 }
 
 /**
  * The affected domains. A module reference (import, dotted name, memvane path)
- * and a path a shell or other text product file runs (hooks/run-hook runs
- * entry/run.py) are domain edges followed transitively. A path outside
- * memvane/ in Python product code (a script it spawns, a hook command it
- * installs or recognises) counts only when that path itself changed: the entry
- * points dispatch lazily, and following their imports from every such mention
- * would reach every domain from every change.
+ * and a path a process entry point runs are domain edges followed transitively:
+ * text product files (hooks/run-hook runs entry/run.py) and the Python of the
+ * entry points themselves (entry/, hermes_adapter/, skills/: entry/setup.py
+ * runs its sibling run.py, hermes_adapter/core_bridge.py runs entry/run.py).
+ * A path outside memvane/ in memvane/ Python (a hook command it installs or
+ * recognises, a script it names) counts only when that path itself changed.
  */
 export function affectedDomains(changes, scan, contexts, openDomains = new Set()) {
   const users = new Map();
@@ -198,9 +205,9 @@ export function affectedDomains(changes, scan, contexts, openDomains = new Set()
   for (const [file, fileRefs] of Object.entries(scan.refs)) {
     const owner = classifyChange(file, contexts);
     if (owner.kind !== 'product') continue;
-    const python = file.endsWith('.py');
+    const fileLevel = file.endsWith('.py') && file.startsWith('memvane/');
     for (const ref of fileRefs) {
-      if (python && ref.includes('/') && !ref.startsWith('memvane/')) {
+      if (fileLevel && ref.includes('/') && !ref.startsWith('memvane/')) {
         if (changes.some((c) => namesPath(ref, c.path))) seeds.add(owner.domain);
         continue;
       }
@@ -251,13 +258,12 @@ function testClosure(start, refs, helpers) {
 }
 
 /**
- * Why a test group with closure `closure` runs for this change, or null. With
- * `processes` false (a domain runner), a path to entry/, hooks/, skills/ (a
- * process the test spawns) does not make the group reach that pseudo-domain;
- * the standalone end-to-end files cover those processes. Such a path still
- * selects the group when it names a changed file.
+ * Why a test group with closure `closure` runs for this change, or null. A path
+ * to a process entry point the group runs (entry/, hooks/, hermes_adapter/,
+ * skills/) reaches that entry point's domain, and the entry point reaches every
+ * domain it dispatches to: the group runs whenever one of those is affected.
  */
-function groupReason(closure, ctx, processes) {
+function groupReason(closure, ctx) {
   const { changes, affected, contexts, dynamic, productChanged } = ctx;
   for (const change of changes) {
     if (closure.files.has(change.path)) return `contains ${change.path}`;
@@ -265,7 +271,6 @@ function groupReason(closure, ctx, processes) {
   for (const ref of closure.refs) {
     const domain = refDomain(ref, contexts);
     if (!domain || !affected.has(domain)) continue;
-    if (!processes && ref.includes('/') && !ref.startsWith('memvane/')) continue;
     return `reaches affected domain ${domain} (${ref})`;
   }
   for (const change of changes) {
@@ -344,7 +349,7 @@ function selectNarrow(ctx, inputs, select) {
     const owned = changes.find((c) => c.path.startsWith(dir));
     const closure = testClosure([...helpers.filter((f) => f.startsWith(dir)), runner], refsAll, helpers);
     closures.set(runner, closure);
-    const reason = owned ? `owns ${owned.path}` : groupReason(closure, ctx, false);
+    const reason = owned ? `owns ${owned.path}` : groupReason(closure, ctx);
     if (reason) {
       select(runner, reason);
       for (const file of standalone.filter((f) => f.startsWith(dir))) select(file, `with ${runner}`);
@@ -358,7 +363,7 @@ function selectNarrow(ctx, inputs, select) {
     if (/^memvane\/.+\/tests\//.test(file)) continue;
     const closure = testClosure([file], refsAll, helpers);
     closures.set(file, closure);
-    const reason = groupReason(closure, ctx, true);
+    const reason = groupReason(closure, ctx);
     if (reason) select(file, reason);
   }
   return closures;
@@ -381,7 +386,8 @@ function unaccounted(change, closures, runners, selected) {
 export function plan({ changed, scan, contextMap, durations, runners, standalone, root = ROOT, exists = () => true }) {
   const contexts = contextNames(contextMap);
   const changes = [...new Set(changed)].sort().map((p) => ({ ...classifyChange(p, contexts), ...(exists(p) ? {} : { deleted: true }) }));
-  const dynamic = new Set(scan.dynamic.filter((f) => !DYNAMIC_RESOLVED[f]));
+  const calls = scan.dynamicCalls || {};
+  const dynamic = new Set(scan.dynamic.filter((f) => !DYNAMIC_RESOLVED[f] || DYNAMIC_RESOLVED[f].calls !== calls[f]));
   const openDomains = new Set([...dynamic].map((f) => classifyChange(f, contexts)).filter((c) => c.kind === 'product').map((c) => c.domain));
   const productChanged = changes.some((c) => c.kind === 'product');
   const affected = affectedDomains(changes, scan, contexts, openDomains);
@@ -430,6 +436,9 @@ function git(root, args) {
   return r.stdout;
 }
 const nulList = (text) => text.split('\0').filter(Boolean);
+// Paths the scanner or a test reads from the working tree: source, tests, documents and data trees.
+const CHECKED_TOPS = ['memvane/', 'entry/', 'hermes_adapter/', 'hooks/', 'skills/', 'scripts/', 'tests/', 'docs/', 'locks/', 'ui/'];
+const readByChecks = (file) => CHECKED_TOPS.some((top) => file.startsWith(top));
 
 /** `{ files, input }`: the changed paths for `mode` and the revisions they come from. */
 export function changedFiles(root, { base = 'origin/main', mode = 'worktree', untracked = true } = {}) {
@@ -442,7 +451,16 @@ export function changedFiles(root, { base = 'origin/main', mode = 'worktree', un
     for (const f of nulList(git(root, ['ls-files', '-z', '--others', '--exclude-standard']))) files.add(f);
   }
   const dirty = nulList(git(root, ['status', '-z', '--porcelain=v1', '--untracked-files=no'])).length > 0;
-  return { files: [...files].sort(), input: { mode, base, baseSha, mergeBase, head, dirty, untracked: mode === 'worktree' && untracked } };
+  const stray = nulList(git(root, ['ls-files', '-z', '--others', '--exclude-standard'])).filter(readByChecks).sort();
+  return { files: [...files].sort(), input: { mode, base, baseSha, mergeBase, head, dirty, stray, untracked: mode === 'worktree' && untracked } };
+}
+
+/** Why `input` cannot stand for HEAD in commit mode (the scan and the run read the working tree), or null. */
+export function commitInputProblem(input) {
+  if (input.mode !== 'commit') return null;
+  if (input.dirty) return 'tracked changes are not committed';
+  if (input.stray.length) return `untracked files the scan or the tests read: ${input.stray.slice(0, 5).join(', ')}${input.stray.length > 5 ? ', ...' : ''}`;
+  return null;
 }
 
 /** `{ refs, unparsed, dynamic }` from scripts/affected_refs.py for `root`. */
@@ -476,7 +494,8 @@ function formatPlan(result) {
   const i = result.input || {};
   const lines = [i.mode === 'files' ? 'input: --files'
     : `input: ${i.mode} base ${i.base} ${i.baseSha?.slice(0, 12)} merge-base ${i.mergeBase?.slice(0, 12)} head ${i.head?.slice(0, 12)}`
-      + `${i.dirty ? ' (tracked changes not committed)' : ''}${i.untracked ? ' + untracked' : ''}`];
+      + `${i.dirty ? ' (tracked changes not committed)' : ''}${i.untracked ? ' + untracked' : ''}`
+      + `${i.mode === 'commit' && i.stray?.length ? ` (${i.stray.length} untracked files under checked trees)` : ''}`];
   lines.push(`scope: ${result.scope}`);
   for (const w of result.widen) lines.push(`  widened: ${w}`);
   lines.push('changed:');
@@ -540,14 +559,14 @@ export function missingModules(tests, rowsText) {
  * Run a command; resolve `{ code, signal, result }` once it exits and its stdout
  * closes, or DRAIN_SECONDS after the exit when a descendant still holds the pipe.
  */
-export function runCommand(command, args, { cwd, env, drainSeconds = DRAIN_SECONDS, echo = true }) {
+export function runCommand(command, args, { cwd, env, drainSeconds = DRAIN_SECONDS, echo = true, write = (chunk) => process.stdout.write(chunk) }) {
   return new Promise((done, fail) => {
     const child = spawn(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'inherit'] });
     let result = null;
     let pending = '';
     let settled = false;
     child.stdout.on('data', (chunk) => {
-      if (echo) process.stdout.write(chunk);
+      if (echo) write(chunk);
       const lines = (pending + chunk).split('\n');
       pending = lines.pop();
       for (const line of lines) result = guardLine(line) || result;
@@ -569,29 +588,42 @@ export function runCommand(command, args, { cwd, env, drainSeconds = DRAIN_SECON
   });
 }
 
-/** The outcome of one finished guard step: passed only with a `passed` result, exit 0 and every runner module recorded. */
+/** The exit code of a finished process: its own code, or 1 for a signal or a missing code. */
+const exitCode = (outcome) => (outcome.signal || outcome.code == null ? 1 : outcome.code);
+
+/**
+ * The outcome of one finished guard step: passed only with a `passed` result,
+ * exit 0 without a signal, and every runner module recorded. A failed step keeps
+ * the guard's status and reason and the process's own exit code; a `passed`
+ * result from a process that then exits non-zero or by a signal is `failed`.
+ */
 export function judgeBatch(outcome, tests, rowsText) {
   const r = outcome.result;
-  const code = outcome.code ?? 1;
-  if (!r) return { status: 'no_guard_result', code: code || 1 };
-  if (r.status !== 'passed' || code !== 0) return { status: r.status, reason: r.reason, code: code || 1 };
+  const code = exitCode(outcome);
+  const exited = outcome.signal ? `signal ${outcome.signal}` : `exit ${outcome.code}`;
+  if (!r) return { status: 'no_guard_result', reason: exited, code: code || 1 };
+  if (r.status !== 'passed') return { status: r.status, reason: r.reason, code: code || 1 };
+  if (code !== 0) return { status: 'failed', reason: `guard passed, then ${exited}`, code };
   const missing = missingModules(tests, rowsText);
   if (missing.length) return { status: 'incomplete', reason: `${missing.length} runner modules without a passing result (${missing[0]})`, code: 1 };
   return { status: 'passed', code: 0 };
 }
 
-async function runBatch(root, batch, tests) {
+/** The command of a batch: `npm run <script> -- <files>`. */
+const npmStep = (script, files = []) => ['npm', ['run', '--silent', script, ...(files.length ? ['--', ...files] : [])]];
+
+async function runBatch(root, batch, tests, step, log) {
   const dir = mkdtempSync(join(tmpdir(), 'memvane-affected-'));
   const rows = join(dir, 'module-results.jsonl');
   const mine = tests.filter((t) => batch.files.includes(t.file));
   try {
     for (;;) {
       rmSync(rows, { force: true });
-      const outcome = await runCommand('npm', ['run', '--silent', batch.script, '--', ...batch.files],
-        { cwd: root, env: focusedEnv(process.env, rows) });
+      const [command, args] = step(batch.script, batch.files);
+      const outcome = await runCommand(command, args, { cwd: root, env: focusedEnv(process.env, rows), write: log });
       const r = outcome.result;
       if (r && r.status === 'refused' && r.reason === 'development_job_busy') {
-        process.stdout.write(`[affected] guard busy; retrying in ${BUSY_RETRY_SECONDS}s\n`);
+        log(`[affected] guard busy; retrying in ${BUSY_RETRY_SECONDS}s\n`);
         await new Promise((ok) => setTimeout(ok, BUSY_RETRY_SECONDS * 1000));
         continue;
       }
@@ -602,25 +634,32 @@ async function runBatch(root, batch, tests) {
   }
 }
 
-async function runPlan(root, result, { failFast }) {
+/**
+ * Run the batches and commands of `result` one at a time; the exit code of the
+ * first failed step, or 0. `step(script, files)` gives the command (default npm)
+ * and `log` receives the steps' output and the summary (default stdout).
+ */
+export async function runPlan(root, result, { failFast = false, step: runStep = npmStep, log = (text) => process.stdout.write(text) } = {}) {
   const outcomes = [];
   const steps = [...result.batches.map((b) => ({ batch: b })), ...result.commands.map((c) => ({ command: c }))];
   for (const [i, step] of steps.entries()) {
     const label = step.batch ? `npm run ${step.batch.script} -- ${step.batch.files.join(' ')}` : `npm run ${step.command.script}`;
-    process.stdout.write(`\n[affected] step ${i + 1}/${steps.length}: ${label}\n`);
+    log(`\n[affected] step ${i + 1}/${steps.length}: ${label}\n`);
     let outcome;
     if (step.batch) {
-      outcome = await runBatch(root, step.batch, result.tests);
+      outcome = await runBatch(root, step.batch, result.tests, runStep, log);
     } else {
-      const r = await runCommand('npm', ['run', '--silent', step.command.script], { cwd: root, env: process.env });
-      outcome = { status: r.code === 0 ? 'passed' : 'failed', code: r.code ?? 1 };
+      const [command, args] = runStep(step.command.script);
+      const r = await runCommand(command, args, { cwd: root, env: process.env, write: log });
+      const code = exitCode(r);
+      outcome = code === 0 ? { status: 'passed', code } : { status: 'failed', reason: r.signal ? `signal ${r.signal}` : undefined, code };
     }
     outcomes.push({ step: i + 1, label, ...outcome });
-    if (outcome.status !== 'passed' && failFast) break;
+    if ((outcome.status !== 'passed' || outcome.code !== 0) && failFast) break;
   }
-  process.stdout.write('\n[affected] summary\n');
-  for (const o of outcomes) process.stdout.write(`  ${o.step}. ${o.status}${o.reason ? ` (${o.reason})` : ''} exit ${o.code}: ${o.label}\n`);
-  const failed = outcomes.find((o) => o.status !== 'passed');
+  log('\n[affected] summary\n');
+  for (const o of outcomes) log(`  ${o.step}. ${o.status}${o.reason ? ` (${o.reason})` : ''} exit ${o.code}: ${o.label}\n`);
+  const failed = outcomes.find((o) => o.status !== 'passed' || o.code !== 0);
   return failed ? failed.code || 1 : 0;
 }
 
@@ -667,10 +706,11 @@ if (isMain()) {
     process.stderr.write('[affected] the plan is incomplete; fix the errors above\n');
     process.exit(2);
   }
-  if (args.plan) process.exit(0);
-  if (result.input.mode === 'commit' && result.input.dirty) {
-    process.stderr.write('[affected] --mode commit runs the working tree: commit or stash the tracked changes first\n');
+  const problem = commitInputProblem(result.input);
+  if (problem) {
+    process.stderr.write(`[affected] --mode commit scans and runs the working tree, which differs from HEAD: ${problem}\n`);
     process.exit(2);
   }
+  if (args.plan) process.exit(0);
   process.exit(await runPlan(args.root, result, args));
 }

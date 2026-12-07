@@ -4,7 +4,7 @@
 usage: affected_refs.py [--root DIR]
 
 Prints JSON ``{"refs": {"<file>": ["<ref>", ...]}, "unparsed": [{"file", "error"}],
-"dynamic": ["<file>", ...]}`` for every source file under memvane/, entry/,
+"dynamic": ["<file>", ...], "dynamicCalls": {"<file>": <count>}}`` for every source file under memvane/, entry/,
 hermes_adapter/, hooks/, skills/, scripts/ and tests/.
 
 A ref is a dotted module name (``memvane.store.api``, ``tests.e2e.recall_e2e``)
@@ -22,9 +22,15 @@ path-like strings, quoted segment sequences such as ``join(ROOT, 'tests',
 'e2e', 'x.py')``, template-literal prefixes, and ``./``/``../`` paths resolved
 against the file's directory.
 
+A quoted string that is exactly the name of a file at the repository root
+(``AGENTS.md``, ``README.md``) is a ref too, except in Python under memvane/:
+product code and domain tests name those files in the projects they serve or
+build. ``Path(__file__).with_name('x')`` is the sibling path ``x`` of the file.
+
 ``unparsed`` lists files that could not be read or parsed: their refs are
 incomplete. ``dynamic`` lists Python files with an ``import_module`` or
-``__import__`` call whose argument is not a string literal.
+``__import__`` call whose argument is not a string literal, and
+``dynamicCalls`` counts those calls per file.
 """
 from __future__ import annotations
 
@@ -70,6 +76,11 @@ def path_refs(rel, value):
         if found:
             refs.add(found)
     return refs
+
+
+def root_refs(text, root_files):
+    """Root file names that `text` quotes exactly."""
+    return {m.group(2) for m in QUOTED.finditer(text) if m.group(2) in root_files}
 
 
 def text_refs(rel, text):
@@ -138,13 +149,23 @@ def _dynamic(node):
     return name in ('import_module', '__import__') and node.args and _string(node.args[0]) is None
 
 
-def python_refs(rel, text):
-    """`(refs, dynamic)` of one Python source."""
+def _with_name(rel, node):
+    """The sibling path of `rel` that `x.with_name('<name>')` names, or None."""
+    func = node.func
+    if isinstance(func, ast.Attribute) and func.attr == 'with_name' and len(node.args) == 1:
+        name = _string(node.args[0])
+        if name and '/' not in name:
+            return _norm(rel, './' + name)
+    return None
+
+
+def python_refs(rel, text, root_files=frozenset()):
+    """`(refs, dynamic calls)` of one Python source."""
     tree = ast.parse(text, filename=rel)
     module = _module_name(rel)
     is_package = rel.endswith('__init__.py')
     skip = _docstrings(tree)
-    refs, dynamic = set(), False
+    refs, dynamic = set(), 0
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             refs.update(alias.name for alias in node.names)
@@ -153,12 +174,17 @@ def python_refs(rel, text):
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in skip:
             refs.update(text_refs(rel, node.value) if '\n' in node.value else
                         set(DOTTED.findall(node.value)) | path_refs(rel, node.value))
+            if node.value in root_files:
+                refs.add(node.value)
         elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
             chain = _division_chain(node)
             if chain:
                 refs.update(path_refs(rel, chain) or {chain})
         elif isinstance(node, ast.Call):
-            dynamic = dynamic or _dynamic(node)
+            dynamic += 1 if _dynamic(node) else 0
+            sibling = _with_name(rel, node)
+            if sibling:
+                refs.add(sibling)
             parts = [_string(arg) for arg in node.args]
             run = []
             for part in parts + [None]:
@@ -186,21 +212,24 @@ def source_files(root):
                 yield rel.as_posix(), path
 
 
-def _keep(ref):
-    return '/' in ref or ref.split('.')[0] in TOPS
+def _keep(ref, root_files):
+    return '/' in ref or ref.split('.')[0] in TOPS or ref in root_files
 
 
 def scan(root):
-    refs, unparsed, dynamic = {}, [], []
+    refs, unparsed, dynamic, calls = {}, [], [], {}
+    root_files = frozenset(p.name for p in root.iterdir() if p.is_file() and not p.is_symlink())
     for rel, path in source_files(root):
-        found, is_dynamic = set(), False
+        found, dynamic_calls = set(), 0
         try:
             if path.suffix == '.py':
                 # tokenize.open honours a PEP 263 coding declaration.
                 with tokenize.open(str(path)) as handle:
-                    found, is_dynamic = python_refs(rel, handle.read())
+                    found, dynamic_calls = python_refs(
+                        rel, handle.read(), frozenset() if rel.startswith('memvane/') else root_files)
             else:
-                found = text_refs(rel, path.read_text(encoding='utf-8'))
+                text = path.read_text(encoding='utf-8')
+                found = text_refs(rel, text) | root_refs(text, root_files)
                 # In JavaScript and shell text `entry.` is a variable, not the entry package.
                 found = {r for r in found if not r.startswith('entry.')}
         except (OSError, UnicodeDecodeError, SyntaxError, ValueError) as exc:
@@ -209,10 +238,11 @@ def scan(root):
                 found = text_refs(rel, path.read_text(encoding='utf-8', errors='replace'))
             except OSError:
                 found = set()
-        if is_dynamic:
+        if dynamic_calls:
             dynamic.append(rel)
-        refs[rel] = sorted(r for r in found if _keep(r))
-    return {'refs': refs, 'unparsed': unparsed, 'dynamic': dynamic}
+            calls[rel] = dynamic_calls
+        refs[rel] = sorted(r for r in found if _keep(r, root_files))
+    return {'refs': refs, 'unparsed': unparsed, 'dynamic': dynamic, 'dynamicCalls': calls}
 
 
 def main(argv=None):

@@ -10,9 +10,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  DYNAMIC_RESOLVED, FILL, FOCUSED_SECONDS, GATED, MAINTENANCE, REPO_GUARDS, changedFiles, classifyChange, contextNames,
-  focusedEnv, judgeBatch, lastGuardResult, missingModules, packBatches, parseArgs, plan, planFor, runCommand,
-  runnerModules, scanRefs,
+  DYNAMIC_RESOLVED, FILL, FOCUSED_SECONDS, GATED, HARNESS, MAINTENANCE, REPO_GUARDS, changedFiles, classifyChange,
+  commitInputProblem, contextNames, focusedEnv, judgeBatch, lastGuardResult, missingModules, packBatches, parseArgs, plan,
+  planFor, runCommand, runPlan, runnerModules, scanRefs,
 } from '../../scripts/affected_tests.mjs';
 import { runnerFiles, standaloneTestFiles } from '../support/parts.mjs';
 
@@ -127,11 +127,29 @@ test('a product domain reached by an entry point selects the end-to-end file tha
   });
 });
 
-test('a runner does not follow a spawned entry point to every domain, but runs when that file changes', () => {
+test('a runner that spawns an entry point runs for every domain the entry point dispatches to', () => {
   withFixture((root) => {
     assert.ok(!files(planFor(root, { files: ['memvane/ui/api.py'] })).includes(runner('store')));
-    const result = planFor(root, { files: ['entry/run.py'] });
-    assert.match(result.tests.find((t) => t.file === runner('ui')).reason, /^names entry\/run\.py/);
+    assert.match(planFor(root, { files: ['entry/run.py'] }).tests.find((t) => t.file === runner('ui')).reason,
+      /^reaches affected domain entry \(entry\/setup\.py\)/);
+    // The ui runner imports no ui code: it runs entry/setup.py, which runs its sibling run.py, which calls store.
+    const result = planFor(root, { files: ['memvane/store/view.py'] });
+    assert.ok(result.affected.includes('entry'), result.affected.join(' '));
+    assert.match(result.tests.find((t) => t.file === runner('ui')).reason, /^reaches affected domain entry \(entry\/setup\.py\)/);
+    // hermes_adapter runs entry/run.py by a Path chain: the store change reaches the adapter and its test.
+    assert.ok(result.affected.includes('hermes_adapter'));
+    assert.ok(files(result).includes('tests/e2e/hermes.test.mjs'));
+    // A shared JavaScript helper that runs Python stays in the closure of the test that imports it.
+    assert.match(result.tests.find((t) => t.file === 'tests/e2e/helper.test.mjs').reason, /^reaches affected domain store/);
+    assert.ok(!files(result).includes(runner('kernel')));
+  }, {
+    'entry/run.py': 'def main():\n    from memvane.ui import api\n    from memvane.store import api as store\n',
+    'entry/setup.py': "import runpy\nfrom pathlib import Path\nrunpy.run_path(str(Path(__file__).with_name('run.py')))\n",
+    'memvane/ui/tests/unit/test_ui.py': 'import subprocess\nsubprocess.run(["python3", "entry/setup.py"])\n',
+    'hermes_adapter/bridge.py': 'from pathlib import Path\nROOT = Path(__file__).parents[1]\nSELECTOR = ROOT / "entry" / "run.py"\n',
+    'tests/e2e/hermes.test.mjs': "spawnSync('python3', [join(ROOT, 'hermes_adapter', 'bridge.py')]);\n",
+    'tests/support/py_state.mjs': "execFileSync('python3', ['-c', 'from memvane.store import api']);\n",
+    'tests/e2e/helper.test.mjs': "import { state } from '../support/py_state.mjs';\n",
   });
 });
 
@@ -211,6 +229,19 @@ test('a product module with an unresolved dynamic import is affected by every pr
   }, { 'memvane/ui/plugins.py': 'import importlib\n\ndef load(name):\n    return importlib.import_module(name)\n' });
 });
 
+test('a resolved dynamic import covers only the recorded number of calls', () => {
+  const run = (calls) => `import importlib\nTARGETS = {"x": "memvane.ui.api:serve"}\n${
+    Array.from({ length: calls }, (_, n) => `def f${n}(name):\n    return importlib.import_module(name)\n`).join('')}`;
+  assert.equal(DYNAMIC_RESOLVED['entry/run.py'].calls, 1);
+  withFixture((root) => {
+    assert.ok(!planFor(root, { files: ['memvane/store/view.py'] }).affected.includes('entry'));
+  }, { 'entry/run.py': run(1) });
+  withFixture((root) => {
+    assert.equal(scanRefs(root).dynamicCalls['entry/run.py'], 2);
+    assert.ok(planFor(root, { files: ['memvane/store/view.py'] }).affected.includes('entry'));
+  }, { 'entry/run.py': run(2) });
+});
+
 test('batches follow recorded durations: above 900 s runs alone on the long limit, between the fill and 900 s alone on the focused one', () => {
   withFixture((root) => {
     const result = planFor(root, { files: ['memvane/store/view.py'] });
@@ -245,7 +276,38 @@ test('the run mode judges a batch by its last guardResult line, its exit code an
   assert.deepEqual(judgeBatch({ code: 75, result: { status: 'refused', reason: 'development_hold' } }, tests, ''),
     { status: 'refused', reason: 'development_hold', code: 75 });
   assert.equal(judgeBatch({ code: 0, result: null }, tests, rows).status, 'no_guard_result');
-  assert.equal(judgeBatch({ code: 3, result: { status: 'passed' } }, tests, rows).code, 3);
+  // A `passed` guard result from a process that then fails or dies is a failure with that code.
+  assert.deepEqual(judgeBatch({ code: 3, result: { status: 'passed' } }, tests, rows),
+    { status: 'failed', reason: 'guard passed, then exit 3', code: 3 });
+  assert.deepEqual(judgeBatch({ code: null, signal: 'SIGTERM', result: { status: 'passed' } }, tests, rows),
+    { status: 'failed', reason: 'guard passed, then signal SIGTERM', code: 1 });
+});
+
+test('a step whose guard passed but whose command failed fails the run with its code; --fail-fast stops there', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'memvane-affected-plan-'));
+  const marks = join(dir, 'marks');
+  // Each step records that it ran, prints a passed guard result and exits with the code its script names.
+  const fake = join(dir, 'step.sh');
+  writeFileSync(fake, `echo "$1" >> '${marks}'\necho '{"guardResult":1,"status":"passed"}'\nexit "$2"\n`);
+  const step = (script) => ['sh', [fake, script, script === 'fails' ? '3' : '0']];
+  const result = {
+    tests: [],
+    batches: [{ script: 'fails', files: ['a.test.mjs'], seconds: 1 }, { script: 'ok', files: ['b.test.mjs'], seconds: 1 }],
+    commands: [],
+  };
+  const run = async (failFast) => {
+    rmSync(marks, { force: true });
+    let output = '';
+    const code = await runPlan(dir, result, { failFast, step, log: (text) => { output += text; } });
+    assert.match(output, /1\. failed \(guard passed, then exit 3\) exit 3/);
+    return { code, ran: readFileSync(marks, 'utf8').split('\n').filter(Boolean) };
+  };
+  try {
+    assert.deepEqual(await run(false), { code: 3, ran: ['fails', 'ok'] });
+    assert.deepEqual(await run(true), { code: 3, ran: ['fails'] });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('a guard exit code reaches the caller and a descendant holding stdout does not keep the step open', async () => {
@@ -330,11 +392,52 @@ test('worktree mode compares the working tree with untracked files; commit mode 
     const commit = changedFiles(root, { base: 'main', mode: 'commit' });
     assert.deepEqual(commit.files, ['a.py', 'odd "name".py']);
     assert.equal(commit.input.head.length, 40);
+    assert.equal(commitInputProblem(commit.input), 'tracked changes are not committed');
+    assert.equal(commitInputProblem(worktree.input), null);
     assert.throws(() => parseArgs(['--files', '']), /at least one path/);
     assert.throws(() => parseArgs(['--mode', 'head']), /worktree or commit/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('commit mode refuses a working tree whose untracked or uncommitted files the scan and the run would read', () => {
+  withFixture((root) => {
+    const git = (...args) => {
+      const r = spawnSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+    };
+    const cli = (...args) => spawnSync(process.execPath, [join(ROOT, 'scripts/affected_tests.mjs'), '--root', root, '--base', 'main', ...args],
+      { encoding: 'utf8' });
+    git('init', '-q', '-b', 'main');
+    git('add', '.');
+    git('commit', '-q', '-m', 'base');
+    git('checkout', '-q', '-b', 'feature');
+    writeFileSync(join(root, 'memvane/store/view.py'), 'from ..kernel import paths\nX = 1\n');
+    git('commit', '-q', '-am', 'change');
+    // An untracked test module next to the commit: the runner would run it although HEAD has no such file.
+    const extra = 'memvane/store/tests/unit/test_extra.py';
+    writeFileSync(join(root, extra), 'X = 1\n');
+    writeFileSync(join(root, 'notes.txt'), 'outside the checked trees\n');
+    const mixed = planFor(root, { base: 'main', mode: 'commit' });
+    assert.deepEqual(mixed.changes.map((c) => c.path), ['memvane/store/view.py']);
+    assert.deepEqual(mixed.input.stray, [extra]);
+    assert.ok(mixed.tests.find((t) => t.file === runner('store')).modules.includes(extra));
+    for (const args of [['--plan', '--mode', 'commit'], ['--mode', 'commit']]) {
+      const refused = cli(...args);
+      assert.equal(refused.status, 2, refused.stdout + refused.stderr);
+      assert.match(refused.stderr, /untracked files the scan or the tests read: memvane\/store\/tests\/unit\/test_extra\.py/);
+    }
+    rmSync(join(root, extra));
+    const clean = planFor(root, { base: 'main', mode: 'commit' });
+    assert.equal(commitInputProblem(clean.input), null);
+    assert.deepEqual(clean.tests.find((t) => t.file === runner('store')).modules, ['memvane/store/tests/unit/test_store.py']);
+    assert.equal(cli('--plan', '--mode', 'commit').status, 0);
+    writeFileSync(join(root, 'memvane/store/view.py'), 'from ..kernel import paths\nX = 2\n');
+    const dirty = cli('--plan', '--mode', 'commit');
+    assert.equal(dirty.status, 2);
+    assert.match(dirty.stderr, /tracked changes are not committed/);
+  });
 });
 
 test('every domain runner has a context in the map and every context has a runner', () => {
@@ -363,6 +466,16 @@ test('the real repository: fixtures, documents and scripts select the tests that
     ['docs/dev/contexts/working-rules.md', 'tests/manual-skills.test.mjs'],
     ['skills/logs/scripts/logs.py', runner('diagnostics')],
     ['scripts/render_learning_state.py', 'tests/structure/learning-state.test.mjs'],
+    // tests/manual-skills.test.mjs reads AGENTS.md and CLAUDE.md and lists the skills/ directories.
+    ['AGENTS.md', 'tests/manual-skills.test.mjs'],
+    ['CLAUDE.md', 'tests/manual-skills.test.mjs'],
+    ['skills/example/SKILL.md', 'tests/manual-skills.test.mjs'],
+    // learning-state greps every .py and .mjs file outside a tests directory.
+    ['scripts/affected_refs.py', 'tests/structure/learning-state.test.mjs'],
+    ['hooks/lib/example.mjs', 'tests/structure/learning-state.test.mjs'],
+    // tests/support/support.test.mjs runs both scripts.
+    ['scripts/test_durations.py', 'tests/support/support.test.mjs'],
+    ['scripts/test_flaky_report.py', 'tests/support/support.test.mjs'],
   ];
   for (const [changed, expected] of cases) {
     const result = realPlan([changed]);
@@ -372,8 +485,29 @@ test('the real repository: fixtures, documents and scripts select the tests that
   // A link target that disappears runs the link check.
   const deleted = realPlan(['memvane/learning/wiki_card_budget.py'], { exists: () => false });
   assert.ok(files(deleted).includes('tests/structure/doc-links.test.mjs'));
-  // hermes_adapter spawns entry/run.py: a change to it reaches the adapter.
+  // hermes_adapter spawns entry/run.py, which dispatches to the domains: a domain change reaches the adapter.
   assert.ok(realPlan(['entry/run.py']).affected.includes('hermes_adapter'));
+  assert.ok(realPlan(['memvane/store/api.py']).affected.includes('hermes_adapter'));
+  // entry/setup.py runs its sibling run.py; tests/support/wiki_trust.mjs runs Python that imports wiki/card.
+  const { scan } = realInputs();
+  assert.ok(scan.refs['entry/setup.py'].includes('entry/run.py'));
+  assert.ok(!HARNESS.includes('tests/support/wiki_trust.mjs'));
+  assert.ok(scan.refs['tests/support/wiki_trust.mjs'].includes('memvane.wiki.card'));
+  const trustUsers = Object.entries(scan.refs).filter(([f, r]) => f.endsWith('.test.mjs') && r.some((x) => x.endsWith('wiki_trust.mjs'))).map(([f]) => f);
+  assert.ok(trustUsers.length > 0);
+  const card = files(realPlan(['memvane/wiki/card/api.py']));
+  for (const user of trustUsers) assert.ok(card.includes(user) || card.some((f) => user.startsWith(f.replace(/run\.test\.mjs$/, ''))), user);
+  // Root file names count in scripts and repository tests, not in memvane/ Python that names them for user projects.
+  assert.ok(scan.refs['tests/manual-skills.test.mjs'].includes('AGENTS.md'));
+  assert.ok(!scan.refs['memvane/learning/tests/integration/test_teacher_isolation_121.py'].includes('AGENTS.md'));
+  // The maintenance list holds only files no test names (this test reaches them through the planner's own list).
+  for (const file of Object.keys(MAINTENANCE)) {
+    const result = realPlan([file]);
+    const readers = result.tests.filter((t) => /^(names|contains) /.test(t.reason) && t.file !== 'tests/structure/affected-tests.test.mjs');
+    assert.deepEqual(readers.map((t) => t.file), [], file);
+    assert.equal(result.scope, 'selected', file);
+  }
+  assert.deepEqual(realPlan(['scripts/test_durations.py']).notes, []);
 });
 
 test('every product Python module of the repository belongs to a domain, and the scanner reads every source file', () => {
@@ -385,17 +519,28 @@ test('every product Python module of the repository belongs to a domain, and the
     .filter((f) => !['product', 'test'].includes(classifyChange(f, contexts).kind));
   assert.deepEqual(unowned, []);
   assert.deepEqual(scan.unparsed, []);
-  for (const file of Object.keys(DYNAMIC_RESOLVED)) assert.ok(scan.dynamic.includes(file), `stale DYNAMIC_RESOLVED entry ${file}`);
+  for (const [file, entry] of Object.entries(DYNAMIC_RESOLVED)) {
+    assert.equal(scan.dynamicCalls[file], entry.calls, `DYNAMIC_RESOLVED entry ${file} covers ${entry.calls} dynamic calls`);
+  }
+  // The scanner's file list is every tracked source file of the trees it reads.
+  const tracked = spawnSync('git', ['-C', ROOT, 'ls-files', '-z', '--', 'memvane', 'entry', 'hermes_adapter', 'hooks', 'skills', 'scripts', 'tests'],
+    { encoding: 'utf8' }).stdout.split('\0').filter((f) => /\.(py|mjs|js|sh)$/.test(f) && !f.includes('/node_modules/'));
+  assert.ok(tracked.length > 500);
+  assert.deepEqual(tracked.filter((f) => !(f in scan.refs)), []);
   for (const file of Object.keys(MAINTENANCE)) assert.ok(existsSync(join(ROOT, file)), `stale MAINTENANCE entry ${file}`);
 });
 
-test('the real repository: a leaf domain stays narrow, the kernel reaches every runner, documents run no runner', () => {
+test('the real repository: a leaf domain reaches only its runner and the runners of the processes that dispatch to it', () => {
   const { runners, standalone } = realInputs();
-  const ui = runnersIn(realPlan(['memvane/ui/lifecycle.py']));
-  assert.ok(ui.includes(runner('ui')));
-  assert.ok(!ui.includes(runner('store')) && !ui.includes(runner('kernel')), ui.join(' '));
+  const ui = realPlan(['memvane/ui/lifecycle.py']);
+  assert.ok(runnersIn(ui).includes(runner('ui')));
+  // entry/run.py dispatches to ui: a runner that spawns an entry point, a hook or a skill runs too, and only for that.
+  for (const t of ui.tests.filter((x) => x.file.endsWith('/run.test.mjs') && x.file !== runner('ui'))) {
+    assert.match(t.reason, /^reaches affected domain (entry|hooks|skills|hermes_adapter) /, `${t.file}: ${t.reason}`);
+  }
   // vectorcache names no other memvane module, so only it may stay out of a kernel change.
   const kernel = runnersIn(realPlan(['memvane/kernel/memvane_paths.py']));
+  assert.ok(runnersIn(ui).length < kernel.length);
   assert.deepEqual(runners.filter((r) => !kernel.includes(r) && r !== runner('vectorcache')), []);
   assert.deepEqual(runnersIn(realPlan(['docs/architecture.md'])), []);
   for (const [file] of REPO_GUARDS) assert.ok(standalone.includes(file), file);
