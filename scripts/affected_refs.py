@@ -140,7 +140,9 @@ def text_refs(rel, text):
     return refs
 
 
-def _docstrings(tree):
+def _skipped(tree):
+    """Ids of the nodes that hold no ref of their own: docstrings, and the inner divisions of a
+    `a / 'x' / 'y'` chain (only the whole path is a ref, not the directory `x` on its way)."""
     nodes = [tree] + [n for n in ast.walk(tree)
                       if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
     found = set()
@@ -149,6 +151,10 @@ def _docstrings(tree):
         if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
                 and isinstance(body[0].value.value, str):
             found.add(id(body[0].value))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and _string(node.right) is not None \
+                and isinstance(node.left, ast.BinOp) and isinstance(node.left.op, ast.Div):
+            found.add(id(node.left))
     return found
 
 
@@ -341,7 +347,7 @@ def python_refs(rel, text, root_files=frozenset(), commands=frozenset()):
     tree = ast.parse(text, filename=rel)
     module = _module_name(rel)
     is_package = rel.endswith('__init__.py')
-    skip = _docstrings(tree)
+    skip = _skipped(tree)
     import_functions, import_modules = _import_names(tree)
     launch_modules, launch_functions = _launch_names(tree)
     parents = {}
@@ -440,7 +446,7 @@ def _node_refs(node, rel, module, is_package, skip, root_files):
                     set(DOTTED.findall(node.value)) | path_refs(rel, node.value))
         if node.value in root_files:
             refs.add(node.value)
-    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and id(node) not in skip:
         chain = _division_chain(node)
         if chain:
             refs.update(path_refs(rel, chain) or {chain})
@@ -485,7 +491,7 @@ def target_refs(root, rel, function, root_files):
         return None
     module = _module_name(rel)
     is_package = rel.endswith('__init__.py')
-    skip = _docstrings(tree)
+    skip = _skipped(tree)
     defs = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
     if function not in defs:
         return None

@@ -313,6 +313,26 @@ test('a test helper no test reaches and a source file the scanner cannot parse w
   }, { 'memvane/store/broken.py': 'def (:\n' });
 });
 
+test('a path division names its whole path, and a document seeds only a reader of its own path or its document directory', () => {
+  const paths = ['from pathlib import Path', 'ROOT = Path(__file__).resolve().parents[2]', '',
+    'def served():', "    return (ROOT / 'memvane' / 'ui' / 'server.py').is_file()", '',
+    'def rule(name):', "    return (ROOT / 'memvane' / 'store' / 'rules' / name).read_text()", ''].join('\n');
+  withFixture((root) => {
+    const refs = scanRefs(root).refs['memvane/ui/paths.py'];
+    // The directory on the way to server.py is no ref; a directory joined with a computed name is.
+    assert.ok(refs.includes('memvane/ui/server.py'));
+    assert.ok(!refs.includes('memvane/ui'));
+    assert.ok(refs.includes('memvane/store/rules'));
+    // A README of the code directory memvane/ui, which loader.py joins a computed name to: no product file reads it.
+    assert.ok(scanRefs(root).refs['memvane/store/loader.py'].includes('memvane/ui'));
+    const readme = planFor(root, { files: ['memvane/ui/README.md'] }).affected;
+    assert.ok(!readme.includes('memvane/ui/paths.py') && !readme.includes('memvane/store/loader.py'));
+    // A document of the document directory memvane/store/rules: its reader is affected.
+    assert.ok(planFor(root, { files: ['memvane/store/rules/default.md'] }).affected.includes('memvane/ui/paths.py'));
+  }, { 'memvane/ui/paths.py': paths, 'memvane/ui/README.md': '# ui\n', 'memvane/store/rules/default.md': '# rule\n',
+    'memvane/store/loader.py': "from pathlib import Path\n\ndef module(name):\n    return Path(__file__).parents[2] / 'memvane' / 'ui' / name\n" });
+});
+
 // Spelled apart: the scanner reads this file too, and a computed import call in its text would open it.
 const LOAD = ['im', 'port'].join('');
 
@@ -792,9 +812,22 @@ test('the real repository: representative changes select exactly the tests that 
   assert.deepEqual(shape(realPlan(['memvane/kernel/README.md'])), { scope: 'selected', runners: {}, standalone: [
     'tests/memvane-naming-guard.test.mjs', 'tests/structure/affected-tests.test.mjs', 'tests/structure/doc-links.test.mjs',
     'tests/structure/guard-rules.test.mjs', 'tests/structure/release-smoke.test.mjs', 'tests/structure/static.test.mjs'] });
+  // This checkout's project data (its settings and wiki cards) is no file a product or a test reads:
+  // the `.memvane/...` paths they name are a user's project.
+  const card = spawnSync('git', ['-C', ROOT, 'ls-files', '.memvane/wiki'], { encoding: 'utf8' }).stdout.split('\n').find((f) => f.endsWith('.md'));
+  assert.ok(card);
+  for (const data of ['.memvane/settings.json', card]) {
+    const result = realPlan([data]);
+    assert.deepEqual([result.scope, result.changes.map((c) => c.kind), result.affected, result.tests], ['selected', ['none'], [], []], data);
+  }
+  // A README of a code directory a product file joins a path through (memvane/ui/lifecycle.py) is no data it reads.
+  const uiDoc = realPlan(['memvane/ui/README.md']);
+  assert.deepEqual([uiDoc.affected, shape(uiDoc).runners], [[], {}]);
+  assert.ok(!realInputs().scan.refs['memvane/ui/lifecycle.py'].includes('memvane/ui'));
   // A document of a test directory is a document: the link guard reads it.
   const structureDoc = realPlan(['tests/structure/README.md']);
   assert.equal(structureDoc.scope, 'selected');
+  assert.deepEqual(shape(structureDoc).runners, {});
   assert.deepEqual(structureDoc.changes.map((c) => c.kind), ['docs']);
   assert.ok(files(structureDoc).includes('tests/structure/doc-links.test.mjs'));
   // A document a product file reads by path (a bundled card rule) selects what a change to its reader selects.

@@ -91,6 +91,10 @@ const isDocument = (path) => path.endsWith('.md');
 const NONE_PREFIXES = [
   '.memvane/', 'LICENSE', '.gitignore', '.gitattributes', 'ruff.toml', 'requirements-quality.txt',
 ];
+// This checkout's own MemVane project folder (its wiki cards and settings). A `.memvane/...` path that
+// product code or a test names is one of the user's project (a test writes its own under a temp
+// project), so naming it is no read of these files.
+const isProjectData = (path) => path.startsWith('.memvane/');
 // Maintenance files that no focused check reads, and what verifies them instead. The
 // structure test keeps this list free of files a test names or a guard reads.
 export const MAINTENANCE = {
@@ -244,6 +248,12 @@ export function productEdges(changes, scan, contexts, graph) {
   };
   const seeds = new Set();
   const named = new Set();
+  // Whether a product ref names a changed file it reads (not this checkout's project data). A document is
+  // read by its own path or as a file of a document directory (card rules), not as a file of a code
+  // directory it describes (memvane/ui/README.md).
+  const codeDir = (dir) => graph.product.some((file) => file.startsWith(`${dir}/`));
+  const reads = (ref, change) => !isProjectData(change.path) && ref.includes('/') && namesPath(ref, change.path)
+    && !(change.kind === 'docs' && change.path.startsWith(`${ref}/`) && codeDir(ref));
   for (const file of graph.product) {
     const refs = scan.refs[file] || [];
     // memvane/ Python runs only what a process-starting scope of it names (scan.executed).
@@ -257,7 +267,7 @@ export function productEdges(changes, scan, contexts, graph) {
       if (namesPath(ref, ENTRY)) continue;
       const outside = ref.includes('/') && !ref.startsWith('memvane/') && python;
       for (const change of changes) {
-        if (ref.includes('/') && namesPath(ref, change.path)) {
+        if (reads(ref, change)) {
           named.add(change.path);
           if (outside) seeds.add(file);
         }
@@ -281,7 +291,7 @@ export function productEdges(changes, scan, contexts, graph) {
       // A data file a product file names: that file uses it (its edge holds the name).
       for (const [to, from] of users) if (namesPath(to, change.path) || to === change.path) for (const f of from) seeds.add(f);
       for (const file of graph.product) {
-        if ((scan.refs[file] || []).some((ref) => ref.includes('/') && namesPath(ref, change.path))) seeds.add(file);
+        if ((scan.refs[file] || []).some((ref) => reads(ref, change))) seeds.add(file);
       }
     } else if (change.kind === 'product' && change.domain) {
       // A file of a domain that no product file names (a template, a bundle): the whole domain.
@@ -366,7 +376,7 @@ function unitReason(closure, ctx) {
     const node = graph.nodesOf(ref).find((n) => affected.has(n));
     if (node) return `reaches affected ${node} (${ref})`;
   }
-  for (const change of changes) {
+  for (const change of changes.filter((c) => !isProjectData(c.path))) {
     for (const ref of refs) {
       if (namesPath(ref, change.path)) return `names ${change.path} (${ref})`;
     }
