@@ -14,7 +14,7 @@ from memvane.settings.types import (DEFAULT_CONFIG, DEDUP_AUTO_MERGE_THRESHOLD, 
                                     overlay_applies, profile_learning_blocks,
                                     LOCAL_INTENT_NAME, LOCAL_INTENT_BINDING_NAME, LOCAL_PROFILE_NAME,
                                     LOCAL_PROFILE_INSTALL_NAME, LOCAL_SETUP_JOURNAL_NAME,
-                                    LOCAL_ROUTE_SCHEMA, LOCAL_ROUTE_MAX_BYTES,
+                                    LOCAL_ROUTE_SCHEMA, LOCAL_ROUTE_MAX_BYTES, route_record_fields_valid,
                                     VERIFIED_MODE_CROSS, VERIFIED_MODE_SELF,
                                     VERIFIED_MODE_UNKNOWN, VERIFIED_MODES,
                                     COLLECTION_ROLE_RAW, COLLECTION_ROLE_WIKI,
@@ -864,20 +864,38 @@ def _project_search_dirs(cwd):
 _LOCAL_MAX_BYTES = 1024 * 1024
 
 
+def _unique_pairs(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError("duplicate_json_key")
+        value[key] = item
+    return value
+
+
 def _local_json(path, *, private=True, limit=_LOCAL_MAX_BYTES):
-    """An owned regular JSON object read without following a link, or None."""
+    """An owned regular JSON object read without following a link, or None.
+
+    As ``learning.context_learning.dataset.read_private_json``: one link, no
+    duplicate keys, and the same file before and after the read.
+    """
     try:
         fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except (OSError, ValueError):
         return None
     try:
         info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
                 or info.st_mode & (0o077 if private else 0o022) or info.st_size > limit):
             return None
         with os.fdopen(fd, "rb", closefd=False) as stream:
             data = stream.read(limit + 1)
-        value = json.loads(data.decode("utf-8"))
+        after = os.fstat(fd)
+        if ((after.st_ino, after.st_size, after.st_mtime_ns, after.st_nlink)
+                != (info.st_ino, info.st_size, info.st_mtime_ns, 1)
+                or len(data) != info.st_size or not os.path.samestat(info, os.lstat(str(path)))):
+            return None
+        value = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_pairs)
     except (OSError, ValueError):
         return None
     finally:
@@ -936,18 +954,38 @@ def safe_learning_root(raw, project, collection_paths):
     return root
 
 
+def _route_node(path, node, *, directory):
+    """``path`` is the owned, link-free, private node the route record names."""
+    try:
+        info = os.lstat(str(path))
+    except OSError:
+        return False
+    return (isinstance(node, list) and len(node) == 2 and all(type(n) is int and n >= 0 for n in node)
+            and node[1] == info.st_ino and info.st_uid == os.getuid() and not info.st_mode & 0o077
+            and (stat.S_ISDIR(info.st_mode) if directory else
+                 stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+            and os.path.realpath(str(path)) == str(path))
+
+
 def route_install_id(project):
-    """The install id the project's active state-format route record names, or None."""
+    """The install id the project's active state-format route record names, or None.
+
+    The record passes the route classifier's field check
+    (``types.route_record_fields_valid``) and names this project, the current
+    state format, the install's own state root and store, and their nodes.
+    """
     from memvane.kernel.memvane_paths import STATE_FORMAT, install_root
     record = _local_json(project_dir.folder(project) / "route.json", private=False, limit=LOCAL_ROUTE_MAX_BYTES)
-    install_id = record.get("installId") if record else None
-    if (not isinstance(install_id, str) or not re.fullmatch(r"[0-9a-f]{32}", install_id)
-            or record.get("schema") != LOCAL_ROUTE_SCHEMA or record.get("status") != "active"
-            or record.get("projectRoot") != str(project)
-            or type(record.get("stateFormat")) is not int or record["stateFormat"] != STATE_FORMAT
-            or record.get("stateRoot") != str(install_root(install_id))):
+    if (not route_record_fields_valid(record) or record["schema"] != LOCAL_ROUTE_SCHEMA
+            or record["projectRoot"] != str(project) or record["stateFormat"] != STATE_FORMAT):
         return None
-    return install_id
+    state = install_root(record["installId"])
+    store = state / "store.sqlite"
+    if (record["stateRoot"] != str(state) or record["storePath"] != str(store)
+            or not _route_node(state, record["stateNode"], directory=True)
+            or not _route_node(store, record["storeNode"], directory=False)):
+        return None
+    return record["installId"]
 
 
 def _intent_learning_namespace(project):
@@ -995,11 +1033,12 @@ def _activated_learning_blocks(project, namespace):
 
 
 def _local_learning(project_root, parsed):
-    """``(blocks, roots)``: the local learning blocks the file's settings take, and every local namespace.
+    """``(blocks, root, roots)``: the local learning blocks the file's settings take, their namespace, every candidate.
 
     ``roots`` are the namespaces the reader looks in, in order. The first with
-    an activated profile of this project decides; ``blocks`` is None when there
-    is none or when the file's own root wins (``overlay_applies``).
+    an activated profile of this project decides; ``blocks`` and ``root`` are
+    None when there is none or when the file's own root wins
+    (``overlay_applies``).
     """
     try:
         project = Path(project_root)
@@ -1009,11 +1048,13 @@ def _local_learning(project_root, parsed):
             if blocks is not None:
                 normalized = normalize_config(parsed, project_dir.active_name(project))
                 safe = lambda raw, paths: safe_learning_root(raw, project, paths) is not None  # noqa: E731
-                return (blocks if overlay_applies(parsed, normalized, root, safe) else None), roots
-        return None, roots
+                if overlay_applies(parsed, normalized, root, safe):
+                    return blocks, root, roots
+                return None, None, roots
+        return None, None, roots
     except Exception:
         # A settings read never fails on local learning state: the file alone applies.
-        return None, []
+        return None, None, []
 
 
 def _candidate_configs(directory):
@@ -1067,7 +1108,7 @@ def _find_project_config_unsafe(cwd):
             with open(config_file, "r", encoding="utf-8") as f:
                 parsed = json.load(f)
             minimal = is_minimal_settings(parsed)
-            local, roots = _local_learning(project_root, parsed) if minimal else (None, [])
+            local, chosen, roots = _local_learning(project_root, parsed) if minimal else (None, None, [])
             config = normalize_config(merge_local_learning(parsed, local) if minimal else {},
                                       project_dir.active_name(project_root))
             if config.get("indexing") is False:
@@ -1079,8 +1120,9 @@ def _find_project_config_unsafe(cwd):
                 "projectRoot": str(project_root),
                 "projectOwner": str(project_root),
                 # The signed local learning blocks applied above (None: the file
-                # alone), and the local namespaces looked in.
+                # alone), the namespace they come from, and the local namespaces looked in.
                 "localLearning": local,
+                "localLearningRoot": chosen,
                 "localLearningRoots": roots,
             }
         except (json.JSONDecodeError, OSError):

@@ -196,7 +196,7 @@ def _strip_learning_settings(argv):
     args = parser.parse_args(argv)
     try:
         result = _learning_command(['strip-learning-settings', '--project', args.project,
-                                    *(['--settings-sha256', args.settings_sha256] if args.settings_sha256 else [])])
+                                    *(['--settings-sha256', args.settings_sha256] if args.settings_sha256 is not None else [])])
     except Exception as exc:
         result = _failure(exc)
     print(json.dumps(result, sort_keys=True, ensure_ascii=False))

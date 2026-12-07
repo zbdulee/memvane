@@ -119,6 +119,7 @@
  "memvane/learning/tests/integration/test_learning_service_root.py": 0.5,
  "memvane/learning/tests/integration/test_learning_trainer_telemetry.py": 5.1,
  "memvane/learning/tests/integration/test_learning_training_watch.py": 2.4,
+ "memvane/learning/tests/integration/test_local_learning_settings.py": 256.0,
  "memvane/learning/tests/integration/test_lp1_e2e.py": 151.3,
  "memvane/learning/tests/integration/test_lp2_driver.py": 52,
  "memvane/learning/tests/integration/test_manual_selector_selection.py": 1.3,

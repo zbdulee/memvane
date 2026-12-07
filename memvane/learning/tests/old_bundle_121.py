@@ -135,7 +135,8 @@ def old_bundle(tag):
         raise AssertionError('git archive %s failed: %s' % (tag, archive.stderr.decode('utf8', 'replace')))
     subprocess.run(['tar', '-x', '-C', str(dest)], input=archive.stdout, check=True)
     version = json.loads((dest / 'package.json').read_text(encoding='utf8'))['version']
-    if 'v' + version != tag:
+    # A ``+rev.N`` tag republishes its version's bundle under the same version string.
+    if 'v' + version != tag.split('+')[0]:
         raise AssertionError('bundle %s carries version %s' % (tag, version))
     _BUNDLES[tag] = dest
     return dest

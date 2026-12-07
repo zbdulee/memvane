@@ -519,7 +519,12 @@ def _codex_selected(value, account, project, *, single):
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError('history_project_codex_invalid')
-        if row.get('name') != 'memvane' or row.get('installed') is not True:
+        if row.get('name') != 'memvane':
+            continue
+        if not single and type(row.get('installed')) is not bool:
+            # The strip's whole-inventory read cannot tell such a row from an install.
+            raise ValueError('history_project_codex_invalid')
+        if row.get('installed') is not True:
             continue
         if type(row.get('enabled')) is not bool:
             raise ValueError('history_project_codex_invalid')
@@ -542,18 +547,62 @@ def _codex_selected(value, account, project, *, single):
 def _project_codex_root(account, project):
     return _project_codex_selection(account, project)[0]
 
-def _host_records(host, account):
-    """Whether the account holds any MemVane installation record of ``host`` (unreadable counts as yes)."""
+def _host_records(host, account, project):
+    """Whether the account or ``project`` holds any MemVane installation record of ``host`` (unreadable counts as yes)."""
     base = account / ('.' + host)
+    records = ((base / 'plugins/installed_plugins.json', base / 'settings.json',
+                project / '.claude/settings.json', project / '.claude/settings.local.json')
+               if host == 'claude' else (base / 'config.toml', project / '.codex/config.toml'))
     try:
         cache = base / 'plugins' / 'cache'
         if cache.is_dir() and any((market / 'memvane').exists() or (market / 'memvane').is_symlink()
                                   for market in cache.iterdir()):
             return True
-        record = base / ('plugins/installed_plugins.json' if host == 'claude' else 'config.toml')
-        return record.exists() and 'memvane@' in record.read_text(encoding='utf-8', errors='replace')
+        return any(path.exists() and 'memvane@' in path.read_text(encoding='utf-8', errors='replace')
+                   for path in records)
     except OSError:
         return True
+
+
+def bundle_fingerprint(project):
+    """A digest of the installation records and bundle markers ``installed_bundles`` depends on, read without a CLI.
+
+    The strip lists the hosts before it takes the settings lock and compares
+    this digest under the lock: a host installed, removed or updated in
+    between changes a record, a cache entry or a bundle's settings types.
+    """
+    account, project = Path.home().resolve(), Path(project).resolve(strict=True)
+    digest = hashlib.sha256()
+
+    def add(path):
+        digest.update(str(path).encode() + b'\0')
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            digest.update(b'-')
+            return
+        digest.update(repr((info.st_mode, info.st_ino, info.st_size, info.st_mtime_ns)).encode())
+        if stat.S_ISREG(info.st_mode) and info.st_size <= 4 * 1024 * 1024:
+            with open(path, 'rb') as stream:
+                digest.update(hashlib.sha256(stream.read()).digest())
+    for path in (account / '.claude/plugins/installed_plugins.json', account / '.claude/settings.json',
+                 account / '.claude/plugins/known_marketplaces.json', account / '.codex/config.toml',
+                 project / '.claude/settings.json', project / '.claude/settings.local.json',
+                 project / '.codex/config.toml'):
+        add(path)
+    for cache in (account / '.claude/plugins/cache', account / '.codex/plugins/cache'):
+        if cache.is_dir():
+            for market in sorted(cache.iterdir()):
+                plugin = market / 'memvane'
+                if plugin.is_dir() and not plugin.is_symlink():
+                    for version in sorted(plugin.iterdir()):
+                        add(version / 'memvane/settings/types.py')
+                else:
+                    add(plugin)
+    hermes = os.environ.get('HERMES_HOME') or str(account / '.hermes')
+    add(Path(hermes) / 'plugins/memvane')
+    add(Path(hermes) / 'plugins/memvane/memvane/settings/types.py')
+    return digest.hexdigest()
 
 def installed_bundles(project):
     """``[(host, root)]``: every MemVane bundle a host runs in ``project``, from evidence read now.
@@ -573,7 +622,7 @@ def installed_bundles(project):
             value = _fresh_project_listing((host, 'plugin', 'list', '--json'), account, project)
             rows = select(value, account, project, single=False)
         except ValueError as exc:
-            if str(exc) == 'history_project_cli_unavailable' and not _host_records(host, account):
+            if str(exc) == 'history_project_cli_unavailable' and not _host_records(host, account, project):
                 continue
             raise ValueError('host_bundles_unverified') from exc
         except (OSError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as exc:

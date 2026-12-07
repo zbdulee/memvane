@@ -4,10 +4,12 @@ Each test is one cell of the state table for the rules in
 ``memvane/learning/README.md`` ("기계별 학습 설정"); its docstring names the cell as
 settings file / installed readers / pending intent (L: no machine value in the file,
 F: a released writer's values, FL≠: another machine's root, N: this bundle, O: an
-older release). Inputs come from real writers: this bundle's default enrollment, the
-released ``v1.1.12`` enrollment (``git archive`` of the tag, run as a child
-with the same installed-host stand-ins), the real renewal, teacher-enable,
-carry-forward and strip writers, and selector maintenance. The install is a real
+older release). Inputs come from real writers: this bundle's default enrollment and
+explicit setup, the released default enrollment and explicit setup of ``v1.1.12``,
+``v1.1.12+rev.3`` and ``v1.1.0`` (``git archive`` of the tag, run as a child with
+the same installed-host stand-ins), the real renewal, teacher-enable, carry-forward
+and strip writers, and selector maintenance. The strip runs only on the explicit
+namespace, the one ``project_learning_setup`` keys by the project. The install is a real
 selected install (``build_install``), so the settings reader finds the default
 intent through the project's route record. Host bundles are the fixture's
 synthetic cache copies with this bundle's ``memvane/settings/types.py``, or a
@@ -61,6 +63,18 @@ print(json.dumps({'route': decision.get('state'),
                   'invalid': settings.normalize_config(raw).get('learningSettingsInvalid'),
                   'selectionRoot': (None if learning_profile.selection_root(config, Path(cfg['project'])) is None
                                     else 'found')}))
+'''
+CHILD_EXPLICIT = '''import json, sys, time
+cfg = json.loads(sys.argv[1])
+from memvane.learning import project_learning_setup as setup
+now = int(time.time() * 1000)
+plan = setup.prepare(cfg['project'], cfg['root'], expires_at_unix_ms=now + 86400000, not_before_unix_ms=now)
+print(json.dumps(setup.activate(plan, accepted_sha256=setup.proposal_sha256(plan))))
+'''
+CHILD_RECORD = '''import json, sys
+cfg = json.loads(sys.argv[1])
+from memvane.learning import default_enrollment
+print(json.dumps(default_enrollment.record(cfg['project'], cfg['state'], cfg['installId'])))
 '''
 
 
@@ -157,6 +171,48 @@ class LocalInstall(EnabledInstall):
         self.assertEqual(code, 0, err)
         return json.loads(out.strip().splitlines()[-1])
 
+    def explicit(self, tag=None, fault=None):
+        """The explicit setup writer on the project's explicit namespace; returns that namespace.
+
+        The namespace rows are the ones default enrollment stages
+        (``_prepare_namespace``); ``project_learning_setup.prepare`` and
+        ``activate`` then run as the setup skill runs them: a released ``tag``'s
+        in a child with the same host stand-ins, or this bundle's (stopped at
+        ``fault`` when given).
+        """
+        import time
+        from memvane.learning.context_learning import selector_heal
+        root = selector_heal.namespace(self.project)
+        default_enrollment._prepare_namespace(root, str(self.runtime_file), str(self.model))
+        if tag is None:
+            now = int(time.time() * 1000)
+            plan = setup.prepare(self.project, root, expires_at_unix_ms=now + 86400000, not_before_unix_ms=now)
+
+            def stop(reached):
+                if reached == fault:
+                    raise Interrupted(reached)
+            setup.activate(plan, accepted_sha256=setup.proposal_sha256(plan), fault=stop)
+            return root
+        script = self.tmp / 'explicit_released.py'
+        script.write_text(CHILD_EXPLICIT, encoding='utf8')
+        cfg = {'project': str(self.project), 'root': str(root)}
+        code, out, err = self.run_child([str(self.bin / 'python3'), '-B', str(script), json.dumps(cfg)],
+                                        patched=True, bundle=old_bundle(tag))
+        self.assertEqual(code, 0, err)
+        result = json.loads(out.strip().splitlines()[-1])
+        self.assertEqual(result['status'], 'activated', result)
+        return root
+
+    def released_record(self, tag=RELEASED):
+        """The released bundle's ``default_enrollment.record`` for this install, in a child."""
+        script = self.tmp / 'record_released.py'
+        script.write_text(CHILD_RECORD, encoding='utf8')
+        cfg = {'project': str(self.project), 'state': str(self.state), 'installId': self.install_id}
+        code, out, err = self.run_child([str(self.bin / 'python3'), '-B', str(script), json.dumps(cfg)],
+                                        patched=True, bundle=old_bundle(tag))
+        self.assertEqual(code, 0, err)
+        return json.loads(out.strip().splitlines()[-1])
+
     # -- readers ---------------------------------------------------------------------
     def file(self):
         return json.loads(self.settings.read_text(encoding='utf8'))
@@ -185,6 +241,20 @@ class LocalInstall(EnabledInstall):
         """The strip result; an apply runs as from an installed plugin copy (the live-write guard's test switch)."""
         with mock.patch.dict(os.environ, {'MEMVANE_TEST_ALLOW_UNINSTALLED_ROOT': '1'}):
             return default_enrollment.strip_settings(self.project, expected_sha256=sha256)
+
+    def cli(self, command, *extra):
+        """``setup strip-learning-settings`` or ``learning-shared strip-learning-settings``: (exit, result)."""
+        import contextlib
+        import io
+        from memvane.app import setup_entry
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.dict(
+                os.environ, {'MEMVANE_TEST_ALLOW_UNINSTALLED_ROOT': '1'}):
+            if command == 'setup':
+                code = setup_entry._strip_learning_settings(['--project', str(self.project), *extra])
+            else:
+                code = shared.main(['strip-learning-settings', '--project', str(self.project), *extra])
+        return code, json.loads(out.getvalue())
 
     def maintain(self):
         """One selector-maintenance pass (the hourly product step)."""
@@ -398,7 +468,9 @@ class OverlayRules(LocalInstall):
                                 ('released', {**record, 'status': 'released'}),
                                 ('other project', {**record, 'projectRoot': str(self.tmp)}),
                                 ('other state', {**record, 'stateRoot': str(self.tmp)}),
-                                ('older schema', {**record, 'schema': 'memvane-route-v3'})):
+                                ('older schema', {**record, 'schema': 'memvane-route-v3'}),
+                                ('no scope', {key: value for key, value in record.items() if key != 'scopeId'}),
+                                ('other scope', {**record, 'scopeId': 'Z' * 32})):
                 with self.subTest(record=name):
                     route.write_bytes(json.dumps(value).encode())
                     route.chmod(mode)
@@ -409,6 +481,48 @@ class OverlayRules(LocalInstall):
             route.chmod(mode)
         self.assertEqual(self.config()['localLearningRoots'][1:], [str(self.root)])
 
+    def test_intent_with_duplicate_keys_or_a_second_link_names_no_namespace(self):
+        """The install intent is read as one JSON object of one link; otherwise it is no candidate."""
+        self.enroll()
+        intent = self.state / default_enrollment.NAME
+        original = intent.read_bytes()
+        self.assertEqual(self.config()['localLearningRoots'][1:], [str(self.root)])
+        duplicated = b'{"schema": "duplicate", ' + original.lstrip()[1:]
+        intent.write_bytes(duplicated)
+        self.assertEqual(self.config()['localLearningRoots'][1:], [])
+        self.assertIsNone(self.config()['localLearning'])
+        intent.write_bytes(original)
+        second = self.tmp / 'intent-link'
+        os.link(intent, second)
+        try:
+            self.assertEqual(self.config()['localLearningRoots'][1:], [])
+            self.assertIsNone(self.config()['localLearning'])
+        finally:
+            second.unlink()
+        self.assertEqual(self.config()['localLearningRoots'][1:], [str(self.root)])
+
+    def unsafe_root_record(self, root):
+        """A file root that is no safe namespace here, holding a profile file: enrollment does not keep it."""
+        (root / learning_profile.NAME).write_text('{}', encoding='utf8')
+        self.write(self.settings, {**self.file(), 'contextLearning': {'autoCycle': True, 'capture': True},
+                                   'sharedLearning': {'enabled': True, 'profile': learning_profile.SCHEMA,
+                                                      'root': str(root)}})
+        before = self.settings.read_bytes()
+        self.assertEqual(self.record(), 'pending_runtime')
+        self.assertEqual(self.settings.read_bytes(), before)
+        self.assertEqual(default_enrollment.selected_namespace(self.project, self.state, self.install_id), self.root)
+
+    def test_record_does_not_keep_a_group_readable_root(self):
+        shared_dir = self.tmp / 'shared-0755'
+        shared_dir.mkdir(mode=0o755)
+        shared_dir.chmod(0o755)
+        self.unsafe_root_record(shared_dir)
+
+    def test_record_does_not_keep_a_root_inside_the_project_collections(self):
+        inside = self.project / 'notes/learning'
+        inside.mkdir(mode=0o700)
+        self.unsafe_root_record(inside)
+
     def test_reader_and_writers_share_the_namespace_rules(self):
         """The reader's names for the route and namespace files are the writers' own; so are its namespaces."""
         from memvane.learning.context_learning import selector_heal
@@ -416,6 +530,12 @@ class OverlayRules(LocalInstall):
         self.enroll()
         self.assertEqual((settings_types.LOCAL_ROUTE_SCHEMA, settings_types.LOCAL_ROUTE_MAX_BYTES),
                          (route_types.SCHEMA_V4, route_types.MAX_RECORD_BYTES))
+        # One field rule for the route classifier and the settings reader.
+        self.assertIs(route_types.FIELDS_V4, settings_types.ROUTE_V4_FIELDS)
+        from memvane.settings import api as settings
+        record = json.loads((settings.folder(self.project) / 'route.json').read_bytes())
+        self.assertTrue(settings_types.route_record_fields_valid(record))
+        self.assertFalse(settings_types.route_record_fields_valid({**record, 'extra': 1}))
         self.assertEqual((settings_types.LOCAL_INTENT_NAME, settings_types.LOCAL_INTENT_BINDING_NAME,
                           settings_types.LOCAL_INTENT_SCHEMA),
                          (default_enrollment.NAME, default_enrollment.BINDING, default_enrollment.SCHEMA))
@@ -431,10 +551,13 @@ class OverlayRules(LocalInstall):
 
 
 class StripLearningSettings(LocalInstall):
+    """F (the released explicit setup's file) on the project's explicit namespace: the strip's one write."""
+
     def setUp(self):
         super().setUp()
-        self.enroll_released()
+        self.root = self.explicit(RELEASED)
         self.released = self.settings.read_bytes()
+        self.assertEqual(self.file()['sharedLearning']['root'], str(self.root))
 
     def test_strip_removes_machine_values_in_one_write_and_keeps_selection(self):
         """F→L(strip)/N: review, then one atomic write; the binding and selection stay."""
@@ -557,19 +680,12 @@ class StripLearningSettings(LocalInstall):
 
     def test_both_commands_share_one_write_boundary(self):
         """``setup strip-learning-settings`` and ``learning-shared strip-learning-settings`` give one result."""
-        import contextlib
-        import io
-        from memvane.app import setup_entry
-
-        def run(command, *extra):
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out), mock.patch.dict(
-                    os.environ, {'MEMVANE_TEST_ALLOW_UNINSTALLED_ROOT': '1'}):
-                if command == 'setup':
-                    code = setup_entry._strip_learning_settings(['--project', str(self.project), *extra])
-                else:
-                    code = shared.main(['strip-learning-settings', '--project', str(self.project), *extra])
-            return code, json.loads(out.getvalue())
+        run = self.cli
+        empty = {command: run(command, '--settings-sha256', '') for command in ('setup', 'learning')}
+        self.assertEqual(empty['setup'], empty['learning'])
+        self.assertEqual(empty['setup'], (1, {'status': 'rejected', 'reason': 'strip_settings_sha256_invalid',
+                                               'changesApplied': 0}))
+        self.assertEqual(self.settings.read_bytes(), self.released)
         review = {command: run(command) for command in ('setup', 'learning')}
         self.assertEqual(review['setup'], review['learning'])
         self.assertEqual(review['setup'][0], 0)
@@ -588,42 +704,200 @@ class StripLearningSettings(LocalInstall):
                                   'changesApplied': 0})
         self.assertEqual(self.settings.read_bytes(), self.released)
 
-    def test_strip_then_another_install_enrolls_its_own_namespace(self):
-        """F→L(strip), then another selected install: it records its own namespace; the stripped one stays."""
+    def test_strip_then_another_install_keeps_the_explicit_namespace(self):
+        """F→L(strip), then another selected install: the project-keyed namespace is still the one read."""
         review = self.strip()
         self.assertEqual(self.strip(review['settingsSha256'])['status'], 'stripped')
         earlier = self.namespace_files()
         self.assertEqual(self.built.restore().get('status'), 'released')
         other_id = '5' * 32
         other = build_install(self, self.fixture, install_id=other_id)
-        self.assertIsNone(self.config()['localLearning'])
-        self.assertEqual(default_enrollment.record(self.project, other.state, other_id)['status'], 'pending_runtime')
-        self.assertEqual(default_enrollment.selected_namespace(self.project, other.state, other_id),
-                         default_enrollment.default_namespace(self.project, other_id))
+        self.assertEqual(self.config()['localLearningRoot'], str(self.root))
+        self.assertEqual(self.selection_root(), self.root)
+        self.assertTrue(self.binds())
+        self.assertEqual(default_enrollment.record(self.project, other.state, other_id)['status'], 'preserved')
+        self.assertFalse(default_enrollment.default_namespace(self.project, other_id).exists())
         self.assertEqual(self.namespace_files(), earlier)
 
-    def test_released_file_and_another_install_carries_nothing_either(self):
-        """F without a strip, then another state-format-2 install: carry-forward takes only 1.x origins.
+    def test_released_readers_after_the_strip(self):
+        """L/N+O after a strip: the released reader keeps its route and finds no learning in the file."""
+        review = self.strip()
+        self.assertEqual(self.strip(review['settingsSha256'])['status'], 'stripped')
+        stripped = self.settings.read_bytes()
+        self.assertEqual(self.released_read(), {'route': 'candidate', 'invalid': None, 'selectionRoot': None})
+        self.assertEqual(self.released_record()['status'], 'preserved')
+        self.assertEqual(self.settings.read_bytes(), stripped)
+        self.assertEqual(self.selection_root(), self.root)
 
-        The new install keeps the file's namespace (``preserved``) and its
-        renewal refuses on every pass; a strip loses no carry here.
+    def test_route_change_before_the_lock_refuses(self):
+        """restore-origin between the route snapshot and the lock: the strip sees the change and writes nothing."""
+        real = default_enrollment._route_lease
+
+        def racing(install_id):
+            self.assertEqual(self.built.restore().get('status'), 'released')
+            return real(install_id)
+        review = self.strip()
+        with mock.patch.object(default_enrollment, '_route_lease', side_effect=racing):
+            result = self.strip(review['settingsSha256'])
+        self.assertIn(result.get('reason'), ('strip_route_changed', 'strip_route_busy'))
+        self.assertEqual((result['status'], result['changesApplied']), ('rejected', 0))
+        self.assertEqual(self.settings.read_bytes(), self.released)
+
+    def test_route_lease_held_by_restore_refuses(self):
+        """restore-origin holds the reader lifetime exclusively (another process): the strip writes nothing."""
+        import subprocess
+        from memvane.learning.tests.old_bundle_121 import ROOT
+        review = self.strip()
+        holder = subprocess.Popen(
+            [sys.executable, '-B', '-c', 'import sys; sys.path.insert(0, %r)\n'
+             'from memvane.journal import api as journal\n'
+             'with journal.reader_lifetime(%r, exclusive=True):\n'
+             '    print("held", flush=True); sys.stdin.readline()\n' % (str(ROOT), self.install_id)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=str(self.project))
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), 'held')
+            self.refused('strip_route_busy', review['settingsSha256'])
+        finally:
+            holder.communicate('\n', timeout=60)
+
+    def test_host_listings_run_outside_the_settings_lock(self):
+        """The host CLIs run before the settings lock: another settings writer is never kept waiting on them."""
+        import fcntl
+        held = []
+
+        def listing(argv, account, project):
+            for path in self.project.rglob('.install-update.lock'):
+                fd = os.open(str(path), os.O_RDWR)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except BlockingIOError:
+                    held.append(argv[0])
+                finally:
+                    os.close(fd)
+            return self.listing(argv, account, project)
+        review = self.strip()
+        with mock.patch.object(host_inventory, '_fresh_project_listing', side_effect=listing) as called:
+            self.assertEqual(self.strip(review['settingsSha256'])['status'], 'stripped')
+        self.assertTrue(called.called)
+        self.assertEqual(held, [])
+
+    def test_host_records_changed_after_the_listing_refuse(self):
+        """A host record changed between the listing and the lock: the digest under the lock refuses."""
+        real = default_enrollment._host_state
+
+        def changing(project):
+            value = real(project)
+            record = self.home / '.claude/settings.json'
+            record.write_text(json.dumps({'enabledPlugins': {'memvane@memvane-marketplace': False}}),
+                              encoding='utf8')
+            return value
+        review = self.strip()
+        with mock.patch.object(default_enrollment, '_host_state', side_effect=changing):
+            self.refused('strip_hosts_changed', review['settingsSha256'])
+
+    def test_codex_row_without_an_installed_flag_is_no_absence(self):
+        """A MemVane row Codex lists without ``installed``: the whole-inventory read cannot rule it out."""
+        def listing(argv, account, project):
+            if argv[0] == 'codex':
+                return {'installed': [{key: value for key, value in self.codex.items() if key != 'installed'}]}
+            return self.listing(argv, account, project)
+        with mock.patch.object(host_inventory, '_fresh_project_listing', side_effect=listing):
+            self.refused('strip_host_inventory_unavailable')
+
+    def test_project_record_without_a_cli_is_no_absence(self):
+        """No Claude CLI and no account records, but the project's own Claude settings name MemVane: refused."""
+        import shutil
+
+        def listing(argv, account, project):
+            if argv[0] == 'claude':
+                raise ValueError('history_project_cli_unavailable')
+            return self.listing(argv, account, project)
+        shutil.rmtree(self.home / '.claude')
+        record = self.project / '.claude/settings.local.json'
+        record.parent.mkdir(mode=0o700, exist_ok=True)
+        record.write_text(json.dumps({'enabledPlugins': {'memvane@memvane-marketplace': True}}), encoding='utf8')
+        with mock.patch.object(host_inventory, '_fresh_project_listing', side_effect=listing):
+            self.refused('strip_host_inventory_unavailable')
+            record.unlink()
+            self.assertEqual(self.strip()['status'], 'review_required')
+
+class StripDuringTeacherEnable(LocalInstall):
+    teacher_off = True
+
+    def test_strip_refuses_while_teacher_enable_intent_holds_the_file(self):
+        from memvane.learning import default_teacher_enable as enable
+        self.enroll_released()
+        released = self.settings.read_bytes()
+        (self.root / teacher_state.SWITCH_NAME).unlink()
+
+        def stop(reached):
+            if reached == 'intent':
+                raise Interrupted(reached)
+        with self.assertRaises(Interrupted):
+            enable.run(self.root, self.project, host='claude', host_version=self.version,
+                       install_id=self.install_id, fault=stop)
+        self.assertTrue((self.root / enable.INTENT).is_file())
+        result = self.strip(sha(self.settings))
+        self.assertEqual(result, {'status': 'rejected', 'reason': 'strip_intent_pending', 'changesApplied': 0})
+        self.assertEqual(self.settings.read_bytes(), released)
+
+
+class DefaultNamespaceKept(LocalInstall):
+    """F (the released default enrollment's file) on an install-keyed namespace: the strip keeps the file's root."""
+
+    def setUp(self):
+        super().setUp()
+        self.enroll_released()
+        self.released = self.settings.read_bytes()
+
+    def refused(self, reason, sha256=None):
+        result = self.strip(sha256)
+        self.assertEqual(result, {'status': 'rejected', 'reason': reason, 'changesApplied': 0})
+        self.assertEqual(self.settings.read_bytes(), self.released)
+
+    def test_strip_of_a_default_namespace_is_refused(self):
+        """A default namespace is keyed by its install: only the file's root carries it to a later install."""
+        self.refused('strip_default_namespace_kept')
+        self.refused('strip_default_namespace_kept', sha(self.settings))
+        both = {command: self.cli(command) for command in ('setup', 'learning')}
+        self.assertEqual(both['setup'], both['learning'])
+        self.assertEqual(both['setup'][1]['reason'], 'strip_default_namespace_kept')
+        self.assertEqual(self.selection_root(), self.root)
+
+    def test_released_file_and_another_install_settles_carryover_unsupported(self):
+        """F, then another state-format-2 install: carry-forward takes only 1.x origins.
+
+        The new install keeps the file's namespace (``preserved``); its
+        renewal is ``carryover_unsupported`` on every pass and maintenance
+        settles and publishes the running version instead of retrying.
         """
+        from memvane.journal.api import inspect_journal
+        from memvane.kernel.memvane_version import plugin_version
+        from memvane.learning import default_renewal as renewal
+        from memvane.learning.context_learning import selector_heal
         earlier = self.namespace_files()
         self.assertEqual(self.built.restore().get('status'), 'released')
         other_id = '5' * 32
         other = build_install(self, self.fixture, install_id=other_id)
         self.assertEqual(default_enrollment.record(self.project, other.state, other_id)['status'], 'preserved')
-        from memvane.learning import default_renewal as renewal
-        from memvane.learning.context_learning import selector_heal
+        self.assertFalse(default_enrollment.carry_supported(self.project, self.root, other.state))
         for _ in range(2):
             lease = selector_heal._prepare_lease(None)
             try:
-                with self.assertRaisesRegex(ValueError, 'renewal_carryover_origin_unavailable'):
-                    renewal.renew(self.project, other.state, other_id, lease_fd=lease)
+                self.assertEqual(renewal.renew(self.project, other.state, other_id, lease_fd=lease),
+                                 {'status': 'carryover_unsupported'})
             finally:
                 os.close(lease)
+        from memvane.learning import selector_maintenance
+        for _ in range(2):
+            incomplete = []
+            self.assertIs(selector_maintenance._run(str(self.project), force=True, incomplete=incomplete), True)
+            self.assertEqual(incomplete, [])
+        self.assertEqual(inspect_journal(other.decision['journalPath'])['maxPluginVersion'], plugin_version())
         self.assertFalse((other.state / default_enrollment.NAME).exists())
         self.assertEqual(self.namespace_files(), earlier)
+        self.assertEqual(self.settings.read_bytes(), self.released)
 
     def test_strip_refuses_while_renewal_intent_holds_the_file(self):
         """F→L(strip) during a renewal: the intent binds the file bytes, so the strip waits."""
@@ -648,25 +922,86 @@ class StripLearningSettings(LocalInstall):
         self.refused('strip_intent_pending', sha(self.settings))
 
 
-class StripDuringTeacherEnable(LocalInstall):
-    teacher_off = True
 
-    def test_strip_refuses_while_teacher_enable_intent_holds_the_file(self):
-        from memvane.learning import default_teacher_enable as enable
-        self.enroll_released()
+
+class ReleasedWriterReplay(LocalInstall):
+    """The file and namespace each released writer leaves, read and refused by this bundle as written."""
+
+    def replay_default(self, tag):
+        self.enroll_released(tag)
         released = self.settings.read_bytes()
-        (self.root / teacher_state.SWITCH_NAME).unlink()
-
-        def stop(reached):
-            if reached == 'intent':
-                raise Interrupted(reached)
-        with self.assertRaises(Interrupted):
-            enable.run(self.root, self.project, host='claude', host_version=self.version,
-                       install_id=self.install_id, fault=stop)
-        self.assertTrue((self.root / enable.INTENT).is_file())
-        result = self.strip(sha(self.settings))
-        self.assertEqual(result, {'status': 'rejected', 'reason': 'strip_intent_pending', 'changesApplied': 0})
+        self.assertEqual(self.file()['sharedLearning']['root'], str(self.root))
+        self.assertEqual(self.config()['config']['sharedLearning']['root'], str(self.root))
+        self.assertEqual(self.record(), 'preserved')
+        self.assertEqual(self.selection_root(), self.root)
+        self.assertEqual(self.strip(), {'status': 'rejected', 'reason': 'strip_default_namespace_kept',
+                                        'changesApplied': 0})
         self.assertEqual(self.settings.read_bytes(), released)
+
+    def test_default_enrollment_of_v1_1_12_rev_3(self):
+        self.replay_default('v1.1.12+rev.3')
+
+    def test_explicit_setup_of_v1_1_0_strips_once(self):
+        root = self.explicit('v1.1.0')
+        self.assertEqual(self.file()['sharedLearning']['root'], str(root))
+        review = self.strip()
+        self.assertEqual(review['status'], 'review_required', review)
+        self.assertEqual(self.strip(review['settingsSha256'])['status'], 'stripped')
+        self.assertEqual(self.config()['localLearningRoot'], str(root))
+        self.assertEqual(self.selection_root(), root)
+
+
+class ExplicitSetupStopped(LocalInstall):
+    """L with learning flags; this bundle's explicit setup stopped between the two profile files."""
+
+    def test_mixed_profile_pair_gives_one_fixed_reason(self):
+        self.write(self.settings, {**self.file(), 'contextLearning': {'autoCycle': True, 'capture': True}})
+        before = self.settings.read_bytes()
+        with self.assertRaises(Interrupted):
+            self.explicit(fault='profile_written')
+        root = learning_profile.local_namespaces(self.project)[0]
+        self.assertTrue((root / learning_profile.NAME).is_file())
+        self.assertNotEqual(self.read(learning_profile.INSTALL, root) if (root / learning_profile.INSTALL).exists()
+                            else None, {**self.read(learning_profile.NAME, root), 'phase': 'activated'})
+        results = [self.cli(command) for command in ('setup', 'learning', 'setup')]
+        self.assertEqual(results, [(1, {'status': 'rejected', 'reason': 'strip_profile_changing',
+                                        'changesApplied': 0})] * 3)
+        self.assertEqual(self.settings.read_bytes(), before)
+
+
+class ExplicitAndIntentProfiles(LocalInstall):
+    """This bundle's default enrollment (L), then the released explicit setup (F naming its namespace).
+
+    Both namespaces hold an activated profile; the explicit one is first for
+    the reader, the strip, enrollment and renewal.
+    """
+
+    def test_explicit_namespace_comes_first_for_every_reader_and_writer(self):
+        from memvane.learning import default_renewal as renewal
+        from memvane.learning.context_learning import selector_heal
+        self.enroll()
+        explicit = self.explicit(RELEASED)
+        self.assertEqual(self.config()['localLearningRoots'], [str(explicit), str(self.root)])
+        self.assertEqual(self.selection_root(), explicit)
+        review = self.strip()
+        self.assertEqual(review['status'], 'review_required', review)
+        self.assertEqual(self.strip(review['settingsSha256'])['status'], 'stripped')
+        before = self.settings.read_bytes()
+        self.assertEqual(self.config()['localLearningRoot'], str(explicit))
+        self.assertEqual(self.selection_root(), explicit)
+        files = {str(path): path.read_bytes() for path in sorted(explicit.rglob('*'))
+                 if path.is_file() and '.sqlite' not in path.name}
+        self.assertEqual(self.record(), 'preserved')
+        lease = selector_heal._prepare_lease(None)
+        try:
+            renewed = renewal.renew(self.project, self.state, self.install_id, lease_fd=lease)
+        finally:
+            os.close(lease)
+        self.assertEqual(renewed.get('status'), 'current', renewed)
+        self.assertEqual({str(path): path.read_bytes() for path in sorted(explicit.rglob('*'))
+                          if path.is_file() and '.sqlite' not in path.name}, files)
+        self.assertEqual(self.selection_root(), explicit)
+        self.assertEqual(self.settings.read_bytes(), before)
 
 
 class ChangedInstallId(LocalInstall):
@@ -736,11 +1071,11 @@ class InterruptedTransactions(LocalInstall):
 
 
 class CarriedNamespace(LocalInstall):
-    """A released enrollment's namespace carried to another install, stripped, then its transactions stopped.
+    """A released enrollment's namespace carried to another install, then its transactions stopped.
 
     The earlier install's own records are of a state-format-1 install, which
-    only a released 1.x bundle writes; ``_earlier_install_selected`` stands in
-    for that proof. The released enrollment, the carry-forward, the strip, the
+    only a released 1.x bundle writes; ``_earlier_install_selected`` and
+    ``carry_supported`` stand in for that proof. The released enrollment, the carry-forward, the strip, the
     renewal and teacher-enable writers and maintenance are real.
     """
 
@@ -757,6 +1092,9 @@ class CarriedNamespace(LocalInstall):
                                      side_effect=lambda *args: self.carried.append(args[2]))
         stand_in.start()
         self.addCleanup(stand_in.stop)
+        supported = mock.patch.object(default_enrollment, 'carry_supported', return_value=True)
+        supported.start()
+        self.addCleanup(supported.stop)
 
     def carry(self):
         self.maintain()
@@ -764,21 +1102,20 @@ class CarriedNamespace(LocalInstall):
         self.assertEqual(json.loads((self.other.state / default_enrollment.NAME).read_text(encoding='utf8')),
                          default_enrollment._intent(self.project, self.root, self.other_id))
 
-    def test_strip_waits_for_the_carry_forward(self):
-        """Before the new install records the carried namespace, the file's root is its only trace."""
+    def test_strip_keeps_the_root_of_a_carried_namespace(self):
+        """Before the carry the file's root is its only trace; after it the namespace is still install-keyed."""
         result = self.strip()
         self.assertEqual(result, {'status': 'rejected', 'reason': 'strip_local_learning_missing',
                                   'changesApplied': 0})
         self.carry()
-        self.assertEqual(self.strip()['status'], 'review_required')
+        self.assertEqual(self.strip(), {'status': 'rejected', 'reason': 'strip_default_namespace_kept',
+                                        'changesApplied': 0})
 
-    def test_carried_namespace_settles_stopped_transactions_after_a_strip(self):
+    def test_carried_namespace_settles_stopped_transactions(self):
         from memvane.learning import default_teacher_enable as enable
         self.carry()
-        review = self.strip()
-        self.assertEqual(self.strip(review['settingsSha256'])['status'], 'stripped')
         stripped = self.settings.read_bytes()
-        self.assertEqual(self.config()['localLearning']['sharedLearning']['root'], str(self.root))
+        self.assertEqual(self.config()['config']['sharedLearning']['root'], str(self.root))
         self.assertEqual(default_enrollment.record(self.project, self.other.state, self.other_id)['status'],
                          'preserved')
         # Teacher-enable on the carried namespace, stopped between the two profile files.

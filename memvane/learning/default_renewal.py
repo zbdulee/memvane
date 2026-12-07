@@ -128,6 +128,9 @@ def renew(project, state, install_id, *, lease_fd):
         root = enrollment.predecessor_namespace(project, install_id, state)
         if root is None:
             return {'status': 'not_default'}
+        if not os.path.lexists(Path(state) / enrollment.NAME) and not enrollment.carry_supported(project, root, state):
+            # Outside the supported carry range on every pass: a settled outcome, not a retry.
+            return {'status': 'carryover_unsupported'}
     root = setup._path(root, private=True, directory=True)
     with setup._locked(root), settings_lock(project):
         fd = coordination_lock(root/'learning-profile.lock')

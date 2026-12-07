@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+from memvane.settings.types import ROUTE_V4_FIELDS
+
 SCHEMA_V4 = "memvane-route-v4"
 SELECTION_SCHEMA_V1 = "memvane-selection-v1"
 RECORD = "route.json"
@@ -11,10 +13,8 @@ MAX_RECORD_BYTES = 8192
 MAX_SETTINGS_BYTES = 2 * 1024 * 1024
 MAX_HOOK_BYTES = 2 * 1024 * 1024
 SETTINGS_IDENTITY_SCHEMA = "laya-settings-identity-v1"
-FIELDS_V4 = frozenset({"schema", "status", "projectRoot", "settingsSha256",
-                       "stateRoot", "stateNode", "storePath", "storeNode",
-                       "storeIncarnation", "installId", "scopeId", "stateFormat",
-                       "collections", "vectorProfile"})
+# One field set for the route classifier and the settings reader (settings.types).
+FIELDS_V4 = ROUTE_V4_FIELDS
 
 
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")

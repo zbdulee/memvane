@@ -1,4 +1,5 @@
 """Durable, project-scoped default learning intent for selected installs."""
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -302,6 +303,18 @@ def _earlier_install_selected(project, state, binding, decision):
         raise ValueError('renewal_carryover_scope_changed')
 
 
+def carry_supported(project, root, state):
+    """Whether ``carry_forward`` can ever take ``root``: its binding names a state-format-1 install.
+
+    Only a released 1.x bundle writes ``v1/installs/<id>``. Without it the carry
+    is unsupported on every pass (``carryover_unsupported``, a settled outcome).
+    """
+    binding = _previous_binding(project, root)
+    if binding is None:
+        return False
+    return os.path.lexists(Path(state).parent.parent.with_name('v1') / 'installs' / binding['installId'])
+
+
 def carry_forward(project, root, state, install_id):
     """Attach the old namespace while the caller holds the settings and profile locks."""
     from memvane.journal import api as journal
@@ -361,8 +374,15 @@ def record(project, state, install_id):
     # released writer's, or an explicit one), and the one the selected install's
     # intent records. Both are found without the local profile, so a profile
     # transaction stopped between its two files still counts.
-    file_shared = learning_profile._settings(project).get('sharedLearning')
+    file_raw = learning_profile._settings(project)
+    file_shared = file_raw.get('sharedLearning')
     configured = file_shared.get('root') if isinstance(file_shared, dict) else None
+    # A file root counts only as a usable namespace on this machine (the
+    # settings reader's own test); the selected install's namespace is found
+    # from its intent and binding.
+    if configured is not None and settings.safe_learning_root(
+            configured, project, settings.normalize_config(file_raw, project.name).get('collectionPaths', {})) is None:
+        configured = None
     for existing in (configured, selected_namespace(project, state, install_id)):
         if not existing or not learning_profile.present(existing):
             continue
@@ -400,7 +420,13 @@ def _stripped(raw):
 
 
 def _activated_profile(project, root):
-    """The accepted proposal of ``root``'s activated profile for ``project``, or None."""
+    """The accepted proposal of ``root``'s activated profile for ``project``, or None.
+
+    The settings reader's conditions (``config._activated_learning_blocks``:
+    signed envelope, its install record ``activated``, setup journal
+    ``activated`` when present, proposal schema, project, namespace and signed
+    root), read with ``read_private_json``.
+    """
     from memvane.learning import project_learning_setup as setup
     try:
         root = setup._path(root, directory=True, private=True)
@@ -411,10 +437,13 @@ def _activated_profile(project, root):
     except (OSError, ValueError, AttributeError):
         return None
     row = envelope.get('proposal') if isinstance(envelope, dict) else None
+    shared = row.get('settings', {}).get('sharedLearning') if isinstance(row, dict) and isinstance(
+        row.get('settings'), dict) else None
     if (not isinstance(row, dict) or phase != 'activated'
             or envelope != {'acceptedSha256': learning_profile.digest(row), 'proposal': row}
-            or install != {**envelope, 'phase': 'activated'}
-            or row.get('projectRoot') != str(project) or row.get('namespaceRoot') != str(root)):
+            or install != {**envelope, 'phase': 'activated'} or row.get('schema') != learning_profile.SCHEMA
+            or row.get('projectRoot') != str(project) or row.get('namespaceRoot') != str(root)
+            or not isinstance(shared, dict) or shared.get('root') != str(root)):
         return None
     return row
 
@@ -461,37 +490,58 @@ def _older_hosts(project):
     return [host + ':' + str(root) for host, root in bundles if not _reads_local_learning(root)]
 
 
-def _strip_plan(project, raw):
-    """``(stripped, removed)`` for the settings ``raw`` (one read of the file), or a refusal.
+def _host_state(project):
+    """The hosts' bundle evidence: refused when an installed bundle reads only the file; else its digest.
 
-    The file keeps only learning opt-outs. Refused unless the local profile the
-    settings reader then uses is an activated namespace of this machine that it
-    already uses for these bytes (the explicit namespace, or the one the
-    selected install's recorded intent names: a namespace that a later install
-    can carry forward), its binding matches before and after, no renewal or
-    teacher-enable intent holds its CAS on the file bytes, and every installed
-    MemVane host bundle reads the local profile.
+    Runs the host listings (outside any lock); ``_strip`` compares the digest
+    (``host_inventory.bundle_fingerprint``) under the settings lock.
+    """
+    from memvane.learning.context_learning import host_inventory
+    before = host_inventory.bundle_fingerprint(project)
+    if _older_hosts(project):
+        raise ValueError('strip_older_host_installed')
+    if host_inventory.bundle_fingerprint(project) != before:
+        raise ValueError('strip_hosts_changed')
+    return before
+
+
+def _strip_plan(project, raw):
+    """``(stripped, removed, root, row)`` for the settings ``raw`` (one read of the file), or a refusal.
+
+    The file keeps only learning opt-outs. ``root`` is the namespace whose
+    activated profile ``row`` the settings reader then uses: the first local
+    candidate (``learning_profile.local_namespaces``) with a profile, read
+    once. Refused unless that is the project's explicit namespace (found again
+    by the project's key after any install change; a default namespace is
+    keyed by its install, so a strip would lose the root that carries it to a
+    later install), its binding matches before and after, and no renewal or
+    teacher-enable intent holds its CAS on the file bytes.
     """
     from memvane.settings import api as settings
     if not settings.is_minimal_settings(raw) or settings.normalize_config(raw, project.name).get('learningSettingsInvalid'):
         raise ValueError('strip_settings_invalid')
     stripped, removed = _stripped(raw)
     if not removed:
-        return stripped, removed
-    chosen = next((root for root in learning_profile.local_namespaces(project)
-                   if _activated_profile(project, root) is not None), None)
-    if chosen is None:
+        return stripped, removed, None, None
+    root = row = None
+    for candidate in learning_profile.local_namespaces(project):
+        if learning_profile.present(candidate):
+            root, row = candidate, _activated_profile(project, candidate)
+            break
+    if root is None:
         raise ValueError('strip_local_learning_missing')
-    row = _activated_profile(project, chosen)
+    if os.path.lexists(root / learning_profile.RENEWAL) or os.path.lexists(root / learning_profile.TEACHER_ENABLE):
+        raise ValueError('strip_intent_pending')
+    if row is None:
+        raise ValueError('strip_profile_changing')
+    from memvane.settings.types import learning_namespace
+    if Path(root) != Path(learning_namespace(_state_base(), project)):
+        raise ValueError('strip_default_namespace_kept')
     before = learning_profile.overlaid(raw, project, row['settings'])
     after = learning_profile.overlaid(stripped, project, row['settings'])
     if not (learning_profile._binding_matches(row, before) and learning_profile._binding_matches(row, after)):
         raise ValueError('strip_effective_changed')
-    if os.path.lexists(chosen / learning_profile.RENEWAL) or os.path.lexists(chosen / learning_profile.TEACHER_ENABLE):
-        raise ValueError('strip_intent_pending')
-    if _older_hosts(project):
-        raise ValueError('strip_older_host_installed')
-    return stripped, removed
+    return stripped, removed, root, row
 
 
 def _settings_bytes(path):
@@ -510,19 +560,53 @@ def strip_settings(project, *, expected_sha256=None):
     The one write boundary of both ``strip-learning-settings`` commands; it
     returns their result and never raises a refusal. Without
     ``expected_sha256`` it is the read-only review: ``removes`` and
-    ``settingsSha256`` come from the same file bytes. With it, under the
-    settings lock, the file is read again, must have that hash, and one atomic
-    replace writes the result computed from those bytes. ``rejected`` means
-    nothing was written. After the replace the result is ``stripped`` (its
-    ``settingsSha256`` is of the bytes written) or, when the directory sync or
-    the read-back fails, ``stripped_unverified``: the file was replaced either
-    way, so it is never reported as not applied.
+    ``settingsSha256`` come from the same file bytes. With it (64 lowercase
+    hex digits), the hosts are listed first, outside any lock; then, under the
+    settings lock and a shared lease on the selected install's reader
+    lifetime (``restore-origin`` and activation change the route only under
+    its exclusive side), the file is read again, must have that hash, and the
+    plan, the selected route and the hosts' bundle evidence must be the ones
+    seen before. One atomic replace writes the result computed from those
+    bytes. ``rejected`` means nothing was written. After the replace the
+    result is ``stripped`` (its ``settingsSha256`` is of the bytes written)
+    or, when the directory sync, the read-back or the settings reader's check
+    of the new bytes fails, ``stripped_unverified``: the file was replaced
+    either way, so it is never reported as not applied.
     """
     try:
+        if expected_sha256 is not None and (not isinstance(expected_sha256, str)
+                                            or not re.fullmatch('[0-9a-f]{64}', expected_sha256)):
+            raise ValueError('strip_settings_sha256_invalid')
         return _strip(Path(project).resolve(strict=True), expected_sha256)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, TypeError, KeyError) as exc:
         reason = str(exc) if isinstance(exc, ValueError) and str(exc) else 'strip_settings_unreadable'
         return {'status': 'rejected', 'reason': reason[:80], 'changesApplied': 0}
+
+
+def _selected_route(project):
+    """The project's route decision for a write, and the routed install id (None when no install is routed)."""
+    from memvane.journal import api as journal
+    decision = journal.select_route(str(project), action='update')
+    install_id = decision.get('installId') if decision.get('state') in ('candidate', 'preview') else None
+    return decision, install_id
+
+
+@contextmanager
+def _route_lease(install_id):
+    """A shared lease on the selected install's reader lifetime, or nothing when no install is selected."""
+    if install_id is None:
+        yield
+        return
+    from memvane.journal import api as journal
+    try:
+        lease = journal.reader_lifetime(install_id, exclusive=False)
+        lease.__enter__()
+    except (OSError, ValueError) as exc:
+        raise ValueError('strip_route_busy') from exc
+    try:
+        yield
+    finally:
+        lease.__exit__(None, None, None)
 
 
 def _strip(project, expected_sha256):
@@ -530,22 +614,34 @@ def _strip(project, expected_sha256):
     import tempfile
     from memvane.kernel.memvane_execution_guard import require_cached_plugin_for_live_write
     from memvane.learning import project_learning_setup as setup
+    from memvane.learning.context_learning import host_inventory
     from memvane.learning.context_learning.training_cursor import _sync
-    from memvane.settings.api import settings_lock
+    from memvane.settings.api import find_project_config, settings_lock
     path = setup._path(setup._project_settings(project))
+    data, raw = _settings_bytes(path)
+    _, removed, root, row = _strip_plan(project, raw)
+    if not removed:
+        return {'status': 'current', 'settingsSha256': hashlib.sha256(data).hexdigest(),
+                'removes': [], 'changesApplied': 0}
+    hosts = _host_state(project)
     if expected_sha256 is None:
-        data, raw = _settings_bytes(path)
-        _, removed = _strip_plan(project, raw)
-        return {'status': 'review_required' if removed else 'current',
-                'settingsSha256': hashlib.sha256(data).hexdigest(), 'removes': removed, 'changesApplied': 0}
+        return {'status': 'review_required', 'settingsSha256': hashlib.sha256(data).hexdigest(),
+                'removes': removed, 'changesApplied': 0}
     require_cached_plugin_for_live_write()
-    with settings_lock(project):
+    route, install_id = _selected_route(project)
+    with settings_lock(project), _route_lease(install_id):
         data, raw = _settings_bytes(path)
         if hashlib.sha256(data).hexdigest() != expected_sha256:
             raise ValueError('strip_settings_changed')
-        stripped, removed = _strip_plan(project, raw)
+        stripped, removed, current_root, current_row = _strip_plan(project, raw)
         if not removed:
             return {'status': 'current', 'settingsSha256': expected_sha256, 'removes': [], 'changesApplied': 0}
+        if (current_root, current_row) != (root, row):
+            raise ValueError('strip_profile_changing')
+        if _selected_route(project) != (route, install_id):
+            raise ValueError('strip_route_changed')
+        if host_inventory.bundle_fingerprint(project) != hosts:
+            raise ValueError('strip_hosts_changed')
         out = (json.dumps(stripped, ensure_ascii=False, indent=2) + '\n').encode()
         fd, name = tempfile.mkstemp(prefix='.strip-', dir=path.parent)
         try:
@@ -561,13 +657,18 @@ def _strip(project, expected_sha256):
             if os.path.exists(name):
                 os.unlink(name)
         # Replaced: the write is this command's only effect, so from here it is
-        # reported as applied (working rule 2), with its durability checked.
+        # reported as applied (working rule 2), with its durability and the
+        # settings reader's view of the new bytes checked.
         result = {'status': 'stripped', 'removed': removed,
                   'settingsSha256': hashlib.sha256(out).hexdigest(), 'changesApplied': 1}
         try:
             _sync(path.parent)
             if setup._path(path).read_bytes() != out:
                 raise ValueError('strip_settings_readback_changed')
+            found = find_project_config(str(project))
+            if (found.get('localLearningRoot') != str(root)
+                    or not learning_profile._binding_matches(row, learning_profile.effective_settings(project))):
+                raise ValueError('strip_effective_unverified')
         except (OSError, ValueError) as exc:
             result.update(status='stripped_unverified',
                           reason=str(exc)[:80] if isinstance(exc, ValueError) else 'strip_settings_sync_failed')

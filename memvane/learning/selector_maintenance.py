@@ -166,6 +166,8 @@ def _request_owned(decision, owner, *, force, origin='session', reoffer=True):
         from memvane.learning.context_learning.learning_profile import RENEWAL
         predecessor = default_enrollment.predecessor_namespace(decision['projectRoot'], decision['installId'], state)
         carryover = predecessor is not None and (
+            os.path.lexists(state / default_enrollment.NAME)
+            or default_enrollment.carry_supported(decision['projectRoot'], predecessor, state)) and (
             not os.path.lexists(state / default_enrollment.NAME) or os.path.lexists(predecessor / RENEWAL)
             or _failure_count(previous) > 0 or
             (isinstance(previous, dict) and previous.get(CARRYOVER_PENDING) is True))
@@ -662,22 +664,27 @@ def _run(project, *, force=False, incomplete=None):
                 return unsettled('renewal_refused')
             if renewed.get('status') == 'teacher_enable_pending':
                 return unsettled('teacher_enable_pending')
-            state = _selector_state(project)
-            if state is None:
-                return unsettled('selector_state_missing')
-            result = selector_heal.heal(project, state=state, _lease_fd=lease)
-            if result.get('status') not in ('selector_ready', 'selector_prepared', 'selector_not_prepared'):
-                return unsettled('heal_status')
-            if result.get('status') != 'selector_not_prepared':
-                warmed = selector_heal.warm(project, state=state)
-                if warmed.get('status') not in ('selector_warm', 'selector_warm_current'):
-                    return unsettled('warm_status')
-                from memvane.diagnostics import api as diagnostics
-                from memvane.learning.context_learning.inference_timing import clean
-                diagnostics.emit('learning.selector.warm', outcome=warmed.get('status'), decision=decision,
-                                 **clean(warmed.get('timing')))
-            if enable and _teacher_enable_needed(decision):
-                _teacher_enable(project, decision, lease)
+            if renewed.get('status') == 'carryover_unsupported':
+                # The file's namespace stays as it is; nothing here retries a carry that cannot be proven.
+                diagnostics.emit('learning.selector.maintenance', outcome='skipped',
+                                 reason='renewal_carryover_unsupported', decision=decision)
+            else:
+                state = _selector_state(project)
+                if state is None:
+                    return unsettled('selector_state_missing')
+                result = selector_heal.heal(project, state=state, _lease_fd=lease)
+                if result.get('status') not in ('selector_ready', 'selector_prepared', 'selector_not_prepared'):
+                    return unsettled('heal_status')
+                if result.get('status') != 'selector_not_prepared':
+                    warmed = selector_heal.warm(project, state=state)
+                    if warmed.get('status') not in ('selector_warm', 'selector_warm_current'):
+                        return unsettled('warm_status')
+                    from memvane.diagnostics import api as diagnostics
+                    from memvane.learning.context_learning.inference_timing import clean
+                    diagnostics.emit('learning.selector.warm', outcome=warmed.get('status'), decision=decision,
+                                     **clean(warmed.get('timing')))
+                if enable and _teacher_enable_needed(decision):
+                    _teacher_enable(project, decision, lease)
         with sync_owner(Path(decision['storePath']), wait=False) as owner:
             if owner is None:
                 return unsettled('publish_owner_busy')

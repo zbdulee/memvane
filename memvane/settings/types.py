@@ -311,6 +311,25 @@ LOCAL_SETUP_JOURNAL_NAME = "project-learning-setup.json"
 LOCAL_ROUTE_SCHEMA = "memvane-route-v4"
 LOCAL_ROUTE_MAX_BYTES = 8192
 _INSTALL_ID = re.compile(r"[0-9a-f]{32}\Z")
+# The active route record's fields (``route.types.FIELDS_V4`` is this set).
+ROUTE_V4_FIELDS = frozenset({"schema", "status", "projectRoot", "settingsSha256",
+                             "stateRoot", "stateNode", "storePath", "storeNode",
+                             "storeIncarnation", "installId", "scopeId", "stateFormat",
+                             "collections", "vectorProfile"})
+
+
+def route_record_fields_valid(record):
+    """Whether ``record`` has exactly the active route record's fields with their value shapes.
+
+    The route classifier (``route.index_host_route``) and the settings reader's
+    local-learning lookup both require this before trusting the record's
+    install, state and store; node values are then checked against the file
+    system by each reader.
+    """
+    return (isinstance(record, dict) and set(record) == ROUTE_V4_FIELDS and record["status"] == "active"
+            and all(type(record[key]) is str and _INSTALL_ID.match(record[key])
+                    for key in ("installId", "scopeId", "storeIncarnation"))
+            and type(record["stateFormat"]) is int and record["stateFormat"] >= 1)
 
 
 def learning_namespace(base, project, install_id=None):
