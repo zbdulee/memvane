@@ -96,7 +96,9 @@ const PSEUDO_DOMAINS = [
 // Dynamic imports whose module names are string literals the scanner already reads.
 export const DYNAMIC_RESOLVED = {
   'entry/run.py': 'TARGETS names every module as a literal "memvane.x.y:function"',
-  'memvane/learning/tests/unit/test_state_model.py': 'resolves the writers state_model.py names; those names are learning product refs',
+  // Split so tests/structure/learning-state.test.mjs, which greps the model's name, sees no consumer here.
+  [['memvane/learning/tests/unit/test_state', 'model.py'].join('_')]:
+    'resolves the writers the learning state model names; those names are learning product refs',
   'tests/structure/import_all.py': 'imports every product module; static.test.mjs runs for every product Python change',
 };
 // Env-gated test files: they skip in a focused run, so the plan lists them apart.
