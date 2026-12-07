@@ -21,7 +21,7 @@ import {
   upgradeServer,
 } from './api/client';
 import {SseCoordinator, type SseStatus} from './api/sse';
-import {RefreshGate} from './overviewRefresh';
+import {RefreshGate, runRescan} from './overviewRefresh';
 import type {
   OverviewResponse,
   SessionMeta,
@@ -59,11 +59,6 @@ const REFRESH_DEBOUNCE_MS = 500;
 // The wiki list endpoint's limits (`wiki_adapters.MAX_QUERY_CHARS`, `MAX_LIST`).
 const WIKI_QUERY_MAX_CHARS = 256;
 const WIKI_LIST_MAX = 1000;
-
-/** A rescan refusal after which a GET could open a database the rescan would not (hot_journal, precheck_unavailable). */
-function isUnsafeRefusal(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 409 && error.code !== 'check_running';
-}
 
 function describe(error: unknown): string {
   if (error instanceof ApiError) return `${error.code} (${error.status})`;
@@ -165,29 +160,26 @@ function useOverview(enabled: boolean) {
     if (enabledRef.current) gate.schedule();
   }, [gate]);
 
-  // The rescan POST holds the gate, so no GET answers after it and hides its result. A refusal
-  // (409) is a notice: for another rescan running the gate refreshes once after; for a hot
-  // -journal or an unverified install directory the screen stays as it is and the gate drops every
-  // refresh asked before the refusal, since a GET would open the same databases.
+  // The rescan POST holds the gate (runRescan), so no GET answers after it and hides its result. A
+  // refusal (409) is a notice: for another rescan running the gate refreshes once after; for a hot
+  // -journal or an unverified install directory the screen stays as it is.
   const [rescanNotice, setRescanNotice] = useState<string | null>(null);
   const reconcile = async () => {
     setReconciling(true);
     setRescanNotice(null);
     const version = ++overviewRequest.current;
-    const apply = (next: OverviewResponse) => {
-      if (version !== overviewRequest.current) return;
-      setOverview(next);
-      setLoadError(null);
-    };
     try {
-      await gate.rescan(reconcileOverview, apply, isUnsafeRefusal);
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 409) {
-        setRescanNotice(error.message);
-        if (!isUnsafeRefusal(error)) gate.request();
-      } else if (version === overviewRequest.current) {
-        setLoadError(describe(error));
-      }
+      await runRescan(gate, reconcileOverview, {
+        apply: next => {
+          if (version !== overviewRequest.current) return;
+          setOverview(next);
+          setLoadError(null);
+        },
+        refused: setRescanNotice,
+        failed: error => {
+          if (version === overviewRequest.current) setLoadError(describe(error));
+        },
+      });
     } finally {
       setReconciling(false);
     }

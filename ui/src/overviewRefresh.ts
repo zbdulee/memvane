@@ -17,10 +17,10 @@ const BROWSER_TIMERS: Timers = {
  * `request()`.
  *
  * `rescan` runs the rescan POST with the gate held: refreshes asked meanwhile wait as one and start
- * after the POST's answer is applied. When the POST is refused because a read could recover a hot
- * journal, the gate drops everything asked before the refusal (the waiting refresh, the one a
- * hidden tab put off and the debounce timer); events after it refresh as usual. Each tab has its
- * own gate: two visible windows still load once each.
+ * after the POST's answer, or its failure, is handled. When the POST is refused because a read could
+ * recover a hot journal, the gate drops everything asked before the refusal (the waiting refresh, the
+ * one a hidden tab put off and the debounce timer); events after it refresh as usual. Each tab has
+ * its own gate: two visible windows still load once each.
  */
 export class RefreshGate {
   private readonly load: () => Promise<void>;
@@ -70,19 +70,17 @@ export class RefreshGate {
   }
 
   /**
-   * Run the rescan POST with the gate held and `apply` its answer before any waiting refresh starts.
-   * A failure is rethrown after the gate is released; `dropsPending(error)` says whether everything
-   * asked before it is dropped.
+   * Run the rescan POST with the gate held. `apply` its answer, or `fail` with its error, before any
+   * waiting refresh starts; `fail` returns whether everything asked before the failure is dropped.
    */
   async rescan<T>(post: () => Promise<T>, apply: (answer: T) => void,
-    dropsPending: (error: unknown) => boolean): Promise<void> {
+    fail: (error: unknown) => boolean): Promise<void> {
     this.held = true;
     let drop = false;
     try {
       apply(await post());
     } catch (error) {
-      drop = dropsPending(error);
-      throw error;
+      drop = fail(error);
     } finally {
       this.release(drop);
     }
@@ -123,4 +121,41 @@ export class RefreshGate {
       this.running = false;
     }
   }
+}
+
+/** What the dashboard does with a rescan's outcome. */
+export interface RescanHandlers<T> {
+  /** The POST's answer. */
+  apply(answer: T): void;
+  /** A 409 refusal's notice. */
+  refused(message: string): void;
+  /** Any other failure. */
+  failed(error: unknown): void;
+}
+
+/** A 409 refusal of the rescan (an `ApiError` from the client), else null. */
+function rescanRefusal(error: unknown): {code: string; message: string} | null {
+  if (!(error instanceof Error)) return null;
+  const {status, code} = error as Error & {status?: unknown; code?: unknown};
+  return status === 409 && typeof code === 'string' ? {code, message: error.message} : null;
+}
+
+/**
+ * The dashboard's rescan through its gate. Every outcome is handled while the gate is held, so no
+ * refresh starts before it: another rescan running (`check_running`) asks one refresh, which joins
+ * a refresh already waiting; a hot journal or an unverified install directory drops every refresh
+ * asked before it, since a GET would open the same databases; any other failure is shown.
+ */
+export function runRescan<T>(gate: RefreshGate, post: () => Promise<T>, handlers: RescanHandlers<T>): Promise<void> {
+  return gate.rescan(post, handlers.apply, error => {
+    const refusal = rescanRefusal(error);
+    if (refusal === null) {
+      handlers.failed(error);
+      return false;
+    }
+    handlers.refused(refusal.message);
+    if (refusal.code !== 'check_running') return true;
+    gate.request();
+    return false;
+  });
 }

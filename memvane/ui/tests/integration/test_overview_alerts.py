@@ -251,6 +251,41 @@ class ExplicitRescan(AlertMixin, FixtureCase):
         service = overview_check.OverviewService(other, host_root=lifecycle.bundle_root(), clock=Clock())
         self.assert_unverified(service, [str(memvane_paths.installs_base(other))])
 
+    def test_install_ids_are_read_without_regard_to_case(self):
+        names = ['A' * 32, 'a' * 32, 'Ab' * 16, 'scratch', 'g' * 32, 'b' * 31]
+        self.assertEqual(overview_check.install_ids(names), ['a' * 32, 'ab' * 16])
+
+    def test_an_install_directory_renamed_in_case_only_is_checked(self):
+        state = Path(self.install.state)
+        _old, sidecar = kill_mid_write(self.install.store_path)
+        torn, hot = Path(self.install.store_path).read_bytes(), sidecar.read_bytes()
+        renamed = state.with_name(state.name.upper())
+        os.rename(state, renamed)
+        self.addCleanup(lambda: os.path.lexists(renamed) and os.rename(renamed, state))
+        if not os.path.lexists(state):
+            # A case-sensitive volume: the route's lower-case path is gone, so nothing opens the store.
+            self.assertEqual(overview_check.install_journals(self.home), [])
+            return
+        # A case-insensitive volume: the route reaches the store through the lower-case path.
+        with self.assertRaises(overview_check.CheckRefused) as refused:
+            self.service().check()
+        self.assertEqual((refused.exception.code, refused.exception.paths), ('hot_journal', [str(sidecar)]))
+        self.assertEqual((Path(self.install.store_path).read_bytes(), sidecar.read_bytes()), (torn, hot))
+
+    def installs_base_link(self, target):
+        other = Path(os.path.realpath(tempfile.mkdtemp()))
+        self.addCleanup(shutil.rmtree, other)
+        base = memvane_paths.installs_base(other)
+        base.parent.mkdir(parents=True)
+        base.symlink_to(target)
+        return overview_check.OverviewService(other, host_root=lifecycle.bundle_root(), clock=Clock()), base
+
+    def test_a_looping_or_broken_installs_base_link_refuses(self):
+        for target in ('installs', 'nowhere'):  # itself, and a name that does not exist
+            with self.subTest(target=target):
+                service, base = self.installs_base_link(target)
+                self.assert_unverified(service, [str(base)])
+
     def test_an_installs_base_past_the_backfill_limit_refuses(self):
         base = Path(self.install.state).parent
         for n in range(MAX_BASE_ENTRIES):

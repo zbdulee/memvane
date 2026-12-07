@@ -84,26 +84,48 @@ def _open_base(base):
     """A descriptor of the installs base, or None when it does not exist; refuses an unsafe or unreadable base."""
     try:
         info = os.lstat(base)
-        canonical = base.resolve(strict=True) == base
     except FileNotFoundError:
         return None
     except OSError as exc:
         raise _unverified(base) from exc
-    # A symlink in the base or an ancestor: the route refuses every store under it, and a walk would follow it.
-    if not stat.S_ISDIR(info.st_mode) or not canonical:
+    # The base itself a link (broken or looping too), or a link in an ancestor: the route refuses
+    # every store under it, and a walk would follow it. The type is checked first; resolving a
+    # looping link raises RuntimeError on Python 3.9.
+    if not stat.S_ISDIR(info.st_mode):
+        raise _unverified(base)
+    try:
+        canonical = base.resolve(strict=True) == base
+    except (OSError, RuntimeError) as exc:
+        raise _unverified(base) from exc
+    if not canonical:
         raise _unverified(base)
     try:
         fd = os.open(base, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0))
     except OSError as exc:
         raise _unverified(base) from exc
-    if not os.path.samestat(os.fstat(fd), info):
+    try:
+        same = os.path.samestat(os.fstat(fd), info)
+    except OSError:
+        same = False
+    if not same:
         os.close(fd)
         raise _unverified(base)
     return fd
 
 
+def install_ids(names):
+    """The install ids ``names`` spell, each once, sorted.
+
+    A name that is an install id once lowered counts as that id: on a
+    case-insensitive volume the route's lower-case path reaches a directory
+    whose name differs in case only. The caller looks the lower-case name up,
+    which does not exist on a case-sensitive volume.
+    """
+    return sorted({name.lower() for name in names if INCARNATION.fullmatch(name.lower())})
+
+
 def _install_names(base, fd):
-    """Names in the base that are install ids, after reading at most ``MAX_BASE_ENTRIES`` entries."""
+    """Install ids named in the base, after reading at most ``MAX_BASE_ENTRIES`` entries."""
     names = []
     try:
         with os.scandir(fd) as entries:
@@ -113,7 +135,7 @@ def _install_names(base, fd):
                     raise _unverified(base)
     except OSError as exc:
         raise _unverified(base) from exc
-    return sorted(name for name in names if INCARNATION.fullmatch(name))
+    return install_ids(names)
 
 
 def _route_could_open(name, base, fd):

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { RefreshGate } from '../../../ui/src/overviewRefresh.ts';
+import { RefreshGate, runRescan } from '../../../ui/src/overviewRefresh.ts';
 
 function slowLoads() {
   const state = { started: 0, active: 0, maxActive: 0, release: [], visible: true };
@@ -42,8 +42,10 @@ function pendingPost(gate, refusal) {
   const seen = { applied: [], error: null };
   let answer, refuse;
   const post = () => new Promise((resolve, reject) => { answer = resolve; refuse = reject; });
-  const done = gate.rescan(post, value => seen.applied.push(value), error => error === refusal)
-    .catch(error => { seen.error = error; });
+  const done = gate.rescan(post, value => seen.applied.push(value), error => {
+    seen.error = error;
+    return error === refusal;
+  });
   const settle = async () => { await done; await new Promise(resolve => setImmediate(resolve)); };
   return {
     seen,
@@ -172,6 +174,81 @@ test('events within the debounce collapse into one load', async () => {
   timers.fire();
   assert.equal(state.started, 1);
   await finishOne();
+});
+
+// The client's ApiError, by its shape: the gate module reads status, code and message.
+class Refusal extends Error {
+  constructor(code) {
+    super(`refused: ${code}`);
+    this.status = 409;
+    this.code = code;
+  }
+}
+
+// The dashboard's rescan (App.useOverview): the real runRescan with handlers that log what they do,
+// in order with the loads the gate starts.
+function dashboardRescan(gate, log) {
+  let answer, refuse;
+  const post = () => new Promise((resolve, reject) => { answer = resolve; refuse = reject; });
+  const done = runRescan(gate, post, {
+    apply: value => log.push(`apply:${value}`),
+    refused: message => log.push(`notice:${message}`),
+    failed: error => log.push(`error:${error.message}`),
+  });
+  const settle = async () => { await done; await new Promise(resolve => setImmediate(resolve)); };
+  return {
+    answer: async value => { answer(value); await settle(); },
+    refuse: async error => { refuse(error); await settle(); },
+  };
+}
+
+function loggedLoads(log) {
+  const loads = slowLoads();
+  const gate = new RefreshGate(() => { log.push('GET'); return Promise.resolve(); }, () => loads.state.visible,
+    loads.timers, 500);
+  return { gate, timers: loads.timers };
+}
+
+test('another rescan running: the refresh already waiting and the one asked after join into one GET', async () => {
+  const log = [];
+  const { gate, timers } = loggedLoads(log);
+  const rescan = dashboardRescan(gate, log);
+  gate.schedule();
+  timers.fire();  // an event's debounce ran out during the POST: a refresh waits behind the hold
+  await rescan.refuse(new Refusal('check_running'));
+  assert.deepEqual(log, ['notice:refused: check_running', 'GET']);
+});
+
+test('a hot-journal refusal through the dashboard path starts no GET', async () => {
+  const log = [];
+  const { gate, timers } = loggedLoads(log);
+  const rescan = dashboardRescan(gate, log);
+  gate.schedule();
+  timers.fire();
+  gate.schedule();
+  await rescan.refuse(new Refusal('precheck_unavailable'));
+  timers.fire();
+  assert.deepEqual(log, ['notice:refused: precheck_unavailable']);
+});
+
+test('a failed rescan is shown before the waiting refresh starts', async () => {
+  const log = [];
+  const { gate, timers } = loggedLoads(log);
+  const rescan = dashboardRescan(gate, log);
+  gate.schedule();
+  timers.fire();
+  await rescan.refuse(new Error('offline'));
+  assert.deepEqual(log, ['error:offline', 'GET']);
+});
+
+test('a rescan answer is applied before the waiting refresh starts', async () => {
+  const log = [];
+  const { gate, timers } = loggedLoads(log);
+  const rescan = dashboardRescan(gate, log);
+  gate.schedule();
+  timers.fire();
+  await rescan.answer('fresh');
+  assert.deepEqual(log, ['apply:fresh', 'GET']);
 });
 
 test('a failed load leaves the gate usable', async () => {
