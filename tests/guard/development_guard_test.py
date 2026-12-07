@@ -556,6 +556,26 @@ class GuardChecks(unittest.TestCase):
             results=[guard.json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
             self.assertEqual([(r['status'],r['reason'],r['launched']) for r in results],[('stopped',reason,False)])
 
+    def test_a_probe_timeout_outside_a_deadline_is_a_lost_monitor(self):
+        seen=[]
+        def expire(argv,**kwargs):
+            seen.append(kwargs['timeout']);raise guard.subprocess.TimeoutExpired(argv,kwargs['timeout'])
+        # No deadline (admission, cleanup outside a run) or a deadline at least
+        # 3 s away: the probe ended on its own 3 s timeout, not the time budget.
+        for deadline in (None,60.0,3.0):
+            with patch.object(guard,'PROBE_DEADLINE',deadline), \
+                 patch.object(guard.time,'monotonic',return_value=0.0), \
+                 patch.object(guard.subprocess,'run',side_effect=expire):
+                with self.assertRaisesRegex(guard.GuardError,'^monitor_unavailable$'):
+                    guard.read_command(['/bin/ps'])
+        self.assertEqual(seen,[3,3,3])
+        with patch.object(guard,'PROBE_DEADLINE',2.5), \
+             patch.object(guard.time,'monotonic',return_value=0.0), \
+             patch.object(guard.subprocess,'run',side_effect=expire):
+            with self.assertRaisesRegex(guard.GuardError,'^wall_time_budget$'):
+                guard.read_command(['/bin/ps'])
+        self.assertEqual(seen[-1],2.5)
+
     def test_sampler_ends_at_the_deadline_and_stops_124_without_a_sample(self):
         import contextlib,io
         argv=['development_guard.py','--sample-only','--max-seconds','3','--sample-seconds','2']

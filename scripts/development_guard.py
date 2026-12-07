@@ -441,8 +441,9 @@ def read_command(argv):
         result=subprocess.run(argv,stdin=subprocess.DEVNULL,capture_output=True,text=True,
                               timeout=min(3,remaining),env={**os.environ,'LC_ALL':'C'})
     except subprocess.TimeoutExpired as exc:
-        # A probe cut short by the deadline, not by its own 3 s, spent the time budget.
-        if remaining<=3:raise GuardError('wall_time_budget') from exc
+        # Only a probe the deadline cut below its own 3 s spent the time budget;
+        # outside a deadline (PROBE_DEADLINE None) a timeout is a lost monitor.
+        if PROBE_DEADLINE is not None and remaining<3:raise GuardError('wall_time_budget') from exc
         raise GuardError('monitor_unavailable') from exc
     except OSError as exc:raise GuardError('monitor_unavailable') from exc
     if result.returncode or len(result.stdout)>2*1024*1024:raise GuardError('monitor_unavailable')
