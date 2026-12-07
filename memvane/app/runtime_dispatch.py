@@ -109,6 +109,8 @@ def _stop_owned_group(child):
     cleanup. Never raises, so the caller's own error stays the error.
     """
     pgid = child.pid
+    if type(pgid) is not int or pgid <= 1:
+        return False
     try:
         if _signal_owned_group(pgid, signal.SIGTERM, time.monotonic()) == 'gone':
             return _reaped(child)
@@ -121,12 +123,21 @@ def _stop_owned_group(child):
         return False
 
 
-def _unconfirmed(value):
-    """Mark an error or result whose owned group was not proven gone."""
+def _stop_and_mark(child, value):
+    """Stop the owned group; mark the error or result ``value`` when it was not proven gone."""
+    if _stop_owned_group(child):
+        return
     try:
         value.owned_group = OWNED_GROUP_UNCONFIRMED
     except AttributeError:
         pass
+
+
+def _cleanup_fields(exc):
+    """The ``cleanup`` field of a failed wake whose owned group was not proven gone."""
+    if getattr(exc, 'owned_group', None) == OWNED_GROUP_UNCONFIRMED:
+        return {'cleanup': OWNED_GROUP_UNCONFIRMED}
+    return {}
 
 
 def _drain_ready(pipe, tail, *, limit=1 << 20):
@@ -193,12 +204,11 @@ def _run_child(argv, project, seconds, *, owner_fd=None):
         if child.stderr in (key.fileobj for key in selector.get_map().values()):
             _drain_ready(child.stderr, tail)
         done = subprocess.CompletedProcess(argv, child.returncode, b''.join(chunks), bytes(tail))
-        if child.returncode and not _stop_owned_group(child):
-            _unconfirmed(done)
+        if child.returncode:
+            _stop_and_mark(child, done)
         return done
     except BaseException as exc:
-        if not _stop_owned_group(child):
-            _unconfirmed(exc)
+        _stop_and_mark(child, exc)
         raise
     finally:
         selector.close()
@@ -459,8 +469,7 @@ def run(kind, value, *, owner_fd=None):
         diagnostic_fields = _diagnostic_fields(target, kind, exc)
         if exc.code == 'target_preparing':
             diagnostic_fields['severity'] = 'warning'
-        if getattr(exc, 'owned_group', None) == OWNED_GROUP_UNCONFIRMED:
-            diagnostic_fields['cleanup'] = OWNED_GROUP_UNCONFIRMED
+        diagnostic_fields.update(_cleanup_fields(exc))
         _event(target, kind, started, outcome='progress' if _progress(kind, exc) else 'failed',
                reason=exc.code,
                result={'detail': getattr(exc, 'detail', None),
@@ -472,7 +481,7 @@ def run(kind, value, *, owner_fd=None):
         raise
     except Exception as exc:
         _event(target, kind, started, outcome='failed', reason=type(exc).__name__,
-               extra=_diagnostic_fields(target, kind, exc))
+               extra={**_diagnostic_fields(target, kind, exc), **_cleanup_fields(exc)})
         raise
     _event(target, kind, started, outcome=result.get('state'), reason=result.get('reason'),
            result=result)

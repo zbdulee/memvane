@@ -66,6 +66,20 @@ class DispatchCase(FixtureCase):
             return answers.pop(0) if len(answers) > 1 else answers[0]
         return mock.patch.object(dispatch, '_run_child', side_effect=run)
 
+    def exited_with_a_refused_group(self):
+        """A real failed child whose group signals are all refused: (result, signals)."""
+        signals = []
+
+        def refused(pgid, sig):
+            signals.append(sig)
+            raise PermissionError(1, 'refused')
+        with mock.patch.object(dispatch, 'STOP_GRACE_SECONDS', .2), \
+                mock.patch.object(dispatch, 'STOP_CONFIRM_SECONDS', .2), \
+                mock.patch.object(dispatch.os, 'killpg', side_effect=refused):
+            result = dispatch._run_child([sys.executable, '-c', 'import sys;sys.stderr.write("boom");sys.exit(3)'],
+                                         str(self.project), 30)
+        return result, signals
+
     def failure(self, kind='laya-sync'):
         with self.assertRaises(DispatchFailure) as caught:
             dispatch.run(kind, self.project)
@@ -373,7 +387,7 @@ class OwnedChild(DispatchCase):
 
     def test_a_member_left_by_an_exited_leader_is_killed_after_a_refused_term(self):
         pid_file = self.home / 'member.pid'
-        prelude = ('import pathlib,subprocess,sys;m=subprocess.Popen([sys.executable,"-c","import time;time.sleep(120)"],'
+        prelude = ('import pathlib,subprocess,sys;m=subprocess.Popen([sys.executable,"-c","import signal;signal.pause()"],'
                    'stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);pathlib.Path(%r).write_text(str(m.pid));'
                    % str(pid_file))
         # macOS refuses the first signal; the group still holds the live member.
@@ -401,8 +415,15 @@ class OwnedChild(DispatchCase):
         self.assertEqual(signals.count(signal.SIGTERM), 1)
         self.assertEqual(error.owned_group, dispatch.OWNED_GROUP_UNCONFIRMED)
 
+    def test_a_failed_child_whose_group_stays_refused_keeps_its_result(self):
+        result, signals = self.exited_with_a_refused_group()
+        self.assertIsInstance(result, subprocess.CompletedProcess)
+        self.assertEqual((result.returncode, result.stderr), (3, b'boom'))
+        self.assertEqual(self.phases(signals), [signal.SIGTERM, signal.SIGKILL, 0])
+        self.assertEqual(result.owned_group, dispatch.OWNED_GROUP_UNCONFIRMED)
+
     def test_a_refused_group_of_a_running_leader_is_still_stopped(self):
-        child = subprocess.Popen([sys.executable, '-c', 'import time;time.sleep(120)'],
+        child = subprocess.Popen([sys.executable, '-c', 'import signal;signal.pause()'],
                                  start_new_session=True)
         self.addCleanup(lambda: child.poll() is None and child.kill())
         real = os.killpg
@@ -441,27 +462,38 @@ class OwnedChild(DispatchCase):
 
 
 class LoggedFailures(DispatchCase):
+    def logged_wake(self, **child):
+        """The raised error and the ``wake.sync`` event of one dispatch whose child is ``child``."""
+        events = []
+        with self.dispatch_target(), mock.patch.object(dispatch, '_run_child', **child), \
+                mock.patch('memvane.diagnostics.api.state_root_of', return_value=self.home), \
+                mock.patch('memvane.diagnostics.api.emit',
+                           side_effect=lambda name, **fields: events.append((name, fields))), \
+                self.assertRaises(Exception) as caught:
+            dispatch.run('laya-sync', self.project)
+        (fields,) = [fields for name, fields in events if name == 'wake.sync']
+        return caught.exception, fields
+
+    @staticmethod
+    def unconfirmed(error):
+        error.owned_group = dispatch.OWNED_GROUP_UNCONFIRMED
+        return error
+
     def test_an_unconfirmed_group_cleanup_is_logged_with_the_original_failure(self):
-        raised = ValueError('target_output_limit')
-        raised.owned_group = dispatch.OWNED_GROUP_UNCONFIRMED
-        exited = completed(b'', 1, b'boom')
-        exited.owned_group = dispatch.OWNED_GROUP_UNCONFIRMED
-        cases = ((raised, 'target_child_failed'), (subprocess.TimeoutExpired('x', 1), 'target_launch_failed'),
-                 (exited, 'target_child_failed'), (completed(b'', 1, b'boom'), 'target_child_failed'))
-        for answer, code in cases:
-            events = []
-            options = ({'side_effect': answer} if isinstance(answer, BaseException) else {'return_value': answer})
-            with self.subTest(answer=answer), self.dispatch_target(), \
-                    mock.patch.object(dispatch, '_run_child', **options), \
-                    mock.patch('memvane.diagnostics.api.state_root_of', return_value=self.home), \
-                    mock.patch('memvane.diagnostics.api.emit',
-                               side_effect=lambda name, **fields: events.append((name, fields))):
-                failure = self.failure()
-                self.assertEqual(failure.code, code)
-                (fields,) = [fields for name, fields in events if name == 'wake.sync']
-                expected = getattr(answer, 'owned_group', None)
+        result, _ = self.exited_with_a_refused_group()
+        cases = ((self.unconfirmed(ValueError('target_output_limit')), 'target_child_failed', True),
+                 (self.unconfirmed(subprocess.TimeoutExpired('x', 1)), 'target_launch_failed', True),
+                 (subprocess.TimeoutExpired('x', 1), 'target_launch_failed', False),
+                 (self.unconfirmed(RuntimeError('boom')), 'RuntimeError', True),
+                 (result, 'target_child_failed', True),
+                 (completed(b'', 1, b'boom'), 'target_child_failed', False))
+        for answer, code, cleanup in cases:
+            with self.subTest(answer=answer):
+                raised = isinstance(answer, BaseException)
+                error, fields = self.logged_wake(**({'side_effect': answer} if raised else {'return_value': answer}))
+                self.assertEqual(getattr(error, 'code', type(error).__name__), code)
                 self.assertEqual((fields['outcome'], fields['reason'], fields.get('cleanup')),
-                                 ('failed', code, expected))
+                                 ('failed', code, dispatch.OWNED_GROUP_UNCONFIRMED if cleanup else None))
 
     def test_a_stalled_preparing_streak_is_logged_once_as_a_failure(self):
         decision = {'state': 'candidate', 'projectRoot': str(self.project)}
