@@ -129,28 +129,52 @@ are excluded by shared tests. A request that finds no free lease exits 75 with
 
 ### Exit signals
 
-The guard prints exactly one result record per request: one JSON line marked
-`"guardResult":1`, preceded by a newline so it starts its own line after any
-partial child output. Children inherit the guard's stdout, so a descendant that
-outlives the run (`settled:false`) can still write after the record; callers
-take the last line that carries `guardResult`, not simply the last line.
+The guard prints exactly one result record per request (`--help` aside), after
+it has released its lease: one JSON line marked `"guardResult":1`, preceded by
+a newline so it starts its own line after any partial child output. Children
+inherit the guard's stdout, so a descendant can still write after the record,
+above all one that outlives the run (`settled:false`). Callers therefore take
+the last line that carries `guardResult`, not simply the last line.
+
+`guardResult` is reserved for the guard. The last-marker rule holds only for
+trusted commands that never print that marker themselves; a descendant that
+prints it can forge the line the rule picks. A caller that needs a stronger
+guarantee reads the run's record file (`record`, also named by the active
+record in the state root) instead of stdout.
 
 | Outcome | Exit | Result record |
 |---|---|---|
 | Refused before a run record exists (busy lease, hold or unreadable hold file, invalid arguments or request, unsettled previous job) | 75 | `{"status":"refused","completed":false,"reason":...}` |
 | Stopped by `--max-seconds` (`wall_time_budget`), including a probe the deadline cut short | 124 | `{"status":"stopped","completed":false,"reason":"wall_time_budget",...}` |
-| Stopped for any other reason (stop signal, resource or process limit, monitor or slot-broker fault, lost root identity, failed record write, guard error) | 75 | `{"status":"stopped","completed":false,"reason":...}` |
-| Child finished | child's code | `{"status":"passed","exitCode":0,...}` or `{"status":"failed","exitCode":...}` |
+| Stopped for any other reason (stop signal, resource or process limit, monitor or slot-broker fault, lost root identity, guard error) | 75 | `{"status":"stopped","completed":false,"reason":...}` |
+| Child finished but its records were not saved | 75 | `{"status":"stopped","reason":"record_write_failed","childExitCode":...,"recordSaved":false,...}` |
+| Child finished and its records were saved | child's code | `{"status":"passed","exitCode":0,...}` or `{"status":"failed","exitCode":...}` |
 | Sampler (`--sample-only`) reached its deadline | 0 | `{"kind":"sampler","status":"passed","samples":N,...}` |
 | Sampler reached its deadline before one sample | 124 | `{"kind":"sampler","status":"stopped","reason":"wall_time_budget","samples":0,...}` |
+| Sampler failed after its first checkpoint (lost monitor, final checkpoint not saved) | 75 | `{"kind":"sampler","status":"stopped","reason":...,"samples":N,"recordSaved":...}` |
 
-A run record also carries `settled`, `elapsedSeconds`, `maxSeconds`, `launched`
-(whether a child started), `recordSaved` and `record`, the run's own
-`checkpoint.json`. A stop keeps the reason it decided even when cleanup then
-fails: `settled` is false and `cleanupError` names the failure. A failed final
-write does not end the run a second time: the one record says
-`recordSaved:false` with `recordError`, and the saved records on disk are the
-last ones that were written. Exit 75 means a later attempt can behave
+A probe timeout is the time limit when the deadline bounded the probe's own
+3-second timeout (a tie counts as the deadline) or had passed when the timeout
+came back; otherwise, and always outside a run's deadline, it is a lost monitor.
+
+Every record after a run has begun carries `record` (the run's own
+`checkpoint.json`) and `recordSaved`. A job run's record also carries `settled`,
+`elapsedSeconds`, `maxSeconds` and `launched` (whether a child started); a
+sampler's carries `samples`. A run that has begun never ends as `refused`.
+
+The run's checkpoint is written before the active record, and the active
+record is settled only after the checkpoint is saved. A failed write is reported
+once in the one result (`recordSaved:false`, `recordError`) and leaves the
+active record at its last unsettled state, so the next request is refused with
+`previous_job_unsettled_review_checkpoint` until the run is reviewed. A failed
+write after the child finished makes the run a guard failure,
+`record_write_failed` with the child's `childExitCode`; a write failure while
+the child runs stops it with the same reason. A stop decided before the write
+(time limit, stop signal and so on) keeps its reason and exit code. A stop
+also keeps its reason when cleanup fails: `settled` is false, and
+`cleanupError` names the error only when cleanup raised one. A cleanup that
+could not confirm the tree is gone (an unreadable listing) leaves `settled:false`
+alone. A failed lease release adds `releaseError` to the same result. Exit 75 means a later attempt can behave
 differently, and only `refused` with `development_job_busy` is a plain wait and
 retry; exit 124 means the same command under the same limit stops the same way,
 so split the work or raise the limit instead of retrying. A child may itself
@@ -184,7 +208,8 @@ limit is not used as a substitute for the sum of parent and descendants.
 
 Sampling defaults to once every five seconds (allowed range 2–10 seconds), with
 a finite 900-second job budget (maximum 1800). Sleep and each OS probe are bounded
-by the remaining wall-time budget; cleanup has a separate ten-second probe budget.
+by the remaining wall-time budget; cleanup has its own 30-second budget for its
+probes and waits.
 Invalid or unreadable OS/process observations refuse
 admission or stop the owned task. Sandbox EPERM is not treated as a dead process
 or permission to weaken the guard. Linux uses MemAvailable and memory PSI;

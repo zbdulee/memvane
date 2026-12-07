@@ -467,9 +467,9 @@ class GuardChecks(unittest.TestCase):
 
     class _Child:
         """A fake child that writes a partial line to the shared stdout when launched."""
-        def __init__(self,code=None):self.pid=500;self.launched=False;self.code=code
+        def __init__(self,code=None):self.pid=500;self.launched=False;self.code=code;self.launches=0
         def launch(self):
-            self.launched=True;sys.stdout.write('partial child output');return self
+            self.launched=True;self.launches+=1;sys.stdout.write('partial child output');return self
         def poll(self):return self.code
 
     def assert_last_line_is_the_result(self,raw,results):
@@ -556,25 +556,22 @@ class GuardChecks(unittest.TestCase):
             results=[guard.json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
             self.assertEqual([(r['status'],r['reason'],r['launched']) for r in results],[('stopped',reason,False)])
 
-    def test_a_probe_timeout_outside_a_deadline_is_a_lost_monitor(self):
-        seen=[]
-        def expire(argv,**kwargs):
-            seen.append(kwargs['timeout']);raise guard.subprocess.TimeoutExpired(argv,kwargs['timeout'])
-        # No deadline (admission, cleanup outside a run) or a deadline at least
-        # 3 s away: the probe ended on its own 3 s timeout, not the time budget.
-        for deadline in (None,60.0,3.0):
+    def test_a_probe_timeout_is_the_time_limit_only_when_the_deadline_ended_it(self):
+        # (deadline, clock before the probe, clock when the timeout comes back, timeout, reason)
+        cases=[(None,None,None,3,'monitor_unavailable'),           # no deadline: a lost monitor
+               (3.5,0.0,3.0,3,'monitor_unavailable'),              # the deadline is still ahead
+               (3.0,0.0,3.0,3,'wall_time_budget'),                 # a tie counts as the deadline
+               (3.2,0.0,3.3,3,'wall_time_budget')]                 # the deadline passed before it returned
+        for deadline,before,after,timeout,reason in cases:
+            seen=[];clock=iter([before,after])
+            def expire(argv,**kwargs):
+                seen.append(kwargs['timeout']);raise guard.subprocess.TimeoutExpired(argv,kwargs['timeout'])
             with patch.object(guard,'PROBE_DEADLINE',deadline), \
-                 patch.object(guard.time,'monotonic',return_value=0.0), \
+                 patch.object(guard.time,'monotonic',side_effect=lambda:next(clock)), \
                  patch.object(guard.subprocess,'run',side_effect=expire):
-                with self.assertRaisesRegex(guard.GuardError,'^monitor_unavailable$'):
+                with self.assertRaisesRegex(guard.GuardError,f'^{reason}$'):
                     guard.read_command(['/bin/ps'])
-        self.assertEqual(seen,[3,3,3])
-        with patch.object(guard,'PROBE_DEADLINE',2.5), \
-             patch.object(guard.time,'monotonic',return_value=0.0), \
-             patch.object(guard.subprocess,'run',side_effect=expire):
-            with self.assertRaisesRegex(guard.GuardError,'^wall_time_budget$'):
-                guard.read_command(['/bin/ps'])
-        self.assertEqual(seen[-1],2.5)
+            self.assertEqual(seen,[timeout],(deadline,after))
 
     def test_sampler_ends_at_the_deadline_and_stops_124_without_a_sample(self):
         import contextlib,io
@@ -600,31 +597,133 @@ class GuardChecks(unittest.TestCase):
             self.assertEqual((results[0]['status'],results[0]['completed'],results[0]['samples']),expected)
             self.assertEqual((saved['status'],saved['samples']),(expected[0],samples))
 
-    def test_failed_record_writes_end_with_one_result_line(self):
-        real_put=guard.put
-        for failing,code_expected in (('passed',0),('running',75)):
-            # Preflight, the running child, then its tree is gone: the root identity was seen.
-            child=self._Child(code=0);listings=iter([[],[proc(500,1,500)]])
-            def put(path,value,failing=failing):
-                # Writes fail from the record that reaches ``failing`` on (ENOSPC).
-                if value.get('status')==failing or value.get('status')=='stopped' and failing=='running':
-                    raise OSError(28,'No space left on device')
-                return real_put(path,value)
-            with tempfile.TemporaryDirectory() as folder:
-                code,saved,results,raw=self._guarded(folder,lambda:next(listings,[]),child,lambda:0,
-                                                     patches=[(guard,'put',put)],
-                                                     argv=['--kind','hash','--','git','status'])
-            self.assertEqual(code,code_expected,failing)
+    def _two_requests(self,failing_write,timed_out=False):
+        """A first request whose record writes fail as ``failing_write`` says, then
+        a second request on the same state root with working writes."""
+        real_put=guard.put;child=self._Child(code=0)
+        # Preflight, the running child, then its tree is gone: the root identity was seen.
+        listings=iter([[],[proc(500,1,500)]])
+        def put(path,value):
+            if failing_write(Path(path).name,value):raise OSError(28,'No space left on device')
+            return real_put(path,value)
+        argv=['--kind','hash','--','git','status']
+        with tempfile.TemporaryDirectory() as folder:
+            # A timed-out run reads 0 until the child launches, then past main's 900 s default.
+            clock=(lambda:901 if child.launched else 0) if timed_out else (lambda:0)
+            first=self._guarded(folder,lambda:next(listings,[]),child,clock,
+                                patches=[(guard,'put',put)],argv=argv)
+            checkpoint=guard.json.loads(Path(first[2][-1]['record']).read_text())
+            second=self._guarded(folder,lambda:[],child,lambda:0,argv=argv)
+        return child,first,checkpoint,second
+
+    def test_a_finished_child_whose_records_fail_is_a_guard_failure(self):
+        for target in ('checkpoint.json','active.json'):
+            child,(code,saved,results,raw),checkpoint,(code2,_saved2,results2,_raw2)=self._two_requests(
+                lambda name,value,target=target:name==target and value.get('status')=='passed')
+            self.assertEqual(code,75,target)
             line=self.assert_last_line_is_the_result(raw,results)
-            self.assertNotIn('refused',raw,failing)
-            self.assertEqual((line['launched'],line['recordSaved'],line['recordError']),
-                             (True,False,['checkpoint:OSError','active:OSError']),failing)
-            if failing=='passed':
-                self.assertEqual((line['status'],line['completed'],line['exitCode']),('passed',True,0))
-            else:
-                self.assertEqual((line['status'],line['completed'],line['reason']),('stopped',False,'OSError'))
-            # The last record that reached disk is the one before the failing write.
-            self.assertEqual(saved['status'],'running' if failing=='passed' else 'preflight')
+            self.assertNotIn('refused',raw,target)
+            self.assertEqual((line['status'],line['completed'],line['reason'],line['childExitCode'],line['launched'],
+                              line['recordSaved'],line['recordError']),
+                             ('stopped',False,'record_write_failed',0,True,False,[target.split('.')[0]+':OSError']),target)
+            self.assertNotIn('exitCode',line)
+            # The active record is settled only after the checkpoint is saved: it
+            # stays at the running record, so the next request is refused.
+            self.assertEqual((saved['status'],saved['settled']),('running',False),target)
+            self.assertEqual(checkpoint['status'],'running' if target=='checkpoint.json' else 'passed',target)
+            self.assertEqual((code2,[(r['status'],r['reason']) for r in results2]),
+                             (75,[('refused','previous_job_unsettled_review_checkpoint')]),target)
+            self.assertEqual(child.launches,1,target)
+
+    def test_record_failures_keep_a_decided_stop_and_stop_a_running_child(self):
+        # A time-limit stop whose final writes fail keeps its reason and code.
+        child,(code,saved,results,raw),_checkpoint,(code2,_s,results2,_r)=self._two_requests(
+            lambda name,value:value.get('status')=='stopped',timed_out=True)
+        self.assertEqual(code,124)
+        line=self.assert_last_line_is_the_result(raw,results)
+        self.assertEqual((line['status'],line['reason'],line['recordSaved'],line['launched']),
+                         ('stopped','wall_time_budget',False,True))
+        self.assertEqual((saved['status'],saved['settled']),('running',False))
+        self.assertEqual((code2,results2[-1]['reason']),(75,'previous_job_unsettled_review_checkpoint'))
+        # A failed write while the child runs stops it as record_write_failed.
+        child,(code,saved,results,raw),_checkpoint,_second=self._two_requests(
+            lambda name,value:value.get('status') in ('running','stopped'))
+        self.assertEqual(code,75)
+        line=self.assert_last_line_is_the_result(raw,results)
+        self.assertEqual((line['status'],line['reason'],line['launched'],line['recordSaved']),
+                         ('stopped','record_write_failed',True,False))
+        self.assertEqual((saved['status'],saved['settled']),('preflight',False))
+        self.assertEqual(child.launches,1)
+
+    def test_a_failed_lease_release_joins_the_one_result(self):
+        real_release=guard.Lease._release;calls=[]
+        def release(lease,fd):
+            real_release(lease,fd);calls.append(fd)
+            if len(calls)==1:raise OSError(5,'Input/output error')
+        child=self._Child(code=0);listings=iter([[],[proc(500,1,500)]])
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.object(guard.Lease,'_release',autospec=True,side_effect=release):
+            code,saved,results,raw=self._guarded(folder,lambda:next(listings,[]),child,lambda:0,
+                                                 argv=['--kind','hash','--','git','status'])
+        self.assertEqual(code,0)
+        line=self.assert_last_line_is_the_result(raw,results)
+        self.assertEqual((line['status'],line['releaseError']),('passed',['lease:OSError']))
+        self.assertEqual((saved['status'],saved['settled']),('passed',True))
+
+    def test_the_last_marker_rule_and_its_limit(self):
+        """Callers take the last ``guardResult`` line; it holds for trusted commands only."""
+        def last_marked(raw):
+            return [guard.json.loads(line) for line in raw.splitlines() if '"guardResult"' in line][-1]
+        child=self._Child(code=0);listings=iter([[],[proc(500,1,500)]])
+        with tempfile.TemporaryDirectory() as folder:
+            code,saved,results,raw=self._guarded(folder,lambda:next(listings,[]),child,lambda:0)
+            record=guard.json.loads(Path(results[0]['record']).read_text())
+        self.assertEqual(code,0)
+        # A descendant's ordinary log after the result: the rule still finds the guard's record.
+        late=raw+'late descendant log\n'
+        self.assertEqual(late.splitlines()[-1],'late descendant log')
+        self.assertEqual(last_marked(late),results[0])
+        # A descendant that prints the reserved marker after it is outside the
+        # contract: the rule picks the forgery, and only the run's record file
+        # still holds the guard's own result.
+        forged=late+guard.json.dumps({'guardResult':1,'status':'failed','exitCode':1})+'\n'
+        self.assertEqual(last_marked(forged)['status'],'failed')
+        self.assertEqual((record['status'],record['exitCode'],saved['record']),('passed',0,results[0]['record']))
+
+    def test_a_started_sampler_stops_with_its_record_and_restores_the_deadline(self):
+        import contextlib,io
+        argv=['development_guard.py','--sample-only','--max-seconds','3','--sample-seconds','2']
+        real_checkpoint=guard.checkpoint
+        cases=[('probe',1,'monitor_unavailable',True),('write',1,'record_write_failed',False)]
+        for case,samples,reason,record_saved in cases:
+            calls=[]
+            def sample(case=case):
+                # One good sample, then the monitor is lost (or the deadline ends a normal run).
+                if calls:raise guard.GuardError('monitor_unavailable' if case=='probe' else 'wall_time_budget')
+                calls.append(1);return self.SAMPLE
+            def write(root,value,case=case):
+                if case=='write' and 'samples' in value:raise OSError(28,'No space left on device')
+                return real_checkpoint(root,value)
+            with tempfile.TemporaryDirectory() as folder:
+                out=io.StringIO()
+                with patch.object(sys,'argv',argv),patch.object(guard,'state_root',return_value=Path(folder)), \
+                     patch.object(guard,'system_sample',side_effect=sample), \
+                     patch.object(guard,'checkpoint',side_effect=write), \
+                     patch.object(guard,'processes',return_value=[proc(os.getpid(),1,1)]), \
+                     patch.object(guard.time,'sleep'),contextlib.redirect_stdout(out):
+                    code=guard.main()
+                    deadline=guard.PROBE_DEADLINE
+                raw=out.getvalue()
+                results=[guard.json.loads(line) for line in raw.splitlines() if '"guardResult"' in line]
+                saved=guard.json.loads(Path(results[0]['record']).read_text())
+            self.assertEqual(code,75,case)
+            self.assertIsNone(deadline,case)
+            self.assertNotIn('refused',raw,case)
+            self.assertEqual(len(results),1,case)
+            self.assertEqual((results[0]['status'],results[0]['reason'],results[0]['samples'],results[0]['recordSaved']),
+                             ('stopped',reason,samples,record_saved),case)
+            # The on-disk record is the final one, or the first one when the final write failed.
+            self.assertEqual(saved.get('status'),'stopped' if record_saved else None,case)
 
     def test_busy_held_and_invalid_requests_are_refused_with_75(self):
         import contextlib,io

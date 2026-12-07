@@ -133,5 +133,7 @@ jobs:
           npm --prefix ui ci --ignore-scripts
       - name: Lint Python and UI
         run: npm run lint
+      - name: Development guard unit tests
+        run: npm run test:guard-unit
       - name: Check complexity and duplication
         run: npm run quality
