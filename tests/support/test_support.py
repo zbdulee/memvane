@@ -362,6 +362,53 @@ class SeedSnapshots(FixtureCase):
         self.assertNotEqual(seen[2][1], seen[0][1])
         self.assertFalse(seen[2][2])
 
+    def test_poisoned_by_a_test_skips_restore_and_blocks_next_attach(self):
+        from tests.support.seed_case import SeedHome, SeedTamperedError
+        executed = []
+        observed = {}
+
+        class PoisonProbe(FixtureCase):
+            @classmethod
+            def setUpClass(cls):
+                super().setUpClass()
+                cls._seed = SeedHome.create(
+                    cls, lambda b: (b.home / 'marker.txt').write_text('seed', encoding='utf-8'),
+                    allow_in_place_reset=True)
+
+            def setUp(inner):
+                if inner._testMethodName == 'test_second':
+                    observed['marker'] = (inner._seed.home / 'marker.txt').read_text(encoding='utf-8')
+                inner._seed.attach(inner)
+
+            def test_first(inner):
+                executed.append('first')
+                (inner.home / 'marker.txt').write_text('left by a live child', encoding='utf-8')
+                inner._seed.snapshot.poison('hook_group', '4242', 'still present after SIGKILL')
+                inner.fail('group not settled')
+
+            def test_second(inner):
+                executed.append('second')
+
+        suite = unittest.TestSuite([PoisonProbe('test_first'), PoisonProbe('test_second')])
+        result = unittest.TestResult()
+        suite.run(result)
+
+        snap = PoisonProbe._seed.snapshot
+        self.assertEqual(executed, ['first'])
+        # The restore was refused: the HOME keeps what the test left.
+        self.assertEqual(observed, {'marker': 'left by a live child'})
+        self.assertEqual((snap.poisoned_stage, snap.poisoned_path), ('hook_group', '4242'))
+        self.assertEqual([case._testMethodName for case, _ in result.failures],
+                         ['test_first', 'test_first', 'test_second'])
+        self.assertIn('group not settled', result.failures[0][1])
+        for _, trace in result.failures[1:]:
+            self.assertIn('SeedTamperedError', trace)
+            self.assertIn('hook_group (4242): still present after SIGKILL', trace)
+        self.assertEqual(result.errors, [])
+        snap.poison('later', '.', 'ignored')
+        with self.assertRaisesRegex(SeedTamperedError, r'hook_group \(4242\)'):
+            snap.check_ready()
+
     def test_partial_restore_oserror_poisons_seed_and_blocks_next_attach(self):
         from unittest import mock
         from tests.support import seed_case

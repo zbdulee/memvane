@@ -4,6 +4,10 @@ Every check runs on a project onboarded through the 1.0 install use cases
 (``tests.support.install_builder``) with the fixture provider. Learning reads
 the selected route and the sealed view head only; nothing here patches the
 route or the store.
+
+The onboarded install is built once per class (``tests.support.seed_case.SeedHome``)
+and restored, inode-checked, after every test. The one test that commits and
+republishes the project (it changes git history) runs in a fresh HOME.
 """
 from __future__ import annotations
 
@@ -19,9 +23,11 @@ from unittest.mock import patch
 from memvane.learning.context_learning import corpus, learning, shared
 from memvane.learning.context_learning.contracts import digest
 from memvane.learning.context_learning.runtime_setup import learning_state_base
+from memvane.learning.tests.support.seed import forget_path_keyed_caches
 from tests.support.case import FixtureCase
 from tests.support.install_builder import build_install
 from tests.support.project import make_project
+from tests.support.seed_case import SeedHome, fresh_home, uses_fresh_home
 
 PROMPT = 'Which card keeps the bridge marker?'
 TOPICS = ('bridge', 'harbor', 'lantern')
@@ -39,24 +45,59 @@ def edit_payload(text=EDIT, paths=('notes.md',), request_id='edit-request-1', **
             '_memvane_request_id': request_id, '_memvane_edit_paths': list(paths), **extra}
 
 
+def _card(fixture, note, topic, extra=''):
+    return fixture.write_card(
+        f'concepts/{topic}.md', title=topic.title() + ' card', sources=[note],
+        body=f'The {topic} card keeps marker zq{topic}x.{extra}\n')
+
+
+def _onboarded(case):
+    """The onboarded project of ``case.home``: (fixture, note, settled install)."""
+    fixture = make_project(case.home, name='learning')
+    note = fixture.write_note('notes.md', 'Field notes about the bridge and the harbor.\n')
+    for topic in TOPICS:
+        _card(fixture, note, topic)
+    fixture.commit('fixture')
+    install = build_install(case, fixture)
+    install.settle()
+    return fixture, note, install
+
+
 class SelectedRoute(FixtureCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+
+        def build(builder):
+            fixture, note, install = _onboarded(builder)
+            return {'fixture': fixture, 'note': note, 'install': install,
+                    'decision': dict(install.decision),
+                    'plan_result': dict(install.plan_result) if install.plan_result is not None else None}
+        cls._seed = SeedHome.create(cls, build, allow_in_place_reset=True)
+
     def setUp(self):
-        super().setUp()
-        self.fixture = make_project(self.home, name='learning')
+        if uses_fresh_home(self):
+            super().setUp()
+            self.fixture, self.note, self.install = _onboarded(self)
+        else:
+            seed = self._seed
+            seed.attach(self)
+            forget_path_keyed_caches(self)
+            from tests.support.fake_provider import FixtureProvider
+            self.fixture_provider = FixtureProvider(2).install(self)
+            self.fixture, self.note, self.install = (seed.state['fixture'], seed.state['note'],
+                                                     seed.state['install'])
+            self.install.case = self
+            self.install.provider = self.fixture_provider
+            self.install.decision = dict(seed.state['decision'])
+            self.install.plan_result = (dict(seed.state['plan_result'])
+                                        if seed.state['plan_result'] is not None else None)
         self.project = self.fixture.root.resolve()
-        self.note = self.fixture.write_note('notes.md', 'Field notes about the bridge and the harbor.\n')
-        for topic in TOPICS:
-            self.write_card(topic)
-        self.fixture.commit('fixture')
-        self.install = build_install(self, self.fixture)
-        self.install.settle()
         from memvane.settings import api as settings
         self.settings = settings.find_project_config(str(self.project))['config']
 
     def write_card(self, topic, extra=''):
-        return self.fixture.write_card(
-            f'concepts/{topic}.md', title=topic.title() + ' card', sources=[self.note],
-            body=f'The {topic} card keeps marker zq{topic}x.{extra}\n')
+        return _card(self.fixture, self.note, topic, extra)
 
     def republish(self, message):
         self.fixture.commit(message)
@@ -83,6 +124,7 @@ class SelectedRoute(FixtureCase):
                          'score': 1 / (index + 1)})
         return rows
 
+    @fresh_home  # It commits and republishes: new git history and a new generation.
     def test_corpus_fingerprint_reads_the_selected_head_only(self):
         self.assertTrue(learning.ready(self.project))
         first, again = self.snapshot(), self.snapshot()
