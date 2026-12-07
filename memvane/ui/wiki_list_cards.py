@@ -1,10 +1,13 @@
 """Card rows and the generated-card summary of one Wiki list request (``wiki_adapters.wiki_list``).
 
 Card-derived values come from ``wiki_card_digest`` (reread only when a card's
-change identifier moved). Every card's head is checked; a card is read and
-parsed whole only when the list matches it: before the limit fills, and after
-that only when its head says generated (as the uncached list did). Source
-freshness, skip settings and verify outcomes are computed per request.
+change identifier moved). A card is read and parsed whole only when the list
+matches it: before the limit fills, and after that only when its head says
+generated (as the uncached list did). The plan and the match each take a
+card's digest when they reach it, so a card replaced after the plan is judged
+by its current head. Nothing of a card outlives its turn but the bounded
+cache entries. Source freshness, skip settings and verify outcomes are
+computed per request.
 
 Verify outcomes: when the card filter alone decides the limit (``all``,
 ``verified``, ``generated``, ``over_budget``, ``hidden`` without search text),
@@ -34,9 +37,9 @@ def _card_digest(raw, info):
     data = raw[:wa.CARD_LIMIT]
     parsed = wa._parse_card(data)
     status = parsed['scalars'].get('status')
-    digest = {'quick': head_is_generated(raw), 'status': status}
     if status not in wa.CARD_STATUSES:
-        return digest
+        return {'quick': head_is_generated(raw), 'status': None}
+    digest = {'quick': head_is_generated(raw), 'status': status}
     revisions = wa._revisions(parsed['block'])
     tokens = wa.estimate_tokens(parsed['body'])
     digest.update({
@@ -98,14 +101,13 @@ def _full(digests, path, *, text=False):
     return digests.full(path, _card_digest, limit=wa.CARD_LIMIT, text=text)
 
 
-def _planned_cards(heads, digests, status, skip, limit):
+def _planned_cards(entries, digests, status, skip, limit):
     """The rels whose outcome the list matches: cards until the limit fills, then generated-head cards."""
     rels, kept = [], 0
-    for rel, path, head in heads:
-        if head is None:
-            continue
+    for rel, path in entries:
         if kept > limit:
-            if head['quick']:
+            head = digests.head(path)
+            if head is not None and head['quick']:
                 rels.append(rel)
             continue
         digest = _full(digests, path)
@@ -115,21 +117,22 @@ def _planned_cards(heads, digests, status, skip, limit):
     return rels
 
 
-def _load_outcomes(ctx, heads, digests, status, needle, limit):
+def _load_outcomes(ctx, entries, digests, status, needle, limit):
     if needle or status in LEDGER_DECIDED:
         ctx['outcomes'].ensure_all()
     else:
-        ctx['outcomes'].ensure(_planned_cards(heads, digests, status, ctx['skip'], limit))
+        ctx['outcomes'].ensure(_planned_cards(entries, digests, status, ctx['skip'], limit))
 
 
 def collect(entries, root, ctx, status, needle, limit, truncated):
     digests = CardDigests(root)
-    heads = [(rel, path, digests.head(path)) for rel, path in entries]
-    _load_outcomes(ctx, heads, digests, status, needle, limit)
+    _load_outcomes(ctx, entries, digests, status, needle, limit)
     cards, summary, full = [], _empty_generated_summary(), False
-    for rel, path, head in heads:
-        if head is None or (full and not head['quick']):
-            continue
+    for rel, path in entries:
+        if full:
+            head = digests.head(path)
+            if head is None or not head['quick']:
+                continue
         digest = _full(digests, path, text=bool(needle) and not full)
         if not _listed(digest):
             continue

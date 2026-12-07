@@ -1,4 +1,4 @@
-"""Wiki list reads over a large card set: card digests, verify rows and the released reader.
+"""Wiki list reads of verify rows: targeted and whole-index reads and the released reader.
 
 Same install fixture as ``test_wiki_api`` (its ``setUp``); cards come from the
 project fixture's card writer and ledger rows from the released writers.
@@ -19,7 +19,9 @@ from memvane.ui.tests.tagged_bundles import old_bundle
 from tests.support.case import scaled
 
 
-class WikiListReadTests(base.WikiFixtureCase):
+class WikiListReadCase(base.WikiFixtureCase):
+    """Helpers of the Wiki list read tests (this module and ``test_wiki_card_digests``)."""
+
     def _bulk_cards(self, count=40):
         """``count`` more cards (every fourth generated); returns the rel of each generated one."""
         generated = []
@@ -45,84 +47,15 @@ class WikiListReadTests(base.WikiFixtureCase):
         self.addCleanup(wiki_card_digest.clear)
         return mock.patch.object(wiki_card_digest, 'RACY_SECONDS', racy)
 
-    def test_list_rereads_only_cards_whose_change_identifier_moved(self):
-        from memvane.ui import wiki_card_digest
-        generated = self._bulk_cards()
-        rels = [rel for rel, _ in wiki_adapters._scan_cards(self.project.root)[0]]
-        head, whole = wiki_card_digest.HEAD_BYTES, wiki_adapters.CARD_LIMIT + 1
-        # limit 5: the first six listed cards are read whole, after them only generated-head cards.
-        matched = [f'bulk/c{index:02d}.md' for index in range(6)]
-        matched += [rel for rel in generated if rel not in matched] + ['concepts/beta.md', 'concepts/long.md']
-        expected = sorted([(rel, head) for rel in rels] + [(rel, whole) for rel in matched])
-        # A card changed inside the racy window is never kept: every list reads it again.
-        with self._cache(float('inf')):
-            first, read = self._list_reads(limit=5)
-            self.assertEqual(sorted(read), expected)
-            self.assertEqual(sorted(self._list_reads(limit=5)[1]), expected)
-        with self._cache(-1.0):
-            cold, read = self._list_reads(limit=5)
-            self.assertEqual((sorted(read), cold), (expected, first))
-            warm, read = self._list_reads(limit=5)
-            self.assertEqual((read, warm), ([], first))
-            self.assertTrue(all('text' not in digest for _, _, digest in wiki_card_digest.cached_entries()))
-            found, read = self._list_reads(limit=5, q='bulk 3')
-            self.assertEqual(found['cards'][0]['rel'], 'bulk/c03.md')
-            self.assertEqual({size for _, size in read}, {whole})
-            self.project.write_card('bulk/c01.md', title='C1', body='Edited.\n', status='generated')
-            (self.project.wiki / 'bulk' / 'c04.md').unlink()
-            after, read = self._list_reads(limit=5)
-            self.assertEqual(sorted(read), [('bulk/c01.md', head), ('bulk/c01.md', whole)])
-            self.assertNotIn('bulk/c04.md', self.rels(after))
-            self.assertEqual(after['generatedSummary']['total'], first['generatedSummary']['total'])
-            wiki_card_digest.clear()
-            fresh, read = self._list_reads(limit=5)
-            self.assertEqual((fresh, len(read)), (after, len(expected) - 1))
-
-    def test_a_cold_list_holds_one_card_text_at_a_time_and_caches_within_its_byte_budget(self):
+    def _peak(self, **kwargs):
+        """``(view, [(rel, bytes asked)], traced peak bytes)`` of one list."""
         import tracemalloc
-        from memvane.ui import wiki_card_digest
-        size, count = 200 * 1024, 40
-        for index in range(count):
-            self.project.write_card(f'big/b{index:02d}.md', title=f'B{index}', body='x' * size + '\n')
-        with self._cache(-1.0):
-            tracemalloc.start()
-            try:
-                view, read = self._list_reads(limit=1)
-                peak = tracemalloc.get_traced_memory()[1]
-            finally:
-                tracemalloc.stop()
-            whole = [rel for rel, asked in read if asked > wiki_card_digest.HEAD_BYTES]
-            # Two cards fill limit 1; the generated-head cards behind them are the small fixture cards.
-            self.assertEqual(whole, ['big/b00.md', 'big/b01.md', 'concepts/beta.md', 'concepts/long.md'])
-            self.assertEqual(len(read) - len(whole), len(wiki_adapters._scan_cards(self.project.root)[0]))
-            self.assertLess(peak, 12 * size, peak)
-            self.assertEqual(self.rels(view), ['big/b00.md'])
-            self.assertTrue(all('text' not in digest for _, _, digest in wiki_card_digest.cached_entries()))
-            self.assertLessEqual(wiki_card_digest.cached_bytes(), wiki_card_digest.MAX_CACHE_BYTES)
-            budget = 4 * 1024
-            with mock.patch.object(wiki_card_digest, 'MAX_CACHE_BYTES', budget):
-                wiki_card_digest.clear()
-                self.list(limit=1)
-                self.assertTrue(0 < wiki_card_digest.cached_bytes() <= budget)
-                self.assertLess(len(wiki_card_digest.cached_entries()), count)
-
-    def test_a_card_read_through_a_swapped_name_is_not_cached_under_the_old_identifier(self):
-        from memvane.ui import read_adapters
-        self.project.write_card('concepts/other.md', title='Other', body='Elsewhere.\n')
-        other = str(self.project.wiki / 'concepts' / 'other.md')
-        real_open = read_adapters._open_nofollow
-
-        def swapped(path, flags=os.O_RDONLY):
-            # The directory above alpha is swapped for the read only: the descriptor is another file.
-            return real_open(other if str(path).endswith('/concepts/alpha.md') else path, flags)
-        with self._cache(-1.0):
-            with mock.patch.object(read_adapters, '_open_nofollow', swapped):
-                fooled = self.list(limit=1)['cards'][0]
-            self.assertEqual((fooled['rel'], fooled['title']), ('concepts/alpha.md', 'Other'))
-            view, read = self._list_reads(limit=1)
-            self.assertIn(('concepts/alpha.md', wiki_adapters.CARD_LIMIT + 1), read)
-            self.assertEqual(view['cards'][0]['title'], 'Alpha')
-            self.assertEqual(self._list_reads(limit=1)[1], [])
+        tracemalloc.start()
+        try:
+            view, read = self._list_reads(**kwargs)
+            return view, read, tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
 
     def _outcome_reads(self, **kwargs):
         with mock.patch.object(wiki_adapters, 'verify_outcome_index',
@@ -130,6 +63,19 @@ class WikiListReadTests(base.WikiFixtureCase):
             view = self.list(**kwargs)
         return view, [call.args[1] for call in spy.call_args_list]
 
+    def _released(self, tag, mode, *args):
+        bundle = old_bundle(tag)
+        script = Path(__file__).resolve().parents[1] / 'tagged_wiki_fixture.py'
+        child = subprocess.run([sys.executable, '-B', str(script), mode, *map(str, args)],
+                               env=dict(os.environ, PYTHONPATH=str(bundle)), cwd=bundle,
+                               capture_output=True, text=True, timeout=scaled(120))
+        self.assertEqual(child.returncode, 0, child.stderr)
+        out = json.loads(child.stdout.strip().splitlines()[-1])
+        self.assertTrue(Path(out['source']).is_relative_to(bundle))
+        return out
+
+
+class WikiListReadTests(WikiListReadCase):
     def test_list_reads_verify_rows_of_listed_and_generated_cards_only(self):
         generated = self._bulk_cards()
         view, reads = self._outcome_reads(limit=5)
@@ -154,17 +100,6 @@ class WikiListReadTests(base.WikiFixtureCase):
         self.assertEqual((outcomes.index['jobs'], outcomes.index['reloadMarked']),
                          ({'.memvane/wiki/a.md': [1]}, True))
         self.assertEqual((outcomes.reads, outcomes.covers('b.md')), (2, True))
-
-    def _released(self, tag, mode, *args):
-        bundle = old_bundle(tag)
-        script = Path(__file__).resolve().parents[1] / 'tagged_wiki_fixture.py'
-        child = subprocess.run([sys.executable, '-B', str(script), mode, *map(str, args)],
-                               env=dict(os.environ, PYTHONPATH=str(bundle)), cwd=bundle,
-                               capture_output=True, text=True, timeout=scaled(120))
-        self.assertEqual(child.returncode, 0, child.stderr)
-        out = json.loads(child.stdout.strip().splitlines()[-1])
-        self.assertTrue(Path(out['source']).is_relative_to(bundle))
-        return out
 
     def test_list_matches_the_released_reader_over_released_writer_rows(self):
         from memvane.ui import wiki_card_digest
@@ -217,3 +152,33 @@ class WikiListReadTests(base.WikiFixtureCase):
         with mock.patch.object(wiki_list_cards, '_planned_cards', short_plan):
             view, reads = self._outcome_reads(status='all', limit=200)
         self.assertEqual((json.loads(json.dumps(view)), len(reads), reads[1]), (released[0], 2, None))
+
+    def test_without_sqlite_json_functions_the_list_and_the_card_read_the_whole_index(self):
+        import sqlite3
+        from memvane.ui.tests.tagged_wiki_fixture import _publish
+        from memvane.wiki.pipeline import api as pipeline
+        root = self.project.root.resolve()
+        for name in ('json-a', 'json-b'):
+            _publish(root, {'collection': self.project.raw_name}, name)
+        real_connect = sqlite3.connect
+
+        def without_json(*args, **kwargs):
+            # SQLite built without JSON1: any json_* function or json_each table fails to prepare.
+            conn = real_connect(*args, **kwargs)
+            conn.set_authorizer(lambda action, arg1, arg2, *_: sqlite3.SQLITE_DENY if (
+                (action == 31 and str(arg2).startswith('json')) or (action == 20 and str(arg1).startswith('json'))
+            ) else sqlite3.SQLITE_OK)
+            return conn
+        rel = 'concepts/json-a.md'
+        with_json = self.list(limit=1), wiki_adapters.wiki_card(self.id, rel, home=self.home)
+        self.assertEqual(with_json[1]['verifyOutcome']['jobState'], 'queued')
+        with mock.patch('sqlite3.connect', without_json):
+            with pipeline.open_pipeline(root, readonly=True) as store, self.assertRaises(sqlite3.DatabaseError):
+                store.verify_job_records(['.memvane/wiki/' + rel])
+            view, reads = self._outcome_reads(limit=1)
+            card = wiki_adapters.wiki_card(self.id, rel, home=self.home)
+        self.assertEqual(len(reads), 1)
+        self.assertIsNotNone(reads[0])
+        self.assertEqual((view['cards'], view['generatedSummary']),
+                         (with_json[0]['cards'], with_json[0]['generatedSummary']))
+        self.assertEqual(card['verifyOutcome'], with_json[1]['verifyOutcome'])

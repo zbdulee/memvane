@@ -44,7 +44,7 @@
 
 ## 읽기 전용 조회
 
-- `api.verify_outcome_index(project_root)` / `api.match_verify_outcome(index, target_path, card_sha256, revisions)`: `verify_verdict`·`verify_jobs`·`verify_log`를 카드 바이트 해시와 canonical `sourceRevisions`로 매칭해 revision별 검수 결과를 돌려준다(`path`나 `status` 단독 연결 금지). 동일 live 전문·원문 revision에 매칭된 `verify_jobs` 행의 `_verdict`는 role 미상 과거 감사 로그보다 우선한다. `target_paths`(프로젝트 상대 카드 경로 목록)를 주면 그 카드들의 `verify_jobs`·`verify_log`·`verify_verdict`·`card_image`·`card_generations` 행만 읽는다. 각 항목은 자기 대상 키 아래에 대상별 생성 순서대로 놓이고 매칭은 그 카드의 항목만 보므로, 카드별 결과는 전체 색인과 같다. 대상을 SQL에 JSON 배열 하나(`json_each`)로 넘기며 새 인덱스를 만들지 않는다. 원장 읽기가 실패하면 빈 색인에 `readFailed: true`를 붙이고, 원장이 없으면 붙이지 않는다.
+- `api.verify_outcome_index(project_root)` / `api.match_verify_outcome(index, target_path, card_sha256, revisions)`: `verify_verdict`·`verify_jobs`·`verify_log`를 카드 바이트 해시와 canonical `sourceRevisions`로 매칭해 revision별 검수 결과를 돌려준다(`path`나 `status` 단독 연결 금지). 동일 live 전문·원문 revision에 매칭된 `verify_jobs` 행의 `_verdict`는 role 미상 과거 감사 로그보다 우선한다. `target_paths`(프로젝트 상대 카드 경로 목록)를 주면 그 카드들의 `verify_jobs`·`verify_log`·`verify_verdict`·`card_image`·`card_generations` 행만 읽는다. 각 항목은 자기 대상 키 아래에 대상별 생성 순서대로 놓이고 매칭은 그 카드의 항목만 보므로, 카드별 결과는 전체 색인과 같다. 대상을 SQL에 JSON 배열 하나(`json_each`)로 넘기며 새 인덱스를 만들지 않는다. 대상 SQL이 실패하면(SQLite JSON 함수가 없는 경우 포함) JSON 함수를 쓰지 않는 전체 색인을 대신 읽는다. 원장 읽기가 실패하면 빈 색인에 `readFailed: true`를 붙이고, 원장이 없으면 붙이지 않는다.
 - `api.latest_verify_outcomes(project_root)`: 호환용 경로별 최신 검수 결과 조회다.
 - `api.v1_pending_verify_count(project_root)`: `needs_v1_migration`이 참인 동안 1.x `.memvane/compile/verify-queue.jsonl`의 비지 않은 줄 수를, 아니면 0을 돌려준다(링크·일반 파일이 아닌 경로는 0).
 - 모두 읽기 전용 표시용이며 파일을 만들지 않는다.

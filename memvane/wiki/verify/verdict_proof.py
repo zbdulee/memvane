@@ -322,6 +322,34 @@ def _ledger_rows(store, target_paths):
             store.generation_records(target_paths))
 
 
+def _index_from_ledger(project_root, target_paths) -> dict:
+    from memvane.wiki.pipeline import api as pipeline
+    jobs_by_target: dict[str, list[dict]] = {}
+    logs_by_target: dict[str, list[dict]] = {}
+    audit_logs_by_target: dict[str, list[dict]] = {}
+    gens_by_target: dict[str, list[dict]] = {}
+    with pipeline.open_pipeline(project_root, readonly=True) as store:
+        reload_marked = store.meta_get(REVIEW_RELOAD_MARKER) is not None
+        verdicts, card_images, job_records, log_rows, generations = _ledger_rows(store, target_paths)
+    for rec in job_records:
+        jobs_by_target.setdefault(rec['targetPath'], []).append(rec)
+    for row in log_rows:
+        payload = row.get('payload')
+        if isinstance(payload, dict) and isinstance(payload.get('targetPath'), str):
+            target = payload['targetPath']
+            logs_by_target.setdefault(target, []).append(payload)
+            audit_logs_by_target.setdefault(target, []).append(row)
+    for gen in generations:
+        target = gen.get('targetPath')
+        if isinstance(target, str) and target:
+            gens_by_target.setdefault(target, []).append(gen)
+    return {
+        'jobs': jobs_by_target, 'verdicts': verdicts, 'logs': logs_by_target,
+        'auditLogs': audit_logs_by_target, 'cardImages': card_images,
+        'generations': gens_by_target, 'reloadMarked': reload_marked,
+    }
+
+
 def verify_outcome_index(project_root, target_paths=None) -> dict:
     """Read-only index of verify jobs, proof-bound verdicts and logs; creates nothing.
 
@@ -329,8 +357,10 @@ def verify_outcome_index(project_root, target_paths=None) -> dict:
     Every entry is keyed by its own target and ``match_verify_outcome`` reads only
     the entries of the card it matches, so a card's outcome is the same whether
     the index holds every target or only that card's; each target's rows keep
-    their creation order. A read that failed returns the empty index with
-    ``readFailed: True``; an absent ledger returns it without.
+    their creation order. The targeted SQL uses SQLite's JSON functions; when it
+    fails, the whole index (which does not use them) is read instead. A read that
+    failed returns the empty index with ``readFailed: True``; an absent ledger
+    returns it without.
     """
     from memvane.wiki.pipeline import api as pipeline
     if target_paths is not None:
@@ -338,30 +368,12 @@ def verify_outcome_index(project_root, target_paths=None) -> dict:
     try:
         if not pipeline.pipeline_db_path(project_root).exists() or target_paths == []:
             return _empty_outcome_index()
-        jobs_by_target: dict[str, list[dict]] = {}
-        logs_by_target: dict[str, list[dict]] = {}
-        audit_logs_by_target: dict[str, list[dict]] = {}
-        gens_by_target: dict[str, list[dict]] = {}
-        with pipeline.open_pipeline(project_root, readonly=True) as store:
-            reload_marked = store.meta_get(REVIEW_RELOAD_MARKER) is not None
-            verdicts, card_images, job_records, log_rows, generations = _ledger_rows(store, target_paths)
-        for rec in job_records:
-            jobs_by_target.setdefault(rec['targetPath'], []).append(rec)
-        for row in log_rows:
-            payload = row.get('payload')
-            if isinstance(payload, dict) and isinstance(payload.get('targetPath'), str):
-                target = payload['targetPath']
-                logs_by_target.setdefault(target, []).append(payload)
-                audit_logs_by_target.setdefault(target, []).append(row)
-        for gen in generations:
-            target = gen.get('targetPath')
-            if isinstance(target, str) and target:
-                gens_by_target.setdefault(target, []).append(gen)
-        return {
-            'jobs': jobs_by_target, 'verdicts': verdicts, 'logs': logs_by_target,
-            'auditLogs': audit_logs_by_target, 'cardImages': card_images,
-            'generations': gens_by_target, 'reloadMarked': reload_marked,
-        }
+        if target_paths is not None:
+            try:
+                return _index_from_ledger(project_root, target_paths)
+            except sqlite3.Error:
+                pass
+        return _index_from_ledger(project_root, None)
     except (OSError, ValueError, RuntimeError, sqlite3.Error):
         return {**_empty_outcome_index(), 'readFailed': True}
 
