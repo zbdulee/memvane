@@ -38,11 +38,11 @@ from memvane.learning.context_learning import (
     teacher_state,
 )
 from memvane.learning.context_learning.local_cycle import _atomic_json
-from memvane.learning.tests.old_bundle_121 import EnabledInstall, ROOT, edit_payload
+from memvane.learning.tests.old_bundle_121 import SITECUSTOMIZE, EnabledInstall, ROOT, edit_payload
 from memvane.runtime import api as runtime_api
 from memvane.settings import api as settings_api
 from memvane.learning.tests.support.seed import forget_path_keyed_caches
-from tests.support.case import FixtureCase
+from tests.support.case import FixtureCase, scaled
 from tests.support.install_builder import build_install
 from tests.support.project import make_project
 from tests.support.seed_case import SeedHome, fresh_home, uses_fresh_home
@@ -109,6 +109,47 @@ class _RecordingTrainer:
         return {'schema_version': 1, 'status': 'trained'}, {'peak_rss_mib': 256}
 
 
+# Prepended to the hook children's ``sitecustomize``: every Python child of this
+# fixture leaves ``p-<pid>-<entry>`` under ``MV_GS_TRACK`` and holds an exclusive
+# lock on it until it exits; before it starts an ``entry/run.py`` child it leaves
+# ``s-<pid>-<n>-<entry>``. The capture supervisor runs in its own session and the
+# worker under it, so neither is a child of the test.
+TRACKER = '''import os
+_mv_track = os.environ.get('MV_GS_TRACK')
+if _mv_track:
+    import fcntl, sys
+    _mv_role = (sys.argv[1:2] or ['python'])[0]
+    _mv_role = _mv_role if _mv_role.replace('-', '').isalnum() else 'python'
+    _mv_fd = os.open(os.path.join(_mv_track, 'p-%d-%s' % (os.getpid(), _mv_role)),
+                     os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
+    fcntl.flock(_mv_fd, fcntl.LOCK_EX)
+    _mv_spawns = [0]
+
+    def _mv_spawned(event, args):
+        if event != 'subprocess.Popen':
+            return
+        argv = [str(value) for value in (args[1] if isinstance(args[1], (list, tuple)) else [args[1]])]
+        for index, value in enumerate(argv[:-1]):
+            if value.endswith('entry/run.py'):
+                _mv_spawns[0] += 1
+                name = os.path.join(_mv_track, 's-%d-%d-%s' % (os.getpid(), _mv_spawns[0], argv[index + 1]))
+                os.close(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    sys.addaudithook(_mv_spawned)
+'''
+
+
+def _live(path):
+    """True while the process that created ``path`` holds its lock."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
 # What ``_TwoProjectGlobalFixture`` builds on disk once per class: the two
 # enrolled, enabled installs and the fixture's files (``EnabledInstall``).
 SEEDED = ('fixture', 'project', 'settings', 'built', 'decision', 'install_id', 'state', 'root',
@@ -121,6 +162,8 @@ class _TwoProjectGlobalFixture(EnabledInstall):
     The HOME is built once per class (``SeedHome``): ``EnabledInstall.setUp``
     and the second project's enrollment run there, and every test starts from
     those bytes and inodes again. A test applies only this process's stand-ins.
+    Every Python child the fixture's hooks start, detached or not, is counted
+    and seen to exit before the test's HOME is restored (``children_exited``).
     A test that replaces a file the install binds by inode (an install restore
     rewrites its ledger, an opt-out its project settings) builds its own HOME
     (``@fresh_home``).
@@ -159,6 +202,7 @@ class _TwoProjectGlobalFixture(EnabledInstall):
         if uses_fresh_home(self):
             self.build_two_projects()
             self.teacher_stand_ins()
+            self.track_children()
             return
         seed = self._class_seed
         seed.attach(self)
@@ -181,6 +225,64 @@ class _TwoProjectGlobalFixture(EnabledInstall):
         self.host_stand_ins()
         self.outside_environ()
         self.teacher_stand_ins()
+        # Registered after the seed's restore: it runs first, on every outcome of the test.
+        self.track_children()
+
+    def track_children(self):
+        self.track = self.tmp / 'tracked-children'
+        self.track.mkdir(mode=0o700)
+        self.addCleanup(self.children_exited)
+
+    def child_env(self, patched=False, *, bundle=ROOT, resource_ready=False):
+        env = super().child_env(patched, bundle=bundle, resource_ready=resource_ready)
+        track = getattr(self, 'track', None)
+        if patched and Path(bundle) == ROOT and track is not None:
+            stub = self.tmp / 'stub-tracked'
+            if not stub.is_dir():
+                stub.mkdir(mode=0o700)
+                (stub / 'sitecustomize.py').write_text(TRACKER + SITECUSTOMIZE, encoding='utf8')
+            env.update(PYTHONPATH='%s:%s' % (stub, bundle), MV_GS_TRACK=str(track))
+        return env
+
+    def children_exited(self, timeout=120):
+        """Wait until every ``entry/run.py`` child started was seen and every tracked process exited.
+
+        Returns {entry: processes}. A process still alive at the timeout is killed (its
+        lock proves it has not exited) and the test fails.
+        """
+        def state():
+            names = os.listdir(self.track)
+            started, seen, live = {}, {}, []
+            for name in names:
+                kind, rest = name.split('-', 1)
+                if kind == 's':
+                    entry = rest.split('-', 2)[2]
+                    started[entry] = started.get(entry, 0) + 1
+                else:
+                    pid, entry = rest.split('-', 1)
+                    seen[entry] = seen.get(entry, 0) + 1
+                    if _live(self.track / name):
+                        live.append((int(pid), entry))
+            short = {entry: count for entry, count in started.items() if seen.get(entry, 0) < count}
+            return seen, short, live
+        end = time.monotonic() + scaled(timeout)
+        while True:
+            seen, short, live = state()
+            if not short and not live:
+                return seen
+            if time.monotonic() >= end:
+                break
+            time.sleep(0.02)
+        import signal
+        for pid, _entry in live:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        end = time.monotonic() + scaled(10)
+        while any(_live(self.track / ('p-%d-%s' % item)) for item in live) and time.monotonic() < end:
+            time.sleep(0.02)
+        self.fail('fixture children not settled: started without a process %r, alive %r' % (short, live))
 
     def outside_environ(self):
         """This test's temp directory outside the HOME and the teacher children's environment."""
@@ -260,6 +362,10 @@ class _TwoProjectGlobalFixture(EnabledInstall):
             if row.get('event') == 'learning.capture' and row.get('session') == session
         ], timeout=60)
         self.assertEqual([row['outcome'] for row in found], ['stored'], found)
+        # The capture's supervisor and worker have exited, one of each per capture so far.
+        settled = self.children_exited()
+        self.assertEqual(settled.get('learning-capture'), self.edits_a + self.edits_b, settled)
+        self.assertEqual(settled.get('learning-capture-worker'), self.edits_a + self.edits_b, settled)
 
     def _events_at(self, state_dir: Path):
         path = Path(state_dir) / 'events.jsonl'
