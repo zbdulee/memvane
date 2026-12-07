@@ -330,6 +330,39 @@ def classify_explicit_target(raw: str, wiki_root: Path, suggested_type: str) -> 
     return "use", target
 
 
+def project_relative_wiki_path(root: Path, wiki_root: Path, raw: str) -> Path | None:
+    """The project-root-relative ``raw`` resolved, or None when it leaves ``wiki_root``."""
+    target = (root / raw).resolve()
+    try:
+        target.relative_to(wiki_root)
+    except ValueError:
+        return None
+    return target
+
+
+def drop_unusable_target_hint(root: Path, wiki_root: Path, candidate: dict) -> None:
+    """Remove an automatic extractor's ``targetPath`` unless it names a wiki path.
+
+    The worker calls this for model output only; the writer's checks stay strict for
+    manual input. A hint such as the raw source path (``docs/qa/alpha.md``) can never
+    become a target, and the same frozen answer would be rejected on every retry. Without
+    it the card resolves by identity, then by slug under ``wiki_root``. A wiki-relative
+    path, an existing card path and a ``fallback`` path pass through for the writer.
+    """
+    if "targetPath" not in candidate:
+        return
+    raw = candidate["targetPath"]
+    suggested_type = candidate.get("suggestedType") if candidate.get("suggestedType") in ALLOWED_TYPES else "concept"
+    if isinstance(raw, str) and raw.strip():
+        try:
+            outcome, _ = classify_explicit_target(raw.strip(), wiki_root, suggested_type)
+            if outcome != "legacy" or project_relative_wiki_path(root, wiki_root, raw.strip()) is not None:
+                return
+        except (OSError, ValueError):
+            pass  # an unresolvable path (NUL byte, loop) is no card path
+    del candidate["targetPath"]
+
+
 def resolve_target(root: Path, wiki_root: Path, candidate: dict, suggested_type: str, identity_index: dict[str, set[Path]]) -> tuple[Path | None, str, list[Path]]:
     raw_target = candidate.get("targetPath")
     if isinstance(raw_target, str) and raw_target.strip():
@@ -337,10 +370,8 @@ def resolve_target(root: Path, wiki_root: Path, candidate: dict, suggested_type:
         if outcome == "use":
             return normalized, "explicit", []
         if outcome == "legacy":
-            target = (root / raw_target.strip()).resolve()
-            try:
-                target.relative_to(wiki_root)
-            except ValueError:
+            target = project_relative_wiki_path(root, wiki_root, raw_target.strip())
+            if target is None:
                 return None, "unsafe", []
             if not source_text.is_wiki_meta_page(target, wiki_root):
                 return target, "explicit", []

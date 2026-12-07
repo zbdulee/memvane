@@ -969,7 +969,7 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     if isinstance(answer, tuple):
         return answer
     return _publish_extracted(
-        root, compile_cfg, job, target, observed, answer, selected_route, cpath,
+        root, (root / config.get("wikiPath", settings_types.WIKI_REL)).resolve(), compile_cfg, job, target, observed, answer, selected_route, cpath,
         frozen=frozen, continuing=continuing, capacity_queue=capacity_queue,
         source_truncated=source_truncated, record=record)
 
@@ -1077,7 +1077,7 @@ def _account_for_write(state, result, action, original, observed, own_rejects):
     return None
 
 
-def _publish_round(root, job, target, observed, payload, selected_route, frozen, superseding, state,
+def _publish_round(root, wiki_root, job, target, observed, payload, selected_route, frozen, superseding, state,
                    candidates, extracted_qmd, final_reason=None, *, check=False, own_rejects=False):
     """Return (written, budget refusals, outcomes) for the writer or its dry run."""
     from memvane.wiki.workspace import api as wiki_selected_laya
@@ -1094,6 +1094,8 @@ def _publish_round(root, job, target, observed, payload, selected_route, frozen,
             continue
         original = json.loads(json.dumps(candidate, ensure_ascii=False))
         _bind_candidate_source(candidate, job, target, observed, payload, extracted_qmd)
+        # Model output only: a hint naming no wiki path would be rejected on every replay of a frozen answer.
+        wc.drop_unusable_target_hint(root, wiki_root, candidate)
         wiki_selected_laya.recheck(selected_route)
         if check:
             result = compile_candidate(root, candidate, check=True)
@@ -1141,7 +1143,7 @@ def _record_permanent_rejections(state, job, cpath):
             cpath.append(bounded_failure('skipped', job, reason))
 
 
-def _publish_extracted(root, compile_cfg, job, target, observed, answer, selected_route, cpath, *,
+def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answer, selected_route, cpath, *,
                        frozen, continuing, capacity_queue, source_truncated, record):
     """Freeze an answer before publishing candidates, then settle its refresh."""
     extracted = answer.answer
@@ -1174,7 +1176,7 @@ def _publish_extracted(root, compile_cfg, job, target, observed, answer, selecte
     extracted_qmd = extracted.get("_qmd") if isinstance(extracted, dict) else None
 
     compile_round = partial(
-        _publish_round, root, job, target, observed, answer.payload, selected_route, frozen, superseding, state)
+        _publish_round, root, wiki_root, job, target, observed, answer.payload, selected_route, frozen, superseding, state)
 
     _written, refused, _outcomes = compile_round(candidates, extracted_qmd)
     if not _finish_over_budget(
