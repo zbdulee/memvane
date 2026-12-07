@@ -317,7 +317,7 @@ Phase 1은 내용어가 2개 이하인 프롬프트만 본다. 원자 ≥3이고
 - hook 쪽 점수 계산(지연 import, 순수 내적), `needScore`·`needModel`.
 - release.md 파생물 목록과 privacy.md 갱신.
 
-### 7.2 소유권 분할(Claude Opus 레인)
+### 7.2 소유권 분할(워커 레인)
 
 같은 파일을 두 레인이 동시에 고치지 않는다. 각 레인은 worktree를 따로 쓴다.
 
