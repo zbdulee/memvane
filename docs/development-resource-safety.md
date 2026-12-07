@@ -20,10 +20,13 @@ completion evidence exists.
 `scripts/development_guard.py` and preserve the existing QMD fixture/log isolation. Backup and hash work must use
 `npm run dev:guard -- --kind backup -- COMMAND ...` or `--kind hash`.
 The wrapper launches an argv directly, never constructs a shell command.
-Heavy verification (P2 focused and P4 full suite) runs preferentially on a
-locally configured secondary remote test host and stays isolated from any
-release smoke account or smoke state; hostnames, accounts and paths belong only
-in private local configuration, never in public code or documents.
+Heavy focused verification (P2) runs preferentially on a locally configured
+secondary remote test host. The full suite (P4) is CI: it runs after the
+merge and gates the release tag, not the merge; the remote host runs P4 only
+for conditions CI does not cover. Both stay
+isolated from any release smoke account or smoke state; hostnames, accounts and
+paths belong only in private local configuration, never in public code or
+documents.
 
 A shared focused test (`--kind test` without `--exclusive`) or a real model
 test (`--kind model-test`) runs one test file and one Python module at a time
@@ -125,6 +128,60 @@ them. Older checkouts take `heavy.lock` exclusively as well, so they exclude and
 are excluded by shared tests. A request that finds no free lease exits 75 with
 `development_job_busy`; there is no queue, so callers wait and retry.
 
+### Exit signals
+
+The guard prints exactly one result record per request (`--help` aside), after
+it has released its lease: one JSON line marked `"guardResult":1`, preceded by
+a newline so it starts its own line after any partial child output. Children
+inherit the guard's stdout, so a descendant can still write after the record,
+above all one that outlives the run (`settled:false`). Callers therefore take
+the last line that carries `guardResult`, not simply the last line.
+
+`guardResult` is reserved for the guard. The last-marker rule holds only for
+trusted commands that never print that marker themselves; a descendant that
+prints it can forge the line the rule picks. A caller that needs a stronger
+guarantee reads the run's record file (`record`, also named by the active
+record in the state root) instead of stdout.
+
+| Outcome | Exit | Result record |
+|---|---|---|
+| Refused before a run record exists (busy lease, hold or unreadable hold file, invalid arguments or request, unsettled previous job) | 75 | `{"status":"refused","completed":false,"reason":...}` |
+| Stopped by `--max-seconds` (`wall_time_budget`), including a probe the deadline cut short | 124 | `{"status":"stopped","completed":false,"reason":"wall_time_budget",...}` |
+| Stopped for any other reason (stop signal, resource or process limit, monitor or slot-broker fault, lost root identity, guard error) | 75 | `{"status":"stopped","completed":false,"reason":...}` |
+| Child finished but its records were not saved | 75 | `{"status":"stopped","reason":"record_write_failed","childExitCode":...,"recordSaved":false,...}` |
+| Child finished and its records were saved | child's code | `{"status":"passed","exitCode":0,...}` or `{"status":"failed","exitCode":...}` |
+| Sampler (`--sample-only`) reached its deadline | 0 | `{"kind":"sampler","status":"passed","samples":N,...}` |
+| Sampler reached its deadline before one sample | 124 | `{"kind":"sampler","status":"stopped","reason":"wall_time_budget","samples":0,...}` |
+| Sampler failed after its first checkpoint (lost monitor, final checkpoint not saved) | 75 | `{"kind":"sampler","status":"stopped","reason":...,"samples":N,"recordSaved":...}` |
+
+A probe timeout is the time limit when the deadline bounded the probe's own
+3-second timeout (a tie counts as the deadline) or had passed when the timeout
+came back; otherwise, and always outside a run's deadline, it is a lost monitor.
+
+Every record after a run has begun carries `record` (the run's own
+`checkpoint.json`) and `recordSaved`. A job run's record also carries `settled`,
+`elapsedSeconds`, `maxSeconds` and `launched` (whether a child started); a
+sampler's carries `samples`. A run that has begun never ends as `refused`.
+
+The run's checkpoint is written before the active record, and the active
+record is settled only after the checkpoint is saved. A failed write is reported
+once in the one result (`recordSaved:false`, `recordError`) and leaves the
+active record at its last unsettled state, so the next request is refused with
+`previous_job_unsettled_review_checkpoint` until the run is reviewed. A failed
+write after the child finished makes the run a guard failure,
+`record_write_failed` with the child's `childExitCode`; a write failure while
+the child runs stops it with the same reason. A stop decided before the write
+(time limit, stop signal and so on) keeps its reason and exit code. A stop
+also keeps its reason when cleanup fails: `settled` is false, and
+`cleanupError` names the error only when cleanup raised one. A cleanup that
+could not confirm the tree is gone (an unreadable listing) leaves `settled:false`
+alone. A failed lease release adds `releaseError` to the same result. Exit 75 means a later attempt can behave
+differently, and only `refused` with `development_job_busy` is a plain wait and
+retry; exit 124 means the same command under the same limit stops the same way,
+so split the work or raise the limit instead of retrying. A child may itself
+exit 75 or 124, so callers judge by the record's `status` and `reason`, not the
+exit code alone.
+
 Each run keeps its own `runs/ID` directory, checkpoint, samples, temporary
 runtime root and process tree. Exclusive runs record `active.json`; a shared test
 records `active-test-slot-N.json` for its slot. A shared test refuses an
@@ -152,7 +209,8 @@ limit is not used as a substitute for the sum of parent and descendants.
 
 Sampling defaults to once every five seconds (allowed range 2–10 seconds), with
 a finite 900-second job budget (maximum 1800). Sleep and each OS probe are bounded
-by the remaining wall-time budget; cleanup has a separate ten-second probe budget.
+by the remaining wall-time budget; cleanup has its own 30-second budget for its
+probes and waits.
 Invalid or unreadable OS/process observations refuse
 admission or stop the owned task. Sandbox EPERM is not treated as a dead process
 or permission to weaken the guard. Linux uses MemAvailable and memory PSI;

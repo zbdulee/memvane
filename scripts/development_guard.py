@@ -55,6 +55,25 @@ MONITOR_REASONS=('monitor_unavailable','process_monitor_unavailable')
 # Stopping an owned tree: signals, then waiting until it is gone.
 CLEANUP_SECONDS=30
 CLEANUP_POLLS=100
+# A refused or stopped run exits 75 (EX_TEMPFAIL): the slot, pressure or a stop
+# request may differ next time. A run stopped by its own time limit exits 124,
+# as coreutils timeout does: retrying with the same limit stops the same way.
+EXIT_STOPPED=75
+EXIT_TIME_LIMIT=124
+
+
+def stop_code(reason):return EXIT_TIME_LIMIT if reason=='wall_time_budget' else EXIT_STOPPED
+
+
+def emit_result(record):
+    """Print the guard's one result record, marked so callers can find it.
+
+    It starts its own line even after a partial line of child output on the
+    shared stdout. ``guardResult`` is reserved for the guard: callers take the
+    last line that carries it, which holds only for trusted commands that never
+    print it; the run's ``record`` file is the stronger evidence.
+    """
+    print('\n'+json.dumps({**record,'guardResult':1},sort_keys=True),flush=True)
 
 class GuardError(Exception):pass
 
@@ -339,8 +358,10 @@ class Lease(AbstractContextManager):
     LOCK_SH on heavy.lock plus LOCK_EX on one test-slot-N.lock, so up to
     TEST_SLOTS ordinary tests run together and never beside exclusive work.
     """
-    def __init__(self,root,shared=False):
-        self.root=Path(root);self.shared=shared;self.fds=[];self.slot=None
+    def __init__(self,root,shared=False,errors=None):
+        # ``errors`` collects release failures instead of raising them, so a
+        # run's one result can report them.
+        self.root=Path(root);self.shared=shared;self.fds=[];self.slot=None;self.errors=errors
     @property
     def fd(self):return self.fds[0] if self.fds else None
     def _lock(self,name,mode):
@@ -369,9 +390,16 @@ class Lease(AbstractContextManager):
         except BaseException:
             self.__exit__(None,None,None);raise
         return self
+    def _release(self,fd):os.close(fd)
     def __exit__(self,*_):
-        while self.fds:os.close(self.fds.pop())
+        failed=None
+        while self.fds:
+            try:self._release(self.fds.pop())
+            except OSError as exc:
+                failed=failed or exc
+                if self.errors is not None:self.errors.append(f'lease:{type(exc).__name__}')
         self.slot=None
+        if failed is not None and self.errors is None:raise failed
     def state_name(self):
         return 'active.json' if self.slot is None else f'active-test-slot-{self.slot}.json'
 
@@ -417,14 +445,21 @@ def parse_processes(raw):
 
 
 def read_command(argv):
+    remaining=PROBE_DEADLINE-time.monotonic() if PROBE_DEADLINE is not None else 3
+    if remaining<=0:raise GuardError('wall_time_budget')
     try:
-        remaining=PROBE_DEADLINE-time.monotonic() if PROBE_DEADLINE is not None else 3
-        if remaining<=0:raise GuardError('wall_time_budget')
         result=subprocess.run(argv,stdin=subprocess.DEVNULL,capture_output=True,text=True,
                               timeout=min(3,remaining),env={**os.environ,'LC_ALL':'C'})
-        if result.returncode or len(result.stdout)>2*1024*1024:raise GuardError('monitor_unavailable')
-        return result.stdout
-    except (OSError,subprocess.TimeoutExpired) as exc:raise GuardError('monitor_unavailable') from exc
+    except subprocess.TimeoutExpired as exc:
+        # The deadline ended the probe when it bounded the timeout (a tie
+        # included) or had passed by the time the timeout came back. Outside a
+        # deadline (PROBE_DEADLINE None) a timeout is a lost monitor.
+        if PROBE_DEADLINE is not None and (remaining<=3 or time.monotonic()>=PROBE_DEADLINE):
+            raise GuardError('wall_time_budget') from exc
+        raise GuardError('monitor_unavailable') from exc
+    except OSError as exc:raise GuardError('monitor_unavailable') from exc
+    if result.returncode or len(result.stdout)>2*1024*1024:raise GuardError('monitor_unavailable')
+    return result.stdout
 
 
 def processes():
@@ -766,7 +801,10 @@ def cleanup(tree,child):
 
 def execution_hold():
     hold=Path(__file__).resolve().parents[1]/'.development-hold.json'
-    return hold.exists() and json.loads(hold.read_text()).get('hold') is True
+    if not hold.exists():return False
+    value=json.loads(hold.read_text())
+    if not isinstance(value,dict):raise GuardError('invalid_development_hold')
+    return value.get('hold') is True
 
 
 def sleep_budget(interval,remaining):return max(0,min(interval,remaining))
@@ -784,11 +822,24 @@ def state_root():
 
 
 def run_job(args,root):
+    """Run one guarded job and print its one result after the lease is released.
+
+    A refusal before the run record exists raises (``main`` prints it); once the
+    run has begun, every ending is returned and printed here exactly once.
+    """
+    result={};released=[]
+    code=_run_job(args,root,result,released)
+    if released:result['releaseError']=result.get('releaseError',[])+released
+    emit_result(result)
+    return code
+
+
+def _run_job(args,root,result,released):
     global PROBE_DEADLINE
     full=args.kind=='test' and getattr(args,'exclusive',False) and not getattr(args,'calibration_envelope',None)
     command=command_for(args.kind,args.command,full)
     if execution_hold():raise GuardError('work_remains_on_hold')
-    with Lease(root,shared=shared_test(args)) as lease:
+    with Lease(root,shared=shared_test(args),errors=released) as lease:
         calibration=None;calibration_policy=None
         if getattr(args,'calibration_envelope',None):
             from context_learning.bounded_calibration import load
@@ -809,23 +860,51 @@ def run_job(args,root):
                 raise GuardError('previous_job_unsettled_review_checkpoint')
         run=private_dir(root/'runs'/uuid.uuid4().hex)
         state={'status':'preflight','completed':False,'settled':False,'kind':args.kind,
-               'resourceLimits':policy.resource_limits,'run':str(run)}
+               'resourceLimits':policy.resource_limits,'run':str(run),
+               'record':str(run/'checkpoint.json'),'maxSeconds':args.max_seconds}
         if lease.slot is not None:state['slot']=lease.slot
         if args.kind=='model-test':state['proofNonce']=secrets.token_hex(24)
         if calibration is not None:state['calibrationRunId']=calibration['runId']
-        def save():checkpoint(run,state);put(active,state)
+        # The run's checkpoint is written first; the active record, which the
+        # next guard reads to admit work, only after it.
+        def save():
+            try:checkpoint(run,state);put(active,state)
+            except OSError as exc:raise GuardError('record_write_failed') from exc
         asleep_from=sleep_clocks()
+        record_errors=[];release_errors=[];stopping=[]
         def finish(**fields):
             state.update(fields)
+            state['elapsedSeconds']=round(time.monotonic()-began,2)
             slept=slept_seconds(asleep_from)
             if slept is not None:state['sleptSeconds']=slept
-            save()
-        save();child=None;tree=None;interrupted=[];calibration_fd=None;test_runtime_root=None;slot_broker=None
+            # The final record never raises: a failed write shows in the one result.
+            # The active record is settled only after the checkpoint is saved, so a
+            # run without its checkpoint leaves the active record unsettled and
+            # the next guard refuses until it is reviewed.
+            try:checkpoint(run,state)
+            except Exception as exc:
+                record_errors.append(f'checkpoint:{type(exc).__name__}');return False
+            try:put(active,state)
+            except Exception as exc:
+                record_errors.append(f'active:{type(exc).__name__}');return False
+            return True
+        def stop(reason):
+            # The decided reason stands when cleanup fails: that shows as
+            # settled: false and cleanupError, never as a different reason or code.
+            stopping.append(reason)
+            try:settled=cleanup(tree,child)
+            except Exception as exc:
+                settled=False;state['cleanupError']=str(exc) if isinstance(exc,GuardError) else type(exc).__name__
+            finish(status='stopped',completed=False,reason=reason,settled=settled)
+            return stop_code(reason)
+        child=None;tree=None;interrupted=[];calibration_fd=None;test_runtime_root=None;slot_broker=None
         original_calibration=os.environ.get('QMD_CALIBRATION_ENVELOPE')
         began=time.monotonic();PROBE_DEADLINE=began+args.max_seconds
         previous={sig:signal.getsignal(sig) for sig in (signal.SIGINT,signal.SIGTERM)}
         for sig in previous:signal.signal(sig,lambda signum,_frame:interrupted.append(signum))
         try:
+            # The run record exists from here on: a failure stops the run, never refuses it.
+            save()
             if calibration is not None:
                 from context_learning.bounded_calibration import _sha
                 claims=private_dir(root/'calibrations');nonce=uuid.uuid4().hex
@@ -939,7 +1018,7 @@ def run_job(args,root):
                             # Three in a row, or five of the last ten samples.
                             str(exc) if failures>=MONITOR_FAILURE_LIMIT or sum(recent)>=5 else None)
                     if reason:
-                        finish(status='stopped',reason=reason,settled=cleanup(tree,child));return 75
+                        return stop(reason)
                     pause_monitor()
                     continue
                 observe_log(run,sample,owned,elapsed,slept_seconds(asleep_from))
@@ -948,7 +1027,7 @@ def run_job(args,root):
                 elif broker_fault:reason=broker_fault
                 elif elapsed>=args.max_seconds:reason='wall_time_budget'
                 if reason:
-                    finish(status='stopped',reason=reason,settled=cleanup(tree,child));return 75
+                    return stop(reason)
                 code=child.poll()
                 if code is not None and not owned:
                     if slot_broker is not None:
@@ -956,37 +1035,106 @@ def run_job(args,root):
                             slot_broker.wait_fault(0.05)
                         broker_fault=slot_broker.fault() or ('slot_holder_lost' if slot_broker.active_count()>0 else None)
                         if broker_fault:
-                            finish(status='stopped',reason=broker_fault,settled=cleanup(tree,child));return 75
+                            return stop(broker_fault)
                     if not tree.established:
-                        finish(status='stopped',reason='root_identity_unconfirmed',settled=False);return 75
-                    finish(status='passed' if code==0 else 'failed',exitCode=code,
-                           completed=code==0,settled=True);return code
+                        finish(status='stopped',completed=False,reason='root_identity_unconfirmed',settled=False);return EXIT_STOPPED
+                    if finish(status='passed' if code==0 else 'failed',exitCode=code,
+                              completed=code==0,settled=True):return code
+                    # The child finished but its records were not saved: the guard
+                    # failed, and the child's own code is reported beside that.
+                    state.pop('exitCode',None)
+                    state.update(status='stopped',completed=False,reason='record_write_failed',childExitCode=code)
+                    return EXIT_STOPPED
                 pause_monitor()
         except BaseException as exc:
+            reason=stopping[0] if stopping else str(exc) if isinstance(exc,GuardError) else type(exc).__name__
             settled=child is None
             if tree is not None:
                 try:settled=cleanup(tree,child)
-                except Exception:settled=False
-            finish(status='stopped',reason=str(exc) if isinstance(exc,GuardError) else type(exc).__name__,settled=settled)
-            return 75
+                except Exception as cleanup_exc:
+                    settled=False
+                    state['cleanupError']=str(cleanup_exc) if isinstance(cleanup_exc,GuardError) else type(cleanup_exc).__name__
+            finish(status='stopped',completed=False,reason=reason,settled=settled)
+            return stop_code(reason)
         finally:
             PROBE_DEADLINE=None
-            if slot_broker is not None:
-                slot_broker.close()
+            try:
+                if slot_broker is not None:slot_broker.close()
+            except Exception as exc:release_errors.append(f'slot_broker:{type(exc).__name__}')
             if test_runtime_root is not None:
                 import shutil
                 shutil.rmtree(test_runtime_root,ignore_errors=True)
-            if calibration_fd is not None:os.close(calibration_fd)
+            try:
+                if calibration_fd is not None:os.close(calibration_fd)
+            except OSError as exc:release_errors.append(f'calibration_lock:{type(exc).__name__}')
             if original_calibration is None:os.environ.pop('QMD_CALIBRATION_ENVELOPE',None)
             else:os.environ['QMD_CALIBRATION_ENVELOPE']=original_calibration
             for sig,handler in previous.items():signal.signal(sig,handler)
-            print(json.dumps({key:value for key,value in state.items() if key!='proofNonce'},
-                             sort_keys=True),flush=True)
+            result.update({key:value for key,value in state.items() if key!='proofNonce'})
+            result.update(launched=child is not None,recordSaved=not record_errors)
+            if record_errors:result['recordError']=record_errors
+            if release_errors:result['releaseError']=release_errors
+
+
+def run_sampler(args,root):
+    """Sample the host until ``--max-seconds``; no child job is launched.
+
+    Before its first checkpoint a failure raises (a refusal); after it the
+    sampler stops with its record, sample count and save state, printed once
+    after the lease is released.
+    """
+    global PROBE_DEADLINE
+    if args.max_seconds>30:raise GuardError('sample_only_requires_at_most_30_seconds')
+    result={};released=[]
+    with Lease(root,errors=released):
+        run=private_dir(root/'runs'/('sampler-'+uuid.uuid4().hex));count=0;reason=None
+        checkpoint(run,{'kind':'sampler','completed':False})
+        started=time.monotonic();PROBE_DEADLINE=started+args.max_seconds
+        try:
+            while time.monotonic()<PROBE_DEADLINE:
+                try:sample=system_sample();rows=processes()
+                except GuardError as exc:
+                    # The deadline cut a probe short: sampling ends as it would at the loop test.
+                    if str(exc)!='wall_time_budget':raise
+                    break
+                count+=1
+                owned={r['pid']:r for r in rows if r['pid']==os.getpid()}
+                observe_log(run,sample,owned,time.monotonic()-started)
+                print(json.dumps({'elapsed':round(time.monotonic()-started,2),'system':sample,
+                     'sampler_rss_bytes':sum(p['rss_bytes'] for p in owned.values()),
+                     'sampler_cpu_percent':sum(p['cpu_percent'] for p in owned.values())}),flush=True)
+                time.sleep(sleep_budget(args.sample_seconds,PROBE_DEADLINE-time.monotonic()))
+        except Exception as exc:
+            reason=str(exc) if isinstance(exc,GuardError) else type(exc).__name__
+        finally:
+            PROBE_DEADLINE=None
+        # Sampling runs until the deadline; only a run without one sample stopped short.
+        outcome=({'status':'stopped','completed':False,'reason':reason} if reason else
+                 {'status':'passed','completed':True} if count else
+                 {'status':'stopped','completed':False,'reason':'wall_time_budget'})
+        result.update(kind='sampler',samples=count,record=str(run/'checkpoint.json'),recordSaved=True)
+        try:checkpoint(run,{'kind':'sampler','samples':count,**outcome})
+        except Exception as exc:
+            result.update(recordSaved=False,recordError=[f'checkpoint:{type(exc).__name__}'])
+            # The checkpoint is the sampler's deliverable: without it a full run still failed.
+            if outcome['status']=='passed':
+                outcome={'status':'stopped','completed':False,'reason':'record_write_failed'}
+        result.update(outcome)
+    if released:result['releaseError']=released
+    emit_result(result)
+    if result['status']=='passed':return 0
+    return stop_code(result['reason'])
+
+
+class _Parser(argparse.ArgumentParser):
+    """Invalid arguments are a refusal with a result record, not argparse's exit 2."""
+    def error(self,message):
+        self.print_usage(sys.stderr);sys.stderr.write(f'{self.prog}: error: {message}\n')
+        raise GuardError('invalid_arguments')
 
 
 def main():
-    global PROBE_DEADLINE
-    parser=argparse.ArgumentParser(description=__doc__)
+    parser=_Parser(description=__doc__)
     parser.add_argument('--kind',choices=('test','model-test','review','backup','hash'),default='test')
     parser.add_argument('--exclusive',action='store_true',
                         help='hold heavy.lock alone, even for --kind test (full suite)')
@@ -995,33 +1143,19 @@ def main():
     parser.add_argument('--max-seconds',type=float,default=900)
     parser.add_argument('--calibration-envelope',help='explicit private one-shot synthetic trial; never ordinary tests')
     parser.add_argument('command',nargs=argparse.REMAINDER)
-    args=parser.parse_args()
-    if args.command[:1]==['--']:args.command=args.command[1:]
     try:
+        args=parser.parse_args()
+        if args.command[:1]==['--']:args.command=args.command[1:]
         validate_budgets(args.sample_seconds,args.max_seconds)
         root=state_root()
-        if args.sample_only:
-            if args.max_seconds>30:raise GuardError('sample_only_requires_at_most_30_seconds')
-            with Lease(root):
-                started=time.monotonic();PROBE_DEADLINE=started+args.max_seconds
-                run=private_dir(root/'runs'/('sampler-'+uuid.uuid4().hex));count=0
-                checkpoint(run,{'kind':'sampler','completed':False})
-                while time.monotonic()<PROBE_DEADLINE:
-                    sample=system_sample();rows=processes();count+=1
-                    owned={r['pid']:r for r in rows if r['pid']==os.getpid()}
-                    observe_log(run,sample,owned,time.monotonic()-started)
-                    print(json.dumps({'elapsed':round(time.monotonic()-started,2),'system':sample,
-                         'sampler_rss_bytes':sum(p['rss_bytes'] for p in owned.values()),
-                         'sampler_cpu_percent':sum(p['cpu_percent'] for p in owned.values())}),flush=True)
-                    time.sleep(sleep_budget(args.sample_seconds,PROBE_DEADLINE-time.monotonic()))
-                checkpoint(run,{'kind':'sampler','completed':True,'samples':count})
-                print(json.dumps({'kind':'sampler','samples':count,'record':str(run)}),flush=True)
-                PROBE_DEADLINE=None
-            return 0
+        if args.sample_only:return run_sampler(args,root)
         return run_job(args,root)
-    except (GuardError,OSError,ValueError,KeyError) as exc:
-        print(json.dumps({'status':'refused','completed':False,'reason':str(exc) if isinstance(exc,GuardError) else type(exc).__name__}),flush=True)
-        return 75
+    except Exception as exc:
+        # Everything that escapes here precedes a run record: run_job and
+        # run_sampler print and return their own result once a run has begun.
+        emit_result({'status':'refused','completed':False,
+                     'reason':str(exc) if isinstance(exc,GuardError) else type(exc).__name__})
+        return EXIT_STOPPED
 
 
 if __name__=='__main__':raise SystemExit(main())
