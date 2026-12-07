@@ -223,6 +223,17 @@ class SeedSnapshot:
                     )
         return cls(root, dirs, files, links, allow_in_place_reset=allow_in_place_reset)
 
+    def poison(self, stage, path, reason):
+        """Refuse every later restore and attach of this seed.
+
+        For a test that cannot show the seed HOME is safe to reuse (a child it
+        started may still be running there). The first poison is kept.
+        """
+        if self.poisoned is None:
+            self.poisoned_stage = stage
+            self.poisoned_path = path
+            self.poisoned = f'{stage} ({path}): {reason}'
+
     def check_ready(self):
         if self.poisoned is not None:
             raise SeedTamperedError('seed was poisoned by an earlier test: ' + self.poisoned)

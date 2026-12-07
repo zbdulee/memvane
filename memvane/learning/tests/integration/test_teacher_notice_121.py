@@ -120,6 +120,8 @@ class TeacherNotice(FixtureCase):
             for stream in (child.stdin, child.stdout, child.stderr):
                 stream.close()
             if not settled:
+                # Later tests of this class must not reuse the HOME it may still write.
+                self._seed.snapshot.poison('hook_group', str(child.pid), 'still present after SIGKILL')
                 self.fail('hook process group %d still present after SIGKILL' % child.pid)
         self.assertEqual(child.returncode, 0, stderr)
         answer = json.loads(stdout)
