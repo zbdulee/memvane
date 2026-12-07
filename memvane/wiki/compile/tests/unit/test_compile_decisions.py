@@ -48,7 +48,7 @@ class CompileDecisions(FixtureCase):
                 'docs/../../escape.md', 'concepts/.hidden/foo.md', '', '   ', 'bad\x00path.md', 7,
                 'decisions/wrong.md', 'concepts/wrong.txt', 'docs/loop.md',
                 'concepts/' + 'n' * 300 + '.md', 'concepts/occupied/alpha.md', 'concepts/folder.md',
-                'concepts/' + '/'.join(['d' * 200] * 6) + '/deep.md')
+                'concepts/' + '/'.join(['d' * 200] * 25) + '/deep.md')
         for path, kept in [(p, True) for p in keep] + [(p, False) for p in drop]:
             with self.subTest(path=path):
                 candidate = {'title': 'Hint', 'targetPath': path}
