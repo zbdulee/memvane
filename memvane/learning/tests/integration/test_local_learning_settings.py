@@ -26,7 +26,7 @@ import sys
 from unittest import mock
 
 from memvane.learning import default_enrollment, project_learning_setup as setup
-from memvane.learning.context_learning import host_inventory, learning_profile, shared, teacher_state
+from memvane.learning.context_learning import host_inventory, learning_profile, selector_heal, shared, teacher_state
 from memvane.learning.context_learning.store import canonical
 from memvane.learning.tests.old_bundle_121 import EnabledInstall, Interrupted, old_bundle
 from memvane.settings import types as settings_types
@@ -35,6 +35,8 @@ from tests.support.install_builder import build_install
 from tests.support.project import make_project
 
 RELEASED = 'v1.1.12'
+# The selector warm writer itself; ``LocalInstall`` stands in for it while enrolling.
+REAL_WARM = selector_heal.warm
 CHILD_ENROLL = '''import json, sys
 from unittest import mock
 cfg = json.loads(sys.argv[1])
@@ -178,7 +180,7 @@ class LocalInstall(EnabledInstall):
         (``_prepare_namespace``); ``project_learning_setup.prepare`` and
         ``activate`` then run as the setup skill runs them: a released ``tag``'s
         in a child with the same host stand-ins, or this bundle's (stopped at
-        ``fault`` when given).
+        ``fault`` when given; a callable ``fault`` is called at each point instead).
         """
         import time
         from memvane.learning.context_learning import selector_heal
@@ -191,7 +193,7 @@ class LocalInstall(EnabledInstall):
             def stop(reached):
                 if reached == fault:
                     raise Interrupted(reached)
-            setup.activate(plan, accepted_sha256=setup.proposal_sha256(plan), fault=stop)
+            setup.activate(plan, accepted_sha256=setup.proposal_sha256(plan), fault=fault if callable(fault) else stop)
             return root
         script = self.tmp / 'explicit_released.py'
         script.write_text(CHILD_EXPLICIT, encoding='utf8')
@@ -414,6 +416,40 @@ class LocalLearningSettings(LocalInstall):
         self.assertEqual(self.selection_root(), self.root)
         self.assertEqual(self.record(), 'preserved')
 
+    def test_default_enrollment_racing_explicit_setup_writes_no_profile(self):
+        """L/N/none: the explicit setup and the default enrollment race; one project lock, nothing half-written.
+
+        While the explicit setup holds the project's setup lock (its journal is
+        written, its profile not yet), the default enrollment's activation waits
+        for that lock (non-blocking here: it is held) before any write. After the
+        explicit setup finishes, the overlay names its namespace and the default
+        enrollment writes no profile.
+        """
+        import fcntl
+        from memvane.learning.context_learning import project_scope
+        real = fcntl.flock
+        reached = []
+
+        def racing(point):
+            if point != 'prepared':
+                return
+            with mock.patch.object(setup.fcntl, 'flock', side_effect=lambda fd, op: real(fd, op | fcntl.LOCK_NB)):
+                with self.assertRaises(BlockingIOError):
+                    default_enrollment.prepare(self.project, self.state, self.install_id, lease_fd=-1)
+            reached.append(point)
+            for name in (setup.NAME, learning_profile.NAME, learning_profile.INSTALL, project_scope.NAME):
+                self.assertFalse((self.root / name).exists(), name)
+        explicit = self.explicit(fault=racing)
+        self.assertEqual(reached, ['prepared'])
+        self.assertEqual(self.read(setup.NAME, explicit)['phase'], 'activated')
+        self.assertEqual(self.selection_root(), explicit)
+        result = default_enrollment.prepare(self.project, self.state, self.install_id, lease_fd=-1)
+        self.assertNotEqual(result.get('status'), 'selected', result)
+        for name in (setup.NAME, learning_profile.NAME, learning_profile.INSTALL, project_scope.NAME):
+            self.assertFalse((self.root / name).exists(), name)
+        self.assertEqual(self.selection_root(), explicit)
+        self.assertEqual(self.settings.read_bytes(), self.source)
+
     def reset_namespace(self):
         import shutil
         shutil.rmtree(self.root)
@@ -500,7 +536,8 @@ class OverlayRules(LocalInstall):
         self.assertEqual(self.config()['localLearningRoots'][1:], [str(self.root)])
 
     def test_route_the_product_refuses_gives_no_overlay(self):
-        """Valid values the route classifier still refuses: another store scope or incarnation, a disagreeing marker.
+        """Valid values the route classifier still refuses: another store scope or incarnation, a disagreeing
+        or missing marker, a second record or marker above the project.
 
         Each row starts from the real writers' route record and selection
         marker; the settings reader and ``select_route`` agree on every row.
@@ -513,6 +550,7 @@ class OverlayRules(LocalInstall):
         route = settings.folder(self.project) / 'route.json'
         marker = settings.folder(self.project) / route_types.QMD_SELECTION_MARKER
         parent = settings.folder(self.project.parent) / route_types.QMD_SELECTION_MARKER
+        above = settings.folder(self.project.parent) / 'route.json'
         saved = {path: (path.read_bytes(), path.stat().st_mode & 0o777) for path in (route, marker)}
         record, selection = json.loads(saved[route][0]), json.loads(saved[marker][0])
         self.assertEqual(selection['routeSha256'], hashes.sha256(saved[route][0]).hexdigest())
@@ -536,7 +574,17 @@ class OverlayRules(LocalInstall):
                 ('marker of another install', lambda: write(marker, json.dumps(
                     {**selection, 'installId': other(selection['installId'])}).encode())),
                 ('marker above the project', lambda: (parent.parent.mkdir(mode=0o700, exist_ok=True),
-                                                      parent.write_bytes(saved[marker][0]))))
+                                                      parent.write_bytes(saved[marker][0]))),
+                ('no marker', marker.unlink),
+                ('record above the project', lambda: (above.parent.mkdir(mode=0o700, exist_ok=True),
+                                                      above.write_bytes(saved[route][0]))))
+
+        def clean():
+            for path, (data, _mode) in saved.items():
+                write(path, data)
+            for path in (parent, above):
+                if path.exists():
+                    path.unlink()
         try:
             for name, change in rows:
                 with self.subTest(row=name):
@@ -545,17 +593,33 @@ class OverlayRules(LocalInstall):
                                      ('candidate', 'preview'))
                     self.assertEqual(self.config()['localLearningRoots'][1:], [])
                     self.assertIsNone(self.config()['localLearning'])
-                    for path, (data, _mode) in saved.items():
-                        write(path, data)
-                    if parent.exists():
-                        parent.unlink()
+                    clean()
         finally:
-            for path, (data, _mode) in saved.items():
-                write(path, data)
-            if parent.exists():
-                parent.unlink()
+            clean()
         self.assertIn(select_route(str(self.project), action='recall')['state'], ('candidate', 'preview'))
         self.assertEqual(self.config()['localLearningRoots'][1:], [str(self.root)])
+
+    def test_store_with_a_hot_journal_gives_no_overlay_and_is_not_rolled_back(self):
+        """A writer killed mid-transaction leaves a hot ``-journal``: the reader gives no overlay and opens nothing.
+
+        Both URI forms of ``_query_only_uri`` are rows: the ``mode=ro`` one and
+        Apple SQLite's ``mode=rw`` one, whose connection would roll the journal back.
+        """
+        from memvane.kernel import errors
+        from tests.support.sqlite_hot_journal import kill_mid_write
+        self.enroll()
+        self.assertEqual(self.config()['localLearningRoots'][1:], [str(self.root)])
+        store = self.state / 'store.sqlite'
+        kill_mid_write(store)
+        torn, journal = store.read_bytes(), Path(str(store) + '-journal')
+        hot = journal.read_bytes()
+        real = errors._query_only_uri
+        for name, uri in (('query-only uri', real),
+                          ('apple uri', lambda path, sealed=False: Path(path).as_uri() + '?mode=rw')):
+            with self.subTest(uri=name), mock.patch.object(errors, '_query_only_uri', side_effect=uri):
+                self.assertEqual(self.config()['localLearningRoots'][1:], [])
+                self.assertIsNone(self.config()['localLearning'])
+                self.assertEqual((store.read_bytes(), journal.read_bytes()), (torn, hot))
 
     def test_intent_with_duplicate_keys_or_a_second_link_names_no_namespace(self):
         """The install intent is read as one JSON object of one link; otherwise it is no candidate."""
@@ -911,6 +975,36 @@ class StripLearningSettings(LocalInstall):
             self.refused('strip_hosts_changed', review['settingsSha256'])
         # Listed again, the folder no longer matches its cache copy: no inventory, no write.
         self.refused('strip_host_inventory_unavailable', review['settingsSha256'])
+
+    def test_folder_changed_after_the_marker_judgment_refuses(self):
+        """N judged, then a released copy in the folder before the digest: the digest is of the judged bytes.
+
+        The judgment and the digest under the lock compare one read of each
+        host's settings types; a swap right after the judgment leaves the
+        lock's read differing from the judged bytes, so nothing is written.
+        """
+        load = self.directory_marketplace()
+        review = self.strip()
+        self.assertEqual(review['status'], 'review_required', review)
+        real = default_enrollment._older_hosts
+        released = (old_bundle(RELEASED) / 'memvane/settings/types.py').read_bytes()
+
+        def swapped(*args):
+            value = real(*args)
+            (load / 'memvane/settings/types.py').write_bytes(released)
+            return value
+        replaced = []
+        real_replace = os.replace
+
+        def counting(src, dst, *args, **kwargs):
+            if Path(dst) == self.settings:
+                replaced.append(dst)
+            return real_replace(src, dst, *args, **kwargs)
+        with mock.patch.object(default_enrollment, '_older_hosts', side_effect=swapped), \
+                mock.patch('os.replace', side_effect=counting):
+            self.refused('strip_hosts_changed', review['settingsSha256'])
+        self.assertEqual(replaced, [])
+        self.assertEqual(self.selection_root(), self.root)
 
     def test_codex_row_without_an_installed_flag_is_no_absence(self):
         """A MemVane row Codex lists without ``installed``: the whole-inventory read cannot rule it out."""
@@ -1269,6 +1363,85 @@ class InterruptedTransactions(LocalInstall):
         self.assertEqual(self.targets(), old)
         self.assertFalse((self.root / learning_profile.RENEWAL).exists())
 
+    def request(self, **kwargs):
+        """The selector request a SessionStart, sync or wake makes for this install (spawn stubbed by the caller)."""
+        from memvane.learning import selector_maintenance as maintenance
+        from memvane.runtime.api import sync_owner
+        with sync_owner(Path(self.decision['storePath']), wait=False) as owner:
+            self.assertIsNotNone(owner)
+            return maintenance._request_owned(self.decision, owner, **kwargs)
+
+    def warmed(self):
+        """The real selector warm writer on the namespace, with only the resident service standing in."""
+        from memvane.learning.context_learning import inference_service
+        with mock.patch.object(inference_service, '_policy', return_value=({}, {})), \
+                mock.patch.object(inference_service, 'predict', return_value=({}, {})), \
+                mock.patch.object(selector_heal, '_service_identity', return_value=[1, 1, 1, 'service']):
+            self.assertEqual(REAL_WARM(self.project, state=self.root)['status'], 'selector_warm')
+
+    def settle_request(self, first):
+        """One spawned request run by maintenance; returns its completed row and the spawn count afterwards."""
+        from memvane.journal.api import ledger_read_json
+        from memvane.learning import selector_maintenance as maintenance
+        path = self.state / maintenance.REQUEST_FILE
+        spawned = []
+        with mock.patch.object(maintenance.subprocess, 'Popen', side_effect=lambda *a, **k: spawned.append(a)):
+            self.assertEqual(self.request(**first)['status'], 'spawned')
+            attempt = ledger_read_json(path)
+            with mock.patch.dict(os.environ, {'MEMVANE_SELECTOR_REQUEST_NS': str(attempt['requestedNs'])}):
+                self.maintain()
+            row = ledger_read_json(path)
+            self.assertEqual(row, {'requestedNs': attempt['requestedNs'], 'failures': 0, 'retryAfterNs': 0})
+            self.assertIs(maintenance._pending_request(row, self.decision), False)
+            for origin in ('session', 'sync'):
+                self.assertEqual(self.request(force=False, origin=origin), {'status': 'skipped'})
+            with mock.patch.dict(os.environ, {'QMD_SETUP_GUARD_FIXTURE': ''}):
+                self.assertEqual(maintenance.due_request(str(self.project)), {'status': 'none'})
+        self.assertEqual(ledger_read_json(path), row)
+        return len(spawned)
+
+    def test_request_after_a_restored_pair_that_needs_reapproval_completes(self):
+        """Renewal stopped at its fourth write, then the dashboard's settings write: one request settles it.
+
+        The run restores the old pair and the fresh renewal needs the owner's
+        approval (``renewal_binding_changed``): a settled outcome, so the
+        request row completes and later SessionStarts and syncs spawn nothing.
+        """
+        self.enroll()
+        self.warmed()
+        old = self.targets()
+        self.interrupt_renewal(4, '9.9.4')
+        edited = self.settings_writer(['build'])
+        self.assertEqual(self.settle_request({'force': True}), 1)
+        self.assert_settled(self.root)
+        self.assertEqual(self.targets(), old)
+        self.assertEqual(self.settings.read_bytes(), edited)
+        self.assertEqual(self.record(), 'preserved')
+
+    def test_opt_out_after_a_stopped_renewal_restores_the_old_pair_once(self):
+        """Renewal stopped at its fourth write, then the owner's opt-out (``capture: false``) in the file.
+
+        The stopped intent still owns the targets: the request is spawned for
+        it, the run only restores the old pair, and with nothing left the
+        opt-out skips every later request.
+        """
+        from memvane.learning import selector_maintenance as maintenance
+        self.enroll()
+        self.warmed()
+        old = self.targets()
+        self.interrupt_renewal(4, '9.9.4')
+        self.write(self.settings, {**self.file(), 'contextLearning': {'capture': False}})
+        opted_out = self.settings.read_bytes()
+        self.assertEqual(self.record(), 'disabled')
+        self.assertEqual(self.settle_request({'force': False, 'origin': 'session'}), 1)
+        self.assertFalse((self.root / learning_profile.RENEWAL).exists())
+        self.assertEqual(self.targets(), old)
+        self.assertEqual(self.settings.read_bytes(), opted_out)
+        events = []
+        with mock.patch.object(maintenance, '_request_event', side_effect=lambda *a, **k: events.append(a[2])):
+            self.assertEqual(self.request(force=True), {'status': 'skipped'})
+        self.assertEqual(events, ['learning_disabled'])
+
     def test_settings_written_again_during_a_stopped_restore_still_settles(self):
         """The restore itself stopped after one write, then another settings write: the next pass finishes it.
 
@@ -1316,8 +1489,8 @@ class InterruptedTransactions(LocalInstall):
         self.assertEqual(self.settings.read_bytes(), self.source)
 
 
-class CarriedNamespace(LocalInstall):
-    """A released enrollment's namespace carried to another install, then its transactions stopped.
+class CarryFixture(LocalInstall):
+    """A released enrollment's namespace, its install released and another install built.
 
     The earlier install's own records are of a state-format-1 install, which
     only a released 1.x bundle writes; ``_earlier_install_selected`` and
@@ -1327,9 +1500,13 @@ class CarriedNamespace(LocalInstall):
 
     teacher_off = True
 
+    def before_release(self):
+        """The earlier install's last writes, while it is still the selected one."""
+
     def setUp(self):
         super().setUp()
         self.enroll_released()
+        self.before_release()
         self.assertEqual(self.built.restore().get('status'), 'released')
         self.other_id = '5' * 32
         self.other = build_install(self, self.fixture, install_id=self.other_id)
@@ -1347,6 +1524,10 @@ class CarriedNamespace(LocalInstall):
         self.assertEqual(self.carried, [default_enrollment._intent(self.project, self.root, self.install_id)])
         self.assertEqual(json.loads((self.other.state / default_enrollment.NAME).read_text(encoding='utf8')),
                          default_enrollment._intent(self.project, self.root, self.other_id))
+
+
+class CarriedNamespace(CarryFixture):
+    """The carried namespace's transactions, stopped after the carry."""
 
     def test_strip_keeps_the_root_of_a_carried_namespace(self):
         """Before the carry the file's root is its only trace; after it the namespace is still install-keyed."""
@@ -1391,6 +1572,84 @@ class CarriedNamespace(LocalInstall):
                                  'preserved')
         self.assertEqual(self.settings.read_bytes(), stripped)
         self.assertFalse(default_enrollment.default_namespace(self.project, self.other_id).exists())
+
+
+
+CHILD_ENABLE_STOPPED = '''import json, sys
+from pathlib import Path
+cfg = json.loads(sys.argv[1])
+from memvane.learning import default_teacher_enable as enable
+
+
+class Stopped(Exception):
+    pass
+
+
+def fault(point):
+    if point == 'intent':
+        raise Stopped(point)
+try:
+    enable.run(Path(cfg['root']), cfg['project'], host='claude', host_version=cfg['version'],
+               install_id=cfg['installId'], fault=fault)
+except Stopped:
+    print(json.dumps({'stopped': 'intent'}))
+'''
+
+
+class CarryOriginPending(CarryFixture):
+    """The released bundle's teacher-enable stopped at its intent on the earlier namespace, then the carry.
+
+    That intent is the earlier install's: only its own bundle finishes or
+    undoes it. The carry settles as ``carryover_origin_pending`` on every pass
+    (the running version is published and no request is due) until the owner
+    restores the origin; then the carry runs once.
+    """
+
+    def before_release(self):
+        from memvane.learning import default_teacher_enable as enable
+        (self.root / teacher_state.SWITCH_NAME).unlink()
+        script = self.tmp / 'enable_stopped.py'
+        script.write_text(CHILD_ENABLE_STOPPED, encoding='utf8')
+        cfg = {'project': str(self.project), 'root': str(self.root), 'installId': self.install_id,
+               'version': self.version}
+        code, out, err = self.run_child([str(self.bin / 'python3'), '-B', str(script), json.dumps(cfg)],
+                                        patched=True, bundle=old_bundle(RELEASED))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out.strip().splitlines()[-1]), {'stopped': 'intent'})
+        self.assertTrue((self.root / enable.INTENT).is_file())
+
+    def other_request(self, **kwargs):
+        from memvane.learning import selector_maintenance as maintenance
+        from memvane.runtime.api import sync_owner
+        with sync_owner(Path(self.other.decision['storePath']), wait=False) as owner:
+            self.assertIsNotNone(owner)
+            return maintenance._request_owned(self.other.decision, owner, **kwargs)
+
+    def test_stopped_origin_intent_settles_the_carry_until_the_owner_restores_it(self):
+        from memvane.learning import default_teacher_enable as enable
+        from memvane.learning import selector_maintenance as maintenance
+        earlier = self.namespace_files()
+        self.assertEqual(default_enrollment.record(self.project, self.other.state, self.other_id)['status'],
+                         'preserved')
+        self.assertEqual(default_enrollment.carry_blocked(self.project, self.root, self.other.state),
+                         'carryover_origin_pending')
+        spawned = []
+        with mock.patch.object(maintenance.subprocess, 'Popen', side_effect=lambda *a, **k: spawned.append(a)):
+            for origin in ('session', 'sync'):
+                self.assertEqual(self.other_request(force=False, origin=origin), {'status': 'skipped'})
+        self.assertEqual(spawned, [])
+        for _ in range(2):
+            incomplete = []
+            self.assertIs(maintenance._run(str(self.project), force=True, incomplete=incomplete), True)
+            self.assertEqual(incomplete, [])
+        self.assertEqual(self.carried, [])
+        self.assertFalse((self.other.state / default_enrollment.NAME).exists())
+        self.assertEqual(self.namespace_files(), earlier)
+        # The owner undoes the stopped enable with the product's restore; the next pass carries once.
+        self.assertEqual(enable.restore(self.root, self.project)['status'], 'restored')
+        self.assertFalse((self.root / enable.INTENT).exists())
+        self.assertIsNone(default_enrollment.carry_blocked(self.project, self.root, self.other.state))
+        self.carry()
 
 
 if __name__ == '__main__':

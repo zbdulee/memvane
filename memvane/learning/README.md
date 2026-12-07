@@ -122,6 +122,12 @@ teacher 스위치는 그 namespace에서 이어진다.
 같은 버전에서 기존 기본 학습을 연결하는 요청은 `selector-heal-request.json`에
 `carryoverPending: true`를 기록한다. 갱신과 warm이 완료되면 표시를 지우고,
 완료 전에 중단된 요청은 다시 처리한다.
+renewal이 소유자의 재승인이 있어야 바뀌는 사유(`default_renewal.REAPPROVAL`:
+결속·권한·정책 변경, 학습 꺼짐)로 거절하면 selector 유지보수는 이전 쌍을 그대로 두고
+`renewal_reapproval_required`를 남긴 뒤 실행 중 버전을 게시한다. 요청은 완료되고 같은
+입력으로 다시 띄우지 않는다. 파일이 opt-out이어도 선택 namespace에 멈춘 renewal
+intent가 남아 있으면 요청을 띄우고, 유지보수는 새 쌍 없이 이전 쌍만 되돌린다
+(`default_renewal.restore_stopped`). 되돌린 뒤의 요청은 `learning_disabled`로 건너뛴다.
 기본 grant는 해당 host가 프로젝트에서 선택한 MemVane marketplace와
 출처·설치 바이트에 결속하며 다른 marketplace 항목은 결속하지 않는다.
 다른 host의 사본이 갱신하면 marketplace id·scope·projectPath가 같고 두
@@ -263,10 +269,10 @@ namespace가 후보가 아니거나 파일이 이 기계의 다른 안전한 nam
 `installId`·`scopeId`·`storeIncarnation` 형식, 1 이상의 정수 state format —
 route 분류기와 같은 규칙) 같은 `projectRoot`·현재 state format과 그 설치의
 `stateRoot`·`storePath`를 적고 링크 1개의 소유자 파일일 때만 쓴다. route 분류기와
-같이 프로젝트 위 디렉터리에 선택 marker(`selection.json`)가 없어야 하고, 프로젝트의
-marker가 있으면 그 schema·`projectRoot`·`installId`와 route 바이트의 SHA-256이 맞아야
-하며, store의 `store_meta`(incarnation·scope)가 기록의 `storeIncarnation`·`scopeId`와
-같아야 한다. intent는 중복 키
+같이 프로젝트 위 디렉터리에 `route.json`·선택 marker(`selection.json`)가 없어야 하고,
+프로젝트의 marker가 있어 그 schema·`projectRoot`·`installId`와 route 바이트의 SHA-256이
+맞아야 하며, store의 `store_meta`(incarnation·scope)가 기록의 `storeIncarnation`·`scopeId`와
+같아야 한다. store 옆에 `-journal`이 있으면 store를 열지 않고 후보로 보지 않는다. intent는 중복 키
 없는 JSON으로 한 번에 읽은 링크 1개의 파일이어야 하고 `learning_intent`와 정확히
 같아야 하며, namespace의 `default-learning-binding.json`은 그 설치의 intent(자기
 namespace)이거나 이전 설치가 자기 namespace에 남긴 intent(이어받은 namespace)와
@@ -296,6 +302,9 @@ renewal은 지금 파일로 다시 계획한다.
 명시 namespace의 setup은 실제 설정이 이미 다른 namespace(기본 등록의 overlay 등)를
 가리키면 `prepare`에서 첫 쓰기 전에 `profile_namespace_changed`로 거절한다
 (`learning_profile.require_namespace`). `activate`의 proposal도 같은 규칙을 쓴다.
+`live-selection` 아래 namespace의 `activate`는 명시·기본 namespace를 가리지 않고
+프로젝트 하나에 한 setup lock(`<project key>.setup.lock`)을 잡은 뒤 그 안에서
+`prepare`를 다시 확인한다. 두 활성화가 겹치면 뒤의 것은 첫 쓰기 전에 거절된다.
 
 파일에 이미 있는 기계별 값은 계속 읽는다. 지우는 것은 명시 요청
 (`setup strip-learning-settings`, `learning-shared strip-learning-settings`)뿐이고 두
@@ -310,6 +319,9 @@ namespace는 설치 id로 키가 정해지므로 파일 root가 그것을 다음
    Claude `directory` 마켓플레이스의 `marketplace.json`, cache 사본의 settings types와
    목록이 고른 각 번들 루트(마켓플레이스 폴더처럼 cache 밖에 있는 실행 루트 포함)와 그
    settings types를 담는다.
+   판정한 표식과 digest에 넣는 settings types는 같은 fd로 한 번 읽은 바이트다
+   (`host_inventory.bundle_markers`). lock 안의 digest는 디스크를 다시 읽으므로 판정
+   뒤에 번들이 바뀌면 다르다.
 2. 설치된 plugin 사본에서만 계속한다. route 결정을 기록한다.
 3. `settings_lock`과 route 설치의 reader lifetime 공유 lease를 잡는다.
    같은 lease를 배타로 잡는 쓰기는 현재 major의 같은 설치에 대한 `restore-origin`뿐이라
@@ -358,9 +370,13 @@ namespace는 건드리지 않는다. state format 1 설치에서 넘어오는 `c
 namespace를 이어받고, 출시 writer가 파일에 쓴 root로 그 namespace를 찾는다
 (`carry_supported`: 이전 설치의 `v1/installs/<id>` 기록이 있어야 한다). state format 2
 설치끼리는 이어받지 않는다. 파일 root가 남아 있으면 새 설치는 그 namespace를
-보존하고(`preserved`), renewal은 매번 `carryover_unsupported`를 돌려준다. selector
-유지보수는 이를 종료 결과로 보고 heal·warm 없이 실행 중 버전을 게시하며 같은
-이어받기를 다시 요청하지 않는다. 그 namespace의 warm receipt가 없어도 새 설치의 warm
+보존하고(`preserved`), renewal은 매번 `carryover_unsupported`를 돌려준다. 이전
+설치의 renewal·teacher-enable intent가 그 namespace에 멈춰 있으면 이어받기 전
+renewal은 `carryover_origin_pending`을 돌려준다(`default_enrollment.carry_blocked`).
+그 intent는 이전 설치의 번들만 끝내거나 되돌린다. selector
+유지보수는 두 결과를 종료 결과로 보고 heal·warm 없이 실행 중 버전을 게시하며 같은
+이어받기를 다시 요청하지 않는다. 소유자가 이전 intent를 되돌리면(teacher-enable
+`restore`) 다음 요청에서 한 번 이어받는다. 그 namespace의 warm receipt가 없어도 새 설치의 warm
 의무가 아니므로 SessionStart·sync·wake 요청이 다시 띄우지 않는다
 (`selector_maintenance._uncarried_predecessor`).
 
@@ -369,7 +385,8 @@ namespace를 이어받고, 출시 writer가 파일에 쓴 root로 그 namespace�
 `v1.1.12`·`v1.1.12+rev.3`(state format 2) 기본 등록과 `v1.1.0`·`v1.1.12` 명시
 setup을 실제 writer로 만들고, carry-forward·renewal·teacher-enable과 중단 복구는 이전
 설치의 format 1 증명(`_earlier_install_selected`·`carry_supported`)만 대역으로 두고
-확인한다.
+확인한다. 이어받기 전 이전 namespace에 멈춘 intent는 출시 `v1.1.12` teacher-enable
+writer를 intent 직후 중단해 만든다.
 
 ## 기본 teacher
 

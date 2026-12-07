@@ -541,6 +541,25 @@ def _locked(root):
     finally:os.close(fd)
 
 
+@contextmanager
+def _project_locked(project,root):
+    """One activation per project across its namespaces in ``live-selection`` (explicit and default).
+
+    The setup re-proves ``prepare`` under it, so the later of two racing
+    activations refuses before its first write; a root elsewhere is no overlay
+    candidate and takes only its own lock. The base may be 0755; the lock file is private.
+    """
+    from memvane.learning.context_learning.runtime_setup import learning_state_base
+    from memvane.runtime.api import coordination_lock
+    from memvane.settings.types import learning_namespace
+    explicit=Path(learning_namespace(learning_state_base(),project))
+    if Path(root).parent!=explicit.parent:
+        yield;return
+    fd=coordination_lock(_path(explicit.parent,directory=True)/(explicit.name+'.setup.lock'))
+    try:fcntl.flock(fd,fcntl.LOCK_EX);yield
+    finally:os.close(fd)
+
+
 def _write(path,value):
     _path(path,private=True,missing=True);_path(path.parent,directory=True,private=True)
     _atomic_json(path,value);_sync(path.parent)
@@ -595,7 +614,7 @@ def activate(plan,*,accepted_sha256,fault=lambda _:None):
     if accepted_sha256!=proposal_sha256(plan):raise ValueError('setup_acceptance_required')
     mode=plan.get('mode','default')
     project,root=_namespace(plan['projectRoot'],plan['namespaceRoot'],mode=mode)
-    with _locked(root):
+    with _project_locked(project,root),_locked(root):
         current=prepare(project,root,expires_at_unix_ms=plan['expiresAtUnixMs'],
                         not_before_unix_ms=plan['notBeforeUnixMs'],cohort_id=plan['cohortId'],
                         mode=mode,memory_profile=plan['policy'].get('adaptiveMemory'),

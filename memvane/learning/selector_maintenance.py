@@ -71,11 +71,44 @@ def _missing_warm_receipt(project, decision=None):
     return _missing_warm_at(state)
 
 
+def _carryover_due(decision, previous):
+    """An earlier install's namespace this install still owes a carry (or a stopped carried renewal)."""
+    from memvane.learning import default_enrollment
+    from memvane.learning.context_learning.learning_profile import RENEWAL
+    state = Path(decision['journalPath']).parent
+    predecessor = default_enrollment.predecessor_namespace(decision['projectRoot'], decision['installId'], state)
+    if predecessor is None:
+        return False
+    if not os.path.lexists(state / default_enrollment.NAME):
+        return default_enrollment.carry_blocked(decision['projectRoot'], predecessor, state) is None
+    return (os.path.lexists(predecessor / RENEWAL) or _failure_count(previous) > 0
+            or (isinstance(previous, dict) and previous.get(CARRYOVER_PENDING) is True))
+
+
+def _stopped_renewal(decision):
+    """The selected install's namespace still holds a stopped renewal intent (read-only)."""
+    from memvane.learning import default_enrollment
+    from memvane.learning.context_learning.learning_profile import RENEWAL
+    try:
+        root = default_enrollment.selected_namespace(decision['projectRoot'], Path(decision['journalPath']).parent,
+                                                     decision['installId'])
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+    return os.path.lexists(root / RENEWAL)
+
+
+def _same_version_due(decision, enrollment):
+    """Work a same-version request still owes: runtime choice, warm, teacher enable, or a stopped renewal under opt-out."""
+    return (enrollment.get('status') in ('pending_runtime', 'disabled')
+            or _missing_warm_receipt(decision['projectRoot'], decision)
+            or _teacher_enable_needed(decision))
+
+
 def _uncarried_predecessor(decision, root):
     """``root`` is an earlier install's default namespace this install can never carry.
 
-    ``renew`` settles that case as ``carryover_unsupported`` and ``_run`` does
-    not warm it, so its missing receipt is not this install's obligation.
+    ``renew`` settles that case (``default_enrollment.carry_blocked``) and
+    ``_run`` does not warm it, so its missing receipt is not this install's obligation.
     """
     from memvane.learning import default_enrollment
     state = Path(decision['journalPath']).parent
@@ -85,7 +118,7 @@ def _uncarried_predecessor(decision, root):
     if default_enrollment.predecessor_namespace(project, decision['installId'], state) != Path(root):
         return False
     return (not os.path.lexists(state / default_enrollment.NAME)
-            and not default_enrollment.carry_supported(project, root, state))
+            and default_enrollment.carry_blocked(project, root, state) is not None)
 
 
 def _missing_warm_at(state):
@@ -154,7 +187,7 @@ def _request_owned(decision, owner, *, force, origin='session', reoffer=True):
     from memvane.learning import default_enrollment
     state = Path(decision['journalPath']).parent
     enrollment = default_enrollment.record(decision['projectRoot'], state, decision['installId'])
-    if enrollment.get('status') == 'disabled':
+    if enrollment.get('status') == 'disabled' and not _stopped_renewal(decision):
         _request_event(decision, 'skipped', 'learning_disabled', origin=origin)
         return dict(_SKIPPED)
     if origin in ('sync', 'wake') and enrollment.get('status') == 'pending_runtime':
@@ -168,9 +201,7 @@ def _request_owned(decision, owner, *, force, origin='session', reoffer=True):
         if model is None:
             _request_event(decision, 'skipped', 'learning_runtime_pending', origin=origin)
             return dict(_SKIPPED)
-    retry = running == highest and (enrollment.get('status') == 'pending_runtime'
-                                    or _missing_warm_receipt(decision['projectRoot'], decision)
-                                    or _teacher_enable_needed(decision))
+    retry = running == highest and _same_version_due(decision, enrollment)
     path = state / REQUEST_FILE
     now = time.time_ns()
     previous = {}
@@ -180,16 +211,8 @@ def _request_owned(decision, owner, *, force, origin='session', reoffer=True):
     except (OSError, ValueError, RuntimeError):
         last = None
     retry_after = previous.get('retryAfterNs', 0) if isinstance(previous, dict) else 0
-    carryover = False
-    if running == highest and enrollment.get('status') == 'preserved' and decision.get('stateFormat') == 2:
-        from memvane.learning.context_learning.learning_profile import RENEWAL
-        predecessor = default_enrollment.predecessor_namespace(decision['projectRoot'], decision['installId'], state)
-        carryover = predecessor is not None and (
-            os.path.lexists(state / default_enrollment.NAME)
-            or default_enrollment.carry_supported(decision['projectRoot'], predecessor, state)) and (
-            not os.path.lexists(state / default_enrollment.NAME) or os.path.lexists(predecessor / RENEWAL)
-            or _failure_count(previous) > 0 or
-            (isinstance(previous, dict) and previous.get(CARRYOVER_PENDING) is True))
+    carryover = (running == highest and enrollment.get('status') == 'preserved'
+                 and decision.get('stateFormat') == 2 and _carryover_due(decision, previous))
     retry = retry or carryover
     if not force and running == highest and not retry:
         if origin not in ('sync', 'wake'):
@@ -629,6 +652,57 @@ def _heal_and_warm(project, decision, lease, enable, unsettled):
     return None
 
 
+_PUBLISH = object()
+# Renewal outcomes that end the pass without a retry; the namespace stays as it is.
+_SETTLED_RENEWALS = {'carryover_unsupported': 'renewal_carryover_unsupported',
+                     'carryover_origin_pending': 'renewal_carryover_origin_pending'}
+
+
+def _settle_namespace(project, decision, lease, enable, result, unsettled):
+    """The namespace step after ``prepare``: ``_PUBLISH`` to publish the running version, else ``_run``'s result."""
+    from memvane.diagnostics import api as diagnostics
+    from memvane.learning import default_renewal
+    from memvane.learning.context_learning import selector_heal
+    state, status = Path(decision['journalPath']).parent, result.get('status')
+    if status == 'disabled' and _stopped_renewal(decision):
+        # Learning is off: the stopped renewal only gets its old pair back; nothing is newly approved.
+        try:
+            default_renewal.restore_stopped(project, state, decision['installId'], lease_fd=lease)
+        except ValueError as exc:
+            diagnostics.emit('learning.selector.maintenance', outcome='failed', reason=str(exc)[:80], decision=decision)
+            return unsettled('renewal_refused')
+        return _PUBLISH
+    if status not in ('selected', 'preserved'):
+        # pending_runtime needs installation/model choice, not an hourly poll.
+        return None if status == 'pending_runtime' else unsettled('prepare_status')
+    if status == 'selected':
+        return _PUBLISH
+    if enable:
+        # An interrupted enable settles first; renewal and the selector stay fenced until then.
+        _teacher_enable(project, decision, lease, recover_only=True)
+    try:
+        renewed = default_renewal.renew(project, state, decision['installId'], lease_fd=lease)
+    except (ValueError, selector_heal.HealRefused) as exc:
+        code = str(exc)
+        if code in default_renewal.REAPPROVAL:
+            # The old pair stays; only the owner's setup (or the settings returning) changes this.
+            diagnostics.emit('learning.selector.maintenance', outcome='skipped',
+                             reason='renewal_reapproval_required', decision=decision)
+            return _PUBLISH
+        diagnostics.emit('learning.selector.maintenance', outcome='failed',
+                         reason=code if code.startswith('renewal_') else 'renewal_refused', decision=decision)
+        return unsettled('renewal_refused')
+    if renewed.get('status') == 'teacher_enable_pending':
+        return unsettled('teacher_enable_pending')
+    if renewed.get('status') in _SETTLED_RENEWALS:
+        # The file's namespace stays as it is; nothing here retries a carry that cannot be proven.
+        diagnostics.emit('learning.selector.maintenance', outcome='skipped',
+                         reason=_SETTLED_RENEWALS[renewed['status']], decision=decision)
+        return _PUBLISH
+    step = _heal_and_warm(project, decision, lease, enable, unsettled)
+    return _PUBLISH if step is None else step
+
+
 def _run(project, *, force=False, incomplete=None):
     """Serialize selector repair and monotonic version publication off-hook.
 
@@ -687,32 +761,9 @@ def _run(project, *, force=False, incomplete=None):
             from memvane.learning.context_learning.inference_timing import clean
             diagnostics.emit('learning.selector.warm', outcome=result.get('warm'), decision=decision,
                              **clean(result.get('timing')))
-        if result.get('status') not in ('selected', 'preserved'):
-            if result.get('status') == 'pending_runtime':
-                return None  # Needs installation/model choice, not an hourly poll.
-            return unsettled('prepare_status')
-        if result.get('status') == 'preserved':
-            from memvane.learning.default_renewal import renew
-            if enable:
-                # An interrupted enable settles first; renewal and the selector stay fenced until then.
-                _teacher_enable(project, decision, lease, recover_only=True)
-            try:
-                renewed = renew(project, Path(decision['journalPath']).parent, decision['installId'], lease_fd=lease)
-            except (ValueError, selector_heal.HealRefused) as exc:
-                code = str(exc)
-                diagnostics.emit('learning.selector.maintenance', outcome='failed',
-                                 reason=code if code.startswith('renewal_') else 'renewal_refused', decision=decision)
-                return unsettled('renewal_refused')
-            if renewed.get('status') == 'teacher_enable_pending':
-                return unsettled('teacher_enable_pending')
-            if renewed.get('status') == 'carryover_unsupported':
-                # The file's namespace stays as it is; nothing here retries a carry that cannot be proven.
-                diagnostics.emit('learning.selector.maintenance', outcome='skipped',
-                                 reason='renewal_carryover_unsupported', decision=decision)
-            else:
-                step = _heal_and_warm(project, decision, lease, enable, unsettled)
-                if step is not None:
-                    return step
+        step = _settle_namespace(project, decision, lease, enable, result, unsettled)
+        if step is not _PUBLISH:
+            return step
         with sync_owner(Path(decision['storePath']), wait=False) as owner:
             if owner is None:
                 return unsettled('publish_owner_busy')

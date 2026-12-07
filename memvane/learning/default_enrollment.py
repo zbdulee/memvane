@@ -315,6 +315,21 @@ def carry_supported(project, root, state):
     return os.path.lexists(Path(state).parent.parent.with_name('v1') / 'installs' / binding['installId'])
 
 
+def carry_blocked(project, root, state):
+    """Why ``carry_forward`` cannot take ``root`` before this install records it, or None.
+
+    ``carryover_unsupported``: no state-format-1 origin (``carry_supported``).
+    ``carryover_origin_pending``: the earlier install's own renewal or
+    teacher-enable intent is still stopped there. Both are settled outcomes:
+    the namespace stays as it is and nothing retries the carry.
+    """
+    if not carry_supported(project, root, state):
+        return 'carryover_unsupported'
+    if any(os.path.lexists(Path(root) / name) for name in (learning_profile.RENEWAL, learning_profile.TEACHER_ENABLE)):
+        return 'carryover_origin_pending'
+    return None
+
+
 def carry_forward(project, root, state, install_id):
     """Attach the old namespace while the caller holds the settings and profile locks."""
     from memvane.journal import api as journal
@@ -453,50 +468,40 @@ def _activated_profile(project, root):
 _OVERLAY_MARKER = re.compile(rb'^LOCAL_LEARNING_OVERLAY = ([0-9]+)$', re.M)
 
 
-def _reads_local_learning(root):
-    """Whether the bundle at ``root`` reads the machine-local learning overlay.
+def _reads_local_learning(evidence):
+    """Whether a bundle's settings types (``host_inventory.bundle_markers``) carry ``LOCAL_LEARNING_OVERLAY``.
 
-    Its ``memvane/settings/types.py`` carries ``LOCAL_LEARNING_OVERLAY``
-    (``settings.types``), read as text and never imported. A bundle without the
-    file or the marker reads only the settings file's learning blocks.
+    Read as text, never imported; a bundle without the file or the marker reads
+    only the settings file's learning blocks.
     """
-    path = Path(root) / 'memvane' / 'settings' / 'types.py'
-    if not os.path.lexists(path):
-        return False
-    try:
-        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_size > 1024 * 1024:
-                raise ValueError('bundle_settings_unreadable')
-            data = os.read(fd, 1024 * 1024 + 1)
-        finally:
-            os.close(fd)
-    except (OSError, ValueError) as exc:
-        raise ValueError('strip_host_inventory_unavailable') from exc
-    match = _OVERLAY_MARKER.search(data)
+    match = None if evidence is None else _OVERLAY_MARKER.search(evidence[1])
     return match is not None and int(match.group(1)) >= 1
 
 
-def _older_hosts(project, bundles):
-    """``host:root`` of every bundle in ``bundles`` (``host_inventory.installed_bundles``) that reads only the file."""
-    return [host + ':' + str(root) for host, root in bundles if not _reads_local_learning(root)]
+def _older_hosts(bundles, markers):
+    """``host:root`` of every listed bundle whose marker evidence reads only the file."""
+    return [host + ':' + str(root) for host, root in bundles if not _reads_local_learning(markers[str(root)])]
 
 
 def _host_state(project):
-    """``(roots, digest)`` of the bundles the hosts run, listed now outside any lock; refused when one reads only the file."""
+    """``(roots, digest)`` of the bundles the hosts run, listed now outside any lock; refused when one reads only the file.
+
+    The marker judged and the digest's settings types are one read
+    (``bundle_markers``); the digest under the lock reads them again.
+    """
     from memvane.learning.context_learning import host_inventory
     before = host_inventory.bundle_fingerprint(project)
     try:
         bundles = host_inventory.installed_bundles(project)
+        roots = tuple(root for _, root in bundles)
+        markers = host_inventory.bundle_markers(roots)
     except ValueError as exc:
         raise ValueError('strip_host_inventory_unavailable') from exc
-    if _older_hosts(project, bundles):
+    if _older_hosts(bundles, markers):
         raise ValueError('strip_older_host_installed')
     if host_inventory.bundle_fingerprint(project) != before:
         raise ValueError('strip_hosts_changed')
-    roots = tuple(root for _, root in bundles)
-    return roots, host_inventory.bundle_fingerprint(project, roots)
+    return roots, host_inventory.bundle_fingerprint(project, roots, markers)
 
 
 def _strip_plan(project, raw):

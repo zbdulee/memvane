@@ -1,5 +1,6 @@
 """CAS publication/recovery of default enrollment bindings, with a consumer fence."""
 import base64
+from contextlib import contextmanager
 import fcntl
 import json
 import os
@@ -163,10 +164,43 @@ def _renewal_namespace(project, state, install_id):
     root = enrollment.predecessor_namespace(project, install_id, state)
     if root is None:
         return {'status': 'not_default'}, None
-    if not os.path.lexists(Path(state) / enrollment.NAME) and not enrollment.carry_supported(project, root, state):
-        # Outside the supported carry range on every pass: a settled outcome, not a retry.
-        return {'status': 'carryover_unsupported'}, None
+    blocked = None if os.path.lexists(Path(state) / enrollment.NAME) else enrollment.carry_blocked(project, root, state)
+    if blocked is not None:
+        # The same on every pass until something else changes: a settled outcome, not a retry.
+        return {'status': blocked}, None
     return root, True
+
+
+# Refusals only the owner's setup (or the settings returning) changes: recorded once, never retried.
+REAPPROVAL = frozenset(('renewal_binding_changed', 'renewal_authority_changed', 'renewal_authority_expansion',
+                        'renewal_policy_changed', 'setup_learning_disabled'))
+
+
+@contextmanager
+def _profile_locked(project, root):
+    """The namespace setup lock, the project settings lock and the namespace profile lock, in that order."""
+    with setup._locked(root), settings_lock(project):
+        fd = coordination_lock(root/'learning-profile.lock')
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+
+def restore_stopped(project, state, install_id, *, lease_fd):
+    """Learning is off in the settings: a stopped renewal of the selected namespace only gets its old pair back."""
+    os.fstat(lease_fd)
+    project = Path(project).resolve(strict=True)
+    root = enrollment.selected_namespace(project, state, install_id)
+    if not os.path.lexists(root/profile.RENEWAL):
+        return {'status': 'current'}
+    root = setup._path(root, private=True, directory=True)
+    with _profile_locked(project, root):
+        path = root/profile.RENEWAL
+        if os.path.lexists(path):
+            _restore(project, root, install_id, read_private_json(setup._path(path, private=True)))
+        return {'status': 'restored'}
 
 
 def renew(project, state, install_id, *, lease_fd):
@@ -177,33 +211,28 @@ def renew(project, state, install_id, *, lease_fd):
     if carried is None:
         return root
     root = setup._path(root, private=True, directory=True)
-    with setup._locked(root), settings_lock(project):
-        fd = coordination_lock(root/'learning-profile.lock')
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            if carried:
-                enrollment.carry_forward(project, root, state, install_id)
-            if os.path.lexists(root/profile.TEACHER_ENABLE):
-                # The default-teacher enable transaction owns the targets until it settles.
-                return {'status': 'teacher_enable_pending'}
-            path = root/profile.RENEWAL
-            if os.path.lexists(path) and _resume(project, root, install_id,
-                                                 read_private_json(setup._path(path, private=True))):
-                return {'status': 'renewed'}
-            old = _read_targets(root)
-            target = planning.plan(project, root, _decode(old))
-            if target is None:
-                return {'status': 'current'}
-            new = {name: planning.raw(value) for name, value in target.items()}
-            from memvane.learning.context_learning.host_self import selection
-            rows, _ = selection(project)
-            installed = target[planning.scope.NAME]['proposal']['binding']['installations'][0]
-            intent = {'schema': SCHEMA, 'phase': 'intent', 'projectRoot': str(project),
-                      'namespaceRoot': str(root), 'installId': install_id, 'host': rows[0]['host'],
-                      'hostVersion': installed['version'], 'settingsSha256': file_sha(setup._project_settings(project)),
-                      'setupSha256': file_sha(root/setup.NAME), 'old': _pack(old), 'new': _pack(new)}
-            setup._write(path, intent)
-            _publish(project, root, install_id, intent)
+    with _profile_locked(project, root):
+        if carried:
+            enrollment.carry_forward(project, root, state, install_id)
+        if os.path.lexists(root/profile.TEACHER_ENABLE):
+            # The default-teacher enable transaction owns the targets until it settles.
+            return {'status': 'teacher_enable_pending'}
+        path = root/profile.RENEWAL
+        if os.path.lexists(path) and _resume(project, root, install_id,
+                                             read_private_json(setup._path(path, private=True))):
             return {'status': 'renewed'}
-        finally:
-            os.close(fd)
+        old = _read_targets(root)
+        target = planning.plan(project, root, _decode(old))
+        if target is None:
+            return {'status': 'current'}
+        new = {name: planning.raw(value) for name, value in target.items()}
+        from memvane.learning.context_learning.host_self import selection
+        rows, _ = selection(project)
+        installed = target[planning.scope.NAME]['proposal']['binding']['installations'][0]
+        intent = {'schema': SCHEMA, 'phase': 'intent', 'projectRoot': str(project),
+                  'namespaceRoot': str(root), 'installId': install_id, 'host': rows[0]['host'],
+                  'hostVersion': installed['version'], 'settingsSha256': file_sha(setup._project_settings(project)),
+                  'setupSha256': file_sha(root/setup.NAME), 'old': _pack(old), 'new': _pack(new)}
+        setup._write(path, intent)
+        _publish(project, root, install_id, intent)
+        return {'status': 'renewed'}

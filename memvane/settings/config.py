@@ -974,15 +974,18 @@ def _route_node(path, node, *, directory):
 
 
 def _selection_agrees(project, record, data):
-    """The route selection marker rule of ``journal.route_selection``: no marker above ``project``, and the
-    project's own marker (when present) names this install, project and route bytes."""
+    """The route selection marker and record rules of ``journal.route_selection`` for a v4 route.
+
+    No route record or selection marker above ``project`` (more than one record
+    or marker is ambiguous there), and the project's own marker exists and
+    names this install, project and route bytes (a v4 route without one is
+    ``selection_marker_missing``).
+    """
     for directory in Path(project).parents:
-        if os.path.lexists(project_dir.runtime_file(directory, LOCAL_SELECTION_MARKER)):
+        if any(os.path.lexists(project_dir.runtime_file(directory, name))
+               for name in (LOCAL_SELECTION_MARKER, "route.json")):
             return False
-    marker_path = project_dir.runtime_file(project, LOCAL_SELECTION_MARKER)
-    if not os.path.lexists(marker_path):
-        return True
-    marker = _local_json(marker_path, private=False)
+    marker = _local_json(project_dir.runtime_file(project, LOCAL_SELECTION_MARKER), private=False)
     return (marker is not None and set(marker) == {"schema", "projectRoot", "installId", "routeSha256"}
             and marker["schema"] == LOCAL_SELECTION_SCHEMA and marker["projectRoot"] == str(project)
             and marker["installId"] == record["installId"]
@@ -992,12 +995,15 @@ def _selection_agrees(project, record, data):
 def _store_scope(store):
     """``(incarnation, scope_id)`` of the install's store, read with ``query_only``; None when it cannot be read.
 
-    Unlike the route classifier this reader never rolls back a hot journal (a
-    write); such a store names no install until a writer opens it.
+    A rollback journal beside the store may be hot: opening it would let SQLite
+    roll it back (a write the route classifier allows itself and this reader
+    never does), so the store names no install until a writer opens it.
     """
     import sqlite3
     from contextlib import closing
     from memvane.kernel.errors import _query_only_uri
+    if os.path.lexists(str(store) + "-journal"):
+        return None
     try:
         with closing(sqlite3.connect(_query_only_uri(store), uri=True, timeout=2)) as db:
             db.execute("PRAGMA query_only=ON")
@@ -1012,10 +1018,12 @@ def route_install_id(project):
 
     The record passes the route classifier's field check
     (``types.route_record_fields_valid``) and names this project, the current
-    state format, the install's own state root and store, and their nodes; the
-    selection marker agrees with it and the store's incarnation and scope are
-    the record's (the route classifier's own checks, so a route it would refuse
-    names no install here).
+    state format, the install's own state root and store, and their nodes
+    (before and after the store read); the selection marker and single-record
+    rules hold and the store's incarnation and scope are the record's. These are
+    the route selection's checks of the record, marker and store header; the
+    collection identity and vector profile are not compared here, so the
+    install named is an overlay candidate, not a route proof for other work.
     """
     from memvane.kernel.memvane_paths import STATE_FORMAT, install_root
     record, data = _local_record(project_dir.folder(project) / "route.json", private=False,
@@ -1025,11 +1033,13 @@ def route_install_id(project):
         return None
     state = install_root(record["installId"])
     store = state / "store.sqlite"
-    if (record["stateRoot"] != str(state) or record["storePath"] != str(store)
-            or not _route_node(state, record["stateNode"], directory=True)
-            or not _route_node(store, record["storeNode"], directory=False)
+    def nodes():
+        return (_route_node(state, record["stateNode"], directory=True)
+                and _route_node(store, record["storeNode"], directory=False))
+    if (record["stateRoot"] != str(state) or record["storePath"] != str(store) or not nodes()
             or not _selection_agrees(project, record, data)
-            or _store_scope(store) != (record["storeIncarnation"], record["scopeId"])):
+            or _store_scope(store) != (record["storeIncarnation"], record["scopeId"])
+            or not nodes()):
         return None
     return record["installId"]
 

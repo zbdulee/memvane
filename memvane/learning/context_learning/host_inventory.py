@@ -609,7 +609,57 @@ def _cache_markers(account):
                 yield plugin
 
 
-def bundle_fingerprint(project, roots=()):
+_EVIDENCE_LIMIT = 4 * 1024 * 1024
+
+
+def _file_evidence(path):
+    """``(identity, bytes)`` of one regular file read through one ``O_NOFOLLOW`` fd, or None when it is absent."""
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _EVIDENCE_LIMIT:
+            raise ValueError('bundle_settings_unreadable')
+        chunks = []
+        while sum(map(len, chunks)) <= _EVIDENCE_LIMIT:
+            chunk = os.read(fd, 1024 * 1024)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return (info.st_mode, info.st_ino, info.st_size, info.st_mtime_ns), b''.join(chunks)
+
+
+def bundle_markers(roots):
+    """``{root: evidence}`` of each bundle root's settings types, each read once (``_file_evidence``).
+
+    The strip judges a bundle's overlay marker from these bytes and puts the
+    same evidence in its baseline digest (``bundle_fingerprint(markers=)``), so
+    the digest under the lock refuses any change after this one read.
+    """
+    try:
+        return {str(root): _file_evidence(Path(root) / 'memvane/settings/types.py') for root in roots}
+    except OSError as exc:
+        raise ValueError('bundle_settings_unreadable') from exc
+
+
+def _node_evidence(path):
+    """``(identity, bytes)`` of ``path`` for the digest; a non-regular or oversized node is its identity alone."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    identity = (info.st_mode, info.st_ino, info.st_size, info.st_mtime_ns)
+    if not stat.S_ISREG(info.st_mode) or info.st_size > _EVIDENCE_LIMIT:
+        return identity, b''
+    with open(path, 'rb') as stream:
+        return identity, stream.read()
+
+
+def bundle_fingerprint(project, roots=(), markers=None):
     """A digest of the installation records and bundle markers ``installed_bundles`` depends on, read without a CLI.
 
     The strip lists the hosts before it takes the settings lock and compares
@@ -617,22 +667,23 @@ def bundle_fingerprint(project, roots=()):
     between changes a record, a directory marketplace's manifest, a cache
     entry or a bundle's settings types. ``roots`` are the bundle roots the
     listing resolved (a directory marketplace's folder lies outside the
-    caches); each one's settings types is in the digest too.
+    caches); each one's settings types is in the digest too, from ``markers``
+    (``bundle_markers``) when given, else read now.
     """
     account, project = Path.home().resolve(), Path(project).resolve(strict=True)
     digest = hashlib.sha256()
 
-    def add(path):
+    def evidence(path, found):
         digest.update(str(path).encode() + b'\0')
-        try:
-            info = os.lstat(path)
-        except FileNotFoundError:
+        if found is None:
             digest.update(b'-')
             return
-        digest.update(repr((info.st_mode, info.st_ino, info.st_size, info.st_mtime_ns)).encode())
-        if stat.S_ISREG(info.st_mode) and info.st_size <= 4 * 1024 * 1024:
-            with open(path, 'rb') as stream:
-                digest.update(hashlib.sha256(stream.read()).digest())
+        digest.update(repr(found[0]).encode())
+        if found[0][2] <= _EVIDENCE_LIMIT:
+            digest.update(hashlib.sha256(found[1]).digest())
+
+    def add(path):
+        evidence(path, _node_evidence(path))
     for path in (account / '.claude/plugins/installed_plugins.json', account / '.claude/settings.json',
                  account / '.claude/plugins/known_marketplaces.json', account / '.codex/config.toml',
                  project / '.claude/settings.json', project / '.claude/settings.local.json',
@@ -647,7 +698,8 @@ def bundle_fingerprint(project, roots=()):
     add(Path(hermes) / 'plugins/memvane/memvane/settings/types.py')
     for root in sorted({str(root) for root in roots}):
         add(Path(root))
-        add(Path(root) / 'memvane/settings/types.py')
+        types = Path(root) / 'memvane/settings/types.py'
+        evidence(types, _node_evidence(types) if markers is None else markers[root])
     return digest.hexdigest()
 
 def installed_bundles(project):
