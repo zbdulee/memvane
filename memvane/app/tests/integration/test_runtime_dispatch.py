@@ -327,6 +327,34 @@ class OwnedChild(DispatchCase):
             dispatch._run_child([sys.executable, '-c', 'import sys;sys.stdout.write("x"*70000)'],
                                 str(self.project), 30)
 
+    def test_a_refused_group_of_an_exited_leader_keeps_the_original_error(self):
+        # macOS answers killpg with EPERM while an exited group is not reaped yet.
+        refused = mock.patch.object(dispatch.os, 'killpg', side_effect=PermissionError(1, 'refused'))
+        with refused as killpg, self.assertRaises(ValueError) as caught:
+            dispatch._run_child([sys.executable, '-c', 'import sys;sys.stdout.write("x"*70000)'],
+                                str(self.project), 30)
+        self.assertEqual(str(caught.exception), 'target_output_limit')
+        # One refusal per signal at most: the leader may still be writing at the first one.
+        self.assertLessEqual(killpg.call_count, 2)
+
+    def test_a_refused_group_of_a_running_leader_is_still_stopped(self):
+        child = subprocess.Popen([sys.executable, '-c', 'import time;time.sleep(120)'],
+                                 start_new_session=True)
+        self.addCleanup(lambda: child.poll() is None and child.kill())
+        real = os.killpg
+        calls = []
+
+        def first_refused(pid, sig):
+            calls.append(sig)
+            if len(calls) == 1:
+                raise PermissionError(1, 'refused')
+            return real(pid, sig)
+
+        with mock.patch.object(dispatch.os, 'killpg', side_effect=first_refused):
+            dispatch._stop_owned_group(child)
+        self.assertIsNotNone(child.poll())
+        self.assertEqual(len(calls), 2)
+
     def test_a_timed_out_child_takes_its_nested_children_with_it(self):
         pid_file = self.home / 'nested.pid'
         nested = ('import os,pathlib,time;pathlib.Path(%r).write_text(str(os.getpid()));time.sleep(120)'

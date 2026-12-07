@@ -67,6 +67,11 @@ def _stop_owned_group(child):
             os.killpg(child.pid, sig)
         except ProcessLookupError:
             break
+        except PermissionError:
+            # macOS refuses killpg for a group whose members have all exited but
+            # are not reaped yet; a still-running leader is waited on below.
+            if child.poll() is not None:
+                break
         try:
             child.wait(timeout=STOP_GRACE_SECONDS)
         except subprocess.TimeoutExpired:
