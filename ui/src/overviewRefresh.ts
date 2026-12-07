@@ -1,25 +1,23 @@
 /**
- * One Overview GET at a time in a tab. A refresh asked while one runs becomes a single follow-up
- * after it; a refresh asked while the tab is hidden waits until the tab is visible again, so
- * background tabs that receive the same stream events do not repeat the request.
+ * One Overview GET at a time in a tab, and only while the tab is visible. A refresh asked while
+ * one runs becomes a single follow-up; a refresh that would start while the tab is hidden (asked
+ * then, or a follow-up whose turn comes then) waits as one pending refresh until `visible()`.
+ * Each tab has its own gate: two visible windows still load once each.
  */
 export class RefreshGate {
   private readonly load: () => Promise<void>;
+  private readonly isVisible: () => boolean;
   private running = false;
   private queued = false;
   private deferred = false;
 
-  constructor(load: () => Promise<void>) {
+  constructor(load: () => Promise<void>, isVisible: () => boolean) {
     this.load = load;
+    this.isVisible = isVisible;
   }
 
-  /** Ask for a refresh; `visible` is false for a hidden tab. */
-  request(visible: boolean): void {
-    if (!visible) {
-      this.deferred = true;
-      return;
-    }
-    this.deferred = false;  // this refresh covers the one put off while hidden
+  /** Ask for a refresh. */
+  request(): void {
     if (this.running) {
       this.queued = true;
       return;
@@ -27,11 +25,11 @@ export class RefreshGate {
     void this.drive();
   }
 
-  /** The tab became visible: run the refresh it put off while hidden. */
+  /** The tab is visible again (visibilitychange or focus): run the one refresh it put off, if any. */
   visible(): void {
     if (!this.deferred) return;
     this.deferred = false;
-    this.request(true);
+    this.request();
   }
 
   get busy(): boolean {
@@ -43,6 +41,11 @@ export class RefreshGate {
     try {
       do {
         this.queued = false;
+        if (!this.isVisible()) {
+          this.deferred = true;
+          return;
+        }
+        this.deferred = false;
         try {
           await this.load();
         } catch {

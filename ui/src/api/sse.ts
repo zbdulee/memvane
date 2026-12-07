@@ -25,7 +25,7 @@ const HEARTBEAT_MS = 1000;
 const LEADER_TIMEOUT_MS = 3500;
 
 const EVENT_TYPES: ReadonlySet<SseEventType> = new Set<SseEventType>([
-  'heartbeat', 'session_started', 'events_updated', 'runtime_updated', 'overview_updated',
+  'heartbeat', 'session_started', 'events_updated', 'runtime_updated',
   'bundle_update_available', 'comments_updated', 'server_draining',
 ]);
 

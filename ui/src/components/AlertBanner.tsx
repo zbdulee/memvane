@@ -2,30 +2,19 @@ import {useState} from 'preact/hooks';
 import type {AlertBannerItem, AlertSeverity, SnapshotMeta} from '../api/types';
 import type {SseStatus} from '../api/sse';
 import {formatDuration, safeText} from '../text';
+import {type AlertGroup, groupAlerts, scopeKey, scopeText, SERVER_WORDED} from '../alertGroups';
 import {Badge, type Tone} from './Badge';
 
 const TONE: Record<AlertSeverity, Tone> = {info: 'blue', warn: 'amber', error: 'red'};
-const SEVERITY_RANK: Record<AlertSeverity, number> = {info: 0, warn: 1, error: 2};
-
-/**
- * A stale snapshot has no note while the server rescans it in the background (it alerts only when
- * that fails); a server that may not write leaves the rescan to the button.
- */
-const STALE_NOTE = {tone: 'amber' as Tone, text: '등록 정보가 오래되었습니다. 상태 재스캔으로 갱신할 수 있습니다.'};
 
 const SNAPSHOT_NOTE: Partial<Record<SnapshotMeta['state'], {tone: Tone; text: string}>> = {
+  stale: {tone: 'amber', text: '등록 정보가 오래되었습니다. 상태 재스캔으로 갱신할 수 있습니다.'},
   absent: {tone: 'amber', text: '등록 정보가 없습니다. 온보딩된 프로젝트가 아직 없을 수 있습니다.'},
   busy: {tone: 'amber', text: '다른 작업이 등록 정보를 갱신하는 중입니다. 잠시 뒤 다시 읽습니다.'},
   recovery_required: {tone: 'red', text: '등록 정보 복구가 필요합니다.'},
 };
 
 /** Alert codes the snapshot note already explains, keyed by the snapshot state that covers them. */
-function snapshotNoteFor(snapshot: SnapshotMeta | null): {tone: Tone; text: string} | undefined {
-  if (snapshot === null) return undefined;
-  if (snapshot.state === 'stale') return snapshot.autoRescan ? undefined : STALE_NOTE;
-  return SNAPSHOT_NOTE[snapshot.state];
-}
-
 const COVERED_BY_SNAPSHOT: Partial<Record<SnapshotMeta['state'], string>> = {
   absent: 'registry_absent',
   busy: 'registry_busy',
@@ -43,14 +32,9 @@ const CODE_TEXT: Record<string, string> = {
   attestation_invalid: '임베딩 provider 증명이 맞지 않아 자동 재증명을 기다립니다.',
   view_preparing: '연결 worktree의 위키 view를 준비하는 중이라 그 체크아웃의 recall은 아직 컨텍스트를 주지 않습니다.',
   laya_vector_resource_deferred: '머신 부하가 높아 일부 recall이 벡터 대신 키워드 검색만 사용했습니다.',
-  registry_rescan_failed: '등록 정보를 자동으로 다시 읽지 못했습니다. 상태 재스캔으로 다시 시도할 수 있습니다.',
+  view_preparing_unchecked: '연결 worktree의 recall이 위키 view 준비 중이라 컨텍스트 없이 끝났습니다.',
+  view_check_partial: '상태 재스캔이 연결 worktree 일부만 확인했습니다.',
 };
-
-/** Codes whose server message is the whole notice (names, counts, cause and effect): shown as is. */
-const SERVER_WORDED: ReadonlySet<string> = new Set([
-  'view_preparing', 'laya_vector_resource_deferred', 'registry_rescan_failed', 'wiki_store_capacity_near',
-  'prune_clock_ahead',
-]);
 
 export function describeAlertCode(code: string): string | null {
   const known = CODE_TEXT[code];
@@ -60,44 +44,6 @@ export function describeAlertCode(code: string): string | null {
   }
   if (code.startsWith('laya_vector_')) return '벡터 검색 경로에 문제가 있어 일부 recall이 축소된 경로로 동작했습니다.';
   return null;
-}
-
-interface AlertGroup {
-  key: string;
-  code: string;
-  severity: AlertSeverity;
-  items: AlertBannerItem[];
-}
-
-/** Server-worded notices stay one row per scope, each with its own path, count and severity. */
-function groupKey(alert: AlertBannerItem): string {
-  return SERVER_WORDED.has(alert.code) ? `${alert.code}@${scopeText(alert)}` : alert.code;
-}
-
-function groupAlerts(alerts: readonly AlertBannerItem[]): AlertGroup[] {
-  const groups = new Map<string, AlertGroup>();
-  for (const alert of alerts) {
-    const key = groupKey(alert);
-    const group = groups.get(key);
-    if (group === undefined) {
-      groups.set(key, {key, code: alert.code, severity: alert.severity, items: [alert]});
-    } else {
-      group.items.push(alert);
-      if (SEVERITY_RANK[alert.severity] > SEVERITY_RANK[group.severity]) group.severity = alert.severity;
-    }
-  }
-  return [...groups.values()];
-}
-
-function scopeText(alert: AlertBannerItem): string {
-  switch (alert.scope.kind) {
-    case 'global':
-      return '전체';
-    case 'install':
-      return alert.scope.installId.slice(0, 8);
-    case 'target':
-      return alert.scope.targetId.slice(0, 8);
-  }
 }
 
 function retryText(alert: AlertBannerItem) {
@@ -125,7 +71,8 @@ function groupWords(group: AlertGroup, first: AlertBannerItem): GroupWords {
   if (SERVER_WORDED.has(group.code)) {
     // One server-worded notice reads as is; a group of them leads with the shared description.
     const text = group.items.length > 1 ? description ?? message : message;
-    const scope = first.scope.kind === 'global' ? null : safeText(scopeText(first));
+    // A target notice names its path; an install's shows the install's short id.
+    const scope = first.scope.kind === 'install' ? safeText(scopeText(first)) : null;
     return {label: SEVERITY_LABEL[group.severity], text, detail: null, rawCode: null, scope};
   }
   if (description === null) return {label: safeText(group.code), text: message, detail: null, rawCode: null, scope: null};
@@ -159,7 +106,7 @@ function GroupRow({group, open, onToggle}: {group: AlertGroup; open: boolean; on
         ? (
           <ul class="alert-items">
             {group.items.map((alert, index) => (
-              <li key={`${scopeText(alert)}-${index}`}>
+              <li key={`${scopeKey(alert)}-${index}`}>
                 <span class="mono muted">{safeText(scopeText(alert))}</span>
                 <span>{safeText(alert.message)}</span>
                 {retryText(alert)}
@@ -196,46 +143,75 @@ interface Props {
   sse: SseStatus;
   onReconcile?: () => void;
   reconciling?: boolean;
+  /** Why the last rescan was refused (a hot -journal, another rescan running). */
+  rescanNotice?: string | null;
 }
 
-export function AlertBanner({alerts, snapshot, sse, onReconcile, reconciling = false}: Props) {
+/** Notices that the rescan button answers: an unchecked or partly checked set of linked worktrees. */
+const RESCAN_CODES: ReadonlySet<string> = new Set(['view_preparing_unchecked', 'view_check_partial']);
+
+function RescanNotice({text}: {text: string}) {
+  return <div class="alert-row"><Badge tone="amber" title="rescan_refused">재스캔 보류</Badge><span>{safeText(text)}</span></div>;
+}
+
+/** Snapshot states whose note carries the rescan button. */
+const NOTE_RESCAN: ReadonlySet<SnapshotMeta['state']> = new Set(['absent', 'stale']);
+
+function SnapshotNote({snapshot, rescan}: {snapshot: SnapshotMeta | null; rescan: preact.ComponentChild}) {
+  const note = snapshot === null ? undefined : SNAPSHOT_NOTE[snapshot.state];
+  if (snapshot === null || note === undefined) return null;
+  return (
+    <div class="alert-row">
+      <Badge tone={note.tone} title={snapshot.state}>등록 정보</Badge>
+      <span>{note.text}</span>
+      {NOTE_RESCAN.has(snapshot.state) ? rescan : null}
+    </div>
+  );
+}
+
+function DrainingRow() {
+  return <div class="alert-row"><Badge tone="red" title="server_draining">서버 종료 중</Badge><span>서버가 종료 중입니다. 다시 열려면 MemVane UI를 새로 실행하세요.</span></div>;
+}
+
+function TruncatedRow({maxRows}: {maxRows: number}) {
+  return <div class="alert-row"><Badge tone="amber" title="truncated">잘림</Badge><span>체크아웃이 {maxRows}행 상한에서 잘렸습니다.</span></div>;
+}
+
+function useToggles(): [ReadonlySet<string>, (key: string) => void] {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
-  const snapshotNote = snapshotNoteFor(snapshot);
-  const covered = snapshot === null ? undefined : COVERED_BY_SNAPSHOT[snapshot.state];
-  const visible = covered === undefined ? alerts : alerts.filter(alert => alert.code !== covered);
-  const groups = groupAlerts(visible);
-  const draining = sse === 'draining';
-  if (groups.length === 0 && snapshotNote === undefined && !draining && snapshot?.truncated !== true) return null;
-  const worst = bannerTone(visible, snapshot, draining, snapshotNote !== undefined);
   const toggle = (key: string) => {
     const next = new Set(open);
     if (next.has(key)) next.delete(key);
     else next.add(key);
     setOpen(next);
   };
+  return [open, toggle];
+}
+
+export function AlertBanner({alerts, snapshot, sse, onReconcile, reconciling = false, rescanNotice = null}: Props) {
+  const [open, toggle] = useToggles();
+  const state = snapshot?.state;
+  const noted = state !== undefined && SNAPSHOT_NOTE[state] !== undefined;
+  const covered = state === undefined ? undefined : COVERED_BY_SNAPSHOT[state];
+  const visible = covered === undefined ? alerts : alerts.filter(alert => alert.code !== covered);
+  const groups = groupAlerts(visible);
+  const draining = sse === 'draining';
+  const truncated = snapshot?.truncated === true;
+  if (groups.length === 0 && !noted && !draining && !truncated && rescanNotice === null) return null;
+  const worst = bannerTone(visible, snapshot, draining, noted || rescanNotice !== null);
   const rescan = onReconcile === undefined ? null : <RescanButton onReconcile={onReconcile} reconciling={reconciling} />;
-  const rescanFailed = visible.some(alert => alert.code === 'registry_rescan_failed');
+  // The note already carries the button for an absent or stale registry.
+  const rescanAsked = !(noted && NOTE_RESCAN.has(state)) && visible.some(alert => RESCAN_CODES.has(alert.code));
   return (
     <section class={`alert-banner alert-${worst}`} aria-label="경고">
-      {draining
-        ? <div class="alert-row"><Badge tone="red" title="server_draining">서버 종료 중</Badge><span>서버가 종료 중입니다. 다시 열려면 MemVane UI를 새로 실행하세요.</span></div>
-        : null}
-      {snapshotNote !== undefined
-        ? (
-          <div class="alert-row">
-            <Badge tone={snapshotNote.tone} title={snapshot?.state ?? ''}>등록 정보</Badge>
-            <span>{snapshotNote.text}</span>
-            {snapshot?.state === 'absent' || snapshot?.state === 'stale' ? rescan : null}
-          </div>
-        )
-        : null}
-      {snapshot?.truncated === true
-        ? <div class="alert-row"><Badge tone="amber" title="truncated">잘림</Badge><span>체크아웃이 {snapshot.maxRows}행 상한에서 잘렸습니다.</span></div>
-        : null}
+      {draining ? <DrainingRow /> : null}
+      <SnapshotNote snapshot={snapshot} rescan={rescan} />
+      {truncated && snapshot !== null ? <TruncatedRow maxRows={snapshot.maxRows} /> : null}
       {groups.map(group => (
         <GroupRow key={group.key} group={group} open={open.has(group.key)} onToggle={() => toggle(group.key)} />
       ))}
-      {rescanFailed && rescan !== null ? <div class="alert-row">{rescan}</div> : null}
+      {rescanNotice !== null ? <RescanNotice text={rescanNotice} /> : null}
+      {rescanAsked && rescan !== null ? <div class="alert-row">{rescan}</div> : null}
     </section>
   );
 }

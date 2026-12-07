@@ -32,6 +32,12 @@ def excluded(view, install_id, project_root):
     return implementation(view, install_id, project_root)
 
 
+def database_path(*, home=None):
+    """The registry database file (a caller checks its ``-journal`` sidecar without opening it)."""
+    from memvane.registry.memvane_registry import registry_path
+    return registry_path(home)
+
+
 def snapshot(*, home=None, reconcile=True, now=None):
     from memvane.registry.memvane_registry import snapshot as implementation
     return implementation(home=home, reconcile=reconcile, now=now)

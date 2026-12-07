@@ -6,8 +6,8 @@ selected reader is resolved read-only (``journal.api.resolve_endpoint``
 holds the shared reader lifetime and repairs no journal) and its view head
 is pinned for identity only (``journal.api.pin_schema3`` with
 ``pin_view=False``). No registered row or no published head is
-``view_preparing``. The capture runs git, so only the server's background
-probe calls this, never an Overview request.
+``view_preparing``. The capture runs git, so only the explicit Overview
+check (``overview_check``) calls this, never an Overview GET.
 
 The route's store read rolls back a hot rollback journal a killed writer
 left (``SQLITE_READONLY_ROLLBACK`` reopens ``mode=rw``; Apple's libsqlite3

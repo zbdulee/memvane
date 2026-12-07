@@ -20,7 +20,7 @@ import stat
 import time
 
 from memvane.ui.overview_alerts import (deferred_recalls, install_alerts, registry_alerts, row_codes,
-                                        view_preparing_row, worktree_views)
+                                        view_check_alerts, view_preparing_row, worktree_views)
 from memvane.ui.types import (BANNER_CODES, BANNER_PREFIXES, CARD_SCAN_LIMIT, HEAD_LIMIT, INSTALL_ID,
                               MAX_HOURS, MAX_RECALLS, RESOURCE_DEFERRED_BURST_SECONDS, parse_target_id, target_id,
                               worktree_hash)
@@ -198,6 +198,11 @@ def pending_cards(project_root):
 
 
 # ------------------------------------------------------------ route proof
+
+
+def registry_snapshot(home=None):
+    """The registry snapshot without a rescan (``recovery_required`` when it cannot be read)."""
+    return _registry(home)
 
 
 def _registry(home=None, *, reconcile=False, now=None):
@@ -576,7 +581,7 @@ def _node_view(row, *, digest=None, pending=0, parent_id=None, failure=None, pro
     return node
 
 
-def _snapshot_meta(snapshot, rescanned_at=None, auto_rescan=False):
+def _snapshot_meta(snapshot):
     status = snapshot.get('status')
     if status == 'ok':
         state = 'stale' if snapshot.get('stale') else 'complete'
@@ -586,8 +591,7 @@ def _snapshot_meta(snapshot, rescanned_at=None, auto_rescan=False):
         'state': state,
         'truncated': bool(snapshot.get('truncated', False)),
         'maxRows': int(snapshot.get('maxRows', 8192)),
-        'lastReconcileAt': snapshot.get('lastReconcileAt') or rescanned_at,
-        'autoRescan': bool(auto_rescan),
+        'lastReconcileAt': snapshot.get('lastReconcileAt'),
     }
 
 
@@ -619,22 +623,19 @@ def _target_row(row, home=None):
 
 
 def overview(*, home=None, reconcile=False, now=None, max_installs=64, observe=None, view_states=None,
-             probe=None, rescan_failure=None, rescanned_at=None, auto_rescan=False):
+             probe=None, view_check=None):
     """OverviewResponse DTO matching ``ui/src/api/types.ts``.
 
-    ``view_states`` (targetId: ``'preparing'``/``'ready'``) is the server's last
-    linked-worktree view probe; ``probe`` receives this request's probe
-    candidates, ``(targetId, installId, targetRoot, storePath)`` of the active
-    linked worktrees of installs with a ``view_preparing`` recall in the last
-    24 h. Only a candidate the last probe found preparing shows as
-    ``view_preparing``. ``rescan_failure`` is the reason the last registry
-    rescan failed (an alert while the snapshot stays stale), ``rescanned_at``
-    when it last finished and ``auto_rescan`` whether the server rescans a
-    stale snapshot by itself (``snapshot.autoRescan``).
+    ``view_states`` (targetId: ``'preparing'``/``'ready'``) is the last explicit
+    linked-worktree view probe and ``view_check`` its ``{checked, total}``;
+    ``probe`` receives this request's probe candidates, ``(targetId,
+    installId, targetRoot, storePath)`` of the active linked worktrees of
+    installs with a ``view_preparing`` recall in the last 24 h. Only a
+    candidate the last probe found preparing shows as ``view_preparing``.
     """
     snapshot = _registry(home, reconcile=reconcile)
     cleanup_status, cleanup_entries = _cleanup_snapshot(home)
-    alerts, candidates = registry_alerts(snapshot, rescan_failure), []
+    alerts, candidates = registry_alerts(snapshot) + view_check_alerts(view_check), []
     groups = {}
     for row in _rows(snapshot):
         group = groups.setdefault(row['installId'], {'installId': row['installId'], 'main': None, 'worktrees': []})
@@ -694,7 +695,7 @@ def overview(*, home=None, reconcile=False, now=None, max_installs=64, observe=N
         probe(candidates)
     return {
         'generatedAt': _now(now).isoformat(timespec='seconds'),
-        'snapshot': _snapshot_meta(snapshot, rescanned_at, auto_rescan),
+        'snapshot': _snapshot_meta(snapshot),
         'projects': projects,
         'installs': installs,
         'alerts': alerts,

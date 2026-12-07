@@ -94,20 +94,10 @@ const SNAPSHOT_LABEL: Record<SnapshotState, string> = {
   recovery_required: '복구 필요',
 };
 
-/** True while the server itself is rescanning a stale registry: allowed to write and not failing. */
-function rescanningByServer(overview: OverviewResponse): boolean {
-  return overview.snapshot.state === 'stale' && overview.snapshot.autoRescan
-    && !overview.alerts.some(alert => alert.code === 'registry_rescan_failed');
-}
-
-function snapshotLabel(overview: OverviewResponse): string {
-  return rescanningByServer(overview) ? '갱신 중' : SNAPSHOT_LABEL[overview.snapshot.state];
-}
-
-/** The manual rescan shows where it can help: not while the server rescans or another writer holds it. */
+/** The rescan shows where it can help: not while another writer holds the registry or it needs recovery. */
 function manualRescanUseful(overview: OverviewResponse): boolean {
   const state = overview.snapshot.state;
-  return state !== 'busy' && state !== 'recovery_required' && !rescanningByServer(overview);
+  return state !== 'busy' && state !== 'recovery_required';
 }
 
 function Kpis({scoped, overview}: {scoped: readonly WorktreeNode[]; overview: OverviewResponse}) {
@@ -136,7 +126,7 @@ function Kpis({scoped, overview}: {scoped: readonly WorktreeNode[]; overview: Ov
   return (
     <section class="kpi-grid" aria-label="핵심 지표">
       <div class="kpi-box">
-        <div class="kpi-label"><span>선택 범위 체크아웃</span><Badge tone="muted" title={overview.snapshot.state}>{snapshotLabel(overview)}</Badge></div>
+        <div class="kpi-label"><span>선택 범위 체크아웃</span><Badge tone="muted" title={overview.snapshot.state}>{SNAPSHOT_LABEL[overview.snapshot.state]}</Badge></div>
         <div class="kpi-value num">{formatCount(nodes.length)}</div>
         <div class="kpi-foot">
           <span>프로젝트 {formatCount(mains.length)}</span>

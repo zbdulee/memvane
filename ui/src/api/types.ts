@@ -223,9 +223,10 @@ export type AlertScope =
 export interface AlertBannerItem {
   /**
    * Machine code, e.g. `needs_extractor`, `laya_vector_selected_provider_start_failed`,
-   * `view_preparing` (one row per linked worktree whose view is preparing now, `target` scope),
-   * `laya_vector_resource_deferred` (recalls that used keyword search under machine load; `warn` only in bursts),
-   * `registry_rescan_failed` (the automatic rescan of a stale registry failed).
+   * `view_preparing` (one row per linked worktree the last rescan found preparing, `target` scope),
+   * `view_preparing_unchecked` (an install's view-preparing recalls with no standing rescan result),
+   * `view_check_partial` (the last rescan reached N of the linked worktrees),
+   * `laya_vector_resource_deferred` (recalls that used keyword search under machine load; `warn` only in bursts).
    */
   code: string;
   severity: AlertSeverity;
@@ -253,8 +254,6 @@ export interface SnapshotMeta {
   truncated: boolean;
   maxRows: number;
   lastReconcileAt: IsoTime | null;
-  /** The server rescans a stale registry by itself; false in read-only mode or outside the installed plugin. */
-  autoRescan: boolean;
 }
 
 export interface OverviewResponse {
@@ -928,7 +927,6 @@ export type SseEvent =
   | {type: 'session_started'; data: {targetId: TargetId | null; installId: InstallId | null; host: HostName | null; ts: IsoTime}}
   | {type: 'events_updated'; data: {installIds: InstallId[]}}
   | {type: 'runtime_updated'; data: {ts: IsoTime}}
-  | {type: 'overview_updated'; data: {ts: IsoTime}}
   | {type: 'bundle_update_available'; data: {installedVersion: string}}
   | {type: 'comments_updated'; data: {ts: IsoTime}}
   | {type: 'server_draining'; data: {reason: DrainReason}};

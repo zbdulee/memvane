@@ -1,28 +1,27 @@
-"""Overview alerts in words: resource deferrals, the automatic registry rescan and preparing worktree views.
+"""Overview alerts in words: resource deferrals, the explicit rescan and preparing worktree views.
 
 Event rows are written by ``diagnostics.api.emit`` (the hook writer) or by a
 real recall; registry rows and scan marks by ``registry.api.after_setup`` and
-``registry.api.reconcile``; worktree views by a real sync pass. The only
-substitutes are a registry reconcile that reports itself unavailable or does
-no work (the failure paths), a probe function where only the order of the
-probed targets is under test, and the background thread starter, which the
-tests hold and run by hand so that counts, not wall time, decide.
+``registry.api.reconcile``; worktree views by a real sync pass; hot rollback
+journals by a real SQLite writer killed mid-transaction
+(``tests.support.sqlite_hot_journal``). The only substitute is a probe
+function where only which targets are probed, and in what order, is under
+test.
 """
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import hashlib
 from pathlib import Path
-import threading
 import time
-from unittest.mock import patch
 
 from memvane.diagnostics import api as diagnostics
 from memvane.registry import api as registry
-from memvane.ui import background, lifecycle, read_adapters, server, view_probe
-from memvane.ui.types import (REGISTRY_RESCAN_MIN_SECONDS, REGISTRY_RESCAN_STALL_PASSES, RESOURCE_DEFERRED_BURST,
-                              VIEW_PROBE_LIMIT, VIEW_PROBE_MIN_SECONDS, VIEW_STATE_TTL_SECONDS, target_id)
+from memvane.ui import lifecycle, overview_alerts, overview_check, read_adapters, view_probe
+from memvane.ui.tests.integration.test_server import ServerCase
+from memvane.ui.types import RESOURCE_DEFERRED_BURST, VIEW_PROBE_LIMIT, VIEW_STATE_TTL_SECONDS, target_id
 from tests.support.case import FixtureCase
+from tests.support.sqlite_hot_journal import kill_mid_write
 
 DEFERRED = 'laya_vector_selected_provider_resource_deferred'
 RESCAN_SECONDS = 600  # the registry's rescan period; stale after twice that
@@ -44,23 +43,15 @@ class Clock:
         return self.now
 
 
-class Held:
-    """A thread starter that keeps the work until the test runs it."""
+class AlertMixin:
+    def service(self, probe=None):
+        self.clock = Clock()
+        return overview_check.OverviewService(self.home, host_root=lifecycle.bundle_root(), clock=self.clock,
+                                              probe=probe)
 
-    def __init__(self):
-        self.pending = []
+    def scans(self):
+        return registry.snapshot(home=self.home, reconcile=False)['scans']
 
-    def __call__(self, run):
-        self.pending.append(run)
-
-    def run_all(self):
-        pending, self.pending = self.pending, []
-        for run in pending:
-            run()
-        return len(pending)
-
-
-class AlertCase(FixtureCase):
     def onboard(self, name='alerts', install_id='d' * 32):
         from tests.support.install_builder import build_install
         from tests.support.project import make_project
@@ -82,7 +73,7 @@ class AlertCase(FixtureCase):
         return {alert['code']: alert for alert in view['alerts']}
 
 
-class ResourceDeferralAlerts(AlertCase):
+class ResourceDeferralAlerts(AlertMixin, FixtureCase):
     def setUp(self):
         super().setUp()
         _project, self.install = self.onboard()
@@ -139,10 +130,10 @@ class ResourceDeferralAlerts(AlertCase):
         self.assertNotIn('view_preparing', self.codes(read_adapters.overview(home=self.home)))
 
 
-class RegistryRescan(AlertCase):
+class ExplicitRescan(AlertMixin, FixtureCase):
     def setUp(self):
         super().setUp()
-        self.onboard()
+        _project, self.install = self.onboard()
         self.make_stale()
 
     def make_stale(self):
@@ -151,137 +142,64 @@ class RegistryRescan(AlertCase):
         self.assertEqual(result['status'], 'ok', result)
         self.assertTrue(registry.snapshot(home=self.home, reconcile=False)['stale'])
 
-    def app(self, *, installed=True, read_only=False):
-        self.clock, self.held = Clock(), Held()
-        app = server.UiApp(home=self.home, clock=self.clock, spawn=self.held, read_only=read_only)
-        patcher = patch.object(app, 'installed', return_value=installed)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        return app
-
-    def test_a_stale_snapshot_raises_no_alert_and_starts_one_background_rescan(self):
-        app = self.app()
-        view = app.overview_service.overview()
-        self.assertEqual(view['snapshot']['state'], 'stale')
-        self.assertEqual([alert['code'] for alert in view['alerts'] if alert['code'].startswith('registry_')], [])
-        self.assertEqual((app.overview_service.registry_rescan.refresher.runs, len(self.held.pending)), (1, 1))
-        # A second request while that pass runs starts nothing.
-        app.overview_service.overview()
-        self.assertEqual((app.overview_service.registry_rescan.refresher.runs, len(self.held.pending)), (1, 1))
-        self.assertEqual(self.held.run_all(), 1)
-        self.assertIsNone(app.overview_service.registry_rescan.failure())
-        view = app.overview_service.overview()
-        self.assertEqual(view['snapshot']['state'], 'complete')
-        self.assertIsNotNone(view['snapshot']['lastReconcileAt'])
-        self.assertEqual(app.overview_service.registry_rescan.refresher.runs, 1)
-
-    def test_a_stale_snapshot_inside_the_interval_is_not_rescanned_again(self):
-        app = self.app()
-        with patch('memvane.registry.api.reconcile', return_value={'status': 'ok', 'complete': True}) as reconcile:
-            app.overview_service.overview()
-            self.held.run_all()
-            self.clock.now += REGISTRY_RESCAN_MIN_SECONDS - 1
-            app.overview_service.overview()
-            self.assertEqual((reconcile.call_count, len(self.held.pending)), (1, 0))
-            self.clock.now += 1
-            app.overview_service.overview()
-            self.assertEqual(self.held.run_all(), 1)
-            self.assertEqual(reconcile.call_count, 2)
-
-    def test_a_failed_rescan_is_a_warning_until_a_pass_succeeds(self):
-        app = self.app()
-        failed = {'status': 'unavailable', 'reason': 'registry_busy', 'checked': 0, 'raced': 0, 'backfilled': 0,
-                  'complete': False}
-        with patch('memvane.registry.api.reconcile', return_value=failed):
-            app.overview_service.overview()
-            self.held.run_all()
-        view = app.overview_service.overview()
-        alert = self.codes(view)['registry_rescan_failed']
-        self.assertEqual((alert['severity'], alert['scope']), ('warn', {'kind': 'global'}))
-        self.assertIn('registry_busy', alert['message'])
-        self.clock.now += REGISTRY_RESCAN_MIN_SECONDS
-        app.overview_service.overview()
-        self.held.run_all()
-        view = app.overview_service.overview()
-        self.assertNotIn('registry_rescan_failed', self.codes(view))
-        self.assertEqual(view['snapshot']['state'], 'complete')
-
-    def test_a_still_stale_snapshot_is_rescanned_by_tick_alone_until_it_stalls(self):
-        service = self.app().overview_service
-        with patch('memvane.registry.api.reconcile', return_value={'status': 'ok', 'complete': True}) as reconcile:
-            service.overview()
-            # The first pass records the scan marks; each later pass that leaves them unchanged counts.
-            for _ in range(REGISTRY_RESCAN_STALL_PASSES):
-                self.assertEqual(self.held.run_all(), 1)
-                self.assertIsNone(service.registry_rescan.failure())
-                self.assertFalse(service.tick() or self.held.pending)  # inside the interval
-                self.clock.now += REGISTRY_RESCAN_MIN_SECONDS
-                service.tick()  # no request: the pass kept itself
-            self.assertEqual(self.held.run_all(), 1)
-            self.assertEqual(reconcile.call_count, REGISTRY_RESCAN_STALL_PASSES + 1)
-        alert = self.codes(service.overview())['registry_rescan_failed']
-        self.assertIn('registry_scan_stalled', alert['message'])
-
-    def test_read_only_and_a_dev_checkout_never_rescan_by_themselves(self):
-        for app in (self.app(installed=False), self.app(read_only=True)):
-            service = app.overview_service
+    def test_a_read_rescans_nothing_and_a_stale_snapshot_is_no_alert(self):
+        service, before = self.service(), self.scans()
+        for _ in range(3):
             view = service.overview()
-            self.assertEqual((view['snapshot']['state'], view['snapshot']['autoRescan']), ('stale', False))
-            service.tick()
-            self.assertEqual((service.registry_rescan.refresher.runs, len(self.held.pending)), (0, 0))
-            self.assertEqual([a['code'] for a in view['alerts'] if a['code'].startswith('registry_')], [])
-        # The explicit rescan is the user's action and still runs.
-        self.assertEqual(app.overview_service.overview(reconcile=True)['snapshot']['state'], 'complete')
+        self.assertEqual(view['snapshot']['state'], 'stale')
+        self.assertNotIn('autoRescan', view['snapshot'])
+        self.assertEqual([alert['code'] for alert in view['alerts'] if alert['code'].startswith('registry_')], [])
+        self.assertEqual(self.scans(), before)
 
-    def test_a_thread_that_cannot_start_is_a_failure_and_is_retried(self):
-        app = self.app()
-
-        def refuse(_run):
-            raise RuntimeError('can\'t start new thread')
-
-        app.overview_service.registry_rescan.refresher._spawn = refuse
-        app.overview_service.overview()
-        alert = self.codes(app.overview_service.overview())['registry_rescan_failed']
-        self.assertIn('spawn_failed:RuntimeError', alert['message'])
-        app.overview_service.registry_rescan.refresher._spawn = self.held
-        self.clock.now += REGISTRY_RESCAN_MIN_SECONDS
-        app.overview_service.tick()
-        self.assertEqual(self.held.run_all(), 1)
-        view = app.overview_service.overview()
+    def test_the_rescan_refreshes_the_registry_in_the_request(self):
+        view = self.service().check()
         self.assertEqual(view['snapshot']['state'], 'complete')
-        self.assertNotIn('registry_rescan_failed', self.codes(view))
 
-    def test_a_closed_service_starts_and_notifies_nothing(self):
-        notified = []
-        service = background.OverviewService(self.home, host_root=lifecycle.bundle_root(), clock=Clock(),
-                                             spawn=Held(), notify=lambda: notified.append(1))
-        held = service.registry_rescan.refresher._spawn
-        service.overview()
-        service.close()
-        self.assertEqual(held.run_all(), 1)  # the pass already started still finishes
-        self.assertEqual(notified, [])
-        service.overview()
-        service.tick()
-        self.assertEqual((len(held.pending), service.registry_rescan.refresher.runs), (0, 1))
+    def test_a_hot_store_journal_refuses_the_rescan_and_changes_nothing(self):
+        service, before = self.service(), self.scans()
+        _old, sidecar = kill_mid_write(self.install.store_path)
+        torn, hot = Path(self.install.store_path).read_bytes(), sidecar.read_bytes()
+        with self.assertRaises(overview_check.CheckRefused) as refused:
+            service.check()
+        self.assertEqual((refused.exception.code, refused.exception.paths), ('hot_journal', [str(sidecar)]))
+        self.assertEqual((Path(self.install.store_path).read_bytes(), sidecar.read_bytes()), (torn, hot))
+        self.assertEqual(self.scans(), before)
 
-    def test_join_waits_for_a_running_pass(self):
-        release, finished = threading.Event(), []
-        refresher = background.Refresher(lambda: release.wait(30) and finished.append(1), min_seconds=0,
-                                         on_done=lambda *_: finished.append('notified'))
-        self.assertTrue(refresher.request())
-        refresher.close()
-        release.set()
-        refresher.join(30)
-        self.assertEqual((finished, refresher.state()['running']), ([1], False))
+    def test_a_hot_registry_journal_refuses_before_the_registry_is_opened(self):
+        service = self.service()
+        database = registry.database_path(home=self.home)
+        _old, sidecar = kill_mid_write(database)
+        torn, hot = Path(database).read_bytes(), sidecar.read_bytes()
+        with self.assertRaises(overview_check.CheckRefused) as refused:
+            service.check()
+        self.assertEqual((refused.exception.code, refused.exception.paths), ('hot_journal', [str(sidecar)]))
+        self.assertEqual((Path(database).read_bytes(), sidecar.read_bytes()), (torn, hot))
 
-    def test_a_manual_rescan_still_refreshes_in_the_request(self):
-        app = self.app()
-        view = app.overview_service.overview(reconcile=True)
-        self.assertEqual(view['snapshot']['state'], 'complete')
-        self.assertEqual(app.overview_service.registry_rescan.refresher.runs, 0)
+    def test_a_second_rescan_while_one_runs_is_refused(self):
+        service = self.service()
+        self.assertTrue(service._check_lock.acquire(blocking=False))  # a rescan in progress
+        try:
+            with self.assertRaises(overview_check.CheckRefused) as refused:
+                service.check()
+        finally:
+            service._check_lock.release()
+        self.assertEqual(refused.exception.code, 'check_running')
+        self.assertEqual(service.check()['snapshot']['state'], 'complete')
 
 
-class PreparingWorktreeViews(AlertCase):
+class RescanOverHttp(AlertMixin, ServerCase):
+    def test_a_refused_rescan_is_a_409_with_its_reason_and_paths(self):
+        _project, install = self.onboard()
+        cookie = self.login()
+        _old, sidecar = kill_mid_write(install.store_path)
+        status, _found, body = self.browser('POST', '/api/overview/reconcile', cookie=cookie, body={})
+        self.assertEqual((status, body['code'], body['paths']), (409, 'hot_journal', [str(sidecar)]))
+        self.assertIn('-journal', body['error'])
+        status, _found, body = self.browser('GET', '/api/overview', cookie=cookie)
+        self.assertEqual(status, 200)
+
+
+class PreparingWorktreeViews(AlertMixin, FixtureCase):
     def setUp(self):
         super().setUp()
         self.project, self.install = self.onboard('views', 'e' * 32)
@@ -311,7 +229,10 @@ class PreparingWorktreeViews(AlertCase):
         found = {node['targetId']: node for node in group['worktrees']}
         return found[self.linked_id]
 
-    def test_only_a_view_preparing_now_is_named_and_it_clears_once_published(self):
+    def view_codes(self, view):
+        return sorted(alert['code'] for alert in view['alerts'] if alert['code'].startswith('view_'))
+
+    def test_only_a_view_preparing_at_the_last_rescan_is_named_and_it_clears_on_the_next(self):
         self.recall_at_linked()
         events = [row for row in self.install.events() if row.get('event') == 'recall']
         self.assertEqual(events[-1].get('reason'), 'view_preparing', events[-1])
@@ -319,57 +240,55 @@ class PreparingWorktreeViews(AlertCase):
         self.assertEqual(self.state(), 'preparing')
         self.assertEqual(tree_digest(self.install.state), before)
 
-        clock, held = Clock(), Held()
-        probe = background.ViewProbe(host_root=lifecycle.bundle_root(), clock=clock, spawn=held)
-        view = read_adapters.overview(home=self.home, view_states=probe.states(), probe=probe.request)
-        # Nothing probed yet: no alert, and this request's candidates go to one background probe.
-        self.assertNotIn('view_preparing', self.codes(view))
+        service = self.service()
+        view = service.overview()
+        # Nothing checked yet: one install line with the recall count, the node itself stays ready.
+        self.assertEqual(self.view_codes(view), ['view_preparing_unchecked'])
+        self.assertIn('recall 1회', self.codes(view)['view_preparing_unchecked']['message'])
         self.assertEqual(self.node(view)['viewState'], 'ready')
-        self.assertEqual(held.run_all(), 1)
-        self.assertEqual(probe.states(), {self.linked_id: 'preparing'})
-        view = read_adapters.overview(home=self.home, view_states=probe.states(), probe=probe.request)
+
+        view = service.check()
+        self.assertEqual(self.view_codes(view), ['view_preparing'])
         alert = self.codes(view)['view_preparing']
         self.assertEqual(alert['scope'], {'kind': 'target', 'targetId': self.linked_id})
         self.assertIn(str(self.linked.root), alert['message'])
         self.assertEqual(self.node(view)['viewState'], 'view_preparing')
-        self.assertEqual(len(held.pending), 0)  # inside the probe interval
+        self.assertEqual(self.view_codes(service.overview()), ['view_preparing'])  # the result stands
 
         self.install.run_sync()
         self.assertEqual(self.state(), 'ready')
-        clock.now += VIEW_PROBE_MIN_SECONDS
-        # A preparing view keeps its own next pass: the tick starts it without another request.
-        self.assertTrue(probe.refresher.tick())
-        self.assertEqual(held.run_all(), 1)
-        self.assertEqual(probe.states(), {self.linked_id: 'ready'})
-        view = read_adapters.overview(home=self.home, view_states=probe.states(), probe=probe.request)
-        self.assertNotIn('view_preparing', self.codes(view))
-        self.assertEqual(self.node(view)['viewState'], 'ready')
-
-    def test_installs_without_a_preparing_recall_are_not_probed(self):
-        calls = []
-        probe = background.ViewProbe(host_root=lifecycle.bundle_root(), clock=Clock(), spawn=Held(),
-                                     probe=lambda *args, **kwargs: calls.append(args) or 'preparing')
-        read_adapters.overview(home=self.home, view_states=probe.states(), probe=probe.request)
-        self.assertEqual((probe.refresher.runs, calls), (0, []))
+        view = service.check()
+        self.assertEqual((self.view_codes(view), self.node(view)['viewState']), ([], 'ready'))
+        self.clock.now += VIEW_STATE_TTL_SECONDS
+        self.assertEqual(self.view_codes(service.overview()), ['view_preparing_unchecked'])
 
     def test_a_hot_store_journal_is_left_for_its_owner(self):
-        from tests.support.sqlite_hot_journal import kill_mid_write
         self.recall_at_linked()
         _before, sidecar = kill_mid_write(self.install.store_path)
         torn, hot = Path(self.install.store_path).read_bytes(), sidecar.read_bytes()
         self.assertIsNone(self.state())
         self.assertEqual((Path(self.install.store_path).read_bytes(), sidecar.read_bytes()), (torn, hot))
 
+    def test_reads_and_installs_without_a_preparing_recall_probe_nothing(self):
+        calls = []
+        service = self.service(probe=lambda *args, **kwargs: calls.append(args) or 'preparing')
+        service.overview()
+        service.check()
+        self.assertEqual(calls, [])
+        self.recall_at_linked()
+        service.overview()
+        self.assertEqual(calls, [])
+        service.check()
+        self.assertEqual(len(calls), 1)
 
-class ViewProbeOrder(FixtureCase):
-    """Only the order of probed targets is under test: the probe records them and answers ready."""
+
+class ViewProbeOrder(AlertMixin, FixtureCase):
+    """Only which targets are probed is under test: the probe records them and answers from a table."""
 
     def setUp(self):
         super().setUp()
         self.calls, self.answers = [], {}
-        self.clock, self.held = Clock(), Held()
-        self.probe = background.ViewProbe(host_root='/host', clock=self.clock, spawn=self.held,
-                                          probe=self.answer)
+        self.service_ = self.service(probe=self.answer)
         self.targets = [(f't{n:02d}', 'i' * 32, f'/w/{n}', '/store') for n in range(VIEW_PROBE_LIMIT + 4)]
 
     def answer(self, target_root, _install_id, **_kwargs):
@@ -377,38 +296,36 @@ class ViewProbeOrder(FixtureCase):
         self.calls.append(target)
         return self.answers.get(target, 'ready')
 
-    def next_pass(self):
+    def check(self, targets=None):
         self.calls = []
-        self.clock.now += VIEW_PROBE_MIN_SECONDS
-        self.probe.refresher.tick()
-        self.assertEqual(self.held.run_all(), 1)
+        self.service_._probe_pass(self.targets if targets is None else targets)
         return self.calls
 
-    def test_more_targets_than_the_limit_rotate_without_new_requests(self):
-        self.probe.request(self.targets)
-        self.assertEqual(self.held.run_all(), 1)
+    def test_more_targets_than_the_limit_continue_on_the_next_rescan(self):
         names = [item[0] for item in self.targets]
-        self.assertEqual(self.calls, names[:VIEW_PROBE_LIMIT])
-        self.assertEqual(self.next_pass(), names[VIEW_PROBE_LIMIT:] + names[:VIEW_PROBE_LIMIT - 4])
-        self.assertEqual(set(self.probe.states()), set(names))
+        self.assertEqual(self.check(), names[:VIEW_PROBE_LIMIT])
+        partial = self.service_.view_check()
+        self.assertEqual(partial, {'checked': VIEW_PROBE_LIMIT, 'total': len(names)})
+        alert, = overview_alerts.view_check_alerts(partial)
+        self.assertEqual((alert['code'], alert['severity']), ('view_check_partial', 'info'))
+        self.assertIn(f'{len(names)}개 중 {VIEW_PROBE_LIMIT}개', alert['message'])
+        self.assertEqual(self.check(), names[VIEW_PROBE_LIMIT:] + names[:VIEW_PROBE_LIMIT - 4])
+        self.assertEqual(set(self.service_.view_states()), set(names))
 
-    def test_a_preparing_view_is_checked_first_and_dropped_once_stale(self):
-        self.answers['t19'] = 'preparing'
-        self.probe.request(self.targets)
-        self.held.run_all()
-        self.assertNotIn('t19', self.probe.states())  # past the limit this pass
-        self.next_pass()
-        self.assertEqual(self.probe.states()['t19'], 'preparing')
-        self.answers['t19'] = None  # unjudged: the earlier result stands until it is too old
-        self.assertEqual(self.next_pass()[0], 't19')
-        self.assertEqual(self.probe.states()['t19'], 'preparing')
-        self.clock.now += VIEW_STATE_TTL_SECONDS
-        self.next_pass()
-        self.assertNotIn('t19', self.probe.states())
+    def test_an_unjudged_probe_forgets_the_earlier_answer(self):
+        self.answers['t00'] = 'preparing'
+        self.check(self.targets[:2])
+        self.assertEqual(self.service_.view_states()['t00'], 'preparing')
+        self.answers['t00'] = None
+        self.check(self.targets[:2])
+        self.assertNotIn('t00', self.service_.view_states())
+        self.assertEqual(self.service_.view_check(), {'checked': 2, 'total': 2})
+        self.assertEqual(overview_alerts.view_check_alerts(self.service_.view_check()), [])
 
-    def test_no_candidates_forget_every_result(self):
-        self.probe.request(self.targets[:2])
-        self.held.run_all()
-        self.assertEqual(len(self.probe.states()), 2)
-        self.assertFalse(self.probe.request([]))
-        self.assertEqual((self.probe.states(), self.held.pending), ({}, []))
+    def test_targets_that_leave_the_candidates_are_dropped(self):
+        self.check(self.targets[:3])
+        self.assertEqual(len(self.service_.view_states()), 3)
+        self.check(self.targets[:1])
+        self.assertEqual(set(self.service_.view_states()), {'t00'})
+        self.check([])
+        self.assertEqual((self.service_.view_states(), self.service_.view_check()), ({}, {'checked': 0, 'total': 0}))

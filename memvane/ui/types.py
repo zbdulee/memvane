@@ -61,8 +61,8 @@ CONTROL_HEADER = 'X-MemVane-Control'
 UI_HEADER = 'X-MemVane-UI'
 TABS = ('overview', 'recall', 'wiki', 'runtime', 'settings')
 
-SSE_EVENTS = ('heartbeat', 'session_started', 'events_updated', 'runtime_updated', 'overview_updated',
-              'bundle_update_available', 'comments_updated', 'server_draining')
+SSE_EVENTS = ('heartbeat', 'session_started', 'events_updated', 'runtime_updated', 'bundle_update_available',
+              'comments_updated', 'server_draining')
 DRAIN_REASONS = ('bundle_upgraded', 'bundle_uninstalled', 'user_stop', 'idle')
 
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -102,7 +102,7 @@ COMMENT_STATUSES = ('open', 'resolved')
 
 # Overview banner: event reasons and notes worth a warning, by exact code or prefix.
 # ``view_preparing`` is not counted from events: the banner names the linked
-# worktrees whose view is preparing now (``view_probe``).
+# worktrees the last explicit check found preparing (``overview_check``).
 BANNER_CODES = ('needs_extractor', 'candidate_storage_full', 'selected_recall_settings_changed',
                 'reader_settings_resealing', 'worker_attestation_unavailable', 'attestation_invalid',
                 'laya_vector_selected_provider_start_failed', 'wiki_store_capacity_near',
@@ -119,34 +119,21 @@ RESOURCE_DEFERRED_SUFFIX = '_resource_deferred'
 RESOURCE_DEFERRED_BURST = 10
 RESOURCE_DEFERRED_BURST_SECONDS = 60 * 60
 
-# Automatic registry rescan of a stale snapshot, only where the server may
-# write (an installed plugin copy, not ``--read-only``): one bounded
-# ``registry.api.reconcile`` pass at a time, started at most once per
-# ``REGISTRY_RESCAN_MIN_SECONDS`` and repeated by the server tick while a
-# dashboard stream is open and the snapshot stays stale. A pass that leaves
-# the registry's scan marks (cursor, completion) unchanged made no progress;
-# ``REGISTRY_RESCAN_STALL_PASSES`` such passes in a row report
-# ``registry_scan_stalled`` (a base the scan never pages through).
-REGISTRY_RESCAN_MIN_SECONDS = 60
-REGISTRY_RESCAN_STALL_PASSES = 3
-
-# Linked worktree view probe: installs with a ``view_preparing`` recall in the
-# last 24 h have their active linked worktrees checked through the journal's
-# reader (no wake; skipped while the store has a rollback journal), at most
-# ``VIEW_PROBE_LIMIT`` per pass in rotation with preparing views first. A pass
-# starts no new check after ``VIEW_PROBE_PASS_SECONDS`` and gives each check
-# at most ``VIEW_PROBE_SECONDS`` of its remaining budget (the deadline the
-# journal reads take; reads without a deadline argument keep their own
-# bounds). One pass at a time, started at most once per
-# ``VIEW_PROBE_MIN_SECONDS``; a result not refreshed for
-# ``VIEW_STATE_TTL_SECONDS`` is dropped.
+# Linked worktree view probe, run only by the explicit Overview check (POST
+# ``/api/overview/reconcile``): installs with a ``view_preparing`` recall in
+# the last 24 h have their active linked worktrees checked through the
+# journal's reader (no wake; skipped while the store has a rollback journal),
+# at most ``VIEW_PROBE_LIMIT`` per check, continuing in rotation from where the
+# previous check stopped. A check starts no new probe after
+# ``VIEW_PROBE_PASS_SECONDS`` and gives each probe at most
+# ``VIEW_PROBE_SECONDS`` of the remaining budget; that deadline reaches the
+# linked route's git and the journal reads that take one, other reads keep
+# their own bounds, so the request can run past the budget by the probe in
+# flight. A result is shown for ``VIEW_STATE_TTL_SECONDS``.
 VIEW_PROBE_LIMIT = 16
 VIEW_PROBE_SECONDS = 2.0
 VIEW_PROBE_PASS_SECONDS = 10.0
-VIEW_PROBE_MIN_SECONDS = 30
 VIEW_STATE_TTL_SECONDS = 600
-# Seconds a stopping server waits for a running background pass.
-BACKGROUND_JOIN_SECONDS = 5.0
 
 
 def worktree_hash(target_root):

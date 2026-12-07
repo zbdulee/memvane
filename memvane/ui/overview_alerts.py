@@ -29,22 +29,24 @@ def view_preparing_row(row):
         row.get('reason') == 'view_preparing' or 'laya_view_preparing' in row_codes(row))
 
 
-def registry_alerts(snapshot, rescan_failure=None):
-    """Registry alerts: a registry that cannot be read, or a stale one the automatic rescan failed to refresh.
-
-    A stale or incomplete snapshot alone is no alert: the server rescans it in the background.
-    """
+def registry_alerts(snapshot):
+    """Registry alerts: a registry that cannot be read. A stale snapshot is the banner's note, not an alert."""
     status = snapshot.get('status')
-    alerts = []
-    if status in REGISTRY_TROUBLE:
-        code = 'registry_' + status
-        alerts.append({'code': code, 'severity': 'warn', 'scope': {'kind': 'global'},
-                       'message': str(snapshot.get('reason') or code), 'retryInSeconds': None})
-    elif status == 'ok' and snapshot.get('stale') and isinstance(rescan_failure, str):
-        alerts.append({'code': 'registry_rescan_failed', 'severity': 'warn', 'scope': {'kind': 'global'},
-                       'message': f'등록 정보를 자동으로 다시 읽지 못했습니다({rescan_failure}).',
-                       'retryInSeconds': None})
-    return alerts
+    if status not in REGISTRY_TROUBLE:
+        return []
+    code = 'registry_' + status
+    return [{'code': code, 'severity': 'warn', 'scope': {'kind': 'global'},
+             'message': str(snapshot.get('reason') or code), 'retryInSeconds': None}]
+
+
+def view_check_alerts(view_check):
+    """The last explicit view check reached only part of the linked worktrees (limit or time budget)."""
+    if not view_check or view_check['checked'] >= view_check['total']:
+        return []
+    return [{'code': 'view_check_partial', 'severity': 'info', 'scope': {'kind': 'global'},
+             'message': f'연결 worktree {view_check["total"]}개 중 {view_check["checked"]}개를 확인했습니다. '
+                        '상태 재스캔을 다시 하면 나머지를 이어서 확인합니다.',
+             'retryInSeconds': None}]
 
 
 def install_alerts(install_id, digest):
@@ -82,24 +84,39 @@ def view_alert(node):
             'retryInSeconds': None}
 
 
+def unchecked_alert(install_id, count):
+    return {'code': 'view_preparing_unchecked', 'severity': 'info',
+            'scope': {'kind': 'install', 'installId': install_id},
+            'message': f'최근 24시간에 연결 worktree의 recall {count}회가 위키 view 준비 중이라 컨텍스트 없이 '
+                       '끝났습니다. 상태 재스캔으로 지금 준비 중인 worktree를 확인할 수 있습니다.',
+            'retryInSeconds': None}
+
+
 def worktree_views(install_id, digest, nodes, view_states, candidates):
     """Probe candidates and alerts of an install's linked worktree nodes.
 
     Only an install whose ``digest`` counts a ``view_preparing`` recall in the
     last 24 h has candidates: each ``ready`` node, as ``(targetId, installId,
     displayRoot, storePath)`` with the main checkout's proved store. One the
-    last probe found preparing becomes
-    ``view_preparing`` with an alert.
+    last explicit check found preparing becomes ``view_preparing`` with an
+    alert naming its path; while some candidate has no standing result, the
+    install gets one ``view_preparing_unchecked`` line with the recall count.
     """
     alerts = []
     store_path = digest.get('_storePath') if digest else None
     if not digest or not digest.get('viewPreparing24h') or not isinstance(store_path, str):
         return alerts
+    unchecked = 0
     for node in nodes:
         if node['viewState'] != 'ready':
             continue
         candidates.append((node['targetId'], install_id, node['displayRoot'], store_path))
-        if view_states.get(node['targetId']) == 'preparing':
+        state = view_states.get(node['targetId'])
+        if state == 'preparing':
             node['viewState'] = 'view_preparing'
             alerts.append(view_alert(node))
+        elif state is None:
+            unchecked += 1
+    if unchecked:
+        alerts.append(unchecked_alert(install_id, digest['viewPreparing24h']))
     return alerts

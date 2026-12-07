@@ -22,8 +22,8 @@ import threading
 import time
 from urllib.parse import parse_qs
 
-from memvane.ui import (action_handlers, action_runner as action_runner_mod, auth, background, comments, lifecycle,
-                        platform_io, preferences, read_adapters, recall_adapters, runtime_adapters,
+from memvane.ui import (action_handlers, action_runner as action_runner_mod, auth, comments, lifecycle,
+                        overview_check, platform_io, preferences, read_adapters, recall_adapters, runtime_adapters,
                         settings_handlers, wiki_adapters)
 from memvane.ui.sse import FileWatcher, SseHub, now_iso
 from memvane.ui.types import (BIND_HOST, BUNDLE_CHECK_SECONDS, CODE_TTLS, DRAIN_REASONS, HEARTBEAT_SECONDS,
@@ -46,7 +46,7 @@ class UiApp:
     """Shared state of one server: auth, streams, preferences and the identity in ``server.json``."""
 
     def __init__(self, *, home=None, read_only=False, clock=time.monotonic, action_runner=None,
-                 bundle_probe=None, upgrade_spawner=None, spawn=None, view_probe=None):
+                 bundle_probe=None, upgrade_spawner=None, view_probe=None):
         self.home = home
         self.clock = clock
         self._action_runner = action_runner or action_runner_mod.run_entry
@@ -79,7 +79,8 @@ class UiApp:
         self._upgrade_successor = None
         self.upgrade_activation = None
         self._lock = threading.Lock()
-        self.overview_service = background.for_app(self, clock=clock, spawn=spawn, probe=view_probe)
+        self.overview_service = overview_check.OverviewService(home, host_root=self.bundle_root, clock=clock,
+                                                               probe=view_probe)
 
     # -- identity and state
 
@@ -182,7 +183,6 @@ class UiApp:
     # -- stopping and the background tick
 
     def request_stop(self, reason, reply=None):
-        self.overview_service.close()
         lifecycle.stop_app(self, reason, reply)
 
     def tick(self, now):
@@ -196,8 +196,6 @@ class UiApp:
             self.hub.broadcast('runtime_updated', {'ts': now_iso()})
         if self._check_bundle(now, prefs):
             return True
-        if self.hub.active_clients:
-            self.overview_service.tick()
         if lifecycle.idle_due(active_clients=self.hub.active_clients,
                               grace_active=self.hub.grace_active(prefs['reconnectGraceSeconds']),
                               idle_seconds=now - self.last_activity,
@@ -467,11 +465,15 @@ class Handler(BaseHTTPRequestHandler):
                                 'preferences': app.preferences(), 'idleSecondsRemaining': app.idle_remaining(),
                                 'startedAt': app.started_at, 'tabs': list(TABS)})
 
-    def _overview(self, query, reconcile=False):
-        return self._json(200, self.app.overview_service.overview(reconcile=reconcile, observe=self.app.observe))
+    def _overview(self, query):
+        return self._json(200, self.app.overview_service.overview(observe=self.app.observe))
 
     def _reconcile(self, query):
-        return self._overview(query, reconcile=True)
+        try:
+            value = self.app.overview_service.check(observe=self.app.observe)
+        except overview_check.CheckRefused as exc:
+            return self._json(409, {'error': exc.message, 'code': exc.code, 'paths': exc.paths})
+        return self._json(200, value)
 
     def _install(self, install_id, view, query):
         first = {key: values[0] for key, values in query.items() if values}
@@ -783,7 +785,6 @@ def serve(*, port=0, read_only=False, home=None, spawned=False, announce=None):
         httpd.serve_forever(poll_interval=0.5)
     finally:
         app.request_stop(app.stop_reason or 'user_stop')
-        app.overview_service.join()
         httpd.server_close()
         lifecycle.clear_server(home, app.nonce)
     return app.stop_reason
