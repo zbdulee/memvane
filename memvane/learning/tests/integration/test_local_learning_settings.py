@@ -90,6 +90,8 @@ class LocalInstall(EnabledInstall):
     teacher_off = False
     # The tag whose ``memvane/settings/types.py`` a new host bundle copy carries (None: this bundle's).
     types_tag = None
+    # The plugin version the install's journal starts at (None: the running version).
+    built_version = None
 
     def bundle(self, host, version, marker):
         root = super().bundle(host, version, marker)
@@ -122,7 +124,12 @@ class LocalInstall(EnabledInstall):
         self.fixture.commit('fixture')
         self.project = Path(self.fixture.root).resolve()
         self.settings = self.project / '.memvane/settings.json'
-        self.built = build_install(self, self.fixture)
+        with ExitStack() as built:
+            if self.built_version is not None:
+                from memvane.kernel import memvane_version
+                built.enter_context(mock.patch.object(memvane_version, 'plugin_version',
+                                                      return_value=self.built_version))
+            self.built = build_install(self, self.fixture)
         self.built.settle()
         self.decision = self.built.select()
         self.install_id = self.decision['installId']
@@ -283,6 +290,26 @@ class LocalInstall(EnabledInstall):
                     renewal.renew(self.project, state or self.state, install_id or self.install_id, lease_fd=lease)
         finally:
             os.close(lease)
+
+    def targets(self):
+        from memvane.learning import default_renewal_plan as planning
+        return {name: (self.root / name).read_bytes() for name in planning.TARGETS}
+
+    def request(self, **kwargs):
+        """The selector request a SessionStart, sync or wake makes for this install (spawn stubbed by the caller)."""
+        from memvane.learning import selector_maintenance as maintenance
+        from memvane.runtime.api import sync_owner
+        with sync_owner(Path(self.decision['storePath']), wait=False) as owner:
+            self.assertIsNotNone(owner)
+            return maintenance._request_owned(self.decision, owner, **kwargs)
+
+    def warmed(self):
+        """The real selector warm writer on the namespace, with only the resident service standing in."""
+        from memvane.learning.context_learning import inference_service
+        with mock.patch.object(inference_service, '_policy', return_value=({}, {})), \
+                mock.patch.object(inference_service, 'predict', return_value=({}, {})), \
+                mock.patch.object(selector_heal, '_service_identity', return_value=[1, 1, 1, 'service']):
+            self.assertEqual(REAL_WARM(self.project, state=self.root)['status'], 'selector_warm')
 
     def assert_settled(self, root):
         """No transaction left in ``root``; its profile pair agrees, binds and serves the selection."""
@@ -448,6 +475,24 @@ class LocalLearningSettings(LocalInstall):
         for name in (setup.NAME, learning_profile.NAME, learning_profile.INSTALL, project_scope.NAME):
             self.assertFalse((self.root / name).exists(), name)
         self.assertEqual(self.selection_root(), explicit)
+        self.assertEqual(self.settings.read_bytes(), self.source)
+
+    def test_explicit_setup_refuses_a_live_selection_open_to_others(self):
+        """The project setup lock lives in ``live-selection``: a 0755 base refuses activation before any write."""
+        import time
+        from memvane.learning.context_learning import project_scope
+        root = selector_heal.namespace(self.project)
+        default_enrollment._prepare_namespace(root, str(self.runtime_file), str(self.model))
+        now = int(time.time() * 1000)
+        plan = setup.prepare(self.project, root, expires_at_unix_ms=now + 86400000, not_before_unix_ms=now)
+        root.parent.chmod(0o755)
+        try:
+            with self.assertRaisesRegex(ValueError, 'setup_unsafe_path'):
+                setup.activate(plan, accepted_sha256=setup.proposal_sha256(plan))
+        finally:
+            root.parent.chmod(0o700)
+        for name in (setup.NAME, learning_profile.NAME, learning_profile.INSTALL, project_scope.NAME):
+            self.assertFalse((root / name).exists(), name)
         self.assertEqual(self.settings.read_bytes(), self.source)
 
     def reset_namespace(self):
@@ -620,6 +665,33 @@ class OverlayRules(LocalInstall):
                 self.assertEqual(self.config()['localLearningRoots'][1:], [])
                 self.assertIsNone(self.config()['localLearning'])
                 self.assertEqual((store.read_bytes(), journal.read_bytes()), (torn, hot))
+
+    def test_store_node_on_another_device_after_the_read_gives_no_overlay(self):
+        """The state and store nodes are observed before and after the store read in this process, dev included."""
+        import sqlite3
+        self.enroll()
+        store = str(self.state / 'store.sqlite')
+        real_connect, real_lstat, read = sqlite3.connect, os.lstat, []
+
+        def connect(database, *args, **kwargs):
+            if store in str(database):
+                read.append(database)
+            return real_connect(database, *args, **kwargs)
+
+        def lstat(path, *args, **kwargs):
+            info = real_lstat(path, *args, **kwargs)
+            if read and str(path) == store:
+                fields = list(info)
+                fields[stat_field('st_dev')] = info.st_dev + 1
+                return os.stat_result(fields)
+            return info
+        self.assertEqual(self.config()['localLearningRoots'][1:], [str(self.root)])
+        with mock.patch('sqlite3.connect', side_effect=connect), mock.patch('os.lstat', side_effect=lstat):
+            found = self.config()
+        self.assertEqual(len(read), 1)
+        self.assertEqual(found['localLearningRoots'][1:], [])
+        self.assertIsNone(found['localLearning'])
+        self.assertEqual(self.config()['localLearningRoots'][1:], [str(self.root)])
 
     def test_intent_with_duplicate_keys_or_a_second_link_names_no_namespace(self):
         """The install intent is read as one JSON object of one link; otherwise it is no candidate."""
@@ -1318,10 +1390,6 @@ class InterruptedTransactions(LocalInstall):
         self.assertEqual(applied['status'], 'applied', applied)
         return self.settings.read_bytes()
 
-    def targets(self):
-        from memvane.learning import default_renewal_plan as planning
-        return {name: (self.root / name).read_bytes() for name in planning.TARGETS}
-
     def test_settings_written_after_a_stopped_renewal_restores_the_old_pair(self):
         """Renewal stopped at its fourth write (new install file, old profile file), then a settings write.
 
@@ -1362,22 +1430,6 @@ class InterruptedTransactions(LocalInstall):
             os.close(lease)
         self.assertEqual(self.targets(), old)
         self.assertFalse((self.root / learning_profile.RENEWAL).exists())
-
-    def request(self, **kwargs):
-        """The selector request a SessionStart, sync or wake makes for this install (spawn stubbed by the caller)."""
-        from memvane.learning import selector_maintenance as maintenance
-        from memvane.runtime.api import sync_owner
-        with sync_owner(Path(self.decision['storePath']), wait=False) as owner:
-            self.assertIsNotNone(owner)
-            return maintenance._request_owned(self.decision, owner, **kwargs)
-
-    def warmed(self):
-        """The real selector warm writer on the namespace, with only the resident service standing in."""
-        from memvane.learning.context_learning import inference_service
-        with mock.patch.object(inference_service, '_policy', return_value=({}, {})), \
-                mock.patch.object(inference_service, 'predict', return_value=({}, {})), \
-                mock.patch.object(selector_heal, '_service_identity', return_value=[1, 1, 1, 'service']):
-            self.assertEqual(REAL_WARM(self.project, state=self.root)['status'], 'selector_warm')
 
     def settle_request(self, first):
         """One spawned request run by maintenance; returns its completed row and the spawn count afterwards."""
@@ -1650,6 +1702,122 @@ class CarryOriginPending(CarryFixture):
         self.assertFalse((self.root / enable.INTENT).exists())
         self.assertIsNone(default_enrollment.carry_blocked(self.project, self.root, self.other.state))
         self.carry()
+
+
+
+def stat_field(name):
+    """Index of ``name`` in the ``os.stat_result`` sequence."""
+    return ('st_mode', 'st_ino', 'st_dev', 'st_nlink', 'st_uid', 'st_gid', 'st_size',
+            'st_atime', 'st_mtime', 'st_ctime').index(name)
+
+
+class UpgradeStoppedRenewal(LocalInstall):
+    """The journal at ``1.1.12`` (an earlier release ran it), this bundle running: an upgrade's renewal."""
+
+    teacher_off = True
+    built_version = '1.1.12'
+
+    def test_opt_out_restore_leaves_the_upgrade_to_renew_when_learning_returns(self):
+        """Renewal stopped at its fourth write, the owner's opt-out, then learning on again at the same version.
+
+        Under opt-out maintenance only restores the old pair and publishes no
+        version, so the request is not due while learning is off and the next
+        request after the opt-out is removed renews and publishes.
+        """
+        from memvane.journal.api import inspect_journal
+        from memvane.learning import selector_maintenance as maintenance
+        journal = self.decision['journalPath']
+        self.assertEqual(inspect_journal(journal)['maxPluginVersion'], '1.1.12')
+        self.enroll()
+        self.warmed()
+        old = self.targets()
+        self.interrupt_renewal(4, '9.9.4')
+        source = self.settings.read_bytes()
+        self.write(self.settings, {**self.file(), 'contextLearning': {'capture': False}})
+        self.assertEqual(self.record(), 'disabled')
+        incomplete = []
+        self.assertIs(maintenance._run(str(self.project), force=True, incomplete=incomplete), True)
+        self.assertEqual(incomplete, [])
+        self.assertFalse((self.root / learning_profile.RENEWAL).exists())
+        self.assertEqual(self.targets(), old)
+        self.assertEqual(inspect_journal(journal)['maxPluginVersion'], '1.1.12')
+        spawned = []
+        with mock.patch.object(maintenance.subprocess, 'Popen', side_effect=lambda *a, **k: spawned.append(a)):
+            self.assertEqual(self.request(force=False, origin='session'), {'status': 'skipped'})
+            self.assertEqual(spawned, [])
+            # The owner removes the opt-out: the file is as before it.
+            self.settings.write_bytes(source)
+            self.assertEqual(self.request(force=False, origin='session')['status'], 'spawned')
+        self.assertEqual(len(spawned), 1)
+        self.maintain()
+        self.assert_settled(self.root)
+        self.assertNotEqual(self.targets(), old)
+        self.assertEqual(inspect_journal(journal)['maxPluginVersion'], self.version)
+
+
+class BundleEvidenceReads(FixtureCase):
+    """``host_inventory`` evidence: one ``O_NOFOLLOW`` fd, a bounded read, the same identity after it."""
+
+    def setUp(self):
+        super().setUp()
+        self.path = self.tmp / 'types.py'
+        self.path.write_bytes(b'LOCAL_LEARNING_OVERLAY = 1\n')
+
+    def test_regular_file_reads_whole_with_its_identity(self):
+        info = os.lstat(self.path)
+        found = host_inventory._file_evidence(self.path)
+        self.assertEqual(found, ((info.st_mode, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns),
+                                 self.path.read_bytes()))
+        self.assertEqual(host_inventory._node_evidence(self.path), found)
+        self.assertIsNone(host_inventory._file_evidence(self.tmp / 'missing'))
+        self.assertIsNone(host_inventory._node_evidence(self.tmp / 'missing'))
+
+    def test_file_growing_while_read_is_unreadable(self):
+        real = os.read
+        grown = []
+
+        def growing(fd, size):
+            data = real(fd, size)
+            if not grown:
+                grown.append(True)
+                with open(self.path, 'ab') as stream:
+                    stream.write(b'# appended while read\n')
+            return data
+        with mock.patch.object(host_inventory.os, 'read', side_effect=growing):
+            with self.assertRaisesRegex(ValueError, 'bundle_settings_unreadable'):
+                host_inventory._file_evidence(self.path)
+        grown.clear()
+        with mock.patch.object(host_inventory.os, 'read', side_effect=growing):
+            identity, data = host_inventory._node_evidence(self.path)
+        self.assertEqual(data, b'')
+        self.assertEqual(identity[3], self.path.stat().st_size)
+
+    def test_oversized_file_is_unreadable_and_never_read_past_the_limit(self):
+        reads = []
+        real = os.read
+
+        def counted(fd, size):
+            reads.append(size)
+            return real(fd, size)
+        with mock.patch.object(host_inventory, '_EVIDENCE_LIMIT', 8), \
+                mock.patch.object(host_inventory.os, 'read', side_effect=counted):
+            with self.assertRaisesRegex(ValueError, 'bundle_settings_unreadable'):
+                host_inventory._file_evidence(self.path)
+            self.assertEqual(host_inventory._node_evidence(self.path)[1], b'')
+        self.assertEqual(reads, [])
+
+    def test_link_fifo_and_directory_are_identity_only_and_never_block(self):
+        link = self.tmp / 'link.py'
+        link.symlink_to(self.path)
+        fifo = self.tmp / 'fifo'
+        os.mkfifo(fifo, 0o600)
+        for node in (link, fifo, self.tmp):
+            with self.subTest(node=node.name):
+                info = os.lstat(node)
+                self.assertEqual(host_inventory._node_evidence(node),
+                                 ((info.st_mode, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns), b''))
+                with self.assertRaisesRegex(ValueError, 'bundle_settings_unreadable'):
+                    host_inventory._file_evidence(node)
 
 
 if __name__ == '__main__':

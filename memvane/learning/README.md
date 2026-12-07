@@ -127,7 +127,8 @@ renewal이 소유자의 재승인이 있어야 바뀌는 사유(`default_renewal
 `renewal_reapproval_required`를 남긴 뒤 실행 중 버전을 게시한다. 요청은 완료되고 같은
 입력으로 다시 띄우지 않는다. 파일이 opt-out이어도 선택 namespace에 멈춘 renewal
 intent가 남아 있으면 요청을 띄우고, 유지보수는 새 쌍 없이 이전 쌍만 되돌린다
-(`default_renewal.restore_stopped`). 되돌린 뒤의 요청은 `learning_disabled`로 건너뛴다.
+(`default_renewal.restore_stopped`). 이때 실행 중 버전은 게시하지 않으므로 같은 버전에서
+학습을 다시 켜면 renewal이 다시 돈다. 되돌린 뒤의 요청은 `learning_disabled`로 건너뛴다.
 기본 grant는 해당 host가 프로젝트에서 선택한 MemVane marketplace와
 출처·설치 바이트에 결속하며 다른 marketplace 항목은 결속하지 않는다.
 다른 host의 사본이 갱신하면 marketplace id·scope·projectPath가 같고 두
@@ -318,10 +319,16 @@ namespace는 설치 id로 키가 정해지므로 파일 root가 그것을 다음
    (`host_inventory.bundle_fingerprint`)를 목록 전후로 잰다. digest는 설치 기록,
    Claude `directory` 마켓플레이스의 `marketplace.json`, cache 사본의 settings types와
    목록이 고른 각 번들 루트(마켓플레이스 폴더처럼 cache 밖에 있는 실행 루트 포함)와 그
-   settings types를 담는다.
+   settings types를 담는다. 각 파일은 링크를 따르지 않는 fd 하나로 4 MiB까지 읽고,
+   읽은 길이와 읽기 전후 identity(dev·inode·크기·mtime)가 맞는 일반 파일일 때만 그
+   바이트를 담는다. 그 밖의 노드(디렉터리·링크·FIFO·초과 크기·읽는 중 바뀐 파일)는
+   `lstat` identity만 담고, 번들 표식 파일이면 확인할 수 없음으로 거절한다.
    판정한 표식과 digest에 넣는 settings types는 같은 fd로 한 번 읽은 바이트다
    (`host_inventory.bundle_markers`). lock 안의 digest는 디스크를 다시 읽으므로 판정
-   뒤에 번들이 바뀌면 다르다.
+   뒤에 번들이 바뀌면 다르다. 목록 전후 대조와 기준 digest 사이에 host 번들이 새로
+   설치되거나 구버전으로 바뀌는 동시 변경은 판정하지 않는 잔여 경합이다(위협 모델
+   밖). 그 host는 학습 설정이 빠진 파일을 읽어 학습하지 않고, 학습을 다시 켜면(setup)
+   설정이 돌아온다.
 2. 설치된 plugin 사본에서만 계속한다. route 결정을 기록한다.
 3. `settings_lock`과 route 설치의 reader lifetime 공유 lease를 잡는다.
    같은 lease를 배타로 잡는 쓰기는 현재 major의 같은 설치에 대한 `restore-origin`뿐이라

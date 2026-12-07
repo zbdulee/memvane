@@ -547,7 +547,7 @@ def _project_locked(project,root):
 
     The setup re-proves ``prepare`` under it, so the later of two racing
     activations refuses before its first write; a root elsewhere is no overlay
-    candidate and takes only its own lock. The base may be 0755; the lock file is private.
+    candidate and takes only its own lock.
     """
     from memvane.learning.context_learning.runtime_setup import learning_state_base
     from memvane.runtime.api import coordination_lock
@@ -555,7 +555,7 @@ def _project_locked(project,root):
     explicit=Path(learning_namespace(learning_state_base(),project))
     if Path(root).parent!=explicit.parent:
         yield;return
-    fd=coordination_lock(_path(explicit.parent,directory=True)/(explicit.name+'.setup.lock'))
+    fd=coordination_lock(_path(explicit.parent,directory=True,private=True)/(explicit.name+'.setup.lock'))
     try:fcntl.flock(fd,fcntl.LOCK_EX);yield
     finally:os.close(fd)
 

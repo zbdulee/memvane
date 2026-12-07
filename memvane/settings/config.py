@@ -961,16 +961,21 @@ def safe_learning_root(raw, project, collection_paths):
 
 
 def _route_node(path, node, *, directory):
-    """``path`` is the owned, link-free, private node the route record names."""
+    """``(st_dev, st_ino)`` of the owned, link-free, private node the route record names, else None.
+
+    The record's dev is not compared (it may change across boots); the caller
+    compares this process's observations before and after its read, dev included.
+    """
     try:
         info = os.lstat(str(path))
     except OSError:
-        return False
-    return (isinstance(node, list) and len(node) == 2 and all(type(n) is int and n >= 0 for n in node)
-            and node[1] == info.st_ino and info.st_uid == os.getuid() and not info.st_mode & 0o077
-            and (stat.S_ISDIR(info.st_mode) if directory else
-                 stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
-            and os.path.realpath(str(path)) == str(path))
+        return None
+    valid = (isinstance(node, list) and len(node) == 2 and all(type(n) is int and n >= 0 for n in node)
+             and node[1] == info.st_ino and info.st_uid == os.getuid() and not info.st_mode & 0o077
+             and (stat.S_ISDIR(info.st_mode) if directory else
+                  stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+             and os.path.realpath(str(path)) == str(path))
+    return (info.st_dev, info.st_ino) if valid else None
 
 
 def _selection_agrees(project, record, data):
@@ -1019,7 +1024,7 @@ def route_install_id(project):
     The record passes the route classifier's field check
     (``types.route_record_fields_valid``) and names this project, the current
     state format, the install's own state root and store, and their nodes
-    (before and after the store read); the selection marker and single-record
+    (the same dev and inode before and after the store read); the selection marker and single-record
     rules hold and the store's incarnation and scope are the record's. These are
     the route selection's checks of the record, marker and store header; the
     collection identity and vector profile are not compared here, so the
@@ -1034,12 +1039,15 @@ def route_install_id(project):
     state = install_root(record["installId"])
     store = state / "store.sqlite"
     def nodes():
-        return (_route_node(state, record["stateNode"], directory=True)
-                and _route_node(store, record["storeNode"], directory=False))
-    if (record["stateRoot"] != str(state) or record["storePath"] != str(store) or not nodes()
-            or not _selection_agrees(project, record, data)
+        found = (_route_node(state, record["stateNode"], directory=True),
+                 _route_node(store, record["storeNode"], directory=False))
+        return None if None in found else found
+    if record["stateRoot"] != str(state) or record["storePath"] != str(store):
+        return None
+    before = nodes()
+    if (before is None or not _selection_agrees(project, record, data)
             or _store_scope(store) != (record["storeIncarnation"], record["scopeId"])
-            or not nodes()):
+            or nodes() != before):
         return None
     return record["installId"]
 

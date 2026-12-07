@@ -42,7 +42,8 @@ with tempfile.TemporaryDirectory(prefix='qmd-learning-setup-',dir='/tmp') as tem
  save(project/'.memvane/settings.json',settings)
  (project/'.memvane').chmod(0o755)
  from memvane.learning.context_learning.runtime_setup import learning_state_base
- root=learning_state_base(home)/'live-selection'/_project_key(project);root.mkdir(mode=0o700,parents=True)
+ selection=learning_state_base(home)/'live-selection';selection.mkdir(mode=0o700,parents=True)
+ root=selection/_project_key(project);root.mkdir(mode=0o700)
  model=base/'model';model.mkdir(mode=0o700)
  for name in MODEL_FILES:
   p=model/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(name)

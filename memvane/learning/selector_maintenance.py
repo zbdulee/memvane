@@ -671,7 +671,9 @@ def _settle_namespace(project, decision, lease, enable, result, unsettled):
         except ValueError as exc:
             diagnostics.emit('learning.selector.maintenance', outcome='failed', reason=str(exc)[:80], decision=decision)
             return unsettled('renewal_refused')
-        return _PUBLISH
+        # Done without publishing: the version stays unpublished, so turning
+        # learning back on at this version still renews the namespace.
+        return True
     if status not in ('selected', 'preserved'):
         # pending_runtime needs installation/model choice, not an hourly poll.
         return None if status == 'pending_runtime' else unsettled('prepare_status')

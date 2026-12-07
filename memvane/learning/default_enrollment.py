@@ -501,6 +501,8 @@ def _host_state(project):
         raise ValueError('strip_older_host_installed')
     if host_inventory.bundle_fingerprint(project) != before:
         raise ValueError('strip_hosts_changed')
+    # Residual race (outside the threat model): a host bundle installed or downgraded here is never
+    # judged; it reads the stripped file without learning settings until learning is set up again.
     return roots, host_inventory.bundle_fingerprint(project, roots, markers)
 
 

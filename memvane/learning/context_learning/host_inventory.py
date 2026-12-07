@@ -612,8 +612,17 @@ def _cache_markers(account):
 _EVIDENCE_LIMIT = 4 * 1024 * 1024
 
 
-def _file_evidence(path):
-    """``(identity, bytes)`` of one regular file read through one ``O_NOFOLLOW`` fd, or None when it is absent."""
+def _identity(info):
+    return info.st_mode, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _read_regular(path):
+    """``(identity, bytes)`` of a regular file read through one ``O_NOFOLLOW`` fd, or None when it is absent.
+
+    ValueError unless the node is a regular file of at most ``_EVIDENCE_LIMIT``
+    bytes that reads back whole with the same identity (dev, inode, size,
+    mtime) after the read; OSError (a link, for one) propagates.
+    """
     try:
         fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
@@ -621,16 +630,27 @@ def _file_evidence(path):
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size > _EVIDENCE_LIMIT:
-            raise ValueError('bundle_settings_unreadable')
-        chunks = []
-        while sum(map(len, chunks)) <= _EVIDENCE_LIMIT:
+            raise ValueError('evidence_unreadable')
+        chunks, size = [], 0
+        while size <= _EVIDENCE_LIMIT:
             chunk = os.read(fd, 1024 * 1024)
             if not chunk:
                 break
             chunks.append(chunk)
+            size += len(chunk)
+        if size != info.st_size or _identity(os.fstat(fd)) != _identity(info):
+            raise ValueError('evidence_unreadable')
     finally:
         os.close(fd)
-    return (info.st_mode, info.st_ino, info.st_size, info.st_mtime_ns), b''.join(chunks)
+    return _identity(info), b''.join(chunks)
+
+
+def _file_evidence(path):
+    """``_read_regular`` of a bundle's settings types; anything but a stable regular file is unreadable."""
+    try:
+        return _read_regular(path)
+    except (OSError, ValueError) as exc:
+        raise ValueError('bundle_settings_unreadable') from exc
 
 
 def bundle_markers(roots):
@@ -647,16 +667,20 @@ def bundle_markers(roots):
 
 
 def _node_evidence(path):
-    """``(identity, bytes)`` of ``path`` for the digest; a non-regular or oversized node is its identity alone."""
+    """``(identity, bytes)`` of ``path`` for the digest (``_read_regular``), or None when it is absent.
+
+    A node that is no stable regular file within the limit (a directory, link,
+    FIFO, an oversized file or one changing while read) is its ``lstat``
+    identity with no bytes; nothing is opened through a link or read unbounded.
+    """
     try:
-        info = os.lstat(path)
+        return _read_regular(path)
+    except (OSError, ValueError):
+        pass
+    try:
+        return _identity(os.lstat(path)), b''
     except FileNotFoundError:
         return None
-    identity = (info.st_mode, info.st_ino, info.st_size, info.st_mtime_ns)
-    if not stat.S_ISREG(info.st_mode) or info.st_size > _EVIDENCE_LIMIT:
-        return identity, b''
-    with open(path, 'rb') as stream:
-        return identity, stream.read()
 
 
 def bundle_fingerprint(project, roots=(), markers=None):
@@ -679,8 +703,7 @@ def bundle_fingerprint(project, roots=(), markers=None):
             digest.update(b'-')
             return
         digest.update(repr(found[0]).encode())
-        if found[0][2] <= _EVIDENCE_LIMIT:
-            digest.update(hashlib.sha256(found[1]).digest())
+        digest.update(hashlib.sha256(found[1]).digest())
 
     def add(path):
         evidence(path, _node_evidence(path))
