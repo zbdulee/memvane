@@ -8,9 +8,11 @@ ACK; any other result, a failed child or a target whose install, scope or
 store changed meanwhile keeps the wake. Failures carry fixed codes; a failed
 child's stderr survives only as a bounded tail.
 """
+import itertools
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import types
@@ -63,6 +65,20 @@ class DispatchCase(FixtureCase):
             self.children.append((argv, project, seconds, options))
             return answers.pop(0) if len(answers) > 1 else answers[0]
         return mock.patch.object(dispatch, '_run_child', side_effect=run)
+
+    def exited_with_a_refused_group(self):
+        """A real failed child whose group signals are all refused: (result, signals)."""
+        signals = []
+
+        def refused(pgid, sig):
+            signals.append(sig)
+            raise PermissionError(1, 'refused')
+        with mock.patch.object(dispatch, 'STOP_GRACE_SECONDS', .2), \
+                mock.patch.object(dispatch, 'STOP_CONFIRM_SECONDS', .2), \
+                mock.patch.object(dispatch.os, 'killpg', side_effect=refused):
+            result = dispatch._run_child([sys.executable, '-c', 'import sys;sys.stderr.write("boom");sys.exit(3)'],
+                                         str(self.project), 30)
+        return result, signals
 
     def failure(self, kind='laya-sync'):
         with self.assertRaises(DispatchFailure) as caught:
@@ -327,6 +343,104 @@ class OwnedChild(DispatchCase):
             dispatch._run_child([sys.executable, '-c', 'import sys;sys.stdout.write("x"*70000)'],
                                 str(self.project), 30)
 
+    def flood_with_scripted_groups(self, script, prelude=''):
+        """Overflow the output cap from an exited leader; ``script(sig)`` answers each killpg.
+
+        The leader writes past ``MAX_RESULT`` and exits. The first group signal
+        waits until that exit is reaped, so every scenario starts from an exited
+        leader. Returns the original error and the signals in order.
+        """
+        leaders = []
+        real_popen = subprocess.Popen
+
+        def spawn(*args, **kwargs):
+            leaders.append(real_popen(*args, **kwargs))
+            return leaders[-1]
+        signals = []
+        real_killpg = os.killpg
+
+        def killpg(pgid, sig):
+            if not signals:
+                leaders[0].wait(timeout=30)
+            signals.append(sig)
+            if script(sig, len(signals)) == 'refuse':
+                raise PermissionError(1, 'refused')
+            return real_killpg(pgid, sig)
+        program = prelude + 'import sys;sys.stdout.write("x"*70000)'
+        with mock.patch.object(dispatch.subprocess, 'Popen', side_effect=spawn), \
+                mock.patch.object(dispatch.os, 'killpg', side_effect=killpg), \
+                self.assertRaises(ValueError) as caught:
+            dispatch._run_child([sys.executable, '-c', program], str(self.project), 30)
+        self.assertEqual(str(caught.exception), 'target_output_limit')
+        self.assertIsNotNone(leaders[0].returncode)
+        return caught.exception, signals
+
+    @staticmethod
+    def phases(signals):
+        """Consecutive runs of one signal collapsed: the order of the stop's phases."""
+        return [sig for sig, _ in itertools.groupby(signals)]
+
+    def test_an_exited_leader_whose_group_is_gone_needs_one_signal(self):
+        error, signals = self.flood_with_scripted_groups(lambda sig, n: 'real')
+        self.assertEqual(signals, [signal.SIGTERM])
+        self.assertIsNone(getattr(error, 'owned_group', None))
+
+    def test_a_member_left_by_an_exited_leader_is_killed_after_a_refused_term(self):
+        pid_file = self.home / 'member.pid'
+        prelude = ('import pathlib,subprocess,sys;m=subprocess.Popen([sys.executable,"-c","import signal;signal.pause()"],'
+                   'stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);pathlib.Path(%r).write_text(str(m.pid));'
+                   % str(pid_file))
+        # macOS refuses the first signal; the group still holds the live member.
+        with mock.patch.object(dispatch, 'STOP_CONFIRM_SECONDS', 30):
+            error, signals = self.flood_with_scripted_groups(
+                lambda sig, n: 'refuse' if n == 1 else 'real', prelude)
+        self.assertEqual(self.phases(signals), [signal.SIGTERM, signal.SIGKILL, 0])
+        self.assertEqual(signals.count(signal.SIGKILL), 1)
+        self.assertIsNone(getattr(error, 'owned_group', None))
+        member = int(pid_file.read_text())
+
+        def gone():
+            try:
+                os.kill(member, 0)
+            except ProcessLookupError:
+                return True
+            return False
+        self.assertTrue(gone())
+
+    def test_a_group_that_stays_refused_is_unconfirmed_cleanup(self):
+        with mock.patch.object(dispatch, 'STOP_GRACE_SECONDS', .2), \
+                mock.patch.object(dispatch, 'STOP_CONFIRM_SECONDS', .2):
+            error, signals = self.flood_with_scripted_groups(lambda sig, n: 'refuse')
+        self.assertEqual(self.phases(signals), [signal.SIGTERM, signal.SIGKILL, 0])
+        self.assertEqual(signals.count(signal.SIGTERM), 1)
+        self.assertEqual(error.owned_group, dispatch.OWNED_GROUP_UNCONFIRMED)
+
+    def test_a_failed_child_whose_group_stays_refused_keeps_its_result(self):
+        result, signals = self.exited_with_a_refused_group()
+        self.assertIsInstance(result, subprocess.CompletedProcess)
+        self.assertEqual((result.returncode, result.stderr), (3, b'boom'))
+        self.assertEqual(self.phases(signals), [signal.SIGTERM, signal.SIGKILL, 0])
+        self.assertEqual(result.owned_group, dispatch.OWNED_GROUP_UNCONFIRMED)
+
+    def test_a_refused_group_of_a_running_leader_is_still_stopped(self):
+        child = subprocess.Popen([sys.executable, '-c', 'import signal;signal.pause()'],
+                                 start_new_session=True)
+        self.addCleanup(lambda: child.poll() is None and child.kill())
+        real = os.killpg
+        calls = []
+
+        def first_refused(pid, sig):
+            calls.append(sig)
+            if len(calls) == 1:
+                raise PermissionError(1, 'refused')
+            return real(pid, sig)
+
+        with mock.patch.object(dispatch.os, 'killpg', side_effect=first_refused), \
+                mock.patch.object(dispatch, 'STOP_CONFIRM_SECONDS', 30):
+            self.assertTrue(dispatch._stop_owned_group(child))
+        self.assertIsNotNone(child.poll())
+        self.assertEqual(self.phases(calls), [signal.SIGTERM, signal.SIGKILL, 0])
+
     def test_a_timed_out_child_takes_its_nested_children_with_it(self):
         pid_file = self.home / 'nested.pid'
         nested = ('import os,pathlib,time;pathlib.Path(%r).write_text(str(os.getpid()));time.sleep(120)'
@@ -348,6 +462,39 @@ class OwnedChild(DispatchCase):
 
 
 class LoggedFailures(DispatchCase):
+    def logged_wake(self, **child):
+        """The raised error and the ``wake.sync`` event of one dispatch whose child is ``child``."""
+        events = []
+        with self.dispatch_target(), mock.patch.object(dispatch, '_run_child', **child), \
+                mock.patch('memvane.diagnostics.api.state_root_of', return_value=self.home), \
+                mock.patch('memvane.diagnostics.api.emit',
+                           side_effect=lambda name, **fields: events.append((name, fields))), \
+                self.assertRaises(Exception) as caught:
+            dispatch.run('laya-sync', self.project)
+        (fields,) = [fields for name, fields in events if name == 'wake.sync']
+        return caught.exception, fields
+
+    @staticmethod
+    def unconfirmed(error):
+        error.owned_group = dispatch.OWNED_GROUP_UNCONFIRMED
+        return error
+
+    def test_an_unconfirmed_group_cleanup_is_logged_with_the_original_failure(self):
+        result, _ = self.exited_with_a_refused_group()
+        cases = ((self.unconfirmed(ValueError('target_output_limit')), 'target_child_failed', True),
+                 (self.unconfirmed(subprocess.TimeoutExpired('x', 1)), 'target_launch_failed', True),
+                 (subprocess.TimeoutExpired('x', 1), 'target_launch_failed', False),
+                 (self.unconfirmed(RuntimeError('boom')), 'RuntimeError', True),
+                 (result, 'target_child_failed', True),
+                 (completed(b'', 1, b'boom'), 'target_child_failed', False))
+        for answer, code, cleanup in cases:
+            with self.subTest(answer=answer):
+                raised = isinstance(answer, BaseException)
+                error, fields = self.logged_wake(**({'side_effect': answer} if raised else {'return_value': answer}))
+                self.assertEqual(getattr(error, 'code', type(error).__name__), code)
+                self.assertEqual((fields['outcome'], fields['reason'], fields.get('cleanup')),
+                                 ('failed', code, dispatch.OWNED_GROUP_UNCONFIRMED if cleanup else None))
+
     def test_a_stalled_preparing_streak_is_logged_once_as_a_failure(self):
         decision = {'state': 'candidate', 'projectRoot': str(self.project)}
         emitted = []

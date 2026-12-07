@@ -27,6 +27,10 @@ STDERR_TAIL = 4096
 SYNC_SECONDS = 86400
 COMPILE_SECONDS = 86400
 STOP_GRACE_SECONDS = 2
+# Bound on proving the owned group absent once its leader is reaped.
+STOP_CONFIRM_SECONDS = 2
+# A wake whose owned process group was not proven gone; logged as ``cleanup``.
+OWNED_GROUP_UNCONFIRMED = 'owned_group_unconfirmed'
 STABLE_TARGET_FIELDS = ('project', 'installId', 'scopeId', 'storeIncarnation',
                         'storePath', 'journalPath')
 
@@ -60,19 +64,80 @@ def _child_env():
     return env
 
 
-def _stop_owned_group(child):
-    """Stop only the private process group created for this one wake."""
-    for sig in (signal.SIGTERM, signal.SIGKILL):
+def _signal_owned_group(pgid, sig, deadline):
+    """Signal the owned group: 'sent', 'gone' (no member left) or 'refused'.
+
+    macOS refuses a group whose members have exited but are not reaped yet, so
+    a refusal is asked again until ``deadline``. It never proves the group gone.
+    """
+    while True:
         try:
-            os.killpg(child.pid, sig)
+            os.killpg(pgid, sig)
         except ProcessLookupError:
-            break
-        try:
-            child.wait(timeout=STOP_GRACE_SECONDS)
-        except subprocess.TimeoutExpired:
-            pass
-        if sig == signal.SIGTERM:
-            time.sleep(.05)
+            return 'gone'
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                return 'refused'
+            time.sleep(.01)
+        else:
+            return 'sent'
+
+
+def _reaped(child):
+    try:
+        child.wait(timeout=STOP_GRACE_SECONDS)
+    except subprocess.TimeoutExpired:
+        return False
+    return True
+
+
+def _owned_group_gone(pgid):
+    deadline = time.monotonic() + STOP_CONFIRM_SECONDS
+    while _signal_owned_group(pgid, 0, deadline) != 'gone':
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(.01)
+    return True
+
+
+def _stop_owned_group(child):
+    """Stop only the private process group created for this one wake.
+
+    SIGTERM, a bounded grace for the leader, then SIGKILL to the group whatever
+    the leader did: an exited leader can leave members behind. True only when
+    the leader is reaped and the group is proven absent; False is unknown
+    cleanup. Never raises, so the caller's own error stays the error.
+    """
+    pgid = child.pid
+    if type(pgid) is not int or pgid <= 1:
+        return False
+    try:
+        if _signal_owned_group(pgid, signal.SIGTERM, time.monotonic()) == 'gone':
+            return _reaped(child)
+        _reaped(child)
+        killed = _signal_owned_group(pgid, signal.SIGKILL, time.monotonic() + STOP_GRACE_SECONDS)
+        if not _reaped(child):
+            return False
+        return killed == 'gone' or _owned_group_gone(pgid)
+    except OSError:
+        return False
+
+
+def _stop_and_mark(child, value):
+    """Stop the owned group; mark the error or result ``value`` when it was not proven gone."""
+    if _stop_owned_group(child):
+        return
+    try:
+        value.owned_group = OWNED_GROUP_UNCONFIRMED
+    except AttributeError:
+        pass
+
+
+def _cleanup_fields(exc):
+    """The ``cleanup`` field of a failed wake whose owned group was not proven gone."""
+    if getattr(exc, 'owned_group', None) == OWNED_GROUP_UNCONFIRMED:
+        return {'cleanup': OWNED_GROUP_UNCONFIRMED}
+    return {}
 
 
 def _drain_ready(pipe, tail, *, limit=1 << 20):
@@ -138,12 +203,12 @@ def _run_child(argv, project, seconds, *, owner_fd=None):
         child.wait(timeout=remaining)
         if child.stderr in (key.fileobj for key in selector.get_map().values()):
             _drain_ready(child.stderr, tail)
+        done = subprocess.CompletedProcess(argv, child.returncode, b''.join(chunks), bytes(tail))
         if child.returncode:
-            _stop_owned_group(child)
-        return subprocess.CompletedProcess(argv, child.returncode, b''.join(chunks),
-                                           bytes(tail))
-    except BaseException:
-        _stop_owned_group(child)
+            _stop_and_mark(child, done)
+        return done
+    except BaseException as exc:
+        _stop_and_mark(child, exc)
         raise
     finally:
         selector.close()
@@ -404,6 +469,7 @@ def run(kind, value, *, owner_fd=None):
         diagnostic_fields = _diagnostic_fields(target, kind, exc)
         if exc.code == 'target_preparing':
             diagnostic_fields['severity'] = 'warning'
+        diagnostic_fields.update(_cleanup_fields(exc))
         _event(target, kind, started, outcome='progress' if _progress(kind, exc) else 'failed',
                reason=exc.code,
                result={'detail': getattr(exc, 'detail', None),
@@ -415,11 +481,18 @@ def run(kind, value, *, owner_fd=None):
         raise
     except Exception as exc:
         _event(target, kind, started, outcome='failed', reason=type(exc).__name__,
-               extra=_diagnostic_fields(target, kind, exc))
+               extra={**_diagnostic_fields(target, kind, exc), **_cleanup_fields(exc)})
         raise
     _event(target, kind, started, outcome=result.get('state'), reason=result.get('reason'),
            result=result)
     return result
+
+
+def _carry_cleanup(failure, source):
+    """``failure`` carrying the unconfirmed group cleanup of the child ``source``."""
+    if getattr(source, 'owned_group', None) == OWNED_GROUP_UNCONFIRMED:
+        failure.owned_group = OWNED_GROUP_UNCONFIRMED
+    return failure
 
 
 def _run_target(kind, value, target, owner_fd):
@@ -433,13 +506,13 @@ def _run_target(kind, value, target, owner_fd):
         child = _run_child(argv, target['project'],
                            SYNC_SECONDS if kind == 'laya-sync' else COMPILE_SECONDS, **options)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise DispatchFailure('target_launch_failed') from exc
+        raise _carry_cleanup(DispatchFailure('target_launch_failed'), exc) from exc
     except ValueError as exc:
-        raise DispatchFailure('target_child_failed',
-                              detail=str(exc) or type(exc).__name__) from exc
+        raise _carry_cleanup(DispatchFailure('target_child_failed',
+                                             detail=str(exc) or type(exc).__name__), exc) from exc
     if child.returncode != 0:
-        failure = DispatchFailure('target_child_failed',
-                                  detail=_failure_detail(child))
+        failure = _carry_cleanup(DispatchFailure('target_child_failed',
+                                                 detail=_failure_detail(child)), child)
         failure.child_stderr_available = True
         raise failure
     try:
