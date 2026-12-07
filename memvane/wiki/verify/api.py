@@ -68,9 +68,12 @@ def reconcile_unreviewed(root, config, *, selected_route=None):
     return implementation(root, config, selected_route=selected_route)
 
 
-def verify_outcome_index(project_root):
+def verify_outcome_index(project_root, *, target_paths=None):
+    """Read-only revision-bound verify index; ``target_paths`` reads only those cards' ledger rows."""
     from memvane.wiki.verify.verdict_proof import verify_outcome_index as implementation
-    return implementation(project_root)
+    if target_paths is None:
+        return implementation(project_root)
+    return implementation(project_root, target_paths)
 
 
 def match_verify_outcome(index, target_path, card_sha256, revisions, *, source_hash=None):

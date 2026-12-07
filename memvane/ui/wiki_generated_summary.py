@@ -36,13 +36,72 @@ def _verify_fields_of(outcome):
     }
 
 
+QUICK_HEAD_BYTES = 2048
+
+
+def head_is_generated(head):
+    """The generated-status prefix check on a card's first ``QUICK_HEAD_BYTES`` bytes."""
+    head = head[:QUICK_HEAD_BYTES]
+    return b'status: generated' in head or b'status: "generated"' in head or b"status: 'generated'" in head
+
+
 def _quick_is_generated(path):
     try:
         with open(path, 'rb') as handle:
-            head = handle.read(2048)
+            head = handle.read(QUICK_HEAD_BYTES)
     except OSError:
         return False
-    return b'status: generated' in head or b'status: "generated"' in head or b"status: 'generated'" in head
+    return head_is_generated(head)
+
+
+class OutcomeIndex:
+    """Verify outcomes of the cards one list request matches.
+
+    ``load(target_paths)`` returns a ``verify_outcome_index`` of only those cards,
+    ``load(None)`` the whole index. A card's outcome reads only its own entries,
+    so either gives each card the outcome the whole index gives it. A read that
+    failed (``readFailed``) leaves the cards it named without outcome, as a
+    failed whole-index read did, and never replaces what an earlier read found.
+    """
+
+    def __init__(self, load):
+        self._load = load
+        self.index = {'jobs': {}, 'verdicts': {}, 'logs': {}}
+        self.loaded = set()
+        self.complete = False
+        self.reads = 0
+
+    def covers(self, rel):
+        return self.complete or rel in self.loaded
+
+    def _read(self, target_paths):
+        self.reads += 1
+        found = self._load(target_paths)
+        return found if isinstance(found, dict) and not found.get('readFailed') else None
+
+    def ensure(self, rels):
+        missing = sorted({rel for rel in rels if not self.covers(rel)})
+        if not missing:
+            return
+        found = self._read([f'.memvane/wiki/{rel}' for rel in missing])
+        if found is not None:
+            for key, value in found.items():
+                if isinstance(value, dict):
+                    self.index.setdefault(key, {}).update(value)
+                else:
+                    self.index[key] = value
+        self.loaded.update(missing)
+
+    def ensure_all(self):
+        if self.complete:
+            return
+        found = self._read(None)
+        if found is not None:
+            self.index = found
+        self.complete = True
+
+    def match(self, rel, card_sha256, revisions, source_hash):
+        return match_card_outcome(self.index, rel, card_sha256, revisions, source_hash=source_hash)
 
 
 def _is_halted_outcome(outcome):

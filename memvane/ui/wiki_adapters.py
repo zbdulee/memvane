@@ -508,25 +508,24 @@ def verify_outcomes(main_root):
     return found if isinstance(found, dict) else {}
 
 
-def verify_outcome_index(main_root):
-    """Revision-bound verify index of ``main_root``; empty structure on any failure."""
+def verify_outcome_index(main_root, target_paths=None):
+    """Revision-bound verify index of ``main_root`` (only ``target_paths``' rows when given); empty on any failure."""
     from memvane.wiki.verify import api as verify
     empty = {'jobs': {}, 'verdicts': {}, 'logs': {}}
     if not main_root:
         return empty
     try:
-        found = verify.verify_outcome_index(main_root)
+        found = (verify.verify_outcome_index(main_root) if target_paths is None
+                 else verify.verify_outcome_index(main_root, target_paths=target_paths))
     except Exception:  # noqa: BLE001 - a missing or unreadable ledger shows no outcome
-        return empty
+        return {**empty, 'readFailed': True}
     return found if isinstance(found, dict) else empty
 
 
 from memvane.ui.wiki_generated_summary import (
-    _empty_generated_summary,
+    OutcomeIndex,
     _quick_is_generated,
-    _record_generated,
     _source_hash_of,
-    _verify_fields_of,
     match_card_outcome,
     verify_outcome_of,
 )
@@ -538,44 +537,6 @@ def project_config(root):
         return settings.load_project_config(str(root))
     except Exception:  # noqa: BLE001 - freshness then reads with no extra allow roots
         return {}
-
-
-def _card_meta(rel, path, root, *, config, skip, publishing, outcome_index):
-    from memvane.ui.read_adapters import _read_small
-    try:
-        raw = _read_small(path, CARD_LIMIT)
-        mtime = os.lstat(path).st_mtime
-    except OSError:
-        return None
-    data = raw[:CARD_LIMIT]
-    parsed = _parse_card(data)
-    status = parsed['scalars'].get('status')
-    if status not in CARD_STATUSES:
-        return None
-    revisions = _revisions(parsed['block'])
-    paths = [item['path'] for item in revisions] + [span['path'] for span in _spans(parsed['block'])]
-    tokens = estimate_tokens(parsed['body'])
-    stale_reason = _stale_reason(revisions, root, config)
-    title = parsed['scalars'].get('title')
-    card_sha = hashlib.sha256(data).hexdigest() if len(raw) <= CARD_LIMIT else None
-    outcome = match_card_outcome(
-        outcome_index, rel, card_sha, revisions, source_hash=_source_hash_of(parsed['text']))
-    open_job = outcome is not None and outcome.get('jobState') in OPEN_JOB_STATES
-    return {
-        'rel': rel,
-        'title': title if isinstance(title, str) and title.strip() else PurePosixPath(rel).stem,
-        'status': status,
-        'tokens': tokens,
-        'overBudget': tokens > TOKEN_BUDGET or len(raw) > CARD_LIMIT,
-        'stale': stale_reason is not None,
-        'staleReason': stale_reason,
-        'hidden': _is_hidden(paths, skip),
-        'updatedAt': _iso(mtime),
-        '_pending': rel in publishing or open_job,
-        '_outcome': outcome,
-        '_revCount': len(revisions),
-        '_text': parsed['text'].lower(),
-    }
 
 
 def _keep(meta, status, needle):
@@ -610,38 +571,20 @@ def _list_args(status, q, limit):
 # ----------------------------------------------------------------- endpoints
 
 
-def _collect_wiki_cards(entries, root, config, skip, publishing, outcome_index, status, needle, limit, truncated):
-    cards, summary, full = [], _empty_generated_summary(), False
-    for rel, path in entries:
-        if full and not _quick_is_generated(path):
-            continue
-        meta = _card_meta(rel, path, root, config=config, skip=skip,
-                          publishing=publishing, outcome_index=outcome_index)
-        if meta is None:
-            continue
-        _record_generated(summary, meta)
-        if full or not _keep(meta, status, needle):
-            continue
-        if len(cards) >= limit:
-            truncated, full = True, True
-            continue
-        card = {key: value for key, value in meta.items() if not key.startswith('_')}
-        cards.append({**card, **_verify_fields_of(meta['_outcome'])})
-    return cards, summary, truncated
-
-
 def wiki_list(target_id, *, status='', q='', limit=200, home=None):
     """WikiListResponse DTO matching ``ui/src/api/types.ts``."""
+    from memvane.ui import wiki_list_cards
     status, needle, limit = _list_args(status, q, limit)
     target = _target(target_id, home)
     root, main_root = target['targetRoot'], _main_root(target)
-    config, outcome_index = project_config(root), verify_outcome_index(main_root)
-    skip = _merged_skip(target, main_root)
-    publishing = _open_publishes(main_root) if target['kind'] == 'main' and main_root else set()
+    ctx = {
+        'config': project_config(root),
+        'outcomes': OutcomeIndex(lambda paths: verify_outcome_index(main_root, paths)),
+        'skip': _merged_skip(target, main_root),
+        'publishing': _open_publishes(main_root) if target['kind'] == 'main' and main_root else set(),
+    }
     entries, truncated = _scan_cards(root)
-    cards, summary, truncated = _collect_wiki_cards(
-        entries, root, config, skip, publishing, outcome_index, status, needle, limit, truncated,
-    )
+    cards, summary, truncated = wiki_list_cards.collect(entries, root, ctx, status, needle, limit, truncated)
     ledger, pipe_status, dedup_status = _ledger_and_statuses(main_root, state_root=target.get('stateRoot'))
     return {
         'targetId': target_id,
@@ -712,8 +655,8 @@ def wiki_card(target_id, rel, *, home=None):
     stale_reason = _stale_reason(block_revisions, root, project_config(root))
     card_sha = hashlib.sha256(data).hexdigest()
     outcome = match_card_outcome(
-        verify_outcome_index(_main_root(target)), effective_rel, card_sha, block_revisions,
-        source_hash=_source_hash_of(parsed['text']))
+        verify_outcome_index(_main_root(target), [f'.memvane/wiki/{effective_rel}']), effective_rel, card_sha,
+        block_revisions, source_hash=_source_hash_of(parsed['text']))
     return {
         'targetId': target_id,
         'rel': effective_rel,

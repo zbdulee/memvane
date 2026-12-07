@@ -64,6 +64,8 @@
     "memvane/ui/wiki_actions.py": {"context": "ui", "layer": "adapter", "pinned": false},
     "memvane/ui/wake_details.py": {"context": "ui", "layer": "adapter", "pinned": false},
     "memvane/ui/wiki_adapters.py": {"context": "ui", "layer": "adapter", "pinned": false},
+    "memvane/ui/wiki_card_digest.py": {"context": "ui", "layer": "adapter", "pinned": false},
+    "memvane/ui/wiki_list_cards.py": {"context": "ui", "layer": "adapter", "pinned": false},
     "memvane/ui/wiki_generated_summary.py": {"context": "ui", "layer": "adapter", "pinned": false},
     "memvane/learning/context_learning/host_self.py": {"context": "learning", "layer": "adapter", "pinned": false},
     "memvane/learning/default_renewal_plan.py": {"context": "learning", "layer": "adapter", "pinned": false},

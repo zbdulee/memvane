@@ -16,6 +16,13 @@ TERMINAL_STATES = ('done', 'dropped')
 _NEWER = ('EXISTS (SELECT 1 FROM verify_jobs AS n WHERE n.target_path = verify_jobs.target_path '
           'AND (n.created_ns > verify_jobs.created_ns OR '
           '(n.created_ns = verify_jobs.created_ns AND n.job_id > verify_jobs.job_id)))')
+# One bound JSON array names the rows to read, whatever its length (no host-parameter limit).
+IN_TARGET_LIST = 'IN (SELECT value FROM json_each(?))'
+
+
+def target_list_param(target_paths) -> str:
+    """The JSON array bound to ``IN_TARGET_LIST``: the distinct string paths, sorted."""
+    return json.dumps(sorted({path for path in target_paths if isinstance(path, str) and path}))
 
 
 def _row(row) -> dict:
@@ -117,12 +124,18 @@ class VerifyQueueMixin:
         return {str(r['target_path']): {'state': r['state'], 'reason': r['reason']}
                 for r in rows if isinstance(r['target_path'], str) and r['target_path']}
 
-    def verify_job_records(self) -> list[dict]:
-        """Read-only job metadata (no blobs) in creation order for revision-bound status lookup."""
-        rows = self._conn.execute(
-            'SELECT job_id, target_path, state, reason, payload_json, updated_ns FROM verify_jobs '
-            'ORDER BY created_ns, job_id'
-        ).fetchall()
+    def verify_job_records(self, target_paths=None) -> list[dict]:
+        """Read-only job metadata (no blobs) in creation order for revision-bound status lookup.
+
+        ``target_paths`` reads only the rows of those targets, in the same creation order.
+        """
+        select = 'SELECT job_id, target_path, state, reason, payload_json, updated_ns FROM verify_jobs '
+        order = 'ORDER BY created_ns, job_id'
+        if target_paths is None:
+            rows = self._conn.execute(select + order).fetchall()
+        else:
+            rows = self._conn.execute(select + f'WHERE target_path {IN_TARGET_LIST} ' + order,
+                                      (target_list_param(target_paths),)).fetchall()
         out = []
         for r in rows:
             target = r['target_path']
