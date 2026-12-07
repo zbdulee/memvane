@@ -20,10 +20,12 @@ completion evidence exists.
 `scripts/development_guard.py` and preserve the existing QMD fixture/log isolation. Backup and hash work must use
 `npm run dev:guard -- --kind backup -- COMMAND ...` or `--kind hash`.
 The wrapper launches an argv directly, never constructs a shell command.
-Heavy verification (P2 focused and P4 full suite) runs preferentially on a
-locally configured secondary remote test host and stays isolated from any
-release smoke account or smoke state; hostnames, accounts and paths belong only
-in private local configuration, never in public code or documents.
+Heavy focused verification (P2) runs preferentially on a locally configured
+secondary remote test host. The full-suite gate (P4) is the pull request's CI;
+the remote host runs P4 only for conditions CI does not cover. Both stay
+isolated from any release smoke account or smoke state; hostnames, accounts and
+paths belong only in private local configuration, never in public code or
+documents.
 
 A shared focused test (`--kind test` without `--exclusive`) or a real model
 test (`--kind model-test`) runs one test file and one Python module at a time
@@ -127,23 +129,33 @@ are excluded by shared tests. A request that finds no free lease exits 75 with
 
 ### Exit signals
 
-The guard ends every request with one JSON record on its own line as the last
-line of stdout; a run that launched a child prints a newline first, so the record
-stays on its own line after any partial child output.
+The guard prints exactly one result record per request: one JSON line marked
+`"guardResult":1`, preceded by a newline so it starts its own line after any
+partial child output. Children inherit the guard's stdout, so a descendant that
+outlives the run (`settled:false`) can still write after the record; callers
+take the last line that carries `guardResult`, not simply the last line.
 
-| Outcome | Exit | Last stdout line |
+| Outcome | Exit | Result record |
 |---|---|---|
-| Refused before a run record exists (busy lease, hold, invalid request, unsettled previous job) | 75 | `{"status":"refused","completed":false,"reason":...}` |
-| Stopped by `--max-seconds` (`wall_time_budget`) | 124 | `{"status":"stopped","completed":false,"reason":"wall_time_budget",...}` |
-| Stopped for any other reason (stop signal, resource or process limit, monitor or slot-broker fault, lost root identity, guard error) | 75 | `{"status":"stopped","completed":false,"reason":...}` |
+| Refused before a run record exists (busy lease, hold or unreadable hold file, invalid arguments or request, unsettled previous job) | 75 | `{"status":"refused","completed":false,"reason":...}` |
+| Stopped by `--max-seconds` (`wall_time_budget`), including a probe the deadline cut short | 124 | `{"status":"stopped","completed":false,"reason":"wall_time_budget",...}` |
+| Stopped for any other reason (stop signal, resource or process limit, monitor or slot-broker fault, lost root identity, failed record write, guard error) | 75 | `{"status":"stopped","completed":false,"reason":...}` |
 | Child finished | child's code | `{"status":"passed","exitCode":0,...}` or `{"status":"failed","exitCode":...}` |
+| Sampler (`--sample-only`) reached its deadline | 0 | `{"kind":"sampler","status":"passed","samples":N,...}` |
+| Sampler reached its deadline before one sample | 124 | `{"kind":"sampler","status":"stopped","reason":"wall_time_budget","samples":0,...}` |
 
-A stopped record also carries `settled`, `elapsedSeconds`, `maxSeconds` and
-`record`, the run's own `checkpoint.json`. Exit 75 means a later attempt can
-behave differently; exit 124 means the same command under the same limit stops
-the same way, so split the work or raise the limit instead of retrying. A child
-may itself exit 75 or 124, so callers that need certainty read the `status` of
-the last line.
+A run record also carries `settled`, `elapsedSeconds`, `maxSeconds`, `launched`
+(whether a child started), `recordSaved` and `record`, the run's own
+`checkpoint.json`. A stop keeps the reason it decided even when cleanup then
+fails: `settled` is false and `cleanupError` names the failure. A failed final
+write does not end the run a second time: the one record says
+`recordSaved:false` with `recordError`, and the saved records on disk are the
+last ones that were written. Exit 75 means a later attempt can behave
+differently, and only `refused` with `development_job_busy` is a plain wait and
+retry; exit 124 means the same command under the same limit stops the same way,
+so split the work or raise the limit instead of retrying. A child may itself
+exit 75 or 124, so callers judge by the record's `status` and `reason`, not the
+exit code alone.
 
 Each run keeps its own `runs/ID` directory, checkpoint, samples, temporary
 runtime root and process tree. Exclusive runs record `active.json`; a shared test

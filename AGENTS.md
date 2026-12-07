@@ -19,7 +19,7 @@ This file provides guidance to Codex and other coding agents when working with c
 ## 검증 호스트와 smoke 분리
 
 - 무거운 focused 검증(P2)은 로컬에 설정된 보조 원격 테스트 호스트에서 우선 실행한다.
-- 전체 스위트(P4)의 기준은 같은 커밋의 CI다. 코드가 확정되면 PR을 올려 CI를 독립 리뷰와 동시에 시작하고, 보조 원격 테스트 호스트의 P4는 CI가 덮지 않는 조건에만 쓴다.
+- 전체 스위트(P4)의 기준은 PR 최종 head 커밋의 CI다(PR CI는 head를 base에 병합한 ref를 checkout한다). 코드가 확정되면 PR을 올려 CI를 독립 리뷰와 동시에 시작하고, 보조 원격 테스트 호스트의 P4는 CI가 덮지 않는 조건에만 쓴다.
 - 릴리스 smoke 계정·실행 환경은 개발 테스트와 분리해 유지한다. 개발 테스트가 smoke 계정이나 smoke 산출물 경로를 공유하지 않는다.
 - 원격 테스트 호스트와 smoke 환경의 호스트명·계정·경로는 로컬 비공개 설정·기록에만 두고, 공개 코드·문서에 적지 않는다.
 - 실행 명령·병렬도·자원 보호 기준은 [공통 개발 규칙](docs/dev/contexts/working-rules.md)과 [개발 자원 보호](docs/development-resource-safety.md)를 따른다.

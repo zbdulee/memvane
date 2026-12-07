@@ -436,8 +436,12 @@ class GuardChecks(unittest.TestCase):
                          ('stopped','monitor_unavailable',True,3))
         self.assertEqual(sorted(killed),[(500,guard.signal.SIGTERM),(501,guard.signal.SIGTERM)])
 
-    def _guarded(self,folder,rows,child,clock,**extra):
-        """A guarded ``hash`` job; returns its exit code, saved record and stdout records."""
+    def _guarded(self,folder,rows,child,clock,patches=(),argv=None):
+        """A guarded ``hash`` job, through ``run_job`` or, with ``argv``, ``main``.
+
+        Returns the exit code, the saved active record (None if never written),
+        the ``guardResult`` records and the raw stdout.
+        """
         import contextlib,io
         from types import SimpleNamespace
         args=SimpleNamespace(kind='hash',command=['git','status'],max_seconds=60,sample_seconds=2)
@@ -448,36 +452,66 @@ class GuardChecks(unittest.TestCase):
              patch.object(guard.subprocess,'Popen',side_effect=lambda *_a,**_k:child.launch()), \
              patch.object(guard.os,'kill'),patch.object(guard.time,'sleep'), \
              patch.object(guard.time,'monotonic',side_effect=clock), \
+             patch.object(guard,'state_root',return_value=Path(folder)), \
              contextlib.ExitStack() as stack,contextlib.redirect_stdout(out):
-            for target,name,value in extra.get('patches',()):
+            for target,name,value in patches:
                 stack.enter_context(patch.object(target,name,side_effect=value))
-            code=guard.run_job(args,Path(folder))
-        saved=guard.json.loads((Path(folder)/'active.json').read_text())
-        lines=[guard.json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
-        return code,saved,lines
+            if argv is None:code=guard.run_job(args,Path(folder))
+            else:
+                with patch.object(sys,'argv',['development_guard.py',*argv]):code=guard.main()
+        raw=out.getvalue()
+        active=Path(folder)/'active.json'
+        saved=guard.json.loads(active.read_text()) if active.exists() else None
+        results=[guard.json.loads(line) for line in raw.splitlines() if '"guardResult"' in line]
+        return code,saved,results,raw
 
     class _Child:
-        def __init__(self):self.pid=500;self.launched=False
-        def launch(self):self.launched=True;return self
-        def poll(self):return None
+        """A fake child that writes a partial line to the shared stdout when launched."""
+        def __init__(self,code=None):self.pid=500;self.launched=False;self.code=code
+        def launch(self):
+            self.launched=True;sys.stdout.write('partial child output');return self
+        def poll(self):return self.code
+
+    def assert_last_line_is_the_result(self,raw,results):
+        lines=raw.splitlines()
+        self.assertEqual(len(results),1,raw)
+        self.assertEqual(guard.json.loads(lines[-1]),results[0])
+        self.assertEqual(results[0]['guardResult'],1)
+        return results[0]
 
     def test_time_limit_stop_exits_124_with_a_stopped_record_on_stdout(self):
         child=self._Child();listings=iter([[],[proc(500,1,500)]])
         with tempfile.TemporaryDirectory() as folder:
             # The clock reads 0 until the child launches, then past the 60 s limit;
             # cleanup then finds the tree gone.
-            code,saved,lines=self._guarded(folder,lambda:next(listings,[]),child,
-                                           lambda:61 if child.launched else 0)
-            checkpoint=guard.json.loads(Path(lines[-1]['record']).read_text())
+            code,saved,results,raw=self._guarded(folder,lambda:next(listings,[]),child,
+                                                 lambda:61 if child.launched else 0)
+            checkpoint=guard.json.loads(Path(results[-1]['record']).read_text())
         self.assertEqual(code,124)
-        self.assertEqual(len(lines),1)
-        line=lines[0]
+        line=self.assert_last_line_is_the_result(raw,results)
+        # The child's unterminated line stays its own line, before the result.
+        self.assertEqual(raw.splitlines()[-2],'partial child output')
         self.assertEqual((line['status'],line['completed'],line['reason'],line['settled']),
                          ('stopped',False,'wall_time_budget',True))
-        self.assertEqual((line['elapsedSeconds'],line['maxSeconds']),(61,60))
+        self.assertEqual((line['elapsedSeconds'],line['maxSeconds'],line['launched'],line['recordSaved']),
+                         (61,60,True,True))
         self.assertEqual(line['record'],str(Path(saved['run'])/'checkpoint.json'))
         self.assertEqual((saved['status'],saved['reason'],saved['settled']),('stopped','wall_time_budget',True))
         self.assertEqual((checkpoint['reason'],checkpoint['settled']),('wall_time_budget',True))
+
+    def test_cleanup_failure_keeps_the_time_limit_reason_and_code(self):
+        child=self._Child();alive=[proc(500,1,500)];listings=iter([[]])
+        def refuse(_pid,_sig):raise PermissionError(1,'not permitted')
+        with tempfile.TemporaryDirectory() as folder:
+            code,saved,results,raw=self._guarded(folder,lambda:next(listings,alive),child,
+                                                 lambda:61 if child.launched else 0,
+                                                 patches=[(guard.os,'kill',refuse)])
+        self.assertEqual(code,124)
+        line=self.assert_last_line_is_the_result(raw,results)
+        self.assertEqual((line['status'],line['reason'],line['settled'],line['cleanupError']),
+                         ('stopped','wall_time_budget',False,'PermissionError'))
+        self.assertEqual((saved['reason'],saved['settled'],saved['cleanupError']),
+                         ('wall_time_budget',False,'PermissionError'))
 
     def test_interrupted_run_exits_75_with_a_stopped_record_on_stdout(self):
         child=self._Child();handlers={}
@@ -490,33 +524,113 @@ class GuardChecks(unittest.TestCase):
             if child.launched and value:handlers[guard.signal.SIGINT](guard.signal.SIGINT,None)
             return value
         with tempfile.TemporaryDirectory() as folder:
-            code,saved,lines=self._guarded(folder,rows,child,lambda:0,
-                                           patches=[(guard.signal,'signal',install)])
+            code,saved,results,raw=self._guarded(folder,rows,child,lambda:0,
+                                                 patches=[(guard.signal,'signal',install)])
         self.assertEqual(code,75)
-        self.assertEqual(len(lines),1)
-        self.assertEqual((lines[0]['status'],lines[0]['completed'],lines[0]['reason'],lines[0]['settled']),
+        line=self.assert_last_line_is_the_result(raw,results)
+        self.assertEqual((line['status'],line['completed'],line['reason'],line['settled']),
                          ('stopped',False,'interrupted',True))
-        self.assertEqual((lines[0]['elapsedSeconds'],lines[0]['maxSeconds']),(0,60))
+        self.assertEqual((line['elapsedSeconds'],line['maxSeconds']),(0,60))
         self.assertEqual((saved['status'],saved['reason']),('stopped','interrupted'))
 
-    def test_busy_and_held_requests_are_refused_with_75(self):
+    def test_a_probe_cut_short_by_the_deadline_is_the_time_limit(self):
+        def expire(argv,**kwargs):raise guard.subprocess.TimeoutExpired(argv,kwargs['timeout'])
+        cases=[(2,124,'wall_time_budget'),(60,75,'monitor_unavailable')]
+        for max_seconds,expected,reason in cases:
+            with tempfile.TemporaryDirectory() as folder:
+                from types import SimpleNamespace
+                args=SimpleNamespace(kind='hash',command=['git','status'],max_seconds=max_seconds,sample_seconds=2)
+                import contextlib,io
+                out=io.StringIO()
+                # The preflight probe times out: within 3 s of the deadline that is the
+                # run's own limit; earlier it is a lost monitor.
+                with patch.object(guard,'execution_hold',return_value=False), \
+                     patch.object(guard,'system_sample',side_effect=lambda:guard.read_command(['probe'])), \
+                     patch.object(guard.subprocess,'run',side_effect=expire), \
+                     patch.object(guard.subprocess,'Popen',side_effect=AssertionError('child_launched')), \
+                     contextlib.redirect_stdout(out):
+                    code=guard.run_job(args,Path(folder))
+                saved=guard.json.loads((Path(folder)/'active.json').read_text())
+            self.assertEqual(code,expected,reason)
+            self.assertEqual((saved['status'],saved['reason'],saved['settled']),('stopped',reason,True))
+            results=[guard.json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
+            self.assertEqual([(r['status'],r['reason'],r['launched']) for r in results],[('stopped',reason,False)])
+
+    def test_sampler_ends_at_the_deadline_and_stops_124_without_a_sample(self):
         import contextlib,io
-        argv=['development_guard.py','--kind','hash','--','git','status']
-        for case in ('busy','hold'):
+        argv=['development_guard.py','--sample-only','--max-seconds','3','--sample-seconds','2']
+        for samples in (1,0):
+            calls=[]
+            def sample():
+                # The deadline cuts the probe after ``samples`` good samples.
+                if len(calls)>=samples:raise guard.GuardError('wall_time_budget')
+                calls.append(1);return self.SAMPLE
+            with tempfile.TemporaryDirectory() as folder:
+                out=io.StringIO()
+                with patch.object(sys,'argv',argv),patch.object(guard,'state_root',return_value=Path(folder)), \
+                     patch.object(guard,'system_sample',side_effect=sample), \
+                     patch.object(guard,'processes',return_value=[proc(os.getpid(),1,1)]), \
+                     patch.object(guard.time,'sleep'),contextlib.redirect_stdout(out):
+                    code=guard.main()
+                results=[guard.json.loads(line) for line in out.getvalue().splitlines() if '"guardResult"' in line]
+                self.assertEqual(len(results),1)
+                saved=guard.json.loads(Path(results[0]['record']).read_text())
+            self.assertEqual(code,0 if samples else 124)
+            expected=('passed',True,samples) if samples else ('stopped',False,0)
+            self.assertEqual((results[0]['status'],results[0]['completed'],results[0]['samples']),expected)
+            self.assertEqual((saved['status'],saved['samples']),(expected[0],samples))
+
+    def test_failed_record_writes_end_with_one_result_line(self):
+        real_put=guard.put
+        for failing,code_expected in (('passed',0),('running',75)):
+            # Preflight, the running child, then its tree is gone: the root identity was seen.
+            child=self._Child(code=0);listings=iter([[],[proc(500,1,500)]])
+            def put(path,value,failing=failing):
+                # Writes fail from the record that reaches ``failing`` on (ENOSPC).
+                if value.get('status')==failing or value.get('status')=='stopped' and failing=='running':
+                    raise OSError(28,'No space left on device')
+                return real_put(path,value)
+            with tempfile.TemporaryDirectory() as folder:
+                code,saved,results,raw=self._guarded(folder,lambda:next(listings,[]),child,lambda:0,
+                                                     patches=[(guard,'put',put)],
+                                                     argv=['--kind','hash','--','git','status'])
+            self.assertEqual(code,code_expected,failing)
+            line=self.assert_last_line_is_the_result(raw,results)
+            self.assertNotIn('refused',raw,failing)
+            self.assertEqual((line['launched'],line['recordSaved'],line['recordError']),
+                             (True,False,['checkpoint:OSError','active:OSError']),failing)
+            if failing=='passed':
+                self.assertEqual((line['status'],line['completed'],line['exitCode']),('passed',True,0))
+            else:
+                self.assertEqual((line['status'],line['completed'],line['reason']),('stopped',False,'OSError'))
+            # The last record that reached disk is the one before the failing write.
+            self.assertEqual(saved['status'],'running' if failing=='passed' else 'preflight')
+
+    def test_busy_held_and_invalid_requests_are_refused_with_75(self):
+        import contextlib,io
+        cases=[('busy',['--kind','hash','--','git','status'],'development_job_busy'),
+               ('hold',['--kind','hash','--','git','status'],'work_remains_on_hold'),
+               ('hold_list',['--kind','hash','--','git','status'],'invalid_development_hold'),
+               ('kind',['--kind','typo','--','git','status'],'invalid_arguments'),
+               ('seconds',['--max-seconds','typo','--','git','status'],'invalid_arguments')]
+        for case,argv,reason in cases:
             with tempfile.TemporaryDirectory() as folder:
                 root=Path(folder)/'guard';out=io.StringIO()
+                checkout=Path(folder)/'checkout';(checkout/'scripts').mkdir(parents=True)
+                (checkout/'.development-hold.json').write_text('[]' if case=='hold_list' else '{"hold": %s}'
+                                                                % ('true' if case=='hold' else 'false'))
                 with contextlib.ExitStack() as stack:
                     if case=='busy':stack.enter_context(guard.Lease(root))
-                    stack.enter_context(patch.object(sys,'argv',argv))
+                    stack.enter_context(patch.object(sys,'argv',['development_guard.py',*argv]))
                     stack.enter_context(patch.object(guard,'state_root',return_value=root))
-                    stack.enter_context(patch.object(guard,'execution_hold',return_value=case=='hold'))
+                    stack.enter_context(patch.object(guard,'__file__',str(checkout/'scripts/development_guard.py')))
                     stack.enter_context(patch.object(guard.subprocess,'Popen',side_effect=AssertionError('child_launched')))
                     stack.enter_context(contextlib.redirect_stdout(out))
+                    stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
                     code=guard.main()
                 self.assertEqual(code,75,case)
                 lines=[guard.json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
-                self.assertEqual(lines,[{'status':'refused','completed':False,
-                    'reason':'development_job_busy' if case=='busy' else 'work_remains_on_hold'}],case)
+                self.assertEqual(lines,[{'status':'refused','completed':False,'reason':reason,'guardResult':1}],case)
                 self.assertFalse((root/'active.json').exists(),case)
 
     def test_a_malformed_sample_counts_as_a_failed_observation(self):
