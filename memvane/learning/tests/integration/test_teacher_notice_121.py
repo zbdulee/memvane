@@ -11,7 +11,8 @@ state, never elapsed time.
 
 The selected install is built once per class (``tests.support.seed_case.SeedHome``)
 and restored, inode-checked, after every test; each test writes its own teacher
-state into the seeded namespace.
+state into the seeded namespace. Each hook runs in its own process group, which
+is gone before the test returns or fails.
 """
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ import sys
 from unittest import mock
 
 from memvane.kernel.memvane_version import plugin_version
+from memvane.kernel.process import stop_owned_checked
 from memvane.learning import default_enrollment
 from memvane.learning.context_learning import teacher_state
 from memvane.learning.tests.support.seed import forget_path_keyed_caches
@@ -105,11 +107,22 @@ class TeacherNotice(FixtureCase):
         self.sessions += 1
         payload = {'cwd': str(self.project), 'hook_event_name': 'SessionStart',
                    'session_id': 'mv121-%d' % self.sessions}
-        result = subprocess.run(['bash', str(ROOT / 'hooks' / 'run-hook'), 'update-queued', host],
-                                input=json.dumps(payload), capture_output=True, text=True,
-                                cwd=str(self.project), env=self.env, timeout=120)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        answer = json.loads(result.stdout)
+        # Its own session: on a timeout or any error the whole group (the
+        # classifier ``run-hook`` waits for in a command substitution included)
+        # is killed and seen gone before the seeded HOME is restored.
+        child = subprocess.Popen(['bash', str(ROOT / 'hooks' / 'run-hook'), 'update-queued', host],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 text=True, cwd=str(self.project), env=self.env, start_new_session=True)
+        try:
+            stdout, stderr = child.communicate(json.dumps(payload), timeout=120)
+        finally:
+            settled = stop_owned_checked(child)
+            for stream in (child.stdin, child.stdout, child.stderr):
+                stream.close()
+            if not settled:
+                self.fail('hook process group %d still present after SIGKILL' % child.pid)
+        self.assertEqual(child.returncode, 0, stderr)
+        answer = json.loads(stdout)
         context = answer['hookSpecificOutput']['additionalContext']
         self.assertTrue(context.startswith('[memvane] selected source update queued'), context)
         return context.splitlines()
