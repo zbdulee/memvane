@@ -12,8 +12,8 @@
 //            --root <dir>
 //
 // A change runs every test only for a reason FULL_RULES names (a shared low layer,
-// the dispatcher tables, the test harness, package and plugin manifests, a path no
-// rule classifies), a source file the scanner could not parse, or a changed file no
+// the dispatcher tables, the test harness, package and plugin manifests and the CI
+// workflows, a path no rule classifies; a document is never one), a source file the scanner could not parse, or a changed file no
 // selected test reaches or names. Otherwise the selection is precise:
 //
 //   Product graph. Nodes are product files (memvane/ outside tests, entry/, hooks/,
@@ -25,19 +25,24 @@
 //   HostBundle.entry) reaches the commands its strings name, or every command when
 //   it names none or passes a computed one. memvane/ Python runs another entry point
 //   only from a scope that starts a process and waits on or reads it (subprocess,
-//   os.exec*, runpy, ...); a detached Popen whose output goes to DEVNULL and a name
+//   os.exec*, runpy, ...), with the module constants that scope names; a scope that
+//   runs entry/run.py from an argv it does not write out and names no command may
+//   run every command. A detached Popen whose output goes to DEVNULL and a name
 //   outside such a scope are records (a hook command it installs) and count only
-//   when that path itself changed. Whole-line comments of scripts name nothing.
+//   when that path itself changed. An argv another module builds is followed only
+//   through entry_argv / HostBundle.entry (HELPER_ARGV_NOTE; the full suite after
+//   merge covers the rest). Whole-line comments of scripts name nothing.
 //
 //   Test units. Each Python module of a domain runner and each standalone test
 //   file (Node's own discovery, as the full suite runs it) is a unit with the
 //   reference closure of its helpers. A unit runs when its closure contains a
 //   changed file, runs an affected command, reaches an affected node, or names a
 //   changed path. A change under memvane/<domain>/tests/ that no module of that
-//   runner reaches runs every module of the runner. A dynamic import whose argument
-//   the scanner cannot trace to string literals of its file runs, for a product
-//   change of its language, the units that hold it and the units that reach its
-//   file. Repository-wide guards (REPO_GUARDS) run for the paths they read.
+//   runner reaches runs every module of the runner. An import whose argument is not a
+//   literal at the call site (importlib, __import__, a computed JavaScript import)
+//   runs, for a product change of its language, the units that hold it and the units
+//   that import, name or run its file directly; entry/run.py's TARGETS import is the
+//   command nodes. Repository-wide guards (REPO_GUARDS) run for the paths they read.
 //
 // The run mode packs the selection into `npm run test:focused` batches of at
 // most FILL x 900 s by recorded duration (tests/support/durations.json); a file
@@ -73,12 +78,15 @@ const productIn = (domains) => (path) => domains.some((d) => path.startsWith(`me
 export const FULL_RULES = [
   ['shared low layer: every domain builds on it', productIn(['kernel', 'settings'])],
   ['dispatcher table: every process command and hook goes through it', prefixed(['entry/run.py', 'hooks/'])],
-  ['test harness: it finds and runs every test', (path) => prefixed(['tests/support/', 'tests/__init__.py',
-    'scripts/development_guard.py', 'scripts/test_part.mjs'])(path)
-    || path.startsWith('tests/structure/') && !path.endsWith('.test.mjs')],
-  ['package or plugin manifest', prefixed(['package.json', 'package-lock.json', 'plugin.json', 'plugin.yaml',
-    '.claude-plugin/', '.codex-plugin/', '.agents/', '__init__.py', 'memvane/__init__.py'])],
+  // A test file under tests/support/ is a standalone test: it selects itself.
+  ['test harness: it finds and runs every test', (path) => !path.endsWith('.test.mjs') && (prefixed(['tests/support/',
+    'tests/__init__.py', 'scripts/development_guard.py', 'scripts/test_part.mjs'])(path) || path.startsWith('tests/structure/'))],
+  ['package, plugin manifest or CI runner: it sets how every test runs', prefixed(['package.json', 'package-lock.json',
+    'plugin.json', 'plugin.yaml', '.claude-plugin/', '.codex-plugin/', '.agents/', '__init__.py', 'memvane/__init__.py',
+    '.github/workflows/'])],
 ];
+// Documents a rule's directory holds (memvane/kernel/README.md) are documents, not the layer.
+const isDocument = (path) => path.endsWith('.md');
 // Changes no node test reads: repository data and lint or quality configuration.
 const NONE_PREFIXES = [
   '.memvane/', 'LICENSE', '.gitignore', '.gitattributes', 'ruff.toml', 'requirements-quality.txt',
@@ -132,7 +140,7 @@ export const REPO_GUARDS = [
     || c.kind === 'docs' && !c.path.includes('/'), 'the manual skills and the operator documents'],
   ['tests/oss-launch-readiness.test.mjs', (c) => c.path.startsWith('.github/') || c.kind === 'docs' && !c.path.includes('/'),
     'repository documents and workflow'],
-  ...SUITE_STRUCTURE.map((file) => [file, (c) => c.path.endsWith('.test.mjs') && (c.deleted || c.path.endsWith('/run.test.mjs')),
+  ...SUITE_STRUCTURE.map((file) => [file, (c) => c.path.endsWith('.test.mjs') && (c.deleted || isRunnerPath(c.path)),
     'the set of test files and domain runners']),
 ];
 const GUARD_UNIT = (c) => c.path === 'scripts/development_guard.py' || c.path.startsWith('tests/guard/');
@@ -143,6 +151,8 @@ const isTestFile = (file) => file.startsWith('tests/') || /^memvane\/.+\/tests\/
 // shared helpers (temp, timing, wiki_trust and the Python helpers) stay in closures.
 export const HARNESS = ['tests/support/runner.mjs', 'tests/support/parts.mjs', 'scripts/development_guard.py', 'scripts/test_part.mjs'];
 const isHelperFile = (file) => (isTestFile(file) || file.startsWith('scripts/')) && !HARNESS.includes(file);
+// A domain runner: a run.test.mjs directly under a tests directory of memvane/ (tests/support/parts.mjs).
+const isRunnerPath = (path) => /^memvane\/(?:.+\/)?tests\/run\.test\.mjs$/.test(path);
 const runnerDir = (runner) => runner.slice(0, -'run.test.mjs'.length);
 const runnerDomain = (runner) => runner.slice('memvane/'.length, -'/tests/run.test.mjs'.length);
 
@@ -160,7 +170,7 @@ function contextOf(parts, contexts) {
 /** `{ kind, path, domain?, rule? }` for one changed file. */
 export function classifyChange(path, contexts) {
   const change = (kind, extra = {}) => ({ kind, path, ...extra });
-  const full = FULL_RULES.find(([, matches]) => matches(path));
+  const full = !isDocument(path) && FULL_RULES.find(([, matches]) => matches(path));
   if (full) return change('full', { rule: full[0] });
   if (path.startsWith('tests/structure/')) return change('test');
   if (prefixed(NONE_PREFIXES)(path)) return change('none');
@@ -340,16 +350,15 @@ function testClosure(start, refs, resolveRef) {
 
 /** Why a test unit with closure `closure` runs for this change, or null. */
 function unitReason(closure, ctx) {
-  const { changes, affected, graph, dynamic, openUsers, productChanged } = ctx;
+  const { changes, affected, graph, openTests, openUsers } = ctx;
   for (const change of changes) {
     if (closure.files.has(change.path)) return `contains ${change.path}`;
   }
   const group = [...closure.files];
   const refs = [...closure.refs];
-  if (graph.runsEntry(null, refs) || group.some((f) => graph.runsEntry(f, []))) {
-    const hit = graph.commandNodes(group).find((node) => affected.has(node));
-    if (hit) return `runs ${ENTRY} ${hit.slice('cmd:'.length)}, which reaches an affected domain`;
-  }
+  const commands = graph.runsEntry(null, refs) || group.some((f) => graph.runsEntry(f, [])) ? graph.commandNodes(group) : [];
+  const hit = commands.find((node) => affected.has(node));
+  if (hit) return `runs ${ENTRY} ${hit.slice('cmd:'.length)}, which reaches an affected node`;
   for (const ref of refs) {
     if (namesPath(ref, ENTRY)) continue;
     const node = graph.nodesOf(ref).find((n) => affected.has(n));
@@ -360,13 +369,14 @@ function unitReason(closure, ctx) {
       if (namesPath(ref, change.path)) return `names ${change.path} (${ref})`;
     }
   }
-  if (productChanged) {
-    const open = group.find((f) => dynamic.has(f));
-    if (open) return `unresolved dynamic import in ${open}`;
-    for (const ref of refs) {
-      const node = graph.nodesOf(ref).find((n) => openUsers.has(n));
-      if (node) return `reaches ${node}, which reaches the unresolved dynamic import of ${openUsers.get(node)} (${ref})`;
-    }
+  const open = group.find((f) => openTests.has(f));
+  if (open) return `holds an unresolved import (${open})`;
+  const command = commands.find((node) => openUsers.has(node));
+  if (command) return `runs ${ENTRY} ${command.slice('cmd:'.length)}, which reaches the unresolved call of ${openUsers.get(command)}`;
+  for (const ref of refs) {
+    if (namesPath(ref, ENTRY)) continue;
+    const node = graph.nodesOf(ref).find((n) => openUsers.has(n));
+    if (node) return `reaches ${node}, which reaches the unresolved call of ${openUsers.get(node)} (${ref})`;
   }
   return null;
 }
@@ -411,8 +421,8 @@ export function nodeTestFiles(root = ROOT) {
 }
 
 /** Seconds of a runner's selected modules (serial) or of a standalone test file. */
-export function estimateSeconds(file, durations, modules, standaloneCount) {
-  if (!file.endsWith('/run.test.mjs')) return Math.round(REST_SECONDS / Math.max(1, standaloneCount));
+export function estimateSeconds(file, durations, modules, standaloneCount, runner = isRunnerPath(file)) {
+  if (!runner) return Math.round(REST_SECONDS / Math.max(1, standaloneCount));
   return Math.round(modules.reduce((sum, m) => sum + (Number.isFinite(durations[m]) ? durations[m] : DEFAULT_SECONDS), 0));
 }
 
@@ -502,6 +512,31 @@ function unaccounted(change, units, selected, runners) {
   return [...selected.values()].some((reason) => reason.endsWith(`(${change.path})`)) ? null : 'no test reaches or names it';
 }
 
+// An import whose argument is not a literal at the call site may load any changed product file of
+// its own language (a Python import a .py change, a JavaScript one a script). entry/run.py is the
+// exception: its import reads the TARGETS table, which the command nodes model, and a change to it
+// runs every test. Process starts are edges of the scopes that start them (scan.executed), not open calls.
+const language = (file) => (file.endsWith('.py') ? 'python' : 'script');
+
+// The limit of the process edges, printed with every selected plan that changes product code.
+export const HELPER_ARGV_NOTE = 'a process start reaches what its own scope and the module constants it names write out, '
+  + 'or the command of an entry_argv / HostBundle.entry call; an argv another module builds is not followed. '
+  + 'The full suite after merge (CI) covers it.';
+
+/** `{ openFiles, openTests }`: product files and test files whose unresolved imports this change opens. */
+export function openCalls(changes, scan, graph) {
+  const product = changes.filter((c) => c.kind === 'product');
+  const languages = new Set(product.map((c) => language(c.path)));
+  const productSet = new Set(graph.product);
+  const openFiles = new Set();
+  const openTests = new Set();
+  for (const [file, calls] of Object.entries(scan.unresolved || {})) {
+    const imports = file !== ENTRY && (calls.import || []).length > 0 && languages.has(language(file));
+    if (imports) (productSet.has(file) ? openFiles : openTests).add(file);
+  }
+  return { openFiles, openTests };
+}
+
 /**
  * The plan for `changed` files: `{ scope, widen, changes, affected, tests, skipped,
  * batches, commands, notes, errors }`. `widen` lists `{ file, rule }`.
@@ -511,44 +546,44 @@ export function plan({ changed, scan, contextMap, durations, runners, standalone
   const contexts = contextNames(contextMap);
   const changes = [...new Set(changed)].sort().map((p) => ({ ...classifyChange(p, contexts), ...(exists(p) ? {} : { deleted: true }) }));
   const graph = productGraph(scan, contexts);
-  const dynamic = new Set(Object.keys(scan.dynamic || {}));
   const { users, seeds } = productEdges(changes, scan, contexts, graph);
   const affected = reaching(seeds, users);
-  // The product files that reach an unresolved dynamic import, and the file that holds it.
-  const openUsers = new Map();
-  for (const file of graph.product.filter((f) => dynamic.has(f))) {
-    for (const node of reaching([file], users)) if (!openUsers.has(node)) openUsers.set(node, file);
+  const { openFiles, openTests } = openCalls(changes, scan, graph);
+  // The open files and the commands whose own target module is one: a test that imports, names or
+  // runs one of them consumes what it may run or load. Consumers through other product files are not
+  // followed, so an open call widens to its file's own tests, not to the graph above it.
+  const openUsers = new Map([...openFiles].map((file) => [file, file]));
+  for (const [command, target] of Object.entries(scan.targets || {})) {
+    if (openFiles.has(target.file)) openUsers.set(`cmd:${command}`, target.file);
   }
-  const productChanged = changes.some((c) => c.kind === 'product');
-  // A dynamic import loads a module of its own language: a Python import a .py change, a JavaScript one a script.
-  const language = (file) => (file.endsWith('.py') ? 'python' : 'script');
-  const changedLanguages = new Set(changes.filter((c) => c.kind === 'product').map((c) => language(c.path)));
-  for (const [node, file] of [...openUsers]) if (!changedLanguages.has(language(file))) openUsers.delete(node);
-  for (const file of [...dynamic]) if (!changedLanguages.has(language(file))) dynamic.delete(file);
-  const ctx = { changes, affected, graph, dynamic, openUsers, productChanged, refsAll: scan.refs };
+  const ctx = { changes, affected, graph, openTests, openUsers, refsAll: scan.refs };
   const { units, selected } = selectUnits(ctx, { runners, standalone, modulesOf });
   const widen = [
     ...changes.filter((c) => c.kind === 'full').map((c) => ({ file: c.path, rule: c.rule })),
     ...scan.unparsed.map((u) => ({ file: u.file, rule: `the scanner could not parse it (${u.error})` })),
     ...changes.map((c) => ({ file: c.path, rule: unaccounted(c, units, selected, runners) })).filter((w) => w.rule),
   ];
+  const runnerSet = new Set(runners);
   const tests = [];
   const skipped = [];
   for (const file of [...runners, ...standalone]) {
-    const all = file.endsWith('/run.test.mjs') ? modulesOf(file) : [];
+    // A runner is a file of `runners`; a standalone test may have the same name (tests/e2e/run.test.mjs).
+    const runner = runnerSet.has(file);
+    const all = runner ? modulesOf(file) : [];
     const modules = widen.length ? all : all.filter((m) => selected.has(m));
     const reason = widen.length ? `full: ${widen[0].file} (${widen[0].rule})`
-      : file.endsWith('/run.test.mjs') ? (modules.length ? selected.get(modules[0]) : null) : selected.get(file);
+      : runner ? (modules.length ? selected.get(modules[0]) : null) : selected.get(file);
     if (!reason) continue;
     if (GATED[file]) {
       skipped.push({ file, reason: GATED[file] });
       continue;
     }
-    tests.push({ file, reason, seconds: estimateSeconds(file, durations, modules, standalone.length), modules,
-      ...(file.endsWith('/run.test.mjs') ? { allModules: modules.length === all.length } : {}) });
+    tests.push({ file, reason, seconds: estimateSeconds(file, durations, modules, standalone.length, runner), modules,
+      ...(runner ? { runner: true, allModules: modules.length === all.length } : {}) });
   }
   const commands = changes.some(GUARD_UNIT) ? [{ script: 'test:guard-unit', reason: 'the guard or its unit tests changed' }] : [];
   const notes = changes.filter((c) => MAINTENANCE[c.path]).map((c) => `${c.path}: not a focused check (${MAINTENANCE[c.path]})`);
+  if (!widen.length && changes.some((c) => c.kind === 'product')) notes.push(HELPER_ARGV_NOTE);
   return {
     scope: widen.length ? 'full' : 'selected',
     widen,
@@ -570,9 +605,11 @@ function git(root, args) {
 }
 const nulList = (text) => text.split('\0').filter(Boolean);
 // Generated or machine-local paths that no check reads as input, so commit mode allows them
-// on disk although git does not track them.
-export const DERIVED = ['.git', 'node_modules', '__pycache__', '.ruff_cache', '.pytest_cache'];
-const DERIVED_PREFIXES = ['.memvane/', '.auto-context/', '.orca/'];
+// on disk although git does not track them. Each allowance holds only where no check reads it: the root's own git, dependency and tool
+// caches, the ui dependencies, and Python bytecode outside ui/dist (static reads every file of
+// ui/dist; the other walks skip __pycache__).
+export const DERIVED = ['.git', 'node_modules', 'ui/node_modules', '.ruff_cache', '.pytest_cache', '.memvane', '.auto-context', '.orca'];
+const derived = (path, name) => DERIVED.includes(path) || name === '__pycache__' && !`${path}/`.startsWith('ui/dist/');
 
 /**
  * Paths on disk that make the working tree differ from HEAD for the scan and the
@@ -591,7 +628,7 @@ export function strayPaths(root) {
   const walk = (rel) => {
     for (const entry of readdirSync(join(root, rel), { withFileTypes: true })) {
       const path = rel ? `${rel}/${entry.name}` : entry.name;
-      if (DERIVED.includes(entry.name) || DERIVED_PREFIXES.some((p) => `${path}/`.startsWith(p))) continue;
+      if (derived(path, entry.name)) continue;
       if (entry.isDirectory() && !lstatSync(join(root, path)).isSymbolicLink()) {
         if (dirs.has(path)) walk(path);
         else stray.push(`${path}/`);
@@ -789,7 +826,7 @@ const npmStep = (script, files = []) => ['npm', ['run', '--silent', script, ...(
 
 /** `{ "<domain>": [module, ...] }` of the runners among `tests`, for MEMVANE_TEST_MODULES. */
 export function moduleSelection(tests) {
-  return Object.fromEntries(tests.filter((t) => t.file.endsWith('/run.test.mjs')).map((t) => [runnerDomain(t.file), t.modules]));
+  return Object.fromEntries(tests.filter((t) => t.runner).map((t) => [runnerDomain(t.file), t.modules]));
 }
 
 async function runBatch(root, batch, tests, step, log) {
@@ -821,11 +858,18 @@ async function runBatch(root, batch, tests, step, log) {
  * first failed step, or 0. `step(script, files)` gives the command (default npm)
  * and `log` receives the steps' output and the summary (default stdout).
  */
-export async function runPlan(root, result, { failFast = false, step: runStep = npmStep, log = (text) => process.stdout.write(text) } = {}) {
+export async function runPlan(root, result, { failFast = false, step: runStep = npmStep, log = (text) => process.stdout.write(text),
+  recheck = () => null } = {}) {
   const outcomes = [];
   const steps = [...result.batches.map((b) => ({ batch: b })), ...result.commands.map((c) => ({ command: c }))];
   for (const [i, step] of steps.entries()) {
     const label = step.batch ? `npm run ${step.batch.script} -- ${step.batch.files.join(' ')}` : `npm run ${step.command.script}`;
+    // Commit mode: the working tree must still be HEAD when each step reads it.
+    const problem = recheck();
+    if (problem) {
+      log(`\n[affected] the working tree no longer stands for HEAD before step ${i + 1}: ${problem}\n`);
+      return 2;
+    }
     log(`\n[affected] step ${i + 1}/${steps.length}: ${label}\n`);
     let outcome;
     if (step.batch) {
@@ -895,5 +939,9 @@ if (isMain()) {
     process.exit(2);
   }
   if (args.plan) process.exit(0);
-  process.exit(await runPlan(args.root, result, args));
+  const recheck = () => {
+    const input = changedFiles(args.root, { base: args.base, mode: 'commit' }).input;
+    return commitInputProblem(input) || (input.head !== result.input.head ? 'HEAD moved since the plan' : null);
+  };
+  process.exit(await runPlan(args.root, result, { ...args, ...(args.mode === 'commit' ? { recheck } : {}) }));
 }

@@ -4,7 +4,7 @@
 usage: affected_refs.py [--root DIR]
 
 Prints JSON ``{"refs": {"<file>": ["<ref>", ...]}, "unparsed": [{"file", "error"}],
-"dynamic": {"<file>": [<line>, ...]}, "targets": {...}, "commands": {...},
+"unresolved": {"<file>": {"import": [<line>, ...], "launch": [...]}}, "targets": {...}, "commands": {...},
 "launches": [...], "entry": [...], "entryUnknown": [...]}`` for every source file under memvane/, entry/,
 hermes_adapter/, hooks/, skills/, scripts/ and tests/.
 
@@ -30,12 +30,13 @@ product code and domain tests name those files in the projects they serve or
 build. ``Path(__file__).with_name('x')`` is the sibling path ``x`` of the file.
 
 ``unparsed`` lists files that could not be read or parsed: their refs are
-incomplete. ``dynamic`` maps a file to the lines of its import calls whose
-module name the scanner cannot prove comes from string literals of the file:
-``importlib.import_module`` and ``__import__`` under any local name, with a
-positional or ``name=`` argument, and a JavaScript ``import(...)`` or
-``require(...)`` of anything but one plain string. A name taken from a literal
-table of the file (``TARGETS[...]``, split or partitioned) is proven.
+incomplete. ``unresolved`` maps a file to the lines of its calls whose argument
+is not a literal at the call site, judged by the call alone: ``import`` for
+``importlib.import_module`` and ``__import__`` under any local name (positional
+or ``name=``) and a JavaScript ``import(...)`` or ``require(...)`` of anything
+but one plain string; ``launch`` for a process start (subprocess, os.exec*/
+spawn*, runpy, asyncio subprocesses) whose command is neither a literal nor a
+list of literals nor built by an entry wrapper call.
 
 ``targets`` maps each command of the TARGETS table of entry/run.py to its
 ``module``, its ``file`` and the ``refs`` running its function can reach: the
@@ -48,8 +49,11 @@ that call ``entry_argv`` or ``HostBundle.entry``, and ``entryUnknown`` those
 that pass a computed command other than a parameter of such a wrapper.
 ``executed`` maps a Python file to what it runs: the entry-point paths
 (entry/, hooks/, hermes_adapter/, skills/) and the commands named in a scope
-(a function, or the import-time code) that starts a process, plus the literal
-command of each entry call (every command an f-string prefix starts). A
+(a function, or the import-time code) that starts a process, together with the
+module constants that scope names, plus the literal command of each entry call
+(every command an f-string prefix starts). In product code, a scope that runs
+entry/run.py from an argv it does not write out and names no command marks the
+file ``entryUnknown``. A
 detached ``Popen`` (``start_new_session=True``, stdout and stderr to DEVNULL,
 its process object dropped) starts nothing the scope reads, so it does not
 make its scope a launching one.
@@ -192,54 +196,36 @@ LAUNCH_CALLS = frozenset((
 # Calls that build the command line of the plugin entry point from a command name:
 # kernel/bundle_paths.entry_argv, runtime/host_bundle.entry_argv and its HostBundle.entry method.
 ENTRY_CALLS = frozenset(('entry_argv', 'entry'))
-# Methods that keep a traced string a substring of its source.
-STRING_METHODS = frozenset(('split', 'rsplit', 'partition', 'rpartition', 'strip', 'lstrip', 'rstrip'))
+def _direct(node):
+    """Is `node` written out at the call site: a string literal, or a list or tuple of them?"""
+    if _string(node) is not None:
+        return True
+    return isinstance(node, (ast.List, ast.Tuple)) and all(_string(e) is not None for e in node.elts)
 
 
-class _Scope:
-    """Names a function (or the module) binds, and the expressions bound to them."""
+def _launch_argument(node):
+    if node.args:
+        return node.args[0]
+    for keyword in node.keywords:
+        if keyword.arg in ('args', 'path', 'mod_name', 'command', 'cmd', 'program'):
+            return keyword.value
+    return None
 
-    def __init__(self, node, parent=None):
-        self.parent = parent
-        self.params = set()
-        self.values = {}
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-            args = node.args
-            for arg in args.posonlyargs + args.args + args.kwonlyargs + [args.vararg, args.kwarg]:
-                if arg is not None:
-                    self.params.add(arg.arg)
-        for child in _own_nodes(node):
-            if isinstance(child, ast.Assign):
-                for target in child.targets:
-                    self._bind(target, child.value)
-            elif isinstance(child, (ast.AnnAssign, ast.AugAssign)) and child.value is not None:
-                self._bind(child.target, child.value if isinstance(child, ast.AnnAssign) else None)
-            elif isinstance(child, (ast.For, ast.AsyncFor, ast.comprehension)):
-                self._bind(child.target, child.iter)
-            elif isinstance(child, (ast.With, ast.AsyncWith)):
-                for item in child.items:
-                    if item.optional_vars is not None:
-                        self._bind(item.optional_vars, None)
-            elif isinstance(child, ast.NamedExpr):
-                self._bind(child.target, child.value)
 
-    def _bind(self, target, value):
-        if isinstance(target, ast.Name):
-            self.values.setdefault(target.id, []).append(value)
-        elif isinstance(target, (ast.Tuple, ast.List)):
-            for element in target.elts:
-                self._bind(element.value if isinstance(element, ast.Starred) else element, value)
-
-    def lookup(self, name):
-        """The expressions bound to `name` here or in an enclosing scope; None for a parameter or an unknown name."""
-        scope = self
-        while scope is not None:
-            if name in scope.params:
-                return None
-            if name in scope.values:
-                return scope.values[name]
-            scope = scope.parent
-        return None
+def _resolved_launch(node, entry_call):
+    """A launch whose command is written out at the call site, or built by a plugin entry wrapper
+    (entry_argv, HostBundle.entry) whose command the wrapper call itself names."""
+    argument = _launch_argument(node)
+    if argument is None:
+        return False
+    if _direct(argument):
+        return True
+    if isinstance(argument, ast.Call) and entry_call(argument):
+        return True
+    if isinstance(argument, (ast.List, ast.Tuple)):
+        return all(_string(e) is not None or isinstance(e, ast.Starred) and isinstance(e.value, ast.Call)
+                   and entry_call(e.value) for e in argument.elts)
+    return False
 
 
 def _own_nodes(node):
@@ -250,27 +236,6 @@ def _own_nodes(node):
         yield child
         if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
             todo.extend(ast.iter_child_nodes(child))
-
-
-def _literal(node, scope, depth=0):
-    """Is the value of `node` taken only from string literals of this file (a table, a split of one)?"""
-    if depth > 12 or node is None:
-        return False
-    if isinstance(node, ast.Constant):
-        return True
-    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
-        return all(_literal(e, scope, depth + 1) for e in node.elts)
-    if isinstance(node, ast.Dict):
-        return all(k is not None and _literal(k, scope, depth + 1) for k in node.keys) and \
-            all(_literal(v, scope, depth + 1) for v in node.values)
-    if isinstance(node, ast.Subscript):
-        return _literal(node.value, scope, depth + 1)
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in STRING_METHODS:
-        return _literal(node.func.value, scope, depth + 1) and all(_literal(a, scope, depth + 1) for a in node.args)
-    if isinstance(node, ast.Name):
-        values = scope.lookup(node.id)
-        return bool(values) and all(_literal(v, scope, depth + 1) for v in values)
-    return False
 
 
 def _import_names(tree):
@@ -365,41 +330,25 @@ def words(text, names):
 
 
 def python_refs(rel, text, root_files=frozenset(), commands=frozenset()):
-    """`{refs, dynamic, launches, commands, entryUnknown}` of one Python source.
+    """`{refs, unresolved, launches, commands, entryUnknown, executed, runCommands}` of one Python source.
 
-    `dynamic` lists the lines of import calls whose module name is not taken only
-    from string literals of the file; `launches` is whether the file starts a
-    process; `commands` are the entry-point commands its strings name, and
-    `entryUnknown` whether it passes a computed command to `entry_argv`.
+    `unresolved` lists the lines of import and launch calls whose argument is not
+    a literal at the call site; `launches` is whether the file starts a process;
+    `commands` are the entry-point commands its strings name, and `entryUnknown`
+    whether it may pass entry/run.py a command it does not name.
     """
+    product = not (rel.startswith(('tests/', 'scripts/')) or '/tests/' in rel)
     tree = ast.parse(text, filename=rel)
     module = _module_name(rel)
     is_package = rel.endswith('__init__.py')
     skip = _docstrings(tree)
     import_functions, import_modules = _import_names(tree)
     launch_modules, launch_functions = _launch_names(tree)
-    scopes = {}
-
-    def scope_of(node):
-        chain = []
-        current = parents.get(node)
-        while current is not None:
-            if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-                chain.append(current)
-            current = parents.get(current)
-        scope = scopes.setdefault(id(tree), _Scope(tree))
-        for owner in reversed(chain):
-            key = id(owner)
-            if key not in scopes:
-                scopes[key] = _Scope(owner, scope)
-            scope = scopes[key]
-        return scope
-
     parents = {}
     for parent in ast.walk(tree):
         for child in ast.iter_child_nodes(parent):
             parents[child] = parent
-    result = {'refs': set(), 'dynamic': [], 'launches': False, 'entry': False, 'commands': set(), 'entryUnknown': False,
+    result = {'refs': set(), 'unresolved': {'import': [], 'launch': []}, 'launches': False, 'entry': False, 'commands': set(), 'entryUnknown': False,
               'entryCommands': set()}
     launching = set()
     refs = result['refs']
@@ -409,9 +358,9 @@ def python_refs(rel, text, root_files=frozenset(), commands=frozenset()):
             result['commands'] |= words(node.value, commands)
         elif isinstance(node, ast.Call):
             name = _call_name(node.func)
-            if _import_call(node, import_functions, import_modules) and \
-                    not _literal(_import_argument(node), scope_of(node)):
-                result['dynamic'].append(node.lineno)
+            # Judged by the call alone: an argument that is not a literal at the call site is unresolved.
+            if _import_call(node, import_functions, import_modules) and _string(_import_argument(node)) is None:
+                result['unresolved']['import'].append(node.lineno)
             if name in ENTRY_CALLS:
                 result['launches'] = result['entry'] = True
                 launching.add(node)
@@ -430,17 +379,39 @@ def python_refs(rel, text, root_files=frozenset(), commands=frozenset()):
                 result['launches'] = True
                 if not (_detached(node) and isinstance(parents.get(node), ast.Expr)):
                     launching.add(node)
+                    if not _resolved_launch(node, lambda call: _call_name(call.func) in ENTRY_CALLS):
+                        result['unresolved']['launch'].append(node.lineno)
     # Paths and commands count as run only in a scope (a function, or the module's import-time
     # code) that starts a process: elsewhere a path is a record (a hook command it installs).
+    constants = {}
+    for statement in tree.body:
+        targets = statement.targets if isinstance(statement, ast.Assign) else \
+            [statement.target] if isinstance(statement, ast.AnnAssign) and statement.value is not None else []
+        for target in targets:
+            if isinstance(target, ast.Name):
+                constants.setdefault(target.id, []).append(statement.value)
     executed, run_commands = set(), set()
     for scope in [tree] + [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))]:
         own = list(_own_nodes(scope)) if scope is not tree else [n for n in _walk_outside_functions(tree) if n is not tree]
         if not any(isinstance(n, ast.Call) and n in launching for n in own):
             continue
+        # A launching function also runs the module constants it names (an argv built at import time).
+        if scope is not tree:
+            named = {n.id for n in own if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+            own = own + [n for name in named for value in constants.get(name, ()) for n in ast.walk(value)]
+        scope_refs, scope_commands = set(), set()
         for n in own:
-            executed |= _node_refs(n, rel, module, is_package, skip, root_files)
+            scope_refs |= _node_refs(n, rel, module, is_package, skip, root_files)
             if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in skip:
-                run_commands |= words(n.value, commands)
+                scope_commands |= words(n.value, commands)
+        executed |= scope_refs
+        run_commands |= scope_commands
+        # Product code: a scope that runs entry/run.py from an argv it does not write out, and names no
+        # command, may pass any command (a command named elsewhere in the file is no bound on it).
+        computed = any(n in launching and n.lineno in result['unresolved']['launch'] for n in own if isinstance(n, ast.Call))
+        if product and computed and not scope_commands and any(r.endswith('entry/run.py') or r == 'entry/run.py'
+                                                                 for r in scope_refs):
+            result['entryUnknown'] = True
     result['executed'] = sorted(r for r in executed if '/' in r and r.split('/')[0] in ('entry', 'hooks', 'hermes_adapter', 'skills'))
     result['runCommands'] = run_commands | result['entryCommands']
     return result
@@ -585,10 +556,10 @@ def scan(root):
         module, _, function = target.partition(':')
         rel = module.replace('.', '/') + '.py'
         targets[command] = {'module': module, 'file': rel, 'refs': target_refs(root, rel, function, frozenset())}
-    out = {'refs': {}, 'unparsed': [], 'dynamic': {}, 'launches': [], 'entry': [], 'commands': {},
+    out = {'refs': {}, 'unparsed': [], 'unresolved': {}, 'launches': [], 'entry': [], 'commands': {},
            'entryUnknown': [], 'executed': {}, 'targets': targets}
     for rel, path in source_files(root):
-        found = {'refs': set(), 'dynamic': [], 'launches': False, 'entry': False, 'commands': set(),
+        found = {'refs': set(), 'unresolved': {'import': [], 'launch': []}, 'launches': False, 'entry': False, 'commands': set(),
                  'entryUnknown': False}
         try:
             if path.suffix == '.py':
@@ -602,7 +573,8 @@ def scan(root):
                 found['refs'] = {r for r in text_refs(rel, text) | root_refs(text, root_files)
                                  if not r.startswith('entry.')}
                 found['commands'] = words(text, commands)
-                found['dynamic'] = [text.count('\n', 0, m.start()) + 1 for m in JS_DYNAMIC.finditer(text)]
+                found['unresolved'] = {'import': [text.count('\n', 0, m.start()) + 1 for m in JS_DYNAMIC.finditer(text)],
+                                       'launch': []}
         except (OSError, UnicodeDecodeError, SyntaxError, ValueError) as exc:
             out['unparsed'].append({'file': rel, 'error': type(exc).__name__})
             try:
@@ -610,8 +582,8 @@ def scan(root):
             except OSError:
                 pass
         out['refs'][rel] = sorted(r for r in found['refs'] if _keep(r, root_files))
-        if found['dynamic']:
-            out['dynamic'][rel] = found['dynamic']
+        if any(found['unresolved'].values()):
+            out['unresolved'][rel] = {kind: lines for kind, lines in found['unresolved'].items() if lines}
         if found['launches']:
             out['launches'].append(rel)
         if found['entry']:

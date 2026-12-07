@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  FILL, FOCUSED_SECONDS, FULL_RULES, GATED, HARNESS, MAINTENANCE, REPO_GUARDS, changedFiles, classifyChange,
+  FILL, FOCUSED_SECONDS, FULL_RULES, GATED, HARNESS, HELPER_ARGV_NOTE, MAINTENANCE, REPO_GUARDS, changedFiles, classifyChange,
   commitInputProblem, contextNames, focusedEnv, judgeBatch, lastGuardResult, missingModules, moduleSelection,
   nodeTestFiles, packBatches, parseArgs, plan, planFor, runCommand, runPlan, runnerModules, scanRefs,
 } from '../../scripts/affected_tests.mjs';
@@ -57,6 +57,7 @@ const FIXTURE = {
   'hooks/run-hook': '#!/bin/sh\n# entry/run.py setup is not what this hook runs.\npython3 "$ROOT/entry/run.py" ui "$@"\n',
   'entry/run.py': RUN,
   'docs/guide.md': '# Guide\n',
+  'ui/dist/index.html': '<html></html>\n',
   'skills/query/SKILL.md': '# Query\n',
   'memvane/__init__.py': '',
   'memvane/kernel/paths.py': 'ROOT = "x"\n',
@@ -155,13 +156,20 @@ test('product Python runs an entry point only from a process it waits on; a deta
     ['subprocess.Popen(["python3", "entry/run.py", "ui"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)', false],
     ['HOOK = ["python3", "entry/run.py", "ui"]', false],
   ];
-  for (const [call, runs] of cases) {
+  // An argv constant of the module that the launching function names runs too.
+  const constant = 'import subprocess\nARGV = ["python3", "entry/run.py", "ui"]\nHOOKS = ["entry/run.py", "setup"]\n\ndef go():\n    subprocess.run(ARGV)\n';
+  // One scope runs a written-out command, another an argv it computes: the second may run any command.
+  const mixed = 'import subprocess\n\ndef setup():\n    subprocess.run(["python3", "entry/run.py", "setup"])\n\n'
+    + 'def go(command):\n    subprocess.run(["python3", "entry/run.py", command])\n';
+  for (const [text, runs] of [...cases.map(([call, r]) => [launch(call), r]), [constant, true], [mixed, true]]) {
     withFixture((root) => {
       const result = planFor(root, { files: ['memvane/ui/view.py'] });
-      assert.equal(result.affected.includes('memvane/app/setup_entry.py'), runs, call);
-      assert.equal(modulesOf(result, 'app').includes(unit('app', 'test_setup.py')), runs, call);
+      assert.equal(result.affected.includes('memvane/app/setup_entry.py'), runs, text);
+      assert.equal(modulesOf(result, 'app').includes(unit('app', 'test_setup.py')), runs, text);
+      // The process edges stop at what the file writes out; the plan says so.
+      assert.deepEqual(result.notes, [HELPER_ARGV_NOTE]);
     }, {
-      'memvane/app/notify.py': launch(call),
+      'memvane/app/notify.py': text,
       'memvane/app/setup_entry.py': 'def main():\n    from memvane.store import api\n    from memvane.app import notify\n',
     });
   }
@@ -173,6 +181,7 @@ test('an entry wrapper call reaches the command it names; a computed command rea
     withFixture((root) => {
       const scan = scanRefs(root);
       assert.equal(scan.entryUnknown.includes('memvane/app/wake.py'), unknown);
+      assert.deepEqual(scan.executed['memvane/app/constant.py'], { refs: ['entry/run.py'], commands: ['ui'] });
       // A store change reaches the setup command only: the wake module runs it only when its command is computed.
       const store = planFor(root, { files: ['memvane/store/view.py'] });
       assert.equal(modulesOf(store, 'app').includes(unit('app', 'test_wake.py')), unknown, arg);
@@ -182,8 +191,26 @@ test('an entry wrapper call reaches the command it names; a computed command rea
       'memvane/app/bundle.py': 'def entry_argv(name):\n    return ["python3", "entry/run.py", name]\n',
       'memvane/app/wake.py': wake(arg),
       'memvane/app/tests/unit/test_wake.py': 'import memvane.app.wake\n',
+      // The setup constant is a record: the launching function does not name it.
+      'memvane/app/constant.py': 'import subprocess\nARGV = ["python3", "entry/run.py", "ui"]\nHOOKS = ["entry/run.py", "setup"]\n\ndef go():\n    subprocess.run(ARGV)\n',
     });
   }
+});
+
+test('a standalone test named run.test.mjs is a standalone test, not a domain runner', () => {
+  withFixture((root) => {
+    const file = 'tests/e2e/run.test.mjs';
+    assert.ok(!runnerFiles(root).includes(file));
+    for (const changed of [file, 'memvane/ui/view.py']) {
+      const result = planFor(root, { files: [changed] });
+      assert.equal(result.scope, 'selected', changed);
+      const t = result.tests.find((x) => x.file === file);
+      assert.ok(t, `${changed} selects ${file}`);
+      assert.deepEqual([t.runner, t.modules], [undefined, []]);
+      assert.ok(!(t.file.split('/')[1] in moduleSelection(result.tests)));
+    }
+    assert.match(reasonOf(planFor(root, { files: [file] }), file), /^contains tests\/e2e\/run\.test\.mjs/);
+  }, { 'tests/e2e/run.test.mjs': "spawnSync('bash', [join(ROOT, 'hooks', 'run-hook')]);\n" });
 });
 
 test('a test file selects only its runner module and the test-file guards', () => {
@@ -224,16 +251,23 @@ test('each full rule widens to every runner module and every test file, and the 
     ['tests/support/temp.mjs', rules['test harness']],
     ['tests/structure/context-map.json', rules['test harness']],
     ['scripts/development_guard.py', rules['test harness']],
-    ['package.json', rules['package or plugin manifest']],
-    ['.claude-plugin/plugin.json', rules['package or plugin manifest']],
-    ['memvane/__init__.py', rules['package or plugin manifest']],
+    ['package.json', rules['package, plugin manifest or CI runner']],
+    ['.claude-plugin/plugin.json', rules['package, plugin manifest or CI runner']],
+    ['memvane/__init__.py', rules['package, plugin manifest or CI runner']],
+    ['.github/workflows/test.yml', rules['package, plugin manifest or CI runner']],
     ['memvane/newdom/api.py', 'memvane path outside every context of tests/structure/context-map.json'],
     ['odd/thing.txt', 'unclassified path'],
   ];
   for (const [path, rule] of cases) assert.deepEqual(classifyChange(path, contexts), { kind: 'full', path, rule }, path);
-  // A kernel test module or a structure test file is no shared layer.
+  // A kernel test module or a structure test file is no shared layer, a test file of tests/support/ no
+  // harness, a document of a rule's directory no code, and a workflow other than CI's a tool.
   assert.equal(classifyChange('memvane/kernel/tests/unit/test_paths.py', contexts).kind, 'test');
   assert.equal(classifyChange('tests/structure/static.test.mjs', contexts).kind, 'test');
+  assert.equal(classifyChange('tests/support/support.test.mjs', contexts).kind, 'test');
+  for (const path of ['memvane/kernel/README.md', 'memvane/settings/README.md', 'tests/support/README.md', 'hooks/README.md']) {
+    assert.equal(classifyChange(path, contexts).kind, 'docs', path);
+  }
+  assert.equal(classifyChange('.github/ISSUE_TEMPLATE/bug.yml', contexts).kind, 'tool');
   withFixture((root) => {
     const all = [...runnerFiles(root), ...nodeTestFiles(root).filter((f) => !f.endsWith('/run.test.mjs'))]
       .filter((f) => !GATED[f]).sort();
@@ -275,49 +309,59 @@ test('a test helper no test reaches and a source file the scanner cannot parse w
 // Spelled apart: the scanner reads this file too, and a computed import call in its text would open it.
 const LOAD = ['im', 'port'].join('');
 
-test('a dynamic import is resolved only when its argument comes from string literals of its file', () => {
-  // The same single call: from the TARGETS table it is resolved, from argv it is not.
-  const fromArgv = RUN.replace("target, prefix, pass_argv = TARGETS[sys.argv[1]]\n    module_name, function_name = target.split(':', 1)",
-    "module_name, function_name = sys.argv[2].split(':', 1)");
-  assert.notEqual(fromArgv, RUN);
+test('an import is unresolved unless its argument is a literal at the call site, judged by the call alone', () => {
   const pyCases = [
-    ['entry/run.py', RUN, false],
-    ['entry/run.py', fromArgv, true],
+    ['memvane/ui/plugins.py', 'import importlib\n\ndef load():\n    return importlib.import_module("memvane.ui.view")\n', false],
     ['memvane/ui/plugins.py', 'import importlib\n\ndef load(name):\n    return importlib.import_module(name)\n', true],
     ['memvane/ui/plugins.py', 'from importlib import import_module as load_module\n\ndef load(name):\n    return load_module(name)\n', true],
     ['memvane/ui/plugins.py', 'import importlib as il\n\ndef load(name):\n    return il.import_module(name=name)\n', true],
     ['memvane/ui/plugins.py', 'def load(name):\n    return __import__(name)\n', true],
-    ['memvane/ui/plugins.py', 'import importlib\nNAMES = ("memvane.ui.view",)\n\ndef load():\n    return [importlib.import_module(n) for n in NAMES]\n', false],
-    ['memvane/ui/plugins.py', 'import importlib\nNAME = "memvane.ui.view"\n\ndef load():\n    return importlib.import_module(NAME)\n', false],
+    // No argument tracing: a constant, a literal table or a table updated from argv are all unresolved.
+    ['memvane/ui/plugins.py', 'import importlib\nNAME = "memvane.ui.view"\n\ndef load():\n    return importlib.import_module(NAME)\n', true],
+    ['memvane/ui/plugins.py', 'import importlib\nNAMES = ("memvane.ui.view",)\n\ndef load():\n    return [importlib.import_module(n) for n in NAMES]\n', true],
+    ['memvane/ui/plugins.py', 'import importlib, sys\nnames = {"key": "memvane.ui.view"}\n\ndef load():\n    names["key"] = sys.argv[2]\n'
+      + '    return importlib.import_module(names["key"])\n', true],
     ['hooks/lib/load.mjs', `export const load = (name) => ${LOAD}(name);\n`, true],
     ['hooks/lib/load.mjs', `export const load = () => ${LOAD}('./view.mjs');\n`, false],
     ['hooks/lib/load.mjs', `// ${LOAD}(name) in a comment loads nothing\nexport const x = 1;\n`, false],
   ];
   for (const [file, text, open] of pyCases) {
     withFixture((root) => {
-      assert.equal(file in scanRefs(root).dynamic, open, `${file}: ${text}`);
+      assert.equal(Boolean(scanRefs(root).unresolved[file]?.import), open, `${file}: ${text}`);
     }, { [file]: text });
   }
 });
 
-test('an unresolved dynamic import runs, for a product change of its language, only the units that reach it', () => {
+test('an unresolved import runs, for a product change of its language, only the tests that import, name or run its file', () => {
   withFixture((root) => {
     const store = planFor(root, { files: ['memvane/store/view.py'] });
-    assert.deepEqual(modulesOf(store, 'ui'), [unit('ui', 'test_plugins.py')]);
-    assert.match(reasonOf(store, runner('ui')), /unresolved dynamic import of memvane\/ui\/plugins\.py/);
-    // The setup command and the store runner as before; nothing else of the product opens up.
-    assert.deepEqual(runnersIn(store), [runner('app'), runner('recall'), runner('store'), runner('ui'), runner('wiki/card')]);
-    // A document change runs none of it.
+    // test_cli runs the ui command, whose target module holds an unresolved import too.
+    assert.deepEqual(modulesOf(store, 'ui'), [unit('ui', 'test_cli.py'), unit('ui', 'test_plugins.py')]);
+    assert.match(reasonOf(store, runner('ui')), /^runs entry\/run\.py ui, which reaches the unresolved call of memvane\/ui\/cli\.py/);
+    // A test of a module that imports the open file is not its direct consumer.
+    assert.ok(!modulesOf(store, 'ui').includes(unit('ui', 'test_loader.py')));
+    // A test that runs a command whose target holds an unresolved import, through an entry wrapper only.
+    assert.deepEqual(modulesOf(store, 'app'), [unit('app', 'test_setup.py'), unit('app', 'test_wrap.py')]);
+    assert.match(reasonOf(store, runner('app')), /^runs entry\/run\.py setup/);
+    // A document or a JavaScript change opens no Python import.
     assert.deepEqual(runnersIn(planFor(root, { files: ['docs/guide.md'] })), []);
+    assert.ok(!runnersIn(planFor(root, { files: ['skills/query/scripts/view.mjs'] })).includes(runner('ui')));
   }, {
     'memvane/ui/plugins.py': 'import importlib\n\ndef load(name):\n    return importlib.import_module(name)\n',
+    'memvane/ui/loader.py': 'from memvane.ui import plugins\n',
     'memvane/ui/tests/unit/test_plugins.py': 'import memvane.ui.plugins\n',
+    'memvane/ui/tests/unit/test_loader.py': 'import memvane.ui.loader\n',
+    'memvane/ui/cli.py': 'import importlib, sys\n\ndef main():\n    from memvane.ui import view\n    importlib.import_module(sys.argv[2])\n',
+    'memvane/app/bundle.py': 'def entry_argv(name, *args):\n    return ["python3", "entry/run.py", name, *args]\n',
+    'memvane/app/tests/unit/test_wrap.py': 'import subprocess\nfrom memvane.app.bundle import entry_argv\nsubprocess.run(entry_argv("ui", "x"))\n',
+    'skills/query/scripts/view.mjs': 'export const x = 1;\n',
   });
-  // An argv-derived import in entry/run.py opens the units that run it.
+  // entry/run.py's import reads TARGETS: the command nodes model it, and a change to it runs everything.
   withFixture((root) => {
-    const store = planFor(root, { files: ['memvane/store/view.py'] });
-    assert.ok(modulesOf(store, 'ui').includes(unit('ui', 'test_cli.py')));
-  }, { 'entry/run.py': RUN.replace("TARGETS[sys.argv[1]]", "TARGETS[sys.argv[1]]\n    target = sys.argv[2]") });
+    assert.ok(scanRefs(root).unresolved['entry/run.py'].import.length > 0);
+    assert.ok(!modulesOf(planFor(root, { files: ['memvane/store/view.py'] }), 'ui').includes(unit('ui', 'test_cli.py')));
+    assert.equal(planFor(root, { files: ['entry/run.py'] }).scope, 'full');
+  });
 });
 
 test('batches follow recorded durations: above 900 s runs alone on the long limit, between the fill and 900 s alone on the focused one', () => {
@@ -383,6 +427,14 @@ test('a step whose guard passed but whose command failed fails the run with its 
   try {
     assert.deepEqual(await run(false), { code: 3, ran: ['fails', 'ok'] });
     assert.deepEqual(await run(true), { code: 3, ran: ['fails'] });
+    // Commit mode checks before each step that the working tree still stands for HEAD.
+    rmSync(marks, { force: true });
+    let checks = 0;
+    let output = '';
+    const code = await runPlan(dir, result, { step, log: (text) => { output += text; }, recheck: () => (++checks > 1 ? 'HEAD moved since the plan' : null) });
+    assert.equal(code, 2);
+    assert.deepEqual(readFileSync(marks, 'utf8').split('\n').filter(Boolean), ['fails']);
+    assert.match(output, /no longer stands for HEAD before step 2: HEAD moved since the plan/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -421,7 +473,7 @@ test('a runner starts only the modules MEMVANE_TEST_MODULES selects for its doma
     assert.equal(moduleFilter('ui', path)('memvane/ui/tests/unit/test_x.py'), true);
     assert.equal(moduleFilter('store', '')('memvane/store/tests/unit/test_b.py'), true);
     assert.deepEqual(moduleSelection([
-      { file: runner('store'), modules: ['memvane/store/tests/unit/test_a.py'] }, { file: 'tests/e2e/x.test.mjs', modules: [] },
+      { file: runner('store'), runner: true, modules: ['memvane/store/tests/unit/test_a.py'] }, { file: 'tests/e2e/x.test.mjs', modules: [] },
     ]), { store: ['memvane/store/tests/unit/test_a.py'] });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -514,6 +566,8 @@ test('commit mode refuses any path on disk that HEAD does not hold: untracked, i
       { encoding: 'utf8' });
     git('init', '-q', '-b', 'main');
     git('add', '.');
+    // A global ignore may list dist/; the repository commits ui/dist.
+    git('add', '-f', 'ui/dist/index.html');
     git('commit', '-q', '-m', 'base');
     git('checkout', '-q', '-b', 'feature');
     writeFileSync(join(root, 'memvane/store/view.py'), 'X = 2\n');
@@ -521,6 +575,7 @@ test('commit mode refuses any path on disk that HEAD does not hold: untracked, i
     // Derived directories are no input.
     mkdirSync(join(root, 'memvane/store/__pycache__'));
     writeFileSync(join(root, 'memvane/store/__pycache__/view.cpython-39.pyc'), '');
+    for (const dir of ['node_modules/x', 'ui/node_modules/y', '.ruff_cache']) mkdirSync(join(root, dir), { recursive: true });
     assert.deepEqual(planFor(root, { base: 'main', mode: 'commit' }).input.stray, []);
     const stray = [
       // An untracked test module next to the commit: the runner would run it although HEAD has no such file.
@@ -530,6 +585,10 @@ test('commit mode refuses any path on disk that HEAD does not hold: untracked, i
       // An empty skill directory counts as a skill for the skill guard.
       ['skills/example/', null],
       ['notes.txt', 'a root file outside the checked trees\n'],
+      // A dependency or bytecode directory inside ui/dist, which static reads file by file.
+      ['ui/dist/node_modules/', null],
+      ['ui/dist/__pycache__/', null],
+      ['memvane/store/node_modules/', null],
     ];
     for (const [path, text, ignore] of stray) {
       if (ignore) {
@@ -652,17 +711,19 @@ test('the real repository: fixtures, documents, scripts and guard inputs select 
   assert.deepEqual(realPlan(['scripts/test_durations.py']).notes, []);
 });
 
-test('the real repository: entry/run.py resolves its import from TARGETS, and the session-start dashboard is a detached launch', () => {
+test('the real repository: unresolved imports are the known four, and the session-start dashboard is a detached launch', () => {
   const { scan } = realInputs();
-  assert.ok(!('entry/run.py' in scan.dynamic));
-  assert.ok(scan.targets.ui.refs.length > 0);
   assert.equal(scan.targets.ui.module, 'memvane.ui.cli');
+  assert.ok(scan.targets.ui.refs.length > 0);
   // host_response starts `entry/run.py ui` detached for the dashboard: the hook-serve command does not run ui.
   assert.ok(!(scan.executed['memvane/host/host_response.py']?.commands || []).includes('ui'));
-  // Every unresolved dynamic import is one this test knows: a test that loads names from data, the import
-  // check of every module, and the embedding worker that loads an npm package from its configuration.
-  assert.deepEqual(Object.keys(scan.dynamic).sort(), [
-    'memvane/learning/tests/unit/test_state_model.py', 'memvane/provider/adapters/laya_local_embed_worker.mjs', 'tests/structure/import_all.py',
+  // A launching function runs the module constant it names: the logs tests run skills/logs through LOGS.
+  assert.ok(scan.executed['memvane/diagnostics/tests/integration/test_event_queries.py'].refs.includes('skills/logs/scripts/logs.py'));
+  // The dispatcher's TARGETS import, a test that loads names from data, the import check of every module, and
+  // the embedding worker that loads an npm package from its configuration.
+  assert.deepEqual(Object.entries(scan.unresolved).filter(([, calls]) => calls.import).map(([file]) => file).sort(), [
+    'entry/run.py', 'memvane/learning/tests/unit/test_state_model.py', 'memvane/provider/adapters/laya_local_embed_worker.mjs',
+    'tests/structure/import_all.py',
   ]);
 });
 
@@ -683,23 +744,56 @@ test('every product Python module of the repository belongs to a domain, and the
   for (const file of Object.keys(MAINTENANCE)) assert.ok(existsSync(join(ROOT, file)), `stale MAINTENANCE entry ${file}`);
 });
 
-test('the real repository: a leaf change selects its own modules and the modules that run its command, not the suite', () => {
+test('the real repository: representative changes select exactly the tests that consume them', () => {
   const { runners, standalone } = realInputs();
-  const ui = realPlan(['memvane/ui/lifecycle.py']);
-  assert.equal(ui.scope, 'selected');
-  assert.ok(runnersIn(ui).includes(runner('ui')));
-  // Another runner runs for the ui command (or the entry module that dispatches it), with only those modules.
-  for (const t of ui.tests.filter((x) => x.file.endsWith('/run.test.mjs') && x.file !== runner('ui'))) {
-    assert.match(t.reason, /^(runs entry\/run\.py ui|reaches affected entry\/run\.py)/, `${t.file}: ${t.reason}`);
-    assert.equal(t.allModules, false, t.file);
-  }
-  for (const lower of ['kernel', 'store', 'recall', 'wiki/card', 'app']) assert.ok(!runnersIn(ui).includes(runner(lower)), lower);
-  assert.ok(runnersIn(ui).length < runners.length / 3, runnersIn(ui).join(' '));
-  // A module of app that nothing runs or imports selects only what reaches it.
-  assert.ok(runnersIn(realPlan(['memvane/app/api.py'])).length <= 2);
+  const domain = (file) => file.slice('memvane/'.length, -'/tests/run.test.mjs'.length);
+  const shape = (result) => ({
+    scope: result.scope,
+    runners: Object.fromEntries(result.tests.filter((t) => t.runner).map((t) => [domain(t.file), t.modules.length])),
+    standalone: result.tests.filter((t) => !t.runner).map((t) => t.file),
+  });
+  const guards = (...extra) => ['tests/memvane-naming-guard.test.mjs', 'tests/structure/affected-tests.test.mjs',
+    'tests/structure/guard-rules.test.mjs', 'tests/structure/learning-state.test.mjs', 'tests/structure/release-smoke.test.mjs',
+    'tests/structure/static.test.mjs', 'tests/structure/test-parts.test.mjs', 'tests/structure/test-timing.test.mjs', ...extra].sort();
+  // ui: its own modules, and the modules that run the ui command or import the dispatcher.
+  assert.deepEqual(shape(realPlan(['memvane/ui/lifecycle.py'])), {
+    scope: 'selected',
+    runners: { diagnostics: 2, host: 1, learning: 12, runtime: 1, ui: 9, 'wiki/compile': 3 },
+    standalone: guards('tests/manual-skills.test.mjs'),
+  });
+  // app/api.py holds a docstring only: the test that loads names from data is the one Python reader.
+  const api = realPlan(['memvane/app/api.py']);
+  assert.deepEqual(shape(api), { scope: 'selected', runners: { learning: 1 }, standalone: guards() });
+  assert.deepEqual(api.tests.find((t) => t.runner).modules, ['memvane/learning/tests/unit/test_state_model.py']);
+  // A document: the tests that read it or name its path, and the document guards.
+  const settings = realPlan(['docs/settings.md']);
+  assert.deepEqual(settings.tests.filter((t) => t.runner).flatMap((t) => t.modules),
+    ['memvane/recall/tests/unit/test_fusion.py', 'memvane/recall/tests/unit/test_keywords.py']);
+  assert.deepEqual(shape(settings).standalone, ['tests/docs/cost-budget-docs.test.mjs', 'tests/manual-skills.test.mjs',
+    'tests/memvane-naming-guard.test.mjs', 'tests/structure/affected-tests.test.mjs', 'tests/structure/doc-links.test.mjs',
+    'tests/structure/release-smoke.test.mjs', 'tests/structure/static.test.mjs']);
+  // A skill script: the modules that run it by path, directly or through a module constant.
+  const logs = realPlan(['skills/logs/scripts/logs.py']);
+  assert.deepEqual(logs.tests.filter((t) => t.runner).flatMap((t) => t.modules), [
+    'memvane/diagnostics/tests/integration/test_diagnostic_records.py', 'memvane/diagnostics/tests/integration/test_event_queries.py',
+    'memvane/learning/tests/integration/test_learning_check_110.py', 'memvane/learning/tests/integration/test_teacher_events_121.py',
+    'memvane/learning/tests/integration/test_visibility_122.py', 'memvane/learning/tests/unit/test_state_model.py',
+    'memvane/recall/tests/integration/test_schema3_recall.py',
+  ]);
+  assert.deepEqual(shape(logs).standalone, guards('tests/manual-skills.test.mjs', 'tests/skills/logs-slo.test.mjs', 'tests/skills/logs-unified.test.mjs'));
+  // A document of a shared layer and a support test file select themselves, a CI workflow runs everything.
+  assert.deepEqual(shape(realPlan(['memvane/kernel/README.md'])), { scope: 'selected', runners: {}, standalone: [
+    'tests/memvane-naming-guard.test.mjs', 'tests/structure/affected-tests.test.mjs', 'tests/structure/doc-links.test.mjs',
+    'tests/structure/guard-rules.test.mjs', 'tests/structure/release-smoke.test.mjs', 'tests/structure/static.test.mjs'] });
+  const support = realPlan(['tests/support/support.test.mjs']);
+  assert.equal(support.scope, 'selected');
+  assert.match(reasonOf(support, 'tests/support/support.test.mjs'), /^contains /);
+  assert.deepEqual(shape(support).runners, {});
+  const ci = realPlan(['.github/workflows/test.yml']);
+  assert.deepEqual(ci.widen, [{ file: '.github/workflows/test.yml', rule: FULL_RULES[3][0] }]);
+  assert.equal(runnersIn(ci).length, runners.length);
   // A shared low layer runs everything.
   assert.equal(realPlan(['memvane/kernel/memvane_paths.py']).scope, 'full');
-  assert.deepEqual(runnersIn(realPlan(['docs/architecture.md'])), []);
   for (const [file] of REPO_GUARDS) assert.ok(standalone.includes(file), file);
   for (const file of Object.keys(GATED)) assert.ok(standalone.includes(file), file);
 });
