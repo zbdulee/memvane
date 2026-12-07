@@ -536,6 +536,10 @@ _G9_READ_EXCEPTIONS = {
     # imports route, so route cannot call memvane.store.api without a layer
     # violation and an import cycle.
     ('memvane/route/index_host_route.py', 'store_meta'),
+    # settings (layer 1) reads the same header for the install-overlay route check
+    # (config._store_scope) so a route the classifier refuses names no install;
+    # store and route both import settings, so neither api is reachable from it.
+    ('memvane/settings/config.py', 'store_meta'),
 }
 _SQL_WRITE = re.compile(r'\b(INSERT|UPDATE|DELETE|REPLACE|UPSERT|CREATE|DROP|ALTER)\b', re.I)
 

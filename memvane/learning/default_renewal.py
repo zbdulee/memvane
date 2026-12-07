@@ -46,7 +46,13 @@ def _unpack(value):
     return result
 
 
-def _chain(project, root, install_id, intent):
+def _chain(project, root, install_id, intent, *, restoring=False):
+    """``(old, new)`` of a valid intent whose owner, scope and targets still hold.
+
+    ``restoring`` (bringing ``old`` back) does not need the settings file the
+    intent saw: the new pair is never published after the file changed, and
+    the old pair is restored under the same owner, scope and target CAS.
+    """
     if (not isinstance(intent, dict) or set(intent) != {
             'schema', 'phase', 'projectRoot', 'namespaceRoot', 'installId', 'host', 'hostVersion',
             'settingsSha256', 'setupSha256', 'old', 'new'}
@@ -55,7 +61,7 @@ def _chain(project, root, install_id, intent):
             or intent['installId'] != install_id or intent['host'] not in ('claude', 'codex')
             or version_key(intent['hostVersion']) is None):
         raise ValueError('renewal_intent_invalid')
-    if (file_sha(setup._project_settings(project)) != intent['settingsSha256']
+    if ((not restoring and file_sha(setup._project_settings(project)) != intent['settingsSha256'])
             or file_sha(root/setup.NAME) != intent['setupSha256']
             or not enrollment.authorized(project, root)):
         raise ValueError('renewal_inputs_changed')
@@ -82,15 +88,15 @@ def _drop(root):
 
 
 def _restore(project, root, install_id, intent):
-    old, new = _chain(project, root, install_id, intent)
+    old, new = _chain(project, root, install_id, intent, restoring=True)
     intent = {**intent, 'phase': 'rolling_back'}
     setup._write(root/profile.RENEWAL, intent)
     for name in reversed(planning.TARGETS):
-        _chain(project, root, install_id, intent)
+        _chain(project, root, install_id, intent, restoring=True)
         current = _recovery_read(root/name)
         if current != old[name]:
             _restore_bytes(root/name, old[name], expected_sha256=planning.sha(current))
-    _chain(project, root, install_id, intent)
+    _chain(project, root, install_id, intent, restoring=True)
     _drop(root)
 
 
@@ -116,6 +122,37 @@ def _publish(project, root, install_id, intent):
     if target is None or {name: planning.raw(value) for name, value in target.items()} != new:
         raise ValueError('renewal_target_changed')
     _drop(root)
+
+
+def _resume(project, root, install_id, intent):
+    """Settle a stored intent: True when its new pair is published, else its old pair is restored."""
+    if isinstance(intent, dict) and (intent.get('phase') == 'rolling_back' or (
+            isinstance(intent.get('settingsSha256'), str)
+            and file_sha(setup._project_settings(project)) != intent['settingsSha256'])):
+        # A rollback in progress, or a settings file changed since the intent: only the old pair comes back.
+        _restore(project, root, install_id, intent)
+        return False
+    old, new = _chain(project, root, install_id, intent)
+    try:
+        target = planning.plan(project, root, _decode(old))
+    except ValueError:
+        # A revoked/expired or changed policy/runtime never
+        # completes a new approval. Restore only the CAS pair.
+        _restore(project, root, install_id, intent)
+        raise
+    if target is not None:
+        intended = _decode(new)[planning.scope.NAME]['proposal']['binding']
+        proposed = target[planning.scope.NAME]['proposal']['binding']
+        installed = proposed['installations'][0]
+        if (installed['version'] == intent['hostVersion']
+                and (installed != intended['installations'][0]
+                     or proposed['hostRegistry'] != intended['hostRegistry'])):
+            raise ValueError('renewal_same_version_changed')
+    if target is not None and {name: planning.raw(value) for name, value in target.items()} == new:
+        _publish(project, root, install_id, intent)
+        return True
+    _restore(project, root, install_id, intent)
+    return False
 
 
 def _renewal_namespace(project, state, install_id):
@@ -150,31 +187,9 @@ def renew(project, state, install_id, *, lease_fd):
                 # The default-teacher enable transaction owns the targets until it settles.
                 return {'status': 'teacher_enable_pending'}
             path = root/profile.RENEWAL
-            if os.path.lexists(path):
-                intent = read_private_json(setup._path(path, private=True))
-                old, new = _chain(project, root, install_id, intent)
-                if intent['phase'] == 'rolling_back':
-                    _restore(project, root, install_id, intent)
-                else:
-                    try:
-                        target = planning.plan(project, root, _decode(old))
-                    except ValueError:
-                        # A revoked/expired or changed policy/runtime never
-                        # completes a new approval. Restore only the CAS pair.
-                        _restore(project, root, install_id, intent)
-                        raise
-                    if target is not None:
-                        intended = _decode(new)[planning.scope.NAME]['proposal']['binding']
-                        proposed = target[planning.scope.NAME]['proposal']['binding']
-                        installed = proposed['installations'][0]
-                        if (installed['version'] == intent['hostVersion']
-                                and (installed != intended['installations'][0]
-                                     or proposed['hostRegistry'] != intended['hostRegistry'])):
-                            raise ValueError('renewal_same_version_changed')
-                    if target is not None and {name: planning.raw(value) for name, value in target.items()} == new:
-                        _publish(project, root, install_id, intent)
-                        return {'status': 'renewed'}
-                    _restore(project, root, install_id, intent)
+            if os.path.lexists(path) and _resume(project, root, install_id,
+                                                 read_private_json(setup._path(path, private=True))):
+                return {'status': 'renewed'}
             old = _read_targets(root)
             target = planning.plan(project, root, _decode(old))
             if target is None:

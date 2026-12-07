@@ -15,6 +15,7 @@ from memvane.settings.types import (DEFAULT_CONFIG, DEDUP_AUTO_MERGE_THRESHOLD, 
                                     LOCAL_INTENT_NAME, LOCAL_INTENT_BINDING_NAME, LOCAL_PROFILE_NAME,
                                     LOCAL_PROFILE_INSTALL_NAME, LOCAL_SETUP_JOURNAL_NAME,
                                     LOCAL_ROUTE_SCHEMA, LOCAL_ROUTE_MAX_BYTES, route_record_fields_valid,
+                                    LOCAL_SELECTION_MARKER, LOCAL_SELECTION_SCHEMA,
                                     VERIFIED_MODE_CROSS, VERIFIED_MODE_SELF,
                                     VERIFIED_MODE_UNKNOWN, VERIFIED_MODES,
                                     COLLECTION_ROLE_RAW, COLLECTION_ROLE_WIKI,
@@ -879,28 +880,33 @@ def _local_json(path, *, private=True, limit=_LOCAL_MAX_BYTES):
     As ``learning.context_learning.dataset.read_private_json``: one link, no
     duplicate keys, and the same file before and after the read.
     """
+    return _local_record(path, private=private, limit=limit)[0]
+
+
+def _local_record(path, *, private=True, limit=_LOCAL_MAX_BYTES):
+    """``(object, bytes)`` of ``_local_json``'s one read, or ``(None, None)``."""
     try:
         fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except (OSError, ValueError):
-        return None
+        return None, None
     try:
         info = os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
                 or info.st_mode & (0o077 if private else 0o022) or info.st_size > limit):
-            return None
+            return None, None
         with os.fdopen(fd, "rb", closefd=False) as stream:
             data = stream.read(limit + 1)
         after = os.fstat(fd)
         if ((after.st_ino, after.st_size, after.st_mtime_ns, after.st_nlink)
                 != (info.st_ino, info.st_size, info.st_mtime_ns, 1)
                 or len(data) != info.st_size or not os.path.samestat(info, os.lstat(str(path)))):
-            return None
+            return None, None
         value = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_pairs)
     except (OSError, ValueError):
-        return None
+        return None, None
     finally:
         os.close(fd)
-    return value if isinstance(value, dict) else None
+    return (value, data) if isinstance(value, dict) else (None, None)
 
 
 def _local_namespace(raw):
@@ -967,15 +973,53 @@ def _route_node(path, node, *, directory):
             and os.path.realpath(str(path)) == str(path))
 
 
+def _selection_agrees(project, record, data):
+    """The route selection marker rule of ``journal.route_selection``: no marker above ``project``, and the
+    project's own marker (when present) names this install, project and route bytes."""
+    for directory in Path(project).parents:
+        if os.path.lexists(project_dir.runtime_file(directory, LOCAL_SELECTION_MARKER)):
+            return False
+    marker_path = project_dir.runtime_file(project, LOCAL_SELECTION_MARKER)
+    if not os.path.lexists(marker_path):
+        return True
+    marker = _local_json(marker_path, private=False)
+    return (marker is not None and set(marker) == {"schema", "projectRoot", "installId", "routeSha256"}
+            and marker["schema"] == LOCAL_SELECTION_SCHEMA and marker["projectRoot"] == str(project)
+            and marker["installId"] == record["installId"]
+            and marker["routeSha256"] == hashlib.sha256(data).hexdigest())
+
+
+def _store_scope(store):
+    """``(incarnation, scope_id)`` of the install's store, read with ``query_only``; None when it cannot be read.
+
+    Unlike the route classifier this reader never rolls back a hot journal (a
+    write); such a store names no install until a writer opens it.
+    """
+    import sqlite3
+    from contextlib import closing
+    from memvane.kernel.errors import _query_only_uri
+    try:
+        with closing(sqlite3.connect(_query_only_uri(store), uri=True, timeout=2)) as db:
+            db.execute("PRAGMA query_only=ON")
+            row = db.execute("SELECT incarnation,scope_id FROM store_meta WHERE singleton=1").fetchone()
+    except sqlite3.Error:
+        return None
+    return tuple(row) if row is not None else None
+
+
 def route_install_id(project):
     """The install id the project's active state-format route record names, or None.
 
     The record passes the route classifier's field check
     (``types.route_record_fields_valid``) and names this project, the current
-    state format, the install's own state root and store, and their nodes.
+    state format, the install's own state root and store, and their nodes; the
+    selection marker agrees with it and the store's incarnation and scope are
+    the record's (the route classifier's own checks, so a route it would refuse
+    names no install here).
     """
     from memvane.kernel.memvane_paths import STATE_FORMAT, install_root
-    record = _local_json(project_dir.folder(project) / "route.json", private=False, limit=LOCAL_ROUTE_MAX_BYTES)
+    record, data = _local_record(project_dir.folder(project) / "route.json", private=False,
+                                 limit=LOCAL_ROUTE_MAX_BYTES)
     if (not route_record_fields_valid(record) or record["schema"] != LOCAL_ROUTE_SCHEMA
             or record["projectRoot"] != str(project) or record["stateFormat"] != STATE_FORMAT):
         return None
@@ -983,7 +1027,9 @@ def route_install_id(project):
     store = state / "store.sqlite"
     if (record["stateRoot"] != str(state) or record["storePath"] != str(store)
             or not _route_node(state, record["stateNode"], directory=True)
-            or not _route_node(store, record["storeNode"], directory=False)):
+            or not _route_node(store, record["storeNode"], directory=False)
+            or not _selection_agrees(project, record, data)
+            or _store_scope(store) != (record["storeIncarnation"], record["scopeId"])):
         return None
     return record["installId"]
 

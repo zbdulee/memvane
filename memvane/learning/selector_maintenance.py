@@ -60,13 +60,32 @@ def _selector_state(project):
     return selector_heal.namespace(project)
 
 
-def _missing_warm_receipt(project):
-    """Only a prepared selector needs a same-version warm retry."""
+def _missing_warm_receipt(project, decision=None):
+    """Only a prepared selector the selected install owns needs a same-version warm retry."""
     try:
         state = _selector_state(project)
+        if state is not None and decision is not None and _uncarried_predecessor(decision, state):
+            return False
     except (OSError, ValueError, TypeError, KeyError):
         return False
     return _missing_warm_at(state)
+
+
+def _uncarried_predecessor(decision, root):
+    """``root`` is an earlier install's default namespace this install can never carry.
+
+    ``renew`` settles that case as ``carryover_unsupported`` and ``_run`` does
+    not warm it, so its missing receipt is not this install's obligation.
+    """
+    from memvane.learning import default_enrollment
+    state = Path(decision['journalPath']).parent
+    project = Path(decision['projectRoot']).resolve(strict=True)
+    if Path(root) == default_enrollment.default_namespace(project, decision['installId']):
+        return False
+    if default_enrollment.predecessor_namespace(project, decision['installId'], state) != Path(root):
+        return False
+    return (not os.path.lexists(state / default_enrollment.NAME)
+            and not default_enrollment.carry_supported(project, root, state))
 
 
 def _missing_warm_at(state):
@@ -150,7 +169,7 @@ def _request_owned(decision, owner, *, force, origin='session', reoffer=True):
             _request_event(decision, 'skipped', 'learning_runtime_pending', origin=origin)
             return dict(_SKIPPED)
     retry = running == highest and (enrollment.get('status') == 'pending_runtime'
-                                    or _missing_warm_receipt(decision['projectRoot'])
+                                    or _missing_warm_receipt(decision['projectRoot'], decision)
                                     or _teacher_enable_needed(decision))
     path = state / REQUEST_FILE
     now = time.time_ns()
@@ -329,7 +348,7 @@ def _pending_request(row, decision):
     if not all(type(value) is int and value >= 0 for value in (requested, failures, retry_after)):
         return None
     return (retry_after > 0 or failures > 0 or row.get(CARRYOVER_PENDING) is True
-            or _missing_warm_receipt(decision['projectRoot'])
+            or _missing_warm_receipt(decision['projectRoot'], decision)
             or _unpublished_version(decision) or _missing_default_warm(decision)
             or _teacher_enable_needed(decision))
 

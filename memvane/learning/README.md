@@ -262,7 +262,11 @@ namespace가 후보가 아니거나 파일이 이 기계의 다른 안전한 nam
 `route.json`이 v4 필드를 정확히 갖고(`route_record_fields_valid`: `active`,
 `installId`·`scopeId`·`storeIncarnation` 형식, 1 이상의 정수 state format —
 route 분류기와 같은 규칙) 같은 `projectRoot`·현재 state format과 그 설치의
-`stateRoot`·`storePath`를 적고 링크 1개의 소유자 파일일 때만 쓴다. intent는 중복 키
+`stateRoot`·`storePath`를 적고 링크 1개의 소유자 파일일 때만 쓴다. route 분류기와
+같이 프로젝트 위 디렉터리에 선택 marker(`selection.json`)가 없어야 하고, 프로젝트의
+marker가 있으면 그 schema·`projectRoot`·`installId`와 route 바이트의 SHA-256이 맞아야
+하며, store의 `store_meta`(incarnation·scope)가 기록의 `storeIncarnation`·`scopeId`와
+같아야 한다. intent는 중복 키
 없는 JSON으로 한 번에 읽은 링크 1개의 파일이어야 하고 `learning_intent`와 정확히
 같아야 하며, namespace의 `default-learning-binding.json`은 그 설치의 intent(자기
 namespace)이거나 이전 설치가 자기 namespace에 남긴 intent(이어받은 namespace)와
@@ -271,8 +275,8 @@ namespace)이거나 이전 설치가 자기 namespace에 남긴 intent(이어받
 `learning-profile-install.json`의 `activated` 기록이 맞고 setup 저널이 있으면 그것도
 `activated`인 첫 후보가 정한다. 그 서명 블록은 파일의 학습 블록이 무효하거나 파일
 root가 이 기계의 다른 안전한 namespace일 때 쓰지 않는다(`overlay_applies`). 안전한
-namespace는 `safe_learning_root` 기준(절대 경로, 링크 없음, 이 사용자의 0700
-디렉터리, 프로젝트·컬렉션 밖)이고 학습 worker의 `_safe_root`도 같은 판정을 쓴다. 다른
+namespace는 `safe_learning_root` 기준(절대 경로, 경로의 어느 부분도 링크가 아님, 이
+사용자가 소유하고 group·other 권한 비트가 없는 디렉터리, 프로젝트·컬렉션 밖)이고 학습 worker의 `_safe_root`도 같은 판정을 쓴다. 다른
 기계의 root, 권한이 열린 디렉터리, 일반 파일, 끊긴 링크는 root가 아니므로 이 기계의
 namespace가 적용된다. 병합하면 서명 블록 값을 쓰고 파일의 `false`는 opt-out으로
 우선한다. profile 결속·renewal 권한 검사(`learning_profile._check_scope`·
@@ -284,6 +288,14 @@ renewal·teacher-enable·carry-forward 트랜잭션은 namespace를 overlay가 �
 선택 설치의 intent와 binding(`carried_namespace`)으로 찾는다. 두 profile 파일
 (`learning-profile-install.json`·`learning-profile.json`) 사이에서 멈춰 overlay가
 비어도 다음 selector 유지보수가 같은 namespace를 찾아 이어 쓰거나 되돌린다.
+renewal intent가 기록한 설정 파일 SHA와 지금 파일이 다르거나 intent가 되돌리는
+중(`rolling_back`)이면 새 쌍을 게시하지 않고, 소유자·scope와 대상별 old/new CAS만
+확인해 이전 쌍을 되돌린 뒤 intent를 지운다. 설정 파일은 쓰지 않는다. 그 뒤 새
+renewal은 지금 파일로 다시 계획한다.
+
+명시 namespace의 setup은 실제 설정이 이미 다른 namespace(기본 등록의 overlay 등)를
+가리키면 `prepare`에서 첫 쓰기 전에 `profile_namespace_changed`로 거절한다
+(`learning_profile.require_namespace`). `activate`의 proposal도 같은 규칙을 쓴다.
 
 파일에 이미 있는 기계별 값은 계속 읽는다. 지우는 것은 명시 요청
 (`setup strip-learning-settings`, `learning-shared strip-learning-settings`)뿐이고 두
@@ -294,13 +306,19 @@ namespace는 설치 id로 키가 정해지므로 파일 root가 그것을 다음
 키(`removes`)와 `settingsSha256`을 함께 돌려준다. 적용 순서는 다음과 같다.
 
 1. host 목록을 lock 밖에서 실행해 판정하고, host 기록·번들 표식의 digest
-   (`host_inventory.bundle_fingerprint`)를 목록 전후로 잰다.
+   (`host_inventory.bundle_fingerprint`)를 목록 전후로 잰다. digest는 설치 기록,
+   Claude `directory` 마켓플레이스의 `marketplace.json`, cache 사본의 settings types와
+   목록이 고른 각 번들 루트(마켓플레이스 폴더처럼 cache 밖에 있는 실행 루트 포함)와 그
+   settings types를 담는다.
 2. 설치된 plugin 사본에서만 계속한다. route 결정을 기록한다.
 3. `settings_lock`과 route 설치의 reader lifetime 공유 lease를 잡는다.
-   `restore-origin`은 같은 lease를 배타로 잡고 route를 바꾸므로 그 사이 route가
-   바뀌지 않는다.
+   같은 lease를 배타로 잡는 쓰기는 현재 major의 같은 설치에 대한 `restore-origin`뿐이라
+   그것만 이 구간에서 배제된다. activation은 같은 lease를 공유로 잡으므로 함께 돌 수
+   있고, route 후보가 없으면 lease를 잡지 않는다. 이 경우들은 4의 route 결정 대조가
+   거절한다.
 4. lock 안에서 파일을 다시 읽어 SHA를 대조하고, 그 바이트로 계획을 다시 세워 고른
-   namespace와 profile 행, route 결정, host digest가 1과 같은지 짧게 확인한다.
+   namespace와 profile 행, route 결정, host digest(1에서 고른 번들 루트로 다시 잰
+   값)가 1과 같은지 짧게 확인한다.
 5. 교체 직전 SHA를 다시 확인해 한 번의 원자적 교체로 `false` 외의 학습 값을 지운다.
 6. 교체 뒤 디렉터리 sync, 재확인 읽기, 설정 reader의 `localLearningRoot`와 profile
    결속을 확인한다.
@@ -342,7 +360,16 @@ namespace를 이어받고, 출시 writer가 파일에 쓴 root로 그 namespace�
 설치끼리는 이어받지 않는다. 파일 root가 남아 있으면 새 설치는 그 namespace를
 보존하고(`preserved`), renewal은 매번 `carryover_unsupported`를 돌려준다. selector
 유지보수는 이를 종료 결과로 보고 heal·warm 없이 실행 중 버전을 게시하며 같은
-이어받기를 다시 요청하지 않는다.
+이어받기를 다시 요청하지 않는다. 그 namespace의 warm receipt가 없어도 새 설치의 warm
+의무가 아니므로 SessionStart·sync·wake 요청이 다시 띄우지 않는다
+(`selector_maintenance._uncarried_predecessor`).
+
+검증 범위: 출시 state format 1 번들(1.x)이 만든 설치·기본 등록에서 state format 2
+설치로 넘어오는 종단 경로는 출시 writer로 재현하지 않는다. 시험은 출시
+`v1.1.12`·`v1.1.12+rev.3`(state format 2) 기본 등록과 `v1.1.0`·`v1.1.12` 명시
+setup을 실제 writer로 만들고, carry-forward·renewal·teacher-enable과 중단 복구는 이전
+설치의 format 1 증명(`_earlier_install_selected`·`carry_supported`)만 대역으로 두고
+확인한다.
 
 ## 기본 teacher
 

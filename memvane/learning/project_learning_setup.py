@@ -443,6 +443,8 @@ def prepare(project,root,*,expires_at_unix_ms,not_before_unix_ms,cohort_id='gene
     settings_path=_path(_project_settings(project))
     raw=learning_profile._settings(project)
     project_scope._settings_scope(project)
+    # The proposal activation writes refuses another effective namespace; refuse it here, before any write.
+    learning_profile.require_namespace(project,root)
     inventory=_inventory(root)
     if any(name in inventory for name in CONFIG_NAMES):raise ValueError('setup_existing_learning_config')
     journal=root/NAME

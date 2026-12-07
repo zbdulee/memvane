@@ -478,29 +478,25 @@ def _reads_local_learning(root):
     return match is not None and int(match.group(1)) >= 1
 
 
-def _older_hosts(project):
-    """``host:root`` of every installed MemVane bundle a host runs in ``project`` that reads only the file.
-
-    The bundles come from the hosts' listings run now (``host_inventory.installed_bundles``),
-    never from a recorded listing; a host whose installation cannot be read refuses.
-    """
-    from memvane.learning.context_learning import host_inventory
-    try:
-        bundles = host_inventory.installed_bundles(project)
-    except ValueError as exc:
-        raise ValueError('strip_host_inventory_unavailable') from exc
+def _older_hosts(project, bundles):
+    """``host:root`` of every bundle in ``bundles`` (``host_inventory.installed_bundles``) that reads only the file."""
     return [host + ':' + str(root) for host, root in bundles if not _reads_local_learning(root)]
 
 
 def _host_state(project):
-    """The hosts' bundle digest, listed outside any lock; refused when an installed bundle reads only the file."""
+    """``(roots, digest)`` of the bundles the hosts run, listed now outside any lock; refused when one reads only the file."""
     from memvane.learning.context_learning import host_inventory
     before = host_inventory.bundle_fingerprint(project)
-    if _older_hosts(project):
+    try:
+        bundles = host_inventory.installed_bundles(project)
+    except ValueError as exc:
+        raise ValueError('strip_host_inventory_unavailable') from exc
+    if _older_hosts(project, bundles):
         raise ValueError('strip_older_host_installed')
     if host_inventory.bundle_fingerprint(project) != before:
         raise ValueError('strip_hosts_changed')
-    return before
+    roots = tuple(root for _, root in bundles)
+    return roots, host_inventory.bundle_fingerprint(project, roots)
 
 
 def _strip_plan(project, raw):
@@ -623,7 +619,7 @@ def _strip(project, expected_sha256):
             raise ValueError('strip_profile_changing')
         if _selected_route(project) != (route, install_id):
             raise ValueError('strip_route_changed')
-        if host_inventory.bundle_fingerprint(project) != hosts:
+        if host_inventory.bundle_fingerprint(project, hosts[0]) != hosts[1]:
             raise ValueError('strip_hosts_changed')
         out = (json.dumps(stripped, ensure_ascii=False, indent=2) + '\n').encode()
         _replace_settings(path, out, expected_sha256)

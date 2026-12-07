@@ -220,15 +220,30 @@ class DefaultRenewal(RenewalFixture):
         self.assertTrue((self.root/'project-learning-renewal.json').is_file())
 
     def test_user_settings_edit_during_interruption_is_preserved(self):
+        """A settings edit after a stopped renewal: the old pair comes back and the file keeps the edit."""
+        from memvane.learning import default_renewal as renewal
+        original=self.snapshot_targets()
         self.interrupted(2)
         value=json.loads(self.settings.read_text());value['contextLearning']['capture']=False
         self.write(self.settings,value)
         settings=(self.settings.read_bytes(),self.settings.stat().st_ino)
-        before=self.snapshot_targets()
-        with self.assertRaisesRegex(ValueError,'inputs_changed'):self.renew()
-        self.assertEqual(before,self.snapshot_targets())
+        restored=[]
+        real=renewal._restore
+        def counting(*args):
+            real(*args)
+            restored.append(self.snapshot_targets())
+        with mock.patch.object(renewal,'_restore',side_effect=counting):
+            outcome=self.renew_outcome()
+        self.assertEqual(restored,[original])
         self.assertEqual(settings,(self.settings.read_bytes(),self.settings.stat().st_ino))
-        self.assertTrue((self.root/'project-learning-renewal.json').is_file())
+        # The fresh plan then reads the edit: learning is off, so nothing new is approved.
+        self.assertEqual(outcome,'setup_learning_disabled')
+        self.assertEqual(original,self.snapshot_targets())
+        self.assertFalse((self.root/'project-learning-renewal.json').exists())
+
+    def renew_outcome(self):
+        try:return self.renew()
+        except ValueError as exc:return str(exc)
 
     def test_newer_target_recovers_interrupted_update(self):
         self.interrupted(2)

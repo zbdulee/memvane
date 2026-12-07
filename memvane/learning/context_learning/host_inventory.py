@@ -584,12 +584,40 @@ def _host_records(host, account, project):
         return True
 
 
-def bundle_fingerprint(project):
+def _directory_marketplaces(account):
+    """The base directories of Claude's ``directory``-source marketplaces (none when the record is unreadable)."""
+    try:
+        known = json.loads((account / '.claude/plugins/known_marketplaces.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return []
+    rows = known.values() if isinstance(known, dict) else ()
+    return sorted({row['source']['path'] for row in rows
+                   if isinstance(row, dict) and isinstance(row.get('source'), dict)
+                   and row['source'].get('source') == 'directory' and isinstance(row['source'].get('path'), str)})
+
+
+def _cache_markers(account):
+    """Each cached MemVane bundle's settings types (or the plugin entry itself when it is no directory)."""
+    for cache in (account / '.claude/plugins/cache', account / '.codex/plugins/cache'):
+        if not cache.is_dir():
+            continue
+        for market in sorted(cache.iterdir()):
+            plugin = market / 'memvane'
+            if plugin.is_dir() and not plugin.is_symlink():
+                yield from (version / 'memvane/settings/types.py' for version in sorted(plugin.iterdir()))
+            else:
+                yield plugin
+
+
+def bundle_fingerprint(project, roots=()):
     """A digest of the installation records and bundle markers ``installed_bundles`` depends on, read without a CLI.
 
     The strip lists the hosts before it takes the settings lock and compares
     this digest under the lock: a host installed, removed or updated in
-    between changes a record, a cache entry or a bundle's settings types.
+    between changes a record, a directory marketplace's manifest, a cache
+    entry or a bundle's settings types. ``roots`` are the bundle roots the
+    listing resolved (a directory marketplace's folder lies outside the
+    caches); each one's settings types is in the digest too.
     """
     account, project = Path.home().resolve(), Path(project).resolve(strict=True)
     digest = hashlib.sha256()
@@ -610,18 +638,16 @@ def bundle_fingerprint(project):
                  project / '.claude/settings.json', project / '.claude/settings.local.json',
                  project / '.codex/config.toml'):
         add(path)
-    for cache in (account / '.claude/plugins/cache', account / '.codex/plugins/cache'):
-        if cache.is_dir():
-            for market in sorted(cache.iterdir()):
-                plugin = market / 'memvane'
-                if plugin.is_dir() and not plugin.is_symlink():
-                    for version in sorted(plugin.iterdir()):
-                        add(version / 'memvane/settings/types.py')
-                else:
-                    add(plugin)
+    for path in _cache_markers(account):
+        add(path)
+    for base in _directory_marketplaces(account):
+        add(Path(base) / '.claude-plugin/marketplace.json')
     hermes = os.environ.get('HERMES_HOME') or str(account / '.hermes')
     add(Path(hermes) / 'plugins/memvane')
     add(Path(hermes) / 'plugins/memvane/memvane/settings/types.py')
+    for root in sorted({str(root) for root in roots}):
+        add(Path(root))
+        add(Path(root) / 'memvane/settings/types.py')
     return digest.hexdigest()
 
 def installed_bundles(project):

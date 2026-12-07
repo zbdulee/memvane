@@ -310,6 +310,10 @@ LOCAL_PROFILE_INSTALL_NAME = "learning-profile-install.json"
 LOCAL_SETUP_JOURNAL_NAME = "project-learning-setup.json"
 LOCAL_ROUTE_SCHEMA = "memvane-route-v4"
 LOCAL_ROUTE_MAX_BYTES = 8192
+# The selection marker activation writes beside the route (``route.types.QMD_SELECTION_MARKER``/
+# ``SELECTION_SCHEMA_V1``).
+LOCAL_SELECTION_MARKER = "selection.json"
+LOCAL_SELECTION_SCHEMA = "memvane-selection-v1"
 _INSTALL_ID = re.compile(r"[0-9a-f]{32}\Z")
 # The active route record's fields (``route.types.FIELDS_V4`` is this set).
 ROUTE_V4_FIELDS = frozenset({"schema", "status", "projectRoot", "settingsSha256",

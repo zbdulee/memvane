@@ -148,11 +148,24 @@ def closed_learning(raw):
             cfg[key]={name:value for name,value in cfg[key].items() if type(value) is fields.get(name)}
     return cfg,dropped
 
+def require_namespace(project,root):
+    """Refuses (``profile_namespace_changed``) when this machine's effective settings name a namespace other than ``root``.
+
+    The profile proposal applies the same rule to the same settings; setup runs
+    it before its first write.
+    """
+    cfg=closed_learning(effective_settings(project))[0]
+    if isinstance(cfg.get('sharedLearning'),dict):
+        _namespace_rule(cfg,cfg['sharedLearning'],root,project)
+
+def _namespace_rule(cfg,shared,root,project):
+    drop_foreign_root(cfg,project)
+    if shared.get('root') not in (None,str(root)):raise ValueError('profile_namespace_changed')
+
 def _preferences(raw,root,choice,project=None):
     cfg=deepcopy(raw);learning=cfg.setdefault('contextLearning',{});shared=cfg.setdefault('sharedLearning',{})
     if not isinstance(learning,dict) or not isinstance(shared,dict):raise ValueError('profile_settings_invalid')
-    drop_foreign_root(cfg,project)
-    if shared.get('root') not in (None,str(root)):raise ValueError('profile_namespace_changed')
+    _namespace_rule(cfg,shared,root,project)
     learning.setdefault('capture',False)
     learning.setdefault('autoCycle',choice!='off')
     learning.pop('liveSelection',None)
