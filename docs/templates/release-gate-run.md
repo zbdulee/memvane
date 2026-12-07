@@ -27,14 +27,12 @@ Files kept next to this record:
 - Smoke machine: `<machine and account>` (macOS `<version>`, claude `<version>`, codex `<version>`)
 - Account preparation: `<result per item>` / device mismatch made by: `<disk image or reboot>`
 
-### Before the tag
+### Before the merge
 
 | ID | Result | Evidence | Note |
 |---|---|---|---|
-| P1 static | NOT RUN | `<CI run URL>` | tier table compared on `<YYYY-MM-DD>` |
+| P1 static | NOT RUN | `<guard run ids>` | tier table compared on `<YYYY-MM-DD>` |
 | P2 focused | NOT RUN | `<guard run ids>` | Python 3.13 and 3.9 |
-| P3 CI | NOT RUN | `<run URL>` | release commit; macOS job: `<result>` |
-| P4 full suite | NOT RUN | `<run URL or five guard run ids>` | CI parts, or remote host for conditions CI does not cover |
 | P5 real model | NOT RUN | `<guard run id>` | |
 | P6 independent review | NOT RUN | `<review document>` | |
 
@@ -42,6 +40,8 @@ Files kept next to this record:
 
 | ID | Where | Result | Evidence | Value |
 |---|---|---|---|---|
+| P3 CI | CI | NOT RUN | `<run URL>` | release commit; macOS job: `<result>` |
+| P4 full suite | CI | NOT RUN | `<run URL or five guard run ids>` | CI parts, or remote host for conditions CI does not cover |
 | Q1 RS-AGED | smoke account | NOT RUN | `aged.json` | |
 | RS-UPDATE | smoke account | NOT RUN | `ps-*.txt` | |
 | RS-ID | smoke account | NOT RUN | `identity.json` | |

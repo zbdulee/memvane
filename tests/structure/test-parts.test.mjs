@@ -151,6 +151,9 @@ test('npm test and CI run the same parts', () => {
   assert.match(scripts['test:scale'], /MEMVANE_MODULE_CONCURRENCY=1/);
   assert.match(scripts['test:scale'], /--test-concurrency=1/);
   assert.match(scripts['test:scale'], /tests\/e2e\/sync-profile-scale\.test\.mjs/);
+  assert.equal(scripts['test:focused:long'],
+    scripts['test:focused'].replace(' --kind test -- ', ' --kind test --max-seconds 1800 -- '));
+  assert.notEqual(scripts['test:focused:long'], scripts['test:focused']);
 });
 
 test('part 1..4 pass requested concurrency while part 5 stays serial for files and modules', () => {

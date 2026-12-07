@@ -1,10 +1,11 @@
 # Release Checklist
 
-A release has two layers. The checks before the tag are mandatory and block
-the release; P2 and P6 also block the merge, while P3 and P4 (CI) run after the
-merge and block only the tag. The checks after the release run in the background on the installed
-version: they do not block the merge or the release, and a failure is fixed by
-the next patch. There is no announcement step.
+A release has two layers. The checks before the merge (P1, P2, P5, P6) are
+mandatory and block the merge and the release. Everything after the release
+runs in the background: CI on the release commit (P3, P4) and the checks on
+the installed version. They do not block the merge, the tag, the GitHub
+Release or the update, and a failure is fixed by the next patch. There is no
+announcement step.
 
 Statuses are `PASS`, `FAIL`, `BLOCKED` and `NOT RUN`. A missing or partial
 result is never recorded as `PASS`. Every result is tied to the release commit
@@ -13,14 +14,12 @@ rows, process lists and hashes only: never from model output, prompt text or
 card bodies. Record a run with the
 [gate run template](templates/release-gate-run.md).
 
-## Before the tag
+## Before the merge
 
 | ID | Check | Evidence |
 |---|---|---|
-| P1 static | Every host manifest, the marketplace entries and `teacher_model_tiers.RELEASE` carry the version of `package.json` (a test asserts it). The old-bundle compatibility tags are the three previous releases. Document links resolve. When a provider file changed, the known worker/provider SHA pair table holds the previous release. Every external address the product downloads from is pinned and listed (structure tests). The teacher tier table was compared with each host's model documentation (a person records the date). | PR CI |
+| P1 static | Every host manifest, the marketplace entries and `teacher_model_tiers.RELEASE` carry the version of `package.json` (a test asserts it). The old-bundle compatibility tags are the three previous releases. Document links resolve. When a provider file changed, the known worker/provider SHA pair table holds the previous release. Every external address the product downloads from is pinned and listed (structure tests). The teacher tier table was compared with each host's model documentation (a person records the date). | guard run ids of the manifest and structure tests |
 | P2 focused | The changed domains and what they affect, on Python 3.13 and on `/usr/bin/python3` (3.9). | guard run ids |
-| P3 CI | Every job green on the release commit, including the macOS arm64 job on the system Python 3.9. | run URL |
-| P4 full suite | The CI parts of P3. A remote-host `npm test` in its own unedited worktree only for conditions CI does not cover. | run URL or five guard run ids |
 | P5 real model | The resident embedding smoke below. When the learning cycle path changed, also the real-model learning check. A guard refusal or stop is not a pass. | guard run id |
 | P6 independent review | A review of the final patch with no blocking finding. | review document |
 
@@ -35,17 +34,24 @@ runtime state and sends a synthetic document and query through the resident's
 worker startup path. Record `ready`, a guard refusal, or a guard stop
 separately.
 
-If the final commit changes after P4 or P5, run them again on the new commit.
+If the final commit changes after P2 or P5, run them again on the new commit.
 
 ## Publishing
 
-Merge, publish a GitHub Release with compatibility notes, user-visible
-changes, upgrade notes and known limitations, then update the plugin on the
-working machine and on the smoke account. The update unit is the whole
-account: the Codex plugin is not per project, and the per-user resident runs
-the highest installed version.
+Merge, tag the release commit, publish a GitHub Release with compatibility
+notes, user-visible changes, upgrade notes and known limitations, then update
+the plugin on the working machine and on the smoke account. None of these
+steps waits for CI. The update unit is the whole account: the Codex plugin is
+not per project, and the per-user resident runs the highest installed version.
 
 ## After the release
+
+CI runs on the release commit after the merge:
+
+| ID | Check | Evidence |
+|---|---|---|
+| P3 CI | Every job green on the release commit, including the macOS arm64 job on the system Python 3.9. | run URL |
+| P4 full suite | The CI parts of P3. A remote-host `npm test` in its own unedited worktree only for conditions CI does not cover. | run URL or five guard run ids |
 
 The smoke runs on a separate machine's test account, never on the working
 machine. `scripts/release_smoke.py` runs on the operator's machine, reaches
