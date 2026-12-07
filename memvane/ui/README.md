@@ -2,7 +2,7 @@
 
 로컬 웹 대시보드의 백엔드다. `127.0.0.1`에만 바인딩하는 사용자 단위 싱글톤 HTTP/SSE 서버, 읽기 전용 조회 DTO와 사용자 설정·모델 선택 엔드포인트, `entry/run.py ui` 명령을 담는다. 설계는 [로컬 웹 대시보드 설계](../../docs/design-local-web-ui.md)를 따른다. 계층 번호는 12이며 다른 도메인의 `api.py`·`types.py`와 `memvane/kernel/`만 import한다. `memvane/host/`와 `hermes_adapter/`는 이 도메인을 import하지 않는다.
 
-구현 파일은 `api.py`, `types.py`(값·상수, I/O 없음), `platform_io.py`(상태 경로·0600 파일·잠금·프로세스·브라우저 오픈), `preferences.py`, `comments.py`(피드백 코멘트 저장·조회·변경), `settings_handlers.py`(사용자 공통 위키·정답지 모델 및 검색 게이트 설정 HTTP 핸들러), `auth.py`, `sse.py`, `lifecycle.py`, `local_client.py`, `read_adapters.py`, `wiki_adapters.py`, `wiki_list_cards.py`(위키 목록의 카드 행과 generated 요약), `wiki_card_digest.py`(위키 목록 카드 digest의 서버 메모리 캐시), `wiki_generated_summary.py`, `recall_adapters.py`, `runtime_adapters.py`, `wake_details.py`, `action_runner.py`, `project_settings.py`, `wiki_actions.py`, `action_handlers.py`, `server.py`, `cli.py`다.
+구현 파일은 `api.py`, `types.py`(값·상수, I/O 없음), `background.py`(Overview가 요청하는 백그라운드 재스캔·view 확인), `view_probe.py`(연결 worktree view 준비 여부), `platform_io.py`(상태 경로·0600 파일·잠금·프로세스·브라우저 오픈), `preferences.py`, `comments.py`(피드백 코멘트 저장·조회·변경), `settings_handlers.py`(사용자 공통 위키·정답지 모델 및 검색 게이트 설정 HTTP 핸들러), `auth.py`, `sse.py`, `lifecycle.py`, `local_client.py`, `read_adapters.py`, `wiki_adapters.py`, `wiki_list_cards.py`(위키 목록의 카드 행과 generated 요약), `wiki_card_digest.py`(위키 목록 카드 digest의 서버 메모리 캐시), `wiki_generated_summary.py`, `recall_adapters.py`, `runtime_adapters.py`, `wake_details.py`, `action_runner.py`, `project_settings.py`, `wiki_actions.py`, `action_handlers.py`, `server.py`, `cli.py`다.
 
 ## 상태 파일
 
@@ -57,7 +57,7 @@ SSH·headless 환경에서는 브라우저 재기동 요청에 `ui_upgrade_manua
 | `GET /api/health` | 없음 | `{"status": "ok"}`만 |
 | `POST /api/auth/exchange` | code | 세션 쿠키 발급 |
 | `GET /api/session` | 세션 | 번들 버전, SSE 수, 설치 캐시 여부, 읽기 전용(`readOnlyReason`), preferences |
-| `GET /api/overview`, `POST /api/overview/reconcile` | 세션 | 레지스트리 스냅샷(`reconcile=False`/`True`), 설치별 24시간 요약, 경고 배너, 카드 수 |
+| `GET /api/overview`, `POST /api/overview/reconcile` | 세션 | 레지스트리 스냅샷(`reconcile=False`/`True`), 설치별 24시간 요약, 경고 배너, 카드 수. 경고 배너는 아래 「Overview 경고」를 따른다 |
 | `GET /api/installs/<id>/summary` | 세션 | SLO 줄, summary 줄, 위키 원장 대기 수 |
 | `GET /api/installs/<id>/recalls` | 세션 | `recall`·`recall.edit` 타임라인(`hours`·`limit`·`outcome`·`host`·`target`). 프롬프트 검색 게이트 판정(`needMode`·`needDecision`·`needRule`)과 `search_not_needed` 사유를 함께 표시 |
 | `GET /api/installs/<id>/recalls/edit?request=…` | 세션 | 연결이 활성 상태임을 확인하고 그 설치에 기록된 편집 Recall의 사례 ID로 비공개 학습 DB에서 캡처된 텍스트를 읽는다. 학습 실행 잠금을 사용하지 않는다. |
@@ -77,7 +77,7 @@ SSH·headless 환경에서는 브라우저 재기동 요청에 `ui_upgrade_manua
 | `POST /api/wiki-extractor-settings/effort` | 세션 | CLI별 생성·검수·중복 검토 effort 설정 |
 | `GET /api/wiki-extractor-settings` | 세션 | 사용자 공통 위키 CLI·공통 모델·단계별 모델(phaseModels)·effort 조회 |
 | `GET /api/search-need-settings`, `POST /api/search-need-settings/mode` | 세션 | **설정** 탭의 **프롬프트 검색 게이트** 카드에서 전역 모드(`on`·`shadow`·`off`) 및 `MEMVANE_SEARCH_NEED` env override 상태를 조회하거나 변경 |
-| `GET /api/events/stream` | 세션 | SSE(`heartbeat`·`session_started`·`events_updated`·`runtime_updated`·`bundle_update_available`·`comments_updated`·`server_draining`) |
+| `GET /api/events/stream` | 세션 | SSE(`heartbeat`·`session_started`·`events_updated`·`runtime_updated`·`overview_updated`·`bundle_update_available`·`comments_updated`·`server_draining`). `overview_updated`는 백그라운드 재스캔이 끝나거나 view 확인 결과가 바뀌었을 때 낸다 |
 | `PUT /api/preferences`, `POST /api/upgrade`, `POST /api/shutdown` | 세션 | preferences 변경, 상위 번들로 재기동, 서버 종료 |
 | `GET /api/comments`, `POST /api/comments`, `POST /api/comments/update`, `POST /api/comments/delete` | 세션 | UI 피드백 코멘트 목록·생성·상태/본문 수정·삭제(`feedbackCommentsEnabled: true`일 때만 쓰기 허용, 기본 꺼짐 시 `403 ui_comments_disabled`) |
 | `POST /api/targets/<targetId>/actions/sync` | 세션 | 수동 `laya-sync` wake 큐잉 (`entry/run.py ui action-sync`) |
@@ -101,9 +101,17 @@ SSH·headless 환경에서는 브라우저 재기동 요청에 `ui_upgrade_manua
 
 `read_adapters.py`는 쓰기·잠금·프로세스 기동을 하지 않는다. `targetId`는 main checkout이 `<installId>`, 연결 worktree가 `<installId>:<target_root SHA-256 앞 12 hex>`다. 요청마다 레지스트리 행으로 후보 경로를 찾고 `journal.api.select_route`로 route 상태·`installId`·`scopeId`를 다시 증명한 뒤에만 그 설치의 파일을 읽는다. Overview는 git 프로세스를 실행하지 않는다. main checkout은 연결 worktree 탐색 없이 증명하고, worktree 행은 레지스트리 행으로 나열하며, 브랜치명은 체크아웃 루트에서 위로 올라가며 처음 만난 `.git`의 `<gitdir>/HEAD`를 `O_NOFOLLOW`로 4 KiB까지 읽어 `<name>`·`detached@<short7>`·`non-git`·`unknown`으로 표시한다. 탐색은 git의 기본 탐색처럼 파일 시스템 경계에서 멈추고, HOME 아래 루트는 HOME 위로 올라가지 않는다(코어 `checkout_view._dotgit`은 `/`까지 올라가지만 경계 너머에서는 `git rev-parse`가 실패해 브랜치를 얻지 못한다). 저장소 하위 폴더 프로젝트는 그 저장소의 브랜치를 보인다. `non-git`은 그 범위에 `.git`이 없다는 뜻이다. 브랜치와 카드 수는 루트 디렉터리가 있는 `active` 행만 읽고, 그 밖의 행은 `unknown`이며 프런트가 상태 라벨로 바꿔 보인다.
 
-체크아웃 노드(main·worktree)의 `viewState`는 레지스트리 status·reason과 route 증명으로 정한다. `ready`(active, 증명됨), `proof_failed`(루트는 있으나 route 재증명 실패), `unreadable`(active인데 루트를 관측할 수 없음, 예: 권한 거부), `path_missing`(`missing_pending`, `detached/missing`, 루트가 사라진 active 행), `released`(`detached/released`·`detached/withdrawn`), `moved`(`detached/root_moved`), `conflict`, `unknown`(그 밖의 status·reason 조합)이다. `stateReason`은 `proof_failed`의 이유 코드, `unreadable`의 errno 이름, `unknown`의 `<status>/<reason>`을 담는다. main은 Overview가 실시간으로 증명하고, 증명을 건너뛴 행(`max_installs` 초과)은 레지스트리의 `proof`(`unproved:<code>`)를 쓴다. `view_preparing`은 프런트 계약에 있으나 레지스트리만 읽는 Overview는 내지 않는다. 프런트는 `path_missing`·`released`·`moved`·`conflict` 행을 기본으로 숨기고 "해제·없는 체크아웃 n개 보기" 토글(사이드바·Overview 공용, 브라우저 localStorage에 저장)로 펼친다. 선택된 행과, 보이는 worktree가 남은 숨김 main(그룹 머리)은 늘 보인다. `ready`·`view_preparing`이 아닌 행은 서버 target 증명에 실패하므로 선택과 Wiki·Recall 바로 가기를 막고 툴팁에 상태를 적는다. 이벤트 행은 `diagnostics.api`의 가시성 규칙(`diagnostic.part`·저장된 `prompt.text` 제외)을 거친다.
+체크아웃 노드(main·worktree)의 `viewState`는 레지스트리 status·reason과 route 증명으로 정한다. `ready`(active, 증명됨), `proof_failed`(루트는 있으나 route 재증명 실패), `unreadable`(active인데 루트를 관측할 수 없음, 예: 권한 거부), `path_missing`(`missing_pending`, `detached/missing`, 루트가 사라진 active 행), `released`(`detached/released`·`detached/withdrawn`), `moved`(`detached/root_moved`), `conflict`, `unknown`(그 밖의 status·reason 조합)이다. `stateReason`은 `proof_failed`의 이유 코드, `unreadable`의 errno 이름, `unknown`의 `<status>/<reason>`을 담는다. main은 Overview가 실시간으로 증명하고, 증명을 건너뛴 행(`max_installs` 초과)은 레지스트리의 `proof`(`unproved:<code>`)를 쓴다. 연결 worktree의 `view_preparing`은 서버의 마지막 view 확인(「Overview 경고」)이 준비 중이라고 본 `ready` 행에만 붙는다. 프런트는 `path_missing`·`released`·`moved`·`conflict` 행을 기본으로 숨기고 "해제·없는 체크아웃 n개 보기" 토글(사이드바·Overview 공용, 브라우저 localStorage에 저장)로 펼친다. 선택된 행과, 보이는 worktree가 남은 숨김 main(그룹 머리)은 늘 보인다. `ready`·`view_preparing`이 아닌 행은 서버 target 증명에 실패하므로 선택과 Wiki·Recall 바로 가기를 막고 툴팁에 상태를 적는다. 이벤트 행은 `diagnostics.api`의 가시성 규칙(`diagnostic.part`·저장된 `prompt.text` 제외)을 거친다.
 
 숨긴 main을 펼치면 `missing_pending`에는 재확인 대기를, `detached/missing`에는 등록 해제 확정을 표시한다. 첫 소실 관측 시각이 있으면 24시간 뒤의 레지스트리 재확인 기준을 브라우저의 로컬 시각으로 표시한다. 자동 정리 상태와 예정·완료 시각은 설치 ID와 프로젝트 경로가 둘 다 일치하는 설치 API의 조회 결과에서 가져온다. 해당 상태가 없으면 색인 보존을 표시하고, 조회에 실패하면 자동 정리 상태 확인 불가를 표시한다. 같은 설치의 연결 worktree에는 main과 색인을 공유한다는 표시를 붙인다.
+
+## Overview 경고
+
+Overview 요청은 기다리지 않는다. 필요한 확인은 `background.py`가 백그라운드 스레드에서 한 번에 하나씩, 정해진 간격(`types.py`)보다 자주 하지 않으며, 끝나면 `overview_updated` SSE를 낸다.
+
+- **등록 정보**: 레지스트리가 `absent`·`busy`·`recovery_required`면 경고한다. 스냅샷이 `stale`이기만 하면 경고하지 않고 기본 예산(행 32개·백필 32개·2초)의 `registry.api.reconcile`을 60초에 한 번 이하로 돌린다. 그 재스캔이 `ok`가 아니거나 예외로 끝났거나, 성공한 재스캔이 20번 연달아 스냅샷을 갱신하지 못하면(`registry_scan_stalled`) 스냅샷이 `stale`인 동안 `registry_rescan_failed`를 띄운다. 수동 `상태 재스캔`은 요청 안에서 재스캔한다.
+- **준비 중인 연결 worktree**: 지난 24시간에 `view_preparing` recall이 있었던 설치의 `ready` 연결 worktree(최대 16개)를 30초에 한 번 이하로 확인한다. 확인은 recall이 검색 전에 하는 읽기와 같다. linked route를 증명하고, `journal.api.resolve_endpoint`(공유 reader lifetime, journal 복구 없음)로 main checkout의 reader를 얻고, `journal.api.pin_schema3(..., pin_view=False)`로 그 worktree view의 head만 확인한다. 등록 행이나 게시 head가 없으면 준비 중이다. sync wake·쓰기를 하지 않지만 체크아웃 캡처가 git을 실행하므로 요청 경로에서는 부르지 않는다. 준비 중인 worktree마다 경로를 적은 `view_preparing` 안내(`target` 범위)를 띄우고 그 노드의 `viewState`를 `view_preparing`으로 바꾼다. view가 게시되면 다음 확인에서 사라진다.
+- **자원 미룸**: `laya_vector_*_resource_deferred` 메모는 설치마다 `laya_vector_resource_deferred` 한 줄로 모아 "머신 부하가 높아 recall N회가 벡터 대신 키워드 검색만 사용했습니다."라고 적는다. 기본은 안내(`info`)이고 최근 1시간에 10회 이상이면 경고(`warn`)다. 그 밖의 `laya_vector_*` 코드는 코드별 경고로 남고 메시지는 24시간 횟수다.
 
 ## 명령
 

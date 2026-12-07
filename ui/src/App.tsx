@@ -259,6 +259,7 @@ function useDashboardSse(handlers: {
       if (event.type === 'heartbeat') h.onIdle(event.data.idleSecondsRemaining);
       else if (event.type === 'events_updated') { h.scheduleRefresh(); h.onEvents(); }
       else if (event.type === 'runtime_updated') { h.scheduleRefresh(); h.onRuntime(); }
+      else if (event.type === 'overview_updated') h.scheduleRefresh();
       else if (event.type === 'session_started') h.scheduleRefresh();
       else if (event.type === 'bundle_update_available') h.onBundleUpdate(event.data.installedVersion);
       else if (event.type === 'comments_updated') h.reloadComments();

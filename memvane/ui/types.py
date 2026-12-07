@@ -61,7 +61,7 @@ CONTROL_HEADER = 'X-MemVane-Control'
 UI_HEADER = 'X-MemVane-UI'
 TABS = ('overview', 'recall', 'wiki', 'runtime', 'settings')
 
-SSE_EVENTS = ('heartbeat', 'session_started', 'events_updated', 'runtime_updated',
+SSE_EVENTS = ('heartbeat', 'session_started', 'events_updated', 'runtime_updated', 'overview_updated',
               'bundle_update_available', 'comments_updated', 'server_draining')
 DRAIN_REASONS = ('bundle_upgraded', 'bundle_uninstalled', 'user_stop', 'idle')
 
@@ -101,11 +101,40 @@ MAX_COMMENT_HASH_CHARS = 512
 COMMENT_STATUSES = ('open', 'resolved')
 
 # Overview banner: event reasons and notes worth a warning, by exact code or prefix.
+# ``view_preparing`` is not counted from events: the banner names the linked
+# worktrees whose view is preparing now (``view_probe``).
 BANNER_CODES = ('needs_extractor', 'candidate_storage_full', 'selected_recall_settings_changed',
                 'reader_settings_resealing', 'worker_attestation_unavailable', 'attestation_invalid',
-                'view_preparing', 'laya_vector_selected_provider_start_failed', 'wiki_store_capacity_near',
+                'laya_vector_selected_provider_start_failed', 'wiki_store_capacity_near',
                 'prune_clock_ahead')
 BANNER_PREFIXES = ('laya_vector_',)
+# A ``laya_vector_*_resource_deferred`` note: the resource admission put the
+# query embedding off, so that recall used keyword search only. That is the
+# admission working as designed, so it is information; it becomes a warning
+# only when it repeats ``RESOURCE_DEFERRED_BURST`` times within the last
+# ``RESOURCE_DEFERRED_BURST_SECONDS``: ten recalls an hour means sustained
+# load is degrading the recalls of active work, not a passing spike.
+RESOURCE_DEFERRED_SUFFIX = '_resource_deferred'
+RESOURCE_DEFERRED_BURST = 10
+RESOURCE_DEFERRED_BURST_SECONDS = 60 * 60
+
+# Automatic registry rescan when the snapshot is stale: one bounded
+# ``registry.api.reconcile`` pass (its default row, backfill and time budget)
+# at a time, at most once per ``REGISTRY_RESCAN_MIN_SECONDS``. A pass pages
+# 32 state-base entries, so a 512-entry base completes in 16 passes; after
+# ``REGISTRY_RESCAN_STALL_PASSES`` successful passes that leave the snapshot
+# stale the rescan reports ``registry_scan_stalled``.
+REGISTRY_RESCAN_MIN_SECONDS = 60
+REGISTRY_RESCAN_STALL_PASSES = 20
+
+# Linked worktree view probe: installs with a ``view_preparing`` recall in the
+# last 24 h have their active linked worktrees checked through the journal's
+# reader (no wake, no write), at most ``VIEW_PROBE_LIMIT`` per pass, each
+# within ``VIEW_PROBE_SECONDS``, one pass at a time, at most once per
+# ``VIEW_PROBE_MIN_SECONDS``.
+VIEW_PROBE_LIMIT = 16
+VIEW_PROBE_SECONDS = 2.0
+VIEW_PROBE_MIN_SECONDS = 30
 
 
 def worktree_hash(target_root):

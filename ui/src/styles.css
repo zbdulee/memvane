@@ -191,6 +191,7 @@ tr.dormant-row td { color: var(--text-muted); }
 
 .alert-banner { display: flex; flex-direction: column; gap: 6px; padding: 10px 14px; border-radius: var(--radius-md); background: var(--amber-soft); border: 1px solid var(--amber); }
 .alert-banner.alert-error { background: var(--red-soft); border-color: var(--red); }
+.alert-banner.alert-info { background: var(--accent-soft); border-color: var(--accent); }
 .alert-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
 .alert-group { display: flex; flex-direction: column; gap: 4px; }
 .alert-code { font-size: 10.5px; color: var(--text-muted); }

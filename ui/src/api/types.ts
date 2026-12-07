@@ -221,10 +221,16 @@ export type AlertScope =
   | {kind: 'target'; targetId: TargetId};
 
 export interface AlertBannerItem {
-  /** Machine code, e.g. `needs_extractor`, `laya_vector_selected_provider_start_failed`, `view_preparing`. */
+  /**
+   * Machine code, e.g. `needs_extractor`, `laya_vector_selected_provider_start_failed`,
+   * `view_preparing` (one row per linked worktree whose view is preparing now, `target` scope),
+   * `laya_vector_resource_deferred` (recalls that used keyword search under machine load; `warn` only in bursts),
+   * `registry_rescan_failed` (the automatic rescan of a stale registry failed).
+   */
   code: string;
   severity: AlertSeverity;
   scope: AlertScope;
+  /** A sentence for people; for the codes in AlertBanner's `SERVER_WORDED` it is the whole notice. */
   message: string;
   /** Seconds until an automatic retry (e.g. `attestation_invalid` re-proof), when one is scheduled. */
   retryInSeconds: number | null;
@@ -920,6 +926,7 @@ export type SseEvent =
   | {type: 'session_started'; data: {targetId: TargetId | null; installId: InstallId | null; host: HostName | null; ts: IsoTime}}
   | {type: 'events_updated'; data: {installIds: InstallId[]}}
   | {type: 'runtime_updated'; data: {ts: IsoTime}}
+  | {type: 'overview_updated'; data: {ts: IsoTime}}
   | {type: 'bundle_update_available'; data: {installedVersion: string}}
   | {type: 'comments_updated'; data: {ts: IsoTime}}
   | {type: 'server_draining'; data: {reason: DrainReason}};

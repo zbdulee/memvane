@@ -194,18 +194,18 @@ flowchart TD
 - **상단 글로벌 상태바 (`T1-topbar`) & 경고 배너 (`O1-alert-banner`)**:
   - 선택된 컨텍스트 브레드크럼에 체크아웃 역할(`main` / `worktree`)과 별도로 **현재 git 브랜치명**을 함께 표시하며, SSE 연결 상태(`Leader`/`Follower`/`Reconnecting`/`Draining`), 현재 서버 버전(`bundleVersion`), 체크아웃 실행 모드 배지(개발 체크아웃 실행 시 `Read-Only (Dev Checkout)` 표시), 유휴 타이머 남은 시간을 표시한다.
   - **상단 경고 배너(전체/선택 대상 요약)**:
-    - `registry.snapshot()` 이상 상태(`absent` / `busy` / `recovery_required` / `stale`)
+    - `registry.snapshot()` 이상 상태(`absent` / `busy` / `recovery_required`). `stale`은 배너를 띄우지 않고 서버가 백그라운드에서 짧은 재스캔을 돌린다. 그 재스캔이 실패하거나 진척 없이 반복되면 `registry_rescan_failed`를 띄운다
     - `needs_extractor`, `candidate_storage_full`, `selected_recall_settings_changed` / `reader_settings_resealing`
-    - `laya_vector_*` / `laya_vector_selected_provider_start_failed`(lexical 폴백) / CPU 폴백 / `inconsistent` vector cache, `sync consecutive failed passes`
+    - `laya_vector_*` / `laya_vector_selected_provider_start_failed`(lexical 폴백) / CPU 폴백 / `inconsistent` vector cache, `sync consecutive failed passes`. 자원 미룸(`laya_vector_*_resource_deferred`)은 설치별 안내 한 줄(`laya_vector_resource_deferred`)로 모아 원인과 영향을 적고, 최근 1시간에 10회 이상일 때만 경고로 올린다
     - `worker_attestation_unavailable`(provider 파일 일시 읽기 불가), 설치별 `attestation_invalid`(1시간 뒤 자동 재증명 카운트다운)
-    - 대량 삭제 가드 보류, recall 이벤트의 `view_preparing` 코드(cold worktree view), 구버전 resident 잔존. Overview 체크아웃 상태는 레지스트리만 읽어 `view_preparing`을 내지 않는다
+    - 대량 삭제 가드 보류, 지금 view를 준비 중인 연결 worktree(`view_preparing`, worktree마다 경로와 함께 한 줄), 구버전 resident 잔존
 
 ### 4.3 Phase 1: 읽기 전용 관측 MVP (4개 화면 전체 출시 목표)
 
 1차 출시 목표에 아래 **4개 화면 전부**를 포함한다.
 
 #### 1) Overview — 멀티 프로젝트 통합 현황판
-- **데이터 원천**: `memvane.registry.api.snapshot(reconcile=False)` + 설치별 최근 `events.jsonl` 요약. (기본 조회는 `reconcile=False`로 git 실행 없이 즉시 응답하고, `"상태 재스캔"` 버튼 클릭 시에만 `POST /api/overview/reconcile` 호출. `MAX_ROWS` 절단 여부와 `stale`/`complete` 상태를 명시 표시)
+- **데이터 원천**: `memvane.registry.api.snapshot(reconcile=False)` + 설치별 최근 `events.jsonl` 요약. (기본 조회는 `reconcile=False`로 git 실행 없이 즉시 응답한다. 스냅샷이 `stale`이면 서버가 요청을 기다리게 하지 않고 백그라운드에서 유한 예산의 `registry.api.reconcile`을 한 번에 하나씩, 60초에 한 번 이하로 돌린다. `"상태 재스캔"` 버튼은 `POST /api/overview/reconcile`로 요청 안에서 재스캔한다. `MAX_ROWS` 절단 여부와 스냅샷 상태를 표시)
   - **체크아웃 현재 브랜치명 해석**: 기본 조회(`reconcile=False`)의 무-git 프로세스 원칙을 유지하기 위해, 레지스트리 `active`이고 루트 디렉터리가 있는 행만 루트에서 위로 올라가며 처음 만난 `.git`의 `<gitdir>/HEAD` 파일을 `O_NOFOLLOW` · 4 KiB 상한으로 경량 read-only 읽기한다. 탐색은 파일 시스템 경계에서 멈추고 HOME 아래 루트는 HOME 위로 올라가지 않는다. 결과는 `ref: refs/heads/<name>` → `<name>`, commit SHA → `detached@<short7>`, 탐색 범위에 `.git` 없음 → `non-git`, 읽기 불가·`.git` 심볼릭 링크 → `unknown`이다. 그 밖의 행은 `unknown`이고 화면에는 상태 라벨이 대신 보인다.
 - **내용**:
   - 전체 온보딩 프로젝트 및 하위 worktree 상태 그리드(체크아웃 상태, 카드 `verified`/`generated`/`pending` 수, 마지막 `wake.sync` 게시 시각, 24h recall 건수, p50/p95 지연, SLO 판정 `ok`/`over`/`no-data`). 체크아웃 상태는 `viewState` 9종(`ready`·`view_preparing`·`proof_failed`·`unreadable`·`unknown`·`path_missing`·`released`·`moved`·`conflict`)이다. 그리드는 사이드바와 같은 규칙으로 숨김 행을 토글로 펼치고, KPI는 토글과 상관없이 숨기지 않은 행만 세며 숨긴 수를 따로 적는다. `ready`·`view_preparing`이 아닌 행은 행 선택과 Wiki·Recall 바로 가기를 막는다.

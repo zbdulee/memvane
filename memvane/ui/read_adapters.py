@@ -19,13 +19,15 @@ import re
 import stat
 import time
 
+from memvane.ui.overview_alerts import (install_alerts, registry_alerts, resource_deferred, view_preparing_row,
+                                        worktree_views)
 from memvane.ui.types import (BANNER_CODES, BANNER_PREFIXES, CARD_SCAN_LIMIT, HEAD_LIMIT, INSTALL_ID,
-                              MAX_HOURS, MAX_RECALLS, parse_target_id, target_id, worktree_hash)
+                              MAX_HOURS, MAX_RECALLS, RESOURCE_DEFERRED_BURST_SECONDS, parse_target_id, target_id,
+                              worktree_hash)
 
 from memvane.ui.wake_details import wake_deferral_detail, writer_failure_detail
 
 PROVED_STATES = ('candidate', 'worktree', 'preview')
-REGISTRY_TROUBLE = ('absent', 'busy', 'recovery_required')
 CARD_STATUSES = ('verified', 'generated')
 WORKTREE_PROOF_SECONDS = 2.0
 # The registry's 24-hour eligibility threshold only concerns registration.
@@ -308,12 +310,16 @@ def _raw_events(state_root):
     return raw if isinstance(raw, list) else None
 
 
+def _row_codes(row):
+    notes = row.get('notes') if isinstance(row.get('notes'), list) else ()
+    return [code for code in (row.get('reason'), *notes) if isinstance(code, str)]
+
+
 def _warnings(rows):
     found = {}
     for row in rows:
-        codes = [row.get('reason'), *(row.get('notes') if isinstance(row.get('notes'), list) else ())]
-        for code in codes:
-            if isinstance(code, str) and (code in BANNER_CODES or code.startswith(BANNER_PREFIXES)):
+        for code in _row_codes(row):
+            if code in BANNER_CODES or code.startswith(BANNER_PREFIXES):
                 found[code] = found.get(code, 0) + 1
     return found
 
@@ -400,7 +406,7 @@ def install_digest(state_root, *, now=None, project_root=None):
     raw = _raw_events(state_root)
     digest = {'events': 'ok' if raw is not None else 'unreadable', 'recalls24h': 0, 'p50Ms': None,
               'p95Ms': None, 'slo': 'no-data', 'sloExceeded': [], 'errors24h': 0, 'lastPublishAt': None, 'warnings': {},
-              'hosts': [], 'lastErrorAt': None, '_errors': []}
+              'hosts': [], 'lastErrorAt': None, '_errors': [], 'resourceDeferredRecent': 0, 'viewPreparing24h': 0}
     code = 'wiki_store_capacity_near'
     held = pending_cards(project_root) if project_root is not None else None
     if held and held.get('capacityHeld'):
@@ -418,6 +424,7 @@ def install_digest(state_root, *, now=None, project_root=None):
     hosts = sorted({row.get('host') for row in rows
                     if row.get('host') in ('claude', 'codex', 'hermes', 'gemini')})
     warnings = _warnings(rows)
+    recent = diagnostics.query_events(rows, None, hours=RESOURCE_DEFERRED_BURST_SECONDS / 3600, raw=True, now=now)
     if project_root is not None:
         warnings.pop(code, None)
         warnings.update(digest['warnings'])
@@ -431,6 +438,8 @@ def install_digest(state_root, *, now=None, project_root=None):
         lastPublishAt=max((ts for ts in published if isinstance(ts, str)), default=None),
         lastErrorAt=errors[0].get('ts') if errors else None,
         _errors=errors[:50],
+        resourceDeferredRecent=sum(1 for row in recent if any(map(resource_deferred, _row_codes(row)))),
+        viewPreparing24h=sum(1 for row in rows if view_preparing_row(row, _row_codes(row))),
     )
     return digest
 
@@ -570,24 +579,7 @@ def _node_view(row, *, digest=None, pending=0, parent_id=None, failure=None, pro
     return node
 
 
-def _alerts(snapshot):
-    status = snapshot.get('status')
-    alerts = []
-    if status in REGISTRY_TROUBLE:
-        code = 'registry_' + status
-        alerts.append({'code': code, 'severity': 'warn', 'scope': {'kind': 'global'},
-                       'message': str(snapshot.get('reason') or code), 'retryInSeconds': None})
-    elif status == 'ok':
-        if snapshot.get('stale'):
-            alerts.append({'code': 'registry_stale', 'severity': 'info', 'scope': {'kind': 'global'},
-                           'message': 'registry_stale', 'retryInSeconds': None})
-        if not snapshot.get('complete'):
-            alerts.append({'code': 'registry_incomplete', 'severity': 'info', 'scope': {'kind': 'global'},
-                           'message': 'registry_incomplete', 'retryInSeconds': None})
-    return alerts
-
-
-def _snapshot_meta(snapshot):
+def _snapshot_meta(snapshot, rescanned_at=None):
     status = snapshot.get('status')
     if status == 'ok':
         state = 'stale' if snapshot.get('stale') else 'complete'
@@ -597,7 +589,7 @@ def _snapshot_meta(snapshot):
         'state': state,
         'truncated': bool(snapshot.get('truncated', False)),
         'maxRows': int(snapshot.get('maxRows', 8192)),
-        'lastReconcileAt': snapshot.get('lastReconcileAt'),
+        'lastReconcileAt': snapshot.get('lastReconcileAt') or rescanned_at,
     }
 
 
@@ -628,11 +620,22 @@ def _target_row(row, home=None):
             'cards': card_counts(row['targetRoot']) if live else None}
 
 
-def overview(*, home=None, reconcile=False, now=None, max_installs=64, observe=None):
-    """OverviewResponse DTO matching ``ui/src/api/types.ts``."""
+def overview(*, home=None, reconcile=False, now=None, max_installs=64, observe=None, view_states=None,
+             probe=None, rescan_failure=None, rescanned_at=None):
+    """OverviewResponse DTO matching ``ui/src/api/types.ts``.
+
+    ``view_states`` (targetId: ``'preparing'``/``'ready'``) is the server's last
+    linked-worktree view probe; ``probe`` receives this request's probe
+    candidates, ``(targetId, installId, targetRoot)`` of the active linked
+    worktrees of installs with a ``view_preparing`` recall in the last 24 h.
+    Only a candidate the last probe found preparing shows as
+    ``view_preparing``. ``rescan_failure`` is the reason the last automatic
+    registry rescan failed (an alert while the snapshot stays stale) and
+    ``rescanned_at`` when it last finished.
+    """
     snapshot = _registry(home, reconcile=reconcile)
     cleanup_status, cleanup_entries = _cleanup_snapshot(home)
-    alerts = _alerts(snapshot)
+    alerts, candidates = registry_alerts(snapshot, rescan_failure), []
     groups = {}
     for row in _rows(snapshot):
         group = groups.setdefault(row['installId'], {'installId': row['installId'], 'main': None, 'worktrees': []})
@@ -656,14 +659,7 @@ def overview(*, home=None, reconcile=False, now=None, max_installs=64, observe=N
                 digest = install_digest(state_root, now=now, project_root=main['displayPath'])
                 pending_info = pending_cards(main['displayPath'])
                 pending = pending_info['pending'] if isinstance(pending_info, dict) else 0
-                for code, count in digest['warnings'].items():
-                    message = (f'위키 게시 용량의 90% 기준에 걸린 새 카드 추출 {count}건이 대기 중입니다.'
-                               if code == 'wiki_store_capacity_near' else f'{code} ({count})')
-                    if code == 'prune_clock_ahead':
-                        message = '오래된 카드가 많아 나이 정리를 보류했습니다. 시스템 시계의 UTC 시각을 확인하세요.'
-                    alerts.append({'code': code, 'severity': 'warn',
-                                   'scope': {'kind': 'install', 'installId': group['installId']},
-                                   'message': message, 'retryInSeconds': None})
+                alerts.extend(install_alerts(group['installId'], digest))
                 for err in digest['_errors']:
                     recent_errors.append(_error_item(group['installId'], err))
         main_node = _node_view(main, digest=digest, pending=pending, failure=failure,
@@ -677,6 +673,7 @@ def overview(*, home=None, reconcile=False, now=None, max_installs=64, observe=N
             main_node['indexCleanup'] = {'state': 'unavailable'}
         wt_rows = sorted(group['worktrees'], key=lambda item: item['displayPath'])
         wt_nodes = [_node_view(wt, digest=digest, parent_id=main_node['targetId']) for wt in wt_rows]
+        alerts.extend(worktree_views(group['installId'], digest, wt_nodes, view_states or {}, candidates))
         if 'pathLoss' in main_node or 'indexCleanup' in main_node:
             for node in wt_nodes:
                 node['sharedIndex'] = True
@@ -693,9 +690,11 @@ def overview(*, home=None, reconcile=False, now=None, max_installs=64, observe=N
             'lastErrorAt': digest['lastErrorAt'] if digest else None,
         })
     recent_errors.sort(key=lambda item: item['ts'], reverse=True)
+    if probe is not None:
+        probe(candidates)
     return {
         'generatedAt': _now(now).isoformat(timespec='seconds'),
-        'snapshot': _snapshot_meta(snapshot),
+        'snapshot': _snapshot_meta(snapshot, rescanned_at),
         'projects': projects,
         'installs': installs,
         'alerts': alerts,

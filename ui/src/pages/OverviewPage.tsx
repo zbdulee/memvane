@@ -6,6 +6,7 @@ import type {
   OverviewResponse,
   SloBreach,
   SloVerdict,
+  SnapshotState,
   TabId,
   WorktreeNode,
 } from '../api/types';
@@ -84,6 +85,15 @@ function StateBadge({node}: {node: WorktreeNode}) {
   );
 }
 
+/** Registry snapshot state in words; a stale snapshot is refreshed by the server in the background. */
+const SNAPSHOT_LABEL: Record<SnapshotState, string> = {
+  complete: '최신',
+  stale: '갱신 중',
+  absent: '등록 없음',
+  busy: '사용 중',
+  recovery_required: '복구 필요',
+};
+
 function Kpis({scoped, overview}: {scoped: readonly WorktreeNode[]; overview: OverviewResponse}) {
   // Counts are the active checkouts whatever the toggle shows; hidden ones are counted apart.
   const nodes = scoped.filter(node => !isDormant(node));
@@ -110,7 +120,7 @@ function Kpis({scoped, overview}: {scoped: readonly WorktreeNode[]; overview: Ov
   return (
     <section class="kpi-grid" aria-label="핵심 지표">
       <div class="kpi-box">
-        <div class="kpi-label"><span>선택 범위 체크아웃</span><Badge tone="muted" mono>{overview.snapshot.state}</Badge></div>
+        <div class="kpi-label"><span>선택 범위 체크아웃</span><Badge tone="muted" title={overview.snapshot.state}>{SNAPSHOT_LABEL[overview.snapshot.state]}</Badge></div>
         <div class="kpi-value num">{formatCount(nodes.length)}</div>
         <div class="kpi-foot">
           <span>프로젝트 {formatCount(mains.length)}</span>
