@@ -25,6 +25,7 @@ from tests.support.install_builder import build_install
 from tests.support.project import make_project
 from tests.support.queue_files import pending_text
 from tests.support.settings_fake import expanded, use_config
+from tests.support.wiki_handoff import verify_rows
 
 SOURCE = 'docs/canoe-route.md'
 CARD = '.memvane/wiki/concepts/canoe-route.md'
@@ -151,3 +152,34 @@ class UnusableTargetHint(FixtureCase):
         self.run_passes('concepts/canoe-route.md')
         self.assertEqual(self.cards(), [CARD])
         self.assertEqual(self.writes, [('concepts/canoe-route.md', 'created')])
+
+    def seed_card(self, title, key, source):
+        """A card the real writer created at ``CARD`` from ``source``."""
+        revision = self.project.revision(self.root / source)
+        result = self.real_writer(self.root, {
+            'trigger': 'post_tool_source', 'engine': 'claude', 'title': title, 'canonicalKey': key,
+            'summary': 'Synthetic seed fact.', 'suggestedType': 'concept', 'confidence': 'high',
+            'targetPath': CARD, 'sources': [{k: revision[k] for k in ('kind', 'path', 'collection')}],
+            'sourceRevisions': [revision]})
+        self.assertEqual(result['action'], 'created')
+        self.writes.clear()
+        self.config['compile']['verify']['enabled'] = True
+        return (self.root / CARD).read_bytes()
+
+    def test_a_dropped_hint_never_replaces_an_unrelated_card_at_the_slug(self):
+        self.project.write_note('docs/old.md', 'Synthetic unrelated source.\n')
+        before = self.seed_card('Existing topic', 'existing-topic', 'docs/old.md')
+        self.run_passes(SOURCE)
+        self.assertEqual(self.writes, [(None, 'merge-needed')])
+        self.assertEqual((self.root / CARD).read_bytes(), before)
+        self.assertEqual(verify_rows(self.root), [])
+        self.assertEqual(self.queue_rows(), [])
+
+    def test_a_wiki_hint_naming_the_same_card_still_updates_it(self):
+        before = self.seed_card('Canoe route', 'canoe-route', SOURCE)
+        self.run_passes(CARD)
+        self.assertEqual(self.writes, [(CARD, 'updated')])
+        # An update of an existing card is a reviewed replacement: one replace row, the card as it was.
+        row, = verify_rows(self.root)
+        self.assertEqual((row['payload']['kind'], row['payload']['targetPath']), ('replace', CARD))
+        self.assertEqual((self.root / CARD).read_bytes(), before)

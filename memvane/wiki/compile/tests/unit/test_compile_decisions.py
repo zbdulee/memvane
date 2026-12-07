@@ -35,15 +35,24 @@ class CompileDecisions(FixtureCase):
                     {'title': 'Unsafe', 'summary': 'Synthetic content'}, target, 120)['findings'])
 
     def test_automatic_hint_survives_only_when_it_names_a_wiki_path(self):
-        keep = ('concepts/target.md', 'decisions/wrong.md', 'concepts/wrong.txt',
-                '.memvane/wiki/concepts/target.md', '.memvane/wiki/index.md')
+        loop = self.root / 'docs/loop.md'
+        loop.parent.mkdir(parents=True, exist_ok=True)
+        loop.symlink_to(loop)
+        keep = ('concepts/target.md', '.memvane/wiki/concepts/target.md', '.memvane/wiki/index.md')
+        # A wiki-relative path of the wrong type or extension is ignored by the writer anyway.
         drop = ('docs/qa/alpha.md', '../outside.md', '/tmp/evil-absolute.md', '.git/config',
-                'docs/../../escape.md', 'concepts/.hidden/foo.md', '', '   ', 'bad\x00path.md', 7)
+                'docs/../../escape.md', 'concepts/.hidden/foo.md', '', '   ', 'bad\x00path.md', 7,
+                'decisions/wrong.md', 'concepts/wrong.txt', 'docs/loop.md',
+                'concepts/' + 'n' * 300 + '.md')
         for path, kept in [(p, True) for p in keep] + [(p, False) for p in drop]:
             with self.subTest(path=path):
                 candidate = {'title': 'Hint', 'targetPath': path}
                 compile_rule.drop_unusable_target_hint(self.root, self.wiki, candidate)
                 self.assertEqual('targetPath' in candidate, kept)
+        # An unhashable suggestedType from the model does not stop the worker.
+        candidate = {'title': 'Hint', 'targetPath': 'docs/qa/alpha.md', 'suggestedType': []}
+        compile_rule.drop_unusable_target_hint(self.root, self.wiki, candidate)
+        self.assertNotIn('targetPath', candidate)
         # No hint stays no hint, and resolve_target keeps rejecting what a manual caller sends.
         candidate = {'title': 'Hint'}
         compile_rule.drop_unusable_target_hint(self.root, self.wiki, candidate)

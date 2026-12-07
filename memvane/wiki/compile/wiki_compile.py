@@ -340,26 +340,43 @@ def project_relative_wiki_path(root: Path, wiki_root: Path, raw: str) -> Path | 
     return target
 
 
-def drop_unusable_target_hint(root: Path, wiki_root: Path, candidate: dict) -> None:
-    """Remove an automatic extractor's ``targetPath`` unless it names a wiki path.
+def _names_fit(wiki_root: Path, target: Path) -> bool:
+    """Every component fits the filesystem's name limit, so the writer can create the card.
 
-    The worker calls this for model output only; the writer's checks stay strict for
-    manual input. A hint such as the raw source path (``docs/qa/alpha.md``) can never
-    become a target, and the same frozen answer would be rejected on every retry. Without
-    it the card resolves by identity, then by slug under ``wiki_root``. A wiki-relative
-    path, an existing card path and a ``fallback`` path pass through for the writer.
+    A missing parent directory makes stat report ENOENT before ENAMETOOLONG, and
+    Path.exists() hides both on 3.12+, so the lengths are compared directly.
+    """
+    try:
+        limit = os.pathconf(wiki_root, "PC_NAME_MAX")
+    except (OSError, ValueError):
+        limit = 255
+    return all(len(os.fsencode(part)) <= limit for part in target.relative_to(wiki_root).parts)
+
+
+def drop_unusable_target_hint(root: Path, wiki_root: Path, candidate: dict) -> None:
+    """Remove an automatic extractor's ``targetPath`` unless it names a usable wiki path.
+
+    The worker calls this for model output only, in its own process; the writer's checks
+    stay strict for manual input. A hint such as the raw source path (``docs/qa/alpha.md``)
+    can never become a target, and the same frozen answer would be rejected on every retry.
+    Without it the card resolves by identity, then by slug under ``wiki_root``. Only a path
+    the writer would use as an explicit target and can stat passes through; any error while
+    judging the hint drops it rather than stopping the worker's batch.
     """
     if "targetPath" not in candidate:
         return
     raw = candidate["targetPath"]
-    suggested_type = candidate.get("suggestedType") if candidate.get("suggestedType") in ALLOWED_TYPES else "concept"
+    kind = candidate.get("suggestedType")
+    suggested_type = kind if isinstance(kind, str) and kind in ALLOWED_TYPES else "concept"
     if isinstance(raw, str) and raw.strip():
         try:
-            outcome, _ = classify_explicit_target(raw.strip(), wiki_root, suggested_type)
-            if outcome != "legacy" or project_relative_wiki_path(root, wiki_root, raw.strip()) is not None:
+            outcome, target = classify_explicit_target(raw.strip(), wiki_root, suggested_type)
+            if outcome == "legacy":
+                target = project_relative_wiki_path(root, wiki_root, raw.strip())
+            if target is not None and _names_fit(wiki_root, target):
                 return
-        except (OSError, ValueError):
-            pass  # an unresolvable path (NUL byte, loop) is no card path
+        except (OSError, ValueError, RuntimeError):
+            pass  # NUL byte, symlink loop, name too long: no card path
     del candidate["targetPath"]
 
 
@@ -1214,14 +1231,15 @@ def _compile_locked(root: Path, config: dict, compile_cfg: dict,
     target.parent.mkdir(parents=True, exist_ok=True)
     page = markdown_page(candidate, summary, status, redactions, h)
     action = "created"
-    if target.exists() and target_reason == "explicit":
+    if target.exists() and target_reason in ("explicit", "slug"):
         # 모델이 고른 경로가 **다른 카드**를 가리키면 갱신이 아니라 검토로 보낸다. 갱신의
         # 근거는 "같은 카드의 소스가 바뀌었다"이고, identity·source가 하나도 겹치지 않으면
         # 그 근거가 없다. 여기서 덮으면 (a) 다음 verify가 inconclusive를 내면 카드가 삭제되고
         # `auto:end` 밖 사람이 쓴 섹션이 영구 소실되며(원장에 본문이 없다), (b) pass를 내면
         # 본문은 새 소스의 사실인데 frontmatter의 sources·title은 옛 카드로 남아 provenance가
         # 조용히 틀린다(2단계 `↳` 원문 경로가 엉뚱한 파일을 가리킨다).
-        # identity 조회로 찾은 경로(`target_reason != "explicit"`)는 정의상 일치하므로 통과.
+        # slug 경로도 같다: identity 조회가 아무것도 못 찾은 뒤라 그 자리의 카드는 다른 카드다.
+        # identity 조회로 찾은 경로(canonicalKey·alias·title)는 정의상 일치하므로 통과.
         agrees, mismatch = explicit_target_agrees(target, candidate)
         if check and not agrees:
             return _checked("merge-needed", [mismatch])
