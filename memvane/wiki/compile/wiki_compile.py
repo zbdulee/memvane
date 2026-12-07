@@ -340,17 +340,38 @@ def project_relative_wiki_path(root: Path, wiki_root: Path, raw: str) -> Path | 
     return target
 
 
-def _names_fit(wiki_root: Path, target: Path) -> bool:
-    """Every component fits the filesystem's name limit, so the writer can create the card.
+def suggested_type_of(candidate: dict) -> str:
+    """The candidate's card type; model output such as a list or dict falls back to concept."""
+    kind = candidate.get("suggestedType")
+    return kind if isinstance(kind, str) and kind in ALLOWED_TYPES else "concept"
 
-    A missing parent directory makes stat report ENOENT before ENAMETOOLONG, and
-    Path.exists() hides both on 3.12+, so the lengths are compared directly.
+
+def _creatable(wiki_root: Path, target: Path) -> bool:
+    """The writer can create or replace a card at ``target``.
+
+    Name and path lengths are compared directly: a missing parent makes stat report
+    ENOENT before ENAMETOOLONG, and Path.exists() hides both on 3.12+. An existing
+    target must be a regular file and the nearest existing parent a directory.
     """
-    try:
-        limit = os.pathconf(wiki_root, "PC_NAME_MAX")
-    except (OSError, ValueError):
-        limit = 255
-    return all(len(os.fsencode(part)) <= limit for part in target.relative_to(wiki_root).parts)
+    def limit(name: str, fallback: int) -> int:
+        try:
+            return os.pathconf(wiki_root, name)
+        except (OSError, ValueError):
+            return fallback
+
+    if len(os.fsencode(str(target))) >= limit("PC_PATH_MAX", 1024):
+        return False
+    name_max = limit("PC_NAME_MAX", 255)
+    if any(len(os.fsencode(part)) > name_max for part in target.relative_to(wiki_root).parts):
+        return False
+    if os.path.lexists(target):
+        return target.is_file() and not target.is_symlink()
+    for parent in target.parents:
+        if os.path.lexists(parent):
+            return parent.is_dir()
+        if parent == wiki_root:
+            break
+    return True
 
 
 def drop_unusable_target_hint(root: Path, wiki_root: Path, candidate: dict) -> None:
@@ -366,17 +387,16 @@ def drop_unusable_target_hint(root: Path, wiki_root: Path, candidate: dict) -> N
     if "targetPath" not in candidate:
         return
     raw = candidate["targetPath"]
-    kind = candidate.get("suggestedType")
-    suggested_type = kind if isinstance(kind, str) and kind in ALLOWED_TYPES else "concept"
+    suggested_type = suggested_type_of(candidate)
     if isinstance(raw, str) and raw.strip():
         try:
             outcome, target = classify_explicit_target(raw.strip(), wiki_root, suggested_type)
             if outcome == "legacy":
                 target = project_relative_wiki_path(root, wiki_root, raw.strip())
-            if target is not None and _names_fit(wiki_root, target):
+            if target is not None and _creatable(wiki_root, target):
                 return
         except (OSError, ValueError, RuntimeError):
-            pass  # NUL byte, symlink loop, name too long: no card path
+            pass  # NUL byte, symlink loop: no card path
     del candidate["targetPath"]
 
 
@@ -576,7 +596,7 @@ def markdown_page(candidate: dict, summary: str, status: str, redactions: list[s
     # 그 카드의 verify·dedup이 영구히 멈춘다).
     # type·confidence·status는 닫힌 집합이라 unquoted를 유지한다(TYPE_DIRS 조회와
     # frontmatter_patch_scalar의 status 표기 정책이 그 형태를 전제한다).
-    suggested_type = candidate.get("suggestedType") if candidate.get("suggestedType") in ALLOWED_TYPES else "concept"
+    suggested_type = suggested_type_of(candidate)
     confidence = candidate.get("confidence") if candidate.get("confidence") in ALLOWED_CONFIDENCE else "medium"
     status = status if status in settings_types.WIKI_STATUSES else "generated"
     sources = candidate.get("sources") if isinstance(candidate.get("sources"), list) else []
@@ -1082,7 +1102,7 @@ def _compile_locked(root: Path, config: dict, compile_cfg: dict,
                              ensure_ascii=False))
             return 0
 
-    suggested_type = candidate.get("suggestedType") if candidate.get("suggestedType") in ALLOWED_TYPES else "concept"
+    suggested_type = suggested_type_of(candidate)
     identity_index = build_identity_index(wiki_root)
     target, target_reason, target_matches = resolve_target(root, wiki_root, candidate, suggested_type, identity_index)
     if selected is not None and target is not None and target.exists():

@@ -183,3 +183,10 @@ class UnusableTargetHint(FixtureCase):
         row, = verify_rows(self.root)
         self.assertEqual((row['payload']['kind'], row['payload']['targetPath']), ('replace', CARD))
         self.assertEqual((self.root / CARD).read_bytes(), before)
+
+    def test_a_list_suggested_type_is_written_as_a_concept(self):
+        self.answer = {'candidates': [{**self.candidate(SOURCE), 'suggestedType': []}]}
+        self.edit()
+        for _ in range(PASSES):
+            self.worker_pass()
+        self.assert_settled_with_card()

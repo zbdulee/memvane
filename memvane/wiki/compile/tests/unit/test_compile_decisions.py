@@ -38,12 +38,17 @@ class CompileDecisions(FixtureCase):
         loop = self.root / 'docs/loop.md'
         loop.parent.mkdir(parents=True, exist_ok=True)
         loop.symlink_to(loop)
+        occupied = self.wiki / 'concepts/occupied'
+        occupied.parent.mkdir(parents=True, exist_ok=True)
+        occupied.write_text('a file where a directory would go\n')
+        (self.wiki / 'concepts/folder.md').mkdir()
         keep = ('concepts/target.md', '.memvane/wiki/concepts/target.md', '.memvane/wiki/index.md')
         # A wiki-relative path of the wrong type or extension is ignored by the writer anyway.
         drop = ('docs/qa/alpha.md', '../outside.md', '/tmp/evil-absolute.md', '.git/config',
                 'docs/../../escape.md', 'concepts/.hidden/foo.md', '', '   ', 'bad\x00path.md', 7,
                 'decisions/wrong.md', 'concepts/wrong.txt', 'docs/loop.md',
-                'concepts/' + 'n' * 300 + '.md')
+                'concepts/' + 'n' * 300 + '.md', 'concepts/occupied/alpha.md', 'concepts/folder.md',
+                'concepts/' + '/'.join(['d' * 200] * 6) + '/deep.md')
         for path, kept in [(p, True) for p in keep] + [(p, False) for p in drop]:
             with self.subTest(path=path):
                 candidate = {'title': 'Hint', 'targetPath': path}
