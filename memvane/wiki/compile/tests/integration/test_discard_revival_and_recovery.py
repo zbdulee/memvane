@@ -21,6 +21,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from memvane.learning import api as learning
 from memvane.settings import types as settings_types
 from memvane.wiki.card import api as wiki_card
 from memvane.wiki.compile import backfill_work, selected_execution, supersession, wiki_compile, wiki_compile_worker
@@ -440,7 +441,8 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
             return out
 
         # Pass 1: no prepared intent before extract -> extracts once -> concurrent prepared intent appears ->
-        # writer emits deferred/discard_intent_pending -> job preserved WITHOUT partialCompile or new keys.
+        # writer emits deferred/discard_intent_pending -> job preserved with existing partialCompile=True
+        # (and no new payload keys, keeping frozen-backfill binding unchanged).
         # Keep recover_discard_intents failing transiently so the piggybacked verify pass at the end of
         # Pass 1 does not immediately clear the newly created prepared intent before Pass 1.5 runs.
         with mock.patch.object(wiki_compile_worker, 'run_extractor',
@@ -456,7 +458,7 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
             queued = store.queued_jobs('source')
             self.assertEqual(len(queued), 1)
             payload = queued[0]['payload']
-            self.assertNotIn('partialCompile', payload)
+            self.assertIs(payload.get('partialCompile'), True)
             self.assertNotIn('_deferredDiscardTargets', payload)
             self.assertEqual(store.suppression_rows(CAPACITY_ANSWER_KIND), {})
             self.assertTrue(store.has_prepared_discard_intent(CARD_REL))
@@ -778,7 +780,7 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
             self.assertEqual(store.queued_jobs('source'), [])
             self.assertEqual(store.open_verify_jobs(), [])
 
-    def test_p3_merge_needed_before_discard_wait_does_not_set_partial_compile(self):
+    def test_post_extract_discard_wait_after_merge_needed_sets_partial_compile_and_completes_a(self):
         # Card A (from docs/alpha.md) fails J1 so J2 is ready; Card D (from docs/delta.md) is an unrelated card
         # whose explicit targetPath collision triggers real writer merge-needed without writing any card.
         self._compile_candidate('# Alpha\n\nInitial source A.\n', summary='Initial claim A.')
@@ -874,7 +876,7 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
         args = argparse.Namespace(cwd=str(self.root), json=False, flush_all=True)
 
         # Pass 1: Candidate 0 returns merge-needed (passive audit only, 0 cards written); Candidate 1 hits
-        # discard_wait -> partialCompile MUST NOT be set on the preserved source job!
+        # discard_wait -> post-extract discard_wait always sets partialCompile=True regardless of write outcomes.
         with mock.patch.object(wiki_compile_worker, 'compile_candidate',
                                side_effect=compile_merge_needed_then_crash_a), \
                 mock.patch.object(store_cls, 'recover_discard_intents',
@@ -886,7 +888,8 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             queued = store.queued_jobs('source')
             self.assertEqual(len(queued), 1)
-            self.assertNotIn('partialCompile', queued[0]['payload'])
+            self.assertIs(queued[0]['payload'].get('partialCompile'), True)
+            self.assertNotIn('_deferredDiscardTargets', queued[0]['payload'])
             self.assertTrue(store.has_prepared_discard_intent(CARD_REL))
             self.assertGreaterEqual(len(store.query_audit('merge_needed')), 1)
 
@@ -902,6 +905,213 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             self.assertEqual(store.pending_discard_intent_count(), 0)
             self.assertEqual(store.queued_jobs('source'), [])
+
+    def test_split_writer_failed_publish_finish_before_discard_wait_sets_partial_compile_and_completes_a(self):
+        # Card A comes from source A (docs/alpha.md) and fails J1 so J2 can crash into prepared after split C renames.
+        self._compile_candidate('# Alpha\n\nInitial source A.\n', summary='Initial claim A.')
+        cfg = self._config()
+        FakeEngines({'verify': FAIL_VERDICT}).install(self)
+        with mock.patch.object(workspace, 'request_sync', return_value=True):
+            verify.run(self.root, cfg, cfg['compile'])
+        verify.enqueue_manual_review(self.root, cfg, CARD_REL, engine='claude')
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            store_cls = type(store)
+            self.assertFalse(store.has_prepared_discard_intent(CARD_REL))
+
+        # Source B arrives via real sync/discovery enqueue (NO pending refresh!).
+        source_b_rel = 'docs/beta.md'
+        self.project.write_note(source_b_rel, '# Beta\n\nNew claim C from beta.\nUpdated claim A from beta.\n')
+        enq = wiki_intake.enqueue_changed_sources(
+            self.root, cfg,
+            {self.project.raw_name: {'root': str(self.root), 'created': [source_b_rel], 'updated': []}},
+            engine='claude',
+        )
+        self.assertEqual(enq['queued'], 1)
+        self.assertEqual(wiki_card.unresolved_pending_refreshes(self.root), [])
+
+        bound = workspace.selected(self.root)
+        self.assertIsNotNone(bound)
+        source_q = self.root / '.memvane/compile/source-queue.jsonl'
+        card_c = self.wiki / 'concepts/gamma.md'
+        card_orig = self.wiki / 'concepts/combined-beta.md'
+
+        def extract_split_answer(payload, _argv):
+            if 'split' not in payload:
+                return {
+                    'candidates': [{
+                        'title': 'Combined Beta',
+                        'canonicalKey': 'combined-beta',
+                        'suggestedType': 'concept',
+                        'summary': 'An oversized original covering Gamma and Alpha.',
+                        'confidence': 'high',
+                        'sources': [{'kind': 'file', 'collection': self.project.raw_name, 'path': source_b_rel}],
+                    }],
+                }
+            return {
+                'candidates': [
+                    {
+                        'title': 'Gamma',
+                        'canonicalKey': 'gamma',
+                        'suggestedType': 'concept',
+                        'summary': 'New claim C from beta.',
+                        'confidence': 'high',
+                        'sources': [{'kind': 'file', 'collection': self.project.raw_name, 'path': source_b_rel}],
+                    },
+                    {
+                        'title': 'Alpha',
+                        'canonicalKey': 'alpha',
+                        'suggestedType': 'concept',
+                        'summary': 'Updated claim A from beta.',
+                        'confidence': 'high',
+                        'sources': [{'kind': 'file', 'collection': self.project.raw_name, 'path': source_b_rel}],
+                    },
+                ],
+            }
+
+        def measure_for_split(text, _tokenizer=None, *, failure_fields=False):
+            oversized = 'oversized original' in text
+            result = {
+                'size': 701 if oversized else 100,
+                'budget': 700,
+                'method': 'tokenizer',
+                'fits': not oversized,
+                'reason': 'over_budget' if oversized else None,
+            }
+            return (result, {}) if failure_fields else result
+
+        def pass_verdict_by_card(payload, _argv):
+            card_content = payload['card']['content']
+            if 'title: "Gamma"' in card_content:
+                return {
+                    'verdict': 'pass',
+                    'claims': [{'claim': 'New claim C from beta.', 'supported': True,
+                                'quote': 'New claim C from beta.', 'sourcePath': source_b_rel}],
+                    'reasons': [],
+                }
+            return {
+                'verdict': 'pass',
+                'claims': [{'claim': 'Updated claim A from beta.', 'supported': True,
+                            'quote': 'Updated claim A from beta.', 'sourcePath': source_b_rel}],
+                'reasons': [],
+            }
+
+        injected = {'c_failed_finish': False, 'a_crashed': False}
+
+        def inprocess_writer(root, candidate, *, final_reason=None, check=False):
+            if (not check and final_reason == 'split_part_over_budget'
+                    and not injected['c_failed_finish'] and candidate.get('canonicalKey') == 'gamma'):
+                injected['c_failed_finish'] = True
+                # Real split writer (own_rejects=True) renames Card C onto disk, then finish_publish_txn
+                # fails transiently -> write-failed (rc=1) -> returns None without setting failed_compile or written.
+                buf = io.StringIO()
+                with mock.patch('sys.stdout', buf), \
+                        mock.patch.object(
+                            store_cls, 'finish_publish_txn',
+                            side_effect=sqlite3.OperationalError('transient split finish_publish_txn error'),
+                        ), \
+                        mock.patch.object(workspace, 'request_sync', return_value=True), \
+                        workspace.card_write_lock(self.root), workspace.mutation_lock(self.root):
+                    rc_c = wiki_compile._compile_locked(
+                        root, cfg, cfg['compile'], self.wiki, candidate, budget_final=final_reason,
+                    )
+                self.assertEqual(rc_c, 1)
+                self.assertEqual(json.loads(buf.getvalue().strip()).get('action'), 'write-failed')
+                self.assertTrue(card_c.is_file(), 'Split Card C rename must succeed before finish_publish_txn fails')
+
+                # Leave a real prepared discard_intent on Card A before split part A writes.
+                injected['a_crashed'] = True
+                FakeEngines({'verify': FAIL_VERDICT}).install(self)
+                one_card_compile = {**cfg['compile'], 'budget': {**cfg['compile'].get('budget', {}), 'verifyPerRun': 1}}
+                with mock.patch.object(
+                    store_cls, '_commit_discard_stage3',
+                    side_effect=sqlite3.OperationalError('crash after exchange on A'),
+                ):
+                    verify.run(self.root, cfg, one_card_compile)
+                FakeEngines({'extract': extract_split_answer, 'verify': pass_verdict_by_card}).install(self)
+                return None
+
+            buf = io.StringIO()
+            if check:
+                with mock.patch('sys.stdout', buf), mock.patch.object(workspace, 'request_sync', return_value=True):
+                    rc = wiki_compile._compile_locked(root, cfg, cfg['compile'], self.wiki, candidate, check=True)
+            else:
+                with mock.patch('sys.stdout', buf), mock.patch.object(workspace, 'request_sync', return_value=True), \
+                        workspace.card_write_lock(self.root), workspace.mutation_lock(self.root):
+                    rc = wiki_compile._compile_locked(
+                        root, cfg, cfg['compile'], self.wiki, candidate, budget_final=final_reason,
+                    )
+            lines = buf.getvalue().strip().splitlines()
+            parsed = json.loads(lines[-1]) if lines else None
+            discard_deferred = (
+                rc == 1
+                and isinstance(parsed, dict)
+                and parsed.get('action') == 'deferred'
+                and parsed.get('reason') == 'discard_intent_pending'
+            )
+            return parsed if ((rc == 0 and isinstance(parsed, dict)) or discard_deferred) else None
+
+        fake1 = FakeEngines({'extract': extract_split_answer, 'verify': pass_verdict_by_card}).install(self)
+        args = argparse.Namespace(cwd=str(self.root), json=False, flush_all=True)
+
+        # Pass 1: oversized original -> split [C, A] -> dry-run passes -> C renames then finish_publish_txn
+        # fails (own_rejects=True, neither failed_compile nor written) -> A hits discard_wait -> original
+        # fallback aborts -> partialCompile=True preserved -> verify recovers & verifies C!
+        with mock.patch.object(learning, 'measure_card', side_effect=measure_for_split), \
+                mock.patch.object(wiki_compile_worker, 'compile_candidate', side_effect=inprocess_writer), \
+                mock.patch.object(store_cls, 'recover_discard_intents',
+                                  side_effect=OSError(errno.EIO, 'transient recovery io')), \
+                mock.patch.object(workspace, 'request_sync', return_value=True):
+            rc1 = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
+        self.assertEqual(rc1, 0)
+        self.assertTrue(injected['c_failed_finish'] and injected['a_crashed'])
+        self.assertEqual([c['task'] for c in fake1.calls if c['task'] == 'extract'], ['extract', 'extract'])
+        self.assertFalse(card_orig.exists(), 'Original fallback must not publish after discard_wait')
+        self.assertTrue(card_c.is_file())
+        c_meta, c_ok = wiki_card.parse_frontmatter(card_c.read_text(encoding='utf-8'))
+        self.assertTrue(c_ok)
+        self.assertEqual(c_meta.get('status'), 'verified')
+        self.assertNotIn('Updated claim A from beta.', self.card.read_text(encoding='utf-8'))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            queued = store.queued_jobs('source')
+            self.assertEqual(len(queued), 1)
+            payload = queued[0]['payload']
+            self.assertIs(payload.get('partialCompile'), True)
+            self.assertNotIn('_deferredDiscardTargets', payload)
+            self.assertEqual(store.suppression_rows(CAPACITY_ANSWER_KIND), {})
+            self.assertTrue(store.has_prepared_discard_intent(CARD_REL))
+
+        # Pass 1.5: while recovery still fails transiently, pre-extract deferral runs 0 extractions!
+        fake_wait = FakeEngines({'extract': extract_split_answer, 'verify': pass_verdict_by_card}).install(self)
+        with mock.patch.object(store_cls, 'recover_discard_intents',
+                               side_effect=OSError(errno.EIO, 'still failing')), \
+                mock.patch.object(workspace, 'request_sync', return_value=True):
+            rc_wait = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
+        self.assertEqual(rc_wait, 0)
+        self.assertEqual(fake_wait.calls, [])
+
+        # Pass 2: recovery settles A's prepared intent -> partialCompile prevents already_compiled_revision
+        # from consuming Source B despite verified C -> base+split resume updates & verifies A and drains queues!
+        fake2 = FakeEngines({'extract': extract_split_answer, 'verify': pass_verdict_by_card}).install(self)
+        with mock.patch.object(learning, 'measure_card', side_effect=measure_for_split), \
+                mock.patch.object(wiki_compile_worker, 'compile_candidate', side_effect=inprocess_writer), \
+                mock.patch.object(workspace, 'request_sync', return_value=True):
+            rc2 = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
+        self.assertEqual(rc2, 0)
+        self.assertEqual([c['task'] for c in fake2.calls if c['task'] == 'extract'], ['extract', 'extract'])
+        self.assertEqual([c['task'] for c in fake2.calls if c['task'] == 'verify'], ['verify', 'verify'])
+        a_text = self.card.read_text(encoding='utf-8')
+        a_meta, a_ok = wiki_card.parse_frontmatter(a_text)
+        self.assertTrue(a_ok)
+        self.assertEqual(a_meta.get('status'), 'verified')
+        self.assertIn('Updated claim A from beta.', a_text)
+        c_meta2, c_ok2 = wiki_card.parse_frontmatter(card_c.read_text(encoding='utf-8'))
+        self.assertTrue(c_ok2)
+        self.assertEqual(c_meta2.get('status'), 'verified')
+        self.assertFalse(card_orig.exists())
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.pending_discard_intent_count(), 0)
+            self.assertEqual(store.queued_jobs('source'), [])
+            self.assertEqual(store.open_verify_jobs(), [])
 
     def test_p2_4_ambiguous_absent_temp_settlement_then_revival_verify_and_source_retire(self):
         # 1. Real writer creates Card A (S, generated, card_image == S).

@@ -1053,7 +1053,6 @@ class _RoundState:
     secret_rejected: bool = False
     excluded_rejected: bool = False
     accepted_candidate: bool = False
-    written_candidate: bool = False
     capacity_wait: bool = False
     discard_wait: bool = False
     verify_targets: list[str] = field(default_factory=list)
@@ -1117,7 +1116,6 @@ def _account_for_write(state, result, action, original, observed, own_rejects):
             state.refresh_complete = False
         return None
     state.accepted_candidate |= action in ('created', 'updated', 'candidate', 'merge-needed')
-    state.written_candidate |= action in ('created', 'updated')
     if not _refresh_matches(result, observed):
         state.refresh_complete = False
     # The writer only emits verifyQueued after actually queueing this card.
@@ -1168,11 +1166,10 @@ def _finish_over_budget(root, refused, compile_round, extracted_qmd, state,
     # A smaller summary cannot fix an over-budget hand-written section.
     manual = [card for card in refused if card.get("reason") == "manual_section_over_budget"]
     splittable = [card for card in refused if card not in manual]
-    deferred_wait = state.capacity_wait or state.discard_wait
-    if manual and not deferred_wait:
+    if manual and not (state.capacity_wait or state.discard_wait):
         compile_round([card["_candidate"] for card in manual], extracted_qmd,
                       final_reason="manual_section_over_budget")
-    if not splittable or deferred_wait:
+    if not splittable or state.capacity_wait or state.discard_wait:
         return True
     # The split may use leftover slots plus the cards it replaces.
     return job_extraction.split_over_budget(
@@ -1198,15 +1195,16 @@ def _defer_discard_wait(state, job, cpath):
     # deferral, do not freeze the answer or add new job payload keys (preserving v1.1.12/v1.1.13
     # frozen-backfill bindings). Subsequent passes while prepared intents persist defer before
     # extraction (0 paid calls); once recovery settles, the resumed job pays at most 1 extra
-    # extraction plus 1 extra verify per sibling card that was already published and verified
-    # (same behavior as released partialCompile retries). Set existing ``partialCompile`` (excluded
-    # from release bindings) only when an earlier candidate actually published (``created``/``updated``)
-    # or failed mid-publish (``failed_compile``), not for passive ``candidate``/``merge-needed`` outcomes.
+    # extraction (including a split extraction when an over-budget candidate requires splitting)
+    # plus 1 extra verify per sibling card that already has a live publish or durable replacement
+    # registration (pending review, live swapped by verify), matching released partialCompile
+    # retries. Always set existing ``partialCompile`` (excluded from release bindings) on
+    # post-extract ``discard_wait`` across normal, split-writer, and original-candidate fallback
+    # paths regardless of write outcomes, while recording ``compile_failed`` when
+    # ``state.failed_compile`` is true.
     if state.failed_compile:
         cpath.append(bounded_failure("compile_failed", job, "writer_rejected"))
-        job["partialCompile"] = True
-    elif state.written_candidate:
-        job["partialCompile"] = True
+    job["partialCompile"] = True
     cpath.append(bounded_failure('deferred', job, 'discard_intent_pending'))
     return False, True, state.verify_targets
 
