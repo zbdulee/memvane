@@ -57,7 +57,6 @@ print(json.dumps(default_enrollment.prepare(cfg['project'], cfg['state'], cfg['i
 '''
 CHILD_READ = '''import json, sys
 from pathlib import Path
-import stat
 cfg = json.loads(sys.argv[1])
 from memvane.settings import api as settings
 from memvane.journal import api as journal
@@ -1820,7 +1819,6 @@ class CarryRestoredUnderOptOut(CarryFixture):
 
 CHILD_ENABLE_STOPPED = '''import json, sys
 from pathlib import Path
-import stat
 cfg = json.loads(sys.argv[1])
 from memvane.learning import default_teacher_enable as enable
 
