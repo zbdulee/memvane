@@ -84,6 +84,9 @@ def _discard_image_link_matches(previous, link, predecessor: int, expected: str)
 
 def remember_card_image(cur, image: tuple[str, int | None], publish, now: int) -> None:
     """Carry ownership or a confirmed mismatch across a successful publish."""
+    # Accepted boundary (R15-C1): if an older release replaces the card after an official downgrade
+    # following ambiguous discard settlement, ownership continuity does not carry across that replace
+    # and the card does not retire on subsequent source deletion.
     key, predecessor = image
     expected = publish['expected_target_sha']
     if expected is None:

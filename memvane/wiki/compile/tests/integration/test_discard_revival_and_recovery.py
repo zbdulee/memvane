@@ -506,7 +506,11 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
         # Source B arrives via real sync/discovery enqueue (NO pending refresh!).
         source_b_rel = 'docs/beta.md'
         self.project.write_note(source_b_rel, '# Beta\n\nNew claim C from beta.\nUpdated claim A from beta.\n')
-        enq = wiki_intake.enqueue_changed_sources(self.root, cfg, [source_b_rel], engine='claude')
+        enq = wiki_intake.enqueue_changed_sources(
+            self.root, cfg,
+            {self.project.raw_name: {'root': str(self.root), 'created': [source_b_rel], 'updated': []}},
+            engine='claude',
+        )
         self.assertEqual(enq['enqueued'], 1)
         self.assertEqual(wiki_card.unresolved_pending_refreshes(self.root), [])
 
