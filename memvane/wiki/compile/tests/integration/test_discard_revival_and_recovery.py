@@ -511,7 +511,7 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
             {self.project.raw_name: {'root': str(self.root), 'created': [source_b_rel], 'updated': []}},
             engine='claude',
         )
-        self.assertEqual(enq['enqueued'], 1)
+        self.assertEqual(enq['queued'], 1)
         self.assertEqual(wiki_card.unresolved_pending_refreshes(self.root), [])
 
         bound = workspace.selected(self.root)
@@ -553,13 +553,15 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
             out = real_compile_candidate(root, candidate, **kw)
             if not injected['done'] and isinstance(out, dict) and out.get('action') == 'created':
                 injected['done'] = True
-                # Leave a real prepared discard_intent on Card A AFTER C is created and BEFORE A is written!
+                # Leave a real prepared discard_intent on Card A AFTER C is created and BEFORE A is written
+                # (maxPerRun=1 + produced_targets=[CARD_REL] leaves Card C's review row for Pass 1 verify).
                 FakeEngines({'verify': FAIL_VERDICT}).install(self)
+                one_card_compile = {**cfg['compile'], 'verify': {**cfg['compile'].get('verify', {}), 'maxPerRun': 1}}
                 with mock.patch.object(
                     store_cls, '_commit_discard_stage3',
                     side_effect=sqlite3.OperationalError('crash after exchange on A'),
                 ):
-                    verify.run(self.root, cfg, cfg['compile'])
+                    verify.run(self.root, cfg, one_card_compile, produced_targets=[CARD_REL])
                 # Restore PASS verdict so piggybacked verify at end of Pass 1 verifies Card C!
                 FakeEngines({'extract': extract_payload, 'verify': pass_verdict}).install(self)
             return out
