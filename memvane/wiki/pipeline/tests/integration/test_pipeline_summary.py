@@ -170,7 +170,7 @@ class PipelineSummaryTests(FixtureCase):
         self.assertEqual(tables['suppressions'], {'total': 6, 'byKind': {
             'verify': 1, 'dedup': 1, 'supersession': 0, 'pruned_revision': 1, 'card_image': 2,
             'prune_intent': 1, 'capacity_answer': 0, 'unowned_card': 0, 'verify_verdict': 0,
-            'discard_intent': 0}})
+            'discard_intent': 0, 'preserved_discard_temp': 0, 'discard_image_link': 0}})
         self.assertEqual(tables['publishTxns'], {'total': 5, 'byState': {
             'publishing': 1, 'published': 3, 'published_user_edited': 0, 'conflict_user_edited': 1,
             'aborted': 0}})
@@ -272,4 +272,4 @@ class PipelineSummaryTests(FixtureCase):
         self.assertEqual(result['tables']['suppressions'], {'total': 2, 'byKind': {
             'verify': 0, 'dedup': 0, 'supersession': 0, 'pruned_revision': 0, 'card_image': 1,
             'prune_intent': 0, 'capacity_answer': 0, 'unowned_card': 0, 'verify_verdict': 1,
-            'discard_intent': 0}})
+            'discard_intent': 0, 'preserved_discard_temp': 0, 'discard_image_link': 0}})

@@ -26,8 +26,9 @@ from typing import Callable, Iterable
 from memvane.kernel import cooldown as kernel_cooldown
 from memvane.wiki.pipeline.review_reload import verdict_row_from_job
 from memvane.wiki.pipeline.types import (AUDIT_KINDS, AUDIT_RETENTION, CAPACITY_ANSWER_KIND,
-                                         GENERATIONS_PER_CARD, RETENTION_BATCH,
-                                         TERMINAL_RETENTION_NS, VACUUM_PAGES, VERIFY_VERDICT_KIND)
+                                         GENERATIONS_PER_CARD, PRESERVED_DISCARD_TEMP_KIND,
+                                         RETENTION_BATCH, TERMINAL_RETENTION_NS, VACUUM_PAGES,
+                                         VERIFY_VERDICT_KIND)
 
 SUPPRESSION_CURSOR = 'retention.suppressionCursor'
 TERMINAL_JOB_STATES = ('done', 'dropped')
@@ -207,7 +208,7 @@ class RetentionMixin:
                 "FROM compile_jobs AS c WHERE c.state IN ('queued', 'claimed', 'deferred') "
                 "AND c.source_collection = json_extract(s.payload_json, '$.scope.source[0]') "
                 "AND c.source_path = json_extract(s.payload_json, '$.scope.source[1]') "
-                "AND json_extract(c.payload_json, '$.selectedRoute') IS "
+                "AND json_extract(c.payload_json, '$.selectedRoute') = "
                 "json_extract(s.payload_json, '$.scope.route') "
                 "AND json_extract(c.payload_json, '$.initialBackfill') IS NULL "
                 "AND COALESCE(json_extract(c.payload_json, '$.sourceDelete'), 0) != 1)), 0) AS reference "
@@ -306,6 +307,9 @@ def source_gone(kind: str, key: str, *, wiki_root: Path | None,
         return _dedup_gone(key, wiki_root)
     if kind == VERIFY_VERDICT_KIND:
         return _verdict_card_gone(key, wiki_root)
+    if kind == PRESERVED_DISCARD_TEMP_KIND:
+        rel = _relative(key)
+        return wiki_root is not None and rel is not None and _absent(wiki_root, rel) is True
     return False
 
 

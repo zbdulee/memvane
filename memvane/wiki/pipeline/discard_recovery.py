@@ -6,6 +6,7 @@ crash-recovery/cleanup logic stay cohesive and well within module size limits.
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,8 +17,8 @@ import time
 
 from memvane.kernel import atomic_rename
 from memvane.wiki.pipeline.types import (
-    CARD_IMAGE_KIND, DISCARD_INTENT_KIND, DISCARD_ORPHAN_MIN_AGE_SECONDS, DISCARD_TEMP_PREFIX,
-    TEMP_SUFFIX, UNOWNED_CARD_KIND, PipelineError,
+    CARD_IMAGE_KIND, DISCARD_IMAGE_LINK_KIND, DISCARD_INTENT_KIND, DISCARD_ORPHAN_MIN_AGE_SECONDS,
+    DISCARD_TEMP_PREFIX, PRESERVED_DISCARD_TEMP_KIND, TEMP_SUFFIX, UNOWNED_CARD_KIND, PipelineError,
 )
 
 _DISCARD_TEMP_NAME = re.compile(r'\.discard-([A-Za-z0-9_-]+)\.tmp\Z')
@@ -72,7 +73,7 @@ def _wiki_relative_input(root: Path, wiki: Path, target_path: str, wiki_rel: Pat
     return target_path
 
 
-def _read_orphan_text(path: Path) -> str | None:
+def _read_orphan_candidate(path: Path) -> tuple[int, str, str] | None:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0))
     except OSError:
@@ -90,11 +91,39 @@ def _read_orphan_text(path: Path) -> str | None:
             total += len(chunk)
         if total != info.st_size:
             return None
-        return b''.join(chunks).decode('utf-8')
+        raw = b''.join(chunks)
+        return info.st_ino, hashlib.sha256(raw).hexdigest(), raw.decode('utf-8')
     except (OSError, UnicodeError):
         return None
     finally:
         os.close(fd)
+
+
+def _is_preserved_orphan(preserved: dict, temp_rel: str, ino: int, sha: str) -> bool:
+    guard = preserved.get(temp_rel)
+    if not isinstance(guard, dict):
+        return False
+    payload = guard.get('payload')
+    return (guard.get('bodyHash') == sha
+            and isinstance(payload, dict)
+            and payload.get('inode') == ino)
+
+
+def _should_unlink_orphan(path: Path, wiki: Path, preserved: dict, orphan_predicate, now: float) -> bool:
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or now - info.st_mtime < DISCARD_ORPHAN_MIN_AGE_SECONDS:
+        return False
+    candidate = _read_orphan_candidate(path)
+    if candidate is None:
+        return False
+    cand_ino, cand_sha, text = candidate
+    temp_rel = path.relative_to(wiki).as_posix()
+    if _is_preserved_orphan(preserved, temp_rel, cand_ino, cand_sha):
+        return False
+    return bool(orphan_predicate(text))
 
 
 def _fsync_parent_if_safe(parent: Path) -> None:
@@ -177,6 +206,7 @@ def _sweep_orphan_discard_temps(store, wiki: Path, orphan_predicate) -> int:
     if orphan_predicate is None or not wiki.is_dir() or wiki.is_symlink():
         return 0
     rows = store.suppression_rows(DISCARD_INTENT_KIND)
+    preserved = store.suppression_rows(PRESERVED_DISCARD_TEMP_KIND)
     owned = {
         str(row['payload'].get('tempName'))
         for row in rows.values()
@@ -190,14 +220,7 @@ def _sweep_orphan_discard_temps(store, wiki: Path, orphan_predicate) -> int:
             if not _DISCARD_TEMP_NAME.fullmatch(name) or name in owned:
                 continue
             path = Path(directory) / name
-            try:
-                info = os.lstat(path)
-            except OSError:
-                continue
-            if not stat.S_ISREG(info.st_mode) or now - info.st_mtime < DISCARD_ORPHAN_MIN_AGE_SECONDS:
-                continue
-            text = _read_orphan_text(path)
-            if text is None or not orphan_predicate(text):
+            if not _should_unlink_orphan(path, wiki, preserved, orphan_predicate, now):
                 continue
             try:
                 os.unlink(path)
@@ -217,15 +240,21 @@ class DiscardRecoveryMixin:
             cur.execute('DELETE FROM suppressions WHERE kind = ? AND key = ?',
                         (DISCARD_INTENT_KIND, key))
 
-    def _settle_non_regular_intent(self, key: str, target_path: str, reason: str,
-                                   *, state: str, live_kind: str | None = None,
-                                   temp_kind: str | None = None) -> None:
-        """Preserve any confirmed non-regular node, record audit evidence, and drop the intent."""
+    def _settle_intent_tx(self, key: str, target_path: str, reason: str,
+                          *, state: str, live_kind: str | None = None,
+                          temp_kind: str | None = None,
+                          live_info: tuple[int, str] | None = None,
+                          preserve_temp: tuple[str, int, str] | None = None,
+                          image_link: tuple[int, str, int, str] | None = None) -> None:
+        """Atomically record audit evidence, optional temp/ownership guards, and drop the intent."""
         payload = {
             'result': 'discard_recovery_settled', 'reason': reason, 'targetPath': target_path,
             'intentKey': key, 'intentState': state,
             **({'liveKind': live_kind} if live_kind is not None else {}),
             **({'tempKind': temp_kind} if temp_kind is not None else {}),
+            **({'liveInode': live_info[0], 'liveSha': live_info[1]} if live_info is not None else {}),
+            **({'tempRel': preserve_temp[0], 'tempInode': preserve_temp[1], 'tempSha': preserve_temp[2]}
+               if preserve_temp is not None else {}),
         }
         now = time.time_ns()
         with self._write_tx() as cur:
@@ -234,24 +263,36 @@ class DiscardRecoveryMixin:
                 'VALUES(?, ?, NULL, NULL, ?, ?)',
                 ('verify_log', target_path, _dumps(payload), now),
             )
+            if preserve_temp is not None:
+                temp_rel, temp_ino, temp_sha = preserve_temp
+                _upsert_suppression(cur, PRESERVED_DISCARD_TEMP_KIND, temp_rel, temp_sha, {
+                    'inode': temp_ino, 'targetPath': target_path, 'reason': reason,
+                }, now)
+            if image_link is not None:
+                from_ino, from_sha, to_ino, to_sha = image_link
+                _upsert_suppression(cur, DISCARD_IMAGE_LINK_KIND, target_path, to_sha, {
+                    'fromInode': from_ino, 'fromSha': from_sha,
+                    'toInode': to_ino, 'toSha': to_sha, 'reason': reason,
+                }, now)
             cur.execute('DELETE FROM suppressions WHERE kind = ? AND key = ?',
                         (DISCARD_INTENT_KIND, key))
 
     def _finish_committed_cleanup(self, cleanup_key: str, target: Path, temp_path: Path,
                                   expected_ino: int, expected_sha: str,
-                                  *, target_path: str = '') -> bool:
+                                  *, target_path: str = '', rel: str = '') -> bool:
         """Stage 4 & committed-intent recovery: unlink displaced S temp + fsync_dir -> delete intent.
 
-        Confirmed non-regular nodes (symlinks, directories, FIFOs) are preserved and settled
-        with audit evidence instead of looping forever; transient I/O errors return False.
+        Confirmed non-regular nodes (symlinks, directories, FIFOs) and unproved regular temps
+        are preserved with persistent protection and audit evidence instead of looping forever.
         """
         kind, temp_info = _inspect_node(temp_path)
         if kind == 'io_error':
             return False
+        key_target = target_path or cleanup_key.split('\n', 1)[0]
         if kind == 'non_regular':
-            self._settle_non_regular_intent(
-                cleanup_key, target_path or cleanup_key.split('\n', 1)[0],
-                'non_regular_temp_node', state='committed', temp_kind='non_regular',
+            self._settle_intent_tx(
+                cleanup_key, key_target, 'non_regular_temp_node',
+                state='committed', temp_kind='non_regular',
             )
             return True
         if kind == 'absent':
@@ -271,8 +312,13 @@ class DiscardRecoveryMixin:
                 return False
             self._delete_discard_intent(cleanup_key)
             return True
-        # Unexpected regular bytes/inode at temp path: preserve file, drop stale cleanup record.
-        self._delete_discard_intent(cleanup_key)
+        # Unexpected regular bytes/inode at temp path: preserve file from future sweeps and settle.
+        temp_rel = Path(rel).with_name(temp_path.name).as_posix() if rel else temp_path.name
+        preserve = (temp_rel, temp_info[0], temp_info[1]) if temp_info is not None else None
+        self._settle_intent_tx(
+            cleanup_key, key_target, 'unproved_committed_regular_temp',
+            state='committed', temp_kind='regular', preserve_temp=preserve,
+        )
         return True
 
     def recover_discard_intents(self, project_root: Path | str, wiki_root: Path | str, *,
@@ -319,14 +365,14 @@ class DiscardRecoveryMixin:
             report['deferred'] += 1
             return
         if path_status in ('invalid_rel', 'non_regular_parent') or target is None or rel is None:
-            self._settle_non_regular_intent(row_key, target_path, path_status, state=state or 'unknown')
+            self._settle_intent_tx(row_key, target_path, path_status, state=state or 'unknown')
             report['settledNonRegular'] += 1
             return
         temp_path = target.with_name(temp_name)
         if state == 'committed':
             if self._finish_committed_cleanup(row_key, target, temp_path,
                                               payload.get('expectedIno'), payload.get('expectedSha'),
-                                              target_path=target_path):
+                                              target_path=target_path, rel=rel):
                 report['cleaned'] += 1
             else:
                 report['deferred'] += 1
@@ -342,23 +388,32 @@ class DiscardRecoveryMixin:
                                  row_key: str, payload: dict, s_pair: tuple, d_pair: tuple,
                                  report: dict) -> None:
         from memvane.wiki.pipeline.publish import _sha256_file, _unlink_if_present
+        img = self.get_suppression(CARD_IMAGE_KIND, target_path)
+        unowned = self.get_suppression(UNOWNED_CARD_KIND, target_path) is not None
+        img_ok = (not unowned and img is not None and img['bodyHash'] == s_pair[1]
+                  and img['payload'] == {'inode': s_pair[0]})
         if temp_kind != 'regular' or temp_info != s_pair:
             # Displaced S is not proved at temp_path: never swap an unproved file into live
-            # and never commit D to card_image/verify_verdict. Preserve live and temp, record
-            # an inspectable audit settlement event, and drop the prepared intent.
+            # and never commit D to card_image/verify_verdict. Preserve live and temp (protecting
+            # unproved regular temp from future orphan sweeps) and, when card_image still proves S,
+            # record S->D link evidence so a later approved publish can continue ownership.
             reason = {
                 'regular': 'unproved_displaced_regular_temp',
                 'non_regular': 'unproved_displaced_non_regular_temp',
                 'absent': 'unproved_displaced_absent_temp',
             }.get(temp_kind, 'unproved_displaced_temp')
-            self._settle_non_regular_intent(row_key, target_path, reason, state='prepared',
-                                            live_kind='regular', temp_kind=temp_kind)
+            preserve = (
+                (Path(rel).with_name(temp_path.name).as_posix(), temp_info[0], temp_info[1])
+                if temp_kind == 'regular' and temp_info is not None else None
+            )
+            link = (int(s_pair[0]), str(s_pair[1]), int(d_pair[0]), str(d_pair[1])) if img_ok else None
+            self._settle_intent_tx(
+                row_key, target_path, reason, state='prepared', live_kind='regular',
+                temp_kind=temp_kind, live_info=(int(d_pair[0]), str(d_pair[1])),
+                preserve_temp=preserve, image_link=link,
+            )
             report['settledNonRegular' if temp_kind == 'non_regular' else 'settledAmbiguous'] += 1
             return
-        img = self.get_suppression(CARD_IMAGE_KIND, target_path)
-        unowned = self.get_suppression(UNOWNED_CARD_KIND, target_path) is not None
-        img_ok = (not unowned and img is not None and img['bodyHash'] == s_pair[1]
-                  and img['payload'] == {'inode': s_pair[0]})
         if img_ok:
             _fsync_parent_if_safe(target.parent)
             cleanup_key = self._commit_discard_stage3(
@@ -370,13 +425,32 @@ class DiscardRecoveryMixin:
             )
             # 3번 기준: temp 정리 실패 시 committed intent가 남아 다음 복구가 재시도한다.
             self._finish_committed_cleanup(cleanup_key, target, temp_path, int(s_pair[0]), str(s_pair[1]),
-                                           target_path=target_path)
+                                           target_path=target_path, rel=rel)
             report['rolledForward'] += 1
             return
         _exchange_discard(temp_path, target)
         if _sha256_file(temp_path) == d_pair:
             _unlink_if_present(temp_path)
             _fsync_parent_if_safe(target.parent)
+        self._delete_discard_intent(row_key)
+        report['rolledBack'] += 1
+
+    def _settle_prepared_non_d(self, target_path: str, rel: str, temp_path: Path, row_key: str,
+                               live_kind: str, temp_kind: str, temp_info: tuple[int, str] | None,
+                               *, unproved_regular: bool, reason_regular: str,
+                               reason_non_regular: str, report: dict) -> None:
+        if temp_kind == 'non_regular' or live_kind == 'non_regular':
+            self._settle_intent_tx(row_key, target_path, reason_non_regular,
+                                   state='prepared', live_kind=live_kind, temp_kind=temp_kind)
+            report['settledNonRegular'] += 1
+            return
+        if unproved_regular and temp_info is not None:
+            temp_rel = Path(rel).with_name(temp_path.name).as_posix()
+            self._settle_intent_tx(row_key, target_path, reason_regular, state='prepared',
+                                   live_kind=live_kind, temp_kind='regular',
+                                   preserve_temp=(temp_rel, temp_info[0], temp_info[1]))
+            report['rolledBack'] += 1
+            return
         self._delete_discard_intent(row_key)
         report['rolledBack'] += 1
 
@@ -394,13 +468,12 @@ class DiscardRecoveryMixin:
             if temp_kind == 'regular' and temp_info == d_pair:
                 _unlink_if_present(temp_path)
                 _fsync_parent_if_safe(target.parent)
-            if temp_kind == 'non_regular':
-                self._settle_non_regular_intent(row_key, target_path, 'non_regular_temp_node',
-                                                state='prepared', live_kind=live_kind, temp_kind=temp_kind)
-                report['settledNonRegular'] += 1
-            else:
-                self._delete_discard_intent(row_key)
-                report['rolledBack'] += 1
+            self._settle_prepared_non_d(
+                target_path, rel, temp_path, row_key, live_kind, temp_kind, temp_info,
+                unproved_regular=(temp_kind == 'regular' and temp_info != d_pair),
+                reason_regular='unproved_rollback_regular_temp',
+                reason_non_regular='non_regular_temp_node', report=report,
+            )
             return
         if live_kind == 'regular' and live_info == d_pair:
             self._recover_prepared_live_d(target, target_path, rel, temp_path, temp_kind,
@@ -411,10 +484,9 @@ class DiscardRecoveryMixin:
         if temp_kind == 'regular' and temp_info in (d_pair, s_pair):
             _unlink_if_present(temp_path)
             _fsync_parent_if_safe(target.parent)
-        if live_kind == 'non_regular' or temp_kind == 'non_regular':
-            self._settle_non_regular_intent(row_key, target_path, 'non_regular_node',
-                                            state='prepared', live_kind=live_kind, temp_kind=temp_kind)
-            report['settledNonRegular'] += 1
-            return
-        self._delete_discard_intent(row_key)
-        report['rolledBack'] += 1
+        self._settle_prepared_non_d(
+            target_path, rel, temp_path, row_key, live_kind, temp_kind, temp_info,
+            unproved_regular=(temp_kind == 'regular' and temp_info not in (d_pair, s_pair)),
+            reason_regular='unproved_orphan_regular_temp',
+            reason_non_regular='non_regular_node', report=report,
+        )

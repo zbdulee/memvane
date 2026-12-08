@@ -42,9 +42,11 @@ UNOWNED_CARD_KIND = 'unowned_card'
 CAPACITY_ANSWER_KIND = 'capacity_answer'
 VERIFY_VERDICT_KIND = 'verify_verdict'
 DISCARD_INTENT_KIND = 'discard_intent'
+PRESERVED_DISCARD_TEMP_KIND = 'preserved_discard_temp'
+DISCARD_IMAGE_LINK_KIND = 'discard_image_link'
 SUPPRESSION_KINDS = ('verify', 'dedup', 'supersession', PRUNED_REVISION_KIND, CARD_IMAGE_KIND,
                      PRUNE_INTENT_KIND, CAPACITY_ANSWER_KIND, UNOWNED_CARD_KIND, VERIFY_VERDICT_KIND,
-                     DISCARD_INTENT_KIND)
+                     DISCARD_INTENT_KIND, PRESERVED_DISCARD_TEMP_KIND, DISCARD_IMAGE_LINK_KIND)
 # Terminal verify_jobs reasons that settled a (cardSha256, sourceRevisions) pair.
 # Pre-check closes (stale_revision, card_missing, changed_before_verify, superseded) and
 # non-verdict policy skips (source_folder_excluded) did not adjudicate the bytes.

@@ -11,8 +11,9 @@ import time
 
 from memvane.wiki.pipeline.review_reload import (_canonical_revisions, _generation_entry,
                                                  proof_digest_of)
-from memvane.wiki.pipeline.types import (CARD_IMAGE_KIND, DEDUP_STATES, SUPPRESSION_KINDS,
-                                         UNOWNED_CARD_KIND, VERIFY_VERDICT_KIND, PipelineError)
+from memvane.wiki.pipeline.types import (CARD_IMAGE_KIND, DEDUP_STATES, DISCARD_IMAGE_LINK_KIND,
+                                         SUPPRESSION_KINDS, UNOWNED_CARD_KIND, VERIFY_VERDICT_KIND,
+                                         PipelineError)
 from memvane.wiki.pipeline.verify_queue import IN_TARGET_LIST, target_list_param
 
 
@@ -66,25 +67,44 @@ def _release_card_image(db, target, inode, digest, *, exclude='', require_creati
     return True if found and not require_creation else None
 
 
+def _discard_image_link_matches(previous, link, predecessor: int, expected: str) -> bool:
+    """True when an ambiguous-discard settlement linked ``previous`` (S) to live ``(predecessor, expected)`` (D)."""
+    if previous is None or link is None:
+        return False
+    payload = _loads(link['payload_json'])
+    if not isinstance(payload, dict):
+        return False
+    return (
+        previous['body_hash'] == payload.get('fromSha')
+        and _loads(previous['payload_json']) == {'inode': payload.get('fromInode')}
+        and link['body_hash'] == expected == payload.get('toSha')
+        and predecessor == payload.get('toInode')
+    )
+
+
 def remember_card_image(cur, image: tuple[str, int | None], publish, now: int) -> None:
     """Carry ownership or a confirmed mismatch across a successful publish."""
     key, predecessor = image
     expected = publish['expected_target_sha']
     if expected is None:
         # Only an actual new creation can replace a known unowned card at this path.
-        cur.execute('DELETE FROM suppressions WHERE kind = ? AND key = ?', (UNOWNED_CARD_KIND, key))
+        cur.execute('DELETE FROM suppressions WHERE kind IN (?, ?) AND key = ?',
+                    (UNOWNED_CARD_KIND, DISCARD_IMAGE_LINK_KIND, key))
     else:
         if predecessor is None:
             return
         rows = {row['kind']: row for row in cur.execute(
-            'SELECT kind, body_hash, payload_json FROM suppressions WHERE key = ? AND kind IN (?, ?)',
-            (key, CARD_IMAGE_KIND, UNOWNED_CARD_KIND),
+            'SELECT kind, body_hash, payload_json FROM suppressions WHERE key = ? AND kind IN (?, ?, ?)',
+            (key, CARD_IMAGE_KIND, UNOWNED_CARD_KIND, DISCARD_IMAGE_LINK_KIND),
         )}
         if UNOWNED_CARD_KIND in rows:
             return
         previous = rows.get(CARD_IMAGE_KIND)
         if previous is not None:
-            if previous['body_hash'] != expected or _loads(previous['payload_json']) != {'inode': predecessor}:
+            direct_ok = (previous['body_hash'] == expected
+                         and _loads(previous['payload_json']) == {'inode': predecessor})
+            if not direct_ok and not _discard_image_link_matches(
+                    previous, rows.get(DISCARD_IMAGE_LINK_KIND), predecessor, expected):
                 return
         else:
             evidence = _release_card_image(cur, publish['target_path'], predecessor, expected,
@@ -100,6 +120,7 @@ def remember_card_image(cur, image: tuple[str, int | None], publish, now: int) -
         'payload_json = excluded.payload_json, updated_ns = excluded.updated_ns',
         (CARD_IMAGE_KIND, key, publish['temp_sha'], _dumps({'inode': publish['temp_ino']}), now),
     )
+    cur.execute('DELETE FROM suppressions WHERE kind = ? AND key = ?', (DISCARD_IMAGE_LINK_KIND, key))
 
 
 def _unpack_v1_review(item: dict) -> tuple[dict, bytes | None, str | None]:

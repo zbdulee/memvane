@@ -23,9 +23,13 @@ from unittest import mock
 
 from memvane.settings import types as settings_types
 from memvane.wiki.card import api as wiki_card
-from memvane.wiki.compile import selected_execution, supersession, wiki_compile, wiki_compile_worker
+from memvane.wiki.compile import backfill_work, selected_execution, supersession, wiki_compile, wiki_compile_worker
+from memvane.wiki.lifecycle import api as wiki_lifecycle
 from memvane.wiki.pipeline import api as pipeline
-from memvane.wiki.pipeline.types import CAPACITY_ANSWER_KIND, CARD_IMAGE_KIND, VERIFY_VERDICT_KIND
+from memvane.wiki.pipeline.types import (
+    CAPACITY_ANSWER_KIND, CARD_IMAGE_KIND, DISCARD_IMAGE_LINK_KIND, DISCARD_INTENT_KIND,
+    VERIFY_VERDICT_KIND,
+)
 from memvane.wiki.verify import api as verify
 from memvane.wiki.workspace import api as workspace
 from tests.support import settings_fake
@@ -290,8 +294,8 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
         meta, _ = wiki_card.parse_frontmatter(self.card.read_text(encoding='utf-8'))
         self.assertEqual(meta.get('status'), 'generated')
 
-    def test_c5a_cross_source_post_extract_discard_deferral_reuses_frozen_answer(self):
-        # Card A comes from source A (docs/alpha.md) with canonicalKey 'alpha'.
+    def test_c5a_project_wide_pre_extract_deferral_holds_unrelated_source_until_recovery(self):
+        # Card A comes from source A (docs/alpha.md) and retains an unsettled prepared discard_intent.
         self._compile_candidate('# Alpha\n\nInitial source A.\n', summary='Initial claim A.')
         cfg = self._config()
         FakeEngines({'verify': FAIL_VERDICT}).install(self)
@@ -300,7 +304,6 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
         verify.enqueue_manual_review(self.root, cfg, CARD_REL, engine='claude')
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             store_cls = type(store)
-        # Crash after exchange before Stage 3 so Card A retains an unsettled prepared discard_intent.
         with mock.patch.object(
             store_cls, '_commit_discard_stage3',
             side_effect=sqlite3.OperationalError('crash before stage3'),
@@ -344,38 +347,27 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
         fake = FakeEngines({'extract': extract_payload, 'verify': pass_verdict}).install(self)
         args = argparse.Namespace(cwd=str(self.root), json=False, flush_all=True)
 
-        # Pass 1: recovery transiently fails -> source B extracts ONCE, writer emits deferred/discard_intent_pending,
-        # worker durably freezes the extracted answer and preserves source B job + pending refresh without partialCompile.
+        # Pass 1: recovery transiently fails -> project-wide pre-extract deferral holds Source B
+        # with ZERO extractions, preserving job and pending refresh without mutating job keys.
         with mock.patch.object(store_cls, 'recover_discard_intents',
                                side_effect=OSError(errno.EIO, 'transient recovery io')), \
                 mock.patch.object(workspace, 'request_sync', return_value=True):
             rc1 = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
         self.assertEqual(rc1, 0)
-        self.assertEqual([c['task'] for c in fake.calls], ['extract'])
+        self.assertEqual([c['task'] for c in fake.calls], [])
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             queued = store.queued_jobs('source')
             self.assertEqual(len(queued), 1)
-            payload = queued[0]['payload']
-            self.assertNotIn('partialCompile', payload)
-            self.assertEqual(payload.get('_deferredDiscardTargets'), [CARD_REL])
-            self.assertEqual(len(store.suppression_rows(CAPACITY_ANSWER_KIND)), 1)
+            self.assertNotIn('partialCompile', queued[0]['payload'])
+            self.assertNotIn('_deferredDiscardTargets', queued[0]['payload'])
+            self.assertEqual(store.suppression_rows(CAPACITY_ANSWER_KIND), {})
             self.assertTrue(store.has_prepared_discard_intent(CARD_REL))
         self.assertEqual(len(wiki_card.unresolved_pending_refreshes(self.root)), 1)
 
-        # Pass 1.5: recovery STILL fails transiently -> pre-extract deferral triggers on _deferredDiscardTargets (0 calls).
-        with mock.patch.object(store_cls, 'recover_discard_intents',
-                               side_effect=OSError(errno.EIO, 'still failing')), \
-                mock.patch.object(workspace, 'request_sync', return_value=True):
-            rc_mid = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
-        self.assertEqual(rc_mid, 0)
-        self.assertEqual([c['task'] for c in fake.calls], ['extract'])
-
-        # Pass 2: recovery settles Card A's prepared intent -> source B reuses the frozen answer (0 extra extractions!),
-        # revives/updates Card A, verifies it, resolves pending refresh, and prunes capacity_answer.
+        # Pass 2: recovery settles Card A's prepared intent -> Source B extracts ONCE, revives & verifies Card A.
         with mock.patch.object(workspace, 'request_sync', return_value=True):
             rc2 = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
         self.assertEqual(rc2, 0)
-        self.assertEqual([c['task'] for c in fake.calls if c['task'] == 'extract'], ['extract'])
         self.assertEqual([c['task'] for c in fake.calls], ['extract', 'verify'])
         meta, ok = wiki_card.parse_frontmatter(self.card.read_text(encoding='utf-8'))
         self.assertTrue(ok)
@@ -384,11 +376,191 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             self.assertEqual(store.pending_discard_intent_count(), 0)
             self.assertEqual(store.queued_jobs('source'), [])
+
+    def test_c5a_concurrent_post_extract_discard_pending_defers_without_repeat_billing(self):
+        # J1 fails so J2 is ready to crash into a prepared discard_intent concurrently during Source B extraction.
+        self._compile_candidate('# Alpha\n\nInitial source A.\n', summary='Initial claim A.')
+        cfg = self._config()
+        FakeEngines({'verify': FAIL_VERDICT}).install(self)
+        with mock.patch.object(workspace, 'request_sync', return_value=True):
+            verify.run(self.root, cfg, cfg['compile'])
+        verify.enqueue_manual_review(self.root, cfg, CARD_REL, engine='claude')
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            store_cls = type(store)
+            self.assertFalse(store.has_prepared_discard_intent(CARD_REL))
+
+        source_b_rel = 'docs/beta.md'
+        self.project.write_note(source_b_rel, '# Beta\n\nConcurrent update for alpha.\n')
+        bound = workspace.selected(self.root)
+        self.assertIsNotNone(bound)
+        source_q = self.root / '.memvane/compile/source-queue.jsonl'
+        wiki_card.record_pending_refresh(self.root, source_b_rel, 'claude')
+        with pipeline.open_pipeline(self.root) as store:
+            store.append_jobs('source', [{
+                'ts': '2026-07-04T00:05:30Z',
+                'source': {'kind': 'file', 'collection': self.project.raw_name, 'path': source_b_rel},
+                'engine': 'claude',
+                'trigger': 'post_tool_source',
+                'selectedRoute': workspace.route_identity(bound),
+            }])
+
+        extract_payload = {
+            'candidates': [{
+                'title': 'Alpha',
+                'canonicalKey': 'alpha',
+                'suggestedType': 'concept',
+                'summary': 'Concurrent update for alpha.',
+                'confidence': 'high',
+                'sources': [{'kind': 'file', 'collection': self.project.raw_name, 'path': source_b_rel}],
+            }],
+        }
+        pass_verdict = {
+            'verdict': 'pass',
+            'claims': [{'claim': 'Concurrent update for alpha.', 'supported': True,
+                        'quote': 'Concurrent update for alpha.', 'sourcePath': source_b_rel}],
+            'reasons': [],
+        }
+        fake = FakeEngines({'extract': extract_payload, 'verify': FAIL_VERDICT}).install(self)
+        args = argparse.Namespace(cwd=str(self.root), json=False, flush_all=True)
+
+        real_run_extractor = wiki_compile_worker.run_extractor
+        raced = {'done': False}
+
+        def extract_then_concurrent_discard_crash(*a, **kw):
+            out = real_run_extractor(*a, **kw)
+            if not raced['done']:
+                raced['done'] = True
+                # Concurrent J2 crashes after exchange before Stage 3 -> prepared intent appears post-extraction!
+                with mock.patch.object(
+                    store_cls, '_commit_discard_stage3',
+                    side_effect=sqlite3.OperationalError('concurrent crash before stage3'),
+                ):
+                    verify.run(self.root, cfg, cfg['compile'])
+            return out
+
+        # Pass 1: no prepared intent before extract -> extracts once -> concurrent prepared intent appears ->
+        # writer emits deferred/discard_intent_pending -> job preserved WITHOUT partialCompile or new keys.
+        with mock.patch.object(wiki_compile_worker, 'run_extractor',
+                               side_effect=extract_then_concurrent_discard_crash), \
+                mock.patch.object(workspace, 'request_sync', return_value=True):
+            rc1 = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
+        self.assertEqual(rc1, 0)
+        self.assertTrue(raced['done'])
+        self.assertEqual([c['task'] for c in fake.calls if c['task'] == 'extract'], ['extract'])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            queued = store.queued_jobs('source')
+            self.assertEqual(len(queued), 1)
+            payload = queued[0]['payload']
+            self.assertNotIn('partialCompile', payload)
+            self.assertNotIn('_deferredDiscardTargets', payload)
             self.assertEqual(store.suppression_rows(CAPACITY_ANSWER_KIND), {})
+            self.assertTrue(store.has_prepared_discard_intent(CARD_REL))
+            # Frozen-backfill binding remains identical to v1.1.12/v1.1.13 (no new excluded keys).
             self.assertEqual(
-                store.get_suppression(CARD_IMAGE_KIND, CARD_REL)['bodyHash'],
-                hashlib.sha256(self.card.read_bytes()).hexdigest(),
+                backfill_work._source_binding({'source': {'path': source_b_rel}, 'engine': 'claude'}),
+                {'source': {'path': source_b_rel}, 'engine': 'claude'},
             )
+        self.assertEqual(len(wiki_card.unresolved_pending_refreshes(self.root)), 1)
+
+        # Pass 1.5 & 1.6: while recovery keeps failing transiently, project-wide pre-extract deferral
+        # prevents ANY repeated extraction (0 extra extract calls across repeated retries!).
+        for _ in range(2):
+            with mock.patch.object(store_cls, 'recover_discard_intents',
+                                   side_effect=OSError(errno.EIO, 'still failing')), \
+                    mock.patch.object(workspace, 'request_sync', return_value=True):
+                rc_wait = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
+            self.assertEqual(rc_wait, 0)
+        self.assertEqual([c['task'] for c in fake.calls if c['task'] == 'extract'], ['extract'])
+
+        # Pass 2: recovery succeeds -> accepted boundary allows 1 extraction to publish & verify Card A.
+        fake2 = FakeEngines({'extract': extract_payload, 'verify': pass_verdict}).install(self)
+        with mock.patch.object(workspace, 'request_sync', return_value=True):
+            rc2 = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
+        self.assertEqual(rc2, 0)
+        self.assertEqual([c['task'] for c in fake2.calls], ['extract', 'verify'])
+        meta, ok = wiki_card.parse_frontmatter(self.card.read_text(encoding='utf-8'))
+        self.assertTrue(ok)
+        self.assertEqual(meta.get('status'), 'verified')
+        self.assertEqual(wiki_card.unresolved_pending_refreshes(self.root), [])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.pending_discard_intent_count(), 0)
+            self.assertEqual(store.queued_jobs('source'), [])
+
+    def test_p2_4_ambiguous_absent_temp_settlement_then_revival_verify_and_source_retire(self):
+        # 1. Real writer creates Card A (S, generated, card_image == S).
+        self._compile_candidate('# Alpha\n\nInitial source A.\n', summary='Initial claim A.')
+        s_sha = hashlib.sha256(self.card.read_bytes()).hexdigest()
+        cfg = self._config()
+        FakeEngines({'verify': FAIL_VERDICT}).install(self)
+        with mock.patch.object(workspace, 'request_sync', return_value=True):
+            verify.run(self.root, cfg, cfg['compile'])
+        verify.enqueue_manual_review(self.root, cfg, CARD_REL, engine='claude')
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            store_cls = type(store)
+        # 2. Crash after exchange before Stage 3 -> live == D, temp == S, prepared intent remains.
+        with mock.patch.object(
+            store_cls, '_commit_discard_stage3',
+            side_effect=sqlite3.OperationalError('crash after exchange before stage3'),
+        ):
+            verify.run(self.root, cfg, cfg['compile'])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            intent = store.suppression_rows(DISCARD_INTENT_KIND)[CARD_REL]['payload']
+        temp_path = self.card.with_name(intent['tempName'])
+        self.assertTrue(temp_path.is_file())
+        # 3. Temp becomes absent before recovery -> recovery settles ambiguously without rolling forward!
+        temp_path.unlink()
+        d_bytes = self.card.read_bytes()
+        d_ino = self.card.lstat().st_ino
+        d_sha = hashlib.sha256(d_bytes).hexdigest()
+        with pipeline.open_pipeline(self.root) as store:
+            rec = store.recover_discard_intents(self.root, self.wiki)
+            img = store.get_suppression(CARD_IMAGE_KIND, CARD_REL)
+            link = store.get_suppression(DISCARD_IMAGE_LINK_KIND, CARD_REL)
+        self.assertEqual((rec['rolledForward'], rec['settledAmbiguous'], rec['deferred']), (0, 1, 0))
+        # Safety: card_image remains S (unproved D is NOT promoted and unapproved deletion is blocked).
+        self.assertEqual(img['bodyHash'], s_sha)
+        self.assertIsNotNone(link)
+        self.assertEqual((link['bodyHash'], link['payload']['toInode']), (d_sha, d_ino))
+        self.assertFalse(pipeline.card_image_matches(
+            self.root, self.card, self.card.read_text(encoding='utf-8'), retirement_wiki_root=self.wiki,
+        ))
+
+        # 4. Approved compile revival (D -> G) carries ownership via S->D link and consumes the link!
+        revived = self._compile_candidate('# Alpha\n\nRevived source v2.\n', summary='Revived claim v2.')
+        self.assertEqual((revived['rc'], revived['action']), (0, 'updated'))
+        g_sha = hashlib.sha256(self.card.read_bytes()).hexdigest()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.get_suppression(CARD_IMAGE_KIND, CARD_REL)['bodyHash'], g_sha)
+            self.assertIsNone(store.get_suppression(DISCARD_IMAGE_LINK_KIND, CARD_REL))
+
+        # 5. Approved verify (G -> V) promotes ownership to V!
+        pass_v2 = {
+            'verdict': 'pass',
+            'claims': [{'claim': 'Revived claim v2.', 'supported': True,
+                        'quote': 'Revived source v2.', 'sourcePath': SOURCE_REL}],
+            'reasons': [],
+        }
+        FakeEngines({'verify': pass_v2}).install(self)
+        with mock.patch.object(workspace, 'request_sync', return_value=True):
+            verify.run(self.root, cfg, cfg['compile'])
+        meta, ok = wiki_card.parse_frontmatter(self.card.read_text(encoding='utf-8'))
+        self.assertTrue(ok)
+        self.assertEqual(meta.get('status'), 'verified')
+        v_sha = hashlib.sha256(self.card.read_bytes()).hexdigest()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.get_suppression(CARD_IMAGE_KIND, CARD_REL)['bodyHash'], v_sha)
+
+        # 6. Delete source -> real source-retire succeeds with ZERO held_ownership!
+        deleted_rev = self.project.revision(self.source)['sha256']
+        self.source.unlink()
+        bound = workspace.selected(self.root)
+        with mock.patch.object(workspace, 'request_sync', return_value=True):
+            retire_out = wiki_lifecycle.retire_deleted_source(
+                self.root, cfg, bound, self.project.raw_name, SOURCE_REL, deleted_rev,
+            )
+        self.assertEqual(retire_out['state'], 'done')
+        self.assertEqual(retire_out.get('heldOwnership', 0), 0)
+        self.assertFalse(self.card.exists())
 
     # -- C6b: S2 settled -> S3 edit revives through real worker + verify + sync ----------------
 

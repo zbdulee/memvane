@@ -26,8 +26,10 @@ from memvane.wiki.card import api as wiki_card
 from memvane.wiki.pipeline import api as pipeline
 from memvane.wiki.pipeline.types import (
     CARD_IMAGE_KIND,
+    DISCARD_IMAGE_LINK_KIND,
     DISCARD_INTENT_KIND,
     FENCE_GLOBAL_PUBLISH,
+    PRESERVED_DISCARD_TEMP_KIND,
     VERIFY_VERDICT_KIND,
 )
 from memvane.wiki.verify import api as verify
@@ -1038,11 +1040,53 @@ class StageCDiscardTransitionTests(VerifyCase):
                 self.assertEqual(img['bodyHash'], s_sha)
                 self.assertNotEqual(verdict['payload'].get('result'), 'discarded')
                 self.assertEqual(self._suppressions(DISCARD_INTENT_KIND), {})
+                links = self._suppressions(DISCARD_IMAGE_LINK_KIND)
+                self.assertIn(CARD_REL, links)
+                self.assertEqual(links[CARD_REL]['bodyHash'], hashlib.sha256(d_bytes).hexdigest())
+                self.assertEqual(links[CARD_REL]['payload']['toInode'], self.card.lstat().st_ino)
+                self.assertEqual(links[CARD_REL]['payload']['fromSha'], s_sha)
                 self.assertTrue(any(
                     a['payload'].get('result') == 'discard_recovery_settled'
                     and a['payload'].get('reason') == expected_reason
                     for a in audits
                 ))
+
+    def test_p2_3_preserved_unproved_discarded_temp_survives_real_verify_orphan_sweeps(self):
+        d_bytes, s_sha, temp_path = self._setup_post_exchange_prepared_intent()
+        # Replace temp with a DIFFERENT-inode regular file that satisfies real _is_discarded_auto_card
+        # and is older than DISCARD_ORPHAN_MIN_AGE_SECONDS (60s).
+        unproved_text = d_bytes.decode('utf-8').replace('claim', 'unproved claim', 1)
+        self.assertTrue(worker._is_discarded_auto_card(unproved_text))
+        unproved_bytes = unproved_text.encode('utf-8')
+        temp_path.unlink()
+        temp_path.write_bytes(unproved_bytes)
+        old_ts = os.stat(temp_path).st_mtime - 300.0
+        os.utime(temp_path, (old_ts, old_ts))
+        unproved_ino = temp_path.lstat().st_ino
+        unproved_sha = hashlib.sha256(unproved_bytes).hexdigest()
+
+        # Also plant an unrelated aged discarded orphan to confirm the real sweep actively runs.
+        unrelated_orphan = self.card.with_name('.discard-unrelated99.tmp')
+        unrelated_orphan.write_bytes(unproved_bytes)
+        os.utime(unrelated_orphan, (old_ts, old_ts))
+
+        # Pass 1 through real verify.run: settles the prepared intent AND runs same-pass orphan sweep
+        # with real _is_discarded_auto_card. Passes 2 and 3 run subsequent orphan sweeps with 0 intents.
+        for _ in range(3):
+            self.run_verify()
+            self.assertFalse(unrelated_orphan.exists(), 'unrelated aged discarded orphan must be swept')
+            self.assertTrue(temp_path.is_file(), 'preserved unproved discarded temp must survive orphan sweep')
+            self.assertEqual(temp_path.lstat().st_ino, unproved_ino)
+            self.assertEqual(temp_path.read_bytes(), unproved_bytes)
+            self.assertEqual(self.card.read_bytes(), d_bytes)
+
+        self.assertEqual(self._suppressions(DISCARD_INTENT_KIND), {})
+        preserved = self._suppressions(PRESERVED_DISCARD_TEMP_KIND)
+        temp_rel = temp_path.relative_to(self.root / '.memvane/wiki').as_posix()
+        self.assertIn(temp_rel, preserved)
+        self.assertEqual(preserved[temp_rel]['bodyHash'], unproved_sha)
+        self.assertEqual(preserved[temp_rel]['payload']['inode'], unproved_ino)
+        self.assertEqual(self._suppressions(CARD_IMAGE_KIND)[CARD_REL]['bodyHash'], s_sha)
 
 
 if __name__ == '__main__':
