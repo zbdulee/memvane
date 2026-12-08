@@ -1090,14 +1090,15 @@ def _is_discarded_card_text(old: str) -> bool:
 
 
 def _reject_prepared_discard(record: dict, candidate_log, check: bool) -> int:
+    """Defer compile while a prepared discard_intent is still unsettled (P1-2: keep job & refresh open)."""
     if check:
-        return _checked("merge-needed", ["discard_intent_pending"])
-    record["action"] = "merge-needed"
-    record["lint"] = {"verdict": "needs_review", "findings": ["discard_intent_pending"]}
+        return _checked("deferred", ["discard_intent_pending"])
+    record["action"] = "deferred"
+    record["reason"] = "discard_intent_pending"
     candidate_log.append(record)
-    print(json.dumps({"action": "merge-needed", "targetPath": record["targetPath"],
-                      "findings": ["discard_intent_pending"]}, ensure_ascii=False))
-    return 0
+    print(json.dumps({"action": "deferred", "reason": "discard_intent_pending",
+                      "targetPath": record["targetPath"]}, ensure_ascii=False))
+    return 1
 
 
 def _publish_revived_card(root: Path, selected, wiki_root: Path, candidate: dict, record: dict,

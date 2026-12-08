@@ -859,6 +859,63 @@ def _extract_for_job(root, config, compile_cfg, job, target, source_revision, se
         run_extractor=run_extractor, set_cooldown=set_cooldown, record=record)
 
 
+def _prepared_intent_blocks_source(root: Path, wiki_root: Path, job: dict, source_rel: str) -> bool:
+    """True when an unsettled prepared ``discard_intent`` touches a card linked to ``source_rel``."""
+    from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.pipeline.types import DISCARD_INTENT_KIND
+    if not pipeline.pipeline_db_path(root).exists():
+        return False
+    try:
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            rows = store.suppression_rows(DISCARD_INTENT_KIND)
+    except (OSError, ValueError, sqlite3.Error):
+        return False
+    job_target = job.get('targetPath')
+    for row_key, row in rows.items():
+        payload = row.get('payload') if isinstance(row.get('payload'), dict) else {}
+        if payload.get('state') != 'prepared':
+            continue
+        target_path = str(payload.get('targetPath') or row_key)
+        if isinstance(job_target, str) and job_target == target_path:
+            return True
+        if _intent_card_cites_source(root, wiki_root, payload, target_path, source_rel):
+            return True
+    return False
+
+
+def _intent_card_cites_source(root: Path, wiki_root: Path, payload: dict, target_path: str, source_rel: str) -> bool:
+    rel = payload.get('rel')
+    if not isinstance(rel, str) or not rel:
+        try:
+            prefix = wiki_root.resolve().relative_to(root.resolve()).as_posix().rstrip('/') + '/'
+            rel = target_path[len(prefix):] if prefix != '/' and target_path.startswith(prefix) else target_path
+        except ValueError:
+            rel = target_path[len('.memvane/wiki/'):] if target_path.startswith('.memvane/wiki/') else target_path
+    path = wiki_root / rel
+    try:
+        if path.is_symlink() or not path.is_file():
+            return True
+        text = path.read_text(encoding='utf-8')
+    except (OSError, UnicodeError):
+        # Fail-closed: if the card cannot be read while prepared intent is pending, defer extraction.
+        return True
+    revs = wiki_freshness.card_revisions(text)
+    if any(isinstance(item, dict) and item.get('path') == source_rel for item in (revs or ())):
+        return True
+    return source_rel in text
+
+
+def _pre_extract_deferral(root: Path, config: dict, selected_route, source_revision: dict,
+                          job: dict, source_rel: str, cpath) -> bool:
+    wiki_root = (root / config.get('wikiPath', settings_types.WIKI_REL)).resolve()
+    if _prepared_intent_blocks_source(root, wiki_root, job, source_rel):
+        cpath.append(bounded_failure('deferred', job, 'discard_intent_pending'))
+        return True
+    if selected_route is not None and _capacity_deferred(selected_route, source_revision, job, cpath):
+        return True
+    return False
+
+
 def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
                 checkout=None) -> tuple[bool, bool, list[str]]:
     """Return (processed, preserve_job, verify_target_paths).
@@ -960,7 +1017,7 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
                                       bound_pending, cpath)
         if reuse is not None:
             return reuse
-    if selected_route is not None and _capacity_deferred(selected_route, source_revision, job, cpath):
+    if _pre_extract_deferral(root, config, selected_route, source_revision, job, rel, cpath):
         return False, True, []
 
     answer = _extract_for_job(
@@ -1062,6 +1119,10 @@ def _account_for_write(state, result, action, original, observed, own_rejects):
         return {**{key: result.get(key) for key in ("title", "canonicalKey", "size", "reason")},
                 "_candidate": original}
     if _account_permanent_rejection(state, result, action):
+        return None
+    if action == 'deferred':
+        state.failed_compile = True
+        state.refresh_complete = False
         return None
     if not isinstance(result, dict) or action in {"rejected", "conflict"}:
         if not own_rejects:

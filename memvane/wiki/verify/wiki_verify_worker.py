@@ -806,14 +806,47 @@ def _commit_kept_atomic(store, row: dict, token: str, job: dict, expected: str,
     return 'done', 'kept', True
 
 
+def _check_freshness_for_discard(root: Path, config: dict, job: dict) -> str:
+    freshness = source_freshness(root, config, job)
+    if freshness is None or freshness.get("state") == wiki_markers.FRESH:
+        return "fresh"
+    return "stale_revision" if freshness.get("state") == wiki_markers.STALE else "source_unknown"
+
+
 def _map_discard_outcome(root: Path, config: dict, store, token: str, row: dict, job: dict,
                          expected: str, rendered_sha: str, recorded: dict, record: dict,
-                         result_label: str, outcome: dict, log_path) -> tuple[str, str, bool]:
+                         result_label: str, host_fp: str, outcome: dict, log_path) -> tuple[str, str, bool]:
     state = outcome['state']
     if state == 'discarded':
         reindex_wiki(root, config)
         log_verdict(log_path, {**record, 'result': 'discarded', 'discardedCardSha256': rendered_sha})
         return 'done', 'discarded', True
+    if state in ('stale_revision', 'source_unknown'):
+        if state == 'stale_revision':
+            _persist_paid_verdict(root, store, job, expected, recorded,
+                                  publish_held='source_changed_during_verify', ts=record.get('ts'),
+                                  preserve_streak=True)
+            log_verdict(log_path, {**record, 'result': 'skipped', 'reason': 'source_changed_during_verify'})
+            return 'done', 'stale_revision', True
+        log_verdict(log_path, {**record, 'result': 'deferred', 'reason': 'source_changed_during_verify'})
+        return 'queued', 'source_unknown', False
+    if state == 'streak_invalidated':
+        gen_id = outcome.get('genId')
+        streak = (
+            {'count': 1, 'jobId': row['jobId'], 'genId': gen_id, 'hostFingerprint': host_fp}
+            if isinstance(gen_id, int) else None
+        )
+        return _commit_kept_atomic(store, row, token, job, expected, recorded, record, result_label,
+                                   negative_streak=streak, log_path=log_path)
+    return _map_discard_non_terminal(
+        store, token, row, job, expected, recorded, record, result_label, outcome, log_path,
+    )
+
+
+def _map_discard_non_terminal(store, token: str, row: dict, job: dict, expected: str,
+                              recorded: dict, record: dict, result_label: str,
+                              outcome: dict, log_path) -> tuple[str, str, bool]:
+    state = outcome['state']
     if state == 'fenced':
         log_verdict(log_path, {**record, 'result': 'deferred', 'reason': 'publish_fenced'})
         return 'queued', 'publish_fenced', False
@@ -833,7 +866,8 @@ def _map_discard_outcome(root: Path, config: dict, store, token: str, row: dict,
 
 
 def _execute_discard_exchange(root: Path, config: dict, store, token: str, row: dict, job: dict,
-                              wiki_root: Path, text: str, expected: str, recorded: dict,
+                              live: Path, wiki_root: Path, text: str, expected: str,
+                              proof: str, gen_id: int | None, recorded: dict,
                               record: dict, result_label: str, host_roots, host_fp: str,
                               log_path, *, now=None) -> tuple[str, str, bool]:
     from memvane.route import api as route_api
@@ -860,14 +894,17 @@ def _execute_discard_exchange(root: Path, config: dict, store, token: str, row: 
     if None in (d_proof, d_row, k_proof, k_row):
         return _commit_kept_atomic(store, row, token, job, expected, recorded, record, result_label,
                                    log_path=log_path)
+    wiki_rel = live.resolve().relative_to(wiki_root).as_posix()
     try:
         # 1번 기준: 교환·소유 정산·잡 종결 결과를 확인해야 discard/kept/재시도 분기가 정확하다.
         outcome = store.discard_card_exchange(
             root, wiki_root, target_path, rendered,
             expected_sha=expected, job_id=row['jobId'], claim_token=token,
             host_fingerprint=host_fp, verdict_proof=d_proof, verdict_row=d_row,
-            kept_proof=k_proof, kept_row=k_row,
+            kept_proof=k_proof, kept_row=k_row, wiki_rel=wiki_rel,
+            expected_proof=proof, expected_gen_id=gen_id,
             verify_hosts=lambda: route_api.bundle_fingerprint(root, host_roots, include_dev=False) == host_fp,
+            verify_freshness=lambda: _check_freshness_for_discard(root, config, job),
             lock_context=_card_locks(root),
         )
     except (OSError, ValueError, sqlite3.Error):
@@ -875,7 +912,7 @@ def _execute_discard_exchange(root: Path, config: dict, store, token: str, row: 
         return 'queued', 'discard_write_failed', False
     return _map_discard_outcome(
         root, config, store, token, row, job, expected, rendered_sha,
-        recorded, record, result_label, outcome, log_path,
+        recorded, record, result_label, host_fp, outcome, log_path,
     )
 
 
@@ -887,6 +924,10 @@ def _settle_negative_review(root: Path, config: dict, store, token: str, row: di
     result_label = 'inconclusive' if recorded['verdict'] == 'inconclusive' else 'kept'
     target_path = str(job.get('targetPath') or '')
     hosts_ok, host_info = _host_discard_state(root, host_cache)
+    # P2-1: host bundle lookup may take up to 120s per host; recheck source freshness after it.
+    post_host_stale = _stale_after_verdict(root, store, config, job, expected, recorded, record, log_path)
+    if post_host_stale is not None:
+        return post_host_stale
     if not hosts_ok:
         return _commit_kept_atomic(
             store, row, token, job, expected, recorded, record, result_label,
@@ -915,8 +956,8 @@ def _settle_negative_review(root: Path, config: dict, store, token: str, row: di
         return _commit_kept_atomic(store, row, token, job, expected, recorded, record, result_label,
                                    negative_streak=streak, log_path=log_path)
     return _execute_discard_exchange(
-        root, config, store, token, row, job, wiki_root, text, expected,
-        recorded, record, result_label, host_roots, host_fp, log_path, now=now,
+        root, config, store, token, row, job, live, wiki_root, text, expected,
+        proof, decision['genId'], recorded, record, result_label, host_roots, host_fp, log_path, now=now,
     )
 
 
