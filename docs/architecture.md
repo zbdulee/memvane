@@ -376,6 +376,11 @@ adapters use no-tools/read-only style flags; Hermes uses its safest one-shot
 mode, but may still leave host-local persistence if the host CLI has no
 equivalent persistence-off flag.
 
+Wiki cards under `.memvane/wiki` are machine-only: people do not edit them. The
+existing handling of non-managed pages and hand-written sections below is current
+code behavior, not a contract for new designs (see the
+[working rules](dev/contexts/working-rules.md)).
+
 `memvane/wiki/compile/wiki_compile.py` is the deterministic writer. It:
 
 - rejects unsafe paths and transcript-like content;

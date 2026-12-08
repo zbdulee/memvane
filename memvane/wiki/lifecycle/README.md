@@ -2,6 +2,8 @@
 
 삭제된 source의 증명과 카드 퇴역을 다룬다. 관련 상세는 [검수 문서](../verify/README.md)에 있다.
 
+위키 카드는 기계 전용이며 사람은 편집하지 않는다([공통 개발 규칙](../../../docs/dev/contexts/working-rules.md)). 이 문서의 사람 편집 보존 동작은 기존 코드 동작이며 새 설계가 지킬 계약이 아니다.
+
 구현: `git_branch_safety.py`, `branch_tips.py`(브랜치 tip의 원문 보유 판정), `wiki_lifecycle.py`, `wiki_lifecycle_request.py`, `wiki_prune.py`(카드 수 초과 시 나이 정리), `wiki_source_retire.py`.
 
 ## 삭제 판정과 브랜치

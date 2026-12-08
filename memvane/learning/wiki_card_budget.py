@@ -4,7 +4,7 @@
 The live selector scores a (user request, card) pair with the legacy input
 view of its checkpoint: ``max_len`` 1024 tokens. It reads a card through
 ``context_learning.compact_input``: the whole file after the frontmatter
-(banner, auto-block markers, summary and any hand-written section). A pair
+(banner, auto-block markers, summary and any content outside the managed block). A pair
 longer than ``max_len`` does not fit the model whole. This module measures the
 complete, untruncated body that ``derive`` returns, so a card the compiler
 writes is scored whole; measuring a cut prefix would hide the overflow.

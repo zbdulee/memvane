@@ -1,5 +1,7 @@
 # Wiki dedup
 
+위키 카드는 기계 전용이며 사람은 편집하지 않는다([공통 개발 규칙](../../../docs/dev/contexts/working-rules.md)). 이 문서의 사람 편집 보존 동작은 기존 코드 동작이며 새 설계가 지킬 계약이 아니다.
+
 - `wiki_dedup_scan.py`는 수명 주기 작업에서 게시된 위키 카드의 저장 벡터를 비교하고 코사인 유사도 0.9 이상인 쌍을 `dedup_pairs`에 넣는다. 로컬 위키 전문 검색도 후보 쌍을 만들므로 게시 전 카드와 사람이 작성한 카드도 포함된다. 변경 카드를 순차적으로 검사하고, 시간 예산을 넘기면 저장한 위치에서 이어간다.
 - 카드/wiki 산출물 원자적 쓰기 — **compile·검수·dedup 병합의 카드 게시는 pipeline `publish_card`(temp 파일 + 단일 rename·교환)를 거치고, 그 밖의 카드/wiki 산출물 덮어쓰기는 전부 `memvane.wiki.workspace.api.write_text_atomic`(구현 `atomic_io.write_text_atomic`. 임시파일+fsync+`os.replace`+`copymode`) 하나를 거친다** — `write_text`는 truncate 후 write라 쓰기 실패 시 호출자는 "실패"를 받는데 파일은 이미 잘려 있다(실측: `patch_frontmatter_fields` 40054B→2048B). 절단된 파일도 인덱싱되고 recall이 완결된 요약으로 주입하므로 자동 경로에서는 사람 개입 없는 **조용한 영구 손상**이 된다. 남은 `write_text`는 전부 파일 부재 시 최초 생성이거나 다음 회차가 다시 쓰는 재생성 가능 값이다. `copymode`가 필수인 이유는 `os.replace`가 임시파일 권한(0644)을 남겨 0600 카드가 넓어지는 회귀가 되기 때문이다. 구현을 두 벌로 만들지 말 것. **`wikiPath` 격리 판정(`wsm.wiki_root_of`)도 SSOT다** — 디렉터리 심볼릭 링크와 `wikiPath:"../x"`는 root 밖이라 거부된다(수명 주기·검수·백필 공용).
 - `wiki_dedup_judge.py`는 제목과 요약 또는 실제 카드 본문을 `{"task":"dedup"}`으로 위키 CLI에 보낸다. 생성 시 중복 검사와 백그라운드 검토가 중복 검토 단계의 CLI·모델·effort 설정을 사용한다. 호스트 따라가기에서는 신규 카드 검토에 생성 CLI를 사용하고, 백그라운드 검토에는 사용 가능한 위키 CLI를 선택한다. 일시 실패는 큐에 남긴다. 생성 시 비용 상한은 `compile.budget.dedupPairsPerCompile`, 기존 카드 검토 상한은 `compile.budget.dedupPairsPerScan`이다.

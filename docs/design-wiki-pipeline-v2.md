@@ -16,7 +16,7 @@
    - **편집 기원 (`post_tool_source`)**: `wiki_compile_worker.recover_pending_refreshes`([wiki_compile_worker.py](../memvane/wiki/compile/wiki_compile_worker.py#L1460-L1497))가 미정산 `(sourcePath, eventId)` pending refresh를 읽어 `source-queue`에 job을 생성하는 **단일 생산자**다.
    - **비편집·외부 변경 기원 (`post_sync_source` / `session_start_source`)**: `laya-sync` owner(`product_sync_worker` → `external_edits.drain` → `wiki_discovery.drain_after_sync`)가 단일 생산자다. unresolved pending refresh가 있는 경로(settle 여부 무관, 삭제 원문 제외)는 `wiki_discovery.drain_after_sync`가 커서 스냅샷만 갱신하고 중복 `post_sync_source` 적재를 건너뛴다(`unresolved_pending_refreshes_strict`가 `None`이면 안전하게 건너뛰지 않고 적재).
 3. **별도 lease의 wiki worker + SQLite 단일 원장**: compile·verify·카드 게시는 기존 `laya-compile` wake kind([1.x 영속 계약](dev/contexts/release.md#L14) 4종 유지)와 별도 `.compile-run.lock` lease를 쓰는 `wiki` worker가 수행해 `sync`의 300초 지연 목표와 분리한다. Phase 2에서는 파이프라인 상태(`hold`·`pending`·`first-card`·큐·반환·감사 원장·쿨다운)를 단일 SQLite 트랜잭션 원장으로 통합하고, 디렉터리 스캔 상한(`HOLD_SCAN_LIMIT`) 병목을 제거한다.
-4. **단일 rename 게시**: 사람이 읽고 편집하는 `.memvane/wiki/**/*.md`는 파일로 유지한다. 카드 게시는 동일 디렉터리 임시 파일(`.publish-<txid>.tmp`) 준비 → SQLite 커밋 → CAS(`expectedTargetHash` under `.card-write.lock` → `.topical-publish.lock`) → 단일 rename 순서로 진행하며, 중단 시 roll-forward / roll-back / `published(user_edited)`가 결정적으로 복구한다.
+4. **단일 rename 게시**: 기계가 생성·관리하는 `.memvane/wiki/**/*.md`는 파일로 유지한다(사람은 카드를 편집하지 않는다). 카드 게시는 동일 디렉터리 임시 파일(`.publish-<txid>.tmp`) 준비 → SQLite 커밋 → CAS(`expectedTargetHash` under `.card-write.lock` → `.topical-publish.lock`) → 단일 rename 순서로 진행하며, 중단 시 roll-forward / roll-back / `published(user_edited)`가 결정적으로 복구한다.
 
 ---
 
@@ -52,6 +52,8 @@
 ---
 
 ## 3. 상태 조합표 (출시 태그·중단·경합·기대 결과·유료 호출 수)
+
+위키 카드는 기계 전용이며 사람은 편집하지 않는다([공통 개발 규칙](dev/contexts/working-rules.md)). 이 문서의 사람 편집 보존 동작은 기존 코드 동작이며 새 설계가 지킬 계약이 아니다. `conflict_user_edited`·`published(user_edited)` 칸도 같다.
 
 | 시나리오 / 축 (`1.0.22`~`1.1.2`, 중단 지점, 동일 초/바이트, `st_dev`) | 기대 결과 | 유료 호출 수 |
 |---|---|---|
