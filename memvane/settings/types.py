@@ -103,6 +103,10 @@ MAX_VERIFY_PER_RUN = 50
 VERIFY_PRODUCED_HARD_CAP = 30
 
 WIKI_STATUSES = {"generated", "verified", "tentative", "contested", "discarded", "superseded"}
+# Static capability marker read by host bundle mixed-version gates (no import).
+# Stage C (two consecutive negative reviews -> status: discarded) and trash
+# operations run only when every installed host bundle declares >= 1.
+WIKI_DISCARD_TRASH_SUPPORT = 1
 
 # --- dedup score 레버 (설정에서 상수로) ---------------------------------------
 # write-time gate의 retrieval 점수는 유사도가 아니라 순위 hint라 판정은 LLM judge가 하고

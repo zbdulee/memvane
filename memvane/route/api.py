@@ -98,3 +98,68 @@ def decision(state, reason, **details):
 def foreign_format(record, *, marker=False):
     from memvane.route.index_host_route import _foreign_format as implementation
     return implementation(record, marker=marker)
+
+
+def check_host_bundles(project, marker_re=None, *, min_version=1, mode='fresh_and_cache',
+                       prefix='wiki', include_dev=False):
+    from memvane.route.host_bundles import WIKI_DISCARD_TRASH_RE, check_host_bundles as implementation
+    pattern = WIKI_DISCARD_TRASH_RE if marker_re is None else marker_re
+    return implementation(project, pattern, min_version=min_version, mode=mode,
+                          prefix=prefix, include_dev=include_dev)
+
+
+def bundle_fingerprint(project, roots=(), markers=None, *, include_dev=False):
+    from memvane.route.host_bundles import bundle_fingerprint as implementation
+    return implementation(project, roots, markers, include_dev=include_dev)
+
+
+def refresh_host_bundles(project, hosts=('claude', 'codex')):
+    from memvane.route.host_bundles import refresh_host_bundles as implementation
+    return implementation(project, hosts=hosts)
+
+
+def installed_bundles(project, *, lister=None, cache_on_fresh=False, skip_unrecorded=False):
+    from memvane.route.host_bundles import installed_bundles as implementation
+    return implementation(project, lister=lister, cache_on_fresh=cache_on_fresh,
+                          skip_unrecorded=skip_unrecorded)
+
+
+def bundle_markers(roots, *, include_dev=False):
+    from memvane.route.host_bundles import bundle_markers as implementation
+    return implementation(roots, include_dev=include_dev)
+
+
+def bundle_evidence(path, *, strict, include_dev=False, limit=None, read_fn=None):
+    from memvane.route.host_bundles import _EVIDENCE_LIMIT, bundle_evidence as implementation
+    return implementation(path, strict=strict, include_dev=include_dev,
+                          limit=_EVIDENCE_LIMIT if limit is None else limit, read_fn=read_fn)
+
+
+def host_records_stamp(host, account, project, executable):
+    from memvane.route.host_bundles import records_stamp as implementation
+    return implementation(host, account, project, executable)
+
+
+def host_listing_command(argv, account, project):
+    from memvane.route.host_bundles import listing_command as implementation
+    return implementation(argv, account, project)
+
+
+def read_host_cache(account, host, kind, project):
+    from memvane.route.host_bundles import read_cache as implementation
+    return implementation(account, host, kind, project)
+
+
+def write_host_cache(account, host, kind, project, row):
+    from memvane.route.host_bundles import write_cache as implementation
+    return implementation(account, host, kind, project, row)
+
+
+def select_host_bundles(host, value, account, project, *, single):
+    from memvane.route.host_bundles import select_host_bundles as implementation
+    return implementation(host, value, account, project, single=single)
+
+
+def claude_load_roots(account):
+    from memvane.route.host_bundles import claude_load_roots as implementation
+    return implementation(account)
