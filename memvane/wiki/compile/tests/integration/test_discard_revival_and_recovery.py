@@ -906,8 +906,7 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
             self.assertEqual(store.pending_discard_intent_count(), 0)
             self.assertEqual(store.queued_jobs('source'), [])
 
-    def test_split_writer_failed_publish_finish_before_discard_wait_sets_partial_compile_and_completes_a(self):
-        # Card A comes from source A (docs/alpha.md) and fails J1 so J2 can crash into prepared after split C renames.
+    def _setup_split_source_b(self):
         self._compile_candidate('# Alpha\n\nInitial source A.\n', summary='Initial claim A.')
         cfg = self._config()
         FakeEngines({'verify': FAIL_VERDICT}).install(self)
@@ -918,7 +917,6 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
             store_cls = type(store)
             self.assertFalse(store.has_prepared_discard_intent(CARD_REL))
 
-        # Source B arrives via real sync/discovery enqueue (NO pending refresh!).
         source_b_rel = 'docs/beta.md'
         self.project.write_note(source_b_rel, '# Beta\n\nNew claim C from beta.\nUpdated claim A from beta.\n')
         enq = wiki_intake.enqueue_changed_sources(
@@ -995,6 +993,34 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
                 'reasons': [],
             }
 
+        return (cfg, store_cls, bound, source_q, card_c, card_orig,
+                extract_split_answer, measure_for_split, pass_verdict_by_card)
+
+    def _run_inprocess_compile(self, cfg, root, candidate, *, final_reason=None, check=False):
+        buf = io.StringIO()
+        if check:
+            with mock.patch('sys.stdout', buf), mock.patch.object(workspace, 'request_sync', return_value=True):
+                rc = wiki_compile._compile_locked(root, cfg, cfg['compile'], self.wiki, candidate, check=True)
+        else:
+            with mock.patch('sys.stdout', buf), mock.patch.object(workspace, 'request_sync', return_value=True), \
+                    workspace.card_write_lock(self.root), workspace.mutation_lock(self.root):
+                rc = wiki_compile._compile_locked(
+                    root, cfg, cfg['compile'], self.wiki, candidate, budget_final=final_reason,
+                )
+        lines = buf.getvalue().strip().splitlines()
+        parsed = json.loads(lines[-1]) if lines else None
+        discard_deferred = (
+            rc == 1
+            and isinstance(parsed, dict)
+            and parsed.get('action') == 'deferred'
+            and parsed.get('reason') == 'discard_intent_pending'
+        )
+        return rc, parsed, (parsed if ((rc == 0 and isinstance(parsed, dict)) or discard_deferred) else None)
+
+    def test_split_writer_failed_publish_finish_before_discard_wait_sets_partial_compile_and_completes_a(self):
+        # Card A comes from source A (docs/alpha.md) and fails J1 so J2 can crash into prepared after split C renames.
+        (cfg, store_cls, bound, source_q, card_c, card_orig,
+         extract_split_answer, measure_for_split, pass_verdict_by_card) = self._setup_split_source_b()
         injected = {'c_failed_finish': False, 'a_crashed': False}
 
         def inprocess_writer(root, candidate, *, final_reason=None, check=False):
@@ -1029,26 +1055,7 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
                     verify.run(self.root, cfg, one_card_compile)
                 FakeEngines({'extract': extract_split_answer, 'verify': pass_verdict_by_card}).install(self)
                 return None
-
-            buf = io.StringIO()
-            if check:
-                with mock.patch('sys.stdout', buf), mock.patch.object(workspace, 'request_sync', return_value=True):
-                    rc = wiki_compile._compile_locked(root, cfg, cfg['compile'], self.wiki, candidate, check=True)
-            else:
-                with mock.patch('sys.stdout', buf), mock.patch.object(workspace, 'request_sync', return_value=True), \
-                        workspace.card_write_lock(self.root), workspace.mutation_lock(self.root):
-                    rc = wiki_compile._compile_locked(
-                        root, cfg, cfg['compile'], self.wiki, candidate, budget_final=final_reason,
-                    )
-            lines = buf.getvalue().strip().splitlines()
-            parsed = json.loads(lines[-1]) if lines else None
-            discard_deferred = (
-                rc == 1
-                and isinstance(parsed, dict)
-                and parsed.get('action') == 'deferred'
-                and parsed.get('reason') == 'discard_intent_pending'
-            )
-            return parsed if ((rc == 0 and isinstance(parsed, dict)) or discard_deferred) else None
+            return self._run_inprocess_compile(cfg, root, candidate, final_reason=final_reason, check=check)[2]
 
         fake1 = FakeEngines({'extract': extract_split_answer, 'verify': pass_verdict_by_card}).install(self)
         args = argparse.Namespace(cwd=str(self.root), json=False, flush_all=True)
@@ -1107,6 +1114,110 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
         c_meta2, c_ok2 = wiki_card.parse_frontmatter(card_c.read_text(encoding='utf-8'))
         self.assertTrue(c_ok2)
         self.assertEqual(c_meta2.get('status'), 'verified')
+        self.assertFalse(card_orig.exists())
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.pending_discard_intent_count(), 0)
+            self.assertEqual(store.queued_jobs('source'), [])
+            self.assertEqual(store.open_verify_jobs(), [])
+
+    def test_split_dry_run_discard_wait_aborts_fallback_sets_partial_compile_and_completes_a(self):
+        # Card A comes from source A (docs/alpha.md); X (Combined Beta) and C (Gamma) are distinct from A.
+        (cfg, store_cls, bound, source_q, card_c, card_orig,
+         extract_split_answer, measure_for_split, pass_verdict_by_card) = self._setup_split_source_b()
+        injected = {'a_crashed': False}
+        dry_run_checks = []
+        fake1_holder = {}
+
+        def extract_then_crash_a_before_dry_run(payload, argv):
+            out = extract_split_answer(payload, argv)
+            if 'split' in payload and not injected['a_crashed']:
+                injected['a_crashed'] = True
+                # Real J2 writer leaves prepared discard_intent on A after split answer returns
+                # and BEFORE the second dry-run checks split parts [C, A].
+                fake1_holder['fake'].responses['verify'] = FAIL_VERDICT
+                one_card_compile = {**cfg['compile'], 'budget': {**cfg['compile'].get('budget', {}), 'verifyPerRun': 1}}
+                with mock.patch.object(
+                    store_cls, '_commit_discard_stage3',
+                    side_effect=sqlite3.OperationalError('crash after exchange on A before dry-run'),
+                ):
+                    verify.run(self.root, cfg, one_card_compile)
+                fake1_holder['fake'].responses['verify'] = pass_verdict_by_card
+            return out
+
+        def inprocess_writer(root, candidate, *, final_reason=None, check=False):
+            rc, parsed, result = self._run_inprocess_compile(
+                cfg, root, candidate, final_reason=final_reason, check=check,
+            )
+            if check:
+                dry_run_checks.append((candidate.get('canonicalKey'), rc, parsed))
+            return result
+
+        fake1 = FakeEngines({'extract': extract_then_crash_a_before_dry_run, 'verify': pass_verdict_by_card}).install(self)
+        fake1_holder['fake'] = fake1
+        args = argparse.Namespace(cwd=str(self.root), json=False, flush_all=True)
+
+        # Pass 1: oversized X -> split [C, A] -> J2 leaves real prepared on A -> dry-run 1 (X) is written,
+        # dry-run 2 (A) emits {action: deferred, findings: [discard_intent_pending]} (rc=0) -> worker sets
+        # state.discard_wait, aborts original fallback X, and preserves Source B with partialCompile=True.
+        with mock.patch.object(learning, 'measure_card', side_effect=measure_for_split), \
+                mock.patch.object(wiki_compile_worker, 'compile_candidate', side_effect=inprocess_writer), \
+                mock.patch.object(store_cls, 'recover_discard_intents',
+                                  side_effect=OSError(errno.EIO, 'transient recovery io')), \
+                mock.patch.object(workspace, 'request_sync', return_value=True):
+            rc1 = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
+        self.assertEqual(rc1, 0)
+        self.assertTrue(injected['a_crashed'])
+        self.assertEqual([c['task'] for c in fake1.calls if c['task'] == 'extract'], ['extract', 'extract'])
+        self.assertEqual(dry_run_checks, [
+            ('combined-beta', 0, {'action': 'written', 'findings': []}),
+            ('gamma', 0, {'action': 'written', 'findings': []}),
+            ('alpha', 0, {'action': 'deferred', 'findings': ['discard_intent_pending']}),
+        ])
+        self.assertFalse(card_orig.exists(), 'Original fallback X must not publish when split dry-run hits discard_wait')
+        self.assertFalse(card_c.exists(), 'Split C must not publish when dry-run hits discard_wait')
+        self.assertNotIn('Updated claim A from beta.', self.card.read_text(encoding='utf-8'))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            queued = store.queued_jobs('source')
+            self.assertEqual(len(queued), 1)
+            payload = queued[0]['payload']
+            self.assertIs(payload.get('partialCompile'), True)
+            self.assertNotIn('_deferredDiscardTargets', payload)
+            self.assertEqual(store.suppression_rows(CAPACITY_ANSWER_KIND), {})
+            self.assertTrue(store.has_prepared_discard_intent(CARD_REL))
+            self.assertTrue(any(
+                a['payload'].get('action') == 'deferred' and a['payload'].get('reason') == 'discard_intent_pending'
+                for a in store.query_audit('candidate')
+            ))
+
+        # Pass 1.5: while recovery still fails transiently, pre-extract deferral runs 0 extractions.
+        fake_wait = FakeEngines({'extract': extract_split_answer, 'verify': pass_verdict_by_card}).install(self)
+        with mock.patch.object(store_cls, 'recover_discard_intents',
+                               side_effect=OSError(errno.EIO, 'still failing')), \
+                mock.patch.object(workspace, 'request_sync', return_value=True):
+            rc_wait = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
+        self.assertEqual(rc_wait, 0)
+        self.assertEqual(fake_wait.calls, [])
+
+        # Pass 2: recovery settles A's prepared intent -> base+split resume publishes C & revives A, verifies both,
+        # and drains source/verify/intent queues completely without publishing X.
+        fake2 = FakeEngines({'extract': extract_split_answer, 'verify': pass_verdict_by_card}).install(self)
+        with mock.patch.object(learning, 'measure_card', side_effect=measure_for_split), \
+                mock.patch.object(wiki_compile_worker, 'compile_candidate', side_effect=inprocess_writer), \
+                mock.patch.object(workspace, 'request_sync', return_value=True):
+            rc2 = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
+        self.assertEqual(rc2, 0)
+        self.assertEqual([c['task'] for c in fake2.calls if c['task'] == 'extract'], ['extract', 'extract'])
+        self.assertEqual([c['task'] for c in fake2.calls if c['task'] == 'verify'], ['verify', 'verify'])
+        a_text = self.card.read_text(encoding='utf-8')
+        a_meta, a_ok = wiki_card.parse_frontmatter(a_text)
+        self.assertTrue(a_ok)
+        self.assertEqual(a_meta.get('status'), 'verified')
+        self.assertIn('Updated claim A from beta.', a_text)
+        c_text = card_c.read_text(encoding='utf-8')
+        c_meta, c_ok = wiki_card.parse_frontmatter(c_text)
+        self.assertTrue(c_ok)
+        self.assertEqual(c_meta.get('status'), 'verified')
+        self.assertIn('New claim C from beta.', c_text)
         self.assertFalse(card_orig.exists())
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             self.assertEqual(store.pending_discard_intent_count(), 0)

@@ -1087,7 +1087,14 @@ def _account_permanent_rejection(state, result, action):
 
 
 def _record_discard_deferral(state, result) -> bool:
-    if not isinstance(result, dict) or result.get('reason') != 'discard_intent_pending':
+    if not isinstance(result, dict):
+        return False
+    findings = result.get('findings')
+    pending = (
+        result.get('reason') == 'discard_intent_pending'
+        or (isinstance(findings, list) and 'discard_intent_pending' in findings)
+    )
+    if not pending:
         return False
     state.discard_wait = True
     state.refresh_complete = False
@@ -1132,7 +1139,7 @@ def _publish_round(root, wiki_root, job, target, observed, payload, selected_rou
     refused = []
     outcomes = []
     for index, candidate in enumerate(candidates):
-        if (state.capacity_wait or state.discard_wait) and not check:
+        if state.discard_wait or (state.capacity_wait and not check):
             break
         if not isinstance(candidate, dict):
             outcomes.append("rejected")
@@ -1146,8 +1153,11 @@ def _publish_round(root, wiki_root, job, target, observed, payload, selected_rou
         wiki_selected_laya.recheck(selected_route)
         if check:
             result = compile_candidate(root, candidate, check=True)
-            outcomes.append(result.get("action") if isinstance(result, dict)
-                            and isinstance(result.get("action"), str) else "rejected")
+            action = (result.get("action") if isinstance(result, dict)
+                      and isinstance(result.get("action"), str) else "rejected")
+            outcomes.append(action)
+            if action == "deferred" and _record_discard_deferral(state, result):
+                break
             continue
         result = superseding.note(_write_round_candidate(root, candidate, final_reason, frozen, index, original))
         action = result.get("action") if isinstance(result, dict) else None
@@ -1194,13 +1204,13 @@ def _defer_discard_wait(state, job, cpath):
     # Accepted boundary: if a concurrent prepared discard_intent appears after pre-extract
     # deferral, do not freeze the answer or add new job payload keys (preserving v1.1.12/v1.1.13
     # frozen-backfill bindings). Subsequent passes while prepared intents persist defer before
-    # extraction (0 paid calls); once recovery settles, the resumed job pays at most 1 extra
-    # extraction (including a split extraction when an over-budget candidate requires splitting)
-    # plus 1 extra verify per sibling card that already has a live publish or durable replacement
+    # extraction (0 paid calls); once recovery settles, the resumed job pays 1 base extraction
+    # plus 1 split extraction when an over-budget candidate requires splitting, plus 1 extra
+    # verify per sibling card that already has a live publish or durable replacement
     # registration (pending review, live swapped by verify), matching released partialCompile
     # retries. Always set existing ``partialCompile`` (excluded from release bindings) on
-    # post-extract ``discard_wait`` across normal, split-writer, and original-candidate fallback
-    # paths regardless of write outcomes, while recording ``compile_failed`` when
+    # post-extract ``discard_wait`` across normal, dry-run, split-writer, and original-candidate
+    # fallback paths regardless of write outcomes, while recording ``compile_failed`` when
     # ``state.failed_compile`` is true.
     if state.failed_compile:
         cpath.append(bounded_failure("compile_failed", job, "writer_rejected"))

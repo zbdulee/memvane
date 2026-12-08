@@ -173,7 +173,7 @@ def extract(root, compile_cfg, job, target, revision, selected_route, plan, *,
     return answer
 
 
-_SPLIT_NEVER_CLEAN = frozenset(('merge-needed', 'rejected', 'conflict'))
+_SPLIT_NEVER_CLEAN = frozenset(('merge-needed', 'rejected', 'conflict', 'deferred'))
 
 
 def _split_expected(compile_round, splittable: list[dict], extracted_qmd) -> str:
