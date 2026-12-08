@@ -15,6 +15,7 @@ import uuid
 
 from memvane.kernel.errors import _query_only_uri
 from memvane.wiki.pipeline.decisions import DecisionLedgerMixin, insert_generation, remember_card_image
+from memvane.wiki.pipeline.discard_exchange import DiscardExchangeMixin
 from memvane.wiki.pipeline.retention import RetentionMixin
 from memvane.wiki.pipeline.queues import JobQueueMixin
 from memvane.wiki.pipeline.verify_queue import IN_TARGET_LIST, VerifyQueueMixin, target_list_param
@@ -96,7 +97,7 @@ def _loads(raw: str | None, default: object = None) -> object:
     return json.loads(raw)
 
 
-class PipelineStore(DecisionLedgerMixin, JobQueueMixin, VerifyQueueMixin, RetentionMixin):
+class PipelineStore(DecisionLedgerMixin, DiscardExchangeMixin, JobQueueMixin, VerifyQueueMixin, RetentionMixin):
     """Transactional handle over ``wiki-pipeline.sqlite3``."""
 
     def __init__(self, db_path: Path, *, readonly: bool = False,

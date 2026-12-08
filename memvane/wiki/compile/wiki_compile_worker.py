@@ -1505,6 +1505,7 @@ def _main():
             if args.json:
                 print(json.dumps({'processed': 0, 'remaining': 0, 'migration': migrated}, ensure_ascii=False))
             return 0
+        _recover_discard_intents_pass(root, config, selected_route)
         reload_unreviewed_cards(root, config, selected_route=selected_route)
         return _main_locked(args, root, config, compile_cfg, queue, selected_route)
     finally:
@@ -1612,8 +1613,36 @@ def _verify_fields(verify_report: dict) -> dict:
     return {}
 
 
+def _recover_discard_intents_pass(root: Path, config: dict, selected_route=None) -> dict:
+    """Settle interrupted Stage C ``discard_intent`` rows before compile/reload/claim (fast-path 0 locks)."""
+    from contextlib import contextmanager
+    from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.workspace import api as wiki_selected_laya
+    wiki_root = (root / config.get('wikiPath', settings_types.WIKI_REL)).resolve()
+
+    @contextmanager
+    def card_locks():
+        with cp.card_write_lock(root), cp.mutation_lock(root):
+            yield
+
+    try:
+        if not pipeline.pipeline_db_path(root).exists():
+            return {}
+        with pipeline.open_pipeline(root) as store:
+            if store.pending_discard_intent_count() == 0:
+                return {}
+            report = store.recover_discard_intents(root, wiki_root, lock_context=card_locks)
+    except (OSError, ValueError, sqlite3.Error):
+        # 3번 기준: 일시 복구 실패 시 discard_intent가 원장에 남아 다음 compile pass가 재시도한다.
+        return {}
+    if report.get('rolledForward') and selected_route is not None:
+        wiki_selected_laya.request_sync(root, selected_route)
+    return report
+
+
 def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
                  selected_route) -> int:
+    _recover_discard_intents_pass(root, config, selected_route)
     recover_pending_refreshes(root, config, queue)
     _retention_pass(root, config, selected_route)
 

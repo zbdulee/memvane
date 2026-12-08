@@ -1074,6 +1074,88 @@ def _verify_job(root, selected, candidate, record, *, kind, expected_target_hash
     }
 
 
+def _has_prepared_discard_intent(root: Path, target_path: str) -> bool:
+    try:
+        if not pipeline.pipeline_db_path(root).exists():
+            return False
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            return store.has_prepared_discard_intent(target_path)
+    except (OSError, ValueError, sqlite3.Error):
+        return False
+
+
+def _is_discarded_card_text(old: str) -> bool:
+    old_meta, old_valid = parse_frontmatter(old)
+    return bool(old_valid and str(old_meta.get("status") or "").strip() == "discarded")
+
+
+def _reject_prepared_discard(record: dict, candidate_log, check: bool) -> int:
+    if check:
+        return _checked("merge-needed", ["discard_intent_pending"])
+    record["action"] = "merge-needed"
+    record["lint"] = {"verdict": "needs_review", "findings": ["discard_intent_pending"]}
+    candidate_log.append(record)
+    print(json.dumps({"action": "merge-needed", "targetPath": record["targetPath"],
+                      "findings": ["discard_intent_pending"]}, ensure_ascii=False))
+    return 0
+
+
+def _publish_revived_card(root: Path, selected, wiki_root: Path, candidate: dict, record: dict,
+                          old: str, original: bytes, summary: str, redactions: list[str], h: str,
+                          verify_cfg: dict, status: str, manifest: dict, candidate_log,
+                          verify_api) -> tuple[bool, int | None]:
+    """Revive a ``status: discarded`` card directly via ``publish_first_card`` (Design §2)."""
+    from memvane.wiki.compile import capacity
+    revived_page = compose_generated_card(old, markdown_page(candidate, summary, 'generated', redactions, h))
+    if revived_page is None:
+        print(json.dumps({"action": "write-failed", "reason": "replacement_render_failed"}))
+        return False, 1
+    if capacity.exceeds_growth(candidate, revived_page, original):
+        return False, _capacity_refused(candidate_log, record)
+    image = revived_page.encode("utf-8")
+    job = _verify_job(root, selected, candidate, record, kind='review',
+                      expected_target_hash=hashlib.sha256(image).hexdigest())
+    # 1번 기준: 부활 게시 실패 시 write-failed로 중단해야 원문 refresh 이벤트가 잘못 종결되지 않는다.
+    ok = verify_api.publish_first_card(
+        root, wiki_root, job, image,
+        review=bool(verify_cfg.get("enabled", True) and status == "generated"),
+        manifest=manifest,
+        expected_target_sha=hashlib.sha256(original).hexdigest(),
+    )
+    return ok, None
+
+
+def _enqueue_replace_update(root: Path, selected, wiki_root: Path, candidate: dict, record: dict,
+                            old: str, original: bytes, summary: str, redactions: list[str], h: str,
+                            verify_cfg: dict, manifest: dict, candidate_log,
+                            verify_api) -> tuple[bool, bool, int | None]:
+    from memvane.wiki.compile import capacity
+    wiki_name = None if selected is None else next((
+        item['name'] for item in selected[0]['collections']
+        if item['role'] == 'wiki' and Path(item['sourceRoot']).resolve() == wiki_root.resolve()
+    ), None)
+    if selected is not None and wiki_name is None:
+        record['action'] = 'merge-needed'
+        record['lint'] = {'verdict': 'needs_review', 'findings': ['selected_wiki_unresolved']}
+        candidate_log.append(record)
+        return False, False, 0
+    if not verify_cfg.get("enabled", True):
+        record['action'] = 'merge-needed'
+        record['lint'] = {'verdict': 'needs_review', 'findings': ['verified_replacement_requires_review']}
+        candidate_log.append(record)
+        return False, False, 0
+    pending_page = compose_generated_card(old, markdown_page(candidate, summary, 'generated', redactions, h))
+    if pending_page is None:
+        print(json.dumps({"action": "write-failed", "reason": "replacement_render_failed"}))
+        return False, False, 1
+    if capacity.exceeds_growth(candidate, pending_page, original):
+        return False, False, _capacity_refused(candidate_log, record)
+    job = _verify_job(root, selected, candidate, record, kind='replace',
+                      expected_target_hash=hashlib.sha256(original).hexdigest())
+    ok = verify_api.enqueue_review(root, job, pending_page.encode("utf-8"), generation=manifest)
+    return ok, True, None
+
+
 def _compile_locked(root: Path, config: dict, compile_cfg: dict,
                     wiki_root: Path, candidate: dict, *,
                     budget_final: str | None = None, check: bool = False) -> int:
@@ -1281,9 +1363,13 @@ def _compile_locked(root: Path, config: dict, compile_cfg: dict,
                 "targetPath": record["targetPath"],
             }, ensure_ascii=False))
             return 0
+    reviving_discarded = False
     if target.exists():
+        if _has_prepared_discard_intent(root, record["targetPath"]):
+            return _reject_prepared_discard(record, candidate_log, check)
         original = target.read_bytes()
         old = original.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
+        reviving_discarded = _is_discarded_card_text(old)
         auto_writable, findings = is_auto_writable_page(target)
         if check:
             return _checked("written" if auto_writable and AUTO_BLOCK_RE.search(page)
@@ -1327,32 +1413,20 @@ def _compile_locked(root: Path, config: dict, compile_cfg: dict,
         print(json.dumps({'action': 'write-failed', 'reason': 'history_row_incompatible'}))
         return 1
     from memvane.wiki.verify import api as verify_api
-    if action == "updated":
-        wiki_name = None if selected is None else next((item['name'] for item in selected[0]['collections']
-                          if item['role'] == 'wiki' and
-                          Path(item['sourceRoot']).resolve() == wiki_root.resolve()), None)
-        if selected is not None and wiki_name is None:
-            record['action'] = 'merge-needed'
-            record['lint'] = {'verdict': 'needs_review',
-                              'findings': ['selected_wiki_unresolved']}
-            candidate_log.append(record)
-            return 0
-        if not verify_cfg.get("enabled", True):
-            record['action'] = 'merge-needed'
-            record['lint'] = {'verdict': 'needs_review',
-                              'findings': ['verified_replacement_requires_review']}
-            candidate_log.append(record)
-            return 0
-        pending_page = compose_generated_card(old, markdown_page(candidate, summary, 'generated', redactions, h))
-        if pending_page is None:
-            print(json.dumps({"action": "write-failed", "reason": "replacement_render_failed"}))
-            return 1
-        if capacity.exceeds_growth(candidate, pending_page, original):
-            return _capacity_refused(candidate_log, record)
-        replacing = True
-        job = _verify_job(root, selected, candidate, record, kind='replace',
-                          expected_target_hash=hashlib.sha256(original).hexdigest())
-        write_ok = verify_api.enqueue_review(root, job, pending_page.encode("utf-8"), generation=manifest)
+    if action == "updated" and reviving_discarded:
+        write_ok, early_rc = _publish_revived_card(
+            root, selected, wiki_root, candidate, record, old, original, summary, redactions, h,
+            verify_cfg, status, manifest, candidate_log, verify_api,
+        )
+        if early_rc is not None:
+            return early_rc
+    elif action == "updated":
+        write_ok, replacing, early_rc = _enqueue_replace_update(
+            root, selected, wiki_root, candidate, record, old, original, summary, redactions, h,
+            verify_cfg, manifest, candidate_log, verify_api,
+        )
+        if early_rc is not None:
+            return early_rc
     else:
         image = page.encode("utf-8")
         job = _verify_job(root, selected, candidate, record, kind='review',

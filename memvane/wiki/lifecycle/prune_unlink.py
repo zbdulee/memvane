@@ -556,11 +556,37 @@ def has_pending_retire_intents(root: Path) -> bool:
         return False
 
 
-def recover_retirements(root: Path, wiki_root: Path, selected, log) -> int:
-    """Settle interrupted retirement detach intents under lock; returns recovered committed count."""
-    if not has_pending_retire_intents(root):
+def _recover_discard_intents(root: Path, wiki_root: Path, selected, log) -> int:
+    """Recover pending Stage C ``discard_intent`` rows before lifecycle/retirement (fast-path 0 locks)."""
+    from contextlib import contextmanager
+
+    @contextmanager
+    def card_locks():
+        with workspace.card_write_lock(root), workspace.mutation_lock(root):
+            workspace.recheck(selected)
+            yield
+
+    try:
+        if not pipeline.pipeline_db_path(root).exists():
+            return 0
+        with pipeline.open_pipeline(root) as store:
+            if store.pending_discard_intent_count() == 0:
+                return 0
+            report = store.recover_discard_intents(root, wiki_root, lock_context=card_locks)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        log(f'DISCARD recovery deferred: {type(exc).__name__}')
         return 0
-    recovered = 0
+    if report.get('rolledForward'):
+        workspace.request_sync(root, selected)
+        return int(report['rolledForward'])
+    return 0
+
+
+def recover_retirements(root: Path, wiki_root: Path, selected, log) -> int:
+    """Settle interrupted discard and retirement detach intents under lock; returns recovered committed count."""
+    recovered = _recover_discard_intents(root, wiki_root, selected, log)
+    if not has_pending_retire_intents(root):
+        return recovered
     try:
         with workspace.card_write_lock(root), workspace.mutation_lock(root):
             workspace.recheck(selected)

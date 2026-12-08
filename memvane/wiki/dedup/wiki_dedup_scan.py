@@ -550,7 +550,34 @@ def _comparison_resume(state, card, candidates, generation, threshold):
     return state['next'], tuple(best) if best is not None else None
 
 
-def _available_match(wiki_root, card, other, queued_keys, suppressions, result=None):
+def _prepared_discard_targets(root: Path) -> set[str]:
+    """Card paths holding an unsettled ``prepared`` Stage C discard intent (fail-open on absent ledger)."""
+    from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.pipeline.types import DISCARD_INTENT_KIND
+    try:
+        if not pipeline.pipeline_db_path(root).exists():
+            return set()
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            rows = store.suppression_rows(DISCARD_INTENT_KIND)
+    except (FileNotFoundError, OSError, ValueError, sqlite3.Error):
+        return set()
+    return {
+        key for key, row in rows.items()
+        if isinstance(row.get('payload'), dict) and row['payload'].get('state') == 'prepared'
+    }
+
+
+def _target_key(root: Path, wiki_root: Path, rel: str) -> str:
+    try:
+        return (wiki_root / rel).relative_to(root).as_posix()
+    except ValueError:
+        return f'.memvane/wiki/{rel}'
+
+
+def _available_match(wiki_root, card, other, queued_keys, suppressions, result=None,
+                     *, prepared_discards: set[str] = (), root: Path | None = None):
+    if prepared_discards and root is not None and _target_key(root, wiki_root, other.rel) in prepared_discards:
+        return False
     key = pair_key(card.rel, other.rel)
     if key in queued_keys or _load_current_text(wiki_root, other) is None:
         return False
@@ -648,6 +675,7 @@ def run(cwd: str) -> dict:
     max_pairs = max(1, min(max_pairs, 100))
     threshold = settings_types.DEDUP_AUTO_MERGE_THRESHOLD
     suppressions = load_skip_suppressions(root)
+    prepared_discards = _prepared_discard_targets(root)
     from memvane.wiki.pipeline import api as pipeline
     queued_keys = {pair_key(row["pageA"], row["pageB"]) for row in pipeline.dedup_queue(root)}
     candidates = sorted(cards.values(), key=lambda card: card.rel)
@@ -660,12 +688,14 @@ def run(cwd: str) -> dict:
         visited += 1
         start, best = _comparison_resume(progress, card, candidates, generation, threshold)
         progress = None
-        if _load_current_text(wiki_root, card) is None:
+        if (_target_key(root, wiki_root, card.rel) in prepared_discards
+                or _load_current_text(wiki_root, card) is None):
             cursor = card.rel
             continue
         if best is not None:
             other = cards.get(best[1])
-            if other is None or not _available_match(wiki_root, card, other, queued_keys, suppressions):
+            if other is None or not _available_match(wiki_root, card, other, queued_keys, suppressions,
+                                                     prepared_discards=prepared_discards, root=root):
                 start, best = 0, None
         for position in range(start, len(candidates)):
             if time.monotonic() >= deadline:
@@ -678,7 +708,8 @@ def run(cwd: str) -> dict:
             score = _cosine(card.centroid, other.centroid)
             if score < threshold:
                 continue
-            if not _available_match(wiki_root, card, other, queued_keys, suppressions, result):
+            if not _available_match(wiki_root, card, other, queued_keys, suppressions, result,
+                                    prepared_discards=prepared_discards, root=root):
                 continue
             if best is None or (score, other.rel) > best:
                 best = (score, other.rel)

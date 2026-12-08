@@ -1192,6 +1192,11 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/route/host_bundles.py": {
+      "context": "route",
+      "layer": "adapter",
+      "pinned": false
+    },
     "memvane/route/index_host_route.py": {
       "context": "route",
       "layer": "adapter",
@@ -2153,6 +2158,11 @@
       "pinned": false
     },
     "memvane/wiki/pipeline/queues.py": {
+      "context": "wiki/pipeline",
+      "layer": "adapter",
+      "pinned": false
+    },
+    "memvane/wiki/pipeline/discard_exchange.py": {
       "context": "wiki/pipeline",
       "layer": "adapter",
       "pinned": false

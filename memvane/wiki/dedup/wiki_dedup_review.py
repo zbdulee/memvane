@@ -61,13 +61,52 @@ def _local_pair_suppressed(root, wiki, route_scope, suppression_rows, key, left,
     return resolver.suppression_matches(row, (left, right), evidence, route_scope)
 
 
+def _recover_discard_intents(root: Path, wiki: Path, bound=None) -> None:
+    """Fast-path recovery of pending Stage C ``discard_intent`` rows under card+mutation locks."""
+    from contextlib import contextmanager
+
+    @contextmanager
+    def card_locks():
+        with workspace.card_write_lock(root), workspace.mutation_lock(root):
+            yield
+
+    try:
+        if not pipeline.pipeline_db_path(root).exists():
+            return
+        with pipeline.open_pipeline(root) as store:
+            if store.pending_discard_intent_count() == 0:
+                return
+            report = store.recover_discard_intents(root, wiki, lock_context=card_locks)
+    except (OSError, ValueError, sqlite3.Error):
+        # 3번 기준: 일시 실패 시 intent가 남아 다음 pass가 재시도하고 prepared 카드는 아래에서 건너뛴다.
+        return
+    if report.get('rolledForward') and bound is not None:
+        workspace.request_sync(root, bound)
+
+
+def _pair_has_prepared_discard(root: Path, wiki: Path, pair: tuple[str, str]) -> bool:
+    try:
+        if not pipeline.pipeline_db_path(root).exists():
+            return False
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            return any(
+                store.has_prepared_discard_intent(scan._target_key(root, wiki, rel))
+                for rel in pair
+            )
+    except (FileNotFoundError, OSError, ValueError, sqlite3.Error):
+        return False
+
+
 def _queue_local_pairs(root, wiki, bound, local_pairs, deadline):
     known = {scan.pair_key(row['pageA'], row['pageB']) for row in pipeline.dedup_queue(root)}
     suppression_rows = scan.dedup_suppression_rows(root)
+    prepared_discards = scan._prepared_discard_targets(root)
     route_scope = resolver.route_scope_of(wiki, bound)
 
     def accept(left, left_text, right, right_text):
         if any(card_status(text) in scan.EXCLUDED_STATUSES for text in (left_text, right_text)):
+            return False
+        if any(scan._target_key(root, wiki, rel) in prepared_discards for rel in (left, right)):
             return False
         key = scan.pair_key(left, right)
         if key in known:
@@ -108,6 +147,7 @@ def run(cwd: str, *, deadline=None, local_pairs=None) -> int:
     if context is None:
         return 0
     root, wiki, folder, bound, compile_cfg = context
+    _recover_discard_intents(root, wiki, bound)
     if deadline is None:
         deadline = time.monotonic() + judge.DEFAULT_TIMEOUT
     scanning = local_pairs is not None and (
@@ -212,6 +252,7 @@ def _recover_keeper_publish_if_needed(root, wiki, checkpoint) -> dict[str, str]:
         return {}
     try:
         outcomes = pipeline.recover_publishes(root, wiki)
+        _recover_discard_intents(root, wiki)
     except (OSError, ValueError, sqlite3.Error):
         return {}
     return {item.tx_id: item.state for item in outcomes}
@@ -319,6 +360,9 @@ def review_pair(root, wiki, folder, bound, compile_cfg, entry, available, deadli
     if resolver.pair_missing(wiki, entry):
         return 0, 0, resolver.resolve_entry(root, wiki, folder, entry, 'skip', None, laya_bound=bound)
     pair = (entry['pageA'], entry['pageB'])
+    if _pair_has_prepared_discard(root, wiki, pair):
+        scan.log('SKIP: duplicate pair deferred while discard_intent prepared')
+        return 0, 60, None
     snapshots = {rel: resolver.card_snapshot(wiki, rel) for rel in pair}
     if any(value is None for value in snapshots.values()):
         return _unsnapshottable_outcome(wiki, snapshots)

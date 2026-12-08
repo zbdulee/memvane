@@ -46,8 +46,9 @@ def _manual_result(status: str, target: str, engine=None, reason=None) -> dict:
     return {'status': status, 'reason': reason, 'targetPath': target, 'engine': engine}
 
 
-def _owned_generated(root: Path, config: dict, target_rel) -> tuple[tuple | None, str | None]:
-    """((bytes, revisions, sourceHash), None) of a machine-owned ``generated`` card, else (None, reason)."""
+def _owned_card(root: Path, config: dict, target_rel, *,
+                allowed_statuses: tuple[str, ...] = ('generated',)) -> tuple[tuple | None, str | None]:
+    """((bytes, revisions, sourceHash), None) of a machine-owned card in ``allowed_statuses``, else (None, reason)."""
     from memvane.wiki.verify import review_queue as _rq
     card = _rq._card_at(root, _rq._wiki_dir(root, config), target_rel)
     if card is None:
@@ -60,9 +61,14 @@ def _owned_generated(root: Path, config: dict, target_rel) -> tuple[tuple | None
     if not (valid and front and marker and revisions
             and meta.get('createdBy') in wiki_markers.CREATED_BY_NAMES):
         return None, 'not_machine_generated'
-    if meta.get('status') != 'generated':
+    if meta.get('status') not in allowed_statuses:
         return None, 'not_generated'
     return (data, revisions, marker.group(1)), None
+
+
+def _owned_generated(root: Path, config: dict, target_rel) -> tuple[tuple | None, str | None]:
+    """((bytes, revisions, sourceHash), None) of a machine-owned ``generated`` card, else (None, reason)."""
+    return _owned_card(root, config, target_rel, allowed_statuses=('generated',))
 
 
 def _latest_engines(root: Path) -> tuple[dict, set]:
@@ -118,12 +124,13 @@ class _ApprovalChanged(ValueError):
     pass
 
 
-def _approved_writer(root, config, target_rel, approval, before_insert, record=None):
+def _approved_writer(root, config, target_rel, approval, before_insert, record=None, *,
+                     allowed_statuses: tuple[str, ...] = ('generated',)):
     if approval is None:
         return None
 
     def check():
-        owned, _ = _owned_generated(root, config, target_rel)
+        owned, _ = _owned_card(root, config, target_rel, allowed_statuses=allowed_statuses)
         if owned is None or hashlib.sha256(owned[0]).hexdigest() != approval[0]:
             raise _ApprovalChanged
         digest, observed, stale = _source_proof(root, config, owned[1])
@@ -264,7 +271,8 @@ def enqueue_manual_recompile(root: Path, config: dict, target_rel: str, *, appro
     """
     from memvane.wiki.verify import review_queue as _rq
     root = Path(root)
-    owned, reason = _owned_generated(root, config, target_rel)
+    allowed = ('generated', 'discarded')
+    owned, reason = _owned_card(root, config, target_rel, allowed_statuses=allowed)
     if owned is None:
         return _manual_result('rejected', target_rel, None, reason)
     if approval is not None and hashlib.sha256(owned[0]).hexdigest() != approval[0]:
@@ -277,7 +285,8 @@ def enqueue_manual_recompile(root: Path, config: dict, target_rel: str, *, appro
     record, reason = _compile_record(root, config, resolved, revision, engine)
     if record is None:
         return _manual_result('rejected', target_rel, engine, reason)
-    gate = _approved_writer(root, config, target_rel, approval, before_insert, record=record)
+    gate = _approved_writer(root, config, target_rel, approval, before_insert,
+                            record=record, allowed_statuses=allowed)
     try:
         with _rq._open(root) as store:
             queued = (store.append_compile_unless_open(record) if gate is None else

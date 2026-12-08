@@ -254,10 +254,10 @@ def has_unpaid_skip_audit(logs: list[dict], card_sha: str, rev_digest: str | Non
 
 
 def _is_v2_publish_creation(gen: dict) -> bool:
-    """True for a 2.0 first-card creation committed by ``finish_publish_txn``."""
+    """True for a 2.0 direct publish (first card or revived discarded card) committed by ``finish_publish_txn``."""
     origin = gen.get('originKey')
     return (
-        gen.get('action') == 'created'
+        gen.get('action') in ('created', 'updated')
         and isinstance(origin, str)
         and origin.startswith('publish:')
         and len(origin) > len('publish:')
