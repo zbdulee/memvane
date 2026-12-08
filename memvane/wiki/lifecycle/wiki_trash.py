@@ -363,7 +363,10 @@ def refresh_wiki_trash_inventory(targets) -> dict:
         wiki_root = project_wiki_root(root)
         if wiki_root is None or not (archive_candidates(root) or discarded_candidates(wiki_root, deadline)):
             continue
-        if host_state(root)['state'] != 'refresh_required':
+        hosts_now = host_state(root)
+        # A retryable block (e.g. a cached listing the hosts no longer accept) is refreshed too,
+        # so the retry the preview offers always runs the official listing again.
+        if hosts_now['state'] != 'refresh_required' and not hosts_now.get('retryable'):
             continue
         if deadline - time.monotonic() < _REFRESH_PROJECT_SECONDS:
             rows.append({'targetId': target['targetId'], 'outcome': 'deferred', 'hosts': []})

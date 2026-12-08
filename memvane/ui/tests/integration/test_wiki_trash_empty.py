@@ -329,6 +329,26 @@ class TrashHostGateTests(TrashCase):
                          ('blocked', 'wiki_older_host_installed', False))
         self.assertTrue(card.exists())
 
+    def test_d3_retryable_block_reruns_listing_on_same_stamp(self):
+        card = self.discard('relisted')
+        rows = self.claude_bundle(Path(settings_types.__file__).read_bytes())
+        broken = [{key: value for key, value in rows[0].items() if key != 'version'}]
+        state = self.fake_hosts(broken)
+        self.cli_mode('ok')
+        self.assertEqual([h['outcome'] for h in cli.action_wiki_trash('refresh-inventory')['projects'][0]['hosts']],
+                         ['refreshed'])
+        # The cached listing is exact for the stamp but the hosts' rows are not accepted: retryable block.
+        row = self.row(self.preview())
+        self.assertEqual((row['state'], row['detail'], row['retryable'], self.runs()),
+                         ('blocked', 'history_project_claude_invalid', True, 1))
+        # The listing recovers with the same records stamp: the offered retry runs it again.
+        (state / 'listing.json').write_text(json.dumps(rows))
+        cli.action_wiki_trash('refresh-inventory')
+        preview = self.preview()
+        self.assertEqual((self.row(preview)['state'], self.runs()), ('ready', 2))
+        self.assertEqual(self.apply(preview)['deletedCards'], 1)
+        self.assertFalse(card.exists())
+
     def test_c2_hosts_changed_after_preview_skips(self):
         card = self.discard('changed')
         preview = self.preview()
