@@ -2,7 +2,7 @@
 
 `wiki_compile_worker.process_job`이 큐·route·refresh의 진행을 조정한다. `job_source`는 원문 경로와 checkout 증거를 확인하고, `job_extraction`은 엔진 호출과 예산 내 분할을 맡는다. 받은 답변의 checkpoint와 카드 게시·정산은 worker의 게시 단계에서 처리한다.
 
-사람이 지운 카드는 그 원문이 다시 compile되면 다시 생성된다. 카드를 없애려면 원문을 지운다. 원문이 지워지면 수명 주기가 기계 생성 카드를 은퇴시킨다. dedup 병합으로 지운 카드는 병합 CLI가 이름표(`canonicalKey`·`title`·`aliases`)를 남긴 카드의 `aliases`로 옮기므로, 지운 카드의 원문을 다시 compile하면 identity 조회가 남긴 카드로 이어진다.
+위키 카드는 기계가 생성·관리하며 사람은 편집하지 않는다. 기존 코드의 편집 보존 경로는 그대로 동작하지만 새 설계가 지킬 계약은 아니다([공통 개발 규칙](../../../docs/dev/contexts/working-rules.md)). 사람이 지운 카드는 그 원문이 다시 compile되면 다시 생성된다. 카드를 없애려면 원문을 지운다. 원문이 지워지면 수명 주기가 기계 생성 카드를 은퇴시킨다. dedup 병합으로 지운 카드는 병합 CLI가 이름표(`canonicalKey`·`title`·`aliases`)를 남긴 카드의 `aliases`로 옮기므로, 지운 카드의 원문을 다시 compile하면 identity 조회가 남긴 카드로 이어진다.
 
 선택된 설치의 worker는 `recover_pending_refreshes`가 오프훅에서 refresh 원장 컴팩션(`compact=True`)을 수행하고, 미정산 pending event로부터 `post_tool_source` 작업을 생성한다. 검수 대기 또는 claim 중인 교체본의 원문 경로·collection·내용 SHA-256·길이를 현재 원문과 비교한다. 검수 행, 교체본 frontmatter와 마커, 교체 대상의 기존 바이트가 모두 일치하면 추출을 생략한다. 이때 미해결 refresh 이벤트에는 해당 내용을 시도한 사유 `awaiting_pending_verification`을 남긴다. 원문 내용이 달라도 요약·출처가 같아 기존 교체본 이름과 충돌하면, 새 교체본의 마커와 파일명에 원문 revision을 반영한다. 후보 일부만 저장된 시도는 같은 원문 SHA의 pending이나 verified 카드가 있어도 남은 후보를 다시 추출한다. 원문을 다시 읽어 SHA가 바뀌면 그 revision의 카드로 재사용 여부를 판정한다. 검수기가 같은 컬렉션·경로의 원문을 인용한 작업을 claim한 동안 새 revision은 source 큐에서 기다린다. claim이 끝나면 그 시점의 원문으로 추출한다.
 
