@@ -616,6 +616,168 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
             self.assertEqual(store.queued_jobs('source'), [])
             self.assertEqual(store.open_verify_jobs(), [])
 
+    def test_p2_2_failed_publish_finish_before_discard_wait_sets_partial_compile_and_completes_a(self):
+        # Card A comes from source A (docs/alpha.md) and fails J1 so J2 can crash into prepared after C renames.
+        self._compile_candidate('# Alpha\n\nInitial source A.\n', summary='Initial claim A.')
+        cfg = self._config()
+        FakeEngines({'verify': FAIL_VERDICT}).install(self)
+        with mock.patch.object(workspace, 'request_sync', return_value=True):
+            verify.run(self.root, cfg, cfg['compile'])
+        verify.enqueue_manual_review(self.root, cfg, CARD_REL, engine='claude')
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            store_cls = type(store)
+            self.assertFalse(store.has_prepared_discard_intent(CARD_REL))
+
+        # Source B arrives via real sync/discovery enqueue (NO pending refresh!).
+        source_b_rel = 'docs/beta.md'
+        self.project.write_note(source_b_rel, '# Beta\n\nNew claim C from beta.\nUpdated claim A from beta.\n')
+        enq = wiki_intake.enqueue_changed_sources(
+            self.root, cfg,
+            {self.project.raw_name: {'root': str(self.root), 'created': [source_b_rel], 'updated': []}},
+            engine='claude',
+        )
+        self.assertEqual(enq['queued'], 1)
+        self.assertEqual(wiki_card.unresolved_pending_refreshes(self.root), [])
+
+        bound = workspace.selected(self.root)
+        self.assertIsNotNone(bound)
+        source_q = self.root / '.memvane/compile/source-queue.jsonl'
+        card_c = self.wiki / 'concepts/gamma.md'
+
+        extract_payload = {
+            'candidates': [
+                {
+                    'title': 'Gamma',
+                    'canonicalKey': 'gamma',
+                    'suggestedType': 'concept',
+                    'summary': 'New claim C from beta.',
+                    'confidence': 'high',
+                    'sources': [{'kind': 'file', 'collection': self.project.raw_name, 'path': source_b_rel}],
+                },
+                {
+                    'title': 'Alpha',
+                    'canonicalKey': 'alpha',
+                    'suggestedType': 'concept',
+                    'summary': 'Updated claim A from beta.',
+                    'confidence': 'high',
+                    'sources': [{'kind': 'file', 'collection': self.project.raw_name, 'path': source_b_rel}],
+                },
+            ],
+        }
+        pass_verdict = {
+            'verdict': 'pass',
+            'claims': [{'claim': 'New claim C from beta.', 'supported': True,
+                        'quote': 'New claim C from beta.', 'sourcePath': source_b_rel}],
+            'reasons': [],
+        }
+
+        real_compile_candidate = wiki_compile_worker.compile_candidate
+        injected = {'c_failed_finish': False, 'a_crashed': False}
+
+        def compile_c_fail_finish_then_crash_a(root, candidate, **kw):
+            if not injected['c_failed_finish'] and candidate.get('canonicalKey') == 'gamma':
+                injected['c_failed_finish'] = True
+                # Real writer renames Card C onto disk, but finish_publish_txn fails transiently ->
+                # write-failed (rc=1) -> worker records failed_compile=True with accepted_candidate=False!
+                buf = io.StringIO()
+                with mock.patch('sys.stdout', buf), \
+                        mock.patch.object(
+                            store_cls, 'finish_publish_txn',
+                            side_effect=sqlite3.OperationalError('transient finish_publish_txn error'),
+                        ), \
+                        mock.patch.object(workspace, 'request_sync', return_value=True), \
+                        workspace.card_write_lock(self.root), workspace.mutation_lock(self.root):
+                    rc_c = wiki_compile._compile_locked(self.root, cfg, cfg['compile'], self.wiki, candidate)
+                self.assertEqual(rc_c, 1)
+                self.assertEqual(json.loads(buf.getvalue().strip()).get('action'), 'write-failed')
+                self.assertTrue(card_c.is_file(), 'Card C file rename must succeed before finish_publish_txn fails')
+
+                # Leave a real prepared discard_intent on Card A AFTER C's rename and BEFORE A writes
+                # (verifyPerRun=1 with produced_targets=None claims only the oldest backlog row: Card A).
+                injected['a_crashed'] = True
+                FakeEngines({'verify': FAIL_VERDICT}).install(self)
+                one_card_compile = {**cfg['compile'], 'budget': {**cfg['compile'].get('budget', {}), 'verifyPerRun': 1}}
+                with mock.patch.object(
+                    store_cls, '_commit_discard_stage3',
+                    side_effect=sqlite3.OperationalError('crash after exchange on A'),
+                ):
+                    verify.run(self.root, cfg, one_card_compile)
+                # Restore PASS verdict so piggybacked verify at end of Pass 1 verifies Card C!
+                FakeEngines({'extract': extract_payload, 'verify': pass_verdict}).install(self)
+                return None  # Mirrors compile_candidate returning None on rc=1 write-failed.
+            return real_compile_candidate(root, candidate, **kw)
+
+        FakeEngines({'extract': extract_payload, 'verify': pass_verdict}).install(self)
+        args = argparse.Namespace(cwd=str(self.root), json=False, flush_all=True)
+
+        # Pass 1: C renames + fails finish_publish_txn (failed_compile=True, accepted_candidate=False);
+        # A hits discard_wait -> _defer_discard_wait preserves partialCompile=True + logs compile_failed;
+        # verify recovers C's publishing txn and verifies C to status='verified'!
+        with mock.patch.object(wiki_compile_worker, 'compile_candidate',
+                               side_effect=compile_c_fail_finish_then_crash_a), \
+                mock.patch.object(store_cls, 'recover_discard_intents',
+                                  side_effect=OSError(errno.EIO, 'transient recovery io')), \
+                mock.patch.object(workspace, 'request_sync', return_value=True):
+            rc1 = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
+        self.assertEqual(rc1, 0)
+        self.assertTrue(injected['c_failed_finish'] and injected['a_crashed'])
+        self.assertTrue(card_c.is_file())
+        c_meta, c_ok = wiki_card.parse_frontmatter(card_c.read_text(encoding='utf-8'))
+        self.assertTrue(c_ok)
+        self.assertEqual(c_meta.get('status'), 'verified')
+        self.assertNotIn('Updated claim A from beta.', self.card.read_text(encoding='utf-8'))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            queued = store.queued_jobs('source')
+            self.assertEqual(len(queued), 1)
+            payload = queued[0]['payload']
+            self.assertIs(payload.get('partialCompile'), True)
+            self.assertNotIn('_deferredDiscardTargets', payload)
+            self.assertEqual(store.suppression_rows(CAPACITY_ANSWER_KIND), {})
+            self.assertTrue(store.has_prepared_discard_intent(CARD_REL))
+            cand_audits = store.query_audit('candidate')
+            self.assertTrue(any(
+                a['payload'].get('action') == 'compile_failed' and a['payload'].get('reason') == 'writer_rejected'
+                for a in cand_audits
+            ))
+            self.assertTrue(any(
+                a['payload'].get('action') == 'deferred' and a['payload'].get('reason') == 'discard_intent_pending'
+                for a in cand_audits
+            ))
+
+        # Pass 1.5: while recovery still fails transiently, pre-extract deferral runs 0 extractions!
+        fake_wait = FakeEngines({'extract': extract_payload, 'verify': pass_verdict}).install(self)
+        with mock.patch.object(store_cls, 'recover_discard_intents',
+                               side_effect=OSError(errno.EIO, 'still failing')), \
+                mock.patch.object(workspace, 'request_sync', return_value=True):
+            rc_wait = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
+        self.assertEqual(rc_wait, 0)
+        self.assertEqual(fake_wait.calls, [])
+
+        # Pass 2: recovery settles A's prepared intent -> partialCompile prevents already_compiled_revision
+        # from consuming B despite verified C, so Card A is revived/updated & verified and queues drain!
+        pass_a_verdict = {
+            'verdict': 'pass',
+            'claims': [{'claim': 'Updated claim A from beta.', 'supported': True,
+                        'quote': 'Updated claim A from beta.', 'sourcePath': source_b_rel}],
+            'reasons': [],
+        }
+        FakeEngines({'extract': extract_payload, 'verify': pass_a_verdict}).install(self)
+        with mock.patch.object(workspace, 'request_sync', return_value=True):
+            rc2 = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
+        self.assertEqual(rc2, 0)
+        a_text = self.card.read_text(encoding='utf-8')
+        a_meta, a_ok = wiki_card.parse_frontmatter(a_text)
+        self.assertTrue(a_ok)
+        self.assertEqual(a_meta.get('status'), 'verified')
+        self.assertIn('Updated claim A from beta.', a_text)
+        c_meta2, c_ok2 = wiki_card.parse_frontmatter(card_c.read_text(encoding='utf-8'))
+        self.assertTrue(c_ok2)
+        self.assertEqual(c_meta2.get('status'), 'verified')
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.pending_discard_intent_count(), 0)
+            self.assertEqual(store.queued_jobs('source'), [])
+            self.assertEqual(store.open_verify_jobs(), [])
+
     def test_p2_4_ambiguous_absent_temp_settlement_then_revival_verify_and_source_retire(self):
         # 1. Real writer creates Card A (S, generated, card_image == S).
         self._compile_candidate('# Alpha\n\nInitial source A.\n', summary='Initial claim A.')
