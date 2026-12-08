@@ -281,7 +281,7 @@ class DiscardRecoveryMixin:
         from memvane.wiki.pipeline.publish import _card_locks
         report = {
             'rolledForward': 0, 'rolledBack': 0, 'cleaned': 0,
-            'settledNonRegular': 0, 'deferred': 0, 'orphansRemoved': 0,
+            'settledNonRegular': 0, 'settledAmbiguous': 0, 'deferred': 0, 'orphansRemoved': 0,
         }
         has_any = self._conn.execute(
             'SELECT 1 FROM suppressions WHERE kind = ? LIMIT 1', (DISCARD_INTENT_KIND,),
@@ -340,18 +340,21 @@ class DiscardRecoveryMixin:
     def _recover_prepared_live_d(self, target: Path, target_path: str, rel: str, temp_path: Path,
                                  temp_kind: str, temp_info: tuple[int, str] | None,
                                  row_key: str, payload: dict, s_pair: tuple, d_pair: tuple,
-                                 report: dict) -> bool:
+                                 report: dict) -> None:
         from memvane.wiki.pipeline.publish import _sha256_file, _unlink_if_present
-        # If displaced temp is a regular file with unexpected bytes (neither S nor D), a user edit
-        # raced with exchange before the displaced CAS check: swap the user's file back to live.
-        if temp_kind == 'regular' and temp_info not in (s_pair, d_pair):
-            _exchange_discard(temp_path, target)
-            if _sha256_file(temp_path) == d_pair:
-                _unlink_if_present(temp_path)
-                _fsync_parent_if_safe(target.parent)
-            self._delete_discard_intent(row_key)
-            report['rolledBack'] += 1
-            return True
+        if temp_kind != 'regular' or temp_info != s_pair:
+            # Displaced S is not proved at temp_path: never swap an unproved file into live
+            # and never commit D to card_image/verify_verdict. Preserve live and temp, record
+            # an inspectable audit settlement event, and drop the prepared intent.
+            reason = {
+                'regular': 'unproved_displaced_regular_temp',
+                'non_regular': 'unproved_displaced_non_regular_temp',
+                'absent': 'unproved_displaced_absent_temp',
+            }.get(temp_kind, 'unproved_displaced_temp')
+            self._settle_non_regular_intent(row_key, target_path, reason, state='prepared',
+                                            live_kind='regular', temp_kind=temp_kind)
+            report['settledNonRegular' if temp_kind == 'non_regular' else 'settledAmbiguous'] += 1
+            return
         img = self.get_suppression(CARD_IMAGE_KIND, target_path)
         unowned = self.get_suppression(UNOWNED_CARD_KIND, target_path) is not None
         img_ok = (not unowned and img is not None and img['bodyHash'] == s_pair[1]
@@ -369,16 +372,13 @@ class DiscardRecoveryMixin:
             self._finish_committed_cleanup(cleanup_key, target, temp_path, int(s_pair[0]), str(s_pair[1]),
                                            target_path=target_path)
             report['rolledForward'] += 1
-            return True
-        if temp_kind == 'regular' and temp_info == s_pair:
-            _exchange_discard(temp_path, target)
-            if _sha256_file(temp_path) == d_pair:
-                _unlink_if_present(temp_path)
-                _fsync_parent_if_safe(target.parent)
-            self._delete_discard_intent(row_key)
-            report['rolledBack'] += 1
-            return True
-        return False
+            return
+        _exchange_discard(temp_path, target)
+        if _sha256_file(temp_path) == d_pair:
+            _unlink_if_present(temp_path)
+            _fsync_parent_if_safe(target.parent)
+        self._delete_discard_intent(row_key)
+        report['rolledBack'] += 1
 
     def _recover_prepared_discard(self, target: Path, target_path: str, rel: str, temp_path: Path,
                                   row_key: str, payload: dict, report: dict) -> None:
@@ -403,9 +403,9 @@ class DiscardRecoveryMixin:
                 report['rolledBack'] += 1
             return
         if live_kind == 'regular' and live_info == d_pair:
-            if self._recover_prepared_live_d(target, target_path, rel, temp_path, temp_kind,
-                                             temp_info, row_key, payload, s_pair, d_pair, report):
-                return
+            self._recover_prepared_live_d(target, target_path, rel, temp_path, temp_kind,
+                                          temp_info, row_key, payload, s_pair, d_pair, report)
+            return
         # live matches neither S nor D (user edit/deletion, non-regular node, or accepted R15-C1):
         # preserve live and card_image; unlink temp only if regular bytes match S or D.
         if temp_kind == 'regular' and temp_info in (d_pair, s_pair):

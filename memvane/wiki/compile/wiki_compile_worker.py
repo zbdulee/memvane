@@ -560,7 +560,13 @@ def compile_candidate(root: Path, candidate: dict, *, final_reason: str | None =
         parsed = json.loads(proc.stdout or "{}")
     except json.JSONDecodeError:
         parsed = None
-    valid = not proc.returncode and isinstance(parsed, dict)
+    discard_deferred = (
+        proc.returncode == 1
+        and isinstance(parsed, dict)
+        and parsed.get('action') == 'deferred'
+        and parsed.get('reason') == 'discard_intent_pending'
+    )
+    valid = (not proc.returncode and isinstance(parsed, dict)) or discard_deferred
     if not check and (not valid or parsed.get('action') in (None, 'rejected', 'conflict', 'write-failed', 'deferred')):
         _log_writer_failure(parsed, proc.returncode)
     return parsed if valid else None
@@ -723,6 +729,10 @@ def _bounded_candidates(candidates, max_cards, job, cpath):
     return candidates
 
 
+def _sibling_key(index, final_reason, original):
+    return backfill_work.digest(backfill_work.canonical_json_bytes([index, final_reason, original]))
+
+
 def _write_round_candidate(root, candidate, final_reason, frozen, index, original):
     def write():
         if final_reason is None:
@@ -731,8 +741,7 @@ def _write_round_candidate(root, candidate, final_reason, frozen, index, origina
 
     if frozen is None:
         return write()
-    key = backfill_work.digest(backfill_work.canonical_json_bytes([index, final_reason, original]))
-    return frozen.write_sibling(key, write)
+    return frozen.write_sibling(_sibling_key(index, final_reason, original), write)
 
 
 def _retire_source_for_job(root, config, job, selected_route, collection, rel, cpath):
@@ -859,6 +868,17 @@ def _extract_for_job(root, config, compile_cfg, job, target, source_revision, se
         run_extractor=run_extractor, set_cooldown=set_cooldown, record=record)
 
 
+def _job_target_paths(job: dict) -> set[str]:
+    targets = set()
+    job_target = job.get('targetPath')
+    if isinstance(job_target, str) and job_target:
+        targets.add(job_target)
+    deferred = job.get('_deferredDiscardTargets')
+    if isinstance(deferred, list):
+        targets.update(item for item in deferred if isinstance(item, str) and item)
+    return targets
+
+
 def _prepared_intent_blocks_source(root: Path, wiki_root: Path, job: dict, source_rel: str) -> bool:
     """True when an unsettled prepared ``discard_intent`` touches a card linked to ``source_rel``."""
     from memvane.wiki.pipeline import api as pipeline
@@ -870,13 +890,13 @@ def _prepared_intent_blocks_source(root: Path, wiki_root: Path, job: dict, sourc
             rows = store.suppression_rows(DISCARD_INTENT_KIND)
     except (OSError, ValueError, sqlite3.Error):
         return False
-    job_target = job.get('targetPath')
+    blocked_targets = _job_target_paths(job)
     for row_key, row in rows.items():
         payload = row.get('payload') if isinstance(row.get('payload'), dict) else {}
         if payload.get('state') != 'prepared':
             continue
         target_path = str(payload.get('targetPath') or row_key)
-        if isinstance(job_target, str) and job_target == target_path:
+        if target_path in blocked_targets:
             return True
         if _intent_card_cites_source(root, wiki_root, payload, target_path, source_rel):
             return True
@@ -903,6 +923,19 @@ def _intent_card_cites_source(root: Path, wiki_root: Path, payload: dict, target
     if any(isinstance(item, dict) and item.get('path') == source_rel for item in (revs or ())):
         return True
     return source_rel in text
+
+
+def _open_capacity_work(root: Path, job: dict, source_revision: dict):
+    """Return ``(capacity_queue, resumed_work)`` for non-backfill jobs (selected or non-selected)."""
+    if job.get('initialBackfill') is not None:
+        return None, None
+    compile_dir = qmd_config.compile_dir(root)
+    if compile_dir is None:
+        return None, None
+    capacity_queue = compile_dir / Path(DEFAULT_SOURCE_QUEUE).name
+    resumed = (backfill_work.CapacityWork.open(capacity_queue, job, source_revision, resume_only=True)
+               if compile_dir.is_dir() else None)
+    return capacity_queue, resumed
 
 
 def _pre_extract_deferral(root: Path, config: dict, selected_route, source_revision: dict,
@@ -977,6 +1010,7 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     if (isinstance(previous_revision, str) and re.fullmatch(r'[a-f0-9]{64}', previous_revision)
             and previous_revision != source_revision['sha256']):
         job.pop('partialCompile', None)
+        job.pop('_deferredDiscardTargets', None)
     job['_processedContentRevision'] = source_revision['sha256']
     if (job.get('initialBackfill') is not None
             and job.get('contentRevision') != source_revision['sha256']):
@@ -987,14 +1021,10 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         # A superseding unmarked edit has no authority to resume the old answer.
         frozen = None
         continuing = False
-    capacity_queue = None
-    if selected_route is not None and job.get('initialBackfill') is None:
-        compile_dir = qmd_config.compile_dir(root)
-        if compile_dir is not None:
-            capacity_queue = compile_dir / Path(DEFAULT_SOURCE_QUEUE).name
-            if compile_dir.is_dir():
-                frozen = backfill_work.CapacityWork.open(capacity_queue, job, source_revision, resume_only=True)
-            continuing = frozen is not None
+    capacity_queue, capacity_frozen = _open_capacity_work(root, job, source_revision)
+    if capacity_frozen is not None:
+        frozen = capacity_frozen
+        continuing = True
     max_chars = int(compile_cfg.get("maxSourceChars", 12000) or 12000)
     bounded = decode_source_bounded(source_bytes, max_chars)
     if bounded is None:
@@ -1019,6 +1049,7 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
             return reuse
     if _pre_extract_deferral(root, config, selected_route, source_revision, job, rel, cpath):
         return False, True, []
+    job.pop('_deferredDiscardTargets', None)
 
     answer = _extract_for_job(
         root, config, compile_cfg, job, target, source_revision, selected_route,
@@ -1079,6 +1110,9 @@ class _RoundState:
     excluded_rejected: bool = False
     accepted_candidate: bool = False
     capacity_wait: bool = False
+    discard_wait: bool = False
+    discard_targets: list[str] = field(default_factory=list)
+    sibling_results: dict[str, dict] = field(default_factory=dict)
     verify_targets: list[str] = field(default_factory=list)
 
 
@@ -1110,6 +1144,17 @@ def _account_permanent_rejection(state, result, action):
     return True
 
 
+def _record_discard_deferral(state, result) -> bool:
+    if not isinstance(result, dict) or result.get('reason') != 'discard_intent_pending':
+        return False
+    state.discard_wait = True
+    state.refresh_complete = False
+    target_path = result.get('targetPath')
+    if isinstance(target_path, str) and target_path and target_path not in state.discard_targets:
+        state.discard_targets.append(target_path)
+    return True
+
+
 def _account_for_write(state, result, action, original, observed, own_rejects):
     if action == 'capacity-deferred':
         state.capacity_wait = True
@@ -1121,6 +1166,8 @@ def _account_for_write(state, result, action, original, observed, own_rejects):
     if _account_permanent_rejection(state, result, action):
         return None
     if action == 'deferred':
+        if _record_discard_deferral(state, result):
+            return None
         state.failed_compile = True
         state.refresh_complete = False
         return None
@@ -1146,7 +1193,7 @@ def _publish_round(root, wiki_root, job, target, observed, payload, selected_rou
     refused = []
     outcomes = []
     for index, candidate in enumerate(candidates):
-        if state.capacity_wait and not check:
+        if (state.capacity_wait or state.discard_wait) and not check:
             break
         if not isinstance(candidate, dict):
             outcomes.append("rejected")
@@ -1165,6 +1212,8 @@ def _publish_round(root, wiki_root, job, target, observed, payload, selected_rou
             continue
         result = superseding.note(_write_round_candidate(root, candidate, final_reason, frozen, index, original))
         action = result.get("action") if isinstance(result, dict) else None
+        if frozen is None and action in ('created', 'updated', 'candidate', 'merge-needed'):
+            state.sibling_results[_sibling_key(index, final_reason, original)] = result
         saved = action in ("created", "updated")
         outcomes.append("written" if saved else action if isinstance(action, str) else "rejected")
         refusal = _account_for_write(state, result, action, original, observed, own_rejects)
@@ -1180,10 +1229,11 @@ def _finish_over_budget(root, refused, compile_round, extracted_qmd, state,
     # A smaller summary cannot fix an over-budget hand-written section.
     manual = [card for card in refused if card.get("reason") == "manual_section_over_budget"]
     splittable = [card for card in refused if card not in manual]
-    if manual and not state.capacity_wait:
+    deferred_wait = state.capacity_wait or state.discard_wait
+    if manual and not deferred_wait:
         compile_round([card["_candidate"] for card in manual], extracted_qmd,
                       final_reason="manual_section_over_budget")
-    if not splittable or state.capacity_wait:
+    if not splittable or deferred_wait:
         return True
     # The split may use leftover slots plus the cards it replaces.
     return job_extraction.split_over_budget(
@@ -1202,6 +1252,26 @@ def _record_permanent_rejections(state, job, cpath):
             if not state.accepted_candidate:
                 job['_backfillSkipped'] = True
             cpath.append(bounded_failure('skipped', job, reason))
+
+
+def _preserve_discard_wait_answer(root, capacity_queue, frozen, job, source_revision, answer, state, cpath):
+    """Durably freeze the already-obtained extraction while waiting for prepared discard recovery."""
+    try:
+        if frozen is None and capacity_queue is not None:
+            if qmd_config.compile_dir(root, create=True) == capacity_queue.parent:
+                frozen = backfill_work.CapacityWork.open(capacity_queue, job, source_revision, resume_only=False)
+        if frozen is not None:
+            frozen.prepare(answer.answer, answer.engine)
+            if state.sibling_results:
+                frozen.state['results'].update(state.sibling_results)
+                frozen._save()
+    except OSError:
+        # 3번 기준: checkpoint 저장이 일시 실패해도 deferral과 대상 마커는 유지한다.
+        pass
+    if state.discard_targets:
+        job['_deferredDiscardTargets'] = list(state.discard_targets)
+    cpath.append(bounded_failure('deferred', job, 'discard_intent_pending'))
+    return False, True, state.verify_targets
 
 
 def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answer, selected_route, cpath, *,
@@ -1249,6 +1319,9 @@ def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answ
         job[capacity.HOLD] = True
         cpath.append(bounded_failure('deferred', job, capacity.NEAR))
         return False, True, state.verify_targets
+    if state.discard_wait:
+        return _preserve_discard_wait_answer(
+            root, capacity_queue, frozen, job, source_revision, answer, state, cpath)
     if state.failed_compile:
         cpath.append(bounded_failure("compile_failed", job, "writer_rejected"))
         # Kept for retry with a marker: a card from this run may get verified
@@ -1636,12 +1709,24 @@ def _retention_pass(root: Path, config: dict, selected_route) -> dict:
 def _prune_capacity_answers(root):
     from memvane.wiki.compile import refresh_settlement
     from memvane.wiki.pipeline import api as pipeline
+    if not pipeline.pipeline_db_path(root).exists():
+        return
     try:
         with pipeline.open_pipeline(root) as store:
             store.prune_capacity_answers(lambda rel: refresh_settlement._current_sha(root, rel))
     except (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
         # Rule 3: the next settled source-queue pass can reap the orphan.
         pass
+
+
+def _serialize_preserved_job(raw_line: str, job: dict, *, had_proof_retry: bool,
+                             had_capacity_hold: bool, had_discard_wait: bool) -> str:
+    if (job.get('partialCompile') is True or '_fallbackAttempts' in job
+            or had_proof_retry or '_sourceProofRetry' in job
+            or had_capacity_hold or capacity.HOLD in job
+            or had_discard_wait or '_deferredDiscardTargets' in job):
+        return json.dumps(job, ensure_ascii=False)
+    return raw_line
 
 
 def _claim_frozen_work(queue, claimed, rows, frozen_items):
@@ -1717,8 +1802,7 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
     if claimed is None or not rows:
         if rows is not None:
             rows.finish(queue, claimed, [])
-        if selected_route is not None:
-            _prune_capacity_answers(root)
+        _prune_capacity_answers(root)
         verify_report = _run_verify_pass(root, config, compile_cfg) if (claimed is not None or selected_route is not None) else {}
         if args.json:
             print(json.dumps({"processed": 0, "remaining": 0, **_verify_fields(verify_report)}, ensure_ascii=False))
@@ -1749,8 +1833,7 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
         # not ready: re-queue the deduped jobs (and malformed) and exit
         _commit_source_claim(queue, claimed, [raw for raw, _ in kept] + malformed,
                              selected_route, stale_lines=stale_lines, snapshot=original_rows)
-        if selected_route is not None:
-            _prune_capacity_answers(root)
+        _prune_capacity_answers(root)
         _run_verify_pass(root, config, compile_cfg)
         if args.json:
             print(json.dumps({
@@ -1784,6 +1867,7 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
         for idx, (raw_line, job) in enumerate(rows):
             had_proof_retry = '_sourceProofRetry' in job
             had_capacity_hold = capacity.HOLD in job
+            had_discard_wait = '_deferredDiscardTargets' in job
             proof_before = proof_progress.count(job.get('_sourceProofRetry'))
             try:
                 frozen = frozen_jobs.get(raw_line)
@@ -1820,16 +1904,13 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
                 proof_moved |= proof_progress.count(job.get('_sourceProofRetry')) > proof_before
                 if raw_line in frozen_jobs:
                     job['engine'] = frozen_jobs[raw_line].binding['sourceJob'].get('engine')
-                remaining.append(json.dumps(job, ensure_ascii=False)
-                                 if job.get("partialCompile") is True or '_fallbackAttempts' in job
-                                 or had_proof_retry or '_sourceProofRetry' in job
-                                 or had_capacity_hold or capacity.HOLD in job
-                                 else raw_line)
+                remaining.append(_serialize_preserved_job(
+                    raw_line, job, had_proof_retry=had_proof_retry,
+                    had_capacity_hold=had_capacity_hold, had_discard_wait=had_discard_wait))
     finally:
         _commit_source_claim(queue, claimed, remaining, selected_route,
                              stale_lines=stale_lines, snapshot=original_rows)
-    if selected_route is not None:
-        _prune_capacity_answers(root)
+    _prune_capacity_answers(root)
     verify_report = _run_verify_pass(root, config, compile_cfg, produced_targets=verify_targets)
     if attempt_budget.get('deferred') and remaining and selected_route is not None:
         # Re-offer the existing kind for extractor-budget continuation. Whether the

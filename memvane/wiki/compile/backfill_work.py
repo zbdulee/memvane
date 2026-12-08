@@ -30,7 +30,7 @@ def _store(queue, *, readonly=False):
 def _source_binding(job):
     return {key: value for key, value in job.items() if key not in (
         'partialCompile', '_processedContentRevision', '_fallbackAttempts', '_requeue_count',
-        '_backfillSkipped', '_sourceProofRetry', HOLD, BUDGET)}
+        '_backfillSkipped', '_sourceProofRetry', '_deferredDiscardTargets', HOLD, BUDGET)}
 
 
 class FrozenWork:

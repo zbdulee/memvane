@@ -955,6 +955,95 @@ class StageCDiscardTransitionTests(VerifyCase):
         self.assertEqual(self._discard_temps(), [])
         self.assertEqual(self._suppressions(DISCARD_INTENT_KIND), {})
 
+    def _setup_post_exchange_prepared_intent(self) -> tuple[bytes, str, Path]:
+        """Leave live == D, temp == S, card_image == S, and an unsettled prepared intent."""
+        self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
+        self._publish_real_card(review=True)
+        s_sha = hashlib.sha256(self.card.read_bytes()).hexdigest()
+        self.fake(FAIL)
+        self.run_verify()
+        self._enqueue_manual_review_row()
+        self.fake(FAIL)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            store_cls = type(store)
+        with mock.patch.object(
+            store_cls, '_commit_discard_stage3',
+            side_effect=sqlite3.OperationalError('crash after exchange before stage3'),
+        ):
+            self.run_verify()
+        intents = self._suppressions(DISCARD_INTENT_KIND)
+        self.assertIn(CARD_REL, intents)
+        self.assertEqual(intents[CARD_REL]['payload']['state'], 'prepared')
+        d_bytes = self.card.read_bytes()
+        self.assert_status('discarded')
+        temp_path = self.card.with_name(intents[CARD_REL]['payload']['tempName'])
+        self.assertTrue(temp_path.is_file())
+        return d_bytes, s_sha, temp_path
+
+    def test_p2_b_post_exchange_unproved_regular_temp_neither_swaps_nor_commits(self):
+        d_bytes, s_sha, temp_path = self._setup_post_exchange_prepared_intent()
+        # Replace displaced S with an unexpected regular file U (cannot prove U was displaced by exchange).
+        u_bytes = b'---\ntitle: Unexpected U\nstatus: generated\n---\n\nUnverified content U.\n'
+        temp_path.unlink()
+        temp_path.write_bytes(u_bytes)
+
+        with pipeline.open_pipeline(self.root) as store:
+            rec = store.recover_discard_intents(self.root, self.root / '.memvane/wiki')
+            audits = store.query_audit('verify_log', target_path=CARD_REL)
+            img = store.get_suppression(CARD_IMAGE_KIND, CARD_REL)
+            verdict = store.get_suppression(VERIFY_VERDICT_KIND, CARD_REL)
+        self.assertEqual(
+            (rec['rolledForward'], rec['rolledBack'], rec['settledAmbiguous'], rec['deferred']),
+            (0, 0, 1, 0),
+        )
+        # Never swap U into live, never unlink U, and never promote card_image or verdict to discarded.
+        self.assertEqual(self.card.read_bytes(), d_bytes)
+        self.assertEqual(temp_path.read_bytes(), u_bytes)
+        self.assertEqual(img['bodyHash'], s_sha)
+        self.assertNotEqual(verdict['payload'].get('result'), 'discarded')
+        self.assertEqual(self._suppressions(DISCARD_INTENT_KIND), {})
+        self.assertTrue(any(
+            a['payload'].get('result') == 'discard_recovery_settled'
+            and a['payload'].get('reason') == 'unproved_displaced_regular_temp'
+            for a in audits
+        ))
+
+    def test_p2_b_post_exchange_non_regular_or_absent_temp_neither_swaps_nor_commits(self):
+        for kind in ('symlink', 'dir', 'absent'):
+            with self.subTest(temp_kind=kind):
+                self.setUp()
+                d_bytes, s_sha, temp_path = self._setup_post_exchange_prepared_intent()
+                temp_path.unlink()
+                if kind == 'symlink':
+                    outside = self.tmp / 'keep-symlink-target.md'
+                    outside.write_text('outside target', encoding='utf-8')
+                    os.symlink(outside, temp_path)
+                elif kind == 'dir':
+                    temp_path.mkdir()
+
+                with pipeline.open_pipeline(self.root) as store:
+                    rec = store.recover_discard_intents(self.root, self.root / '.memvane/wiki')
+                    audits = store.query_audit('verify_log', target_path=CARD_REL)
+                    img = store.get_suppression(CARD_IMAGE_KIND, CARD_REL)
+                    verdict = store.get_suppression(VERIFY_VERDICT_KIND, CARD_REL)
+                self.assertEqual((rec['rolledForward'], rec['rolledBack'], rec['deferred']), (0, 0, 0))
+                if kind in ('symlink', 'dir'):
+                    self.assertEqual(rec['settledNonRegular'], 1)
+                    self.assertTrue(os.path.lexists(temp_path), f'{kind} at temp path must be preserved')
+                    expected_reason = 'unproved_displaced_non_regular_temp'
+                else:
+                    self.assertEqual(rec['settledAmbiguous'], 1)
+                    expected_reason = 'unproved_displaced_absent_temp'
+                self.assertEqual(self.card.read_bytes(), d_bytes)
+                self.assertEqual(img['bodyHash'], s_sha)
+                self.assertNotEqual(verdict['payload'].get('result'), 'discarded')
+                self.assertEqual(self._suppressions(DISCARD_INTENT_KIND), {})
+                self.assertTrue(any(
+                    a['payload'].get('result') == 'discard_recovery_settled'
+                    and a['payload'].get('reason') == expected_reason
+                    for a in audits
+                ))
+
 
 if __name__ == '__main__':
     unittest.main()

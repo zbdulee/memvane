@@ -207,7 +207,7 @@ class RetentionMixin:
                 "FROM compile_jobs AS c WHERE c.state IN ('queued', 'claimed', 'deferred') "
                 "AND c.source_collection = json_extract(s.payload_json, '$.scope.source[0]') "
                 "AND c.source_path = json_extract(s.payload_json, '$.scope.source[1]') "
-                "AND json_extract(c.payload_json, '$.selectedRoute') = "
+                "AND json_extract(c.payload_json, '$.selectedRoute') IS "
                 "json_extract(s.payload_json, '$.scope.route') "
                 "AND json_extract(c.payload_json, '$.initialBackfill') IS NULL "
                 "AND COALESCE(json_extract(c.payload_json, '$.sourceDelete'), 0) != 1)), 0) AS reference "
