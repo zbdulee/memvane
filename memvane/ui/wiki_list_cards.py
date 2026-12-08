@@ -84,6 +84,10 @@ LEDGER_DECIDED = ('pending', 'stale')
 
 def _may_keep(digest, status, skip):
     """Whether ``wiki_adapters._keep`` keeps the card, for the filters the card alone decides."""
+    if status == 'discarded':
+        return digest['status'] == 'discarded'
+    if digest['status'] == 'discarded':
+        return False
     if status in ('verified', 'generated'):
         return digest['status'] == status
     if status == 'over_budget':
@@ -111,9 +115,12 @@ def _planned_cards(entries, digests, status, skip, limit):
                 rels.append(rel)
             continue
         digest = _full(digests, path)
-        if _listed(digest):
-            rels.append(rel)
-            kept += 1 if _may_keep(digest, status, skip) else 0
+        if not _listed(digest):
+            continue
+        if status != 'discarded' and digest['status'] == 'discarded':
+            continue
+        rels.append(rel)
+        kept += 1 if _may_keep(digest, status, skip) else 0
     return rels
 
 
@@ -135,6 +142,8 @@ def collect(entries, root, ctx, status, needle, limit, truncated):
                 continue
         digest = _full(digests, path, text=bool(needle) and not full)
         if not _listed(digest):
+            continue
+        if status != 'discarded' and digest['status'] == 'discarded':
             continue
         if not ctx['outcomes'].covers(rel):
             ctx['outcomes'].ensure_all()

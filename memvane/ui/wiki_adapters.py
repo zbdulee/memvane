@@ -25,8 +25,8 @@ from memvane.ui.read_adapters import TargetError, resolve_target
 from memvane.ui.types import CARD_SCAN_LIMIT, parse_target_id
 
 WIKI_PARTS = ('.memvane', 'wiki')
-CARD_STATUSES = ('verified', 'generated')
-LIST_FILTERS = ('all', 'verified', 'generated', 'pending', 'stale', 'hidden', 'over_budget')
+CARD_STATUSES = ('verified', 'generated', 'discarded')
+LIST_FILTERS = ('all', 'verified', 'generated', 'pending', 'stale', 'hidden', 'over_budget', 'discarded')
 TOKEN_BUDGET = 700
 MAX_LIST = 1000
 MAX_QUERY_CHARS = 256
@@ -540,6 +540,11 @@ def project_config(root):
 
 
 def _keep(meta, status, needle):
+    if status == 'discarded':
+        if meta['status'] != 'discarded':
+            return False
+    elif meta['status'] == 'discarded':
+        return False
     if status == 'verified' and meta['status'] != 'verified':
         return False
     if status == 'generated' and meta['status'] != 'generated':

@@ -63,6 +63,7 @@ export type SnapshotState = 'complete' | 'stale' | 'absent' | 'busy' | 'recovery
 export interface CardCounts {
   verified: number;
   generated: number;
+  discarded?: number;
   pending: number;
 }
 
@@ -343,8 +344,16 @@ export interface ErrorsResponse {
 
 // ---------------------------------------------------------------- wiki
 
-export type WikiCardStatus = 'verified' | 'generated';
-export type WikiListFilter = 'all' | 'verified' | 'generated' | 'pending' | 'stale' | 'hidden' | 'over_budget';
+export type WikiCardStatus = 'verified' | 'generated' | 'discarded';
+export type WikiListFilter =
+  | 'all'
+  | 'verified'
+  | 'generated'
+  | 'pending'
+  | 'stale'
+  | 'hidden'
+  | 'over_budget'
+  | 'discarded';
 
 export type WikiStaleReason = 'source_deleted' | 'source_changed';
 
