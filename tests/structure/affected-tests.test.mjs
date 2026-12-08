@@ -902,6 +902,10 @@ test('the real repository: representative changes select exactly the tests that 
   const domainInit = realPlan(['memvane/provider/domain/__init__.py']);
   assert.ok(domainInit.affected.includes('memvane/provider/api.py'));
   assert.ok(modulesOf(domainInit, 'provider').includes('memvane/provider/tests/unit/test_reattest.py'));
+  // A top-level package's __init__.py too: an import of hermes_adapter.plugin reaches it.
+  const hermesInit = realPlan(['hermes_adapter/__init__.py']);
+  assert.ok(modulesOf(hermesInit, 'host').includes('memvane/host/tests/integration/test_hermes_plugin_adapter.py'));
+  assert.ok(modulesOf(hermesInit, 'diagnostics').includes('memvane/diagnostics/tests/integration/test_hermes_diagnostics.py'));
   const support = realPlan(['tests/support/support.test.mjs']);
   assert.equal(support.scope, 'selected');
   assert.match(reasonOf(support, 'tests/support/support.test.mjs'), /^contains /);

@@ -231,7 +231,7 @@ export function productGraph(scan, contexts) {
         const base = parts.slice(0, n).join('/');
         nodes = [`${base}.py`, `${base}/__init__.py`].filter((f) => productSet.has(f));
       }
-      for (let k = n; nodes.length && k >= 2; k -= 1) {
+      for (let k = n; nodes.length && k >= 1; k -= 1) {
         const init = `${parts.slice(0, k).join('/')}/__init__.py`;
         if (productSet.has(init) && !nodes.includes(init)) nodes.push(init);
       }
