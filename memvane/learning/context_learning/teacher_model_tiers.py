@@ -15,7 +15,7 @@ import stat
 import time
 
 SCHEMA = 'memvane-teacher-model-tiers-v1'
-RELEASE = '1.1.13'
+RELEASE = '1.1.14'
 TIER = 1
 EFFORTS = ('low', 'medium', 'high', 'xhigh')
 DEFAULT_EFFORT = 'high'
