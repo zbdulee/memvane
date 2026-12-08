@@ -275,6 +275,10 @@ test('each full rule widens to every runner module and every test file, and the 
   }
   assert.ok(!docLinks({ kind: 'none', path: '.memvane/wiki/a.md' }));
   assert.equal(classifyChange('.github/ISSUE_TEMPLATE/bug.yml', contexts).kind, 'tool');
+  // Every file of docs/ is a document, a diagram source or a mockup page too.
+  for (const path of ['docs/architecture/dependency-graph.mmd', 'docs/mockups/local-web-ui-prototype.html']) {
+    assert.equal(classifyChange(path, contexts).kind, 'docs', path);
+  }
   withFixture((root) => {
     const all = [...runnerFiles(root), ...nodeTestFiles(root).filter((f) => !f.endsWith('/run.test.mjs'))]
       .filter((f) => !GATED[f]).sort();
@@ -462,6 +466,17 @@ test('a step whose guard passed but whose command failed fails the run with its 
     assert.equal(code, 2);
     assert.deepEqual(readFileSync(marks, 'utf8').split('\n').filter(Boolean), ['fails']);
     assert.match(output, /no longer stands for HEAD before step 2: HEAD moved since the plan/);
+    // A busy guard's retry checks again: the working tree may have moved during the wait.
+    const busy = join(dir, 'busy.sh');
+    writeFileSync(busy, `echo x >> '${marks}'\necho '{"guardResult":1,"status":"refused","reason":"development_job_busy"}'\nexit 75\n`);
+    rmSync(marks, { force: true });
+    checks = 0;
+    output = '';
+    const waited = await runPlan(dir, { tests: [], batches: [result.batches[1]], commands: [] }, { step: () => ['sh', [busy]],
+      log: (text) => { output += text; }, busyWait: async () => {}, recheck: () => (++checks > 1 ? 'HEAD moved during the wait' : null) });
+    assert.equal(waited, 2);
+    assert.deepEqual(readFileSync(marks, 'utf8').split('\n').filter(Boolean), ['x']);
+    assert.match(output, /1\. stale \(the working tree no longer stands for HEAD: HEAD moved during the wait\) exit 2/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -549,11 +564,11 @@ test('the guard or its unit tests add the guard unit step', () => {
 });
 
 // git's default core.quotepath=true (CI) quotes a non-ASCII path in line output; -z output never is.
-const QUOTEPATH = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.quotepath', GIT_CONFIG_VALUE_0: 'true' };
-/** Run `fn` with core.quotepath=true forced for every git the process starts. */
-function withQuotedPaths(fn) {
-  const saved = Object.fromEntries(Object.keys(QUOTEPATH).map((k) => [k, process.env[k]]));
-  Object.assign(process.env, QUOTEPATH);
+/** Run `fn` with core.quotepath forced to `value` for every git the process starts. */
+function withQuotedPaths(value, fn) {
+  const forced = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.quotepath', GIT_CONFIG_VALUE_0: String(value) };
+  const saved = Object.fromEntries(Object.keys(forced).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, forced);
   try {
     return fn();
   } finally {
@@ -580,15 +595,21 @@ test('worktree mode compares the working tree with untracked files; commit mode 
     git('commit', '-q', '-m', 'change');
     writeFileSync(join(root, 'a.py'), 'A = 1\n');
     writeFileSync(join(root, 'untracked.py'), 'C = 1\n');
+    writeFileSync(join(root, '미추적.py'), 'D = 1\n');
     const worktree = changedFiles(root, { base: 'main', mode: 'worktree' });
-    assert.deepEqual(worktree.files, ['odd "name".py', 'untracked.py', '문서.md']);
+    assert.deepEqual(worktree.files, ['odd "name".py', 'untracked.py', '문서.md', '미추적.py']);
     assert.equal(worktree.input.dirty, true);
     assert.deepEqual(changedFiles(root, { base: 'main', mode: 'worktree', untracked: false }).files, ['odd "name".py', '문서.md']);
     const commit = changedFiles(root, { base: 'main', mode: 'commit' });
     assert.deepEqual(commit.files, ['a.py', 'odd "name".py', '문서.md']);
-    // The same paths, unquoted, when git quotes non-ASCII paths in line output.
-    assert.deepEqual(withQuotedPaths(() => changedFiles(root, { base: 'main', mode: 'commit' })).files, commit.files);
-    assert.deepEqual(withQuotedPaths(() => changedFiles(root, { base: 'main', mode: 'worktree' })).files, worktree.files);
+    // The same paths, unquoted, whether or not git quotes non-ASCII paths in line output:
+    // the diff, the untracked list and the stray walk of commit mode.
+    for (const value of [true, false]) {
+      const quoted = withQuotedPaths(value, () => changedFiles(root, { base: 'main', mode: 'commit' }));
+      assert.deepEqual(quoted.files, commit.files, String(value));
+      assert.deepEqual(quoted.input.stray, ['untracked.py', '미추적.py'], String(value));
+      assert.deepEqual(withQuotedPaths(value, () => changedFiles(root, { base: 'main', mode: 'worktree' })).files, worktree.files, String(value));
+    }
     assert.equal(commit.input.head.length, 40);
     assert.equal(commitInputProblem(commit.input), 'tracked changes are not committed');
     assert.equal(commitInputProblem(worktree.input), null);
@@ -633,6 +654,9 @@ test('commit mode refuses any path on disk that HEAD does not hold: untracked, i
       ['ui/dist/node_modules/', null],
       ['ui/dist/__pycache__/', null],
       ['memvane/store/node_modules/', null],
+      // Python writes bytecode only beside a .py source: one under skills/ or ui/ is read as input.
+      ['skills/__pycache__/', null],
+      ['ui/__pycache__/', null],
     ];
     for (const [path, text, ignore] of stray) {
       if (ignore) {
@@ -835,8 +859,9 @@ test('the real repository: representative changes select exactly the tests that 
     .stdout.split('\0').filter((f) => f.endsWith('.md'));
   const card = cards()[0];
   assert.ok(card);
-  // Card names are Korean: with git's default core.quotepath=true the NUL list stays the same.
-  assert.deepEqual(withQuotedPaths(cards), cards());
+  // Card names are Korean: the NUL list is the same whether git quotes non-ASCII paths or not.
+  assert.deepEqual(withQuotedPaths(true, cards), withQuotedPaths(false, cards));
+  assert.equal(withQuotedPaths(false, cards).length, cards().length);
   for (const data of ['.memvane/settings.json', card]) {
     const result = realPlan([data]);
     assert.deepEqual([result.scope, result.changes.map((c) => c.kind), result.affected, result.tests], ['selected', ['none'], [], []], data);
@@ -863,6 +888,20 @@ test('the real repository: representative changes select exactly the tests that 
     }
     assert.ok(files(result).includes('tests/structure/doc-links.test.mjs'), rule);
   }
+  // The setup command's target: the modules that run setup, the fixture onboarding run, the real one listed apart.
+  const setup = realPlan(['memvane/app/setup_entry.py']);
+  assert.equal(runnersIn(setup).length, 10);
+  assert.ok(files(setup).includes('tests/e2e/onboarding-fixture.test.mjs'));
+  assert.deepEqual(setup.skipped.map((s) => s.file), ['tests/e2e/onboarding-real.test.mjs']);
+  // A docs/ file that is no .md and no test reads: the guards that read it, no runner.
+  const diagram = realPlan(['docs/architecture/dependency-graph.mmd']);
+  assert.deepEqual([diagram.scope, shape(diagram).runners], ['selected', {}]);
+  // A skill's agent .yaml opens no JavaScript import (the laya worker's computed one).
+  assert.deepEqual(shape(realPlan(['skills/query/agents/openai.yaml'])).runners, {});
+  // A package __init__.py runs before each module under it: an import of memvane.provider.domain.profile reaches it.
+  const domainInit = realPlan(['memvane/provider/domain/__init__.py']);
+  assert.ok(domainInit.affected.includes('memvane/provider/api.py'));
+  assert.ok(modulesOf(domainInit, 'provider').includes('memvane/provider/tests/unit/test_reattest.py'));
   const support = realPlan(['tests/support/support.test.mjs']);
   assert.equal(support.scope, 'selected');
   assert.match(reasonOf(support, 'tests/support/support.test.mjs'), /^contains /);

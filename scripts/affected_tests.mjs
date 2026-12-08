@@ -187,6 +187,8 @@ export function classifyChange(path, contexts) {
     return path.endsWith('.md') ? change('docs', { domain }) : change('product', { domain });
   }
   if (path.endsWith('.md')) return change('docs');
+  // Every file of docs/ is a document: a diagram source or a mockup page as much as a .md.
+  if (path.startsWith('docs/')) return change('docs');
   if (path.startsWith('tests/')) return change('test');
   if (path.startsWith('scripts/') || path.startsWith('.github/')) return change('tool');
   if (ENTRY_TOPS.some((top) => path.startsWith(top))) return change('product');
@@ -213,7 +215,10 @@ export function productGraph(scan, contexts) {
   const commands = Object.keys(scan.targets || {});
   const commandsOf = (file) => scan.commands?.[file] || [];
   const memo = new Map();
-  /** Product files a reference (not entry/run.py) names: a module (longest dotted prefix), a file, a directory or a fragment. */
+  /**
+   * Product files a reference (not entry/run.py) names: a module (longest dotted prefix) and the
+   * __init__.py of each package above it (an import runs them first), a file, a directory or a fragment.
+   */
   const nodesOf = (ref) => {
     if (memo.has(ref)) return memo.get(ref);
     let nodes = [];
@@ -221,9 +226,14 @@ export function productGraph(scan, contexts) {
       nodes = productSet.has(ref) ? [ref] : product.filter((f) => namesPath(ref, f));
     } else if (TOPS.includes(ref.split('.')[0])) {
       const parts = ref.split('.');
-      for (let n = parts.length; n >= 2 && !nodes.length; n -= 1) {
+      let n = parts.length;
+      for (; n >= 2 && !nodes.length; n -= 1) {
         const base = parts.slice(0, n).join('/');
         nodes = [`${base}.py`, `${base}/__init__.py`].filter((f) => productSet.has(f));
+      }
+      for (let k = n; nodes.length && k >= 2; k -= 1) {
+        const init = `${parts.slice(0, k).join('/')}/__init__.py`;
+        if (productSet.has(init) && !nodes.includes(init)) nodes.push(init);
       }
     }
     memo.set(ref, nodes);
@@ -528,7 +538,11 @@ function unaccounted(change, units, selected, runners) {
 // its own language (a Python import a .py change, a JavaScript one a script). entry/run.py is the
 // exception: its import reads the TARGETS table, which the command nodes model, and a change to it
 // runs every test. Process starts are edges of the scopes that start them (scan.executed), not open calls.
-const language = (file) => (file.endsWith('.py') ? 'python' : 'script');
+// Only a module an import can load has a language: a .yaml, .sh or .html asset opens no import.
+const language = (file) => {
+  if (file.endsWith('.py')) return 'python';
+  return /\.(?:[cm]?js|[cm]?ts|[jt]sx|json)$/.test(file) ? 'script' : null;
+};
 
 // The limit of the process edges, printed with every selected plan that changes product code.
 export const HELPER_ARGV_NOTE = 'a process start reaches what its own scope and the module constants it names write out, '
@@ -538,7 +552,7 @@ export const HELPER_ARGV_NOTE = 'a process start reaches what its own scope and 
 /** `{ openFiles, openTests }`: product files and test files whose unresolved imports this change opens. */
 export function openCalls(changes, scan, graph) {
   const product = changes.filter((c) => c.kind === 'product');
-  const languages = new Set(product.map((c) => language(c.path)));
+  const languages = new Set(product.map((c) => language(c.path)).filter(Boolean));
   const productSet = new Set(graph.product);
   const openFiles = new Set();
   const openTests = new Set();
@@ -618,10 +632,9 @@ function git(root, args) {
 const nulList = (text) => text.split('\0').filter(Boolean);
 // Generated or machine-local paths that no check reads as input, so commit mode allows them
 // on disk although git does not track them. Each allowance holds only where no check reads it: the root's own git, dependency and tool
-// caches, the ui dependencies, and Python bytecode outside ui/dist (static reads every file of
-// ui/dist; the other walks skip __pycache__).
+// caches, the ui dependencies, and Python bytecode beside tracked Python sources (Python writes
+// __pycache__ only there; one under ui/, skills/ or any directory without a .py is read as input).
 export const DERIVED = ['.git', 'node_modules', 'ui/node_modules', '.ruff_cache', '.pytest_cache', '.memvane', '.auto-context', '.orca'];
-const derived = (path, name) => DERIVED.includes(path) || name === '__pycache__' && !`${path}/`.startsWith('ui/dist/');
 
 /**
  * Paths on disk that make the working tree differ from HEAD for the scan and the
@@ -636,6 +649,9 @@ export function strayPaths(root) {
     const parts = file.split('/');
     for (let i = 1; i < parts.length; i += 1) dirs.add(parts.slice(0, i).join('/'));
   }
+  const python = new Set([...tracked].filter((f) => f.endsWith('.py')).map((f) => f.slice(0, Math.max(0, f.lastIndexOf('/')))));
+  const derived = (path, name) => DERIVED.includes(path)
+    || name === '__pycache__' && python.has(path.slice(0, Math.max(0, path.lastIndexOf('/'))));
   const stray = [];
   const walk = (rel) => {
     for (const entry of readdirSync(join(root, rel), { withFileTypes: true })) {
@@ -841,7 +857,7 @@ export function moduleSelection(tests) {
   return Object.fromEntries(tests.filter((t) => t.runner).map((t) => [runnerDomain(t.file), t.modules]));
 }
 
-async function runBatch(root, batch, tests, step, log) {
+async function runBatch(root, batch, tests, { step, log, recheck, busyWait }) {
   const dir = mkdtempSync(join(tmpdir(), 'memvane-affected-'));
   const rows = join(dir, 'module-results.jsonl');
   const mine = tests.filter((t) => batch.files.includes(t.file));
@@ -855,7 +871,10 @@ async function runBatch(root, batch, tests, step, log) {
       const r = outcome.result;
       if (r && r.status === 'refused' && r.reason === 'development_job_busy') {
         log(`[affected] guard busy; retrying in ${BUSY_RETRY_SECONDS}s\n`);
-        await new Promise((ok) => setTimeout(ok, BUSY_RETRY_SECONDS * 1000));
+        await busyWait();
+        // The wait may outlast a checkout or an edit: the retry reads the working tree again.
+        const problem = recheck();
+        if (problem) return { status: 'stale', reason: `the working tree no longer stands for HEAD: ${problem}`, code: 2 };
         continue;
       }
       return judgeBatch(outcome, mine, existsSync(rows) ? readFileSync(rows, 'utf8') : '');
@@ -871,7 +890,7 @@ async function runBatch(root, batch, tests, step, log) {
  * and `log` receives the steps' output and the summary (default stdout).
  */
 export async function runPlan(root, result, { failFast = false, step: runStep = npmStep, log = (text) => process.stdout.write(text),
-  recheck = () => null } = {}) {
+  recheck = () => null, busyWait = () => new Promise((ok) => setTimeout(ok, BUSY_RETRY_SECONDS * 1000)) } = {}) {
   const outcomes = [];
   const steps = [...result.batches.map((b) => ({ batch: b })), ...result.commands.map((c) => ({ command: c }))];
   for (const [i, step] of steps.entries()) {
@@ -885,7 +904,7 @@ export async function runPlan(root, result, { failFast = false, step: runStep = 
     log(`\n[affected] step ${i + 1}/${steps.length}: ${label}\n`);
     let outcome;
     if (step.batch) {
-      outcome = await runBatch(root, step.batch, result.tests, runStep, log);
+      outcome = await runBatch(root, step.batch, result.tests, { step: runStep, log, recheck, busyWait });
     } else {
       const [command, args] = runStep(step.command.script);
       const r = await runCommand(command, args, { cwd: root, env: process.env, write: log });
