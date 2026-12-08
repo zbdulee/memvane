@@ -564,8 +564,7 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
             retire_out = wiki_lifecycle.retire_deleted_source(
                 self.root, cfg, bound, self.project.raw_name, SOURCE_REL, deleted_rev,
             )
-        self.assertEqual(retire_out['state'], 'done')
-        self.assertNotEqual(retire_out['state'], 'held_ownership')
+        self.assertEqual(retire_out['state'], 'retired')
         self.assertFalse(self.card.exists())
 
     # -- C6b: S2 settled -> S3 edit revives through real worker + verify + sync ----------------
