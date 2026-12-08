@@ -14,7 +14,8 @@ const REASONS: Record<string, string> = {
   wiki_older_host_installed: '휴지통을 모르는 이전 버전 호스트가 설치되어 있음 (호스트 업데이트 필요)',
   wiki_hosts_changed: '확인 중 호스트 설치가 바뀜',
   wiki_root_unsafe: '위키 경로를 확인할 수 없음',
-  preview_budget: '이번 미리보기 시간 안에 확인하지 못함',
+  preview_budget: '이번 미리보기 한도 안에 확인하지 못함 (다음 실행)',
+  preview_failed: '프로젝트를 읽지 못해 건너뜀',
 };
 
 function rowLine(row: WikiTrashProjectRow): string {
@@ -50,9 +51,13 @@ function confirmItems(preview: WikiTrashPreview) {
 
 type NextStep = 'apply' | 'refresh' | 'close';
 
+function canRefresh(preview: WikiTrashPreview): boolean {
+  return preview.needsInventoryRefresh && !preview.refreshRunning;
+}
+
 function nextStep(preview: WikiTrashPreview): NextStep {
   if (preview.previewSha256 !== null && preview.totals.cards + preview.totals.archives > 0) return 'apply';
-  return preview.needsInventoryRefresh && !preview.refreshRunning ? 'refresh' : 'close';
+  return canRefresh(preview) ? 'refresh' : 'close';
 }
 
 const STEP_LABELS: Record<NextStep, string> = {
@@ -69,6 +74,8 @@ function TrashModal(props: {
   onCancel: () => void;
 }) {
   const step = nextStep(props.preview);
+  // Another project's approvable trash never hides the inventory retry of the ones that need it.
+  const refreshToo = step === 'apply' && canRefresh(props.preview);
   return (
     <ActionConfirmModal
       title="위키 휴지통 비우기 확인"
@@ -80,6 +87,8 @@ function TrashModal(props: {
       warning={props.preview.refreshRunning ? '호스트 설치 목록을 확인하는 중입니다.' : null}
       confirmLabel={STEP_LABELS[step]}
       danger={step === 'apply'}
+      secondaryLabel={refreshToo ? STEP_LABELS.refresh : null}
+      onSecondary={() => props.onStep('refresh')}
       busy={props.busy}
       error={props.error}
       onConfirm={() => props.onStep(step)}

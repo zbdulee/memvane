@@ -18,6 +18,8 @@ export interface ActionConfirmModalProps {
   danger?: boolean;
   busy?: boolean;
   error?: string | null;
+  secondaryLabel?: string | null;
+  onSecondary?: () => void;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -52,13 +54,19 @@ function ModalFooter(props: {
   confirmLabel: string;
   danger: boolean;
   busy: boolean;
+  secondaryLabel?: string | null;
+  onSecondary?: () => void;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
   const toneClass = props.danger ? 'btn-danger' : 'btn-primary';
+  const secondary = props.secondaryLabel && props.onSecondary ? (
+    <button type="button" class="btn btn-sm" disabled={props.busy} onClick={props.onSecondary}>{props.secondaryLabel}</button>
+  ) : null;
   return (
     <div class="modal-footer">
       <button type="button" class="btn btn-sm" disabled={props.busy} onClick={props.onCancel}>취소</button>
+      {secondary}
       <button type="button" class={`btn btn-sm ${toneClass}`} disabled={props.busy} onClick={props.onConfirm}>
         {props.busy ? '실행 중…' : props.confirmLabel}
       </button>
@@ -98,6 +106,8 @@ export function ActionConfirmModal(props: ActionConfirmModalProps) {
           confirmLabel={props.confirmLabel}
           danger={props.danger === true}
           busy={busy}
+          secondaryLabel={props.secondaryLabel ?? null}
+          {...(props.onSecondary ? {onSecondary: props.onSecondary} : {})}
           onConfirm={props.onConfirm}
           onCancel={props.onCancel}
         />
