@@ -112,7 +112,8 @@ def read_sealed(dir_fd: int, name: str, budget: Budget, expect: dict | None = No
             return 'budget', None
         chunks, size = [], 0
         while size <= info.st_size:
-            chunk = os.read(fd, 1024 * 1024)
+            # One byte past the sealed size is enough to see growth; never read further.
+            chunk = os.read(fd, min(1024 * 1024, info.st_size - size + 1))
             if not chunk:
                 break
             chunks.append(chunk)
@@ -133,8 +134,11 @@ def card_status(data: bytes) -> str | None:
     return found.group(1).decode('ascii') if found else None
 
 
-def discarded_candidates(wiki_root: Path, deadline: float) -> list[str]:
-    """Wiki-relative paths of no-follow ``.md`` cards whose frontmatter says ``discarded``."""
+def discarded_candidates(wiki_root: Path, deadline: float) -> tuple[list[str], bool]:
+    """``(paths, truncated)``: wiki-relative no-follow ``.md`` cards whose frontmatter says ``discarded``.
+
+    ``truncated`` is true when the scan limit or the deadline stopped the walk before every card was seen.
+    """
     found, stack, seen = [], [('', wiki_root)], 0
     while stack and time.monotonic() < deadline:
         prefix, directory = stack.pop()
@@ -150,7 +154,7 @@ def discarded_candidates(wiki_root: Path, deadline: float) -> list[str]:
             elif entry.name.endswith('.md') and entry.is_file(follow_symlinks=False):
                 seen += 1
                 if seen > _SCAN_LIMIT:
-                    return sorted(found)
+                    return sorted(found), True
                 try:
                     with open(entry.path, 'rb', opener=_nofollow_opener) as handle:
                         head = handle.read(_HEAD_BYTES)
@@ -158,7 +162,7 @@ def discarded_candidates(wiki_root: Path, deadline: float) -> list[str]:
                     continue
                 if card_status(head) == 'discarded':
                     found.append(prefix + entry.name)
-    return sorted(found)
+    return sorted(found), bool(stack)
 
 
 def _nofollow_opener(path, flags):
@@ -326,8 +330,11 @@ def _preview_project(target: dict, budget: Budget) -> tuple[dict, dict | None]:
     wiki_root = project_wiki_root(root)
     if wiki_root is None:
         return {**row, 'state': 'skipped', 'reason': 'wiki_root_unsafe'}, None
-    rels = discarded_candidates(wiki_root, budget.deadline)
+    rels, truncated = discarded_candidates(wiki_root, budget.deadline)
     names = archive_candidates(root)
+    if truncated:
+        # Cards past the scan limit or deadline are unseen: shown as unfinished, the found ones still sealed.
+        row.update(state='deferred', reason='preview_budget')
     if not rels and not names:
         return row, None
     refusal = ledger_refusal(root)
@@ -346,7 +353,7 @@ def _preview_project(target: dict, budget: Budget) -> tuple[dict, dict | None]:
         archives = _seal_archives(root, names, budget, row)
     row.update(cards=len(cards), archives=len(archives),
                bytes=sum(item['size'] for item in cards + archives),
-               state='ready' if cards or archives else 'empty')
+               state='ready' if (cards or archives) and not truncated else row['state'])
     if not cards and not archives:
         if row['remaining']:
             # Nothing fit the budget left by earlier projects: shown, and sealed by the next preview.
@@ -400,7 +407,7 @@ def refresh_wiki_trash_inventory(targets) -> dict:
     for target in targets:
         root = Path(target['targetRoot']).resolve()
         wiki_root = project_wiki_root(root)
-        if wiki_root is None or not (archive_candidates(root) or discarded_candidates(wiki_root, deadline)):
+        if wiki_root is None or not (archive_candidates(root) or any(discarded_candidates(wiki_root, deadline))):
             continue
         hosts_now = host_state(root)
         # A retryable block (e.g. a cached listing the hosts no longer accept) is refreshed too,

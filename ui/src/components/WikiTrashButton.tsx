@@ -23,7 +23,8 @@ function rowLine(row: WikiTrashProjectRow): string {
   const rest = row.remaining > 0 ? ` · 다음 실행 ${formatCount(row.remaining)}` : '';
   if (row.state === 'ready') return `${row.name}: ${counts}${rest}`;
   const why = REASONS[row.reason ?? ''] ?? row.reason ?? row.state;
-  return `${row.name}: ${why}${row.detail ? ` (${row.detail})` : ''}${rest}`;
+  const sealed = row.cards + row.archives > 0 ? ` · ${counts}` : '';
+  return `${row.name}: ${why}${row.detail ? ` (${row.detail})` : ''}${sealed}${rest}`;
 }
 
 function summary(preview: WikiTrashPreview): string[] {

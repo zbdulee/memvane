@@ -1,4 +1,5 @@
-"""Wiki trash project isolation, route recheck, busy sync owner and failure wake (state table A5, B5, E3-E5, F6).
+"""Wiki trash project isolation, route recheck, busy sync owner, failure wake and scan/read bounds
+(state table A5, B5, E3-E7, F6).
 
 Discarded cards are published through the product writer (``pipeline.publish_card``),
 so ownership (``card_image``) is judged on the real path. Assertions are counts and states.
@@ -7,6 +8,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import time
 import unittest
 from unittest import mock
 
@@ -145,6 +147,48 @@ class TrashIsolationTests(FixtureCase):
         self.assertEqual(result['skippedProjects'], [{'targetId': self.targets[0]['targetId'], 'reason': 'wiki_root_changed'}])
         self.assertEqual((len(list((outside / 'concepts').iterdir())), result['deletedCards']), (3, 3))
 
+
+    def test_e6_scan_limit_marks_the_project_unfinished_and_seals_what_it_found(self):
+        wiki_root = trash.project_wiki_root(self.projects[0].root.resolve())
+        with mock.patch.object(trash, '_SCAN_LIMIT', 2):
+            found, truncated = trash.discarded_candidates(wiki_root, time.monotonic() + 60)
+            preview = self.preview()
+        self.assertEqual((len(found), truncated), (2, True))
+        self.assertEqual([(row['state'], row['reason'], row['cards']) for row in preview['projects']],
+                         [('deferred', 'preview_budget', 2), ('deferred', 'preview_budget', 2)])
+        self.assertTrue(preview['partial'])
+        self.assertEqual(self.apply(preview)['deletedCards'], 4)
+        again = self.preview()
+        self.assertEqual([(row['state'], row['cards']) for row in again['projects']], [('ready', 1), ('ready', 1)])
+        self.assertFalse(again['partial'])
+        # A deadline already passed leaves the walk unfinished whatever the tree holds.
+        self.assertEqual(trash.discarded_candidates(wiki_root, time.monotonic() - 1), ([], True))
+
+    def test_e7_unproved_target_counts_its_planned_files_as_skipped(self):
+        preview = self.preview()
+        result = trash_apply.empty_wiki_trash(self.targets[1:], preview['previewSha256'], preview['plan'])
+        self.assertEqual(result['skippedProjects'], [{'targetId': self.targets[0]['targetId'], 'reason': 'target_unproved'}])
+        self.assertEqual((result['skippedFiles'], result['deletedCards'], len(self.cards(0))), (3, 3, 3))
+
+    def test_e7_sealed_read_never_reads_past_the_reserved_size(self):
+        card = self.projects[0].wiki / 'concepts' / self.cards(0)[0]
+        size, asked = card.stat().st_size, []
+        real_read = os.read
+
+        def growing_read(fd, length):
+            if not asked:
+                with open(card, 'ab') as handle:  # The card grows by 4 MiB after its size was taken.
+                    handle.write(b'x' * (4 << 20))
+            asked.append(length)
+            return real_read(fd, length)
+        budget = trash.Budget(60)
+        fd = os.open(card.parent, os.O_RDONLY)
+        try:
+            with mock.patch.object(trash.os, 'read', growing_read):
+                verdict = trash.read_sealed(fd, card.name, budget)
+        finally:
+            os.close(fd)
+        self.assertEqual((verdict, asked, budget.bytes_read), (('changed', None), [size + 1], size + 1))
 
 if __name__ == '__main__':
     unittest.main()

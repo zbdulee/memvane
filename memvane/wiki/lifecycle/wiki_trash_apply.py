@@ -257,6 +257,7 @@ def empty_wiki_trash(targets, preview_sha256: str, plan) -> dict:
         target = proved.get(project['targetId'])
         if target is None or str(Path(target['targetRoot']).resolve()) != project['root']:
             result['skippedProjects'].append({'targetId': project['targetId'], 'reason': 'target_unproved'})
+            counts['skippedFiles'] += len(project.get('cards', ())) + len(project.get('archives', ()))
             continue
         before = dict(counts)
         try:
