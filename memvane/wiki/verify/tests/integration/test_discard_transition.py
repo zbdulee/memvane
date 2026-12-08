@@ -28,7 +28,6 @@ from memvane.wiki.pipeline.types import (
     CARD_IMAGE_KIND,
     DISCARD_INTENT_KIND,
     FENCE_GLOBAL_PUBLISH,
-    UNOWNED_CARD_KIND,
     VERIFY_VERDICT_KIND,
 )
 from memvane.wiki.verify import api as verify
@@ -234,6 +233,37 @@ class StageCDiscardTransitionTests(VerifyCase):
                 self.assertEqual(self.run_verify()['processed'], 1)
                 self.assert_status('generated')
 
+        # Mixed two-host case: Hermes is current, while Claude official listing reports a v1.1.13 bundle.
+        self.setUp()
+        self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
+        old_claude_root = self.home / '.claude/plugins/cache/memvane/1.1.13'
+        old_claude_types = old_claude_root / 'memvane/settings/types.py'
+        old_claude_types.parent.mkdir(parents=True, exist_ok=True)
+        old_claude_types.write_bytes((_tagged_bundle('v1.1.13') / 'memvane/settings/types.py').read_bytes())
+        installed_json = self.home / '.claude/plugins/installed_plugins.json'
+        installed_json.parent.mkdir(parents=True, exist_ok=True)
+        installed_json.write_text(json.dumps({
+            'version': 2,
+            'plugins': {'memvane@memvane': [{
+                'scope': 'user', 'installPath': str(old_claude_root), 'version': '1.1.13',
+            }]},
+        }), encoding='utf-8')
+        fake_bin = self.tmp / 'fake-bin'
+        fake_bin.mkdir(parents=True, exist_ok=True)
+        claude_cli = fake_bin / 'claude'
+        claude_cli.write_text(
+            '#!/bin/sh\n'
+            f'printf \'%s\\n\' \'{json.dumps([{"id": "memvane@memvane", "scope": "user", "enabled": True, "installPath": str(old_claude_root)}])}\'\n',
+            encoding='utf-8',
+        )
+        claude_cli.chmod(0o755)
+        self._publish_real_card(review=True)
+        self.fake(FAIL)
+        with mock.patch.dict(os.environ, {'PATH': f'{fake_bin}:{os.environ.get("PATH", "")}'}):
+            self.assertEqual(self.run_verify()['processed'], 1)
+        self.assert_status('generated')
+        self.assertNotIn('negativeStreak', self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload'])
+
         self.setUp()
         self._publish_real_card(review=True)
         self.fake(FAIL)
@@ -242,14 +272,32 @@ class StageCDiscardTransitionTests(VerifyCase):
         self.assert_status('generated')
         self.assertNotIn('negativeStreak', self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload'])
 
-    def test_c2_pass_clears_streak_and_fingerprint_change_resets_to_count_1(self):
+    def test_c2_pass_clears_streak_and_downgrade_reupgrade_resets_to_count_1(self):
         self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
         self._publish_real_card(review=True)
         self.fake(FAIL)
         self.assertEqual(self.run_verify()['processed'], 1)
         self.assertEqual(self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload']['negativeStreak']['count'], 1)
 
-        # Official bundle update/downgrade-reupgrade changes hostFingerprint -> resets to count=1.
+        # Official downgrade to v1.1.13 verifier followed by re-upgrade: intervening v1.1.13
+        # verify_jobs row & verdict overwrite forces count=1 restart on the next new negative.
+        self._enqueue_manual_review_row()
+        cfg = self.config()
+        v13_out = _run_tagged_python(
+            'v1.1.13',
+            f'import json; from pathlib import Path; '
+            f'from memvane.wiki.engines import api as eng; '
+            f'from memvane.wiki.verify import api as verify; '
+            f'eng.run_extractor = lambda *a, **kw: ({FAIL!r}, None, 0); '
+            f'cfg = {cfg!r}; '
+            f'res = verify.run(Path({str(self.root)!r}), cfg, cfg["compile"]); '
+            f'print(json.dumps({{"source": verify.__file__, "res": res}}))',
+        )
+        self.assertEqual(v13_out['res']['processed'], 1)
+        self.assert_status('generated')
+        self.assertNotIn('negativeStreak', self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload'])
+
+        # Re-upgraded bundle with changed hostFingerprint resets to count=1 (never immediate discard).
         plugin_types = self.home / '.hermes/plugins/memvane/memvane/settings/types.py'
         plugin_types.write_bytes(plugin_types.read_bytes() + b'\n# official reinstall marker\n')
         self._enqueue_manual_review_row()
@@ -314,18 +362,20 @@ class StageCDiscardTransitionTests(VerifyCase):
         self.assert_status('generated')
         self.assertEqual(self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload']['negativeStreak']['count'], 1)
 
-        # requeue_exhausted clears negativeStreak.
+        # requeue_exhausted via real repeated dead claims (no direct SQL mutation) clears negativeStreak.
         self._enqueue_manual_review_row()
-        j_id = self.rows()[-1]['job_id']
-        with pipeline.open_pipeline(self.root) as store:
-            store._conn.execute(
-                "UPDATE verify_jobs SET state='claimed', claim_pid=999999, attempt_count=4 WHERE job_id=?",
-                (j_id,),
-            )
-            store._conn.commit()
-        with mock.patch.dict(os.environ, {'QMD_FORCE_DEAD_PIDS': '999999'}):
+        dead_pid = 999999
+        with mock.patch.dict(os.environ, {'QMD_FORCE_DEAD_PIDS': str(dead_pid)}):
+            for idx in range(4):
+                with pipeline.open_pipeline(self.root) as store:
+                    batch = store.claim_verify_batch(dead_pid, f'dead-tok-{idx}', budget=1)
+                    self.assertEqual(len(batch['claimed']), 1)
+                    if idx < 3:
+                        rec = store.recover_dead_claims('verify')
+                        self.assertEqual(rec['exhausted'], [])
             self.run_verify()
         self.assertEqual(self.rows()[-1]['state'], 'dropped')
+        self.assertEqual(self.rows()[-1]['reason'], 'requeue_exhausted')
         self.assertNotIn('negativeStreak', self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload'])
 
     # -- C4a-C4e: Crash recovery, tagged verifier preemption, committed cleanup, exchange unsupported --
@@ -345,75 +395,79 @@ class StageCDiscardTransitionTests(VerifyCase):
         self.assertFalse(orphan_d.exists(), 'aged discarded orphan temp must be swept')
         self.assertTrue(orphan_s.exists(), 'non-discarded generated temp must be preserved')
 
-    def test_c4b_prepared_crash_before_exchange_rolls_back(self):
+    def test_c4b_prepared_crash_before_exchange_rolls_back_and_next_verify_pass_reuses_verdict(self):
         self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
         orig_bytes, _ = self._publish_real_card(review=True)
         self.fake(FAIL)
         self.run_verify()
         self._enqueue_manual_review_row()
-        self.fake(FAIL)
+        fake2 = self.fake(FAIL)
         # Crash right after prepared intent commit, before rename_exchange.
         with mock.patch('memvane.kernel.atomic_rename.rename_exchange', side_effect=OSError(errno.EIO, 'crash')):
             r = self.run_verify()
-        self.assertEqual(r['processed'], 0)
+        self.assertEqual((r['processed'], len(fake2.calls)), (0, 1))
         self.assert_status('generated')
         self.assertEqual(self.card.read_bytes(), orig_bytes)
         self.assertEqual(len(self._suppressions(DISCARD_INTENT_KIND)), 1)
         self.assertEqual(len(self._discard_temps()), 1)
 
-        # Next run recovers prepared unexchanged intent -> rollback (temp unlinked, intent cleared),
-        # then finishes J2 cleanly (0 extra paid calls).
-        with pipeline.open_pipeline(self.root) as store:
-            rec = store.recover_discard_intents(self.root, self.root / '.memvane/wiki')
-        self.assertEqual((rec['rolledBack'], rec['rolledForward']), (1, 0))
-        self.assert_status('generated')
-        self.assertEqual(self._discard_temps(), [])
-        self.assertEqual(self._suppressions(DISCARD_INTENT_KIND), {})
-
-    def test_c4c_crash_after_exchange_preempted_by_released_v1113_verifier_rolls_forward(self):
-        self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
-        self._publish_real_card(review=True)
-        self.fake(FAIL)
-        self.run_verify()
-        self._enqueue_manual_review_row()
-        fake2 = self.fake(FAIL)
-        with pipeline.open_pipeline(self.root, readonly=True) as s:
-            store_cls = type(s)
-        # Crash right after rename_exchange(S->D), before Stage 3 commit.
-        with mock.patch.object(
-            store_cls,
-            '_commit_discard_stage3',
-            side_effect=sqlite3.OperationalError('crash before stage3 commit'),
-        ):
-            r = self.run_verify()
-        self.assertEqual((r['processed'], len(fake2.calls)), (0, 1))
-        self.assert_status('discarded')
-        self.assertEqual(self._suppressions(DISCARD_INTENT_KIND)[CARD_REL]['payload']['state'], 'prepared')
-        d_bytes = self.card.read_bytes()
-        d_sha = hashlib.sha256(d_bytes).hexdigest()
-
-        # Released v1.1.13 verifier runs first and closes J2 as changed_before_verify.
-        cfg = self.config()
-        script = (
-            'import json; from pathlib import Path; '
-            'from memvane.wiki.verify import api as verify; '
-            f'root = Path({str(self.root)!r}); cfg = {cfg!r}; '
-            'res = verify.run(root, cfg, cfg["compile"]); '
-            'print(json.dumps({"source": verify.__file__, "res": res}))'
-        )
-        _run_tagged_python('v1.1.13', script)
-        self.assertEqual((self.rows()[-1]['state'], self.rows()[-1]['reason']), ('done', 'changed_before_verify'))
-        self.assertEqual(self._suppressions(DISCARD_INTENT_KIND)[CARD_REL]['payload']['state'], 'prepared')
-
-        # New worker recovers prepared intent independently of J2 state -> rolls forward + reindex!
+        # Next full verify.run() recovers the unexchanged prepared intent (rollback) and settles
+        # open J2 by reusing its saved raw _verdict with 0 additional paid calls!
         with mock.patch.object(worker, 'reindex_wiki') as reindex:
-            self.run_verify()
+            r2 = self.run_verify()
+        self.assertEqual((r2['processed'], len(fake2.calls)), (1, 1))
         self.assertEqual(reindex.call_count, 1)
         self.assert_status('discarded')
         self.assertEqual(self._discard_temps(), [])
         self.assertEqual(self._suppressions(DISCARD_INTENT_KIND), {})
-        self.assertEqual(self._suppressions(CARD_IMAGE_KIND)[CARD_REL]['bodyHash'], d_sha)
-        self.assertEqual(self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload']['result'], 'discarded')
+
+    def test_c4c_crash_after_exchange_preempted_by_released_v1112_and_v1113_verifiers_rolls_forward(self):
+        for tag in ('v1.1.12', 'v1.1.13'):
+            with self.subTest(tag=tag):
+                self.setUp()
+                self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
+                self._publish_real_card(review=True)
+                self.fake(FAIL)
+                self.run_verify()
+                self._enqueue_manual_review_row()
+                fake2 = self.fake(FAIL)
+                with pipeline.open_pipeline(self.root, readonly=True) as s:
+                    store_cls = type(s)
+                # Crash right after rename_exchange(S->D), before Stage 3 commit.
+                with mock.patch.object(
+                    store_cls,
+                    '_commit_discard_stage3',
+                    side_effect=sqlite3.OperationalError('crash before stage3 commit'),
+                ):
+                    r = self.run_verify()
+                self.assertEqual((r['processed'], len(fake2.calls)), (0, 1))
+                self.assert_status('discarded')
+                self.assertEqual(self._suppressions(DISCARD_INTENT_KIND)[CARD_REL]['payload']['state'], 'prepared')
+                d_bytes = self.card.read_bytes()
+                d_sha = hashlib.sha256(d_bytes).hexdigest()
+
+                # Released tagged verifier runs first and closes J2 as changed_before_verify.
+                cfg = self.config()
+                script = (
+                    'import json; from pathlib import Path; '
+                    'from memvane.wiki.verify import api as verify; '
+                    f'root = Path({str(self.root)!r}); cfg = {cfg!r}; '
+                    'res = verify.run(root, cfg, cfg["compile"]); '
+                    'print(json.dumps({"source": verify.__file__, "res": res}))'
+                )
+                _run_tagged_python(tag, script)
+                self.assertEqual((self.rows()[-1]['state'], self.rows()[-1]['reason']), ('done', 'changed_before_verify'))
+                self.assertEqual(self._suppressions(DISCARD_INTENT_KIND)[CARD_REL]['payload']['state'], 'prepared')
+
+                # New worker recovers prepared intent independently of J2 state -> rolls forward + reindex!
+                with mock.patch.object(worker, 'reindex_wiki') as reindex:
+                    self.run_verify()
+                self.assertEqual(reindex.call_count, 1)
+                self.assert_status('discarded')
+                self.assertEqual(self._discard_temps(), [])
+                self.assertEqual(self._suppressions(DISCARD_INTENT_KIND), {})
+                self.assertEqual(self._suppressions(CARD_IMAGE_KIND)[CARD_REL]['bodyHash'], d_sha)
+                self.assertEqual(self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload']['result'], 'discarded')
 
     def test_c4d_committed_cleanup_retries_unlink_and_post_unlink_fsync_dir(self):
         self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
@@ -467,7 +521,7 @@ class StageCDiscardTransitionTests(VerifyCase):
         self._enqueue_manual_review_row()
         self.fake(FAIL)
         with mock.patch('memvane.kernel.atomic_rename.rename_exchange',
-                        side_effect=OSError(errno.ENOTSUP, 'no exchange')):
+                        side_effect=OSError(errno.ENOSYS, 'no exchange')):
             r = self.run_verify()
         self.assertEqual(r['processed'], 1)
         self.assert_status('generated')
@@ -489,7 +543,55 @@ class StageCDiscardTransitionTests(VerifyCase):
         self.assertEqual(self.rows()[-1]['reason'], 'kept')
         self.assertNotIn('negativeStreak', self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload'])
 
-    # -- C5b-C5d: Ambiguous rollback, user edit fail-closed, pruned J1 reset ------------------
+    def test_p1_1_post_exchange_fsync_einval_or_enotsup_preserves_intent_and_rolls_forward(self):
+        for err in (errno.EINVAL, errno.ENOTSUP):
+            with self.subTest(errno=err):
+                self.setUp()
+                self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
+                orig_bytes, _ = self._publish_real_card(review=True)
+                self.fake(FAIL)
+                self.run_verify()
+                self._enqueue_manual_review_row()
+                fake2 = self.fake(FAIL)
+
+                real_exchange = __import__('memvane.kernel.atomic_rename', fromlist=['rename_exchange']).rename_exchange
+                real_fsync = os.fsync
+                exchanged = {'done': False}
+
+                def track_exchange(*a, **kw):
+                    res = real_exchange(*a, **kw)
+                    exchanged['done'] = True
+                    return res
+
+                def fail_fsync_after_exchange(fd):
+                    if exchanged['done']:
+                        exchanged['done'] = False
+                        raise OSError(err, 'post-exchange dir fsync error')
+                    return real_fsync(fd)
+
+                with mock.patch('memvane.kernel.atomic_rename.rename_exchange', side_effect=track_exchange), \
+                        mock.patch('os.fsync', side_effect=fail_fsync_after_exchange):
+                    r = self.run_verify()
+                # Must NOT misclassify as exchange_unsupported: live=D, S temp and prepared intent stay!
+                self.assertEqual((r['processed'], len(fake2.calls)), (0, 1))
+                self.assert_status('discarded')
+                d_sha = hashlib.sha256(self.card.read_bytes()).hexdigest()
+                self.assertEqual(self._suppressions(DISCARD_INTENT_KIND)[CARD_REL]['payload']['state'], 'prepared')
+                temps = self._discard_temps()
+                self.assertEqual(len(temps), 1)
+                self.assertEqual(temps[0].read_bytes(), orig_bytes)
+
+                # Recovery rolls forward cleanly, settling card_image=D, verdict=discarded, temp=gone.
+                with mock.patch.object(worker, 'reindex_wiki') as reindex:
+                    self.run_verify()
+                self.assertEqual((len(fake2.calls), reindex.call_count), (1, 1))
+                self.assert_status('discarded')
+                self.assertEqual(self._discard_temps(), [])
+                self.assertEqual(self._suppressions(DISCARD_INTENT_KIND), {})
+                self.assertEqual(self._suppressions(CARD_IMAGE_KIND)[CARD_REL]['bodyHash'], d_sha)
+                self.assertEqual(self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload']['result'], 'discarded')
+
+    # -- C5b-C5d: Ambiguous rollback, user edit fail-closed, real retention J1 reset ----------
 
     def test_c5b_ambiguous_prepared_rolls_back_to_generated(self):
         self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
@@ -507,9 +609,24 @@ class StageCDiscardTransitionTests(VerifyCase):
         ):
             self.run_verify()
         self.assert_status('discarded')
-        # Mark unowned_card -> ambiguous prepared state must roll back D -> S(generated).
+        # Preserve exact D inode while driving the real publish_card ownership writer to record a
+        # different card_image (no direct set_suppression): live==D, temp==S, card_image!=S -> rollback.
+        saved_d = self.card.with_name('saved-d-inode.bak')
+        os.link(self.card, saved_d)
+        self.card.unlink()
+        alt_text = card_text('generated', source_hash='alt999')
+        out = pipeline.publish_card(
+            self.root, self.root / '.memvane/wiki',
+            self.card.relative_to(self.root / '.memvane/wiki').as_posix(),
+            alt_text.encode('utf-8'),
+            expected_target_sha=None,
+        )
+        self.assertEqual(out.state, 'published')
+        self.card.unlink()
+        os.link(saved_d, self.card)
+        saved_d.unlink()
+
         with pipeline.open_pipeline(self.root) as store:
-            store.set_suppression(UNOWNED_CARD_KIND, CARD_REL, 'x' * 64, {})
             rec = store.recover_discard_intents(self.root, self.root / '.memvane/wiki')
         self.assertEqual((rec['rolledBack'], rec['rolledForward']), (1, 0))
         self.assert_status('generated')
@@ -517,24 +634,72 @@ class StageCDiscardTransitionTests(VerifyCase):
         self.assertEqual(self._discard_temps(), [])
         self.assertEqual(self._suppressions(DISCARD_INTENT_KIND), {})
 
-    def test_c5c_and_c5d_fenced_pruned_j1_and_live_mismatch(self):
+    def test_c5b_c5c_c5d_ambiguous_user_edit_real_retention_and_live_sha_mismatch(self):
         self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
-        self._publish_real_card(review=True)
+        orig_bytes, orig_sha = self._publish_real_card(review=True)
         self.fake(FAIL)
         self.run_verify()
 
-        # C5d: 30-day retention pruned J1 -> next negative resets to count=1 (stays generated).
-        j1_id = self.rows()[-1]['job_id']
-        with pipeline.open_pipeline(self.root) as store:
-            store._conn.execute('DELETE FROM verify_jobs WHERE job_id = ?', (j1_id,))
-            store._conn.commit()
+        # C5d-1: Real 30-day retention writer (`pipeline.maintain`) prunes J1 -> next negative resets to count=1.
+        future_ts = __import__('time').time() + 31 * 86400
+        ret = pipeline.maintain(
+            self.root, wiki_root=self.root / '.memvane/wiki', source_roots=[self.root],
+            now=lambda: future_ts,
+        )
+        self.assertGreaterEqual(ret['terminal'].get('verifyJobs', 0), 1)
         self._enqueue_manual_review_row()
         self.fake(FAIL)
         self.assertEqual(self.run_verify()['processed'], 1)
         self.assert_status('generated')
         self.assertEqual(self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload']['negativeStreak']['count'], 1)
 
+        # C5d-2: Live card SHA changes mid-verify before exchange -> conflict_user_edited (0 discard writes).
+        self._enqueue_manual_review_row()
+
+        def edit_live_mid_verify(payload, argv):
+            self.card.write_bytes(orig_bytes + b'\n<!-- user note -->\n')
+            return FAIL
+
+        self.fake(edit_live_mid_verify)
+        self.assertEqual(self.run_verify()['processed'], 1)
+        self.assert_status('generated')
+        self.assertIn(b'user note', self.card.read_bytes())
+        self.assertEqual(self.rows()[-1]['reason'], 'changed_during_verify')
+
+        # Restore original card via fresh publish for C5c + C5b + fence tests.
+        self.setUp()
+        self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
+        orig_bytes, _ = self._publish_real_card(review=True)
+        self.fake(FAIL)
+        self.run_verify()
+        self._enqueue_manual_review_row()
+        self.fake(FAIL)
+        with pipeline.open_pipeline(self.root, readonly=True) as s:
+            store_cls = type(s)
+        with mock.patch.object(
+            store_cls,
+            '_commit_discard_stage3',
+            side_effect=sqlite3.OperationalError('crash before stage3'),
+        ):
+            self.run_verify()
+        # C5c: User edits live card after crash -> live matches neither S nor D -> fail-closed.
+        user_edit = self.card.read_text(encoding='utf-8') + '\n## Human Note\nKeep me.\n'
+        self.card.write_text(user_edit, encoding='utf-8')
+        img_before = self._suppressions(CARD_IMAGE_KIND)[CARD_REL]
+        with pipeline.open_pipeline(self.root) as store:
+            rec_c5c = store.recover_discard_intents(self.root, self.root / '.memvane/wiki')
+        self.assertEqual((rec_c5c['rolledBack'], rec_c5c['rolledForward']), (1, 0))
+        self.assertEqual(self.card.read_text(encoding='utf-8'), user_edit)
+        self.assertEqual(self._suppressions(CARD_IMAGE_KIND)[CARD_REL], img_before)
+        self.assertEqual(self._discard_temps(), [])
+        self.assertEqual(self._suppressions(DISCARD_INTENT_KIND), {})
+
         # Fenced publish keeps card generated and requeues without extra paid call.
+        self.setUp()
+        self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
+        self._publish_real_card(review=True)
+        self.fake(FAIL)
+        self.run_verify()
         self._enqueue_manual_review_row()
         fake_fence = self.fake(FAIL)
         with pipeline.open_pipeline(self.root) as store:
@@ -545,6 +710,182 @@ class StageCDiscardTransitionTests(VerifyCase):
         self.assert_status('generated')
         with pipeline.open_pipeline(self.root) as store:
             store.clear_fence(FENCE_GLOBAL_PUBLISH)
+
+    def test_p2_1_source_edit_during_host_check_and_retention_before_prepared_tx(self):
+        # (a) Source edited while host bundle lookup runs -> stale_revision, generated kept, 0 extra verify.
+        self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
+        self._publish_real_card(review=True)
+        self.fake(FAIL)
+        self.run_verify()
+        j1_streak = self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload']['negativeStreak']
+        self._enqueue_manual_review_row()
+        fake2 = self.fake(FAIL)
+        real_check = route_api.check_host_bundles
+
+        def edit_source_during_host_check(*a, **kw):
+            res = real_check(*a, **kw)
+            self.source.write_text('# Alpha\n\nEdited during 120s host check.\n', encoding='utf-8')
+            return res
+
+        with mock.patch.object(route_api, 'check_host_bundles', side_effect=edit_source_during_host_check):
+            r = self.run_verify()
+        self.assertEqual((r['processed'], len(fake2.calls)), (1, 1))
+        self.assert_status('generated')
+        self.assertEqual(self.rows()[-1]['reason'], 'stale_revision')
+        self.assertEqual(self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload']['negativeStreak'], j1_streak)
+
+        # (b) Real retention prunes J1 AFTER inspect_negative_streak and BEFORE prepared tx -> count=1 restart!
+        self.setUp()
+        self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
+        self._publish_real_card(review=True)
+        self.fake(FAIL)
+        self.run_verify()
+        self._enqueue_manual_review_row()
+        fake_r = self.fake(FAIL)
+        with pipeline.open_pipeline(self.root, readonly=True) as s:
+            store_cls = type(s)
+        real_inspect = store_cls.inspect_negative_streak
+        pruned = {'done': False}
+
+        def inspect_then_run_real_retention(store_self, *a, **kw):
+            decision = real_inspect(store_self, *a, **kw)
+            if decision['action'] == 'discard' and not pruned['done']:
+                pruned['done'] = True
+                future_ts = __import__('time').time() + 31 * 86400
+                pipeline.maintain(
+                    self.root, wiki_root=self.root / '.memvane/wiki', source_roots=[self.root],
+                    now=lambda: future_ts,
+                )
+            return decision
+
+        with mock.patch.object(store_cls, 'inspect_negative_streak', inspect_then_run_real_retention):
+            r2 = self.run_verify()
+        self.assertTrue(pruned['done'])
+        self.assertEqual((r2['processed'], len(fake_r.calls)), (1, 1))
+        self.assert_status('generated')
+        self.assertEqual(self.rows()[-1]['reason'], 'kept')
+        self.assertEqual(self._discard_temps(), [])
+        self.assertEqual(self._suppressions(DISCARD_INTENT_KIND), {})
+        streak2 = self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload']['negativeStreak']
+        self.assertEqual((streak2['count'], streak2['jobId']), (1, self.rows()[-1]['job_id']))
+
+    def test_p2_2_non_regular_temp_and_live_settle_with_audit_while_io_error_defers(self):
+        # (a) committed cleanup temp replaced by a directory and a symlink -> preserved, settled, 0 deferred.
+        for kind in ('dir', 'symlink'):
+            with self.subTest(committed_kind=kind):
+                self.setUp()
+                self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
+                self._publish_real_card(review=True)
+                self.fake(FAIL)
+                self.run_verify()
+                self._enqueue_manual_review_row()
+                self.fake(FAIL)
+                real_unlink = os.unlink
+
+                def fail_once(path, *a, **kw):
+                    if '.discard-' in str(path):
+                        raise OSError(errno.EIO, 'transient')
+                    return real_unlink(path, *a, **kw)
+
+                with mock.patch('os.unlink', side_effect=fail_once):
+                    self.run_verify()
+                intents = self._suppressions(DISCARD_INTENT_KIND)
+                cleanup_key = next(iter(intents))
+                temp_path = self.card.with_name(intents[cleanup_key]['payload']['tempName'])
+                real_unlink(temp_path)
+                if kind == 'dir':
+                    temp_path.mkdir()
+                else:
+                    target_outside = self.tmp / 'keep-me.txt'
+                    target_outside.write_text('do not delete', encoding='utf-8')
+                    os.symlink(target_outside, temp_path)
+
+                with pipeline.open_pipeline(self.root) as store:
+                    rec = store.recover_discard_intents(self.root, self.root / '.memvane/wiki')
+                    audits = store.query_audit('verify_log', target_path=CARD_REL)
+                self.assertEqual((rec['cleaned'], rec['deferred']), (1, 0))
+                self.assertEqual(self._suppressions(DISCARD_INTENT_KIND), {})
+                self.assertTrue(os.path.lexists(temp_path), f'{kind} at temp path must be preserved')
+                self.assertTrue(any(
+                    a['payload'].get('reason') == 'non_regular_temp_node' for a in audits
+                ))
+
+        # (b) prepared intent with symlink at live -> preserved, settled with audit, 0 deferred.
+        self.setUp()
+        self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
+        self._publish_real_card(review=True)
+        self.fake(FAIL)
+        self.run_verify()
+        self._enqueue_manual_review_row()
+        self.fake(FAIL)
+        with mock.patch('memvane.kernel.atomic_rename.rename_exchange', side_effect=OSError(errno.EIO, 'crash')):
+            self.run_verify()
+        outside = self.tmp / 'live-sym-target.md'
+        outside.write_text('human symlink target', encoding='utf-8')
+        self.card.unlink()
+        os.symlink(outside, self.card)
+        with pipeline.open_pipeline(self.root) as store:
+            rec = store.recover_discard_intents(self.root, self.root / '.memvane/wiki')
+            audits = store.query_audit('verify_log', target_path=CARD_REL)
+        self.assertEqual((rec['settledNonRegular'], rec['deferred']), (1, 0))
+        self.assertTrue(self.card.is_symlink())
+        self.assertEqual(self._suppressions(DISCARD_INTENT_KIND), {})
+        self.assertEqual(self._discard_temps(), [])
+        self.assertTrue(any(a['payload'].get('reason') == 'non_regular_node' for a in audits))
+
+    def test_p2_3_custom_wiki_path_discards_and_recovers_cleanly(self):
+        self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
+        self.project.write_note(SOURCE_REL, SOURCE)
+        custom_wiki = (self.root / 'notes/wiki').resolve()
+        custom_card = custom_wiki / 'concepts/alpha.md'
+        custom_rel = 'notes/wiki/concepts/alpha.md'
+        cfg = self.config()
+        cfg['wikiPath'] = 'notes/wiki'
+
+        rev = self.project.revision(self.source)
+        rev_lines = 'sourceRevisions:\n' + '\n'.join('  - ' + item for item in wiki_card.dump_source_revisions([rev]))
+        text = card_text('generated', source_hash=HASH, extra_fm=rev_lines)
+        image = text.encode('utf-8')
+        sources = [{'kind': 'file', 'path': SOURCE_REL, 'collection': self.project.raw_name}]
+        job = {
+            'ts': '2026-07-04T00:00:00Z', 'kind': 'review', 'targetPath': custom_rel,
+            'expectedTargetHash': hashlib.sha256(image).hexdigest(),
+            'sources': sources, 'sourceRevisions': [rev], 'authoritativeSources': sources,
+            'sourceHash': HASH, 'engine': 'claude', 'trigger': 'post_tool_source',
+        }
+        manifest = {'action': 'created', 'targetPath': custom_rel, 'sourceHash': HASH,
+                    'status': 'generated', 'engine': 'claude'}
+        with workspace.card_write_lock(self.root), workspace.mutation_lock(self.root):
+            ok = verify.publish_first_card(self.root, custom_wiki, job, image, review=True, manifest=manifest)
+        self.assertTrue(ok)
+        self.assertTrue(custom_card.is_file())
+
+        self.fake(FAIL)
+        r1 = verify.run(self.root, cfg, cfg['compile'])
+        self.assertEqual(r1['processed'], 1)
+        q2 = verify.enqueue_manual_review(self.root, cfg, custom_rel, engine='claude')
+        self.assertEqual(q2['status'], 'queued')
+
+        # Crash before Stage 3 to verify recovery also uses the explicit wiki-relative path!
+        self.fake(FAIL)
+        with pipeline.open_pipeline(self.root, readonly=True) as s:
+            store_cls = type(s)
+        with mock.patch.object(store_cls, '_commit_discard_stage3', side_effect=sqlite3.OperationalError('crash')):
+            verify.run(self.root, cfg, cfg['compile'])
+        intent = self._suppressions(DISCARD_INTENT_KIND)[custom_rel]['payload']
+        self.assertEqual((intent['rel'], intent['targetPath']), ('concepts/alpha.md', custom_rel))
+
+        with mock.patch.object(worker, 'reindex_wiki') as reindex:
+            verify.run(self.root, cfg, cfg['compile'])
+        self.assertEqual(reindex.call_count, 1)
+        meta, ok = wiki_card.parse_frontmatter(custom_card.read_text(encoding='utf-8'))
+        self.assertTrue(ok)
+        self.assertEqual(meta.get('status'), 'discarded')
+        self.assertEqual(self._suppressions(DISCARD_INTENT_KIND), {})
+        self.assertEqual(
+            self._suppressions(CARD_IMAGE_KIND)[custom_rel]['bodyHash'],
+            hashlib.sha256(custom_card.read_bytes()).hexdigest(),
+        )
 
     # -- R15-C2: Second discard on same target never overwrites prior committed cleanup -------
 

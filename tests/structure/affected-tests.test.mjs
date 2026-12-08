@@ -827,7 +827,7 @@ test('the real repository: representative changes select exactly the tests that 
   // ui: its own modules, and the modules that run the ui command or import the dispatcher.
   assert.deepEqual(shape(realPlan(['memvane/ui/lifecycle.py'])), {
     scope: 'selected',
-    runners: { diagnostics: 2, host: 1, learning: 13, runtime: 1, ui: 10, 'wiki/compile': 3 },
+    runners: { diagnostics: 2, host: 1, learning: 13, runtime: 1, ui: 11, 'wiki/compile': 3 },
     standalone: guards('tests/manual-skills.test.mjs'),
   });
   // app/api.py holds a docstring only: the test that loads names from data is the one Python reader.

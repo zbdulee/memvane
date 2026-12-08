@@ -8,28 +8,33 @@ from __future__ import annotations
 
 import argparse
 import errno
+from functools import lru_cache
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
+import tempfile
 import unittest
 from unittest import mock
 
 from memvane.settings import types as settings_types
 from memvane.wiki.card import api as wiki_card
-from memvane.wiki.compile import selected_execution, wiki_compile, wiki_compile_worker
+from memvane.wiki.compile import selected_execution, supersession, wiki_compile, wiki_compile_worker
 from memvane.wiki.pipeline import api as pipeline
-from memvane.wiki.pipeline.types import CARD_IMAGE_KIND, DISCARD_INTENT_KIND, VERIFY_VERDICT_KIND
+from memvane.wiki.pipeline.types import CARD_IMAGE_KIND, VERIFY_VERDICT_KIND
 from memvane.wiki.verify import api as verify
 from memvane.wiki.workspace import api as workspace
 from tests.support import settings_fake
-from tests.support.case import FixtureCase
+from tests.support.case import FixtureCase, require_fixture_env, scaled
 from tests.support.engines_fake import FakeEngines
 from tests.support.install_builder import build_install
 from tests.support.project import make_project
 
+REPO_ROOT = Path(__file__).resolve().parents[5]
 CARD_REL = '.memvane/wiki/concepts/alpha.md'
 SOURCE_REL = 'docs/alpha.md'
 FAIL_VERDICT = {
@@ -37,6 +42,35 @@ FAIL_VERDICT = {
     'claims': [{'claim': 'c', 'supported': False, 'quote': '', 'sourcePath': SOURCE_REL}],
     'reasons': ['unsupported claim'],
 }
+PASS_VERDICT = {
+    'verdict': 'pass',
+    'claims': [{'claim': 'Updated claim', 'supported': True, 'quote': 'Updated source', 'sourcePath': SOURCE_REL}],
+    'reasons': [],
+}
+
+
+@lru_cache(maxsize=2)
+def _tagged_bundle(tag: str) -> Path:
+    dest = Path(tempfile.mkdtemp(prefix=f'mv-stagec-compile-{tag}-', dir=require_fixture_env()))
+    archive = subprocess.run(
+        ['git', 'archive', tag, 'memvane', 'entry', 'package.json',
+         'plugin.json', 'plugin.yaml', '.codex-plugin', '.claude-plugin'],
+        cwd=REPO_ROOT, capture_output=True, timeout=scaled(30), check=True,
+    )
+    subprocess.run(['tar', '-xf', '-'], input=archive.stdout, cwd=dest, timeout=scaled(30), check=True)
+    return dest
+
+
+def _run_tagged_python(tag: str, script: str) -> dict:
+    bundle = _tagged_bundle(tag)
+    env = {**os.environ, 'PYTHONPATH': str(bundle)}
+    proc = subprocess.run(
+        [sys.executable, '-B', '-c', script],
+        cwd=bundle, capture_output=True, text=True, env=env, timeout=scaled(30), check=True,
+    )
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert str(bundle) in str(out.get('source', '')), out
+    return out
 
 
 class DiscardRevivalAndRecoveryTests(FixtureCase):
@@ -130,11 +164,11 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
                 for g in gens
             ))
 
-    # -- C5a: Remaining prepared intent blocks compile revival; committed intent does NOT ------
+    # -- P1-2 & C5a: Prepared intent defers worker before extraction; recovery revives S2 ------
 
-    def test_c5a_prepared_intent_blocks_revival_while_committed_cleanup_allows_revival(self):
+    def test_c5a_p1_2_prepared_intent_defers_worker_with_zero_extractions_then_revives_s2(self):
         self._compile_candidate('# Alpha\n\nInitial source v1.\n', summary='Initial claim v1.')
-        cfg = self._config()
+        cfg = self._config(sourceScan={'enabled': False})
         FakeEngines({'verify': FAIL_VERDICT}).install(self)
         with mock.patch.object(workspace, 'request_sync', return_value=True):
             verify.run(self.root, cfg, cfg['compile'])
@@ -142,24 +176,101 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
 
         with pipeline.open_pipeline(self.root, readonly=True) as s:
             store_cls = type(s)
-        # Crash mid-discard -> prepared intent remains on disk.
+        # Crash mid-discard -> prepared intent remains on disk; released v1.1.13 verifier closes J2.
         with mock.patch.object(
             store_cls,
             '_commit_discard_stage3',
             side_effect=sqlite3.OperationalError('crash before stage3'),
         ):
             verify.run(self.root, cfg, cfg['compile'])
+        _run_tagged_python(
+            'v1.1.13',
+            f'import json; from pathlib import Path; from memvane.wiki.verify import api as verify; '
+            f'cfg = {cfg!r}; res = verify.run(Path({str(self.root)!r}), cfg, cfg["compile"]); '
+            f'print(json.dumps({{"source": verify.__file__, "res": res}}))',
+        )
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             self.assertTrue(store.has_prepared_discard_intent(CARD_REL))
 
-        # C5a: compile_locked skips card with remaining prepared intent (0 writes).
+        # Direct writer check: _compile_locked emits deferred (exit 1), never merge-needed (exit 0).
         before_bytes = self.card.read_bytes()
-        blocked = self._compile_candidate('# Alpha\n\nUpdated source v2.\n', summary='Updated claim v2.')
-        self.assertEqual((blocked['rc'], blocked['action']), (0, 'merge-needed'))
-        self.assertIn('discard_intent_pending', blocked.get('findings', []))
+        deferred_direct = self._compile_candidate('# Alpha\n\nUpdated source v2.\n', summary='Updated claim v2.')
+        self.assertEqual((deferred_direct['rc'], deferred_direct['action']), (1, 'deferred'))
+        self.assertEqual(deferred_direct.get('reason'), 'discard_intent_pending')
         self.assertEqual(self.card.read_bytes(), before_bytes)
 
-        # Now let recovery roll forward, failing Stage 4 unlink so committed cleanup remains.
+        # Real worker queue path (P1-2): S2 edit + pending refresh + queued source job.
+        bound = workspace.selected(self.root)
+        self.assertIsNotNone(bound)
+        source_q = self.root / '.memvane/compile/source-queue.jsonl'
+        wiki_card.record_pending_refresh(self.root, SOURCE_REL, 'claude')
+        with pipeline.open_pipeline(self.root) as store:
+            store.append_jobs('source', [{
+                'ts': '2026-07-04T00:05:00Z',
+                'source': {'kind': 'file', 'collection': self.project.raw_name, 'path': SOURCE_REL},
+                'engine': 'claude',
+                'trigger': 'post_tool_source',
+                'selectedRoute': workspace.route_identity(bound),
+            }])
+
+        extract_payload = {
+            'candidates': [{
+                'title': 'Alpha',
+                'canonicalKey': 'alpha',
+                'suggestedType': 'concept',
+                'targetPath': CARD_REL,
+                'summary': 'Updated claim v2.',
+                'confidence': 'high',
+                'sources': [{'kind': 'file', 'collection': self.project.raw_name, 'path': SOURCE_REL}],
+            }],
+        }
+        pass_verdict = {
+            'verdict': 'pass',
+            'claims': [{'claim': 'Updated claim v2.', 'supported': True, 'quote': 'Updated source v2.',
+                        'sourcePath': SOURCE_REL}],
+            'reasons': [],
+        }
+        fake_revive = FakeEngines({'extract': extract_payload, 'verify': pass_verdict}).install(self)
+        args = argparse.Namespace(cwd=str(self.root), json=False, flush_all=True)
+
+        # Pass 1: transient recovery I/O failure -> worker MUST defer BEFORE extraction (0 extract calls),
+        # preserving BOTH the source job and S2's unresolved pending refresh!
+        with mock.patch.object(store_cls, 'recover_discard_intents',
+                               side_effect=OSError(errno.EIO, 'transient recovery io')), \
+                mock.patch.object(workspace, 'request_sync', return_value=True):
+            rc1 = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
+        self.assertEqual(rc1, 0)
+        self.assertEqual([c['task'] for c in fake_revive.calls], [])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(len(store.queued_jobs('source')), 1)
+            self.assertTrue(store.has_prepared_discard_intent(CARD_REL))
+        self.assertEqual(len(wiki_card.unresolved_pending_refreshes(self.root)), 1)
+
+        # Pass 2: I/O recovers -> worker settles prepared intent, then revives S2 with 1 extract + 1 verify!
+        with mock.patch.object(workspace, 'request_sync', return_value=True) as sync_spy:
+            rc2 = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
+        self.assertEqual(rc2, 0)
+        self.assertEqual([c['task'] for c in fake_revive.calls], ['extract', 'verify'])
+        self.assertGreaterEqual(sync_spy.call_count, 1)
+        meta, ok = wiki_card.parse_frontmatter(self.card.read_text(encoding='utf-8'))
+        self.assertTrue(ok)
+        self.assertEqual(meta.get('status'), 'verified')
+        self.assertEqual(wiki_card.unresolved_pending_refreshes(self.root), [])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.pending_discard_intent_count(), 0)
+            self.assertEqual(store.queued_jobs('source'), [])
+            self.assertEqual(
+                store.get_suppression(CARD_IMAGE_KIND, CARD_REL)['bodyHash'],
+                hashlib.sha256(self.card.read_bytes()).hexdigest(),
+            )
+
+    def test_c5a_committed_cleanup_does_not_block_revival(self):
+        self._compile_candidate('# Alpha\n\nInitial source v1.\n', summary='Initial claim v1.')
+        cfg = self._config()
+        FakeEngines({'verify': FAIL_VERDICT}).install(self)
+        with mock.patch.object(workspace, 'request_sync', return_value=True):
+            verify.run(self.root, cfg, cfg['compile'])
+        verify.enqueue_manual_review(self.root, cfg, CARD_REL, engine='claude')
         real_unlink = os.unlink
 
         def fail_discard_unlink(path, *a, **kw):
@@ -167,35 +278,92 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
                 raise OSError(errno.EIO, 'transient unlink')
             return real_unlink(path, *a, **kw)
 
-        with mock.patch('os.unlink', side_effect=fail_discard_unlink):
-            with pipeline.open_pipeline(self.root) as store:
-                rec = store.recover_discard_intents(self.root, self.wiki)
-        self.assertEqual(rec['rolledForward'], 1)
+        with mock.patch('os.unlink', side_effect=fail_discard_unlink), \
+                mock.patch.object(workspace, 'request_sync', return_value=True):
+            verify.run(self.root, cfg, cfg['compile'])
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             self.assertFalse(store.has_prepared_discard_intent(CARD_REL))
             self.assertEqual(store.pending_discard_intent_count(), 1)
 
-        # Committed cleanup intent does NOT block revival!
         revived = self._compile_candidate('# Alpha\n\nUpdated source v2.\n', summary='Updated claim v2.')
         self.assertEqual((revived['rc'], revived['action']), (0, 'updated'))
         meta, _ = wiki_card.parse_frontmatter(self.card.read_text(encoding='utf-8'))
         self.assertEqual(meta.get('status'), 'generated')
 
-    # -- C6c & C6d: Approved manual recompile (R14-C3) allows discarded; reverify rejects ------
+    # -- C6b: S2 settled -> S3 edit revives through real worker + verify + sync ----------------
 
-    def test_c6cd_approved_manual_recompile_allows_discarded_and_reverify_rejects(self):
+    def test_c6b_settled_s2_revives_on_s3_edit_through_real_worker(self):
+        self._drive_to_discarded()
+        cfg = self._config(sourceScan={'enabled': False})
+        bound = workspace.selected(self.root)
+        self.assertIsNotNone(bound)
+        source_q = self.root / '.memvane/compile/source-queue.jsonl'
+
+        # S2 edit settled via real supersession writer (simulating prior settled compile pass on S2).
+        self.source.write_text('# Alpha\n\nIntermediate source s2.\n', encoding='utf-8')
+        s2_rev = self.project.revision(self.source)
+        outcomes = supersession.Outcomes(self.root, s2_rev, [], 1)
+        supersession.record_after(
+            self.root,
+            {'source': {'kind': 'file', 'collection': self.project.raw_name, 'path': SOURCE_REL}, 'engine': 'claude'},
+            s2_rev, bound, pipeline.audit_log(self.root, 'candidate'), outcomes, False,
+        )
+        self.assertTrue(supersession.recorded(self.root, s2_rev))
+
+        # S3 edit bypasses S2 supersession and revives discarded card end-to-end (1 extract, 1 verify).
+        self.source.write_text('# Alpha\n\nUpdated source s3.\n', encoding='utf-8')
+        wiki_card.record_pending_refresh(self.root, SOURCE_REL, 'claude')
+        with pipeline.open_pipeline(self.root) as store:
+            store.append_jobs('source', [{
+                'ts': '2026-07-04T00:06:00Z',
+                'source': {'kind': 'file', 'collection': self.project.raw_name, 'path': SOURCE_REL},
+                'engine': 'claude',
+                'trigger': 'post_tool_source',
+                'selectedRoute': workspace.route_identity(bound),
+            }])
+        fake = FakeEngines({
+            'extract': {'candidates': [{
+                'title': 'Alpha', 'canonicalKey': 'alpha', 'suggestedType': 'concept',
+                'targetPath': CARD_REL, 'summary': 'Updated claim s3.', 'confidence': 'high',
+                'sources': [{'kind': 'file', 'collection': self.project.raw_name, 'path': SOURCE_REL}],
+            }]},
+            'verify': {
+                'verdict': 'pass',
+                'claims': [{'claim': 'Updated claim s3.', 'supported': True,
+                            'quote': 'Updated source s3.', 'sourcePath': SOURCE_REL}],
+                'reasons': [],
+            },
+        }).install(self)
+        args = argparse.Namespace(cwd=str(self.root), json=False, flush_all=True)
+        with mock.patch.object(workspace, 'request_sync', return_value=True) as sync_spy:
+            rc = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
+        self.assertEqual(rc, 0)
+        self.assertEqual([c['task'] for c in fake.calls], ['extract', 'verify'])
+        self.assertGreaterEqual(sync_spy.call_count, 1)
+        meta, ok = wiki_card.parse_frontmatter(self.card.read_text(encoding='utf-8'))
+        self.assertTrue(ok)
+        self.assertEqual(meta.get('status'), 'verified')
+        self.assertEqual(wiki_card.unresolved_pending_refreshes(self.root), [])
+
+    # -- C6c & C6d: Approved manual recompile end-to-end (R14-C3); reverify rejects ------------
+
+    def test_c6cd_approved_manual_recompile_end_to_end_and_reverify_rejects(self):
         d_bytes, d_sha = self._drive_to_discarded()
-        cfg = self._config()
+        cfg = self._config(sourceScan={'enabled': False})
+        bound = workspace.selected(self.root)
+        self.assertIsNotNone(bound)
+        source_q = self.root / '.memvane/compile/source-queue.jsonl'
         revs = wiki_card.card_revisions(d_bytes.decode('utf-8'))
         source_digest, _ = verify.manual_source_proof(self.root, cfg, revs)
         self.assertIsNotNone(source_digest)
         approval = (d_sha, source_digest)
 
-        # C6d: manual reverify rejects discarded card.
+        # C6d: manual reverify rejects discarded card with 0 paid calls.
         rev_res = verify.enqueue_manual_review(self.root, cfg, CARD_REL, engine='claude', approval=approval)
         self.assertEqual((rev_res['status'], rev_res['reason']), ('rejected', 'not_generated'))
 
-        # C6c: manual recompile with approval AND before_insert wake passes pre- and post-wake checks!
+        # C6c: manual recompile with approval AND before_insert wake passes pre- and post-wake checks,
+        # then real compile worker + verify + sync recovers the discarded card to verified (1/1)!
         wakes = []
 
         def fake_wake():
@@ -212,31 +380,77 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
             self.assertEqual(len(queued), 1)
             self.assertTrue(queued[0]['payload'].get('forceRecompile'))
 
-    # -- R15-C3: Empty queues, closed J2, sourceScan=False -> automatic recovery ---------------
+        fake = FakeEngines({
+            'extract': {'candidates': [{
+                'title': 'Alpha', 'canonicalKey': 'alpha', 'suggestedType': 'concept',
+                'targetPath': CARD_REL, 'summary': 'Recovered claim v1.', 'confidence': 'high',
+                'sources': [{'kind': 'file', 'collection': self.project.raw_name, 'path': SOURCE_REL}],
+            }]},
+            'verify': {
+                'verdict': 'pass',
+                'claims': [{'claim': 'Recovered claim v1.', 'supported': True,
+                            'quote': 'Initial source v1.', 'sourcePath': SOURCE_REL}],
+                'reasons': [],
+            },
+        }).install(self)
+        args = argparse.Namespace(cwd=str(self.root), json=False, flush_all=True)
+        with mock.patch.object(workspace, 'request_sync', return_value=True) as sync_spy:
+            rc = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
+        self.assertEqual(rc, 0)
+        self.assertEqual([c['task'] for c in fake.calls], ['extract', 'verify'])
+        self.assertGreaterEqual(sync_spy.call_count, 1)
+        meta, ok = wiki_card.parse_frontmatter(self.card.read_text(encoding='utf-8'))
+        self.assertTrue(ok)
+        self.assertEqual(meta.get('status'), 'verified')
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.queued_jobs('source'), [])
+            self.assertEqual(
+                store.get_suppression(CARD_IMAGE_KIND, CARD_REL)['bodyHash'],
+                hashlib.sha256(self.card.read_bytes()).hexdigest(),
+            )
+
+    # -- P2-2: ledger='unreadable' returns None (not 0) for idle/backlog -----------------------
+
+    def test_p2_2_unreadable_ledger_returns_none_for_pending_discards_idle_and_backlog(self):
+        bound = workspace.selected(self.root)
+        self.assertIsNotNone(bound)
+        source_q = self.root / '.memvane/compile/source-queue.jsonl'
+        verify_q = self.root / '.memvane/compile/verify-queue.jsonl'
+        db = pipeline.pipeline_db_path(self.root)
+        db.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(db) as conn:
+            conn.execute('CREATE TABLE foreign_only (x INT)')
+        self.assertIsNone(selected_execution._pending_discard_intents(self.root))
+        self.assertIsNone(selected_execution._backlog(self.root, source_q, bound))
+        self.assertIsNone(selected_execution._idle_locked(self.root, source_q, verify_q, bound))
+
+    # -- R15-C3: Empty queues, real v1.1.13 closed J2, sourceScan=False -> automatic recovery --
 
     def test_r15_c3_pending_discard_intent_keeps_selected_not_idle_and_recovers_in_compile_worker(self):
         self._compile_candidate('# Alpha\n\nInitial source v1.\n', summary='Initial claim v1.')
         cfg = self._config(sourceScan={'enabled': False})
-        FakeEngines({'verify': FAIL_VERDICT}).install(self)
+        fake = FakeEngines({'verify': FAIL_VERDICT}).install(self)
         with mock.patch.object(workspace, 'request_sync', return_value=True):
             verify.run(self.root, cfg, cfg['compile'])
         verify.enqueue_manual_review(self.root, cfg, CARD_REL, engine='claude')
 
         with pipeline.open_pipeline(self.root, readonly=True) as s:
             store_cls = type(s)
-        # Crash after exchange before Stage 3 commit, then close J2 as changed_before_verify.
+        # Crash after exchange before Stage 3 commit, then real v1.1.13 verifier closes J2.
         with mock.patch.object(
             store_cls,
             '_commit_discard_stage3',
             side_effect=sqlite3.OperationalError('crash before stage3'),
         ):
             verify.run(self.root, cfg, cfg['compile'])
-        with pipeline.open_pipeline(self.root) as store:
-            store._conn.execute(
-                "UPDATE verify_jobs SET state='done', reason='changed_before_verify', "
-                "claim_pid=NULL, claim_token=NULL WHERE state != 'done'"
-            )
-            store._conn.commit()
+        _run_tagged_python(
+            'v1.1.13',
+            f'import json; from pathlib import Path; from memvane.wiki.verify import api as verify; '
+            f'cfg = {cfg!r}; res = verify.run(Path({str(self.root)!r}), cfg, cfg["compile"]); '
+            f'print(json.dumps({{"source": verify.__file__, "res": res}}))',
+        )
+        calls_before_recovery = len(fake.calls)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
             self.assertEqual(store.open_verify_jobs(), [])
             self.assertEqual(store.queued_jobs('source'), [])
             self.assertEqual(store.pending_discard_intent_count(), 1)
@@ -250,11 +464,12 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
         self.assertFalse(selected_execution._idle_locked(self.root, source_q, verify_q, bound))
         self.assertGreaterEqual(selected_execution._backlog(self.root, source_q, bound), 1)
 
-        # Running compile worker with empty source queue recovers the prepared discard_intent!
+        # Running compile worker with empty source queue recovers the prepared discard_intent (0 paid calls)!
         args = argparse.Namespace(cwd=str(self.root), json=False, flush_all=True)
         with mock.patch.object(workspace, 'request_sync', return_value=True) as sync_spy:
             rc = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
         self.assertEqual(rc, 0)
+        self.assertEqual(len(fake.calls), calls_before_recovery)
         self.assertGreaterEqual(sync_spy.call_count, 1)
 
         with pipeline.open_pipeline(self.root, readonly=True) as store:

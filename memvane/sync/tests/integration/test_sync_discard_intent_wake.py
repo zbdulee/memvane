@@ -7,10 +7,15 @@ Even when compile/verify/refresh/dedup queues are empty, J2 is closed, and
 from __future__ import annotations
 
 import errno
+from functools import lru_cache
 import hashlib
+import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -22,11 +27,12 @@ from memvane.wiki.pipeline.types import DISCARD_INTENT_KIND
 from memvane.wiki.verify import api as verify
 from memvane.wiki.workspace import api as workspace
 from tests.support import settings_fake
-from tests.support.case import FixtureCase
+from tests.support.case import FixtureCase, require_fixture_env, scaled
 from tests.support.engines_fake import FakeEngines
 from tests.support.install_builder import build_install
 from tests.support.project import make_project
 
+REPO_ROOT = Path(__file__).resolve().parents[4]
 CARD_REL = '.memvane/wiki/concepts/sync-wake.md'
 SOURCE_REL = 'docs/sync-wake.md'
 FAIL_VERDICT = {
@@ -34,6 +40,30 @@ FAIL_VERDICT = {
     'claims': [{'claim': 'c', 'supported': False, 'quote': '', 'sourcePath': SOURCE_REL}],
     'reasons': ['unsupported'],
 }
+
+
+@lru_cache(maxsize=2)
+def _tagged_bundle(tag: str) -> Path:
+    dest = Path(tempfile.mkdtemp(prefix=f'mv-stagec-sync-{tag}-', dir=require_fixture_env()))
+    archive = subprocess.run(
+        ['git', 'archive', tag, 'memvane', 'entry', 'package.json',
+         'plugin.json', 'plugin.yaml', '.codex-plugin', '.claude-plugin'],
+        cwd=REPO_ROOT, capture_output=True, timeout=scaled(30), check=True,
+    )
+    subprocess.run(['tar', '-xf', '-'], input=archive.stdout, cwd=dest, timeout=scaled(30), check=True)
+    return dest
+
+
+def _run_tagged_python(tag: str, script: str) -> dict:
+    bundle = _tagged_bundle(tag)
+    env = {**os.environ, 'PYTHONPATH': str(bundle)}
+    proc = subprocess.run(
+        [sys.executable, '-B', '-c', script],
+        cwd=bundle, capture_output=True, text=True, env=env, timeout=scaled(30), check=True,
+    )
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert str(bundle) in str(out.get('source', '')), out
+    return out
 
 
 class SyncDiscardIntentWakeTests(FixtureCase):
@@ -81,24 +111,33 @@ class SyncDiscardIntentWakeTests(FixtureCase):
         cfg, fake = self._publish_and_prepare_two_negatives()
         with pipeline.open_pipeline(self.root, readonly=True) as s:
             store_cls = type(s)
-        # Crash after exchange -> prepared discard_intent remains; close J2 so all queues are empty.
+        # Crash after exchange -> prepared discard_intent remains; real v1.1.13 verifier closes J2.
         with mock.patch.object(
             store_cls,
             '_commit_discard_stage3',
             side_effect=sqlite3.OperationalError('crash before stage3'),
         ):
             verify.run(self.root, cfg, cfg['compile'])
-        with pipeline.open_pipeline(self.root) as store:
-            store._conn.execute(
-                "UPDATE verify_jobs SET state='done', reason='changed_before_verify', "
-                "claim_pid=NULL, claim_token=NULL WHERE state != 'done'"
-            )
-            store._conn.commit()
+        _run_tagged_python(
+            'v1.1.13',
+            f'import json; from pathlib import Path; from memvane.wiki.verify import api as verify; '
+            f'cfg = {cfg!r}; res = verify.run(Path({str(self.root)!r}), cfg, cfg["compile"]); '
+            f'print(json.dumps({{"source": verify.__file__, "res": res}}))',
+        )
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.open_verify_jobs(), [])
             self.assertEqual(store.suppression_rows(DISCARD_INTENT_KIND)[CARD_REL]['payload']['state'], 'prepared')
 
-        self.assertTrue(product_sync_worker._has_open_wiki_work(self.root))
+        bound = workspace.selected(self.root)
+        self.assertIsNotNone(bound)
+        decision, proof = bound
 
-        # Roll forward with transient unlink failure -> committed cleanup intent remains.
+        self.assertTrue(product_sync_worker._has_open_wiki_work(self.root))
+        with mock.patch.object(workspace, 'request_compile', return_value=True) as wake_spy:
+            product_sync_worker._wake_capacity_jobs(decision, proof, owner='sync-test')
+        self.assertEqual(wake_spy.call_count, 1)
+
+        # Roll forward with transient unlink failure -> committed cleanup intent remains and still wakes compile.
         real_unlink = os.unlink
 
         def fail_discard_unlink(path, *a, **kw):
@@ -110,12 +149,18 @@ class SyncDiscardIntentWakeTests(FixtureCase):
             with pipeline.open_pipeline(self.root) as store:
                 store.recover_discard_intents(self.root, self.root / '.memvane/wiki')
         self.assertTrue(product_sync_worker._has_open_wiki_work(self.root))
+        with mock.patch.object(workspace, 'request_compile', return_value=True) as wake_spy2:
+            product_sync_worker._wake_capacity_jobs(decision, proof, owner='sync-test')
+        self.assertEqual(wake_spy2.call_count, 1)
 
-        # Finish cleanup -> _has_open_wiki_work returns False!
+        # Finish cleanup -> _has_open_wiki_work returns False and _wake_capacity_jobs sends 0 wakes!
         with pipeline.open_pipeline(self.root) as store:
             rec = store.recover_discard_intents(self.root, self.root / '.memvane/wiki')
         self.assertEqual(rec['cleaned'], 1)
         self.assertFalse(product_sync_worker._has_open_wiki_work(self.root))
+        with mock.patch.object(workspace, 'request_compile', return_value=True) as wake_spy3:
+            product_sync_worker._wake_capacity_jobs(decision, proof, owner='sync-test')
+        self.assertEqual(wake_spy3.call_count, 0)
 
 
 if __name__ == '__main__':
