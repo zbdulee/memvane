@@ -2,6 +2,8 @@
 
 기계 검수는 `wiki-pipeline.sqlite3`의 `verify_jobs` 행 하나를 작업 하나로 처리한다. 위키 폴더에는 검수 중인 사본이나 숨김 파일을 두지 않는다. 카드 파일을 바꾸는 쓰기는 모두 pipeline의 `publish_card`를 거친다([pipeline](../pipeline/README.md)).
 
+위키 카드는 기계 전용이며 사람은 편집하지 않는다([공통 개발 규칙](../../../docs/dev/contexts/working-rules.md)). 이 문서의 사람 편집 보존 동작은 기존 코드 동작이며 새 설계가 지킬 계약이 아니다.
+
 ## 행 모델
 
 - compile이 행을 만든다(`review_queue.py`). payload의 `kind`는 둘 중 하나다.
