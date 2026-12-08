@@ -1053,6 +1053,7 @@ class _RoundState:
     secret_rejected: bool = False
     excluded_rejected: bool = False
     accepted_candidate: bool = False
+    written_candidate: bool = False
     capacity_wait: bool = False
     discard_wait: bool = False
     verify_targets: list[str] = field(default_factory=list)
@@ -1116,6 +1117,7 @@ def _account_for_write(state, result, action, original, observed, own_rejects):
             state.refresh_complete = False
         return None
     state.accepted_candidate |= action in ('created', 'updated', 'candidate', 'merge-needed')
+    state.written_candidate |= action in ('created', 'updated')
     if not _refresh_matches(result, observed):
         state.refresh_complete = False
     # The writer only emits verifyQueued after actually queueing this card.
@@ -1194,16 +1196,16 @@ def _record_permanent_rejections(state, job, cpath):
 def _defer_discard_wait(state, job, cpath):
     # Accepted boundary: if a concurrent prepared discard_intent appears after pre-extract
     # deferral, do not freeze the answer or add new job payload keys (preserving v1.1.12/v1.1.13
-    # frozen-backfill bindings). When an earlier candidate in the same job already succeeded or
-    # hit a write failure (e.g. file renamed before a transient publish_txn finish error that
-    # verify recovery later finishes), set the existing ``partialCompile`` flag (already excluded
-    # from release bindings) so the next pass skips whole-revision reuse (``already_compiled_revision``)
-    # and finishes remaining candidates; subsequent passes while prepared intents persist still
-    # defer before extraction.
+    # frozen-backfill bindings). Subsequent passes while prepared intents persist defer before
+    # extraction (0 paid calls); once recovery settles, the resumed job pays at most 1 extra
+    # extraction plus 1 extra verify per sibling card that was already published and verified
+    # (same behavior as released partialCompile retries). Set existing ``partialCompile`` (excluded
+    # from release bindings) only when an earlier candidate actually published (``created``/``updated``)
+    # or failed mid-publish (``failed_compile``), not for passive ``candidate``/``merge-needed`` outcomes.
     if state.failed_compile:
         cpath.append(bounded_failure("compile_failed", job, "writer_rejected"))
         job["partialCompile"] = True
-    elif state.accepted_candidate:
+    elif state.written_candidate:
         job["partialCompile"] = True
     cpath.append(bounded_failure('deferred', job, 'discard_intent_pending'))
     return False, True, state.verify_targets

@@ -778,6 +778,131 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
             self.assertEqual(store.queued_jobs('source'), [])
             self.assertEqual(store.open_verify_jobs(), [])
 
+    def test_p3_merge_needed_before_discard_wait_does_not_set_partial_compile(self):
+        # Card A (from docs/alpha.md) fails J1 so J2 is ready; Card D (from docs/delta.md) is an unrelated card
+        # whose explicit targetPath collision triggers real writer merge-needed without writing any card.
+        self._compile_candidate('# Alpha\n\nInitial source A.\n', summary='Initial claim A.')
+        cfg = self._config()
+        FakeEngines({'verify': FAIL_VERDICT}).install(self)
+        with mock.patch.object(workspace, 'request_sync', return_value=True):
+            verify.run(self.root, cfg, cfg['compile'])
+        verify.enqueue_manual_review(self.root, cfg, CARD_REL, engine='claude')
+
+        # Create unrelated Card D via real writer so Candidate 0 produces real merge-needed.
+        delta_rel = 'docs/delta.md'
+        delta_card_rel = '.memvane/wiki/concepts/delta.md'
+        delta_src = self.project.write_note(delta_rel, '# Delta\n\nUnrelated delta note.\n')
+        delta_rev = self.project.revision(delta_src)
+        delta_cand = {
+            'title': 'Delta', 'canonicalKey': 'delta', 'suggestedType': 'concept',
+            'targetPath': delta_card_rel, 'summary': 'Unrelated delta summary.', 'confidence': 'high',
+            'sources': [{'kind': 'file', 'collection': self.project.raw_name, 'path': delta_rel}],
+            'sourceRevisions': [delta_rev],
+            'authoritativeSources': [{'kind': 'file', 'collection': self.project.raw_name, 'path': delta_rel}],
+            'engine': 'claude', 'trigger': 'post_tool_source',
+        }
+        buf_d = io.StringIO()
+        with mock.patch('sys.stdout', buf_d), mock.patch.object(workspace, 'request_sync', return_value=True), \
+                workspace.card_write_lock(self.root), workspace.mutation_lock(self.root):
+            rc_d = wiki_compile._compile_locked(self.root, cfg, cfg['compile'], self.wiki, delta_cand)
+        self.assertEqual(rc_d, 0)
+
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            store_cls = type(store)
+            self.assertFalse(store.has_prepared_discard_intent(CARD_REL))
+
+        # Source B arrives via real sync/discovery enqueue (NO pending refresh).
+        source_b_rel = 'docs/beta.md'
+        self.project.write_note(source_b_rel, '# Beta\n\nUpdated claim A from beta.\n')
+        enq = wiki_intake.enqueue_changed_sources(
+            self.root, cfg,
+            {self.project.raw_name: {'root': str(self.root), 'created': [source_b_rel], 'updated': []}},
+            engine='claude',
+        )
+        self.assertEqual(enq['queued'], 1)
+
+        bound = workspace.selected(self.root)
+        self.assertIsNotNone(bound)
+        source_q = self.root / '.memvane/compile/source-queue.jsonl'
+        extract_payload = {
+            'candidates': [
+                {
+                    # Explicit targetPath points to Card D with mismatched identity/source -> real merge-needed!
+                    'title': 'Unrelated Gamma',
+                    'canonicalKey': 'unrelated-gamma',
+                    'suggestedType': 'concept',
+                    'targetPath': delta_card_rel,
+                    'summary': 'Conflicting candidate targeting delta.',
+                    'confidence': 'high',
+                    'sources': [{'kind': 'file', 'collection': self.project.raw_name, 'path': source_b_rel}],
+                },
+                {
+                    'title': 'Alpha',
+                    'canonicalKey': 'alpha',
+                    'suggestedType': 'concept',
+                    'summary': 'Updated claim A from beta.',
+                    'confidence': 'high',
+                    'sources': [{'kind': 'file', 'collection': self.project.raw_name, 'path': source_b_rel}],
+                },
+            ],
+        }
+        pass_a_verdict = {
+            'verdict': 'pass',
+            'claims': [{'claim': 'Updated claim A from beta.', 'supported': True,
+                        'quote': 'Updated claim A from beta.', 'sourcePath': source_b_rel}],
+            'reasons': [],
+        }
+
+        real_compile_candidate = wiki_compile_worker.compile_candidate
+        injected = {'merged': False}
+
+        def compile_merge_needed_then_crash_a(root, candidate, **kw):
+            out = real_compile_candidate(root, candidate, **kw)
+            if not injected['merged'] and isinstance(out, dict) and out.get('action') == 'merge-needed':
+                injected['merged'] = True
+                FakeEngines({'verify': FAIL_VERDICT}).install(self)
+                one_card_compile = {**cfg['compile'], 'budget': {**cfg['compile'].get('budget', {}), 'verifyPerRun': 1}}
+                with mock.patch.object(
+                    store_cls, '_commit_discard_stage3',
+                    side_effect=sqlite3.OperationalError('crash after exchange on A'),
+                ):
+                    verify.run(self.root, cfg, one_card_compile)
+                FakeEngines({'extract': extract_payload, 'verify': pass_a_verdict}).install(self)
+            return out
+
+        FakeEngines({'extract': extract_payload, 'verify': pass_a_verdict}).install(self)
+        args = argparse.Namespace(cwd=str(self.root), json=False, flush_all=True)
+
+        # Pass 1: Candidate 0 returns merge-needed (passive audit only, 0 cards written); Candidate 1 hits
+        # discard_wait -> partialCompile MUST NOT be set on the preserved source job!
+        with mock.patch.object(wiki_compile_worker, 'compile_candidate',
+                               side_effect=compile_merge_needed_then_crash_a), \
+                mock.patch.object(store_cls, 'recover_discard_intents',
+                                  side_effect=OSError(errno.EIO, 'transient recovery io')), \
+                mock.patch.object(workspace, 'request_sync', return_value=True):
+            rc1 = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
+        self.assertEqual(rc1, 0)
+        self.assertTrue(injected['merged'])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            queued = store.queued_jobs('source')
+            self.assertEqual(len(queued), 1)
+            self.assertNotIn('partialCompile', queued[0]['payload'])
+            self.assertTrue(store.has_prepared_discard_intent(CARD_REL))
+            self.assertGreaterEqual(len(store.query_audit('merge_needed')), 1)
+
+        # Pass 2: recovery settles A's prepared intent -> job completes, Card A is revived & verified, queue drains!
+        with mock.patch.object(workspace, 'request_sync', return_value=True):
+            rc2 = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
+        self.assertEqual(rc2, 0)
+        a_text = self.card.read_text(encoding='utf-8')
+        a_meta, a_ok = wiki_card.parse_frontmatter(a_text)
+        self.assertTrue(a_ok)
+        self.assertEqual(a_meta.get('status'), 'verified')
+        self.assertIn('Updated claim A from beta.', a_text)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.pending_discard_intent_count(), 0)
+            self.assertEqual(store.queued_jobs('source'), [])
+
     def test_p2_4_ambiguous_absent_temp_settlement_then_revival_verify_and_source_retire(self):
         # 1. Real writer creates Card A (S, generated, card_image == S).
         self._compile_candidate('# Alpha\n\nInitial source A.\n', summary='Initial claim A.')
