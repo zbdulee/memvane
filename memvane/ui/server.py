@@ -22,9 +22,9 @@ import threading
 import time
 from urllib.parse import parse_qs
 
-from memvane.ui import (action_handlers, action_runner as action_runner_mod, auth, comments, lifecycle, platform_io,
-                        preferences, read_adapters, recall_adapters, runtime_adapters, settings_handlers,
-                        wiki_adapters)
+from memvane.ui import (action_handlers, action_runner as action_runner_mod, auth, comments, lifecycle,
+                        overview_check, platform_io, preferences, read_adapters, recall_adapters, runtime_adapters,
+                        settings_handlers, wiki_adapters)
 from memvane.ui.sse import FileWatcher, SseHub, now_iso
 from memvane.ui.types import (BIND_HOST, BUNDLE_CHECK_SECONDS, CODE_TTLS, DRAIN_REASONS, HEARTBEAT_SECONDS,
                               MANUAL_CODE_TTL_SECONDS, MAX_BODY_BYTES, MAX_STATIC_BYTES, MAX_WORKERS,
@@ -46,7 +46,7 @@ class UiApp:
     """Shared state of one server: auth, streams, preferences and the identity in ``server.json``."""
 
     def __init__(self, *, home=None, read_only=False, clock=time.monotonic, action_runner=None,
-                 bundle_probe=None, upgrade_spawner=None):
+                 bundle_probe=None, upgrade_spawner=None, view_probe=None):
         self.home = home
         self.clock = clock
         self._action_runner = action_runner or action_runner_mod.run_entry
@@ -79,6 +79,8 @@ class UiApp:
         self._upgrade_successor = None
         self.upgrade_activation = None
         self._lock = threading.Lock()
+        self.overview_service = overview_check.OverviewService(home, host_root=self.bundle_root, clock=clock,
+                                                               probe=view_probe)
 
     # -- identity and state
 
@@ -463,12 +465,15 @@ class Handler(BaseHTTPRequestHandler):
                                 'preferences': app.preferences(), 'idleSecondsRemaining': app.idle_remaining(),
                                 'startedAt': app.started_at, 'tabs': list(TABS)})
 
-    def _overview(self, query, reconcile=False):
-        value = read_adapters.overview(home=self.app.home, reconcile=reconcile, observe=self.app.observe)
-        return self._json(200, value)
+    def _overview(self, query):
+        return self._json(200, self.app.overview_service.overview(observe=self.app.observe))
 
     def _reconcile(self, query):
-        return self._overview(query, reconcile=True)
+        try:
+            value = self.app.overview_service.check(observe=self.app.observe)
+        except overview_check.CheckRefused as exc:
+            return self._json(409, {'error': exc.message, 'code': exc.code, 'paths': exc.paths})
+        return self._json(200, value)
 
     def _install(self, install_id, view, query):
         first = {key: values[0] for key, values in query.items() if values}

@@ -221,10 +221,17 @@ export type AlertScope =
   | {kind: 'target'; targetId: TargetId};
 
 export interface AlertBannerItem {
-  /** Machine code, e.g. `needs_extractor`, `laya_vector_selected_provider_start_failed`, `view_preparing`. */
+  /**
+   * Machine code, e.g. `needs_extractor`, `laya_vector_selected_provider_start_failed`,
+   * `view_preparing` (one row per linked worktree the last rescan found preparing, `target` scope),
+   * `view_preparing_unchecked` (an install's view-preparing recalls with no standing rescan result),
+   * `view_check_partial` (the last rescan reached N of the linked worktrees),
+   * `laya_vector_resource_deferred` (recalls that used keyword search under machine load; `warn` only in bursts).
+   */
   code: string;
   severity: AlertSeverity;
   scope: AlertScope;
+  /** A sentence for people; for the codes in AlertBanner's `SERVER_WORDED` it is the whole notice. */
   message: string;
   /** Seconds until an automatic retry (e.g. `attestation_invalid` re-proof), when one is scheduled. */
   retryInSeconds: number | null;

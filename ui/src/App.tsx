@@ -21,6 +21,7 @@ import {
   upgradeServer,
 } from './api/client';
 import {SseCoordinator, type SseStatus} from './api/sse';
+import {RefreshGate, runRescan} from './overviewRefresh';
 import type {
   OverviewResponse,
   SessionMeta,
@@ -110,7 +111,6 @@ function useOverview(enabled: boolean) {
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reconciling, setReconciling] = useState(false);
-  const refreshTimer = useRef<number | null>(null);
   const overviewRequest = useRef(0);
 
   const loadOverview = useCallback(async (request: () => Promise<OverviewResponse>) => {
@@ -125,50 +125,81 @@ function useOverview(enabled: boolean) {
     }
   }, []);
 
+  // Every GET goes through the gate: one in flight per tab, started only while the tab is visible;
+  // stream events debounce into it, and a hidden tab keeps one pending refresh for its return.
+  const gateRef = useRef<RefreshGate | null>(null);
+  if (gateRef.current === null) {
+    gateRef.current = new RefreshGate(() => (enabledRef.current ? loadOverview(getOverview) : Promise.resolve()),
+      () => document.visibilityState === 'visible', undefined, REFRESH_DEBOUNCE_MS);
+  }
+  const gate = gateRef.current;
+
   const refresh = useCallback(() => {
-    if (enabledRef.current) void loadOverview(getOverview);
-  }, [loadOverview]);
+    if (enabledRef.current) gate.request();
+  }, [gate]);
+
+  useEffect(() => {
+    // visibilitychange and the focus that follows run the one pending refresh once.
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') gate.visible();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
+  }, [gate]);
 
   useEffect(() => {
     if (enabled) refresh();
-    return () => {
-      if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
-      refreshTimer.current = null;
-    };
-  }, [enabled, refresh]);
+    return () => gate.cancelScheduled();
+  }, [enabled, refresh, gate]);
 
   const scheduleRefresh = useCallback(() => {
-    if (!enabledRef.current) return;
-    if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
-    refreshTimer.current = window.setTimeout(() => {
-      refreshTimer.current = null;
-      refresh();
-    }, REFRESH_DEBOUNCE_MS);
-  }, [refresh]);
+    if (enabledRef.current) gate.schedule();
+  }, [gate]);
 
+  // The rescan POST holds the gate (runRescan), so no GET answers after it and hides its result. A
+  // refusal (409) is a notice: for another rescan running the gate refreshes once after; for a hot
+  // -journal or an unverified install directory the screen stays as it is.
+  const [rescanNotice, setRescanNotice] = useState<string | null>(null);
   const reconcile = async () => {
     setReconciling(true);
+    setRescanNotice(null);
+    const version = ++overviewRequest.current;
     try {
-      await loadOverview(reconcileOverview);
+      await runRescan(gate, reconcileOverview, {
+        apply: next => {
+          if (version !== overviewRequest.current) return;
+          setOverview(next);
+          setLoadError(null);
+        },
+        refused: setRescanNotice,
+        failed: error => {
+          if (version === overviewRequest.current) setLoadError(describe(error));
+        },
+      });
     } finally {
       setReconciling(false);
     }
   };
 
-  return {overview, loadError, reconciling, reconcile, scheduleRefresh};
+  return {overview, loadError, reconciling, reconcile, refresh, scheduleRefresh, rescanNotice};
 }
 
-function OverviewRoute({overview, selected, loadError, reconciling, readOnly, onReconcile}: {
+function OverviewRoute({overview, selected, loadError, reconciling, readOnly, onReconcile, onRefresh}: {
   overview: OverviewResponse | null;
   selected: WorktreeNode | null;
   loadError: string | null;
   reconciling: boolean;
   readOnly: boolean;
   onReconcile: () => void;
+  onRefresh: () => void;
 }) {
   if (overview !== null) {
     return <OverviewPage overview={overview} selected={selected} tab="overview" reconciling={reconciling}
-      readOnly={readOnly} onReconcile={onReconcile} />;
+      readOnly={readOnly} onReconcile={onReconcile} onRefresh={onRefresh} />;
   }
   return loadError === null ? <div class="empty-note">현황을 불러오는 중…</div> : null;
 }
@@ -250,8 +281,6 @@ function useDashboardSse(handlers: {
   const ref = useRef(handlers);
   ref.current = handlers;
   useEffect(() => {
-    const onFocus = () => ref.current.scheduleRefresh();
-    window.addEventListener('focus', onFocus);
     const coordinator = new SseCoordinator();
     const offStatus = coordinator.onStatus(setSse);
     const offEvent = coordinator.onEvent(event => {
@@ -266,7 +295,6 @@ function useDashboardSse(handlers: {
     });
     coordinator.start();
     return () => {
-      window.removeEventListener('focus', onFocus);
       offStatus();
       offEvent();
       coordinator.dispose();
@@ -336,6 +364,7 @@ function DashboardTabs(props: {
   loadError: string | null;
   reconciling: boolean;
   reconcile: () => void;
+  refresh: () => void;
   session: SessionMeta;
   preferences: UiPreferences;
   idle: number | null;
@@ -349,7 +378,7 @@ function DashboardTabs(props: {
   if (tab === 'overview') {
     return (
       <OverviewRoute overview={overview} selected={selected} loadError={props.loadError} reconciling={props.reconciling}
-        readOnly={session.readOnly} onReconcile={props.reconcile} />
+        readOnly={session.readOnly} onReconcile={props.reconcile} onRefresh={props.refresh} />
     );
   }
   if (tab === 'wiki') {
@@ -379,7 +408,8 @@ function DashboardTabs(props: {
 function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme: 'dark' | 'light'; onToggleTheme: () => void}) {
   const route = useRoute();
   const showingSettings = route.tab === 'settings';
-  const {overview, loadError, reconciling, reconcile, scheduleRefresh} = useOverview(!showingSettings);
+  const {overview, loadError, reconciling, reconcile, refresh, scheduleRefresh, rescanNotice} =
+    useOverview(!showingSettings);
   const [idle, setIdle] = useState<number | null>(session.idleSecondsRemaining);
   const [preferences, setPreferences] = useState<UiPreferences>(session.preferences);
   const [eventsRefreshToken, setEventsRefreshToken] = useState(0);
@@ -520,8 +550,8 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
         selected={selected?.targetId ?? null}
         readOnly={session.readOnly}
         readOnlyReason={session.readOnlyReason ?? null}
-        onSynced={() => void reconcile()}
-        onRestored={() => void reconcile()}
+        onSynced={refresh}
+        onRestored={refresh}
         loading={overview === null && loadError === null}
       />
       <main class="main-wrap">
@@ -534,6 +564,7 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
             sse={sse}
             onReconcile={() => void reconcile()}
             reconciling={reconciling}
+            rescanNotice={rescanNotice}
           />
           {loadError !== null
             ? <div class="inline-error" role="alert">현황을 불러오지 못했습니다: {safeText(loadError)}</div>
@@ -548,6 +579,7 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
             loadError={loadError}
             reconciling={reconciling}
             reconcile={() => void reconcile()}
+            refresh={refresh}
             session={session}
             preferences={preferences}
             idle={idle}

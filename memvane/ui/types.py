@@ -61,8 +61,8 @@ CONTROL_HEADER = 'X-MemVane-Control'
 UI_HEADER = 'X-MemVane-UI'
 TABS = ('overview', 'recall', 'wiki', 'runtime', 'settings')
 
-SSE_EVENTS = ('heartbeat', 'session_started', 'events_updated', 'runtime_updated',
-              'bundle_update_available', 'comments_updated', 'server_draining')
+SSE_EVENTS = ('heartbeat', 'session_started', 'events_updated', 'runtime_updated', 'bundle_update_available',
+              'comments_updated', 'server_draining')
 DRAIN_REASONS = ('bundle_upgraded', 'bundle_uninstalled', 'user_stop', 'idle')
 
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -101,11 +101,39 @@ MAX_COMMENT_HASH_CHARS = 512
 COMMENT_STATUSES = ('open', 'resolved')
 
 # Overview banner: event reasons and notes worth a warning, by exact code or prefix.
+# ``view_preparing`` is not counted from events: the banner names the linked
+# worktrees the last explicit check found preparing (``overview_check``).
 BANNER_CODES = ('needs_extractor', 'candidate_storage_full', 'selected_recall_settings_changed',
                 'reader_settings_resealing', 'worker_attestation_unavailable', 'attestation_invalid',
-                'view_preparing', 'laya_vector_selected_provider_start_failed', 'wiki_store_capacity_near',
+                'laya_vector_selected_provider_start_failed', 'wiki_store_capacity_near',
                 'prune_clock_ahead')
 BANNER_PREFIXES = ('laya_vector_',)
+# A ``laya_vector_*_resource_deferred`` note: the resource admission put the
+# query embedding off, so that recall used keyword search only. That is the
+# admission working as designed, so it is information; it becomes a warning
+# only when ``RESOURCE_DEFERRED_BURST`` recalls (prompt or edit recall rows,
+# each counted once) had it within the last ``RESOURCE_DEFERRED_BURST_SECONDS``:
+# ten recalls an hour means sustained load is degrading the recalls of active
+# work, not a passing spike.
+RESOURCE_DEFERRED_SUFFIX = '_resource_deferred'
+RESOURCE_DEFERRED_BURST = 10
+RESOURCE_DEFERRED_BURST_SECONDS = 60 * 60
+
+# Linked worktree view probe, run only by the explicit Overview check (POST
+# ``/api/overview/reconcile``): installs with a ``view_preparing`` recall in
+# the last 24 h have their active linked worktrees checked through the
+# journal's reader (no wake; skipped while the store has a rollback journal),
+# at most ``VIEW_PROBE_LIMIT`` per check, continuing in rotation from where the
+# previous check stopped. A check starts no new probe after
+# ``VIEW_PROBE_PASS_SECONDS`` and gives each probe at most
+# ``VIEW_PROBE_SECONDS`` of the remaining budget; that deadline reaches the
+# linked route's git and the journal reads that take one, other reads keep
+# their own bounds, so the request can run past the budget by the probe in
+# flight. A result is shown for ``VIEW_STATE_TTL_SECONDS``.
+VIEW_PROBE_LIMIT = 16
+VIEW_PROBE_SECONDS = 2.0
+VIEW_PROBE_PASS_SECONDS = 10.0
+VIEW_STATE_TTL_SECONDS = 600
 
 
 def worktree_hash(target_root):

@@ -6,6 +6,7 @@ import type {
   OverviewResponse,
   SloBreach,
   SloVerdict,
+  SnapshotState,
   TabId,
   WorktreeNode,
 } from '../api/types';
@@ -40,6 +41,8 @@ interface Props {
   reconciling: boolean;
   readOnly?: boolean;
   onReconcile: () => void;
+  /** One overview GET after another feature changed something (onboarding). */
+  onRefresh: () => void;
 }
 
 function worstSlo(values: readonly SloVerdict[]): SloVerdict {
@@ -84,6 +87,21 @@ function StateBadge({node}: {node: WorktreeNode}) {
   );
 }
 
+/** Registry snapshot state in words. */
+const SNAPSHOT_LABEL: Record<SnapshotState, string> = {
+  complete: '최신',
+  stale: '오래됨',
+  absent: '등록 없음',
+  busy: '사용 중',
+  recovery_required: '복구 필요',
+};
+
+/** The rescan shows where it can help: not while another writer holds the registry or it needs recovery. */
+function manualRescanUseful(overview: OverviewResponse): boolean {
+  const state = overview.snapshot.state;
+  return state !== 'busy' && state !== 'recovery_required';
+}
+
 function Kpis({scoped, overview}: {scoped: readonly WorktreeNode[]; overview: OverviewResponse}) {
   // Counts are the active checkouts whatever the toggle shows; hidden ones are counted apart.
   const nodes = scoped.filter(node => !isDormant(node));
@@ -110,7 +128,7 @@ function Kpis({scoped, overview}: {scoped: readonly WorktreeNode[]; overview: Ov
   return (
     <section class="kpi-grid" aria-label="핵심 지표">
       <div class="kpi-box">
-        <div class="kpi-label"><span>선택 범위 체크아웃</span><Badge tone="muted" mono>{overview.snapshot.state}</Badge></div>
+        <div class="kpi-label"><span>선택 범위 체크아웃</span><Badge tone="muted" title={overview.snapshot.state}>{SNAPSHOT_LABEL[overview.snapshot.state]}</Badge></div>
         <div class="kpi-value num">{formatCount(nodes.length)}</div>
         <div class="kpi-foot">
           <span>프로젝트 {formatCount(mains.length)}</span>
@@ -509,7 +527,7 @@ function OnboardingButton({readOnly, onActivated}: {readOnly: boolean; onActivat
   );
 }
 
-export function OverviewPage({overview, selected, tab, reconciling, readOnly = true, onReconcile}: Props) {
+export function OverviewPage({overview, selected, tab, reconciling, readOnly = true, onReconcile, onRefresh}: Props) {
   const [showDormant, setShowDormant] = useShowDormant();
   const scoped = nodesInScope(overview.projects, selected);
   // The sidebar's rule: active rows, the selected row, and a dormant main heading a shown worktree.
@@ -549,10 +567,14 @@ export function OverviewPage({overview, selected, tab, reconciling, readOnly = t
                 </button>
               )
               : null}
-            <button type="button" class="btn btn-sm" onClick={onReconcile} disabled={reconciling}>
-              {reconciling ? '재스캔 중…' : '상태 재스캔'}
-            </button>
-            <OnboardingButton readOnly={readOnly} onActivated={onReconcile} />
+            {manualRescanUseful(overview)
+              ? (
+                <button type="button" class="btn btn-sm" onClick={onReconcile} disabled={reconciling}>
+                  {reconciling ? '재스캔 중…' : '상태 재스캔'}
+                </button>
+              )
+              : null}
+            <OnboardingButton readOnly={readOnly} onActivated={onRefresh} />
           </div>
         </div>
         {selected?.viewState === 'ready' ? (

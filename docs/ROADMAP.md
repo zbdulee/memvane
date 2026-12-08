@@ -105,6 +105,10 @@ L2 후속 ── L3
 - **compile 진척.** compile 진척 streak은 상태 파일을 쓰지 못하는 동안 쌓이지 않는다.
 - **리뷰 범위.** `vectorcache/writer.py`의 compaction·append, teacher와 `automatic_staging`의 유료 호출 경로를 독립 리뷰한다.
 - **일반 편집 후보의 부분 실패.** 한 원문에서 나온 두 후보 중 하나의 첫 쓰기가 실패하면, 재시도가 원문을 다시 추출하고 남은 후보가 사라진다. 원래 응답과 후보별 완료 기록, 혼합 버전의 재시도 경계를 설계한다.
+- **Overview 자동 재스캔.** 대시보드는 stale registry를 사용자의 `상태 재스캔`(`POST /api/overview/reconcile`)으로만 갱신하고, 연결 worktree view도 그때만 확인한다. 서버가 stale을 스스로 짧게 재스캔하려면 no-recovery 정책이 먼저 있어야 한다.
+  - 지금 경로: registry reconcile의 `_prove_main`과 Overview GET의 main route 증명은 `route`의 `_store_identity`를 거친다. 이 경로는 hot rollback journal이 있는 store를 `mode=rw`로 열어 되돌린다. registry 조회도 `mode=rw`로 연다.
+  - 선행 작업 셋: (1) route·journal 재증명·store header/head·registry open에 "복구하지 않고 판정 보류" 정책과 남은 deadline을 전달한다. (2) 업그레이드 인계 때 서버 쓰기의 소유권을 직렬화한다. (3) 배경 작업의 등록·종료·결과 기록을 한 경계로 묶는다.
+  - 그다음 재스캔과 view 확인을 배경 회차로 옮긴다. 영속 기록과 settings 키는 바뀌지 않는다.
 - **Hermes.** 설치 manifest가 `plugin.json`과 `plugin.yaml`로 갈리고, `pre_llm_call`이 cwd를 넘기지 않아 recall이 일어나지 않는다.
 
 ## 1.0.x 패치

@@ -1,6 +1,8 @@
 """Registry limits shared by installation discovery."""
 
 MAX_STATE_ENTRIES = 512
+# The most entries an installs base may hold for a backfill pass to walk it; a larger base is skipped.
+MAX_BASE_ENTRIES = 4096
 
 RECONCILE_ROWS = 32
 RECONCILE_SECONDS = 2.0
