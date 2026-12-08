@@ -4,11 +4,14 @@ Each project is entered only after ``card_write_lock`` then ``mutation_lock``
 are taken without blocking within ``min(2 s, remaining work budget)``; every
 card writer, the v1 retirement (``archive_card`` -> intent -> receipt in both
 released tags) and Stage C discard recovery hold the same two locks, so no
-retirement or revival interleaves with a removal. Under the locks the route,
-the host fingerprint and the strict retirement ledger are checked again, then
-each sealed file is reopened no-follow and removed only when ``(ino, size,
-mtimeNs, sha256)``, the discarded status, ownership and the directory entry
-still match. A batch of at most ``BATCH_FILES`` files ends with its directory
+retirement or revival interleaves with a removal. Under the locks the selected
+route (same install, not legacy), the ``wikiPath`` root, the host fingerprint
+and the strict retirement ledger are checked again, then each sealed file is
+reopened through directories opened no-follow from the project root and removed
+only when ``(ino, size, mtimeNs, sha256)``, the discarded status, ownership and
+the directory entry still match. A busy selected sync owner defers the project
+(``owner_busy``); removals already made are woken after the locks even when a
+batch raises. A batch of at most ``BATCH_FILES`` files ends with its directory
 ``fsync`` under the locks and the ``laya-sync`` wake after them, so a stop
 between batches leaves every finished batch durable and handed off.
 
@@ -23,7 +26,7 @@ from __future__ import annotations
 from contextlib import ExitStack
 import hashlib
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import sqlite3
 import time
 
@@ -55,13 +58,23 @@ def _try_locks(root: Path, seconds: float) -> ExitStack | None:
         time.sleep(_LOCK_POLL_SECONDS)
 
 
-def _project_refusal(project: dict, root: Path, selected) -> str | None:
+def _project_refusal(project: dict, target: dict, root: Path, selected) -> str | None:
+    """Why the held locks still forbid this project, or None; ``owner_busy`` propagates (deferred)."""
+    from memvane.kernel.resource_deferred import ResourceDeferred
     from memvane.route import api as route
     from memvane.wiki.workspace import api as workspace
+    decision = selected[0] if isinstance(selected, tuple) and selected and isinstance(selected[0], dict) else None
+    if decision is None or decision.get('installId') != target.get('installId'):
+        # Off its selected route (legacy) or bound to another install since the target was proved.
+        return 'route_changed'
     try:
         workspace.recheck(selected)
+    except ResourceDeferred:
+        raise
     except (OSError, ValueError):
         return 'route_changed'
+    if trash.project_wiki_root(root) != Path(project['wikiRoot']):
+        return 'wiki_root_changed'
     try:
         if route.bundle_fingerprint(root, project['hostRoots']) != project['hostFingerprint']:
             return 'wiki_hosts_changed'
@@ -77,10 +90,11 @@ class _Batch:
         self.dirs: dict[str, int] = {}
         self.errors = 0
 
-    def directory(self, base: Path, parts: tuple[str, ...]) -> int | None:
-        key = str(base) + '\0' + '/'.join(parts)
+    def directory(self, root: Path, parts: tuple[str, ...]) -> int | None:
+        """``parts`` opened no-follow from ``root`` once per batch."""
+        key = '/'.join(parts)
         if key not in self.dirs:
-            fd, _ = _open_dir_nofollow(base, parts)
+            fd, _ = _open_dir_nofollow(root, parts)
             if fd is None:
                 return None
             self.dirs[key] = fd
@@ -115,11 +129,20 @@ def _remove(fd: int, name: str, item: dict, budget, check) -> str:
     return 'deleted'
 
 
-def _run_batch(project: dict, root: Path, items: list, budget, counts: dict) -> int:
-    """Remove up to ``BATCH_FILES`` items under the held locks; returns how many were consumed."""
+def _locate(root: Path, wiki_root: Path, kind: str, item: dict, batch: _Batch) -> tuple[int | None, str]:
+    """Directory FD (no-follow from ``root``) and file name of one sealed item; FD None when unsafe."""
+    if kind == 'card':
+        location = trash.card_location(root, wiki_root, item.get('rel'))
+        return (None, '') if location is None else (batch.directory(root, location[0]), location[1])
+    name = item.get('name')
+    return (batch.directory(root, trash.ARCHIVE_PARTS), name) if trash.archive_name_ok(name) else (None, '')
+
+
+def _run_batch(project: dict, root: Path, items: list, budget, counts: dict) -> None:
+    """Remove up to ``BATCH_FILES`` items under the held locks; progress is kept in ``counts``."""
     from memvane.wiki.pipeline import api as pipeline
     wiki_root = Path(project['wikiRoot'])
-    batch, consumed, removed = _Batch(), 0, False
+    batch, removed = _Batch(), False
     chunk = items[:BATCH_FILES]
     try:
         with ExitStack() as stack:
@@ -127,18 +150,14 @@ def _run_batch(project: dict, root: Path, items: list, budget, counts: dict) -> 
             store = (stack.enter_context(pipeline.open_pipeline(root, readonly=True))
                      if any(kind == 'card' for kind, _ in chunk) else None)
             for kind, item in chunk:
+                fd, name = _locate(root, wiki_root, kind, item, batch)
                 if kind == 'card':
-                    parts = PurePosixPath(item['rel']).parts
-                    fd = batch.directory(wiki_root, parts[:-1])
-                    name = parts[-1]
                     check = lambda data, rel=item['rel']: trash.card_owned(root, wiki_root, rel, data, store)  # noqa: E731
                 else:
-                    fd, name = batch.directory(root, trash.ARCHIVE_PARTS), item['name']
                     check = lambda data: True  # noqa: E731
                 outcome = 'changed' if fd is None else _remove(fd, name, item, budget, check)
                 if outcome == 'budget':
                     break
-                consumed += 1
                 if outcome == 'deleted':
                     removed = True
                     counts['deletedCards' if kind == 'card' else 'deletedArchives'] += 1
@@ -147,7 +166,6 @@ def _run_batch(project: dict, root: Path, items: list, budget, counts: dict) -> 
     finally:
         batch.close(removed)
         counts['durabilityErrors'] += batch.errors
-    return consumed
 
 
 def _wake(root: Path, selected) -> str:
@@ -159,38 +177,67 @@ def _wake(root: Path, selected) -> str:
         return 'failed'
 
 
-def _apply_project(project: dict, budget, counts: dict, result: dict) -> None:
+_CONSUMED = ('deletedCards', 'deletedArchives', 'skippedChanged')
+
+
+def _locked_batch(project: dict, target: dict, root: Path, items: list, budget, counts: dict, held: dict):
+    """One batch under the held locks; returns the refusal that stops the project, or None."""
     from memvane.wiki.workspace import api as workspace
+    held['selected'] = workspace.selected(root)
+    refusal = _project_refusal(project, target, root, held['selected'])
+    if refusal is None:
+        _run_batch(project, root, items, budget, counts)
+    return refusal
+
+
+def _apply_batches(project: dict, target: dict, items: list, budget, counts: dict, result: dict,
+                   state: dict) -> None:
+    from memvane.kernel.resource_deferred import ResourceDeferred
     root = Path(project['root'])
-    items = [('card', item) for item in project['cards']] + [('archive', item) for item in project['archives']]
-    done, wake = 0, None
-    while done < len(items):
+    while state['done'] < len(items):
         left = budget.time_left() - trash.FILE_RESERVE_SECONDS
         if left <= 0 or budget.files_left < 1:
-            result['deferredProjects'].append({'targetId': project['targetId'], 'reason': 'budget'})
-            break
+            state['deferred'] = 'budget'
+            return
         locks = _try_locks(root, min(LOCK_SECONDS, left))
         if locks is None:
-            result['deferredProjects'].append({'targetId': project['targetId'], 'reason': 'lock_busy'})
-            break
-        before, pending = counts['deletedCards'], len(items) - done
-        with locks:
-            selected = workspace.selected(root)
-            refusal = _project_refusal(project, root, selected)
-            if refusal is not None:
-                result['skippedProjects'].append({'targetId': project['targetId'], 'reason': refusal})
-                counts['skippedFiles'] += len(items) - done
-                return
-            consumed = _run_batch(project, root, items[done:], budget, counts)
-        done += consumed
-        if counts['deletedCards'] > before:
-            wake = _wake(root, selected)
+            state['deferred'] = 'lock_busy'
+            return
+        before, pending, held = dict(counts), len(items) - state['done'], {'selected': None}
+        try:
+            with locks:
+                refusal = _locked_batch(project, target, root, items[state['done']:], budget, counts, held)
+        except ResourceDeferred:
+            # The selected sync owner is busy (often the wake of the previous batch): resume next call.
+            state['deferred'] = 'owner_busy'
+            return
+        finally:
+            consumed = sum(counts[key] - before[key] for key in _CONSUMED)
+            state['done'] += consumed
+            if counts['deletedCards'] > before['deletedCards']:
+                state['wake'] = _wake(root, held['selected'])  # After the locks, whatever ended the batch.
+        if refusal is not None:
+            result['skippedProjects'].append({'targetId': project['targetId'], 'reason': refusal})
+            counts['skippedFiles'] += pending
+            state['done'] = len(items)
+            return
         if consumed < min(BATCH_FILES, pending):
-            result['deferredProjects'].append({'targetId': project['targetId'], 'reason': 'budget'})
-            break
-    counts['remainingFiles'] += len(items) - done
-    if wake is not None:
-        result['wake'].append({'targetId': project['targetId'], 'status': wake})
+            state['deferred'] = 'budget'
+            return
+
+
+def _apply_project(project: dict, target: dict, budget, counts: dict, result: dict) -> None:
+    items = [('card', item) for item in project['cards']] + [('archive', item) for item in project['archives']]
+    state = {'done': 0, 'wake': None, 'deferred': None}
+    try:
+        _apply_batches(project, target, items, budget, counts, result, state)
+    finally:
+        # Also when a batch raised: the files left stay counted and the removals already made are woken.
+        counts['remainingFiles'] += len(items) - state['done']
+        if state['deferred'] is not None:
+            result['deferredProjects'].append({'targetId': project['targetId'], 'reason': state['deferred']})
+        if state['wake'] is not None:
+            result['wake'].append({'targetId': project['targetId'], 'status': state['wake']})
 
 
 def empty_wiki_trash(targets, preview_sha256: str, plan) -> dict:
@@ -213,7 +260,7 @@ def empty_wiki_trash(targets, preview_sha256: str, plan) -> dict:
             continue
         before = dict(counts)
         try:
-            _apply_project(project, budget, counts, result)
+            _apply_project(project, target, budget, counts, result)
         except (OSError, ValueError, sqlite3.Error) as exc:
             result['skippedProjects'].append({'targetId': project['targetId'], 'reason': type(exc).__name__})
         changed = {key: counts[key] - before[key] for key in counts}

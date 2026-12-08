@@ -26,7 +26,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 import sqlite3
 import stat
@@ -202,6 +202,10 @@ def host_state(root: Path) -> dict:
     from memvane.route import api as route
     try:
         roots, fingerprint = route.check_host_bundles(root, mode='cached_exact', prefix='wiki')
+    except OSError as exc:
+        # A record that cannot be read now (resolve, fingerprint) may read on the next try.
+        return {'state': 'blocked', 'reason': 'wiki_host_inventory_unavailable', 'detail': type(exc).__name__,
+                'retryable': True}
     except ValueError as exc:
         code = str(exc)
         if code == 'inventory_refresh_required':
@@ -217,6 +221,28 @@ def wiki_target_path(root: Path, wiki_root: Path, rel: str) -> str:
     return (wiki_root / rel).relative_to(root).as_posix()
 
 
+def card_location(root: Path, wiki_root: Path, rel) -> tuple[tuple[str, ...], str] | None:
+    """``(directory parts from root, file name)`` of one wiki-relative card, or None when unsafe.
+
+    Every part is opened no-follow from ``root``, so a ``wikiPath`` component replaced
+    by a symlink after the preview is never followed out of the project.
+    """
+    parts = rel.split('/') if isinstance(rel, str) else []
+    if not parts or rel.startswith('/') or any(part in ('', '.', '..') for part in parts) or not rel.endswith('.md'):
+        return None
+    try:
+        base = wiki_root.relative_to(root).parts
+    except ValueError:
+        return None
+    return base + tuple(parts[:-1]), parts[-1]
+
+
+def archive_name_ok(name) -> bool:
+    """One plain top-level ``retired-wiki`` file name (no separator, hidden or dot name)."""
+    return (isinstance(name, str) and '/' not in name and '\0' not in name and not name.startswith('.')
+            and name.endswith(_ARCHIVE_SUFFIXES))
+
+
 def card_owned(root: Path, wiki_root: Path, rel: str, data: bytes, store) -> bool:
     """Plugin-owned discarded bytes: managed block, recorded ``card_image`` and no prepared intent."""
     from memvane.wiki.card import api as wiki_card
@@ -229,9 +255,11 @@ def card_owned(root: Path, wiki_root: Path, rel: str, data: bytes, store) -> boo
     writable, _findings = wiki_card.auto_writable_text(text)
     if not valid or str(meta.get('status') or '').strip() != 'discarded' or not writable:
         return False
-    if store is None or store.has_prepared_discard_intent(wiki_target_path(root, wiki_root, rel)):
+    if store is None:
         return False
     try:
+        if store.has_prepared_discard_intent(wiki_target_path(root, wiki_root, rel)):
+            return False
         return pipeline.card_image_matches(root, wiki_root / rel, text, store=store, require_read=True)
     except (OSError, RuntimeError, ValueError, sqlite3.Error):
         return False
@@ -250,13 +278,13 @@ def _seal_cards(root: Path, wiki_root: Path, rels: list[str], budget: Budget, ro
             if store.has_prepared_discard_intent(wiki_target_path(root, wiki_root, rel)):
                 row['intentPending'] += 1
                 continue
-            parts = PurePosixPath(rel).parts
-            fd, _ = _open_dir_nofollow(wiki_root, parts[:-1])
+            location = card_location(root, wiki_root, rel)
+            fd = None if location is None else _open_dir_nofollow(root, location[0])[0]
             if fd is None:
                 row['skippedCards'] += 1
                 continue
             try:
-                info, data = read_sealed(fd, parts[-1], budget)
+                info, data = read_sealed(fd, location[1], budget)
             finally:
                 os.close(fd)
             if info == 'budget':
@@ -320,10 +348,19 @@ def _preview_project(target: dict, budget: Budget) -> tuple[dict, dict | None]:
                bytes=sum(item['size'] for item in cards + archives),
                state='ready' if cards or archives else 'empty')
     if not cards and not archives:
+        if row['remaining']:
+            # Nothing fit the budget left by earlier projects: shown, and sealed by the next preview.
+            row.update(state='deferred', reason='preview_budget')
         return row, None
     return row, {'targetId': target['targetId'], 'root': str(root), 'wikiRoot': str(wiki_root),
                  'hostRoots': hosts['roots'], 'hostFingerprint': hosts['fingerprint'],
                  'cards': cards, 'archives': archives}
+
+
+def _bare_row(target: dict, state: str, reason: str, **extra) -> dict:
+    return {'targetId': target['targetId'], 'name': Path(target['targetRoot']).name, 'state': state,
+            'reason': reason, 'cards': 0, 'archives': 0, 'bytes': 0, 'remaining': 0, 'intentPending': 0,
+            'skippedCards': 0, **extra}
 
 
 def preview_wiki_trash(targets) -> dict:
@@ -332,11 +369,13 @@ def preview_wiki_trash(targets) -> dict:
     rows, projects = [], []
     for target in targets:
         if budget.time_left() < FILE_RESERVE_SECONDS:
-            rows.append({'targetId': target['targetId'], 'name': Path(target['targetRoot']).name,
-                         'state': 'deferred', 'reason': 'preview_budget', 'cards': 0, 'archives': 0,
-                         'bytes': 0, 'remaining': 0, 'intentPending': 0, 'skippedCards': 0})
+            rows.append(_bare_row(target, 'deferred', 'preview_budget'))
             continue
-        row, project = _preview_project(target, budget)
+        try:
+            row, project = _preview_project(target, budget)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            # One unreadable project (ledger, records, tree) never hides the others.
+            row, project = _bare_row(target, 'skipped', 'preview_failed', detail=type(exc).__name__), None
         rows.append(row)
         if project is not None:
             projects.append(project)
@@ -349,7 +388,7 @@ def preview_wiki_trash(targets) -> dict:
         'totals': {'cards': sum(row['cards'] for row in rows), 'archives': sum(row['archives'] for row in rows),
                    'bytes': sum(row['bytes'] for row in rows), 'remaining': sum(row['remaining'] for row in rows)},
         'needsInventoryRefresh': any(row['state'] == 'refresh_required' for row in rows),
-        'partial': any(row['remaining'] for row in rows),
+        'partial': any(row['remaining'] or row['state'] == 'deferred' for row in rows),
     }
 
 

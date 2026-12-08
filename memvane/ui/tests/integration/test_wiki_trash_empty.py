@@ -8,6 +8,7 @@ synthetic host CLIs on a private PATH. Assertions are counts and states.
 """
 from __future__ import annotations
 
+import errno
 from functools import lru_cache
 import hashlib
 import json
@@ -21,10 +22,11 @@ import unittest
 from unittest import mock
 
 from memvane.settings import types as settings_types
-from memvane.ui import cli
+from memvane.ui import action_runner, cli
 from memvane.ui.tests.integration import test_wiki_api as base
 from memvane.ui.tests.integration.test_phase2_actions import _Phase2Case
 from memvane.wiki.card import api as wiki_card
+from memvane.wiki.compile import api as compile_api
 from memvane.wiki.lifecycle import api as lifecycle
 from memvane.wiki.pipeline import api as pipeline
 from memvane.wiki.verify import api as verify
@@ -36,6 +38,16 @@ from tests.support.engines_fake import FakeEngines
 REPO_ROOT = Path(__file__).resolve().parents[4]
 FAIL_VERDICT = {'verdict': 'fail', 'claims': [{'claim': 'c', 'supported': False, 'quote': ''}],
                 'reasons': ['claim not supported']}
+# A host CLI for the builtin extractor adapters: the prompt is its last argument.
+ENGINE_SCRIPT = '''#!{python}
+import json, sys
+task = 'verify' if 'verdict' in sys.argv[-1] else 'extract'
+with open({log!r}, 'a') as handle:
+    handle.write(task + '\\n')
+sys.stdout.write(json.dumps({answers}.get(task, {{}})))
+'''.replace('{python}', sys.executable)
+ENV_PROBE = ('import json, os\nprint(json.dumps({k: os.environ.get(k) for k in '
+             '("CLAUDE_CONFIG_DIR", "CODEX_HOME", "HERMES_HOME")}))\n')
 CLI_SCRIPT = '''#!/bin/sh
 echo "$*" >> '{counter}'
 read mode < '{mode}'
@@ -125,6 +137,57 @@ class TrashCase(base.WikiFixtureCase):
     def row(self, preview):
         return next(row for row in preview['projects'] if row['targetId'] == self.id)
 
+    def recompile(self, name, body):
+        """The real source-change path: pending refresh, queued source job, compile worker (fake engines)."""
+        source_rel = f'docs/{name}.md'
+        self.project.write_note(source_rel, f'# {name}\n\n{body}\n')
+        bound = workspace.selected(self.root)
+        wiki_card.record_pending_refresh(self.root, source_rel, 'claude')
+        source = {'kind': 'file', 'collection': self.project.raw_name, 'path': source_rel}
+        with pipeline.open_pipeline(self.root) as store:
+            store.append_jobs('source', [{'ts': '2026-07-05T00:00:00Z', 'source': source, 'engine': 'claude',
+                                          'trigger': 'post_tool_source',
+                                          'selectedRoute': workspace.route_identity(bound)}])
+        candidate = {'title': name.title(), 'canonicalKey': name, 'suggestedType': 'concept',
+                     'targetPath': f'.memvane/wiki/concepts/{name}.md', 'summary': body, 'confidence': 'high',
+                     'sources': [source]}
+        verdict = {'verdict': 'pass', 'reasons': [],
+                   'claims': [{'claim': body, 'supported': True, 'quote': body, 'sourcePath': source_rel}]}
+        log = self.home / f'engine-{name}.log'
+        engine = self.home / f'engine-{name}.py'
+        engine.write_text(ENGINE_SCRIPT.format(answers=repr({'extract': {'candidates': [candidate]},
+                                                              'verify': verdict}), log=str(log)))
+        engine.chmod(0o700)
+        bins = {f'MEMVANE_EXTRACTOR_{host}_BIN': str(engine) for host in ('CLAUDE', 'CODEX', 'HERMES')}
+        with mock.patch.dict(os.environ, {'QMD_ENGINE': 'claude', **bins}):  # The worker is a child process.
+            result = compile_api.run(self.root)
+        tasks = log.read_text().split() if log.exists() else []
+        self.assertIn(result['state'], ('drained', 'pending'), result)
+        return tasks
+
+    def retire_failing_unlink(self, name):
+        """Retire one card through the current writer while its private temp unlink fails (EIO).
+
+        The writer keeps its ``retirement.intents.v1`` row and unconfirmed receipt for recovery.
+        """
+        target = self.root / self.publish(name)
+        source = self.root / f'docs/{name}.md'
+        sha = self.project.revision(source)['sha256']
+        self.project.commit('publish')
+        source.unlink()
+        self.project.commit('delete source')
+        real_unlink = Path.unlink
+
+        def flaky(path, *args, **kwargs):
+            if path.name.startswith('.retire-'):
+                raise OSError(errno.EIO, 'injected temp unlink failure')
+            return real_unlink(path, *args, **kwargs)
+        with mock.patch.object(Path, 'unlink', flaky), mock.patch.object(workspace, 'request_compile'):
+            result = lifecycle.retire_deleted_source(self.root, self.cfg, workspace.selected(self.root),
+                                                     self.project.raw_name, f'docs/{name}.md', sha)
+        self.assertFalse(target.exists(), result)
+        self.syncs.clear()
+
 
 class TrashPreviewApplyTests(TrashCase):
     def test_t1_preview_apply_removes_discarded_cards_and_keeps_generated(self):
@@ -147,23 +210,43 @@ class TrashPreviewApplyTests(TrashCase):
     def test_a1_apply_then_source_change_recreates_through_compile(self):
         card = self.discard('again')
         self.assertEqual(self.apply(self.preview())['deletedCards'], 1)
-        # The released and current compile both read the target under the same two locks:
-        # an absent target is a new card, so the next source change is never held.
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            image = store.get_suppression('card_image', card.relative_to(self.root).as_posix())
-        self.assertIsNotNone(image)
-        target = self.publish('again')
-        self.assertEqual(self.status(self.root / target), 'generated')
+        # The compile worker reads the target under the same two locks: an absent target is a
+        # new card, so the next source change is never held by the removed discarded image.
+        self.assertEqual(self.recompile('again', 'Changed source body.'), ['extract', 'verify'])
+        self.assertTrue(card.exists())
+        self.assertNotEqual(self.status(card), 'discarded')
 
     def test_a2_revived_after_preview_is_kept(self):
         card = self.discard('revived')
         preview = self.preview()
-        revived = card.read_text(encoding='utf-8').replace('status: discarded', 'status: generated', 1)
-        workspace.write_text_atomic(card, revived)
+        self.assertEqual(self.row(preview)['cards'], 1)
+        self.assertEqual(self.recompile('revived', 'Revived source body.'), ['extract', 'verify'])
+        revived = self.status(card)
+        self.assertNotEqual(revived, 'discarded')
+        self.syncs.clear()
         result = self.apply(preview)
         self.assertEqual((result['deletedCards'], result['skippedChanged']), (0, 1))
-        self.assertEqual(self.status(card), 'generated')
-        self.assertEqual(self.syncs, [])
+        self.assertEqual((self.status(card), self.syncs), (revived, []))
+
+    def test_t2_same_bytes_on_a_new_inode_is_kept(self):
+        card = self.discard('reborn')
+        preview = self.preview()
+        fresh = card.with_name('.reborn.tmp')
+        fresh.write_bytes(card.read_bytes())
+        os.replace(fresh, card)
+        result = self.apply(preview)
+        self.assertEqual((result['deletedCards'], result['skippedChanged'], self.syncs), (0, 1, []))
+        self.assertEqual(self.status(card), 'discarded')
+
+    def test_a5_card_directory_swapped_for_a_symlink_is_not_followed(self):
+        card = self.discard('swapped')
+        preview = self.preview()
+        moved = self.home / 'moved-concepts'
+        os.rename(card.parent, moved)
+        os.symlink(moved, card.parent)
+        result = self.apply(preview)
+        self.assertEqual((result['deletedCards'], result['skippedChanged']), (0, 1))
+        self.assertTrue((moved / card.name).exists())
 
     def test_a4_prepared_intent_card_is_excluded_until_recovered(self):
         with pipeline.open_pipeline(self.root) as store:
@@ -180,26 +263,25 @@ class TrashPreviewApplyTests(TrashCase):
         row = self.row(self.preview())
         self.assertEqual((row['state'], row['intentPending'], row['cards'], temps), ('ready', 0, 1, []))
 
-    def test_b1_pending_v1_intent_skips_project_and_b4_untrusted_ledger(self):
+    def test_b1_failed_retirement_intent_written_after_preview_stops_apply(self):
         card = self.discard('held')
-        key = 'retirement.intents.v1'
-        with pipeline.open_pipeline(self.root) as store:
-            store.meta_set(key, json.dumps({'x': {'archiveDigest': 'a' * 64, 'targetPath': 'p'}}))
-        row = self.row(self.preview())
-        self.assertEqual((row['state'], row['reason'], row['cards']), ('skipped', 'pending_retire_intents', 0))
-        with pipeline.open_pipeline(self.root) as store:
-            store.meta_set(key, '{not json')
-        self.assertEqual(self.row(self.preview())['reason'], 'ledger_untrusted')
-        with pipeline.open_pipeline(self.root) as store:
-            store.meta_set(key, '{}')
         preview = self.preview()
         self.assertEqual(self.row(preview)['state'], 'ready')
-        # A v1 intent written after the preview stops the apply under the locks.
-        with pipeline.open_pipeline(self.root) as store:
-            store.meta_set(key, json.dumps({'x': {'archiveDigest': 'a' * 64, 'targetPath': 'p'}}))
+        self.retire_failing_unlink('leaving')
         result = self.apply(preview)
         self.assertEqual((result['deletedCards'], result['skippedProjects']),
                          (0, [{'targetId': self.id, 'reason': 'pending_retire_intents'}]))
+        self.assertTrue(card.exists())
+        row = self.row(self.preview())
+        self.assertEqual((row['state'], row['reason'], row['cards']), ('skipped', 'pending_retire_intents', 0))
+
+    def test_b4_unreadable_retirement_ledger_skips_project(self):
+        card = self.discard('untrusted')
+        # Storage corruption of the ledger value (no writer produces it): the strict reader distrusts it.
+        with pipeline.open_pipeline(self.root) as store:
+            store.meta_set('retirement.intents.v1', '{not json')
+        row = self.row(self.preview())
+        self.assertEqual((row['state'], row['reason'], row['cards']), ('skipped', 'ledger_untrusted', 0))
         self.assertTrue(card.exists())
 
     def test_b2_v1113_retirement_archives_are_emptied_and_receipts_kept(self):
@@ -361,12 +443,24 @@ class TrashHostGateTests(TrashCase):
 
     def test_c3_redirected_config_fails_closed(self):
         card = self.discard('redirected')
-        with mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(self.home / 'elsewhere')}):
-            row = self.row(self.preview())
-        self.assertEqual((row['state'], row['reason'], row['detail'], row['retryable']),
-                         ('blocked', 'wiki_host_inventory_unavailable', 'history_project_inventory_redirected',
-                          False))
+        for value in (str(self.home / 'elsewhere'), '.claude-old'):
+            with mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': value}):
+                row = self.row(self.preview())
+            self.assertEqual((row['state'], row['reason'], row['detail'], row['retryable']),
+                             ('blocked', 'wiki_host_inventory_unavailable', 'history_project_inventory_redirected',
+                              False), value)
         self.assertTrue(card.exists())
+
+    def test_c3_relative_host_env_reaches_only_the_trash_child(self):
+        bundle = Path(tempfile.mkdtemp(dir=require_fixture_env()))
+        (bundle / 'entry').mkdir()
+        (bundle / 'entry/run.py').write_text(ENV_PROBE)
+        relative = {'CLAUDE_CONFIG_DIR': '.claude-old', 'CODEX_HOME': 'codex-old', 'HERMES_HOME': './hermes'}
+        with mock.patch.dict(os.environ, relative):
+            trash = action_runner.run_entry(bundle, ['ui', 'action-wiki-trash-preview'])
+            other = action_runner.run_entry(bundle, ['ui', 'action-status'])
+        self.assertEqual(trash, (0, relative))
+        self.assertEqual(other, (0, dict.fromkeys(relative)))
 
     def test_f5_tampered_plan_or_env_rejected(self):
         card = self.discard('tampered')

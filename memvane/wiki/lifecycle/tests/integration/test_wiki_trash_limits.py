@@ -28,7 +28,7 @@ class TrashLimitTests(FixtureCase):
         super().setUp()
         self.project = make_project(self.home, git=False)
         self.root = self.project.root
-        self.target = {'targetId': 'f' * 32, 'targetRoot': str(self.root)}
+        self.target = {'targetId': 'f' * 32, 'targetRoot': str(self.root), 'installId': 'e' * 32}
         self.syncs = []
         clean_env = mock.patch.dict(os.environ)
         clean_env.start()
@@ -37,7 +37,7 @@ class TrashLimitTests(FixtureCase):
             os.environ.pop(key, None)
         for patcher in (
                 mock.patch('memvane.kernel.memvane_execution_guard.require_cached_plugin_for_live_write'),
-                mock.patch.object(workspace, 'selected', return_value={'targetRoot': str(self.root)}),
+                mock.patch.object(workspace, 'selected', return_value=({'installId': 'e' * 32}, {})),
                 mock.patch.object(workspace, 'recheck', return_value=None),
                 mock.patch.object(workspace, 'request_sync',
                                   side_effect=lambda root, selected: self.syncs.append(root) or True)):

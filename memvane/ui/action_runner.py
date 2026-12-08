@@ -60,7 +60,8 @@ def run_entry(bundle_root, args, *, home=None, stdin_payload=None, timeout=60):
     env = {key: os.environ[key] for key in _PASS_ENV if key in os.environ}
     env['PYTHONDONTWRITEBYTECODE'] = '1'
     if len(args) > 1 and str(args[1]).startswith('action-wiki-trash-'):
-        env.update({key: os.environ[key] for key in _HOST_ENV if os.path.isabs(os.environ.get(key, ''))})
+        # Passed as set, relative or not: route.host_bundles refuses a redirected or unverifiable value.
+        env.update({key: os.environ[key] for key in _HOST_ENV if os.environ.get(key)})
     if home is not None:
         env['HOME'] = str(home)
     raw_in = None if stdin_payload is None else json.dumps(stdin_payload, ensure_ascii=False)
