@@ -11,6 +11,10 @@ Accepted threat-model boundaries:
   2. An older bundle installed after ``check_host_bundles`` returns
      (#285 ``default_enrollment.py:504`` residual race) is not judged by the
      prior check.
+  3. ``mode='cached_exact'`` (R15-T1): the cache hit and the sealed
+     fingerprint are bound by comparing the fingerprint and every used
+     ``records_stamp`` before and after; an install that changes and restores
+     the records between those two reads (ABA) is not seen.
 """
 from __future__ import annotations
 
@@ -604,6 +608,29 @@ def installed_bundles(project: Path | str, *, lister=None, cache_on_fresh: bool 
     return bundles
 
 
+class HostInventoryError(ValueError):
+    """A refused host check; ``misses`` holds ``(host, stamp)`` cache misses, ``detail`` the cause."""
+
+    def __init__(self, code: str, *, misses=(), detail: str | None = None):
+        super().__init__(code)
+        self.misses = tuple(misses)
+        self.detail = detail
+
+
+def _cached_exact_lister(misses: list, hits: list):
+    """Lister that answers only from an exact ``(executable, records_stamp)`` cache row (no CLI)."""
+    def lister(argv, account, project):
+        executable, _run = listing_command(argv, account, project)
+        stamp = records_stamp(argv[0], account, project, executable)
+        row = read_cache(account, argv[0], 'project', project)
+        if row is None or row['executable'] != executable or row['stamp'] != stamp:
+            misses.append((argv[0], stamp))
+            raise ValueError('inventory_refresh_required')
+        hits.append((argv[0], executable, stamp))
+        return row['listing']
+    return lister
+
+
 def _marker_supported(evidence, marker_re: re.Pattern, min_version: int) -> bool:
     found = None if evidence is None else marker_re.search(evidence[1])
     return found is not None and int(found.group(1)) >= min_version
@@ -614,39 +641,64 @@ def check_host_bundles(project: Path | str, marker_re: re.Pattern = WIKI_DISCARD
                        prefix: str = 'wiki', include_dev: bool = False) -> tuple[tuple[Path, ...], str]:
     """Verify every installed host bundle in ``project`` declares ``marker_re >= min_version``.
 
-    Returns ``(roots, fingerprint)`` or raises ``ValueError`` with
+    ``mode='fresh_and_cache'`` runs the official listing (120 s) and stores its
+    exact-stamp cache row; ``mode='cached_exact'`` runs no CLI and accepts only
+    a cache row whose ``executable`` and ``records_stamp`` match now.
+    Returns ``(roots, fingerprint)`` or raises ``HostInventoryError`` with
     ``<prefix>_older_host_installed``, ``<prefix>_host_inventory_unavailable``,
-    or ``<prefix>_hosts_changed``.
+    ``<prefix>_hosts_changed`` or (cached_exact) ``inventory_refresh_required``.
     """
-    if mode != 'fresh_and_cache':
+    if mode not in ('fresh_and_cache', 'cached_exact'):
         raise ValueError(f'{prefix}_host_inventory_unavailable')
+    misses: list = []
+    hits: list = []
+    lister = _cached_exact_lister(misses, hits) if mode == 'cached_exact' else None
     before = bundle_fingerprint(project, include_dev=include_dev)
     try:
-        bundles = installed_bundles(project, cache_on_fresh=True, skip_unrecorded=True)
+        bundles = installed_bundles(project, lister=lister, cache_on_fresh=lister is None, skip_unrecorded=True)
         roots = tuple(root for _, root in bundles)
         markers = bundle_markers(roots, include_dev=include_dev)
     except (OSError, ValueError) as exc:
-        raise ValueError(f'{prefix}_host_inventory_unavailable') from exc
+        if misses:
+            raise HostInventoryError('inventory_refresh_required', misses=misses) from exc
+        cause = exc.__cause__ if isinstance(exc.__cause__, ValueError) else exc
+        raise HostInventoryError(f'{prefix}_host_inventory_unavailable', detail=str(cause)) from exc
     if any(not _marker_supported(markers[str(root)], marker_re, min_version) for _, root in bundles):
-        raise ValueError(f'{prefix}_older_host_installed')
-    if bundle_fingerprint(project, include_dev=include_dev) != before:
-        raise ValueError(f'{prefix}_hosts_changed')
+        raise HostInventoryError(f'{prefix}_older_host_installed')
+    account, project_path = Path.home().resolve(), Path(project).resolve(strict=True)
+    if bundle_fingerprint(project, include_dev=include_dev) != before or any(
+            records_stamp(host, account, project_path, executable) != stamp for host, executable, stamp in hits):
+        raise HostInventoryError(f'{prefix}_hosts_changed')
     # Residual race (accepted boundary, #285 default_enrollment.py:504): an older
     # bundle installed after this check is not judged by the prior check.
     return roots, bundle_fingerprint(project, roots, markers, include_dev=include_dev)
 
 
-def refresh_host_bundles(project: Path | str, hosts: tuple[str, ...] = ('claude', 'codex')) -> list[tuple[str, str]]:
-    """Refresh exact-stamp ``host-inventory/*.json`` entries for ``project`` outside HTTP requests."""
+def refresh_host_bundles(project: Path | str, hosts: tuple[str, ...] = ('claude', 'codex')) -> list[dict]:
+    """Refresh exact-stamp ``host-inventory/*.json`` entries for ``project`` outside HTTP requests.
+
+    One ``{host, outcome, stamp}`` per recorded host: ``refreshed``, ``timeout``
+    (the 120 s CLI bound) or ``unavailable``; ``stamp`` is the records stamp the
+    attempt saw (None when the CLI path itself could not be resolved).
+    """
     account, project_path = Path.home().resolve(), Path(project).resolve(strict=True)
     _check_config_redirect(account)
-    outcomes: list[tuple[str, str]] = []
+    outcomes: list[dict] = []
     for host in hosts:
         if not _host_records(host, account, project_path):
             continue
         try:
+            executable = listing_command((host, 'plugin', 'list', '--json'), account, project_path)[0]
+            stamp = records_stamp(host, account, project_path, executable)
+        except (OSError, ValueError):
+            outcomes.append({'host': host, 'outcome': 'unavailable', 'stamp': None})
+            continue
+        try:
             _fresh_and_cache_listing(host, account, project_path)
-            outcomes.append((host, 'refreshed'))
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            outcomes.append((host, 'unavailable'))
+            outcome = 'refreshed'
+        except subprocess.TimeoutExpired:
+            outcome = 'timeout'
+        except (OSError, ValueError):
+            outcome = 'unavailable'
+        outcomes.append({'host': host, 'outcome': outcome, 'stamp': stamp})
     return outcomes
