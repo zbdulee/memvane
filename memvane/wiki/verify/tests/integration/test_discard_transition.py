@@ -1088,6 +1088,76 @@ class StageCDiscardTransitionTests(VerifyCase):
         self.assertEqual(preserved[temp_rel]['payload']['inode'], unproved_ino)
         self.assertEqual(self._suppressions(CARD_IMAGE_KIND)[CARD_REL]['bodyHash'], s_sha)
 
+    def test_p2_2_non_regular_live_with_unproved_discarded_temp_preserves_u_across_sweeps(self):
+        for live_kind in ('dir', 'symlink'):
+            with self.subTest(live_kind=live_kind):
+                self.setUp()
+                self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
+                self._publish_real_card(review=True)
+                self.fake(FAIL)
+                self.run_verify()
+                self._enqueue_manual_review_row()
+                self.fake(FAIL)
+                # Real writer creates prepared intent + temp(D) and crashes before exchange.
+                with mock.patch('memvane.kernel.atomic_rename.rename_exchange',
+                                side_effect=OSError(errno.EIO, 'crash before exchange')):
+                    self.run_verify()
+                intents = self._suppressions(DISCARD_INTENT_KIND)
+                self.assertIn(CARD_REL, intents)
+                temp_path = self.card.with_name(intents[CARD_REL]['payload']['tempName'])
+                d_text = temp_path.read_text(encoding='utf-8')
+
+                # Replace live card with a non-regular node (dir or symlink).
+                self.card.unlink()
+                if live_kind == 'dir':
+                    self.card.mkdir()
+                else:
+                    outside = self.tmp / 'live-symlink-target.md'
+                    outside.write_text('outside symlink target', encoding='utf-8')
+                    os.symlink(outside, self.card)
+
+                # Replace temp with an unproved regular discarded-format file U (different inode & SHA, >60s old).
+                u_text = d_text.replace('claim', 'unproved nonregular live claim', 1)
+                self.assertTrue(worker._is_discarded_auto_card(u_text))
+                u_bytes = u_text.encode('utf-8')
+                temp_path.unlink()
+                temp_path.write_bytes(u_bytes)
+                old_ts = os.stat(temp_path).st_mtime - 300.0
+                os.utime(temp_path, (old_ts, old_ts))
+                u_ino = temp_path.lstat().st_ino
+                u_sha = hashlib.sha256(u_bytes).hexdigest()
+
+                # Plant a genuine unrelated aged orphan to confirm the real sweep actively runs.
+                unrelated_orphan = self.card.with_name('.discard-unrelated-nr.tmp')
+                unrelated_orphan.write_bytes(u_bytes)
+                os.utime(unrelated_orphan, (old_ts, old_ts))
+
+                # Pass 1 (same-pass sweep) + Passes 2 & 3 (subsequent sweeps) through real verify.run:
+                for _ in range(3):
+                    self.run_verify()
+                    self.assertFalse(unrelated_orphan.exists(), 'unrelated aged orphan must be swept')
+                    self.assertTrue(temp_path.is_file(), f'unproved temp U must survive with live={live_kind}')
+                    self.assertEqual(temp_path.lstat().st_ino, u_ino)
+                    self.assertEqual(temp_path.read_bytes(), u_bytes)
+                    self.assertTrue(self.card.is_dir() if live_kind == 'dir' else self.card.is_symlink())
+
+                self.assertEqual(self._suppressions(DISCARD_INTENT_KIND), {})
+                preserved = self._suppressions(PRESERVED_DISCARD_TEMP_KIND)
+                temp_rel = temp_path.relative_to(self.root / '.memvane/wiki').as_posix()
+                self.assertIn(temp_rel, preserved)
+                self.assertEqual(preserved[temp_rel]['bodyHash'], u_sha)
+                self.assertEqual(preserved[temp_rel]['payload']['inode'], u_ino)
+                with pipeline.open_pipeline(self.root, readonly=True) as store:
+                    audits = store.query_audit('verify_log', target_path=CARD_REL)
+                self.assertTrue(any(
+                    a['payload'].get('reason') == 'non_regular_node'
+                    and a['payload'].get('liveKind') == 'non_regular'
+                    and a['payload'].get('tempKind') == 'regular'
+                    and a['payload'].get('tempInode') == u_ino
+                    and a['payload'].get('tempSha') == u_sha
+                    for a in audits
+                ))
+
 
 if __name__ == '__main__':
     unittest.main()

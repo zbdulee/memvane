@@ -439,16 +439,20 @@ class DiscardRecoveryMixin:
                                live_kind: str, temp_kind: str, temp_info: tuple[int, str] | None,
                                *, unproved_regular: bool, reason_regular: str,
                                reason_non_regular: str, report: dict) -> None:
+        preserve = (
+            (Path(rel).with_name(temp_path.name).as_posix(), temp_info[0], temp_info[1])
+            if unproved_regular and temp_kind == 'regular' and temp_info is not None else None
+        )
         if temp_kind == 'non_regular' or live_kind == 'non_regular':
             self._settle_intent_tx(row_key, target_path, reason_non_regular,
-                                   state='prepared', live_kind=live_kind, temp_kind=temp_kind)
+                                   state='prepared', live_kind=live_kind, temp_kind=temp_kind,
+                                   preserve_temp=preserve)
             report['settledNonRegular'] += 1
             return
-        if unproved_regular and temp_info is not None:
-            temp_rel = Path(rel).with_name(temp_path.name).as_posix()
+        if preserve is not None:
             self._settle_intent_tx(row_key, target_path, reason_regular, state='prepared',
                                    live_kind=live_kind, temp_kind='regular',
-                                   preserve_temp=(temp_rel, temp_info[0], temp_info[1]))
+                                   preserve_temp=preserve)
             report['rolledBack'] += 1
             return
         self._delete_discard_intent(row_key)

@@ -1191,6 +1191,19 @@ def _record_permanent_rejections(state, job, cpath):
             cpath.append(bounded_failure('skipped', job, reason))
 
 
+def _defer_discard_wait(state, job, cpath):
+    # Accepted boundary: if a concurrent prepared discard_intent appears after pre-extract
+    # deferral, do not freeze the answer or add new job payload keys (preserving v1.1.12/v1.1.13
+    # frozen-backfill bindings). When an earlier candidate in the same job already succeeded,
+    # set the existing ``partialCompile`` flag (already excluded from release bindings) so the
+    # next pass skips whole-revision reuse (``already_compiled_revision``) and finishes remaining
+    # candidates; subsequent passes while prepared intents persist still defer before extraction.
+    if state.accepted_candidate:
+        job["partialCompile"] = True
+    cpath.append(bounded_failure('deferred', job, 'discard_intent_pending'))
+    return False, True, state.verify_targets
+
+
 def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answer, selected_route, cpath, *,
                        frozen, continuing, capacity_queue, source_truncated, record):
     """Freeze an answer before publishing candidates, then settle its refresh."""
@@ -1237,13 +1250,7 @@ def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answ
         cpath.append(bounded_failure('deferred', job, capacity.NEAR))
         return False, True, state.verify_targets
     if state.discard_wait:
-        # Accepted boundary: if a concurrent prepared discard_intent appears after pre-extract
-        # deferral, do not freeze the answer or mutate job payload keys (preserving v1.1.12/v1.1.13
-        # frozen-backfill bindings). The job and pending refresh remain unsettled; subsequent passes
-        # while prepared intents persist defer before extraction with 0 paid calls, and at most one
-        # extra extraction occurs once recovery completes.
-        cpath.append(bounded_failure('deferred', job, 'discard_intent_pending'))
-        return False, True, state.verify_targets
+        return _defer_discard_wait(state, job, cpath)
     if state.failed_compile:
         cpath.append(bounded_failure("compile_failed", job, "writer_rejected"))
         # Kept for retry with a marker: a card from this run may get verified
