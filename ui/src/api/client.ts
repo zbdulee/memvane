@@ -56,6 +56,8 @@ import type {
   WikiListFilter,
   WikiListResponse,
   WikiSourceResponse,
+  WikiTrashApplyResponse,
+  WikiTrashPreview,
 } from './types';
 
 export const UI_HEADER = 'X-MemVane-UI';
@@ -447,6 +449,18 @@ export function previewCleanup(scope: CleanupScope): Promise<CleanupPreviewRespo
 
 export function applyCleanup(scope: CleanupScope, previewSha256: string): Promise<CleanupApplyResponse> {
   return postJson<CleanupApplyResponse>('/api/actions/cleanup/apply', {scope, previewSha256});
+}
+
+export function previewWikiTrash(): Promise<WikiTrashPreview> {
+  return postJson<WikiTrashPreview>('/api/actions/wiki-trash/preview', {});
+}
+
+export function refreshWikiTrashInventory(): Promise<{status: 'refreshing' | 'already_running'}> {
+  return postJson('/api/actions/wiki-trash/refresh-inventory', {});
+}
+
+export function applyWikiTrash(previewSha256: string): Promise<WikiTrashApplyResponse> {
+  return postJson<WikiTrashApplyResponse>('/api/actions/wiki-trash/apply', {previewSha256});
 }
 
 export function previewLearningTeacher(installId: InstallId, enabled: boolean): Promise<TeacherActionPreview> {

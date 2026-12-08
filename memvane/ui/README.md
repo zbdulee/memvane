@@ -88,6 +88,7 @@ SSH·headless 환경에서는 브라우저 재기동 요청에 `ui_upgrade_manua
 | `POST /api/targets/<targetId>/actions/wiki-recompile-bulk/preview`, `POST .../apply` | 세션 | main 체크아웃 내 적격 `generated` 카드 일괄 재추출(`action-wiki-recompile-bulk` 위임, 신규 등록 시 `laya-compile` wake 1회) |
 | `POST /api/targets/<targetId>/actions/restore/preview`, `POST .../apply` | 세션 | main 체크아웃 온보딩 해제(`restore-index-origin`) |
 | `POST /api/actions/cleanup/preview`, `POST .../apply` | 세션 | 해제된 설치 상태(`state-cleanup`) 또는 임베딩 런타임 세대(`gc-index-runtime`) 정리 |
+| `POST /api/actions/wiki-trash/preview`, `POST .../refresh-inventory`, `POST .../apply` | 세션 | 위키 휴지통 비우기(Overview 전체 프로젝트). 아래 「위키 휴지통 비우기」를 따른다 |
 | `POST /api/installs/<id>/actions/learning/teacher/preview`, `POST .../apply` | 세션 | 프로젝트 기본 네임스페이스 Teacher ON/OFF 전환 |
 | `POST /api/installs/<id>/actions/learning/rollback/preview`, `POST .../apply` | 세션 | 직전 Selector 모델 롤백(`restore-previous-model`) |
 | `POST /api/onboarding/preview`, `POST /api/onboarding/apply` | 세션 | 새 프로젝트 온보딩(`plan`/`review`/`prepare`/`status`/`finalize`/`activate`) |
@@ -96,6 +97,16 @@ SSH·headless 환경에서는 브라우저 재기동 요청에 `ui_upgrade_manua
 `ui/dist/`가 없으면 `/`는 안내 HTML을 주고 API는 그대로 동작한다.
 
 학습 집계는 설치 이벤트의 현재 파일과 `.1`·`.2` 세대를 최신순으로 최대 8 MiB 읽는다. 순환 또는 읽기 예산 때문에 집계 기간 시작점까지 닿지 않거나 로그의 누락이 확인되면 `learningEventCoverage.teacher24hPartial`·`capture7dPartial`에 표시한다. 보관된 정답은 호출을 일으킨 `parked` 행의 시각에 한 번 집계한다. 보관 답을 재사용하는 `parked_answer`와 전송 없이 소진된 `gold_attempts_exhausted`는 호출 수에 넣지 않는다.
+
+## 위키 휴지통 비우기
+
+Overview의 전체 프로젝트 보기(프로젝트 미선택)에서 쓰기 가능 모드일 때만 **휴지통 비우기** 버튼이 보인다. 대상은 등록된 활성 main 체크아웃마다 플러그인이 소유한 `status: discarded` 카드(`card_image` 일치, `prepared` discard intent 없음)와 `.memvane/compile/retired-wiki/` 최상위의 일반 `.md`·`.json` 보관본이다. 은퇴 영수증 원장(`retirement.receipts.v1`)은 그대로 둔다. 구현은 `memvane/wiki/lifecycle/wiki_trash*.py`이고 UI는 `action-wiki-trash-*` 하위 명령으로 위임한다.
+
+- `preview`(30초): 호스트 CLI를 실행하지 않는다. 휴지통이 있는 프로젝트마다 `host-inventory` 캐시가 현재 `records_stamp`와 정확히 맞아야(`check_host_bundles(mode='cached_exact')`) 모든 호스트 번들의 `WIKI_DISCARD_TRASH_SUPPORT`를 확인한다. 캐시가 없거나 맞지 않으면 `refresh_required`, 이전 번들이 설치돼 있으면 `blocked`/`wiki_older_host_installed`, `CLAUDE_CONFIG_DIR`·`CODEX_HOME` 재배치 등으로 판정할 수 없으면 `blocked`/`wiki_host_inventory_unavailable`이고 그 프로젝트는 승인 계획에 들어가지 않는다. 진행 중인 v1 은퇴 intent가 있거나 원장을 읽을 수 없으면 `skipped`(`pending_retire_intents`·`ledger_untrusted`)다. 파일은 no-follow FD로 읽어 `(ino, size, mtimeNs, sha256)`로 봉인하고, 다음 파일을 읽기 전에 남은 파일 수(256)·바이트(64 MiB)·시간 예산을 예약한다. 한 번에 담지 못한 항목은 `remaining`으로 보고하고 다음 미리보기가 봉인한다. 봉인 계획은 서버 메모리에 최대 4개 보관하고 응답에는 `previewSha256`만 준다.
+- `refresh-inventory`: 공식 `plugin list --json`(호스트당 120초)을 HTTP 요청 밖 백그라운드 subprocess 하나에서 실행하고 `202`(`refreshing`·`already_running`)를 바로 준다. 시간 초과·실패는 `(targetId, host, records stamp)`별로 600초 동안 기억해 미리보기가 `refresh_failed`(`host_inventory_unavailable`, `refreshFailure`, `retryable`)로 보여 주고, 그동안에도 다시 확인을 요청할 수 있다. 기록이 만료되거나 stamp가 바뀌면 `refresh_required`로 돌아가고, 성공하면 기록을 지운다. 이 상태들은 삭제를 승인하지 않는다.
+- `apply`(60초): `previewSha256`로 서버에 보관한 계획을 한 번만 쓴다. 계획이 없으면(서버 재시작 포함) `409`/`wiki_trash_preview_expired`다. 계획 digest나 호스트 경로 env(`HOME`·`HERMES_HOME`·`CLAUDE_CONFIG_DIR`·`CODEX_HOME`)가 다르면 `wiki_trash_preview_changed`로 아무것도 지우지 않는다. 프로젝트마다 `card_write_lock`→`mutation_lock`을 최대 2초 안에 non-blocking으로 잡고(못 잡으면 `deferredProjects`/`lock_busy`), 잠금 안에서 route·호스트 fingerprint·은퇴 원장을 다시 확인한다(`skippedProjects`). 파일은 다시 no-follow로 열어 봉인 값·`discarded` 상태·소유가 모두 같을 때만 지우고, 다르면 `skippedChanged`로 남긴다. 32개 배치마다 잠금 안에서 디렉터리 `fsync`, 잠금 밖에서 카드가 지워진 프로젝트의 `laya-sync` wake를 낸다. 작업 예산은 35초이며 다음 파일 전에 남은 시간·바이트를 확인해 넘으면 `status: partial`·`remainingFiles`로 돌아온다.
+
+수용 경계: 사용자가 호스트 설정·캐시 파일을 직접 바꾸거나 되돌리는 경우(R14-C2), 확인 뒤 이전 번들이 설치되는 경우(#285), 공식 다운그레이드 중 중단된 폐기를 이전 compile이 먼저 덮는 경우(R15-C1), 캐시 확인과 봉인 fingerprint를 묶는 두 읽기 사이에 설치가 바뀌었다가 원상 복구되는 경우(R15-T1). 한 번의 읽기·unlink·`fsync` 안의 native I/O 정지는 기존 crash 경계이며 끝난 배치는 유지되고 나머지는 다음 미리보기가 다시 봉인한다.
 
 ## 조회 경계
 

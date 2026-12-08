@@ -845,6 +845,47 @@ export interface CleanupApplyResponse {
   result: Record<string, unknown>;
 }
 
+export type WikiTrashRowState =
+  | 'empty' | 'ready' | 'skipped' | 'blocked' | 'deferred' | 'refresh_required' | 'refresh_failed';
+
+export interface WikiTrashProjectRow {
+  targetId: TargetId;
+  name: string;
+  state: WikiTrashRowState;
+  reason: string | null;
+  detail?: string | null;
+  cards: number;
+  archives: number;
+  bytes: number;
+  remaining: number;
+  intentPending: number;
+  skippedCards: number;
+  retryable?: boolean;
+  refreshFailure?: {host: string; reason: string};
+}
+
+export interface WikiTrashPreview {
+  status: 'preview';
+  previewSha256: string | null;
+  projects: WikiTrashProjectRow[];
+  totals: {cards: number; archives: number; bytes: number; remaining: number};
+  needsInventoryRefresh: boolean;
+  refreshRunning: boolean;
+  partial: boolean;
+}
+
+export interface WikiTrashApplyResponse {
+  status: 'done' | 'partial';
+  deletedCards: number;
+  deletedArchives: number;
+  skippedChanged: number;
+  skippedFiles: number;
+  remainingFiles: number;
+  durabilityErrors: number;
+  skippedProjects: {targetId: TargetId; reason: string}[];
+  deferredProjects: {targetId: TargetId; reason: string}[];
+}
+
 export interface TeacherActionPreview {
   status: 'preview';
   installId: InstallId;
