@@ -43,3 +43,35 @@ def dry_run(cwd, *, now=None):
     """The read-only lifecycle census (``wiki_lifecycle.dry_run``)."""
     from memvane.wiki.lifecycle.wiki_lifecycle import dry_run as implementation
     return implementation(cwd, now=now)
+
+
+def preview_wiki_trash(targets):
+    """Seal the wiki trash of proved main targets within one apply call's bounds (no CLI, no writes)."""
+    from memvane.wiki.lifecycle.wiki_trash import preview_wiki_trash as implementation
+    return implementation(targets)
+
+
+def refresh_wiki_trash_inventory(targets):
+    """Run the official host listings for projects with trash and an inventory cache miss."""
+    from memvane.wiki.lifecycle.wiki_trash import refresh_wiki_trash_inventory as implementation
+    return implementation(targets)
+
+
+def empty_wiki_trash(targets, preview_sha256, plan):
+    from memvane.wiki.lifecycle.wiki_trash_apply import empty_wiki_trash as implementation
+    return implementation(targets, preview_sha256, plan)
+
+
+def trash_preview(run):
+    from memvane.wiki.lifecycle.wiki_trash_service import preview as implementation
+    return implementation(run)
+
+
+def trash_apply(run, preview_sha256):
+    from memvane.wiki.lifecycle.wiki_trash_service import apply as implementation
+    return implementation(run, preview_sha256)
+
+
+def trash_refresh(run_action, notify):
+    from memvane.wiki.lifecycle.wiki_trash_service import refresh as implementation
+    return implementation(run_action, notify)
