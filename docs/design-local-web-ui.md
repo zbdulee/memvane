@@ -229,7 +229,7 @@ flowchart TD
   - **설치(`installId`) 단위 읽기**: `.memvane/compile/wiki-pipeline.sqlite3`·`edit-inbox.jsonl`, `wiki.backfill`, `wiki.card` 이벤트는 main checkout(`installId`)에만 존재하므로([host_response.py](../memvane/host/host_response.py) `_serve_worktree`, [.gitignore](../.gitignore#L17)), worktree 선택 시 UI 배지로 `"Compile·Backfill·위키 원장 기록은 main checkout 기준"`임을 명확히 안내하고 main에서 조회한다. `wiki/pipeline/api.py` read-only 요약 파사드로 `compile_jobs`·`verify_jobs`·`publish_txns`·`refresh_events`·`dedup_pairs` 집계를 조회하며, SQLite 원장이 아직 없는 미이관 1.x 프로젝트에서도 `v1PendingMigration`과 `v1VerifyQueueCount`를 먼저 계산해 1.x 검수 큐 이관 배너를 표시한다.
 - **목록 & 필터**: `verified` / `generated` / 검수·교체 대기(`verify_jobs` · 진행 중 `publish_txns`) / 원문 불일치(`stale`) / `skipPaths` 숨김 / `over_budget`(700토큰 목표 초과) 필터 및 전문 검색. `generated` 카드마다 최신 검수 상태 배지(`검수 대기`·`검수 보류`·`검수 실패`·`원장 불일치`·`검수 이력 없음`)를 함께 표시한다.
 - **카드 상세 + 원문 나란히 대조 + 수동 검수/재추출 제어**:
-  - Frontmatter(`status`, `createdBy`, `sourceRevisions`, `sourceSpans`, `related`, `aliases`), 안전 마크다운 렌더, auto 블록(`<!-- qmd:auto:start -->` ~ `<!-- qmd:auto:end -->`)과 수동 보존 블록 시각 구분, `related` 카드 인라인 링크.
+  - Frontmatter(`status`, `createdBy`, `sourceRevisions`, `sourceSpans`, `related`, `aliases`), 안전 마크다운 렌더, auto 블록(`<!-- qmd:auto:start -->` ~ `<!-- qmd:auto:end -->`)과 관리 블록 밖 내용 시각 구분, `related` 카드 인라인 링크.
   - `generated` 카드 상세에서는 최신 `verifyOutcome`(verdict, result, jobState, engine, ts, reasons)과 함께 main checkout 전용 **다시 검수**(fresh 카드) 및 **원문 재추출**(원문 변경 또는 `fail` 카드) 버튼을 `previewSha256` 2단계 확인 모달로 제공한다.
   - **원문 파일 나란히 보기(On-demand)**: `"원문 보기"` 버튼 클릭 시에만 서버가 안전 경계 검증(§7.3) 후 원문 내용과 `sourceSpans` 줄 범위 하이라이트를 반환한다.
 
@@ -380,7 +380,7 @@ http://127.0.0.1:<port>/#code=<one_time_code>&target=<targetId>&tab=overview
 | `GET /api/installs/<installId>/learning` | 세션 쿠키 + Origin/Header | 학습 체크포인트, 4종 승격 지표(한글 설명 메타 포함), teacher 상태, score 추이 |
 | `POST /api/installs/<installId>/learning/check` | 세션 쿠키 + Origin/Header | On-demand `--learning-check` 불변식 위반 개수 조회 |
 | `GET /api/targets/<targetId>/wiki?status=&q=&limit=200` | 세션 쿠키 + Origin/Header | 해당 `targetId`의 카드 메타(`verifyVerdict`·`verifyResult`·`verifyJobState` 포함)·예산 + main(`installId`) 기준 `wiki-pipeline.sqlite3` 원장 요약 및 1.x `v1PendingMigration`·`v1VerifyQueueCount` |
-| `GET /api/targets/<targetId>/wiki/card?rel=<path>` | 세션 쿠키 + Origin/Header | 카드 상세(frontmatter, `stale`·`staleReason`, 최신 `verifyOutcome`, auto/수동 블록 분리, `related`) |
+| `GET /api/targets/<targetId>/wiki/card?rel=<path>` | 세션 쿠키 + Origin/Header | 카드 상세(frontmatter, `stale`·`staleReason`, 최신 `verifyOutcome`, auto 블록·관리 블록 밖 내용 분리, `related`) |
 | `GET /api/targets/<targetId>/wiki/source?rel=<path>` | 세션 쿠키 + Origin/Header | 원문 파일 나란히 보기(명시적 클릭 시만 로드, §7.3 경계 적용) |
 | `POST /api/targets/<targetId>/query-playground` | 세션 쿠키 + Origin/Header | `recall.api.dry_run_recall` 격리 실행(4단계 결과, `semanticStatus`: `complete`/`partial`/`lexical_only`/`provider_absent`, `vectorCoveredMembers`/`vectorEligibleMembers` + fallback 사유) |
 | `GET /api/runtime` | 세션 쿠키 + Origin/Header | 공유 worker vs 설치별 증명 상태(1시간 재증명 남은 시간), `runtime-wakes.sqlite3` read-only 스냅샷(작업명/상태/다음 실행 설명), 디스크 사용량 |
