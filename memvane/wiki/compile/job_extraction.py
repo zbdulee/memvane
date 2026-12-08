@@ -240,11 +240,16 @@ def split_over_budget(root: Path, splittable, compile_round, extracted_qmd, *,
             written, parts, split_reason = _write_split(
                 compile_round, splittable, extracted_qmd, extracted, max_cards)
     if split_reason is not None:
-        written_original, _, _ = compile_round([card['_candidate'] for card in splittable],
-                                               extracted_qmd, final_reason=split_reason)
+        written_original, _, original_outcomes = compile_round(
+            [card['_candidate'] for card in splittable],
+            extracted_qmd, final_reason=split_reason)
         written += written_original
-        record('skipped', split_reason, splitParts=parts,
-               writtenOriginals=[str(card.get('title') or '')[:120] for card in splittable][:20])
+        written_titles = [
+            str(card.get('title') or '')[:120]
+            for card, outcome in zip(splittable, original_outcomes)
+            if outcome == 'written'
+        ][:20]
+        record('skipped', split_reason, splitParts=parts, writtenOriginals=written_titles)
     emit_card_budget(root, 'split' if split_reason is None else 'split_unavailable',
                      bound=selected_route, path=target.relative_path, reason=split_reason,
                      requested=len(splittable), parts=parts, written=written)

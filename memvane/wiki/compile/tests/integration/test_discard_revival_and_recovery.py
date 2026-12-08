@@ -1086,6 +1086,12 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
             self.assertNotIn('_deferredDiscardTargets', payload)
             self.assertEqual(store.suppression_rows(CAPACITY_ANSWER_KIND), {})
             self.assertTrue(store.has_prepared_discard_intent(CARD_REL))
+            split_skips = [
+                a['payload'] for a in store.query_audit('candidate')
+                if a['payload'].get('action') == 'skipped' and a['payload'].get('reason') == 'split_not_writable'
+            ]
+            self.assertEqual(len(split_skips), 1)
+            self.assertEqual(split_skips[0].get('writtenOriginals'), [])
 
         # Pass 1.5: while recovery still fails transiently, pre-extract deferral runs 0 extractions!
         fake_wait = FakeEngines({'extract': extract_split_answer, 'verify': pass_verdict_by_card}).install(self)
@@ -1184,10 +1190,17 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
             self.assertNotIn('_deferredDiscardTargets', payload)
             self.assertEqual(store.suppression_rows(CAPACITY_ANSWER_KIND), {})
             self.assertTrue(store.has_prepared_discard_intent(CARD_REL))
+            cand_audits = [a['payload'] for a in store.query_audit('candidate')]
             self.assertTrue(any(
-                a['payload'].get('action') == 'deferred' and a['payload'].get('reason') == 'discard_intent_pending'
-                for a in store.query_audit('candidate')
+                a.get('action') == 'deferred' and a.get('reason') == 'discard_intent_pending'
+                for a in cand_audits
             ))
+            split_skips = [
+                a for a in cand_audits
+                if a.get('action') == 'skipped' and a.get('reason') == 'split_not_writable'
+            ]
+            self.assertEqual(len(split_skips), 1)
+            self.assertEqual(split_skips[0].get('writtenOriginals'), [])
 
         # Pass 1.5: while recovery still fails transiently, pre-extract deferral runs 0 extractions.
         fake_wait = FakeEngines({'extract': extract_split_answer, 'verify': pass_verdict_by_card}).install(self)
@@ -1223,6 +1236,42 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
             self.assertEqual(store.pending_discard_intent_count(), 0)
             self.assertEqual(store.queued_jobs('source'), [])
             self.assertEqual(store.open_verify_jobs(), [])
+
+    def test_split_normal_fallback_records_written_originals_titles(self):
+        (cfg, _store_cls, bound, source_q, _card_c, card_orig,
+         extract_split_answer, measure_for_split, _pass_verdict_by_card) = self._setup_split_source_b()
+
+        def extract_empty_split(payload, argv):
+            if 'split' in payload:
+                return {'candidates': []}
+            return extract_split_answer(payload, argv)
+
+        def inprocess_writer(root, candidate, *, final_reason=None, check=False):
+            return self._run_inprocess_compile(cfg, root, candidate, final_reason=final_reason, check=check)[2]
+
+        pass_orig_verdict = {
+            'verdict': 'pass',
+            'claims': [{'claim': 'An oversized original covering Gamma and Alpha.', 'supported': True,
+                        'quote': 'New claim C from beta.', 'sourcePath': 'docs/beta.md'}],
+            'reasons': [],
+        }
+        FakeEngines({'extract': extract_empty_split, 'verify': pass_orig_verdict}).install(self)
+        args = argparse.Namespace(cwd=str(self.root), json=False, flush_all=True)
+
+        with mock.patch.object(learning, 'measure_card', side_effect=measure_for_split), \
+                mock.patch.object(wiki_compile_worker, 'compile_candidate', side_effect=inprocess_writer), \
+                mock.patch.object(workspace, 'request_sync', return_value=True):
+            rc = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
+        self.assertEqual(rc, 0)
+        self.assertTrue(card_orig.is_file())
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.queued_jobs('source'), [])
+            split_skips = [
+                a['payload'] for a in store.query_audit('candidate')
+                if a['payload'].get('action') == 'skipped' and a['payload'].get('reason') == 'split_empty'
+            ]
+            self.assertEqual(len(split_skips), 1)
+            self.assertEqual(split_skips[0].get('writtenOriginals'), ['Combined Beta'])
 
     def test_p2_4_ambiguous_absent_temp_settlement_then_revival_verify_and_source_retire(self):
         # 1. Real writer creates Card A (S, generated, card_image == S).
