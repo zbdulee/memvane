@@ -182,7 +182,29 @@ def _restore_previous_model(argv):
     return 1 if result.get('status') in ('rejected', 'rollback_blocked', 'rollback_interrupted') else 0
 
 
-_DIRECT = {'state-cleanup': _state_cleanup, 'restore-previous-model': _restore_previous_model}
+def _strip_learning_settings(argv):
+    """``strip-learning-settings --project P [--settings-sha256 SHA]``: take machine-local learning values out of the settings file.
+
+    Explicit request only. Without ``--settings-sha256`` it lists what would be
+    removed and writes nothing; with the reviewed file hash it writes once. The
+    write conditions and the result are ``default_enrollment.strip_settings``'s,
+    the same as ``learning-shared strip-learning-settings``.
+    """
+    parser = argparse.ArgumentParser(prog='setup.py strip-learning-settings')
+    parser.add_argument('--project', required=True)
+    parser.add_argument('--settings-sha256')
+    args = parser.parse_args(argv)
+    try:
+        result = _learning_command(['strip-learning-settings', '--project', args.project,
+                                    *(['--settings-sha256', args.settings_sha256] if args.settings_sha256 is not None else [])])
+    except Exception as exc:
+        result = _failure(exc)
+    print(json.dumps(result, sort_keys=True, ensure_ascii=False))
+    return 1 if result.get('status') in ('rejected', 'stripped_unverified') else 0
+
+
+_DIRECT = {'state-cleanup': _state_cleanup, 'restore-previous-model': _restore_previous_model,
+           'strip-learning-settings': _strip_learning_settings}
 
 
 def main(argv=None):

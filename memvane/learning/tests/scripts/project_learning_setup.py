@@ -42,7 +42,8 @@ with tempfile.TemporaryDirectory(prefix='qmd-learning-setup-',dir='/tmp') as tem
  save(project/'.memvane/settings.json',settings)
  (project/'.memvane').chmod(0o755)
  from memvane.learning.context_learning.runtime_setup import learning_state_base
- root=learning_state_base(home)/'live-selection'/_project_key(project);root.mkdir(mode=0o700,parents=True)
+ selection=learning_state_base(home)/'live-selection';selection.mkdir(mode=0o700,parents=True)
+ root=selection/_project_key(project);root.mkdir(mode=0o700)
  model=base/'model';model.mkdir(mode=0o700)
  for name in MODEL_FILES:
   p=model/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(name)
@@ -137,13 +138,15 @@ with tempfile.TemporaryDirectory(prefix='qmd-learning-setup-',dir='/tmp') as tem
   plan=setup.prepare(project,root,expires_at_unix_ms=expiry,not_before_unix_ms=cutoff)
   result=setup.activate(plan,accepted_sha256=setup.proposal_sha256(plan))
   assert result['status']=='activated'
+  # Activation sets the signed values on the file's own learning switches and adds no
+  # machine value; the effective config reads the rest from the signed local profile.
   cfg=json.loads((project/'.memvane/settings.json').read_text())
-  assert cfg['contextLearning']['capture'] and cfg['contextLearning']['autoCycle']
-  assert cfg['sharedLearning']['enabled'] and cfg['sharedLearning']['autoApply']
-  # The activated settings are still project settings: the effective config carries them.
+  assert cfg=={**settings,'contextLearning':{'capture':True,'autoCycle':True}},cfg
   from memvane.settings import api as settings_api
   effective=settings_api.find_project_config(str(project))['config']
   assert 'settingsNotes' not in effective and len(effective['collections'])==2,effective
+  assert effective['contextLearning']['capture'] and effective['contextLearning']['autoCycle']
+  assert effective['sharedLearning']['enabled'] and effective['sharedLearning']['autoApply']
   assert effective['sharedLearning']['enabled'] and effective['sharedLearning']['root']==str(root)
   assert json.loads((root/setup.NAME).read_text())['phase']=='activated'
   policy=json.loads((root/'shared-policy.json').read_text())

@@ -94,15 +94,19 @@ class LearningPath(Lp1Fixture):
     def old_workers_meet_the_open_job(self, applied_job):
         """The three previous releases' workers on this bundle's open job states.
 
-        This bundle's install lives in the ``stateFormat`` 2 state base
-        (``memvane_paths.STATE_FORMAT``). A 1.x worker proves its selected route before
-        it reads any job, finds no install it can read and refuses with
+        Two settings files. This bundle keeps the machine's learning settings out
+        of the committed ``.memvane/settings.json``: a 1.x worker reads only that
+        file, finds learning off and stops with ``disabled`` before it reads any
+        job. On the file a released writer wrote (root and profile in it) the 1.x
+        worker reads learning on; this bundle's install lives in the
+        ``stateFormat`` 2 state base (``memvane_paths.STATE_FORMAT``), so its
+        selected-route proof finds no install it can read and refuses with
         ``unselected_host_route``. The second job is put in each state this bundle
-        leaves open; in every one the old worker changes no row of any table and
-        starts no host CLI.
+        leaves open; in every one, with either file, the old worker changes no row
+        of any table and starts no host CLI.
         """
         import time
-        from memvane.learning.tests.old_bundle_121 import old_bundle
+        from memvane.learning.tests.old_bundle_121 import old_bundle, released_settings_bytes
         second, = [job for job in self.jobs() if job != applied_job]
         self.keep()
         later = time.time() + 86400
@@ -113,22 +117,28 @@ class LearningPath(Lp1Fixture):
                   'blocked for good at the attempt limit': ('blocked', 'trainer_attempts_exhausted', 30, 3, 0, 'failed'),
                   'deferred after progress': ('deferred', 'trainer_progress', 1, 0, later, 'deferred')}
         launches = len(self.launches())
+        files = {'this bundle': (self.settings.read_bytes(), (0, {'status': 'disabled'})),
+                 'released': (released_settings_bytes(self.root),
+                              (1, {'status': 'failed', 'reason': 'unselected_host_route'}))}
         for name, row in states.items():
             self.restore()
             if row:
+                # ``LearningQueue.defer``/``block`` move only an open job (a failed training): this one is staged.
                 with shared._db(self.root) as db:
                     db.execute('UPDATE learning_jobs SET status=?,reason=?,attempts=?,failures=?,retry_at=? '
                                'WHERE job_id=?', (*row[:5], second))
                     db.execute('UPDATE cycles SET status=? WHERE cycle_id=?', (row[5], second))
             before = self.rows()
             before_files = self.namespace_files()
-            for tag in PREVIOUS:
-                with self.subTest(state=name, tag=tag):
-                    code, out, err = self.entry(old_bundle(tag), 'learning-shared', 'run-project', str(self.project),
-                                                patched=True, resource_ready=True)
-                    self.assertEqual((code, json.loads(out)),
-                                     (1, {'status': 'failed', 'reason': 'unselected_host_route'}), err)
-                    self.assertEqual(self.rows(), before)
-                    self.assertEqual(self.namespace_files(), before_files)
-                    self.assertEqual(len(self.launches()), launches)
+            for written, (data, expected) in files.items():
+                self.settings.write_bytes(data)
+                for tag in PREVIOUS:
+                    with self.subTest(state=name, settings=written, tag=tag):
+                        code, out, err = self.entry(old_bundle(tag), 'learning-shared', 'run-project',
+                                                    str(self.project), patched=True, resource_ready=True)
+                        self.assertEqual((code, json.loads(out)), expected, err)
+                        self.assertEqual(self.rows(), before)
+                        self.assertEqual(self.namespace_files(), before_files)
+                        self.assertEqual(len(self.launches()), launches)
+            self.settings.write_bytes(files['this bundle'][0])
         self.restore()

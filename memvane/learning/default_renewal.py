@@ -1,5 +1,6 @@
 """CAS publication/recovery of default enrollment bindings, with a consumer fence."""
 import base64
+from contextlib import contextmanager
 import fcntl
 import json
 import os
@@ -46,7 +47,13 @@ def _unpack(value):
     return result
 
 
-def _chain(project, root, install_id, intent):
+def _chain(project, root, install_id, intent, *, restoring=False):
+    """``(old, new)`` of a valid intent whose owner, scope and targets still hold.
+
+    ``restoring`` (bringing ``old`` back) does not need the settings file the
+    intent saw: the new pair is never published after the file changed, and
+    the old pair is restored under the same owner, scope and target CAS.
+    """
     if (not isinstance(intent, dict) or set(intent) != {
             'schema', 'phase', 'projectRoot', 'namespaceRoot', 'installId', 'host', 'hostVersion',
             'settingsSha256', 'setupSha256', 'old', 'new'}
@@ -55,7 +62,7 @@ def _chain(project, root, install_id, intent):
             or intent['installId'] != install_id or intent['host'] not in ('claude', 'codex')
             or version_key(intent['hostVersion']) is None):
         raise ValueError('renewal_intent_invalid')
-    if (file_sha(setup._project_settings(project)) != intent['settingsSha256']
+    if ((not restoring and file_sha(setup._project_settings(project)) != intent['settingsSha256'])
             or file_sha(root/setup.NAME) != intent['setupSha256']
             or not enrollment.authorized(project, root)):
         raise ValueError('renewal_inputs_changed')
@@ -82,15 +89,15 @@ def _drop(root):
 
 
 def _restore(project, root, install_id, intent):
-    old, new = _chain(project, root, install_id, intent)
+    old, new = _chain(project, root, install_id, intent, restoring=True)
     intent = {**intent, 'phase': 'rolling_back'}
     setup._write(root/profile.RENEWAL, intent)
     for name in reversed(planning.TARGETS):
-        _chain(project, root, install_id, intent)
+        _chain(project, root, install_id, intent, restoring=True)
         current = _recovery_read(root/name)
         if current != old[name]:
             _restore_bytes(root/name, old[name], expected_sha256=planning.sha(current))
-    _chain(project, root, install_id, intent)
+    _chain(project, root, install_id, intent, restoring=True)
     _drop(root)
 
 
@@ -118,66 +125,114 @@ def _publish(project, root, install_id, intent):
     _drop(root)
 
 
-def renew(project, state, install_id, *, lease_fd):
-    """Caller holds the existing prepare lease; no settings or setup writes."""
-    os.fstat(lease_fd)
-    project = Path(project).resolve(strict=True)
+def _resume(project, root, install_id, intent):
+    """Settle a stored intent: True when its new pair is published, else its old pair is restored."""
+    if isinstance(intent, dict) and (intent.get('phase') == 'rolling_back' or (
+            isinstance(intent.get('settingsSha256'), str)
+            and file_sha(setup._project_settings(project)) != intent['settingsSha256'])):
+        # A rollback in progress, or a settings file changed since the intent: only the old pair comes back.
+        _restore(project, root, install_id, intent)
+        return False
+    old, new = _chain(project, root, install_id, intent)
+    try:
+        target = planning.plan(project, root, _decode(old))
+    except ValueError:
+        # A revoked/expired or changed policy/runtime never
+        # completes a new approval. Restore only the CAS pair.
+        _restore(project, root, install_id, intent)
+        raise
+    if target is not None:
+        intended = _decode(new)[planning.scope.NAME]['proposal']['binding']
+        proposed = target[planning.scope.NAME]['proposal']['binding']
+        installed = proposed['installations'][0]
+        if (installed['version'] == intent['hostVersion']
+                and (installed != intended['installations'][0]
+                     or proposed['hostRegistry'] != intended['hostRegistry'])):
+            raise ValueError('renewal_same_version_changed')
+    if target is not None and {name: planning.raw(value) for name, value in target.items()} == new:
+        _publish(project, root, install_id, intent)
+        return True
+    _restore(project, root, install_id, intent)
+    return False
+
+
+def _renewal_namespace(project, state, install_id):
+    """``(root, carried)`` of the namespace a renewal works on, or the settled status that ends it."""
     root = enrollment.default_namespace(project, install_id)
-    carried = not profile.present(root)
-    if carried:
-        root = enrollment.predecessor_namespace(project, install_id)
-        if root is None:
-            return {'status': 'not_default'}
-    root = setup._path(root, private=True, directory=True)
+    if profile.present(root):
+        return root, False
+    root = enrollment.predecessor_namespace(project, install_id, state)
+    if root is None:
+        return {'status': 'not_default'}, None
+    blocked = None if os.path.lexists(Path(state) / enrollment.NAME) else enrollment.carry_blocked(project, root, state)
+    if blocked is not None:
+        # The same on every pass until something else changes: a settled outcome, not a retry.
+        return {'status': blocked}, None
+    return root, True
+
+
+# Refusals only the owner's setup or the next plugin version changes: recorded once, never retried.
+REAPPROVAL = frozenset(('renewal_binding_changed', 'renewal_authority_changed', 'renewal_authority_expansion',
+                        'renewal_policy_changed', 'setup_learning_disabled'))
+
+
+@contextmanager
+def _profile_locked(project, root):
+    """The namespace setup lock, the project settings lock and the namespace profile lock, in that order."""
     with setup._locked(root), settings_lock(project):
         fd = coordination_lock(root/'learning-profile.lock')
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
-            if carried:
-                enrollment.carry_forward(project, root, state, install_id)
-            if os.path.lexists(root/profile.TEACHER_ENABLE):
-                # The default-teacher enable transaction owns the targets until it settles.
-                return {'status': 'teacher_enable_pending'}
-            path = root/profile.RENEWAL
-            if os.path.lexists(path):
-                intent = read_private_json(setup._path(path, private=True))
-                old, new = _chain(project, root, install_id, intent)
-                if intent['phase'] == 'rolling_back':
-                    _restore(project, root, install_id, intent)
-                else:
-                    try:
-                        target = planning.plan(project, root, _decode(old))
-                    except ValueError:
-                        # A revoked/expired or changed policy/runtime never
-                        # completes a new approval. Restore only the CAS pair.
-                        _restore(project, root, install_id, intent)
-                        raise
-                    if target is not None:
-                        intended = _decode(new)[planning.scope.NAME]['proposal']['binding']
-                        proposed = target[planning.scope.NAME]['proposal']['binding']
-                        installed = proposed['installations'][0]
-                        if (installed['version'] == intent['hostVersion']
-                                and (installed != intended['installations'][0]
-                                     or proposed['hostRegistry'] != intended['hostRegistry'])):
-                            raise ValueError('renewal_same_version_changed')
-                    if target is not None and {name: planning.raw(value) for name, value in target.items()} == new:
-                        _publish(project, root, install_id, intent)
-                        return {'status': 'renewed'}
-                    _restore(project, root, install_id, intent)
-            old = _read_targets(root)
-            target = planning.plan(project, root, _decode(old))
-            if target is None:
-                return {'status': 'current'}
-            new = {name: planning.raw(value) for name, value in target.items()}
-            from memvane.learning.context_learning.host_self import selection
-            rows, _ = selection(project)
-            installed = target[planning.scope.NAME]['proposal']['binding']['installations'][0]
-            intent = {'schema': SCHEMA, 'phase': 'intent', 'projectRoot': str(project),
-                      'namespaceRoot': str(root), 'installId': install_id, 'host': rows[0]['host'],
-                      'hostVersion': installed['version'], 'settingsSha256': file_sha(setup._project_settings(project)),
-                      'setupSha256': file_sha(root/setup.NAME), 'old': _pack(old), 'new': _pack(new)}
-            setup._write(path, intent)
-            _publish(project, root, install_id, intent)
-            return {'status': 'renewed'}
+            yield
         finally:
             os.close(fd)
+
+
+def restore_stopped(project, state, install_id, *, lease_fd):
+    """Learning is off in the settings: a stopped renewal of the selected namespace only gets its old pair back."""
+    os.fstat(lease_fd)
+    project = Path(project).resolve(strict=True)
+    root = enrollment.selected_namespace(project, state, install_id)
+    if not os.path.lexists(root/profile.RENEWAL):
+        return {'status': 'current'}
+    root = setup._path(root, private=True, directory=True)
+    with _profile_locked(project, root):
+        path = root/profile.RENEWAL
+        if os.path.lexists(path):
+            _restore(project, root, install_id, read_private_json(setup._path(path, private=True)))
+        return {'status': 'restored'}
+
+
+def renew(project, state, install_id, *, lease_fd):
+    """Caller holds the existing prepare lease; no settings or setup writes."""
+    os.fstat(lease_fd)
+    project = Path(project).resolve(strict=True)
+    root, carried = _renewal_namespace(project, state, install_id)
+    if carried is None:
+        return root
+    root = setup._path(root, private=True, directory=True)
+    with _profile_locked(project, root):
+        if carried:
+            enrollment.carry_forward(project, root, state, install_id)
+        if os.path.lexists(root/profile.TEACHER_ENABLE):
+            # The default-teacher enable transaction owns the targets until it settles.
+            return {'status': 'teacher_enable_pending'}
+        path = root/profile.RENEWAL
+        if os.path.lexists(path) and _resume(project, root, install_id,
+                                             read_private_json(setup._path(path, private=True))):
+            return {'status': 'renewed'}
+        old = _read_targets(root)
+        target = planning.plan(project, root, _decode(old))
+        if target is None:
+            return {'status': 'current'}
+        new = {name: planning.raw(value) for name, value in target.items()}
+        from memvane.learning.context_learning.host_self import selection
+        rows, _ = selection(project)
+        installed = target[planning.scope.NAME]['proposal']['binding']['installations'][0]
+        intent = {'schema': SCHEMA, 'phase': 'intent', 'projectRoot': str(project),
+                  'namespaceRoot': str(root), 'installId': install_id, 'host': rows[0]['host'],
+                  'hostVersion': installed['version'], 'settingsSha256': file_sha(setup._project_settings(project)),
+                  'setupSha256': file_sha(root/setup.NAME), 'old': _pack(old), 'new': _pack(new)}
+        setup._write(path, intent)
+        _publish(project, root, install_id, intent)
+        return {'status': 'renewed'}

@@ -368,8 +368,8 @@ def recorded(host, kind, account, project, executable, run, *, short_seconds):
     _SETTLED.pop(key, None)
     return value
 
-def _project_listing(argv, account, project):
-    """One official read-only ``plugin list --json`` as seen from ``project``.
+def _listing_command(argv, account, project):
+    """``(executable, run)`` of one official read-only ``plugin list --json`` as seen from ``project``.
 
     The CLI must read the same account records that are verified afterwards,
     so a redirected config home fails closed instead of being dropped.
@@ -391,8 +391,17 @@ def _project_listing(argv, account, project):
         if listed.returncode != 0 or len(listed.stdout) > 1024 * 1024:
             raise ValueError('history_project_inventory_unavailable')
         return json.loads(listed.stdout)
-    return recorded(Path(argv[0]).name, 'project', account, project, command[0], run,
+    return command[0], run
+
+def _project_listing(argv, account, project):
+    """One official read-only ``plugin list --json`` as seen from ``project``, from its record when current."""
+    executable, run = _listing_command(argv, account, project)
+    return recorded(Path(argv[0]).name, 'project', account, project, executable, run,
                     short_seconds=PROJECT_LISTING_SECONDS)
+
+def _fresh_project_listing(argv, account, project):
+    """The same listing run now: no recorded listing is read or written."""
+    return _listing_command(argv, account, project)[1](INVENTORY_SECONDS)
 
 def _same_directory(raw, project, *, strict=True):
     """Directory identity, not spelling: APFS folds case and Unicode form, so
@@ -408,62 +417,59 @@ def _same_directory(raw, project, *, strict=True):
 
 def _project_claude_selection(account, project):
     value = _project_listing(('claude', 'plugin', 'list', '--json'), account, project)
-    if isinstance(value, dict):
-        value = value.get('plugins', value.get('installed'))
-    if not isinstance(value, list):
+    return _claude_selected(value, account, project, single=True)[0]
+
+def _claude_row_place(row, project):
+    """``'enabled'``, ``'foreign'`` (bound to another project) or None for one Claude listing row."""
+    ident = row.get('id', row.get('pluginId')) if isinstance(row, dict) else None
+    if not isinstance(ident, str):
         raise ValueError('history_project_claude_invalid')
-    enabled = []
-    foreign = []
-    for row in value:
-        ident = row.get('id', row.get('pluginId')) if isinstance(row, dict) else None
-        if not isinstance(ident, str):
-            raise ValueError('history_project_claude_invalid')
-        if not ident.startswith('memvane@'):
-            continue
-        if type(row.get('enabled')) is not bool:
-            raise ValueError('history_project_claude_invalid')
-        if not row['enabled']:
-            continue
-        # The listing is account-wide: a project/local install belongs only to
-        # its own projectPath, which the host never loads for this project.
-        # A row without a project binding stays a candidate that the account
-        # record below must match exactly, as before.
-        scope, recorded = row.get('scope'), row.get('projectPath')
-        if recorded is None and scope in (None, 'user'):
-            enabled.append(row)
-        elif scope in ('project', 'local') and isinstance(recorded, str) and recorded:
-            (enabled if _same_directory(recorded, project) else foreign).append(row)
-        else:
-            raise ValueError('history_project_claude_invalid')
-    # Never choose among enabled roots: the host would run each of them.
-    if len(enabled) != 1:
-        raise ValueError('history_project_claude_ambiguous')
-    row = enabled[0]
-    ident, version, install = row.get('id', row.get('pluginId')), row.get('version'), row.get('installPath')
-    marketplace = ident.split('@', 1)[1]
-    if (not _SAFE_SEGMENT.fullmatch(marketplace) or not isinstance(version, str)
-            or not isinstance(install, str)):
+    if not ident.startswith('memvane@'):
+        return None
+    if type(row.get('enabled')) is not bool:
         raise ValueError('history_project_claude_invalid')
-    plugins = account / '.claude/plugins'
-    inventory = _claude_inventory(plugins)['plugins']
-    for other in foreign:
-        # A row is skipped only when an account record really binds that same
-        # install to its other project; an unrecorded claim fails closed.
-        items = inventory.get(other.get('id', other.get('pluginId')))
-        if not isinstance(items, list) or not any(
-                isinstance(item, dict) and item.get('scope') == other.get('scope')
-                and item.get('installPath') == other.get('installPath')
-                and isinstance(item.get('projectPath'), str)
-                and _same_directory(item['projectPath'], other['projectPath'], strict=False)
-                for item in items):
-            raise ValueError('history_project_claude_record_changed')
-    records = inventory.get(ident)
+    if not row['enabled']:
+        return None
+    # The listing is account-wide: a project/local install belongs only to
+    # its own projectPath, which the host never loads for this project.
+    # A row without a project binding stays a candidate that the account
+    # record below must match exactly, as before.
+    scope, recorded = row.get('scope'), row.get('projectPath')
+    if recorded is None and scope in (None, 'user'):
+        return 'enabled'
+    if scope in ('project', 'local') and isinstance(recorded, str) and recorded:
+        return 'enabled' if _same_directory(recorded, project) else 'foreign'
+    raise ValueError('history_project_claude_invalid')
+
+
+def _claude_check_row(row):
+    marketplace = row.get('id', row.get('pluginId')).split('@', 1)[1]
+    if (not _SAFE_SEGMENT.fullmatch(marketplace) or not isinstance(row.get('version'), str)
+            or not isinstance(row.get('installPath'), str)):
+        raise ValueError('history_project_claude_invalid')
+
+
+def _claude_foreign_recorded(inventory, other):
+    """Refuses unless an account record really binds ``other`` to its other project (an unrecorded claim fails closed)."""
+    items = inventory.get(other.get('id', other.get('pluginId')))
+    if not isinstance(items, list) or not any(
+            isinstance(item, dict) and item.get('scope') == other.get('scope')
+            and item.get('installPath') == other.get('installPath')
+            and isinstance(item.get('projectPath'), str)
+            and _same_directory(item['projectPath'], other['projectPath'], strict=False)
+            for item in items):
+        raise ValueError('history_project_claude_record_changed')
+
+
+def _claude_record(inventory, row, project):
+    """The one account record of the enabled ``row``."""
+    records = inventory.get(row.get('id', row.get('pluginId')))
     if not isinstance(records, list):
         raise ValueError('history_project_claude_record_missing')
     matches = []
     for item in records:
-        if (not isinstance(item, dict) or item.get('version') != version
-                or item.get('installPath') != install
+        if (not isinstance(item, dict) or item.get('version') != row.get('version')
+                or item.get('installPath') != row.get('installPath')
                 or any(key in row and item.get(key) != row[key]
                        for key in ('scope', 'projectPath'))):
             continue
@@ -475,42 +481,282 @@ def _project_claude_selection(account, project):
         matches.append(item)
     if len(matches) != 1:
         raise ValueError('history_project_claude_record_missing')
-    # Only the effective record is resolved; other marketplaces stay unread.
+    return matches[0]
+
+
+def _claude_selected(value, account, project, *, single):
+    """``(root, marketplace, record, known marketplace)`` of each enabled MemVane install Claude loads in ``project``.
+
+    A project or local install of another project is left out only when an
+    account record binds it there. ``single`` requires exactly one.
+    """
+    if isinstance(value, dict):
+        value = value.get('plugins', value.get('installed'))
+    if not isinstance(value, list):
+        raise ValueError('history_project_claude_invalid')
+    places = [(_claude_row_place(row, project), row) for row in value]
+    enabled = [row for place, row in places if place == 'enabled']
+    foreign = [row for place, row in places if place == 'foreign']
+    # Never choose among enabled roots: the host would run each of them.
+    if single and len(enabled) != 1:
+        raise ValueError('history_project_claude_ambiguous')
+    for row in enabled:
+        _claude_check_row(row)
+    if not enabled and not foreign:
+        return []
+    plugins = account / '.claude/plugins'
+    inventory = _claude_inventory(plugins)['plugins']
+    for other in foreign:
+        _claude_foreign_recorded(inventory, other)
     known = _known_loader(plugins)
-    root = _claude_load_root(plugins, marketplace, matches[0], known)
-    return root, marketplace, matches[0], known()[marketplace]
+    selected = []
+    for row in enabled:
+        marketplace = row.get('id', row.get('pluginId')).split('@', 1)[1]
+        record = _claude_record(inventory, row, project)
+        # Only the effective record is resolved; other marketplaces stay unread.
+        root = _claude_load_root(plugins, marketplace, record, known)
+        selected.append((root, marketplace, record, known()[marketplace]))
+    return selected
 
 def _project_claude_root(account, project):
     return _project_claude_selection(account, project)[0]
 
 def _project_codex_selection(account, project):
     value = _project_listing(('codex', 'plugin', 'list', '--json'), account, project)
-    rows = value.get('installed') if isinstance(value, dict) else None
-    if not isinstance(rows, list):
+    return _codex_selected(value, account, project, single=True)[0]
+
+def _codex_enabled(row, single):
+    """Whether the Codex listing ``row`` is an enabled MemVane install; refuses a row it cannot read."""
+    if not isinstance(row, dict):
         raise ValueError('history_project_codex_invalid')
-    enabled = []
-    for row in rows:
-        if not isinstance(row, dict):
-            raise ValueError('history_project_codex_invalid')
-        if row.get('name') != 'memvane' or row.get('installed') is not True:
-            continue
-        if type(row.get('enabled')) is not bool:
-            raise ValueError('history_project_codex_invalid')
-        if row['enabled']:
-            enabled.append(row)
-    if len(enabled) != 1:
-        raise ValueError('history_project_codex_ambiguous')
-    marketplace, version = enabled[0].get('marketplaceName'), enabled[0].get('version')
+    if row.get('name') != 'memvane':
+        return False
+    if not single and type(row.get('installed')) is not bool:
+        # The strip's whole-inventory read cannot tell such a row from an install.
+        raise ValueError('history_project_codex_invalid')
+    if row.get('installed') is not True:
+        return False
+    if type(row.get('enabled')) is not bool:
+        raise ValueError('history_project_codex_invalid')
+    return row['enabled']
+
+
+def _codex_cache_root(row, account):
+    """The cache copy an enabled Codex ``row`` names."""
+    marketplace, version = row.get('marketplaceName'), row.get('version')
     if not all(isinstance(part, str) and _SAFE_SEGMENT.fullmatch(part)
                for part in (marketplace, version)):
         raise ValueError('history_project_codex_invalid')
     root = account / '.codex/plugins/cache' / marketplace / 'memvane' / version
     if not root.is_dir():
         raise ValueError('history_project_codex_record_missing')
-    return root, marketplace, enabled[0], enabled[0].get('marketplaceSource')
+    return root
+
+
+def _codex_selected(value, account, project, *, single):
+    """``(root, marketplace, row, marketplace source)`` of each enabled MemVane install Codex lists."""
+    rows = value.get('installed') if isinstance(value, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError('history_project_codex_invalid')
+    enabled = [row for row in rows if _codex_enabled(row, single)]
+    if single and len(enabled) != 1:
+        raise ValueError('history_project_codex_ambiguous')
+    return [(_codex_cache_root(row, account), row.get('marketplaceName'), row, row.get('marketplaceSource'))
+            for row in enabled]
 
 def _project_codex_root(account, project):
     return _project_codex_selection(account, project)[0]
+
+def _host_records(host, account, project):
+    """Whether the account or ``project`` holds any MemVane installation record of ``host`` (unreadable counts as yes)."""
+    base = account / ('.' + host)
+    records = ((base / 'plugins/installed_plugins.json', base / 'settings.json',
+                project / '.claude/settings.json', project / '.claude/settings.local.json')
+               if host == 'claude' else (base / 'config.toml', project / '.codex/config.toml'))
+    try:
+        cache = base / 'plugins' / 'cache'
+        if cache.is_dir() and any((market / 'memvane').exists() or (market / 'memvane').is_symlink()
+                                  for market in cache.iterdir()):
+            return True
+        return any(path.exists() and 'memvane@' in path.read_text(encoding='utf-8', errors='replace')
+                   for path in records)
+    except OSError:
+        return True
+
+
+def _directory_marketplaces(account):
+    """The base directories of Claude's ``directory``-source marketplaces (none when the record is unreadable)."""
+    try:
+        known = json.loads((account / '.claude/plugins/known_marketplaces.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return []
+    rows = known.values() if isinstance(known, dict) else ()
+    return sorted({row['source']['path'] for row in rows
+                   if isinstance(row, dict) and isinstance(row.get('source'), dict)
+                   and row['source'].get('source') == 'directory' and isinstance(row['source'].get('path'), str)})
+
+
+def _cache_markers(account):
+    """Each cached MemVane bundle's settings types (or the plugin entry itself when it is no directory)."""
+    for cache in (account / '.claude/plugins/cache', account / '.codex/plugins/cache'):
+        if not cache.is_dir():
+            continue
+        for market in sorted(cache.iterdir()):
+            plugin = market / 'memvane'
+            if plugin.is_dir() and not plugin.is_symlink():
+                yield from (version / 'memvane/settings/types.py' for version in sorted(plugin.iterdir()))
+            else:
+                yield plugin
+
+
+_EVIDENCE_LIMIT = 4 * 1024 * 1024
+
+
+def _identity(info):
+    return info.st_mode, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _read_regular(path):
+    """``(identity, bytes)`` of a regular file read through one ``O_NOFOLLOW`` fd, or None when it is absent.
+
+    ValueError unless the node is a regular file of at most ``_EVIDENCE_LIMIT``
+    bytes that reads back whole with the same identity (dev, inode, size,
+    mtime) after the read; OSError (a link, for one) propagates.
+    """
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _EVIDENCE_LIMIT:
+            raise ValueError('evidence_unreadable')
+        chunks, size = [], 0
+        while size <= _EVIDENCE_LIMIT:
+            chunk = os.read(fd, 1024 * 1024)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+        if size != info.st_size or _identity(os.fstat(fd)) != _identity(info):
+            raise ValueError('evidence_unreadable')
+    finally:
+        os.close(fd)
+    return _identity(info), b''.join(chunks)
+
+
+def _file_evidence(path):
+    """``_read_regular`` of a bundle's settings types; anything but a stable regular file is unreadable."""
+    try:
+        return _read_regular(path)
+    except (OSError, ValueError) as exc:
+        raise ValueError('bundle_settings_unreadable') from exc
+
+
+def bundle_markers(roots):
+    """``{root: evidence}`` of each bundle root's settings types, each read once (``_file_evidence``).
+
+    The strip judges a bundle's overlay marker from these bytes and puts the
+    same evidence in its baseline digest (``bundle_fingerprint(markers=)``), so
+    the digest under the lock refuses any change after this one read.
+    """
+    try:
+        return {str(root): _file_evidence(Path(root) / 'memvane/settings/types.py') for root in roots}
+    except OSError as exc:
+        raise ValueError('bundle_settings_unreadable') from exc
+
+
+def _node_evidence(path):
+    """``(identity, bytes)`` of ``path`` for the digest (``_read_regular``), or None when it is absent.
+
+    A node that is no stable regular file within the limit (a directory, link,
+    FIFO, an oversized file or one changing while read) is its ``lstat``
+    identity with no bytes; nothing is opened through a link or read unbounded.
+    A path under a file (a cache's ``.DS_Store``) is absent.
+    """
+    try:
+        return _read_regular(path)
+    except (OSError, ValueError):
+        pass
+    try:
+        return _identity(os.lstat(path)), b''
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def bundle_fingerprint(project, roots=(), markers=None):
+    """A digest of the installation records and bundle markers ``installed_bundles`` depends on, read without a CLI.
+
+    The strip lists the hosts before it takes the settings lock and compares
+    this digest under the lock: a host installed, removed or updated in
+    between changes a record, a directory marketplace's manifest, a cache
+    entry or a bundle's settings types. ``roots`` are the bundle roots the
+    listing resolved (a directory marketplace's folder lies outside the
+    caches); each one's settings types is in the digest too, from ``markers``
+    (``bundle_markers``) when given, else read now.
+    """
+    account, project = Path.home().resolve(), Path(project).resolve(strict=True)
+    digest = hashlib.sha256()
+
+    def evidence(path, found):
+        digest.update(str(path).encode() + b'\0')
+        if found is None:
+            digest.update(b'-')
+            return
+        digest.update(repr(found[0]).encode())
+        digest.update(hashlib.sha256(found[1]).digest())
+
+    def add(path):
+        evidence(path, _node_evidence(path))
+    for path in (account / '.claude/plugins/installed_plugins.json', account / '.claude/settings.json',
+                 account / '.claude/plugins/known_marketplaces.json', account / '.codex/config.toml',
+                 project / '.claude/settings.json', project / '.claude/settings.local.json',
+                 project / '.codex/config.toml'):
+        add(path)
+    for path in _cache_markers(account):
+        add(path)
+    for base in _directory_marketplaces(account):
+        add(Path(base) / '.claude-plugin/marketplace.json')
+    hermes = os.environ.get('HERMES_HOME') or str(account / '.hermes')
+    add(Path(hermes) / 'plugins/memvane')
+    add(Path(hermes) / 'plugins/memvane/memvane/settings/types.py')
+    for root in sorted({str(root) for root in roots}):
+        add(Path(root))
+        types = Path(root) / 'memvane/settings/types.py'
+        evidence(types, _node_evidence(types) if markers is None else markers[root])
+    return digest.hexdigest()
+
+def installed_bundles(project):
+    """``[(host, root)]``: every MemVane bundle a host runs in ``project``, from evidence read now.
+
+    Claude's and Codex's own listings run from ``project`` (no recorded
+    listing), Claude's foreign project scopes excluded as in the selection;
+    Hermes loads ``~/.hermes/plugins/memvane`` (``HERMES_HOME``) wherever it
+    exists. A host CLI that is not on the safe PATH counts as no install only
+    when the account holds no MemVane record of it. Raises
+    ``ValueError('host_bundles_unverified')`` when an installation is found but
+    cannot be read.
+    """
+    account, project = Path.home().resolve(), Path(project).resolve(strict=True)
+    bundles = []
+    for host, select in (('claude', _claude_selected), ('codex', _codex_selected)):
+        try:
+            value = _fresh_project_listing((host, 'plugin', 'list', '--json'), account, project)
+            rows = select(value, account, project, single=False)
+        except ValueError as exc:
+            if str(exc) == 'history_project_cli_unavailable' and not _host_records(host, account, project):
+                continue
+            raise ValueError('host_bundles_unverified') from exc
+        except (OSError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as exc:
+            raise ValueError('host_bundles_unverified') from exc
+        bundles += [(host, Path(row[0])) for row in rows]
+    hermes = os.environ.get('HERMES_HOME') or str(account / '.hermes')
+    if not os.path.isabs(hermes):
+        raise ValueError('host_bundles_unverified')
+    plugin = Path(hermes) / 'plugins' / 'memvane'
+    if os.path.lexists(plugin):
+        bundles.append(('hermes', plugin))
+    return bundles
 
 def _project_host_roots(account, project):
     """Exactly one enabled qmd root per host, as each CLI resolves it in

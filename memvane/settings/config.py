@@ -1,11 +1,21 @@
 #!/usr/bin/env python3
+import hashlib
 import json
 import math
+import os
+import re
+import stat
 import sys
 from pathlib import Path
 
 from memvane.settings import project_dir
 from memvane.settings.types import (DEFAULT_CONFIG, DEDUP_AUTO_MERGE_THRESHOLD, LEARNING_BLOCK_FIELDS,
+                                    merge_local_learning, intent_namespace, learning_namespace,
+                                    overlay_applies, profile_learning_blocks,
+                                    LOCAL_INTENT_NAME, LOCAL_INTENT_BINDING_NAME, LOCAL_PROFILE_NAME,
+                                    LOCAL_PROFILE_INSTALL_NAME, LOCAL_SETUP_JOURNAL_NAME,
+                                    LOCAL_ROUTE_SCHEMA, LOCAL_ROUTE_MAX_BYTES, route_record_fields_valid,
+                                    LOCAL_SELECTION_MARKER, LOCAL_SELECTION_SCHEMA,
                                     VERIFIED_MODE_CROSS, VERIFIED_MODE_SELF,
                                     VERIFIED_MODE_UNKNOWN, VERIFIED_MODES,
                                     COLLECTION_ROLE_RAW, COLLECTION_ROLE_WIKI,
@@ -830,6 +840,287 @@ def _project_search_dirs(cwd):
 
 
 
+# Machine-local learning settings. The committed settings file does not name the
+# learning namespace. The shared rules live in ``types`` (the learning writers
+# call them as they are) and the reader's search lives here; a writer gets the
+# reader's candidates from ``find_project_config``'s ``localLearningRoots``:
+#
+# - ``types.learning_namespace``: the explicit setup namespace
+#   (``live-selection/<sha256(project)>``) and each install's default namespace
+#   (``live-selection/<sha256([project, install id])>``) under the learning state base.
+# - ``types.learning_intent`` / ``types.intent_namespace``: the selected install's default intent
+#   (``<install root>/default-learning.json``) names a namespace whose
+#   ``default-learning-binding.json`` is exactly that intent (the install's own
+#   namespace) or exactly an earlier install's intent for its own default
+#   namespace (a carried namespace).
+# - ``route_install_id``: the install the project's active route record selects.
+# - An activated signed profile there (``learning-profile.json`` with its
+#   ``learning-profile-install.json``) supplies the learning blocks
+#   (``types.merge_local_learning``). Candidates are tried in ``local_learning_roots``
+#   order: the explicit namespace first (an explicit setup replaces the default
+#   enrollment), then the selected install's intent namespace.
+# - ``overlay_applies``: a root the file names wins when it is a safe namespace on
+#   this machine (``safe_learning_root``) other than the candidate; a file
+#   ``false`` always wins.
+_LOCAL_MAX_BYTES = 1024 * 1024
+
+
+def _unique_pairs(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError("duplicate_json_key")
+        value[key] = item
+    return value
+
+
+def _local_json(path, *, private=True, limit=_LOCAL_MAX_BYTES):
+    """An owned regular JSON object read without following a link, or None.
+
+    As ``learning.context_learning.dataset.read_private_json``: one link, no
+    duplicate keys, and the same file before and after the read.
+    """
+    return _local_record(path, private=private, limit=limit)[0]
+
+
+def _local_record(path, *, private=True, limit=_LOCAL_MAX_BYTES):
+    """``(object, bytes)`` of ``_local_json``'s one read, or ``(None, None)``."""
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except (OSError, ValueError):
+        return None, None
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+                or info.st_mode & (0o077 if private else 0o022) or info.st_size > limit):
+            return None, None
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read(limit + 1)
+        after = os.fstat(fd)
+        if ((after.st_ino, after.st_size, after.st_mtime_ns, after.st_nlink)
+                != (info.st_ino, info.st_size, info.st_mtime_ns, 1)
+                or len(data) != info.st_size or not os.path.samestat(info, os.lstat(str(path)))):
+            return None, None
+        value = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_pairs)
+    except (OSError, ValueError):
+        return None, None
+    finally:
+        os.close(fd)
+    return (value, data) if isinstance(value, dict) else (None, None)
+
+
+def _local_namespace(raw):
+    """A private, owned, link-free namespace directory, or None."""
+    if not isinstance(raw, str) or not os.path.isabs(raw):
+        return None
+    try:
+        info = os.lstat(raw)
+        if os.path.realpath(raw) != raw:
+            return None
+    except (OSError, ValueError):
+        return None
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        return None
+    return Path(raw)
+
+
+def _state_base():
+    """This account's learning state directory (``runtime_setup.learning_state_base``)."""
+    parts = ("Library", "Application Support") if sys.platform == "darwin" else (".local", "share")
+    return Path.home().joinpath(*parts, "memvane", "v1")
+
+
+def safe_learning_root(raw, project, collection_paths):
+    """``raw`` as a usable learning namespace of ``project`` on this machine, or None.
+
+    An absolute, link-free, private directory of this user that is neither the
+    project nor inside a configured collection.
+    """
+    if not isinstance(raw, str) or not Path(raw).is_absolute():
+        return None
+    root = Path(raw)
+    if not root.is_dir() or any(p.is_symlink() for p in (root, *root.parents)):
+        return None
+    root = root.resolve(strict=True)
+    project = Path(project).resolve(strict=True)
+    if root == project:
+        return None
+    # The shared store may sit in a hidden project subdirectory, provided no
+    # configured collection can index it. This also rejects a collection that
+    # indexes the whole project root.
+    for base in collection_paths.values():
+        if not isinstance(base, str):
+            return None
+        collection_root = (project / base).resolve()
+        if root == collection_root or collection_root in root.parents:
+            return None
+    info = root.stat()
+    if info.st_uid != os.getuid() or info.st_mode & 0o077:
+        return None
+    return root
+
+
+def _route_node(path, node, *, directory):
+    """``(st_dev, st_ino)`` of the owned, link-free, private node the route record names, else None.
+
+    The record's dev is not compared (it may change across boots); the caller
+    compares this process's observations before and after its read, dev included.
+    """
+    try:
+        info = os.lstat(str(path))
+    except OSError:
+        return None
+    valid = (isinstance(node, list) and len(node) == 2 and all(type(n) is int and n >= 0 for n in node)
+             and node[1] == info.st_ino and info.st_uid == os.getuid() and not info.st_mode & 0o077
+             and (stat.S_ISDIR(info.st_mode) if directory else
+                  stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+             and os.path.realpath(str(path)) == str(path))
+    return (info.st_dev, info.st_ino) if valid else None
+
+
+def _selection_agrees(project, record, data):
+    """The route selection marker and record rules of ``journal.route_selection`` for a v4 route.
+
+    No route record or selection marker above ``project`` (more than one record
+    or marker is ambiguous there), and the project's own marker exists and
+    names this install, project and route bytes (a v4 route without one is
+    ``selection_marker_missing``).
+    """
+    for directory in Path(project).parents:
+        if any(os.path.lexists(project_dir.runtime_file(directory, name))
+               for name in (LOCAL_SELECTION_MARKER, "route.json")):
+            return False
+    marker = _local_json(project_dir.runtime_file(project, LOCAL_SELECTION_MARKER), private=False)
+    return (marker is not None and set(marker) == {"schema", "projectRoot", "installId", "routeSha256"}
+            and marker["schema"] == LOCAL_SELECTION_SCHEMA and marker["projectRoot"] == str(project)
+            and marker["installId"] == record["installId"]
+            and marker["routeSha256"] == hashlib.sha256(data).hexdigest())
+
+
+def _store_scope(store):
+    """``(incarnation, scope_id)`` of the install's store, read with ``query_only``; None when it cannot be read.
+
+    A rollback journal beside the store may be hot: opening it would let SQLite
+    roll it back (a write the route classifier allows itself and this reader
+    never does), so the store names no install until a writer opens it.
+    """
+    import sqlite3
+    from contextlib import closing
+    from memvane.kernel.errors import _query_only_uri
+    if os.path.lexists(str(store) + "-journal"):
+        return None
+    try:
+        with closing(sqlite3.connect(_query_only_uri(store), uri=True, timeout=2)) as db:
+            db.execute("PRAGMA query_only=ON")
+            row = db.execute("SELECT incarnation,scope_id FROM store_meta WHERE singleton=1").fetchone()
+    except sqlite3.Error:
+        return None
+    return tuple(row) if row is not None else None
+
+
+def route_install_id(project):
+    """The install id the project's active state-format route record names, or None.
+
+    The record passes the route classifier's field check
+    (``types.route_record_fields_valid``) and names this project, the current
+    state format, the install's own state root and store, and their nodes
+    (the same dev and inode before and after the store read); the selection marker and single-record
+    rules hold and the store's incarnation and scope are the record's. These are
+    the route selection's checks of the record, marker and store header; the
+    collection identity and vector profile are not compared here, so the
+    install named is an overlay candidate, not a route proof for other work.
+    """
+    from memvane.kernel.memvane_paths import STATE_FORMAT, install_root
+    record, data = _local_record(project_dir.folder(project) / "route.json", private=False,
+                                 limit=LOCAL_ROUTE_MAX_BYTES)
+    if (not route_record_fields_valid(record) or record["schema"] != LOCAL_ROUTE_SCHEMA
+            or record["projectRoot"] != str(project) or record["stateFormat"] != STATE_FORMAT):
+        return None
+    state = install_root(record["installId"])
+    store = state / "store.sqlite"
+    def nodes():
+        found = (_route_node(state, record["stateNode"], directory=True),
+                 _route_node(store, record["storeNode"], directory=False))
+        return None if None in found else found
+    if record["stateRoot"] != str(state) or record["storePath"] != str(store):
+        return None
+    before = nodes()
+    if (before is None or not _selection_agrees(project, record, data)
+            or _store_scope(store) != (record["storeIncarnation"], record["scopeId"])
+            or nodes() != before):
+        return None
+    return record["installId"]
+
+
+def _intent_learning_namespace(project):
+    from memvane.kernel.memvane_paths import install_root
+    install_id = route_install_id(project)
+    if install_id is None:
+        return None
+    intent = _local_json(install_root(install_id) / LOCAL_INTENT_NAME)
+
+    def binding(root):
+        root = _local_namespace(str(root))
+        return _local_json(root / LOCAL_INTENT_BINDING_NAME) if root is not None else None
+    return intent_namespace(_state_base(), project, install_id, intent, binding)
+
+
+def local_learning_roots(project):
+    """The namespaces the settings reader looks in for ``project``, in precedence order."""
+    roots = [learning_namespace(_state_base(), project)]
+    intent = _intent_learning_namespace(project)
+    if intent is not None and intent not in roots:
+        roots.append(intent)
+    return roots
+
+
+def _activated_learning_blocks(project, namespace):
+    """The signed learning blocks of ``namespace``'s activated profile for ``project``, or None."""
+    root = _local_namespace(namespace)
+    envelope = _local_json(root / LOCAL_PROFILE_NAME) if root is not None else None
+    proposal = envelope.get("proposal") if envelope else None
+    if (not isinstance(proposal, dict) or set(envelope) != {"acceptedSha256", "proposal"}
+            or envelope["acceptedSha256"] != hashlib.sha256(json.dumps(
+                proposal, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            or proposal.get("schema") != LEARNING_PROFILE_SCHEMA
+            or proposal.get("projectRoot") != str(project) or proposal.get("namespaceRoot") != str(root)
+            or _local_json(root / LOCAL_PROFILE_INSTALL_NAME) != {**envelope, "phase": "activated"}):
+        return None
+    if os.path.lexists(root / LOCAL_SETUP_JOURNAL_NAME):
+        journal = _local_json(root / LOCAL_SETUP_JOURNAL_NAME)
+        if journal is None or journal.get("phase") != "activated":
+            return None
+    blocks = profile_learning_blocks(proposal.get("settings"))
+    if blocks.get("sharedLearning", {}).get("root") != str(root):
+        return None
+    return blocks
+
+
+def _local_learning(project_root, parsed):
+    """``(blocks, root, roots)``: the local learning blocks the file's settings take, their namespace, every candidate.
+
+    ``roots`` are the namespaces the reader looks in, in order. The first with
+    an activated profile of this project decides; ``blocks`` and ``root`` are
+    None when there is none or when the file's own root wins
+    (``overlay_applies``).
+    """
+    try:
+        project = Path(project_root)
+        roots = local_learning_roots(project)
+        for root in roots:
+            blocks = _activated_learning_blocks(project, root)
+            if blocks is not None:
+                normalized = normalize_config(parsed, project_dir.active_name(project))
+                safe = lambda raw, paths: safe_learning_root(raw, project, paths) is not None  # noqa: E731
+                if overlay_applies(parsed, normalized, root, safe):
+                    return blocks, root, roots
+                return None, None, roots
+        return None, None, roots
+    except Exception:
+        # A settings read never fails on local learning state: the file alone applies.
+        return None, None, []
+
+
 def _candidate_configs(directory):
     # Read `.memvane/settings.json`.
     return [(path, "auto-context-dir", directory)
@@ -880,7 +1171,9 @@ def _find_project_config_unsafe(cwd):
         try:
             with open(config_file, "r", encoding="utf-8") as f:
                 parsed = json.load(f)
-            config = normalize_config(parsed if is_minimal_settings(parsed) else {},
+            minimal = is_minimal_settings(parsed)
+            local, chosen, roots = _local_learning(project_root, parsed) if minimal else (None, None, [])
+            config = normalize_config(merge_local_learning(parsed, local) if minimal else {},
                                       project_dir.active_name(project_root))
             if config.get("indexing") is False:
                 config["collections"] = []
@@ -890,6 +1183,11 @@ def _find_project_config_unsafe(cwd):
                 "configFormat": config_format,
                 "projectRoot": str(project_root),
                 "projectOwner": str(project_root),
+                # The signed local learning blocks applied above (None: the file
+                # alone), the namespace they come from, and the local namespaces looked in.
+                "localLearning": local,
+                "localLearningRoot": chosen,
+                "localLearningRoots": roots,
             }
         except (json.JSONDecodeError, OSError):
             pass

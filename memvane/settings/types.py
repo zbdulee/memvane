@@ -1,4 +1,7 @@
 """Stable project directory names."""
+import hashlib
+import json
+import re
 
 CURRENT = '.memvane'
 NAMES = (CURRENT,)
@@ -260,5 +263,154 @@ LEARNING_BLOCK_FIELDS = {
     "contextLearning": {"capture": bool, "autoCycle": bool},
     "sharedLearning": {"enabled": bool, "root": str, "profile": str, "autoApply": bool, "globalSelector": bool},
 }
+
+
+# Bundle marker: this bundle's settings reader adds the machine-local learning
+# overlay (``config._local_learning``). The settings strip reads it from
+# every installed host bundle's ``memvane/settings/types.py`` (as text, never
+# imported); a bundle without it reads only the file's learning blocks.
+LOCAL_LEARNING_OVERLAY = 1
+
+
+def merge_local_learning(raw, blocks):
+    """``raw`` settings with machine-local learning ``blocks`` in place of the file's learning blocks.
+
+    ``blocks`` are the signed learning blocks of the project's activated local
+    profile, or None (then ``raw`` is returned as is). The file keeps its
+    opt-outs: a field that is ``false`` in the file stays false. Every other
+    learning value, the namespace root and profile included, comes from
+    ``blocks``; the settings reader supplies them only when the file names no
+    root that exists on this machine.
+    """
+    if not isinstance(raw, dict) or not isinstance(blocks, dict):
+        return raw
+    merged = dict(raw)
+    for key, fields in LEARNING_BLOCK_FIELDS.items():
+        local, own = blocks.get(key), raw.get(key, {})
+        if not isinstance(local, dict) or not isinstance(own, dict):
+            continue
+        block = {name: value for name, value in local.items() if type(value) is fields.get(name)}
+        block.update({name: False for name, value in own.items()
+                      if value is False and fields.get(name) is bool})
+        merged[key] = block
+    return merged
+
+# Machine-local learning namespaces. The settings reader (``config``) and the
+# learning writers (default enrollment, setup, strip) share these rules.
+LOCAL_INTENT_SCHEMA = "memvane-default-learning-v1"
+# The files the settings reader looks at: the selected install's intent, a
+# namespace's binding, its signed profile pair and setup journal (the learning
+# writers' ``default_enrollment.NAME``/``BINDING``, ``learning_profile.NAME``/
+# ``INSTALL``, ``project_learning_setup.NAME``), and the active route record
+# (``route.types.SCHEMA_V4``/``MAX_RECORD_BYTES``).
+LOCAL_INTENT_NAME = "default-learning.json"
+LOCAL_INTENT_BINDING_NAME = "default-learning-binding.json"
+LOCAL_PROFILE_NAME = "learning-profile.json"
+LOCAL_PROFILE_INSTALL_NAME = "learning-profile-install.json"
+LOCAL_SETUP_JOURNAL_NAME = "project-learning-setup.json"
+LOCAL_ROUTE_SCHEMA = "memvane-route-v4"
+LOCAL_ROUTE_MAX_BYTES = 8192
+# The selection marker activation writes beside the route (``route.types.QMD_SELECTION_MARKER``/
+# ``SELECTION_SCHEMA_V1``).
+LOCAL_SELECTION_MARKER = "selection.json"
+LOCAL_SELECTION_SCHEMA = "memvane-selection-v1"
+_INSTALL_ID = re.compile(r"[0-9a-f]{32}\Z")
+# The active route record's fields (``route.types.FIELDS_V4`` is this set).
+ROUTE_V4_FIELDS = frozenset({"schema", "status", "projectRoot", "settingsSha256",
+                             "stateRoot", "stateNode", "storePath", "storeNode",
+                             "storeIncarnation", "installId", "scopeId", "stateFormat",
+                             "collections", "vectorProfile"})
+
+
+def route_record_fields_valid(record):
+    """Whether ``record`` has exactly the active route record's fields with their value shapes.
+
+    The route classifier (``route.index_host_route``) and the settings reader's
+    local-learning lookup both require this before trusting the record's
+    install, state and store; node values are then checked against the file
+    system by each reader.
+    """
+    return (isinstance(record, dict) and set(record) == ROUTE_V4_FIELDS and record["status"] == "active"
+            and all(type(record[key]) is str and _INSTALL_ID.match(record[key])
+                    for key in ("installId", "scopeId", "storeIncarnation"))
+            and type(record["stateFormat"]) is int and record["stateFormat"] >= 1)
+
+
+def learning_namespace(base, project, install_id=None):
+    """Under the learning state ``base``: the explicit namespace path of ``project``, or ``install_id``'s default one."""
+    seed = str(project) if install_id is None else json.dumps(
+        [str(project), install_id], separators=(",", ":"), ensure_ascii=False)
+    return str(base).rstrip("/") + "/live-selection/" + hashlib.sha256(seed.encode()).hexdigest()
+
+
+def learning_intent(project, root, install_id):
+    """The default intent (and namespace binding) ``install_id`` records for ``root``."""
+    return {"schema": LOCAL_INTENT_SCHEMA, "projectRoot": str(project), "installId": install_id,
+            "namespaceRoot": str(root), "choice": "local-auto-apply"}
+
+
+def carried_from(base, project, root, binding):
+    """The earlier install id whose own default namespace ``root`` is, by its exact binding, or None."""
+    previous = binding.get("installId") if isinstance(binding, dict) else None
+    if (not isinstance(previous, str) or not _INSTALL_ID.match(previous)
+            or str(root) != learning_namespace(base, project, previous)
+            or binding != learning_intent(project, root, previous)):
+        return None
+    return previous
+
+
+def intent_namespace(base, project, install_id, intent, read_binding):
+    """The namespace path ``install_id``'s recorded ``intent`` selects, or None.
+
+    The intent must be exactly ``learning_intent``; the namespace's binding
+    (``read_binding(root)``) must be that same intent for the install's own
+    namespace, or an earlier install's exact intent for its own namespace (a
+    carried namespace).
+    """
+    root = intent.get("namespaceRoot") if isinstance(intent, dict) else None
+    if not isinstance(root, str) or not root.startswith("/") or intent != learning_intent(project, root, install_id):
+        return None
+    binding = read_binding(root)
+    if root == learning_namespace(base, project, install_id):
+        return root if binding == intent else None
+    return root if carried_from(base, project, root, binding) not in (None, install_id) else None
+
+
+def overlay_applies(parsed, normalized, root, safe_root):
+    """Whether a local profile at ``root`` supplies the learning blocks of the settings ``parsed``.
+
+    ``normalized`` is ``parsed`` as the settings reader normalizes it, and
+    ``safe_root(raw, collection_paths)`` tells whether ``raw`` is a usable
+    namespace on this machine (``config.safe_learning_root``). Not when the
+    file's learning blocks are invalid, nor when the file names a different
+    root that is a safe namespace here (it is read as written). A root that
+    is not one here (another machine's) yields.
+    """
+    if normalized.get("learningSettingsInvalid"):
+        return False
+    shared = parsed.get("sharedLearning")
+    configured = shared.get("root") if isinstance(shared, dict) else None
+    if configured is None or configured == str(root):
+        return True
+    return not safe_root(configured, normalized.get("collectionPaths", {}))
+
+
+def profile_learning_blocks(settings):
+    """The learning blocks of a signed profile's ``settings``."""
+    return {key: dict(settings[key]) for key in LEARNING_BLOCK_FIELDS
+            if isinstance(settings, dict) and isinstance(settings.get(key), dict)}
+
+
+def with_learning_profile(parsed, normalized, settings, safe_root):
+    """The settings ``parsed`` with a signed profile's learning blocks, by the reader's precedence (``overlay_applies``).
+
+    ``settings`` is the profile's signed ``settings`` (a transaction's snapshot);
+    the file's opt-outs (``false``) stay.
+    """
+    blocks = profile_learning_blocks(settings)
+    root = blocks.get("sharedLearning", {}).get("root")
+    if not isinstance(root, str) or not overlay_applies(parsed, normalized, root, safe_root):
+        return parsed
+    return merge_local_learning(parsed, blocks)
 
 DEDUP_AUTO_MERGE_THRESHOLD = 0.9    # ← semanticDedup.autoMergeThreshold (scan cosine 후보 임계)

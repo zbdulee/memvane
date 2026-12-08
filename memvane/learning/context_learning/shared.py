@@ -81,29 +81,8 @@ def _safe_root(config, project):
     opts = config.get("sharedLearning", {})
     if not isinstance(opts, dict) or opts.get("enabled") is not True:
         return None
-    raw = opts.get("root")
-    if not isinstance(raw, str) or not Path(raw).is_absolute():
-        return None
-    root = Path(raw)
-    if not root.is_dir() or any(p.is_symlink() for p in (root, *root.parents)):
-        return None
-    root = root.resolve(strict=True)
-    project = Path(project).resolve(strict=True)
-    if root == project:
-        return None
-    # The shared store may sit in a hidden project subdirectory, provided no
-    # configured collection can index it. This also rejects a collection that
-    # indexes the whole project root.
-    for base in config.get("collectionPaths", {}).values():
-        if not isinstance(base, str):
-            return None
-        collection_root = (project / base).resolve()
-        if root == collection_root or collection_root in root.parents:
-            return None
-    info = root.stat()
-    if info.st_uid != os.getuid() or info.st_mode & 0o077:
-        return None
-    return root
+    from memvane.settings.api import safe_learning_root
+    return safe_learning_root(opts.get("root"), project, config.get("collectionPaths", {}))
 
 
 def _policy(root, *, capture=False):
@@ -453,11 +432,18 @@ def _profile_apply(root,policy,profile,result):
     return result
 
 
-TEACHER_COMMANDS = ("teacher-off", "teacher-on", "restore-teacher-enable", "restore-previous-model")
+TEACHER_COMMANDS = ("teacher-off", "teacher-on", "restore-teacher-enable", "restore-previous-model",
+                    "strip-learning-settings")
 
 
 def _teacher_command(argv):
-    """Setup skill commands: ``teacher-off|teacher-on --project P``, ``restore-teacher-enable|restore-previous-model --project P [--plan]``."""
+    """Setup skill commands: ``teacher-off|teacher-on --project P``, ``restore-teacher-enable|restore-previous-model --project P [--plan]``,
+    ``strip-learning-settings --project P [--settings-sha256 SHA]``."""
+    if argv[0] == "strip-learning-settings":
+        if len(argv) not in (3, 5) or argv[1] != "--project" or (len(argv) == 5 and argv[3] != "--settings-sha256"):
+            raise ValueError("teacher_setup_action_invalid")
+        from memvane.learning.default_enrollment import strip_settings
+        return strip_settings(argv[2], expected_sha256=argv[4] if len(argv) == 5 else None)
     plan = "--plan" in argv[1:]
     rest = [item for item in argv[1:] if item != "--plan"]
     if len(rest) != 2 or rest[0] != "--project" or (plan and not argv[0].startswith("restore-")):
@@ -476,7 +462,8 @@ def main(argv):
         except Exception as exc:
             result = {"status": "failed", "reason": str(exc)[:80]}
         print(canonical(result), flush=True)
-        return 1 if result["status"] == "failed" else 0
+        # A strip refusal or an unverified replace is reported in the result, not raised.
+        return 1 if result["status"] in ("failed", "rejected", "stripped_unverified") else 0
     owned = {"run-owned-worker": _run_owned_worker, "run-owned-training": _run_owned_training}
     if argv[:1] and argv[0] in owned and len(argv) == 3:
         try:

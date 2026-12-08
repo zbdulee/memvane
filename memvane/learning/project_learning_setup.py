@@ -7,7 +7,7 @@ configuration after compare-and-swap checks, preserving new captures/candidates.
 """
 from __future__ import annotations
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 import fcntl
 import hashlib
 import json
@@ -231,9 +231,9 @@ def _inventory(root):
     return result
 
 
-def _desired_settings(raw,root,*,mode='default'):
+def _desired_settings(raw,root,*,mode='default',project=None):
     from memvane.learning.default_enrollment import desired_settings
-    return desired_settings(raw,root,mode=mode)
+    return desired_settings(raw,root,mode=mode,project=project)
 
 
 def _guard_state_root():
@@ -443,6 +443,8 @@ def prepare(project,root,*,expires_at_unix_ms,not_before_unix_ms,cohort_id='gene
     settings_path=_path(_project_settings(project))
     raw=learning_profile._settings(project)
     project_scope._settings_scope(project)
+    # The proposal activation writes refuses another effective namespace; refuse it here, before any write.
+    learning_profile.require_namespace(project,root)
     inventory=_inventory(root)
     if any(name in inventory for name in CONFIG_NAMES):raise ValueError('setup_existing_learning_config')
     journal=root/NAME
@@ -513,7 +515,7 @@ def prepare(project,root,*,expires_at_unix_ms,not_before_unix_ms,cohort_id='gene
         teacher=None
     elif memory_profile is not None or memory_evidence is not None:
         raise ValueError('setup_mode_invalid')
-    settings,dropped=_desired_settings(raw,root,mode=mode)
+    settings,dropped=_desired_settings(raw,root,mode=mode,project=project)
     return {**({'mode':mode,'bindingSha256':bound} if mode==SYNTHETIC_STAGED else
                {'mode':mode} if mode in DEFAULT_MODES else {}),
             'schema':SCHEMA,'projectRoot':str(project),'namespaceRoot':str(root),
@@ -536,6 +538,25 @@ def _locked(root):
         info=os.fstat(fd)
         if info.st_uid!=os.getuid() or info.st_nlink!=1 or info.st_mode&0o077:raise ValueError('setup_unsafe_lock')
         fcntl.flock(fd,fcntl.LOCK_EX);yield
+    finally:os.close(fd)
+
+
+@contextmanager
+def _project_locked(project,root):
+    """One activation per project across its namespaces in a private ``live-selection`` (explicit and default).
+
+    The setup re-proves ``prepare`` under it, so the later of two racing activations refuses before
+    its first write; a root elsewhere is no overlay candidate and takes only its own lock. The lock
+    file is in ``setup-locks`` beside ``live-selection``, whose bounded scans list namespaces only.
+    """
+    from memvane.learning.context_learning.runtime_setup import learning_state_base
+    from memvane.runtime.api import coordination_lock;from memvane.settings.types import learning_namespace
+    explicit=Path(learning_namespace(learning_state_base(),project))
+    if Path(root).parent!=explicit.parent:yield;return
+    locks=_path(explicit.parent,directory=True,private=True).parent/'setup-locks'
+    with suppress(FileExistsError):os.mkdir(locks,0o700)
+    fd=coordination_lock(_path(locks,directory=True,private=True)/(explicit.name+'.lock'))
+    try:fcntl.flock(fd,fcntl.LOCK_EX);yield
     finally:os.close(fd)
 
 
@@ -593,7 +614,7 @@ def activate(plan,*,accepted_sha256,fault=lambda _:None):
     if accepted_sha256!=proposal_sha256(plan):raise ValueError('setup_acceptance_required')
     mode=plan.get('mode','default')
     project,root=_namespace(plan['projectRoot'],plan['namespaceRoot'],mode=mode)
-    with _locked(root):
+    with _project_locked(project,root),_locked(root):
         current=prepare(project,root,expires_at_unix_ms=plan['expiresAtUnixMs'],
                         not_before_unix_ms=plan['notBeforeUnixMs'],cohort_id=plan['cohortId'],
                         mode=mode,memory_profile=plan['policy'].get('adaptiveMemory'),
@@ -637,7 +658,10 @@ def activate(plan,*,accepted_sha256,fault=lambda _:None):
         # Pre-record both possible install journal representations for recovery.
         journal['profileProposal']=profile
         journal['written'][learning_profile.NAME]=hashlib.sha256((canonical({'acceptedSha256':learning_profile.digest(profile),'proposal':profile})+'\n').encode()).hexdigest()
-        journal['targetSettingsSha256']=hashlib.sha256((canonical(profile['settings'])+'\n').encode()).hexdigest()
+        # The file bytes activation leaves: the source bytes when it writes none.
+        target=learning_profile.settings_target(project,root,learning_profile._settings(project),profile['settings'])
+        journal['targetSettingsSha256']=(plan['sourceSettingsSha256'] if target is None
+                                         else hashlib.sha256((canonical(target)+'\n').encode()).hexdigest())
         _write(root/NAME,journal)
         learning_profile.activate(project,root,accepted_sha256=learning_profile.digest(profile),fault=fault,**kwargs)
         journal['written'][learning_profile.INSTALL]=file_sha(root/learning_profile.INSTALL)

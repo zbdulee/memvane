@@ -276,6 +276,11 @@ _TEST_G1_EXCEPTIONS = {
     ('memvane/learning/tests/integration/test_adapter_update_119.py', 'memvane.recall.verified_rows'): 'recall answer before renewal',
     # 1.0.19 setup entry: a real host inventory timeout reaches the setup command.
     ('memvane/app/tests/unit/test_setup_entry_inventory_119.py', 'memvane.learning.context_learning'): 'host inventory timeout and deferral boundary',
+    # Machine-local learning settings: both strip commands share one write boundary and result.
+    ('memvane/learning/tests/integration/test_local_learning_settings.py', 'memvane.app.setup_entry'): 'setup strip command result',
+    # The dashboard's settings writer lands between a stopped renewal and its next pass.
+    ('memvane/learning/tests/integration/test_local_learning_settings.py', 'memvane.ui.project_settings'): 'dashboard settings writer',
+    ('memvane/learning/tests/integration/test_local_learning_settings.py', 'memvane.ui.read_adapters'): 'dashboard target resolution stand-in',
     # Onboarding E2E injects interruption at durable write and transition boundaries.
     ('tests/e2e/onboarding_fixture.py', 'memvane.host.route_input.main'): 'hook classification entry',
     ('tests/e2e/onboarding_fixture.py', 'memvane.host.host_response.main'): 'hook response entry',
@@ -473,7 +478,12 @@ _API_PARTS = ('api', 'types')
 # refreshes, source spans) and each called from wiki/compile, wiki/verify,
 # wiki/lifecycle, wiki/dedup, wiki/intake, store, sync, host or learning. Card is the stored
 # card contract every wiki writer and reader shares; no two names share a callee.
-_API_NAME_LIMITS = {'journal': 51, 'runtime': 42, 'wiki/workspace': 31, 'wiki/card': 48}
+# settings excepted at its exact count: 31 functions, each forwarding to a
+# distinct config, path or lock implementation; the 31st, safe_learning_root,
+# is the file-system test of a learning namespace that the settings reader's
+# local-learning precedence and the learning workers (shared._safe_root,
+# activation, strip) must share, and types.py cannot hold I/O.
+_API_NAME_LIMITS = {'journal': 51, 'runtime': 42, 'wiki/workspace': 31, 'wiki/card': 48, 'settings': 31}
 _CREATE_TABLE = re.compile(r'\bCREATE\s+(?:TEMP(?:ORARY)?\s+|VIRTUAL\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?'
                            r'(?!IF\b)["`\[]?(?:\w+\.)?(\w+)', re.I)
 _TABLE_USE = re.compile(r'\b(DELETE\s+FROM|FROM|INTO|UPDATE|JOIN)\s+["`\[]?(?:main\.)?(\w+)')
@@ -529,6 +539,10 @@ _G9_READ_EXCEPTIONS = {
     # imports route, so route cannot call memvane.store.api without a layer
     # violation and an import cycle.
     ('memvane/route/index_host_route.py', 'store_meta'),
+    # settings (layer 1) reads the same header for the install-overlay route check
+    # (config._store_scope) so a route the classifier refuses names no install;
+    # store and route both import settings, so neither api is reachable from it.
+    ('memvane/settings/config.py', 'store_meta'),
 }
 _SQL_WRITE = re.compile(r'\b(INSERT|UPDATE|DELETE|REPLACE|UPSERT|CREATE|DROP|ALTER)\b', re.I)
 

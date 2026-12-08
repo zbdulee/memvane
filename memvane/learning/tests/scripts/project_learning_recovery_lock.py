@@ -16,8 +16,8 @@ def save(path,value):
 with tempfile.TemporaryDirectory(prefix='qmd-recovery-lock-',dir='/tmp') as folder:
  base=Path(folder).resolve();home=base/'home';home.mkdir(mode=0o700)
  project=base/'project';project.mkdir(mode=0o700)
- root=learning_state_base(home)/'live-selection'/_project_key(project)
- root.mkdir(mode=0o700,parents=True)
+ selection=learning_state_base(home)/'live-selection';selection.mkdir(mode=0o700,parents=True)
+ root=selection/_project_key(project);root.mkdir(mode=0o700)
  settings=project/'.memvane/settings.json';old={'capture':False};current={'capture':True}
  save(settings,current)
  backup=root/setup.BACKUPS/'test';backup.mkdir(mode=0o700,parents=True)

@@ -122,6 +122,16 @@ teacher 스위치는 그 namespace에서 이어진다.
 같은 버전에서 기존 기본 학습을 연결하는 요청은 `selector-heal-request.json`에
 `carryoverPending: true`를 기록한다. 갱신과 warm이 완료되면 표시를 지우고,
 완료 전에 중단된 요청은 다시 처리한다.
+renewal이 소유자의 재승인이 있어야 바뀌는 사유(`default_renewal.REAPPROVAL`:
+결속·권한·정책 변경, 학습 꺼짐)로 거절하면 selector 유지보수는 이전 쌍을 그대로 두고
+`renewal_reapproval_required`를 남긴 뒤 실행 중 버전을 게시한다. 요청은 완료되고 같은
+입력으로 다시 띄우지 않는다. 같은 버전에서는 설정을 되돌려도 다시 갱신하지 않고, 소유자의
+setup이나 다음 plugin 버전이 갱신한다. 파일이 opt-out이어도 선택 namespace에 멈춘 renewal
+intent가 남아 있으면 요청을 띄우고, 유지보수는 새 쌍 없이 이전 쌍만 되돌린다
+(`default_renewal.restore_stopped`). 이때 실행 중 버전은 게시하지 않으므로 같은 버전에서
+학습을 다시 켜면 renewal이 다시 돈다. 요청의 `carryoverPending`도 지우지 않으므로 연결이
+끝나지 않은 namespace는 학습을 다시 켜면 연결 갱신을 이어 간다. 되돌린 뒤의 요청은
+`learning_disabled`로 건너뛴다.
 기본 grant는 해당 host가 프로젝트에서 선택한 MemVane marketplace와
 출처·설치 바이트에 결속하며 다른 marketplace 항목은 결속하지 않는다.
 다른 host의 사본이 갱신하면 marketplace id·scope·projectPath가 같고 두
@@ -242,6 +252,154 @@ private `samples`)를 한 번 지우고 개수를 `prompt-cases-retired.json`과
 v5 사례는 teacher가 저장된 snapshot만으로 판정하므로 후보 카드의 원문이 바뀌어도
 `historical`로 바뀌지 않는다. 동의·설정·tombstone·private 표본 대조는 그대로
 적용한다.
+
+## 기계별 학습 설정
+
+overlay 후보 namespace(아래)의 학습 활성화는 커밋되는 `.memvane/settings.json`에
+기계별 학습 값(`sharedLearning.root`·`profile`·`autoApply`·`globalSelector` 등)을
+더하지 않는다. 학습 활성화는 namespace가
+아래 overlay 후보이고 overlay가 그 파일에 적용될 때 파일에 이미 있는 학습 bool
+필드만 서명된 값으로 맞추고, 무효한 학습 필드는 지우며, 새 필드는 더하지 않는다.
+파일이 이 namespace를 root로 적었어도 키를 더하지 않는다. 바꿀 값이 없으면 파일을
+쓰지 않고 setup 저널의 `targetSettingsSha256`은 원래 파일의 SHA와 같다.
+namespace가 후보가 아니거나 파일이 이 기계의 다른 안전한 namespace를 root로 적었으면
+학습 설정 전체를 파일에 쓴다.
+
+실제 설정은 파일에 설치 state overlay를 더해 읽는다(`settings.config`의
+`localLearning`). overlay 후보는 순서대로 프로젝트의 명시 namespace
+(`live-selection/<project key>`)와 선택된 route 설치의 `default-learning.json`이
+가리키는 namespace다(`local_learning_roots`). route 설치는 프로젝트의
+`route.json`이 v4 필드를 정확히 갖고(`route_record_fields_valid`: `active`,
+`installId`·`scopeId`·`storeIncarnation` 형식, 1 이상의 정수 state format —
+route 분류기와 같은 규칙) 같은 `projectRoot`·현재 state format과 그 설치의
+`stateRoot`·`storePath`를 적고 링크 1개의 소유자 파일일 때만 쓴다. route 분류기와
+같이 프로젝트 위 디렉터리에 `route.json`·선택 marker(`selection.json`)가 없어야 하고,
+프로젝트의 marker가 있어 그 schema·`projectRoot`·`installId`와 route 바이트의 SHA-256이
+맞아야 하며, store의 `store_meta`(incarnation·scope)가 기록의 `storeIncarnation`·`scopeId`와
+같아야 한다. store 옆에 `-journal`이 있으면 store를 열지 않고 후보로 보지 않는다. intent는 중복 키
+없는 JSON으로 한 번에 읽은 링크 1개의 파일이어야 하고 `learning_intent`와 정확히
+같아야 하며, namespace의 `default-learning-binding.json`은 그 설치의 intent(자기
+namespace)이거나 이전 설치가 자기 namespace에 남긴 intent(이어받은 namespace)와
+정확히 같아야 한다. 후보는 소유자 전용 디렉터리여야 한다. 서명된
+`learning-profile.json`(`acceptedSha256`·schema·projectRoot·namespaceRoot)과
+`learning-profile-install.json`의 `activated` 기록이 맞고 setup 저널이 있으면 그것도
+`activated`인 첫 후보가 정한다. 그 서명 블록은 파일의 학습 블록이 무효하거나 파일
+root가 이 기계의 다른 안전한 namespace일 때 쓰지 않는다(`overlay_applies`). 안전한
+namespace는 `safe_learning_root` 기준(절대 경로, 경로의 어느 부분도 링크가 아님, 이
+사용자가 소유하고 group·other 권한 비트가 없는 디렉터리, 프로젝트·컬렉션 밖)이고 학습 worker의 `_safe_root`도 같은 판정을 쓴다. 다른
+기계의 root, 권한이 열린 디렉터리, 일반 파일, 끊긴 링크는 root가 아니므로 이 기계의
+namespace가 적용된다. 병합하면 서명 블록 값을 쓰고 파일의 `false`는 opt-out으로
+우선한다. profile 결속·renewal 권한 검사(`learning_profile._check_scope`·
+`selection_enabled`, `default_renewal_plan._authority`)는 이 병합 결과로 판정하므로
+출시된 서명이 그대로 맞는다. renewal 권한은 CAS로 확인한 intent의 이전 profile
+서명 블록과 현재 파일의 opt-out으로 판정한다.
+
+renewal·teacher-enable·carry-forward 트랜잭션은 namespace를 overlay가 아니라
+선택 설치의 intent와 binding(`carried_namespace`)으로 찾는다. 두 profile 파일
+(`learning-profile-install.json`·`learning-profile.json`) 사이에서 멈춰 overlay가
+비어도 다음 selector 유지보수가 같은 namespace를 찾아 이어 쓰거나 되돌린다.
+renewal intent가 기록한 설정 파일 SHA와 지금 파일이 다르거나 intent가 되돌리는
+중(`rolling_back`)이면 새 쌍을 게시하지 않고, 소유자·scope와 대상별 old/new CAS만
+확인해 이전 쌍을 되돌린 뒤 intent를 지운다. 설정 파일은 쓰지 않는다. 그 뒤 새
+renewal은 지금 파일로 다시 계획한다.
+
+명시 namespace의 setup은 실제 설정이 이미 다른 namespace(기본 등록의 overlay 등)를
+가리키면 `prepare`에서 첫 쓰기 전에 `profile_namespace_changed`로 거절한다
+(`learning_profile.require_namespace`). `activate`의 proposal도 같은 규칙을 쓴다.
+`live-selection` 아래 namespace의 `activate`는 명시·기본 namespace를 가리지 않고
+프로젝트 하나에 한 setup lock을 잡은 뒤 그 안에서 `prepare`를 다시 확인한다. 두
+활성화가 겹치면 뒤의 것은 첫 쓰기 전에 거절된다. `live-selection`은 비공개(0700)여야
+하고, lock 파일은 그 옆 `setup-locks/<project key>.lock`에 있어 `live-selection`의
+상한 있는 스캔은 namespace만 센다.
+
+파일에 이미 있는 기계별 값은 계속 읽는다. 지우는 것은 명시 요청
+(`setup strip-learning-settings`, `learning-shared strip-learning-settings`)뿐이고 두
+명령은 `default_enrollment.strip_settings` 하나의 쓰기 경계와 결과를 쓴다. strip은
+프로젝트 키로 찾는 명시 namespace(`live-selection/<project key>`)에만 쓴다. 기본
+namespace는 설치 id로 키가 정해지므로 파일 root가 그것을 다음 설치로 잇는 유일한
+흔적이고, 그 root는 지우지 않는다. 검토는 파일을 한 번 읽은 바이트로 지울
+키(`removes`)와 `settingsSha256`을 함께 돌려준다. 적용 순서는 다음과 같다.
+
+1. host 목록을 lock 밖에서 실행해 판정하고, host 기록·번들 표식의 digest
+   (`host_inventory.bundle_fingerprint`)를 목록 전후로 잰다. digest는 설치 기록,
+   Claude `directory` 마켓플레이스의 `marketplace.json`, cache 사본의 settings types와
+   목록이 고른 각 번들 루트(마켓플레이스 폴더처럼 cache 밖에 있는 실행 루트 포함)와 그
+   settings types를 담는다. 각 파일은 링크를 따르지 않는 fd 하나로 4 MiB까지 읽고,
+   읽은 길이와 읽기 전후 identity(dev·inode·크기·mtime)가 맞는 일반 파일일 때만 그
+   바이트를 담는다. 그 밖의 노드(디렉터리·링크·FIFO·초과 크기·읽는 중 바뀐 파일)는
+   `lstat` identity만 담고, 번들 표식 파일이면 확인할 수 없음으로 거절한다.
+   판정한 표식과 digest에 넣는 settings types는 같은 fd로 한 번 읽은 바이트다
+   (`host_inventory.bundle_markers`). lock 안의 digest는 디스크를 다시 읽으므로 판정
+   뒤에 번들이 바뀌면 다르다. 목록 전후 대조와 기준 digest 사이에 host 번들이 새로
+   설치되거나 구버전으로 바뀌는 동시 변경은 판정하지 않는 잔여 경합이다(위협 모델
+   밖). 그 host는 학습 설정이 빠진 파일을 읽어 학습하지 않고, 학습을 다시 켜면(setup)
+   설정이 돌아온다.
+2. 설치된 plugin 사본에서만 계속한다. route 결정을 기록한다.
+3. `settings_lock`과 route 설치의 reader lifetime 공유 lease를 잡는다.
+   같은 lease를 배타로 잡는 쓰기는 현재 major의 같은 설치에 대한 `restore-origin`뿐이라
+   그것만 이 구간에서 배제된다. activation은 같은 lease를 공유로 잡으므로 함께 돌 수
+   있고, route 후보가 없으면 lease를 잡지 않는다. 이 경우들은 4의 route 결정 대조가
+   거절한다. 그 대조는 4에서 확인하는 시점까지의 변경만 보고, 그 뒤의 route 변경은
+   판정하지 않는다.
+4. lock 안에서 파일을 다시 읽어 SHA를 대조하고, 그 바이트로 계획을 다시 세워 고른
+   namespace와 profile 행, route 결정, host digest(1에서 고른 번들 루트로 다시 잰
+   값)가 1과 같은지 짧게 확인한다.
+5. 교체 직전 SHA를 다시 확인해 한 번의 원자적 교체로 `false` 외의 학습 값을 지운다.
+6. 교체 뒤 디렉터리 sync, 재확인 읽기, 설정 reader의 `localLearningRoot`와 profile
+   결속을 확인한다.
+
+결과는 `stripped`(쓴 바이트의 `settingsSha256`)다. 6이 실패하면
+`stripped_unverified`이고 파일은 이미 바뀐 상태다. 다음이면 `rejected`로 거절하고
+쓰지 않는다.
+
+| reason | 조건 |
+|---|---|
+| `strip_settings_sha256_invalid` | `--settings-sha256`이 소문자 hex 64자가 아님(빈 값 포함) |
+| `strip_settings_invalid` | 파일이 무효함 |
+| `strip_settings_changed` | SHA가 다름 |
+| `strip_local_learning_missing` | 어느 overlay 후보에도 profile이 없음 |
+| `strip_intent_pending` | 고른 namespace에 renewal·teacher-enable intent가 남아 있음 |
+| `strip_profile_changing` | 고른 namespace의 profile 두 파일이 맞지 않음(중단된 활성화), 또는 lock 전후 고른 namespace·행이 다름 |
+| `strip_default_namespace_kept` | 고른 namespace가 명시 namespace가 아님(기본 또는 이어받은 namespace) |
+| `strip_effective_changed` | 지우기 전후 실제 설정이 그 profile과 결속되지 않음 |
+| `strip_route_busy` | route 설치의 reader lifetime을 다른 프로세스가 배타로 잡고 있음 |
+| `strip_route_changed` | 기록한 route 결정과 lock 안의 결정이 다름 |
+| `strip_hosts_changed` | host 기록·번들 표식 digest가 목록 전후 또는 lock 안에서 다름 |
+| `strip_older_host_installed` | 프로젝트에서 돌 수 있는 host 번들 중 overlay를 읽지 않는 것이 있음 |
+| `strip_host_inventory_unavailable` | host 설치를 확인할 수 없음 |
+
+host 판정은 적용 시점에 새로 실행한 Claude·Codex 목록(Claude의 다른 프로젝트 scope
+제외)과 Hermes의 `~/.hermes/plugins/memvane`(`HERMES_HOME`)의 모든 번들에서
+`memvane/settings/types.py`의 `LOCAL_LEARNING_OVERLAY` 표식을 읽는다. 버전 문자열은
+쓰지 않는다. Codex 목록의 MemVane 행에 bool `installed`가 없으면 확인할 수 없음으로
+본다. host CLI가 안전한 PATH에 없으면 계정(`~/.claude`의 plugin 기록·`settings.json`,
+`~/.codex/config.toml`, cache)과 프로젝트(`.claude/settings.json`·
+`settings.local.json`, `.codex/config.toml`)에 그 host의 MemVane 기록이 없을 때만
+미설치로 본다.
+
+설치 id가 바뀌어도 명시 namespace는 프로젝트 키로 다시 찾으므로 strip 뒤에도 같은
+학습이 이어진다. 기본 namespace는 새 설치가 자기 namespace로 등록하고 이전
+namespace는 건드리지 않는다. state format 1 설치에서 넘어오는 `carry_forward`만 이전
+namespace를 이어받고, 출시 writer가 파일에 쓴 root로 그 namespace를 찾는다
+(`carry_supported`: 이전 설치의 `v1/installs/<id>` 기록이 있어야 한다). state format 2
+설치끼리는 이어받지 않는다. 파일 root가 남아 있으면 새 설치는 그 namespace를
+보존하고(`preserved`), renewal은 매번 `carryover_unsupported`를 돌려준다. 이전
+설치의 renewal·teacher-enable intent가 그 namespace에 멈춰 있으면 이어받기 전
+renewal은 `carryover_origin_pending`을 돌려준다(`default_enrollment.carry_blocked`).
+그 intent는 이전 설치의 번들만 끝내거나 되돌린다. selector
+유지보수는 두 결과를 종료 결과로 보고 heal·warm 없이 실행 중 버전을 게시하며 같은
+이어받기를 다시 요청하지 않는다. 소유자가 이전 intent를 되돌리면(teacher-enable
+`restore`) 다음 요청에서 한 번 이어받는다. 그 namespace의 warm receipt가 없어도 새 설치의 warm
+의무가 아니므로 SessionStart·sync·wake 요청이 다시 띄우지 않는다
+(`selector_maintenance._uncarried_predecessor`).
+
+검증 범위: 출시 state format 1 번들(1.x)이 만든 설치·기본 등록에서 state format 2
+설치로 넘어오는 종단 경로는 출시 writer로 재현하지 않는다. 시험은 출시
+`v1.1.12`·`v1.1.12+rev.3`(state format 2) 기본 등록과 `v1.1.0`·`v1.1.12` 명시
+setup을 실제 writer로 만들고, carry-forward·renewal·teacher-enable과 중단 복구는 이전
+설치의 format 1 증명(`_earlier_install_selected`·`carry_supported`)만 대역으로 두고
+확인한다. 이어받기 전 이전 namespace에 멈춘 intent는 출시 `v1.1.12` teacher-enable
+writer를 intent 직후 중단해 만든다.
 
 ## 기본 teacher
 

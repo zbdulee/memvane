@@ -24,11 +24,10 @@ import unicodedata
 
 from memvane.settings import api as config
 from memvane.settings import api as project_dir, types as project_types
-from memvane.route.types import (FIELDS_V4,
-                                 MAX_RECORD_BYTES, MAX_SETTINGS_BYTES,
+from memvane.route.types import (MAX_RECORD_BYTES, MAX_SETTINGS_BYTES,
                                  QMD_SELECTION_MARKER, RECORD,
                                  SCHEMA_V4, SELECTION_SCHEMA_V1,
-                                 SETTINGS_IDENTITY_SCHEMA, SHA256, INCARNATION, COLLECTION_FIELDS, COLLECTION_NAME)
+                                 SETTINGS_IDENTITY_SCHEMA, SHA256, COLLECTION_FIELDS, COLLECTION_NAME)
 VECTOR_PROFILE_FIELDS = frozenset({"profileId", "modelId", "embeddingFingerprint",
                                    "dimension", "metric", "approvedProviderId",
                                    "providerArtifactSha256", "providerRelativePath"})
@@ -382,14 +381,8 @@ def _classify_v4(root: Path, settings: Path, record: dict, *, inspect_store=True
     foreign = _foreign_format(record)
     if foreign is not None:
         return foreign
-    if (set(record) != FIELDS_V4 or record['status'] != 'active'
-            or type(record['installId']) is not str
-            or not INCARNATION.fullmatch(record['installId'])
-            or type(record['scopeId']) is not str
-            or not INCARNATION.fullmatch(record['scopeId'])
-            or type(record['storeIncarnation']) is not str
-            or not INCARNATION.fullmatch(record['storeIncarnation'])
-            or type(record['stateFormat']) is not int or record['stateFormat'] < 1):
+    from memvane.settings.types import route_record_fields_valid
+    if not route_record_fields_valid(record):
         raise ValueError('invalid_route_fields')
     state = memvane_paths.install_root(record['installId'])
     store = state / 'store.sqlite'

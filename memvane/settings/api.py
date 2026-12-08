@@ -28,6 +28,11 @@ def expand_minimal_settings(raw, folder=None):
     return implementation(raw, folder)
 
 
+def safe_learning_root(raw, project, collection_paths):
+    from memvane.settings.config import safe_learning_root as implementation
+    return implementation(raw, project, collection_paths)
+
+
 def is_minimal_settings(raw):
     from memvane.settings.config import is_minimal_settings as implementation
     return implementation(raw)
