@@ -531,7 +531,8 @@ test('an inherited part filter runs no module; the batch environment drops it, r
     const run = (env, rows) => {
       const r = spawnSync(process.execPath, ['--test', '--test-concurrency=1', file], { cwd: ROOT, env, encoding: 'utf8', timeout: 300000 });
       assert.equal(r.status, 0, r.stdout + r.stderr);
-      assert.match(r.stdout, /ℹ tests \d+/);
+      // The summary line is `ℹ tests N` under the spec reporter and `# tests N` under TAP (CI parts print TAP).
+      assert.match(r.stdout, /^(?:ℹ|#) tests \d+$/m);
       return existsSync(rows) ? readFileSync(rows, 'utf8') : '';
     };
     const base = { ...process.env, QMD_SETUP_GUARD_FIXTURE: '1', QMD_REAL_MODEL_TESTS: '' };
@@ -826,7 +827,7 @@ test('the real repository: representative changes select exactly the tests that 
   // ui: its own modules, and the modules that run the ui command or import the dispatcher.
   assert.deepEqual(shape(realPlan(['memvane/ui/lifecycle.py'])), {
     scope: 'selected',
-    runners: { diagnostics: 2, host: 1, learning: 13, runtime: 1, ui: 9, 'wiki/compile': 3 },
+    runners: { diagnostics: 2, host: 1, learning: 13, runtime: 1, ui: 10, 'wiki/compile': 3 },
     standalone: guards('tests/manual-skills.test.mjs'),
   });
   // app/api.py holds a docstring only: the test that loads names from data is the one Python reader.
