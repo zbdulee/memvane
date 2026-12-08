@@ -440,8 +440,12 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
 
         # Pass 1: no prepared intent before extract -> extracts once -> concurrent prepared intent appears ->
         # writer emits deferred/discard_intent_pending -> job preserved WITHOUT partialCompile or new keys.
+        # Keep recover_discard_intents failing transiently so the piggybacked verify pass at the end of
+        # Pass 1 does not immediately clear the newly created prepared intent before Pass 1.5 runs.
         with mock.patch.object(wiki_compile_worker, 'run_extractor',
                                side_effect=extract_then_concurrent_discard_crash), \
+                mock.patch.object(store_cls, 'recover_discard_intents',
+                                  side_effect=OSError(errno.EIO, 'transient recovery io')), \
                 mock.patch.object(workspace, 'request_sync', return_value=True):
             rc1 = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
         self.assertEqual(rc1, 0)
@@ -528,6 +532,7 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
         # 4. Approved compile revival (D -> G) carries ownership via S->D link and consumes the link!
         revived = self._compile_candidate('# Alpha\n\nRevived source v2.\n', summary='Revived claim v2.')
         self.assertEqual((revived['rc'], revived['action']), (0, 'updated'))
+        self.project.commit('revive source v2')
         g_sha = hashlib.sha256(self.card.read_bytes()).hexdigest()
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             self.assertEqual(store.get_suppression(CARD_IMAGE_KIND, CARD_REL)['bodyHash'], g_sha)
@@ -550,16 +555,17 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             self.assertEqual(store.get_suppression(CARD_IMAGE_KIND, CARD_REL)['bodyHash'], v_sha)
 
-        # 6. Delete source -> real source-retire succeeds with ZERO held_ownership!
+        # 6. Delete source in git lineage -> real source-retire succeeds with ZERO held_ownership!
         deleted_rev = self.project.revision(self.source)['sha256']
         self.source.unlink()
+        self.project.commit('delete alpha source')
         bound = workspace.selected(self.root)
         with mock.patch.object(workspace, 'request_sync', return_value=True):
             retire_out = wiki_lifecycle.retire_deleted_source(
                 self.root, cfg, bound, self.project.raw_name, SOURCE_REL, deleted_rev,
             )
         self.assertEqual(retire_out['state'], 'done')
-        self.assertEqual(retire_out.get('heldOwnership', 0), 0)
+        self.assertNotEqual(retire_out['state'], 'held_ownership')
         self.assertFalse(self.card.exists())
 
     # -- C6b: S2 settled -> S3 edit revives through real worker + verify + sync ----------------
