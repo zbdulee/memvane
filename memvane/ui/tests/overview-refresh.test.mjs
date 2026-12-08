@@ -114,6 +114,21 @@ test('refreshes asked during a rescan wait for its answer and run once after', a
   assert.deepEqual([state.started, gate.busy], [1, false]);
 });
 
+test('an error thrown while applying the answer is not a POST failure and still releases the gate', async () => {
+  const { state, gate, finishOne } = slowLoads();
+  const broken = new Error('apply');
+  const failed = [];
+  const done = gate.rescan(async () => 'fresh', () => { throw broken; }, error => {
+    failed.push(error);
+    return true;
+  });
+  gate.request();
+  await assert.rejects(done, broken);
+  assert.deepEqual([failed, state.started], [[], 1]);
+  await finishOne();
+  assert.deepEqual([state.started, gate.busy], [1, false]);
+});
+
 test('a load in flight when a rescan starts runs no follow-up until the rescan ends', async () => {
   const { state, gate, finishOne } = slowLoads();
   gate.request();

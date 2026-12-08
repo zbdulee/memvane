@@ -72,15 +72,22 @@ export class RefreshGate {
   /**
    * Run the rescan POST with the gate held. `apply` its answer, or `fail` with its error, before any
    * waiting refresh starts; `fail` returns whether everything asked before the failure is dropped.
+   * Only the POST's own error reaches `fail`: an error thrown by `apply` propagates after the gate
+   * is released.
    */
   async rescan<T>(post: () => Promise<T>, apply: (answer: T) => void,
     fail: (error: unknown) => boolean): Promise<void> {
     this.held = true;
     let drop = false;
     try {
-      apply(await post());
-    } catch (error) {
-      drop = fail(error);
+      let answer: T;
+      try {
+        answer = await post();
+      } catch (error) {
+        drop = fail(error);
+        return;
+      }
+      apply(answer);
     } finally {
       this.release(drop);
     }
