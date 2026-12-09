@@ -122,7 +122,10 @@ Operator rules:
   - QA host use and model-usage cost cap for host sessions.
   - Network access for embedding runtime provisioning (npm registry and model
     host), unless a reviewed local copy of the pinned GGUF is supplied.
-  - Wiki extractor/verifier cost cap (RQA-WIKI-*).
+  - Wiki extractor/verifier call approval acknowledging the built-in compile
+    budget defaults (`extractorPerRun: 10`, `verifyPerRun: 3`,
+    `cardsPerSource: 10`, `dedupPairsPerCompile: 1`, `dedupPairsPerScan: 8`)
+    and recording observed call counts (RQA-WIKI-*).
   - Learning approval with safe test resources (RQA-RES-02 only).
 - **Data limits.** Real learning, manuscripts and operating DB writes are out
   of scope unless separately approved. Without that approval, the dependent
@@ -388,8 +391,12 @@ python3 -B tests/support/release_qa_fixture.py cleanup <fixture>
 
 **Layout.**
 
-- `project/`: a clone on `main`, with `docs/qa/{alpha,beta,gamma,wiki-source}.md`
-  and `README.md`.
+- `project/`: a clone on `main`, with `docs/qa/{alpha,beta,gamma}.md` and
+  `docs/wiki/wiki-source.md` (no root Markdown files). Directory-only
+  `skipPaths` (`memvane/settings/source_exclusion.py`) matches only parent
+  directories: separating `docs/wiki/` from `docs/qa/` avoids substring
+  overlap, and omitting root files keeps all compile sources inside a
+  directory that `skipPaths` can isolate.
 - Local branches:
   - `qa/feature`: alpha changed to `ALPHA_FEATURE`, plus `feature-only.md`.
   - `qa/worktree`: the same `alpha.md` contains `ALPHA_WORKTREE`, plus
@@ -401,13 +408,14 @@ python3 -B tests/support/release_qa_fixture.py cleanup <fixture>
 
 | Action | Effect |
 |---|---|
-| `upstream-change` | Adds `delta.md`, changes beta to `BETA_V2`, deletes `gamma.md` upstream |
+| `seed-sync-cards` | Commits verified cards for `docs/qa/{alpha,beta,gamma}.md` into `.memvane/wiki/concepts/` and pulls them into `project/`; subsequent `upstream-change` updates/adds/deletes the matching cards |
+| `upstream-change` | Adds `delta.md`, changes beta to `BETA_V2`, deletes `gamma.md` upstream (and matching cards when `seed-sync-cards` ran) |
 | `pull` | `git pull --ff-only` in `project/` |
 | `switch-feature` / `switch-main` | Branch switch in `project/` |
 | `worktree-add` | Creates `wt-worktree/` |
 | `dirty` | Uncommitted alpha edit with `DIRTY_TRACKED`, plus untracked `untracked-note.md` with `UNTRACKED_NEW` |
 | `deny-read` / `restore-read` | Toggles read permission on `beta.md` |
-| `wiki-source-edit` | External edit of the wiki source to `WIKI_FACT_R2` |
+| `wiki-source-edit` | External edit of `docs/wiki/wiki-source.md` to `WIKI_FACT_R2` |
 
 Use one fixture per host per scenario group, so state from the shared runtime
 cannot satisfy another host's expectation. `AGENT_NOTE` is the token the
@@ -583,26 +591,41 @@ cleanup/recovery. The general rules (sections 2–7) apply to every scenario.
 ### RQA-SYNC-01 Pull add/update/delete with actual search results
 
 - **Purpose:** changes that arrive through a user `git pull` (the plugin never
-  pulls) become searchable, and deletions disappear.
-- **Owner:** file sync (change set), search (results). Wiki (no enqueue
-  while compile is off).
+  pulls) become searchable, and deletions disappear, without triggering wiki
+  compilation on `skipPaths`-excluded directories.
+- **Owner:** file sync (change set), search (results). Wiki (no enqueue for
+  `skipPaths`-excluded `docs/wiki/`, and no paid compile calls for pre-seeded
+  verified cards in `docs/qa/`).
 - **Hosts:** Claude Code, Codex (separate fixtures).
-- **Preconditions:** RQA-HOOK-0x is `PASS` for this host; the fixture is
-  selected and in S-main; compile is off; no session is open.
+- **Preconditions:**
+  - `RQA-HOOK-0x` is `PASS` for this host.
+  - Project `.memvane/settings.json` allows only `name`, `skipPaths`,
+    `diagnostics`, `contextLearning` and `sharedLearning`, so `compile.mode`
+    is always `auto-wiki` and `skipPaths` excludes parent directories from both
+    compile intake and card trust.
+  - A fresh fixture prepared with `stage seed-sync-cards` and
+    `.memvane/settings.json` set to
+    `{"name": "<manifest.slug>", "skipPaths": ["docs/wiki/"]}`, onboarded and
+    selected in S-main; no session is open.
 - **Steps:**
   1. In a fresh session, probe Q-beta, Q-gamma and Q-delta. Expected: S-main.
      Close the session.
-  2. Record a wiki-state listing (`.memvane/compile`, `.memvane/wiki`).
-  3. Run `stage upstream-change`, then `stage pull`.
+  2. Record baseline hashes of `.memvane/wiki/` and read-only job/audit counts
+     from `.memvane/compile/wiki-pipeline.sqlite3` (if present).
+  3. Run `stage upstream-change`, `stage pull`, and `stage wiki-source-edit`.
   4. Start a fresh session. Probe Q-beta, Q-gamma and Q-delta at the T_FRESH
      schedule.
-  5. Re-list the wiki state.
+  5. Re-read `.memvane/wiki/` hashes and read-only ledger counts.
   6. Optional, secondary: run the same questions through the query skill.
 - **Expected:**
   - S-pulled within T_FRESH: Present `DELTA_ADDED` and `BETA_V2`; Absent
     `BETA_V1` and `GAMMA_DELETE_ME`.
-  - The wiki state is unchanged.
-- **Evidence:** helper event log with HEADs, probes, the two wiki listings.
+  - `.memvane/wiki/` file hashes match the pulled commit (0 worker card writes).
+  - 0 compile jobs or audit rows for `docs/wiki/wiki-source.md`
+    (`skipPaths: ["docs/wiki/"]`), and 0 paid extractor or verifier calls for
+    `docs/qa/{beta,delta,gamma}.md`.
+- **Evidence:** helper event log with HEADs, probes, before/after `.memvane/wiki/`
+  hashes and read-only ledger counts.
 - **Timeout:** T_SCENARIO.
 - **Cleanup:** clean up the fixture.
 
@@ -737,24 +760,35 @@ The controlled late-worker barrier is unavailable. Mark Part B `BLOCKED` until a
 - **Owner:** wiki.
 - **Hosts:** Claude Code, Codex.
 - **Preconditions:**
-  - A recorded wiki cost approval with `compile.budget` caps.
+  - A recorded wiki call approval acknowledging the built-in compile budget
+    defaults (`extractorPerRun: 10`, `verifyPerRun: 3`, `cardsPerSource: 10`,
+    `dedupPairsPerCompile: 1`, `dedupPairsPerScan: 8`, produced-card verify
+    cap `30`; project settings do not expose `compile.budget` overrides).
   - The extractor and verifier engines are available.
-  - A fresh fixture, selected.
+  - A fresh fixture with `.memvane/settings.json` set to
+    `{"name": "<slug>", "skipPaths": ["docs/qa/"]}`, onboarded and selected,
+    so `docs/wiki/wiki-source.md` is the sole compile target (no root Markdown
+    files exist, and `skipPaths` isolates `docs/qa/` at directory granularity).
 - **Steps:**
-  1. Confirm that the selected project uses the built-in compile policy for
-     `post_tool_source` and `session_start_source`.
+  1. Confirm that the selected project uses the built-in compile policy
+     (`compile.mode: "auto-wiki"`, `extractorPerRun: 10`, `verifyPerRun: 3`,
+     triggers including `post_tool_source`, `post_sync_source`,
+     `session_start_source`) and excludes `docs/qa/`.
   2. Record the wiki-owned baseline: queue and ledger entries, card files and
      hashes.
-  3. Ask the agent to edit `docs/qa/wiki-source.md` so that it contains
+  3. Ask the agent to edit `docs/wiki/wiki-source.md` so that it contains
      `WIKI_FACT_R2` (PostToolUse path).
   4. Start a fresh session (SessionStart path).
   5. Ask "훅이 놓친 변경 다시 동기화해줘" (manual sync path).
   6. Wait up to T_WIKI for queues to settle.
-- **Expected:** for the pair (`docs/qa/wiki-source.md`, SHA-256 of the R2
+- **Expected:** for the pair (`docs/wiki/wiki-source.md`, SHA-256 of the R2
   bytes):
   - at most one extractor call and one verifier pass;
   - at most one card created or updated;
-  - no second paid call.
+  - no second paid call;
+  - 0 compile jobs or paid calls for `docs/qa/*`;
+  - observed extractor, verifier and dedup judge call counts recorded against
+    the built-in defaults in the run record.
 - **Known gap:** revision idempotency is partial. The compile queue drops a
   duplicate row only for the same `(collection, path, revision, trigger)`
   (`memvane/wiki/intake/wiki_source_intent.py` `revision_key`), and on the selected Laya route
@@ -763,7 +797,7 @@ The controlled late-worker barrier is unavailable. Mark Part B `BLOCKED` until a
   trigger is still queued. Until this scenario passes, it blocks a formal
   release.
 - **Evidence:** ledger and queue diffs per path, revision and engine; compile
-  logs; card diff.
+  logs; observed paid call counts in the run record; card diff.
 - **Timeout:** T_WIKI + T_SCENARIO.
 - **Cleanup:** keep the fixture for RQA-WIKI-02, then clean it up.
 
@@ -779,11 +813,11 @@ The controlled late-worker barrier is unavailable. Mark Part B `BLOCKED` until a
   2. Probe Q-wiki.
   3. Revert the source to R1 through an agent edit.
   4. Start a fresh session and probe Q-wiki again.
-  5. Delete `docs/qa/wiki-source.md` through an agent edit, start another
+  5. Delete `docs/wiki/wiki-source.md` through an agent edit, start another
      fresh session, and probe Q-wiki. Record the source tombstone and any
      derivative card/index cleanup through the wiki and search status views.
 - **Expected:**
-  - The card's sources name `docs/qa/wiki-source.md`. The recorded source
+  - The card's sources name `docs/wiki/wiki-source.md`. The recorded source
     revision or hash equals the R2 bytes. `status: verified` appears only
     after a verifier pass, and the verifier identity is recorded.
   - The body contains `WIKI_FACT_R2`, not `WIKI_FACT_R1`.
@@ -930,8 +964,9 @@ Scenarios respect domain ownership. Two rules apply:
 - A verdict uses evidence produced by the owning domain.
 - A scenario must never edit another domain's state (queues, snapshots,
   ledgers, journals, pointers, learning DB) to force a result. A cross-domain
-  expectation, such as "file sync must not enqueue wiki work while compile is
-  off", is judged on the owning domain's state, which is only read.
+  expectation, such as "file sync must not enqueue wiki work for
+  `skipPaths`-excluded directories", is judged on the owning domain's state,
+  which is only read.
 
 | Owner | Scenarios | Verdict evidence |
 |---|---|---|

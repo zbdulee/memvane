@@ -48,6 +48,9 @@ EVENT_FIELDS = ('event', 'ts', 'ms', 'host', 'session', 'install', 'pluginVersio
                 'generation', 'files')
 AGED_STAGES = ('pinMs', 'lexicalMs', 'stillCurrentMs')
 AGED_STAGE_LIMIT_MS = 50
+AGED_SYNC_MIN_SAMPLES = 3
+AGED_SYNC_ABS_TOLERANCE_MS = 200
+AGED_SYNC_REL_TOLERANCE = 0.15
 SELECTED_ZERO = 'laya_selector_selected_zero'
 LONG_PASTE_CHARS = 1000
 SHORT_PASTE_STABLE_READS = 2
@@ -317,6 +320,31 @@ def _p50(rows, field):
     return round(statistics.median(values), 3) if values else None
 
 
+def _sync_samples(rows):
+    """Sync pass rows carrying numeric ``ms``, preferring ``indexed`` over other non-``unchanged`` passes."""
+    passes = [row for row in rows if row.get('event') == 'wake.sync' and type(row.get('ms')) in (int, float)]
+    indexed = [row for row in passes if row.get('outcome') == 'indexed']
+    return indexed if indexed else [row for row in passes if row.get('outcome') != 'unchanged']
+
+
+def _sync_limit_ms(before_ms):
+    return round(before_ms + max(AGED_SYNC_ABS_TOLERANCE_MS, before_ms * AGED_SYNC_REL_TOLERANCE), 3)
+
+
+def _judge_aged_sync(record, faults, values):
+    after_rows = record.get('after') or []
+    if not [row for row in after_rows if row.get('event') == 'wake.sync' and row.get('outcome') == 'indexed']:
+        faults.append('the edit was not indexed')
+    samples = {when: _sync_samples(record.get(when) or []) for when in ('before', 'after')}
+    before, after = (_p50(samples[when], 'ms') for when in ('before', 'after'))
+    limit = _sync_limit_ms(before) if before is not None else None
+    values.update(syncMsBefore=before, syncMsAfter=after, syncLimitMs=limit,
+                  syncSamplesBefore=len(samples['before']), syncSamplesAfter=len(samples['after']))
+    if before is not None and after is not None and after > limit:
+        faults.append('sync pass p50 %s -> %s ms (limit %s ms)' % (before, after, limit))
+    return len(samples['before']) < AGED_SYNC_MIN_SAMPLES or len(samples['after']) < AGED_SYNC_MIN_SAMPLES
+
+
 def judge_aged(record):
     """Q1: the long-lived install before and after the update."""
     if not record or not record.get('after'):
@@ -330,20 +358,17 @@ def judge_aged(record):
             faults.append('%s: no samples' % field)
         elif value > AGED_STAGE_LIMIT_MS:
             faults.append('%s p50 %s ms' % (field, value))
-    passes = {when: [row for row in record.get(when) or [] if row.get('event') == 'wake.sync']
-              for when in ('before', 'after')}
-    if not [row for row in passes['after'] if row.get('outcome') == 'indexed']:
-        faults.append('the edit was not indexed')
-    before, after = (_p50(passes[when], 'ms') for when in ('before', 'after'))
-    values.update(syncMsBefore=before, syncMsAfter=after)
-    if before is not None and after is not None and after >= before:
-        faults.append('sync pass ms %s -> %s' % (before, after))
+    short_samples = _judge_aged_sync(record, faults, values)
     stored, live = record.get('storedDev'), record.get('liveDev')
     values.update(storedDev=stored, liveDev=live)
-    note = '; '.join(faults)
+    notes = list(faults)
+    if short_samples:
+        notes.append('sync samples %d before, %d after (need %d each)'
+                     % (values['syncSamplesBefore'], values['syncSamplesAfter'], AGED_SYNC_MIN_SAMPLES))
     if stored is None or live is None or stored == live:
-        note = (note + '; ' if note else '') + 'dev NOT RUN (stored dev equals live dev)'
-    return item('Q1 RS-AGED', FAIL if faults else PASS, note, **values)
+        notes.append('dev NOT RUN (stored dev equals live dev)')
+    status = FAIL if faults else NOT_RUN if short_samples else PASS
+    return item('Q1 RS-AGED', status, '; '.join(notes), **values)
 
 
 def judge(plan, events, sessions, *, model_url=None, identity=None, aged=None):

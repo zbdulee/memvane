@@ -60,7 +60,7 @@ checkout of this repository.
 
 | ID | Where | When | Check |
 |---|---|---|---|
-| Q1 RS-AGED | smoke account | right before and right after the update | A long-lived install whose stored device number differs from the live one: five prompts that target different cards and one edit. Stage medians (`pinMs`, `lexicalMs`, `stillCurrentMs`) at most 50 ms, the edit indexed, the sync pass shorter than before the update. When the stored and live device numbers are equal the device item is `NOT RUN`. |
+| Q1 RS-AGED | smoke account | right before and right after the update | A long-lived install whose stored device number differs from the live one: five prompts that target different cards, plus three edits before and three edits after the update (three `indexed` `wake.sync` samples each). Stage medians (`pinMs`, `lexicalMs`, `stillCurrentMs`) at most 50 ms, the edits indexed, post-update `wake.sync` median at most `before + max(200 ms, 15% of before)` (fewer than three samples on either side is `NOT RUN` unless another check fails). When the stored and live device numbers are equal the device item is `NOT RUN`. |
 | Q2 RS-core | smoke account | the day of the update | The steps below on a new synthetic project. |
 | Q3 first daily check | working machine | the day of the update | Read-only: the SLO summary of the existing installs after the update, no process of an older version, selector maintenance completed, stored and live device numbers per install. |
 | Q4 SLO | working machine | 24 hours and 7 days | No `over` line in the SLO summary of the canary and the large project. |
@@ -131,7 +131,7 @@ request is longer than the shortest edit that starts an edit recall.
 | `memvane/learning/**` (cycle, teacher, apply) | the mock end-to-end learning check (in the suite) and the real-model learning proof |
 | `memvane/learning/**` (enrollment, renewal, enable) | old-bundle tests; selector maintenance `completed` on every install within 24 hours of the update |
 | `memvane/sync/**`, `skills/update/**` | RQA-SYNC-01, RQA-GIT-02 |
-| `memvane/wiki/**`, `skills/wiki-*/**` | RQA-WIKI-02; RQA-WIKI-01 after its cost limit is approved |
+| `memvane/wiki/**`, `skills/wiki-*/**` | RQA-WIKI-02; RQA-WIKI-01 after wiki call cost approval (built-in budget defaults) |
 | `memvane/install/**`, `memvane/provider/embed_runtime.py`, `locks/**`, `skills/setup/**` | RQA-INST-01, RQA-INST-03, RS-MODELURL |
 | `hooks/**`, host manifests, `memvane/route/**`, `memvane/settings/config.py` | all of RS-core and RQA-GIT-02 |
 | documents only | RS-ID and RS-RECALL |

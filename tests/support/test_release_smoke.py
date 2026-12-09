@@ -170,9 +170,13 @@ class Verdict(FixtureCase):
             after, model_url={'state': 'fetched', 'sha256': 'a' * 64, 'expected': 'a' * 64, 'size': 5},
             identity={'different': [], 'versions': ['1.1.0'], 'files': 3},
             aged={'storedDev': 1, 'liveDev': 2,
-                  'before': [{'event': 'wake.sync', 'outcome': 'failed', 'ms': 35000}],
+                  'before': [{'event': 'wake.sync', 'outcome': 'failed', 'ms': 35000},
+                             {'event': 'wake.sync', 'outcome': 'failed', 'ms': 35100},
+                             {'event': 'wake.sync', 'outcome': 'failed', 'ms': 34900}],
                   'after': [{'event': 'recall', 'pinMs': 18, 'lexicalMs': 9, 'stillCurrentMs': 12},
-                            {'event': 'wake.sync', 'outcome': 'indexed', 'ms': 900}]})
+                            {'event': 'wake.sync', 'outcome': 'indexed', 'ms': 900},
+                            {'event': 'wake.sync', 'outcome': 'indexed', 'ms': 910},
+                            {'event': 'wake.sync', 'outcome': 'indexed', 'ms': 890}]})
         self.assertTrue(result['valid'])
         self.assertEqual(set(statuses.values()), {smoke.PASS}, statuses)
         self.assertEqual(len(statuses), 11)
@@ -299,9 +303,14 @@ class Verdict(FixtureCase):
         self.assertNotIn(smoke.FAIL, statuses.values())
 
     def test_the_aged_install_leaves_the_device_item_unrun_when_devices_are_equal(self):
-        record = {'storedDev': 7, 'liveDev': 7, 'before': [{'event': 'wake.sync', 'ms': 30000}],
+        record = {'storedDev': 7, 'liveDev': 7,
+                  'before': [{'event': 'wake.sync', 'ms': 30000},
+                             {'event': 'wake.sync', 'ms': 30100},
+                             {'event': 'wake.sync', 'ms': 29900}],
                   'after': [{'event': 'recall', 'pinMs': 880, 'lexicalMs': 9, 'stillCurrentMs': 12},
-                            {'event': 'wake.sync', 'outcome': 'indexed', 'ms': 900}]}
+                            {'event': 'wake.sync', 'outcome': 'indexed', 'ms': 900},
+                            {'event': 'wake.sync', 'outcome': 'indexed', 'ms': 910},
+                            {'event': 'wake.sync', 'outcome': 'indexed', 'ms': 890}]}
         row = smoke.judge_aged(record)
         self.assertEqual(row['status'], smoke.FAIL)
         self.assertIn('pinMs p50 880', row['note'])
@@ -309,6 +318,72 @@ class Verdict(FixtureCase):
         record['after'][0]['pinMs'] = 18
         self.assertEqual(smoke.judge_aged(record)['status'], smoke.PASS)
         self.assertEqual(smoke.judge_aged(None)['status'], smoke.NOT_RUN)
+
+    def _aged_record(self, before_ms, after_ms, *, before_outcome='indexed', after_outcome='indexed',
+                     extra_before=(), extra_after=()):
+        return {
+            'storedDev': 1,
+            'liveDev': 2,
+            'before': [{'event': 'wake.sync', 'outcome': before_outcome, 'ms': ms} for ms in before_ms]
+            + list(extra_before),
+            'after': [{'event': 'recall', 'pinMs': 18, 'lexicalMs': 9, 'stillCurrentMs': 12}]
+            + [{'event': 'wake.sync', 'outcome': after_outcome, 'ms': ms} for ms in after_ms]
+            + list(extra_after),
+        }
+
+    def test_aged_sync_passes_on_same_bundle_jitter_and_single_spike(self):
+        # 1.1.15-like jitter: 2057 -> 2066 ms (+9 ms) passes.
+        jitter = smoke.judge_aged(self._aged_record([2040, 2057, 2080], [2050, 2066, 2095]))
+        self.assertEqual(jitter['status'], smoke.PASS, jitter)
+        self.assertEqual((jitter['syncMsBefore'], jitter['syncMsAfter'], jitter['syncLimitMs']),
+                         (2057, 2066, 2365.55))
+        self.assertEqual((jitter['syncSamplesBefore'], jitter['syncSamplesAfter']), (3, 3))
+
+        # Single-run outlier spike is absorbed by the 3-sample median.
+        spike = smoke.judge_aged(self._aged_record([2040, 2057, 2600], [2050, 2066, 3500]))
+        self.assertEqual(spike['status'], smoke.PASS, spike)
+
+        # Fast sync jitter within the 200 ms absolute tolerance floor passes.
+        fast = smoke.judge_aged(self._aged_record([280, 300, 320], [350, 420, 460]))
+        self.assertEqual(fast['status'], smoke.PASS, fast)
+        self.assertEqual(fast['syncLimitMs'], 500)
+
+        # Exact tolerance boundary (2000 + 15% = 2300 ms) passes.
+        boundary = smoke.judge_aged(self._aged_record([2000, 2000, 2000], [2300, 2300, 2300]))
+        self.assertEqual(boundary['status'], smoke.PASS, boundary)
+
+    def test_aged_sync_fails_when_artificially_slowed(self):
+        slow = smoke.judge_aged(self._aged_record([2040, 2057, 2080], [2450, 2500, 2550]))
+        self.assertEqual(slow['status'], smoke.FAIL, slow)
+        self.assertIn('sync pass p50', slow['note'])
+        self.assertIn('limit 2365.55', slow['note'])
+
+        slow_fast = smoke.judge_aged(self._aged_record([280, 300, 320], [520, 550, 580]))
+        self.assertEqual(slow_fast['status'], smoke.FAIL, slow_fast)
+
+        over_boundary = smoke.judge_aged(self._aged_record([2000, 2000, 2000], [2301, 2301, 2301]))
+        self.assertEqual(over_boundary['status'], smoke.FAIL, over_boundary)
+
+    def test_aged_sync_ignores_unchanged_passes_and_requires_three_samples(self):
+        with_unchanged = smoke.judge_aged(self._aged_record(
+            [2040, 2057, 2080],
+            [2050, 2066, 2095],
+            extra_before=[{'event': 'wake.sync', 'outcome': 'unchanged', 'ms': 40},
+                          {'event': 'wake.sync', 'outcome': 'unchanged', 'ms': 42}],
+            extra_after=[{'event': 'wake.sync', 'outcome': 'unchanged', 'ms': 38}],
+        ))
+        self.assertEqual(with_unchanged['status'], smoke.PASS, with_unchanged)
+        self.assertEqual((with_unchanged['syncMsBefore'], with_unchanged['syncMsAfter']), (2057, 2066))
+
+        short = smoke.judge_aged(self._aged_record([2057], [2066]))
+        self.assertEqual(short['status'], smoke.NOT_RUN, short)
+        self.assertIn('need 3 each', short['note'])
+
+        no_before = smoke.judge_aged(self._aged_record([], [2050, 2066, 2095]))
+        self.assertEqual(no_before['status'], smoke.NOT_RUN, no_before)
+
+        short_slow = smoke.judge_aged(self._aged_record([2057], [3500]))
+        self.assertEqual(short_slow['status'], smoke.FAIL, short_slow)
 
     def test_the_model_address_fails_on_another_hash_or_404_and_blocks_without_network(self):
         expected = {'expected': 'a' * 64}
