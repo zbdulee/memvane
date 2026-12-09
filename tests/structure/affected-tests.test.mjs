@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import {
   FILL, FOCUSED_SECONDS, FULL_RULES, GATED, HARNESS, HELPER_ARGV_NOTE, MAINTENANCE, REPO_GUARDS, changedFiles, classifyChange,
   commitInputProblem, contextNames, focusedEnv, judgeBatch, lastGuardResult, missingModules, moduleSelection,
-  nodeTestFiles, packBatches, parseArgs, plan, planFor, runCommand, runPlan, runnerModules, scanRefs,
+  nodeTestFiles, packBatches, parseArgs, plan, planErrors, planFor, runCommand, runPlan, runnerModules, scanRefs,
 } from '../../scripts/affected_tests.mjs';
 import { moduleDomain, runnerFiles, standaloneTestFiles } from '../support/parts.mjs';
 import { moduleFilter } from '../support/runner.mjs';
@@ -747,6 +747,15 @@ test('every domain runner has a context in the map and every context has a runne
   const runners = [...new Set(runnerFiles(ROOT).map((f) => moduleDomain(f).slice('memvane/'.length)))].sort();
   assert.deepEqual(runners, contexts);
   assert.deepEqual(realPlan(['docs/settings.md']).errors, []);
+});
+
+test('an unknown domain reports the actual file of each runner', () => {
+  const general = 'memvane/example/tests/run.test.mjs';
+  const wiki = 'memvane/example/tests/run-wiki.test.mjs';
+  assert.deepEqual(planErrors({ contexts: {} }, [general, wiki]), [
+    `runner ${wiki} has no context`,
+    `runner ${general} has no context`,
+  ]);
 });
 
 test('the real repository: a deleted domain runner fails the plan and runs the suite-structure checks', () => {

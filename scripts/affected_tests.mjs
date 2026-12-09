@@ -480,7 +480,7 @@ export function planErrors(contextMap, runners) {
   const domains = new Set(runners.map(runnerDomain));
   return [
     ...[...contexts].filter((c) => !domains.has(c)).sort().map((c) => `context ${c} has no memvane/${c}/tests/run.test.mjs`),
-    ...[...domains].filter((d) => !contexts.has(d)).sort().map((d) => `runner memvane/${d}/tests/run.test.mjs has no context`),
+    ...runners.filter((file) => !contexts.has(runnerDomain(file))).sort().map((file) => `runner ${file} has no context`),
   ];
 }
 

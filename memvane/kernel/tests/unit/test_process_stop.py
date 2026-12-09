@@ -72,17 +72,20 @@ class StopOwned(unittest.TestCase):
             self.assertFalse(process.stop_owned_checked(proc))
 
     def test_stop_owned_waits_for_group_absence_after_kill_succeeds(self):
-        proc = mock.Mock(pid=1234)
-        responses = (None, None, None, ProcessLookupError())
-        with mock.patch.object(process, 'time') as clock, \
-                mock.patch.object(process.os, 'killpg', side_effect=responses) as killpg:
-            clock.monotonic.return_value = 0
-            self.assertTrue(process.stop_owned(proc))
-        proc.wait.assert_called_once()
-        self.assertEqual(killpg.call_args_list, [
-            mock.call(proc.pid, signal.SIGTERM), mock.call(proc.pid, signal.SIGKILL),
-            mock.call(proc.pid, 0), mock.call(proc.pid, 0),
-        ])
+        # macOS can refuse the presence probe while a killed descendant awaits reaping.
+        for probe in (None, PermissionError()):
+            with self.subTest(probe=probe):
+                proc = mock.Mock(pid=1234)
+                responses = (None, None, probe, ProcessLookupError())
+                with mock.patch.object(process, 'time') as clock, \
+                        mock.patch.object(process.os, 'killpg', side_effect=responses) as killpg:
+                    clock.monotonic.return_value = 0
+                    self.assertTrue(process.stop_owned(proc))
+                proc.wait.assert_called_once()
+                self.assertEqual(killpg.call_args_list, [
+                    mock.call(proc.pid, signal.SIGTERM), mock.call(proc.pid, signal.SIGKILL),
+                    mock.call(proc.pid, 0), mock.call(proc.pid, 0),
+                ])
 
     def test_stop_owned_fails_if_a_signalled_group_is_still_present_at_the_deadline(self):
         proc = mock.Mock(pid=1234)

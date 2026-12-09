@@ -137,7 +137,6 @@ class CheckoutCacheEndToEnd(FixtureCase):
                 linked.write_card('concepts/side%02d.md' % index, title='side %d' % index,
                                   body='wren%02d verified body\n' % index, sources=[note])
                 linked.commit('side')
-                settle_index(linked.root)
             latest = {}
 
             def all_views_settled():
