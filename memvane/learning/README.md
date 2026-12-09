@@ -508,7 +508,7 @@ hook은 teacher 전송·격리·tier·전환 모듈을 import하지 않는다. S
 
 `select_published(..., allow_admit_spawn=False)`(dry-run recall)는 추론 receipt가 없을 때 trainer의 예측 검증을 띄우지 않고 `selector_not_prepared`로 답한다.
 
-1.1.16 이상 학습 클라이언트가 호환되는 신버전 resident를 확인하면 `laya_service_newer_bundle`을 `version_mismatch`로 매핑해 즉시 fallback한다. 프로토콜 비호환의 `laya_service_protocol_mismatch`도 `version_mismatch`로 매핑한다. recall 이벤트는 두 경우에 `selection_fallback=laya_selector_resident_service_version_mismatch`와 함께 원래 사유를 `selectorHostReason`에 기록한다.
+1.1.16 이상 학습 클라이언트가 호환되는 신버전 resident를 확인하면 `laya_service_newer_bundle`을 `version_mismatch`로 매핑해 즉시 fallback한다. 프로토콜 비호환의 `laya_service_protocol_mismatch`도 `version_mismatch`로 매핑한다. recall 이벤트는 두 경우에 `selection_fallback=laya_selector_resident_service_version_mismatch`와 함께 원래 사유를 `selectorHostReason`에 기록한다. 서명 불일치, 세부 사유를 전달하지 않는 worker의 `version_mismatch` 응답, 1.1.15 이하 클라이언트의 기록에서는 같은 fallback에 이 필드가 없을 수 있다. 이 필드가 없는 행은 세부 원인이 미분류다.
 
 ## 전역 Selector
 

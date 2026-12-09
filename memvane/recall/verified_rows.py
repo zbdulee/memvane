@@ -23,10 +23,10 @@ EDIT_PAIR_BUDGET = 91
 # The live selector refuses a prompt over this many UTF-8 bytes.
 SELECTOR_PROMPT_BYTES = 65536
 
-# Selector work measured by the inference worker (``adapter.predict_loaded``),
-# the service and its client, renamed for the recall event (no field name may
-# contain "token": the event log drops it). Allowed values are numbers, the
-# device, the checkpoint's hash prefix and fixed resident host reasons.
+# Map numeric measurements from the inference worker, service and client to
+# recall fields. The event log drops names containing "token".
+# _selector_measurement adds the device, checkpoint prefix and host reason
+# through separate branches.
 _SELECTOR_MEASURES = (('pairs', 'selectorPairs'), ('planned_pairs', 'selectorPlannedPairs'),
                       ('batches', 'selectorBatches'), ('truncated_pairs', 'selectorTruncatedPairs'),
                       ('max_batch_size', 'selectorBatchLimit'),

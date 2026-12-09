@@ -12,7 +12,7 @@ MemVane을 켠 호스트가 하나도 없으면 서비스는 drain하고 끝나�
 
 실행 번들이 사라지거나 최신 설치 버전이 아니면 기존 요청과 worker를 drain한 뒤 기존 successor lock을 통해 새 번들에 인계한다. 설치가 진행 중이면 새 번들을 확인할 때까지 lease를 보유한다. 모델 worker는 해당 설치의 provider 증명을 통과한 뒤에만 시작한다. 임베딩 클라이언트는 호환되는 신버전 resident에 연결할 수 있다.
 
-1.1.16 이상 학습 클라이언트는 호환되는 신버전 resident를 확인하면 즉시 fallback한다. `laya_service_newer_bundle`은 추론 클라이언트에서 `version_mismatch`로 매핑된다. 이 코드로 매핑되는 `laya_service_protocol_mismatch`와는 recall 이벤트의 `selectorHostReason` 값으로 구분한다.
+1.1.16 이상 학습 클라이언트는 호환되는 신버전 resident를 확인하면 즉시 fallback한다. `laya_service_newer_bundle`은 추론 클라이언트에서 `version_mismatch`로 매핑된다. 이 코드로 매핑되는 `laya_service_protocol_mismatch`와는 recall 이벤트의 `selectorHostReason` 값으로 구분한다. 서명 불일치, 세부 사유 없는 worker 응답, 1.1.15 이하 클라이언트의 기록에도 같은 fallback이 나타날 수 있다. `selectorHostReason`이 없는 행은 세부 원인이 미분류다.
 
 기동 직전 증명에서 거부되거나 증명 파일을 읽지 못하면 그 설치의 상태와 재시도 횟수만 기록한다. 같은 모델을 쓰는 다른 설치는 자신의 증명으로 기동할 수 있다. 공유 worker의 재시도 횟수는 모델 프로세스의 기동 실패와 관측된 비정상 종료로만 증가한다. resident는 공유 socket 옆의 `w-<24 hex>.sock.resident.state`에 그 횟수와 시각을 기록하고 재시작 때 남은 기한을 복원한다. 모델 기동에 성공하면 공유 횟수는 0이다. 미래 시각의 공유 실패를 복원하면 횟수 0을 원자적으로 기록한다. 공유 재시도 기한을 기다리는 새 프로젝트는 남은 시간과 5분 중 짧은 쪽에 채택을 예약한다. `adopt` 요청은 아직 만료되지 않은 공유 재시도 예약을 앞당기지 않는다.
 
