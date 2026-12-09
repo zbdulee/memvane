@@ -186,6 +186,7 @@ function useOverview(enabled: boolean, writable: boolean) {
         apply: next => {
           if (version !== overviewRequest.current) return;
           refreshed = next.snapshot.state === 'complete';
+          if (refreshed) setRescanNotice(null);
           if (!manual) setAutoRescanFailed(!refreshed);
           else if (next.snapshot.state !== 'stale') setAutoRescanFailed(false);
           setOverview(next);
