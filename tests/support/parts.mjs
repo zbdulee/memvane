@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-export const TIERS = ['unit', 'integration', 'statemachine'];
+export const TIERS = ['unit', 'integration', 'statemachine', 'wiki'];
 export const DEFAULT_SECONDS = 10;
 // The standalone non-runner node test files in the last part.
 export const REST_SECONDS = 450;
@@ -43,13 +43,18 @@ function walk(dir, visit) {
   }
 }
 
-// Every domain runner file (a `run.test.mjs` directly under a `tests` directory), sorted, relative to `root`.
+// A domain runner lives directly under tests/ and may name a group of tiers.
+export function isRunnerPath(path) {
+  return /^memvane\/(?:.+\/)?tests\/run(?:-[a-z]+)?\.test\.mjs$/.test(path);
+}
+
+// Every domain runner file, sorted, relative to `root`.
 export function runnerFiles(root = ROOT) {
   const found = [];
   walk(join(root, 'memvane'), (path, entry, isDir) => {
-    if (!isDir && entry.name === 'run.test.mjs' && basename(dirname(path)) === 'tests') {
-      found.push(relative(root, path).split(/[\\/]/).join('/'));
-    }
+    if (isDir || basename(dirname(path)) !== 'tests') return;
+    const file = relative(root, path).split(/[\\/]/).join('/');
+    if (isRunnerPath(file)) found.push(file);
   });
   return found.sort();
 }

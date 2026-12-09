@@ -9,7 +9,7 @@ import os
 from unittest import mock
 
 from memvane.ui import wiki_adapters
-from memvane.ui.tests.integration import test_wiki_list_reads as reads
+from memvane.ui.tests.wiki import test_wiki_list_reads as reads
 
 
 class WikiCardDigestTests(reads.WikiListReadCase):

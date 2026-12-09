@@ -21,6 +21,13 @@
 
 시험 프로세스(`QMD_SETUP_GUARD_FIXTURE=1` 또는 `MEMVANE_TEST_RUNTIME_ROOT`)는 HOME이 계정 실제 홈이면 이 디렉터리를 읽거나 쓰지 않고(`ui_fixture_live_home`), 브라우저를 열지 않는다.
 
+UI Python focused 검사는 각 묶음을 별도 가드에서 실행한다.
+
+```bash
+npm run test:focused -- memvane/ui/tests/run.test.mjs
+npm run test:focused -- memvane/ui/tests/run-wiki.test.mjs
+```
+
 ## 수명주기
 
 `lifecycle.ensure_server`는 `server.lock` 아래에서 기록된 서버의 pid 생존과 `GET /api/internal/status`의 `instanceNonce` 일치를 확인해 재사용한다. 실행 중인 번들보다 버전이 엄격히 높거나(`version_key` 비교, `bundle_lifecycle.newer`와 같은 규칙) 실행 중인 `bundleRoot`가 사라졌거나 손상됐을 때만 drain 후 교체한다. 같은 버전이나 낮은 버전의 호스트는 기존 서버를 재사용한다. 새 서버는 `python3 -B`, `DEVNULL`, `close_fds=True`, 새 세션으로 분리 기동한다.

@@ -21,20 +21,23 @@ def _refused_while_running(process):
 
 
 def _group_gone(pid):
-    """Kill the group once more; False when it stays refused past ``STOP_WAIT``
-    (exited descendants of an exited leader are reaped within moments)."""
+    """Kill remaining members and wait up to ``STOP_WAIT`` for group absence."""
     deadline = time.monotonic() + STOP_WAIT
+    signalled = False
     while True:
         try:
-            os.killpg(pid, signal.SIGKILL)
+            if not signalled:
+                os.killpg(pid, signal.SIGKILL)
+                signalled = True
+            # Signal delivery can precede descendant exit and reaping.
+            os.killpg(pid, 0)
         except ProcessLookupError:
             return True
         except PermissionError:
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(.01)
-        else:
-            return True
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(.01)
 
 
 def stop_owned(process):

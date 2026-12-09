@@ -23,7 +23,7 @@ from unittest import mock
 
 from memvane.settings import types as settings_types
 from memvane.ui import action_runner, cli
-from memvane.ui.tests.integration import test_wiki_api as base
+from memvane.ui.tests.wiki import test_wiki_api as base
 from memvane.ui.tests.integration.test_phase2_actions import _Phase2Case
 from memvane.wiki.card import api as wiki_card
 from memvane.wiki.compile import api as compile_api
