@@ -55,10 +55,39 @@
 | 1.1.9 | 학습·색인 admission 분리(1.1-3: `index_check`·`index-demand.json`·`learning-reservation.json`·협조 양보 5초 상한 및 cursor 재개·대기 사유 상세), 로컬 웹 대시보드 Phase 2 제어 액션(sync·최소 settings 편집/미리보기·복구·상태 정리·Teacher on/off·체크포인트 롤백·온보딩 위저드·`previewSha256` 2단계 확인·`readOnlyReason` 가드), 소형 운영 패치 묶음(재봉인·온보딩 안내·`setup` gitignore 안내·호스트 env 격리·CI 타이밍 테스트 안정화) |
 | 1.1.10 | 위키 검수 복구 및 제외 경로 정산(`target_source_folder_excluded`·`source_folder_excluded` compile 영구 종결, 추출 외삽 금지·검수 요약 허용 프롬프트 조정, 수동 `enqueue_manual_review`·`enqueue_manual_recompile` API 및 `latest_verify_outcomes`·`v1_pending_verify_count` 조회, stale `generated` 카드 `wakePending` 7일 쿨다운·cap 보류 커서 유지, 대시보드 Wiki 탭 1.x 이관 배너·검수 판정 배지·`previewSha256` 기반 다시 검수/원문 재추출 제어 및 `ui action-wiki-reverify`/`recompile` CLI) |
 
+### 원문을 되돌린 직후의 옛 카드 주입
+
+- **현재 동작.** 선택된 Laya 위키 검색은 마지막으로 게시된 위키 색인만 조회하고, 검색 시 원문의 현재성을 다시 확인하지 않는다. 원문을 이전 revision으로 되돌리면 다음 컴파일과 게시가 끝날 때까지 새 revision의 카드가 `verified`로 주입된다. 1.1.15 smoke의 RQA-WIKI-02(Claude·Codex)가 이 단계에서 `FAIL`이다.
+- **범위.** 계약(색인 지연 허용)과 QA 기대(되돌린 뒤 옛 카드를 현재 내용으로 주입하지 않음) 중 무엇을 기준으로 할지 사용자 결정으로 정한다. 현재성 확인을 넣으면 hook 지연 예산 안에서 반환 카드의 원문 hash만 대조하는 방식을 검토한다. 기준을 바꾸지 않으면 `docs/release-agent-qa.md`의 기대를 계약에 맞춘다.
+- **의존.** 없음. **크기.** M. **불변.** 확인.
+- **합격.** RQA-WIKI-02의 되돌림 단계가 정한 기준대로 `PASS`이고, recall hook 지연이 목표 안에 든다.
+
+### 다른 브랜치에 원문이 남은 카드의 은퇴
+
+- **현재 동작.** 원문을 지워도 같은 경로의 원문이 다른 브랜치에 남아 있으면 `wiki_source_retire`가 은퇴를 보류한다(`held_branch`). 그 사이 카드는 현재 브랜치의 recall에 계속 주입된다. 1.1.15 smoke의 RQA-WIKI-02 삭제 단계가 이 때문에 `FAIL`이다.
+- **범위.** 현재 브랜치에서 원문이 사라진 카드를 그 브랜치의 recall에서 뺄지, 보류를 유지할지 사용자 결정으로 정한다. 브랜치별 view와 은퇴 보류의 관계를 상태 조합표로 쓴다.
+- **의존.** 없음. **크기.** M. **불변.** 확인.
+- **합격.** RQA-WIKI-02의 삭제 단계가 정한 기준대로 `PASS`이고, 다른 브랜치로 돌아가면 그 브랜치의 카드가 다시 주입된다.
+
+### skipPaths의 파일 단위 제외
+
+- **현재 동작.** `memvane/settings/source_exclusion.py`의 `excluded_source`는 디렉터리 경로만 비교한다. `skipPaths`로 개별 파일을 제외할 수 없다.
+- **범위.** 파일 경로 항목을 허용할지 사용자 결정으로 정한다. 허용하면 sync·compile·대시보드 미리보기의 제외 판정과 1.x 번들이 같은 설정을 읽을 때의 동작을 맞춘다.
+- **의존.** 없음. **크기.** S. **불변.** 확인(settings 키는 그대로이고 값의 뜻이 넓어진다).
+- **합격.** 파일 하나를 제외한 fixture에서 그 파일의 compile·색인 호출이 0이고, 같은 디렉터리의 다른 파일은 그대로 처리된다.
+
+### 출시 QA 문서와 설정의 정합
+
+- **현재 동작.** `docs/release-agent-qa.md`의 RQA-SYNC-01 전제는 "compile is off"이다. RQA-WIKI-01 전제는 `compile.budget` 상한이다. 1.1.15의 프로젝트 설정은 `name`·`skipPaths`·`diagnostics`·`contextLearning`·`sharedLearning`만 허용해서 두 전제를 만들 수 없다. 1.1.15 smoke에서 RQA-SYNC-01이 `BLOCKED`다.
+- **범위.** 두 시나리오의 전제와 비용 기록 방식을 현재 설정으로 만들 수 있는 조건으로 고친다.
+- **의존.** 없음. **크기.** S. **불변.** 없음.
+- **합격.** 다음 smoke에서 RQA-SYNC-01과 RQA-WIKI-01이 전제 미충족 없이 실행된다.
+
 ## 한눈에
 
 | 릴리스 | 항목 | 크기 | 불변 |
 |---|---|---|---|
+| 1.1.16 | Selector 지연 회귀 | S~M | 없음 |
 | 1.1.16 | 전역 Selector 즉시 학습 | M | 확인 |
 | 1.1.16 | 출시 smoke Q1 sync 판정 | S | 없음 |
 | 1.1.16 | 첫 판정 inconclusive 카드의 폐기 경로 | S~M | 확인 |
@@ -66,6 +95,10 @@
 | 1.1.16 | 부하 민감 시험 정리 | S | 없음 |
 | 1.1.16 | 은퇴 보류 카드의 강등과 재검수 | M | 확인 |
 | 1.1.16 | 원장과 디스크 카드의 불일치 감지 | M | 확인 |
+| 1.1.16 | 원문을 되돌린 직후의 옛 카드 주입 | M | 확인 |
+| 1.1.16 | 다른 브랜치에 원문이 남은 카드의 은퇴 | M | 확인 |
+| 1.1.16 | skipPaths의 파일 단위 제외 | S | 확인 |
+| 1.1.16 | 출시 QA 문서와 설정의 정합 | S | 없음 |
 | 1.1.x | L3 검색 필요 판단기 | M | 없음 |
 | 1.1.x | 1.1.0 이월 항목 | S~M | 확인 |
 | 1.0.x | 2 resident 선행 요청 | M | 없음 |
@@ -103,6 +136,13 @@ L2 후속 ── L3
 
 ## 1.1.16
 
+### Selector 지연 회귀
+
+- **현재 동작.** 작업 머신의 설치 이벤트 로그에서 selector 단계 시간(`selectorMs`) 중앙값이 1.1.12 시기에는 약 250 ms다. 1.1.14부터는 2.5~3.0초로 올라 약 3초 deadline에 자주 걸린다. 한 설치에서는 같은 날 1.1.13 hook이 5 ms, 1.1.14 hook이 2,529 ms다. 1.1.15 hook도 1.4~2.4초다. 24시간 `overBudget`은 0.79~0.85다. 측정 시점 머신 부하(load average 약 8.6)가 함께 있어 원인은 정하지 않았다.
+- **범위.** 1.1.13·1.1.14·1.1.15 번들을 같은 질의와 같은 부하로 비교해 회귀 여부와 원인 변경을 찾는다. 회귀면 고치고, 부하 영향이면 근거를 남기고 deadline 처리를 확인한다.
+- **의존.** 없음. **크기.** S~M. **불변.** 없음.
+- **합격(live).** 카나리에서 24시간 selector 포함 recall이 hook 지연 목표(p50 1.5초·p95 2.5초) 안에 들고 `overBudget`이 0.02 이하다.
+
 ### 전역 Selector 즉시 학습
 
 - **현재 동작.** 전역 Selector 학습은 일정(`global-schedule.json`)이 되었을 때만 `global-selector` wake를 예약한다. 대시보드 Runtime의 「전역 Selector」 영역은 상태만 보여 준다.
@@ -134,7 +174,7 @@ L2 후속 ── L3
 
 ### 부하 민감 시험 정리
 
-- **대상.** `tests/e2e/checkout-cache.test.mjs`(연결 view `pending`), `tests/structure/affected-tests.test.mjs` 정리 단계의 `rmSync` `ENOTEMPTY`, `test_host_inventory_119`의 1초 벽시계 단정, `tests/support/support.test.mjs`의 `runModule` deny 시험의 Python 자식 준비 대기, 시스템 Python 3.9의 `ui/tests/run.test.mjs` 묶음이 900초 예산에 가까운 문제.
+- **대상.** `tests/e2e/checkout-cache.test.mjs`(연결 view `pending`), `tests/structure/affected-tests.test.mjs` 정리 단계의 `rmSync` `ENOTEMPTY`, `test_host_inventory_119`의 1초 벽시계 단정, `tests/support/support.test.mjs`의 `runModule` deny 시험의 Python 자식 준비 대기, 시스템 Python 3.9의 `ui/tests/run.test.mjs` 묶음이 900초 예산에 가까운 문제, `memvane/kernel/tests/unit/test_process_stop.py`의 `stop_owned` 하위 케이스(자식 종료 직후 프로세스 그룹 소멸을 바로 단정한다).
 - **범위.** 벽시계 단정을 개수·상태 단정으로 바꾸고, 대기는 `waitUntilAsync`와 부하 배율을 쓴다. 900초에 가까운 묶음은 파일을 나누거나 시간을 줄인다.
 - **의존.** 없음. **크기.** S. **불변.** 없음.
 - **합격.** CI와 로컬 focused에서 위 시험의 간헐 실패가 2주 동안 0건이다.
