@@ -230,7 +230,7 @@ flowchart TD
 - **목록 & 필터**: `verified` / `generated` / 검수·교체 대기(`verify_jobs` · 진행 중 `publish_txns`) / 원문 불일치(`stale`) / `skipPaths` 숨김 / `over_budget`(700토큰 목표 초과) 필터 및 전문 검색. `generated` 카드마다 최신 검수 상태 배지(`검수 대기`·`검수 보류`·`검수 실패`·`원장 불일치`·`검수 이력 없음`)를 함께 표시한다.
 - **카드 상세 + 원문 나란히 대조 + 수동 검수/재추출 제어**:
   - Frontmatter(`status`, `createdBy`, `sourceRevisions`, `sourceSpans`, `related`, `aliases`), 안전 마크다운 렌더, auto 블록(`<!-- qmd:auto:start -->` ~ `<!-- qmd:auto:end -->`)과 관리 블록 밖 내용 시각 구분, `related` 카드 인라인 링크.
-  - `generated` 카드 상세에서는 최신 `verifyOutcome`(verdict, result, jobState, engine, ts, reasons)과 함께 main checkout 전용 **다시 검수**(fresh 카드) 및 **원문 재추출**(원문 변경 또는 `fail` 카드) 버튼을 `previewSha256` 2단계 확인 모달로 제공한다.
+  - `generated` 카드 상세는 최신 `verifyOutcome`(verdict, result, jobState, engine, ts, reasons)을 표시한다. 쓰기 가능한 main 체크아웃의 「이전 이력 미확인」 카드에 현재 원문 증명이 있고 열린 검수 작업이 없으면 **다시 검수** 버튼을 표시한다. 확인 창은 이전 버전에서 검수했을 가능성과 검수 1회 비용을 안내한다. `previewSha256`이 카드와 원문 바이트를 승인에 묶는다.
   - **원문 파일 나란히 보기(On-demand)**: `"원문 보기"` 버튼 클릭 시에만 서버가 안전 경계 검증(§7.3) 후 원문 내용과 `sourceSpans` 줄 범위 하이라이트를 반환한다.
 
 #### 4) 런타임 · 학습 · 디스크 모니터 (사용자 UI 피드백 2·3번 반영)
@@ -398,7 +398,7 @@ http://127.0.0.1:<port>/#code=<one_time_code>&target=<targetId>&tab=overview
 | `POST /api/targets/<targetId>/actions/settings/preview` · `apply` | 세션 쿠키 + Origin/Header | `.memvane/settings.json` 검증 및 `skipPaths` 영향 미리보기 후 저장 |
 | `POST /api/targets/<targetId>/actions/wiki-reverify/preview` · `apply` | 세션 쿠키 + Origin/Header | main 체크아웃 `generated` 카드 1건 수동 재검수 미리보기 및 큐잉 (`action-wiki-reverify`) |
 | `POST /api/targets/<targetId>/actions/wiki-recompile/preview` · `apply` | 세션 쿠키 + Origin/Header | main 체크아웃 `generated` 카드 1건 원문 재추출 미리보기 및 큐잉 (`action-wiki-recompile`) |
-| `POST /api/targets/<targetId>/actions/wiki-reverify-bulk/preview` · `apply` | 세션 쿠키 + Origin/Header | main 체크아웃 적격 `generated` 카드 일괄 재검수 미리보기 및 큐잉 (`action-wiki-reverify-bulk`) |
+| `POST /api/targets/<targetId>/actions/wiki-reverify-bulk/preview` · `apply` | 세션 쿠키 + Origin/Header | main 체크아웃 적격 `generated` 카드 일괄 재검수 미리보기 및 큐잉 (`action-wiki-reverify-bulk`). 「이전 이력 미확인」 카드는 제외 |
 | `POST /api/targets/<targetId>/actions/wiki-recompile-bulk/preview` · `apply` | 세션 쿠키 + Origin/Header | main 체크아웃 적격 `generated` 카드 일괄 원문 재추출 미리보기 및 큐잉 (`action-wiki-recompile-bulk`) |
 | `POST /api/actions/cleanup/preview` · `apply` | 세션 쿠키 + Origin/Header | `state-cleanup` / `gc-index-runtime` (`previewSha256` 승인) |
 | `POST /api/installs/<installId>/actions/learning/teacher` · `rollback` | 세션 쿠키 + Origin/Header | Teacher on/off 및 직전 selector 롤백 |

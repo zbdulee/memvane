@@ -26,6 +26,7 @@ import {Badge, type Tone} from '../components/Badge';
 import {SafeMarkdown, cardHash} from '../components/SafeMarkdown';
 import {
   type DiscardedRecompileHandlers,
+  type LegacyReverifyHandlers,
   WikiGeneratedStatusBar,
   WikiV1MigrationBanner,
   WikiVerifyBadge,
@@ -55,6 +56,11 @@ export interface WikiPageProps extends WikiLoaders {
   previewRecompile?: (targetId: TargetId, rel: string) => Promise<WikiCardActionPreview>;
   applyRecompile?: (targetId: TargetId, rel: string, previewSha256: string) => Promise<WikiCardActionApplyResponse>;
   onRecompiled?: () => void;
+  reverify?: {
+    preview: (targetId: TargetId, rel: string) => Promise<WikiCardActionPreview>;
+    apply: (targetId: TargetId, rel: string, sha: string) => Promise<WikiCardActionApplyResponse>;
+    onQueued: () => void;
+  };
 }
 
 type Load<T> = {state: 'idle'} | {state: 'loading'} | {state: 'loaded'; data: T} | {state: 'failed'; message: string};
@@ -382,6 +388,7 @@ function CardDetail(props: {
   openSource: string | null;
   onSource: (path: string) => void;
   discardedRecompile?: DiscardedRecompileHandlers | undefined;
+  legacyReverify?: LegacyReverifyHandlers | undefined;
 }) {
   const {detail, targetId} = props;
   const paths = sourcePaths(detail);
@@ -393,6 +400,7 @@ function CardDetail(props: {
         key={`${detail.targetId}:${detail.rel}`}
         detail={detail}
         discardedRecompile={props.discardedRecompile}
+        legacyReverify={props.legacyReverify}
       />
       {paths.length > 0 ? (
         <div class="card-actions wiki-sources">
@@ -536,6 +544,7 @@ function WikiDetailSplit(props: {
   onSource: (path: string) => void;
   onCloseSource: () => void;
   discardedRecompile?: DiscardedRecompileHandlers | undefined;
+  legacyReverify?: LegacyReverifyHandlers | undefined;
 }) {
   if (props.activeCard === null) return null;
   const {detail} = props;
@@ -559,6 +568,7 @@ function WikiDetailSplit(props: {
             openSource={props.sourcePath}
             onSource={props.onSource}
             discardedRecompile={props.discardedRecompile}
+            legacyReverify={props.legacyReverify}
           />
         ) : null}
       </section>
@@ -598,6 +608,7 @@ export function WikiPage({
   previewRecompile,
   applyRecompile,
   onRecompiled,
+  reverify,
 }: WikiPageProps) {
   const targetId = selected?.targetId ?? null;
   const [filter, setFilter] = useState<WikiListFilter>('all');
@@ -695,6 +706,12 @@ export function WikiPage({
   const discardedRecompile = buildDiscardedRecompile(
     targetId, worktree, readOnly, detail, previewRecompile, applyRecompile, onRecompiled,
   );
+  const rel = detail.state === 'loaded' && detail.data.legacyReverifyEligible ? detail.data.rel : null;
+  const legacyReverify = !worktree && !readOnly && rel !== null && reverify ? {
+    preview: () => reverify.preview(targetId, rel),
+    apply: (sha: string) => reverify.apply(targetId, rel, sha),
+    onQueued: reverify.onQueued,
+  } : undefined;
   return (
     <div class={`wiki-layout${open ? ' wiki-layout-open' : ''}`}>
       <section class="card wiki-list-card" aria-label="Wiki 카드 목록">
@@ -773,6 +790,7 @@ export function WikiPage({
           setSource({state: 'idle'});
         }}
         discardedRecompile={discardedRecompile}
+        legacyReverify={legacyReverify}
       />
     </div>
   );

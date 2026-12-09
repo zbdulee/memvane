@@ -82,9 +82,9 @@ SSH·headless 환경에서는 브라우저 재기동 요청에 `ui_upgrade_manua
 | `GET /api/comments`, `POST /api/comments`, `POST /api/comments/update`, `POST /api/comments/delete` | 세션 | UI 피드백 코멘트 목록·생성·상태/본문 수정·삭제(`feedbackCommentsEnabled: true`일 때만 쓰기 허용, 기본 꺼짐 시 `403 ui_comments_disabled`) |
 | `POST /api/targets/<targetId>/actions/sync` | 세션 | 수동 `laya-sync` wake 큐잉 (`entry/run.py ui action-sync`) |
 | `GET /api/targets/<targetId>/actions/settings`, `POST .../preview`, `POST .../apply` | 세션 | minimal `.memvane/settings.json`(`skipPaths`·`diagnostics`) 카드 영향 미리보기 및 `previewSha256` 승인 저장 |
-| `POST /api/targets/<targetId>/actions/wiki-reverify/preview`, `POST .../apply` | 세션 | main 체크아웃 카드 하나의 수동 재검수(`enqueue_manual_review`). 본문 `{"rel"}`(apply는 `previewSha256` 추가), apply는 `entry/run.py ui action-wiki-reverify`로 위임 |
+| `POST /api/targets/<targetId>/actions/wiki-reverify/preview`, `POST .../apply` | 세션 | main 체크아웃 카드 하나의 수동 재검수(`enqueue_manual_review`). 「이전 이력 미확인」 카드는 미리보기의 `warning`에 이전 검수 가능성과 검수 1회 비용을 표시한다. 본문 `{"rel"}`(apply는 `previewSha256` 추가), apply는 `entry/run.py ui action-wiki-reverify`로 위임 |
 | `POST /api/targets/<targetId>/actions/wiki-recompile/preview`, `POST .../apply` | 세션 | main 체크아웃 카드 하나의 수동 원문 재추출(`enqueue_manual_recompile`). 형식은 `wiki-reverify`와 같고 `action-wiki-recompile`로 위임 |
-| `POST /api/targets/<targetId>/actions/wiki-reverify-bulk/preview`, `POST .../apply` | 세션 | main 체크아웃 내 적격 `generated` 카드 일괄 재검수(`action-wiki-reverify-bulk` 위임, 신규 등록 시 `laya-compile` wake 1회) |
+| `POST /api/targets/<targetId>/actions/wiki-reverify-bulk/preview`, `POST .../apply` | 세션 | main 체크아웃 내 적격 `generated` 카드 일괄 재검수(`action-wiki-reverify-bulk` 위임, 신규 등록 시 `laya-compile` wake 1회). 「이전 이력 미확인」 카드는 제외 |
 | `POST /api/targets/<targetId>/actions/wiki-recompile-bulk/preview`, `POST .../apply` | 세션 | main 체크아웃 내 적격 `generated` 카드 일괄 재추출(`action-wiki-recompile-bulk` 위임, 신규 등록 시 `laya-compile` wake 1회) |
 | `POST /api/targets/<targetId>/actions/restore/preview`, `POST .../apply` | 세션 | main 체크아웃 온보딩 해제(`restore-index-origin`) |
 | `POST /api/actions/cleanup/preview`, `POST .../apply` | 세션 | 해제된 설치 상태(`state-cleanup`) 또는 임베딩 런타임 세대(`gc-index-runtime`) 정리 |
@@ -149,6 +149,6 @@ Overview의 전체 프로젝트 보기(프로젝트 미선택)에서 쓰기 가�
 
 ## 위키 자동 운영과 호환 API
 
-대시보드 Wiki 화면은 조회 필터와 상태 표시 전용이다. 위키 카드 생성·검수·재검수·재추출·중복 정리·1.x 이관은 백그라운드에서 자동으로 처리되며, 일반(`verified`·`generated`) 카드 화면에는 수동 실행 버튼이나 클릭형 상태 배지를 두지 않는다. 예외로 `status: discarded`(휴지통) 카드 상세 화면에서는 main 체크아웃·쓰기 가능 모드에 한해 명시적 회복용 **재컴파일** 버튼(`wiki-recompile` preview→apply)만 제공한다(**재검수**는 제공하지 않으며 `wiki-reverify`는 `422`로 거절한다). 왼쪽 프로젝트 트리의 `···` 메뉴는 프로젝트별 **색인 동기화 요청**(`laya-sync` wake 예약)과 **프로젝트 설정 해제**를 제공한다.
+대시보드 Wiki 화면은 목록 필터와 카드 상태를 표시한다. 위키 카드 생성·검수·재추출·중복 정리·1.x 이관은 백그라운드에서 처리한다. 쓰기 가능한 main 체크아웃에서는 「이전 이력 미확인」 `generated` 카드에 현재 원문 증명이 있고 열린 검수 작업이 없으면 카드 상세에 **다시 검수** 버튼을 제공한다. 확인 창은 이전 버전에서 검수했을 가능성과 검수 1회 비용을 안내한다. 이 카드들은 `legacyUnverified`에 집계하며, `reverifyEligible`과 일괄 다시 검수에서 제외한다. 휴지통 카드 상세는 회복용 **재컴파일** 버튼(`wiki-recompile` preview→apply)을 제공하고 휴지통 카드의 `wiki-reverify` 요청은 `422`를 반환한다. 왼쪽 프로젝트 트리의 `···` 메뉴는 프로젝트별 **색인 동기화 요청**(`laya-sync` wake 예약)과 **프로젝트 설정 해제**를 제공한다.
 
-`wiki_actions.py`의 단건·일괄 `reverify`·`recompile` 엔드포인트와 CLI(`action-wiki-reverify*`, `action-wiki-recompile*`)는 기존 클라이언트·도구 호환용(`recompile` 단건은 `discarded` 회복 버튼과 공용)으로 유지하며 자동 worker에서는 호출하지 않는다. preview는 카드 바이트를 체크아웃 경계(`O_NOFOLLOW`) 안에서 읽어 `cardSha256`, `staleReason`, `verifyOutcome`을 돌려주고, apply는 설치된 플러그인 캐시에서만 실행한다.
+`wiki_actions.py`의 단건·일괄 `reverify`·`recompile` 엔드포인트와 CLI(`action-wiki-reverify*`, `action-wiki-recompile*`)는 명시적 요청으로 동작한다. preview는 카드 바이트를 체크아웃 경계(`O_NOFOLLOW`) 안에서 읽어 `cardSha256`, `staleReason`, `verifyOutcome`을 돌려준다. apply는 설치된 플러그인 캐시에서만 실행한다. 카드 생성에 사용한 CLI를 확인할 수 없으면 설정에서 위키 검수 CLI를 지정해야 한다.

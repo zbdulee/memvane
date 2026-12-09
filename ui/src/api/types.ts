@@ -437,6 +437,7 @@ export interface WikiCardActionPreview {
   verifyOutcome: WikiVerifyOutcome | null;
   cardSha256: string;
   previewSha256: string;
+  warning?: string | null;
 }
 
 export interface WikiCardActionApplyResponse {
@@ -531,6 +532,7 @@ export interface WikiCardDetail {
   stale: boolean;
   staleReason: WikiStaleReason | null;
   verifyOutcome: WikiVerifyOutcome | null;
+  legacyReverifyEligible?: boolean;
 }
 
 export interface WikiSourceResponse {

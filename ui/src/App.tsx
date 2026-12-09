@@ -2,6 +2,7 @@ import {useCallback, useEffect, useMemo, useRef, useState} from 'preact/hooks';
 import {
   ApiError,
   applyWikiRecompile,
+  applyWikiReverify,
   createUiComment,
   deleteUiComment,
   exchangeLaunchCode,
@@ -16,6 +17,7 @@ import {
   getWikiList,
   getWikiSource,
   previewWikiRecompile,
+  previewWikiReverify,
   putPreferences,
   reconcileOverview,
   runQueryPlayground,
@@ -395,6 +397,7 @@ function DashboardTabs(props: {
         previewRecompile={previewWikiRecompile}
         applyRecompile={applyWikiRecompile}
         onRecompiled={props.refresh}
+        reverify={{preview: previewWikiReverify, apply: applyWikiReverify, onQueued: props.refresh}}
       />
     );
   }

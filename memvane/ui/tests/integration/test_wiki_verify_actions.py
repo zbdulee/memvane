@@ -19,6 +19,7 @@ State table (apply, one card; wake = ``runtime.request('laya-compile', ..., pull
 from __future__ import annotations
 
 import contextlib
+from datetime import datetime, timezone
 import hashlib
 import io
 import json
@@ -28,20 +29,27 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import time
 from unittest import mock
 
 from memvane.registry import api as registry
 from memvane.ui import cli, wiki_actions, wiki_adapters
 from memvane.ui.read_adapters import TargetError
 from memvane.ui.tests.integration.test_phase2_actions import _Phase2Case
+from memvane.ui.tests.tagged_bundles import old_bundle
 from memvane.ui.types import target_id
+from memvane.wiki.engines import api as engines
 from memvane.wiki.pipeline import api as pipeline
+from memvane.wiki.pipeline.types import DAY_NS, VERIFY_VERDICT_KIND
 from memvane.wiki.verify import api as verify
+from memvane.wiki.workspace import api as workspace
+from tests.support.case import scaled
 from tests.support.engines_fake import FakeEngines
 from tests.support.settings_fake import expanded
 
 REPO = Path(__file__).resolve().parents[4]
 V1_WRITER = REPO / 'memvane/wiki/compile/tests/tagged_v1_reviews.py'
+RELEASE_FIXTURES = V1_WRITER.parent
 CLAIM = {'claim': 'c', 'supported': True, 'quote': 'q'}
 PASS = {'verdict': 'pass', 'claims': [CLAIM], 'reasons': []}
 FAIL = {'verdict': 'fail', 'claims': [{**CLAIM, 'supported': False}], 'reasons': ['source contradicts claim']}
@@ -218,6 +226,189 @@ class ManualActionTests(_WikiVerifyCase):
 
     def preview(self, app, cookie, action, rel, tid=None):
         return self.post(app, cookie, tid or self.id, f'wiki-{action}/preview', {'rel': rel})
+
+    def _run_release(self, bundle, script, *args):
+        env = {**os.environ, 'PYTHONPATH': os.pathsep.join((str(bundle), str(REPO)))}
+        child = subprocess.run(
+            [sys.executable, '-B', str(RELEASE_FIXTURES / script), str(bundle), *map(str, args)],
+            cwd=bundle, env=env, capture_output=True, text=True, timeout=scaled(120))
+        self.assertEqual(child.returncode, 0, child.stderr)
+        return json.loads(child.stdout.splitlines()[-1])
+
+    def _detail(self, rel):
+        return wiki_adapters.wiki_card(self.id, rel, home=self.home)
+
+    def _receipt(self, rel):
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            return store.get_suppression(VERIFY_VERDICT_KIND, WIKI + rel)
+
+    def _approve_legacy(self, app, cookie, rel):
+        self.assertTrue(self._detail(rel)['legacyReverifyEligible'])
+        status, _, preview = self.preview(app, cookie, 'reverify', rel)
+        self.assertEqual(status, 200, preview)
+        self.assertEqual(preview['verifyOutcome']['result'], 'legacy_history_unverified')
+        self.assertIn('이전 버전에서 이미 검수했을 수 있습니다', preview['warning'])
+        self.assertIn('검수 1회 비용', preview['warning'])
+        return {'rel': rel, 'previewSha256': preview['previewSha256']}
+
+    def _apply_review(self, app, cookie, approval):
+        status, _, result = self.post(app, cookie, self.id, 'wiki-reverify/apply', approval)
+        return status, result
+
+    def _assert_only_manually_reviewed(self, app, cookie, rel):
+        before = self.rows(), len(self.wakes())
+        summary = wiki_adapters.wiki_list(self.id, home=self.home)['generatedSummary']
+        self.assertGreaterEqual(summary['legacyUnverified'], 1)
+        self.assertEqual(summary['reverifyEligible'], 0)
+        status, _, bulk = self.post(app, cookie, self.id, 'wiki-reverify-bulk/preview', {})
+        self.assertEqual(status, 200)
+        self.assertNotIn(rel, bulk['sampleRels'])
+        self.assertEqual(bulk['count'], len(bulk['sampleRels']))
+        counts = verify.reconcile_unreviewed(self.root, self.config)
+        self.assertEqual(counts['queued'], 0, counts)
+        self.assertEqual((self.rows(), len(self.wakes())), before)
+
+    def test_legacy_cutover_review_passes_or_keeps_without_inheriting_a_negative(self):
+        from tests.support.install_builder import build_install
+        from tests.support.project import Project
+
+        engines.set_extractor_cli('claude', phase='verify', home=self.home)
+        bundle = self.archive_release('v1.1.0')
+        rel = 'concepts/alpha.md'
+        for case, answer in enumerate((PASS, INCONCLUSIVE), 1):
+            with self.subTest(verdict=answer['verdict']):
+                scratch = self.tmp / f'legacy-cutover-{case}'
+                scratch.mkdir()
+                old = self._run_release(bundle, 'tagged_v1_consumed.py', scratch)
+                self.root = Path(old['root'])
+                self.project = Project(self.root, 'project', [])
+                for name in ('beta', 'gamma', 'delta'):
+                    (self.root / WIKI / f'concepts/{name}.md').unlink()
+                self.config = expanded(self.project, compile={'semanticDedup': {'enabled': False}})
+                install = build_install(self, self.project, install_id=str(case) * 32)
+                self.id = install.install_id
+                registered = registry.after_setup(
+                    'activate-index-origin', str(self.root), str(install.state),
+                    {'status': 'selected', 'phase': 'selected'})
+                self.assertIn(registered['status'], ('registered', 'unchanged'), registered)
+                with workspace.card_write_lock(self.root), workspace.mutation_lock(self.root):
+                    pipeline.migrate_from_v1(
+                        self.root, wiki_root=self.project.wiki,
+                        reviews=verify.v1_reviews(self.root, self.config),
+                        verdicts=verify.v1_verdicts(self.root, self.config))
+                self.assertTrue(pipeline.v1_migration_marked(self.root))
+                receipt = self._receipt(rel)['payload']
+                self.assertEqual((receipt['origin'], receipt['verdict']), ('v1_log_unproved', None))
+                self.assertNotIn('negativeStreak', receipt)
+                app, cookie = self.start()
+                self._assert_only_manually_reviewed(app, cookie, rel)
+                approval = self._approve_legacy(app, cookie, rel)
+                self.assertEqual(self.rows(), [])
+                status, result = self._apply_review(app, cookie, approval)
+                self.assertEqual((status, result['status']), (200, 'queued'), result)
+                self.assertEqual(self.rows(), [('queued', 'manual_reverify')])
+                self.assertEqual(len(self.drain(answer).calls), 1)
+                detail = self._detail(rel)
+                expected = 'verified' if answer is PASS else 'generated'
+                self.assertEqual(detail['frontmatter']['status'], expected)
+                self.assertFalse(detail['legacyReverifyEligible'])
+                verdict = self._receipt(rel)['payload']
+                self.assertEqual(verdict['verdict'], answer['verdict'])
+                self.assertNotIn('negativeStreak', verdict)
+                self.assertEqual(self._apply_review(app, cookie, approval)[0], 409)
+                self.assertEqual(self.rows(), [('done', 'manual_reverify')])
+
+    def _publish_without_review_history(self, name):
+        source = self.project.write_note(f'docs/{name}.md', 'Original source.\n')
+        revision = self.project.revision(source)
+        rel = f'concepts/{name}.md'
+        image = self.project.card_text(title=name, body=AUTO, sources=[source], status='generated').encode('utf-8')
+        job = {'kind': 'review', 'targetPath': WIKI + rel, 'expectedTargetHash': hashlib.sha256(image).hexdigest(),
+               'sources': [{key: revision[key] for key in ('kind', 'collection', 'path')}],
+               'sourceRevisions': [revision], 'sourceHash': HASH, 'engine': 'claude', 'trigger': 'post_tool_source'}
+        manifest = {'action': 'created', 'targetPath': WIKI + rel, 'sourceHash': HASH, 'status': 'generated'}
+        with workspace.card_write_lock(self.root), workspace.mutation_lock(self.root):
+            self.assertTrue(verify.publish_first_card(
+                self.root, self.project.wiki, job, image, review=True, manifest=manifest))
+        card = self.root / WIKI / rel
+        held = self.tmp / f'{name}.held'
+        card.rename(held)
+        self.assertEqual(len(self.drain(INCONCLUSIVE).calls), 0)
+        held.rename(card)  # Restore the original inode and let actual retention remove the unpaid terminal job.
+        return rel, card, source
+
+    def _prune_review_jobs(self):
+        with pipeline.open_pipeline(self.root) as store:
+            self.assertGreater(store.prune_terminal(time.time_ns() + 31 * DAY_NS)['verifyJobs'], 0)
+
+    def test_rowless_legacy_approvals_are_single_use_and_old_worker_can_consume(self):
+        from memvane.settings import types as settings_types
+
+        engines.set_extractor_cli('claude', phase='verify', home=self.home)
+        self.assertEqual(len(self.drain(PASS).calls), 1)  # Settle the fixture's unrelated queued card.
+        for name in ('inconc', 'failed', 'mismatch'):
+            (self.root / WIKI / f'concepts/{name}.md').unlink()
+        installed = self.home / '.hermes/plugins/memvane/memvane/settings/types.py'
+        installed.parent.mkdir(parents=True)
+        installed.write_bytes(Path(settings_types.__file__).read_bytes())
+        app, cookie = self.start()
+        bundle = old_bundle('v1.1.14')
+        for name, answer in (('fresh-fail', FAIL), ('fresh-inconclusive', INCONCLUSIVE),
+                             ('released-verifier', INCONCLUSIVE)):
+            with self.subTest(name=name):
+                rel, card, source = self._publish_without_review_history(name)
+                if name == 'fresh-fail':
+                    status, _, old_bulk = self.post(app, cookie, self.id, 'wiki-reverify-bulk/preview', {})
+                    self.assertEqual((status, old_bulk['sampleRels']), (200, [rel]))
+                self._prune_review_jobs()
+                self.assertIsNone(self._receipt(rel))  # The UI must detect rowless legacy from the real generation.
+                self._assert_only_manually_reviewed(app, cookie, rel)
+                if name == 'fresh-fail':
+                    status, _, skipped = self.post(app, cookie, self.id, 'wiki-reverify-bulk/apply',
+                                                   {'previewSha256': old_bulk['previewSha256']})
+                    self.assertEqual((status, skipped['queued'], skipped['rejectedReasons']),
+                                     (200, 0, {'legacy_history_unverified': 1}), skipped)
+                approval = self._approve_legacy(app, cookie, rel)
+                before = self.rows(), len(self.wakes())
+                for path in (card, source):
+                    original = path.read_bytes()
+                    path.write_bytes(original + b'\nchanged\n')
+                    status, refused = self._apply_review(app, cookie, approval)
+                    self.assertEqual((status, refused['code']), (409, 'wiki_action_preview_changed'), refused)
+                    self.assertEqual((self.rows(), len(self.wakes())), before)
+                    path.write_bytes(original)
+                with mock.patch('memvane.kernel.paths.datetime') as clock:
+                    clock.now.return_value = datetime(2026, 12, 9, tzinfo=timezone.utc)
+                    status, result = self._apply_review(app, cookie, approval)
+                    self.assertEqual((status, result['status']), (200, 'queued'), result)
+                    self.assertEqual(self._apply_review(app, cookie, approval)[0], 409)
+                self.assertFalse(self._detail(rel)['legacyReverifyEligible'])
+                self.assertEqual(self.rows().count(('queued', 'manual_reverify')), 1)
+                self.assertEqual(len(self.wakes()), before[1] + 1)
+                if name == 'released-verifier':
+                    consumed = self._run_release(bundle, 'tagged_released_pipeline.py', 'verify',
+                                                 self.root, 1, 'inconclusive')
+                    self.assertEqual(len(consumed['calls']), 1, consumed)
+                else:
+                    self.assertEqual(len(self.drain(answer).calls), 1)
+                detail = self._detail(rel)
+                self.assertEqual(detail['frontmatter']['status'], 'generated')
+                self.assertEqual((detail['verifyOutcome']['verdict'], detail['verifyOutcome']['jobState']),
+                                 (answer['verdict'], 'done'))
+                self.assertFalse(detail['legacyReverifyEligible'])
+                self.assertEqual(self._apply_review(app, cookie, approval)[0], 409)
+                self.assertEqual(self.rows().count(('queued', 'manual_reverify')), 0)
+                self.assertEqual(len(self.wakes()), before[1] + 1)
+                verdict = self._receipt(rel)['payload']
+                if name == 'released-verifier':
+                    self.assertNotIn('negativeStreak', verdict)
+                else:
+                    self.assertEqual(verdict['negativeStreak']['count'], 1)
+                if answer is FAIL:
+                    listing = wiki_adapters.wiki_list(self.id, home=self.home)
+                    self.assertEqual(listing['generatedSummary']['recompileEligible'], 1)
+                    status, _, recompile = self.post(app, cookie, self.id, 'wiki-recompile-bulk/preview', {})
+                    self.assertEqual((status, recompile['sampleRels']), (200, [rel]))
 
     def test_reverify_preview_apply_roundtrip_wakes_compile_once(self):
         app, cookie = self.start()

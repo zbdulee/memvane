@@ -524,6 +524,7 @@ def verify_outcome_index(main_root, target_paths=None):
 
 from memvane.ui.wiki_generated_summary import (
     OutcomeIndex,
+    _is_legacy_unverified,
     _quick_is_generated,
     _source_hash_of,
     match_card_outcome,
@@ -645,6 +646,15 @@ def read_card_below(target, rel):
     return data, '/'.join(parts)
 
 
+def legacy_reverify_eligible(root, parsed, revisions, stale_reason, outcome):
+    """Whether these card and source bytes allow an explicit legacy re-review."""
+    if (not _is_legacy_unverified(outcome) or parsed['scalars'].get('status') != 'generated'
+            or not revisions or stale_reason is not None):
+        return False
+    paths = [item['path'] for item in revisions] + [span['path'] for span in _spans(parsed['block'])]
+    return not _is_hidden(paths, _skip_paths(root))
+
+
 def wiki_card(target_id, rel, *, home=None):
     """WikiCardDetail DTO: frontmatter fields and the auto/manual blocks of one card."""
     target = _target(target_id, home)
@@ -677,6 +687,9 @@ def wiki_card(target_id, rel, *, home=None):
         'stale': stale_reason is not None,
         'staleReason': stale_reason,
         'verifyOutcome': outcome,
+        'legacyReverifyEligible': (
+            target['kind'] == 'main' and (outcome or {}).get('jobState') not in OPEN_JOB_STATES
+            and legacy_reverify_eligible(root, parsed, block_revisions, stale_reason, outcome)),
     }
 
 
