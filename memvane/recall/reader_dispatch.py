@@ -650,7 +650,7 @@ def _query_persisted_schema3(endpoint, *, checkout, prompt, query_vector, deadli
                 if stages is not None:
                     stages.update(queries=list(queries), lexical=lexical, semantic=None, status='skipped')
                 return ReaderResult('schema3', endpoint.endpoint_id, selected.epoch, pin.gen_id,
-                                    [], 'skipped', frozenset(), {})
+                                    [], 'skipped', frozenset(), {}, handle.checkout_digest)
 
             partial = store_api.pinned_vector(store, pin) is None or record.get('vector_profile') is None
             qv, vector, proof, eff_deadline = _resolve_search_vector(
@@ -680,7 +680,7 @@ def _query_persisted_schema3(endpoint, *, checkout, prompt, query_vector, deadli
                 raise ValueError('reader_vector_caller_unproved')
             locations = {name + '/' + path: tuple(found) for path, found in spans.items() if found}
             return ReaderResult('schema3', endpoint.endpoint_id, selected.epoch, pin.gen_id,
-                                rows, status, frozenset(), locations)
+                                rows, status, frozenset(), locations, handle.checkout_digest)
 
     # A row-format head that moved between the pin and its read refuses with
     # view_head_changed; recall pins the new head once and never serves another view.

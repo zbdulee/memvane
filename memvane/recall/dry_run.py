@@ -263,9 +263,7 @@ def _dry_run_schema3(endpoint, proof, decision, linked, project, prompt, *, rout
                      use_semantic, use_selector, search_need, stack, epoch):
     """``serve_schema3_recall`` without its wakes, stderr lines or capture."""
     from memvane.settings import api as config
-    from memvane.journal import api as reader
     from memvane.recall import reader_dispatch
-    from memvane.recall.recall_scope import _proof_still_current
     epoch(proof)
     timings, notes = {}, []
     settings = config.load_project_config(decision['projectRoot'])
@@ -351,15 +349,33 @@ def _dry_run_schema3(endpoint, proof, decision, linked, project, prompt, *, rout
     if not selector['final']:
         return _empty('selected_zero' if reason == 'selected' else reason, notes=notes,
                       timings=timings, selector_result=selector, **fields)
-    record, _raw, current = reader.recheck_reader(endpoint)
-    if not _proof_still_current(current, proof):
-        _fail('selected_proof_changed')
-    with reader.pin_schema3(record, deadline=deadline, linked=linked, pin_view=False) as (
-            _store, _handle, head):
-        if head['gen_id'] != result.data_generation:
-            _fail('selected_proof_changed')
-    return dict(outcome='served', reason=reason, notes=notes, timings=timings,
+    final_trace = _Collected()
+    refusal = _dry_run_current_sources(selector, decision, linked, deadline, result,
+                                       endpoint, proof, final_trace)
+    notes.extend(final_trace.notes)
+    timings.update(final_trace.values)
+    return dict(outcome='empty' if refusal else 'served', reason=refusal or reason,
+                notes=notes, timings=timings,
                 selector_result=selector, **fields)
+
+
+def _dry_run_current_sources(selector, decision, linked, deadline, result, endpoint, proof, trace):
+    from memvane.recall.verified_rows import SOURCE_EMPTY, filter_current_sources, recheck_view
+
+    by_path = {row['path']: row for row in result.rows}
+    chosen = [by_path[row['path']] for row in selector['final']]
+    kept = filter_current_sources(chosen, decision, linked, deadline, trace)
+    paths = {row['path'] for row in kept}
+    discarded = {row['path']: 'source_not_current' for row in chosen if row['path'] not in paths}
+    refusal = recheck_view(endpoint, proof, result, linked=linked, deadline=deadline) if kept else SOURCE_EMPTY
+    if refusal and kept:
+        trace.note('laya_' + refusal)
+        discarded.update(dict.fromkeys(paths, refusal))
+    selector['final'] = [row for row in selector['final'] if row['path'] not in discarded]
+    for row in selector['decisions']:
+        if row['path'] in discarded:
+            row['decision'] = discarded[row['path']]
+    return refusal
 
 
 def _timings(timings, read):

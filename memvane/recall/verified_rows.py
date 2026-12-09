@@ -1,6 +1,11 @@
 """Card selection and the served answer of rows the index already verified."""
 from __future__ import annotations
 
+from contextlib import ExitStack
+import hashlib
+import os
+from pathlib import Path
+import stat
 import sys
 import time
 
@@ -204,13 +209,9 @@ def _select_verified_cards(decision, settings, prompt, rows, trace):
 
 
 def _serve_verified_rows(decision, settings, prompt, rows, *, top_n, title_only, locations,
-                         generation, still_current, vector_fallback, allow_mixed_generation,
+                         generation, check_sources, still_current, vector_fallback, allow_mixed_generation,
                          trace, own_view=False):
-    """Selector, trace and recheck of verified rows; returns the recall's answer.
-
-    ``still_current(chosen)``
-    is the store's own proof/view recheck after selection.
-    """
+    """Select, verify the final cards' sources and recheck their published view."""
     started = time.monotonic()
     try:
         chosen, reason, fallback = _select_verified_cards(decision, settings, prompt, rows, trace)
@@ -219,6 +220,9 @@ def _serve_verified_rows(decision, settings, prompt, rows, *, top_n, title_only,
     trace.fields(selection=reason, candidates=len(rows), generation=generation)
     from memvane.recall.domain.rules import limit_selected, selection_action
     chosen, answer_limit = limit_selected(chosen, top_n)
+    result_action = selection_action(reason, chosen)
+    if result_action == 'serve':
+        chosen = check_sources(chosen)
     if reason == 'selected':
         # How far the selector's served choice departs from the hybrid rank:
         # the chosen cards that are also among the three best ranked rows.
@@ -227,7 +231,6 @@ def _serve_verified_rows(decision, settings, prompt, rows, *, top_n, title_only,
     # Capture sees the verified pool and what was served: the selector's
     # choice, or the ranked rows when no prepared selector answered.
     capture = (settings, rows[:15], chosen)
-    result_action = selection_action(reason, chosen)
     if result_action != 'serve':
         if result_action == 'selected_zero':
             trace.note('laya_selector_selected_zero')
@@ -235,13 +238,17 @@ def _serve_verified_rows(decision, settings, prompt, rows, *, top_n, title_only,
             # The reason of a recall with no candidate rows; vector fallbacks stay notes.
             trace.final('no_candidates')
         return RecallAnswer(decision, capture=capture, own_view=own_view)
+    if not chosen:
+        return RecallAnswer(decision, capture=capture, own_view=own_view)
     started = time.monotonic()
     try:
-        current = still_current(chosen)
+        refusal = still_current()
     finally:
         trace.fields(stillCurrentMs=round((time.monotonic() - started) * 1000, 3))
-    if not current:
-        _fail('selected_proof_changed')
+    if refusal:
+        trace.note('laya_' + refusal)
+        trace.final(refusal)
+        return RecallAnswer(decision, own_view=own_view)
     chosen_paths = {row['path'] for row in chosen}
     return RecallAnswer(
         decision, rows=chosen, limit=answer_limit,
@@ -251,3 +258,202 @@ def _serve_verified_rows(decision, settings, prompt, rows, *, top_n, title_only,
                           if path in chosen_paths},
         allow_mixed_generation=allow_mixed_generation, selection_fallback=fallback,
         vector_fallback=vector_fallback, capture=capture, own_view=own_view)
+
+
+SOURCE_EMPTY = 'source_currentness_empty'
+SOURCE_BUDGET = 'source_revision_budget'
+SOURCE_UNVERIFIED = 'source_revision_unverified'
+_SOURCE_COUNTS = {'source_revision_changed': 'sourceRevisionChanged',
+                  'source_revision_absent': 'sourceRevisionAbsent',
+                  SOURCE_UNVERIFIED: 'sourceRevisionUnverified',
+                  SOURCE_BUDGET: 'sourceRevisionOverBudget'}
+_READ_SECONDS = 0.030  # The whole final set, at most three cards.
+_READ_BYTES = 8 * 1024 * 1024
+_CHUNK_BYTES = 64 * 1024
+_DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+_FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC
+
+
+class _Unverified(ValueError):
+    pass
+
+
+def _signature(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
+class _SourceReader:
+    def __init__(self, decision, linked, deadline):
+        main = Path(decision['projectRoot'])
+        self.root = main if linked is None else Path(linked['worktreeProjectRoot'])
+        self.roots = {}
+        self.collections = {item['name'] for item in decision['collections']}
+        for item in decision['collections']:
+            if item.get('role') == 'raw':
+                source_root = Path(item['sourceRoot'])
+                if source_root == main or main in source_root.parents:
+                    self.roots[item['name']] = source_root.relative_to(main)
+        self.deadline = min(deadline, time.monotonic() + _READ_SECONDS)
+        self.remaining_bytes = _READ_BYTES
+        self.seen = {}
+
+    def _check_time(self):
+        if time.monotonic() >= self.deadline:
+            raise _Unverified(SOURCE_BUDGET)
+
+    def _path(self, revision):
+        path = revision['path']
+        if (any(part in ('', '.', '..') for part in path.split('/')) or '\\' in path
+                or any(ord(char) < 32 or ord(char) == 127 for char in path)):
+            raise _Unverified(SOURCE_UNVERIFIED)
+        path = Path(path)
+        name = revision['collection']
+        # Renamed legacy collection labels still bind by path, as in card trust.
+        roots = (self.roots.get(name),) if name in self.collections else self.roots.values()
+        if not any(root in path.parents for root in roots):
+            raise _Unverified(SOURCE_UNVERIFIED)
+        return path
+
+    def _hash(self, fd, named):
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode) or _signature(before) != _signature(named):
+            raise _Unverified(SOURCE_UNVERIFIED)
+        size = before.st_size
+        if size > self.remaining_bytes:
+            raise _Unverified(SOURCE_BUDGET)
+        self.remaining_bytes -= size
+        digest = hashlib.sha256()
+        remaining = size
+        while remaining:
+            self._check_time()
+            data = os.read(fd, min(remaining, _CHUNK_BYTES))
+            self._check_time()
+            if not data:
+                raise _Unverified(SOURCE_UNVERIFIED)
+            digest.update(data)
+            remaining -= len(data)
+        if _signature(os.fstat(fd)) != _signature(before):
+            raise _Unverified(SOURCE_UNVERIFIED)
+        return digest.hexdigest(), size
+
+    def _read(self, path):
+        # Bind every hop, from the filesystem root through the worktree to
+        # the source. Recheck names against the opened nodes after hashing.
+        with ExitStack() as opened:
+            self._check_time()
+            parent = os.open('/', _DIRECTORY)
+            opened.callback(os.close, parent)
+            directories = []
+            parts = (*self.root.parts[1:], *path.parts)
+            for part in parts[:-1]:
+                self._check_time()
+                child = os.open(part, _DIRECTORY, dir_fd=parent)
+                opened.callback(os.close, child)
+                directories.append((parent, part, child))
+                parent = child
+            self._check_time()
+            name = parts[-1]
+            named = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if not stat.S_ISREG(named.st_mode):
+                raise _Unverified(SOURCE_UNVERIFIED)
+            self._check_time()
+            fd = os.open(name, _FILE, dir_fd=parent)
+            opened.callback(os.close, fd)
+            value = self._hash(fd, named)
+            self._confirm_names(parent, name, named, directories)
+            self._check_time()
+            return value
+
+    @staticmethod
+    def _confirm_names(parent, name, named, directories):
+        try:
+            if _signature(os.stat(name, dir_fd=parent, follow_symlinks=False)) != _signature(named):
+                raise _Unverified(SOURCE_UNVERIFIED)
+            for parent, name, child in reversed(directories):
+                info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                if not os.path.samestat(os.fstat(child), info):
+                    raise _Unverified(SOURCE_UNVERIFIED)
+        except FileNotFoundError as exc:
+            raise _Unverified(SOURCE_UNVERIFIED) from exc
+
+    def _observe(self, path):
+        try:
+            return self._read(path), None
+        except FileNotFoundError:
+            return None, 'source_revision_absent'
+        except _Unverified as exc:
+            return None, str(exc)
+        except (OSError, UnicodeError):
+            return None, SOURCE_UNVERIFIED
+
+    def check_card(self, row):
+        from memvane.wiki.card.api import card_revisions
+        revisions = card_revisions(row['body'])
+        if not revisions:
+            return SOURCE_UNVERIFIED
+        for revision in revisions:
+            try:
+                path = self._path(revision)
+            except _Unverified as exc:
+                return str(exc)
+            if path not in self.seen:
+                self.seen[path] = self._observe(path)
+            value, reason = self.seen[path]
+            if reason:
+                return reason
+            if value != (revision['sha256'], revision['size']):
+                return 'source_revision_changed'
+        return None
+
+
+def filter_current_sources(rows, decision, linked, deadline, trace):
+    """Keep current cards in selection order and share observations across cards."""
+    started = time.monotonic()
+    reader = _SourceReader(decision, linked, deadline)
+    kept, dropped = [], {}
+    for row in rows:
+        reason = reader.check_card(row)
+        if reason is None:
+            kept.append(row)
+        else:
+            dropped[reason] = dropped.get(reason, 0) + 1
+    for reason in dropped:
+        trace.note('laya_' + reason)
+    trace.fields(sourceCurrentnessMs=round((time.monotonic() - started) * 1000, 3),
+                 sourceCurrentnessDropped=sum(dropped.values()),
+                 **{_SOURCE_COUNTS[reason]: count for reason, count in dropped.items()})
+    if not kept:
+        trace.note('laya_' + SOURCE_EMPTY)
+        trace.final(SOURCE_EMPTY)
+    return kept
+
+
+def recheck_view(endpoint, proof, result, *, linked, deadline):
+    """The existing head-only check also fences the checkout used for hashing."""
+    from memvane.journal import api as reader
+    from memvane.recall.recall_scope import _proof_still_current
+    from memvane.recall.types import HostResponseError
+    from memvane.store.types import BlobStoreError
+
+    if time.monotonic() >= deadline:
+        return SOURCE_BUDGET
+    record, _raw, current = reader.recheck_reader(endpoint)
+    if not _proof_still_current(current, proof):
+        raise HostResponseError('selected_proof_changed')
+    try:
+        with reader.pin_schema3(record, deadline=deadline, linked=linked,
+                                pin_view=False) as (_store, handle, head):
+            if handle.checkout_digest != result.checkout_digest:
+                return 'source_checkout_changed'
+            if head['gen_id'] != result.data_generation:
+                return 'source_view_changed'
+    except BlobStoreError as exc:
+        if exc.reason in ('checkout_changed', 'view_preparing'):
+            return 'source_checkout_changed'
+        if time.monotonic() >= deadline:
+            return SOURCE_BUDGET
+        raise
+    if time.monotonic() >= deadline:
+        return SOURCE_BUDGET
+    return None

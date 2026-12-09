@@ -8,18 +8,19 @@ learning case or edit-recall session, and no read of the hook budget.
 """
 from __future__ import annotations
 
-from contextlib import closing, redirect_stderr
+from contextlib import closing, ExitStack, redirect_stderr
 import io
 import json
 import os
 from pathlib import Path
 import sqlite3
 import time
+from types import SimpleNamespace
 from unittest import mock
 
 from memvane.recall import api as recall_api
-from memvane.recall.tests.support import NOTE, RecallInstallCase
-from memvane.recall.types import DryRunRecallResult
+from memvane.recall.tests.support import NOTE, SHARED, RecallInstallCase
+from memvane.recall.types import DryRunRecallResult, RecallTrace
 from tests.support.case import FixtureCase
 from tests.support.install_builder import build_install
 from tests.support.project import make_project
@@ -294,6 +295,223 @@ class DryRunWorktree(DryRunCase):
         result = self.dry_run(cwd=linked.root)
         self.assertEqual((result.route, result.linked, result.outcome), ('worktree', True, 'served'))
         self.assertTrue(any(row['path'].endswith('heron.md') for row in result.fused_list))
+        (linked.root / self.note.name).unlink()
+        self.assertEqual(self.dry_run(cwd=linked.root).reason, 'source_currentness_empty')
+        self.assertEqual(self.dry_run().outcome, 'served')
+
+
+class CurrentSources(DryRunCase):
+    CARDS = 4
+
+    def write_card(self, topic):
+        source = self.fixture.write_note(f'raw/{topic}.md', NOTE + topic)
+        return self.fixture.write_card(f'concepts/{topic}.md', title=f'{topic} protocol',
+                                       sources=[source], body=f'Marker {SHARED} for {topic}.\n')
+
+    def warm_selector(self, stack, select):
+        warm = self.tmp / 'warm-service'
+        warm.mkdir(mode=0o700, exist_ok=True)
+        for path, value in (('memvane.learning.api.selector_prepared', True),
+                            ('memvane.runtime.api.service_root', warm),
+                            ('memvane.learning.api.inference_version', {'status': 'ready'})):
+            stack.enter_context(mock.patch(path, return_value=value))
+        return stack.enter_context(mock.patch('memvane.learning.api.select_published', side_effect=select))
+
+    def test_b13_published_rank_loses_stale_cards_without_refilling(self):
+        self.install.provider.admit_queries()
+        before = self.dry_run(SHARED).as_dict()
+        ranked = [row['path'] for row in before['fusedList']]
+        self.assertEqual(len(ranked), 4)
+        stale = self.project / 'raw' / ranked[0].rsplit('/', 1)[1]
+        stale.write_bytes(stale.read_bytes()[::-1])  # Same length, different SHA.
+        after = self.dry_run(SHARED).as_dict()
+        for stage in ('lexicalLists', 'semanticList', 'fusedList'):
+            self.assertEqual(after[stage], before[stage])
+        self.assertEqual([row['path'] for row in after['selectorResult']['final']], ranked[1:3])
+        self.assertIn('laya_source_revision_changed', after['notes'])
+
+        for path in ranked[1:3]:
+            (self.project / 'raw' / path.rsplit('/', 1)[1]).unlink()
+        dry = self.dry_run(SHARED, use_semantic=False)
+        self.assertEqual((dry.outcome, dry.reason), ('empty', 'source_currentness_empty'))
+        self.assertFalse(dry.selector_result['final'])
+        self.assertIn('laya_source_revision_absent', dry.notes)
+        self.assertIn('laya_source_currentness_empty', dry.notes)
+        context, _, event = self.recall(SHARED)
+        self.wakes.clear()
+        self.assertEqual(context, '')
+        self.assertEqual(event['reason'], dry.reason)
+        self.assertIn('laya_source_currentness_empty', event['notes'])
+        self.assertEqual((event['sourceRevisionChanged'], event['sourceRevisionAbsent']), (1, 2))
+
+        self.fixture.git('restore', '--', 'raw')
+        restored = self.dry_run(SHARED).as_dict()
+        self.assertEqual([row['path'] for row in restored['selectorResult']['final']], ranked[:3])
+
+    def test_b14_checkout_move_after_selection_rejects_the_old_result(self):
+        from memvane.journal import api as journal
+        from memvane.recall import verified_rows
+
+        original = verified_rows._select_verified_cards
+
+        def move(*args):
+            selected = original(*args)
+            self.fixture.git('commit', '--allow-empty', '-qm', 'move the checked-out HEAD')
+            return selected
+
+        with mock.patch.object(journal, 'pin_schema3', wraps=journal.pin_schema3) as pins, \
+                mock.patch.object(verified_rows, '_select_verified_cards', side_effect=move) as select:
+            context, _, event = self.recall(SHARED)
+        self.assertEqual(context, '')
+        self.assertEqual(event['reason'], 'source_checkout_changed')
+        self.assertEqual([call.kwargs.get('pin_view', True) for call in pins.call_args_list], [True, False])
+        select.assert_called_once()
+
+        from memvane.recall import dry_run
+        original_dry = dry_run._selector_stage
+
+        def move_dry(*args, **kwargs):
+            selected = original_dry(*args, **kwargs)
+            self.fixture.git('switch', '-qc', 'move-while-selecting')
+            return selected
+
+        self.wakes.clear()
+        with mock.patch.object(journal, 'pin_schema3', wraps=journal.pin_schema3) as pins, \
+                mock.patch.object(dry_run, '_selector_stage', side_effect=move_dry) as select:
+            result = self.dry_run(SHARED, use_semantic=False)
+        self.assertEqual((result.outcome, result.reason), ('empty', 'source_checkout_changed'))
+        self.assertFalse(result.selector_result['final'])
+        self.assertIn('laya_source_checkout_changed', result.notes)
+        self.assertEqual([call.kwargs.get('pin_view', True) for call in pins.call_args_list], [True, False])
+        select.assert_called_once()
+
+    def test_b13_b14_selector_order_shared_source_and_io_failure(self):
+        from memvane.journal import api as journal
+        from memvane.recall import verified_rows as current
+
+        self.fixture.write_card('concepts/lantern.md', title='Lantern protocol',
+                                sources=[self.project / 'raw/heron.md'], body=f'Marker {SHARED} for lantern.\n')
+        self.install.settle()
+        observed = []
+        original = current._SourceReader._read
+
+        def read(reader, path):
+            observed.append(path.as_posix())
+            if path.name == 'mosaic.md':
+                raise PermissionError('synthetic transient read failure')
+            return original(reader, path)
+
+        def select(pool, **_kwargs):
+            by_name = {row['path'].rsplit('/', 1)[1]: row for row in pool}
+            return {'reason': 'selected', 'final_results': [by_name[name + '.md'] for name in
+                    ('lantern', 'mosaic', 'heron', 'glacier')]}
+
+        with ExitStack() as stack:
+            selector = self.warm_selector(stack, select)
+            stack.enter_context(mock.patch.object(current._SourceReader, '_read', read))
+            stack.enter_context(mock.patch('memvane.wiki.pipeline.api.open_pipeline',
+                                           side_effect=AssertionError('pipeline opened during recall')))
+            pins = stack.enter_context(mock.patch.object(journal, 'pin_schema3', wraps=journal.pin_schema3))
+            dry = self.dry_run(SHARED, use_semantic=False, use_selector=True)
+            self.assertEqual(observed, ['raw/heron.md', 'raw/mosaic.md'])
+            self.assertEqual([row['path'].rsplit('/', 1)[1] for row in dry.selector_result['final']],
+                             ['lantern.md', 'heron.md'])
+            self.assertIn('laya_source_revision_unverified', dry.notes)
+            self.assertEqual([call.kwargs.get('pin_view', True) for call in pins.call_args_list], [True, False])
+            selector.assert_called_once()
+            pins.reset_mock()
+            selector.reset_mock()
+            observed.clear()
+            context, _, event = self.recall(SHARED)
+            self.assertEqual(observed, ['raw/heron.md', 'raw/mosaic.md'])
+            self.assertLess(context.index('for lantern'), context.index('for heron'))
+            self.assertNotIn('for mosaic', context)
+            self.assertNotIn('for glacier', context)
+            self.assertIn('laya_source_revision_unverified', event['notes'])
+            self.assertEqual([call.kwargs.get('pin_view', True) for call in pins.call_args_list], [True, False])
+            selector.assert_called_once()
+
+    def test_b14_search_skip_and_selector_zero_read_no_sources(self):
+        from memvane.recall import verified_rows as current
+
+        with ExitStack() as stack:
+            selector = self.warm_selector(stack, lambda *_a, **_k: {'reason': 'selected', 'final_results': []})
+            read = stack.enter_context(mock.patch.object(current._SourceReader, '_read', autospec=True))
+            with mock.patch.dict(os.environ, {'MEMVANE_SEARCH_NEED': 'on'}):
+                self.assertEqual(self.recall('ok')[2]['reason'], 'search_not_needed')
+            self.wakes.clear()
+            self.assertEqual(self.dry_run('ok', search_need='apply', use_selector=True).reason,
+                             'search_not_needed')
+            selector.assert_not_called()
+            _, _, event = self.recall(SHARED)
+            self.assertIn('laya_selector_selected_zero', event['notes'])
+            self.assertNotIn('laya_source_currentness_empty', event['notes'])
+            self.wakes.clear()
+            self.assertEqual(self.dry_run(SHARED, use_selector=True).reason, 'selected_zero')
+            self.assertEqual(selector.call_count, 2)
+            read.assert_not_called()
+
+    def test_b14_symlink_and_byte_budget_fail_closed(self):
+        from memvane.recall import verified_rows as current
+
+        before = self.dry_run(SHARED, use_semantic=False).selector_result['final']
+        first, second, third = [self.project / 'raw' / row['path'].rsplit('/', 1)[1] for row in before]
+        card_body = (self.fixture.wiki / before[0]['path'].split('/', 1)[1]).read_text()
+        restricted = {'projectRoot': str(self.project), 'collections': [{
+            'name': self.fixture.raw_name, 'role': 'raw', 'sourceRoot': str(self.project / 'restricted')}]}
+        with mock.patch.object(current._SourceReader, '_read', autospec=True) as read:
+            self.assertEqual(current.filter_current_sources([{'body': card_body}], restricted, None,
+                                                            time.monotonic() + 1, RecallTrace()), [])
+            read.assert_not_called()
+        outside = self.tmp / 'outside.md'
+        first.rename(outside)
+        first.symlink_to(outside)
+        second.write_bytes(second.read_bytes() + b' longer')
+        dry = self.dry_run(SHARED, use_semantic=False)
+        self.assertEqual(dry.selector_result['final'], before[2:])
+        self.assertIn('laya_source_revision_unverified', dry.notes)
+        self.assertIn('laya_source_revision_changed', dry.notes)
+        with mock.patch.object(current, '_READ_BYTES', third.stat().st_size - 1):
+            budget = self.dry_run(SHARED, use_semantic=False)
+        self.assertEqual(budget.reason, 'source_currentness_empty')
+        self.assertIn('laya_source_revision_budget', budget.notes)
+
+        # An intermediate directory link must also be refused, even when it
+        # points to the exact files that were published.
+        folder = self.project / 'raw'
+        renamed = self.tmp / 'old-raw'
+        folder.rename(renamed)
+        folder.symlink_to(renamed, target_is_directory=True)
+        result = self.dry_run(SHARED, use_semantic=False)
+        self.assertEqual(result.reason, 'source_currentness_empty')
+        self.assertIn('laya_source_revision_unverified', result.notes)
+
+    def test_b14_edit_does_not_start_a_source_read_after_its_deadline(self):
+        from memvane.journal import api as journal
+        from memvane.recall import recall_scope, selected_recall, verified_rows as current
+        decision = journal.select_route(str(self.project), action='recall')
+        deadline = time.monotonic() + 2
+        trace = mock.Mock(spec=RecallTrace)
+        with ExitStack() as stack:
+            selector = self.warm_selector(stack, lambda pool, **_kwargs: {
+                'reason': 'selected', 'final_results': pool[:3]})
+            stack.enter_context(recall_scope.recall_scope())
+            recall_scope.set_edit_recall(deadline=deadline, selector_deadline=deadline - .1)
+            clock = SimpleNamespace(monotonic=lambda: deadline)
+            stack.enter_context(mock.patch.object(current, 'time', clock))
+            opened = stack.enter_context(mock.patch.object(current, 'os', wraps=os))
+            stack.enter_context(mock.patch.object(selected_recall, '_make_vector_source',
+                                                  return_value=lambda: None))
+            answer = selected_recall.serve_endpoint_recall(
+                'claude', {'cwd': str(self.project), 'prompt': SHARED}, cwd=str(self.project),
+                trace=trace, route_decision=decision)
+        self.assertFalse(answer.rows)
+        trace.note.assert_any_call('laya_source_revision_budget')
+        trace.final.assert_called_once_with('source_currentness_empty')
+        self.assertEqual(selector.call_args.kwargs['lane'], 'edit')
+        self.assertLess(selector.call_args.kwargs['deadline'], deadline)
+        opened.open.assert_not_called()
+        opened.read.assert_not_called()
 
 
 class DryRunPreview(FixtureCase):

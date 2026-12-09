@@ -2,6 +2,10 @@
 
 게시된 선택 view를 읽고 검색 결과를 구성한다. 게시 head가 없을 때 다른 view로 대체하지 않는다.
 
+Selector나 순위 선택이 끝나면 최종 최대 3장의 `sourceRevisions`에 대해 요청 checkout의 허용 raw root에서 원문 SHA-256과 길이를 대조한다. 심볼릭 링크를 따라가지 않고 같은 원문은 요청당 한 번 읽는다. 원문이 다르거나 없거나 읽기 예산 안에서 확인할 수 없으면 해당 카드를 빼고 빈자리는 채우지 않는다. 검사는 남은 요청 시간 안에서 최대 30ms와 8MiB를 쓰며, 검색 생략과 Selector 0건에서는 원문을 읽지 않는다.
+
+원문이 확인된 카드가 있으면 기존 head 확인에서 검색 pin과 같은 checkout digest와 게시 세대인지 대조한다. Query Playground의 최종 카드에도 같은 필터를 적용한다. 원문 검증에서 전원 탈락하면 `source_currentness_empty`로 끝나며, 원문 부재·불일치·검증 불능·예산 초과 사유는 recall 이벤트와 Playground의 notes에서 확인한다.
+
 recall은 선택 recall의 판정을 소유하고 평범한 결과 `RecallAnswer`(`types.py`)를 돌려준다. host는 그 결과를 host별 hook 출력으로 렌더링하고 learning capture를 기록한다. trace 필드·진단 note·최종 사유는 host가 넘긴 `RecallTrace` 포트로 보고하며, 이 보고는 답을 바꾸지 않는다.
 
 - `selected_recall.py` — journal이 고른 reader endpoint와 schema3 view의 recall. 설정·provider·vector fallback 판정.
