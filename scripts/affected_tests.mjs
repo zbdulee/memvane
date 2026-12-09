@@ -503,11 +503,13 @@ function selectUnits(ctx, { runners, standalone, modulesOf }) {
       if (reason) selected.set(module, reason);
     }
   }
+  // A runner's fallback selections do not count as references from its siblings.
+  const directlySelected = new Map(selected);
   for (const runner of runners) {
     const dir = runnerDir(runner);
     // A change under tests/ that no module in the domain reaches runs all its modules.
     const owned = changes.find((c) => c.path.startsWith(dir) && !c.path.endsWith('.test.mjs')
-      && !domainModules.get(dir).some((m) => selected.get(m)?.includes(c.path)));
+      && !domainModules.get(dir).some((m) => directlySelected.get(m)?.includes(c.path)));
     if (owned || changes.some((c) => c.path === runner)) {
       for (const module of modulesOf(runner)) {
         if (!selected.has(module)) selected.set(module, `owns ${(owned || { path: runner }).path}`);

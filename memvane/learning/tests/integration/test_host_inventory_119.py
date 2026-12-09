@@ -344,8 +344,11 @@ class HostInventoryCache(FixtureCase):
     def test_official_defers_on_marketplace_timeout(self):
         self.bundle()
         self.hosts.mode('codex', 'hang')
-        with run_errors() as raised:
-            self.deferred(lambda: selector_heal._official(self.adapter, self.home, time.monotonic() + scaled(1.5)))
+        # Keep marketplace admission independent of time spent preparing the fixture.
+        marketplace_start = time.monotonic() + scaled(1.5)
+        with mock.patch.object(adapter_binding, 'time', wraps=time) as clock, run_errors() as raised:
+            clock.monotonic.return_value = marketplace_start
+            self.deferred(lambda: selector_heal._official(self.adapter, self.home, None))
         self.assertEqual(raised, [subprocess.TimeoutExpired])
         self.assertEqual(self.hosts.runs('codex', MARKET_ARGS), 1)
         # With the listing recorded, the same check passes without the CLI.

@@ -217,6 +217,7 @@ test('a standalone test named run.test.mjs is a standalone test, not a domain ru
 test('split domain runners select their own tier and keep separate focused budgets', () => {
   const wikiRunner = 'memvane/ui/tests/run-wiki.test.mjs';
   const wikiModule = 'memvane/ui/tests/wiki/test_view.py';
+  const unreadFixture = 'memvane/ui/tests/integration/unread.json';
   withFixture((root) => {
     assert.ok(runnerFiles(root).includes(wikiRunner));
     assert.ok(!standaloneTestFiles(root).includes(wikiRunner));
@@ -228,9 +229,16 @@ test('split domain runners select their own tier and keep separate focused budge
     assert.deepEqual(moduleSelection(product.tests).ui, [unit('ui', 'test_cli.py'), unit('ui', 'test_view.py'), wikiModule]);
     const uiBatches = product.batches.filter((batch) => batch.files.includes(wikiRunner) || batch.files.includes(runner('ui')));
     assert.equal(uiBatches.length, 2);
+    const fixture = planFor(root, { files: [unreadFixture] });
+    assert.equal(fixture.scope, 'selected');
+    assert.deepEqual(fixture.tests.filter((t) => t.runner).map((t) => [t.file, t.modules, t.allModules]), [
+      [wikiRunner, [wikiModule], true],
+      [runner('ui'), [unit('ui', 'test_cli.py'), unit('ui', 'test_view.py')], true],
+    ]);
   }, {
     [wikiRunner]: "runDomain({ domain: 'ui', tiers: ['wiki'] });\n",
     [wikiModule]: 'import memvane.ui.view\n',
+    [unreadFixture]: '{}\n',
   });
 });
 
