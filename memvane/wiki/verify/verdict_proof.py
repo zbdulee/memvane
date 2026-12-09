@@ -16,7 +16,7 @@ from memvane.kernel.paths import now_iso as _now_iso
 from memvane.wiki.card import api as yaml_scalars, types as wiki_markers
 from memvane.wiki.pipeline.types import (CARD_IMAGE_KIND, LEGACY_HISTORY_UNVERIFIED,
                                          REQUEUE_EXHAUSTED_REASON, REVIEW_RELOAD_MARKER,
-                                         TERMINAL_VERIFY_REASONS, VERIFY_VERDICT_KIND)
+                                         TERMINAL_VERIFY_REASONS, VERIFY_VERDICT_KIND, verify_proof_key)
 
 _OPEN_STATES = frozenset(('queued', 'claimed', 'deferred'))
 _TERMINAL_V1_RESULTS = frozenset(('verified', 'kept', 'inconclusive', 'invalid_verdict', 'invalid_extractor_json'))
@@ -334,7 +334,7 @@ def v1_verdicts(root: Path, config: dict):
 def _empty_outcome_index() -> dict:
     return {
         'jobs': {}, 'verdicts': {}, 'logs': {}, 'auditLogs': {},
-        'cardImages': {}, 'generations': {}, 'reloadMarked': False,
+        'cardImages': {}, 'generations': {}, 'reloadMarked': False, 'protectedVerdicts': {},
     }
 
 
@@ -358,6 +358,7 @@ def _index_from_ledger(project_root, target_paths) -> dict:
     with pipeline.open_pipeline(project_root, readonly=True) as store:
         reload_marked = store.meta_get(REVIEW_RELOAD_MARKER) is not None
         verdicts, card_images, job_records, log_rows, generations = _ledger_rows(store, target_paths)
+        protected = store.protected_review_records(target_paths)
     for rec in job_records:
         jobs_by_target.setdefault(rec['targetPath'], []).append(rec)
     for row in log_rows:
@@ -373,7 +374,7 @@ def _index_from_ledger(project_root, target_paths) -> dict:
     return {
         'jobs': jobs_by_target, 'verdicts': verdicts, 'logs': logs_by_target,
         'auditLogs': audit_logs_by_target, 'cardImages': card_images,
-        'generations': gens_by_target, 'reloadMarked': reload_marked,
+        'generations': gens_by_target, 'reloadMarked': reload_marked, 'protectedVerdicts': protected,
     }
 
 
@@ -585,9 +586,21 @@ def match_verify_outcome(index: dict, target_path: str, card_sha256: str, revisi
     logs = index.get('logs', {}).get(target_path, ())
     rev_digest = revisions_digest(revisions)
     proof = revision_proof_digest(card_sha256, revisions)
+    generations = index.get('generations', {}).get(target_path, ())
+    card_image = index.get('cardImages', {}).get(target_path)
+    latest = next((gen for gen in reversed(generations) if gen.get('originKey')), {})
+    origin = latest.get('originKey')
+    jobs = [rec for rec in jobs if rec['payload'].get('_publishOrigin') in (None, origin)]
     open_job = _open_job_for(jobs, card_sha256, rev_digest)
     terminal_job = _terminal_job_for(jobs, card_sha256, rev_digest)
     sup = index.get('verdicts', {}).get(target_path)
+    payload = sup.get('payload') if isinstance(sup, dict) else None
+    if (not sup or sup.get('bodyHash') != proof
+            or (isinstance(payload, dict) and payload.get('publishOrigin') not in (None, origin))):
+        sup = None
+        if (proof and origin and card_image and card_image.get('bodyHash') == card_sha256
+                and latest.get('cardSha256') == card_sha256 and latest.get('sourceRevisionsDigest') == rev_digest):
+            sup = index.get('protectedVerdicts', {}).get(verify_proof_key(target_path, origin, proof))
     if proof is not None and isinstance(sup, dict) and sup.get('bodyHash') == proof:
         payload = sup.get('payload') if isinstance(sup.get('payload'), dict) else {}
         return _outcome_from_verdict(payload, open_job, terminal_job)
@@ -596,17 +609,16 @@ def match_verify_outcome(index: dict, target_path: str, card_sha256: str, revisi
     if terminal_job is not None:
         return _outcome_from_job(terminal_job, _matching_log(logs, card_sha256, rev_digest, fallback_job=terminal_job))
     audit_logs = index.get('auditLogs', {}).get(target_path, ())
-    card_image = index.get('cardImages', {}).get(target_path)
-    generations = index.get('generations', {}).get(target_path, ())
     kind, recovered = pipeline.classify_review_history(
         audit_logs, card_sha256, rev_digest, source_hash, card_image, generations,
         bool(index.get('reloadMarked')), unpaid_done=_has_unpaid_done_job(jobs, card_sha256, rev_digest))
     if kind == 'recovered' and recovered is not None:
         return _outcome_from_recovered_audit(recovered)
-    if kind == 'legacy_unverified':
+    if kind in ('legacy_unverified', 'current_history_missing'):
+        reason = LEGACY_HISTORY_UNVERIFIED if kind == 'legacy_unverified' else kind
         return {
-            'verdict': None, 'result': LEGACY_HISTORY_UNVERIFIED,
-            'reasons': [LEGACY_HISTORY_UNVERIFIED], 'engine': None, 'ts': None,
-            'jobState': None, 'jobReason': LEGACY_HISTORY_UNVERIFIED,
+            'verdict': None, 'result': reason,
+            'reasons': [reason], 'engine': None, 'ts': None,
+            'jobState': None, 'jobReason': reason,
         }
     return None

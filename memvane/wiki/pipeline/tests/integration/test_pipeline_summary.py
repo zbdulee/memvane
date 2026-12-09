@@ -269,7 +269,7 @@ class PipelineSummaryTests(FixtureCase):
 
         result = self.summary()
         self.assertEqual(result['ledger'], 'ok')
-        self.assertEqual(result['tables']['suppressions'], {'total': 2, 'byKind': {
+        self.assertEqual(result['tables']['suppressions'], {'total': 3, 'byKind': {
             'verify': 0, 'dedup': 0, 'supersession': 0, 'pruned_revision': 0, 'card_image': 1,
             'prune_intent': 0, 'capacity_answer': 0, 'unowned_card': 0, 'verify_verdict': 1,
-            'discard_intent': 0, 'preserved_discard_temp': 0, 'discard_image_link': 0}})
+            'discard_intent': 0, 'preserved_discard_temp': 0, 'discard_image_link': 0, 'verify_proof': 1}})

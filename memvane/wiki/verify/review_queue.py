@@ -10,6 +10,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 import errno
 import hashlib
+import uuid
 import json
 import os
 from pathlib import Path
@@ -71,7 +72,7 @@ def _first_card_generation(manifest: dict, job: dict, image: bytes, *, review: b
         review_state = None
     out = {**manifest, 'cardSha256': card_sha}
     engine = job.get('engine')
-    if review_state == 'unreviewed_disabled' and isinstance(engine, str) and engine and not manifest.get('engine'):
+    if isinstance(engine, str) and engine and not manifest.get('engine'):
         out['engine'] = engine
     if rev_digest is not None:
         out['sourceRevisionsDigest'] = rev_digest
@@ -96,7 +97,8 @@ def publish_first_card(root: Path, wiki_root: Path, job: dict, image: bytes, *, 
     target = root / job['targetPath']
     if unresolved_pending_refreshes_strict(root) is None:
         return False
-    if review and not enqueue_review(root, job):
+    tx_id = uuid.uuid4().hex
+    if review and not enqueue_review(root, {**job, '_publishOrigin': 'publish:' + tx_id}):
         return False
     generation = _first_card_generation(manifest, job, image, review=review) if isinstance(manifest, dict) else manifest
     try:
@@ -104,7 +106,7 @@ def publish_first_card(root: Path, wiki_root: Path, job: dict, image: bytes, *, 
         # 1번 기준: 게시 결과가 published가 아니면 호출자(compile)가 실패를 보고해야 한다.
         outcome = pipeline.publish_card(root, wiki, target.resolve().relative_to(wiki), image,
                                         expected_target_sha=expected_target_sha, lock_context=nullcontext,
-                                        generation=generation)
+                                        generation=generation, tx_id=tx_id)
     except (OSError, ValueError, sqlite3.Error):
         return False
     return outcome.state == 'published'
@@ -490,11 +492,15 @@ def reload_unreviewed(root: Path, config: dict) -> dict | None:
     from memvane.wiki.pipeline import api as pipeline
     if not _verify_enabled(config) or pipeline.review_reload_marked(root):
         return None
+    if pipeline.pipeline_db_path(root).exists():
+        with pipeline.open_pipeline(root) as store:
+            if not store.recover_card_intents(root, _wiki_dir(root, config))['ready']:
+                return {'recoveryPending': True}
     payloads, counts = reload_payloads(root, config)
     return {**counts, **pipeline.reload_reviews(root, payloads)}
 
 
-def reconcile_unreviewed(root: Path, config: dict, *, selected_route=None) -> dict | None:
+def reconcile_unreviewed(root: Path, config: dict, *, selected_route=None, recovered=False) -> dict | None:
     """Continuously queue machine-owned, fresh ``generated`` cards lacking a matching verdict.
 
     Idempotent: open rows and proof-bound terminal verdicts (``verify_verdict`` or terminal
@@ -504,6 +510,10 @@ def reconcile_unreviewed(root: Path, config: dict, *, selected_route=None) -> di
     from memvane.wiki.pipeline import api as pipeline
     if not _verify_enabled(config):
         return None
+    if not recovered and pipeline.pipeline_db_path(root).exists():
+        with pipeline.open_pipeline(root) as store:
+            if not store.recover_card_intents(root, _wiki_dir(root, config))['ready']:
+                return {'recoveryPending': True}
     payloads, counts = reload_payloads(root, config, selected_route=selected_route)
     if not payloads:
         return {**counts, 'queued': 0, 'open': 0, 'reviewed': 0, 'engineUnknown': 0}

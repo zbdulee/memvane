@@ -17,6 +17,7 @@ from contextvars import copy_context
 import io
 import json
 from pathlib import Path
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -94,6 +95,29 @@ class CompileLoop(FixtureCase):
     def extract(self, argv, payload, timeout, root):
         self.calls.append(payload['source']['path'])
         return json.loads(json.dumps(self.answer)), None, 0
+
+    def test_f16_selected_compile_drains_the_wake_while_a_refresh_waits_for_quota(self):
+        self.edit()
+        now = time.time()
+        calls = []
+
+        def extract(_argv, payload, _timeout, _root):
+            calls.append(payload['engine'])
+            if len(calls) == 1:
+                return {'code': 'usage_limit_reached', 'resetAt': now + 60}, 'provider_limit', 1
+            return {'candidates': []}, None, 0
+
+        with patch.object(self, 'extract', extract), patch.object(time, 'time', return_value=now):
+            for _ in range(2):
+                result = self.selected_pass()
+                self.assertEqual((result['state'], result['reason'], result['nextDue']),
+                                 ('drained', 'provider_limit', now + 60))
+            self.assertEqual(calls, ['claude'])
+            self.assertEqual(self.settled(), {})
+        with patch.object(self, 'extract', extract), patch.object(time, 'time', return_value=now + 60):
+            self.assertEqual(self.selected_pass()['state'], 'drained')
+        self.assertEqual(calls, ['claude', 'claude'])
+        self.assertEqual(self.queued(), [])
 
     def worker_pass(self):
         """One worker pass; returns its JSON report."""

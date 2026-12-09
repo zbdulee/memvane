@@ -138,7 +138,7 @@ class RetentionTests(FixtureCase):
                          {'docs/kept.md': 'newer', 'docs/second.md': 'h', '../docs/gone.md': 'h',
                           '/abs/gone.md': 'h'})
         self.assertEqual(set(pipeline.suppressions(self.root, 'dedup')), {'concepts/a.md\nconcepts/b.md'})
-        self.assertEqual(set(pipeline.suppressions(self.root, 'supersession')), {'docs/kept.md'})
+        self.assertEqual(set(pipeline.suppressions(self.root, 'supersession')), {'docs/kept.md', 'docs/gone.md'})
 
     def test_rt5_unknown_or_rewritten_suppressions_are_kept(self):
         self.assertTrue(pipeline.set_suppression(self.root, 'verify', 'docs/gone.md', 'h', {}))
@@ -156,12 +156,12 @@ class RetentionTests(FixtureCase):
             self.maintain()
         self.assertIn('docs/gone.md', pipeline.suppressions(self.root, 'verify'))
         # Rewritten between the batch read and the delete: kept.
-        with pipeline.open_pipeline(self.root) as store:
+        with pipeline.open_pipeline(self.root) as store, Clock(NOW_NS):
+            store.set_suppression('verify', 'docs/gone.md', 'h', {'pass': 'old'})
             batch = store.suppression_batch()
-            with Clock(time.time_ns() + 1):
-                store.set_suppression('verify', 'docs/gone.md', 'h2', {})
+            store.set_suppression('verify', 'docs/gone.md', 'h', {'pass': 'new'})
             self.assertEqual(store.prune_suppressions(batch, batch), 0)
-        self.assertEqual(pipeline.suppressions(self.root, 'verify'), {'docs/gone.md': 'h2'})
+            self.assertEqual(store.get_suppression('verify', 'docs/gone.md')['payload'], {'pass': 'new'})
 
     def test_rt5_cursor_walks_suppressions_in_batches(self):
         for i in range(5):
@@ -255,7 +255,7 @@ class RetentionTests(FixtureCase):
                                                 now=lambda: NOW)['vacuum'], 'converted')
             self.assertEqual(store._conn.execute('PRAGMA auto_vacuum').fetchone()[0], 2)
 
-    def test_verify_verdict_source_gone_only_after_card_is_absent(self):
+    def test_m1_checkout_absence_does_not_retire_verify_evidence(self):
         from memvane.wiki.pipeline.types import VERIFY_VERDICT_KIND
 
         card = self.project.wiki / 'concepts/gamma.md'
@@ -266,7 +266,7 @@ class RetentionTests(FixtureCase):
             wiki_root=self.project.wiki, source_roots=(self.project.root,),
         ))
         card.unlink()
-        self.assertTrue(retention.source_gone(
+        self.assertFalse(retention.source_gone(
             VERIFY_VERDICT_KIND, '.memvane/wiki/concepts/gamma.md',
             wiki_root=self.project.wiki, source_roots=(self.project.root,),
         ))

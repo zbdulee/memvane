@@ -27,7 +27,8 @@ def target_list_param(target_paths) -> str:
 
 def _row(row) -> dict:
     return {'jobId': row['job_id'], 'payload': json.loads(row['payload_json']),
-            'state': row['state'], 'claimPid': row['claim_pid'], 'attempts': row['attempt_count']}
+            'state': row['state'], 'reason': row['reason'], 'claimPid': row['claim_pid'],
+            'attempts': row['attempt_count']}
 
 
 def _dumps(value: object) -> str:
@@ -36,7 +37,7 @@ def _dumps(value: object) -> str:
 
 class VerifyQueueMixin:
     def claim_verify_batch(self, claim_pid: int, claim_token: str, *, budget: int,
-                           produced: list[str] | tuple[str, ...] | set = ()) -> dict:
+                           produced: list[str] | tuple[str, ...] | set = (), eligible=None) -> dict:
         """Close superseded rows, then claim one run's rows in one transaction.
 
         A queued row is superseded when any newer row names the same target, in
@@ -52,6 +53,9 @@ class VerifyQueueMixin:
                 f"updated_ns = ? WHERE state = 'queued' AND {_NEWER}", (now,)).rowcount
             rows = cur.execute(
                 "SELECT * FROM verify_jobs WHERE state = 'queued' ORDER BY created_ns, job_id").fetchall()
+            if eligible is not None:
+                rows = [r for r in rows if eligible(json.loads(r['payload_json']))]
+            rows.sort(key=lambda row: row['reason'] == 'publish_exchange_unsupported')
             fresh = [r for r in rows if r['target_path'] in produced]
             backlog = [r for r in rows if r['target_path'] not in produced]
             take_fresh = fresh[:max(0, budget)]

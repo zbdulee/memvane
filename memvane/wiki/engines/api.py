@@ -27,6 +27,21 @@ def run_extractor(argv, payload, timeout, root):
     return implementation(argv, payload, timeout, root)
 
 
+def call_paid(root, engine, key, proof, invoke):
+    from memvane.wiki.engines.execution import call_paid as implementation
+    return implementation(root, engine, key, proof, invoke)
+
+
+def provider_limits(root):
+    from memvane.wiki.engines.execution import provider_limits as implementation
+    return implementation(root)
+
+
+def complete_attempt(root, key, proof):
+    from memvane.wiki.engines.execution import complete_attempt as implementation
+    return implementation(root, key, proof)
+
+
 def budget_of(compile_cfg):
     from memvane.wiki.engines.call_budget import budget_of as implementation
     return implementation(compile_cfg)

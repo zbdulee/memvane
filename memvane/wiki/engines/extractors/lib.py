@@ -604,6 +604,8 @@ def run_adapter(
             "no_hermetic_invocation_mechanism" if not supports_effort and requested else "not_requested"
         ),
     )
+    from memvane.wiki.engines.execution import extract_limit
+
     out, code, stderr = run_isolated_detailed(
         build_cmd(binary, prompt, requested if supports_effort else None), timeout
     )
@@ -614,15 +616,18 @@ def run_adapter(
         and code != CLI_ABSENT
         and effort_option_rejected(engine, stderr)
     ):
-        out, code, _stderr = run_isolated_detailed(build_cmd(binary, prompt, None), timeout)
+        out, code, stderr = run_isolated_detailed(build_cmd(binary, prompt, None), timeout)
         if out is not None and code == 0:
             effort = _qmd_reasoning_effort(
                 requested, status="retried_without_effort", reason="effort_option_rejected"
             )
-    if out is None:
-        return code
     if code != 0:
+        limit = extract_limit(engine, out, stderr)
+        if limit is not None:
+            sys.stdout.write(json.dumps({'_providerLimit': limit}) + '\n')
         sys.stderr.write(f"extractor_cli_failed: engine={engine} returncode={code}\n")
+        return code
+    if out is None:
         return code
     if task == "verify":
         return emit_verdict(extract_verdict(out), effort)

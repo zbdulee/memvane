@@ -71,7 +71,11 @@ def list_views(home, target_id, queries):
 
 if __name__ == '__main__':
     mode, args = sys.argv[1], sys.argv[2:]
-    if mode == 'write':
+    if mode == 'publish':
+        from memvane.wiki.verify import api as verify
+        _publish(Path(args[0]).resolve(), {'collection': args[1]}, args[2])
+        out = {'source': verify.__file__}
+    elif mode == 'write':
         out = write(args[0], json.loads(Path(args[1]).read_text(encoding='utf-8')))
     else:
         out = list_views(args[0], args[1], json.loads(Path(args[2]).read_text(encoding='utf-8')))

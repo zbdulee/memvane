@@ -356,17 +356,16 @@ class ManualActionTests(_WikiVerifyCase):
                 self.assertEqual(self.rows(), [('done', 'manual_reverify')])
 
     def _publish_without_review_history(self, name):
-        source = self.project.write_note(f'docs/{name}.md', 'Original source.\n')
-        revision = self.project.revision(source)
+        bundle = old_bundle('v1.1.12')
+        script = Path(__file__).resolve().parents[1] / 'tagged_wiki_fixture.py'
+        env = {**os.environ, 'PYTHONPATH': os.pathsep.join((str(bundle), str(REPO)))}
+        child = subprocess.run([sys.executable, '-B', str(script), 'publish', str(self.root),
+                                self.project.raw_name, name], cwd=bundle, env=env,
+                               capture_output=True, text=True, timeout=scaled(120))
+        self.assertEqual(child.returncode, 0, child.stderr)
+        self.assertTrue(Path(json.loads(child.stdout)['source']).resolve().is_relative_to(bundle.resolve()))
         rel = f'concepts/{name}.md'
-        image = self.project.card_text(title=name, body=AUTO, sources=[source], status='generated').encode('utf-8')
-        job = {'kind': 'review', 'targetPath': WIKI + rel, 'expectedTargetHash': hashlib.sha256(image).hexdigest(),
-               'sources': [{key: revision[key] for key in ('kind', 'collection', 'path')}],
-               'sourceRevisions': [revision], 'sourceHash': HASH, 'engine': 'claude', 'trigger': 'post_tool_source'}
-        manifest = {'action': 'created', 'targetPath': WIKI + rel, 'sourceHash': HASH, 'status': 'generated'}
-        with workspace.card_write_lock(self.root), workspace.mutation_lock(self.root):
-            self.assertTrue(verify.publish_first_card(
-                self.root, self.project.wiki, job, image, review=True, manifest=manifest))
+        source = self.root / f'{name}-src.md'
         card = self.root / WIKI / rel
         held = self.tmp / f'{name}.held'
         card.rename(held)

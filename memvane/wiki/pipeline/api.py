@@ -81,12 +81,17 @@ def reload_reviews(project_root, payloads, *, reconcile=False):
 def classify_review_history(logs, card_sha, rev_digest, source_hash, card_image, generations,
                             reload_marked, *, unpaid_done=False):
     from memvane.wiki.pipeline.review_reload import (
-        has_unpaid_skip_audit, is_legacy_history_unverified, recover_audit_verdict,
+        current_publish_generation, generation_audit, has_unpaid_skip_audit, is_legacy_history_unverified,
+        recover_audit_verdict,
     )
+    current = current_publish_generation(card_sha, rev_digest, card_image, generations)
+    logs = generation_audit(logs, current, generations, card_sha, rev_digest)
     recovered = recover_audit_verdict(logs, card_sha, rev_digest, source_hash, card_image, generations)
     if recovered is not None:
         return 'recovered', recovered
     unpaid = unpaid_done or has_unpaid_skip_audit(logs, card_sha, rev_digest, source_hash, card_image, generations)
+    if current:
+        return ('current_history_missing', None) if not unpaid and current.get('reviewState') == 'queued' else (None, None)
     if not unpaid and is_legacy_history_unverified(
             card_sha, source_hash, card_image, generations, reload_marked,
             rev_digest=rev_digest, logs=logs):
@@ -186,6 +191,9 @@ def maintain(project_root, *, wiki_root, source_roots, now=None):
     from memvane.wiki.pipeline.retention import maintain as implementation
     from memvane.wiki.pipeline.store import open_pipeline
     with open_pipeline(project_root) as store:
+        if store.open_publish_txns() or store.pending_discard_intent_count():
+            if wiki_root is None or not store.recover_card_intents(project_root, wiki_root)['ready']:
+                return {'stopped': 'card_recovery_pending'}
         if now is None:
             return implementation(store, wiki_root=wiki_root, source_roots=source_roots)
         return implementation(store, wiki_root=wiki_root, source_roots=source_roots, now=now)

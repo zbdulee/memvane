@@ -58,6 +58,7 @@ from memvane.wiki.pipeline.types import (
     CARD_IMAGE_KIND, DISCARD_INTENT_KIND, EXCHANGE_UNSUPPORTED, FENCE_GLOBAL_PUBLISH,
     UNOWNED_CARD_KIND, VERIFY_VERDICT_KIND, PipelineError,
 )
+from memvane.wiki.pipeline.review_reload import write_review_suppression
 
 
 class DiscardExchangeMixin(DiscardRecoveryMixin):
@@ -78,7 +79,7 @@ class DiscardExchangeMixin(DiscardRecoveryMixin):
             payload['_verdict'] = verdict
             cur.execute('UPDATE verify_jobs SET payload_json = ?, updated_ns = ? WHERE job_id = ?',
                         (_dumps(payload), now, job_id))
-            _upsert_suppression(cur, VERIFY_VERDICT_KIND, target_path, proof, verdict_row, now)
+            write_review_suppression(cur, target_path, proof, verdict_row, now)
             return True
 
     def commit_negative_kept_and_finish(self, job_id: str, claim_token: str, target_path: str,
@@ -94,7 +95,7 @@ class DiscardExchangeMixin(DiscardRecoveryMixin):
             ).rowcount
             if updated <= 0:
                 return False
-            _upsert_suppression(cur, VERIFY_VERDICT_KIND, target_path, proof, verdict_row, now)
+            write_review_suppression(cur, target_path, proof, verdict_row, now)
             return True
 
     def _latest_publish_gen_in_cur(self, cur, target_path: str, expected_sha: str) -> int | None:
@@ -205,7 +206,7 @@ class DiscardExchangeMixin(DiscardRecoveryMixin):
             if not self._card_image_matches_in_cur(cur, target_path, expected_sha, expected_ino):
                 raise PipelineError('discard_card_image_mismatch')
             _upsert_suppression(cur, CARD_IMAGE_KIND, target_path, target_sha, {'inode': temp_ino}, now)
-            _upsert_suppression(cur, VERIFY_VERDICT_KIND, target_path, verdict_proof, verdict_row, now)
+            write_review_suppression(cur, target_path, verdict_proof, verdict_row, now)
             if from_recovery:
                 # Independent of J2 queue state: close J2 only if still open; if a released
                 # verifier already closed J2 (e.g. changed_before_verify), leave J2 as is.
@@ -373,7 +374,7 @@ class DiscardExchangeMixin(DiscardRecoveryMixin):
             ).rowcount
             if updated <= 0:
                 return {'state': 'claim_lost', 'reason': 'claim_lost'}
-            _upsert_suppression(cur, VERIFY_VERDICT_KIND, target_path, kept_proof, kept_row, now)
+            write_review_suppression(cur, target_path, kept_proof, kept_row, now)
         return {'state': 'aborted', 'reason': EXCHANGE_UNSUPPORTED}
 
     def _execute_discard_stages_2_to_4(self, target: Path, target_path: str, rel: str, temp_path: Path,

@@ -41,6 +41,7 @@ import errno
 import hashlib
 import json
 import os
+import time
 import sqlite3
 import stat
 import sys
@@ -63,6 +64,8 @@ from memvane.wiki.card import api as yaml_scalars
 from memvane.wiki.workspace.api import read_queue
 from memvane.wiki.verify.review_queue import candidate_matches_job
 from memvane.wiki.verify.verification_stamp import render_discard_text, render_verification_text
+from memvane.wiki.engines.types import LIMIT_REASON
+from memvane.wiki.pipeline.types import provider_block
 # 경로는 전부 `compile_paths` 상수 테이블에서 온다.
 VERIFY_QUEUE_DEFAULT = cp.rel(ct.VERIFY_QUEUE)
 VERDICT_VALUES = {"pass", "fail", "inconclusive"}
@@ -70,6 +73,7 @@ MAX_SOURCES = 3
 # "호출은 됐지만 출력이 판정으로 쓸 수 없다" — 같은 입력에서 재현되는 설정 오류이므로
 # 후보가 다 떨어지면 종점이 있다(defer_or_drop). transient(timeout·실행 실패)와 구분된다.
 UNUSABLE_OUTPUT_REASONS = {"invalid_extractor_json", "invalid_verdict"}
+UNAVAILABLE_ENGINE_REASONS = {'extractor_unavailable', 'producing_engine_unavailable'}
 
 
 def extractor_builtins(compile_cfg: dict) -> list[str]:
@@ -96,6 +100,16 @@ def plan_verify_attempts(
     if producing and producing != settings_types.UNKNOWN_ENGINE:
         mode = settings_types.VERIFIED_MODE_SELF if engine == producing else settings_types.VERIFIED_MODE_CROSS
     return [{"engine": engine, "argv": primary, "mode": mode, "key": engine}], policy, ""
+
+
+def verify_provider_engines(compile_cfg, job):
+    """Eligible provider engines for a queued job that still needs a verdict."""
+    vcfg = verify_cfg_of(compile_cfg)
+    if job.get('_verdict') or not vcfg.get('enabled', True):
+        return ()
+    planned, _, _ = plan_verify_attempts(compile_cfg, vcfg, job.get('engine', ''),
+                                         cli=engines.extractor_settings()['phaseClis']['verify'])
+    return tuple(item['engine'] for item in planned)
 
 
 def verify_cfg_of(compile_cfg: dict) -> dict:
@@ -297,6 +311,8 @@ def base_record(job: dict) -> dict:
     rev_digest = revisions_digest(job.get("sourceRevisions"))
     if rev_digest is not None:
         row["sourceRevisionsDigest"] = rev_digest
+    if job.get('_publishOrigin'):
+        row['publishOrigin'] = job['_publishOrigin']
     return row
 
 
@@ -539,8 +555,15 @@ def _excluded(selected_route, text: str, job: dict) -> bool:
                    for item in sources))
 
 
+def _verify_attempt_identity(job_id, job, expected, engine, max_chars):
+    from memvane.wiki.verify.verdict_proof import revisions_digest
+
+    proof = _sha(json.dumps([expected, revisions_digest(job.get('sourceRevisions')), engine, max_chars]).encode())
+    return f'verify:{job_id}:{engine}', proof
+
+
 def _paid_verdict(root: Path, config: dict, compile_cfg: dict, vcfg: dict, job: dict,
-                  text: str, log_path):
+                  text: str, log_path, *, job_id, expected):
     """One paid verification of ``text``.
 
     Returns ``('verdict', recorded)`` or a closing ``(state, reason, processed)``.
@@ -602,7 +625,9 @@ def _paid_verdict(root: Path, config: dict, compile_cfg: dict, vcfg: dict, job: 
             "capabilityDeclared": attempt["argv"] == engines.builtin_adapter_argv(attempt["engine"]),
         }
         attempted.append(attempt["engine"])
-        parsed, reason, returncode = engines.run_extractor(attempt["argv"], payload, timeout, root)
+        key, proof = _verify_attempt_identity(job_id, job, expected, attempt['engine'], max_chars)
+        parsed, reason, returncode = engines.call_paid(root, attempt['engine'], key, proof,
+                                              lambda: engines.run_extractor(attempt['argv'], payload, timeout, root))
         if returncode != 127:
             has_more = index + 1 < len(attempts)
             break
@@ -628,6 +653,12 @@ def _paid_verdict(root: Path, config: dict, compile_cfg: dict, vcfg: dict, job: 
             capability_declared=requested.get("capabilityDeclared") is True,
         )},
     }
+    if reason == LIMIT_REASON:
+        log_verdict(log_path, {**base_record(job), 'result': 'deferred', 'reason': LIMIT_REASON, 'engine': engine})
+        return 'queued', LIMIT_REASON, False
+    if reason == 'paid_attempt_stalled':
+        log_verdict(log_path, {**base_record(job), 'result': 'skipped', 'reason': 'requeue_exhausted', 'engine': engine})
+        return 'dropped', 'requeue_exhausted', True
     if reason:
         processed, preserve = defer_or_drop(root, vcfg, job, attempt, has_more, provenance, reason, log_path)
         return ("queued", reason, False) if preserve else ("done", reason, processed)
@@ -654,6 +685,8 @@ def _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, 
                   remember=None, *, now=None, store=None):
     """Publish the stamped bytes; ``remember`` keeps them on the row so a resumed row
     publishes (or recognizes) the very same bytes."""
+    if recorded.get('exchangeHeld') is True and store is not None and not store.probe_card_exchange(wiki_root, live):
+        return 'queued', 'publish_exchange_unsupported', False
     engine, mode = recorded["engine"], recorded["mode"]
     bound = source_spans.bind_to_card(recorded["spans"], text) if recorded["spans"] else []
     rendered = recorded.get("rendered")
@@ -707,6 +740,8 @@ def _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, 
             # ``exchange_unsupported`` keeps the row too: the card stays as it is until the
             # file system can exchange, and no pass pays for the review again.
             log_verdict(log_path, {**record, 'result': 'publish_pending', 'reason': cause})
+            if cause == 'exchange_unsupported' and remember is not None:
+                remember({**recorded, 'rendered': rendered, 'exchangeHeld': True})
             return "queued", "publish_" + cause, False
         log_verdict(log_path, {**record, "result": "skipped", "reason": "changed_during_verify"})
         return "done", "changed_during_verify", True
@@ -759,10 +794,7 @@ def _host_discard_state(root: Path, host_cache: dict | None) -> tuple[bool, obje
 def _record_raw_verdict(store, row: dict, token: str, job: dict, expected: str, recorded: dict) -> bool:
     """Persist raw paid verdict per Design §1.2 (preserving prior negativeStreak on negative review)."""
     if job.get('kind') == 'replace' or recorded.get('verdict') != 'pass':
-        # 3번 기준: 기록이 실패해도 판정은 이번 run에 그대로 적용된다. 잃는 것은 게시 전 중단 시
-        # 재사용뿐이고 그 재검수도 claim 횟수 상한(4번째 claim에서 dropped) 안에 머문다.
-        store.record_verify_verdict(row['jobId'], token, recorded)
-        return True
+        return store.record_verify_verdict(row['jobId'], token, recorded)
     from memvane.wiki.verify.verdict_proof import build_verdict_row
     proof, verdict_row = build_verdict_row(
         str(job.get('targetPath') or ''), expected, job.get('sourceRevisions'),
@@ -772,8 +804,7 @@ def _record_raw_verdict(store, row: dict, token: str, job: dict, expected: str, 
         ts=now_iso(), job_kind='review', pending_publish=True, recorded=recorded,
     )
     if proof is None or verdict_row is None:
-        store.record_verify_verdict(row['jobId'], token, recorded)
-        return True
+        return store.record_verify_verdict(row['jobId'], token, recorded)
     # 1번 기준: review+pass 원시 판정은 claim 검증과 negativeStreak 소거를 단일 트랜잭션으로 확정한다.
     return store.record_verify_verdict_and_suppression(
         row['jobId'], token, recorded, str(job.get('targetPath') or ''), proof, verdict_row)
@@ -977,26 +1008,24 @@ def _settle_negative_verdict(root: Path, config: dict, store, token: str, row: d
 
 def _obtain_verdict(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, token: str,
                     row: dict, job: dict, text: str, expected: str, log_path) -> tuple[dict | None, tuple | None]:
-    outcome = _paid_verdict(root, config, compile_cfg, vcfg, job, text, log_path)
+    outcome = _paid_verdict(root, config, compile_cfg, vcfg, job, text, log_path,
+                            job_id=row['jobId'], expected=expected)
     if outcome[0] != 'verdict':
         return None, _finish_non_verdict(root, store, job, expected, outcome)
     recorded = outcome[1]
     if not _record_raw_verdict(store, row, token, job, expected, recorded):
         return None, ("queued", "claim_lost", False)
+    engines.complete_attempt(root, *_verify_attempt_identity(
+        row['jobId'], job, expected, recorded['engine'], int(compile_cfg.get('maxSourceChars', 12000) or 12000)))
     return recorded, None
 
 
-def _recover_discard_state(root: Path, config: dict, wiki_root: Path, store) -> None:
-    try:
-        discard_rec = store.recover_discard_intents(
-            root, wiki_root, lock_context=_card_locks(root),
-            orphan_predicate=_is_discarded_auto_card,
-        )
-        if discard_rec.get('rolledForward'):
-            reindex_wiki(root, config)
-    except (OSError, ValueError, sqlite3.Error):
-        # 3번 기준: discard 복구 일시 실패 시 intent가 원장에 남아 다음 pass가 재시도한다.
-        pass
+def _published_generation_matches(store, job):
+    origin = job.get('_publishOrigin')
+    if not origin:
+        return True
+    generations = store.generation_records([job['targetPath']])
+    return next((g.get('originKey') for g in reversed(generations) if g.get('originKey')), None) == origin
 
 
 def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, token: str,
@@ -1015,7 +1044,8 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
     if not (isinstance(recorded, dict) and recorded.get('verdict') in VERDICT_VALUES):
         recorded = None
     if (recorded is not None and isinstance(recorded.get('rendered'), str)
-            and _live_sha(live) == _sha(recorded['rendered'].encode('utf-8'))):
+            and _live_sha(live) == _sha(recorded['rendered'].encode('utf-8'))
+            and _published_generation_matches(store, job)):
         # The publish landed before the run ended; settle the row without another write.
         reindex_wiki(root, config)
         wake_pending_retirement(root)
@@ -1052,6 +1082,9 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
         if job.get('expectedTargetHash') not in (None, expected):
             log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "changed_before_verify"})
             return "done", "changed_before_verify", True
+    if not _published_generation_matches(store, job):
+        log_verdict(log_path, {**base_record(job), 'result': 'skipped', 'reason': 'publish_generation_changed'})
+        return 'done', 'publish_generation_changed', True
     if not card_sources_allowed(text, report=True):
         return "queued", "source_policy_incompatible", False
     meta, status, block_hash = card_fields(text)
@@ -1140,24 +1173,38 @@ def run(
     budget = max(max_per_run, min(len(produced), settings_types.VERIFY_PRODUCED_HARD_CAP))
     wiki_root = _wiki_root(root, config)
     try:
-        pipeline.recover_publishes(root, wiki_root, lock_context=_card_locks(root))
+        with pipeline.open_pipeline(root) as store:
+            recovery = store.recover_card_intents(root, wiki_root, lock_context=_card_locks(root),
+                                                  orphan_predicate=_is_discarded_auto_card)
     except (OSError, ValueError, sqlite3.Error):
         return {**result, "remaining": 1, "reason": "publish_recovery_unavailable"}
+    if recovery['discards'].get('rolledForward'):
+        reindex_wiki(root, config)
+    if recovery.get('publishing'):
+        return {**result, 'remaining': 1, 'reason': 'card_recovery_pending'}
     token = uuid.uuid4().hex
     returned = 0
     host_cache: dict = {}
     with pipeline.open_pipeline(root) as store:
-        _recover_discard_state(root, config, wiki_root, store)
         recovered = store.recover_dead_claims('verify')
         if recovered['exhausted']:
             _drop_exhausted_claims(root, store, recovered['exhausted'], log_path)
-        batch = store.claim_verify_batch(os.getpid(), token, budget=budget, produced=produced)
+        limits = store.provider_limits()
+        blocked = recovery['preparedTargets']
+        observed = time.time()
+        batch = store.claim_verify_batch(os.getpid(), token, budget=budget, produced=produced,
+                                         eligible=lambda job: job.get('targetPath') not in blocked and not provider_block(
+                                             verify_provider_engines(compile_cfg, job), limits, observed)[0])
         try:
             for row in batch['claimed']:
                 wiki_selected_laya.recheck(selected_route)
                 state, reason, processed = process_row(root, config, compile_cfg, vcfg, store, token,
                                                        row, log_path, selected_route, now=now,
                                                        host_cache=host_cache)
+                if state == 'queued' and reason in UNAVAILABLE_ENGINE_REASONS and reason == row.get('reason'):
+                    log_verdict(log_path, {**base_record(row['payload']), 'result': 'skipped',
+                                           'reason': 'requeue_exhausted', 'lastFailure': reason})
+                    state, reason, processed = 'dropped', 'requeue_exhausted', True
                 if processed:
                     result["processed"] += 1
                 if state == "queued":
@@ -1166,7 +1213,7 @@ def run(
                 store.finish_verify_job(row['jobId'], token, state, reason)
         finally:
             store.release_verify_claim(token)
-    result["remaining"] = batch['remaining'] + returned
+    result["remaining"] = batch['remaining'] + returned + len(blocked)
     result["budget"] = budget
     result["freshProcessed"] = batch['fresh']
     result["backlogProcessed"] = batch['backlog']

@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import selectors
 import signal
+import sqlite3
 import subprocess
 import time
 
@@ -26,6 +27,7 @@ STDERR_TAIL = 4096
 # a stuck delegated child without imposing a short QA-only product timeout.
 SYNC_SECONDS = 86400
 COMPILE_SECONDS = 86400
+PROVIDER_PROBE_MAX_DELAY = 10800
 STOP_GRACE_SECONDS = 2
 # Bound on proving the owned group absent once its leader is reaped.
 STOP_CONFIRM_SECONDS = 2
@@ -495,6 +497,23 @@ def _carry_cleanup(failure, source):
     return failure
 
 
+def _reserve_provider_wake(kind, project, result):
+    if kind != 'laya-compile' or result.get('reason') != 'provider_limit' or result.get('nextDue') is None:
+        return
+    from memvane.runtime.api import request
+
+    due = result['nextDue']
+    if type(due) not in (int, float) or not 0 < due < 10**12:
+        raise DispatchFailure('target_result_invalid')
+    delay = min(PROVIDER_PROBE_MAX_DELAY, max(0.001, due - time.time()))
+    try:
+        offered = request(kind, project, start=False, delay=delay)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        raise DispatchFailure('target_deferred', detail='provider_wake_reservation_failed') from exc
+    if not isinstance(offered, dict) or offered.get('status') != 'queued':
+        raise DispatchFailure('target_deferred', detail='provider_wake_reservation_failed')
+
+
 def _run_target(kind, value, target, owner_fd):
     from memvane.runtime.api import background_bundle
     try:
@@ -547,4 +566,5 @@ def _run_target(kind, value, target, owner_fd):
         # A successful sync may advance its journal epoch and indexed
         # generation. It cannot ACK a different install, scope or DB.
         raise DispatchFailure('target_journal_changed')
+    _reserve_provider_wake(kind, target['project'], result)
     return result

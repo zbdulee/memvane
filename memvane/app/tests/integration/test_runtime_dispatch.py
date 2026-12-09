@@ -15,6 +15,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import time
 import types
 import unittest
 from unittest import mock
@@ -153,6 +154,30 @@ class Child(DispatchCase):
 
 
 class Results(DispatchCase):
+    def test_f16_a_quota_only_drain_reserves_a_new_wake_revision_before_ack(self):
+        path = self.home / 'provider-wakes'
+        path.mkdir(mode=0o700)
+        queue = runtime.wake_queue(path)
+        kind, target = 'laya-compile', str(self.project)
+        now = time.time()
+        result = {'state': 'drained', 'reason': 'provider_limit', 'nextDue': now + 600}
+
+        def offer(wake, project, *, delay, start):
+            self.assertFalse(start)
+            return {'status': queue.offer(wake, project, now=now, delay=delay)}
+
+        with self.dispatch_target(), self.child(completed(json.dumps(result).encode())), \
+                mock.patch.object(runtime, 'request', offer), mock.patch.object(time, 'time', return_value=now):
+            self.assertEqual(dispatch.run(kind, target), result)
+        reserved, = queue.pending()
+        self.assertGreater(reserved['revision'], 0)
+        self.assertEqual(reserved['due'], now + 600)
+        self.assertEqual(reserved['attempts'], 0)
+
+        with self.dispatch_target(), self.child(completed(json.dumps(result).encode())), \
+                mock.patch.object(runtime, 'request', return_value={'status': 'deferred_queue_capacity'}):
+            self.assertEqual(self.failure(kind).detail, 'provider_wake_reservation_failed')
+
     def test_normal_sync_progress_is_logged_without_a_failure(self):
         cases = (
             ({'state': 'pending', 'reason': 'schema3_view_preparing', 'progressKind': 'ingest'}, 'progress'),

@@ -248,8 +248,17 @@ def _attempt(root, path: str) -> tuple[str, dict] | None:
 
 def recorded(root, source_revision: dict) -> bool:
     """An attempt is already recorded for these exact source bytes."""
+    from memvane.wiki.pipeline import api as pipeline
     found = _attempt(root, source_revision.get('path'))
-    return found is not None and found[0] == source_revision.get('sha256')
+    if found is not None and found[0] == source_revision.get('sha256'):
+        return True
+    try:
+        if pipeline.pipeline_db_path(Path(root)).exists():
+            with pipeline.open_pipeline(Path(root)) as store:
+                return store.restore_supersession(source_revision)
+    except _EXPECTED:
+        pass
+    return False
 
 
 def mark_attempt(source_revision: dict) -> None:
@@ -396,11 +405,11 @@ def _open_targets(root) -> set:
         return {row['payload'].get('targetPath') for row in store.open_verify_jobs()}
 
 
-def pending_work(root) -> int:
+def pending_work(root, *, blocked_targets=()) -> int:
     from memvane.wiki.pipeline import api as pipeline
     try:
         with pipeline.open_pipeline(Path(root), readonly=True) as store:
-            return store.pending_supersession_work()
+            return store.pending_supersession_work(blocked_targets=blocked_targets)
     except FileNotFoundError:
         return 0
 

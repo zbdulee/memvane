@@ -142,7 +142,7 @@ def _pre_worker_lifecycle(project: Path, source: Path, verify: Path, bound):
         return False, lc, None
     if not lc['ran'] or lc['unreviewed']:
         return False, lc, None
-    idle = _compile_idle(project, source, verify, bound)
+    idle = _compile_idle(project, source, verify, bound, probe_publish=True)
     if idle is None:
         return False, lc, {'state': 'deferred', 'reason': 'compile_refresh_ledger_unavailable'}
     if idle:
@@ -171,7 +171,7 @@ def _run(project: Path):
         return {'state': 'deferred', 'reason': 'unsafe_compile_queues'}
     migrating, lc, early = _pre_worker_lifecycle(project, source, verify, bound)
     if early is not None:
-        return early
+        return _quota_drained(project, bound, early) if early['state'] == 'drained' else early
     # What this pass has to work off, counted before the worker recovers and claims. Events
     # the worker only then recovers into rows are not in it, so a first pass over more
     # recoveries than one run settles reads as no progress once (one attempt, a 5-second backoff).
@@ -191,7 +191,7 @@ def _run(project: Path):
         return {'state': 'deferred', 'reason': 'compile_worker_result_invalid'}
     if isinstance(answer, dict) and answer.get('state') == 'deferred':
         if (isinstance(answer.get('reason'), str)
-                and answer['reason'] in _DEFERRED_REASONS | {'resource_deferred'}):
+                and answer['reason'] in _DEFERRED_REASONS | {'resource_deferred', 'card_recovery_pending'}):
             return {'state': 'deferred', 'reason': answer['reason']}
         return {'state': 'deferred', 'reason': 'compile_worker_result_invalid'}
     if not isinstance(answer, dict) or type(answer.get('processed')) is not int:
@@ -213,7 +213,57 @@ def _run(project: Path):
         return {'state': 'pending', 'processed': answer['processed'],
                 'compilePass': _compile_pass_summary(answer),
                 **_progress_outcome(verify, answer, before, after, lifecycle=lc)}
-    return {'state': 'drained', 'processed': answer['processed']}
+    return _quota_drained(project, bound, {'state': 'drained', 'processed': answer['processed']})
+
+
+def work_availability(project: Path, config: dict, refreshes=(), *, now=None):
+    """Selected worker and sync share the same provider plan for ledger backlog."""
+    from memvane.wiki.compile.wiki_compile_worker import compile_provider_engines
+    from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.verify.api import verify_provider_engines
+
+    compile_cfg = config.get('compile') or {}
+    try:
+        with pipeline.open_pipeline(project, readonly=True) as store:
+            return store.work_availability(source_engines=lambda job: compile_provider_engines(compile_cfg, job),
+                                           verify_engines=lambda job: verify_provider_engines(compile_cfg, job),
+                                           refreshes=refreshes, now=now)
+    except FileNotFoundError:
+        return {'runnable': {'source': 0, 'verify': 0, 'refresh': len(refreshes)},
+                'quotaOnly': {'source': 0, 'verify': 0, 'refresh': 0}, 'quotaVerifyTargets': [],
+                'publishHeld': 0, 'nextDue': None}
+
+
+def _quota_work(project, bound, refreshes=None):
+    from memvane.settings import api as settings
+    from memvane.wiki.card import api as wiki_freshness
+    from memvane.wiki.compile import refresh_settlement
+    from memvane.wiki.pipeline import api as pipeline
+
+    try:
+        with pipeline.open_pipeline(project, readonly=True) as store:
+            if not store.has_waiting_work():
+                return None
+    except FileNotFoundError:
+        return None
+    if refreshes is None:
+        unresolved = wiki_freshness.unresolved_pending_refreshes_strict(project)
+        if unresolved is None:
+            raise ValueError('compile_refresh_ledger_unavailable')
+        refreshes = [item for item in unresolved if not settings.excluded_source(
+            item['sourcePath'], bound[0]['recallSettings']['skipPaths'], wiki_source=True)]
+    config = settings.find_project_config(str(project))['config']
+    return work_availability(project, config, refresh_settlement.unsettled(project, refreshes))
+
+
+def _quota_drained(project, bound, result):
+    try:
+        work = _quota_work(project, bound)
+    except (OSError, ValueError, sqlite3.Error):
+        return {'state': 'deferred', 'reason': 'compile_refresh_ledger_unavailable'}
+    if work and any(work['quotaOnly'].values()):
+        return {**result, 'reason': 'provider_limit', 'nextDue': work['nextDue']}
+    return result
 
 
 def _empty_lc(**overrides) -> dict:
@@ -325,7 +375,8 @@ def _pending_discard_intents(project: Path) -> int | None:
     tables = summary.get('tables')
     sup = (tables or {}).get('suppressions') if isinstance(tables, dict) else None
     by_kind = (sup or {}).get('byKind') if isinstance(sup, dict) else None
-    return int((by_kind or {}).get('discard_intent', 0))
+    pub = (tables or {}).get('publishTxns', {}) if isinstance(tables, dict) else {}
+    return int((by_kind or {}).get('discard_intent', 0)) + int(pub.get('byState', {}).get('publishing', 0))
 
 
 def _backlog(project: Path, source: Path, bound):
@@ -344,9 +395,14 @@ def _backlog(project: Path, source: Path, bound):
         pending_discards = _pending_discard_intents(project)
         if pending_discards is None:
             return None
-        count = len(refresh_settlement.unsettled(project, [
+        active = [
             item for item in unresolved if not excluded_source(
-                item['sourcePath'], bound[0]['recallSettings']['skipPaths'], wiki_source=True)]))
+                item['sourcePath'], bound[0]['recallSettings']['skipPaths'], wiki_source=True)]
+        quota = _quota_work(project, bound, active)
+        if quota is not None:
+            retirements = supersession.pending_work(project, blocked_targets=quota['quotaVerifyTargets'])
+            return quota['runnable']['source'] + quota['runnable']['refresh'] + retirements + pending_discards
+        count = len(refresh_settlement.unsettled(project, active))
         from memvane.wiki.workspace import api as workspace
         count += len(workspace.read_queue(source))
         return count + supersession.pending_work(project) + pending_discards
@@ -354,7 +410,7 @@ def _backlog(project: Path, source: Path, bound):
         return None
 
 
-def _compile_idle(project: Path, source: Path, verify: Path, bound, *, include_lifecycle: bool = True):
+def _compile_idle(project: Path, source: Path, verify: Path, bound, *, include_lifecycle: bool = True, probe_publish=False):
     """True when drained, None if unknown, or owner_busy when the run lock is held."""
     from memvane.wiki.compile import wiki_compile_worker as wcw
     run_lock = None
@@ -365,7 +421,8 @@ def _compile_idle(project: Path, source: Path, verify: Path, bound, *, include_l
             run_lock = wcw.try_run_lock(project)
             if run_lock is None:
                 raise ResourceDeferred('owner_busy')
-        return _idle_locked(project, source, verify, bound, include_lifecycle=include_lifecycle)
+        return _idle_locked(project, source, verify, bound, include_lifecycle=include_lifecycle,
+                            probe_publish=probe_publish)
     except OSError:
         return None
     finally:
@@ -373,7 +430,7 @@ def _compile_idle(project: Path, source: Path, verify: Path, bound, *, include_l
             os.close(run_lock)
 
 
-def _idle_locked(project: Path, source: Path, verify: Path, bound, *, include_lifecycle: bool = True):
+def _idle_locked(project: Path, source: Path, verify: Path, bound, *, include_lifecycle: bool = True, probe_publish=False):
     from memvane.wiki.card import api as wiki_freshness
     from memvane.wiki.pipeline import api as pipeline
     from memvane.wiki.workspace import api as workspace
@@ -401,8 +458,13 @@ def _idle_locked(project: Path, source: Path, verify: Path, bound, *, include_li
         pending_discards = _pending_discard_intents(project)
         if pending_discards is None:
             return None
-        if (supersession.pending_work(project) or pending_discards
-                or refresh_settlement.unsettled(project, active_unresolved)):
+        if pending_discards:
+            return False
+        quota = _quota_work(project, bound, active_unresolved)
+        if quota is not None:
+            return not (any(quota['runnable'].values()) or (probe_publish and quota['publishHeld'])
+                        or supersession.pending_work(project, blocked_targets=quota['quotaVerifyTargets']))
+        if supersession.pending_work(project) or refresh_settlement.unsettled(project, active_unresolved):
             return False
     except (OSError, ValueError, sqlite3.Error):
         return None

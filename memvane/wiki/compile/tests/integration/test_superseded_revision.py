@@ -661,6 +661,19 @@ class SupersededRevision(FixtureCase):
         self.run_verify()
         self.assertEqual(self.archived(), [])
         self.assert_not_paid_again()
+        # Released retention removes the base slot during checkout absence.
+        bundle = archived_tag(REPO, self.tmp, 'v1.1.12')
+        saved = self.tmp / 'source-away.md'
+        self.source.rename(saved)
+        env = {**os.environ, 'PYTHONPATH': os.pathsep.join((str(bundle), str(REPO)))}
+        child = subprocess.run([sys.executable, '-B', str(TESTS / 'tagged_released_pipeline.py'), str(bundle),
+                                'maintain', str(self.root)], cwd=bundle, env=env, capture_output=True,
+                               text=True, timeout=120)
+        self.assertEqual(child.returncode, 0, child.stderr)
+        self.assertEqual(json.loads(child.stdout.splitlines()[-1])['rows']['supersession'], 0)
+        saved.rename(self.source)
+        self.assert_not_paid_again()
+        self.assertEqual(self.record(), 'held_ratio')
 
     def test_ratio_guard_lets_half_of_the_cards_retire(self):
         titles = ('alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta')

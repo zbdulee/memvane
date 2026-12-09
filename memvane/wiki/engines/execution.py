@@ -2,11 +2,18 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import math
+import re
+import time
+from datetime import datetime
 from pathlib import Path
 import subprocess
 
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.settings.types import REASONING_EFFORTS
+from memvane.wiki.engines.types import LIMIT_REASON
+from memvane.wiki.pipeline.types import provider_block
 
 BUILTIN_EXTRACTOR_ENGINES = {"claude", "codex", "hermes"}
 
@@ -85,6 +92,9 @@ def run_extractor(argv: list[str], payload: dict, timeout: int, root: Path) -> t
     if proc.returncode == 75:
         return None, "resource_deferred", 75
     if proc.returncode != 0:
+        limit = extract_limit(payload.get('engine'), proc.stdout, proc.stderr)
+        if limit is not None:
+            return limit, LIMIT_REASON, proc.returncode
         return None, "extractor_failed", proc.returncode
     try:
         parsed = json.loads(proc.stdout)
@@ -102,3 +112,127 @@ def run_extractor(argv: list[str], payload: dict, timeout: int, root: Path) -> t
         )
     }
     return parsed, None, 0
+
+
+LIMIT_CODES = frozenset({'rate_limit_error', 'rate_limit_exceeded', 'usage_limit_reached',
+                         'quota_exceeded', 'insufficient_quota', 'billing_hard_limit_reached',
+                         'subscription_inactive', 'billing_not_active'})
+PERMANENT_CODES = frozenset({'billing_hard_limit_reached', 'subscription_inactive', 'billing_not_active'})
+_USAGE_LINES = {
+    'claude': re.compile(r"^(?:Error: )?You(?:'|’)ve hit your (?:usage )?limit(?:[ .·–]|$)", re.I),
+    'codex': re.compile(r"^(?:ERROR: )?You(?:'|’)ve hit your usage limit(?:[ .·–]|$)", re.I),
+}
+
+
+def provider_limits(root):
+    """Read only the per-engine gates; missing state has no quota hold."""
+    from memvane.wiki.pipeline import api as pipeline
+
+    try:
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            return store.provider_limits()
+    except FileNotFoundError:
+        return {}
+
+
+def _number(value):
+    if type(value) in (int, float) and 0 <= value <= 10**12 and math.isfinite(value):
+        return value
+    return None
+
+
+def _reset(value):
+    number = _number(value)
+    if number is not None:
+        return number
+    if isinstance(value, str) and len(value) <= 40:
+        try:
+            parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+            return parsed.timestamp() if parsed.tzinfo is not None else None
+        except (ValueError, OverflowError, OSError):
+            pass
+    return None
+
+
+def _limit_fields(error):
+    if not isinstance(error, dict):
+        return None
+    code = error.get('code') or error.get('type')
+    if not isinstance(code, str) or code not in LIMIT_CODES:
+        return None
+    result = {'code': code}
+    reset = _reset(error.get('resets_at', error.get('resetAt')))
+    delay = _number(error.get('retry_after', error.get('retryAfter')))
+    if reset is not None:
+        result['resetAt'] = reset
+    if delay is not None:
+        result['retryAfter'] = delay
+    scope_hash = error.get('scopeHash')
+    if error.get('scope') == 'subscription':
+        account = error.get('account_id')
+        provider = error.get('provider')
+        if (isinstance(account, str) and 0 < len(account) <= 256 and isinstance(provider, str)
+                and re.fullmatch(r'[a-zA-Z0-9_-]{1,48}', provider)):
+            scope_hash = hashlib.sha256((provider + '\0' + account).encode()).hexdigest()
+    if isinstance(scope_hash, str) and re.fullmatch(r'[0-9a-f]{64}', scope_hash):
+        result['scopeHash'] = scope_hash
+        engines = error.get('affectedEngines', error.get('affected_engines'))
+        if isinstance(engines, list):
+            result['affectedEngines'] = sorted({item for item in engines if isinstance(item, str)
+                                                and item in BUILTIN_EXTRACTOR_ENGINES})
+    return result
+
+
+def extract_limit(engine, stdout, stderr):
+    """Accept known failure envelopes and native CLI limit banners, retaining no raw text."""
+    for stream in (stderr, stdout):
+        if not isinstance(stream, str):
+            continue
+        for line in reversed(stream[-16384:].splitlines()):
+            line = line.strip()
+            start = line.find('{')
+            try:
+                obj = json.loads(line[start:]) if start >= 0 else None
+            except ValueError:
+                obj = None
+            if isinstance(obj, dict):
+                fields = _limit_fields(obj.get('_providerLimit') or obj.get('error'))
+                if fields is not None:
+                    return fields
+            banner = _USAGE_LINES.get(engine) if isinstance(engine, str) else None
+            if banner is not None and banner.match(line):
+                return {'code': 'usage_limit_reached'}
+    return None
+
+
+def call_paid(root, engine, key, proof, invoke):
+    """Fence a paid attempt before invocation and retain its failure evidence."""
+    from memvane.wiki.pipeline import api as pipeline
+
+    blocked, _ = provider_block((engine,), provider_limits(root), time.time())
+    if blocked:
+        return None, LIMIT_REASON, None
+    started = time.time_ns()
+    with pipeline.open_pipeline(root) as store:
+        if not store.track_paid_attempt(key, proof):
+            return None, 'paid_attempt_stalled', None
+    result, reason, code = invoke()
+    with pipeline.open_pipeline(root) as store:
+        if reason == LIMIT_REASON:
+            limit = _limit_fields(result)
+            if limit is None:
+                reason = 'extractor_failed'
+            else:
+                store.note_provider_limit(engine, limit, permanent=limit['code'] in PERMANENT_CODES)
+        if reason is None:
+            store.clear_provider_limit(engine, started_ns=started)
+        elif not store.track_paid_attempt(key, proof, outcome=reason):
+            return None, 'paid_attempt_stalled', None
+    return result, reason, code
+
+
+def complete_attempt(root, key, proof):
+    from memvane.wiki.pipeline import api as pipeline
+
+    with pipeline.open_pipeline(root) as store:
+        store.track_paid_attempt(key, proof, outcome='complete')

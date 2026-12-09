@@ -682,6 +682,16 @@ def _configured_generation_engine(job, frozen, continuing):
     return job.get("engine", settings_types.UNKNOWN_ENGINE) if cli == "host" else cli
 
 
+def compile_provider_engines(compile_cfg, job):
+    """Eligible provider engines for a queued source or refresh event."""
+    if job.get('sourceDelete') is True:
+        return ()
+    ordered = generation_engine_order(_configured_generation_engine(job, None, False))
+    receipt = job.get('_fallbackAttempts')
+    prior = receipt.get('engines', ()) if isinstance(receipt, dict) else ()
+    return tuple(engine for engine in ordered if engine not in prior and resolve_extractor_argv(compile_cfg, engine))
+
+
 def _prune_source_outcome(root, selected, revision, job, cpath, *, deleted=False):
     from memvane.wiki.pipeline import api as pipeline
     from memvane.wiki.workspace import api as workspace
@@ -1000,10 +1010,13 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         content, source_truncated, frozen=frozen, continuing=continuing, record=record)
     if isinstance(answer, tuple):
         return answer
-    return _publish_extracted(
+    result = _publish_extracted(
         root, (root / config.get("wikiPath", settings_types.WIKI_REL)).resolve(), compile_cfg, job, target, observed, answer, selected_route, cpath,
         frozen=frozen, continuing=continuing, capacity_queue=capacity_queue,
         source_truncated=source_truncated, record=record)
+    if not continuing:
+        job_extraction.complete_extraction(root, job, target, source_revision, answer.engine)
+    return result
 
 
 def _bind_candidate_source(candidate, job, target, observed, payload, extracted_qmd):
@@ -1303,11 +1316,12 @@ _SETTLING = frozenset(('not_refreshed', 'verify_inconclusive_suppressed', 'sourc
                        'unsafe_source_path', 'missing_source_path', 'missing_extractor', 'missing_candidates',
                        'extractor_unavailable', 'writer_rejected', 'writer_secret_rejected', 'unknown_host_exhausted',
                        'source_folder_excluded', 'target_source_folder_excluded', 'already_compiled_revision', 'awaiting_pending_verification',
-                       'supersession_recorded', 'pruned_same_revision', 'source_proof_deadline_held'))
+                       'supersession_recorded', 'pruned_same_revision', 'source_proof_deadline_held',
+                       'paid_attempt_stalled'))
 
 
 # A dropped job whose paid answer cannot be used: the same bytes would fail the same way.
-_UNUSABLE_ANSWER = frozenset(('invalid_extractor_json', 'missing_candidates'))
+_UNUSABLE_ANSWER = frozenset(('invalid_extractor_json', 'missing_candidates', 'paid_attempt_stalled'))
 
 
 def process_job_settled(root: Path, config: dict, compile_cfg: dict, job: dict, *,
@@ -1583,9 +1597,10 @@ def _main():
             if args.json:
                 print(json.dumps({'processed': 0, 'remaining': 0, 'migration': migrated}, ensure_ascii=False))
             return 0
-        _recover_discard_intents_pass(root, config, selected_route)
-        reload_unreviewed_cards(root, config, selected_route=selected_route)
-        return _main_locked(args, root, config, compile_cfg, queue, selected_route)
+        reload = reload_unreviewed_cards(root, config, selected_route=selected_route)
+        if reload is not None and reload.get('recoveryPending'):
+            return _unrecovered_pass(args)
+        return _main_locked(args, root, config, compile_cfg, queue, selected_route, recovered=True)
     finally:
         os.close(run_lock)
 
@@ -1623,7 +1638,10 @@ def reload_unreviewed_cards(root: Path, config: dict, *, selected_route=None):
     """
     from memvane.wiki.pipeline import api as pipeline
     try:
-        counts = wiki_verify.reconcile_unreviewed(root, config, selected_route=selected_route)
+        report = _recover_discard_intents_pass(root, config, selected_route)
+        if not report['ready']:
+            return {'recoveryPending': True}
+        counts = wiki_verify.reconcile_unreviewed(root, config, selected_route=selected_route, recovered=True)
     except (OSError, ValueError, sqlite3.Error) as exc:
         counts = {'reviewReloadFailed': type(exc).__name__}
     if counts is not None and (counts.get('queued') or counts.get('reviewReloadFailed')):
@@ -1692,37 +1710,66 @@ def _verify_fields(verify_report: dict) -> dict:
 
 
 def _recover_discard_intents_pass(root: Path, config: dict, selected_route=None) -> dict:
-    """Settle interrupted Stage C ``discard_intent`` rows before compile/reload/claim (fast-path 0 locks)."""
-    from contextlib import contextmanager
+    """Settle interrupted posts and discards before classifying cards or pruning their evidence."""
     from memvane.wiki.pipeline import api as pipeline
     from memvane.wiki.workspace import api as wiki_selected_laya
     wiki_root = (root / config.get('wikiPath', settings_types.WIKI_REL)).resolve()
 
-    @contextmanager
-    def card_locks():
-        with cp.card_write_lock(root), cp.mutation_lock(root):
-            yield
-
     try:
         if not pipeline.pipeline_db_path(root).exists():
-            return {}
+            return {'ready': True}
         with pipeline.open_pipeline(root) as store:
-            if store.pending_discard_intent_count() == 0:
-                return {}
-            report = store.recover_discard_intents(root, wiki_root, lock_context=card_locks)
+            report = store.recover_card_intents(root, wiki_root)
     except (OSError, ValueError, sqlite3.Error):
-        # 3번 기준: 일시 복구 실패 시 discard_intent가 원장에 남아 다음 compile pass가 재시도한다.
-        return {}
-    if report.get('rolledForward') and selected_route is not None:
+        return {'ready': False}
+    if selected_route is not None and (report['discards'].get('rolledForward') or any(
+            item.state == 'published' for item in report['publishes'])):
         wiki_selected_laya.request_sync(root, selected_route)
     return report
 
 
+def _unrecovered_pass(args):
+    if args.json:
+        print(json.dumps({'state': 'deferred', 'reason': 'card_recovery_pending'}))
+    return 0
+
+
+def _claim_order(root, compile_cfg, rows):
+    from memvane.wiki.pipeline.types import provider_block
+    limits = engines_api.provider_limits(root)
+    if limits:
+        # A quota-only head must not consume the batch slots of runnable source rows.
+        observed = time.time()
+        return sorted(rows, key=lambda item: provider_block(
+            compile_provider_engines(compile_cfg, item[1]), limits, observed)[0])
+    return list(rows)
+
+
+def _process_claimed_job(root, config, compile_cfg, job, selected_route, frozen, budget, source_id):
+    from memvane.wiki.workspace import api as wiki_selected_laya
+    frozen_token = _FROZEN_WORK.set(frozen)
+    budget_token = _EXTRACTOR_BUDGET.set(budget)
+    source_token = job_extraction.SOURCE_JOB_ID.set(source_id)
+    try:
+        try:
+            checkout = wiki_selected_laya.schema3_checkout(selected_route)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error):
+            candidate_log(root).append(bounded_failure('deferred', job, 'checkout_unavailable'))
+            return False, True, []
+        return process_job_settled(root, config, compile_cfg, job, checkout=checkout)
+    finally:
+        _EXTRACTOR_BUDGET.reset(budget_token)
+        _FROZEN_WORK.reset(frozen_token)
+        job_extraction.SOURCE_JOB_ID.reset(source_token)
+
+
 def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
-                 selected_route) -> int:
-    _recover_discard_intents_pass(root, config, selected_route)
+                 selected_route, *, recovered=False) -> int:
+    if not recovered and not _recover_discard_intents_pass(root, config, selected_route)['ready']:
+        return _unrecovered_pass(args)
     recover_pending_refreshes(root, config, queue)
-    _retention_pass(root, config, selected_route)
+    if _retention_pass(root, config, selected_route).get('stopped') == 'card_recovery_pending':
+        return _unrecovered_pass(args)
 
     from memvane.wiki.intake import api as laya_wiki_backfill
     try:
@@ -1788,7 +1835,7 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
     max_per_run = max(1, min(
         int(budget_of(compile_cfg).get("extractorPerRun", 10) or 10), settings_types.MAX_COMPILE_PER_RUN
     ))
-    rows = [(raw, job) for raw, job in kept]
+    rows = _claim_order(root, compile_cfg, kept)
     overflow = [raw for raw, _ in rows[max_per_run:]]
     rows = rows[:max_per_run]
     remaining = list(malformed) + overflow
@@ -1797,6 +1844,7 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
     proof_moved = False
     attempt_budget = {'remaining': max_per_run}
     verify_targets: list[str] = []
+    source_ids = {id(item['payload']): item['jobId'] for item in getattr(claimed, 'jobs', ())}
     try:
         for idx, (raw_line, job) in enumerate(rows):
             had_proof_retry = '_sourceProofRetry' in job
@@ -1804,21 +1852,8 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
             proof_before = proof_progress.count(job.get('_sourceProofRetry'))
             try:
                 frozen = frozen_jobs.get(raw_line)
-                frozen_token = _FROZEN_WORK.set(frozen)
-                budget_token = _EXTRACTOR_BUDGET.set(attempt_budget)
-                try:
-                    from memvane.wiki.workspace import api as wiki_selected_laya
-                    try:
-                        checkout = wiki_selected_laya.schema3_checkout(selected_route)
-                    except (OSError, RuntimeError, ValueError, sqlite3.Error):
-                        candidate_log(root).append(bounded_failure('deferred', job, 'checkout_unavailable'))
-                        processed, preserve, queued = False, True, []
-                    else:
-                        processed, preserve, queued = process_job_settled(
-                            root, config, compile_cfg, job, checkout=checkout)
-                finally:
-                    _EXTRACTOR_BUDGET.reset(budget_token)
-                    _FROZEN_WORK.reset(frozen_token)
+                processed, preserve, queued = _process_claimed_job(
+                    root, config, compile_cfg, job, selected_route, frozen, attempt_budget, source_ids.get(id(job)))
                 if processed and not preserve:
                     from memvane.wiki.intake import api as laya_wiki_backfill
                     laya_wiki_backfill.settle_job(selected_route, job)

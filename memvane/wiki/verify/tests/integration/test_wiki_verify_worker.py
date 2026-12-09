@@ -215,7 +215,7 @@ class RecordedVerdict(VerifyCase):
         self.assert_status('verified')
 
     def test_a_file_system_without_exchange_keeps_the_card_and_the_row_without_paying_again(self):
-        """``exchange_unsupported``: the card stays, the row stays queued, every pass reuses the verdict."""
+        """One failed publish establishes the hold; later probes reuse the stored verdict."""
         import errno
         from memvane.kernel import atomic_rename
         from memvane.wiki.pipeline import api as pipeline
@@ -240,7 +240,7 @@ class RecordedVerdict(VerifyCase):
         self.assertEqual(list(self.card.parent.glob('.publish-*.tmp')), [])
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             self.assertEqual(store.open_publish_txns(), [])
-            self.assertEqual(len(store.open_publish_txns(state='aborted')), 3)
+            self.assertEqual(len(store.open_publish_txns(state='aborted')), 1)
         self.assertEqual(self.run_verify()['processed'], 1)
         self.assertEqual(len(fake.calls), 1, 'a file system that exchanges again publishes without paying')
         self.assert_status('verified')

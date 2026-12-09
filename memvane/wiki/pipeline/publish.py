@@ -8,7 +8,9 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import sqlite3
 import stat
+import tempfile
 import time
 import uuid
 
@@ -295,9 +297,9 @@ def recover_publishes(project_root: Path | str, wiki_root: Path | str, *,
     root, wiki = Path(project_root), Path(wiki_root)
     outcomes: list[PublishOutcome] = []
     with open_pipeline(root) as store:
-        pending = store.open_publish_txns(state='publishing')
         locks = lock_context() if lock_context is not None else _card_locks(root)
         with locks:
+            pending = store.open_publish_txns(state='publishing')
             for row in pending:
                 try:
                     outcomes.append(_recover_one(store, root, wiki, row))
@@ -311,6 +313,83 @@ def recover_publishes(project_root: Path | str, wiki_root: Path | str, *,
             _sweep_orphan_temps(store, wiki)
     return outcomes
 
+
+def recover_card_intents(store, project_root, wiki_root, *, lock_context=None, orphan_predicate=None):
+    """Settle publication before discard and report whether intent recovery is clear."""
+    from contextlib import nullcontext
+    from memvane.wiki.pipeline.types import DISCARD_INTENT_KIND
+
+    root, wiki = Path(project_root), Path(wiki_root)
+    locks = lock_context or (lambda: _card_locks(root))
+    with locks():
+        publishes = recover_publishes(root, wiki, lock_context=nullcontext)
+        try:
+            discards = store.recover_discard_intents(root, wiki, lock_context=nullcontext,
+                                                     orphan_predicate=orphan_predicate)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            discards = {'recoveryFailed': type(exc).__name__}
+        prepared = {key for key, row in store.suppression_rows(DISCARD_INTENT_KIND).items()
+                    if row['payload'].get('state') == 'prepared'}
+        publishing = bool(store.open_publish_txns())
+    return {'ready': not (publishing or prepared), 'publishes': publishes, 'discards': discards,
+            'preparedTargets': prepared, 'publishing': publishing}
+
+
+def card_recovery_state(store, project_root, wiki_root, target_path: str) -> dict:
+    """Observe a normalized target under the caller's card/mutation locks before a write decision."""
+    from memvane.wiki.pipeline.store import _loads
+    from memvane.wiki.pipeline.types import CARD_IMAGE_KIND, DISCARD_INTENT_KIND, PRUNE_INTENT_KIND
+
+    root, wiki = Path(project_root).resolve(), Path(wiki_root).resolve()
+    target, rel = _validate_target(wiki, (root / target_path).relative_to(wiki))
+    if target.relative_to(root).as_posix() != target_path:
+        raise ValueError('noncanonical_card_target')
+    try:
+        before = target.lstat()
+    except FileNotFoundError:
+        live = None
+    else:
+        live = _sha256_file(target)
+        after = target.lstat()
+        if (live is None or not os.path.samestat(before, after) or live[0] != after.st_ino
+                or (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                    after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+            raise PipelineError('card_snapshot_changed')
+    with store._conn:
+        store._conn.execute('BEGIN')
+        publishes = [row['tx_id'] for row in store.open_publish_txns() if row['target_path'] == rel]
+        discards = [key for key in store.suppressions(DISCARD_INTENT_KIND) if key.partition('\n')[0] == target_path]
+        prune = store.get_suppression(PRUNE_INTENT_KIND, target_path)
+        retirements = _loads(store.meta_get('retirement.intents.v1'), {})
+        retires = [key for key, intent in retirements.items() if intent.get('targetPath') == target_path]
+        replacements = [row['job_id'] for row in store._conn.execute(
+            "SELECT job_id FROM verify_jobs WHERE target_path=? AND state IN ('queued','claimed','deferred') "
+            "AND pending_blob IS NOT NULL ORDER BY created_ns, job_id", (target_path,))]
+        generations = store.generation_records([target_path])
+        generation = next((row for row in reversed(generations) if row['originKey']), None)
+        image = store.get_suppression(CARD_IMAGE_KIND, target_path)
+    return {'targetPath': target_path, 'generation': generation, 'cardImage': image,
+            'currentSha256': live[1] if live else None, 'currentInode': live[0] if live else None,
+            'openIntents': {'publishes': publishes, 'discards': discards, 'retires': retires,
+                            'prunes': [target_path] if prune is not None else [], 'replacements': replacements}}
+
+
+def probe_card_exchange(wiki_root: Path, target: Path) -> bool:
+    """Probe rename exchange on owned files on the target's filesystem."""
+    target, _ = _validate_target(wiki_root, target.relative_to(wiki_root))
+    try:
+        with tempfile.TemporaryDirectory(dir=target.parent, prefix='.exchange-probe-') as scratch:
+            directory = Path(scratch)
+            (directory / 'a').touch()
+            (directory / 'b').touch()
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                rename_exchange(fd, 'a', fd, 'b')
+            finally:
+                os.close(fd)
+    except (OSError, ValueError):
+        return False
+    return True
 
 def _error_code(exc: BaseException) -> str:
     if isinstance(exc, OSError) and exc.errno is not None:

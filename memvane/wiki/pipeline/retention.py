@@ -24,7 +24,7 @@ import time
 from typing import Callable, Iterable
 
 from memvane.kernel import cooldown as kernel_cooldown
-from memvane.wiki.pipeline.review_reload import verdict_row_from_job
+from memvane.wiki.pipeline.review_reload import verdict_row_from_job, write_review_suppression
 from memvane.wiki.pipeline.types import (AUDIT_KINDS, AUDIT_RETENTION, CAPACITY_ANSWER_KIND,
                                          GENERATIONS_PER_CARD, PRESERVED_DISCARD_TEMP_KIND,
                                          RETENTION_BATCH, TERMINAL_RETENTION_NS, VACUUM_PAGES,
@@ -87,18 +87,16 @@ def _promote_pruned_verify_verdicts(cur, job_ids: list[str], now_ns: int) -> Non
         if promoted is None:
             continue
         seen.add(target)
-        if cur.execute('SELECT 1 FROM suppressions WHERE kind = ? AND key = ? LIMIT 1',
-                       (VERIFY_VERDICT_KIND, target)).fetchone():
+        existing = cur.execute('SELECT body_hash, payload_json FROM suppressions WHERE kind = ? AND key = ? LIMIT 1',
+                               (VERIFY_VERDICT_KIND, target)).fetchone()
+        proof, verdict_row = promoted
+        if existing is not None:
+            if existing['body_hash'] != proof:
+                write_review_suppression(cur, target, proof, verdict_row, now_ns, protect_only=True)
             continue
         if _has_newer_settled_review(cur, target, row['created_ns'], row['job_id'], pruning):
             continue
-        proof, verdict_row = promoted
-        encoded = json.dumps(verdict_row, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
-        cur.execute(
-            'INSERT OR IGNORE INTO suppressions(kind, key, body_hash, payload_json, updated_ns) '
-            'VALUES(?, ?, ?, ?, ?)',
-            (VERIFY_VERDICT_KIND, target, proof, encoded, now_ns),
-        )
+        write_review_suppression(cur, target, proof, verdict_row, now_ns)
 
 
 class RetentionMixin:
@@ -235,17 +233,20 @@ class RetentionMixin:
         except (TypeError, ValueError):
             kind, key = '', ''
         rows = self._conn.execute(
-            'SELECT kind, key, updated_ns FROM suppressions WHERE kind > ? OR (kind = ? AND key > ?) '
+            'SELECT kind, key, updated_ns, body_hash, payload_json FROM suppressions '
+            'WHERE kind > ? OR (kind = ? AND key > ?) '
             'ORDER BY kind, key LIMIT ?', (kind, kind, key, budget)).fetchall()
-        return [{'kind': r['kind'], 'key': r['key'], 'updatedNs': r['updated_ns']} for r in rows]
+        return [{'kind': r['kind'], 'key': r['key'], 'updatedNs': r['updated_ns'],
+                 'bodyHash': r['body_hash'], 'payloadJson': r['payload_json']} for r in rows]
 
     def prune_suppressions(self, batch: list[dict], gone: list[dict], budget: int = RETENTION_BATCH) -> int:
         """Delete ``gone`` rows unless rewritten since the batch was read; advance the cursor."""
         removed = 0
         with self._write_tx() as cur:
             for item in gone:
-                cur.execute('DELETE FROM suppressions WHERE kind = ? AND key = ? AND updated_ns = ?',
-                            (item['kind'], item['key'], item['updatedNs']))
+                cur.execute('DELETE FROM suppressions WHERE kind = ? AND key = ? AND updated_ns = ? '
+                            'AND body_hash = ? AND payload_json = ?',
+                            (item['kind'], item['key'], item['updatedNs'], item['bodyHash'], item['payloadJson']))
                 removed += cur.rowcount
             last = json.dumps([batch[-1]['kind'], batch[-1]['key']]) if len(batch) >= budget else ''
             cur.execute('INSERT INTO pipeline_meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET '
@@ -290,23 +291,14 @@ def _dedup_gone(key: str, wiki_root: Path | None) -> bool:
     return all(rel is not None for rel in rels) and any(_absent(wiki_root, rel) is True for rel in rels)
 
 
-def _verdict_card_gone(key: str, wiki_root: Path | None) -> bool:
-    if wiki_root is None or not key.startswith('.memvane/wiki/'):
-        return False
-    rel = _relative(key[len('.memvane/wiki/'):])
-    return rel is not None and _absent(wiki_root, rel) is True
-
-
 def source_gone(kind: str, key: str, *, wiki_root: Path | None,
                 source_roots: tuple[Path, ...]) -> bool:
     """A suppression's source is gone only on proof; unknown keeps the row."""
-    if kind in ('verify', 'supersession'):
+    if kind == 'verify':
         rel = _relative(key)
         return bool(rel and source_roots and all(_absent(base, rel) is True for base in source_roots))
     if kind == 'dedup':
         return _dedup_gone(key, wiki_root)
-    if kind == VERIFY_VERDICT_KIND:
-        return _verdict_card_gone(key, wiki_root)
     if kind == PRESERVED_DISCARD_TEMP_KIND:
         rel = _relative(key)
         return wiki_root is not None and rel is not None and _absent(wiki_root, rel) is True

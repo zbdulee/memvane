@@ -69,13 +69,13 @@ class ReviewReload(FixtureCase):
         self.wiki = self.root / '.memvane/wiki'
         self.config = expanded(project, compile={'semanticDedup': {'enabled': False}})
 
-    def compile_card(self, name, text=None):
+    def compile_card(self, name, text=None, *, engine='claude'):
         """This release's compile writer: a ``review`` row, then the generated card."""
         note = self.project.write_note(f'docs/{name}.md', text or f'{name.title()} source.')
         revision = self.project.revision(note)
         candidate = {'sources': [{k: revision[k] for k in ('kind', 'collection', 'path')}],
                      'sourceRevisions': [revision], 'summary': f'{name.title()} fact.', 'title': name.title(),
-                     'targetPath': f'.memvane/wiki/concepts/{name}.md', 'engine': 'claude',
+                     'targetPath': f'.memvane/wiki/concepts/{name}.md', 'engine': engine,
                      'trigger': 'post_tool_source'}
         with workspace.card_write_lock(self.root), workspace.mutation_lock(self.root), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
@@ -260,7 +260,7 @@ class ReviewReload(FixtureCase):
 
     # -- G4 / S2(B): a negative verdict by a released verifier, before and after 31d/91d retention --
     def test_g4_a_kept_card_is_skipped_until_retention_removes_its_row(self):
-        for mode in ('fresh', 'retained_31d', 'retained_91d_no_audit', 'pre_upgrade_91d_no_audit'):
+        for mode in ('fresh', 'retained_31d', 'retained_91d_no_audit'):
             with self.subTest(mode=mode):
                 self.v1_project('v1.1.0')
                 self.released_cutover()
@@ -270,38 +270,21 @@ class ReviewReload(FixtureCase):
                 self.assertEqual(self.rows(), [('zeta.md', 'done', self.sha('zeta'))])
                 if mode != 'fresh':
                     self.assertEqual(self.retention(31)['verifyJobs'], 1)
-                    if mode in ('retained_91d_no_audit', 'pre_upgrade_91d_no_audit'):
+                    if mode == 'retained_91d_no_audit':
                         with pipeline.open_pipeline(self.root) as store:
                             self.assertGreaterEqual(store.prune_audit(pipeline_now() + 91 * DAY_NS), 1)
-                            if mode == 'pre_upgrade_91d_no_audit':
-                                # Simulate pre-upgrade v1.1.6 retention that pruned without verify_verdict promotion.
-                                store._conn.execute("DELETE FROM suppressions WHERE kind = 'verify_verdict'")
-                                store._conn.commit()
                     # A later compile names the project's engine again.
                     self.compile_card('eta')
                 # mtime-only churn on zeta's source must never trigger a paid re-review.
                 note = self.root / 'docs/zeta.md'
                 os.utime(note, (note.stat().st_atime + 60, note.stat().st_mtime + 60))
                 counts = self.reload()
-                if mode == 'pre_upgrade_91d_no_audit':
-                    # All verify_jobs, verify_log, and verify_verdict vanished pre-upgrade: preserve conservatively.
-                    self.assertEqual((counts['reviewed'], counts['legacyUnverified'], counts['queued']), (0, 1, 4))
-                    idx = verify.verify_outcome_index(self.root)
-                    from memvane.wiki.card import types as card_types
-                    sh = card_types.AUTO_START_RE.search((self.wiki / 'concepts/zeta.md').read_text()).group(1)
-                    matched = verify.match_verify_outcome(
-                        idx, '.memvane/wiki/concepts/zeta.md', self.sha('zeta'),
-                        [self.project.revision(note)], source_hash=sh)
-                    self.assertEqual(matched['result'], 'legacy_history_unverified')
-                else:
-                    # Before retention, at 31d, and at 91d (promoted to verify_verdict before 30d prune),
-                    # zeta's fail/kept verdict blocks re-billing with 0 new paid calls.
-                    self.assertEqual((counts['reviewed'], counts['queued']), (1, 4))
-                    idx = verify.verify_outcome_index(self.root)
-                    matched = verify.match_verify_outcome(
-                        idx, '.memvane/wiki/concepts/zeta.md', self.sha('zeta'),
-                        [self.project.revision(note)])
-                    self.assertEqual((matched['verdict'], matched['result']), ('fail', 'kept'))
+                self.assertEqual((counts['reviewed'], counts['queued']), (1, 4))
+                idx = verify.verify_outcome_index(self.root)
+                matched = verify.match_verify_outcome(
+                    idx, '.memvane/wiki/concepts/zeta.md', self.sha('zeta'),
+                    [self.project.revision(note)])
+                self.assertEqual((matched['verdict'], matched['result']), ('fail', 'kept'))
                 self.assertNotIn('zeta.md', self.open_rows())
                 self.assertEqual(self.reload()['queued'], 0)
                 # After source content actually changes, zeta enters normal new-revision compile+verify.

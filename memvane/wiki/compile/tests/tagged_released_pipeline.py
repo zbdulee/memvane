@@ -13,6 +13,7 @@ import io
 import json
 from pathlib import Path
 import sys
+import time
 from unittest import mock
 
 from memvane.wiki.pipeline import api as pipeline
@@ -27,9 +28,11 @@ if command == 'migrate':
     counts = pipeline.migrate_from_v1(root, wiki_root=root / '.memvane/wiki')
     print(json.dumps(counts))
 elif command == 'maintain':
-    report = pipeline.maintain(root, wiki_root=root / '.memvane/wiki', source_roots=[root])
+    days = int(sys.argv[4]) if len(sys.argv) > 4 else 0
+    options = {'now': lambda: time.time() + days * 86400} if days else {}
+    report = pipeline.maintain(root, wiki_root=root / '.memvane/wiki', source_roots=[root], **options)
     kinds = {kind: len(pipeline.suppressions(root, kind))
-             for kind in ('verify', 'dedup', 'supersession', 'pruned_revision')}
+             for kind in ('verify', 'dedup', 'supersession', 'pruned_revision', 'verify_verdict')}
     print(json.dumps({'report': report, 'rows': kinds}, default=str))
 elif command == 'summary':
     print(json.dumps(pipeline.pipeline_summary(root)['tables']['suppressions'], default=str))

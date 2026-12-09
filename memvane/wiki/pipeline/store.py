@@ -654,6 +654,19 @@ class PipelineStore(DecisionLedgerMixin, DiscardExchangeMixin, JobQueueMixin, Ve
                 )
             return changed
 
+    def card_recovery_state(self, project_root, wiki_root, target_path: str) -> dict:
+        from memvane.wiki.pipeline.publish import card_recovery_state
+        return card_recovery_state(self, project_root, wiki_root, target_path)
+
+    def recover_card_intents(self, project_root, wiki_root, *, lock_context=None, orphan_predicate=None) -> dict:
+        from memvane.wiki.pipeline.publish import recover_card_intents
+        return recover_card_intents(self, project_root, wiki_root,
+                                    lock_context=lock_context, orphan_predicate=orphan_predicate)
+
+    def probe_card_exchange(self, wiki_root, target) -> bool:
+        from memvane.wiki.pipeline.publish import probe_card_exchange
+        return probe_card_exchange(wiki_root, target)
+
     def open_publish_txns(self, *, state: str = 'publishing') -> list[dict]:
         rows = self._conn.execute(
             'SELECT * FROM publish_txns WHERE state = ? ORDER BY created_ns, tx_id', (state,)
