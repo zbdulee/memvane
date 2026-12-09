@@ -1,0 +1,26 @@
+docs/design-local-web-ui.md
+  h_42d950683aaaea 262,524
+memvane/ui/README.md
+  h_42d950683aaaea 133
+memvane/ui/tests/integration/test_phase2_actions.py
+  h_42d950683aaaea 97-106,213-214,279
+skills/ui/SKILL.md
+  h_42d950683aaaea 42
+ui/dist/assets/app.js
+  h_42d950683aaaea 1-3,5,7-10,13,16-17
+ui/dist/assets/style.css
+  h_42d950683aaaea 1
+ui/src/pages/OverviewPage.tsx
+  h_42d950683aaaea 44
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "7e3b6de3bc0ac997e8618dd8275d3efe3c21bb67",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
