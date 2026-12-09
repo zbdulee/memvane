@@ -25,7 +25,7 @@ import {
   upgradeServer,
 } from './api/client';
 import {SseCoordinator, type SseStatus} from './api/sse';
-import {RefreshGate, runRescan} from './overviewRefresh';
+import {OverviewRescan, RefreshGate, runRescan, type RescanMode} from './overviewRefresh';
 import type {
   OverviewResponse,
   SessionMeta,
@@ -109,12 +109,17 @@ export function App() {
   );
 }
 
-function useOverview(enabled: boolean) {
+function useOverview(enabled: boolean, writable: boolean) {
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [reconciling, setReconciling] = useState(false);
+  const [rescanMode, setRescanMode] = useState<RescanMode | null>(null);
+  const [autoRescanFailed, setAutoRescanFailed] = useState(false);
+  const [rescan] = useState(() => new OverviewRescan());
+  const snapshotState = overview?.snapshot.state;
+  const autoContext = useRef({state: snapshotState, writable: enabled && writable});
+  autoContext.current = {state: snapshotState, writable: enabled && writable};
   const overviewRequest = useRef(0);
 
   const loadOverview = useCallback(async (request: () => Promise<OverviewResponse>) => {
@@ -124,6 +129,7 @@ function useOverview(enabled: boolean) {
       if (version !== overviewRequest.current) return;
       setOverview(next);
       setLoadError(null);
+      if (next.snapshot.state !== 'stale') setAutoRescanFailed(false);
     } catch (error) {
       if (version === overviewRequest.current) setLoadError(describe(error));
     }
@@ -168,41 +174,72 @@ function useOverview(enabled: boolean) {
   // refusal (409) is a notice: for another rescan running the gate refreshes once after; for a hot
   // -journal or an unverified install directory the screen stays as it is.
   const [rescanNotice, setRescanNotice] = useState<string | null>(null);
-  const reconcile = async () => {
-    setReconciling(true);
-    setRescanNotice(null);
+  const reconcile = useCallback(async (mode: RescanMode) => {
+    if (!rescan.tryStart(mode, {...autoContext.current, visible: document.visibilityState === 'visible'})) return;
+    setRescanMode(mode);
+    const manual = mode === 'manual';
+    if (manual) setRescanNotice(null);
+    let refreshed = false;
     const version = ++overviewRequest.current;
     try {
       await runRescan(gate, reconcileOverview, {
         apply: next => {
           if (version !== overviewRequest.current) return;
+          refreshed = next.snapshot.state === 'complete';
+          if (!manual) setAutoRescanFailed(!refreshed);
+          else if (next.snapshot.state !== 'stale') setAutoRescanFailed(false);
           setOverview(next);
           setLoadError(null);
         },
-        refused: setRescanNotice,
+        refused: message => {
+          if (manual) setRescanNotice(message);
+          else setAutoRescanFailed(true);
+        },
         failed: error => {
-          if (version === overviewRequest.current) setLoadError(describe(error));
+          if (!manual) setAutoRescanFailed(true);
+          else if (version === overviewRequest.current) setLoadError(describe(error));
         },
       });
     } finally {
-      setReconciling(false);
+      rescan.finish(refreshed);
+      setRescanMode(null);
     }
-  };
+  }, [gate, rescan]);
 
-  return {overview, loadError, reconciling, reconcile, refresh, scheduleRefresh, rescanNotice};
+  useEffect(() => {
+    if (!enabled || !writable || snapshotState !== 'stale' || rescanMode !== null) return;
+    let timer: number | undefined;
+    const evaluate = () => {
+      window.clearTimeout(timer);
+      if (document.visibilityState !== 'visible') return;
+      const delay = rescan.retryDelay;
+      if (delay > 0) timer = window.setTimeout(evaluate, delay);
+      else void reconcile('automatic');
+    };
+    evaluate();
+    document.addEventListener('visibilitychange', evaluate);
+    window.addEventListener('focus', evaluate);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', evaluate);
+      window.removeEventListener('focus', evaluate);
+    };
+  }, [enabled, writable, snapshotState, rescanMode, rescan, reconcile]);
+
+  return {overview, loadError, rescanMode, reconcile, refresh, scheduleRefresh, rescanNotice, autoRescanFailed};
 }
 
-function OverviewRoute({overview, selected, loadError, reconciling, readOnly, onReconcile, onRefresh}: {
+function OverviewRoute({overview, selected, loadError, rescanMode, readOnly, onReconcile, onRefresh}: {
   overview: OverviewResponse | null;
   selected: WorktreeNode | null;
   loadError: string | null;
-  reconciling: boolean;
+  rescanMode: RescanMode | null;
   readOnly: boolean;
   onReconcile: () => void;
   onRefresh: () => void;
 }) {
   if (overview !== null) {
-    return <OverviewPage overview={overview} selected={selected} tab="overview" reconciling={reconciling}
+    return <OverviewPage overview={overview} selected={selected} tab="overview" rescanMode={rescanMode}
       readOnly={readOnly} onReconcile={onReconcile} onRefresh={onRefresh} />;
   }
   return loadError === null ? <div class="empty-note">현황을 불러오는 중…</div> : null;
@@ -366,7 +403,7 @@ function DashboardTabs(props: {
   overview: OverviewResponse | null;
   selected: WorktreeNode | null;
   loadError: string | null;
-  reconciling: boolean;
+  rescanMode: RescanMode | null;
   reconcile: () => void;
   refresh: () => void;
   refreshAfterWikiAction: () => void;
@@ -382,7 +419,7 @@ function DashboardTabs(props: {
   const {tab, overview, selected, session} = props;
   if (tab === 'overview') {
     return (
-      <OverviewRoute overview={overview} selected={selected} loadError={props.loadError} reconciling={props.reconciling}
+      <OverviewRoute overview={overview} selected={selected} loadError={props.loadError} rescanMode={props.rescanMode}
         readOnly={session.readOnly} onReconcile={props.reconcile} onRefresh={props.refresh} />
     );
   }
@@ -426,8 +463,9 @@ function DashboardTabs(props: {
 function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme: 'dark' | 'light'; onToggleTheme: () => void}) {
   const route = useRoute();
   const showingSettings = route.tab === 'settings';
-  const {overview, loadError, reconciling, reconcile, refresh, scheduleRefresh, rescanNotice} =
-    useOverview(!showingSettings);
+  const {overview, loadError, rescanMode, reconcile, refresh, scheduleRefresh, rescanNotice, autoRescanFailed} =
+    useOverview(!showingSettings, !session.readOnly);
+  const manualRescan = () => void reconcile('manual');
   const [idle, setIdle] = useState<number | null>(session.idleSecondsRemaining);
   const [preferences, setPreferences] = useState<UiPreferences>(session.preferences);
   const [eventsRefreshToken, setEventsRefreshToken] = useState(0);
@@ -584,9 +622,10 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
             alerts={alerts}
             snapshot={overview?.snapshot ?? null}
             sse={sse}
-            onReconcile={() => void reconcile()}
-            reconciling={reconciling}
+            onReconcile={manualRescan}
+            rescanMode={rescanMode}
             rescanNotice={rescanNotice}
+            showStaleNotice={autoRescanFailed && rescanMode !== 'automatic'}
           />
           {loadError !== null
             ? <div class="inline-error" role="alert">현황을 불러오지 못했습니다: {safeText(loadError)}</div>
@@ -599,8 +638,8 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
             overview={overview}
             selected={selected}
             loadError={loadError}
-            reconciling={reconciling}
-            reconcile={() => void reconcile()}
+            rescanMode={rescanMode}
+            reconcile={manualRescan}
             refresh={refresh}
             refreshAfterWikiAction={refreshAfterWikiAction}
             session={session}

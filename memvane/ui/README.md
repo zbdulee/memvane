@@ -119,7 +119,7 @@ Overview의 전체 프로젝트 보기(프로젝트 미선택)에서 쓰기 가�
 
 `GET /api/overview`는 재스캔·view 확인·스레드를 시작하지 않는다. 레지스트리 스냅샷(`reconcile=False`)과 서버 메모리의 마지막 view 확인 결과를 읽는다. 서버 배경 작업은 없다. 읽기의 main route 증명과 registry 연결은 기존 경로를 그대로 쓰므로, hot rollback journal이 있는 main store나 registry DB를 읽기가 되돌릴 수 있다.
 
-`상태 재스캔`(`POST /api/overview/reconcile`, `overview_check.py`)은 사용자의 명시적 요청이다. 요청 안에서 다음 순서로 한 번 확인한다.
+`POST /api/overview/reconcile`(`overview_check.py`)은 `상태 재스캔` 버튼과 자동 재스캔이 함께 사용한다. 요청 안에서 다음 순서로 한 번 확인한다.
 
 1. registry DB 옆에 `-journal`·`-wal`이 있으면 DB를 열기 전에 거절한다. 설치 base(`<state base>/installs`)의 어느 설치든 `store.sqlite`·`journal.sqlite` 옆에 `-journal`·`-wal`이 있어도 거절한다. route는 `<설치 base>/<installId>/store.sqlite`만 증명하고, registry backfill은 미등록 설치를 찾으러 이 base를 훑는다. 그래서 이 검사는 등록 행의 상태(활성·`missing_pending`·스냅샷 행 상한 밖)나 등록 여부와 상관없이 재스캔이 열 수 있는 store를 모두 덮는다.
    - 검사는 route의 규칙을 따른다. base는 symlink가 아닌 디렉터리이고 자기 정규 경로여야 한다(조상에도 symlink가 없다). 끊어지거나 순환하는 링크도 `precheck_unavailable`이다. 소문자로 바꾸면 설치 ID(32자 hex)가 되는 이름은 그 소문자 이름으로 조회한다. 대소문자를 구분하지 않는 볼륨에서는 route의 소문자 경로가 대소문자만 다른 디렉터리에 닿기 때문이다. 사용자 소유이고 그룹·기타 권한이 없는 디렉터리만 본다. route는 그 밖의 디렉터리를 열지 않는다.
@@ -130,11 +130,11 @@ Overview의 전체 프로젝트 보기(프로젝트 미선택)에서 쓰기 가�
 3. 연결 worktree view를 확인한다(아래).
 4. 새 Overview를 돌려준다.
 
-한 서버에서 확인은 한 번에 하나다. 진행 중에 들어온 요청은 `409 check_running`으로 거절한다. 프런트는 거절 이유를 배너에 "재스캔 보류"로 보인다. 거절과 실패의 처리는 gate가 POST를 붙잡은 동안 끝나므로, 오류 표시가 대기 중인 GET보다 먼저이고 대기 GET과 거절 뒤 갱신은 하나로 합쳐진다. `check_running`이면 이 요청의 409 응답 뒤 GET으로 한 번 다시 읽는다. 다른 탭의 재스캔이 끝나기를 기다리지는 않는다. `hot_journal`·`precheck_unavailable`이면 GET이 같은 DB를 열 수 있으므로 지금 화면을 그대로 둔다. 거절 전에 요청된 갱신(대기 중인 GET, 숨은 탭이 미룬 GET, debounce 타이머)도 모두 버린다. 거절 뒤에 받은 SSE 갱신은 평소대로 GET을 보낸다. 색인 동기화 예약이나 체크아웃 연결 해제가 성공하면 GET 한 번으로 Overview를 갱신한다. 새 프로젝트는 `memvane:setup` 스킬이나 에이전트에 대한 자연어 요청으로 온보딩한다. setup 경로가 레지스트리를 직접 갱신한다.
+한 서버에서 확인은 한 번에 하나다. 진행 중에 들어온 요청은 `409 check_running`으로 거절한다. 수동 재스캔의 거절 이유는 배너에 "재스캔 보류"로 보인다. 거절과 실패는 gate가 POST를 붙잡은 동안 처리한다. `check_running`이면 409 응답 뒤 GET으로 한 번 다시 읽고, 이미 대기 중인 GET이 있으면 하나로 합친다. `hot_journal`·`precheck_unavailable`이면 GET이 같은 DB를 열 수 있으므로 지금 화면을 그대로 둔다. 거절 전에 요청된 갱신(대기 중인 GET, 숨은 탭이 미룬 GET, debounce 타이머)도 모두 버린다. 거절 뒤에 받은 SSE 갱신은 평소대로 GET을 보낸다. 색인 동기화 예약이나 체크아웃 연결 해제가 성공하면 GET 한 번으로 Overview를 갱신한다. 새 프로젝트는 `memvane:setup` 스킬이나 에이전트에 대한 자연어 요청으로 온보딩한다. setup 경로가 레지스트리를 직접 갱신한다.
 
 프런트는 탭마다 Overview GET을 하나만 보낸다(`overviewRefresh.ts`의 gate). SSE 갱신은 500ms debounce를 거쳐 gate에 들어가고, 요청 중에 온 갱신은 끝난 뒤 한 번으로 합친다. 재스캔 POST가 도는 동안에는 GET을 시작하지 않는다. 그동안 온 갱신은 POST 결과를 적용한 뒤 한 번 받는다. 그래서 POST보다 늦게 끝난 GET이 POST의 새 결과를 덮지 않는다. GET은 탭이 보일 때만 시작한다. 숨은 동안의 갱신과, 숨은 사이에 차례가 온 후속 갱신은 대기 하나로 남았다가 `visibilitychange`나 focus 때 한 번 받는다. 탭끼리는 합치지 않으므로, 보이는 창 둘은 같은 이벤트에 한 번씩 받는다.
 
-- **등록 정보**: 레지스트리가 `absent`·`busy`·`recovery_required`면 경고한다. `stale`은 경고가 아니라 "등록 정보가 오래되었습니다" 안내와 재스캔 버튼이다. KPI는 "오래됨"으로 적는다. 카드 헤더의 재스캔 버튼은 `busy`·`recovery_required`에서 숨긴다. 이 버튼은 다른 수동 쓰기 액션과 달리 read-only 모드에서도 동작하는 명시적 요청이다(기존 동작).
+- **등록 정보**: 레지스트리가 `absent`·`busy`·`recovery_required`면 경고한다. 쓰기 가능한 서버의 보이는 탭이 `stale`을 읽으면 자동 재스캔을 조용히 요청한다. 탭이 다시 보일 때도 재스캔 여부를 판단한다. 탭당 수동·자동 요청을 합쳐 한 번에 하나만 보내며, 거절되거나 최신 스냅샷을 얻지 못하면 10분 이상 기다린 뒤 자동 재시도한다. "등록 정보가 오래되었습니다" 배너는 자동 시도가 실패한 뒤에만 보이며 자동 재시도 중에는 숨긴다. KPI는 "오래됨"을 표시한다. 카드 헤더의 수동 재스캔 버튼은 read-only 모드에서도 쓸 수 있으며, `busy`·`recovery_required`에서 숨긴다.
 - **준비 중인 연결 worktree**: 지난 24시간에 `view_preparing` recall이 있었던 설치의 `ready` 연결 worktree를 재스캔 때 확인한다.
   - 상한과 순서: 한 번에 최대 16개를 보고, 지난 재스캔이 멈춘 다음 worktree부터 돌아가며 본다. 재스캔 뒤 결과가 있는 worktree가 후보보다 적으면 `view_check_partial`을 띄우고, 다음 재스캔이 나머지를 잇는다. 이유는 16개 상한, 시간 예산, 판정 불가다. 문구는 "연결 worktree N개 중 M개의 상태를 확인했습니다"다. M은 이번 재스캔 뒤 결과가 남아 있는 수이고 시도한 수가 아니다. 이번 재스캔에서 판정하지 못한 것이 있으면 "이번 재스캔에서 K개는 판정하지 못했습니다"를 덧붙인다.
   - 시간 예산: 새 확인은 시작 뒤 10초 안에서만 시작한다. worktree마다 남은 예산에서 최대 2초를 linked route의 git과 deadline을 받는 journal 읽기에 넘긴다. route의 store identity 대기, reader 재증명, store header·head 읽기는 각자의 상한을 따른다. 그래서 POST 응답은 10초에 진행 중이던 확인 하나의 그 상한만큼 더 걸릴 수 있다.

@@ -30,6 +30,7 @@ import {ErrorCodeGuide, errorCodeNote} from '../components/ErrorCodeGuide';
 import {SloStatus} from '../components/SloStatus';
 import {WikiTrashButton} from '../components/WikiTrashButton';
 import {ProjectActionsBar} from '../components/ProjectActionsBar';
+import type {RescanMode} from '../overviewRefresh';
 import {navigate, routeHash} from '../router';
 import {nodesInScope} from '../scope';
 import {formatClock, formatCount, formatMs, formatRelative, safeMultiline, safeText} from '../text';
@@ -38,7 +39,7 @@ interface Props {
   overview: OverviewResponse;
   selected: WorktreeNode | null;
   tab: TabId;
-  reconciling: boolean;
+  rescanMode: RescanMode | null;
   readOnly?: boolean;
   onReconcile: () => void;
   /** Refresh Overview after the wiki trash is emptied. */
@@ -522,7 +523,7 @@ function ErrorList({errors, projectName, totals}: ErrorListProps) {
   );
 }
 
-export function OverviewPage({overview, selected, tab, reconciling, readOnly = true, onReconcile, onRefresh}: Props) {
+export function OverviewPage({overview, selected, tab, rescanMode, readOnly = true, onReconcile, onRefresh}: Props) {
   const [showDormant, setShowDormant] = useShowDormant();
   const scoped = nodesInScope(overview.projects, selected);
   // The sidebar's rule: active rows, the selected row, and a dormant main heading a shown worktree.
@@ -564,8 +565,8 @@ export function OverviewPage({overview, selected, tab, reconciling, readOnly = t
               : null}
             {manualRescanUseful(overview)
               ? (
-                <button type="button" class="btn btn-sm" onClick={onReconcile} disabled={reconciling}>
-                  {reconciling ? '재스캔 중…' : '상태 재스캔'}
+                <button type="button" class="btn btn-sm" onClick={onReconcile} disabled={rescanMode !== null}>
+                  {rescanMode === 'manual' ? '재스캔 중…' : '상태 재스캔'}
                 </button>
               )
               : null}
