@@ -20,7 +20,7 @@ from unittest import mock
 from memvane.settings import types as settings_types
 from memvane.ui import read_adapters, wiki_actions, wiki_adapters
 from memvane.ui.read_adapters import TargetError
-from memvane.ui.tests.integration import test_wiki_api as base
+from memvane.ui.tests.wiki import test_wiki_api as base
 from memvane.wiki.card import api as wiki_card
 from memvane.wiki.pipeline import api as pipeline
 from memvane.wiki.verify import api as verify

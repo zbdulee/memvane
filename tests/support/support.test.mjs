@@ -13,7 +13,7 @@ import { acquireModuleSlot, activeSlotSocket, appliedFileConcurrency, leftoverPr
   moduleConcurrency, moduleName, moduleTimeoutMs, recordedDurations, resultCommit, runModule,
   startModuleSlotBroker, testModules } from './runner.mjs';
 import { fixtureEnv, fixtureHome, removeTemp } from './temp.mjs';
-import { REFERENCE_START_MS, TIME_SCALE_ENV, clampScale, scaleOf, timeScale, waitUntilAsync } from './timing.mjs';
+import { REFERENCE_START_MS, TIME_SCALE_ENV, clampScale, scaleOf, scaled, timeScale, waitUntilAsync } from './timing.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -1026,7 +1026,7 @@ test('runModule cleanup order: open stdio (missing/late PID), guard convergence,
   }
 });
 
-test('runModule separates spawn failure from post-spawn signal errors and connects live child faults to guard OwnedTree', async () => {
+test('runModule separates spawn failure from post-spawn signal errors and connects live child faults to guard OwnedTree', async (t) => {
   const fixture = fixtureHome('mvp');
   const savedResults = process.env.MEMVANE_TEST_RESULTS;
   const originalKill = ChildProcess.prototype.kill;
@@ -1273,7 +1273,7 @@ test('runModule separates spawn failure from post-spawn signal errors and connec
     // live Python stays alive -> NO waiter grant, broker faults with child_signal_failed, HOME preserved.
     for (const mode of ['timeout', 'abort', 'single']) {
       const readyFile = join(barrier, `deny_all_${mode}.json`);
-      const modFile = writeWaitMod(`test_deny_${mode}.py`, readyFile);
+      const modFile = writeWaitMod(`test_deny_${mode}.py`, readyFile, 'select.select([], [], [], 60)');
       const modDotted = moduleName(modFile);
       const pyBroker = mode === 'single' ? null : await startRealPyBroker(1, `deny-${mode}`);
       try {
@@ -1291,10 +1291,19 @@ test('runModule separates spawn failure from post-spawn signal errors and connec
           return originalKill.call(this, sig);
         };
         const abortCtrl = mode === 'abort' ? new AbortController() : null;
+        // Trigger the actual timeout handler only after Python has published
+        // its identity, so startup load cannot turn this into a spawn race.
+        const timeoutMs = scaled(30000) + 1;
+        const setTimer = globalThis.setTimeout;
+        let expire;
+        const timer = t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => {
+          if (delay === timeoutMs) expire = callback;
+          return setTimer(callback, delay, ...args);
+        });
         try {
           const runP = capture(runModule(modFile, {
             root,
-            timeoutMs: mode === 'abort' ? 60000 : 200,
+            timeoutMs,
             killGraceMs: 80,
             postKillWaitMs: 120,
             label: `deny ${mode}`,
@@ -1309,6 +1318,10 @@ test('runModule separates spawn failure from post-spawn signal errors and connec
           assert.equal(matchesRecorded(entry), true);
           const waiterP = pyBroker ? capture(acquireModuleSlot(pyBroker.socketPath)) : null;
           if (abortCtrl) abortCtrl.abort();
+          else {
+            assert.equal(typeof expire, 'function', 'runner did not schedule its timeout after spawn');
+            expire();
+          }
           const outcome = await runP;
           assert.equal(outcome.ok, false);
           assert.match(String(outcome.error?.message), /child process remained unreaped after SIGKILL/);
@@ -1333,6 +1346,7 @@ test('runModule separates spawn failure from post-spawn signal errors and connec
           }
           await reapVerified(entry);
         } finally {
+          timer.mock.restore();
           ChildProcess.prototype.kill = originalKill;
         }
       } finally {

@@ -30,7 +30,7 @@ import time
 import unittest
 from unittest import mock
 
-from tests.support.case import FixtureCase
+from tests.support.case import FixtureCase, scaled
 from memvane.learning.context_learning import (adapter_binding, host_inventory, host_self,
                                                project_scope, selector_heal)
 from memvane.learning.tests.integration import test_adapter_update_119 as base
@@ -224,11 +224,12 @@ class HostInventoryCache(FixtureCase):
     # No usable record: the CLI with the short bound, and its own TimeoutExpired.
     def test_missing_record_runs_short_bound_and_keeps_the_timeout(self):
         self.hosts.mode('codex', 'hang')
-        with mock.patch.object(host_inventory, 'PROJECT_LISTING_SECONDS', 1), \
+        budget = scaled(1)
+        with mock.patch.object(host_inventory, 'PROJECT_LISTING_SECONDS', budget), \
                 mock.patch.object(host_inventory, 'INVENTORY_SECONDS', 3600), run_errors() as raised:
             with self.assertRaises(subprocess.TimeoutExpired) as caught:
                 self.listing()
-            self.assertEqual(caught.exception.timeout, 1)
+            self.assertEqual(caught.exception.timeout, budget)
             self.assertEqual(raised, [subprocess.TimeoutExpired])
             self.assertEqual(self.hosts.runs('codex'), 1)
             self.assertEqual(host_inventory.take_notes(), [('codex', 'unavailable')])
@@ -272,7 +273,7 @@ class HostInventoryCache(FixtureCase):
             ('_project_host_roots', ValueError,
              lambda: host_inventory._project_host_roots(self.home, self.project)),
         )
-        with mock.patch.object(host_inventory, 'PROJECT_LISTING_SECONDS', 1), \
+        with mock.patch.object(host_inventory, 'PROJECT_LISTING_SECONDS', scaled(1)), \
                 mock.patch.object(selector_heal, 'running_adapter', return_value=self.adapter):
             for name, error, call in calls:
                 with self.subTest(name):
@@ -318,17 +319,24 @@ class HostInventoryCache(FixtureCase):
         # Without a record: the earlier short bound (deadline-limited) and its TimeoutExpired.
         self.market_cache.unlink()
         new_process()
-        with self.assertRaises(subprocess.TimeoutExpired) as caught:
-            REAL_CODEX_INSTALLED(self.home, time.monotonic() + 1.5)
-        self.assertLessEqual(caught.exception.timeout, 1.5)
-        self.assertEqual(self.hosts.runs('codex', MARKET_ARGS), 2)
+        def time_out(command, *, timeout, **_kwargs):
+            raise subprocess.TimeoutExpired(command, timeout)
+
+        with mock.patch.object(adapter_binding, 'time') as clock, \
+                mock.patch.object(adapter_binding.subprocess, 'run', side_effect=time_out) as run:
+            clock.monotonic.return_value = 100
+            with self.assertRaises(subprocess.TimeoutExpired) as caught:
+                REAL_CODEX_INSTALLED(self.home, 101.5)
+        run.assert_called_once()
+        self.assertEqual(caught.exception.timeout, 1.5)
+        self.assertEqual(self.hosts.runs('codex', MARKET_ARGS), 1)
         self.assertFalse(self.market_cache.exists())
         # No codex on PATH: FileNotFoundError before anything is run or recorded.
         new_process()
         with mock.patch.dict(os.environ, {'PATH': '/usr/bin:/bin'}):
             with self.assertRaises(FileNotFoundError):
                 REAL_CODEX_INSTALLED(self.home, None)
-        self.assertEqual(self.hosts.runs('codex', MARKET_ARGS), 2)
+        self.assertEqual(self.hosts.runs('codex', MARKET_ARGS), 1)
         self.assertEqual(host_inventory.take_notes(), [])
         self.assertFalse(self.market_cache.exists())
 
@@ -337,7 +345,7 @@ class HostInventoryCache(FixtureCase):
         self.bundle()
         self.hosts.mode('codex', 'hang')
         with run_errors() as raised:
-            self.deferred(lambda: selector_heal._official(self.adapter, self.home, time.monotonic() + 1.5))
+            self.deferred(lambda: selector_heal._official(self.adapter, self.home, time.monotonic() + scaled(1.5)))
         self.assertEqual(raised, [subprocess.TimeoutExpired])
         self.assertEqual(self.hosts.runs('codex', MARKET_ARGS), 1)
         # With the listing recorded, the same check passes without the CLI.
@@ -370,7 +378,7 @@ class HostInventoryCache(FixtureCase):
         recorded = self.cache.read_bytes()
         self.touch_record()
         self.hosts.mode('codex', 'hang')
-        with mock.patch.object(host_inventory, 'INVENTORY_SECONDS', 1), \
+        with mock.patch.object(host_inventory, 'INVENTORY_SECONDS', scaled(1)), \
                 mock.patch.object(host_inventory, 'PROJECT_LISTING_SECONDS', 3600), run_errors() as raised:
             with maintenance(refreshing=True):
                 self.assertEqual(self.listing(), CODEX_LISTING)
@@ -402,7 +410,7 @@ class HostInventoryCache(FixtureCase):
     # refresh without a record: deferred, and the rest of the pass defers without waiting.
     def test_refresh_without_record_defers_once_per_stamp(self):
         self.hosts.mode('codex', 'hang')
-        with mock.patch.object(host_inventory, 'INVENTORY_SECONDS', 1), run_errors() as raised:
+        with mock.patch.object(host_inventory, 'INVENTORY_SECONDS', scaled(1)), run_errors() as raised:
             with maintenance(refreshing=True):
                 self.deferred()
             self.assertEqual(raised, [subprocess.TimeoutExpired])
@@ -455,7 +463,7 @@ class HostInventoryCache(FixtureCase):
         new_process()
         self.hosts.mode('codex', 'hang')
         self.touch_record()
-        with mock.patch.object(host_inventory, 'INVENTORY_SECONDS', 1):
+        with mock.patch.object(host_inventory, 'INVENTORY_SECONDS', scaled(1)):
             self.assertEqual(host_inventory.refresh(self.project, hosts=('codex',)),
                              [('codex', 'stale'), ('codex', 'stale')])
         self.assertEqual((self.hosts.runs('codex'), self.hosts.runs('codex', MARKET_ARGS)), (2, 2))
@@ -472,8 +480,8 @@ class HostInventoryCache(FixtureCase):
             ('_project_host_roots', lambda: host_inventory._project_host_roots(self.home, self.project)),
             ('selector_heal._official', lambda: selector_heal._official(self.adapter, self.home, None)),
         )
-        with mock.patch.object(host_inventory, 'INVENTORY_SECONDS', 1), \
-                mock.patch.object(host_inventory, 'PROJECT_LISTING_SECONDS', 1), \
+        with mock.patch.object(host_inventory, 'INVENTORY_SECONDS', scaled(1)), \
+                mock.patch.object(host_inventory, 'PROJECT_LISTING_SECONDS', scaled(1)), \
                 mock.patch.object(selector_heal, 'running_adapter', return_value=self.adapter):
             for refreshing in (True, False):
                 for name, call in calls:
@@ -520,8 +528,8 @@ class InventoryMaintenance(base.AdapterUpdate):
             return row
         for target, kwargs in ((host_inventory, {'attribute': '_project_listing', 'side_effect': listing}),
                                (adapter_binding, {'attribute': '_codex_installed', 'side_effect': codex_installed}),
-                               (host_inventory, {'attribute': 'INVENTORY_SECONDS', 'new': 1}),
-                               (host_inventory, {'attribute': 'PROJECT_LISTING_SECONDS', 'new': 1})):
+                               (host_inventory, {'attribute': 'INVENTORY_SECONDS', 'new': scaled(1)}),
+                               (host_inventory, {'attribute': 'PROJECT_LISTING_SECONDS', 'new': scaled(1)})):
             patcher = mock.patch.object(target, kwargs.pop('attribute'), **kwargs)
             patcher.start()
             self.addCleanup(patcher.stop)

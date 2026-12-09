@@ -14,7 +14,7 @@ import sys
 from unittest import mock
 
 from memvane.ui import wiki_adapters
-from memvane.ui.tests.integration import test_wiki_api as base
+from memvane.ui.tests.wiki import test_wiki_api as base
 from memvane.ui.tests.tagged_bundles import old_bundle
 from tests.support.case import scaled
 

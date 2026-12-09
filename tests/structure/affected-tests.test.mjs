@@ -15,8 +15,9 @@ import {
   commitInputProblem, contextNames, focusedEnv, judgeBatch, lastGuardResult, missingModules, moduleSelection,
   nodeTestFiles, packBatches, parseArgs, plan, planFor, runCommand, runPlan, runnerModules, scanRefs,
 } from '../../scripts/affected_tests.mjs';
-import { runnerFiles, standaloneTestFiles } from '../support/parts.mjs';
+import { moduleDomain, runnerFiles, standaloneTestFiles } from '../support/parts.mjs';
 import { moduleFilter } from '../support/runner.mjs';
+import { removeTemp } from '../support/temp.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const RUNNER = "import { runDomain } from '../../../tests/support/runner.mjs';\n";
@@ -92,13 +93,13 @@ function withFixture(body, extra = {}) {
     }
     return body(root);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    removeTemp(root);
   }
 }
 
 const runner = (domain) => `memvane/${domain}/tests/run.test.mjs`;
 const files = (result) => result.tests.map((t) => t.file).sort();
-const runnersIn = (result) => files(result).filter((f) => f.endsWith('/run.test.mjs'));
+const runnersIn = (result) => result.tests.filter((t) => t.runner).map((t) => t.file).sort();
 const modulesOf = (result, domain) => result.tests.find((t) => t.file === runner(domain))?.modules || [];
 const reasonOf = (result, file) => result.tests.find((t) => t.file === file)?.reason;
 const unit = (domain, name) => `memvane/${domain}/tests/unit/${name}`;
@@ -213,6 +214,26 @@ test('a standalone test named run.test.mjs is a standalone test, not a domain ru
   }, { 'tests/e2e/run.test.mjs': "spawnSync('bash', [join(ROOT, 'hooks', 'run-hook')]);\n" });
 });
 
+test('split domain runners select their own tier and keep separate focused budgets', () => {
+  const wikiRunner = 'memvane/ui/tests/run-wiki.test.mjs';
+  const wikiModule = 'memvane/ui/tests/wiki/test_view.py';
+  withFixture((root) => {
+    assert.ok(runnerFiles(root).includes(wikiRunner));
+    assert.ok(!standaloneTestFiles(root).includes(wikiRunner));
+    const leaf = planFor(root, { files: [wikiModule] });
+    assert.deepEqual(leaf.tests.filter((t) => t.runner).map((t) => [t.file, t.modules]),
+      [[wikiRunner, [wikiModule]]]);
+    const product = planFor(root, { files: ['memvane/ui/view.py'] });
+    assert.deepEqual(product.errors, []);
+    assert.deepEqual(moduleSelection(product.tests).ui, [unit('ui', 'test_cli.py'), unit('ui', 'test_view.py'), wikiModule]);
+    const uiBatches = product.batches.filter((batch) => batch.files.includes(wikiRunner) || batch.files.includes(runner('ui')));
+    assert.equal(uiBatches.length, 2);
+  }, {
+    [wikiRunner]: "runDomain({ domain: 'ui', tiers: ['wiki'] });\n",
+    [wikiModule]: 'import memvane.ui.view\n',
+  });
+});
+
 test('a test file selects only its runner module and the test-file guards', () => {
   withFixture((root) => {
     const result = planFor(root, { files: ['memvane/store/tests/unit/test_store.py'] });
@@ -280,14 +301,13 @@ test('each full rule widens to every runner module and every test file, and the 
     assert.equal(classifyChange(path, contexts).kind, 'docs', path);
   }
   withFixture((root) => {
-    const all = [...runnerFiles(root), ...nodeTestFiles(root).filter((f) => !f.endsWith('/run.test.mjs'))]
-      .filter((f) => !GATED[f]).sort();
+    const all = nodeTestFiles(root).filter((f) => !GATED[f]).sort();
     for (const path of ['memvane/kernel/paths.py', 'entry/run.py', 'hooks/run-hook', 'tests/support/case.py', 'package.json']) {
       const result = planFor(root, { files: [path] });
       assert.equal(result.scope, 'full', path);
       assert.deepEqual(result.widen, [{ file: path, rule: classifyChange(path, contextNames(JSON.parse(FIXTURE['tests/structure/context-map.json']))).rule }]);
       assert.deepEqual(files(result), all, path);
-      assert.ok(result.tests.every((t) => !t.file.endsWith('/run.test.mjs') || t.allModules), path);
+      assert.ok(result.tests.every((t) => !t.runner || t.allModules), path);
     }
     // The root canary is a test file the full suite runs.
     assert.ok(all.includes('canary.test.mjs'));
@@ -478,7 +498,7 @@ test('a step whose guard passed but whose command failed fails the run with its 
     assert.deepEqual(readFileSync(marks, 'utf8').split('\n').filter(Boolean), ['x']);
     assert.match(output, /1\. stale \(the working tree no longer stands for HEAD: HEAD moved during the wait\) exit 2/);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTemp(dir);
   }
 });
 
@@ -499,7 +519,7 @@ test('a guard exit code reaches the caller and a descendant holding stdout does 
     assert.doesNotThrow(() => process.kill(pid, 0));
     process.kill(pid, 'SIGKILL');
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTemp(dir);
   }
 });
 
@@ -518,7 +538,7 @@ test('a runner starts only the modules MEMVANE_TEST_MODULES selects for its doma
       { file: runner('store'), runner: true, modules: ['memvane/store/tests/unit/test_a.py'] }, { file: 'tests/e2e/x.test.mjs', modules: [] },
     ]), { store: ['memvane/store/tests/unit/test_a.py'] });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTemp(dir);
   }
 });
 
@@ -551,7 +571,7 @@ test('an inherited part filter runs no module; the batch environment drops it, r
     assert.deepEqual(missingModules([{ modules: [modules[0]] }], rows), []);
     assert.deepEqual(missingModules([{ modules: modules.slice(1) }], rows), modules.slice(1));
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTemp(dir);
   }
 });
 
@@ -618,7 +638,7 @@ test('worktree mode compares the working tree with untracked files; commit mode 
     assert.throws(() => parseArgs(['--mode', 'head']), /worktree or commit/);
     assert.throws(() => parseArgs(['--files', 'a.py', '--mode', 'commit']), /--files and --mode commit exclude each other/);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    removeTemp(root);
   }
 });
 
@@ -675,7 +695,7 @@ test('commit mode refuses any path on disk that HEAD does not hold: untracked, i
         assert.match(refused.stderr, /paths on disk that HEAD does not hold: /);
         assert.ok(refused.stderr.includes(path), refused.stderr);
       }
-      rmSync(join(root, path), { recursive: true, force: true });
+      removeTemp(join(root, path));
     }
     const clean = planFor(root, { base: 'main', mode: 'commit' });
     assert.equal(commitInputProblem(clean.input), null);
@@ -708,7 +728,7 @@ test('the full set is Node discovery as the full suite runs it', () => {
     const ran = readFileSync(marks, 'utf8').split('\n').filter(Boolean).map((p) => p.slice(dir.length + 1)).sort();
     assert.deepEqual(nodeTestFiles(dir), ran);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTemp(dir);
   }
   // In this repository Node's discovery is the runners and the standalone files of the parts.
   assert.deepEqual(nodeTestFiles(ROOT), [...runnerFiles(ROOT), ...standaloneTestFiles(ROOT)].sort());
@@ -716,7 +736,7 @@ test('the full set is Node discovery as the full suite runs it', () => {
 
 test('every domain runner has a context in the map and every context has a runner', () => {
   const contexts = Object.keys(JSON.parse(readFileSync(join(ROOT, 'tests/structure/context-map.json'), 'utf8')).contexts).sort();
-  const runners = runnerFiles(ROOT).map((f) => f.slice('memvane/'.length, -'/tests/run.test.mjs'.length)).sort();
+  const runners = [...new Set(runnerFiles(ROOT).map((f) => moduleDomain(f).slice('memvane/'.length)))].sort();
   assert.deepEqual(runners, contexts);
   assert.deepEqual(realPlan(['docs/settings.md']).errors, []);
 });
@@ -815,10 +835,9 @@ test('every product Python module of the repository belongs to a domain, and the
 
 test('the real repository: representative changes select exactly the tests that consume them', () => {
   const { runners, standalone } = realInputs();
-  const domain = (file) => file.slice('memvane/'.length, -'/tests/run.test.mjs'.length);
   const shape = (result) => ({
     scope: result.scope,
-    runners: Object.fromEntries(result.tests.filter((t) => t.runner).map((t) => [domain(t.file), t.modules.length])),
+    runners: Object.fromEntries(Object.entries(moduleSelection(result.tests)).map(([domain, modules]) => [domain, modules.length])),
     standalone: result.tests.filter((t) => !t.runner).map((t) => t.file),
   });
   const guards = (...extra) => ['tests/memvane-naming-guard.test.mjs', 'tests/structure/affected-tests.test.mjs',
@@ -891,7 +910,7 @@ test('the real repository: representative changes select exactly the tests that 
   }
   // The setup command's target: the modules that run setup, the fixture onboarding run, the real one listed apart.
   const setup = realPlan(['memvane/app/setup_entry.py']);
-  assert.equal(runnersIn(setup).length, 10);
+  assert.equal(Object.keys(shape(setup).runners).length, 10);
   assert.ok(files(setup).includes('tests/e2e/onboarding-fixture.test.mjs'));
   assert.deepEqual(setup.skipped.map((s) => s.file), ['tests/e2e/onboarding-real.test.mjs']);
   // A docs/ file that is no .md and no test reads: the guards that read it, no runner.

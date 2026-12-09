@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tests.support.case import FixtureCase  # noqa: E402
+from tests.support.case import FixtureCase, scaled, wait_until  # noqa: E402
 from tests.support.install_builder import build_install  # noqa: E402
 from tests.support.project import make_project, settle_index  # noqa: E402
 
@@ -117,7 +117,14 @@ class CheckoutCacheEndToEnd(FixtureCase):
         comparison (device number included).
         """
         from memvane.store.checkout import checkout_view
+        from memvane.sync import product_sync_worker
         import time
+        # Both measured passes must visit every view to compare git counts.
+        # The full-record control takes longer and may otherwise hit the pass budget.
+        budget = mock.patch.object(product_sync_worker, 'SCHEMA3_PASS_SECONDS',
+                                   scaled(2 * product_sync_worker.SCHEMA3_PASS_SECONDS))
+        budget.start()
+        self.addCleanup(budget.stop)
         real = checkout_view._directory
         def moved(path):
             value = real(path)
@@ -130,14 +137,19 @@ class CheckoutCacheEndToEnd(FixtureCase):
                 linked.write_card('concepts/side%02d.md' % index, title='side %d' % index,
                                   body='wren%02d verified body\n' % index, sources=[note])
                 linked.commit('side')
-            results = []
-            for _ in range(8):
-                results.append(install.run_sync())
-                states = [item['state'] for item in results[-1].get('worktrees') or []]
-                if len(states) == LINKED_VIEWS and set(states) == {'unchanged'}:
-                    break
-            else:
-                self.fail(results)
+                settle_index(linked.root)
+            latest = {}
+
+            def all_views_settled():
+                nonlocal latest
+                latest = install.run_sync()
+                states = [item['state'] for item in latest.get('worktrees') or []]
+                return latest.get('state') == 'unchanged' and states == ['unchanged'] * LINKED_VIEWS
+
+            try:
+                wait_until(all_views_settled, timeout=90)
+            except AssertionError as exc:
+                self.fail(f'{exc}; last sync result: {latest!r}')
         with install.db() as db:
             records = [json.loads(row[0]) for row in db.execute('SELECT record_json FROM worktrees')]
         live = os.stat(project.root).st_dev
