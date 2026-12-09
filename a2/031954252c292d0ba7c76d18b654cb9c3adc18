@@ -1,0 +1,24 @@
+memvane/kernel/tests/unit/test_process_stop.py
+  h_42d950683aaaea 75-88
+memvane/learning/tests/integration/test_host_inventory_119.py
+  h_42d950683aaaea 347
+scripts/affected_tests.mjs
+  h_42d950683aaaea 483
+tests/e2e/checkout-cache.test.mjs
+  h_42d950683aaaea 5,12,16
+tests/structure/affected-tests.test.mjs
+  h_42d950683aaaea 16,752-760
+tests/support/durations.json
+  h_42d950683aaaea 343-348
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "a2031954252c292d0ba7c76d18b654cb9c3adc18",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
