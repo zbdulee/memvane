@@ -303,7 +303,7 @@ def apply_learning_rollback(handler, install_id, query):
     return handler._json(200, result)
 
 
-# ---------------------------------------------------------------- restore & onboarding
+# ---------------------------------------------------------------- restore
 
 
 def _restore_preview(target):

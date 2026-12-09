@@ -369,6 +369,7 @@ function DashboardTabs(props: {
   reconciling: boolean;
   reconcile: () => void;
   refresh: () => void;
+  refreshAfterWikiAction: () => void;
   session: SessionMeta;
   preferences: UiPreferences;
   idle: number | null;
@@ -396,8 +397,8 @@ function DashboardTabs(props: {
         loadSource={getWikiSource}
         previewRecompile={previewWikiRecompile}
         applyRecompile={applyWikiRecompile}
-        onRecompiled={props.refresh}
-        reverify={{preview: previewWikiReverify, apply: applyWikiReverify, onQueued: props.refresh}}
+        onRecompiled={props.refreshAfterWikiAction}
+        reverify={{preview: previewWikiReverify, apply: applyWikiReverify, onQueued: props.refreshAfterWikiAction}}
       />
     );
   }
@@ -430,6 +431,10 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
   const [idle, setIdle] = useState<number | null>(session.idleSecondsRemaining);
   const [preferences, setPreferences] = useState<UiPreferences>(session.preferences);
   const [eventsRefreshToken, setEventsRefreshToken] = useState(0);
+  const refreshAfterWikiAction = useCallback(() => {
+    setEventsRefreshToken(n => n + 1);
+    refresh();
+  }, [refresh]);
   const [runtimeRefreshToken, setRuntimeRefreshToken] = useState(0);
   const [latestInstalled, setLatestInstalled] = useState<string | null>(session.latestInstalledVersion ?? null);
   const [upgrading, setUpgrading] = useState(false);
@@ -597,6 +602,7 @@ function Dashboard({session, theme, onToggleTheme}: {session: SessionMeta; theme
             reconciling={reconciling}
             reconcile={() => void reconcile()}
             refresh={refresh}
+            refreshAfterWikiAction={refreshAfterWikiAction}
             session={session}
             preferences={preferences}
             idle={idle}
