@@ -96,6 +96,34 @@ class RequiredSelection(RecallInstallCase):
         self.assertEqual(len(served(context)), 3)
         self.assertEqual(event['selection_fallback'], 'laya_selector_selector_unavailable')
 
+    def test_resident_version_fallback_logs_only_known_host_reasons(self):
+        import runpy
+        from pathlib import Path
+        from memvane.diagnostics.api import slo_lines
+
+        newer = 'laya_service_newer_bundle'
+        protocol = 'laya_service_protocol_mismatch'
+        reasons = iter((newer, protocol, '/private/detail', None))
+        fallback = 'resident_service_version_mismatch'
+        pools = self.select(lambda pool: {'reason': fallback, 'final_results': [],
+                                         'resources': {'host_reason': next(reasons)}})
+        events = [self.recall(PROMPT)[2] for _ in range(4)]
+        self.assertEqual(len(pools), 4)
+        self.assertEqual([event['selection_fallback'] for event in events],
+                         ['laya_selector_' + fallback] * 4)
+        self.assertEqual([event.get('selectorHostReason') for event in events],
+                         [newer, protocol, None, None])
+        self.assertEqual(sum('selectorHostReason' in event for event in events), 2)
+
+        logs = runpy.run_path(str(Path(__file__).resolve().parents[4] / 'skills/logs/scripts/logs.py'))
+        lines = [logs['_recall_line'](event) for event in events]
+        self.assertIn('selectorHostReason=' + newer, lines[0])
+        self.assertIn('selectorHostReason=' + protocol, lines[1])
+        self.assertNotIn('selectorHostReason=', '\n'.join(lines[2:]))
+
+        [selector] = [row for row in slo_lines(events, 24) if row['line'] == 'selector']
+        self.assertEqual((selector['n'], selector['overBudget']), (4, 0.0))
+
     def test_an_invalid_published_pool_is_never_served_ranked(self):
         with mock.patch('memvane.learning.api.selector_prepared', return_value=False), \
                 mock.patch('memvane.learning.api.published_candidate_rows',

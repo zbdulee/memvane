@@ -103,7 +103,7 @@ def _state_root(args):
 def _recall_line(row):
     line = _short(row)
     extra = []
-    for key in ('degraded', 'vector_fallback', 'selection_fallback', 'retry', 'drift'):
+    for key in ('degraded', 'vector_fallback', 'selection_fallback', 'selectorHostReason', 'retry', 'drift'):
         if row.get(key):
             extra.append(f'{key}={row[key]}')
     if isinstance(row.get('notes'), list) and row['notes']:

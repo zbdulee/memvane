@@ -276,7 +276,7 @@ route 분류기와 같은 규칙) 같은 `projectRoot`·현재 state format과 �
 같이 프로젝트 위 디렉터리에 `route.json`·선택 marker(`selection.json`)가 없어야 하고,
 프로젝트의 marker가 있어 그 schema·`projectRoot`·`installId`와 route 바이트의 SHA-256이
 맞아야 하며, store의 `store_meta`(incarnation·scope)가 기록의 `storeIncarnation`·`scopeId`와
-같아야 한다. store 옆에 `-journal`이 있으면 store를 열지 않고 후보로 보지 않는다. intent는 중복 키
+같아야 한다. recall selection과 prompt·edit 추론 worker의 검증에서는 store 잠금 해제를 기다리지 않으며, 잠긴 store의 설치 namespace는 overlay 후보에서 제외한다. store 옆에 `-journal`이 있으면 store를 열지 않고 후보로 보지 않는다. intent는 중복 키
 없는 JSON으로 한 번에 읽은 링크 1개의 파일이어야 하고 `learning_intent`와 정확히
 같아야 하며, namespace의 `default-learning-binding.json`은 그 설치의 intent(자기
 namespace)이거나 이전 설치가 자기 namespace에 남긴 intent(이어받은 namespace)와
@@ -507,6 +507,8 @@ hook은 teacher 전송·격리·tier·전환 모듈을 import하지 않는다. S
 상태 화면의 학습 조회는 `api.inspect_project(project_root, *, check_invariants=False)`(`project_inspection.py`)다. `invariants.project_counts`와 같은 namespace를 읽고 승격 4종 지표(`candidateTrain`·`candidateEval`·`candidateEvalNonEmpty`·`candidateEvalEmpty`)와 그 기준, `caseRows`·`caseLimit`, active 포인터와 열린 적용 journal의 pending 포인터, teacher 전환·host 상태, checkpoint별 운영 점수, 최근 후보의 평가 지표를 돌려준다. DB는 `_query_only_uri`와 `PRAGMA query_only`로 열고, 승인 파일은 기록된 그대로 읽으며(선택 route 증명은 반복하지 않는다), `@prepared` 준비 게이트를 거치지 않는다. DB·namespace를 만들거나 바꾸지 않고 예외를 던지지 않는다. artifact를 해싱하는 불변식 점검은 `check_invariants`일 때만 한다.
 
 `select_published(..., allow_admit_spawn=False)`(dry-run recall)는 추론 receipt가 없을 때 trainer의 예측 검증을 띄우지 않고 `selector_not_prepared`로 답한다.
+
+1.1.16 이상 학습 클라이언트가 호환되는 신버전 resident를 확인하면 `laya_service_newer_bundle`을 `version_mismatch`로 매핑해 즉시 fallback한다. 프로토콜 비호환의 `laya_service_protocol_mismatch`도 `version_mismatch`로 매핑한다. recall 이벤트는 두 경우에 `selection_fallback=laya_selector_resident_service_version_mismatch`와 함께 원래 사유를 `selectorHostReason`에 기록한다.
 
 ## 전역 Selector
 

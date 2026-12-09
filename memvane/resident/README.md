@@ -10,7 +10,9 @@
 
 MemVane을 켠 호스트가 하나도 없으면 서비스는 drain하고 끝나며 successor를 띄우지 않는다(reason `bundle_uninstalled`). 판정은 30초 간격의 번들 확인에서 한다: Codex·Claude·Hermes의 설치 기록을 전부 읽었고 켜진 번들이 0개인 상태가 `host_bundle.UNINSTALLED_GRACE_SECONDS`(300초) 넘게 이어졌을 때만이다. 읽지 못한 기록은 아무것도 철회하지 않고, 유예는 호스트가 한 버전을 내리고 다음 버전을 설치하는 사이를 넘긴다. 확실히 꺼진 것만 꺼진 것으로 센다: Codex 목록이 비었는데 `config.toml`이 MemVane을 켜 두었으면(이 프로세스의 PATH에 `codex`가 없는 경우) 모름이고, Claude 목록에 MemVane이 설치돼 있으나 꺼진 행이 있으면(프로젝트가 켤 수 있다) 모름이다.
 
-실행 번들이 사라지거나 최신 설치 버전이 아니면 기존 요청과 worker를 drain한 뒤 기존 successor lock을 통해 새 번들에 인계한다. 설치가 진행 중이면 새 번들을 확인할 때까지 lease를 보유한다. 모델 worker는 해당 설치의 provider 증명을 통과한 뒤에만 시작한다. 구버전 학습 클라이언트가 호환되는 신버전 resident를 확인하면 `version_mismatch`로 즉시 fallback한다.
+실행 번들이 사라지거나 최신 설치 버전이 아니면 기존 요청과 worker를 drain한 뒤 기존 successor lock을 통해 새 번들에 인계한다. 설치가 진행 중이면 새 번들을 확인할 때까지 lease를 보유한다. 모델 worker는 해당 설치의 provider 증명을 통과한 뒤에만 시작한다. 임베딩 클라이언트는 호환되는 신버전 resident에 연결할 수 있다.
+
+1.1.16 이상 학습 클라이언트는 호환되는 신버전 resident를 확인하면 즉시 fallback한다. `laya_service_newer_bundle`은 추론 클라이언트에서 `version_mismatch`로 매핑된다. 이 코드로 매핑되는 `laya_service_protocol_mismatch`와는 recall 이벤트의 `selectorHostReason` 값으로 구분한다.
 
 기동 직전 증명에서 거부되거나 증명 파일을 읽지 못하면 그 설치의 상태와 재시도 횟수만 기록한다. 같은 모델을 쓰는 다른 설치는 자신의 증명으로 기동할 수 있다. 공유 worker의 재시도 횟수는 모델 프로세스의 기동 실패와 관측된 비정상 종료로만 증가한다. resident는 공유 socket 옆의 `w-<24 hex>.sock.resident.state`에 그 횟수와 시각을 기록하고 재시작 때 남은 기한을 복원한다. 모델 기동에 성공하면 공유 횟수는 0이다. 미래 시각의 공유 실패를 복원하면 횟수 0을 원자적으로 기록한다. 공유 재시도 기한을 기다리는 새 프로젝트는 남은 시간과 5분 중 짧은 쪽에 채택을 예약한다. `adopt` 요청은 아직 만료되지 않은 공유 재시도 예약을 앞당기지 않는다.
 
