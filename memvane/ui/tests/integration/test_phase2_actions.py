@@ -94,6 +94,16 @@ class _Phase2Case(FixtureCase):
 
 
 class ReadOnlyAndSessionTests(_Phase2Case):
+    def test_onboarding_routes_return_not_found(self):
+        _httpd, app = self._start_server()
+        cookie = self._login(app)
+        for step in ('preview', 'apply'):
+            with self.subTest(step=step):
+                status, _, payload = self._browser(
+                    app.port, 'POST', f'/api/onboarding/{step}', cookie=cookie, body={})
+                self.assertEqual((status, payload['code']), (404, 'not_found'))
+        self.assertEqual(self.calls, [])
+
     def test_read_only_blocks_writes_and_reports_exact_reason(self):
         install_id = 'b' * 32
         # 1) dev_checkout (not installed plugin cache)
@@ -200,8 +210,8 @@ class ProjectSettingsAndSyncTests(_Phase2Case):
             self.assertEqual((st2, err2['code']), (409, 'non_minimal_settings_unsupported'))
 
 
-class CleanupLearningRestoreOnboardingTests(_Phase2Case):
-    def test_cleanup_learning_restore_and_onboarding_flows(self):
+class CleanupLearningRestoreTests(_Phase2Case):
+    def test_cleanup_learning_and_restore_flows(self):
         project, install_id, target = self._make_project()
         cleanup_sha = hashlib.sha256(b'cleanup-preview').hexdigest()
         replies = []
@@ -222,12 +232,6 @@ class CleanupLearningRestoreOnboardingTests(_Phase2Case):
                 return 0, {'status': 'rollback_planned', 'cycle_id': 'c1'}
             if args[:2] == ['setup', 'restore-previous-model']:
                 return 0, {'status': 'restored', 'cycle_id': 'c1'}
-            if args[:2] == ['setup', 'plan-fresh-wiki-origin']:
-                return 0, {'status': 'review_required', 'proposalSha256': '1' * 64}
-            if args[:2] == ['setup', 'review-index-provider']:
-                return 0, {'status': 'review_required', 'proposalSha256': '2' * 64}
-            if args[:2] == ['setup', 'activate-index-origin']:
-                return 0, {'status': 'selected', 'gitignoreEntries': ['.memvane/route.json']}
             return 0, {'status': 'ok', 'args': args}
 
         _httpd, app = self._start_server(read_only=False, installed=True, runner=runner)
@@ -272,7 +276,7 @@ class CleanupLearningRestoreOnboardingTests(_Phase2Case):
                                             cookie=cookie, body={'previewSha256': rb_prev['previewSha256']})
             self.assertEqual((st_rb, rb_ok['status']), (200, 'restored'))
 
-        # Restore & onboarding
+        # Restore
         with mock.patch('memvane.ui.read_adapters.resolve_target', return_value=target):
             st, _, rp = self._browser(app.port, 'POST', f'/api/targets/{install_id}/actions/restore/preview', cookie=cookie, body={})
             self.assertEqual(st, 200)
@@ -280,17 +284,6 @@ class CleanupLearningRestoreOnboardingTests(_Phase2Case):
                                      cookie=cookie, body={'previewSha256': rp['previewSha256']})
             self.assertEqual(st, 200)
             self.assertIn('--approve-index-origin-restore', self.calls[-1][0])
-
-        st, _, obp = self._browser(app.port, 'POST', '/api/onboarding/preview', cookie=cookie, body={'projectPath': str(project)})
-        self.assertEqual((st, obp['originSha256'], obp['providerSha256']), (200, '1' * 64, '2' * 64))
-        for step in ('prepare', 'status', 'finalize', 'activate'):
-            st, _, res = self._browser(app.port, 'POST', '/api/onboarding/apply', cookie=cookie, body={
-                'step': step, 'projectPath': obp['projectPath'], 'stateRoot': obp['stateRoot'],
-                'installId': obp['installId'], 'originSha256': obp['originSha256'],
-                'providerSha256': obp['providerSha256'], 'previewSha256': obp['previewSha256'],
-            })
-            self.assertEqual(st, 200)
-        self.assertEqual(res['status'], 'selected')
 
         # Direct cli.action_sync fixture mode check
         with mock.patch('memvane.kernel.memvane_execution_guard.require_cached_plugin_for_live_write'), \

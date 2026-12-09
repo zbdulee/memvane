@@ -1,3 +1,5 @@
+import type {SnapshotState} from './api/types';
+
 /** Timers the gate's debounce uses (the browser's, or a test's). */
 export interface Timers {
   set(run: () => void, ms: number): unknown;
@@ -8,6 +10,41 @@ const BROWSER_TIMERS: Timers = {
   set: (run, ms) => window.setTimeout(run, ms),
   clear: handle => window.clearTimeout(handle as number),
 };
+
+const RESCAN_RETRY_MS = 10 * 60 * 1000;
+
+export type RescanMode = 'manual' | 'automatic';
+
+/** One POST at a time per tab. Manual requests can still run during the automatic retry delay. */
+export class OverviewRescan {
+  private active = false;
+  private retryAt = 0;
+  private readonly now: () => number;
+
+  constructor(now = () => performance.now()) {
+    this.now = now;
+  }
+
+  get retryDelay(): number {
+    return Math.max(0, this.retryAt - this.now());
+  }
+
+  tryStart(mode: RescanMode, {state, visible, writable}: {
+    state: SnapshotState | undefined;
+    visible: boolean;
+    writable: boolean;
+  }): boolean {
+    if (this.active) return false;
+    if (mode === 'automatic' && (state !== 'stale' || !visible || !writable || this.retryDelay > 0)) return false;
+    this.active = true;
+    return true;
+  }
+
+  finish(refreshed: boolean): void {
+    this.retryAt = refreshed ? 0 : this.now() + RESCAN_RETRY_MS;
+    this.active = false;
+  }
+}
 
 /**
  * Every Overview GET of a tab goes through its gate. One GET runs at a time, and only while the tab

@@ -1,9 +1,10 @@
-"""The Overview's explicit check: one registry rescan and one linked-view probe pass in the request.
+"""The Overview's check: one registry rescan and one linked-view probe pass in the request.
 
-Nothing runs in the background. ``OverviewService.overview`` (GET) reads the
-registry snapshot and the last probe results and starts nothing.
-``OverviewService.check`` (POST ``/api/overview/reconcile``) is the user's
-"상태 재스캔": it refuses while the registry database or an install's store
+The server has no background rescan. ``OverviewService.overview`` (GET) reads
+the registry snapshot and the last probe results. The dashboard calls
+``OverviewService.check`` (POST ``/api/overview/reconcile``) from "상태 재스캔"
+or automatically when a visible, writable tab sees a stale snapshot. The
+check refuses while the registry database or an install's store
 or journal database has a ``-journal`` or ``-wal`` sidecar (a writer stopped
 mid-transaction; the next connection that may write would recover it, which
 only the owner does), then runs one bounded ``registry.api.reconcile`` and

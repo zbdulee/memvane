@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { RefreshGate, runRescan } from '../../../ui/src/overviewRefresh.ts';
+import { OverviewRescan, RefreshGate, runRescan } from '../../../ui/src/overviewRefresh.ts';
 
 function slowLoads() {
   const state = { started: 0, active: 0, maxActive: 0, release: [], visible: true };
@@ -199,6 +199,79 @@ class Refusal extends Error {
     this.code = code;
   }
 }
+
+function autoRescanFixture() {
+  let now = 0;
+  let posts = 0;
+  const rescan = new OverviewRescan(() => now);
+  const context = {state: 'stale', visible: true, writable: true};
+  return {
+    rescan, context,
+    advance: ms => { now += ms; },
+    get posts() { return posts; },
+    request(mode = 'automatic') {
+      if (rescan.tryStart(mode, context)) posts += 1;
+    },
+  };
+}
+
+test('only a visible writable stale snapshot starts an automatic rescan', () => {
+  const fixture = autoRescanFixture();
+  const {context} = fixture;
+  for (const state of [undefined, 'complete', 'absent', 'busy', 'recovery_required']) {
+    context.state = state;
+    fixture.request();
+  }
+  context.state = 'stale';
+  context.writable = false;
+  fixture.request();
+  context.writable = true;
+  context.visible = false;
+  fixture.request();
+  assert.equal(fixture.posts, 0);
+  context.visible = true;
+  fixture.request();
+  fixture.request(); // window focus after visibilitychange
+  fixture.request('manual');
+  assert.equal(fixture.posts, 1);
+  fixture.rescan.finish(true);
+  context.state = 'complete';
+  fixture.request();
+  assert.equal(fixture.posts, 1);
+});
+
+test('a failed rescan defers automatic attempts for at least ten minutes', () => {
+  const fixture = autoRescanFixture();
+  fixture.request();
+  fixture.advance(5000); // Time spent in the POST does not count toward the backoff.
+  fixture.rescan.finish(false);
+  fixture.advance(599999);
+  fixture.request();
+  assert.equal(fixture.posts, 1);
+  assert.ok(fixture.rescan.retryDelay > 0);
+  fixture.advance(1);
+  assert.equal(fixture.rescan.retryDelay, 0);
+  fixture.context.visible = false;
+  fixture.request();
+  assert.equal(fixture.posts, 1);
+  fixture.context.visible = true;
+  fixture.request();
+  assert.equal(fixture.posts, 2);
+});
+
+test('manual rescan can run during backoff but shares the in-flight lock', () => {
+  const fixture = autoRescanFixture();
+  fixture.request();
+  fixture.rescan.finish(false);
+  fixture.request();
+  fixture.request('manual');
+  fixture.request('manual');
+  fixture.advance(600000);
+  fixture.request();
+  assert.equal(fixture.posts, 2);
+  fixture.rescan.finish(true);
+  assert.equal(fixture.rescan.retryDelay, 0);
+});
 
 // The dashboard's rescan (App.useOverview): the real runRescan with handlers that log what they do,
 // in order with the loads the gate starts.

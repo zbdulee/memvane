@@ -1,10 +1,7 @@
 """Phase 2 control HTTP handlers (preview -> previewSha256 -> subprocess apply)."""
 from __future__ import annotations
 
-import os
-from pathlib import Path
 import re
-import secrets
 
 from memvane.ui import project_settings, read_adapters, runtime_adapters, wiki_actions, wiki_adapters
 from memvane.ui.action_runner import ActionError, preview_digest, valid_sha256
@@ -306,7 +303,7 @@ def apply_learning_rollback(handler, install_id, query):
     return handler._json(200, result)
 
 
-# ---------------------------------------------------------------- restore & onboarding
+# ---------------------------------------------------------------- restore
 
 
 def _restore_preview(target):
@@ -358,98 +355,6 @@ def apply_restore(handler, target_id, query):
         return handler._json(409, result)
     _broadcast_runtime(handler)
     return handler._json(200, result)
-
-
-def _valid_project_dir(raw):
-    if not isinstance(raw, str) or not raw or '\x00' in raw or not os.path.isabs(raw):
-        return None
-    path = Path(raw)
-    if path.is_symlink() or not path.is_dir():
-        return None
-    return str(path.resolve())
-
-
-def _onboarding_digest(project_path, install_id, state_root, origin_sha, provider_sha):
-    return preview_digest({
-        'action': 'onboarding',
-        'projectPath': project_path,
-        'installId': install_id,
-        'stateRoot': state_root,
-        'originSha256': origin_sha,
-        'providerSha256': provider_sha,
-    })
-
-
-def preview_onboarding(handler, query):
-    from memvane.kernel import memvane_paths
-    body = _read_json_body(handler, query)
-    if body is None:
-        return None
-    project_path = _valid_project_dir(body.get('projectPath'))
-    if project_path is None:
-        return handler._error(400, 'onboarding_project_invalid')
-    install_id = secrets.token_hex(16)
-    state_root = str(memvane_paths.state_base(handler.app.home) / 'installs' / install_id)
-    plan_ran = _run(handler, ['setup', 'plan-fresh-wiki-origin', '--project', project_path])
-    if plan_ran is None:
-        return None
-    if plan_ran[0] != 0 or plan_ran[1].get('status') != 'review_required':
-        return handler._json(409, plan_ran[1])
-    review_ran = _run(handler, ['setup', 'review-index-provider', '--project', project_path, '--state-root', state_root])
-    if review_ran is None:
-        return None
-    if review_ran[0] != 0 or review_ran[1].get('status') != 'review_required':
-        return handler._json(409, review_ran[1])
-    origin_sha = plan_ran[1].get('proposalSha256')
-    provider_sha = review_ran[1].get('proposalSha256')
-    sha = _onboarding_digest(project_path, install_id, state_root, origin_sha, provider_sha)
-    return handler._json(200, {
-        'status': 'preview',
-        'projectPath': project_path,
-        'installId': install_id,
-        'stateRoot': state_root,
-        'originPlan': plan_ran[1],
-        'providerReview': review_ran[1],
-        'originSha256': origin_sha,
-        'providerSha256': provider_sha,
-        'previewSha256': sha,
-    })
-
-
-def apply_onboarding(handler, query):
-    if not _require_writable(handler):
-        return None
-    body = _read_json_body(handler, query)
-    if body is None:
-        return None
-    step = body.get('step')
-    project_path = _valid_project_dir(body.get('projectPath'))
-    state_root = body.get('stateRoot')
-    install_id = body.get('installId')
-    if step not in ('prepare', 'status', 'finalize', 'activate') or project_path is None or not isinstance(state_root, str):
-        return handler._error(400, 'onboarding_step_invalid')
-    if step == 'status':
-        cmd = ['setup', 'index-build-status', '--project', project_path, '--state-root', state_root]
-    elif step == 'finalize':
-        cmd = ['setup', 'finalize-index-origin', '--project', project_path, '--state-root', state_root]
-    else:
-        origin_sha, provider_sha, sha = body.get('originSha256'), body.get('providerSha256'), body.get('previewSha256')
-        if not (valid_sha256(sha) and isinstance(install_id, str)
-                and _onboarding_digest(project_path, install_id, state_root, origin_sha, provider_sha) == sha):
-            return handler._error(400, 'onboarding_preview_invalid')
-        if step == 'prepare':
-            cmd = ['setup', 'prepare-fresh-wiki-origin', '--project', project_path, '--install-id', install_id,
-                   '--state-root', state_root, '--accepted-origin-sha256', str(origin_sha),
-                   '--accepted-provider-sha256', str(provider_sha)]
-        else:
-            cmd = ['setup', 'activate-index-origin', '--project', project_path,
-                   '--state-root', state_root, '--approve-index-origin-activation']
-    ran = _run(handler, cmd, timeout=120)
-    if ran is None:
-        return None
-    if step == 'activate' and ran[0] == 0:
-        _broadcast_runtime(handler)
-    return handler._json(200 if ran[0] == 0 else 409, ran[1])
 
 
 # ---------------------------------------------------------------- wiki card recovery
@@ -582,6 +487,4 @@ ROUTES = (
     ('POST', re.compile(r'/api/installs/([0-9a-f]{32})/actions/learning/teacher/apply'), apply_learning_teacher),
     ('POST', re.compile(r'/api/installs/([0-9a-f]{32})/actions/learning/rollback/preview'), preview_learning_rollback),
     ('POST', re.compile(r'/api/installs/([0-9a-f]{32})/actions/learning/rollback/apply'), apply_learning_rollback),
-    ('POST', re.compile(r'/api/onboarding/preview'), preview_onboarding),
-    ('POST', re.compile(r'/api/onboarding/apply'), apply_onboarding),
 )

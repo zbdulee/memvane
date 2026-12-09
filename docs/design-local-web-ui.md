@@ -194,7 +194,7 @@ flowchart TD
 - **상단 글로벌 상태바 (`T1-topbar`) & 경고 배너 (`O1-alert-banner`)**:
   - 선택된 컨텍스트 브레드크럼에 체크아웃 역할(`main` / `worktree`)과 별도로 **현재 git 브랜치명**을 함께 표시하며, SSE 연결 상태(`Leader`/`Follower`/`Reconnecting`/`Draining`), 현재 서버 버전(`bundleVersion`), 체크아웃 실행 모드 배지(개발 체크아웃 실행 시 `Read-Only (Dev Checkout)` 표시), 유휴 타이머 남은 시간을 표시한다.
   - **상단 경고 배너(전체/선택 대상 요약)**:
-    - `registry.snapshot()` 이상 상태(`absent` / `busy` / `recovery_required`). `stale`은 경고 대신 "오래됨" 안내와 재스캔 버튼을 보인다. 서버는 스스로 재스캔하지 않는다
+    - `registry.snapshot()` 이상 상태(`absent` / `busy` / `recovery_required`). `stale`이면 쓰기 가능한 서버에 연결된 보이는 탭이 조용히 재스캔을 요청한다. 자동 요청이 실패한 뒤에만 "등록 정보가 오래되었습니다" 안내를 보인다
     - `needs_extractor`, `candidate_storage_full`, `selected_recall_settings_changed` / `reader_settings_resealing`
     - `laya_vector_*` / `laya_vector_selected_provider_start_failed`(lexical 폴백) / CPU 폴백 / `inconsistent` vector cache, `sync consecutive failed passes`. 자원 미룸(`laya_vector_*_resource_deferred`)은 설치별 안내 한 줄(`laya_vector_resource_deferred`)로 모아 원인과 영향을 적고, 최근 1시간에 10회 이상일 때만 경고로 올린다
     - `worker_attestation_unavailable`(provider 파일 일시 읽기 불가), 설치별 `attestation_invalid`(1시간 뒤 자동 재증명 카운트다운)
@@ -205,7 +205,7 @@ flowchart TD
 1차 출시 목표에 아래 **4개 화면 전부**를 포함한다.
 
 #### 1) Overview — 멀티 프로젝트 통합 현황판
-- **데이터 원천**: `memvane.registry.api.snapshot(reconcile=False)` + 설치별 최근 `events.jsonl` 요약. (기본 조회는 `reconcile=False`로 git 실행 없이 즉시 응답한다. 서버 배경 재스캔은 없다. `"상태 재스캔"` 버튼은 `POST /api/overview/reconcile`로 요청 안에서 재스캔하고 연결 worktree view를 확인한다. registry DB나 설치 base의 어느 설치의 store·journal DB에든 `-journal`·`-wal`이 있으면 `409 hot_journal`, 확인할 수 없으면 `409 precheck_unavailable`로 거절하고, 프런트는 지금 화면을 유지하며 거절 전에 요청된 갱신을 버린다. `MAX_ROWS` 절단 여부와 스냅샷 상태를 표시)
+- **데이터 원천**: `memvane.registry.api.snapshot(reconcile=False)` + 설치별 최근 `events.jsonl` 요약. 기본 조회는 `reconcile=False`로 git 실행 없이 즉시 응답하고 `MAX_ROWS` 절단 여부와 스냅샷 상태를 표시한다. 자동 재스캔과 "상태 재스캔" 버튼은 `POST /api/overview/reconcile`을 사용한다. 서버는 요청 안에서 재스캔하고 연결 worktree view를 확인한다. 자동 재스캔은 탭이 다시 보일 때도 판단하며, 실패 뒤 10분 이상 기다린다. registry DB나 설치 base의 어느 설치의 store·journal DB에든 `-journal`·`-wal`이 있으면 `409 hot_journal`, 확인할 수 없으면 `409 precheck_unavailable`로 거절한다. 두 거절에서 프런트는 현재 데이터를 유지하고 거절 전에 요청된 갱신을 버린다.
   - **체크아웃 현재 브랜치명 해석**: 기본 조회(`reconcile=False`)의 무-git 프로세스 원칙을 유지하기 위해, 레지스트리 `active`이고 루트 디렉터리가 있는 행만 루트에서 위로 올라가며 처음 만난 `.git`의 `<gitdir>/HEAD` 파일을 `O_NOFOLLOW` · 4 KiB 상한으로 경량 read-only 읽기한다. 탐색은 파일 시스템 경계에서 멈추고 HOME 아래 루트는 HOME 위로 올라가지 않는다. 결과는 `ref: refs/heads/<name>` → `<name>`, commit SHA → `detached@<short7>`, 탐색 범위에 `.git` 없음 → `non-git`, 읽기 불가·`.git` 심볼릭 링크 → `unknown`이다. 그 밖의 행은 `unknown`이고 화면에는 상태 라벨이 대신 보인다.
 - **내용**:
   - 전체 온보딩 프로젝트 및 하위 worktree 상태 그리드(체크아웃 상태, 카드 `verified`/`generated`/`pending` 수, 마지막 `wake.sync` 게시 시각, 24h recall 건수, p50/p95 지연, SLO 판정 `ok`/`over`/`no-data`). 체크아웃 상태는 `viewState` 9종(`ready`·`view_preparing`·`proof_failed`·`unreadable`·`unknown`·`path_missing`·`released`·`moved`·`conflict`)이다. 그리드는 사이드바와 같은 규칙으로 숨김 행을 토글로 펼치고, KPI는 토글과 상관없이 숨기지 않은 행만 세며 숨긴 수를 따로 적는다. `ready`·`view_preparing`이 아닌 행은 행 선택과 Wiki·Recall 바로 가기를 막는다.
@@ -230,7 +230,7 @@ flowchart TD
 - **목록 & 필터**: `verified` / `generated` / 검수·교체 대기(`verify_jobs` · 진행 중 `publish_txns`) / 원문 불일치(`stale`) / `skipPaths` 숨김 / `over_budget`(700토큰 목표 초과) 필터 및 전문 검색. `generated` 카드마다 최신 검수 상태 배지(`검수 대기`·`검수 보류`·`검수 실패`·`원장 불일치`·`검수 이력 없음`)를 함께 표시한다.
 - **카드 상세 + 원문 나란히 대조 + 수동 검수/재추출 제어**:
   - Frontmatter(`status`, `createdBy`, `sourceRevisions`, `sourceSpans`, `related`, `aliases`), 안전 마크다운 렌더, auto 블록(`<!-- qmd:auto:start -->` ~ `<!-- qmd:auto:end -->`)과 관리 블록 밖 내용 시각 구분, `related` 카드 인라인 링크.
-  - `generated` 카드 상세에서는 최신 `verifyOutcome`(verdict, result, jobState, engine, ts, reasons)과 함께 main checkout 전용 **다시 검수**(fresh 카드) 및 **원문 재추출**(원문 변경 또는 `fail` 카드) 버튼을 `previewSha256` 2단계 확인 모달로 제공한다.
+  - `generated` 카드 상세는 최신 `verifyOutcome`(verdict, result, jobState, engine, ts, reasons)을 표시한다. 쓰기 가능한 main 체크아웃의 「이전 이력 미확인」 카드에 현재 원문 증명이 있고 열린 검수 작업이 없으면 **다시 검수** 버튼을 표시한다. 확인 창은 이전 버전에서 검수했을 가능성과 검수 1회 비용을 안내한다. `previewSha256`이 카드와 원문 바이트를 승인에 묶는다.
   - **원문 파일 나란히 보기(On-demand)**: `"원문 보기"` 버튼 클릭 시에만 서버가 안전 경계 검증(§7.3) 후 원문 내용과 `sourceSpans` 줄 범위 하이라이트를 반환한다.
 
 #### 4) 런타임 · 학습 · 디스크 모니터 (사용자 UI 피드백 2·3번 반영)
@@ -259,7 +259,7 @@ Phase 2에서도 **UI 백엔드가 index/journal/route/learning/settings 파일�
    - **수동 Sync Wake 큐잉**: `entry/run.py wake`(포그라운드 worker 실행기)를 호출하지 않고, 전용 서브커맨드 **`entry/run.py ui action-sync --target <targetId>`**가 선택된 route 증명 + `require_cached_plugin_for_live_write()` 통과 후 `runtime.api.request('laya-sync', main_root)`만 호출해 즉시 `queued` 반환.
    - **정리(GC)**: `state-cleanup`, `gc-index-runtime`, 중복 카드(`1.0.x-14`, 원장 `dedup_pairs`) 검토 및 정리.
    - **학습 제어**: Teacher on/off, 직전 selector 모델 롤백(미리보기 후 실행).
-   - **온보딩 & 설정 편집기**: `.memvane/settings.json` minimal schema(허용 5키) 검증, `skipPaths` 변경 시 숨겨질 카드 미리보기, 온보딩(`plan`→`review`→`prepare`→`finalize`→`activate`) 및 `restore` 마법사.
+   - **설정 편집 및 체크아웃 연결 해제**: `.memvane/settings.json` minimal schema(허용 5키) 검증, `skipPaths` 변경 시 숨겨질 카드 미리보기, 연결 해제(`restore`) 확인. 새 프로젝트 온보딩은 `memvane:setup` 스킬이나 에이전트에 대한 자연어 요청으로 진행한다.
    - **읽기 전용 안전 스위치**: `preferences.json`의 `readOnlyDefault: true` 및 `--read-only` CLI 플래그 지원.
    - **위키 카드 수동 복구**: `entry/run.py ui action-wiki-reverify` / `action-wiki-recompile`로 `previewSha256` 검증 후 main checkout 카드의 단건 재검수·원문 재추출을 원장에 등록하고 `laya-compile` wake를 요청한다.
 
@@ -398,11 +398,10 @@ http://127.0.0.1:<port>/#code=<one_time_code>&target=<targetId>&tab=overview
 | `POST /api/targets/<targetId>/actions/settings/preview` · `apply` | 세션 쿠키 + Origin/Header | `.memvane/settings.json` 검증 및 `skipPaths` 영향 미리보기 후 저장 |
 | `POST /api/targets/<targetId>/actions/wiki-reverify/preview` · `apply` | 세션 쿠키 + Origin/Header | main 체크아웃 `generated` 카드 1건 수동 재검수 미리보기 및 큐잉 (`action-wiki-reverify`) |
 | `POST /api/targets/<targetId>/actions/wiki-recompile/preview` · `apply` | 세션 쿠키 + Origin/Header | main 체크아웃 `generated` 카드 1건 원문 재추출 미리보기 및 큐잉 (`action-wiki-recompile`) |
-| `POST /api/targets/<targetId>/actions/wiki-reverify-bulk/preview` · `apply` | 세션 쿠키 + Origin/Header | main 체크아웃 적격 `generated` 카드 일괄 재검수 미리보기 및 큐잉 (`action-wiki-reverify-bulk`) |
+| `POST /api/targets/<targetId>/actions/wiki-reverify-bulk/preview` · `apply` | 세션 쿠키 + Origin/Header | main 체크아웃 적격 `generated` 카드 일괄 재검수 미리보기 및 큐잉 (`action-wiki-reverify-bulk`). 「이전 이력 미확인」 카드는 제외 |
 | `POST /api/targets/<targetId>/actions/wiki-recompile-bulk/preview` · `apply` | 세션 쿠키 + Origin/Header | main 체크아웃 적격 `generated` 카드 일괄 원문 재추출 미리보기 및 큐잉 (`action-wiki-recompile-bulk`) |
 | `POST /api/actions/cleanup/preview` · `apply` | 세션 쿠키 + Origin/Header | `state-cleanup` / `gc-index-runtime` (`previewSha256` 승인) |
 | `POST /api/installs/<installId>/actions/learning/teacher` · `rollback` | 세션 쿠키 + Origin/Header | Teacher on/off 및 직전 selector 롤백 |
-| `POST /api/onboarding/preview` · `apply` | 세션 쿠키 + Origin/Header | 신규 프로젝트 온보딩(`setup_entry`) |
 | `PUT /api/preferences` | 세션 쿠키 + Origin/Header | `preferences.json` 갱신 |
 | `POST /api/upgrade` | 세션 쿠키 + Origin/Header | 감지된 상위 설치 번들로 대시보드 서버 재기동 |
 | `POST /api/shutdown` | 세션 쿠키 + Origin/Header | UI 내 "서버 종료" 버튼 |
@@ -522,7 +521,7 @@ RFC 6265상 브라우저는 `127.0.0.1:3000`(로컬 dev 서버)과 `127.0.0.1:<m
 - **M1d (Runtime & Learning 모니터 + SessionStart Opt-in)**:
   - Resident/Wake 큐 사용자 언어 UI, 승격 4종 임계치 한글 설명 + `--learning-check` 버튼, 디스크 breakdown, `preferences.json` opt-in 자동 오픈(`onboarded_sessions`) + 6중 가드.
 - **M2 (Phase 2 제어 액션)**:
-  - `previewSha256` 2단계 승인 모달, `action-sync`, `state-cleanup`/`gc-index-runtime`, teacher/롤백, minimal settings/온보딩 마법사, 필요 시 `all_sessions` 자동 오픈 옵션 검토.
+  - `previewSha256` 2단계 승인 모달, `action-sync`, `state-cleanup`/`gc-index-runtime`, teacher/롤백, minimal settings 편집, 필요 시 `all_sessions` 자동 오픈 옵션 검토.
 
 ### 10.2 M0 착수 시 확정 사항
 1. **`learning/api.py` (30/30) 통합 대상 확정**: 기존 테스트에서 `mock.patch`되는 `learning_runtime_*` 계열을 제외하고 `card_budget_failure_fields` 등 무mock 단일 호출처 중 1쌍을 통합해 `inspect_project` 슬롯을 확보한다.

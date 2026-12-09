@@ -14,6 +14,7 @@ import time
 from memvane.ui import read_adapters, wiki_adapters
 from memvane.ui.action_runner import preview_digest, valid_sha256
 from memvane.ui.read_adapters import TargetError
+from memvane.ui.wiki_generated_summary import _is_legacy_unverified
 
 ACTIONS = ('reverify', 'recompile')
 BULK_SAMPLE_LIMIT = 20
@@ -23,6 +24,7 @@ _BULK_WAKE_DELAY = 30
 _BULK_APPROVAL_SECONDS = 24 * 60 * 60
 _BULK_META = 'ui-wiki-bulk-v1:'
 _OPEN_JOB_STATES = ('queued', 'claimed', 'deferred')
+_LEGACY_REVERIFY_WARNING = '이전 버전에서 이미 검수했을 수 있습니다. 다시 검수하면 검수 1회 비용이 듭니다.'
 _preview_plans = OrderedDict()
 _preview_lock = Lock()
 
@@ -43,6 +45,19 @@ def _proof(root, config, data, parsed):
     return (hashlib.sha256(data).hexdigest(), sources), stale_reason, len(revisions)
 
 
+def _revision_outcome(index, rel, parsed, card_sha):
+    return wiki_adapters.match_card_outcome(
+        index, rel, card_sha, wiki_adapters._revisions(parsed['block']),
+        source_hash=wiki_adapters._source_hash_of(parsed['text']))
+
+
+def _live_reverify_outcome(root, rel, parsed, card_sha):
+    index = wiki_adapters.verify_outcome_index(root, [f'.memvane/wiki/{rel}'])
+    if index.get('readFailed'):
+        raise TargetError('ledger_unavailable', 503)
+    return _revision_outcome(index, rel, parsed, card_sha)
+
+
 def _single_preview(target_id, rel, action, home):
     target = _target(target_id, action, home)
     root = target['targetRoot']
@@ -52,7 +67,19 @@ def _single_preview(target_id, rel, action, home):
     allowed = ('verified', 'generated', 'discarded') if action == 'recompile' else ('verified', 'generated')
     if status not in allowed:
         raise TargetError('card_status_unsupported', 422)
-    approval, stale_reason, _ = _proof(root, wiki_adapters.project_config(root), data, parsed)
+    config = wiki_adapters.project_config(root)
+    approval, stale_reason, _ = _proof(root, config, data, parsed)
+    outcome = (_live_reverify_outcome(root, effective_rel, parsed, approval[0]) if action == 'reverify'
+               else wiki_adapters.verify_outcome_of(wiki_adapters.verify_outcomes(root), effective_rel))
+    seal = {'action': f'wiki_{action}', 'targetId': target_id, 'rel': effective_rel, 'approval': approval}
+    warning = None
+    if action == 'reverify' and _is_legacy_unverified(outcome):
+        if not wiki_adapters.legacy_reverify_eligible(
+                root, parsed, wiki_adapters._revisions(parsed['block']), outcome,
+                config=config, proof=(approval[1], stale_reason)):
+            raise TargetError('wiki_action_preview_changed', 409)
+        seal['legacyReverify'] = True
+        warning = _LEGACY_REVERIFY_WARNING
     preview = {
         'status': 'preview',
         'action': action,
@@ -61,12 +88,12 @@ def _single_preview(target_id, rel, action, home):
         'targetPath': f'.memvane/wiki/{effective_rel}',
         'cardStatus': status,
         'staleReason': stale_reason,
-        'verifyOutcome': wiki_adapters.verify_outcome_of(wiki_adapters.verify_outcomes(root), effective_rel),
+        'verifyOutcome': outcome,
         'cardSha256': approval[0],
-        'previewSha256': preview_digest({'action': f'wiki_{action}', 'targetId': target_id,
-                                         'rel': effective_rel, 'approval': approval}),
+        'previewSha256': preview_digest(seal),
+        'warning': warning,
     }
-    return root, preview, approval
+    return root, preview, approval, parsed
 
 
 def preview_wiki_action(target_id, rel, action, *, home=None):
@@ -86,11 +113,25 @@ def apply_wiki_action(target_id, rel, preview_sha256, action, *, home=None):
     from memvane.runtime import api as runtime
     from memvane.settings import api as settings
     require_cached_plugin_for_live_write()
-    root, preview, approval = _single_preview(target_id, rel, action, home)
-    if preview['previewSha256'] != preview_sha256:
-        return {'status': 'rejected', 'reason': 'wiki_action_preview_changed', 'targetId': target_id,
+    root, preview, approval, parsed = _single_preview(target_id, rel, action, home)
+    rejected = {'status': 'rejected', 'reason': 'wiki_action_preview_changed', 'targetId': target_id,
                 'rel': preview['rel'], 'targetPath': preview['targetPath'], 'engine': None}
-    result = _enqueue(action, root, settings.load_project_config(str(root)), preview['targetPath'], approval)
+    if preview['previewSha256'] != preview_sha256:
+        return rejected
+
+    def check_legacy_approval():
+        # The writer checks the approved card and source bytes in this transaction.
+        # Recheck the ledger in case another worker settled a review after the preview.
+        outcome = _live_reverify_outcome(root, preview['rel'], parsed, approval[0])
+        if not wiki_adapters.legacy_reverify_unqueued(outcome):
+            raise TargetError('wiki_action_preview_changed', 409)
+
+    options = {'before_insert': check_legacy_approval} if preview['warning'] else {}
+    try:
+        result = _enqueue(action, root, settings.load_project_config(str(root)),
+                          preview['targetPath'], approval, **options)
+    except TargetError as exc:
+        return {**rejected, 'reason': str(exc)}
     wake = runtime.request('laya-compile', root, pull_due=True) if result['status'] == 'queued' else None
     return {**result, 'targetId': target_id, 'rel': preview['rel'], 'wake': wake}
 
@@ -110,6 +151,9 @@ def _bulk_candidates(target, action):
     root = target['targetRoot']
     config = wiki_adapters.project_config(root)
     outcomes = wiki_adapters.verify_outcomes(root)
+    index = wiki_adapters.verify_outcome_index(root) if action == 'reverify' else {}
+    if index.get('readFailed'):
+        raise TargetError('ledger_unavailable', 503)
     entries, _ = wiki_adapters._scan_cards(root)
     items = []
     for rel, path in entries:
@@ -123,6 +167,8 @@ def _bulk_candidates(target, action):
         if parsed['scalars'].get('status') != 'generated':
             continue
         approval, stale, nrev = _proof(root, config, data, parsed)
+        if action == 'reverify' and _is_legacy_unverified(_revision_outcome(index, effective_rel, parsed, approval[0])):
+            continue
         if approval[1] and _bulk_match(action, stale, nrev, wiki_adapters.verify_outcome_of(outcomes, effective_rel)):
             items.append((effective_rel, approval))
     return sorted(items)
@@ -213,6 +259,16 @@ def _skip_bulk_item(progress, reason):
         reasons[reason] = reasons.get(reason, 0) + 1
 
 
+def _arm_bulk_review(root, rel, wake):
+    # A sealed bulk plan can outlive the ledger history that made the card eligible.
+    data, effective_rel = wiki_adapters.read_card_below({'targetRoot': root}, rel)
+    outcome = _live_reverify_outcome(root, effective_rel, wiki_adapters._parse_card(data),
+                                     hashlib.sha256(data).hexdigest())
+    if _is_legacy_unverified(outcome):
+        raise TargetError('legacy_history_unverified', 409)
+    return wake.arm()
+
+
 def _tally_bulk(action, root, config, items, store, key, deadline):
     from memvane.wiki.verify import api as wiki_verify
     progress = _bulk_progress(store, key)
@@ -224,8 +280,12 @@ def _tally_bulk(action, root, config, items, store, key, deadline):
         if time.monotonic() >= deadline:
             break
         advanced = {**progress, 'cursor': progress['cursor'] + 1, 'queued': progress['queued'] + 1}
-        res = _enqueue(action, root, config, f'.memvane/wiki/{rel}', approval,
-                       before_insert=wake.arm, progress=(key, json.dumps(advanced)), engine_context=engines)
+        before_insert = (lambda: _arm_bulk_review(root, rel, wake)) if action == 'reverify' else wake.arm
+        try:
+            res = _enqueue(action, root, config, f'.memvane/wiki/{rel}', approval,
+                           before_insert=before_insert, progress=(key, json.dumps(advanced)), engine_context=engines)
+        except TargetError as exc:
+            res = {'status': 'rejected', 'reason': str(exc)}
         if res['status'] == 'queued':
             progress = advanced  # In the same transaction as the queued row.
         else:

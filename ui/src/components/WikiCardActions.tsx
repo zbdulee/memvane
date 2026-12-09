@@ -1,6 +1,4 @@
-// Read-only Wiki automatic maintenance status surfaces: 1.x migration notice, generated card
-// breakdown, per-card verify badge and detail status panel. All wiki generation, verification,
-// re-verification, deduplication and 1.x migration run automatically in the background.
+// Wiki maintenance status and explicit recovery actions for individual cards.
 
 import {useState} from 'preact/hooks';
 import type {
@@ -13,6 +11,7 @@ import type {
   WikiVerifyOutcome,
 } from '../api/types';
 import {formatClock, formatCount, safeText} from '../text';
+import {ActionConfirmModal} from './ActionConfirmModal';
 import {Badge, type Tone} from './Badge';
 
 const DEFERRED_REASON_LABELS: Record<string, string> = {
@@ -190,7 +189,7 @@ function generatedChips(summary: WikiGeneratedSummary): StatusChip[] {
     ['failed', 'red', '검수 실패', summary.verdictFailed, '검수 실패 판정으로 보존된 카드(원문 변경 시 자동 재생성)'],
     ['inconclusive', 'amber', '판정 유보', summary.verdictInconclusive, '판정 유보로 보존된 카드(원문 변경 시 자동 재검토)'],
     ['halted', 'muted', '검수 중단', summary.haltedJobs, '재시도 한도 초과 또는 응답 형식 오류로 자동 검수가 중단된 카드(원문 변경 시 자동 재생성)'],
-    ['legacyUnverified', 'muted', '이전 이력 미확인', summary.legacyUnverified, '이전 버전 기록 만료로 검수 이력을 확인할 수 없어 중복 과금 방지를 위해 보존 중인 카드(원문 변경 시 자동 재검수)'],
+    ['legacyUnverified', 'muted', '이전 이력 미확인', summary.legacyUnverified, '이전 검수 이력을 확인할 수 없는 카드입니다. 카드 상세에서 건별로 다시 검수할 수 있습니다.'],
     ['staleChanged', 'amber', '원문 변경·재생성 대기', summary.staleSourceChanged, '원문 내용이 바뀌어 자동 재생성 후 새 revision 검수를 기다리는 카드'],
     ['sourceDeleted', 'red', '원문 삭제', summary.sourceDeleted, '인용 원문이 사라진 카드(소유권·가드 충족 시 복구본 보관 후 자동 정리)'],
     ['mismatch', 'purple', '원장 불일치', summary.verdictPassedMismatch, '원장에는 통과로 기록됐으나 카드 파일이 generated인 항목'],
@@ -256,7 +255,7 @@ function statusGuidance(detail: WikiCardDetail): string {
     return '검수 통과 판정은 원장에 보존되었으나 검수 중 원문이 변경되어 게시가 보류된 정상 상태입니다. 원문이 이전 revision으로 돌아오면 추가 유료 검수 없이 자동 게시되며, 변경된 원문이 유지되면 새 revision으로 자동 재생성·검수됩니다.';
   }
   if (outcome.result === 'legacy_history_unverified') {
-    return '이전 버전 기록 만료로 이 revision의 검수 이력을 확인할 수 없어 중복 유료 검수를 막기 위해 보존 중입니다. 원문 내용이 바뀌면 새 revision으로 자동 재생성·검수됩니다.';
+    return '이전 버전에서 이 카드 버전을 검수했는지 확인할 수 없습니다. 원문이 그대로라면 카드 상세에서 다시 검수를 요청할 수 있습니다. 원문이 바뀌면 새 버전으로 자동 재생성·검수됩니다.';
   }
   if (isHaltedVerify(outcome)) {
     return '워커 중단으로 재시도 한도를 초과해 자동 검수가 중단되었습니다. 원문 내용이 바뀌면 새 revision으로 자동 재생성·검수됩니다.';
@@ -392,9 +391,81 @@ function DiscardedStatusPanel(props: {
   );
 }
 
+export interface LegacyReverifyHandlers {
+  preview: () => Promise<WikiCardActionPreview>;
+  apply: (previewSha256: string) => Promise<WikiCardActionApplyResponse>;
+  onQueued: () => void;
+}
+
+function LegacyReverifyButton({review}: {review: LegacyReverifyHandlers}) {
+  const [preview, setPreview] = useState<WikiCardActionPreview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [queued, setQueued] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const value = await review.preview();
+      if (!value.warning) {
+        throw new Error('카드의 검수 상태가 바뀌었습니다. 카드 상세를 새로고침하세요.');
+      }
+      setPreview(value);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '다시 검수 미리보기를 불러오지 못했습니다.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirm = async () => {
+    if (preview === null || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await review.apply(preview.previewSha256);
+      setQueued(true);
+      setPreview(null);
+      review.onQueued();
+    } catch (reason) {
+      const code = reason instanceof Error ? (reason as Error & {code?: unknown}).code : null;
+      setError(code === 'engine_unknown'
+        ? '카드를 생성한 CLI를 확인할 수 없습니다. 설정에서 위키 검수 CLI를 지정하세요.'
+        : reason instanceof Error ? reason.message : '다시 검수 요청에 실패했습니다.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div class="card-actions">
+      <button type="button" class="btn btn-sm" disabled={busy || queued} onClick={() => void load()}>
+        {busy && preview === null ? '미리보기 중…' : '다시 검수'}
+      </button>
+      {queued ? <span class="card-sub" role="status">검수가 대기열에 등록되었습니다.</span> : null}
+      {error && preview === null ? <span class="inline-error text-red">{safeText(error)}</span> : null}
+      {preview === null ? null : (
+        <ActionConfirmModal
+          title="카드 다시 검수"
+          description="선택한 카드 한 장을 다시 검수합니다."
+          warning={preview.warning ?? null}
+          previewSha256={preview.previewSha256}
+          confirmLabel="다시 검수"
+          busy={busy}
+          error={error}
+          onConfirm={() => void confirm()}
+          onCancel={() => { setPreview(null); setError(null); }}
+        />
+      )}
+    </div>
+  );
+}
+
 export function WikiVerifyStatusPanel(props: {
   detail: WikiCardDetail;
   discardedRecompile?: DiscardedRecompileHandlers | undefined;
+  legacyReverify?: LegacyReverifyHandlers | undefined;
 }) {
   const {detail} = props;
   if (detail.frontmatter.status === 'discarded') {
@@ -407,6 +478,7 @@ export function WikiVerifyStatusPanel(props: {
         <WikiVerifyBadge status={detail.frontmatter.status} fields={outcomeFields(detail.verifyOutcome)} />
       </div>
       <div class="muted">{statusGuidance(detail)}</div>
+      {props.legacyReverify ? <LegacyReverifyButton review={props.legacyReverify} /> : null}
       <OutcomeRows outcome={detail.verifyOutcome} />
     </section>
   );

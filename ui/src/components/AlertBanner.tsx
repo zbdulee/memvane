@@ -3,6 +3,7 @@ import type {AlertBannerItem, AlertSeverity, SnapshotMeta} from '../api/types';
 import type {SseStatus} from '../api/sse';
 import {formatDuration, safeText} from '../text';
 import {type AlertGroup, groupAlerts, scopeKey, scopeText, SERVER_WORDED} from '../alertGroups';
+import type {RescanMode} from '../overviewRefresh';
 import {Badge, type Tone} from './Badge';
 
 const TONE: Record<AlertSeverity, Tone> = {info: 'blue', warn: 'amber', error: 'red'};
@@ -119,10 +120,10 @@ function GroupRow({group, open, onToggle}: {group: AlertGroup; open: boolean; on
   );
 }
 
-function RescanButton({onReconcile, reconciling}: {onReconcile: () => void; reconciling: boolean}) {
+function RescanButton({onReconcile, rescanMode}: {onReconcile: () => void; rescanMode: RescanMode | null}) {
   return (
-    <button type="button" class="btn btn-sm" onClick={onReconcile} disabled={reconciling}>
-      {reconciling ? '재스캔 중…' : '상태 재스캔'}
+    <button type="button" class="btn btn-sm" onClick={onReconcile} disabled={rescanMode !== null}>
+      {rescanMode === 'manual' ? '재스캔 중…' : '상태 재스캔'}
     </button>
   );
 }
@@ -142,7 +143,8 @@ interface Props {
   snapshot: SnapshotMeta | null;
   sse: SseStatus;
   onReconcile?: () => void;
-  reconciling?: boolean;
+  rescanMode?: RescanMode | null;
+  showStaleNotice?: boolean;
   /** Why the last rescan was refused (a hot -journal, another rescan running). */
   rescanNotice?: string | null;
 }
@@ -188,10 +190,11 @@ function useToggles(): [ReadonlySet<string>, (key: string) => void] {
   return [open, toggle];
 }
 
-export function AlertBanner({alerts, snapshot, sse, onReconcile, reconciling = false, rescanNotice = null}: Props) {
+export function AlertBanner({alerts, snapshot, sse, onReconcile, rescanMode = null, rescanNotice = null,
+  showStaleNotice = false}: Props) {
   const [open, toggle] = useToggles();
   const state = snapshot?.state;
-  const noted = state !== undefined && SNAPSHOT_NOTE[state] !== undefined;
+  const noted = state !== undefined && SNAPSHOT_NOTE[state] !== undefined && (state !== 'stale' || showStaleNotice);
   const covered = state === undefined ? undefined : COVERED_BY_SNAPSHOT[state];
   const visible = covered === undefined ? alerts : alerts.filter(alert => alert.code !== covered);
   const groups = groupAlerts(visible);
@@ -199,13 +202,13 @@ export function AlertBanner({alerts, snapshot, sse, onReconcile, reconciling = f
   const truncated = snapshot?.truncated === true;
   if (groups.length === 0 && !noted && !draining && !truncated && rescanNotice === null) return null;
   const worst = bannerTone(visible, snapshot, draining, noted || rescanNotice !== null);
-  const rescan = onReconcile === undefined ? null : <RescanButton onReconcile={onReconcile} reconciling={reconciling} />;
+  const rescan = onReconcile === undefined ? null : <RescanButton onReconcile={onReconcile} rescanMode={rescanMode} />;
   // The note already carries the button for an absent or stale registry.
   const rescanAsked = !(noted && NOTE_RESCAN.has(state)) && visible.some(alert => RESCAN_CODES.has(alert.code));
   return (
     <section class={`alert-banner alert-${worst}`} aria-label="경고">
       {draining ? <DrainingRow /> : null}
-      <SnapshotNote snapshot={snapshot} rescan={rescan} />
+      {noted ? <SnapshotNote snapshot={snapshot} rescan={rescan} /> : null}
       {truncated && snapshot !== null ? <TruncatedRow maxRows={snapshot.maxRows} /> : null}
       {groups.map(group => (
         <GroupRow key={group.key} group={group} open={open.has(group.key)} onToggle={() => toggle(group.key)} />

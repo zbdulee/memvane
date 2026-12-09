@@ -13,8 +13,6 @@ import type {
   HostName,
   InstallId,
   LearningResponse,
-  OnboardingPreviewResponse,
-  OnboardingStepResult,
   OverviewResponse,
   ProjectSettingsPreview,
   ProjectSettingsState,
@@ -481,20 +479,4 @@ export function previewLearningRollback(installId: InstallId): Promise<RollbackA
 
 export function applyLearningRollback(installId: InstallId, previewSha256: string): Promise<Record<string, unknown>> {
   return postJson(`${installPath(installId)}/actions/learning/rollback/apply`, {previewSha256});
-}
-
-export function previewOnboarding(projectPath: string): Promise<OnboardingPreviewResponse> {
-  return postJson<OnboardingPreviewResponse>('/api/onboarding/preview', {projectPath});
-}
-
-export function applyOnboardingStep(payload: {
-  step: 'prepare' | 'status' | 'finalize' | 'activate';
-  projectPath: string;
-  stateRoot: string;
-  installId?: string;
-  originSha256?: string;
-  providerSha256?: string;
-  previewSha256?: string;
-}): Promise<OnboardingStepResult> {
-  return postJson<OnboardingStepResult>('/api/onboarding/apply', payload);
 }

@@ -437,6 +437,7 @@ export interface WikiCardActionPreview {
   verifyOutcome: WikiVerifyOutcome | null;
   cardSha256: string;
   previewSha256: string;
+  warning?: string | null;
 }
 
 export interface WikiCardActionApplyResponse {
@@ -531,6 +532,7 @@ export interface WikiCardDetail {
   stale: boolean;
   staleReason: WikiStaleReason | null;
   verifyOutcome: WikiVerifyOutcome | null;
+  legacyReverifyEligible?: boolean;
 }
 
 export interface WikiSourceResponse {
@@ -908,27 +910,6 @@ export interface RestoreActionPreview {
   projectRoot: string;
   stateRoot: string;
   previewSha256: string;
-}
-
-export interface OnboardingPreviewResponse {
-  status: 'preview';
-  projectPath: string;
-  installId: InstallId;
-  stateRoot: string;
-  originPlan: Record<string, unknown>;
-  providerReview: Record<string, unknown>;
-  originSha256: string;
-  providerSha256: string;
-  previewSha256: string;
-}
-
-export interface OnboardingStepResult {
-  status: string;
-  reason?: string;
-  phase?: string;
-  stage?: string;
-  gitignoreEntries?: string[];
-  [key: string]: unknown;
 }
 
 // ---------------------------------------------------------------- UI comments
