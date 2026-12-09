@@ -1,0 +1,18 @@
+memvane/ui/tests/integration/test_wiki_verify_actions.py
+  h_42d950683aaaea 36,305-321,324-328,331-342
+memvane/ui/wiki_actions.py
+  h_42d950683aaaea 70-71,77-79,96,116,123-126
+memvane/ui/wiki_adapters.py
+  h_42d950683aaaea 649-654,656-657,660-666,681-682,703-704
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "e21fd3a60e086984540131ae8c607e4ac2bd391b",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
