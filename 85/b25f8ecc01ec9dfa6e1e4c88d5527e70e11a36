@@ -1,0 +1,56 @@
+memvane/route/api.py
+  h_42d950683aaaea 116-120
+memvane/route/host_bundles.py
+  h_42d950683aaaea 639-659
+memvane/ui/tests/integration/test_wiki_verify_actions.py
+  h_42d950683aaaea 111,113,582-598
+memvane/ui/wiki_actions.py
+  h_42d950683aaaea 153,170-172,174
+memvane/wiki/card/source_spans.py
+  h_42d950683aaaea 71-75,77-78,84-85,93
+memvane/wiki/compile/refresh_settlement.py
+  h_42d950683aaaea 24-27,32-33,137-448
+memvane/wiki/compile/selected_execution.py
+  h_42d950683aaaea 223,231-232,235,250
+memvane/wiki/compile/supersession.py
+  h_42d950683aaaea 164-165,221-224,382-383,604-609
+memvane/wiki/compile/tests/integration/test_superseded_revision.py
+  h_42d950683aaaea 14,102,174-323
+memvane/wiki/compile/wiki_compile_worker.py
+  h_42d950683aaaea 1447-1449,1732-1733
+memvane/wiki/pipeline/decisions.py
+  h_42d950683aaaea 9,15,212,219-237,247-263,384-432
+memvane/wiki/pipeline/discard_exchange.py
+  h_42d950683aaaea 58-59,62,74,87,94,100-111,114-123,246,325,359,395
+memvane/wiki/pipeline/publish.py
+  h_42d950683aaaea 341,363,375-376
+memvane/wiki/pipeline/retention.py
+  h_42d950683aaaea 28,163
+memvane/wiki/pipeline/store.py
+  h_42d950683aaaea 684
+memvane/wiki/pipeline/types.py
+  h_42d950683aaaea 48-49,167-168,176-178,193-199,204
+memvane/wiki/pipeline/verify_queue.py
+  h_42d950683aaaea 13,22-23,42-72,74-75,89-96,109-112,122,139,144-145,165-166,175,177-178
+memvane/wiki/verify/api.py
+  h_42d950683aaaea 20-42
+memvane/wiki/verify/tests/integration/test_discard_transition.py
+  h_42d950683aaaea 137-218
+memvane/wiki/verify/verdict_proof.py
+  h_42d950683aaaea 338,363,380,596-601
+memvane/wiki/verify/verification_stamp.py
+  h_42d950683aaaea 14-15,101-110
+memvane/wiki/verify/wiki_verify_worker.py
+  h_42d950683aaaea 567,573-596,689-765,860-873,892,912,925-931,933-934,1057,1091-1093,1095-1096,1106,1113,1141,1196-1203,1239-1240,1247,1322-1325,1332-1333,1339
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "85b25f8ecc01ec9dfa6e1e4c88d5527e70e11a36",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
