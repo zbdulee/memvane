@@ -1006,11 +1006,12 @@ def _store_scope(store):
     """
     import sqlite3
     from contextlib import closing
-    from memvane.kernel.errors import _query_only_uri
+    from memvane.kernel.errors import SQLITE_READ_NOWAIT, _query_only_uri
     if os.path.lexists(str(store) + "-journal"):
         return None
+    timeout = 0.0 if SQLITE_READ_NOWAIT.get() else 2.0
     try:
-        with closing(sqlite3.connect(_query_only_uri(store), uri=True, timeout=2)) as db:
+        with closing(sqlite3.connect(_query_only_uri(store), uri=True, timeout=timeout)) as db:
             db.execute("PRAGMA query_only=ON")
             row = db.execute("SELECT incarnation,scope_id FROM store_meta WHERE singleton=1").fetchone()
     except sqlite3.Error:

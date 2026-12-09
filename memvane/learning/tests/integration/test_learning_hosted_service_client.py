@@ -130,6 +130,23 @@ class HostedServiceClient(unittest.TestCase):
             self.assertEqual(reason, 'resident_service_version_mismatch')
             self.assertEqual(resources_out['host_reason'], 'laya_service_protocol_mismatch')
 
+    def test_known_newer_host_falls_back_without_polling(self):
+        with tempfile.TemporaryDirectory(prefix='rt-newer-', dir='/tmp') as temp:
+            root = private_root(Path(temp).resolve(), 'learning')
+            host = Recorder(ResourceDeferred('laya_service_newer_bundle'))
+            newer = {'status': 'ready', 'hosted': True, 'protocol': learning.PROTOCOL,
+                     'signature': 'newer-signature', 'python': sys.executable}
+            with ExitStack() as stack:
+                now, sleeps = self.clock(stack)
+                stack.enter_context(mock.patch.object(learning, '_signature', return_value='older-signature'))
+                version = stack.enter_context(mock.patch.object(learning, '_version', return_value=newer))
+                with self.assertRaises(learning.ServiceFailure) as observed:
+                    learning._ensure(root, sys.executable, now[0] + 3, ensure_service=host)
+            self.assertEqual(observed.exception.code, 'version_mismatch')
+            self.assertEqual(len(host.calls), 1)
+            self.assertEqual(version.call_count, 1)
+            self.assertEqual(sleeps, [])
+
     def test_malformed_and_unsafe_learning_observations_never_become_success(self):
         for kind in ('malformed', 'unsafe'):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory(prefix='rt-invalid-', dir='/tmp') as temp:

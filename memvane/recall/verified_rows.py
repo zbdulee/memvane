@@ -23,10 +23,10 @@ EDIT_PAIR_BUDGET = 91
 # The live selector refuses a prompt over this many UTF-8 bytes.
 SELECTOR_PROMPT_BYTES = 65536
 
-# Selector work measured by the inference worker (``adapter.predict_loaded``),
-# the service and its client, renamed for the recall event (no field name may
-# contain "token": the event log drops it). Numbers, the device and the
-# checkpoint's hash prefix only.
+# Map numeric measurements from the inference worker, service and client to
+# recall fields. The event log drops names containing "token".
+# _selector_measurement adds the device, checkpoint prefix and host reason
+# through separate branches.
 _SELECTOR_MEASURES = (('pairs', 'selectorPairs'), ('planned_pairs', 'selectorPlannedPairs'),
                       ('batches', 'selectorBatches'), ('truncated_pairs', 'selectorTruncatedPairs'),
                       ('max_batch_size', 'selectorBatchLimit'),
@@ -81,8 +81,8 @@ def _prompt_selector_seconds(settings) -> float:
     return min(PROMPT_SELECTOR_SECONDS, timeout)
 
 
-def _selector_measurement(trace, resources) -> None:
-    """Record the selector's pair, batch and device measurement; never raises."""
+def _selector_measurement(trace, resources, *, reason=None) -> None:
+    """Record selector measurements and fixed fallback details; never raises."""
     try:
         if not isinstance(resources, dict):
             return
@@ -102,6 +102,10 @@ def _selector_measurement(trace, resources) -> None:
         if (isinstance(checkpoint, str) and len(checkpoint) == 12
                 and all(char in '0123456789abcdef' for char in checkpoint)):
             fields['selectorCheckpoint'] = checkpoint
+        host_reason = resources.get('host_reason')
+        if (reason == 'resident_service_version_mismatch'
+                and host_reason in ('laya_service_newer_bundle', 'laya_service_protocol_mismatch')):
+            fields['selectorHostReason'] = host_reason
         if fields:
             trace.fields(**fields)
     except Exception:
@@ -171,8 +175,8 @@ def _select_verified_cards(decision, settings, prompt, rows, trace):
                     lane=lane, **options)
             except Exception:
                 result = {'reason': 'selector_unavailable', 'final_results': []}
-        _selector_measurement(trace, result.get('resources'))
         reason = result['reason']
+        _selector_measurement(trace, result.get('resources'), reason=reason)
         selection = selector_action(reason)
         if selection == 'accept':
             return result['final_results'], reason, None

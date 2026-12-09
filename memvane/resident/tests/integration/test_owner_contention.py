@@ -134,6 +134,25 @@ class OwnerContention(FixtureCase):
         exchange.assert_not_called()
         spawn.assert_not_called()
 
+    def test_older_learning_client_keeps_the_newer_host_in_every_phase(self):
+        from unittest.mock import patch
+        root = self.home / 'service'
+        root.mkdir(mode=0o700)
+        learning = self.home / 'learning'
+        answer = {'protocols': [resident_service.PROTOCOL],
+                  'bundle': {'version': '1.1.15'}, 'python': '/synthetic/python'}
+        with patch.object(resident_service, 'hello', side_effect=lambda _root: dict(answer)), \
+             patch.object(resident_service, 'bundle_identity', return_value={'version': '1.1.14'}), \
+             patch.object(resident_service, 'exchange') as exchange, \
+             patch.object(resident_service, '_spawn') as spawn:
+            for status in ('starting', 'ready', 'draining'):
+                with self.subTest(status=status):
+                    answer['status'] = status
+                    with self.assertRaisesRegex(ResourceDeferred, '^laya_service_newer_bundle$'):
+                        resident_service.ensure_service(root=root, python=answer['python'], learning_root=learning)
+            exchange.assert_not_called()
+            spawn.assert_not_called()
+
     def test_unproved_install_reports_each_reason_once_per_episode(self):
         from unittest.mock import patch
         root = self.home / 'service'

@@ -142,12 +142,16 @@ whose single-chunk forward fits 1.5 s with that fixed cost. The prompt lane's
 recalls on the same machine measure about 0.23 s fixed and 0.051 s per pair.
 With ten candidates that is every card against the first query chunk and the
 two best ranked cards against the last one. Recall events
-record each part (`selectorCandidates`, `selectorLane`, `selectorBudgetMs`,
+record the lane, candidate count and budget in `selectorCandidates`, `selectorLane` and
+`selectorBudgetMs`. The numeric mapping `_SELECTOR_MEASURES` in
+`memvane/recall/verified_rows.py` covers measurements such as
 `selectorQueryChunks`, `selectorDroppedPairs`, `selectorPairLenP95`,
-`selectorValidationSeconds`, `selectorRevalidationSeconds` and the rest of
-`recall/verified_rows._SELECTOR_MEASURES`). A recall the selector answered
-also records `rankedOverlap`: how many of the served cards are among the three
-best ranked rows.
+`selectorValidationSeconds` and `selectorRevalidationSeconds`.
+`_selector_measurement` records `selectorHostReason` separately for a
+`version_mismatch` fallback when the host reports `laya_service_newer_bundle`
+or `laya_service_protocol_mismatch`. A version-mismatch event without that
+field has an unclassified host cause. When the selector answers,
+`rankedOverlap` counts the served cards among the three best ranked rows.
 
 The inference service keeps per-process results it would otherwise repeat for
 every request, without changing what is proven. Code files are hashed again
