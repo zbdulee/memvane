@@ -61,6 +61,9 @@
 |---|---|---|---|
 | 1.1.16 | 전역 Selector 즉시 학습 | M | 확인 |
 | 1.1.16 | 출시 smoke Q1 sync 판정 | S | 없음 |
+| 1.1.16 | 첫 판정 inconclusive 카드의 폐기 경로 | S~M | 확인 |
+| 1.1.16 | 현재 버전의 「이전 이력 미확인」 발생 경로 | M | 확인 |
+| 1.1.16 | 부하 민감 시험 정리 | S | 없음 |
 | 1.1.x | L3 검색 필요 판단기 | M | 없음 |
 | 1.1.x | 1.1.0 이월 항목 | S~M | 확인 |
 | 1.0.x | 2 resident 선행 요청 | M | 없음 |
@@ -112,6 +115,27 @@ L2 후속 ── L3
 - **범위.** 여러 표본의 중앙값 비교나 허용 오차 중 판정 방식을 정하고 `docs/release.md` Q1 서술과 함께 맞춘다.
 - **의존.** 없음. **크기.** S. **불변.** 없음.
 - **합격.** 같은 번들로 전후를 재도 실패하지 않고, sync를 인위적으로 느리게 만든 fixture에서는 실패한다.
+
+### 첫 판정 inconclusive 카드의 폐기 경로
+
+- **현재 동작.** 기계가 만든 첫 카드는 같은 세대·같은 호스트 환경에서 연속 두 번 부정 판정(`fail`·`inconclusive`)을 받으면 `discarded`로 바뀐다. 대시보드의 수동 `다시 검수`는 판정이 `inconclusive`인 generated 카드에 열리지 않는다(`memvane/ui/wiki_generated_summary.py`의 `unactionable`).
+- **범위.** 첫 판정이 `inconclusive`인 카드가 두 번째 검수를 받는 경로가 있는지 코드와 원장 기록으로 확인한다. 경로가 없으면 자동 재검수, 수동 `다시 검수` 허용, 첫 `inconclusive`의 처리 중 하나를 사용자 결정으로 고른다. 유료 검수 호출 수를 칸마다 적는다.
+- **의존.** 없음. **크기.** S~M. **불변.** 확인.
+- **합격(live).** `inconclusive` 첫 판정을 받은 카드가 정해진 경로로 게시되거나 `discarded`로 바뀌고, 같은 revision에 예상보다 많은 유료 검수가 일어나지 않는다.
+
+### 현재 버전의 「이전 이력 미확인」 발생 경로
+
+- **현재 동작.** `memvane/wiki/pipeline/review_reload.py`의 `is_legacy_history_unverified`는 1.x 이관 판정 외에, 현재 파이프라인이 게시한 첫 카드(`originKey='publish:…'`)의 검수 행과 판정 기록이 모두 없을 때도 `legacy_history_unverified`로 분류한다.
+- **범위.** 원장 상태 조합표(카드 세대 이력·영속 쓰기 사이의 중단 지점·보존 정리·출시 1.x worker 혼용)를 쓰고 각 칸을 실제 writer가 만든 행으로 재현한다. 현재 버전만으로 생기는 칸이 있으면 원인을 고친다.
+- **의존.** 없음. **크기.** M. **불변.** 확인.
+- **합격.** 조합표의 각 칸이 개수·상태 회귀 시험으로 남고, 현재 버전만으로 `legacy_history_unverified`가 생기는 칸이 0이다.
+
+### 부하 민감 시험 정리
+
+- **대상.** `tests/e2e/checkout-cache.test.mjs`(연결 view `pending`), `tests/structure/affected-tests.test.mjs` 정리 단계의 `rmSync` `ENOTEMPTY`, `test_host_inventory_119`의 1초 벽시계 단정, `tests/support/support.test.mjs`의 `runModule` deny 시험의 Python 자식 준비 대기, 시스템 Python 3.9의 `ui/tests/run.test.mjs` 묶음이 900초 예산에 가까운 문제.
+- **범위.** 벽시계 단정을 개수·상태 단정으로 바꾸고, 대기는 `waitUntilAsync`와 부하 배율을 쓴다. 900초에 가까운 묶음은 파일을 나누거나 시간을 줄인다.
+- **의존.** 없음. **크기.** S. **불변.** 없음.
+- **합격.** CI와 로컬 focused에서 위 시험의 간헐 실패가 2주 동안 0건이다.
 
 ## 1.1.x 열린 항목 (1.1.0 이월)
 
