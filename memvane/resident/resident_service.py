@@ -14,13 +14,11 @@ host has MemVane enabled any more (every host record readable and empty for
 the grace of ``host_bundle.UNINSTALLED_GRACE_SECONDS``). A client from a newer bundle asks the running service to
 drain: listeners close (clients see an absent socket and serve lexical
 results), in-flight requests finish, owner leases are released, then the
-successor takes the service lease. An older embedding client can attach to a
-newer service when their protocols match. A 1.1.16 or newer learning client
-that confirms a compatible newer resident falls back immediately through
-``laya_service_newer_bundle`` and ``version_mismatch``.
-
-The embedding worker starts through ``start_owned_embed_service`` with the
-reviewed provider/worker bytes. Embedding hooks do not wait for model startup.
+successor takes the service lease. An older embedding client attaches to a
+newer service when their protocols match; a learning client of a compatible
+newer resident falls back at once (``laya_service_newer_bundle``). The embedding
+worker starts through ``start_owned_embed_service`` with the reviewed
+provider/worker bytes. Embedding hooks do not wait for model startup.
 """
 from __future__ import annotations
 
