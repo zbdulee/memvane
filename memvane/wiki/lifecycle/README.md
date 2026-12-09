@@ -42,3 +42,7 @@ lifecycle 자식 프로세스 전체는 `LIFECYCLE_SECONDS`(300초) 안에서 li
 읽기 전용 `wiki_lifecycle.dry_run`의 `prune`은 `enabled: false`, 나이·소유권 기준의 후보 수(`candidates`), 열린 verify 행이 막은 수(`verifyHeld`), 실제 삭제 예정 0장(`wouldDelete`)을 반환한다. 후보 수는 활성 정리의 모든 가드를 적용한 수치가 아니다.
 
 활성화 전 미해결 항목은 벽시계 점프 검증, 출시 worker 혼용의 영수증 일관성, 분리 임시 파일 충돌, 재집계 뒤 외부 unlink 경쟁, preview의 호환 보류 사유 누락이다. [상태표](../../../docs/dev/progress-wiki-stale-retire.md#카드-상한-제거와-초과-정리)에서 범위를 확인할 수 있다.
+
+## 휴지통 비우기
+
+`wiki_trash.py`(미리보기·호스트 목록 갱신), `wiki_trash_apply.py`(승인 계획 적용), `wiki_trash_service.py`(대시보드 프로세스의 계획·갱신 실패 기록)가 Overview의 휴지통 비우기를 맡는다. 대상과 한도, 잠금·재확인 순서, 수용 경계는 [ui README](../../ui/README.md)의 「위키 휴지통 비우기」에 있다. 삭제는 compile·verify·v1 은퇴와 같은 `card_write_lock`→`mutation_lock` 안에서만 일어나고, 지운 카드의 원문이 다시 바뀌면 compile이 빈 경로를 새 카드(`created`)로 만든다.

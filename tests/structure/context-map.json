@@ -1912,6 +1912,21 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/wiki/lifecycle/wiki_trash.py": {
+      "context": "wiki/lifecycle",
+      "layer": "adapter",
+      "pinned": false
+    },
+    "memvane/wiki/lifecycle/wiki_trash_apply.py": {
+      "context": "wiki/lifecycle",
+      "layer": "adapter",
+      "pinned": false
+    },
+    "memvane/wiki/lifecycle/wiki_trash_service.py": {
+      "context": "wiki/lifecycle",
+      "layer": "adapter",
+      "pinned": false
+    },
     "memvane/wiki/lifecycle/wiki_source_retire.py": {
       "context": "wiki/lifecycle",
       "layer": "adapter",

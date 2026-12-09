@@ -28,6 +28,7 @@ import {useShowDormant} from '../dormantPref';
 import {Badge, Dot} from '../components/Badge';
 import {ErrorCodeGuide, errorCodeNote} from '../components/ErrorCodeGuide';
 import {SloStatus} from '../components/SloStatus';
+import {WikiTrashButton} from '../components/WikiTrashButton';
 import {OnboardingWizardModal} from '../components/OnboardingWizardModal';
 import {ProjectActionsBar} from '../components/ProjectActionsBar';
 import {navigate, routeHash} from '../router';
@@ -580,6 +581,7 @@ export function OverviewPage({overview, selected, tab, reconciling, readOnly = t
               )
               : null}
             <OnboardingButton readOnly={readOnly} onActivated={onRefresh} />
+            <WikiTrashButton allProjects={selected === null} readOnly={readOnly} onEmptied={onRefresh} />
           </div>
         </div>
         {selected?.viewState === 'ready' ? (

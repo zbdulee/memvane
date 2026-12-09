@@ -9,6 +9,7 @@ import secrets
 from memvane.ui import project_settings, read_adapters, runtime_adapters, wiki_actions, wiki_adapters
 from memvane.ui.action_runner import ActionError, preview_digest, valid_sha256
 from memvane.ui.sse import now_iso
+from memvane.wiki.lifecycle import api as lifecycle
 
 _TARGET_RE = r'([0-9a-f]{32}(?:(?::|%3[Aa])[0-9a-f]{12})?)'
 
@@ -533,6 +534,30 @@ def _wiki_bulk_apply(action):
     return handle
 
 
+def _wiki_trash(step):
+    def handle(handler, query):
+        if step != 'preview' and not _require_writable(handler):
+            return None
+        body = _read_json_body(handler, query)
+        if body is None:
+            return None
+        run = lambda args, **kwargs: _run(handler, args, **kwargs)  # noqa: E731
+        if step == 'preview':
+            out = lifecycle.trash_preview(run)
+        elif step == 'refresh':
+            hub = handler.app.hub
+            out = lifecycle.trash_refresh(handler.app.run_action,
+                                          lambda: hub.broadcast('runtime_updated', {'ts': now_iso()}))
+        elif not valid_sha256(body.get('previewSha256')):
+            return handler._error(400, 'wiki_trash_invalid')
+        else:
+            out = lifecycle.trash_apply(run, body['previewSha256'])
+        if out is not None and step == 'apply' and out[0] == 200:
+            _broadcast_runtime(handler)
+        return None if out is None else handler._json(*out)
+    return handle
+
+
 ROUTES = (
     ('POST', re.compile(rf'/api/targets/{_TARGET_RE}/actions/sync'), _norm(action_sync)),
     ('GET', re.compile(rf'/api/targets/{_TARGET_RE}/actions/settings'), _norm(get_project_settings)),
@@ -550,6 +575,9 @@ ROUTES = (
     ('POST', re.compile(rf'/api/targets/{_TARGET_RE}/actions/wiki-recompile-bulk/apply'), _norm(_wiki_bulk_apply('recompile'))),
     ('POST', re.compile(r'/api/actions/cleanup/preview'), preview_cleanup),
     ('POST', re.compile(r'/api/actions/cleanup/apply'), apply_cleanup),
+    ('POST', re.compile(r'/api/actions/wiki-trash/preview'), _wiki_trash('preview')),
+    ('POST', re.compile(r'/api/actions/wiki-trash/refresh-inventory'), _wiki_trash('refresh')),
+    ('POST', re.compile(r'/api/actions/wiki-trash/apply'), _wiki_trash('apply')),
     ('POST', re.compile(r'/api/installs/([0-9a-f]{32})/actions/learning/teacher/preview'), preview_learning_teacher),
     ('POST', re.compile(r'/api/installs/([0-9a-f]{32})/actions/learning/teacher/apply'), apply_learning_teacher),
     ('POST', re.compile(r'/api/installs/([0-9a-f]{32})/actions/learning/rollback/preview'), preview_learning_rollback),
