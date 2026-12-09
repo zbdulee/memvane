@@ -140,7 +140,8 @@ def _archive_deletion(store, root, wiki_root, name, sealed, receipts, data):
     key = name[:-3]
     retirement = receipts.get(key)
     if (not isinstance(retirement, dict) or retirement.get('state') != 'confirmed'
-            or retirement.get('reason') != 'source_deleted' or retirement.get('cardSha') != sealed['sha256']):
+            or retirement.get('reason') not in ('source_deleted', 'superseded_by_revision')
+            or retirement.get('cardSha') != sealed['sha256']):
         return None
     text = data.decode('utf-8')
     target = root / retirement['path']
@@ -441,21 +442,31 @@ def settle_permanent_deletions(root, wiki_root, *, now=None):
         fd, _ = _open_dir_nofollow(root, trash.ARCHIVE_PARTS)
         if fd is None:
             return 0
+        restore_targets = set()
         try:
             with os.scandir(fd) as entries:
-                if next(entries, None) is not None:
-                    return 0
+                for index, entry in enumerate(entries):
+                    if index >= 1024 or not trash.archive_name_ok(entry.name):
+                        return 0
+                    digest, _, _ = entry.name.rpartition('.')
+                    retirement = receipts.get(digest)
+                    if (digest in aborted or not isinstance(retirement, dict)
+                            or retirement.get('state') != 'confirmed' or not entry.is_file(follow_symlinks=False)):
+                        return 0
+                    restore_targets.add(retirement['path'])
         finally:
             os.close(fd)
         deadline = time.monotonic() + 3
 
         def prove(key, item):
-            if key in aborted or receipts.get(key) != item.get('retirement') or time.monotonic() >= deadline:
+            if (key in aborted or receipts.get(key) != item.get('retirement')
+                    or item.get('targetPath') in restore_targets or time.monotonic() >= deadline):
                 return False
             try:
                 candidate = store.permanent_deletion_candidate(root, wiki_root, receipts[key], item['revisions'])
+                revisions = item['revisions'] if item['retirement']['reason'] == 'source_deleted' else ()
                 return (candidate == {k: v for k, v in item.items() if k != 'gitIdentity'}
-                        and _absence_sweep(root, item['targetPath'], item['revisions'], item['gitIdentity'], deadline))
+                        and _absence_sweep(root, item['targetPath'], revisions, item['gitIdentity'], deadline))
             except (KeyError, OSError, ValueError, GitUnavailable):
                 return False
 

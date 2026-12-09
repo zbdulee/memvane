@@ -208,14 +208,16 @@ class DecisionLedgerMixin:
         return {engine: row['payload'] for engine, row in self.suppression_rows(PROVIDER_LIMIT_KIND).items()}
 
     def has_waiting_work(self) -> bool:
+        if self.pending_discard_intent_count() or self.open_publish_txns():
+            return True
         return self._conn.execute(
             'SELECT 1 FROM suppressions WHERE kind=? UNION ALL SELECT 1 FROM verify_jobs '
-            "WHERE state IN ('queued', 'claimed') AND "
+            "WHERE (state='deferred' AND reason='requeue_exhausted') OR state IN ('queued', 'claimed') AND "
             "(reason='publish_exchange_unsupported' OR json_type(payload_json, '$._settlementRetry')='object') LIMIT 1",
             (PROVIDER_LIMIT_KIND,),
         ).fetchone() is not None
 
-    def work_availability(self, *, source_engines, verify_engines, refreshes=(), now=None):
+    def work_availability(self, *, source_engines, verify_engines, refreshes=(), now=None, blocked_targets=(), engine_context=None):
         """Report runnable and quota-only jobs and refreshes in one ledger snapshot."""
         now = time.time() if now is None else now
         work = {'runnable': {'source': 0, 'verify': 0, 'refresh': 0},
@@ -225,10 +227,17 @@ class DecisionLedgerMixin:
             self._conn.execute('BEGIN')
             queued = {kind: self.queued_jobs(kind, states=('queued', 'claimed')) for kind in ('source', 'verify')}
             limits = self.provider_limits()
+            if engine_context is not None:
+                queued['verify'].extend({'payload': job} for job in self.environment_review_payloads(engine_context))
         for kind, jobs, resolve in (('source', [row['payload'] for row in queued['source']], source_engines),
                                     ('verify', [row['payload'] for row in queued['verify']], verify_engines),
                                     ('refresh', refreshes, source_engines)):
             for job in jobs:
+                if job.get('targetPath') in blocked_targets:
+                    continue
+                source = job.get('source') or {'path': job.get('sourcePath')}
+                if kind != 'verify' and blocked_targets and self.discard_blocks_source(source):
+                    continue
                 verdict = job.get('_verdict')
                 if kind == 'verify' and isinstance(verdict, dict) and verdict.get('exchangeHeld') is True:
                     work['publishHeld'] += 1
@@ -245,16 +254,19 @@ class DecisionLedgerMixin:
                     work['nextDue'] = due
         return work
 
-    def restore_supersession(self, revision: dict) -> bool:
+    def supersession_proof(self, revision):
         path, digest = revision.get('path'), revision.get('sha256')
         if not path or not digest:
-            return False
-        key = supersession_proof_key(path, digest, revision)
+            return None
+        row = self.get_suppression(SUPERSESSION_PROOF_KIND, supersession_proof_key(path, digest, revision))
+        return row if row and row['bodyHash'] == digest else None
+
+    def restore_supersession(self, revision: dict, *, expected: dict) -> bool:
         with self._write_tx() as cur:
-            row = self.get_suppression(SUPERSESSION_PROOF_KIND, key)
-            if row is None or row['bodyHash'] != digest:
+            path, digest = revision['path'], revision['sha256']
+            if self.get_suppression('supersession', path) is not None or self.supersession_proof(revision) != expected:
                 return False
-            _write_progress(cur, 'supersession', path, digest, row['payload'], time.time_ns())
+            _write_progress(cur, 'supersession', path, digest, expected['payload'], time.time_ns())
             return True
 
     def note_provider_limit(self, engine, evidence, *, permanent=False, now=None):
@@ -267,7 +279,10 @@ class DecisionLedgerMixin:
             relative = evidence.get('retryAfter')
             signaled = reset if reset is not None else now + relative if relative is not None else None
             retry_signal = [reset, relative]
-            new_time = signaled is not None and signaled > now and retry_signal != previous.get('retrySignal')
+            label = evidence.get('bannerReset')
+            same_label = label is not None and label == previous.get('bannerReset')
+            new_time = (signaled is not None and signaled > now and retry_signal != previous.get('retrySignal')
+                        and not same_label)
             same = (evidence['code'] == previous.get('code') and not new_time)
             probes = previous.get('probes', 0) + 1 if same else 0
             previous_due = previous.get('due')
@@ -283,6 +298,8 @@ class DecisionLedgerMixin:
                 due = None
             payload = {'code': evidence['code'], 'due': due, 'probes': probes,
                        'retrySignal': retry_signal, 'permanent': permanent}
+            if label is not None:
+                payload['bannerReset'] = label
             members = {engine}
             if evidence.get('scopeHash'):
                 payload['scopeHash'] = evidence['scopeHash']
@@ -330,7 +347,7 @@ class DecisionLedgerMixin:
                 progress = {**prev, 'entered': not terminal, 'attempts': attempts + int(not terminal),
                             'interrupted': prev.get('entered') is True, 'terminal': terminal}
             else:
-                terminal = prev.get('failure') == outcome and outcome not in ('resource_deferred', 'provider_limit')
+                terminal = prev.get('failure') == outcome and outcome not in ('resource_deferred', 'provider_limit', 'extractor_unavailable')
                 progress = {'entered': False, 'failure': outcome, 'attempts': attempts, 'terminal': terminal}
             _write_progress(cur, PAID_ATTEMPT_KIND, key, proof, progress, time.time_ns())
             return not terminal

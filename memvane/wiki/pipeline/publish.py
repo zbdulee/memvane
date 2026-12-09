@@ -330,9 +330,10 @@ def recover_card_intents(store, project_root, wiki_root, *, lock_context=None, o
             discards = {'recoveryFailed': type(exc).__name__}
         prepared = {key for key, row in store.suppression_rows(DISCARD_INTENT_KIND).items()
                     if row['payload'].get('state') == 'prepared'}
-        publishing = bool(store.open_publish_txns())
-    return {'ready': not (publishing or prepared), 'publishes': publishes, 'discards': discards,
-            'preparedTargets': prepared, 'publishing': publishing}
+        publishing = store.open_publish_txns()
+        blocked = store.blocked_card_targets(root, wiki)
+    return {'ready': True, 'publishes': publishes, 'discards': discards,
+            'preparedTargets': prepared, 'blockedTargets': blocked, 'publishing': bool(publishing)}
 
 
 def card_recovery_state(store, project_root, wiki_root, target_path: str) -> dict:

@@ -296,7 +296,7 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
         meta, _ = wiki_card.parse_frontmatter(self.card.read_text(encoding='utf-8'))
         self.assertEqual(meta.get('status'), 'generated')
 
-    def test_c5a_project_wide_pre_extract_deferral_holds_unrelated_source_until_recovery(self):
+    def test_review_p1_2_unrelated_source_compiles_while_discard_stays_prepared(self):
         # Card A comes from source A (docs/alpha.md) and retains an unsettled prepared discard_intent.
         self._compile_candidate('# Alpha\n\nInitial source A.\n', summary='Initial claim A.')
         cfg = self._config()
@@ -314,9 +314,9 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             self.assertTrue(store.has_prepared_discard_intent(CARD_REL))
 
-        # Source B is a different file NOT cited in Card A; extractor resolves to Card A via canonicalKey.
+        # Source B and its resulting card are independent of the prepared intent.
         source_b_rel = 'docs/beta.md'
-        self.project.write_note(source_b_rel, '# Beta\n\nCross-source update for alpha.\n')
+        self.project.write_note(source_b_rel, '# Beta\n\nIndependent claim for beta.\n')
         bound = workspace.selected(self.root)
         self.assertIsNotNone(bound)
         source_q = self.root / '.memvane/compile/source-queue.jsonl'
@@ -332,52 +332,41 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
 
         extract_payload = {
             'candidates': [{
-                'title': 'Alpha',
-                'canonicalKey': 'alpha',
+                'title': 'Beta',
+                'canonicalKey': 'beta',
                 'suggestedType': 'concept',
-                'summary': 'Cross-source update for alpha.',
+                'summary': 'Independent claim for beta.',
                 'confidence': 'high',
                 'sources': [{'kind': 'file', 'collection': self.project.raw_name, 'path': source_b_rel}],
             }],
         }
         pass_verdict = {
             'verdict': 'pass',
-            'claims': [{'claim': 'Cross-source update for alpha.', 'supported': True,
-                        'quote': 'Cross-source update for alpha.', 'sourcePath': source_b_rel}],
+            'claims': [{'claim': 'Independent claim for beta.', 'supported': True,
+                        'quote': 'Independent claim for beta.', 'sourcePath': source_b_rel}],
             'reasons': [],
         }
         fake = FakeEngines({'extract': extract_payload, 'verify': pass_verdict}).install(self)
         args = argparse.Namespace(cwd=str(self.root), json=False, flush_all=True)
 
-        # Pass 1: recovery transiently fails -> project-wide pre-extract deferral holds Source B
-        # with ZERO extractions, preserving job and pending refresh without mutating job keys.
         with mock.patch.object(store_cls, 'recover_discard_intents',
                                side_effect=OSError(errno.EIO, 'transient recovery io')), \
                 mock.patch.object(workspace, 'request_sync', return_value=True):
-            rc1 = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
-        self.assertEqual(rc1, 0)
-        self.assertEqual([c['task'] for c in fake.calls], [])
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            queued = store.queued_jobs('source')
-            self.assertEqual(len(queued), 1)
-            self.assertNotIn('partialCompile', queued[0]['payload'])
-            self.assertNotIn('_deferredDiscardTargets', queued[0]['payload'])
-            self.assertEqual(store.suppression_rows(CAPACITY_ANSWER_KIND), {})
-            self.assertTrue(store.has_prepared_discard_intent(CARD_REL))
-        self.assertEqual(len(wiki_card.unresolved_pending_refreshes(self.root)), 1)
-
-        # Pass 2: recovery settles Card A's prepared intent -> Source B extracts ONCE, revives & verifies Card A.
-        with mock.patch.object(workspace, 'request_sync', return_value=True):
-            rc2 = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
-        self.assertEqual(rc2, 0)
+            self.assertEqual(wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound), 0)
         self.assertEqual([c['task'] for c in fake.calls], ['extract', 'verify'])
-        meta, ok = wiki_card.parse_frontmatter(self.card.read_text(encoding='utf-8'))
-        self.assertTrue(ok)
-        self.assertEqual(meta.get('status'), 'verified')
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.queued_jobs('source'), [])
+            self.assertTrue(store.has_prepared_discard_intent(CARD_REL))
         self.assertEqual(wiki_card.unresolved_pending_refreshes(self.root), [])
+        self.assertIn('status: verified', (self.card.parent / 'beta.md').read_text())
+
+        with mock.patch.object(workspace, 'request_sync', return_value=True):
+            self.assertEqual(wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound), 0)
+        self.assertEqual([c['task'] for c in fake.calls], ['extract', 'verify'])
+        self.assertIn('status: discarded', self.card.read_text())
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             self.assertEqual(store.pending_discard_intent_count(), 0)
-            self.assertEqual(store.queued_jobs('source'), [])
+
 
     def test_c5a_concurrent_post_extract_discard_pending_defers_without_repeat_billing(self):
         # J1 fails so J2 is ready to crash into a prepared discard_intent concurrently during Source B extraction.
@@ -1163,8 +1152,8 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
         args = argparse.Namespace(cwd=str(self.root), json=False, flush_all=True)
 
         # Pass 1: oversized X -> split [C, A] -> J2 leaves real prepared on A -> dry-run 1 (X) is written,
-        # dry-run 2 (A) emits {action: deferred, findings: [discard_intent_pending]} (rc=0) -> worker sets
-        # state.discard_wait, aborts original fallback X, and preserves Source B with partialCompile=True.
+        # Dry-run 2 (A) names its blocked target. The worker aborts original fallback X and
+        # preserves source B with partialCompile=True.
         with mock.patch.object(learning, 'measure_card', side_effect=measure_for_split), \
                 mock.patch.object(wiki_compile_worker, 'compile_candidate', side_effect=inprocess_writer), \
                 mock.patch.object(store_cls, 'recover_discard_intents',
@@ -1177,7 +1166,8 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
         self.assertEqual(dry_run_checks, [
             ('combined-beta', 0, {'action': 'written', 'findings': []}),
             ('gamma', 0, {'action': 'written', 'findings': []}),
-            ('alpha', 0, {'action': 'deferred', 'findings': ['discard_intent_pending']}),
+            ('alpha', 0, {'action': 'deferred', 'findings': ['discard_intent_pending'],
+                          'targetPath': CARD_REL}),
         ])
         self.assertFalse(card_orig.exists(), 'Original fallback X must not publish when split dry-run hits discard_wait')
         self.assertFalse(card_c.exists(), 'Split C must not publish when dry-run hits discard_wait')

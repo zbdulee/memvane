@@ -170,6 +170,80 @@ class SupersededRevision(FixtureCase):
                   "fits": not oversized, "reason": "over_budget" if oversized else None}
         return (result, {}) if failure_fields else result
 
+    def test_review_p1_1_returned_source_checks_its_live_cards(self):
+        self.direct(['Original'])
+        self.run_verify()
+        self.source.write_text(REV2)
+        self.process([card('Alpha')])
+        self.run_verify()
+        revision_a = self.project.revision(self.source)
+        self.assertTrue(supersession.recorded(self.root, revision_a, self.bound))
+        self.source.write_text(REV3)
+        self.process([card('Beta')])
+        self.run_verify()
+        revision_b = self.project.revision(self.source)
+        self.assertFalse((self.wiki / 'concepts/alpha.md').exists())
+        self.source.write_text(REV2)
+        self.assertFalse(supersession.recorded(self.root, revision_a, self.bound))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.get_suppression('supersession', revision_a['path'])['bodyHash'],
+                             revision_b['sha256'])
+        extracted = len([entry for entry in self.fake.calls if entry['task'] == 'extract'])
+        self.process([card('Alpha')])
+        self.run_verify()
+        self.assertEqual(len([entry for entry in self.fake.calls if entry['task'] == 'extract']), extracted + 1)
+        self.assertEqual(self.status('alpha'), 'verified')
+
+    def test_review_p1_1_source_restore_after_confirmed_retirement_is_not_skipped(self):
+        from memvane.wiki.lifecycle import api as lifecycle
+
+        self.direct(['Original'])
+        self.run_verify()
+        self.source.write_text(REV2)
+        self.process([card('Alpha')])
+        self.run_verify()
+        revision = self.project.revision(self.source)
+        self.source.unlink()
+        result = lifecycle.retire_deleted_source(self.root, self.config, self.bound, revision['collection'],
+                                                 revision['path'], revision['sha256'])
+        self.assertEqual(result['state'], 'retired', result)
+        self.source.write_text(REV2)
+        self.assertFalse(supersession.recorded(self.root, revision, self.bound))
+        extracted = len([entry for entry in self.fake.calls if entry['task'] == 'extract'])
+        self.process([card('New Alpha')])
+        self.run_verify()
+        self.assertEqual(len([entry for entry in self.fake.calls if entry['task'] == 'extract']), extracted + 1)
+        self.assertEqual(self.status('new-alpha'), 'verified')
+
+    def test_review_p2_1_superseded_source_proof_requires_current_file_evidence(self):
+        from memvane.wiki.pipeline.types import SUPERSESSION_PROOF_KIND
+
+        self.direct(['Alpha'])
+        self.run_verify()
+        for text in (REV2, REV3):
+            self.source.write_text(text)
+            self.process([card('Alpha', targetPath='.memvane/wiki/concepts/alpha.md')])
+            self.run_verify()
+        when = lambda: time.time() + 91 * 86400
+        stat_source = Path.stat
+
+        def unreadable(path, *args, **kwargs):
+            if path == self.source:
+                raise PermissionError('fixture source lookup did not complete')
+            return stat_source(path, *args, **kwargs)
+
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            initial = store.suppression_rows(SUPERSESSION_PROOF_KIND)
+            self.assertEqual(len(initial), 2)
+        with mock.patch.object(Path, 'stat', unreadable):
+            pipeline.maintain(self.root, wiki_root=self.wiki, source_roots=[self.root], now=when)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.suppression_rows(SUPERSESSION_PROOF_KIND), initial)
+        pipeline.maintain(self.root, wiki_root=self.wiki, source_roots=[self.root], now=when)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            remaining, = store.suppression_rows(SUPERSESSION_PROOF_KIND).values()
+            self.assertEqual(remaining['bodyHash'], self.project.revision(self.source)['sha256'])
+
     def test_h13_permanent_trash_receipt_and_retention_require_complete_absence(self):
         from memvane.route import api as route
         from memvane.wiki.lifecycle import api as lifecycle
@@ -214,14 +288,17 @@ class SupersededRevision(FixtureCase):
             counts = lifecycle.empty_wiki_trash(targets, preview['previewSha256'], preview['plan'])
         self.assertEqual((counts['deletedArchives'], counts['durabilityErrors']), (4, 0))
         with pipeline.open_pipeline(self.root, readonly=True) as store:
-            receipt, = store.suppression_rows(PERMANENT_DELETION_KIND).values()
-            self.assertEqual(receipt['payload']['targetPath'], target)
+            receipts = store.suppression_rows(PERMANENT_DELETION_KIND).values()
+            self.assertEqual({entry['payload']['targetPath'] for entry in receipts},
+                             {target, '.memvane/wiki/concepts/alpha.md'})
             self.assertTrue(store.protected_review_records([target]))
         self.assertEqual(lifecycle.settle_permanent_deletions(self.root, self.wiki), 0)
 
         calls = len(self.fake.calls)
         self.project.git('tag', 'still-restorable', source_tip)
-        self.assertEqual(lifecycle.settle_permanent_deletions(self.root, self.wiki, now=mature), 0)
+        self.assertEqual(lifecycle.settle_permanent_deletions(self.root, self.wiki, now=mature), 2)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertIsNotNone(store.get_suppression('verify_verdict', target))
         self.project.git('tag', '-d', 'still-restorable')
         self.source.parent.mkdir(exist_ok=True)
         real_lstat = os.lstat
@@ -239,8 +316,8 @@ class SupersededRevision(FixtureCase):
             self.assertIsNone(store.get_suppression('verify_verdict', target))
             self.assertIsNone(store.get_suppression('supersession', revision['path']))
             self.assertFalse(store.suppression_rows(SUPERSESSION_PROOF_KIND))
-            settled, = store.suppression_rows(PERMANENT_DELETION_KIND).values()
-            self.assertTrue(settled['payload']['settled'])
+            self.assertTrue(all(entry['payload']['settled']
+                                for entry in store.suppression_rows(PERMANENT_DELETION_KIND).values()))
         self.assertEqual(len(self.fake.calls), calls)
 
     def test_h13_external_archive_unlink_supplies_no_permanent_deletion_receipt(self):

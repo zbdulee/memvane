@@ -220,7 +220,7 @@ def work_availability(project: Path, config: dict, refreshes=(), *, now=None):
     """Selected worker and sync share the same provider plan for ledger backlog."""
     from memvane.wiki.compile.wiki_compile_worker import compile_provider_engines
     from memvane.wiki.pipeline import api as pipeline
-    from memvane.wiki.verify.api import verify_provider_engines
+    from memvane.wiki.verify.api import verification_environment, verify_provider_engines
 
     from memvane.wiki.engines import api as engines
 
@@ -228,9 +228,12 @@ def work_availability(project: Path, config: dict, refreshes=(), *, now=None):
     try:
         engines.refresh_provider_auth(project)
         with pipeline.open_pipeline(project, readonly=True) as store:
+            from memvane.wiki.card.api import wiki_root_of
+            blocked = store.blocked_card_targets(project, wiki_root_of(project, config))
             return store.work_availability(source_engines=lambda job: compile_provider_engines(compile_cfg, job),
                                            verify_engines=lambda job: verify_provider_engines(compile_cfg, job),
-                                           refreshes=refreshes, now=now)
+                                           refreshes=refreshes, now=now, blocked_targets=blocked,
+                                           engine_context=lambda job: verification_environment(compile_cfg, job.get('engine')))
     except FileNotFoundError:
         return {'runnable': {'source': 0, 'verify': 0, 'refresh': len(refreshes)},
                 'quotaOnly': {'source': 0, 'verify': 0, 'refresh': 0}, 'quotaVerifyTargets': [],
@@ -372,16 +375,12 @@ def _pending_discard_intents(project: Path) -> int | None:
     """Count pending Stage C ``discard_intent`` rows without locking; None when ledger is unreadable."""
     from memvane.wiki.pipeline import api as pipeline
     try:
-        summary = pipeline.pipeline_summary(project)
+        with pipeline.open_pipeline(project, readonly=True) as store:
+            return store.pending_discard_intent_count(schedulable=True) + len(store.open_publish_txns())
+    except FileNotFoundError:
+        return 0
     except (OSError, ValueError, sqlite3.Error):
         return None
-    if not isinstance(summary, dict) or summary.get('ledger') == 'unreadable':
-        return None
-    tables = summary.get('tables')
-    sup = (tables or {}).get('suppressions') if isinstance(tables, dict) else None
-    by_kind = (sup or {}).get('byKind') if isinstance(sup, dict) else None
-    pub = (tables or {}).get('publishTxns', {}) if isinstance(tables, dict) else {}
-    return int((by_kind or {}).get('discard_intent', 0)) + int(pub.get('byState', {}).get('publishing', 0))
 
 
 def _backlog(project: Path, source: Path, bound):

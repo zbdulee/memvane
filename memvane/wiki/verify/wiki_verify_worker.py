@@ -41,6 +41,7 @@ import errno
 import hashlib
 import json
 import os
+import shutil
 import time
 import sqlite3
 import stat
@@ -111,6 +112,28 @@ def verify_provider_engines(compile_cfg, job):
     planned, _, _ = plan_verify_attempts(compile_cfg, vcfg, job.get('engine', ''),
                                          cli=engines.extractor_settings()['phaseClis']['verify'])
     return tuple(item['engine'] for item in planned)
+
+
+def verification_environment(compile_cfg, engine):
+    """Hash the effective verifier plan and executable identities without reading binary contents."""
+    cli = engines.extractor_settings()['phaseClis']['verify']
+    planned, _, _ = plan_verify_attempts(compile_cfg, verify_cfg_of(compile_cfg), engine or '', cli=cli)
+    wanted = engine if cli == 'host' else cli
+    names = {attempt['argv'][0] for attempt in planned}
+    if not names and wanted in ('claude', 'codex', 'hermes'):
+        names.add(wanted)
+    observed = []
+    for name in sorted(names):
+        path = shutil.which(name)
+        identity = None
+        if path:
+            try:
+                info = os.stat(path)
+                identity = (info.st_ino, info.st_mtime_ns, info.st_mode)
+            except OSError:
+                pass
+        observed.append((name, path, identity))
+    return _sha(json.dumps([cli, engine, planned, observed], sort_keys=True).encode())
 
 
 def verify_cfg_of(compile_cfg: dict) -> dict:
@@ -1191,18 +1214,17 @@ def run(
         return {**result, "remaining": 1, "reason": "publish_recovery_unavailable"}
     if recovery['discards'].get('rolledForward'):
         reindex_wiki(root, config)
-    if recovery.get('publishing'):
-        return {**result, 'remaining': 1, 'reason': 'card_recovery_pending'}
     engines.refresh_provider_auth(root)
     token = uuid.uuid4().hex
     returned = 0
     host_cache: dict = {}
     with pipeline.open_pipeline(root) as store:
+        store.resume_environment_reviews(lambda job: verification_environment(compile_cfg, job.get('engine')))
         recovered = store.recover_dead_claims('verify')
         if recovered['exhausted']:
             _drop_exhausted_claims(root, store, recovered['exhausted'], log_path)
         limits = store.provider_limits()
-        blocked = recovery['preparedTargets']
+        blocked = recovery['blockedTargets']
         observed = time.time()
         batch = store.claim_verify_batch(os.getpid(), token, budget=budget, produced=produced,
                                          eligible=lambda job: job.get('targetPath') not in blocked
@@ -1217,11 +1239,16 @@ def run(
                                                        host_cache=host_cache)
                 retry = _settlement_retry(row['payload'], state, reason, time.time())
                 exhausted = retry is not None and retry['due'] is None
-                if exhausted or (state == 'queued' and reason in UNAVAILABLE_ENGINE_REASONS
-                                 and reason == row.get('reason')):
+                engine_missing = (state == 'queued' and reason in UNAVAILABLE_ENGINE_REASONS
+                                  and reason == row.get('reason'))
+                if engine_missing:
+                    retry = {'reason': reason, 'engineEnvironment': verification_environment(
+                        compile_cfg, row['payload'].get('engine'))}
+                if exhausted or engine_missing:
                     log_verdict(log_path, {**base_record(row['payload']), 'result': 'skipped',
                                            'reason': 'requeue_exhausted', 'lastFailure': reason})
-                    state, reason, processed = 'dropped', 'requeue_exhausted', True
+                    replacement = engine_missing and row['payload'].get('kind') == 'replace'
+                    state, reason, processed = 'deferred' if replacement else 'dropped', 'requeue_exhausted', True
                 if processed:
                     result["processed"] += 1
                 if state == "queued":

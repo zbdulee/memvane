@@ -191,9 +191,12 @@ def maintain(project_root, *, wiki_root, source_roots, now=None):
     from memvane.wiki.pipeline.retention import maintain as implementation
     from memvane.wiki.pipeline.store import open_pipeline
     with open_pipeline(project_root) as store:
+        blocked = ()
         if store.open_publish_txns() or store.pending_discard_intent_count():
-            if wiki_root is None or not store.recover_card_intents(project_root, wiki_root)['ready']:
+            if wiki_root is None:
                 return {'stopped': 'card_recovery_pending'}
-        if now is None:
-            return implementation(store, wiki_root=wiki_root, source_roots=source_roots)
-        return implementation(store, wiki_root=wiki_root, source_roots=source_roots, now=now)
+            blocked = store.recover_card_intents(project_root, wiki_root)['blockedTargets']
+        options = {'blocked_targets': blocked, 'project_root': project_root}
+        if now is not None:
+            options['now'] = now
+        return implementation(store, wiki_root=wiki_root, source_roots=source_roots, **options)

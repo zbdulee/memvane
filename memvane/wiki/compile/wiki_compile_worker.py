@@ -875,25 +875,19 @@ def _extract_for_job(root, config, compile_cfg, job, target, source_revision, se
         run_extractor=run_extractor, set_cooldown=set_cooldown, record=record)
 
 
-def _has_any_prepared_discard_intent(root: Path) -> bool:
-    """True when any unsettled prepared ``discard_intent`` remains in this project."""
+def _discard_blocks_source(root: Path, revision, target=None) -> bool:
+    """An unresolved discard blocks its own producing source and target."""
     from memvane.wiki.pipeline import api as pipeline
-    from memvane.wiki.pipeline.types import DISCARD_INTENT_KIND
-    if not pipeline.pipeline_db_path(root).exists():
-        return False
+
     try:
         with pipeline.open_pipeline(root, readonly=True) as store:
-            rows = store.suppression_rows(DISCARD_INTENT_KIND)
+            return store.discard_blocks_source(revision, target)
     except (OSError, ValueError, sqlite3.Error):
         return False
-    return any(
-        isinstance(row.get('payload'), dict) and row['payload'].get('state') == 'prepared'
-        for row in rows.values()
-    )
 
 
 def _pre_extract_deferral(root: Path, selected_route, source_revision: dict, job: dict, cpath) -> bool:
-    if _has_any_prepared_discard_intent(root):
+    if _discard_blocks_source(root, source_revision, job.get('targetPath')):
         cpath.append(bounded_failure('deferred', job, 'discard_intent_pending'))
         return True
     if selected_route is not None and _capacity_deferred(selected_route, source_revision, job, cpath):
@@ -1068,6 +1062,7 @@ class _RoundState:
     accepted_candidate: bool = False
     capacity_wait: bool = False
     discard_wait: bool = False
+    discard_target: str | None = None
     verify_targets: list[str] = field(default_factory=list)
 
 
@@ -1110,6 +1105,7 @@ def _record_discard_deferral(state, result) -> bool:
     if not pending:
         return False
     state.discard_wait = True
+    state.discard_target = result.get('targetPath')
     state.refresh_complete = False
     return True
 
@@ -1213,18 +1209,17 @@ def _record_permanent_rejections(state, job, cpath):
             cpath.append(bounded_failure('skipped', job, reason))
 
 
-def _defer_discard_wait(state, job, cpath):
-    # Accepted boundary: if a concurrent prepared discard_intent appears after pre-extract
-    # deferral, do not freeze the answer or add new job payload keys (preserving v1.1.12/v1.1.13
-    # frozen-backfill bindings). Subsequent passes while prepared intents persist defer before
-    # extraction (0 paid calls); once recovery settles, the resumed job pays 1 base extraction
-    # plus 1 split extraction when an over-budget candidate requires splitting, plus 1 extra
-    # verify per sibling card that already has a live publish or durable replacement
-    # registration (pending review, live swapped by verify), matching released partialCompile
-    # retries. Always set existing ``partialCompile`` (excluded from release bindings) on
-    # post-extract ``discard_wait`` across normal, dry-run, split-writer, and original-candidate
-    # fallback paths regardless of write outcomes, while recording ``compile_failed`` when
-    # ``state.failed_compile`` is true.
+def _defer_discard_wait(root, revision, state, job, cpath):
+    # Keep the dependency on the particular intent that rejected this writer.
+    # Released job payloads still only need partialCompile on this path.
+    if isinstance(state.discard_target, str):
+        from memvane.wiki.pipeline import api as pipeline
+
+        try:
+            with pipeline.open_pipeline(root) as store:
+                store.bind_discard_source(state.discard_target, revision)
+        except (OSError, ValueError, sqlite3.Error):
+            cpath.append(bounded_failure('deferred', job, 'discard_dependency_unavailable'))
     if state.failed_compile:
         cpath.append(bounded_failure("compile_failed", job, "writer_rejected"))
     job["partialCompile"] = True
@@ -1278,7 +1273,7 @@ def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answ
         cpath.append(bounded_failure('deferred', job, capacity.NEAR))
         return False, True, state.verify_targets
     if state.discard_wait:
-        return _defer_discard_wait(state, job, cpath)
+        return _defer_discard_wait(root, source_revision, state, job, cpath)
     if state.failed_compile:
         cpath.append(bounded_failure("compile_failed", job, "writer_rejected"))
         # Kept for retry with a marker: a card from this run may get verified

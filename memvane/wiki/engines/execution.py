@@ -8,9 +8,11 @@ import os
 import stat
 import re
 import time
-from datetime import datetime
+import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 import subprocess
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.settings.types import REASONING_EFFORTS
@@ -137,6 +139,61 @@ def provider_limits(root):
         return {}
 
 
+_CLAUDE_RESET = re.compile(r"\bresets\s+(?:(?P<month>[A-Za-z]{3,9})\s+(?P<day>\d{1,2}),?\s+)?"
+                           r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<ampm>am|pm)?"
+                           r"\s+\((?P<zone>[A-Za-z][A-Za-z0-9_+./-]{0,64})\)", re.I)
+_KEYCHAIN_MODIFIED = re.compile(rb'^\s*"mdat"[^=\n]*=([^\n]{1,128})$', re.M)
+
+
+def _claude_banner_reset(line):
+    found = _CLAUDE_RESET.search(line)
+    if found is None:
+        return {}
+    fields = found.groupdict()
+    try:
+        zone = ZoneInfo(fields['zone'])
+        now = datetime.fromtimestamp(time.time(), zone)
+        hour, minute = int(fields['hour']), int(fields['minute'] or 0)
+        if fields['ampm']:
+            if not 1 <= hour <= 12:
+                return {}
+            hour = hour % 12 + (12 if fields['ampm'].lower() == 'pm' else 0)
+        if fields['month']:
+            month = datetime.strptime(fields['month'][:3].title(), '%b').month
+            due = datetime(now.year, month, int(fields['day']), hour, minute, tzinfo=zone, fold=1)
+            if due.timestamp() <= now.timestamp() and now.month == 12 and month == 1:
+                due = due.replace(year=now.year + 1)
+        else:
+            due = now.replace(hour=hour, minute=minute, second=0, microsecond=0, fold=1)
+            if due.timestamp() <= now.timestamp():
+                due += timedelta(days=1)
+    except (ValueError, OverflowError, OSError, ZoneInfoNotFoundError):
+        return {}
+    if due.timestamp() <= now.timestamp() or due.timestamp() - now.timestamp() > 35 * 86400:
+        return {}
+    return {'resetAt': due.timestamp(), 'bannerReset': found[0].lower()}
+
+
+def _keychain_auth_revision():
+    """Read the login item's revision metadata. The command does not request its value."""
+    if sys.platform != 'darwin' or os.environ.get('CLAUDE_CONFIG_DIR'):
+        return None
+    path = Path.home() / 'Library/Keychains/login.keychain-db'
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            return None
+        result = subprocess.run(['/usr/bin/security', 'find-generic-password',
+                                 '-s', 'Claude Code-credentials', str(path)],
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=2, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    modified = _KEYCHAIN_MODIFIED.search(result.stdout) if result.returncode == 0 else None
+    if modified is None:
+        return None
+    return hashlib.sha256(str(path).encode() + b'\0' + modified[1]).hexdigest()
+
+
 def _auth_revision(engine):
     """Observe a native login store's revision without opening credential contents."""
     stores = {'codex': ('CODEX_HOME', '.codex', 'auth.json'),
@@ -150,7 +207,7 @@ def _auth_revision(engine):
     try:
         info = path.lstat()
     except FileNotFoundError:
-        return 'missing'
+        return (_keychain_auth_revision() or 'missing') if engine == 'claude' else 'missing'
     except OSError:
         return None
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size == 0:
@@ -207,6 +264,9 @@ def _limit_fields(error):
     delay = _number(error.get('retry_after', error.get('retryAfter')))
     if reset is not None:
         result['resetAt'] = reset
+        label = error.get('bannerReset')
+        if isinstance(label, str) and len(label) <= 128 and _CLAUDE_RESET.fullmatch(label):
+            result['bannerReset'] = label
     if delay is not None:
         result['retryAfter'] = delay
     scope_hash = error.get('scopeHash')
@@ -243,7 +303,8 @@ def extract_limit(engine, stdout, stderr):
                     return fields
             banner = _USAGE_LINES.get(engine) if isinstance(engine, str) else None
             if banner is not None and banner.match(line):
-                return {'code': 'usage_limit_reached'}
+                reset = _claude_banner_reset(line) if engine == 'claude' else {}
+                return {'code': 'usage_limit_reached', **reset}
     return None
 
 
@@ -273,7 +334,7 @@ def call_paid(root, engine, key, proof, invoke):
                 store.note_provider_limit(engine, limit, permanent=limit['code'] in PERMANENT_CODES)
         if reason is None:
             store.clear_provider_limit(engine, started_ns=started)
-        elif not store.track_paid_attempt(key, proof, outcome=reason):
+        elif not store.track_paid_attempt(key, proof, outcome='extractor_unavailable' if code == 127 else reason):
             return None, 'paid_attempt_stalled', None
     return result, reason, code
 

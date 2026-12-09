@@ -1092,7 +1092,9 @@ def _is_discarded_card_text(old: str) -> bool:
 def _reject_prepared_discard(record: dict, candidate_log, check: bool) -> int:
     """Defer compile while a prepared discard_intent is still unsettled (P1-2: keep job & refresh open)."""
     if check:
-        return _checked("deferred", ["discard_intent_pending"])
+        print(json.dumps({"action": "deferred", "findings": ["discard_intent_pending"],
+                          "targetPath": record["targetPath"]}, ensure_ascii=False))
+        return 0
     record["action"] = "deferred"
     record["reason"] = "discard_intent_pending"
     candidate_log.append(record)

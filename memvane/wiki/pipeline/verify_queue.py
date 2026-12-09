@@ -36,6 +36,31 @@ def _dumps(value: object) -> str:
 
 
 class VerifyQueueMixin:
+    def environment_review_payloads(self, context_for):
+        rows = self._conn.execute("SELECT payload_json FROM verify_jobs WHERE state='deferred' "
+                                  f"AND reason='requeue_exhausted' AND NOT {_NEWER}")
+        for row in rows:
+            payload = json.loads(row['payload_json'])
+            prior = (payload.get('_settlementRetry') or {}).get('engineEnvironment')
+            if prior and prior != context_for(payload):
+                yield payload
+
+    def resume_environment_reviews(self, context_for):
+        """Release held replacement bytes once their verifier environment changes."""
+        with self._write_tx() as cur:
+            cur.execute("UPDATE verify_jobs SET state='done', reason='superseded', pending_blob=NULL, "
+                        "updated_ns=? WHERE state='deferred' AND reason='requeue_exhausted' "
+                        f"AND {_NEWER}", (time.time_ns(),))
+            rows = cur.execute("SELECT job_id, payload_json FROM verify_jobs WHERE state='deferred' "
+                               "AND reason='requeue_exhausted'").fetchall()
+            for row in rows:
+                payload = json.loads(row['payload_json'])
+                observed = (payload.get('_settlementRetry') or {}).get('engineEnvironment')
+                if observed and observed != context_for(payload):
+                    payload.pop('_settlementRetry', None)
+                    cur.execute("UPDATE verify_jobs SET state='queued', reason=NULL, payload_json=?, "
+                                "updated_ns=? WHERE job_id=?", (_dumps(payload), time.time_ns(), row['job_id']))
+
     def claim_verify_batch(self, claim_pid: int, claim_token: str, *, budget: int,
                            produced: list[str] | tuple[str, ...] | set = (), eligible=None) -> dict:
         """Close superseded rows, then claim one run's rows in one transaction.
@@ -89,8 +114,8 @@ class VerifyQueueMixin:
 
     def finish_verify_job(self, job_id: str, claim_token: str, state: str, reason: str | None = None,
                           *, retry=None) -> bool:
-        """End a claimed row: ``done``/``dropped`` drop its image, ``queued`` returns it."""
-        if state not in ('done', 'dropped', 'queued'):
+        """End a claim. A queued or deferred row keeps its replacement image."""
+        if state not in ('done', 'dropped', 'queued', 'deferred'):
             raise ValueError('invalid verify state')
         blob = ', pending_blob = NULL' if state in TERMINAL_STATES else ''
         with self._write_tx() as cur:

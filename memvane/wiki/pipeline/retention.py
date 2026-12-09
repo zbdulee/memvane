@@ -17,7 +17,10 @@ its own transaction, so an interrupted pass leaves only rows the next pass remov
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 import json
+import re
 from pathlib import Path, PurePosixPath
 import sqlite3
 import time
@@ -27,7 +30,7 @@ from memvane.kernel import cooldown as kernel_cooldown
 from memvane.wiki.pipeline.decisions import supersession_proof_key
 from memvane.wiki.pipeline.review_reload import revisions_digest_of, verdict_row_from_job, write_review_suppression
 from memvane.wiki.pipeline.types import (AUDIT_KINDS, AUDIT_RETENTION, CAPACITY_ANSWER_KIND,
-                                         GENERATIONS_PER_CARD, PERMANENT_DELETION_KIND,
+                                         GENERATIONS_PER_CARD, PAID_ATTEMPT_KIND, PERMANENT_DELETION_KIND,
                                          PRESERVED_DISCARD_TEMP_KIND, SUPERSESSION_PROOF_KIND,
                                          RETENTION_BATCH, TERMINAL_RETENTION_NS, VACUUM_PAGES,
                                          VERIFY_PROOF_KIND, VERIFY_VERDICT_KIND)
@@ -36,6 +39,16 @@ SUPPRESSION_CURSOR = 'retention.suppressionCursor'
 TERMINAL_JOB_STATES = ('done', 'dropped')
 _DELETION_CURSOR = 'retention.permanentDeletionCursor'
 _DELETION_BATCH = 16
+_PROOF_RETENTION_BATCH = 64
+
+
+_NOT_BLOCKED = ("(target_path IS NULL OR target_path NOT IN (SELECT value FROM json_each(?))) "
+                "AND NOT EXISTS (SELECT 1 FROM suppressions AS d WHERE d.kind='discard_intent' "
+                "AND d.key=target_path AND json_extract(d.payload_json, '$.state')='prepared')")
+
+
+def _targets_arg(targets):
+    return json.dumps(sorted(set(targets)))
 
 
 def _delete_ids(cur, table: str, column: str, select_sql: str, values: tuple) -> int:
@@ -104,7 +117,7 @@ def _promote_pruned_verify_verdicts(cur, job_ids: list[str], now_ns: int) -> Non
 
 
 class RetentionMixin:
-    def prune_audit(self, now_ns: int, budget: int = RETENTION_BATCH) -> int:
+    def prune_audit(self, now_ns: int, budget: int = RETENTION_BATCH, *, blocked_targets=()) -> int:
         removed = 0
         with self._write_tx() as cur:
             for kind in AUDIT_KINDS:
@@ -114,19 +127,19 @@ class RetentionMixin:
                     break
                 removed += _delete_ids(
                     cur, 'audit_events', 'id',
-                    'SELECT id FROM audit_events WHERE kind = ? AND created_ns < ? ORDER BY id LIMIT ?',
-                    (kind, now_ns - age_ns, left))
+                    'SELECT id FROM audit_events WHERE kind = ? AND created_ns < ? AND ' + _NOT_BLOCKED + ' ORDER BY id LIMIT ?',
+                    (kind, now_ns - age_ns, _targets_arg(blocked_targets), left))
                 cutoff = cur.execute('SELECT id FROM audit_events WHERE kind = ? ORDER BY id DESC LIMIT 1 OFFSET ?',
                                      (kind, keep_rows)).fetchone()
                 left = budget - removed
                 if cutoff is not None and left > 0:
                     removed += _delete_ids(
                         cur, 'audit_events', 'id',
-                        'SELECT id FROM audit_events WHERE kind = ? AND id <= ? ORDER BY id LIMIT ?',
-                        (kind, cutoff[0], left))
+                        'SELECT id FROM audit_events WHERE kind = ? AND id <= ? AND ' + _NOT_BLOCKED + ' ORDER BY id LIMIT ?',
+                        (kind, cutoff[0], _targets_arg(blocked_targets), left))
         return removed
 
-    def prune_generations(self, budget: int = RETENTION_BATCH) -> int:
+    def prune_generations(self, budget: int = RETENTION_BATCH, *, blocked_targets=()) -> int:
         """Keep the newest rows of each card; separate live-write proof from replacement enqueues."""
         with self._write_tx() as cur:
             return _delete_ids(
@@ -134,8 +147,9 @@ class RetentionMixin:
                 'SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY '
                 "COALESCE(target_path, 'k:' || canonical_key, 'h:' || source_hash, 'id:' || id), "
                 "CASE WHEN origin_key LIKE 'publish:%' OR origin_key LIKE 'v1-manifest:%' THEN 1 ELSE 0 END "
-                'ORDER BY id DESC) AS rank FROM card_generations) WHERE rank > ? ORDER BY id LIMIT ?',
-                (GENERATIONS_PER_CARD, budget))
+                'ORDER BY id DESC) AS rank FROM card_generations WHERE ' + _NOT_BLOCKED +
+                ') WHERE rank > ? ORDER BY id LIMIT ?',
+                (_targets_arg(blocked_targets), GENERATIONS_PER_CARD, budget))
 
     def prune_inactive_cooldowns(self, now: float) -> int:
         """One row per key; an expired row (or one beyond the expiry ceiling) is never active."""
@@ -146,7 +160,7 @@ class RetentionMixin:
                 cur.execute('DELETE FROM cooldowns WHERE scope = ? AND key = ?', (scope, key))
             return len(gone)
 
-    def prune_terminal(self, now_ns: int, budget: int = RETENTION_BATCH) -> dict:
+    def prune_terminal(self, now_ns: int, budget: int = RETENTION_BATCH, *, blocked_targets=()) -> dict:
         cutoff = now_ns - TERMINAL_RETENTION_NS
         marks = ','.join('?' for _ in TERMINAL_JOB_STATES)
         counts = {}
@@ -159,10 +173,11 @@ class RetentionMixin:
             verify_ids = [
                 row[0] for row in cur.execute(
                     f'SELECT job_id FROM verify_jobs AS v WHERE state IN ({marks}) AND updated_ns < ? '
+                    f'AND {_NOT_BLOCKED} '
                     "AND NOT EXISTS (SELECT 1 FROM verify_jobs AS q WHERE q.state = 'queued' "
                     'AND q.target_path = v.target_path AND (q.created_ns < v.created_ns OR '
                     '(q.created_ns = v.created_ns AND q.job_id < v.job_id))) '
-                    'ORDER BY updated_ns, job_id LIMIT ?', (*TERMINAL_JOB_STATES, cutoff, budget)
+                    'ORDER BY updated_ns, job_id LIMIT ?', (*TERMINAL_JOB_STATES, cutoff, _targets_arg(blocked_targets), budget)
                 ).fetchall()
             ]
             _promote_pruned_verify_verdicts(cur, verify_ids, now_ns)
@@ -332,7 +347,8 @@ class RetentionMixin:
                         and payload.get('cardSha256') in (item['cardSha'], item['generatedSha'])
                         and payload.get('sourceRevisionsDigest') == item['revisionsDigest']):
                     removed += self._delete_permanent_proof(cur, receipt, row)
-            for revision in item['revisions']:
+            source_revisions = item['revisions'] if item['retirement']['reason'] == 'source_deleted' else ()
+            for revision in source_revisions:
                 path, sha = revision['path'], revision['sha256']
                 key = supersession_proof_key(path, sha, revision)
                 for kind, key in (('supersession', path), (SUPERSESSION_PROOF_KIND, key)):
@@ -408,23 +424,94 @@ def source_gone(kind: str, key: str, *, wiki_root: Path | None,
     return False
 
 
+_PAID_JOB = re.compile(r'^(compile|verify):([0-9a-f]{32}):')
+
+
+def _current_file_sha(path, root):
+    from memvane.wiki.pipeline.publish import _sha256_file
+
+    try:
+        if not path.is_relative_to(root) or path.resolve(strict=True) != path or path.stat().st_size > 5_000_000:
+            return None
+        return _sha256_file(path)
+    except (OSError, ValueError):
+        return None
+
+
+def _obsolete_progress(store, item, cutoff, project_root, wiki_root, source_roots, blocked_targets):
+    """Old proof must be superseded by observed evidence or belong to a closed job."""
+    if item['updatedNs'] > cutoff:
+        return False
+    kind, key = item['kind'], item['key']
+    if kind == PAID_ATTEMPT_KIND:
+        match = _PAID_JOB.match(key)
+        if not match:
+            return False
+        table = 'compile_jobs' if match[1] == 'compile' else 'verify_jobs'
+        record = store._conn.execute(f'SELECT state FROM {table} WHERE job_id=?', (match[2],)).fetchone()
+        return record is None or record['state'] in TERMINAL_JOB_STATES
+    if kind not in (VERIFY_PROOF_KIND, SUPERSESSION_PROOF_KIND) or project_root is None:
+        return False
+    try:
+        coordinates = json.loads(key)
+        raw = coordinates[0]
+        relative = _relative(raw)
+        if relative is None or raw in blocked_targets or relative.as_posix() != raw:
+            return False
+        if kind == SUPERSESSION_PROOF_KIND:
+            canonical = store.get_suppression('supersession', raw)
+            if not canonical or canonical['bodyHash'] == item['bodyHash'] or canonical['payload'].get('outcome') == 'pending':
+                return False
+            path = project_root / relative
+            if not any(path.is_relative_to(base) for base in source_roots):
+                return False
+            observed = _current_file_sha(path, project_root)
+            original = json.loads(item['payloadJson'])
+            written = original.get('written') or []
+            latest = canonical['payload'].get('written') or []
+            return (bool(written) and set(written).issubset(set(latest))
+                    and wiki_root is not None and all(
+                        _current_file_sha(project_root / name, wiki_root) is not None for name in written)
+                    and observed is not None and observed[1] == canonical['bodyHash'])
+        if len(coordinates) != 3 or wiki_root is None:
+            return False
+        current = store.card_recovery_state(project_root, wiki_root, raw)
+        latest, image = current['generation'] or {}, current['cardImage'] or {}
+        return (not any(current['openIntents'].values()) and current['currentSha256'] is not None
+                and image.get('bodyHash') == current['currentSha256']
+                and image.get('payload') == {'inode': current['currentInode']}
+                and not any(g['originKey'] == coordinates[1] for g in store.generation_records([raw]))
+                and latest.get('createdNs', 0) > item['updatedNs']
+                and not store._conn.execute("SELECT 1 FROM verify_jobs WHERE target_path=? "
+                                            "AND state IN ('queued','claimed','deferred') LIMIT 1",
+                                            (raw,)).fetchone())
+    except (IndexError, KeyError, OSError, TypeError, ValueError):
+        return False
+
+
 def maintain(store, *, wiki_root: Path | None, source_roots: Iterable[Path],
-             now: Callable[[], float] = time.time) -> dict:
+             now: Callable[[], float] = time.time, blocked_targets=(), project_root=None) -> dict:
     """Run every retention step once; a failing step stops the pass (the next pass retries)."""
     roots = tuple(Path(item) for item in source_roots)
     report: dict = {}
     try:
         current = now()
         now_ns = int(current * 10**9)
-        report['audit'] = store.prune_audit(now_ns)
-        report['generations'] = store.prune_generations()
+        report['audit'] = store.prune_audit(now_ns, blocked_targets=blocked_targets)
+        report['generations'] = store.prune_generations(blocked_targets=blocked_targets)
         report['cooldowns'] = store.prune_inactive_cooldowns(current)
-        report['terminal'] = store.prune_terminal(now_ns)
+        report['terminal'] = store.prune_terminal(now_ns, blocked_targets=blocked_targets)
         report['refreshes'] = store.prune_refreshes()
-        batch = store.suppression_batch()
-        gone = [item for item in batch
-                if source_gone(item['kind'], item['key'], wiki_root=wiki_root, source_roots=roots)]
-        report['suppressions'] = store.prune_suppressions(batch, gone)
+        from memvane.wiki.pipeline.publish import _card_locks
+
+        project = Path(project_root) if project_root is not None else None
+        cutoff = now_ns - TERMINAL_RETENTION_NS
+        with _card_locks(project) if project is not None else nullcontext():
+            batch = store.suppression_batch(_PROOF_RETENTION_BATCH)
+            gone = [item for item in batch
+                    if source_gone(item['kind'], item['key'], wiki_root=wiki_root, source_roots=roots)
+                    or _obsolete_progress(store, item, cutoff, project, wiki_root, roots, blocked_targets)]
+            report['suppressions'] = store.prune_suppressions(batch, gone, _PROOF_RETENTION_BATCH)
         report['vacuum'] = store.reclaim_space()
     except (OSError, ValueError, sqlite3.Error) as exc:
         report['stopped'] = type(exc).__name__

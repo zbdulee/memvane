@@ -1,12 +1,17 @@
 import contextlib
+from datetime import datetime, timezone
 import io
 import json
 import os
+import subprocess
+import time
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 from unittest.mock import patch
 
+from tests.support.case import FixtureCase
 from memvane.wiki.engines.extractors import claude_adapter, codex_adapter, hermes_adapter, lib
 
 
@@ -118,3 +123,47 @@ class AdapterEffortTests(unittest.TestCase):
                 code, _, _, calls = self.run_adapter(engine, [(None, 2, stderr)])
                 self.assertEqual(code, 2)
                 self.assertEqual(len(calls), 1)
+
+
+class ProviderRecovery(FixtureCase):
+    def test_review_p1_3_trusted_banner_today_and_keychain_reauthentication(self):
+        from memvane.wiki.engines import api as engines_api, execution
+        from tests.support.project import make_project
+
+        root = make_project(self.home, git=False).root
+        now = datetime(2026, 12, 9, 10, tzinfo=timezone.utc).timestamp()
+        keychain = self.home / 'Library/Keychains/login.keychain-db'
+        keychain.parent.mkdir(parents=True)
+        keychain.touch()
+        metadata = [b'    "mdat"<timedate>=20261209000000Z\n']
+        calls = []
+
+        def run_metadata(argv, **kwargs):
+            self.assertEqual(argv[-1], str(keychain))
+            self.assertNotIn('-g', argv)
+            self.assertNotIn('-w', argv)
+            return subprocess.CompletedProcess(argv, 0, stdout=metadata[-1], stderr=b'')
+
+        def rejected():
+            calls.append('claude')
+            limit = execution.extract_limit('claude', '', "You've hit your limit · resets 3pm (UTC)")
+            return limit, 'provider_limit', 1
+
+        with mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': ''}), \
+                mock.patch.object(execution.sys, 'platform', 'darwin'), \
+                mock.patch.object(execution.subprocess, 'run', side_effect=run_metadata), \
+                mock.patch.object(time, 'time', return_value=now):
+            engines_api.call_paid(root, 'claude', 'attempt-1', 'fixture', rejected)
+            self.assertEqual(engines_api.provider_limits(root)['claude']['due'], now + 5 * 3600)
+            engines_api.call_paid(root, 'claude', 'attempt-2', 'fixture', rejected)
+            self.assertEqual(calls, ['claude'])
+            engines_api.call_paid(root, 'codex', 'attempt-3', 'fixture',
+                                  lambda: ({'code': 'billing_not_active'}, 'provider_limit', 1))
+            # Exercise the native Keychain recovery against a signal-only gate.
+            with mock.patch.object(time, 'time', return_value=now + 5 * 3600):
+                engines_api.call_paid(root, 'claude', 'attempt-4', 'fixture',
+                                      lambda: ({'code': 'subscription_inactive'}, 'provider_limit', 1))
+            self.assertIsNone(engines_api.provider_limits(root)['claude']['due'])
+            metadata.append(b'    "mdat"<timedate>=20261209160000Z\n')
+            engines_api.refresh_provider_auth(root)
+            self.assertEqual(set(engines_api.provider_limits(root)), {'codex'})

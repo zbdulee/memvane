@@ -169,6 +169,8 @@ def _halted_verdict_row(base: dict, recorded: dict | None, payload: dict) -> dic
            'reasons': [REQUEUE_EXHAUSTED_REASON], 'engine': None, 'ts': ts}
     if isinstance(retry, dict) and isinstance(retry.get('reason'), str):
         row['reasons'].append(retry['reason'])
+        if retry.get('engineEnvironment'):
+            row['engineEnvironment'] = retry['engineEnvironment']
         if recorded is not None and recorded.get('verdict') == 'pass':
             row.update(verdict='pass', engine=recorded.get('engine'), recorded=recorded)
     return row
@@ -386,7 +388,7 @@ def write_review_suppression(cur, target, proof, payload, now, *, protect_only=F
     )
 
 
-def _suppression_status(cur, target: str, proof_digest: str | None, generation, now) -> tuple[str | None, dict | None]:
+def _suppression_status(cur, target: str, proof_digest: str | None, generation, now, engine_environment=None) -> tuple[str | None, dict | None]:
     if not proof_digest:
         return None, None
     row = cur.execute(
@@ -426,6 +428,9 @@ def _suppression_status(cur, target: str, proof_digest: str | None, generation, 
         return None, None
     result = payload.get('result')
     if result == REQUEUE_EXHAUSTED_REASON:
+        previous = payload.get('engineEnvironment')
+        if previous and engine_environment and previous != engine_environment:
+            return 'queue', None
         return 'halted', None
     if result == LEGACY_HISTORY_UNVERIFIED:
         return 'legacyUnverified', None
@@ -553,7 +558,8 @@ def _classify_payload(cur, payload: dict, *, terminal_only: bool, reload_marked:
     current = current_publish_generation(sha, rev_digest, card_image, generations)
     origin = current['originKey'] if current else None
     logs = generation_audit(logs, current, generations, sha, rev_digest)
-    sup_status, sup_recorded = _suppression_status(cur, target, payload.get('proofDigest'), current, now)
+    sup_status, sup_recorded = _suppression_status(cur, target, payload.get('proofDigest'), current, now,
+                                                       payload.get('_engineEnvironment'))
     if sup_status is not None:
         return sup_status, generations, sup_recorded
     job_status, job_recorded = _verify_jobs_status(cur, target, sha, payload.get('sourceRevisions'),

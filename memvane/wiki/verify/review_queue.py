@@ -438,7 +438,7 @@ def _resolve_card_engine(rel: str, by_target: dict, project_engine: str | None, 
     return None
 
 
-def reload_payloads(root: Path, config: dict, *, selected_route=None) -> tuple[list[dict], dict]:
+def reload_payloads(root: Path, config: dict, *, selected_route=None, blocked_targets=()) -> tuple[list[dict], dict]:
     """One ``kind: review`` payload per machine-owned, fresh, non-excluded ``generated`` card.
 
     The producing engine is the latest one a verify row or generation row of that target
@@ -448,6 +448,8 @@ def reload_payloads(root: Path, config: dict, *, selected_route=None) -> tuple[l
     the same ``(cardSha256, sourceRevisions)`` proof digest.
     """
     from memvane.wiki.verify.verdict_proof import revision_proof_digest, revisions_digest
+    from memvane.wiki.verify.wiki_verify_worker import verification_environment
+    environments = {}
     root = Path(root)
     root_resolved = root.resolve()
     wiki = _wiki_dir(root, config)
@@ -461,6 +463,8 @@ def reload_payloads(root: Path, config: dict, *, selected_route=None) -> tuple[l
     payloads, counts = [], {'cards': 0, 'stale': 0}
     for path in sorted(wiki.rglob('*.md')):
         rel = path.relative_to(root_resolved).as_posix()
+        if rel in blocked_targets:
+            continue
         card = _card_at(root, wiki, rel)
         owned = _machine_generated(card[1]) if card is not None else None
         if owned is None:
@@ -474,12 +478,15 @@ def reload_payloads(root: Path, config: dict, *, selected_route=None) -> tuple[l
             continue
         sha = hashlib.sha256(card[0]).hexdigest()
         engine = _resolve_card_engine(rel, by_target, project_engine, resolvable, cli)
+        if engine not in environments:
+            environments[engine] = verification_environment(config.get('compile') or {}, engine)
         sources = [{'kind': 'file', 'collection': r['collection'], 'path': r['path']} for r in revisions]
         payloads.append({'ts': _now_iso(), 'kind': 'review', 'targetPath': rel,
                          'expectedTargetHash': sha, 'proofDigest': revision_proof_digest(sha, revisions),
                          'sourceRevisionsDigest': revisions_digest(revisions),
                          'sources': sources, 'sourceRevisions': revisions, 'authoritativeSources': sources,
-                         'sourceHash': source_hash, 'engine': engine, 'trigger': REVIEW_RELOAD_TRIGGER})
+                         'sourceHash': source_hash, 'engine': engine, 'trigger': REVIEW_RELOAD_TRIGGER,
+                         '_engineEnvironment': environments[engine]})
     return payloads, counts
 
 
@@ -492,11 +499,11 @@ def reload_unreviewed(root: Path, config: dict) -> dict | None:
     from memvane.wiki.pipeline import api as pipeline
     if not _verify_enabled(config) or pipeline.review_reload_marked(root):
         return None
+    blocked = ()
     if pipeline.pipeline_db_path(root).exists():
         with pipeline.open_pipeline(root) as store:
-            if not store.recover_card_intents(root, _wiki_dir(root, config))['ready']:
-                return {'recoveryPending': True}
-    payloads, counts = reload_payloads(root, config)
+            blocked = store.recover_card_intents(root, _wiki_dir(root, config))['blockedTargets']
+    payloads, counts = reload_payloads(root, config, blocked_targets=blocked)
     return {**counts, **pipeline.reload_reviews(root, payloads)}
 
 
@@ -510,11 +517,13 @@ def reconcile_unreviewed(root: Path, config: dict, *, selected_route=None, recov
     from memvane.wiki.pipeline import api as pipeline
     if not _verify_enabled(config):
         return None
-    if not recovered and pipeline.pipeline_db_path(root).exists():
-        with pipeline.open_pipeline(root) as store:
-            if not store.recover_card_intents(root, _wiki_dir(root, config))['ready']:
-                return {'recoveryPending': True}
-    payloads, counts = reload_payloads(root, config, selected_route=selected_route)
+    blocked = ()
+    if pipeline.pipeline_db_path(root).exists():
+        wiki = _wiki_dir(root, config)
+        with pipeline.open_pipeline(root, readonly=recovered) as store:
+            blocked = (store.blocked_card_targets(root, wiki) if recovered
+                       else store.recover_card_intents(root, wiki)['blockedTargets'])
+    payloads, counts = reload_payloads(root, config, selected_route=selected_route, blocked_targets=blocked)
     if not payloads:
         return {**counts, 'queued': 0, 'open': 0, 'reviewed': 0, 'engineUnknown': 0}
     return {**counts, **pipeline.reload_reviews(root, payloads, reconcile=True)}

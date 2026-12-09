@@ -6,10 +6,12 @@ tags) and stub verifiers (zero live models, zero paid calls, zero production pat
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import os
 from pathlib import Path
 import stat
+import shutil
 import subprocess
 import sys
 import time
@@ -225,6 +227,89 @@ class VerifyRepairRegressions(ReviewReload):
             self.run_verify(2)
             self.assertEqual(len(fake.calls), 1)
             self.assertEqual(set(engines_api.provider_limits(self.root)), {'codex'})
+
+    def test_review_p2_2_environment_change_reopens_one_review(self):
+        self.fresh_project()
+        self.compile_card('alpha')
+        with mock.patch.object(shutil, 'which', return_value=None), \
+                mock.patch.object(engines_api, 'run_extractor', return_value=(None, 'extractor_failed', 127)):
+            self.run_verify(2)
+            self.assertEqual((self.records()[0]['state'], self.records()[0]['reason']),
+                             ('dropped', 'requeue_exhausted'))
+            self.assertEqual(self.reload()['queued'], 0)
+            self.assertEqual(self.reload()['queued'], 0)
+        executable = self.tmp / 'restored-cli'
+        executable.write_text('#!/bin/sh\n')
+        executable.chmod(0o700)
+        with mock.patch.object(shutil, 'which', return_value=str(executable)):
+            self.assertEqual(self.reload()['queued'], 1)
+            self.assertEqual(self.reload()['queued'], 0)
+            fake = self.fake(PASS)
+            self.run_verify(2)
+        self.assertEqual(len(fake.calls), 1)
+        self.assertEqual(self.status('alpha'), 'verified')
+
+    def test_review_p2_2_environment_change_resumes_the_same_replacement(self):
+        scratch = self.tmp / 'replacement-engine-recovery'
+        scratch.mkdir()
+        legacy = self.released('v1.1.0', 'tagged_v1_same_second_and_pending.py', 'pending_replace', scratch)
+        self.use(Project(Path(legacy['root']), 'project', []))
+        self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
+        original = self.sha('alpha')
+        with mock.patch.object(shutil, 'which', return_value=None), \
+                mock.patch.object(engines_api, 'run_extractor', return_value=(None, 'extractor_failed', 127)) as invoke:
+            self.run_verify(3)
+            self.assertEqual(invoke.call_count, 2)
+            row, = self.records()
+            self.assertEqual((row['state'], row['reason']), ('deferred', 'requeue_exhausted'))
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                self.assertEqual(store.job_blob('verify', row['jobId']).decode(), legacy['pendingBytes'])
+            self.assertEqual(self.sha('alpha'), original)
+        with mock.patch.object(shutil, 'which', return_value=sys.executable):
+            fake = self.fake(PASS)
+            self.run_verify(2)
+        self.assertEqual(len(fake.calls), 1)
+        settled, = self.records()
+        self.assertEqual((settled['jobId'], settled['state'], settled['reason']), (row['jobId'], 'done', 'verified'))
+        self.assertIn('Updated replacement summary.', (self.wiki / 'concepts/alpha.md').read_text(encoding='utf-8'))
+
+    def test_review_p2_1_old_proofs_and_orphan_paid_attempt_are_bounded(self):
+        from memvane.wiki.pipeline.types import PAID_ATTEMPT_KIND, VERIFY_PROOF_KIND
+
+        self.fresh_project()
+        path = self.compile_card('alpha')
+        target = path.relative_to(self.root).as_posix()
+        image = path.read_bytes()
+        revision = self.project.revision(self.root / 'docs/alpha.md')
+        sources = [{key: revision[key] for key in ('kind', 'path', 'collection')}]
+        fake = self.fake(FAIL)
+        self.run_verify()
+        for step in range(6):
+            data = image.replace(b'Alpha fact.', f'Alpha fact {step}.'.encode())
+            job = {'kind': 'review', 'targetPath': target, 'sources': sources, 'sourceRevisions': [revision],
+                   'expectedTargetHash': hashlib.sha256(data).hexdigest(), 'engine': 'claude'}
+            self.assertTrue(verify.publish_first_card(
+                self.root, self.wiki, job, data, review=True, expected_target_sha=self.sha('alpha'),
+                manifest={'action': 'updated', 'targetPath': target, 'engine': 'claude'}))
+            self.run_verify()
+        self.assertEqual(len(fake.calls), 7)
+        orphan = self.compile_card('orphan')
+        with mock.patch.object(engines_api, 'run_extractor', side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                self.run_verify()
+        self.assertTrue(orphan.is_file())
+        (self.root / 'docs/orphan.md').write_text('Source changed before review could finish.')
+        self.run_verify()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(len(store.suppression_rows(VERIFY_PROOF_KIND)), 7)
+            self.assertEqual(len(store.suppression_rows(PAID_ATTEMPT_KIND)), 1)
+        report = pipeline.maintain(self.root, wiki_root=self.wiki, source_roots=[self.root],
+                                   now=lambda: time.time() + 91 * 86400)
+        self.assertEqual(report['suppressions'], 3, report)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(len(store.suppression_rows(VERIFY_PROOF_KIND)), 5)
+            self.assertFalse(store.suppression_rows(PAID_ATTEMPT_KIND))
+            self.assertIsNotNone(store.get_suppression(VERIFY_VERDICT_KIND, target))
 
     def test_h4_h11_f13_released_retention_then_current_review(self):
         for writer_tag, expected in ((None, (0, 1, 0)), ('v1.1.15', (1, 0, 1))):

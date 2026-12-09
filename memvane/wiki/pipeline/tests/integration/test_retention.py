@@ -166,9 +166,7 @@ class RetentionTests(FixtureCase):
     def test_rt5_cursor_walks_suppressions_in_batches(self):
         for i in range(5):
             self.assertTrue(pipeline.set_suppression(self.root, 'verify', f'docs/gone{i}.md', 'h', {}))
-        with patch.object(retention, 'RETENTION_BATCH', 2), \
-                patch.object(retention.RetentionMixin.suppression_batch, '__defaults__', (2,)), \
-                patch.object(retention.RetentionMixin.prune_suppressions, '__defaults__', (2,)):
+        with patch.object(retention, '_PROOF_RETENTION_BATCH', 2):
             counts = []
             for _ in range(3):
                 counts.append(self.maintain()['suppressions'])
