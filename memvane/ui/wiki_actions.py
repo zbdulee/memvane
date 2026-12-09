@@ -67,14 +67,16 @@ def _single_preview(target_id, rel, action, home):
     allowed = ('verified', 'generated', 'discarded') if action == 'recompile' else ('verified', 'generated')
     if status not in allowed:
         raise TargetError('card_status_unsupported', 422)
-    approval, stale_reason, _ = _proof(root, wiki_adapters.project_config(root), data, parsed)
+    config = wiki_adapters.project_config(root)
+    approval, stale_reason, _ = _proof(root, config, data, parsed)
     outcome = (_live_reverify_outcome(root, effective_rel, parsed, approval[0]) if action == 'reverify'
                else wiki_adapters.verify_outcome_of(wiki_adapters.verify_outcomes(root), effective_rel))
     seal = {'action': f'wiki_{action}', 'targetId': target_id, 'rel': effective_rel, 'approval': approval}
     warning = None
     if action == 'reverify' and _is_legacy_unverified(outcome):
-        if not approval[1] or not wiki_adapters.legacy_reverify_eligible(
-                root, parsed, wiki_adapters._revisions(parsed['block']), stale_reason, outcome):
+        if not wiki_adapters.legacy_reverify_eligible(
+                root, parsed, wiki_adapters._revisions(parsed['block']), outcome,
+                config=config, proof=(approval[1], stale_reason)):
             raise TargetError('wiki_action_preview_changed', 409)
         seal['legacyReverify'] = True
         warning = _LEGACY_REVERIFY_WARNING
@@ -91,7 +93,7 @@ def _single_preview(target_id, rel, action, home):
         'previewSha256': preview_digest(seal),
         'warning': warning,
     }
-    return root, preview, approval
+    return root, preview, approval, parsed
 
 
 def preview_wiki_action(target_id, rel, action, *, home=None):
@@ -111,17 +113,17 @@ def apply_wiki_action(target_id, rel, preview_sha256, action, *, home=None):
     from memvane.runtime import api as runtime
     from memvane.settings import api as settings
     require_cached_plugin_for_live_write()
-    root, preview, approval = _single_preview(target_id, rel, action, home)
+    root, preview, approval, parsed = _single_preview(target_id, rel, action, home)
     rejected = {'status': 'rejected', 'reason': 'wiki_action_preview_changed', 'targetId': target_id,
                 'rel': preview['rel'], 'targetPath': preview['targetPath'], 'engine': None}
     if preview['previewSha256'] != preview_sha256:
         return rejected
 
     def check_legacy_approval():
-        # The open-row check and this read are inside the writer's transaction.
-        # A worker may have settled the first request since the apply preview.
-        _, current, _ = _single_preview(target_id, rel, action, home)
-        if current['previewSha256'] != preview_sha256:
+        # The writer checks the approved card and source bytes in this transaction.
+        # Recheck the ledger in case another worker settled a review after the preview.
+        outcome = _live_reverify_outcome(root, preview['rel'], parsed, approval[0])
+        if not wiki_adapters.legacy_reverify_unqueued(outcome):
             raise TargetError('wiki_action_preview_changed', 409)
 
     options = {'before_insert': check_legacy_approval} if preview['warning'] else {}

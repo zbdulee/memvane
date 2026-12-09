@@ -33,7 +33,7 @@ import time
 from unittest import mock
 
 from memvane.registry import api as registry
-from memvane.ui import cli, wiki_actions, wiki_adapters
+from memvane.ui import cli, read_adapters, wiki_actions, wiki_adapters
 from memvane.ui.read_adapters import TargetError
 from memvane.ui.tests.integration.test_phase2_actions import _Phase2Case
 from memvane.ui.tests.tagged_bundles import old_bundle
@@ -302,11 +302,44 @@ class ManualActionTests(_WikiVerifyCase):
                 self.assertNotIn('negativeStreak', receipt)
                 app, cookie = self.start()
                 self._assert_only_manually_reviewed(app, cookie, rel)
+                with self.subTest(guard='unknown source'):
+                    source = self.root / 'docs/alpha.md'
+                    held = scratch / 'held-source.md'
+                    source.rename(held)
+                    source.symlink_to(held)
+                    try:
+                        before = self.rows(), len(self.wakes())
+                        detail = self._detail(rel)
+                        self.assertEqual((detail['stale'], detail['staleReason']), (False, None))
+                        status, _, refused = self.preview(app, cookie, 'reverify', rel)
+                        self.assertEqual((detail['legacyReverifyEligible'], status, refused['code']),
+                                         (False, 409, 'wiki_action_preview_changed'))
+                        self.assertNotIn('previewSha256', refused)
+                        self.assertEqual((self.rows(), len(self.wakes())), before)
+                    finally:
+                        source.unlink()
+                        held.rename(source)
                 approval = self._approve_legacy(app, cookie, rel)
                 self.assertEqual(self.rows(), [])
-                status, result = self._apply_review(app, cookie, approval)
+                with mock.patch.object(read_adapters, 'resolve_target', wraps=read_adapters.resolve_target) as resolve, \
+                        mock.patch.object(verify, 'manual_source_proof', wraps=verify.manual_source_proof) as proof, \
+                        mock.patch.object(wiki_actions, '_live_reverify_outcome',
+                                          wraps=wiki_actions._live_reverify_outcome) as outcome:
+                    status, result = self._apply_review(app, cookie, approval)
                 self.assertEqual((status, result['status']), (200, 'queued'), result)
                 self.assertEqual(self.rows(), [('queued', 'manual_reverify')])
+                with self.subTest(guard='insert recheck'):
+                    self.assertEqual((resolve.call_count, proof.call_count, outcome.call_count), (2, 1, 2))
+                with self.subTest(guard='open cutover review'):
+                    detail = self._detail(rel)
+                    self.assertEqual((detail['verifyOutcome']['result'], detail['verifyOutcome']['jobState']),
+                                     ('legacy_history_unverified', 'queued'))
+                    self.assertFalse(detail['legacyReverifyEligible'])
+                    before = self.rows(), len(self.wakes())
+                    status, _, refused = self.preview(app, cookie, 'reverify', rel)
+                    self.assertEqual((status, refused.get('code')), (409, 'wiki_action_preview_changed'))
+                    self.assertNotIn('previewSha256', refused)
+                    self.assertEqual((self.rows(), len(self.wakes())), before)
                 self.assertEqual(len(self.drain(answer).calls), 1)
                 detail = self._detail(rel)
                 expected = 'verified' if answer is PASS else 'generated'
