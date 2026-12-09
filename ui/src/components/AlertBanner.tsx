@@ -190,13 +190,17 @@ function useToggles(): [ReadonlySet<string>, (key: string) => void] {
   return [open, toggle];
 }
 
+function alertsForSnapshot(alerts: readonly AlertBannerItem[], state: SnapshotMeta['state'] | undefined) {
+  const covered = state === undefined ? undefined : COVERED_BY_SNAPSHOT[state];
+  return covered === undefined ? alerts : alerts.filter(alert => alert.code !== covered);
+}
+
 export function AlertBanner({alerts, snapshot, sse, onReconcile, rescanMode = null, rescanNotice = null,
   showStaleNotice = false}: Props) {
   const [open, toggle] = useToggles();
   const state = snapshot?.state;
   const noted = state !== undefined && SNAPSHOT_NOTE[state] !== undefined && (state !== 'stale' || showStaleNotice);
-  const covered = state === undefined ? undefined : COVERED_BY_SNAPSHOT[state];
-  const visible = covered === undefined ? alerts : alerts.filter(alert => alert.code !== covered);
+  const visible = alertsForSnapshot(alerts, state);
   const groups = groupAlerts(visible);
   const draining = sse === 'draining';
   const truncated = snapshot?.truncated === true;

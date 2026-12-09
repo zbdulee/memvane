@@ -598,6 +598,22 @@ function buildDiscardedRecompile(
   };
 }
 
+function buildLegacyReverify(
+  targetId: TargetId,
+  worktree: boolean,
+  readOnly: boolean,
+  detail: Load<WikiCardDetail>,
+  reverify: WikiPageProps['reverify'],
+): LegacyReverifyHandlers | undefined {
+  const rel = detail.state === 'loaded' && detail.data.legacyReverifyEligible ? detail.data.rel : null;
+  if (worktree || readOnly || rel === null || !reverify) return undefined;
+  return {
+    preview: () => reverify.preview(targetId, rel),
+    apply: sha => reverify.apply(targetId, rel, sha),
+    onQueued: reverify.onQueued,
+  };
+}
+
 export function WikiPage({
   selected,
   refreshToken = 0,
@@ -706,12 +722,7 @@ export function WikiPage({
   const discardedRecompile = buildDiscardedRecompile(
     targetId, worktree, readOnly, detail, previewRecompile, applyRecompile, onRecompiled,
   );
-  const rel = detail.state === 'loaded' && detail.data.legacyReverifyEligible ? detail.data.rel : null;
-  const legacyReverify = !worktree && !readOnly && rel !== null && reverify ? {
-    preview: () => reverify.preview(targetId, rel),
-    apply: (sha: string) => reverify.apply(targetId, rel, sha),
-    onQueued: reverify.onQueued,
-  } : undefined;
+  const legacyReverify = buildLegacyReverify(targetId, worktree, readOnly, detail, reverify);
   return (
     <div class={`wiki-layout${open ? ' wiki-layout-open' : ''}`}>
       <section class="card wiki-list-card" aria-label="Wiki 카드 목록">
