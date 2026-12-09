@@ -1,0 +1,22 @@
+memvane/learning/context_learning/inference_service.py
+  h_42d950683aaaea 512-514,516
+memvane/learning/tests/integration/test_learning_hosted_service_client.py
+  h_42d950683aaaea 133-149
+memvane/resident/README.md
+  h_42d950683aaaea 13
+memvane/resident/resident_service.py
+  h_42d950683aaaea 346-348,366-370,374,376
+memvane/resident/tests/integration/test_owner_contention.py
+  h_42d950683aaaea 137-155
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "de617296bc134fd1e6a23a0dcc1cf211510d3c35",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
