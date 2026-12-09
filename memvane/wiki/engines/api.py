@@ -37,6 +37,11 @@ def provider_limits(root):
     return implementation(root)
 
 
+def refresh_provider_auth(root):
+    from memvane.wiki.engines.execution import refresh_provider_auth as implementation
+    return implementation(root)
+
+
 def complete_attempt(root, key, proof):
     from memvane.wiki.engines.execution import complete_attempt as implementation
     return implementation(root, key, proof)

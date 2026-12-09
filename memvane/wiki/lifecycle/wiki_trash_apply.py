@@ -26,12 +26,13 @@ from __future__ import annotations
 from contextlib import ExitStack
 import hashlib
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import sqlite3
+import stat
 import time
 
 from memvane.wiki.lifecycle import wiki_trash as trash
-from memvane.wiki.lifecycle.prune_unlink import _open_dir_nofollow
+from memvane.wiki.lifecycle.prune_unlink import _load_retirement_ledger, _open_dir_nofollow
 
 BATCH_FILES = 32
 LOCK_SECONDS = 2.0
@@ -113,7 +114,7 @@ class _Batch:
         self.dirs.clear()
 
 
-def _remove(fd: int, name: str, item: dict, budget, check) -> str:
+def _remove(fd: int, name: str, item: dict, budget, check, *, deleted=None) -> str:
     """``deleted``, ``changed`` or ``budget`` for one sealed file in ``fd``."""
     info, data = trash.read_sealed(fd, name, budget, expect=item)
     if info == 'budget':
@@ -126,7 +127,34 @@ def _remove(fd: int, name: str, item: dict, budget, check) -> str:
         os.unlink(name, dir_fd=fd)
     except OSError:
         return 'changed'
+    if deleted is not None:
+        deleted(data)
     return 'deleted'
+
+
+def _archive_deletion(store, root, wiki_root, name, sealed, receipts, data):
+    from memvane.wiki.card import api as card
+    from memvane.wiki.card.types import FRONTMATTER_RE
+    from memvane.wiki.lifecycle.prune_unlink import archive_digest
+
+    key = name[:-3]
+    retirement = receipts.get(key)
+    if (not isinstance(retirement, dict) or retirement.get('state') != 'confirmed'
+            or retirement.get('reason') != 'source_deleted' or retirement.get('cardSha') != sealed['sha256']):
+        return None
+    text = data.decode('utf-8')
+    target = root / retirement['path']
+    match = FRONTMATTER_RE.match(text)
+    if match is None or archive_digest(root, target, text, retirement['proofHash']) != key:
+        return None
+    revisions = [card.normalize_source_revision(item) for item in card.frontmatter_source_revisions(match[1])]
+    if not revisions or None in revisions:
+        return None
+    candidate = store.permanent_deletion_candidate(root, wiki_root, retirement, revisions)
+    if candidate is None:
+        return None
+    _, git_identity = _git_checkout(root, time.monotonic() + 1)
+    return {**candidate, 'gitIdentity': git_identity}
 
 
 def _locate(root: Path, wiki_root: Path, kind: str, item: dict, batch: _Batch) -> tuple[int | None, str]:
@@ -140,22 +168,37 @@ def _locate(root: Path, wiki_root: Path, kind: str, item: dict, batch: _Batch) -
 
 def _run_batch(project: dict, root: Path, items: list, budget, counts: dict) -> None:
     """Remove up to ``BATCH_FILES`` items under the held locks; progress is kept in ``counts``."""
+    from memvane.kernel.paths import GitUnavailable
     from memvane.wiki.pipeline import api as pipeline
     wiki_root = Path(project['wikiRoot'])
     batch, removed = _Batch(), False
     chunk = items[:BATCH_FILES]
+    receipts_to_write = {}
+    trusted, receipts, aborted, intents = _load_retirement_ledger(root)
+    if not trusted or intents:
+        receipts = {}
     try:
         with ExitStack() as stack:
-            # Archives alone need no ledger: a project may hold archives without a pipeline DB.
-            store = (stack.enter_context(pipeline.open_pipeline(root, readonly=True))
-                     if any(kind == 'card' for kind, _ in chunk) else None)
+            needs_ledger = any(kind == 'card' or item.get('name', '')[:-3] in receipts for kind, item in chunk)
+            store = stack.enter_context(pipeline.open_pipeline(root, readonly=True)) if needs_ledger else None
+
+            def record(name, item, data):
+                if store is None or not name.endswith('.md') or name[:-3] in aborted:
+                    return
+                try:
+                    receipt = _archive_deletion(store, root, wiki_root, name, item, receipts, data)
+                except (GitUnavailable, KeyError, OSError, ValueError, sqlite3.Error):
+                    return
+                if receipt is not None:
+                    receipts_to_write[name[:-3]] = receipt
             for kind, item in chunk:
                 fd, name = _locate(root, wiki_root, kind, item, batch)
                 if kind == 'card':
                     check = lambda data, rel=item['rel']: trash.card_owned(root, wiki_root, rel, data, store)  # noqa: E731
                 else:
                     check = lambda data: True  # noqa: E731
-                outcome = 'changed' if fd is None else _remove(fd, name, item, budget, check)
+                deleted = (lambda data, n=name, i=item: record(n, i, data)) if kind == 'archive' else None
+                outcome = 'changed' if fd is None else _remove(fd, name, item, budget, check, deleted=deleted)
                 if outcome == 'budget':
                     break
                 if outcome == 'deleted':
@@ -166,6 +209,12 @@ def _run_batch(project: dict, root: Path, items: list, budget, counts: dict) -> 
     finally:
         batch.close(removed)
         counts['durabilityErrors'] += batch.errors
+        if receipts_to_write and not batch.errors:
+            try:
+                with pipeline.open_pipeline(root) as receipt_store:
+                    receipt_store.record_permanent_deletions(receipts_to_write)
+            except (OSError, ValueError, sqlite3.Error):
+                counts['durabilityErrors'] += 1
 
 
 def _wake(root: Path, selected) -> str:
@@ -271,3 +320,143 @@ def empty_wiki_trash(targets, preview_sha256: str, plan) -> dict:
     partial = bool(counts['remainingFiles'] or result['deferredProjects'])
     return {'status': 'partial' if partial else 'done', 'partial': partial, **counts, **result,
             'filesAttempted': budget.files_attempted, 'bytesRead': budget.bytes_read}
+
+
+def _missing_at(root, raw_path):
+    rel = PurePosixPath(raw_path)
+    if not rel.parts or rel.is_absolute() or '..' in rel.parts or rel.as_posix() != raw_path:
+        return False
+    if root.is_symlink() or not root.is_dir():
+        return False
+    fd, state = _open_dir_nofollow(root, rel.parts[:-1])
+    if fd is None:
+        return state == 'absent'
+    try:
+        os.lstat(rel.name, dir_fd=fd)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    return False
+
+
+def _git_checkout(root, deadline):
+    from memvane.kernel.paths import GitUnavailable, repo_facts
+    from memvane.wiki.lifecycle.git_branch_safety import _PROOF_ARGS, _proof_env
+
+    facts = repo_facts(root, deadline=deadline, env=_proof_env(), global_args=_PROOF_ARGS)
+    if facts is None:
+        if not _missing_at(root, '.git'):
+            raise GitUnavailable('git_unavailable')
+        return None, None
+    common_dir = facts['commonDir']
+    entry = common_dir.lstat()
+    if facts['linked'] or not stat.S_ISDIR(entry.st_mode):
+        raise GitUnavailable('git_unavailable')
+    identity = hashlib.sha256(repr((str(common_dir), entry.st_ino)).encode()).hexdigest()
+    return facts, identity
+
+
+def _absence_sweep(root, target, revisions, expected_git, deadline):
+    """Require exact path absence in every checkout, index and ref tree."""
+    from memvane.kernel.paths import run_git
+    from memvane.wiki.lifecycle.git_branch_safety import _PROOF_ARGS, _proof_env, PROOF_OPERATION_MARKERS
+
+    paths = [target, *(revision['path'] for revision in revisions)]
+    if not all(_missing_at(root, path) for path in paths):
+        return False
+    env = _proof_env()
+    facts, identity = _git_checkout(root, deadline)
+    if identity != expected_git:
+        return False
+    if facts is None:
+        return True
+    top, common = facts['toplevel'], facts['commonDir']
+
+    def markers_absent():
+        return all(_missing_at(facts['gitDir'], marker) for marker in PROOF_OPERATION_MARKERS)
+
+    if (not markers_absent()
+            or not _missing_at(common, 'shallow') or not _missing_at(common, 'info/grafts')):
+        return False
+    prefix = root.relative_to(top)
+    names = [(prefix / path).as_posix() for path in paths]
+
+    def git(*args, cwd=top):
+        return run_git([*_PROOF_ARGS, *args], cwd, deadline=deadline, env=env).stdout
+
+    head = git('rev-parse', '--verify', 'HEAD^{commit}').strip()
+    refs = git('for-each-ref', '--count=65', '--format=%(objectname)')
+    tips = set(refs.splitlines()) | {head}
+    worktrees = git('worktree', 'list', '--porcelain', '-z')
+    roots = [Path(os.fsdecode(entry[9:])) for entry in worktrees.split(b'\0') if entry.startswith(b'worktree ')]
+    if not roots or len(roots) > 16 or len(refs.splitlines()) > 64:
+        return False
+    for worktree in roots:
+        live = worktree / prefix
+        if not all(_missing_at(live, path) for path in paths):
+            return False
+        if git('ls-files', '-z', '--cached', '--', *names, cwd=worktree):
+            return False
+        tips.add(git('rev-parse', '--verify', 'HEAD^{commit}', cwd=worktree).strip())
+    if any(git('ls-tree', '-r', '-z', tip.decode() + '^{tree}', '--', *names) for tip in tips):
+        return False
+    for path, revision in zip(names[1:], revisions):
+        deletion = git('log', '-1', '--format=%H', '--diff-filter=D', '--no-renames',
+                       head.decode(), '--', path).strip().decode()
+        if not deletion or revision['size'] > 5_000_000:
+            return False
+        blob = deletion + '^:' + path
+        if (git('cat-file', '-s', blob).strip() != str(revision['size']).encode()
+                or hashlib.sha256(git('cat-file', 'blob', blob)).hexdigest() != revision['sha256']):
+            return False
+    return (head == git('rev-parse', '--verify', 'HEAD^{commit}').strip()
+            and refs == git('for-each-ref', '--count=65', '--format=%(objectname)')
+            and worktrees == git('worktree', 'list', '--porcelain', '-z')
+            and markers_absent()
+            and all(not git('ls-files', '-z', '--cached', '--', *names, cwd=worktree)
+                    and all(_missing_at(worktree / prefix, path) for path in paths) for worktree in roots))
+
+
+def settle_permanent_deletions(root, wiki_root, *, now=None):
+    """Run the bounded retention writer with fresh receipt, checkout and intent evidence."""
+    from memvane.kernel.paths import GitUnavailable
+    from memvane.wiki.pipeline import api as pipeline
+
+    try:
+        with pipeline.open_pipeline(root, readonly=True) as reader:
+            if not reader.has_permanent_deletion_receipts():
+                return 0
+    except FileNotFoundError:
+        return 0
+    locks = _try_locks(root, 0)
+    if locks is None:
+        return 0
+    with locks, pipeline.open_pipeline(root) as store:
+        trusted, receipts, aborted, intents = _load_retirement_ledger(root)
+        if not trusted or intents:
+            return 0
+        fd, _ = _open_dir_nofollow(root, trash.ARCHIVE_PARTS)
+        if fd is None:
+            return 0
+        try:
+            with os.scandir(fd) as entries:
+                if next(entries, None) is not None:
+                    return 0
+        finally:
+            os.close(fd)
+        deadline = time.monotonic() + 3
+
+        def prove(key, item):
+            if key in aborted or receipts.get(key) != item.get('retirement') or time.monotonic() >= deadline:
+                return False
+            try:
+                candidate = store.permanent_deletion_candidate(root, wiki_root, receipts[key], item['revisions'])
+                return (candidate == {k: v for k, v in item.items() if k != 'gitIdentity'}
+                        and _absence_sweep(root, item['targetPath'], item['revisions'], item['gitIdentity'], deadline))
+            except (KeyError, OSError, ValueError, GitUnavailable):
+                return False
+
+        return store.collect_permanent_deletions(prove, now=now)

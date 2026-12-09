@@ -87,16 +87,32 @@ class VerifyQueueMixin:
                         (_dumps(payload), time.time_ns(), job_id))
             return True
 
-    def finish_verify_job(self, job_id: str, claim_token: str, state: str, reason: str | None = None) -> bool:
+    def finish_verify_job(self, job_id: str, claim_token: str, state: str, reason: str | None = None,
+                          *, retry=None) -> bool:
         """End a claimed row: ``done``/``dropped`` drop its image, ``queued`` returns it."""
         if state not in ('done', 'dropped', 'queued'):
             raise ValueError('invalid verify state')
         blob = ', pending_blob = NULL' if state in TERMINAL_STATES else ''
         with self._write_tx() as cur:
+            row = cur.execute("SELECT target_path, payload_json FROM verify_jobs WHERE job_id=? AND state='claimed' "
+                              "AND claim_token=?", (job_id, claim_token)).fetchone()
+            if row is None:
+                return False
+            payload = json.loads(row['payload_json'])
+            payload.pop('_settlementRetry', None)
+            if retry is not None:
+                payload['_settlementRetry'] = retry
+                if state == 'dropped' and reason == 'requeue_exhausted':
+                    from memvane.wiki.pipeline.review_reload import verdict_row_from_job, write_review_suppression
+
+                    settled = verdict_row_from_job(row['target_path'], state, reason, payload)
+                    if settled is not None:
+                        proof, verdict = settled
+                        write_review_suppression(cur, row['target_path'], proof, verdict, time.time_ns())
             return cur.execute(
                 f'UPDATE verify_jobs SET state = ?, reason = ?, claim_pid = NULL, claim_token = NULL{blob}, '
-                "updated_ns = ? WHERE job_id = ? AND state = 'claimed' AND claim_token = ?",
-                (state, reason, time.time_ns(), job_id, claim_token)).rowcount > 0
+                "payload_json = ?, updated_ns = ? WHERE job_id = ?",
+                (state, reason, _dumps(payload), time.time_ns(), job_id)).rowcount > 0
 
     def release_verify_claim(self, claim_token: str) -> int:
         """Return every row still claimed by ``claim_token`` (an interrupted run)."""

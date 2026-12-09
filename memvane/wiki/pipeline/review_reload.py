@@ -164,8 +164,14 @@ def _halted_verdict_row(base: dict, recorded: dict | None, payload: dict) -> dic
     if recorded is not None and recorded.get('verdict') in ('fail', 'inconclusive'):
         return _stale_verdict_row(base, recorded, payload)
     ts = payload.get('ts') if isinstance(payload.get('ts'), str) else None
-    return {**base, 'verdict': None, 'result': REQUEUE_EXHAUSTED_REASON,
-            'reasons': [REQUEUE_EXHAUSTED_REASON], 'engine': None, 'ts': ts}
+    retry = payload.get('_settlementRetry')
+    row = {**base, 'verdict': None, 'result': REQUEUE_EXHAUSTED_REASON,
+           'reasons': [REQUEUE_EXHAUSTED_REASON], 'engine': None, 'ts': ts}
+    if isinstance(retry, dict) and isinstance(retry.get('reason'), str):
+        row['reasons'].append(retry['reason'])
+        if recorded is not None and recorded.get('verdict') == 'pass':
+            row.update(verdict='pass', engine=recorded.get('engine'), recorded=recorded)
+    return row
 
 
 def _is_terminal_verdict_row(state: str, reason: str | None) -> bool:

@@ -65,7 +65,7 @@ from memvane.wiki.workspace.api import read_queue
 from memvane.wiki.verify.review_queue import candidate_matches_job
 from memvane.wiki.verify.verification_stamp import render_discard_text, render_verification_text
 from memvane.wiki.engines.types import LIMIT_REASON
-from memvane.wiki.pipeline.types import provider_block
+from memvane.wiki.pipeline.types import provider_block, verify_retry_due
 # 경로는 전부 `compile_paths` 상수 테이블에서 온다.
 VERIFY_QUEUE_DEFAULT = cp.rel(ct.VERIFY_QUEUE)
 VERDICT_VALUES = {"pass", "fail", "inconclusive"}
@@ -74,6 +74,7 @@ MAX_SOURCES = 3
 # 후보가 다 떨어지면 종점이 있다(defer_or_drop). transient(timeout·실행 실패)와 구분된다.
 UNUSABLE_OUTPUT_REASONS = {"invalid_extractor_json", "invalid_verdict"}
 UNAVAILABLE_ENGINE_REASONS = {'extractor_unavailable', 'producing_engine_unavailable'}
+_SETTLEMENT_DELAYS = {'provenance_intent_write_failed': (30, 120), 'source_unknown': (0, 30, 120)}
 
 
 def extractor_builtins(compile_cfg: dict) -> list[str]:
@@ -1148,6 +1149,16 @@ def _drop_exhausted_claims(root: Path, store, exhausted: list[dict], log_path) -
     store.drop_jobs('verify', [item['jobId'] for item in exhausted], 'requeue_exhausted')
 
 
+def _settlement_retry(job, state, reason, observed):
+    delays = _SETTLEMENT_DELAYS.get(reason) if state == 'queued' else None
+    if delays is None:
+        return None
+    previous = job.get('_settlementRetry') or {}
+    count = previous.get('count', 0) + 1 if previous.get('reason') == reason else 1
+    return {'reason': reason, 'count': count,
+            'due': observed + delays[count - 1] if count <= len(delays) else None}
+
+
 def run(
     root: Path, config: dict, compile_cfg: dict, produced_targets: list[str] | None = None, *, now=None
 ) -> dict:
@@ -1182,6 +1193,7 @@ def run(
         reindex_wiki(root, config)
     if recovery.get('publishing'):
         return {**result, 'remaining': 1, 'reason': 'card_recovery_pending'}
+    engines.refresh_provider_auth(root)
     token = uuid.uuid4().hex
     returned = 0
     host_cache: dict = {}
@@ -1193,15 +1205,20 @@ def run(
         blocked = recovery['preparedTargets']
         observed = time.time()
         batch = store.claim_verify_batch(os.getpid(), token, budget=budget, produced=produced,
-                                         eligible=lambda job: job.get('targetPath') not in blocked and not provider_block(
-                                             verify_provider_engines(compile_cfg, job), limits, observed)[0])
+                                         eligible=lambda job: job.get('targetPath') not in blocked
+                                         and verify_retry_due(job, observed) is None
+                                         and not provider_block(verify_provider_engines(compile_cfg, job),
+                                                                limits, observed)[0])
         try:
             for row in batch['claimed']:
                 wiki_selected_laya.recheck(selected_route)
                 state, reason, processed = process_row(root, config, compile_cfg, vcfg, store, token,
                                                        row, log_path, selected_route, now=now,
                                                        host_cache=host_cache)
-                if state == 'queued' and reason in UNAVAILABLE_ENGINE_REASONS and reason == row.get('reason'):
+                retry = _settlement_retry(row['payload'], state, reason, time.time())
+                exhausted = retry is not None and retry['due'] is None
+                if exhausted or (state == 'queued' and reason in UNAVAILABLE_ENGINE_REASONS
+                                 and reason == row.get('reason')):
                     log_verdict(log_path, {**base_record(row['payload']), 'result': 'skipped',
                                            'reason': 'requeue_exhausted', 'lastFailure': reason})
                     state, reason, processed = 'dropped', 'requeue_exhausted', True
@@ -1210,7 +1227,7 @@ def run(
                 if state == "queued":
                     returned += 1
                 # 3번 기준: 실패하면 행이 claimed로 남고 아래 release가 queued로 되돌린다.
-                store.finish_verify_job(row['jobId'], token, state, reason)
+                store.finish_verify_job(row['jobId'], token, state, reason, retry=retry)
         finally:
             store.release_verify_claim(token)
     result["remaining"] = batch['remaining'] + returned + len(blocked)

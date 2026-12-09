@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import hashlib
 import math
+import os
+import stat
 import re
 import time
 from datetime import datetime
@@ -135,6 +137,46 @@ def provider_limits(root):
         return {}
 
 
+def _auth_revision(engine):
+    """Observe a native login store's revision without opening credential contents."""
+    stores = {'codex': ('CODEX_HOME', '.codex', 'auth.json'),
+              'claude': ('CLAUDE_CONFIG_DIR', '.claude', '.credentials.json')}
+    if engine not in stores:
+        return None
+    variable, default, name = stores[engine]
+    path = Path(os.environ.get(variable) or Path.home() / default) / name
+    if not path.is_absolute():
+        return None
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return 'missing'
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size == 0:
+        return None
+    identity = (str(path), info.st_ino, info.st_mtime_ns, info.st_size)
+    return hashlib.sha256(repr(identity).encode()).hexdigest()
+
+
+def refresh_provider_auth(root):
+    """Consume a newer native login revision for the affected engine only."""
+    from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.pipeline.types import PROVIDER_LIMIT_KIND
+
+    try:
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            limits = store.suppression_rows(PROVIDER_LIMIT_KIND)
+    except FileNotFoundError:
+        return
+    for engine, row in limits.items():
+        old = row['payload'].get('authRevision')
+        revision = _auth_revision(engine) if old else None
+        if revision not in (None, 'missing', old):
+            with pipeline.open_pipeline(root) as store:
+                store.clear_provider_limit(engine, started_ns=row['updatedNs'], shared=False)
+
+
 def _number(value):
     if type(value) in (int, float) and 0 <= value <= 10**12 and math.isfinite(value):
         return value
@@ -209,6 +251,7 @@ def call_paid(root, engine, key, proof, invoke):
     """Fence a paid attempt before invocation and retain its failure evidence."""
     from memvane.wiki.pipeline import api as pipeline
 
+    refresh_provider_auth(root)
     blocked, _ = provider_block((engine,), provider_limits(root), time.time())
     if blocked:
         return None, LIMIT_REASON, None
@@ -216,6 +259,7 @@ def call_paid(root, engine, key, proof, invoke):
     with pipeline.open_pipeline(root) as store:
         if not store.track_paid_attempt(key, proof):
             return None, 'paid_attempt_stalled', None
+    auth_revision = _auth_revision(engine)
     result, reason, code = invoke()
     with pipeline.open_pipeline(root) as store:
         if reason == LIMIT_REASON:
@@ -223,6 +267,9 @@ def call_paid(root, engine, key, proof, invoke):
             if limit is None:
                 reason = 'extractor_failed'
             else:
+                limit['authRevisions'] = {member: _auth_revision(member)
+                                          for member in limit.get('affectedEngines', ()) if member != engine}
+                limit['authRevisions'][engine] = auth_revision
                 store.note_provider_limit(engine, limit, permanent=limit['code'] in PERMANENT_CODES)
         if reason is None:
             store.clear_provider_limit(engine, started_ns=started)

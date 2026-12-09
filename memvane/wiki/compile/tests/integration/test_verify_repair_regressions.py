@@ -190,6 +190,42 @@ class VerifyRepairRegressions(ReviewReload):
                     self.assertEqual(invoke.call_count, len(waits) + 1)
                 self.assertEqual(self.open_rows(), ['alpha.md'])
 
+    def test_f16_native_reauthentication_clears_only_its_engine_gate(self):
+        import hashlib
+        from memvane.wiki.compile.selected_execution import work_availability
+
+        self.fresh_project()
+        self.compile_card('alpha', engine='claude')
+        self.compile_card('beta', engine='codex')
+        claude, codex = self.tmp / 'test-claude-login', self.tmp / 'test-codex-login'
+        claude.mkdir()
+        codex.mkdir()
+        credentials = claude / '.credentials.json'
+        credentials.write_text('fixture login marker')
+        (codex / 'auth.json').write_text('fixture login marker')
+        scope = hashlib.sha256(b'test shared account').hexdigest()
+        first_calls = []
+
+        def initial(_argv, payload, _timeout, _root):
+            first_calls.append(payload['engine'])
+            return {'code': 'subscription_inactive', 'scopeHash': scope,
+                    'affectedEngines': ['claude', 'codex']}, 'provider_limit', 1
+
+        with mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(claude), 'CODEX_HOME': str(codex)}):
+            with mock.patch.object(engines_api, 'run_extractor', initial):
+                self.run_verify(2)
+                self.run_verify(2)
+            self.assertEqual(first_calls, ['claude'])
+            self.assertEqual(set(engines_api.provider_limits(self.root)), {'claude', 'codex'})
+            credentials.write_text('fixture revised login marker')
+            status = work_availability(self.root, self.config)
+            self.assertEqual((status['runnable']['verify'], status['quotaOnly']['verify']), (1, 1))
+            fake = self.fake(FAIL)
+            self.run_verify(2)
+            self.run_verify(2)
+            self.assertEqual(len(fake.calls), 1)
+            self.assertEqual(set(engines_api.provider_limits(self.root)), {'codex'})
+
     def test_h4_h11_f13_released_retention_then_current_review(self):
         for writer_tag, expected in ((None, (0, 1, 0)), ('v1.1.15', (1, 0, 1))):
             with self.subTest(writer=writer_tag):
@@ -224,6 +260,45 @@ class VerifyRepairRegressions(ReviewReload):
                 self.assertEqual(self.reload()['queued'], 0)
                 self.run_verify()
                 self.assertEqual(len(fake.calls), expected[-1])
+
+    def test_f12_f13_tagged_retention_in_a_different_checkout_then_recovery(self):
+        for tag, expected_slot, new_boot in (('v1.1.12', 1, False), ('v1.1.15', 0, True)):
+            with self.subTest(tag=tag, new_boot=new_boot):
+                self.fresh_project()
+                self.project.git('init', '-q')
+                self.project.commit('empty view', everything=False)
+                away = self.project.git('rev-parse', 'HEAD').strip()
+                path = self.compile_card('alpha')
+                first = self.fake(FAIL)
+                self.run_verify()
+                self.assertEqual(len(first.calls), 1)
+                target = path.relative_to(self.root).as_posix()
+                self.project.git('add', '-f', target, 'docs/alpha.md')
+                self.project.commit('view with card', everything=False)
+                self.project.git('checkout', '-q', '--detach', away)
+                self.assertFalse(path.exists())
+                days = 0 if tag == 'v1.1.12' else 91
+                result = self.released(tag, 'tagged_released_pipeline.py', 'maintain', self.root, days)
+                self.assertEqual(result['rows']['verify_verdict'], expected_slot)
+                self.project.git('checkout', '-q', 'main')
+                real_lstat = Path.lstat
+                actual = real_lstat(path)
+
+                def observe(entry):
+                    if entry != path or not new_boot:
+                        return real_lstat(entry)
+                    return SimpleNamespace(st_dev=actual.st_dev + 1, st_ino=actual.st_ino,
+                                           st_mode=actual.st_mode, st_size=actual.st_size,
+                                           st_mtime_ns=actual.st_mtime_ns, st_ctime_ns=actual.st_ctime_ns)
+
+                with pipeline.open_pipeline(self.root, readonly=True) as store, mock.patch.object(Path, 'lstat', observe):
+                    self.assertEqual(store.card_recovery_state(self.root, self.wiki, target)['currentSha256'],
+                                     self.sha('alpha'))
+                with mock.patch.object(Path, 'lstat', observe):
+                    report = self.reload()
+                self.assertEqual((report['queued'], report['reviewed']), (0, 1), report)
+                self.run_verify()
+                self.assertEqual(len(first.calls), 1)
 
     def records(self):
         with pipeline.open_pipeline(self.root, readonly=True) as store:
@@ -545,7 +620,11 @@ class VerifyRepairRegressions(ReviewReload):
                 self.run_verify()
             self.assertEqual(len(fake.calls), 0)
             self.assertEqual((self.records()[0]['state'], self.records()[0]['reason']), ('queued', 'source_unknown'))
+        due = self.records()[0]['payload']['_settlementRetry']['due']
         self.run_verify()
+        self.assertEqual(len(fake.calls), 0)
+        with mock.patch.object(time, 'time', return_value=due):
+            self.run_verify()
         self.assertEqual(len(fake.calls), 1)
         self.assertEqual(self.status('alpha'), 'verified')
 

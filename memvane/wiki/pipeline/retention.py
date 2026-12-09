@@ -24,14 +24,18 @@ import time
 from typing import Callable, Iterable
 
 from memvane.kernel import cooldown as kernel_cooldown
-from memvane.wiki.pipeline.review_reload import verdict_row_from_job, write_review_suppression
+from memvane.wiki.pipeline.decisions import supersession_proof_key
+from memvane.wiki.pipeline.review_reload import revisions_digest_of, verdict_row_from_job, write_review_suppression
 from memvane.wiki.pipeline.types import (AUDIT_KINDS, AUDIT_RETENTION, CAPACITY_ANSWER_KIND,
-                                         GENERATIONS_PER_CARD, PRESERVED_DISCARD_TEMP_KIND,
+                                         GENERATIONS_PER_CARD, PERMANENT_DELETION_KIND,
+                                         PRESERVED_DISCARD_TEMP_KIND, SUPERSESSION_PROOF_KIND,
                                          RETENTION_BATCH, TERMINAL_RETENTION_NS, VACUUM_PAGES,
-                                         VERIFY_VERDICT_KIND)
+                                         VERIFY_PROOF_KIND, VERIFY_VERDICT_KIND)
 
 SUPPRESSION_CURSOR = 'retention.suppressionCursor'
 TERMINAL_JOB_STATES = ('done', 'dropped')
+_DELETION_CURSOR = 'retention.permanentDeletionCursor'
+_DELETION_BATCH = 16
 
 
 def _delete_ids(cur, table: str, column: str, select_sql: str, values: tuple) -> int:
@@ -252,6 +256,105 @@ class RetentionMixin:
             cur.execute('INSERT INTO pipeline_meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET '
                         'value = excluded.value', (SUPPRESSION_CURSOR, last))
         return removed
+
+    def has_permanent_deletion_receipts(self) -> bool:
+        return self._conn.execute("SELECT 1 FROM suppressions WHERE kind=? "
+                                  "AND json_extract(payload_json, '$.settled') IS NULL LIMIT 1",
+                                  (PERMANENT_DELETION_KIND,)).fetchone() is not None
+
+    def permanent_deletion_candidate(self, root, wiki_root, retirement, revisions):
+        target = retirement['path']
+        status = self.card_recovery_state(root, wiki_root, target)
+        image, generation = status['cardImage'] or {}, status['generation'] or {}
+        digest = revisions_digest_of(revisions)
+        origin = generation.get('originKey', '')
+        if (not digest or not origin.startswith('publish:')
+                or generation.get('sourceRevisionsDigest') != digest or not generation.get('cardSha256')
+                or status['currentSha256'] is not None or any(status['openIntents'].values())
+                or image.get('bodyHash') != retirement['cardSha']):
+            return None
+        return {'targetPath': target, 'cardSha': retirement['cardSha'], 'retirement': retirement,
+                'publishOrigin': origin, 'image': image, 'generatedSha': generation['cardSha256'],
+                'revisionsDigest': digest, 'revisions': revisions}
+
+    def record_permanent_deletions(self, receipts) -> None:
+        """Record bytes removed by the sealed trash writer after directory fsync."""
+        now_ns = time.time_ns()
+        with self._write_tx() as cur:
+            cur.executemany(
+                'INSERT INTO suppressions(kind, key, body_hash, payload_json, updated_ns) VALUES(?, ?, ?, ?, ?) '
+                'ON CONFLICT(kind, key) DO NOTHING',
+                [(PERMANENT_DELETION_KIND, digest, item['cardSha'], json.dumps(item, sort_keys=True), now_ns)
+                 for digest, item in receipts.items()])
+
+    def collect_permanent_deletions(self, prove_absence, *, now=None) -> int:
+        """Rotate through mature receipts. The caller proves absence under card and mutation locks."""
+        now_ns = int((time.time() if now is None else now()) * 10**9)
+        after = self.meta_get(_DELETION_CURSOR) or ''
+        rows = self._conn.execute(
+            'SELECT * FROM suppressions WHERE kind=? AND key>? AND updated_ns<=? '
+            "AND json_extract(payload_json, '$.settled') IS NULL ORDER BY key LIMIT ?",
+            (PERMANENT_DELETION_KIND, after, now_ns - TERMINAL_RETENTION_NS, _DELETION_BATCH)
+        ).fetchall()
+        removed = 0
+        for receipt in rows:
+            item = json.loads(receipt['payload_json'])
+            if prove_absence(receipt['key'], item):
+                removed += self._settle_permanent_deletion(receipt, item)
+        self.meta_set(_DELETION_CURSOR, rows[-1]['key'] if len(rows) == _DELETION_BATCH else '')
+        return removed
+
+    def _settle_permanent_deletion(self, receipt, item) -> int:
+        target, origin = item['targetPath'], item['publishOrigin']
+        with self._write_tx() as cur:
+            current = cur.execute('SELECT * FROM suppressions WHERE kind=? AND key=?',
+                                  (PERMANENT_DELETION_KIND, receipt['key'])).fetchone()
+            if tuple(current or ()) != tuple(receipt):
+                return 0
+            # A terminal row that is still retained could recreate a verdict at promotion.
+            if cur.execute('SELECT 1 FROM verify_jobs WHERE target_path=? LIMIT 1', (target,)).fetchone():
+                return 0
+            candidates = cur.execute(
+                "SELECT * FROM suppressions WHERE (kind=? AND key=?) OR "
+                "(kind=? AND json_valid(key) AND json_extract(key, '$[0]')=? "
+                "AND json_extract(key, '$[1]')=?)",
+                (VERIFY_VERDICT_KIND, target, VERIFY_PROOF_KIND, target, origin)).fetchall()
+            protected = {row['body_hash'] for row in candidates if row['kind'] == VERIFY_PROOF_KIND}
+            removed = 0
+            for row in candidates:
+                payload = json.loads(row['payload_json'])
+                bound = payload.get('publishOrigin')
+                # A successful stamp can replace the canonical payload after
+                # moving the live image away from the generated bytes.
+                same_publication = bound == origin or (bound is None and row['kind'] == VERIFY_VERDICT_KIND
+                                                       and row['body_hash'] in protected)
+                if (same_publication
+                        and payload.get('cardSha256') in (item['cardSha'], item['generatedSha'])
+                        and payload.get('sourceRevisionsDigest') == item['revisionsDigest']):
+                    removed += self._delete_permanent_proof(cur, receipt, row)
+            for revision in item['revisions']:
+                path, sha = revision['path'], revision['sha256']
+                key = supersession_proof_key(path, sha, revision)
+                for kind, key in (('supersession', path), (SUPERSESSION_PROOF_KIND, key)):
+                    row = cur.execute('SELECT * FROM suppressions WHERE kind=? AND key=? AND body_hash=?',
+                                      (kind, key, sha)).fetchone()
+                    if row is None:
+                        continue
+                    payload = json.loads(row['payload_json'])
+                    if (payload.get('collection') == revision['collection'] and payload.get('size') == revision['size']
+                            and payload.get('outcome') != 'pending'):
+                        removed += self._delete_permanent_proof(cur, receipt, row)
+            cur.execute('UPDATE suppressions SET payload_json=? WHERE kind=? AND key=?',
+                        (json.dumps({**item, 'settled': True}, sort_keys=True), PERMANENT_DELETION_KIND, receipt['key']))
+            return removed
+
+    @staticmethod
+    def _delete_permanent_proof(cur, receipt, row) -> int:
+        if row['updated_ns'] > receipt['updated_ns']:
+            return 0
+        return cur.execute('DELETE FROM suppressions WHERE kind=? AND key=? AND updated_ns=? AND body_hash=? '
+                           'AND payload_json=?', (row['kind'], row['key'], row['updated_ns'],
+                                                   row['body_hash'], row['payload_json'])).rowcount
 
     def reclaim_space(self) -> str:
         """Convert a database created without incremental auto-vacuum once, then free pages."""

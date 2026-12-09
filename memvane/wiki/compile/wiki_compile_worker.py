@@ -1663,9 +1663,15 @@ def _retention_pass(root: Path, config: dict, selected_route) -> dict:
                     if isinstance(item, dict) and item.get('role') != 'wiki'
                     and isinstance(item.get('sourceRoot'), str)]
     try:
-        return pipeline.maintain(root, wiki_root=wiki_root, source_roots=source_roots)
+        report = pipeline.maintain(root, wiki_root=wiki_root, source_roots=source_roots)
     except (OSError, ValueError, sqlite3.Error):
         return {}
+    from memvane.wiki.lifecycle import api as lifecycle
+    try:
+        report['permanentDeletions'] = lifecycle.settle_permanent_deletions(root, wiki_root)
+    except (OSError, ValueError, sqlite3.Error):
+        pass
+    return report
 
 
 def _prune_capacity_answers(root):
@@ -1736,6 +1742,7 @@ def _unrecovered_pass(args):
 
 def _claim_order(root, compile_cfg, rows):
     from memvane.wiki.pipeline.types import provider_block
+    engines_api.refresh_provider_auth(root)
     limits = engines_api.provider_limits(root)
     if limits:
         # A quota-only head must not consume the batch slots of runnable source rows.

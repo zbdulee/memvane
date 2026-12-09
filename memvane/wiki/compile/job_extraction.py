@@ -12,7 +12,8 @@ from pathlib import Path
 
 from memvane.settings import api as settings
 from memvane.wiki.card import api as wiki_freshness, types as wiki_markers
-from memvane.wiki.engines.api import builtin_adapter_argv, call_paid, complete_attempt, provider_limits
+from memvane.wiki.engines.api import (builtin_adapter_argv, call_paid, complete_attempt, provider_limits,
+                                     refresh_provider_auth)
 from memvane.wiki.engines.types import LIMIT_REASON
 from memvane.wiki.pipeline.types import provider_block
 from memvane.wiki.workspace import api as workspace
@@ -118,6 +119,8 @@ def _attempts(root, compile_cfg, job, target, revision, selected_route, plan, *,
         cached = continuing and attempt_engine == work.state['engine']
         if not cached and (continuing or attempt_argv is None or attempt_engine in plan.prior_attempts):
             continue
+        if not cached:
+            refresh_provider_auth(root)
         if not cached and provider_block((attempt_engine,), provider_limits(root), time.time())[0]:
             quota_wait = True
             continue

@@ -154,13 +154,18 @@ class Child(DispatchCase):
 
 
 class Results(DispatchCase):
-    def test_f16_a_quota_only_drain_reserves_a_new_wake_revision_before_ack(self):
-        path = self.home / 'provider-wakes'
+    def test_h12_f16_a_timed_drain_reserves_a_new_wake_revision_before_ack(self):
+        for reason in ('provider_limit', 'verify_settlement_wait'):
+            with self.subTest(reason=reason):
+                self.assert_scheduled_compile_drain(reason)
+
+    def assert_scheduled_compile_drain(self, reason):
+        path = self.home / reason
         path.mkdir(mode=0o700)
         queue = runtime.wake_queue(path)
         kind, target = 'laya-compile', str(self.project)
         now = time.time()
-        result = {'state': 'drained', 'reason': 'provider_limit', 'nextDue': now + 600}
+        result = {'state': 'drained', 'reason': reason, 'nextDue': now + 600}
 
         def offer(wake, project, *, delay, start):
             self.assertFalse(start)

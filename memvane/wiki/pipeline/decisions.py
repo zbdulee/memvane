@@ -15,7 +15,7 @@ from memvane.wiki.pipeline.types import (CARD_IMAGE_KIND, DEDUP_STATES, DISCARD_
                                          PAID_ATTEMPT_KIND, PROVIDER_LIMIT_KIND,
                                          SUPERSESSION_PROOF_KIND, SUPPRESSION_KINDS,
                                          UNOWNED_CARD_KIND, VERIFY_PROOF_KIND, VERIFY_VERDICT_KIND,
-                                         PipelineError, provider_block)
+                                         PipelineError, provider_block, verify_retry_due)
 from memvane.wiki.pipeline.verify_queue import IN_TARGET_LIST, target_list_param
 
 
@@ -210,7 +210,8 @@ class DecisionLedgerMixin:
     def has_waiting_work(self) -> bool:
         return self._conn.execute(
             'SELECT 1 FROM suppressions WHERE kind=? UNION ALL SELECT 1 FROM verify_jobs '
-            "WHERE state IN ('queued', 'claimed') AND reason='publish_exchange_unsupported' LIMIT 1",
+            "WHERE state IN ('queued', 'claimed') AND "
+            "(reason='publish_exchange_unsupported' OR json_type(payload_json, '$._settlementRetry')='object') LIMIT 1",
             (PROVIDER_LIMIT_KIND,),
         ).fetchone() is not None
 
@@ -219,7 +220,7 @@ class DecisionLedgerMixin:
         now = time.time() if now is None else now
         work = {'runnable': {'source': 0, 'verify': 0, 'refresh': 0},
                 'quotaOnly': {'source': 0, 'verify': 0, 'refresh': 0}, 'quotaVerifyTargets': [],
-                'publishHeld': 0, 'nextDue': None}
+                'publishHeld': 0, 'settlementWaiting': 0, 'nextDue': None}
         with self._conn:
             self._conn.execute('BEGIN')
             queued = {kind: self.queued_jobs(kind, states=('queued', 'claimed')) for kind in ('source', 'verify')}
@@ -232,10 +233,14 @@ class DecisionLedgerMixin:
                 if kind == 'verify' and isinstance(verdict, dict) and verdict.get('exchangeHeld') is True:
                     work['publishHeld'] += 1
                     continue
-                blocked, due = provider_block(resolve(job), limits, now)
-                work['quotaOnly' if blocked else 'runnable'][kind] += 1
-                if blocked and kind == 'verify' and isinstance(job.get('targetPath'), str):
-                    work['quotaVerifyTargets'].append(job['targetPath'])
+                due = verify_retry_due(job, now) if kind == 'verify' else None
+                if due is not None:
+                    work['settlementWaiting'] += 1
+                else:
+                    blocked, due = provider_block(resolve(job), limits, now)
+                    work['quotaOnly' if blocked else 'runnable'][kind] += 1
+                    if blocked and kind == 'verify' and isinstance(job.get('targetPath'), str):
+                        work['quotaVerifyTargets'].append(job['targetPath'])
                 if due is not None and (work['nextDue'] is None or due < work['nextDue']):
                     work['nextDue'] = due
         return work
@@ -284,20 +289,26 @@ class DecisionLedgerMixin:
                 members.update(evidence.get('affectedEngines') or ())
             observed = time.time_ns()
             for member in sorted(members):
+                other = self.get_suppression(PROVIDER_LIMIT_KIND, member) if member != engine else prior
                 if member != engine:
-                    other = self.get_suppression(PROVIDER_LIMIT_KIND, member)
                     if other is not None and other['payload'].get('scopeHash') != payload.get('scopeHash'):
                         continue
-                _write_progress(cur, PROVIDER_LIMIT_KIND, member, evidence['code'], payload, observed)
+                row = dict(payload)
+                revision = evidence.get('authRevisions', {}).get(member)
+                if revision is not None:
+                    row['authRevision'] = revision
+                elif other is not None and other['payload'].get('authRevision'):
+                    row['authRevision'] = other['payload']['authRevision']
+                _write_progress(cur, PROVIDER_LIMIT_KIND, member, evidence['code'], row, observed)
             return payload
 
-    def clear_provider_limit(self, engine, *, started_ns):
+    def clear_provider_limit(self, engine, *, started_ns, shared=True):
         """Newer quota evidence survives an overlapping success or recovery signal."""
         with self._write_tx() as cur:
             prior = self.suppression_rows(PROVIDER_LIMIT_KIND, [engine]).get(engine)
             if prior is None or prior['updatedNs'] > started_ns:
                 return False
-            scope = prior['payload'].get('scopeHash')
+            scope = prior['payload'].get('scopeHash') if shared else None
             return cur.execute('DELETE FROM suppressions WHERE kind=? AND updated_ns<=? '
                                "AND (key=? OR json_extract(payload_json, '$.scopeHash')=?)",
                                (PROVIDER_LIMIT_KIND, started_ns, engine, scope)).rowcount > 0

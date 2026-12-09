@@ -498,7 +498,8 @@ def _carry_cleanup(failure, source):
 
 
 def _reserve_provider_wake(kind, project, result):
-    if kind != 'laya-compile' or result.get('reason') != 'provider_limit' or result.get('nextDue') is None:
+    if (kind != 'laya-compile' or result.get('reason') not in ('provider_limit', 'verify_settlement_wait')
+            or result.get('nextDue') is None):
         return
     from memvane.runtime.api import request
 

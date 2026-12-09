@@ -222,8 +222,11 @@ def work_availability(project: Path, config: dict, refreshes=(), *, now=None):
     from memvane.wiki.pipeline import api as pipeline
     from memvane.wiki.verify.api import verify_provider_engines
 
+    from memvane.wiki.engines import api as engines
+
     compile_cfg = config.get('compile') or {}
     try:
+        engines.refresh_provider_auth(project)
         with pipeline.open_pipeline(project, readonly=True) as store:
             return store.work_availability(source_engines=lambda job: compile_provider_engines(compile_cfg, job),
                                            verify_engines=lambda job: verify_provider_engines(compile_cfg, job),
@@ -231,7 +234,7 @@ def work_availability(project: Path, config: dict, refreshes=(), *, now=None):
     except FileNotFoundError:
         return {'runnable': {'source': 0, 'verify': 0, 'refresh': len(refreshes)},
                 'quotaOnly': {'source': 0, 'verify': 0, 'refresh': 0}, 'quotaVerifyTargets': [],
-                'publishHeld': 0, 'nextDue': None}
+                'publishHeld': 0, 'settlementWaiting': 0, 'nextDue': None}
 
 
 def _quota_work(project, bound, refreshes=None):
@@ -263,6 +266,8 @@ def _quota_drained(project, bound, result):
         return {'state': 'deferred', 'reason': 'compile_refresh_ledger_unavailable'}
     if work and any(work['quotaOnly'].values()):
         return {**result, 'reason': 'provider_limit', 'nextDue': work['nextDue']}
+    if work and work['settlementWaiting']:
+        return {**result, 'reason': 'verify_settlement_wait', 'nextDue': work['nextDue']}
     return result
 
 
