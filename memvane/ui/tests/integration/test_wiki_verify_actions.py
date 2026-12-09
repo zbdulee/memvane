@@ -77,6 +77,10 @@ def tree_files(root):
 class _WikiVerifyCase(_Phase2Case):
     def setUp(self):
         super().setUp()
+        # The verifier settings writer honors XDG_CONFIG_HOME even with a fixture HOME.
+        config_home = mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': str(self.home / '.config')})
+        config_home.start()
+        self.addCleanup(config_home.stop)
         guard = mock.patch('memvane.kernel.memvane_execution_guard.require_cached_plugin_for_live_write')
         guard.start()
         self.addCleanup(guard.stop)
