@@ -343,8 +343,9 @@ def ensure_service(*, root=None, python=None, learning_root=None, spawn=None):
     """Start, attach to or replace the per-user service; never waits for it.
 
     Returns ``ready``, ``starting`` or ``replacing``; raises ResourceDeferred
-    ``laya_service_protocol_mismatch`` for an older client of an incompatible
-    newer service. ``python`` asks for that interpreter (learning inference).
+    ``laya_service_protocol_mismatch`` for an incompatible newer service or
+    ``laya_service_newer_bundle`` when a compatible newer host owns inference.
+    ``python`` asks for that interpreter (learning inference).
     A copy outside a host install path never starts, replaces or joins the
     live service (ResourceDeferred ``live_write_requires_plugin_cache``).
     """
@@ -362,14 +363,17 @@ def ensure_service(*, root=None, python=None, learning_root=None, spawn=None):
         if not _lease_held(root):
             _spawn(root, python=python, learning_root=learning_root, spawn=spawn)
         return 'starting'
-    status = answer.get('status')
+    status, owner_bundle = answer.get('status'), answer.get('bundle')
+    compatible = PROTOCOL in (answer.get('protocols') or ())
+    if (python is not None and compatible and isinstance(owner_bundle, dict)
+            and newer(owner_bundle, mine)):
+        raise _deferred('laya_service_newer_bundle')
     if status == 'draining':
         _spawn(root, python=python, learning_root=learning_root, spawn=spawn)
         return 'replacing'
-    replace = newer(mine, answer.get('bundle'))
-    compatible = PROTOCOL in (answer.get('protocols') or ())
+    replace = newer(mine, owner_bundle)
     if (not replace and python is not None and answer.get('python') != str(python)
-            and compatible and mine.get('version') == (answer.get('bundle') or {}).get('version')):
+            and compatible and mine.get('version') == (owner_bundle or {}).get('version')):
         # A learning request needs the trainer interpreter; same release only.
         replace = True
     if replace:
