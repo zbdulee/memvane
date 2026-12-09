@@ -1,0 +1,22 @@
+memvane/kernel/errors.py
+  h_42d950683aaaea 3,16-19
+memvane/learning/context_learning/inference_score.py
+  h_42d950683aaaea 8,12,33-36,39
+memvane/learning/context_learning/selection_read.py
+  h_42d950683aaaea 16-19,72-82
+memvane/learning/tests/integration/test_local_learning_settings.py
+  h_42d950683aaaea 678-736
+memvane/settings/config.py
+  h_42d950683aaaea 1009,1012,1014
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "b38a412fe0cceffebbc57215f94c56176db5ec32",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
