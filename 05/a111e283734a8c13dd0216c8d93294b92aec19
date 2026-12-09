@@ -1,0 +1,16 @@
+ui/dist/assets/app.js
+  h_42d950683aaaea 1,8,17
+ui/src/App.tsx
+  h_42d950683aaaea 189
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "05a111e283734a8c13dd0216c8d93294b92aec19",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
