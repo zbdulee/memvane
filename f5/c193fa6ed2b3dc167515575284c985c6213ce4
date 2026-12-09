@@ -1,0 +1,26 @@
+memvane/learning/README.md
+  h_42d950683aaaea 279,511-512
+memvane/recall/tests/integration/test_required_selection.py
+  h_42d950683aaaea 99-126
+memvane/recall/verified_rows.py
+  h_42d950683aaaea 28-29,84-85,105-108,179
+memvane/resident/README.md
+  h_42d950683aaaea 13-15
+memvane/resident/resident_service.py
+  h_42d950683aaaea 17-20,22-23
+memvane/settings/README.md
+  h_42d950683aaaea 4
+skills/logs/scripts/logs.py
+  h_42d950683aaaea 106
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "f5c193fa6ed2b3dc167515575284c985c6213ce4",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
