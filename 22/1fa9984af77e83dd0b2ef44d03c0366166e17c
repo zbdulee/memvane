@@ -1,0 +1,14 @@
+memvane/resident/resident_service.py
+  h_42d950683aaaea 17-21
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "221fa9984af77e83dd0b2ef44d03c0366166e17c",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
