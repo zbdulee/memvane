@@ -313,8 +313,23 @@ def _review_existing_cards(project, bound, request, result, deadline):
         dedup.log(f'DEFER: existing card review ({type(exc).__name__})')
 
 
+def _pending_discard_intents(project: Path) -> int | None:
+    """Count pending Stage C ``discard_intent`` rows without locking; None when ledger is unreadable."""
+    from memvane.wiki.pipeline import api as pipeline
+    try:
+        summary = pipeline.pipeline_summary(project)
+    except (OSError, ValueError, sqlite3.Error):
+        return None
+    if not isinstance(summary, dict) or summary.get('ledger') == 'unreadable':
+        return None
+    tables = summary.get('tables')
+    sup = (tables or {}).get('suppressions') if isinstance(tables, dict) else None
+    by_kind = (sup or {}).get('byKind') if isinstance(sup, dict) else None
+    return int((by_kind or {}).get('discard_intent', 0))
+
+
 def _backlog(project: Path, source: Path, bound):
-    """Source rows, active refresh events and pending retirements; None if unknown.
+    """Source rows, active refresh events, pending retirements and discard intents; None if unknown.
 
     The verify queue is left out: its rows are rewritten when they are kept,
     and a pass that only has verify work left was never counted as progress.
@@ -326,12 +341,15 @@ def _backlog(project: Path, source: Path, bound):
         unresolved = wiki_freshness.unresolved_pending_refreshes_strict(project)
         if unresolved is None:
             return None
+        pending_discards = _pending_discard_intents(project)
+        if pending_discards is None:
+            return None
         count = len(refresh_settlement.unsettled(project, [
             item for item in unresolved if not excluded_source(
                 item['sourcePath'], bound[0]['recallSettings']['skipPaths'], wiki_source=True)]))
         from memvane.wiki.workspace import api as workspace
         count += len(workspace.read_queue(source))
-        return count + supersession.pending_work(project)
+        return count + supersession.pending_work(project) + pending_discards
     except Exception:
         return None
 
@@ -380,7 +398,11 @@ def _idle_locked(project: Path, source: Path, verify: Path, bound, *, include_li
     # recall; the compile wake has nothing left to do for it.
     from memvane.wiki.compile import refresh_settlement, supersession
     try:
-        if supersession.pending_work(project) or refresh_settlement.unsettled(project, active_unresolved):
+        pending_discards = _pending_discard_intents(project)
+        if pending_discards is None:
+            return None
+        if (supersession.pending_work(project) or pending_discards
+                or refresh_settlement.unsettled(project, active_unresolved)):
             return False
     except (OSError, ValueError, sqlite3.Error):
         return None

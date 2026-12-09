@@ -7,8 +7,11 @@ import {useEffect, useMemo, useRef, useState} from 'preact/hooks';
 import type {
   SourceSpan,
   TargetId,
+  WikiCardActionApplyResponse,
+  WikiCardActionPreview,
   WikiCardDetail,
   WikiCardMeta,
+  WikiCardStatus,
   WikiDedupStatus,
   WikiGeneratedSummary,
   WikiLedgerSummary,
@@ -22,6 +25,7 @@ import type {
 import {Badge, type Tone} from '../components/Badge';
 import {SafeMarkdown, cardHash} from '../components/SafeMarkdown';
 import {
+  type DiscardedRecompileHandlers,
   WikiGeneratedStatusBar,
   WikiV1MigrationBanner,
   WikiVerifyBadge,
@@ -47,6 +51,10 @@ export interface WikiLoaders {
 export interface WikiPageProps extends WikiLoaders {
   selected: WorktreeNode | null;
   refreshToken?: number;
+  readOnly?: boolean;
+  previewRecompile?: (targetId: TargetId, rel: string) => Promise<WikiCardActionPreview>;
+  applyRecompile?: (targetId: TargetId, rel: string, previewSha256: string) => Promise<WikiCardActionApplyResponse>;
+  onRecompiled?: () => void;
 }
 
 type Load<T> = {state: 'idle'} | {state: 'loading'} | {state: 'loaded'; data: T} | {state: 'failed'; message: string};
@@ -70,7 +78,17 @@ const FILTERS: readonly {id: WikiListFilter; label: string; title?: string}[] = 
   },
   {id: 'hidden', label: 'skipPaths 숨김'},
   {id: 'over_budget', label: '700토큰 초과', title: OVER_BUDGET_HINT},
+  {
+    id: 'discarded',
+    label: '휴지통',
+    title: '연속 검수 부정으로 보류된 카드입니다. 원문 편집 또는 재컴파일로 회복할 수 있습니다.',
+  },
 ];
+
+function statusTone(status: WikiCardStatus): Tone {
+  if (status === 'verified') return 'green';
+  return status === 'discarded' ? 'red' : 'amber';
+}
 
 const STALE_BADGE: Record<WikiStaleReason, {tone: 'red' | 'amber'; label: string; title: string}> = {
   source_deleted: {tone: 'red', label: '원문 삭제', title: '카드가 인용한 원문 파일이 이 체크아웃에 없습니다.'},
@@ -178,7 +196,7 @@ function openCard(targetId: TargetId, rel: string | null): void {
 function CardBadges({card}: {card: WikiCardMeta}) {
   return (
     <div class="cell-badges">
-      <Badge tone={card.status === 'verified' ? 'green' : 'amber'}>{card.status}</Badge>
+      <Badge tone={statusTone(card.status)}>{card.status}</Badge>
       {card.staleReason !== null
         ? <Badge tone={STALE_BADGE[card.staleReason].tone} title={STALE_BADGE[card.staleReason].title}>{STALE_BADGE[card.staleReason].label}</Badge>
         : null}
@@ -315,7 +333,7 @@ function Frontmatter({detail, targetId, resolveCard}: {
     <div class="table-wrap wiki-frontmatter">
       <table>
         <tbody>
-          <tr><th>status</th><td><Badge tone={front.status === 'verified' ? 'green' : 'amber'}>{front.status}</Badge></td></tr>
+          <tr><th>status</th><td><Badge tone={statusTone(front.status)}>{front.status}</Badge></td></tr>
           <tr><th>createdBy</th><td class="mono">{front.createdBy === null ? '—' : safeText(front.createdBy)}</td></tr>
           <tr>
             <th>sourceRevisions</th>
@@ -363,6 +381,7 @@ function CardDetail(props: {
   resolveCard: (name: string) => string | null;
   openSource: string | null;
   onSource: (path: string) => void;
+  discardedRecompile?: DiscardedRecompileHandlers | undefined;
 }) {
   const {detail, targetId} = props;
   const paths = sourcePaths(detail);
@@ -370,7 +389,11 @@ function CardDetail(props: {
     <div class="wiki-detail">
       {props.overBudget ? <p class="card-sub">{OVER_BUDGET_HINT}</p> : null}
       <Frontmatter detail={detail} targetId={targetId} resolveCard={props.resolveCard} />
-      <WikiVerifyStatusPanel key={`${detail.targetId}:${detail.rel}`} detail={detail} />
+      <WikiVerifyStatusPanel
+        key={`${detail.targetId}:${detail.rel}`}
+        detail={detail}
+        discardedRecompile={props.discardedRecompile}
+      />
       {paths.length > 0 ? (
         <div class="card-actions wiki-sources">
           {paths.map(path => (
@@ -512,6 +535,7 @@ function WikiDetailSplit(props: {
   resolveCard: (name: string) => string | null;
   onSource: (path: string) => void;
   onCloseSource: () => void;
+  discardedRecompile?: DiscardedRecompileHandlers | undefined;
 }) {
   if (props.activeCard === null) return null;
   const {detail} = props;
@@ -534,6 +558,7 @@ function WikiDetailSplit(props: {
             resolveCard={props.resolveCard}
             openSource={props.sourcePath}
             onSource={props.onSource}
+            discardedRecompile={props.discardedRecompile}
           />
         ) : null}
       </section>
@@ -542,7 +567,38 @@ function WikiDetailSplit(props: {
   );
 }
 
-export function WikiPage({selected, refreshToken = 0, loadList, loadCard, loadSource}: WikiPageProps) {
+function buildDiscardedRecompile(
+  targetId: TargetId | null,
+  worktree: boolean,
+  readOnly: boolean,
+  detail: Load<WikiCardDetail>,
+  previewRecompile?: (targetId: TargetId, rel: string) => Promise<WikiCardActionPreview>,
+  applyRecompile?: (targetId: TargetId, rel: string, previewSha256: string) => Promise<WikiCardActionApplyResponse>,
+  onRecompiled?: () => void,
+): DiscardedRecompileHandlers | undefined {
+  if (targetId === null || previewRecompile === undefined || applyRecompile === undefined || detail.state !== 'loaded') {
+    return undefined;
+  }
+  const rel = detail.data.rel;
+  return {
+    canRecompile: !worktree && !readOnly,
+    previewRecompile: () => previewRecompile(targetId, rel),
+    applyRecompile: sha => applyRecompile(targetId, rel, sha),
+    onQueued: onRecompiled,
+  };
+}
+
+export function WikiPage({
+  selected,
+  refreshToken = 0,
+  readOnly = false,
+  loadList,
+  loadCard,
+  loadSource,
+  previewRecompile,
+  applyRecompile,
+  onRecompiled,
+}: WikiPageProps) {
   const targetId = selected?.targetId ?? null;
   const [filter, setFilter] = useState<WikiListFilter>('all');
   const [query, setQuery] = useState('');
@@ -636,6 +692,9 @@ export function WikiPage({selected, refreshToken = 0, loadList, loadCard, loadSo
 
   const worktree = selected.kind === 'worktree';
   const open = activeCard !== null;
+  const discardedRecompile = buildDiscardedRecompile(
+    targetId, worktree, readOnly, detail, previewRecompile, applyRecompile, onRecompiled,
+  );
   return (
     <div class={`wiki-layout${open ? ' wiki-layout-open' : ''}`}>
       <section class="card wiki-list-card" aria-label="Wiki 카드 목록">
@@ -713,6 +772,7 @@ export function WikiPage({selected, refreshToken = 0, loadList, loadCard, loadSo
           setSourcePath(null);
           setSource({state: 'idle'});
         }}
+        discardedRecompile={discardedRecompile}
       />
     </div>
   );

@@ -28,7 +28,7 @@ from memvane.ui.types import (BANNER_CODES, BANNER_PREFIXES, CARD_SCAN_LIMIT, HE
 from memvane.ui.wake_details import wake_deferral_detail, writer_failure_detail
 
 PROVED_STATES = ('candidate', 'worktree', 'preview')
-CARD_STATUSES = ('verified', 'generated')
+CARD_STATUSES = ('verified', 'generated', 'discarded')
 WORKTREE_PROOF_SECONDS = 2.0
 # The registry's 24-hour eligibility threshold only concerns registration.
 MISSING_RECHECK_SECONDS = 24 * 60 * 60
@@ -136,8 +136,8 @@ def read_branch(target_root, home=None):
 
 
 def card_counts(target_root, *, limit=CARD_SCAN_LIMIT):
-    """``{verified, generated, other, truncated}`` of the checkout's ``.memvane/wiki`` cards."""
-    counts = {'verified': 0, 'generated': 0, 'other': 0, 'truncated': False}
+    """``{verified, generated, discarded, other, truncated}`` of the checkout's ``.memvane/wiki`` cards."""
+    counts = {'verified': 0, 'generated': 0, 'discarded': 0, 'other': 0, 'truncated': False}
     root = Path(target_root) / '.memvane' / 'wiki'
     for part in (Path(target_root) / '.memvane', root):
         try:
@@ -548,6 +548,7 @@ def _node_view(row, *, digest=None, pending=0, parent_id=None, failure=None, pro
     raw_cards = row.get('cards') or {}
     cards = {'verified': int(raw_cards.get('verified', 0)),
              'generated': int(raw_cards.get('generated', 0)),
+             'discarded': int(raw_cards.get('discarded', 0)),
              'pending': int(pending)}
     view_state, state_reason = _view_state(row, failure, proved_live=proved_live)
     node = {

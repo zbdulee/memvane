@@ -22,9 +22,10 @@ def enqueue_review(root, job, image=None, *, generation=None):
     return implementation(root, job, image, generation=generation)
 
 
-def publish_first_card(root, wiki_root, job, image, *, review, manifest):
+def publish_first_card(root, wiki_root, job, image, *, review, manifest, expected_target_sha=None):
     from memvane.wiki.verify.review_queue import publish_first_card as implementation
-    return implementation(root, wiki_root, job, image, review=review, manifest=manifest)
+    return implementation(root, wiki_root, job, image, review=review, manifest=manifest,
+                          expected_target_sha=expected_target_sha)
 
 
 def pending_source_review(root, config, revision, *, reuse=True):

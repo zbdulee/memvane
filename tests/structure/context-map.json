@@ -1192,6 +1192,11 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/route/host_bundles.py": {
+      "context": "route",
+      "layer": "adapter",
+      "pinned": false
+    },
     "memvane/route/index_host_route.py": {
       "context": "route",
       "layer": "adapter",
@@ -1907,6 +1912,21 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/wiki/lifecycle/wiki_trash.py": {
+      "context": "wiki/lifecycle",
+      "layer": "adapter",
+      "pinned": false
+    },
+    "memvane/wiki/lifecycle/wiki_trash_apply.py": {
+      "context": "wiki/lifecycle",
+      "layer": "adapter",
+      "pinned": false
+    },
+    "memvane/wiki/lifecycle/wiki_trash_service.py": {
+      "context": "wiki/lifecycle",
+      "layer": "adapter",
+      "pinned": false
+    },
     "memvane/wiki/lifecycle/wiki_source_retire.py": {
       "context": "wiki/lifecycle",
       "layer": "adapter",
@@ -2153,6 +2173,16 @@
       "pinned": false
     },
     "memvane/wiki/pipeline/queues.py": {
+      "context": "wiki/pipeline",
+      "layer": "adapter",
+      "pinned": false
+    },
+    "memvane/wiki/pipeline/discard_exchange.py": {
+      "context": "wiki/pipeline",
+      "layer": "adapter",
+      "pinned": false
+    },
+    "memvane/wiki/pipeline/discard_recovery.py": {
       "context": "wiki/pipeline",
       "layer": "adapter",
       "pinned": false

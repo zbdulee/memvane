@@ -560,7 +560,13 @@ def compile_candidate(root: Path, candidate: dict, *, final_reason: str | None =
         parsed = json.loads(proc.stdout or "{}")
     except json.JSONDecodeError:
         parsed = None
-    valid = not proc.returncode and isinstance(parsed, dict)
+    discard_deferred = (
+        proc.returncode == 1
+        and isinstance(parsed, dict)
+        and parsed.get('action') == 'deferred'
+        and parsed.get('reason') == 'discard_intent_pending'
+    )
+    valid = (not proc.returncode and isinstance(parsed, dict)) or discard_deferred
     if not check and (not valid or parsed.get('action') in (None, 'rejected', 'conflict', 'write-failed', 'deferred')):
         _log_writer_failure(parsed, proc.returncode)
     return parsed if valid else None
@@ -859,6 +865,32 @@ def _extract_for_job(root, config, compile_cfg, job, target, source_revision, se
         run_extractor=run_extractor, set_cooldown=set_cooldown, record=record)
 
 
+def _has_any_prepared_discard_intent(root: Path) -> bool:
+    """True when any unsettled prepared ``discard_intent`` remains in this project."""
+    from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.pipeline.types import DISCARD_INTENT_KIND
+    if not pipeline.pipeline_db_path(root).exists():
+        return False
+    try:
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            rows = store.suppression_rows(DISCARD_INTENT_KIND)
+    except (OSError, ValueError, sqlite3.Error):
+        return False
+    return any(
+        isinstance(row.get('payload'), dict) and row['payload'].get('state') == 'prepared'
+        for row in rows.values()
+    )
+
+
+def _pre_extract_deferral(root: Path, selected_route, source_revision: dict, job: dict, cpath) -> bool:
+    if _has_any_prepared_discard_intent(root):
+        cpath.append(bounded_failure('deferred', job, 'discard_intent_pending'))
+        return True
+    if selected_route is not None and _capacity_deferred(selected_route, source_revision, job, cpath):
+        return True
+    return False
+
+
 def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
                 checkout=None) -> tuple[bool, bool, list[str]]:
     """Return (processed, preserve_job, verify_target_paths).
@@ -960,7 +992,7 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
                                       bound_pending, cpath)
         if reuse is not None:
             return reuse
-    if selected_route is not None and _capacity_deferred(selected_route, source_revision, job, cpath):
+    if _pre_extract_deferral(root, selected_route, source_revision, job, cpath):
         return False, True, []
 
     answer = _extract_for_job(
@@ -1022,6 +1054,7 @@ class _RoundState:
     excluded_rejected: bool = False
     accepted_candidate: bool = False
     capacity_wait: bool = False
+    discard_wait: bool = False
     verify_targets: list[str] = field(default_factory=list)
 
 
@@ -1053,6 +1086,21 @@ def _account_permanent_rejection(state, result, action):
     return True
 
 
+def _record_discard_deferral(state, result) -> bool:
+    if not isinstance(result, dict):
+        return False
+    findings = result.get('findings')
+    pending = (
+        result.get('reason') == 'discard_intent_pending'
+        or (isinstance(findings, list) and 'discard_intent_pending' in findings)
+    )
+    if not pending:
+        return False
+    state.discard_wait = True
+    state.refresh_complete = False
+    return True
+
+
 def _account_for_write(state, result, action, original, observed, own_rejects):
     if action == 'capacity-deferred':
         state.capacity_wait = True
@@ -1062,6 +1110,12 @@ def _account_for_write(state, result, action, original, observed, own_rejects):
         return {**{key: result.get(key) for key in ("title", "canonicalKey", "size", "reason")},
                 "_candidate": original}
     if _account_permanent_rejection(state, result, action):
+        return None
+    if action == 'deferred':
+        if _record_discard_deferral(state, result):
+            return None
+        state.failed_compile = True
+        state.refresh_complete = False
         return None
     if not isinstance(result, dict) or action in {"rejected", "conflict"}:
         if not own_rejects:
@@ -1085,7 +1139,7 @@ def _publish_round(root, wiki_root, job, target, observed, payload, selected_rou
     refused = []
     outcomes = []
     for index, candidate in enumerate(candidates):
-        if state.capacity_wait and not check:
+        if state.discard_wait or (state.capacity_wait and not check):
             break
         if not isinstance(candidate, dict):
             outcomes.append("rejected")
@@ -1099,8 +1153,11 @@ def _publish_round(root, wiki_root, job, target, observed, payload, selected_rou
         wiki_selected_laya.recheck(selected_route)
         if check:
             result = compile_candidate(root, candidate, check=True)
-            outcomes.append(result.get("action") if isinstance(result, dict)
-                            and isinstance(result.get("action"), str) else "rejected")
+            action = (result.get("action") if isinstance(result, dict)
+                      and isinstance(result.get("action"), str) else "rejected")
+            outcomes.append(action)
+            if action == "deferred" and _record_discard_deferral(state, result):
+                break
             continue
         result = superseding.note(_write_round_candidate(root, candidate, final_reason, frozen, index, original))
         action = result.get("action") if isinstance(result, dict) else None
@@ -1119,10 +1176,10 @@ def _finish_over_budget(root, refused, compile_round, extracted_qmd, state,
     # A smaller summary cannot fix an over-budget hand-written section.
     manual = [card for card in refused if card.get("reason") == "manual_section_over_budget"]
     splittable = [card for card in refused if card not in manual]
-    if manual and not state.capacity_wait:
+    if manual and not (state.capacity_wait or state.discard_wait):
         compile_round([card["_candidate"] for card in manual], extracted_qmd,
                       final_reason="manual_section_over_budget")
-    if not splittable or state.capacity_wait:
+    if not splittable or state.capacity_wait or state.discard_wait:
         return True
     # The split may use leftover slots plus the cards it replaces.
     return job_extraction.split_over_budget(
@@ -1141,6 +1198,25 @@ def _record_permanent_rejections(state, job, cpath):
             if not state.accepted_candidate:
                 job['_backfillSkipped'] = True
             cpath.append(bounded_failure('skipped', job, reason))
+
+
+def _defer_discard_wait(state, job, cpath):
+    # Accepted boundary: if a concurrent prepared discard_intent appears after pre-extract
+    # deferral, do not freeze the answer or add new job payload keys (preserving v1.1.12/v1.1.13
+    # frozen-backfill bindings). Subsequent passes while prepared intents persist defer before
+    # extraction (0 paid calls); once recovery settles, the resumed job pays 1 base extraction
+    # plus 1 split extraction when an over-budget candidate requires splitting, plus 1 extra
+    # verify per sibling card that already has a live publish or durable replacement
+    # registration (pending review, live swapped by verify), matching released partialCompile
+    # retries. Always set existing ``partialCompile`` (excluded from release bindings) on
+    # post-extract ``discard_wait`` across normal, dry-run, split-writer, and original-candidate
+    # fallback paths regardless of write outcomes, while recording ``compile_failed`` when
+    # ``state.failed_compile`` is true.
+    if state.failed_compile:
+        cpath.append(bounded_failure("compile_failed", job, "writer_rejected"))
+    job["partialCompile"] = True
+    cpath.append(bounded_failure('deferred', job, 'discard_intent_pending'))
+    return False, True, state.verify_targets
 
 
 def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answer, selected_route, cpath, *,
@@ -1188,6 +1264,8 @@ def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answ
         job[capacity.HOLD] = True
         cpath.append(bounded_failure('deferred', job, capacity.NEAR))
         return False, True, state.verify_targets
+    if state.discard_wait:
+        return _defer_discard_wait(state, job, cpath)
     if state.failed_compile:
         cpath.append(bounded_failure("compile_failed", job, "writer_rejected"))
         # Kept for retry with a marker: a card from this run may get verified
@@ -1505,6 +1583,7 @@ def _main():
             if args.json:
                 print(json.dumps({'processed': 0, 'remaining': 0, 'migration': migrated}, ensure_ascii=False))
             return 0
+        _recover_discard_intents_pass(root, config, selected_route)
         reload_unreviewed_cards(root, config, selected_route=selected_route)
         return _main_locked(args, root, config, compile_cfg, queue, selected_route)
     finally:
@@ -1612,8 +1691,36 @@ def _verify_fields(verify_report: dict) -> dict:
     return {}
 
 
+def _recover_discard_intents_pass(root: Path, config: dict, selected_route=None) -> dict:
+    """Settle interrupted Stage C ``discard_intent`` rows before compile/reload/claim (fast-path 0 locks)."""
+    from contextlib import contextmanager
+    from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.workspace import api as wiki_selected_laya
+    wiki_root = (root / config.get('wikiPath', settings_types.WIKI_REL)).resolve()
+
+    @contextmanager
+    def card_locks():
+        with cp.card_write_lock(root), cp.mutation_lock(root):
+            yield
+
+    try:
+        if not pipeline.pipeline_db_path(root).exists():
+            return {}
+        with pipeline.open_pipeline(root) as store:
+            if store.pending_discard_intent_count() == 0:
+                return {}
+            report = store.recover_discard_intents(root, wiki_root, lock_context=card_locks)
+    except (OSError, ValueError, sqlite3.Error):
+        # 3번 기준: 일시 복구 실패 시 discard_intent가 원장에 남아 다음 compile pass가 재시도한다.
+        return {}
+    if report.get('rolledForward') and selected_route is not None:
+        wiki_selected_laya.request_sync(root, selected_route)
+    return report
+
+
 def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
                  selected_route) -> int:
+    _recover_discard_intents_pass(root, config, selected_route)
     recover_pending_refreshes(root, config, queue)
     _retention_pass(root, config, selected_route)
 

@@ -180,8 +180,33 @@ def _run_comments(args, home=None):
     return comments.list_comments(home=home, status=args.status)
 
 
+def action_wiki_trash(step, preview_sha256=None, *, plan=None, home=None):
+    """Preview, refresh the host inventory of, or apply the wiki trash of every proved main target."""
+    from memvane.ui import read_adapters
+    from memvane.wiki.lifecycle import api as lifecycle
+    targets, snapshot = [], read_adapters._registry(home)
+    for row in read_adapters._rows(snapshot):
+        if row.get('kind') == 'main' and row.get('status') == 'active':
+            try:
+                targets.append(read_adapters.resolve_target(read_adapters.target_id(
+                    row['installId'], row['targetRoot'], 'main'), home=home, snapshot=snapshot))
+            except read_adapters.TargetError:
+                continue  # An unproved checkout is never previewed or emptied.
+    if step == 'preview':
+        return lifecycle.preview_wiki_trash(targets)
+    if step == 'refresh-inventory':
+        return lifecycle.refresh_wiki_trash_inventory(targets)
+    return lifecycle.empty_wiki_trash(targets, preview_sha256, plan)
+
+
 def _run_action(args):
     """Exit code of an ``action-*`` command; each prints its JSON result."""
+    if args.command.startswith('action-wiki-trash-'):
+        plan = json.load(sys.stdin) if getattr(args, 'plan_stdin', False) else None
+        result = action_wiki_trash(args.command[len('action-wiki-trash-'):],
+                                   getattr(args, 'preview_sha256', None), plan=plan)
+        _print(result)
+        return 0 if result.get('status') in ('preview', 'done', 'partial') else 1
     if args.command == 'action-sync':
         _print(action_sync(args.target))
         return 0
@@ -258,6 +283,11 @@ def _parser():
         bulk_cmd.add_argument('--target', required=True)
         bulk_cmd.add_argument('--preview-sha256', required=True)
         bulk_cmd.add_argument('--plan-stdin', action='store_true', help=argparse.SUPPRESS)
+    commands.add_parser('action-wiki-trash-preview', help='seal the wiki trash of all projects (no host CLI)')
+    commands.add_parser('action-wiki-trash-refresh-inventory', help='refresh host listings for the wiki trash')
+    trash_cmd = commands.add_parser('action-wiki-trash-apply', help='empty the approved wiki trash')
+    trash_cmd.add_argument('--preview-sha256', required=True)
+    trash_cmd.add_argument('--plan-stdin', action='store_true', help=argparse.SUPPRESS)
     cmt_cmd = commands.add_parser('comments', help='list or update UI feedback comments')
     cmt_cmd.add_argument('--status', choices=('open', 'resolved', 'all'), default='all')
     cmt_group = cmt_cmd.add_mutually_exclusive_group()

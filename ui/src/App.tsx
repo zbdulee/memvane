@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'preact/hooks';
 import {
   ApiError,
+  applyWikiRecompile,
   createUiComment,
   deleteUiComment,
   exchangeLaunchCode,
@@ -14,6 +15,7 @@ import {
   getWikiCard,
   getWikiList,
   getWikiSource,
+  previewWikiRecompile,
   putPreferences,
   reconcileOverview,
   runQueryPlayground,
@@ -382,7 +384,19 @@ function DashboardTabs(props: {
     );
   }
   if (tab === 'wiki') {
-    return <WikiPage selected={selected} refreshToken={props.eventsRefreshToken} loadList={getWikiList} loadCard={getWikiCard} loadSource={getWikiSource} />;
+    return (
+      <WikiPage
+        selected={selected}
+        refreshToken={props.eventsRefreshToken}
+        readOnly={session.readOnly}
+        loadList={getWikiList}
+        loadCard={getWikiCard}
+        loadSource={getWikiSource}
+        previewRecompile={previewWikiRecompile}
+        applyRecompile={applyWikiRecompile}
+        onRecompiled={props.refresh}
+      />
+    );
   }
   if (tab === 'recall') {
     return <RecallPage selected={selected} loadRecalls={getInstallRecalls} runPlayground={runQueryPlayground} onOpenCard={props.onOpenCard} refreshToken={props.eventsRefreshToken} />;

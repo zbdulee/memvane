@@ -62,7 +62,7 @@ from memvane.wiki.card.api import card_sources_allowed, parse_frontmatter
 from memvane.wiki.card import api as yaml_scalars
 from memvane.wiki.workspace.api import read_queue
 from memvane.wiki.verify.review_queue import candidate_matches_job
-from memvane.wiki.verify.verification_stamp import render_verification_text
+from memvane.wiki.verify.verification_stamp import render_discard_text, render_verification_text
 # 경로는 전부 `compile_paths` 상수 테이블에서 온다.
 VERIFY_QUEUE_DEFAULT = cp.rel(ct.VERIFY_QUEUE)
 VERDICT_VALUES = {"pass", "fail", "inconclusive"}
@@ -304,7 +304,8 @@ def _save_review_verdict(root: Path, job: dict, card_sha: str | None, *, verdict
                          result: str, reasons: list[str] | None = None,
                          engine: str | None = None, ts: str | None = None,
                          pending_publish: bool = False, publish_held: str | None = None,
-                         recorded: dict | None = None, store=None) -> bool:
+                         recorded: dict | None = None, negative_streak: dict | None = None,
+                         store=None) -> bool:
     """Persist a proof-bound terminal verdict for ``kind: review`` (never ``replace``)."""
     if job.get('kind') == 'replace' or not isinstance(card_sha, str) or len(card_sha) != 64:
         return False
@@ -316,12 +317,34 @@ def _save_review_verdict(root: Path, job: dict, card_sha: str | None, *, verdict
         verdict=verdict, result=result, reasons=reasons, engine=engine,
         produced_by=job.get('engine') if isinstance(job.get('engine'), str) else None, ts=ts,
         job_kind='review', pending_publish=pending_publish, publish_held=publish_held,
-        recorded=recorded, store=store,
+        recorded=recorded, negative_streak=negative_streak, store=store,
     )
 
 
+def _preserved_negative_streak(store, job: dict, card_sha: str | None) -> dict | None:
+    """Return existing ``negativeStreak`` on ``verify_verdict`` when bound to the same revision proof."""
+    if store is None or job.get('kind') == 'replace' or not isinstance(card_sha, str) or len(card_sha) != 64:
+        return None
+    from memvane.wiki.pipeline.types import VERIFY_VERDICT_KIND
+    from memvane.wiki.verify.verdict_proof import revision_proof_digest
+    target_path = str(job.get('targetPath') or '')
+    proof = revision_proof_digest(card_sha, job.get('sourceRevisions'))
+    if not target_path or proof is None:
+        return None
+    try:
+        prev = store.get_suppression(VERIFY_VERDICT_KIND, target_path)
+    except (OSError, ValueError, sqlite3.Error):
+        return None
+    if prev is None or prev.get('bodyHash') != proof:
+        return None
+    payload = prev.get('payload')
+    streak = payload.get('negativeStreak') if isinstance(payload, dict) else None
+    return dict(streak) if isinstance(streak, dict) else None
+
+
 def _persist_paid_verdict(root: Path, store, job: dict, expected: str, recorded: dict, *,
-                          publish_held: str | None = None, ts: str | None = None) -> None:
+                          publish_held: str | None = None, ts: str | None = None,
+                          preserve_streak: bool = False) -> None:
     """Preserve a paid review verdict durably (as publish_held for pass, or kept/inconclusive)."""
     verdict = recorded.get("verdict")
     if verdict == "pass":
@@ -333,10 +356,11 @@ def _persist_paid_verdict(root: Path, store, job: dict, expected: str, recorded:
         return
     if verdict in ("fail", "inconclusive"):
         result_label = "inconclusive" if verdict == "inconclusive" else "kept"
+        streak = _preserved_negative_streak(store, job, expected) if preserve_streak else None
         _save_review_verdict(
             root, job, expected, verdict=verdict, result=result_label,
             reasons=recorded.get("reasons"), engine=recorded.get("engine"), ts=ts,
-            publish_held=publish_held, store=store,
+            publish_held=publish_held, negative_streak=streak, store=store,
         )
 
 
@@ -702,15 +726,282 @@ def _stale_after_verdict(root: Path, store, config: dict, job: dict, expected: s
     stale = freshness.get("state") == wiki_markers.STALE
     if stale:
         _persist_paid_verdict(root, store, job, expected, recorded,
-                              publish_held="source_changed_during_verify", ts=record.get("ts"))
+                              publish_held="source_changed_during_verify", ts=record.get("ts"),
+                              preserve_streak=recorded.get("verdict") in ("fail", "inconclusive"))
     log_verdict(log_path, {**record, "result": "skipped" if stale else "deferred",
                            "reason": "source_changed_during_verify",
                            "freshnessReason": freshness.get("reason", "")})
     return ("done", "stale_revision", True) if stale else ("queued", "source_unknown", False)
 
 
+def _is_discarded_auto_card(text: str) -> bool:
+    meta, valid = parse_frontmatter(text)
+    return bool(valid and str(meta.get("status") or "").strip() == "discarded"
+                and yaml_scalars.auto_writable_text(text)[0])
+
+
+def _host_discard_state(root: Path, host_cache: dict | None) -> tuple[bool, object]:
+    """Lazily verify all installed host bundles support Stage C at most once per run."""
+    if host_cache is not None and "result" in host_cache:
+        return host_cache["result"]
+    from memvane.route import api as route_api
+    try:
+        roots, fingerprint = route_api.check_host_bundles(root, mode='fresh_and_cache', prefix='wiki',
+                                                          include_dev=False)
+        outcome: tuple[bool, object] = (True, (roots, fingerprint))
+    except (OSError, ValueError) as exc:
+        outcome = (False, str(exc) or 'wiki_host_inventory_unavailable')
+    if host_cache is not None:
+        host_cache["result"] = outcome
+    return outcome
+
+
+def _record_raw_verdict(store, row: dict, token: str, job: dict, expected: str, recorded: dict) -> bool:
+    """Persist raw paid verdict per Design §1.2 (preserving prior negativeStreak on negative review)."""
+    if job.get('kind') == 'replace' or recorded.get('verdict') != 'pass':
+        # 3번 기준: 기록이 실패해도 판정은 이번 run에 그대로 적용된다. 잃는 것은 게시 전 중단 시
+        # 재사용뿐이고 그 재검수도 claim 횟수 상한(4번째 claim에서 dropped) 안에 머문다.
+        store.record_verify_verdict(row['jobId'], token, recorded)
+        return True
+    from memvane.wiki.verify.verdict_proof import build_verdict_row
+    proof, verdict_row = build_verdict_row(
+        str(job.get('targetPath') or ''), expected, job.get('sourceRevisions'),
+        verdict='pass', result='publish_held', reasons=recorded.get('reasons'),
+        engine=recorded.get('engine'),
+        produced_by=job.get('engine') if isinstance(job.get('engine'), str) else None,
+        ts=now_iso(), job_kind='review', pending_publish=True, recorded=recorded,
+    )
+    if proof is None or verdict_row is None:
+        store.record_verify_verdict(row['jobId'], token, recorded)
+        return True
+    # 1번 기준: review+pass 원시 판정은 claim 검증과 negativeStreak 소거를 단일 트랜잭션으로 확정한다.
+    return store.record_verify_verdict_and_suppression(
+        row['jobId'], token, recorded, str(job.get('targetPath') or ''), proof, verdict_row)
+
+
+def _commit_kept_atomic(store, row: dict, token: str, job: dict, expected: str,
+                        recorded: dict, record: dict, result_label: str, *,
+                        negative_streak: dict | None = None, log_path=None,
+                        extra_log: dict | None = None) -> tuple[str, str, bool]:
+    from memvane.wiki.verify.verdict_proof import build_verdict_row
+    target_path = str(job.get('targetPath') or '')
+    proof, verdict_row = build_verdict_row(
+        target_path, expected, job.get('sourceRevisions'),
+        verdict=recorded['verdict'], result=result_label, reasons=recorded.get('reasons'),
+        engine=recorded.get('engine'),
+        produced_by=job.get('engine') if isinstance(job.get('engine'), str) else None,
+        ts=record.get('ts'), job_kind='review', negative_streak=negative_streak,
+    )
+    if proof is not None and verdict_row is not None:
+        try:
+            # 1번 기준: 스트릭/판정과 done/kept 종결이 함께 커밋되지 않으면 재시도에서 이중 집계가 생긴다.
+            committed = store.commit_negative_kept_and_finish(
+                row['jobId'], token, target_path, proof, verdict_row)
+        except (OSError, ValueError, sqlite3.Error):
+            log_verdict(log_path, {**record, 'result': 'deferred', 'reason': 'streak_write_failed'})
+            return 'queued', 'streak_write_failed', False
+        if not committed:
+            return 'queued', 'claim_lost', False
+    log_verdict(log_path, {**record, 'result': result_label, **(extra_log or {})})
+    return 'done', 'kept', True
+
+
+def _check_freshness_for_discard(root: Path, config: dict, job: dict) -> str:
+    freshness = source_freshness(root, config, job)
+    if freshness is None or freshness.get("state") == wiki_markers.FRESH:
+        return "fresh"
+    return "stale_revision" if freshness.get("state") == wiki_markers.STALE else "source_unknown"
+
+
+def _map_discard_outcome(root: Path, config: dict, store, token: str, row: dict, job: dict,
+                         expected: str, rendered_sha: str, recorded: dict, record: dict,
+                         result_label: str, host_fp: str, outcome: dict, log_path) -> tuple[str, str, bool]:
+    state = outcome['state']
+    if state == 'discarded':
+        reindex_wiki(root, config)
+        log_verdict(log_path, {**record, 'result': 'discarded', 'discardedCardSha256': rendered_sha})
+        return 'done', 'discarded', True
+    if state in ('stale_revision', 'source_unknown'):
+        if state == 'stale_revision':
+            _persist_paid_verdict(root, store, job, expected, recorded,
+                                  publish_held='source_changed_during_verify', ts=record.get('ts'),
+                                  preserve_streak=True)
+            log_verdict(log_path, {**record, 'result': 'skipped', 'reason': 'source_changed_during_verify'})
+            return 'done', 'stale_revision', True
+        log_verdict(log_path, {**record, 'result': 'deferred', 'reason': 'source_changed_during_verify'})
+        return 'queued', 'source_unknown', False
+    if state == 'streak_invalidated':
+        gen_id = outcome.get('genId')
+        streak = (
+            {'count': 1, 'jobId': row['jobId'], 'genId': gen_id, 'hostFingerprint': host_fp}
+            if isinstance(gen_id, int) else None
+        )
+        return _commit_kept_atomic(store, row, token, job, expected, recorded, record, result_label,
+                                   negative_streak=streak, log_path=log_path)
+    return _map_discard_non_terminal(
+        store, token, row, job, expected, recorded, record, result_label, outcome, log_path,
+    )
+
+
+def _map_discard_non_terminal(store, token: str, row: dict, job: dict, expected: str,
+                              recorded: dict, record: dict, result_label: str,
+                              outcome: dict, log_path) -> tuple[str, str, bool]:
+    state = outcome['state']
+    if state == 'fenced':
+        log_verdict(log_path, {**record, 'result': 'deferred', 'reason': 'publish_fenced'})
+        return 'queued', 'publish_fenced', False
+    if state == 'conflict_user_edited':
+        log_verdict(log_path, {**record, 'result': 'skipped', 'reason': 'changed_during_verify'})
+        return 'done', 'changed_during_verify', True
+    if state == 'claim_lost':
+        return 'queued', 'claim_lost', False
+    if state == 'wiki_hosts_changed':
+        return _commit_kept_atomic(
+            store, row, token, job, expected, recorded, record, result_label,
+            log_path=log_path, extra_log={'discardBlocked': 'wiki_hosts_changed'},
+        )
+    # exchange_unsupported or discard_intent_pending: card stays generated, job closed done/kept.
+    log_verdict(log_path, {**record, 'result': result_label, 'discardBlocked': outcome.get('reason')})
+    return 'done', 'kept', True
+
+
+def _execute_discard_exchange(root: Path, config: dict, store, token: str, row: dict, job: dict,
+                              live: Path, wiki_root: Path, text: str, expected: str,
+                              proof: str, gen_id: int | None, recorded: dict,
+                              record: dict, result_label: str, host_roots, host_fp: str,
+                              log_path, *, now=None) -> tuple[str, str, bool]:
+    from memvane.route import api as route_api
+    from memvane.wiki.verify.verdict_proof import build_verdict_row
+    target_path = str(job.get('targetPath') or '')
+    rendered = render_discard_text(text, now if now is not None else datetime.now(timezone.utc))
+    if rendered is None:
+        return _commit_kept_atomic(store, row, token, job, expected, recorded, record, result_label,
+                                   log_path=log_path)
+    rendered_sha = _sha(rendered.encode('utf-8'))
+    produced_by = job.get('engine') if isinstance(job.get('engine'), str) else None
+    d_proof, d_row = build_verdict_row(
+        target_path, rendered_sha, job.get('sourceRevisions'),
+        verdict=recorded['verdict'], result='discarded', reasons=recorded.get('reasons'),
+        engine=recorded.get('engine'), produced_by=produced_by,
+        ts=record.get('ts'), job_kind='review', displaced_card_sha256=expected,
+    )
+    k_proof, k_row = build_verdict_row(
+        target_path, expected, job.get('sourceRevisions'),
+        verdict=recorded['verdict'], result=result_label, reasons=recorded.get('reasons'),
+        engine=recorded.get('engine'), produced_by=produced_by,
+        ts=record.get('ts'), job_kind='review',
+    )
+    if None in (d_proof, d_row, k_proof, k_row):
+        return _commit_kept_atomic(store, row, token, job, expected, recorded, record, result_label,
+                                   log_path=log_path)
+    wiki_rel = live.resolve().relative_to(wiki_root).as_posix()
+    try:
+        # 1번 기준: 교환·소유 정산·잡 종결 결과를 확인해야 discard/kept/재시도 분기가 정확하다.
+        outcome = store.discard_card_exchange(
+            root, wiki_root, target_path, rendered,
+            expected_sha=expected, job_id=row['jobId'], claim_token=token,
+            host_fingerprint=host_fp, verdict_proof=d_proof, verdict_row=d_row,
+            kept_proof=k_proof, kept_row=k_row, wiki_rel=wiki_rel,
+            expected_proof=proof, expected_gen_id=gen_id,
+            verify_hosts=lambda: route_api.bundle_fingerprint(root, host_roots, include_dev=False) == host_fp,
+            verify_freshness=lambda: _check_freshness_for_discard(root, config, job),
+            lock_context=_card_locks(root),
+        )
+    except (OSError, ValueError, sqlite3.Error):
+        log_verdict(log_path, {**record, 'result': 'deferred', 'reason': 'discard_write_failed'})
+        return 'queued', 'discard_write_failed', False
+    return _map_discard_outcome(
+        root, config, store, token, row, job, expected, rendered_sha,
+        recorded, record, result_label, host_fp, outcome, log_path,
+    )
+
+
+def _settle_negative_review(root: Path, config: dict, store, token: str, row: dict, job: dict,
+                            live: Path, wiki_root: Path, text: str, expected: str,
+                            recorded: dict, record: dict, log_path, host_cache: dict | None,
+                            *, now=None) -> tuple[str, str, bool]:
+    """Settle a valid FRESH negative ``kind: review`` verdict: 1st keeps + marks streak, 2nd discards."""
+    result_label = 'inconclusive' if recorded['verdict'] == 'inconclusive' else 'kept'
+    target_path = str(job.get('targetPath') or '')
+    hosts_ok, host_info = _host_discard_state(root, host_cache)
+    # P2-1: host bundle lookup may take up to 120s per host; recheck source freshness after it.
+    post_host_stale = _stale_after_verdict(root, store, config, job, expected, recorded, record, log_path)
+    if post_host_stale is not None:
+        return post_host_stale
+    if not hosts_ok:
+        return _commit_kept_atomic(
+            store, row, token, job, expected, recorded, record, result_label,
+            log_path=log_path, extra_log={'discardBlocked': str(host_info)},
+        )
+    host_roots, host_fp = host_info
+    from memvane.wiki.verify.verdict_proof import revision_proof_digest
+    proof = revision_proof_digest(expected, job.get('sourceRevisions'))
+    if proof is None:
+        return _commit_kept_atomic(store, row, token, job, expected, recorded, record, result_label,
+                                   log_path=log_path)
+    try:
+        auto_ok = yaml_scalars.auto_writable_text(text)[0]
+        decision = store.inspect_negative_streak(
+            root, live, target_path, expected, proof, row['jobId'], host_fp, text,
+            auto_writable=auto_ok,
+        )
+    except (OSError, ValueError, sqlite3.Error):
+        log_verdict(log_path, {**record, 'result': 'deferred', 'reason': 'streak_write_failed'})
+        return 'queued', 'streak_write_failed', False
+    if decision['action'] == 'ambiguous':
+        return _commit_kept_atomic(store, row, token, job, expected, recorded, record, result_label,
+                                   log_path=log_path)
+    if decision['action'] == 'first_negative':
+        streak = {'count': 1, 'jobId': row['jobId'], 'genId': decision['genId'], 'hostFingerprint': host_fp}
+        return _commit_kept_atomic(store, row, token, job, expected, recorded, record, result_label,
+                                   negative_streak=streak, log_path=log_path)
+    return _execute_discard_exchange(
+        root, config, store, token, row, job, live, wiki_root, text, expected,
+        proof, decision['genId'], recorded, record, result_label, host_roots, host_fp, log_path, now=now,
+    )
+
+
+def _settle_negative_verdict(root: Path, config: dict, store, token: str, row: dict, job: dict,
+                             live: Path, wiki_root: Path, text: str, expected: str,
+                             recorded: dict, record: dict, log_path, host_cache: dict | None,
+                             *, now=None) -> tuple[str, str, bool]:
+    if job.get('kind') == 'replace':
+        result_label = "inconclusive" if recorded["verdict"] == "inconclusive" else "kept"
+        log_verdict(log_path, {**record, "result": result_label})
+        return "done", "kept", True
+    return _settle_negative_review(
+        root, config, store, token, row, job, live, wiki_root, text, expected,
+        recorded, record, log_path, host_cache, now=now,
+    )
+
+
+def _obtain_verdict(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, token: str,
+                    row: dict, job: dict, text: str, expected: str, log_path) -> tuple[dict | None, tuple | None]:
+    outcome = _paid_verdict(root, config, compile_cfg, vcfg, job, text, log_path)
+    if outcome[0] != 'verdict':
+        return None, _finish_non_verdict(root, store, job, expected, outcome)
+    recorded = outcome[1]
+    if not _record_raw_verdict(store, row, token, job, expected, recorded):
+        return None, ("queued", "claim_lost", False)
+    return recorded, None
+
+
+def _recover_discard_state(root: Path, config: dict, wiki_root: Path, store) -> None:
+    try:
+        discard_rec = store.recover_discard_intents(
+            root, wiki_root, lock_context=_card_locks(root),
+            orphan_predicate=_is_discarded_auto_card,
+        )
+        if discard_rec.get('rolledForward'):
+            reindex_wiki(root, config)
+    except (OSError, ValueError, sqlite3.Error):
+        # 3번 기준: discard 복구 일시 실패 시 intent가 원장에 남아 다음 pass가 재시도한다.
+        pass
+
+
 def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, token: str,
-                row: dict, log_path, selected_route, *, now=None) -> tuple[str, str, bool]:
+                row: dict, log_path, selected_route, *, now=None,
+                host_cache: dict | None = None) -> tuple[str, str, bool]:
     """Settle one claimed row. Returns ``(state, reason, processed)`` for ``finish_verify_job``."""
     job = row['payload']
     if not card_sources_allowed(job, report=True):
@@ -785,14 +1076,11 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
             log_verdict(log_path, {**base_record(job), 'result': 'skipped',
                                    'reason': 'provenance_checkout_unavailable'})
     if recorded is None:
-        outcome = _paid_verdict(root, config, compile_cfg, vcfg, job, text, log_path)
-        if outcome[0] != 'verdict':
-            return _finish_non_verdict(root, store, job, expected, outcome)
-        recorded = outcome[1]
-        # 3번 기준: 기록이 실패해도 판정은 이번 run에 그대로 적용된다. 잃는 것은 게시 전 중단 시
-        # 재사용뿐이고 그 재검수도 claim 횟수 상한(4번째 claim에서 dropped) 안에 머문다.
-        store.record_verify_verdict(row['jobId'], token, recorded)
-        _persist_paid_verdict(root, store, job, expected, recorded, ts=now_iso())
+        recorded, early = _obtain_verdict(
+            root, config, compile_cfg, vcfg, store, token, row, job, text, expected, log_path,
+        )
+        if early is not None:
+            return early
     record = {**base_record(job), "cardSha256": expected, **recorded["provenance"],
               "verifiedMode": recorded["mode"], "verdict": recorded["verdict"],
               "claims": len(recorded["claims"]), "reasons": recorded["reasons"]}
@@ -803,13 +1091,10 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
         return _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, record,
                              log_path, checkout, now=now, store=store,
                              remember=lambda value: store.record_verify_verdict(row['jobId'], token, value))
-    # fail·inconclusive: 카드를 지우지 않는다. 첫 카드는 generated로 남아 recallVerifiedOnly
-    # 기본값 아래 recall에서 빠지고, 교체본은 행의 종결과 함께 버려진다.
-    result_label = "inconclusive" if recorded["verdict"] == "inconclusive" else "kept"
-    log_verdict(log_path, {**record, "result": result_label})
-    _save_review_verdict(root, job, expected, verdict=recorded["verdict"], result=result_label,
-                         reasons=recorded["reasons"], engine=recorded["engine"], ts=record.get("ts"), store=store)
-    return "done", "kept", True
+    return _settle_negative_verdict(
+        root, config, store, token, row, job, live, wiki_root, text, expected,
+        recorded, record, log_path, host_cache, now=now,
+    )
 
 
 def _drop_exhausted_claims(root: Path, store, exhausted: list[dict], log_path) -> None:
@@ -853,13 +1138,16 @@ def run(
     produced = {t for t in (produced_targets or []) if isinstance(t, str) and t}
     # 생산량은 모델 출력에서 유도된 값이므로 상한을 씌운다(VERIFY_PRODUCED_HARD_CAP).
     budget = max(max_per_run, min(len(produced), settings_types.VERIFY_PRODUCED_HARD_CAP))
+    wiki_root = _wiki_root(root, config)
     try:
-        pipeline.recover_publishes(root, _wiki_root(root, config), lock_context=_card_locks(root))
+        pipeline.recover_publishes(root, wiki_root, lock_context=_card_locks(root))
     except (OSError, ValueError, sqlite3.Error):
         return {**result, "remaining": 1, "reason": "publish_recovery_unavailable"}
     token = uuid.uuid4().hex
     returned = 0
+    host_cache: dict = {}
     with pipeline.open_pipeline(root) as store:
+        _recover_discard_state(root, config, wiki_root, store)
         recovered = store.recover_dead_claims('verify')
         if recovered['exhausted']:
             _drop_exhausted_claims(root, store, recovered['exhausted'], log_path)
@@ -868,7 +1156,8 @@ def run(
             for row in batch['claimed']:
                 wiki_selected_laya.recheck(selected_route)
                 state, reason, processed = process_row(root, config, compile_cfg, vcfg, store, token,
-                                                       row, log_path, selected_route, now=now)
+                                                       row, log_path, selected_route, now=now,
+                                                       host_cache=host_cache)
                 if processed:
                     result["processed"] += 1
                 if state == "queued":
@@ -908,9 +1197,6 @@ def main() -> int:
         print(json.dumps(result, ensure_ascii=False))
     return 0
 
-
-if __name__ == "__main__":
-    sys.exit(main())
 
 if __name__ == "__main__":
     sys.exit(main())

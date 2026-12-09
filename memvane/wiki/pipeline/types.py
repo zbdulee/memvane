@@ -12,6 +12,8 @@ HOOK_BUSY_TIMEOUT_MS = 150
 WORKER_BUSY_TIMEOUT_MS = 5000
 TEMP_PREFIX = '.publish-'
 TEMP_SUFFIX = '.tmp'
+DISCARD_TEMP_PREFIX = '.discard-'
+DISCARD_ORPHAN_MIN_AGE_SECONDS = 60.0
 FENCE_GLOBAL_PUBLISH = 'global_publish'
 # ``PublishOutcome.reason`` of a replacement the file system cannot exchange into place.
 EXCHANGE_UNSUPPORTED = 'exchange_unsupported'
@@ -39,12 +41,16 @@ CARD_IMAGE_KIND = 'card_image'
 UNOWNED_CARD_KIND = 'unowned_card'
 CAPACITY_ANSWER_KIND = 'capacity_answer'
 VERIFY_VERDICT_KIND = 'verify_verdict'
+DISCARD_INTENT_KIND = 'discard_intent'
+PRESERVED_DISCARD_TEMP_KIND = 'preserved_discard_temp'
+DISCARD_IMAGE_LINK_KIND = 'discard_image_link'
 SUPPRESSION_KINDS = ('verify', 'dedup', 'supersession', PRUNED_REVISION_KIND, CARD_IMAGE_KIND,
-                     PRUNE_INTENT_KIND, CAPACITY_ANSWER_KIND, UNOWNED_CARD_KIND, VERIFY_VERDICT_KIND)
+                     PRUNE_INTENT_KIND, CAPACITY_ANSWER_KIND, UNOWNED_CARD_KIND, VERIFY_VERDICT_KIND,
+                     DISCARD_INTENT_KIND, PRESERVED_DISCARD_TEMP_KIND, DISCARD_IMAGE_LINK_KIND)
 # Terminal verify_jobs reasons that settled a (cardSha256, sourceRevisions) pair.
 # Pre-check closes (stale_revision, card_missing, changed_before_verify, superseded) and
 # non-verdict policy skips (source_folder_excluded) did not adjudicate the bytes.
-TERMINAL_VERIFY_REASONS = ('verified', 'kept', 'invalid_verdict', 'invalid_extractor_json')
+TERMINAL_VERIFY_REASONS = ('verified', 'kept', 'discarded', 'invalid_verdict', 'invalid_extractor_json')
 # Specific dropped reason that stops automatic requeue loops without marking a verdict complete.
 REQUEUE_EXHAUSTED_REASON = 'requeue_exhausted'
 # Conservative status for a legacy card whose verify history expired so unreviewed cannot be proved.
@@ -140,6 +146,23 @@ class PipelineHandle(Protocol):
     def recover_dead_claims(self, queue: str, is_alive=None, *, max_attempts: int = 3) -> dict: ...
     def claim_verify_batch(self, claim_pid: int, claim_token: str, *, budget: int, produced: list[str] | tuple[str, ...] | set = ()) -> dict: ...
     def record_verify_verdict(self, job_id: str, claim_token: str, verdict: dict) -> bool: ...
+    def record_verify_verdict_and_suppression(self, job_id: str, claim_token: str, verdict: dict,
+                                              target_path: str, proof: str, verdict_row: dict) -> bool: ...
+    def commit_negative_kept_and_finish(self, job_id: str, claim_token: str, target_path: str,
+                                        proof: str, verdict_row: dict) -> bool: ...
+    def inspect_negative_streak(self, root, live, target_path: str, expected_sha: str,
+                                proof: str, job_id: str, host_fingerprint: str, text: str, *,
+                                auto_writable: bool) -> dict: ...
+    def has_prepared_discard_intent(self, target_path: str) -> bool: ...
+    def pending_discard_intent_count(self) -> int: ...
+    def discard_card_exchange(self, project_root, wiki_root, target_path: str, content: str | bytes, *,
+                              expected_sha: str, job_id: str, claim_token: str,
+                              host_fingerprint: str, verdict_proof: str, verdict_row: dict,
+                              kept_proof: str, kept_row: dict, wiki_rel=None,
+                              expected_proof: str | None = None, expected_gen_id: int | None = None,
+                              verify_hosts=None, verify_freshness=None, lock_context=None) -> dict: ...
+    def recover_discard_intents(self, project_root, wiki_root, *, lock_context=None,
+                                orphan_predicate=None) -> dict: ...
     def finish_verify_job(self, job_id: str, claim_token: str, state: str, reason: str | None = None) -> bool: ...
     def release_verify_claim(self, claim_token: str) -> int: ...
     def open_verify_jobs(self) -> list[dict]: ...

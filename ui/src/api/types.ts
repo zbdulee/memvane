@@ -63,6 +63,7 @@ export type SnapshotState = 'complete' | 'stale' | 'absent' | 'busy' | 'recovery
 export interface CardCounts {
   verified: number;
   generated: number;
+  discarded?: number;
   pending: number;
 }
 
@@ -343,8 +344,16 @@ export interface ErrorsResponse {
 
 // ---------------------------------------------------------------- wiki
 
-export type WikiCardStatus = 'verified' | 'generated';
-export type WikiListFilter = 'all' | 'verified' | 'generated' | 'pending' | 'stale' | 'hidden' | 'over_budget';
+export type WikiCardStatus = 'verified' | 'generated' | 'discarded';
+export type WikiListFilter =
+  | 'all'
+  | 'verified'
+  | 'generated'
+  | 'pending'
+  | 'stale'
+  | 'hidden'
+  | 'over_budget'
+  | 'discarded';
 
 export type WikiStaleReason = 'source_deleted' | 'source_changed';
 
@@ -834,6 +843,47 @@ export interface CleanupPreviewResponse {
 export interface CleanupApplyResponse {
   scope: CleanupScope;
   result: Record<string, unknown>;
+}
+
+export type WikiTrashRowState =
+  | 'empty' | 'ready' | 'skipped' | 'blocked' | 'deferred' | 'refresh_required' | 'refresh_failed';
+
+export interface WikiTrashProjectRow {
+  targetId: TargetId;
+  name: string;
+  state: WikiTrashRowState;
+  reason: string | null;
+  detail?: string | null;
+  cards: number;
+  archives: number;
+  bytes: number;
+  remaining: number;
+  intentPending: number;
+  skippedCards: number;
+  retryable?: boolean;
+  refreshFailure?: {host: string; reason: string};
+}
+
+export interface WikiTrashPreview {
+  status: 'preview';
+  previewSha256: string | null;
+  projects: WikiTrashProjectRow[];
+  totals: {cards: number; archives: number; bytes: number; remaining: number};
+  needsInventoryRefresh: boolean;
+  refreshRunning: boolean;
+  partial: boolean;
+}
+
+export interface WikiTrashApplyResponse {
+  status: 'done' | 'partial';
+  deletedCards: number;
+  deletedArchives: number;
+  skippedChanged: number;
+  skippedFiles: number;
+  remainingFiles: number;
+  durabilityErrors: number;
+  skippedProjects: {targetId: TargetId; reason: string}[];
+  deferredProjects: {targetId: TargetId; reason: string}[];
 }
 
 export interface TeacherActionPreview {

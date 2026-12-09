@@ -63,20 +63,20 @@ def revision_proof_digest(card_sha256: str | None, revisions) -> str | None:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def record_terminal_verdict(
-    root: Path, target_path: str, card_sha256: str, revisions, *,
+def build_verdict_row(
+    target_path: str, card_sha256: str, revisions, *,
     verdict: str | None, result: str, reasons: list[str] | None = None,
     engine: str | None = None, produced_by: str | None = None,
     ts: str | None = None, origin: str = 'v2', job_kind: str = 'review',
     pending_publish: bool = False, publish_held: str | None = None,
-    recorded: dict | None = None, store=None,
-) -> bool:
-    """Persist one proof-bound terminal verdict suppression (survives 30-day job retention)."""
-    from memvane.wiki.pipeline import api as pipeline
+    recorded: dict | None = None, negative_streak: dict | None = None,
+    displaced_card_sha256: str | None = None,
+) -> tuple[str | None, dict | None]:
+    """Build ``(proof_digest, payload_dict)`` for a proof-bound ``verify_verdict`` suppression."""
     proof = revision_proof_digest(card_sha256, revisions)
     if proof is None or not target_path:
-        return False
-    row = {
+        return None, None
+    row: dict = {
         'targetPath': target_path,
         'cardSha256': card_sha256,
         'sourceRevisionsDigest': revisions_digest(revisions),
@@ -94,6 +94,33 @@ def record_terminal_verdict(
         row['recorded'] = recorded
     if publish_held:
         row['publishHeld'] = publish_held
+    if isinstance(negative_streak, dict):
+        row['negativeStreak'] = dict(negative_streak)
+    if isinstance(displaced_card_sha256, str) and len(displaced_card_sha256) == 64:
+        row['displacedCardSha256'] = displaced_card_sha256
+    return proof, row
+
+
+def record_terminal_verdict(
+    root: Path, target_path: str, card_sha256: str, revisions, *,
+    verdict: str | None, result: str, reasons: list[str] | None = None,
+    engine: str | None = None, produced_by: str | None = None,
+    ts: str | None = None, origin: str = 'v2', job_kind: str = 'review',
+    pending_publish: bool = False, publish_held: str | None = None,
+    recorded: dict | None = None, negative_streak: dict | None = None,
+    store=None,
+) -> bool:
+    """Persist one proof-bound terminal verdict suppression (survives 30-day job retention)."""
+    from memvane.wiki.pipeline import api as pipeline
+    proof, row = build_verdict_row(
+        target_path, card_sha256, revisions,
+        verdict=verdict, result=result, reasons=reasons, engine=engine,
+        produced_by=produced_by, ts=ts, origin=origin, job_kind=job_kind,
+        pending_publish=pending_publish, publish_held=publish_held,
+        recorded=recorded, negative_streak=negative_streak,
+    )
+    if proof is None or row is None:
+        return False
     if store is not None:
         try:
             store.set_suppression(VERIFY_VERDICT_KIND, target_path, proof, row)
@@ -510,6 +537,8 @@ def _outcome_from_recovered_audit(row: dict) -> dict:
 def _recorded_result(job: dict, verdict: str, log: dict) -> str | None:
     if job['state'] == 'done' and job['reason'] == 'verified':
         return 'verified'
+    if job['state'] == 'done' and job['reason'] == 'discarded':
+        return 'discarded'
     if job['state'] == 'done' and job['reason'] == 'stale_revision' and verdict == 'pass':
         return PUBLISH_HELD_RESULT
     if verdict == 'inconclusive':

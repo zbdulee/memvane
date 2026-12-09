@@ -94,6 +94,14 @@ def render_verification_text(expected_text: str, status: str, engine: str, mode:
     }, blocks={SOURCE_SPANS_KEY: emitted})
 
 
+def render_discard_text(expected_text: str, now: datetime) -> str | None:
+    """Render ``status: discarded`` onto card text, clearing verification proof fields."""
+    updates: dict = {"status": "discarded", "updated": _updated_date(expected_text, now)}
+    for field in settings_types.VERIFY_PROOF_FIELDS:
+        updates[field] = None
+    return _render_frontmatter_fields(expected_text, updates, blocks={SOURCE_SPANS_KEY: None})
+
+
 def _updated_date(text, now):
     utc = now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now.astimezone(timezone.utc)
     today = utc.date()

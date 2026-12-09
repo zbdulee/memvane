@@ -181,9 +181,11 @@ def pipeline_summary(project_root):
     return implementation(project_root)
 
 
-def maintain(project_root, *, wiki_root, source_roots):
+def maintain(project_root, *, wiki_root, source_roots, now=None):
     """One bounded retention pass; the caller holds ``.compile-run.lock``."""
     from memvane.wiki.pipeline.retention import maintain as implementation
     from memvane.wiki.pipeline.store import open_pipeline
     with open_pipeline(project_root) as store:
-        return implementation(store, wiki_root=wiki_root, source_roots=source_roots)
+        if now is None:
+            return implementation(store, wiki_root=wiki_root, source_roots=source_roots)
+        return implementation(store, wiki_root=wiki_root, source_roots=source_roots, now=now)

@@ -49,7 +49,8 @@ def _single_preview(target_id, rel, action, home):
     data, effective_rel = wiki_adapters.read_card_below(target, rel)
     parsed = wiki_adapters._parse_card(data)
     status = parsed['scalars'].get('status')
-    if status not in wiki_adapters.CARD_STATUSES:
+    allowed = ('verified', 'generated', 'discarded') if action == 'recompile' else ('verified', 'generated')
+    if status not in allowed:
         raise TargetError('card_status_unsupported', 422)
     approval, stale_reason, _ = _proof(root, wiki_adapters.project_config(root), data, parsed)
     preview = {

@@ -28,6 +28,7 @@ import {useShowDormant} from '../dormantPref';
 import {Badge, Dot} from '../components/Badge';
 import {ErrorCodeGuide, errorCodeNote} from '../components/ErrorCodeGuide';
 import {SloStatus} from '../components/SloStatus';
+import {WikiTrashButton} from '../components/WikiTrashButton';
 import {OnboardingWizardModal} from '../components/OnboardingWizardModal';
 import {ProjectActionsBar} from '../components/ProjectActionsBar';
 import {navigate, routeHash} from '../router';
@@ -114,9 +115,10 @@ function Kpis({scoped, overview}: {scoped: readonly WorktreeNode[]; overview: Ov
     (sum, node) => ({
       verified: sum.verified + node.cards.verified,
       generated: sum.generated + node.cards.generated,
+      discarded: sum.discarded + (node.cards.discarded ?? 0),
       pending: sum.pending + node.cards.pending,
     }),
-    {verified: 0, generated: 0, pending: 0},
+    {verified: 0, generated: 0, discarded: 0, pending: 0},
   );
   const installIds = new Set(nodes.map(node => node.installId));
   const installs = overview.installs.filter(install => installIds.has(install.installId));
@@ -151,7 +153,11 @@ function Kpis({scoped, overview}: {scoped: readonly WorktreeNode[]; overview: Ov
       <div class="kpi-box">
         <div class="kpi-label"><span>위키 카드</span><Badge tone="blue">verified</Badge></div>
         <div class="kpi-value num">{formatCount(cards.verified)}</div>
-        <div class="kpi-foot"><span>generated {formatCount(cards.generated)}</span><span>pending {formatCount(cards.pending)}</span></div>
+        <div class="kpi-foot">
+          <span>generated {formatCount(cards.generated)}</span>
+          <span>pending {formatCount(cards.pending)}</span>
+          {cards.discarded > 0 ? <span>휴지통 {formatCount(cards.discarded)}</span> : null}
+        </div>
       </div>
       <div class="kpi-box">
         <div class="kpi-label"><span>마지막 wake.sync</span></div>
@@ -575,6 +581,7 @@ export function OverviewPage({overview, selected, tab, reconciling, readOnly = t
               )
               : null}
             <OnboardingButton readOnly={readOnly} onActivated={onRefresh} />
+            <WikiTrashButton allProjects={selected === null} readOnly={readOnly} onEmptied={onRefresh} />
           </div>
         </div>
         {selected?.viewState === 'ready' ? (

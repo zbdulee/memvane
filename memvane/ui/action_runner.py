@@ -11,6 +11,8 @@ import sys
 
 _SHA256 = re.compile(r'[0-9a-f]{64}')
 _PASS_ENV = ('PATH', 'LANG', 'TMPDIR', 'MEMVANE_TEST_RUNTIME_ROOT', 'QMD_SETUP_GUARD_FIXTURE', 'QMD_SANDBOX')
+# Host-locating paths reach only the wiki trash commands, which must judge the same hosts as the user.
+_HOST_ENV = ('HERMES_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME')
 
 
 class ActionError(RuntimeError):
@@ -57,6 +59,9 @@ def run_entry(bundle_root, args, *, home=None, stdin_payload=None, timeout=60):
         raise ActionError('action_entry_missing', 500)
     env = {key: os.environ[key] for key in _PASS_ENV if key in os.environ}
     env['PYTHONDONTWRITEBYTECODE'] = '1'
+    if len(args) > 1 and str(args[1]).startswith('action-wiki-trash-'):
+        # Passed as set, relative or not: route.host_bundles refuses a redirected or unverifiable value.
+        env.update({key: os.environ[key] for key in _HOST_ENV if os.environ.get(key)})
     if home is not None:
         env['HOME'] = str(home)
     raw_in = None if stdin_payload is None else json.dumps(stdin_payload, ensure_ascii=False)

@@ -2,7 +2,10 @@
 // breakdown, per-card verify badge and detail status panel. All wiki generation, verification,
 // re-verification, deduplication and 1.x migration run automatically in the background.
 
+import {useState} from 'preact/hooks';
 import type {
+  WikiCardActionApplyResponse,
+  WikiCardActionPreview,
   WikiCardDetail,
   WikiCardStatus,
   WikiGeneratedSummary,
@@ -32,6 +35,7 @@ const DEFERRED_REASON_LABELS: Record<string, string> = {
   invalid_verdict: '검수 응답 형식 오류',
   invalid_extractor_json: '추출 응답 형식 오류',
   kept: '판정 기록 완료(보존)',
+  discarded: '휴지통 이동(연속 부정)',
   verified: '검수 통과',
   publish_held: '게시 보류(원문 변경)',
   source_changed_during_verify: '검수 중 원문 변경',
@@ -309,8 +313,93 @@ function outcomeFields(outcome: WikiVerifyOutcome | null): VerifyFields {
   };
 }
 
-export function WikiVerifyStatusPanel(props: {detail: WikiCardDetail}) {
+export interface DiscardedRecompileHandlers {
+  canRecompile: boolean;
+  previewRecompile: () => Promise<WikiCardActionPreview>;
+  applyRecompile: (previewSha256: string) => Promise<WikiCardActionApplyResponse>;
+  onQueued?: (() => void) | undefined;
+}
+
+type RecompileState =
+  | {kind: 'idle'}
+  | {kind: 'running'}
+  | {kind: 'queued'}
+  | {kind: 'error'; message: string};
+
+function recompileErrorMessage(error: unknown): string {
+  if (error instanceof Error) {
+    const code = (error as Error & {code?: unknown}).code;
+    return typeof code === 'string' && code !== '' ? `${code}: ${error.message}` : error.message;
+  }
+  return '재컴파일 요청에 실패했습니다.';
+}
+
+function DiscardedRecompileBar(props: {
+  state: RecompileState;
+  onRun: () => void;
+}) {
+  const {state, onRun} = props;
+  const busy = state.kind === 'running';
+  return (
+    <div class="card-actions">
+      <button
+        type="button"
+        class="btn btn-sm"
+        disabled={busy || state.kind === 'queued'}
+        onClick={onRun}
+      >
+        {busy ? '재컴파일 요청 중…' : '재컴파일'}
+      </button>
+      {state.kind === 'queued' ? <span class="card-sub">재컴파일이 대기열에 등록되었습니다.</span> : null}
+      {state.kind === 'error' ? <span class="inline-error text-red">{safeText(state.message)}</span> : null}
+    </div>
+  );
+}
+
+function DiscardedStatusPanel(props: {
+  detail: WikiCardDetail;
+  recompile?: DiscardedRecompileHandlers | undefined;
+}) {
+  const {detail, recompile} = props;
+  const [state, setState] = useState<RecompileState>({kind: 'idle'});
+
+  const runRecompile = async () => {
+    if (!recompile || state.kind === 'running') return;
+    setState({kind: 'running'});
+    try {
+      const preview = await recompile.previewRecompile();
+      await recompile.applyRecompile(preview.previewSha256);
+      setState({kind: 'queued'});
+      recompile.onQueued?.();
+    } catch (error) {
+      setState({kind: 'error', message: recompileErrorMessage(error)});
+    }
+  };
+
+  return (
+    <section class="wiki-block" aria-label="휴지통 카드 상태">
+      <div class="wiki-block-label">
+        <Badge tone="red" title="연속 검수 부정으로 휴지통으로 이동된 카드입니다.">휴지통</Badge>
+      </div>
+      <div class="muted">
+        연속 검수 부정으로 휴지통으로 이동되었습니다. 원문을 편집하거나 아래 재컴파일 버튼으로 회복할 수 있습니다.
+      </div>
+      {recompile?.canRecompile
+        ? <DiscardedRecompileBar state={state} onRun={() => void runRecompile()} />
+        : null}
+      <OutcomeRows outcome={detail.verifyOutcome} />
+    </section>
+  );
+}
+
+export function WikiVerifyStatusPanel(props: {
+  detail: WikiCardDetail;
+  discardedRecompile?: DiscardedRecompileHandlers | undefined;
+}) {
   const {detail} = props;
+  if (detail.frontmatter.status === 'discarded') {
+    return <DiscardedStatusPanel detail={detail} recompile={props.discardedRecompile} />;
+  }
   if (detail.frontmatter.status !== 'generated') return null;
   return (
     <section class="wiki-block" aria-label="자동 검수 상태">

@@ -137,6 +137,8 @@ def count_recall_ineligible(pages: list[Path]) -> int:
             continue
         end = head.find("\n---", 3)
         meta = wiki_card.parse_frontmatter_scalars(head[4:end] if end > 0 else head)
+        if str(meta.get("status") or "").strip() == "discarded":
+            continue
         meta["sourceRevisions"] = ["present"] if "\nsourceRevisions:\n" in head else []
         if not wiki_card.is_auto_trusted_card(meta):
             ineligible += 1

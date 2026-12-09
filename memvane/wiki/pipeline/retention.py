@@ -26,8 +26,9 @@ from typing import Callable, Iterable
 from memvane.kernel import cooldown as kernel_cooldown
 from memvane.wiki.pipeline.review_reload import verdict_row_from_job
 from memvane.wiki.pipeline.types import (AUDIT_KINDS, AUDIT_RETENTION, CAPACITY_ANSWER_KIND,
-                                         GENERATIONS_PER_CARD, RETENTION_BATCH,
-                                         TERMINAL_RETENTION_NS, VACUUM_PAGES, VERIFY_VERDICT_KIND)
+                                         GENERATIONS_PER_CARD, PRESERVED_DISCARD_TEMP_KIND,
+                                         RETENTION_BATCH, TERMINAL_RETENTION_NS, VACUUM_PAGES,
+                                         VERIFY_VERDICT_KIND)
 
 SUPPRESSION_CURSOR = 'retention.suppressionCursor'
 TERMINAL_JOB_STATES = ('done', 'dropped')
@@ -306,6 +307,9 @@ def source_gone(kind: str, key: str, *, wiki_root: Path | None,
         return _dedup_gone(key, wiki_root)
     if kind == VERIFY_VERDICT_KIND:
         return _verdict_card_gone(key, wiki_root)
+    if kind == PRESERVED_DISCARD_TEMP_KIND:
+        rel = _relative(key)
+        return wiki_root is not None and rel is not None and _absent(wiki_root, rel) is True
     return False
 
 

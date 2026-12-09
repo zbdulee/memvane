@@ -81,13 +81,15 @@ def _first_card_generation(manifest: dict, job: dict, image: bytes, *, review: b
 
 
 def publish_first_card(root: Path, wiki_root: Path, job: dict, image: bytes, *, review: bool,
-                       manifest: dict) -> bool:
-    """Queue the review row, then expose the generated card with one no-replace rename.
+                       manifest: dict, expected_target_sha: str | None = None) -> bool:
+    """Queue the review row, then expose the generated card with one atomic rename or exchange.
 
     The caller holds the card and mutation locks. A row left without its card is
     closed as ``card_missing`` by the verifier; the compile job is retried. The
     ``manifest`` history row (enriched with exact ``cardSha256``, ``sourceRevisionsDigest``
     and ``reviewState``) lands in ``card_generations`` atomically with the publish.
+    ``expected_target_sha`` is None for a brand-new card (no-replace) or the SHA-256 of
+    a ``discarded`` card being revived in place (atomic exchange).
     """
     from memvane.wiki.card.api import unresolved_pending_refreshes_strict
     from memvane.wiki.pipeline import api as pipeline
@@ -99,8 +101,9 @@ def publish_first_card(root: Path, wiki_root: Path, job: dict, image: bytes, *, 
     generation = _first_card_generation(manifest, job, image, review=review) if isinstance(manifest, dict) else manifest
     try:
         wiki = Path(wiki_root).resolve()
+        # 1번 기준: 게시 결과가 published가 아니면 호출자(compile)가 실패를 보고해야 한다.
         outcome = pipeline.publish_card(root, wiki, target.resolve().relative_to(wiki), image,
-                                        expected_target_sha=None, lock_context=nullcontext,
+                                        expected_target_sha=expected_target_sha, lock_context=nullcontext,
                                         generation=generation)
     except (OSError, ValueError, sqlite3.Error):
         return False

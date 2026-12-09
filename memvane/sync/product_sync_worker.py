@@ -1723,6 +1723,10 @@ def _has_open_wiki_work(root: Path, *, skip_paths=None) -> bool:
     if any(any(((tables.get(t) or {}).get('byState') or {}).get(s, 0) > 0 for s in states)
            for t, states in open_checks):
         return True
+    # R15-C3: pending Stage C discard_intent (prepared or committed cleanup) wakes compile recovery
+    # even when all job queues are empty and sourceScan is disabled.
+    if ((tables.get('suppressions') or {}).get('byKind') or {}).get('discard_intent', 0) > 0:
+        return True
     return _has_resumable_publish_held(root, tables, skip_paths=skip_paths)
 
 

@@ -194,16 +194,17 @@ class CardCountTests(FixtureCase):
         (wiki / 'concepts' / 'a.md').write_text('---\ntitle: "A"\nstatus: verified\n---\n# A\nstatus: generated\n')
         (wiki / 'entities' / 'b.md').write_text('---\ntitle: "B"\nstatus: generated\n---\n# B\n')
         (wiki / 'entities' / 'c.md').write_text('# no front matter\n')
+        (wiki / 'entities' / 't.md').write_text('---\ntitle: "T"\nstatus: discarded\n---\n# T\n')
         (wiki / 'notes.txt').write_text('status: verified\n')
         outside = self.tmp / 'outside'
         outside.mkdir()
         (outside / 'd.md').write_text('---\nstatus: verified\n---\n')
         os.symlink(outside, wiki / 'linked')
         counts = read_adapters.card_counts(self.tmp / 'proj')
-        self.assertEqual(counts, {'verified': 1, 'generated': 1, 'other': 1, 'truncated': False})
+        self.assertEqual(counts, {'verified': 1, 'generated': 1, 'discarded': 1, 'other': 1, 'truncated': False})
         self.assertTrue(read_adapters.card_counts(self.tmp / 'proj', limit=2)['truncated'])
         self.assertEqual(read_adapters.card_counts(self.tmp / 'missing'),
-                         {'verified': 0, 'generated': 0, 'other': 0, 'truncated': False})
+                         {'verified': 0, 'generated': 0, 'discarded': 0, 'other': 0, 'truncated': False})
 
     def test_card_counts_ignores_symlinked_memvane_or_wiki_root(self):
         outside = self.tmp / 'outside_wiki'
@@ -213,9 +214,9 @@ class CardCountTests(FixtureCase):
         (sym_wiki / '.memvane').mkdir(parents=True)
         os.symlink(outside, sym_wiki / '.memvane' / 'wiki')
         self.assertEqual(read_adapters.card_counts(sym_wiki),
-                         {'verified': 0, 'generated': 0, 'other': 0, 'truncated': False})
+                         {'verified': 0, 'generated': 0, 'discarded': 0, 'other': 0, 'truncated': False})
         sym_mv = self.tmp / 'sym_mv_proj'
         sym_mv.mkdir()
         os.symlink(outside, sym_mv / '.memvane')
         self.assertEqual(read_adapters.card_counts(sym_mv),
-                         {'verified': 0, 'generated': 0, 'other': 0, 'truncated': False})
+                         {'verified': 0, 'generated': 0, 'discarded': 0, 'other': 0, 'truncated': False})
