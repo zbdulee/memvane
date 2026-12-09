@@ -1,0 +1,82 @@
+memvane/app/runtime_dispatch.py
+  h_42d950683aaaea 14,30,500-516,569
+memvane/app/tests/integration/test_runtime_dispatch.py
+  h_42d950683aaaea 18,157-180
+memvane/ui/tests/integration/test_wiki_verify_actions.py
+  h_42d950683aaaea 359-366,368
+memvane/ui/tests/tagged_wiki_fixture.py
+  h_42d950683aaaea 74-78
+memvane/wiki/compile/job_extraction.py
+  h_42d950683aaaea 6,8-9,15-17,22-23,102-109,116,121-123,133-138,158-161,180-186,211-214,268-271,281-282
+memvane/wiki/compile/selected_execution.py
+  h_42d950683aaaea 145,174,194,216-266,378-379,398,400-405,413,424-425,433,461-467
+memvane/wiki/compile/supersession.py
+  h_42d950683aaaea 251,253-261,408,412
+memvane/wiki/compile/tests/integration/test_compile_loop_110.py
+  h_42d950683aaaea 20,99-121
+memvane/wiki/compile/tests/integration/test_manual_requeue.py
+  h_42d950683aaaea 41,45,147-152
+memvane/wiki/compile/tests/integration/test_review_reload.py
+  h_42d950683aaaea 72,78,263,273,282-287
+memvane/wiki/compile/tests/integration/test_superseded_revision.py
+  h_42d950683aaaea 664-676
+memvane/wiki/compile/tests/integration/test_verify_repair_regressions.py
+  h_42d950683aaaea 16,35-227,698,702,706
+memvane/wiki/compile/tests/tagged_released_pipeline.py
+  h_42d950683aaaea 16,31-33,35
+memvane/wiki/compile/wiki_compile_worker.py
+  h_42d950683aaaea 685-694,1013,1017-1019,1319-1320,1324,1600-1603,1641-1644,1713,1720,1722,1724-1726,1731-1765,1767-1769,1771-1772,1838,1847,1855-1856
+memvane/wiki/engines/api.py
+  h_42d950683aaaea 30-44
+memvane/wiki/engines/execution.py
+  h_42d950683aaaea 5-9,15-16,95-97,115-238
+memvane/wiki/engines/extractors/lib.py
+  h_42d950683aaaea 607-608,619,625-627,630-631
+memvane/wiki/engines/tests/unit/test_adapter_effort.py
+  h_42d950683aaaea 14-33
+memvane/wiki/engines/types.py
+  h_42d950683aaaea 7
+memvane/wiki/pipeline/api.py
+  h_42d950683aaaea 84-85,87-88,93-94,194-196
+memvane/wiki/pipeline/decisions.py
+  h_42d950683aaaea 13,15-18,32-44,199-325,337,341-343,422,435-442,446
+memvane/wiki/pipeline/discard_exchange.py
+  h_42d950683aaaea 61,82,98,209,377
+memvane/wiki/pipeline/publish.py
+  h_42d950683aaaea 11,13,302,317-393
+memvane/wiki/pipeline/retention.py
+  h_42d950683aaaea 27,90-95,99,236-237,239-240,247-249,297
+memvane/wiki/pipeline/review_reload.py
+  h_42d950683aaaea 40,122-123,339-383,390-410,419-420,434,444-445,465,479,492,496-497,535,544-550,552,554,556,568,573-574,585-588,597-600
+memvane/wiki/pipeline/store.py
+  h_42d950683aaaea 657-669
+memvane/wiki/pipeline/tests/integration/test_pipeline_summary.py
+  h_42d950683aaaea 272,275
+memvane/wiki/pipeline/tests/integration/test_retention.py
+  h_42d950683aaaea 141,159-160,162,164,258,269
+memvane/wiki/pipeline/types.py
+  h_42d950683aaaea 44-47,98-110,148-158,162,175-176
+memvane/wiki/pipeline/verify_queue.py
+  h_42d950683aaaea 30-31,40,56-58
+memvane/wiki/verify/api.py
+  h_42d950683aaaea 20-24,72,74
+memvane/wiki/verify/review_queue.py
+  h_42d950683aaaea 13,75,100-101,109,495-498,503,513-516
+memvane/wiki/verify/tests/integration/test_wiki_verify_worker.py
+  h_42d950683aaaea 218,243
+memvane/wiki/verify/verdict_proof.py
+  h_42d950683aaaea 19,337,361,377,589-593,597-603,617-618,620-622
+memvane/wiki/verify/wiki_verify_worker.py
+  h_42d950683aaaea 44,67-68,76,105-114,314-315,558-564,566,628-630,656-661,688-689,743-744,797,807,1011-1012,1018-1019,1023-1028,1047-1048,1085-1087,1176-1178,1181-1184,1192-1197,1204-1207,1216
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "b5d5f1c084d7fdd4b68f7cd4f43a3b83530ef33b",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
