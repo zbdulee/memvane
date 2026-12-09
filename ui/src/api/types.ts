@@ -910,27 +910,6 @@ export interface RestoreActionPreview {
   previewSha256: string;
 }
 
-export interface OnboardingPreviewResponse {
-  status: 'preview';
-  projectPath: string;
-  installId: InstallId;
-  stateRoot: string;
-  originPlan: Record<string, unknown>;
-  providerReview: Record<string, unknown>;
-  originSha256: string;
-  providerSha256: string;
-  previewSha256: string;
-}
-
-export interface OnboardingStepResult {
-  status: string;
-  reason?: string;
-  phase?: string;
-  stage?: string;
-  gitignoreEntries?: string[];
-  [key: string]: unknown;
-}
-
 // ---------------------------------------------------------------- UI comments
 
 export type UiCommentStatus = 'open' | 'resolved';

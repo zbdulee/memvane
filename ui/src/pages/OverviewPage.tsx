@@ -29,7 +29,6 @@ import {Badge, Dot} from '../components/Badge';
 import {ErrorCodeGuide, errorCodeNote} from '../components/ErrorCodeGuide';
 import {SloStatus} from '../components/SloStatus';
 import {WikiTrashButton} from '../components/WikiTrashButton';
-import {OnboardingWizardModal} from '../components/OnboardingWizardModal';
 import {ProjectActionsBar} from '../components/ProjectActionsBar';
 import {navigate, routeHash} from '../router';
 import {nodesInScope} from '../scope';
@@ -42,7 +41,7 @@ interface Props {
   reconciling: boolean;
   readOnly?: boolean;
   onReconcile: () => void;
-  /** One overview GET after another feature changed something (onboarding). */
+  /** Refresh Overview after the wiki trash is emptied. */
   onRefresh: () => void;
 }
 
@@ -523,16 +522,6 @@ function ErrorList({errors, projectName, totals}: ErrorListProps) {
   );
 }
 
-function OnboardingButton({readOnly, onActivated}: {readOnly: boolean; onActivated: () => void}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <button type="button" class="btn btn-sm" onClick={() => setOpen(true)}>+ 프로젝트 온보딩</button>
-      {open ? <OnboardingWizardModal readOnly={readOnly} onClose={() => setOpen(false)} onActivated={onActivated} /> : null}
-    </>
-  );
-}
-
 export function OverviewPage({overview, selected, tab, reconciling, readOnly = true, onReconcile, onRefresh}: Props) {
   const [showDormant, setShowDormant] = useShowDormant();
   const scoped = nodesInScope(overview.projects, selected);
@@ -580,7 +569,6 @@ export function OverviewPage({overview, selected, tab, reconciling, readOnly = t
                 </button>
               )
               : null}
-            <OnboardingButton readOnly={readOnly} onActivated={onRefresh} />
             <WikiTrashButton allProjects={selected === null} readOnly={readOnly} onEmptied={onRefresh} />
           </div>
         </div>

@@ -259,7 +259,7 @@ Phase 2에서도 **UI 백엔드가 index/journal/route/learning/settings 파일�
    - **수동 Sync Wake 큐잉**: `entry/run.py wake`(포그라운드 worker 실행기)를 호출하지 않고, 전용 서브커맨드 **`entry/run.py ui action-sync --target <targetId>`**가 선택된 route 증명 + `require_cached_plugin_for_live_write()` 통과 후 `runtime.api.request('laya-sync', main_root)`만 호출해 즉시 `queued` 반환.
    - **정리(GC)**: `state-cleanup`, `gc-index-runtime`, 중복 카드(`1.0.x-14`, 원장 `dedup_pairs`) 검토 및 정리.
    - **학습 제어**: Teacher on/off, 직전 selector 모델 롤백(미리보기 후 실행).
-   - **온보딩 & 설정 편집기**: `.memvane/settings.json` minimal schema(허용 5키) 검증, `skipPaths` 변경 시 숨겨질 카드 미리보기, 온보딩(`plan`→`review`→`prepare`→`finalize`→`activate`) 및 `restore` 마법사.
+   - **설정 편집 및 체크아웃 연결 해제**: `.memvane/settings.json` minimal schema(허용 5키) 검증, `skipPaths` 변경 시 숨겨질 카드 미리보기, 연결 해제(`restore`) 확인. 새 프로젝트 온보딩은 `memvane:setup` 스킬이나 에이전트에 대한 자연어 요청으로 진행한다.
    - **읽기 전용 안전 스위치**: `preferences.json`의 `readOnlyDefault: true` 및 `--read-only` CLI 플래그 지원.
    - **위키 카드 수동 복구**: `entry/run.py ui action-wiki-reverify` / `action-wiki-recompile`로 `previewSha256` 검증 후 main checkout 카드의 단건 재검수·원문 재추출을 원장에 등록하고 `laya-compile` wake를 요청한다.
 
@@ -402,7 +402,6 @@ http://127.0.0.1:<port>/#code=<one_time_code>&target=<targetId>&tab=overview
 | `POST /api/targets/<targetId>/actions/wiki-recompile-bulk/preview` · `apply` | 세션 쿠키 + Origin/Header | main 체크아웃 적격 `generated` 카드 일괄 원문 재추출 미리보기 및 큐잉 (`action-wiki-recompile-bulk`) |
 | `POST /api/actions/cleanup/preview` · `apply` | 세션 쿠키 + Origin/Header | `state-cleanup` / `gc-index-runtime` (`previewSha256` 승인) |
 | `POST /api/installs/<installId>/actions/learning/teacher` · `rollback` | 세션 쿠키 + Origin/Header | Teacher on/off 및 직전 selector 롤백 |
-| `POST /api/onboarding/preview` · `apply` | 세션 쿠키 + Origin/Header | 신규 프로젝트 온보딩(`setup_entry`) |
 | `PUT /api/preferences` | 세션 쿠키 + Origin/Header | `preferences.json` 갱신 |
 | `POST /api/upgrade` | 세션 쿠키 + Origin/Header | 감지된 상위 설치 번들로 대시보드 서버 재기동 |
 | `POST /api/shutdown` | 세션 쿠키 + Origin/Header | UI 내 "서버 종료" 버튼 |
@@ -522,7 +521,7 @@ RFC 6265상 브라우저는 `127.0.0.1:3000`(로컬 dev 서버)과 `127.0.0.1:<m
 - **M1d (Runtime & Learning 모니터 + SessionStart Opt-in)**:
   - Resident/Wake 큐 사용자 언어 UI, 승격 4종 임계치 한글 설명 + `--learning-check` 버튼, 디스크 breakdown, `preferences.json` opt-in 자동 오픈(`onboarded_sessions`) + 6중 가드.
 - **M2 (Phase 2 제어 액션)**:
-  - `previewSha256` 2단계 승인 모달, `action-sync`, `state-cleanup`/`gc-index-runtime`, teacher/롤백, minimal settings/온보딩 마법사, 필요 시 `all_sessions` 자동 오픈 옵션 검토.
+  - `previewSha256` 2단계 승인 모달, `action-sync`, `state-cleanup`/`gc-index-runtime`, teacher/롤백, minimal settings 편집, 필요 시 `all_sessions` 자동 오픈 옵션 검토.
 
 ### 10.2 M0 착수 시 확정 사항
 1. **`learning/api.py` (30/30) 통합 대상 확정**: 기존 테스트에서 `mock.patch`되는 `learning_runtime_*` 계열을 제외하고 `card_budget_failure_fields` 등 무mock 단일 호출처 중 1쌍을 통합해 `inspect_project` 슬롯을 확보한다.
