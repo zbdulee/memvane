@@ -1,0 +1,20 @@
+docs/continual-learning.md
+  h_42d950683aaaea 145-147,149-154
+memvane/learning/README.md
+  h_42d950683aaaea 511
+memvane/recall/verified_rows.py
+  h_42d950683aaaea 26-29
+memvane/resident/README.md
+  h_42d950683aaaea 15
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "69c1de416c51fb90fe0f8af0debd9e7e4226ce7b",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
