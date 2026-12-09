@@ -1,5 +1,6 @@
 """Shared index errors, SQLite read mode and FTS text normalization."""
 from bisect import bisect_right
+from contextvars import ContextVar
 from pathlib import Path
 import re
 import hashlib
@@ -10,6 +11,10 @@ import time
 
 class IndexContractError(ValueError):
     pass
+
+
+# Readers choose explicitly whether to respect the current request's no-wait policy.
+SQLITE_READ_NOWAIT = ContextVar('sqlite_read_nowait', default=False)
 
 
 _APPLE_SQLITE = None

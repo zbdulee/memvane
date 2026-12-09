@@ -5,9 +5,11 @@ it never imports ``inference_service``; the failure classifier is passed in.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import time
 
 from .inference_timing import clean
+from .selection_read import nonblocking_overlay
 
 
 def infer(engine, coordinator, validate, envelope, deadline, queue_wait, *, cancelled, failure):
@@ -28,9 +30,13 @@ def infer(engine, coordinator, validate, envelope, deadline, queue_wait, *, canc
             return validate(envelope)
         finally:
             revalidation[0] += time.perf_counter()-began
+    # The worker checks the same overlay as the recall client, including after forward.
+    request = envelope.get('request')
+    overlay = (nonblocking_overlay()
+               if isinstance(request, dict) and 'query_lane' in request else nullcontext())
     try:
         with coordinator.inference(deadline, str(envelope.get('namespace', ''))), \
-                coordinator.inference_compute(deadline):
+                coordinator.inference_compute(deadline), overlay:
             began = time.perf_counter()
             try:
                 # Only this initial validation may stand on a recent runtime

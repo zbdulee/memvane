@@ -13,6 +13,10 @@ working. `HookDeadlineExceeded` is a BaseException and is not caught.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+
+from memvane.kernel.errors import SQLITE_READ_NOWAIT
+
 
 # The errors a published selection maps to a fallback reason.
 CAUGHT = (OSError, ValueError, UnicodeError, KeyError, TypeError)
@@ -65,6 +69,17 @@ def _choose_with_fallback(choose, state, prompt, rows, *, fingerprint, deadline,
     return ids, reason, resources
 
 
+@contextmanager
+def nonblocking_overlay():
+    """Skip store lock waits while reading learning settings for a recall."""
+    token = SQLITE_READ_NOWAIT.set(True)
+    try:
+        yield
+    finally:
+        SQLITE_READ_NOWAIT.reset(token)
+
+
+@nonblocking_overlay()
 def select_published(pool, *, prompt, config, project_root,
                      wiki_names, scope_id, deadline=None, ensure_service=None, skip_busy=False,
                      pair_budget=None, lane=None, allow_admit_spawn=True):
