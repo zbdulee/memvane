@@ -522,6 +522,110 @@ class LoggedFailures(DispatchCase):
         self.assertEqual((name, fields['outcome'], fields['reason'], fields['kind'], fields['attempts']),
                          ('wake.drop', 'dropped', 'retry_cap', 'laya-compile', 6))
 
+    def test_aged_smoke_collector_judges_real_runtime_dispatch_events(self):
+        import sqlite3
+        from memvane.diagnostics import api as diagnostics_api
+        from scripts import release_smoke as smoke
+        from scripts import release_smoke_aged as aged_mod
+        from tests.support import smoke_fixture
+
+        account = self.home / 'aged_account'
+        record = self.home / 'aged_record'
+        install_id = '1' * 32
+        install_dir = account / '.local/state/memvane/v2/installs' / install_id
+        fixture_dir = account / 'fixture'
+        for path in (account, record):
+            path.mkdir(parents=True, exist_ok=True)
+        install_dir.mkdir(parents=True, exist_ok=True)
+        for p in (account / '.local', account / '.local/state', account / '.local/state/memvane',
+                  account / '.local/state/memvane/v2', account / '.local/state/memvane/v2/installs',
+                  install_dir):
+            p.chmod(0o700)
+        journal = install_dir / 'journal.sqlite'
+        conn = sqlite3.connect(str(journal))
+        conn.execute('PRAGMA journal_mode=WAL')
+        conn.execute('CREATE TABLE reader (id INTEGER PRIMARY KEY, record TEXT)')
+        stored_dev = os.stat(account).st_dev + 1
+        conn.execute('INSERT INTO reader (id, record) VALUES (?, ?)',
+                     (1, json.dumps({'project_node': [stored_dev, 1]})))
+        conn.commit()
+        conn.close()
+
+        built = smoke_fixture.build(fixture_dir, cards=15, run_id='rt01')
+        (record / 'plan.json').write_text(
+            json.dumps({'cards': built['cards'], 'prompts': {}, 'roles': built['roles']}), encoding='utf-8')
+        (record / 'aged-fixture.json').write_text(
+            json.dumps({'installId': install_id, 'fixture': str(fixture_dir)}), encoding='utf-8')
+        target = {**self.target, 'installId': install_id, 'journalPath': str(journal)}
+
+        class LocalRemote:
+            def run(self, command, *, stdin=None, timeout=120):
+                done = subprocess.run(
+                    ['sh', '-c', command], input=stdin, capture_output=True, text=True,
+                    timeout=timeout, env={'HOME': str(account), 'PATH': os.environ['PATH']},
+                )
+                return done.returncode, done.stdout, done.stderr
+
+        def emit_label(label, outcomes_and_ms):
+            aged_mod.aged_prompts(record, label, edits=len(outcomes_and_ms))
+            plan = json.loads((record / 'plan.json').read_text(encoding='utf-8'))
+            for q in range(1, 6):
+                diagnostics_api.emit(
+                    'recall', outcome='served', ms=15, state_root=install_dir,
+                    install=install_id, host='claude', session='s1',
+                    prompt=diagnostics_api.prompt_fields(plan['prompts'][f'{label}-Q{q}']['text']),
+                    pinMs=10, lexicalMs=8, stillCurrentMs=9,
+                )
+            for idx, (outcome, elapsed) in enumerate(outcomes_and_ms, 1):
+                diagnostics_api.emit(
+                    'recall', outcome='served', ms=15, state_root=install_dir,
+                    install=install_id, host='claude', session='s1',
+                    prompt=diagnostics_api.prompt_fields(plan['prompts'][f'{label}-E{idx}']['text']),
+                    pinMs=999, lexicalMs=9, stillCurrentMs=9,
+                )
+                with mock.patch.object(dispatch, 'resolve', return_value=target), \
+                        mock.patch('memvane.diagnostics.api.elapsed_ms', return_value=elapsed):
+                    if outcome in ('indexed', 'unchanged'):
+                        with mock.patch.object(dispatch, '_run_target',
+                                               return_value={'state': outcome, 'generation': 'g-new'}):
+                            dispatch.run('laya-sync', str(fixture_dir))
+                    elif outcome == 'progress':
+                        with mock.patch.object(dispatch, '_run_target',
+                                               side_effect=DispatchFailure('target_preparing')):
+                            with self.assertRaises(DispatchFailure):
+                                dispatch.run('laya-sync', str(fixture_dir))
+                    else:
+                        with mock.patch.object(dispatch, '_run_target',
+                                               side_effect=DispatchFailure('target_launch_failed')):
+                            with self.assertRaises(DispatchFailure):
+                                dispatch.run('laya-sync', str(fixture_dir))
+            return aged_mod.aged_collect(LocalRemote(), record, label)
+
+        emit_label('B3', [('indexed', 500), ('indexed', 510), ('indexed', 520)])
+        emit_label('A3OK', [('indexed', 515), ('indexed', 525), ('indexed', 530)])
+        res_ok = smoke.judge_aged(aged_mod.write_aged(record, 'B3', 'A3OK'))
+        self.assertEqual(res_ok['status'], smoke.PASS, res_ok)
+        self.assertEqual(res_ok['pinMs'], 10)
+
+        emit_label('A3SL', [('indexed', 790), ('indexed', 800), ('indexed', 810)])
+        res_slow = smoke.judge_aged(aged_mod.write_aged(record, 'B3', 'A3SL'))
+        self.assertEqual(res_slow['status'], smoke.FAIL, res_slow)
+
+        emit_label('B1', [('indexed', 500)])
+        emit_label('A1', [('indexed', 900)])
+        res_1 = smoke.judge_aged(aged_mod.write_aged(record, 'B1', 'A1'))
+        self.assertEqual(res_1['status'], smoke.NOT_RUN, res_1)
+
+        emit_label('BF', [('failed', 500), ('failed', 510), ('failed', 520)])
+        res_bf = smoke.judge_aged(aged_mod.write_aged(record, 'BF', 'A3OK'))
+        self.assertEqual(res_bf['status'], smoke.NOT_RUN, res_bf)
+        self.assertIsNone(res_bf['syncMsBefore'])
+
+        emit_label('AP', [('progress', 500), ('progress', 510), ('progress', 520)])
+        res_ap = smoke.judge_aged(aged_mod.write_aged(record, 'B3', 'AP'))
+        self.assertEqual(res_ap['status'], smoke.FAIL, res_ap)
+        self.assertIn('the edit was not indexed', res_ap['note'])
+
 
 class WakeEntry(FixtureCase):
     """``entry/run.py wake <kind> <project>``: the child's own argument checks."""

@@ -31,14 +31,14 @@ Approvals recorded before the run (reference, date, scope, cap):
 
 Wiki compile budget and observed paid calls (built-in defaults: `extractorPerRun: 10`, `verifyPerRun: 3`, `cardsPerSource: 10`, `dedupPairsPerCompile: 1`, `dedupPairsPerScan: 8`):
 
-| Scenario | Host | `skipPaths` | Extractor calls (observed) | Verifier calls (observed) | Dedup judge calls (observed) | Ledger / log evidence |
-|---|---|---|---|---|---|---|
-| RQA-SYNC-01 | Claude | `["docs/wiki/"]` | | | | |
-| RQA-SYNC-01 | Codex | `["docs/wiki/"]` | | | | |
-| RQA-WIKI-01 | Claude | `["docs/qa/"]` | | | | |
-| RQA-WIKI-01 | Codex | `["docs/qa/"]` | | | | |
-| RQA-WIKI-02 | Claude | `["docs/qa/"]` | | | | |
-| RQA-WIKI-02 | Codex | `["docs/qa/"]` | | | | |
+| Scenario | Host | `skipPaths` | Extractor calls (attempted / succeeded) | Verifier calls (attempted / succeeded) | Dedup judge calls (attempted / succeeded) | Card writes (`publish_txns` / `card_generations`) | Ledger / settlement evidence |
+|---|---|---|---|---|---|---|---|
+| RQA-SYNC-01 | Claude | `["docs/wiki/"]` | | | | | |
+| RQA-SYNC-01 | Codex | `["docs/wiki/"]` | | | | | |
+| RQA-WIKI-01 | Claude | `["docs/qa/"]` | | | | | |
+| RQA-WIKI-01 | Codex | `["docs/qa/"]` | | | | | |
+| RQA-WIKI-02 | Claude | `["docs/qa/"]` | | | | | |
+| RQA-WIKI-02 | Codex | `["docs/qa/"]` | | | | | |
 
 ## 2. Candidate identity
 
@@ -156,7 +156,8 @@ Exact trust scope (one row per host; no wildcard or "trust all"):
 - Hook failures / timeouts observed (host output excerpt or "none"):
 - Installed hook path, unique run/session marker, log before/after bytes and
   correlated turn ID:
-- Wiki paid calls observed (extractor / verifier / dedup judge; built-in defaults: `extractorPerRun` 10, `verifyPerRun` 3):
+- Wiki paid calls observed (attempted / succeeded for extractor, verifier, dedup judge; built-in defaults: `extractorPerRun` 10, `verifyPerRun` 3):
+- Async settlement and ledger audit (`rawSnapshot` `pending: {}`, `runtime-wakes.sqlite3` open wakes, `.memvane/compile/edit-inbox.jsonl`, `wiki-pipeline.sqlite3` `compile_jobs` / `verify_jobs` / `refresh_events` / `publish_txns` / `card_generations` / `audit_events`, per-path arrival/suppression evidence, and `R2_SHA256` if applicable):
 - Deviations from spec and why:
 - Cleanup / recovery performed and result:
 

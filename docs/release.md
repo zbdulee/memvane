@@ -60,7 +60,7 @@ checkout of this repository.
 
 | ID | Where | When | Check |
 |---|---|---|---|
-| Q1 RS-AGED | smoke account | right before and right after the update | A long-lived install whose stored device number differs from the live one: five prompts that target different cards, plus three edits before and three edits after the update (three `indexed` `wake.sync` samples each). Stage medians (`pinMs`, `lexicalMs`, `stillCurrentMs`) at most 50 ms, the edits indexed, post-update `wake.sync` median at most `before + max(200 ms, 15% of before)` (fewer than three samples on either side is `NOT RUN` unless another check fails). When the stored and live device numbers are equal the device item is `NOT RUN`. |
+| Q1 RS-AGED | smoke account | right before and right after the update | A long-lived install whose stored device number differs from the live one: five prompts that target different cards, plus three edits before and three edits after the update (three `indexed` `wake.sync` samples each). Stage medians (`pinMs`, `lexicalMs`, `stillCurrentMs`) at most 50 ms, no failed `after` sync, the edits indexed, and post-update `wake.sync` median at most `before + max(100 ms, 10% of before)` (fewer than three `indexed` samples on either side skips latency regression and returns `NOT RUN` unless another check fails). When the stored and live device numbers are equal the device item is `NOT RUN`. |
 | Q2 RS-core | smoke account | the day of the update | The steps below on a new synthetic project. |
 | Q3 first daily check | working machine | the day of the update | Read-only: the SLO summary of the existing installs after the update, no process of an older version, selector maintenance completed, stored and live device numbers per install. |
 | Q4 SLO | working machine | 24 hours and 7 days | No `over` line in the SLO summary of the canary and the large project. |
@@ -71,6 +71,10 @@ A failed item is the first item of the next patch. A defect that stops recall
 or can damage data is patched the same day. A release that must be undone is
 undone by a higher version, never a lower one. A day when the smoke account
 cannot be reached or is not prepared records Q1 and Q2 as `BLOCKED`.
+
+### Q1 RS-AGED
+
+The Q1 collector generates 8 single-line prompts per phase (`<LABEL>-Q1..Q5` targeting five cards and `<LABEL>-E1..E3` each appending a ~300-character paragraph to the edit card) via `release_smoke.py aged-prompts --out DIR --label LABEL --edits 3`. `release_smoke.py aged-run --remote USER@HOST --out DIR --label LABEL` sends each prompt into the remote host screen session and waits after each edit for both `wake.sync` (`outcome: indexed`) and `index.publish` (`outcome: published`) before sending the next edit so pending wakes do not coalesce. `release_smoke.py aged-collect --remote USER@HOST --out DIR --label LABEL` copies `EVENT_FIELDS` (preserving all `wake.sync` outcomes while excluding each edit prompt's own `recall` row from stage medians), reads `reader.project_node` from `journal.sqlite`, and stats the fixture directory. `release_smoke.py aged-judge --out DIR --before B --after A` writes `aged.json` and runs `judge_aged` strictly over `indexed` `wake.sync` rows with finite non-negative `ms`. The tolerance `max(100 ms, 10% of before)` is calibrated from 15 same-bundle fixed-size edits (`sd ~28 ms`, `cv ~5.4%`, 3-sample median spread `~10%`) and catches regressions over `100 ms` below `1000 ms` and over `10%` above `1000 ms`. Collecting 3 edits before and 3 after adds 4 edit turns (+2 before, +2 after) compared to 1+1, adding ~9 s of sync work and ~1.5–2 minutes of sequential interactive screen send, turn, and settlement time per Q1 run.
 
 ### RS-core
 

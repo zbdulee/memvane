@@ -14,6 +14,11 @@ point and never answers a host's permission or trust prompt.
   release_smoke.py send     --remote USER@HOST --out DIR --host claude|codex --prompt P1
   release_smoke.py model-url --remote USER@HOST --out DIR
   release_smoke.py verdict  --remote USER@HOST --out DIR --session claude=ID --session codex=ID
+  release_smoke.py aged-prompts --out DIR --label LABEL [--edits 3]
+  release_smoke.py aged-send --remote USER@HOST --out DIR --prompt NAME [--screen aged-claude]
+  release_smoke.py aged-run --remote USER@HOST --out DIR --label LABEL [--screen aged-claude] [--sync-timeout 300]
+  release_smoke.py aged-collect --remote USER@HOST --out DIR --label LABEL
+  release_smoke.py aged-judge --out DIR --before LABEL --after LABEL [--aged-out DIR]
 
 ``--remote`` has no default. Statuses are PASS, FAIL, BLOCKED and NOT RUN; a
 missing or partial result is never PASS. Times come from the rows' ``ts``.
@@ -24,6 +29,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import shlex
@@ -49,8 +55,8 @@ EVENT_FIELDS = ('event', 'ts', 'ms', 'host', 'session', 'install', 'pluginVersio
 AGED_STAGES = ('pinMs', 'lexicalMs', 'stillCurrentMs')
 AGED_STAGE_LIMIT_MS = 50
 AGED_SYNC_MIN_SAMPLES = 3
-AGED_SYNC_ABS_TOLERANCE_MS = 200
-AGED_SYNC_REL_TOLERANCE = 0.15
+AGED_SYNC_ABS_TOLERANCE_MS = 100
+AGED_SYNC_REL_TOLERANCE = 0.10
 SELECTED_ZERO = 'laya_selector_selected_zero'
 LONG_PASTE_CHARS = 1000
 SHORT_PASTE_STABLE_READS = 2
@@ -320,11 +326,28 @@ def _p50(rows, field):
     return round(statistics.median(values), 3) if values else None
 
 
-def _sync_samples(rows):
-    """Sync pass rows carrying numeric ``ms``, preferring ``indexed`` over other non-``unchanged`` passes."""
-    passes = [row for row in rows if row.get('event') == 'wake.sync' and type(row.get('ms')) in (int, float)]
-    indexed = [row for row in passes if row.get('outcome') == 'indexed']
-    return indexed if indexed else [row for row in passes if row.get('outcome') != 'unchanged']
+def _is_ms(value):
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def _indexed_sync_samples(rows):
+    """Indexed wake.sync rows carrying finite non-negative numeric ms."""
+    return [
+        row for row in rows
+        if row.get('event') == 'wake.sync'
+        and row.get('outcome') == 'indexed'
+        and _is_ms(row.get('ms'))
+    ]
+
+
+def _sync_outcome_counts(rows):
+    counts = {}
+    for row in rows:
+        if row.get('event') != 'wake.sync':
+            continue
+        outcome = row.get('outcome') or 'missing'
+        counts[outcome] = counts.get(outcome, 0) + 1
+    return counts
 
 
 def _sync_limit_ms(before_ms):
@@ -333,16 +356,29 @@ def _sync_limit_ms(before_ms):
 
 def _judge_aged_sync(record, faults, values):
     after_rows = record.get('after') or []
-    if not [row for row in after_rows if row.get('event') == 'wake.sync' and row.get('outcome') == 'indexed']:
+    before_rows = record.get('before') or []
+    before_counts = _sync_outcome_counts(before_rows)
+    after_counts = _sync_outcome_counts(after_rows)
+    samples = {
+        'before': _indexed_sync_samples(before_rows),
+        'after': _indexed_sync_samples(after_rows),
+    }
+    if after_counts.get('failed', 0) > 0:
+        faults.append('after sync failed (%d)' % after_counts['failed'])
+    if not samples['after']:
         faults.append('the edit was not indexed')
-    samples = {when: _sync_samples(record.get(when) or []) for when in ('before', 'after')}
     before, after = (_p50(samples[when], 'ms') for when in ('before', 'after'))
-    limit = _sync_limit_ms(before) if before is not None else None
+    short_samples = (
+        len(samples['before']) < AGED_SYNC_MIN_SAMPLES
+        or len(samples['after']) < AGED_SYNC_MIN_SAMPLES
+    )
+    limit = None if short_samples or before is None else _sync_limit_ms(before)
     values.update(syncMsBefore=before, syncMsAfter=after, syncLimitMs=limit,
-                  syncSamplesBefore=len(samples['before']), syncSamplesAfter=len(samples['after']))
-    if before is not None and after is not None and after > limit:
+                  syncSamplesBefore=len(samples['before']), syncSamplesAfter=len(samples['after']),
+                  syncOutcomesBefore=before_counts, syncOutcomesAfter=after_counts)
+    if not short_samples and before is not None and after is not None and after > limit:
         faults.append('sync pass p50 %s -> %s ms (limit %s ms)' % (before, after, limit))
-    return len(samples['before']) < AGED_SYNC_MIN_SAMPLES or len(samples['after']) < AGED_SYNC_MIN_SAMPLES
+    return short_samples
 
 
 def judge_aged(record):
@@ -362,6 +398,8 @@ def judge_aged(record):
     stored, live = record.get('storedDev'), record.get('liveDev')
     values.update(storedDev=stored, liveDev=live)
     notes = list(faults)
+    if values.get('syncOutcomesBefore', {}).get('failed', 0) > 0:
+        notes.append('before sync failed (%d)' % values['syncOutcomesBefore']['failed'])
     if short_samples:
         notes.append('sync samples %d before, %d after (need %d each)'
                      % (values['syncSamplesBefore'], values['syncSamplesAfter'], AGED_SYNC_MIN_SAMPLES))
@@ -915,32 +953,60 @@ def verdict(remote, out, sessions, *, aged=None):
     return gate
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    commands = parser.add_subparsers(dest='command', required=True)
-
-    def command(name):
-        sub = commands.add_parser(name)
-        sub.add_argument('--remote', required=True, help='USER@HOST of the smoke account (no default)')
-        sub.add_argument('--out', required=True, help='the private record directory of this run')
-        return sub
-    command('account-prep')
-    sub = command('identity')
-    sub.add_argument('--commit', required=True)
-    sub.add_argument('--installed', required=True, help='the installed plugin directory on the account')
-    sub = command('prepare')
-    sub.add_argument('--commit', required=True)
-    sub.add_argument('--learning', action='store_true')
-    sub = command('delta')
-    sub.add_argument('--host', required=True, choices=HOSTS,
-                     help='the host session that is asked to refresh the index after the change')
-    sub = command('send')
-    sub.add_argument('--host', required=True, choices=HOSTS)
+def _register_aged_commands(commands):
+    sub = commands.add_parser('aged-prompts')
+    sub.add_argument('--out', required=True)
+    sub.add_argument('--label', required=True)
+    sub.add_argument('--edits', type=int, default=AGED_SYNC_MIN_SAMPLES)
+    sub = commands.add_parser('aged-send')
+    sub.add_argument('--remote', required=True, help='USER@HOST of the smoke account (no default)')
+    sub.add_argument('--out', required=True)
     sub.add_argument('--prompt', required=True)
-    command('model-url')
-    sub = command('verdict')
-    sub.add_argument('--session', action='append', default=[], metavar='HOST=ID')
-    args = parser.parse_args(argv)
+    sub.add_argument('--screen', default='aged-claude')
+    sub = commands.add_parser('aged-run')
+    sub.add_argument('--remote', required=True, help='USER@HOST of the smoke account (no default)')
+    sub.add_argument('--out', required=True)
+    sub.add_argument('--label', required=True)
+    sub.add_argument('--screen', default='aged-claude')
+    sub.add_argument('--sync-timeout', type=int, default=300)
+    sub = commands.add_parser('aged-collect')
+    sub.add_argument('--remote', required=True, help='USER@HOST of the smoke account (no default)')
+    sub.add_argument('--out', required=True)
+    sub.add_argument('--label', required=True)
+    sub = commands.add_parser('aged-judge')
+    sub.add_argument('--out', required=True)
+    sub.add_argument('--before', required=True)
+    sub.add_argument('--after', required=True)
+    sub.add_argument('--aged-out')
+
+
+def _run_aged_command(args):
+    from scripts import release_smoke_aged as aged_mod
+    if args.command == 'aged-prompts':
+        print(json.dumps(aged_mod.aged_prompts(args.out, args.label, edits=args.edits), ensure_ascii=False))
+        return 0
+    if args.command == 'aged-send':
+        res = aged_mod.aged_send(Remote(args.remote), args.out, args.prompt, screen=args.screen)
+        print(json.dumps(res))
+        return 0 if sent(res) else 1
+    if args.command == 'aged-run':
+        res = aged_mod.aged_run_label(
+            Remote(args.remote), args.out, args.label,
+            screen=args.screen, sync_timeout_s=args.sync_timeout,
+        )
+        print(json.dumps(res))
+        return 0 if res['ok'] else 1
+    if args.command == 'aged-collect':
+        data = aged_mod.aged_collect(Remote(args.remote), args.out, args.label)
+        print(json.dumps({'label': data['label'], 'rows': len(data['rows']),
+                          'storedDev': data['storedDev'], 'liveDev': data['liveDev']}))
+        return 0
+    aged = aged_mod.write_aged(args.out, args.before, args.after, out_dir=args.aged_out)
+    print(json.dumps(judge_aged(aged), ensure_ascii=False))
+    return 0
+
+
+def _run_remote_command(args):
     remote = Remote(args.remote)
     if args.command == 'account-prep':
         lines = account_prep(remote)
@@ -979,6 +1045,38 @@ def main(argv=None):
     gate = verdict(remote, args.out, {host: sessions.get(host) for host in HOSTS})
     print(gate_table(gate))
     return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest='command', required=True)
+
+    def command(name):
+        sub = commands.add_parser(name)
+        sub.add_argument('--remote', required=True, help='USER@HOST of the smoke account (no default)')
+        sub.add_argument('--out', required=True, help='the private record directory of this run')
+        return sub
+    command('account-prep')
+    sub = command('identity')
+    sub.add_argument('--commit', required=True)
+    sub.add_argument('--installed', required=True, help='the installed plugin directory on the account')
+    sub = command('prepare')
+    sub.add_argument('--commit', required=True)
+    sub.add_argument('--learning', action='store_true')
+    sub = command('delta')
+    sub.add_argument('--host', required=True, choices=HOSTS,
+                     help='the host session that is asked to refresh the index after the change')
+    sub = command('send')
+    sub.add_argument('--host', required=True, choices=HOSTS)
+    sub.add_argument('--prompt', required=True)
+    command('model-url')
+    sub = command('verdict')
+    sub.add_argument('--session', action='append', default=[], metavar='HOST=ID')
+    _register_aged_commands(commands)
+    args = parser.parse_args(argv)
+    if args.command.startswith('aged-'):
+        return _run_aged_command(args)
+    return _run_remote_command(args)
 
 
 if __name__ == '__main__':

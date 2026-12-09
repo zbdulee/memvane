@@ -615,18 +615,31 @@ cleanup/recovery. The general rules (sections 2–7) apply to every scenario.
   3. Run `stage upstream-change`, `stage pull`, and `stage wiki-source-edit`.
   4. Start a fresh session. Probe Q-beta, Q-gamma and Q-delta at the T_FRESH
      schedule.
-  5. Re-read `.memvane/wiki/` hashes and read-only ledger counts.
+  5. Wait up to T_WIKI for async discovery, sync, and compile workers to settle:
+     verify `rawSnapshot` shows no queued/running compile jobs and `pending: {}`,
+     `runtime-wakes.sqlite3` has 0 open (`pending` or `running`) wakes,
+     `.memvane/compile/edit-inbox.jsonl` is absent or empty (no `.consuming-*`),
+     and `.memvane/compile/wiki-pipeline.sqlite3` has 0 open rows across
+     `compile_jobs`, `verify_jobs` and `refresh_events`. Then compare
+     `.memvane/wiki/` hashes against `git ls-tree` at the pulled HEAD and
+     re-read read-only ledger counts (`compile_jobs`, `verify_jobs`,
+     `refresh_events`, `publish_txns`, `card_generations`, `audit_events`) plus
+     compile/verify logs for attempted vs succeeded paid calls.
   6. Optional, secondary: run the same questions through the query skill.
 - **Expected:**
   - S-pulled within T_FRESH: Present `DELTA_ADDED` and `BETA_V2`; Absent
     `BETA_V1` and `GAMMA_DELETE_ME`.
-  - `.memvane/wiki/` file hashes match the pulled commit (0 worker card writes).
-  - 0 compile jobs or audit rows for `docs/wiki/wiki-source.md`
-    (`skipPaths: ["docs/wiki/"]`), and 0 paid extractor or verifier calls for
-    `docs/qa/{beta,delta,gamma}.md`.
+  - `.memvane/wiki/` file hashes match `git ls-tree` at the pulled HEAD
+    (0 worker card writes: `publish_txns` and `card_generations` delta = 0).
+  - 0 compile jobs, verify jobs, refresh events or audit rows for
+    `docs/wiki/wiki-source.md` (`skipPaths: ["docs/wiki/"]`), and 0 paid
+    extractor or verifier calls (both attempted and succeeded) for
+    `docs/qa/{beta,delta,gamma}.md` across the pulled revisions.
+  - Observation failures: a settlement timeout or stalled open row/inbox item
+    is `FAIL`; an unreadable state file or `wiki-pipeline.sqlite3` is `BLOCKED`.
 - **Evidence:** helper event log with HEADs, probes, before/after `.memvane/wiki/`
   hashes and read-only ledger counts.
-- **Timeout:** T_SCENARIO.
+- **Timeout:** T_WIKI + T_SCENARIO.
 - **Cleanup:** clean up the fixture.
 
 ### RQA-GIT-01 Same-session branch switch
@@ -777,18 +790,32 @@ The controlled late-worker barrier is unavailable. Mark Part B `BLOCKED` until a
   2. Record the wiki-owned baseline: queue and ledger entries, card files and
      hashes.
   3. Ask the agent to edit `docs/wiki/wiki-source.md` so that it contains
-     `WIKI_FACT_R2` (PostToolUse path).
-  4. Start a fresh session (SessionStart path).
-  5. Ask "훅이 놓친 변경 다시 동기화해줘" (manual sync path).
-  6. Wait up to T_WIKI for queues to settle.
-- **Expected:** for the pair (`docs/wiki/wiki-source.md`, SHA-256 of the R2
-  bytes):
-  - at most one extractor call and one verifier pass;
-  - at most one card created or updated;
-  - no second paid call;
-  - 0 compile jobs or paid calls for `docs/qa/*`;
-  - observed extractor, verifier and dedup judge call counts recorded against
-    the built-in defaults in the run record.
+     `WIKI_FACT_R2` (`post_tool_source`), and record `R2_SHA256` (the SHA-256 of
+     `docs/wiki/wiki-source.md` right after the edit).
+  4. Start a fresh session (`session_start_source`), then wait until its
+     `wake.sync` / grant settles before step 5 so `session_start_source` and
+     the manual sync path do not coalesce into one grant.
+  5. Ask "훅이 놓친 변경 다시 동기화해줘" (`post_sync_source` / manual sync
+     path).
+  6. Wait up to T_WIKI for `rawSnapshot` (`pending: {}`),
+     `runtime-wakes.sqlite3`, and `wiki-pipeline.sqlite3` (`compile_jobs`,
+     `verify_jobs`, `refresh_events`) to settle with 0 open rows.
+- **Expected:** for the pinned pair (`docs/wiki/wiki-source.md`, `R2_SHA256`):
+  - exact positive outcome: 1 extractor call (succeeded), 1 verifier pass
+    (succeeded), and 1 verified card published or updated for `R2_SHA256`
+    (`status: verified`); missing any of these is `FAIL` (never `PASS`);
+  - duplicate suppression: 0 second paid calls (both attempted and succeeded)
+    across `post_tool_source`, `session_start_source` and `post_sync_source`,
+    with per-path/revision arrival and skip evidence logged;
+  - scope isolation: 0 compile jobs, verify jobs or paid calls for `docs/qa/*`;
+  - cost accounting: fallback extraction can trigger multiple attempted calls
+    in one job (`extractor_attempts` audit vs worker summary), so record
+    attempted and succeeded counts separately from `wiki-pipeline.sqlite3`
+    (`audit_events`, `compile_jobs`, `verify_jobs`, `card_generations`) and
+    compile/verify logs against the built-in defaults (`extractorPerRun: 10`,
+    `verifyPerRun: 3`, `dedupPairsPerCompile: 1`).
+  - observation failures: a settlement timeout or stalled open row is `FAIL`;
+    an unreadable state file or `wiki-pipeline.sqlite3` is `BLOCKED`.
 - **Known gap:** revision idempotency is partial. The compile queue drops a
   duplicate row only for the same `(collection, path, revision, trigger)`
   (`memvane/wiki/intake/wiki_source_intent.py` `revision_key`), and on the selected Laya route

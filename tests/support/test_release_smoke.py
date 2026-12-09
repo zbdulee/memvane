@@ -170,9 +170,9 @@ class Verdict(FixtureCase):
             after, model_url={'state': 'fetched', 'sha256': 'a' * 64, 'expected': 'a' * 64, 'size': 5},
             identity={'different': [], 'versions': ['1.1.0'], 'files': 3},
             aged={'storedDev': 1, 'liveDev': 2,
-                  'before': [{'event': 'wake.sync', 'outcome': 'failed', 'ms': 35000},
-                             {'event': 'wake.sync', 'outcome': 'failed', 'ms': 35100},
-                             {'event': 'wake.sync', 'outcome': 'failed', 'ms': 34900}],
+                  'before': [{'event': 'wake.sync', 'outcome': 'indexed', 'ms': 35000},
+                             {'event': 'wake.sync', 'outcome': 'indexed', 'ms': 35100},
+                             {'event': 'wake.sync', 'outcome': 'indexed', 'ms': 34900}],
                   'after': [{'event': 'recall', 'pinMs': 18, 'lexicalMs': 9, 'stillCurrentMs': 12},
                             {'event': 'wake.sync', 'outcome': 'indexed', 'ms': 900},
                             {'event': 'wake.sync', 'outcome': 'indexed', 'ms': 910},
@@ -304,9 +304,9 @@ class Verdict(FixtureCase):
 
     def test_the_aged_install_leaves_the_device_item_unrun_when_devices_are_equal(self):
         record = {'storedDev': 7, 'liveDev': 7,
-                  'before': [{'event': 'wake.sync', 'ms': 30000},
-                             {'event': 'wake.sync', 'ms': 30100},
-                             {'event': 'wake.sync', 'ms': 29900}],
+                  'before': [{'event': 'wake.sync', 'outcome': 'indexed', 'ms': 30000},
+                             {'event': 'wake.sync', 'outcome': 'indexed', 'ms': 30100},
+                             {'event': 'wake.sync', 'outcome': 'indexed', 'ms': 29900}],
                   'after': [{'event': 'recall', 'pinMs': 880, 'lexicalMs': 9, 'stillCurrentMs': 12},
                             {'event': 'wake.sync', 'outcome': 'indexed', 'ms': 900},
                             {'event': 'wake.sync', 'outcome': 'indexed', 'ms': 910},
@@ -332,44 +332,45 @@ class Verdict(FixtureCase):
         }
 
     def test_aged_sync_passes_on_same_bundle_jitter_and_single_spike(self):
-        # 1.1.15-like jitter: 2057 -> 2066 ms (+9 ms) passes.
+        # 1.1.15-like jitter: 2057 -> 2066 ms (+9 ms) passes under max(100 ms, 10%).
         jitter = smoke.judge_aged(self._aged_record([2040, 2057, 2080], [2050, 2066, 2095]))
         self.assertEqual(jitter['status'], smoke.PASS, jitter)
         self.assertEqual((jitter['syncMsBefore'], jitter['syncMsAfter'], jitter['syncLimitMs']),
-                         (2057, 2066, 2365.55))
+                         (2057, 2066, 2262.7))
         self.assertEqual((jitter['syncSamplesBefore'], jitter['syncSamplesAfter']), (3, 3))
 
         # Single-run outlier spike is absorbed by the 3-sample median.
         spike = smoke.judge_aged(self._aged_record([2040, 2057, 2600], [2050, 2066, 3500]))
         self.assertEqual(spike['status'], smoke.PASS, spike)
 
-        # Fast sync jitter within the 200 ms absolute tolerance floor passes.
-        fast = smoke.judge_aged(self._aged_record([280, 300, 320], [350, 420, 460]))
+        # Fast sync jitter within the 100 ms absolute tolerance floor passes.
+        fast = smoke.judge_aged(self._aged_record([280, 300, 320], [330, 370, 390]))
         self.assertEqual(fast['status'], smoke.PASS, fast)
-        self.assertEqual(fast['syncLimitMs'], 500)
+        self.assertEqual(fast['syncLimitMs'], 400)
 
-        # Exact tolerance boundary (2000 + 15% = 2300 ms) passes.
-        boundary = smoke.judge_aged(self._aged_record([2000, 2000, 2000], [2300, 2300, 2300]))
+        # Exact tolerance boundary (2000 + 10% = 2200 ms) passes.
+        boundary = smoke.judge_aged(self._aged_record([2000, 2000, 2000], [2200, 2200, 2200]))
         self.assertEqual(boundary['status'], smoke.PASS, boundary)
 
     def test_aged_sync_fails_when_artificially_slowed(self):
-        slow = smoke.judge_aged(self._aged_record([2040, 2057, 2080], [2450, 2500, 2550]))
+        slow = smoke.judge_aged(self._aged_record([2040, 2057, 2080], [2340, 2350, 2360]))
         self.assertEqual(slow['status'], smoke.FAIL, slow)
         self.assertIn('sync pass p50', slow['note'])
-        self.assertIn('limit 2365.55', slow['note'])
+        self.assertIn('limit 2262.7', slow['note'])
 
-        slow_fast = smoke.judge_aged(self._aged_record([280, 300, 320], [520, 550, 580]))
+        slow_fast = smoke.judge_aged(self._aged_record([280, 300, 320], [490, 500, 510]))
         self.assertEqual(slow_fast['status'], smoke.FAIL, slow_fast)
 
-        over_boundary = smoke.judge_aged(self._aged_record([2000, 2000, 2000], [2301, 2301, 2301]))
+        over_boundary = smoke.judge_aged(self._aged_record([2000, 2000, 2000], [2201, 2201, 2201]))
         self.assertEqual(over_boundary['status'], smoke.FAIL, over_boundary)
 
-    def test_aged_sync_ignores_unchanged_passes_and_requires_three_samples(self):
+    def test_aged_sync_ignores_non_indexed_and_requires_three_samples(self):
         with_unchanged = smoke.judge_aged(self._aged_record(
             [2040, 2057, 2080],
             [2050, 2066, 2095],
             extra_before=[{'event': 'wake.sync', 'outcome': 'unchanged', 'ms': 40},
-                          {'event': 'wake.sync', 'outcome': 'unchanged', 'ms': 42}],
+                          {'event': 'wake.sync', 'outcome': 'progress', 'ms': 42},
+                          {'event': 'wake.sync', 'outcome': 'indexed', 'ms': -5}],
             extra_after=[{'event': 'wake.sync', 'outcome': 'unchanged', 'ms': 38}],
         ))
         self.assertEqual(with_unchanged['status'], smoke.PASS, with_unchanged)
@@ -377,13 +378,37 @@ class Verdict(FixtureCase):
 
         short = smoke.judge_aged(self._aged_record([2057], [2066]))
         self.assertEqual(short['status'], smoke.NOT_RUN, short)
+        self.assertIsNone(short['syncLimitMs'])
         self.assertIn('need 3 each', short['note'])
 
-        no_before = smoke.judge_aged(self._aged_record([], [2050, 2066, 2095]))
-        self.assertEqual(no_before['status'], smoke.NOT_RUN, no_before)
+        # Insufficient samples skip latency regression even if a single pair looks slower.
+        short_spike = smoke.judge_aged(self._aged_record([2057], [3500]))
+        self.assertEqual(short_spike['status'], smoke.NOT_RUN, short_spike)
+        self.assertIsNone(short_spike['syncLimitMs'])
 
-        short_slow = smoke.judge_aged(self._aged_record([2057], [3500]))
-        self.assertEqual(short_slow['status'], smoke.FAIL, short_slow)
+        # Failed before rows must never serve as baseline.
+        failed_before = smoke.judge_aged(self._aged_record(
+            [2040, 2057, 2080], [2050, 2066, 2095], before_outcome='failed'
+        ))
+        self.assertEqual(failed_before['status'], smoke.NOT_RUN, failed_before)
+        self.assertIsNone(failed_before['syncMsBefore'])
+        self.assertEqual(failed_before['syncOutcomesBefore'], {'failed': 3})
+        self.assertIn('before sync failed', failed_before['note'])
+
+        # Failed after sync or progress-only after sync always fails.
+        failed_after = smoke.judge_aged(self._aged_record(
+            [2040, 2057, 2080], [2050, 2066, 2095],
+            extra_after=[{'event': 'wake.sync', 'outcome': 'failed', 'ms': 100}],
+        ))
+        self.assertEqual(failed_after['status'], smoke.FAIL, failed_after)
+        self.assertEqual(failed_after['syncOutcomesAfter'].get('failed'), 1)
+        self.assertIn('after sync failed', failed_after['note'])
+
+        progress_only_after = smoke.judge_aged(self._aged_record(
+            [2040, 2057, 2080], [2050, 2066, 2095], after_outcome='progress'
+        ))
+        self.assertEqual(progress_only_after['status'], smoke.FAIL, progress_only_after)
+        self.assertIn('the edit was not indexed', progress_only_after['note'])
 
     def test_the_model_address_fails_on_another_hash_or_404_and_blocks_without_network(self):
         expected = {'expected': 'a' * 64}
@@ -877,3 +902,190 @@ class RoundTrip(FixtureCase):
         long_res = smoke.send(remote, record, 'claude', 'P2', pause=lambda _s: None)
         self.assertTrue(smoke.sent(long_res))
         self.assertFalse((state / 'early_enter').exists())
+
+
+AGED_FAKE_SCREEN = r'''#!__PYTHON__
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, '__ROOT__')
+from memvane.diagnostics import api as diagnostics_api
+
+STATE = Path('__STATE__')
+INSTALL_ROOT = Path('__INSTALL_ROOT__')
+args = sys.argv[1:]
+command, rest = args[args.index('-X') + 1], args[args.index('-X') + 2:]
+typed = STATE / 'input'
+if command == 'readbuf':
+    (STATE / 'buffer').write_bytes(Path(os.path.expanduser(rest[0])).read_bytes())
+elif command == 'paste':
+    typed.write_bytes((STATE / 'buffer').read_bytes())
+    (STATE / 'settling').write_text('1')
+elif command == 'hardcopy':
+    left = int((STATE / 'settling').read_text()) if (STATE / 'settling').exists() else 0
+    (STATE / 'settling').write_text(str(max(0, left - 1)))
+    size = typed.stat().st_size if typed.exists() else 0
+    shown = typed.read_text(encoding='utf-8')[:400] if typed.exists() else ''
+    Path(os.path.expanduser(rest[0])).write_bytes(
+        b'\xff\xfe' + ('window %d %d\n%s\n' % (size, left, shown)).encode('utf-8'))
+elif command == 'stuff' and typed.exists():
+    raw = typed.read_bytes()
+    typed.replace(STATE / 'submitted')
+    text = raw.decode('utf-8')
+    is_edit = 'Edit 도구로' in text
+    diagnostics_api.emit(
+        'recall', outcome='served', ms=20, state_root=INSTALL_ROOT,
+        install='aged1', host='claude', session='aged-sess',
+        prompt=diagnostics_api.prompt_fields(text),
+        pinMs=999 if is_edit else 14, lexicalMs=9, stillCurrentMs=11,
+        title='private title', path='/private/path',
+    )
+    if is_edit:
+        sync_outcome = (STATE / 'sync_outcome').read_text(encoding='utf-8').strip()
+        sync_ms = int((STATE / 'sync_ms').read_text(encoding='utf-8').strip())
+        diagnostics_api.emit(
+            'wake.sync', outcome=sync_outcome, ms=sync_ms,
+            state_root=INSTALL_ROOT, install='aged1', host='claude', session='aged-sess',
+        )
+        if sync_outcome == 'indexed':
+            diagnostics_api.emit(
+                'index.publish', outcome='published', ms=15,
+                state_root=INSTALL_ROOT, install='aged1', host='claude', session='aged-sess',
+                generation='gen-2',
+            )
+'''
+
+
+class AgedRoundTrip(FixtureCase):
+    """End-to-end aged Q1 collector/writer/judge tests with real diagnostics emit and WAL sqlite."""
+
+    def _setup_remote(self, name='aged'):
+        import sqlite3
+        account = self.home / name / 'account'
+        state = self.home / name / 'state'
+        record = self.home / name / 'record'
+        install_dir = account / '.local/state/memvane/v2/installs/aged1'
+        fixture_dir = account / 'aged-fixture'
+        for d in (account, state, record, account / 'bin'):
+            d.mkdir(parents=True, exist_ok=True)
+        install_dir.mkdir(parents=True, exist_ok=True)
+        account.joinpath('.local').chmod(0o700)
+        account.joinpath('.local/state').chmod(0o700)
+        account.joinpath('.local/state/memvane').chmod(0o700)
+        account.joinpath('.local/state/memvane/v2').chmod(0o700)
+        account.joinpath('.local/state/memvane/v2/installs').chmod(0o700)
+        install_dir.chmod(0o700)
+
+        journal = install_dir / 'journal.sqlite'
+        conn = sqlite3.connect(str(journal))
+        conn.execute('PRAGMA journal_mode=WAL')
+        conn.execute('CREATE TABLE reader (id INTEGER PRIMARY KEY, record TEXT)')
+        stored_dev = os.stat(account).st_dev + 1
+        conn.execute(
+            'INSERT INTO reader (id, record) VALUES (?, ?)',
+            (1, json.dumps({'project_node': [stored_dev, 999]})),
+        )
+        conn.commit()
+        conn.close()
+
+        built = smoke_fixture.build(fixture_dir, cards=15, run_id='aged01')
+        plan = {'cards': built['cards'], 'prompts': {}, 'roles': built['roles'],
+                'remoteFixture': str(fixture_dir), 'installId': 'aged1'}
+        (record / 'plan.json').write_text(json.dumps(plan), encoding='utf-8')
+        (record / 'aged-fixture.json').write_text(
+            json.dumps({'installId': 'aged1', 'fixture': str(fixture_dir)}), encoding='utf-8',
+        )
+
+        screen_bin = account / 'bin/screen'
+        script = (
+            AGED_FAKE_SCREEN
+            .replace('__PYTHON__', sys.executable)
+            .replace('__ROOT__', str(ROOT))
+            .replace('__STATE__', str(state))
+            .replace('__INSTALL_ROOT__', str(install_dir))
+        )
+        screen_bin.write_text(script, encoding='utf-8')
+        screen_bin.chmod(0o700)
+        remote = Local(account, env={'PATH': f"{account / 'bin'}:{os.environ['PATH']}"})
+        return remote, account, state, record, install_dir, fixture_dir
+
+    def test_roundtrip_3x3_pass_slow_fail_and_legacy_1x1_not_run(self):
+        from scripts import release_smoke_aged as aged_mod
+        remote, _acc, state, record, _inst, fixture = self._setup_remote('main')
+
+        (state / 'sync_outcome').write_text('indexed')
+        (state / 'sync_ms').write_text('500')
+        aged_mod.aged_prompts(record, 'R1115B', edits=3)
+        run_b = aged_mod.aged_run_label(remote, record, 'R1115B', pause=lambda _s: None, poll_interval_s=0)
+        self.assertTrue(run_b['ok'], run_b)
+        col_b = aged_mod.aged_collect(remote, record, 'R1115B')
+        self.assertEqual(len([r for r in col_b['rows'] if r.get('event') == 'wake.sync']), 3)
+        self.assertNotIn('private title', json.dumps(col_b['rows']))
+
+        (state / 'sync_ms').write_text('520')
+        aged_mod.aged_prompts(record, 'R1116A', edits=3)
+        run_a = aged_mod.aged_run_label(remote, record, 'R1116A', pause=lambda _s: None, poll_interval_s=0)
+        self.assertTrue(run_a['ok'], run_a)
+        aged_mod.aged_collect(remote, record, 'R1116A')
+
+        aged = aged_mod.write_aged(record, 'R1115B', 'R1116A')
+        res_ok = smoke.judge_aged(aged)
+        self.assertEqual(res_ok['status'], smoke.PASS, res_ok)
+        self.assertEqual((res_ok['syncSamplesBefore'], res_ok['syncSamplesAfter']), (3, 3))
+        self.assertEqual(res_ok['pinMs'], 14)
+        self.assertNotEqual(res_ok['storedDev'], res_ok['liveDev'])
+        self.assertEqual(res_ok['liveDev'], os.stat(fixture).st_dev)
+
+        (state / 'sync_ms').write_text('800')
+        aged_mod.aged_prompts(record, 'R1116S', edits=3)
+        aged_mod.aged_run_label(remote, record, 'R1116S', pause=lambda _s: None, poll_interval_s=0)
+        aged_mod.aged_collect(remote, record, 'R1116S')
+        res_slow = smoke.judge_aged(aged_mod.write_aged(record, 'R1115B', 'R1116S'))
+        self.assertEqual(res_slow['status'], smoke.FAIL, res_slow)
+        self.assertIn('sync pass p50', res_slow['note'])
+
+        # Legacy 1+1 (<LABEL>-E without digit suffix) collects and returns NOT RUN.
+        plan = json.loads((record / 'plan.json').read_text(encoding='utf-8'))
+        for lbl, ms in (('L1B', '500'), ('L1A', '900')):
+            (state / 'sync_ms').write_text(ms)
+            aged_mod.aged_prompts(record, lbl, edits=1)
+            plan = json.loads((record / 'plan.json').read_text(encoding='utf-8'))
+            plan['prompts'][f'{lbl}-E'] = plan['prompts'].pop(f'{lbl}-E1')
+            (record / f'prompt-{lbl}-E1.txt').rename(record / f'prompt-{lbl}-E.txt')
+            (record / 'plan.json').write_text(json.dumps(plan), encoding='utf-8')
+            aged_mod.aged_run_label(remote, record, lbl, pause=lambda _s: None, poll_interval_s=0)
+            aged_mod.aged_collect(remote, record, lbl)
+        res_1 = smoke.judge_aged(aged_mod.write_aged(record, 'L1B', 'L1A'))
+        self.assertEqual(res_1['status'], smoke.NOT_RUN, res_1)
+        self.assertIsNone(res_1['syncLimitMs'])
+
+    def test_roundtrip_failed_and_progress_sync_handling(self):
+        from scripts import release_smoke_aged as aged_mod
+        remote, _acc, state, record, _inst, _fix = self._setup_remote('failcase')
+
+        (state / 'sync_outcome').write_text('failed')
+        (state / 'sync_ms').write_text('500')
+        aged_mod.aged_prompts(record, 'FB01', edits=3)
+        run_fb = aged_mod.aged_run_label(remote, record, 'FB01', pause=lambda _s: None, poll_interval_s=0)
+        self.assertFalse(run_fb['ok'])
+        aged_mod.aged_collect(remote, record, 'FB01')
+
+        (state / 'sync_outcome').write_text('indexed')
+        aged_mod.aged_prompts(record, 'OK01', edits=3)
+        aged_mod.aged_run_label(remote, record, 'OK01', pause=lambda _s: None, poll_interval_s=0)
+        aged_mod.aged_collect(remote, record, 'OK01')
+
+        res_fb = smoke.judge_aged(aged_mod.write_aged(record, 'FB01', 'OK01'))
+        self.assertEqual(res_fb['status'], smoke.NOT_RUN, res_fb)
+        self.assertIsNone(res_fb['syncMsBefore'])
+        self.assertEqual(res_fb['syncOutcomesBefore'], {'failed': 1})
+        self.assertIn('before sync failed', res_fb['note'])
+
+        (state / 'sync_outcome').write_text('progress')
+        aged_mod.aged_prompts(record, 'PG01', edits=3)
+        aged_mod.aged_run_label(
+            remote, record, 'PG01', sync_timeout_s=0, pause=lambda _s: None, poll_interval_s=0,
+        )
+        aged_mod.aged_collect(remote, record, 'PG01')
+        res_pg = smoke.judge_aged(aged_mod.write_aged(record, 'OK01', 'PG01'))
+        self.assertEqual(res_pg['status'], smoke.FAIL, res_pg)
+        self.assertIn('the edit was not indexed', res_pg['note'])
