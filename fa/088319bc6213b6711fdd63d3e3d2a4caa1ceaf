@@ -1,0 +1,14 @@
+tests/structure/context-map.json
+  h_42d950683aaaea 1660-1664
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "fa088319bc6213b6711fdd63d3e3d2a4caa1ceaf",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
