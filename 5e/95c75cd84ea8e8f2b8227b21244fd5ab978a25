@@ -1,0 +1,18 @@
+memvane/wiki/compile/card_drift.py
+  h_42d950683aaaea 17-19,21-24,29-33,41,47,50,65,99-105,107,112,115,124-128,169-170,188-190,202,206,322-323,325-329,343-350,357-365,368-372,374,378,391,410-443
+memvane/wiki/compile/card_drift_support.py
+  h_42d950683aaaea 16,18,35-38,104,137-145,181,183-184,187-192,195-197,199-211
+memvane/wiki/compile/tests/integration/test_card_drift.py
+  h_42d950683aaaea 255,257-258,260-261,263-264,266,396-397,407-410,413-417,427-441,472,547-579,634,641-643,645,647-648,650,654-741,922-986,1217-1220,1222-1224,1228-1233
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "5e95c75cd84ea8e8f2b8227b21244fd5ab978a25",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
