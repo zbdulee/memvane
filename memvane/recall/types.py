@@ -18,16 +18,19 @@ class ReaderResult:
     ``rows`` are the fused rows in rank order; ``data_generation`` the pinned
     generation they come from; ``semantic_status`` how the semantic list ran;
     ``title_only`` the paths answered by title only; ``source_locations`` the
-    stored source spans by card path.
+    stored source spans by card path; ``checkout_digest`` the checkout observed
+    by the handle that opened the search pin; ``source_revisions`` the
+    published source path, digest and byte length tuples by card path.
     """
 
     __slots__ = ('store_format', 'endpoint_id', 'reader_epoch', 'data_generation', 'rows',
-                 'semantic_status', 'title_only', 'source_locations')
+                 'semantic_status', 'title_only', 'source_locations', 'checkout_digest',
+                 'source_revisions')
 
     def __init__(self, store_format, endpoint_id, reader_epoch, data_generation, rows,
-                 semantic_status, title_only, source_locations):
+                 semantic_status, title_only, source_locations, checkout_digest, source_revisions=None):
         values = (store_format, endpoint_id, reader_epoch, data_generation, rows,
-                  semantic_status, title_only, source_locations)
+                  semantic_status, title_only, source_locations, checkout_digest, source_revisions)
         for name, value in zip(self.__slots__, values):
             object.__setattr__(self, name, value)
 

@@ -47,10 +47,18 @@ class CardSourceChecks(publish.IncrementalPublicationChecks):
 
     def test_01_compiled_line_spans_locate_on_a_row_head(self):
         store, _, handle = self.rows_store()
-        self.publish_manifest(store, handle, self.line_card(store, handle, b'# Alpha\nhello compiled\n',
-                                                            [(7, 7), (3, 5)]))
-        self.assertEqual(self.locations(store, handle),
-                         {'cards/a.md': ['notes/src.md#L3-L5', 'notes/src.md#L7-L7']})
+        manifest = self.line_card(store, handle, b'# Alpha\nhello compiled\n', [(7, 7), (3, 5)])
+        self.publish_manifest(store, handle, manifest)
+        locations = {'cards/a.md': ['notes/src.md#L3-L5', 'notes/src.md#L7-L7']}
+        self.assertEqual(self.locations(store, handle), locations)
+        fp = store.fingerprint(manifest['sources'][0]['fingerprint_id'])
+        pin = store.pin_view(handle)
+        try:
+            self.assertEqual(store.card_locations(pin, ['cards/a.md', 'cards/absent.md'],
+                                                  include_revisions=True),
+                             (locations, {'cards/a.md': ((fp['path'], fp['source_sha'], fp['byte_length']),)}))
+        finally:
+            store.release(pin)
         rows = self.card_source_rows(store, handle)
         self.assertEqual([(r[0], r[1], r[3]) for r in rows], [('cards/a.md', 'notes/src.md', None)])
         # The first generation records no rollback delta (no prior).

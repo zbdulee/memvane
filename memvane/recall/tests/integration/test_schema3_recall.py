@@ -1,6 +1,6 @@
 """Main-checkout recall over the journal-selected schema3 view.
 
-Recall reads the published view only: no raw source file is opened, a branch
+Recall searches the published view and checks the final cards' sources. A branch
 without a published head answers ``view_preparing`` without context (never the
 main view's rows), a checkout that keeps moving answers ``checkout_changed``,
 and a hot store journal is a recovery refusal that asks for the sync owner.
@@ -205,7 +205,7 @@ class Schema3Recall(RecallInstallCase):
                 contexts[host] = context
                 self.assertIn('zqheronx', context)
                 self.assertNotIn('zqglacierx', context)
-                self.assertEqual([path for path in opened if path.endswith('notes.md')], [])
+                self.assertEqual([path for path in opened if path.endswith('notes.md')], ['notes.md'])
                 self.assertEqual((event['outcome'], event['store_format']), ('served', 'schema3'))
                 self.assertTrue(event['reader_endpoint'])
                 self.assertEqual(event['selection_fallback'], 'laya_selector_not_prepared')
@@ -592,7 +592,7 @@ class Schema3Recall(RecallInstallCase):
                     continue
                 if context:
                     self.assertEqual(self.generation(context), event['generation'])
-                seen.append(self.generation(context) if context else None)
+                seen.append(self.generation(context) if context else event['reason'])
         finally:
             code = worker.wait(timeout=scaled(120))
         report = json.loads(out.read_text(encoding='utf-8')) if out.exists() else {'error': worker.stderr.read()}
@@ -602,8 +602,10 @@ class Schema3Recall(RecallInstallCase):
         new = self.generation(self.recall(PROMPT)[0])
         self.assertNotEqual(new, old)
         self.assertIn(new, published)
-        self.assertLessEqual(set(seen), {old, *published, 'selected_proof_changed',
-                                         'selected_route_changed', 'journal_changed'}, (seen, published))
+        self.assertLessEqual(set(seen), {*published, 'selected_proof_changed',
+                                         'selected_route_changed', 'journal_changed', 'checkout_changed',
+                                         'source_currentness_empty', 'source_checkout_changed',
+                                         'source_view_changed'}, (seen, published))
 
     @fresh_home
     def test_a_hot_store_journal_is_rolled_back_before_the_reader_serves(self):

@@ -508,9 +508,16 @@ class SyncPublish(SyncCase):
         self.assertEqual(self.member_trust(gen, 'concepts/dual-current.md')[1], 1)
         self.assertEqual(self.member_trust(gen, 'concepts/dual-stale.md'), (None, 0))
         self.assertEqual(self.member_trust(gen, 'concepts/kestrel-perch.md')[1], 1)
-        self.assertIn('concepts/dual-current.md', self.recalled('dualcurrentprobe'))
+        self.assertEqual(self.recalled('dualcurrentprobe'), ['concepts/dual-current.md'])
         self.assertNotIn('concepts/dual-stale.md', self.recalled('dualstaleprobe'))
         self.assertEqual(self.compile_files(), queued, 'the writer queues no regeneration')
+
+        # The old revision still appears in the card text, but the pinned generation rejected it.
+        (self.project / path).write_bytes(b'Older source for dualcurrentprobe.\n')
+        context, event, _ = self.recall_event('dualcurrentprobe')
+        self.assertEqual(context, '')
+        self.assertEqual((event['reason'], event['sourceRevisionChanged']), ('source_currentness_empty', 1))
+        self.assertEqual(self.head()[0], gen)
 
     def test_observation_over_its_bounds_defers_source_judgment(self):
         path, _compiled = self.dual_card('concepts/dual-kept.md', 'dualkeptprobe', current=b'Third bytes.\n')
