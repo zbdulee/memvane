@@ -156,10 +156,13 @@ counts, so a run without a counted refusal has none, and that absence means
 a count of `0`. Every row is appended to the live file (`_write`), and a
 rotation (`_rotate`) moves `.1` to `.2` and then the live file to `.1`, so
 the existing generations always run without a gap from the live file back:
-live alone, live and `.1`, or live, `.1` and `.2`. A row's `ts` is taken
-before the writer gets the log lock, so rows are not in time order across a
-rotation boundary; the generations are matched by the files present, never
-by comparing row times between them.
+live alone, live and `.1`, or live, `.1` and `.2`. A rotation that finds
+`.2` replaces it, so once `.2` exists the generation before it is gone. A
+row's `ts` is taken before the writer gets the log lock, so rows are not in
+time order across a rotation boundary: a row timed after the first edit
+prompt can sit in the generation before the one holding that prompt. The
+generations are therefore matched by the files present, never by comparing
+row times between them.
 
 The window of a label starts at its first edit prompt row and ends 300 s
 after its last edit prompt row. Each is found by content: the `recall` row
@@ -168,21 +171,25 @@ whose `prompt.sha256` is that edit's `promptSha256` in
 after the window end:
 
 1. On the smoke account, record for each of the four names whether it
-   exists and, for each that does, its size, inode and SHA-256. Copy the
-   existing files unchanged into `AGED/q1-log-<LABEL>/` in the private
+   exists and, for each that does, its size, inode and SHA-256. Copy every
+   existing file unchanged into `AGED/q1-log-<LABEL>/` in the private
    evidence store, then take the same record again. A difference between
    the two records (a size, inode or hash, or a file that appeared or
    disappeared) means a write or a rotation during the copy: take the copy
-   again.
+   again. A rotation is two renames, so a copy taken in the middle of one
+   can show `.2` without `.1`; copy again once the rotation has finished
+   before judging.
 2. Check that the copied files have no gap: the live file is present, and
    when `.2` is present `.1` is present too, so the copies run from the live
-   file back without a missing generation. Then find the first edit
-   prompt's `recall` row by its `prompt.sha256` in the copies; the
-   generation that holds it and every newer one up to the live file must be
-   among them. Generations older than that one may be absent.
-3. From the copies, list every row whose `ts` lies from the first edit
-   prompt row of the label to 300 s after its last one, whatever its line
-   position. Record the `wake.sync` rows with `outcome: failed`, the rows
+   file back without a missing generation. Then find the first and the last
+   edit prompt's `recall` rows by their `prompt.sha256` in the copies. When
+   `.2` was copied, the first edit prompt row must not be in `.2`: `.2` is
+   the oldest generation kept, and the one before it, which can hold rows
+   of the window, may already be gone. Without `.2` no generation has been
+   removed, and this check does not apply.
+3. From all the copied generations, list every row whose `ts` lies from
+   the first edit prompt row of the label to 300 s after its last one,
+   whatever its file or line position. Record the `wake.sync` rows with `outcome: failed`, the rows
    that carry `dropped`, and the hook rows of the `aged-claude` session after
    the last edit prompt and the `install` each names.
 4. Read the refusal count after the window: the integer `refused` of the
@@ -202,16 +209,18 @@ pinned `installId` (only the selected route writes them). An edit whose
 bytes the head never held, or a failed pass in the window, is `FAIL`. Q1 is
 `BLOCKED` when the evidence is missing or contradicts itself: the copy
 cannot be taken stable, `events.jsonl` is absent, an existing file cannot be
-read, the copied files have a gap (`.2` present and `.1` absent), the
-first or the last edit prompt's `recall` row is not in the copies (a
-generation the window needs has been rotated out or was not copied),
+read, the copied files have a gap (`.2` present and `.1` absent, after a
+copy taken again once the rotation finished), the first or the last edit
+prompt's `recall` row is not in the copies (a generation the window needs
+has been rotated out or was not copied), the first edit prompt row is in
+`.2`,
 `refusedAtPin` is empty,
 `events.refused.json` exists without an integer `refused`, the count after
 the window differs from `refusedAtPin`, a row carries `dropped`, the session
 has no hook row after the last edit or one names another install, or an
-edit record does not match the plan. An absent `events.refused.json`, or an
-absent `events.jsonl.1` or `events.jsonl.2` older than the generation that
-holds the first edit prompt row, is not `BLOCKED` by itself.
+edit record does not match the plan. An absent `events.refused.json`,
+`events.jsonl.1` or `events.jsonl.2` is not `BLOCKED` by itself as long as
+the copies have no gap.
 
 The reference value (`judge_aged`) computes, after the update:
 
