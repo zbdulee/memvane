@@ -60,7 +60,7 @@ checkout of this repository.
 
 | ID | Where | When | Check |
 |---|---|---|---|
-| Q1 RS-AGED | smoke account | right before and right after the update | A long-lived install whose stored device number differs from the live one: five prompts that target different cards, plus three edits before and three edits after the update. Judged after the update: stage medians (`pinMs`, `lexicalMs`, `stillCurrentMs`) at most 50 ms, no failed `wake.sync` row, and the store head holding the edit source's final bytes; an unreadable store or source or no applied edit is `BLOCKED` (see below). The sync-time comparison before and after the update is informational only: `gate.json` keeps it under `sync` with `informational: true` and it never changes the result. When the stored and live device numbers are equal the device item is `NOT RUN`. |
+| Q1 RS-AGED | smoke account | right before and right after the update | A long-lived install whose stored device number differs from the live one: five prompts that target different cards, plus three edits before and three edits after the update. Judged after the update: stage medians (`pinMs`, `lexicalMs`, `stillCurrentMs`) at most 50 ms, no failed `wake.sync` row, and every edit's own new bytes reaching the pinned fixture view's head; a timed-out edit is `FAIL`, and an unpinned view, an edit without an arrival record or an incomplete log span is `BLOCKED` (see below). The sync-time comparison before and after the update is informational only: `gate.json` keeps it under `sync` with `informational: true` and it never changes the result. When the stored and live device numbers are equal the device item is `NOT RUN`. |
 | Q2 RS-core | smoke account | the day of the update | The steps below on a new synthetic project. |
 | Q3 first daily check | working machine | the day of the update | Read-only: the SLO summary of the existing installs after the update, no process of an older version, selector maintenance completed, stored and live device numbers per install. |
 | Q4 SLO | working machine | 24 hours and 7 days | No `over` line in the SLO summary of the canary and the large project. |
@@ -92,61 +92,88 @@ is never reused: its prompt hashes and attempt records belong to that run.
 1. Before the update: `release_smoke.py aged-prompts --out AGED --label B1116`
    writes eight single-line prompts (`B1116-Q1..Q5`, each targeting one card,
    and `B1116-E1..E3`, each asking the `Edit` tool to append a ~300-character
-   paragraph with its own mark to the edit card's source).
+   paragraph to the edit card's source).
    `release_smoke.py aged-run --remote USER@HOST --out AGED --label B1116`
-   sends them in order. Before each edit it reads the source's SHA-256; after
-   it, it waits until the store head holds the bytes that edit left (or the
-   wait times out) and records the attempt in `AGED/aged-B1116-attempts.json`.
-   No log row settles the wait, so a failed pass of another wake never stops
-   the run.
+   sends them in order. It first rewrites the edit prompts with a fresh
+   attempt id: each paragraph carries a mark made of the label, the edit
+   number and that id, and names the source path and the edit number, so the
+   bytes an edit leaves were never published before. It then pins the
+   fixture checkout's view: the store's `views` row of the checkout's
+   worktree (`worktrees.canonical_root`) and branch key. For each edit it
+   reads the source and the pinned view's head right before the prompt,
+   sends the prompt, and waits until that view's head holds the new bytes
+   the edit left; the next edit is sent only after that arrival. It records
+   the attempt in `AGED/aged-B1116-attempts.json`: the attempt id, the view,
+   and per edit the observation before it, the bytes it left and its arrival
+   (view, generation, ordinal, time). No log row settles the wait and no
+   other view's head counts.
    `release_smoke.py aged-collect --remote USER@HOST --out AGED --label B1116`
    copies the rows into `AGED/aged-B1116.json` before the update touches the
-   install.
+   install. It reads the install log with its rotated generations
+   (`events.jsonl.2`, `.1`, then the live file) and checks the span.
 2. Update the plugins (the Q2 update step), then restart the `aged-claude`
    session so its hooks are the updated plugin's.
 3. After the update: the same three commands with `--label A1116`.
 4. `release_smoke.py aged-judge --out AGED --before B1116 --after A1116 --aged-out Q2`
    writes `Q2/aged.json` and prints the item judged from that file.
 5. Q2's `verdict --out Q2` reads `Q2/aged.json` into the gate table. Without
-   that file Q1 is `NOT RUN` in the gate.
+   that file Q1 is `NOT RUN` in the gate; with the file and no rows after the
+   update it is `BLOCKED`.
 
 The item judges two things after the update:
 
 1. The median `pinMs`, `lexicalMs` and `stillCurrentMs` of the five question
    prompts' `recall` rows is at most 50 ms each.
-2. The edits reached the store and no pass failed (`aged_edit_check` in
-   `scripts/release_smoke.py`). No edit is paired with a sync pass.
-   `aged-collect` reads, read only, the edit card source's SHA-256, whether
-   each edit's mark is in it, and the source SHA-256 of that path in the store
-   head. An edit counts as applied when its recorded attempt changed the bytes
-   and its mark is in the final bytes. Every edit appends to the same file, so
-   a head holding the final bytes holds every applied edit.
+2. Every edit reached the pinned view's head and no pass failed
+   (`aged_edit_check` in `scripts/release_smoke.py`), edit by edit and
+   without pairing an edit with a sync pass. An edit's arrival counts only
+   when it names the pinned view and its bytes differ from both the source
+   and the view head observed right before the edit.
+
+| Edit state (`aged-run`) | Meaning | Q1 after the update |
+|---|---|---|
+| `arrived` | the pinned view's head held the edit's new bytes | needed by every edit for PASS |
+| `timeout` | the edit left new marked bytes; the head never held them before the wait ended | FAIL (`the edit was not indexed (n)`) |
+| `already_in_store` | the bytes were in the view head or had a source interval in the view before the edit | BLOCKED |
+| `mark_present` | the attempt's mark was in the source before the edit | BLOCKED |
+| `no_edit` | no new bytes with the mark (the agent did not apply the edit) | BLOCKED |
+| `unobservable` | the source or the view head could not be read before the edit or at the end of the wait | BLOCKED |
+| `not_sent`, `not_reached` | the prompt was not delivered, or the run stopped before the edit | BLOCKED |
 
 | After the update | Q1 |
 |---|---|
-| a `wake.sync` row with `outcome: failed` anywhere in the span | FAIL (`after sync failed (n)`) |
-| the head's bytes differ from the final source bytes | FAIL (`the edit was not indexed (n)`) |
+| a `wake.sync` row with `outcome: failed` in the span | FAIL (`after sync failed (n)`) |
+| an edit in `timeout` | FAIL |
 | a stage median over 50 ms or without samples | FAIL |
-| the source or the store could not be read, the head holds the path in other than one view, no edit was applied, or the attempts were not recorded by `aged-run` and `aged-collect` | BLOCKED |
+| no pinned view (`viewError`), an edit in another state than `arrived` or `timeout`, an `arrived` record that does not prove new bytes in the pinned view, or an incomplete log span | BLOCKED |
 | none of the above | PASS |
 
-Failed passes and an unindexed edit before the update are noted, not judged.
+The log span runs from the first edit prompt row to a window after the last
+one. It is incomplete, and failures cannot be counted as zero, when a sent
+edit has no prompt row, a rotated generation between the span start and the
+live file is missing, a rotation moved a file while it was read, a line in
+the span cannot be parsed, or a row in the span carries the product's
+`dropped` count. Failed passes, timed-out edits and missing evidence before
+the update are noted, not judged.
 
 The sync-time comparison is informational. It never changes PASS, FAIL or
 BLOCKED; `gate.json` keeps it under the item's `sync` with
 `informational: true` (`beforeMs`, `afterMs`, `limitMs`, `overLimit`,
 sample counts and reference outcomes per side), and the note ends with
-`(informational)`. Medians are compared only with at least three samples a
-side, against `before + max(100 ms, 10% of before)`. A sample comes from
+`(informational)`. When the reference data cannot be read or computed, `sync`
+holds `unavailable` with the reason and the rest of the item is judged as
+usual; a damaged attempts file of an earlier label leaves `reused` unknown
+and records the error. Medians are compared only with at least three samples
+a side, against `before + max(100 ms, 10% of before)`. A sample comes from
 `bind_edit_samples`, which keeps only an edit whose pass is certain:
 
 - its recorded attempt changed the bytes, left its mark, and wrote bytes no
   other attempt of the record directory wrote and that were not the
   fixture's starting bytes (a revert or a resend of the same text is
-  dropped);
-- the store has exactly one source interval of those bytes for the path, and
-  the generation that opened it still exists (`aged-run` keeps the intervals
-  it saw, because store retention later drops closed source rows);
+  dropped, and so is an edit whose reuse is unknown);
+- the pinned view has exactly one source interval of those bytes for the
+  path, and the generation that opened it still exists (`aged-run` keeps the
+  intervals it saw, because store retention later drops closed source rows);
 - exactly one `wake.sync` row with `outcome: indexed` names that generation,
   after the edit's last prompt row, and an `index.publish` row with
   `outcome: published` names the same generation.

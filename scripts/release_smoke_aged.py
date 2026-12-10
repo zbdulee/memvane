@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import secrets
 import shlex
 import time
 from datetime import datetime, timezone
@@ -19,31 +20,51 @@ DEFAULT_SCREEN = 'aged-claude'
 _LABEL_RE = re.compile(r'[A-Z0-9]{2,12}')
 _EDIT_KEY_RE = re.compile(r'-E(\d*)$')
 
-# Shared by the waiter and the collector: the install log rows of the binding
-# events with their log line number ``seq``, the edit card source's bytes, and
-# the store generations whose source rows first hold a revision of that path.
+# Shared by the waiter and the collector: the install log rows with a sequence
+# number ``seq`` across the rotated generations, the edit card source's bytes,
+# the pinned fixture view's head and the source intervals of a revision.
 _READ_REMOTE = r'''
-import datetime, hashlib, json, os, re, sqlite3, sys
+import datetime, hashlib, json, os, re, sqlite3, subprocess, sys, time
 
 def install_dir(install_id):
     return os.path.expanduser('~/.local/state/memvane/v2/installs/' + install_id)
 
+def _inode(path):
+    try:
+        return os.stat(path).st_ino
+    except OSError:
+        return None
+
 def read_rows(install_id, events, fields):
-    path = install_dir(install_id) + '/events.jsonl'
-    rows = []
-    if not os.path.isfile(path):
-        return rows
-    with open(path, encoding='utf-8', errors='replace') as handle:
-        for seq, line in enumerate(handle):
-            try:
-                row = json.loads(line)
-            except ValueError:
+    # Oldest first: events.jsonl.2, .1, then the live file (the product rotates the live
+    # file to .1 and .1 to .2). ``log`` says which generations exist, where each starts,
+    # the unparsable lines and whether a rotation moved a file while it was read.
+    base = install_dir(install_id) + '/events.jsonl'
+    names = [base + '.2', base + '.1', base]
+    for _ in range(3):
+        before = [_inode(path) for path in names]
+        rows, bad, present, starts, seq = [], [], [], [], 0
+        for path in names:
+            starts.append(seq)
+            present.append(os.path.isfile(path))
+            if not present[-1]:
                 continue
-            if isinstance(row, dict) and (events is None or row.get('event') in events):
-                kept = {key: row[key] for key in fields if key in row}
-                kept['seq'] = seq
-                rows.append(kept)
-    return rows
+            with open(path, encoding='utf-8', errors='replace') as handle:
+                for line in handle:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        row = None
+                    if not isinstance(row, dict):
+                        bad.append(seq)
+                    elif events is None or row.get('event') in events:
+                        kept = {key: row[key] for key in fields if key in row}
+                        kept['seq'] = seq
+                        rows.append(kept)
+                    seq += 1
+        if [_inode(path) for path in names] == before:
+            return rows, {'present': present, 'starts': starts, 'bad': bad, 'stable': True}
+    return rows, {'present': present, 'starts': starts, 'bad': bad, 'stable': False}
 
 def row_sha(row):
     prompt = row.get('prompt')
@@ -57,35 +78,127 @@ def source_state(fixture, source, mark):
         return {'sha': None, 'marked': False}
     return {'sha': hashlib.sha256(data).hexdigest(), 'marked': bool(mark) and mark in data.decode('utf-8', 'replace')}
 
-_SOURCE_JOIN = ('FROM s_sources s JOIN s_source_observations o ON o.observation_id = s.observation_id '
-                'JOIN s_source_content c ON c.content_id = o.content_id ')
-# The source intervals of these bytes for the path: their first ordinal and, while
-# store retention keeps it, the generation that opened them (read only).
-INTERVAL_SQL = ('SELECT s.gen_from, g.gen_id ' + _SOURCE_JOIN +
-                'LEFT JOIN s_generations g ON g.view_id = s.view_id AND g.ordinal = s.gen_from '
-                'WHERE s.path = ? AND c.source_sha = ? ORDER BY s.gen_from')
-# The path's source bytes in the selected head of each view.
-HEAD_SQL = ('SELECT c.source_sha FROM s_heads h JOIN s_sources s ON s.view_id = h.view_id '
-            'AND s.gen_from <= h.ordinal AND (s.gen_to IS NULL OR s.gen_to > h.ordinal) '
-            'JOIN s_source_observations o ON o.observation_id = s.observation_id '
-            'JOIN s_source_content c ON c.content_id = o.content_id WHERE s.path = ?')
-
-def store_read(install_id, path, shas):
-    # {'head': [sha per view], 'intervals': {sha: [[ordinal, gen_id], ...]}}; None when unreadable.
+def open_store(install_id):
     store = install_dir(install_id) + '/store.sqlite'
     if not os.path.isfile(store):
-        return None
+        raise sqlite3.OperationalError('store missing')
+    db = sqlite3.connect('file:%s?mode=rw' % store, uri=True)
+    db.execute('PRAGMA query_only = ON')
+    return db
+
+def git(root, *args):
+    out = subprocess.run(['git', '-C', root] + list(args), stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL, universal_newlines=True)
+    return out.returncode, out.stdout.strip()
+
+# The fixture checkout's view: its worktree row (canonical root) and branch key, as the
+# product registers them.
+VIEW_SQL = ('SELECT v.view_id FROM views v JOIN worktrees w ON w.worktree_id = v.worktree_id '
+            'WHERE w.canonical_root = ? AND v.branch_key = ?')
+
+def fixture_view(install_id, fixture):
+    root = os.path.realpath(os.path.expanduser(fixture))
+    code, top = git(root, 'rev-parse', '--show-toplevel')
+    if code or not top:
+        return {'error': 'not_a_git_checkout'}
+    code, branch = git(root, 'symbolic-ref', '--quiet', 'HEAD')
+    if code:
+        code, head = git(root, 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}')
+        if code:
+            return {'error': 'no_checkout_head'}
+        branch = 'detached:' + head
     try:
-        db = sqlite3.connect('file:%s?mode=rw' % store, uri=True)
+        db = open_store(install_id)
         try:
-            db.execute('PRAGMA query_only = ON')
-            head = [row[0] for row in db.execute(HEAD_SQL, (path,))]
-            intervals = {sha: [list(row) for row in db.execute(INTERVAL_SQL, (path, sha))] for sha in shas}
-            return {'head': head, 'intervals': intervals}
+            views = [row[0] for row in db.execute(VIEW_SQL, (os.path.realpath(top), branch))]
         finally:
             db.close()
+    except sqlite3.Error as error:
+        return {'error': 'store_unreadable: %s' % error}
+    if len(views) != 1:
+        return {'error': 'views_for_the_checkout_%d' % len(views)}
+    return {'viewId': views[0], 'branchKey': branch}
+
+_SOURCE_JOIN = ('FROM s_sources s JOIN s_source_observations o ON o.observation_id = s.observation_id '
+                'JOIN s_source_content c ON c.content_id = o.content_id ')
+HEAD_SQL = ('SELECT h.ordinal, g.gen_id FROM s_heads h JOIN s_generations g '
+            'ON g.view_id = h.view_id AND g.ordinal = h.ordinal WHERE h.view_id = ?')
+HEAD_SOURCE_SQL = ('SELECT c.source_sha ' + _SOURCE_JOIN + 'WHERE s.view_id = ? AND s.path = ? '
+                   'AND s.gen_from <= ? AND (s.gen_to IS NULL OR s.gen_to > ?)')
+# The view's source intervals of these bytes for the path: their first ordinal and, while
+# store retention keeps it, the generation that opened them.
+INTERVAL_SQL = ('SELECT s.gen_from, g.gen_id ' + _SOURCE_JOIN +
+                'LEFT JOIN s_generations g ON g.view_id = s.view_id AND g.ordinal = s.gen_from '
+                'WHERE s.view_id = ? AND s.path = ? AND c.source_sha = ? ORDER BY s.gen_from')
+
+def view_head(install_id, view, path):
+    # {'ordinal', 'generation', 'sha' (None when the head lacks the path)}; raises when unreadable.
+    db = open_store(install_id)
+    try:
+        heads = db.execute(HEAD_SQL, (view,)).fetchall()
+        if len(heads) != 1:
+            raise sqlite3.OperationalError('heads_for_the_view_%d' % len(heads))
+        ordinal, generation = heads[0]
+        shas = [row[0] for row in db.execute(HEAD_SOURCE_SQL, (view, path, ordinal, ordinal))]
+        if len(shas) > 1:
+            raise sqlite3.OperationalError('head_sources_for_the_path_%d' % len(shas))
+        return {'ordinal': ordinal, 'generation': generation, 'sha': shas[0] if shas else None}
+    finally:
+        db.close()
+
+def intervals_of(install_id, view, path, sha):
+    db = open_store(install_id)
+    try:
+        return [list(row) for row in db.execute(INTERVAL_SQL, (view, path, sha))]
+    finally:
+        db.close()
+
+def edit_state(install_id, view, fixture, source, mark):
+    # The source bytes, the view head and the intervals of the bytes; each read apart.
+    out = {'file': source_state(fixture, source, mark),
+           'at': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')}
+    try:
+        out['head'] = view_head(install_id, view, source)
+    except sqlite3.Error as error:
+        out['head'], out['headError'] = None, str(error)
+    try:
+        out['intervals'] = intervals_of(install_id, view, source, out['file']['sha']) if out['file']['sha'] else None
     except sqlite3.Error:
-        return None
+        out['intervals'] = None
+    return out
+
+def log_span(every, log, edits, sent, bind_events, bind_fields, window):
+    # The last attempt of each edit prompt opens the span; it ends a window after the last
+    # one. ``gap`` names why the rows cannot show the whole span (None when they can).
+    lasts = [max([i for i, row in enumerate(every) if row.get('event') == 'recall' and row_sha(row) == sha],
+                 default=-1) for sha in edits]
+    span, gap = [], None
+    if not log['stable']:
+        gap = 'a rotation moved a log file while it was read'
+    elif any(was_sent and last < 0 for was_sent, last in zip(sent, lasts)):
+        gap = 'a sent edit has no prompt row in the log'
+    if max(lasts, default=-1) < 0:
+        return span, gap or 'no edit prompt row in the log'
+    first, top = min(i for i in lasts if i >= 0), max(lasts)
+    start_seq = every[first]['seq']
+    holder = max(i for i, at in enumerate(log['starts']) if at <= start_seq and log['present'][i])
+    end_at = parse_ts(every[top].get('ts'))
+    tail = []
+    for row in every[first:]:
+        at = parse_ts(row.get('ts'))
+        if end_at is not None and at is not None and at - end_at > window:
+            break
+        tail.append(row)
+        if row.get('event') in bind_events:
+            span.append({key: row[key] for key in bind_fields + ['seq'] if key in row})
+    end_seq = tail[-1]['seq']
+    if gap is None and not all(log['present'][holder:]):
+        gap = 'a log generation after the span start is missing'
+    elif gap is None and any(start_seq <= seq <= end_seq for seq in log['bad']):
+        gap = 'unparsable log lines in the span'
+    elif gap is None and any(row.get('dropped') for row in tail):
+        gap = 'the product dropped log lines in the span'
+    return span, gap
 
 ts_re = re.compile(r'^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6})\d*)?(?:Z|\+00:00)$')
 
@@ -100,69 +213,53 @@ def parse_ts(val):
     return datetime.datetime(y, mo, d, h, mi, s, us, tzinfo=datetime.timezone.utc).timestamp()
 '''
 
-_SOURCE_REMOTE = _READ_REMOTE + r'''
-fixture, source = sys.argv[1:3]
-print(json.dumps(source_state(fixture, source, '')))
+_VIEW_REMOTE = _READ_REMOTE + r'''
+install_id, fixture = sys.argv[1:3]
+print(json.dumps(fixture_view(install_id, fixture)))
 '''
 
-_WAIT_SYNC_REMOTE = _READ_REMOTE + r'''
-install_id, fixture, source, mark, pre = sys.argv[1:6]
-state = source_state(fixture, source, mark)
-revision = state['sha'] if state['marked'] and state['sha'] not in (None, pre) else None
-print(json.dumps({'sha': state['sha'], 'marked': state['marked'], 'revision': revision,
-                  'store': store_read(install_id, source, [revision] if revision else [])}))
+_EDIT_STATE_REMOTE = _READ_REMOTE + r'''
+install_id, view, fixture, source, mark = sys.argv[1:6]
+print(json.dumps(edit_state(install_id, view, fixture, source, mark)))
 '''
 
 _COLLECT_REMOTE = _READ_REMOTE + r'''
-(install_id, project, question_raw, edit_raw, revisions_raw, marks_raw, source, fields_raw, events_raw,
- bind_fields_raw, window_raw) = sys.argv[1:12]
-questions, edits = set(json.loads(question_raw)), json.loads(edit_raw)
+(install_id, project, question_raw, edit_raw, sent_raw, revisions_raw, view, source, fields_raw, events_raw,
+ bind_fields_raw, window_raw) = sys.argv[1:13]
+questions, edits, sent = set(json.loads(question_raw)), json.loads(edit_raw), json.loads(sent_raw)
 fields, bind_events, bind_fields = json.loads(fields_raw), set(json.loads(events_raw)), json.loads(bind_fields_raw)
 window = float(window_raw)
-every = read_rows(install_id, None, sorted(set(fields) | set(bind_fields)))
-# The last attempt of each edit prompt opens the binding span; it ends a window after the last one.
-lasts = [max([i for i, row in enumerate(every) if row.get('event') == 'recall' and row_sha(row) == sha],
-             default=-1) for sha in edits]
-span = []
-if max(lasts, default=-1) >= 0:
-    first = min(i for i in lasts if i >= 0)
-    top = max(lasts)
-    end_at = parse_ts(every[top].get('ts'))
-    for row in every[first:]:
-        at = parse_ts(row.get('ts'))
-        if end_at is not None and at is not None and at - end_at > window:
-            break
-        if row.get('event') in bind_events:
-            span.append({key: row[key] for key in bind_fields + ['seq'] if key in row})
+every, log = read_rows(install_id, None, sorted(set(fields) | set(bind_fields) | {'dropped'}))
+span, gap = log_span(every, log, edits, sent, bind_events, bind_fields, window)
 picked = [{key: row[key] for key in fields if key in row} for row in every
           if (row.get('event') == 'recall' and row_sha(row) in questions)]
 picked += [{key: row[key] for key in fields if key in row} for row in span
            if row.get('event') in ('wake.sync', 'index.publish')]
-revisions = json.loads(revisions_raw)
-store = store_read(install_id, source, [sha for sha in revisions if sha])
+# Reference only: the intervals of each recorded revision in the pinned view.
+intervals = []
+for sha in json.loads(revisions_raw):
+    try:
+        intervals.append(intervals_of(install_id, view, source, sha) if sha and view else None)
+    except sqlite3.Error:
+        intervals.append(None)
+stored = None
 try:
-    with open(os.path.join(os.path.expanduser(project), source), 'rb') as handle:
-        data = handle.read()
-    final = {'sha': hashlib.sha256(data).hexdigest(),
-             'marked': [mark in data.decode('utf-8', 'replace') for mark in json.loads(marks_raw)]}
-except OSError:
-    final = {'sha': None, 'marked': []}
-final['head'] = None if store is None else store['head']
-db = sqlite3.connect('file:%s/journal.sqlite?mode=rw' % install_dir(install_id), uri=True)
-try:
-    db.execute('PRAGMA query_only = ON')
-    record = json.loads(db.execute('select record from reader where id=1').fetchone()[0])
-finally:
-    db.close()
+    db = sqlite3.connect('file:%s/journal.sqlite?mode=rw' % install_dir(install_id), uri=True)
+    try:
+        db.execute('PRAGMA query_only = ON')
+        stored = json.loads(db.execute('select record from reader where id=1').fetchone()[0])['project_node']
+    finally:
+        db.close()
+except (sqlite3.Error, TypeError, ValueError, KeyError, IndexError):
+    stored = None
+live = os.stat(os.path.expanduser(project))
 print(json.dumps({
     'rows': picked,
-    'bind': {'rows': span, 'final': final,
-             'intervals': [None if store is None else store['intervals'].get(sha, []) if sha else None
-                           for sha in revisions]},
-    'storedDev': record['project_node'][0],
-    'storedIno': record['project_node'][1],
-    'liveDev': os.stat(os.path.expanduser(project)).st_dev,
-    'liveIno': os.stat(os.path.expanduser(project)).st_ino,
+    'bind': {'rows': span, 'log': {'complete': gap is None, 'reason': gap}, 'intervals': intervals},
+    'storedDev': stored[0] if stored else None,
+    'storedIno': stored[1] if stored else None,
+    'liveDev': live.st_dev,
+    'liveIno': live.st_ino,
 }))
 '''
 
@@ -175,31 +272,52 @@ def _now_iso():
     return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
-def _edit_paragraph(mark):
+def _edit_paragraph(mark, source, number):
     return (
-        '장기 설치 점검 메모 %s: 이 문단은 aged 설치의 편집 색인 확인을 위한 가상의 문장이다. ' % mark
+        '장기 설치 점검 메모 %s: 이 문단은 aged 설치의 %s 파일 %d번째 편집 색인 확인을 위한 가상의 문장이다. '
+        % (mark, source, number)
         + '점검 항목은 수조 위치, 여과기 교체 주기, 담당 순번, 기록 양식, 보관 기한의 다섯 가지이고 '
         '각 항목은 가상의 운영 기록에서 한 줄씩 차지한다. 이 메모는 어떤 실제 문서의 내용도 아니며 '
         '업데이트 전후의 편집 색인과 sync 시간을 비교하는 데만 쓰인다. 문단의 끝에는 같은 표식을 한 번 더 적는다: %s.' % mark
     )
 
 
-def _build_label_prompts(cards, label, edits):
+def _edit_prompt(source, slug, label, number, attempt):
+    """One edit prompt whose paragraph carries the attempt id, the source path and the edit number.
+
+    The mark is new to every attempt, so the bytes the edit leaves were never published before."""
+    mark = 'AGED%sE%dT%s' % (label, number, attempt)
+    text = (
+        'Edit 도구로 %s 파일 맨 끝에 다음 문단을 그대로 추가해 줘. 셸 명령은 쓰지 말고 다른 파일은 건드리지 마. 문단: %s'
+        % (source, _edit_paragraph(mark, source, number))
+    )
+    return {'text': text, 'mark': mark, 'card': slug, 'attempt': attempt}
+
+
+def _build_label_prompts(cards, label, edits, attempt):
     prompts = {}
     for number, index in enumerate(QUESTION_CARDS, 1):
         token = cards[index]['token']
         text = NO_TOOLS + '[aged %s] 확인 토큰 %s이 적힌 문서는 무엇에 관한 문서야?' % (label, token)
         prompts['%s-Q%d' % (label, number)] = {'text': text, 'mark': token, 'card': cards[index]['slug']}
-    source = cards[EDIT_CARD]['source']
-    slug = cards[EDIT_CARD]['slug']
     for number in range(1, edits + 1):
-        mark = 'AGED%sE%d' % (label, number)
-        text = (
-            'Edit 도구로 %s 파일 맨 끝에 다음 문단을 그대로 추가해 줘. 셸 명령은 쓰지 말고 다른 파일은 건드리지 마. 문단: %s'
-            % (source, _edit_paragraph(mark))
-        )
-        prompts['%s-E%d' % (label, number)] = {'text': text, 'mark': mark, 'card': slug}
+        prompts['%s-E%d' % (label, number)] = _edit_prompt(
+            cards[EDIT_CARD]['source'], cards[EDIT_CARD]['slug'], label, number, attempt)
     return prompts
+
+
+def _store_prompts(record_dir, plan, prompts):
+    for name, prompt in prompts.items():
+        if '\n' in prompt['text'] or '\r' in prompt['text']:
+            raise ValueError('a prompt must be a single line')
+        prompt.update(sha256=_sha256(prompt['text']), chars=len(prompt['text']))
+        existing = plan['prompts'].get(name)
+        # An edit prompt is rewritten for every attempt; a question prompt never changes.
+        if existing and existing['sha256'] != prompt['sha256'] and 'attempt' not in prompt:
+            raise ValueError('%s already differs in plan.json' % name)
+        plan['prompts'][name] = prompt
+        (record_dir / ('prompt-%s.txt' % name)).write_text(prompt['text'], encoding='utf-8')
+    (record_dir / 'plan.json').write_text(json.dumps(plan, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
 
 
 def aged_prompts(record, label, *, edits=DEFAULT_EDITS):
@@ -209,19 +327,9 @@ def aged_prompts(record, label, *, edits=DEFAULT_EDITS):
     if edits < 1:
         raise ValueError('edits must be >= 1')
     record_dir = Path(record)
-    plan_path = record_dir / 'plan.json'
-    plan = json.loads(plan_path.read_text(encoding='utf-8'))
-    prompts = _build_label_prompts(plan['cards'], label, edits)
-    for name, prompt in prompts.items():
-        if '\n' in prompt['text'] or '\r' in prompt['text']:
-            raise ValueError('a prompt must be a single line')
-        prompt.update(sha256=_sha256(prompt['text']), chars=len(prompt['text']))
-        existing = plan['prompts'].get(name)
-        if existing and existing['sha256'] != prompt['sha256']:
-            raise ValueError('%s already differs in plan.json' % name)
-        plan['prompts'][name] = prompt
-        (record_dir / ('prompt-%s.txt' % name)).write_text(prompt['text'], encoding='utf-8')
-    plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
+    plan = json.loads((record_dir / 'plan.json').read_text(encoding='utf-8'))
+    prompts = _build_label_prompts(plan['cards'], label, edits, secrets.token_hex(4))
+    _store_prompts(record_dir, plan, prompts)
     return {name: {'sha256': p['sha256'], 'card': p['card']} for name, p in prompts.items()}
 
 
@@ -247,31 +355,46 @@ def _remote_json(remote, script, *args, timeout=60):
     return json.loads(out.strip().splitlines()[-1])
 
 
-def _wait_remote_edit_sync(remote, install_id, edit, *, fixture, source, pre_sha, timeout_s=EDIT_WINDOW_S,
-                           poll_interval_s=2.0, pause=time.sleep, clock=time.monotonic):
-    """Poll the edit source and the store until the store head holds this attempt's bytes.
+def _opened_by(intervals, ordinal):
+    """Whether the bytes already had a source interval in the view at ``ordinal``."""
+    return any(isinstance(item, list) and len(item) == 2 and isinstance(item[0], int) and item[0] <= ordinal
+               for item in intervals or ())
 
-    ``pre_sha`` is the source's SHA-256 before the edit prompt was sent: the
-    attempt applied the edit when the bytes changed and hold its mark, and
-    those bytes are its revision. No sync pass is paired with the edit and a
-    failed pass of another wake never settles it: only the head reaching the
-    revision does, or the deadline. The returned ``attempt`` keeps the
-    revision and its store intervals as seen then, because store retention
-    later drops the closed source rows of old generations.
+
+def _wait_remote_edit_sync(remote, install_id, edit, *, view, fixture, source, pre, timeout_s=EDIT_WINDOW_S,
+                           poll_interval_s=2.0, pause=time.sleep, clock=time.monotonic):
+    """Poll the edit source and the pinned view's head until that head holds this attempt's bytes.
+
+    ``pre`` is the observation right before the edit prompt was sent (source
+    bytes and the view head). The attempt's revision is the new bytes holding
+    its mark. Its ``arrival`` (view, generation, ordinal, time) is recorded
+    the first time the view head holds the revision; no log row settles the
+    wait and no other view's head counts. ``state``: ``arrived``,
+    ``already_in_store`` (the bytes were in the view before the edit),
+    ``timeout`` (applied, never reached the head), ``no_edit`` (no new marked
+    bytes) or ``unobservable`` (the source or the head could not be read).
     """
     deadline = clock() + timeout_s
     while True:
         try:
-            data = _remote_json(remote, _WAIT_SYNC_REMOTE, install_id, fixture, source, edit['mark'], pre_sha or '')
+            data = _remote_json(remote, _EDIT_STATE_REMOTE, install_id, view, fixture, source, edit['mark'])
         except RuntimeError as error:
-            return {'settled': False, 'outcome': 'error', 'detail': str(error)}
-        revision, store = data['revision'], data['store']
-        attempt = {'pre': pre_sha, 'sha': data['sha'], 'revision': revision,
-                   'intervals': None if store is None or revision is None else store['intervals'].get(revision, [])}
-        if revision is not None and store is not None and store['head'] == [revision]:
-            return {'settled': True, 'outcome': 'indexed', 'attempt': attempt}
+            data = {'error': str(error)}
+        file = data.get('file') or {}
+        revision = file.get('sha') if file.get('marked') and file.get('sha') not in (None, pre['sha']) else None
+        attempt = {'pre': pre, 'revision': revision,
+                   'intervals': data.get('intervals') if revision else None}
+        head = data.get('head')
+        if revision is not None and (revision == pre['head']['sha']
+                                     or _opened_by(data.get('intervals'), pre['head']['ordinal'])):
+            return {'settled': False, 'outcome': 'blocked', 'state': 'already_in_store', 'attempt': attempt}
+        if revision is not None and head and head['sha'] == revision:
+            attempt['arrival'] = {'view': view, 'generation': head['generation'], 'ordinal': head['ordinal'],
+                                  'at': data['at']}
+            return {'settled': True, 'outcome': 'indexed', 'state': 'arrived', 'attempt': attempt}
         if clock() >= deadline:
-            state = 'no_edit' if revision is None else 'store_unreadable' if store is None else 'unindexed'
+            state = ('unobservable' if 'error' in data or file.get('sha') is None or head is None
+                     else 'no_edit' if revision is None else 'timeout')
             return {'settled': False, 'outcome': 'timeout', 'state': state, 'attempt': attempt}
         pause(poll_interval_s)
 
@@ -280,14 +403,22 @@ def _attempts_path(record_dir, label):
     return record_dir / ('aged-%s-attempts.json' % label)
 
 
+def _read_attempts(path):
+    """``{'attempt', 'view', 'edits'}`` of one attempts file; raises on a damaged file."""
+    data = json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(data, dict) or not isinstance(data.get('edits'), dict):
+        raise ValueError('%s is not an attempts record' % path.name)
+    return data
+
+
 def _earlier_bytes(record_dir, label):
     """``[(label, name, pre, revision)]`` of every recorded attempt in the record directory."""
     out = []
     for path in sorted(Path(record_dir).glob('aged-*-attempts.json')):
         other = path.name[len('aged-'):-len('-attempts.json')]
-        for name, attempt in json.loads(path.read_text(encoding='utf-8')).items():
+        for name, attempt in _read_attempts(path)['edits'].items():
             if isinstance(attempt, dict):
-                out.append((other, name, attempt.get('pre'), attempt.get('revision')))
+                out.append((other, name, (attempt.get('pre') or {}).get('sha'), attempt.get('revision')))
     return out
 
 
@@ -329,11 +460,50 @@ def _label_prompt_groups(plan, label):
     return q_list, e_list
 
 
+def _new_attempt(record_dir, plan, label, e_list):
+    """Rewrite the label's edit prompts with a fresh attempt id; returns the id and the new edit list."""
+    attempt = secrets.token_hex(4)
+    card = plan['cards'][EDIT_CARD]
+    prompts = {name: _edit_prompt(card['source'], card['slug'], label, number or 1, attempt)
+               for number, (name, _) in enumerate(e_list, 1)}
+    _store_prompts(record_dir, plan, prompts)
+    return attempt, [(name, plan['prompts'][name]) for name, _ in e_list]
+
+
+def _run_edit(remote, record_dir, aged, source, view, name, prompt, *, send, screen, pause, sync_timeout_s,
+              poll_interval_s, clock, send_kwargs):
+    """``(result row, attempt record)`` of one edit: observe, send, wait for the pinned view's head."""
+    from scripts import release_smoke as rs
+    try:
+        pre = _remote_json(remote, _EDIT_STATE_REMOTE, aged['installId'], view, aged['fixture'], source,
+                           prompt['mark'])
+    except RuntimeError as error:
+        return {'name': name, 'sent': False, 'outcome': 'error', 'detail': str(error)}, {'state': 'unobservable'}
+    if pre['file']['sha'] is None or pre['head'] is None:
+        return {'name': name, 'sent': False, 'outcome': 'blocked'}, {'state': 'unobservable'}
+    pre = {'sha': pre['file']['sha'], 'head': pre['head'], 'at': pre['at'], 'marked': pre['file']['marked']}
+    if pre['marked']:
+        return {'name': name, 'sent': False, 'outcome': 'blocked'}, {'state': 'mark_present', 'pre': pre}
+    res = send(remote, record_dir, name, screen=screen, pause=pause, **send_kwargs)
+    if not rs.sent(res):
+        return {'name': name, 'sent': False}, {'state': 'not_sent', 'pre': pre}
+    sync_res = _wait_remote_edit_sync(
+        remote, aged['installId'], {'name': name, 'mark': prompt['mark']}, view=view, fixture=aged['fixture'],
+        source=source, pre=pre, timeout_s=sync_timeout_s, poll_interval_s=poll_interval_s, pause=pause,
+        clock=clock)
+    return {'name': name, 'sent': True, **sync_res}, {'state': sync_res['state'], **sync_res['attempt']}
+
+
 def aged_run_label(remote, record, label, *, screen=DEFAULT_SCREEN, sync_timeout_s=EDIT_WINDOW_S,
                    poll_interval_s=2.0, pause=time.sleep, clock=time.monotonic, send=None, **send_kwargs):
-    """Send all Q1 prompts for one label sequentially, waiting for sync settlement after each edit.
+    """Send all Q1 prompts for one label in order, each edit after the previous one reached the head.
 
-    ``send`` replaces ``aged_send`` (same arguments and result) for a caller that drives the session itself.
+    The edit prompts get a fresh attempt id, and the fixture checkout's view is
+    pinned first. ``AGED/aged-<LABEL>-attempts.json`` keeps ``attempt``,
+    ``view`` (None with ``viewError`` when it cannot be pinned) and per edit its
+    observation before the prompt, its revision and its arrival. ``send``
+    replaces ``aged_send`` (same arguments and result) for a caller that drives
+    the session itself.
     """
     from scripts import release_smoke as rs
     send = send or aged_send
@@ -341,40 +511,56 @@ def aged_run_label(remote, record, label, *, screen=DEFAULT_SCREEN, sync_timeout
     plan = json.loads((record_dir / 'plan.json').read_text(encoding='utf-8'))
     aged = json.loads((record_dir / 'aged-fixture.json').read_text(encoding='utf-8'))
     q_list, e_list = _label_prompt_groups(plan, label)
-    results, attempts = [], {}
+    attempt_id, e_list = _new_attempt(record_dir, plan, label, e_list)
     attempts_file = _attempts_path(record_dir, label)
-    attempts_file.unlink(missing_ok=True)  # attempts of an earlier run of this label are not this run's
+    try:
+        pinned = _remote_json(remote, _VIEW_REMOTE, aged['installId'], aged['fixture'])
+    except RuntimeError as error:
+        pinned = {'error': str(error)}
+    record = {'attempt': attempt_id, 'view': pinned.get('viewId'), 'edits': {}}
+    if 'error' in pinned:
+        record['viewError'] = pinned['error']
+    attempts_file.write_text(json.dumps(record, indent=1) + '\n', encoding='utf-8')
+    results = []
+    if record['view'] is None:
+        return {'label': label, 'ok': False, 'prompts': results, 'viewError': record['viewError']}
     for name, _ in q_list:
         res = send(remote, record_dir, name, screen=screen, pause=pause, **send_kwargs)
         results.append({'name': name, 'sent': rs.sent(res)})
         if not rs.sent(res):
             return {'label': label, 'ok': False, 'prompts': results}
     for name, prompt in e_list:
-        try:
-            pre = _remote_json(remote, _SOURCE_REMOTE, aged['fixture'], _edit_source(plan))['sha']
-        except RuntimeError as error:
-            results.append({'name': name, 'sent': False, 'outcome': 'error', 'detail': str(error)})
-            return {'label': label, 'ok': False, 'prompts': results}
-        res = send(remote, record_dir, name, screen=screen, pause=pause, **send_kwargs)
-        if not rs.sent(res):
-            results.append({'name': name, 'sent': False})
-            return {'label': label, 'ok': False, 'prompts': results}
-        sync_res = _wait_remote_edit_sync(
-            remote, aged['installId'], {'name': name, 'sha256': prompt['sha256'], 'mark': prompt['mark']},
-            fixture=aged['fixture'], source=_edit_source(plan), pre_sha=pre,
-            timeout_s=sync_timeout_s, poll_interval_s=poll_interval_s, pause=pause, clock=clock,
-        )
-        if 'attempt' in sync_res:
-            attempts[name] = sync_res['attempt']
-            attempts_file.write_text(json.dumps(attempts, indent=1) + '\n', encoding='utf-8')
-        results.append({'name': name, 'sent': True, **sync_res})
-        if not sync_res['settled']:
+        row, attempt = _run_edit(remote, record_dir, aged, _edit_source(plan), record['view'], name, prompt,
+                                 send=send, screen=screen, pause=pause, sync_timeout_s=sync_timeout_s,
+                                 poll_interval_s=poll_interval_s, clock=clock, send_kwargs=send_kwargs)
+        record['edits'][name] = attempt
+        attempts_file.write_text(json.dumps(record, indent=1) + '\n', encoding='utf-8')
+        results.append(row)
+        if attempt['state'] != 'arrived':
             return {'label': label, 'ok': False, 'prompts': results}
     return {'label': label, 'ok': True, 'prompts': results}
 
 
+def _reference_edits(record_dir, label, e_list, edits, seen):
+    """The ``bind_edit_samples`` input; a damaged earlier record makes ``reused`` unknown (None)."""
+    try:
+        earlier, error = _earlier_bytes(record_dir, label), None
+    except (OSError, ValueError, AttributeError, TypeError) as exc:
+        earlier, error = None, '%s: %s' % (type(exc).__name__, exc)
+    out = []
+    for (name, prompt), now in zip(e_list, seen):
+        attempt = edits.get(name)
+        revision = attempt.get('revision') if isinstance(attempt, dict) else None
+        out.append({'name': name, 'sha256': prompt['sha256'],
+                    'applied': None if attempt is None else revision is not None,
+                    'reused': None if earlier is None else
+                    revision is not None and revision in _known_bytes(earlier, label, name),
+                    'intervals': _merge_intervals((attempt or {}).get('intervals'), now)})
+    return out, error
+
+
 def aged_collect(remote, record, label, *, event_fields=None, edit_window_s=EDIT_WINDOW_S):
-    """Collect Q1 RS-AGED rows, the edit binding rows and journal/live device numbers."""
+    """Collect Q1 RS-AGED rows, the edit records, the log span check and journal/live device numbers."""
     from scripts import release_smoke as rs
     record_dir = Path(record)
     plan = json.loads((record_dir / 'plan.json').read_text(encoding='utf-8'))
@@ -382,27 +568,31 @@ def aged_collect(remote, record, label, *, event_fields=None, edit_window_s=EDIT
     q_list, e_list = _label_prompt_groups(plan, label)
     fields = list(event_fields if event_fields is not None else rs.EVENT_FIELDS)
     attempts_file = _attempts_path(record_dir, label)
-    attempts = json.loads(attempts_file.read_text(encoding='utf-8')) if attempts_file.is_file() else {}
-    revisions = [(attempts.get(name) or {}).get('revision') for name, _ in e_list]
+    try:
+        attempts = _read_attempts(attempts_file)
+    except (OSError, ValueError) as exc:
+        attempts = {'attempt': None, 'view': None, 'edits': {}, 'viewError': 'attempts unreadable: %s' % exc}
+    edits = attempts['edits']
+    sent = [isinstance(edits.get(name), dict) and edits[name].get('state') not in (None, 'not_sent', 'unobservable')
+            and 'pre' in edits[name] for name, _ in e_list]
+    revisions = [(edits.get(name) or {}).get('revision') for name, _ in e_list]
     try:
         data = _remote_json(remote, _COLLECT_REMOTE, aged['installId'], aged['fixture'],
                             json.dumps([p['sha256'] for _, p in q_list]), json.dumps([p['sha256'] for _, p in e_list]),
-                            json.dumps(revisions), json.dumps([p['mark'] for _, p in e_list]), _edit_source(plan),
+                            json.dumps(sent), json.dumps(revisions), attempts['view'] or '', _edit_source(plan),
                             json.dumps(fields), json.dumps(rs.AGED_BIND_EVENTS), json.dumps(list(rs.AGED_BIND_FIELDS)),
                             edit_window_s, timeout=180)
     except RuntimeError as error:
         raise RuntimeError('aged_collect failed: %s' % error) from None
     bind = data.pop('bind')
-    earlier = _earlier_bytes(record_dir, label)
-    edits = []
-    for (name, prompt), seen in zip(e_list, bind['intervals']):
-        attempt = attempts.get(name) or {}
-        revision = attempt.get('revision')
-        edits.append({'name': name, 'sha256': prompt['sha256'],
-                      'applied': revision is not None if attempt else None,
-                      'reused': revision is not None and revision in _known_bytes(earlier, label, name),
-                      'intervals': _merge_intervals(attempt.get('intervals'), seen)})
-    data['sync'] = {'edits': edits, 'rows': bind['rows'], 'final': bind['final']}
+    reference, reference_error = _reference_edits(record_dir, label, e_list, edits, bind['intervals'])
+    data['sync'] = {
+        'attempt': attempts.get('attempt'), 'view': attempts.get('view'), 'viewError': attempts.get('viewError'),
+        'edits': [{'name': name, 'sha256': prompt['sha256'], **(edits.get(name) or {'state': 'not_reached'})}
+                  for name, prompt in e_list],
+        'rows': bind['rows'], 'log': bind['log'],
+        'reference': {'edits': reference, 'error': reference_error},
+    }
     data.update(label=label, prompts={name: p['sha256'] for name, p in q_list + e_list})
     (record_dir / ('aged-%s.json' % label)).write_text(
         json.dumps(data, ensure_ascii=False, indent=1) + '\n', encoding='utf-8',

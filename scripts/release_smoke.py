@@ -344,51 +344,52 @@ def _last_prompt(rows, edit):
     return prompts[-1] if prompts else None  # a re-sent label counts from its last attempt only
 
 
-def _attempt_state(rows, edit, marked):
-    """``not_sent``, ``unrecorded``, ``no_edit`` or ``applied`` for one edit of a phase."""
-    if _last_prompt(rows, edit) is None:
-        return 'not_sent'
-    if edit.get('applied') is None:
-        return 'unrecorded'
-    return 'applied' if edit['applied'] and marked else 'no_edit'
+def _arrival_proven(edit, view):
+    """Whether an ``arrived`` edit record proves its own bytes reached the pinned view's head."""
+    pre, arrival, revision = edit.get('pre'), edit.get('arrival'), edit.get('revision')
+    if not (isinstance(pre, dict) and isinstance(pre.get('head'), dict) and isinstance(arrival, dict)
+            and isinstance(revision, str)):
+        return False
+    return (arrival.get('view') == view and isinstance(arrival.get('generation'), str)
+            and isinstance(arrival.get('ordinal'), int) and isinstance(arrival.get('at'), str)
+            and revision not in (pre.get('sha'), pre['head'].get('sha')))
 
 
 def aged_edit_check(data):
-    """Check ② of one Q1 phase without pairing an edit with a sync pass.
+    """Check ② of one Q1 phase edit by edit, without pairing an edit with a sync pass.
 
-    ``data`` is ``aged-<LABEL>.json``'s ``sync``: ``edits`` (``applied`` per
-    recorded attempt), the span ``rows``, and ``final``: the edit card
-    source's SHA-256 at collection (``sha``), whether each edit's mark is in
-    those bytes (``marked``) and the source SHA-256 of the path in the store
-    head (``head``, one per view; None when the store could not be read).
-    Every edit appends to the same file, so the head holding the final bytes
-    holds every applied edit. Returns ``{states, applied, failed, fault,
-    blocked}``: ``fault`` says the head lacks the final bytes, ``blocked`` why
-    the phase cannot be judged.
+    ``data`` is ``aged-<LABEL>.json``'s ``sync``: the pinned fixture ``view``,
+    per edit its ``state`` and record from ``aged-run`` (the observation
+    ``pre`` right before the prompt, the ``revision`` the edit left, and its
+    ``arrival`` in the view head), the span ``rows`` and the span ``log``
+    check. Every edit must carry its own arrival: a timed-out edit or a
+    failed pass in the span fails, any other missing evidence (an unpinned
+    view, an edit not sent, not applied or not observable, an incomplete log
+    span) blocks. Returns ``{states, arrived, failed, timeouts, blocked}``.
     """
-    if not isinstance(data, dict) or not isinstance(data.get('final'), dict):
-        return {'states': {}, 'applied': 0, 'failed': 0, 'fault': False,
+    if not isinstance(data, dict) or not isinstance(data.get('log'), dict) or 'edits' not in data:
+        return {'states': {}, 'arrived': 0, 'failed': 0, 'timeouts': 0,
                 'blocked': 'the edits were not recorded by aged-run and aged-collect'}
-    rows = sorted((row for row in data.get('rows') or () if type(row.get('seq')) is int),
-                  key=lambda row: row['seq'])
-    final = data['final']
-    marked = list(final.get('marked') or ())
-    states = {}
-    for index, edit in enumerate(data.get('edits') or ()):
-        state = _attempt_state(rows, edit, index < len(marked) and marked[index])
+    view, states, unproven = data.get('view'), {}, 0
+    for edit in data.get('edits') or ():
+        state = edit.get('state') if isinstance(edit, dict) else None
+        if state == 'arrived' and not _arrival_proven(edit, view):
+            state, unproven = 'unproven', unproven + 1
+        state = state or 'unrecorded'
         states[state] = states.get(state, 0) + 1
-    applied = states.get('applied', 0)
+    rows = [row for row in data.get('rows') or () if isinstance(row, dict)]
     failed = sum(1 for row in rows if row.get('event') == 'wake.sync' and row.get('outcome') == 'failed')
-    result = {'states': states, 'applied': applied, 'failed': failed, 'fault': False, 'blocked': None}
-    head = final.get('head')
-    if final.get('sha') is None or head is None:
-        result['blocked'] = 'the edit source or the store head could not be read'
-    elif not applied:
-        result['blocked'] = 'no edit was applied'
-    elif len(head) != 1:
-        result['blocked'] = 'the store head holds the edit source in %d views' % len(head)
-    else:
-        result['fault'] = head[0] != final['sha']
+    result = {'states': states, 'arrived': states.get('arrived', 0), 'failed': failed,
+              'timeouts': states.get('timeout', 0), 'blocked': None}
+    others = {state: count for state, count in states.items() if state not in ('arrived', 'timeout')}
+    if view is None:
+        result['blocked'] = 'the fixture view was not pinned (%s)' % (data.get('viewError') or 'no record')
+    elif not states:
+        result['blocked'] = 'no edit was recorded'
+    elif others:
+        result['blocked'] = 'edits without an arrival: %s' % _counts_text(others)
+    elif not data['log'].get('complete'):
+        result['blocked'] = 'the log span is incomplete: %s' % (data['log'].get('reason') or 'unknown')
     return result
 
 
@@ -401,20 +402,22 @@ def _publish_of(rows, sync):
 
 def _reference_one(rows, edit):
     """``(status, sync)`` of one edit by the rule of ``bind_edit_samples``."""
-    prompt = _last_prompt(rows, edit)
+    prompt = _last_prompt(rows, edit) if isinstance(edit.get('sha256'), str) else None
     if prompt is None:
         return 'not_sent', None
     if edit.get('applied') is None:
         return 'unrecorded', None
     if not edit['applied']:
         return 'no_edit', None
-    if edit.get('reused'):
-        return 'ambiguous', None  # the bytes existed before: a revert or a resend of the same text
+    if edit.get('reused') is not False:
+        return 'ambiguous', None  # the bytes existed before (a revert or a resend), or that is unknown
     intervals = edit.get('intervals')
     if intervals is None:
         return 'store_unreadable', None
-    if len(intervals) != 1:
+    if not isinstance(intervals, list) or len(intervals) != 1:
         return ('ambiguous' if intervals else 'unlogged'), None
+    if not isinstance(intervals[0], list) or len(intervals[0]) != 2:
+        return 'unlogged', None
     first = intervals[0][1]  # the generation that opened the revision's source interval
     if not first:
         return 'unlogged', None  # store retention removed it: the first publish is unknown
@@ -433,9 +436,10 @@ def bind_edit_samples(rows, edits):
     ``edits`` are in send order, ``{name, sha256, applied, reused, intervals}``:
     ``applied`` says the recorded attempt changed the source and left its mark
     (None when ``aged-run`` did not record it), ``reused`` that its bytes were
-    an earlier attempt's (a revert or a resend), and ``intervals`` the store's
-    source intervals of those bytes for the path as ``[first ordinal,
-    generation id or None]`` (None when the store could not be read).
+    an earlier attempt's (a revert or a resend; None when that is unknown),
+    and ``intervals`` the pinned view's source intervals of those bytes for
+    the path as ``[first ordinal, generation id or None]`` (None when the
+    store could not be read).
 
     A sample is ``bound`` only when the bytes are new to the run, the store
     has one interval of them whose opening generation still exists, exactly
@@ -465,13 +469,25 @@ def _sync_limit_ms(before_ms):
 
 
 def _sync_reference(record):
-    """The informational sync-time comparison of ``judge_aged`` (``informational: true``)."""
+    """The informational sync-time comparison of ``judge_aged``; any error leaves it ``unavailable``."""
+    try:
+        return _sync_comparison(record)
+    except Exception as exc:  # noqa: BLE001 - a reference value never stops the Q1 verdict
+        reason = '%s: %s' % (type(exc).__name__, exc)
+        return {'informational': True, 'unavailable': reason[:200],
+                'text': 'sync reference unavailable (informational)'}
+
+
+def _sync_comparison(record):
     out = {'informational': True}
     samples = {}
     for when in ('before', 'after'):
         data = record.get(when + 'Sync')
-        results = (bind_edit_samples(data.get('rows') or [], data.get('edits') or [])
-                   if isinstance(data, dict) else [])
+        reference = data.get('reference') if isinstance(data, dict) else None
+        if isinstance(reference, dict) and reference.get('error'):
+            out[when + 'ReferenceError'] = reference['error']
+        results = (bind_edit_samples(data.get('rows') or [], reference.get('edits') or [])
+                   if isinstance(reference, dict) else [])
         samples[when] = [result['sync']['ms'] for result in results
                          if result['status'] == 'bound' and _is_ms(result['sync'].get('ms'))]
         counts = {}
@@ -502,9 +518,13 @@ def judge_aged(record):
     Judged: the recall stage medians of the question prompts after the update
     and ``aged_edit_check`` of the edits after it. The sync-time comparison is
     recorded under ``sync`` as informational and never changes the status.
+    Without ``aged.json`` the item is ``NOT_RUN``; a record without rows
+    after the update is ``BLOCKED``.
     """
-    if not record or not record.get('after'):
-        return item('Q1 RS-AGED', NOT_RUN, 'no rows after the update')
+    if not record:
+        return item('Q1 RS-AGED', NOT_RUN, 'no aged.json')
+    if not record.get('after'):
+        return item('Q1 RS-AGED', BLOCKED, 'aged.json has no rows after the update')
     faults, values = [], {}
     recalls = [row for row in record['after'] if row.get('event') == 'recall']
     for field in AGED_STAGES:
@@ -518,8 +538,8 @@ def judge_aged(record):
     after = checks['after']
     if after['failed']:
         faults.append('after sync failed (%d)' % after['failed'])
-    if after['fault']:
-        faults.append('the edit was not indexed (%d)' % after['applied'])
+    if after['timeouts']:
+        faults.append('the edit was not indexed (%d)' % after['timeouts'])
     stored, live = record.get('storedDev'), record.get('liveDev')
     sync = _sync_reference(record)
     values.update(editsBefore=checks['before']['states'], editsAfter=after['states'],
@@ -530,8 +550,10 @@ def judge_aged(record):
         notes.append('after edits not judged: %s' % after['blocked'])
     if checks['before']['failed']:
         notes.append('before sync failed (%d)' % checks['before']['failed'])
-    if checks['before']['fault']:
-        notes.append('before edit not indexed')
+    if checks['before']['timeouts']:
+        notes.append('before edit not indexed (%d)' % checks['before']['timeouts'])
+    if checks['before']['blocked']:
+        notes.append('before edits: %s' % checks['before']['blocked'])
     notes.append('edits %s before, %s after' % (_counts_text(checks['before']['states']),
                                                  _counts_text(after['states'])))
     notes.append(sync['text'])
@@ -1131,11 +1153,10 @@ def _run_aged_command(args):
     if args.command == 'aged-collect':
         data = aged_mod.aged_collect(Remote(args.remote), args.out, args.label)
         check = aged_edit_check(data['sync'])
-        reference = bind_edit_samples(data['sync']['rows'], data['sync']['edits'])
+        reference = _sync_reference({'afterSync': data['sync']})
         print(json.dumps({'label': data['label'], 'rows': len(data['rows']), 'edits': check['states'],
-                          'headHoldsFinalBytes': None if check['blocked'] else not check['fault'],
                           'blocked': check['blocked'], 'syncFailed': check['failed'],
-                          'syncReference': {result['edit']: result['status'] for result in reference},
+                          'syncReference': reference.get('afterBindings', reference.get('unavailable')),
                           'storedDev': data['storedDev'], 'liveDev': data['liveDev']}))
         return 0
     # Judge the file that was written: Q2's ``verdict`` reads the same aged.json.

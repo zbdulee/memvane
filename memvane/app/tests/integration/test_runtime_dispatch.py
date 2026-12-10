@@ -617,13 +617,20 @@ class LoggedFailures(DispatchCase):
             return smoke.judge_aged(json.loads(path.read_text(encoding='utf-8')))
 
         collected = run_label('B3', [('indexed', 500), ('indexed', 510), ('indexed', 520)])
-        self.assertEqual([edit['applied'] for edit in collected['sync']['edits']], [True] * 3)
-        self.assertEqual(collected['sync']['final']['head'], [collected['sync']['final']['sha']])
+        edits = collected['sync']['edits']
+        # Each edit reached the pinned view's head in its own real generation, and the next
+        # edit started from that head.
+        self.assertEqual([edit['state'] for edit in edits], ['arrived'] * 3)
+        self.assertEqual({edit['arrival']['view'] for edit in edits}, {collected['sync']['view']})
+        self.assertEqual(len({edit['arrival']['generation'] for edit in edits}), 3)
+        self.assertEqual([edit['pre']['head']['generation'] for edit in edits[1:]],
+                         [edit['arrival']['generation'] for edit in edits[:-1]])
+        self.assertEqual(collected['sync']['log'], {'complete': True, 'reason': None})
         run_label('A3OK', [('indexed', 515), ('indexed', 525), ('indexed', 530)])
         res_ok = judged('B3', 'A3OK')
         self.assertEqual(res_ok['status'], smoke.PASS, res_ok)
         self.assertEqual(res_ok['pinMs'], 10)
-        self.assertEqual(res_ok['editsAfter'], {'applied': 3})
+        self.assertEqual(res_ok['editsAfter'], {'arrived': 3})
         # The real writer's generations give one reference sample per edit.
         self.assertEqual((res_ok['sync']['beforeSamples'], res_ok['sync']['afterSamples']), (3, 3))
         self.assertEqual(res_ok['sync']['overLimit'], False)
@@ -633,16 +640,17 @@ class LoggedFailures(DispatchCase):
         self.assertEqual(res_slow['status'], smoke.PASS, res_slow)  # sync time is informational
         self.assertTrue(res_slow['sync']['overLimit'])
 
-        # An edit whose turn left no mark stops the run; the applied edit is still in the head.
+        # An edit whose turn left no mark stops the run: the edits after it have no arrival.
         run_label('AMK', [('indexed', 515), ('markless', 900), ('indexed', 530)])
         res_markless = judged('B3', 'AMK')
-        self.assertEqual(res_markless['status'], smoke.PASS, res_markless)
-        self.assertEqual(res_markless['editsAfter'], {'applied': 1, 'no_edit': 1, 'not_sent': 1})
+        self.assertEqual(res_markless['status'], smoke.BLOCKED, res_markless)
+        self.assertEqual(res_markless['editsAfter'], {'arrived': 1, 'no_edit': 1, 'not_reached': 1})
 
         run_label('BF', [('failed', 500), ('failed', 510), ('failed', 520)])
         res_bf = judged('BF', 'A3OK')
         self.assertEqual(res_bf['status'], smoke.PASS, res_bf)
         self.assertIn('before sync failed (1)', res_bf['note'])
+        self.assertIn('before edit not indexed (1)', res_bf['note'])
 
         run_label('AP', [('progress', 500), ('progress', 510), ('progress', 520)])
         res_ap = judged('B3', 'AP')
