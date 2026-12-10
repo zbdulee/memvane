@@ -12,11 +12,12 @@ call uses an empty fixture-local hooks directory and fixture-local config.
   python3 -B tests/support/release_qa_fixture.py stage   <fixture-dir> <action>
   python3 -B tests/support/release_qa_fixture.py cleanup <fixture-dir>
 
-Stage actions simulate user-side work only: upstream-change, pull,
-switch-feature, switch-main, worktree-add, dirty, deny-read, restore-read,
+Stage actions simulate user-side work only: seed-sync-cards, upstream-change,
+pull, switch-feature, switch-main, worktree-add, dirty, deny-read, restore-read,
 wiki-source-edit. Evidence must live outside the fixture; cleanup deletes the
 whole fixture directory after verifying its ownership marker.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -40,8 +41,8 @@ TOKEN_NAMES = ('ALPHA_MAIN', 'ALPHA_FEATURE', 'ALPHA_WORKTREE', 'BETA_V1', 'BETA
                'GAMMA_DELETE_ME', 'DELTA_ADDED', 'FEATURE_ONLY',
                'WORKTREE_ONLY', 'DIRTY_TRACKED', 'UNTRACKED_NEW',
                'WIKI_FACT_R1', 'WIKI_FACT_R2', 'AGENT_NOTE')
-ACTIONS = ('upstream-change', 'pull', 'switch-feature', 'switch-main',
-           'worktree-add', 'dirty', 'deny-read', 'restore-read',
+ACTIONS = ('seed-sync-cards', 'upstream-change', 'pull', 'switch-feature',
+           'switch-main', 'worktree-add', 'dirty', 'deny-read', 'restore-read',
            'wiki-source-edit')
 
 
@@ -218,6 +219,49 @@ def doc(title, sentence, token):
             % (title, sentence, token))
 
 
+def _yaml_quote(value):
+    escaped = str(value).replace('\\', '\\\\').replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _verified_card(title, source_rel, source_path, collection, body_line):
+    data = source_path.read_bytes()
+    stat_info = source_path.stat()
+    sha256 = hashlib.sha256(data).hexdigest()
+    size = len(data)
+    mtime_ns = stat_info.st_mtime_ns
+    lines = data.splitlines(keepends=True)
+    # doc() writes: line 1 title, line 2 blank, line 3 fact sentence.
+    span_line = lines[2]
+    span_sha = hashlib.sha256(span_line).hexdigest()
+    body = f'# {title}\n\n{body_line}\n'
+    body_hash = hashlib.sha256(body.encode('utf-8')).hexdigest()
+    revision = (
+        f'{{kind: "file", path: {_yaml_quote(source_rel)}, '
+        f'collection: {_yaml_quote(collection)}, '
+        f'sha256: {_yaml_quote(sha256)}, size: {size}, mtimeNs: {mtime_ns}}}'
+    )
+    span = (
+        f'{{path: {_yaml_quote(source_rel)}, sourceSha256: {_yaml_quote(sha256)}, '
+        f'startLine: 3, endLine: 3, spanSha256: {_yaml_quote(span_sha)}}}'
+    )
+    return (
+        '---\n'
+        f'title: {_yaml_quote(title)}\n'
+        'status: verified\n'
+        'createdBy: memvane\n'
+        f'verifiedBodyHash: {_yaml_quote(body_hash)}\n'
+        'sources:\n'
+        f'  - {{kind: "file", path: {_yaml_quote(source_rel)}, collection: {_yaml_quote(collection)}}}\n'
+        'sourceRevisions:\n'
+        f'  - {revision}\n'
+        'sourceSpans:\n'
+        f'  - {span}\n'
+        '---\n'
+        + body
+    )
+
+
 def commit_all(root, repo, message):
     git(root, repo, 'add', '-A')
     git(root, repo, 'commit', '-q', '-m', message)
@@ -264,14 +308,13 @@ def build(root):
         str(upstream))
     git(root, root, 'init', '-q', '--initial-branch=main', template, str(seed))
     pin_local_config(root, seed)
-    write(seed, 'README.md', '# Release QA fixture\n\nSynthetic, disposable.\n')
     write(seed, 'docs/qa/alpha.md', doc('Alpha', 'The alpha codename on main is',
                                          tokens['ALPHA_MAIN']))
     write(seed, 'docs/qa/beta.md', doc('Beta', 'The beta revision marker is',
                                         tokens['BETA_V1']))
     write(seed, 'docs/qa/gamma.md', doc('Gamma', 'The gamma marker to be deleted is',
                                          tokens['GAMMA_DELETE_ME']))
-    write(seed, 'docs/qa/wiki-source.md',
+    write(seed, 'docs/wiki/wiki-source.md',
           doc('Wiki source', 'The wiki source fact for revision one is',
               tokens['WIKI_FACT_R1']))
     commit_all(root, seed, 'qa: base')
@@ -294,7 +337,7 @@ def build(root):
     pin_local_config(root, project)
     git(root, project, 'branch', '-q', '--track', 'qa/feature', 'origin/qa/feature')
     git(root, project, 'branch', '-q', '--track', 'qa/worktree', 'origin/qa/worktree')
-    manifest = {'schema': SCHEMA, 'fixtureId': rid, 'root': str(root),
+    manifest = {'schema': SCHEMA, 'fixtureId': rid, 'slug': 'rqa-' + rid, 'root': str(root),
                 'createdAt': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
                 'paths': {'project': str(project),
                           'worktree': str(root / 'wt-worktree'),
@@ -313,12 +356,42 @@ def stage(raw, action):
     tokens = manifest['tokens']
     seed, project = root / 'seed', root / 'project'
     worktree = root / 'wt-worktree'
-    if action == 'upstream-change':
+    if action == 'seed-sync-cards':
+        if manifest.get('syncCards'):
+            fail('sync_cards_already_seeded')
+        if any(ev.get('action') == 'upstream-change' for ev in manifest.get('events', [])):
+            fail('sync_cards_must_precede_upstream_change')
+        collection = manifest.get('slug') or ('rqa-' + manifest['fixtureId'])
+        for name, title, sentence, token_key in (
+            ('alpha', 'Alpha', 'The alpha codename on main is', 'ALPHA_MAIN'),
+            ('beta', 'Beta', 'The beta revision marker is', 'BETA_V1'),
+            ('gamma', 'Gamma', 'The gamma marker to be deleted is', 'GAMMA_DELETE_ME'),
+        ):
+            rel = f'docs/qa/{name}.md'
+            write(seed, f'.memvane/wiki/concepts/{name}.md',
+                  _verified_card(title, rel, inside(seed, rel), collection,
+                                 f'Synthetic release QA document. {sentence} {tokens[token_key]}.'))
+        commit_all(root, seed, 'qa: seed sync wiki cards')
+        git(root, seed, 'push', '-q', 'origin', 'main')
+        git(root, project, 'pull', '-q', '--ff-only', 'origin', 'main')
+        manifest['syncCards'] = True
+    elif action == 'upstream-change':
         write(seed, 'docs/qa/delta.md', doc('Delta', 'The added delta marker is',
                                              tokens['DELTA_ADDED']))
         write(seed, 'docs/qa/beta.md', doc('Beta', 'The beta revision marker is',
                                             tokens['BETA_V2']))
         os.unlink(str(inside(seed, 'docs/qa/gamma.md')))
+        if manifest.get('syncCards'):
+            collection = manifest.get('slug') or ('rqa-' + manifest['fixtureId'])
+            write(seed, '.memvane/wiki/concepts/delta.md',
+                  _verified_card('Delta', 'docs/qa/delta.md', inside(seed, 'docs/qa/delta.md'),
+                                 collection,
+                                 f"Synthetic release QA document. The added delta marker is {tokens['DELTA_ADDED']}."))
+            write(seed, '.memvane/wiki/concepts/beta.md',
+                  _verified_card('Beta', 'docs/qa/beta.md', inside(seed, 'docs/qa/beta.md'),
+                                 collection,
+                                 f"Synthetic release QA document. The beta revision marker is {tokens['BETA_V2']}."))
+            os.unlink(str(inside(seed, '.memvane/wiki/concepts/gamma.md')))
         commit_all(root, seed, 'qa: upstream add/update/delete')
         git(root, seed, 'push', '-q', 'origin', 'main')
     elif action == 'pull':
@@ -343,7 +416,7 @@ def stage(raw, action):
         beta = inside(project, 'docs/qa/beta.md')
         beta.chmod(0 if action == 'deny-read' else 0o644)
     elif action == 'wiki-source-edit':
-        write(project, 'docs/qa/wiki-source.md',
+        write(project, 'docs/wiki/wiki-source.md',
               doc('Wiki source', 'The wiki source fact for revision two is',
                   tokens['WIKI_FACT_R2']))
     manifest['events'].append({'action': action, 'at': time.time(),

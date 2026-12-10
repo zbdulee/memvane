@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import copy
+import datetime
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -97,6 +99,152 @@ def stamp(index):
     return '2026-11-22T00:%02d:%02dZ' % divmod(index, 60)
 
 
+# A pin as ``fixture_view`` returns it: install selection, store, checkout root hash, branch, view.
+PIN = {'viewId': 'view-1', 'branchKey': 'refs/heads/main', 'rootSha': 'r' * 64,
+       'install': {'installId': 'i', 'scopeId': 's', 'storeIncarnation': 'n', 'storeIno': 7}}
+
+
+class AgedPhase:
+    """Rows of one Q1 phase as the product logs them, with the store state they leave.
+
+    Per edit: its prompt row, the attempt's new source bytes, its own
+    ``index`` hook row, then a worker pass that moves the selection to a new
+    generation holding the bytes the source has when the pass scans, and the
+    publish of that generation."""
+
+    def __init__(self, label='B'):
+        self.label, self.rows, self.edits, self.clock = label, [], [], 0.0
+        self.source, self.head, self.holds, self.order = 'base', 'g-old', {'g-old': 'base'}, ['g-old']
+
+    def add(self, event, *, after=1.0, **fields):
+        self.clock += after
+        at = datetime.datetime(2026, 11, 22, tzinfo=datetime.timezone.utc) + datetime.timedelta(seconds=self.clock)
+        row = {'event': event, 'ts': at.strftime('%Y-%m-%dT%H:%M:%S.') + '%03dZ' % (at.microsecond // 1000),
+               'seq': len(self.rows), **fields}
+        self.rows.append(row)
+        return row
+
+    def prompt(self, number, *, applied=True, sent_before=False, writes=None):
+        """Send edit ``number``; ``applied`` False leaves the bytes, None records no attempt.
+
+        ``writes`` names the bytes the attempt leaves (default: new bytes)."""
+        name = '%s-E%d' % (self.label, number)
+        sha = hashlib.sha256(name.encode()).hexdigest()
+        if not sent_before:
+            self.edits.append({'name': name, 'sha256': sha})
+        edit = next(edit for edit in self.edits if edit['name'] == name)
+        asked = self.add('recall', session='aged', prompt={'sha256': sha, 'chars': 9}, ms=20, outcome='served')
+        pre = self.source
+        if applied:
+            self.source = writes or 'rev-%s-%d' % (name, len(self.rows))
+        edit.update(applied=applied, pre=pre, revision=self.source if applied else None,
+                    pre_head=self.head, order_at=len(self.order), pre_at=asked['ts'])
+
+    def hook(self, *, after=1.0):
+        self.add('index', session='aged', outcome='ok', reason='sync_requested', ms=40, after=after)
+
+    def sync(self, ms, outcome='indexed', *, publish=True, log=True, generation=None, gap=1.0, holds=None):
+        """One pass; an ``indexed`` one publishes a generation holding ``holds`` (the source now).
+
+        ``log`` False publishes without a ``wake.sync`` row (a pass whose final result was deferred)."""
+        previous = self.head
+        if outcome == 'indexed':
+            generation = generation or 'g-%s-%d' % (self.label, len(self.order))
+            self.holds[generation], self.head = self.source if holds is None else holds, generation
+            self.order.append(generation)
+        else:
+            generation = self.head if outcome == 'unchanged' else None
+        if not log:
+            return
+        self.add('wake.sync', after=gap + ms / 1000, host='worker', session=None, outcome=outcome, ms=ms,
+                 generation=generation, previousGeneration=previous)
+        if outcome == 'indexed' and publish:
+            self.add('index.publish', after=0.01, host='worker', session=None, outcome='published',
+                     generation=generation)
+
+    def edit(self, sample):
+        outcome, ms = sample if isinstance(sample, tuple) else ('indexed', sample)
+        self.prompt(len(self.edits) + 1)
+        self.hook()
+        self.sync(ms, outcome)
+        self.clock += 60
+
+    def intervals(self, revision, *, retained=None):
+        """The store's source intervals of ``revision``: ``[first ordinal, opening generation]``."""
+        out = []
+        for ordinal, generation in enumerate(self.order):
+            previous = self.order[ordinal - 1] if ordinal else None
+            if self.holds[generation] == revision and (previous is None or self.holds[previous] != revision):
+                kept = retained is None or generation in retained
+                out.append([ordinal, generation if kept else None])
+        return out
+
+    def recorded_edits(self, *, retained=None):
+        """``edits`` as ``aged_collect`` stores them."""
+        produced = {edit.get('revision') for edit in self.edits if edit.get('revision')}
+        out = []
+        for edit in self.edits:
+            others = {other.get('revision') for other in self.edits if other is not edit and other.get('revision')}
+            bases = {other.get('pre') for other in self.edits if other.get('pre') not in produced}
+            revision = edit.get('revision')
+            out.append({'name': edit['name'], 'sha256': edit['sha256'], 'applied': edit.get('applied'),
+                        'reused': bool(revision) and revision in (others | bases),
+                        'intervals': self.intervals(revision, retained=retained) if revision else None})
+        return out
+
+    def edit_records(self, view='view-1', attempt='a1'):
+        """Per edit what ``aged-run`` records and ``aged-collect`` matches to the plan: the attempt id,
+        prompt SHA and mark it was made for, the observation before it and its arrival in the head."""
+        out = []
+        for edit in self.edits:
+            record = {'name': edit['name'], 'sha256': edit['sha256'], 'planAttempt': attempt}
+            if edit.get('applied') is None:
+                out.append(dict(record, state='not_reached'))
+                continue
+            record.update(attempt=attempt, promptSha256=edit['sha256'],
+                          mark='AGED%sE%sT%s' % (self.label, edit['name'].rsplit('E', 1)[1], attempt))
+            pre = {'sha': edit['pre'], 'at': edit['pre_at'], 'marked': False,
+                   'head': {'ordinal': edit['order_at'] - 1, 'generation': edit['pre_head'],
+                            'sha': self.holds[edit['pre_head']]}}
+            record.update(pre=pre, revision=edit['revision'])
+            reached = next((ordinal for ordinal in range(edit['order_at'], len(self.order))
+                            if self.holds[self.order[ordinal]] == edit['revision']), None)
+            if not edit['applied']:
+                record['state'] = 'no_edit'
+            elif reached is None:
+                record['state'] = 'timeout'
+            else:
+                record.update(state='arrived', arrival={'view': view, 'generation': self.order[reached],
+                                                        'ordinal': reached, 'at': self.rows[-1]['ts']})
+            out.append(record)
+        return out
+
+    def record(self):
+        return {'attempt': 'a1', 'view': 'view-1', 'viewError': None, 'unplanned': [], 'edits': self.edit_records(),
+                'rows': self.rows, 'log': {'complete': True, 'reason': None},
+                'reference': {'edits': self.recorded_edits(), 'error': None}}
+
+    def copied(self):
+        return [{key: value for key, value in row.items() if key != 'seq'} for row in self.rows
+                if row['event'] in ('wake.sync', 'index.publish')]
+
+
+def aged_record(before, after, *, stored=1, live=2, stage=None, extra_after=None):
+    """An aged.json as ``write_aged`` writes it, from per-edit samples (ms or (outcome, ms))."""
+    phases = []
+    for label, samples in (('B', before), ('A', after)):
+        phase = AgedPhase(label)
+        for sample in samples:
+            phase.edit(sample)
+        if label == 'A' and extra_after:
+            extra_after(phase)
+        phases.append(phase)
+    recall = {'event': 'recall', 'pinMs': 18, 'lexicalMs': 9, 'stillCurrentMs': 12, **(stage or {})}
+    return {'storedDev': stored, 'liveDev': live,
+            'before': phases[0].copied(), 'after': [recall] + phases[1].copied(),
+            'beforeSync': phases[0].record(), 'afterSync': phases[1].record()}
+
+
 class Rows:
     """Synthetic event rows of one passing run; tests remove or change rows."""
 
@@ -169,13 +317,13 @@ class Verdict(FixtureCase):
         statuses, result = self.status(
             after, model_url={'state': 'fetched', 'sha256': 'a' * 64, 'expected': 'a' * 64, 'size': 5},
             identity={'different': [], 'versions': ['1.1.0'], 'files': 3},
-            aged={'storedDev': 1, 'liveDev': 2,
-                  'before': [{'event': 'wake.sync', 'outcome': 'failed', 'ms': 35000}],
-                  'after': [{'event': 'recall', 'pinMs': 18, 'lexicalMs': 9, 'stillCurrentMs': 12},
-                            {'event': 'wake.sync', 'outcome': 'indexed', 'ms': 900}]})
+            aged=aged_record([35000, 35100, 34900], [900, 910, 890]))
         self.assertTrue(result['valid'])
         self.assertEqual(set(statuses.values()), {smoke.PASS}, statuses)
-        self.assertEqual(len(statuses), 11)
+        self.assertEqual(len(statuses), 10)
+        self.assertNotIn('Q1 RS-AGED', statuses)  # Q1 is informational, outside the judged items
+        self.assertEqual([(row['id'], row['status']) for row in result['informational']],
+                         [('Q1 RS-AGED', smoke.PASS)])
         self.assertIn('| RS-SYNC | PASS |', smoke.gate_table(result))
 
     def test_a_missing_recall_row_or_another_card_hash_fails_the_recall(self):
@@ -299,9 +447,8 @@ class Verdict(FixtureCase):
         self.assertNotIn(smoke.FAIL, statuses.values())
 
     def test_the_aged_install_leaves_the_device_item_unrun_when_devices_are_equal(self):
-        record = {'storedDev': 7, 'liveDev': 7, 'before': [{'event': 'wake.sync', 'ms': 30000}],
-                  'after': [{'event': 'recall', 'pinMs': 880, 'lexicalMs': 9, 'stillCurrentMs': 12},
-                            {'event': 'wake.sync', 'outcome': 'indexed', 'ms': 900}]}
+        record = aged_record([30000, 30100, 29900], [900, 910, 890], stored=7, live=7,
+                             stage={'pinMs': 880})
         row = smoke.judge_aged(record)
         self.assertEqual(row['status'], smoke.FAIL)
         self.assertIn('pinMs p50 880', row['note'])
@@ -309,6 +456,464 @@ class Verdict(FixtureCase):
         record['after'][0]['pinMs'] = 18
         self.assertEqual(smoke.judge_aged(record)['status'], smoke.PASS)
         self.assertEqual(smoke.judge_aged(None)['status'], smoke.NOT_RUN)
+
+    def _aged_record(self, before_ms, after_ms, *, before_outcome='indexed', after_outcome='indexed',
+                     extra_after=None):
+        return aged_record([(before_outcome, ms) for ms in before_ms],
+                           [(after_outcome, ms) for ms in after_ms], extra_after=extra_after)
+
+    def test_sync_time_is_recorded_but_never_decides_q1(self):
+        jitter = smoke.judge_aged(self._aged_record([2040, 2057, 2080], [2050, 2066, 2095]))
+        self.assertEqual(jitter['status'], smoke.PASS, jitter)
+        sync = jitter['sync']
+        self.assertTrue(sync['informational'])
+        self.assertEqual((sync['beforeMs'], sync['afterMs'], sync['limitMs'], sync['overLimit']),
+                         (2057, 2066, 2262.7, False))
+        self.assertEqual((sync['beforeSamples'], sync['afterSamples']), (3, 3))
+        # An artificially slowed sync is reported, not judged.
+        slow = smoke.judge_aged(self._aged_record([2040, 2057, 2080], [2340, 2350, 2360]))
+        self.assertEqual(slow['status'], smoke.PASS, slow)
+        self.assertTrue(slow['sync']['overLimit'])
+        self.assertIn('limit 2262.7 ms, over (informational)', slow['note'])
+        # Fewer than three samples a side leave the comparison out and the verdict alone.
+        short = smoke.judge_aged(self._aged_record([2057], [3500]))
+        self.assertEqual(short['status'], smoke.PASS, short)
+        self.assertIsNone(short['sync']['limitMs'])
+        self.assertIn('sync samples 1 before, 1 after (informational', short['note'])
+
+    def test_after_edits_fail_on_a_failed_pass_or_an_edit_that_never_reached_the_head(self):
+        failed_after = smoke.judge_aged(self._aged_record(
+            [2040, 2057, 2080], [2050, 2066, 2095], extra_after=lambda phase: phase.edit(('failed', 100))))
+        self.assertEqual(failed_after['status'], smoke.FAIL, failed_after)
+        self.assertIn('after sync failed (1)', failed_after['note'])
+        self.assertIn('the edit was not indexed (1)', failed_after['note'])
+        progress_only = smoke.judge_aged(self._aged_record([2040], [2050, 2066], after_outcome='progress'))
+        self.assertEqual(progress_only['status'], smoke.FAIL, progress_only)
+        self.assertIn('the edit was not indexed (2)', progress_only['note'])
+        # A failed pass of another wake fails the phase even when every edit reached the head.
+        def unrelated(phase):
+            phase.sync(30, 'failed')
+        other_failed = smoke.judge_aged(self._aged_record([2040], [2050], extra_after=unrelated))
+        self.assertEqual(other_failed['status'], smoke.FAIL, other_failed)
+        self.assertNotIn('not indexed', other_failed['note'])
+        # Failures before the update are noted only.
+        failed_before = smoke.judge_aged(self._aged_record([2040, 2057], [2050, 2066], before_outcome='failed'))
+        self.assertEqual(failed_before['status'], smoke.PASS, failed_before)
+        self.assertIn('before sync failed (2)', failed_before['note'])
+        self.assertIn('before edit not indexed (2)', failed_before['note'])
+
+    def test_each_edit_needs_its_own_arrival_not_the_last_head(self):
+        # Review r5 input 3: E2 rewrites the file without E1's paragraph and the head holds
+        # the final bytes. E1 is judged by its own record, never by the final head.
+        def phase_with(first):
+            phase = AgedPhase('A')
+            phase.prompt(1, applied=first)
+            if first:
+                phase.sync(500, 'progress')  # E1's bytes never reach a generation
+            phase.prompt(2)
+            phase.sync(500)
+            return phase
+        check = smoke.aged_edit_check(phase_with(True).record())
+        self.assertEqual((check['states'], check['timeouts']), ({'timeout': 1, 'arrived': 1}, 1))
+        record = aged_record([500], [500])
+        record['afterSync'] = phase_with(True).record()
+        self.assertEqual(smoke.judge_aged(record)['status'], smoke.FAIL)
+        # The same with E1's attempt record lost: no evidence, never PASS.
+        lost = phase_with(None).record()
+        self.assertEqual(smoke.aged_edit_check(lost)['states'], {'not_reached': 1, 'arrived': 1})
+        record['afterSync'] = lost
+        self.assertEqual(smoke.judge_aged(record)['status'], smoke.BLOCKED)
+        # E1 that reached the head before E2 removed its paragraph counts by its own arrival.
+        phase = AgedPhase('A')
+        phase.prompt(1)
+        phase.sync(500)
+        phase.prompt(2, writes='only-E2')
+        phase.sync(510)
+        self.assertEqual(smoke.aged_edit_check(phase.record())['states'], {'arrived': 2})
+
+    def test_an_arrival_must_be_new_bytes_in_the_pinned_view(self):
+        def judged(change):
+            record = aged_record([500], [500, 510])
+            change(record['afterSync'])
+            return smoke.judge_aged(record)
+        last = lambda sync: sync['edits'][-1]  # noqa: E731
+        cases = (
+            (lambda sync: last(sync)['arrival'].update(view='view-2'), 'unproven 1'),
+            (lambda sync: last(sync).update(revision=last(sync)['pre']['head']['sha']), 'unproven 1'),
+            (lambda sync: last(sync).update(revision=last(sync)['pre']['sha']), 'unproven 1'),
+            (lambda sync: last(sync).pop('arrival'), 'unproven 1'),
+            (lambda sync: last(sync).update(state='already_in_store'), 'already_in_store 1'),
+            (lambda sync: last(sync).update(state='mark_present'), 'mark_present 1'),
+            (lambda sync: last(sync).update(state='unobservable'), 'unobservable 1'),
+            (lambda sync: last(sync).update(state='no_edit'), 'no_edit 1'),
+            (lambda sync: sync.update(view=None, viewError='views_for_the_checkout_2'), 'views_for_the_checkout_2'),
+            (lambda sync: sync.update(edits=[]), 'no edit was recorded'),
+            (lambda sync: sync.pop('log'), 'not recorded'),
+            # Review r6: an arrival at an earlier head or time than the edit's starting point,
+            # the starting head's own generation, or a start before the previous edit's arrival.
+            (lambda sync: (last(sync)['pre']['head'].update(ordinal=10),
+                           last(sync)['arrival'].update(ordinal=9, at='2026-11-21T00:00:00.000Z')), 'unproven 1'),
+            (lambda sync: last(sync)['arrival'].update(at='2026-11-21T00:00:00.000Z'), 'unproven 1'),
+            (lambda sync: last(sync)['arrival'].update(at='t'), 'unproven 1'),
+            (lambda sync: last(sync)['arrival'].update(generation=last(sync)['pre']['head']['generation']),
+             'unproven 1'),
+            (lambda sync: last(sync)['pre']['head'].update(ordinal=sync['edits'][0]['arrival']['ordinal'] - 1),
+             'unproven 1'),
+            # Review r6 P1: a record of another attempt, prompt or mark never stands for this plan's edit.
+            (lambda sync: last(sync).update(attempt='a2'), 'attempt_mismatch 1'),
+            (lambda sync: last(sync).update(planAttempt='a2'), 'attempt_mismatch 1'),
+            (lambda sync: last(sync).update(promptSha256='0' * 64), 'attempt_mismatch 1'),
+            (lambda sync: last(sync).update(mark='AGEDAE2Ta2'), 'attempt_mismatch 1'),
+            (lambda sync: sync.update(attempt='a2'), 'attempt_mismatch 2'),
+            (lambda sync: sync.update(attempt=None), 'attempt_mismatch 2'),
+            (lambda sync: sync.update(unplanned=['A-E9']), 'not plan edits: A-E9'),
+        )
+        for change, reason in cases:
+            row = judged(change)
+            self.assertEqual(row['status'], smoke.BLOCKED, (reason, row))
+            self.assertIn(reason, row['note'])
+        # A timed-out edit fails even next to missing evidence.
+        record = aged_record([500], [500, 510])
+        record['afterSync']['edits'][0].update(state='timeout')
+        record['afterSync']['edits'][1].update(state='unobservable')
+        self.assertEqual(smoke.judge_aged(record)['status'], smoke.FAIL)
+        # A timeout recorded by another attempt is not this plan's edit: blocked, not failed.
+        record['afterSync']['edits'][0].update(attempt='a0')
+        self.assertEqual(smoke.judge_aged(record)['status'], smoke.BLOCKED)
+
+    def test_an_incomplete_after_log_span_is_blocked_not_zero_failures(self):
+        # Review r5 P2: a rotated or partial log cannot show that no pass failed.
+        record = aged_record([500], [500])
+        record['afterSync']['log'] = {'complete': False, 'reason': 'a log generation after the span start is missing'}
+        row = smoke.judge_aged(record)
+        self.assertEqual(row['status'], smoke.BLOCKED, row)
+        self.assertIn('the log span is incomplete: a log generation', row['note'])
+        # A failed row that was read still fails.
+        record = aged_record([500], [500], extra_after=lambda phase: phase.sync(30, 'failed'))
+        record['afterSync']['log'] = {'complete': False, 'reason': 'unparsable log lines in the span'}
+        self.assertEqual(smoke.judge_aged(record)['status'], smoke.FAIL)
+        # aged.json without rows after the update is not a run that never happened.
+        record = aged_record([500], [500])
+        record['after'] = []
+        self.assertEqual(smoke.judge_aged(record)['status'], smoke.BLOCKED)
+        self.assertEqual(smoke.judge_aged(None)['status'], smoke.NOT_RUN)
+
+    def test_a_broken_sync_reference_never_stops_the_verdict(self):
+        # Review r5 P2: a reference interval of the wrong shape once raised IndexError.
+        record = aged_record([500, 510, 520], [500, 510, 520])
+        for edit in record['afterSync']['reference']['edits']:
+            edit['intervals'] = [[]]
+        row = smoke.judge_aged(record)
+        self.assertEqual(row['status'], smoke.PASS, row)
+        self.assertEqual(row['sync']['afterSamples'], 0)
+        record['afterSync']['reference'] = {'edits': 'damaged', 'error': None}
+        row = smoke.judge_aged(record)
+        self.assertEqual(row['status'], smoke.PASS, row)
+        self.assertTrue(row['sync']['informational'])
+        self.assertIn('unavailable', row['sync'])
+        self.assertIn('sync reference unavailable (informational)', row['note'])
+
+    def test_a_damaged_earlier_attempts_file_leaves_the_reference_unknown(self):
+        from scripts import release_smoke_aged as aged_mod
+        record_dir = self.home / 'damaged'
+        record_dir.mkdir()
+        (record_dir / 'aged-OLD1-attempts.json').write_text('{"edits": {"OLD1-E1": {"revis', encoding='utf-8')
+        edits = {'NEW1-E1': {'state': 'arrived', 'revision': 'r1', 'intervals': [[3, 'g3']]}}
+        reference, error = aged_mod._reference_edits(record_dir, 'NEW1', [('NEW1-E1', {'sha256': 's'})],
+                                                     edits, [[[3, 'g3']]])
+        self.assertIn('JSONDecodeError', error)
+        self.assertEqual((reference[0]['reused'], reference[0]['applied'], reference[0]['intervals']),
+                         (None, True, [[3, 'g3']]))
+        self.assertEqual(smoke.bind_edit_samples([], reference)[0]['status'], 'not_sent')
+
+    def test_a_damaged_current_interval_never_stops_the_collection(self):
+        # Review r6 P2: the current label's reference interval ``[[]]`` once stopped aged_collect.
+        from scripts import release_smoke_aged as aged_mod
+        record_dir = self.home / 'damaged-now'
+        record_dir.mkdir()
+        edits = {'NEW1-E1': {'state': 'arrived', 'revision': 'r1', 'intervals': [[]]},
+                 'NEW1-E2': {'state': 'arrived', 'revision': 'r2', 'intervals': [[4, 'g4']]}}
+        reference, error = aged_mod._reference_edits(
+            record_dir, 'NEW1', [('NEW1-E1', {'sha256': 's1'}), ('NEW1-E2', {'sha256': 's2'})], edits,
+            [[[3, 'g3']], [[4, 'g4']]])
+        self.assertIn('NEW1-E1 intervals', error)
+        self.assertEqual([edit['intervals'] for edit in reference], ['invalid', [[4, 'g4']]])
+        rows = [{'event': 'recall', 'prompt': {'sha256': 's1'}, 'seq': 1}]
+        self.assertEqual(smoke.bind_edit_samples(rows, reference)[0]['status'], 'ambiguous')
+
+    def statuses(self, phase, **kwargs):
+        return [result['status'] for result in
+                smoke.bind_edit_samples(phase.rows, phase.recorded_edits(**kwargs))]
+
+    def test_a_reference_sample_is_the_pass_that_opened_the_edit_bytes(self):
+        phase = AgedPhase()
+        phase.prompt(1)
+        phase.hook()
+        phase.sync(800, holds='base')  # another wake that scanned before the write: other bytes
+        phase.sync(900)                # the pass that opened the edit's bytes
+        phase.sync(50, 'unchanged')
+        phase.sync(60, holds=phase.source)  # another file's change keeps the bytes
+        results = smoke.bind_edit_samples(phase.rows, phase.recorded_edits())
+        self.assertEqual((results[0]['status'], results[0]['sync']['ms']), ('bound', 900))
+        # A mark-less next edit's pass is never the previous edit's sample.
+        phase = AgedPhase()
+        phase.prompt(1)
+        phase.hook()
+        phase.prompt(2, applied=False)
+        phase.hook()
+        phase.sync(530, holds='other')
+        self.assertEqual(self.statuses(phase), ['unlogged', 'no_edit'])
+
+    def test_reverted_bytes_and_a_pass_retention_removed_are_never_samples(self):
+        # Review r4 input 1: an attempt writes bytes the run already published.
+        phase = AgedPhase()
+        phase.prompt(1, writes='X')
+        phase.sync(500)
+        phase.prompt(2, writes='Y')
+        phase.sync(510)
+        phase.prompt(3, writes='X')  # back to E1's bytes
+        phase.sync(520)
+        self.assertEqual(self.statuses(phase), ['ambiguous', 'bound', 'ambiguous'])
+        # Review r4 input 2: the pass that opened the bytes ended deferred and logged no indexed
+        # row; a later pass of another change keeps them.
+        phase = AgedPhase()
+        phase.prompt(1)
+        phase.sync(500, log=False)
+        phase.sync(600, holds=phase.source)
+        self.assertEqual(self.statuses(phase), ['unlogged'])
+        # The opening generation was removed by store retention.
+        phase = AgedPhase()
+        phase.prompt(1)
+        phase.sync(500)
+        self.assertEqual(self.statuses(phase, retained=set()), ['unlogged'])
+        # A pass logged before the edit's last prompt is not its sample.
+        phase = AgedPhase()
+        phase.prompt(1)
+        phase.sync(500)
+        phase.prompt(1, sent_before=True, applied=False)
+        phase.edits[0].update(applied=True, revision=phase.source)
+        self.assertEqual(self.statuses(phase), ['unlogged'])
+
+    def test_the_waiter_settles_only_when_the_pinned_head_gets_new_bytes(self):
+        # Review r4: a failed pass of another wake once settled the edit early; the waiter
+        # reads no log rows. Review r5 input 1: a head already holding the bytes settled it.
+        from scripts import release_smoke_aged as aged_mod
+        pre = {'sha': 'a', 'head': {'ordinal': 4, 'generation': 'g4', 'sha': 'a'}, 'at': 't0', 'marked': False}
+
+        def wait(*replies, timeout_s=50, pre=pre):
+            replies = list(replies)
+
+            class Fake:
+                def run(self, command, *, stdin=None, timeout=60):
+                    return 0, json.dumps(replies.pop(0)) + '\n', ''
+            ticks = iter(range(100))
+            return aged_mod._wait_remote_edit_sync(
+                Fake(), 'i', {'name': 'A-E1', 'mark': 'm'}, view='view-1', pin=PIN, fixture='f', source='n.md',
+                pre=pre, timeout_s=timeout_s, poll_interval_s=0, pause=lambda _s: None,
+                clock=lambda: next(ticks))
+
+        def reply(head_sha, *, sha='b', marked=True, ordinal=4, intervals=(), store=True, pin=PIN):
+            head = {'ordinal': ordinal, 'generation': 'g%d' % ordinal, 'sha': head_sha} if store else None
+            return {'file': {'sha': sha, 'marked': marked}, 'head': head, 'intervals': list(intervals),
+                    'at': 't%d' % ordinal, 'pin': pin}
+        settled = wait(reply('a'), reply('a'), reply('b', ordinal=5, intervals=[[5, 'g5']]))
+        self.assertEqual((settled['settled'], settled['state']), (True, 'arrived'))
+        self.assertEqual(settled['attempt']['arrival'], {'view': 'view-1', 'generation': 'g5', 'ordinal': 5, 'at': 't5'})
+        self.assertEqual((settled['attempt']['revision'], settled['attempt']['intervals']), ('b', [[5, 'g5']]))
+        for last, state in ((reply('a'), 'timeout'), (reply('a', store=False), 'unobservable'),
+                            (reply('b', ordinal=5, pin={'error': 'store_unreadable: busy'}), 'unobservable'),
+                            (reply('a', sha=None, marked=False), 'unobservable'),
+                            (reply('a', sha='a', marked=True), 'no_edit'), (reply('a', marked=False), 'no_edit')):
+            late = wait(reply('a'), last, timeout_s=2)
+            self.assertEqual((late['settled'], late['outcome'], late['state']), (False, 'timeout', state), last)
+        # The head already held the new bytes before the edit, or the view had them earlier.
+        already = dict(pre, head={'ordinal': 4, 'generation': 'g4', 'sha': 'b'})
+        for res in (wait(reply('b'), pre=already), wait(reply('b', ordinal=6, intervals=[[2, 'g2']]))):
+            self.assertEqual((res['settled'], res['state']), (False, 'already_in_store'))
+        # Review r6: a replaced store or another selection, checkout or branch is never the edit's
+        # evidence, nor is a head that went back before the edit's starting point.
+        for changed in (dict(PIN, viewId='view-2'), dict(PIN, branchKey='refs/heads/other'),
+                        dict(PIN, rootSha='o' * 64), dict(PIN, install=dict(PIN['install'], storeIno=8)),
+                        dict(PIN, install=dict(PIN['install'], storeIncarnation='m'))):
+            res = wait(reply('a'), reply('b', ordinal=5, pin=changed))
+            self.assertEqual((res['settled'], res['state'], res['attempt']['pinSeen']), (False, 'pin_changed', changed))
+        for back in (reply('a', ordinal=3), reply('b', ordinal=3)):
+            res = wait(reply('a'), back)
+            self.assertEqual((res['settled'], res['state']), (False, 'out_of_order'))
+
+    def test_an_edit_is_not_sent_when_the_state_before_it_cannot_be_read(self):
+        from scripts import release_smoke_aged as aged_mod
+        sent = []
+
+        def run(reply):
+            class Fake:
+                def run(self, command, *, stdin=None, timeout=60):
+                    return (1, '', 'boom') if reply is None else (0, json.dumps(reply) + '\n', '')
+            return aged_mod._run_edit(Fake(), self.home, {'installId': 'i', 'fixture': 'f'}, 'n.md', PIN, 'a1',
+                                      'A-E1', {'mark': 'm', 'sha256': 's'}, send=lambda *a, **k: sent.append(1),
+                                      screen='s', pause=None, sync_timeout_s=1, poll_interval_s=0, clock=None,
+                                      send_kwargs={})
+        head = {'ordinal': 1, 'generation': 'g1', 'sha': 'a'}
+        for reply, state in ((None, 'unobservable'),
+                             ({'file': {'sha': None, 'marked': False}, 'head': head, 'at': 't', 'pin': PIN},
+                              'unobservable'),
+                             ({'file': {'sha': 'a', 'marked': False}, 'head': None, 'at': 't', 'pin': PIN},
+                              'unobservable'),
+                             ({'file': {'sha': 'a', 'marked': False}, 'head': head, 'at': 't',
+                               'pin': {'error': 'views_for_the_checkout_0'}}, 'unobservable'),
+                             ({'file': {'sha': 'a', 'marked': False}, 'head': head, 'at': 't',
+                               'pin': dict(PIN, branchKey='refs/heads/other')}, 'pin_changed'),
+                             ({'file': {'sha': 'a', 'marked': True}, 'head': head, 'at': 't', 'pin': PIN},
+                              'mark_present')):
+            row, attempt = run(reply)
+            # Every record names the attempt, prompt and mark it was made for.
+            self.assertEqual((attempt['attempt'], attempt['promptSha256'], attempt['mark']), ('a1', 's', 'm'))
+            self.assertEqual((row['sent'], attempt['state']), (False, state))
+        self.assertEqual(sent, [])
+
+    def _remote_helpers(self, install):
+        from scripts import release_smoke_aged as aged_mod
+        helpers = {}
+        exec(compile(aged_mod._READ_REMOTE, 'read-remote', 'exec'), helpers)
+        helpers['install_dir'] = lambda _install_id: str(install)
+        return helpers
+
+    def test_another_view_head_is_never_the_fixture_view_evidence(self):
+        # Review r5 input 2: the selected view lacks the path; another view of the store has X.
+        import sqlite3
+        install = self.home / 'two-views'
+        install.mkdir()
+        db = sqlite3.connect(str(install / 'store.sqlite'))
+        db.executescript('''
+            CREATE TABLE worktrees(worktree_id TEXT, canonical_root TEXT);
+            CREATE TABLE views(view_id TEXT, worktree_id TEXT, branch_key TEXT);
+            CREATE TABLE s_generations(gen_id TEXT, view_id TEXT, ordinal INTEGER);
+            CREATE TABLE s_heads(view_id TEXT, ordinal INTEGER);
+            CREATE TABLE s_source_content(content_id INTEGER, source_sha TEXT);
+            CREATE TABLE s_source_observations(observation_id INTEGER, content_id INTEGER);
+            CREATE TABLE s_sources(view_id TEXT, path TEXT, gen_from INTEGER, gen_to INTEGER, observation_id INTEGER);
+            INSERT INTO worktrees VALUES ('w1', '/fixture'), ('w2', '/other');
+            INSERT INTO views VALUES ('va', 'w1', 'refs/heads/main'), ('vb', 'w2', 'refs/heads/main');
+            INSERT INTO s_generations VALUES ('ga1', 'va', 1), ('gb1', 'vb', 1);
+            INSERT INTO s_heads VALUES ('va', 1), ('vb', 1);
+            INSERT INTO s_source_content VALUES (1, 'X');
+            INSERT INTO s_source_observations VALUES (1, 1);
+            INSERT INTO s_sources VALUES ('vb', 'notes/aged.md', 1, NULL, 1);
+        ''')
+        db.commit()
+        db.close()
+        helpers = self._remote_helpers(install)
+        self.assertEqual(helpers['view_head']('i', 'va', 'notes/aged.md'), {'ordinal': 1, 'generation': 'ga1', 'sha': None})
+        self.assertEqual(helpers['view_head']('i', 'vb', 'notes/aged.md')['sha'], 'X')
+        self.assertEqual(helpers['intervals_of']('i', 'va', 'notes/aged.md', 'X'), [])
+        self.assertEqual(helpers['intervals_of']('i', 'vb', 'notes/aged.md', 'X'), [[1, 'gb1']])
+        # The waiter on the fixture view never settles on the other view's X.
+        from scripts import release_smoke_aged as aged_mod
+        state = helpers['edit_state']
+
+        class Remote:
+            def run(self, command, *, stdin=None, timeout=60):
+                return 0, json.dumps(dict(state('i', 'va', str(fixture), 'notes/aged.md', 'm'),
+                                          file={'sha': 'X', 'marked': True}, pin=PIN)) + '\n', ''
+        fixture = self.home / 'two-views-fixture'
+        ticks = iter(range(10))
+        res = aged_mod._wait_remote_edit_sync(
+            Remote(), 'i', {'name': 'A-E1', 'mark': 'm'}, view='va', pin=PIN, fixture=str(fixture),
+            source='notes/aged.md',
+            pre={'sha': 'base', 'head': {'ordinal': 1, 'generation': 'ga1', 'sha': None}},
+            timeout_s=2, poll_interval_s=0, pause=lambda _s: None, clock=lambda: next(ticks))
+        self.assertEqual((res['settled'], res['state']), (False, 'timeout'))
+
+    def test_the_log_span_reads_rotated_files_and_names_what_it_cannot_show(self):
+        # Review r5 input 4: E1's failed pass rotated into events.jsonl.1 and E2's prompt is live.
+        install = self.home / 'rotated'
+        install.mkdir()
+        helpers = self._remote_helpers(install)
+
+        def line(event, second, **fields):
+            return json.dumps({'event': event, 'ts': '2026-11-22T00:00:%02d.000Z' % second, **fields}) + '\n'
+        e1 = line('recall', 1, prompt={'sha256': 'e1'})
+        failed = line('wake.sync', 2, outcome='failed', ms=5)
+        e2 = line('recall', 3, prompt={'sha256': 'e2'})
+        indexed = line('wake.sync', 4, outcome='indexed', ms=6, generation='g')
+
+        ended = helpers['parse_ts']('2026-11-22T00:00:03.000Z') + 300
+
+        def span(files, *, now=ended, refused_at_pin=0, refused=None):
+            for name in ('events.jsonl.2', 'events.jsonl.1', 'events.jsonl', 'events.refused.json'):
+                (install / name).unlink(missing_ok=True)
+                if name in files:
+                    (install / name).write_text(files[name], encoding='utf-8')
+            if refused is not None:
+                (install / 'events.refused.json').write_text(json.dumps({'refused': refused}), encoding='utf-8')
+            every, log = helpers['read_rows']('i', None, ['event', 'ts', 'prompt', 'outcome', 'ms', 'dropped'])
+            return helpers['log_span'](every, log, ['e1', 'e2'], [True, True], {'wake.sync'},
+                                       ['event', 'outcome', 'ms'], 300, now, refused_at_pin)[:2]
+        rows, gap = span({'events.jsonl.1': e1 + failed, 'events.jsonl': e2 + indexed})
+        self.assertIsNone(gap)
+        self.assertEqual([row['outcome'] for row in rows], ['failed', 'indexed'])
+        # .1 rotated out to .2 and the newer .1 is gone: the span cannot be shown whole.
+        _, gap = span({'events.jsonl.2': e1 + failed, 'events.jsonl': e2 + indexed})
+        self.assertEqual(gap, 'a log generation after the span start is missing')
+        _, gap = span({'events.jsonl': e2 + indexed})
+        self.assertEqual(gap, 'a sent edit has no prompt row in the log')
+        bad = 'unparsable or unfinished log lines after the span start'
+        _, gap = span({'events.jsonl': e1 + '{"event": "wake.sy\n' + e2 + indexed})
+        self.assertEqual(gap, bad)
+        # Review r6: a short write at the end of the log, after the last row of the span.
+        _, gap = span({'events.jsonl': e1 + e2 + indexed + '{"event": "wake.sync", "outcome": "fai'})
+        self.assertEqual(gap, bad)
+        _, gap = span({'events.jsonl': e1 + e2 + indexed + line('wake.sync', 9, outcome='failed').rstrip('\n')})
+        self.assertEqual(gap, bad)
+        # A write the product refused leaves no row: its counter moved after the pin.
+        _, gap = span({'events.jsonl': e1 + e2 + indexed}, refused=3, refused_at_pin=2)
+        self.assertEqual(gap, 'the product refused log writes after the pin (2 -> 3)')
+        _, gap = span({'events.jsonl': e1 + e2 + indexed}, refused_at_pin=None)
+        self.assertEqual(gap, 'the product log refusal count is unknown')
+        # The observation window of the last edit prompt has not ended when the log is read.
+        _, gap = span({'events.jsonl': e1 + e2 + indexed}, now=ended - 1)
+        self.assertEqual(gap, 'the observation window has not ended')
+        if os.getuid() != 0:
+            (install / 'events.jsonl.1').write_text(e1, encoding='utf-8')
+            (install / 'events.jsonl.1').chmod(0)
+            try:
+                every, log = helpers['read_rows']('i', None, ['event', 'ts', 'prompt'])
+                _, gap, _ = helpers['log_span'](every, log, ['e1'], [True], {'wake.sync'}, ['event'], 300, ended, 0)
+            finally:
+                (install / 'events.jsonl.1').chmod(0o600)
+            self.assertEqual(gap, 'a log file could not be read')
+        _, gap = span({'events.jsonl': e1 + e2 + line('wake.sync', 4, outcome='indexed', dropped=2)})
+        self.assertEqual(gap, 'the product dropped log lines in the span')
+        _, gap = span({})
+        self.assertEqual(gap, 'a sent edit has no prompt row in the log')
+
+    def test_one_pass_is_never_two_edits_sample(self):
+        phase = AgedPhase()
+        phase.prompt(1)
+        phase.prompt(2)
+        phase.sync(500)
+        edits = phase.recorded_edits()
+        self.assertEqual([r['status'] for r in smoke.bind_edit_samples(phase.rows, edits)], ['unlogged', 'bound'])
+        edits[0]['intervals'] = edits[1]['intervals']
+        self.assertEqual([r['status'] for r in smoke.bind_edit_samples(phase.rows, edits)],
+                         ['ambiguous', 'ambiguous'])
+
+    def test_the_release_doc_q1_commands_run_with_their_labels(self):
+        import re
+        from scripts import release_smoke_aged as aged_mod
+        text = (ROOT / 'docs' / 'release.md').read_text(encoding='utf-8')
+        section = text.split('### Q1 RS-AGED', 1)[1].split('\n### ', 1)[0]
+        labels = re.findall(r'--label ([^`\s]+)', section)
+        judge = re.search(r'aged-judge --out AGED --before (\S+) --after (\S+) --aged-out', section)
+        self.assertTrue(labels and judge, section)
+        self.assertEqual(set(labels), {judge.group(1), judge.group(2)})
+        self.assertNotEqual(judge.group(1), judge.group(2))
+        record = self.home / 'doc-labels'
+        record.mkdir()
+        cards = smoke_fixture.build(self.home / 'doc-cards', cards=15, run_id='doc01')['cards']
+        (record / 'plan.json').write_text(json.dumps({'cards': cards, 'prompts': {}}), encoding='utf-8')
+        for label in sorted(set(labels)):
+            self.assertEqual(len(aged_mod.aged_prompts(record, label)), 8)
 
     def test_the_model_address_fails_on_another_hash_or_404_and_blocks_without_network(self):
         expected = {'expected': 'a' * 64}
@@ -325,7 +930,49 @@ class Verdict(FixtureCase):
         statuses, result = self.status(dict(self.plan, forbiddenEnv=['QMD_SANDBOX']))
         self.assertFalse(result['valid'])
         self.assertEqual(set(statuses.values()), {smoke.NOT_RUN})
+        self.assertNotIn('Q1 RS-AGED', statuses)
+        self.assertEqual(result['informational'][0]['status'], smoke.NOT_RUN)
         self.assertIn('무효', smoke.gate_table(result))
+
+    def test_the_q1_value_never_changes_the_gate_or_the_verdict_exit_code(self):
+        # Q1 is judged by the operator from the evidence; the automatic value is informational.
+        remote, account = Local(self.home / 'q1-account', {}), self.home / 'q1-account'
+        account.mkdir()
+        record = self.home / 'q1-record'
+        smoke.prepare(remote, record, 'c' * 40, target=str(account / 'smoke' / 'fixture'),
+                      build=lambda out, learning: smoke_fixture.build(out, cards=6, run_id='feed11'))
+        records = {smoke.PASS: aged_record([35000, 35100, 34900], [900, 910, 890]),
+                   smoke.FAIL: aged_record([35000], [900], stage={'pinMs': 999}),
+                   smoke.BLOCKED: dict(aged_record([35000], [900]), after=[])}
+        # A damaged reference file (a cut write, a null row after the update) records the reference as unavailable.
+        damaged = {'partial': json.dumps(records[smoke.PASS])[:40],
+                   'null-after-row': json.dumps(dict(records[smoke.PASS], after=[None]))}
+        texts = dict({status: json.dumps(aged) for status, aged in records.items()}, **damaged)
+        gates, codes, tables = {}, {}, {}
+        for status, text in texts.items():
+            if status not in damaged:
+                self.assertEqual(smoke.judge_aged(records[status])['status'], status)
+            for name in ('gate.json', 'gate-after-release.md'):
+                (record / name).unlink(missing_ok=True)  # each run writes its own gate files
+            (record / 'aged.json').write_text(text, encoding='utf-8')
+            with mock.patch.object(smoke, 'Remote', lambda _address: remote), \
+                    mock.patch('sys.stdout', new_callable=io.StringIO):
+                codes[status] = smoke.main(['verdict', '--remote', 'smoke@host', '--out', str(record),
+                                            '--session', 'claude=%s' % SESSIONS['claude'],
+                                            '--session', 'codex=%s' % SESSIONS['codex']])
+            gates[status] = json.loads((record / 'gate.json').read_text(encoding='utf-8'))
+            tables[status] = (record / 'gate-after-release.md').read_text(encoding='utf-8')
+            reference = gates[status]['informational']
+            self.assertEqual([(row['id'], row['status'], row['informational']) for row in reference],
+                             [('Q1 RS-AGED', smoke.BLOCKED if status in damaged else status, True)])
+            self.assertEqual('unavailable' in reference[0], status in damaged, reference)
+            self.assertNotIn('Q1 RS-AGED', tables[status].split('참고값', 1)[0])
+        self.assertEqual(set(codes.values()), {0})
+        judged = {status: {key: gate[key] for key in gate if key != 'informational'} for status, gate in gates.items()}
+        for status in judged:
+            self.assertEqual(judged[status], judged[smoke.PASS], status)
+        self.assertNotIn('Q1 RS-AGED', [row['id'] for row in judged[smoke.PASS]['items']])
+        self.assertEqual(len({table.split('참고값', 1)[0] for table in tables.values()}), 1)
 
     def test_time_comes_from_the_rows(self):
         self.assertEqual(smoke.seconds_between({'ts': '2026-11-22T00:00:00Z'},
@@ -435,8 +1082,9 @@ class RoundTrip(FixtureCase):
         for name in ('RS-ONBOARD', 'RS-RECALL-claude', 'RS-RECALL-codex', 'RS-DEDUP', 'RS-EDIT-claude',
                      'RS-EDIT-codex', 'RS-SYNC', 'RS-HOSTENV'):
             self.assertEqual(statuses[name], smoke.PASS, (name, gate['items']))
-        self.assertEqual((statuses['RS-ID'], statuses['RS-MODELURL'], statuses['Q1 RS-AGED']),
+        self.assertEqual((statuses['RS-ID'], statuses['RS-MODELURL'], gate['informational'][0]['status']),
                          (smoke.NOT_RUN,) * 3)
+        self.assertNotIn('Q1 RS-AGED', statuses)
         copied = (record / 'events-fixture.jsonl').read_text()
         self.assertNotIn('private', copied)
         self.assertNotIn('someone-else', copied)
@@ -802,3 +1450,300 @@ class RoundTrip(FixtureCase):
         long_res = smoke.send(remote, record, 'claude', 'P2', pause=lambda _s: None)
         self.assertTrue(smoke.sent(long_res))
         self.assertFalse((state / 'early_enter').exists())
+
+
+AGED_FAKE_SCREEN = r'''#!__PYTHON__
+import datetime, json, os, sys
+from pathlib import Path
+sys.path.insert(0, '__ROOT__')
+from memvane.diagnostics import api as diagnostics_api
+
+STATE = Path('__STATE__')
+INSTALL_ROOT = Path('__INSTALL_ROOT__')
+FIXTURE = Path('__FIXTURE__')
+args = sys.argv[1:]
+command, rest = args[args.index('-X') + 1], args[args.index('-X') + 2:]
+typed = STATE / 'input'
+
+
+def setting(name, default):
+    path = STATE / name
+    return path.read_text(encoding='utf-8').strip() if path.exists() else default
+
+
+def emit(event, *, after, **fields):
+    # The product writes the row; the rows written since the last one (a real sync
+    # pass writes its own) then take the time of a clock the account advances per
+    # row, so the order of prompt, hook and worker pass does not depend on how fast
+    # this machine is.
+    diagnostics_api.emit(event, state_root=INSTALL_ROOT, install='__INSTALL_ID__', **fields)
+    now = float(setting('clock', '0')) + after
+    (STATE / 'clock').write_text(repr(now))
+    at = datetime.datetime(2026, 11, 22, tzinfo=datetime.timezone.utc) + datetime.timedelta(seconds=now)
+    log = INSTALL_ROOT / 'events.jsonl'
+    lines = log.read_text(encoding='utf-8').splitlines()
+    for index in range(int(setting('stamped', '0')), len(lines)):
+        row = json.loads(lines[index])
+        row['ts'] = at.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+        lines[index] = json.dumps(row, separators=(',', ':'))
+    (STATE / 'stamped').write_text(str(len(lines)))
+    log.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+
+def worker_sync(ms, outcome, after):
+    # An ``indexed`` pass is the product's real sync pass of the fixture install: the
+    # generation it names and the store rows the collector reads are the real writer's.
+    previous, generation = setting('head', None), None
+    if outcome == 'indexed':
+        from types import SimpleNamespace
+        from tests.support.sync_harness import run_pass
+        result = run_pass(SimpleNamespace(project=SimpleNamespace(root=FIXTURE), provider=None))
+        outcome, generation = result.get('state'), result.get('generation')
+        if generation:
+            (STATE / 'head').write_text(generation)
+    emit('wake.sync', after=after, outcome=outcome, ms=ms, host='worker', session=None,
+         generation=generation, previousGeneration=previous)
+    if outcome == 'indexed':
+        emit('index.publish', after=0.01, outcome='published', host='worker', session=None,
+             generation=generation)
+
+
+if command == 'readbuf':
+    (STATE / 'buffer').write_bytes(Path(os.path.expanduser(rest[0])).read_bytes())
+elif command == 'paste':
+    typed.write_bytes((STATE / 'buffer').read_bytes())
+    (STATE / 'settling').write_text('1')
+elif command == 'hardcopy':
+    left = int((STATE / 'settling').read_text()) if (STATE / 'settling').exists() else 0
+    (STATE / 'settling').write_text(str(max(0, left - 1)))
+    size = typed.stat().st_size if typed.exists() else 0
+    shown = typed.read_text(encoding='utf-8')[:400] if typed.exists() else ''
+    Path(os.path.expanduser(rest[0])).write_bytes(
+        b'\xff\xfe' + ('window %d %d\n%s\n' % (size, left, shown)).encode('utf-8'))
+elif command == 'stuff' and typed.exists():
+    raw = typed.read_bytes()
+    typed.replace(STATE / 'submitted')
+    text = raw.decode('utf-8')
+    is_edit = 'Edit 도구로' in text
+    emit('recall', after=60, outcome='served', ms=20, host='claude', session='aged-sess',
+         prompt=diagnostics_api.prompt_fields(text),
+         pinMs=999 if is_edit else 14, lexicalMs=9, stillCurrentMs=11,
+         title='private title', path='/private/path')
+    if is_edit:
+        if setting('stray', '') == '1':
+            # Another wake's pass lands after the edit prompt: it publishes another file's change.
+            with open(FIXTURE / 'notes' / 'other.md', 'a', encoding='utf-8') as handle:
+                handle.write('stray change\n')
+            worker_sync(600, 'indexed', 1)
+        if setting('edit', 'apply') == 'apply':
+            source, paragraph = text.split(' ')[2], text.split('문단: ', 1)[1]
+            with open(FIXTURE / source, 'a', encoding='utf-8') as handle:
+                handle.write('\n' + paragraph + '\n')
+            emit('index', after=1, outcome='ok', reason='sync_requested', ms=30, host='claude',
+                 session='aged-sess')
+            worker_sync(int(setting('sync_ms', '500')), setting('sync_outcome', 'indexed'), 3)
+'''
+
+
+class AgedRoundTrip(FixtureCase):
+    """End-to-end aged Q1 collector/writer/judge tests with real diagnostics emit and WAL sqlite."""
+
+    def _setup_remote(self, name='aged'):
+        from tests.support.install_builder import build_install
+        from tests.support.project import make_project
+        # The account is this test's HOME and the fixture is a real selected install's project.
+        work = self.home / 'q1' / name
+        account, state, record = self.home, work / 'state', work / 'record'
+        for d in (state, record, account / 'bin'):
+            d.mkdir(parents=True, exist_ok=True)
+        project = make_project(self.home, name=name, dirname=name)
+        note = project.write_note('notes/aged.md', 'Aged notes.\n')
+        project.write_note('notes/other.md', 'Other notes.\n')
+        project.write_card('concepts/aged.md', title='Aged', sources=[note], body='Aged card.\n')
+        project.commit('fixture')
+        install = build_install(self, project)
+        install.settle()
+        fixture_dir = project.root
+
+        cards = smoke_fixture.build(work / 'cards', cards=15, run_id='aged01')
+        plan = {'cards': cards['cards'], 'prompts': {}, 'roles': cards['roles'],
+                'remoteFixture': str(fixture_dir), 'installId': install.install_id}
+        from scripts.release_smoke_aged import EDIT_CARD
+        plan['cards'][EDIT_CARD] = dict(plan['cards'][EDIT_CARD], source='notes/aged.md')
+        (record / 'plan.json').write_text(json.dumps(plan), encoding='utf-8')
+        (record / 'aged-fixture.json').write_text(
+            json.dumps({'installId': install.install_id, 'fixture': str(fixture_dir)}), encoding='utf-8',
+        )
+
+        screen_bin = account / 'bin/screen'
+        script = (
+            AGED_FAKE_SCREEN
+            .replace('__PYTHON__', sys.executable)
+            .replace('__ROOT__', str(ROOT))
+            .replace('__STATE__', str(state))
+            .replace('__INSTALL_ROOT__', str(install.state))
+            .replace('__INSTALL_ID__', install.install_id)
+            .replace('__FIXTURE__', str(fixture_dir))
+        )
+        screen_bin.write_text(script, encoding='utf-8')
+        screen_bin.chmod(0o700)
+        env = {key: os.environ[key] for key in ('QMD_SETUP_GUARD_FIXTURE', 'MEMVANE_TEST_RUNTIME_ROOT', 'TMPDIR')}
+        remote = Local(account, env={'PATH': f"{account / 'bin'}:{os.environ['PATH']}", **env})
+        return remote, account, state, record, install.state, fixture_dir
+
+    def collected(self, remote, state, record, label, *, edits=3, ms='500', **settings):
+        from scripts import release_smoke_aged as aged_mod
+        (state / 'sync_ms').write_text(ms)
+        for name, value in settings.items():
+            (state / name).write_text(value)
+        aged_mod.aged_prompts(record, label, edits=edits)
+        run = aged_mod.aged_run_label(remote, record, label, pause=lambda _s: None, poll_interval_s=0,
+                                      sync_timeout_s=0)
+        aged_mod.aged_collect(remote, record, label)
+        for name in settings:
+            (state / name).unlink()
+        return run
+
+    def judged_file(self, record, before, after, out_dir=None):
+        """Judge the aged.json read back from disk, as Q2's verdict reads it."""
+        from scripts import release_smoke_aged as aged_mod
+        path = aged_mod.write_aged(record, before, after, out_dir=out_dir)
+        self.assertEqual(path, Path(out_dir or record) / 'aged.json')
+        return smoke.judge_aged(json.loads(path.read_text(encoding='utf-8')))
+
+    def test_roundtrip_3x3_pass_slow_reported_and_legacy_1x1(self):
+        from scripts import release_smoke_aged as aged_mod
+        remote, _acc, state, record, _inst, fixture = self._setup_remote('main')
+
+        run_b = self.collected(remote, state, record, 'R1115B')
+        self.assertTrue(run_b['ok'], run_b)
+        self.assertEqual([p['outcome'] for p in run_b['prompts'][5:]], ['indexed'] * 3)
+        col_b = json.loads((record / 'aged-R1115B.json').read_text(encoding='utf-8'))
+        self.assertEqual(len([r for r in col_b['rows'] if r.get('event') == 'wake.sync']), 3)
+        self.assertNotIn('private', json.dumps(col_b))
+        edits_b = col_b['sync']['edits']
+        self.assertEqual([e['state'] for e in edits_b], ['arrived'] * 3)
+        self.assertTrue(col_b['sync']['view'] and col_b['sync']['log'] == {'complete': True, 'reason': None})
+        self.assertEqual({e['arrival']['view'] for e in edits_b}, {col_b['sync']['view']})
+        self.assertEqual(len({e['revision'] for e in edits_b}), 3)
+        # Each edit started from the previous one's arrival.
+        self.assertEqual([e['pre']['head']['generation'] for e in edits_b[1:]],
+                         [e['arrival']['generation'] for e in edits_b[:-1]])
+        self.assertTrue(all(e['intervals'] for e in col_b['sync']['reference']['edits']))
+        # The edit text carries the attempt id, the source path and the edit number.
+        attempt_b = json.loads((record / 'aged-R1115B-attempts.json').read_text(encoding='utf-8'))['attempt']
+        prompt_b = json.loads((record / 'plan.json').read_text(encoding='utf-8'))['prompts']['R1115B-E2']
+        self.assertEqual(prompt_b['mark'], 'AGEDR1115BE2T' + attempt_b)
+        self.assertIn('notes/aged.md 파일 2번째 편집', prompt_b['text'])
+        self.assertEqual(col_b['prompts']['R1115B-E2'], prompt_b['sha256'])
+        self.assertTrue(self.collected(remote, state, record, 'R1116A', ms='520')['ok'])
+
+        res_ok = self.judged_file(record, 'R1115B', 'R1116A')
+        self.assertEqual(res_ok['status'], smoke.PASS, res_ok)
+        self.assertEqual(res_ok['editsAfter'], {'arrived': 3})
+        self.assertEqual((res_ok['sync']['beforeSamples'], res_ok['sync']['afterSamples']), (3, 3))
+        self.assertEqual(res_ok['pinMs'], 14)
+        self.assertEqual(res_ok['liveDev'], os.stat(fixture).st_dev)
+        self.assertIn('dev NOT RUN', res_ok['note'])  # the fixture never moved to another device
+
+        self.collected(remote, state, record, 'R1116S', ms='800')
+        res_slow = self.judged_file(record, 'R1115B', 'R1116S')
+        self.assertEqual(res_slow['status'], smoke.PASS, res_slow)
+        self.assertTrue(res_slow['sync']['overLimit'])
+
+        # Legacy 1+1 (<LABEL>-E without digit suffix) collects and is judged.
+        for lbl, ms in (('L1B', '500'), ('L1A', '900')):
+            aged_mod.aged_prompts(record, lbl, edits=1)
+            plan = json.loads((record / 'plan.json').read_text(encoding='utf-8'))
+            plan['prompts'][f'{lbl}-E'] = plan['prompts'].pop(f'{lbl}-E1')
+            (record / f'prompt-{lbl}-E1.txt').rename(record / f'prompt-{lbl}-E.txt')
+            (record / 'plan.json').write_text(json.dumps(plan), encoding='utf-8')
+            (state / 'sync_ms').write_text(ms)
+            aged_mod.aged_run_label(remote, record, lbl, pause=lambda _s: None, poll_interval_s=0)
+            aged_mod.aged_collect(remote, record, lbl)
+        res_1 = self.judged_file(record, 'L1B', 'L1A')
+        self.assertEqual(res_1['status'], smoke.PASS, res_1)
+        self.assertIsNone(res_1['sync']['limitMs'])
+
+    def test_roundtrip_unrelated_passes_and_undone_edits(self):
+        remote, _acc, state, record, _inst, _fix = self._setup_remote('unbound')
+        # Every edit prompt is followed by another wake's indexed pass of another file's change.
+        run = self.collected(remote, state, record, 'ST01', stray='1')
+        self.assertTrue(run['ok'], run)
+        # No edit is applied: indexed passes still land, but no edit hook row and no paragraph.
+        run = self.collected(remote, state, record, 'NE01', edit='skip', stray='1')
+        self.assertFalse(run['ok'])
+        self.assertEqual((run['prompts'][-1]['outcome'], run['prompts'][-1]['state']), ('timeout', 'no_edit'))
+        res = self.judged_file(record, 'ST01', 'NE01')
+        self.assertEqual(res['status'], smoke.BLOCKED, res)
+        self.assertIn('edits without an arrival: no_edit 1/not_reached 2', res['note'])
+        self.assertEqual(res['editsAfter'], {'no_edit': 1, 'not_reached': 2})
+        self.assertEqual((res['sync']['beforeSamples'], res['sync']['afterSamples']), (3, 0))
+
+    def test_roundtrip_an_earlier_attempt_never_stands_for_the_new_prompts(self):
+        # Review r6 P1 input: the same label prepared twice; the first attempt's arrivals stay in
+        # the attempts file and only the second attempt's prompts reach the session, unapplied.
+        from scripts import release_smoke_aged as aged_mod
+        remote, _acc, state, record, _inst, _fix = self._setup_remote('again')
+        self.assertTrue(self.collected(remote, state, record, 'RB')['ok'])
+        self.assertTrue(self.collected(remote, state, record, 'RA')['ok'])
+        first = json.loads((record / 'aged-RA-attempts.json').read_text(encoding='utf-8'))
+        self.assertEqual([edit['state'] for edit in first['edits'].values()], ['arrived'] * 3)
+        aged_mod.aged_prompts(record, 'RA')
+        plan = json.loads((record / 'plan.json').read_text(encoding='utf-8'))
+        self.assertNotEqual(plan['prompts']['RA-E1']['attempt'], first['attempt'])
+        (state / 'edit').write_text('skip')
+        for name in ('RA-E1', 'RA-E2', 'RA-E3'):
+            self.assertTrue(smoke.sent(aged_mod.aged_send(remote, record, name, pause=lambda _s: None)))
+        (state / 'edit').unlink()
+        col = aged_mod.aged_collect(remote, record, 'RA')
+        self.assertEqual([edit['state'] for edit in col['sync']['edits']], ['attempt_mismatch'] * 3)
+        self.assertEqual([edit['recordedState'] for edit in col['sync']['edits']], ['arrived'] * 3)
+        res = self.judged_file(record, 'RB', 'RA')
+        self.assertEqual(res['status'], smoke.BLOCKED, res)
+        self.assertEqual(res['editsAfter'], {'attempt_mismatch': 3})
+        # A record copied back over the matched entries is still not this plan's attempt.
+        data = json.loads((record / 'aged.json').read_text(encoding='utf-8'))
+        for edit, old in zip(data['afterSync']['edits'], first['edits'].values()):
+            edit.update(old)
+        again = smoke.judge_aged(data)
+        self.assertEqual((again['status'], again['editsAfter']), (smoke.BLOCKED, {'attempt_mismatch': 3}))
+
+    def test_roundtrip_failed_and_progress_sync_handling(self):
+        remote, _acc, state, record, _inst, _fix = self._setup_remote('failcase')
+
+        run_fb = self.collected(remote, state, record, 'FB01', sync_outcome='failed')
+        self.assertFalse(run_fb['ok'])
+        self.assertEqual((run_fb['prompts'][-1]['outcome'], run_fb['prompts'][-1]['state']), ('timeout', 'timeout'))
+        self.collected(remote, state, record, 'OK01')
+        res_fb = self.judged_file(record, 'FB01', 'OK01')
+        self.assertEqual(res_fb['status'], smoke.PASS, res_fb)
+        self.assertIn('before sync failed (1)', res_fb['note'])
+        self.assertIn('before edit not indexed (1)', res_fb['note'])
+
+        self.collected(remote, state, record, 'PG01', sync_outcome='progress')
+        res_pg = self.judged_file(record, 'OK01', 'PG01')
+        self.assertEqual(res_pg['status'], smoke.FAIL, res_pg)
+        self.assertIn('the edit was not indexed (1)', res_pg['note'])
+
+    def test_aged_judge_writes_the_q2_record_that_verdict_reads(self):
+        remote, account, state, record, _inst, _fix = self._setup_remote('handoff')
+        self.collected(remote, state, record, 'HB01')
+        self.collected(remote, state, record, 'HA01', ms='510')
+        q2 = self.home / 'q1' / 'handoff' / 'q2-record'
+        remote = Local(account)  # Q2 runs in a shell without the fixture's test variables
+        smoke.prepare(remote, q2, 'c' * 40, target=str(account / 'smoke' / 'fixture'),
+                      build=lambda out, learning: smoke_fixture.build(out, cards=6, run_id='feed09'))
+        self.assertEqual(smoke.main(['aged-judge', '--out', str(record), '--before', 'HB01',
+                                     '--after', 'HA01', '--aged-out', str(q2)]), 0)
+        self.assertFalse((record / 'aged.json').exists())
+        gate = smoke.verdict(remote, q2, SESSIONS)
+        self.assertNotIn('Q1 RS-AGED', [row['id'] for row in gate['items']])
+        aged_item = next(row for row in gate['informational'] if row['id'] == 'Q1 RS-AGED')
+        self.assertEqual(aged_item['status'], smoke.PASS, aged_item)
+        self.assertEqual((aged_item['sync']['beforeSamples'], aged_item['sync']['afterSamples']), (3, 3))
+        self.assertTrue(aged_item['sync']['informational'])
+        stored = json.loads((q2 / 'gate.json').read_text(encoding='utf-8'))
+        self.assertIn('| Q1 RS-AGED | PASS |', (q2 / 'gate-after-release.md').read_text(encoding='utf-8'))
+        self.assertEqual(next(row for row in stored['informational'] if row['id'] == 'Q1 RS-AGED')['status'],
+                         smoke.PASS)

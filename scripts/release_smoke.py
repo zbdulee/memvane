@@ -14,6 +14,11 @@ point and never answers a host's permission or trust prompt.
   release_smoke.py send     --remote USER@HOST --out DIR --host claude|codex --prompt P1
   release_smoke.py model-url --remote USER@HOST --out DIR
   release_smoke.py verdict  --remote USER@HOST --out DIR --session claude=ID --session codex=ID
+  release_smoke.py aged-prompts --out DIR --label LABEL [--edits 3]
+  release_smoke.py aged-send --remote USER@HOST --out DIR --prompt NAME [--screen aged-claude]
+  release_smoke.py aged-run --remote USER@HOST --out DIR --label LABEL [--screen aged-claude] [--sync-timeout 300]
+  release_smoke.py aged-collect --remote USER@HOST --out DIR --label LABEL
+  release_smoke.py aged-judge --out DIR --before LABEL --after LABEL [--aged-out DIR]
 
 ``--remote`` has no default. Statuses are PASS, FAIL, BLOCKED and NOT RUN; a
 missing or partial result is never PASS. Times come from the rows' ``ts``.
@@ -24,6 +29,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import shlex
@@ -48,6 +54,13 @@ EVENT_FIELDS = ('event', 'ts', 'ms', 'host', 'session', 'install', 'pluginVersio
                 'generation', 'files')
 AGED_STAGES = ('pinMs', 'lexicalMs', 'stillCurrentMs')
 AGED_STAGE_LIMIT_MS = 50
+AGED_SYNC_MIN_SAMPLES = 3
+AGED_SYNC_ABS_TOLERANCE_MS = 100
+AGED_SYNC_REL_TOLERANCE = 0.10
+# Event fields of the rows Q1 copies for its edit check and the sync-time reference.
+AGED_BIND_EVENTS = ('recall', 'index', 'wake.sync', 'index.publish')
+AGED_BIND_FIELDS = ('event', 'ts', 'ms', 'session', 'outcome', 'reason', 'generation',
+                    'previousGeneration', 'prompt')
 SELECTED_ZERO = 'laya_selector_selected_zero'
 LONG_PASTE_CHARS = 1000
 SHORT_PASTE_STABLE_READS = 2
@@ -317,10 +330,238 @@ def _p50(rows, field):
     return round(statistics.median(values), 3) if values else None
 
 
+def _is_ms(value):
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def _prompt_sha(row):
+    prompt = row.get('prompt')
+    return prompt.get('sha256') if isinstance(prompt, dict) else None
+
+
+def _last_prompt(rows, edit):
+    prompts = [row for row in rows if row.get('event') == 'recall' and _prompt_sha(row) == edit['sha256']]
+    return prompts[-1] if prompts else None  # a re-sent label counts from its last attempt only
+
+
+def _own_attempt(edit, attempt):
+    """Whether an edit record was made in this attempt for the plan prompt it is listed under."""
+    mark = edit.get('mark')
+    return (isinstance(attempt, str) and edit.get('attempt') == attempt and edit.get('planAttempt') == attempt
+            and isinstance(edit.get('sha256'), str) and edit.get('promptSha256') == edit['sha256']
+            and isinstance(mark, str) and mark.endswith('T' + attempt))
+
+
+def _moment(value):
+    try:
+        return _instant(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _arrival_proven(edit, view, after_ordinal):
+    """Whether an ``arrived`` edit record proves its own bytes reached the pinned view's head.
+
+    The arrival is a later head of the same view than the one before the
+    edit (and than the previous edit's arrival, ``after_ordinal``), observed
+    no earlier than that starting point."""
+    pre, arrival, revision = edit.get('pre'), edit.get('arrival'), edit.get('revision')
+    if not (isinstance(pre, dict) and isinstance(pre.get('head'), dict) and isinstance(arrival, dict)
+            and isinstance(revision, str)):
+        return False
+    head, ordinal = pre['head'], arrival.get('ordinal')
+    started, reached = _moment(pre.get('at')), _moment(arrival.get('at'))
+    return (arrival.get('view') == view and isinstance(arrival.get('generation'), str)
+            and type(ordinal) is int and type(head.get('ordinal')) is int
+            and head['ordinal'] >= after_ordinal and ordinal > head['ordinal']
+            and arrival['generation'] != head.get('generation')
+            and started is not None and reached is not None and reached >= started
+            and revision not in (pre.get('sha'), head.get('sha')))
+
+
+def aged_edit_check(data):
+    """Check ② of one Q1 phase edit by edit, without pairing an edit with a sync pass.
+
+    ``data`` is ``aged-<LABEL>.json``'s ``sync``: the ``attempt`` id, the
+    pinned fixture ``view``, per plan edit its prompt ``sha256``, the plan's
+    ``planAttempt``, and its ``state`` and record from ``aged-run`` (the
+    attempt id, prompt SHA and mark it was made for, the observation ``pre``
+    right before the prompt, the ``revision`` the edit left, and its
+    ``arrival`` in the view head), the span ``rows`` and the span ``log``
+    check. Every edit must carry its own arrival, made in this attempt for
+    this prompt, at a later head than the previous edit's: a timed-out edit
+    or a failed pass in the span fails, any other missing evidence (an
+    unpinned view, a record of another attempt, an edit not sent, not applied
+    or not observable, an arrival out of order, an incomplete log span)
+    blocks. Returns ``{states, arrived, failed, timeouts, blocked}``.
+    """
+    if not isinstance(data, dict) or not isinstance(data.get('log'), dict) or 'edits' not in data:
+        return {'states': {}, 'arrived': 0, 'failed': 0, 'timeouts': 0,
+                'blocked': 'the edits were not recorded by aged-run and aged-collect'}
+    view, attempt, states, last = data.get('view'), data.get('attempt'), {}, -1
+    for edit in data.get('edits') or ():
+        state = edit.get('state') if isinstance(edit, dict) else None
+        if state not in (None, 'not_reached', 'attempt_mismatch') and not _own_attempt(edit, attempt):
+            state = 'attempt_mismatch'
+        elif state == 'arrived' and not _arrival_proven(edit, view, last):
+            state = 'unproven'
+        if state == 'arrived':
+            last = edit['arrival']['ordinal']
+        state = state or 'unrecorded'
+        states[state] = states.get(state, 0) + 1
+    rows = [row for row in data.get('rows') or () if isinstance(row, dict)]
+    failed = sum(1 for row in rows if row.get('event') == 'wake.sync' and row.get('outcome') == 'failed')
+    result = {'states': states, 'arrived': states.get('arrived', 0), 'failed': failed,
+              'timeouts': states.get('timeout', 0), 'blocked': None}
+    others = {state: count for state, count in states.items() if state not in ('arrived', 'timeout')}
+    if view is None:
+        result['blocked'] = 'the fixture view was not pinned (%s)' % (data.get('viewError') or 'no record')
+    elif data.get('unplanned'):
+        result['blocked'] = 'edit records that are not plan edits: %s' % ', '.join(map(str, data['unplanned']))
+    elif not states:
+        result['blocked'] = 'no edit was recorded'
+    elif others:
+        result['blocked'] = 'edits without an arrival: %s' % _counts_text(others)
+    elif not data['log'].get('complete'):
+        result['blocked'] = 'the log span is incomplete: %s' % (data['log'].get('reason') or 'unknown')
+    return result
+
+
+# -- Q1 sync time: a reference record, never part of the verdict -------------------
+
+def _publish_of(rows, sync):
+    return next((row for row in rows if row['seq'] > sync['seq'] and row.get('event') == 'index.publish'
+                 and row.get('outcome') == 'published' and row.get('generation') == sync['generation']), None)
+
+
+def _reference_one(rows, edit):
+    """``(status, sync)`` of one edit by the rule of ``bind_edit_samples``."""
+    prompt = _last_prompt(rows, edit) if isinstance(edit.get('sha256'), str) else None
+    if prompt is None:
+        return 'not_sent', None
+    if edit.get('applied') is None:
+        return 'unrecorded', None
+    if not edit['applied']:
+        return 'no_edit', None
+    if edit.get('reused') is not False:
+        return 'ambiguous', None  # the bytes existed before (a revert or a resend), or that is unknown
+    intervals = edit.get('intervals')
+    if intervals is None:
+        return 'store_unreadable', None
+    if not isinstance(intervals, list) or len(intervals) != 1:
+        return ('ambiguous' if intervals else 'unlogged'), None
+    if not isinstance(intervals[0], list) or len(intervals[0]) != 2:
+        return 'unlogged', None
+    first = intervals[0][1]  # the generation that opened the revision's source interval
+    if not first:
+        return 'unlogged', None  # store retention removed it: the first publish is unknown
+    syncs = [row for row in rows if row.get('event') == 'wake.sync' and row.get('outcome') == 'indexed'
+             and row.get('generation') == first]
+    if len(syncs) != 1:
+        return ('ambiguous' if syncs else 'unlogged'), None
+    if syncs[0]['seq'] < prompt['seq'] or _publish_of(rows, syncs[0]) is None:
+        return 'unlogged', None
+    return 'bound', syncs[0]
+
+
+def bind_edit_samples(rows, edits):
+    """Reference sync-time samples of Q1 edits; the verdict never reads them.
+
+    ``edits`` are in send order, ``{name, sha256, applied, reused, intervals}``:
+    ``applied`` says the recorded attempt changed the source and left its mark
+    (None when ``aged-run`` did not record it), ``reused`` that its bytes were
+    an earlier attempt's (a revert or a resend; None when that is unknown),
+    and ``intervals`` the pinned view's source intervals of those bytes for
+    the path as ``[first ordinal, generation id or None]`` (None when the
+    store could not be read).
+
+    A sample is ``bound`` only when the bytes are new to the run, the store
+    has one interval of them whose opening generation still exists, exactly
+    one ``indexed`` ``wake.sync`` row names that generation after the edit's
+    last prompt row, and an ``index.publish`` row publishes it. Every other
+    case, including several intervals of the same bytes and an opening
+    generation that retention removed, is left out; one pass is never two
+    edits' sample.
+    """
+    rows = sorted((row for row in rows if type(row.get('seq')) is int), key=lambda row: row['seq'])
+    results, owners = [], {}
+    for index, edit in enumerate(edits):
+        status, sync = _reference_one(rows, edit)
+        result = {'edit': edit['name'], 'status': status}
+        if sync is not None:
+            result['sync'] = {key: sync.get(key) for key in ('seq', 'ts', 'ms', 'generation')}
+            owners.setdefault(sync['seq'], []).append(index)
+        results.append(result)
+    for shared in (indexes for indexes in owners.values() if len(indexes) > 1):
+        for index in shared:
+            results[index] = {'edit': results[index]['edit'], 'status': 'ambiguous'}
+    return results
+
+
+def _sync_limit_ms(before_ms):
+    return round(before_ms + max(AGED_SYNC_ABS_TOLERANCE_MS, before_ms * AGED_SYNC_REL_TOLERANCE), 3)
+
+
+def _sync_reference(record):
+    """The informational sync-time comparison of ``judge_aged``; any error leaves it ``unavailable``."""
+    try:
+        return _sync_comparison(record)
+    except Exception as exc:  # noqa: BLE001 - a reference value never stops the Q1 verdict
+        reason = '%s: %s' % (type(exc).__name__, exc)
+        return {'informational': True, 'unavailable': reason[:200],
+                'text': 'sync reference unavailable (informational)'}
+
+
+def _sync_comparison(record):
+    out = {'informational': True}
+    samples = {}
+    for when in ('before', 'after'):
+        data = record.get(when + 'Sync')
+        reference = data.get('reference') if isinstance(data, dict) else None
+        if isinstance(reference, dict) and reference.get('error'):
+            out[when + 'ReferenceError'] = reference['error']
+        results = (bind_edit_samples(data.get('rows') or [], reference.get('edits') or [])
+                   if isinstance(reference, dict) else [])
+        samples[when] = [result['sync']['ms'] for result in results
+                         if result['status'] == 'bound' and _is_ms(result['sync'].get('ms'))]
+        counts = {}
+        for result in results:
+            counts[result['status']] = counts.get(result['status'], 0) + 1
+        out[when + 'Bindings'] = counts
+        out[when + 'Samples'] = len(samples[when])
+        out[when + 'Ms'] = round(statistics.median(samples[when]), 3) if samples[when] else None
+    enough = all(len(samples[when]) >= AGED_SYNC_MIN_SAMPLES for when in samples)
+    out['limitMs'] = _sync_limit_ms(out['beforeMs']) if enough else None
+    out['overLimit'] = out['afterMs'] > out['limitMs'] if enough else None
+    if enough:
+        out['text'] = 'sync p50 %s -> %s ms, limit %s ms%s (informational)' % (
+            out['beforeMs'], out['afterMs'], out['limitMs'], ', over' if out['overLimit'] else '')
+    else:
+        out['text'] = 'sync samples %d before, %d after (informational, compared from %d each)' % (
+            out['beforeSamples'], out['afterSamples'], AGED_SYNC_MIN_SAMPLES)
+    return out
+
+
+def _counts_text(counts):
+    return '/'.join('%s %d' % item for item in sorted(counts.items())) or 'none'
+
+
 def judge_aged(record):
-    """Q1: the long-lived install before and after the update."""
-    if not record or not record.get('after'):
-        return item('Q1 RS-AGED', NOT_RUN, 'no rows after the update')
+    """Q1: the long-lived install before and after the update, as an informational value.
+
+    The operator judges Q1 from the evidence (each edit's arrival record, the
+    recall stage values, the hook log); this value is a reference that
+    ``judge`` keeps under ``informational``, outside the judged items.
+    Computed: the recall stage medians of the question prompts after the update
+    and ``aged_edit_check`` of the edits after it. The sync-time comparison is
+    recorded under ``sync`` as informational and never changes the status.
+    Without ``aged.json`` the item is ``NOT_RUN``; a record without rows
+    after the update is ``BLOCKED``.
+    """
+    if not record:
+        return item('Q1 RS-AGED', NOT_RUN, 'no aged.json', informational=True)
+    if not record.get('after'):
+        return item('Q1 RS-AGED', BLOCKED, 'aged.json has no rows after the update', informational=True)
     faults, values = [], {}
     recalls = [row for row in record['after'] if row.get('event') == 'recall']
     for field in AGED_STAGES:
@@ -330,30 +571,61 @@ def judge_aged(record):
             faults.append('%s: no samples' % field)
         elif value > AGED_STAGE_LIMIT_MS:
             faults.append('%s p50 %s ms' % (field, value))
-    passes = {when: [row for row in record.get(when) or [] if row.get('event') == 'wake.sync']
-              for when in ('before', 'after')}
-    if not [row for row in passes['after'] if row.get('outcome') == 'indexed']:
-        faults.append('the edit was not indexed')
-    before, after = (_p50(passes[when], 'ms') for when in ('before', 'after'))
-    values.update(syncMsBefore=before, syncMsAfter=after)
-    if before is not None and after is not None and after >= before:
-        faults.append('sync pass ms %s -> %s' % (before, after))
+    checks = {when: aged_edit_check(record.get(when + 'Sync')) for when in ('before', 'after')}
+    after = checks['after']
+    if after['failed']:
+        faults.append('after sync failed (%d)' % after['failed'])
+    if after['timeouts']:
+        faults.append('the edit was not indexed (%d)' % after['timeouts'])
     stored, live = record.get('storedDev'), record.get('liveDev')
-    values.update(storedDev=stored, liveDev=live)
-    note = '; '.join(faults)
+    sync = _sync_reference(record)
+    values.update(editsBefore=checks['before']['states'], editsAfter=after['states'],
+                  syncFailedBefore=checks['before']['failed'], syncFailedAfter=after['failed'],
+                  sync=sync, storedDev=stored, liveDev=live)
+    notes = list(faults)
+    if after['blocked']:
+        notes.append('after edits not judged: %s' % after['blocked'])
+    if checks['before']['failed']:
+        notes.append('before sync failed (%d)' % checks['before']['failed'])
+    if checks['before']['timeouts']:
+        notes.append('before edit not indexed (%d)' % checks['before']['timeouts'])
+    if checks['before']['blocked']:
+        notes.append('before edits: %s' % checks['before']['blocked'])
+    notes.append('edits %s before, %s after' % (_counts_text(checks['before']['states']),
+                                                 _counts_text(after['states'])))
+    notes.append(sync['text'])
     if stored is None or live is None or stored == live:
-        note = (note + '; ' if note else '') + 'dev NOT RUN (stored dev equals live dev)'
-    return item('Q1 RS-AGED', FAIL if faults else PASS, note, **values)
+        notes.append('dev NOT RUN (stored dev equals live dev)')
+    status = FAIL if faults else BLOCKED if after['blocked'] else PASS
+    return item('Q1 RS-AGED', status, '; '.join(notes), informational=True, **values)
+
+
+def aged_reference(read):
+    """The Q1 reference item from ``read()`` (the aged record, or None).
+
+    A record that cannot be read, parsed or computed yields a ``BLOCKED``
+    reference with ``unavailable`` and the reason; the error never reaches the
+    caller, so the judged gate is written as usual."""
+    try:
+        return judge_aged(read())
+    except Exception as exc:  # noqa: BLE001 - the reference value never stops the judged gate
+        reason = ('%s: %s' % (type(exc).__name__, exc))[:200]
+        return item('Q1 RS-AGED', BLOCKED, 'reference unavailable: ' + reason,
+                    informational=True, unavailable=reason)
 
 
 def judge(plan, events, sessions, *, model_url=None, identity=None, aged=None):
-    """Every item of the post-release table for one run."""
+    """Every item of the post-release table for one run.
+
+    ``items`` are the judged items; ``informational`` holds the automatic Q1
+    value, which never enters ``items`` or ``valid``. ``aged`` is the aged
+    record or a callable that reads it (``aged_reference``)."""
     if plan.get('forbiddenEnv'):
         note = 'void: the remote shell carries ' + ', '.join(plan['forbiddenEnv'])
-        names = (['RS-ID', 'RS-MODELURL', 'RS-HOSTENV', 'RS-ONBOARD', 'RS-DEDUP', 'RS-SYNC',
-                  'Q1 RS-AGED'] + ['RS-%s-%s' % (kind, host) for kind in ('RECALL', 'EDIT')
-                                   for host in HOSTS])
-        return {'valid': False, 'items': [item(name, NOT_RUN, note) for name in names]}
+        names = (['RS-ID', 'RS-MODELURL', 'RS-HOSTENV', 'RS-ONBOARD', 'RS-DEDUP', 'RS-SYNC']
+                 + ['RS-%s-%s' % (kind, host) for kind in ('RECALL', 'EDIT') for host in HOSTS])
+        return {'valid': False, 'items': [item(name, NOT_RUN, note) for name in names],
+                'informational': [item('Q1 RS-AGED', NOT_RUN, note, informational=True)]}
     reached = {host: host_reached(events, sessions.get(host)) for host in HOSTS}
     counts = {host: {name: len(_rows(events, name, sessions.get(host)))
                      for name in ('update-queued', 'recall', 'gate', 'posttool', 'recall.edit')}
@@ -380,18 +652,26 @@ def judge(plan, events, sessions, *, model_url=None, identity=None, aged=None):
                  else item('RS-DEDUP', BLOCKED, blocked))
     items.append(judge_sync(plan, events, {host: sessions.get(host) for host in HOSTS if reached[host]})
                  if any(reached.values()) else item('RS-SYNC', BLOCKED, blocked))
-    items.append(judge_aged(aged))
-    return {'valid': True, 'items': items}
+    return {'valid': True, 'items': items,
+            'informational': [aged_reference(aged if callable(aged) else lambda: aged)]}
 
 
 def gate_table(result):
-    """The post-release table of the run record (docs/templates/release-gate-run.md)."""
+    """The post-release table of the run record (docs/templates/release-gate-run.md).
+
+    The judged items come first; the informational items follow in their own
+    table, outside the release result."""
     lines = ['| ID | 결과 | 비고 |', '|---|---|---|']
     for row in result['items']:
         lines.append('| %s | %s | %s |' % (row['id'], row['status'], row['note'].replace('|', '/')))
     if not result['valid']:
         lines.append('')
         lines.append('이 실행은 무효다.')
+    if result.get('informational'):
+        lines += ['', '참고값 (자동 계산, 출시 판정에 들어가지 않는다. Q1은 operator가 증거로 판정한다):', '',
+                  '| ID | 참고 결과 | 비고 |', '|---|---|---|']
+        for row in result['informational']:
+            lines.append('| %s | %s | %s |' % (row['id'], row['status'], row['note'].replace('|', '/')))
     return '\n'.join(lines) + '\n'
 
 
@@ -883,39 +1163,72 @@ def verdict(remote, out, sessions, *, aged=None):
         path = out / name
         return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else None
     result = judge(plan, events, sessions, model_url=record('model-url.json'),
-                   identity=record('identity.json'), aged=aged or record('aged.json'))
+                   identity=record('identity.json'), aged=lambda: aged or record('aged.json'))
     gate = {'commit': plan.get('commit'), 'sessions': sessions, **result}
     _save(out / 'gate.json', gate)
     (out / 'gate-after-release.md').write_text(gate_table(result), encoding='utf-8')
     return gate
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    commands = parser.add_subparsers(dest='command', required=True)
-
-    def command(name):
-        sub = commands.add_parser(name)
-        sub.add_argument('--remote', required=True, help='USER@HOST of the smoke account (no default)')
-        sub.add_argument('--out', required=True, help='the private record directory of this run')
-        return sub
-    command('account-prep')
-    sub = command('identity')
-    sub.add_argument('--commit', required=True)
-    sub.add_argument('--installed', required=True, help='the installed plugin directory on the account')
-    sub = command('prepare')
-    sub.add_argument('--commit', required=True)
-    sub.add_argument('--learning', action='store_true')
-    sub = command('delta')
-    sub.add_argument('--host', required=True, choices=HOSTS,
-                     help='the host session that is asked to refresh the index after the change')
-    sub = command('send')
-    sub.add_argument('--host', required=True, choices=HOSTS)
+def _register_aged_commands(commands):
+    sub = commands.add_parser('aged-prompts')
+    sub.add_argument('--out', required=True)
+    sub.add_argument('--label', required=True)
+    sub.add_argument('--edits', type=int, default=AGED_SYNC_MIN_SAMPLES)
+    sub = commands.add_parser('aged-send')
+    sub.add_argument('--remote', required=True, help='USER@HOST of the smoke account (no default)')
+    sub.add_argument('--out', required=True)
     sub.add_argument('--prompt', required=True)
-    command('model-url')
-    sub = command('verdict')
-    sub.add_argument('--session', action='append', default=[], metavar='HOST=ID')
-    args = parser.parse_args(argv)
+    sub.add_argument('--screen', default='aged-claude')
+    sub = commands.add_parser('aged-run')
+    sub.add_argument('--remote', required=True, help='USER@HOST of the smoke account (no default)')
+    sub.add_argument('--out', required=True)
+    sub.add_argument('--label', required=True)
+    sub.add_argument('--screen', default='aged-claude')
+    sub.add_argument('--sync-timeout', type=int, default=300)
+    sub = commands.add_parser('aged-collect')
+    sub.add_argument('--remote', required=True, help='USER@HOST of the smoke account (no default)')
+    sub.add_argument('--out', required=True)
+    sub.add_argument('--label', required=True)
+    sub = commands.add_parser('aged-judge')
+    sub.add_argument('--out', required=True)
+    sub.add_argument('--before', required=True)
+    sub.add_argument('--after', required=True)
+    sub.add_argument('--aged-out')
+
+
+def _run_aged_command(args):
+    from scripts import release_smoke_aged as aged_mod
+    if args.command == 'aged-prompts':
+        print(json.dumps(aged_mod.aged_prompts(args.out, args.label, edits=args.edits), ensure_ascii=False))
+        return 0
+    if args.command == 'aged-send':
+        res = aged_mod.aged_send(Remote(args.remote), args.out, args.prompt, screen=args.screen)
+        print(json.dumps(res))
+        return 0 if sent(res) else 1
+    if args.command == 'aged-run':
+        res = aged_mod.aged_run_label(
+            Remote(args.remote), args.out, args.label,
+            screen=args.screen, sync_timeout_s=args.sync_timeout,
+        )
+        print(json.dumps(res))
+        return 0 if res['ok'] else 1
+    if args.command == 'aged-collect':
+        data = aged_mod.aged_collect(Remote(args.remote), args.out, args.label)
+        check = aged_edit_check(data['sync'])
+        reference = _sync_reference({'afterSync': data['sync']})
+        print(json.dumps({'label': data['label'], 'rows': len(data['rows']), 'edits': check['states'],
+                          'blocked': check['blocked'], 'syncFailed': check['failed'],
+                          'syncReference': reference.get('afterBindings', reference.get('unavailable')),
+                          'storedDev': data['storedDev'], 'liveDev': data['liveDev']}))
+        return 0
+    # Judge the file that was written: Q2's ``verdict`` reads the same aged.json.
+    path = aged_mod.write_aged(args.out, args.before, args.after, out_dir=args.aged_out)
+    print(json.dumps(aged_reference(lambda: json.loads(path.read_text(encoding='utf-8'))), ensure_ascii=False))
+    return 0
+
+
+def _run_remote_command(args):
     remote = Remote(args.remote)
     if args.command == 'account-prep':
         lines = account_prep(remote)
@@ -954,6 +1267,38 @@ def main(argv=None):
     gate = verdict(remote, args.out, {host: sessions.get(host) for host in HOSTS})
     print(gate_table(gate))
     return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest='command', required=True)
+
+    def command(name):
+        sub = commands.add_parser(name)
+        sub.add_argument('--remote', required=True, help='USER@HOST of the smoke account (no default)')
+        sub.add_argument('--out', required=True, help='the private record directory of this run')
+        return sub
+    command('account-prep')
+    sub = command('identity')
+    sub.add_argument('--commit', required=True)
+    sub.add_argument('--installed', required=True, help='the installed plugin directory on the account')
+    sub = command('prepare')
+    sub.add_argument('--commit', required=True)
+    sub.add_argument('--learning', action='store_true')
+    sub = command('delta')
+    sub.add_argument('--host', required=True, choices=HOSTS,
+                     help='the host session that is asked to refresh the index after the change')
+    sub = command('send')
+    sub.add_argument('--host', required=True, choices=HOSTS)
+    sub.add_argument('--prompt', required=True)
+    command('model-url')
+    sub = command('verdict')
+    sub.add_argument('--session', action='append', default=[], metavar='HOST=ID')
+    _register_aged_commands(commands)
+    args = parser.parse_args(argv)
+    if args.command.startswith('aged-'):
+        return _run_aged_command(args)
+    return _run_remote_command(args)
 
 
 if __name__ == '__main__':

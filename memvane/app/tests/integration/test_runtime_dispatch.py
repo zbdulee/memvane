@@ -8,6 +8,7 @@ ACK; any other result, a failed child or a target whose install, scope or
 store changed meanwhile keeps the wake. Failures carry fixed codes; a failed
 child's stderr survives only as a bounded tail.
 """
+import datetime
 import itertools
 import json
 import os
@@ -521,6 +522,144 @@ class LoggedFailures(DispatchCase):
         ((name,), fields), = emitted
         self.assertEqual((name, fields['outcome'], fields['reason'], fields['kind'], fields['attempts']),
                          ('wake.drop', 'dropped', 'retry_cap', 'laya-compile', 6))
+
+    def test_aged_smoke_judges_edits_against_the_real_sync_writer_store(self):
+        from memvane.diagnostics import api as diagnostics_api
+        from scripts import release_smoke as smoke
+        from scripts import release_smoke_aged as aged_mod
+        from tests.support import smoke_fixture
+        from tests.support.install_builder import build_install
+        from tests.support.project import make_project
+
+        # The fixture project, its install and store are the product's own: the sync
+        # passes below are the real sync writer, so the store generations, their source
+        # rows and the ``wake.sync``/``index.publish`` rows are what a host would leave.
+        project = make_project(self.home, name='aged', dirname='aged')
+        note = project.write_note('notes/aged.md', 'Aged notes.\n')
+        project.write_card('concepts/aged.md', title='Aged', sources=[note], body='Aged card.\n')
+        project.commit('fixture')
+        install = build_install(self, project)
+        install.settle()
+        record = self.home / 'aged_record'
+        record.mkdir()
+        cards = smoke_fixture.build(self.home / 'cards', cards=15, run_id='rt01')['cards']
+        cards[aged_mod.EDIT_CARD] = dict(cards[aged_mod.EDIT_CARD], source='notes/aged.md')
+        (record / 'plan.json').write_text(json.dumps({'cards': cards, 'prompts': {}}), encoding='utf-8')
+        (record / 'aged-fixture.json').write_text(
+            json.dumps({'installId': install.install_id, 'fixture': str(project.root)}), encoding='utf-8')
+        log = install.state / 'events.jsonl'
+
+        class LocalRemote:
+            def run(self, command, *, stdin=None, timeout=120):
+                done = subprocess.run(['sh', '-c', command], input=stdin, capture_output=True, text=True,
+                                      timeout=timeout, env={'HOME': os.environ['HOME'], 'PATH': os.environ['PATH']})
+                return done.returncode, done.stdout, done.stderr
+
+        clock = [datetime.datetime(2026, 11, 22, tzinfo=datetime.timezone.utc)]
+        stamped = [len(log.read_text(encoding='utf-8').splitlines()) if log.exists() else 0]
+
+        def at(seconds):
+            # Rows the product just wrote take the next time of a fixed clock, so the
+            # prompt, hook and worker pass order does not depend on this machine's speed.
+            clock[0] += datetime.timedelta(seconds=seconds)
+            lines = log.read_text(encoding='utf-8').splitlines() if log.exists() else []
+            for index in range(stamped[0], len(lines)):
+                row = json.loads(lines[index])
+                row['ts'] = (clock[0] + datetime.timedelta(milliseconds=10 * (index - stamped[0]))).isoformat(
+                    timespec='milliseconds').replace('+00:00', 'Z')
+                lines[index] = json.dumps(row, separators=(',', ':'))
+            stamped[0] = len(lines)
+            if lines:
+                log.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+        def emit(event, **fields):
+            diagnostics_api.emit(event, state_root=install.state, install=install.install_id, host='claude',
+                                 session='s1', **fields)
+
+        outcomes = {}
+
+        def worker_pass(outcome, elapsed):
+            failure = {'progress': 'target_preparing', 'failed': 'target_launch_failed'}.get(outcome)
+            run = (mock.patch.object(dispatch, '_run_target', side_effect=DispatchFailure(failure)) if failure
+                   else mock.patch.object(dispatch, '_run_target', side_effect=lambda *_: install.run_sync()))
+            with run, mock.patch('memvane.diagnostics.api.elapsed_ms', return_value=elapsed):
+                try:
+                    dispatch.run('laya-sync', str(project.root))
+                except DispatchFailure:
+                    self.assertIsNotNone(failure)
+
+        def send(remote, record_dir, name, **_kwargs):
+            plan = json.loads((record / 'plan.json').read_text(encoding='utf-8'))
+            prompt = plan['prompts'][name]
+            emit('recall', outcome='served', ms=15, prompt=diagnostics_api.prompt_fields(prompt['text']),
+                 pinMs=10, lexicalMs=8, stillCurrentMs=9)
+            at(5)
+            if name in outcomes:
+                kind, elapsed = outcomes[name]
+                if kind != 'markless':
+                    # The Edit tool appends the paragraph; its PostToolUse index hook logs its row.
+                    with note.open('a', encoding='utf-8') as handle:
+                        handle.write('\n' + prompt['mark'] + '\n')
+                emit('index', outcome='ok', reason='sync_requested', ms=30)
+                at(1)
+                worker_pass('indexed' if kind == 'markless' else kind, elapsed)
+                at(3)  # the worker pass ends 3 s after the hook row, so it began after the hook
+            return {'pasted': True, 'submitted': True, 'row': True}
+
+        def run_label(label, samples):
+            aged_mod.aged_prompts(record, label, edits=len(samples))
+            outcomes.update({'%s-E%d' % (label, index): sample for index, sample in enumerate(samples, 1)})
+            aged_mod.aged_run_label(LocalRemote(), record, label, sync_timeout_s=0, pause=lambda _s: None, send=send)
+            return aged_mod.aged_collect(LocalRemote(), record, label)
+
+        def judged(before, after):
+            path = aged_mod.write_aged(record, before, after, out_dir=self.home / 'q2')
+            return smoke.judge_aged(json.loads(path.read_text(encoding='utf-8')))
+
+        collected = run_label('B3', [('indexed', 500), ('indexed', 510), ('indexed', 520)])
+        edits = collected['sync']['edits']
+        # Each edit reached the pinned view's head in its own real generation, and the next
+        # edit started from that head.
+        self.assertEqual([edit['state'] for edit in edits], ['arrived'] * 3)
+        self.assertEqual({edit['arrival']['view'] for edit in edits}, {collected['sync']['view']})
+        self.assertEqual(len({edit['arrival']['generation'] for edit in edits}), 3)
+        self.assertEqual([edit['pre']['head']['generation'] for edit in edits[1:]],
+                         [edit['arrival']['generation'] for edit in edits[:-1]])
+        self.assertEqual(collected['sync']['log'], {'complete': True, 'reason': None})
+        # The pin is the real install journal's selection of this install and store.
+        self.assertEqual(collected['sync']['pin']['install']['installId'], install.install_id)
+        self.assertEqual(collected['sync']['pin']['viewId'], collected['sync']['view'])
+        run_label('A3OK', [('indexed', 515), ('indexed', 525), ('indexed', 530)])
+        res_ok = judged('B3', 'A3OK')
+        self.assertEqual(res_ok['status'], smoke.PASS, res_ok)
+        self.assertEqual(res_ok['pinMs'], 10)
+        self.assertEqual(res_ok['editsAfter'], {'arrived': 3})
+        # The real writer's generations give one reference sample per edit.
+        self.assertEqual((res_ok['sync']['beforeSamples'], res_ok['sync']['afterSamples']), (3, 3))
+        self.assertEqual(res_ok['sync']['overLimit'], False)
+
+        run_label('A3SL', [('indexed', 790), ('indexed', 800), ('indexed', 810)])
+        res_slow = judged('B3', 'A3SL')
+        self.assertEqual(res_slow['status'], smoke.PASS, res_slow)  # sync time is informational
+        self.assertTrue(res_slow['sync']['overLimit'])
+
+        # An edit whose turn left no mark stops the run: the edits after it have no arrival.
+        run_label('AMK', [('indexed', 515), ('markless', 900), ('indexed', 530)])
+        res_markless = judged('B3', 'AMK')
+        self.assertEqual(res_markless['status'], smoke.BLOCKED, res_markless)
+        self.assertEqual(res_markless['editsAfter'], {'arrived': 1, 'no_edit': 1, 'not_reached': 1})
+
+        run_label('BF', [('failed', 500), ('failed', 510), ('failed', 520)])
+        res_bf = judged('BF', 'A3OK')
+        self.assertEqual(res_bf['status'], smoke.PASS, res_bf)
+        self.assertIn('before sync failed (1)', res_bf['note'])
+        self.assertIn('before edit not indexed (1)', res_bf['note'])
+
+        run_label('AP', [('progress', 500), ('progress', 510), ('progress', 520)])
+        res_ap = judged('B3', 'AP')
+        self.assertEqual(res_ap['status'], smoke.FAIL, res_ap)
+        self.assertIn('after sync failed (1)', res_ap['note'])
+        self.assertIn('the edit was not indexed (1)', res_ap['note'])
 
 
 class WakeEntry(FixtureCase):
