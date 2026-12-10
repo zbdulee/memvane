@@ -372,12 +372,12 @@ def _review_existing_cards(project, bound, request, result, deadline):
         dedup.log(f'DEFER: existing card review ({type(exc).__name__})')
 
 
-def _pending_discard_intents(project: Path) -> int | None:
+def _pending_discard_intents(project: Path, *, schedulable=True) -> int | None:
     """Count pending Stage C ``discard_intent`` rows without locking; None when ledger is unreadable."""
     from memvane.wiki.pipeline import api as pipeline
     try:
         with pipeline.open_pipeline(project, readonly=True) as store:
-            return store.pending_discard_intent_count(schedulable=True) + len(store.open_publish_txns())
+            return store.pending_discard_intent_count(schedulable=schedulable) + len(store.open_publish_txns())
     except FileNotFoundError:
         return 0
     except (OSError, ValueError, sqlite3.Error):
@@ -397,16 +397,14 @@ def _backlog(project: Path, source: Path, bound):
         unresolved = wiki_freshness.unresolved_pending_refreshes_strict(project)
         if unresolved is None:
             return None
-        pending_discards = _pending_discard_intents(project)
+        pending_discards = _pending_discard_intents(project, schedulable=False)
         if pending_discards is None:
             return None
         active = [
             item for item in unresolved if not excluded_source(
                 item['sourcePath'], bound[0]['recallSettings']['skipPaths'], wiki_source=True)]
-        quota = _quota_work(project, bound, active)
-        if quota is not None:
-            retirements = supersession.pending_work(project, blocked_targets=quota['quotaVerifyTargets'])
-            return quota['runnable']['source'] + quota['runnable']['refresh'] + retirements + pending_discards
+        # Scheduling gates can change during the run. Measure queued work
+        # the same way before and after, including held source jobs.
         count = len(refresh_settlement.unsettled(project, active))
         from memvane.wiki.workspace import api as workspace
         count += len(workspace.read_queue(source))

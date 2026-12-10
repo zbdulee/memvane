@@ -259,6 +259,29 @@ class ReviewReload(FixtureCase):
         self.assertEqual(self.open_rows(), ['beta.md', 'delta.md', 'gamma.md'])
 
     # -- G4 / S2(B): a negative verdict by a released verifier, before and after 31d/91d retention --
+    def test_h7_released_retention_leaves_only_v1_manifest_ancestry(self):
+        self.v1_project('v1.1.0')
+        self.released_cutover()
+        self.compile_card('zeta')
+        self.fake(PASS)
+        self.run_verify()
+        self.assertEqual(self.status('zeta'), 'verified')
+        self.assertEqual(self.reload()['queued'], 4)
+        self.assertTrue(pipeline.review_reload_marked(self.root))
+        calls = self.released('v1.1.6', 'tagged_released_pipeline.py', 'verify', self.root, 2, 'fail')['calls']
+        self.assertEqual(len(calls), 4)
+        self.released('v1.1.6', 'tagged_released_pipeline.py', 'maintain', self.root, 91)
+        self.assertEqual(self.rows(), [])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            generations = store.generation_records(['.memvane/wiki/concepts/alpha.md'])
+            self.assertTrue(generations)
+            self.assertTrue(all(row['originKey'].startswith('v1-manifest:') for row in generations))
+        counts = self.reload()
+        self.assertEqual((counts['legacyUnverified'], counts['queued']), (4, 0), counts)
+        fake = self.fake(PASS)
+        self.run_verify()
+        self.assertEqual(fake.calls, [])
+
     def test_g4_a_kept_card_is_skipped_until_retention_removes_its_row(self):
         for mode in ('fresh', 'retained_31d', 'retained_91d_no_audit'):
             with self.subTest(mode=mode):

@@ -1728,13 +1728,13 @@ def _has_open_wiki_work(root: Path, *, skip_paths=None) -> bool:
     if ((tables.get('suppressions') or {}).get('byKind') or {}).get('discard_intent', 0) > 0:
         return True
     return (bool(((tables.get('verifyJobs') or {}).get('byState') or {}).get('deferred', 0))
-            and verify.has_runnable_deferred_reviews(root)) or _has_resumable_publish_held(root, tables, skip_paths=skip_paths)
+            and verify.has_runnable_deferred_reviews(root) is not False) or _has_resumable_publish_held(root, tables, skip_paths=skip_paths)
 
 
 def _wake_capacity_jobs(decision, proof, owner):
-    """Wake ``laya-compile`` when 1.x migration, capacity holds or open wiki ledger work awaits."""
+    from memvane.wiki.verify import api as verify
     from memvane.wiki.workspace import api as workspace
     root = Path(decision['projectRoot'])
-    skip_paths = (decision.get('recallSettings') or {}).get('skipPaths')
-    if _has_open_wiki_work(root, skip_paths=skip_paths):
+    if _has_open_wiki_work(root, skip_paths=(decision.get('recallSettings') or {}).get('skipPaths')):
         workspace.request_compile(root, (decision, proof), owner=owner)
+        verify.remember_deferred_review_offer(root)

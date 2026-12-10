@@ -346,6 +346,7 @@ class DiscardRecoveryMixin:
                 except (PipelineError, OSError, KeyError, TypeError, ValueError, sqlite3.Error):
                     report['deferred'] += 1
                 if report['deferred'] > previous:
+                    # Rule 3: a failed park leaves the explicit intent eligible for recovery.
                     self._park_unobservable_discard(row_key, row, payload)
             if orphan_predicate is not None:
                 report['orphansRemoved'] = _sweep_orphan_discard_temps(self, wiki, orphan_predicate)

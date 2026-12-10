@@ -32,6 +32,11 @@ def has_runnable_deferred_reviews(root, config=None):
     return implementation(root, config)
 
 
+def remember_deferred_review_offer(root):
+    from memvane.wiki.verify.review_queue import remember_deferred_review_offer as implementation
+    return implementation(root)
+
+
 def enqueue_review(root, job, image=None, *, generation=None):
     from memvane.wiki.verify.review_queue import enqueue_review as implementation
     return implementation(root, job, image, generation=generation)

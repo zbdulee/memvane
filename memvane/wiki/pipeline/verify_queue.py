@@ -42,14 +42,30 @@ class VerifyQueueMixin:
             "OR json_extract(payload_json, '$._settlementRetry.engineEnvironment') IS NULL) LIMIT 1"
         ).fetchone() is not None
 
-    def environment_review_payloads(self, context_for):
-        rows = self._conn.execute("SELECT payload_json FROM verify_jobs WHERE state='deferred' "
+    def _environment_review_rows(self, context_for, *, exclude_offered=False):
+        rows = self._conn.execute("SELECT job_id, payload_json FROM verify_jobs WHERE state='deferred' "
                                   f"AND reason='requeue_exhausted' AND NOT {_NEWER}")
         for row in rows:
             payload = json.loads(row['payload_json'])
-            prior = (payload.get('_settlementRetry') or {}).get('engineEnvironment')
-            if prior and prior != context_for(payload):
-                yield payload
+            retry = payload.get('_settlementRetry') or {}
+            prior = retry.get('engineEnvironment')
+            if prior:
+                observed = context_for(payload)
+                if observed != prior and not (exclude_offered and observed == retry.get('offeredEnvironment')):
+                    yield row, payload, observed
+
+    def environment_review_payloads(self, context_for, *, exclude_offered=False):
+        for _, payload, _ in self._environment_review_rows(context_for, exclude_offered=exclude_offered):
+            yield payload
+
+    def remember_environment_review_offer(self, context_for):
+        """Remember the verifier identity already offered to a potentially different launch environment."""
+        with self._write_tx() as cur:
+            candidates = list(self._environment_review_rows(context_for, exclude_offered=True))
+            for row, payload, observed in candidates:
+                payload['_settlementRetry']['offeredEnvironment'] = observed
+                cur.execute("UPDATE verify_jobs SET payload_json=? WHERE job_id=? AND state='deferred'",
+                            (_dumps(payload), row['job_id']))
 
     def resume_environment_reviews(self, context_for):
         """Release held replacement bytes once their verifier environment changes."""
@@ -68,7 +84,7 @@ class VerifyQueueMixin:
                                 "updated_ns=? WHERE job_id=?", (_dumps(payload), time.time_ns(), row['job_id']))
 
     def claim_verify_batch(self, claim_pid: int, claim_token: str, *, budget: int,
-                           produced: list[str] | tuple[str, ...] | set = (), eligible=None) -> dict:
+                           produced: list[str] | tuple[str, ...] | set = (), eligible=None, eligible_job=None) -> dict:
         """Close superseded rows, then claim one run's rows in one transaction.
 
         A queued row is superseded when any newer row names the same target, in
@@ -86,6 +102,8 @@ class VerifyQueueMixin:
                 "SELECT * FROM verify_jobs WHERE state = 'queued' ORDER BY created_ns, job_id").fetchall()
             if eligible is not None:
                 rows = [r for r in rows if eligible(json.loads(r['payload_json']))]
+            if eligible_job is not None:
+                rows = [r for r in rows if eligible_job(r['job_id'], json.loads(r['payload_json']))]
             rows.sort(key=lambda row: row['reason'] == 'publish_exchange_unsupported')
             fresh = [r for r in rows if r['target_path'] in produced]
             backlog = [r for r in rows if r['target_path'] not in produced]

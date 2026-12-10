@@ -1217,6 +1217,7 @@ def _defer_discard_wait(root, revision, state, job, cpath):
 
         try:
             with pipeline.open_pipeline(root) as store:
+                # Rule 3: the prepared intent still fences its target on failure.
                 store.bind_discard_source(state.discard_target, revision)
         except (OSError, ValueError, sqlite3.Error):
             cpath.append(bounded_failure('deferred', job, 'discard_dependency_unavailable'))
@@ -1664,6 +1665,7 @@ def _retention_pass(root: Path, config: dict, selected_route) -> dict:
     from memvane.wiki.lifecycle import api as lifecycle
     try:
         report['permanentDeletions'] = lifecycle.settle_permanent_deletions(root, wiki_root)
+        lifecycle.settle_absent_proofs(root, wiki_root)
     except (OSError, ValueError, sqlite3.Error):
         pass
     return report
@@ -1735,16 +1737,22 @@ def _unrecovered_pass(args):
     return 0
 
 
-def _claim_order(root, compile_cfg, rows):
-    from memvane.wiki.pipeline.types import provider_block
+def _claim_order(root, compile_cfg, rows, source_ids):
+    from memvane.wiki.pipeline import api as pipeline
+
     engines_api.refresh_provider_auth(root)
-    limits = engines_api.provider_limits(root)
-    if limits:
-        # A quota-only head must not consume the batch slots of runnable source rows.
-        observed = time.time()
-        return sorted(rows, key=lambda item: provider_block(
-            compile_provider_engines(compile_cfg, item[1]), limits, observed)[0])
-    return list(rows)
+    observed = time.time()
+    try:
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            if not store.has_waiting_work():
+                return list(rows)
+            limits = store.provider_limits()
+            # Preserve runnable batch slots when older entries are waiting.
+            return sorted(rows, key=lambda item: store.job_provider_availability(
+                'source', source_ids.get(id(item[1])), compile_provider_engines(compile_cfg, item[1]),
+                limits, observed)[0] != 'runnable')
+    except FileNotFoundError:
+        return list(rows)
 
 
 def _process_claimed_job(root, config, compile_cfg, job, selected_route, frozen, budget, source_id):
@@ -1837,7 +1845,8 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
     max_per_run = max(1, min(
         int(budget_of(compile_cfg).get("extractorPerRun", 10) or 10), settings_types.MAX_COMPILE_PER_RUN
     ))
-    rows = _claim_order(root, compile_cfg, kept)
+    source_ids = {id(item['payload']): item['jobId'] for item in getattr(claimed, 'jobs', ())}
+    rows = _claim_order(root, compile_cfg, kept, source_ids)
     overflow = [raw for raw, _ in rows[max_per_run:]]
     rows = rows[:max_per_run]
     remaining = list(malformed) + overflow
@@ -1846,7 +1855,6 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
     proof_moved = False
     attempt_budget = {'remaining': max_per_run}
     verify_targets: list[str] = []
-    source_ids = {id(item['payload']): item['jobId'] for item in getattr(claimed, 'jobs', ())}
     try:
         for idx, (raw_line, job) in enumerate(rows):
             had_proof_retry = '_sourceProofRetry' in job

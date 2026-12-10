@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import json
 import hashlib
+import errno
 import math
 import os
 import stat
 import re
 import time
-import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 import subprocess
@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.settings.types import REASONING_EFFORTS
-from memvane.wiki.engines.types import LIMIT_REASON
+from memvane.wiki.engines.types import LIMIT_REASON, TRANSPORT_WAIT_REASON
 from memvane.wiki.pipeline.types import provider_block
 
 BUILTIN_EXTRACTOR_ENGINES = {"claude", "codex", "hermes"}
@@ -80,10 +80,11 @@ def run_extractor(argv: list[str], payload: dict, timeout: int, root: Path) -> t
     except FileNotFoundError:
         # Binary genuinely absent → 127 sentinel lets the worker try `default`.
         return None, "extractor_failed", 127
-    except OSError:
+    except OSError as exc:
         # Present but unrunnable (PermissionError/ENOEXEC/ENOTDIR…) is a runtime/config
         # failure, NOT "CLI absent": return a non-127 code so it does NOT trigger fallback.
-        return None, "extractor_failed", None
+        invalid = isinstance(exc, PermissionError) or exc.errno in (errno.EACCES, errno.ENOEXEC, errno.ENOTDIR)
+        return None, "extractor_configuration_failed" if invalid else "extractor_failed", None
     except subprocess.TimeoutExpired:
         return None, "extractor_timeout", None
     if proc.stderr:
@@ -99,6 +100,8 @@ def run_extractor(argv: list[str], payload: dict, timeout: int, root: Path) -> t
         limit = extract_limit(payload.get('engine'), proc.stdout, proc.stderr)
         if limit is not None:
             return limit, LIMIT_REASON, proc.returncode
+        if proc.returncode == 64:
+            return None, "extractor_configuration_failed", proc.returncode
         return None, "extractor_failed", proc.returncode
     try:
         parsed = json.loads(proc.stdout)
@@ -142,7 +145,6 @@ def provider_limits(root):
 _CLAUDE_RESET = re.compile(r"\bresets\s+(?:(?P<month>[A-Za-z]{3,9})\s+(?P<day>\d{1,2}),?\s+)?"
                            r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<ampm>am|pm)?"
                            r"\s+\((?P<zone>[A-Za-z][A-Za-z0-9_+./-]{0,64})\)", re.I)
-_KEYCHAIN_MODIFIED = re.compile(rb'^\s*"mdat"[^=\n]*=([^\n]{1,128})$', re.M)
 
 
 def _claude_banner_reset(line):
@@ -174,46 +176,68 @@ def _claude_banner_reset(line):
     return {'resetAt': due.timestamp(), 'bannerReset': found[0].lower()}
 
 
-def _keychain_auth_revision():
-    """Read the login item's revision metadata. The command does not request its value."""
-    if sys.platform != 'darwin' or os.environ.get('CLAUDE_CONFIG_DIR'):
-        return None
-    path = Path.home() / 'Library/Keychains/login.keychain-db'
+def _read_auth_metadata(path):
+    """Read a bounded, owned regular file. Callers select stable fields only."""
+    if not path.is_absolute():
+        return {}
     try:
-        info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-            return None
-        result = subprocess.run(['/usr/bin/security', 'find-generic-password',
-                                 '-s', 'Claude Code-credentials', str(path)],
-                                stdin=subprocess.DEVNULL, capture_output=True, timeout=2, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    modified = _KEYCHAIN_MODIFIED.search(result.stdout) if result.returncode == 0 else None
-    if modified is None:
-        return None
-    return hashlib.sha256(str(path).encode() + b'\0' + modified[1]).hexdigest()
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > 262144:
+                return {}
+            raw = handle.read(262145)
+            if len(raw) > 262144:
+                return {}
+            value = json.loads(raw)
+            return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _scope_values(value):
+    names = value.split() if isinstance(value, str) else value if isinstance(value, list) else ()
+    return sorted({name for name in names if isinstance(name, str) and name})
 
 
 def _auth_revision(engine):
-    """Observe a native login store's revision without opening credential contents."""
-    stores = {'codex': ('CODEX_HOME', '.codex', 'auth.json'),
-              'claude': ('CLAUDE_CONFIG_DIR', '.claude', '.credentials.json')}
-    if engine not in stores:
+    """Compare account and grant fields, excluding access and refresh tokens."""
+    if engine == 'codex':
+        folder = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
+        data = _read_auth_metadata(folder / 'auth.json')
+        oauth = data.get('tokens')
+        oauth = oauth if isinstance(oauth, dict) else {}
+        account = oauth.get('account_id') or data.get('account_id')
+        organization = oauth.get('organization_id')
+        scope = _scope_values(oauth.get('scope') or data.get('scope'))
+    elif engine == 'claude':
+        override = os.environ.get('CLAUDE_CONFIG_DIR')
+        folder = Path(override or Path.home() / '.claude')
+        profile = _read_auth_metadata((folder if override else Path.home()) / '.claude.json')
+        oauth = profile.get('oauthAccount')
+        oauth = oauth if isinstance(oauth, dict) else {}
+        account = oauth.get('accountUuid')
+        organization = oauth.get('organizationUuid')
+        credentials = _read_auth_metadata(folder / '.credentials.json').get('claudeAiOauth')
+        scope = _scope_values(credentials.get('scopes')) if isinstance(credentials, dict) else []
+    else:
         return None
-    variable, default, name = stores[engine]
-    path = Path(os.environ.get(variable) or Path.home() / default) / name
-    if not path.is_absolute():
-        return None
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        return (_keychain_auth_revision() or 'missing') if engine == 'claude' else 'missing'
-    except OSError:
-        return None
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size == 0:
-        return None
-    identity = (str(path), info.st_ino, info.st_mtime_ns, info.st_size)
-    return hashlib.sha256(repr(identity).encode()).hexdigest()
+    account = account if isinstance(account, str) else None
+    organization = organization if isinstance(organization, str) else None
+    components = [hashlib.sha256(json.dumps(value).encode()).hexdigest() if value else ''
+                  for value in (account, organization, scope)]
+    return 'grant:' + ':'.join(components) if any(components) else None
+
+
+def _compare_grants(prior, observed):
+    current = observed.split(':')[1:]
+    before = prior.split(':')[1:] if isinstance(prior, str) and prior.startswith('grant:') else []
+    if len(before) != len(current):
+        return False, observed
+    changed = any(old and new and old != new for old, new in zip(before, current))
+    # A temporarily unreadable field does not erase a previously known baseline.
+    combined = 'grant:' + ':'.join(new or old for old, new in zip(before, current))
+    return changed, combined
 
 
 def refresh_provider_auth(root):
@@ -228,10 +252,19 @@ def refresh_provider_auth(root):
         return
     for engine, row in limits.items():
         old = row['payload'].get('authRevision')
-        revision = _auth_revision(engine) if old else None
-        if revision not in (None, 'missing', old):
-            with pipeline.open_pipeline(root) as store:
+        revision = _auth_revision(engine)
+        if revision is None or revision == old:
+            continue
+        changed, baseline = _compare_grants(old, revision)
+        if not changed and baseline == old:
+            continue
+        with pipeline.open_pipeline(root) as store:
+            if changed:
+                # Rule 3: a concurrent newer provider response keeps its gate.
                 store.clear_provider_limit(engine, started_ns=row['updatedNs'], shared=False)
+            else:
+                # A newly observable component gains a baseline without clearing the gate.
+                store.remember_provider_auth(engine, row, baseline)
 
 
 def _number(value):
@@ -308,9 +341,10 @@ def extract_limit(engine, stdout, stderr):
     return None
 
 
-def call_paid(root, engine, key, proof, invoke):
+def call_paid(root, engine, key, proof, invoke, *, admit=None):
     """Fence a paid attempt before invocation and retain its failure evidence."""
     from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.pipeline.types import PAID_ATTEMPT_KIND
 
     refresh_provider_auth(root)
     blocked, _ = provider_block((engine,), provider_limits(root), time.time())
@@ -318,6 +352,12 @@ def call_paid(root, engine, key, proof, invoke):
         return None, LIMIT_REASON, None
     started = time.time_ns()
     with pipeline.open_pipeline(root) as store:
+        prior = store.get_suppression(PAID_ATTEMPT_KIND, key)
+        wait = prior['payload'].get('transport') if prior and prior['bodyHash'] == proof else None
+        if wait is not None and (wait['due'] is None or wait['due'] > time.time()):
+            return None, TRANSPORT_WAIT_REASON, None
+        if admit is not None and not admit():
+            return None, 'extractor_budget_deferred', None
         if not store.track_paid_attempt(key, proof):
             return None, 'paid_attempt_stalled', None
     auth_revision = _auth_revision(engine)
@@ -333,7 +373,12 @@ def call_paid(root, engine, key, proof, invoke):
                 limit['authRevisions'][engine] = auth_revision
                 store.note_provider_limit(engine, limit, permanent=limit['code'] in PERMANENT_CODES)
         if reason is None:
+            # Rule 3: a newer gate stays in force and its timed wake can retry.
             store.clear_provider_limit(engine, started_ns=started)
+            store.clear_transport_failures(engine, started_ns=started)
+        elif reason in ('extractor_failed', 'extractor_timeout') and code != 127:
+            store.note_transport_failure(key, proof, engine, now=time.time())
+            return None, TRANSPORT_WAIT_REASON, code
         elif not store.track_paid_attempt(key, proof, outcome='extractor_unavailable' if code == 127 else reason):
             return None, 'paid_attempt_stalled', None
     return result, reason, code
@@ -343,4 +388,5 @@ def complete_attempt(root, key, proof):
     from memvane.wiki.pipeline import api as pipeline
 
     with pipeline.open_pipeline(root) as store:
+        # Rule 3: retention can reap an attempt once its job is closed.
         store.track_paid_attempt(key, proof, outcome='complete')

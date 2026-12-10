@@ -129,7 +129,7 @@ class EnginePolicyTests(unittest.TestCase):
                              (None, 'extractor_failed', 127))
         with patch('memvane.runtime.api.provider_run', side_effect=PermissionError):
             self.assertEqual(api.run_extractor(['unrunnable'], {}, 10, Path('/tmp')),
-                             (None, 'extractor_failed', None))
+                             (None, 'extractor_configuration_failed', None))
         for code in (1, 2, 127):
             with self.subTest(code=code):
                 proc = SimpleNamespace(returncode=code, stdout='', stderr='')

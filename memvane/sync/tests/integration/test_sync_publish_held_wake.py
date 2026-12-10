@@ -165,6 +165,11 @@ class SyncPublishHeldWake(FixtureCase):
             for _ in range(2):
                 product_sync_worker._wake_capacity_jobs(decision, {}, None)
             wake.assert_not_called()
+            with mock.patch.object(pipeline, 'open_pipeline', side_effect=OSError('fixture ledger read failed')):
+                self.assertIsNone(verify.has_runnable_deferred_reviews(root, cfg))
+                product_sync_worker._wake_capacity_jobs(decision, {}, None)
+            wake.assert_called_once()
+            wake.reset_mock()
             self.assertFalse(log.exists())
             with pipeline.open_pipeline(root, readonly=True) as store:
                 self.assertEqual(store.job_blob('verify', parked['jobId']).decode(), data['pendingBytes'])
@@ -172,6 +177,12 @@ class SyncPublishHeldWake(FixtureCase):
             os.environ['PATH'] = os.pathsep.join((str(with_cli), '/usr/bin', '/bin'))
             product_sync_worker._wake_capacity_jobs(decision, {}, None)
             wake.assert_called_once_with(root, (decision, {}), owner=None)
+            worker_env = {'PATH': os.pathsep.join((str(without_cli), '/usr/bin', '/bin'))}
+            with mock.patch.dict(os.environ, worker_env):
+                verify.run(root, cfg, cfg['compile'])
+            self.assertEqual(self._verify_records(root)[0]['state'], 'deferred')
+            product_sync_worker._wake_capacity_jobs(decision, {}, None)
+            self.assertEqual(wake.call_count, 1)
             for _ in range(2):
                 verify.run(root, cfg, cfg['compile'])
                 product_sync_worker._wake_capacity_jobs(decision, {}, None)

@@ -38,6 +38,7 @@ from memvane.wiki.pipeline.types import (AUDIT_KINDS, AUDIT_RETENTION, CAPACITY_
 SUPPRESSION_CURSOR = 'retention.suppressionCursor'
 TERMINAL_JOB_STATES = ('done', 'dropped')
 _DELETION_CURSOR = 'retention.permanentDeletionCursor'
+_ABSENT_PROOF_CURSOR = 'retention.absentProofCursor'
 _DELETION_BATCH = 16
 _PROOF_RETENTION_BATCH = 64
 
@@ -258,7 +259,8 @@ class RetentionMixin:
         return [{'kind': r['kind'], 'key': r['key'], 'updatedNs': r['updated_ns'],
                  'bodyHash': r['body_hash'], 'payloadJson': r['payload_json']} for r in rows]
 
-    def prune_suppressions(self, batch: list[dict], gone: list[dict], budget: int = RETENTION_BATCH) -> int:
+    def prune_suppressions(self, batch: list[dict], gone: list[dict], budget: int = RETENTION_BATCH,
+                           *, cursor_key=SUPPRESSION_CURSOR) -> int:
         """Delete ``gone`` rows unless rewritten since the batch was read; advance the cursor."""
         removed = 0
         with self._write_tx() as cur:
@@ -269,8 +271,40 @@ class RetentionMixin:
                 removed += cur.rowcount
             last = json.dumps([batch[-1]['kind'], batch[-1]['key']]) if len(batch) >= budget else ''
             cur.execute('INSERT INTO pipeline_meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET '
-                        'value = excluded.value', (SUPPRESSION_CURSOR, last))
+                        'value = excluded.value', (cursor_key, last))
         return removed
+
+    def prune_absent_progress(self, prove_target, *, now=None):
+        """Collect old proofs whose recorded card targets are all provably absent."""
+        cutoff = int((time.time() if now is None else now()) * 10**9) - TERMINAL_RETENTION_NS
+        cursor = self.meta_get(_ABSENT_PROOF_CURSOR)
+        after_kind, after_key = json.loads(cursor) if cursor else ('', '')
+        rows = self._conn.execute(
+            'SELECT kind,key,updated_ns,body_hash,payload_json FROM suppressions WHERE kind IN (?,?,?,?) '
+            'AND updated_ns<=? AND (kind>? OR (kind=? AND key>?)) ORDER BY kind,key LIMIT ?',
+            (VERIFY_VERDICT_KIND, VERIFY_PROOF_KIND, 'supersession', SUPERSESSION_PROOF_KIND,
+             cutoff, after_kind, after_kind, after_key, _DELETION_BATCH))
+        batch, gone = [], []
+        for row in rows:
+            kind, key = row['kind'], row['key']
+            item = {'kind': kind, 'key': key, 'updatedNs': row['updated_ns'],
+                    'bodyHash': row['body_hash'], 'payloadJson': row['payload_json']}
+            batch.append(item)
+            try:
+                if kind == VERIFY_VERDICT_KIND:
+                    targets = [key]
+                elif kind == VERIFY_PROOF_KIND:
+                    targets = [json.loads(key)[0]]
+                else:
+                    payload = json.loads(row['payload_json'])
+                    targets = payload.get('written') if payload.get('outcome') != 'pending' else None
+                if targets and all(isinstance(target, str) and prove_target(target) for target in targets):
+                    gone.append(item)
+            except (IndexError, KeyError, ValueError, TypeError):
+                continue
+        if not batch and not cursor:
+            return 0
+        return self.prune_suppressions(batch, gone, _DELETION_BATCH, cursor_key=_ABSENT_PROOF_CURSOR)
 
     def has_permanent_deletion_receipts(self) -> bool:
         return self._conn.execute("SELECT 1 FROM suppressions WHERE kind=? "
@@ -314,8 +348,15 @@ class RetentionMixin:
         removed = 0
         for receipt in rows:
             item = json.loads(receipt['payload_json'])
-            if prove_absence(receipt['key'], item):
+            proven, blocked = prove_absence(receipt['key'], item)
+            if proven:
                 removed += self._settle_permanent_deletion(receipt, item)
+            elif blocked is not None and blocked != item.get('absenceBlocked'):
+                # Rule 3: if this hint is lost, the unsettled receipt can be checked again.
+                with self._write_tx() as cur:
+                    cur.execute('UPDATE suppressions SET payload_json=? WHERE kind=? AND key=? AND payload_json=?',
+                                (json.dumps({**item, 'absenceBlocked': blocked}, sort_keys=True),
+                                 PERMANENT_DELETION_KIND, receipt['key'], receipt['payload_json']))
         self.meta_set(_DELETION_CURSOR, rows[-1]['key'] if len(rows) == _DELETION_BATCH else '')
         return removed
 

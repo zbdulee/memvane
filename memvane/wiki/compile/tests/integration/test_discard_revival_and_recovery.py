@@ -360,6 +360,21 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
         self.assertEqual(wiki_card.unresolved_pending_refreshes(self.root), [])
         self.assertIn('status: verified', (self.card.parent / 'beta.md').read_text())
 
+        from memvane.wiki.compile import selected_execution
+        waiting = selected_execution._backlog(self.root, source_q, bound)
+        real_lstat = os.lstat
+
+        def unreadable(path, *args, **kwargs):
+            if path == self.card:
+                raise PermissionError(errno.EACCES, 'fixture intent target is unobservable')
+            return real_lstat(path, *args, **kwargs)
+
+        with mock.patch.object(os, 'lstat', unreadable), pipeline.open_pipeline(self.root) as store:
+            for _ in range(2):
+                store.recover_card_intents(self.root, self.card.parent.parent)
+            self.assertEqual(store.pending_discard_intent_count(schedulable=True), 0)
+        self.assertEqual(selected_execution._backlog(self.root, source_q, bound), waiting)
+
         with mock.patch.object(workspace, 'request_sync', return_value=True):
             self.assertEqual(wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound), 0)
         self.assertEqual([c['task'] for c in fake.calls], ['extract', 'verify'])

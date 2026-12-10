@@ -64,8 +64,8 @@ from memvane.wiki.card import api as yaml_scalars
 from memvane.wiki.workspace.api import read_queue
 from memvane.wiki.verify.review_queue import candidate_matches_job
 from memvane.wiki.verify.verification_stamp import render_discard_text, render_verification_text
-from memvane.wiki.engines.types import LIMIT_REASON
-from memvane.wiki.pipeline.types import provider_block, verify_retry_due
+from memvane.wiki.engines.types import LIMIT_REASON, TRANSPORT_WAIT_REASON
+from memvane.wiki.pipeline.types import verify_retry_due
 # 경로는 전부 `compile_paths` 상수 테이블에서 온다.
 VERIFY_QUEUE_DEFAULT = cp.rel(ct.VERIFY_QUEUE)
 VERDICT_VALUES = {"pass", "fail", "inconclusive"}
@@ -450,8 +450,7 @@ def defer_or_drop(
 
     어느 사유든 이 후보를 식히고(다음 run이 다음 후보로 degrade) 잡을 보존한다. 갈리는 것은
     **종점의 유무**다:
-      - timeout·실행 실패는 진짜 transient(부하·네트워크·일시적 CLI 상태)라 기존대로 **항상
-        보존**한다. 여기서 폐기하면 그 카드는 영원히 검수되지 않는다.
+      - 일시적인 transport 실패는 원장의 호출 대기로 보존하고 이 경로에 넘기지 않는다.
       - `invalid_extractor_json`/`invalid_verdict`(exit 0 + 쓰레기 stdout)는 같은 입력에서
         재현되는 **설정 오류**다. 남은 후보가 있으면 degrade하고, 후보가 다 떨어지면 폐기한다 —
         보존하면 cooldown 만료마다 전 후보를 다시 호출하는 **영구 과금 루프**가 되고, 그것은
@@ -663,9 +662,9 @@ def _paid_verdict(root: Path, config: dict, compile_cfg: dict, vcfg: dict, job: 
             capability_declared=requested.get("capabilityDeclared") is True,
         )},
     }
-    if reason == LIMIT_REASON:
-        log_verdict(log_path, {**base_record(job), 'result': 'deferred', 'reason': LIMIT_REASON, 'engine': engine})
-        return 'queued', LIMIT_REASON, False
+    if reason in (LIMIT_REASON, TRANSPORT_WAIT_REASON):
+        log_verdict(log_path, {**base_record(job), 'result': 'deferred', 'reason': reason, 'engine': engine})
+        return 'queued', reason, False
     if reason == 'paid_attempt_stalled':
         log_verdict(log_path, {**base_record(job), 'result': 'skipped', 'reason': 'requeue_exhausted', 'engine': engine})
         return 'dropped', 'requeue_exhausted', True
@@ -1023,6 +1022,7 @@ def _obtain_verdict(root: Path, config: dict, compile_cfg: dict, vcfg: dict, sto
     if outcome[0] != 'verdict':
         return None, _finish_non_verdict(root, store, job, expected, outcome)
     recorded = outcome[1]
+    # Rule 1: the answer must survive a crash before settlement can proceed.
     if not _record_raw_verdict(store, row, token, job, expected, recorded):
         return None, ("queued", "claim_lost", False)
     engines.complete_attempt(root, *_verify_attempt_identity(
@@ -1205,6 +1205,7 @@ def run(
     returned = 0
     host_cache: dict = {}
     with pipeline.open_pipeline(root) as store:
+        # Rule 3: an interrupted resume leaves the replacement in its deferred row.
         store.resume_environment_reviews(lambda job: verification_environment(root, compile_cfg, job.get('engine')))
         recovered = store.recover_dead_claims('verify')
         if recovered['exhausted']:
@@ -1212,11 +1213,12 @@ def run(
         limits = store.provider_limits()
         blocked = recovery['blockedTargets']
         observed = time.time()
-        batch = store.claim_verify_batch(os.getpid(), token, budget=budget, produced=produced,
-                                         eligible=lambda job: job.get('targetPath') not in blocked
-                                         and verify_retry_due(job, observed) is None
-                                         and not provider_block(verify_provider_engines(compile_cfg, job),
-                                                                limits, observed)[0])
+        def eligible(job_id, job):
+            return (job.get('targetPath') not in blocked and verify_retry_due(job, observed) is None
+                    and store.job_provider_availability(
+                        'verify', job_id, verify_provider_engines(compile_cfg, job), limits, observed)[0] == 'runnable')
+
+        batch = store.claim_verify_batch(os.getpid(), token, budget=budget, produced=produced, eligible_job=eligible)
         try:
             for row in batch['claimed']:
                 wiki_selected_laya.recheck(selected_route)

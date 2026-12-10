@@ -7,6 +7,7 @@ Mixed into :class:`memvane.wiki.pipeline.store.PipelineStore`.
 """
 from __future__ import annotations
 
+from collections import defaultdict, deque
 import json
 import time
 import uuid
@@ -20,6 +21,11 @@ MAX_ATTEMPTS = 3
 
 def _dumps(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+
+
+def _source_return_key(payload):
+    # An engine fallback receipt advances the same source operation.
+    return _dumps({key: value for key, value in payload.items() if key != '_fallbackAttempts'})
 
 
 def _table(queue: str) -> str:
@@ -124,17 +130,31 @@ class JobQueueMixin:
 
     def finish_claim(self, queue: str, claim_token: str, remaining: list[dict], *,
                      pending_blobs: list | None = None) -> int:
-        """Drop the claim's rows and queue ``remaining`` ahead of rows queued since the claim."""
+        """Return unfinished jobs ahead of jobs queued since the claim."""
         table = _table(queue)
         with self._write_tx() as cur:
-            first = cur.execute(
-                f'SELECT MIN(created_ns) FROM {table} WHERE claim_token = ?', (claim_token,),
-            ).fetchone()[0]
-            cur.execute(f'DELETE FROM {table} WHERE claim_token = ?', (claim_token,))
-            base = int(first) if first is not None else time.time_ns()
+            original = cur.execute(
+                f'SELECT job_id, payload_json, created_ns FROM {table} WHERE claim_token = ? '
+                'ORDER BY created_ns, job_id', (claim_token,),
+            ).fetchall()
+            unchanged_sources = defaultdict(deque)
+            if queue == 'source':
+                for row in original:
+                    unchanged_sources[_source_return_key(json.loads(row['payload_json']))].append(row['job_id'])
+            now = time.time_ns()
+            base = original[0]['created_ns'] if original else now
             for index, payload in enumerate(remaining):
-                blob = pending_blobs[index] if pending_blobs is not None else None
-                self._insert_job(cur, queue, payload, base + index, pending_blob=blob)
+                same_rows = unchanged_sources.get(_source_return_key(payload)) if unchanged_sources else None
+                if same_rows:
+                    # A normal return keeps the paid attempt's job id. Only
+                    # interrupted claims accrue claim recovery attempts.
+                    cur.execute("UPDATE compile_jobs SET state='queued', claim_pid=NULL, claim_token=NULL, "
+                                'attempt_count=0, payload_json=?, created_ns=?, updated_ns=? WHERE job_id=?',
+                                (_dumps(payload), base + index, now, same_rows.popleft()))
+                else:
+                    blob = pending_blobs[index] if pending_blobs is not None else None
+                    self._insert_job(cur, queue, payload, base + index, pending_blob=blob)
+            cur.execute(f'DELETE FROM {table} WHERE claim_token = ?', (claim_token,))
         return len(remaining)
 
     def recover_dead_claims(self, queue: str, is_alive=None, *, max_attempts: int = MAX_ATTEMPTS) -> dict:

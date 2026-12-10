@@ -32,9 +32,9 @@ def run_extractor(argv, payload, timeout, root):
     return implementation(argv, payload, timeout, root)
 
 
-def call_paid(root, engine, key, proof, invoke):
+def call_paid(root, engine, key, proof, invoke, *, admit=None):
     from memvane.wiki.engines.execution import call_paid as implementation
-    return implementation(root, engine, key, proof, invoke)
+    return implementation(root, engine, key, proof, invoke, admit=admit)
 
 
 def provider_limits(root):

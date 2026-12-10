@@ -490,26 +490,48 @@ def reload_payloads(root: Path, config: dict, *, selected_route=None, blocked_ta
     return payloads, counts
 
 
-def has_runnable_deferred_reviews(root, config=None):
-    """Read the wake boundary without changing the deferred row or its candidate."""
+def _deferred_review_environment(root, config):
     from functools import lru_cache
     from memvane.settings import api as settings
-    from memvane.wiki.pipeline import api as pipeline
     from memvane.wiki.verify.wiki_verify_worker import verification_environment
+
+    if config is None:
+        config = (settings.find_project_config(str(root)) or {}).get('config') or {}
 
     @lru_cache(maxsize=None)
     def observed(engine):
         return verification_environment(root, config.get('compile') or {}, engine)
 
+    return config, lambda job: observed(job.get('engine'))
+
+
+def has_runnable_deferred_reviews(root, config=None):
+    """Read the wake boundary without changing the deferred row or its candidate."""
+    from memvane.wiki.pipeline import api as pipeline
+
     try:
-        if config is None:
-            config = (settings.find_project_config(str(root)) or {}).get('config') or {}
+        config, context_for = _deferred_review_environment(root, config)
         with pipeline.open_pipeline(root, readonly=True) as store:
             return store.has_legacy_deferred_reviews() or (_verify_enabled(config) and any(
-                store.environment_review_payloads(lambda job: observed(job.get('engine')))))
+                store.environment_review_payloads(context_for, exclude_offered=True)))
     except (OSError, ValueError, sqlite3.Error):
-        return False
+        return None
 
+
+def remember_deferred_review_offer(root):
+    from memvane.wiki.pipeline import api as pipeline
+
+    try:
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            if not store.queued_jobs('verify', states=('deferred',)):
+                return
+        config, context_for = _deferred_review_environment(root, None)
+        if _verify_enabled(config):
+            with pipeline.open_pipeline(root) as store:
+                store.remember_environment_review_offer(context_for)
+    except (OSError, ValueError, sqlite3.Error):
+        # Rule 3: a stored offer is only a hint to avoid asking twice.
+        pass
 
 def reload_unreviewed(root: Path, config: dict) -> dict | None:
     """Queue the one-time review reload; None when it already ran or review is off.

@@ -190,6 +190,7 @@ def scan(root, bound, source_revision: dict, *, retry_seconds: int | None = None
         unreadable = saved.get('unreadable', 0)
         superseded = []
         anchors = {}
+        anchors_truncated = False
         if saved.get('superseded'):
             # A resumable pre-extraction scan only needs a yes/no result.
             superseded.append((wiki_root / saved['superseded'], ''))
@@ -219,15 +220,19 @@ def scan(root, bound, source_revision: dict, *, retry_seconds: int | None = None
             if state == SUPERSEDED:
                 superseded.append((path, text))
                 saved['superseded'] = rel_card.as_posix()
-            if state in (SUPERSEDED, REFRESHABLE) and len(anchors) <= MAX_RECORDED_CARDS:
-                anchors[path.relative_to(Path(root)).as_posix()] = hashlib.sha256(data).hexdigest()
+            if state in (SUPERSEDED, REFRESHABLE):
+                if len(anchors) < MAX_RECORDED_CARDS:
+                    anchors[path.relative_to(Path(root)).as_posix()] = hashlib.sha256(data).hexdigest()
+                else:
+                    anchors_truncated = True
             refreshable += state == REFRESHABLE
             saved['refreshable'] = refreshable
         if time.monotonic() > deadline:
             if retry_seconds is not None:
                 raise ProofScanDeadline
             return None
-        return {'superseded': superseded, 'refreshable': refreshable, 'unreadable': unreadable, 'anchors': anchors,
+        return {'superseded': superseded, 'refreshable': refreshable, 'unreadable': unreadable,
+                'anchors': anchors, 'anchorsTruncated': anchors_truncated,
                 'wikiRoot': wiki_root}
     except ProofScanDeadline:
         raise
@@ -272,6 +277,8 @@ def _record_witness(root, revision, payload, selected):
 
     try:
         anchors = payload.get('anchors') or {}
+        if payload.get('anchorsTruncated') or len(anchors) > MAX_RECORDED_CARDS:
+            anchors = {}
 
         def matches(target):
             data = read(target)
@@ -338,7 +345,7 @@ def record_failure(root, reason: str, cpath, job, selected=None) -> None:
             return
     found = scan(root, selected, attempt)
     if found is not None and (found['superseded'] or found['refreshable']):
-        _record(root, attempt, 'failed', cpath, job, reason=reason, anchors=found['anchors'])
+        _record(root, attempt, 'failed', cpath, job, reason=reason, **_anchor_fields(found))
 
 
 class Outcomes:
@@ -400,6 +407,10 @@ def ratio_held(unreturned: int, superseded: int) -> bool:
     return unreturned >= RATIO_MIN and unreturned > RATIO_LIMIT * superseded
 
 
+def _anchor_fields(scan_result):
+    return {key: scan_result[key] for key in ('anchors', 'anchorsTruncated')}
+
+
 def record_after(root, job: dict, source_revision: dict, selected, cpath, outcomes: Outcomes,
                  truncated: bool) -> None:
     """Record what a finished extraction means for the source's old cards; retire nothing yet."""
@@ -415,22 +426,22 @@ def record_after(root, job: dict, source_revision: dict, selected, cpath, outcom
         cpath.append({**_diagnostic_row('skipped', job, 'superseded_scan_skipped_pages'),
                       'pages': found['unreadable']})
     if not outcomes.complete or not outcomes.written | outcomes.named:
-        _record(root, source_revision, 'incomplete', cpath, job, anchors=found['anchors'])
+        _record(root, source_revision, 'incomplete', cpath, job, **_anchor_fields(found))
         return
     if truncated:
         # The extractor saw only the first maxSourceChars: a card it did not
         # return may describe the rest, so nothing here is evidence of absence.
         cpath.append(_diagnostic_row('deferred', job, 'superseded_held_truncated'))
-        _record(root, source_revision, 'held_truncated', cpath, job, anchors=found['anchors'],
-                written=sorted(outcomes.written), named=sorted(outcomes.named))
+        _record(root, source_revision, 'held_truncated', cpath, job,
+                written=sorted(outcomes.written), named=sorted(outcomes.named), **_anchor_fields(found))
         return
     if len(outcomes.written) + len(outcomes.named) > MAX_RECORDED_CARDS:
         # The exclusion list must be whole or a returned card could retire.
-        _record(root, source_revision, 'incomplete', cpath, job, reason='too_many_cards', anchors=found['anchors'])
+        _record(root, source_revision, 'incomplete', cpath, job, reason='too_many_cards', **_anchor_fields(found))
         return
     keep = outcomes.written | outcomes.named
     unreturned = _unreturned(root, found['superseded'], keep)
-    fields = {'written': sorted(outcomes.written), 'named': sorted(outcomes.named), 'anchors': found['anchors']}
+    fields = {'written': sorted(outcomes.written), 'named': sorted(outcomes.named), **_anchor_fields(found)}
     if unreturned and not outcomes.written:
         # Only merge-needed outcomes: no rewritten card will pass review, so
         # nothing vouches for the answer; keep every card.
@@ -528,7 +539,7 @@ def _settle_one(root: Path, selected, path: str, sha: str, payload: dict, open_t
                       else 'wait' if name in open_targets else 'fail')
     if 'wait' in states:
         return
-    fields = {k: payload.get(k) for k in ('written', 'named', 'anchors')}
+    fields = {k: payload.get(k) for k in ('written', 'named', 'anchors', 'anchorsTruncated')}
     if not states:
         _record(root, revision, 'held_no_rewrite', log, job, **fields)
         return

@@ -170,6 +170,42 @@ class VerifyRepairRegressions(ReviewReload):
         self.assertEqual(calls, ['claude', 'codex', 'claude'])
         self.assertEqual(engines_api.provider_limits(self.root), {})
 
+    def test_transport_failures_wait_without_losing_the_live_review(self):
+        from memvane.wiki.compile.selected_execution import work_availability
+
+        self.fresh_project()
+        self.config['compile'].setdefault('budget', {})['verifyPerRun'] = 1
+        self.compile_card('alpha')
+        observed = time.time()
+        calls = []
+        recovered = False
+
+        def reply(_argv, payload, _timeout, _root):
+            calls.append(Path(payload['card']['path']).name)
+            return (PASS, None, 0) if recovered else (None, 'extractor_timeout', None)
+
+        with mock.patch.object(engines_api, 'run_extractor', reply):
+            for delay in (30, 120, 600):
+                with mock.patch.object(time, 'time', return_value=observed):
+                    self.run_verify(3)
+                    state = work_availability(self.root, self.config)
+                    self.assertEqual((state['runnable']['verify'], state['settlementWaiting'], state['nextDue']),
+                                     (0, 1, observed + delay))
+                observed += delay
+            with mock.patch.object(time, 'time', return_value=observed):
+                self.run_verify(3)
+                waiting, = self.records()
+                self.assertEqual((waiting['state'], waiting['reason']), ('queued', 'extractor_transport_wait'))
+                self.assertIsNone(work_availability(self.root, self.config)['nextDue'])
+            with mock.patch.object(time, 'time', return_value=observed + 86400):
+                self.run_verify(2)
+                self.assertEqual(calls, ['alpha.md'] * 4)
+                recovered = True
+                self.compile_card('beta')
+                self.run_verify(2)
+        self.assertEqual(calls, ['alpha.md'] * 4 + ['beta.md', 'alpha.md'])
+        self.assertEqual((self.status('alpha'), self.status('beta')), ('verified', 'verified'))
+
     def test_f16_no_reset_reaches_signal_only_and_permanent_quota_does_not_probe(self):
         for code, waits in (('rate_limit_error', [600, 1200, 2400, 4800, 7200]),
                             ('subscription_inactive', [])):
@@ -202,9 +238,10 @@ class VerifyRepairRegressions(ReviewReload):
         claude, codex = self.tmp / 'test-claude-login', self.tmp / 'test-codex-login'
         claude.mkdir()
         codex.mkdir()
-        credentials = claude / '.credentials.json'
-        credentials.write_text('fixture login marker')
-        (codex / 'auth.json').write_text('fixture login marker')
+        profile = claude / '.claude.json'
+        profile.write_text(json.dumps({'oauthAccount': {'accountUuid': 'fixture-old'}}))
+        codex_auth = codex / 'auth.json'
+        codex_auth.write_text(json.dumps({'tokens': {'account_id': 'fixture-codex', 'access_token': 'before'}}))
         scope = hashlib.sha256(b'test shared account').hexdigest()
         first_calls = []
 
@@ -219,7 +256,10 @@ class VerifyRepairRegressions(ReviewReload):
                 self.run_verify(2)
             self.assertEqual(first_calls, ['claude'])
             self.assertEqual(set(engines_api.provider_limits(self.root)), {'claude', 'codex'})
-            credentials.write_text('fixture revised login marker')
+            codex_auth.write_text(json.dumps({'tokens': {'account_id': 'fixture-codex', 'access_token': 'after'}}))
+            engines_api.refresh_provider_auth(self.root)
+            self.assertEqual(set(engines_api.provider_limits(self.root)), {'claude', 'codex'})
+            profile.write_text(json.dumps({'oauthAccount': {'accountUuid': 'fixture-new'}}))
             status = work_availability(self.root, self.config)
             self.assertEqual((status['runnable']['verify'], status['quotaOnly']['verify']), (1, 1))
             fake = self.fake(FAIL)

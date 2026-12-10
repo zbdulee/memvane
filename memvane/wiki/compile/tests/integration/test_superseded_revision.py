@@ -247,6 +247,50 @@ class SupersededRevision(FixtureCase):
         self.assertEqual(self.calls('extract'), extracted + 1)
         self.assertEqual(self.status('restored'), 'verified')
 
+    def test_old_proofs_of_absent_written_cards_are_collected(self):
+        from memvane.wiki.lifecycle import api as lifecycle
+        from memvane.wiki.pipeline.types import SUPERSESSION_PROOF_KIND
+
+        self.direct(['Original'])
+        self.run_verify()
+        self.source.write_text(REV2)
+        self.process([card('Written')])
+        self.run_verify()
+        self.direct(['Winner', 'Loser'])
+        self.run_verify()
+        target, loser = (self.path(slug).relative_to(self.root).as_posix() for slug in ('written', 'loser'))
+        with pipeline.open_pipeline(self.root) as store:
+            store.enqueue_dedup_pair('concepts/loser.md', 'concepts/winner.md', 0.95)
+            self.assertTrue(store.protected_review_records([target, loser]))
+            self.assertIsNotNone(store.get_suppression('supersession', 'docs/source.md'))
+        merged = subprocess.run([sys.executable, '-B', str(REPO / 'entry/run.py'), 'wiki-dedup-resolve',
+                                 '--cwd', str(self.root), '--index', '0', '--action', 'merge',
+                                 '--delete', 'concepts/loser.md'], text=True, capture_output=True, timeout=30)
+        self.assertEqual(merged.returncode, 0, merged.stderr)
+        self.assertFalse((self.root / loser).exists())
+        written_path = self.root / target
+        written_path.unlink()
+        mature = lambda: time.time() + 91 * 86400
+        original_lstat = os.lstat
+
+        def denied(path, *args, **kwargs):
+            if os.fspath(path) in ('written.md', str(written_path)):
+                raise PermissionError('fixture target is unobservable')
+            return original_lstat(path, *args, **kwargs)
+
+        with mock.patch.object(os, 'lstat', denied):
+            lifecycle.settle_absent_proofs(self.root, self.wiki, now=mature)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertIsNotNone(store.get_suppression('verify_verdict', target))
+            self.assertTrue(store.protected_review_records([target]))
+            self.assertIsNone(store.get_suppression('verify_verdict', loser))
+        self.assertGreater(lifecycle.settle_absent_proofs(self.root, self.wiki, now=mature), 0)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertIsNone(store.get_suppression('verify_verdict', target))
+            self.assertFalse(store.protected_review_records([target, loser]))
+            self.assertIsNone(store.get_suppression('supersession', 'docs/source.md'))
+            self.assertFalse(store.suppression_rows(SUPERSESSION_PROOF_KIND))
+
     def test_review_p2_1_superseded_source_proof_requires_current_file_evidence(self):
         from memvane.wiki.pipeline.types import SUPERSESSION_PROOF_KIND
 
@@ -331,6 +375,10 @@ class SupersededRevision(FixtureCase):
         self.assertEqual(lifecycle.settle_permanent_deletions(self.root, self.wiki, now=mature), 2)
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             self.assertIsNotNone(store.get_suppression('verify_verdict', target))
+        from memvane.kernel import paths as kernel_paths
+        with mock.patch.object(kernel_paths, 'run_git', wraps=kernel_paths.run_git) as git:
+            self.assertEqual(lifecycle.settle_permanent_deletions(self.root, self.wiki, now=mature), 0)
+        self.assertFalse(any('ls-tree' in call.args[0] for call in git.call_args_list))
         self.project.git('tag', '-d', 'still-restorable')
         self.source.parent.mkdir(exist_ok=True)
         real_lstat = os.lstat
@@ -773,6 +821,16 @@ class SupersededRevision(FixtureCase):
         self.assertEqual(self.record(), 'held_review_failed')
         self.assertEqual(self.process([card('Alpha')])[1], ['supersession_recorded'])
         self.assertEqual((self.calls('extract'), self.calls('verify'), self.record()), (1, 1, 'held_review_failed'))
+
+    def test_truncated_anchors_are_not_a_reuse_witness(self):
+        self.all_verified_then_rev2()
+        with mock.patch.object(supersession, 'MAX_RECORDED_CARDS', 2):
+            self.process([])
+            revision = self.project.revision(self.source)
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                payload = store.get_suppression('supersession', revision['path'])['payload']
+            self.assertEqual((len(payload['anchors']), payload['anchorsTruncated']), (2, True))
+            self.assertFalse(supersession.recorded(self.root, revision, self.bound))
 
     def test_no_proof_empty_answer_is_not_bought_again(self):
         self.all_verified_then_rev2()

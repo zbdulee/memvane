@@ -14,7 +14,7 @@ from memvane.settings import api as settings
 from memvane.wiki.card import api as wiki_freshness, types as wiki_markers
 from memvane.wiki.engines.api import (builtin_adapter_argv, call_paid, complete_attempt, provider_limits,
                                      refresh_provider_auth)
-from memvane.wiki.engines.types import LIMIT_REASON
+from memvane.wiki.engines.types import LIMIT_REASON, TRANSPORT_WAIT_REASON
 from memvane.wiki.pipeline.types import provider_block
 from memvane.wiki.workspace import api as workspace
 from memvane.wiki.compile.job_source import JobOutcome, SourceTarget
@@ -114,7 +114,7 @@ def _attempts(root, compile_cfg, job, target, revision, selected_route, plan, *,
     engine, argv, payload = plan.engine, None, plan.payload
     attempts = list(plan.prior_attempts)
     fallback = len(plan.available) > 1
-    quota_wait = False
+    quota_wait = transport_wait = False
     for attempt_engine, attempt_argv in plan.available:
         cached = continuing and attempt_engine == work.state['engine']
         if not cached and (continuing or attempt_argv is None or attempt_engine in plan.prior_attempts):
@@ -124,9 +124,6 @@ def _attempts(root, compile_cfg, job, target, revision, selected_route, plan, *,
         if not cached and provider_block((attempt_engine,), provider_limits(root), time.time())[0]:
             quota_wait = True
             continue
-        budget = get_budget()
-        if not cached and not _charge_attempt(budget, fallback, job, target, revision, attempts, record):
-            return None, None, None
         # The actual extraction is the trial. An unknown host may try the
         # remaining CLIs, with no health prompt and no repeated paid attempt.
         attempt_payload = _attempt_payload(payload, compile_cfg, attempt_engine, attempt_argv)
@@ -134,10 +131,17 @@ def _attempts(root, compile_cfg, job, target, revision, selected_route, plan, *,
             extracted, reason, returncode = work.answer(), None, 0
         else:
             key, proof = _attempt_identity(job, target, revision, attempt_engine, 'generation')
-            extracted, reason, returncode = call_paid(root, attempt_engine, key, proof, lambda: run_extractor(
-                attempt_argv, attempt_payload, plan.timeout, root))
+            extracted, reason, returncode = call_paid(
+                root, attempt_engine, key, proof,
+                lambda: run_extractor(attempt_argv, attempt_payload, plan.timeout, root),
+                admit=lambda: _charge_attempt(get_budget(), fallback, job, target, revision, attempts, record))
+            if reason == 'extractor_budget_deferred':
+                return None, None, None
             if reason == LIMIT_REASON:
                 quota_wait = True
+                continue
+            if reason == TRANSPORT_WAIT_REASON:
+                transport_wait = True
                 continue
         attempts.append(attempt_engine)
         if fallback and reason == 'resource_deferred':
@@ -158,10 +162,11 @@ def _attempts(root, compile_cfg, job, target, revision, selected_route, plan, *,
     if fallback:
         record('extractor_attempts', 'selected' if reason is None else 'unknown_host_attempts',
                attemptedEngines=attempts, selectedEngine=engine if reason is None else None)
-    if quota_wait and reason is not None and reason != 'resource_deferred':
+    if (quota_wait or transport_wait) and reason not in (None, 'resource_deferred'):
         if fallback:
             job['_fallbackAttempts'] = _receipt(job, target, revision, attempts)
-        return Extracted(engine, argv, payload, None, plan.timeout), LIMIT_REASON, None
+        hold = TRANSPORT_WAIT_REASON if transport_wait else LIMIT_REASON
+        return Extracted(engine, argv, payload, None, plan.timeout), hold, None
     return Extracted(engine, argv, payload, extracted, plan.timeout), reason, returncode
 
 
@@ -180,8 +185,8 @@ def extract(root, compile_cfg, job, target, revision, selected_route, plan, *,
     if freshness != wiki_markers.FRESH:
         record('extractor_failed', 'source_changed_during_extract')
         return False, True, []
-    if reason == LIMIT_REASON:
-        record('deferred', LIMIT_REASON)
+    if reason in (LIMIT_REASON, TRANSPORT_WAIT_REASON):
+        record('deferred', reason)
         return False, True, []
     if reason == 'paid_attempt_stalled':
         record('skipped', reason)
@@ -196,7 +201,7 @@ def extract(root, compile_cfg, job, target, revision, selected_route, plan, *,
         return False, True, []
     if reason:
         record('extractor_failed', reason)
-        if reason in ('invalid_extractor_json', 'missing_candidates'):
+        if reason in ('invalid_extractor_json', 'missing_candidates', 'extractor_configuration_failed'):
             job['_backfillSkipped'] = True
             return True, False, []
         cooldown_seconds = int(plan.extractor.get('cooldownSeconds', 600) or 600)

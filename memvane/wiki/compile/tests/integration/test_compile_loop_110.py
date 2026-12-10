@@ -119,6 +119,42 @@ class CompileLoop(FixtureCase):
         self.assertEqual(calls, ['claude', 'claude'])
         self.assertEqual(self.queued(), [])
 
+    def test_transport_drain_leaves_the_same_source_job_for_its_due_wake(self):
+        from memvane.wiki.pipeline import api as pipeline
+
+        self.edit()
+        now = time.time()
+        calls = []
+
+        def extract(_argv, payload, _timeout, _root):
+            calls.append(payload['source']['path'])
+            if len(calls) == 1:
+                return None, 'extractor_timeout', None
+            return {'candidates': []}, None, 0
+
+        with patch.object(self, 'extract', extract), patch.object(time, 'time', return_value=now):
+            job_ids = []
+            for _ in range(2):
+                result = self.selected_pass()
+                self.assertEqual((result['state'], result.get('reason'), result.get('nextDue')),
+                                 ('drained', 'verify_settlement_wait', now + 30), result)
+                with pipeline.open_pipeline(self.root, readonly=True) as store:
+                    job, = store.queued_jobs('source')
+                    job_ids.append(job['jobId'])
+                    self.assertEqual(job['payload']['source']['path'], SOURCE)
+                    pending = store.suppression_rows('paid_attempt')
+                    key, = pending
+                    self.assertTrue(key.startswith(f"compile:{job['jobId']}:"))
+            self.assertEqual(job_ids[:1], job_ids[1:])
+            self.assertEqual(calls, [SOURCE])
+            self.assertEqual(self.settled(), {})
+        with patch.object(self, 'extract', extract), patch.object(time, 'time', return_value=now + 30):
+            self.assertEqual(self.selected_pass()['state'], 'drained')
+        self.assertEqual(calls, [SOURCE, SOURCE])
+        self.assertEqual(self.queued(), [])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertFalse(store.suppression_rows('paid_attempt'))
+
     def worker_pass(self):
         """One worker pass; returns its JSON report."""
         output = io.StringIO()

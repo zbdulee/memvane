@@ -213,6 +213,7 @@ def _run_batch(project: dict, root: Path, items: list, budget, counts: dict) -> 
         if receipts_to_write and not batch.errors:
             try:
                 with pipeline.open_pipeline(root) as receipt_store:
+                    # Rule 3: deletion is committed and a missing receipt keeps proofs protected.
                     receipt_store.record_permanent_deletions(receipts_to_write)
             except (OSError, ValueError, sqlite3.Error):
                 counts['durabilityErrors'] += 1
@@ -360,20 +361,20 @@ def _git_checkout(root, deadline):
     return facts, identity
 
 
-def _absence_sweep(root, target, revisions, expected_git, deadline):
+def _absence_sweep(root, target, revisions, expected_git, deadline, *, blocked=None):
     """Require exact path absence in every checkout, index and ref tree."""
     from memvane.kernel.paths import run_git
     from memvane.wiki.lifecycle.git_branch_safety import _PROOF_ARGS, _proof_env, PROOF_OPERATION_MARKERS
 
     paths = [target, *(revision['path'] for revision in revisions)]
     if not all(_missing_at(root, path) for path in paths):
-        return False
+        return False, None
     env = _proof_env()
     facts, identity = _git_checkout(root, deadline)
     if identity != expected_git:
-        return False
+        return False, None
     if facts is None:
-        return True
+        return True, None
     top, common = facts['toplevel'], facts['commonDir']
 
     def markers_absent():
@@ -381,7 +382,7 @@ def _absence_sweep(root, target, revisions, expected_git, deadline):
 
     if (not markers_absent()
             or not _missing_at(common, 'shallow') or not _missing_at(common, 'info/grafts')):
-        return False
+        return False, None
     prefix = root.relative_to(top)
     names = [(prefix / path).as_posix() for path in paths]
 
@@ -390,35 +391,65 @@ def _absence_sweep(root, target, revisions, expected_git, deadline):
 
     head = git('rev-parse', '--verify', 'HEAD^{commit}').strip()
     refs = git('for-each-ref', '--count=65', '--format=%(objectname)')
-    tips = set(refs.splitlines()) | {head}
     worktrees = git('worktree', 'list', '--porcelain', '-z')
+    observed = hashlib.sha256(repr((identity, names, head, refs, worktrees)).encode()).hexdigest()
+    if observed == blocked:
+        return False, blocked
+    worktree_heads = {entry[5:] for entry in worktrees.split(b'\0') if entry.startswith(b'HEAD ')}
+    tips = set(refs.splitlines()) | {head} | worktree_heads
     roots = [Path(os.fsdecode(entry[9:])) for entry in worktrees.split(b'\0') if entry.startswith(b'worktree ')]
     if not roots or len(roots) > 16 or len(refs.splitlines()) > 64:
-        return False
+        return False, observed
+    if any(git('ls-tree', '-r', '-z', tip.decode() + '^{tree}', '--', *names) for tip in tips):
+        # A tracked copy is immutable until the observed Git view changes.
+        return False, observed
     for worktree in roots:
         live = worktree / prefix
         if not all(_missing_at(live, path) for path in paths):
-            return False
+            return False, None
         if git('ls-files', '-z', '--cached', '--', *names, cwd=worktree):
-            return False
-        tips.add(git('rev-parse', '--verify', 'HEAD^{commit}', cwd=worktree).strip())
-    if any(git('ls-tree', '-r', '-z', tip.decode() + '^{tree}', '--', *names) for tip in tips):
-        return False
+            return False, None
+        if git('rev-parse', '--verify', 'HEAD^{commit}', cwd=worktree).strip() not in worktree_heads:
+            return False, None
     for path, revision in zip(names[1:], revisions):
         deletion = git('log', '-1', '--format=%H', '--diff-filter=D', '--no-renames',
                        head.decode(), '--', path).strip().decode()
         if not deletion or revision['size'] > 5_000_000:
-            return False
+            return False, observed
         blob = deletion + '^:' + path
         if (git('cat-file', '-s', blob).strip() != str(revision['size']).encode()
                 or hashlib.sha256(git('cat-file', 'blob', blob)).hexdigest() != revision['sha256']):
-            return False
+            return False, observed
     return (head == git('rev-parse', '--verify', 'HEAD^{commit}').strip()
             and refs == git('for-each-ref', '--count=65', '--format=%(objectname)')
             and worktrees == git('worktree', 'list', '--porcelain', '-z')
             and markers_absent()
             and all(not git('ls-files', '-z', '--cached', '--', *names, cwd=worktree)
-                    and all(_missing_at(worktree / prefix, path) for path in paths) for worktree in roots))
+                    and all(_missing_at(worktree / prefix, path) for path in paths) for worktree in roots)), None
+
+
+def _restorable_targets(root, receipts, aborted):
+    fd, state = _open_dir_nofollow(root, trash.ARCHIVE_PARTS)
+    if fd is None:
+        return set() if state == 'absent' else None
+    targets = set()
+    try:
+        with os.scandir(fd) as entries:
+            for index, entry in enumerate(entries):
+                if index >= 1024 or not trash.archive_name_ok(entry.name):
+                    return None
+                digest, _, _ = entry.name.rpartition('.')
+                retirement = receipts.get(digest)
+                if (digest in aborted or not isinstance(retirement, dict)
+                        or retirement.get('state') != 'confirmed' or not entry.is_file(follow_symlinks=False)
+                        or not isinstance(retirement.get('path'), str)):
+                    return None
+                targets.add(retirement['path'])
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return targets
 
 
 def settle_permanent_deletions(root, wiki_root, *, now=None):
@@ -439,35 +470,63 @@ def settle_permanent_deletions(root, wiki_root, *, now=None):
         trusted, receipts, aborted, intents = _load_retirement_ledger(root)
         if not trusted or intents:
             return 0
-        fd, _ = _open_dir_nofollow(root, trash.ARCHIVE_PARTS)
-        if fd is None:
+        restore_targets = _restorable_targets(root, receipts, aborted)
+        if restore_targets is None:
             return 0
-        restore_targets = set()
-        try:
-            with os.scandir(fd) as entries:
-                for index, entry in enumerate(entries):
-                    if index >= 1024 or not trash.archive_name_ok(entry.name):
-                        return 0
-                    digest, _, _ = entry.name.rpartition('.')
-                    retirement = receipts.get(digest)
-                    if (digest in aborted or not isinstance(retirement, dict)
-                            or retirement.get('state') != 'confirmed' or not entry.is_file(follow_symlinks=False)):
-                        return 0
-                    restore_targets.add(retirement['path'])
-        finally:
-            os.close(fd)
         deadline = time.monotonic() + 3
 
         def prove(key, item):
             if (key in aborted or receipts.get(key) != item.get('retirement')
                     or item.get('targetPath') in restore_targets or time.monotonic() >= deadline):
-                return False
+                return False, None
             try:
                 candidate = store.permanent_deletion_candidate(root, wiki_root, receipts[key], item['revisions'])
                 revisions = item['revisions'] if item['retirement']['reason'] == 'source_deleted' else ()
-                return (candidate == {k: v for k, v in item.items() if k != 'gitIdentity'}
-                        and _absence_sweep(root, item['targetPath'], revisions, item['gitIdentity'], deadline))
+                if candidate != {k: v for k, v in item.items() if k not in ('gitIdentity', 'absenceBlocked')}:
+                    return False, None
+                return _absence_sweep(root, item['targetPath'], revisions, item['gitIdentity'], deadline,
+                                      blocked=item.get('absenceBlocked'))
             except (KeyError, OSError, ValueError, GitUnavailable):
-                return False
+                return False, None
 
         return store.collect_permanent_deletions(prove, now=now)
+
+
+def settle_absent_proofs(root, wiki_root, *, now=None):
+    """Clean up stale ledger proofs after a known card is absent from all checkout views."""
+    from functools import lru_cache
+    from memvane.kernel.paths import GitUnavailable
+    from memvane.wiki.pipeline import api as pipeline
+
+    locks = _try_locks(root, 0)
+    if locks is None:
+        return 0
+    with locks, pipeline.open_pipeline(root) as store:
+        trusted, receipts, aborted, intents = _load_retirement_ledger(root)
+        if not trusted or intents:
+            return 0
+        # The archive owner needs a sealed permanent-deletion receipt.
+        archived = {receipt['path'] for receipt in receipts.values()
+                    if isinstance(receipt, dict) and isinstance(receipt.get('path'), str)}
+        deadline = time.monotonic() + 3
+
+        @lru_cache(maxsize=1)
+        def can_check_archive():
+            return _restorable_targets(root, receipts, aborted) is not None
+        @lru_cache(maxsize=1)
+        def git_identity():
+            return _git_checkout(root, deadline)[1]
+
+        @lru_cache(maxsize=None)
+        def prove(target):
+            if target in archived or time.monotonic() >= deadline or not _missing_at(root, target):
+                return False
+            try:
+                observed = store.card_recovery_state(root, wiki_root, target)
+                return (observed['cardImage'] is not None and observed['currentSha256'] is None
+                        and not any(observed['openIntents'].values()) and can_check_archive()
+                        and _absence_sweep(root, target, (), git_identity(), deadline)[0])
+            except (OSError, ValueError, GitUnavailable):
+                return False
+
+        return store.prune_absent_progress(prove, now=now)

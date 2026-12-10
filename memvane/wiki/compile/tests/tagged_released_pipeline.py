@@ -29,8 +29,11 @@ if command == 'migrate':
     print(json.dumps(counts))
 elif command == 'maintain':
     days = int(sys.argv[4]) if len(sys.argv) > 4 else 0
-    options = {'now': lambda: time.time() + days * 86400} if days else {}
-    report = pipeline.maintain(root, wiki_root=root / '.memvane/wiki', source_roots=[root], **options)
+    # The public tagged writer loads retention inside maintain. Supply its
+    # clock before that import so the fixture needs no private writer entry.
+    clock = mock.patch.object(time, 'time', return_value=time.time() + days * 86400) if days else contextlib.nullcontext()
+    with clock:
+        report = pipeline.maintain(root, wiki_root=root / '.memvane/wiki', source_roots=[root])
     kinds = {kind: len(pipeline.suppressions(root, kind))
              for kind in ('verify', 'dedup', 'supersession', 'pruned_revision', 'verify_verdict')}
     print(json.dumps({'report': report, 'rows': kinds}, default=str))

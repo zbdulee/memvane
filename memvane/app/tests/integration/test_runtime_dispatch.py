@@ -160,22 +160,27 @@ class Results(DispatchCase):
                 self.assert_scheduled_compile_drain(reason)
 
     def assert_scheduled_compile_drain(self, reason):
-        path = self.home / reason
-        path.mkdir(mode=0o700)
-        queue = runtime.wake_queue(path)
+        queue = runtime.wake_queue()
         kind, target = 'laya-compile', str(self.project)
         now = time.time()
         result = {'state': 'drained', 'reason': reason, 'nextDue': now + 600}
 
-        def offer(wake, project, *, delay, start):
-            self.assertFalse(start)
-            return {'status': queue.offer(wake, project, now=now, delay=delay)}
+        queue.offer(kind, target, now=now)
+        initial, = queue.pending()
 
+        def execute(row):
+            self.assertEqual((row['revision'], queue.pending()[0]['status']), (initial['revision'], 'running'))
+            return runtime.handler_done(dispatch.run(kind, target)['state'])
+
+        fd = os.open(queue.root / 'runtime-worker.lock', os.O_CREAT | os.O_RDWR, 0o600)
         with self.dispatch_target(), self.child(completed(json.dumps(result).encode())), \
-                mock.patch.object(runtime, 'request', offer), mock.patch.object(time, 'time', return_value=now):
-            self.assertEqual(dispatch.run(kind, target), result)
+                mock.patch.dict(os.environ, {'QMD_SETUP_GUARD_FIXTURE': '0', 'QMD_SANDBOX': ''}), \
+                mock.patch.object(time, 'time', return_value=now), \
+                mock.patch.object(subprocess, 'Popen'):
+            self.assertEqual(runtime.runtime_main(['worker', str(fd)], execute=execute), 0)
         reserved, = queue.pending()
-        self.assertGreater(reserved['revision'], 0)
+        self.assertGreater(reserved['revision'], initial['revision'])
+        self.assertEqual(reserved['status'], 'pending')
         self.assertEqual(reserved['due'], now + 600)
         self.assertEqual(reserved['attempts'], 0)
 
