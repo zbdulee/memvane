@@ -287,6 +287,7 @@ export interface RecallStageTimings {
   sourceRevisionUnverified: number | null;
   sourceRevisionOverBudget: number | null;
   sourceRevisionTooLarge: number | null;
+  sourceRevisionTotalTooLarge: number | null;
   sourceRevisionHookDeadline: number | null;
 }
 

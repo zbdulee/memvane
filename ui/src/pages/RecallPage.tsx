@@ -164,6 +164,7 @@ const SOURCE_DROPS = [
   ['sourceRevisionUnverified', '검증 불능'],
   ['sourceRevisionOverBudget', '카드 예산 초과'],
   ['sourceRevisionTooLarge', '원문 크기 초과'],
+  ['sourceRevisionTotalTooLarge', '원문 합계 초과'],
   ['sourceRevisionHookDeadline', '훅 마감'],
 ] as const;
 

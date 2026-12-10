@@ -350,6 +350,18 @@ class CurrentSources(DryRunCase):
         return self.fixture.write_card(f'concepts/{topic}.md', title=f'{topic} protocol',
                                        sources=[source], body=f'Marker {SHARED} for {topic}.\n')
 
+    def revision_rows(self, source_groups):
+        rows = []
+        for index, sources in enumerate(source_groups):
+            path = f'revision-fixture-{index}.md'
+            card = self.fixture.write_card(path, title=f'Revision {index}', body='Fixture card.\n', sources=sources)
+            rows.append({'path': path, 'body': card.read_text(encoding='utf-8')})
+        return rows
+
+    def source_decision(self):
+        return {'projectRoot': str(self.project), 'collections': [{
+            'name': self.fixture.raw_name, 'role': 'raw', 'sourceRoot': str(self.project / 'raw')}]}
+
     def warm_selector(self, stack, select):
         warm = self.tmp / 'warm-service'
         warm.mkdir(mode=0o700, exist_ok=True)
@@ -574,6 +586,91 @@ class CurrentSources(DryRunCase):
         self.assertEqual((departed.reason, departed.timings['sourceRevisionUnverified']),
                          ('source_currentness_empty', 3))
         raw.read.assert_not_called()
+
+    def test_a_raw_root_on_another_device_accepts_same_device_descendants(self):
+        from memvane.recall import verified_rows as current
+
+        root = self.project / 'raw'
+        source = self.fixture.write_note('raw/nested/mounted.md', NOTE)
+        rows = self.revision_rows([[source]])
+        device = root.stat().st_dev + 1
+        inodes = {path.stat().st_ino for path in (root, source.parent, source)}
+
+        def mounted(info):
+            if info.st_ino not in inodes:
+                return info
+            signature = {name: getattr(info, name) for name in
+                         ('st_ino', 'st_mode', 'st_size', 'st_mtime_ns', 'st_ctime_ns')}
+            return SimpleNamespace(st_dev=device, **signature)
+
+        with mock.patch.object(current, 'os', wraps=os) as raw:
+            raw.fstat.side_effect = lambda fd: mounted(os.fstat(fd))
+            raw.stat.side_effect = lambda path, **kwargs: mounted(os.stat(path, **kwargs))
+            result = current.filter_current_sources(rows, self.source_decision(), None,
+                                                    time.monotonic() + 1, RecallTrace())
+        self.assertEqual(result, (rows, {}))
+        raw.read.assert_called_once()
+
+    def test_source_total_size_limit_counts_cached_and_uncached_revisions(self):
+        from memvane.recall import verified_rows as current
+
+        first, second = [self.project / 'raw' / name for name in ('heron.md', 'glacier.md')]
+        single_a, single_b, pair = self.revision_rows([[first], [second], [first, second]])
+        cap = max(first.stat().st_size, second.stat().st_size)
+        with mock.patch.object(current, '_READ_BYTES', cap):
+            for cards in ([single_a, single_b, pair], [pair, single_a, single_b]):
+                with self.subTest(order=[row['path'] for row in cards]):
+                    result = current.filter_current_sources(cards, self.source_decision(), None,
+                                                            time.monotonic() + 1, RecallTrace())
+                    self.assertEqual(result, ([single_a, single_b], {
+                        pair['path']: 'source_revision_total_too_large'}))
+
+    def test_a_partial_hash_timeout_does_not_poison_the_shared_source(self):
+        from memvane.recall import verified_rows as current
+
+        source = self.project / 'raw/heron.md'
+        cards = self.revision_rows([[source], [source], [source]])
+        now, offsets = 0., []
+
+        def read(fd, size):
+            nonlocal now
+            offsets.append(os.lseek(fd, 0, os.SEEK_CUR))
+            data = os.read(fd, size)
+            if len(offsets) == 1:
+                now += .011
+            return data
+
+        with mock.patch.object(current, 'time', SimpleNamespace(monotonic=lambda: now)), \
+                mock.patch.object(current, '_CHUNK_BYTES', 16), \
+                mock.patch.object(current, 'os', wraps=os) as raw:
+            raw.read.side_effect = read
+            result = current.filter_current_sources(cards, self.source_decision(), None, .100, RecallTrace())
+        self.assertEqual(result, (cards[1:], {cards[0]['path']: 'source_revision_budget'}))
+        self.assertEqual(offsets.count(0), 2)
+        self.assertGreater(offsets[-1], 0)
+
+    def test_later_cards_can_use_unspent_time_within_the_request_cap(self):
+        from memvane.recall import verified_rows as current
+
+        sources = [self.project / 'raw' / name for name in ('heron.md', 'glacier.md', 'mosaic.md')]
+        cards = self.revision_rows([[path] for path in sources])
+
+        def read(fd, size):
+            nonlocal now
+            now += next(durations)
+            return os.read(fd, size)
+
+        for deadline, reason in ((.100, 'source_revision_budget'), (.025, 'source_hook_deadline')):
+            with self.subTest(deadline=deadline):
+                durations = iter((.002, .012, .017))
+                now = 0.
+                with mock.patch.object(current, 'time', SimpleNamespace(monotonic=lambda: now)), \
+                        mock.patch.object(current, 'os', wraps=os) as raw:
+                    raw.read.side_effect = read
+                    result = current.filter_current_sources(cards, self.source_decision(), None, deadline,
+                                                            RecallTrace())
+                self.assertEqual(result, (cards[:2], {cards[2]['path']: reason}))
+                self.assertEqual(raw.read.call_count, 3)
 
     def test_b14_edit_does_not_start_a_source_read_after_its_deadline(self):
         from memvane.journal import api as journal

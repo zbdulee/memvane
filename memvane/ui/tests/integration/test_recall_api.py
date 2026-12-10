@@ -265,8 +265,9 @@ class QueryPlaygroundTests(FixtureCase):
         from memvane.diagnostics import api as events
         from memvane.ui import read_adapters
 
-        fields = {'sourceCurrentnessMs': 12.5, 'sourceCurrentnessDropped': 2,
-                  'sourceRevisionTooLarge': 1, 'sourceRevisionHookDeadline': 1}
+        fields = {'sourceCurrentnessMs': 12.5, 'sourceCurrentnessDropped': 3,
+                  'sourceRevisionTooLarge': 1, 'sourceRevisionTotalTooLarge': 1,
+                  'sourceRevisionHookDeadline': 1}
         self.assertTrue(events.emit('recall.edit', outcome='empty', reason='source_currentness_empty',
                                     host='claude', state_root=self.install.state, **fields))
         row = self.install.events()[-1]

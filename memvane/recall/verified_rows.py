@@ -267,6 +267,7 @@ def _serve_verified_rows(decision, settings, prompt, rows, *, top_n, title_only,
 SOURCE_EMPTY = 'source_currentness_empty'
 SOURCE_BUDGET = 'source_revision_budget'
 SOURCE_TOO_LARGE = 'source_revision_too_large'
+SOURCE_TOTAL_TOO_LARGE = 'source_revision_total_too_large'
 SOURCE_HOOK_DEADLINE = 'source_hook_deadline'
 SOURCE_UNVERIFIED = 'source_revision_unverified'
 SOURCE_CHANGED = 'source_revision_changed'
@@ -275,8 +276,9 @@ _SOURCE_COUNTS = {SOURCE_CHANGED: 'sourceRevisionChanged',
                   SOURCE_UNVERIFIED: 'sourceRevisionUnverified',
                   SOURCE_BUDGET: 'sourceRevisionOverBudget',
                   SOURCE_TOO_LARGE: 'sourceRevisionTooLarge',
+                  SOURCE_TOTAL_TOO_LARGE: 'sourceRevisionTotalTooLarge',
                   SOURCE_HOOK_DEADLINE: 'sourceRevisionHookDeadline'}
-_READ_SECONDS = 0.010  # Each card has its own time and byte allowance.
+_READ_SECONDS = 0.010  # Time reserved per selected card in the request budget.
 _READ_BYTES = 8 * 1024 * 1024
 _CHUNK_BYTES = 64 * 1024
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -330,19 +332,22 @@ class _SourceReader:
             raise _Unverified(SOURCE_UNVERIFIED)
         return root, path
 
+    def _charge_size(self, size, expected_size):
+        if size != expected_size:
+            raise _Unverified(SOURCE_CHANGED)
+        if size > _READ_BYTES:
+            raise _Unverified(SOURCE_TOO_LARGE)
+        if size > self.remaining_bytes:
+            raise _Unverified(SOURCE_TOTAL_TOO_LARGE)
+        self.remaining_bytes -= size
+
     def _hash(self, fd, named, expected_size):
         before = os.fstat(fd)
         if not stat.S_ISREG(before.st_mode) or _signature(before) != _signature(named):
             raise _Unverified(SOURCE_UNVERIFIED)
         size = before.st_size
-        if size != expected_size:
-            raise _Unverified(SOURCE_CHANGED)
-        if expected_size > _READ_BYTES:
-            raise _Unverified(SOURCE_TOO_LARGE)
-        if size > self.remaining_bytes:
-            raise _Unverified(SOURCE_BUDGET)
+        self._charge_size(size, expected_size)
         self._check_time()
-        self.remaining_bytes -= size
         digest = hashlib.sha256()
         remaining = size
         while remaining:
@@ -407,46 +412,40 @@ class _SourceReader:
         except FileNotFoundError as exc:
             raise _Unverified(SOURCE_UNVERIFIED) from exc
 
-    def _observe(self, root, path, size):
-        try:
-            return self._read(root, path, size), None
-        except FileNotFoundError:
-            return None, 'source_revision_absent'
-        except _Unverified as exc:
-            return None, str(exc)
-        except (OSError, UnicodeError):
-            return None, SOURCE_UNVERIFIED
-
-    def _revision(self, root, path, size):
+    def _revision(self, root, path, size, charged):
         key = (root, path)
-        if key in self.seen:
-            return self.seen[key]
-        bytes_before = self.remaining_bytes
-        observed = self._observe(root, path, size)
-        # A card's preflight rejection leaves the next card free to verify the
-        # same source against its own expected size and allowance.
-        retryable = (SOURCE_CHANGED, SOURCE_TOO_LARGE, SOURCE_BUDGET, SOURCE_HOOK_DEADLINE)
-        if observed[1] not in retryable or bytes_before != self.remaining_bytes:
-            self.seen[key] = observed
-        return observed
+        value = self.seen.get(key)
+        if value is None:
+            value = self._read(root, path, size)
+            self.seen[key] = value
+        elif key not in charged:
+            self._charge_size(value[1], size)
+        charged.add(key)
+        return value
 
-    def check_card(self, row):
+    def check_card(self, row, card_deadline):
         from memvane.wiki.card.api import card_revisions, normalize_newlines
-        self.card_deadline = time.monotonic() + _READ_SECONDS
+        self.card_deadline = card_deadline
         self.remaining_bytes = _READ_BYTES
-        revisions = card_revisions(normalize_newlines(row['body']))
-        if not revisions:
-            return SOURCE_UNVERIFIED
-        for revision in revisions:
-            try:
+        charged = set()
+        try:
+            self._check_time()
+            revisions = card_revisions(normalize_newlines(row['body']))
+            if not revisions:
+                return SOURCE_UNVERIFIED
+            for revision in revisions:
+                self._check_time()
                 root, path = self._path(revision)
-            except _Unverified as exc:
-                return str(exc)
-            value, reason = self._revision(root, path, revision['size'])
-            if reason:
-                return reason
-            if value != (revision['sha256'], revision['size']):
-                return SOURCE_CHANGED
+                size = revision['size']
+                if self._revision(root, path, size, charged) != (revision['sha256'], size):
+                    return SOURCE_CHANGED
+            self._check_time()
+        except FileNotFoundError:
+            return 'source_revision_absent'
+        except _Unverified as exc:
+            return str(exc)
+        except (OSError, UnicodeError):
+            return SOURCE_UNVERIFIED
         return None
 
 
@@ -454,9 +453,12 @@ def filter_current_sources(rows, decision, linked, deadline, trace):
     """Return the current cards in order and the rejection reason by card path."""
     started = time.monotonic()
     reader = _SourceReader(decision, linked, deadline)
+    allowance = min(_READ_SECONDS, max(0., deadline - started) / max(1, len(rows)))
     kept, discarded, counts = [], {}, {}
-    for row in rows:
-        reason = reader.check_card(row)
+    for position, row in enumerate(rows, 1):
+        # Cumulative deadlines carry unused time forward and reserve a share
+        # for each remaining card inside the request's remaining time.
+        reason = reader.check_card(row, min(deadline, started + position * allowance))
         if reason is None:
             kept.append(row)
         else:

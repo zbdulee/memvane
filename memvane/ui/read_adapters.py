@@ -393,7 +393,7 @@ def _recall_item(install_id, row):
             'queryEmbeddingMs', 'semanticMs', 'selectorResidentSeconds',
             'sourceCurrentnessMs', 'sourceCurrentnessDropped', 'sourceRevisionAbsent',
             'sourceRevisionChanged', 'sourceRevisionUnverified', 'sourceRevisionOverBudget',
-            'sourceRevisionTooLarge', 'sourceRevisionHookDeadline')},
+            'sourceRevisionTooLarge', 'sourceRevisionTotalTooLarge', 'sourceRevisionHookDeadline')},
         'totalMs': row.get('ms'),
     }
 

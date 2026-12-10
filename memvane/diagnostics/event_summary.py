@@ -31,6 +31,7 @@ _OBSERVED = (('pinMs', 'pin'), ('lexicalMs', 'lexical'),
 _SOURCE_DROPS = (('sourceCurrentnessDropped', 'total'), ('sourceRevisionAbsent', 'absent'),
                  ('sourceRevisionChanged', 'changed'), ('sourceRevisionUnverified', 'unverified'),
                  ('sourceRevisionOverBudget', 'budget'), ('sourceRevisionTooLarge', 'tooLarge'),
+                 ('sourceRevisionTotalTooLarge', 'totalTooLarge'),
                  ('sourceRevisionHookDeadline', 'hookDeadline'))
 _CALL_OUTCOMES = ('gold', 'pending_review', 'pre_send_rejected', 'provider_refused', 'parked')
 # A kept (parked) answer committed by a later pass: its call and usage are on the ``parked`` row.
