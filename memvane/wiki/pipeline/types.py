@@ -8,6 +8,7 @@ DB_NAME = 'wiki-pipeline.sqlite3'
 COMPILE_SUBDIR = '.memvane/compile'
 PIPELINE_APP_ID = 0x4D565750
 PIPELINE_USER_VERSION = 1
+SOURCE_ENQUEUED_NS = '_enqueuedNs'
 HOOK_BUSY_TIMEOUT_MS = 150
 WORKER_BUSY_TIMEOUT_MS = 5000
 TEMP_PREFIX = '.publish-'
@@ -17,6 +18,7 @@ DISCARD_ORPHAN_MIN_AGE_SECONDS = 60.0
 FENCE_GLOBAL_PUBLISH = 'global_publish'
 # ``PublishOutcome.reason`` of a replacement the file system cannot exchange into place.
 EXCHANGE_UNSUPPORTED = 'exchange_unsupported'
+
 
 # Log-only kinds: no generation, deletion or resume decision reads them.
 AUDIT_KINDS = (
@@ -97,6 +99,12 @@ class PublishOutcome:
     live_sha: str | None = None
     displaced_sha: str | None = None
     reason: str | None = None
+
+
+def source_enqueued_ns(payload: dict, created_ns: int) -> int:
+    """Read the original observation time, including rows from older writers."""
+    value = payload.get(SOURCE_ENQUEUED_NS)
+    return value if type(value) is int and 0 <= value < 2**63 else created_ns
 
 
 def provider_block(engines, limits, now):

@@ -26,6 +26,7 @@ from memvane.wiki.pipeline.types import (
     DB_NAME,
     PIPELINE_APP_ID,
     PIPELINE_USER_VERSION,
+    SOURCE_ENQUEUED_NS,
     SUMMARY_GROUPS,
     WORKER_BUSY_TIMEOUT_MS,
     PipelineError,
@@ -117,7 +118,6 @@ class PipelineStore(DecisionLedgerMixin, DiscardExchangeMixin, JobQueueMixin, Ve
                 self._conn.execute('PRAGMA query_only=ON')
                 self._conn.execute(f'PRAGMA busy_timeout={self.timeout_ms}')
                 self._validate_schema()
-                self._prepare_source_queue(self._conn)
             except BaseException:
                 self.close()
                 raise
@@ -156,7 +156,6 @@ class PipelineStore(DecisionLedgerMixin, DiscardExchangeMixin, JobQueueMixin, Ve
                     cur.execute(stmt)
             elif app_id != PIPELINE_APP_ID or user_ver != PIPELINE_USER_VERSION:
                 raise PipelineError('pipeline_schema_invalid')
-            self._prepare_source_queue(cur, upgrade=True)
 
     @contextmanager
     def _write_tx(self):
@@ -376,7 +375,7 @@ class PipelineStore(DecisionLedgerMixin, DiscardExchangeMixin, JobQueueMixin, Ve
                             trigger: str, engine: str, payload: dict, *,
                             replace_queued: bool = True) -> dict:
         now = time.time_ns()
-        encoded = _dumps(payload)
+        encoded = _dumps({**payload, SOURCE_ENQUEUED_NS: now})
         with self._write_tx() as cur:
             if replace_queued:
                 cur.execute(
@@ -393,18 +392,16 @@ class PipelineStore(DecisionLedgerMixin, DiscardExchangeMixin, JobQueueMixin, Ve
 
     def _job_row(self, row: sqlite3.Row) -> dict:
         item = dict(row)
-        item.pop('queue_position_ns', None)
         item['payload'] = _loads(item.pop('payload_json'), {})
         return item
 
     def claim_compile_jobs(self, limit: int, claim_pid: int, claim_token: str) -> list[dict]:
         if limit <= 0:
             return []
-        position = self._queue_position('source')
         now = time.time_ns()
         with self._write_tx() as cur:
             rows = cur.execute(
-                f"SELECT * FROM compile_jobs WHERE state = 'queued' ORDER BY {position}, job_id LIMIT ?",
+                "SELECT * FROM compile_jobs WHERE state = 'queued' ORDER BY created_ns, job_id LIMIT ?",
                 (int(limit),),
             ).fetchall()
             if not rows:
@@ -417,7 +414,7 @@ class PipelineStore(DecisionLedgerMixin, DiscardExchangeMixin, JobQueueMixin, Ve
                 (int(claim_pid), claim_token, now, *ids),
             )
             claimed = cur.execute(
-                f'SELECT * FROM compile_jobs WHERE job_id IN ({marks}) ORDER BY {position}, job_id',
+                f'SELECT * FROM compile_jobs WHERE job_id IN ({marks}) ORDER BY created_ns, job_id',
                 ids,
             ).fetchall()
         return [self._job_row(row) for row in claimed]

@@ -16,7 +16,7 @@ from memvane.wiki.pipeline.types import (CARD_IMAGE_KIND, DEDUP_STATES, DISCARD_
                                          PAID_ATTEMPT_KIND, PROVIDER_LIMIT_KIND,
                                          SUPERSESSION_PROOF_KIND, SUPPRESSION_KINDS,
                                          UNOWNED_CARD_KIND, VERIFY_PROOF_KIND, VERIFY_VERDICT_KIND,
-                                         PipelineError, provider_block, verify_retry_due)
+                                         PipelineError, provider_block, source_enqueued_ns, verify_retry_due)
 from memvane.wiki.pipeline.verify_queue import IN_TARGET_LIST, target_list_param
 
 
@@ -390,9 +390,13 @@ class DecisionLedgerMixin:
         table = {'source': 'compile_jobs', 'verify': 'verify_jobs'}.get(queue)
         if table is None:
             return False
-        row = self._conn.execute(f'SELECT created_ns FROM {table} WHERE job_id=?', (job_id,)).fetchone()
-        return (row is not None and row['created_ns'] > limit['observedNs']
-                and not self._quota_duplicate(queue, job_id, engine))
+        row = self._conn.execute(f'SELECT created_ns, payload_json FROM {table} WHERE job_id=?', (job_id,)).fetchone()
+        if row is None:
+            return False
+        enqueued = row['created_ns']
+        if queue == 'source':
+            enqueued = source_enqueued_ns(json.loads(row['payload_json']), enqueued)
+        return enqueued > limit['observedNs'] and not self._quota_duplicate(queue, job_id, engine)
 
     def _quota_duplicate(self, queue, job_id, engine):
         prefix = _paid_job_prefix(queue, job_id)

@@ -36,8 +36,7 @@ DDL_STATEMENTS: tuple[str, ...] = (
         claim_token TEXT,
         attempt_count INTEGER NOT NULL DEFAULT 0,
         created_ns INTEGER NOT NULL,
-        updated_ns INTEGER NOT NULL,
-        queue_position_ns INTEGER
+        updated_ns INTEGER NOT NULL
     )
     """,
     'CREATE INDEX IF NOT EXISTS idx_compile_state_source ON compile_jobs(state, source_collection, source_path)',

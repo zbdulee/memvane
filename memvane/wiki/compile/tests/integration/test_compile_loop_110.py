@@ -154,6 +154,59 @@ class CompileLoop(FixtureCase):
         self.assertEqual(self.queued(), [])
         self.assertEqual(engines.provider_limits(self.root), {})
 
+    def test_queued_reedit_probes_only_for_a_new_source_proof(self):
+        from memvane.wiki.pipeline import api as pipeline
+
+        self.edit()
+        now = time.time()
+        recovered = False
+
+        def extract(_argv, payload, _timeout, _root):
+            self.calls.append(payload['source']['path'])
+            if not recovered:
+                return {'code': 'usage_limit_reached'}, 'provider_limit', 1
+            return {'candidates': []}, None, 0
+
+        def source_counts():
+            plan = execution.work_availability(self.root, self.config, ())
+            return plan['runnable']['source'], plan['quotaOnly']['source']
+
+        def queued_job():
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                job, = store.queued_jobs('source')
+            self.assertEqual(job['state'], 'queued')
+            return job['jobId']
+
+        with patch.object(self, 'extract', extract), patch.object(time, 'time', side_effect=lambda: now):
+            for delay in (600, 1200, 2400, 4800, 7200, 86400):
+                self.assertEqual(self.worker_pass()['remaining'], 1)
+                now += delay
+            observed = engines.provider_limits(self.root)['claude']
+            self.assertIsNone(observed['due'])
+            self.assertEqual((source_counts(), len(self.calls)), ((0, 1), 6))
+            old_id = queued_job()
+
+            # A new edit event for unchanged bytes replaces the queued job, but cannot consume the gate.
+            self.edit()
+            self.assertEqual(worker.recover_pending_refreshes(self.root, self.config, self.queue), 1)
+            duplicate_id = queued_job()
+            self.assertNotEqual(duplicate_id, old_id)
+            self.assertEqual(source_counts(), (1, 0))
+            self.assertEqual(self.worker_pass()['remaining'], 1)
+            self.assertEqual((queued_job(), source_counts(), len(self.calls)), (duplicate_id, (0, 1), 6))
+            self.assertEqual(engines.provider_limits(self.root)['claude']['observedNs'], observed['observedNs'])
+
+            self.edit('New bytes for the same queued source.\n')
+            self.assertEqual(worker.recover_pending_refreshes(self.root, self.config, self.queue), 1)
+            self.assertNotEqual(queued_job(), duplicate_id)
+            self.assertEqual(source_counts(), (1, 0))
+            recovered = True
+            self.assertEqual(self.worker_pass()['remaining'], 0)
+            self.assertEqual(self.worker_pass()['remaining'], 0)
+        self.assertEqual(self.calls, [SOURCE] * 7)
+        self.assertEqual(self.queued(), [])
+        self.assertEqual(engines.provider_limits(self.root), {})
+
     def coalescible_source_claim(self):
         from memvane.wiki.pipeline import api as pipeline
 

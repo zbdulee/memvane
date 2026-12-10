@@ -101,13 +101,13 @@ class OwnerBusy(FixtureCase):
 
     def test_claimed_job_is_requeued_when_owner_becomes_busy(self):
         queue = workspace.safe_queue_path(self.root)
-        raw = json.dumps({'sourcePath': 'synthetic.md'})
         replace_queue(queue, [{'sourcePath': 'synthetic.md'}])
+        before = pending_text(queue)
         with patch.object(worker, 'recover_pending_refreshes'), patch.object(intake, 'reconcile_discards'), \
              patch.object(worker, 'dedup_jobs', side_effect=lambda rows, **kwargs: (rows, [])), \
              patch.object(worker, 'batch_ready', return_value=True), \
              patch.object(worker, 'process_job', side_effect=ResourceDeferred('owner_busy')):
             with self.assertRaisesRegex(ResourceDeferred, '^owner_busy$'):
                 worker._main_locked(SimpleNamespace(json=True, flush_all=True), self.root, {}, {}, queue, None)
-        self.assertEqual(pending_text(queue).splitlines(), [raw])
+        self.assertEqual(pending_text(queue), before)
         self.assertEqual(claimed_jobs(queue), [])
