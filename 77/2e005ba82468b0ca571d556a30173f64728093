@@ -1,0 +1,38 @@
+memvane/recall/README.md
+  h_42d950683aaaea 5
+memvane/recall/dry_run.py
+  h_42d950683aaaea 367-368
+memvane/recall/reader_dispatch.py
+  h_42d950683aaaea 228,232,237,243,673,682,684
+memvane/recall/selected_recall.py
+  h_42d950683aaaea 219-220
+memvane/recall/tests/unit/test_reader_result.py
+  h_42d950683aaaea 8,14,42
+memvane/recall/types.py
+  h_42d950683aaaea 22-23,27-28,31,33
+memvane/recall/verified_rows.py
+  h_42d950683aaaea 472-484,490-497
+memvane/store/README.md
+  h_42d950683aaaea 18-19
+memvane/store/tests/integration/test_s_card_sources.py
+  h_42d950683aaaea 50-61
+memvane/store/types.py
+  h_42d950683aaaea 104
+memvane/store/view/view_reader.py
+  h_42d950683aaaea 256,262-264,266
+memvane/store/view/view_rows.py
+  h_42d950683aaaea 1171-1197,1205,1223-1224
+memvane/sync/tests/integration/test_schema3_sync_publish.py
+  h_42d950683aaaea 511,515-521
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "772e005ba82468b0ca571d556a30173f64728093",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
