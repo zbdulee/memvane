@@ -1,0 +1,18 @@
+docs/ROADMAP.md
+  h_42d950683aaaea 102
+docs/release.md
+  h_42d950683aaaea 209-224
+docs/templates/release-gate-run.md
+  h_42d950683aaaea 72
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "3174fb25e5ba81634cbcc8709b5a9bd79f88d496",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
