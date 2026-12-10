@@ -1,0 +1,24 @@
+memvane/wiki/compile/README.md
+  h_42d950683aaaea 74-76
+memvane/wiki/compile/card_drift.py
+  h_42d950683aaaea 54,158,168-176,183-184,190-251
+memvane/wiki/compile/selected_execution.py
+  h_42d950683aaaea 286,299-300
+memvane/wiki/compile/tests/integration/test_card_drift_lifecycle.py
+  h_42d950683aaaea 1-132
+memvane/wiki/lifecycle/api.py
+  h_42d950683aaaea 36-41
+skills/logs/SKILL.md
+  h_42d950683aaaea 29,107-108
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "8287953883e01fe28c1c539ad34b86c2fcd033b8",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
