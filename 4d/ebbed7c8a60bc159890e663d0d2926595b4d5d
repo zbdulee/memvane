@@ -1,0 +1,32 @@
+memvane/wiki/compile/job_extraction.py
+  h_42d950683aaaea 111-118,126,152-154,162-183,191-192,225,233-244
+memvane/wiki/compile/supersession.py
+  h_42d950683aaaea 165-172,206,236
+memvane/wiki/compile/wiki_compile_worker.py
+  h_42d950683aaaea 898-911,937,1539-1544,1571
+memvane/wiki/engines/execution.py
+  h_42d950683aaaea 66-78,110-112
+memvane/wiki/engines/extractors/lib.py
+  h_42d950683aaaea 465-474,541,634-641,653
+memvane/wiki/lifecycle/wiki_trash_apply.py
+  h_42d950683aaaea 170-183,200-202,372-413,417,430-431,446-447,449-453,455-458,462,464
+memvane/wiki/pipeline/decisions.py
+  h_42d950683aaaea 198-235,275-299,301-302,304-307,330
+memvane/wiki/pipeline/retention.py
+  h_42d950683aaaea 482-499,521
+memvane/wiki/pipeline/review_reload.py
+  h_42d950683aaaea 391-413,423,430-433
+memvane/wiki/verify/wiki_verify_worker.py
+  h_42d950683aaaea 665-670,672,675,677-682,702-703,722,727-751,1059-1070,1143,1194-1214,1269-1272,1281-1284
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "4debbed7c8a60bc159890e663d0d2926595b4d5d",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
