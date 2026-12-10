@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import time
+from contextlib import nullcontext
 
 from memvane.wiki.pipeline.review_reload import (_canonical_revisions, _generation_entry,
                                                  proof_digest_of, write_review_suppression)
@@ -17,6 +18,7 @@ from memvane.wiki.pipeline.types import (CARD_IMAGE_KIND, DEDUP_STATES, DISCARD_
                                          UNOWNED_CARD_KIND, VERIFY_PROOF_KIND, VERIFY_VERDICT_KIND,
                                          PipelineError, provider_block, verify_retry_due)
 from memvane.wiki.pipeline.verify_queue import IN_TARGET_LIST, target_list_param
+from memvane.wiki.workspace.api import parse_ts
 
 
 def _dumps(value: object) -> str:
@@ -243,7 +245,8 @@ class DecisionLedgerMixin:
         return {row['key']: {'bodyHash': row['body_hash'], 'payload': _loads(row['payload_json'])} for row in rows}
 
     def provider_limits(self) -> dict:
-        return {engine: row['payload'] for engine, row in self.suppression_rows(PROVIDER_LIMIT_KIND).items()}
+        return {engine: {**row['payload'], 'observedNs': row['updatedNs']}
+                for engine, row in self.suppression_rows(PROVIDER_LIMIT_KIND).items()}
 
     def has_waiting_work(self) -> bool:
         if self.pending_discard_intent_count() or self.open_publish_txns():
@@ -295,7 +298,8 @@ class DecisionLedgerMixin:
                 work['settlementWaiting'] += 1
             else:
                 category, due = self.job_provider_availability(
-                    kind, row.get('jobId'), resolve(job), limits, now)
+                    kind, row.get('jobId'), resolve(job), limits, now,
+                    refresh_at=parse_ts(job.get('ts')) if kind == 'refresh' else None)
                 if category == 'settlementWaiting':
                     work['settlementWaiting'] += 1
                     if kind == 'source':
@@ -362,12 +366,51 @@ class DecisionLedgerMixin:
                         'AND payload_json=?',
                         (_dumps(payload), PROVIDER_LIMIT_KIND, engine, observed['updatedNs'], _dumps(observed['payload'])))
 
-    def job_provider_availability(self, queue, job_id, engines, limits, now):
+    def _new_quota_work(self, queue, job_id, limit, *, refresh_at=None):
+        if limit.get('permanent') or limit['due'] is not None:
+            return False
+        if queue == 'refresh':
+            return refresh_at is not None and refresh_at * 10**9 > limit['observedNs']
+        if not job_id:
+            return False
+        table = {'source': 'compile_jobs', 'verify': 'verify_jobs'}.get(queue)
+        if table is None:
+            return False
+        row = self._conn.execute(f'SELECT created_ns FROM {table} WHERE job_id=?', (job_id,)).fetchone()
+        return row is not None and row['created_ns'] > limit['observedNs']
+
+    def provider_attempt_allowed(self, engine, key, proof, now, *, started_ns=None):
+        """A new queue entry can spend one probe after a temporary gate exhausts timed retries."""
+        context = nullcontext(self._conn) if started_ns is None else self._write_tx()
+        with context as cur:
+            limits = self.provider_limits()
+            blocked, _ = provider_block((engine,), limits, now)
+            if not blocked:
+                return True
+            role, _, job = key.partition(':')
+            queue = {'compile': 'source', 'verify': 'verify'}.get(role)
+            limit = limits[engine]
+            if not self._new_quota_work(queue, job.partition(':')[0], limit):
+                return False
+            if started_ns is None:
+                return True
+            if started_ns <= limit['observedNs']:
+                return False
+            # Consume the observation before calling the CLI, even for a duplicate proof.
+            cur.execute('UPDATE suppressions SET updated_ns=? WHERE kind=? AND updated_ns<=? '
+                        "AND (key=? OR json_extract(payload_json, '$.scopeHash')=?)",
+                        (started_ns, PROVIDER_LIMIT_KIND, started_ns, engine, limit.get('scopeHash')))
+            return cur.execute('SELECT 1 FROM suppressions WHERE kind=? AND body_hash=? LIMIT 1',
+                               (PAID_ATTEMPT_KIND, proof)).fetchone() is None
+
+    def job_provider_availability(self, queue, job_id, engines, limits, now, *, refresh_at=None):
+        if refresh_at is not None and refresh_at > now:
+            refresh_at = None
         engines = tuple(engines)
         usable, due_times = [], []
         for engine in engines:
             blocked, due = provider_block((engine,), limits, now)
-            if not blocked:
+            if not blocked or self._new_quota_work(queue, job_id, limits[engine], refresh_at=refresh_at):
                 usable.append(engine)
             elif due is not None:
                 due_times.append(due)
@@ -389,7 +432,7 @@ class DecisionLedgerMixin:
             "json_extract(payload_json,'$.transport.due') FROM suppressions "
             "WHERE kind=? AND key>=? AND key<? AND json_type(payload_json,'$.transport')='object'",
             (PAID_ATTEMPT_KIND, prefix, prefix + '\uffff'))
-        waiting = [(engine, due) for engine, due in rows if due is None or due > now]
+        waiting = [(engine, due) for engine, due in rows if due is not None and due > now]
         if engines is not None:
             planned = set(engines)
             waiting = [(engine, due) for engine, due in waiting if engine in planned]
@@ -403,16 +446,20 @@ class DecisionLedgerMixin:
             prev = entry['payload'] if entry and entry['bodyHash'] == proof else {}
             count = (prev.get('transport') or {}).get('count', 0) + 1
             waits = (30, 120, 600)
-            transport = {'engine': engine, 'count': count, 'due': now + waits[count - 1] if count <= len(waits) else None}
-            progress = {'entered': False, 'attempts': prev.get('attempts', 0), 'transport': transport}
+            terminal = count > len(waits)
+            transport = {'engine': engine, 'count': count, 'due': None if terminal else now + waits[count - 1]}
+            progress = {'entered': False, 'attempts': prev.get('attempts', 0),
+                        'transport': transport, 'terminal': terminal}
             _write_progress(cur, PAID_ATTEMPT_KIND, key, proof, progress, time.time_ns())
+            return not terminal
 
     def clear_transport_failures(self, engine, *, started_ns):
-        """A successful call is a recovery observation for older transport waits of its engine."""
+        """A successful call can advance another job's backoff without erasing its failures."""
         with self._write_tx() as cur:
-            cur.execute("DELETE FROM suppressions WHERE kind=? AND updated_ns<=? "
-                        "AND json_extract(payload_json,'$.entered')=0 "
-                        "AND json_extract(payload_json,'$.transport.engine')=?",
+            cur.execute("UPDATE suppressions SET payload_json=json_set(payload_json,'$.transport.due',0) "
+                        "WHERE kind=? AND updated_ns<=? AND json_extract(payload_json,'$.entered')=0 "
+                        "AND json_extract(payload_json,'$.transport.engine')=? "
+                        "AND json_extract(payload_json,'$.transport.due')>0",
                         (PAID_ATTEMPT_KIND, started_ns, engine))
 
     def track_paid_attempt(self, key, proof, *, outcome=None):
@@ -433,7 +480,8 @@ class DecisionLedgerMixin:
                             'interrupted': prev.get('entered') is True, 'terminal': terminal}
             else:
                 terminal = prev.get('failure') == outcome and outcome not in ('resource_deferred', 'provider_limit', 'extractor_unavailable')
-                progress = {'entered': False, 'failure': outcome, 'attempts': attempts, 'terminal': terminal}
+                progress = {**prev, 'entered': False, 'failure': outcome, 'attempts': attempts, 'terminal': terminal}
+                progress.pop('interrupted', None)
             _write_progress(cur, PAID_ATTEMPT_KIND, key, proof, progress, time.time_ns())
             return not terminal
     def release_card_image_matches(self, target, inode, digest, *, require_creation=False) -> bool | None:

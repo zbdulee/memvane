@@ -264,13 +264,18 @@ class CheckoutFingerprints(FixtureCase):
                     self.assertEqual(extract.call_count, count)
                     self.assertFalse(worker.cooldown_active(root))
                     with pipeline.open_pipeline(root, readonly=True) as ledger:
-                        pending, = ledger.queued_jobs('source')
+                        pending = ledger.queued_jobs('source')
                         key, = ledger.suppression_rows('paid_attempt')
                         self.assertTrue(key.startswith(f'compile:{job_id}:'))
-                        due = None if next_try is None else start + next_try
-                        self.assertEqual(pending['jobId'], job_id)
-                        self.assertEqual(ledger.transport_job_wait('source', job_id, start + elapsed),
-                                         (True, due))
+                        payload = ledger.get_suppression('paid_attempt', key)['payload']
+                        self.assertEqual(payload['transport']['count'], count)
+                        self.assertEqual(payload['terminal'], next_try is None)
+                        if next_try is None:
+                            self.assertEqual(pending, [])
+                        else:
+                            self.assertEqual([row['jobId'] for row in pending], [job_id])
+                            self.assertEqual(ledger.transport_job_wait('source', job_id, start + elapsed),
+                                             (True, start + next_try))
             with patch.object(time, 'time', return_value=start + 86400):
                 worker._main_locked(argparse.Namespace(json=False, flush_all=True), root,
                                     self.config, self.config['compile'], queue, self.bound)

@@ -5,17 +5,14 @@ from __future__ import annotations
 import json
 import hashlib
 import re
-import time
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
 from memvane.settings import api as settings
 from memvane.wiki.card import api as wiki_freshness, types as wiki_markers
-from memvane.wiki.engines.api import (builtin_adapter_argv, call_paid, complete_attempt, provider_limits,
-                                     refresh_provider_auth)
+from memvane.wiki.engines.api import builtin_adapter_argv, call_paid, complete_attempt
 from memvane.wiki.engines.types import LIMIT_REASON, TRANSPORT_WAIT_REASON
-from memvane.wiki.pipeline.types import provider_block
 from memvane.wiki.workspace import api as workspace
 from memvane.wiki.compile.job_source import JobOutcome, SourceTarget
 from memvane.learning.api import emit_card_budget
@@ -86,12 +83,9 @@ def _attempt_payload(payload, compile_cfg, engine, argv):
     }}}
 
 
-def _charge_attempt(budget, fallback, job, target, revision, attempts, record):
-    """Debit a new call or persist the completed fallbacks for the next pass."""
-    if budget is None:
-        return True
-    if budget['remaining'] > 0:
-        budget['remaining'] -= 1
+def _admit_attempt(budget, fallback, job, target, revision, attempts, record):
+    """Allow a call or persist the completed fallbacks for the next pass."""
+    if budget is None or budget['remaining'] > 0:
         return True
     budget['deferred'] = True
     if fallback:
@@ -124,11 +118,6 @@ def _attempts(root, compile_cfg, job, target, revision, selected_route, plan, *,
     fallback = len(plan.available) > 1
     quota_wait = transport_wait = False
     for attempt_engine, attempt_argv, cached in _attempt_candidates(plan, continuing, work):
-        if not cached:
-            refresh_provider_auth(root)
-        if not cached and provider_block((attempt_engine,), provider_limits(root), time.time())[0]:
-            quota_wait = True
-            continue
         # The actual extraction is the trial. An unknown host may try the
         # remaining CLIs, with no health prompt and no repeated paid attempt.
         attempt_payload = _attempt_payload(payload, compile_cfg, attempt_engine, attempt_argv)
@@ -136,10 +125,16 @@ def _attempts(root, compile_cfg, job, target, revision, selected_route, plan, *,
             extracted, reason, returncode = work.answer(), None, 0
         else:
             key, proof = _attempt_identity(job, target, revision, attempt_engine, 'generation')
+            budget = get_budget()
+
+            def invoke():
+                if budget is not None:
+                    budget['remaining'] -= 1
+                return run_extractor(attempt_argv, attempt_payload, plan.timeout, root)
+
             extracted, reason, returncode = call_paid(
-                root, attempt_engine, key, proof,
-                lambda: run_extractor(attempt_argv, attempt_payload, plan.timeout, root),
-                admit=lambda: _charge_attempt(get_budget(), fallback, job, target, revision, attempts, record))
+                root, attempt_engine, key, proof, invoke,
+                admit=lambda: _admit_attempt(budget, fallback, job, target, revision, attempts, record))
             if reason == 'extractor_budget_deferred':
                 return None, None, None
             if reason == LIMIT_REASON:

@@ -328,18 +328,22 @@ class Transient(VerifyCase):
                 start = time.time()
                 for count, (elapsed, next_try) in enumerate(((0, 30), (30, 150), (150, 750), (750, None)), 1):
                     with mock.patch.object(time, 'time', return_value=start + elapsed):
-                        for _ in range(2):
-                            self.assertEqual(self.run_verify()['processed'], 0)
+                        self.assertEqual(self.run_verify()['processed'], int(next_try is None))
+                        self.assertEqual(self.run_verify()['processed'], 0)
                         self.assertEqual(len(fake.calls), count)
                         row, = self.rows()
-                        self.assertEqual((row['job_id'], row['state'], row['reason']),
-                                         (job, 'queued', 'extractor_transport_wait'))
+                        self.assertEqual(row['job_id'], job)
+                        self.assertEqual((row['state'], row['reason']), ('dropped', 'requeue_exhausted')
+                                         if next_try is None else ('queued', 'extractor_transport_wait'))
                         self.assertEqual(self.engine_cooldown(), {})
                         self.assertEqual(self.engine_cooldown('compile'), {})
                         with pipeline.open_pipeline(self.root, readonly=True) as ledger:
-                            due = None if next_try is None else start + next_try
-                            self.assertEqual(ledger.transport_job_wait('verify', job, start + elapsed),
-                                             (True, due))
+                            if next_try is None:
+                                progress = ledger.get_suppression('paid_attempt', f'verify:{job}:claude')['payload']
+                                self.assertEqual((progress['terminal'], progress['transport']['count']), (True, 4))
+                            else:
+                                self.assertEqual(ledger.transport_job_wait('verify', job, start + elapsed),
+                                                 (True, start + next_try))
                 with mock.patch.object(time, 'time', return_value=start + 86400):
                     self.assertEqual(self.run_verify()['processed'], 0)
                 self.assertEqual(len(fake.calls), 4)
@@ -347,7 +351,7 @@ class Transient(VerifyCase):
                 self.assertEqual(engines.provider_limits(self.root), {})
                 row = self.log()[-1]
                 self.assertEqual((row['result'], row['reason'], row['engine']),
-                                 ('deferred', 'extractor_transport_wait', 'claude'))
+                                 ('skipped', 'requeue_exhausted', 'claude'))
                 self.assertNotIn('verifiedMode', row)
                 self.assertEqual(self.suppressed(), {})
                 self.assertEqual(self.ledger('verify-deleted.jsonl'), [])

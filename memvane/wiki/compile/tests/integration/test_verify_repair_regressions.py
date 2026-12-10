@@ -170,41 +170,40 @@ class VerifyRepairRegressions(ReviewReload):
         self.assertEqual(calls, ['claude', 'codex', 'claude'])
         self.assertEqual(engines_api.provider_limits(self.root), {})
 
-    def test_transport_failures_wait_without_losing_the_live_review(self):
-        from memvane.wiki.compile.selected_execution import work_availability
-
+    def test_other_successes_do_not_reset_transport_failure_count(self):
         self.fresh_project()
         self.config['compile'].setdefault('budget', {})['verifyPerRun'] = 1
-        self.compile_card('alpha')
+        alpha = self.compile_card('alpha')
+        original = alpha.read_bytes()
         observed = time.time()
         calls = []
-        recovered = False
 
         def reply(_argv, payload, _timeout, _root):
-            calls.append(Path(payload['card']['path']).name)
-            return (PASS, None, 0) if recovered else (None, 'extractor_timeout', None)
+            name = Path(payload['card']['path']).name
+            calls.append(name)
+            return (None, 'extractor_timeout', None) if name == 'alpha.md' else (PASS, None, 0)
 
         with mock.patch.object(engines_api, 'run_extractor', reply):
-            for delay in (30, 120, 600):
-                with mock.patch.object(time, 'time', return_value=observed):
+            for count in range(1, 5):
+                with mock.patch.object(time, 'time', return_value=observed + count):
+                    self.run_verify()
+                    self.assertEqual(calls.count('alpha.md'), count)
+                    other = self.compile_card(f'early-{count}')
+                    self.run_verify()
+                    self.assertEqual(calls[-1], other.name)
+            for index in range(3):
+                with mock.patch.object(time, 'time', return_value=observed + 86400 * (index + 1)):
+                    other = self.compile_card(f'late-{index}')
                     self.run_verify(3)
-                    state = work_availability(self.root, self.config)
-                    self.assertEqual((state['runnable']['verify'], state['settlementWaiting'], state['nextDue']),
-                                     (0, 1, observed + delay))
-                observed += delay
-            with mock.patch.object(time, 'time', return_value=observed):
-                self.run_verify(3)
-                waiting, = self.records()
-                self.assertEqual((waiting['state'], waiting['reason']), ('queued', 'extractor_transport_wait'))
-                self.assertIsNone(work_availability(self.root, self.config)['nextDue'])
-            with mock.patch.object(time, 'time', return_value=observed + 86400):
-                self.run_verify(2)
-                self.assertEqual(calls, ['alpha.md'] * 4)
-                recovered = True
-                self.compile_card('beta')
-                self.run_verify(2)
-        self.assertEqual(calls, ['alpha.md'] * 4 + ['beta.md', 'alpha.md'])
-        self.assertEqual((self.status('alpha'), self.status('beta')), ('verified', 'verified'))
+                    self.assertEqual(calls[-1], other.name)
+
+        row = next(row for row in self.records() if row['targetPath'].endswith('/alpha.md'))
+        self.assertEqual((row['state'], row['reason']), ('dropped', 'requeue_exhausted'))
+        self.assertEqual(calls.count('alpha.md'), 4)
+        self.assertEqual(len(calls), 11)
+        self.assertEqual(alpha.read_bytes(), original)
+        self.assertEqual(self.open_rows(), [])
+        self.assertEqual(engines_api.provider_limits(self.root), {})
 
     def test_f16_no_reset_reaches_signal_only_and_permanent_quota_does_not_probe(self):
         for code, waits in (('rate_limit_error', [600, 1200, 2400, 4800, 7200]),
@@ -224,9 +223,77 @@ class VerifyRepairRegressions(ReviewReload):
                         self.run_verify(2)
                     self.assertIsNone(engines_api.provider_limits(self.root)['claude']['due'])
                     with mock.patch.object(time, 'time', return_value=now + 86400):
+                        if not waits:
+                            self.compile_card('beta')
                         self.run_verify(2)
                     self.assertEqual(invoke.call_count, len(waits) + 1)
-                self.assertEqual(self.open_rows(), ['alpha.md'])
+                self.assertEqual(self.open_rows(), ['alpha.md'] if waits else ['alpha.md', 'beta.md'])
+
+    def test_f16_new_work_reopens_only_one_codex_probe_without_reset(self):
+        from memvane.wiki.compile.selected_execution import work_availability
+        from memvane.wiki.engines.execution import extract_limit
+
+        self.fresh_project()
+        self.config['compile'].setdefault('budget', {})['verifyPerRun'] = 1
+        auth = self.tmp / 'codex-home'
+        auth.mkdir()
+        (auth / 'auth.json').write_text(json.dumps({'tokens': {'account_id': 'same-account'}}))
+        self.compile_card('alpha', engine='codex')
+        banner = "You've hit your usage limit. Try again in 4 days."
+        limit = extract_limit('codex', '', banner)
+        self.assertEqual(limit, {'code': 'usage_limit_reached'})
+        calls = []
+        now_ns = time.time_ns()
+        recovered = False
+
+        def reply(_argv, payload, _timeout, _root):
+            calls.append(Path(payload['card']['path']).name)
+            return (PASS, None, 0) if recovered else (limit, 'provider_limit', 1)
+
+        with mock.patch.dict(os.environ, {'CODEX_HOME': str(auth)}), \
+                mock.patch.object(time, 'time', side_effect=lambda: now_ns / 1e9), \
+                mock.patch.object(time, 'time_ns', side_effect=lambda: now_ns), \
+                mock.patch.object(engines_api, 'run_extractor', reply):
+            for delay in (600, 1200, 2400, 4800, 7200):
+                self.run_verify()
+                now_ns += delay * 10**9
+            self.run_verify()
+            self.assertIsNone(engines_api.provider_limits(self.root)['codex']['due'])
+            now_ns += 86400 * 10**9
+            self.run_verify(2)
+            self.assertEqual(calls, ['alpha.md'] * 6)
+
+            with pipeline.open_pipeline(self.root) as store:
+                original, = store.queued_jobs('verify')
+                store.append_jobs('verify', [original['payload']])
+            now_ns += 10**9
+            self.run_verify(2)
+            self.assertEqual(calls, ['alpha.md'] * 6)
+            self.assertEqual(self.open_rows(), ['alpha.md'])
+            now_ns += 10**9
+
+            self.compile_card('beta', engine='codex')
+            self.compile_card('gamma', engine='codex')
+            status = work_availability(self.root, self.config)
+            self.assertEqual((status['runnable']['verify'], status['quotaOnly']['verify']), (2, 1))
+            now_ns += 10**9
+            self.run_verify(4)
+            probes = set(calls[6:])
+            self.assertIn(probes, ({'beta.md'}, {'gamma.md'}))
+            self.assertEqual(len(calls), 7)
+            self.assertEqual(self.open_rows(), ['alpha.md', 'beta.md', 'gamma.md'])
+            self.assertIsNone(work_availability(self.root, self.config)['nextDue'])
+
+            now_ns += 86400 * 10**9
+            recovered = True
+            self.compile_card('delta', engine='codex')
+            now_ns += 10**9
+            self.run_verify(5)
+            self.assertEqual(calls[7], 'delta.md')
+            self.assertCountEqual(calls[7:], ['alpha.md', 'beta.md', 'gamma.md', 'delta.md'])
+            self.assertEqual(engines_api.provider_limits(self.root), {})
+            self.assertEqual(self.open_rows(), [])
+        self.assertEqual([self.status(name) for name in ('alpha', 'beta', 'gamma', 'delta')], ['verified'] * 4)
 
     def test_f16_native_reauthentication_clears_only_its_engine_gate(self):
         import hashlib

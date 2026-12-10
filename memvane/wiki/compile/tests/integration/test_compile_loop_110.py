@@ -119,6 +119,48 @@ class CompileLoop(FixtureCase):
         self.assertEqual(calls, ['claude', 'claude'])
         self.assertEqual(self.queued(), [])
 
+    def test_f16_a_new_selected_edit_probes_an_exhausted_quota_gate(self):
+        from datetime import datetime, timezone
+        from memvane.wiki.card import wiki_freshness as refresh_writer
+
+        self.edit()
+        second = 'docs/new-route.md'
+        calls = []
+        now_ns = time.time_ns()
+        recovered = False
+
+        def extract(_argv, payload, _timeout, _root):
+            calls.append(payload['source']['path'])
+            if not recovered:
+                return {'code': 'usage_limit_reached'}, 'provider_limit', 1
+            return {'candidates': []}, None, 0
+
+        with patch.object(self, 'extract', extract), \
+                patch.object(time, 'time', side_effect=lambda: now_ns / 1e9), \
+                patch.object(time, 'time_ns', side_effect=lambda: now_ns):
+            for delay in (600, 1200, 2400, 4800, 7200, 86400):
+                self.assertEqual(self.selected_pass()['state'], 'drained')
+                now_ns += delay * 10**9
+            self.assertEqual(calls, [SOURCE] * 6)
+            self.assertIsNone(self.selected_pass()['nextDue'])
+            self.assertEqual(calls, [SOURCE] * 6)
+
+            self.project.write_note(second, 'A distinct edited source.\n')
+            stamp = datetime.fromtimestamp(now_ns / 1e9, timezone.utc).isoformat()
+            with patch.object(refresh_writer, '_now_iso', return_value=stamp):
+                self.assertIsNotNone(wiki_freshness.record_pending_refresh(self.root, second, 'claude'))
+            now_ns += 10**9
+            pending = wiki_freshness.unresolved_pending_refreshes_strict(self.root)
+            plan = execution.work_availability(self.root, self.config, pending)
+            self.assertEqual((plan['runnable']['refresh'], plan['quotaOnly']['source']), (1, 1))
+            recovered = True
+            self.selected_pass()
+            self.selected_pass()
+
+        self.assertEqual(calls, [SOURCE] * 6 + [second, SOURCE])
+        self.assertEqual(self.queued(), [])
+        self.assertEqual(engines.provider_limits(self.root), {})
+
     def test_transport_drain_leaves_the_same_source_job_for_its_due_wake(self):
         from memvane.wiki.pipeline import api as pipeline
 

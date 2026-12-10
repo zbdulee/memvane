@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.settings.types import REASONING_EFFORTS
 from memvane.wiki.engines.types import LIMIT_REASON, TRANSPORT_WAIT_REASON
-from memvane.wiki.pipeline.types import provider_block
+from memvane.wiki.pipeline.types import PAID_ATTEMPT_KIND
 
 BUILTIN_EXTRACTOR_ENGINES = {"claude", "codex", "hermes"}
 
@@ -348,25 +348,35 @@ def extract_limit(engine, stdout, stderr):
     return None
 
 
+def _start_paid_attempt(store, engine, key, proof, admit):
+    if not store.provider_attempt_allowed(engine, key, proof, time.time()):
+        return LIMIT_REASON, None
+    prior = store.get_suppression(PAID_ATTEMPT_KIND, key)
+    progress = prior['payload'] if prior and prior['bodyHash'] == proof else {}
+    wait = progress.get('transport')
+    if progress.get('terminal') or (wait is not None and wait['due'] is None):
+        return 'paid_attempt_stalled', None
+    if wait is not None and wait['due'] > time.time():
+        return TRANSPORT_WAIT_REASON, None
+    if admit is not None and not admit():
+        return 'extractor_budget_deferred', None
+    started = time.time_ns()
+    if not store.provider_attempt_allowed(engine, key, proof, time.time(), started_ns=started):
+        return LIMIT_REASON, None
+    if not store.track_paid_attempt(key, proof):
+        return 'paid_attempt_stalled', None
+    return None, started
+
+
 def call_paid(root, engine, key, proof, invoke, *, admit=None):
     """Fence a paid attempt before invocation and retain its failure evidence."""
     from memvane.wiki.pipeline import api as pipeline
-    from memvane.wiki.pipeline.types import PAID_ATTEMPT_KIND
 
     refresh_provider_auth(root)
-    blocked, _ = provider_block((engine,), provider_limits(root), time.time())
-    if blocked:
-        return None, LIMIT_REASON, None
-    started = time.time_ns()
     with pipeline.open_pipeline(root) as store:
-        prior = store.get_suppression(PAID_ATTEMPT_KIND, key)
-        wait = prior['payload'].get('transport') if prior and prior['bodyHash'] == proof else None
-        if wait is not None and (wait['due'] is None or wait['due'] > time.time()):
-            return None, TRANSPORT_WAIT_REASON, None
-        if admit is not None and not admit():
-            return None, 'extractor_budget_deferred', None
-        if not store.track_paid_attempt(key, proof):
-            return None, 'paid_attempt_stalled', None
+        reason, started = _start_paid_attempt(store, engine, key, proof, admit)
+        if reason is not None:
+            return None, reason, None
     auth_revision = _auth_revision(engine)
     result, reason, code = invoke()
     with pipeline.open_pipeline(root) as store:
@@ -384,8 +394,8 @@ def call_paid(root, engine, key, proof, invoke, *, admit=None):
             store.clear_provider_limit(engine, started_ns=started)
             store.clear_transport_failures(engine, started_ns=started)
         elif reason in ('extractor_failed', 'extractor_timeout') and code != 127:
-            store.note_transport_failure(key, proof, engine, now=time.time())
-            return None, TRANSPORT_WAIT_REASON, code
+            retry = store.note_transport_failure(key, proof, engine, now=time.time())
+            return None, TRANSPORT_WAIT_REASON if retry else 'paid_attempt_stalled', code
         elif not store.track_paid_attempt(key, proof, outcome='extractor_unavailable' if code == 127 else reason):
             return None, 'paid_attempt_stalled', None
     return result, reason, code
