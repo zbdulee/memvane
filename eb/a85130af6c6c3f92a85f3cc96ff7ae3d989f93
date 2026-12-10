@@ -1,0 +1,16 @@
+memvane/app/tests/integration/test_runtime_dispatch.py
+  h_42d950683aaaea 612
+scripts/release_smoke_aged.py
+  h_42d950683aaaea 294-298,300,309,319
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "eba85130af6c6c3f92a85f3cc96ff7ae3d989f93",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
