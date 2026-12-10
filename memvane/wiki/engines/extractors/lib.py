@@ -376,11 +376,17 @@ def _extractor_env(key):
     return os.environ.get(key) or os.environ.get(key.replace("MEMVANE_EXTRACTOR_", "QMD_EXTRACTOR_", 1))
 
 
-def resolve_bin(name: str, env_override: str) -> str | None:
+def _absolute_search_path(path, cwd):
+    return os.pathsep.join(os.path.join(cwd, entry) for entry in path.split(os.pathsep)) if path else path
+
+
+def resolve_bin(name: str, env_override: str, *, cwd=None) -> str | None:
     override = _extractor_env(env_override)
     if override:
         return override
     path = os.environ.get("PATH", "")
+    if cwd is not None:
+        path = _absolute_search_path(path, cwd)
     selected = shutil.which(name, path=path)
     if selected:
         return selected
@@ -402,16 +408,39 @@ def resolve_bin(name: str, env_override: str) -> str | None:
     return shutil.which(name, path=os.pathsep.join(extra)) if extra else None
 
 
-def run_isolated_detailed(cmd: list[str], timeout: int) -> tuple[str | None, int, str]:
+def _adapter_binary(name, env_override, cwd):
+    binary = resolve_bin(name, env_override, cwd=cwd)
+    if binary is None:
+        return None, None
+    if os.path.dirname(binary):
+        return binary, os.path.abspath(os.path.join(cwd, binary))
+    executable_path = os.environ.get("PATH", os.defpath)
+    return binary, shutil.which(binary, path=_absolute_search_path(executable_path or ".", cwd))
+
+
+def binary_identity(name, env_override, cwd):
+    """Inspect the same executable the adapter launches from its isolated directory."""
+    _, path = _adapter_binary(name, env_override, cwd)
+    if path is None:
+        return None
+    try:
+        info = os.stat(path)
+    except (OSError, ValueError):
+        info = None
+    identity = (info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_mode, info.st_size) if info else None
+    return path, identity
+
+
+def run_isolated_detailed(cmd: list[str], timeout: int, *, executable=None) -> tuple[str | None, int, str]:
     # The adapter may be launched directly, without wiki_compile_worker.
     from memvane.runtime.api import provider
     from memvane.kernel.resource_deferred import ResourceDeferred
     try:
-        with provider():return _run_isolated_admitted(cmd,timeout)
+        with provider():return _run_isolated_admitted(cmd, timeout, resolved_executable=executable)
     except ResourceDeferred:return None,75,"resource_deferred"
 
 
-def _run_isolated_admitted(cmd: list[str], timeout: int) -> tuple[str | None, int, str]:
+def _run_isolated_admitted(cmd: list[str], timeout: int, *, resolved_executable=None) -> tuple[str | None, int, str]:
     from memvane.runtime.api import provider_popen
     workdir = tempfile.mkdtemp(prefix="qmd-extract-")
     # QMD_SANDBOX=1 neuters any qmd hook the nested CLI might fire (the dispatcher
@@ -420,7 +449,9 @@ def _run_isolated_admitted(cmd: list[str], timeout: int) -> tuple[str | None, in
     child_env = {**os.environ, "QMD_SANDBOX": "1"}
     # Popen resolves bare names against the child's PATH/cwd, not our checkout.
     # Capture that selection before launch without changing the command itself.
-    if os.path.dirname(cmd[0]):
+    if resolved_executable is not None:
+        executable = str(Path(resolved_executable).resolve())
+    elif os.path.dirname(cmd[0]):
         selected = Path(cmd[0]) if os.path.isabs(cmd[0]) else Path(workdir) / cmd[0]
         executable = str(selected.resolve())
     else:
@@ -437,6 +468,7 @@ def _run_isolated_admitted(cmd: list[str], timeout: int) -> tuple[str | None, in
     try:
         proc = provider_popen(
             cmd,
+            executable=resolved_executable,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -591,8 +623,8 @@ def run_adapter(
         prompt = build_dedup_prompt(payload)
     else:
         prompt = build_prompt(payload)
-    binary = resolve_bin(cli_name, env_override)
-    if not binary:
+    binary, executable = _adapter_binary(cli_name, env_override, Path.cwd())
+    if executable is None:
         return CLI_ABSENT
     timeout = int(payload.get("timeout") or _extractor_env("MEMVANE_EXTRACTOR_TIMEOUT") or 120)
     build_cmd, requested = _configured_call(build_cmd, engine, payload)
@@ -607,7 +639,7 @@ def run_adapter(
     from memvane.wiki.engines.execution import extract_limit
 
     out, code, stderr = run_isolated_detailed(
-        build_cmd(binary, prompt, requested if supports_effort else None), timeout
+        build_cmd(binary, prompt, requested if supports_effort else None), timeout, executable=executable
     )
     if (
         requested
@@ -616,7 +648,7 @@ def run_adapter(
         and code != CLI_ABSENT
         and effort_option_rejected(engine, stderr)
     ):
-        out, code, stderr = run_isolated_detailed(build_cmd(binary, prompt, None), timeout)
+        out, code, stderr = run_isolated_detailed(build_cmd(binary, prompt, None), timeout, executable=executable)
         if out is not None and code == 0:
             effort = _qmd_reasoning_effort(
                 requested, status="retried_without_effort", reason="effort_option_rejected"

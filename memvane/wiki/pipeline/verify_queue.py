@@ -36,6 +36,12 @@ def _dumps(value: object) -> str:
 
 
 class VerifyQueueMixin:
+    def has_legacy_deferred_reviews(self):
+        return self._conn.execute(
+            "SELECT 1 FROM verify_jobs WHERE state='deferred' AND (reason IS NOT 'requeue_exhausted' "
+            "OR json_extract(payload_json, '$._settlementRetry.engineEnvironment') IS NULL) LIMIT 1"
+        ).fetchone() is not None
+
     def environment_review_payloads(self, context_for):
         rows = self._conn.execute("SELECT payload_json FROM verify_jobs WHERE state='deferred' "
                                   f"AND reason='requeue_exhausted' AND NOT {_NEWER}")

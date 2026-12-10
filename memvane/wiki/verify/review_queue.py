@@ -479,7 +479,7 @@ def reload_payloads(root: Path, config: dict, *, selected_route=None, blocked_ta
         sha = hashlib.sha256(card[0]).hexdigest()
         engine = _resolve_card_engine(rel, by_target, project_engine, resolvable, cli)
         if engine not in environments:
-            environments[engine] = verification_environment(config.get('compile') or {}, engine)
+            environments[engine] = verification_environment(root, config.get('compile') or {}, engine)
         sources = [{'kind': 'file', 'collection': r['collection'], 'path': r['path']} for r in revisions]
         payloads.append({'ts': _now_iso(), 'kind': 'review', 'targetPath': rel,
                          'expectedTargetHash': sha, 'proofDigest': revision_proof_digest(sha, revisions),
@@ -488,6 +488,27 @@ def reload_payloads(root: Path, config: dict, *, selected_route=None, blocked_ta
                          'sourceHash': source_hash, 'engine': engine, 'trigger': REVIEW_RELOAD_TRIGGER,
                          '_engineEnvironment': environments[engine]})
     return payloads, counts
+
+
+def has_runnable_deferred_reviews(root, config=None):
+    """Read the wake boundary without changing the deferred row or its candidate."""
+    from functools import lru_cache
+    from memvane.settings import api as settings
+    from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.verify.wiki_verify_worker import verification_environment
+
+    @lru_cache(maxsize=None)
+    def observed(engine):
+        return verification_environment(root, config.get('compile') or {}, engine)
+
+    try:
+        if config is None:
+            config = (settings.find_project_config(str(root)) or {}).get('config') or {}
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            return store.has_legacy_deferred_reviews() or (_verify_enabled(config) and any(
+                store.environment_review_payloads(lambda job: observed(job.get('engine')))))
+    except (OSError, ValueError, sqlite3.Error):
+        return False
 
 
 def reload_unreviewed(root: Path, config: dict) -> dict | None:

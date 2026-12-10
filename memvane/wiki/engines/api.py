@@ -22,6 +22,11 @@ def resolve_extractor_argv(compile_cfg, engine, builtins=None):
     return implementation(compile_cfg, engine, builtins)
 
 
+def extractor_binary_identity(engine, cwd):
+    from memvane.wiki.engines.extractors.lib import binary_identity
+    return binary_identity(engine, f"MEMVANE_EXTRACTOR_{engine.upper()}_BIN", cwd)
+
+
 def run_extractor(argv, payload, timeout, root):
     from memvane.wiki.engines.execution import run_extractor as implementation
     return implementation(argv, payload, timeout, root)

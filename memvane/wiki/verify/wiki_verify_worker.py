@@ -41,7 +41,6 @@ import errno
 import hashlib
 import json
 import os
-import shutil
 import time
 import sqlite3
 import stat
@@ -114,26 +113,13 @@ def verify_provider_engines(compile_cfg, job):
     return tuple(item['engine'] for item in planned)
 
 
-def verification_environment(compile_cfg, engine):
-    """Hash the effective verifier plan and executable identities without reading binary contents."""
+def verification_environment(root, compile_cfg, engine):
+    """Hash the effective verifier and the CLI resolved by its adapter."""
     cli = engines.extractor_settings()['phaseClis']['verify']
     planned, _, _ = plan_verify_attempts(compile_cfg, verify_cfg_of(compile_cfg), engine or '', cli=cli)
-    wanted = engine if cli == 'host' else cli
-    names = {attempt['argv'][0] for attempt in planned}
-    if not names and wanted in ('claude', 'codex', 'hermes'):
-        names.add(wanted)
-    observed = []
-    for name in sorted(names):
-        path = shutil.which(name)
-        identity = None
-        if path:
-            try:
-                info = os.stat(path)
-                identity = (info.st_ino, info.st_mtime_ns, info.st_mode)
-            except OSError:
-                pass
-        observed.append((name, path, identity))
-    return _sha(json.dumps([cli, engine, planned, observed], sort_keys=True).encode())
+    observed = [(attempt['engine'], engines.extractor_binary_identity(attempt['engine'], root))
+                for attempt in planned]
+    return _sha(json.dumps([cli, engine, observed], sort_keys=True).encode())
 
 
 def verify_cfg_of(compile_cfg: dict) -> dict:
@@ -1219,7 +1205,7 @@ def run(
     returned = 0
     host_cache: dict = {}
     with pipeline.open_pipeline(root) as store:
-        store.resume_environment_reviews(lambda job: verification_environment(compile_cfg, job.get('engine')))
+        store.resume_environment_reviews(lambda job: verification_environment(root, compile_cfg, job.get('engine')))
         recovered = store.recover_dead_claims('verify')
         if recovered['exhausted']:
             _drop_exhausted_claims(root, store, recovered['exhausted'], log_path)
@@ -1234,16 +1220,17 @@ def run(
         try:
             for row in batch['claimed']:
                 wiki_selected_laya.recheck(selected_route)
+                previous_reason = row.get('reason')
+                engine_environment = (verification_environment(root, compile_cfg, row['payload'].get('engine'))
+                                      if previous_reason in UNAVAILABLE_ENGINE_REASONS else None)
                 state, reason, processed = process_row(root, config, compile_cfg, vcfg, store, token,
                                                        row, log_path, selected_route, now=now,
                                                        host_cache=host_cache)
                 retry = _settlement_retry(row['payload'], state, reason, time.time())
                 exhausted = retry is not None and retry['due'] is None
-                engine_missing = (state == 'queued' and reason in UNAVAILABLE_ENGINE_REASONS
-                                  and reason == row.get('reason'))
+                engine_missing = state == 'queued' and engine_environment is not None and reason == previous_reason
                 if engine_missing:
-                    retry = {'reason': reason, 'engineEnvironment': verification_environment(
-                        compile_cfg, row['payload'].get('engine'))}
+                    retry = {'reason': reason, 'engineEnvironment': engine_environment}
                 if exhausted or engine_missing:
                     log_verdict(log_path, {**base_record(row['payload']), 'result': 'skipped',
                                            'reason': 'requeue_exhausted', 'lastFailure': reason})

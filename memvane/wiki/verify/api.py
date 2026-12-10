@@ -17,14 +17,19 @@ def run(root, config, compile_cfg, produced_targets=None, *, now=None):
     return implementation(root, config, compile_cfg, produced_targets=produced_targets, now=now)
 
 
-def verification_environment(compile_cfg, engine):
+def verification_environment(root, compile_cfg, engine):
     from memvane.wiki.verify.wiki_verify_worker import verification_environment as implementation
-    return implementation(compile_cfg, engine)
+    return implementation(root, compile_cfg, engine)
 
 
 def verify_provider_engines(compile_cfg, job):
     from memvane.wiki.verify.wiki_verify_worker import verify_provider_engines as implementation
     return implementation(compile_cfg, job)
+
+
+def has_runnable_deferred_reviews(root, config=None):
+    from memvane.wiki.verify.review_queue import has_runnable_deferred_reviews as implementation
+    return implementation(root, config)
 
 
 def enqueue_review(root, job, image=None, *, generation=None):

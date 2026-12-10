@@ -1704,6 +1704,7 @@ def _has_resumable_publish_held(root: Path, tables: dict, *, skip_paths=None) ->
 def _has_open_wiki_work(root: Path, *, skip_paths=None) -> bool:
     """True when 1.x migration, pending lifecycle, capacity holds, publish_held, or open ledger work awaits."""
     from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.verify import api as verify
     from memvane.wiki.workspace import api as workspace
     if pipeline.needs_v1_migration(root):
         return True
@@ -1718,16 +1719,16 @@ def _has_open_wiki_work(root: Path, *, skip_paths=None) -> bool:
         return True
     tables = summary.get('tables') or {}
     open_checks = (('compileJobs', ('queued', 'claimed', 'deferred')),
-                   ('verifyJobs', ('queued', 'claimed', 'deferred')),
+                   ('verifyJobs', ('queued', 'claimed')),
                    ('refreshEvents', ('pending',)), ('dedupPairs', ('queued', 'claimed')))
     if any(any(((tables.get(t) or {}).get('byState') or {}).get(s, 0) > 0 for s in states)
            for t, states in open_checks):
         return True
-    # R15-C3: pending Stage C discard_intent (prepared or committed cleanup) wakes compile recovery
-    # even when all job queues are empty and sourceScan is disabled.
+    # R15-C3: discard recovery wakes compile even when all job queues are empty.
     if ((tables.get('suppressions') or {}).get('byKind') or {}).get('discard_intent', 0) > 0:
         return True
-    return _has_resumable_publish_held(root, tables, skip_paths=skip_paths)
+    return (bool(((tables.get('verifyJobs') or {}).get('byState') or {}).get('deferred', 0))
+            and verify.has_runnable_deferred_reviews(root)) or _has_resumable_publish_held(root, tables, skip_paths=skip_paths)
 
 
 def _wake_capacity_jobs(decision, proof, owner):

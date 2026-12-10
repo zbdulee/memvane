@@ -233,7 +233,8 @@ def work_availability(project: Path, config: dict, refreshes=(), *, now=None):
             return store.work_availability(source_engines=lambda job: compile_provider_engines(compile_cfg, job),
                                            verify_engines=lambda job: verify_provider_engines(compile_cfg, job),
                                            refreshes=refreshes, now=now, blocked_targets=blocked,
-                                           engine_context=lambda job: verification_environment(compile_cfg, job.get('engine')))
+                                           engine_context=lambda job: verification_environment(project, compile_cfg,
+                                                                                                 job.get('engine')))
     except FileNotFoundError:
         return {'runnable': {'source': 0, 'verify': 0, 'refresh': len(refreshes)},
                 'quotaOnly': {'source': 0, 'verify': 0, 'refresh': 0}, 'quotaVerifyTargets': [],

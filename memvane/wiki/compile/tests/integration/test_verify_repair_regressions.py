@@ -8,10 +8,10 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import stat
-import shutil
 import subprocess
 import sys
 import time
@@ -228,25 +228,39 @@ class VerifyRepairRegressions(ReviewReload):
             self.assertEqual(len(fake.calls), 1)
             self.assertEqual(set(engines_api.provider_limits(self.root)), {'codex'})
 
+    def _verifier_path(self, directory):
+        return {'PATH': os.pathsep.join((str(directory), '/usr/bin', '/bin')),
+                'MEMVANE_EXTRACTOR_CLAUDE_BIN': '', 'QMD_EXTRACTOR_CLAUDE_BIN': '',
+                'FIXTURE_VERIFIER_CALLS': str(self.tmp / 'verifier-calls')}
+
+    def _install_fixture_verifier(self, directory):
+        executable = directory / 'claude'
+        executable.write_text('#!/bin/sh\n'
+                              'printf "verify\\n" >> "$FIXTURE_VERIFIER_CALLS"\n'
+                              f"printf '%s\\n' '{json.dumps(PASS)}'\n", encoding='utf-8')
+        executable.chmod(0o700)
+
     def test_review_p2_2_environment_change_reopens_one_review(self):
         self.fresh_project()
         self.compile_card('alpha')
-        with mock.patch.object(shutil, 'which', return_value=None), \
-                mock.patch.object(engines_api, 'run_extractor', return_value=(None, 'extractor_failed', 127)):
-            self.run_verify(2)
-            self.assertEqual((self.records()[0]['state'], self.records()[0]['reason']),
-                             ('dropped', 'requeue_exhausted'))
-            self.assertEqual(self.reload()['queued'], 0)
-            self.assertEqual(self.reload()['queued'], 0)
-        executable = self.tmp / 'restored-cli'
-        executable.write_text('#!/bin/sh\n')
-        executable.chmod(0o700)
-        with mock.patch.object(shutil, 'which', return_value=str(executable)):
-            self.assertEqual(self.reload()['queued'], 1)
-            self.assertEqual(self.reload()['queued'], 0)
-            fake = self.fake(PASS)
-            self.run_verify(2)
-        self.assertEqual(len(fake.calls), 1)
+        engines_api.set_extractor_cli('claude', phase='verify')
+        bin_dir = self.tmp / 'new-cli'
+        bin_dir.mkdir()
+        with mock.patch.dict(os.environ, self._verifier_path(bin_dir)):
+            self.assertIsNone(engines_api.extractor_binary_identity('claude', self.root))
+            with mock.patch.object(engines_api, 'run_extractor', wraps=engines_api.run_extractor) as invoke:
+                self.run_verify(3)
+                self.assertEqual(invoke.call_count, 2)
+                self.assertEqual((self.records()[0]['state'], self.records()[0]['reason']),
+                                 ('dropped', 'requeue_exhausted'))
+                self.assertEqual(self.reload()['queued'], 0)
+                self.assertEqual(self.reload()['queued'], 0)
+                self._install_fixture_verifier(bin_dir)
+                self.assertEqual(self.reload()['queued'], 1)
+                self.assertEqual(self.reload()['queued'], 0)
+                self.run_verify(2)
+                self.assertEqual(invoke.call_count, 3)
+        self.assertEqual((self.tmp / 'verifier-calls').read_text().splitlines(), ['verify'])
         self.assertEqual(self.status('alpha'), 'verified')
 
     def test_review_p2_2_environment_change_resumes_the_same_replacement(self):
@@ -255,20 +269,29 @@ class VerifyRepairRegressions(ReviewReload):
         legacy = self.released('v1.1.0', 'tagged_v1_same_second_and_pending.py', 'pending_replace', scratch)
         self.use(Project(Path(legacy['root']), 'project', []))
         self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
+        engines_api.set_extractor_cli('claude', phase='verify')
         original = self.sha('alpha')
-        with mock.patch.object(shutil, 'which', return_value=None), \
-                mock.patch.object(engines_api, 'run_extractor', return_value=(None, 'extractor_failed', 127)) as invoke:
-            self.run_verify(3)
-            self.assertEqual(invoke.call_count, 2)
+        without_cli, with_cli = self.tmp / 'no-cli', self.tmp / 'yes-cli'
+        without_cli.mkdir()
+        with_cli.mkdir()
+        self._install_fixture_verifier(with_cli)
+        with mock.patch.dict(os.environ, self._verifier_path(without_cli)):
+            self.assertIsNone(engines_api.extractor_binary_identity('claude', self.root))
+            with mock.patch.object(engines_api, 'run_extractor', wraps=engines_api.run_extractor) as invoke:
+                self.run_verify(3)
+                self.assertEqual(invoke.call_count, 2)
             row, = self.records()
             self.assertEqual((row['state'], row['reason']), ('deferred', 'requeue_exhausted'))
             with pipeline.open_pipeline(self.root, readonly=True) as store:
                 self.assertEqual(store.job_blob('verify', row['jobId']).decode(), legacy['pendingBytes'])
             self.assertEqual(self.sha('alpha'), original)
-        with mock.patch.object(shutil, 'which', return_value=sys.executable):
-            fake = self.fake(PASS)
+            for _ in range(2):
+                self.assertFalse(verify.has_runnable_deferred_reviews(self.root, self.config))
+        with mock.patch.dict(os.environ, self._verifier_path(with_cli)):
+            self.assertTrue(verify.has_runnable_deferred_reviews(self.root, self.config))
             self.run_verify(2)
-        self.assertEqual(len(fake.calls), 1)
+            self.assertFalse(verify.has_runnable_deferred_reviews(self.root, self.config))
+        self.assertEqual((self.tmp / 'verifier-calls').read_text().splitlines(), ['verify'])
         settled, = self.records()
         self.assertEqual((settled['jobId'], settled['state'], settled['reason']), (row['jobId'], 'done', 'verified'))
         self.assertIn('Updated replacement summary.', (self.wiki / 'concepts/alpha.md').read_text(encoding='utf-8'))

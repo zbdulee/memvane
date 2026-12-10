@@ -137,6 +137,50 @@ class SyncPublishHeldWake(FixtureCase):
                                      {'pageA': 'concepts/a.md', 'pageB': 'concepts/b.md', 'score': 0.9})
         self.assertTrue(product_sync_worker._has_open_wiki_work(root))
 
+    def test_sync_wakes_a_parked_replacement_only_after_the_cli_is_available(self):
+        from memvane.wiki.engines import api as engines
+
+        data, _project, root, wiki, cfg = self._v1_pending_replace('cli-path-change')
+        self._migrate_v1_public(root, wiki, cfg)
+        engines.set_extractor_cli('claude', phase='verify')
+        with_cli, without_cli = self.tmp / 'cli-present', self.tmp / 'cli-absent'
+        with_cli.mkdir()
+        without_cli.mkdir()
+        executable = with_cli / 'claude'
+        log = self.tmp / 'cli-wake-calls'
+        executable.write_text('#!/bin/sh\n'
+                              'printf "verify\\n" >> "$FIXTURE_VERIFY_CALLS"\n'
+                              f"printf '%s\\n' '{json.dumps(PASS)}'\n", encoding='utf-8')
+        executable.chmod(0o700)
+        env = {'MEMVANE_EXTRACTOR_CLAUDE_BIN': '', 'QMD_EXTRACTOR_CLAUDE_BIN': '',
+               'FIXTURE_VERIFY_CALLS': str(log)}
+        decision = {'projectRoot': str(root)}
+        with mock.patch.dict(os.environ, env), mock.patch.object(workspace, 'request_compile') as wake:
+            os.environ['PATH'] = os.pathsep.join((str(without_cli), '/usr/bin', '/bin'))
+            self.assertIsNone(engines.extractor_binary_identity('claude', root))
+            for _ in range(2):
+                verify.run(root, cfg, cfg['compile'])
+            parked, = self._verify_records(root)
+            self.assertEqual((parked['state'], parked['reason']), ('deferred', 'requeue_exhausted'))
+            for _ in range(2):
+                product_sync_worker._wake_capacity_jobs(decision, {}, None)
+            wake.assert_not_called()
+            self.assertFalse(log.exists())
+            with pipeline.open_pipeline(root, readonly=True) as store:
+                self.assertEqual(store.job_blob('verify', parked['jobId']).decode(), data['pendingBytes'])
+
+            os.environ['PATH'] = os.pathsep.join((str(with_cli), '/usr/bin', '/bin'))
+            product_sync_worker._wake_capacity_jobs(decision, {}, None)
+            wake.assert_called_once_with(root, (decision, {}), owner=None)
+            for _ in range(2):
+                verify.run(root, cfg, cfg['compile'])
+                product_sync_worker._wake_capacity_jobs(decision, {}, None)
+            self.assertEqual(wake.call_count, 1)
+        self.assertEqual(log.read_text().splitlines(), ['verify'])
+        settled, = self._verify_records(root)
+        self.assertEqual((settled['jobId'], settled['state'], settled['reason']),
+                         (parked['jobId'], 'done', 'verified'))
+
     def test_has_open_wiki_work_tracks_v1_pending_replace_across_source_errors_and_recovery(self):
         real_resolve, real_stat = Path.resolve, Path.stat
 

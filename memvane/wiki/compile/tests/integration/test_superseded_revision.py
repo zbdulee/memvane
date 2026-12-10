@@ -215,6 +215,38 @@ class SupersededRevision(FixtureCase):
         self.assertEqual(len([entry for entry in self.fake.calls if entry['task'] == 'extract']), extracted + 1)
         self.assertEqual(self.status('new-alpha'), 'verified')
 
+    def test_review_r2_p2_a_surviving_anchor_cannot_replace_a_written_card(self):
+        other = self.project.write_note('docs/other.md', 'Another source.\n')
+        self.direct(['Original'])
+        self.direct(['Shared'], extra_sources=[other])
+        self.run_verify()
+        self.source.write_text(REV2)
+        self.config['compile']['maxSourceChars'] = 20
+        self.process([card('Alpha')])
+        self.run_verify()
+        revision = self.project.revision(self.source)
+        original_bytes = self.path('original').read_bytes()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            payload = store.get_suppression('supersession', revision['path'])['payload']
+        self.assertEqual(payload['written'], ['.memvane/wiki/concepts/alpha.md'])
+        self.assertIn('.memvane/wiki/concepts/original.md', payload['anchors'])
+        self.assertTrue(supersession.recorded(self.root, revision, self.bound))
+
+        self.source.unlink()
+        self.path('alpha').unlink()
+        with mock.patch.object(self, 'source', other):
+            self.direct(['Alpha'])
+            self.run_verify()
+        self.source.write_text(REV2)
+        self.assertEqual(self.path('original').read_bytes(), original_bytes)
+        self.assertTrue(self.path('shared').is_file())
+        self.assertFalse(supersession.recorded(self.root, revision, self.bound))
+        extracted = self.calls('extract')
+        self.process([card('Restored')])
+        self.run_verify()
+        self.assertEqual(self.calls('extract'), extracted + 1)
+        self.assertEqual(self.status('restored'), 'verified')
+
     def test_review_p2_1_superseded_source_proof_requires_current_file_evidence(self):
         from memvane.wiki.pipeline.types import SUPERSESSION_PROOF_KIND
 

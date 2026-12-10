@@ -32,6 +32,24 @@ class AdapterIsolationTests(FixtureCase):
             os.environ['MEMVANE_EXTRACTOR_CODEX_BIN'] = '/current/codex'
             self.assertEqual(lib.resolve_bin('codex', 'MEMVANE_EXTRACTOR_CODEX_BIN'), '/current/codex')
 
+    def test_binary_identity_uses_adapter_path_and_detects_replacement(self):
+        directory = self.tmp / 'bin'
+        directory.mkdir()
+        executable = directory / 'codex'
+        executable.write_text('#!/bin/sh\nexit 0\n')
+        executable.chmod(0o700)
+        with patch.dict(os.environ, {'PATH': 'bin'}, clear=True):
+            first = lib.binary_identity('codex', 'FIXTURE_OVERRIDE', self.tmp)
+            self.assertEqual(first[0], str(executable))
+            self.assertEqual(lib.binary_identity('codex', 'FIXTURE_OVERRIDE', self.tmp), first)
+            replacement = directory / 'replacement'
+            replacement.write_bytes(executable.read_bytes())
+            replacement.chmod(0o700)
+            replacement.replace(executable)
+            current = lib.binary_identity('codex', 'FIXTURE_OVERRIDE', self.tmp)
+            self.assertEqual(current[0], first[0])
+            self.assertNotEqual(current[1], first[1])
+
     def test_audit_records_child_identity_without_prompt_or_stderr(self):
         from memvane.runtime import api as runtime
         for code in (0, -9):

@@ -271,18 +271,20 @@ def _record_witness(root, revision, payload, selected):
         return worker._read_proof_card_bounded(path, worker.SELECTED_PROOF_MAX_CARD_BYTES)
 
     try:
+        anchors = payload.get('anchors') or {}
+
+        def matches(target):
+            data = read(target)
+            return data is not None and (
+                citation(data.decode('utf-8'), same_source, revision) == CURRENT
+                or hashlib.sha256(data).hexdigest() == anchors.get(target))
+
         written = payload.get('written') or []
         if written:
-            cards = [read(target) for target in written]
-            if all(data is not None and citation(data.decode('utf-8'), same_source, revision) == CURRENT
-                   for data in cards):
-                return True
-        anchors = payload.get('anchors') or {}
-        return bool(anchors) and all(
-            (data := read(target)) is not None
-            and (hashlib.sha256(data).hexdigest() == digest
-                 or citation(data.decode('utf-8'), same_source, revision) == CURRENT)
-            for target, digest in anchors.items())
+            # Pending or rejected replacements may still show the same older
+            # bytes at their own target. Another card cannot stand in for them.
+            return all(matches(target) for target in written)
+        return bool(anchors) and all(matches(target) for target in anchors)
     except (OSError, TypeError, ValueError):
         return False
 
