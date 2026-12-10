@@ -130,23 +130,53 @@ is never reused: its prompt hashes and attempt records belong to that run.
    value under `informational` in `gate.json` and in a separate reference
    table of `gate-after-release.md`, after the judged items. Without that
    file the reference value is `NOT RUN`; with the file and no rows after
-   the update it is `BLOCKED`.
-6. The operator judges Q1 from the evidence and records the result in the
-   gate run record.
+   the update it is `BLOCKED`. A file that cannot be read, parsed or
+   computed records the reference as `BLOCKED` with `unavailable` and the
+   reason; the judged items and both gate files are written as usual.
+6. The operator takes the independent log evidence below and judges Q1.
 
-The operator's judgment reads the evidence in `AGED`: `aged-<LABEL>-attempts.json`
-and `aged-<LABEL>.json` (the pin, each edit's observation before the prompt,
-the bytes it left and the view head that held them, the copied hook log rows
-of the span) and the question prompts' `recall` rows. Q1 is `PASS` when,
-after the update, the stage medians are at most 50 ms, every edit of the
-current attempt arrived in the pinned view's head in order, and no
-`wake.sync` row with `outcome: failed` has a time inside the observation
-window, wherever it sits in the log, in a log read after the window ended.
-An edit whose bytes the head never held is `FAIL`; missing or contradicting
-evidence is `BLOCKED`. The operator also checks what the reference rules do
-not prove: a failed pass logged out of time order or after the log was read,
-a log write the product dropped without a row or a refusal count, and a
-product route that no longer selects the pinned install.
+#### Q1 evidence for the operator
+
+The operator judges from three kinds of evidence. The collected files in
+`AGED` are working copies; the hook log comes from the install itself.
+
+| Evidence | Where | What the operator reads |
+|---|---|---|
+| Edit arrival records | `AGED/aged-A1116-attempts.json` and `sync.edits` of `AGED/aged-A1116.json` | per edit of the current attempt: attempt id, prompt SHA and mark matching the plan's prompt, state `arrived`, the arrival's view, generation, ordinal and time, each arrival after the previous one; `sync.pin` the same in every observation |
+| Recall stage values | `after` of `Q2/aged.json` (the question prompts' `recall` rows) | `pinMs`, `lexicalMs`, `stillCurrentMs` per prompt and their medians |
+| Hook log (independent) | on the smoke account, `~/.local/state/memvane/v2/installs/<installId>/` with `<installId>` from `AGED/aged-fixture.json`: `events.jsonl`, `events.jsonl.1`, `events.jsonl.2`, `events.refused.json` | every row whose `ts` falls in the observation window, in any line position |
+
+The hook log is taken once per label, after the window of that label has
+ended (300 s after its last edit prompt row; `aged-collect` prints
+`windowLeft` while it is open):
+
+1. On the smoke account, record each of the four files' size, inode and
+   SHA-256, copy them unchanged into `AGED/q1-log-<LABEL>/` in the private
+   evidence store, and record size, inode and SHA-256 again. A difference
+   between the two records means a write or a rotation during the copy:
+   take the copy again.
+2. From the copies, list every row whose `ts` lies from the first edit
+   prompt row of the label to 300 s after its last one, whatever its line
+   position. Record the `wake.sync` rows with `outcome: failed`, the rows
+   that carry `dropped`, and the hook rows of the `aged-claude` session after
+   the last edit prompt and the `install` each names.
+3. Compare the `refused` count of `events.refused.json` with `refusedAtPin`
+   of `AGED/aged-<LABEL>.json`.
+4. Write the counts, the file hashes and the result into the Q1 evidence
+   rows of the gate run record.
+
+Q1 is `PASS` when, after the update, the stage medians are at most 50 ms,
+every edit of the current attempt arrived in the pinned view's head in
+order, the copied log has no `wake.sync` row with `outcome: failed` timed in
+the window and no row with `dropped`, the refusal count equals
+`refusedAtPin`, and the session's hook rows after the last edit name the
+pinned `installId` (only the selected route writes them). An edit whose
+bytes the head never held, or a failed pass in the window, is `FAIL`. Q1 is
+`BLOCKED` when the evidence is missing or contradicts itself: the copy
+cannot be taken stable, the oldest kept generation starts after the window
+start, the refusal counter cannot be read or moved, a row carries
+`dropped`, the session has no hook row after the last edit or one names
+another install, or an edit record does not match the plan.
 
 The reference value (`judge_aged`) computes, after the update:
 
@@ -297,8 +327,8 @@ request is longer than the shortest edit that starts an edit recall.
 ## Evidence to retain
 
 Keep the run record (the gate table, `gate.json`, the copied event rows, the
-identity and model address records, the SLO outputs) in the private evidence
-store. The copied rows hold counts, reasons, times and hashes only. Release
+identity and model address records, the SLO outputs, the Q1 log copies
+`AGED/q1-log-<LABEL>/` with their hashes) in the private evidence store. The copied rows hold counts, reasons, times and hashes only. Release
 notes carry summaries and hashes, and name every OS or host that was not
 verified. The smoke machine and its account are named only in the private
 record.

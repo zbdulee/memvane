@@ -42,7 +42,7 @@ Files kept next to this record:
 |---|---|---|---|---|
 | P3 CI | CI | NOT RUN | `<run URL>` | release commit; macOS job: `<result>` |
 | P4 full suite | CI | NOT RUN | `<run URL or five guard run ids>` | CI parts, or remote host for conditions CI does not cover |
-| Q1 RS-AGED | smoke account | NOT RUN | `aged.json`, `AGED/aged-*-attempts.json`, `AGED/aged-*.json` | the operator's result from the evidence: stage p50s; each after edit's arrival in the pinned view head (current attempt, in order); no failed `wake.sync` row timed inside the window of a log read after it ended. Reference value from `gate.json` `informational`: `<status>` (not the result) |
+| Q1 RS-AGED | smoke account | NOT RUN | `Q2/aged.json`, `AGED/aged-A1116-attempts.json`, `AGED/aged-A1116.json`, `AGED/q1-log-A1116/` | the operator's result from the Q1 evidence rows below. Reference value from `gate.json` `informational`: `<status>` (not the result) |
 | RS-UPDATE | smoke account | NOT RUN | `ps-*.txt` | |
 | RS-ID | smoke account | NOT RUN | `identity.json` | |
 | RS-MODELURL | smoke account | NOT RUN | `model-url.json` | |
@@ -58,5 +58,17 @@ Files kept next to this record:
 | Q4 SLO | working machine | NOT RUN | `slo-24h-*.txt`, `slo-7d-*.txt` | |
 | Q5 affected paths | by change | NOT RUN | | |
 | Q6 full run | smoke account | NOT RUN | [QA run record](release-agent-qa-run.md) | |
+
+Q1 evidence (the operator fills these from the evidence of `docs/release.md` 「Q1 evidence for the operator」; the after-update rows decide Q1):
+
+| Label | Evidence | Source | Value |
+|---|---|---|---|
+| A1116 | edit arrivals | `AGED/aged-A1116-attempts.json`, `AGED/aged-A1116.json` | `<n>` of `<n>` edits `arrived` in the pinned view, in order; attempt id, prompt SHA and mark match the plan: `<yes/no>`; pin unchanged: `<yes/no>` |
+| A1116 | recall stage medians | `Q2/aged.json` `after` | `pinMs` `<ms>`, `lexicalMs` `<ms>`, `stillCurrentMs` `<ms>` (`<n>` prompts) |
+| A1116 | log copy | `AGED/q1-log-A1116/` | taken `<time>`, window end `<time>`; size, inode and SHA-256 before and after the copy equal: `<yes/no>`; SHA-256 per file `<…>`; oldest kept row `<time>` (not after the window start) |
+| A1116 | failed passes in the window | log copy, every line | `wake.sync` `outcome: failed`: `<n>`; rows with `dropped`: `<n>` |
+| A1116 | refusal count | `events.refused.json`, `refusedAtPin` | `<n>` / `<n>` |
+| A1116 | route | log copy, `aged-claude` hook rows after the last edit | `<n>` rows, `install` = pinned `installId`: `<yes/no>` |
+| B1116 | the same rows before the update | `AGED/aged-B1116*.json`, `AGED/q1-log-B1116/` | noted, not judged |
 
 Items not run or blocked, and why:

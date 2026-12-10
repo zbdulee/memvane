@@ -944,10 +944,17 @@ class Verdict(FixtureCase):
         records = {smoke.PASS: aged_record([35000, 35100, 34900], [900, 910, 890]),
                    smoke.FAIL: aged_record([35000], [900], stage={'pinMs': 999}),
                    smoke.BLOCKED: dict(aged_record([35000], [900]), after=[])}
+        # A damaged reference file (a cut write, a null row after the update) records the reference as unavailable.
+        damaged = {'partial': json.dumps(records[smoke.PASS])[:40],
+                   'null-after-row': json.dumps(dict(records[smoke.PASS], after=[None]))}
+        texts = dict({status: json.dumps(aged) for status, aged in records.items()}, **damaged)
         gates, codes, tables = {}, {}, {}
-        for status, aged in records.items():
-            self.assertEqual(smoke.judge_aged(aged)['status'], status)
-            (record / 'aged.json').write_text(json.dumps(aged), encoding='utf-8')
+        for status, text in texts.items():
+            if status not in damaged:
+                self.assertEqual(smoke.judge_aged(records[status])['status'], status)
+            for name in ('gate.json', 'gate-after-release.md'):
+                (record / name).unlink(missing_ok=True)  # each run writes its own gate files
+            (record / 'aged.json').write_text(text, encoding='utf-8')
             with mock.patch.object(smoke, 'Remote', lambda _address: remote), \
                     mock.patch('sys.stdout', new_callable=io.StringIO):
                 codes[status] = smoke.main(['verdict', '--remote', 'smoke@host', '--out', str(record),
@@ -955,13 +962,15 @@ class Verdict(FixtureCase):
                                             '--session', 'codex=%s' % SESSIONS['codex']])
             gates[status] = json.loads((record / 'gate.json').read_text(encoding='utf-8'))
             tables[status] = (record / 'gate-after-release.md').read_text(encoding='utf-8')
-            self.assertEqual([(row['id'], row['status'], row['informational']) for row in gates[status]['informational']],
-                             [('Q1 RS-AGED', status, True)])
+            reference = gates[status]['informational']
+            self.assertEqual([(row['id'], row['status'], row['informational']) for row in reference],
+                             [('Q1 RS-AGED', smoke.BLOCKED if status in damaged else status, True)])
+            self.assertEqual('unavailable' in reference[0], status in damaged, reference)
             self.assertNotIn('Q1 RS-AGED', tables[status].split('참고값', 1)[0])
         self.assertEqual(set(codes.values()), {0})
         judged = {status: {key: gate[key] for key in gate if key != 'informational'} for status, gate in gates.items()}
-        self.assertEqual(judged[smoke.PASS], judged[smoke.FAIL])
-        self.assertEqual(judged[smoke.PASS], judged[smoke.BLOCKED])
+        for status in judged:
+            self.assertEqual(judged[status], judged[smoke.PASS], status)
         self.assertNotIn('Q1 RS-AGED', [row['id'] for row in judged[smoke.PASS]['items']])
         self.assertEqual(len({table.split('참고값', 1)[0] for table in tables.values()}), 1)
 

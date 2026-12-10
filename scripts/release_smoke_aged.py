@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -767,5 +768,8 @@ def write_aged(record, before_label, after_label, *, out_dir=None):
     }
     target = Path(out_dir) if out_dir else record_dir
     target.mkdir(parents=True, exist_ok=True)
-    (target / 'aged.json').write_text(json.dumps(aged, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
+    # Replaced whole: a reader (Q2's ``verdict``) never sees a partly written file.
+    partial = target / ('aged.json.%d.tmp' % os.getpid())
+    partial.write_text(json.dumps(aged, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
+    os.replace(str(partial), str(target / 'aged.json'))
     return target / 'aged.json'

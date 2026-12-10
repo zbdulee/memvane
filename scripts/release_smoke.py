@@ -600,11 +600,26 @@ def judge_aged(record):
     return item('Q1 RS-AGED', status, '; '.join(notes), informational=True, **values)
 
 
+def aged_reference(read):
+    """The Q1 reference item from ``read()`` (the aged record, or None).
+
+    A record that cannot be read, parsed or computed yields a ``BLOCKED``
+    reference with ``unavailable`` and the reason; the error never reaches the
+    caller, so the judged gate is written as usual."""
+    try:
+        return judge_aged(read())
+    except Exception as exc:  # noqa: BLE001 - the reference value never stops the judged gate
+        reason = ('%s: %s' % (type(exc).__name__, exc))[:200]
+        return item('Q1 RS-AGED', BLOCKED, 'reference unavailable: ' + reason,
+                    informational=True, unavailable=reason)
+
+
 def judge(plan, events, sessions, *, model_url=None, identity=None, aged=None):
     """Every item of the post-release table for one run.
 
     ``items`` are the judged items; ``informational`` holds the automatic Q1
-    value, which never enters ``items`` or ``valid``."""
+    value, which never enters ``items`` or ``valid``. ``aged`` is the aged
+    record or a callable that reads it (``aged_reference``)."""
     if plan.get('forbiddenEnv'):
         note = 'void: the remote shell carries ' + ', '.join(plan['forbiddenEnv'])
         names = (['RS-ID', 'RS-MODELURL', 'RS-HOSTENV', 'RS-ONBOARD', 'RS-DEDUP', 'RS-SYNC']
@@ -637,7 +652,8 @@ def judge(plan, events, sessions, *, model_url=None, identity=None, aged=None):
                  else item('RS-DEDUP', BLOCKED, blocked))
     items.append(judge_sync(plan, events, {host: sessions.get(host) for host in HOSTS if reached[host]})
                  if any(reached.values()) else item('RS-SYNC', BLOCKED, blocked))
-    return {'valid': True, 'items': items, 'informational': [judge_aged(aged)]}
+    return {'valid': True, 'items': items,
+            'informational': [aged_reference(aged if callable(aged) else lambda: aged)]}
 
 
 def gate_table(result):
@@ -1147,7 +1163,7 @@ def verdict(remote, out, sessions, *, aged=None):
         path = out / name
         return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else None
     result = judge(plan, events, sessions, model_url=record('model-url.json'),
-                   identity=record('identity.json'), aged=aged or record('aged.json'))
+                   identity=record('identity.json'), aged=lambda: aged or record('aged.json'))
     gate = {'commit': plan.get('commit'), 'sessions': sessions, **result}
     _save(out / 'gate.json', gate)
     (out / 'gate-after-release.md').write_text(gate_table(result), encoding='utf-8')
@@ -1208,7 +1224,7 @@ def _run_aged_command(args):
         return 0
     # Judge the file that was written: Q2's ``verdict`` reads the same aged.json.
     path = aged_mod.write_aged(args.out, args.before, args.after, out_dir=args.aged_out)
-    print(json.dumps(judge_aged(json.loads(path.read_text(encoding='utf-8'))), ensure_ascii=False))
+    print(json.dumps(aged_reference(lambda: json.loads(path.read_text(encoding='utf-8'))), ensure_ascii=False))
     return 0
 
 
