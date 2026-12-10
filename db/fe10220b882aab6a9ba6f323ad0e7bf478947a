@@ -1,0 +1,28 @@
+memvane/wiki/compile/job_extraction.py
+  h_42d950683aaaea 14,86-88,128-134,136-137
+memvane/wiki/compile/tests/integration/test_checkout_fingerprints.py
+  h_42d950683aaaea 267,270-278
+memvane/wiki/compile/tests/integration/test_compile_loop_110.py
+  h_42d950683aaaea 122-163
+memvane/wiki/compile/tests/integration/test_verify_repair_regressions.py
+  h_42d950683aaaea 173,176-177,182-184,187-196,198-206,226-227,230-296
+memvane/wiki/engines/execution.py
+  h_42d950683aaaea 20,351-370,377-379,397-398
+memvane/wiki/pipeline/decisions.py
+  h_42d950683aaaea 11,21,248-249,301-302,369-408,413,435,449-452,454,457,459-462,483-484
+memvane/wiki/pipeline/types.py
+  h_42d950683aaaea 169-170,172
+memvane/wiki/verify/tests/integration/test_wiki_verify_worker.py
+  h_42d950683aaaea 331-332,335-337,341-346,354
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "dbfe10220b882aab6a9ba6f323ad0e7bf478947a",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
