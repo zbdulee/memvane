@@ -1,0 +1,22 @@
+docs/release.md
+  h_42d950683aaaea 133-179,330-331
+docs/templates/release-gate-run.md
+  h_42d950683aaaea 45,62-73
+scripts/release_smoke.py
+  h_42d950683aaaea 603-616,621-622,655-656,1166,1227
+scripts/release_smoke_aged.py
+  h_42d950683aaaea 6,771-774
+tests/support/test_release_smoke.py
+  h_42d950683aaaea 947-950,952-957,965-968,972-973
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "9de708f0829bddd8cc2fcd1d639999107117dab0",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
