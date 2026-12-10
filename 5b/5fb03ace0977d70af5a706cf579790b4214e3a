@@ -1,0 +1,16 @@
+memvane/wiki/pipeline/queues.py
+  h_42d950683aaaea 62-69
+memvane/wiki/pipeline/store.py
+  h_42d950683aaaea 120,159
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "5b5fb03ace0977d70af5a706cf579790b4214e3a",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
