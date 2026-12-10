@@ -1,0 +1,24 @@
+memvane/diagnostics/README.md
+  h_42d950683aaaea 16-17
+memvane/diagnostics/slo.py
+  h_42d950683aaaea 31
+memvane/diagnostics/tests/integration/test_diagnostic_records.py
+  h_42d950683aaaea 225
+memvane/recall/README.md
+  h_42d950683aaaea 5
+memvane/recall/tests/integration/test_dry_run_recall.py
+  h_42d950683aaaea 628,633,638,641,644-645,647-650,652,657-663,665-668,670,674-689,692-695,699-700,706-710,717-721,726,732
+memvane/recall/verified_rows.py
+  h_42d950683aaaea 4,282-283,300,310-311,316-317,425-427,433-435,439-440,443,454-471,477-485
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "a79d454c0309dff3ff4d25e28fdbc8b1c857efb4",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
