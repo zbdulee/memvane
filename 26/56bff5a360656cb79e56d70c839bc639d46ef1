@@ -1,0 +1,26 @@
+docs/release-agent-qa.md
+  h_42d950683aaaea 125-128,394-399,411-412,418,594-598,600-609,613-615,618,623-628,763-766,768-771,773-776,779,784,788-791,800,816,820,967-969
+docs/release.md
+  h_42d950683aaaea 63,134
+docs/templates/release-agent-qa-run.md
+  h_42d950683aaaea 29,32-42,159
+scripts/release_smoke.py
+  h_42d950683aaaea 51-53,323-347,361,364-367,369-371
+tests/support/release-qa-fixture.test.mjs
+  h_42d950683aaaea 89,92-94,98-119,155-156,193-239
+tests/support/release_qa_fixture.py
+  h_42d950683aaaea 15-16,20,44-45,222-264,317,340,359-378,384-394,419
+tests/support/test_release_smoke.py
+  h_42d950683aaaea 173-175,177-179,306-309,311-313,322-387
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "2656bff5a360656cb79e56d70c839bc639d46ef1",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
