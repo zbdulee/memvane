@@ -36,7 +36,7 @@ class ReleasedQueueTests(FixtureCase):
 import os
 import sys
 from pathlib import Path
-from memvane.wiki.intake import source_queue
+from memvane.wiki.intake import api as intake
 from memvane.wiki.pipeline import api as pipeline
 
 assert Path(pipeline.__file__).resolve().is_relative_to(Path.cwd())
@@ -49,7 +49,7 @@ def job(name, revision):
 
 if action == 'replace':
     queue = root / '.memvane/compile/source-queue.jsonl'
-    source_queue.enqueue(queue, [('docs', name, job(name, 'replacement')) for name in names], len(names))
+    intake.append_source_jobs(queue, [job(name, 'replacement') for name in names])
 else:
     with pipeline.open_pipeline(root) as store:
         if action == 'append':
