@@ -15,11 +15,9 @@ the grace of ``host_bundle.UNINSTALLED_GRACE_SECONDS``). A client from a newer b
 drain: listeners close (clients see an absent socket and serve lexical
 results), in-flight requests finish, owner leases are released, then the
 successor takes the service lease. An older embedding client can attach to a
-newer service when their protocols match. A 1.1.16 or newer learning client
-that confirms a compatible newer resident falls back immediately through
-``laya_service_newer_bundle`` and ``version_mismatch``.
-
-The embedding worker starts through ``start_owned_embed_service`` with the
+newer service when their protocols match. A 1.1.16+ learning client falls back
+when it detects a compatible newer resident (``laya_service_newer_bundle``). The
+embedding worker starts through ``start_owned_embed_service`` with the
 reviewed provider/worker bytes. Embedding hooks do not wait for model startup.
 """
 from __future__ import annotations
