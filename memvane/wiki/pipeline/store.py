@@ -97,10 +97,6 @@ def _loads(raw: str | None, default: object = None) -> object:
     return json.loads(raw)
 
 
-def _compile_job_columns(db) -> set[str]:
-    return {row['name'] for row in db.execute('PRAGMA table_info(compile_jobs)')}
-
-
 class PipelineStore(DecisionLedgerMixin, DiscardExchangeMixin, JobQueueMixin, VerifyQueueMixin, RetentionMixin):
     """Transactional handle over ``wiki-pipeline.sqlite3``."""
 
@@ -121,7 +117,7 @@ class PipelineStore(DecisionLedgerMixin, DiscardExchangeMixin, JobQueueMixin, Ve
                 self._conn.execute('PRAGMA query_only=ON')
                 self._conn.execute(f'PRAGMA busy_timeout={self.timeout_ms}')
                 self._validate_schema()
-                self._source_queue_has_position = 'queue_position_ns' in _compile_job_columns(self._conn)
+                self._prepare_source_queue(self._conn)
             except BaseException:
                 self.close()
                 raise
@@ -160,12 +156,7 @@ class PipelineStore(DecisionLedgerMixin, DiscardExchangeMixin, JobQueueMixin, Ve
                     cur.execute(stmt)
             elif app_id != PIPELINE_APP_ID or user_ver != PIPELINE_USER_VERSION:
                 raise PipelineError('pipeline_schema_invalid')
-            columns = _compile_job_columns(cur)
-            if columns and 'queue_position_ns' not in columns:
-                # Released writers name their insert columns and leave the position unset.
-                cur.execute('ALTER TABLE compile_jobs ADD COLUMN queue_position_ns INTEGER')
-                columns.add('queue_position_ns')
-            self._source_queue_has_position = 'queue_position_ns' in columns
+            self._prepare_source_queue(cur, upgrade=True)
 
     @contextmanager
     def _write_tx(self):

@@ -59,6 +59,14 @@ def _columns(queue: str, payload: dict) -> tuple[list[str], list[object]]:
 
 
 class JobQueueMixin:
+    def _prepare_source_queue(self, db, *, upgrade: bool = False) -> None:
+        columns = {row['name'] for row in db.execute('PRAGMA table_info(compile_jobs)')}
+        if upgrade and columns and 'queue_position_ns' not in columns:
+            # Released writers name their insert columns and leave the position unset.
+            db.execute('ALTER TABLE compile_jobs ADD COLUMN queue_position_ns INTEGER')
+            columns.add('queue_position_ns')
+        self._source_queue_has_position = 'queue_position_ns' in columns
+
     def _queue_position(self, queue: str) -> str:
         if queue == 'source' and self._source_queue_has_position:
             return 'COALESCE(queue_position_ns, created_ns)'
