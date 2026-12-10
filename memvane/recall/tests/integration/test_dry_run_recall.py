@@ -723,6 +723,32 @@ class CurrentSources(DryRunCase):
                 self.assertEqual(result, expected)
                 self.assertEqual(raw.read.call_count, reads)
 
+    def test_unused_request_time_is_available_without_taking_the_next_cards_share(self):
+        from memvane.recall import verified_rows as current
+
+        sources = [self.project / 'raw' / name for name in ('heron.md', 'glacier.md')]
+        first, second = self.revision_rows([[path] for path in sources])
+        for cards, durations, expected in (
+                ([first], [.014], ([first], {})),
+                ([first], [.031], ([], {first['path']: 'source_revision_budget'})),
+                ([first, second], [.021, .003], ([second], {first['path']: 'source_revision_budget'}))):
+            with self.subTest(durations=durations):
+                now = 0.
+                delays = iter(durations)
+
+                def read(fd, size):
+                    nonlocal now
+                    now += next(delays)
+                    return os.read(fd, size)
+
+                with mock.patch.object(current, 'time', SimpleNamespace(monotonic=lambda: now)), \
+                        mock.patch.object(current, 'os', wraps=os) as raw:
+                    raw.read.side_effect = read
+                    result = current.filter_current_sources(cards, self.source_decision(), None,
+                                                            .100, RecallTrace())
+                self.assertEqual(result, expected)
+                self.assertEqual(raw.read.call_count, len(cards))
+
     def test_b14_edit_does_not_start_a_source_read_after_its_deadline(self):
         from memvane.journal import api as journal
         from memvane.recall import recall_scope, selected_recall, verified_rows as current

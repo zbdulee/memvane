@@ -278,7 +278,8 @@ _SOURCE_COUNTS = {SOURCE_CHANGED: 'sourceRevisionChanged',
                   SOURCE_TOO_LARGE: 'sourceRevisionTooLarge',
                   SOURCE_TOTAL_TOO_LARGE: 'sourceRevisionTotalTooLarge',
                   SOURCE_HOOK_DEADLINE: 'sourceRevisionHookDeadline'}
-_READ_SECONDS = 0.010  # Time reserved per selected card in the request budget.
+_READ_REQUEST_SECONDS = 0.030
+_READ_CARD_RESERVE_SECONDS = 0.010
 _READ_BYTES = 8 * 1024 * 1024
 _CHUNK_BYTES = 64 * 1024
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -458,13 +459,17 @@ def filter_current_sources(rows, decision, linked, deadline, trace):
     prepared = [(row, card_revisions(normalize_newlines(row['body']))
                  if time.monotonic() < deadline else []) for row in rows]
     read_started = time.monotonic()
-    allowance = min(_READ_SECONDS, max(0., deadline - read_started) / max(1, len(prepared)))
+    remaining = max(0., deadline - read_started)
+    budget = min(_READ_REQUEST_SECONDS, remaining)
+    reserve = min(_READ_CARD_RESERVE_SECONDS, budget / max(1, len(prepared)))
+    read_deadline = min(deadline, read_started + budget)
     kept, discarded, counts = [], {}, {}
     for position, (row, revisions) in enumerate(prepared, 1):
-        # Cumulative deadlines carry unused time forward and reserve a share
-        # for each remaining card inside the request's remaining time.
-        reason = reader.check_card(revisions, min(deadline, read_started + position * allowance))
-        if reason == SOURCE_BUDGET and allowance < _READ_SECONDS:
+        # Let this card use unspent request time while reserving the shares
+        # of the cards that have yet to be checked.
+        card_deadline = read_deadline - (len(prepared) - position) * reserve
+        reason = reader.check_card(revisions, card_deadline)
+        if reason == SOURCE_BUDGET and remaining < _READ_REQUEST_SECONDS:
             # The hook deadline reduced this card's time share.
             reason = SOURCE_HOOK_DEADLINE
         if reason is None:
