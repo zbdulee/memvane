@@ -69,6 +69,7 @@ Q1 evidence (the operator fills these from the evidence of `docs/release.md` 「
 | A1116 | failed passes in the window | live copy, every line | `wake.sync` `outcome: failed`: `<n>`; rows with `dropped`: `<n>` |
 | A1116 | refusal count | `refused` of the copied `events.refused.json` (`0` when absent), `refusedAtPin` of `AGED/aged-A1116-attempts.json` | `<n>` / `<n>` |
 | A1116 | route | live copy, `aged-claude` hook rows after the last edit | `<n>` rows, `install` = pinned `installId`: `<yes/no>` |
+| A1116 | Q1 result | the rows above | `<PASS (no failure observed in the window; rows dropped while the log lock was busy, or appended after the copy, are not excluded) / FAIL / BLOCKED>` |
 | B1116 | the same rows before the update | `AGED/aged-B1116*.json`, `AGED/q1-log-B1116/` | noted, not judged |
 
 Items not run or blocked, and why:
