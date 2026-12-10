@@ -1,0 +1,56 @@
+memvane/install/application/onboarding_workflow.py
+  h_42d950683aaaea 438-447,451-452
+memvane/settings/README.md
+  h_42d950683aaaea 8
+memvane/settings/api.py
+  h_42d950683aaaea 88-100,102-107,140-144,183-184,188
+memvane/settings/config.py
+  h_42d950683aaaea 1172-1175,1235-1237
+memvane/settings/project_dir.py
+  h_42d950683aaaea 6,36-40
+memvane/settings/settings_lock.py
+  h_42d950683aaaea 15,19-29,78-87,90-163
+memvane/settings/source_exclusion.py
+  h_42d950683aaaea 3,6-10,15-17,22,26,28,31,33-35,58-89,91-219,236-238,241-243,245,261-262,269,282,288-295,297-299,305,320-372,374-375,381-384,386-392,394-399,401-404,406-474,478-479,484,486,489-491,493,498-513,515,521-525,529-530,533,538-540,544-545,548-551,553,566-567,571,581,592-634,637-638,640-641,643-645,647-651,653,655-664,666-737
+memvane/settings/tests/unit/test_source_text.py
+  h_42d950683aaaea 19,33-34,49-50,57-63,68,71-79,96-97,99-101,108-110,115-116,118-119,121-122,124-125,134-135,137-138,141,144-175,246-438
+memvane/settings/types.py
+  h_42d950683aaaea 9
+memvane/ui/project_settings.py
+  h_42d950683aaaea 23-24,26,31,34-42,45-54,57,59-60,66-67,69-70,75-76,89-90,92,95,98-100,104,107,111-112,115-117,122-124,144-148,169,171-173,176-177,181-183,185,200,206,208-212,223-243
+memvane/ui/tests/integration/test_phase2_actions.py
+  h_42d950683aaaea 395-396,407-515
+memvane/wiki/card/api.py
+  h_42d950683aaaea 118-119,122-125,127-128
+memvane/wiki/card/tests/unit/test_trust.py
+  h_42d950683aaaea 51,55-56
+memvane/wiki/card/trust.py
+  h_42d950683aaaea 207-208,230-231,295-296,306
+memvane/wiki/compile/tests/unit/test_job_source.py
+  h_42d950683aaaea 1,13-17,65-76
+memvane/wiki/intake/api.py
+  h_42d950683aaaea 9,12-13,23-24,32,37-38,84,86-87
+memvane/wiki/intake/source_scan.py
+  h_42d950683aaaea 468,473,480,501,506-507,510,512-533,615-616,627,636,645,648-649,690,700-701,709-710,718,721-722,743-747,751-752,754-755,759-764,766-768,774,777,780,783,792,795
+memvane/wiki/intake/tests/integration/test_source_enqueue.py
+  h_42d950683aaaea 329-330,392-393
+memvane/wiki/intake/tests/integration/test_wiki_discovery_cursor.py
+  h_42d950683aaaea 392-393
+memvane/wiki/intake/tests/unit/test_source_eligibility.py
+  h_42d950683aaaea 2-4,88-90,94,138-139,206-207,239-241,251-330
+memvane/wiki/intake/wiki_discovery.py
+  h_42d950683aaaea 615-616,629,646,650,656-667,669,698-699,730
+skills/skip-paths/SKILL.md
+  h_42d950683aaaea 9-11
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "5a964f5944db146a0009aa57ecd473fcf9135d39",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
