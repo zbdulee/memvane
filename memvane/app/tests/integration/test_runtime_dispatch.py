@@ -609,8 +609,7 @@ class LoggedFailures(DispatchCase):
         def run_label(label, samples):
             aged_mod.aged_prompts(record, label, edits=len(samples))
             outcomes.update({'%s-E%d' % (label, index): sample for index, sample in enumerate(samples, 1)})
-            with mock.patch.object(aged_mod, 'aged_send', side_effect=send):
-                aged_mod.aged_run_label(LocalRemote(), record, label, sync_timeout_s=0, pause=lambda _s: None)
+            aged_mod.aged_run_label(LocalRemote(), record, label, sync_timeout_s=0, pause=lambda _s: None, send=send)
             return aged_mod.aged_collect(LocalRemote(), record, label)
 
         def judged(before, after):

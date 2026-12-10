@@ -291,9 +291,13 @@ def _label_prompt_groups(plan, label):
 
 
 def aged_run_label(remote, record, label, *, screen=DEFAULT_SCREEN, sync_timeout_s=EDIT_WINDOW_S,
-                   poll_interval_s=2.0, pause=time.sleep, clock=time.monotonic, **send_kwargs):
-    """Send all Q1 prompts for one label sequentially, waiting for sync settlement after each edit."""
+                   poll_interval_s=2.0, pause=time.sleep, clock=time.monotonic, send=None, **send_kwargs):
+    """Send all Q1 prompts for one label sequentially, waiting for sync settlement after each edit.
+
+    ``send`` replaces ``aged_send`` (same arguments and result) for a caller that drives the session itself.
+    """
     from scripts import release_smoke as rs
+    send = send or aged_send
     record_dir = Path(record)
     plan = json.loads((record_dir / 'plan.json').read_text(encoding='utf-8'))
     aged = json.loads((record_dir / 'aged-fixture.json').read_text(encoding='utf-8'))
@@ -302,7 +306,7 @@ def aged_run_label(remote, record, label, *, screen=DEFAULT_SCREEN, sync_timeout
     attempts_file = _attempts_path(record_dir, label)
     attempts_file.unlink(missing_ok=True)  # attempts of an earlier run of this label are not this run's
     for name, _ in q_list:
-        res = aged_send(remote, record_dir, name, screen=screen, pause=pause, **send_kwargs)
+        res = send(remote, record_dir, name, screen=screen, pause=pause, **send_kwargs)
         results.append({'name': name, 'sent': rs.sent(res)})
         if not rs.sent(res):
             return {'label': label, 'ok': False, 'prompts': results}
@@ -312,7 +316,7 @@ def aged_run_label(remote, record, label, *, screen=DEFAULT_SCREEN, sync_timeout
         except RuntimeError as error:
             results.append({'name': name, 'sent': False, 'outcome': 'error', 'detail': str(error)})
             return {'label': label, 'ok': False, 'prompts': results}
-        res = aged_send(remote, record_dir, name, screen=screen, pause=pause, **send_kwargs)
+        res = send(remote, record_dir, name, screen=screen, pause=pause, **send_kwargs)
         if not rs.sent(res):
             results.append({'name': name, 'sent': False})
             return {'label': label, 'ok': False, 'prompts': results}
