@@ -12,7 +12,7 @@ import sqlite3
 
 from memvane.kernel.atomic_rename import canonical_json_bytes
 from memvane.wiki.compile.capacity import BUDGET, HOLD
-from memvane.wiki.pipeline.types import CAPACITY_ANSWER_KIND
+from memvane.wiki.pipeline.types import CAPACITY_ANSWER_KIND, SOURCE_ENQUEUED_NS
 
 LIMIT = 8 * 1024 * 1024
 STAGES = ('claimed', 'siblings')
@@ -30,7 +30,7 @@ def _store(queue, *, readonly=False):
 def _source_binding(job):
     return {key: value for key, value in job.items() if key not in (
         'partialCompile', '_processedContentRevision', '_fallbackAttempts', '_requeue_count',
-        '_backfillSkipped', '_sourceProofRetry', HOLD, BUDGET)}
+        '_backfillSkipped', '_sourceProofRetry', HOLD, BUDGET, SOURCE_ENQUEUED_NS)}
 
 
 class FrozenWork:
