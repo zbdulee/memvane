@@ -1,0 +1,20 @@
+memvane/host/edit_recall.py
+  h_42d950683aaaea 670,672
+memvane/host/tests/integration/test_edit_recall.py
+  h_42d950683aaaea 211-246
+memvane/recall/tests/integration/test_dry_run_recall.py
+  h_42d950683aaaea 12,107-133
+memvane/recall/verified_rows.py
+  h_42d950683aaaea 222-225,395-396
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "adb0a0d24883a699dbc7c41743c5135a58cab0b3",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
