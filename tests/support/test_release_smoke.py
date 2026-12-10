@@ -5,6 +5,7 @@ import copy
 import datetime
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -319,7 +320,10 @@ class Verdict(FixtureCase):
             aged=aged_record([35000, 35100, 34900], [900, 910, 890]))
         self.assertTrue(result['valid'])
         self.assertEqual(set(statuses.values()), {smoke.PASS}, statuses)
-        self.assertEqual(len(statuses), 11)
+        self.assertEqual(len(statuses), 10)
+        self.assertNotIn('Q1 RS-AGED', statuses)  # Q1 is informational, outside the judged items
+        self.assertEqual([(row['id'], row['status']) for row in result['informational']],
+                         [('Q1 RS-AGED', smoke.PASS)])
         self.assertIn('| RS-SYNC | PASS |', smoke.gate_table(result))
 
     def test_a_missing_recall_row_or_another_card_hash_fails_the_recall(self):
@@ -926,7 +930,40 @@ class Verdict(FixtureCase):
         statuses, result = self.status(dict(self.plan, forbiddenEnv=['QMD_SANDBOX']))
         self.assertFalse(result['valid'])
         self.assertEqual(set(statuses.values()), {smoke.NOT_RUN})
+        self.assertNotIn('Q1 RS-AGED', statuses)
+        self.assertEqual(result['informational'][0]['status'], smoke.NOT_RUN)
         self.assertIn('무효', smoke.gate_table(result))
+
+    def test_the_q1_value_never_changes_the_gate_or_the_verdict_exit_code(self):
+        # Q1 is judged by the operator from the evidence; the automatic value is informational.
+        remote, account = Local(self.home / 'q1-account', {}), self.home / 'q1-account'
+        account.mkdir()
+        record = self.home / 'q1-record'
+        smoke.prepare(remote, record, 'c' * 40, target=str(account / 'smoke' / 'fixture'),
+                      build=lambda out, learning: smoke_fixture.build(out, cards=6, run_id='feed11'))
+        records = {smoke.PASS: aged_record([35000, 35100, 34900], [900, 910, 890]),
+                   smoke.FAIL: aged_record([35000], [900], stage={'pinMs': 999}),
+                   smoke.BLOCKED: dict(aged_record([35000], [900]), after=[])}
+        gates, codes, tables = {}, {}, {}
+        for status, aged in records.items():
+            self.assertEqual(smoke.judge_aged(aged)['status'], status)
+            (record / 'aged.json').write_text(json.dumps(aged), encoding='utf-8')
+            with mock.patch.object(smoke, 'Remote', lambda _address: remote), \
+                    mock.patch('sys.stdout', new_callable=io.StringIO):
+                codes[status] = smoke.main(['verdict', '--remote', 'smoke@host', '--out', str(record),
+                                            '--session', 'claude=%s' % SESSIONS['claude'],
+                                            '--session', 'codex=%s' % SESSIONS['codex']])
+            gates[status] = json.loads((record / 'gate.json').read_text(encoding='utf-8'))
+            tables[status] = (record / 'gate-after-release.md').read_text(encoding='utf-8')
+            self.assertEqual([(row['id'], row['status'], row['informational']) for row in gates[status]['informational']],
+                             [('Q1 RS-AGED', status, True)])
+            self.assertNotIn('Q1 RS-AGED', tables[status].split('참고값', 1)[0])
+        self.assertEqual(set(codes.values()), {0})
+        judged = {status: {key: gate[key] for key in gate if key != 'informational'} for status, gate in gates.items()}
+        self.assertEqual(judged[smoke.PASS], judged[smoke.FAIL])
+        self.assertEqual(judged[smoke.PASS], judged[smoke.BLOCKED])
+        self.assertNotIn('Q1 RS-AGED', [row['id'] for row in judged[smoke.PASS]['items']])
+        self.assertEqual(len({table.split('참고값', 1)[0] for table in tables.values()}), 1)
 
     def test_time_comes_from_the_rows(self):
         self.assertEqual(smoke.seconds_between({'ts': '2026-11-22T00:00:00Z'},
@@ -1036,8 +1073,9 @@ class RoundTrip(FixtureCase):
         for name in ('RS-ONBOARD', 'RS-RECALL-claude', 'RS-RECALL-codex', 'RS-DEDUP', 'RS-EDIT-claude',
                      'RS-EDIT-codex', 'RS-SYNC', 'RS-HOSTENV'):
             self.assertEqual(statuses[name], smoke.PASS, (name, gate['items']))
-        self.assertEqual((statuses['RS-ID'], statuses['RS-MODELURL'], statuses['Q1 RS-AGED']),
+        self.assertEqual((statuses['RS-ID'], statuses['RS-MODELURL'], gate['informational'][0]['status']),
                          (smoke.NOT_RUN,) * 3)
+        self.assertNotIn('Q1 RS-AGED', statuses)
         copied = (record / 'events-fixture.jsonl').read_text()
         self.assertNotIn('private', copied)
         self.assertNotIn('someone-else', copied)
@@ -1691,10 +1729,12 @@ class AgedRoundTrip(FixtureCase):
                                      '--after', 'HA01', '--aged-out', str(q2)]), 0)
         self.assertFalse((record / 'aged.json').exists())
         gate = smoke.verdict(remote, q2, SESSIONS)
-        aged_item = next(row for row in gate['items'] if row['id'] == 'Q1 RS-AGED')
+        self.assertNotIn('Q1 RS-AGED', [row['id'] for row in gate['items']])
+        aged_item = next(row for row in gate['informational'] if row['id'] == 'Q1 RS-AGED')
         self.assertEqual(aged_item['status'], smoke.PASS, aged_item)
         self.assertEqual((aged_item['sync']['beforeSamples'], aged_item['sync']['afterSamples']), (3, 3))
         self.assertTrue(aged_item['sync']['informational'])
         stored = json.loads((q2 / 'gate.json').read_text(encoding='utf-8'))
         self.assertIn('| Q1 RS-AGED | PASS |', (q2 / 'gate-after-release.md').read_text(encoding='utf-8'))
-        self.assertEqual(next(row for row in stored['items'] if row['id'] == 'Q1 RS-AGED')['status'], smoke.PASS)
+        self.assertEqual(next(row for row in stored['informational'] if row['id'] == 'Q1 RS-AGED')['status'],
+                         smoke.PASS)

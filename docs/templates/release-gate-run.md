@@ -10,8 +10,8 @@ Files kept next to this record:
 
 | File | Content |
 |---|---|
-| `gate.json` | commit, sessions and every item's status and note, written by `scripts/release_smoke.py verdict` |
-| `gate-after-release.md` | the RS-* table of that verdict |
+| `gate.json` | commit, sessions and every judged item's status and note, and the Q1 reference value under `informational`, written by `scripts/release_smoke.py verdict` |
+| `gate-after-release.md` | the RS-* table of that verdict, then the Q1 reference value in its own table |
 | `plan.json`, `prompt-*.txt`, `fixture-tree/` | the synthetic project and prompts of the run |
 | `account-prep.txt` | the read-only account checks and the items the user confirms |
 | `identity.json` | installed plugin files against the release commit |
@@ -42,7 +42,7 @@ Files kept next to this record:
 |---|---|---|---|---|
 | P3 CI | CI | NOT RUN | `<run URL>` | release commit; macOS job: `<result>` |
 | P4 full suite | CI | NOT RUN | `<run URL or five guard run ids>` | CI parts, or remote host for conditions CI does not cover |
-| Q1 RS-AGED | smoke account | NOT RUN | `aged.json` | stage p50s; after edit states (each `arrived` in the pinned view head, made in the current attempt for its plan prompt, in order); log span complete after its window; sync p50 before -> after (informational, not judged) |
+| Q1 RS-AGED | smoke account | NOT RUN | `aged.json`, `AGED/aged-*-attempts.json`, `AGED/aged-*.json` | the operator's result from the evidence: stage p50s; each after edit's arrival in the pinned view head (current attempt, in order); no failed `wake.sync` row timed inside the window of a log read after it ended. Reference value from `gate.json` `informational`: `<status>` (not the result) |
 | RS-UPDATE | smoke account | NOT RUN | `ps-*.txt` | |
 | RS-ID | smoke account | NOT RUN | `identity.json` | |
 | RS-MODELURL | smoke account | NOT RUN | `model-url.json` | |

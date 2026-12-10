@@ -547,18 +547,21 @@ def _counts_text(counts):
 
 
 def judge_aged(record):
-    """Q1: the long-lived install before and after the update.
+    """Q1: the long-lived install before and after the update, as an informational value.
 
-    Judged: the recall stage medians of the question prompts after the update
+    The operator judges Q1 from the evidence (each edit's arrival record, the
+    recall stage values, the hook log); this value is a reference that
+    ``judge`` keeps under ``informational``, outside the judged items.
+    Computed: the recall stage medians of the question prompts after the update
     and ``aged_edit_check`` of the edits after it. The sync-time comparison is
     recorded under ``sync`` as informational and never changes the status.
     Without ``aged.json`` the item is ``NOT_RUN``; a record without rows
     after the update is ``BLOCKED``.
     """
     if not record:
-        return item('Q1 RS-AGED', NOT_RUN, 'no aged.json')
+        return item('Q1 RS-AGED', NOT_RUN, 'no aged.json', informational=True)
     if not record.get('after'):
-        return item('Q1 RS-AGED', BLOCKED, 'aged.json has no rows after the update')
+        return item('Q1 RS-AGED', BLOCKED, 'aged.json has no rows after the update', informational=True)
     faults, values = [], {}
     recalls = [row for row in record['after'] if row.get('event') == 'recall']
     for field in AGED_STAGES:
@@ -594,17 +597,20 @@ def judge_aged(record):
     if stored is None or live is None or stored == live:
         notes.append('dev NOT RUN (stored dev equals live dev)')
     status = FAIL if faults else BLOCKED if after['blocked'] else PASS
-    return item('Q1 RS-AGED', status, '; '.join(notes), **values)
+    return item('Q1 RS-AGED', status, '; '.join(notes), informational=True, **values)
 
 
 def judge(plan, events, sessions, *, model_url=None, identity=None, aged=None):
-    """Every item of the post-release table for one run."""
+    """Every item of the post-release table for one run.
+
+    ``items`` are the judged items; ``informational`` holds the automatic Q1
+    value, which never enters ``items`` or ``valid``."""
     if plan.get('forbiddenEnv'):
         note = 'void: the remote shell carries ' + ', '.join(plan['forbiddenEnv'])
-        names = (['RS-ID', 'RS-MODELURL', 'RS-HOSTENV', 'RS-ONBOARD', 'RS-DEDUP', 'RS-SYNC',
-                  'Q1 RS-AGED'] + ['RS-%s-%s' % (kind, host) for kind in ('RECALL', 'EDIT')
-                                   for host in HOSTS])
-        return {'valid': False, 'items': [item(name, NOT_RUN, note) for name in names]}
+        names = (['RS-ID', 'RS-MODELURL', 'RS-HOSTENV', 'RS-ONBOARD', 'RS-DEDUP', 'RS-SYNC']
+                 + ['RS-%s-%s' % (kind, host) for kind in ('RECALL', 'EDIT') for host in HOSTS])
+        return {'valid': False, 'items': [item(name, NOT_RUN, note) for name in names],
+                'informational': [item('Q1 RS-AGED', NOT_RUN, note, informational=True)]}
     reached = {host: host_reached(events, sessions.get(host)) for host in HOSTS}
     counts = {host: {name: len(_rows(events, name, sessions.get(host)))
                      for name in ('update-queued', 'recall', 'gate', 'posttool', 'recall.edit')}
@@ -631,18 +637,25 @@ def judge(plan, events, sessions, *, model_url=None, identity=None, aged=None):
                  else item('RS-DEDUP', BLOCKED, blocked))
     items.append(judge_sync(plan, events, {host: sessions.get(host) for host in HOSTS if reached[host]})
                  if any(reached.values()) else item('RS-SYNC', BLOCKED, blocked))
-    items.append(judge_aged(aged))
-    return {'valid': True, 'items': items}
+    return {'valid': True, 'items': items, 'informational': [judge_aged(aged)]}
 
 
 def gate_table(result):
-    """The post-release table of the run record (docs/templates/release-gate-run.md)."""
+    """The post-release table of the run record (docs/templates/release-gate-run.md).
+
+    The judged items come first; the informational items follow in their own
+    table, outside the release result."""
     lines = ['| ID | 결과 | 비고 |', '|---|---|---|']
     for row in result['items']:
         lines.append('| %s | %s | %s |' % (row['id'], row['status'], row['note'].replace('|', '/')))
     if not result['valid']:
         lines.append('')
         lines.append('이 실행은 무효다.')
+    if result.get('informational'):
+        lines += ['', '참고값 (자동 계산, 출시 판정에 들어가지 않는다. Q1은 operator가 증거로 판정한다):', '',
+                  '| ID | 참고 결과 | 비고 |', '|---|---|---|']
+        for row in result['informational']:
+            lines.append('| %s | %s | %s |' % (row['id'], row['status'], row['note'].replace('|', '/')))
     return '\n'.join(lines) + '\n'
 
 

@@ -60,7 +60,7 @@ checkout of this repository.
 
 | ID | Where | When | Check |
 |---|---|---|---|
-| Q1 RS-AGED | smoke account | right before and right after the update | A long-lived install whose stored device number differs from the live one: five prompts that target different cards, plus three edits before and three edits after the update. Judged after the update: stage medians (`pinMs`, `lexicalMs`, `stillCurrentMs`) at most 50 ms, no failed `wake.sync` row, and every edit's own new bytes reaching the pinned fixture view's head; a timed-out edit is `FAIL`, and an unpinned view, an edit without an arrival record or an incomplete log span is `BLOCKED` (see below). The sync-time comparison before and after the update is informational only: `gate.json` keeps it under `sync` with `informational: true` and it never changes the result. When the stored and live device numbers are equal the device item is `NOT RUN`. |
+| Q1 RS-AGED | smoke account | right before and right after the update | A long-lived install whose stored device number differs from the live one: five prompts that target different cards, plus three edits before and three edits after the update. The operator judges Q1 (`PASS`, `FAIL` or `BLOCKED`) from the evidence: each edit's arrival record, the recall stage values and the hook log. After the update the stage medians (`pinMs`, `lexicalMs`, `stillCurrentMs`) are at most 50 ms, no `wake.sync` pass failed, and every edit's own new bytes reached the pinned fixture view's head (see below). The tools collect that evidence and compute a reference value; `gate.json` keeps it under `informational`, and it is never part of the judged items, the `verdict` exit code or the release conditions. When the stored and live device numbers are equal the device item is `NOT RUN`. |
 | Q2 RS-core | smoke account | the day of the update | The steps below on a new synthetic project. |
 | Q3 first daily check | working machine | the day of the update | Read-only: the SLO summary of the existing installs after the update, no process of an older version, selector maintenance completed, stored and live device numbers per install. |
 | Q4 SLO | working machine | 24 hours and 7 days | No `over` line in the SLO summary of the canary and the large project. |
@@ -124,12 +124,31 @@ is never reused: its prompt hashes and attempt records belong to that run.
    session so its hooks are the updated plugin's.
 3. After the update: the same three commands with `--label A1116`.
 4. `release_smoke.py aged-judge --out AGED --before B1116 --after A1116 --aged-out Q2`
-   writes `Q2/aged.json` and prints the item judged from that file.
-5. Q2's `verdict --out Q2` reads `Q2/aged.json` into the gate table. Without
-   that file Q1 is `NOT RUN` in the gate; with the file and no rows after the
-   update it is `BLOCKED`.
+   writes `Q2/aged.json` and prints the reference value computed from that
+   file.
+5. Q2's `verdict --out Q2` reads `Q2/aged.json` and records the reference
+   value under `informational` in `gate.json` and in a separate reference
+   table of `gate-after-release.md`, after the judged items. Without that
+   file the reference value is `NOT RUN`; with the file and no rows after
+   the update it is `BLOCKED`.
+6. The operator judges Q1 from the evidence and records the result in the
+   gate run record.
 
-The item judges two things after the update:
+The operator's judgment reads the evidence in `AGED`: `aged-<LABEL>-attempts.json`
+and `aged-<LABEL>.json` (the pin, each edit's observation before the prompt,
+the bytes it left and the view head that held them, the copied hook log rows
+of the span) and the question prompts' `recall` rows. Q1 is `PASS` when,
+after the update, the stage medians are at most 50 ms, every edit of the
+current attempt arrived in the pinned view's head in order, and no
+`wake.sync` row with `outcome: failed` has a time inside the observation
+window, wherever it sits in the log, in a log read after the window ended.
+An edit whose bytes the head never held is `FAIL`; missing or contradicting
+evidence is `BLOCKED`. The operator also checks what the reference rules do
+not prove: a failed pass logged out of time order or after the log was read,
+a log write the product dropped without a row or a refusal count, and a
+product route that no longer selects the pinned install.
+
+The reference value (`judge_aged`) computes, after the update:
 
 1. The median `pinMs`, `lexicalMs` and `stillCurrentMs` of the five question
    prompts' `recall` rows is at most 50 ms each.
@@ -144,7 +163,7 @@ The item judges two things after the update:
    observation, and the edit started at or after the previous edit's
    arrival.
 
-| Edit state (`aged-run`) | Meaning | Q1 after the update |
+| Edit state (`aged-run`) | Meaning | Reference value after the update |
 |---|---|---|
 | `arrived` | the pinned view's head held the edit's new bytes | needed by every edit for PASS |
 | `timeout` | the edit left new marked bytes; the head never held them before the wait ended | FAIL (`the edit was not indexed (n)`) |
@@ -157,7 +176,7 @@ The item judges two things after the update:
 | `not_sent`, `not_reached` | the prompt was not delivered, or the run stopped before the edit | BLOCKED |
 | `attempt_mismatch` (`aged-collect`) | the record was made for another attempt, prompt SHA or mark than the plan's edit prompt (a label prepared again, or a run stopped between the plan and the attempts file) | BLOCKED |
 
-| After the update | Q1 |
+| After the update | Reference value |
 |---|---|
 | a `wake.sync` row with `outcome: failed` in the span | FAIL (`after sync failed (n)`) |
 | an edit in `timeout` | FAIL |
@@ -176,15 +195,15 @@ product's `dropped` count, or the product's refusal count differs from the
 one at the pin or cannot be read (a refused write leaves no row, and its
 `dropped` count reaches the log only with that process's next written
 line). Failed passes, timed-out edits and missing evidence before the update
-are noted, not judged.
+are noted in the reference value, not counted.
 
-The sync-time comparison is informational. It never changes PASS, FAIL or
-BLOCKED; `gate.json` keeps it under the item's `sync` with
+The sync-time comparison is informational. It never changes the reference
+value; `gate.json` keeps it under the reference item's `sync` with
 `informational: true` (`beforeMs`, `afterMs`, `limitMs`, `overLimit`,
 sample counts and reference outcomes per side), and the note ends with
 `(informational)`. When the reference data cannot be read or computed, `sync`
-holds `unavailable` with the reason and the rest of the item is judged as
-usual; a damaged attempts file of an earlier label leaves `reused` unknown
+holds `unavailable` with the reason and the rest of the reference value is
+computed as usual; a damaged attempts file of an earlier label leaves `reused` unknown
 and a malformed source interval of the current label leaves that edit out,
 and both record the error. Medians are compared only with at least three samples
 a side, against `before + max(100 ms, 10% of before)`. A sample comes from
