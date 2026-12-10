@@ -15,6 +15,8 @@
 
 ## 공개 API (`api.py`)
 
+`card_locations(pin, paths, *, deadline_seconds=2)`는 pin의 카드 행에 저장된 발췌 위치를 반환한다. `include_revisions=True`이면 `(locations, revisions)`를 반환한다. `revisions`는 같은 pin의 `s_card_sources`에 게시된 원문 경로·SHA-256·바이트 길이를 카드 경로별로 담는다. 발췌가 없는 원문도 포함한다.
+
 macOS exact semantic 검색은 `view/vector_accel.py`의 지연 로드 Accelerate
 커널과 `view/view_accel_search.py`의 대량 읽기를 사용한다. pin의 member만
 읽고 모든 행의 모양·유한성·norm, 상위 60장의 set·행 digest를 검증한다.

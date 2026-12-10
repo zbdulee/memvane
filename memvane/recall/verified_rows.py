@@ -469,14 +469,32 @@ def _source_rejections(reader, prepared):
     return rejected
 
 
-def filter_current_sources(rows, decision, linked, deadline, trace):
+def _published_card_revisions(revisions, published):
+    """Use published revisions and carry their original card collection labels."""
+    by_revision = {(item['path'], item['sha256'], item['size']): item for item in revisions}
+    try:
+        selected = [by_revision[key] for key in published]
+    except KeyError:
+        return []
+    if {item['path'] for item in selected} != {item['path'] for item in revisions}:
+        return []
+    return selected
+
+
+def filter_current_sources(rows, decision, linked, deadline, trace, *, published_revisions=None):
     """Return the current cards in order and the rejection reason by card path."""
     started = time.monotonic()
     from memvane.wiki.card.api import card_revisions, normalize_newlines
 
     reader = _SourceReader(decision, linked, deadline, started + _SOURCE_CHECK_SECONDS)
-    prepared = [(row['path'], card_revisions(normalize_newlines(row['body']))
-                 if time.monotonic() < reader.deadline else []) for row in rows]
+    prepared = []
+    for row in rows:
+        path = row['path']
+        revisions = (card_revisions(normalize_newlines(row['body']))
+                     if time.monotonic() < reader.deadline else [])
+        if published_revisions is not None:
+            revisions = _published_card_revisions(revisions, published_revisions.get(path, ()))
+        prepared.append((path, revisions))
     rejected = _source_rejections(reader, prepared)
     kept = [row for row in rows if row['path'] not in rejected]
     discarded = {row['path']: rejected[row['path']] for row in rows if row['path'] in rejected}

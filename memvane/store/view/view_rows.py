@@ -1168,7 +1168,33 @@ class RowsMixin:
         _remaining(deadline)
         return answer
 
-    def _rows_card_locations(self, pin, paths, deadline_seconds):
+    def _rows_card_revisions(self, db, view_id, ordinal, paths):
+        sql = '''SELECT s.card_path,s.source_path,o.*,c.source_sha,c.byte_length
+                FROM s_card_sources s JOIN s_source_observations o ON o.observation_id=s.observation_id
+                LEFT JOIN s_source_content c ON c.content_id=o.content_id
+                WHERE s.view_id=? AND s.gen_from<=? AND (s.gen_to IS NULL OR s.gen_to>?)
+                  AND s.card_path IN (''' + ','.join('?' for _ in paths) + ') ORDER BY s.card_path,s.source_path'
+        revisions = {}
+        cache = {'fingerprints': {}, 'worktrees': {}}
+        for row in db.execute(sql, (view_id, ordinal, ordinal, *paths)):
+            observation = vals.check_source_observation({
+                key: row[key] for key in ('observation_id', *vals.SOURCE_OBSERVATION_FIELDS)})
+            path = row['source_path']
+            if observation['path'] != path:
+                v.fail('card_source_invalid')
+            if observation['legacy_fingerprint_id'] is not None:
+                evidence = self._fingerprint(observation['legacy_fingerprint_id'], cache=cache)
+                if evidence['path'] != path:
+                    v.fail('card_source_invalid')
+            else:
+                evidence = vals.check_source_content(
+                    {key: row[key] for key in ('content_id', 'source_sha', 'byte_length')},
+                    row['source_sha'], row['byte_length'])
+            revisions.setdefault(row['card_path'], []).append(
+                (path, evidence['source_sha'], evidence['byte_length']))
+        return {path: tuple(sources) for path, sources in revisions.items()}
+
+    def _rows_card_locations(self, pin, paths, deadline_seconds, *, include_revisions=False):
         """Line locators of pinned cards from their row metadata; no source file is opened."""
         if (not isinstance(paths, (list, tuple)) or len(paths) > 100
                 or any(type(path) is not str or not path for path in paths)):
@@ -1176,7 +1202,7 @@ class RowsMixin:
         deadline = time.monotonic() + deadline_seconds
         record = self._pinned(pin)
         if not paths:
-            return {}
+            return ({}, {}) if include_revisions else {}
         with self._reading(deadline) as db:
             head = self._rows_head_row(db, pin.view_id)
             if (head.ordinal, head.gen_id, head.epoch) != (record['ordinal'], pin.gen_id, pin.epoch):
@@ -1194,6 +1220,8 @@ class RowsMixin:
                 found = v.parse_canonical(row['metadata_json']).get('spans', []) + spans.get(row['path'], [])
                 if found:
                     result[row['path']] = _locators(found)
+            if include_revisions:
+                return result, self._rows_card_revisions(db, pin.view_id, head.ordinal, wanted)
             return result
 
     # -- vector coverage, fill cursor and exact search ------------------------

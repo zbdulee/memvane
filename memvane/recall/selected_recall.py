@@ -216,7 +216,8 @@ def serve_schema3_recall(*, endpoint, proof, decision, project, prompt, deadline
     from memvane.recall.verified_rows import filter_current_sources, recheck_view
 
     def check_sources(chosen):
-        kept, discarded = filter_current_sources(chosen, decision, linked, deadline, trace)
+        kept, discarded = filter_current_sources(chosen, decision, linked, deadline, trace,
+                                                 published_revisions=result.source_revisions or {})
         if discarded and edit_recall() is not None:
             trace.fields(sourceRejectedCards=[{'path': row['path'], 'sha': row['hash']}
                                               for row in chosen if row['path'] in discarded])

@@ -364,7 +364,8 @@ def _dry_run_current_sources(selector, decision, linked, deadline, result, endpo
 
     by_path = {row['path']: row for row in result.rows}
     chosen = [by_path[row['path']] for row in selector['final']]
-    kept, discarded = filter_current_sources(chosen, decision, linked, deadline, trace)
+    kept, discarded = filter_current_sources(chosen, decision, linked, deadline, trace,
+                                             published_revisions=result.source_revisions or {})
     refusal = recheck_view(endpoint, proof, result, linked=linked, deadline=deadline) if kept else SOURCE_EMPTY
     if refusal and kept:
         trace.note('laya_' + refusal)

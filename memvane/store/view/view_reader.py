@@ -253,15 +253,17 @@ class ReaderMixin:
                 raise
         return answer
 
-    def card_locations(self, pin, paths, *, deadline_seconds=2):
+    def card_locations(self, pin, paths, *, deadline_seconds=2, include_revisions=False):
         """Source line locators of pinned members, from stored card provenance only.
 
         Each generation answers from its own ``card_sources`` rows; no source file is opened. Only line spans
         (``legacy-lines-v1`` and the compiled chain's ``lines-v1``) are shown,
         in one locator format; any other kind, byte spans included, refuses
-        the read. A path without spans is absent from the result.
+        the read. A path without spans is absent from the locations. With
+        ``include_revisions``, return ``(locations, revisions)``, where revisions
+        maps card paths to tuples of ``(source_path, sha256, byte_length)``.
         """
-        return self._rows_card_locations(pin, paths, deadline_seconds)
+        return self._rows_card_locations(pin, paths, deadline_seconds, include_revisions=include_revisions)
 
     def verify_views(self):
         v.fail('row_format_unsupported')
