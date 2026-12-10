@@ -1,0 +1,40 @@
+memvane/sync/product_sync_worker.py
+  h_42d950683aaaea 1707,1722,1727,1730-1731
+memvane/sync/tests/integration/test_sync_publish_held_wake.py
+  h_42d950683aaaea 140-183
+memvane/wiki/compile/selected_execution.py
+  h_42d950683aaaea 236-237
+memvane/wiki/compile/supersession.py
+  h_42d950683aaaea 274-281,284-287
+memvane/wiki/compile/tests/integration/test_superseded_revision.py
+  h_42d950683aaaea 218-249
+memvane/wiki/compile/tests/integration/test_verify_repair_regressions.py
+  h_42d950683aaaea 11,231-242,246-263,272,274-282,288-291,293-294
+memvane/wiki/engines/api.py
+  h_42d950683aaaea 25-29
+memvane/wiki/engines/extractors/lib.py
+  h_42d950683aaaea 379-383,388-389,411-434,439,443,452-454,471,626-627,642,651
+memvane/wiki/engines/tests/unit/test_adapter_isolation.py
+  h_42d950683aaaea 35-52
+memvane/wiki/pipeline/types.py
+  h_42d950683aaaea 192
+memvane/wiki/pipeline/verify_queue.py
+  h_42d950683aaaea 39-44
+memvane/wiki/verify/api.py
+  h_42d950683aaaea 20,22,30-34
+memvane/wiki/verify/review_queue.py
+  h_42d950683aaaea 482,493-513
+memvane/wiki/verify/wiki_verify_worker.py
+  h_42d950683aaaea 116-117,120-122,1208,1223-1225,1231,1233
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "19df32cb411388b52454f0882c38dc2005c8469b",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
