@@ -60,7 +60,7 @@ checkout of this repository.
 
 | ID | Where | When | Check |
 |---|---|---|---|
-| Q1 RS-AGED | smoke account | right before and right after the update | A long-lived install whose stored device number differs from the live one: five prompts that target different cards, plus three edits before and three edits after the update. A sync sample is bound to one edit (see below). Stage medians (`pinMs`, `lexicalMs`, `stillCurrentMs`) at most 50 ms, no failed or unindexed `after` edit, and post-update sync median at most `before + max(100 ms, 10% of before)`. Fewer than three bound samples on either side skips the latency comparison and returns `NOT RUN` unless another check fails. When the stored and live device numbers are equal the device item is `NOT RUN`. |
+| Q1 RS-AGED | smoke account | right before and right after the update | A long-lived install whose stored device number differs from the live one: five prompts that target different cards, plus three edits before and three edits after the update. A sync sample is the pass that first selected one edit's bytes (see below). Stage medians (`pinMs`, `lexicalMs`, `stillCurrentMs`) at most 50 ms, no failed or unindexed `after` edit, and post-update sync median at most `before + max(100 ms, 10% of before)`. Fewer than three bound samples on either side skips the latency comparison and returns `NOT RUN` unless another check fails. When the stored and live device numbers are equal the device item is `NOT RUN`. |
 | Q2 RS-core | smoke account | the day of the update | The steps below on a new synthetic project. |
 | Q3 first daily check | working machine | the day of the update | Read-only: the SLO summary of the existing installs after the update, no process of an older version, selector maintenance completed, stored and live device numbers per install. |
 | Q4 SLO | working machine | 24 hours and 7 days | No `over` line in the SLO summary of the canary and the large project. |
@@ -85,38 +85,66 @@ directory inside the `aged-claude` screen session, prepared as the RS-core
 sessions are. Q2 never writes to `AGED`, and Q1 never writes to `Q2` except
 for `aged.json`.
 
-1. Before the update: `release_smoke.py aged-prompts --out AGED --label B`
-   writes eight single-line prompts (`B-Q1..Q5`, each targeting one card, and
-   `B-E1..E3`, each asking the `Edit` tool to append a ~300-character
+Each run picks two labels of its own, 2 to 12 characters of `A-Z` and `0-9`
+(below `B1116` before and `A1116` after the update). A label of an earlier run
+is never reused: its prompt hashes and attempt records belong to that run.
+
+1. Before the update: `release_smoke.py aged-prompts --out AGED --label B1116`
+   writes eight single-line prompts (`B1116-Q1..Q5`, each targeting one card,
+   and `B1116-E1..E3`, each asking the `Edit` tool to append a ~300-character
    paragraph with its own mark to the edit card's source).
-   `release_smoke.py aged-run --remote USER@HOST --out AGED --label B` sends
-   them in order and, after each edit, waits until that edit is bound to a
-   sync pass and its publish before it sends the next one.
-   `release_smoke.py aged-collect --remote USER@HOST --out AGED --label B`
-   copies the rows into `AGED/aged-B.json` before the update touches the
+   `release_smoke.py aged-run --remote USER@HOST --out AGED --label B1116`
+   sends them in order. Before each edit it reads the source's SHA-256; after
+   it, it waits until that edit is bound (below) or a failed pass is charged
+   to it, and records the attempt in `AGED/aged-B1116-attempts.json`.
+   `release_smoke.py aged-collect --remote USER@HOST --out AGED --label B1116`
+   copies the rows into `AGED/aged-B1116.json` before the update touches the
    install.
 2. Update the plugins (the Q2 update step), then restart the `aged-claude`
    session so its hooks are the updated plugin's.
-3. After the update: the same three commands with a new label `A`.
-4. `release_smoke.py aged-judge --out AGED --before B --after A --aged-out Q2`
+3. After the update: the same three commands with `--label A1116`.
+4. `release_smoke.py aged-judge --out AGED --before B1116 --after A1116 --aged-out Q2`
    writes `Q2/aged.json` and prints the item judged from that file.
 5. Q2's `verdict --out Q2` reads `Q2/aged.json` into the gate table. Without
    that file Q1 is `NOT RUN` in the gate.
 
-A label that is sent again reuses its prompt hashes; only the last attempt
-of each edit counts. An edit is a sync sample only with all of: its paragraph
-mark is in the source file; the session's `index` hook row (`ok`,
-`sync_requested`) follows the edit's last prompt row before that session's
-next prompt; a `wake.sync` row with `outcome: indexed` began (`ts` less `ms`)
-after that hook began and before the next edit's hook began; and an
-`index.publish` row with `outcome: published` names the same new
-`generation`. A pass that began before the edit hook (an earlier SessionStart
-or another change) is never the edit's sample, several passes after one edit
-give one sample, and a pass that started after a later edit's hook belongs to
-that edit. An edit whose hook row exists but whose pass failed, never came or
-was not published makes the phase fail when it is `after`; an edit the agent
-did not apply only lowers the sample count. Stage medians use the five
-question prompts only.
+`bind_edit_samples` in `scripts/release_smoke.py` is the one definition of an
+edit's sync sample; the waiter, `aged-collect` and the verdict all call it.
+An edit is a sample (`bound`) only with all of:
+
+- its attempt changed the source bytes and left its paragraph mark; the
+  attempt's revision is the SHA-256 of those bytes (`aged-run` records the
+  bytes before and after the edit prompt);
+- the session's `index` hook row (`ok`, `sync_requested`) follows the edit's
+  last prompt row before that session's next prompt;
+- the install store holds the revision for the edit card's source in some
+  generation (`s_sources` of the generation, read without writing; `aged-run`
+  keeps the generations it saw, because store retention later drops closed
+  source rows of old generations);
+- the first `wake.sync` row with `outcome: indexed` that names one of those
+  generations, whose `previousGeneration` (when logged) does not hold the
+  revision, has an `index.publish` row with `outcome: published` naming the
+  same generation.
+
+A revision is the new bytes of one attempt and a generation holds one
+revision of a path, so a pass that published other bytes (another wake, a
+full scan of an unchanged tree, another file's edit, a later pass of the same
+bytes) is never an edit's sample, and one pass is never the sample of two
+edits. A label sent again counts its last attempt only. The other outcomes
+and their effect on the item (`AGED_BIND_STATUSES`):
+
+| Outcome | Meaning | Effect |
+|---|---|---|
+| `failed` | no generation holds the revision and a failed pass began between this edit's hook and the next edit's hook | `after`: FAIL |
+| `unindexed` | the attempt was applied and hooked, and neither its revision nor a later edit's is in the store | `after`: FAIL |
+| `store_unreadable` | the store could not be read by the waiter or the collector | `BLOCKED` |
+| `merged` | its revision was never selected, a later edit's was (one pass took both) | fewer samples |
+| `unlogged` | the store holds the revision but the rows lack the pass that first selected it or its publish | fewer samples |
+| `no_edit`, `no_hook`, `not_sent`, `unrecorded` | the bytes did not change or lack the mark, no hook row, no prompt row, or the label was sent without `aged-run` | fewer samples |
+| `ambiguous` | one pass first selected two edits' revisions (an inconsistent record) | fewer samples |
+
+Fewer than three samples on either side is `NOT RUN` unless another check
+fails. Stage medians use the five question prompts only.
 
 The tolerance `max(100 ms, 10% of before)` is calibrated from 15 same-bundle
 fixed-size edits (`sd ~28 ms`, `cv ~5.4%`, 3-sample median spread `~10%`) and

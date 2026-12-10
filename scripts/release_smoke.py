@@ -57,6 +57,23 @@ AGED_STAGE_LIMIT_MS = 50
 AGED_SYNC_MIN_SAMPLES = 3
 AGED_SYNC_ABS_TOLERANCE_MS = 100
 AGED_SYNC_REL_TOLERANCE = 0.10
+# What each Q1 edit binding outcome (``bind_edit_samples``) means for the verdict.
+# ``sample``: a sync sample. ``fault``: the edit was not indexed; FAIL after the
+# update. ``blocked``: the evidence could not be read. ``excluded``: the product
+# rows cannot tie a pass to this edit; it only lowers the sample count.
+AGED_BIND_STATUSES = {
+    'bound': 'sample',
+    'failed': 'fault',            # a failed pass began between this edit's hook and the next one's
+    'unindexed': 'fault',         # applied, hooked, and no generation holds its revision or a later one
+    'store_unreadable': 'blocked',
+    'not_sent': 'excluded',       # no prompt row
+    'unrecorded': 'excluded',     # the run did not record the attempt's bytes (``aged-send`` alone)
+    'no_edit': 'excluded',        # the attempt left the bytes or lacks the mark
+    'no_hook': 'excluded',        # no ``index`` hook row of the session after the prompt
+    'merged': 'excluded',         # its revision was never published; a later edit's was
+    'unlogged': 'excluded',       # the rows lack the pass that first selected the revision, or its publish
+    'ambiguous': 'excluded',      # one pass first selected two edits' revisions (an inconsistent record)
+}
 # Event fields of the rows that bind an aged edit to its sync pass and publish.
 AGED_BIND_EVENTS = ('recall', 'index', 'wake.sync', 'index.publish')
 AGED_BIND_FIELDS = ('event', 'ts', 'ms', 'session', 'outcome', 'reason', 'generation',
@@ -362,79 +379,110 @@ def _edit_hook(rows, prompt):
     return None
 
 
-def _anchor(rows, edit):
-    prompts = [row for row in rows if row.get('event') == 'recall' and _prompt_sha(row) == edit['sha256']]
-    if not prompts:
-        return {'edit': edit['name'], 'status': 'not_sent'}
-    prompt = prompts[-1]  # a re-sent label counts from its last attempt only
-    hook = _edit_hook(rows, prompt) if edit.get('edited') else None
+def _publish_of(rows, sync):
+    return next((row for row in rows if row['seq'] > sync['seq'] and row.get('event') == 'index.publish'
+                 and row.get('outcome') == 'published' and row.get('generation') == sync['generation']), None)
+
+
+def _failed_in(rows, start, until):
+    """A failed sync pass that began in [``start``, ``until``)."""
+    for row in rows:
+        began = _row_start(row) if row.get('event') == 'wake.sync' and row.get('outcome') == 'failed' else None
+        if began is not None and began >= start and (until is None or began < until):
+            return row
+    return None
+
+
+def _bind_unpublished(rows, start, until, later_published):
+    """An applied edit whose revision no generation of the store holds."""
+    if _failed_in(rows, start, until) is not None:
+        return 'failed'
+    return 'merged' if later_published else 'unindexed'
+
+
+def _bind_one(rows, edit, hook, until, later_published):
+    """``(status, sync, publish)`` of one edit by the rule of ``bind_edit_samples``."""
+    if not any(row.get('event') == 'recall' and _prompt_sha(row) == edit['sha256'] for row in rows):
+        return 'not_sent', None, None
+    if edit.get('applied') is None:
+        return 'unrecorded', None, None
+    if not edit['applied']:
+        return 'no_edit', None, None
     start = _row_start(hook) if hook else None
     if start is None:
-        return {'edit': edit['name'], 'status': 'no_edit', 'promptSeq': prompt['seq']}
-    return {'edit': edit['name'], 'status': 'unindexed', 'promptSeq': prompt['seq'],
-            'hookSeq': hook['seq'], 'hookStart': start}
+        return 'no_hook', None, None
+    holding = edit.get('revisionGenerations')
+    if holding is None:
+        return 'store_unreadable', None, None
+    if not holding:
+        return _bind_unpublished(rows, start, until, later_published), None, None
+    first = next((row for row in rows if row.get('event') == 'wake.sync' and row.get('outcome') == 'indexed'
+                  and row.get('generation') in holding), None)
+    if first is None or first.get('previousGeneration') in holding:
+        return 'unlogged', None, None  # the pass that first selected the revision is not in the rows
+    publish = _publish_of(rows, first)
+    return ('bound', first, publish) if publish else ('unlogged', None, None)
 
 
-def _publish_of(rows, sync):
-    generation = sync.get('generation')
-    if not isinstance(generation, str) or not generation or generation == sync.get('previousGeneration'):
+def _next_hook_start(starts, index):
+    """Where the failure window of edit ``index`` ends: the next other hook's start.
+
+    A hook that started at the same instant closes the window at once, so
+    neither edit owns a failed pass of that instant."""
+    own = starts[index]
+    if own is None:
         return None
-    return next((row for row in rows if row['seq'] > sync['seq'] and row.get('event') == 'index.publish'
-                 and row.get('outcome') == 'published' and row.get('generation') == generation), None)
-
-
-def _bind_sync(rows, anchor, until):
-    """The first decided sync pass that started in [the edit hook's start, the next edit hook's start)."""
-    later = False
-    for sync in rows:
-        if sync.get('event') != 'wake.sync' or sync['seq'] <= anchor['promptSeq']:
-            continue
-        start = _row_start(sync)
-        if start is None or start < anchor['hookStart']:
-            continue
-        if until is not None and start >= until:
-            later = later or sync.get('outcome') == 'indexed'
-            continue
-        if sync.get('outcome') == 'failed':
-            return {'status': 'failed', 'sync': sync}
-        if sync.get('outcome') != 'indexed':
-            continue  # an unchanged or in-progress pass decides nothing for this edit
-        publish = _publish_of(rows, sync)
-        return ({'status': 'bound', 'sync': sync, 'publish': publish} if publish
-                else {'status': 'unpublished', 'sync': sync})
-    return {'status': 'merged' if later else 'unindexed'}
+    return min((start for other, start in enumerate(starts)
+                if other != index and start is not None and start >= own), default=None)
 
 
 def bind_edit_samples(rows, edits):
-    """One result per Q1 edit; only ``bound`` results are sync samples.
+    """One result per Q1 edit: the single definition of which sync pass is an edit's sample.
 
-    ``rows`` are the copied rows in log order, each with its log line number
-    ``seq``; ``edits`` are ``{name, sha256, edited}`` in send order, ``edited``
-    saying the edit's paragraph is in the source file. An edit is bound to the
-    first ``indexed`` sync pass that started after its own ``index`` hook row
-    (the same session, after the prompt) started and before the next edit's
-    hook started, and to the publish of the same new generation. A pass that
-    started before the edit, or that a later edit already reached, is never
-    its sample.
+    ``rows`` are the copied install log rows, each with its log line number
+    ``seq``. ``edits`` are in send order, ``{name, sha256, applied, revision,
+    revisionGenerations}``: ``sha256`` is the prompt's hash, ``applied`` says
+    the attempt changed the source bytes and left the edit's mark (None when
+    the run did not record the attempt), ``revision`` is the SHA-256 of those
+    bytes, and ``revisionGenerations`` the store generations whose source rows
+    hold that revision for the path (None when the store could not be read).
+
+    An edit is ``bound`` only when its last prompt row has the session's own
+    ``index`` hook row (``ok``/``sync_requested``), and the first ``indexed``
+    ``wake.sync`` row naming a generation that holds the revision (its
+    ``previousGeneration``, when logged, does not) has the ``index.publish``
+    row of that generation: the pass that first selected the edit's bytes.
+    A revision is the new bytes of one attempt and a generation holds one
+    revision of the path, so a pass that published other bytes (another wake,
+    a full scan of an unchanged tree, another file's edit, a later pass of the
+    same bytes) is never an edit's sample, and one pass is never two edits'.
+    The hooks of every sent edit, applied or not, bound the window in which a
+    failed pass counts against an edit. ``AGED_BIND_STATUSES`` says what each
+    other outcome means for the verdict.
     """
     rows = sorted((row for row in rows if type(row.get('seq')) is int), key=lambda row: row['seq'])
-    anchors = [_anchor(rows, edit) for edit in edits]
-    hooked = [anchor for anchor in anchors if 'hookStart' in anchor]
-    results = []
-    for anchor in anchors:
-        if 'hookStart' not in anchor:
-            results.append(anchor)
-            continue
-        nexts = [other['hookStart'] for other in hooked if other['hookStart'] > anchor['hookStart']]
-        found = _bind_sync(rows, anchor, min(nexts) if nexts else None)
-        result = {'edit': anchor['edit'], 'status': found['status'], 'promptSeq': anchor['promptSeq'],
-                  'hookSeq': anchor['hookSeq']}
-        if 'sync' in found:
-            result['sync'] = {key: found['sync'].get(key)
-                              for key in ('seq', 'ts', 'ms', 'outcome', 'generation')}
-        if found.get('publish'):
-            result['publish'] = {key: found['publish'].get(key) for key in ('seq', 'ts', 'generation')}
+    hooks = []
+    for edit in edits:
+        prompts = [row for row in rows if row.get('event') == 'recall' and _prompt_sha(row) == edit['sha256']]
+        hooks.append(_edit_hook(rows, prompts[-1]) if prompts else None)  # a re-sent label: its last attempt
+    starts = [_row_start(hook) if hook else None for hook in hooks]
+    results, owners = [], {}
+    for index, edit in enumerate(edits):
+        until = _next_hook_start(starts, index)
+        later = any(other.get('revisionGenerations') for other in edits[index + 1:])
+        status, sync, publish = _bind_one(rows, edit, hooks[index], until, later)
+        result = {'edit': edit['name'], 'status': status, 'revision': edit.get('revision')}
+        if sync is not None:
+            result['sync'] = {key: sync.get(key) for key in ('seq', 'ts', 'ms', 'outcome', 'generation')}
+            owners.setdefault(sync['seq'], []).append(index)
+        if publish is not None:
+            result['publish'] = {key: publish.get(key) for key in ('seq', 'ts', 'generation')}
         results.append(result)
+    for shared in (indexes for indexes in owners.values() if len(indexes) > 1):
+        for index in shared:  # one pass, one edit: a shared pass is nobody's sample
+            results[index].update(status='ambiguous')
+            results[index].pop('sync', None)
+            results[index].pop('publish', None)
     return results
 
 
@@ -476,9 +524,8 @@ def _judge_aged_sync(record, faults, values):
     after = edits['after']
     if after.get('failed'):
         faults.append('after sync failed (%d)' % after['failed'])
-    unindexed = after.get('unindexed', 0) + after.get('unpublished', 0)
-    if unindexed:
-        faults.append('the edit was not indexed (%d)' % unindexed)
+    if after.get('unindexed'):
+        faults.append('the edit was not indexed (%d)' % after['unindexed'])
     before, after_ms = (_p50(samples[when], 'ms') for when in ('before', 'after'))
     short_samples = (
         len(samples['before']) < AGED_SYNC_MIN_SAMPLES
@@ -493,7 +540,9 @@ def _judge_aged_sync(record, faults, values):
     if not short_samples and before is not None and after_ms is not None and after_ms > limit:
         faults.append('sync pass p50 %s -> %s ms (limit %s ms)' % (before, after_ms, limit))
     unbound = [when for when in ('before', 'after') if results[when] is None]
-    return short_samples, unbound
+    blocked = [when for when in ('before', 'after')
+               if any(AGED_BIND_STATUSES.get(status) == 'blocked' for status in edits[when])]
+    return short_samples, unbound, blocked
 
 
 def _counts_text(counts):
@@ -513,7 +562,7 @@ def judge_aged(record):
             faults.append('%s: no samples' % field)
         elif value > AGED_STAGE_LIMIT_MS:
             faults.append('%s p50 %s ms' % (field, value))
-    short_samples, unbound = _judge_aged_sync(record, faults, values)
+    short_samples, unbound, blocked = _judge_aged_sync(record, faults, values)
     stored, live = record.get('storedDev'), record.get('liveDev')
     values.update(storedDev=stored, liveDev=live)
     notes = list(faults)
@@ -521,13 +570,15 @@ def judge_aged(record):
         notes.append('before sync failed (%d)' % values['syncEditsBefore']['failed'])
     if unbound:
         notes.append('sync samples not bound to edits (%s)' % ', '.join(unbound))
+    if blocked:
+        notes.append('store unreadable (%s)' % ', '.join(blocked))
     if short_samples:
         notes.append('sync samples %d before, %d after (need %d each; edits %s before, %s after)'
                      % (values['syncSamplesBefore'], values['syncSamplesAfter'], AGED_SYNC_MIN_SAMPLES,
                         _counts_text(values['syncEditsBefore']), _counts_text(values['syncEditsAfter'])))
     if stored is None or live is None or stored == live:
         notes.append('dev NOT RUN (stored dev equals live dev)')
-    status = FAIL if faults else NOT_RUN if short_samples else PASS
+    status = FAIL if faults else BLOCKED if blocked else NOT_RUN if short_samples else PASS
     return item('Q1 RS-AGED', status, '; '.join(notes), **values)
 
 

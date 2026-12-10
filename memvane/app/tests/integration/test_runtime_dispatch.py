@@ -523,57 +523,45 @@ class LoggedFailures(DispatchCase):
         self.assertEqual((name, fields['outcome'], fields['reason'], fields['kind'], fields['attempts']),
                          ('wake.drop', 'dropped', 'retry_cap', 'laya-compile', 6))
 
-    def test_aged_smoke_collector_judges_real_runtime_dispatch_events(self):
-        import sqlite3
+    def test_aged_smoke_binds_edits_to_the_real_sync_writer_generations(self):
         from memvane.diagnostics import api as diagnostics_api
         from scripts import release_smoke as smoke
         from scripts import release_smoke_aged as aged_mod
         from tests.support import smoke_fixture
+        from tests.support.install_builder import build_install
+        from tests.support.project import make_project
 
-        account = self.home / 'aged_account'
+        # The fixture project, its install and store are the product's own: the sync
+        # passes below are the real sync writer, so the store generations, their source
+        # rows and the ``wake.sync``/``index.publish`` rows are what a host would leave.
+        project = make_project(self.home, name='aged', dirname='aged')
+        note = project.write_note('notes/aged.md', 'Aged notes.\n')
+        project.write_card('concepts/aged.md', title='Aged', sources=[note], body='Aged card.\n')
+        project.commit('fixture')
+        install = build_install(self, project)
+        install.settle()
         record = self.home / 'aged_record'
-        install_id = '1' * 32
-        install_dir = account / '.local/state/memvane/v2/installs' / install_id
-        fixture_dir = account / 'fixture'
-        for path in (account, record):
-            path.mkdir(parents=True, exist_ok=True)
-        install_dir.mkdir(parents=True, exist_ok=True)
-        for p in (account / '.local', account / '.local/state', account / '.local/state/memvane',
-                  account / '.local/state/memvane/v2', account / '.local/state/memvane/v2/installs',
-                  install_dir):
-            p.chmod(0o700)
-        journal = install_dir / 'journal.sqlite'
-        conn = sqlite3.connect(str(journal))
-        conn.execute('PRAGMA journal_mode=WAL')
-        conn.execute('CREATE TABLE reader (id INTEGER PRIMARY KEY, record TEXT)')
-        stored_dev = os.stat(account).st_dev + 1
-        conn.execute('INSERT INTO reader (id, record) VALUES (?, ?)',
-                     (1, json.dumps({'project_node': [stored_dev, 1]})))
-        conn.commit()
-        conn.close()
-
-        built = smoke_fixture.build(fixture_dir, cards=15, run_id='rt01')
-        (record / 'plan.json').write_text(
-            json.dumps({'cards': built['cards'], 'prompts': {}, 'roles': built['roles']}), encoding='utf-8')
+        record.mkdir()
+        cards = smoke_fixture.build(self.home / 'cards', cards=15, run_id='rt01')['cards']
+        cards[aged_mod.EDIT_CARD] = dict(cards[aged_mod.EDIT_CARD], source='notes/aged.md')
+        (record / 'plan.json').write_text(json.dumps({'cards': cards, 'prompts': {}}), encoding='utf-8')
         (record / 'aged-fixture.json').write_text(
-            json.dumps({'installId': install_id, 'fixture': str(fixture_dir)}), encoding='utf-8')
-        target = {**self.target, 'installId': install_id, 'journalPath': str(journal)}
+            json.dumps({'installId': install.install_id, 'fixture': str(project.root)}), encoding='utf-8')
+        log = install.state / 'events.jsonl'
 
         class LocalRemote:
             def run(self, command, *, stdin=None, timeout=120):
-                done = subprocess.run(
-                    ['sh', '-c', command], input=stdin, capture_output=True, text=True,
-                    timeout=timeout, env={'HOME': str(account), 'PATH': os.environ['PATH']},
-                )
+                done = subprocess.run(['sh', '-c', command], input=stdin, capture_output=True, text=True,
+                                      timeout=timeout, env={'HOME': os.environ['HOME'], 'PATH': os.environ['PATH']})
                 return done.returncode, done.stdout, done.stderr
 
         clock = [datetime.datetime(2026, 11, 22, tzinfo=datetime.timezone.utc)]
+        stamped = [len(log.read_text(encoding='utf-8').splitlines()) if log.exists() else 0]
 
         def at(seconds):
             # Rows the product just wrote take the next time of a fixed clock, so the
             # prompt, hook and worker pass order does not depend on this machine's speed.
             clock[0] += datetime.timedelta(seconds=seconds)
-            log = install_dir / 'events.jsonl'
             lines = log.read_text(encoding='utf-8').splitlines() if log.exists() else []
             for index in range(stamped[0], len(lines)):
                 row = json.loads(lines[index])
@@ -584,82 +572,80 @@ class LoggedFailures(DispatchCase):
             if lines:
                 log.write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
-        stamped = [0]
+        def emit(event, **fields):
+            diagnostics_api.emit(event, state_root=install.state, install=install.install_id, host='claude',
+                                 session='s1', **fields)
 
-        def emit_label(label, outcomes_and_ms):
-            aged_mod.aged_prompts(record, label, edits=len(outcomes_and_ms))
+        outcomes = {}
+
+        def worker_pass(outcome, elapsed):
+            failure = {'progress': 'target_preparing', 'failed': 'target_launch_failed'}.get(outcome)
+            run = (mock.patch.object(dispatch, '_run_target', side_effect=DispatchFailure(failure)) if failure
+                   else mock.patch.object(dispatch, '_run_target', side_effect=lambda *_: install.run_sync()))
+            with run, mock.patch('memvane.diagnostics.api.elapsed_ms', return_value=elapsed):
+                try:
+                    dispatch.run('laya-sync', str(project.root))
+                except DispatchFailure:
+                    self.assertIsNotNone(failure)
+
+        def send(remote, record_dir, name, **_kwargs):
             plan = json.loads((record / 'plan.json').read_text(encoding='utf-8'))
-            source = fixture_dir / plan['cards'][aged_mod.EDIT_CARD]['source']
-            for q in range(1, 6):
-                diagnostics_api.emit(
-                    'recall', outcome='served', ms=15, state_root=install_dir,
-                    install=install_id, host='claude', session='s1',
-                    prompt=diagnostics_api.prompt_fields(plan['prompts'][f'{label}-Q{q}']['text']),
-                    pinMs=10, lexicalMs=8, stillCurrentMs=9,
-                )
-                at(5)
-            for idx, (outcome, elapsed) in enumerate(outcomes_and_ms, 1):
-                edit = plan['prompts'][f'{label}-E{idx}']
-                diagnostics_api.emit(
-                    'recall', outcome='served', ms=15, state_root=install_dir,
-                    install=install_id, host='claude', session='s1',
-                    prompt=diagnostics_api.prompt_fields(edit['text']), pinMs=999, lexicalMs=9, stillCurrentMs=9,
-                )
-                at(60)
-                # The Edit tool appends the paragraph; its PostToolUse index hook logs its row.
-                with source.open('a', encoding='utf-8') as handle:
-                    handle.write('\n' + edit['mark'] + '\n')
-                diagnostics_api.emit('index', outcome='ok', reason='sync_requested', ms=30,
-                                     state_root=install_dir, install=install_id, host='claude', session='s1')
+            prompt = plan['prompts'][name]
+            emit('recall', outcome='served', ms=15, prompt=diagnostics_api.prompt_fields(prompt['text']),
+                 pinMs=10, lexicalMs=8, stillCurrentMs=9)
+            at(5)
+            if name in outcomes:
+                kind, elapsed = outcomes[name]
+                if kind != 'markless':
+                    # The Edit tool appends the paragraph; its PostToolUse index hook logs its row.
+                    with note.open('a', encoding='utf-8') as handle:
+                        handle.write('\n' + prompt['mark'] + '\n')
+                emit('index', outcome='ok', reason='sync_requested', ms=30)
                 at(1)
-                with mock.patch.object(dispatch, 'resolve', return_value=target), \
-                        mock.patch('memvane.diagnostics.api.elapsed_ms', return_value=elapsed):
-                    if outcome in ('indexed', 'unchanged'):
-                        with mock.patch.object(dispatch, '_run_target',
-                                               return_value={'state': outcome, 'generation': f'g-{label}-{idx}'}):
-                            dispatch.run('laya-sync', str(fixture_dir))
-                    elif outcome == 'progress':
-                        with mock.patch.object(dispatch, '_run_target',
-                                               side_effect=DispatchFailure('target_preparing')):
-                            with self.assertRaises(DispatchFailure):
-                                dispatch.run('laya-sync', str(fixture_dir))
-                    else:
-                        with mock.patch.object(dispatch, '_run_target',
-                                               side_effect=DispatchFailure('target_launch_failed')):
-                            with self.assertRaises(DispatchFailure):
-                                dispatch.run('laya-sync', str(fixture_dir))
+                worker_pass('indexed' if kind == 'markless' else kind, elapsed)
                 at(3)  # the worker pass ends 3 s after the hook row, so it began after the hook
+            return {'pasted': True, 'submitted': True, 'row': True}
+
+        def run_label(label, samples):
+            aged_mod.aged_prompts(record, label, edits=len(samples))
+            outcomes.update({'%s-E%d' % (label, index): sample for index, sample in enumerate(samples, 1)})
+            with mock.patch.object(aged_mod, 'aged_send', side_effect=send):
+                aged_mod.aged_run_label(LocalRemote(), record, label, sync_timeout_s=0, pause=lambda _s: None)
             return aged_mod.aged_collect(LocalRemote(), record, label)
 
         def judged(before, after):
-            path = aged_mod.write_aged(record, before, after)
+            path = aged_mod.write_aged(record, before, after, out_dir=self.home / 'q2')
             return smoke.judge_aged(json.loads(path.read_text(encoding='utf-8')))
 
-        emit_label('B3', [('indexed', 500), ('indexed', 510), ('indexed', 520)])
-        emit_label('A3OK', [('indexed', 515), ('indexed', 525), ('indexed', 530)])
+        collected = run_label('B3', [('indexed', 500), ('indexed', 510), ('indexed', 520)])
+        self.assertEqual([edit['applied'] for edit in collected['sync']['edits']], [True] * 3)
+        self.assertTrue(all(edit['revisionGenerations'] for edit in collected['sync']['edits']))
+        run_label('A3OK', [('indexed', 515), ('indexed', 525), ('indexed', 530)])
         res_ok = judged('B3', 'A3OK')
         self.assertEqual(res_ok['status'], smoke.PASS, res_ok)
         self.assertEqual(res_ok['pinMs'], 10)
         self.assertEqual((res_ok['syncSamplesBefore'], res_ok['syncSamplesAfter']), (3, 3))
+        self.assertEqual(res_ok['syncEditsAfter'], {'bound': 3})
 
-        emit_label('A3SL', [('indexed', 790), ('indexed', 800), ('indexed', 810)])
-        res_slow = judged('B3', 'A3SL')
-        self.assertEqual(res_slow['status'], smoke.FAIL, res_slow)
+        run_label('A3SL', [('indexed', 790), ('indexed', 800), ('indexed', 810)])
+        self.assertEqual(judged('B3', 'A3SL')['status'], smoke.FAIL)
 
-        emit_label('B1', [('indexed', 500)])
-        emit_label('A1', [('indexed', 900)])
-        res_1 = judged('B1', 'A1')
-        self.assertEqual(res_1['status'], smoke.NOT_RUN, res_1)
+        # An edit whose turn left no mark: its pass publishes no revision of the edit.
+        run_label('AMK', [('indexed', 515), ('markless', 900), ('indexed', 530)])
+        res_markless = judged('B3', 'AMK')
+        self.assertEqual(res_markless['status'], smoke.NOT_RUN, res_markless)
+        self.assertEqual(res_markless['syncEditsAfter'], {'bound': 1, 'no_edit': 1, 'not_sent': 1})
 
-        emit_label('BF', [('failed', 500), ('failed', 510), ('failed', 520)])
+        run_label('BF', [('failed', 500), ('failed', 510), ('failed', 520)])
         res_bf = judged('BF', 'A3OK')
         self.assertEqual(res_bf['status'], smoke.NOT_RUN, res_bf)
         self.assertIsNone(res_bf['syncMsBefore'])
+        self.assertIn('before sync failed (1)', res_bf['note'])
 
-        emit_label('AP', [('progress', 500), ('progress', 510), ('progress', 520)])
+        run_label('AP', [('progress', 500), ('progress', 510), ('progress', 520)])
         res_ap = judged('B3', 'AP')
         self.assertEqual(res_ap['status'], smoke.FAIL, res_ap)
-        self.assertIn('after sync failed (3)', res_ap['note'])
+        self.assertIn('after sync failed (1)', res_ap['note'])
 
 
 class WakeEntry(FixtureCase):

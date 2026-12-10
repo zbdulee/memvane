@@ -616,25 +616,40 @@ cleanup/recovery. The general rules (sections 2–7) apply to every scenario.
   4. Start a fresh session. Probe Q-beta, Q-gamma and Q-delta at the T_FRESH
      schedule.
   5. Wait up to T_WIKI for this install's sync and wiki intake to settle.
-     Read each source read-only; the state files sit next to the install's
-     store file (the route's `storePath`, in the install state root):
+     Read each source read-only (SQLite files opened without writing); the
+     state files sit next to the install's store file (the route's
+     `storePath`, in the install state root):
+     - selected generation: the store's head for this fixture's view
+       (`s_heads` joined to `s_generations.gen_id`). Its source rows
+       (`s_sources` with `gen_to` absent, through `s_source_observations` to
+       `s_source_content.source_sha`) hold the SHA-256 of every pulled
+       `docs/qa/` path's pulled bytes and no row for the deleted path.
      - discovery cursor
        `<store file name>.wiki-discovery-v2-<scopeId>-<storeIncarnation>.json`:
-       `baseGen` is the generation of an `index.publish` (`published`) row of
-       this install written after the pull; `rawSnapshot` maps every pulled
-       `docs/qa/` path (`<collection>/<relative path>`) to the SHA-256 of its
-       pulled bytes and has no key for the deleted path; the separate
+       `baseGen` equals that selected generation; `rawSnapshot` maps every
+       pulled `docs/qa/` path (`<collection>/<relative path>`) to the SHA-256
+       of its pulled bytes and has no key for the deleted path; the separate
        `pending` field is `{}`. A cursor whose `rawSnapshot` still holds a
-       pre-pull hash has not observed the pull, whatever `pending` says.
+       pre-pull hash has not observed the pull, whatever `pending` says. An
+       `index.publish` (`published`) row of this install naming that
+       generation is linked when it exists; it is not required, because the
+       dispatcher writes it only when a pass ends `indexed`, and a pass that
+       published the generation but ended `deferred` (discovery asked for a
+       retry) is settled by a later `unchanged` pass that writes none.
      - external edit inbox `external-edits-<scopeId>-<storeIncarnation>.json`
        in the same directory: `edits` is empty or the file is absent.
-     - wake queue `~/.local/state/memvane/v2/wake/runtime-wakes.sqlite3`
-       (open it read-only): no `pending` or `running` row whose `target` is
-       this fixture's project root. Rows of other projects on the account
-       are not this scenario's and are only recorded.
+     - project hook inbox in `.memvane/compile/`: `edit-inbox.jsonl` and any
+       `edit-inbox.jsonl.consuming-*` file hold no non-blank line, or are
+       absent. A line there is a hook refresh the ledger has not taken in yet.
+     - wake queue `~/.local/state/memvane/v2/wake/runtime-wakes.sqlite3`: no
+       `wakes` row in `pending` or `running` and no `wake_overflow` row
+       (wakes held back at queue capacity, promoted later) whose `target` is
+       this fixture's project root. Rows of other projects on the account are
+       not this scenario's and are only recorded.
      - `.memvane/compile/wiki-pipeline.sqlite3`: no `compile_jobs` or
-       `verify_jobs` row in `queued`, `claimed` or `deferred`, and no
-       `refresh_events` row in `pending`.
+       `verify_jobs` row in `queued`, `claimed` or `deferred`, no
+       `refresh_events` row in `pending`, and no `dedup_pairs` row in
+       `queued` or `claimed`.
      Then compare `.memvane/wiki/` hashes against `git ls-tree` at the pulled
      HEAD and re-read the read-only ledger counts (`compile_jobs`,
      `verify_jobs`, `refresh_events`, `publish_txns`, `card_generations`,
@@ -650,12 +665,17 @@ cleanup/recovery. The general rules (sections 2–7) apply to every scenario.
     `docs/wiki/wiki-source.md` (`skipPaths: ["docs/wiki/"]`), and 0 paid
     extractor or verifier calls (both attempted and succeeded) for
     `docs/qa/{beta,delta,gamma}.md` across the pulled revisions.
-  - Observation failures: a cursor that does not reach the pulled hashes, or
-    an open row, inbox item or fixture wake still present at T_WIKI, is
-    `FAIL`; an unreadable state file or `wiki-pipeline.sqlite3` is `BLOCKED`.
+  - Observation failures: a selected generation or cursor that does not
+    reach the pulled hashes, a `baseGen` other than the selected generation,
+    or an open row, inbox line, fixture wake or overflow row still present at
+    T_WIKI, is `FAIL`; an unreadable state file, store or
+    `wiki-pipeline.sqlite3` is `BLOCKED`. A missing `index.publish` row is
+    recorded and is not a failure.
 - **Evidence:** helper event log with HEADs and probes; per pulled path its
-  SHA-256 and the cursor's `rawSnapshot` value; the cursor `baseGen` and the
-  `index.publish` row it matches; the observation window from the pull to
+  SHA-256, the selected generation's `source_sha` and the cursor's
+  `rawSnapshot` value; the selected generation, the cursor `baseGen` and the
+  matching `index.publish` row when one exists; the hook inbox line counts and
+  the fixture's `wakes`/`wake_overflow` rows; the observation window from the pull to
   settlement; before/after `.memvane/wiki/` hashes and read-only ledger
   counts.
 - **Timeout:** T_WIKI + T_SCENARIO.
@@ -820,15 +840,21 @@ The controlled late-worker barrier is unavailable. Mark Part B `BLOCKED` until a
     hook, so this path is `NOT RUN` on Codex.
   A discovery grant enqueues only the cursor's `pending` paths. A revision the
   cursor already holds in `rawSnapshot` with nothing pending is not enqueued
-  again, and the grant is spent without a queue row or audit row.
+  again, and the grant is spent without a queue row or audit row. A changed
+  path that still has an unresolved hook refresh (its newest `refresh_events`
+  row is `pending` or `settled`, or an edit-inbox line the worker has not
+  absorbed) is not enqueued either: discovery saves the cursor at the new
+  revision with `pending: {}`, spends the grant and wakes compile, and the
+  hook refresh does the work once.
 - **Steps:**
   1. Confirm that the selected project uses the built-in compile policy
      (`compile.mode: "auto-wiki"`, `extractorPerRun: 10`, `verifyPerRun: 3`,
      triggers including `post_tool_source`, `post_sync_source`,
      `session_start_source`) and excludes `docs/qa/`.
   2. Record the wiki-owned baseline: queue and ledger entries, card files and
-     hashes, and the discovery cursor (`rawSnapshot`, `pending`; see
-     RQA-SYNC-01 step 5 for its location).
+     hashes, the discovery cursor (`rawSnapshot`, `pending`, `spentGrants`;
+     see RQA-SYNC-01 step 5 for its location) and the grants file beside it
+     (`<same stem>.grants.json`, its `grants`).
   3. Ask the agent to edit `docs/wiki/wiki-source.md` with its edit tool so
      that it contains `WIKI_FACT_R2` (`post_tool_source`), and record
      `R2_SHA256` (the SHA-256 of `docs/wiki/wiki-source.md` right after the
@@ -836,15 +862,19 @@ The controlled late-worker barrier is unavailable. Mark Part B `BLOCKED` until a
   4. Start a fresh session (`session_start_source`). Wait until its
      `update-queued` row with `grant: "session_start"` exists and the cursor
      shows `rawSnapshot` at `R2_SHA256` for the path with `pending: {}`.
+     Read the cursor, the grants file and the path's `refresh_events` rows
+     right before the session starts and again once the cursor shows
+     `R2_SHA256`.
   5. Claude Code only: ask the agent to run a read-only foreground shell
      command in the project, such as `git status` (`post_sync_source`). Wait
      for the session's `file-change-event` row with `grant: "sync"` and for
      the sync wake to settle. A row with `grant: "busy_skipped"` or without
      `grant` means the step did not reach the path: repeat the step once,
-     then record the path as `NOT RUN`.
+     then record the path as `NOT RUN`. Read the cursor, the grants file and
+     the path's `refresh_events` rows before and after the step, as in step 4.
   6. Wait up to T_WIKI for the settlement sources of RQA-SYNC-01 step 5
-     (cursor, external edit inbox, fixture wakes, `wiki-pipeline.sqlite3`
-     open states).
+     (selected generation, cursor, external edit inbox, project hook inbox,
+     fixture wakes and overflow, `wiki-pipeline.sqlite3` open states).
 - **Expected:** for the pinned pair (`docs/wiki/wiki-source.md`, `R2_SHA256`):
   - exact positive outcome: 1 extractor call (succeeded), 1 verifier pass
     (succeeded), and 1 verified card published or updated for `R2_SHA256`
@@ -856,9 +886,26 @@ The controlled late-worker barrier is unavailable. Mark Part B `BLOCKED` until a
     `payload_json.contentRevision` equals `R2_SHA256`, with its final state
     and reason. A grant path is "already reflected" when the cursor held
     `R2_SHA256` with `pending: {}` before the step and no `compile_jobs` row
-    with that `trigger` for the path follows it. A path is judged only from
-    its own hook row and its own evidence: a path whose hook row is missing
-    is `NOT RUN`, never inferred from another path's job;
+    with that `trigger` for the path follows it. A grant path is "suppressed
+    by an existing hook refresh" when all of these hold: before the step the
+    cursor did not hold `R2_SHA256` for the path, and the path's newest
+    `refresh_events` row (or an edit-inbox line) was unresolved; after the
+    step the cursor holds `R2_SHA256` with `pending: {}`, the grant id of
+    that kind the step added to the grants file is gone from it and is in
+    `spentGrants`, and no
+    `compile_jobs` row with that `trigger` follows it; that refresh then ends
+    `settled` with `settled_sha` = `R2_SHA256` or `resolved`, with the one
+    extractor call above. A path is judged only from its own hook row and
+    its own evidence: a path whose hook row is missing is `NOT RUN`, never
+    inferred from another path's job, and a grant path that fits none of the
+    three outcomes is `FAIL`;
+  - inbox evidence: an edit-inbox line can be absorbed (and its file
+    removed) before it is read. Its durable record is the `refresh_events`
+    row with the same `event_id`, the path as `source_path` and a `ts` after
+    step 3; the ledger keeps each path's newest row (older ones are pruned),
+    and its `state`, `settled_sha` and `settled_reason` carry the processing
+    result. Arrival for `post_tool_source` is that row when the inbox line was
+    not read;
   - duplicate suppression: 0 second paid calls (both attempted and succeeded)
     for `R2_SHA256` whichever paths arrived;
   - scope isolation: 0 compile jobs, verify jobs or paid calls for `docs/qa/*`;

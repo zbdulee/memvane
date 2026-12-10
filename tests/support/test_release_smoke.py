@@ -99,11 +99,16 @@ def stamp(index):
 
 
 class AgedPhase:
-    """Rows of one Q1 phase as the product logs them: per edit its prompt row, its own ``index``
-    hook row, then a worker sync pass and the publish of the same new generation."""
+    """Rows of one Q1 phase as the product logs them, with the store generations they publish.
+
+    Per edit: its prompt row, the attempt's new source revision, its own
+    ``index`` hook row, then a worker sync pass that moves the selection to a
+    new generation holding the revision the source has when the pass scans,
+    and the publish of that generation."""
 
     def __init__(self, label='B'):
         self.label, self.rows, self.edits, self.clock = label, [], [], 0.0
+        self.source, self.head, self.holds = 'base', 'g-old', {'g-old': 'base'}
 
     def add(self, event, *, after=1.0, **fields):
         self.clock += after
@@ -113,19 +118,31 @@ class AgedPhase:
         self.rows.append(row)
         return row
 
-    def prompt(self, number, *, edited=True, sent_before=False):
-        sha = hashlib.sha256(('%s-E%d' % (self.label, number)).encode()).hexdigest()
+    def prompt(self, number, *, applied=True, sent_before=False):
+        """Send edit ``number``; ``applied`` False leaves the bytes, None records no attempt."""
+        name = '%s-E%d' % (self.label, number)
+        sha = hashlib.sha256(name.encode()).hexdigest()
         if not sent_before:
-            self.edits.append({'name': '%s-E%d' % (self.label, number), 'sha256': sha, 'edited': edited})
+            self.edits.append({'name': name, 'sha256': sha})
+        edit = next(edit for edit in self.edits if edit['name'] == name)
         self.add('recall', session='aged', prompt={'sha256': sha, 'chars': 9}, ms=20, outcome='served')
+        if applied:
+            self.source = 'rev-%s-%d' % (name, len(self.rows))
+        edit.update(applied=applied, revision=self.source if applied else None)
 
-    def hook(self):
-        self.add('index', session='aged', outcome='ok', reason='sync_requested', ms=40)
+    def hook(self, *, after=1.0):
+        self.add('index', session='aged', outcome='ok', reason='sync_requested', ms=40, after=after)
 
-    def sync(self, ms, outcome='indexed', *, publish=True, generation=None, gap=1.0):
-        generation = generation or 'g-%s-%d' % (self.label, len(self.rows))
+    def sync(self, ms, outcome='indexed', *, publish=True, generation=None, gap=1.0, holds=None):
+        """One pass; an ``indexed`` one publishes a generation holding ``holds`` (the source now)."""
+        previous = self.head
+        if outcome == 'indexed':
+            generation = generation or 'g-%s-%d' % (self.label, len(self.rows))
+            self.holds[generation], self.head = self.source if holds is None else holds, generation
+        else:
+            generation = self.head if outcome == 'unchanged' else None
         self.add('wake.sync', after=gap + ms / 1000, host='worker', session=None, outcome=outcome, ms=ms,
-                 generation=generation if outcome == 'indexed' else None, previousGeneration='g-old')
+                 generation=generation, previousGeneration=previous)
         if outcome == 'indexed' and publish:
             self.add('index.publish', after=0.01, host='worker', session=None, outcome='published',
                      generation=generation)
@@ -137,8 +154,14 @@ class AgedPhase:
         self.sync(ms, outcome)
         self.clock += 60
 
+    def bound_edits(self):
+        """``edits`` as ``aged_collect`` stores them, with the store's generations of each revision."""
+        return [dict(edit, revisionGenerations=[gen for gen, held in self.holds.items()
+                                                if edit.get('revision') and held == edit['revision']])
+                for edit in self.edits]
+
     def record(self):
-        return {'edits': self.edits, 'rows': self.rows}
+        return {'edits': self.bound_edits(), 'rows': self.rows}
 
     def copied(self):
         return [{key: value for key, value in row.items() if key != 'seq'} for row in self.rows
@@ -454,21 +477,63 @@ class Verdict(FixtureCase):
         self.assertIn('the edit was not indexed', progress_only_after['note'])
 
     def statuses(self, phase):
-        return [result['status'] for result in smoke.bind_edit_samples(phase.rows, phase.edits)]
+        return [result['status'] for result in smoke.bind_edit_samples(phase.rows, phase.bound_edits())]
 
-    def test_a_sync_that_started_before_the_edit_hook_is_never_its_sample(self):
-        # A SessionStart or other pass lands between the edit prompt and the edit's hook row.
-        phase = AgedPhase()
-        phase.prompt(1)
-        phase.sync(60000)  # indexed and published, but it began a minute before the edit hook
-        phase.hook()
-        self.assertEqual(self.statuses(phase), ['unindexed'])
-        # The same pass after the hook row but started before the hook began is not a sample either.
+    def test_an_independent_wake_that_published_other_bytes_is_never_the_edit_sample(self):
+        # Review r3 input 1: a queued SessionStart or earlier wake dispatches after the edit hook
+        # began; it scanned before the write, so its generation holds the old bytes.
         phase = AgedPhase()
         phase.prompt(1)
         phase.hook()
-        phase.sync(5000, gap=-0.5)
+        phase.sync(800, holds='base')
         self.assertEqual(self.statuses(phase), ['unindexed'])
+        phase.sync(900)  # the edit's own pass: the first to select the revision
+        results = smoke.bind_edit_samples(phase.rows, phase.bound_edits())
+        self.assertEqual((results[0]['status'], results[0]['sync']['ms']), ('bound', 900))
+        # A full-scan pass of an unchanged tree selects the same generation again: not a sample.
+        phase.sync(50, 'unchanged')
+        phase.sync(60, holds=phase.source)  # another file's change: the revision was already selected
+        results = smoke.bind_edit_samples(phase.rows, phase.bound_edits())
+        self.assertEqual((results[0]['status'], results[0]['sync']['ms']), ('bound', 900))
+
+    def test_a_pass_of_a_markless_next_edit_is_not_the_previous_edit_sample(self):
+        # Review r3 input 2: E2 left no mark; its hook still bounds E1 and its pass is not E1's.
+        phase = AgedPhase()
+        phase.prompt(1)
+        phase.hook()
+        phase.sync(500)
+        phase.prompt(2, applied=False)
+        phase.hook()
+        phase.sync(530, holds='other-file')  # E2's turn edited another file
+        results = smoke.bind_edit_samples(phase.rows, phase.bound_edits())
+        self.assertEqual([result['status'] for result in results], ['bound', 'no_edit'])
+        self.assertEqual(results[0]['sync']['ms'], 500)
+        # Without the pass of E1's own bytes, E1 is not indexed rather than bound to E2's pass.
+        phase = AgedPhase()
+        phase.prompt(1)
+        phase.hook()
+        phase.prompt(2, applied=False)
+        phase.hook()
+        phase.sync(530, holds='other-file')
+        self.assertEqual(self.statuses(phase), ['unindexed', 'no_edit'])
+
+    def test_two_edits_whose_hooks_started_together_never_share_a_pass(self):
+        # Review r3 input 3: equal computed hook starts once bound both edits to the same pass.
+        phase = AgedPhase()
+        phase.prompt(1)
+        phase.hook(after=1.0)
+        phase.prompt(2)
+        phase.clock -= 1.0  # the second hook row starts at the first one's instant
+        phase.hook(after=0.0)
+        phase.sync(500)
+        results = smoke.bind_edit_samples(phase.rows, phase.bound_edits())
+        self.assertEqual([result['status'] for result in results], ['merged', 'bound'])
+        self.assertEqual(len({result['sync']['seq'] for result in results if 'sync' in result}), 1)
+        # One pass that selected both revisions (two views, or a damaged record) is nobody's sample.
+        edits = phase.bound_edits()
+        edits[0]['revisionGenerations'] = edits[1]['revisionGenerations']
+        self.assertEqual([result['status'] for result in smoke.bind_edit_samples(phase.rows, edits)],
+                         ['ambiguous', 'ambiguous'])
 
     def test_several_passes_after_one_edit_count_once_and_undone_edits_count_none(self):
         phase = AgedPhase()
@@ -476,20 +541,23 @@ class Verdict(FixtureCase):
         phase.hook()
         for ms in (500, 510, 520):
             phase.sync(ms)
-        phase.prompt(2, edited=False)  # the agent did not apply the paragraph
+        phase.prompt(2, applied=False)  # the agent did not apply the paragraph
         phase.hook()
         phase.sync(530)
         phase.prompt(3)  # no Edit tool call: no index hook row of the session
         phase.sync(540)
-        results = smoke.bind_edit_samples(phase.rows, phase.edits)
-        self.assertEqual([result['status'] for result in results], ['bound', 'no_edit', 'no_edit'])
+        phase.prompt(4, applied=None)  # sent with ``aged-send`` alone: no recorded attempt
+        phase.hook()
+        phase.sync(550)
+        results = smoke.bind_edit_samples(phase.rows, phase.bound_edits())
+        self.assertEqual([result['status'] for result in results], ['bound', 'no_edit', 'no_hook', 'unrecorded'])
         self.assertEqual(results[0]['sync']['ms'], 500)
         record = {'after': [{'event': 'recall', 'pinMs': 1, 'lexicalMs': 1, 'stillCurrentMs': 1}],
                   'beforeSync': phase.record(), 'afterSync': phase.record(), 'storedDev': 1, 'liveDev': 2}
         judged = smoke.judge_aged(record)
         self.assertEqual(judged['status'], smoke.NOT_RUN, judged)
         self.assertEqual((judged['syncSamplesBefore'], judged['syncSamplesAfter']), (1, 1))
-        self.assertEqual(judged['syncEditsAfter'], {'bound': 1, 'no_edit': 2})
+        self.assertEqual(judged['syncEditsAfter'], {'bound': 1, 'no_edit': 1, 'no_hook': 1, 'unrecorded': 1})
 
     def test_a_resent_label_binds_its_last_attempt_only(self):
         phase = AgedPhase()
@@ -497,32 +565,62 @@ class Verdict(FixtureCase):
         phase.hook()
         phase.sync(500)  # the first attempt's pass
         phase.clock += 120
-        phase.prompt(1, sent_before=True)  # the label is run again: same prompt hash
+        phase.prompt(1, sent_before=True)  # the label is run again: same prompt hash, new bytes
         phase.hook()
         self.assertEqual(self.statuses(phase), ['unindexed'])
         phase.sync(700)
-        results = smoke.bind_edit_samples(phase.rows, phase.edits)
+        results = smoke.bind_edit_samples(phase.rows, phase.bound_edits())
         self.assertEqual((results[0]['status'], results[0]['sync']['ms']), ('bound', 700))
 
-    def test_a_pass_that_a_later_edit_reached_and_a_pass_without_its_publish_are_not_samples(self):
+    def test_a_merged_pass_an_unlogged_publish_and_an_unread_store_are_not_samples(self):
         phase = AgedPhase()
         phase.prompt(1)
         phase.hook()
         phase.prompt(2)
         phase.hook()
-        phase.sync(500)  # coalesced: started after both edit hooks
+        phase.sync(500)  # coalesced: scanned after both edits
         self.assertEqual(self.statuses(phase), ['merged', 'bound'])
         phase = AgedPhase()
         phase.prompt(1)
         phase.hook()
         phase.sync(500, publish=False)
         phase.add('index.publish', outcome='published', generation='another')
-        self.assertEqual(self.statuses(phase), ['unpublished'])
+        self.assertEqual(self.statuses(phase), ['unlogged'])
+        unread = phase.bound_edits()
+        unread[0]['revisionGenerations'] = None
+        self.assertEqual(smoke.bind_edit_samples(phase.rows, unread)[0]['status'], 'store_unreadable')
+        record = aged_record([500, 500, 500], [500, 500, 500])
+        record['afterSync']['edits'][0]['revisionGenerations'] = None
+        judged = smoke.judge_aged(record)
+        self.assertEqual(judged['status'], smoke.BLOCKED, judged)
+        self.assertIn('store unreadable (after)', judged['note'])
         judged = smoke.judge_aged(aged_record([500, 500, 500], [],
                                               extra_after=lambda after: [after.prompt(1), after.hook(),
-                                                                         after.sync(500, publish=False)]))
+                                                                         after.sync(500, 'progress')]))
         self.assertEqual(judged['status'], smoke.FAIL, judged)
         self.assertIn('the edit was not indexed (1)', judged['note'])
+
+    def test_the_release_doc_q1_commands_run_with_their_labels(self):
+        import re
+        from scripts import release_smoke_aged as aged_mod
+        text = (ROOT / 'docs' / 'release.md').read_text(encoding='utf-8')
+        section = text.split('### Q1 RS-AGED', 1)[1].split('\n### ', 1)[0]
+        labels = re.findall(r'--label ([^`\s]+)', section)
+        judge = re.search(r'aged-judge --out AGED --before (\S+) --after (\S+) --aged-out', section)
+        self.assertTrue(labels and judge, section)
+        self.assertEqual(set(labels), {judge.group(1), judge.group(2)})
+        self.assertNotEqual(judge.group(1), judge.group(2))
+        record = self.home / 'doc-labels'
+        record.mkdir()
+        cards = smoke_fixture.build(self.home / 'doc-cards', cards=15, run_id='doc01')['cards']
+        (record / 'plan.json').write_text(json.dumps({'cards': cards, 'prompts': {}}), encoding='utf-8')
+        for label in sorted(set(labels)):
+            self.assertEqual(len(aged_mod.aged_prompts(record, label)), 8)
+
+    def test_every_binding_status_has_a_verdict_meaning(self):
+        self.assertEqual(set(smoke.AGED_BIND_STATUSES.values()), {'sample', 'fault', 'blocked', 'excluded'})
+        self.assertEqual([status for status, meaning in smoke.AGED_BIND_STATUSES.items() if meaning == 'sample'],
+                         ['bound'])
 
     def test_an_aged_record_without_bound_edits_is_never_judged_on_sync_counts(self):
         rows = [{'event': 'wake.sync', 'outcome': 'indexed', 'ms': ms} for ms in (500, 510, 520)]
@@ -1047,27 +1145,37 @@ def setting(name, default):
 
 
 def emit(event, *, after, **fields):
-    # The product writes the row; its time is then set from a clock the account
-    # advances per row, so the order of prompt, hook and worker pass does not
-    # depend on how fast this machine is.
-    diagnostics_api.emit(event, state_root=INSTALL_ROOT, install='aged1', **fields)
+    # The product writes the row; the rows written since the last one (a real sync
+    # pass writes its own) then take the time of a clock the account advances per
+    # row, so the order of prompt, hook and worker pass does not depend on how fast
+    # this machine is.
+    diagnostics_api.emit(event, state_root=INSTALL_ROOT, install='__INSTALL_ID__', **fields)
     now = float(setting('clock', '0')) + after
     (STATE / 'clock').write_text(repr(now))
     at = datetime.datetime(2026, 11, 22, tzinfo=datetime.timezone.utc) + datetime.timedelta(seconds=now)
     log = INSTALL_ROOT / 'events.jsonl'
     lines = log.read_text(encoding='utf-8').splitlines()
-    row = json.loads(lines[-1])
-    row['ts'] = at.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
-    lines[-1] = json.dumps(row, separators=(',', ':'))
+    for index in range(int(setting('stamped', '0')), len(lines)):
+        row = json.loads(lines[index])
+        row['ts'] = at.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+        lines[index] = json.dumps(row, separators=(',', ':'))
+    (STATE / 'stamped').write_text(str(len(lines)))
     log.write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
 
 def worker_sync(ms, outcome, after):
-    count = int(setting('generation', '0')) + 1
-    (STATE / 'generation').write_text(str(count))
-    generation = 'g-%d' % count
+    # An ``indexed`` pass is the product's real sync pass of the fixture install: the
+    # generation it names and the store rows the collector reads are the real writer's.
+    previous, generation = setting('head', None), None
+    if outcome == 'indexed':
+        from types import SimpleNamespace
+        from tests.support.sync_harness import run_pass
+        result = run_pass(SimpleNamespace(project=SimpleNamespace(root=FIXTURE), provider=None))
+        outcome, generation = result.get('state'), result.get('generation')
+        if generation:
+            (STATE / 'head').write_text(generation)
     emit('wake.sync', after=after, outcome=outcome, ms=ms, host='worker', session=None,
-         generation=generation if outcome == 'indexed' else None, previousGeneration='g-%d' % (count - 1))
+         generation=generation, previousGeneration=previous)
     if outcome == 'indexed':
         emit('index.publish', after=0.01, outcome='published', host='worker', session=None,
              generation=generation)
@@ -1096,8 +1204,10 @@ elif command == 'stuff' and typed.exists():
          title='private title', path='/private/path')
     if is_edit:
         if setting('stray', '') == '1':
-            # A pass another wake started a minute ago lands before the edit's own hook row.
-            worker_sync(60000, 'indexed', 1)
+            # Another wake's pass lands after the edit prompt: it publishes another file's change.
+            with open(FIXTURE / 'notes' / 'other.md', 'a', encoding='utf-8') as handle:
+                handle.write('stray change\n')
+            worker_sync(600, 'indexed', 1)
         if setting('edit', 'apply') == 'apply':
             source, paragraph = text.split(' ')[2], text.split('문단: ', 1)[1]
             with open(FIXTURE / source, 'a', encoding='utf-8') as handle:
@@ -1112,40 +1222,30 @@ class AgedRoundTrip(FixtureCase):
     """End-to-end aged Q1 collector/writer/judge tests with real diagnostics emit and WAL sqlite."""
 
     def _setup_remote(self, name='aged'):
-        import sqlite3
-        account = self.home / name / 'account'
-        state = self.home / name / 'state'
-        record = self.home / name / 'record'
-        install_dir = account / '.local/state/memvane/v2/installs/aged1'
-        fixture_dir = account / 'aged-fixture'
-        for d in (account, state, record, account / 'bin'):
+        from tests.support.install_builder import build_install
+        from tests.support.project import make_project
+        # The account is this test's HOME and the fixture is a real selected install's project.
+        work = self.home / 'q1' / name
+        account, state, record = self.home, work / 'state', work / 'record'
+        for d in (state, record, account / 'bin'):
             d.mkdir(parents=True, exist_ok=True)
-        install_dir.mkdir(parents=True, exist_ok=True)
-        account.joinpath('.local').chmod(0o700)
-        account.joinpath('.local/state').chmod(0o700)
-        account.joinpath('.local/state/memvane').chmod(0o700)
-        account.joinpath('.local/state/memvane/v2').chmod(0o700)
-        account.joinpath('.local/state/memvane/v2/installs').chmod(0o700)
-        install_dir.chmod(0o700)
+        project = make_project(self.home, name=name, dirname=name)
+        note = project.write_note('notes/aged.md', 'Aged notes.\n')
+        project.write_note('notes/other.md', 'Other notes.\n')
+        project.write_card('concepts/aged.md', title='Aged', sources=[note], body='Aged card.\n')
+        project.commit('fixture')
+        install = build_install(self, project)
+        install.settle()
+        fixture_dir = project.root
 
-        journal = install_dir / 'journal.sqlite'
-        conn = sqlite3.connect(str(journal))
-        conn.execute('PRAGMA journal_mode=WAL')
-        conn.execute('CREATE TABLE reader (id INTEGER PRIMARY KEY, record TEXT)')
-        stored_dev = os.stat(account).st_dev + 1
-        conn.execute(
-            'INSERT INTO reader (id, record) VALUES (?, ?)',
-            (1, json.dumps({'project_node': [stored_dev, 999]})),
-        )
-        conn.commit()
-        conn.close()
-
-        built = smoke_fixture.build(fixture_dir, cards=15, run_id='aged01')
-        plan = {'cards': built['cards'], 'prompts': {}, 'roles': built['roles'],
-                'remoteFixture': str(fixture_dir), 'installId': 'aged1'}
+        cards = smoke_fixture.build(work / 'cards', cards=15, run_id='aged01')
+        plan = {'cards': cards['cards'], 'prompts': {}, 'roles': cards['roles'],
+                'remoteFixture': str(fixture_dir), 'installId': install.install_id}
+        from scripts.release_smoke_aged import EDIT_CARD
+        plan['cards'][EDIT_CARD] = dict(plan['cards'][EDIT_CARD], source='notes/aged.md')
         (record / 'plan.json').write_text(json.dumps(plan), encoding='utf-8')
         (record / 'aged-fixture.json').write_text(
-            json.dumps({'installId': 'aged1', 'fixture': str(fixture_dir)}), encoding='utf-8',
+            json.dumps({'installId': install.install_id, 'fixture': str(fixture_dir)}), encoding='utf-8',
         )
 
         screen_bin = account / 'bin/screen'
@@ -1154,13 +1254,15 @@ class AgedRoundTrip(FixtureCase):
             .replace('__PYTHON__', sys.executable)
             .replace('__ROOT__', str(ROOT))
             .replace('__STATE__', str(state))
-            .replace('__INSTALL_ROOT__', str(install_dir))
+            .replace('__INSTALL_ROOT__', str(install.state))
+            .replace('__INSTALL_ID__', install.install_id)
             .replace('__FIXTURE__', str(fixture_dir))
         )
         screen_bin.write_text(script, encoding='utf-8')
         screen_bin.chmod(0o700)
-        remote = Local(account, env={'PATH': f"{account / 'bin'}:{os.environ['PATH']}"})
-        return remote, account, state, record, install_dir, fixture_dir
+        env = {key: os.environ[key] for key in ('QMD_SETUP_GUARD_FIXTURE', 'MEMVANE_TEST_RUNTIME_ROOT', 'TMPDIR')}
+        remote = Local(account, env={'PATH': f"{account / 'bin'}:{os.environ['PATH']}", **env})
+        return remote, account, state, record, install.state, fixture_dir
 
     def collected(self, remote, state, record, label, *, edits=3, ms='500', **settings):
         from scripts import release_smoke_aged as aged_mod
@@ -1192,15 +1294,16 @@ class AgedRoundTrip(FixtureCase):
         col_b = json.loads((record / 'aged-R1115B.json').read_text(encoding='utf-8'))
         self.assertEqual(len([r for r in col_b['rows'] if r.get('event') == 'wake.sync']), 3)
         self.assertNotIn('private', json.dumps(col_b))
-        self.assertEqual([e['edited'] for e in col_b['sync']['edits']], [True] * 3)
+        self.assertEqual([e['applied'] for e in col_b['sync']['edits']], [True] * 3)
+        self.assertTrue(all(e['revisionGenerations'] for e in col_b['sync']['edits']))
         self.assertTrue(self.collected(remote, state, record, 'R1116A', ms='520')['ok'])
 
         res_ok = self.judged_file(record, 'R1115B', 'R1116A')
         self.assertEqual(res_ok['status'], smoke.PASS, res_ok)
         self.assertEqual((res_ok['syncSamplesBefore'], res_ok['syncSamplesAfter']), (3, 3))
         self.assertEqual(res_ok['pinMs'], 14)
-        self.assertNotEqual(res_ok['storedDev'], res_ok['liveDev'])
         self.assertEqual(res_ok['liveDev'], os.stat(fixture).st_dev)
+        self.assertIn('dev NOT RUN', res_ok['note'])  # the fixture never moved to another device
 
         self.collected(remote, state, record, 'R1116S', ms='800')
         res_slow = self.judged_file(record, 'R1115B', 'R1116S')
@@ -1223,7 +1326,7 @@ class AgedRoundTrip(FixtureCase):
 
     def test_roundtrip_unrelated_and_undone_edits_give_no_samples(self):
         remote, _acc, state, record, _inst, _fix = self._setup_remote('unbound')
-        # Every edit prompt is followed by an indexed pass that began before the edit hook.
+        # Every edit prompt is followed by another wake's indexed pass of another file's change.
         run = self.collected(remote, state, record, 'ST01', stray='1')
         self.assertTrue(run['ok'], run)
         # No edit is applied: indexed passes still land, but no edit hook row and no paragraph.
@@ -1257,7 +1360,8 @@ class AgedRoundTrip(FixtureCase):
         remote, account, state, record, _inst, _fix = self._setup_remote('handoff')
         self.collected(remote, state, record, 'HB01')
         self.collected(remote, state, record, 'HA01', ms='510')
-        q2 = self.home / 'handoff' / 'q2-record'
+        q2 = self.home / 'q1' / 'handoff' / 'q2-record'
+        remote = Local(account)  # Q2 runs in a shell without the fixture's test variables
         smoke.prepare(remote, q2, 'c' * 40, target=str(account / 'smoke' / 'fixture'),
                       build=lambda out, learning: smoke_fixture.build(out, cards=6, run_id='feed09'))
         self.assertEqual(smoke.main(['aged-judge', '--out', str(record), '--before', 'HB01',
