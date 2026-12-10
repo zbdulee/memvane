@@ -97,6 +97,10 @@ def _loads(raw: str | None, default: object = None) -> object:
     return json.loads(raw)
 
 
+def _compile_job_columns(db) -> set[str]:
+    return {row['name'] for row in db.execute('PRAGMA table_info(compile_jobs)')}
+
+
 class PipelineStore(DecisionLedgerMixin, DiscardExchangeMixin, JobQueueMixin, VerifyQueueMixin, RetentionMixin):
     """Transactional handle over ``wiki-pipeline.sqlite3``."""
 
@@ -117,6 +121,7 @@ class PipelineStore(DecisionLedgerMixin, DiscardExchangeMixin, JobQueueMixin, Ve
                 self._conn.execute('PRAGMA query_only=ON')
                 self._conn.execute(f'PRAGMA busy_timeout={self.timeout_ms}')
                 self._validate_schema()
+                self._source_queue_has_position = 'queue_position_ns' in _compile_job_columns(self._conn)
             except BaseException:
                 self.close()
                 raise
@@ -155,6 +160,12 @@ class PipelineStore(DecisionLedgerMixin, DiscardExchangeMixin, JobQueueMixin, Ve
                     cur.execute(stmt)
             elif app_id != PIPELINE_APP_ID or user_ver != PIPELINE_USER_VERSION:
                 raise PipelineError('pipeline_schema_invalid')
+            columns = _compile_job_columns(cur)
+            if columns and 'queue_position_ns' not in columns:
+                # Released writers name their insert columns and leave the position unset.
+                cur.execute('ALTER TABLE compile_jobs ADD COLUMN queue_position_ns INTEGER')
+                columns.add('queue_position_ns')
+            self._source_queue_has_position = 'queue_position_ns' in columns
 
     @contextmanager
     def _write_tx(self):
@@ -391,16 +402,18 @@ class PipelineStore(DecisionLedgerMixin, DiscardExchangeMixin, JobQueueMixin, Ve
 
     def _job_row(self, row: sqlite3.Row) -> dict:
         item = dict(row)
+        item.pop('queue_position_ns', None)
         item['payload'] = _loads(item.pop('payload_json'), {})
         return item
 
     def claim_compile_jobs(self, limit: int, claim_pid: int, claim_token: str) -> list[dict]:
         if limit <= 0:
             return []
+        position = self._queue_position('source')
         now = time.time_ns()
         with self._write_tx() as cur:
             rows = cur.execute(
-                "SELECT * FROM compile_jobs WHERE state = 'queued' ORDER BY created_ns, job_id LIMIT ?",
+                f"SELECT * FROM compile_jobs WHERE state = 'queued' ORDER BY {position}, job_id LIMIT ?",
                 (int(limit),),
             ).fetchall()
             if not rows:
@@ -413,7 +426,7 @@ class PipelineStore(DecisionLedgerMixin, DiscardExchangeMixin, JobQueueMixin, Ve
                 (int(claim_pid), claim_token, now, *ids),
             )
             claimed = cur.execute(
-                f'SELECT * FROM compile_jobs WHERE job_id IN ({marks}) ORDER BY created_ns, job_id',
+                f'SELECT * FROM compile_jobs WHERE job_id IN ({marks}) ORDER BY {position}, job_id',
                 ids,
             ).fetchall()
         return [self._job_row(row) for row in claimed]

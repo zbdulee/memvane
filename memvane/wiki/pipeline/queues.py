@@ -59,9 +59,17 @@ def _columns(queue: str, payload: dict) -> tuple[list[str], list[object]]:
 
 
 class JobQueueMixin:
+    def _queue_position(self, queue: str) -> str:
+        if queue == 'source' and self._source_queue_has_position:
+            return 'COALESCE(queue_position_ns, created_ns)'
+        return 'created_ns'
+
     def _insert_job(self, cur, queue: str, payload: dict, created_ns: int, *, pending_blob=None,
-                    reason: str | None = None) -> str:
+                    reason: str | None = None, queue_position_ns: int | None = None) -> str:
         names, values = _columns(queue, payload)
+        if queue_position_ns is not None:
+            names.append('queue_position_ns')
+            values.append(queue_position_ns)
         job_id = uuid.uuid4().hex
         extra = ['pending_blob'] if queue == 'verify' else []
         cur.execute(
@@ -75,9 +83,10 @@ class JobQueueMixin:
     def queued_jobs(self, queue: str, *, states: tuple[str, ...] = ('queued',)) -> list[dict]:
         """``{'jobId', 'payload', 'state'}`` in queue order."""
         marks = ','.join('?' for _ in states)
+        position = self._queue_position(queue)
         rows = self._conn.execute(
             f'SELECT job_id, payload_json, state FROM {_table(queue)} WHERE state IN ({marks}) '
-            'ORDER BY created_ns, job_id', states,
+            f'ORDER BY {position}, job_id', states,
         ).fetchall()
         return [{'jobId': r['job_id'], 'payload': json.loads(r['payload_json']), 'state': r['state']}
                 for r in rows]
@@ -89,12 +98,13 @@ class JobQueueMixin:
         queue position of that deleted row, as a rewritten line kept its place in the file.
         """
         table = _table(queue)
+        position = self._queue_position(queue)
         with self._write_tx() as cur:
             rows = cur.execute(
-                f"SELECT job_id, payload_json, created_ns FROM {table} WHERE state = 'queued' "
-                'ORDER BY created_ns, job_id'
+                f"SELECT job_id, payload_json, created_ns, {position} AS position_ns FROM {table} "
+                "WHERE state = 'queued' ORDER BY position_ns, job_id"
             ).fetchall()
-            positions = {r['job_id']: r['created_ns'] for r in rows}
+            positions = {row['job_id']: row for row in rows}
             delete_ids, items, result = planner(
                 [{'jobId': r['job_id'], 'payload': json.loads(r['payload_json'])} for r in rows])
             for job_id in delete_ids:
@@ -102,7 +112,12 @@ class JobQueueMixin:
             now = time.time_ns()
             for index, item in enumerate(items):
                 payload, anchor = item if isinstance(item, tuple) else (item, None)
-                self._insert_job(cur, queue, payload, positions.get(anchor, now + index))
+                previous = positions.get(anchor)
+                if previous is None:
+                    self._insert_job(cur, queue, payload, now + index)
+                else:
+                    queue_position = previous['position_ns'] if queue == 'source' else None
+                    self._insert_job(cur, queue, payload, previous['created_ns'], queue_position_ns=queue_position)
         return result
 
     def append_jobs(self, queue: str, payloads: list[dict], *, pending_blobs: list | None = None,
@@ -120,10 +135,11 @@ class JobQueueMixin:
     def claim_jobs(self, queue: str, claim_pid: int, claim_token: str) -> list[dict]:
         """Claim every queued row; returns ``{'jobId', 'payload'}`` in queue order."""
         table = _table(queue)
+        position = self._queue_position(queue)
         now = time.time_ns()
         with self._write_tx() as cur:
             rows = cur.execute(
-                f"SELECT job_id, payload_json FROM {table} WHERE state = 'queued' ORDER BY created_ns, job_id"
+                f"SELECT job_id, payload_json FROM {table} WHERE state = 'queued' ORDER BY {position}, job_id"
             ).fetchall()
             if rows:
                 cur.execute(
@@ -151,26 +167,28 @@ class JobQueueMixin:
         if len(source_ids) != len(remaining) or (queue != 'source' and any(source_ids)):
             raise PipelineError('invalid_source_claim_identity')
         table = _table(queue)
+        position = self._queue_position(queue)
         with self._write_tx() as cur:
             original = cur.execute(
-                f'SELECT job_id, payload_json, created_ns FROM {table} WHERE claim_token = ? '
-                'ORDER BY created_ns, job_id', (claim_token,),
+                f'SELECT job_id, payload_json, {position} AS position_ns FROM {table} WHERE claim_token = ? '
+                'ORDER BY position_ns, job_id', (claim_token,),
             ).fetchall()
             unchanged_sources = _source_claim_ids(original, source_ids) if queue == 'source' else {}
             now = time.time_ns()
-            base = original[0]['created_ns'] if original else now
+            base = original[0]['position_ns'] if original else now
             for index, (payload, job_id) in enumerate(zip(remaining, source_ids)):
                 if job_id is None and unchanged_sources:
                     same_rows = unchanged_sources.get(_source_return_key(payload))
                     if same_rows:
                         job_id = same_rows.popleft()
                 if job_id is not None:
-                    # A normal return keeps the paid attempt's job id. Only
-                    # interrupted claims accrue claim recovery attempts.
+                    # Keep the job ID and enqueue time used by paid admission.
+                    # Returned rows take their positions from the remaining list.
                     names, values = _columns('source', payload)
                     fields = ', '.join(f'{name}=?' for name in names)
                     cur.execute("UPDATE compile_jobs SET state='queued', claim_pid=NULL, claim_token=NULL, "
-                                f'attempt_count=0, payload_json=?, created_ns=?, updated_ns=?, {fields} WHERE job_id=?',
+                                f'attempt_count=0, payload_json=?, queue_position_ns=?, updated_ns=?, {fields} '
+                                'WHERE job_id=?',
                                 (_dumps(payload), base + index, now, *values, job_id))
                 else:
                     blob = pending_blobs[index] if pending_blobs is not None else None

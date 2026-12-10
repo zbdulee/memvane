@@ -12,6 +12,7 @@ from unittest.mock import patch
 from memvane.wiki.pipeline import api as pipeline
 from memvane.wiki.pipeline.types import DB_NAME
 from tests.support.case import FixtureCase
+from tests.support.project import make_project
 
 TAGS = ('v1.1.0', 'v1.1.1', 'v1.1.2')
 REPO = Path(__file__).resolve().parents[5]
@@ -25,6 +26,53 @@ def archived(tag, directory):
                                  check=True, capture_output=True)
         subprocess.run(['tar', '-x', '-C', str(bundle)], input=archive.stdout, check=True)
     return bundle
+
+
+class ReleasedQueueTests(FixtureCase):
+    def test_return_order_keeps_enqueue_times_and_accepts_release_writes(self):
+        bundle = archived('v1.1.15', self.tmp)
+        root = make_project(self.home, git=False).root
+        writer = """
+import sys
+from pathlib import Path
+from memvane.wiki.pipeline import api as pipeline
+
+assert Path(pipeline.__file__).resolve().is_relative_to(Path.cwd())
+root, *names = sys.argv[1:]
+with pipeline.open_pipeline(Path(root)) as store:
+    store.append_jobs('source', [{'source': {'collection': 'docs', 'path': name}} for name in names])
+    store.append_jobs('verify', [{'targetPath': f'concepts/{name}'} for name in names],
+                      pending_blobs=[name.encode() for name in names])
+"""
+
+        def release_append(*names):
+            child = subprocess.run([sys.executable, '-B', '-c', writer, str(root), *names],
+                                   cwd=bundle, env={**os.environ, 'PYTHONPATH': str(bundle)},
+                                   capture_output=True, text=True, timeout=60)
+            self.assertEqual(child.returncode, 0, child.stderr)
+
+        release_append('first.md', 'second.md')
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            self.assertEqual([row['payload']['source']['path'] for row in store.queued_jobs('source')],
+                             ['first.md', 'second.md'])
+        with pipeline.open_pipeline(root) as store:
+            initial = store.claim_compile_jobs(2, os.getpid(), 'initial')
+            self.assertEqual(len(initial), 2)
+            release_append('third.md')
+            returning = list(reversed(initial))
+            payloads = [row['payload'] for row in returning]
+            ids = [row['job_id'] for row in returning]
+            self.assertEqual(store.finish_claim('source', 'initial', payloads, source_ids=ids), 2)
+            claimed = store.claim_compile_jobs(3, os.getpid(), 'next')
+            self.assertEqual([row['payload']['source']['path'] for row in claimed],
+                             ['second.md', 'first.md', 'third.md'])
+            self.assertEqual([(row['job_id'], row['created_ns']) for row in claimed[:2]],
+                             [(row['job_id'], row['created_ns']) for row in returning])
+            reviews = store.claim_verify_batch(os.getpid(), 'verify', budget=3)['claimed']
+            self.assertEqual([row['payload']['targetPath'] for row in reviews],
+                             ['concepts/first.md', 'concepts/second.md', 'concepts/third.md'])
+            self.assertEqual([store.job_blob('verify', row['jobId']) for row in reviews],
+                             [b'first.md', b'second.md', b'third.md'])
 
 
 class V1MigrationTests(FixtureCase):

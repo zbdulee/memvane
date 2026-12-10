@@ -214,6 +214,48 @@ class CompileLoop(FixtureCase):
             self.assertFalse(any(key.startswith(f'compile:{newer_id}:')
                                  for key in store.suppression_rows('paid_attempt')))
 
+    def test_overflow_source_keeps_its_quota_probe_on_the_next_pass(self):
+        from memvane.wiki.pipeline import api as pipeline
+
+        codex_source = 'docs/codex-route.md'
+        fresh_source = 'docs/fresh-route.md'
+        self.project.write_note(codex_source, 'Runnable while Claude is limited.\n')
+        self.project.write_note(fresh_source, 'Fresh input for a Claude probe.\n')
+        self.config['compile']['budget']['extractorPerRun'] = 1
+        self.config['compile']['extractor']['builtins'] = ['claude', 'codex']
+
+        self.edit()
+        self.assertIsNotNone(wiki_freshness.record_pending_refresh(self.root, codex_source, 'codex'))
+        self.assertEqual(worker.recover_pending_refreshes(self.root, self.config, self.queue), 2)
+        delays = (600, 1200, 2400, 4800, 7200, 86400)
+        observed = time.time() - sum(delays)
+        with pipeline.open_pipeline(self.root) as store:
+            old, _ = store.queued_jobs('source')
+            for delay in delays:
+                store.note_provider_limit('claude', {'code': 'usage_limit_reached'}, now=observed)
+                observed += delay
+            self.assertIsNone(store.provider_limits()['claude']['due'])
+        self.assertIsNotNone(wiki_freshness.record_pending_refresh(self.root, fresh_source, 'claude'))
+        self.assertEqual(worker.recover_pending_refreshes(self.root, self.config, self.queue), 1)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            fresh = next(row for row in store.queued_jobs('source') if row['payload']['source']['path'] == fresh_source)
+
+        first = self.worker_pass()
+        self.assertEqual((first['processed'], first['remaining'], self.calls), (1, 2, [codex_source]))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual([(row['jobId'], row['state']) for row in store.queued_jobs('source')],
+                             [(fresh['jobId'], 'queued'), (old['jobId'], 'queued')])
+        plan = execution.work_availability(self.root, self.config, ())
+        self.assertEqual((plan['runnable']['source'], plan['quotaOnly']['source']), (1, 1))
+
+        second = self.worker_pass()
+        self.assertEqual((second['processed'], second['remaining'], self.calls),
+                         (1, 1, [codex_source, fresh_source]))
+        self.assertEqual(engines.provider_limits(self.root), {})
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual([(row['jobId'], row['state']) for row in store.queued_jobs('source')],
+                             [(old['jobId'], 'queued')])
+
     def test_transport_drain_leaves_the_same_source_job_for_its_due_wake(self):
         from memvane.wiki.pipeline import api as pipeline
 
