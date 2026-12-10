@@ -1,0 +1,50 @@
+memvane/settings/README.md
+  h_42d950683aaaea 8
+memvane/settings/api.py
+  h_42d950683aaaea 162-163,166-167
+memvane/settings/source_exclusion.py
+  h_42d950683aaaea 3-10,49,54-56,107-142,144-150,152-175,177-191,193-216,223-227,232-233,243,245-247,249-250,255-270,293,316,322-324,326
+memvane/settings/tests/unit/test_source_text.py
+  h_42d950683aaaea 18,30,32,42-51,56-59,63-66,69,106-126,137,141,152
+memvane/ui/project_settings.py
+  h_42d950683aaaea 44-45,71-74,100-101,112-113,118,120,211-213,216
+memvane/ui/tests/integration/test_phase2_actions.py
+  h_42d950683aaaea 7,10,270,276-286,308-407
+memvane/wiki/card/api.py
+  h_42d950683aaaea 118,121-125
+memvane/wiki/card/tests/unit/test_trust.py
+  h_42d950683aaaea 49-68
+memvane/wiki/card/trust.py
+  h_42d950683aaaea 201-207,227,229,293,298,303
+memvane/wiki/compile/job_source.py
+  h_42d950683aaaea 112-113
+memvane/wiki/compile/tests/unit/test_job_source.py
+  h_42d950683aaaea 1-58
+memvane/wiki/intake/README.md
+  h_42d950683aaaea 7
+memvane/wiki/intake/api.py
+  h_42d950683aaaea 22,30-31,33-36
+memvane/wiki/intake/source_scan.py
+  h_42d950683aaaea 275-280,308,458-534,614,625-628,634-637,682-690,698-700,706-709,712-716,718-720,740-755,773-775,779,795
+memvane/wiki/intake/tests/integration/test_source_enqueue.py
+  h_42d950683aaaea 380-402
+memvane/wiki/intake/tests/unit/test_source_eligibility.py
+  h_42d950683aaaea 149-227
+memvane/wiki/intake/wiki_compile_enqueue.py
+  h_42d950683aaaea 327-328
+memvane/wiki/intake/wiki_discovery.py
+  h_42d950683aaaea 482,492-495,697,700,729-731
+skills/skip-paths/SKILL.md
+  h_42d950683aaaea 10
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "4bcbb692174c36455b87b1a9bc4d749997f6ac92",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
