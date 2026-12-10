@@ -843,9 +843,13 @@ The controlled late-worker barrier is unavailable. Mark Part B `BLOCKED` until a
   again, and the grant is spent without a queue row or audit row. A changed
   path that still has an unresolved hook refresh (its newest `refresh_events`
   row is `pending` or `settled`, or an edit-inbox line the worker has not
-  absorbed) is not enqueued either: discovery saves the cursor at the new
-  revision with `pending: {}`, spends the grant and wakes compile, and the
-  hook refresh does the work once.
+  absorbed) is not enqueued either, including a path the cursor already
+  holds in `pending`: the step 3 `index` hook requests sync without a
+  grant, so a pass that scans R2 first records `rawSnapshot` at R2 with
+  `pending: {path: R2}` and waits for a grant. Discovery then saves the
+  cursor at the new revision with the path out of `pending`, spends the
+  grant and wakes compile, and the hook refresh does the work once. Hook
+  rows record the grant kind only, never its id.
 - **Steps:**
   1. Confirm that the selected project uses the built-in compile policy
      (`compile.mode: "auto-wiki"`, `extractorPerRun: 10`, `verifyPerRun: 3`,
@@ -888,14 +892,19 @@ The controlled late-worker barrier is unavailable. Mark Part B `BLOCKED` until a
     `R2_SHA256` with `pending: {}` before the step and no `compile_jobs` row
     with that `trigger` for the path follows it. A grant path is "suppressed
     by an existing hook refresh" when all of these hold: before the step the
-    cursor did not hold `R2_SHA256` for the path, and the path's newest
+    cursor either did not hold `R2_SHA256` for the path or held it with the
+    path in `pending` (`pending: {path: R2_SHA256}`), and the path's newest
     `refresh_events` row (or an edit-inbox line) was unresolved; after the
-    step the cursor holds `R2_SHA256` with `pending: {}`, the grant id of
-    that kind the step added to the grants file is gone from it and is in
-    `spentGrants`, and no
+    step the cursor holds `R2_SHA256` with the path out of `pending`, and no
     `compile_jobs` row with that `trigger` follows it; that refresh then ends
     `settled` with `settled_sha` = `R2_SHA256` or `resolved`, with the one
-    extractor call above. A path is judged only from its own hook row and
+    extractor call above. The spent grant is supporting evidence, recorded
+    apart from the outcome: a grant id of that kind that was in the grants
+    file before the step and is in `spentGrants` after it is "observed";
+    when the reads cannot show one (the grant was added and spent between
+    them, or another grant of the kind was spent too), record "grant id not
+    determinable" and judge the path on the cursor, job and refresh evidence
+    above. A path is judged only from its own hook row and
     its own evidence: a path whose hook row is missing is `NOT RUN`, never
     inferred from another path's job, and a grant path that fits none of the
     three outcomes is `FAIL`;

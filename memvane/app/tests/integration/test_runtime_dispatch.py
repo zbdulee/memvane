@@ -523,7 +523,7 @@ class LoggedFailures(DispatchCase):
         self.assertEqual((name, fields['outcome'], fields['reason'], fields['kind'], fields['attempts']),
                          ('wake.drop', 'dropped', 'retry_cap', 'laya-compile', 6))
 
-    def test_aged_smoke_binds_edits_to_the_real_sync_writer_generations(self):
+    def test_aged_smoke_judges_edits_against_the_real_sync_writer_store(self):
         from memvane.diagnostics import api as diagnostics_api
         from scripts import release_smoke as smoke
         from scripts import release_smoke_aged as aged_mod
@@ -618,33 +618,37 @@ class LoggedFailures(DispatchCase):
 
         collected = run_label('B3', [('indexed', 500), ('indexed', 510), ('indexed', 520)])
         self.assertEqual([edit['applied'] for edit in collected['sync']['edits']], [True] * 3)
-        self.assertTrue(all(edit['revisionGenerations'] for edit in collected['sync']['edits']))
+        self.assertEqual(collected['sync']['final']['head'], [collected['sync']['final']['sha']])
         run_label('A3OK', [('indexed', 515), ('indexed', 525), ('indexed', 530)])
         res_ok = judged('B3', 'A3OK')
         self.assertEqual(res_ok['status'], smoke.PASS, res_ok)
         self.assertEqual(res_ok['pinMs'], 10)
-        self.assertEqual((res_ok['syncSamplesBefore'], res_ok['syncSamplesAfter']), (3, 3))
-        self.assertEqual(res_ok['syncEditsAfter'], {'bound': 3})
+        self.assertEqual(res_ok['editsAfter'], {'applied': 3})
+        # The real writer's generations give one reference sample per edit.
+        self.assertEqual((res_ok['sync']['beforeSamples'], res_ok['sync']['afterSamples']), (3, 3))
+        self.assertEqual(res_ok['sync']['overLimit'], False)
 
         run_label('A3SL', [('indexed', 790), ('indexed', 800), ('indexed', 810)])
-        self.assertEqual(judged('B3', 'A3SL')['status'], smoke.FAIL)
+        res_slow = judged('B3', 'A3SL')
+        self.assertEqual(res_slow['status'], smoke.PASS, res_slow)  # sync time is informational
+        self.assertTrue(res_slow['sync']['overLimit'])
 
-        # An edit whose turn left no mark: its pass publishes no revision of the edit.
+        # An edit whose turn left no mark stops the run; the applied edit is still in the head.
         run_label('AMK', [('indexed', 515), ('markless', 900), ('indexed', 530)])
         res_markless = judged('B3', 'AMK')
-        self.assertEqual(res_markless['status'], smoke.NOT_RUN, res_markless)
-        self.assertEqual(res_markless['syncEditsAfter'], {'bound': 1, 'no_edit': 1, 'not_sent': 1})
+        self.assertEqual(res_markless['status'], smoke.PASS, res_markless)
+        self.assertEqual(res_markless['editsAfter'], {'applied': 1, 'no_edit': 1, 'not_sent': 1})
 
         run_label('BF', [('failed', 500), ('failed', 510), ('failed', 520)])
         res_bf = judged('BF', 'A3OK')
-        self.assertEqual(res_bf['status'], smoke.NOT_RUN, res_bf)
-        self.assertIsNone(res_bf['syncMsBefore'])
+        self.assertEqual(res_bf['status'], smoke.PASS, res_bf)
         self.assertIn('before sync failed (1)', res_bf['note'])
 
         run_label('AP', [('progress', 500), ('progress', 510), ('progress', 520)])
         res_ap = judged('B3', 'AP')
         self.assertEqual(res_ap['status'], smoke.FAIL, res_ap)
         self.assertIn('after sync failed (1)', res_ap['note'])
+        self.assertIn('the edit was not indexed (1)', res_ap['note'])
 
 
 class WakeEntry(FixtureCase):

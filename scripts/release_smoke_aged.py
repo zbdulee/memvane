@@ -57,16 +57,21 @@ def source_state(fixture, source, mark):
         return {'sha': None, 'marked': False}
     return {'sha': hashlib.sha256(data).hexdigest(), 'marked': bool(mark) and mark in data.decode('utf-8', 'replace')}
 
-# The generations whose source interval for the path holds this revision (read only).
-REVISION_SQL = (
-    'SELECT g.gen_id FROM s_sources s '
-    'JOIN s_source_observations o ON o.observation_id = s.observation_id '
-    'JOIN s_source_content c ON c.content_id = o.content_id '
-    'JOIN s_generations g ON g.view_id = s.view_id AND g.ordinal >= s.gen_from '
-    'AND (s.gen_to IS NULL OR g.ordinal < s.gen_to) '
-    'WHERE s.path = ? AND c.source_sha = ? ORDER BY g.ordinal')
+_SOURCE_JOIN = ('FROM s_sources s JOIN s_source_observations o ON o.observation_id = s.observation_id '
+                'JOIN s_source_content c ON c.content_id = o.content_id ')
+# The source intervals of these bytes for the path: their first ordinal and, while
+# store retention keeps it, the generation that opened them (read only).
+INTERVAL_SQL = ('SELECT s.gen_from, g.gen_id ' + _SOURCE_JOIN +
+                'LEFT JOIN s_generations g ON g.view_id = s.view_id AND g.ordinal = s.gen_from '
+                'WHERE s.path = ? AND c.source_sha = ? ORDER BY s.gen_from')
+# The path's source bytes in the selected head of each view.
+HEAD_SQL = ('SELECT c.source_sha FROM s_heads h JOIN s_sources s ON s.view_id = h.view_id '
+            'AND s.gen_from <= h.ordinal AND (s.gen_to IS NULL OR s.gen_to > h.ordinal) '
+            'JOIN s_source_observations o ON o.observation_id = s.observation_id '
+            'JOIN s_source_content c ON c.content_id = o.content_id WHERE s.path = ?')
 
-def revision_generations(install_id, path, sha):
+def store_read(install_id, path, shas):
+    # {'head': [sha per view], 'intervals': {sha: [[ordinal, gen_id], ...]}}; None when unreadable.
     store = install_dir(install_id) + '/store.sqlite'
     if not os.path.isfile(store):
         return None
@@ -74,7 +79,9 @@ def revision_generations(install_id, path, sha):
         db = sqlite3.connect('file:%s?mode=rw' % store, uri=True)
         try:
             db.execute('PRAGMA query_only = ON')
-            return [row[0] for row in db.execute(REVISION_SQL, (path, sha))]
+            head = [row[0] for row in db.execute(HEAD_SQL, (path,))]
+            intervals = {sha: [list(row) for row in db.execute(INTERVAL_SQL, (path, sha))] for sha in shas}
+            return {'head': head, 'intervals': intervals}
         finally:
             db.close()
     except sqlite3.Error:
@@ -99,19 +106,16 @@ print(json.dumps(source_state(fixture, source, '')))
 '''
 
 _WAIT_SYNC_REMOTE = _READ_REMOTE + r'''
-install_id, edit_sha, events_raw, fields_raw, fixture, source, mark, pre = sys.argv[1:9]
-rows = read_rows(install_id, set(json.loads(events_raw)), json.loads(fields_raw))
-last = max([i for i, row in enumerate(rows) if row_sha(row) == edit_sha], default=-1)
+install_id, fixture, source, mark, pre = sys.argv[1:6]
 state = source_state(fixture, source, mark)
 revision = state['sha'] if state['marked'] and state['sha'] not in (None, pre) else None
-print(json.dumps({'rows': rows[last:] if last >= 0 else [], 'sha': state['sha'], 'marked': state['marked'],
-                  'revision': revision,
-                  'generations': revision_generations(install_id, source, revision) if revision else []}))
+print(json.dumps({'sha': state['sha'], 'marked': state['marked'], 'revision': revision,
+                  'store': store_read(install_id, source, [revision] if revision else [])}))
 '''
 
 _COLLECT_REMOTE = _READ_REMOTE + r'''
-(install_id, project, question_raw, edit_raw, revisions_raw, source, fields_raw, events_raw,
- bind_fields_raw, window_raw) = sys.argv[1:11]
+(install_id, project, question_raw, edit_raw, revisions_raw, marks_raw, source, fields_raw, events_raw,
+ bind_fields_raw, window_raw) = sys.argv[1:12]
 questions, edits = set(json.loads(question_raw)), json.loads(edit_raw)
 fields, bind_events, bind_fields = json.loads(fields_raw), set(json.loads(events_raw)), json.loads(bind_fields_raw)
 window = float(window_raw)
@@ -134,8 +138,16 @@ picked = [{key: row[key] for key in fields if key in row} for row in every
           if (row.get('event') == 'recall' and row_sha(row) in questions)]
 picked += [{key: row[key] for key in fields if key in row} for row in span
            if row.get('event') in ('wake.sync', 'index.publish')]
-generations = [revision_generations(install_id, source, sha) if sha else None
-               for sha in json.loads(revisions_raw)]
+revisions = json.loads(revisions_raw)
+store = store_read(install_id, source, [sha for sha in revisions if sha])
+try:
+    with open(os.path.join(os.path.expanduser(project), source), 'rb') as handle:
+        data = handle.read()
+    final = {'sha': hashlib.sha256(data).hexdigest(),
+             'marked': [mark in data.decode('utf-8', 'replace') for mark in json.loads(marks_raw)]}
+except OSError:
+    final = {'sha': None, 'marked': []}
+final['head'] = None if store is None else store['head']
 db = sqlite3.connect('file:%s/journal.sqlite?mode=rw' % install_dir(install_id), uri=True)
 try:
     db.execute('PRAGMA query_only = ON')
@@ -144,7 +156,9 @@ finally:
     db.close()
 print(json.dumps({
     'rows': picked,
-    'bind': {'rows': span, 'generations': generations},
+    'bind': {'rows': span, 'final': final,
+             'intervals': [None if store is None else store['intervals'].get(sha, []) if sha else None
+                           for sha in revisions]},
     'storedDev': record['project_node'][0],
     'storedIno': record['project_node'][1],
     'liveDev': os.stat(os.path.expanduser(project)).st_dev,
@@ -233,45 +247,70 @@ def _remote_json(remote, script, *args, timeout=60):
     return json.loads(out.strip().splitlines()[-1])
 
 
-def _attempt_edit(edit, data):
-    """The ``bind_edit_samples`` input of one recorded edit attempt."""
-    return {'name': edit['name'], 'sha256': edit['sha256'], 'applied': data['revision'] is not None,
-            'revision': data['revision'], 'revisionGenerations': data['generations']}
-
-
 def _wait_remote_edit_sync(remote, install_id, edit, *, fixture, source, pre_sha, timeout_s=EDIT_WINDOW_S,
                            poll_interval_s=2.0, pause=time.sleep, clock=time.monotonic):
-    """Poll the remote log and store until this edit is bound, or a failed pass is charged to it.
+    """Poll the edit source and the store until the store head holds this attempt's bytes.
 
     ``pre_sha`` is the source's SHA-256 before the edit prompt was sent: the
-    attempt applied the edit when the bytes changed and hold its mark. The
-    binding is ``release_smoke.bind_edit_samples``; the returned ``attempt``
-    is the evidence the collector binds again.
+    attempt applied the edit when the bytes changed and hold its mark, and
+    those bytes are its revision. No sync pass is paired with the edit and a
+    failed pass of another wake never settles it: only the head reaching the
+    revision does, or the deadline. The returned ``attempt`` keeps the
+    revision and its store intervals as seen then, because store retention
+    later drops the closed source rows of old generations.
     """
-    from scripts import release_smoke as rs
     deadline = clock() + timeout_s
     while True:
         try:
-            data = _remote_json(remote, _WAIT_SYNC_REMOTE, install_id, edit['sha256'],
-                                json.dumps(rs.AGED_BIND_EVENTS), json.dumps(rs.AGED_BIND_FIELDS),
-                                fixture, source, edit['mark'], pre_sha or '')
+            data = _remote_json(remote, _WAIT_SYNC_REMOTE, install_id, fixture, source, edit['mark'], pre_sha or '')
         except RuntimeError as error:
             return {'settled': False, 'outcome': 'error', 'detail': str(error)}
-        # The generations seen now: store retention later drops the closed source rows of old generations.
-        attempt = {'pre': pre_sha, 'sha': data['sha'], 'revision': data['revision'],
-                   'generations': data['generations']}
-        result, = rs.bind_edit_samples(data['rows'], [_attempt_edit(edit, data)])
-        status = result['status']
-        if status in ('bound', 'failed', 'store_unreadable'):
-            return {'settled': status == 'bound', 'outcome': status, 'attempt': attempt,
-                    'generation': (result.get('sync') or {}).get('generation')}
+        revision, store = data['revision'], data['store']
+        attempt = {'pre': pre_sha, 'sha': data['sha'], 'revision': revision,
+                   'intervals': None if store is None or revision is None else store['intervals'].get(revision, [])}
+        if revision is not None and store is not None and store['head'] == [revision]:
+            return {'settled': True, 'outcome': 'indexed', 'attempt': attempt}
         if clock() >= deadline:
-            return {'settled': False, 'outcome': 'timeout', 'binding': status, 'attempt': attempt}
+            state = 'no_edit' if revision is None else 'store_unreadable' if store is None else 'unindexed'
+            return {'settled': False, 'outcome': 'timeout', 'state': state, 'attempt': attempt}
         pause(poll_interval_s)
 
 
 def _attempts_path(record_dir, label):
     return record_dir / ('aged-%s-attempts.json' % label)
+
+
+def _earlier_bytes(record_dir, label):
+    """``[(label, name, pre, revision)]`` of every recorded attempt in the record directory."""
+    out = []
+    for path in sorted(Path(record_dir).glob('aged-*-attempts.json')):
+        other = path.name[len('aged-'):-len('-attempts.json')]
+        for name, attempt in json.loads(path.read_text(encoding='utf-8')).items():
+            if isinstance(attempt, dict):
+                out.append((other, name, attempt.get('pre'), attempt.get('revision')))
+    return out
+
+
+def _known_bytes(attempts, label, name):
+    """Source bytes the run saw before, other than as the next attempt's starting point.
+
+    Every edit appends, so an attempt's revision is the next attempt's ``pre``;
+    a revision equal to another attempt's revision, or to a ``pre`` no attempt
+    produced (the fixture's base bytes), repeats earlier bytes."""
+    others = [entry for entry in attempts if (entry[0], entry[1]) != (label, name)]
+    produced = {revision for _l, _n, _pre, revision in attempts if revision}
+    return ({revision for _l, _n, _pre, revision in others if revision}
+            | {pre for _l, _n, pre, _r in attempts if pre and pre not in produced})
+
+
+def _merge_intervals(seen, now):
+    """The source intervals the waiter saw and the collector sees, by first ordinal; None when neither read."""
+    if seen is None and now is None:
+        return None
+    merged = {}
+    for ordinal, generation in list(seen or ()) + list(now or ()):
+        merged[ordinal] = merged.get(ordinal) or generation
+    return [[ordinal, merged[ordinal]] for ordinal in sorted(merged)]
 
 
 def _label_prompt_groups(plan, label):
@@ -348,22 +387,22 @@ def aged_collect(remote, record, label, *, event_fields=None, edit_window_s=EDIT
     try:
         data = _remote_json(remote, _COLLECT_REMOTE, aged['installId'], aged['fixture'],
                             json.dumps([p['sha256'] for _, p in q_list]), json.dumps([p['sha256'] for _, p in e_list]),
-                            json.dumps(revisions), _edit_source(plan), json.dumps(fields),
-                            json.dumps(rs.AGED_BIND_EVENTS), json.dumps(list(rs.AGED_BIND_FIELDS)), edit_window_s,
-                            timeout=180)
+                            json.dumps(revisions), json.dumps([p['mark'] for _, p in e_list]), _edit_source(plan),
+                            json.dumps(fields), json.dumps(rs.AGED_BIND_EVENTS), json.dumps(list(rs.AGED_BIND_FIELDS)),
+                            edit_window_s, timeout=180)
     except RuntimeError as error:
         raise RuntimeError('aged_collect failed: %s' % error) from None
     bind = data.pop('bind')
+    earlier = _earlier_bytes(record_dir, label)
     edits = []
-    for (name, prompt), generations in zip(e_list, bind['generations']):
+    for (name, prompt), seen in zip(e_list, bind['intervals']):
         attempt = attempts.get(name) or {}
-        reads = [read for read in (attempt.get('generations'), generations) if read is not None]
+        revision = attempt.get('revision')
         edits.append({'name': name, 'sha256': prompt['sha256'],
-                      'applied': attempt.get('revision') is not None if attempt else None,
-                      'revision': attempt.get('revision'),
-                      # None only when neither the waiter nor the collector could read the store.
-                      'revisionGenerations': sorted({gen for read in reads for gen in read}) if reads else None})
-    data['sync'] = {'edits': edits, 'rows': bind['rows']}
+                      'applied': revision is not None if attempt else None,
+                      'reused': revision is not None and revision in _known_bytes(earlier, label, name),
+                      'intervals': _merge_intervals(attempt.get('intervals'), seen)})
+    data['sync'] = {'edits': edits, 'rows': bind['rows'], 'final': bind['final']}
     data.update(label=label, prompts={name: p['sha256'] for name, p in q_list + e_list})
     (record_dir / ('aged-%s.json' % label)).write_text(
         json.dumps(data, ensure_ascii=False, indent=1) + '\n', encoding='utf-8',
