@@ -459,6 +459,9 @@ def filter_current_sources(rows, decision, linked, deadline, trace):
         # Cumulative deadlines carry unused time forward and reserve a share
         # for each remaining card inside the request's remaining time.
         reason = reader.check_card(row, min(deadline, started + position * allowance))
+        if reason == SOURCE_BUDGET and allowance < _READ_SECONDS:
+            # The hook deadline reduced this card's time share.
+            reason = SOURCE_HOOK_DEADLINE
         if reason is None:
             kept.append(row)
         else:

@@ -672,6 +672,32 @@ class CurrentSources(DryRunCase):
                 self.assertEqual(result, (cards[:2], {cards[2]['path']: reason}))
                 self.assertEqual(raw.read.call_count, 3)
 
+    def test_a_short_hook_deadline_classifies_a_middle_card_timeout(self):
+        from memvane.recall import verified_rows as current
+
+        sources = [self.project / 'raw' / name for name in ('heron.md', 'glacier.md', 'mosaic.md')]
+        cards = self.revision_rows([[path] for path in sources])
+        durations = iter((.002, .011, .002))
+        now = 0.
+
+        def read(fd, size):
+            nonlocal now
+            now += next(durations)
+            return os.read(fd, size)
+
+        trace = mock.Mock(spec=RecallTrace)
+        # The second read crosses its 12ms share while the 18ms hook is still live.
+        with mock.patch.object(current, 'time', SimpleNamespace(monotonic=lambda: now)), \
+                mock.patch.object(current, 'os', wraps=os) as raw:
+            raw.read.side_effect = read
+            result = current.filter_current_sources(cards, self.source_decision(), None, .018, trace)
+        self.assertEqual(result, ([cards[0], cards[2]], {cards[1]['path']: 'source_hook_deadline'}))
+        self.assertEqual(raw.read.call_count, 3)
+        trace.fields.assert_called_once_with(sourceCurrentnessMs=15, sourceCurrentnessDropped=1,
+                                             sourceRevisionHookDeadline=1)
+        trace.note.assert_called_once_with('laya_source_hook_deadline')
+        trace.final.assert_not_called()
+
     def test_b14_edit_does_not_start_a_source_read_after_its_deadline(self):
         from memvane.journal import api as journal
         from memvane.recall import recall_scope, selected_recall, verified_rows as current
