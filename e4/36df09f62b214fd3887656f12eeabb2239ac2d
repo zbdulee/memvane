@@ -1,0 +1,18 @@
+memvane/wiki/compile/tests/integration/test_checkout_fingerprints.py
+  h_42d950683aaaea 2,7,236-241,243-246,248-281
+memvane/wiki/lifecycle/tests/integration/test_wiki_trash_isolation.py
+  h_42d950683aaaea 99,103
+memvane/wiki/verify/tests/integration/test_wiki_verify_worker.py
+  h_42d950683aaaea 5,14,320-326,328-347,349-351,355-385,397,403-405,407-410
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "e436df09f62b214fd3887656f12eeabb2239ac2d",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
