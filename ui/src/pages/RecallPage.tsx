@@ -149,12 +149,31 @@ function CardLink({path, onOpenCard}: {path: string; onOpenCard: (path: string) 
 const STAGES: readonly {key: keyof RecallStageTimings; label: string; color: string; seconds?: true}[] = [
   {key: 'pinMs', label: 'pin', color: 'var(--accent)'},
   {key: 'lexicalMs', label: 'lexical', color: 'var(--green)'},
+  {key: 'sourceCurrentnessMs', label: '원문 확인', color: 'var(--accent)'},
   {key: 'stillCurrentMs', label: 'stillCurrent', color: 'var(--text-muted)'},
   {key: 'checkoutMs', label: 'checkout', color: 'var(--amber)'},
   {key: 'queryEmbeddingMs', label: 'queryEmbedding', color: 'var(--purple)'},
   {key: 'semanticMs', label: 'semantic', color: 'var(--red)'},
   {key: 'selectorResidentSeconds', label: 'selectorResident', color: 'var(--recall-selector)', seconds: true},
 ];
+
+const SOURCE_DROPS = [
+  ['sourceCurrentnessDropped', '원문 검사 탈락'],
+  ['sourceRevisionAbsent', '부재'],
+  ['sourceRevisionChanged', '변경'],
+  ['sourceRevisionUnverified', '검증 불능'],
+  ['sourceRevisionOverBudget', '카드 예산 초과'],
+  ['sourceRevisionTooLarge', '원문 크기 초과'],
+  ['sourceRevisionHookDeadline', '훅 마감'],
+] as const;
+
+function SourceDrops({timings}: {timings: RecallStageTimings}) {
+  const labels = SOURCE_DROPS.flatMap(([key, label]) => {
+    const count = timings[key];
+    return typeof count === 'number' && count > 0 ? [`${label} ${formatCount(count)}장`] : [];
+  });
+  return labels.length ? <div class="cell-sub">{labels.join(' · ')}</div> : null;
+}
 
 function LatencyBar({timings, totalMs}: {timings: RecallStageTimings; totalMs: number | null}) {
   const parts: {id: string; label: string; color: string; ms: number}[] = STAGES.flatMap(stage => {
@@ -296,6 +315,7 @@ function TimelineRow({item, onOpenCard}: {item: RecallEventItem; onOpenCard: (pa
       <td>
         <div class="recall-latency-total"><span class="muted">전체</span> <strong class="mono">{formatMs(item.totalMs)}</strong></div>
         <LatencyBar timings={item.timings} totalMs={item.totalMs} />
+        <SourceDrops timings={item.timings} />
       </td>
       <td class="mono">
         <RecallInput item={item} hash={hash} />

@@ -280,6 +280,14 @@ export interface RecallStageTimings {
   queryEmbeddingMs: number | null;
   semanticMs: number | null;
   selectorResidentSeconds: number | null;
+  sourceCurrentnessMs: number | null;
+  sourceCurrentnessDropped: number | null;
+  sourceRevisionAbsent: number | null;
+  sourceRevisionChanged: number | null;
+  sourceRevisionUnverified: number | null;
+  sourceRevisionOverBudget: number | null;
+  sourceRevisionTooLarge: number | null;
+  sourceRevisionHookDeadline: number | null;
 }
 
 export interface InjectedCard {

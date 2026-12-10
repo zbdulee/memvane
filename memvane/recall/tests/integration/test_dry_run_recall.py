@@ -104,22 +104,26 @@ class DryRunCase(RecallInstallCase):
 
 
 class DryRunStages(DryRunCase):
-    def test_published_crlf_card_checks_the_original_source_bytes(self):
+    def test_published_newline_variants_check_the_original_source_bytes(self):
         card = self.fixture.wiki / 'concepts/heron.md'
-        crlf = card.read_bytes().replace(b'\n', b'\r\n')
-        card.write_bytes(crlf)
-        self.fixture.git('add', '--', str(card))
-        self.fixture.commit('publish a CRLF card', everything=False)
-        self.install.settle()
+        original_card = card.read_bytes()
+        endings = (b'\r\n', b'\r', b'\n')
+        mixed = b''.join(line + endings[index % len(endings)]
+                         for index, line in enumerate(original_card.splitlines()))
 
         def search():
             return self.dry_run('zqheronx', use_semantic=False).as_dict()
 
-        current = search()
-        self.assertEqual((current['outcome'], current['reason']), ('served', 'ranked'))
-        [row] = current['selectorResult']['final']
-        self.assertTrue(row['path'].endswith('/concepts/heron.md'))
-        self.assertEqual(row['hash'], hashlib.sha256(crlf).hexdigest())
+        for image in (original_card.replace(b'\n', b'\r\n'), mixed):
+            card.write_bytes(image)
+            self.fixture.git('add', '--', str(card))
+            self.fixture.commit('publish a newline variant', everything=False)
+            self.install.settle()
+            current = search()
+            self.assertEqual((current['outcome'], current['reason']), ('served', 'ranked'))
+            [row] = current['selectorResult']['final']
+            self.assertTrue(row['path'].endswith('/concepts/heron.md'))
+            self.assertEqual(row['hash'], hashlib.sha256(image).hexdigest())
 
         original = self.note.read_bytes()
         self.note.write_bytes(original.replace(b'\n', b'\r\n'))
@@ -130,6 +134,16 @@ class DryRunStages(DryRunCase):
         self.assertEqual(stale['timings']['sourceRevisionChanged'], 1)
         self.fixture.git('restore', '--', self.note.relative_to(self.project).as_posix())
         self.assertEqual(search()['selectorResult']['final'], [row])
+
+        self.note.write_bytes(b'\xef\xbb\xbf' + original)
+        self.assertEqual(search()['timings']['sourceRevisionChanged'], 1)
+        self.fixture.git('restore', '--', self.note.relative_to(self.project).as_posix())
+        card.write_bytes(b'\xef\xbb\xbf' + mixed)
+        self.fixture.git('add', '--', str(card))
+        self.fixture.commit('checkout a BOM card', everything=False)
+        self.install.settle()
+        bom = search()
+        self.assertEqual((bom['outcome'], bom['reason'], bom['fusedList']), ('empty', 'no_candidates', []))
 
     def test_four_stages_match_the_prompt_recall_read_and_change_nothing(self):
         self.install.provider.admit_queries()
@@ -357,6 +371,8 @@ class CurrentSources(DryRunCase):
             self.assertEqual(after[stage], before[stage])
         self.assertEqual([row['path'] for row in after['selectorResult']['final']], ranked[1:3])
         self.assertIn('laya_source_revision_changed', after['notes'])
+        self.assertIn({'path': ranked[0], 'decision': 'source_revision_changed'},
+                      after['selectorResult']['decisions'])
 
         for path in ranked[1:3]:
             (self.project / 'raw' / path.rsplit('/', 1)[1]).unlink()
@@ -423,11 +439,11 @@ class CurrentSources(DryRunCase):
         observed = []
         original = current._SourceReader._read
 
-        def read(reader, path):
+        def read(reader, root, path, expected_size):
             observed.append(path.as_posix())
             if path.name == 'mosaic.md':
                 raise PermissionError('synthetic transient read failure')
-            return original(reader, path)
+            return original(reader, root, path, expected_size)
 
         def select(pool, **_kwargs):
             by_name = {row['path'].rsplit('/', 1)[1]: row for row in pool}
@@ -488,8 +504,10 @@ class CurrentSources(DryRunCase):
         restricted = {'projectRoot': str(self.project), 'collections': [{
             'name': self.fixture.raw_name, 'role': 'raw', 'sourceRoot': str(self.project / 'restricted')}]}
         with mock.patch.object(current._SourceReader, '_read', autospec=True) as read:
-            self.assertEqual(current.filter_current_sources([{'body': card_body}], restricted, None,
-                                                            time.monotonic() + 1, RecallTrace()), [])
+            chosen = [{'path': before[0]['path'], 'body': card_body}]
+            self.assertEqual(current.filter_current_sources(chosen, restricted, None, time.monotonic() + 1,
+                                                            RecallTrace()),
+                             ([], {before[0]['path']: 'source_revision_unverified'}))
             read.assert_not_called()
         outside = self.tmp / 'outside.md'
         first.rename(outside)
@@ -502,7 +520,8 @@ class CurrentSources(DryRunCase):
         with mock.patch.object(current, '_READ_BYTES', third.stat().st_size - 1):
             budget = self.dry_run(SHARED, use_semantic=False)
         self.assertEqual(budget.reason, 'source_currentness_empty')
-        self.assertIn('laya_source_revision_budget', budget.notes)
+        self.assertIn('laya_source_revision_too_large', budget.notes)
+        self.assertEqual(budget.timings['sourceRevisionTooLarge'], 1)
 
         # An intermediate directory link must also be refused, even when it
         # points to the exact files that were published.
@@ -513,6 +532,48 @@ class CurrentSources(DryRunCase):
         result = self.dry_run(SHARED, use_semantic=False)
         self.assertEqual(result.reason, 'source_currentness_empty')
         self.assertIn('laya_source_revision_unverified', result.notes)
+
+    def test_each_card_gets_its_own_byte_budget_and_wrong_sizes_read_nothing(self):
+        from memvane.recall import verified_rows as current
+
+        before = self.dry_run(SHARED, use_semantic=False).as_dict()['selectorResult']['final']
+        original = [self.project / 'raw' / row['path'].rsplit('/', 1)[1] for row in before]
+        cap = max(path.stat().st_size for path in original)
+        with mock.patch.object(current, '_READ_BYTES', cap):
+            exact = self.dry_run(SHARED, use_semantic=False).as_dict()
+            self.assertEqual(exact['selectorResult']['final'], before)
+            original[0].write_bytes(b'X' * (cap + 1))
+            changed_inode = original[0].stat().st_ino
+            read_inodes = []
+
+            def read(fd, size):
+                read_inodes.append(os.fstat(fd).st_ino)
+                return os.read(fd, size)
+
+            with mock.patch.object(current, 'os', wraps=os) as raw:
+                raw.read.side_effect = read
+                stale = self.dry_run(SHARED, use_semantic=False).as_dict()
+        self.assertEqual(stale['selectorResult']['final'], before[1:])
+        self.assertEqual(stale['timings']['sourceRevisionChanged'], 1)
+        self.assertEqual(set(read_inodes), {path.stat().st_ino for path in original[1:]})
+        self.assertNotIn(changed_inode, read_inodes)
+
+    def test_source_device_boundary_uses_the_raw_root_fd(self):
+        from memvane.recall import verified_rows as current
+
+        self.assertEqual(self.dry_run(SHARED, use_semantic=False).outcome, 'served')
+        raw_inode = (self.project / 'raw').stat().st_ino
+
+        def crossed_device(fd):
+            info = os.fstat(fd)
+            return SimpleNamespace(st_dev=info.st_dev + 1) if info.st_ino == raw_inode else info
+
+        with mock.patch.object(current, 'os', wraps=os) as raw:
+            raw.fstat.side_effect = crossed_device
+            departed = self.dry_run(SHARED, use_semantic=False)
+        self.assertEqual((departed.reason, departed.timings['sourceRevisionUnverified']),
+                         ('source_currentness_empty', 3))
+        raw.read.assert_not_called()
 
     def test_b14_edit_does_not_start_a_source_read_after_its_deadline(self):
         from memvane.journal import api as journal
@@ -534,7 +595,7 @@ class CurrentSources(DryRunCase):
                 'claude', {'cwd': str(self.project), 'prompt': SHARED}, cwd=str(self.project),
                 trace=trace, route_decision=decision)
         self.assertFalse(answer.rows)
-        trace.note.assert_any_call('laya_source_revision_budget')
+        trace.note.assert_any_call('laya_source_hook_deadline')
         trace.final.assert_called_once_with('source_currentness_empty')
         self.assertEqual(selector.call_args.kwargs['lane'], 'edit')
         self.assertLess(selector.call_args.kwargs['deadline'], deadline)

@@ -97,7 +97,7 @@ def _make_vector_source(stack, endpoint, decision, provider, vector_off, prompt,
 
 def serve_schema3_recall(*, endpoint, proof, decision, project, prompt, deadline, main_proof,
                          trace, linked=None):
-    """Recall from a journal-selected schema3 view; no v6 store or source file is opened.
+    """Search the journal-selected schema3 view and verify the final cards' raw sources.
 
     ``approved_query_vector`` binds a warm provider's query vector to this endpoint.
 
@@ -112,7 +112,7 @@ def serve_schema3_recall(*, endpoint, proof, decision, project, prompt, deadline
     from memvane.kernel.errors import IndexContractError
     from memvane.provider.api import reviewed_provider
     from memvane.recall.recall_scope import (
-        _recall_epoch, _recall_open, _recall_sync_wake)
+        _recall_epoch, _recall_open, _recall_sync_wake, edit_recall)
     from memvane.recall.verified_rows import _serve_verified_rows
     degraded = main_proof is None
     _recall_epoch(proof)
@@ -216,7 +216,11 @@ def serve_schema3_recall(*, endpoint, proof, decision, project, prompt, deadline
     from memvane.recall.verified_rows import filter_current_sources, recheck_view
 
     def check_sources(chosen):
-        return filter_current_sources(chosen, decision, linked, deadline, trace)
+        kept, discarded = filter_current_sources(chosen, decision, linked, deadline, trace)
+        if discarded and edit_recall() is not None:
+            trace.fields(sourceRejectedCards=[{'path': row['path'], 'sha': row['hash']}
+                                              for row in chosen if row['path'] in discarded])
+        return kept
 
     def still_current():
         return recheck_view(endpoint, proof, result, linked=linked, deadline=deadline)

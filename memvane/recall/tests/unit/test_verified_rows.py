@@ -6,6 +6,7 @@ boundaries, so no store, model or install state is opened.
 import contextlib
 import io
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -34,6 +35,23 @@ DECISION = {'projectRoot': '/synthetic/project', 'scopeId': 'a' * 32, 'installId
 
 def rows(count):
     return [{'path': 'wiki/c%d.md' % index} for index in range(count)]
+
+
+class RecheckDeadline(unittest.TestCase):
+    def test_head_recheck_reports_the_request_deadline(self):
+        from memvane.journal import api as journal
+
+        proof = {'selectionEpoch': 1}
+        result = SimpleNamespace(checkout_digest='old', data_generation='a')
+        newer = SimpleNamespace(checkout_digest='new')
+        clock = SimpleNamespace(monotonic=mock.Mock(side_effect=(0, 0, 2)))
+        with mock.patch.object(verified_rows, 'time', clock), \
+                mock.patch.object(journal, 'recheck_reader', return_value=(None, None, proof)), \
+                mock.patch.object(journal, 'pin_schema3',
+                                  return_value=contextlib.nullcontext((None, newer, {'gen_id': 'b'}))) as pin:
+            reason = verified_rows.recheck_view(None, proof, result, linked=None, deadline=1)
+        self.assertEqual(reason, 'source_hook_deadline')
+        pin.assert_called_once_with(None, deadline=1, linked=None, pin_view=False)
 
 
 class ServeVerifiedRows(unittest.TestCase):

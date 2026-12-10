@@ -364,13 +364,11 @@ def _dry_run_current_sources(selector, decision, linked, deadline, result, endpo
 
     by_path = {row['path']: row for row in result.rows}
     chosen = [by_path[row['path']] for row in selector['final']]
-    kept = filter_current_sources(chosen, decision, linked, deadline, trace)
-    paths = {row['path'] for row in kept}
-    discarded = {row['path']: 'source_not_current' for row in chosen if row['path'] not in paths}
+    kept, discarded = filter_current_sources(chosen, decision, linked, deadline, trace)
     refusal = recheck_view(endpoint, proof, result, linked=linked, deadline=deadline) if kept else SOURCE_EMPTY
     if refusal and kept:
         trace.note('laya_' + refusal)
-        discarded.update(dict.fromkeys(paths, refusal))
+        discarded.update((row['path'], refusal) for row in kept)
     selector['final'] = [row for row in selector['final'] if row['path'] not in discarded]
     for row in selector['decisions']:
         if row['path'] in discarded:

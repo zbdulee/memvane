@@ -669,7 +669,7 @@ def _serve(host, decision, proof, payload, current, inside, linked, successful, 
         if reason == 'selected':
             selection, selected, limit = 'selector', list(answer.rows), MAX_NEW_CARDS
         elif reason == 'ranked':
-            selection, selected, limit = 'default_rank', list(answer.rows[:1]), 1
+            selection, selected, limit = 'default_rank', list(answer.rows), answer.limit
         else:
             selection, selected, limit = 'none', [], 0
         from memvane.host import session_cards

@@ -214,9 +214,14 @@ class DiagnosticRecordTests(FixtureCase):
         self.assertNotIn('recall observation p50', summary())
         for pin in (900, 20, 800):
             self.assertTrue(api.emit('recall', outcome='served', state_root=self.state, ms=1000,
-                                     pinMs=pin, lexicalMs=pin / 2, stillCurrentMs=pin + 1, checkoutMs=7))
-        self.assertIn('recall observation p50: pin=800ms lexical=400ms stillCurrent=801ms checkout=7ms',
-                      summary())
+                                     pinMs=pin, lexicalMs=pin / 2, stillCurrentMs=pin + 1, checkoutMs=7,
+                                     sourceCurrentnessMs=2, sourceCurrentnessDropped=1, sourceRevisionTooLarge=1))
+        output = summary()
+        self.assertIn('recall observation p50: pin=800ms lexical=400ms sourceCurrentness=2ms '
+                      'stillCurrent=801ms checkout=7ms', output)
+        self.assertIn('recall source drops: total=3 tooLarge=3', output)
+        lines = {line['line']: line for line in api.slo_lines(event_log.read(self.state), 24)}
+        self.assertEqual((lines['stage']['sourceCurrentness'], lines['stage']['sourceCurrentnessTarget']), (2, 30))
         self.assertTrue(api.emit('wake.sync', outcome='failed', reason='target_deferred', state_root=self.state))
         self.assertTrue(api.emit('wake.sync', outcome='indexed', state_root=self.state))
         self.assertIn('sync consecutive failed passes: 0 last ok ', summary())

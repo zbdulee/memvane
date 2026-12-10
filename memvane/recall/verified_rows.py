@@ -225,13 +225,13 @@ def _serve_verified_rows(decision, settings, prompt, rows, *, top_n, title_only,
         top_n = 1
     chosen, answer_limit = limit_selected(chosen, top_n)
     result_action = selection_action(reason, chosen)
-    if result_action == 'serve':
-        chosen = check_sources(chosen)
     if reason == 'selected':
-        # How far the selector's served choice departs from the hybrid rank:
+        # How far the selector's choice departs from the hybrid rank:
         # the chosen cards that are also among the three best ranked rows.
         ranked = {row['path'] for row in rows[:3]}
         trace.fields(rankedOverlap=sum(1 for row in chosen if row['path'] in ranked))
+    if result_action == 'serve':
+        chosen = check_sources(chosen)
     # Capture sees the verified pool and what was served: the selector's
     # choice, or the ranked rows when no prepared selector answered.
     capture = (settings, rows[:15], chosen)
@@ -266,12 +266,17 @@ def _serve_verified_rows(decision, settings, prompt, rows, *, top_n, title_only,
 
 SOURCE_EMPTY = 'source_currentness_empty'
 SOURCE_BUDGET = 'source_revision_budget'
+SOURCE_TOO_LARGE = 'source_revision_too_large'
+SOURCE_HOOK_DEADLINE = 'source_hook_deadline'
 SOURCE_UNVERIFIED = 'source_revision_unverified'
-_SOURCE_COUNTS = {'source_revision_changed': 'sourceRevisionChanged',
+SOURCE_CHANGED = 'source_revision_changed'
+_SOURCE_COUNTS = {SOURCE_CHANGED: 'sourceRevisionChanged',
                   'source_revision_absent': 'sourceRevisionAbsent',
                   SOURCE_UNVERIFIED: 'sourceRevisionUnverified',
-                  SOURCE_BUDGET: 'sourceRevisionOverBudget'}
-_READ_SECONDS = 0.030  # The whole final set, at most three cards.
+                  SOURCE_BUDGET: 'sourceRevisionOverBudget',
+                  SOURCE_TOO_LARGE: 'sourceRevisionTooLarge',
+                  SOURCE_HOOK_DEADLINE: 'sourceRevisionHookDeadline'}
+_READ_SECONDS = 0.010  # Each card has its own time and byte allowance.
 _READ_BYTES = 8 * 1024 * 1024
 _CHUNK_BYTES = 64 * 1024
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -298,12 +303,16 @@ class _SourceReader:
                 source_root = Path(item['sourceRoot'])
                 if source_root == main or main in source_root.parents:
                     self.roots[item['name']] = source_root.relative_to(main)
-        self.deadline = min(deadline, time.monotonic() + _READ_SECONDS)
+        self.request_deadline = deadline
+        self.card_deadline = deadline
         self.remaining_bytes = _READ_BYTES
         self.seen = {}
 
     def _check_time(self):
-        if time.monotonic() >= self.deadline:
+        now = time.monotonic()
+        if now >= self.request_deadline:
+            raise _Unverified(SOURCE_HOOK_DEADLINE)
+        if now >= self.card_deadline:
             raise _Unverified(SOURCE_BUDGET)
 
     def _path(self, revision):
@@ -314,18 +323,25 @@ class _SourceReader:
         path = Path(path)
         name = revision['collection']
         # Renamed legacy collection labels still bind by path, as in card trust.
-        roots = (self.roots.get(name),) if name in self.collections else self.roots.values()
-        if not any(root in path.parents for root in roots):
+        roots = (self.roots.get(name),) if name in self.collections else (
+            self.roots[key] for key in sorted(self.roots))
+        root = next((root for root in roots if root in path.parents), None)
+        if root is None:
             raise _Unverified(SOURCE_UNVERIFIED)
-        return path
+        return root, path
 
-    def _hash(self, fd, named):
+    def _hash(self, fd, named, expected_size):
         before = os.fstat(fd)
         if not stat.S_ISREG(before.st_mode) or _signature(before) != _signature(named):
             raise _Unverified(SOURCE_UNVERIFIED)
         size = before.st_size
+        if size != expected_size:
+            raise _Unverified(SOURCE_CHANGED)
+        if expected_size > _READ_BYTES:
+            raise _Unverified(SOURCE_TOO_LARGE)
         if size > self.remaining_bytes:
             raise _Unverified(SOURCE_BUDGET)
+        self._check_time()
         self.remaining_bytes -= size
         digest = hashlib.sha256()
         remaining = size
@@ -341,30 +357,40 @@ class _SourceReader:
             raise _Unverified(SOURCE_UNVERIFIED)
         return digest.hexdigest(), size
 
-    def _read(self, path):
+    def _open_parent(self, opened, root, path):
+        self._check_time()
+        parent = os.open('/', _DIRECTORY)
+        opened.callback(os.close, parent)
+        directories = []
+        base = self.root.parts[1:]
+        root_depth = len(base) + len(root.parts)
+        device = os.fstat(parent).st_dev if root_depth == 0 else None
+        for depth, part in enumerate((*base, *path.parts[:-1]), 1):
+            self._check_time()
+            child = os.open(part, _DIRECTORY, dir_fd=parent)
+            opened.callback(os.close, child)
+            directories.append((parent, part, child))
+            parent = child
+            if depth == root_depth:
+                device = os.fstat(child).st_dev
+            elif depth > root_depth and os.fstat(child).st_dev != device:
+                raise _Unverified(SOURCE_UNVERIFIED)
+        return parent, directories, device
+
+    def _read(self, root, path, expected_size):
         # Bind every hop, from the filesystem root through the worktree to
         # the source. Recheck names against the opened nodes after hashing.
         with ExitStack() as opened:
+            parent, directories, device = self._open_parent(opened, root, path)
             self._check_time()
-            parent = os.open('/', _DIRECTORY)
-            opened.callback(os.close, parent)
-            directories = []
-            parts = (*self.root.parts[1:], *path.parts)
-            for part in parts[:-1]:
-                self._check_time()
-                child = os.open(part, _DIRECTORY, dir_fd=parent)
-                opened.callback(os.close, child)
-                directories.append((parent, part, child))
-                parent = child
-            self._check_time()
-            name = parts[-1]
+            name = path.name
             named = os.stat(name, dir_fd=parent, follow_symlinks=False)
-            if not stat.S_ISREG(named.st_mode):
+            if not stat.S_ISREG(named.st_mode) or named.st_dev != device:
                 raise _Unverified(SOURCE_UNVERIFIED)
             self._check_time()
             fd = os.open(name, _FILE, dir_fd=parent)
             opened.callback(os.close, fd)
-            value = self._hash(fd, named)
+            value = self._hash(fd, named, expected_size)
             self._confirm_names(parent, name, named, directories)
             self._check_time()
             return value
@@ -381,9 +407,9 @@ class _SourceReader:
         except FileNotFoundError as exc:
             raise _Unverified(SOURCE_UNVERIFIED) from exc
 
-    def _observe(self, path):
+    def _observe(self, root, path, size):
         try:
-            return self._read(path), None
+            return self._read(root, path, size), None
         except FileNotFoundError:
             return None, 'source_revision_absent'
         except _Unverified as exc:
@@ -391,46 +417,60 @@ class _SourceReader:
         except (OSError, UnicodeError):
             return None, SOURCE_UNVERIFIED
 
+    def _revision(self, root, path, size):
+        key = (root, path)
+        if key in self.seen:
+            return self.seen[key]
+        bytes_before = self.remaining_bytes
+        observed = self._observe(root, path, size)
+        # A card's preflight rejection leaves the next card free to verify the
+        # same source against its own expected size and allowance.
+        retryable = (SOURCE_CHANGED, SOURCE_TOO_LARGE, SOURCE_BUDGET, SOURCE_HOOK_DEADLINE)
+        if observed[1] not in retryable or bytes_before != self.remaining_bytes:
+            self.seen[key] = observed
+        return observed
+
     def check_card(self, row):
         from memvane.wiki.card.api import card_revisions, normalize_newlines
+        self.card_deadline = time.monotonic() + _READ_SECONDS
+        self.remaining_bytes = _READ_BYTES
         revisions = card_revisions(normalize_newlines(row['body']))
         if not revisions:
             return SOURCE_UNVERIFIED
         for revision in revisions:
             try:
-                path = self._path(revision)
+                root, path = self._path(revision)
             except _Unverified as exc:
                 return str(exc)
-            if path not in self.seen:
-                self.seen[path] = self._observe(path)
-            value, reason = self.seen[path]
+            value, reason = self._revision(root, path, revision['size'])
             if reason:
                 return reason
             if value != (revision['sha256'], revision['size']):
-                return 'source_revision_changed'
+                return SOURCE_CHANGED
         return None
 
 
 def filter_current_sources(rows, decision, linked, deadline, trace):
-    """Keep current cards in selection order and share observations across cards."""
+    """Return the current cards in order and the rejection reason by card path."""
     started = time.monotonic()
     reader = _SourceReader(decision, linked, deadline)
-    kept, dropped = [], {}
+    kept, discarded, counts = [], {}, {}
     for row in rows:
         reason = reader.check_card(row)
         if reason is None:
             kept.append(row)
         else:
-            dropped[reason] = dropped.get(reason, 0) + 1
-    for reason in dropped:
+            discarded[row['path']] = reason
+            counts[reason] = counts.get(reason, 0) + 1
+    for reason in counts:
         trace.note('laya_' + reason)
     trace.fields(sourceCurrentnessMs=round((time.monotonic() - started) * 1000, 3),
-                 sourceCurrentnessDropped=sum(dropped.values()),
-                 **{_SOURCE_COUNTS[reason]: count for reason, count in dropped.items()})
+                 sourceCurrentnessDropped=len(discarded),
+                 **{_SOURCE_COUNTS[reason]: count for reason, count in counts.items()})
     if not kept:
         trace.note('laya_' + SOURCE_EMPTY)
         trace.final(SOURCE_EMPTY)
-    return kept
+    return kept, discarded
 
 
 def recheck_view(endpoint, proof, result, *, linked, deadline):
@@ -441,23 +481,24 @@ def recheck_view(endpoint, proof, result, *, linked, deadline):
     from memvane.store.types import BlobStoreError
 
     if time.monotonic() >= deadline:
-        return SOURCE_BUDGET
+        return SOURCE_HOOK_DEADLINE
     record, _raw, current = reader.recheck_reader(endpoint)
+    if time.monotonic() >= deadline:
+        return SOURCE_HOOK_DEADLINE
     if not _proof_still_current(current, proof):
         raise HostResponseError('selected_proof_changed')
+    refusal = None
     try:
         with reader.pin_schema3(record, deadline=deadline, linked=linked,
                                 pin_view=False) as (_store, handle, head):
             if handle.checkout_digest != result.checkout_digest:
-                return 'source_checkout_changed'
-            if head['gen_id'] != result.data_generation:
-                return 'source_view_changed'
+                refusal = 'source_checkout_changed'
+            elif head['gen_id'] != result.data_generation:
+                refusal = 'source_view_changed'
     except BlobStoreError as exc:
-        if exc.reason in ('checkout_changed', 'view_preparing'):
-            return 'source_checkout_changed'
         if time.monotonic() >= deadline:
-            return SOURCE_BUDGET
-        raise
-    if time.monotonic() >= deadline:
-        return SOURCE_BUDGET
-    return None
+            return SOURCE_HOOK_DEADLINE
+        if exc.reason not in ('checkout_changed', 'view_preparing'):
+            raise
+        refusal = 'source_checkout_changed'
+    return SOURCE_HOOK_DEADLINE if time.monotonic() >= deadline else refusal
