@@ -1,0 +1,22 @@
+docs/ROADMAP.md
+  h_42d950683aaaea 101
+docs/release.md
+  h_42d950683aaaea 63,127-151,166,179,198,200-201,205-206
+docs/templates/release-gate-run.md
+  h_42d950683aaaea 13-14,45
+scripts/release_smoke.py
+  h_42d950683aaaea 550,552-555,562,564,600,604-607,610-613,640,644-647,654-658
+tests/support/test_release_smoke.py
+  h_42d950683aaaea 8,323-326,933-934,937-967,1076,1078,1732-1733,1739-1740
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "85db6ca961b3ea9bd1276de10484cfed89ea64a9",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
