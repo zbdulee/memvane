@@ -1,0 +1,24 @@
+docs/dev/contexts/release.md
+  h_42d950683aaaea 38
+memvane/wiki/compile/backfill_work.py
+  h_42d950683aaaea 33-39,50,57
+memvane/wiki/compile/tests/integration/test_backfill_checkpoint.py
+  h_42d950683aaaea 58-75
+memvane/wiki/compile/tests/integration/test_frozen_target_hint_replay.py
+  h_42d950683aaaea 33-34,122-133,135,137-142,147-149,163,166-171
+memvane/wiki/pipeline/queues.py
+  h_42d950683aaaea 16,27,63-69,74,79-80,82,194
+memvane/wiki/pipeline/tests/integration/test_v1_migration.py
+  h_42d950683aaaea 106-107,114-115,122-131
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "34ab74ec590c27d48bae9d421e84a9724442f830",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
