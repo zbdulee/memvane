@@ -1,0 +1,20 @@
+memvane/wiki/compile/selected_execution.py
+  h_42d950683aaaea 13,233,236
+memvane/wiki/compile/tests/integration/test_compile_loop_110.py
+  h_42d950683aaaea 126,136,139,145
+memvane/wiki/compile/tests/integration/test_verify_repair_regressions.py
+  h_42d950683aaaea 242-243,248,250-254
+memvane/wiki/pipeline/decisions.py
+  h_42d950683aaaea 301
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "2577198a616b8cefa3d68893ed6d41a231706993",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
