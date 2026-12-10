@@ -4,6 +4,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 import tempfile
@@ -46,7 +47,7 @@ class AdapterEffortTests(unittest.TestCase):
         }[engine]
         out, err = io.StringIO(), io.StringIO()
         with patch.object(lib, 'read_payload', return_value=payload), \
-                patch.object(lib, 'resolve_bin', return_value='/synthetic/cli'), \
+                patch.object(lib, 'resolve_bin', return_value=sys.executable), \
                 patch.object(lib, 'run_isolated_detailed', side_effect=outcomes) as invoke, \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = lib.run_adapter(engine, 'UNUSED', builder, engine=engine, supports_effort=True)
