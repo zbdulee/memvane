@@ -528,6 +528,8 @@ def remember_deferred_review_offer(root):
         config, context_for = _deferred_review_environment(root, None)
         if _verify_enabled(config):
             with pipeline.open_pipeline(root) as store:
+                # Recording the offer suppresses a second sync wake. The selected pass
+                # keeps matching deferred reviews pending until verify can resume them.
                 store.remember_environment_review_offer(context_for)
     except (OSError, ValueError, sqlite3.Error):
         # Rule 3: a stored offer is only a hint to avoid asking twice.

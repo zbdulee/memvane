@@ -104,7 +104,7 @@ class OwnerBusy(FixtureCase):
         raw = json.dumps({'sourcePath': 'synthetic.md'})
         replace_queue(queue, [{'sourcePath': 'synthetic.md'}])
         with patch.object(worker, 'recover_pending_refreshes'), patch.object(intake, 'reconcile_discards'), \
-             patch.object(worker, 'dedup_jobs', side_effect=lambda rows: (rows, [])), \
+             patch.object(worker, 'dedup_jobs', side_effect=lambda rows, **kwargs: (rows, [])), \
              patch.object(worker, 'batch_ready', return_value=True), \
              patch.object(worker, 'process_job', side_effect=ResourceDeferred('owner_busy')):
             with self.assertRaisesRegex(ResourceDeferred, '^owner_busy$'):

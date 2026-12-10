@@ -1707,11 +1707,12 @@ def _claim_frozen_work(queue, claimed, rows, frozen_items):
     return claimed, jobs
 
 
-def _dedup_source_batch(rows, frozen_jobs):
+def _dedup_source_batch(rows, frozen_jobs, source_ids):
     if not frozen_jobs:
-        return dedup_jobs(rows)[0]
+        return dedup_jobs(rows, source_ids=source_ids)[0]
     # Each frozen occurrence keeps its original checkout, trigger and sibling binding.
-    kept, _ = dedup_jobs([(text, job) for text, job in rows if text not in frozen_jobs])
+    kept, _ = dedup_jobs([(text, job) for text, job in rows if text not in frozen_jobs],
+                         source_ids=source_ids)
     kept.extend((text, job) for text, job in rows if text in frozen_jobs)
     return kept
 
@@ -1828,11 +1829,13 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
     stale_dropped = len(stale)
     stale_lines = [raw for raw, _ in stale]
     malformed = preserved + [raw for raw, job in rows if job is None]
-    kept = _dedup_source_batch(rows, frozen_jobs)
+    source_ids = {id(item['payload']): item['jobId'] for item in getattr(claimed, 'jobs', ())}
+    kept = _dedup_source_batch(rows, frozen_jobs, source_ids)
 
     if not batch_ready(kept, idle_seconds, max_items, args.flush_all):
         # not ready: re-queue the deduped jobs (and malformed) and exit
-        _commit_source_claim(queue, claimed, [raw for raw, _ in kept] + malformed,
+        queued = [(raw, source_ids.get(id(job))) for raw, job in kept]
+        _commit_source_claim(queue, claimed, queued + malformed,
                              selected_route, stale_lines=stale_lines, snapshot=original_rows)
         if selected_route is not None:
             _prune_capacity_answers(root)
@@ -1856,9 +1859,8 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
     max_per_run = max(1, min(
         int(budget_of(compile_cfg).get("extractorPerRun", 10) or 10), settings_types.MAX_COMPILE_PER_RUN
     ))
-    source_ids = {id(item['payload']): item['jobId'] for item in getattr(claimed, 'jobs', ())}
     rows = _claim_order(root, compile_cfg, kept, source_ids)
-    overflow = [raw for raw, _ in rows[max_per_run:]]
+    overflow = [(raw, source_ids.get(id(job))) for raw, job in rows[max_per_run:]]
     rows = rows[:max_per_run]
     remaining = list(malformed) + overflow
     processed_count = 0
@@ -1868,13 +1870,14 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
     verify_targets: list[str] = []
     try:
         for idx, (raw_line, job) in enumerate(rows):
+            source_id = source_ids.get(id(job))
             had_proof_retry = '_sourceProofRetry' in job
             had_capacity_hold = capacity.HOLD in job
             proof_before = proof_progress.count(job.get('_sourceProofRetry'))
             try:
                 frozen = frozen_jobs.get(raw_line)
                 processed, preserve, queued = _process_claimed_job(
-                    root, config, compile_cfg, job, selected_route, frozen, attempt_budget, source_ids.get(id(job)))
+                    root, config, compile_cfg, job, selected_route, frozen, attempt_budget, source_id)
                 if processed and not preserve:
                     from memvane.wiki.intake import api as laya_wiki_backfill
                     laya_wiki_backfill.settle_job(selected_route, job)
@@ -1882,8 +1885,8 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
                         frozen.settled()
                     completed_count += 1
             except Exception:
-                remaining.append(raw_line)
-                remaining.extend(line for line, _ in rows[idx + 1:])
+                remaining.append((raw_line, source_id))
+                remaining.extend((line, source_ids.get(id(pending))) for line, pending in rows[idx + 1:])
                 raise
             if processed:
                 processed_count += 1
@@ -1893,11 +1896,11 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
                 proof_moved |= proof_progress.count(job.get('_sourceProofRetry')) > proof_before
                 if raw_line in frozen_jobs:
                     job['engine'] = frozen_jobs[raw_line].binding['sourceJob'].get('engine')
-                remaining.append(json.dumps(job, ensure_ascii=False)
-                                 if job.get("partialCompile") is True or '_fallbackAttempts' in job
-                                 or had_proof_retry or '_sourceProofRetry' in job
-                                 or had_capacity_hold or capacity.HOLD in job
-                                 else raw_line)
+                returned = (json.dumps(job, ensure_ascii=False)
+                            if job.get("partialCompile") is True or '_fallbackAttempts' in job
+                            or had_proof_retry or '_sourceProofRetry' in job
+                            or had_capacity_hold or capacity.HOLD in job else raw_line)
+                remaining.append((returned, source_id))
     finally:
         _commit_source_claim(queue, claimed, remaining, selected_route,
                              stale_lines=stale_lines, snapshot=original_rows)

@@ -64,16 +64,19 @@ class LedgerRows(list):
         self.claim = claim
 
     def finish(self, queue, claim, remaining) -> None:
-        jobs = []
-        for line in remaining:
+        """Return raw lines or transient (raw, source ID) pairs from this claim."""
+        jobs, source_ids = [], []
+        for item in remaining:
+            line, source_id = item if isinstance(item, tuple) else (item, None)
             try:
                 job = json.loads(line)
             except (TypeError, ValueError):
                 continue
             if isinstance(job, dict):
                 jobs.append(job)
+                source_ids.append(source_id)
         with _store(queue) as store:
-            store.finish_claim(kind(queue), claim.token, jobs)
+            store.finish_claim(kind(queue), claim.token, jobs, source_ids=source_ids)
 
 
 def claim(queue: Path, *, receipt_writer=None) -> LedgerClaim | None:

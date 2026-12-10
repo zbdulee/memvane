@@ -114,9 +114,9 @@ def append_source_jobs(path, records):
 
 
 
-def coalesce_claimed_jobs(rows):
+def coalesce_claimed_jobs(rows, *, source_ids=None):
     from memvane.wiki.intake.wiki_source_intent import coalesce_claimed_jobs as implementation
-    return implementation(rows)
+    return implementation(rows, source_ids=source_ids)
 
 
 def revision_key(record):

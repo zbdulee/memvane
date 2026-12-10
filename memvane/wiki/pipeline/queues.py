@@ -28,6 +28,18 @@ def _source_return_key(payload):
     return _dumps({key: value for key, value in payload.items() if key != '_fallbackAttempts'})
 
 
+def _source_claim_ids(original, source_ids):
+    named = [job_id for job_id in source_ids if job_id is not None]
+    reserved = set(named)
+    if len(named) != len(reserved) or not reserved.issubset(row['job_id'] for row in original):
+        raise PipelineError('invalid_source_claim_identity')
+    unchanged = defaultdict(deque)
+    for row in original:
+        if row['job_id'] not in reserved:
+            unchanged[_source_return_key(json.loads(row['payload_json']))].append(row['job_id'])
+    return unchanged
+
+
 def _table(queue: str) -> str:
     try:
         return QUEUES[queue]
@@ -129,28 +141,37 @@ class JobQueueMixin:
         return bytes(row[0]) if row is not None and row[0] is not None else None
 
     def finish_claim(self, queue: str, claim_token: str, remaining: list[dict], *,
-                     pending_blobs: list | None = None) -> int:
-        """Return unfinished jobs ahead of jobs queued since the claim."""
+                     pending_blobs: list | None = None, source_ids: list | None = None) -> int:
+        """Return unfinished jobs ahead of jobs queued since the claim.
+
+        Explicit source IDs identify the claimed rows to keep when their payload changes.
+        """
+        if source_ids is None:
+            source_ids = [None] * len(remaining)
+        if len(source_ids) != len(remaining) or (queue != 'source' and any(source_ids)):
+            raise PipelineError('invalid_source_claim_identity')
         table = _table(queue)
         with self._write_tx() as cur:
             original = cur.execute(
                 f'SELECT job_id, payload_json, created_ns FROM {table} WHERE claim_token = ? '
                 'ORDER BY created_ns, job_id', (claim_token,),
             ).fetchall()
-            unchanged_sources = defaultdict(deque)
-            if queue == 'source':
-                for row in original:
-                    unchanged_sources[_source_return_key(json.loads(row['payload_json']))].append(row['job_id'])
+            unchanged_sources = _source_claim_ids(original, source_ids) if queue == 'source' else {}
             now = time.time_ns()
             base = original[0]['created_ns'] if original else now
-            for index, payload in enumerate(remaining):
-                same_rows = unchanged_sources.get(_source_return_key(payload)) if unchanged_sources else None
-                if same_rows:
+            for index, (payload, job_id) in enumerate(zip(remaining, source_ids)):
+                if job_id is None and unchanged_sources:
+                    same_rows = unchanged_sources.get(_source_return_key(payload))
+                    if same_rows:
+                        job_id = same_rows.popleft()
+                if job_id is not None:
                     # A normal return keeps the paid attempt's job id. Only
                     # interrupted claims accrue claim recovery attempts.
+                    names, values = _columns('source', payload)
+                    fields = ', '.join(f'{name}=?' for name in names)
                     cur.execute("UPDATE compile_jobs SET state='queued', claim_pid=NULL, claim_token=NULL, "
-                                'attempt_count=0, payload_json=?, created_ns=?, updated_ns=? WHERE job_id=?',
-                                (_dumps(payload), base + index, now, same_rows.popleft()))
+                                f'attempt_count=0, payload_json=?, created_ns=?, updated_ns=?, {fields} WHERE job_id=?',
+                                (_dumps(payload), base + index, now, *values, job_id))
                 else:
                     blob = pending_blobs[index] if pending_blobs is not None else None
                     self._insert_job(cur, queue, payload, base + index, pending_blob=blob)

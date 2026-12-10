@@ -270,15 +270,20 @@ class VerifyRepairRegressions(ReviewReload):
                 original, = store.queued_jobs('verify')
                 store.append_jobs('verify', [original['payload']])
             now_ns += 10**9
+            held_observation = engines_api.provider_limits(self.root)['codex']['observedNs']
             self.run_verify(2)
             self.assertEqual(calls, ['alpha.md'] * 6)
             self.assertEqual(self.open_rows(), ['alpha.md'])
-            now_ns += 10**9
+            self.assertEqual(engines_api.provider_limits(self.root)['codex']['observedNs'], held_observation)
+            status = work_availability(self.root, self.config)
+            self.assertEqual((status['runnable']['verify'], status['quotaOnly']['verify']), (0, 1))
 
+            now_ns += 10**9
+            with pipeline.open_pipeline(self.root) as store:
+                store.append_jobs('verify', [original['payload']])
+            now_ns += 10**9
             self.compile_card('beta', engine='codex')
             self.compile_card('gamma', engine='codex')
-            status = work_availability(self.root, self.config)
-            self.assertEqual((status['runnable']['verify'], status['quotaOnly']['verify']), (2, 1))
             now_ns += 10**9
             self.run_verify(4)
             probes = set(calls[6:])

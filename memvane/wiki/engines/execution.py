@@ -208,7 +208,9 @@ def _scope_values(value):
 
 
 def _auth_revision(engine):
-    """Compare account and grant fields, excluding access and refresh tokens."""
+    """Fingerprint account, organization and scope from native credential metadata."""
+    # Parse the owned, bounded credential JSON in memory. Only the selected grant
+    # fields enter the fingerprint. Tokens and raw credential bytes stay out of it.
     if engine == 'codex':
         folder = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
         data = _read_auth_metadata(folder / 'auth.json')

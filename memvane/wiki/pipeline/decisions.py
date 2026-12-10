@@ -234,6 +234,10 @@ def _count_earliest_due(work, due):
         work['nextDue'] = due
 
 
+def _paid_job_prefix(queue, job_id):
+    return ('compile:' if queue == 'source' else 'verify:') + job_id + ':'
+
+
 class DecisionLedgerMixin:
     def protected_review_records(self, target_paths=None) -> dict:
         if target_paths is None:
@@ -271,12 +275,23 @@ class DecisionLedgerMixin:
             if engine_context is not None:
                 queued['verify'].extend({'payload': job} for job in self.environment_review_payloads(engine_context))
         transport_sources = set()
+        queued_refreshes = self._duplicate_probe_refresh_ids(queued['source'], limits)
+        available_refreshes = ({'payload': job} for job in refreshes if job.get('eventId') not in queued_refreshes)
         for kind, jobs, resolve in (('source', queued['source'], source_engines),
                                     ('verify', queued['verify'], verify_engines),
-                                    ('refresh', ({'payload': job} for job in refreshes), source_engines)):
+                                    ('refresh', available_refreshes, source_engines)):
             self._count_available_jobs(work, kind, jobs, resolve, limits, now,
                                        blocked_targets, transport_sources)
         return work
+
+    def _duplicate_probe_refresh_ids(self, rows, limits):
+        # A refresh already queued as a duplicate cannot be another recovery signal.
+        signal_only = tuple(engine for engine, limit in limits.items()
+                            if limit['due'] is None and not limit.get('permanent'))
+        duplicates = (row['payload'].get('pendingRefresh') for row in rows
+                      if any(self._quota_duplicate('source', row['jobId'], engine) for engine in signal_only))
+        return {item['eventId'] for item in duplicates
+                if isinstance(item, dict) and isinstance(item.get('eventId'), str)}
 
     def _count_available_jobs(self, work, kind, jobs, resolve, limits, now, blocked_targets, transport_sources):
         for row in jobs:
@@ -365,7 +380,7 @@ class DecisionLedgerMixin:
                         'AND payload_json=?',
                         (_dumps(payload), PROVIDER_LIMIT_KIND, engine, observed['updatedNs'], _dumps(observed['payload'])))
 
-    def _new_quota_work(self, queue, job_id, limit, *, refresh_at=None):
+    def _new_quota_work(self, queue, job_id, engine, limit, *, refresh_at=None):
         if limit.get('permanent') or limit['due'] is not None:
             return False
         if queue == 'refresh':
@@ -376,7 +391,25 @@ class DecisionLedgerMixin:
         if table is None:
             return False
         row = self._conn.execute(f'SELECT created_ns FROM {table} WHERE job_id=?', (job_id,)).fetchone()
-        return row is not None and row['created_ns'] > limit['observedNs']
+        return (row is not None and row['created_ns'] > limit['observedNs']
+                and not self._quota_duplicate(queue, job_id, engine))
+
+    def _quota_duplicate(self, queue, job_id, engine):
+        prefix = _paid_job_prefix(queue, job_id)
+        return self._conn.execute(
+            "SELECT 1 FROM suppressions WHERE kind=? AND key>=? AND key<? "
+            "AND json_extract(payload_json,'$.quotaDuplicate')=? LIMIT 1",
+            (PAID_ATTEMPT_KIND, prefix, prefix + '\uffff', engine),
+        ).fetchone() is not None
+
+    def _remember_duplicate_probe(self, cur, key, proof, engine, now):
+        if cur.execute('SELECT 1 FROM suppressions WHERE kind=? AND body_hash=? LIMIT 1',
+                       (PAID_ATTEMPT_KIND, proof)).fetchone() is None:
+            return False
+        existing = self.get_suppression(PAID_ATTEMPT_KIND, key)
+        progress = existing['payload'] if existing and existing['bodyHash'] == proof else {}
+        _write_progress(cur, PAID_ATTEMPT_KIND, key, proof, {**progress, 'quotaDuplicate': engine}, now)
+        return True
 
     def provider_attempt_allowed(self, engine, key, proof, now, *, started_ns=None):
         """A new queue entry can spend one probe after a temporary gate exhausts timed retries."""
@@ -389,18 +422,19 @@ class DecisionLedgerMixin:
             role, _, job = key.partition(':')
             queue = {'compile': 'source', 'verify': 'verify'}.get(role)
             limit = limits[engine]
-            if not self._new_quota_work(queue, job.partition(':')[0], limit):
+            if not self._new_quota_work(queue, job.partition(':')[0], engine, limit):
                 return False
             if started_ns is None:
                 return True
             if started_ns <= limit['observedNs']:
                 return False
-            # Consume the observation before calling the CLI, even for a duplicate proof.
+            if self._remember_duplicate_probe(cur, key, proof, engine, started_ns):
+                return False
+            # Only a genuine new input consumes the observation.
             cur.execute('UPDATE suppressions SET updated_ns=? WHERE kind=? AND updated_ns<=? '
                         "AND (key=? OR json_extract(payload_json, '$.scopeHash')=?)",
                         (started_ns, PROVIDER_LIMIT_KIND, started_ns, engine, limit.get('scopeHash')))
-            return cur.execute('SELECT 1 FROM suppressions WHERE kind=? AND body_hash=? LIMIT 1',
-                               (PAID_ATTEMPT_KIND, proof)).fetchone() is None
+            return True
 
     def job_provider_availability(self, queue, job_id, engines, limits, now, *, refresh_at=None):
         if refresh_at is not None and refresh_at > now:
@@ -409,7 +443,7 @@ class DecisionLedgerMixin:
         usable, due_times = [], []
         for engine in engines:
             blocked, due = provider_block((engine,), limits, now)
-            if not blocked or self._new_quota_work(queue, job_id, limits[engine], refresh_at=refresh_at):
+            if not blocked or self._new_quota_work(queue, job_id, engine, limits[engine], refresh_at=refresh_at):
                 usable.append(engine)
             elif due is not None:
                 due_times.append(due)
@@ -425,7 +459,7 @@ class DecisionLedgerMixin:
     def transport_job_wait(self, queue, job_id, now, *, engines=None):
         if not job_id or queue not in ('source', 'verify') or (engines is not None and not engines):
             return False, None
-        prefix = ('compile:' if queue == 'source' else 'verify:') + job_id + ':'
+        prefix = _paid_job_prefix(queue, job_id)
         rows = self._conn.execute(
             "SELECT json_extract(payload_json,'$.transport.engine'), "
             "json_extract(payload_json,'$.transport.due') FROM suppressions "
@@ -477,6 +511,7 @@ class DecisionLedgerMixin:
                 terminal = prev.get('entered') is True and prev.get('interrupted') is True
                 progress = {**prev, 'entered': not terminal, 'attempts': attempts + int(not terminal),
                             'interrupted': prev.get('entered') is True, 'terminal': terminal}
+                progress.pop('quotaDuplicate', None)
             else:
                 terminal = prev.get('failure') == outcome and outcome not in ('resource_deferred', 'provider_limit', 'extractor_unavailable')
                 progress = {**prev, 'entered': False, 'failure': outcome, 'attempts': attempts, 'terminal': terminal}

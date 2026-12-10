@@ -150,8 +150,11 @@ def merge_source_job(latest, others):
     return latest if merged == latest else merged
 
 
-def coalesce_claimed_jobs(rows):
-    """Keep the newest observation and unfinished work per installation and source operation."""
+def coalesce_claimed_jobs(rows, *, source_ids=None):
+    """Keep the newest observation and unfinished work per installation and source operation.
+
+    The optional source-ID map follows the retained observation when its payload is copied.
+    """
     from memvane.wiki.workspace.api import parse_ts
     groups = {}
     for index, (raw, job) in enumerate(rows):
@@ -165,6 +168,8 @@ def coalesce_claimed_jobs(rows):
         raw, latest = group[newest]
         others = [item for i, item in enumerate(group) if i != newest]
         merged = merge_source_job(latest, (job for _, job in others))
+        if source_ids is not None and id(latest) in source_ids:
+            source_ids[id(merged)] = source_ids[id(latest)]
         kept.append((raw if merged is latest else json.dumps(merged, ensure_ascii=False), merged))
         dropped.extend(line for line, _ in others)
     return kept, dropped

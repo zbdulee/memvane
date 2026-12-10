@@ -154,10 +154,71 @@ class CompileLoop(FixtureCase):
         self.assertEqual(self.queued(), [])
         self.assertEqual(engines.provider_limits(self.root), {})
 
-    def test_transport_drain_leaves_the_same_source_job_for_its_due_wake(self):
+    def coalescible_source_claim(self):
         from memvane.wiki.pipeline import api as pipeline
 
         self.edit()
+        self.answer = {'candidates': [{'title': 'Route', 'summary': 'A synthetic fact.'}]}
+        self.writer = lambda _root, _candidate, **_kwargs: {'action': 'rejected'}
+        try:
+            self.worker_pass()
+        finally:
+            self.writer = None
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            older, = store.queued_jobs('source')
+        self.assertTrue(older['payload']['partialCompile'])
+
+    def append_new_source_observation(self, text=None):
+        from memvane.wiki.pipeline import api as pipeline
+
+        # The producer can enqueue while an older observation is claimed.
+        claim = workspace.claim_queue(self.queue)
+        rows = workspace.read_queue(claim)
+        try:
+            self.edit(text)
+            self.assertEqual(worker.recover_pending_refreshes(self.root, self.config, self.queue), 1)
+        finally:
+            rows.finish(self.queue, claim, [raw for raw, _ in rows])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            older, newer = store.queued_jobs('source')
+        self.assertNotEqual(older['jobId'], newer['jobId'])
+        self.assertNotIn('partialCompile', newer['payload'])
+        return newer['jobId']
+
+    def test_a_coalesced_source_keeps_its_new_job_id_for_quota(self):
+        from memvane.wiki.pipeline import api as pipeline
+
+        self.coalescible_source_claim()
+        now = time.time()
+        with pipeline.open_pipeline(self.root) as store:
+            for delay in (600, 1200, 2400, 4800, 7200, 86400):
+                store.note_provider_limit('claude', {'code': 'usage_limit_reached'}, now=now)
+                now += delay
+        self.assertIsNone(engines.provider_limits(self.root)['claude']['due'])
+        newer_id = self.append_new_source_observation('A new input with a different proof.\n')
+        self.calls.clear()
+
+        def probe(_argv, payload, _timeout, _root):
+            self.calls.append(payload['source']['path'])
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                self.assertTrue(any(key.startswith(f'compile:{newer_id}:')
+                                    for key in store.suppression_rows('paid_attempt')))
+            return {'candidates': []}, None, 0
+
+        with patch.object(time, 'time', return_value=now), patch.object(self, 'extract', probe):
+            self.assertEqual(self.selected_pass()['state'], 'drained')
+        self.assertEqual(self.calls, [SOURCE])
+        self.assertEqual(self.queued(), [])
+        self.assertEqual(engines.provider_limits(self.root), {})
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertFalse(any(key.startswith(f'compile:{newer_id}:')
+                                 for key in store.suppression_rows('paid_attempt')))
+
+    def test_transport_drain_leaves_the_same_source_job_for_its_due_wake(self):
+        from memvane.wiki.pipeline import api as pipeline
+
+        self.coalescible_source_claim()
+        newer_id = self.append_new_source_observation()
         now = time.time()
         calls = []
 
@@ -178,9 +239,10 @@ class CompileLoop(FixtureCase):
                     job_ids.append(job['jobId'])
                     self.assertEqual(job['payload']['source']['path'], SOURCE)
                     pending = store.suppression_rows('paid_attempt')
-                    key, = pending
-                    self.assertTrue(key.startswith(f"compile:{job['jobId']}:"))
-            self.assertEqual(job_ids[:1], job_ids[1:])
+                    self.assertTrue(any(key.startswith(f"compile:{newer_id}:")
+                                        for key in pending))
+                    self.assertEqual(store.transport_job_wait('source', newer_id, now), (True, now + 30))
+            self.assertEqual(job_ids, [newer_id, newer_id])
             self.assertEqual(calls, [SOURCE])
             self.assertEqual(self.settled(), {})
         with patch.object(self, 'extract', extract), patch.object(time, 'time', return_value=now + 30):
@@ -188,7 +250,8 @@ class CompileLoop(FixtureCase):
         self.assertEqual(calls, [SOURCE, SOURCE])
         self.assertEqual(self.queued(), [])
         with pipeline.open_pipeline(self.root, readonly=True) as store:
-            self.assertFalse(store.suppression_rows('paid_attempt'))
+            self.assertFalse(any(key.startswith(f'compile:{newer_id}:')
+                                 for key in store.suppression_rows('paid_attempt')))
 
     def worker_pass(self):
         """One worker pass; returns its JSON report."""
