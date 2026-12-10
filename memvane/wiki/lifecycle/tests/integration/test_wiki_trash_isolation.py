@@ -96,11 +96,11 @@ class TrashIsolationTests(FixtureCase):
         preview = self.preview()
         real_remove, seen = trash_apply._remove, []
 
-        def flaky(fd, name, item, budget, check):
+        def flaky(fd, name, item, budget, check, *, deleted=None):
             seen.append(name)
             if len(seen) == 2:
                 raise sqlite3.OperationalError('disk I/O error')
-            return real_remove(fd, name, item, budget, check)
+            return real_remove(fd, name, item, budget, check, deleted=deleted)
         with mock.patch.object(trash_apply, '_remove', flaky):
             result = self.apply(preview)
         self.assertEqual((result['status'], result['deletedCards'], result['remainingFiles']), ('partial', 4, 2), result)
