@@ -698,6 +698,31 @@ class CurrentSources(DryRunCase):
         trace.note.assert_called_once_with('laya_source_hook_deadline')
         trace.final.assert_not_called()
 
+    def test_card_parser_startup_does_not_consume_the_source_read_budget(self):
+        from memvane.recall import verified_rows as current
+        from memvane.wiki.card import api as card
+
+        path = 'concepts/heron.md'
+        rows = [{'path': path, 'body': (self.fixture.wiki / path).read_text(encoding='utf-8')}]
+        normalize_newlines = card.normalize_newlines
+        for deadline, expected, reads in ((.100, (rows, {}), 1),
+                                          (.018, ([], {path: 'source_hook_deadline'}), 0)):
+            with self.subTest(deadline=deadline):
+                now = 0.
+
+                def cold_normalize(text):
+                    nonlocal now
+                    now += .020
+                    return normalize_newlines(text)
+
+                with mock.patch.object(current, 'time', SimpleNamespace(monotonic=lambda: now)), \
+                        mock.patch.object(card, 'normalize_newlines', side_effect=cold_normalize), \
+                        mock.patch.object(current, 'os', wraps=os) as raw:
+                    result = current.filter_current_sources(rows, self.source_decision(), None, deadline,
+                                                            RecallTrace())
+                self.assertEqual(result, expected)
+                self.assertEqual(raw.read.call_count, reads)
+
     def test_b14_edit_does_not_start_a_source_read_after_its_deadline(self):
         from memvane.journal import api as journal
         from memvane.recall import recall_scope, selected_recall, verified_rows as current

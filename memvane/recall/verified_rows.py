@@ -423,14 +423,12 @@ class _SourceReader:
         charged.add(key)
         return value
 
-    def check_card(self, row, card_deadline):
-        from memvane.wiki.card.api import card_revisions, normalize_newlines
+    def check_card(self, revisions, card_deadline):
         self.card_deadline = card_deadline
         self.remaining_bytes = _READ_BYTES
         charged = set()
         try:
             self._check_time()
-            revisions = card_revisions(normalize_newlines(row['body']))
             if not revisions:
                 return SOURCE_UNVERIFIED
             for revision in revisions:
@@ -452,13 +450,20 @@ class _SourceReader:
 def filter_current_sources(rows, decision, linked, deadline, trace):
     """Return the current cards in order and the rejection reason by card path."""
     started = time.monotonic()
+    from memvane.wiki.card.api import card_revisions, normalize_newlines
+
     reader = _SourceReader(decision, linked, deadline)
-    allowance = min(_READ_SECONDS, max(0., deadline - started) / max(1, len(rows)))
+    # Prepare the final rows' revisions before starting the file-read clock.
+    # The parser's first import must fit the hook deadline, but uses no raw I/O.
+    prepared = [(row, card_revisions(normalize_newlines(row['body']))
+                 if time.monotonic() < deadline else []) for row in rows]
+    read_started = time.monotonic()
+    allowance = min(_READ_SECONDS, max(0., deadline - read_started) / max(1, len(prepared)))
     kept, discarded, counts = [], {}, {}
-    for position, row in enumerate(rows, 1):
+    for position, (row, revisions) in enumerate(prepared, 1):
         # Cumulative deadlines carry unused time forward and reserve a share
         # for each remaining card inside the request's remaining time.
-        reason = reader.check_card(row, min(deadline, started + position * allowance))
+        reason = reader.check_card(revisions, min(deadline, read_started + position * allowance))
         if reason == SOURCE_BUDGET and allowance < _READ_SECONDS:
             # The hook deadline reduced this card's time share.
             reason = SOURCE_HOOK_DEADLINE
