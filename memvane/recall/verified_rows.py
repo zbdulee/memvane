@@ -219,6 +219,10 @@ def _serve_verified_rows(decision, settings, prompt, rows, *, top_n, title_only,
         trace.fields(selectorMs=round((time.monotonic() - started) * 1000, 3))
     trace.fields(selection=reason, candidates=len(rows), generation=generation)
     from memvane.recall.domain.rules import limit_selected, selection_action
+    from memvane.recall.recall_scope import edit_recall
+    if reason == 'ranked' and edit_recall() is not None:
+        # The ranked edit lane has one slot before source filtering.
+        top_n = 1
     chosen, answer_limit = limit_selected(chosen, top_n)
     result_action = selection_action(reason, chosen)
     if result_action == 'serve':
@@ -388,8 +392,8 @@ class _SourceReader:
             return None, SOURCE_UNVERIFIED
 
     def check_card(self, row):
-        from memvane.wiki.card.api import card_revisions
-        revisions = card_revisions(row['body'])
+        from memvane.wiki.card.api import card_revisions, normalize_newlines
+        revisions = card_revisions(normalize_newlines(row['body']))
         if not revisions:
             return SOURCE_UNVERIFIED
         for revision in revisions:

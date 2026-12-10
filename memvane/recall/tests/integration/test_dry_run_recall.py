@@ -9,6 +9,7 @@ learning case or edit-recall session, and no read of the hook budget.
 from __future__ import annotations
 
 from contextlib import closing, ExitStack, redirect_stderr
+import hashlib
 import io
 import json
 import os
@@ -103,6 +104,33 @@ class DryRunCase(RecallInstallCase):
 
 
 class DryRunStages(DryRunCase):
+    def test_published_crlf_card_checks_the_original_source_bytes(self):
+        card = self.fixture.wiki / 'concepts/heron.md'
+        crlf = card.read_bytes().replace(b'\n', b'\r\n')
+        card.write_bytes(crlf)
+        self.fixture.git('add', '--', str(card))
+        self.fixture.commit('publish a CRLF card', everything=False)
+        self.install.settle()
+
+        def search():
+            return self.dry_run('zqheronx', use_semantic=False).as_dict()
+
+        current = search()
+        self.assertEqual((current['outcome'], current['reason']), ('served', 'ranked'))
+        [row] = current['selectorResult']['final']
+        self.assertTrue(row['path'].endswith('/concepts/heron.md'))
+        self.assertEqual(row['hash'], hashlib.sha256(crlf).hexdigest())
+
+        original = self.note.read_bytes()
+        self.note.write_bytes(original.replace(b'\n', b'\r\n'))
+        stale = search()
+        self.assertEqual(stale['fusedList'], current['fusedList'])
+        self.assertEqual((stale['outcome'], stale['reason'], stale['selectorResult']['final']),
+                         ('empty', 'source_currentness_empty', []))
+        self.assertEqual(stale['timings']['sourceRevisionChanged'], 1)
+        self.fixture.git('restore', '--', self.note.relative_to(self.project).as_posix())
+        self.assertEqual(search()['selectorResult']['final'], [row])
+
     def test_four_stages_match_the_prompt_recall_read_and_change_nothing(self):
         self.install.provider.admit_queries()
         served, status = self.served_paths()
