@@ -344,37 +344,69 @@ def _last_prompt(rows, edit):
     return prompts[-1] if prompts else None  # a re-sent label counts from its last attempt only
 
 
-def _arrival_proven(edit, view):
-    """Whether an ``arrived`` edit record proves its own bytes reached the pinned view's head."""
+def _own_attempt(edit, attempt):
+    """Whether an edit record was made in this attempt for the plan prompt it is listed under."""
+    mark = edit.get('mark')
+    return (isinstance(attempt, str) and edit.get('attempt') == attempt and edit.get('planAttempt') == attempt
+            and isinstance(edit.get('sha256'), str) and edit.get('promptSha256') == edit['sha256']
+            and isinstance(mark, str) and mark.endswith('T' + attempt))
+
+
+def _moment(value):
+    try:
+        return _instant(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _arrival_proven(edit, view, after_ordinal):
+    """Whether an ``arrived`` edit record proves its own bytes reached the pinned view's head.
+
+    The arrival is a later head of the same view than the one before the
+    edit (and than the previous edit's arrival, ``after_ordinal``), observed
+    no earlier than that starting point."""
     pre, arrival, revision = edit.get('pre'), edit.get('arrival'), edit.get('revision')
     if not (isinstance(pre, dict) and isinstance(pre.get('head'), dict) and isinstance(arrival, dict)
             and isinstance(revision, str)):
         return False
+    head, ordinal = pre['head'], arrival.get('ordinal')
+    started, reached = _moment(pre.get('at')), _moment(arrival.get('at'))
     return (arrival.get('view') == view and isinstance(arrival.get('generation'), str)
-            and isinstance(arrival.get('ordinal'), int) and isinstance(arrival.get('at'), str)
-            and revision not in (pre.get('sha'), pre['head'].get('sha')))
+            and type(ordinal) is int and type(head.get('ordinal')) is int
+            and head['ordinal'] >= after_ordinal and ordinal > head['ordinal']
+            and arrival['generation'] != head.get('generation')
+            and started is not None and reached is not None and reached >= started
+            and revision not in (pre.get('sha'), head.get('sha')))
 
 
 def aged_edit_check(data):
     """Check ② of one Q1 phase edit by edit, without pairing an edit with a sync pass.
 
-    ``data`` is ``aged-<LABEL>.json``'s ``sync``: the pinned fixture ``view``,
-    per edit its ``state`` and record from ``aged-run`` (the observation
-    ``pre`` right before the prompt, the ``revision`` the edit left, and its
+    ``data`` is ``aged-<LABEL>.json``'s ``sync``: the ``attempt`` id, the
+    pinned fixture ``view``, per plan edit its prompt ``sha256``, the plan's
+    ``planAttempt``, and its ``state`` and record from ``aged-run`` (the
+    attempt id, prompt SHA and mark it was made for, the observation ``pre``
+    right before the prompt, the ``revision`` the edit left, and its
     ``arrival`` in the view head), the span ``rows`` and the span ``log``
-    check. Every edit must carry its own arrival: a timed-out edit or a
-    failed pass in the span fails, any other missing evidence (an unpinned
-    view, an edit not sent, not applied or not observable, an incomplete log
-    span) blocks. Returns ``{states, arrived, failed, timeouts, blocked}``.
+    check. Every edit must carry its own arrival, made in this attempt for
+    this prompt, at a later head than the previous edit's: a timed-out edit
+    or a failed pass in the span fails, any other missing evidence (an
+    unpinned view, a record of another attempt, an edit not sent, not applied
+    or not observable, an arrival out of order, an incomplete log span)
+    blocks. Returns ``{states, arrived, failed, timeouts, blocked}``.
     """
     if not isinstance(data, dict) or not isinstance(data.get('log'), dict) or 'edits' not in data:
         return {'states': {}, 'arrived': 0, 'failed': 0, 'timeouts': 0,
                 'blocked': 'the edits were not recorded by aged-run and aged-collect'}
-    view, states, unproven = data.get('view'), {}, 0
+    view, attempt, states, last = data.get('view'), data.get('attempt'), {}, -1
     for edit in data.get('edits') or ():
         state = edit.get('state') if isinstance(edit, dict) else None
-        if state == 'arrived' and not _arrival_proven(edit, view):
-            state, unproven = 'unproven', unproven + 1
+        if state not in (None, 'not_reached', 'attempt_mismatch') and not _own_attempt(edit, attempt):
+            state = 'attempt_mismatch'
+        elif state == 'arrived' and not _arrival_proven(edit, view, last):
+            state = 'unproven'
+        if state == 'arrived':
+            last = edit['arrival']['ordinal']
         state = state or 'unrecorded'
         states[state] = states.get(state, 0) + 1
     rows = [row for row in data.get('rows') or () if isinstance(row, dict)]
@@ -384,6 +416,8 @@ def aged_edit_check(data):
     others = {state: count for state, count in states.items() if state not in ('arrived', 'timeout')}
     if view is None:
         result['blocked'] = 'the fixture view was not pinned (%s)' % (data.get('viewError') or 'no record')
+    elif data.get('unplanned'):
+        result['blocked'] = 'edit records that are not plan edits: %s' % ', '.join(map(str, data['unplanned']))
     elif not states:
         result['blocked'] = 'no edit was recorded'
     elif others:

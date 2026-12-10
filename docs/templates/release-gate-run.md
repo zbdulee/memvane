@@ -42,7 +42,7 @@ Files kept next to this record:
 |---|---|---|---|---|
 | P3 CI | CI | NOT RUN | `<run URL>` | release commit; macOS job: `<result>` |
 | P4 full suite | CI | NOT RUN | `<run URL or five guard run ids>` | CI parts, or remote host for conditions CI does not cover |
-| Q1 RS-AGED | smoke account | NOT RUN | `aged.json` | stage p50s; after edit states (each `arrived` in the pinned view head); log span complete; sync p50 before -> after (informational, not judged) |
+| Q1 RS-AGED | smoke account | NOT RUN | `aged.json` | stage p50s; after edit states (each `arrived` in the pinned view head, made in the current attempt for its plan prompt, in order); log span complete after its window; sync p50 before -> after (informational, not judged) |
 | RS-UPDATE | smoke account | NOT RUN | `ps-*.txt` | |
 | RS-ID | smoke account | NOT RUN | `identity.json` | |
 | RS-MODELURL | smoke account | NOT RUN | `model-url.json` | |

@@ -626,6 +626,9 @@ class LoggedFailures(DispatchCase):
         self.assertEqual([edit['pre']['head']['generation'] for edit in edits[1:]],
                          [edit['arrival']['generation'] for edit in edits[:-1]])
         self.assertEqual(collected['sync']['log'], {'complete': True, 'reason': None})
+        # The pin is the real install journal's selection of this install and store.
+        self.assertEqual(collected['sync']['pin']['install']['installId'], install.install_id)
+        self.assertEqual(collected['sync']['pin']['viewId'], collected['sync']['view'])
         run_label('A3OK', [('indexed', 515), ('indexed', 525), ('indexed', 530)])
         res_ok = judged('B3', 'A3OK')
         self.assertEqual(res_ok['status'], smoke.PASS, res_ok)
