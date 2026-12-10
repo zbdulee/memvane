@@ -1,0 +1,18 @@
+memvane/wiki/compile/backfill_work.py
+  h_42d950683aaaea 15,33
+memvane/wiki/compile/tests/integration/test_frozen_target_hint_replay.py
+  h_42d950683aaaea 30,46-47,51-52,55-56,119-154
+memvane/wiki/compile/tests/tagged_frozen_upgrade.py
+  h_42d950683aaaea 1-42
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "188e472c33b1cff204bf6f250f3b8a97b7978543",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
