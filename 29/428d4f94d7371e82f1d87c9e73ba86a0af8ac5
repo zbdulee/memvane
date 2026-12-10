@@ -1,0 +1,18 @@
+memvane/wiki/compile/tests/integration/test_selected_execution_queue.py
+  h_42d950683aaaea 74-75,85,90
+memvane/wiki/compile/tests/integration/test_stale_backlog_1015.py
+  h_42d950683aaaea 102,105,112,115,121,127,133,140,149,168
+memvane/wiki/intake/tests/integration/test_source_enqueue.py
+  h_42d950683aaaea 19-23,123-125,130,151,245,249,274-277,291,294,297-298,310
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "29428d4f94d7371e82f1d87c9e73ba86a0af8ac5",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
