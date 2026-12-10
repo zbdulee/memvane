@@ -883,7 +883,7 @@ test('the real repository: representative changes select exactly the tests that 
     'memvane/diagnostics/tests/integration/test_diagnostic_records.py', 'memvane/diagnostics/tests/integration/test_event_queries.py',
     'memvane/learning/tests/integration/test_learning_check_110.py', 'memvane/learning/tests/integration/test_teacher_events_121.py',
     'memvane/learning/tests/integration/test_visibility_122.py', 'memvane/learning/tests/unit/test_state_model.py',
-    'memvane/recall/tests/integration/test_schema3_recall.py',
+    'memvane/recall/tests/integration/test_required_selection.py', 'memvane/recall/tests/integration/test_schema3_recall.py',
   ]);
   assert.deepEqual(shape(logs).standalone, guards('tests/manual-skills.test.mjs', 'tests/skills/logs-slo.test.mjs', 'tests/skills/logs-unified.test.mjs'));
   // A document of a shared layer and a support test file select themselves, a CI workflow runs everything.

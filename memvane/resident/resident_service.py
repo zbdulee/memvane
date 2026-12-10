@@ -371,11 +371,10 @@ def ensure_service(*, root=None, python=None, learning_root=None, spawn=None):
     if status == 'draining':
         _spawn(root, python=python, learning_root=learning_root, spawn=spawn)
         return 'replacing'
-    replace = newer(mine, owner_bundle)
-    if (not replace and python is not None and answer.get('python') != str(python)
-            and compatible and mine.get('version') == (owner_bundle or {}).get('version')):
-        # A learning request needs the trainer interpreter; same release only.
-        replace = True
+    # A learning request needs the trainer interpreter; same release only.
+    replace = bool(newer(mine, owner_bundle) or (
+        python is not None and answer.get('python') != str(python) and compatible
+        and mine.get('version') == (owner_bundle or {}).get('version')))
     if replace:
         reply = exchange(root, {'command': 'drain', 'protocols': list(PROTOCOLS),
                                 'bundle': mine, 'python': str(python) if python else None})
