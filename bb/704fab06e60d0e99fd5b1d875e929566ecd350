@@ -1,0 +1,28 @@
+docs/release-agent-qa.md
+  h_42d950683aaaea 846-852,895-896,898,901-907
+docs/release.md
+  h_42d950683aaaea 63,98-101,113-156,159-160
+docs/templates/release-agent-qa-run.md
+  h_42d950683aaaea 161
+docs/templates/release-gate-run.md
+  h_42d950683aaaea 45
+memvane/app/tests/integration/test_runtime_dispatch.py
+  h_42d950683aaaea 526,621,626-629,632-634,636,639-640,644,651
+scripts/release_smoke.py
+  h_42d950683aaaea 60,342-344,347-392,395,397-399,402-406,408,410-427,431-446,451-452,454,458-459,467-492,500-505,517-522,524-527,529-537,540,1133-1138
+scripts/release_smoke_aged.py
+  h_42d950683aaaea 60-74,82-84,109,112-113,117-118,141-150,159-161,252,255-260,265,268-272,274-275,283-315,390-392,396,398,400,402-405
+tests/support/test_release_smoke.py
+  h_42d950683aaaea 102,104-107,111,121-124,131,133-134,139-142,145,147,150-151,165-190,193,430,433-438,440-449,453-518,522-523,525-526,528,534-535,537-538,540,542-548,551-554,557-559,562-595,598-604,1276,1282,1287-1288,1293-1294,1301-1302,1304,1315-1316,1318,1326,1328-1331,1338,1341-1342,1347,1363-1364
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "bb704fab06e60d0e99fd5b1d875e929566ecd350",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
