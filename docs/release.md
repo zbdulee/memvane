@@ -151,9 +151,12 @@ The product's log writer (`memvane/diagnostics/event_log.py`) creates these
 files only as it needs them. `events.jsonl` exists from the first written
 row. `events.jsonl.1` appears at the first rotation, when the live file
 passes 4 MiB, and `events.jsonl.2` at the second; before that they do not
-exist. `events.refused.json` is created by the first refused write, so a run
-without a refusal has none, and that absence means a count of `0`. A missing
-file is therefore not evidence of a problem by itself.
+exist. `events.refused.json` is created by the first refusal the product
+counts, so a run without a counted refusal has none, and that absence means
+a count of `0`. A rotation moves `.1` to `.2` and the live file to `.1`, so
+the generations hold consecutive stretches of the log, oldest in `.2`. A
+generation that was never created is not evidence of a problem by itself; a
+generation missing inside the stretch the window covers is.
 
 The window of a label ends 300 s after its last edit prompt row: the `recall`
 row whose `prompt.sha256` is the last edit's `promptSha256` in the attempts
@@ -166,17 +169,26 @@ file. The hook log is taken once per label, after that time:
    the two records (a size, inode or hash, or a file that appeared or
    disappeared) means a write or a rotation during the copy: take the copy
    again.
-2. From the copies, list every row whose `ts` lies from the first edit
+2. Check that the copies cover the window without a gap. The window's
+   chain starts at the generation that holds the window start (the newest of
+   `.2`, `.1` and the live file whose first row is at or before the first
+   edit prompt row) and runs through every newer generation to the live
+   file (`.2` → `.1` → live). Every generation of that chain must be among
+   the copies, and each pair in it must be continuous: the time of the
+   older generation's last row is at or before the time of the newer
+   generation's first row. Generations older than the chain's start may be
+   absent.
+3. From the copies, list every row whose `ts` lies from the first edit
    prompt row of the label to 300 s after its last one, whatever its line
    position. Record the `wake.sync` rows with `outcome: failed`, the rows
    that carry `dropped`, and the hook rows of the `aged-claude` session after
    the last edit prompt and the `install` each names.
-3. Read the refusal count after the window: the integer `refused` of the
+4. Read the refusal count after the window: the integer `refused` of the
    copied `events.refused.json`, or `0` when both records show the file
    absent. Compare it with `refusedAtPin` of
    `AGED/aged-<LABEL>-attempts.json`.
-4. Write the counts, the file hashes and the result into the Q1 evidence
-   rows of the gate run record.
+5. Write the counts, the chain, the file hashes and the result into the
+   Q1 evidence rows of the gate run record.
 
 Q1 is `PASS` when, after the update, the stage medians are at most 50 ms,
 every edit of the current attempt arrived in the pinned view's head in
@@ -188,12 +200,16 @@ bytes the head never held, or a failed pass in the window, is `FAIL`. Q1 is
 `BLOCKED` when the evidence is missing or contradicts itself: the copy
 cannot be taken stable, `events.jsonl` is absent, an existing file cannot be
 read, the oldest row of the copied files is later than the window start (a
-generation the window needs has been rotated out), `refusedAtPin` is empty,
+generation the window needs has been rotated out), a generation of the
+window's chain is missing (for example `.2` holds the window start and the
+live file the last edit prompt, but `.1` is absent), a pair of the chain is
+not continuous, `refusedAtPin` is empty,
 `events.refused.json` exists without an integer `refused`, the count after
 the window differs from `refusedAtPin`, a row carries `dropped`, the session
 has no hook row after the last edit or one names another install, or an
-edit record does not match the plan. An absent `events.jsonl.1`,
-`events.jsonl.2` or `events.refused.json` is not `BLOCKED` by itself.
+edit record does not match the plan. An absent `events.refused.json`, or an
+absent `events.jsonl.1` or `events.jsonl.2` older than the window's chain, is
+not `BLOCKED` by itself.
 
 The reference value (`judge_aged`) computes, after the update:
 
