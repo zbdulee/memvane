@@ -1,0 +1,38 @@
+docs/dev/contexts/release.md
+  h_42d950683aaaea 26,28-29,33
+memvane/wiki/compile/tests/integration/test_compile_loop_110.py
+  h_42d950683aaaea 157,161-221,242-245,253-254
+memvane/wiki/compile/tests/integration/test_owner_busy.py
+  h_42d950683aaaea 107
+memvane/wiki/compile/tests/integration/test_verify_repair_regressions.py
+  h_42d950683aaaea 273,277-279,281-284
+memvane/wiki/compile/wiki_compile_worker.py
+  h_42d950683aaaea 1710,1712,1714-1715,1832-1833,1837-1838,1863,1873,1880,1888-1889,1899-1903
+memvane/wiki/engines/execution.py
+  h_42d950683aaaea 211-213
+memvane/wiki/intake/api.py
+  h_42d950683aaaea 117,119
+memvane/wiki/intake/wiki_source_intent.py
+  h_42d950683aaaea 153-157,171-172
+memvane/wiki/pipeline/decisions.py
+  h_42d950683aaaea 237-240,278-279,282,287-295,383,394-412,425,431-433,437,446,462,514
+memvane/wiki/pipeline/queues.py
+  h_42d950683aaaea 31-42,144-152,159,162-167,170-171,173-174
+memvane/wiki/pipeline/types.py
+  h_42d950683aaaea 198-199
+memvane/wiki/verify/review_queue.py
+  h_42d950683aaaea 531-532
+memvane/wiki/workspace/ledger_queue.py
+  h_42d950683aaaea 67-70,77,79
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "4dc827802c8ff631acb866c2524e5b28e841f11b",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
