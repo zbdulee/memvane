@@ -1,0 +1,32 @@
+memvane/diagnostics/event_summary.py
+  h_42d950683aaaea 34
+memvane/diagnostics/tests/integration/test_diagnostic_records.py
+  h_42d950683aaaea 218-219,223
+memvane/recall/README.md
+  h_42d950683aaaea 5,7
+memvane/recall/tests/integration/test_dry_run_recall.py
+  h_42d950683aaaea 353-364,590-674
+memvane/recall/verified_rows.py
+  h_42d950683aaaea 270,279,281,335-343,349,415-430,432-442,444,446,456,458-461
+memvane/ui/read_adapters.py
+  h_42d950683aaaea 396
+memvane/ui/tests/integration/test_recall_api.py
+  h_42d950683aaaea 268-270
+ui/dist/assets/app.js
+  h_42d950683aaaea 17
+ui/src/api/types.ts
+  h_42d950683aaaea 290
+ui/src/pages/RecallPage.tsx
+  h_42d950683aaaea 167
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "daabcb37687094648abdf99d9b200391b16be48a",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
