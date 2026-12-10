@@ -1,0 +1,18 @@
+memvane/store/README.md
+  h_42d950683aaaea 18
+memvane/store/view/view_reader.py
+  h_42d950683aaaea 11,78-79,81-89,94-95,261,264-319
+memvane/store/view/view_rows.py
+  h_42d950683aaaea 350,369
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "15170605a6d3f357834ee31b6cb8e778d3887bb1",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
