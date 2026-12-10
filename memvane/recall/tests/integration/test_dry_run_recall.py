@@ -625,129 +625,115 @@ class CurrentSources(DryRunCase):
                     self.assertEqual(result, ([single_a, single_b], {
                         pair['path']: 'source_revision_total_too_large'}))
 
-    def test_a_partial_hash_timeout_does_not_poison_the_shared_source(self):
+    def test_a_partial_hash_at_the_request_cap_is_not_cached(self):
         from memvane.recall import verified_rows as current
 
         source = self.project / 'raw/heron.md'
         cards = self.revision_rows([[source], [source], [source]])
-        now, offsets = 0., []
-
-        def read(fd, size):
-            nonlocal now
-            offsets.append(os.lseek(fd, 0, os.SEEK_CUR))
-            data = os.read(fd, size)
-            if len(offsets) == 1:
-                now += .011
-            return data
-
-        with mock.patch.object(current, 'time', SimpleNamespace(monotonic=lambda: now)), \
-                mock.patch.object(current, '_CHUNK_BYTES', 16), \
-                mock.patch.object(current, 'os', wraps=os) as raw:
-            raw.read.side_effect = read
-            result = current.filter_current_sources(cards, self.source_decision(), None, .100, RecallTrace())
-        self.assertEqual(result, (cards[1:], {cards[0]['path']: 'source_revision_budget'}))
-        self.assertEqual(offsets.count(0), 2)
-        self.assertGreater(offsets[-1], 0)
-
-    def test_later_cards_can_use_unspent_time_within_the_request_cap(self):
-        from memvane.recall import verified_rows as current
-
-        sources = [self.project / 'raw' / name for name in ('heron.md', 'glacier.md', 'mosaic.md')]
-        cards = self.revision_rows([[path] for path in sources])
-
-        def read(fd, size):
-            nonlocal now
-            now += next(durations)
-            return os.read(fd, size)
-
-        for deadline, reason in ((.100, 'source_revision_budget'), (.025, 'source_hook_deadline')):
-            with self.subTest(deadline=deadline):
-                durations = iter((.002, .012, .017))
-                now = 0.
-                with mock.patch.object(current, 'time', SimpleNamespace(monotonic=lambda: now)), \
-                        mock.patch.object(current, 'os', wraps=os) as raw:
-                    raw.read.side_effect = read
-                    result = current.filter_current_sources(cards, self.source_decision(), None, deadline,
-                                                            RecallTrace())
-                self.assertEqual(result, (cards[:2], {cards[2]['path']: reason}))
-                self.assertEqual(raw.read.call_count, 3)
-
-    def test_a_short_hook_deadline_classifies_a_middle_card_timeout(self):
-        from memvane.recall import verified_rows as current
-
-        sources = [self.project / 'raw' / name for name in ('heron.md', 'glacier.md', 'mosaic.md')]
-        cards = self.revision_rows([[path] for path in sources])
-        durations = iter((.002, .011, .002))
         now = 0.
 
         def read(fd, size):
             nonlocal now
-            now += next(durations)
+            data = os.read(fd, size)
+            now += .101
+            return data
+
+        reader = current._SourceReader(self.source_decision(), None, 1, .100)
+        with mock.patch.object(current, 'time', SimpleNamespace(monotonic=lambda: now)), \
+                mock.patch.object(current, '_CHUNK_BYTES', 16), \
+                mock.patch.object(current, 'os', wraps=os) as raw, \
+                mock.patch.object(current, '_SourceReader', return_value=reader):
+            raw.read.side_effect = read
+            result = current.filter_current_sources(cards, self.source_decision(), None, 1, RecallTrace())
+        self.assertEqual(result, ([], {row['path']: 'source_revision_budget' for row in cards}))
+        self.assertFalse(reader.seen)
+        raw.read.assert_called_once()
+
+    def test_three_cards_share_one_deadline_without_a_per_card_cutoff(self):
+        from memvane.recall import verified_rows as current
+
+        sources = [self.project / 'raw' / name for name in ('heron.md', 'glacier.md', 'mosaic.md')]
+        cards = self.revision_rows([[path] for path in sources])
+        for deadline, delays, count, elapsed, reason, field in (
+                (1., (.013, .014, .015), 3, 42, None, None),
+                (1., (.013, .091), 1, 104, 'source_revision_budget', 'sourceRevisionOverBudget'),
+                (.025, (.013, .014), 1, 27, 'source_hook_deadline', 'sourceRevisionHookDeadline')):
+            with self.subTest(deadline=deadline, delays=delays):
+                now = 0.
+                durations = iter(delays)
+
+                def read(fd, size):
+                    nonlocal now
+                    now += next(durations)
+                    return os.read(fd, size)
+
+                trace = mock.Mock(spec=RecallTrace)
+                with mock.patch.object(current, 'time', SimpleNamespace(monotonic=lambda: now)), \
+                        mock.patch.object(current, 'os', wraps=os) as raw:
+                    raw.read.side_effect = read
+                    kept, discarded = current.filter_current_sources(cards, self.source_decision(),
+                                                                     None, deadline, trace)
+                self.assertEqual(len(kept), count)
+                self.assertEqual(kept, cards[:count])
+                self.assertEqual(discarded, {row['path']: reason for row in cards[count:]})
+                self.assertEqual(raw.read.call_count, len(delays))
+                counts = {field: len(discarded)} if field else {}
+                trace.fields.assert_called_once_with(sourceCurrentnessMs=elapsed,
+                                                     sourceCurrentnessDropped=len(discarded), **counts)
+                if reason:
+                    trace.note.assert_called_once_with('laya_' + reason)
+                else:
+                    trace.note.assert_not_called()
+                trace.final.assert_not_called()
+
+    def test_a_slow_card_yields_between_sources_and_keeps_its_completed_hashes(self):
+        from memvane.recall import verified_rows as current
+
+        first, second, third = [self.project / 'raw' / name
+                                for name in ('heron.md', 'glacier.md', 'mosaic.md')]
+        cards = self.revision_rows([[first, second], [third], [first]])
+        now, reads = 0., []
+
+        def read(fd, size):
+            nonlocal now
+            reads.append(os.fstat(fd).st_ino)
+            now += .013
             return os.read(fd, size)
 
-        trace = mock.Mock(spec=RecallTrace)
-        # The second read crosses its 12ms share while the 18ms hook is still live.
         with mock.patch.object(current, 'time', SimpleNamespace(monotonic=lambda: now)), \
                 mock.patch.object(current, 'os', wraps=os) as raw:
             raw.read.side_effect = read
-            result = current.filter_current_sources(cards, self.source_decision(), None, .018, trace)
-        self.assertEqual(result, ([cards[0], cards[2]], {cards[1]['path']: 'source_hook_deadline'}))
-        self.assertEqual(raw.read.call_count, 3)
-        trace.fields.assert_called_once_with(sourceCurrentnessMs=15, sourceCurrentnessDropped=1,
-                                             sourceRevisionHookDeadline=1)
-        trace.note.assert_called_once_with('laya_source_hook_deadline')
-        trace.final.assert_not_called()
+            result = current.filter_current_sources(cards, self.source_decision(), None, 1, RecallTrace())
+        self.assertEqual(result, (cards, {}))
+        self.assertEqual(reads, [path.stat().st_ino for path in (first, third, second)])
 
-    def test_card_parser_startup_does_not_consume_the_source_read_budget(self):
+    def test_card_parser_time_counts_toward_the_request_and_hook_deadlines(self):
         from memvane.recall import verified_rows as current
         from memvane.wiki.card import api as card
 
         path = 'concepts/heron.md'
         rows = [{'path': path, 'body': (self.fixture.wiki / path).read_text(encoding='utf-8')}]
         normalize_newlines = card.normalize_newlines
-        for deadline, expected, reads in ((.100, (rows, {}), 1),
-                                          (.018, ([], {path: 'source_hook_deadline'}), 0)):
-            with self.subTest(deadline=deadline):
+        for deadline, delay, expected, reads in (
+                (1., .020, (rows, {}), 1),
+                (.018, .020, ([], {path: 'source_hook_deadline'}), 0),
+                (1., .101, ([], {path: 'source_revision_budget'}), 0)):
+            with self.subTest(deadline=deadline, delay=delay):
                 now = 0.
 
                 def cold_normalize(text):
                     nonlocal now
-                    now += .020
+                    now += delay
                     return normalize_newlines(text)
 
                 with mock.patch.object(current, 'time', SimpleNamespace(monotonic=lambda: now)), \
                         mock.patch.object(card, 'normalize_newlines', side_effect=cold_normalize), \
                         mock.patch.object(current, 'os', wraps=os) as raw:
+                    raw.read.side_effect = lambda fd, size: os.read(fd, size)
                     result = current.filter_current_sources(rows, self.source_decision(), None, deadline,
                                                             RecallTrace())
                 self.assertEqual(result, expected)
                 self.assertEqual(raw.read.call_count, reads)
-
-    def test_unused_request_time_is_available_without_taking_the_next_cards_share(self):
-        from memvane.recall import verified_rows as current
-
-        sources = [self.project / 'raw' / name for name in ('heron.md', 'glacier.md')]
-        first, second = self.revision_rows([[path] for path in sources])
-        for cards, durations, expected in (
-                ([first], [.014], ([first], {})),
-                ([first], [.031], ([], {first['path']: 'source_revision_budget'})),
-                ([first, second], [.021, .003], ([second], {first['path']: 'source_revision_budget'}))):
-            with self.subTest(durations=durations):
-                now = 0.
-                delays = iter(durations)
-
-                def read(fd, size):
-                    nonlocal now
-                    now += next(delays)
-                    return os.read(fd, size)
-
-                with mock.patch.object(current, 'time', SimpleNamespace(monotonic=lambda: now)), \
-                        mock.patch.object(current, 'os', wraps=os) as raw:
-                    raw.read.side_effect = read
-                    result = current.filter_current_sources(cards, self.source_decision(), None,
-                                                            .100, RecallTrace())
-                self.assertEqual(result, expected)
-                self.assertEqual(raw.read.call_count, len(cards))
 
     def test_b14_edit_does_not_start_a_source_read_after_its_deadline(self):
         from memvane.journal import api as journal

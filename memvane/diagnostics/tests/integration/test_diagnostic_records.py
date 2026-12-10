@@ -222,7 +222,7 @@ class DiagnosticRecordTests(FixtureCase):
                       'stillCurrent=801ms checkout=7ms', output)
         self.assertIn('recall source drops: total=6 tooLarge=3 totalTooLarge=3', output)
         lines = {line['line']: line for line in api.slo_lines(event_log.read(self.state), 24)}
-        self.assertEqual((lines['stage']['sourceCurrentness'], lines['stage']['sourceCurrentnessTarget']), (2, 30))
+        self.assertEqual((lines['stage']['sourceCurrentness'], lines['stage']['sourceCurrentnessTarget']), (2, 100))
         self.assertTrue(api.emit('wake.sync', outcome='failed', reason='target_deferred', state_root=self.state))
         self.assertTrue(api.emit('wake.sync', outcome='indexed', state_root=self.state))
         self.assertIn('sync consecutive failed passes: 0 last ok ', summary())

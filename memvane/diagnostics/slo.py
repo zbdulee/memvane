@@ -28,7 +28,7 @@ SYNC_FLOOR = 5
 # standard target and shows the large verdict beside it.
 HOOK = {'withoutSelector': (700, 1200), 'withSelector': (1500, 2500), 'withSelectorLarge': (2000, 3000)}
 STAGES = (('pinMs', 'pin', 50), ('lexicalMs', 'lexical', 50),
-          ('sourceCurrentnessMs', 'sourceCurrentness', 30),
+          ('sourceCurrentnessMs', 'sourceCurrentness', 100),
           ('stillCurrentMs', 'stillCurrent', 50), ('checkoutMs', 'checkout', 300))
 LEXICAL_LARGE = 150
 LARGE_CARDS = 1000

@@ -1,6 +1,7 @@
 """Card selection and the served answer of rows the index already verified."""
 from __future__ import annotations
 
+from collections import deque
 from contextlib import ExitStack
 import hashlib
 import os
@@ -278,8 +279,8 @@ _SOURCE_COUNTS = {SOURCE_CHANGED: 'sourceRevisionChanged',
                   SOURCE_TOO_LARGE: 'sourceRevisionTooLarge',
                   SOURCE_TOTAL_TOO_LARGE: 'sourceRevisionTotalTooLarge',
                   SOURCE_HOOK_DEADLINE: 'sourceRevisionHookDeadline'}
-_READ_REQUEST_SECONDS = 0.030
-_READ_CARD_RESERVE_SECONDS = 0.010
+_SOURCE_CHECK_SECONDS = 0.100
+_CARD_TURN_SECONDS = 0.010
 _READ_BYTES = 8 * 1024 * 1024
 _CHUNK_BYTES = 64 * 1024
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -296,7 +297,7 @@ def _signature(info):
 
 
 class _SourceReader:
-    def __init__(self, decision, linked, deadline):
+    def __init__(self, decision, linked, deadline, source_deadline):
         main = Path(decision['projectRoot'])
         self.root = main if linked is None else Path(linked['worktreeProjectRoot'])
         self.roots = {}
@@ -306,17 +307,14 @@ class _SourceReader:
                 source_root = Path(item['sourceRoot'])
                 if source_root == main or main in source_root.parents:
                     self.roots[item['name']] = source_root.relative_to(main)
-        self.request_deadline = deadline
-        self.card_deadline = deadline
+        self.deadline = min(deadline, source_deadline)
+        self.deadline_reason = SOURCE_HOOK_DEADLINE if deadline <= source_deadline else SOURCE_BUDGET
         self.remaining_bytes = _READ_BYTES
         self.seen = {}
 
     def _check_time(self):
-        now = time.monotonic()
-        if now >= self.request_deadline:
-            raise _Unverified(SOURCE_HOOK_DEADLINE)
-        if now >= self.card_deadline:
-            raise _Unverified(SOURCE_BUDGET)
+        if time.monotonic() >= self.deadline:
+            raise _Unverified(self.deadline_reason)
 
     def _path(self, revision):
         path = revision['path']
@@ -424,20 +422,25 @@ class _SourceReader:
         charged.add(key)
         return value
 
-    def check_card(self, revisions, card_deadline):
-        self.card_deadline = card_deadline
-        self.remaining_bytes = _READ_BYTES
+    def check_card(self, revisions):
+        """Yield between complete source checks and return the card's outcome."""
+        remaining_bytes = _READ_BYTES
         charged = set()
         try:
             self._check_time()
             if not revisions:
                 return SOURCE_UNVERIFIED
-            for revision in revisions:
+            for index, revision in enumerate(revisions):
+                if index:
+                    yield
                 self._check_time()
                 root, path = self._path(revision)
                 size = revision['size']
+                # Another card can use this reader while this check is suspended.
+                self.remaining_bytes = remaining_bytes
                 if self._revision(root, path, size, charged) != (revision['sha256'], size):
                     return SOURCE_CHANGED
+                remaining_bytes = self.remaining_bytes
             self._check_time()
         except FileNotFoundError:
             return 'source_revision_absent'
@@ -448,35 +451,38 @@ class _SourceReader:
         return None
 
 
+def _source_rejections(reader, prepared):
+    pending = deque((path, reader.check_card(revisions)) for path, revisions in prepared)
+    rejected = {}
+    while pending:
+        path, check = pending.popleft()
+        turn_ends = time.monotonic() + _CARD_TURN_SECONDS
+        try:
+            next(check)
+            while time.monotonic() < turn_ends:
+                next(check)
+        except StopIteration as finished:
+            if finished.value is not None:
+                rejected[path] = finished.value
+        else:
+            pending.append((path, check))
+    return rejected
+
+
 def filter_current_sources(rows, decision, linked, deadline, trace):
     """Return the current cards in order and the rejection reason by card path."""
     started = time.monotonic()
     from memvane.wiki.card.api import card_revisions, normalize_newlines
 
-    reader = _SourceReader(decision, linked, deadline)
-    # Prepare the final rows' revisions before starting the file-read clock.
-    # The parser's first import must fit the hook deadline, but uses no raw I/O.
-    prepared = [(row, card_revisions(normalize_newlines(row['body']))
-                 if time.monotonic() < deadline else []) for row in rows]
-    read_started = time.monotonic()
-    remaining = max(0., deadline - read_started)
-    budget = min(_READ_REQUEST_SECONDS, remaining)
-    reserve = min(_READ_CARD_RESERVE_SECONDS, budget / max(1, len(prepared)))
-    read_deadline = min(deadline, read_started + budget)
-    kept, discarded, counts = [], {}, {}
-    for position, (row, revisions) in enumerate(prepared, 1):
-        # Let this card use unspent request time while reserving the shares
-        # of the cards that have yet to be checked.
-        card_deadline = read_deadline - (len(prepared) - position) * reserve
-        reason = reader.check_card(revisions, card_deadline)
-        if reason == SOURCE_BUDGET and remaining < _READ_REQUEST_SECONDS:
-            # The hook deadline reduced this card's time share.
-            reason = SOURCE_HOOK_DEADLINE
-        if reason is None:
-            kept.append(row)
-        else:
-            discarded[row['path']] = reason
-            counts[reason] = counts.get(reason, 0) + 1
+    reader = _SourceReader(decision, linked, deadline, started + _SOURCE_CHECK_SECONDS)
+    prepared = [(row['path'], card_revisions(normalize_newlines(row['body']))
+                 if time.monotonic() < reader.deadline else []) for row in rows]
+    rejected = _source_rejections(reader, prepared)
+    kept = [row for row in rows if row['path'] not in rejected]
+    discarded = {row['path']: rejected[row['path']] for row in rows if row['path'] in rejected}
+    counts = {}
+    for reason in discarded.values():
+        counts[reason] = counts.get(reason, 0) + 1
     for reason in counts:
         trace.note('laya_' + reason)
     trace.fields(sourceCurrentnessMs=round((time.monotonic() - started) * 1000, 3),

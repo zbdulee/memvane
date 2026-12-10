@@ -2,7 +2,7 @@
 
 게시된 선택 view를 읽고 검색 결과를 구성한다. 게시 head가 없을 때 다른 view로 대체하지 않는다.
 
-Selector나 순위 선택이 끝나면 최종 최대 3장의 `sourceRevisions`에 대해 요청 checkout의 허용 raw root에서 원문 길이와 SHA-256을 대조한다. 원문은 길이가 같을 때만 읽는다. 심볼릭 링크와 raw root의 장치 경계를 넘는 경로는 제외한다. 끝까지 확인한 해시는 같은 요청에서 공유하며, 읽기를 마치지 못한 원문은 다음 카드가 다시 확인할 수 있다. 카드마다 원문 합계 8MiB를 허용한다. 카드의 인용 목록을 해석한 뒤 원문 열기와 해시를 시작한다. 원문 확인에는 요청 전체 30ms와 요청 잔여 시간 중 짧은 시간을 쓴다. 아직 검사하지 않은 카드마다 최대 10ms를 남겨 두고, 여유 시간과 앞 카드가 쓰지 않은 시간은 검사 중인 카드가 쓴다. 요청 마감과 `sourceCurrentnessMs`에는 인용 목록을 해석하는 시간도 포함한다. 원문을 확인할 수 없으면 해당 카드를 빼고 빈자리는 채우지 않는다. 검색 생략과 Selector 0건에서는 원문을 읽지 않는다.
+Selector나 순위 선택이 끝나면 최종 최대 3장의 `sourceRevisions`에 대해 요청 checkout의 허용 raw root에서 원문 길이와 SHA-256을 대조한다. 원문은 길이가 같을 때만 읽는다. 심볼릭 링크와 raw root의 장치 경계를 넘는 경로는 제외한다. 끝까지 확인한 해시는 같은 요청에서 공유하며, 읽기를 마치지 못한 원문은 다음 카드가 다시 확인할 수 있다. 카드마다 원문 합계 8MiB를 허용한다. 인용 목록 파싱부터 원문 열기와 해시까지 요청 전체 100ms와 요청의 남은 마감 시간 중 짧은 시간을 쓴다. 카드 순서대로 시작하고, 10ms 몫을 쓴 카드는 원문 하나의 확인을 마친 뒤 다음 카드에 차례를 넘긴다. 함께 기다리는 카드의 확인을 진행한 뒤 이어서 검사하며, 시간 때문에 카드를 제외하는 기준은 요청 전체 마감이다. `sourceCurrentnessMs`는 인용 목록 파싱과 원문 확인을 모두 포함한 벽시계 경과 시간이다. 원문을 확인할 수 없으면 해당 카드를 빼고 빈자리는 채우지 않는다. 검색 생략과 Selector 0건에서는 원문을 읽지 않는다.
 
 원문이 확인된 카드가 있으면 기존 head 확인에서 검색 pin과 같은 checkout digest와 게시 세대인지 대조한다. 변경 시 각각 `source_checkout_changed`와 `source_view_changed`로 끝나며, 재확인 시각이 요청 마감을 넘으면 `source_hook_deadline`으로 끝난다. 원문 검증에서 전원 탈락하면 `source_currentness_empty`로 끝난다. 이벤트와 Query Playground에는 `source_revision_absent`·`source_revision_changed`·`source_revision_unverified`·`source_revision_budget`·`source_revision_too_large`·`source_revision_total_too_large`·`source_hook_deadline`을 기록한다. 실제 크기가 인용 값과 일치할 때 단일 원문이 8MiB를 넘으면 `source_revision_too_large`, 원문 합계가 8MiB를 넘으면 `source_revision_total_too_large`다. Playground는 카드별 탈락 사유를 표시한다.
 

@@ -13,6 +13,8 @@
 - `api.slo_lines(rows, hours, *, state_root, text)`: 설치 하나의 SLO 줄이다. 기본은 dict 목록이고 `text=True`면 escape된 문자열이다. semantic 줄은 `SEMANTIC_USED = ('complete', 'partial')`, `fullCoverage`, `arenaFullCoverage`, `partial` 건수, `vectorSource == 'arena'` 비율을 센다. 프롬프트 검색 게이트가 건너뛴 행(`needDecision == 'skip'`)은 `hook`·`stage`·`semantic`·`selector`·`host` 줄 집계에서 제외하고, `search_need_slo.py`의 `search_need_line`이 별도 `searchNeed` 줄(`skipRate`·`shadowSkipRate`·`skipMsP50`·`skipMsP95`·`savedMsP50`·`shadowHighCosine`·`shadowSelectorAnswered`·`manualAfterSkip`·`reaskAfterSkip`)을 계산한다.
 - `api.reassemble_diagnostic(rows, diagnostic_id)`: 명시적으로 요청할 때만 진단 본문을 재조립한다. 결과는 `complete`, `incomplete`(ID 오류·누락·200행 초과·결함), `unavailable`(재조립기 실패) 중 하나다.
 
+`sourceCurrentnessMs`는 카드 인용 목록의 파싱을 시작하기 전부터 원문 길이·SHA 확인이 끝날 때까지의 벽시계 경과 시간이다. `stage.sourceCurrentnessTarget`은 이 단계의 p50 목표인 100ms다.
+
 escape 규칙: 제어·format(Bidi 제어 포함)·surrogate·줄/문단 구분 문자는 `\xNN`·`\uNNNN` 형태 텍스트가 된다. JSON 출력은 같은 문자를 `\u` escape로 바꾼다. 저장된 바이트는 바꾸지 않는다.
 
 `skills/logs/scripts/logs.py`는 이 함수로 화면을 그린다. `--all`의 다중 대상 해석(`registry.log_targets`)과 `--register`, `--learning-check`는 상위 도메인을 쓰므로 skill에 남는다. `skills/logs/scripts/logs_slo.py`는 `slo.py`의 이름을 다시 내보낸다.
