@@ -120,13 +120,10 @@ class CompileLoop(FixtureCase):
         self.assertEqual(self.queued(), [])
 
     def test_f16_a_new_selected_edit_probes_an_exhausted_quota_gate(self):
-        from datetime import datetime, timezone
-        from memvane.wiki.card import wiki_freshness as refresh_writer
-
         self.edit()
         second = 'docs/new-route.md'
         calls = []
-        now_ns = time.time_ns()
+        now = time.time()
         recovered = False
 
         def extract(_argv, payload, _timeout, _root):
@@ -136,20 +133,16 @@ class CompileLoop(FixtureCase):
             return {'candidates': []}, None, 0
 
         with patch.object(self, 'extract', extract), \
-                patch.object(time, 'time', side_effect=lambda: now_ns / 1e9), \
-                patch.object(time, 'time_ns', side_effect=lambda: now_ns):
+                patch.object(time, 'time', side_effect=lambda: now):
             for delay in (600, 1200, 2400, 4800, 7200, 86400):
                 self.assertEqual(self.selected_pass()['state'], 'drained')
-                now_ns += delay * 10**9
+                now += delay
             self.assertEqual(calls, [SOURCE] * 6)
             self.assertIsNone(self.selected_pass()['nextDue'])
             self.assertEqual(calls, [SOURCE] * 6)
 
             self.project.write_note(second, 'A distinct edited source.\n')
-            stamp = datetime.fromtimestamp(now_ns / 1e9, timezone.utc).isoformat()
-            with patch.object(refresh_writer, '_now_iso', return_value=stamp):
-                self.assertIsNotNone(wiki_freshness.record_pending_refresh(self.root, second, 'claude'))
-            now_ns += 10**9
+            self.assertIsNotNone(wiki_freshness.record_pending_refresh(self.root, second, 'claude'))
             pending = wiki_freshness.unresolved_pending_refreshes_strict(self.root)
             plan = execution.work_availability(self.root, self.config, pending)
             self.assertEqual((plan['runnable']['refresh'], plan['quotaOnly']['source']), (1, 1))

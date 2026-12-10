@@ -18,7 +18,6 @@ from memvane.wiki.pipeline.types import (CARD_IMAGE_KIND, DEDUP_STATES, DISCARD_
                                          UNOWNED_CARD_KIND, VERIFY_PROOF_KIND, VERIFY_VERDICT_KIND,
                                          PipelineError, provider_block, verify_retry_due)
 from memvane.wiki.pipeline.verify_queue import IN_TARGET_LIST, target_list_param
-from memvane.wiki.workspace.api import parse_ts
 
 
 def _dumps(value: object) -> str:
@@ -299,7 +298,7 @@ class DecisionLedgerMixin:
             else:
                 category, due = self.job_provider_availability(
                     kind, row.get('jobId'), resolve(job), limits, now,
-                    refresh_at=parse_ts(job.get('ts')) if kind == 'refresh' else None)
+                    refresh_at=job.get('refreshAt') if kind == 'refresh' else None)
                 if category == 'settlementWaiting':
                     work['settlementWaiting'] += 1
                     if kind == 'source':

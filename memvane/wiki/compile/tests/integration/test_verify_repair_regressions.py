@@ -231,7 +231,6 @@ class VerifyRepairRegressions(ReviewReload):
 
     def test_f16_new_work_reopens_only_one_codex_probe_without_reset(self):
         from memvane.wiki.compile.selected_execution import work_availability
-        from memvane.wiki.engines.execution import extract_limit
 
         self.fresh_project()
         self.config['compile'].setdefault('budget', {})['verifyPerRun'] = 1
@@ -240,15 +239,19 @@ class VerifyRepairRegressions(ReviewReload):
         (auth / 'auth.json').write_text(json.dumps({'tokens': {'account_id': 'same-account'}}))
         self.compile_card('alpha', engine='codex')
         banner = "You've hit your usage limit. Try again in 4 days."
-        limit = extract_limit('codex', '', banner)
-        self.assertEqual(limit, {'code': 'usage_limit_reached'})
+        quota_cli = [sys.executable, '-B', '-c', f'import sys; print({banner!r}, file=sys.stderr); sys.exit(1)']
+        run_extractor = engines_api.run_extractor
         calls = []
         now_ns = time.time_ns()
         recovered = False
 
-        def reply(_argv, payload, _timeout, _root):
+        def reply(_argv, payload, timeout, root):
             calls.append(Path(payload['card']['path']).name)
-            return (PASS, None, 0) if recovered else (limit, 'provider_limit', 1)
+            if recovered:
+                return PASS, None, 0
+            result = run_extractor(quota_cli, payload, timeout, root)
+            self.assertEqual(result, ({'code': 'usage_limit_reached'}, 'provider_limit', 1))
+            return result
 
         with mock.patch.dict(os.environ, {'CODEX_HOME': str(auth)}), \
                 mock.patch.object(time, 'time', side_effect=lambda: now_ns / 1e9), \

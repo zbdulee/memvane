@@ -10,7 +10,7 @@ import subprocess
 import time
 
 from memvane.kernel.resource_deferred import ResourceDeferred
-from memvane.wiki.workspace.api import selected, recheck, queue_busy as _queue_busy, deferred_result
+from memvane.wiki.workspace.api import deferred_result, parse_ts, queue_busy as _queue_busy, recheck, selected
 from memvane.wiki.workspace.types import DEFERRED_REASONS as _DEFERRED_REASONS
 
 def wiki_matches(root: Path, wiki_root: Path, text: str, top_k: int,
@@ -230,9 +230,10 @@ def work_availability(project: Path, config: dict, refreshes=(), *, now=None):
         with pipeline.open_pipeline(project, readonly=True) as store:
             from memvane.wiki.card.api import wiki_root_of
             blocked = store.blocked_card_targets(project, wiki_root_of(project, config))
+            pending = ({**event, 'refreshAt': parse_ts(event.get('ts'))} for event in refreshes)
             return store.work_availability(source_engines=lambda job: compile_provider_engines(compile_cfg, job),
                                            verify_engines=lambda job: verify_provider_engines(compile_cfg, job),
-                                           refreshes=refreshes, now=now, blocked_targets=blocked,
+                                           refreshes=pending, now=now, blocked_targets=blocked,
                                            engine_context=lambda job: verification_environment(project, compile_cfg,
                                                                                                  job.get('engine')))
     except FileNotFoundError:
