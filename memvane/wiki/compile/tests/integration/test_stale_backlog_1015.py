@@ -99,41 +99,45 @@ class StaleSourceBacklog(FixtureCase):
         drift = self.job(self.paths[0])
         drift['selectedRoute']['scopeId'] = '1' * 32
         self.write_jobs([drift])
+        before = self.remaining_jobs()
         report, calls = self.run_pass()
         self.assertEqual(calls, [])
-        self.assertEqual(self.remaining_jobs(), [drift])
+        self.assertEqual(self.remaining_jobs(), before)
         self.assertEqual(report.get('completed', 0) + report.get('staleDropped', 0), 0)
 
     def test_identity_absent_job_is_retained(self):
         job = self.job(self.paths[0])
         job.pop('selectedRoute')
         self.write_jobs([job])
+        before = self.remaining_jobs()
         report, calls = self.run_pass()
         self.assertEqual(calls, [])
-        self.assertEqual(self.remaining_jobs(), [job])
+        self.assertEqual(self.remaining_jobs(), before)
         self.assertEqual(report.get('completed', 0) + report.get('staleDropped', 0), 0)
 
     def test_selected_proof_failure_returns_jobs_to_normal_queue(self):
         old = self.job('docs/old.md', stale=True)
         self.write_jobs([old])
+        before = self.remaining_jobs()
         with patch.object(workspace, 'recheck', side_effect=ValueError('synthetic route drift')):
             try:
                 self.run_pass()
             except ValueError:
                 pass
-        self.assertEqual(self.remaining_jobs(), [old])
+        self.assertEqual(self.remaining_jobs(), before)
         self.assertEqual(list(self.queue.parent.glob('source-queue.jsonl.claimed.*')), [])
 
     def test_repeated_partition_owner_busy_never_consumes_orphan_retry_count(self):
         jobs = [self.job('docs/old.md', stale=True), self.job(self.paths[0])]
         self.write_jobs(jobs)
+        before = self.remaining_jobs()
         with patch.object(worker, 'recover_pending_refreshes'), \
              patch.object(intake, 'reconcile_discards'), \
              patch.object(workspace, 'recheck', side_effect=ResourceDeferred('owner_busy')):
             for _ in range(4):
                 with self.assertRaisesRegex(ResourceDeferred, 'owner_busy'):
                     self.run_pass()
-        self.assertEqual(self.remaining_jobs(), jobs)
+        self.assertEqual(self.remaining_jobs(), before)
         self.assertEqual(list(self.queue.parent.glob('source-queue.jsonl.claimed.*')), [])
         self.assertEqual([row.get('_requeue_count', 0) for row in self.remaining_jobs()], [0, 0])
 
@@ -142,6 +146,7 @@ class StaleSourceBacklog(FixtureCase):
         completed, remaining = self.job(self.paths[0]), self.job(self.paths[1])
         self.config['compile']['budget']['extractorPerRun'] = 1
         self.write_jobs([old, completed, remaining])
+        queued_old, _, queued_remaining = self.remaining_jobs()
         recheck, settle = workspace.recheck, intake.settle_job
         settled = []
 
@@ -160,7 +165,7 @@ class StaleSourceBacklog(FixtureCase):
             with self.assertRaisesRegex(ResourceDeferred, 'owner_busy'):
                 self.run_pass()
         self.assertEqual(settled, self.paths[:1])
-        self.assertCountEqual(self.remaining_jobs(), [old, remaining])
+        self.assertCountEqual(self.remaining_jobs(), [queued_old, queued_remaining])
         self.assertEqual(list(self.queue.parent.glob('source-queue.jsonl.claimed.*')), [])
         self.assertEqual(len(self.remaining_jobs()), 2)
         report, calls = self.run_pass()
