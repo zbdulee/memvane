@@ -65,9 +65,9 @@ Q1 evidence (the operator fills these from the evidence of `docs/release.md` 「
 |---|---|---|---|
 | A1116 | edit arrivals | `AGED/aged-A1116-attempts.json`, `AGED/aged-A1116.json` | `<n>` of `<n>` edits `arrived` in the pinned view, in order; attempt id, prompt SHA and mark match the plan: `<yes/no>`; pin unchanged: `<yes/no>` |
 | A1116 | recall stage medians | `Q2/aged.json` `after` | `pinMs` `<ms>`, `lexicalMs` `<ms>`, `stillCurrentMs` `<ms>` (`<n>` prompts) |
-| A1116 | log copy | `AGED/q1-log-A1116/` | taken `<time>`, window end `<time>`; size, inode and SHA-256 before and after the copy equal: `<yes/no>`; SHA-256 per file `<…>`; oldest kept row `<time>` (not after the window start) |
+| A1116 | log copy | `AGED/q1-log-A1116/` | taken `<time>`, window end `<time>` (last edit prompt row + 300 s); per name present or absent, size, inode and SHA-256 equal before and after the copy: `<yes/no>`; `events.jsonl` SHA-256 `<…>`, `.1` `<SHA-256 or absent>`, `.2` `<SHA-256 or absent>`, `events.refused.json` `<SHA-256 or absent>`; oldest copied row `<time>` (not after the window start) |
 | A1116 | failed passes in the window | log copy, every line | `wake.sync` `outcome: failed`: `<n>`; rows with `dropped`: `<n>` |
-| A1116 | refusal count | `events.refused.json`, `refusedAtPin` | `<n>` / `<n>` |
+| A1116 | refusal count | `refused` of the copied `events.refused.json` (`0` when absent in both records), `refusedAtPin` of `AGED/aged-A1116-attempts.json` | `<n>` / `<n>` |
 | A1116 | route | log copy, `aged-claude` hook rows after the last edit | `<n>` rows, `install` = pinned `installId`: `<yes/no>` |
 | B1116 | the same rows before the update | `AGED/aged-B1116*.json`, `AGED/q1-log-B1116/` | noted, not judged |
 

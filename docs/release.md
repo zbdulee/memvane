@@ -144,24 +144,37 @@ The operator judges from three kinds of evidence. The collected files in
 |---|---|---|
 | Edit arrival records | `AGED/aged-A1116-attempts.json` and `sync.edits` of `AGED/aged-A1116.json` | per edit of the current attempt: attempt id, prompt SHA and mark matching the plan's prompt, state `arrived`, the arrival's view, generation, ordinal and time, each arrival after the previous one; `sync.pin` the same in every observation |
 | Recall stage values | `after` of `Q2/aged.json` (the question prompts' `recall` rows) | `pinMs`, `lexicalMs`, `stillCurrentMs` per prompt and their medians |
-| Hook log (independent) | on the smoke account, `~/.local/state/memvane/v2/installs/<installId>/` with `<installId>` from `AGED/aged-fixture.json`: `events.jsonl`, `events.jsonl.1`, `events.jsonl.2`, `events.refused.json` | every row whose `ts` falls in the observation window, in any line position |
+| Hook log (independent) | on the smoke account, the install state root `~/.local/state/memvane/v2/installs/<installId>/` with `<installId>` from `AGED/aged-fixture.json`: `events.jsonl` and, when they exist, `events.jsonl.1`, `events.jsonl.2` and `events.refused.json` | every row whose `ts` falls in the observation window, in any line position |
+| Refusal count at the pin | `refusedAtPin` at the top level of `AGED/aged-<LABEL>-attempts.json` (written by `aged-run` when it pins the install) | the count of log writes the product had refused before the first edit: `0` when the counter file did not exist, empty (`null`) when it could not be read |
 
-The hook log is taken once per label, after the window of that label has
-ended (300 s after its last edit prompt row; `aged-collect` prints
-`windowLeft` while it is open):
+The product's log writer (`memvane/diagnostics/event_log.py`) creates these
+files only as it needs them. `events.jsonl` exists from the first written
+row. `events.jsonl.1` appears at the first rotation, when the live file
+passes 4 MiB, and `events.jsonl.2` at the second; before that they do not
+exist. `events.refused.json` is created by the first refused write, so a run
+without a refusal has none, and that absence means a count of `0`. A missing
+file is therefore not evidence of a problem by itself.
 
-1. On the smoke account, record each of the four files' size, inode and
-   SHA-256, copy them unchanged into `AGED/q1-log-<LABEL>/` in the private
-   evidence store, and record size, inode and SHA-256 again. A difference
-   between the two records means a write or a rotation during the copy:
-   take the copy again.
+The window of a label ends 300 s after its last edit prompt row: the `recall`
+row whose `prompt.sha256` is the last edit's `promptSha256` in the attempts
+file. The hook log is taken once per label, after that time:
+
+1. On the smoke account, record for each of the four names whether it
+   exists and, for each that does, its size, inode and SHA-256. Copy the
+   existing files unchanged into `AGED/q1-log-<LABEL>/` in the private
+   evidence store, then take the same record again. A difference between
+   the two records (a size, inode or hash, or a file that appeared or
+   disappeared) means a write or a rotation during the copy: take the copy
+   again.
 2. From the copies, list every row whose `ts` lies from the first edit
    prompt row of the label to 300 s after its last one, whatever its line
    position. Record the `wake.sync` rows with `outcome: failed`, the rows
    that carry `dropped`, and the hook rows of the `aged-claude` session after
    the last edit prompt and the `install` each names.
-3. Compare the `refused` count of `events.refused.json` with `refusedAtPin`
-   of `AGED/aged-<LABEL>.json`.
+3. Read the refusal count after the window: the integer `refused` of the
+   copied `events.refused.json`, or `0` when both records show the file
+   absent. Compare it with `refusedAtPin` of
+   `AGED/aged-<LABEL>-attempts.json`.
 4. Write the counts, the file hashes and the result into the Q1 evidence
    rows of the gate run record.
 
@@ -173,10 +186,14 @@ the window and no row with `dropped`, the refusal count equals
 pinned `installId` (only the selected route writes them). An edit whose
 bytes the head never held, or a failed pass in the window, is `FAIL`. Q1 is
 `BLOCKED` when the evidence is missing or contradicts itself: the copy
-cannot be taken stable, the oldest kept generation starts after the window
-start, the refusal counter cannot be read or moved, a row carries
-`dropped`, the session has no hook row after the last edit or one names
-another install, or an edit record does not match the plan.
+cannot be taken stable, `events.jsonl` is absent, an existing file cannot be
+read, the oldest row of the copied files is later than the window start (a
+generation the window needs has been rotated out), `refusedAtPin` is empty,
+`events.refused.json` exists without an integer `refused`, the count after
+the window differs from `refusedAtPin`, a row carries `dropped`, the session
+has no hook row after the last edit or one names another install, or an
+edit record does not match the plan. An absent `events.jsonl.1`,
+`events.jsonl.2` or `events.refused.json` is not `BLOCKED` by itself.
 
 The reference value (`judge_aged`) computes, after the update:
 
