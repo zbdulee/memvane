@@ -1,0 +1,16 @@
+memvane/wiki/compile/card_drift.py
+  h_42d950683aaaea 1-480
+memvane/wiki/compile/tests/integration/test_card_drift.py
+  h_42d950683aaaea 1-604
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "6cf23b0a5be7f1ec7c423d033f2b47487f9da388",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
