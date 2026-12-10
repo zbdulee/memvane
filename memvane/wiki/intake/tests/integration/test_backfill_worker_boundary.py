@@ -346,7 +346,7 @@ class BackfillWorkerBoundary(FixtureCase):
             fake = self.home / ('fake-' + engine)
             fake.write_text('#!/usr/bin/env python3\nimport os,sys\n'
                             'open(os.environ["FIXTURE_CALLS"], "a").write(' + repr(engine + '\n') + ')\n'
-                            'sys.exit(1)\n')
+                            'sys.exit(64)\n')  # Permanent adapter configuration failure.
             fake.chmod(0o700)
             scripts[engine] = str(fake)
         root = Path(__file__).resolve().parents[5]
