@@ -8,6 +8,7 @@ ACK; any other result, a failed child or a target whose install, scope or
 store changed meanwhile keeps the wake. Failures carry fixed codes; a failed
 child's stderr survives only as a bounded tail.
 """
+import datetime
 import itertools
 import json
 import os
@@ -566,9 +567,29 @@ class LoggedFailures(DispatchCase):
                 )
                 return done.returncode, done.stdout, done.stderr
 
+        clock = [datetime.datetime(2026, 11, 22, tzinfo=datetime.timezone.utc)]
+
+        def at(seconds):
+            # Rows the product just wrote take the next time of a fixed clock, so the
+            # prompt, hook and worker pass order does not depend on this machine's speed.
+            clock[0] += datetime.timedelta(seconds=seconds)
+            log = install_dir / 'events.jsonl'
+            lines = log.read_text(encoding='utf-8').splitlines() if log.exists() else []
+            for index in range(stamped[0], len(lines)):
+                row = json.loads(lines[index])
+                row['ts'] = (clock[0] + datetime.timedelta(milliseconds=10 * (index - stamped[0]))).isoformat(
+                    timespec='milliseconds').replace('+00:00', 'Z')
+                lines[index] = json.dumps(row, separators=(',', ':'))
+            stamped[0] = len(lines)
+            if lines:
+                log.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+        stamped = [0]
+
         def emit_label(label, outcomes_and_ms):
             aged_mod.aged_prompts(record, label, edits=len(outcomes_and_ms))
             plan = json.loads((record / 'plan.json').read_text(encoding='utf-8'))
+            source = fixture_dir / plan['cards'][aged_mod.EDIT_CARD]['source']
             for q in range(1, 6):
                 diagnostics_api.emit(
                     'recall', outcome='served', ms=15, state_root=install_dir,
@@ -576,18 +597,26 @@ class LoggedFailures(DispatchCase):
                     prompt=diagnostics_api.prompt_fields(plan['prompts'][f'{label}-Q{q}']['text']),
                     pinMs=10, lexicalMs=8, stillCurrentMs=9,
                 )
+                at(5)
             for idx, (outcome, elapsed) in enumerate(outcomes_and_ms, 1):
+                edit = plan['prompts'][f'{label}-E{idx}']
                 diagnostics_api.emit(
                     'recall', outcome='served', ms=15, state_root=install_dir,
                     install=install_id, host='claude', session='s1',
-                    prompt=diagnostics_api.prompt_fields(plan['prompts'][f'{label}-E{idx}']['text']),
-                    pinMs=999, lexicalMs=9, stillCurrentMs=9,
+                    prompt=diagnostics_api.prompt_fields(edit['text']), pinMs=999, lexicalMs=9, stillCurrentMs=9,
                 )
+                at(60)
+                # The Edit tool appends the paragraph; its PostToolUse index hook logs its row.
+                with source.open('a', encoding='utf-8') as handle:
+                    handle.write('\n' + edit['mark'] + '\n')
+                diagnostics_api.emit('index', outcome='ok', reason='sync_requested', ms=30,
+                                     state_root=install_dir, install=install_id, host='claude', session='s1')
+                at(1)
                 with mock.patch.object(dispatch, 'resolve', return_value=target), \
                         mock.patch('memvane.diagnostics.api.elapsed_ms', return_value=elapsed):
                     if outcome in ('indexed', 'unchanged'):
                         with mock.patch.object(dispatch, '_run_target',
-                                               return_value={'state': outcome, 'generation': 'g-new'}):
+                                               return_value={'state': outcome, 'generation': f'g-{label}-{idx}'}):
                             dispatch.run('laya-sync', str(fixture_dir))
                     elif outcome == 'progress':
                         with mock.patch.object(dispatch, '_run_target',
@@ -599,32 +628,38 @@ class LoggedFailures(DispatchCase):
                                                side_effect=DispatchFailure('target_launch_failed')):
                             with self.assertRaises(DispatchFailure):
                                 dispatch.run('laya-sync', str(fixture_dir))
+                at(3)  # the worker pass ends 3 s after the hook row, so it began after the hook
             return aged_mod.aged_collect(LocalRemote(), record, label)
+
+        def judged(before, after):
+            path = aged_mod.write_aged(record, before, after)
+            return smoke.judge_aged(json.loads(path.read_text(encoding='utf-8')))
 
         emit_label('B3', [('indexed', 500), ('indexed', 510), ('indexed', 520)])
         emit_label('A3OK', [('indexed', 515), ('indexed', 525), ('indexed', 530)])
-        res_ok = smoke.judge_aged(aged_mod.write_aged(record, 'B3', 'A3OK'))
+        res_ok = judged('B3', 'A3OK')
         self.assertEqual(res_ok['status'], smoke.PASS, res_ok)
         self.assertEqual(res_ok['pinMs'], 10)
+        self.assertEqual((res_ok['syncSamplesBefore'], res_ok['syncSamplesAfter']), (3, 3))
 
         emit_label('A3SL', [('indexed', 790), ('indexed', 800), ('indexed', 810)])
-        res_slow = smoke.judge_aged(aged_mod.write_aged(record, 'B3', 'A3SL'))
+        res_slow = judged('B3', 'A3SL')
         self.assertEqual(res_slow['status'], smoke.FAIL, res_slow)
 
         emit_label('B1', [('indexed', 500)])
         emit_label('A1', [('indexed', 900)])
-        res_1 = smoke.judge_aged(aged_mod.write_aged(record, 'B1', 'A1'))
+        res_1 = judged('B1', 'A1')
         self.assertEqual(res_1['status'], smoke.NOT_RUN, res_1)
 
         emit_label('BF', [('failed', 500), ('failed', 510), ('failed', 520)])
-        res_bf = smoke.judge_aged(aged_mod.write_aged(record, 'BF', 'A3OK'))
+        res_bf = judged('BF', 'A3OK')
         self.assertEqual(res_bf['status'], smoke.NOT_RUN, res_bf)
         self.assertIsNone(res_bf['syncMsBefore'])
 
         emit_label('AP', [('progress', 500), ('progress', 510), ('progress', 520)])
-        res_ap = smoke.judge_aged(aged_mod.write_aged(record, 'B3', 'AP'))
+        res_ap = judged('B3', 'AP')
         self.assertEqual(res_ap['status'], smoke.FAIL, res_ap)
-        self.assertIn('the edit was not indexed', res_ap['note'])
+        self.assertIn('after sync failed (3)', res_ap['note'])
 
 
 class WakeEntry(FixtureCase):

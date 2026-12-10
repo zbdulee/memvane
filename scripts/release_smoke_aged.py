@@ -16,57 +16,45 @@ DEFAULT_EDITS = 3
 EDIT_WINDOW_S = 300
 DEFAULT_SCREEN = 'aged-claude'
 
-_TS_RE = re.compile(
-    r'^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6})\d*)?(?:Z|\+00:00)$'
-)
 _LABEL_RE = re.compile(r'[A-Z0-9]{2,12}')
 _EDIT_KEY_RE = re.compile(r'-E(\d*)$')
 
-_WAIT_SYNC_REMOTE = r'''
-import json, os, sys
-install_id, edit_sha = sys.argv[1:3]
-path = os.path.expanduser('~/.local/state/memvane/v2/installs/' + install_id + '/events.jsonl')
-if not os.path.isfile(path):
-    print(json.dumps({'state': 'pending'}))
-    raise SystemExit(0)
-rows = []
-with open(path, encoding='utf-8', errors='replace') as handle:
-    for line in handle:
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict):
-            rows.append(row)
-last_idx = -1
-for idx, row in enumerate(rows):
-    prompt = row.get('prompt')
-    if isinstance(prompt, dict) and prompt.get('sha256') == edit_sha:
-        last_idx = idx
-if last_idx < 0:
-    print(json.dumps({'state': 'pending'}))
-    raise SystemExit(0)
-tail = rows[last_idx + 1:]
-failed = [r for r in tail if r.get('event') == 'wake.sync' and r.get('outcome') == 'failed']
-if failed:
-    print(json.dumps({'state': 'failed', 'syncRow': failed[-1]}))
-    raise SystemExit(0)
-syncs = [r for r in tail if r.get('event') == 'wake.sync' and r.get('outcome') == 'indexed']
-pubs = [r for r in tail if r.get('event') == 'index.publish' and r.get('outcome') == 'published']
-if syncs and pubs:
-    print(json.dumps({'state': 'indexed', 'syncRow': syncs[-1], 'publishRow': pubs[-1]}))
-else:
-    print(json.dumps({'state': 'pending'}))
-'''
+# Shared by the waiter and the collector: the install log rows of the binding
+# events with their log line number ``seq``, and whether each edit's paragraph
+# is in the edit card's source file.
+_READ_REMOTE = r'''
+import datetime, hashlib, json, os, re, sys
 
-_COLLECT_REMOTE = r'''
-import datetime, json, os, re, sqlite3, sys
-install_id, project, all_hashes_raw, edit_hashes_raw, fields_raw, window_raw = sys.argv[1:7]
-all_hashes = set(json.loads(all_hashes_raw))
-edit_hashes = set(json.loads(edit_hashes_raw))
-fields = json.loads(fields_raw)
-window = float(window_raw)
-base = os.path.expanduser('~/.local/state/memvane/v2/installs/' + install_id)
+def read_rows(install_id, events, fields):
+    path = os.path.expanduser('~/.local/state/memvane/v2/installs/' + install_id + '/events.jsonl')
+    rows = []
+    if not os.path.isfile(path):
+        return rows
+    with open(path, encoding='utf-8', errors='replace') as handle:
+        for seq, line in enumerate(handle):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and (events is None or row.get('event') in events):
+                kept = {key: row[key] for key in fields if key in row}
+                kept['seq'] = seq
+                rows.append(kept)
+    return rows
+
+def row_sha(row):
+    prompt = row.get('prompt')
+    return prompt.get('sha256') if isinstance(prompt, dict) else None
+
+def source_state(fixture, source, marks):
+    try:
+        with open(os.path.join(os.path.expanduser(fixture), source), 'rb') as handle:
+            data = handle.read()
+    except OSError:
+        return {'sourceSha256': None, 'edited': [False for _ in marks]}
+    text = data.decode('utf-8', 'replace')
+    return {'sourceSha256': hashlib.sha256(data).hexdigest(), 'edited': [mark in text for mark in marks]}
+
 ts_re = re.compile(r'^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6})\d*)?(?:Z|\+00:00)$')
 
 def parse_ts(val):
@@ -78,49 +66,45 @@ def parse_ts(val):
     y, mo, d, h, mi, s = (int(m.group(i)) for i in range(1, 7))
     us = int((m.group(7) or '').ljust(6, '0'))
     return datetime.datetime(y, mo, d, h, mi, s, us, tzinfo=datetime.timezone.utc).timestamp()
+'''
 
-def row_sha(row):
-    p = row.get('prompt')
-    return p.get('sha256') if isinstance(p, dict) else None
+_WAIT_SYNC_REMOTE = _READ_REMOTE + r'''
+install_id, edit_sha, events_raw, fields_raw, fixture, source, mark = sys.argv[1:8]
+rows = read_rows(install_id, set(json.loads(events_raw)), json.loads(fields_raw))
+last = max([i for i, row in enumerate(rows) if row_sha(row) == edit_sha], default=-1)
+state = source_state(fixture, source, [mark])
+print(json.dumps({'rows': rows[last:] if last >= 0 else [], 'edited': state['edited'][0],
+                  'sourceSha256': state['sourceSha256']}))
+'''
 
-rows = []
-with open(base + '/events.jsonl', encoding='utf-8', errors='replace') as handle:
-    for line in handle:
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict):
-            rows.append(row)
-
-picked_idx = set()
-for idx, row in enumerate(rows):
-    sha = row_sha(row)
-    if sha in all_hashes and (row.get('event') != 'recall' or sha not in edit_hashes):
-        picked_idx.add(idx)
-
-seen_edits = set()
-sync_events = ('wake.sync', 'index.publish', 'recall.edit', 'posttool', 'gate')
-for idx, row in enumerate(rows):
-    sha = row_sha(row)
-    if sha not in edit_hashes or sha in seen_edits:
-        continue
-    seen_edits.add(sha)
-    start = parse_ts(row.get('ts'))
-    if start is None:
-        continue
-    for j in range(idx + 1, len(rows)):
-        nxt = rows[j]
-        at = parse_ts(nxt.get('ts'))
-        if at is None or (at - start) > window:
+_COLLECT_REMOTE = _READ_REMOTE + r'''
+import sqlite3
+(install_id, project, question_raw, edit_raw, marks_raw, source, fields_raw, events_raw,
+ bind_fields_raw, window_raw) = sys.argv[1:11]
+questions, edits = set(json.loads(question_raw)), json.loads(edit_raw)
+fields, bind_events, bind_fields = json.loads(fields_raw), set(json.loads(events_raw)), json.loads(bind_fields_raw)
+window = float(window_raw)
+every = read_rows(install_id, None, sorted(set(fields) | set(bind_fields)))
+# The last attempt of each edit prompt opens the binding span; it ends a window after the last one.
+lasts = [max([i for i, row in enumerate(every) if row.get('event') == 'recall' and row_sha(row) == sha],
+             default=-1) for sha in edits]
+span = []
+if max(lasts, default=-1) >= 0:
+    first = min(i for i in lasts if i >= 0)
+    top = max(lasts)
+    end_at = parse_ts(every[top].get('ts'))
+    for row in every[first:]:
+        at = parse_ts(row.get('ts'))
+        if end_at is not None and at is not None and at - end_at > window:
             break
-        nsha = row_sha(nxt)
-        if nxt.get('event') == 'update-queued' or nsha in edit_hashes or (nsha and nsha not in all_hashes):
-            break
-        if nsha is None and nxt.get('event') in sync_events:
-            picked_idx.add(j)
-
-picked = [{k: rows[i][k] for k in fields if k in rows[i]} for i in sorted(picked_idx)]
+        if row.get('event') in bind_events:
+            span.append({key: row[key] for key in bind_fields + ['seq'] if key in row})
+picked = [{key: row[key] for key in fields if key in row} for row in every
+          if (row.get('event') == 'recall' and row_sha(row) in questions)]
+picked += [{key: row[key] for key in fields if key in row} for row in span
+           if row.get('event') in ('wake.sync', 'index.publish')]
+state = source_state(project, source, json.loads(marks_raw))
+base = os.path.expanduser('~/.local/state/memvane/v2/installs/' + install_id)
 db = sqlite3.connect('file:%s/journal.sqlite?mode=rw' % base, uri=True)
 try:
     db.execute('PRAGMA query_only = ON')
@@ -129,10 +113,11 @@ finally:
     db.close()
 print(json.dumps({
     'rows': picked,
+    'bind': {'rows': span, 'edited': state['edited'], 'sourceSha256': state['sourceSha256']},
     'storedDev': record['project_node'][0],
     'storedIno': record['project_node'][1],
-    'liveDev': os.stat(project).st_dev,
-    'liveIno': os.stat(project).st_ino,
+    'liveDev': os.stat(os.path.expanduser(project)).st_dev,
+    'liveIno': os.stat(os.path.expanduser(project)).st_ino,
 }))
 '''
 
@@ -143,18 +128,6 @@ def _sha256(text):
 
 def _now_iso():
     return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-
-
-def parse_ts(value):
-    """Parse an ISO-8601 UTC timestamp string into epoch seconds, or None."""
-    if not isinstance(value, str):
-        return None
-    match = _TS_RE.match(value.strip())
-    if not match:
-        return None
-    year, month, day, hour, minute, second = (int(match.group(i)) for i in range(1, 7))
-    micros = int((match.group(7) or '').ljust(6, '0'))
-    return datetime(year, month, day, hour, minute, second, micros, tzinfo=timezone.utc).timestamp()
 
 
 def _edit_paragraph(mark):
@@ -217,20 +190,37 @@ def aged_send(remote, record, prompt_name, *, screen=DEFAULT_SCREEN, pause=time.
     return result
 
 
-def _wait_remote_edit_sync(remote, install_id, edit_sha, *, timeout_s=EDIT_WINDOW_S,
+def _edit_source(plan):
+    return plan['cards'][EDIT_CARD]['source']
+
+
+def _wait_remote_edit_sync(remote, install_id, edit, *, fixture, source, timeout_s=EDIT_WINDOW_S,
                            poll_interval_s=2.0, pause=time.sleep, clock=time.monotonic):
-    """Poll remote events.jsonl until wake.sync(indexed)+index.publish(published) or wake.sync(failed)."""
-    command = 'python3 -B - %s %s' % (shlex.quote(install_id), shlex.quote(edit_sha))
+    """Poll the remote log until this edit is bound to an indexed sync and its publish, or its sync failed.
+
+    The binding is ``release_smoke.bind_edit_samples``: the edit's paragraph is
+    in the source file, the edit's own ``index`` hook row follows its last
+    prompt row, and the sync pass started after that hook started.
+    """
+    from scripts import release_smoke as rs
+    command = 'python3 -B - %s' % ' '.join(shlex.quote(str(value)) for value in (
+        install_id, edit['sha256'], json.dumps(rs.AGED_BIND_EVENTS), json.dumps(rs.AGED_BIND_FIELDS),
+        fixture, source, edit['mark']))
     deadline = clock() + timeout_s
     while True:
         code, out, err = remote.run(command, stdin=_WAIT_SYNC_REMOTE, timeout=60)
         if code:
             return {'settled': False, 'outcome': 'error', 'detail': err.strip()[:200]}
-        status = json.loads(out.strip().splitlines()[-1])
-        if status.get('state') in ('indexed', 'failed'):
-            return {'settled': status.get('state') == 'indexed', 'outcome': status.get('state')}
+        data = json.loads(out.strip().splitlines()[-1])
+        result, = rs.bind_edit_samples(data['rows'], [{'name': edit['name'], 'sha256': edit['sha256'],
+                                                       'edited': data['edited']}])
+        status = result['status']
+        if status in ('bound', 'failed'):
+            return {'settled': status == 'bound', 'outcome': status,
+                    'generation': (result.get('sync') or {}).get('generation'),
+                    'sourceSha256': data['sourceSha256']}
         if clock() >= deadline:
-            return {'settled': False, 'outcome': 'timeout'}
+            return {'settled': False, 'outcome': 'timeout', 'binding': status}
         pause(poll_interval_s)
 
 
@@ -270,7 +260,8 @@ def aged_run_label(remote, record, label, *, screen=DEFAULT_SCREEN, sync_timeout
             results.append({'name': name, 'sent': False})
             return {'label': label, 'ok': False, 'prompts': results}
         sync_res = _wait_remote_edit_sync(
-            remote, aged['installId'], prompt['sha256'],
+            remote, aged['installId'], {'name': name, 'sha256': prompt['sha256'], 'mark': prompt['mark']},
+            fixture=aged['fixture'], source=_edit_source(plan),
             timeout_s=sync_timeout_s, poll_interval_s=poll_interval_s, pause=pause, clock=clock,
         )
         results.append({'name': name, 'sent': True, **sync_res})
@@ -280,24 +271,29 @@ def aged_run_label(remote, record, label, *, screen=DEFAULT_SCREEN, sync_timeout
 
 
 def aged_collect(remote, record, label, *, event_fields=None, edit_window_s=EDIT_WINDOW_S):
-    """Collect Q1 RS-AGED rows and journal/live device numbers from the remote smoke account."""
+    """Collect Q1 RS-AGED rows, the edit binding rows and journal/live device numbers."""
     from scripts import release_smoke as rs
     record_dir = Path(record)
     plan = json.loads((record_dir / 'plan.json').read_text(encoding='utf-8'))
     aged = json.loads((record_dir / 'aged-fixture.json').read_text(encoding='utf-8'))
     q_list, e_list = _label_prompt_groups(plan, label)
-    all_items = q_list + e_list
-    all_hashes = [p['sha256'] for _, p in all_items]
-    edit_hashes = [p['sha256'] for _, p in e_list]
     fields = list(event_fields if event_fields is not None else rs.EVENT_FIELDS)
-    args = (aged['installId'], aged['fixture'], json.dumps(all_hashes),
-            json.dumps(edit_hashes), json.dumps(fields), edit_window_s)
+    args = (aged['installId'], aged['fixture'], json.dumps([p['sha256'] for _, p in q_list]),
+            json.dumps([p['sha256'] for _, p in e_list]), json.dumps([p['mark'] for _, p in e_list]),
+            _edit_source(plan), json.dumps(fields), json.dumps(rs.AGED_BIND_EVENTS),
+            json.dumps(list(rs.AGED_BIND_FIELDS)), edit_window_s)
     command = 'python3 -B - %s' % ' '.join(shlex.quote(str(v)) for v in args)
     code, out, err = remote.run(command, stdin=_COLLECT_REMOTE, timeout=180)
     if code:
         raise RuntimeError('aged_collect failed: ' + err.strip()[:300])
     data = json.loads(out.strip().splitlines()[-1])
-    data.update(label=label, prompts={name: p['sha256'] for name, p in all_items})
+    bind = data.pop('bind')
+    data['sync'] = {
+        'edits': [{'name': name, 'sha256': prompt['sha256'], 'edited': edited}
+                  for (name, prompt), edited in zip(e_list, bind['edited'])],
+        'rows': bind['rows'], 'sourceSha256': bind['sourceSha256'],
+    }
+    data.update(label=label, prompts={name: p['sha256'] for name, p in q_list + e_list})
     (record_dir / ('aged-%s.json' % label)).write_text(
         json.dumps(data, ensure_ascii=False, indent=1) + '\n', encoding='utf-8',
     )
@@ -305,13 +301,15 @@ def aged_collect(remote, record, label, *, event_fields=None, edit_window_s=EDIT
 
 
 def write_aged(record, before_label, after_label, *, out_dir=None):
-    """Combine before and after aged-<label>.json into aged.json."""
+    """Combine before and after aged-<label>.json into aged.json (in ``out_dir``, the Q2 record, when given)."""
     record_dir = Path(record)
     first = json.loads((record_dir / ('aged-%s.json' % before_label)).read_text(encoding='utf-8'))
     second = json.loads((record_dir / ('aged-%s.json' % after_label)).read_text(encoding='utf-8'))
     aged = {
         'before': first['rows'],
         'after': second['rows'],
+        'beforeSync': first.get('sync'),
+        'afterSync': second.get('sync'),
         'storedDev': second['storedDev'],
         'liveDev': second['liveDev'],
         'labels': [before_label, after_label],
@@ -319,4 +317,4 @@ def write_aged(record, before_label, after_label, *, out_dir=None):
     target = Path(out_dir) if out_dir else record_dir
     target.mkdir(parents=True, exist_ok=True)
     (target / 'aged.json').write_text(json.dumps(aged, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
-    return aged
+    return target / 'aged.json'

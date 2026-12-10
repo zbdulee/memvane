@@ -60,7 +60,7 @@ checkout of this repository.
 
 | ID | Where | When | Check |
 |---|---|---|---|
-| Q1 RS-AGED | smoke account | right before and right after the update | A long-lived install whose stored device number differs from the live one: five prompts that target different cards, plus three edits before and three edits after the update (three `indexed` `wake.sync` samples each). Stage medians (`pinMs`, `lexicalMs`, `stillCurrentMs`) at most 50 ms, no failed `after` sync, the edits indexed, and post-update `wake.sync` median at most `before + max(100 ms, 10% of before)` (fewer than three `indexed` samples on either side skips latency regression and returns `NOT RUN` unless another check fails). When the stored and live device numbers are equal the device item is `NOT RUN`. |
+| Q1 RS-AGED | smoke account | right before and right after the update | A long-lived install whose stored device number differs from the live one: five prompts that target different cards, plus three edits before and three edits after the update. A sync sample is bound to one edit (see below). Stage medians (`pinMs`, `lexicalMs`, `stillCurrentMs`) at most 50 ms, no failed or unindexed `after` edit, and post-update sync median at most `before + max(100 ms, 10% of before)`. Fewer than three bound samples on either side skips the latency comparison and returns `NOT RUN` unless another check fails. When the stored and live device numbers are equal the device item is `NOT RUN`. |
 | Q2 RS-core | smoke account | the day of the update | The steps below on a new synthetic project. |
 | Q3 first daily check | working machine | the day of the update | Read-only: the SLO summary of the existing installs after the update, no process of an older version, selector maintenance completed, stored and live device numbers per install. |
 | Q4 SLO | working machine | 24 hours and 7 days | No `over` line in the SLO summary of the canary and the large project. |
@@ -74,7 +74,56 @@ cannot be reached or is not prepared records Q1 and Q2 as `BLOCKED`.
 
 ### Q1 RS-AGED
 
-The Q1 collector generates 8 single-line prompts per phase (`<LABEL>-Q1..Q5` targeting five cards and `<LABEL>-E1..E3` each appending a ~300-character paragraph to the edit card) via `release_smoke.py aged-prompts --out DIR --label LABEL --edits 3`. `release_smoke.py aged-run --remote USER@HOST --out DIR --label LABEL` sends each prompt into the remote host screen session and waits after each edit for both `wake.sync` (`outcome: indexed`) and `index.publish` (`outcome: published`) before sending the next edit so pending wakes do not coalesce. `release_smoke.py aged-collect --remote USER@HOST --out DIR --label LABEL` copies `EVENT_FIELDS` (preserving all `wake.sync` outcomes while excluding each edit prompt's own `recall` row from stage medians), reads `reader.project_node` from `journal.sqlite`, and stats the fixture directory. `release_smoke.py aged-judge --out DIR --before B --after A` writes `aged.json` and runs `judge_aged` strictly over `indexed` `wake.sync` rows with finite non-negative `ms`. The tolerance `max(100 ms, 10% of before)` is calibrated from 15 same-bundle fixed-size edits (`sd ~28 ms`, `cv ~5.4%`, 3-sample median spread `~10%`) and catches regressions over `100 ms` below `1000 ms` and over `10%` above `1000 ms`. Collecting 3 edits before and 3 after adds 4 edit turns (+2 before, +2 after) compared to 1+1, adding ~9 s of sync work and ~1.5–2 minutes of sequential interactive screen send, turn, and settlement time per Q1 run.
+Q1 keeps its own private record directory, the record of the run that
+prepared the long-lived fixture (call it `AGED`), apart from the day's Q2
+record directory (`Q2`). `AGED/plan.json` holds that fixture's
+`remoteFixture`, `cards` and `roles`; `AGED/aged-fixture.json` holds
+`installId` (the fixture install's directory name under the account's
+`~/.local/state/memvane/v2/installs/`) and `fixture` (the project path on
+the account). An interactive Claude Code session runs in the fixture
+directory inside the `aged-claude` screen session, prepared as the RS-core
+sessions are. Q2 never writes to `AGED`, and Q1 never writes to `Q2` except
+for `aged.json`.
+
+1. Before the update: `release_smoke.py aged-prompts --out AGED --label B`
+   writes eight single-line prompts (`B-Q1..Q5`, each targeting one card, and
+   `B-E1..E3`, each asking the `Edit` tool to append a ~300-character
+   paragraph with its own mark to the edit card's source).
+   `release_smoke.py aged-run --remote USER@HOST --out AGED --label B` sends
+   them in order and, after each edit, waits until that edit is bound to a
+   sync pass and its publish before it sends the next one.
+   `release_smoke.py aged-collect --remote USER@HOST --out AGED --label B`
+   copies the rows into `AGED/aged-B.json` before the update touches the
+   install.
+2. Update the plugins (the Q2 update step), then restart the `aged-claude`
+   session so its hooks are the updated plugin's.
+3. After the update: the same three commands with a new label `A`.
+4. `release_smoke.py aged-judge --out AGED --before B --after A --aged-out Q2`
+   writes `Q2/aged.json` and prints the item judged from that file.
+5. Q2's `verdict --out Q2` reads `Q2/aged.json` into the gate table. Without
+   that file Q1 is `NOT RUN` in the gate.
+
+A label that is sent again reuses its prompt hashes; only the last attempt
+of each edit counts. An edit is a sync sample only with all of: its paragraph
+mark is in the source file; the session's `index` hook row (`ok`,
+`sync_requested`) follows the edit's last prompt row before that session's
+next prompt; a `wake.sync` row with `outcome: indexed` began (`ts` less `ms`)
+after that hook began and before the next edit's hook began; and an
+`index.publish` row with `outcome: published` names the same new
+`generation`. A pass that began before the edit hook (an earlier SessionStart
+or another change) is never the edit's sample, several passes after one edit
+give one sample, and a pass that started after a later edit's hook belongs to
+that edit. An edit whose hook row exists but whose pass failed, never came or
+was not published makes the phase fail when it is `after`; an edit the agent
+did not apply only lowers the sample count. Stage medians use the five
+question prompts only.
+
+The tolerance `max(100 ms, 10% of before)` is calibrated from 15 same-bundle
+fixed-size edits (`sd ~28 ms`, `cv ~5.4%`, 3-sample median spread `~10%`) and
+catches regressions over `100 ms` below `1000 ms` and over `10%` above
+`1000 ms`. Three edits per phase instead of one add 4 edit turns, about 9 s of
+sync work and 1.5 to 2 minutes of sequential send, turn and settlement time
+per Q1 run.
 
 ### RS-core
 

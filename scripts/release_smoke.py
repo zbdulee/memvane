@@ -57,6 +57,10 @@ AGED_STAGE_LIMIT_MS = 50
 AGED_SYNC_MIN_SAMPLES = 3
 AGED_SYNC_ABS_TOLERANCE_MS = 100
 AGED_SYNC_REL_TOLERANCE = 0.10
+# Event fields of the rows that bind an aged edit to its sync pass and publish.
+AGED_BIND_EVENTS = ('recall', 'index', 'wake.sync', 'index.publish')
+AGED_BIND_FIELDS = ('event', 'ts', 'ms', 'session', 'outcome', 'reason', 'generation',
+                    'previousGeneration', 'prompt')
 SELECTED_ZERO = 'laya_selector_selected_zero'
 LONG_PASTE_CHARS = 1000
 SHORT_PASTE_STABLE_READS = 2
@@ -330,14 +334,108 @@ def _is_ms(value):
     return type(value) in (int, float) and math.isfinite(value) and value >= 0
 
 
-def _indexed_sync_samples(rows):
-    """Indexed wake.sync rows carrying finite non-negative numeric ms."""
-    return [
-        row for row in rows
-        if row.get('event') == 'wake.sync'
-        and row.get('outcome') == 'indexed'
-        and _is_ms(row.get('ms'))
-    ]
+def _row_start(row):
+    """When the work of ``row`` began: its ``ts`` less its ``ms``; None when unreadable."""
+    if not _is_ms(row.get('ms')):
+        return None
+    try:
+        return _instant(row['ts']) - datetime.timedelta(milliseconds=row['ms'])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _prompt_sha(row):
+    prompt = row.get('prompt')
+    return prompt.get('sha256') if isinstance(prompt, dict) else None
+
+
+def _edit_hook(rows, prompt):
+    """The edit's successful ``index`` hook row: same session, after the prompt, before its next prompt."""
+    for row in rows:
+        if row['seq'] <= prompt['seq'] or row.get('session') != prompt.get('session'):
+            continue
+        if row.get('event') == 'recall':
+            return None
+        if (row.get('event') == 'index' and row.get('outcome') == 'ok'
+                and row.get('reason') == 'sync_requested'):
+            return row
+    return None
+
+
+def _anchor(rows, edit):
+    prompts = [row for row in rows if row.get('event') == 'recall' and _prompt_sha(row) == edit['sha256']]
+    if not prompts:
+        return {'edit': edit['name'], 'status': 'not_sent'}
+    prompt = prompts[-1]  # a re-sent label counts from its last attempt only
+    hook = _edit_hook(rows, prompt) if edit.get('edited') else None
+    start = _row_start(hook) if hook else None
+    if start is None:
+        return {'edit': edit['name'], 'status': 'no_edit', 'promptSeq': prompt['seq']}
+    return {'edit': edit['name'], 'status': 'unindexed', 'promptSeq': prompt['seq'],
+            'hookSeq': hook['seq'], 'hookStart': start}
+
+
+def _publish_of(rows, sync):
+    generation = sync.get('generation')
+    if not isinstance(generation, str) or not generation or generation == sync.get('previousGeneration'):
+        return None
+    return next((row for row in rows if row['seq'] > sync['seq'] and row.get('event') == 'index.publish'
+                 and row.get('outcome') == 'published' and row.get('generation') == generation), None)
+
+
+def _bind_sync(rows, anchor, until):
+    """The first decided sync pass that started in [the edit hook's start, the next edit hook's start)."""
+    later = False
+    for sync in rows:
+        if sync.get('event') != 'wake.sync' or sync['seq'] <= anchor['promptSeq']:
+            continue
+        start = _row_start(sync)
+        if start is None or start < anchor['hookStart']:
+            continue
+        if until is not None and start >= until:
+            later = later or sync.get('outcome') == 'indexed'
+            continue
+        if sync.get('outcome') == 'failed':
+            return {'status': 'failed', 'sync': sync}
+        if sync.get('outcome') != 'indexed':
+            continue  # an unchanged or in-progress pass decides nothing for this edit
+        publish = _publish_of(rows, sync)
+        return ({'status': 'bound', 'sync': sync, 'publish': publish} if publish
+                else {'status': 'unpublished', 'sync': sync})
+    return {'status': 'merged' if later else 'unindexed'}
+
+
+def bind_edit_samples(rows, edits):
+    """One result per Q1 edit; only ``bound`` results are sync samples.
+
+    ``rows`` are the copied rows in log order, each with its log line number
+    ``seq``; ``edits`` are ``{name, sha256, edited}`` in send order, ``edited``
+    saying the edit's paragraph is in the source file. An edit is bound to the
+    first ``indexed`` sync pass that started after its own ``index`` hook row
+    (the same session, after the prompt) started and before the next edit's
+    hook started, and to the publish of the same new generation. A pass that
+    started before the edit, or that a later edit already reached, is never
+    its sample.
+    """
+    rows = sorted((row for row in rows if type(row.get('seq')) is int), key=lambda row: row['seq'])
+    anchors = [_anchor(rows, edit) for edit in edits]
+    hooked = [anchor for anchor in anchors if 'hookStart' in anchor]
+    results = []
+    for anchor in anchors:
+        if 'hookStart' not in anchor:
+            results.append(anchor)
+            continue
+        nexts = [other['hookStart'] for other in hooked if other['hookStart'] > anchor['hookStart']]
+        found = _bind_sync(rows, anchor, min(nexts) if nexts else None)
+        result = {'edit': anchor['edit'], 'status': found['status'], 'promptSeq': anchor['promptSeq'],
+                  'hookSeq': anchor['hookSeq']}
+        if 'sync' in found:
+            result['sync'] = {key: found['sync'].get(key)
+                              for key in ('seq', 'ts', 'ms', 'outcome', 'generation')}
+        if found.get('publish'):
+            result['publish'] = {key: found['publish'].get(key) for key in ('seq', 'ts', 'generation')}
+        results.append(result)
+    return results
 
 
 def _sync_outcome_counts(rows):
@@ -354,31 +452,52 @@ def _sync_limit_ms(before_ms):
     return round(before_ms + max(AGED_SYNC_ABS_TOLERANCE_MS, before_ms * AGED_SYNC_REL_TOLERANCE), 3)
 
 
+def _edit_results(record, when):
+    """The binding of one phase's edits, or None for a record without bound edits."""
+    data = record.get(when + 'Sync')
+    if not isinstance(data, dict) or not isinstance(data.get('edits'), list):
+        return None
+    return bind_edit_samples(data.get('rows') or [], data['edits'])
+
+
+def _status_counts(results):
+    counts = {}
+    for result in results or ():
+        counts[result['status']] = counts.get(result['status'], 0) + 1
+    return counts
+
+
 def _judge_aged_sync(record, faults, values):
-    after_rows = record.get('after') or []
-    before_rows = record.get('before') or []
-    before_counts = _sync_outcome_counts(before_rows)
-    after_counts = _sync_outcome_counts(after_rows)
-    samples = {
-        'before': _indexed_sync_samples(before_rows),
-        'after': _indexed_sync_samples(after_rows),
-    }
-    if after_counts.get('failed', 0) > 0:
-        faults.append('after sync failed (%d)' % after_counts['failed'])
-    if not samples['after']:
-        faults.append('the edit was not indexed')
-    before, after = (_p50(samples[when], 'ms') for when in ('before', 'after'))
+    results = {when: _edit_results(record, when) for when in ('before', 'after')}
+    samples = {when: [result['sync'] for result in results[when] or ()
+                      if result['status'] == 'bound' and _is_ms(result['sync'].get('ms'))]
+               for when in ('before', 'after')}
+    edits = {when: _status_counts(results[when]) for when in ('before', 'after')}
+    after = edits['after']
+    if after.get('failed'):
+        faults.append('after sync failed (%d)' % after['failed'])
+    unindexed = after.get('unindexed', 0) + after.get('unpublished', 0)
+    if unindexed:
+        faults.append('the edit was not indexed (%d)' % unindexed)
+    before, after_ms = (_p50(samples[when], 'ms') for when in ('before', 'after'))
     short_samples = (
         len(samples['before']) < AGED_SYNC_MIN_SAMPLES
         or len(samples['after']) < AGED_SYNC_MIN_SAMPLES
     )
     limit = None if short_samples or before is None else _sync_limit_ms(before)
-    values.update(syncMsBefore=before, syncMsAfter=after, syncLimitMs=limit,
+    values.update(syncMsBefore=before, syncMsAfter=after_ms, syncLimitMs=limit,
                   syncSamplesBefore=len(samples['before']), syncSamplesAfter=len(samples['after']),
-                  syncOutcomesBefore=before_counts, syncOutcomesAfter=after_counts)
-    if not short_samples and before is not None and after is not None and after > limit:
-        faults.append('sync pass p50 %s -> %s ms (limit %s ms)' % (before, after, limit))
-    return short_samples
+                  syncEditsBefore=edits['before'], syncEditsAfter=edits['after'],
+                  syncOutcomesBefore=_sync_outcome_counts(record.get('before') or []),
+                  syncOutcomesAfter=_sync_outcome_counts(record.get('after') or []))
+    if not short_samples and before is not None and after_ms is not None and after_ms > limit:
+        faults.append('sync pass p50 %s -> %s ms (limit %s ms)' % (before, after_ms, limit))
+    unbound = [when for when in ('before', 'after') if results[when] is None]
+    return short_samples, unbound
+
+
+def _counts_text(counts):
+    return '/'.join('%s %d' % item for item in sorted(counts.items())) or 'none'
 
 
 def judge_aged(record):
@@ -394,15 +513,18 @@ def judge_aged(record):
             faults.append('%s: no samples' % field)
         elif value > AGED_STAGE_LIMIT_MS:
             faults.append('%s p50 %s ms' % (field, value))
-    short_samples = _judge_aged_sync(record, faults, values)
+    short_samples, unbound = _judge_aged_sync(record, faults, values)
     stored, live = record.get('storedDev'), record.get('liveDev')
     values.update(storedDev=stored, liveDev=live)
     notes = list(faults)
-    if values.get('syncOutcomesBefore', {}).get('failed', 0) > 0:
-        notes.append('before sync failed (%d)' % values['syncOutcomesBefore']['failed'])
+    if values['syncEditsBefore'].get('failed'):
+        notes.append('before sync failed (%d)' % values['syncEditsBefore']['failed'])
+    if unbound:
+        notes.append('sync samples not bound to edits (%s)' % ', '.join(unbound))
     if short_samples:
-        notes.append('sync samples %d before, %d after (need %d each)'
-                     % (values['syncSamplesBefore'], values['syncSamplesAfter'], AGED_SYNC_MIN_SAMPLES))
+        notes.append('sync samples %d before, %d after (need %d each; edits %s before, %s after)'
+                     % (values['syncSamplesBefore'], values['syncSamplesAfter'], AGED_SYNC_MIN_SAMPLES,
+                        _counts_text(values['syncEditsBefore']), _counts_text(values['syncEditsAfter'])))
     if stored is None or live is None or stored == live:
         notes.append('dev NOT RUN (stored dev equals live dev)')
     status = FAIL if faults else NOT_RUN if short_samples else PASS
@@ -998,11 +1120,14 @@ def _run_aged_command(args):
         return 0 if res['ok'] else 1
     if args.command == 'aged-collect':
         data = aged_mod.aged_collect(Remote(args.remote), args.out, args.label)
+        edits = bind_edit_samples(data['sync']['rows'], data['sync']['edits'])
         print(json.dumps({'label': data['label'], 'rows': len(data['rows']),
+                          'edits': {result['edit']: result['status'] for result in edits},
                           'storedDev': data['storedDev'], 'liveDev': data['liveDev']}))
         return 0
-    aged = aged_mod.write_aged(args.out, args.before, args.after, out_dir=args.aged_out)
-    print(json.dumps(judge_aged(aged), ensure_ascii=False))
+    # Judge the file that was written: Q2's ``verdict`` reads the same aged.json.
+    path = aged_mod.write_aged(args.out, args.before, args.after, out_dir=args.aged_out)
+    print(json.dumps(judge_aged(json.loads(path.read_text(encoding='utf-8'))), ensure_ascii=False))
     return 0
 
 

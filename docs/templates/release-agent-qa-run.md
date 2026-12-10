@@ -157,7 +157,8 @@ Exact trust scope (one row per host; no wildcard or "trust all"):
 - Installed hook path, unique run/session marker, log before/after bytes and
   correlated turn ID:
 - Wiki paid calls observed (attempted / succeeded for extractor, verifier, dedup judge; built-in defaults: `extractorPerRun` 10, `verifyPerRun` 3):
-- Async settlement and ledger audit (`rawSnapshot` `pending: {}`, `runtime-wakes.sqlite3` open wakes, `.memvane/compile/edit-inbox.jsonl`, `wiki-pipeline.sqlite3` `compile_jobs` / `verify_jobs` / `refresh_events` / `publish_txns` / `card_generations` / `audit_events`, per-path arrival/suppression evidence, and `R2_SHA256` if applicable):
+- Async settlement and ledger audit (discovery cursor `baseGen` and its `index.publish` row, `rawSnapshot` SHA-256 per changed path, separate `pending` field; `external-edits-<scopeId>-<storeIncarnation>.json` `edits`; `runtime-wakes.sqlite3` `pending`/`running` rows whose `target` is this fixture, other projects' rows recorded apart; `wiki-pipeline.sqlite3` open states (`compile_jobs`/`verify_jobs` `queued`/`claimed`/`deferred`, `refresh_events` `pending`) and `publish_txns` / `card_generations` / `audit_events` counts; observation window):
+- Wiki trigger paths, one line per path (`post_tool_source` / `session_start_source` / `post_sync_source`): the session's hook row and its `grant` value, then arrival evidence (edit-inbox and `refresh_events` row, or `compile_jobs` row with `trigger` and `contentRevision` = `R2_SHA256`) or "already reflected" evidence (cursor at `R2_SHA256`, `pending: {}`, no later row), or `NOT RUN` with the reason:
 - Deviations from spec and why:
 - Cleanup / recovery performed and result:
 
