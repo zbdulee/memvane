@@ -13,7 +13,7 @@ import time
 import uuid
 
 from memvane.wiki.pipeline.decisions import insert_generation
-from memvane.wiki.pipeline.types import PipelineError, SOURCE_ENQUEUED_NS, source_enqueued_ns
+from memvane.wiki.pipeline.types import PipelineError, SOURCE_ENQUEUED_NS
 
 QUEUES = {'source': 'compile_jobs', 'verify': 'verify_jobs'}
 MAX_ATTEMPTS = 3
@@ -24,7 +24,7 @@ def _dumps(value: object) -> str:
 
 
 def _source_return_key(payload):
-    # The same source operation can gain a fallback receipt or an enqueue timestamp.
+    # Fallback receipts and enqueue timestamps do not identify the source operation.
     return _dumps({key: value for key, value in payload.items()
                    if key not in ('_fallbackAttempts', SOURCE_ENQUEUED_NS)})
 
@@ -60,19 +60,26 @@ def _columns(queue: str, payload: dict) -> tuple[list[str], list[object]]:
 
 
 def _return_source_job(cur, original, payload, position_ns, now):
-    enqueued = source_enqueued_ns(json.loads(original['payload_json']), original['created_ns'])
+    original_payload = json.loads(original['payload_json'])
+    payload = dict(payload)
+    # Both the presence and value are part of the binding read by released workers.
+    if SOURCE_ENQUEUED_NS in original_payload:
+        payload[SOURCE_ENQUEUED_NS] = original_payload[SOURCE_ENQUEUED_NS]
+    else:
+        payload.pop(SOURCE_ENQUEUED_NS, None)
     names, values = _columns('source', payload)
     fields = ', '.join(f'{name}=?' for name in names)
     cur.execute("UPDATE compile_jobs SET state='queued', claim_pid=NULL, claim_token=NULL, "
                 f'attempt_count=0, payload_json=?, created_ns=?, updated_ns=?, {fields} WHERE job_id=?',
-                (_dumps({**payload, SOURCE_ENQUEUED_NS: enqueued}), position_ns, now, *values, original['job_id']))
+                (_dumps(payload), position_ns, now, *values, original['job_id']))
 
 
 class JobQueueMixin:
     def _insert_job(self, cur, queue: str, payload: dict, created_ns: int, *, pending_blob=None,
-                    reason: str | None = None, enqueued_ns: int | None = None) -> str:
+                    reason: str | None = None, enqueued_ns: int | None = None,
+                    stamp_enqueue_time: bool = True) -> str:
         names, values = _columns(queue, payload)
-        if queue == 'source':
+        if queue == 'source' and stamp_enqueue_time:
             payload = {**payload, SOURCE_ENQUEUED_NS: created_ns if enqueued_ns is None else enqueued_ns}
         job_id = uuid.uuid4().hex
         extra = ['pending_blob'] if queue == 'verify' else []
@@ -184,7 +191,7 @@ class JobQueueMixin:
                 else:
                     blob = pending_blobs[index] if pending_blobs is not None else None
                     self._insert_job(cur, queue, payload, base + index, pending_blob=blob,
-                                     enqueued_ns=source_enqueued_ns(payload, base + index))
+                                     stamp_enqueue_time=False)
             cur.execute(f'DELETE FROM {table} WHERE claim_token = ?', (claim_token,))
         return len(remaining)
 

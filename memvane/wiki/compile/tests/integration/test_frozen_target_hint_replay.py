@@ -30,6 +30,8 @@ WORKER = TESTS / 'tagged_frozen_hint.py'
 UPGRADE_WORKER = TESTS / 'tagged_frozen_upgrade.py'
 RELEASE = 'v1.1.12+rev.3'
 RELEASE_COMMIT = '07daaadef72ec75922b99145245433d68dcc7bf4'
+SHARED_RELEASE = 'v1.1.15'
+SHARED_RELEASE_COMMIT = 'f03a5904f5e8b04a3a8ed4a9c01d5f30ea68f873'
 
 SOURCE = 'docs/qa/alpha.md'
 SIBLING_CARD = '.memvane/wiki/concepts/paddle-care.md'
@@ -117,18 +119,34 @@ class FrozenTargetHintReplay(FixtureCase):
         return [row for row in pipeline.log_rows(self.root, 'candidate') if row.get('reason') == 'writer_rejected']
 
     def test_released_checkpoint_survives_current_worker_return(self):
-        tree = self.release_tree('v1.1.15', 'f03a5904f5e8b04a3a8ed4a9c01d5f30ea68f873')
+        released = self.release_tree(SHARED_RELEASE, SHARED_RELEASE_COMMIT)
+        self.check_frozen_return(released, released, REPO)
+
+    def test_released_worker_resumes_a_current_frozen_job(self):
+        released = self.release_tree(SHARED_RELEASE, SHARED_RELEASE_COMMIT)
+        self.check_frozen_return(REPO, REPO, released)
+
+    def test_released_worker_resumes_a_legacy_job_returned_by_current(self):
+        released = self.release_tree(SHARED_RELEASE, SHARED_RELEASE_COMMIT)
+        self.check_frozen_return(released, REPO, released)
+
+    def check_frozen_return(self, producer, checkpoint_writer, consumer):
         request = {'queue': str(self.queue), 'bound': self.bound, 'config': self.config}
-        dispatched = self.child(tree, DISPATCH, dict(request, phase='dispatch', snapshot=self.snapshot))
+        dispatched = self.child(producer, DISPATCH, dict(request, phase='dispatch', snapshot=self.snapshot))
         self.assertEqual(dispatched['initialBackfill']['dispatched'], 1, dispatched)
+        job, = self.jobs()
+        if producer == REPO:
+            self.assertIs(type(job['_enqueuedNs']), int)
+        else:
+            self.assertNotIn('_enqueuedNs', job)
+
         answer = {'candidates': [ANSWER['candidates'][0], dict(ANSWER['candidates'][1], targetPath=HINTED_CARD)]}
         blocked = self.root / HINTED_CARD
         blocked.mkdir(parents=True)
 
-        released = self.child(tree, UPGRADE_WORKER, dict(request, answer=answer, flush=True))
-        self.assertEqual((released['extracts'], released['report']['remaining']), (1, 1), released)
-        legacy, = self.jobs()
-        self.assertNotIn('_enqueuedNs', legacy)
+        first = self.child(checkpoint_writer, UPGRADE_WORKER, dict(request, answer=answer, flush=True))
+        self.assertEqual((first['extracts'], first['report']['remaining']), (1, 1), first)
+        pending, = self.jobs()
         frozen, = self.checkpoints()
         self.assertEqual(frozen['stage'], 'siblings')
         self.assertEqual([result['action'] for result in frozen['results'].values()], ['created'])
@@ -139,13 +157,18 @@ class FrozenTargetHintReplay(FixtureCase):
         returned = self.child(REPO, UPGRADE_WORKER, dict(request, answer=answer, flush=False))
         self.assertEqual((returned['extracts'], returned['report']['remaining']), (0, 1), returned)
         queued, = self.jobs()
-        self.assertIs(type(queued['_enqueuedNs']), int)
         self.assertEqual(self.checkpoints(), [frozen])
 
         blocked.rmdir()
-        resumed = self.child(REPO, UPGRADE_WORKER, dict(request, answer=answer, flush=True))
+        resumed = self.child(consumer, UPGRADE_WORKER, dict(request, answer=answer, flush=True))
         self.assertEqual((resumed['extracts'], resumed['report']['completed'],
                           resumed['report']['remaining']), (0, 1, 0), resumed)
+        self.assertEqual(queued, pending)
+        for payload in (queued, frozen['binding']['sourceJob']):
+            if producer == REPO:
+                self.assertEqual(payload['_enqueuedNs'], job['_enqueuedNs'])
+            else:
+                self.assertNotIn('_enqueuedNs', payload)
         self.assertEqual(self.cards(), sorted([SIBLING_CARD, HINTED_CARD]))
         self.assertEqual((self.root / SIBLING_CARD).read_bytes(), sibling)
         self.assertEqual(self.checkpoints(), [])

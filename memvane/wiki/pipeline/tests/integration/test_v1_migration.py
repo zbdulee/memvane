@@ -103,23 +103,32 @@ else:
             ids = [row['job_id'] for row in returning]
             self.assertEqual(store.finish_claim('source', 'initial', [row['payload'] for row in returning],
                                                 source_ids=ids), 3)
-            self.assertEqual(counts(), (2, 1))
+            # Legacy rows follow the rewritten queue position, which predates the limit observation.
+            self.assertEqual(counts(), (1, 2))
 
             released('return')
             rows = store.queued_jobs('source')
             self.assertEqual([row['payload']['source']['path'] for row in rows],
                              ['third.md', 'second.md', 'first.md'])
             self.assertTrue(set(ids).isdisjoint(row['jobId'] for row in rows))
-            self.assertEqual([row['payload']['_enqueuedNs'] for row in rows],
-                             [row['created_ns'] for row in returning])
-            self.assertEqual(counts(), (2, 1))
+            self.assertEqual([row['payload'] for row in rows], [row['payload'] for row in returning])
+            self.assertEqual(counts(), (1, 2))
 
             released('replace', 'third.md')
             replaced, *rest = store.queued_jobs('source')
             self.assertNotEqual(replaced['jobId'], rows[0]['jobId'])
             self.assertNotIn('_enqueuedNs', replaced['payload'])
             self.assertEqual(rest, rows[1:])
-            self.assertEqual(counts(), (1, 2))
+            self.assertEqual(counts(), (0, 3))
+
+            claimed = store.claim_jobs('source', os.getpid(), 'unmatched')
+            updated = dict(claimed[0]['payload'], partialCompile=True)
+            remaining = [updated, *(row['payload'] for row in claimed[1:])]
+            self.assertEqual(store.finish_claim('source', 'unmatched', remaining), 3)
+            reinserted, *rest = store.queued_jobs('source')
+            self.assertNotEqual(reinserted['jobId'], replaced['jobId'])
+            self.assertEqual(reinserted['payload'], updated)
+            self.assertEqual(rest, rows[1:])
 
             reviews = store.claim_verify_batch(os.getpid(), 'verify', budget=2)['claimed']
             self.assertEqual([row['payload']['targetPath'] for row in reviews],
