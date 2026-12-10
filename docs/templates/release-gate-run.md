@@ -65,10 +65,10 @@ Q1 evidence (the operator fills these from the evidence of `docs/release.md` 「
 |---|---|---|---|
 | A1116 | edit arrivals | `AGED/aged-A1116-attempts.json`, `AGED/aged-A1116.json` | `<n>` of `<n>` edits `arrived` in the pinned view, in order; attempt id, prompt SHA and mark match the plan: `<yes/no>`; pin unchanged: `<yes/no>` |
 | A1116 | recall stage medians | `Q2/aged.json` `after` | `pinMs` `<ms>`, `lexicalMs` `<ms>`, `stillCurrentMs` `<ms>` (`<n>` prompts) |
-| A1116 | log copy | `AGED/q1-log-A1116/` | taken `<time>`, window end `<time>` (last edit prompt row, found by `prompt.sha256`, + 300 s); per name present or absent, size, inode and SHA-256 equal before and after the copy: `<yes/no>`; `events.jsonl` SHA-256 `<…>`, `.1` `<SHA-256 or absent>`, `.2` `<SHA-256 or absent>`, `events.refused.json` `<SHA-256 or absent>`; every existing generation copied, without a gap (live present; `.1` present when `.2` is, after the rotation finished): `<yes/no>`; first edit prompt row found by `prompt.sha256` in `<live/.1/.2>` (`.2` is BLOCKED), last in `<live/.1/.2>`; window rows taken by `ts` from all copied generations |
-| A1116 | failed passes in the window | log copy, every line | `wake.sync` `outcome: failed`: `<n>`; rows with `dropped`: `<n>` |
-| A1116 | refusal count | `refused` of the copied `events.refused.json` (`0` when absent in both records), `refusedAtPin` of `AGED/aged-A1116-attempts.json` | `<n>` / `<n>` |
-| A1116 | route | log copy, `aged-claude` hook rows after the last edit | `<n>` rows, `install` = pinned `installId`: `<yes/no>` |
+| A1116 | log files and copy | `AGED/q1-log-A1116/` | before the first edit `<time>`: `events.jsonl` inode `<n>` size `<n>`, `.1` `<inode, size or absent>`, `.2` `<inode, size or absent>`; after the window end `<time>` (last edit prompt row, found by `prompt.sha256`, + 300 s): the same list `<…>`; rotation during the window (an inode changed, or `.1` or `.2` appeared; `BLOCKED`, measure again): `<yes/no>`; live copy size, inode and SHA-256 equal before and after the copy: `<yes/no>`; `events.jsonl` SHA-256 `<…>`, `events.refused.json` `<SHA-256 or absent>`; first and last edit prompt rows found by `prompt.sha256` in the copy: `<yes/no>` |
+| A1116 | failed passes in the window | live copy, every line | `wake.sync` `outcome: failed`: `<n>`; rows with `dropped`: `<n>` |
+| A1116 | refusal count | `refused` of the copied `events.refused.json` (`0` when absent), `refusedAtPin` of `AGED/aged-A1116-attempts.json` | `<n>` / `<n>` |
+| A1116 | route | live copy, `aged-claude` hook rows after the last edit | `<n>` rows, `install` = pinned `installId`: `<yes/no>` |
 | B1116 | the same rows before the update | `AGED/aged-B1116*.json`, `AGED/q1-log-B1116/` | noted, not judged |
 
 Items not run or blocked, and why:
