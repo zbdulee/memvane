@@ -207,7 +207,7 @@ session has no hook row after the last edit or one names another install,
 or an edit record does not match the plan.
 
 A log-based `PASS` means that no failure was observed in the window. It
-does not exclude a failed pass whose row the product never wrote, in two
+does not exclude a failed pass whose row is absent from the copy, in two
 cases the file checks cannot see:
 
 - `_write` drops a row when it cannot get the shared lock on `events.lock`
