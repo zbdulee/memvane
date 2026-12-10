@@ -1,0 +1,36 @@
+docs/architecture/flows/03-wiki-index-search.md
+  h_42d950683aaaea 5,13-17
+docs/dev/contexts/working-rules.md
+  h_42d950683aaaea 49
+memvane/recall/README.md
+  h_42d950683aaaea 5-8
+memvane/recall/dry_run.py
+  h_42d950683aaaea 352-358,362-380
+memvane/recall/reader_dispatch.py
+  h_42d950683aaaea 653,683
+memvane/recall/selected_recall.py
+  h_42d950683aaaea 115,216-223,227
+memvane/recall/tests/integration/test_dry_run_recall.py
+  h_42d950683aaaea 11,18,22-23,298-514
+memvane/recall/tests/integration/test_schema3_recall.py
+  h_42d950683aaaea 3,208,595,605-608
+memvane/recall/tests/unit/test_reader_result.py
+  h_42d950683aaaea 8,14,41
+memvane/recall/tests/unit/test_verified_rows.py
+  h_42d950683aaaea 41,44,46-50,57,94-103
+memvane/recall/types.py
+  h_42d950683aaaea 21-22,26,29,31
+memvane/recall/verified_rows.py
+  h_42d950683aaaea 4-8,212,214,223-225,241-242,245,248-251,261-459
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "5d263e50edd9fc729632d3ccc4a6db11a9fa0911",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
