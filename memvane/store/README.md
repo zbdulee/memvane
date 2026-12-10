@@ -15,7 +15,11 @@
 
 ## 공개 API (`api.py`)
 
-`card_locations(pin, paths, *, deadline_seconds=2)`는 pin의 카드 행에 저장된 발췌 위치를 반환한다. `include_revisions=True`이면 `(locations, revisions)`를 반환한다. `revisions`는 같은 pin의 `s_card_sources`에 게시된 원문 경로·SHA-256·바이트 길이를 카드 경로별로 담는다. 발췌가 없는 원문도 포함한다. 증명이 한 원문 경로를 여러 번 인용하면 게시 행은 가장 이른 ordinal의 observation과 모든 발췌 위치를 갖는다. 다른 참조도 카드의 trust digest에 묶이지만 게시 행의 observation이나 pin의 출처 요약에 별도 행으로 추가하지 않는다.
+`card_locations(pin, paths, *, deadline_seconds=2)`는 pin의 카드 행에 저장된 발췌 위치를 반환한다. `include_revisions=True`이면 `(locations, revisions)`를 반환한다. `revisions`는 같은 pin의 `s_card_sources`에 게시된 원문 경로·SHA-256·바이트 길이를 카드 경로별로 담는다. 발췌가 없는 원문도 포함한다.
+
+`view_rows._rows_card_source_objects`는 한 카드가 같은 원문 경로의 여러 리비전을 인용하면 가장 낮은 ordinal의 observation과 ordinal 순서대로 모은 모든 발췌 위치를 한 행에 저장한다. 이 행은 저장된 observation과 발췌 위치를 봉인한다. 나머지 observation은 attestation의 원문 fingerprint를 통해 카드의 trust digest에 묶인다. pin 검증은 저장된 카드·원문·카드-원문 행에서 accumulator를 다시 계산하므로, 이 원문 경로의 출처 기여분은 접어 만든 게시 행 하나다.
+
+`view_rows._rows_card_source_changes`는 현재 카드 행과 게시하려는 카드 행을 경로별로 비교한다. 출처 행은 카드 경로와 trust digest가 가리키는 attestation 참조로 결정되므로, 바뀐 카드의 출처만 다시 유도하고 나머지 카드의 열린 출처 행을 재사용한다.
 
 macOS exact semantic 검색은 `view/vector_accel.py`의 지연 로드 Accelerate
 커널과 `view/view_accel_search.py`의 대량 읽기를 사용한다. pin의 member만
