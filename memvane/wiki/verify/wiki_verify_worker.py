@@ -662,15 +662,24 @@ def _paid_verdict(root: Path, config: dict, compile_cfg: dict, vcfg: dict, job: 
             capability_declared=requested.get("capabilityDeclared") is True,
         )},
     }
+    if reason:
+        return _failed_verification(root, vcfg, job, attempt, has_more, provenance, reason, log_path)
+    return _validated_verdict(root, vcfg, job, attempt, has_more, provenance, parsed, span_evidence, log_path)
+
+
+def _failed_verification(root, vcfg, job, attempt, has_more, provenance, reason, log_path):
     if reason in (LIMIT_REASON, TRANSPORT_WAIT_REASON):
-        log_verdict(log_path, {**base_record(job), 'result': 'deferred', 'reason': reason, 'engine': engine})
+        log_verdict(log_path, {**base_record(job), 'result': 'deferred', 'reason': reason, 'engine': attempt['engine']})
         return 'queued', reason, False
     if reason == 'paid_attempt_stalled':
-        log_verdict(log_path, {**base_record(job), 'result': 'skipped', 'reason': 'requeue_exhausted', 'engine': engine})
+        log_verdict(log_path, {**base_record(job), 'result': 'skipped', 'reason': 'requeue_exhausted', 'engine': attempt['engine']})
         return 'dropped', 'requeue_exhausted', True
-    if reason:
-        processed, preserve = defer_or_drop(root, vcfg, job, attempt, has_more, provenance, reason, log_path)
-        return ("queued", reason, False) if preserve else ("done", reason, processed)
+    processed, preserve = defer_or_drop(root, vcfg, job, attempt, has_more, provenance, reason, log_path)
+    return ("queued", reason, False) if preserve else ("done", reason, processed)
+
+
+def _validated_verdict(root, vcfg, job, attempt, has_more, provenance, parsed, span_evidence, log_path):
+    engine, verified_mode = provenance['engine'], attempt['mode']
     verdict = parsed.get("verdict") if isinstance(parsed, dict) else None
     claims = parsed.get("claims") if isinstance(parsed, dict) and isinstance(parsed.get("claims"), list) else []
     # **`pass`는 근거를 요구한다.** `pass`가 `status: verified`의 유일한 입구이고 근거 0인
@@ -688,6 +697,34 @@ def _paid_verdict(root: Path, config: dict, compile_cfg: dict, vcfg: dict, job: 
     spans = source_spans.derive_spans(claims, span_evidence) if verdict == "pass" else []
     return "verdict", {"verdict": verdict, "claims": claims, "reasons": reasons, "spans": spans,
                        "engine": engine, "mode": verified_mode, "provenance": provenance}
+
+
+def _prepare_pass_intent(job, live, wiki_root, rendered, recorded, record, log_path,
+                         checkout, bound, engine, mode):
+    intent_path = None
+    if checkout is not None and isinstance(job.get('sourceFingerprints'), dict):
+        capture, gate_reason = _provenance_gate(job, checkout)
+        if capture is not None:
+            from memvane.store import api as values
+            result = dict(cardSha=_sha(rendered.encode('utf8')), viewId=capture['viewId'],
+                          targetPath=live.resolve().relative_to(wiki_root).as_posix(),
+                          expectedTargetHash=job.get('expectedTargetHash') if job.get('kind') == 'replace' else None,
+                          sourceFingerprints=job['sourceFingerprints'], sourceSpans=bound,
+                          verifiedMode=mode, verifyEngine=engine, producingEngine=job.get('engine', ''))
+            digests = values.provenance_digests(
+                {'verdict': 'pass', 'claims': recorded["claims"], 'reasons': recorded["reasons"]}, result)
+            if digests is not None:
+                try:
+                    intent_path = _write_compile_intent(checkout, result, *digests)
+                except (OSError, RuntimeError, ValueError):
+                    log_verdict(log_path, {**record, 'result': 'deferred',
+                                           'reason': 'provenance_intent_write_failed'})
+                    return None, ("queued", "provenance_intent_write_failed", False)
+            else:
+                gate_reason = 'provenance_value_invalid'
+        if gate_reason:
+            log_verdict(log_path, {**base_record(job), 'result': 'skipped', 'reason': gate_reason})
+    return intent_path, None
 
 
 def _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, record, log_path, checkout,
@@ -708,29 +745,10 @@ def _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, 
         if remember is not None:
             # 3번 기준: 실패하면 재개가 새 타임스탬프로 다시 렌더할 뿐이고 유료 호출은 없다.
             remember({**recorded, "rendered": rendered})
-    intent_path = None
-    if checkout is not None and isinstance(job.get('sourceFingerprints'), dict):
-        capture, gate_reason = _provenance_gate(job, checkout)
-        if capture is not None:
-            from memvane.store import api as values
-            result = dict(cardSha=_sha(rendered.encode('utf8')), viewId=capture['viewId'],
-                          targetPath=live.resolve().relative_to(wiki_root).as_posix(),
-                          expectedTargetHash=job.get('expectedTargetHash') if job.get('kind') == 'replace' else None,
-                          sourceFingerprints=job['sourceFingerprints'], sourceSpans=bound,
-                          verifiedMode=mode, verifyEngine=engine, producingEngine=job.get('engine', ''))
-            digests = values.provenance_digests(
-                {'verdict': 'pass', 'claims': recorded["claims"], 'reasons': recorded["reasons"]}, result)
-            if digests is not None:
-                try:
-                    intent_path = _write_compile_intent(checkout, result, *digests)
-                except (OSError, RuntimeError, ValueError):
-                    log_verdict(log_path, {**record, 'result': 'deferred',
-                                           'reason': 'provenance_intent_write_failed'})
-                    return "queued", "provenance_intent_write_failed", False
-            else:
-                gate_reason = 'provenance_value_invalid'
-        if gate_reason:
-            log_verdict(log_path, {**base_record(job), 'result': 'skipped', 'reason': gate_reason})
+    intent_path, early = _prepare_pass_intent(job, live, wiki_root, rendered, recorded, record, log_path,
+                                              checkout, bound, engine, mode)
+    if early is not None:
+        return early
     from memvane.wiki.pipeline import api as pipeline
     try:
         outcome = pipeline.publish_card(root, wiki_root, live.resolve().relative_to(wiki_root), rendered,
@@ -1038,6 +1056,18 @@ def _published_generation_matches(store, job):
     return next((g.get('originKey') for g in reversed(generations) if g.get('originKey')), None) == origin
 
 
+def _review_checkout(job, selected_route, log_path):
+    checkout = None
+    if selected_route is not None and isinstance(job.get('sourceFingerprints'), dict):
+        from memvane.wiki.workspace import api as wiki_selected_laya
+        try:
+            checkout = wiki_selected_laya.schema3_checkout(selected_route)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error):
+            log_verdict(log_path, {**base_record(job), 'result': 'skipped',
+                                   'reason': 'provenance_checkout_unavailable'})
+    return checkout
+
+
 def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, token: str,
                 row: dict, log_path, selected_route, *, now=None,
                 host_cache: dict | None = None) -> tuple[str, str, bool]:
@@ -1110,14 +1140,7 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
         return "done", "source_folder_excluded", True
     if wiki_freshness.unresolved_pending_refreshes_strict(root) is None:
         return "queued", "refresh_unresolved", False
-    checkout = None
-    if selected_route is not None and isinstance(job.get('sourceFingerprints'), dict):
-        from memvane.wiki.workspace import api as wiki_selected_laya
-        try:
-            checkout = wiki_selected_laya.schema3_checkout(selected_route)
-        except (OSError, RuntimeError, ValueError, sqlite3.Error):
-            log_verdict(log_path, {**base_record(job), 'result': 'skipped',
-                                   'reason': 'provenance_checkout_unavailable'})
+    checkout = _review_checkout(job, selected_route, log_path)
     if recorded is None:
         recorded, early = _obtain_verdict(
             root, config, compile_cfg, vcfg, store, token, row, job, text, expected, log_path,
@@ -1166,6 +1189,27 @@ def _settlement_retry(job, state, reason, observed):
     count = previous.get('count', 0) + 1 if previous.get('reason') == reason else 1
     return {'reason': reason, 'count': count,
             'due': observed + delays[count - 1] if count <= len(delays) else None}
+
+
+def _process_claimed_review(root, config, compile_cfg, vcfg, store, token, row, log_path, selected_route,
+                            *, now, host_cache):
+    previous_reason = row.get('reason')
+    engine_environment = (verification_environment(root, compile_cfg, row['payload'].get('engine'))
+                          if previous_reason in UNAVAILABLE_ENGINE_REASONS else None)
+    state, reason, processed = process_row(root, config, compile_cfg, vcfg, store, token,
+                                           row, log_path, selected_route, now=now,
+                                           host_cache=host_cache)
+    retry = _settlement_retry(row['payload'], state, reason, time.time())
+    exhausted = retry is not None and retry['due'] is None
+    engine_missing = state == 'queued' and engine_environment is not None and reason == previous_reason
+    if engine_missing:
+        retry = {'reason': reason, 'engineEnvironment': engine_environment}
+    if exhausted or engine_missing:
+        log_verdict(log_path, {**base_record(row['payload']), 'result': 'skipped',
+                               'reason': 'requeue_exhausted', 'lastFailure': reason})
+        replacement = engine_missing and row['payload'].get('kind') == 'replace'
+        state, reason, processed = 'deferred' if replacement else 'dropped', 'requeue_exhausted', True
+    return state, reason, processed, retry
 
 
 def run(
@@ -1222,22 +1266,10 @@ def run(
         try:
             for row in batch['claimed']:
                 wiki_selected_laya.recheck(selected_route)
-                previous_reason = row.get('reason')
-                engine_environment = (verification_environment(root, compile_cfg, row['payload'].get('engine'))
-                                      if previous_reason in UNAVAILABLE_ENGINE_REASONS else None)
-                state, reason, processed = process_row(root, config, compile_cfg, vcfg, store, token,
-                                                       row, log_path, selected_route, now=now,
-                                                       host_cache=host_cache)
-                retry = _settlement_retry(row['payload'], state, reason, time.time())
-                exhausted = retry is not None and retry['due'] is None
-                engine_missing = state == 'queued' and engine_environment is not None and reason == previous_reason
-                if engine_missing:
-                    retry = {'reason': reason, 'engineEnvironment': engine_environment}
-                if exhausted or engine_missing:
-                    log_verdict(log_path, {**base_record(row['payload']), 'result': 'skipped',
-                                           'reason': 'requeue_exhausted', 'lastFailure': reason})
-                    replacement = engine_missing and row['payload'].get('kind') == 'replace'
-                    state, reason, processed = 'deferred' if replacement else 'dropped', 'requeue_exhausted', True
+                state, reason, processed, retry = _process_claimed_review(
+                    root, config, compile_cfg, vcfg, store, token, row, log_path, selected_route,
+                    now=now, host_cache=host_cache,
+                )
                 if processed:
                     result["processed"] += 1
                 if state == "queued":
@@ -1246,6 +1278,10 @@ def run(
                 store.finish_verify_job(row['jobId'], token, state, reason, retry=retry)
         finally:
             store.release_verify_claim(token)
+    return _verify_batch_result(result, batch, returned, blocked, budget, produced)
+
+
+def _verify_batch_result(result, batch, returned, blocked, budget, produced):
     result["remaining"] = batch['remaining'] + returned + len(blocked)
     result["budget"] = budget
     result["freshProcessed"] = batch['fresh']

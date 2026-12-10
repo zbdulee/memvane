@@ -63,6 +63,19 @@ def resolve_extractor_argv(
         return _builtin_adapter_argv(engine)
     return None
 
+def _extractor_exit_failure(proc, payload):
+    if proc.returncode == 75:
+        return None, "resource_deferred", 75
+    if proc.returncode != 0:
+        limit = extract_limit(payload.get('engine'), proc.stdout, proc.stderr)
+        if limit is not None:
+            return limit, LIMIT_REASON, proc.returncode
+        if proc.returncode == 64:
+            return None, "extractor_configuration_failed", proc.returncode
+        return None, "extractor_failed", proc.returncode
+    return None
+
+
 def run_extractor(argv: list[str], payload: dict, timeout: int, root: Path) -> tuple[dict | None, str | None, int | None]:
     try:
         from memvane.runtime.api import provider_run
@@ -94,15 +107,9 @@ def run_extractor(argv: list[str], payload: dict, timeout: int, root: Path) -> t
         tail = proc.stderr[-event_log.PROMPT_CHARS:]
         event_log.emit('compile.extractor', outcome='stderr', reason=None,
                        rc=proc.returncode, stderr=event_log.prompt_fields(tail))
-    if proc.returncode == 75:
-        return None, "resource_deferred", 75
-    if proc.returncode != 0:
-        limit = extract_limit(payload.get('engine'), proc.stdout, proc.stderr)
-        if limit is not None:
-            return limit, LIMIT_REASON, proc.returncode
-        if proc.returncode == 64:
-            return None, "extractor_configuration_failed", proc.returncode
-        return None, "extractor_failed", proc.returncode
+    failure = _extractor_exit_failure(proc, payload)
+    if failure is not None:
+        return failure
     try:
         parsed = json.loads(proc.stdout)
     except json.JSONDecodeError:

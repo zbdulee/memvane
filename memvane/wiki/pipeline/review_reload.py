@@ -388,6 +388,29 @@ def write_review_suppression(cur, target, proof, payload, now, *, protect_only=F
     )
 
 
+def _restore_or_protect_review_row(cur, target, proof_digest, origin, row, now):
+    from memvane.wiki.pipeline.types import VERIFY_PROOF_KIND
+    protected = cur.execute('SELECT payload_json FROM suppressions WHERE kind = ? AND key = ? AND body_hash = ?',
+                            (VERIFY_PROOF_KIND, verify_proof_key(target, origin, proof_digest),
+                             proof_digest)).fetchone()
+    if protected is not None:
+        try:
+            prior = json.loads(row['payload_json']) if row is not None else None
+        except (TypeError, ValueError):
+            prior = None
+        if not isinstance(prior, dict) or prior.get('publishOrigin') not in (None, origin):
+            write_review_suppression(cur, target, proof_digest, json.loads(protected['payload_json']), now)
+            row = protected
+    elif row is not None:
+        try:
+            prior = json.loads(row['payload_json'])
+        except (TypeError, ValueError):
+            prior = None
+        if isinstance(prior, dict) and prior.get('publishOrigin') in (None, origin):
+            write_review_suppression(cur, target, proof_digest, prior, now, protect_only=True)
+    return row
+
+
 def _suppression_status(cur, target: str, proof_digest: str | None, generation, now, engine_environment=None) -> tuple[str | None, dict | None]:
     if not proof_digest:
         return None, None
@@ -397,31 +420,17 @@ def _suppression_status(cur, target: str, proof_digest: str | None, generation, 
     ).fetchone()
     origin = generation['originKey'] if generation else None
     if origin:
-        from memvane.wiki.pipeline.types import VERIFY_PROOF_KIND
-        protected = cur.execute('SELECT payload_json FROM suppressions WHERE kind = ? AND key = ? AND body_hash = ?',
-                                (VERIFY_PROOF_KIND, verify_proof_key(target, origin, proof_digest),
-                                 proof_digest)).fetchone()
-        if protected is not None:
-            try:
-                prior = json.loads(row['payload_json']) if row is not None else None
-            except (TypeError, ValueError):
-                prior = None
-            if not isinstance(prior, dict) or prior.get('publishOrigin') not in (None, origin):
-                write_review_suppression(cur, target, proof_digest, json.loads(protected['payload_json']), now)
-                row = protected
-        elif row is not None:
-            try:
-                prior = json.loads(row['payload_json'])
-            except (TypeError, ValueError):
-                prior = None
-            if isinstance(prior, dict) and prior.get('publishOrigin') in (None, origin):
-                write_review_suppression(cur, target, proof_digest, prior, now, protect_only=True)
+        row = _restore_or_protect_review_row(cur, target, proof_digest, origin, row, now)
     if row is None:
         return None, None
     try:
         payload = json.loads(row['payload_json'])
     except ValueError:
         payload = {}
+    return _review_payload_status(payload, origin, engine_environment)
+
+
+def _review_payload_status(payload, origin, engine_environment):
     if not isinstance(payload, dict):
         return 'reviewed', None
     if payload.get('publishOrigin') not in (None, origin):

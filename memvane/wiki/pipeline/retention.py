@@ -479,6 +479,24 @@ def _current_file_sha(path, root):
         return None
 
 
+def _obsolete_supersession(store, item, raw, relative, project_root, wiki_root, source_roots):
+    canonical = store.get_suppression('supersession', raw)
+    if not canonical or canonical['bodyHash'] == item['bodyHash'] or canonical['payload'].get('outcome') == 'pending':
+        return False
+    path = project_root / relative
+    if not any(path.is_relative_to(base) for base in source_roots):
+        return False
+    observed = _current_file_sha(path, project_root)
+    original = json.loads(item['payloadJson'])
+    written = original.get('written') or []
+    latest = canonical['payload'].get('written') or []
+    return (bool(written) and set(written).issubset(set(latest))
+            and wiki_root is not None and all(
+                _current_file_sha(project_root / name, wiki_root) is not None for name in written)
+            and observed is not None and observed[1] == canonical['bodyHash'])
+
+
+
 def _obsolete_progress(store, item, cutoff, project_root, wiki_root, source_roots, blocked_targets):
     """Old proof must be superseded by observed evidence or belong to a closed job."""
     if item['updatedNs'] > cutoff:
@@ -500,20 +518,7 @@ def _obsolete_progress(store, item, cutoff, project_root, wiki_root, source_root
         if relative is None or raw in blocked_targets or relative.as_posix() != raw:
             return False
         if kind == SUPERSESSION_PROOF_KIND:
-            canonical = store.get_suppression('supersession', raw)
-            if not canonical or canonical['bodyHash'] == item['bodyHash'] or canonical['payload'].get('outcome') == 'pending':
-                return False
-            path = project_root / relative
-            if not any(path.is_relative_to(base) for base in source_roots):
-                return False
-            observed = _current_file_sha(path, project_root)
-            original = json.loads(item['payloadJson'])
-            written = original.get('written') or []
-            latest = canonical['payload'].get('written') or []
-            return (bool(written) and set(written).issubset(set(latest))
-                    and wiki_root is not None and all(
-                        _current_file_sha(project_root / name, wiki_root) is not None for name in written)
-                    and observed is not None and observed[1] == canonical['bodyHash'])
+            return _obsolete_supersession(store, item, raw, relative, project_root, wiki_root, source_roots)
         if len(coordinates) != 3 or wiki_root is None:
             return False
         current = store.card_recovery_state(project_root, wiki_root, raw)

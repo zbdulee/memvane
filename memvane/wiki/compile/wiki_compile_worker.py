@@ -895,6 +895,20 @@ def _pre_extract_deferral(root: Path, selected_route, source_revision: dict, job
     return False
 
 
+def _job_route_matches(job, selected_route, cpath):
+    from memvane.wiki.workspace import api as wiki_selected_laya
+    if selected_route is not None:
+        if job.get('selectedRoute') != wiki_selected_laya.route_identity(selected_route):
+            cpath.append(bounded_failure('skipped', job,
+                                               'selected_route_identity_changed'))
+            return False
+    elif 'selectedRoute' in job:
+        cpath.append(bounded_failure('skipped', job,
+                                           'selected_route_unavailable'))
+        return False
+    return True
+
+
 def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
                 checkout=None) -> tuple[bool, bool, list[str]]:
     """Return (processed, preserve_job, verify_target_paths).
@@ -920,14 +934,7 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     from memvane.wiki.workspace import api as wiki_selected_laya
     selected_route = wiki_selected_laya.selected(root)
     cpath = candidate_log(root)
-    if selected_route is not None:
-        if job.get('selectedRoute') != wiki_selected_laya.route_identity(selected_route):
-            cpath.append(bounded_failure('skipped', job,
-                                               'selected_route_identity_changed'))
-            return False, True, []
-    elif 'selectedRoute' in job:
-        cpath.append(bounded_failure('skipped', job,
-                                           'selected_route_unavailable'))
+    if not _job_route_matches(job, selected_route, cpath):
         return False, True, []
     frozen = _FROZEN_WORK.get()
     continuing = frozen is not None and frozen.has_answer
@@ -1529,6 +1536,12 @@ def main():
         return 0
 
 
+def _print_busy_report(root):
+    queue = qmd_config.ledger(root, ct.SOURCE_QUEUE)
+    if queue is not None:
+        print(json.dumps(_busy_report(root, queue), ensure_ascii=False))
+
+
 def _main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cwd", default=os.getcwd())
@@ -1555,9 +1568,7 @@ def _main():
         return 0  # unsafe lock path: keep the queue, never run unguarded
     if run_lock is None:
         if args.json:
-            queue = qmd_config.ledger(root, ct.SOURCE_QUEUE)
-            if queue is not None:
-                print(json.dumps(_busy_report(root, queue), ensure_ascii=False))
+            _print_busy_report(root)
         return 0
     try:
         try:

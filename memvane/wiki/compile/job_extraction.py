@@ -108,6 +108,14 @@ def _attempt_identity(job, target, revision, engine, scope):
     return f'compile:{SOURCE_JOB_ID.get() or job.get("ts")}:{engine}:{scope}:{proof}', proof
 
 
+def _attempt_candidates(plan, continuing, work):
+    for attempt_engine, attempt_argv in plan.available:
+        cached = continuing and attempt_engine == work.state['engine']
+        if not cached and (continuing or attempt_argv is None or attempt_engine in plan.prior_attempts):
+            continue
+        yield attempt_engine, attempt_argv, cached
+
+
 def _attempts(root, compile_cfg, job, target, revision, selected_route, plan, *,
               continuing, work, get_budget, run_extractor, record):
     extracted, reason, returncode = None, 'missing_extractor', 127
@@ -115,10 +123,7 @@ def _attempts(root, compile_cfg, job, target, revision, selected_route, plan, *,
     attempts = list(plan.prior_attempts)
     fallback = len(plan.available) > 1
     quota_wait = transport_wait = False
-    for attempt_engine, attempt_argv in plan.available:
-        cached = continuing and attempt_engine == work.state['engine']
-        if not cached and (continuing or attempt_argv is None or attempt_engine in plan.prior_attempts):
-            continue
+    for attempt_engine, attempt_argv, cached in _attempt_candidates(plan, continuing, work):
         if not cached:
             refresh_provider_auth(root)
         if not cached and provider_block((attempt_engine,), provider_limits(root), time.time())[0]:
@@ -144,21 +149,38 @@ def _attempts(root, compile_cfg, job, target, revision, selected_route, plan, *,
                 transport_wait = True
                 continue
         attempts.append(attempt_engine)
-        if fallback and reason == 'resource_deferred':
-            # This host deferred. Retry it before trying the next host.
-            job['_fallbackAttempts'] = _receipt(job, target, revision, attempts[:-1])
-        workspace.recheck(selected_route)
-        freshness, _ = wiki_freshness.compare_revision(target.path, revision)
-        if reason == 'resource_deferred' or freshness != wiki_markers.FRESH:
+        reason, stopped = _check_extraction_attempt(
+            job, target, revision, selected_route, attempts, fallback, extracted, reason)
+        if stopped:
             break
-        if reason is None and not _has_candidates(extracted):
-            reason = 'missing_candidates'
         if reason is None:
             engine, argv, payload = attempt_engine, attempt_argv, attempt_payload
             # Card and verify provenance names the CLI that returned the answer.
             job['engine'] = engine
             job.pop('_fallbackAttempts', None)
             break
+    extracted, reason, returncode = _finish_attempts(
+        job, target, revision, record, attempts, engine, extracted, reason, returncode,
+        fallback=fallback, quota_wait=quota_wait, transport_wait=transport_wait,
+    )
+    return Extracted(engine, argv, payload, extracted, plan.timeout), reason, returncode
+
+
+def _check_extraction_attempt(job, target, revision, selected_route, attempts, fallback, extracted, reason):
+    if fallback and reason == 'resource_deferred':
+        # This host deferred. Retry it before trying the next host.
+        job['_fallbackAttempts'] = _receipt(job, target, revision, attempts[:-1])
+    workspace.recheck(selected_route)
+    freshness, _ = wiki_freshness.compare_revision(target.path, revision)
+    if reason == 'resource_deferred' or freshness != wiki_markers.FRESH:
+        return reason, True
+    if reason is None and not _has_candidates(extracted):
+        reason = 'missing_candidates'
+    return reason, False
+
+
+def _finish_attempts(job, target, revision, record, attempts, engine, extracted, reason, returncode, *,
+                     fallback, quota_wait, transport_wait):
     if fallback:
         record('extractor_attempts', 'selected' if reason is None else 'unknown_host_attempts',
                attemptedEngines=attempts, selectedEngine=engine if reason is None else None)
@@ -166,8 +188,8 @@ def _attempts(root, compile_cfg, job, target, revision, selected_route, plan, *,
         if fallback:
             job['_fallbackAttempts'] = _receipt(job, target, revision, attempts)
         hold = TRANSPORT_WAIT_REASON if transport_wait else LIMIT_REASON
-        return Extracted(engine, argv, payload, None, plan.timeout), hold, None
-    return Extracted(engine, argv, payload, extracted, plan.timeout), reason, returncode
+        return None, hold, None
+    return extracted, reason, returncode
 
 
 def _has_candidates(answer):
@@ -200,20 +222,24 @@ def extract(root, compile_cfg, job, target, revision, selected_route, plan, *,
         record('needs_extractor', 'extractor_unavailable')
         return False, True, []
     if reason:
-        record('extractor_failed', reason)
-        if reason in ('invalid_extractor_json', 'missing_candidates', 'extractor_configuration_failed'):
-            job['_backfillSkipped'] = True
-            return True, False, []
-        cooldown_seconds = int(plan.extractor.get('cooldownSeconds', 600) or 600)
-        if not set_cooldown(root, cooldown_seconds):
-            # Without the pause the next pass can re-bill the failing extractor.
-            record('extractor_failed', reason, cooldownWriteFailed=True)
-        return False, True, []
+        return _extract_failure(root, job, reason, plan.extractor, set_cooldown, record)
     if not _has_candidates(answer.answer):
         record('extractor_failed', 'missing_candidates')
         job['_backfillSkipped'] = True
         return True, False, []
     return answer
+
+
+def _extract_failure(root, job, reason, extractor, set_cooldown, record):
+    record('extractor_failed', reason)
+    if reason in ('invalid_extractor_json', 'missing_candidates', 'extractor_configuration_failed'):
+        job['_backfillSkipped'] = True
+        return True, False, []
+    cooldown_seconds = int(extractor.get('cooldownSeconds', 600) or 600)
+    if not set_cooldown(root, cooldown_seconds):
+        # Without the pause the next pass can re-bill the failing extractor.
+        record('extractor_failed', reason, cooldownWriteFailed=True)
+    return False, True, []
 
 
 def complete_extraction(root, job, target, revision, engine):

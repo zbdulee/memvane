@@ -195,6 +195,44 @@ def _upsert_v1_suppression(cur, kind: str, item: dict, now: int, *, insert_only:
     return 1
 
 
+def _provider_limit_payload(engine, evidence, previous, permanent, now):
+    reset = evidence.get('resetAt')
+    relative = evidence.get('retryAfter')
+    signaled = reset if reset is not None else now + relative if relative is not None else None
+    retry_signal = [reset, relative]
+    label = evidence.get('bannerReset')
+    same_label = label is not None and label == previous.get('bannerReset')
+    new_time = (signaled is not None and signaled > now and retry_signal != previous.get('retrySignal')
+                and not same_label)
+    same = (evidence['code'] == previous.get('code') and not new_time)
+    probes = previous.get('probes', 0) + 1 if same else 0
+    previous_due = previous.get('due')
+    if permanent:
+        due = None
+    elif new_time:
+        due = max(signaled, previous_due or 0)
+    elif previous_due is not None and previous_due > now:
+        due, probes = previous_due, previous.get('probes', 0)
+    elif probes <= 4:
+        due = now + min(600 * 2**probes, 7200)
+    else:
+        due = None
+    payload = {'code': evidence['code'], 'due': due, 'probes': probes,
+               'retrySignal': retry_signal, 'permanent': permanent}
+    if label is not None:
+        payload['bannerReset'] = label
+    members = {engine}
+    if evidence.get('scopeHash'):
+        payload['scopeHash'] = evidence['scopeHash']
+        members.update(evidence.get('affectedEngines') or ())
+    return payload, members
+
+
+def _count_earliest_due(work, due):
+    if due is not None and (work['nextDue'] is None or due < work['nextDue']):
+        work['nextDue'] = due
+
+
 class DecisionLedgerMixin:
     def protected_review_records(self, target_paths=None) -> dict:
         if target_paths is None:
@@ -234,36 +272,39 @@ class DecisionLedgerMixin:
         for kind, jobs, resolve in (('source', queued['source'], source_engines),
                                     ('verify', queued['verify'], verify_engines),
                                     ('refresh', ({'payload': job} for job in refreshes), source_engines)):
-            for row in jobs:
-                job = row['payload']
-                if job.get('targetPath') in blocked_targets:
-                    continue
-                source = job.get('source') or {'path': job.get('sourcePath')}
-                if kind == 'refresh' and source.get('path') in transport_sources:
-                    continue
-                if kind != 'verify' and blocked_targets and self.discard_blocks_source(source):
-                    continue
-                verdict = job.get('_verdict')
-                if kind == 'verify' and isinstance(verdict, dict) and verdict.get('exchangeHeld') is True:
-                    work['publishHeld'] += 1
-                    continue
-                due = verify_retry_due(job, now) if kind == 'verify' else None
-                if due is not None:
-                    work['settlementWaiting'] += 1
-                else:
-                    category, due = self.job_provider_availability(
-                        kind, row.get('jobId'), resolve(job), limits, now)
-                    if category == 'settlementWaiting':
-                        work['settlementWaiting'] += 1
-                        if kind == 'source':
-                            transport_sources.add(source.get('path'))
-                    else:
-                        work[category][kind] += 1
-                        if category == 'quotaOnly' and kind == 'verify' and isinstance(job.get('targetPath'), str):
-                            work['quotaVerifyTargets'].append(job['targetPath'])
-                if due is not None and (work['nextDue'] is None or due < work['nextDue']):
-                    work['nextDue'] = due
+            self._count_available_jobs(work, kind, jobs, resolve, limits, now,
+                                       blocked_targets, transport_sources)
         return work
+
+    def _count_available_jobs(self, work, kind, jobs, resolve, limits, now, blocked_targets, transport_sources):
+        for row in jobs:
+            job = row['payload']
+            if job.get('targetPath') in blocked_targets:
+                continue
+            source = job.get('source') or {'path': job.get('sourcePath')}
+            if kind == 'refresh' and source.get('path') in transport_sources:
+                continue
+            if kind != 'verify' and blocked_targets and self.discard_blocks_source(source):
+                continue
+            verdict = job.get('_verdict')
+            if kind == 'verify' and isinstance(verdict, dict) and verdict.get('exchangeHeld') is True:
+                work['publishHeld'] += 1
+                continue
+            due = verify_retry_due(job, now) if kind == 'verify' else None
+            if due is not None:
+                work['settlementWaiting'] += 1
+            else:
+                category, due = self.job_provider_availability(
+                    kind, row.get('jobId'), resolve(job), limits, now)
+                if category == 'settlementWaiting':
+                    work['settlementWaiting'] += 1
+                    if kind == 'source':
+                        transport_sources.add(source.get('path'))
+                else:
+                    work[category][kind] += 1
+                    if category == 'quotaOnly' and kind == 'verify' and isinstance(job.get('targetPath'), str):
+                        work['quotaVerifyTargets'].append(job['targetPath'])
+            _count_earliest_due(work, due)
 
     def supersession_proof(self, revision):
         path, digest = revision.get('path'), revision.get('sha256')
@@ -286,35 +327,7 @@ class DecisionLedgerMixin:
         with self._write_tx() as cur:
             prior = self.get_suppression(PROVIDER_LIMIT_KIND, engine)
             previous = prior['payload'] if prior is not None else {}
-            reset = evidence.get('resetAt')
-            relative = evidence.get('retryAfter')
-            signaled = reset if reset is not None else now + relative if relative is not None else None
-            retry_signal = [reset, relative]
-            label = evidence.get('bannerReset')
-            same_label = label is not None and label == previous.get('bannerReset')
-            new_time = (signaled is not None and signaled > now and retry_signal != previous.get('retrySignal')
-                        and not same_label)
-            same = (evidence['code'] == previous.get('code') and not new_time)
-            probes = previous.get('probes', 0) + 1 if same else 0
-            previous_due = previous.get('due')
-            if permanent:
-                due = None
-            elif new_time:
-                due = max(signaled, previous_due or 0)
-            elif previous_due is not None and previous_due > now:
-                due, probes = previous_due, previous.get('probes', 0)
-            elif probes <= 4:
-                due = now + min(600 * 2**probes, 7200)
-            else:
-                due = None
-            payload = {'code': evidence['code'], 'due': due, 'probes': probes,
-                       'retrySignal': retry_signal, 'permanent': permanent}
-            if label is not None:
-                payload['bannerReset'] = label
-            members = {engine}
-            if evidence.get('scopeHash'):
-                payload['scopeHash'] = evidence['scopeHash']
-                members.update(evidence.get('affectedEngines') or ())
+            payload, members = _provider_limit_payload(engine, evidence, previous, permanent, now)
             observed = time.time_ns()
             for member in sorted(members):
                 other = self.get_suppression(PROVIDER_LIMIT_KIND, member) if member != engine else prior

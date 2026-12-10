@@ -162,6 +162,14 @@ def _source_judge(decision: dict, revision: dict):
     return same_source
 
 
+def _scan_timed_out(deadline, retry_seconds):
+    if time.monotonic() > deadline:
+        if retry_seconds is not None:
+            raise ProofScanDeadline
+        return True
+    return False
+
+
 def scan(root, bound, source_revision: dict, *, retry_seconds: int | None = None):
     """``{'superseded', 'refreshable', 'wikiRoot'}`` for the source's current bytes, else None.
 
@@ -195,9 +203,7 @@ def scan(root, bound, source_revision: dict, *, retry_seconds: int | None = None
             # A resumable pre-extraction scan only needs a yes/no result.
             superseded.append((wiki_root / saved['superseded'], ''))
         for next_index, path in enumerate(files[start:], start + 1):
-            if time.monotonic() > deadline:
-                if retry_seconds is not None:
-                    raise ProofScanDeadline
+            if _scan_timed_out(deadline, retry_seconds):
                 return None
             saved['next'] = next_index
             rel_card = path.relative_to(wiki_root)
@@ -227,9 +233,7 @@ def scan(root, bound, source_revision: dict, *, retry_seconds: int | None = None
                     anchors_truncated = True
             refreshable += state == REFRESHABLE
             saved['refreshable'] = refreshable
-        if time.monotonic() > deadline:
-            if retry_seconds is not None:
-                raise ProofScanDeadline
+        if _scan_timed_out(deadline, retry_seconds):
             return None
         return {'superseded': superseded, 'refreshable': refreshable, 'unreadable': unreadable,
                 'anchors': anchors, 'anchorsTruncated': anchors_truncated,

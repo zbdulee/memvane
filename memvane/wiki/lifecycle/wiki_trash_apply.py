@@ -167,9 +167,22 @@ def _locate(root: Path, wiki_root: Path, kind: str, item: dict, batch: _Batch) -
     return (batch.directory(root, trash.ARCHIVE_PARTS), name) if trash.archive_name_ok(name) else (None, '')
 
 
+def _record_archive_removal(store, root, wiki_root, name, item, receipts, aborted, data, receipts_to_write):
+    from memvane.kernel.paths import GitUnavailable
+
+    if store is None or not name.endswith('.md') or name[:-3] in aborted:
+        return
+    try:
+        receipt = _archive_deletion(store, root, wiki_root, name, item, receipts, data)
+    except (GitUnavailable, KeyError, OSError, ValueError, sqlite3.Error):
+        return
+    if receipt is not None:
+        receipts_to_write[name[:-3]] = receipt
+
+
+
 def _run_batch(project: dict, root: Path, items: list, budget, counts: dict) -> None:
     """Remove up to ``BATCH_FILES`` items under the held locks; progress is kept in ``counts``."""
-    from memvane.kernel.paths import GitUnavailable
     from memvane.wiki.pipeline import api as pipeline
     wiki_root = Path(project['wikiRoot'])
     batch, removed = _Batch(), False
@@ -184,14 +197,9 @@ def _run_batch(project: dict, root: Path, items: list, budget, counts: dict) -> 
             store = stack.enter_context(pipeline.open_pipeline(root, readonly=True)) if needs_ledger else None
 
             def record(name, item, data):
-                if store is None or not name.endswith('.md') or name[:-3] in aborted:
-                    return
-                try:
-                    receipt = _archive_deletion(store, root, wiki_root, name, item, receipts, data)
-                except (GitUnavailable, KeyError, OSError, ValueError, sqlite3.Error):
-                    return
-                if receipt is not None:
-                    receipts_to_write[name[:-3]] = receipt
+                _record_archive_removal(store, root, wiki_root, name, item, receipts, aborted, data,
+                                        receipts_to_write)
+
             for kind, item in chunk:
                 fd, name = _locate(root, wiki_root, kind, item, batch)
                 if kind == 'card':
@@ -361,10 +369,52 @@ def _git_checkout(root, deadline):
     return facts, identity
 
 
+def _worktrees_clear(git, roots, prefix, paths, names, worktree_heads):
+    for worktree in roots:
+        live = worktree / prefix
+        if not all(_missing_at(live, path) for path in paths):
+            return False
+        if git('ls-files', '-z', '--cached', '--', *names, cwd=worktree):
+            return False
+        if git('rev-parse', '--verify', 'HEAD^{commit}', cwd=worktree).strip() not in worktree_heads:
+            return False
+    return True
+
+
+def _deleted_revision_matches(git, head, path, revision):
+    deletion = git('log', '-1', '--format=%H', '--diff-filter=D', '--no-renames',
+                   head.decode(), '--', path).strip().decode()
+    if not deletion or revision['size'] > 5_000_000:
+        return False
+    blob = deletion + '^:' + path
+    if (git('cat-file', '-s', blob).strip() != str(revision['size']).encode()
+            or hashlib.sha256(git('cat-file', 'blob', blob)).hexdigest() != revision['sha256']):
+        return False
+    return True
+
+
+def _untracked_git_views(git, head, refs, worktrees, names):
+    worktree_heads = {entry[5:] for entry in worktrees.split(b'\0') if entry.startswith(b'HEAD ')}
+    tips = set(refs.splitlines()) | {head} | worktree_heads
+    roots = [Path(os.fsdecode(entry[9:])) for entry in worktrees.split(b'\0') if entry.startswith(b'worktree ')]
+    if not roots or len(roots) > 16 or len(refs.splitlines()) > 64:
+        return None
+    if any(git('ls-tree', '-r', '-z', tip.decode() + '^{tree}', '--', *names) for tip in tips):
+        # A tracked copy is immutable until the observed Git view changes.
+        return None
+    return roots, worktree_heads
+
+
+def _git_operation_clear(git_dir):
+    from memvane.wiki.lifecycle.git_branch_safety import PROOF_OPERATION_MARKERS
+
+    return all(_missing_at(git_dir, marker) for marker in PROOF_OPERATION_MARKERS)
+
+
 def _absence_sweep(root, target, revisions, expected_git, deadline, *, blocked=None):
     """Require exact path absence in every checkout, index and ref tree."""
     from memvane.kernel.paths import run_git
-    from memvane.wiki.lifecycle.git_branch_safety import _PROOF_ARGS, _proof_env, PROOF_OPERATION_MARKERS
+    from memvane.wiki.lifecycle.git_branch_safety import _PROOF_ARGS, _proof_env
 
     paths = [target, *(revision['path'] for revision in revisions)]
     if not all(_missing_at(root, path) for path in paths):
@@ -377,10 +427,8 @@ def _absence_sweep(root, target, revisions, expected_git, deadline, *, blocked=N
         return True, None
     top, common = facts['toplevel'], facts['commonDir']
 
-    def markers_absent():
-        return all(_missing_at(facts['gitDir'], marker) for marker in PROOF_OPERATION_MARKERS)
-
-    if (not markers_absent()
+    git_dir = facts['gitDir']
+    if (not _git_operation_clear(git_dir)
             or not _missing_at(common, 'shallow') or not _missing_at(common, 'info/grafts')):
         return False, None
     prefix = root.relative_to(top)
@@ -395,37 +443,25 @@ def _absence_sweep(root, target, revisions, expected_git, deadline, *, blocked=N
     observed = hashlib.sha256(repr((identity, names, head, refs, worktrees)).encode()).hexdigest()
     if observed == blocked:
         return False, blocked
-    worktree_heads = {entry[5:] for entry in worktrees.split(b'\0') if entry.startswith(b'HEAD ')}
-    tips = set(refs.splitlines()) | {head} | worktree_heads
-    roots = [Path(os.fsdecode(entry[9:])) for entry in worktrees.split(b'\0') if entry.startswith(b'worktree ')]
-    if not roots or len(roots) > 16 or len(refs.splitlines()) > 64:
+    checkout = _untracked_git_views(git, head, refs, worktrees, names)
+    if checkout is None:
         return False, observed
-    if any(git('ls-tree', '-r', '-z', tip.decode() + '^{tree}', '--', *names) for tip in tips):
-        # A tracked copy is immutable until the observed Git view changes.
+    roots, worktree_heads = checkout
+    if not _worktrees_clear(git, roots, prefix, paths, names, worktree_heads):
+        return False, None
+    if not all(_deleted_revision_matches(git, head, path, revision)
+               for path, revision in zip(names[1:], revisions)):
         return False, observed
-    for worktree in roots:
-        live = worktree / prefix
-        if not all(_missing_at(live, path) for path in paths):
-            return False, None
-        if git('ls-files', '-z', '--cached', '--', *names, cwd=worktree):
-            return False, None
-        if git('rev-parse', '--verify', 'HEAD^{commit}', cwd=worktree).strip() not in worktree_heads:
-            return False, None
-    for path, revision in zip(names[1:], revisions):
-        deletion = git('log', '-1', '--format=%H', '--diff-filter=D', '--no-renames',
-                       head.decode(), '--', path).strip().decode()
-        if not deletion or revision['size'] > 5_000_000:
-            return False, observed
-        blob = deletion + '^:' + path
-        if (git('cat-file', '-s', blob).strip() != str(revision['size']).encode()
-                or hashlib.sha256(git('cat-file', 'blob', blob)).hexdigest() != revision['sha256']):
-            return False, observed
+    return _absence_still_matches(git, head, refs, worktrees, git_dir, roots, prefix, names, paths), None
+
+
+def _absence_still_matches(git, head, refs, worktrees, git_dir, roots, prefix, names, paths):
     return (head == git('rev-parse', '--verify', 'HEAD^{commit}').strip()
             and refs == git('for-each-ref', '--count=65', '--format=%(objectname)')
             and worktrees == git('worktree', 'list', '--porcelain', '-z')
-            and markers_absent()
+            and _git_operation_clear(git_dir)
             and all(not git('ls-files', '-z', '--cached', '--', *names, cwd=worktree)
-                    and all(_missing_at(worktree / prefix, path) for path in paths) for worktree in roots)), None
+                    and all(_missing_at(worktree / prefix, path) for path in paths) for worktree in roots))
 
 
 def _restorable_targets(root, receipts, aborted):

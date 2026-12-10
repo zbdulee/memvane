@@ -462,6 +462,16 @@ def run_isolated_detailed(cmd: list[str], timeout: int, *, executable_snapshot=N
         return None, 75, "resource_deferred"
 
 
+def _close_extractor_child(proc):
+    # Reap only this owned child if communicate itself raised.
+    if proc.poll() is None:
+        from memvane.kernel.process import stop_owned as _stop_owned
+        _stop_owned(proc)
+    if proc.stdout is not None: proc.stdout.close()
+    if proc.stderr is not None: proc.stderr.close()
+
+
+
 def _run_isolated_admitted(cmd: list[str], timeout: int, *, executable_snapshot=None) -> tuple[str | None, int, str]:
     from memvane.runtime.api import provider_popen
     workdir = tempfile.mkdtemp(prefix="qmd-extract-")
@@ -528,12 +538,7 @@ def _run_isolated_admitted(cmd: list[str], timeout: int, *, executable_snapshot=
         return None, CLI_ABSENT, ""
     finally:
         if proc is not None:
-            # Reap only this owned child if communicate itself raised.
-            if proc.poll() is None:
-                from memvane.kernel.process import stop_owned as _stop_owned
-                _stop_owned(proc)
-            if proc.stdout is not None: proc.stdout.close()
-            if proc.stderr is not None: proc.stderr.close()
+            _close_extractor_child(proc)
         shutil.rmtree(workdir, ignore_errors=True)
 
 
@@ -626,6 +631,14 @@ def effort_option_rejected(engine: str, stderr: str) -> bool:
     return any(re.search(pattern, stderr or "") for pattern in EFFORT_REJECTION_PATTERNS.get(engine, ()))
 
 
+def _adapter_prompt(payload, task):
+    if task == "verify":
+        return build_verify_prompt(payload)
+    if task == "dedup":
+        return build_dedup_prompt(payload)
+    return build_prompt(payload)
+
+
 def run_adapter(
     cli_name: str,
     env_override: str,
@@ -637,12 +650,7 @@ def run_adapter(
     """Full adapter flow shared by all host adapters."""
     payload = read_payload()
     task = payload.get("task")
-    if task == "verify":
-        prompt = build_verify_prompt(payload)
-    elif task == "dedup":
-        prompt = build_dedup_prompt(payload)
-    else:
-        prompt = build_prompt(payload)
+    prompt = _adapter_prompt(payload, task)
     binary, snapshot = _adapter_binary(cli_name, env_override)
     if snapshot is None:
         return CLI_ABSENT
