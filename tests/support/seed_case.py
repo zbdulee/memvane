@@ -399,6 +399,11 @@ class _SeedBuilder:
             raise AssertionError(msg or f'{first!r} != {second!r}')
 
 
+# Saved, replaced and restored around a seed build and each attached test. XDG_CONFIG_HOME is
+# unset so user settings resolve under the seed HOME, as FixtureCase does for its own HOME.
+_SEED_ENV = ('HOME', 'MEMVANE_TEST_RUNTIME_ROOT', 'TMPDIR', 'XDG_CONFIG_HOME')
+
+
 class SeedHome:
     """Class-scoped fixture HOME shared across non-``@fresh_home`` tests."""
 
@@ -420,10 +425,11 @@ class SeedHome:
         tmp = home / 'tmp'
         tmp.mkdir(mode=0o700)
         test_cls.addClassCleanup(shutil.rmtree, home, True)
-        saved = {key: os.environ.get(key) for key in ('HOME', 'MEMVANE_TEST_RUNTIME_ROOT', 'TMPDIR')}
+        saved = {key: os.environ.get(key) for key in _SEED_ENV}
         os.environ['HOME'] = str(home)
         os.environ['MEMVANE_TEST_RUNTIME_ROOT'] = str(runtime)
         os.environ['TMPDIR'] = str(tmp)
+        os.environ.pop('XDG_CONFIG_HOME', None)
         tempfile.tempdir = None
         builder = _SeedBuilder(home, runtime, tmp)
         try:
@@ -451,7 +457,7 @@ class SeedHome:
         case.home = self.home
         case.runtime = self.runtime
         case.tmp = self.tmp
-        saved = {key: os.environ.get(key) for key in ('HOME', 'MEMVANE_TEST_RUNTIME_ROOT', 'TMPDIR')}
+        saved = {key: os.environ.get(key) for key in _SEED_ENV}
 
         def restore_env():
             for key, value in saved.items():
@@ -466,4 +472,5 @@ class SeedHome:
         os.environ['HOME'] = str(self.home)
         os.environ['MEMVANE_TEST_RUNTIME_ROOT'] = str(self.runtime)
         os.environ['TMPDIR'] = str(self.tmp)
+        os.environ.pop('XDG_CONFIG_HOME', None)
         tempfile.tempdir = None
