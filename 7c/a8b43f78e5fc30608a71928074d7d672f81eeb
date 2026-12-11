@@ -1,0 +1,22 @@
+memvane/store/tests/integration/test_compiled_source_absent.py
+  h_42d950683aaaea 1-33
+memvane/sync/README.md
+  h_42d950683aaaea 8
+memvane/sync/product_sync_worker.py
+  h_42d950683aaaea 988
+memvane/sync/tests/integration/test_branch_held_view.py
+  h_42d950683aaaea 1-382
+memvane/sync/view_ingest.py
+  h_42d950683aaaea 1-13,18-19,21,33-34,36-38,40-43,46-51,56-81,113,117-121,147-151,171,173-245
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "7ca8b43f78e5fc30608a71928074d7d672f81eeb",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
