@@ -119,14 +119,14 @@ L2 후속 ── L3
 
 ### 부하 민감 시험의 간헐 실패 관찰
 
-- **현재 동작.** 각 시험은 그에 맞는 방법을 쓴다. checkout-cache는 `waitUntilAsync`와 부하 배율로 기다리고, affected-test는 임시 파일 정리를 고쳤고, host inventory는 상태로 단정하고, runner 자식 준비는 `waitUntilAsync`로 확인한다. UI wiki 묶음은 별도 runner로 나뉘고, 프로세스 그룹 종료는 `killpg` 뒤 기한 안의 polling으로 확인한다.
+- **현재 동작.** 각 시험은 그에 맞는 방법을 쓴다. checkout-cache는 `scaled`로 제한 시간을 조정하고 연결 view가 모두 안정될 때까지 Python `wait_until`로 기다리고, affected-test는 임시 파일을 정리하고, host inventory는 상태로 단정하고, runner 자식 준비는 `waitUntilAsync`로 확인한다. UI wiki 묶음은 별도 runner로 나뉘고, 프로세스 그룹 종료는 `killpg` 뒤 기한 안의 polling으로 확인한다.
 - **범위.** CI와 로컬 focused에서 이 시험들의 간헐 실패를 관찰하고, 재발하면 벽시계 단정 대신 개수·상태 단정과 기한 있는 대기로 고친다.
 - **의존.** 없음. **크기.** S. **불변.** 없음.
 - **합격.** CI와 로컬 focused에서 위 시험의 간헐 실패가 2주 동안 0건이다.
 
 ### 다른 브랜치에 원문이 남은 카드의 은퇴
 
-- **현재 동작.** 원문을 지웠는데 카드 커밋이나 그 뒤 계보에서 삭제를 증명하지 못하고 같은 경로의 원문이 다른 브랜치에 남아 있으면 `wiki_source_retire`가 은퇴를 보류한다(`held_branch`). 다른 브랜치 확인 단계까지 간 경우의 판정 사유는 `source_on_other_branch`이고, 원문을 HEAD나 index가 계속 추적하거나(`source_tracked_in_head`) 카드의 마지막 커밋을 찾지 못하면(`card_commit_unknown`) 그 앞에서 보류한다. 그 카드는 현재 브랜치 view에서 검색 후보로 남는다. recall의 반환 단계는 현재 worktree에 인용 원문이 없는 카드를 빼지만 빈자리를 다른 카드로 채우지 않는다.
+- **현재 동작.** 원문을 지웠는데 카드 커밋이나 그 뒤 계보에서 삭제를 증명하지 못하고 같은 경로의 원문이 다른 브랜치에 남아 있으면 `wiki_source_retire`가 은퇴를 보류한다(`held_branch`). 다른 브랜치에서 원문을 확인하면 판정 사유는 `source_on_other_branch`이고, 원문을 HEAD나 index가 계속 추적하거나(`source_tracked_in_head`) 카드의 마지막 커밋을 찾지 못하면(`card_commit_unknown`) 그 앞에서 보류한다. 그 카드는 현재 브랜치 view에서 검색 후보로 남는다. recall의 반환 단계는 현재 worktree에 인용 원문이 없는 카드를 빼지만 빈자리를 다른 카드로 채우지 않는다.
 - **범위.** 현재 브랜치에서 원문이 사라지고 다른 브랜치가 보유한 카드를 원문이 사라진 브랜치 view의 검색 후보에서 뺀다(사용자 결정). 카드와 다른 브랜치 view는 유지하고, 원문이 돌아온 브랜치에서는 다시 후보가 된다. 증명이 불완전하면 상태를 바꾸지 않는다.
 - **의존.** 없음. **크기.** M. **불변.** 확인.
 - **합격.** RQA-WIKI-02의 삭제 단계가 정한 기준대로 `PASS`이고, 다른 브랜치로 돌아가면 그 브랜치의 카드가 다시 주입된다.
