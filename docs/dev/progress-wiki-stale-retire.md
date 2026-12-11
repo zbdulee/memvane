@@ -221,7 +221,7 @@ D10(사람이 고친 카드)·D11(카드 2,048장 초과)·D12(rename)는 보고
   - 일시적 실패(timeout, 예산 유예, 식힘, 추출 중 원문 변경, writer 거절의 partial 재시도)는 기록하지 않고 기존 재시도를 따른다.
 - 은퇴(`supersession.settle`, `_run_verify_pass`가 검수 run 직후 부른다): `pending` 행마다 원문이 같은 sha256인지 본다. 다르면 `source_changed`. `written` 카드가 모두 새 revision으로 verified(지문 일치)가 되면 은퇴한다. 열린 검수 행이 있으면 기다린다. 그 밖(검수 `fail`·`inconclusive`·`stale_revision`)은 `held_review_failed`로 끝나 아무것도 은퇴하지 않는다. 은퇴 직전에 비율 가드를 다시 본다(분모는 기록 시점 대체 대상 수와 현재 수 중 큰 값). `written`이 빈 옛 `pending` 행은 `held_no_rewrite`로 끝낸다. 카드마다 은퇴 직전에 원문 snapshot을 다시 보고 sha256이 다르면 `source_changed`로 멈춘다. 은퇴는 `lifecycle.api.retire_card(..., 'superseded_by_revision')`(보관, 잠금 아래 바이트 재대조, unlink, `retired` 활동 이벤트)이다. 한 pass에 최대 25장(`MAX_RETIRE_PER_RUN`, lifecycle과 같음)이고 남은 카드는 다음 pass가 잇는다. 다 끝나면 `retired`. pass당 `pending` 행은 64개까지 본다.
 - 판정 스캔은 frontmatter가 없거나 UTF-8이 아닌 위키 페이지를 건너뛰고(`unreadable`로 센다) `record_after`가 진단 행 `superseded_scan_skipped_pages`를 남긴다. 같은 페이지에서 writer `build_identity_index`가 `UnicodeDecodeError`로 죽는 기존 결함은 이 레인 범위 밖이다.
-- 종결과 recall: 모든 기록 결과는 같은 바이트에서 종결 상태다. 보류된 카드는 원문이 바뀔 때까지 옛 revision을 인용한다. 선택 경로의 게시는 원문 현재성을 다시 확인하지 않는다(`product_sync_worker`·`blob_store`의 `verified_wiki_locations(..., current_source=False)`). 그래서 보류된 `verified` 카드는 옛 내용으로 recall에 나온다. `generated` 카드는 `recallVerifiedOnly`라 나오지 않는다. 이 낡음은 약한 근거로 은퇴하지 않고 같은 바이트에 다시 과금하지 않는 대가다. UI의 원문 변경 배지가 보여 준다. 재리뷰가 근거로 든 "recall이 stale 카드를 거부한다"(`card/trust.py`의 `source_changed`)는 `current_source=True` 경로(compile 증명, lifecycle 공유 카드 판정)에만 해당한다.
+- 종결과 recall: 모든 기록 결과는 같은 바이트에서 종결 상태다. 보류된 카드는 원문이 바뀔 때까지 옛 revision을 인용한다. 선택 경로의 게시는 원문 현재성을 다시 확인하지 않는다(`product_sync_worker`·`blob_store`의 `verified_wiki_locations(..., current_source=False)`). 그래서 보류된 `verified` 카드는 게시 view의 검색 후보로 남는다. 선택된 Laya recall의 반환 단계는 인용 원문의 SHA·길이가 현재 원문과 다른 카드를 빼고 빈자리를 채우지 않는다. `generated` 카드는 `recallVerifiedOnly`라 나오지 않는다. 이 낡음은 약한 근거로 은퇴하지 않고 같은 바이트에 다시 과금하지 않는 대가다. UI의 원문 변경 배지가 보여 준다. 재리뷰가 근거로 든 "recall이 stale 카드를 거부한다"(`card/trust.py`의 `source_changed`)는 `current_source=True` 경로(compile 증명, lifecycle 공유 카드 판정)에만 해당한다.
 - 예외: `settle`은 `OSError`·`ValueError`·`RuntimeError`·`sqlite3.Error`를 행·카드 단위로 잡아 진단 행(`superseded_retire_error`·`superseded_settle_error`)으로 남기고 다음 행으로 간다. `_run_verify_pass`는 검수 run이 끝난 뒤 `settle`을 부르므로 은퇴 오류가 검수를 건너뛰게 하지 않는다.
 - 쓰기 반환값 분류: 시도 기록 쓰기는 1번(실패하면 같은 바이트의 다음 refresh가 추출을 한 번 더 산다. `supersession_record_failed` 진단 행을 남기고 은퇴하지 않는다). `retire_card` 결과는 3번(남은 카드는 다음 `settle` pass가 유료 호출 없이 다시 은퇴시킨다). `request_sync` 실패와 진단 행은 3번.
 - 예산(설정 기본값): `extractorPerRun` 10(상한 50), `cardsPerSource` 10(상한 50), `verifyPerRun` 3(이번 run이 만든 카드만큼 늘고 `VERIFY_PRODUCED_HARD_CAP` 30), 추출 실패 식힘 600초, 은퇴 pass당 25장. split 재요청이 있으면 같은 run 예산 안에서 추출 1회가 더 든다. 새 카드는 기존 write-time dedup judge를 거친다.
@@ -270,7 +270,7 @@ E = 추출, V = 검수. 유료 열은 첫 시도와 원문이 그대로일 때�
 | I2 | 기록 뒤 은퇴 전 중단 | — | `pending`이 남아 다음 `settle`이 잇는다 | 0 | 0 | C1 시험 |
 | R1 | 출시 1.1.4·1.1.6 retention·1.1.6 요약이 `supersession` 행을 만남 | — | 지우지 않고(행 1개 유지) 요약은 종류별 수에 센다 | 0 | 0 | `test_released_ledger_readers_keep_and_ignore_the_supersession_row` |
 
-같은 바이트로 다음 pass나 lifecycle 재시도에서 다시 과금하는 칸은 F1·F2·F6(일시적 실패의 기존 재시도), F5(기존 partial 재시도), N4(force·partial), I1(1회)뿐이다. 증명 카드 유무와 무관하게 나머지는 기록으로 0이 된다. 보류 칸(`held_truncated`·`held_ratio`·`held_review_failed`·`held_no_rewrite`·`incomplete`·`failed`)은 같은 바이트에서 종결이고 원문이 바뀔 때만 다시 시도한다. 그동안 보류된 verified 카드는 옛 내용으로 recall에 나온다(규칙의 "종결과 recall").
+같은 바이트로 다음 pass나 lifecycle 재시도에서 다시 과금하는 칸은 F1·F2·F6(일시적 실패의 기존 재시도), F5(기존 partial 재시도), N4(force·partial), I1(1회)뿐이다. 증명 카드 유무와 무관하게 나머지는 기록으로 0이 된다. 보류 칸(`held_truncated`·`held_ratio`·`held_review_failed`·`held_no_rewrite`·`incomplete`·`failed`)은 같은 바이트에서 종결이고 원문이 바뀔 때만 다시 시도한다. 그동안 보류된 verified 카드는 검색 후보로 남고 반환 단계에서 빠진다(규칙의 "종결과 recall").
 
 쓴 버전: 1.0.x~1.1.6 카드 frontmatter는 같은 모양이고 1.1.6 writer 카드로 H3r을 시험했다. `supersession` 행은 이번 릴리스만 쓰고 읽는다.
 
@@ -309,7 +309,7 @@ E = 추출, V = 검수. 유료 열은 첫 시도와 원문이 그대로일 때�
 
 ### 남은 위험
 
-- 보류 칸은 원문이 바뀔 때까지 stale 카드를 남기고, 보류된 verified 카드는 옛 내용으로 recall에 나온다. 특히 잘린 큰 원문(15개, 175장)과 대체 대상이 20장을 넘는 원문은 이 규칙으로는 은퇴하지 않는다. 운영자가 원문을 나누거나 `maxSourceChars`를 조정해야 수렴한다.
+- 보류 칸은 원문이 바뀔 때까지 stale 카드를 남기고, 보류된 verified 카드는 검색 후보 자리를 차지한다(반환 단계에서 빠진다). 특히 잘린 큰 원문(15개, 175장)과 대체 대상이 20장을 넘는 원문은 이 규칙으로는 은퇴하지 않는다. 운영자가 원문을 나누거나 `maxSourceChars`를 조정해야 수렴한다.
 - I1(writer 뒤 기록 전 중단)은 추출 1회를 더 산다.
 - 모델이 주제를 빠뜨린 답이 비율 가드 안(3장 미만 또는 절반 이하)이면 그 카드는 검수 통과 뒤 은퇴한다. 보관본은 `retired-wiki/`에 남는다.
 
