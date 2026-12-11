@@ -1,0 +1,18 @@
+memvane/wiki/compile/tests/integration/test_verify_repair_regressions.py
+  h_42d950683aaaea 26,42,44-52,57-58,62-71,74-76
+tests/support/case.py
+  h_42d950683aaaea 8-9,101-102,115-116
+tests/support/temp.mjs
+  h_42d950683aaaea 42-44
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "8ab478b82b34429517ef9915ed90d7a6af60e626",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
