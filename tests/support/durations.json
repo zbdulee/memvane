@@ -204,7 +204,7 @@
  "memvane/provider/tests/unit/test_fixture_port.py": 0.5,
  "memvane/provider/tests/unit/test_query_chunks.py": 0.2,
  "memvane/provider/tests/unit/test_reattest.py": 0.6,
- "memvane/recall/tests/integration/test_dry_run_recall.py": 41.6,
+ "memvane/recall/tests/integration/test_dry_run_recall.py": 60.0,
  "memvane/recall/tests/integration/test_instruction_rank_115.py": 11.6,
  "memvane/recall/tests/integration/test_need_signals_122.py": 47.5,
  "memvane/recall/tests/integration/test_need_signals_123.py": 31.5,
