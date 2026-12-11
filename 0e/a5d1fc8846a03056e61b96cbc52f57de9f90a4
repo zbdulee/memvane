@@ -1,0 +1,28 @@
+memvane/wiki/compile/README.md
+  h_42d950683aaaea 25
+memvane/wiki/compile/supersession.py
+  h_42d950683aaaea 47-62
+memvane/wiki/compile/supersession_demotion.py
+  h_42d950683aaaea 10-13,24-25,29-31,60-61,68-69,100-101,126-127,166-179,183,186-187,191-193,195,199,204,248,254-371
+memvane/wiki/compile/tests/integration/test_superseded_revision.py
+  h_42d950683aaaea 42,246-248,250-251,1055-1064,1068-1070,1072,1074-1075,1077-1079,1083-1085,1088,1097,1099-1100,1102,1106,1108,1110-1122,1124-1125,1127-1140,1143-1147,1151,1153-1155,1159,1161-1164,1168-1169,1171-1173,1186,1190,1195,1197-1210,1214-1215,1244,1246-1247
+memvane/wiki/compile/wiki_compile_worker.py
+  h_42d950683aaaea 1454-1455,1457
+memvane/wiki/pipeline/decisions.py
+  h_42d950683aaaea 536-546
+memvane/wiki/pipeline/types.py
+  h_42d950683aaaea 197
+memvane/wiki/verify/api.py
+  h_42d950683aaaea 71-75
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "0ea5d1fc8846a03056e61b96cbc52f57de9f90a4",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
