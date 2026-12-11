@@ -1,0 +1,52 @@
+docs/ROADMAP.md
+  h_42d950683aaaea 52,65,67-68,96,99,184,186-187,250
+docs/design-wiki-pipeline-v2.md
+  h_42d950683aaaea 48,120,125
+docs/dev/contexts/release.md
+  h_42d950683aaaea 39,42
+docs/dev/contexts/skills.md
+  h_42d950683aaaea 12
+docs/dev/contexts/working-rules.md
+  h_42d950683aaaea 114,117,119
+docs/dev/progress-1.1.4.md
+  h_42d950683aaaea 19,53,204,279,290,338,366
+docs/dev/progress-wiki-stale-retire.md
+  h_42d950683aaaea 29-30,34,38,42-43,49,51,53-55,57,63,200,205-207,214,216-217,219,222,224-227,235,237,240-242,244-247,249,251-255,260-262,264-268,270,295-296,312,314,396,398,423,435,438-439,442-443,445,459,468,472
+docs/out-of-project-edit-routing.md
+  h_42d950683aaaea 45
+docs/requirements-dashboard-feedback.md
+  h_42d950683aaaea 46,48,51,53,62,68,77
+memvane/install/README.md
+  h_42d950683aaaea 47
+memvane/ui/README.md
+  h_42d950683aaaea 109,111,113
+memvane/vectorcache/README.md
+  h_42d950683aaaea 22
+memvane/wiki/card/wiki_source_missing.py
+  h_42d950683aaaea 48
+memvane/wiki/compile/README.md
+  h_42d950683aaaea 5,9,15-16,23,25,29,44,52,59
+memvane/wiki/lifecycle/README.md
+  h_42d950683aaaea 3,11,15,17,19,21,27,29-30,32-34,48
+memvane/wiki/lifecycle/wiki_lifecycle.py
+  h_42d950683aaaea 110
+memvane/wiki/pipeline/README.md
+  h_42d950683aaaea 9-10
+ui/dist/assets/app.js
+  h_42d950683aaaea 16-17
+ui/src/components/WikiTrashButton.tsx
+  h_42d950683aaaea 9-10,44,83
+ui/src/pages/WikiPage.tsx
+  h_42d950683aaaea 160-161
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "a7e4fe91ff760d2cc44ada9f692a952adb5a3e31",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
