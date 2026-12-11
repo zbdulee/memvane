@@ -1,0 +1,14 @@
+tests/support/seed_case.py
+  h_42d950683aaaea 402-406,428,432,460,475
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "b6f214625c69a0bf380795243342496393c85f15",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
