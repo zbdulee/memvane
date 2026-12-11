@@ -13,7 +13,7 @@
 - **크기.** S = 1~2일, M = 3~5일, L = 1주 이상이거나 설계 문서와 독립 리뷰가 먼저 필요하다.
 - **합격.** 항목마다 live에서 재는 기준을 적는다. 출처는 설치 이벤트 로그(`memvane:logs`), store 읽기 전용 질의, 프로세스 목록이다. 기준 프로젝트는 카나리(qmd-auto-context)와 service-engineering(카드 3,751, vector 18,412)이다.
 - **hook 지연 목표.** selector를 뺀 recall은 p50 0.7초·p95 1.2초, selector를 포함하면 p50 1.5초·p95 2.5초, 대형 프로젝트(카드 1,000장 초과)는 selector 포함 p50 2.0초·p95 3.0초다. semantic 단계를 포함한 값이다. 닿지 않는 구간은 실측으로 가능한 값을 보고하고 다시 정한다.
-- **검증 방식.** 병합 조건은 최종 커밋의 변경 도메인 focused 시험(Python 3.13과 시스템 Python 3.9)과 필요한 독립 리뷰다. PR CI(macOS·시스템 Python 3.9 포함)와 전체 검사는 병합·출시 뒤 그 커밋에서 백그라운드로 확인하고, 실패하면 다음 패치로 고친다. 출시 뒤에는 별도 기계의 테스트 계정에서 도는 smoke와 기존 설치의 SLO 확인이 백그라운드로 돈다(`docs/release.md`). 출시 뒤 항목은 병합과 출시를 막지 않는다.
+- **검증 방식.** 병합 조건은 최종 커밋의 변경 도메인 focused 시험(Python 3.13과 시스템 Python 3.9)과 필요한 독립 리뷰다. 릴리스 PR은 정적 검사(P1)와 실제 모델 검사(P5)도 병합 전에 통과한다(`docs/release.md`). PR CI(macOS·시스템 Python 3.9 포함)는 독립 리뷰와 동시에 시작해 base에 합친 ref에서 돌고, 출시 커밋의 CI(P3·P4)는 병합·출시 뒤 백그라운드로 확인하며, 실패하면 다음 패치로 고친다. 출시 뒤에는 별도 기계의 테스트 계정에서 도는 smoke와 기존 설치의 SLO 확인이 백그라운드로 돈다(`docs/release.md`). 출시 뒤 항목은 병합과 출시를 막지 않는다.
 - **모양 제약.** 새 lock·journal record·wake kind·hook action·settings 키·compile 큐 dedup 키는 사용자 결정 사항이다.
 
 ## 출시됨
@@ -112,21 +112,21 @@ L2 후속 ── L3
 
 ### Selector 지연 live 관측
 
-- **현재 동작.** recall은 잠긴 학습 store 읽기를 기다리지 않고 넘어가고, selector 클라이언트는 호환되는 새 resident를 확인하면 대기를 멈춘다. 모델 추론의 `deadline_expired`는 별도 경로로 남는다. 카나리의 24시간 selector 지연은 아직 재지 않았다.
-- **범위.** 출시 뒤 카나리에서 selector 포함 recall 지연과 `overBudget`을 재고, 목표를 넘으면 `deadline_expired`와 `selectorHostReason` 분포로 원인 경로를 정한다.
+- **현재 동작.** recall은 잠긴 학습 store 읽기를 기다리지 않고 넘어가고, 1.1.16 이상 selector 클라이언트는 호환되는 새 resident를 확인하면 대기를 멈추고 fallback한다. 모델 추론의 `deadline_expired`는 별도 경로로 남는다. 카나리의 24시간 selector 지연은 아직 재지 않았다.
+- **범위.** 출시 뒤 카나리에서 selector 포함 recall 지연과 `overBudget`을 재고, 목표를 넘으면 `deadline_expired`와 `selectorHostReason`(새 resident·프로토콜 불일치) 분포로 알려진 경로를 나눈다. 두 필드로 나뉘지 않는 행은 미분류로 세고 원인을 따로 조사한다.
 - **의존.** 없음. **크기.** S. **불변.** 없음.
 - **합격(live).** 카나리에서 24시간 selector 포함 recall이 hook 지연 목표(p50 1.5초·p95 2.5초) 안에 들고 `overBudget`이 0.02 이하다.
 
 ### 부하 민감 시험의 간헐 실패 관찰
 
-- **현재 동작.** checkout-cache 대기·affected-test 정리·host inventory 상태 단정·runner 자식 준비 확인·UI wiki runner 분리·프로세스 그룹 종료 확인은 개수·상태 단정과 `waitUntilAsync`를 쓴다.
-- **범위.** CI와 로컬 focused에서 이 시험들의 간헐 실패를 관찰하고, 재발하면 같은 방식으로 고친다.
+- **현재 동작.** 각 시험은 그에 맞는 방법을 쓴다. checkout-cache는 `waitUntilAsync`와 부하 배율로 기다리고, affected-test는 임시 파일 정리를 고쳤고, host inventory는 상태로 단정하고, runner 자식 준비는 `waitUntilAsync`로 확인한다. UI wiki 묶음은 별도 runner로 나뉘고, 프로세스 그룹 종료는 `killpg` 뒤 기한 안의 polling으로 확인한다.
+- **범위.** CI와 로컬 focused에서 이 시험들의 간헐 실패를 관찰하고, 재발하면 벽시계 단정 대신 개수·상태 단정과 기한 있는 대기로 고친다.
 - **의존.** 없음. **크기.** S. **불변.** 없음.
 - **합격.** CI와 로컬 focused에서 위 시험의 간헐 실패가 2주 동안 0건이다.
 
 ### 다른 브랜치에 원문이 남은 카드의 은퇴
 
-- **현재 동작.** 원문을 지웠는데 카드 커밋이나 그 뒤 계보에서 삭제를 증명하지 못하고 같은 경로의 원문이 다른 브랜치에 남아 있으면 `wiki_source_retire`가 은퇴를 보류한다(`held_branch`, 판정 사유 `source_on_other_branch`). 그 카드는 현재 브랜치 view에서 검색 후보로 남는다. recall의 반환 단계는 현재 worktree에 인용 원문이 없는 카드를 빼지만 빈자리를 다른 카드로 채우지 않는다.
+- **현재 동작.** 원문을 지웠는데 카드 커밋이나 그 뒤 계보에서 삭제를 증명하지 못하고 같은 경로의 원문이 다른 브랜치에 남아 있으면 `wiki_source_retire`가 은퇴를 보류한다(`held_branch`). 다른 브랜치 확인 단계까지 간 경우의 판정 사유는 `source_on_other_branch`이고, 원문을 HEAD나 index가 계속 추적하거나(`source_tracked_in_head`) 카드의 마지막 커밋을 찾지 못하면(`card_commit_unknown`) 그 앞에서 보류한다. 그 카드는 현재 브랜치 view에서 검색 후보로 남는다. recall의 반환 단계는 현재 worktree에 인용 원문이 없는 카드를 빼지만 빈자리를 다른 카드로 채우지 않는다.
 - **범위.** 현재 브랜치에서 원문이 사라지고 다른 브랜치가 보유한 카드를 원문이 사라진 브랜치 view의 검색 후보에서 뺀다(사용자 결정). 카드와 다른 브랜치 view는 유지하고, 원문이 돌아온 브랜치에서는 다시 후보가 된다. 증명이 불완전하면 상태를 바꾸지 않는다.
 - **의존.** 없음. **크기.** M. **불변.** 확인.
 - **합격.** RQA-WIKI-02의 삭제 단계가 정한 기준대로 `PASS`이고, 다른 브랜치로 돌아가면 그 브랜치의 카드가 다시 주입된다.

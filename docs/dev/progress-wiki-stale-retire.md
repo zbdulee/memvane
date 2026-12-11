@@ -270,7 +270,7 @@ E = 추출, V = 검수. 유료 열은 첫 시도와 원문이 그대로일 때�
 | I2 | 기록 뒤 은퇴 전 중단 | — | `pending`이 남아 다음 `settle`이 잇는다 | 0 | 0 | C1 시험 |
 | R1 | 출시 1.1.4·1.1.6 retention·1.1.6 요약이 `supersession` 행을 만남 | — | 지우지 않고(행 1개 유지) 요약은 종류별 수에 센다 | 0 | 0 | `test_released_ledger_readers_keep_and_ignore_the_supersession_row` |
 
-같은 바이트로 다음 pass나 lifecycle 재시도에서 다시 과금하는 칸은 F1·F2·F6(일시적 실패의 기존 재시도), F5(기존 partial 재시도), N4(force·partial), I1(1회)뿐이다. 증명 카드 유무와 무관하게 나머지는 기록으로 0이 된다. 보류 칸(`held_truncated`·`held_ratio`·`held_review_failed`·`held_no_rewrite`·`incomplete`·`failed`)은 같은 바이트에서 종결이고 원문이 바뀔 때만 다시 시도한다. 그동안 보류된 verified 카드는 검색 후보로 남고 반환 단계에서 빠진다(규칙의 "종결과 recall").
+같은 바이트로 다음 pass나 lifecycle 재시도에서 다시 과금하는 칸은 F1·F2·F6(일시적 실패의 기존 재시도), F5(기존 partial 재시도), N4(force·partial), I1(1회)뿐이다. 증명 카드 유무와 무관하게 나머지는 기록으로 0이 된다. 보류 칸(`held_truncated`·`held_ratio`·`held_review_failed`·`held_no_rewrite`·`incomplete`·`failed`)은 같은 바이트에서 종결이고 원문이 바뀔 때만 다시 시도한다. 그동안 보류된 verified 카드는 검색 후보로 남고, 인용 원문의 SHA·길이가 현재 원문과 다르면 반환 단계에서 빠진다(규칙의 "종결과 recall").
 
 쓴 버전: 1.0.x~1.1.6 카드 frontmatter는 같은 모양이고 1.1.6 writer 카드로 H3r을 시험했다. `supersession` 행은 이번 릴리스만 쓰고 읽는다.
 
@@ -309,7 +309,7 @@ E = 추출, V = 검수. 유료 열은 첫 시도와 원문이 그대로일 때�
 
 ### 남은 위험
 
-- 보류 칸은 원문이 바뀔 때까지 stale 카드를 남기고, 보류된 verified 카드는 검색 후보 자리를 차지한다(반환 단계에서 빠진다). 특히 잘린 큰 원문(15개, 175장)과 대체 대상이 20장을 넘는 원문은 이 규칙으로는 은퇴하지 않는다. 운영자가 원문을 나누거나 `maxSourceChars`를 조정해야 수렴한다.
+- 보류 칸은 원문이 바뀔 때까지 stale 카드를 남기고, 보류된 verified 카드는 검색 후보 자리를 차지한다(인용 원문의 SHA·길이가 현재 원문과 다르면 반환 단계에서 빠진다). 특히 잘린 큰 원문(15개, 175장)과 대체 대상이 20장을 넘는 원문은 이 규칙으로는 은퇴하지 않는다. 운영자가 원문을 나누거나 `maxSourceChars`를 조정해야 수렴한다.
 - I1(writer 뒤 기록 전 중단)은 추출 1회를 더 산다.
 - 모델이 주제를 빠뜨린 답이 비율 가드 안(3장 미만 또는 절반 이하)이면 그 카드는 검수 통과 뒤 은퇴한다. 보관본은 `retired-wiki/`에 남는다.
 
