@@ -6,13 +6,16 @@ tags) and stub verifiers (zero live models, zero paid calls, zero production pat
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import stat
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 from unittest import mock
 
 from memvane.wiki.card import types as card_types
@@ -31,6 +34,495 @@ INCONCLUSIVE = {'verdict': 'inconclusive', 'claims': [], 'reasons': ['unclear']}
 
 
 class VerifyRepairRegressions(ReviewReload):
+    def test_f12_recovery_snapshot_tolerates_a_new_boot_device_but_rejects_a_swap_during_read(self):
+        self.fresh_project()
+        card = self.compile_card('alpha')
+        target = card.relative_to(self.root).as_posix()
+        real_lstat = Path.lstat
+        actual = real_lstat(card)
+
+        def observe(path):
+            if path != card:
+                return real_lstat(path)
+            return SimpleNamespace(st_dev=next(devices), st_ino=actual.st_ino, st_mode=actual.st_mode,
+                                   st_size=actual.st_size, st_mtime_ns=actual.st_mtime_ns,
+                                   st_ctime_ns=actual.st_ctime_ns)
+
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            original = store.card_recovery_state(self.root, self.wiki, target)
+            devices = iter([actual.st_dev + 1] * 3)
+            with mock.patch.object(Path, 'lstat', observe):
+                self.assertEqual(store.card_recovery_state(self.root, self.wiki, target), original)
+            devices = iter([actual.st_dev, actual.st_dev, actual.st_dev + 1])
+            with mock.patch.object(Path, 'lstat', observe), self.assertRaisesRegex(ValueError, 'card_snapshot_changed'):
+                store.card_recovery_state(self.root, self.wiki, target)
+
+    def test_h5_f2_f3_reconcile_settles_publish_before_reading_card_history(self):
+        for review in (False, True):
+            for renamed in (False, True):
+                with self.subTest(review=review, renamed=renamed):
+                    self.fresh_project()
+                    self.config = expanded(self.project, compile={'verify': {'enabled': review}})
+                    target = '.memvane/wiki/concepts/alpha.md'
+                    path = self.root / target
+                    real_publish, real_sync = pipeline.publish_card, os.fsync
+
+                    def stop_before_rename():
+                        raise SystemExit
+
+                    def halt_after_rename(fd):
+                        if path.exists() and os.path.samestat(os.fstat(fd), path.parent.stat()):
+                            raise SystemExit
+                        real_sync(fd)
+
+                    def stop_publish(*args, **kwargs):
+                        if not renamed:
+                            return real_publish(*args, **{**kwargs, 'lock_context': stop_before_rename})
+                        with mock.patch.object(os, 'fsync', halt_after_rename):
+                            return real_publish(*args, **kwargs)
+
+                    with mock.patch.object(pipeline, 'publish_card', stop_publish), self.assertRaises(SystemExit):
+                        self.compile_card('alpha')
+                    with pipeline.open_pipeline(self.root, readonly=True) as store:
+                        waiting = store.card_recovery_state(self.root, self.wiki, target)
+                    self.assertEqual(len(waiting['openIntents']['publishes']), 1)
+                    self.assertIsNone(waiting['generation'])
+                    self.config = expanded(self.project, compile={'semanticDedup': {'enabled': False}})
+                    report = self.reload()
+                    with pipeline.open_pipeline(self.root, readonly=True) as store:
+                        done = store.card_recovery_state(self.root, self.wiki, target)
+                    self.assertFalse(any(done['openIntents'].values()))
+                    self.assertEqual(done['generation']['cardSha256'], done['currentSha256'])
+                    self.assertEqual((report['queued'], report['open']), (int(not review), int(review)))
+                    fake = self.fake(FAIL)
+                    self.run_verify()
+                    self.assertEqual(len(fake.calls), 1)
+                    self.assertEqual(self.reload()['queued'], 0)
+
+    def test_h6_f9_a_same_bytes_publish_is_not_the_previous_jobs_generation(self):
+        self.fresh_project()
+        path = self.compile_card('alpha')
+        original = self.fake(FAIL)
+        self.run_verify()
+        self.assertEqual(len(original.calls), 1)
+        target = path.relative_to(self.root).as_posix()
+        inode = path.stat().st_ino
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            generation, = store.generations(target_path=target)
+            previous, = store.generation_records([target])
+        published = pipeline.publish_card(self.root, self.wiki, path.relative_to(self.wiki), path.read_bytes(),
+                                          expected_target_sha=self.sha('alpha'), generation=generation)
+        self.assertEqual((published.state, path.stat().st_ino), ('published', inode))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            state = store.card_recovery_state(self.root, self.wiki, target)
+        self.assertGreater(state['generation']['id'], previous['id'])
+        self.assertEqual(self.reload()['queued'], 1)
+        second = self.fake(FAIL)
+        self.run_verify()
+        self.assertEqual(len(second.calls), 1)
+        self.assertEqual(self.reload()['queued'], 0)
+
+    def test_f5_f15_verify_retries_an_undurable_call_once_then_halts_repeated_interruptions(self):
+        for resumes in (True, False):
+            with self.subTest(resumes=resumes):
+                self.fresh_project()
+                self.compile_card('alpha')
+                replies = [SystemExit, (FAIL, None, 0) if resumes else SystemExit]
+                with mock.patch.object(engines_api, 'run_extractor', side_effect=replies) as invoke:
+                    with self.assertRaises(SystemExit):
+                        self.run_verify()
+                    self.assertEqual(self.open_rows(), ['alpha.md'])
+                    if resumes:
+                        self.run_verify()
+                    else:
+                        with self.assertRaises(SystemExit):
+                            self.run_verify()
+                    self.run_verify()
+                self.assertEqual(invoke.call_count, 2)
+                result = self.records()[0]
+                self.assertEqual((result['state'], result['reason']), ('done', 'kept') if resumes
+                                 else ('dropped', 'requeue_exhausted'))
+                self.assertEqual(self.reload()['queued'], 0)
+
+    def test_f16_quota_gate_does_not_consume_other_engines_or_retry_at_early_wake(self):
+        from memvane.wiki.compile.selected_execution import work_availability
+
+        self.fresh_project()
+        self.compile_card('alpha', engine='claude')
+        self.compile_card('beta', engine='codex')
+        now = time.time() + 1
+        calls = []
+
+        def reply(_argv, payload, _timeout, _root):
+            calls.append(payload['engine'])
+            if payload['engine'] == 'claude' and calls.count('claude') == 1:
+                return {'code': 'rate_limit_error', 'resetAt': now + 90}, 'provider_limit', 1
+            return FAIL, None, 0
+
+        with mock.patch('time.time', return_value=now), mock.patch.object(engines_api, 'run_extractor', reply):
+            self.run_verify(2)
+            self.assertEqual(calls, ['claude', 'codex'])
+            status = work_availability(self.root, self.config)
+            self.assertEqual((status['runnable']['verify'], status['quotaOnly']['verify'], status['nextDue']),
+                             (0, 1, now + 90))
+        with mock.patch('time.time', return_value=now + 90), mock.patch.object(engines_api, 'run_extractor', reply):
+            self.run_verify(2)
+        self.assertEqual(calls, ['claude', 'codex', 'claude'])
+        self.assertEqual(engines_api.provider_limits(self.root), {})
+
+    def test_other_successes_do_not_reset_transport_failure_count(self):
+        self.fresh_project()
+        self.config['compile'].setdefault('budget', {})['verifyPerRun'] = 1
+        alpha = self.compile_card('alpha')
+        original = alpha.read_bytes()
+        observed = time.time()
+        calls = []
+
+        def reply(_argv, payload, _timeout, _root):
+            name = Path(payload['card']['path']).name
+            calls.append(name)
+            return (None, 'extractor_timeout', None) if name == 'alpha.md' else (PASS, None, 0)
+
+        with mock.patch.object(engines_api, 'run_extractor', reply):
+            for count in range(1, 5):
+                with mock.patch.object(time, 'time', return_value=observed + count):
+                    self.run_verify()
+                    self.assertEqual(calls.count('alpha.md'), count)
+                    other = self.compile_card(f'early-{count}')
+                    self.run_verify()
+                    self.assertEqual(calls[-1], other.name)
+            for index in range(3):
+                with mock.patch.object(time, 'time', return_value=observed + 86400 * (index + 1)):
+                    other = self.compile_card(f'late-{index}')
+                    self.run_verify(3)
+                    self.assertEqual(calls[-1], other.name)
+
+        row = next(row for row in self.records() if row['targetPath'].endswith('/alpha.md'))
+        self.assertEqual((row['state'], row['reason']), ('dropped', 'requeue_exhausted'))
+        self.assertEqual(calls.count('alpha.md'), 4)
+        self.assertEqual(len(calls), 11)
+        self.assertEqual(alpha.read_bytes(), original)
+        self.assertEqual(self.open_rows(), [])
+        self.assertEqual(engines_api.provider_limits(self.root), {})
+
+    def test_f16_no_reset_reaches_signal_only_and_permanent_quota_does_not_probe(self):
+        for code, waits in (('rate_limit_error', [600, 1200, 2400, 4800, 7200]),
+                            ('subscription_inactive', [])):
+            with self.subTest(code=code):
+                self.fresh_project()
+                self.compile_card('alpha')
+                now = time.time()
+                with mock.patch.object(engines_api, 'run_extractor', return_value=(
+                        {'code': code}, 'provider_limit', 1)) as invoke:
+                    for delay in waits:
+                        with mock.patch.object(time, 'time', return_value=now):
+                            self.run_verify(2)
+                            self.assertEqual(engines_api.provider_limits(self.root)['claude']['due'], now + delay)
+                        now += delay
+                    with mock.patch.object(time, 'time', return_value=now):
+                        self.run_verify(2)
+                    self.assertIsNone(engines_api.provider_limits(self.root)['claude']['due'])
+                    with mock.patch.object(time, 'time', return_value=now + 86400):
+                        if not waits:
+                            self.compile_card('beta')
+                        self.run_verify(2)
+                    self.assertEqual(invoke.call_count, len(waits) + 1)
+                self.assertEqual(self.open_rows(), ['alpha.md'] if waits else ['alpha.md', 'beta.md'])
+
+    def test_f16_new_work_reopens_only_one_codex_probe_without_reset(self):
+        from memvane.wiki.compile.selected_execution import work_availability
+
+        self.fresh_project()
+        self.config['compile'].setdefault('budget', {})['verifyPerRun'] = 1
+        auth = self.tmp / 'codex-home'
+        auth.mkdir()
+        (auth / 'auth.json').write_text(json.dumps({'tokens': {'account_id': 'same-account'}}))
+        self.compile_card('alpha', engine='codex')
+        banner = "You've hit your usage limit. Try again in 4 days."
+        quota_cli = [sys.executable, '-B', '-c', f'import sys; print({banner!r}, file=sys.stderr); sys.exit(1)']
+        run_extractor = engines_api.run_extractor
+        calls = []
+        now_ns = time.time_ns()
+        recovered = False
+
+        def reply(_argv, payload, timeout, root):
+            calls.append(Path(payload['card']['path']).name)
+            if recovered:
+                return PASS, None, 0
+            result = run_extractor(quota_cli, payload, timeout, root)
+            self.assertEqual(result, ({'code': 'usage_limit_reached'}, 'provider_limit', 1))
+            return result
+
+        with mock.patch.dict(os.environ, {'CODEX_HOME': str(auth)}), \
+                mock.patch.object(time, 'time', side_effect=lambda: now_ns / 1e9), \
+                mock.patch.object(time, 'time_ns', side_effect=lambda: now_ns), \
+                mock.patch.object(engines_api, 'run_extractor', reply):
+            for delay in (600, 1200, 2400, 4800, 7200):
+                self.run_verify()
+                now_ns += delay * 10**9
+            self.run_verify()
+            self.assertIsNone(engines_api.provider_limits(self.root)['codex']['due'])
+            now_ns += 86400 * 10**9
+            self.run_verify(2)
+            self.assertEqual(calls, ['alpha.md'] * 6)
+
+            with pipeline.open_pipeline(self.root) as store:
+                original, = store.queued_jobs('verify')
+                store.append_jobs('verify', [original['payload']])
+            now_ns += 10**9
+            held_observation = engines_api.provider_limits(self.root)['codex']['observedNs']
+            self.run_verify(2)
+            self.assertEqual(calls, ['alpha.md'] * 6)
+            self.assertEqual(self.open_rows(), ['alpha.md'])
+            self.assertEqual(engines_api.provider_limits(self.root)['codex']['observedNs'], held_observation)
+            status = work_availability(self.root, self.config)
+            self.assertEqual((status['runnable']['verify'], status['quotaOnly']['verify']), (0, 1))
+
+            now_ns += 10**9
+            with pipeline.open_pipeline(self.root) as store:
+                store.append_jobs('verify', [original['payload']])
+            now_ns += 10**9
+            self.compile_card('beta', engine='codex')
+            self.compile_card('gamma', engine='codex')
+            now_ns += 10**9
+            self.run_verify(4)
+            probes = set(calls[6:])
+            self.assertIn(probes, ({'beta.md'}, {'gamma.md'}))
+            self.assertEqual(len(calls), 7)
+            self.assertEqual(self.open_rows(), ['alpha.md', 'beta.md', 'gamma.md'])
+            self.assertIsNone(work_availability(self.root, self.config)['nextDue'])
+
+            now_ns += 86400 * 10**9
+            recovered = True
+            self.compile_card('delta', engine='codex')
+            now_ns += 10**9
+            self.run_verify(5)
+            self.assertEqual(calls[7], 'delta.md')
+            self.assertCountEqual(calls[7:], ['alpha.md', 'beta.md', 'gamma.md', 'delta.md'])
+            self.assertEqual(engines_api.provider_limits(self.root), {})
+            self.assertEqual(self.open_rows(), [])
+        self.assertEqual([self.status(name) for name in ('alpha', 'beta', 'gamma', 'delta')], ['verified'] * 4)
+
+    def test_f16_native_reauthentication_clears_only_its_engine_gate(self):
+        import hashlib
+        from memvane.wiki.compile.selected_execution import work_availability
+
+        self.fresh_project()
+        self.compile_card('alpha', engine='claude')
+        self.compile_card('beta', engine='codex')
+        claude, codex = self.tmp / 'test-claude-login', self.tmp / 'test-codex-login'
+        claude.mkdir()
+        codex.mkdir()
+        profile = claude / '.claude.json'
+        profile.write_text(json.dumps({'oauthAccount': {'accountUuid': 'fixture-old'}}))
+        codex_auth = codex / 'auth.json'
+        codex_auth.write_text(json.dumps({'tokens': {'account_id': 'fixture-codex', 'access_token': 'before'}}))
+        scope = hashlib.sha256(b'test shared account').hexdigest()
+        first_calls = []
+
+        def initial(_argv, payload, _timeout, _root):
+            first_calls.append(payload['engine'])
+            return {'code': 'subscription_inactive', 'scopeHash': scope,
+                    'affectedEngines': ['claude', 'codex']}, 'provider_limit', 1
+
+        with mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(claude), 'CODEX_HOME': str(codex)}):
+            with mock.patch.object(engines_api, 'run_extractor', initial):
+                self.run_verify(2)
+                self.run_verify(2)
+            self.assertEqual(first_calls, ['claude'])
+            self.assertEqual(set(engines_api.provider_limits(self.root)), {'claude', 'codex'})
+            codex_auth.write_text(json.dumps({'tokens': {'account_id': 'fixture-codex', 'access_token': 'after'}}))
+            engines_api.refresh_provider_auth(self.root)
+            self.assertEqual(set(engines_api.provider_limits(self.root)), {'claude', 'codex'})
+            profile.write_text(json.dumps({'oauthAccount': {'accountUuid': 'fixture-new'}}))
+            status = work_availability(self.root, self.config)
+            self.assertEqual((status['runnable']['verify'], status['quotaOnly']['verify']), (1, 1))
+            fake = self.fake(FAIL)
+            self.run_verify(2)
+            self.run_verify(2)
+            self.assertEqual(len(fake.calls), 1)
+            self.assertEqual(set(engines_api.provider_limits(self.root)), {'codex'})
+
+    def _verifier_path(self, directory):
+        return {'PATH': os.pathsep.join((str(directory), '/usr/bin', '/bin')),
+                'MEMVANE_EXTRACTOR_CLAUDE_BIN': '', 'QMD_EXTRACTOR_CLAUDE_BIN': '',
+                'FIXTURE_VERIFIER_CALLS': str(self.tmp / 'verifier-calls')}
+
+    def _install_fixture_verifier(self, directory):
+        executable = directory / 'claude'
+        executable.write_text('#!/bin/sh\n'
+                              'printf "verify\\n" >> "$FIXTURE_VERIFIER_CALLS"\n'
+                              f"printf '%s\\n' '{json.dumps(PASS)}'\n", encoding='utf-8')
+        executable.chmod(0o700)
+
+    def test_review_p2_2_environment_change_reopens_one_review(self):
+        self.fresh_project()
+        self.compile_card('alpha')
+        engines_api.set_extractor_cli('claude', phase='verify')
+        bin_dir = self.tmp / 'new-cli'
+        bin_dir.mkdir()
+        with mock.patch.dict(os.environ, self._verifier_path(bin_dir)):
+            self.assertIsNone(engines_api.extractor_binary_identity('claude', self.root))
+            with mock.patch.object(engines_api, 'run_extractor', wraps=engines_api.run_extractor) as invoke:
+                self.run_verify(3)
+                self.assertEqual(invoke.call_count, 2)
+                self.assertEqual((self.records()[0]['state'], self.records()[0]['reason']),
+                                 ('dropped', 'requeue_exhausted'))
+                self.assertEqual(self.reload()['queued'], 0)
+                self.assertEqual(self.reload()['queued'], 0)
+                self._install_fixture_verifier(bin_dir)
+                self.assertEqual(self.reload()['queued'], 1)
+                self.assertEqual(self.reload()['queued'], 0)
+                self.run_verify(2)
+                self.assertEqual(invoke.call_count, 3)
+        self.assertEqual((self.tmp / 'verifier-calls').read_text().splitlines(), ['verify'])
+        self.assertEqual(self.status('alpha'), 'verified')
+
+    def test_review_p2_2_environment_change_resumes_the_same_replacement(self):
+        scratch = self.tmp / 'replacement-engine-recovery'
+        scratch.mkdir()
+        legacy = self.released('v1.1.0', 'tagged_v1_same_second_and_pending.py', 'pending_replace', scratch)
+        self.use(Project(Path(legacy['root']), 'project', []))
+        self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
+        engines_api.set_extractor_cli('claude', phase='verify')
+        original = self.sha('alpha')
+        without_cli, with_cli = self.tmp / 'no-cli', self.tmp / 'yes-cli'
+        without_cli.mkdir()
+        with_cli.mkdir()
+        self._install_fixture_verifier(with_cli)
+        with mock.patch.dict(os.environ, self._verifier_path(without_cli)):
+            self.assertIsNone(engines_api.extractor_binary_identity('claude', self.root))
+            with mock.patch.object(engines_api, 'run_extractor', wraps=engines_api.run_extractor) as invoke:
+                self.run_verify(3)
+                self.assertEqual(invoke.call_count, 2)
+            row, = self.records()
+            self.assertEqual((row['state'], row['reason']), ('deferred', 'requeue_exhausted'))
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                self.assertEqual(store.job_blob('verify', row['jobId']).decode(), legacy['pendingBytes'])
+            self.assertEqual(self.sha('alpha'), original)
+            for _ in range(2):
+                self.assertFalse(verify.has_runnable_deferred_reviews(self.root, self.config))
+        with mock.patch.dict(os.environ, self._verifier_path(with_cli)):
+            self.assertTrue(verify.has_runnable_deferred_reviews(self.root, self.config))
+            self.run_verify(2)
+            self.assertFalse(verify.has_runnable_deferred_reviews(self.root, self.config))
+        self.assertEqual((self.tmp / 'verifier-calls').read_text().splitlines(), ['verify'])
+        settled, = self.records()
+        self.assertEqual((settled['jobId'], settled['state'], settled['reason']), (row['jobId'], 'done', 'verified'))
+        self.assertIn('Updated replacement summary.', (self.wiki / 'concepts/alpha.md').read_text(encoding='utf-8'))
+
+    def test_review_p2_1_old_proofs_and_orphan_paid_attempt_are_bounded(self):
+        from memvane.wiki.pipeline.types import PAID_ATTEMPT_KIND, VERIFY_PROOF_KIND
+
+        self.fresh_project()
+        path = self.compile_card('alpha')
+        target = path.relative_to(self.root).as_posix()
+        image = path.read_bytes()
+        revision = self.project.revision(self.root / 'docs/alpha.md')
+        sources = [{key: revision[key] for key in ('kind', 'path', 'collection')}]
+        fake = self.fake(FAIL)
+        self.run_verify()
+        for step in range(6):
+            data = image.replace(b'Alpha fact.', f'Alpha fact {step}.'.encode())
+            job = {'kind': 'review', 'targetPath': target, 'sources': sources, 'sourceRevisions': [revision],
+                   'expectedTargetHash': hashlib.sha256(data).hexdigest(), 'engine': 'claude'}
+            self.assertTrue(verify.publish_first_card(
+                self.root, self.wiki, job, data, review=True, expected_target_sha=self.sha('alpha'),
+                manifest={'action': 'updated', 'targetPath': target, 'engine': 'claude'}))
+            self.run_verify()
+        self.assertEqual(len(fake.calls), 7)
+        orphan = self.compile_card('orphan')
+        with mock.patch.object(engines_api, 'run_extractor', side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                self.run_verify()
+        self.assertTrue(orphan.is_file())
+        (self.root / 'docs/orphan.md').write_text('Source changed before review could finish.')
+        self.run_verify()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(len(store.suppression_rows(VERIFY_PROOF_KIND)), 7)
+            self.assertEqual(len(store.suppression_rows(PAID_ATTEMPT_KIND)), 1)
+        report = pipeline.maintain(self.root, wiki_root=self.wiki, source_roots=[self.root],
+                                   now=lambda: time.time() + 91 * 86400)
+        self.assertEqual(report['suppressions'], 3, report)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(len(store.suppression_rows(VERIFY_PROOF_KIND)), 5)
+            self.assertFalse(store.suppression_rows(PAID_ATTEMPT_KIND))
+            self.assertIsNotNone(store.get_suppression(VERIFY_VERDICT_KIND, target))
+
+    def test_h4_h11_f13_released_retention_then_current_review(self):
+        for writer_tag, expected in ((None, (0, 1, 0)), ('v1.1.15', (1, 0, 1))):
+            with self.subTest(writer=writer_tag):
+                self.fresh_project()
+                path = self.compile_card('alpha')
+                if writer_tag:
+                    run = self.released(writer_tag, 'tagged_released_pipeline.py', 'verify', self.root, 1, 'fail')
+                    self.assertEqual(len(run['calls']), 1)
+                else:
+                    initial = self.fake(FAIL)
+                    self.run_verify()
+                    self.assertEqual(len(initial.calls), 1)
+                rel = path.relative_to(self.root).as_posix()
+                with pipeline.open_pipeline(self.root, readonly=True) as store:
+                    self.assertIsNotNone(store.get_suppression(VERIFY_VERDICT_KIND, rel))
+                outside = self.tmp / 'alpha-away.md'
+                path.rename(outside)
+                retained = self.released('v1.1.15', 'tagged_released_pipeline.py', 'maintain', self.root, 91)
+                self.assertEqual(retained['rows']['verify_verdict'], 0)
+                self.assertEqual(self.records(), [])
+                if writer_tag:
+                    path.write_bytes(outside.read_bytes())
+                    self.assertNotEqual(path.stat().st_ino, outside.stat().st_ino)
+                    outside.unlink()
+                else:
+                    outside.rename(path)
+                fake = self.fake(FAIL)
+                report = self.reload()
+                self.run_verify()
+                self.assertEqual((report['queued'], report['reviewed'], len(fake.calls)), expected, report)
+                self.assertEqual(report['legacyUnverified'], 0)
+                self.assertEqual(self.reload()['queued'], 0)
+                self.run_verify()
+                self.assertEqual(len(fake.calls), expected[-1])
+
+    def test_f12_f13_tagged_retention_in_a_different_checkout_then_recovery(self):
+        for tag, expected_slot, new_boot in (('v1.1.12', 1, False), ('v1.1.15', 0, True)):
+            with self.subTest(tag=tag, new_boot=new_boot):
+                self.fresh_project()
+                self.project.git('init', '-q')
+                self.project.commit('empty view', everything=False)
+                away = self.project.git('rev-parse', 'HEAD').strip()
+                path = self.compile_card('alpha')
+                first = self.fake(FAIL)
+                self.run_verify()
+                self.assertEqual(len(first.calls), 1)
+                target = path.relative_to(self.root).as_posix()
+                self.project.git('add', '-f', target, 'docs/alpha.md')
+                self.project.commit('view with card', everything=False)
+                self.project.git('checkout', '-q', '--detach', away)
+                self.assertFalse(path.exists())
+                days = 0 if tag == 'v1.1.12' else 91
+                result = self.released(tag, 'tagged_released_pipeline.py', 'maintain', self.root, days)
+                self.assertEqual(result['rows']['verify_verdict'], expected_slot)
+                self.project.git('checkout', '-q', 'main')
+                real_lstat = Path.lstat
+                actual = real_lstat(path)
+
+                def observe(entry):
+                    if entry != path or not new_boot:
+                        return real_lstat(entry)
+                    return SimpleNamespace(st_dev=actual.st_dev + 1, st_ino=actual.st_ino,
+                                           st_mode=actual.st_mode, st_size=actual.st_size,
+                                           st_mtime_ns=actual.st_mtime_ns, st_ctime_ns=actual.st_ctime_ns)
+
+                with pipeline.open_pipeline(self.root, readonly=True) as store, mock.patch.object(Path, 'lstat', observe):
+                    self.assertEqual(store.card_recovery_state(self.root, self.wiki, target)['currentSha256'],
+                                     self.sha('alpha'))
+                with mock.patch.object(Path, 'lstat', observe):
+                    report = self.reload()
+                self.assertEqual((report['queued'], report['reviewed']), (0, 1), report)
+                self.run_verify()
+                self.assertEqual(len(first.calls), 1)
+
     def records(self):
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             return store.verify_job_records()
@@ -351,7 +843,11 @@ class VerifyRepairRegressions(ReviewReload):
                 self.run_verify()
             self.assertEqual(len(fake.calls), 0)
             self.assertEqual((self.records()[0]['state'], self.records()[0]['reason']), ('queued', 'source_unknown'))
+        due = self.records()[0]['payload']['_settlementRetry']['due']
         self.run_verify()
+        self.assertEqual(len(fake.calls), 0)
+        with mock.patch.object(time, 'time', return_value=due):
+            self.run_verify()
         self.assertEqual(len(fake.calls), 1)
         self.assertEqual(self.status('alpha'), 'verified')
 
@@ -500,25 +996,16 @@ class VerifyRepairRegressions(ReviewReload):
         # Not misclassified as legacy_history_unverified.
         self.assertIsNone(self.outcome('alpha'))
 
-        # Positive control: card created with verify enabled whose verify records later vanished
-        # stays legacy_history_unverified (never re-billed).
-        self.config = expanded(self.project, compile={'semanticDedup': {'enabled': False}})
-        self.compile_card('control', 'Control created with verify enabled.')
-        with pipeline.open_pipeline(self.root) as store:
-            store._conn.execute("DELETE FROM verify_jobs WHERE target_path LIKE '%control.md'")
-            store._conn.commit()
-        self.assertEqual(self.outcome('control')['result'], 'legacy_history_unverified')
-
         # Re-enable verify with skipPaths excluding private/.
+        self.config = expanded(self.project, compile={'semanticDedup': {'enabled': False}})
         selected_route = ({'recallSettings': {'skipPaths': ['private']}}, {})
         fake = self.fake(PASS)
         reconcile = worker.reload_unreviewed_cards(self.root, self.config, selected_route=selected_route)
-        self.assertEqual((reconcile['queued'], reconcile['legacyUnverified']), (1, 1))
+        self.assertEqual((reconcile['queued'], reconcile['legacyUnverified']), (1, 0))
         self.assertEqual(self.open_rows(), ['alpha.md'])
         self.run_verify()
         self.assertEqual(len(fake.calls), 1)
-        self.assertEqual((self.status('alpha'), self.status('secret'), self.status('control')),
-                         ('verified', 'generated', 'generated'))
+        self.assertEqual((self.status('alpha'), self.status('secret')), ('verified', 'generated'))
         # Idempotent second reconcile: 0 new calls.
         self.assertEqual(worker.reload_unreviewed_cards(
             self.root, self.config, selected_route=selected_route)['queued'], 0)

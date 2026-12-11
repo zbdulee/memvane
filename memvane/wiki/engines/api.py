@@ -22,9 +22,34 @@ def resolve_extractor_argv(compile_cfg, engine, builtins=None):
     return implementation(compile_cfg, engine, builtins)
 
 
+def extractor_binary_identity(engine, cwd):
+    from memvane.wiki.engines.extractors.lib import binary_identity
+    return binary_identity(engine, f"MEMVANE_EXTRACTOR_{engine.upper()}_BIN", cwd)
+
+
 def run_extractor(argv, payload, timeout, root):
     from memvane.wiki.engines.execution import run_extractor as implementation
     return implementation(argv, payload, timeout, root)
+
+
+def call_paid(root, engine, key, proof, invoke, *, admit=None):
+    from memvane.wiki.engines.execution import call_paid as implementation
+    return implementation(root, engine, key, proof, invoke, admit=admit)
+
+
+def provider_limits(root):
+    from memvane.wiki.engines.execution import provider_limits as implementation
+    return implementation(root)
+
+
+def refresh_provider_auth(root):
+    from memvane.wiki.engines.execution import refresh_provider_auth as implementation
+    return implementation(root)
+
+
+def complete_attempt(root, key, proof):
+    from memvane.wiki.engines.execution import complete_attempt as implementation
+    return implementation(root, key, proof)
 
 
 def budget_of(compile_cfg):

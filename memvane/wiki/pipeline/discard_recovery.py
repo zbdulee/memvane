@@ -340,13 +340,36 @@ class DiscardRecoveryMixin:
             rows = self.suppression_rows(DISCARD_INTENT_KIND)
             for row_key, row in sorted(rows.items()):
                 payload = row.get('payload') if isinstance(row.get('payload'), dict) else {}
+                previous = report['deferred']
                 try:
                     self._recover_one_discard_intent(root, wiki, row_key, payload, report)
                 except (PipelineError, OSError, KeyError, TypeError, ValueError, sqlite3.Error):
                     report['deferred'] += 1
+                if report['deferred'] > previous:
+                    # Rule 3: a failed park leaves the explicit intent eligible for recovery.
+                    self._park_unobservable_discard(row_key, row, payload)
             if orphan_predicate is not None:
                 report['orphansRemoved'] = _sweep_orphan_discard_temps(self, wiki, orphan_predicate)
         return report
+
+    def _park_unobservable_discard(self, key, row, payload):
+        # The intent still fences publication. Ordinary wakes can re-observe it,
+        # while two unchanged I/O failures stop self-scheduling this recovery.
+        failures = payload.get('recoveryFailures', 0)
+        if failures >= 2 or payload.get('state') not in ('prepared', 'committed'):
+            return
+        with self._write_tx() as cur:
+            if self.get_suppression(DISCARD_INTENT_KIND, key) != {
+                    'bodyHash': row['bodyHash'], 'payload': payload}:
+                return
+            now = time.time_ns()
+            _upsert_suppression(cur, DISCARD_INTENT_KIND, key, row['bodyHash'],
+                                {**payload, 'recoveryFailures': failures + 1}, now)
+            if failures == 1:
+                diagnostic = {'targetPath': payload.get('targetPath'),
+                              'result': 'discard_recovery_held', 'reason': 'discard_recovery_unobservable'}
+                cur.execute('INSERT INTO audit_events(kind,target_path,payload_json,created_ns) VALUES(?,?,?,?)',
+                            ('verify_log', diagnostic['targetPath'], _dumps(diagnostic), now))
 
     def _recover_one_discard_intent(self, root: Path, wiki: Path, row_key: str,
                                     payload: dict, report: dict) -> None:

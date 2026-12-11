@@ -27,8 +27,11 @@ REPO = Path(__file__).resolve().parents[5]
 TESTS = Path(__file__).resolve().parents[1]
 DISPATCH = TESTS / 'tagged_backfill_return.py'
 WORKER = TESTS / 'tagged_frozen_hint.py'
+UPGRADE_WORKER = TESTS / 'tagged_frozen_upgrade.py'
 RELEASE = 'v1.1.12+rev.3'
 RELEASE_COMMIT = '07daaadef72ec75922b99145245433d68dcc7bf4'
+SHARED_RELEASE = 'v1.1.15'
+SHARED_RELEASE_COMMIT = 'f03a5904f5e8b04a3a8ed4a9c01d5f30ea68f873'
 
 SOURCE = 'docs/qa/alpha.md'
 SIBLING_CARD = '.memvane/wiki/concepts/paddle-care.md'
@@ -42,16 +45,17 @@ ANSWER = {'candidates': [
 
 
 class FrozenTargetHintReplay(FixtureCase):
-    def release_tree(self):
-        archive = subprocess.run(['git', 'archive', RELEASE_COMMIT, 'memvane', 'package.json'],
+    def release_tree(self, tag=RELEASE, revision=RELEASE_COMMIT):
+        archive = subprocess.run(['git', 'archive', revision, 'memvane', 'entry', 'package.json'],
                                  cwd=REPO, check=True, capture_output=True).stdout
         commit = subprocess.run(['git', 'get-tar-commit-id'], input=archive, check=True,
                                 capture_output=True).stdout.decode().strip()
-        self.assertEqual(commit, RELEASE_COMMIT)
-        tree = self.tmp / RELEASE
+        self.assertEqual(commit, revision)
+        tree = self.tmp / tag
         tree.mkdir()
         subprocess.run(['tar', '-x', '-C', str(tree)], input=archive, check=True)
-        self.assertEqual(json.loads((tree / 'package.json').read_text(encoding='utf-8'))['version'], '1.1.12')
+        self.assertEqual(json.loads((tree / 'package.json').read_text(encoding='utf-8'))['version'],
+                         tag.split('+', 1)[0][1:])
         return tree
 
     def child(self, tree, script, request):
@@ -113,6 +117,63 @@ class FrozenTargetHintReplay(FixtureCase):
 
     def writer_rejections(self):
         return [row for row in pipeline.log_rows(self.root, 'candidate') if row.get('reason') == 'writer_rejected']
+
+    def test_released_checkpoint_survives_current_worker_return(self):
+        released = self.release_tree(SHARED_RELEASE, SHARED_RELEASE_COMMIT)
+        self.check_frozen_return(released, released, REPO)
+
+    def test_released_worker_resumes_a_current_frozen_job(self):
+        released = self.release_tree(SHARED_RELEASE, SHARED_RELEASE_COMMIT)
+        self.check_frozen_return(REPO, REPO, released)
+
+    def test_released_worker_resumes_a_legacy_job_returned_by_current(self):
+        released = self.release_tree(SHARED_RELEASE, SHARED_RELEASE_COMMIT)
+        self.check_frozen_return(released, REPO, released)
+
+    def check_frozen_return(self, producer, checkpoint_writer, consumer):
+        request = {'queue': str(self.queue), 'bound': self.bound, 'config': self.config}
+        dispatched = self.child(producer, DISPATCH, dict(request, phase='dispatch', snapshot=self.snapshot))
+        self.assertEqual(dispatched['initialBackfill']['dispatched'], 1, dispatched)
+        job, = self.jobs()
+        if producer == REPO:
+            self.assertIs(type(job['_enqueuedNs']), int)
+        else:
+            self.assertNotIn('_enqueuedNs', job)
+
+        answer = {'candidates': [ANSWER['candidates'][0], dict(ANSWER['candidates'][1], targetPath=HINTED_CARD)]}
+        blocked = self.root / HINTED_CARD
+        blocked.mkdir(parents=True)
+
+        first = self.child(checkpoint_writer, UPGRADE_WORKER, dict(request, answer=answer, flush=True))
+        self.assertEqual((first['extracts'], first['report']['remaining']), (1, 1), first)
+        pending, = self.jobs()
+        frozen, = self.checkpoints()
+        self.assertEqual(frozen['stage'], 'siblings')
+        self.assertEqual([result['action'] for result in frozen['results'].values()], ['created'])
+        self.assertEqual(self.cohort_stage(), 'dispatched')
+        sibling = (self.root / SIBLING_CARD).read_bytes()
+
+        # An unready batch follows the current worker's claim/return path without consuming the answer.
+        returned = self.child(REPO, UPGRADE_WORKER, dict(request, answer=answer, flush=False))
+        self.assertEqual((returned['extracts'], returned['report']['remaining']), (0, 1), returned)
+        queued, = self.jobs()
+        self.assertEqual(self.checkpoints(), [frozen])
+
+        blocked.rmdir()
+        resumed = self.child(consumer, UPGRADE_WORKER, dict(request, answer=answer, flush=True))
+        self.assertEqual((resumed['extracts'], resumed['report']['completed'],
+                          resumed['report']['remaining']), (0, 1, 0), resumed)
+        self.assertEqual(queued, pending)
+        for payload in (queued, frozen['binding']['sourceJob']):
+            if producer == REPO:
+                self.assertEqual(payload['_enqueuedNs'], job['_enqueuedNs'])
+            else:
+                self.assertNotIn('_enqueuedNs', payload)
+        self.assertEqual(self.cards(), sorted([SIBLING_CARD, HINTED_CARD]))
+        self.assertEqual((self.root / SIBLING_CARD).read_bytes(), sibling)
+        self.assertEqual(self.checkpoints(), [])
+        self.assertEqual(self.jobs(), [])
+        self.assertEqual(self.cohort_stage(), 'settled')
 
     def test_released_frozen_rejection_finishes_on_the_current_worker(self):
         tree = self.release_tree()

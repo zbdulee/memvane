@@ -16,6 +16,11 @@ from tests.support.project import make_project
 from tests.support.settings_fake import expanded
 
 
+def source_fields(row):
+    """Compare producer fields when observations intentionally get new enqueue times."""
+    return {key: value for key, value in row.items() if key != '_enqueuedNs'}
+
+
 class SourceEnqueue(FixtureCase):
     def setUp(self):
         super().setUp()
@@ -115,12 +120,14 @@ class SourceEnqueue(FixtureCase):
         timestamp = '2026-10-17T00:00:00Z'
         with patch.object(enqueue, '_utc_now', return_value=timestamp):
             self.assertEqual(self.run_enqueue()['queued'], 1)
-        self.assertEqual(self.rows(), [{
+        row, = self.rows()
+        self.assertIs(type(row['_enqueuedNs']), int)
+        self.assertEqual(source_fields(row), {
             'ts': timestamp, 'trigger': 'post_sync_source', 'engine': 'claude',
             'cwd': str(self.project.root),
             'source': {'kind': 'file', 'path': 'docs/a.md', 'collection': 'docs'},
             'contentRevision': hashlib.sha256(path.read_bytes()).hexdigest(),
-        }])
+        })
 
     def test_session_rows_with_known_revisions_keep_the_other_fields(self):
         import hashlib
@@ -141,7 +148,7 @@ class SourceEnqueue(FixtureCase):
         revised = self.rows()
         for row in revised:
             self.assertEqual(row.pop('contentRevision'), expected[row['source']['path']])
-        self.assertEqual(revised, without_revision)
+        self.assertEqual(list(map(source_fields, revised)), list(map(source_fields, without_revision)))
 
     def test_cap_defers_the_tail_and_cap_zero_writes_nothing(self):
         with patch.dict(os.environ, {'QMD_SYNC_COMPILE_MAX': '0'}):
@@ -235,10 +242,11 @@ class SourceEnqueue(FixtureCase):
             {'sourceDelete': True, 'sharedEnqueued': True}, {'initialBackfill': 'a' * 32},
             {'trigger': 'session_start_source'}, {'selectedRoute': {'installId': 'other', 'scopeId': 'scope'}})]
         self.seed([old, current, *separate], replace=True)
+        queued_separate = self.rows()[2:]
         self.assertEqual(self.run_enqueue()['queued'], 1)
         rows = self.rows()
         self.assertEqual(rows[0]['contentRevision'], current['contentRevision'])
-        self.assertEqual(rows[1:], separate)
+        self.assertEqual(rows[1:], queued_separate)
 
     def test_sync_aliases_share_one_slot_without_acknowledging_a_deferred_file(self):
         docs = self.project.root / 'docs'
@@ -263,7 +271,10 @@ class SourceEnqueue(FixtureCase):
         partial = dict(older, partialCompile=True, _processedContentRevision='frozen')
         updated = dict(current, partialCompile=True, _processedContentRevision='frozen')
         self.assertEqual(put([partial, current])['result']['queued'], 1)
-        self.assertEqual(self.rows(), [updated, *neighbors])
+        newest, *kept = self.rows()
+        self.assertGreater(newest['_enqueuedNs'], current['_enqueuedNs'])
+        self.assertEqual(source_fields(newest), source_fields(updated))
+        self.assertEqual(kept, neighbors)
 
     def test_producer_and_claimed_worker_keep_independent_operation_occurrences(self):
         row = {'source': {'collection': 'docs', 'path': 'docs/a.md'}, 'contentRevision': 'one'}
@@ -277,14 +288,14 @@ class SourceEnqueue(FixtureCase):
         # A repeated frozen item is the same cohort/path/revision. Equal force
         # payloads have no parent ID proving the two requests are the same work.
         enqueue._append_jsonl(self.queue, [*expected, frozen])
-        self.assertEqual(self.rows(), expected)
+        self.assertEqual(list(map(source_fields, self.rows())), expected)
         enqueue._append_jsonl(self.queue, [frozen, force])
         expected.append(force)
-        self.assertEqual(self.rows(), expected)
+        self.assertEqual(list(map(source_fields, self.rows())), expected)
         observed = [(json.dumps(item), item) for item in [*self.rows(), frozen]]
         kept, dropped = enqueue.intent.coalesce_claimed_jobs(observed)
-        self.assertEqual([item for _, item in kept], expected)
-        original_frozen = next(raw for raw, item in observed if item == frozen)
+        self.assertEqual([source_fields(item) for _, item in kept], expected)
+        original_frozen = next(raw for raw, item in observed[:-1] if source_fields(item) == frozen)
         self.assertEqual(dropped, [original_frozen])
         self.assertEqual(next(raw for raw, item in kept if item == frozen), observed[-1][0])
 
@@ -296,7 +307,7 @@ class SourceEnqueue(FixtureCase):
         self.assertEqual(self.rows(), [first, *others])
         self.seed([], replace=True)
         enqueue._append_jsonl(self.queue, [older, *others, first])
-        self.assertEqual(self.rows(), [first, *others])
+        self.assertEqual(list(map(source_fields, self.rows())), list(map(source_fields, [first, *others])))
 
     def test_failed_atomic_replacement_keeps_original_and_propagates_to_sync(self):
         self.run_enqueue()

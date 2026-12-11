@@ -16,6 +16,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import time
 import types
 import unittest
 from unittest import mock
@@ -154,6 +155,40 @@ class Child(DispatchCase):
 
 
 class Results(DispatchCase):
+    def test_h12_f16_a_timed_drain_reserves_a_new_wake_revision_before_ack(self):
+        for reason in ('provider_limit', 'verify_settlement_wait'):
+            with self.subTest(reason=reason):
+                self.assert_scheduled_compile_drain(reason)
+
+    def assert_scheduled_compile_drain(self, reason):
+        queue = runtime.wake_queue()
+        kind, target = 'laya-compile', str(self.project)
+        now = time.time()
+        result = {'state': 'drained', 'reason': reason, 'nextDue': now + 600}
+
+        queue.offer(kind, target, now=now)
+        initial, = queue.pending()
+
+        def execute(row):
+            self.assertEqual((row['revision'], queue.pending()[0]['status']), (initial['revision'], 'running'))
+            return runtime.handler_done(dispatch.run(kind, target)['state'])
+
+        fd = os.open(queue.root / 'runtime-worker.lock', os.O_CREAT | os.O_RDWR, 0o600)
+        with self.dispatch_target(), self.child(completed(json.dumps(result).encode())), \
+                mock.patch.dict(os.environ, {'QMD_SETUP_GUARD_FIXTURE': '0', 'QMD_SANDBOX': ''}), \
+                mock.patch.object(time, 'time', return_value=now), \
+                mock.patch.object(subprocess, 'Popen'):
+            self.assertEqual(runtime.runtime_main(['worker', str(fd)], execute=execute), 0)
+        reserved, = queue.pending()
+        self.assertGreater(reserved['revision'], initial['revision'])
+        self.assertEqual(reserved['status'], 'pending')
+        self.assertEqual(reserved['due'], now + 600)
+        self.assertEqual(reserved['attempts'], 0)
+
+        with self.dispatch_target(), self.child(completed(json.dumps(result).encode())), \
+                mock.patch.object(runtime, 'request', return_value={'status': 'deferred_queue_capacity'}):
+            self.assertEqual(self.failure(kind).detail, 'provider_wake_reservation_failed')
+
     def test_normal_sync_progress_is_logged_without_a_failure(self):
         cases = (
             ({'state': 'pending', 'reason': 'schema3_view_preparing', 'progressKind': 'ingest'}, 'progress'),

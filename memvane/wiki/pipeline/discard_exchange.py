@@ -18,7 +18,7 @@ State combination table (paid calls shown as ``extract / verify``; zero infinite
 | C4c | Crash after ``rename_exchange(S->D)`` before Stage 3 commit (``live == D``, ``card_image == S``) -> new compile / old v1.1.12/v1.1.13 verifier / lifecycle enters first | ``recover_discard_intents`` rolls forward regardless of J2 state (even if released verifier already closed J2 ``changed_before_verify``): settles ``card_image=D``, ``verify_verdict=discarded``, ``committed`` cleanup -> unlinks ``temp(S)`` -> ``reindex_wiki``; subsequent compile revival updates ``card_image(D->G)`` | 0/0 (1/1 on compile) | v1.1.12, v1.1.13 verifier |
 | C4d | Crash or transient ``OSError`` on Stage 4 ``unlink`` or post-unlink ``fsync_dir`` | ``committed`` cleanup intent retained at ``target_path\\njob_id``; retry unlinks ``(S_ino, S_sha)`` or runs ``fsync_dir`` when temp already absent, then deletes intent; unexpected bytes at temp path never unlinked | 0/0 | — |
 | C4e | ``rename_exchange`` syscall ``EXCHANGE_UNSUPPORTED`` vs post-exchange ``fsync`` error, or ``wiki_hosts_changed`` | Syscall unsupported unlinks temp + deletes intent + commits ``done/kept``; post-exchange ``fsync`` error keeps temp & ``prepared`` intent for recovery rollforward; ``wiki_hosts_changed`` closes ``done/kept`` without streak | 0/0 | — |
-| C5a | Remaining ``prepared`` intent (recovery deferred) | ``wiki_compile_worker`` defers ALL source jobs in the project before extraction (0 paid calls) whenever any ``prepared`` ``discard_intent`` remains after recovery; if a rare concurrent race hits ``prepared`` post-extraction (across normal, dry-run, split-writer, or original-candidate fallback paths), ``_compile_locked`` emits ``deferred`` (exit 1 ``reason='discard_intent_pending'``, or exit 0 ``findings=['discard_intent_pending']`` on ``--check``) and the worker stops fallback publishing and defers without answer freezing, new payload keys, or settling the pending refresh, always setting existing ``partialCompile`` (already excluded from release bindings) regardless of earlier write outcomes (and recording ``compile_failed`` when ``failed_compile`` is also true) so whole-revision reuse (``already_compiled_revision``) never drops remaining candidates (accepted boundary: in that race, resuming after recovery pays 1 base extraction + 1 split extraction if needed, plus 1 extra verify per sibling card that already has a live publish or durable replacement registration pending review where verify swaps live, matching released ``partialCompile`` retries, with 0 extractions on all subsequent deferred passes); dedup skips; v1 source-retire holds on ``card_image_matches=False`` | 0/0 (rare race: +1 base extract +1 split extract if needed, +1 verify/published or registered sibling, 0 on retries) | — |
+| C5a | Remaining ``prepared`` intent | Verify, reconcile and retention fence that target. Compile holds the producing source, explicitly targeted work and source revisions whose candidate writer reported the blocked target. It keeps ``partialCompile`` on post-extraction deferral and binds the source revision to the intent. After settlement, a partial job uses the normal base/split extraction and re-verifies already published or registered siblings. Other sources continue. | 0 on held retries | — |
 | C5b | Ambiguous ``prepared`` with ``live == D`` | Rolls forward (Stage 3 commit) or rolls back (``S -> live``) ONLY when displaced ``temp`` is proved regular ``(expectedIno, expectedSha)``; when ``temp`` is unproved (unexpected regular ``U``, non-regular symlink/dir/FIFO, or absent), never swaps ``temp`` into ``live`` and never commits ``D`` — preserves ``live`` and ``temp`` (protecting unproved regular temp in ``preserved_discard_temp`` from same/future orphan sweeps), records ``discard_image_link`` (``S -> D``) when ``card_image == S`` so a later approved publish (revive ``D -> G``, verify ``G -> V``) continues ownership while unapproved deletion of ``D`` stays blocked, writes ``verify_log`` audit evidence, and drops the intent | 0/0 | — |
 | C5c | ``live`` matches neither ``S`` nor ``D`` (user edit / non-regular node / accepted R15-C1) | Fail-closed: ``live`` and ``card_image`` untouched; regular temp matching ``S`` or ``D`` unlinked; unproved regular temp ``U`` (even alongside a non-regular ``live`` dir/symlink) is atomically protected in ``preserved_discard_temp`` against same-pass and future orphan sweeps while non-regular nodes are preserved and settled with ``verify_log`` audit evidence without infinite defer | 0/0 | — |
 | C5d | 30-day retention prunes J1 (including before ``prepared`` tx), source edit during host lookup, or live SHA changed | Missing J1 (verified inside ``prepared`` tx) resets to ``count=1``; source edit after host lookup returns ``stale_revision``; SHA mismatch returns ``conflict_user_edited`` with 0 writes | 0/0 | — |
@@ -58,6 +58,7 @@ from memvane.wiki.pipeline.types import (
     CARD_IMAGE_KIND, DISCARD_INTENT_KIND, EXCHANGE_UNSUPPORTED, FENCE_GLOBAL_PUBLISH,
     UNOWNED_CARD_KIND, VERIFY_VERDICT_KIND, PipelineError,
 )
+from memvane.wiki.pipeline.review_reload import write_review_suppression
 
 
 class DiscardExchangeMixin(DiscardRecoveryMixin):
@@ -78,7 +79,7 @@ class DiscardExchangeMixin(DiscardRecoveryMixin):
             payload['_verdict'] = verdict
             cur.execute('UPDATE verify_jobs SET payload_json = ?, updated_ns = ? WHERE job_id = ?',
                         (_dumps(payload), now, job_id))
-            _upsert_suppression(cur, VERIFY_VERDICT_KIND, target_path, proof, verdict_row, now)
+            write_review_suppression(cur, target_path, proof, verdict_row, now)
             return True
 
     def commit_negative_kept_and_finish(self, job_id: str, claim_token: str, target_path: str,
@@ -94,7 +95,7 @@ class DiscardExchangeMixin(DiscardRecoveryMixin):
             ).rowcount
             if updated <= 0:
                 return False
-            _upsert_suppression(cur, VERIFY_VERDICT_KIND, target_path, proof, verdict_row, now)
+            write_review_suppression(cur, target_path, proof, verdict_row, now)
             return True
 
     def _latest_publish_gen_in_cur(self, cur, target_path: str, expected_sha: str) -> int | None:
@@ -174,10 +175,57 @@ class DiscardExchangeMixin(DiscardRecoveryMixin):
         payload = row.get('payload')
         return isinstance(payload, dict) and payload.get('state') == 'prepared'
 
-    def pending_discard_intent_count(self) -> int:
-        return int(self._conn.execute(
-            'SELECT COUNT(*) FROM suppressions WHERE kind = ?', (DISCARD_INTENT_KIND,),
-        ).fetchone()[0])
+    def pending_discard_intent_count(self, *, schedulable=False) -> int:
+        query = 'SELECT COUNT(*) FROM suppressions WHERE kind = ?'
+        if schedulable:
+            query += " AND COALESCE(json_extract(payload_json, '$.recoveryFailures'), 0) < 2"
+        return int(self._conn.execute(query, (DISCARD_INTENT_KIND,)).fetchone()[0])
+
+    def blocked_card_targets(self, project_root, wiki_root):
+        root, wiki = Path(project_root), Path(wiki_root)
+        targets = {key for key, row in self.suppression_rows(DISCARD_INTENT_KIND).items()
+                   if row['payload'].get('state') == 'prepared'}
+        targets.update((wiki / row['target_path']).relative_to(root).as_posix()
+                       for row in self.open_publish_txns())
+        return targets
+
+    def discard_blocks_source(self, revision, target=None):
+        def same_source(item):
+            collection = revision.get('collection')
+            return (isinstance(item, dict) and item.get('path') == revision.get('path')
+                    and (collection is None or collection == item.get('collection')))
+
+        for key, row in self.suppression_rows(DISCARD_INTENT_KIND).items():
+            payload = row['payload']
+            if payload.get('state') != 'prepared':
+                continue
+            if key == target:
+                return True
+            sha = revision.get('sha256')
+            if any(same_source(item) and (not sha or item.get('sha256') == sha)
+                   for item in payload.get('blockedSources', ())):
+                return True
+            job = self.verify_job(payload.get('jobId'))
+            if job and any(same_source(item) for item in job['payload'].get('sourceRevisions') or []):
+                return True
+        return False
+
+    def bind_discard_source(self, target_path: str, revision: dict) -> None:
+        """Remember a real candidate writer's dependency until its prepared intent settles."""
+        with self._write_tx() as cur:
+            row = cur.execute('SELECT body_hash, payload_json FROM suppressions WHERE kind=? AND key=?',
+                              (DISCARD_INTENT_KIND, target_path)).fetchone()
+            payload = _loads(row['payload_json'], {}) if row else {}
+            if payload.get('state') != 'prepared':
+                return
+            proof = {key: revision[key] for key in ('collection', 'path', 'sha256')}
+            sources = payload.get('blockedSources', [])
+            if proof in sources:
+                return
+            sources = [item for item in sources
+                       if (item['collection'], item['path']) != (proof['collection'], proof['path'])]
+            _upsert_suppression(cur, DISCARD_INTENT_KIND, target_path, row['body_hash'],
+                                {**payload, 'blockedSources': [*sources, proof]}, time.time_ns())
 
     def _card_image_matches_in_cur(self, cur, target_path: str, expected_sha: str, expected_ino: int) -> bool:
         rows = {r['kind']: r for r in cur.execute(
@@ -205,7 +253,7 @@ class DiscardExchangeMixin(DiscardRecoveryMixin):
             if not self._card_image_matches_in_cur(cur, target_path, expected_sha, expected_ino):
                 raise PipelineError('discard_card_image_mismatch')
             _upsert_suppression(cur, CARD_IMAGE_KIND, target_path, target_sha, {'inode': temp_ino}, now)
-            _upsert_suppression(cur, VERIFY_VERDICT_KIND, target_path, verdict_proof, verdict_row, now)
+            write_review_suppression(cur, target_path, verdict_proof, verdict_row, now)
             if from_recovery:
                 # Independent of J2 queue state: close J2 only if still open; if a released
                 # verifier already closed J2 (e.g. changed_before_verify), leave J2 as is.
@@ -373,7 +421,7 @@ class DiscardExchangeMixin(DiscardRecoveryMixin):
             ).rowcount
             if updated <= 0:
                 return {'state': 'claim_lost', 'reason': 'claim_lost'}
-            _upsert_suppression(cur, VERIFY_VERDICT_KIND, target_path, kept_proof, kept_row, now)
+            write_review_suppression(cur, target_path, kept_proof, kept_row, now)
         return {'state': 'aborted', 'reason': EXCHANGE_UNSUPPORTED}
 
     def _execute_discard_stages_2_to_4(self, target: Path, target_path: str, rel: str, temp_path: Path,

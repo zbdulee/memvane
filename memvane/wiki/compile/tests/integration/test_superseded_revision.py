@@ -170,6 +170,259 @@ class SupersededRevision(FixtureCase):
                   "fits": not oversized, "reason": "over_budget" if oversized else None}
         return (result, {}) if failure_fields else result
 
+    def test_review_p1_1_returned_source_checks_its_live_cards(self):
+        self.direct(['Original'])
+        self.run_verify()
+        self.source.write_text(REV2)
+        self.process([card('Alpha')])
+        self.run_verify()
+        revision_a = self.project.revision(self.source)
+        self.assertTrue(supersession.recorded(self.root, revision_a, self.bound))
+        self.source.write_text(REV3)
+        self.process([card('Beta')])
+        self.run_verify()
+        revision_b = self.project.revision(self.source)
+        self.assertFalse((self.wiki / 'concepts/alpha.md').exists())
+        self.source.write_text(REV2)
+        self.assertFalse(supersession.recorded(self.root, revision_a, self.bound))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.get_suppression('supersession', revision_a['path'])['bodyHash'],
+                             revision_b['sha256'])
+        extracted = len([entry for entry in self.fake.calls if entry['task'] == 'extract'])
+        self.process([card('Alpha')])
+        self.run_verify()
+        self.assertEqual(len([entry for entry in self.fake.calls if entry['task'] == 'extract']), extracted + 1)
+        self.assertEqual(self.status('alpha'), 'verified')
+
+    def test_review_p1_1_source_restore_after_confirmed_retirement_is_not_skipped(self):
+        from memvane.wiki.lifecycle import api as lifecycle
+
+        self.direct(['Original'])
+        self.run_verify()
+        self.source.write_text(REV2)
+        self.process([card('Alpha')])
+        self.run_verify()
+        revision = self.project.revision(self.source)
+        self.source.unlink()
+        result = lifecycle.retire_deleted_source(self.root, self.config, self.bound, revision['collection'],
+                                                 revision['path'], revision['sha256'])
+        self.assertEqual(result['state'], 'retired', result)
+        self.source.write_text(REV2)
+        self.assertFalse(supersession.recorded(self.root, revision, self.bound))
+        extracted = len([entry for entry in self.fake.calls if entry['task'] == 'extract'])
+        self.process([card('New Alpha')])
+        self.run_verify()
+        self.assertEqual(len([entry for entry in self.fake.calls if entry['task'] == 'extract']), extracted + 1)
+        self.assertEqual(self.status('new-alpha'), 'verified')
+
+    def test_review_r2_p2_a_surviving_anchor_cannot_replace_a_written_card(self):
+        other = self.project.write_note('docs/other.md', 'Another source.\n')
+        self.direct(['Original'])
+        self.direct(['Shared'], extra_sources=[other])
+        self.run_verify()
+        self.source.write_text(REV2)
+        self.config['compile']['maxSourceChars'] = 20
+        self.process([card('Alpha')])
+        self.run_verify()
+        revision = self.project.revision(self.source)
+        original_bytes = self.path('original').read_bytes()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            payload = store.get_suppression('supersession', revision['path'])['payload']
+        self.assertEqual(payload['written'], ['.memvane/wiki/concepts/alpha.md'])
+        self.assertIn('.memvane/wiki/concepts/original.md', payload['anchors'])
+        self.assertTrue(supersession.recorded(self.root, revision, self.bound))
+
+        self.source.unlink()
+        self.path('alpha').unlink()
+        with mock.patch.object(self, 'source', other):
+            self.direct(['Alpha'])
+            self.run_verify()
+        self.source.write_text(REV2)
+        self.assertEqual(self.path('original').read_bytes(), original_bytes)
+        self.assertTrue(self.path('shared').is_file())
+        self.assertFalse(supersession.recorded(self.root, revision, self.bound))
+        extracted = self.calls('extract')
+        self.process([card('Restored')])
+        self.run_verify()
+        self.assertEqual(self.calls('extract'), extracted + 1)
+        self.assertEqual(self.status('restored'), 'verified')
+
+    def test_old_proofs_of_absent_written_cards_are_collected(self):
+        from memvane.wiki.lifecycle import api as lifecycle
+        from memvane.wiki.pipeline.types import SUPERSESSION_PROOF_KIND
+
+        self.direct(['Original'])
+        self.run_verify()
+        self.source.write_text(REV2)
+        self.process([card('Written')])
+        self.run_verify()
+        self.direct(['Winner', 'Loser'])
+        self.run_verify()
+        target, loser = (self.path(slug).relative_to(self.root).as_posix() for slug in ('written', 'loser'))
+        with pipeline.open_pipeline(self.root) as store:
+            store.enqueue_dedup_pair('concepts/loser.md', 'concepts/winner.md', 0.95)
+            self.assertTrue(store.protected_review_records([target, loser]))
+            self.assertIsNotNone(store.get_suppression('supersession', 'docs/source.md'))
+        merged = subprocess.run([sys.executable, '-B', str(REPO / 'entry/run.py'), 'wiki-dedup-resolve',
+                                 '--cwd', str(self.root), '--index', '0', '--action', 'merge',
+                                 '--delete', 'concepts/loser.md'], text=True, capture_output=True, timeout=30)
+        self.assertEqual(merged.returncode, 0, merged.stderr)
+        self.assertFalse((self.root / loser).exists())
+        written_path = self.root / target
+        written_path.unlink()
+        mature = lambda: time.time() + 91 * 86400
+        original_lstat = os.lstat
+
+        def denied(path, *args, **kwargs):
+            if os.fspath(path) in ('written.md', str(written_path)):
+                raise PermissionError('fixture target is unobservable')
+            return original_lstat(path, *args, **kwargs)
+
+        with mock.patch.object(os, 'lstat', denied):
+            lifecycle.settle_absent_proofs(self.root, self.wiki, now=mature)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertIsNotNone(store.get_suppression('verify_verdict', target))
+            self.assertTrue(store.protected_review_records([target]))
+            self.assertIsNone(store.get_suppression('verify_verdict', loser))
+        self.assertGreater(lifecycle.settle_absent_proofs(self.root, self.wiki, now=mature), 0)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertIsNone(store.get_suppression('verify_verdict', target))
+            self.assertFalse(store.protected_review_records([target, loser]))
+            self.assertIsNone(store.get_suppression('supersession', 'docs/source.md'))
+            self.assertFalse(store.suppression_rows(SUPERSESSION_PROOF_KIND))
+
+    def test_review_p2_1_superseded_source_proof_requires_current_file_evidence(self):
+        from memvane.wiki.pipeline.types import SUPERSESSION_PROOF_KIND
+
+        self.direct(['Alpha'])
+        self.run_verify()
+        for text in (REV2, REV3):
+            self.source.write_text(text)
+            self.process([card('Alpha', targetPath='.memvane/wiki/concepts/alpha.md')])
+            self.run_verify()
+        when = lambda: time.time() + 91 * 86400
+        stat_source = Path.stat
+
+        def unreadable(path, *args, **kwargs):
+            if path == self.source:
+                raise PermissionError('fixture source lookup did not complete')
+            return stat_source(path, *args, **kwargs)
+
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            initial = store.suppression_rows(SUPERSESSION_PROOF_KIND)
+            self.assertEqual(len(initial), 2)
+        with mock.patch.object(Path, 'stat', unreadable):
+            pipeline.maintain(self.root, wiki_root=self.wiki, source_roots=[self.root], now=when)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.suppression_rows(SUPERSESSION_PROOF_KIND), initial)
+        pipeline.maintain(self.root, wiki_root=self.wiki, source_roots=[self.root], now=when)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            remaining, = store.suppression_rows(SUPERSESSION_PROOF_KIND).values()
+            self.assertEqual(remaining['bodyHash'], self.project.revision(self.source)['sha256'])
+
+    def test_h13_permanent_trash_receipt_and_retention_require_complete_absence(self):
+        from memvane.route import api as route
+        from memvane.wiki.lifecycle import api as lifecycle
+        from memvane.wiki.pipeline.types import PERMANENT_DELETION_KIND, SUPERSESSION_PROOF_KIND
+
+        self.project.git('init', '-q')
+        self.direct(['Alpha'])
+        self.run_verify()
+        self.source.write_text(REV2)
+        self.process([card('Beta')])
+        self.run_verify()
+        self.assertEqual(self.record(), 'retired')
+        revision = self.project.revision(self.source)
+        target = '.memvane/wiki/concepts/beta.md'
+        self.project.git('add', 'docs/source.md')
+        self.project.commit('source revision', everything=False)
+        source_tip = self.project.git('rev-parse', 'HEAD').strip()
+        self.project.git('rm', 'docs/source.md')
+        self.project.commit('delete source', everything=False)
+        answer = lifecycle.retire_deleted_source(self.root, self.config, self.bound, self.project.raw_name,
+                                                 revision['path'], revision['sha256'])
+        self.assertEqual(answer['state'], 'retired', answer)
+        self.assertFalse((self.root / target).exists())
+        with pipeline.open_pipeline(self.root) as store:
+            self.assertTrue(store.protected_review_records([target]))
+            receipts = json.loads(store.meta_get('retirement.receipts.v1'))
+            retired, = [item for item in receipts.values() if item['path'] == target]
+            self.assertIsNotNone(store.permanent_deletion_candidate(self.root, self.wiki, retired, [revision]),
+                                 store.card_recovery_state(self.root, self.wiki, target))
+            self.assertEqual(len(store.suppression_rows(SUPERSESSION_PROOF_KIND)), 1)
+            store.prune_terminal(time.time_ns() + 31 * DAY_NS)
+
+        mature = lambda: time.time() + 31 * 86400
+        self.assertEqual(lifecycle.settle_permanent_deletions(self.root, self.wiki, now=mature), 0)
+        targets = [{'targetId': 'fixture', 'targetRoot': str(self.root), 'installId': self.decision['installId'],
+                    'stateRoot': self.home / 'fixture-state'}]
+        with mock.patch.object(route, 'check_host_bundles', return_value=([], 'fixture-hosts')), \
+                mock.patch.object(route, 'bundle_fingerprint', return_value='fixture-hosts'), \
+                mock.patch('memvane.kernel.memvane_execution_guard.require_cached_plugin_for_live_write'):
+            preview = lifecycle.preview_wiki_trash(targets)
+            self.assertEqual(preview['totals']['archives'], 4, preview)
+            counts = lifecycle.empty_wiki_trash(targets, preview['previewSha256'], preview['plan'])
+        self.assertEqual((counts['deletedArchives'], counts['durabilityErrors']), (4, 0))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            receipts = store.suppression_rows(PERMANENT_DELETION_KIND).values()
+            self.assertEqual({entry['payload']['targetPath'] for entry in receipts},
+                             {target, '.memvane/wiki/concepts/alpha.md'})
+            self.assertTrue(store.protected_review_records([target]))
+        self.assertEqual(lifecycle.settle_permanent_deletions(self.root, self.wiki), 0)
+
+        calls = len(self.fake.calls)
+        self.project.git('tag', 'still-restorable', source_tip)
+        self.assertEqual(lifecycle.settle_permanent_deletions(self.root, self.wiki, now=mature), 2)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertIsNotNone(store.get_suppression('verify_verdict', target))
+        from memvane.kernel import paths as kernel_paths
+        with mock.patch.object(kernel_paths, 'run_git', wraps=kernel_paths.run_git) as git:
+            self.assertEqual(lifecycle.settle_permanent_deletions(self.root, self.wiki, now=mature), 0)
+        self.assertFalse(any('ls-tree' in call.args[0] for call in git.call_args_list))
+        self.project.git('tag', '-d', 'still-restorable')
+        self.source.parent.mkdir(exist_ok=True)
+        real_lstat = os.lstat
+
+        def unknown_source(path, *args, **kwargs):
+            if path == 'source.md' and kwargs.get('dir_fd') is not None:
+                raise PermissionError('synthetic directory lookup failure')
+            return real_lstat(path, *args, **kwargs)
+
+        with mock.patch.object(os, 'lstat', side_effect=unknown_source):
+            self.assertEqual(lifecycle.settle_permanent_deletions(self.root, self.wiki, now=mature), 0)
+        self.assertEqual(lifecycle.settle_permanent_deletions(self.root, self.wiki, now=mature), 4)
+        self.assertEqual(lifecycle.settle_permanent_deletions(self.root, self.wiki, now=mature), 0)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertIsNone(store.get_suppression('verify_verdict', target))
+            self.assertIsNone(store.get_suppression('supersession', revision['path']))
+            self.assertFalse(store.suppression_rows(SUPERSESSION_PROOF_KIND))
+            self.assertTrue(all(entry['payload']['settled']
+                                for entry in store.suppression_rows(PERMANENT_DELETION_KIND).values()))
+        self.assertEqual(len(self.fake.calls), calls)
+
+    def test_h13_external_archive_unlink_supplies_no_permanent_deletion_receipt(self):
+        from memvane.wiki.lifecycle import api as lifecycle
+        from memvane.wiki.pipeline.types import PERMANENT_DELETION_KIND
+
+        self.direct(['Alpha'])
+        self.run_verify()
+        target = '.memvane/wiki/concepts/alpha.md'
+        revision = self.project.revision(self.source)
+        self.source.unlink()
+        answer = lifecycle.retire_deleted_source(self.root, self.config, self.bound, self.project.raw_name,
+                                                 revision['path'], revision['sha256'])
+        self.assertEqual(answer['state'], 'retired', answer)
+        archive = self.root / '.memvane/compile/retired-wiki'
+        files = sorted(archive.iterdir())
+        self.assertEqual(len(files), 2)
+        for path in files:
+            path.unlink()
+        self.assertEqual(lifecycle.settle_permanent_deletions(
+            self.root, self.wiki, now=lambda: time.time() + 31 * 86400), 0)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertIsNotNone(store.get_suppression('verify_verdict', target))
+            self.assertFalse(store.suppression_rows(PERMANENT_DELETION_KIND))
+
     def test_budget_split_publishes_only_the_replacement_parts(self):
         with mock.patch.object(learning, 'measure_card', side_effect=self.measure_for_split):
             outcome, _reasons = self.process(
@@ -569,6 +822,16 @@ class SupersededRevision(FixtureCase):
         self.assertEqual(self.process([card('Alpha')])[1], ['supersession_recorded'])
         self.assertEqual((self.calls('extract'), self.calls('verify'), self.record()), (1, 1, 'held_review_failed'))
 
+    def test_truncated_anchors_are_not_a_reuse_witness(self):
+        self.all_verified_then_rev2()
+        with mock.patch.object(supersession, 'MAX_RECORDED_CARDS', 2):
+            self.process([])
+            revision = self.project.revision(self.source)
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                payload = store.get_suppression('supersession', revision['path'])['payload']
+            self.assertEqual((len(payload['anchors']), payload['anchorsTruncated']), (2, True))
+            self.assertFalse(supersession.recorded(self.root, revision, self.bound))
+
     def test_no_proof_empty_answer_is_not_bought_again(self):
         self.all_verified_then_rev2()
         self.process([])
@@ -661,6 +924,19 @@ class SupersededRevision(FixtureCase):
         self.run_verify()
         self.assertEqual(self.archived(), [])
         self.assert_not_paid_again()
+        # Released retention removes the base slot during checkout absence.
+        bundle = archived_tag(REPO, self.tmp, 'v1.1.12')
+        saved = self.tmp / 'source-away.md'
+        self.source.rename(saved)
+        env = {**os.environ, 'PYTHONPATH': os.pathsep.join((str(bundle), str(REPO)))}
+        child = subprocess.run([sys.executable, '-B', str(TESTS / 'tagged_released_pipeline.py'), str(bundle),
+                                'maintain', str(self.root)], cwd=bundle, env=env, capture_output=True,
+                               text=True, timeout=120)
+        self.assertEqual(child.returncode, 0, child.stderr)
+        self.assertEqual(json.loads(child.stdout.splitlines()[-1])['rows']['supersession'], 0)
+        saved.rename(self.source)
+        self.assert_not_paid_again()
+        self.assertEqual(self.record(), 'held_ratio')
 
     def test_ratio_guard_lets_half_of_the_cards_retire(self):
         titles = ('alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta')

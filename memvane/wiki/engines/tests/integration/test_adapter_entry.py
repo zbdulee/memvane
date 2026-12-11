@@ -267,6 +267,47 @@ def get_codex_model_ids(*, access_token, base_url):
         self.assertEqual(audit['command'], 'fake-codex')
         self.assertEqual(audit['executable'], str(fake.resolve()))
 
+    def test_adapter_and_fingerprint_ignore_relative_and_empty_path_entries(self):
+        from memvane.wiki.engines import api as engines
+
+        checkout = self.tmp / 'checkout'
+        relative = checkout / 'bin'
+        installed = self.tmp / 'installed'
+        relative.mkdir(parents=True)
+        installed.mkdir()
+        output = self.tmp / 'called'
+        for directory in (checkout, relative, installed):
+            executable = directory / 'codex'
+            executable.write_text(
+                f'#!{sys.executable}\n'
+                'import json, os\n'
+                'from pathlib import Path\n'
+                'file = Path(__file__).resolve()\n'
+                'record = [str(file), file.stat().st_ino, os.environ["PATH"]]\n'
+                'Path(os.environ["FIXTURE_EXECUTED"]).write_text(json.dumps(record))\n'
+                'print(json.dumps({"verdict": "pass"}))\n', encoding='utf-8')
+            executable.chmod(0o700)
+        root = Path(__file__).resolve().parents[5]
+        argv = [sys.executable, '-B', str(root / 'entry/run.py'), 'extractor-codex']
+        request = json.dumps({'task': 'verify', 'card': {}, 'sources': []})
+        for override in ('', 'codex'):
+            env = dict(os.environ, HOME=str(self.home), MEMVANE_EXTRACTOR_CODEX_BIN=override,
+                       QMD_EXTRACTOR_CODEX_BIN='', FIXTURE_EXECUTED=str(output))
+            for path in ('.', ':', 'bin', '.::bin:'):
+                with self.subTest(override=override, path=path), mock.patch.dict(os.environ, {**env, 'PATH': path}):
+                    self.assertIsNone(engines.extractor_binary_identity('codex', checkout))
+                    result = subprocess.run(argv, cwd=checkout, input=request, text=True, capture_output=True,
+                                            timeout=30)
+                    self.assertEqual(result.returncode, 127, result.stderr)
+                    self.assertFalse(output.exists())
+            with mock.patch.dict(os.environ, {**env, 'PATH': f'.::bin:{installed}:'}):
+                selected, identity = engines.extractor_binary_identity('codex', checkout)
+                self.assertEqual(selected, str(installed / 'codex'))
+                result = subprocess.run(argv, cwd=checkout, input=request, text=True, capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(output.read_text()), [selected, identity[0], str(installed)])
+                output.unlink()
+
     def test_concurrent_three_cli_catalog_discovery_succeeds_for_hermes(self):
         from concurrent.futures import ThreadPoolExecutor
         import threading

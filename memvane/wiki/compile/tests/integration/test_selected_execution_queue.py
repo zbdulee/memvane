@@ -71,6 +71,8 @@ class SelectedExecutionQueue(FixtureCase):
         pid = 4242421
         replace_queue(self.source, [{'source': 'orphan'}])
         hold_claimed(self.source, 1, pid)
+        before = claimed_jobs(self.source)
+        self.assertEqual([job['source'] for job in before], ['orphan'])
         child = SimpleNamespace(returncode=0, stdout='{"processed":0,"remaining":1}', stderr='')
         with patch.dict(os.environ, {'QMD_FORCE_DEAD_PIDS': str(pid)}), \
              patch.object(execution, 'selected', return_value=self.bound), \
@@ -80,12 +82,12 @@ class SelectedExecutionQueue(FixtureCase):
             result = execution.run(self.root)
         self.assertEqual(result['state'], 'pending')
         spawn.assert_called_once()
-        self.assertEqual(claimed_jobs(self.source), [{'source': 'orphan'}])
+        self.assertEqual(claimed_jobs(self.source), before)
         self.assertFalse(self.source.exists())
         with patch.dict(os.environ, {'QMD_FORCE_DEAD_PIDS': str(pid)}):
             recovered = workspace.claim_queue(self.source)
         rows = workspace.read_queue(recovered)
-        self.assertEqual([job for _, job in rows], [{'source': 'orphan'}])
+        self.assertEqual([job for _, job in rows], before)
         rows.finish(self.source, recovered, [])
         self.assertFalse(workspace.queue_busy(self.source))
 

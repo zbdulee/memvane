@@ -4,6 +4,8 @@ import re
 
 from memvane.settings.types import REASONING_EFFORTS
 
+LIMIT_REASON = 'provider_limit'
+TRANSPORT_WAIT_REASON = 'extractor_transport_wait'
 DEFAULT_MODELS = {"claude": "claude-haiku-5-5", "codex": "gpt-6-luna", "hermes": None}
 CLI_CHOICES = ("host", *DEFAULT_MODELS)
 EFFORT_PHASES = ("generation", "verify", "semanticDedup")

@@ -55,6 +55,24 @@ class BackfillCheckpoint(FixtureCase):
         resumed = self.open(resume_only=True)
         self.assertFalse(resumed.has_answer)  # no answer without its stage, so the next pass re-extracts
 
+    def test_a_paid_alias_moves_to_the_key_with_enqueue_time(self):
+        old = self.open()
+        answer = old.prepare({'candidates': [{'title': 'T'}]}, 'codex')
+        with pipeline.open_pipeline(self.project.root) as store:
+            store.append_jobs('source', [self.job])
+            job, = store.queued_jobs('source')
+        payload = job['payload']
+        self.assertIs(type(payload['_enqueuedNs']), int)
+
+        resumed = backfill_work.FrozenWork.open(self.queue, '{"line": 1}', payload, self.item, resume_only=True)
+        self.assertNotEqual(resumed.key, old.key)
+        self.assertEqual(resumed.answer(), answer)
+        with pipeline.open_pipeline(self.project.root, readonly=True) as store:
+            self.assertIsNone(store.backfill_checkpoint(old.key))
+            current = store.backfill_checkpoint(resumed.key)
+        self.assertEqual(current['state']['binding']['sourceJob'], payload)
+        self.assertEqual(self.rows(), 1)
+
     def test_a_corrupt_checkpoint_is_refused(self):
         self.open()
         with pipeline.open_pipeline(self.project.root) as store:

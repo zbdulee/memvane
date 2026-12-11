@@ -682,6 +682,16 @@ def _configured_generation_engine(job, frozen, continuing):
     return job.get("engine", settings_types.UNKNOWN_ENGINE) if cli == "host" else cli
 
 
+def compile_provider_engines(compile_cfg, job):
+    """Eligible provider engines for a queued source or refresh event."""
+    if job.get('sourceDelete') is True:
+        return ()
+    ordered = generation_engine_order(_configured_generation_engine(job, None, False))
+    receipt = job.get('_fallbackAttempts')
+    prior = receipt.get('engines', ()) if isinstance(receipt, dict) else ()
+    return tuple(engine for engine in ordered if engine not in prior and resolve_extractor_argv(compile_cfg, engine))
+
+
 def _prune_source_outcome(root, selected, revision, job, cpath, *, deleted=False):
     from memvane.wiki.pipeline import api as pipeline
     from memvane.wiki.workspace import api as workspace
@@ -865,30 +875,38 @@ def _extract_for_job(root, config, compile_cfg, job, target, source_revision, se
         run_extractor=run_extractor, set_cooldown=set_cooldown, record=record)
 
 
-def _has_any_prepared_discard_intent(root: Path) -> bool:
-    """True when any unsettled prepared ``discard_intent`` remains in this project."""
+def _discard_blocks_source(root: Path, revision, target=None) -> bool:
+    """An unresolved discard blocks its own producing source and target."""
     from memvane.wiki.pipeline import api as pipeline
-    from memvane.wiki.pipeline.types import DISCARD_INTENT_KIND
-    if not pipeline.pipeline_db_path(root).exists():
-        return False
+
     try:
         with pipeline.open_pipeline(root, readonly=True) as store:
-            rows = store.suppression_rows(DISCARD_INTENT_KIND)
+            return store.discard_blocks_source(revision, target)
     except (OSError, ValueError, sqlite3.Error):
         return False
-    return any(
-        isinstance(row.get('payload'), dict) and row['payload'].get('state') == 'prepared'
-        for row in rows.values()
-    )
 
 
 def _pre_extract_deferral(root: Path, selected_route, source_revision: dict, job: dict, cpath) -> bool:
-    if _has_any_prepared_discard_intent(root):
+    if _discard_blocks_source(root, source_revision, job.get('targetPath')):
         cpath.append(bounded_failure('deferred', job, 'discard_intent_pending'))
         return True
     if selected_route is not None and _capacity_deferred(selected_route, source_revision, job, cpath):
         return True
     return False
+
+
+def _job_route_matches(job, selected_route, cpath):
+    from memvane.wiki.workspace import api as wiki_selected_laya
+    if selected_route is not None:
+        if job.get('selectedRoute') != wiki_selected_laya.route_identity(selected_route):
+            cpath.append(bounded_failure('skipped', job,
+                                               'selected_route_identity_changed'))
+            return False
+    elif 'selectedRoute' in job:
+        cpath.append(bounded_failure('skipped', job,
+                                           'selected_route_unavailable'))
+        return False
+    return True
 
 
 def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
@@ -916,14 +934,7 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     from memvane.wiki.workspace import api as wiki_selected_laya
     selected_route = wiki_selected_laya.selected(root)
     cpath = candidate_log(root)
-    if selected_route is not None:
-        if job.get('selectedRoute') != wiki_selected_laya.route_identity(selected_route):
-            cpath.append(bounded_failure('skipped', job,
-                                               'selected_route_identity_changed'))
-            return False, True, []
-    elif 'selectedRoute' in job:
-        cpath.append(bounded_failure('skipped', job,
-                                           'selected_route_unavailable'))
+    if not _job_route_matches(job, selected_route, cpath):
         return False, True, []
     frozen = _FROZEN_WORK.get()
     continuing = frozen is not None and frozen.has_answer
@@ -1000,10 +1011,13 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         content, source_truncated, frozen=frozen, continuing=continuing, record=record)
     if isinstance(answer, tuple):
         return answer
-    return _publish_extracted(
+    result = _publish_extracted(
         root, (root / config.get("wikiPath", settings_types.WIKI_REL)).resolve(), compile_cfg, job, target, observed, answer, selected_route, cpath,
         frozen=frozen, continuing=continuing, capacity_queue=capacity_queue,
         source_truncated=source_truncated, record=record)
+    if not continuing:
+        job_extraction.complete_extraction(root, job, target, source_revision, answer.engine)
+    return result
 
 
 def _bind_candidate_source(candidate, job, target, observed, payload, extracted_qmd):
@@ -1055,6 +1069,7 @@ class _RoundState:
     accepted_candidate: bool = False
     capacity_wait: bool = False
     discard_wait: bool = False
+    discard_target: str | None = None
     verify_targets: list[str] = field(default_factory=list)
 
 
@@ -1097,6 +1112,7 @@ def _record_discard_deferral(state, result) -> bool:
     if not pending:
         return False
     state.discard_wait = True
+    state.discard_target = result.get('targetPath')
     state.refresh_complete = False
     return True
 
@@ -1200,18 +1216,18 @@ def _record_permanent_rejections(state, job, cpath):
             cpath.append(bounded_failure('skipped', job, reason))
 
 
-def _defer_discard_wait(state, job, cpath):
-    # Accepted boundary: if a concurrent prepared discard_intent appears after pre-extract
-    # deferral, do not freeze the answer or add new job payload keys (preserving v1.1.12/v1.1.13
-    # frozen-backfill bindings). Subsequent passes while prepared intents persist defer before
-    # extraction (0 paid calls); once recovery settles, the resumed job pays 1 base extraction
-    # plus 1 split extraction when an over-budget candidate requires splitting, plus 1 extra
-    # verify per sibling card that already has a live publish or durable replacement
-    # registration (pending review, live swapped by verify), matching released partialCompile
-    # retries. Always set existing ``partialCompile`` (excluded from release bindings) on
-    # post-extract ``discard_wait`` across normal, dry-run, split-writer, and original-candidate
-    # fallback paths regardless of write outcomes, while recording ``compile_failed`` when
-    # ``state.failed_compile`` is true.
+def _defer_discard_wait(root, revision, state, job, cpath):
+    # Keep the dependency on the particular intent that rejected this writer.
+    # Released job payloads still only need partialCompile on this path.
+    if isinstance(state.discard_target, str):
+        from memvane.wiki.pipeline import api as pipeline
+
+        try:
+            with pipeline.open_pipeline(root) as store:
+                # Rule 3: the prepared intent still fences its target on failure.
+                store.bind_discard_source(state.discard_target, revision)
+        except (OSError, ValueError, sqlite3.Error):
+            cpath.append(bounded_failure('deferred', job, 'discard_dependency_unavailable'))
     if state.failed_compile:
         cpath.append(bounded_failure("compile_failed", job, "writer_rejected"))
     job["partialCompile"] = True
@@ -1265,7 +1281,7 @@ def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answ
         cpath.append(bounded_failure('deferred', job, capacity.NEAR))
         return False, True, state.verify_targets
     if state.discard_wait:
-        return _defer_discard_wait(state, job, cpath)
+        return _defer_discard_wait(root, source_revision, state, job, cpath)
     if state.failed_compile:
         cpath.append(bounded_failure("compile_failed", job, "writer_rejected"))
         # Kept for retry with a marker: a card from this run may get verified
@@ -1303,11 +1319,12 @@ _SETTLING = frozenset(('not_refreshed', 'verify_inconclusive_suppressed', 'sourc
                        'unsafe_source_path', 'missing_source_path', 'missing_extractor', 'missing_candidates',
                        'extractor_unavailable', 'writer_rejected', 'writer_secret_rejected', 'unknown_host_exhausted',
                        'source_folder_excluded', 'target_source_folder_excluded', 'already_compiled_revision', 'awaiting_pending_verification',
-                       'supersession_recorded', 'pruned_same_revision', 'source_proof_deadline_held'))
+                       'supersession_recorded', 'pruned_same_revision', 'source_proof_deadline_held',
+                       'paid_attempt_stalled'))
 
 
 # A dropped job whose paid answer cannot be used: the same bytes would fail the same way.
-_UNUSABLE_ANSWER = frozenset(('invalid_extractor_json', 'missing_candidates'))
+_UNUSABLE_ANSWER = frozenset(('invalid_extractor_json', 'missing_candidates', 'paid_attempt_stalled'))
 
 
 def process_job_settled(root: Path, config: dict, compile_cfg: dict, job: dict, *,
@@ -1519,6 +1536,12 @@ def main():
         return 0
 
 
+def _print_busy_report(root):
+    queue = qmd_config.ledger(root, ct.SOURCE_QUEUE)
+    if queue is not None:
+        print(json.dumps(_busy_report(root, queue), ensure_ascii=False))
+
+
 def _main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cwd", default=os.getcwd())
@@ -1545,9 +1568,7 @@ def _main():
         return 0  # unsafe lock path: keep the queue, never run unguarded
     if run_lock is None:
         if args.json:
-            queue = qmd_config.ledger(root, ct.SOURCE_QUEUE)
-            if queue is not None:
-                print(json.dumps(_busy_report(root, queue), ensure_ascii=False))
+            _print_busy_report(root)
         return 0
     try:
         try:
@@ -1583,9 +1604,10 @@ def _main():
             if args.json:
                 print(json.dumps({'processed': 0, 'remaining': 0, 'migration': migrated}, ensure_ascii=False))
             return 0
-        _recover_discard_intents_pass(root, config, selected_route)
-        reload_unreviewed_cards(root, config, selected_route=selected_route)
-        return _main_locked(args, root, config, compile_cfg, queue, selected_route)
+        reload = reload_unreviewed_cards(root, config, selected_route=selected_route)
+        if reload is not None and reload.get('recoveryPending'):
+            return _unrecovered_pass(args)
+        return _main_locked(args, root, config, compile_cfg, queue, selected_route, recovered=True)
     finally:
         os.close(run_lock)
 
@@ -1623,7 +1645,10 @@ def reload_unreviewed_cards(root: Path, config: dict, *, selected_route=None):
     """
     from memvane.wiki.pipeline import api as pipeline
     try:
-        counts = wiki_verify.reconcile_unreviewed(root, config, selected_route=selected_route)
+        report = _recover_discard_intents_pass(root, config, selected_route)
+        if not report['ready']:
+            return {'recoveryPending': True}
+        counts = wiki_verify.reconcile_unreviewed(root, config, selected_route=selected_route, recovered=True)
     except (OSError, ValueError, sqlite3.Error) as exc:
         counts = {'reviewReloadFailed': type(exc).__name__}
     if counts is not None and (counts.get('queued') or counts.get('reviewReloadFailed')):
@@ -1645,9 +1670,16 @@ def _retention_pass(root: Path, config: dict, selected_route) -> dict:
                     if isinstance(item, dict) and item.get('role') != 'wiki'
                     and isinstance(item.get('sourceRoot'), str)]
     try:
-        return pipeline.maintain(root, wiki_root=wiki_root, source_roots=source_roots)
+        report = pipeline.maintain(root, wiki_root=wiki_root, source_roots=source_roots)
     except (OSError, ValueError, sqlite3.Error):
         return {}
+    from memvane.wiki.lifecycle import api as lifecycle
+    try:
+        report['permanentDeletions'] = lifecycle.settle_permanent_deletions(root, wiki_root)
+        lifecycle.settle_absent_proofs(root, wiki_root)
+    except (OSError, ValueError, sqlite3.Error):
+        pass
+    return report
 
 
 def _prune_capacity_answers(root):
@@ -1675,11 +1707,12 @@ def _claim_frozen_work(queue, claimed, rows, frozen_items):
     return claimed, jobs
 
 
-def _dedup_source_batch(rows, frozen_jobs):
+def _dedup_source_batch(rows, frozen_jobs, source_ids):
     if not frozen_jobs:
-        return dedup_jobs(rows)[0]
+        return dedup_jobs(rows, source_ids=source_ids)[0]
     # Each frozen occurrence keeps its original checkout, trigger and sibling binding.
-    kept, _ = dedup_jobs([(text, job) for text, job in rows if text not in frozen_jobs])
+    kept, _ = dedup_jobs([(text, job) for text, job in rows if text not in frozen_jobs],
+                         source_ids=source_ids)
     kept.extend((text, job) for text, job in rows if text in frozen_jobs)
     return kept
 
@@ -1692,37 +1725,73 @@ def _verify_fields(verify_report: dict) -> dict:
 
 
 def _recover_discard_intents_pass(root: Path, config: dict, selected_route=None) -> dict:
-    """Settle interrupted Stage C ``discard_intent`` rows before compile/reload/claim (fast-path 0 locks)."""
-    from contextlib import contextmanager
+    """Settle interrupted posts and discards before classifying cards or pruning their evidence."""
     from memvane.wiki.pipeline import api as pipeline
     from memvane.wiki.workspace import api as wiki_selected_laya
     wiki_root = (root / config.get('wikiPath', settings_types.WIKI_REL)).resolve()
 
-    @contextmanager
-    def card_locks():
-        with cp.card_write_lock(root), cp.mutation_lock(root):
-            yield
-
     try:
         if not pipeline.pipeline_db_path(root).exists():
-            return {}
+            return {'ready': True}
         with pipeline.open_pipeline(root) as store:
-            if store.pending_discard_intent_count() == 0:
-                return {}
-            report = store.recover_discard_intents(root, wiki_root, lock_context=card_locks)
+            report = store.recover_card_intents(root, wiki_root)
     except (OSError, ValueError, sqlite3.Error):
-        # 3번 기준: 일시 복구 실패 시 discard_intent가 원장에 남아 다음 compile pass가 재시도한다.
-        return {}
-    if report.get('rolledForward') and selected_route is not None:
+        return {'ready': False}
+    if selected_route is not None and (report['discards'].get('rolledForward') or any(
+            item.state == 'published' for item in report['publishes'])):
         wiki_selected_laya.request_sync(root, selected_route)
     return report
 
 
+def _unrecovered_pass(args):
+    if args.json:
+        print(json.dumps({'state': 'deferred', 'reason': 'card_recovery_pending'}))
+    return 0
+
+
+def _claim_order(root, compile_cfg, rows, source_ids):
+    from memvane.wiki.pipeline import api as pipeline
+
+    engines_api.refresh_provider_auth(root)
+    observed = time.time()
+    try:
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            if not store.has_waiting_work():
+                return list(rows)
+            limits = store.provider_limits()
+            # Preserve runnable batch slots when older entries are waiting.
+            return sorted(rows, key=lambda item: store.job_provider_availability(
+                'source', source_ids.get(id(item[1])), compile_provider_engines(compile_cfg, item[1]),
+                limits, observed)[0] != 'runnable')
+    except FileNotFoundError:
+        return list(rows)
+
+
+def _process_claimed_job(root, config, compile_cfg, job, selected_route, frozen, budget, source_id):
+    from memvane.wiki.workspace import api as wiki_selected_laya
+    frozen_token = _FROZEN_WORK.set(frozen)
+    budget_token = _EXTRACTOR_BUDGET.set(budget)
+    source_token = job_extraction.SOURCE_JOB_ID.set(source_id)
+    try:
+        try:
+            checkout = wiki_selected_laya.schema3_checkout(selected_route)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error):
+            candidate_log(root).append(bounded_failure('deferred', job, 'checkout_unavailable'))
+            return False, True, []
+        return process_job_settled(root, config, compile_cfg, job, checkout=checkout)
+    finally:
+        _EXTRACTOR_BUDGET.reset(budget_token)
+        _FROZEN_WORK.reset(frozen_token)
+        job_extraction.SOURCE_JOB_ID.reset(source_token)
+
+
 def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
-                 selected_route) -> int:
-    _recover_discard_intents_pass(root, config, selected_route)
+                 selected_route, *, recovered=False) -> int:
+    if not recovered and not _recover_discard_intents_pass(root, config, selected_route)['ready']:
+        return _unrecovered_pass(args)
     recover_pending_refreshes(root, config, queue)
-    _retention_pass(root, config, selected_route)
+    if _retention_pass(root, config, selected_route).get('stopped') == 'card_recovery_pending':
+        return _unrecovered_pass(args)
 
     from memvane.wiki.intake import api as laya_wiki_backfill
     try:
@@ -1760,11 +1829,13 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
     stale_dropped = len(stale)
     stale_lines = [raw for raw, _ in stale]
     malformed = preserved + [raw for raw, job in rows if job is None]
-    kept = _dedup_source_batch(rows, frozen_jobs)
+    source_ids = {id(item['payload']): item['jobId'] for item in getattr(claimed, 'jobs', ())}
+    kept = _dedup_source_batch(rows, frozen_jobs, source_ids)
 
     if not batch_ready(kept, idle_seconds, max_items, args.flush_all):
         # not ready: re-queue the deduped jobs (and malformed) and exit
-        _commit_source_claim(queue, claimed, [raw for raw, _ in kept] + malformed,
+        queued = [(raw, source_ids.get(id(job))) for raw, job in kept]
+        _commit_source_claim(queue, claimed, queued + malformed,
                              selected_route, stale_lines=stale_lines, snapshot=original_rows)
         if selected_route is not None:
             _prune_capacity_answers(root)
@@ -1788,8 +1859,8 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
     max_per_run = max(1, min(
         int(budget_of(compile_cfg).get("extractorPerRun", 10) or 10), settings_types.MAX_COMPILE_PER_RUN
     ))
-    rows = [(raw, job) for raw, job in kept]
-    overflow = [raw for raw, _ in rows[max_per_run:]]
+    rows = _claim_order(root, compile_cfg, kept, source_ids)
+    overflow = [(raw, source_ids.get(id(job))) for raw, job in rows[max_per_run:]]
     rows = rows[:max_per_run]
     remaining = list(malformed) + overflow
     processed_count = 0
@@ -1799,26 +1870,14 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
     verify_targets: list[str] = []
     try:
         for idx, (raw_line, job) in enumerate(rows):
+            source_id = source_ids.get(id(job))
             had_proof_retry = '_sourceProofRetry' in job
             had_capacity_hold = capacity.HOLD in job
             proof_before = proof_progress.count(job.get('_sourceProofRetry'))
             try:
                 frozen = frozen_jobs.get(raw_line)
-                frozen_token = _FROZEN_WORK.set(frozen)
-                budget_token = _EXTRACTOR_BUDGET.set(attempt_budget)
-                try:
-                    from memvane.wiki.workspace import api as wiki_selected_laya
-                    try:
-                        checkout = wiki_selected_laya.schema3_checkout(selected_route)
-                    except (OSError, RuntimeError, ValueError, sqlite3.Error):
-                        candidate_log(root).append(bounded_failure('deferred', job, 'checkout_unavailable'))
-                        processed, preserve, queued = False, True, []
-                    else:
-                        processed, preserve, queued = process_job_settled(
-                            root, config, compile_cfg, job, checkout=checkout)
-                finally:
-                    _EXTRACTOR_BUDGET.reset(budget_token)
-                    _FROZEN_WORK.reset(frozen_token)
+                processed, preserve, queued = _process_claimed_job(
+                    root, config, compile_cfg, job, selected_route, frozen, attempt_budget, source_id)
                 if processed and not preserve:
                     from memvane.wiki.intake import api as laya_wiki_backfill
                     laya_wiki_backfill.settle_job(selected_route, job)
@@ -1826,8 +1885,8 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
                         frozen.settled()
                     completed_count += 1
             except Exception:
-                remaining.append(raw_line)
-                remaining.extend(line for line, _ in rows[idx + 1:])
+                remaining.append((raw_line, source_id))
+                remaining.extend((line, source_ids.get(id(pending))) for line, pending in rows[idx + 1:])
                 raise
             if processed:
                 processed_count += 1
@@ -1837,11 +1896,11 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
                 proof_moved |= proof_progress.count(job.get('_sourceProofRetry')) > proof_before
                 if raw_line in frozen_jobs:
                     job['engine'] = frozen_jobs[raw_line].binding['sourceJob'].get('engine')
-                remaining.append(json.dumps(job, ensure_ascii=False)
-                                 if job.get("partialCompile") is True or '_fallbackAttempts' in job
-                                 or had_proof_retry or '_sourceProofRetry' in job
-                                 or had_capacity_hold or capacity.HOLD in job
-                                 else raw_line)
+                returned = (json.dumps(job, ensure_ascii=False)
+                            if job.get("partialCompile") is True or '_fallbackAttempts' in job
+                            or had_proof_retry or '_sourceProofRetry' in job
+                            or had_capacity_hold or capacity.HOLD in job else raw_line)
+                remaining.append((returned, source_id))
     finally:
         _commit_source_claim(queue, claimed, remaining, selected_route,
                              stale_lines=stale_lines, snapshot=original_rows)

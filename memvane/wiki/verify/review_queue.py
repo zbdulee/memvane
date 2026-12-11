@@ -10,6 +10,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 import errno
 import hashlib
+import uuid
 import json
 import os
 from pathlib import Path
@@ -71,7 +72,7 @@ def _first_card_generation(manifest: dict, job: dict, image: bytes, *, review: b
         review_state = None
     out = {**manifest, 'cardSha256': card_sha}
     engine = job.get('engine')
-    if review_state == 'unreviewed_disabled' and isinstance(engine, str) and engine and not manifest.get('engine'):
+    if isinstance(engine, str) and engine and not manifest.get('engine'):
         out['engine'] = engine
     if rev_digest is not None:
         out['sourceRevisionsDigest'] = rev_digest
@@ -96,7 +97,8 @@ def publish_first_card(root: Path, wiki_root: Path, job: dict, image: bytes, *, 
     target = root / job['targetPath']
     if unresolved_pending_refreshes_strict(root) is None:
         return False
-    if review and not enqueue_review(root, job):
+    tx_id = uuid.uuid4().hex
+    if review and not enqueue_review(root, {**job, '_publishOrigin': 'publish:' + tx_id}):
         return False
     generation = _first_card_generation(manifest, job, image, review=review) if isinstance(manifest, dict) else manifest
     try:
@@ -104,7 +106,7 @@ def publish_first_card(root: Path, wiki_root: Path, job: dict, image: bytes, *, 
         # 1번 기준: 게시 결과가 published가 아니면 호출자(compile)가 실패를 보고해야 한다.
         outcome = pipeline.publish_card(root, wiki, target.resolve().relative_to(wiki), image,
                                         expected_target_sha=expected_target_sha, lock_context=nullcontext,
-                                        generation=generation)
+                                        generation=generation, tx_id=tx_id)
     except (OSError, ValueError, sqlite3.Error):
         return False
     return outcome.state == 'published'
@@ -436,7 +438,7 @@ def _resolve_card_engine(rel: str, by_target: dict, project_engine: str | None, 
     return None
 
 
-def reload_payloads(root: Path, config: dict, *, selected_route=None) -> tuple[list[dict], dict]:
+def reload_payloads(root: Path, config: dict, *, selected_route=None, blocked_targets=()) -> tuple[list[dict], dict]:
     """One ``kind: review`` payload per machine-owned, fresh, non-excluded ``generated`` card.
 
     The producing engine is the latest one a verify row or generation row of that target
@@ -446,6 +448,8 @@ def reload_payloads(root: Path, config: dict, *, selected_route=None) -> tuple[l
     the same ``(cardSha256, sourceRevisions)`` proof digest.
     """
     from memvane.wiki.verify.verdict_proof import revision_proof_digest, revisions_digest
+    from memvane.wiki.verify.wiki_verify_worker import verification_environment
+    environments = {}
     root = Path(root)
     root_resolved = root.resolve()
     wiki = _wiki_dir(root, config)
@@ -459,6 +463,8 @@ def reload_payloads(root: Path, config: dict, *, selected_route=None) -> tuple[l
     payloads, counts = [], {'cards': 0, 'stale': 0}
     for path in sorted(wiki.rglob('*.md')):
         rel = path.relative_to(root_resolved).as_posix()
+        if rel in blocked_targets:
+            continue
         card = _card_at(root, wiki, rel)
         owned = _machine_generated(card[1]) if card is not None else None
         if owned is None:
@@ -472,14 +478,62 @@ def reload_payloads(root: Path, config: dict, *, selected_route=None) -> tuple[l
             continue
         sha = hashlib.sha256(card[0]).hexdigest()
         engine = _resolve_card_engine(rel, by_target, project_engine, resolvable, cli)
+        if engine not in environments:
+            environments[engine] = verification_environment(root, config.get('compile') or {}, engine)
         sources = [{'kind': 'file', 'collection': r['collection'], 'path': r['path']} for r in revisions]
         payloads.append({'ts': _now_iso(), 'kind': 'review', 'targetPath': rel,
                          'expectedTargetHash': sha, 'proofDigest': revision_proof_digest(sha, revisions),
                          'sourceRevisionsDigest': revisions_digest(revisions),
                          'sources': sources, 'sourceRevisions': revisions, 'authoritativeSources': sources,
-                         'sourceHash': source_hash, 'engine': engine, 'trigger': REVIEW_RELOAD_TRIGGER})
+                         'sourceHash': source_hash, 'engine': engine, 'trigger': REVIEW_RELOAD_TRIGGER,
+                         '_engineEnvironment': environments[engine]})
     return payloads, counts
 
+
+def _deferred_review_environment(root, config):
+    from functools import lru_cache
+    from memvane.settings import api as settings
+    from memvane.wiki.verify.wiki_verify_worker import verification_environment
+
+    if config is None:
+        config = (settings.find_project_config(str(root)) or {}).get('config') or {}
+
+    @lru_cache(maxsize=None)
+    def observed(engine):
+        return verification_environment(root, config.get('compile') or {}, engine)
+
+    return config, lambda job: observed(job.get('engine'))
+
+
+def has_runnable_deferred_reviews(root, config=None):
+    """Read the wake boundary without changing the deferred row or its candidate."""
+    from memvane.wiki.pipeline import api as pipeline
+
+    try:
+        config, context_for = _deferred_review_environment(root, config)
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            return store.has_legacy_deferred_reviews() or (_verify_enabled(config) and any(
+                store.environment_review_payloads(context_for, exclude_offered=True)))
+    except (OSError, ValueError, sqlite3.Error):
+        return None
+
+
+def remember_deferred_review_offer(root):
+    from memvane.wiki.pipeline import api as pipeline
+
+    try:
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            if not store.queued_jobs('verify', states=('deferred',)):
+                return
+        config, context_for = _deferred_review_environment(root, None)
+        if _verify_enabled(config):
+            with pipeline.open_pipeline(root) as store:
+                # Recording the offer suppresses a second sync wake. The selected pass
+                # keeps matching deferred reviews pending until verify can resume them.
+                store.remember_environment_review_offer(context_for)
+    except (OSError, ValueError, sqlite3.Error):
+        # Rule 3: a stored offer is only a hint to avoid asking twice.
+        pass
 
 def reload_unreviewed(root: Path, config: dict) -> dict | None:
     """Queue the one-time review reload; None when it already ran or review is off.
@@ -490,11 +544,15 @@ def reload_unreviewed(root: Path, config: dict) -> dict | None:
     from memvane.wiki.pipeline import api as pipeline
     if not _verify_enabled(config) or pipeline.review_reload_marked(root):
         return None
-    payloads, counts = reload_payloads(root, config)
+    blocked = ()
+    if pipeline.pipeline_db_path(root).exists():
+        with pipeline.open_pipeline(root) as store:
+            blocked = store.recover_card_intents(root, _wiki_dir(root, config))['blockedTargets']
+    payloads, counts = reload_payloads(root, config, blocked_targets=blocked)
     return {**counts, **pipeline.reload_reviews(root, payloads)}
 
 
-def reconcile_unreviewed(root: Path, config: dict, *, selected_route=None) -> dict | None:
+def reconcile_unreviewed(root: Path, config: dict, *, selected_route=None, recovered=False) -> dict | None:
     """Continuously queue machine-owned, fresh ``generated`` cards lacking a matching verdict.
 
     Idempotent: open rows and proof-bound terminal verdicts (``verify_verdict`` or terminal
@@ -504,7 +562,13 @@ def reconcile_unreviewed(root: Path, config: dict, *, selected_route=None) -> di
     from memvane.wiki.pipeline import api as pipeline
     if not _verify_enabled(config):
         return None
-    payloads, counts = reload_payloads(root, config, selected_route=selected_route)
+    blocked = ()
+    if pipeline.pipeline_db_path(root).exists():
+        wiki = _wiki_dir(root, config)
+        with pipeline.open_pipeline(root, readonly=recovered) as store:
+            blocked = (store.blocked_card_targets(root, wiki) if recovered
+                       else store.recover_card_intents(root, wiki)['blockedTargets'])
+    payloads, counts = reload_payloads(root, config, selected_route=selected_route, blocked_targets=blocked)
     if not payloads:
         return {**counts, 'queued': 0, 'open': 0, 'reviewed': 0, 'engineUnknown': 0}
     return {**counts, **pipeline.reload_reviews(root, payloads, reconcile=True)}

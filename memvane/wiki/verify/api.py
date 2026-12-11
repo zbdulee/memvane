@@ -17,6 +17,26 @@ def run(root, config, compile_cfg, produced_targets=None, *, now=None):
     return implementation(root, config, compile_cfg, produced_targets=produced_targets, now=now)
 
 
+def verification_environment(root, compile_cfg, engine):
+    from memvane.wiki.verify.wiki_verify_worker import verification_environment as implementation
+    return implementation(root, compile_cfg, engine)
+
+
+def verify_provider_engines(compile_cfg, job):
+    from memvane.wiki.verify.wiki_verify_worker import verify_provider_engines as implementation
+    return implementation(compile_cfg, job)
+
+
+def has_runnable_deferred_reviews(root, config=None):
+    from memvane.wiki.verify.review_queue import has_runnable_deferred_reviews as implementation
+    return implementation(root, config)
+
+
+def remember_deferred_review_offer(root):
+    from memvane.wiki.verify.review_queue import remember_deferred_review_offer as implementation
+    return implementation(root)
+
+
 def enqueue_review(root, job, image=None, *, generation=None):
     from memvane.wiki.verify.review_queue import enqueue_review as implementation
     return implementation(root, job, image, generation=generation)
@@ -64,9 +84,9 @@ def reload_unreviewed(root, config):
     return implementation(root, config)
 
 
-def reconcile_unreviewed(root, config, *, selected_route=None):
+def reconcile_unreviewed(root, config, *, selected_route=None, recovered=False):
     from memvane.wiki.verify.review_queue import reconcile_unreviewed as implementation
-    return implementation(root, config, selected_route=selected_route)
+    return implementation(root, config, selected_route=selected_route, recovered=recovered)
 
 
 def verify_outcome_index(project_root, *, target_paths=None):

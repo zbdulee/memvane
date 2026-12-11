@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import json
 import time
+from contextlib import nullcontext
 
 from memvane.wiki.pipeline.review_reload import (_canonical_revisions, _generation_entry,
-                                                 proof_digest_of)
+                                                 proof_digest_of, write_review_suppression)
 from memvane.wiki.pipeline.types import (CARD_IMAGE_KIND, DEDUP_STATES, DISCARD_IMAGE_LINK_KIND,
-                                         SUPPRESSION_KINDS, UNOWNED_CARD_KIND, VERIFY_VERDICT_KIND,
-                                         PipelineError)
+                                         PAID_ATTEMPT_KIND, PROVIDER_LIMIT_KIND,
+                                         SUPERSESSION_PROOF_KIND, SUPPRESSION_KINDS,
+                                         UNOWNED_CARD_KIND, VERIFY_PROOF_KIND, VERIFY_VERDICT_KIND,
+                                         PipelineError, provider_block, source_enqueued_ns, verify_retry_due)
 from memvane.wiki.pipeline.verify_queue import IN_TARGET_LIST, target_list_param
 
 
@@ -25,6 +28,19 @@ def _loads(raw: str | None, default: object = None) -> object:
     if not raw:
         return default
     return json.loads(raw)
+
+
+def supersession_proof_key(path, digest, source):
+    return _dumps([path, source.get('collection'), digest, source.get('size')])
+
+
+def _write_progress(cur, kind, key, digest, payload, now):
+    cur.execute(
+        'INSERT INTO suppressions(kind, key, body_hash, payload_json, updated_ns) VALUES(?, ?, ?, ?, ?) '
+        'ON CONFLICT(kind, key) DO UPDATE SET body_hash=excluded.body_hash, '
+        'payload_json=excluded.payload_json, updated_ns=excluded.updated_ns',
+        (kind, key, digest, _dumps(payload), now),
+    )
 
 
 def insert_generation(cur, row: dict, origin_key: str | None, now: int) -> int:
@@ -180,7 +196,332 @@ def _upsert_v1_suppression(cur, kind: str, item: dict, now: int, *, insert_only:
     return 1
 
 
+def _provider_limit_payload(engine, evidence, previous, permanent, now):
+    reset = evidence.get('resetAt')
+    relative = evidence.get('retryAfter')
+    signaled = reset if reset is not None else now + relative if relative is not None else None
+    retry_signal = [reset, relative]
+    label = evidence.get('bannerReset')
+    same_label = label is not None and label == previous.get('bannerReset')
+    new_time = (signaled is not None and signaled > now and retry_signal != previous.get('retrySignal')
+                and not same_label)
+    same = (evidence['code'] == previous.get('code') and not new_time)
+    probes = previous.get('probes', 0) + 1 if same else 0
+    previous_due = previous.get('due')
+    if permanent:
+        due = None
+    elif new_time:
+        due = max(signaled, previous_due or 0)
+    elif previous_due is not None and previous_due > now:
+        due, probes = previous_due, previous.get('probes', 0)
+    elif probes <= 4:
+        due = now + min(600 * 2**probes, 7200)
+    else:
+        due = None
+    payload = {'code': evidence['code'], 'due': due, 'probes': probes,
+               'retrySignal': retry_signal, 'permanent': permanent}
+    if label is not None:
+        payload['bannerReset'] = label
+    members = {engine}
+    if evidence.get('scopeHash'):
+        payload['scopeHash'] = evidence['scopeHash']
+        members.update(evidence.get('affectedEngines') or ())
+    return payload, members
+
+
+def _count_earliest_due(work, due):
+    if due is not None and (work['nextDue'] is None or due < work['nextDue']):
+        work['nextDue'] = due
+
+
+def _paid_job_prefix(queue, job_id):
+    return ('compile:' if queue == 'source' else 'verify:') + job_id + ':'
+
+
 class DecisionLedgerMixin:
+    def protected_review_records(self, target_paths=None) -> dict:
+        if target_paths is None:
+            return self.suppression_rows(VERIFY_PROOF_KIND)
+        rows = self._conn.execute('SELECT key, body_hash, payload_json FROM suppressions WHERE kind = ? '
+                                  f"AND json_valid(key) AND json_extract(key, '$[0]') {IN_TARGET_LIST}",
+                                  (VERIFY_PROOF_KIND, target_list_param(target_paths)))
+        return {row['key']: {'bodyHash': row['body_hash'], 'payload': _loads(row['payload_json'])} for row in rows}
+
+    def provider_limits(self) -> dict:
+        return {engine: {**row['payload'], 'observedNs': row['updatedNs']}
+                for engine, row in self.suppression_rows(PROVIDER_LIMIT_KIND).items()}
+
+    def has_waiting_work(self) -> bool:
+        if self.pending_discard_intent_count() or self.open_publish_txns():
+            return True
+        return self._conn.execute(
+            "SELECT 1 FROM suppressions WHERE kind=? OR (kind=? AND json_type(payload_json,'$.transport')='object') "
+            'UNION ALL SELECT 1 FROM verify_jobs '
+            "WHERE (state='deferred' AND reason='requeue_exhausted') OR state IN ('queued', 'claimed') AND "
+            "(reason='publish_exchange_unsupported' OR json_type(payload_json, '$._settlementRetry')='object') LIMIT 1",
+            (PROVIDER_LIMIT_KIND, PAID_ATTEMPT_KIND),
+        ).fetchone() is not None
+
+    def work_availability(self, *, source_engines, verify_engines, refreshes=(), now=None, blocked_targets=(), engine_context=None):
+        """Report runnable and quota-only jobs and refreshes in one ledger snapshot."""
+        now = time.time() if now is None else now
+        work = {'runnable': {'source': 0, 'verify': 0, 'refresh': 0},
+                'quotaOnly': {'source': 0, 'verify': 0, 'refresh': 0}, 'quotaVerifyTargets': [],
+                'publishHeld': 0, 'settlementWaiting': 0, 'nextDue': None}
+        with self._conn:
+            self._conn.execute('BEGIN')
+            queued = {kind: self.queued_jobs(kind, states=('queued', 'claimed')) for kind in ('source', 'verify')}
+            limits = self.provider_limits()
+            if engine_context is not None:
+                queued['verify'].extend({'payload': job} for job in self.environment_review_payloads(engine_context))
+        transport_sources = set()
+        queued_refreshes = self._duplicate_probe_refresh_ids(queued['source'], limits)
+        available_refreshes = ({'payload': job} for job in refreshes if job.get('eventId') not in queued_refreshes)
+        for kind, jobs, resolve in (('source', queued['source'], source_engines),
+                                    ('verify', queued['verify'], verify_engines),
+                                    ('refresh', available_refreshes, source_engines)):
+            self._count_available_jobs(work, kind, jobs, resolve, limits, now,
+                                       blocked_targets, transport_sources)
+        return work
+
+    def _duplicate_probe_refresh_ids(self, rows, limits):
+        # A refresh already queued as a duplicate cannot be another recovery signal.
+        signal_only = tuple(engine for engine, limit in limits.items()
+                            if limit['due'] is None and not limit.get('permanent'))
+        duplicates = (row['payload'].get('pendingRefresh') for row in rows
+                      if any(self._quota_duplicate('source', row['jobId'], engine) for engine in signal_only))
+        return {item['eventId'] for item in duplicates
+                if isinstance(item, dict) and isinstance(item.get('eventId'), str)}
+
+    def _count_available_jobs(self, work, kind, jobs, resolve, limits, now, blocked_targets, transport_sources):
+        for row in jobs:
+            job = row['payload']
+            if job.get('targetPath') in blocked_targets:
+                continue
+            source = job.get('source') or {'path': job.get('sourcePath')}
+            if kind == 'refresh' and source.get('path') in transport_sources:
+                continue
+            if kind != 'verify' and blocked_targets and self.discard_blocks_source(source):
+                continue
+            verdict = job.get('_verdict')
+            if kind == 'verify' and isinstance(verdict, dict) and verdict.get('exchangeHeld') is True:
+                work['publishHeld'] += 1
+                continue
+            due = verify_retry_due(job, now) if kind == 'verify' else None
+            if due is not None:
+                work['settlementWaiting'] += 1
+            else:
+                category, due = self.job_provider_availability(
+                    kind, row.get('jobId'), resolve(job), limits, now,
+                    refresh_at=job.get('refreshAt') if kind == 'refresh' else None)
+                if category == 'settlementWaiting':
+                    work['settlementWaiting'] += 1
+                    if kind == 'source':
+                        transport_sources.add(source.get('path'))
+                else:
+                    work[category][kind] += 1
+                    if category == 'quotaOnly' and kind == 'verify' and isinstance(job.get('targetPath'), str):
+                        work['quotaVerifyTargets'].append(job['targetPath'])
+            _count_earliest_due(work, due)
+
+    def supersession_proof(self, revision):
+        path, digest = revision.get('path'), revision.get('sha256')
+        if not path or not digest:
+            return None
+        row = self.get_suppression(SUPERSESSION_PROOF_KIND, supersession_proof_key(path, digest, revision))
+        return row if row and row['bodyHash'] == digest else None
+
+    def restore_supersession(self, revision: dict, *, expected: dict) -> bool:
+        with self._write_tx() as cur:
+            path, digest = revision['path'], revision['sha256']
+            if self.get_suppression('supersession', path) is not None or self.supersession_proof(revision) != expected:
+                return False
+            _write_progress(cur, 'supersession', path, digest, expected['payload'], time.time_ns())
+            return True
+
+    def note_provider_limit(self, engine, evidence, *, permanent=False, now=None):
+        """Remember the latest provider evidence and bounded time probes for one engine."""
+        now = time.time() if now is None else now
+        with self._write_tx() as cur:
+            prior = self.get_suppression(PROVIDER_LIMIT_KIND, engine)
+            previous = prior['payload'] if prior is not None else {}
+            payload, members = _provider_limit_payload(engine, evidence, previous, permanent, now)
+            observed = time.time_ns()
+            for member in sorted(members):
+                other = self.get_suppression(PROVIDER_LIMIT_KIND, member) if member != engine else prior
+                if member != engine:
+                    if other is not None and other['payload'].get('scopeHash') != payload.get('scopeHash'):
+                        continue
+                row = dict(payload)
+                revision = evidence.get('authRevisions', {}).get(member)
+                if revision is not None:
+                    row['authRevision'] = revision
+                elif other is not None and other['payload'].get('authRevision'):
+                    row['authRevision'] = other['payload']['authRevision']
+                _write_progress(cur, PROVIDER_LIMIT_KIND, member, evidence['code'], row, observed)
+            return payload
+
+    def clear_provider_limit(self, engine, *, started_ns, shared=True):
+        """Newer quota evidence survives an overlapping success or recovery signal."""
+        with self._write_tx() as cur:
+            prior = self.suppression_rows(PROVIDER_LIMIT_KIND, [engine]).get(engine)
+            if prior is None or prior['updatedNs'] > started_ns:
+                return False
+            scope = prior['payload'].get('scopeHash') if shared else None
+            return cur.execute('DELETE FROM suppressions WHERE kind=? AND updated_ns<=? '
+                               "AND (key=? OR json_extract(payload_json, '$.scopeHash')=?)",
+                               (PROVIDER_LIMIT_KIND, started_ns, engine, scope)).rowcount > 0
+
+    def remember_provider_auth(self, engine, observed, revision):
+        """Seed a comparable grant identity without invalidating existing quota evidence."""
+        with self._write_tx() as cur:
+            payload = {**observed['payload'], 'authRevision': revision}
+            cur.execute('UPDATE suppressions SET payload_json=? WHERE kind=? AND key=? AND updated_ns=? '
+                        'AND payload_json=?',
+                        (_dumps(payload), PROVIDER_LIMIT_KIND, engine, observed['updatedNs'], _dumps(observed['payload'])))
+
+    def _new_quota_work(self, queue, job_id, engine, limit, *, refresh_at=None):
+        if limit.get('permanent') or limit['due'] is not None:
+            return False
+        if queue == 'refresh':
+            return refresh_at is not None and refresh_at * 10**9 > limit['observedNs']
+        if not job_id:
+            return False
+        table = {'source': 'compile_jobs', 'verify': 'verify_jobs'}.get(queue)
+        if table is None:
+            return False
+        row = self._conn.execute(f'SELECT created_ns, payload_json FROM {table} WHERE job_id=?', (job_id,)).fetchone()
+        if row is None:
+            return False
+        enqueued = row['created_ns']
+        if queue == 'source':
+            enqueued = source_enqueued_ns(json.loads(row['payload_json']), enqueued)
+        return enqueued > limit['observedNs'] and not self._quota_duplicate(queue, job_id, engine)
+
+    def _quota_duplicate(self, queue, job_id, engine):
+        prefix = _paid_job_prefix(queue, job_id)
+        return self._conn.execute(
+            "SELECT 1 FROM suppressions WHERE kind=? AND key>=? AND key<? "
+            "AND json_extract(payload_json,'$.quotaDuplicate')=? LIMIT 1",
+            (PAID_ATTEMPT_KIND, prefix, prefix + '\uffff', engine),
+        ).fetchone() is not None
+
+    def _remember_duplicate_probe(self, cur, key, proof, engine, now):
+        if cur.execute('SELECT 1 FROM suppressions WHERE kind=? AND body_hash=? LIMIT 1',
+                       (PAID_ATTEMPT_KIND, proof)).fetchone() is None:
+            return False
+        existing = self.get_suppression(PAID_ATTEMPT_KIND, key)
+        progress = existing['payload'] if existing and existing['bodyHash'] == proof else {}
+        _write_progress(cur, PAID_ATTEMPT_KIND, key, proof, {**progress, 'quotaDuplicate': engine}, now)
+        return True
+
+    def provider_attempt_allowed(self, engine, key, proof, now, *, started_ns=None):
+        """A new queue entry can spend one probe after a temporary gate exhausts timed retries."""
+        context = nullcontext(self._conn) if started_ns is None else self._write_tx()
+        with context as cur:
+            limits = self.provider_limits()
+            blocked, _ = provider_block((engine,), limits, now)
+            if not blocked:
+                return True
+            role, _, job = key.partition(':')
+            queue = {'compile': 'source', 'verify': 'verify'}.get(role)
+            limit = limits[engine]
+            if not self._new_quota_work(queue, job.partition(':')[0], engine, limit):
+                return False
+            if started_ns is None:
+                return True
+            if started_ns <= limit['observedNs']:
+                return False
+            if self._remember_duplicate_probe(cur, key, proof, engine, started_ns):
+                return False
+            # Only a genuine new input consumes the observation.
+            cur.execute('UPDATE suppressions SET updated_ns=? WHERE kind=? AND updated_ns<=? '
+                        "AND (key=? OR json_extract(payload_json, '$.scopeHash')=?)",
+                        (started_ns, PROVIDER_LIMIT_KIND, started_ns, engine, limit.get('scopeHash')))
+            return True
+
+    def job_provider_availability(self, queue, job_id, engines, limits, now, *, refresh_at=None):
+        if refresh_at is not None and refresh_at > now:
+            refresh_at = None
+        engines = tuple(engines)
+        usable, due_times = [], []
+        for engine in engines:
+            blocked, due = provider_block((engine,), limits, now)
+            if not blocked or self._new_quota_work(queue, job_id, engine, limits[engine], refresh_at=refresh_at):
+                usable.append(engine)
+            elif due is not None:
+                due_times.append(due)
+        if engines and not usable:
+            return 'quotaOnly', min(due_times, default=None)
+        transport, due = self.transport_job_wait(queue, job_id, now, engines=usable)
+        if transport:
+            if due is not None:
+                due_times.append(due)
+            return 'settlementWaiting', min(due_times, default=None)
+        return 'runnable', None
+
+    def transport_job_wait(self, queue, job_id, now, *, engines=None):
+        if not job_id or queue not in ('source', 'verify') or (engines is not None and not engines):
+            return False, None
+        prefix = _paid_job_prefix(queue, job_id)
+        rows = self._conn.execute(
+            "SELECT json_extract(payload_json,'$.transport.engine'), "
+            "json_extract(payload_json,'$.transport.due') FROM suppressions "
+            "WHERE kind=? AND key>=? AND key<? AND json_type(payload_json,'$.transport')='object'",
+            (PAID_ATTEMPT_KIND, prefix, prefix + '\uffff'))
+        waiting = [(engine, due) for engine, due in rows if due is not None and due > now]
+        if engines is not None:
+            planned = set(engines)
+            waiting = [(engine, due) for engine, due in waiting if engine in planned]
+            if {engine for engine, _ in waiting} != planned:
+                return False, None
+        return bool(waiting), min((due for _, due in waiting if due is not None), default=None)
+
+    def note_transport_failure(self, key, proof, engine, *, now):
+        with self._write_tx() as cur:
+            entry = self.get_suppression(PAID_ATTEMPT_KIND, key)
+            prev = entry['payload'] if entry and entry['bodyHash'] == proof else {}
+            count = (prev.get('transport') or {}).get('count', 0) + 1
+            waits = (30, 120, 600)
+            terminal = count > len(waits)
+            transport = {'engine': engine, 'count': count, 'due': None if terminal else now + waits[count - 1]}
+            progress = {'entered': False, 'attempts': prev.get('attempts', 0),
+                        'transport': transport, 'terminal': terminal}
+            _write_progress(cur, PAID_ATTEMPT_KIND, key, proof, progress, time.time_ns())
+            return not terminal
+
+    def clear_transport_failures(self, engine, *, started_ns):
+        """A successful call can advance another job's backoff without erasing its failures."""
+        with self._write_tx() as cur:
+            cur.execute("UPDATE suppressions SET payload_json=json_set(payload_json,'$.transport.due',0) "
+                        "WHERE kind=? AND updated_ns<=? AND json_extract(payload_json,'$.entered')=0 "
+                        "AND json_extract(payload_json,'$.transport.engine')=? "
+                        "AND json_extract(payload_json,'$.transport.due')>0",
+                        (PAID_ATTEMPT_KIND, started_ns, engine))
+
+    def track_paid_attempt(self, key, proof, *, outcome=None):
+        """Persist call entry and stop an unchanged interrupted or failed step on recurrence."""
+        with self._write_tx() as cur:
+            entry = self.get_suppression(PAID_ATTEMPT_KIND, key)
+            prev = entry['payload'] if entry and entry['bodyHash'] == proof else {}
+            attempts = prev.get('attempts', 0)
+            if outcome == 'complete':
+                cur.execute('DELETE FROM suppressions WHERE kind=? AND key=? AND body_hash=?',
+                            (PAID_ATTEMPT_KIND, key, proof))
+                return True
+            if prev.get('terminal'):
+                return False
+            if outcome is None:
+                terminal = prev.get('entered') is True and prev.get('interrupted') is True
+                progress = {**prev, 'entered': not terminal, 'attempts': attempts + int(not terminal),
+                            'interrupted': prev.get('entered') is True, 'terminal': terminal}
+                progress.pop('quotaDuplicate', None)
+            else:
+                terminal = prev.get('failure') == outcome and outcome not in ('resource_deferred', 'provider_limit', 'extractor_unavailable')
+                progress = {**prev, 'entered': False, 'failure': outcome, 'attempts': attempts, 'terminal': terminal}
+                progress.pop('interrupted', None)
+            _write_progress(cur, PAID_ATTEMPT_KIND, key, proof, progress, time.time_ns())
+            return not terminal
     def release_card_image_matches(self, target, inode, digest, *, require_creation=False) -> bool | None:
         return _release_card_image(self._conn, target, inode, digest, require_creation=require_creation)
 
@@ -192,11 +533,13 @@ class DecisionLedgerMixin:
         )
         return [(row['key'], row['body_hash'], _loads(row['payload_json'])) for row in rows]
 
-    def pending_supersession_work(self):
+    def pending_supersession_work(self, *, blocked_targets=()):
         return self._conn.execute(
             "SELECT COALESCE(SUM(MAX(1, COALESCE(json_extract(payload_json, '$.wouldRetire'), 1))), 0) "
             "FROM suppressions WHERE kind = 'supersession' "
-            "AND json_extract(payload_json, '$.outcome') = 'pending'"
+            "AND json_extract(payload_json, '$.outcome') = 'pending' AND NOT EXISTS ("
+            f"SELECT 1 FROM json_each(payload_json, '$.written') WHERE value {IN_TARGET_LIST})",
+            (target_list_param(blocked_targets),),
         ).fetchone()[0]
 
     def import_v1_ledgers(self, manifest: list[tuple[str, dict]], verify_skips: list[dict],
@@ -275,7 +618,7 @@ class DecisionLedgerMixin:
 
     def generation_records(self, target_paths=None) -> list[dict]:
         """Every generation row in id order; ``target_paths`` reads only those targets' rows."""
-        select = 'SELECT target_path, source_hash, action, origin_key, created_ns, row_json FROM card_generations '
+        select = 'SELECT id, target_path, source_hash, action, origin_key, created_ns, row_json FROM card_generations '
         if target_paths is None:
             rows = self._conn.execute(select + 'ORDER BY id').fetchall()
         else:
@@ -288,11 +631,18 @@ class DecisionLedgerMixin:
         if kind not in SUPPRESSION_KINDS or not key or not body_hash:
             raise PipelineError('invalid_suppression')
         with self._write_tx() as cur:
-            cur.execute(
+            now = time.time_ns()
+            if kind == VERIFY_VERDICT_KIND:
+                write_review_suppression(cur, key, body_hash, payload, now)
+                return
+            keys = [(kind, key)]
+            if kind == 'supersession':
+                keys.append((SUPERSESSION_PROOF_KIND, supersession_proof_key(key, body_hash, payload)))
+            cur.executemany(
                 'INSERT INTO suppressions(kind, key, body_hash, payload_json, updated_ns) VALUES(?, ?, ?, ?, ?) '
                 'ON CONFLICT(kind, key) DO UPDATE SET body_hash = excluded.body_hash, '
                 'payload_json = excluded.payload_json, updated_ns = excluded.updated_ns',
-                (kind, key, body_hash, _dumps(payload), time.time_ns()),
+                [(kind, key, body_hash, _dumps(payload), now) for kind, key in keys],
             )
 
     def get_suppression(self, kind: str, key: str) -> dict | None:

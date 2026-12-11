@@ -1,16 +1,41 @@
 import contextlib
+from datetime import datetime, timezone
 import io
 import json
 import os
+import sys
+import time
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 from unittest.mock import patch
 
+from tests.support.case import FixtureCase
 from memvane.wiki.engines.extractors import claude_adapter, codex_adapter, hermes_adapter, lib
 
 
 class AdapterEffortTests(unittest.TestCase):
+    def test_f16_adapter_forwards_only_provider_limit_evidence(self):
+        failure = json.dumps({'error': {'code': 'rate_limit_exceeded', 'retry_after': 30,
+                                        'message': 'private provider response'}})
+        code, output, err, calls = self.run_adapter('codex', [('', 1, failure)])
+        self.assertEqual((code, len(calls)), (1, 1))
+        self.assertEqual(json.loads(output), {'_providerLimit': {'code': 'rate_limit_exceeded',
+                                                                  'retryAfter': 30}})
+        self.assertNotIn('private provider response', err)
+        _, output, _, _ = self.run_adapter('codex', [('', 1, 'Error: network unavailable')])
+        self.assertEqual(output, '')
+
+    def test_f16_shared_quota_records_explicit_scope_without_exporting_account_identifier(self):
+        failure = {'error': {'code': 'usage_limit_reached', 'scope': 'subscription', 'provider': 'example',
+                             'account_id': 'private-account', 'affected_engines': ['codex', 'hermes', 'unknown']}}
+        _, output, err, _ = self.run_adapter('codex', [('', 1, json.dumps(failure))])
+        evidence = json.loads(output)['_providerLimit']
+        self.assertEqual(evidence['affectedEngines'], ['codex', 'hermes'])
+        self.assertRegex(evidence['scopeHash'], '^[0-9a-f]{64}$')
+        self.assertNotIn('private-account', output + err)
+
     def run_adapter(self, engine, outcomes):
         payload = {'source': {'path': 'docs/x.md', 'content': 'secret source'}, 'wiki': {},
                    '_qmd': {'reasoningEffort': {'requested': 'high'}}}
@@ -21,7 +46,7 @@ class AdapterEffortTests(unittest.TestCase):
         }[engine]
         out, err = io.StringIO(), io.StringIO()
         with patch.object(lib, 'read_payload', return_value=payload), \
-                patch.object(lib, 'resolve_bin', return_value='/synthetic/cli'), \
+                patch.object(lib, 'resolve_bin', return_value=sys.executable), \
                 patch.object(lib, 'run_isolated_detailed', side_effect=outcomes) as invoke, \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = lib.run_adapter(engine, 'UNUSED', builder, engine=engine, supports_effort=True)
@@ -98,3 +123,48 @@ class AdapterEffortTests(unittest.TestCase):
                 code, _, _, calls = self.run_adapter(engine, [(None, 2, stderr)])
                 self.assertEqual(code, 2)
                 self.assertEqual(len(calls), 1)
+
+
+class ProviderRecovery(FixtureCase):
+    def test_r3_claude_quota_keeps_token_refresh_and_releases_on_account_change(self):
+        from memvane.wiki.engines import api as engines_api, execution
+        from tests.support.project import make_project
+
+        root = make_project(self.home, git=False).root
+        now = datetime(2026, 12, 9, 10, tzinfo=timezone.utc).timestamp()
+        folder = self.home / '.claude'
+        folder.mkdir()
+        profile = self.home / '.claude.json'
+        profile.write_text(json.dumps({'oauthAccount': {'accountUuid': 'old-account'}}))
+        credentials = folder / '.credentials.json'
+        credentials.write_text(json.dumps({'claudeAiOauth': {'scopes': ['user:inference'], 'accessToken': 'old'}}))
+        calls = []
+
+        def rejected():
+            calls.append('claude')
+            limit = execution.extract_limit('claude', '', "You've hit your limit · resets 3pm (UTC)")
+            return limit, 'provider_limit', 1
+
+        with mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': ''}), \
+                mock.patch.object(time, 'time', return_value=now):
+            engines_api.call_paid(root, 'claude', 'attempt-1', 'fixture', rejected)
+            self.assertEqual(engines_api.provider_limits(root)['claude']['due'], now + 5 * 3600)
+            engines_api.call_paid(root, 'claude', 'attempt-2', 'fixture', rejected)
+            self.assertEqual(calls, ['claude'])
+            engines_api.call_paid(root, 'codex', 'attempt-3', 'fixture',
+                                  lambda: ({'code': 'billing_not_active'}, 'provider_limit', 1))
+            with mock.patch.object(time, 'time', return_value=now + 5 * 3600):
+                engines_api.call_paid(root, 'claude', 'attempt-4', 'fixture',
+                                      lambda: ({'code': 'subscription_inactive'}, 'provider_limit', 1))
+            self.assertIsNone(engines_api.provider_limits(root)['claude']['due'])
+            credentials.write_text(json.dumps({'claudeAiOauth': {'scopes': ['user:inference'], 'accessToken': 'new'}}))
+            engines_api.refresh_provider_auth(root)
+            self.assertEqual(set(engines_api.provider_limits(root)), {'claude', 'codex'})
+            contents = credentials.read_bytes()
+            credentials.unlink()
+            engines_api.refresh_provider_auth(root)
+            self.assertEqual(set(engines_api.provider_limits(root)), {'claude', 'codex'})
+            credentials.write_bytes(contents)
+            profile.write_text(json.dumps({'oauthAccount': {'accountUuid': 'new-account'}}))
+            engines_api.refresh_provider_auth(root)
+            self.assertEqual(set(engines_api.provider_limits(root)), {'codex'})

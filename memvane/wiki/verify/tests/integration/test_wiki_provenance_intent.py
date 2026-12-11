@@ -248,6 +248,58 @@ class VerifyIntent(SelectedCase):
         self.assertEqual(len(files), 1)
         self.assertEqual(json.loads(files[0].read_text(encoding='utf-8'))['cardSha'], sha(target.read_bytes()))
 
+    def test_h12_f15_provenance_write_retries_without_another_review(self):
+        from memvane.wiki.pipeline import api as pipeline
+
+        target, original, job = self.card()
+        fake = FakeEngines({'verify': {'verdict': 'pass', 'claims': CLAIMS, 'reasons': []}}).install(self)
+        config = self.config()
+        with pipeline.open_pipeline(self.root) as store:
+            store.append_jobs('verify', [{**job, 'expectedTargetHash': sha(original.encode())}])
+        clock = 1900000000
+        with mock.patch('time.time', return_value=clock), mock.patch.object(
+                worker, '_write_compile_intent', side_effect=OSError('synthetic provenance I/O')):
+            worker.run(self.root, config, config['compile'])
+            worker.run(self.root, config, config['compile'])
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                row = store.open_verify_jobs()[0]
+                self.assertEqual(row['attempts'], 1)
+                self.assertEqual(row['payload']['_verdict']['verdict'], 'pass')
+                self.assertEqual(row['payload']['_settlementRetry']['due'], clock + 30)
+        with mock.patch('time.time', return_value=clock + 30):
+            worker.run(self.root, config, config['compile'])
+        self.assertEqual(len(fake.calls), 1)
+        self.assertIn('status: verified', target.read_text())
+        self.assertEqual(len(self.intent_files()), 1)
+
+    def test_h12_repeated_provenance_failure_settles_with_the_paid_verdict(self):
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.pipeline.types import TERMINAL_RETENTION_NS
+
+        target, original, job = self.card()
+        fake = FakeEngines({'verify': {'verdict': 'pass', 'claims': CLAIMS, 'reasons': []}}).install(self)
+        config = self.config()
+        with pipeline.open_pipeline(self.root) as store:
+            store.append_jobs('verify', [{**job, 'expectedTargetHash': sha(original.encode())}])
+        with mock.patch.object(worker, '_write_compile_intent', side_effect=OSError('synthetic repeated I/O')) as write:
+            for clock in (1900000000, 1900000030, 1900000150, 1900000300):
+                with mock.patch('time.time', return_value=clock):
+                    worker.run(self.root, config, config['compile'])
+            self.assertEqual(write.call_count, 3)
+        self.assertEqual(len(fake.calls), 1)
+        self.assertEqual(target.read_text(), original)
+        with pipeline.open_pipeline(self.root) as store:
+            row, = store.verify_job_records()
+            self.assertEqual((row['state'], row['reason']), ('dropped', 'requeue_exhausted'))
+            self.assertEqual(row['payload']['_verdict']['verdict'], 'pass')
+            terminal = store.get_suppression('verify_verdict', job['targetPath'])['payload']
+            self.assertEqual(terminal['result'], 'requeue_exhausted')
+            store.prune_terminal(time.time_ns() + 2 * TERMINAL_RETENTION_NS)
+            self.assertEqual(store.verify_job_records(), [])
+            terminal = store.get_suppression('verify_verdict', job['targetPath'])['payload']
+            self.assertEqual(terminal['recorded']['verdict'], 'pass')
+            self.assertIn('provenance_intent_write_failed', terminal['reasons'])
+
     def test_a_head_advance_on_the_same_branch_keeps_provenance(self):
         target, raw, job = self.card()
         checkout = self.checkout()

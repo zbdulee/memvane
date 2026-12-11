@@ -1,8 +1,10 @@
 """Compile fingerprints describe the same source read and checkout observation."""
+import argparse
 import hashlib
 import io
 import json
 import sqlite3
+import time
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -231,21 +233,57 @@ class CheckoutFingerprints(FixtureCase):
         self.assertTrue(preserve)
         self.assertEqual(self.candidates, [])
 
-    def test_permanent_invalid_output_and_transient_errors_have_distinct_queue_policy(self):
-        cases = [('invalid_extractor_json', 1, (True, False), False),
-                 ('extractor_failed', 1, (False, True), True),
-                 ('extractor_unavailable', 127, (False, True), False),
-                 ('resource_deferred', 1, (False, True), False)]
-        for reason, exit_code, expected, cooled in cases:
+    def test_unusable_output_closes_the_job_and_unavailable_extraction_keeps_it(self):
+        cases = [('invalid_extractor_json', 1, True, False),
+                 ('extractor_configuration_failed', 64, True, False),
+                 ('extractor_unavailable', 127, False, True),
+                 ('resource_deferred', 75, False, True)]
+        for reason, exit_code, processed, preserve in cases:
             with self.subTest(reason=reason):
-                with pipeline.open_pipeline(self.project.root) as store:
-                    store.clear_cooldown('compile', 'global')
-                with patch.object(engines, 'run_extractor', return_value=(None, reason, exit_code)):
-                    result = self.process()
-                self.assertEqual(result[:2], expected)
-                self.assertEqual(worker.cooldown_active(self.project.root), cooled)
+                with patch.object(engines, 'run_extractor', return_value=(None, reason, exit_code)) as extract:
+                    self.assertEqual(self.process(), (processed, preserve, []))
+                self.assertEqual(extract.call_count, 1)
+                self.assertFalse(worker.cooldown_active(self.project.root))
                 self.assertEqual(self.candidates, [])
-        self.assertNotIn('synthetic source\\n', json.dumps(pipeline.log_rows(self.project.root, 'candidate')))
+
+    def test_transport_failure_waits_on_the_same_source_job_and_stops_probing(self):
+        root = self.project.root
+        queue = root / worker.DEFAULT_SOURCE_QUEUE
+        with pipeline.open_pipeline(root) as ledger:
+            ledger.append_jobs('source', [self.job()])
+            job, = ledger.queued_jobs('source')
+        job_id = job['jobId']
+        start = time.time()
+        with patch.object(workspace, 'schema3_checkout', return_value=self.checkout), \
+                patch.object(engines, 'run_extractor', return_value=(None, 'extractor_failed', 1)) as extract:
+            for count, (elapsed, next_try) in enumerate(((0, 30), (30, 150), (150, 750), (750, None)), 1):
+                with self.subTest(attempt=count), patch.object(time, 'time', return_value=start + elapsed):
+                    for _ in range(2):
+                        worker._main_locked(argparse.Namespace(json=False, flush_all=True), root,
+                                            self.config, self.config['compile'], queue, self.bound)
+                    self.assertEqual(extract.call_count, count)
+                    self.assertFalse(worker.cooldown_active(root))
+                    with pipeline.open_pipeline(root, readonly=True) as ledger:
+                        pending = ledger.queued_jobs('source')
+                        key, = ledger.suppression_rows('paid_attempt')
+                        self.assertTrue(key.startswith(f'compile:{job_id}:'))
+                        payload = ledger.get_suppression('paid_attempt', key)['payload']
+                        self.assertEqual(payload['transport']['count'], count)
+                        self.assertEqual(payload['terminal'], next_try is None)
+                        if next_try is None:
+                            self.assertEqual(pending, [])
+                        else:
+                            self.assertEqual([row['jobId'] for row in pending], [job_id])
+                            self.assertEqual(ledger.transport_job_wait('source', job_id, start + elapsed),
+                                             (True, start + next_try))
+            with patch.object(time, 'time', return_value=start + 86400):
+                worker._main_locked(argparse.Namespace(json=False, flush_all=True), root,
+                                    self.config, self.config['compile'], queue, self.bound)
+            self.assertEqual(extract.call_count, 4)
+        self.assertEqual(self.candidates, [])
+        self.assertFalse(worker.cooldown_active(root))
+        self.assertEqual(engines.provider_limits(root), {})
+        self.assertNotIn('synthetic source\n', json.dumps(pipeline.log_rows(root, 'candidate')))
 
     def test_unsafe_or_non_source_paths_are_rejected_before_extractor(self):
         self.project.write_note('.hidden/secret.md', 'secret\n')

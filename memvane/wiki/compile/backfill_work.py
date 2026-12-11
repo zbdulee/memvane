@@ -12,7 +12,7 @@ import sqlite3
 
 from memvane.kernel.atomic_rename import canonical_json_bytes
 from memvane.wiki.compile.capacity import BUDGET, HOLD
-from memvane.wiki.pipeline.types import CAPACITY_ANSWER_KIND
+from memvane.wiki.pipeline.types import CAPACITY_ANSWER_KIND, SOURCE_ENQUEUED_NS
 
 LIMIT = 8 * 1024 * 1024
 STAGES = ('claimed', 'siblings')
@@ -33,6 +33,12 @@ def _source_binding(job):
         '_backfillSkipped', '_sourceProofRetry', HOLD, BUDGET)}
 
 
+def _source_alias_binding(job):
+    binding = _source_binding(job)
+    binding.pop(SOURCE_ENQUEUED_NS, None)
+    return binding
+
+
 class FrozenWork:
     """The compile run lock serializes this frozen item's source and candidate evidence."""
 
@@ -41,13 +47,14 @@ class FrozenWork:
         source_job = _source_binding(job)
         binding = {'sourceJob': source_job, 'cohort': list(frozen_item)}
         key = digest(canonical_json_bytes(binding))
+        alias_source_job = _source_alias_binding(source_job)
         try:
             with _store(queue) as store:
                 row = store.backfill_checkpoint(key)
                 aliases = [(old, old_binding) for old, old_binding in
                            store.backfill_checkpoint_bindings(binding['cohort'])
                            if old != key and isinstance(old_binding.get('sourceJob'), dict)
-                           and _source_binding(old_binding['sourceJob']) == source_job]
+                           and _source_alias_binding(old_binding['sourceJob']) == alias_source_job]
                 if aliases and (row is None or row['image'] is None):
                     old, old_binding = aliases[0]
                     work = cls(queue, old, text, old_binding, store.backfill_checkpoint(old), store)

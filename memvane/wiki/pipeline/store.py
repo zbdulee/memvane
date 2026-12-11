@@ -26,6 +26,7 @@ from memvane.wiki.pipeline.types import (
     DB_NAME,
     PIPELINE_APP_ID,
     PIPELINE_USER_VERSION,
+    SOURCE_ENQUEUED_NS,
     SUMMARY_GROUPS,
     WORKER_BUSY_TIMEOUT_MS,
     PipelineError,
@@ -374,7 +375,7 @@ class PipelineStore(DecisionLedgerMixin, DiscardExchangeMixin, JobQueueMixin, Ve
                             trigger: str, engine: str, payload: dict, *,
                             replace_queued: bool = True) -> dict:
         now = time.time_ns()
-        encoded = _dumps(payload)
+        encoded = _dumps({**payload, SOURCE_ENQUEUED_NS: now})
         with self._write_tx() as cur:
             if replace_queued:
                 cur.execute(
@@ -653,6 +654,19 @@ class PipelineStore(DecisionLedgerMixin, DiscardExchangeMixin, JobQueueMixin, Ve
                      _dumps(audit_payload or {}), now),
                 )
             return changed
+
+    def card_recovery_state(self, project_root, wiki_root, target_path: str) -> dict:
+        from memvane.wiki.pipeline.publish import card_recovery_state
+        return card_recovery_state(self, project_root, wiki_root, target_path)
+
+    def recover_card_intents(self, project_root, wiki_root, *, lock_context=None, orphan_predicate=None) -> dict:
+        from memvane.wiki.pipeline.publish import recover_card_intents
+        return recover_card_intents(self, project_root, wiki_root,
+                                    lock_context=lock_context, orphan_predicate=orphan_predicate)
+
+    def probe_card_exchange(self, wiki_root, target) -> bool:
+        from memvane.wiki.pipeline.publish import probe_card_exchange
+        return probe_card_exchange(wiki_root, target)
 
     def open_publish_txns(self, *, state: str = 'publishing') -> list[dict]:
         rows = self._conn.execute(

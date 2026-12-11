@@ -17,6 +17,7 @@ from contextvars import copy_context
 import io
 import json
 from pathlib import Path
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -94,6 +95,258 @@ class CompileLoop(FixtureCase):
     def extract(self, argv, payload, timeout, root):
         self.calls.append(payload['source']['path'])
         return json.loads(json.dumps(self.answer)), None, 0
+
+    def test_f16_selected_compile_drains_the_wake_while_a_refresh_waits_for_quota(self):
+        self.edit()
+        now = time.time()
+        calls = []
+
+        def extract(_argv, payload, _timeout, _root):
+            calls.append(payload['engine'])
+            if len(calls) == 1:
+                return {'code': 'usage_limit_reached', 'resetAt': now + 60}, 'provider_limit', 1
+            return {'candidates': []}, None, 0
+
+        with patch.object(self, 'extract', extract), patch.object(time, 'time', return_value=now):
+            for _ in range(2):
+                result = self.selected_pass()
+                self.assertEqual((result['state'], result['reason'], result['nextDue']),
+                                 ('drained', 'provider_limit', now + 60))
+            self.assertEqual(calls, ['claude'])
+            self.assertEqual(self.settled(), {})
+        with patch.object(self, 'extract', extract), patch.object(time, 'time', return_value=now + 60):
+            self.assertEqual(self.selected_pass()['state'], 'drained')
+        self.assertEqual(calls, ['claude', 'claude'])
+        self.assertEqual(self.queued(), [])
+
+    def test_f16_a_new_selected_edit_probes_an_exhausted_quota_gate(self):
+        self.edit()
+        second = 'docs/new-route.md'
+        calls = []
+        now = time.time()
+        recovered = False
+
+        def extract(_argv, payload, _timeout, _root):
+            calls.append(payload['source']['path'])
+            if not recovered:
+                return {'code': 'usage_limit_reached'}, 'provider_limit', 1
+            return {'candidates': []}, None, 0
+
+        with patch.object(self, 'extract', extract), \
+                patch.object(time, 'time', side_effect=lambda: now):
+            for delay in (600, 1200, 2400, 4800, 7200, 86400):
+                self.assertEqual(self.selected_pass()['state'], 'drained')
+                now += delay
+            self.assertEqual(calls, [SOURCE] * 6)
+            self.assertIsNone(self.selected_pass()['nextDue'])
+            self.assertEqual(calls, [SOURCE] * 6)
+
+            self.project.write_note(second, 'A distinct edited source.\n')
+            self.assertIsNotNone(wiki_freshness.record_pending_refresh(self.root, second, 'claude'))
+            pending = wiki_freshness.unresolved_pending_refreshes_strict(self.root)
+            plan = execution.work_availability(self.root, self.config, pending)
+            self.assertEqual((plan['runnable']['refresh'], plan['quotaOnly']['source']), (1, 1))
+            recovered = True
+            self.selected_pass()
+            self.selected_pass()
+
+        self.assertEqual(calls, [SOURCE] * 6 + [second, SOURCE])
+        self.assertEqual(self.queued(), [])
+        self.assertEqual(engines.provider_limits(self.root), {})
+
+    def test_queued_reedit_probes_only_for_a_new_source_proof(self):
+        from memvane.wiki.pipeline import api as pipeline
+
+        self.edit()
+        now = time.time()
+        recovered = False
+
+        def extract(_argv, payload, _timeout, _root):
+            self.calls.append(payload['source']['path'])
+            if not recovered:
+                return {'code': 'usage_limit_reached'}, 'provider_limit', 1
+            return {'candidates': []}, None, 0
+
+        def source_counts():
+            plan = execution.work_availability(self.root, self.config, ())
+            return plan['runnable']['source'], plan['quotaOnly']['source']
+
+        def queued_job():
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                job, = store.queued_jobs('source')
+            self.assertEqual(job['state'], 'queued')
+            return job['jobId']
+
+        with patch.object(self, 'extract', extract), patch.object(time, 'time', side_effect=lambda: now):
+            for delay in (600, 1200, 2400, 4800, 7200, 86400):
+                self.assertEqual(self.worker_pass()['remaining'], 1)
+                now += delay
+            observed = engines.provider_limits(self.root)['claude']
+            self.assertIsNone(observed['due'])
+            self.assertEqual((source_counts(), len(self.calls)), ((0, 1), 6))
+            old_id = queued_job()
+
+            # A new edit event for unchanged bytes replaces the queued job, but cannot consume the gate.
+            self.edit()
+            self.assertEqual(worker.recover_pending_refreshes(self.root, self.config, self.queue), 1)
+            duplicate_id = queued_job()
+            self.assertNotEqual(duplicate_id, old_id)
+            self.assertEqual(source_counts(), (1, 0))
+            self.assertEqual(self.worker_pass()['remaining'], 1)
+            self.assertEqual((queued_job(), source_counts(), len(self.calls)), (duplicate_id, (0, 1), 6))
+            self.assertEqual(engines.provider_limits(self.root)['claude']['observedNs'], observed['observedNs'])
+
+            self.edit('New bytes for the same queued source.\n')
+            self.assertEqual(worker.recover_pending_refreshes(self.root, self.config, self.queue), 1)
+            self.assertNotEqual(queued_job(), duplicate_id)
+            self.assertEqual(source_counts(), (1, 0))
+            recovered = True
+            self.assertEqual(self.worker_pass()['remaining'], 0)
+            self.assertEqual(self.worker_pass()['remaining'], 0)
+        self.assertEqual(self.calls, [SOURCE] * 7)
+        self.assertEqual(self.queued(), [])
+        self.assertEqual(engines.provider_limits(self.root), {})
+
+    def coalescible_source_claim(self):
+        from memvane.wiki.pipeline import api as pipeline
+
+        self.edit()
+        self.answer = {'candidates': [{'title': 'Route', 'summary': 'A synthetic fact.'}]}
+        self.writer = lambda _root, _candidate, **_kwargs: {'action': 'rejected'}
+        try:
+            self.worker_pass()
+        finally:
+            self.writer = None
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            older, = store.queued_jobs('source')
+        self.assertTrue(older['payload']['partialCompile'])
+
+    def append_new_source_observation(self, text=None):
+        from memvane.wiki.pipeline import api as pipeline
+
+        # The producer can enqueue while an older observation is claimed.
+        claim = workspace.claim_queue(self.queue)
+        rows = workspace.read_queue(claim)
+        try:
+            self.edit(text)
+            self.assertEqual(worker.recover_pending_refreshes(self.root, self.config, self.queue), 1)
+        finally:
+            rows.finish(self.queue, claim, [raw for raw, _ in rows])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            older, newer = store.queued_jobs('source')
+        self.assertNotEqual(older['jobId'], newer['jobId'])
+        self.assertNotIn('partialCompile', newer['payload'])
+        return newer['jobId']
+
+    def test_a_coalesced_source_keeps_its_new_job_id_for_quota(self):
+        from memvane.wiki.pipeline import api as pipeline
+
+        self.coalescible_source_claim()
+        now = time.time()
+        with pipeline.open_pipeline(self.root) as store:
+            for delay in (600, 1200, 2400, 4800, 7200, 86400):
+                store.note_provider_limit('claude', {'code': 'usage_limit_reached'}, now=now)
+                now += delay
+        self.assertIsNone(engines.provider_limits(self.root)['claude']['due'])
+        newer_id = self.append_new_source_observation('A new input with a different proof.\n')
+        self.calls.clear()
+
+        def probe(_argv, payload, _timeout, _root):
+            self.calls.append(payload['source']['path'])
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                self.assertTrue(any(key.startswith(f'compile:{newer_id}:')
+                                    for key in store.suppression_rows('paid_attempt')))
+            return {'candidates': []}, None, 0
+
+        with patch.object(time, 'time', return_value=now), patch.object(self, 'extract', probe):
+            self.assertEqual(self.selected_pass()['state'], 'drained')
+        self.assertEqual(self.calls, [SOURCE])
+        self.assertEqual(self.queued(), [])
+        self.assertEqual(engines.provider_limits(self.root), {})
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertFalse(any(key.startswith(f'compile:{newer_id}:')
+                                 for key in store.suppression_rows('paid_attempt')))
+
+    def test_overflow_source_keeps_its_quota_probe_on_the_next_pass(self):
+        from memvane.wiki.pipeline import api as pipeline
+
+        codex_source = 'docs/codex-route.md'
+        fresh_source = 'docs/fresh-route.md'
+        self.project.write_note(codex_source, 'Runnable while Claude is limited.\n')
+        self.project.write_note(fresh_source, 'Fresh input for a Claude probe.\n')
+        self.config['compile']['budget']['extractorPerRun'] = 1
+        self.config['compile']['extractor']['builtins'] = ['claude', 'codex']
+
+        self.edit()
+        self.assertIsNotNone(wiki_freshness.record_pending_refresh(self.root, codex_source, 'codex'))
+        self.assertEqual(worker.recover_pending_refreshes(self.root, self.config, self.queue), 2)
+        delays = (600, 1200, 2400, 4800, 7200, 86400)
+        observed = time.time() - sum(delays)
+        with pipeline.open_pipeline(self.root) as store:
+            old, _ = store.queued_jobs('source')
+            for delay in delays:
+                store.note_provider_limit('claude', {'code': 'usage_limit_reached'}, now=observed)
+                observed += delay
+            self.assertIsNone(store.provider_limits()['claude']['due'])
+        self.assertIsNotNone(wiki_freshness.record_pending_refresh(self.root, fresh_source, 'claude'))
+        self.assertEqual(worker.recover_pending_refreshes(self.root, self.config, self.queue), 1)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            fresh = next(row for row in store.queued_jobs('source') if row['payload']['source']['path'] == fresh_source)
+
+        first = self.worker_pass()
+        self.assertEqual((first['processed'], first['remaining'], self.calls), (1, 2, [codex_source]))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual([(row['jobId'], row['state']) for row in store.queued_jobs('source')],
+                             [(fresh['jobId'], 'queued'), (old['jobId'], 'queued')])
+        plan = execution.work_availability(self.root, self.config, ())
+        self.assertEqual((plan['runnable']['source'], plan['quotaOnly']['source']), (1, 1))
+
+        second = self.worker_pass()
+        self.assertEqual((second['processed'], second['remaining'], self.calls),
+                         (1, 1, [codex_source, fresh_source]))
+        self.assertEqual(engines.provider_limits(self.root), {})
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual([(row['jobId'], row['state']) for row in store.queued_jobs('source')],
+                             [(old['jobId'], 'queued')])
+
+    def test_transport_drain_leaves_the_same_source_job_for_its_due_wake(self):
+        from memvane.wiki.pipeline import api as pipeline
+
+        self.coalescible_source_claim()
+        newer_id = self.append_new_source_observation()
+        now = time.time()
+        calls = []
+
+        def extract(_argv, payload, _timeout, _root):
+            calls.append(payload['source']['path'])
+            if len(calls) == 1:
+                return None, 'extractor_timeout', None
+            return {'candidates': []}, None, 0
+
+        with patch.object(self, 'extract', extract), patch.object(time, 'time', return_value=now):
+            job_ids = []
+            for _ in range(2):
+                result = self.selected_pass()
+                self.assertEqual((result['state'], result.get('reason'), result.get('nextDue')),
+                                 ('drained', 'verify_settlement_wait', now + 30), result)
+                with pipeline.open_pipeline(self.root, readonly=True) as store:
+                    job, = store.queued_jobs('source')
+                    job_ids.append(job['jobId'])
+                    self.assertEqual(job['payload']['source']['path'], SOURCE)
+                    pending = store.suppression_rows('paid_attempt')
+                    self.assertTrue(any(key.startswith(f"compile:{newer_id}:")
+                                        for key in pending))
+                    self.assertEqual(store.transport_job_wait('source', newer_id, now), (True, now + 30))
+            self.assertEqual(job_ids, [newer_id, newer_id])
+            self.assertEqual(calls, [SOURCE])
+            self.assertEqual(self.settled(), {})
+        with patch.object(self, 'extract', extract), patch.object(time, 'time', return_value=now + 30):
+            self.assertEqual(self.selected_pass()['state'], 'drained')
+        self.assertEqual(calls, [SOURCE, SOURCE])
+        self.assertEqual(self.queued(), [])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertFalse(any(key.startswith(f'compile:{newer_id}:')
+                                 for key in store.suppression_rows('paid_attempt')))
 
     def worker_pass(self):
         """One worker pass; returns its JSON report."""

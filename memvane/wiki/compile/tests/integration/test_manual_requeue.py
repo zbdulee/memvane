@@ -38,11 +38,11 @@ class ManualRequeue(FixtureCase):
         self.source = self.project.write_note('docs/alpha.md', 'Alpha source.')
         self.compile_card('alpha')
 
-    def compile_card(self, name):
+    def compile_card(self, name, *, engine='claude'):
         revision = self.project.revision(self.project.root / f'docs/{name}.md')
         candidate = {'sources': [{k: revision[k] for k in ('kind', 'collection', 'path')}],
                      'sourceRevisions': [revision], 'summary': f'{name.title()} fact.', 'title': name.title(),
-                     'targetPath': f'.memvane/wiki/concepts/{name}.md', 'engine': 'claude',
+                     'targetPath': f'.memvane/wiki/concepts/{name}.md', 'engine': engine,
                      'trigger': 'post_tool_source'}
         with workspace.card_write_lock(self.root), workspace.mutation_lock(self.root), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
@@ -144,10 +144,12 @@ class ManualRequeue(FixtureCase):
         self.assertEqual(self.verify_rows(), before)
 
     def test_an_unknown_engine_is_rejected_and_an_explicit_engine_is_used(self):
-        # Without any verify row the only engine is unrecorded: drop the row compile wrote.
-        with pipeline.open_pipeline(self.root) as store:
-            store._conn.execute('DELETE FROM verify_jobs')
-            store._conn.commit()
+        self.project = make_project(self.home, git=False, dirname='unknown-engine')
+        self.root, self.wiki = self.project.root.resolve(), self.project.wiki
+        self.config = expanded(self.project, compile={'verify': {'enabled': False}})
+        self.source = self.project.write_note('docs/alpha.md', 'Alpha source.')
+        self.compile_card('alpha', engine='unknown')
+        self.config = expanded(self.project)
         result = self.review()
         self.assertEqual((result['status'], result['reason']), ('rejected', 'engine_unknown'))
         self.assertEqual(self.verify_rows(), [])

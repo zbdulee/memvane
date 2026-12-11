@@ -32,6 +32,46 @@ class AdapterIsolationTests(FixtureCase):
             os.environ['MEMVANE_EXTRACTOR_CODEX_BIN'] = '/current/codex'
             self.assertEqual(lib.resolve_bin('codex', 'MEMVANE_EXTRACTOR_CODEX_BIN'), '/current/codex')
 
+    def test_binary_identity_uses_adapter_path_and_detects_replacement(self):
+        directory = self.tmp / 'bin'
+        directory.mkdir()
+        executable = directory / 'codex'
+        executable.write_text('#!/bin/sh\nexit 0\n')
+        executable.chmod(0o700)
+        with patch.dict(os.environ, {'PATH': str(directory)}, clear=True):
+            first = lib.binary_identity('codex', 'FIXTURE_OVERRIDE', self.tmp)
+            self.assertEqual(first[0], str(executable))
+            self.assertEqual(lib.binary_identity('codex', 'FIXTURE_OVERRIDE', self.tmp), first)
+            replacement = directory / 'replacement'
+            replacement.write_bytes(executable.read_bytes())
+            replacement.chmod(0o700)
+            replacement.replace(executable)
+            current = lib.binary_identity('codex', 'FIXTURE_OVERRIDE', self.tmp)
+            self.assertEqual(current[0], first[0])
+            self.assertNotEqual(current[1], first[1])
+
+    def test_adapter_checks_executable_identity_at_launch(self):
+        from memvane.runtime import api as runtime
+
+        executable = self.tmp / 'codex'
+        replacement = self.tmp / 'replacement'
+        for file in (executable, replacement):
+            file.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+            file.chmod(0o700)
+        with patch.dict(os.environ, {'PATH': str(self.tmp), 'FIXTURE_OVERRIDE': ''}):
+            command, snapshot = lib._adapter_binary('codex', 'FIXTURE_OVERRIDE')
+            self.assertEqual(lib.binary_identity('codex', 'FIXTURE_OVERRIDE', self.tmp)[0], command)
+
+            def replace_at_launch(_argv, *, before_launch, **_options):
+                replacement.replace(executable)
+                before_launch()
+                self.fail('Provider launch must reject the changed file')
+
+            with patch.object(runtime, 'provider_popen', side_effect=replace_at_launch) as spawn:
+                self.assertEqual(lib._run_isolated_admitted([command], 10, executable_snapshot=snapshot),
+                                 (None, lib.CLI_ABSENT, ''))
+            spawn.assert_called_once()
+
     def test_audit_records_child_identity_without_prompt_or_stderr(self):
         from memvane.runtime import api as runtime
         for code in (0, -9):

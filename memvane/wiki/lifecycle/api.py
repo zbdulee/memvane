@@ -75,3 +75,13 @@ def trash_apply(run, preview_sha256):
 def trash_refresh(run_action, notify):
     from memvane.wiki.lifecycle.wiki_trash_service import refresh as implementation
     return implementation(run_action, notify)
+
+
+def settle_permanent_deletions(root, wiki_root, *, now=None):
+    from memvane.wiki.lifecycle.wiki_trash_apply import settle_permanent_deletions as implementation
+    return implementation(root, wiki_root, now=now)
+
+
+def settle_absent_proofs(root, wiki_root, *, now=None):
+    from memvane.wiki.lifecycle.wiki_trash_apply import settle_absent_proofs as implementation
+    return implementation(root, wiki_root, now=now)

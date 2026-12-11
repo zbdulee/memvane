@@ -17,6 +17,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -423,6 +424,51 @@ class StageCDiscardTransitionTests(VerifyCase):
         self.assertEqual(self._discard_temps(), [])
         self.assertEqual(self._suppressions(DISCARD_INTENT_KIND), {})
 
+    def test_review_p1_2_io_unknown_fences_only_its_target(self):
+        self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
+        image, job = self._publish_real_card()
+        self.fake(FAIL)
+        self.run_verify()
+        self._enqueue_manual_review_row()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            store_cls = type(store)
+        with mock.patch.object(store_cls, '_commit_discard_stage3',
+                               side_effect=sqlite3.OperationalError('crash after exchange')):
+            self.run_verify()
+        self.assertEqual(self._suppressions(DISCARD_INTENT_KIND)[CARD_REL]['payload']['state'], 'prepared')
+        other = '.memvane/wiki/concepts/other.md'
+        other_image = image.replace(b'Concept', b'Other concept')
+        with workspace.card_write_lock(self.root), workspace.mutation_lock(self.root):
+            self.assertTrue(verify.publish_first_card(
+                self.root, self.root / '.memvane/wiki', {**job, 'targetPath': other}, other_image,
+                review=False, manifest={'targetPath': other, 'action': 'created', 'engine': 'claude'}))
+        path = self.card
+        lstat = os.lstat
+
+        def io_unknown(entry, *args, **kwargs):
+            if entry in (path, str(path)):
+                raise PermissionError(errno.EACCES, 'fixture cannot see prepared card')
+            return lstat(entry, *args, **kwargs)
+
+        config = self.config()
+        with mock.patch.object(os, 'lstat', io_unknown):
+            reload = verify.reconcile_unreviewed(self.root, config)
+            self.assertEqual(reload['queued'], 1, reload)
+            kept = pipeline.maintain(self.root, wiki_root=self.root / '.memvane/wiki', source_roots=[self.root],
+                                     now=lambda: time.time() + 35 * 86400)
+            self.assertIn('audit', kept)
+            fake = self.fake(PASS)
+            self.run_verify()
+            self.assertEqual(len(fake.calls), 1)
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                self.assertEqual(store.pending_discard_intent_count(schedulable=True), 0)
+                self.assertTrue(store.discard_blocks_source(job['sourceRevisions'][0]))
+        self.assertIn('status: verified', (self.root / other).read_text())
+        self.run_verify()
+        self.assertEqual(len(fake.calls), 1)
+        self.assertFalse(self._suppressions(DISCARD_INTENT_KIND))
+        self.assert_status('discarded')
+
     def test_c4c_crash_after_exchange_preempted_by_released_v1112_and_v1113_verifiers_rolls_forward(self):
         for tag in ('v1.1.12', 'v1.1.13'):
             with self.subTest(tag=tag):
@@ -643,7 +689,7 @@ class StageCDiscardTransitionTests(VerifyCase):
         self.run_verify()
 
         # C5d-1: Real 30-day retention writer (`pipeline.maintain`) prunes J1 -> next negative resets to count=1.
-        future_ts = __import__('time').time() + 31 * 86400
+        future_ts = time.time() + 31 * 86400
         ret = pipeline.maintain(
             self.root, wiki_root=self.root / '.memvane/wiki', source_roots=[self.root],
             now=lambda: future_ts,
@@ -753,7 +799,7 @@ class StageCDiscardTransitionTests(VerifyCase):
             decision = real_inspect(store_self, *a, **kw)
             if decision['action'] == 'discard' and not pruned['done']:
                 pruned['done'] = True
-                future_ts = __import__('time').time() + 31 * 86400
+                future_ts = time.time() + 31 * 86400
                 pipeline.maintain(
                     self.root, wiki_root=self.root / '.memvane/wiki', source_roots=[self.root],
                     now=lambda: future_ts,

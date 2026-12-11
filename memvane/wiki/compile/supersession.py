@@ -64,6 +64,7 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 from dataclasses import dataclass
+import hashlib
 import time
 from pathlib import Path
 import sqlite3
@@ -161,6 +162,14 @@ def _source_judge(decision: dict, revision: dict):
     return same_source
 
 
+def _scan_timed_out(deadline, retry_seconds):
+    if time.monotonic() > deadline:
+        if retry_seconds is not None:
+            raise ProofScanDeadline
+        return True
+    return False
+
+
 def scan(root, bound, source_revision: dict, *, retry_seconds: int | None = None):
     """``{'superseded', 'refreshable', 'wikiRoot'}`` for the source's current bytes, else None.
 
@@ -188,13 +197,13 @@ def scan(root, bound, source_revision: dict, *, retry_seconds: int | None = None
         refreshable = saved.get('refreshable', 0)
         unreadable = saved.get('unreadable', 0)
         superseded = []
+        anchors = {}
+        anchors_truncated = False
         if saved.get('superseded'):
             # A resumable pre-extraction scan only needs a yes/no result.
             superseded.append((wiki_root / saved['superseded'], ''))
         for next_index, path in enumerate(files[start:], start + 1):
-            if time.monotonic() > deadline:
-                if retry_seconds is not None:
-                    raise ProofScanDeadline
+            if _scan_timed_out(deadline, retry_seconds):
                 return None
             saved['next'] = next_index
             rel_card = path.relative_to(wiki_root)
@@ -217,13 +226,17 @@ def scan(root, bound, source_revision: dict, *, retry_seconds: int | None = None
             if state == SUPERSEDED:
                 superseded.append((path, text))
                 saved['superseded'] = rel_card.as_posix()
+            if state in (SUPERSEDED, REFRESHABLE):
+                if len(anchors) < MAX_RECORDED_CARDS:
+                    anchors[path.relative_to(Path(root)).as_posix()] = hashlib.sha256(data).hexdigest()
+                else:
+                    anchors_truncated = True
             refreshable += state == REFRESHABLE
             saved['refreshable'] = refreshable
-        if time.monotonic() > deadline:
-            if retry_seconds is not None:
-                raise ProofScanDeadline
+        if _scan_timed_out(deadline, retry_seconds):
             return None
         return {'superseded': superseded, 'refreshable': refreshable, 'unreadable': unreadable,
+                'anchors': anchors, 'anchorsTruncated': anchors_truncated,
                 'wikiRoot': wiki_root}
     except ProofScanDeadline:
         raise
@@ -246,10 +259,64 @@ def _attempt(root, path: str) -> tuple[str, dict] | None:
     return row.get('bodyHash'), row['payload']
 
 
-def recorded(root, source_revision: dict) -> bool:
-    """An attempt is already recorded for these exact source bytes."""
+def _record_witness(root, revision, payload, selected):
+    from memvane.wiki.compile import wiki_compile_worker as worker
+    from memvane.wiki.workspace import api as workspace
+
+    root = Path(root).resolve()
+    try:
+        selected = selected if selected is not None else workspace.selected(root)
+    except _EXPECTED:
+        return False
+    if selected is None:
+        return False
+    wiki_root = Path(next(item['sourceRoot'] for item in selected[0]['collections'] if item['role'] == 'wiki'))
+    same_source = _source_judge(selected[0], revision)
+
+    def read(target):
+        path = root / target
+        if not path.is_relative_to(wiki_root) or path.resolve(strict=True) != path:
+            return None
+        return worker._read_proof_card_bounded(path, worker.SELECTED_PROOF_MAX_CARD_BYTES)
+
+    try:
+        anchors = payload.get('anchors') or {}
+        if payload.get('anchorsTruncated') or len(anchors) > MAX_RECORDED_CARDS:
+            anchors = {}
+
+        def matches(target):
+            data = read(target)
+            return data is not None and (
+                citation(data.decode('utf-8'), same_source, revision) == CURRENT
+                or hashlib.sha256(data).hexdigest() == anchors.get(target))
+
+        written = payload.get('written') or []
+        if written:
+            # Pending or rejected replacements may still show the same older
+            # bytes at their own target. Another card cannot stand in for them.
+            return all(matches(target) for target in written)
+        return bool(anchors) and all(matches(target) for target in anchors)
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def recorded(root, source_revision: dict, selected=None) -> bool:
+    """Reuse an attempt only while its current card evidence still agrees."""
+    from memvane.wiki.pipeline import api as pipeline
+
     found = _attempt(root, source_revision.get('path'))
-    return found is not None and found[0] == source_revision.get('sha256')
+    if found is not None:
+        return found[0] == source_revision.get('sha256') and _record_witness(
+            root, source_revision, found[1], selected)
+    try:
+        if pipeline.pipeline_db_path(Path(root)).exists():
+            with pipeline.open_pipeline(Path(root)) as store:
+                protected = store.supersession_proof(source_revision)
+                if protected and _record_witness(root, source_revision, protected['payload'], selected):
+                    return store.restore_supersession(source_revision, expected=protected)
+    except _EXPECTED:
+        pass
+    return False
 
 
 def mark_attempt(source_revision: dict) -> None:
@@ -282,7 +349,7 @@ def record_failure(root, reason: str, cpath, job, selected=None) -> None:
             return
     found = scan(root, selected, attempt)
     if found is not None and (found['superseded'] or found['refreshable']):
-        _record(root, attempt, 'failed', cpath, job, reason=reason)
+        _record(root, attempt, 'failed', cpath, job, reason=reason, **_anchor_fields(found))
 
 
 class Outcomes:
@@ -344,6 +411,10 @@ def ratio_held(unreturned: int, superseded: int) -> bool:
     return unreturned >= RATIO_MIN and unreturned > RATIO_LIMIT * superseded
 
 
+def _anchor_fields(scan_result):
+    return {key: scan_result[key] for key in ('anchors', 'anchorsTruncated')}
+
+
 def record_after(root, job: dict, source_revision: dict, selected, cpath, outcomes: Outcomes,
                  truncated: bool) -> None:
     """Record what a finished extraction means for the source's old cards; retire nothing yet."""
@@ -359,21 +430,22 @@ def record_after(root, job: dict, source_revision: dict, selected, cpath, outcom
         cpath.append({**_diagnostic_row('skipped', job, 'superseded_scan_skipped_pages'),
                       'pages': found['unreadable']})
     if not outcomes.complete or not outcomes.written | outcomes.named:
-        _record(root, source_revision, 'incomplete', cpath, job)
+        _record(root, source_revision, 'incomplete', cpath, job, **_anchor_fields(found))
         return
     if truncated:
         # The extractor saw only the first maxSourceChars: a card it did not
         # return may describe the rest, so nothing here is evidence of absence.
         cpath.append(_diagnostic_row('deferred', job, 'superseded_held_truncated'))
-        _record(root, source_revision, 'held_truncated', cpath, job)
+        _record(root, source_revision, 'held_truncated', cpath, job,
+                written=sorted(outcomes.written), named=sorted(outcomes.named), **_anchor_fields(found))
         return
     if len(outcomes.written) + len(outcomes.named) > MAX_RECORDED_CARDS:
         # The exclusion list must be whole or a returned card could retire.
-        _record(root, source_revision, 'incomplete', cpath, job, reason='too_many_cards')
+        _record(root, source_revision, 'incomplete', cpath, job, reason='too_many_cards', **_anchor_fields(found))
         return
     keep = outcomes.written | outcomes.named
     unreturned = _unreturned(root, found['superseded'], keep)
-    fields = {'written': sorted(outcomes.written), 'named': sorted(outcomes.named)}
+    fields = {'written': sorted(outcomes.written), 'named': sorted(outcomes.named), **_anchor_fields(found)}
     if unreturned and not outcomes.written:
         # Only merge-needed outcomes: no rewritten card will pass review, so
         # nothing vouches for the answer; keep every card.
@@ -396,11 +468,11 @@ def _open_targets(root) -> set:
         return {row['payload'].get('targetPath') for row in store.open_verify_jobs()}
 
 
-def pending_work(root) -> int:
+def pending_work(root, *, blocked_targets=()) -> int:
     from memvane.wiki.pipeline import api as pipeline
     try:
         with pipeline.open_pipeline(Path(root), readonly=True) as store:
-            return store.pending_supersession_work()
+            return store.pending_supersession_work(blocked_targets=blocked_targets)
     except FileNotFoundError:
         return 0
 
@@ -471,7 +543,7 @@ def _settle_one(root: Path, selected, path: str, sha: str, payload: dict, open_t
                       else 'wait' if name in open_targets else 'fail')
     if 'wait' in states:
         return
-    fields = {k: payload.get(k) for k in ('written', 'named')}
+    fields = {k: payload.get(k) for k in ('written', 'named', 'anchors', 'anchorsTruncated')}
     if not states:
         _record(root, revision, 'held_no_rewrite', log, job, **fields)
         return

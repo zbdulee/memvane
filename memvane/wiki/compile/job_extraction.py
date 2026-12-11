@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
 from memvane.settings import api as settings
 from memvane.wiki.card import api as wiki_freshness, types as wiki_markers
-from memvane.wiki.engines.api import builtin_adapter_argv
+from memvane.wiki.engines.api import builtin_adapter_argv, call_paid, complete_attempt
+from memvane.wiki.engines.types import LIMIT_REASON, TRANSPORT_WAIT_REASON
 from memvane.wiki.workspace import api as workspace
 from memvane.wiki.compile.job_source import JobOutcome, SourceTarget
 from memvane.learning.api import emit_card_budget
+
+SOURCE_JOB_ID = ContextVar('compile_source_job_id', default=None)
 
 
 @dataclass(frozen=True)
@@ -78,12 +83,9 @@ def _attempt_payload(payload, compile_cfg, engine, argv):
     }}}
 
 
-def _charge_attempt(budget, fallback, job, target, revision, attempts, record):
-    """Debit a new call or persist the completed fallbacks for the next pass."""
-    if budget is None:
-        return True
-    if budget['remaining'] > 0:
-        budget['remaining'] -= 1
+def _admit_attempt(budget, fallback, job, target, revision, attempts, record):
+    """Allow a call or persist the completed fallbacks for the next pass."""
+    if budget is None or budget['remaining'] > 0:
         return True
     budget['deferred'] = True
     if fallback:
@@ -92,46 +94,97 @@ def _charge_attempt(budget, fallback, job, target, revision, attempts, record):
     return False
 
 
+def _attempt_identity(job, target, revision, engine, scope):
+    proof = hashlib.sha256(json.dumps([
+        target.collection, target.relative_path, revision['sha256'], revision['size'],
+        job.get('selectedRoute'), engine, scope,
+    ], sort_keys=True).encode()).hexdigest()
+    return f'compile:{SOURCE_JOB_ID.get() or job.get("ts")}:{engine}:{scope}:{proof}', proof
+
+
+def _attempt_candidates(plan, continuing, work):
+    for attempt_engine, attempt_argv in plan.available:
+        cached = continuing and attempt_engine == work.state['engine']
+        if not cached and (continuing or attempt_argv is None or attempt_engine in plan.prior_attempts):
+            continue
+        yield attempt_engine, attempt_argv, cached
+
+
 def _attempts(root, compile_cfg, job, target, revision, selected_route, plan, *,
               continuing, work, get_budget, run_extractor, record):
     extracted, reason, returncode = None, 'missing_extractor', 127
     engine, argv, payload = plan.engine, None, plan.payload
     attempts = list(plan.prior_attempts)
     fallback = len(plan.available) > 1
-    for attempt_engine, attempt_argv in plan.available:
-        cached = continuing and attempt_engine == work.state['engine']
-        if not cached and (continuing or attempt_argv is None or attempt_engine in plan.prior_attempts):
-            continue
-        budget = get_budget()
-        if not cached and not _charge_attempt(budget, fallback, job, target, revision, attempts, record):
-            return None, None, None
+    quota_wait = transport_wait = False
+    for attempt_engine, attempt_argv, cached in _attempt_candidates(plan, continuing, work):
         # The actual extraction is the trial. An unknown host may try the
         # remaining CLIs, with no health prompt and no repeated paid attempt.
         attempt_payload = _attempt_payload(payload, compile_cfg, attempt_engine, attempt_argv)
         if cached:
             extracted, reason, returncode = work.answer(), None, 0
         else:
-            extracted, reason, returncode = run_extractor(attempt_argv, attempt_payload, plan.timeout, root)
+            key, proof = _attempt_identity(job, target, revision, attempt_engine, 'generation')
+            budget = get_budget()
+
+            def invoke():
+                if budget is not None:
+                    budget['remaining'] -= 1
+                return run_extractor(attempt_argv, attempt_payload, plan.timeout, root)
+
+            extracted, reason, returncode = call_paid(
+                root, attempt_engine, key, proof, invoke,
+                admit=lambda: _admit_attempt(budget, fallback, job, target, revision, attempts, record))
+            if reason == 'extractor_budget_deferred':
+                return None, None, None
+            if reason == LIMIT_REASON:
+                quota_wait = True
+                continue
+            if reason == TRANSPORT_WAIT_REASON:
+                transport_wait = True
+                continue
         attempts.append(attempt_engine)
-        if fallback and reason == 'resource_deferred':
-            # This host deferred. Retry it before trying the next host.
-            job['_fallbackAttempts'] = _receipt(job, target, revision, attempts[:-1])
-        workspace.recheck(selected_route)
-        freshness, _ = wiki_freshness.compare_revision(target.path, revision)
-        if reason == 'resource_deferred' or freshness != wiki_markers.FRESH:
+        reason, stopped = _check_extraction_attempt(
+            job, target, revision, selected_route, attempts, fallback, extracted, reason)
+        if stopped:
             break
-        if reason is None and not _has_candidates(extracted):
-            reason = 'missing_candidates'
         if reason is None:
             engine, argv, payload = attempt_engine, attempt_argv, attempt_payload
             # Card and verify provenance names the CLI that returned the answer.
             job['engine'] = engine
             job.pop('_fallbackAttempts', None)
             break
+    extracted, reason, returncode = _finish_attempts(
+        job, target, revision, record, attempts, engine, extracted, reason, returncode,
+        fallback=fallback, quota_wait=quota_wait, transport_wait=transport_wait,
+    )
+    return Extracted(engine, argv, payload, extracted, plan.timeout), reason, returncode
+
+
+def _check_extraction_attempt(job, target, revision, selected_route, attempts, fallback, extracted, reason):
+    if fallback and reason == 'resource_deferred':
+        # This host deferred. Retry it before trying the next host.
+        job['_fallbackAttempts'] = _receipt(job, target, revision, attempts[:-1])
+    workspace.recheck(selected_route)
+    freshness, _ = wiki_freshness.compare_revision(target.path, revision)
+    if reason == 'resource_deferred' or freshness != wiki_markers.FRESH:
+        return reason, True
+    if reason is None and not _has_candidates(extracted):
+        reason = 'missing_candidates'
+    return reason, False
+
+
+def _finish_attempts(job, target, revision, record, attempts, engine, extracted, reason, returncode, *,
+                     fallback, quota_wait, transport_wait):
     if fallback:
         record('extractor_attempts', 'selected' if reason is None else 'unknown_host_attempts',
                attemptedEngines=attempts, selectedEngine=engine if reason is None else None)
-    return Extracted(engine, argv, payload, extracted, plan.timeout), reason, returncode
+    if (quota_wait or transport_wait) and reason not in (None, 'resource_deferred'):
+        if fallback:
+            job['_fallbackAttempts'] = _receipt(job, target, revision, attempts)
+        hold = TRANSPORT_WAIT_REASON if transport_wait else LIMIT_REASON
+        return None, hold, None
+    return extracted, reason, returncode
 
 
 def _has_candidates(answer):
@@ -149,6 +202,13 @@ def extract(root, compile_cfg, job, target, revision, selected_route, plan, *,
     if freshness != wiki_markers.FRESH:
         record('extractor_failed', 'source_changed_during_extract')
         return False, True, []
+    if reason in (LIMIT_REASON, TRANSPORT_WAIT_REASON):
+        record('deferred', reason)
+        return False, True, []
+    if reason == 'paid_attempt_stalled':
+        record('skipped', reason)
+        job['_backfillSkipped'] = True
+        return True, False, []
     if len(plan.available) > 1 and reason is not None:
         record('skipped', 'unknown_host_exhausted')
         job['_backfillSkipped'] = True
@@ -157,20 +217,28 @@ def extract(root, compile_cfg, job, target, revision, selected_route, plan, *,
         record('needs_extractor', 'extractor_unavailable')
         return False, True, []
     if reason:
-        record('extractor_failed', reason)
-        if reason in ('invalid_extractor_json', 'missing_candidates'):
-            job['_backfillSkipped'] = True
-            return True, False, []
-        cooldown_seconds = int(plan.extractor.get('cooldownSeconds', 600) or 600)
-        if not set_cooldown(root, cooldown_seconds):
-            # Without the pause the next pass can re-bill the failing extractor.
-            record('extractor_failed', reason, cooldownWriteFailed=True)
-        return False, True, []
+        return _extract_failure(root, job, reason, plan.extractor, set_cooldown, record)
     if not _has_candidates(answer.answer):
         record('extractor_failed', 'missing_candidates')
         job['_backfillSkipped'] = True
         return True, False, []
     return answer
+
+
+def _extract_failure(root, job, reason, extractor, set_cooldown, record):
+    record('extractor_failed', reason)
+    if reason in ('invalid_extractor_json', 'missing_candidates', 'extractor_configuration_failed'):
+        job['_backfillSkipped'] = True
+        return True, False, []
+    cooldown_seconds = int(extractor.get('cooldownSeconds', 600) or 600)
+    if not set_cooldown(root, cooldown_seconds):
+        # Without the pause the next pass can re-bill the failing extractor.
+        record('extractor_failed', reason, cooldownWriteFailed=True)
+    return False, True, []
+
+
+def complete_extraction(root, job, target, revision, engine):
+    complete_attempt(root, *_attempt_identity(job, target, revision, engine, 'generation'))
 
 
 _SPLIT_NEVER_CLEAN = frozenset(('merge-needed', 'rejected', 'conflict', 'deferred'))
@@ -226,7 +294,10 @@ def split_over_budget(root: Path, splittable, compile_round, extracted_qmd, *,
                 budget['remaining'] -= 1
             payload = {**answer.payload, 'split': {'cards': [
                 {k: v for k, v in card.items() if k != '_candidate'} for card in splittable[:20]]}}
-            extracted, split_reason, _ = run_extractor(answer.argv, payload, answer.timeout, root)
+            partition = hashlib.sha256(json.dumps(payload['split'], sort_keys=True).encode()).hexdigest()
+            key, proof = _attempt_identity({}, target, source_revision, answer.engine, 'split:' + partition)
+            extracted, split_reason, _ = call_paid(root, answer.engine, key, proof,
+                                                  lambda: run_extractor(answer.argv, payload, answer.timeout, root))
         else:
             extracted, split_reason = cached_split
         workspace.recheck(selected_route)
@@ -236,6 +307,8 @@ def split_over_budget(root: Path, splittable, compile_round, extracted_qmd, *,
             return False
         if work is not None and cached_split is None:
             work.remember_split(extracted, split_reason)
+        if cached_split is None and split_reason is None:
+            complete_attempt(root, key, proof)
         if split_reason is None:
             written, parts, split_reason = _write_split(
                 compile_round, splittable, extracted_qmd, extracted, max_cards)

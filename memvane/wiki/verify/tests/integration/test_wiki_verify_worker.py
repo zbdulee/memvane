@@ -2,7 +2,7 @@
 
 Verdicts (a negative verdict keeps the card), the recorded verdict reused after
 an interrupted publish, transient failures that are never a verdict, the
-producing-engine policy and per-engine cooldowns, the run budget, and the
+producing-engine policy, retry waits and cooldowns, the run budget, and the
 source snapshot a verifier is shown.
 """
 from __future__ import annotations
@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import time
 import unittest
 from unittest import mock
 
@@ -215,7 +216,7 @@ class RecordedVerdict(VerifyCase):
         self.assert_status('verified')
 
     def test_a_file_system_without_exchange_keeps_the_card_and_the_row_without_paying_again(self):
-        """``exchange_unsupported``: the card stays, the row stays queued, every pass reuses the verdict."""
+        """One failed publish establishes the hold; later probes reuse the stored verdict."""
         import errno
         from memvane.kernel import atomic_rename
         from memvane.wiki.pipeline import api as pipeline
@@ -240,7 +241,7 @@ class RecordedVerdict(VerifyCase):
         self.assertEqual(list(self.card.parent.glob('.publish-*.tmp')), [])
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             self.assertEqual(store.open_publish_txns(), [])
-            self.assertEqual(len(store.open_publish_txns(state='aborted')), 3)
+            self.assertEqual(len(store.open_publish_txns(state='aborted')), 1)
         self.assertEqual(self.run_verify()['processed'], 1)
         self.assertEqual(len(fake.calls), 1, 'a file system that exchanges again publishes without paying')
         self.assert_status('verified')
@@ -316,36 +317,76 @@ class Transient(VerifyCase):
         self.assertEqual(self.engine_cooldown(), {})
         self.assertEqual(self.suppressed(), {})
 
-    def test_a_paid_failure_cools_only_its_engine_and_is_never_a_verdict(self):
-        for kwargs, reason in (({'timeout': True}, 'extractor_timeout'), ({'returncode': 1}, 'extractor_failed')):
-            with self.subTest(reason=reason):
-                self.setup()
-                self.clear_engine_cooldown()
+    def test_transport_failures_wait_on_the_same_review_and_stop_probing(self):
+        from memvane.wiki.pipeline import api as pipeline
+
+        for kwargs in ({'timeout': True}, {'returncode': 1}):
+            with self.subTest(failure=kwargs):
+                before = self.setup()
+                job = self.rows()[0]['job_id']
                 fake = self.fake(**kwargs)
-                self.assertEqual(self.run_verify()['processed'], 0)
-                self.assertEqual(len(fake.calls), 1)
-                self.assertTrue(self.card.exists())
-                self.assertIn('test-card.md', self.queued())
-                self.assertEqual(list(self.engine_cooldown()), ['claude'])
-                self.assertEqual(self.engine_cooldown('compile'), {}, 'the compile cooldown is separate')
+                start = time.time()
+                for count, (elapsed, next_try) in enumerate(((0, 30), (30, 150), (150, 750), (750, None)), 1):
+                    with mock.patch.object(time, 'time', return_value=start + elapsed):
+                        self.assertEqual(self.run_verify()['processed'], int(next_try is None))
+                        self.assertEqual(self.run_verify()['processed'], 0)
+                        self.assertEqual(len(fake.calls), count)
+                        row, = self.rows()
+                        self.assertEqual(row['job_id'], job)
+                        self.assertEqual((row['state'], row['reason']), ('dropped', 'requeue_exhausted')
+                                         if next_try is None else ('queued', 'extractor_transport_wait'))
+                        self.assertEqual(self.engine_cooldown(), {})
+                        self.assertEqual(self.engine_cooldown('compile'), {})
+                        with pipeline.open_pipeline(self.root, readonly=True) as ledger:
+                            if next_try is None:
+                                progress = ledger.get_suppression('paid_attempt', f'verify:{job}:claude')['payload']
+                                self.assertEqual((progress['terminal'], progress['transport']['count']), (True, 4))
+                            else:
+                                self.assertEqual(ledger.transport_job_wait('verify', job, start + elapsed),
+                                                 (True, start + next_try))
+                with mock.patch.object(time, 'time', return_value=start + 86400):
+                    self.assertEqual(self.run_verify()['processed'], 0)
+                self.assertEqual(len(fake.calls), 4)
+                self.assertEqual(self.card_now(), before)
+                self.assertEqual(engines.provider_limits(self.root), {})
                 row = self.log()[-1]
-                self.assertEqual((row['result'], row['reason'], row['cooledKey'], row['attemptedMode']),
-                                 ('deferred', reason, 'claude', 'self'))
-                self.assertNotIn('verifiedMode', row, 'a failed attempt achieved no mode')
+                self.assertEqual((row['result'], row['reason'], row['engine']),
+                                 ('skipped', 'requeue_exhausted', 'claude'))
+                self.assertNotIn('verifiedMode', row)
                 self.assertEqual(self.suppressed(), {})
                 self.assertEqual(self.ledger('verify-deleted.jsonl'), [])
 
-    def test_a_cooled_producer_spends_nothing_until_its_cooldown_ends(self):
-        self.setup()
-        fake = self.fake(returncode=1)
-        self.run_verify()
-        self.run_verify()
-        self.assertEqual(len(fake.calls), 1, 'one paid call while the producer is cooled')
-        row = self.log()[-1]
-        self.assertEqual((row['result'], row['reason'], row['enginesCooling']),
-                         ('deferred', 'engines_cooling', ['claude']))
-        self.assertTrue(self.card.exists())
-        self.assertIn('test-card.md', self.queued())
+    def test_a_transport_wait_does_not_block_another_review_on_the_same_engine(self):
+        from memvane.wiki.pipeline import api as pipeline
+
+        before = self.setup()
+        start = time.time()
+        other = self.card.with_name('other-card.md')
+        other_rel = other.relative_to(self.root).as_posix()
+        calls = []
+
+        def extract(_argv, payload, _timeout, _root):
+            calls.append(payload['card']['path'])
+            if len(calls) == 1:
+                return None, 'extractor_failed', 1
+            return PASS, None, 0
+
+        with mock.patch.object(time, 'time', return_value=start), \
+                mock.patch.object(engines, 'run_extractor', side_effect=extract):
+            self.assertEqual(self.run_verify()['processed'], 0)
+            self.assertEqual(self.run_verify()['processed'], 0)
+            self.assertEqual(calls, [CARD_REL])
+            other.write_text(before, encoding='utf-8')
+            with pipeline.open_pipeline(self.root) as ledger:
+                ledger.append_jobs('verify', [self.job(targetPath=other_rel)])
+            self.assertEqual(self.run_verify()['processed'], 1)
+            self.assertEqual(calls, [CARD_REL, other_rel])
+            self.assertEqual(self.card_now(), before)
+            self.assertEqual(self.run_verify()['processed'], 1)
+        self.assertEqual(calls, [CARD_REL, other_rel, CARD_REL])
+        self.assert_status('verified')
+        self.assertEqual(self.queued(), '')
+        self.assertEqual(self.engine_cooldown(), {})
 
     def test_an_unbounded_cooldown_value_does_not_exclude_the_engine(self):
         self.setup()
@@ -357,17 +398,20 @@ class Transient(VerifyCase):
         self.assertEqual(len(fake.calls), 1)
         self.assert_status('verified')
 
-    def test_a_failed_cooldown_write_is_surfaced(self):
+    def test_a_failed_cooldown_write_for_unusable_output_is_surfaced(self):
         self.setup()
         from memvane.wiki.pipeline import api as pipeline
         with pipeline.open_pipeline(self.root) as store:
             store._conn.execute("CREATE TRIGGER refuse_cooldown BEFORE INSERT ON cooldowns "
                                 "BEGIN SELECT RAISE(ABORT, 'synthetic cooldown refusal'); END")
-        self.fake(timeout=True)
-        self.run_verify()
+        fake = self.fake(garbage=True)
+        self.assertEqual(self.run_verify()['processed'], 1)
+        self.assertEqual(len(fake.calls), 1)
         row = self.log()[0]
-        self.assertEqual((row['result'], row.get('cooldownWriteFailed')), ('deferred', True))
-        self.assertTrue(self.card.exists())
+        self.assertEqual((row['result'], row['reason'], row.get('cooldownWriteFailed')),
+                         ('skipped', 'invalid_extractor_json', True))
+        self.assertEqual(self.queued(), '')
+        self.assert_status('generated')
 
     def test_an_unknown_producer_defers_without_any_call(self):
         for engine in (settings_types.UNKNOWN_ENGINE, 'gemini', ''):

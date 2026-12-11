@@ -12,6 +12,7 @@ from unittest.mock import patch
 from memvane.wiki.pipeline import api as pipeline
 from memvane.wiki.pipeline.types import DB_NAME
 from tests.support.case import FixtureCase
+from tests.support.project import make_project
 
 TAGS = ('v1.1.0', 'v1.1.1', 'v1.1.2')
 REPO = Path(__file__).resolve().parents[5]
@@ -25,6 +26,116 @@ def archived(tag, directory):
                                  check=True, capture_output=True)
         subprocess.run(['tar', '-x', '-C', str(bundle)], input=archive.stdout, check=True)
     return bundle
+
+
+class ReleasedQueueTests(FixtureCase):
+    def test_release_writers_preserve_or_omit_enqueue_time_on_the_frozen_schema(self):
+        bundle = archived('v1.1.15', self.tmp)
+        root = make_project(self.home, git=False).root
+        writer = """
+import os
+import sys
+from pathlib import Path
+from memvane.wiki.intake import api as intake
+from memvane.wiki.pipeline import api as pipeline
+
+assert Path(pipeline.__file__).resolve().is_relative_to(Path.cwd())
+root, action, *names = sys.argv[1:]
+root = Path(root)
+
+def job(name, revision):
+    return {'source': {'collection': 'docs', 'path': name}, 'engine': 'claude',
+            'contentRevision': revision}
+
+if action == 'replace':
+    queue = root / '.memvane/compile/source-queue.jsonl'
+    intake.append_source_jobs(queue, [job(name, 'replacement') for name in names])
+else:
+    with pipeline.open_pipeline(root) as store:
+        if action == 'append':
+            store.append_jobs('source', [job(name, 'original') for name in names])
+            store.append_jobs('verify', [{'targetPath': f'concepts/{name}'} for name in names],
+                              pending_blobs=[name.encode() for name in names])
+        else:
+            claimed = store.claim_jobs('source', os.getpid(), 'release')
+            store.finish_claim('source', 'release', [row['payload'] for row in claimed])
+"""
+
+        def released(action, *names):
+            child = subprocess.run([sys.executable, '-B', '-c', writer, str(root), action, *names],
+                                   cwd=bundle, env={**os.environ, 'PYTHONPATH': str(bundle)},
+                                   capture_output=True, text=True, timeout=60)
+            self.assertEqual(child.returncode, 0, child.stderr)
+
+        def ddl(project):
+            with sqlite3.connect(pipeline.pipeline_db_path(project)) as db:
+                return db.execute("SELECT type, name, sql FROM sqlite_master ORDER BY type, name").fetchall()
+
+        def counts():
+            plan = store.work_availability(source_engines=lambda job: (job['engine'],),
+                                           verify_engines=lambda job: ())
+            return plan['runnable']['source'], plan['quotaOnly']['source']
+
+        released('append', 'first.md')
+        release_ddl = ddl(root)
+        current = self.home / 'current-layout'
+        current.mkdir()
+        with pipeline.open_pipeline(current):
+            self.assertEqual(ddl(current), release_ddl)
+        with pipeline.open_pipeline(root) as store:
+            delays = (600, 1200, 2400, 4800, 7200, 86400)
+            observed = sum(delays)
+            for delay in delays:
+                store.note_provider_limit('claude', {'code': 'usage_limit_reached'}, now=observed)
+                observed += delay
+            self.assertIsNone(store.provider_limits()['claude']['due'])
+            self.assertEqual(counts(), (0, 1))
+            released('append', 'second.md')
+            store.append_jobs('source', [{'source': {'collection': 'docs', 'path': 'third.md'},
+                                          'engine': 'claude', 'contentRevision': 'original'}])
+            self.assertEqual(counts(), (2, 1))
+
+            initial = store.claim_compile_jobs(3, os.getpid(), 'initial')
+            third, second, first = reversed(initial)
+            self.assertNotIn('_enqueuedNs', second['payload'])
+            self.assertEqual(third['payload']['_enqueuedNs'], third['created_ns'])
+            returning = (third, second, first)
+            ids = [row['job_id'] for row in returning]
+            self.assertEqual(store.finish_claim('source', 'initial', [row['payload'] for row in returning],
+                                                source_ids=ids), 3)
+            # Legacy rows follow the rewritten queue position, which predates the limit observation.
+            self.assertEqual(counts(), (1, 2))
+
+            released('return')
+            rows = store.queued_jobs('source')
+            self.assertEqual([row['payload']['source']['path'] for row in rows],
+                             ['third.md', 'second.md', 'first.md'])
+            self.assertTrue(set(ids).isdisjoint(row['jobId'] for row in rows))
+            self.assertEqual([row['payload'] for row in rows], [row['payload'] for row in returning])
+            self.assertEqual(counts(), (1, 2))
+
+            released('replace', 'third.md')
+            replaced, *rest = store.queued_jobs('source')
+            self.assertNotEqual(replaced['jobId'], rows[0]['jobId'])
+            self.assertNotIn('_enqueuedNs', replaced['payload'])
+            self.assertEqual(rest, rows[1:])
+            self.assertEqual(counts(), (0, 3))
+
+            claimed = store.claim_jobs('source', os.getpid(), 'unmatched')
+            updated = dict(claimed[0]['payload'], partialCompile=True)
+            remaining = [updated, *(row['payload'] for row in claimed[1:])]
+            self.assertEqual(store.finish_claim('source', 'unmatched', remaining), 3)
+            reinserted, *rest = store.queued_jobs('source')
+            self.assertNotEqual(reinserted['jobId'], replaced['jobId'])
+            self.assertEqual(reinserted['payload'], updated)
+            self.assertEqual(rest, rows[1:])
+
+            reviews = store.claim_verify_batch(os.getpid(), 'verify', budget=2)['claimed']
+            self.assertEqual([row['payload']['targetPath'] for row in reviews],
+                             ['concepts/first.md', 'concepts/second.md'])
+            self.assertEqual([store.job_blob('verify', row['jobId']) for row in reviews],
+                             [b'first.md', b'second.md'])
+        self.assertEqual(ddl(root), release_ddl)
 
 
 class V1MigrationTests(FixtureCase):
