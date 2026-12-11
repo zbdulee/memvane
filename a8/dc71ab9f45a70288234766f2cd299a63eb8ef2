@@ -1,0 +1,14 @@
+tests/e2e/checkout-cache.test.mjs
+  h_42d950683aaaea 12,16
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "a8dc71ab9f45a70288234766f2cd299a63eb8ef2",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
