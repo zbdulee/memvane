@@ -1,0 +1,22 @@
+memvane/sync/README.md
+  h_42d950683aaaea 8
+memvane/sync/tests/integration/test_branch_held_proof.py
+  h_42d950683aaaea 1-207
+memvane/sync/tests/integration/test_branch_held_races.py
+  h_42d950683aaaea 1-191
+memvane/sync/tests/integration/test_branch_held_view.py
+  h_42d950683aaaea 31-36,43-44,59,61,119-121,179-242,287
+memvane/sync/view_ingest.py
+  h_42d950683aaaea 10-22,30,48,81-84,89-92,94,98,101-102,105,108-109,111-112,133,135,137,140-144,147,152,156,158-161,164-175,177-200,214-216,248,272,280-284,305-306,309-312,321,342-343,351-352,355,359-376,380,382-395,399-404,407,411,415-419,421-430,432-435,438-474
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "4a655b1da670c097a499c50211d4d0aaa9bcd872",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
