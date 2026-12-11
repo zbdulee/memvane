@@ -1,0 +1,32 @@
+.agents/plugins/marketplace.json
+  h_42d950683aaaea 11
+.claude-plugin/marketplace.json
+  h_42d950683aaaea 11
+.claude-plugin/plugin.json
+  h_42d950683aaaea 4
+.codex-plugin/plugin.json
+  h_42d950683aaaea 3
+docs/ROADMAP.md
+  h_42d950683aaaea 57,63-69,107,109,111-123,161
+memvane/learning/context_learning/teacher_model_tiers.py
+  h_42d950683aaaea 18
+memvane/ui/tests/integration/test_dashboard_preferences_compat.py
+  h_42d950683aaaea 16-17
+package.json
+  h_42d950683aaaea 3
+plugin.json
+  h_42d950683aaaea 3
+plugin.yaml
+  h_42d950683aaaea 2
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "2ae24768c1dae1c79d1cef21afbb075d0d70e6c7",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
