@@ -6,8 +6,8 @@ import {formatCount, safeText} from '../text';
 import {ActionConfirmModal} from './ActionConfirmModal';
 
 const REASONS: Record<string, string> = {
-  pending_retire_intents: '진행 중인 은퇴 정리가 있어 건너뜀',
-  ledger_untrusted: '은퇴 원장을 읽을 수 없어 건너뜀',
+  pending_retire_intents: '진행 중인 삭제 정리가 있어 건너뜀',
+  ledger_untrusted: '삭제 원장을 읽을 수 없어 건너뜀',
   inventory_refresh_required: '호스트 설치 목록 확인 필요',
   host_inventory_unavailable: '호스트 설치 목록 확인 실패 (다시 확인 가능)',
   wiki_host_inventory_unavailable: '호스트 설치 목록을 판정할 수 없음',
@@ -41,7 +41,7 @@ function appliedNotice(res: WikiTrashApplyResponse): string {
 function confirmItems(preview: WikiTrashPreview) {
   const items = [
     {label: '폐기 카드', value: `${formatCount(preview.totals.cards)}개`},
-    {label: '은퇴 보관본', value: `${formatCount(preview.totals.archives)}개`},
+    {label: '삭제 보관본', value: `${formatCount(preview.totals.archives)}개`},
     {label: '용량', value: formatBytes(preview.totals.bytes)},
   ];
   if (preview.totals.remaining > 0) {
@@ -80,7 +80,7 @@ function TrashModal(props: {
   return (
     <ActionConfirmModal
       title="위키 휴지통 비우기 확인"
-      description="폐기된(discarded) 카드와 은퇴 보관본(retired-wiki)을 지웁니다. 미리보기 뒤 바뀐 파일은 지우지 않습니다."
+      description="폐기된(discarded) 카드와 삭제 보관본(retired-wiki)을 지웁니다. 미리보기 뒤 바뀐 파일은 지우지 않습니다."
       items={confirmItems(props.preview)}
       listTitle="프로젝트별"
       list={summary(props.preview)}

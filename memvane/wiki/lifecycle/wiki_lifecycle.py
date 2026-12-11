@@ -107,7 +107,7 @@ from memvane.wiki.lifecycle import types as lifecycle_types
 from memvane.wiki.lifecycle import census_progress, wiki_source_retire
 
 DEFAULT_MAX_CARDS = 300
-# 카드 하나의 읽기 상한. 퇴역 helper와 같은 값이어야 한다 — 다르면 그 사이 카드가 매번 `blocked`가 된다.
+# 카드 하나의 읽기 상한. 카드 삭제(retire) helper와 같은 값이어야 한다 — 다르면 그 사이 카드가 매번 `blocked`가 된다.
 MAX_CARD_BYTES = wiki_source_retire.MAX_CARD_BYTES
 MAX_RETIRE_PER_RUN = 25
 # 레거시 카드 백필은 카드당 원문 해시 + 카드 원자 쓰기 1회다. 창(maxCardsPerScan)보다
