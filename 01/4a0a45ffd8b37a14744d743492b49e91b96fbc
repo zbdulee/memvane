@@ -1,0 +1,18 @@
+docs/ROADMAP.md
+  h_42d950683aaaea 63-64,113-126,165-166
+docs/dev/progress-wiki-stale-retire.md
+  h_42d950683aaaea 224,273,312
+memvane/wiki/compile/README.md
+  h_42d950683aaaea 25
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "014a0a45ffd8b37a14744d743492b49e91b96fbc",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
