@@ -50,7 +50,7 @@ test('every Python test module of the domain runners runs in exactly one part', 
   const modules = pythonModules(ROOT);
   const runners = runnerFiles(ROOT);
   assert.ok(runners.length >= 25, `runners ${runners.length}`);
-  // What the runners start: the tier directories next to each run.test.mjs.
+  // What the runners start: the tier directories next to each runner file.
   const started = new Set();
   for (const runner of runners) {
     const source = readFileSync(join(ROOT, runner), 'utf8');
@@ -58,7 +58,10 @@ test('every Python test module of the domain runners runs in exactly one part', 
     const tiers = named ? named[1].split(',').map((tier) => tier.trim().replace(/['"]/g, '')) : ['unit', 'integration'];
     for (const tier of tiers) {
       assert.ok(TIERS.includes(tier), `${runner}: tier ${tier} is not one parts.mjs splits`);
-      for (const file of testModules(join(ROOT, dirname(runner), tier), ROOT)) started.add(file);
+      for (const file of testModules(join(ROOT, dirname(runner), tier), ROOT)) {
+        assert.ok(!started.has(file), `${file} is started by more than one runner`);
+        started.add(file);
+      }
     }
   }
   // No runner starts a module the split does not know, and no tier module is left without a runner.

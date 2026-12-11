@@ -675,6 +675,65 @@ class OverlayRules(LocalInstall):
                 self.assertIsNone(self.config()['localLearning'])
                 self.assertEqual((store.read_bytes(), journal.read_bytes()), (torn, hot))
 
+    def test_selector_overlay_does_not_wait_for_a_locked_store(self):
+        from contextlib import closing
+        import sqlite3
+        from memvane.learning.api import select_published
+        from memvane.learning.context_learning import inference_score, live_select
+        from memvane.runtime.api import coordinator
+        from memvane.runtime.types import ServiceFailure
+
+        self.enroll()
+        config = self.config()['config']
+        store = self.state / 'store.sqlite'
+        opens = []
+        connect = sqlite3.connect
+
+        def observed_connect(database, *args, **kwargs):
+            if str(store) in str(database):
+                opens.append(kwargs.get('timeout', 5.0))
+            return connect(database, *args, **kwargs)
+
+        body = 'The emerald heron nests beside the north pond.'
+        wiki = self.fixture.wiki_name
+        candidate = {'path': wiki + '/heron.md', 'hash': hashlib.sha256(body.encode()).hexdigest(),
+                     'body': body, 'generation': 'gen-1', 'scope': self.decision['scopeId']}
+        request = {'prompt': 'Where does the heron nest?', 'config': config,
+                   'project_root': self.project, 'wiki_names': (wiki,),
+                   'scope_id': self.decision['scopeId'], 'lane': 'prompt'}
+        engine = mock.Mock()
+
+        def validate(_envelope):
+            if self.config()['localLearning'] is None:
+                raise ServiceFailure('request_changed')
+            self.fail('the worker read an overlay from the locked store')
+
+        chosen = ([candidate['path']], 'selected', {})
+        with mock.patch.object(live_select, 'choose', return_value=chosen) as choose:
+            with closing(connect(store, isolation_level=None)) as writer:
+                writer.execute('BEGIN EXCLUSIVE')
+                with mock.patch.object(sqlite3, 'connect', side_effect=observed_connect):
+                    locked = select_published([candidate], **request)
+                    reply = inference_score.infer(
+                        engine, coordinator(self.runtime), validate,
+                        {'namespace': 'selector-fixture', 'request': {'query_lane': 'prompt'}},
+                        time.monotonic() + 3, 0.0, cancelled=lambda: False, failure=lambda exc: exc.code)
+                writer.execute('ROLLBACK')
+            choose.assert_not_called()
+            self.assertEqual((locked['candidate_count'], locked['reason'], locked['final_results']),
+                             (1, 'candidate_unavailable', []))
+            engine.run.assert_not_called()
+            self.assertEqual(reply['status'], 'request_changed')
+            self.assertIsNone(reply['prediction'])
+            self.assertEqual(opens, [0.0, 0.0])
+            recovered = select_published([candidate], **request)
+            choose.assert_called_once()
+        self.assertEqual((recovered['candidate_count'], recovered['reason'], recovered['final_results']),
+                         (1, 'selected', [candidate]))
+        with mock.patch.object(sqlite3, 'connect', side_effect=observed_connect):
+            self.assertIsNotNone(self.config()['localLearning'])
+        self.assertEqual(opens, [0.0, 0.0, 2.0])
+
     def test_store_node_on_another_device_after_the_read_gives_no_overlay(self):
         """The state and store nodes are observed before and after the store read in this process, dev included."""
         import sqlite3

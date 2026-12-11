@@ -208,6 +208,72 @@ class EditRecall(HostInstallCase):
         self.assertEqual((row['selection'], row['selectorReason']), ('default_rank', 'ranked'))
         self.assertEqual(len(capture), 1)
 
+    def test_selected_edit_records_only_identity_of_a_rejected_card(self):
+        alternate = self.fixture.write_note('notes/other.md', 'Alternate original.\n')
+        card = self.fixture.write_card('migration.md', title='Emerald heron', sources=[alternate],
+                                       body=CARD_BODY + 'An alternate marker.\n')
+        self.fixture.git('add', '--', str(alternate), str(card))
+        self.fixture.commit('publish a second selector candidate', everything=False)
+        self.install.settle()
+        stale = self.project / 'notes/heron.md'
+        stale.write_bytes(stale.read_bytes()[::-1])
+
+        def select(pool, **_kwargs):
+            self.assertEqual(len(pool), 2)
+            return {'reason': 'selected', 'final_results': pool}
+
+        with mock.patch('memvane.learning.api.selector_prepared', return_value=True), \
+                mock.patch('memvane.learning.api.select_published', side_effect=select):
+            answer, capture = self.posttool(edit_payload('selector-drops-stale'))
+        self.assertIn('An alternate marker.', context(answer))
+        [event] = self.edit_events('selector-drops-stale')
+        self.assertEqual((event['outcome'], event['rankedOverlap']), ('served', 2))
+        self.assertEqual([Path(row['path']).name for row in event['cards']], ['migration.md'])
+        self.assertEqual(event['selected'], event['cards'])
+        [dropped] = event['sourceRejectedCards']
+        self.assertEqual(set(dropped), {'path', 'sha'})
+        self.assertEqual(Path(dropped['path']).name, 'heron.md')
+        expected_sha = hashlib.sha256((self.fixture.wiki / 'heron.md').read_bytes()).hexdigest()
+        self.assertEqual(dropped['sha'], expected_sha)
+        self.assertNotIn(EDIT_TEXT.strip(), json.dumps(event))
+        self.assertEqual(capture[0][2]['edit_event']['injected_ids'], [event['cards'][0]['path']])
+
+    def test_ranked_edit_drops_a_stale_top_card_without_refilling(self):
+        lower = self.fixture.write_note('notes/migration.md', 'Unchanged supporting source.\n')
+        card = self.fixture.write_card('migration.md', title='Emerald heron', sources=[lower],
+                                       body=CARD_BODY + 'A separate supporting card.\n')
+        self.fixture.git('add', '--', str(lower), str(card))
+        self.fixture.commit('publish a second ranked card', everything=False)
+        self.install.settle()
+        top = self.project / 'notes/heron.md'
+
+        answer, capture = self.posttool(edit_payload('fresh-top'))
+        self.assertIn('zqheronx', context(answer))
+        [event] = self.edit_events('fresh-top')
+        self.assertEqual((event['outcome'], event['selection'], event['pool']), ('served', 'default_rank', 2))
+        self.assertEqual([Path(row['path']).name for row in event['cards']], ['heron.md'])
+        self.assertEqual({Path(row['path']).name for row in capture[0][4]}, {'heron.md', 'migration.md'})
+
+        original = top.read_bytes()
+        top.write_bytes(original[::-1])
+        for session, lower_present in (('stale-top', True), ('all-stale', False)):
+            with self.subTest(lower_present=lower_present):
+                if not lower_present:
+                    lower.unlink()
+                answer, capture = self.posttool(edit_payload(session))
+                [event] = self.edit_events(session)
+                self.assertEqual((answer, event['outcome'], event['reason'], event['cards']),
+                                 ({}, 'empty', 'source_currentness_empty', []))
+                self.assertEqual((event['selection'], event['pool'], event['selected']), ('default_rank', 2, []))
+                self.assertEqual(capture[0][5], [])
+                self.assertEqual(capture[0][2]['edit_event']['injected_ids'], [])
+
+        self.fixture.git('restore', '--', 'notes/heron.md')
+        restored, _ = self.posttool(edit_payload('restored-top'))
+        self.assertIn('zqheronx', context(restored))
+        [event] = self.edit_events('restored-top')
+        self.assertEqual([Path(row['path']).name for row in event['cards']], ['heron.md'])
+
     def test_search_past_the_budget_injects_nothing_and_captures_nothing(self):
         from memvane.recall import api as recall_api
         original = recall_api.serve_endpoint_recall

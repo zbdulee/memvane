@@ -59,7 +59,7 @@ import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_SECONDS, REST_SECONDS, runnerFiles } from '../tests/support/parts.mjs';
+import { DEFAULT_SECONDS, REST_SECONDS, isRunnerPath, moduleDomain, runnerFiles } from '../tests/support/parts.mjs';
 import { testModules } from '../tests/support/runner.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -157,10 +157,8 @@ const isTestFile = (file) => file.startsWith('tests/') || /^memvane\/.+\/tests\/
 // shared helpers (temp, timing, wiki_trust and the Python helpers) stay in closures.
 export const HARNESS = ['tests/support/runner.mjs', 'tests/support/parts.mjs', 'scripts/development_guard.py', 'scripts/test_part.mjs'];
 const isHelperFile = (file) => (isTestFile(file) || file.startsWith('scripts/')) && !HARNESS.includes(file);
-// A domain runner: a run.test.mjs directly under a tests directory of memvane/ (tests/support/parts.mjs).
-const isRunnerPath = (path) => /^memvane\/(?:.+\/)?tests\/run\.test\.mjs$/.test(path);
-const runnerDir = (runner) => runner.slice(0, -'run.test.mjs'.length);
-const runnerDomain = (runner) => runner.slice('memvane/'.length, -'/tests/run.test.mjs'.length);
+const runnerDir = (runner) => runner.slice(0, runner.lastIndexOf('/') + 1);
+const runnerDomain = (runner) => moduleDomain(runner).slice('memvane/'.length);
 
 /** Context names of the map, longest first (`wiki/card` before `wiki`). */
 export function contextNames(contextMap) {
@@ -452,6 +450,7 @@ export function estimateSeconds(file, durations, modules, standaloneCount, runne
  * Batches of `{ script, files, seconds }`. A file above 900 s runs alone on the
  * long limit; other files are packed first-fit decreasing up to FILL x 900 s, and
  * a file between that fill and 900 s runs alone on the focused limit.
+ * Split runners in the same domain keep separate time budgets.
  */
 export function packBatches(tests) {
   const fill = FOCUSED_SECONDS * FILL;
@@ -462,7 +461,9 @@ export function packBatches(tests) {
         ...(t.seconds > LONG_SECONDS * FILL ? { warning: 'recorded duration near the 1,800 s limit' } : {}) });
       continue;
     }
-    const open = batches.find((b) => b.script === 'test:focused' && b.seconds + t.seconds <= fill);
+    const domain = t.runner ? runnerDomain(t.file) : null;
+    const open = batches.find((b) => b.script === 'test:focused' && b.seconds + t.seconds <= fill
+      && (!domain || !b.files.some((f) => isRunnerPath(f) && runnerDomain(f) === domain)));
     if (open) {
       open.files.push(t.file);
       open.seconds += t.seconds;
@@ -479,7 +480,7 @@ export function planErrors(contextMap, runners) {
   const domains = new Set(runners.map(runnerDomain));
   return [
     ...[...contexts].filter((c) => !domains.has(c)).sort().map((c) => `context ${c} has no memvane/${c}/tests/run.test.mjs`),
-    ...[...domains].filter((d) => !contexts.has(d)).sort().map((d) => `runner memvane/${d}/tests/run.test.mjs has no context`),
+    ...runners.filter((file) => !contexts.has(runnerDomain(file))).sort().map((file) => `runner ${file} has no context`),
   ];
 }
 
@@ -489,20 +490,30 @@ function selectUnits(ctx, { runners, standalone, modulesOf }) {
   const resolveRef = helperIndex(Object.keys(refsAll).filter(isHelperFile));
   const units = new Map();
   const selected = new Map();
+  const domainModules = new Map();
   for (const runner of runners) {
     const dir = runnerDir(runner);
     const modules = modulesOf(runner);
+    if (!domainModules.has(dir)) domainModules.set(dir, []);
+    domainModules.get(dir).push(...modules);
     for (const module of modules) {
       const closure = testClosure([module], refsAll, resolveRef);
       units.set(module, { group: runner, closure });
       const reason = unitReason(closure, ctx);
       if (reason) selected.set(module, reason);
     }
-    // A change under the runner's tests/ that none of its modules reaches runs all of them.
+  }
+  // A runner's fallback selections do not count as references from its siblings.
+  const directlySelected = new Map(selected);
+  for (const runner of runners) {
+    const dir = runnerDir(runner);
+    // A change under tests/ that no module in the domain reaches runs all its modules.
     const owned = changes.find((c) => c.path.startsWith(dir) && !c.path.endsWith('.test.mjs')
-      && !modules.some((m) => selected.get(m)?.includes(c.path)));
+      && !domainModules.get(dir).some((m) => directlySelected.get(m)?.includes(c.path)));
     if (owned || changes.some((c) => c.path === runner)) {
-      for (const module of modules) if (!selected.has(module)) selected.set(module, `owns ${(owned || { path: runner }).path}`);
+      for (const module of modulesOf(runner)) {
+        if (!selected.has(module)) selected.set(module, `owns ${(owned || { path: runner }).path}`);
+      }
     }
   }
   for (const file of standalone) {
@@ -854,7 +865,13 @@ const npmStep = (script, files = []) => ['npm', ['run', '--silent', script, ...(
 
 /** `{ "<domain>": [module, ...] }` of the runners among `tests`, for MEMVANE_TEST_MODULES. */
 export function moduleSelection(tests) {
-  return Object.fromEntries(tests.filter((t) => t.runner).map((t) => [runnerDomain(t.file), t.modules]));
+  const byDomain = new Map();
+  for (const test of tests.filter((t) => t.runner)) {
+    const domain = runnerDomain(test.file);
+    if (!byDomain.has(domain)) byDomain.set(domain, []);
+    byDomain.get(domain).push(...test.modules);
+  }
+  return Object.fromEntries([...byDomain].map(([domain, modules]) => [domain, modules.sort()]));
 }
 
 async function runBatch(root, batch, tests, { step, log, recheck, busyWait }) {

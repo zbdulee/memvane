@@ -508,12 +508,12 @@ def _ensure(root, python, deadline, *, spawn=None, ensure_service=None):
         state = ensure_service(python=python, learning_root=root)
     except Exception as exc:
         from memvane.kernel.resource_deferred import ResourceDeferred
-        if isinstance(exc, ResourceDeferred) and str(exc) == 'laya_service_protocol_mismatch':
-            raise ServiceFailure('version_mismatch',
-                timing={'host_reason': 'laya_service_protocol_mismatch'}) from exc
         if isinstance(exc, ResourceDeferred):
+            reason = str(exc)
+            if reason in ('laya_service_protocol_mismatch', 'laya_service_newer_bundle'):
+                raise ServiceFailure('version_mismatch', timing={'host_reason': reason}) from exc
             code = {'laya_service_replacement_refused': 'start_refused',
-                    'live_write_requires_plugin_cache': 'start_path_invalid'}.get(str(exc), 'resource_deferred')
+                    'live_write_requires_plugin_cache': 'start_path_invalid'}.get(reason, 'resource_deferred')
         elif isinstance(exc, PermissionError):
             code = 'permission_denied'
         elif isinstance(exc, OSError):

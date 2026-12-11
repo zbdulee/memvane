@@ -60,7 +60,7 @@ checkout of this repository.
 
 | ID | Where | When | Check |
 |---|---|---|---|
-| Q1 RS-AGED | smoke account | right before and right after the update | A long-lived install whose stored device number differs from the live one: five prompts that target different cards and one edit. Stage medians (`pinMs`, `lexicalMs`, `stillCurrentMs`) at most 50 ms, the edit indexed, the sync pass shorter than before the update. When the stored and live device numbers are equal the device item is `NOT RUN`. |
+| Q1 RS-AGED | smoke account | right before and right after the update | A long-lived install whose stored device number differs from the live one: five prompts that target different cards, plus three edits before and three edits after the update. The operator judges Q1 (`PASS`, `FAIL` or `BLOCKED`) from the evidence: each edit's arrival record, the recall stage values and the hook log. After the update the stage medians (`pinMs`, `lexicalMs`, `stillCurrentMs`) are at most 50 ms, no `wake.sync` pass failed, and every edit's own new bytes reached the pinned fixture view's head (see below). The tools collect that evidence and compute a reference value; `gate.json` keeps it under `informational`, and it is never part of the judged items, the `verdict` exit code or the release conditions. When the stored and live device numbers are equal the device item is `NOT RUN`. |
 | Q2 RS-core | smoke account | the day of the update | The steps below on a new synthetic project. |
 | Q3 first daily check | working machine | the day of the update | Read-only: the SLO summary of the existing installs after the update, no process of an older version, selector maintenance completed, stored and live device numbers per install. |
 | Q4 SLO | working machine | 24 hours and 7 days | No `over` line in the SLO summary of the canary and the large project. |
@@ -71,6 +71,238 @@ A failed item is the first item of the next patch. A defect that stops recall
 or can damage data is patched the same day. A release that must be undone is
 undone by a higher version, never a lower one. A day when the smoke account
 cannot be reached or is not prepared records Q1 and Q2 as `BLOCKED`.
+
+### Q1 RS-AGED
+
+Q1 keeps its own private record directory, the record of the run that
+prepared the long-lived fixture (call it `AGED`), apart from the day's Q2
+record directory (`Q2`). `AGED/plan.json` holds that fixture's
+`remoteFixture`, `cards` and `roles`; `AGED/aged-fixture.json` holds
+`installId` (the fixture install's directory name under the account's
+`~/.local/state/memvane/v2/installs/`) and `fixture` (the project path on
+the account). An interactive Claude Code session runs in the fixture
+directory inside the `aged-claude` screen session, prepared as the RS-core
+sessions are. Q2 never writes to `AGED`, and Q1 never writes to `Q2` except
+for `aged.json`.
+
+Each run picks two labels of its own, 2 to 12 characters of `A-Z` and `0-9`
+(below `B1116` before and `A1116` after the update). A label of an earlier run
+is never reused: its prompt hashes and attempt records belong to that run.
+
+1. Before the update: `release_smoke.py aged-prompts --out AGED --label B1116`
+   writes eight single-line prompts (`B1116-Q1..Q5`, each targeting one card,
+   and `B1116-E1..E3`, each asking the `Edit` tool to append a ~300-character
+   paragraph to the edit card's source).
+   `release_smoke.py aged-run --remote USER@HOST --out AGED --label B1116`
+   sends them in order. It first rewrites the edit prompts with a fresh
+   attempt id: each paragraph carries a mark made of the label, the edit
+   number and that id, and names the source path and the edit number, so the
+   bytes an edit leaves were never published before. It then pins the
+   fixture: the install journal's selection (this install, its scope, store
+   incarnation and store file, serving the fixture project), the checkout
+   (root and branch key) and the store's one `views` row of that checkout's
+   worktree (`worktrees.canonical_root`) and branch key. The pin also keeps
+   the product's log refusal count (`events.refused.json`). For each edit it
+   reads the pin, the source and the pinned view's head right before the
+   prompt, sends the prompt, and waits until that view's head holds the new
+   bytes the edit left at a later ordinal than before the edit; the next edit
+   is sent only after that arrival. Every observation must show the same pin.
+   It records the attempt in `AGED/aged-B1116-attempts.json`: the attempt id,
+   the pin, the view, the refusal count and per edit the attempt id, prompt
+   SHA and mark it was made for, the observation before it, the bytes it left
+   and its arrival (view, generation, ordinal, time). No log row settles the
+   wait and no other view's head counts.
+   `release_smoke.py aged-collect --remote USER@HOST --out AGED --label B1116`
+   copies the rows into `AGED/aged-B1116.json` before the update touches the
+   install. It matches each edit record to the plan's edit prompt of the
+   same name: a record of another attempt, prompt SHA or mark becomes
+   `attempt_mismatch`. It reads the install log with its rotated generations
+   (`events.jsonl.2`, `.1`, then the live file) after the observation window
+   of the last edit prompt has ended (it waits for the rest of the window
+   once) and checks the span.
+2. Update the plugins (the Q2 update step), then restart the `aged-claude`
+   session so its hooks are the updated plugin's.
+3. After the update: the same three commands with `--label A1116`.
+4. `release_smoke.py aged-judge --out AGED --before B1116 --after A1116 --aged-out Q2`
+   writes `Q2/aged.json` and prints the reference value computed from that
+   file.
+5. Q2's `verdict --out Q2` reads `Q2/aged.json` and records the reference
+   value under `informational` in `gate.json` and in a separate reference
+   table of `gate-after-release.md`, after the judged items. Without that
+   file the reference value is `NOT RUN`; with the file and no rows after
+   the update it is `BLOCKED`. A file that cannot be read, parsed or
+   computed records the reference as `BLOCKED` with `unavailable` and the
+   reason; the judged items and both gate files are written as usual.
+6. The operator takes the independent log evidence below and judges Q1.
+
+#### Q1 evidence for the operator
+
+The operator judges from three kinds of evidence. The collected files in
+`AGED` are working copies; the hook log comes from the install itself.
+
+| Evidence | Where | What the operator reads |
+|---|---|---|
+| Edit arrival records | `AGED/aged-A1116-attempts.json` and `sync.edits` of `AGED/aged-A1116.json` | per edit of the current attempt: attempt id, prompt SHA and mark matching the plan's prompt, state `arrived`, the arrival's view, generation, ordinal and time, each arrival after the previous one; `sync.pin` the same in every observation |
+| Recall stage values | `after` of `Q2/aged.json` (the question prompts' `recall` rows) | `pinMs`, `lexicalMs`, `stillCurrentMs` per prompt and their medians |
+| Hook log (independent) | on the smoke account, the install state root `~/.local/state/memvane/v2/installs/<installId>/` with `<installId>` from `AGED/aged-fixture.json`: the inode and size of `events.jsonl`, `events.jsonl.1` and `events.jsonl.2` before the first edit and after the window, then a copy of `events.jsonl` and, when it exists, `events.refused.json` | whether a rotation happened during the window; without one, every row of the live file whose `ts` falls in the observation window, in any line position |
+| Refusal count at the pin | `refusedAtPin` at the top level of `AGED/aged-<LABEL>-attempts.json` (written by `aged-run` when it pins the install) | the count of log writes the product had refused before the first edit: `0` when the counter file did not exist, empty (`null`) when it could not be read |
+
+The product's log writer (`memvane/diagnostics/event_log.py`) appends every
+row to the live file `events.jsonl` (`_write`). When the live file passes
+4 MiB, a rotation (`_rotate`) moves `events.jsonl.1` to `events.jsonl.2`,
+replacing it, and then the live file to `events.jsonl.1`; the next row
+creates a new live file. A row's `ts` is taken before the writer gets the
+log lock, so once a rotation happens the rows of one stretch of time can be
+spread over several files, and an older one may already be gone. Q1
+therefore judges only a window in which no rotation happened: the whole
+window is then in the live file. `events.refused.json` is created by the
+first refusal the product counts, so a run without a counted refusal has
+none, and that absence means a count of `0`.
+
+The window of a label starts at its first edit prompt row and ends 300 s
+after its last edit prompt row. Each is found by content: the `recall` row
+whose `prompt.sha256` is that edit's `promptSha256` in
+`AGED/aged-<LABEL>-attempts.json`.
+
+1. Before the first edit of the label (before `aged-run`), record on the
+   smoke account, for `events.jsonl`, `events.jsonl.1` and `events.jsonl.2`,
+   whether each exists and its inode and size.
+2. After the window end, record the same list again. If any of the three
+   has another inode than before, or `.1` or `.2` exists now and did not
+   before, a rotation happened during the window: Q1 of this label is
+   `BLOCKED`, and the label is measured again with a new attempt.
+3. Without a rotation, record the size, inode and SHA-256 of
+   `events.jsonl` (and of `events.refused.json` when it exists), copy them
+   unchanged into `AGED/q1-log-<LABEL>/` in the private evidence store, and
+   record the same values again. A different size or hash means a write
+   during the copy: take the copy again. A different inode is a rotation
+   (step 2).
+4. From the copied live file, find the first and the last edit prompt's
+   `recall` rows by their `prompt.sha256`, and list every row whose `ts`
+   lies from the first one to 300 s after the last one, whatever its line
+   position. Record the `wake.sync` rows with `outcome: failed`, the rows
+   that carry `dropped`, and the hook rows of the `aged-claude` session
+   after the last edit prompt and the `install` each names.
+5. Read the refusal count after the window: the integer `refused` of the
+   copied `events.refused.json`, or `0` when the file is absent. Compare it
+   with `refusedAtPin` of `AGED/aged-<LABEL>-attempts.json`.
+6. Write both inode and size lists, the counts, the file hashes and the
+   result into the Q1 evidence rows of the gate run record.
+
+Q1 is `PASS` when, after the update, the stage medians are at most 50 ms,
+every edit of the current attempt arrived in the pinned view's head in
+order, no rotation happened during the window, the copied live file has no
+`wake.sync` row with `outcome: failed` timed in the window and no row with
+`dropped`, the refusal count equals `refusedAtPin`, and the session's hook
+rows after the last edit name the pinned `installId` (only the selected
+route writes them). An edit whose bytes the head never held, or a failed
+pass in the window, is `FAIL`. Q1 is `BLOCKED` when the evidence is missing
+or contradicts itself: either inode and size list is missing, a rotation
+happened during the window, the copy cannot be taken stable,
+`events.jsonl` is absent or cannot be read, the first or the last edit
+prompt's `recall` row is not in the copied live file, `refusedAtPin` is
+empty, `events.refused.json` exists without an integer `refused`, the count
+after the window differs from `refusedAtPin`, a row carries `dropped`, the
+session has no hook row after the last edit or one names another install,
+or an edit record does not match the plan.
+
+A log-based `PASS` means that no failure was observed in the window. It
+does not exclude a failed pass whose row is absent from the copy, in two
+cases the file checks cannot see:
+
+- `_write` drops a row when it cannot get the shared lock on `events.lock`
+  within its short retries (`events_lock_busy`), and that refusal does not
+  raise the refusal counter. The process carries its unwritten count as
+  `dropped` only on its next written row; a process that writes no other row
+  leaves no trace.
+- A row whose `ts` falls in the window but whose append happens after the
+  live file was copied is not in the copy.
+
+The gate run record states this with the result: `PASS (no failure observed
+in the window; rows dropped while the log lock was busy, or appended after
+the copy, are not excluded)`.
+
+The reference value (`judge_aged`) computes, after the update:
+
+1. The median `pinMs`, `lexicalMs` and `stillCurrentMs` of the five question
+   prompts' `recall` rows is at most 50 ms each.
+2. Every edit reached the pinned view's head and no pass failed
+   (`aged_edit_check` in `scripts/release_smoke.py`), edit by edit and
+   without pairing an edit with a sync pass. An edit's record counts only
+   when it was made in the attempt of the current plan prompts, for that
+   prompt's SHA and mark. Its arrival counts only when it names the pinned
+   view, its bytes differ from both the source and the view head observed
+   right before the edit, its head has a later ordinal and another
+   generation than that starting head, its time is not before the starting
+   observation, and the edit started at or after the previous edit's
+   arrival.
+
+| Edit state (`aged-run`) | Meaning | Reference value after the update |
+|---|---|---|
+| `arrived` | the pinned view's head held the edit's new bytes | needed by every edit for PASS |
+| `timeout` | the edit left new marked bytes; the head never held them before the wait ended | FAIL (`the edit was not indexed (n)`) |
+| `already_in_store` | the bytes were in the view head or had a source interval in the view before the edit | BLOCKED |
+| `mark_present` | the attempt's mark was in the source before the edit | BLOCKED |
+| `no_edit` | no new bytes with the mark (the agent did not apply the edit) | BLOCKED |
+| `pin_changed` | an observation showed another install selection, store, checkout, branch or view than the pin | BLOCKED |
+| `out_of_order` | the view head went back to an ordinal before the edit's starting head | BLOCKED |
+| `unobservable` | the pin, the source or the view head could not be read before the edit or at the end of the wait | BLOCKED |
+| `not_sent`, `not_reached` | the prompt was not delivered, or the run stopped before the edit | BLOCKED |
+| `attempt_mismatch` (`aged-collect`) | the record was made for another attempt, prompt SHA or mark than the plan's edit prompt (a label prepared again, or a run stopped between the plan and the attempts file) | BLOCKED |
+
+| After the update | Reference value |
+|---|---|
+| a `wake.sync` row with `outcome: failed` in the span | FAIL (`after sync failed (n)`) |
+| an edit in `timeout` | FAIL |
+| a stage median over 50 ms or without samples | FAIL |
+| no pinned view (`viewError`), an edit record that is not a plan edit, an edit in another state than `arrived` or `timeout` (or a `timeout` of another attempt), an `arrived` record that does not prove new bytes in the pinned view in order, or an incomplete log span | BLOCKED |
+| none of the above | PASS |
+
+The log span runs from the first edit prompt row to a window (300 s) after
+the last one. It is incomplete, and failures cannot be counted as zero, when
+the window had not ended when the log was read, the last prompt row has no
+time, a sent edit has no prompt row, a rotated generation between the span
+start and the live file is missing, a log file could not be read or a
+rotation moved one while it was read, a line after the span start cannot be
+parsed or lacks its newline (a short write), a row in the span carries the
+product's `dropped` count, or the product's refusal count differs from the
+one at the pin or cannot be read (a refused write leaves no row, and its
+`dropped` count reaches the log only with that process's next written
+line). Failed passes, timed-out edits and missing evidence before the update
+are noted in the reference value, not counted.
+
+The sync-time comparison is informational. It never changes the reference
+value; `gate.json` keeps it under the reference item's `sync` with
+`informational: true` (`beforeMs`, `afterMs`, `limitMs`, `overLimit`,
+sample counts and reference outcomes per side), and the note ends with
+`(informational)`. When the reference data cannot be read or computed, `sync`
+holds `unavailable` with the reason and the rest of the reference value is
+computed as usual; a damaged attempts file of an earlier label leaves `reused` unknown
+and a malformed source interval of the current label leaves that edit out,
+and both record the error. Medians are compared only with at least three samples
+a side, against `before + max(100 ms, 10% of before)`. A sample comes from
+`bind_edit_samples`, which keeps only an edit whose pass is certain:
+
+- its recorded attempt changed the bytes, left its mark, and wrote bytes no
+  other attempt of the record directory wrote and that were not the
+  fixture's starting bytes (a revert or a resend of the same text is
+  dropped, and so is an edit whose reuse is unknown);
+- the pinned view has exactly one source interval of those bytes for the
+  path, and the generation that opened it still exists (`aged-run` keeps the
+  intervals it saw, because store retention later drops closed source rows);
+- exactly one `wake.sync` row with `outcome: indexed` names that generation,
+  after the edit's last prompt row, and an `index.publish` row with
+  `outcome: published` names the same generation.
+
+A pass that did not log its result for the opening generation leaves the
+edit out even when a later pass of another change keeps the bytes, and one
+pass is never the sample of two edits.
+
+The tolerance `max(100 ms, 10% of before)` is calibrated from 15 same-bundle
+fixed-size edits (`sd ~28 ms`, `cv ~5.4%`, 3-sample median spread `~10%`).
+Three edits per phase instead of one add 4 edit turns, about 9 s of
+sync work and 1.5 to 2 minutes of sequential send, turn and settlement time
+per Q1 run.
 
 ### RS-core
 
@@ -131,7 +363,7 @@ request is longer than the shortest edit that starts an edit recall.
 | `memvane/learning/**` (cycle, teacher, apply) | the mock end-to-end learning check (in the suite) and the real-model learning proof |
 | `memvane/learning/**` (enrollment, renewal, enable) | old-bundle tests; selector maintenance `completed` on every install within 24 hours of the update |
 | `memvane/sync/**`, `skills/update/**` | RQA-SYNC-01, RQA-GIT-02 |
-| `memvane/wiki/**`, `skills/wiki-*/**` | RQA-WIKI-02; RQA-WIKI-01 after its cost limit is approved |
+| `memvane/wiki/**`, `skills/wiki-*/**` | RQA-WIKI-02; RQA-WIKI-01 after wiki call cost approval (built-in budget defaults) |
 | `memvane/install/**`, `memvane/provider/embed_runtime.py`, `locks/**`, `skills/setup/**` | RQA-INST-01, RQA-INST-03, RS-MODELURL |
 | `hooks/**`, host manifests, `memvane/route/**`, `memvane/settings/config.py` | all of RS-core and RQA-GIT-02 |
 | documents only | RS-ID and RS-RECALL |
@@ -139,8 +371,8 @@ request is longer than the shortest edit that starts an edit recall.
 ## Evidence to retain
 
 Keep the run record (the gate table, `gate.json`, the copied event rows, the
-identity and model address records, the SLO outputs) in the private evidence
-store. The copied rows hold counts, reasons, times and hashes only. Release
+identity and model address records, the SLO outputs, the Q1 log copies
+`AGED/q1-log-<LABEL>/` with their hashes) in the private evidence store. The copied rows hold counts, reasons, times and hashes only. Release
 notes carry summaries and hashes, and name every OS or host that was not
 verified. The smoke machine and its account are named only in the private
 record.

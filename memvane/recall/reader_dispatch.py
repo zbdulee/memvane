@@ -225,22 +225,22 @@ def auxiliary_wiki_row(path: str, body: str, wiki_roots) -> bool:
     return path.startswith(name + '/') and is_wiki_meta_page(path[len(name) + 1:])
 
 
-def _card_spans(store, pin, rows, name, status, deadline):
+def _card_source_evidence(store, pin, rows, name, status, deadline):
     from memvane.store.types import BlobStoreError
     remaining = deadline - time.monotonic()
     if remaining <= 0 and status == 'deferred_deadline':
-        return {}
+        return {}, {}
     if remaining <= 0:
         raise ValueError('reader_snapshot_deadline')
     try:
         return store.card_locations(pin, [row['path'][len(name)+1:] for row in rows],
-                                    deadline_seconds=min(30, remaining))
+                                    deadline_seconds=min(30, remaining), include_revisions=True)
     except (BlobStoreError, ValueError) as exc:
         reason = getattr(exc, 'reason', str(exc))
         if (status != 'deferred_deadline' or time.monotonic() < deadline or
                 reason not in ('reader_snapshot_deadline', 'vector_deadline_exceeded', 'fts_deadline_exceeded')):
             raise
-        return {}
+        return {}, {}
 
 
 def _reader_remaining(deadline):
@@ -650,7 +650,7 @@ def _query_persisted_schema3(endpoint, *, checkout, prompt, query_vector, deadli
                 if stages is not None:
                     stages.update(queries=list(queries), lexical=lexical, semantic=None, status='skipped')
                 return ReaderResult('schema3', endpoint.endpoint_id, selected.epoch, pin.gen_id,
-                                    [], 'skipped', frozenset(), {})
+                                    [], 'skipped', frozenset(), {}, handle.checkout_digest)
 
             partial = store_api.pinned_vector(store, pin) is None or record.get('vector_profile') is None
             qv, vector, proof, eff_deadline = _resolve_search_vector(
@@ -670,7 +670,7 @@ def _query_persisted_schema3(endpoint, *, checkout, prompt, query_vector, deadli
                                   emptied=(store, pin, queries, excluded, status, eff_deadline), stages=stages)
             started = time.monotonic()
             try:
-                spans = _card_spans(store, pin, rows, name, status, eff_deadline)
+                spans, revisions = _card_source_evidence(store, pin, rows, name, status, eff_deadline)
             finally:
                 if timings is not None:
                     timings['locationsMs'] = round((time.monotonic() - started) * 1000, 3)
@@ -679,8 +679,9 @@ def _query_persisted_schema3(endpoint, *, checkout, prompt, query_vector, deadli
             if nearest is not None and _vector_proof(authority, None, decision, provider, eff_deadline) != proof:
                 raise ValueError('reader_vector_caller_unproved')
             locations = {name + '/' + path: tuple(found) for path, found in spans.items() if found}
+            published = {name + '/' + path: found for path, found in revisions.items()}
             return ReaderResult('schema3', endpoint.endpoint_id, selected.epoch, pin.gen_id,
-                                rows, status, frozenset(), locations)
+                                rows, status, frozenset(), locations, handle.checkout_digest, published)
 
     # A row-format head that moved between the pin and its read refuses with
     # view_head_changed; recall pins the new head once and never serves another view.

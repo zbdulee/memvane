@@ -14,11 +14,11 @@ host has MemVane enabled any more (every host record readable and empty for
 the grace of ``host_bundle.UNINSTALLED_GRACE_SECONDS``). A client from a newer bundle asks the running service to
 drain: listeners close (clients see an absent socket and serve lexical
 results), in-flight requests finish, owner leases are released, then the
-successor takes the service lease. An older client attaches to a newer
-service while their protocol matches; otherwise it stays degraded.
-
-The embedding worker is started through ``start_owned_embed_service`` with
-the reviewed provider/worker bytes unchanged. Hooks never wait for a model.
+successor takes the service lease. An older embedding client can attach to a
+newer service when their protocols match. A 1.1.16+ learning client falls back
+when it detects a compatible newer resident (``laya_service_newer_bundle``). The
+embedding worker starts through ``start_owned_embed_service`` with the
+reviewed provider/worker bytes. Embedding hooks do not wait for model startup.
 """
 from __future__ import annotations
 
@@ -343,8 +343,9 @@ def ensure_service(*, root=None, python=None, learning_root=None, spawn=None):
     """Start, attach to or replace the per-user service; never waits for it.
 
     Returns ``ready``, ``starting`` or ``replacing``; raises ResourceDeferred
-    ``laya_service_protocol_mismatch`` for an older client of an incompatible
-    newer service. ``python`` asks for that interpreter (learning inference).
+    ``laya_service_protocol_mismatch`` for an incompatible newer service or
+    ``laya_service_newer_bundle`` when a compatible newer host owns inference.
+    ``python`` asks for that interpreter (learning inference).
     A copy outside a host install path never starts, replaces or joins the
     live service (ResourceDeferred ``live_write_requires_plugin_cache``).
     """
@@ -362,16 +363,18 @@ def ensure_service(*, root=None, python=None, learning_root=None, spawn=None):
         if not _lease_held(root):
             _spawn(root, python=python, learning_root=learning_root, spawn=spawn)
         return 'starting'
-    status = answer.get('status')
+    status, owner_bundle = answer.get('status'), answer.get('bundle')
+    compatible = PROTOCOL in (answer.get('protocols') or ())
+    if (python is not None and compatible and isinstance(owner_bundle, dict)
+            and newer(owner_bundle, mine)):
+        raise _deferred('laya_service_newer_bundle')
     if status == 'draining':
         _spawn(root, python=python, learning_root=learning_root, spawn=spawn)
         return 'replacing'
-    replace = newer(mine, answer.get('bundle'))
-    compatible = PROTOCOL in (answer.get('protocols') or ())
-    if (not replace and python is not None and answer.get('python') != str(python)
-            and compatible and mine.get('version') == (answer.get('bundle') or {}).get('version')):
-        # A learning request needs the trainer interpreter; same release only.
-        replace = True
+    # A learning request needs the trainer interpreter; same release only.
+    replace = bool(newer(mine, owner_bundle) or (
+        python is not None and answer.get('python') != str(python) and compatible
+        and mine.get('version') == (owner_bundle or {}).get('version')))
     if replace:
         reply = exchange(root, {'command': 'drain', 'protocols': list(PROTOCOLS),
                                 'bundle': mine, 'python': str(python) if python else None})

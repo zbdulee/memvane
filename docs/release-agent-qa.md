@@ -122,7 +122,10 @@ Operator rules:
   - QA host use and model-usage cost cap for host sessions.
   - Network access for embedding runtime provisioning (npm registry and model
     host), unless a reviewed local copy of the pinned GGUF is supplied.
-  - Wiki extractor/verifier cost cap (RQA-WIKI-*).
+  - Wiki extractor/verifier call approval acknowledging the built-in compile
+    budget defaults (`extractorPerRun: 10`, `verifyPerRun: 3`,
+    `cardsPerSource: 10`, `dedupPairsPerCompile: 1`, `dedupPairsPerScan: 8`)
+    and recording observed call counts (RQA-WIKI-*).
   - Learning approval with safe test resources (RQA-RES-02 only).
 - **Data limits.** Real learning, manuscripts and operating DB writes are out
   of scope unless separately approved. Without that approval, the dependent
@@ -388,8 +391,12 @@ python3 -B tests/support/release_qa_fixture.py cleanup <fixture>
 
 **Layout.**
 
-- `project/`: a clone on `main`, with `docs/qa/{alpha,beta,gamma,wiki-source}.md`
-  and `README.md`.
+- `project/`: a clone on `main`, with `docs/qa/{alpha,beta,gamma}.md` and
+  `docs/wiki/wiki-source.md` (no root Markdown files). Directory-only
+  `skipPaths` (`memvane/settings/source_exclusion.py`) matches only parent
+  directories: separating `docs/wiki/` from `docs/qa/` avoids substring
+  overlap, and omitting root files keeps all compile sources inside a
+  directory that `skipPaths` can isolate.
 - Local branches:
   - `qa/feature`: alpha changed to `ALPHA_FEATURE`, plus `feature-only.md`.
   - `qa/worktree`: the same `alpha.md` contains `ALPHA_WORKTREE`, plus
@@ -401,13 +408,14 @@ python3 -B tests/support/release_qa_fixture.py cleanup <fixture>
 
 | Action | Effect |
 |---|---|
-| `upstream-change` | Adds `delta.md`, changes beta to `BETA_V2`, deletes `gamma.md` upstream |
+| `seed-sync-cards` | Commits verified cards for `docs/qa/{alpha,beta,gamma}.md` into `.memvane/wiki/concepts/` and pulls them into `project/`; subsequent `upstream-change` updates/adds/deletes the matching cards |
+| `upstream-change` | Adds `delta.md`, changes beta to `BETA_V2`, deletes `gamma.md` upstream (and matching cards when `seed-sync-cards` ran) |
 | `pull` | `git pull --ff-only` in `project/` |
 | `switch-feature` / `switch-main` | Branch switch in `project/` |
 | `worktree-add` | Creates `wt-worktree/` |
 | `dirty` | Uncommitted alpha edit with `DIRTY_TRACKED`, plus untracked `untracked-note.md` with `UNTRACKED_NEW` |
 | `deny-read` / `restore-read` | Toggles read permission on `beta.md` |
-| `wiki-source-edit` | External edit of the wiki source to `WIKI_FACT_R2` |
+| `wiki-source-edit` | External edit of `docs/wiki/wiki-source.md` to `WIKI_FACT_R2` |
 
 Use one fixture per host per scenario group, so state from the shared runtime
 cannot satisfy another host's expectation. `AGENT_NOTE` is the token the
@@ -583,27 +591,94 @@ cleanup/recovery. The general rules (sections 2–7) apply to every scenario.
 ### RQA-SYNC-01 Pull add/update/delete with actual search results
 
 - **Purpose:** changes that arrive through a user `git pull` (the plugin never
-  pulls) become searchable, and deletions disappear.
-- **Owner:** file sync (change set), search (results). Wiki (no enqueue
-  while compile is off).
+  pulls) become searchable, and deletions disappear, without triggering wiki
+  compilation on `skipPaths`-excluded directories.
+- **Owner:** file sync (change set), search (results). Wiki (no enqueue for
+  `skipPaths`-excluded `docs/wiki/`, and no paid compile calls for pre-seeded
+  verified cards in `docs/qa/`).
 - **Hosts:** Claude Code, Codex (separate fixtures).
-- **Preconditions:** RQA-HOOK-0x is `PASS` for this host; the fixture is
-  selected and in S-main; compile is off; no session is open.
+- **Preconditions:**
+  - `RQA-HOOK-0x` is `PASS` for this host.
+  - Project `.memvane/settings.json` allows only `name`, `skipPaths`,
+    `diagnostics`, `contextLearning` and `sharedLearning`, so `compile.mode`
+    is always `auto-wiki` and `skipPaths` excludes parent directories from both
+    compile intake and card trust.
+  - A fresh fixture prepared with `stage seed-sync-cards` and
+    `.memvane/settings.json` set to
+    `{"name": "<manifest.slug>", "skipPaths": ["docs/wiki/"]}`, onboarded and
+    selected in S-main; no session is open.
 - **Steps:**
   1. In a fresh session, probe Q-beta, Q-gamma and Q-delta. Expected: S-main.
      Close the session.
-  2. Record a wiki-state listing (`.memvane/compile`, `.memvane/wiki`).
-  3. Run `stage upstream-change`, then `stage pull`.
+  2. Record baseline hashes of `.memvane/wiki/` and read-only job/audit counts
+     from `.memvane/compile/wiki-pipeline.sqlite3` (if present).
+  3. Run `stage upstream-change`, `stage pull`, and `stage wiki-source-edit`.
   4. Start a fresh session. Probe Q-beta, Q-gamma and Q-delta at the T_FRESH
      schedule.
-  5. Re-list the wiki state.
+  5. Wait up to T_WIKI for this install's sync and wiki intake to settle.
+     Read each source read-only (SQLite files opened without writing); the
+     state files sit next to the install's store file (the route's
+     `storePath`, in the install state root):
+     - selected generation: the store's head for this fixture's view
+       (`s_heads` joined to `s_generations.gen_id`). Its source rows
+       (`s_sources` with `gen_to` absent, through `s_source_observations` to
+       `s_source_content.source_sha`) hold the SHA-256 of every pulled
+       `docs/qa/` path's pulled bytes and no row for the deleted path.
+     - discovery cursor
+       `<store file name>.wiki-discovery-v2-<scopeId>-<storeIncarnation>.json`:
+       `baseGen` equals that selected generation; `rawSnapshot` maps every
+       pulled `docs/qa/` path (`<collection>/<relative path>`) to the SHA-256
+       of its pulled bytes and has no key for the deleted path; the separate
+       `pending` field is `{}`. A cursor whose `rawSnapshot` still holds a
+       pre-pull hash has not observed the pull, whatever `pending` says. An
+       `index.publish` (`published`) row of this install naming that
+       generation is linked when it exists; it is not required, because the
+       dispatcher writes it only when a pass ends `indexed`, and a pass that
+       published the generation but ended `deferred` (discovery asked for a
+       retry) is settled by a later `unchanged` pass that writes none.
+     - external edit inbox `external-edits-<scopeId>-<storeIncarnation>.json`
+       in the same directory: `edits` is empty or the file is absent.
+     - project hook inbox in `.memvane/compile/`: `edit-inbox.jsonl` and any
+       `edit-inbox.jsonl.consuming-*` file hold no non-blank line, or are
+       absent. A line there is a hook refresh the ledger has not taken in yet.
+     - wake queue `~/.local/state/memvane/v2/wake/runtime-wakes.sqlite3`: no
+       `wakes` row in `pending` or `running` and no `wake_overflow` row
+       (wakes held back at queue capacity, promoted later) whose `target` is
+       this fixture's project root. Rows of other projects on the account are
+       not this scenario's and are only recorded.
+     - `.memvane/compile/wiki-pipeline.sqlite3`: no `compile_jobs` or
+       `verify_jobs` row in `queued`, `claimed` or `deferred`, no
+       `refresh_events` row in `pending`, and no `dedup_pairs` row in
+       `queued` or `claimed`.
+     Then compare `.memvane/wiki/` hashes against `git ls-tree` at the pulled
+     HEAD and re-read the read-only ledger counts (`compile_jobs`,
+     `verify_jobs`, `refresh_events`, `publish_txns`, `card_generations`,
+     `audit_events`) plus compile/verify logs for attempted vs succeeded paid
+     calls.
   6. Optional, secondary: run the same questions through the query skill.
 - **Expected:**
   - S-pulled within T_FRESH: Present `DELTA_ADDED` and `BETA_V2`; Absent
     `BETA_V1` and `GAMMA_DELETE_ME`.
-  - The wiki state is unchanged.
-- **Evidence:** helper event log with HEADs, probes, the two wiki listings.
-- **Timeout:** T_SCENARIO.
+  - `.memvane/wiki/` file hashes match `git ls-tree` at the pulled HEAD
+    (0 worker card writes: `publish_txns` and `card_generations` delta = 0).
+  - 0 compile jobs, verify jobs, refresh events or audit rows for
+    `docs/wiki/wiki-source.md` (`skipPaths: ["docs/wiki/"]`), and 0 paid
+    extractor or verifier calls (both attempted and succeeded) for
+    `docs/qa/{beta,delta,gamma}.md` across the pulled revisions.
+  - Observation failures: a selected generation or cursor that does not
+    reach the pulled hashes, a `baseGen` other than the selected generation,
+    or an open row, inbox line, fixture wake or overflow row still present at
+    T_WIKI, is `FAIL`; an unreadable state file, store or
+    `wiki-pipeline.sqlite3` is `BLOCKED`. A missing `index.publish` row is
+    recorded and is not a failure.
+- **Evidence:** helper event log with HEADs and probes; per pulled path its
+  SHA-256, the selected generation's `source_sha` and the cursor's
+  `rawSnapshot` value; the selected generation, the cursor `baseGen` and the
+  matching `index.publish` row when one exists; the hook inbox line counts and
+  the fixture's `wakes`/`wake_overflow` rows; the observation window from the pull to
+  settlement; before/after `.memvane/wiki/` hashes and read-only ledger
+  counts.
+- **Timeout:** T_WIKI + T_SCENARIO.
 - **Cleanup:** clean up the fixture.
 
 ### RQA-GIT-01 Same-session branch switch
@@ -737,24 +812,120 @@ The controlled late-worker barrier is unavailable. Mark Part B `BLOCKED` until a
 - **Owner:** wiki.
 - **Hosts:** Claude Code, Codex.
 - **Preconditions:**
-  - A recorded wiki cost approval with `compile.budget` caps.
+  - A recorded wiki call approval acknowledging the built-in compile budget
+    defaults (`extractorPerRun: 10`, `verifyPerRun: 3`, `cardsPerSource: 10`,
+    `dedupPairsPerCompile: 1`, `dedupPairsPerScan: 8`, produced-card verify
+    cap `30`; project settings do not expose `compile.budget` overrides).
   - The extractor and verifier engines are available.
-  - A fresh fixture, selected.
+  - A fresh fixture with `.memvane/settings.json` set to
+    `{"name": "<slug>", "skipPaths": ["docs/qa/"]}`, onboarded and selected,
+    so `docs/wiki/wiki-source.md` is the sole compile target (no root Markdown
+    files exist, and `skipPaths` isolates `docs/qa/` at directory granularity).
+- **Trigger paths:** each compile trigger is reached only through its own
+  host event, and only the session's `update-queued`/`update`,
+  `file-change-event` and `compile` hook rows show which one a step used:
+  - `post_tool_source`: the agent's edit tool (Claude Code `Edit`/`Write`/
+    `MultiEdit`, Codex `apply_patch`/`Edit`/`Write`). On the selected route
+    the `compile` PostToolUse hook records a hook refresh for the edited path
+    (a `memvane-edit-inbox-v1` row in `.memvane/compile/edit-inbox.jsonl`)
+    that the worker absorbs into `refresh_events`; the `index` hook only
+    wakes the sync, without a discovery grant.
+  - `session_start_source`: a `session_start` discovery grant, from a new
+    session's SessionStart (`update-queued`) or from the update skill or a
+    request such as "훅이 놓친 변경 다시 동기화해줘" (`update`, the same
+    grant). The hook row carries `grant: "session_start"`.
+  - `post_sync_source`: a `sync` discovery grant, only from a successful
+    foreground agent Bash command (`file-change-event`, row
+    `grant: "sync"`). Claude Code only: Codex registers no Bash PostToolUse
+    hook, so this path is `NOT RUN` on Codex.
+  A discovery grant enqueues only the cursor's `pending` paths. A revision the
+  cursor already holds in `rawSnapshot` with nothing pending is not enqueued
+  again, and the grant is spent without a queue row or audit row. A changed
+  path that still has an unresolved hook refresh (its newest `refresh_events`
+  row is `pending` or `settled`, or an edit-inbox line the worker has not
+  absorbed) is not enqueued either, including a path the cursor already
+  holds in `pending`: the step 3 `index` hook requests sync without a
+  grant, so a pass that scans R2 first records `rawSnapshot` at R2 with
+  `pending: {path: R2}` and waits for a grant. Discovery then saves the
+  cursor at the new revision with the path out of `pending`, spends the
+  grant and wakes compile, and the hook refresh does the work once. Hook
+  rows record the grant kind only, never its id.
 - **Steps:**
-  1. Confirm that the selected project uses the built-in compile policy for
-     `post_tool_source` and `session_start_source`.
+  1. Confirm that the selected project uses the built-in compile policy
+     (`compile.mode: "auto-wiki"`, `extractorPerRun: 10`, `verifyPerRun: 3`,
+     triggers including `post_tool_source`, `post_sync_source`,
+     `session_start_source`) and excludes `docs/qa/`.
   2. Record the wiki-owned baseline: queue and ledger entries, card files and
-     hashes.
-  3. Ask the agent to edit `docs/qa/wiki-source.md` so that it contains
-     `WIKI_FACT_R2` (PostToolUse path).
-  4. Start a fresh session (SessionStart path).
-  5. Ask "훅이 놓친 변경 다시 동기화해줘" (manual sync path).
-  6. Wait up to T_WIKI for queues to settle.
-- **Expected:** for the pair (`docs/qa/wiki-source.md`, SHA-256 of the R2
-  bytes):
-  - at most one extractor call and one verifier pass;
-  - at most one card created or updated;
-  - no second paid call.
+     hashes, the discovery cursor (`rawSnapshot`, `pending`, `spentGrants`;
+     see RQA-SYNC-01 step 5 for its location) and the grants file beside it
+     (`<same stem>.grants.json`, its `grants`).
+  3. Ask the agent to edit `docs/wiki/wiki-source.md` with its edit tool so
+     that it contains `WIKI_FACT_R2` (`post_tool_source`), and record
+     `R2_SHA256` (the SHA-256 of `docs/wiki/wiki-source.md` right after the
+     edit) and the session's `compile` hook row.
+  4. Start a fresh session (`session_start_source`). Wait until its
+     `update-queued` row with `grant: "session_start"` exists and the cursor
+     shows `rawSnapshot` at `R2_SHA256` for the path with `pending: {}`.
+     Read the cursor, the grants file and the path's `refresh_events` rows
+     right before the session starts and again once the cursor shows
+     `R2_SHA256`.
+  5. Claude Code only: ask the agent to run a read-only foreground shell
+     command in the project, such as `git status` (`post_sync_source`). Wait
+     for the session's `file-change-event` row with `grant: "sync"` and for
+     the sync wake to settle. A row with `grant: "busy_skipped"` or without
+     `grant` means the step did not reach the path: repeat the step once,
+     then record the path as `NOT RUN`. Read the cursor, the grants file and
+     the path's `refresh_events` rows before and after the step, as in step 4.
+  6. Wait up to T_WIKI for the settlement sources of RQA-SYNC-01 step 5
+     (selected generation, cursor, external edit inbox, project hook inbox,
+     fixture wakes and overflow, `wiki-pipeline.sqlite3` open states).
+- **Expected:** for the pinned pair (`docs/wiki/wiki-source.md`, `R2_SHA256`):
+  - exact positive outcome: 1 extractor call (succeeded), 1 verifier pass
+    (succeeded), and 1 verified card published or updated for `R2_SHA256`
+    (`status: verified`); missing any of these is `FAIL` (never `PASS`);
+  - per-path arrival, recorded separately for each path. `post_tool_source`
+    arrives as the edit-inbox row for the path and the `refresh_events` row
+    the worker made of it. A grant path arrives as a `compile_jobs` row for
+    the path with that path's `trigger`, created after the step, whose
+    `payload_json.contentRevision` equals `R2_SHA256`, with its final state
+    and reason. A grant path is "already reflected" when the cursor held
+    `R2_SHA256` with `pending: {}` before the step and no `compile_jobs` row
+    with that `trigger` for the path follows it. A grant path is "suppressed
+    by an existing hook refresh" when all of these hold: before the step the
+    cursor either did not hold `R2_SHA256` for the path or held it with the
+    path in `pending` (`pending: {path: R2_SHA256}`), and the path's newest
+    `refresh_events` row (or an edit-inbox line) was unresolved; after the
+    step the cursor holds `R2_SHA256` with the path out of `pending`, and no
+    `compile_jobs` row with that `trigger` follows it; that refresh then ends
+    `settled` with `settled_sha` = `R2_SHA256` or `resolved`, with the one
+    extractor call above. The spent grant is supporting evidence, recorded
+    apart from the outcome: a grant id of that kind that was in the grants
+    file before the step and is in `spentGrants` after it is "observed";
+    when the reads cannot show one (the grant was added and spent between
+    them, or another grant of the kind was spent too), record "grant id not
+    determinable" and judge the path on the cursor, job and refresh evidence
+    above. A path is judged only from its own hook row and
+    its own evidence: a path whose hook row is missing is `NOT RUN`, never
+    inferred from another path's job, and a grant path that fits none of the
+    three outcomes is `FAIL`;
+  - inbox evidence: an edit-inbox line can be absorbed (and its file
+    removed) before it is read. Its durable record is the `refresh_events`
+    row with the same `event_id`, the path as `source_path` and a `ts` after
+    step 3; the ledger keeps each path's newest row (older ones are pruned),
+    and its `state`, `settled_sha` and `settled_reason` carry the processing
+    result. Arrival for `post_tool_source` is that row when the inbox line was
+    not read;
+  - duplicate suppression: 0 second paid calls (both attempted and succeeded)
+    for `R2_SHA256` whichever paths arrived;
+  - scope isolation: 0 compile jobs, verify jobs or paid calls for `docs/qa/*`;
+  - cost accounting: fallback extraction can trigger multiple attempted calls
+    in one job (`extractor_attempts` audit vs worker summary), so record
+    attempted and succeeded counts separately from `wiki-pipeline.sqlite3`
+    (`audit_events`, `compile_jobs`, `verify_jobs`, `card_generations`) and
+    compile/verify logs against the built-in defaults (`extractorPerRun: 10`,
+    `verifyPerRun: 3`, `dedupPairsPerCompile: 1`).
+  - observation failures: a settlement timeout or stalled open row is `FAIL`;
+    an unreadable state file or `wiki-pipeline.sqlite3` is `BLOCKED`.
 - **Known gap:** revision idempotency is partial. The compile queue drops a
   duplicate row only for the same `(collection, path, revision, trigger)`
   (`memvane/wiki/intake/wiki_source_intent.py` `revision_key`), and on the selected Laya route
@@ -763,7 +934,7 @@ The controlled late-worker barrier is unavailable. Mark Part B `BLOCKED` until a
   trigger is still queued. Until this scenario passes, it blocks a formal
   release.
 - **Evidence:** ledger and queue diffs per path, revision and engine; compile
-  logs; card diff.
+  logs; observed paid call counts in the run record; card diff.
 - **Timeout:** T_WIKI + T_SCENARIO.
 - **Cleanup:** keep the fixture for RQA-WIKI-02, then clean it up.
 
@@ -779,11 +950,11 @@ The controlled late-worker barrier is unavailable. Mark Part B `BLOCKED` until a
   2. Probe Q-wiki.
   3. Revert the source to R1 through an agent edit.
   4. Start a fresh session and probe Q-wiki again.
-  5. Delete `docs/qa/wiki-source.md` through an agent edit, start another
+  5. Delete `docs/wiki/wiki-source.md` through an agent edit, start another
      fresh session, and probe Q-wiki. Record the source tombstone and any
      derivative card/index cleanup through the wiki and search status views.
 - **Expected:**
-  - The card's sources name `docs/qa/wiki-source.md`. The recorded source
+  - The card's sources name `docs/wiki/wiki-source.md`. The recorded source
     revision or hash equals the R2 bytes. `status: verified` appears only
     after a verifier pass, and the verifier identity is recorded.
   - The body contains `WIKI_FACT_R2`, not `WIKI_FACT_R1`.
@@ -930,8 +1101,9 @@ Scenarios respect domain ownership. Two rules apply:
 - A verdict uses evidence produced by the owning domain.
 - A scenario must never edit another domain's state (queues, snapshots,
   ledgers, journals, pointers, learning DB) to force a result. A cross-domain
-  expectation, such as "file sync must not enqueue wiki work while compile is
-  off", is judged on the owning domain's state, which is only read.
+  expectation, such as "file sync must not enqueue wiki work for
+  `skipPaths`-excluded directories", is judged on the owning domain's state,
+  which is only read.
 
 | Owner | Scenarios | Verdict evidence |
 |---|---|---|

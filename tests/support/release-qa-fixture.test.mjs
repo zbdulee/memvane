@@ -86,10 +86,36 @@ test('release QA fixture simulates pull, branch, worktree and dirty work without
     const created = ok('create', fixture);
     const root = join(realpathSync(parent), 'fixture');
     assert.equal(created.root, root);
+    assert.match(created.slug, /^rqa-[0-9a-f]{8}$/);
     const { project, worktree } = created.paths;
     const tokens = created.tokens;
+    assert.equal(existsSync(join(project, 'README.md')), false);
+    assert.equal(existsSync(join(project, 'docs/qa/wiki-source.md')), false);
+    assert.match(read(project, 'docs/wiki/wiki-source.md'), new RegExp(tokens.WIKI_FACT_R1));
     assert.match(read(project, 'docs/qa/alpha.md'), new RegExp(tokens.ALPHA_MAIN));
     assert.match(read(project, 'docs/qa/beta.md'), new RegExp(tokens.BETA_V1));
+
+    ok('stage', fixture, 'wiki-source-edit');
+    assert.match(read(project, 'docs/wiki/wiki-source.md'), new RegExp(tokens.WIKI_FACT_R2));
+
+    // Directory-only skipPaths isolates docs/wiki/ from docs/qa/ without substring overlap.
+    const exclusionCheck = spawnSync('python3', ['-B', '-c',
+      'import json; from memvane.settings.api import excluded_source; '
+      + 'print(json.dumps({'
+      + '"qa_skips_alpha": excluded_source("docs/qa/alpha.md", ["docs/qa/"], wiki_source=True),'
+      + '"qa_skips_wiki": excluded_source("docs/wiki/wiki-source.md", ["docs/qa/"], wiki_source=True),'
+      + '"qa_nodir_skips_wiki": excluded_source("docs/wiki/wiki-source.md", ["docs/qa"], wiki_source=True),'
+      + '"wiki_skips_wiki": excluded_source("docs/wiki/wiki-source.md", ["docs/wiki/"], wiki_source=True),'
+      + '"wiki_skips_beta": excluded_source("docs/qa/beta.md", ["docs/wiki/"], wiki_source=True)'
+      + '}))'], { cwd: REPO, encoding: 'utf8', timeout: 30000 });
+    assert.equal(exclusionCheck.status, 0, exclusionCheck.stderr);
+    assert.deepEqual(JSON.parse(exclusionCheck.stdout), {
+      qa_skips_alpha: true,
+      qa_skips_wiki: false,
+      qa_nodir_skips_wiki: false,
+      wiki_skips_wiki: true,
+      wiki_skips_beta: false,
+    });
 
     // Never overwrites an existing fixture.
     refused('target_not_empty_directory', 'create', fixture);
@@ -126,8 +152,8 @@ test('release QA fixture simulates pull, branch, worktree and dirty work without
     const shown = ok('show', fixture);
     assert.equal(shown.fixtureId, created.fixtureId);
     assert.deepEqual(shown.events.map((e) => e.action),
-      ['create', 'upstream-change', 'pull', 'switch-feature', 'switch-main', 'worktree-add', 'dirty']);
-    const [onCreate, onUpstream, onPull, onFeature, onMain] = shown.events;
+      ['create', 'wiki-source-edit', 'upstream-change', 'pull', 'switch-feature', 'switch-main', 'worktree-add', 'dirty']);
+    const [onCreate, , onUpstream, onPull, onFeature, onMain] = shown.events;
     assert.equal(onUpstream.projectHead, onCreate.projectHead, 'upstream change touched project');
     assert.notEqual(onPull.projectHead, onCreate.projectHead);
     assert.equal(onFeature.projectBranch, 'qa/feature');
@@ -162,5 +188,52 @@ test('release QA fixture simulates pull, branch, worktree and dirty work without
     assert.ok(existsSync(join(decoy, 'MANIFEST.json')));
     assert.ok(lstatSync(link).isSymbolicLink());
     assert.deepEqual(readdirSync(home), []);
+  });
+});
+
+test('release QA fixture seed-sync-cards produces verified cards that pass card trust and update across pull', () => {
+  withSandbox(({ parent, ok, refused }) => {
+    const fixture = join(parent, 'sync-fixture');
+    const created = ok('create', fixture);
+    const { project } = created.paths;
+    const tokens = created.tokens;
+
+    ok('stage', fixture, 'seed-sync-cards');
+    refused('sync_cards_already_seeded', 'stage', fixture, 'seed-sync-cards');
+    assert.match(read(project, '.memvane/wiki/concepts/alpha.md'), new RegExp(tokens.ALPHA_MAIN));
+    assert.match(read(project, '.memvane/wiki/concepts/beta.md'), new RegExp(tokens.BETA_V1));
+    assert.match(read(project, '.memvane/wiki/concepts/gamma.md'), new RegExp(tokens.GAMMA_DELETE_ME));
+
+    ok('stage', fixture, 'upstream-change');
+    ok('stage', fixture, 'pull');
+    assert.match(read(project, '.memvane/wiki/concepts/beta.md'), new RegExp(tokens.BETA_V2));
+    assert.match(read(project, '.memvane/wiki/concepts/delta.md'), new RegExp(tokens.DELTA_ADDED));
+    assert.equal(existsSync(join(project, '.memvane/wiki/concepts/gamma.md')), false);
+
+    const trustCheck = spawnSync('python3', ['-B', '-c', [
+      'import json, sys',
+      'from pathlib import Path',
+      'from memvane.wiki.card.api import verified_wiki_locations',
+      'root = Path(sys.argv[1])',
+      'slug = sys.argv[2]',
+      'decision = {"projectRoot": str(root.resolve()), "collectionRoots": {slug: str(root.resolve()), slug + "-wiki": str((root / ".memvane/wiki").resolve())}, "collections": [{"name": slug, "role": "raw", "sourceRoot": str(root.resolve())}, {"name": slug + "-wiki", "role": "wiki", "sourceRoot": str((root / ".memvane/wiki").resolve())}]}',
+      'out = {}',
+      'for name in ("alpha", "beta", "delta"):',
+      '    body = (root / f".memvane/wiki/concepts/{name}.md").read_text(encoding="utf-8")',
+      '    out[name] = verified_wiki_locations({"path": f"concepts/{name}.md", "body": body}, decision, frozenset(), ("docs/wiki/",), current_source=True)',
+      'reasons = {}',
+      'out["blocked_by_qa_skip"] = verified_wiki_locations({"path": "concepts/beta.md", "body": (root / ".memvane/wiki/concepts/beta.md").read_text(encoding="utf-8")}, decision, frozenset(), ("docs/qa/",), current_source=True, reasons=reasons)',
+      'out["blocked_reasons"] = reasons',
+      'print(json.dumps(out))',
+    ].join('\n'), project, created.slug], { cwd: REPO, encoding: 'utf8', timeout: 30000 });
+    assert.equal(trustCheck.status, 0, trustCheck.stderr);
+    const parsed = JSON.parse(trustCheck.stdout);
+    assert.deepEqual(parsed.alpha, ['docs/qa/alpha.md#L3-L3']);
+    assert.deepEqual(parsed.beta, ['docs/qa/beta.md#L3-L3']);
+    assert.deepEqual(parsed.delta, ['docs/qa/delta.md#L3-L3']);
+    assert.equal(parsed.blocked_by_qa_skip, null);
+    assert.deepEqual(parsed.blocked_reasons, { source_skipped_or_pending: 1 });
+
+    ok('cleanup', fixture);
   });
 });

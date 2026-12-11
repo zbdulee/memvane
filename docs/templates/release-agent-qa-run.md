@@ -26,8 +26,19 @@ Approvals recorded before the run (reference, date, scope, cap):
 |---|---|---|---|
 | QA host use + host-session cost cap | | | |
 | Package execution / lifecycle scripts (if used) | | | |
-| Wiki extractor/verifier cost cap | | | |
+| Wiki extractor/verifier approval (built-in defaults: `extractorPerRun` 10, `verifyPerRun` 3; no project `compile.budget` override) | | | |
 | Learning + safe test resources (RQA-RES-02) | | | |
+
+Wiki compile budget and observed paid calls (built-in defaults: `extractorPerRun: 10`, `verifyPerRun: 3`, `cardsPerSource: 10`, `dedupPairsPerCompile: 1`, `dedupPairsPerScan: 8`):
+
+| Scenario | Host | `skipPaths` | Extractor calls (attempted / succeeded) | Verifier calls (attempted / succeeded) | Dedup judge calls (attempted / succeeded) | Card writes (`publish_txns` / `card_generations`) | Ledger / settlement evidence |
+|---|---|---|---|---|---|---|---|
+| RQA-SYNC-01 | Claude | `["docs/wiki/"]` | | | | | |
+| RQA-SYNC-01 | Codex | `["docs/wiki/"]` | | | | | |
+| RQA-WIKI-01 | Claude | `["docs/qa/"]` | | | | | |
+| RQA-WIKI-01 | Codex | `["docs/qa/"]` | | | | | |
+| RQA-WIKI-02 | Claude | `["docs/qa/"]` | | | | | |
+| RQA-WIKI-02 | Codex | `["docs/qa/"]` | | | | | |
 
 ## 2. Candidate identity
 
@@ -145,6 +156,9 @@ Exact trust scope (one row per host; no wildcard or "trust all"):
 - Hook failures / timeouts observed (host output excerpt or "none"):
 - Installed hook path, unique run/session marker, log before/after bytes and
   correlated turn ID:
+- Wiki paid calls observed (attempted / succeeded for extractor, verifier, dedup judge; built-in defaults: `extractorPerRun` 10, `verifyPerRun` 3):
+- Async settlement and ledger audit (selected generation from the store head and its `source_sha` per changed path; discovery cursor `baseGen` (equal to the selected generation), `rawSnapshot` SHA-256 per changed path, separate `pending` field; the matching `index.publish` row when one exists, or "none"; `external-edits-<scopeId>-<storeIncarnation>.json` `edits`; `.memvane/compile/edit-inbox.jsonl` and `edit-inbox.jsonl.consuming-*` line counts; `runtime-wakes.sqlite3` `wakes` `pending`/`running` and `wake_overflow` rows whose `target` is this fixture, other projects' rows recorded apart; `wiki-pipeline.sqlite3` open states (`compile_jobs`/`verify_jobs` `queued`/`claimed`/`deferred`, `refresh_events` `pending`, `dedup_pairs` `queued`/`claimed`) and `publish_txns` / `card_generations` / `audit_events` counts; observation window):
+- Wiki trigger paths, one line per path (`post_tool_source` / `session_start_source` / `post_sync_source`): the session's hook row and its `grant` value; cursor (`rawSnapshot` for the path, `pending`, `spentGrants`) and grants file before and after the step; then one outcome with its evidence: arrival (edit-inbox line or, when it was absorbed first, the `refresh_events` row with its `event_id`, `ts`, `state` and `settled_sha`; or a `compile_jobs` row with `trigger` and `contentRevision` = `R2_SHA256`), "already reflected" (cursor at `R2_SHA256`, `pending: {}` before the step, no later row), "suppressed by an existing hook refresh" (unresolved `refresh_events` row before the step with the cursor not at `R2_SHA256` or at it with the path in `pending`, cursor at `R2_SHA256` with the path out of `pending` after it, no `compile_jobs` row of that `trigger`, the refresh's final `state`/`settled_sha`; the spent grant id as "observed" or "grant id not determinable"), or `NOT RUN` with the reason:
 - Deviations from spec and why:
 - Cleanup / recovery performed and result:
 

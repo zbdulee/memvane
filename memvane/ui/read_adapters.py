@@ -390,7 +390,10 @@ def _recall_item(install_id, row):
         'editRequestId': _edit_event_request(row, install_id),
         'timings': {key: row.get(key) for key in (
             'pinMs', 'lexicalMs', 'stillCurrentMs', 'checkoutMs',
-            'queryEmbeddingMs', 'semanticMs', 'selectorResidentSeconds')},
+            'queryEmbeddingMs', 'semanticMs', 'selectorResidentSeconds',
+            'sourceCurrentnessMs', 'sourceCurrentnessDropped', 'sourceRevisionAbsent',
+            'sourceRevisionChanged', 'sourceRevisionUnverified', 'sourceRevisionOverBudget',
+            'sourceRevisionTooLarge', 'sourceRevisionTotalTooLarge', 'sourceRevisionHookDeadline')},
         'totalMs': row.get('ms'),
     }
 

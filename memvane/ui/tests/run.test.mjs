@@ -1,4 +1,4 @@
-// The ui domain's Python tests, one node test per module (tests/support/runner.mjs).
+// UI unit and integration tests. The Wiki tests have their own focused runner.
 import { runDomain } from '../../../tests/support/runner.mjs';
 
 runDomain({ domain: 'ui' });

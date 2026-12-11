@@ -26,7 +26,13 @@ _STAGE_LABELS = (('routeProofMs', 'route'), ('lexicalMs', 'lexical'),
 # Checkout observation stages: each is a few ms while the observation cache
 # serves, and hundreds when every one runs Git.
 _OBSERVED = (('pinMs', 'pin'), ('lexicalMs', 'lexical'),
+             ('sourceCurrentnessMs', 'sourceCurrentness'),
              ('stillCurrentMs', 'stillCurrent'), ('checkoutMs', 'checkout'))
+_SOURCE_DROPS = (('sourceCurrentnessDropped', 'total'), ('sourceRevisionAbsent', 'absent'),
+                 ('sourceRevisionChanged', 'changed'), ('sourceRevisionUnverified', 'unverified'),
+                 ('sourceRevisionOverBudget', 'budget'), ('sourceRevisionTooLarge', 'tooLarge'),
+                 ('sourceRevisionTotalTooLarge', 'totalTooLarge'),
+                 ('sourceRevisionHookDeadline', 'hookDeadline'))
 _CALL_OUTCOMES = ('gold', 'pending_review', 'pre_send_rejected', 'provider_refused', 'parked')
 # A kept (parked) answer committed by a later pass: its call and usage are on the ``parked`` row.
 _FROM_PARKED = 'parked_answer'
@@ -156,6 +162,9 @@ def _recall_outcomes(out, recalls):
                        if row.get('degraded') or row.get('vector_fallback'))
     if degraded:
         out.append('degraded recalls: ' + ', '.join(f'{esc(k)} {v}' for k, v in degraded.items()))
+    drops = [(label, sum(_values(recalls, key))) for key, label in _SOURCE_DROPS]
+    if any(count for _, count in drops):
+        out.append('recall source drops: ' + ' '.join(f'{label}={count:g}' for label, count in drops if count))
 
 
 def _sync_lines(out, rows, hours, unified, now):

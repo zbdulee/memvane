@@ -8,6 +8,7 @@ import sqlite3
 import time
 import uuid
 from memvane.store.blob import blob_values as v
+from memvane.store.view import view_values as vals
 from memvane.store.blob.blob_values import BlobStoreError
 from memvane.store.blob.blob_store import _worktree_record
 from memvane.store.checkout import checkout_view as checkout
@@ -74,21 +75,24 @@ def _query(query, limit, prefixes, exclusions, seconds, cards=None):
     return time.monotonic() + seconds
 
 
-def _card_locations(db, gen_id, paths):
-    """``{wiki_path: [locator, ...]}`` from one generation's card_sources rows."""
+def _locators(spans):
+    """Sorted line locators; any span kind but the two line kinds refuses the read."""
     from memvane.wiki.card import api as source_spans
+    for span in spans:
+        if not isinstance(span, dict) or span.get('kind') not in (v.LEGACY_LINE_SPAN, v.LINE_SPAN):
+            v.fail('legacy_card_trust_invalid')
+    ordered = sorted(spans, key=lambda span: (span['path'], span['startLine'], span['endLine']))
+    return [source_spans.locator(span) for span in ordered]
+
+
+def _card_locations(db, gen_id, paths):
+    """Line locators from one legacy generation's card sources."""
     locations = {}
     sql = ('SELECT wiki_path,spans_json FROM card_sources WHERE gen_id=? AND wiki_path IN (' +
            ','.join('?' for _ in paths) + ') ORDER BY wiki_path,ordinal')
     for source in db.execute(sql, (gen_id, *paths)):
-        for span in v.parse_canonical(source['spans_json']):
-            if span.get('kind') not in (v.LEGACY_LINE_SPAN, v.LINE_SPAN):
-                v.fail('legacy_card_trust_invalid')
-            locations.setdefault(source['wiki_path'], []).append(span)
-    for path, spans in locations.items():
-        spans.sort(key=lambda span: (span['path'], span['startLine'], span['endLine']))
-        locations[path] = [source_spans.locator(span) for span in spans]
-    return locations
+        locations.setdefault(source['wiki_path'], []).extend(v.parse_canonical(source['spans_json']))
+    return {path: _locators(spans) for path, spans in locations.items() if spans}
 
 
 class ReaderMixin:
@@ -253,15 +257,65 @@ class ReaderMixin:
                 raise
         return answer
 
-    def card_locations(self, pin, paths, *, deadline_seconds=2):
-        """Source line locators of pinned members, from stored card provenance only.
+    def card_locations(self, pin, paths, *, deadline_seconds=2, include_revisions=False):
+        """Return pinned line locators, with the published source revisions on request."""
+        return self._rows_card_locations(pin, paths, deadline_seconds, include_revisions=include_revisions)
 
-        Each generation answers from its own ``card_sources`` rows; no source file is opened. Only line spans
-        (``legacy-lines-v1`` and the compiled chain's ``lines-v1``) are shown,
-        in one locator format; any other kind, byte spans included, refuses
-        the read. A path without spans is absent from the result.
-        """
-        return self._rows_card_locations(pin, paths, deadline_seconds)
+    def _rows_card_revisions(self, db, view_id, ordinal, paths):
+        sql = '''SELECT s.card_path,s.source_path,o.*,c.source_sha,c.byte_length
+                FROM s_card_sources s JOIN s_source_observations o ON o.observation_id=s.observation_id
+                LEFT JOIN s_source_content c ON c.content_id=o.content_id
+                WHERE s.view_id=? AND s.gen_from<=? AND (s.gen_to IS NULL OR s.gen_to>?)
+                  AND s.card_path IN (''' + ','.join('?' for _ in paths) + ') ORDER BY s.card_path,s.source_path'
+        revisions = {}
+        cache = {'fingerprints': {}, 'worktrees': {}}
+        for row in db.execute(sql, (view_id, ordinal, ordinal, *paths)):
+            observation = vals.check_source_observation({
+                key: row[key] for key in ('observation_id', *vals.SOURCE_OBSERVATION_FIELDS)})
+            path = row['source_path']
+            if observation['path'] != path:
+                v.fail('card_source_invalid')
+            if observation['legacy_fingerprint_id'] is not None:
+                evidence = self._fingerprint(observation['legacy_fingerprint_id'], cache=cache)
+                if evidence['path'] != path:
+                    v.fail('card_source_invalid')
+            else:
+                evidence = vals.check_source_content(
+                    {key: row[key] for key in ('content_id', 'source_sha', 'byte_length')},
+                    row['source_sha'], row['byte_length'])
+            revisions.setdefault(row['card_path'], []).append(
+                (path, evidence['source_sha'], evidence['byte_length']))
+        return {path: tuple(sources) for path, sources in revisions.items()}
+
+    def _rows_card_locations(self, pin, paths, deadline_seconds, *, include_revisions=False):
+        """Line locators of pinned cards from their row metadata; no source file is opened."""
+        if (not isinstance(paths, (list, tuple)) or len(paths) > 100
+                or any(type(path) is not str or not path for path in paths)):
+            v.fail('card_locations_invalid')
+        deadline = time.monotonic() + deadline_seconds
+        record = self._pinned(pin)
+        if not paths:
+            return ({}, {}) if include_revisions else {}
+        with self._reading(deadline) as db:
+            head = self._rows_head_row(db, pin.view_id)
+            if (head.ordinal, head.gen_id, head.epoch) != (record['ordinal'], pin.gen_id, pin.epoch):
+                v.fail('view_head_changed')
+            wanted = list(dict.fromkeys(paths))
+            chosen = set(wanted)
+            # Legacy imports keep line spans in card metadata; ordinary cards in card source rows.
+            spans = {}
+            for row in self._rows_open_card_sources(db, pin.view_id, head.ordinal, card_paths=wanted):
+                spans.setdefault(row['card_path'], []).extend(self._rows_card_source_spans(row))
+            result = {}
+            for row in self._rows_open(db, pin.view_id, head.ordinal):
+                if row['path'] not in chosen:
+                    continue
+                found = v.parse_canonical(row['metadata_json']).get('spans', []) + spans.get(row['path'], [])
+                if found:
+                    result[row['path']] = _locators(found)
+            if include_revisions:
+                return result, self._rows_card_revisions(db, pin.view_id, head.ordinal, wanted)
+            return result
 
     def verify_views(self):
         v.fail('row_format_unsupported')

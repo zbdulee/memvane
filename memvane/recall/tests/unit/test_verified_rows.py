@@ -6,6 +6,7 @@ boundaries, so no store, model or install state is opened.
 import contextlib
 import io
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -36,21 +37,42 @@ def rows(count):
     return [{'path': 'wiki/c%d.md' % index} for index in range(count)]
 
 
+class RecheckDeadline(unittest.TestCase):
+    def test_head_recheck_reports_the_request_deadline(self):
+        from memvane.journal import api as journal
+
+        proof = {'selectionEpoch': 1}
+        result = SimpleNamespace(checkout_digest='old', data_generation='a')
+        newer = SimpleNamespace(checkout_digest='new')
+        clock = SimpleNamespace(monotonic=mock.Mock(side_effect=(0, 0, 2)))
+        with mock.patch.object(verified_rows, 'time', clock), \
+                mock.patch.object(journal, 'recheck_reader', return_value=(None, None, proof)), \
+                mock.patch.object(journal, 'pin_schema3',
+                                  return_value=contextlib.nullcontext((None, newer, {'gen_id': 'b'}))) as pin:
+            reason = verified_rows.recheck_view(None, proof, result, linked=None, deadline=1)
+        self.assertEqual(reason, 'source_hook_deadline')
+        pin.assert_called_once_with(None, deadline=1, linked=None, pin_view=False)
+
+
 class ServeVerifiedRows(unittest.TestCase):
     def serve(self, selected, *, count=6, top_n=5, current=True, title_only=frozenset(),
-              locations=None, vector_fallback=None):
+              locations=None, vector_fallback=None, source_filter=list):
         trace, checked = Recorded(), []
 
-        def still_current(chosen):
+        def check_sources(chosen):
             checked.append(list(chosen))
-            return current
+            return source_filter(chosen)
+
+        def still_current():
+            if not current:
+                raise HostResponseError('selected_proof_changed')
         found = rows(count)
         with mock.patch.object(verified_rows, '_select_verified_cards',
                                return_value=selected(found)):
             answer = verified_rows._serve_verified_rows(
                 DECISION, {'topN': top_n}, 'find', found, top_n=top_n, title_only=title_only,
                 locations=dict(locations or {}), generation='gen-1',
-                still_current=still_current, vector_fallback=vector_fallback,
+                check_sources=check_sources, still_current=still_current, vector_fallback=vector_fallback,
                 allow_mixed_generation=False, trace=trace, own_view=True)
         events = [(kind, fields) for kind, fields in trace.events
                   if kind != 'fields' or not ({'selectorMs', 'stillCurrentMs'} & fields.keys())]
@@ -86,6 +108,16 @@ class ServeVerifiedRows(unittest.TestCase):
         _answer, events, _checked, _found = self.serve(
             lambda found: ([found[3]], 'selected', None))
         self.assertEqual(events[1], ('fields', {'rankedOverlap': 0}))
+
+    def test_capture_and_locators_only_name_the_survivors(self):
+        dropped, kept = 'wiki/c0.md', 'wiki/c1.md'
+        answer, _events, checked, found = self.serve(
+            lambda found: (found, 'selected', None), source_filter=lambda chosen: chosen[1:2],
+            locations={dropped: ('docs/a.md#L1-L2',), kept: ('docs/b.md#L3-L3',)})
+        self.assertEqual(checked, [found[:3]])
+        self.assertEqual(answer.rows, found[1:2])
+        self.assertEqual(answer.capture, ({'topN': 5}, found, found[1:2]))
+        self.assertEqual(answer.source_locations, {kept: ('docs/b.md#L3-L3',)})
 
     def test_ranked_fallback_and_empty_pool_record_no_overlap(self):
         for selected, count in ((lambda found: (found, 'ranked', 'laya_selector_timeout'), 6),

@@ -97,7 +97,7 @@ def _make_vector_source(stack, endpoint, decision, provider, vector_off, prompt,
 
 def serve_schema3_recall(*, endpoint, proof, decision, project, prompt, deadline, main_proof,
                          trace, linked=None):
-    """Recall from a journal-selected schema3 view; no v6 store or source file is opened.
+    """Search the journal-selected schema3 view and verify the final cards' raw sources.
 
     ``approved_query_vector`` binds a warm provider's query vector to this endpoint.
 
@@ -108,12 +108,11 @@ def serve_schema3_recall(*, endpoint, proof, decision, project, prompt, deadline
     back to another view.
     """
     from memvane.settings import api as config
-    from memvane.journal import api as reader
     from memvane.recall import api as dispatch
     from memvane.kernel.errors import IndexContractError
     from memvane.provider.api import reviewed_provider
     from memvane.recall.recall_scope import (
-        _proof_still_current, _recall_epoch, _recall_open, _recall_sync_wake)
+        _recall_epoch, _recall_open, _recall_sync_wake, edit_recall)
     from memvane.recall.verified_rows import _serve_verified_rows
     degraded = main_proof is None
     _recall_epoch(proof)
@@ -209,24 +208,28 @@ def serve_schema3_recall(*, endpoint, proof, decision, project, prompt, deadline
         trace.note('laya_vector_' + vector_fallback)
         print(f'[memvane] {vector_fallback}; serving lexical results', file=sys.stderr)
 
-    def still_current(chosen):
-        # Same install proof (epoch may only advance) and the same view head:
-        # the served rows stay bound to the generation they were read from.
-        record, _raw, current = reader.recheck_reader(endpoint)
-        if not _proof_still_current(current, proof):
-            return False
-        with reader.pin_schema3(record, deadline=deadline, linked=linked,
-                                 pin_view=False) as (_store, _handle, head):
-            return head['gen_id'] == result.data_generation
     if not result.rows and excluded_hits:
         # Every candidate is a card this session already holds: nothing is injected again.
         trace.fields(selection='no_candidates', candidates=0, generation=result.data_generation)
         trace.final('no_candidates_after_exclusion')
         return RecallAnswer(decision, own_view=own_view)
+    from memvane.recall.verified_rows import filter_current_sources, recheck_view
+
+    def check_sources(chosen):
+        kept, discarded = filter_current_sources(chosen, decision, linked, deadline, trace,
+                                                 published_revisions=result.source_revisions or {})
+        if discarded and edit_recall() is not None:
+            trace.fields(sourceRejectedCards=[{'path': row['path'], 'sha': row['hash']}
+                                              for row in chosen if row['path'] in discarded])
+        return kept
+
+    def still_current():
+        return recheck_view(endpoint, proof, result, linked=linked, deadline=deadline)
+
     answer = _serve_verified_rows(
         decision, settings, prompt, list(result.rows), top_n=top_n,
         title_only=result.title_only, locations=dict(result.source_locations),
-        generation=result.data_generation, still_current=still_current,
+        generation=result.data_generation, check_sources=check_sources, still_current=still_current,
         vector_fallback=vector_fallback, allow_mixed_generation=False, trace=trace,
         own_view=own_view)
     answer.capture_sources = semantic_sources

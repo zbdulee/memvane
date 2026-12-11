@@ -13,7 +13,7 @@ import { acquireModuleSlot, activeSlotSocket, appliedFileConcurrency, leftoverPr
   moduleConcurrency, moduleName, moduleTimeoutMs, recordedDurations, resultCommit, runModule,
   startModuleSlotBroker, testModules } from './runner.mjs';
 import { fixtureEnv, fixtureHome, removeTemp } from './temp.mjs';
-import { REFERENCE_START_MS, TIME_SCALE_ENV, clampScale, scaleOf, timeScale, waitUntilAsync } from './timing.mjs';
+import { REFERENCE_START_MS, TIME_SCALE_ENV, clampScale, scaleOf, scaled, timeScale, waitUntilAsync } from './timing.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -1026,7 +1026,7 @@ test('runModule cleanup order: open stdio (missing/late PID), guard convergence,
   }
 });
 
-test('runModule separates spawn failure from post-spawn signal errors and connects live child faults to guard OwnedTree', async () => {
+test('runModule separates spawn failure from post-spawn signal errors and connects live child faults to guard OwnedTree', async (t) => {
   const fixture = fixtureHome('mvp');
   const savedResults = process.env.MEMVANE_TEST_RESULTS;
   const originalKill = ChildProcess.prototype.kill;
@@ -1134,6 +1134,25 @@ test('runModule separates spawn failure from post-spawn signal errors and connec
 
     const capture = (p) => p.then((value) => ({ ok: true, value }), (error) => ({ ok: false, error }));
 
+    const controlledTimeout = () => {
+      // Keep the real runner timer as a watchdog and trigger its handler at the readiness barrier.
+      const timeoutMs = scaled(30000) + 1;
+      const setTimer = globalThis.setTimeout;
+      let onTimeout;
+      const timer = t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => {
+        if (delay === timeoutMs) onTimeout = callback;
+        return setTimer(callback, delay, ...args);
+      });
+      return {
+        timeoutMs,
+        expire() {
+          assert.equal(typeof onTimeout, 'function', 'runner did not schedule its timeout after spawn');
+          onTimeout();
+        },
+        restore: () => timer.mock.restore(),
+      };
+    };
+
     // 1. Spawn failure (process never created): rejects with ENOENT, releases slot cleanly, broker stays healthy.
     const spawnBroker = await startRealPyBroker(1, 'spawn');
     try {
@@ -1161,14 +1180,16 @@ test('runModule separates spawn failure from post-spawn signal errors and connec
     // 2. Normal control with UV_EPERM on SIGTERM only (SIGKILL succeeds):
     // waiter starts ONLY AFTER existing Python ended, HOME is cleaned, and error is not swallowed.
     const termReady = join(barrier, 'term_only.json');
-    const termMod = writeWaitMod('test_term_eperm.py', termReady);
+    const termMod = writeWaitMod('test_term_eperm.py', termReady, 'select.select([], [], [], 60)');
     const termBroker = await startRealPyBroker(1, 'term-only');
     try {
       const resFile = join(fixture.home, 'term-only.jsonl');
       process.env.MEMVANE_TEST_RESULTS = resFile;
       let injected = false;
+      const prematureSignals = [];
       ChildProcess.prototype.kill = function patchedKill(sig) {
         if (this.spawnargs?.includes(moduleName(termMod)) && sig === 'SIGTERM') {
+          if (!existsSync(termReady)) prematureSignals.push(sig);
           injected = true;
           const handle = this._handle;
           const actual = handle.kill;
@@ -1177,18 +1198,21 @@ test('runModule separates spawn failure from post-spawn signal errors and connec
         }
         return originalKill.call(this, sig);
       };
+      const deadline = controlledTimeout();
       try {
         const runP = capture(runModule(termMod, {
-          root, timeoutMs: 250, killGraceMs: 120, postKillWaitMs: 250,
+          root, timeoutMs: deadline.timeoutMs, killGraceMs: 120, postKillWaitMs: 250,
           label: 'term eperm', slotSocketPath: termBroker.socketPath,
         }));
-        await waitUntilAsync(() => existsSync(termReady), { timeoutMs: 10000 });
+        await waitUntilAsync(() => existsSync(termReady) || prematureSignals.length > 0, { timeoutMs: 10000 });
+        assert.deepEqual(prematureSignals, [], 'timeout signalled Python before it published its identity');
         const info = JSON.parse(readFileSync(termReady, 'utf8'));
         const entry = { pid: info.pid, start: info.start, marker: 'test_term_eperm' };
         verifyEntries.push(entry);
         assert.equal(matchesRecorded(entry), true);
         assert.match(info.cmd, /test_term_eperm/);
         const waiter = acquireModuleSlot(termBroker.socketPath);
+        deadline.expire();
         const granted = await waiter;
         // At the moment the waiter receives GRANT, the first Python must already be dead and HOME removed.
         assert.equal(matchesRecorded(entry), false, 'waiter must not start while first Python is still alive');
@@ -1200,6 +1224,7 @@ test('runModule separates spawn failure from post-spawn signal errors and connec
         assert.match(String(outcome.error?.message), /term eperm ran past its/);
         assert.match(String(outcome.error?.message), /EPERM/);
       } finally {
+        deadline.restore();
         ChildProcess.prototype.kill = originalKill;
       }
       const stats = await termBroker.stop();
@@ -1273,7 +1298,7 @@ test('runModule separates spawn failure from post-spawn signal errors and connec
     // live Python stays alive -> NO waiter grant, broker faults with child_signal_failed, HOME preserved.
     for (const mode of ['timeout', 'abort', 'single']) {
       const readyFile = join(barrier, `deny_all_${mode}.json`);
-      const modFile = writeWaitMod(`test_deny_${mode}.py`, readyFile);
+      const modFile = writeWaitMod(`test_deny_${mode}.py`, readyFile, 'select.select([], [], [], 60)');
       const modDotted = moduleName(modFile);
       const pyBroker = mode === 'single' ? null : await startRealPyBroker(1, `deny-${mode}`);
       try {
@@ -1291,10 +1316,11 @@ test('runModule separates spawn failure from post-spawn signal errors and connec
           return originalKill.call(this, sig);
         };
         const abortCtrl = mode === 'abort' ? new AbortController() : null;
+        const deadline = controlledTimeout();
         try {
           const runP = capture(runModule(modFile, {
             root,
-            timeoutMs: mode === 'abort' ? 60000 : 200,
+            timeoutMs: deadline.timeoutMs,
             killGraceMs: 80,
             postKillWaitMs: 120,
             label: `deny ${mode}`,
@@ -1309,6 +1335,7 @@ test('runModule separates spawn failure from post-spawn signal errors and connec
           assert.equal(matchesRecorded(entry), true);
           const waiterP = pyBroker ? capture(acquireModuleSlot(pyBroker.socketPath)) : null;
           if (abortCtrl) abortCtrl.abort();
+          else deadline.expire();
           const outcome = await runP;
           assert.equal(outcome.ok, false);
           assert.match(String(outcome.error?.message), /child process remained unreaped after SIGKILL/);
@@ -1333,6 +1360,7 @@ test('runModule separates spawn failure from post-spawn signal errors and connec
           }
           await reapVerified(entry);
         } finally {
+          deadline.restore();
           ChildProcess.prototype.kill = originalKill;
         }
       } finally {
@@ -1347,12 +1375,21 @@ test('runModule separates spawn failure from post-spawn signal errors and connec
     const fdMod = writeWaitMod(
       'test_fd_after_eperm.py',
       fdReady,
-      `p = subprocess.Popen([sys.executable, '-B', '-c', 'import select; select.select([], [], [], 30)'], stdin=subprocess.DEVNULL); pathlib.Path(${JSON.stringify(fdDescPid)}).write_text(str(p.pid)); select.select([], [], [], 30)`,
+      [
+        "p = subprocess.Popen([sys.executable, '-B', '-c', 'import select; select.select([], [], [], 60)'], stdin=subprocess.DEVNULL)",
+        `pid_tmp = pathlib.Path(${JSON.stringify(fdDescPid + '.tmp')})`,
+        "pid_tmp.write_text(str(p.pid))",
+        `os.replace(pid_tmp, ${JSON.stringify(fdDescPid)})`,
+        'select.select([], [], [], 60)',
+      ].join('\n        '),
     );
     const fdBroker = await startRealPyBroker(1, 'fd-eperm');
     try {
+      const prematureSignals = [];
+      const descendantsReady = () => existsSync(fdReady) && existsSync(fdDescPid);
       ChildProcess.prototype.kill = function patchedKill(sig) {
         if (this.spawnargs?.includes(moduleName(fdMod)) && sig === 'SIGTERM') {
+          if (!descendantsReady()) prematureSignals.push(sig);
           const handle = this._handle;
           const actual = handle.kill;
           handle.kill = () => eperm;
@@ -1360,14 +1397,17 @@ test('runModule separates spawn failure from post-spawn signal errors and connec
         }
         return originalKill.call(this, sig);
       };
+      const deadline = controlledTimeout();
       try {
         const runP = capture(runModule(fdMod, {
-          root, timeoutMs: 250, killGraceMs: 100, drainGraceMs: 120,
+          root, timeoutMs: deadline.timeoutMs, killGraceMs: 100, drainGraceMs: 120,
           label: 'fd eperm', slotSocketPath: fdBroker.socketPath,
         }));
-        await waitUntilAsync(() => existsSync(fdReady) && existsSync(fdDescPid), { timeoutMs: 10000 });
+        await waitUntilAsync(() => descendantsReady() || prematureSignals.length > 0, { timeoutMs: 10000 });
+        assert.deepEqual(prematureSignals, [], 'timeout signalled Python before it published the descendant PID');
         const info = JSON.parse(readFileSync(fdReady, 'utf8'));
         preserveHomes.push(info.home);
+        deadline.expire();
         const outcome = await runP;
         assert.equal(outcome.ok, false);
         assert.match(String(outcome.error?.message), /descendant kept stdio open/);
@@ -1378,6 +1418,7 @@ test('runModule separates spawn failure from post-spawn signal errors and connec
         const dInfo = inspectPid(dPid);
         if (dInfo) await reapVerified({ pid: dPid, start: dInfo.start, marker: 'select.select' });
       } finally {
+        deadline.restore();
         ChildProcess.prototype.kill = originalKill;
       }
     } finally {

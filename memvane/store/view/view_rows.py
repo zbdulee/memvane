@@ -264,16 +264,6 @@ def _path_allowed(path, prefixes, exclusions):
     return not exclusions or path not in exclusions
 
 
-def _locators(spans):
-    """Sorted line locators; any span kind but the two line kinds refuses the read."""
-    from memvane.wiki.card import api as source_spans
-    for span in spans:
-        if not isinstance(span, dict) or span.get('kind') not in (v.LEGACY_LINE_SPAN, v.LINE_SPAN):
-            v.fail('legacy_card_trust_invalid')
-    ordered = sorted(spans, key=lambda span: (span['path'], span['startLine'], span['endLine']))
-    return [source_spans.locator(span) for span in ordered]
-
-
 @dataclass(frozen=True)
 class _Head:
     ordinal: int | None
@@ -357,20 +347,7 @@ class RowsMixin:
         return sorted(rows, key=lambda row: row['path'].encode('utf8')), objects
 
     def _rows_card_source_objects(self, cards, *, cache=None):
-        """One card source row per (card, source path) of derived card refs, and their objects.
-
-        ``cards`` are attestation refs with their ordinals. Refs of one card to
-        the same source path fold into one row: the observation of the lowest
-        ordinal and every ref's spans in ordinal order. One path can carry two
-        observations when a writer card's ``sourceRevisions`` cite it at two
-        shas; the generation format keeps both as ordinals, and its locators
-        come from the spans alone, so the folded row reads the same.
-
-        The row seals only what it stores. The other observations stay bound
-        through the card row's trust digest (the attestation names every
-        source fingerprint), and a pin re-derives the accumulator from the
-        stored rows, so they are not separate accumulator contributions.
-        """
+        """Fold attested refs by card and path, retaining the first observation and all spans."""
         grouped, objects = {}, []
         for card in sorted(cards, key=lambda c: (c['wiki_path'].encode('utf8'), c['ordinal'])):
             spec = self._fingerprint(card['fingerprint_id'], cache=cache)
@@ -389,12 +366,7 @@ class RowsMixin:
         return sorted(rows, key=_card_source_key), objects
 
     def _rows_card_source_changes(self, db, view_id, current, plan):
-        """``(final rows, new objects, stage items)`` of an ordinary stage's card sources.
-
-        A card's source rows are a function of its path and trust digest
-        (the attestation's refs), so only cards whose row changes are
-        re-derived; the open rows of the others are kept.
-        """
+        """Re-derive sources only for cards whose path or trust changed."""
         wanted = {member['path']: _card_row(member) for member in plan['members']}
         changed = {path for path in set(current) | set(wanted) if current.get(path) != wanted.get(path)}
         derived, objects = self._rows_card_source_objects([card for card in plan['cards']
@@ -1167,34 +1139,6 @@ class RowsMixin:
         self._observe(entry, deadline=deadline)
         _remaining(deadline)
         return answer
-
-    def _rows_card_locations(self, pin, paths, deadline_seconds):
-        """Line locators of pinned cards from their row metadata; no source file is opened."""
-        if (not isinstance(paths, (list, tuple)) or len(paths) > 100
-                or any(type(path) is not str or not path for path in paths)):
-            v.fail('card_locations_invalid')
-        deadline = time.monotonic() + deadline_seconds
-        record = self._pinned(pin)
-        if not paths:
-            return {}
-        with self._reading(deadline) as db:
-            head = self._rows_head_row(db, pin.view_id)
-            if (head.ordinal, head.gen_id, head.epoch) != (record['ordinal'], pin.gen_id, pin.epoch):
-                v.fail('view_head_changed')
-            wanted = list(dict.fromkeys(paths))
-            chosen = set(wanted)
-            # Legacy imports keep line spans in card metadata; ordinary cards in card source rows.
-            spans = {}
-            for row in self._rows_open_card_sources(db, pin.view_id, head.ordinal, card_paths=wanted):
-                spans.setdefault(row['card_path'], []).extend(self._rows_card_source_spans(row))
-            result = {}
-            for row in self._rows_open(db, pin.view_id, head.ordinal):
-                if row['path'] not in chosen:
-                    continue
-                found = v.parse_canonical(row['metadata_json']).get('spans', []) + spans.get(row['path'], [])
-                if found:
-                    result[row['path']] = _locators(found)
-            return result
 
     # -- vector coverage, fill cursor and exact search ------------------------
 

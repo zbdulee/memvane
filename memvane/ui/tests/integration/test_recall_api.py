@@ -259,3 +259,17 @@ class QueryPlaygroundTests(FixtureCase):
         })
         self.assertEqual((item['needMode'], item['needDecision'], item['needRule']),
                          ('on', 'skip', 'trivial_ack'))
+        self.assertIsNone(item['timings']['sourceCurrentnessMs'])
+
+    def test_recall_log_keeps_source_currentness_timing_and_counts(self):
+        from memvane.diagnostics import api as events
+        from memvane.ui import read_adapters
+
+        fields = {'sourceCurrentnessMs': 12.5, 'sourceCurrentnessDropped': 3,
+                  'sourceRevisionTooLarge': 1, 'sourceRevisionTotalTooLarge': 1,
+                  'sourceRevisionHookDeadline': 1}
+        self.assertTrue(events.emit('recall.edit', outcome='empty', reason='source_currentness_empty',
+                                    host='claude', state_root=self.install.state, **fields))
+        row = self.install.events()[-1]
+        item = read_adapters._recall_item(self.id, row)
+        self.assertEqual({key: item['timings'][key] for key in fields}, fields)
