@@ -13,7 +13,7 @@
 - **크기.** S = 1~2일, M = 3~5일, L = 1주 이상이거나 설계 문서와 독립 리뷰가 먼저 필요하다.
 - **합격.** 항목마다 live에서 재는 기준을 적는다. 출처는 설치 이벤트 로그(`memvane:logs`), store 읽기 전용 질의, 프로세스 목록이다. 기준 프로젝트는 카나리(qmd-auto-context)와 service-engineering(카드 3,751, vector 18,412)이다.
 - **hook 지연 목표.** selector를 뺀 recall은 p50 0.7초·p95 1.2초, selector를 포함하면 p50 1.5초·p95 2.5초, 대형 프로젝트(카드 1,000장 초과)는 selector 포함 p50 2.0초·p95 3.0초다. semantic 단계를 포함한 값이다. 닿지 않는 구간은 실측으로 가능한 값을 보고하고 다시 정한다.
-- **검증 방식.** 병합 전에는 변경 단위 focused 시험, PR CI(macOS·시스템 Python 3.9 포함), 최종 커밋의 전체 검사, 실제 모델 검사, 독립 리뷰다. 출시 뒤에는 별도 기계의 테스트 계정에서 도는 smoke와 기존 설치의 SLO 확인이 백그라운드로 돈다(`docs/release.md`). 출시 뒤 항목은 병합과 출시를 막지 않는다.
+- **검증 방식.** 병합 조건은 최종 커밋의 변경 도메인 focused 시험(Python 3.13과 시스템 Python 3.9)과 필요한 독립 리뷰다. PR CI(macOS·시스템 Python 3.9 포함)와 전체 검사는 병합·출시 뒤 그 커밋에서 백그라운드로 확인하고, 실패하면 다음 패치로 고친다. 출시 뒤에는 별도 기계의 테스트 계정에서 도는 smoke와 기존 설치의 SLO 확인이 백그라운드로 돈다(`docs/release.md`). 출시 뒤 항목은 병합과 출시를 막지 않는다.
 - **모양 제약.** 새 lock·journal record·wake kind·hook action·settings 키·compile 큐 dedup 키는 사용자 결정 사항이다.
 
 ## 출시됨
@@ -54,7 +54,7 @@
 | 1.1.8 | L3 프롬프트 검색 게이트(Phase 1 규칙, 기본값 `on`, 전역 설정·대시보드 Settings/Recall UI·SLO·`probe_terms` 예산 가드), 위키 모델 카탈로그 3-CLI 동시 조회(`CATALOG_SLOTS=3` 대기)·`~/.local/bin` 경로 탐색(Hermes 조회 수정), 정답지 생성 모델(Teacher) 호스트별 effort 설정(기본값 `high`, Claude 출력 토큰 `8192`) |
 | 1.1.9 | 학습·색인 admission 분리(1.1-3: `index_check`·`index-demand.json`·`learning-reservation.json`·협조 양보 5초 상한 및 cursor 재개·대기 사유 상세), 로컬 웹 대시보드 Phase 2 제어 액션(sync·최소 settings 편집/미리보기·복구·상태 정리·Teacher on/off·체크포인트 롤백·온보딩 위저드·`previewSha256` 2단계 확인·`readOnlyReason` 가드), 소형 운영 패치 묶음(재봉인·온보딩 안내·`setup` gitignore 안내·호스트 env 격리·CI 타이밍 테스트 안정화) |
 | 1.1.10 | 위키 검수 복구 및 제외 경로 정산(`target_source_folder_excluded`·`source_folder_excluded` compile 영구 종결, 추출 외삽 금지·검수 요약 허용 프롬프트 조정, 수동 `enqueue_manual_review`·`enqueue_manual_recompile` API 및 `latest_verify_outcomes`·`v1_pending_verify_count` 조회, stale `generated` 카드 `wakePending` 7일 쿨다운·cap 보류 커서 유지, 대시보드 Wiki 탭 1.x 이관 배너·검수 판정 배지·`previewSha256` 기반 다시 검수/원문 재추출 제어 및 `ui action-wiki-reverify`/`recompile` CLI) |
-| 1.1.16 | 게시 뒤 원문이 바뀌거나 사라진 카드의 recall 제외(반환 카드의 원문 SHA·길이 대조), 위키 원장의 게시·폐기 복구 증거와 재시도 정산·provider 한도 회복(원장 DDL 유지), selector의 잠긴 학습 store·새 resident 대기 제거, 출시 QA 문서의 전제와 로그 기반 Q1 판정 절차, 부하 민감 시험 정리 |
+| 1.1.16 | 게시 뒤 원문이 바뀌거나 사라진 카드의 recall 제외(반환 카드의 원문 SHA·길이 대조, 대시보드 Recall의 원문 검사 탈락 지표), 위키 원장의 게시·폐기 복구 증거와 재시도 정산·provider 한도 회복(원장 DDL 유지), selector의 잠긴 학습 store·새 resident 대기 제거와 `selectorHostReason` 기록, 출시 QA 문서의 전제와 로그 기반 Q1 판정 절차(sync 시간은 참고값), 부하 민감 시험과 구조·품질 검사 정리 |
 
 ## 한눈에
 
@@ -126,8 +126,8 @@ L2 후속 ── L3
 
 ### 다른 브랜치에 원문이 남은 카드의 은퇴
 
-- **현재 동작.** 원문을 지워도 같은 경로의 원문이 다른 브랜치에 남아 있으면 `wiki_source_retire`가 은퇴를 보류한다(`held_branch`). 그 카드는 현재 브랜치 view에서 검색 후보로 남는다. recall의 반환 단계는 현재 worktree에 인용 원문이 없는 카드를 빼지만 빈자리를 다른 카드로 채우지 않는다.
-- **범위.** 현재 브랜치에서 원문이 사라지고 다른 브랜치가 보유한 카드를 그 브랜치 view의 검색 후보에서 뺀다(사용자 결정). 카드와 다른 브랜치 view는 유지하고, 원문이 돌아온 브랜치에서는 다시 후보가 된다. 증명이 불완전하면 상태를 바꾸지 않는다.
+- **현재 동작.** 원문을 지웠는데 카드 커밋이나 그 뒤 계보에서 삭제를 증명하지 못하고 같은 경로의 원문이 다른 브랜치에 남아 있으면 `wiki_source_retire`가 은퇴를 보류한다(`held_branch`, 판정 사유 `source_on_other_branch`). 그 카드는 현재 브랜치 view에서 검색 후보로 남는다. recall의 반환 단계는 현재 worktree에 인용 원문이 없는 카드를 빼지만 빈자리를 다른 카드로 채우지 않는다.
+- **범위.** 현재 브랜치에서 원문이 사라지고 다른 브랜치가 보유한 카드를 원문이 사라진 브랜치 view의 검색 후보에서 뺀다(사용자 결정). 카드와 다른 브랜치 view는 유지하고, 원문이 돌아온 브랜치에서는 다시 후보가 된다. 증명이 불완전하면 상태를 바꾸지 않는다.
 - **의존.** 없음. **크기.** M. **불변.** 확인.
 - **합격.** RQA-WIKI-02의 삭제 단계가 정한 기준대로 `PASS`이고, 다른 브랜치로 돌아가면 그 브랜치의 카드가 다시 주입된다.
 
