@@ -1,0 +1,16 @@
+memvane/wiki/compile/supersession_demotion.py
+  h_42d950683aaaea 95,385,393
+memvane/wiki/verify/api.py
+  h_42d950683aaaea 77-83
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "8a19cc099f89804777cdccf82e978216f5a42840",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
