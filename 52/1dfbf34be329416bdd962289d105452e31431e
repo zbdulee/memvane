@@ -1,0 +1,30 @@
+memvane/wiki/compile/README.md
+  h_42d950683aaaea 65,71-72,74,76-84
+memvane/wiki/compile/card_drift.py
+  h_42d950683aaaea 6-24,30-31,40,47,49,51-52,55-56,60,68,75,77-79,81,83,90-97,102-103,107-110,115-125,127-128,136,139-143,146-161,176,187-188,198-201,204,206-207,210-211,214-216,218-220,224-225,229-232,234-239,241,248-254,256,260-337,339-340,342-346,357-358,360,365,371-381,385,387-388,390,393-400,408-412,416,429-432,442-447,457-461,465-469,494-502,504-505,508-510,516-517,521-522,543-544,548,550,552,557-562
+memvane/wiki/compile/card_drift_support.py
+  h_42d950683aaaea 3-6,43,288-289,292-294,296-317,320-322,325-360
+memvane/wiki/compile/selected_execution.py
+  h_42d950683aaaea 298,315-333
+memvane/wiki/compile/tests/integration/test_card_drift.py
+  h_42d950683aaaea 19,507-508,512,524-525,528-529,753,755,819,1085-1369
+memvane/wiki/compile/tests/integration/test_card_drift_lifecycle.py
+  h_42d950683aaaea 133-172
+memvane/wiki/compile/types.py
+  h_42d950683aaaea 3-5
+memvane/wiki/lifecycle/api.py
+  h_42d950683aaaea 42-47
+skills/logs/SKILL.md
+  h_42d950683aaaea 107
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "521dfbf34be329416bdd962289d105452e31431e",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
