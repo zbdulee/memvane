@@ -39,6 +39,9 @@ const STRIPPED_ENV = new Set([
   'CLAUDE_SANDBOX', 'CLAUDE_HEADLESS',
   'CODEX_HOME', 'CODEX_THREAD_ID', 'CODEX_SANDBOX',
   'HERMES_HOME', 'HERMES_SESSION_ID', 'HERMES_SANDBOX', 'HERMES_HEADLESS',
+  // The account's config directory (CI Linux runners set it): user settings then
+  // resolve under the fixture HOME, so no run shares them with another test.
+  'XDG_CONFIG_HOME',
 ]);
 
 /** The environment of a fixture run rooted at `home` (see `fixtureHome`). */

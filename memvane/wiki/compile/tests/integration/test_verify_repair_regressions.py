@@ -38,24 +38,41 @@ class VerifyRepairRegressions(ReviewReload):
         self.fresh_project()
         card = self.compile_card('alpha')
         target = card.relative_to(self.root).as_posix()
-        real_lstat = Path.lstat
+        real_lstat, real_open = Path.lstat, os.open
         actual = real_lstat(card)
+        # The device follows the open of the card for its content read, not the count of lstat
+        # calls: Path.is_symlink calls Path.lstat before Python 3.14 and os.path.islink from 3.14 on.
+        shift = {'before': 0, 'after': 0}
+        read = []
+
+        def open_card(path, *args, **kwargs):
+            if kwargs.get('dir_fd') is None and os.fspath(path) == os.fspath(card):
+                read.append(card)
+            return real_open(path, *args, **kwargs)
 
         def observe(path):
             if path != card:
                 return real_lstat(path)
-            return SimpleNamespace(st_dev=next(devices), st_ino=actual.st_ino, st_mode=actual.st_mode,
+            offset = shift['after' if read else 'before']
+            return SimpleNamespace(st_dev=actual.st_dev + offset, st_ino=actual.st_ino, st_mode=actual.st_mode,
                                    st_size=actual.st_size, st_mtime_ns=actual.st_mtime_ns,
                                    st_ctime_ns=actual.st_ctime_ns)
 
+        def recovery_state(store, before, after):
+            shift.update(before=before, after=after)
+            read.clear()
+            with mock.patch.object(Path, 'lstat', observe), \
+                    mock.patch.object(os, 'open', open_card):
+                try:
+                    return store.card_recovery_state(self.root, self.wiki, target)
+                finally:
+                    self.assertEqual(read, [card])
+
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             original = store.card_recovery_state(self.root, self.wiki, target)
-            devices = iter([actual.st_dev + 1] * 3)
-            with mock.patch.object(Path, 'lstat', observe):
-                self.assertEqual(store.card_recovery_state(self.root, self.wiki, target), original)
-            devices = iter([actual.st_dev, actual.st_dev, actual.st_dev + 1])
-            with mock.patch.object(Path, 'lstat', observe), self.assertRaisesRegex(ValueError, 'card_snapshot_changed'):
-                store.card_recovery_state(self.root, self.wiki, target)
+            self.assertEqual(recovery_state(store, 1, 1), original)
+            with self.assertRaisesRegex(ValueError, 'card_snapshot_changed'):
+                recovery_state(store, 0, 1)
 
     def test_h5_f2_f3_reconcile_settles_publish_before_reading_card_history(self):
         for review in (False, True):

@@ -5,7 +5,8 @@ or an e2e wrapper): HOME outside the account home, ``QMD_SETUP_GUARD_FIXTURE=1``
 and an absolute ``MEMVANE_TEST_RUNTIME_ROOT``. Each test then gets
 ``self.home`` (a new 0700 directory under the run HOME, set as ``HOME``),
 ``self.runtime`` (its own 0700 test runtime root, set as
-``MEMVANE_TEST_RUNTIME_ROOT``) and ``self.tmp``; the environment is restored
+``MEMVANE_TEST_RUNTIME_ROOT``) and ``self.tmp``, with ``XDG_CONFIG_HOME``
+unset so user settings resolve under ``self.home``; the environment is restored
 afterwards. Waiting is by polling a predicate in this process: no ``sleep``
 child process. Waits and timeouts multiply by the run's load scale
 (``MEMVANE_TEST_TIME_SCALE``, set by tests/support/timing.mjs; 1.0 when absent).
@@ -97,7 +98,8 @@ class FixtureCase(unittest.TestCase):
         self.runtime.mkdir(mode=0o700)
         self.tmp = self.home / 'tmp'
         self.tmp.mkdir(mode=0o700)
-        saved = {key: os.environ.get(key) for key in ('HOME', 'MEMVANE_TEST_RUNTIME_ROOT', 'TMPDIR')}
+        saved = {key: os.environ.get(key)
+                 for key in ('HOME', 'MEMVANE_TEST_RUNTIME_ROOT', 'TMPDIR', 'XDG_CONFIG_HOME')}
 
         def restore():
             for key, value in saved.items():
@@ -110,6 +112,8 @@ class FixtureCase(unittest.TestCase):
         os.environ['HOME'] = str(self.home)
         os.environ['MEMVANE_TEST_RUNTIME_ROOT'] = str(self.runtime)
         os.environ['TMPDIR'] = str(self.tmp)
+        # User settings resolve under this test's HOME, never a shared XDG config directory.
+        os.environ.pop('XDG_CONFIG_HOME', None)
         tempfile.tempdir = None
 
     wait_until = staticmethod(wait_until)
