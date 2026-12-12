@@ -157,8 +157,8 @@ function dedupAndArchiveItems(
     {key: 'dedupClaimed', label: '중복 검토 중', count: d.claimed, tone: 'blue', hint: '백그라운드 worker가 현재 중복 여부를 판정·병합 중인 쌍 수입니다.'},
     {key: 'dedupMerged', label: '중복 병합 완료', count: d.merged, tone: 'green', hint: '고유 내용·출처·별칭을 보존 카드에 반영한 뒤 정리 완료된 중복 건수입니다.'},
     {key: 'dedupSeparate', label: '중복 아님·보존', count: d.keptSeparate, tone: 'muted', hint: '중복 아님·판정 유보로 기록되어 새 내용 관측 전까지 재호출을 생략하는 쌍 수입니다.'},
-    {key: 'retired', label: '퇴역 완료', count: retired, tone: toneForCount(retired, 'purple'), hint: '활성 위키 파일 제거와 보관·디렉터리 영속성이 확정된 퇴역 영수증만 집계한 수입니다. 색인 반영은 별도의 백그라운드 동기화로 이어집니다.', always: true},
-    {key: 'retiredUnconfirmed', label: '복구본(퇴역 미확정)', count: unconfirmed, tone: 'amber', hint: '.memvane/compile/retired-wiki/에 남아 있으나 확정 영수증이 없는 복구본(디렉터리 동기화 미확정·롤백·경합·이전 이력 미확인) 수입니다.'},
+    {key: 'retired', label: '보관 후 카드 삭제 완료', count: retired, tone: toneForCount(retired, 'purple'), hint: '활성 위키 파일 제거와 보관·디렉터리 영속성이 확정된 삭제 영수증만 집계한 수입니다. 색인 반영은 별도의 백그라운드 동기화로 이어집니다.', always: true},
+    {key: 'retiredUnconfirmed', label: '카드 보관본(삭제 미확정)', count: unconfirmed, tone: 'amber', hint: '.memvane/compile/retired-wiki/에 남아 있으나 확정 영수증이 없는 복구본(디렉터리 동기화 미확정·롤백·경합·이전 이력 미확인) 수입니다.'},
   ];
 }
 

@@ -42,7 +42,7 @@ owner는 현재 blob이 같은 원문만 B의 편집 이벤트 compile 정책으
 기존 discovery는 계속 처리한다. route·write 증명 실패는 재시도 대상으로 남긴다.
 기존 revision-key 중복 억제·enqueue 상한·`laya-compile` wake를 재사용하며,
 편집 호스트를 compile 행에 보존한다. 삭제는 기존 위키 수명 주기에 요청한다.
-원문 소실 판정과 카드 퇴역에는 기존 Git 계보·대량 삭제 가드가 적용된다.
+원문 소실 판정과 카드 삭제(코드상 retire)에는 기존 Git 계보·대량 삭제 가드가 적용된다.
 
 미온보딩·preview·연결 worktree·blocked 대상은 알림을 받지 않는다.
 같은 저장소의 연결 worktree 편집은 이 라우팅이 아니라 편집 recall이 main 프로젝트의 편집으로 받는다(`memvane/host/README.md`).

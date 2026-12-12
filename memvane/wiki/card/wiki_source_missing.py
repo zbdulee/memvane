@@ -45,7 +45,7 @@ def declared_source_records(block: str) -> tuple[list[dict], str]:
     판정은 셋이다 — `ok`(전 항목을 읽었다, 빈 목록 포함), `absent`(`sources` 키 없음),
     `invalid`(키는 있는데 무엇을 놓쳤는지 알 수 없다). "빈 목록"과 "읽을 수 없다"를 뭉치면
     미지원 표기(block mapping·여러 줄 flow)를 쓴 카드가 "소스 없음"으로 보여 그 카드를
-    근거로 한 판정(백필·퇴역)이 통째로 우회된다. 같은 이유로 파서가 본 항목 수와 실제
+    근거로 한 판정(백필·카드 삭제)이 통째로 우회된다. 같은 이유로 파서가 본 항목 수와 실제
     줄 수가 어긋나도 `invalid` 다. 비파일 항목(session/url)은 레코드로 그대로 낸다.
     """
     sections = yaml_scalars.frontmatter_sections(block)

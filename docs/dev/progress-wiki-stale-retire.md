@@ -26,41 +26,41 @@
 | 버전 | tip 64개 모두 미수정 | 1개만 수정 | 64개 모두 수정 |
 |---|---|---|---|
 | v1.1.6(`25666d85`, 근거 필터 없음) | 72회 1.28–1.84초, HOLD | 72회 1.11초, HOLD | 72회 1.39초, HOLD |
-| `eb0613bb` | 137회 1.98–3.51초, 은퇴 | 114회 1.98초, HOLD | 74회 1.41초, HOLD |
-| 현재 | 10회 0.17–0.21초, 은퇴 | 15회 0.31초, HOLD | 15회 1.09초, HOLD |
+| `eb0613bb` | 137회 1.98–3.51초, 삭제(코드상 retire) | 114회 1.98초, HOLD | 74회 1.41초, HOLD |
+| 현재 | 10회 0.17–0.21초, 삭제 | 15회 0.31초, HOLD | 15회 1.09초, HOLD |
 
 `wiki_source_retire.retire_deleted_source`의 묶음 보류는 그대로다. 인용 카드를 모두 판정해 막은 카드 집합을 구한다. 인용 카드가 둘 이상이고 집합이 마지막으로 남긴 집합과 다를 때만 막은 카드마다 `wiki` 활동 이벤트(`outcome: held`, 사유 코드)를 남긴다. 마지막 집합은 `scan_state.state_dir()/<project_key(root)>-wiki-held.json`(`{"version": 1, "held": {원문: [카드]}}`, 4,096개 상한)에 둔다. 판정이 읽지 않는 파생물이고 1.x 계약 목록에 없다. 이벤트를 모두 쓴 뒤에만 집합을 기록하고(실패하면 다음 pass가 다시 남긴다), 보류가 풀리면 그 원문 항목을 지운다. 기록은 카드·위키 잠금 안에서 하므로 lifecycle과 compile worker가 같은 상태를 본다. 이벤트는 추출기 `logTail`(`_WIKI_OUTCOMES`)에 들어가지 않는다.
 
-은퇴 사유: 규칙 2에서 삭제 커밋이 카드 커밋보다 앞서고 원문을 가진 tip이 없으면 `deleted_before_card_commit`이다(D2). 삭제 커밋이 없으면 `untracked_source_gone`이다. 은퇴 사유는 `judge`의 반환값으로만 쓰이고, 읽는 코드(로그·UI·원장)가 없다. 보류 사유(`heldReasons`, lifecycle 로그)는 바뀌지 않는다.
+카드 삭제 사유: 규칙 2에서 삭제 커밋이 카드 커밋보다 앞서고 원문을 가진 tip이 없으면 `deleted_before_card_commit`이다(D2). 삭제 커밋이 없으면 `untracked_source_gone`이다. 카드 삭제 사유는 `judge`의 반환값으로만 쓰이고, 읽는 코드(로그·UI·원장)가 없다. 보류 사유(`heldReasons`, lifecycle 로그)는 바뀌지 않는다.
 
 ### 상태 조합표
 
-판정 입력은 카드 frontmatter `sourceRevisions`와 git뿐이다. 원장(`wiki-pipeline.sqlite3`)을 읽거나 쓰지 않는다. 1.0.x~1.1.6이 쓴 카드는 같은 `sourceRevisions` 모양이므로 쓴 버전 축의 차이가 없다. 은퇴의 영속 쓰기(`retired-wiki/` 보관본, 카드 unlink, `retired` 활동 이벤트)는 바뀌지 않는다. 유료 호출(추출 E·검수 V)은 전 칸 0이다.
+판정 입력은 카드 frontmatter `sourceRevisions`와 git뿐이다. 원장(`wiki-pipeline.sqlite3`)을 읽거나 쓰지 않는다. 1.0.x~1.1.6이 쓴 카드는 같은 `sourceRevisions` 모양이므로 쓴 버전 축의 차이가 없다. 삭제의 영속 쓰기(`retired-wiki/` 보관본, 카드 unlink, `retired` 활동 이벤트)는 바뀌지 않는다. 유료 호출(추출 E·검수 V)은 전 칸 0이다.
 
 | # | 카드 | 이 view의 원문 | 미병합 tip | v1.1.6 | 기대(현재) | 유료 | 시험 |
 |---|---|---|---|---|---|---|---|
-| D1 | 단일 원문, 삭제 전 커밋 | 삭제 커밋이 HEAD 계보 | 없음 | 은퇴 | 은퇴 1, 보관본 1 | 0 | `test_d1_deletion_after_card_commit_retires` |
-| D2 | 단일 원문, 삭제 뒤 커밋 | 삭제 커밋이 HEAD 계보 | 삭제 전에 갈라졌고 원문 미수정 | 영구 HOLD | 은퇴 1(`deleted_before_card_commit`), 보관본 1, tip의 원문은 그대로 | 0 | `test_d2_stale_snapshot_tip_no_longer_holds_committed_card`, `test_d2_dry_run_counts_the_card_as_deletable` |
+| D1 | 단일 원문, 삭제 전 커밋 | 삭제 커밋이 HEAD 계보 | 없음 | 삭제 | 삭제 1, 보관본 1 | 0 | `test_d1_deletion_after_card_commit_retires` |
+| D2 | 단일 원문, 삭제 뒤 커밋 | 삭제 커밋이 HEAD 계보 | 삭제 전에 갈라졌고 원문 미수정 | 영구 HOLD | 삭제 1(`deleted_before_card_commit`), 보관본 1, tip의 원문은 그대로 | 0 | `test_d2_stale_snapshot_tip_no_longer_holds_committed_card`, `test_d2_dry_run_counts_the_card_as_deletable` |
 | D3 | 단일 원문, 삭제 뒤 커밋 | 삭제 커밋이 HEAD 계보 | 갈라진 뒤 원문을 고침 | HOLD | HOLD `source_on_other_branch`, 카드 유지 | 0 | `test_d3_tip_that_edited_the_source_still_holds` |
 | D3m | 단일 원문, 삭제 뒤 커밋 | 삭제 커밋이 HEAD 계보 | 갈라진 뒤 mode만 바꿈(100644→100755) | HOLD | HOLD | 0 | `test_tip_that_only_changed_the_mode_holds` |
 | D4 | 단일 원문 | HEAD 계보에 없음, 다른 브랜치가 추가 | 원문을 추가 | HOLD | HOLD(기존 시험 2개) | 0 | `test_source_delete_job_on_other_branch_is_held_not_retired`, `test_dry_run_reports_held_cards_without_writing` |
 | D4' | 단일 원문, 삭제 뒤 커밋 | 삭제 커밋이 HEAD 계보 | 삭제 뒤 갈라져 같은 경로를 다시 추가(merge-base에 없음) | HOLD | HOLD `source_on_other_branch` | 0 | `test_d4_tip_that_re_added_the_path_after_deletion_still_holds` |
 | D5 | 단일 원문 | working tree에서만 삭제(HEAD·index에 있음) | 원문 미수정 tip | HOLD `source_tracked_in_head` | 같음 | 0 | `test_d5_working_tree_only_deletion_still_holds` |
-| D6 | 같은 원문 카드 2장(삭제 전·뒤 커밋) | 삭제 | D2형 tip | 전부 HOLD | 2장 모두 은퇴 | 0 | `test_d6_bundle_with_stale_tip_retires_every_card` |
+| D6 | 같은 원문 카드 2장(삭제 전·뒤 커밋) | 삭제 | D2형 tip | 전부 HOLD | 2장 모두 삭제 | 0 | `test_d6_bundle_with_stale_tip_retires_every_card` |
 | D7 | 같은 원문 카드 2장(삭제 전·뒤 커밋) | 삭제 | D3형 tip | 전부 HOLD | 전부 HOLD(묶음 유지), 막은 카드를 `held` 이벤트로 기록, `logTail`에 없음 | 0 | `test_d7_bundle_with_edited_tip_holds_and_names_the_blocking_card` |
-| D7r | 같은 원문 카드: 은퇴 가능 2장 + 막는 카드 1장, 이어 막는 카드 1장 추가, 이어 D3형 tip 삭제 | 삭제 | D3형 tip → 없음 | 전부 HOLD, 이벤트 없음 | lifecycle 2회: `held` 1건. 막는 카드 추가 뒤 2회: 2건 추가(누적 3). tip 삭제 뒤: 4장 은퇴, `held` 추가 0, `retired` 4 | 0 | `test_d7_held_bundle_logs_once_per_change_of_blocking_cards` |
+| D7r | 같은 원문 카드: 삭제 가능 2장 + 막는 카드 1장, 이어 막는 카드 1장 추가, 이어 D3형 tip 삭제 | 삭제 | D3형 tip → 없음 | 전부 HOLD, 이벤트 없음 | lifecycle 2회: `held` 1건. 막는 카드 추가 뒤 2회: 2건 추가(누적 3). tip 삭제 뒤: 4장 삭제, `held` 추가 0, `retired` 4 | 0 | `test_d7_held_bundle_logs_once_per_change_of_blocking_cards` |
 | D8 | 공유 카드(원문 2개 중 1개 삭제, 삭제 뒤 커밋) | 한쪽 삭제 | D2형 tip | `held_branch` | `shared_pending`(survivor refresh 경로), 카드 유지 | 이 시험 0. 이후 compile은 survivor 원문당 E1 + 카드당 V1 | `test_d8_shared_card_with_stale_tip_goes_to_shared_pending` |
-| D9 | 커밋 안 한 카드 | 삭제 커밋이 HEAD 계보 | D2형 tip | 3a HOLD | 3b 은퇴 1 | 0 | `test_d9_uncommitted_card_with_stale_tip_retires` |
-| D13 | 단일 원문, 삭제 뒤 커밋 | 삭제 커밋이 HEAD 계보 | D2형 tip이 다른 worktree에 checkout됨(미커밋 원문 변경) | HOLD | HOLD. worktree 제거 뒤 은퇴 1 | 0 | `test_d13_stale_tip_checked_out_in_another_worktree_holds` |
-| X1 | 단일 원문, 삭제 뒤 커밋 | 삭제 커밋이 HEAD 계보 | criss-cross tip(merge-base 2개), 원문을 고쳤다 되돌림 | HOLD | 은퇴 1(정밀 대조 경로, merge-base 2개 모두 같음) | 0 | `test_criss_cross_tip_that_restored_the_source_retires` |
+| D9 | 커밋 안 한 카드 | 삭제 커밋이 HEAD 계보 | D2형 tip | 3a HOLD | 3b 삭제 1 | 0 | `test_d9_uncommitted_card_with_stale_tip_retires` |
+| D13 | 단일 원문, 삭제 뒤 커밋 | 삭제 커밋이 HEAD 계보 | D2형 tip이 다른 worktree에 checkout됨(미커밋 원문 변경) | HOLD | HOLD. worktree 제거 뒤 삭제 1 | 0 | `test_d13_stale_tip_checked_out_in_another_worktree_holds` |
+| X1 | 단일 원문, 삭제 뒤 커밋 | 삭제 커밋이 HEAD 계보 | criss-cross tip(merge-base 2개), 원문을 고쳤다 되돌림 | HOLD | 삭제 1(정밀 대조 경로, merge-base 2개 모두 같음) | 0 | `test_criss_cross_tip_that_restored_the_source_retires` |
 | X2 | 단일 원문, 삭제 뒤 커밋 | 삭제 커밋이 HEAD 계보 | criss-cross tip, 원문이 한쪽 merge-base와만 같음 | HOLD | HOLD | 0 | `test_criss_cross_tip_matching_only_one_merge_base_holds` |
-| B1 | 단일 원문, 삭제 뒤 커밋 | 삭제 커밋이 HEAD 계보 | D2형 tip 64개 → 65개 | HOLD | 64개: 은퇴 판정(`wouldDelete` 1). 65개: HOLD `source_on_other_branch` | 0 | `test_branch_tip_bound_is_exact_at_max_branch_tips` |
+| B1 | 단일 원문, 삭제 뒤 커밋 | 삭제 커밋이 HEAD 계보 | D2형 tip 64개 → 65개 | HOLD | 64개: 삭제 판정(`wouldDelete` 1). 65개: HOLD `source_on_other_branch` | 0 | `test_branch_tip_bound_is_exact_at_max_branch_tips` |
 
 D10(사람이 고친 카드)·D11(카드 2,048장 초과)·D12(rename)는 보고서 5.1의 칸이고 이 레인이 동작을 바꾸지 않는다.
 
 추가 단정: D2형 tip 2개와 같은 원문 카드 3장을 판정할 때 tip 관련 git 호출은 `for-each-ref` 1, `worktree list` 1, union `log` 1회이고 `merge-base --all`과 tip `ls-tree`는 0회다(`test_stale_tips_are_proved_with_one_log_call_per_run`).
 
-중단 지점: 판정은 읽기 전용이다. 은퇴 쓰기의 중단 지점(보관 전, 보관 뒤 unlink 전, unlink 뒤 sync wake 전)은 기존 `retire_deleted_source`·`retire_card`와 같고 이 변경이 바꾸지 않는다. `held` 이벤트 뒤 상태 파일 기록 전에 중단되면 다음 pass가 같은 이벤트를 한 번 더 남긴다. 상태 파일 기록 실패도 같다(`write_state_atomic` 예외는 무시한다. 손해는 진단 행 중복뿐이다).
+중단 지점: 판정은 읽기 전용이다. 삭제 쓰기의 중단 지점(보관 전, 보관 뒤 unlink 전, unlink 뒤 sync wake 전)은 기존 `retire_deleted_source`·`retire_card`와 같고 이 변경이 바꾸지 않는다. `held` 이벤트 뒤 상태 파일 기록 전에 중단되면 다음 pass가 같은 이벤트를 한 번 더 남긴다. 상태 파일 기록 실패도 같다(`write_state_atomic` 예외는 무시한다. 손해는 진단 행 중복뿐이다).
 
 ### 호출부 (CodeGraphContext, `repo_path`=이 worktree, 새 기호는 `rg`로 보완)
 
@@ -197,34 +197,34 @@ D10(사람이 고친 카드)·D11(카드 2,048장 초과)·D12(rename)는 보고
 - 1.1.1~1.1.2의 첫 카드 검수 대기(`.handoff/v1/hold/`)는 cutover가 가져오지 않고, 이 버전의 cutover는 재적재도 하지 않는다. 그 카드는 원문이 바뀌어 refresh되기 전까지 `generated`로 남는다. 관측한 1.x 프로젝트의 큐는 `verify-queue.jsonl`에 있다.
 - 대형 설치(카드 5,828장)는 재적재 첫 회차에 위키 카드 전체를 한 번 읽는다. 유료 호출은 없다.
 
-## 레인 C: 형제 증명 short-circuit 축소와 옛 revision 카드 은퇴
+## 레인 C: 형제 증명 short-circuit 축소와 옛 revision 카드 삭제
 
 ### 규칙
 
 - 분류(`memvane/wiki/compile/supersession.citation`, 카드 바이트만 읽는다). 원문의 옛 revision만 인용한 카드를 셋으로 나눈다.
-  - `SUPERSEDED`(은퇴 가능): 플러그인 소유(`auto_writable_text`), `triggers`가 비어 있지 않고 `post_tool_source`·`post_sync_source`·`session_start_source` 안, `sourceRevisions` 1개, 관리 블록 밖에 상투구·HTML 주석 말고 본문 없음, `status: verified`이면서 `verifiedBodyHash`가 본문과 일치.
-  - `REFRESHABLE`: 위 조건에서 검수 지문만 없는 카드(`generated` 또는 지문 이전 verified). 관리 블록 안 사람 편집과 구별할 수 없어 은퇴하지 않는다. 추출을 부르고 답에 나오면 다시 쓴다.
-  - `PROTECTED`: 나머지(지문 불일치, 관리 블록 밖 본문, `createdBy` 변경, manual trigger, 여러 원문, 읽을 수 없는 provenance). 추출을 부르지도 은퇴하지도 않는다.
+  - `SUPERSEDED`(삭제 가능): 플러그인 소유(`auto_writable_text`), `triggers`가 비어 있지 않고 `post_tool_source`·`post_sync_source`·`session_start_source` 안, `sourceRevisions` 1개, 관리 블록 밖에 상투구·HTML 주석 말고 본문 없음, `status: verified`이면서 `verifiedBodyHash`가 본문과 일치.
+  - `REFRESHABLE`: 위 조건에서 검수 지문만 없는 카드(`generated` 또는 지문 이전 verified). 관리 블록 안 사람 편집과 구별할 수 없어 삭제하지 않는다. 추출을 부르고 답에 나오면 다시 쓴다.
+  - `PROTECTED`: 나머지(지문 불일치, 관리 블록 밖 본문, `createdBy` 변경, manual trigger, 여러 원문, 읽을 수 없는 provenance). 추출을 부르지도 삭제되지도 않는다.
 - short-circuit(`wiki_compile_worker._reuse_source_revision`): partial·force가 아닌 job만 본다.
   - 현재 revision의 verified 증명 카드가 있으면 `already_compiled_revision`으로 끝낸다. 단, `SUPERSEDED`·`REFRESHABLE` 카드가 있고 원장에 이 원문 바이트(경로·sha256)의 시도 기록이 없으면 추출한다.
   - 증명 카드가 없어도 시도 기록이 있으면 `supersession_recorded`로 끝낸다(`_SETTLING`이라 refresh 이벤트도 정산된다).
   - 원문이 바뀌면 sha256이 달라 다시 시도한다. 추출로 가는 모든 job에 `mark_attempt`를 건다.
 - 시도 기록: 원장 `suppressions`의 새 kind `supersession`. 기록 시점에 `SUPERSEDED`·`REFRESHABLE` 카드가 있을 때만 쓴다(옛 카드 없는 보통 compile은 기존 재시도 규칙 그대로). 키는 원문 경로, `body_hash`는 원문 sha256, payload는 `outcome`·`collection`·`size`·`written`·`named`(카드 경로 전체 목록)·`wouldRetire`·`superseded`. DDL은 그대로다. 경로당 한 행이고 새 sha256이 옛 행을 바꾼다. 보존 정리는 `verify` 억제처럼 원문이 모든 수집 root에서 없다고 증명될 때만 지운다.
 - 추출 뒤 기록(`supersession.record_after`, 추출이 끝나고 `failed_compile`이 아닐 때):
-  - `incomplete`: 후보가 없음, `cardsPerSource` 초과, 객체가 아닌 후보, 경로 없는 writer 결과(거절·실패·다른 revision), 이름을 남길 카드가 `MAX_RECORDED_CARDS`(200)장 초과(`reason: too_many_cards`, 제외 목록이 온전하지 않으면 다시 나온 카드가 은퇴할 수 있다).
+  - `incomplete`: 후보가 없음, `cardsPerSource` 초과, 객체가 아닌 후보, 경로 없는 writer 결과(거절·실패·다른 revision), 이름을 남길 카드가 `MAX_RECORDED_CARDS`(200)장 초과(`reason: too_many_cards`, 제외 목록이 온전하지 않으면 다시 나온 카드가 삭제될 수 있다).
   - `held_truncated`: 원문이 `maxSourceChars`(기본 12,000자)로 잘렸다. 추출기는 잘린 원문에서 없다고 단정하지 말라는 지시를 받으므로, 다시 나오지 않은 카드가 사라졌다는 근거가 아니다. 진단 행 `superseded_held_truncated`.
-  - `held_ratio`: 다시 나오지 않은 대체 대상이 3장 이상이고 대체 대상의 50%를 넘는다. 진단 행 `superseded_retire_guarded`(`wouldRetire`·`supersededCards`). 근거: 완전한 답은 `cardsPerSource`(10)장까지라 한두 장이 빠지는 것은 보통의 주제 병합이다. 큰 원문에서 대부분이 빠지는 것은 나쁜 답이나 좁은 답의 모양이고, 은퇴는 운영자 없이 되돌릴 수 없다. 이 규칙이면 대체 대상이 20장을 넘는 원문은 10장 답으로 항상 보류된다.
-  - `held_no_rewrite`: 다시 나오지 않은 대체 대상이 있는데 `written`이 비었다(`merge-needed`만 나온 답). 검수로 답을 뒷받침할 카드가 없어 은퇴하지 않는다.
+  - `held_ratio`: 다시 나오지 않은 대체 대상이 3장 이상이고 대체 대상의 50%를 넘는다. 진단 행 `superseded_retire_guarded`(`wouldRetire`·`supersededCards`). 근거: 완전한 답은 `cardsPerSource`(10)장까지라 한두 장이 빠지는 것은 보통의 주제 병합이다. 큰 원문에서 대부분이 빠지는 것은 나쁜 답이나 좁은 답의 모양이고, 삭제는 운영자 없이 되돌릴 수 없다. 이 규칙이면 대체 대상이 20장을 넘는 원문은 10장 답으로 항상 보류된다.
+  - `held_no_rewrite`: 다시 나오지 않은 대체 대상이 있는데 `written`이 비었다(`merge-needed`만 나온 답). 검수로 답을 뒷받침할 카드가 없어 삭제하지 않는다.
   - `settled`: 다시 나오지 않은 대체 대상이 없다.
-  - `pending`: 그 밖. 바로 은퇴하지 않는다.
+  - `pending`: 그 밖. 바로 삭제하지 않는다.
   - `failed`: 옛 카드가 있는 원문의 추출 답을 쓸 수 없어 job을 버린 경우(`invalid_extractor_json`·`missing_candidates`, `process_job_settled`가 기록).
   - 일시적 실패(timeout, 예산 유예, 식힘, 추출 중 원문 변경, writer 거절의 partial 재시도)는 기록하지 않고 기존 재시도를 따른다.
-- 은퇴(`supersession.settle`, `_run_verify_pass`가 검수 run 직후 부른다): `pending` 행마다 원문이 같은 sha256인지 본다. 다르면 `source_changed`. `written` 카드가 모두 새 revision으로 verified(지문 일치)가 되면 은퇴한다. 열린 검수 행이 있으면 기다린다. 그 밖(검수 `fail`·`inconclusive`·`stale_revision`)은 `held_review_failed`로 끝나 아무것도 은퇴하지 않는다. 은퇴 직전에 비율 가드를 다시 본다(분모는 기록 시점 대체 대상 수와 현재 수 중 큰 값). `written`이 빈 옛 `pending` 행은 `held_no_rewrite`로 끝낸다. 카드마다 은퇴 직전에 원문 snapshot을 다시 보고 sha256이 다르면 `source_changed`로 멈춘다. 은퇴는 `lifecycle.api.retire_card(..., 'superseded_by_revision')`(보관, 잠금 아래 바이트 재대조, unlink, `retired` 활동 이벤트)이다. 한 pass에 최대 25장(`MAX_RETIRE_PER_RUN`, lifecycle과 같음)이고 남은 카드는 다음 pass가 잇는다. 다 끝나면 `retired`. pass당 `pending` 행은 64개까지 본다.
+- 삭제(`supersession.settle`, `_run_verify_pass`가 검수 run 직후 부른다): `pending` 행마다 원문이 같은 sha256인지 본다. 다르면 `source_changed`. `written` 카드가 모두 새 revision으로 verified(지문 일치)가 되면 삭제한다. 열린 검수 행이 있으면 기다린다. 그 밖(검수 `fail`·`inconclusive`·`stale_revision`)은 `held_review_failed`로 끝나 아무것도 삭제하지 않는다. 삭제 직전에 비율 가드를 다시 본다(분모는 기록 시점 대체 대상 수와 현재 수 중 큰 값). `written`이 빈 옛 `pending` 행은 `held_no_rewrite`로 끝낸다. 카드마다 삭제 직전에 원문 snapshot을 다시 보고 sha256이 다르면 `source_changed`로 멈춘다. 삭제는 `lifecycle.api.retire_card(..., 'superseded_by_revision')`(보관, 잠금 아래 바이트 재대조, unlink, `retired` 활동 이벤트)이다. 한 pass에 최대 25장(`MAX_RETIRE_PER_RUN`, lifecycle과 같음)이고 남은 카드는 다음 pass가 잇는다. 다 끝나면 `retired`. pass당 `pending` 행은 64개까지 본다.
 - 판정 스캔은 frontmatter가 없거나 UTF-8이 아닌 위키 페이지를 건너뛰고(`unreadable`로 센다) `record_after`가 진단 행 `superseded_scan_skipped_pages`를 남긴다. 같은 페이지에서 writer `build_identity_index`가 `UnicodeDecodeError`로 죽는 기존 결함은 이 레인 범위 밖이다.
-- 종결과 recall: 모든 기록 결과는 같은 바이트에서 종결 상태다. 보류된 카드는 원문이 바뀔 때까지 옛 revision을 인용한다. 선택 경로의 게시는 원문 현재성을 다시 확인하지 않는다(`product_sync_worker`·`blob_store`의 `verified_wiki_locations(..., current_source=False)`). 그래서 보류된 `verified` 카드는 게시 view의 검색 후보로 남는다. 선택된 Laya recall의 반환 단계는 인용 원문의 SHA·길이가 현재 원문과 다른 카드를 빼고 빈자리를 채우지 않는다. `generated` 카드는 `recallVerifiedOnly`라 나오지 않는다. 이 낡음은 약한 근거로 은퇴하지 않고 같은 바이트에 다시 과금하지 않는 대가다. UI의 원문 변경 배지가 보여 준다. 재리뷰가 근거로 든 "recall이 stale 카드를 거부한다"(`card/trust.py`의 `source_changed`)는 `current_source=True` 경로(compile 증명, lifecycle 공유 카드 판정)에만 해당한다.
-- 예외: `settle`은 `OSError`·`ValueError`·`RuntimeError`·`sqlite3.Error`를 행·카드 단위로 잡아 진단 행(`superseded_retire_error`·`superseded_settle_error`)으로 남기고 다음 행으로 간다. `_run_verify_pass`는 검수 run이 끝난 뒤 `settle`을 부르므로 은퇴 오류가 검수를 건너뛰게 하지 않는다.
-- 쓰기 반환값 분류: 시도 기록 쓰기는 1번(실패하면 같은 바이트의 다음 refresh가 추출을 한 번 더 산다. `supersession_record_failed` 진단 행을 남기고 은퇴하지 않는다). `retire_card` 결과는 3번(남은 카드는 다음 `settle` pass가 유료 호출 없이 다시 은퇴시킨다). `request_sync` 실패와 진단 행은 3번.
-- 예산(설정 기본값): `extractorPerRun` 10(상한 50), `cardsPerSource` 10(상한 50), `verifyPerRun` 3(이번 run이 만든 카드만큼 늘고 `VERIFY_PRODUCED_HARD_CAP` 30), 추출 실패 식힘 600초, 은퇴 pass당 25장. split 재요청이 있으면 같은 run 예산 안에서 추출 1회가 더 든다. 새 카드는 기존 write-time dedup judge를 거친다.
+- 종결과 recall: 모든 기록 결과는 같은 바이트에서 종결 상태다. 보류된 카드는 원문이 바뀔 때까지 옛 revision을 인용한다. 선택 경로의 게시는 원문 현재성을 다시 확인하지 않는다(`product_sync_worker`·`blob_store`의 `verified_wiki_locations(..., current_source=False)`). 그래서 보류된 `verified` 카드는 게시 view의 검색 후보로 남는다. 선택된 Laya recall의 반환 단계는 인용 원문의 SHA·길이가 현재 원문과 다른 카드를 빼고 빈자리를 채우지 않는다. `generated` 카드는 `recallVerifiedOnly`라 나오지 않는다. 이 낡음은 약한 근거로 삭제하지 않고 같은 바이트에 다시 과금하지 않는 대가다. UI의 원문 변경 배지가 보여 준다. 재리뷰가 근거로 든 "recall이 stale 카드를 거부한다"(`card/trust.py`의 `source_changed`)는 `current_source=True` 경로(compile 증명, lifecycle 공유 카드 판정)에만 해당한다.
+- 예외: `settle`은 `OSError`·`ValueError`·`RuntimeError`·`sqlite3.Error`를 행·카드 단위로 잡아 진단 행(`superseded_retire_error`·`superseded_settle_error`)으로 남기고 다음 행으로 간다. `_run_verify_pass`는 검수 run이 끝난 뒤 `settle`을 부르므로 삭제 오류가 검수를 건너뛰게 하지 않는다.
+- 쓰기 반환값 분류: 시도 기록 쓰기는 1번(실패하면 같은 바이트의 다음 refresh가 추출을 한 번 더 산다. `supersession_record_failed` 진단 행을 남기고 삭제하지 않는다). `retire_card` 결과는 3번(남은 카드는 다음 `settle` pass가 유료 호출 없이 다시 삭제한다). `request_sync` 실패와 진단 행은 3번.
+- 예산(설정 기본값): `extractorPerRun` 10(상한 50), `cardsPerSource` 10(상한 50), `verifyPerRun` 3(이번 run이 만든 카드만큼 늘고 `VERIFY_PRODUCED_HARD_CAP` 30), 추출 실패 식힘 600초, 삭제 pass당 25장. split 재요청이 있으면 같은 run 예산 안에서 추출 1회가 더 든다. 새 카드는 기존 write-time dedup judge를 거친다.
 
 ### 상태 조합표 (보고서 5.2 확정)
 
@@ -232,42 +232,42 @@ E = 추출, V = 검수. 유료 열은 첫 시도와 원문이 그대로일 때�
 
 | # | 상황 | 수정 전 | 기대 | 첫 시도 | 재시도(같은 바이트) | 시험 |
 |---|---|---|---|---|---|---|
-| H1 | 원문 1 ↔ 카드 1, 다시 나옴 | replace → 검수 | 같음, 은퇴 0 | E1 + V1 | 0 | `test_h1_single_card_refresh_replaces_it_and_retires_nothing` |
+| H1 | 원문 1 ↔ 카드 1, 다시 나옴 | replace → 검수 | 같음, 삭제 0 | E1 + V1 | 0 | `test_h1_single_card_refresh_replaces_it_and_retires_nothing` |
 | H2 | 현재 1 verified + 옛 2, 둘 다 다시 나옴 | skip, 영구 stale | replace 2, `settled` | E1 + V2 | 0 | `test_h2_every_card_returned_is_replaced_and_none_retires` |
-| H3 | 현재 1 verified + 옛 2, 1장만 다시 나옴 | skip, 영구 stale | replace 1, `pending`. 그 카드 검수 통과 뒤 나머지 1장 은퇴(`retired`) | E1 + V1 | 0 | `test_h3_h4_superseded_card_retires_after_the_rewrite_passes_review` |
+| H3 | 현재 1 verified + 옛 2, 1장만 다시 나옴 | skip, 영구 stale | replace 1, `pending`. 그 카드 검수 통과 뒤 나머지 1장 삭제(`retired`) | E1 + V1 | 0 | `test_h3_h4_superseded_card_retires_after_the_rewrite_passes_review` |
 | H3r | H3, 카드 전부 출시 1.1.6 writer | 같음 | 같음 | E1 + V1 | 0 | `test_h3_cards_of_the_released_writer_converge_the_same_way` |
 | H4 | H3 뒤 같은 바이트 refresh(검수 전·후) | skip | 기록으로 `already_compiled_revision` | 0 | 0 | H3 시험 |
-| H5 | H3에서 다시 쓴 카드 검수 `fail` | skip | `held_review_failed`, 아무것도 은퇴 안 함(verified 카드 recall 범위 유지). 새 편집은 다시 시도 | E1 + V1 | 0 | `test_h5_failed_replacement_keeps_every_card_and_is_not_extracted_again` |
-| H6 | 검수 중 원문 변경 | `stale_revision` 뒤 skip | 옛 `pending`은 `source_changed`로 끝나고 은퇴 0. 새 바이트는 H1~H5 중 하나 | E1 + V | 0 | `test_h6_source_change_ends_a_pending_attempt_without_retirement` |
-| G5 | 첫 카드 검수가 모두 `done/stale_revision`, 한 장만 새 revision verified | skip, 영구 generated | `REFRESHABLE`이 추출을 부름. 다시 나온 카드는 replace, 나머지 generated는 은퇴 안 함, `settled` | E1 + V1 | 0 | `test_g5_stale_revision_generated_cards_converge_without_retirement` |
+| H5 | H3에서 다시 쓴 카드 검수 `fail` | skip | `held_review_failed`, 아무것도 삭제 안 함(verified 카드 recall 범위 유지). 새 편집은 다시 시도 | E1 + V1 | 0 | `test_h5_failed_replacement_keeps_every_card_and_is_not_extracted_again` |
+| H6 | 검수 중 원문 변경 | `stale_revision` 뒤 skip | 옛 `pending`은 `source_changed`로 끝나고 삭제 0. 새 바이트는 H1~H5 중 하나 | E1 + V | 0 | `test_h6_source_change_ends_a_pending_attempt_without_retirement` |
+| G5 | 첫 카드 검수가 모두 `done/stale_revision`, 한 장만 새 revision verified | skip, 영구 generated | `REFRESHABLE`이 추출을 부름. 다시 나온 카드는 replace, 나머지 generated는 삭제 안 함, `settled` | E1 + V1 | 0 | `test_g5_stale_revision_generated_cards_converge_without_retirement` |
 | G3 | G5에서 보존 정리로 검수 행 모두 삭제 | skip | 같음 | E1 + V1 | 0 | `test_g3_rowless_generated_cards_converge_without_retirement` |
-| P1 | 옛 카드가 모두 `PROTECTED`(관리 블록 밖 본문, 지문 불일치, `createdBy` 변경, manual trigger, 공유 원문) | skip | 추출 안 함, 은퇴 안 함 | 0 | 0 | `test_human_manual_and_shared_cards_neither_force_extraction_nor_retire` |
-| P2 | P1 카드 옆에 `SUPERSEDED` 1장 | skip | 추출 1회, 그 카드만 은퇴, P1 바이트 불변 | E1 + V1 | 0 | 같은 시험 |
-| F1 | 추출 timeout | skip | 기록 없음, 은퇴 0, job 유지 | E1 | 식힘 뒤 기존 재시도 E1 | `test_failed_extraction_retires_nothing_and_keeps_the_job` |
-| F1b | 쓸 수 없는 답(job 버림) | skip | `failed`, 은퇴 0 | E1 | 0 | `test_unusable_answer_is_recorded_and_not_bought_again` |
+| P1 | 옛 카드가 모두 `PROTECTED`(관리 블록 밖 본문, 지문 불일치, `createdBy` 변경, manual trigger, 공유 원문) | skip | 추출 안 함, 삭제 안 함 | 0 | 0 | `test_human_manual_and_shared_cards_neither_force_extraction_nor_retire` |
+| P2 | P1 카드 옆에 `SUPERSEDED` 1장 | skip | 추출 1회, 그 카드만 삭제, P1 바이트 불변 | E1 + V1 | 0 | 같은 시험 |
+| F1 | 추출 timeout | skip | 기록 없음, 삭제 0, job 유지 | E1 | 식힘 뒤 기존 재시도 E1 | `test_failed_extraction_retires_nothing_and_keeps_the_job` |
+| F1b | 쓸 수 없는 답(job 버림) | skip | `failed`, 삭제 0 | E1 | 0 | `test_unusable_answer_is_recorded_and_not_bought_again` |
 | F2 | run 추출 예산 소진 | skip | 기록 없음, job 유지 | 0 | 다음 run | `test_budget_deferral_retires_nothing` |
-| F3 | 답이 `cardsPerSource` 초과 | skip | 상한까지 쓰고 `incomplete`, 은퇴 0 | E1 + V(≤10) | 0 | `test_capped_answer_retires_nothing_and_is_not_bought_again` |
+| F3 | 답이 `cardsPerSource` 초과 | skip | 상한까지 쓰고 `incomplete`, 삭제 0 | E1 + V(≤10) | 0 | `test_capped_answer_retires_nothing_and_is_not_bought_again` |
 | F4 | 빈 답 | skip | `incomplete` | E1 | 0 | `test_empty_answer_retires_nothing_and_is_not_bought_again` |
-| F4b | 객체가 아닌 후보 섞임 | skip | `incomplete`, 은퇴 0 | E1 + V | 0 | `test_non_object_candidate_makes_the_answer_incomplete` |
-| F5 | writer 거절 | skip | partial 재시도(기존), 은퇴 0 | E1 | 기존 partial 재시도 | `test_rejected_candidate_retires_nothing` |
-| F6 | 추출 중 원문 변경 | skip | 은퇴 0, 새 바이트로 재처리 | E1 | 새 바이트 | `test_source_change_during_extraction_retires_nothing` |
-| F7 | `merge-needed`(이름 모호) + 다시 쓴 카드 1장 | skip | 다시 쓴 카드 검수 통과 뒤, 이름 붙은 카드는 남고 나머지는 은퇴 | E1 + V1 | 0 | `test_merge_needed_cards_stay_and_the_rest_retire` |
-| F7b | `merge-needed`만 나온 답 | skip | `held_no_rewrite`, 검수 0회, 은퇴 0 | E1 | 0 | `test_merge_needed_only_answer_retires_nothing_without_a_reviewed_rewrite` |
+| F4b | 객체가 아닌 후보 섞임 | skip | `incomplete`, 삭제 0 | E1 + V | 0 | `test_non_object_candidate_makes_the_answer_incomplete` |
+| F5 | writer 거절 | skip | partial 재시도(기존), 삭제 0 | E1 | 기존 partial 재시도 | `test_rejected_candidate_retires_nothing` |
+| F6 | 추출 중 원문 변경 | skip | 삭제 0, 새 바이트로 재처리 | E1 | 새 바이트 | `test_source_change_during_extraction_retires_nothing` |
+| F7 | `merge-needed`(이름 모호) + 다시 쓴 카드 1장 | skip | 다시 쓴 카드 검수 통과 뒤, 이름 붙은 카드는 남고 나머지는 삭제 | E1 + V1 | 0 | `test_merge_needed_cards_stay_and_the_rest_retire` |
+| F7b | `merge-needed`만 나온 답 | skip | `held_no_rewrite`, 검수 0회, 삭제 0 | E1 | 0 | `test_merge_needed_only_answer_retires_nothing_without_a_reviewed_rewrite` |
 | N1 | 증명 없음: 모든 카드가 REV1 verified, REV2에서 다시 쓴 카드 검수 `fail` | 7일마다 E1 + V1 | `held_review_failed`, 재시도는 `supersession_recorded` | E1 + V1 | 0 | `test_no_proof_failed_review_is_not_bought_again` |
 | N2 | 증명 없음: 빈 답 | 7일마다 E1 | `incomplete`, 재시도 skip | E1 | 0 | `test_no_proof_empty_answer_is_not_bought_again` |
 | N3 | 증명 없음: 쓸 수 없는 답 | 7일마다 E1 | `failed`, 재시도 skip | E1 | 0 | `test_no_proof_unusable_answer_is_recorded` |
 | N4 | 기록된 바이트의 force(`forceRecompile`)·partial job | 추출 | 추출(기록을 보지 않음) | E1 | 기존 규칙 | `test_forced_and_partial_jobs_still_extract_recorded_bytes` |
-| L1 | 다시 쓴 카드 21장(`cardsPerSource` 25) | 20장까지만 기록, 21번째가 검수 전 은퇴 | 21장 전부 기록, 다시 나오지 않은 1장만 은퇴 | E1 + V21 | 0 | `test_more_than_twenty_rewritten_cards_are_all_kept_out_of_retirement` |
-| L2 | 이름 남길 카드가 상한 초과 | 잘린 목록 | `incomplete(too_many_cards)`, 은퇴 0 | E1 + V | 0 | `test_an_attempt_naming_too_many_cards_is_incomplete`(상한 1로 patch) |
-| S1 | 은퇴 도중 원문 편집 | 옛 답으로 계속 은퇴 | 다음 카드 전에 `source_changed`로 멈춤 | 0 | 새 바이트로 재시도 | `test_a_source_edit_during_retirement_stops_it` |
+| L1 | 다시 쓴 카드 21장(`cardsPerSource` 25) | 20장까지만 기록, 21번째가 검수 전 삭제 | 21장 전부 기록, 다시 나오지 않은 1장만 삭제 | E1 + V21 | 0 | `test_more_than_twenty_rewritten_cards_are_all_kept_out_of_retirement` |
+| L2 | 이름 남길 카드가 상한 초과 | 잘린 목록 | `incomplete(too_many_cards)`, 삭제 0 | E1 + V | 0 | `test_an_attempt_naming_too_many_cards_is_incomplete`(상한 1로 patch) |
+| S1 | 삭제 도중 원문 편집 | 옛 답으로 계속 삭제 | 다음 카드 전에 `source_changed`로 멈춤 | 0 | 새 바이트로 재시도 | `test_a_source_edit_during_retirement_stops_it` |
 | U1 | frontmatter 없거나 UTF-8 아닌 위키 페이지 | 스캔이 None, 기록 확인 우회 | 건너뛰고 `unreadable` 1로 셈 | 0 | 0 | `test_scan_skips_pages_without_frontmatter_or_utf8` |
-| T1 | 원문이 `maxSourceChars`로 잘림 | skip | `held_truncated`, 은퇴 0 | E1 + V | 0 | `test_truncated_source_holds_retirement_and_is_not_bought_again` |
-| M1 | 대체 대상 5, 다시 나오지 않은 4(위키 기계 카드 18장) | skip | `held_ratio`, 은퇴 0 | E1 + V1 | 0 | `test_ratio_guard_holds_a_source_whose_answer_drops_most_cards` |
-| M2 | 대체 대상 6, 다시 나오지 않은 3 | skip | 3장 은퇴 | E1 + V3 | 0 | `test_ratio_guard_lets_half_of_the_cards_retire` |
-| C1 | 은퇴할 카드가 pass 상한보다 많음 | — | 상한만큼 은퇴, 나머지 `pending`으로 다음 pass | 0 | 0 | `test_settle_retires_at_most_the_pass_cap_and_finishes_on_the_next_pass`(상한 1로 patch) |
-| X1 | 은퇴 writer가 `ValueError` | — | 진단 행, 검수는 그대로, `pending` 유지, 다음 pass 은퇴 | 0 | 0 | `test_settle_error_is_logged_and_the_pass_goes_on` |
+| T1 | 원문이 `maxSourceChars`로 잘림 | skip | `held_truncated`, 삭제 0 | E1 + V | 0 | `test_truncated_source_holds_retirement_and_is_not_bought_again` |
+| M1 | 대체 대상 5, 다시 나오지 않은 4(위키 기계 카드 18장) | skip | `held_ratio`, 삭제 0 | E1 + V1 | 0 | `test_ratio_guard_holds_a_source_whose_answer_drops_most_cards` |
+| M2 | 대체 대상 6, 다시 나오지 않은 3 | skip | 3장 삭제 | E1 + V3 | 0 | `test_ratio_guard_lets_half_of_the_cards_retire` |
+| C1 | 삭제할 카드가 pass 상한보다 많음 | — | 상한만큼 삭제, 나머지 `pending`으로 다음 pass | 0 | 0 | `test_settle_retires_at_most_the_pass_cap_and_finishes_on_the_next_pass`(상한 1로 patch) |
+| X1 | 삭제 writer가 `ValueError` | — | 진단 행, 검수는 그대로, `pending` 유지, 다음 pass 삭제 | 0 | 0 | `test_settle_error_is_logged_and_the_pass_goes_on` |
 | I1 | writer 뒤 기록 전 중단 | — | 기록 없음. 다음 pass는 열린 replace 행으로 `awaiting_pending_verification`(E0). 검수 뒤 같은 바이트 refresh에서 추출 1회 더 | 1회 더 E1 + V | 0 | 판정 경로가 H3와 같음 |
-| I2 | 기록 뒤 은퇴 전 중단 | — | `pending`이 남아 다음 `settle`이 잇는다 | 0 | 0 | C1 시험 |
+| I2 | 기록 뒤 삭제 전 중단 | — | `pending`이 남아 다음 `settle`이 잇는다 | 0 | 0 | C1 시험 |
 | R1 | 출시 1.1.4·1.1.6 retention·1.1.6 요약이 `supersession` 행을 만남 | — | 지우지 않고(행 1개 유지) 요약은 종류별 수에 센다 | 0 | 0 | `test_released_ledger_readers_keep_and_ignore_the_supersession_row` |
 
 같은 바이트로 다음 pass나 lifecycle 재시도에서 다시 과금하는 칸은 F1·F2·F6(일시적 실패의 기존 재시도), F5(기존 partial 재시도), N4(force·partial), I1(1회)뿐이다. 증명 카드 유무와 무관하게 나머지는 기록으로 0이 된다. 보류 칸(`held_truncated`·`held_ratio`·`held_review_failed`·`held_no_rewrite`·`incomplete`·`failed`)은 같은 바이트에서 종결이고 원문이 바뀔 때만 다시 시도한다. 그동안 보류된 verified 카드는 검색 후보로 남고, 인용 원문의 SHA·길이가 현재 원문과 다르면 반환 단계에서 빠진다(규칙의 "종결과 recall").
@@ -292,8 +292,8 @@ E = 추출, V = 검수. 유료 열은 첫 시도와 원문이 그대로일 때�
 
 - 카드 648장. 옛 revision 카드 342장: `SUPERSEDED` 325, `REFRESHABLE` 17(지문 없는 generated), `PROTECTED` 0.
 - 다시 추출하는 원문 41개(현재 verified 증명이 있어 지금까지 skip하던 원문). 4개는 원래 추출하던 원문이다.
-- 잘린 원문(12,000자 초과) 15개, 그 `SUPERSEDED` 162장(`REFRESHABLE` 포함 175장)은 `held_truncated`로 은퇴하지 않는다.
-- 은퇴 후보 상한 85장(잘리지 않은 원문에서 비율 가드가 허용하는 최대: 대체 대상 2장 이하면 전부, 3~20장이면 절반, 20장 초과면 0), 하한 0장(답이 모두 다시 내거나 검수가 실패하는 경우). 잘리지 않은 원문 중 대체 대상 20장 초과는 없다.
+- 잘린 원문(12,000자 초과) 15개, 그 `SUPERSEDED` 162장(`REFRESHABLE` 포함 175장)은 `held_truncated`로 삭제되지 않는다.
+- 삭제 후보 상한 85장(잘리지 않은 원문에서 비율 가드가 허용하는 최대: 대체 대상 2장 이하면 전부, 3~20장이면 절반, 20장 초과면 0), 하한 0장(답이 모두 다시 내거나 검수가 실패하는 경우). 잘리지 않은 원문 중 대체 대상 20장 초과는 없다.
 - 유료 상한: 추출 41회(split 재요청 포함 82회), 검수 343회(원문별 `min(10, 대체·갱신 대상 + 현재 카드)`의 합). run당 추출 10회라 최소 5 run에 나뉜다. 같은 바이트의 재시도 비용은 0이다.
 - 출시 reader의 2,048장 스캔 상한을 넘는 설치는 증명과 supersession을 건너뛴다. 상한을 제거한 경로의 비용 계산은 아래 실측 기준을 적용한다.
 
@@ -309,9 +309,9 @@ E = 추출, V = 검수. 유료 열은 첫 시도와 원문이 그대로일 때�
 
 ### 남은 위험
 
-- 보류 칸은 원문이 바뀔 때까지 stale 카드를 남기고, 보류된 verified 카드는 검색 후보 자리를 차지한다(인용 원문의 SHA·길이가 현재 원문과 다르면 반환 단계에서 빠진다). 특히 잘린 큰 원문(15개, 175장)과 대체 대상이 20장을 넘는 원문은 이 규칙으로는 은퇴하지 않는다. 운영자가 원문을 나누거나 `maxSourceChars`를 조정해야 수렴한다.
+- 보류 칸은 원문이 바뀔 때까지 stale 카드를 남기고, 보류된 verified 카드는 검색 후보 자리를 차지한다(인용 원문의 SHA·길이가 현재 원문과 다르면 반환 단계에서 빠진다). 특히 잘린 큰 원문(15개, 175장)과 대체 대상이 20장을 넘는 원문의 카드는 이 규칙으로는 삭제되지 않는다. 운영자가 원문을 나누거나 `maxSourceChars`를 조정해야 수렴한다.
 - I1(writer 뒤 기록 전 중단)은 추출 1회를 더 산다.
-- 모델이 주제를 빠뜨린 답이 비율 가드 안(3장 미만 또는 절반 이하)이면 그 카드는 검수 통과 뒤 은퇴한다. 보관본은 `retired-wiki/`에 남는다.
+- 모델이 주제를 빠뜨린 답이 비율 가드 안(3장 미만 또는 절반 이하)이면 그 카드는 검수 통과 뒤 삭제된다. 보관본은 `retired-wiki/`에 남는다.
 
 ## 레인 E: 대시보드 위키 배지, 체크아웃 상태 표시, 상위 `.git` 브랜치
 
@@ -393,9 +393,9 @@ E = 추출, V = 검수. 유료 열은 첫 시도와 원문이 그대로일 때�
 
 ### 판정
 
-- lifecycle, 원문 삭제 은퇴, compile 증명, supersession, dedup scan에는 카드 수 상한이 없다. lifecycle의 run 예산은 180초다. 원문 삭제 은퇴는 60초와 호출자가 남긴 시간 중 짧은 쪽을 쓴다. 시간이 다하면 `retire_scan_deadline`으로 큐나 커서에서 잇는다.
+- lifecycle, 원문 삭제에 따른 카드 삭제, compile 증명, supersession, dedup scan에는 카드 수 상한이 없다. lifecycle의 run 예산은 180초다. 원문 삭제에 따른 카드 삭제는 60초와 호출자가 남긴 시간 중 짧은 쪽을 쓴다. 시간이 다하면 `retire_scan_deadline`으로 큐나 커서에서 잇는다.
 - 1.1.6의 나이 정리는 비활성이다. lifecycle은 위키 전체를 일반 판정하며 정리 전용 시계·census·영수증을 쓰지 않는다. 읽기 전용 preview는 나이·소유권 기준의 후보 수와 삭제 예정 0장을 표시한다. 원문 삭제 가드는 일반 census를 완료한 뒤 판정한다.
-- 가역 은퇴는 현대 게시 이미지 또는 남아 있는 출시 게시 체인을 전체 바이트·inode와 대조한다. 게시 증거가 없는 카드는 출시 1.1.6의 소유 판정을 적용한다. 최초 생성부터 이어진 출시 체인이 확인되는 갱신은 durable 이미지를 남긴다. 갱신에서 확인한 불일치는 게시 이력이 만료된 뒤에도 보존 근거로 쓴다. 공유 원문은 선택 route·`skipPaths`에 맞는 독립 카드를 역색인으로 찾고, 실제 카드와 원문 증거를 확인한다. 캐시의 양성 결과는 확인 순서에만 사용한다.
+- 가역 삭제는 현대 게시 이미지 또는 남아 있는 출시 게시 체인을 전체 바이트·inode와 대조한다. 게시 증거가 없는 카드는 출시 1.1.6의 소유 판정을 적용한다. 최초 생성부터 이어진 출시 체인이 확인되는 갱신은 durable 이미지를 남긴다. 갱신에서 확인한 불일치는 게시 이력이 만료된 뒤에도 보존 근거로 쓴다. 공유 원문은 선택 route·`skipPaths`에 맞는 독립 카드를 역색인으로 찾고, 실제 카드와 원문 증거를 확인한다. 캐시의 양성 결과는 확인 순서에만 사용한다.
 - supersession은 한 회차에 원문 행 64개와 카드 64장까지 시도하고 최대 25장을 보관한다. 이미지 불일치는 사유를 남기고 작업 순서에서 제외한다. 일시 실패는 순환 커서를 따라 다시 시도한다. `pending` 행이 compile wake를 유지한다.
 - 증명 스캔은 같은 SHA에 30초·60초·90초를 쓴다. timeout이면 `source_proof_deadline`으로 마지막 위치를 큐에 남긴다. 세 번째 이후도 90초 예산을 쓰며, 증명 완료 전까지 refresh나 초기 backfill을 완료로 처리하지 않는다.
 - 위키 게시 한도는 20,000장 또는 64MiB다. compile은 게시와 같은 `skipPaths`와 파일 규칙으로 센 값이 한도의 90%에 닿으면 `wiki_store_capacity_near`로 새 카드 추출을 보류한다. 기존 원문을 다시 게시할 때는 카드 수와 교체본 바이트 순증가를 검사한다. 집계 실패는 Overview의 기존 대기 표시를 유지한다. 이미 받은 답변은 출시 보존 정리에서 삭제되지 않는 `capacity_answer`에 보관한다. 큐 확정 뒤 같은 route·컬렉션·원문의 활성 참조가 없거나 현재 원문 SHA가 바뀌면 정리한다. 관측 SHA가 다른 활성 행은 현재 원문을 대조하며, 읽기 오류가 나면 답을 보존한다.
@@ -420,7 +420,7 @@ E = 추출, V = 검수. 유료 열은 첫 시도와 원문이 그대로일 때�
 | 정리 활성 시험 10,001장, 731일 지난 후보가 있음 | 가장 오래된 1장 삭제 | 0 |
 | 초과분 5장, run당 삭제 2장 | run별 2장·2장·1장·0장 | 0 |
 | 생성 day 0, 원문 갱신·재검증 day 700, 정리 day 731 | 최근 갱신 카드 보존. 출시 1.1.6 writer의 카드도 검수 날짜로 판정 | 재생성 E1, 정리 0 |
-| 검수 없이 게시한 카드의 관리 본문 편집, 검수한 카드의 제목 편집 | 이미지 불일치로 정리와 원문 삭제 퇴역에서 보존 | 0 |
+| 검수 없이 게시한 카드의 관리 본문 편집, 검수한 카드의 제목 편집 | 이미지 불일치로 정리와 원문 삭제에 따른 카드 삭제에서 보존 | 0 |
 | 사람이 고친 제목을 유지한 채 제품이 본문을 갱신 | 이전 이미지 불일치가 갱신 뒤에도 이어지므로 카드 보존 | 갱신 E1, 정리 0 |
 | 게시 이미지 증거 없음, manual, 잘못된 `updated`, 열린 verify 행, 삭제 직전 바이트 변경 | 카드 보존 | 0 |
 | 준비 쓰기 실패, 또는 준비 완료 뒤 unlink 전 중단 | 카드 보존. 준비 행만으로 같은 SHA를 막지 않음 | 0 |
@@ -432,17 +432,17 @@ E = 추출, V = 검수. 유료 열은 첫 시도와 원문이 그대로일 때�
 | 삭제 후 원문 바이트 변경 | 새 SHA 추출·게시 | E1 |
 | A의 정리 뒤 B를 추출하고 다시 A로 변경 | B 관측이 이전 A 영수증을 끝내므로 B와 A 각각 추출 | E2 |
 | 명시적 force·coverage 요청에서 정리 당시와 같은 SHA 재생성 | 현 worker가 영수증과 호환 행을 해제하고 추출 | E1 |
-| 나이 정리 직후 남은 4장 모두 일반 퇴역 후보 | 일반 퇴역 보류. 나이 정리 변경은 동기화 요청 | 0 |
+| 나이 정리 직후 남은 4장 모두 일반 삭제 후보 | 일반 삭제 보류. 나이 정리 변경은 동기화 요청 | 0 |
 | 오래된 카드뿐인 위키에서 시계가 40년 앞섬 | 나이 정리 보류, 일반 판정 계속 | 0 |
 | 증명 스캔 3회 timeout 후 정상화 | 큐 카운터 1→2→2, 미완료 유지 후 같은 SHA를 재개 | timeout 0, 재개 E1 |
-| 나이·원문 퇴역·dedup 로드 스캔이 한 카드 분량의 시간만 확보 | 회차마다 다음 위치에서 관측, census 완결 뒤 판정 | 0 |
-| 원문 삭제 후보 5장 중 한 장씩만 판정할 수 있음 | 전부 확인하기까지 퇴역 보류. 최종 가드 5/5 | 0 |
+| 나이·원문 삭제에 따른 카드 삭제·dedup 로드 스캔이 한 카드 분량의 시간만 확보 | 회차마다 다음 위치에서 관측, census 완결 뒤 판정 | 0 |
+| 삭제된 원문을 인용한 카드 후보 5장 중 한 장씩만 판정할 수 있음 | 전부 확인하기까지 카드 삭제 보류. 최종 가드 5/5 | 0 |
 | 추출 전 게시 용량 부족 | 큐 보류. 공간이 생기면 최초 추출 | 보류 0, 재개 E1 |
 | 답변 수신 뒤 게시 바이트 거부 또는 초기 backfill writer 일시 실패 | 답변·큐 보존. 같은 SHA로 게시 재개 | 최초 E1, 재개 0 |
-| 1.1.4~1.1.6이 게시한 카드의 거래가 31일 보존 정리에서 제거된 뒤 원문 삭제 | 출시 1.1.6 reader와 같은 일반 은퇴·보관 수 | 0 |
-| 출시 writer가 검수까지 끝낸 Alpha·Beta·Gamma의 거래 정리 후 새 Gamma 검수 | 출시 1.1.6 settle과 동일하게 Beta 한 장을 보관 | E1, V1, 은퇴 0 |
+| 1.1.4~1.1.6이 게시한 카드의 거래가 31일 보존 정리에서 제거된 뒤 원문 삭제 | 출시 1.1.6 reader와 같은 일반 삭제·보관 수 | 0 |
+| 출시 writer가 검수까지 끝낸 Alpha·Beta·Gamma의 거래 정리 후 새 Gamma 검수 | 출시 1.1.6 settle과 동일하게 Beta 한 장을 보관 | E1, V1, 삭제 0 |
 | 출시 카드 갱신 당시 최초 생성부터 게시 체인이 이어짐 | 현 writer가 durable 이미지 저장. 거래 정리 후에도 제목 편집 보류 | E1, V1 |
-| 원문별 앞 작업의 일시 archive 실패와 시도 한도 1 | 3회 은퇴 수 0·1·0. 다음 원문이 먼저 수렴 | 0 |
+| 원문별 앞 작업의 일시 archive 실패와 시도 한도 1 | 3회 삭제 수 0·1·0. 다음 원문이 먼저 수렴 | 0 |
 | 답을 받은 용량 대기 행에 집계 오류 또는 1.1.4~1.1.6 보존 정리 | 활성 답변 유지. 정상 집계와 큐 확정 뒤 정리 | 최초 E1, 재개 0 |
 | 공유 카드의 유일한 대체 카드가 게시 제외이거나 캐시만 양성 | `shared_pending`, 보관 0장 | 0 |
 
@@ -456,7 +456,7 @@ E = 추출, V = 검수. 유료 열은 첫 시도와 원문이 그대로일 때�
 | `card.api.auto_writable_text` | compile writer, lifecycle 검사·삭제·revision 보완, verify review 확인. 나이 정리와 supersession이 자동 원문 카드 판정을 공유 | lifecycle, verify, compile 시험 |
 | `wiki_prune.run_step`, `report`, `delete_card` | lifecycle run·preview, `prune` | `test_age_prune.py`, lifecycle 시험 |
 | `retire_deleted_source` | lifecycle의 `_apply_window`, compile의 `process_job` | source retire, git 경계·브랜치 tip, age prune 시험 |
-| `card_image` | compile 최초 게시, verify 갱신·복구 게시, dedup 라벨 전이, lifecycle 원문 revision 보완에서 게시 원장을 갱신. 나이 정리와 원문 퇴역에서 현재 이미지를 대조 | age prune, lifecycle, 원자 게시 시험 |
+| `card_image` | compile 최초 게시, verify 갱신·복구 게시, dedup 라벨 전이, lifecycle 원문 revision 보완에서 게시 원장을 갱신. 나이 정리와 원문 삭제에 따른 카드 삭제에서 현재 이미지를 대조 | age prune, lifecycle, 원자 게시 시험 |
 | `selected_compiled_revision_card`, `supersession.scan` | `_reuse_source_revision`, supersession의 실패 기록·결과 기록·정리 | revision skip, supersession, age prune 시험 |
 | `merge_source_job` | source 큐 추가, 큐 claim 병합, source batch 계획 | 큐 재관측·상한 시험 |
 | `schema3_wiki_cards`, `collection_roots` | sync의 게시 스테이징과 루트 대조, compile의 게시 여유 검사, install의 초기 빌드 검증 | install·sync fixture, age prune 시험 |
@@ -465,8 +465,8 @@ E = 추출, V = 검수. 유료 열은 첫 시도와 원문이 그대로일 때�
 
 카드 `updated`는 compile의 처음 생성과 수정, verify 게시, dedup 라벨·출처 이전, lifecycle의 원문 revision 보완에서 UTC 날짜로 기록한다. verify는 기존 `verifiedAt`에도 시각을 기록한다. 나이 정리는 두 필드와 `created`를 읽고, compile의 검수 지문은 관리 본문을 해시한다.
 
-`pruned_revision` writer는 lifecycle의 나이 삭제 경로다. 현재 compile은 이미 존재하는 SHA별 행을 읽으며 원장의 보존 정리는 이 kind를 유지한다. 출시 1.1.4~1.1.6의 보존 정리와 1.1.6 요약은 같은 원장에서 이 행을 처리할 수 있다. 출시 compile은 기존 `verify` 억제 행을 본다. 현 compile은 원문이 바뀌거나 명시적 재생성 요청이 오면 두 증거를 함께 해제한다. 카드 필드, 원장 DDL, 퇴역 archive 계약은 [1.x 릴리스 계약](contexts/release.md)을 따른다.
+`pruned_revision` writer는 lifecycle의 나이 삭제 경로다. 현재 compile은 이미 존재하는 SHA별 행을 읽으며 원장의 보존 정리는 이 kind를 유지한다. 출시 1.1.4~1.1.6의 보존 정리와 1.1.6 요약은 같은 원장에서 이 행을 처리할 수 있다. 출시 compile은 기존 `verify` 억제 행을 본다. 현 compile은 원문이 바뀌거나 명시적 재생성 요청이 오면 두 증거를 함께 해제한다. 카드 필드, 원장 DDL, 삭제 archive 계약은 [1.x 릴리스 계약](contexts/release.md)을 따른다.
 
 ### 읽기 전용 실측 기준
 
-위키 장수·바이트, 일반 퇴역과 가드, 나이 정리 후보, 변경된 고유 원문 revision, supersession 적격 판정과 열린 검수 행을 센다. 원장은 사본으로 열고 모델을 실행하지 않는다. 추출과 검수는 현재 변경된 고유 원문 수에 원문별 출력 상한을 적용해 계산한다.
+위키 장수·바이트, 일반 삭제와 가드, 나이 정리 후보, 변경된 고유 원문 revision, supersession 적격 판정과 열린 검수 행을 센다. 원장은 사본으로 열고 모델을 실행하지 않는다. 추출과 검수는 현재 변경된 고유 원문 수에 원문별 출력 상한을 적용해 계산한다.

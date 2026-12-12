@@ -49,7 +49,7 @@
 | 1.1.2 | 구조적 식별자 단독 어휘 검색, resident 증명 EIO 훅 보호·냉기동·반복 adopt 진단 정리, discovery lock 경합 grant 건너뛰기와 번들 조회 재시도, 예약 실패 롤백·고아 hold 회수·hold 스캔 상한(첫 카드 게시 정체 복구), 출시 smoke 도구와 shim 예열 보강 |
 | 1.1.4 | 위키 파이프라인 v2(`stateFormat` 2, `~/.local/state/memvane/v2` 0700 생성·넓은 권한 복구), 훅 경량화(`edit-inbox.jsonl` 단일 append·discovery 중복 스킵), 단일 SQLite 원장(`.memvane/compile/wiki-pipeline.sqlite3`·큐/검수/게시/억제/쿨다운/dedup/생성 이력/보존 정리), 단일 교환 게시·행 단위 복구·교환 미지원 파일시스템 보호, tombstone 제거와 dedup 이름표 이전, 1.x 일회성 마이그레이션, `entry/run.py wiki-ledger` 조회 CLI |
 | 1.1.5 | 학습·색인 경합 및 sync owner 점유 계측, 연결 worktree view 대기 분리, recall 지시문 문장 필터링(표지어·코드 펜스 보호), ingest delta와 `source_fingerprints` 재사용, `checkout_view.py`·`shared.py` 분해, 학습 안정화 4종(이중 고장 되돌리기·손상 기본 모델·재시도 계수 영속과 진척·실측 trainer peak 승인과 유휴 모델 해제) |
-| 1.1.6 | 로컬 웹 대시보드(UI) Phase 1(좌측 프로젝트·worktree 트리, Overview, Wiki Browser·원문 대조·SafeMarkdown, Recall 인스펙터·무오염 4단계 Query Playground, Runtime·Learning 모니터, opt-in SessionStart 자동 오픈, `memvane:ui` 스킬 및 온디맨드 보안 싱글톤 서버, `diagnostics`·`recall`·`learning`·`resident`·`wiki/pipeline` read-only 파사드), 대시보드 체크아웃 상태 표시(해제·경로 없음 숨김, 상위 `.git` 브랜치)·원문 삭제/변경 배지·디스크 집계 분리, 원문을 고치지 않은 옛 브랜치를 보유 근거에서 뺀 원문 삭제 카드 은퇴, 옛 revision 카드 재추출과 `superseded_by_revision` 은퇴, 검수 행 없는 generated 카드의 cutover 이관과 1회 재적재, 위키 카드 수 상한 제거와 회차별 lifecycle·dedup, 부분 퇴역 색인 반영과 추출 결과 재사용, 비밀정보 의심 후보로 인한 백필 정체 해소, selector 재승인 대기의 자동 반복 요청 중단, 경로 소실 24시간 뒤 미참조 전용 색인 자동 정리 및 대시보드 상태 표시 |
+| 1.1.6 | 로컬 웹 대시보드(UI) Phase 1(좌측 프로젝트·worktree 트리, Overview, Wiki Browser·원문 대조·SafeMarkdown, Recall 인스펙터·무오염 4단계 Query Playground, Runtime·Learning 모니터, opt-in SessionStart 자동 오픈, `memvane:ui` 스킬 및 온디맨드 보안 싱글톤 서버, `diagnostics`·`recall`·`learning`·`resident`·`wiki/pipeline` read-only 파사드), 대시보드 체크아웃 상태 표시(해제·경로 없음 숨김, 상위 `.git` 브랜치)·원문 삭제/변경 배지·디스크 집계 분리, 원문을 고치지 않은 옛 브랜치를 보유 근거에서 뺀, 원문이 지워진 카드의 삭제(코드상 retire), 옛 revision 카드 재추출과 `superseded_by_revision` 삭제, 검수 행 없는 generated 카드의 cutover 이관과 1회 재적재, 위키 카드 수 상한 제거와 회차별 lifecycle·dedup, 부분 삭제 색인 반영과 추출 결과 재사용, 비밀정보 의심 후보로 인한 백필 정체 해소, selector 재승인 대기의 자동 반복 요청 중단, 경로 소실 24시간 뒤 미참조 전용 색인 자동 정리 및 대시보드 상태 표시 |
 | 1.1.7 | 코드 구조 분석(CodeGraphContext)·핵심 모듈 분리(카드 예산·원문 revision·위키 추출·view 게시·학습 워커 상태 관리)·CI 품질 검사(Ruff·ESLint·복잡도 기준선·jscpd 중복 검사), 사용자 공통 위키 실행 CLI·모델·단계별 effort 설정 및 작업 보류 진단, 기존 위키 카드 자동 중복 검토·병합, 로컬 웹 대시보드 확장(전역 Settings 탭, Recall 시간 범례·Wiki 복귀 링크·편집 원문 미리보기, Runtime OS 자원 스냅샷·임베딩/Teacher 모델·Selector 이어 학습 및 체크포인트 모델 선택) |
 | 1.1.8 | L3 프롬프트 검색 게이트(Phase 1 규칙, 기본값 `on`, 전역 설정·대시보드 Settings/Recall UI·SLO·`probe_terms` 예산 가드), 위키 모델 카탈로그 3-CLI 동시 조회(`CATALOG_SLOTS=3` 대기)·`~/.local/bin` 경로 탐색(Hermes 조회 수정), 정답지 생성 모델(Teacher) 호스트별 effort 설정(기본값 `high`, Claude 출력 토큰 `8192`) |
 | 1.1.9 | 학습·색인 admission 분리(1.1-3: `index_check`·`index-demand.json`·`learning-reservation.json`·협조 양보 5초 상한 및 cursor 재개·대기 사유 상세), 로컬 웹 대시보드 Phase 2 제어 액션(sync·최소 settings 편집/미리보기·복구·상태 정리·Teacher on/off·체크포인트 롤백·온보딩 위저드·`previewSha256` 2단계 확인·`readOnlyReason` 가드), 소형 운영 패치 묶음(재봉인·온보딩 안내·`setup` gitignore 안내·호스트 env 격리·CI 타이밍 테스트 안정화) |
@@ -65,9 +65,9 @@
 | 1.1.17 | 전역 Selector 즉시 학습 | M | 확인 |
 | 1.1.17 | 첫 판정 inconclusive 카드의 폐기 경로 | S~M | 확인 |
 | 1.1.17 | 현재 버전의 「이전 이력 미확인」 발생 경로 | M | 확인 |
-| 1.1.17 | 은퇴 보류 카드의 강등과 재검수 | M | 확인 |
+| 1.1.17 | 삭제 보류 카드의 강등과 재검수 | M | 확인 |
 | 1.1.17 | 원장과 디스크 카드의 불일치 감지 | M | 확인 |
-| 1.1.17 | 다른 브랜치에 원문이 남은 카드의 은퇴 | M | 확인 |
+| 1.1.17 | 다른 브랜치에 원문이 남은 카드의 삭제 | M | 확인 |
 | 1.1.17 | skipPaths의 파일 단위 제외 | S | 확인 |
 | 1.1.17 | 출시 smoke Q1 자동 판정 승격(조건: 제품 sync 이벤트에 source revision·request id 기록) | M | 확인 |
 | 1.1.17 | 이벤트 로그의 `events_lock_busy` 거절도 거절 카운터에 세어, 로그 기반 Q1 판정이 버려진 행을 감지하게 한다 | S | 확인 |
@@ -108,7 +108,7 @@ L2 후속 ── L3
 
 ## 1.1.17
 
-- **설계 선행.** 원장 판정과 Git·디스크 관측을 함께 쓰는 항목(브랜치 은퇴, skipPaths 파일 제외, 은퇴 보류 강등, 불일치 감지)은 구현 전에 관측 경합(게시 직전 ref·HEAD·index 변경, 경로 별칭, 마감 초과, 출시 1.x writer 혼용, 중단 뒤 재개)의 칸을 포함한 상태 조합표를 독립 리뷰로 확정한다.
+- **설계 선행.** 원장 판정과 Git·디스크 관측을 함께 쓰는 항목(브랜치에 원문이 남은 카드의 삭제, skipPaths 파일 제외, 삭제 보류 강등, 불일치 감지)은 구현 전에 관측 경합(게시 직전 ref·HEAD·index 변경, 경로 별칭, 마감 초과, 출시 1.x writer 혼용, 중단 뒤 재개)의 칸을 포함한 상태 조합표를 독립 리뷰로 확정한다.
 
 ### Selector 지연 live 관측
 
@@ -124,9 +124,9 @@ L2 후속 ── L3
 - **의존.** 없음. **크기.** S. **불변.** 없음.
 - **합격.** CI와 로컬 focused에서 위 시험의 간헐 실패가 2주 동안 0건이다.
 
-### 다른 브랜치에 원문이 남은 카드의 은퇴
+### 다른 브랜치에 원문이 남은 카드의 삭제
 
-- **현재 동작.** 원문을 지웠는데 카드 커밋이나 그 뒤 계보에서 삭제를 증명하지 못하고 같은 경로의 원문이 다른 브랜치에 남아 있으면 `wiki_source_retire`가 은퇴를 보류한다(`held_branch`). 다른 브랜치에서 원문을 확인하면 판정 사유는 `source_on_other_branch`이고, 원문을 HEAD나 index가 계속 추적하거나(`source_tracked_in_head`) 카드의 마지막 커밋을 찾지 못하면(`card_commit_unknown`) 그 앞에서 보류한다. 그 카드는 현재 브랜치 view에서 검색 후보로 남는다. recall의 반환 단계는 현재 worktree에 인용 원문이 없는 카드를 빼지만 빈자리를 다른 카드로 채우지 않는다.
+- **현재 동작.** 원문을 지웠는데 카드 커밋이나 그 뒤 계보에서 원문 삭제를 증명하지 못하고 같은 경로의 원문이 다른 브랜치에 남아 있으면 `wiki_source_retire`가 카드 삭제를 보류한다(`held_branch`). 다른 브랜치에서 원문을 확인하면 판정 사유는 `source_on_other_branch`이고, 원문을 HEAD나 index가 계속 추적하거나(`source_tracked_in_head`) 카드의 마지막 커밋을 찾지 못하면(`card_commit_unknown`) 그 앞에서 보류한다. 그 카드는 현재 브랜치 view에서 검색 후보로 남는다. recall의 반환 단계는 현재 worktree에 인용 원문이 없는 카드를 빼지만 빈자리를 다른 카드로 채우지 않는다.
 - **범위.** 현재 브랜치에서 원문이 사라지고 다른 브랜치가 보유한 카드를 원문이 사라진 브랜치 view의 검색 후보에서 뺀다(사용자 결정). 카드와 다른 브랜치 view는 유지하고, 원문이 돌아온 브랜치에서는 다시 후보가 된다. 증명이 불완전하면 상태를 바꾸지 않는다.
 - **의존.** 없음. **크기.** M. **불변.** 확인.
 - **합격.** RQA-WIKI-02의 삭제 단계가 정한 기준대로 `PASS`이고, 다른 브랜치로 돌아가면 그 브랜치의 카드가 다시 주입된다.
@@ -160,10 +160,10 @@ L2 후속 ── L3
 - **의존.** 없음. **크기.** M. **불변.** 확인.
 - **합격.** 조합표의 각 칸이 개수·상태 회귀 시험으로 남고, 현재 버전만으로 `legacy_history_unverified`가 생기는 칸이 0이다.
 
-### 은퇴 보류 카드의 강등과 재검수
+### 삭제 보류 카드의 강등과 재검수
 
-- **현재 동작.** 원문이 바뀌어 다시 추출한 답에 옛 revision을 인용한 카드가 다시 나오지 않으면 `memvane/wiki/compile/supersession.py`가 그 카드를 은퇴 후보로 기록한다. 후보가 3장 이상이면서 절반을 넘거나(`held_ratio`) 원문이 잘렸으면(`held_truncated`) 은퇴를 보류한다. 보류는 그 원문 바이트에 대해 최종이라 카드는 원장과 디스크에 옛 revision을 인용한 `verified`로 남고, 게시 view의 검색 후보가 된다. 선택된 Laya recall의 반환 단계는 인용 원문의 SHA·길이가 현재 원문과 다른 카드를 빼고 빈자리를 다른 카드로 채우지 않는다. 카드에는 보류 표시가 없다.
-- **범위.** 다시 나오지 않은 카드를 `generated`로 낮춰 검색 후보에서 빼고, 현재 원문 기준으로 검수한다. 통과하면 인용 revision을 현재 원문으로 갱신해 `verified`로 되돌리고, 부정 판정이면 은퇴한다. 이미 보류로 끝난 원문의 카드도 같은 경로로 정리한다. 상태 조합표에 칸마다 유료 검수 수를 적는다.
+- **현재 동작.** 원문이 바뀌어 다시 추출한 답에 옛 revision을 인용한 카드가 다시 나오지 않으면 `memvane/wiki/compile/supersession.py`가 그 카드를 삭제 후보로 기록한다. 후보가 3장 이상이면서 절반을 넘거나(`held_ratio`) 원문이 잘렸으면(`held_truncated`) 삭제를 보류한다. 보류는 그 원문 바이트에 대해 최종이라 카드는 원장과 디스크에 옛 revision을 인용한 `verified`로 남고, 게시 view의 검색 후보가 된다. 선택된 Laya recall의 반환 단계는 인용 원문의 SHA·길이가 현재 원문과 다른 카드를 빼고 빈자리를 다른 카드로 채우지 않는다. 카드에는 보류 표시가 없다.
+- **범위.** 다시 나오지 않은 카드를 `generated`로 낮춰 검색 후보에서 빼고, 현재 원문 기준으로 검수한다. 통과하면 인용 revision을 현재 원문으로 갱신해 `verified`로 되돌리고, 부정 판정이면 카드를 `retired-wiki/`에 보관한 뒤 활성 위키에서 삭제한다. 이미 보류로 끝난 원문의 카드도 같은 경로로 정리한다. 상태 조합표에 칸마다 유료 검수 수를 적는다.
 - **의존.** 없음. **크기.** M. **불변.** 확인(보류 기록과 카드 상태의 뜻이 바뀐다).
 - **합격.** 보류된 원문마다 옛 revision을 인용한 `verified` 카드가 0장이고, 다시 나오지 않은 카드 한 장당 유료 검수가 1회를 넘지 않는다.
 
@@ -227,7 +227,7 @@ L2 후속 ── L3
 
 ### 1.0.x-10 문서와 릴리스 절차 정합
 
-- **범위.** `docs/release.md`·`docs/release-agent-qa.md`를 현재 검증 방식에 맞춰 줄인다. `recipe_fingerprint`의 loader 문자열이 값이 아닌 라벨이라는 점을 적는다. 없는 진단 이름, minimal settings의 허용 키 5개 정합, `_render_context`의 비위키 행 분기를 확인한다. 저장소 자체 위키에서 없는 동작을 설명하는 카드를 퇴역한다.
+- **범위.** `docs/release.md`·`docs/release-agent-qa.md`를 현재 검증 방식에 맞춰 줄인다. `recipe_fingerprint`의 loader 문자열이 값이 아닌 라벨이라는 점을 적는다. 없는 진단 이름, minimal settings의 허용 키 5개 정합, `_render_context`의 비위키 행 분기를 확인한다. 저장소 자체 위키에서 없는 동작을 설명하는 카드를 삭제한다.
 - **의존.** 없음. **크기.** S. **불변.** 없음.
 - **열린 결정.** 없음. 설치본 agent QA 계약은 마이너 버전마다 도는 전수 점검이다(`docs/release.md`의 Q6).
 
