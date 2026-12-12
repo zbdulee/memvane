@@ -1,0 +1,28 @@
+docs/ROADMAP.md
+  h_42d950683aaaea 129,166
+docs/dev/progress-wiki-stale-retire.md
+  h_42d950683aaaea 439
+docs/requirements-dashboard-feedback.md
+  h_42d950683aaaea 46
+memvane/ui/README.md
+  h_42d950683aaaea 113
+memvane/wiki/compile/README.md
+  h_42d950683aaaea 44
+ui/dist/assets/app.js
+  h_42d950683aaaea 16-17
+ui/src/components/WikiTrashButton.tsx
+  h_42d950683aaaea 9-10
+ui/src/pages/WikiPage.tsx
+  h_42d950683aaaea 160-161
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "788e32a29df2974badf5be101239b56e9bc1ebb9",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
