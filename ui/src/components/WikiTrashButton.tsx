@@ -6,8 +6,8 @@ import {formatCount, safeText} from '../text';
 import {ActionConfirmModal} from './ActionConfirmModal';
 
 const REASONS: Record<string, string> = {
-  pending_retire_intents: '진행 중인 삭제 정리가 있어 건너뜀',
-  ledger_untrusted: '삭제 원장을 읽을 수 없어 건너뜀',
+  pending_retire_intents: '카드 보관·삭제 작업이 끝나지 않아 건너뜀',
+  ledger_untrusted: '카드 삭제 영수증 원장을 읽을 수 없어 건너뜀',
   inventory_refresh_required: '호스트 설치 목록 확인 필요',
   host_inventory_unavailable: '호스트 설치 목록 확인 실패 (다시 확인 가능)',
   wiki_host_inventory_unavailable: '호스트 설치 목록을 판정할 수 없음',
