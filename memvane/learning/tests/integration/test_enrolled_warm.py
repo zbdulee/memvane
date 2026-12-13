@@ -44,7 +44,7 @@ class EnrolledWarm(FixtureCase):
         default_enrollment._prepare_namespace(self.state, sys.executable, str(self.model))
         return json.loads((self.state / 'active-checkpoint.json').read_text())
 
-    def exchange(self, _root, envelope, _deadline):
+    def exchange(self, _root, envelope, _deadline, *, measured=None):
         checked = inference_service._validate_request(envelope)
         self.seen.append(checked)
         case = checked['request']['cases'][0]
