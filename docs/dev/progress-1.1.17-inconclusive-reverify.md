@@ -1,0 +1,249 @@
+# 1.1.17 첫 판정 inconclusive 카드의 자동 재검수
+
+## 경로 확인
+
+**기준 `33a94ad9`에서 첫 `kind: review`가 유효한 `inconclusive`로 종결되면, 같은 게시 세대·카드 바이트·원문·호스트 환경에서 두 번째 유료 검수를 자동 예약하는 경로가 없다.** 원문이나 카드가 바뀐 뒤의 검수와, 중단된 검수 행을 재개하는 경로는 존재한다. 이 결론은 소스 및 출시 태그 대조 결과다. 실제 발생 건수는 미확인이다. 이 기준에는 `memvane/wiki/README.md`가 없어 verify·pipeline·compile 및 관련 하위 도메인 문서를 따른다.
+
+이 문서에서 **J1**은 최초 판정을 낸 검수 행, **J2**는 그 판정을 이어받는 별도 검수 행이다. 두 번의 부정 판정은 `discarded` 전환이며 파일 삭제는 휴지통 또는 lifecycle의 별도 동작이다.
+
+| 확인한 경로 | 실제 writer에서 도달하는 결과 |
+| --- | --- |
+| 생성·부활 | `wiki_compile._compile_locked`와 `_publish_revived_card`가 `publish_first_card`를 부른다. `kind: review`를 먼저 쓰고 같은 tx ID의 `publish:…` 생성 이력과 이미지를 게시한다. 최초 부정은 유효한 증명·호스트일 때 `negativeStreak(count=1, jobId, genId, hostFingerprint)`와 `done/kept`를 한 트랜잭션에 기록한다. 여기에는 새 행 삽입이 없다. [compile](../../memvane/wiki/compile/wiki_compile.py#L1106) · [첫 카드 writer](../../memvane/wiki/verify/review_queue.py#L84) · [부정 처리](../../memvane/wiki/verify/wiki_verify_worker.py#L977) · [종결 트랜잭션](../../memvane/wiki/pipeline/discard_exchange.py#L85) |
+| 교체 | 갱신 경로 `_enqueue_replace_update`는 `kind: replace`와 후보 이미지를 쓰지만, 보이는 첫 카드의 J2가 아니다. 부정이면 교체본만 정리하고 `done/kept`로 끝난다. [교체 writer](../../memvane/wiki/compile/wiki_compile.py#L1131) · [교체 부정 처리](../../memvane/wiki/verify/wiki_verify_worker.py#L1022) |
+| claim 복구·실패·backoff | `recover_dead_verify_claims`, `claim_verify_batch`, `finish_verify_job`, `release_verify_claim`은 미종결 행을 돌려 쓴다. 전송 실패와 잘못된 응답은 유효한 판정 전에 닫히거나 같은 행에서 재시도된다. `resume_environment_reviews`의 대상은 환경 불가로 보류된 교체 행이다. 확정된 `done/kept`를 다시 claim하는 경로는 없다. [claim](../../memvane/wiki/pipeline/store.py#L448) · [큐와 환경 재개](../../memvane/wiki/pipeline/verify_queue.py#L38) · [실패 분기](../../memvane/wiki/verify/wiki_verify_worker.py#L670) · [정산 재시도](../../memvane/wiki/verify/wiki_verify_worker.py#L1184) |
+| 1.x 이관·복구 스캔 | `v1_reviews`는 실제 미완료 JSONL 작업과 교체 이미지를 변환하고 `import_v1_ledgers`가 큐에 쓴다. `reload_unreviewed`와 실제 compile pass의 `reconcile_unreviewed`는 대상 스캔 후 원장 판정을 거친다. `verify_verdict` 또는 일치하는 종결 행에서 `reviewed`, 복구 가능한 감사 이력에서 `reviewed`, 저장된 통과에서만 `resume_pass`다. 앞의 두 경우 큐 증분은 0이고, 통과 재개 행에는 저장된 `_verdict`가 들어간다. `current_history_missing`는 현재 게시 세대에 맞는 이력이 없을 때의 초기 검수 복구다. 이력 없는 대상을 두 번째 부정으로 취급하는 경로는 아니다. [이관](../../memvane/wiki/pipeline/migrate.py#L136) · [후보 생성](../../memvane/wiki/verify/review_queue.py#L441) · [스캔 진입](../../memvane/wiki/compile/wiki_compile_worker.py#L1640) · [분류와 삽입](../../memvane/wiki/pipeline/review_reload.py#L558) |
+| 보존 정리 | 현재 `prune_terminal`은 일치하는 종결 review의 판정을 승격·보호한 뒤 행을 지운다. 정상 J1은 이미 증명 행이 있다. 옛 보존 정리나 증명 부재로 생긴 이력 소실은 별도 회귀 대상이다. 증명·J1 행이 없으면 기존 폐기 streak도 성립하지 않는다. [보존 정리](../../memvane/wiki/pipeline/retention.py#L84) · [streak 검증](../../memvane/wiki/pipeline/discard_exchange.py#L115) |
+| lifecycle·원문 변경 | `_needs_auto_verify_or_publish`는 판정 없음 또는 미게시 `pass`만 센다. 원문 변경은 `_enqueue_refreshes` → compile source 작업 → 새 추출·새 카드 또는 교체 검수로 이어진다. 삭제는 소유·원문 부재 증명으로 보관 후 제거한다. 같은 SHA의 refresh에 대한 중복 방지와 유료 검수의 두 번째 판정은 별개다. [lifecycle 힌트](../../memvane/wiki/lifecycle/wiki_lifecycle.py#L716) · [refresh](../../memvane/wiki/lifecycle/wiki_lifecycle.py#L503) · [재개](../../memvane/wiki/compile/wiki_compile_worker.py#L1388) · [원문 삭제](../../memvane/wiki/lifecycle/wiki_source_retire.py#L350) |
+| dedup·supersession | dedup은 keeper 게시·이름표 이전과 loser 보관·삭제, dedup 원장 정산을 쓴다. 검수 행 생성은 없다. keeper 게시로 실제 카드가 달라져 정규 스캔에서 새 증명으로 잡힐 수 있다. supersession은 바뀐 원문 revision의 대체 카드 게시를 기다리거나 `held_ratio`·`held_truncated` 등으로 끝나며, 기존 J1에서 J2를 만들지 않는다. [dedup 게시](../../memvane/wiki/dedup/wiki_dedup_resolve.py#L107) · [dedup 제거](../../memvane/wiki/dedup/wiki_dedup_resolve.py#L639) · [supersession](../../memvane/wiki/compile/supersession.py#L418) |
+| 수동 | fresh하고 열린 행이 없는 `inconclusive` 카드는 화면에서 `unactionable`이다. 다만 직접 preview/apply나 내부 API는 일반 수동 경로에서 그 판정을 거절하지 않는다. `enqueue_manual_review`가 기존 `done/kept` 뒤 실제 새 행을 넣을 수 있으며 `append_verify_unless_open`은 `queued/claimed`를 막는다. 따라서 수동으로는 도달 가능하지만 정상 화면의 자동 경로 근거가 아니다. [요약](../../memvane/ui/wiki_generated_summary.py#L122) · [서버 액션](../../memvane/ui/wiki_actions.py#L61) · [writer](../../memvane/wiki/verify/manual_requeue.py#L163) · [열린 행 검사](../../memvane/wiki/pipeline/store.py#L677) |
+
+`is_legacy_history_unverified` 자체의 조건과 reconcile 결과를 구분한다. 정확한 현재 `publish:` 이미지·revision이 있으면 `_classify_payload`의 `not current` 조건을 지나지 않고, 이력이 빠졌으면 `queue_current_history_missing` 후보가 된다. 옛 `publish:` 메타데이터에 정확한 증명이 없는 경우 등에는 legacy 표시가 가능하다. 어느 쪽도 정상 `inconclusive`의 반복 검수로 취급하지 않는다. [legacy 분류 함수](../../memvane/wiki/pipeline/review_reload.py#L315) · [reconcile 분기](../../memvane/wiki/pipeline/review_reload.py#L558) · [화면 판정](../../memvane/wiki/verify/verdict_proof.py#L581)
+
+## CGC 영향
+
+정확한 worktree를 인덱싱하고 `find_callers`, `find_importers`, 테이블 이름 `find_code`를 조회했다. 기존 태그 그래프의 `v1.1.12+rev.2`·`+rev.3`·`v1.1.15` 호출을 대조하고, 로컬의 전체 1.x 태그 43개에서 writer·상태 SQL을 검색했다. 인덱스가 보고한 미해결 call edge는 1,089건이다. `publish_card`·`enqueue_manual_review`의 기본 CGC 결과는 20건에서 잘렸고, `reconcile_reviews`·`empty_wiki_trash`의 일부 제품 호출은 alias·함수 안 import 때문에 빠졌다. 아래 목록은 정확한 HEAD와 태그의 소스 검색으로 그런 빠진 호출과 동적 SQL을 보완한다.
+
+| 원장·파일 | 제품 writer | 제품 reader와 호출부 |
+| --- | --- | --- |
+| `verify_jobs` 생성 | `queues._insert_job`의 `append_jobs` ← `review_queue.enqueue_review` ← `publish_first_card`/compile 교체. `decisions.import_v1_ledgers`. `review_reload._queue_unsettled`(초기·이력 복구·통과 재개). `store._append_manual` ← `append_verify_unless_open` ← UI 단건·일괄 `enqueue_manual_review`. 일반 큐의 `plan_jobs`·`finish_claim`도 generic 삽입 호출부이며, 제품의 verify 삽입 호출은 앞 네 경로다. [큐](../../memvane/wiki/pipeline/queues.py#L78) · [이관 tx](../../memvane/wiki/pipeline/decisions.py#L545) · [직접 삽입](../../memvane/wiki/pipeline/review_reload.py#L598) · [수동 tx](../../memvane/wiki/pipeline/store.py#L677) | verify worker·reload·`pending_source_review`, compile worker·`selected_execution`·`supersession._open_targets`, sync `_has_open_wiki_work`와 held-pass 조회, lifecycle prune·census, UI `wiki_adapters`·`wiki_generated_summary`·`wiki_actions`, `pipeline.summary`와 `app.entry_commands` 원장 상태 명령. [큐 판독](../../memvane/wiki/pipeline/verify_queue.py#L174) · [sync](../../memvane/sync/product_sync_worker.py#L1704) · [UI](../../memvane/ui/wiki_generated_summary.py#L57) · [원장 요약](../../memvane/wiki/pipeline/summary.py) |
+| `verify_jobs` 상태·`_verdict` | `verify_queue`의 claim·supersede·환경 재개·`record_verify_verdict`·`finish_verify_job`·release, `store._recover_dead_claims`, `discard_exchange`의 raw pass·kept·교환 확정/복구·미지원 abort, `retention.prune_terminal`과 영구 삭제 정산. verify worker는 `_record_raw_verdict`·`_publish_pass`·`_commit_kept_atomic`에서 호출한다. [상태 writer](../../memvane/wiki/pipeline/verify_queue.py#L70) · [claim 재개](../../memvane/wiki/pipeline/store.py#L448) · [discard writer](../../memvane/wiki/pipeline/discard_exchange.py#L67) | `verdict_proof`의 활성·종결 결과, `review_reload._verify_jobs_status`, `discard_exchange._streak_matches_in_cur`, `decisions.work_availability`·provider/transport gate, `retention`, open-target 조회와 UI/CLI 위임 호출. 현 worker는 전용 상태를 pending/claim/due로 해석하고, UI 결과와 원장 summary에서는 활성 J2 한 건을 기존 queued/claimed/deferred 표현으로 변환한다. 종료 이후에는 저장된 판정과 중단 사유를 보여 준다. [결과 판독](../../memvane/wiki/verify/verdict_proof.py#L381) · [작업 가능성](../../memvane/wiki/pipeline/decisions.py#L265) |
+| `card_generations` | `insert_generation`의 네 호출부는 `finish_publish_txn`(live publish), `append_jobs`(교체 예약 후보), `import_v1_ledgers`(manifest), `append_generation`(일반 쓰기 API)이다. `prune_generations`가 삭제한다. [삽입](../../memvane/wiki/pipeline/decisions.py#L46) · [게시](../../memvane/wiki/pipeline/store.py#L625) · [정리](../../memvane/wiki/pipeline/retention.py#L143) | `generations/latest_generation/generation_records` ← compile 대상 해결·중복/소스 증명, `review_queue._engines`, `verdict_proof`·`review_reload._target_ledger_evidence`, `discard_exchange._latest_publish_gen_in_cur`, `publish.card_recovery_state`, dedup·supersession·lifecycle 소유 판정, 원장 요약. [판독 API](../../memvane/wiki/pipeline/decisions.py#L591) · [reload 조인](../../memvane/wiki/pipeline/review_reload.py#L499) |
+| `publish_txns` | `publish.publish_card`의 temp → `begin_publish_txn` → 교환/rename → `finish_publish_txn`. `_apply`·`_finish_then_drop_temp`·`recover_publishes`·`_recover_one`이 상태를 마감하고 `prune_terminal`이 정리한다. 제품의 `publish_card` 호출부는 첫 카드·verify 통과·dedup keeper·lifecycle 출처 patch다. [게시](../../memvane/wiki/pipeline/publish.py#L246) · [verify](../../memvane/wiki/verify/wiki_verify_worker.py#L730) · [출처 patch](../../memvane/wiki/lifecycle/wiki_source_retire.py#L767) | `open_publish_txns`, `recover_card_intents`, `card_recovery_state`, `blocked_card_targets`, `summary`, `prune_terminal` 및 위 호출을 경유하는 compile·verify·reload·UI·dedup. publish의 wiki-relative 경로와 verify의 project-relative 경로를 혼용하지 않는다. [복구](../../memvane/wiki/pipeline/publish.py#L286) · [열린 txn](../../memvane/wiki/pipeline/store.py#L671) |
+| `suppressions` 중 검수·게시 판정 | `write_review_suppression` ← `set_suppression`(verify verdict 저장), raw pass·kept·discard 정산/abort, `finish_verify_job`(중단), reload 보호본 복원·audit 복구, retention 승격. `card_image`는 publish 확정의 `remember_card_image`와 discard stage 3, `discard_intent`/image link/temp 보존은 discard exchange·recovery, provider/paid-attempt는 `engines.execution` → `decisions`. `supersession`·dedup·tombstone/pruned revision·영구 삭제 영수증은 각 완료·정리 writer가 기록한다. [판정 쓰기](../../memvane/wiki/pipeline/review_reload.py#L367) · [이미지](../../memvane/wiki/pipeline/decisions.py#L78) · [discard 복구](../../memvane/wiki/pipeline/discard_recovery.py#L324) · [정리](../../memvane/wiki/pipeline/retention.py#L277) | 검수 proof·streak·기존 통과 재개, publish/discard 복구, compile·dedup·lifecycle 소유 조회 및 원문 복구, transport admit/wake, retention·UI. `card_image_matches`의 제품 호출부는 dedup `machine_owned_in_store`, lifecycle `_run_census`·`_preview_ownership`·`_collect_candidates`·`_retire_ownership_error`·`_retire_one_deleted_card`·`_classify_one_card`·`_unlink_owned`·휴지통 `card_owned`, discard `inspect_negative_streak`다. [이미지 비교](../../memvane/wiki/pipeline/records.py#L84) · [재검수 분류](../../memvane/wiki/pipeline/review_reload.py#L414) · [provider gate](../../memvane/wiki/pipeline/decisions.py#L418) |
+| `audit_events`·frontmatter status | `verify_worker.log_verdict` → `PipelineAuditLog.append`, publish·discard·이관/retention·dedup/retire 경계의 이벤트. 카드 상태 작성은 compile `markdown_page`/생성·부활·교체, verify `render_verification_text`/publish, `_execute_discard_exchange`, 수동 wiki-compile 및 자동 compile에 공통인 `_compile_locked`. dedup keeper fold·출처 patch는 이미지와 출처 증명을 바꿀 수 있다. 삭제 writer는 dedup loser, lifecycle retire/delete·prune, 휴지통 apply다. [렌더](../../memvane/wiki/compile/wiki_compile.py#L590) · [통과 stamp](../../memvane/wiki/verify/verification_stamp.py) · [폐기](../../memvane/wiki/verify/wiki_verify_worker.py#L926) · [수동 compile](../../memvane/wiki/compile/wiki_compile.py#L977) · [휴지통](../../memvane/wiki/lifecycle/wiki_trash_apply.py#L302) | 감사는 `review_reload`/ `verdict_proof`의 복구 및 진단·UI, retention. status는 verify·manual/reload·compile·dedup·supersession·lifecycle census와 삭제/휴지통 증명, UI list/detail와 action, recall/색인 신뢰 검사가 읽는다. `generated`와 `discarded`가 `verified` 증명으로 해석되지 않는 경계를 검사한다. [감사 조회](../../memvane/wiki/pipeline/review_reload.py#L499) · [검수](../../memvane/wiki/verify/wiki_verify_worker.py#L1071) · [신뢰](../../memvane/wiki/card/trust.py#L80) · [UI](../../memvane/ui/wiki_list_cards.py#L85) |
+
+**시험 호출부.** CGC에서 publish/verify를 직접 호출하는 `test_review_rows`, `test_discard_transition`, `test_verify_repair_regressions`, `test_pipeline_store`, `test_pipeline_summary`, `test_single_rename_publish`, `test_retention`과, compile의 `test_review_reload`·`test_age_prune`·`test_superseded_revision`·`test_discard_revival_and_recovery`, lifecycle의 `test_wiki_auto_maintenance`·`test_lifecycle_retire_races`·`test_wiki_source_retire`, UI의 `test_wiki_verify_actions`·`test_wiki_api`·`test_wiki_discarded_ui`·`test_wiki_trash_empty`·`test_wiki_trash_isolation`, sync의 `test_sync_discard_intent_wake`·`test_sync_publish_held_wake`를 확인했다. 이 호출부는 제품 writer 인벤토리에서 제외한다. 아래 회귀 계획에서 writer 실출력을 만드는 fixture만 판정 입력으로 가져온다.
+
+### 출시 1.x writer·reader
+
+| 로컬 태그 집단 | 공유 상태를 쓰고 읽는 경로 |
+| --- | --- |
+| `v1.0.0…v1.0.24`, `v1.1.0…v1.1.2` | JSONL 계열. compile의 `_verify_job`·`_compile_locked`가 verify queue와 generated manifest를 기록하고 verify worker가 claim·판정 log 및 카드 게시·복구를 처리한다. 끝쪽 태그는 `first_card`, `pending_handoff`, `promotion`, `queue_publication`으로 첫 카드·교체·미정산 이미지 경계를 나눈다. 현재 `migrate`, `review_queue.v1_reviews`와 `verdict_proof.v1_verdicts`가 가져오는 쪽이다. 옛 worker는 현재 SQLite J2를 직접 소비하지 않지만 같은 카드 디스크를 바꿀 수 있다. [현재 JSONL reader](../../memvane/wiki/pipeline/migrate.py#L136) · [변환](../../memvane/wiki/verify/review_queue.py#L338) |
+| `v1.1.4…v1.1.11` | SQLite 전환 계열. `review_queue.enqueue_review/publish_first_card`, `store.begin/finish_publish_txn`, `decisions.insert_generation/import_v1_ledgers`, `verify_queue.claim_verify_batch/finish_verify_job`, verify worker, dedup·lifecycle·retention이 같은 원장/카드를 사용한다. 최신 판정 보강을 전제하지 않는다. |
+| `v1.1.12`, `+rev.2`, `+rev.3`, `v1.1.13`, `v1.1.14` | 같은 SQLite writer/reader에 reload·reconcile, `record_verify_verdict`, proof·보존 경로가 있다. `kind: replace` 이미지, 증명과 맞지 않는 같은 바이트 또는 잃은 판정 이력은 그대로 이어받지 않는다. `v1.1.12+rev.2/+rev.3`의 실제 compile → publish, raw verdict와 publish 복구 엣지를 태그 그래프에서 확인했다. |
+| `v1.1.15`, `v1.1.16` | 직전 그룹에 `discard_exchange.commit_negative_kept_and_finish`·`inspect_negative_streak`·`_commit_discard_stage3` 및 discard recovery/휴지통이 추가된다. `v1.1.16`은 세대별 proof, 미정산 기록, 보존 승격과 환경/전송 재개 분기를 함께 쓴다. 이 작업의 verify·pipeline 소스는 `v1.1.16^{commit}`과 동일하다. `v1.1.15` CGC에서 `_commit_kept_atomic` → 종결 writer 연결을 확인했다. |
+
+태그 행은 `git grep <ref> -- memvane/wiki`로 재확인할 수 있다. 주요 기준점은 `v1.1.2:memvane/wiki/compile/wiki_compile.py:1033,1393`, `v1.1.4:memvane/wiki/verify/review_queue.py:44`, `v1.1.14:memvane/wiki/pipeline/review_reload.py:476`, `v1.1.15:memvane/wiki/verify/wiki_verify_worker.py:919`, `v1.1.16:memvane/wiki/pipeline/review_reload.py:558`이다. 태그 묶음은 저장 형식별 검증 단위다. 실행 parity는 대표 writer/reader 전환 시험에서 확인한다.
+
+## 설계
+
+### 예약과 연속 판정
+
+1. **J1 종결과 J2 예약을 한 트랜잭션으로 기록한다.** 현재 `_commit_kept_atomic`의 `done/kept`·증명 쓰기에 J2 예약을 결합한다. 대상은 새 구현이 실제로 기록한 첫 fresh `kind: review`의 유효한 `inconclusive`이고, `inspect_negative_streak`가 현재 세대에서 `first_negative`를 반환해야 한다. 같은 세대에 이전 유효 판정, 경쟁 중인 열린 행 또는 J1 이후에 삽입된 행이 있으면 예약하지 않는다. 첫 판정 증명은 J1의 새 판정이 기존 슬롯을 덮기 전에 현재 세대의 보호 판정과 이전 검수 행에서 확인한다. 실패한 전송으로 남은 행만으로 J1을 이미 판정된 것으로 분류하지 않는다. J2는 생성 pass에서는 claim하지 않는다. 다음 compile pass에서 정상 verify 예산을 받고 실행하며, backoff가 있으면 due 이후의 pass로 미룬다. 열린 J2만 남아 있어도 `laya-compile` wake·idle·backlog 판단이 놓치지 않게 한다. enqueue/claim/settle 쓰기의 반환값을 확인하고, commit 뒤 wake만 빠지면 원장에 근거해 다음 sync/selected pass가 재발견한다.
+2. **J1 판정 입력을 저장하고 J2 직전과 정산 직전에 대조한다.** canonical 대상·`publish:` ID·generation ID·현재 SHA+inode·canonical revision digest·실제 snapshot의 원문별 절단 여부 및 전달 범위가 같아야 한다. 실제 검수 engine·CLI/adapter 식별자·해석 가능한 model ID·effort·프롬프트/입력 제한 등 의미를 바꾸는 유효 설정을 hash하고, 기존 배포 호스트 fingerprint와 함께 비교한다. 현재 `verification_environment`는 CLI와 binary 후보 해시라 모델·실제 선택·절단을 증명하기에는 부족하다. provider가 모델을 노출하지 않는 경우는 아래 U3을 따른다. 같은 환경의 cooldown·가용량 변경은 입력 변경이 아니다. CLI fallback이 다른 engine을 유료 호출하려 하면 현재 J2는 중지하고 환경이 달라졌다고 기록한다. 전송 실패·파싱 실패·검수기가 호출되지 않은 경우는 유효 판정이 아니다. 유효한 `inconclusive`에 `reasons`가 무엇이든 그대로 적용하고, 절단은 모델 사유 문자열이나 현재 설정으로 역산하지 않는다.
+3. **J2 판정은 기존 경로로 정산한다.** `pass`는 원장에 먼저 저장한 뒤 기존 stamp·publish CAS로 `verified`를 게시한다. `fail` 또는 `inconclusive`는 J1과 J2가 서로 다른 행이고, 기존 연속성 검사(원래 J1 행 생존·다른 verify 행 없음·같은 세대·호스트·증명)를 모두 통과할 때 기존 discard exchange로 `discarded`를 쓴다. rowid는 현 세대의 행 순서 검사에만 쓰고, ID 및 게시 origin으로 실제 writer를 묶는다. 시각·초 단위 audit·내용 해시만으로 세대를 합치거나 J1을 복원하지 않는다. 파일이 이름만 같거나 열린 publish/discard intent가 있으면 신규 입력으로 사용하지 않는다. 검수 행 또는 게시 intent가 이미 정산됐으면 유료 호출 없이 저장 판정이나 recovery 결과로 닫는다.
+4. **입력 교체나 증명 상실은 J2의 명시 종결 사유다.** 엔진·모델·설정·호스트 변경, 원문 freshness/skipPaths 변경, dedup·다른 writer가 쓴 이미지, J1 pruning을 포착하면 해당 예약은 추가 과금 없이 종결한다. 호출 뒤에 처음 변화를 확인했으면 이미 낸 비용만 계산하고, 그 판정으로 바뀐 카드를 쓰지 않는다. 원문 변경·삭제는 기존 refresh/retire가 처리한다. 검수기 일시 장애·내용 I/O 불명·미해결 intent·교환 장애는 해당 행의 기존 backoff/복구를 먼저 적용한다. 새 경로에 아직 기한이 없는 I/O 보류면 같은 이유에 기존 정산과 같은 유계 due 정책(예: 30/120/600초)을 적용하고 소진 시 사유를 남겨 닫는다. 원장 자체가 쓰기 불가하면 닫혔다고 보고할 수 없으므로 owner의 I/O 복구까지 영속 상태를 보존한다. 영구 provider gate나 환경 증명 불가는 J2를 닫고 표시한다. 자동으로 다른 키를 만들어 우회하지 않는다.
+5. **무한 반복은 실행 수 상한 대신 같은 작업의 재생성을 막아 끊는다.** `J1→J2` 예약 키는 `(target, publishOrigin, proof, J1 ID)`이고 환경 hash는 동등성 조건이다. J2의 부정·오류·보류 종결은 최초 검수 자격을 만들지 않는다. 살아 있는 세대의 영수증은 J1/J2의 행과 감사가 정리된 뒤에도 같은 기회를 다시 열지 않는다. 전송 실패는 기존 provider backoff를 같은 `jobId`·유효 입력 키로 재개한다. 유효한 두 판정이 모두 나온 정상 경로의 유료 호출은 2회다. 실패 복구·다른 세대까지 포함한 카드 전체 호출에는 별도 상한을 두지 않는다. 원문·설정이 그대로면 다음 pass는 J2의 안정된 결과를 읽거나 due에만 같은 행을 재개한다.
+
+### 최소 영속 데이터와 혼용
+
+- 제안은 **SQLite 컬럼·설정 키·wake kind·검수 payload의 `kind` 추가 없이**, 기존 `review`에 J2 연결 메타데이터와 **전용 `verify_jobs.state` 한 값**(예시 `auto_reverify`)을 쓴다. J1에는 원시 판정과 함께 환경·입력 관측 해시 및 절단 여부를 둔다. J2는 대기·claim·backoff 동안 전용 상태를 유지하고 claim PID/token을 써서 구 worker의 `queued` claim·`claimed` dead-claim 복구 대상에 들어가지 않는다. 기존 정산 CAS는 `state+token`을 검사하는 경로를 확장하고, 종료는 기존 `done/dropped`로 쓴다. 필터 없는 원장 소비자와 구 `_NEWER`(모든 상태)도 호환 시험에 넣는다. 구가 새 상태를 소비하지 않는 것과, 그 행이 구 버전의 supersession·요약에 보이는 것은 서로 다른 문제다.
+- 기존 `suppressions`에 **대상별 새 kind 하나**(예시 `verify_recheck`)로 활성·종결 영수증을 둔다. 기존 `verify_verdict` 슬롯이나 `verify_proof`의 해석은 그대로다. 예약 tx는 영수증과 J2를 함께 쓰며, 정산 시에는 `jobId` 및 원래 세대에 대한 CAS로 종결한다. 영수증은 J1/J2 ID·게시 origin·revision 증명·상태/중단 사유를 담는다. 활성 동안 현재 retention이 J1을 보호한다. 동일 세대 종결 기록은 보존하고, 새 실제 세대 또는 확인된 영구 삭제 후에만 옛 기록을 치운다. 구 retention이 J1을 지운 경우에는 이어받지 않는다. `verify_jobs`에 J2가 있으므로 기존 paid-attempt의 job 연결과 일시 오류 내역을 재사용한다.
+- 구 worker가 새 상태를 직접 청구할 수 없더라도, 옛 수동 reverify나 source→compile은 별개 행/이미지를 쓸 수 있다. 예약 직전과 claim/정산 시점에 열린 행·최신 live 이미지·후속 verify 이력을 검사한다. 현재 수동 action은 활성 J2를 다른 열린 행처럼 거절한다. 출시 worker가 실제로 쓴 경쟁 행이 우선하면 J2를 명시 종결한다. 잠금 순서는 기존 run → mutation/card 잠금 → 원장 tx를 따른다. 구 워커 중 현재와 같은 저장소 writer를 병행할 때 어떤 경로가 잠금을 공유하는지 태그 fixture에서 검증한다.
+- 새 J2는 기존 `publish_txns`/`discard_intent` 이미지를 사용한다. 구 read/write 복구가 정상 publish 또는 discard 교환을 마무리할 수 있다. 가령 `v1.1.16`의 discard stage 3 복구는 `queued/claimed/deferred`만 종결하므로, 구가 디스크·`card_image`·판정만 확정하고 전용 J2 행을 남기는 상태를 허용한다. 신 worker는 동일 intent의 커밋과 일치하는 카드·원장 이미지·J2 연결을 재검증해 영수증/행만 0회로 닫는다. `pass`의 기존 `resume_pass_publish`를 구가 처리하면 그 행에는 저장한 판정이 들어가야 한다. 저장된 판정부터 원장까지 증명되지 않는 구 조합은 설치 호스트 capability 확인에서 J2를 실행하지 않는 대상으로 둔다. 호스트 marker에 의한 설치 호환성과 실제로 행을 claim하는 구 프로세스의 차단은 각각 검증한다. [claim](../../memvane/wiki/pipeline/verify_queue.py#L86) · [구와 동일한 stage 3 조건](../../memvane/wiki/pipeline/discard_exchange.py#L240) · [호스트 관측](../../memvane/route/host_bundles.py#L519)
+- 프로세스 간 같은 파일 판정에서 `st_dev`는 쓰지 않는다. canonical 경로·inode·바이트 SHA와 기록된 source proof가 같다. 프로세스 안에서 안전한 fd/경로를 읽고 비교할 때에는 기존 장치 경계를 지킨다. 같은 SHA의 dedup keeper·ABA·재생성에서는 게시 origin 또는 실제 교체 이력으로 구분한다. `publish_txns`의 미정산 이미지가 있으면 publish/discard 복구가 먼저 실행되며 그 이미지를 새로운 generated 입력으로 다시 청구하지 않는다.
+
+## 상태 조합표
+
+각 칸은 별도 fixture다. `G/V/D/Ø`는 대상의 `generated/verified/discarded/부재`다. `J2=1`은 J2의 실제 행 ID가 하나, `J2=0`은 자동 재검수 행이 없음을 뜻한다. “닫힘”은 열린 J2=0이며, 사용자 관측에는 이유가 남는다. 표의 호출 수는 **fixture 시작부터** 센 검수 adapter 진입 수다. 전송 timeout처럼 실제 청구 여부를 관찰할 수 없는 호출은 잠재 유료 1회로 세고, 127·admission 거절·backoff 대기는 0이다. baseline J1 1회를 더하는 표기와 출시 writer의 호출을 명시한다. 추출·dedup 판정은 검수 호출과 별도 카운터다.
+
+### 입력과 카드 세대
+
+| 칸 | writer와 상태 조합 | 기대 행·종료 상태 | 유료 검수 호출 |
+| --- | --- | --- | --- |
+| A01 | 현재 `created`, 완전한 원문에서 근거 부족 `inconclusive → pass` | J1 뒤 G·J2=1, 다음 pass에서 V·J2 닫힘, 통과 게시 1회 | 2 |
+| A02 | 현재 `created`, `inconclusive → fail`, 같은 세대·환경 | J2=1, D·`done/discarded`, 활성 파일 1개 | 2 |
+| A03 | 현재 `created`, `inconclusive → inconclusive`, 같은 세대·환경 | J2=1, D·`done/discarded`, 세 번째 행 0 | 2 |
+| A04 | compile/worker가 실제 잘린 원문을 전달, 유효 `inconclusive`, 다음 답도 `inconclusive` | A03과 동일, 저장된 두 입력의 절단 및 범위 일치(U2) | 2 |
+| A05 | 첫 응답 형식 오류 또는 근거 없는 `pass`, 한 engine | 유효 J1 판정 0·J2=0, 기존 비판정 정산·G | 1 |
+| A06 | 첫 engine 127이고 대체 engine 없음 | 유효 J1 판정 0·J2=0·G, 같은 불가 상태를 재평가한 review는 기존 `dropped/requeue_exhausted` | 0 |
+| A07 | 첫 행 전송 실패 1회 뒤 due에 같은 행 `inconclusive`, J2 `pass` | backoff 중 J2=0, J1 종결 뒤 J2=1, V | 3 |
+| A08 | 정상 최초 `pass` | V, J2=0 | 1 |
+| A09 | 정상 최초 `fail` | G·기존 streak 1, J2=0 | 1 |
+| A10 | `updated`가 살아 있는 verified 카드에 `kind: replace` pending blob을 쓰고 `inconclusive` | V 원본·교체 행 1 `done/kept`·blob 없음·J2=0 | 1 |
+| A11 | 새 원문으로 D를 실제 생성 writer가 G로 부활해 새 `publish:… updated`, `inconclusive → pass` | 새 세대에 J2=1·V, 이전 D 판정과 결합 0 | 부활부터 2 |
+| A12 | J1 뒤 자동 verify를 끄거나 선택 route/skipPaths에서 제외 | G, 기존 J2를 사유와 함께 닫음, 동일 입력 재예약 0 | 1 |
+| A13 | 생성 당시 verify off, 활성화 후 처음 `inconclusive → pass` | enable 전 검수 행 0, enable 뒤 J1·J2 각 1·V | 2 |
+| A14 | J1 뒤 dedup loser를 보관·삭제 | J2 닫힘, 대상 Ø·keeper 유지, loser 결과 전이 0 | 대상 1 |
+| A15 | J1 뒤 dedup이 keeper 이미지/인용을 변경, 같은 target | 옛 J2 닫힘, 새 증명은 정규 초기 검수만. 새 scan에서 적격이고 `pass`를 내면 V 1 | 옛 1 + 새 1 |
+| A16 | J1 뒤 모든 인용 원문이 실제로 삭제됨 | J2 닫힘·기존 retire 보관 1·Ø, 원문 부재가 부정 판정으로 집계되는 건수 0 | 1 |
+| A17 | J1 뒤 원문 변경, refresh의 실제 `replace`가 `pass` | 옛 J2 닫힘·새 replace 1·V | 옛 1 + 새 1 |
+| A18 | J1 뒤 원문 변경, supersession `held_truncated` 또는 `held_ratio`, 대상 후보 미반환 | 옛 J2 닫힘, 기존 G·supersession 종결, 해당 대상의 새 verify 행 0 | 대상 1 |
+| A19 | A→B가 관측된 뒤 A로 복원, 동일 live 세대 | 옛 J2 종결 기록 유지·G, refresh가 실제 새 게시 세대를 만들면 그 세대에서만 초기 검수 | 옛 1 |
+| A20 | 같은 초/같은 바이트/같은 revision의 두 실제 publish(삭제 후 재생성), 서로 다른 origin | 구 J2 종결, 새 J1/J2 각 1. 새 J1 `inconclusive`, J2 `pass`에서 V | 이전 J1을 포함해 3 |
+| A21 | 재부팅 후 `st_dev`만 달라지고 inode·SHA·scope·호스트 proof 일치 | 기존 J2=1 재개, 둘째 `fail`로 D | 2 |
+| A22 | J1와 후보는 같은 카드지만 inode 또는 revision proof 불일치 | J2 닫힘, 새 디스크 이미지 보존, 구 증명으로 게시/폐기 0 | 1 |
+
+### 쓰기 중단과 재개
+
+| 칸 | 중단 주입 지점 또는 조건 | 기대 행·종료 상태 | 유료 검수 호출 |
+| --- | --- | --- | --- |
+| B01 | 첫 카드 review 큐 커밋 후 publish intent 전 | orphan J1은 기존 `card_missing`·0회, 실제 생성 재시도 뒤 새 J1/J2 각 1, `pass`로 V | 2 |
+| B02 | 생성 temp/intent 후 rename 전 또는 rename 후 이미지·generation commit 전 | 준비/교환 경계별 복구로 미정산 이미지를 정산하거나 버리고 재생성. 최종 실제 G 한 세대의 J1/J2만 호출, `pass`로 V | 2 |
+| B03 | J1 raw `_verdict` 커밋 뒤 streak/종결/J2 트랜잭션 전 또는 트랜잭션 rollback | J1을 재심사하지 않고 정산 재개, J2=1, `pass`로 V | 2 |
+| B04 | J1 종결·증명·J2·영수증 커밋 직후 wake 전에 종료 | 다음 owner pass에서 동일 J2=1, `pass`로 V. 재예약 0 | 2 |
+| B05 | J2 claim 뒤 paid-attempt entry 전 종료 | 같은 J2→재claim, 다른 J2 0, `pass`로 V | 2 |
+| B06 | J2 entry 커밋 후 첫 호출 직전에 종료 | 최초 진입 0, 재개 1회 호출·`pass`, V. 같은 ID 유지 | 2 |
+| B07 | J2 답 도착 후 원시 `_verdict` 쓰기 전 1회 종료 | 첫 호출을 판정에 합치지 않고 기존 interrupted attempt로 검수 1회 재시도, 재개 답 `pass`로 V | 3 |
+| B08 | B07 위치에서 연속 두 번 종료 | 다음 entry에 기존 fence가 닫음, J2 1개 `dropped` 계열 사유·G, 추가 예약 0 | 3 |
+| B09 | J2 raw `pass` 쓰기 뒤 publish intent 전 또는 명시적 publish 실패 | `_verdict` 재사용, 즉시/유계 backoff 뒤 기존 게시 성공 시 V, 두 번째 adapter 호출 0 | 2 |
+| B10 | J2 `pass` temp/intent → 교환 → publish 정산 → verify 행/영수증 정산 사이 각 중단 | 단계별 복구로 V·게시 1회·J2 닫힘, 두 번째 stamp나 재검수 0 | 2 |
+| B11 | J2 raw 부정 판정 후 discard temp 또는 prepared 직전 | raw 재사용, discard 예약/교환 1건·D·J2 닫힘 | 2 |
+| B12 | discard prepared 뒤 교환 전, 교환 뒤 stage 3 전, stage 3 뒤 temp cleanup 전 각각 종료 | recovery가 각 단계에 맞게 재개/정리, 충돌 없는 fixture의 최종 D 1·열린 intent/J2 0 | 2 |
+| B13 | J2 paid 뒤 원문이 바뀌거나 실제 publish/discard CAS가 다른 이미지를 봄 | 해당 이전 판정으로 상태 쓰기 0, 구 J2 닫힘, 신 이미지/refresh는 기존 writer가 소유 | 옛 2 |
+| B14 | J2 호출 전 source·Git·디스크 I/O 불명 또는 게시 미확정이 여러 pass 유지 | 고정 이유로 유계 due 재시도 후 J2 사유 종결·G. fixture는 원장을 쓸 수 있고 최종 열린 J2=0 | 1 |
+| B15 | J2 전송 실패 1회 및 due 전 반복 pass, 첫 due 뒤 `pass` | 30초 전 추가 0, 같은 J2·attempt 키로 1회 재개·V | 3 |
+| B16 | J2 동일 입력·engine이 4회 연속 전송 실패 | 30/120/600초 뒤 재개, 네 번째 실패 뒤 `dropped`·G, 이후 신규 행/호출 0 | 5 |
+| B17 | J2에서 일시 quota/provider gate, due 뒤 인증/한도 회복과 `pass` | gate 중 실행 0, due/회복 뒤 J2 하나가 V | 2 |
+| B18 | J2가 영구 gate 또는 현재 판정에 쓸 수 없는 고정 실행 조건을 만남 | J2 사유 종결·G, 같은 상태에서 재예약/백그라운드 반복 0 | 1 |
+| B19 | retention이 J2 앞에서 audit/옛 publish txns를 정리하고 현재 J1 pin 유지 | 같은 J2`fail`에서 D·종결, audit 없어도 원장 증명 일치 | 2 |
+| B20 | J2가 V/D에 종결된 뒤 터미널 행 및 audit 정리, 현재 영수증 생존 | 열린 J2=0·V/D 유지·동일 세대 추가 판정 0 | 2 |
+| B21 | 구 retention이 J2 실행 전 J1을 제거, 보호 판정 또는 감사만 생존 | J1 rowid/연속성 상실로 J2를 닫음·G, 승격/재시도성 J1 재발행 0 | 1 |
+| B22 | discard 교환 후 live D, displaced temp가 다른 바이트라 rollback과 확정 모두 증명 실패 | 기존 복구가 안전 실패를 기록. 디스크 D·보존 temp 1개, D 확정 receipt 0, J2 사유 종결·재예약 0 | 2 |
+
+### 설정·호스트·출시 혼용 및 수동 액션
+
+| 칸 | writer 순서와 상태 조합 | 기대 행·종료 상태 | 유료 검수 호출 |
+| --- | --- | --- | --- |
+| C01 | J1 뒤 engine/CLI/model/effort 또는 `maxSourceChars` 변경 | 예약 시 scope로 J2 종결·G. 기존 토큰 또는 backoff 키 교체 0(U3) | 1 |
+| C02 | 달라진 설정을 J2 유료 구간 뒤 정산에서 발견 | 구 J2 종결·G, 현재 설정으로 같은 J2 재청구 또는 폐기 0 | 2 |
+| C03 | J1 당시 혼재/인벤토리 불가 또는 auto-writable·세대 증명 실패 | 최초 부정은 기존 kept, 자동 streak/J2=0·G, 입력 변화 전 자동 호출 없음 | 1 |
+| C04 | J1은 호스트 증명 가능, J2 전 구 호스트 설치·업그레이드/ABI 변화 | J2 호스트 증명 상실로 사유 종결·G. 다시 원래 구성으로 돌려도 같은 예약 자동 복원 0 | 1 |
+| C05 | 현→구 SQLite `v1.1.16/15`: 현 J1과 J2 예약 직후 구 compile·verify 반복 | 구 J2 claim 0·G, 현으로 돌아와 proof 일치·`pass`라면 V(호스트 환경 자체가 바뀐 시험은 C04) | 구 +0, 현 복귀 뒤 총 2 |
+| C06 | 현→구 SQLite `v1.1.4/12+rev.2/14`: 동일 초 정상 보존·새 상태 행 판독 | 구 J2 claim 0, 신규 구 자동 행 0 기대, G. 현 복귀 뒤 호환 시험을 통과한 조합만 J2 1회 실행 | 구 +0, 현 복귀 뒤 총 2 |
+| C07 | 현→구 `v1.1.16/15`: 현 J2 `pass` 후 publish txn을 남겨 구가 재개 | 구가 같은 저장 결과를 게시하거나 다음 현 worker가 마감, V·J2 종결, 새 유료 값 0 | 2 |
+| C08 | 현→구 `v1.1.16/15`: 현 J2 discard prepared/교환 후 구 recovery | 구가 D를 확정한 경우 다음 현 pass가 행만 닫음. 교환 전 안전 롤백이면 같은 raw 판정 재개 또는 겹친 새 writer로 사유 종결 | 2 |
+| C09 | 구→현 SQLite `v1.1.16/15`: 구가 실제 paid `done/kept`+streak를 씀. 모델·입력 proof 불완전 | 기존 판정 G·J2=0 기본안(U1), 구별되는 조직의 새 세대부터 적용 | 구 1 |
+| C10 | 구→현 JSONL `v1.1.2`: 실제 완료 `inconclusive` 로그와 phase에 따른 증명 | 확정 이관 또는 legacy 보존·G, 과거 행을 J1로 간주한 J2=0(U1) | 구 1 |
+| C11 | 구→현 `v1.1.2` 미완료 첫 카드, 이관 후 현이 첫 답 `inconclusive`를 기록. 기존 publish 세대 증명은 없음 | 미완료 import 1건 → 현 최초 paid 1회, G·J2=0(현재 discard의 세대 요건 유지) | 구 0 + 현 1 |
+| C12 | 현→구 JSONL `v1.1.2`가 기존 카드에 독립 갱신을 씀 | 구 auto J2=0. 현 복귀 시 구 이미지가 실제 달라졌으면 옛 J2 닫힘, 새 카드에 대한 구 검수는 독립 | 현 J1 1 + 구 교체 검수 1 |
+| C13 | 같은 시각·바이트·revision에서, 구 writer가 예약 뒤 일반 행을 실제 삽입·claim하고 `pass` | 새 J2는 연속성 부재로 닫힘. 구 verify 행 1개가 V를 게시 | J1 1 + 구 1 |
+| C14 | 현 UI/직접 reverify의 preview가 J1 전에 있고 apply는 J2 예약 후 | 버튼 자격/승인 창 재확인 및 열린 J2 검사, 추가 수동 행 0, J2 `pass`로 V | 2 |
+| C15 | 구 직접 reverify가 현 J2 예약 뒤 같은 카드에 행을 실제 삽입 | 일반 수동 검수를 우선하고 옛 J2는 추가 호출 없이 닫힘, 수동 `pass`에서 V·게시 1 | J1 1 + 수동 1 |
+| C16 | 수동 원문 재추출 승인/실제 게시가 J2 claim 전에 동일 target에 도착 | 새 이미지 우선, 기존 J2 0회·종결, 새 regular verify `pass`로 V | 옛 1 + 새 1 |
+| C17 | 휴지통 비우기 preview를 J1→J2 사이에 시작, J2 `fail`로 D | preview 목록에 G 0건, 기존 plan은 새 D를 삭제하지 않음. 새 preview/apply만 D→Ø, 재생성 검수 0 | 2 |
+| C18 | 휴지통 D 비우기 preview 직후 수동/자동 새 원문 재컴파일이 D→G를 먼저 게시 | stale preview 대상 0건 삭제, 새 J1 `inconclusive`·J2 `pass`로 V. 이전 세대 기록은 옛 J2 재생성에 쓰이지 않음 | 이전 D까지 2 + 새 2 |
+| C19 | J2 시작 전 출시 워커가 미정산 교체 이미지를 복구하고 현재 publish proof와 다른 live 이미지를 확정 | 예약이 가리키는 이미지 불일치로 구 J2 종결, 확정한 이미지를 그대로 둠, 재예약 0 | 대상 J1 1 + 구 교체 1 |
+| C20 | 같은 시각의 현 J2와 구 일반 행에서 구 `_NEWER`가 일반 행을 superseded로 정산 | 구 일반 행 1개는 무호출 종결. 현 J2도 중간/후속 행 확인으로 닫히고 G, inactive J2 1건·재예약 0 | J1 1 |
+
+표는 A 22개·B 22개·C 20개로 총 64개다. 각 재개 칸은 최종 상태에 도달한 뒤 같은 입력·시계로 한 pass를 더 돌려 대상별 행 수·status·호출 카운터가 유지되는지 확인한다. 명시된 due 앞의 pass에서는 실행하지 않고, due 뒤 첫 정상 pass에는 재개하거나 종료한다.
+
+## 사용자 결정 목록
+
+| 결정 | 기본안 및 영향 | 다른 선택의 영향 |
+| --- | --- | --- |
+| U1. 출시 전/1.x에서 끝난 `inconclusive`의 소급 범위(C09–C11) | 새 writer가 필요한 판정 환경을 저장한 J1부터 적용. 기존 G는 판정과 기존 수명 주기만 유지한다. 소급 추가 과금 0. | 이미 종결된 G도 소급하려면 설치 업그레이드에 따라 달라진 호스트와 미기록 모델/절단을 같은 J1로 간주하는 근거가 필요하다. 근거 없는 대상은 기존 J1을 세지 않고, 사용자 승인 하에 현 환경에서 새 두 판정(최대 정상 2회 추가)을 시작하는 별도 범위가 된다. |
+| U2. 잘린 원문에서 연속된 유효 부정(A04) | 같은 입력 범위를 한 번 더 검수하고 기존 규칙대로 D 처리. 비용은 정상 총 2회이며, 잘린 부분에만 근거가 있으면 G가 D로 갈 수 있다. | 원문을 나누거나 검수 범위를 늘리면 입력·비용이 바뀐다. 확대 전후 판정을 한 streak로 합치지 않으며, 확대 검수를 허용할지 별도 정책이 필요하다. |
+| U3. 환경이 바뀌거나 effective model을 증명할 수 없는 경우(C01–C04) | 자동 예약을 닫거나 처음부터 만들지 않고 사유 표시. 모델을 입증할 수 있는 설정과 정상 호스트에서만 동일 환경의 J2를 실행한다. | 구체적으로 식별된 새 환경에서 새 J1부터 자동 시작하도록 허용하면 환경당 정상 2회가 들 수 있다. 그 경우 환경 A→B→A와 설정 키 변화에서 이전 정산을 재사용할 별도 정책과 영속 증명이 필요하다. |
+
+자동 재검수 선택, 수동 버튼 유지, 첫 판정 처리, 두 연속 부정 규칙, 카드당 유료 호출 상한을 두지 않는 결정은 확정 사항이다.
+
+## 회귀 시험 계획
+
+실제 모델과 live 경로를 사용하지 않는 격리된 project·HOME·원장에, compile/verify/dedup/lifecycle/UI 제품 진입점이 만든 행과 파일을 사용한다. 검수 adapter의 응답·exit code·호출 카운터와 시스템 시계·fault 경계만 제어한다. 중단 시험은 writer 호출 사이에서 종료하거나 특정 쓰기를 실패시키고, 재개는 별도 프로세스와 새 DB 연결로 수행한다. 행을 직접 INSERT/UPDATE해서 판정 입력을 만들지 않는다. assertion용 DB 읽기는 fixture에만 한다.
+
+| 칸 | 입력을 만드는 writer 및 각 칸에서의 단정 |
+| --- | --- |
+| A01–A09 | `wiki_compile` → `publish_first_card` → `wiki_verify_worker.run`. `test_review_rows`, `test_verify_outcomes`, `test_discard_transition`의 실제 writer 구성을 사용한다. 표의 J1/J2 개수, J1의 `_verdict`·`negativeStreak`, 최종 상태와 판정별 호출 수를 확인한다. A04는 전달된 실제 입력의 `truncated=true`와 prefix 증명을 검사하고, A05/A06은 판정·J2가 0인지 확인한다. |
+| A10–A13 | `_enqueue_replace_update`, `_publish_revived_card` 및 verify 설정이 꺼진 실제 compile 실행. A10 pending blob의 존재→제거와 카드 SHA 유지, A11 세대 origin 교체, A12 활성 행 0과 닫힌 사유, A13 최초 0행→정상 2행을 각각 확인한다. |
+| A14–A19, A22 | 실제 dedup `merge_entry_locked`, lifecycle `retire_deleted_source`·refresh, compile supersession/renewal의 출력에 동일 fixture의 J2를 붙여 0회 정산을 확인한다. 당사자가 만든 보관 파일, keeper/freshness 상태, `replace` 행 개수, supersession outcome과 옛 J2의 종결 사유를 판독한다. A18의 두 held 분기를 각각 실행한다. ABA는 파일 작성/원상복구로 만들고 sealed event가 실제로 기록된 뒤 J2를 판단한다. |
+| A20–A21, C13, C20 | 두 publish와 verify 행을 실제 writer에서 만들고 시계만 고정한다. 같은 초와 같은 ns를 각각 시험하며, job ID 정렬이 rowid 정렬과 다른 fixture도 만든다(일관된 UUID 입력을 주되 삽입은 writer). 새 publish origin·세대 ID와 J1/J2 행의 연결을 단정한다. A21에서는 프로세스 재시작과 검증 경계의 장치 관측만 바꾸고 같은 inode에서 2회로 끝나는지 확인한다. |
+| B01–B08 | 큐 append, 생성 txn, raw verdict, 예약 txn, wake, claim, paid entry, adapter 반환 사이를 각각 중단한다. `test_single_rename_publish` 및 `test_pipeline_store`의 경계와 실제 child worker를 기반으로 각 칸에서 open/terminal 행·intent 개수와 표의 호출 수를 검사한다. B02의 두 경계에서 같은 이미지로 J1 두 건이 과금되지 않는지 확인한다. |
+| B09–B14, B22 | `process_row`·`publish_card`·discard exchange의 실제 temp/txn/rename·확정 writer로 준비하고 owner를 재시작한다. 기존 rollback/roll-forward 중 일치하는 경로가 정산되는지 검사한다. corruption/ABA는 제품 쓰기와 OS 연산의 경합으로 재현한다. 동일 input으로 재개해도 저장된 판정이 새 유료 호출이 되지 않고, 한도가 지난 복구는 열린 J2 0 및 이유를 표시해야 한다. |
+| B15–B18, C01–C04 | `engines.call_paid` 바깥의 adapter IO를 교체하고 실제 `provider_attempt_allowed`·`track_paid_attempt`·`note_transport_failure`가 기록한다. 반영한 시계를 due 직전·직후로 지나게 한다. 대상별 attempt 키 개수·시간/terminal 여부와 J2 한 건을 비교한다. 호스트/설정은 파일과 CLI 관측의 실제 입력을 바꾼다. 비용에 영향을 주는 변경과 조회 불가를 분리하고 J2 이후 상태를 확인한다. |
+| B19–B21 | `test_retention`·`test_age_prune` 방식으로 실제 epoch와 제품 `maintain`을 사용한다. 현재·출시 정리를 모두 실행한다. 제거된 감사/terminal/J1/txn 건수와 보호 generation/판정/영수증 건수를 차례로 확인하고, 남은 J2로 추가 검수가 발생하는지 판정한다. |
+| C05–C13, C19–C20 | 로컬 태그 내용으로 격리한 `tagged_writer.py`, `tagged_released_pipeline.py`, `tagged_v1_reviews.py`, `tagged_v1_same_second_and_pending.py`, pipeline의 `tagged_v1_ledgers.py`를 확장한다. JSONL은 v1.1.2의 compile/verify/promotion 실제 파일, SQLite는 v1.1.4·v1.1.12+rev.2·+rev.3·v1.1.14·v1.1.15·v1.1.16의 실제 enqueue/claim/정산/retention을 사용한다. 정상 pass뿐 아니라 같은 J2를 둔 채 구 worker의 죽은 claim 복구·reload·보존·UI 검수와 다시 현 worker까지 돌린다. 두 방향의 호출 카운터를 각각 보존하고, 저장 판정 재개가 있다면 그 행의 `_verdict` 재사용을 확인한다. 미정산 prepared/교환/rollback 각각에서 최종 이미지와 원장 proof를 대조한다. |
+| C14–C18 | `test_wiki_verify_actions`·`test_wiki_trash_empty`의 실제 preview/apply 및 현재·구 worker가 쓴 행으로 승인을 교차한다. 단건/일괄마다 열린 행/거부 이유, 새 recompile/replace 행과 호출 수, 휴지통 계획의 예상 SHA와 실제 삭제/보관 개수를 단정한다. |
+
+**승인 전 우선 검증.** C05–C08, C12–C13, C19–C20 및 B21–B22은 정적 근거만으로 전체 순서를 확정하기 어려운 칸이다. 특히 구 `_NEWER`가 알 수 없는 상태의 더 최신 행도 본다는 점, 구 recovery가 정산한 파일과 새 J2 상태의 불일치, 오래된 보존 정리와 export된 호스트 인벤토리의 구 프로세스 경계가 해당한다. 각 칸의 표 수치가 깨지면 호환 상태를 지원 조합으로 발표하기 전에 차단하거나 원장 저장 설계를 다시 검토한다. U1–U3가 바뀌면 대응하는 칸의 기대 호출과 writer fixture도 같이 바꾼다.
+
+## 코디네이터에게 요청할 SQL
+
+운영 발생 건수가 필요할 때만 원장 소유자가 승인된 읽기 전용 연결에서 실행한다. 워커는 live 원장을 읽지 않는다. 출력은 건수만 전달한다. 이 집계로 현재 디스크의 `generated` 여부·원문·호스트를 증명할 수 없으며, rowid의 뒤쪽 행은 과거에 정리된 행을 복원하지 못한다. 첫 번째 질의에서 `same_proof_later`는 보수적으로 같은 카드 SHA 및 source revision JSON 값과 게시 origin이 같은 후속 review만 센다. 둘째 질의는 연결된 현재/1.x 이력 표시의 표본을 나눈다.
+
+```sql
+WITH candidates AS (
+  SELECT key AS target,
+         json_extract(payload_json, '$.cardSha256') AS card_sha,
+         json_extract(payload_json, '$.publishOrigin') AS origin,
+         json_extract(payload_json, '$.negativeStreak.jobId') AS first_id,
+         json_extract(payload_json, '$.negativeStreak.genId') AS gen_id
+  FROM suppressions
+  WHERE kind = 'verify_verdict'
+    AND json_extract(payload_json, '$.verdict') = 'inconclusive'
+    AND json_extract(payload_json, '$.result') = 'inconclusive'
+), classified AS (
+  SELECT c.*,
+         j.rowid AS first_row,
+         EXISTS (
+           SELECT 1 FROM card_generations AS g
+           WHERE g.id = c.gen_id AND g.target_path = c.target
+             AND g.origin_key = c.origin
+             AND json_extract(g.row_json, '$.cardSha256') = c.card_sha
+         ) AS generation_proved,
+         EXISTS (
+           SELECT 1 FROM verify_jobs AS n
+           WHERE n.target_path = c.target AND n.rowid > j.rowid
+             AND COALESCE(json_extract(n.payload_json, '$.kind'), 'review') = 'review'
+             AND json_extract(n.payload_json, '$.expectedTargetHash') = c.card_sha
+             AND json_extract(n.payload_json, '$.sourceRevisions')
+                 = json_extract(j.payload_json, '$.sourceRevisions')
+             AND json_extract(n.payload_json, '$._publishOrigin') = c.origin
+         ) AS same_proof_later,
+         EXISTS (
+           SELECT 1 FROM verify_jobs AS o
+           WHERE o.target_path = c.target AND o.state IN ('queued','claimed','deferred')
+         ) AS any_open
+  FROM candidates AS c
+  LEFT JOIN verify_jobs AS j
+    ON j.job_id = c.first_id AND j.target_path = c.target
+   AND j.state = 'done' AND j.reason = 'kept'
+   AND json_extract(j.payload_json, '$._verdict.verdict') = 'inconclusive'
+)
+SELECT CASE WHEN first_id IS NULL THEN 'no_streak_anchor'
+            WHEN first_row IS NULL THEN 'no_live_first_job'
+            WHEN NOT generation_proved THEN 'generation_not_proved'
+            ELSE 'proved_first_job' END AS evidence,
+       same_proof_later, any_open, COUNT(*) AS cards
+FROM classified
+GROUP BY 1, 2, 3
+ORDER BY 1, 2, 3;
+
+WITH latest_writes AS (
+  SELECT target_path, origin_key,
+         ROW_NUMBER() OVER (PARTITION BY target_path ORDER BY id DESC) AS rank
+  FROM card_generations
+  WHERE action IN ('created','updated')
+    AND (origin_key LIKE 'publish:%' OR origin_key LIKE 'v1-manifest:%')
+)
+SELECT CASE WHEN g.origin_key LIKE 'publish:%' THEN 'publish'
+            WHEN g.origin_key LIKE 'v1-manifest:%' THEN 'v1_manifest'
+            ELSE 'no_generation' END AS latest_write,
+       COUNT(*) AS saved_legacy_history
+FROM suppressions AS s
+LEFT JOIN latest_writes AS g ON g.target_path = s.key AND g.rank = 1
+WHERE s.kind = 'verify_verdict'
+  AND json_extract(s.payload_json, '$.result') = 'legacy_history_unverified'
+GROUP BY 1
+ORDER BY 1;
+```
