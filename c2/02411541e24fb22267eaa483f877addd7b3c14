@@ -1,0 +1,32 @@
+docs/dev/progress-1.1.17-skippaths.md
+  h_42d950683aaaea 49
+memvane/ui/tests/integration/test_phase2_actions.py
+  h_42d950683aaaea 179-185
+memvane/wiki/compile/refresh_settlement.py
+  h_42d950683aaaea 11-13,19,29,62
+memvane/wiki/compile/tests/integration/test_compile_loop_110.py
+  h_42d950683aaaea 773-774
+memvane/wiki/compile/tests/integration/test_excluded_target_settlement.py
+  h_42d950683aaaea 28-29,318-322,324,326,346-347,362-363,365,459,484,487-488,509,527-528,543,553-565,568-573,593-600,604,626-627,636,639,644,649-650,709,711,728,730,733-734,749,757,956-957
+memvane/wiki/lifecycle/wiki_lifecycle.py
+  h_42d950683aaaea 107,248,257,292,411,488
+memvane/wiki/lifecycle/wiki_retire_guards.py
+  h_42d950683aaaea 1,4,8,14,134-193
+memvane/wiki/pipeline/types.py
+  h_42d950683aaaea 19,24-31
+tests/structure/affected-tests.test.mjs
+  h_42d950683aaaea 864-865,867,870
+tests/structure/v1_guard.py
+  h_42d950683aaaea 271-275
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "c202411541e24fb22267eaa483f877addd7b3c14",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
