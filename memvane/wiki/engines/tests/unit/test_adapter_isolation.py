@@ -3,13 +3,40 @@ import io
 import json
 import os
 import subprocess
+import sys
 from unittest.mock import Mock, patch
 
 from tests.support.case import FixtureCase
-from memvane.wiki.engines.extractors import lib
+from memvane.wiki.engines.extractors import claude_adapter, lib
 
 
 class AdapterIsolationTests(FixtureCase):
+    def test_builtin_publishes_not_started_only_before_any_cli_spawn(self):
+        from memvane.runtime import api as runtime
+        from memvane.kernel.resource_deferred import ResourceDeferred
+
+        payload = {'source': {'path': 'docs/source.md', 'content': 'Fixture note.'},
+                   '_qmd': {'reasoningEffort': {'requested': 'high'}}}
+        child = Mock(pid=12345, returncode=2, stdout=None, stderr=None)
+        child.communicate.return_value = ('', "unknown option '--effort'")
+        child.poll.return_value = 2
+        for code, error, reason in ((75, ResourceDeferred('admission'), 'admission'),
+                                    (127, FileNotFoundError('fixture CLI'), 'cli_absent')):
+            for started in (False, True):
+                with self.subTest(code=code, started=started):
+                    out = io.StringIO()
+                    attempts = [child, error] if started else [error]
+                    with patch.object(lib, 'read_payload', return_value=payload), \
+                            patch.object(lib, 'resolve_bin', return_value=sys.executable), \
+                            patch.object(runtime, 'provider', return_value=contextlib.nullcontext()), \
+                            patch.object(runtime, 'provider_popen', side_effect=attempts) as spawn, \
+                            contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                        rc = lib.run_adapter('claude', 'UNUSED', claude_adapter.build_command,
+                                             engine='claude', supports_effort=True)
+                    self.assertEqual((rc, spawn.call_count), (code, len(attempts)))
+                    self.assertEqual(out.getvalue(), '' if started else json.dumps(
+                        {'_notStarted': {'version': 1, 'reason': reason}}) + '\n')
+
     def test_path_resolution_prefers_path_then_fnm_then_explicit_override(self):
         preferred = self.home / 'bin'
         preferred.mkdir()

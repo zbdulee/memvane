@@ -1037,7 +1037,7 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         frozen=frozen, continuing=continuing, capacity_queue=capacity_queue,
         source_truncated=source_truncated, record=record)
     if not continuing and not isinstance(frozen, backfill_work.CompileWork):
-        # Rule 3: regular claims retain the attempt until retention observes source settlement.
+        # Rule 3: non-CompileWork publishes through its existing checkpoint or settlement path.
         job_extraction.complete_extraction(root, job, target, source_revision, answer.engine)
     return result
 
@@ -1159,7 +1159,7 @@ def _account_for_write(state, result, action, original, observed, own_rejects):
         state.failed_compile = True
         state.refresh_complete = False
         return None
-    if not isinstance(result, dict) or action in {"rejected", "conflict"}:
+    if not isinstance(result, dict) or action in {"rejected", "conflict", "write-failed"}:
         if not own_rejects:
             state.failed_compile = True
             state.refresh_complete = False
@@ -1424,7 +1424,8 @@ def process_job_settled(root: Path, config: dict, compile_cfg: dict, job: dict, 
                 # The same reading as the check of the settlement: a path that leaves the root has no content.
                 sha = refresh_settlement._current_sha(root, rel)
             # Rule 1: preserve the terminal checkpoint until the matching refresh settles.
-            if reason in ('writer_process_failed', 'writer_write_failed', 'writer_response_rejected'):
+            if reason in ('writer_process_failed', 'writer_write_failed', 'writer_response_rejected',
+                          'compile_checkpoint_corrupt'):
                 if not refresh_settlement.settle(root, pending, sha, reason):
                     return True, True, result[2]
             else:

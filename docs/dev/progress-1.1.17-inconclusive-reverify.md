@@ -436,6 +436,76 @@ B08, B14, B16, B18, B22, B25, B30, B36, B43 및 C01–C02의 적격 J2 미정산
 | P21–P26, P28–P34 | `test_compile_loop_110`에서 실제 card writer의 lint, 게시 후 중단과 generation 복구, due별 형제 실행과 judge를 센다. `test_discard_revival_and_recovery`의 P31 변형은 분할 형제 게시 이후 transaction 실패를 주입하고, 복구 뒤 같은 generation 목록과 추가 검수 0회를 단정한다. `test_runtime_wake_queue`에서 P27·P30·P32의 owner wake와 due를 센다. |
 | B46과 무과금 증명 경계 | `test_adapter_effort`·`test_adapter_isolation`에서 실제 argv 신원과 구조화 결과, custom 표식 및 공급자 gate 동작을 비교한다. `test_backfill_worker_boundary`의 fallback 정산은 실행된 어댑터에서 설정 오류를 반환하는 경우를 사용한다. 자동 영수증과 소급 정산은 B단계에서 다룬다. |
 
+### A단계 상태표와 회귀 시험
+
+표의 호출 수는 테스트 adapter 진입으로 확인한다. P15의 자동 재검수 교차 경로는 B단계 범위다.
+
+| 칸 | 시험 파일과 메서드 |
+| --- | --- |
+| P01 | `memvane/wiki/verify/tests/integration/test_wiki_verify_worker.py::Transient.test_p01_interrupted_answers_keep_slots_through_unpaid_deferrals` |
+| P02 | `memvane/wiki/verify/tests/integration/test_wiki_verify_worker.py::Transient.test_p02_claim_loss_keeps_the_previous_paid_entry` |
+| P03 | `memvane/wiki/verify/tests/integration/test_wiki_verify_worker.py::RecordedVerdict.test_a_failed_publish_keeps_the_row_and_reuses_the_recorded_verdict` |
+| P04 | `memvane/wiki/verify/tests/integration/test_wiki_verify_worker.py::Transient.test_p04_four_transport_segments_admit_at_most_eight_paid_entries` |
+| P05 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p05_interrupted_checkpoint_and_unpaid_deferral_cannot_repeat_paid_entry` |
+| P06·P07 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p06_p07_uncommitted_extraction_cannot_open_a_third_slot` |
+| P08 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p08_p20_saved_answer_survives_writer_failure_and_retention_until_source_settles` · `memvane/wiki/compile/tests/integration/test_age_prune.py::AgePrune.test_frozen_checkpoint_retains_real_writer_failure` · `memvane/wiki/compile/tests/integration/test_age_prune.py::AgePrune.test_capacity_checkpoint_retains_real_writer_failure` |
+| P09·P10 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p09_p10_split_interruption_preserves_one_paid_entry_and_recovers_original` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_split_checkpoint_is_written_before_the_paid_slot_is_reserved` |
+| P11·P18 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p11_p18_saved_split_reuses_its_answer_after_freshness_and_writer_failures` |
+| P12 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p12_generation_transport_segments_bound_unknown_host_fallback_and_split` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p25_changed_answer_does_not_enqueue_a_replacement_for_published_sibling` |
+| P13·P19 | `memvane/wiki/verify/tests/integration/test_wiki_verify_worker.py::Transient.test_p13_p19_release_deferrals_and_interrupted_entries_normalize_differently` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p13_p19_release_generation_worker_preserves_only_unsettled_slots` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p13_p19_release_split_worker_only_preserves_a_plausible_paid_entry` |
+| P14 | `memvane/wiki/verify/tests/integration/test_wiki_verify_worker.py::Transient.test_p13_p19_release_deferrals_and_interrupted_entries_normalize_differently` |
+| P16 | `memvane/wiki/compile/tests/integration/test_discard_revival_and_recovery.py::DiscardRevivalAndRecoveryTests.test_p2_2_failed_publish_finish_before_discard_wait_sets_partial_compile_and_completes_a` |
+| P17 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p17_lock_acquisition_recovery_does_not_rerun_a_finished_sibling` |
+| P20 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p08_p20_saved_answer_survives_writer_failure_and_retention_until_source_settles` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p20_old_checkpoint_cannot_publish_after_source_revision_changes` |
+| P21 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p21_response_rejection_reextracts_only_the_remaining_slot` |
+| P22 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p22_response_rejection_settles_and_cannot_bill_a_third_generation` |
+| P23·P28 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p17_p23_p28_before_judge_writer_failures_reuse_the_same_answer` |
+| P24 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p24_invalidation_crash_reuses_the_rejected_answer_only_before_commit` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p24_failed_terminal_refresh_commit_retries_only_settlement` |
+| P25 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p25_changed_answer_does_not_enqueue_a_replacement_for_published_sibling` |
+| P26 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p26_waits_for_managed_path_repair_without_reextracting` |
+| P27·P32 | `memvane/runtime/tests/integration/test_runtime_wake_queue.py::DrainThroughSeam.test_p27_p32_compile_paths_wake_pulls_due_and_preserves_inflight_request` |
+| P29 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p29_structured_writer_failures_finish_on_fourth_try_or_reuse_saved_answer` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p29_writer_history_and_replacement_render_failures_reuse_saved_answers` |
+| P30 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p30_writer_wait_is_durable_through_four_attempts` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p30_p31_interrupted_writer_without_a_publish_effect_waits_and_retries` · `memvane/runtime/tests/integration/test_runtime_wake_queue.py::DrainThroughSeam.test_p30_writer_deadline_does_not_count_wake_failures_or_progress_stall` |
+| P31 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p30_p31_interrupted_writer_without_a_publish_effect_waits_and_retries` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p31_recovers_the_effect_of_a_writer_whose_response_was_lost` |
+| P33 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p33_pre_judge_path_refusal_preserves_the_failed_writer_attempts` |
+| P34 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p33_p34_each_sibling_has_its_own_bounded_judge_retries` |
+| 미실행 표식 | `memvane/wiki/engines/tests/unit/test_adapter_isolation.py::AdapterIsolationTests.test_builtin_publishes_not_started_only_before_any_cli_spawn` |
+| 손상된 checkpoint | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_a_corrupt_compile_checkpoint_settles_only_its_source_without_another_paid_call` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_a_malformed_checkpoint_state_does_not_block_source_discovery_or_retention` |
+
+다음 명령으로 표의 모든 경로와 `클래스.메서드`를 현재 소스의 AST와 대조한다.
+
+```sh
+python3 -B - <<'PY'
+import ast
+import re
+from pathlib import Path
+
+doc = Path('docs/dev/progress-1.1.17-inconclusive-reverify.md').read_text()
+matrix = doc.split('### A단계 상태표와 회귀 시험', 1)[1].split('### CGC 영향', 1)[0]
+tests = re.findall(r'`([^\s`]+\.py)::([A-Za-z_]\w*)\.(test_\w+)`', matrix)
+assert tests
+for file, cls, test in tests:
+    tree = ast.parse(Path(file).read_text(), filename=file)
+    cls, = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == cls]
+    assert any(isinstance(node, ast.FunctionDef) and node.name == test for node in cls.body), (file, test)
+print(f'{len(tests)} mappings resolved in {len(set(file for file, _, _ in tests))} files')
+PY
+```
+
+출력은 `42 mappings resolved in 6 files`다.
+
+### CGC 영향
+
+| 기호 | 제품 호출부·reader | 시험 호출부·writer 근거 |
+| --- | --- | --- |
+| `_account_for_write` | 일반·초기 backfill·capacity의 `_publish_round` | `AgePrune`가 초기 backfill·capacity의 실제 정형 오류를 만들고 저장 답을 재사용한다. |
+| `_compile_locked`, `compile_sibling_result` | `wiki_compile.main`, `CompileWork.write_sibling`, 해석된 대상의 게시 전 조회 | `CompileLoop.real_writer`가 예약 인자를 전달한다. 최초/부활 게시 writer는 publish origin과 `reviewState`를 남긴다. 교체 writer는 교체 verify 행과 origin 없는 generation을 같은 tx에 넣는다. 두 세대 writer 모두 `_compile_history`의 `compileSibling`을 보존한다. 같은 source checkpoint 소유와 canonical 대상에서 결과를 복구한다. 출시 v1.1.16의 해당 게시·교체 writer에는 `compileSibling`이 없다. |
+| `CompileWork.open`, `FrozenWork.answer`, `backfill_checkpoint` | `open_compile_work` → `process_job`, `_extract_for_job`, frozen/capacity checkpoint reader, `compile_writer_due`, `has_waiting_work`, `compile_sibling_reserved`, `backfill_checkpoint_bindings` | 현재 checkpoint writer는 `FrozenWork._save`, `CompileWork`의 답·분할·형제 예약·종결 기록, `CapacityWork._save`다. 파싱할 수 없는 상태는 scheduling과 정리에서 보존하고 실제 source owner가 `compile_checkpoint_corrupt` 정산으로 닫는다. `finish_claim`·retention이 완료 기록을 정리한다. 출시 v1.1.16의 `FrozenWork`·`CapacityWork`는 별도 소유 proof로 저장하며 일반 source용 `CompileWork`가 없다. |
+| `_run_split`, `call_paid` | `_split_answer`, 추출 `_attempts`, 검수 `_paid_verdict` | `CompileLoop`가 분할 예약 쓰기 전 실패와 저장 답 재생을 구분한다. 출시 archive의 `split_over_budget`·추출 worker·검수 worker가 구 `track_paid_attempt`와 `note_transport_failure` 행을 쓴다. 현 `track_paid_attempt`만 구 `entered/interrupted`를 진입 수로 이관한다. |
+| `record_verify_verdict` | `_record_raw_verdict` 및 게시 보류 저장 | `Transient.test_p02_claim_loss_keeps_the_previous_paid_entry`가 claim 반환 후 같은 실제 writer의 거부를 확인한다. 출시 v1.1.16의 `_record_raw_verdict`도 같은 판정 행 writer를 사용한다. |
+
+CodeGraphContext는 `repo_path`가 있어도 같은 이름의 다른 worktree 결과를 반환할 수 있다. 이 worktree의 절대 경로로 caller와 callee를 모두 제한하고, 동적 메서드 호출과 import는 `rg`로 확인한다.
+
 ## B단계 설계 보완
 
 기본표의 자동 예약, 폐기 증명, 환경별 재개 및 호출 한도에 아래 관측과 소급 사전검사를 적용한다. U1의 후보 규모는 약 15장이고 실제 적격 N은 인용 검사와 소유권 확인 뒤 확정한다. U3은 모델 ID 미확인 시 첫 판정으로 종료하고 카드 상세에 사유를 표시한다. 검수 프롬프트는 기존 템플릿을 사용한다. 추가한 분류·검사·기록이 사용하는 유료 adapter 진입은 모두 0회다. 구현은 보완 설계 승인 뒤 시작한다.

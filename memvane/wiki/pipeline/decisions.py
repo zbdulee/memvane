@@ -269,7 +269,7 @@ class DecisionLedgerMixin:
             "WHERE (state='deferred' AND reason='requeue_exhausted') OR state IN ('queued', 'claimed') AND "
             "(reason='publish_exchange_unsupported' OR json_type(payload_json, '$._settlementRetry')='object') "
             "UNION ALL SELECT 1 FROM backfill_checkpoints "
-            "WHERE json_type(state_json, '$.writerAttempts')='object' LIMIT 1",
+            "WHERE json_type(CASE WHEN json_valid(state_json) THEN state_json END, '$.writerAttempts')='object' LIMIT 1",
             (PROVIDER_LIMIT_KIND, PAID_ATTEMPT_KIND),
         ).fetchone() is not None
 

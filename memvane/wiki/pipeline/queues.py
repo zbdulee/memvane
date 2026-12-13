@@ -203,8 +203,8 @@ class JobQueueMixin:
                     cur.execute("DELETE FROM suppressions WHERE kind=? AND key>=? AND key<? "
                                 "AND COALESCE(json_extract(payload_json, '$.terminal'), 0)=0",
                                 (PAID_ATTEMPT_KIND, prefix, prefix + '\uffff'))
-                    cur.execute("DELETE FROM backfill_checkpoints WHERE json_extract(state_json, "
-                                "'$.binding.sourceJobId')=?", (job_id,))
+                    cur.execute("DELETE FROM backfill_checkpoints WHERE CASE WHEN json_valid(state_json) THEN "
+                                "json_extract(state_json, '$.binding.sourceJobId') END=?", (job_id,))
             cur.execute(f'DELETE FROM {table} WHERE claim_token = ?', (claim_token,))
         return len(remaining)
 
@@ -268,7 +268,8 @@ class JobQueueMixin:
         key = hashlib.sha256(_dumps(binding).encode()).hexdigest()
         row = self._conn.execute(
             "SELECT MIN(json_extract(a.value, '$.due')) AS due FROM backfill_checkpoints AS b, "
-            "json_each(b.state_json, '$.writerAttempts') AS a WHERE b.binding_digest=? "
+            "json_each(CASE WHEN json_valid(b.state_json) THEN b.state_json END, '$.writerAttempts') AS a "
+            "WHERE b.binding_digest=? "
             "AND json_extract(a.value, '$.due') > ?", (key, now)).fetchone()
         return row['due']
 
@@ -278,25 +279,37 @@ class JobQueueMixin:
             return False
         return self._conn.execute(
             "SELECT 1 FROM backfill_checkpoints AS b JOIN compile_jobs AS c "
-            "ON c.job_id=json_extract(b.state_json, '$.binding.sourceJobId') "
-            "JOIN json_each(b.state_json, '$.writerAttempts') AS a "
+            "ON c.job_id=CASE WHEN json_valid(b.state_json) THEN json_extract(b.state_json, '$.binding.sourceJobId') END "
+            "JOIN json_each(CASE WHEN json_valid(b.state_json) THEN b.state_json END, '$.writerAttempts') AS a "
             "WHERE b.binding_digest=? AND a.key=? AND c.state='claimed'", (checkpoint, sibling)).fetchone() is not None
 
-    def compile_sibling_result(self, ticket):
+    def compile_sibling_result(self, ticket, *, target_path=None):
+        """Replay a sibling's committed effect, including after the answer changes."""
+        lookup = "json_extract(row_json, '$.compileSibling')=?"
+        params = (ticket,)
+        if target_path is not None:
+            owner = ticket.partition(':')[0] + ':'
+            lookup = "target_path=? AND substr(json_extract(row_json, '$.compileSibling'), 1, ?)=?"
+            params = (target_path, len(owner), owner)
         row = self._conn.execute(
-            "SELECT row_json FROM card_generations WHERE json_extract(row_json, '$.compileSibling')=? "
-            "ORDER BY id DESC LIMIT 1", (ticket,)).fetchone()
+            f'SELECT row_json, origin_key FROM card_generations WHERE {lookup} ORDER BY id DESC LIMIT 1',
+            params).fetchone()
         if row is None:
             return None
         generation = json.loads(row['row_json'])
-        return {key: generation[key] for key in ('action', 'targetPath', 'sourceRevisions', 'sourceRefreshEventId')
-                if key in generation}
+        result = {key: generation[key] for key in ('action', 'targetPath', 'sourceRevisions', 'sourceRefreshEventId')
+                  if key in generation}
+        # A replace generation without a publish origin was written with its verify row.
+        if generation.get('reviewState') == 'queued' or (row['origin_key'] is None and result.get('action') == 'updated'):
+            result['verifyQueued'] = True
+        return result
 
     def backfill_checkpoint_bindings(self, cohort: list) -> list:
         """Find legacy binding keys for a cohort, paid answers before empty claims."""
         return [(row['binding_digest'], json.loads(row['binding'])) for row in self._conn.execute(
             "SELECT binding_digest, json_extract(state_json, '$.binding') AS binding "
-            "FROM backfill_checkpoints WHERE json_extract(state_json, '$.binding.cohort') = ? "
+            "FROM backfill_checkpoints WHERE CASE WHEN json_valid(state_json) THEN "
+            "json_extract(state_json, '$.binding.cohort') END = ? "
             "ORDER BY image_blob IS NULL, updated_ns DESC, binding_digest",
             (_dumps(cohort),))]
 

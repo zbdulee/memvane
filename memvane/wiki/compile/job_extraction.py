@@ -309,12 +309,12 @@ def _run_split(root, answer, target, source_revision, work, partition, split_inp
     if regular and _previous_split_entry(root, key, proof):
         work.begin_split(partition)  # Rule 1: an existing plausible send survives across resumes.
         return None, 'split_interrupted', (key, proof)
+    if regular:
+        work.begin_split(partition)  # Rule 1: save the split opportunity before reserving a paid slot.
 
     def invoke():
         if budget is not None:
             budget['remaining'] -= 1
-        if regular:
-            work.begin_split(partition)  # Rule 1: reserve the one split before invoking.
         return run_extractor(answer.argv, payload, answer.timeout, root)
 
     extracted, reason, code = call_paid(root, answer.engine, key, proof, invoke, claim_token=SOURCE_CLAIM.get())

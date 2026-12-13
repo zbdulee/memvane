@@ -28,6 +28,10 @@ _BEFORE_JUDGE = frozenset(('unsafe_managed_path', 'unsafe_compile_path', 'card_w
 _COMPLETE_ACTIONS = frozenset(('created', 'updated', 'candidate', 'merge-needed'))
 
 
+class CorruptCheckpoint(OSError):
+    """A checkpoint whose stored proof or answer cannot be used."""
+
+
 def writer_disposition(result):
     if not isinstance(result, dict):
         return 'writer_process_failed'
@@ -144,7 +148,8 @@ class FrozenWork:
         self.source_claim = None
         if row is not None:
             state, raw, self.image = row['state'], row['raw'], row['image']
-            if (state.get('version') != 1
+            if (not isinstance(state, dict)
+                    or state.get('version') != 1
                     or state.get('binding') != binding
                     or state.get('rawDigest') != digest(raw)
                     or state.get('rawLength') != len(raw)
@@ -152,7 +157,7 @@ class FrozenWork:
                     or not isinstance(state.get('results'), dict)
                     or not isinstance(state.get('engine'), str)
                     or (state['stage'] == 'siblings' and self.image is None)):
-                raise OSError('unrecognized frozen backfill work')
+                raise CorruptCheckpoint('unrecognized frozen backfill work')
             self.raw = raw
             self.state = state
         else:
@@ -191,8 +196,14 @@ class FrozenWork:
 
     def answer(self):
         if self.image is None or digest(self.image) != self.state.get('imageDigest'):
-            raise OSError('frozen answer checksum mismatch')
-        return json.loads(self.image)
+            raise CorruptCheckpoint('frozen answer checksum mismatch')
+        try:
+            answer = json.loads(self.image)
+        except ValueError as exc:
+            raise CorruptCheckpoint('invalid frozen answer') from exc
+        if not isinstance(answer, dict) or not isinstance(answer.get('candidates'), list):
+            raise CorruptCheckpoint('invalid frozen answer')
+        return answer
 
     def split_answer(self):
         return self.state.get('splitAnswer')
@@ -236,12 +247,20 @@ class CompileWork(FrozenWork):
             'cohort': ['compile-source', job.get('selectedRoute'), revision['sha256']],
         }
         key = digest(canonical_json_bytes(binding))
+        corrupt = False
         try:
             with _store(queue) as store:
-                work = cls(queue, key, '', binding, store.backfill_checkpoint(key), None)
+                try:
+                    work = cls(queue, key, '', binding, store.backfill_checkpoint(key), None)
+                except (CorruptCheckpoint, json.JSONDecodeError):
+                    work = cls(queue, key, '', binding, None, None)
+                    corrupt = True
         except (ValueError, sqlite3.Error) as exc:
             raise OSError('compile checkpoint unavailable') from exc
         work.source_claim = source_claim
+        if corrupt:
+            work.state['terminalReason'] = 'compile_checkpoint_corrupt'
+            work._save()  # Rule 1: keep this failure across settlement retries without re-extracting.
         return work
 
     def invalidate(self, reason=None):

@@ -1180,6 +1180,17 @@ def _compile_history(record, candidate, action, status):
     return manifest
 
 
+def _writer_preflight_result(root, candidate, record, *, check):
+    if not check and (sibling := candidate.get('_compileSibling')) is not None:
+        with pipeline.open_pipeline(root, readonly=True) as store:
+            completed = store.compile_sibling_result(sibling, target_path=record['targetPath'])
+        if completed is not None:
+            return 0, completed
+    if public_history(record) is None:
+        return 1, {'action': 'write-failed', 'reason': 'history_row_incompatible'}
+    return None
+
+
 def _compile_locked(root: Path, config: dict, compile_cfg: dict,
                     wiki_root: Path, candidate: dict, *,
                     budget_final: str | None = None, check: bool = False) -> int:
@@ -1281,9 +1292,10 @@ def _compile_locked(root: Path, config: dict, compile_cfg: dict,
         print(json.dumps({"action": "rejected", "findings": lint["findings"]}, ensure_ascii=False))
         return 0
 
-    if public_history(record) is None:
-        print(json.dumps({'action': 'write-failed', 'reason': 'history_row_incompatible'}))
-        return 1
+    if result := _writer_preflight_result(root, candidate, record, check=check):
+        code, payload = result
+        print(json.dumps(payload, ensure_ascii=False))
+        return code
 
     # Card body budget before the paid duplicate judge (wiki_card_budget): an
     # over-budget card is held back once for a split; the caller's trusted

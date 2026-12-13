@@ -201,10 +201,10 @@ class RetentionMixin:
             counts['backfillCheckpoints'] = _delete_ids(
                 cur, 'backfill_checkpoints', 'binding_digest',
                 'SELECT b.binding_digest FROM backfill_checkpoints AS b WHERE b.updated_ns < ? '
-                "AND NOT EXISTS (SELECT 1 FROM compile_jobs AS owner "
+                "AND CASE WHEN json_valid(b.state_json) THEN NOT EXISTS (SELECT 1 FROM compile_jobs AS owner "
                 "WHERE owner.job_id=json_extract(b.state_json, '$.binding.sourceJobId') "
                 "AND owner.state IN ('queued','claimed','deferred')) "
-                "AND NOT (b.image_blob IS NOT NULL AND json_valid(b.state_json) "
+                "AND NOT (b.image_blob IS NOT NULL "
                 "AND json_extract(b.state_json, '$.binding.cohort[0]') = 'wiki-capacity' "
                 "AND EXISTS (SELECT 1 FROM compile_jobs AS c "
                 "WHERE c.state IN ('queued', 'claimed', 'deferred') "
@@ -214,7 +214,7 @@ class RetentionMixin:
                 "AND json_extract(c.payload_json, '$._processedContentRevision') = "
                 "json_extract(b.state_json, '$.binding.cohort[2]') "
                 "AND json_extract(c.payload_json, '$.selectedRoute') = "
-                "json_extract(b.state_json, '$.binding.cohort[1].route'))) "
+                "json_extract(b.state_json, '$.binding.cohort[1].route'))) ELSE 0 END "
                 'ORDER BY b.updated_ns, b.binding_digest LIMIT ?', (cutoff, budget))
         return counts
 

@@ -102,10 +102,9 @@ class AgePrune(FixtureCase):
                 contextlib.redirect_stdout(io.StringIO()) as out:
             code = writer._compile_locked(root, self.config, self.config['compile'], self.wiki,
                                           candidate, budget_final=final_reason, check=check)
-        if code != 0:
-            return None
         lines = out.getvalue().splitlines()
-        return json.loads(lines[-1]) if lines else {}
+        result = json.loads(lines[-1]) if lines else {}
+        return result if code == 0 or result.get('action') == 'write-failed' else None
 
     def job(self, rel):
         return {'ts': '2026-11-28T00:00:00Z', 'trigger': 'session_start_source', 'engine': 'claude',
@@ -1455,6 +1454,25 @@ class AgePrune(FixtureCase):
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             self.assertEqual(store.suppressions('capacity_answer'), {})
 
+    def test_capacity_checkpoint_retains_real_writer_failure(self):
+        from memvane.store import types as store_types
+
+        self.cards_of(2)
+        rel = 'docs/topic-0.md'
+        self.project.write_note(rel, 'A new source revision needs additional details.\n')
+        self.answers.append([{'title': 'Topic 0', 'summary': 'Additional considerations in this durable decision. ' * 12}])
+        queue = self.root / '.memvane/compile/source-queue.jsonl'
+        intake.append_source_jobs(queue, [self.job(rel)])
+        ceiling = sum(path.stat().st_size for path in self.wiki.glob('*/*.md'))
+        with mock.patch.object(store_types, 'MAX_WIKI_BYTES', ceiling):
+            self.assertEqual(self.run_compile_queue()['remaining'], 1)
+        with mock.patch.object(verify, 'enqueue_review', return_value=False) as publish:
+            self.assertEqual(self.run_compile_queue()['remaining'], 1)
+            publish.assert_called_once()
+        self.assertEqual(self.calls('extract'), 1)
+        self.assertEqual((self.run_compile_queue()['remaining'], self.calls('extract')), (0, 1))
+        self.assertEqual(self.open_rows(), ['topic-0'])
+
     def test_capacity_answer_survives_a_stale_queue_observation_and_checkout_deferral(self):
         from memvane.store import types as store_types
         self.cards_of(2)
@@ -1509,6 +1527,15 @@ class AgePrune(FixtureCase):
 
     def test_frozen_answer_survives_three_proof_timeouts_and_writer_retry(self):
         self.check_frozen_writer_retry()
+
+    def test_frozen_checkpoint_retains_real_writer_failure(self):
+        @contextlib.contextmanager
+        def fail_publish():
+            with mock.patch.object(verify, 'publish_first_card', return_value=False) as publish:
+                yield
+                publish.assert_called_once()
+
+        self.check_frozen_writer_retry(patch_writer=fail_publish)
 
     def test_secret_rejection_drains_frozen_backfill_and_preserves_a_transient_sibling(self):
         self.config['compile'].update(triggers=['post_sync_source'], mode='auto-wiki')
@@ -1574,7 +1601,7 @@ class AgePrune(FixtureCase):
         self.check_frozen_writer_retry(
             lambda: mock.patch.object(backfill_work, '_source_binding', side_effect=legacy, create=True))
 
-    def check_frozen_writer_retry(self, patch_binding=contextlib.nullcontext):
+    def check_frozen_writer_retry(self, patch_binding=contextlib.nullcontext, *, patch_writer=None):
         from memvane.settings import api as settings
         self.config['compile'].update(triggers=['post_sync_source', 'post_tool_source', 'session_start_source'],
                                       mode='auto-wiki')
@@ -1601,7 +1628,8 @@ class AgePrune(FixtureCase):
                 report = self.run_compile_queue()
                 self.assertEqual((report['remaining'], self.calls('extract')), (1, 0))
         self.answers.extend([[{'title': 'Frozen result', 'summary': 'Retained paid answer.'}]] * 2)
-        with mock.patch.object(worker, 'compile_candidate', return_value=None), patch_binding():
+        transient = patch_writer() if patch_writer else mock.patch.object(worker, 'compile_candidate', return_value=None)
+        with transient, patch_binding():
             report = self.run_compile_queue()
         self.assertEqual((report['remaining'], self.calls('extract')), (1, 1))
         report = self.run_compile_queue()
