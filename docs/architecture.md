@@ -735,9 +735,10 @@ per-user directory.
   (`Cc`, `Cf`, `Cs`, `Zl`, `Zp`), and a title with those characters replaced
   and capped at 200 characters.
 - **Failure.** Writes are best-effort and never raise, print or block a hook.
-  A write refused after the state root is proven (symlinked, foreign or
-  non-regular `events.jsonl`, failed write) increments `events.refused.json`
-  beside it, and the process carries its unwritten count as `dropped` on its
+  A write refused after the state root is proven (shared log lock stays busy,
+  unsafe `events.jsonl`, or failed write) attempts to increment `events.refused.json`
+  beside it. The writer publishes a complete counter snapshot by renaming a
+  temporary file under nonblocking locks. The process carries its unwritten count as `dropped` on its
   next written line. A state root that fails the path walk is reported by the
   `logs` skill, so an empty log is always explained.
 - **Privacy.** Prompt text and document bodies are not written; a prompt is

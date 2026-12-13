@@ -154,6 +154,9 @@ def _header(state_root, info):
         last = info.get('lastRefusal') or {}
         print(f"WARNING: {info['refused']} event write(s) refused "
               f"(last {_esc(last.get('reason'))} at {_esc(last.get('ts'))})")
+        nonbusy = info.get('lastNonBusyRefusal')
+        if nonbusy and nonbusy != last:
+            print(f"WARNING: last non-busy {_esc(nonbusy['reason'])} at {_esc(nonbusy['ts'])}")
 
 
 def summary(rows, args, unified=False):
