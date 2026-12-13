@@ -37,6 +37,12 @@ def remember_deferred_review_offer(root):
     return implementation(root)
 
 
+def regeneration_review_current(root, config, job, guard):
+    from memvane.wiki.verify.review_queue import auto_resume_state
+
+    return bool(job and auto_resume_state(root, config, {**job, '_autoReverify': guard}, True) == 'ready')
+
+
 def enqueue_review(root, job, image=None, *, generation=None):
     from memvane.wiki.verify.review_queue import enqueue_review as implementation
     return implementation(root, job, image, generation=generation)

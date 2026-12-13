@@ -4,7 +4,8 @@
 usage: logs.py [--cwd DIR | --state-root DIR | --all] [--hours N] [--limit N]
                [--json] [--details] [--register PROJECT ...] [--slo]
                [--learning-check]
-               [summary|recalls|errors|events|selector] [--event NAME]
+               [summary|recalls|errors|events|selector|verify-transitions]
+               [--event NAME]
 
 The state root comes from the project's selected route (the install
 journal's directory); ``--state-root`` names one directly. ``--all`` merges
@@ -288,6 +289,30 @@ def _learning_check(args):
     return 0
 
 
+def _verify_transitions(args):
+    from memvane.journal.api import select_route
+    from memvane.wiki.pipeline.api import verify_transition_counts
+
+    try:
+        route = select_route(str(Path(args.cwd).resolve()), action='recall')
+        root = route.get('projectRoot') if isinstance(route, dict) else None
+        if not root or event_log.state_root_for_decision(route) is None:
+            result = {'status': 'route_unavailable'}
+        else:
+            result = verify_transition_counts(Path(root))
+    except Exception as exc:  # noqa: BLE001 - report unavailable rather than zero events
+        result = {'status': 'unreadable', 'error': event_log.code(exc)}
+    if args.json:
+        print(_json_line({'verifyTransitions': result}))
+    else:
+        print('verify transitions: ' + _esc(result['status']))
+        for key in ('automatic', 'retroactive'):
+            if key in result:
+                rows = ' '.join(f'{_esc(label)}={count}' for label, count in sorted(result[key].items()))
+                print(f'  {key} {rows or "0"}')
+    return int(result['status'] not in ('ok', 'absent'))
+
+
 def _register(args):
     """Explicitly register the given projects; one reported row per request."""
     try:
@@ -438,7 +463,8 @@ def _main_all(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('view', nargs='?', default=None,
-                        choices=('summary', 'recalls', 'errors', 'events', 'selector'))
+                        choices=('summary', 'recalls', 'errors', 'events', 'selector',
+                                 'verify-transitions'))
     parser.add_argument('--cwd', default=os.getcwd())
     parser.add_argument('--state-root')
     parser.add_argument('--all', action='store_true',
@@ -460,6 +486,10 @@ def main(argv=None):
         if args.all or args.slo or args.view is not None or args.state_root:
             parser.error('--learning-check reads one project (--cwd); omit the view and the other modes')
         return _learning_check(args)
+    if args.view == 'verify-transitions':
+        if args.all or args.slo or args.state_root or args.register:
+            parser.error('verify-transitions reads one project (--cwd)')
+        return _verify_transitions(args)
     if args.slo:
         if args.view not in (None, 'summary'):
             parser.error('--slo is its own view; omit the view name')

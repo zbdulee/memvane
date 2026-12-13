@@ -974,6 +974,20 @@ def is_auto_writable_page(path: Path) -> tuple[bool, list[str]]:
 
 
 
+def _bind_writer_ticket(root, candidate, ticket):
+    with pipeline.open_pipeline(root, readonly=True) as store:
+        context = store.compile_sibling_context(ticket)
+    if context is None:
+        return False
+    candidate['_compileSibling'] = ticket
+    candidate['_compileAnswerDigest'] = context['digest']
+    regeneration = context['regeneration']
+    if regeneration:
+        candidate['_recheckRegeneration'] = {**regeneration, 'sourceJobId': context['sourceJobId']}
+        candidate['targetPath'] = regeneration['targetPath']
+    return True
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cwd", default=os.getcwd())
@@ -996,6 +1010,7 @@ def main() -> int:
     candidate = load_payload()
     candidate.pop('_compileSibling', None)
     candidate.pop('_compileAnswerDigest', None)
+    candidate.pop('_recheckRegeneration', None)
     root, config = project_paths(args.cwd)
     compile_cfg = config.get("compile") if isinstance(config.get("compile"), dict) else {}
     if config.get("indexing") is not True or not qmd_config.compile_active(compile_cfg):
@@ -1017,14 +1032,9 @@ def main() -> int:
     if _migration_pending(root, wiki_root):
         print(json.dumps({"action": "deferred", "reason": "pipeline_migration_pending"}, ensure_ascii=False))
         return 0
-    if args.compile_sibling is not None:
-        with pipeline.open_pipeline(root, readonly=True) as store:
-            answer_digest = store.compile_sibling_answer_digest(args.compile_sibling)
-            if not isinstance(answer_digest, str):
-                print(json.dumps({'action': 'deferred', 'reason': 'pending_refresh_unknown'}))
-                return 1
-        candidate['_compileSibling'] = args.compile_sibling
-        candidate['_compileAnswerDigest'] = answer_digest
+    if args.compile_sibling is not None and not _bind_writer_ticket(root, candidate, args.compile_sibling):
+        print(json.dumps({'action': 'deferred', 'reason': 'pending_refresh_unknown'}))
+        return 1
     locked = False
     try:
         with cp.card_write_lock(root), workspace_files.mutation_lock(root):
@@ -1132,6 +1142,8 @@ def _publish_revived_card(root: Path, selected, wiki_root: Path, candidate: dict
     image = revived_page.encode("utf-8")
     job = _verify_job(root, selected, candidate, record, kind='review',
                       expected_target_hash=hashlib.sha256(image).hexdigest())
+    if candidate.get('_recheckRegeneration'):
+        job['_regenerationReview'] = candidate['_recheckRegeneration']
     # 1번 기준: 부활 게시 실패 시 write-failed로 중단해야 원문 refresh 이벤트가 잘못 종결되지 않는다.
     ok = verify_api.publish_first_card(
         root, wiki_root, job, image,
@@ -1181,16 +1193,31 @@ def _compile_history(record, candidate, action, status):
         event = candidate.get('sourceRefreshEventId')
         if isinstance(event, str) and event:
             manifest['sourceRefreshEventId'] = event
+        if candidate.get('_recheckRegeneration'):
+            manifest['regenerationSourceJobId'] = candidate['_recheckRegeneration']['sourceJobId']
     return manifest
 
 
-def _writer_preflight_result(root, candidate, record, *, check):
+def _valid_regeneration_target(root, config, record, guard):
+    from memvane.wiki.verify import api as verify_api
+
+    if record['targetPath'] != guard['targetPath']:
+        return False
+    with pipeline.open_pipeline(root, readonly=True) as store:
+        original_review = store.regeneration_job(guard)
+    return verify_api.regeneration_review_current(root, config, original_review, guard)
+
+
+def _writer_preflight_result(root, config, candidate, record, *, check):
     if not check and (sibling := candidate.get('_compileSibling')) is not None:
         with pipeline.open_pipeline(root, readonly=True) as store:
             completed = store.compile_sibling_result(sibling, target_path=record['targetPath'],
                                                      answer_digest=candidate.get('_compileAnswerDigest'))
         if completed is not None:
             return 0, completed
+    regeneration = candidate.get('_recheckRegeneration')
+    if regeneration and not _valid_regeneration_target(root, config, record, regeneration):
+        return 0, {'action': 'merge-needed', 'reason': 'regeneration_input_changed'}
     if public_history(record) is None:
         return 1, {'action': 'write-failed', 'reason': 'history_row_incompatible'}
     return None
@@ -1297,7 +1324,7 @@ def _compile_locked(root: Path, config: dict, compile_cfg: dict,
         print(json.dumps({"action": "rejected", "findings": lint["findings"]}, ensure_ascii=False))
         return 0
 
-    if result := _writer_preflight_result(root, candidate, record, check=check):
+    if result := _writer_preflight_result(root, config, candidate, record, check=check):
         code, payload = result
         print(json.dumps(payload, ensure_ascii=False))
         return code
@@ -1454,7 +1481,7 @@ def _compile_locked(root: Path, config: dict, compile_cfg: dict,
         print(json.dumps({'action': 'write-failed', 'reason': 'history_row_incompatible'}))
         return 1
     from memvane.wiki.verify import api as verify_api
-    if action == "updated" and reviving_discarded:
+    if action == "updated" and (reviving_discarded or candidate.get('_recheckRegeneration')):
         write_ok, early_rc = _publish_revived_card(
             root, selected, wiki_root, candidate, record, old, original, summary, redactions, h,
             verify_cfg, status, manifest, candidate_log, verify_api,

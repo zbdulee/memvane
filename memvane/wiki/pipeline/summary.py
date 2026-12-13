@@ -88,7 +88,9 @@ def _table(table, found):
 
 def _ledger(project_root):
     from memvane.wiki.pipeline.store import open_pipeline
-    found, status, reason, held = {}, 'ok', None, 0
+    from memvane.wiki.pipeline.reverify import public_plan
+
+    found, status, reason, held, plan = {}, 'ok', None, 0, None
     try:
         with open_pipeline(project_root, readonly=True) as store:
             found = {table: store.group_counts(table) for table in SUMMARY_GROUPS}
@@ -96,11 +98,14 @@ def _ledger(project_root):
                 "SELECT COUNT(*) FROM compile_jobs WHERE state IN ('queued', 'claimed', 'deferred') "
                 "AND json_valid(payload_json) AND json_extract(payload_json, '$._wikiCapacityHold') = 1",
             ).fetchone()[0]
+            plan = public_plan(store)
     except FileNotFoundError:
         status = 'absent'
     except (PipelineError, OSError, sqlite3.Error) as exc:
         found, status, reason = {}, 'unreadable', _code(exc)
     out = {'ledger': status, 'capacityHeld': held, **({'reason': reason} if reason else {})}
+    if plan:
+        out['recheckPlan'] = plan
     out['tables'] = {_KEYS[table]: _table(table, found.get(table, {})) for table in SUMMARY_GROUPS}
     return out
 

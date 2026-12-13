@@ -107,9 +107,11 @@ def _attempt_identity(job, target, revision, engine, scope):
     return f'compile:{SOURCE_JOB_ID.get() or job.get("ts")}:{engine}:{scope}:{proof}', proof
 
 
-def _attempt_candidates(plan, continuing, work):
+def _attempt_candidates(plan, continuing, work, *, only_engine=None):
     for attempt_engine, attempt_argv in plan.available:
         cached = continuing and attempt_engine == work.state['engine']
+        if only_engine is not None and attempt_engine != only_engine and not cached:
+            continue
         if not cached and (continuing or attempt_argv is None or attempt_engine in plan.prior_attempts):
             continue
         yield attempt_engine, attempt_argv, cached
@@ -121,8 +123,10 @@ def _attempts(root, compile_cfg, job, target, revision, selected_route, plan, *,
     engine, argv, payload = plan.engine, None, plan.payload
     attempts = list(plan.prior_attempts)
     fallback = len(plan.available) > 1
+    regeneration = job.get('_recheckRegeneration')
+    pinned_engine = job.get('engine') if regeneration else None
     quota_wait = transport_wait = False
-    for attempt_engine, attempt_argv, cached in _attempt_candidates(plan, continuing, work):
+    for attempt_engine, attempt_argv, cached in _attempt_candidates(plan, continuing, work, only_engine=pinned_engine):
         # The actual extraction is the trial. An unknown host may try the
         # remaining CLIs, with no health prompt and no repeated paid attempt.
         attempt_payload = _attempt_payload(payload, compile_cfg, attempt_engine, attempt_argv)
@@ -140,7 +144,7 @@ def _attempts(root, compile_cfg, job, target, revision, selected_route, plan, *,
             extracted, reason, returncode = call_paid(
                 root, attempt_engine, key, proof, invoke,
                 admit=lambda: _admit_attempt(budget, fallback, job, target, revision, attempts, record),
-                claim_token=SOURCE_CLAIM.get())
+                claim_token=SOURCE_CLAIM.get(), single_entry=bool(regeneration))
             if reason == 'extractor_budget_deferred':
                 return None, None, None
             if reason == LIMIT_REASON:

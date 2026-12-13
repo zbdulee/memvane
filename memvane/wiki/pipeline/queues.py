@@ -82,6 +82,11 @@ class JobQueueMixin:
         names, values = _columns(queue, payload)
         if queue == 'source' and stamp_enqueue_time:
             payload = {**payload, SOURCE_ENQUEUED_NS: created_ns if enqueued_ns is None else enqueued_ns}
+        if queue == 'verify':
+            newest = cur.execute('SELECT MAX(created_ns) FROM verify_jobs WHERE target_path=?',
+                                 (payload.get('targetPath'),)).fetchone()[0]
+            if newest is not None:
+                created_ns = max(created_ns, newest + 1)
         job_id = uuid.uuid4().hex
         extra = ['pending_blob'] if queue == 'verify' else []
         cur.execute(
@@ -136,6 +141,11 @@ class JobQueueMixin:
             if generation is not None:
                 insert_generation(cur, generation, None, now)
         return len(payloads)
+
+    def append_first_review(self, payload: dict) -> str:
+        """Return the queued job ID that a first-card publication records on its generation."""
+        with self._write_tx() as cur:
+            return self._insert_job(cur, 'verify', payload, time.time_ns())
 
     def claim_jobs(self, queue: str, claim_pid: int, claim_token: str) -> list[dict]:
         """Claim every queued row; returns ``{'jobId', 'payload'}`` in queue order."""
@@ -197,7 +207,11 @@ class JobQueueMixin:
                 completed = cur.execute('SELECT job_id FROM compile_jobs WHERE claim_token=?',
                                         (claim_token,)).fetchall()
                 for row in completed:
+                    from memvane.wiki.pipeline.reverify import settle_regeneration_source
+
                     job_id = row['job_id']
+                    # Rule 1: a finished source and its regeneration receipt settle together.
+                    settle_regeneration_source(cur, job_id, now)
                     prefix = _paid_job_prefix(queue, job_id)
                     # Rule 1: clean completed entries with the owner. Retention keeps terminal evidence.
                     cur.execute("DELETE FROM suppressions WHERE kind=? AND key>=? AND key<? "
@@ -217,17 +231,25 @@ class JobQueueMixin:
         """
         if is_alive is None:
             from memvane.wiki.pipeline.store import _is_pid_alive as is_alive
+        from memvane.wiki.pipeline.reverify import final_settlement_claim
+
         table = _table(queue)
         now = time.time_ns()
         requeued, exhausted = 0, []
         with self._write_tx() as cur:
             rows = cur.execute(
-                f"SELECT job_id, claim_pid, attempt_count, payload_json FROM {table} WHERE state = 'claimed'"
+                f"SELECT job_id, claim_pid, attempt_count, payload_json, reason FROM {table} WHERE state = 'claimed'"
             ).fetchall()
             for row in rows:
                 if is_alive(row['claim_pid']):
                     continue
                 if row['attempt_count'] > max_attempts:
+                    if queue == 'verify' and final_settlement_claim(cur, row, max_attempts):
+                        cur.execute("UPDATE verify_jobs SET state='queued', claim_pid=NULL, claim_token=NULL, "
+                                    "reason='settlement_only_final', updated_ns=? WHERE job_id=?",
+                                    (now, row['job_id']))
+                        requeued += 1
+                        continue
                     exhausted.append({'jobId': row['job_id'], 'payload': json.loads(row['payload_json']),
                                       'attempts': row['attempt_count']})
                     continue
@@ -273,17 +295,20 @@ class JobQueueMixin:
             "AND json_extract(a.value, '$.due') > ?", (key, now)).fetchone()
         return row['due']
 
-    def compile_sibling_answer_digest(self, ticket):
+    def compile_sibling_context(self, ticket):
         checkpoint, sep, sibling = ticket.partition(':')
         if not sep:
             return None
         row = self._conn.execute(
-            "SELECT json_extract(b.state_json, '$.imageDigest') AS digest "
+            "SELECT json_extract(b.state_json, '$.imageDigest') AS digest, c.payload_json, c.job_id "
             "FROM backfill_checkpoints AS b JOIN compile_jobs AS c "
             "ON c.job_id=CASE WHEN json_valid(b.state_json) THEN json_extract(b.state_json, '$.binding.sourceJobId') END "
             "JOIN json_each(CASE WHEN json_valid(b.state_json) THEN b.state_json END, '$.writerAttempts') AS a "
             "WHERE b.binding_digest=? AND a.key=? AND c.state='claimed'", (checkpoint, sibling)).fetchone()
-        return row['digest'] if row is not None else None
+        if row is None or not isinstance(row['digest'], str):
+            return None
+        regeneration = json.loads(row['payload_json']).get('_recheckRegeneration')
+        return {'digest': row['digest'], 'regeneration': regeneration, 'sourceJobId': row['job_id']}
 
     def compile_sibling_result(self, ticket, *, target_path=None, answer_digest=None):
         """Replay a sibling's committed effect, including after the answer changes."""

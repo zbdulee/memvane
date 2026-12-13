@@ -16,7 +16,8 @@ from memvane.wiki.pipeline.types import (CARD_IMAGE_KIND, DEDUP_STATES, DISCARD_
                                          PAID_ATTEMPT_KIND, PROVIDER_LIMIT_KIND,
                                          SUPERSESSION_PROOF_KIND, SUPPRESSION_KINDS,
                                          UNOWNED_CARD_KIND, VERIFY_PROOF_KIND, VERIFY_VERDICT_KIND,
-                                         PipelineError, provider_block, source_enqueued_ns, verify_retry_due)
+                                         PipelineError, permanent_automatic_review_block, provider_block,
+                                         source_enqueued_ns, verify_retry_due)
 from memvane.wiki.pipeline.verify_queue import IN_TARGET_LIST, target_list_param
 
 
@@ -50,6 +51,16 @@ def _owns_paid_claim(cur, key, claim_token):
     table = {'compile': 'compile_jobs', 'verify': 'verify_jobs'}[role]
     return cur.execute(f"SELECT 1 FROM {table} WHERE job_id=? AND state='claimed' AND claim_token=?",
                        (job_id, claim_token)).fetchone() is not None
+
+
+def _single_entry_spent(cur, key):
+    prefix = ':'.join(key.split(':', 2)[:2]) + ':'
+    return cur.execute(
+        "SELECT 1 FROM suppressions WHERE kind=? AND key>=? AND key<? AND "
+        "(json_extract(payload_json,'$.segmentEntries')>0 OR json_extract(payload_json,'$.potentiallyPaid')=1 "
+        "OR json_type(payload_json,'$.transport')='object') LIMIT 1",
+        (PAID_ATTEMPT_KIND, prefix, prefix + '\uffff'),
+    ).fetchone() is not None
 
 
 def insert_generation(cur, row: dict, origin_key: str | None, now: int) -> int:
@@ -322,9 +333,7 @@ class DecisionLedgerMixin:
             if due is not None:
                 work['settlementWaiting'] += 1
             else:
-                category, due = self.job_provider_availability(
-                    kind, row.get('jobId'), resolve(job), limits, now,
-                    refresh_at=job.get('refreshAt') if kind == 'refresh' else None)
+                category, due = self._ledger_job_availability(kind, row, resolve(job), limits, now)
                 if category == 'settlementWaiting':
                     work['settlementWaiting'] += 1
                     if kind == 'source':
@@ -334,6 +343,13 @@ class DecisionLedgerMixin:
                     if category == 'quotaOnly' and kind == 'verify' and isinstance(job.get('targetPath'), str):
                         work['quotaVerifyTargets'].append(job['targetPath'])
             _count_earliest_due(work, due)
+
+    def _ledger_job_availability(self, kind, row, planned, limits, now):
+        job = row['payload']
+        if kind == 'verify' and permanent_automatic_review_block(job, planned, limits):
+            return 'runnable', None  # The owner settles this row without a provider call.
+        return self.job_provider_availability(kind, row.get('jobId'), planned, limits, now,
+                                              refresh_at=job.get('refreshAt') if kind == 'refresh' else None)
 
     def _writer_or_verify_due(self, work, kind, row, source, now, transport_sources):
         if kind == 'verify':
@@ -527,13 +543,15 @@ class DecisionLedgerMixin:
                         (PAID_ATTEMPT_KIND, started_ns, engine))
 
     def track_paid_attempt(self, key, proof, *, outcome=None, reservation=None, claim_token=None,
-                           no_charge=None, provider_limit=None):
+                           no_charge=None, provider_limit=None, single_entry=False):
         """Reserve one entry or settle only the current attempt's evidence."""
         with self._write_tx() as cur:
             if not _owns_paid_claim(cur, key, claim_token):
                 return None
             entry = self.get_suppression(PAID_ATTEMPT_KIND, key)
             prev = entry['payload'] if entry and entry['bodyHash'] == proof else {}
+            if outcome is None and single_entry and _single_entry_spent(cur, key):
+                return False
             if outcome == 'complete':
                 cur.execute('DELETE FROM suppressions WHERE kind=? AND key=? AND body_hash=?',
                             (PAID_ATTEMPT_KIND, key, proof))

@@ -33,7 +33,7 @@ from memvane.wiki.pipeline.types import (AUDIT_KINDS, AUDIT_RETENTION, CAPACITY_
                                          GENERATIONS_PER_CARD, PAID_ATTEMPT_KIND, PERMANENT_DELETION_KIND,
                                          PRESERVED_DISCARD_TEMP_KIND, SUPERSESSION_PROOF_KIND,
                                          RETENTION_BATCH, TERMINAL_RETENTION_NS, VACUUM_PAGES,
-                                         VERIFY_PROOF_KIND, VERIFY_VERDICT_KIND)
+                                         VERIFY_PROOF_KIND, VERIFY_RECHECK_KIND, VERIFY_VERDICT_KIND)
 
 SUPPRESSION_CURSOR = 'retention.suppressionCursor'
 TERMINAL_JOB_STATES = ('done', 'dropped')
@@ -178,6 +178,9 @@ class RetentionMixin:
                     "AND NOT EXISTS (SELECT 1 FROM verify_jobs AS q WHERE q.state = 'queued' "
                     'AND q.target_path = v.target_path AND (q.created_ns < v.created_ns OR '
                     '(q.created_ns = v.created_ns AND q.job_id < v.job_id))) '
+                    "AND NOT EXISTS (SELECT 1 FROM suppressions AS r WHERE r.kind='verify_recheck' "
+                    "AND r.key=v.target_path AND json_extract(r.payload_json,'$.j1')=v.job_id "
+                    "AND json_extract(r.payload_json,'$.state') IN ('queued','deferred')) "
                     'ORDER BY updated_ns, job_id LIMIT ?', (*TERMINAL_JOB_STATES, cutoff, _targets_arg(blocked_targets), budget)
                 ).fetchall()
             ]
@@ -283,9 +286,9 @@ class RetentionMixin:
         cursor = self.meta_get(_ABSENT_PROOF_CURSOR)
         after_kind, after_key = json.loads(cursor) if cursor else ('', '')
         rows = self._conn.execute(
-            'SELECT kind,key,updated_ns,body_hash,payload_json FROM suppressions WHERE kind IN (?,?,?,?) '
+            'SELECT kind,key,updated_ns,body_hash,payload_json FROM suppressions WHERE kind IN (?,?,?,?,?) '
             'AND updated_ns<=? AND (kind>? OR (kind=? AND key>?)) ORDER BY kind,key LIMIT ?',
-            (VERIFY_VERDICT_KIND, VERIFY_PROOF_KIND, 'supersession', SUPERSESSION_PROOF_KIND,
+            (VERIFY_VERDICT_KIND, VERIFY_PROOF_KIND, 'supersession', SUPERSESSION_PROOF_KIND, VERIFY_RECHECK_KIND,
              cutoff, after_kind, after_kind, after_key, _DELETION_BATCH))
         batch, gone = [], []
         for row in rows:
@@ -298,6 +301,9 @@ class RetentionMixin:
                     targets = [key]
                 elif kind == VERIFY_PROOF_KIND:
                     targets = [json.loads(key)[0]]
+                elif kind == VERIFY_RECHECK_KIND:
+                    state = json.loads(row['payload_json']).get('state')
+                    targets = [key] if state in ('settled', 'stopped', 'regeneration_stopped', 'regenerated') else None
                 else:
                     payload = json.loads(row['payload_json'])
                     targets = payload.get('written') if payload.get('outcome') != 'pending' else None

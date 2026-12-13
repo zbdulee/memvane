@@ -140,9 +140,14 @@ def run_extractor(argv: list[str], payload: dict, timeout: int, root: Path) -> t
         tail = proc.stderr[-event_log.PROMPT_CHARS:]
         event_log.emit('compile.extractor', outcome='stderr', reason=None,
                        rc=proc.returncode, stderr=event_log.prompt_fields(tail))
-    failure = _extractor_exit_failure(proc, payload, argv == _builtin_adapter_argv(payload.get('engine')))
+    builtin = argv == _builtin_adapter_argv(payload.get('engine'))
+    failure = _extractor_exit_failure(proc, payload, builtin)
     if failure is not None:
         return failure
+    return _parse_extractor_success(proc, payload, builtin)
+
+
+def _parse_extractor_success(proc, payload, builtin):
     try:
         parsed = json.loads(proc.stdout)
     except json.JSONDecodeError:
@@ -151,6 +156,7 @@ def run_extractor(argv: list[str], payload: dict, timeout: int, root: Path) -> t
         return None, "invalid_extractor_json", proc.returncode
     effort = payload.get("_qmd", {}).get("reasoningEffort", {}) if isinstance(payload.get("_qmd"), dict) else {}
     capability_declared = effort.get("capabilityDeclared") is True if isinstance(effort, dict) else False
+    reported = parsed.get('_qmd')
     parsed["_qmd"] = {
         "reasoningEffort": reasoning_effort_audit(
             parsed.get("_qmd", {}).get("reasoningEffort") if isinstance(parsed.get("_qmd"), dict) else {},
@@ -158,6 +164,10 @@ def run_extractor(argv: list[str], payload: dict, timeout: int, root: Path) -> t
             capability_declared=capability_declared,
         )
     }
+    if builtin and payload.get('task') == 'verify' and isinstance(reported, dict):
+        invocation = reported.get('verifyInvocation')
+        if isinstance(invocation, dict):
+            parsed['_qmd']['verifyInvocation'] = invocation
     return parsed, None, 0
 
 
@@ -383,11 +393,12 @@ def extract_limit(engine, stdout, stderr):
     return None
 
 
-def _start_paid_attempt(store, engine, key, proof, admit, reservation, claim_token):
+def _start_paid_attempt(store, engine, key, proof, admit, reservation, claim_token, single_entry):
     prior = store.get_suppression(PAID_ATTEMPT_KIND, key)
     progress = prior['payload'] if prior and prior['bodyHash'] == proof else {}
     wait = progress.get('transport')
-    if progress.get('terminal') or (wait is not None and wait['due'] is None):
+    if (progress.get('terminal') or (wait is not None and wait['due'] is None)
+            or single_entry and (progress.get('segmentEntries') or progress.get('potentiallyPaid') or wait)):
         return 'paid_attempt_stalled', None
     if wait is not None and wait['due'] > time.time():
         return TRANSPORT_WAIT_REASON, None
@@ -399,20 +410,21 @@ def _start_paid_attempt(store, engine, key, proof, admit, reservation, claim_tok
     if not store.provider_attempt_allowed(engine, key, proof, time.time(), started_ns=started):
         return LIMIT_REASON, None
     # Rule 1: a call may enter only after its current claim reserves a slot.
-    reserved = store.track_paid_attempt(key, proof, reservation=reservation, claim_token=claim_token)
+    reserved = store.track_paid_attempt(key, proof, reservation=reservation, claim_token=claim_token,
+                                        single_entry=single_entry)
     if not reserved:
         return ('paid_attempt_stalled' if reserved is False else 'paid_attempt_raced'), None
     return None, started
 
 
-def call_paid(root, engine, key, proof, invoke, *, admit=None, claim_token=None):
+def call_paid(root, engine, key, proof, invoke, *, admit=None, claim_token=None, single_entry=False):
     """Fence a paid attempt before invocation and retain its failure evidence."""
     from memvane.wiki.pipeline import api as pipeline
 
     refresh_provider_auth(root)
     reservation = uuid.uuid4().hex
     with pipeline.open_pipeline(root) as store:
-        reason, started = _start_paid_attempt(store, engine, key, proof, admit, reservation, claim_token)
+        reason, started = _start_paid_attempt(store, engine, key, proof, admit, reservation, claim_token, single_entry)
         if reason is not None:
             return None, reason, None
     auth_revision = _auth_revision(engine)
@@ -445,7 +457,7 @@ def call_paid(root, engine, key, proof, invoke, *, admit=None, claim_token=None)
                                                  reservation=reservation, claim_token=claim_token)
             if retry is None:
                 return None, 'paid_attempt_raced', None
-            return None, TRANSPORT_WAIT_REASON if retry else 'paid_attempt_stalled', code
+            return None, TRANSPORT_WAIT_REASON if retry and not single_entry else 'paid_attempt_stalled', code
         else:
             # Rule 1: release only this slot, atomically with any trusted provider gate.
             recorded = store.track_paid_attempt(key, proof, reservation=reservation, claim_token=claim_token,

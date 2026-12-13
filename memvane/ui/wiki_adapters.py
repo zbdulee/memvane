@@ -481,6 +481,8 @@ def _ledger_and_statuses(main_root, *, state_root=None):
         return counts, pipe, dedup
     pipe['inboxPending'] = _int_count(summary.get('inbox'), 'pending')
     pipe['compileCapacityHeld'] = _int_count(summary, 'capacityHeld')
+    if isinstance(summary.get('recheckPlan'), dict):
+        pipe['recheckPlan'] = summary['recheckPlan']
     tables = summary.get('tables')
     if not isinstance(tables, dict):
         return counts, pipe, dedup

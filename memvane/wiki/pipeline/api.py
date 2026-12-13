@@ -48,6 +48,18 @@ def needs_v1_migration(project_root, *, wiki_root=None):
     return implementation(project_root, wiki_root=wiki_root)
 
 
+def needs_recheck_plan(project_root):
+    from memvane.wiki.pipeline.reverify import needs_recheck_plan as implementation
+
+    return implementation(project_root)
+
+
+def verify_transition_counts(project_root):
+    from memvane.wiki.pipeline.records import verify_transition_counts as implementation
+
+    return implementation(project_root)
+
+
 def v1_migration_marked(project_root):
     from memvane.wiki.pipeline.migrate import v1_migration_marked as implementation
     return implementation(project_root)

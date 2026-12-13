@@ -121,6 +121,8 @@ def verdict_row_from_job(target: str, state: str, reason: str | None, payload: d
     }
     if payload.get('_publishOrigin'):
         base['publishOrigin'] = payload['_publishOrigin']
+    if recorded is not None and recorded['verdict'] == 'inconclusive':
+        base['inconclusiveReasonClass'] = recorded.get('inconclusiveReasonClass', 'unknown')
     if state == 'done' and reason in TERMINAL_VERIFY_REASONS:
         return proof, _terminal_verdict_row(base, reason, recorded, payload)
     if state == 'done' and reason == 'stale_revision' and recorded is not None:
@@ -490,7 +492,7 @@ def _generation_entry(row) -> dict:
     except (TypeError, ValueError):
         return entry
     if isinstance(meta, dict):
-        for key in ('reviewState', 'cardSha256', 'sourceRevisionsDigest'):
+        for key in ('reviewState', 'cardSha256', 'sourceRevisionsDigest', 'initialReviewJobId'):
             if isinstance(meta.get(key), str):
                 entry[key] = meta[key]
     return entry
@@ -555,6 +557,23 @@ def _persist_recovered_verdict(cur, target: str, sha: str, rev_digest: str | Non
     write_review_suppression(cur, target, proof_digest, row, now)
 
 
+def _current_recheck_status(cur, target, payload, origin):
+    from memvane.wiki.pipeline.reverify import receipt
+
+    if not origin:
+        return None
+    proof, saved = receipt(cur, target)
+    if proof != payload.get('proofDigest') or saved.get('origin') != origin:
+        return None
+    if saved.get('state') == 'initial_unpaid':
+        retry_engine = payload.get('_engineEnvironment')
+        can_resume = payload.get('engine') and retry_engine not in (None, *saved.get('failedEnvironments', ()))
+        return 'queue' if can_resume else 'halted'
+    if saved.get('j2') or saved.get('state') in ('stopped', 'regenerating', 'regeneration_stopped', 'regenerated'):
+        return 'reviewed'
+    return None
+
+
 def _classify_payload(cur, payload: dict, *, terminal_only: bool, reload_marked: bool,
                       now: int) -> tuple[str, list[dict], dict | None]:
     target, sha = payload['targetPath'], payload['expectedTargetHash']
@@ -566,6 +585,9 @@ def _classify_payload(cur, payload: dict, *, terminal_only: bool, reload_marked:
     source_hash = payload.get('sourceHash')
     current = current_publish_generation(sha, rev_digest, card_image, generations)
     origin = current['originKey'] if current else None
+    recheck_status = _current_recheck_status(cur, target, payload, origin)
+    if recheck_status is not None:
+        return recheck_status, generations, None
     logs = generation_audit(logs, current, generations, sha, rev_digest)
     sup_status, sup_recorded = _suppression_status(cur, target, payload.get('proofDigest'), current, now,
                                                        payload.get('_engineEnvironment'))
@@ -619,7 +641,12 @@ def _queue_unsettled(store, cur, payloads: list[dict], *, terminal_only: bool) -
             if decision == 'queue_current_history_missing':
                 counts['currentHistoryMissing'] = counts.get('currentHistoryMissing', 0) + 1
                 payload = {**payload, 'reloadReason': 'current_history_missing'}
-            store._insert_job(cur, 'verify', payload, now + index)
+            job_id = store._insert_job(cur, 'verify', payload, now + index)
+            if decision == 'queue':
+                from memvane.wiki.pipeline.reverify import bind_first_review
+
+                # Rule 1: approval and initial-review authority must bind in the enqueue transaction.
+                bind_first_review(cur, payload, job_id, now)
             counts['queued'] += 1
             if any(isinstance(g.get('originKey'), str) and g['originKey'].startswith('v1-manifest:')
                    for g in generations):

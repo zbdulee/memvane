@@ -14,6 +14,7 @@ assertion is a count of extractor calls, audit rows, queue rows or events.
 import argparse
 from contextlib import redirect_stdout
 from contextvars import copy_context
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -116,6 +117,69 @@ class CompileLoop(FixtureCase):
     def extract(self, argv, payload, timeout, root):
         self.calls.append(payload['source']['path'])
         return json.loads(json.dumps(self.answer)), None, 0
+
+    def test_r35_missing_quote_regenerates_the_same_card_with_one_extraction_and_one_first_review(self):
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.verify import api as verify
+
+        self.config['compile']['verify']['enabled'] = True
+        revision = self.project.revision(self.root / SOURCE)
+        target = '.memvane/wiki/concepts/canoe.md'
+        sources = [{'kind': 'file', 'path': SOURCE, 'collection': revision['collection']}]
+        candidate = {'title': 'Canoe', 'sources': sources, 'sourceRevisions': [revision]}
+        summary = 'Previous synthetic route.'
+        image = card_writer.markdown_page(candidate, summary, 'generated', [], 'abcd1234abcd1234')
+        job = {'targetPath': target, 'expectedTargetHash': hashlib.sha256(image.encode()).hexdigest(),
+               'sourceHash': 'abcd1234abcd1234', 'sourceRevisions': [revision], 'kind': 'review',
+               'sources': sources, 'engine': 'claude', 'ts': '2026-07-04T00:00:00Z'}
+        manifest = {'targetPath': target, 'sourceHash': job['sourceHash'], 'action': 'created', 'status': 'generated'}
+        repo = Path(__file__).resolve().parents[5]
+        bundle = archived_tag(repo, self.tmp, 'v1.1.16')
+        result = subprocess.run([sys.executable, '-B', '-c', '''
+import json
+import sys
+from pathlib import Path
+from unittest.mock import patch
+from memvane.wiki.engines import api as engines
+from memvane.wiki.verify import api as verify
+from memvane.wiki.workspace import api as workspace
+
+root, config, job, image, manifest, route = json.load(sys.stdin)
+root = Path(root)
+assert Path(verify.__file__).is_relative_to(Path.cwd())
+with workspace.card_write_lock(root), workspace.mutation_lock(root):
+    assert verify.publish_first_card(root, root / '.memvane/wiki', job, image.encode(), review=True, manifest=manifest)
+inconclusive = {'verdict': 'inconclusive', 'claims': [], 'reasons': ['insufficient_evidence']}
+with patch.object(workspace, 'selected', return_value=route), patch.object(workspace, 'recheck'), \
+        patch.object(engines, 'run_extractor', return_value=(inconclusive, None, 0)) as paid:
+    assert verify.run(root, config, config['compile'])['processed'] == 1
+    assert paid.call_count == 1
+'''], input=json.dumps([str(self.root), self.config, job, image, manifest, self.bound]), cwd=bundle,
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        passed = {'verdict': 'pass', 'claims': [{'claim': 'synthetic', 'sourcePath': SOURCE,
+                                                'supported': True, 'quote': 'Synthetic source'}]}
+        with patch.object(engines, 'run_extractor', return_value=(passed, None, 0)) as fake:
+            verify.run(self.root, self.config, self.config['compile'])
+            fake.assert_not_called()
+        plan = pipeline.pipeline_summary(self.root)['recheckPlan']
+        self.assertEqual((plan['eligible'], plan['regenerationExtractMax'], plan['regenerationFirstReviewMax']),
+                         (0, 1, 1))
+        self.answer = {'candidates': [{'title': 'Canoe', 'summary': 'Regenerated synthetic route.'}]}
+        self.writer = self.real_writer
+        self.assertEqual(self.worker_pass()['remaining'], 0)
+        self.assertEqual(self.calls, [SOURCE])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(len(store.generation_records()), 2)
+            first, = store.open_verify_jobs()
+            self.assertEqual((first['payload']['kind'], first['payload']['targetPath']), ('review', target))
+            self.assertIn('_regenerationReview', first['payload'])
+        with patch.object(engines, 'run_extractor', return_value=(passed, None, 0)) as fake:
+            verify.run(self.root, self.config, self.config['compile'])
+            verify.run(self.root, self.config, self.config['compile'])
+            fake.assert_called_once()
+        self.assertEqual((self.calls, self.queued()), ([SOURCE], []))
+        self.assertIn('status: verified', (self.root / target).read_text(encoding='utf-8'))
 
     def real_writer(self, root, candidate, *, final_reason=None, check=False):
         args = ['wiki-compile', '--cwd', str(root)]

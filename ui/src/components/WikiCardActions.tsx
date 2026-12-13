@@ -246,10 +246,24 @@ function openOutcomeGuidance(outcome: WikiVerifyOutcome): string | null {
   return null;
 }
 
+const autoReverifyGuidance: Record<string, string> = {
+  model_identity_unavailable: '검수에 사용한 모델 ID를 확인할 수 없어 첫 판정에서 자동 재검수를 종료했습니다.',
+  auto_environment_wait: '검수기가 실행되지 않았습니다. 실행 가능한 환경이 확인되면 같은 검수를 재개합니다.',
+  publish_held: '통과 판정을 저장했습니다. 검수했던 원문이 돌아오면 추가 검수 없이 게시합니다.',
+  regeneration_no_card: '인용 검사를 통과하지 못해 재생성을 시도했습니다. 새 카드가 생성되지 않았습니다.',
+  regeneration_extraction_exhausted: '인용 검사 실패 뒤 재생성 추출 1회를 소진했습니다.',
+  regeneration_first_review_exhausted: '재생성 세대의 첫 검수 1회를 소진했습니다.',
+};
+
+function outcomeGuidance(outcome: WikiVerifyOutcome): string | null {
+  const reason = outcome.autoReverifyReason;
+  return (reason ? autoReverifyGuidance[reason] : null) ?? openOutcomeGuidance(outcome);
+}
+
 function statusGuidance(detail: WikiCardDetail): string {
   const outcome = detail.verifyOutcome;
   if (outcome === null) return missingOutcomeGuidance(detail.staleReason);
-  const openMsg = openOutcomeGuidance(outcome);
+  const openMsg = outcomeGuidance(outcome);
   if (openMsg !== null) return openMsg;
   if (outcome.result === 'publish_held') {
     return '검수 통과 판정은 원장에 보존되었으나 검수 중 원문이 변경되어 게시가 보류된 정상 상태입니다. 원문이 이전 revision으로 돌아오면 추가 유료 검수 없이 자동 게시되며, 변경된 원문이 유지되면 새 revision으로 자동 재생성·검수됩니다.';
@@ -293,6 +307,7 @@ function OutcomeRows({outcome}: {outcome: WikiVerifyOutcome | null}) {
       <table>
         <tbody>
           {rows.map(([label, value]) => <tr key={label}><th>{label}</th><td class="mono">{safeText(value)}</td></tr>)}
+          {outcome.inconclusiveReasonClass ? <tr><th>판정 사유 분류</th><td>{safeText(outcome.inconclusiveReasonClass)}</td></tr> : null}
           <tr>
             <th>reasons</th>
             <td>{outcome.reasons.length === 0 ? '—' : outcome.reasons.map((reason, index) => <div key={index}>{safeText(reasonLabel(reason) ?? reason)}</div>)}</td>

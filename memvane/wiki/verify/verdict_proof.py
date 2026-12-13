@@ -16,12 +16,32 @@ from memvane.kernel.paths import now_iso as _now_iso
 from memvane.wiki.card import api as yaml_scalars, types as wiki_markers
 from memvane.wiki.pipeline.types import (CARD_IMAGE_KIND, LEGACY_HISTORY_UNVERIFIED,
                                          REQUEUE_EXHAUSTED_REASON, REVIEW_RELOAD_MARKER,
-                                         TERMINAL_VERIFY_REASONS, VERIFY_VERDICT_KIND, verify_proof_key)
+                                         TERMINAL_VERIFY_REASONS, VERIFY_RECHECK_KIND, VERIFY_VERDICT_KIND,
+                                         verify_proof_key)
 
 _OPEN_STATES = frozenset(('queued', 'claimed', 'deferred'))
 _TERMINAL_V1_RESULTS = frozenset(('verified', 'kept', 'inconclusive', 'invalid_verdict', 'invalid_extractor_json'))
 _TERMINAL_VERDICTS = frozenset(('pass', 'fail', 'inconclusive'))
 PUBLISH_HELD_RESULT = 'publish_held'
+INCONCLUSIVE_REASON_CLASSES = frozenset(('infra', 'insufficient_evidence', 'partial_support'))
+
+
+def inconclusive_reason_class(reasons, claims):
+    signals = {reason.strip().lower() for reason in reasons
+               if isinstance(reason, str) and reason.strip().isascii()} & INCONCLUSIVE_REASON_CLASSES
+    support = {claim['supported'] for claim in claims
+               if isinstance(claim, dict) and type(claim.get('supported')) is bool}
+    if support == {True, False}:
+        signals.add('partial_support')
+    return next(iter(signals)) if len(signals) == 1 else 'unknown'
+
+
+def inconclusive_fields(verdict, recorded):
+    if verdict != 'inconclusive':
+        return {}
+    value = (recorded or {}).get('inconclusiveReasonClass')
+    known = isinstance(value, str) and value in INCONCLUSIVE_REASON_CLASSES
+    return {'inconclusiveReasonClass': value if known else 'unknown'}
 
 
 def canonical_revisions(raw) -> list[dict] | None:
@@ -88,6 +108,7 @@ def build_verdict_row(
         'producedBy': produced_by,
         'ts': ts or _now_iso(),
         'origin': origin,
+        **inconclusive_fields(verdict, recorded),
     }
     if pending_publish and isinstance(recorded, dict):
         row['pendingPublish'] = True
@@ -334,7 +355,7 @@ def v1_verdicts(root: Path, config: dict):
 def _empty_outcome_index() -> dict:
     return {
         'jobs': {}, 'verdicts': {}, 'logs': {}, 'auditLogs': {},
-        'cardImages': {}, 'generations': {}, 'reloadMarked': False, 'protectedVerdicts': {},
+        'cardImages': {}, 'generations': {}, 'reloadMarked': False, 'protectedVerdicts': {}, 'rechecks': {},
     }
 
 
@@ -359,6 +380,7 @@ def _index_from_ledger(project_root, target_paths) -> dict:
         reload_marked = store.meta_get(REVIEW_RELOAD_MARKER) is not None
         verdicts, card_images, job_records, log_rows, generations = _ledger_rows(store, target_paths)
         protected = store.protected_review_records(target_paths)
+        rechecks = store.suppression_rows(VERIFY_RECHECK_KIND, target_paths)
     for rec in job_records:
         jobs_by_target.setdefault(rec['targetPath'], []).append(rec)
     for row in log_rows:
@@ -375,6 +397,7 @@ def _index_from_ledger(project_root, target_paths) -> dict:
         'jobs': jobs_by_target, 'verdicts': verdicts, 'logs': logs_by_target,
         'auditLogs': audit_logs_by_target, 'cardImages': card_images,
         'generations': gens_by_target, 'reloadMarked': reload_marked, 'protectedVerdicts': protected,
+        'rechecks': rechecks,
     }
 
 
@@ -518,6 +541,7 @@ def _outcome_from_verdict(verdict_row: dict, open_job: dict | None, terminal_job
         'ts': verdict_row.get('ts'),
         'jobState': job['state'] if job else default_state,
         'jobReason': job['reason'] if job else default_reason,
+        **inconclusive_fields(verdict, verdict_row),
     }
 
 
@@ -532,6 +556,7 @@ def _outcome_from_recovered_audit(row: dict) -> dict:
         'ts': row.get('ts') if isinstance(row.get('ts'), str) else None,
         'jobState': 'done',
         'jobReason': result if isinstance(result, str) else None,
+        **inconclusive_fields(row.get('verdict'), row),
     }
 
 
@@ -563,6 +588,7 @@ def _outcome_from_job(job: dict, log: dict) -> dict:
             'ts': log.get('ts') or recorded.get('ts'),
             'jobState': job['state'],
             'jobReason': job['reason'],
+            **inconclusive_fields(verdict, recorded),
         }
     reasons = log.get('reasons')
     if not reasons and job['state'] == 'dropped' and job['reason'] == REQUEUE_EXHAUSTED_REASON:
@@ -575,6 +601,7 @@ def _outcome_from_job(job: dict, log: dict) -> dict:
         'ts': log.get('ts'),
         'jobState': job['state'],
         'jobReason': job['reason'],
+        **inconclusive_fields(log.get('verdict'), log),
     }
 
 
@@ -603,7 +630,12 @@ def match_verify_outcome(index: dict, target_path: str, card_sha256: str, revisi
             sup = index.get('protectedVerdicts', {}).get(verify_proof_key(target_path, origin, proof))
     if proof is not None and isinstance(sup, dict) and sup.get('bodyHash') == proof:
         payload = sup.get('payload') if isinstance(sup.get('payload'), dict) else {}
-        return _outcome_from_verdict(payload, open_job, terminal_job)
+        out = _outcome_from_verdict(payload, open_job, terminal_job)
+        recheck = index.get('rechecks', {}).get(target_path) or {}
+        recheck_payload = recheck.get('payload') or {}
+        if recheck.get('bodyHash') == proof and recheck_payload.get('origin') == origin:
+            out.update(autoReverifyState=recheck_payload.get('state'), autoReverifyReason=recheck_payload.get('reason'))
+        return out
     if open_job is not None:
         return _outcome_from_job(open_job, _matching_log(logs, card_sha256, rev_digest, fallback_job=None))
     if terminal_job is not None:

@@ -98,10 +98,14 @@ def publish_first_card(root: Path, wiki_root: Path, job: dict, image: bytes, *, 
     if unresolved_pending_refreshes_strict(root) is None:
         return False
     tx_id = uuid.uuid4().hex
-    if review and not enqueue_review(root, {**job, '_publishOrigin': 'publish:' + tx_id}):
-        return False
     generation = _first_card_generation(manifest, job, image, review=review) if isinstance(manifest, dict) else manifest
     try:
+        if review:
+            with _open(root) as store:
+                # Rule 1: publish only after the actual review row is durable.
+                job_id = store.append_first_review({**job, '_publishOrigin': 'publish:' + tx_id})
+            if generation is not None:
+                generation['initialReviewJobId'] = job_id
         wiki = Path(wiki_root).resolve()
         # 1번 기준: 게시 결과가 published가 아니면 호출자(compile)가 실패를 보고해야 한다.
         outcome = pipeline.publish_card(root, wiki, target.resolve().relative_to(wiki), image,
@@ -505,15 +509,43 @@ def _deferred_review_environment(root, config):
     return config, lambda job: observed(job.get('engine'))
 
 
+def auto_resume_state(root, config, job, publish):
+    """Read the current image and only resume a stored pass on fresh source bytes."""
+    from memvane.wiki.verify.wiki_verify_worker import source_freshness
+
+    anchor = job.get('_autoReverify') or job['_retroReview']
+    root = Path(root).resolve()
+    wiki = _wiki_dir(root, config)
+    target = root / job['targetPath']
+    try:
+        card = _card_at(root, wiki, job['targetPath'], raise_transient=True)
+        if card is None or target.lstat().st_ino != anchor['inode']:
+            return 'obsolete'
+    except FileNotFoundError:
+        return 'obsolete'
+    except OSError:
+        return 'waiting'
+    if hashlib.sha256(card[0]).hexdigest() != anchor['cardSha256'] or _machine_generated(card[1]) is None:
+        return 'obsolete'
+    if publish:
+        freshness = source_freshness(root, config, job)
+        if freshness is None or freshness.get('state') != wiki_markers.FRESH:
+            return 'waiting'
+    return 'ready'
+
+
 def has_runnable_deferred_reviews(root, config=None):
     """Read the wake boundary without changing the deferred row or its candidate."""
     from memvane.wiki.pipeline import api as pipeline
 
     try:
         config, context_for = _deferred_review_environment(root, config)
+        state = lambda job, publish: auto_resume_state(root, config, job, publish)
         with pipeline.open_pipeline(root, readonly=True) as store:
-            return store.has_legacy_deferred_reviews() or (_verify_enabled(config) and any(
-                store.environment_review_payloads(context_for, exclude_offered=True)))
+            return store.has_legacy_deferred_reviews() or (_verify_enabled(config) and (
+                pipeline.needs_recheck_plan(root)
+                or any(store.environment_review_payloads(context_for, exclude_offered=True))
+                or any(store.auto_deferred_reviews(context_for, state, exclude_offered=True))))
     except (OSError, ValueError, sqlite3.Error):
         return None
 
@@ -531,6 +563,9 @@ def remember_deferred_review_offer(root):
                 # Recording the offer suppresses a second sync wake. The selected pass
                 # keeps matching deferred reviews pending until verify can resume them.
                 store.remember_environment_review_offer(context_for)
+                # Rule 3: the real owner takes the offer only in its own environment.
+                store.resume_auto_reviews(context_for, lambda job, publish: auto_resume_state(
+                    root, config, job, publish), offer_only=True)
     except (OSError, ValueError, sqlite3.Error):
         # Rule 3: a stored offer is only a hint to avoid asking twice.
         pass

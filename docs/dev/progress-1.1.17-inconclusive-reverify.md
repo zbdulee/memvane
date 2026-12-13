@@ -501,8 +501,8 @@ PY
 | 기호 | 제품 호출부·reader | 시험 호출부·writer 근거 |
 | --- | --- | --- |
 | `_account_for_write` | 일반·초기 backfill·capacity의 `_publish_round` | `AgePrune`가 초기 backfill·capacity의 실제 정형 오류를 만들고 저장 답을 재사용한다. |
-| `_compile_locked`, `compile_sibling_answer_digest`, `compile_sibling_result` | `wiki_compile.main`은 active 예약의 digest를 읽는다. `CompileWork.write_sibling`은 정확한 ticket을 읽고 `_writer_preflight_result`는 이전 digest의 동일 canonical 대상을 조회한다. `_publish_round` → `_write_round_candidate`가 `imageDigest`와 형제 순번을 묶는다. | `CompileLoop.real_writer`가 예약 인자를 전달한다. 최초/부활 게시 writer는 publish origin과 `reviewState`를 남긴다. 교체 writer는 교체 verify 행과 origin 없는 generation을 같은 tx에 넣는다. 두 writer 모두 `_compile_history`의 `compileSibling`·`compileAnswerDigest`를 보존한다. 출시 v1.1.16의 게시·교체 writer에는 두 필드가 없다. |
-| `CompileWork.open`, `FrozenWork.answer`, `backfill_checkpoint` | `open_compile_work` → `process_job`, `_extract_for_job`, frozen/capacity checkpoint reader, `compile_writer_due`, `has_waiting_work`, `compile_sibling_answer_digest`, `backfill_checkpoint_bindings` | 현재 checkpoint writer는 `FrozenWork._save`, `CompileWork`의 답·분할·형제 예약·종결 기록, `CapacityWork._save`다. 파싱할 수 없는 상태는 scheduling과 정리에서 보존하고 실제 source owner가 `compile_checkpoint_corrupt` 정산으로 닫는다. `finish_claim`·retention이 완료 기록을 정리한다. 출시 v1.1.16의 `FrozenWork`·`CapacityWork`는 별도 소유 proof로 저장한다. P14는 출시 writer가 저장한 답을 현재 worker가 추가 추출 없이 게시하는 것을 확인한다. |
+| `_compile_locked`, `compile_sibling_context`, `compile_sibling_result` | `wiki_compile.main`은 active 예약의 digest를 읽는다. `CompileWork.write_sibling`은 정확한 ticket을 읽고 `_writer_preflight_result`는 이전 digest의 동일 canonical 대상을 조회한다. `_publish_round` → `_write_round_candidate`가 `imageDigest`와 형제 순번을 묶는다. | `CompileLoop.real_writer`가 예약 인자를 전달한다. 최초/부활 게시 writer는 publish origin과 `reviewState`를 남긴다. 교체 writer는 교체 verify 행과 origin 없는 generation을 같은 tx에 넣는다. 두 writer 모두 `_compile_history`의 `compileSibling`·`compileAnswerDigest`를 보존한다. 출시 v1.1.16의 게시·교체 writer에는 두 필드가 없다. |
+| `CompileWork.open`, `FrozenWork.answer`, `backfill_checkpoint` | `open_compile_work` → `process_job`, `_extract_for_job`, frozen/capacity checkpoint reader, `compile_writer_due`, `has_waiting_work`, `compile_sibling_context`, `backfill_checkpoint_bindings` | 현재 checkpoint writer는 `FrozenWork._save`, `CompileWork`의 답·분할·형제 예약·종결 기록, `CapacityWork._save`다. 파싱할 수 없는 상태는 scheduling과 정리에서 보존하고 실제 source owner가 `compile_checkpoint_corrupt` 정산으로 닫는다. `finish_claim`·retention이 완료 기록을 정리한다. 출시 v1.1.16의 `FrozenWork`·`CapacityWork`는 별도 소유 proof로 저장한다. P14는 출시 writer가 저장한 답을 현재 worker가 추가 추출 없이 게시하는 것을 확인한다. |
 | `_run_split`, `_split_answer`, `call_paid` | `_run_split`과 `_split_answer`가 `_previous_split_entry`로 증명을 읽는다. `split_over_budget`가 `_split_answer`를 호출한다. 추출 `_attempts`와 검수 `_paid_verdict`도 `call_paid`를 호출한다. | `CompileLoop`가 유료 slot 쓰기 전 실패, 저장 답 재생과 권한 상실을 구분한다. 출시 archive의 `split_over_budget`·추출 worker·검수 worker가 구 `track_paid_attempt`와 `note_transport_failure` 행을 쓴다. 현 `track_paid_attempt`가 구 `entered/interrupted`를 진입 수로 이관한다. |
 | `record_verify_verdict` | `_record_raw_verdict` 및 게시 보류 저장 | `Transient.test_p02_claim_loss_keeps_the_previous_paid_entry`가 claim 반환 후 같은 실제 writer의 거부를 확인한다. 출시 v1.1.16의 `_record_raw_verdict`도 같은 판정 행 writer를 사용한다. |
 
@@ -587,6 +587,48 @@ CodeGraphContext는 `repo_path`가 있어도 같은 이름의 다른 worktree �
 - B47–B54는 기존 raw writer, publish/discard intent, 종결 CAS의 실제 쓰기를 경계마다 중단한다. 조회는 `memvane:logs`의 readonly reader를 격리 프로젝트에서 호출하고, 원장 사건 수 및 집계와 adapter 호출 수를 대조한다. 같은 초·로그 보존 정리·유료 판정 미정산에서 기존 카드의 판정 이력과 전이를 별개로 센다.
 - R33–R42·R44–R47은 실제 카드·source snapshot·과거 review writer로 인용을 만든다. 실제 archive/retention을 사용해 raw가 없는 입력을 구성한다. 계획·소비 tx의 전후와 추출·검수의 답 쓰기 경계를 중단하고 claim·게시 앞에서 원문을 변경하거나 삭제한다. 로그·UI의 사유별 숫자, 동일 source ID와 종결 영수증, 후속 pass의 새 행 0을 확인한다. R38은 일시 I/O 변형의 재확인 횟수와 제외 사유를, R45는 새 G의 카드 상세 이유를, R47은 계획 변경 뒤 인계와 호출의 증분 0을 단정한다. 사전검사와 인계 예약의 adapter 진입 0, 소급 최대치와 재생성 추출·검수의 별도 집계를 단정한다.
 - P15a–P15d는 기존 `resume_environment_reviews`와 일반 reload·sync wake, 새 자동 reconcile을 모두 사용한다. 각각의 실제 publish/replace writer가 남긴 job ID·claim·proof, `deferred` 소유·wake 및 완료 결과를 비교한다. 동일 대상의 실제 교환과 오래된 claim에서 다른 writer의 값을 덮지 않는지 확인한다. [기존 환경 재개](../../memvane/wiki/pipeline/verify_queue.py#L70) · [일반 복구 분류](../../memvane/wiki/pipeline/review_reload.py#L433)
+
+## B단계 구현 확인
+
+### CGC 영향과 영속 데이터
+
+| 영속 데이터·기호 | 제품 writer·reader | 시험 호출부와 출시 입력 |
+| --- | --- | --- |
+| 첫 게시 `card_generations.initialReviewJobId`, `_publishOrigin` | `wiki_compile`의 첫 게시와 부활 → `publish_first_card` → `append_first_review`와 `publish_card` → `finish_publish_txn`. `_queue_unsettled`·`_append_manual`의 `bind_first_review`가 비활성 게시나 무과금 증거가 있는 첫 행을 결속한다. `reserve_followup`·`_published_generation_matches`·`_generation_entry`·상세 조회가 읽는다. | `test_review_rows`, `test_discard_transition`, `test_compile_loop_110`가 실제 큐와 게시를 거친다. v1.1.16 `publish_first_card`는 `_publishOrigin`과 게시 generation을 쓰며 `initialReviewJobId`는 없다. v1.1.2 JSONL manifest는 이관 writer가 읽는다. |
+| `verify_jobs._verdict`, `verifyInput`, `inconclusiveReasonClass` | `run_adapter`·`emit_verdict`의 내장 실행 모델·effort·프롬프트 해시 → `run_extractor` → `_invoke_review_plan`·`_with_observed_verify_input` → `_record_raw_verdict`·`record_verify_verdict`. `process_row`, `_commit_kept_atomic`, `verdict_row_from_job`, `match_verify_outcome`가 정산 및 조회에 쓴다. | `test_adapter_effort`·`test_adapter_isolation`은 실제 adapter 경계를 사용한다. `test_discard_transition`·`test_wiki_verify_worker`는 가짜 provider 위의 실제 raw writer를 사용한다. v1.1.16 `_record_raw_verdict`는 raw와 기존 `verify_verdict`를 쓰며 실행 동등성 및 사유 분류 필드는 없다. |
+| `verify_recheck`, 기존 `verify_jobs` 상태와 paid-attempt | `commit_negative_kept_and_finish`는 최초 행·영수증·두 번째 행을 함께 쓴다. `claim_verify_batch`, `recover_dead_claims`, `stop_exhausted_auto_review`, `finish_verify_job`, `_commit_discard_stage3`가 큐와 정산 경계를 소유한다. `resume_auto_reviews`는 자동 환경·게시 보류를 재개한다. `review_reload`, `selected_execution`, `product_sync_worker`, `prune_terminal`·`prune_absent_progress`, 카드 상세가 읽는다. `_start_paid_attempt`·`track_paid_attempt`는 새 세대 재생성의 단일 잠재 진입을 기존 원장에 둔다. | `test_pipeline_store`·`test_retention`과 `test_discard_transition`의 제품 writer fixture가 사용한다. v1.1.16 `claim_verify_batch`·`finish_verify_job`·`_commit_discard_stage3`·`track_paid_attempt`는 기존 원장만 쓴다. 구 worker 동시 실행은 지원하지 않는다. |
+| 소급 `pipeline_meta.wiki_verify_retroactive_1117`, 소급·재생성 영수증, source 작업 | `prepare_plan` → `publish_recheck_plan`·`consume_recheck_plan_entry`. `process_job`·`_attempts`·`_publish_extracted`와 `compile_sibling_context`·`_writer_preflight_result`가 한 G와 source claim에 결속한다. `publish_first_card`가 새 세대와 첫 검수를 쓰고 `finish_claim`이 인계를 닫는다. `pipeline_summary`·`wiki_adapters`·대시보드가 공개값을 읽는다. | 출시 v1.1.16 archive의 실제 게시·검수 writer를 사용한 `test_discard_transition`과 `test_compile_loop_110`로 소급 입력을 만든다. 출시 `_insert_job`·`finish_claim`·`FrozenWork`는 기존 source 행과 checkpoint를 쓴다. 출시 writer는 소급 표지나 영수증을 쓰지 않는다. |
+| `audit_events.kind=verify_log`의 `wiki.verify.transition`·`wiki.verify.retroactive.plan` | `settle_followup`·`publish_plan`이 같은 트랜잭션에 쓴다. `verify_transition_counts`·`skills/logs/scripts/logs.py verify-transitions`·`prune_audit`가 읽는다. 상태 복구 reader에는 기존 `verdict`·`result` 필드를 제공하지 않는다. | `test_discard_transition`가 트랜잭션 경계와 한 건의 전이를 대조한다. v1.1.16 `log_verdict`는 일반 검수 감사 행을 쓴다. |
+| 카드 frontmatter `status`, `publish_txns`, discard intent | `publish_first_card`·`publish_card`·`_commit_verified_image`·`discard_card_exchange`가 기존 게시 스탬프와 저장 intent를 사용한다. `recover_card_intents`·`process_row`·`auto_resume_state`와 freshness·lifecycle·대시보드가 상태를 읽는다. | `test_discard_transition`·`test_wiki_verify_worker`·`test_compile_loop_110`이 게시 및 교환을 확인한다. v1.1.16의 `publish_card`·`stamp_verification`·`discard_card_exchange`가 같은 게시·상태 구조를 쓴다. |
+
+### B단계 시험 매핑
+
+아래에는 실제 어댑터 진입 수와 원장·카드 상태를 직접 단정하는 시험과 해당 변형을 적는다. 나머지 설계 변형은 위의 회귀 시험 계획을 따른다.
+
+| 칸과 확인 범위 | 시험 파일과 메서드 |
+| --- | --- |
+| A01–A03, B04 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_automatic_recheck_runs_once_for_the_publish_generation` |
+| A12 (검수 비활성) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_verify_disabled_after_the_first_verdict_closes_the_unpaid_followup` |
+| A13·A26 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_both_first_review_writers_bind_the_disabled_publication` |
+| A20 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_same_time_and_bytes_from_a_new_publication_create_a_distinct_automatic_review` |
+| A27·A30 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_first_review_zero_charge_receipt_outlives_the_terminal_job_and_resumes` |
+| A31–A33 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_reason_class_is_observational_for_all_valid_first_verdicts` |
+| B01 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_first_queue_commit_without_publication_cannot_become_the_automatic_anchor` |
+| B03, B47 (예약 rollback) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_uncommitted_automatic_reservation_reuses_the_saved_first_verdict` |
+| B05–B08 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_second_review_replays_after_each_pre_raw_crash_boundary` |
+| B09, B10·B48–B50 (게시 전후 재개) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_second_pass_recovery_uses_the_original_render_and_audits_once` |
+| B19–B20 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_retention_keeps_the_first_review_while_its_followup_is_open` |
+| B24, B34·B53 (실패 환경 반복과 복구) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_automatic_review_waits_for_a_new_environment_after_proven_cli_absence` |
+| B31 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_automatic_pass_waits_for_the_same_source_and_reuses_the_answer` |
+| B51, C04 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_host_fingerprint_limits_only_automatic_discard` |
+| C01 (maxSourceChars) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_verify_input_change_closes_the_same_automatic_review_before_charging` |
+| C03 (모델 ID), C32–C33 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_unknown_model_keeps_the_first_inconclusive_and_records_why` |
+| C09·C27, R18·R33 (v1.1.16, fail→pass) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_retroactive_plan_publishes_its_estimate_before_the_first_claim` |
+| R22·R26 (16회, 75/127 교대) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_retroactive_two_rows_reach_but_do_not_exceed_sixteen_potential_entries` |
+| R35 (인용 없는 판정) | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_r35_missing_quote_regenerates_the_same_card_with_one_extraction_and_one_first_review` |
+| P15a (일반 resume 먼저) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_general_environment_resume_does_not_take_an_automatic_job` |
+
+검증 스크립트는 A단계와 같은 정규식과 AST 조회를 사용한다. 이 절에서 추출 범위는 `### B단계 시험 매핑`부터 다음 `##`까지다.
 
 ## 코디네이터에게 요청할 SQL
 

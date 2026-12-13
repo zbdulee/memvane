@@ -682,7 +682,9 @@ class PipelineStore(DecisionLedgerMixin, DiscardExchangeMixin, JobQueueMixin, Ve
         """
         with self._write_tx() as cur:
             open_row = cur.execute(
-                "SELECT 1 FROM verify_jobs WHERE target_path = ? AND state IN ('queued', 'claimed') LIMIT 1",
+                "SELECT 1 FROM verify_jobs WHERE target_path = ? AND (state IN ('queued', 'claimed') OR "
+                "(state='deferred' AND (json_extract(payload_json, '$._autoReverify') IS NOT NULL OR "
+                "json_extract(payload_json, '$._retroReview') IS NOT NULL))) LIMIT 1",
                 (str(payload.get('targetPath') or ''),),
             ).fetchone()
             if open_row is not None:
@@ -716,7 +718,13 @@ class PipelineStore(DecisionLedgerMixin, DiscardExchangeMixin, JobQueueMixin, Ve
                 return False
         if before_insert is not None:
             before_insert()
-        self._insert_job(cur, queue, payload, time.time_ns())
+        now = time.time_ns()
+        job_id = self._insert_job(cur, queue, payload, now)
+        if queue == 'verify':
+            from memvane.wiki.pipeline.reverify import bind_first_review
+
+            # Rule 1: an eligible disabled generation and the manual first-review row bind atomically.
+            bind_first_review(cur, payload, job_id, now)
         if progress is not None:
             self._write_meta(cur, *progress)
         if receipt is not None:

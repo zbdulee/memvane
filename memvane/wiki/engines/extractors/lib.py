@@ -11,6 +11,7 @@ and as duplicate judges: {"task": "dedup"} compares two card bodies and emits
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -573,17 +574,36 @@ def _task_phase(payload):
     return "semanticDedup" if task == "dedup" else "generation"
 
 
-def _configured_call(build_cmd, engine, payload):
+def _configured_model_effort(engine, payload):
     requested = _requested_effort(payload)
     if engine not in DEFAULT_MODELS:
-        return build_cmd, requested
+        return None, requested
     from memvane.wiki.engines.user_settings import DEFAULT_EFFORTS, settings
     phase = _task_phase(payload)
     policy = settings(request=(engine, phase, requested))
     if policy["phaseClis"][phase] == "host":
-        return partial(build_cmd, model=DEFAULT_MODELS[engine]), requested or DEFAULT_EFFORTS[phase]
+        return DEFAULT_MODELS[engine], requested or DEFAULT_EFFORTS[phase]
     model = policy["phaseModels"][engine].get(phase) or policy["models"][engine] or DEFAULT_MODELS[engine]
-    return partial(build_cmd, model=model), policy["reasoningEffort"][engine][phase]
+    return model, policy["reasoningEffort"][engine][phase]
+
+
+def _configured_command(build_cmd, engine, payload):
+    model, effort = _configured_model_effort(engine, payload)
+    if engine in DEFAULT_MODELS:
+        build_cmd = partial(build_cmd, model=model)
+    return build_cmd, model, effort
+
+
+def verify_invocation_identity(model, prompt, effort):
+    if not isinstance(model, str) or not model.strip():
+        return None
+    return {'model': model.strip(), 'prompt': hashlib.sha256(prompt.encode('utf-8')).hexdigest(),
+            'template': hashlib.sha256(_VERIFY_PROMPT_TEMPLATE.encode('utf-8')).hexdigest(), 'effort': effort}
+
+
+def planned_verify_invocation(engine, payload):
+    model, effort = _configured_model_effort(engine, payload)
+    return verify_invocation_identity(model, build_verify_prompt(payload), effort)
 
 
 def _qmd_reasoning_effort(requested, *, applied=None, status="unsupported", reason="not_requested") -> dict:
@@ -607,7 +627,7 @@ def emit(candidates_obj: dict, effort: dict | None = None) -> int:
     return 0
 
 
-def emit_verdict(verdict_obj: dict, effort: dict | None = None) -> int:
+def emit_verdict(verdict_obj: dict, effort: dict | None = None, invocation: dict | None = None) -> int:
     if not isinstance(verdict_obj, dict) or verdict_obj.get("verdict") not in VERDICT_VALUES:
         return 1
     out = {
@@ -617,6 +637,8 @@ def emit_verdict(verdict_obj: dict, effort: dict | None = None) -> int:
     }
     if effort is not None:
         out = _with_qmd(out, effort)
+    if invocation is not None:
+        out['_qmd']['verifyInvocation'] = invocation
     print(json.dumps(out, ensure_ascii=False))
     return 0
 
@@ -675,7 +697,7 @@ def run_adapter(
     if snapshot is None:
         return _emit_not_started(CLI_ABSENT, 'cli_absent')
     timeout = int(payload.get("timeout") or _extractor_env("MEMVANE_EXTRACTOR_TIMEOUT") or 120)
-    build_cmd, requested = _configured_call(build_cmd, engine, payload)
+    build_cmd, model, requested = _configured_command(build_cmd, engine, payload)
     effort = _qmd_reasoning_effort(
         requested,
         applied=requested if supports_effort and requested else None,
@@ -712,7 +734,8 @@ def run_adapter(
     if out is None:
         return code
     if task == "verify":
-        return emit_verdict(extract_verdict(out), effort)
+        invocation = verify_invocation_identity(model, prompt, effort['applied'])
+        return emit_verdict(extract_verdict(out), effort, invocation)
     if task == "dedup":
         return emit_dedup_verdict(extract_dedup_verdict(out), effort)
     return emit(extract_candidates(out), effort)

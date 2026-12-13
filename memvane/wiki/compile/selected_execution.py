@@ -455,13 +455,20 @@ def _compile_idle(project: Path, source: Path, verify: Path, bound, *, include_l
             os.close(run_lock)
 
 
+def _startup_wiki_work(project):
+    from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.verify import api as wiki_verify
+
+    return pipeline.needs_v1_migration(project) or wiki_verify.has_runnable_deferred_reviews(project) is True
+
+
 def _idle_locked(project: Path, source: Path, verify: Path, bound, *, include_lifecycle: bool = True, probe_publish=False):
     from memvane.wiki.card import api as wiki_freshness
     from memvane.wiki.pipeline import api as pipeline
     from memvane.wiki.workspace import api as workspace
     try:
         # Before the 1.x cutover marker the next worker pass still has the migration to run.
-        if pipeline.needs_v1_migration(project):
+        if _startup_wiki_work(project):
             return False
         if include_lifecycle and workspace.claim_lifecycle(project, pending=True) is True:
             return False
