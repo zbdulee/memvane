@@ -34,7 +34,7 @@ rotation needs it exclusive, so a rotation never moves a file a writer is
 about to append to. Every lock is non-blocking: rotation is skipped while any
 writer holds the lock, a writer retries the shared lock at most
 ``LOCK_ATTEMPTS`` times ``LOCK_WAIT`` apart (a rotation lasts two renames) and
-otherwise drops the line, and a busy refusal counter drops its increment.
+otherwise drops and counts the line, and a busy refusal counter drops its increment.
 While rotation cannot get the lock, the live file grows at most to
 ``HARD_LIMIT_FACTOR`` rotation sizes; past that, lines are dropped and
 counted, and since dropping writers take no lock the next writer rotates. A
@@ -48,9 +48,9 @@ budget. ``wiki_tail`` renders only ``wiki`` events with a known outcome, a
 relative path without control, format (bidi, zero-width) or separator
 characters, and a title with those characters replaced and capped.
 
-Refusals. A write that fails after the state root is proven (the file is a
-symlink, foreign or not regular, or the write itself fails) increments the
-``refused`` counter in ``events.refused.json`` beside it; a process also
+Refusals. A write that fails after the state root is proven (the shared log
+lock stays busy, the file is unsafe, or the write itself fails) attempts to
+increment the ``refused`` counter in ``events.refused.json`` beside it; a process also
 carries its unwritten count as ``dropped`` on its next written line. A state
 root that fails the walk is reported by ``inspect`` (the logs skill) instead,
 so an empty log is always explained.
@@ -463,7 +463,8 @@ def _write(state_root, data: bytes) -> str | None:
             _count_refusal(dfd, 'events_over_hard_cap')
             return 'events_over_hard_cap'
         if not _try_lock(lock_fd, fcntl.LOCK_SH, LOCK_ATTEMPTS):
-            # A rotation held the lock past the bounded wait: drop, never block.
+            # Q1 reads the count as evidence of loss; drop the row and count it without waiting on the counter lock.
+            _count_refusal(dfd, 'events_lock_busy')
             return 'events_lock_busy'
         try:
             try:

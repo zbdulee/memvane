@@ -4,6 +4,10 @@
 
 구현: `diagnostic_trace.py`, `event_log.py`, `job_telemetry.py`, `event_queries.py`, `event_summary.py`, `slo.py`, `search_need_slo.py`.
 
+설치의 `events.lock`을 공유 모드로 얻지 못하면 bounded retry 뒤 행을 버리고 `events.refused.json`의 `refused`에 1을 더하며 마지막 사유를 `events_lock_busy`로 남긴다. 카운터 잠금은 한 번만 시도한다. 카운터가 잠겨 있거나 쓰기에 실패하면 그 증분은 남지 않는다. 같은 프로세스가 다음 행을 쓰면 그때까지 버린 행 수를 `dropped`에 싣는다.
+
+단일 설치의 `memvane:logs` 텍스트 헤더는 누적 거절 건수와 마지막 사유를 표시한다. 출시 smoke Q1 수집기는 사유와 관계없이 고정 시점의 건수와 수집 시점의 건수를 비교한다. 대시보드와 이벤트 집계는 `events.jsonl` 행을 사용한다.
+
 ## 이벤트 조회 (읽기 전용)
 
 `event_log.read`가 돌려준 행을 파일 없이 가공한다. 쓰기와 파일 열기는 하지 않는다. `slo.install_size`와 `identity` 줄만 설치의 `route.json`과 위키 root 이름을 읽는다.

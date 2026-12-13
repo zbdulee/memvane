@@ -211,16 +211,16 @@ does not exclude a failed pass whose row is absent from the copy, in two
 cases the file checks cannot see:
 
 - `_write` drops a row when it cannot get the shared lock on `events.lock`
-  within its short retries (`events_lock_busy`), and that refusal does not
-  raise the refusal counter. The process carries its unwritten count as
-  `dropped` only on its next written row; a process that writes no other row
-  leaves no trace.
+  within its short retries (`events_lock_busy`) and tries to increment the
+  refusal counter. A busy counter or counter write failure can lose the
+  increment. A released bundle that omits this reason also leaves the
+  counter unchanged. If the process writes another row, it reports its
+  unwritten count as `dropped` there.
 - A row whose `ts` falls in the window but whose append happens after the
   live file was copied is not in the copy.
 
 The gate run record states this with the result: `PASS (no failure observed
-in the window; rows dropped while the log lock was busy, or appended after
-the copy, are not excluded)`.
+in the window; uncounted drops and appends after the copy remain possible)`.
 
 The reference value (`judge_aged`) computes, after the update:
 

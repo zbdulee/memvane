@@ -96,11 +96,12 @@ class DiagnosticRecordTests(FixtureCase):
         self.assertTrue(fired)
         self.assertIn('marker', [row['event'] for row in event_log.read(self.state)])
 
-    def test_busy_rotation_lock_refuses_without_writing(self):
+    def test_busy_rotation_lock_counts_refusal_without_writing(self):
         import fcntl
         import subprocess
         import sys
-        fd = os.open(self.state / 'events.lock', os.O_RDWR | os.O_CREAT, 0o600)
+        before = event_log.inspect(self.state)['refused']
+        fd = os.open(self.state / event_log.LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             code = ('import sys; from memvane.diagnostics import api; '
@@ -109,7 +110,10 @@ class DiagnosticRecordTests(FixtureCase):
                                     text=True, capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.strip(), 'False')
-            self.assertFalse((self.state / 'events.jsonl').exists())
+            self.assertEqual(event_log.read(self.state), [])
+            info = event_log.inspect(self.state)
+            self.assertEqual(info['refused'], before + 1)
+            self.assertEqual(info['lastRefusal']['reason'], 'events_lock_busy')
         finally:
             os.close(fd)
 
