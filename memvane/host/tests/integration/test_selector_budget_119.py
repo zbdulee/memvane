@@ -368,7 +368,13 @@ class PromptLane(SelectorEntry):
                              name)
         selector = {key: value for key, value in row.items() if key.startswith('selector')}
         strings = {key for key, value in selector.items() if not type(value) in (int, float)}
-        self.assertLessEqual(strings, {'selectorLane', 'selectorDevice', 'selectorCheckpoint'}, selector)
+        self.assertLessEqual(strings, {'selectorLane', 'selectorDevice', 'selectorCheckpoint',
+                                      'selectorClientPhase', 'selectorWorkerPhase'}, selector)
+        self.assertEqual((row['selectorClientPhase'], row['selectorWorkerPhase']), ('worker_reply', 'reply'))
+        for key, field in (('client_deadline_left_ms', 'selectorClientDeadlineLeftMs'),
+                           ('worker_deadline_left_ms', 'selectorWorkerDeadlineLeftMs')):
+            self.assertIn(type(row[field]), (int, float), field)
+            self.assertEqual(row[field], round(resources[key], 3))
 
     def test_a_stalled_prompt_selector_serves_the_ranked_rows(self):
         # Item 18: the service holds the request past the lane budget.
@@ -381,6 +387,10 @@ class PromptLane(SelectorEntry):
         self.assertEqual(row['selectorLane'], 'prompt')
         self.assertLessEqual(row['selectorBudgetMs'], 3000)
         self.assertTrue([note for note in row['notes'] if note.endswith('deadline_expired')], row)
+        self.assertEqual(row['selectorClientPhase'], 'receive')
+        self.assertIn(type(row['selectorClientDeadlineLeftMs']), (int, float))
+        self.assertNotIn('selectorWorkerPhase', row)
+        self.assertNotIn('selectorWorkerDeadlineLeftMs', row)
         self.assertEqual([r['reason'] for r in self.child_log('chosen')],
                          ['resident_service_deadline_expired'])
         # Released after the hook ended: the request is cancelled, not scored.
