@@ -1,0 +1,94 @@
+THIRD_PARTY_NOTICES.md
+  h_42d950683aaaea 34-40
+memvane/_vendor/pathspec/LICENSE
+  h_42d950683aaaea 1-373
+memvane/_vendor/pathspec/NOTICE
+  h_42d950683aaaea 1-8
+memvane/_vendor/pathspec/__init__.py
+  h_42d950683aaaea 1-68
+memvane/_vendor/pathspec/_backends/__init__.py
+  h_42d950683aaaea 1-4
+memvane/_vendor/pathspec/_backends/_utils.py
+  h_42d950683aaaea 1-45
+memvane/_vendor/pathspec/_backends/agg.py
+  h_42d950683aaaea 1-91
+memvane/_vendor/pathspec/_backends/hyperscan/_base.py
+  h_42d950683aaaea 1-78
+memvane/_vendor/pathspec/_backends/hyperscan/base.py
+  h_42d950683aaaea 1-24
+memvane/_vendor/pathspec/_backends/hyperscan/gitignore.py
+  h_42d950683aaaea 1-250
+memvane/_vendor/pathspec/_backends/hyperscan/pathspec.py
+  h_42d950683aaaea 1-257
+memvane/_vendor/pathspec/_backends/re2/_base.py
+  h_42d950683aaaea 1-95
+memvane/_vendor/pathspec/_backends/re2/base.py
+  h_42d950683aaaea 1-18
+memvane/_vendor/pathspec/_backends/re2/gitignore.py
+  h_42d950683aaaea 1-180
+memvane/_vendor/pathspec/_backends/re2/pathspec.py
+  h_42d950683aaaea 1-189
+memvane/_vendor/pathspec/_backends/simple/gitignore.py
+  h_42d950683aaaea 1-104
+memvane/_vendor/pathspec/_backends/simple/pathspec.py
+  h_42d950683aaaea 1-76
+memvane/_vendor/pathspec/_meta.py
+  h_42d950683aaaea 1-70
+memvane/_vendor/pathspec/_typing.py
+  h_42d950683aaaea 1-64
+memvane/_vendor/pathspec/_version.py
+  h_42d950683aaaea 1-5
+memvane/_vendor/pathspec/backend.py
+  h_42d950683aaaea 1-51
+memvane/_vendor/pathspec/gitignore.py
+  h_42d950683aaaea 1-172
+memvane/_vendor/pathspec/pathspec.py
+  h_42d950683aaaea 1-527
+memvane/_vendor/pathspec/pattern.py
+  h_42d950683aaaea 1-259
+memvane/_vendor/pathspec/patterns/__init__.py
+  h_42d950683aaaea 1-12
+memvane/_vendor/pathspec/patterns/gitignore/__init__.py
+  h_42d950683aaaea 1-17
+memvane/_vendor/pathspec/patterns/gitignore/base.py
+  h_42d950683aaaea 1-210
+memvane/_vendor/pathspec/patterns/gitignore/basic.py
+  h_42d950683aaaea 1-320
+memvane/_vendor/pathspec/patterns/gitignore/spec.py
+  h_42d950683aaaea 1-344
+memvane/_vendor/pathspec/patterns/gitwildmatch.py
+  h_42d950683aaaea 1-52
+memvane/_vendor/pathspec/py.typed
+  h_42d950683aaaea 1
+memvane/_vendor/pathspec/util.py
+  h_42d950683aaaea 1-864
+memvane/settings/api.py
+  h_42d950683aaaea 159,161-167
+memvane/settings/config.py
+  h_42d950683aaaea 113-115
+memvane/settings/skip_patterns.py
+  h_42d950683aaaea 1-219
+memvane/settings/source_exclusion.py
+  h_42d950683aaaea 1,6-7,10-25,34-52
+memvane/settings/tests/unit/test_skip_patterns.py
+  h_42d950683aaaea 1-79
+ruff.toml
+  h_42d950683aaaea 2
+scripts/code_quality.mjs
+  h_42d950683aaaea 62
+tests/structure/context-map.json
+  h_42d950683aaaea 2,36
+tests/structure/structure_guard.py
+  h_42d950683aaaea 40-42
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "069c747c9418600565607b6f5748d94052249232",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
