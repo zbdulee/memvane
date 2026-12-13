@@ -12,8 +12,8 @@ import json
 import time
 import uuid
 
-from memvane.wiki.pipeline.decisions import insert_generation
-from memvane.wiki.pipeline.types import PipelineError, SOURCE_ENQUEUED_NS
+from memvane.wiki.pipeline.decisions import _paid_job_prefix, insert_generation
+from memvane.wiki.pipeline.types import PAID_ATTEMPT_KIND, PipelineError, SOURCE_ENQUEUED_NS
 
 QUEUES = {'source': 'compile_jobs', 'verify': 'verify_jobs'}
 MAX_ATTEMPTS = 3
@@ -192,6 +192,17 @@ class JobQueueMixin:
                     blob = pending_blobs[index] if pending_blobs is not None else None
                     self._insert_job(cur, queue, payload, base + index, pending_blob=blob,
                                      stamp_enqueue_time=False)
+            if queue == 'source':
+                completed = cur.execute('SELECT job_id FROM compile_jobs WHERE claim_token=?',
+                                        (claim_token,)).fetchall()
+                for row in completed:
+                    job_id = row['job_id']
+                    prefix = _paid_job_prefix(queue, job_id)
+                    # Rule 1: discard progress only in the transaction that removes its owner.
+                    cur.execute('DELETE FROM suppressions WHERE kind=? AND key>=? AND key<?',
+                                (PAID_ATTEMPT_KIND, prefix, prefix + '\uffff'))
+                    cur.execute("DELETE FROM backfill_checkpoints WHERE json_extract(state_json, "
+                                "'$.binding.sourceJobId')=?", (job_id,))
             cur.execute(f'DELETE FROM {table} WHERE claim_token = ?', (claim_token,))
         return len(remaining)
 

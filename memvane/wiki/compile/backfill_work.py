@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import subprocess
+import time
 
 from memvane.kernel.atomic_rename import canonical_json_bytes
 from memvane.wiki.compile.capacity import BUDGET, HOLD
@@ -16,6 +18,32 @@ from memvane.wiki.pipeline.types import CAPACITY_ANSWER_KIND, SOURCE_ENQUEUED_NS
 
 LIMIT = 8 * 1024 * 1024
 STAGES = ('claimed', 'siblings')
+WRITER_DELAYS = (30, 120, 600)
+_RESPONSE_FINDINGS = frozenset(('missing_title', 'missing_summary', 'unsafe_target_path',
+                                'transcript_like', 'too_many_lines'))
+_BEFORE_JUDGE = frozenset(('unsafe_managed_path', 'unsafe_compile_path', 'card_write_lock_acquire_failed',
+                            'pipeline_migration_pending', 'pending_refresh_unknown', 'discard_intent_pending'))
+_COMPLETE_ACTIONS = frozenset(('created', 'updated', 'candidate', 'merge-needed'))
+
+
+def writer_disposition(result):
+    if not isinstance(result, dict):
+        return 'writer_process_failed'
+    action, reason = result.get('action'), result.get('reason')
+    findings = result.get('findings')
+    findings = frozenset(item for item in findings if isinstance(item, str)) if isinstance(findings, list) else ()
+    if not isinstance(action, str):
+        return 'writer_process_failed'
+    reason = reason if isinstance(reason, str) else None
+    if (reason in _BEFORE_JUDGE or 'discard_intent_pending' in findings
+            or action in ('capacity-deferred', 'split-required')):
+        return 'before_judge'
+    if action == 'rejected' and 'secret_like' not in findings and _RESPONSE_FINDINGS.intersection(findings):
+        return 'response_rejected'
+    if action in _COMPLETE_ACTIONS or 'secret_like' in findings or reason in (
+            'source_folder_excluded', 'target_source_folder_excluded'):
+        return 'complete'
+    return 'writer_write_failed' if action in ('write-failed', 'rejected', 'conflict', 'deferred') else 'writer_process_failed'
 
 
 def digest(data):
@@ -79,6 +107,7 @@ class FrozenWork:
         self.source = (text + '\n').encode()
         self.revision = binding['cohort'][2]
         self.image = None
+        self.source_claim = None
         if row is not None:
             state, raw, self.image = row['state'], row['raw'], row['image']
             if (state.get('version') != 1
@@ -106,7 +135,9 @@ class FrozenWork:
     def _save(self):
         try:
             with _store(self.queue) as store:
-                store.put_backfill_checkpoint(self.key, self.state, self.raw, self.image)
+                # Rule 1: the caller must retain its claim and store the whole transition.
+                store.put_backfill_checkpoint(self.key, self.state, self.raw, self.image,
+                                              source_claim=self.source_claim)
         except (ValueError, sqlite3.Error) as exc:
             raise OSError('backfill checkpoint write failed') from exc
 
@@ -156,6 +187,94 @@ class FrozenWork:
                                                                  'merge-needed'):
             self.state['results'][key] = result
             self._save()
+        return result
+
+
+class CompileWork(FrozenWork):
+    """The answer and write progress owned by one claimed source revision."""
+
+    @classmethod
+    def open(cls, queue, job, revision, source_claim):
+        job_id, _ = source_claim
+        binding = {
+            'sourceJobId': job_id,
+            'sourceJob': {},
+            'cohort': ['compile-source', job.get('selectedRoute'), revision['sha256']],
+        }
+        key = digest(canonical_json_bytes(binding))
+        try:
+            with _store(queue) as store:
+                work = cls(queue, key, '', binding, store.backfill_checkpoint(key), None)
+        except (ValueError, sqlite3.Error) as exc:
+            raise OSError('compile checkpoint unavailable') from exc
+        work.source_claim = source_claim
+        return work
+
+    def invalidate(self, reason=None):
+        self.state.update(stage='claimed', next='native_extractor', rejected=True, terminalReason=reason)
+        for field in ('imageDigest', 'splitAnswer', 'writerAttempts'):
+            self.state.pop(field, None)
+        self.image = None
+        self._save()
+
+    def begin_split(self, partition):
+        self.state['splitUsed'] = True
+        self.state['splitPartition'] = partition
+        self._save()
+
+    def release_split(self):
+        self.state.pop('splitUsed', None)
+        self._save()
+
+    def write_sibling(self, key, writer):
+        if key in self.state['results']:
+            return self.state['results'][key]
+        attempts = self.state.setdefault('writerAttempts', {})
+        previous = attempts.get(key, {})
+        count = previous.get('count', 0)
+        if count:
+            with _store(self.queue, readonly=True) as store:
+                committed = store.compile_sibling_result(f'{self.key}:{key}')
+            if committed is not None:
+                self.state['results'][key] = committed
+                del attempts[key]
+                self._save()  # Rule 1: replay this effect instead of calling the writer again.
+                return committed
+        now = time.time()
+        if previous.get('due', 0) > now:
+            return {'action': 'deferred', 'reason': 'writer_retry_wait', 'nextDue': previous['due']}
+        if count > len(WRITER_DELAYS):
+            return {'action': 'writer-terminal', 'reason': previous.get('failure', 'writer_process_failed')}
+        step = {'count': count + 1, 'due': now + WRITER_DELAYS[count] if count < len(WRITER_DELAYS) else 0}
+        attempts[key] = step
+        self._save()  # Rule 1: store the reservation before the child can reach the judge.
+        result = self._run_writer(key, writer, attempts, previous, step)
+        self._save()  # Rule 1: a slot or completed result applies only after commit.
+        return result
+
+    def _run_writer(self, key, writer, attempts, previous, step):
+        try:
+            result = writer()
+        except (OSError, subprocess.SubprocessError):
+            result = None
+        outcome = writer_disposition(result)
+        if outcome == 'before_judge':
+            if previous:
+                attempts[key] = previous
+            else:
+                del attempts[key]
+        elif outcome == 'complete':
+            self.state['results'][key] = result
+            del attempts[key]
+        elif outcome == 'response_rejected':
+            return {'action': 'response-rejected', 'findings': result.get('findings')}
+        else:
+            step['failure'] = outcome
+            if step['due']:
+                step['due'] = time.time() + WRITER_DELAYS[step['count'] - 1]
+                result = {'action': 'deferred', 'reason': 'writer_retry_wait', 'nextDue': step['due']}
+            else:
+                result = {'action': 'writer-terminal', 'reason': outcome}
         return result
 
 

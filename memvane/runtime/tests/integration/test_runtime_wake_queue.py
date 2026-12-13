@@ -263,6 +263,48 @@ class DrainThroughSeam(FixtureCase):
         self.assertEqual((later['ack'], later['count'], later['due'], later.get('stalled')),
                          (False, 0, 100 + 86400 * 3 + policy.RETRY_MAX_SECS, None))
 
+    def test_p27_p32_compile_paths_wake_pulls_due_and_preserves_inflight_request(self):
+        target = '/synthetic/compile-paths'
+        self.queue.offer('laya-compile', target, now=0)
+
+        def unavailable(_row):
+            raise policy.DispatchFailure('target_deferred', detail='deferred:deferred:compile_paths_unavailable')
+
+        self.drain(unavailable, wall=10)
+        row, = self.rows()
+        self.assertEqual((row['due'], row['attempts']), (310, 0))
+        self.queue.offer('laya-compile', target, now=20, pull_due=True)
+        self.assertEqual([(item['id'], item['due']) for item in self.rows()], [(row['id'], 20)])
+
+        def unavailable_with_manual_request(work):
+            self.queue.offer('laya-compile', target, now=21, pull_due=True)
+            unavailable(work)
+
+        self.drain(unavailable_with_manual_request, wall=20)
+        self.assertEqual([(item['id'], item['due'], item['attempts']) for item in self.rows()], [(row['id'], 20, 0)])
+        observed = []
+        self.drain(lambda work: observed.append(work['id']) or True, wall=21)
+        self.assertEqual((observed, self.rows()), ([row['id']], []))
+
+    def test_p30_writer_deadline_does_not_count_wake_failures_or_progress_stall(self):
+        target = '/synthetic/writer-retry'
+        self.queue.offer('laya-compile', target, now=0)
+        calls, stalls = [], []
+
+        def execute(work):
+            calls.append(work['id'])
+            error = policy.DispatchFailure('target_deferred', detail='deferred:deferred:writer_retry_wait')
+            error.next_due = 600
+            raise error
+
+        self.drain(execute, wall=4, on_stall=lambda *a, **kw: stalls.append(a))
+        self.drain(execute, wall=599, on_stall=lambda *a, **kw: stalls.append(a))
+        row, = self.rows()
+        self.assertEqual((row['due'], row['attempts'], calls, stalls), (600, 0, [row['id']], []))
+        self.assertFalse((self.root / runtime.PROGRESS_FILE).exists())
+        self.drain(lambda work: calls.append(work['id']) or True, wall=600)
+        self.assertEqual((calls, self.rows()), ([row['id']] * 2, []))
+
     def test_query_wake_pulls_a_backed_off_due_forward_without_resetting(self):
         self.queue.put('laya-sync', '/synthetic/a', now=0)
         for wall in range(1000, 8000, 1000):

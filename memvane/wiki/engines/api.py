@@ -32,9 +32,9 @@ def run_extractor(argv, payload, timeout, root):
     return implementation(argv, payload, timeout, root)
 
 
-def call_paid(root, engine, key, proof, invoke, *, admit=None):
+def call_paid(root, engine, key, proof, invoke, *, admit=None, claim_token=None):
     from memvane.wiki.engines.execution import call_paid as implementation
-    return implementation(root, engine, key, proof, invoke, admit=admit)
+    return implementation(root, engine, key, proof, invoke, admit=admit, claim_token=claim_token)
 
 
 def provider_limits(root):
@@ -47,9 +47,9 @@ def refresh_provider_auth(root):
     return implementation(root)
 
 
-def complete_attempt(root, key, proof):
+def complete_attempt(root, key, proof, *, claim_token=None):
     from memvane.wiki.engines.execution import complete_attempt as implementation
-    return implementation(root, key, proof)
+    return implementation(root, key, proof, claim_token=claim_token)
 
 
 def budget_of(compile_cfg):

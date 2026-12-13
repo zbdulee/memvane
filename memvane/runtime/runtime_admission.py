@@ -160,7 +160,7 @@ def provider_popen(argv,*,before_launch=None,launch_failed=None,defer_launch=Non
         finally:scope.__exit__(None,None,None)
 
 
-def provider_run(argv,**options):
+def provider_run(argv,*,spawned=None,**options):
     """Bounded owned group; preserve the caller's routing/environment exactly."""
     from memvane.kernel.process import stop_owned as _stop_owned
     with provider():
@@ -175,6 +175,7 @@ def provider_run(argv,**options):
         if data is not None:options['stdin']=subprocess.PIPE
         process=provider_popen(argv,**options,start_new_session=True)
         try:
+            if spawned is not None:spawned()
             out,err=process.communicate(data,timeout=timeout)
             result=subprocess.CompletedProcess(argv,process.returncode,out,err)
             if check:result.check_returncode()

@@ -572,7 +572,7 @@ def _verify_attempt_identity(job_id, job, expected, engine, max_chars):
 
 
 def _paid_verdict(root: Path, config: dict, compile_cfg: dict, vcfg: dict, job: dict,
-                  text: str, log_path, *, job_id, expected):
+                  text: str, log_path, *, job_id, expected, claim_token):
     """One paid verification of ``text``.
 
     Returns ``('verdict', recorded)`` or a closing ``(state, reason, processed)``.
@@ -636,7 +636,8 @@ def _paid_verdict(root: Path, config: dict, compile_cfg: dict, vcfg: dict, job: 
         attempted.append(attempt["engine"])
         key, proof = _verify_attempt_identity(job_id, job, expected, attempt['engine'], max_chars)
         parsed, reason, returncode = engines.call_paid(root, attempt['engine'], key, proof,
-                                              lambda: engines.run_extractor(attempt['argv'], payload, timeout, root))
+                                              lambda: engines.run_extractor(attempt['argv'], payload, timeout, root),
+                                              claim_token=claim_token)
         if returncode != 127:
             has_more = index + 1 < len(attempts)
             break
@@ -668,7 +669,7 @@ def _paid_verdict(root: Path, config: dict, compile_cfg: dict, vcfg: dict, job: 
 
 
 def _failed_verification(root, vcfg, job, attempt, has_more, provenance, reason, log_path):
-    if reason in (LIMIT_REASON, TRANSPORT_WAIT_REASON):
+    if reason in (LIMIT_REASON, TRANSPORT_WAIT_REASON, 'paid_attempt_raced', 'unconfirmed_extractor_exit'):
         log_verdict(log_path, {**base_record(job), 'result': 'deferred', 'reason': reason, 'engine': attempt['engine']})
         return 'queued', reason, False
     if reason == 'paid_attempt_stalled':
@@ -1036,15 +1037,17 @@ def _settle_negative_verdict(root: Path, config: dict, store, token: str, row: d
 def _obtain_verdict(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, token: str,
                     row: dict, job: dict, text: str, expected: str, log_path) -> tuple[dict | None, tuple | None]:
     outcome = _paid_verdict(root, config, compile_cfg, vcfg, job, text, log_path,
-                            job_id=row['jobId'], expected=expected)
+                            job_id=row['jobId'], expected=expected, claim_token=token)
     if outcome[0] != 'verdict':
         return None, _finish_non_verdict(root, store, job, expected, outcome)
     recorded = outcome[1]
     # Rule 1: the answer must survive a crash before settlement can proceed.
     if not _record_raw_verdict(store, row, token, job, expected, recorded):
         return None, ("queued", "claim_lost", False)
+    # Rule 3: the committed raw verdict survives even if attempt cleanup is deferred.
     engines.complete_attempt(root, *_verify_attempt_identity(
-        row['jobId'], job, expected, recorded['engine'], int(compile_cfg.get('maxSourceChars', 12000) or 12000)))
+        row['jobId'], job, expected, recorded['engine'], int(compile_cfg.get('maxSourceChars', 12000) or 12000)),
+        claim_token=token)
     return recorded, None
 
 

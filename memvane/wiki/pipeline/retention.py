@@ -201,6 +201,9 @@ class RetentionMixin:
             counts['backfillCheckpoints'] = _delete_ids(
                 cur, 'backfill_checkpoints', 'binding_digest',
                 'SELECT b.binding_digest FROM backfill_checkpoints AS b WHERE b.updated_ns < ? '
+                "AND NOT EXISTS (SELECT 1 FROM compile_jobs AS owner "
+                "WHERE owner.job_id=json_extract(b.state_json, '$.binding.sourceJobId') "
+                "AND owner.state IN ('queued','claimed','deferred')) "
                 "AND NOT (b.image_blob IS NOT NULL AND json_valid(b.state_json) "
                 "AND json_extract(b.state_json, '$.binding.cohort[0]') = 'wiki-capacity' "
                 "AND EXISTS (SELECT 1 FROM compile_jobs AS c "

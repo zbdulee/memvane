@@ -132,7 +132,10 @@ def apply_wiki_action(target_id, rel, preview_sha256, action, *, home=None):
                           preview['targetPath'], approval, **options)
     except TargetError as exc:
         return {**rejected, 'reason': str(exc)}
-    wake = runtime.request('laya-compile', root, pull_due=True) if result['status'] == 'queued' else None
+    # Rule 3: the saved source stays queued for its existing automatic wake if an offer fails.
+    wake = runtime.request('laya-compile', root, pull_due=True) if (
+        result['status'] == 'queued' or action == 'recompile' and result.get('reason') == 'already_queued'
+    ) else None
     return {**result, 'targetId': target_id, 'rel': preview['rel'], 'wake': wake}
 
 

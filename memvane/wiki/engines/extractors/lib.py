@@ -451,15 +451,22 @@ def binary_identity(name, env_override, _cwd):
     return None
 
 
+class _BeforeCli(str):
+    """An isolation result whose CLI child was never started."""
+
+
 def run_isolated_detailed(cmd: list[str], timeout: int, *, executable_snapshot=None) -> tuple[str | None, int, str]:
     # The adapter may be launched directly, without wiki_compile_worker.
     from memvane.runtime.api import provider
-    from memvane.kernel.resource_deferred import ResourceDeferred
+    admitted = False
     try:
         with provider():
+            admitted = True
             return _run_isolated_admitted(cmd, timeout, executable_snapshot=executable_snapshot)
     except ResourceDeferred:
-        return None, 75, "resource_deferred"
+        if admitted:
+            raise
+        return None, 75, _BeforeCli("resource_deferred")
 
 
 def _close_extractor_child(proc):
@@ -494,7 +501,7 @@ def _run_isolated_admitted(cmd: list[str], timeout: int, *, executable_snapshot=
     timed_out = False
     try:
         if executable is None:
-            return None, CLI_ABSENT, ""
+            return None, CLI_ABSENT, _BeforeCli("")
         proc = provider_popen(
             cmd,
             executable=executable,
@@ -534,12 +541,20 @@ def _run_isolated_admitted(cmd: list[str], timeout: int, *, executable_snapshot=
             'terminationOrigin':'adapter_timeout' if timed_out else 'unknown',
         },sort_keys=True)+'\n')
         return stdout, code, stderr
-    except FileNotFoundError:
-        return None, CLI_ABSENT, ""
+    except (FileNotFoundError, ResourceDeferred) as exc:
+        if proc is not None:
+            raise
+        return _cli_launch_failure(exc)
     finally:
         if proc is not None:
             _close_extractor_child(proc)
         shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _cli_launch_failure(error):
+    if isinstance(error, FileNotFoundError):
+        return None, CLI_ABSENT, _BeforeCli("")
+    return None, 75, _BeforeCli("resource_deferred")
 
 
 
@@ -639,6 +654,11 @@ def _adapter_prompt(payload, task):
     return build_prompt(payload)
 
 
+def _emit_not_started(code, reason):
+    sys.stdout.write(json.dumps({'_notStarted': {'version': 1, 'reason': reason}}) + '\n')
+    return code
+
+
 def run_adapter(
     cli_name: str,
     env_override: str,
@@ -653,7 +673,7 @@ def run_adapter(
     prompt = _adapter_prompt(payload, task)
     binary, snapshot = _adapter_binary(cli_name, env_override)
     if snapshot is None:
-        return CLI_ABSENT
+        return _emit_not_started(CLI_ABSENT, 'cli_absent')
     timeout = int(payload.get("timeout") or _extractor_env("MEMVANE_EXTRACTOR_TIMEOUT") or 120)
     build_cmd, requested = _configured_call(build_cmd, engine, payload)
     effort = _qmd_reasoning_effort(
@@ -669,6 +689,8 @@ def run_adapter(
     out, code, stderr = run_isolated_detailed(
         build_cmd(binary, prompt, requested if supports_effort else None), timeout, executable_snapshot=snapshot
     )
+    if isinstance(stderr, _BeforeCli):
+        return _emit_not_started(code, 'cli_absent' if code == CLI_ABSENT else 'admission')
     if (
         requested
         and supports_effort
@@ -694,3 +716,4 @@ def run_adapter(
     if task == "dedup":
         return emit_dedup_verdict(extract_dedup_verdict(out), effort)
     return emit(extract_candidates(out), effort)
+from memvane.kernel.resource_deferred import ResourceDeferred

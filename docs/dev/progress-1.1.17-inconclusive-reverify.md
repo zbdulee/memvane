@@ -413,6 +413,27 @@ B08, B14, B16, B18, B22, B25, B30, B36, B43 및 C01–C02의 적격 J2 미정산
 
 **일반 경로 회귀.** `test_wiki_verify_worker`의 실제 enqueue·claim·raw/claim 반환으로 P01–P04를 구성한다. `test_compile_loop_110`의 source enqueue·`finish_claim`·카드 writer와 기존 freeze/split checkpoint, `test_discard_revival_and_recovery`의 split fixture로 P05–P12·P16–P18·P20을 구성한다. 실제 discard intent와 일시 writer 거부, split 답 저장 후 원문 읽기 불명을 거친 뒤 같은 source ID·proof의 게시/refresh 정산 각 1과 추가 추출·split 0을 확인한다. writer 안의 judge는 칸별 시도 수로 따로 확인한다. P20은 저장 직후 다른 프로세스로 재개하고 retention과 원문 변경을 각각 실행한다. P13–P14·P19는 출시 writer가 작성한 원장을 닫은 뒤 1.1.17만 열며, 실제 legacy `entered/interrupted`·`attempts`와 이관 결과를 비교한다. P15는 기존 환경 복구 writer와 영수증 소유 CAS를 교차해 새 행·중복 호출 0을 단정한다. P21–P26은 실제 writer의 lint·정형 경로 거절·영구 정책 거절과 source/refresh writer를 사용한다. 응답 무효화와 실패 정산 경계마다 중단을 주입하고 슬롯 유지, 같은 키의 추가 진입, 게시된 형제·분할 사용 증거 보존 및 같은 event/sha의 실패 정산 한 번을 확인한다. 원문 수정과 기존 수동 재컴파일 진입점은 새 요청을 열고 이전 checkpoint에 합쳐지지 않아야 한다. P23·P26–P27은 격리 프로젝트의 실제 관리 경로를 바꾸고 source/refresh 원장 writer와 설치측 wake를 각각 관측한다. 저장된 답·job ID·정산 개수와 300초 due 전후 진입 수 및 대시보드 안내를 단정한다. P32는 다음 자동 due 전 수동 요청으로 기존 wake의 due가 요청 시각으로 당겨지는지 확인한다. 같은 source ID와 wake 1건, 복구 시 게시 1·추가 추출 0, 미복구 시 읽기 전용 확인만 한 뒤 자동 due 재예약을 단정한다. P28–P31·P33–P34는 실제 작성기와 checkpoint writer를 사용한다. 실제 쓰기와 intent 기록 전후에 구조화 지연·쓰기 오류·child 종료를 주입하고, 시계와 새 claim으로 기존 due와 예약을 재생한다. P30은 compile dispatch와 owner wake도 구동해 외부 wake 없이 각 due에 한 번씩 실행되며, due 전 진척·stall·실패 시도 집계가 늘지 않는지 확인한다. 실제 `judge_new_page_duplicate`에서 가짜 adapter 진입만 세어 형제 키당 writer 4회·judge `4D`회와 여러 형제의 `4S`·`4DS`를 단정한다. 활성·비활성 judge, 완료 효과가 이미 있는 경우, 판정 뒤 OSError와 사전 경로 보류가 교대하는 경우를 각각 시험한다. due 전 writer 재실행, 다섯 번째 판정, 중복 게시·검수 enqueue, 추가 추출·split은 모두 0이어야 한다. 정산 성공·실패 사유와 열린 행 개수도 칸대로 확인한다. 제품 구현과 회귀 실행은 남아 있다.
 
+## A단계 구현 확인
+
+### CGC 영향
+
+작업 worktree를 인덱싱한 뒤 `find_callers`·`find_importers`를 조회하고, `v1.1.16`의 `decisions`, `execution`, `queues`, `backfill_work`, `retention` 소스를 대조한다. 그래프에서 잘리는 결과와 동적 import는 소스에서 확인한다. 이 절은 일반 검수·compile 경로를 다룬다.
+
+| 경계 | 제품 쓰기·읽기 | 시험 진입점 |
+| --- | --- | --- |
+| `paid_attempt`와 공급자 gate | verify `_paid_verdict`·`_obtain_verdict`, compile `_attempts`·`_run_split` → `engines.api` → `execution.call_paid/complete_attempt` → `track_paid_attempt/note_transport_failure`. `queues.finish_claim`은 source 소유 행을 지우는 tx에서 같은 job의 진행을 정리한다. `provider_attempt_allowed`, `transport_job_wait`, `clear_transport_failures`, `retention._obsolete_progress`도 이 원장을 읽거나 쓴다. 출시 `v1.1.16`은 `track_paid_attempt`, `note_transport_failure`, `_remember_duplicate_probe`, `clear_transport_failures`, `_obsolete_progress`에서 이전 `entered/interrupted` 형식을 쓴다. | `test_wiki_verify_worker`의 raw 실패·실제 claim 반환·출시 writer 이관, `test_compile_loop_110`의 source claim 반환과 응답 저장 오류, `test_adapter_effort`의 75·127·quota 출처 |
+| `backfill_checkpoints`·`card_generations` | `process_job` → `backfill_work.CompileWork.prepare/invalidate/write_sibling/remember_split` → `put_backfill_checkpoint`가 source claim을 확인한다. `wiki_compile`은 실제 예약을 확인하고 게시 또는 교체 generation에 `compileSibling`을 남긴다. `compile_sibling_result`가 이 효과를 재사용하고 `compile_writer_due`가 예약 시각을 읽는다. `finish_claim`·`prune_terminal`은 소유권과 정리를 함께 판정한다. 출시 reader/writer는 `FrozenWork`·`CapacityWork`, `put/delete_backfill_checkpoint`, `prune_terminal`, `finish_publish_txn`·`append_jobs`다. | `test_compile_loop_110`의 실제 writer lint·게시 crash·형제별 judge, 기존 `test_backfill_checkpoint`와 `test_age_prune`의 backfill·capacity |
+| `laya-compile` wake | `selected_execution.work_availability`가 source checkpoint의 due를 확인한다. `runtime_dispatch._run_target`이 대기 결과와 due를 전달하고 `runtime_wake_policy.settle`과 `runtime_work.drain`이 기존 wake를 유지한다. `wiki_actions.apply_wiki_action`은 같은 source가 이미 열렸을 때 `request(..., pull_due=True)`로 확인을 앞당긴다. 출시 writer는 `WakeQueue.offer/drain`, reader는 `due_rows`와 owner dispatch다. | `test_runtime_wake_queue`의 명시적 경로 재확인·in-flight wake와 writer due, `test_compile_loop_110`의 `selected_execution` |
+
+확정 설계의 저장 단위를 재사용한다. 일반 source 진행 정리는 source 행을 제거하는 tx에 결속한다. 완료한 게시와 교체는 별도 판정 원장 대신 같은 generation 행의 `compileSibling`으로 복구한다. 기존 capacity 답은 원문과 route가 같은 source를 재발견할 때 재사용할 수 있도록 기존 capacity 원장에 보존한다.
+
+| 조합표 | 집중 회귀 |
+| --- | --- |
+| P01–P04, P13–P15, P19 | `test_wiki_verify_worker`에서 같은 job의 미확정 응답, claim 반환, raw 후 게시 재개, 전송 wait, v1.1.16의 실제 deferral과 미정산 진입을 비교한다. 일반 replace와 자동 재검수가 함께 있는 P15는 B단계에서 다룬다. |
+| P05–P12, P16–P18, P20 | `test_compile_loop_110`의 응답 저장 실패, source 보존·정산과 `test_discard_revival_and_recovery`·`test_age_prune`의 split·discard intent·동일 revision 재개를 사용한다. |
+| P21–P26, P28–P34 | `test_compile_loop_110`에서 실제 card writer의 lint, 게시 후 중단과 generation 복구, due별 형제 실행과 judge를 센다. `test_runtime_wake_queue`에서 P27·P30·P32의 owner wake와 due를 센다. |
+| B46과 무과금 증명 경계 | `test_adapter_effort`·`test_adapter_isolation`에서 실제 argv 신원과 구조화 결과, custom 표식 및 공급자 gate 동작을 비교한다. 자동 영수증과 소급 정산은 B단계에서 다룬다. |
+
 ## 코디네이터에게 요청할 SQL
 
 운영 발생 건수가 필요할 때만 원장 소유자가 승인된 읽기 전용 연결에서 실행한다. 워커는 live 원장을 읽지 않는다. 출력은 건수만 전달한다. 이 집계로 현재 디스크의 `generated` 여부·원문·호스트를 증명할 수 없으며, rowid의 뒤쪽 행은 과거에 정리된 행을 복원하지 못한다. 첫 번째 질의에서 `same_proof_later`는 보수적으로 같은 카드 SHA 및 source revision JSON 값과 게시 origin이 같은 후속 review만 센다. 둘째 질의는 연결된 현재/1.x 이력 표시의 표본을 나눈다.

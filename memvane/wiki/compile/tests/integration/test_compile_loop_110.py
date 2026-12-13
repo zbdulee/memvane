@@ -17,15 +17,19 @@ from contextvars import copy_context
 import io
 import json
 from pathlib import Path
+import sys
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from memvane.wiki.card import api as wiki_freshness
 from memvane.wiki.compile import refresh_settlement
+from memvane.wiki.compile import backfill_work
 from memvane.wiki.compile import selected_execution as execution
+from memvane.wiki.compile import wiki_compile as card_writer
 from memvane.wiki.compile import wiki_compile_worker as worker
 from memvane.wiki.engines import api as engines
+from memvane.wiki.engines import execution as engine_execution
 from memvane.wiki.workspace import api as workspace
 from tests.support.case import FixtureCase
 from tests.support.queue_files import pending_text, replace_queue
@@ -36,6 +40,10 @@ from tests.support.settings_fake import expanded, use_config
 SOURCE = 'docs/canoe-route.md'
 PASSES = 4
 
+
+def quota_result(evidence):
+    return engine_execution._extractor_exit_failure(SimpleNamespace(
+        returncode=1, stdout=json.dumps({'_providerLimit': evidence}), stderr=''), {'engine': 'claude'}, True)
 
 
 def _settled(root):
@@ -96,6 +104,184 @@ class CompileLoop(FixtureCase):
         self.calls.append(payload['source']['path'])
         return json.loads(json.dumps(self.answer)), None, 0
 
+    def real_writer(self, root, candidate, *, final_reason=None, check=False):
+        args = ['wiki-compile', '--cwd', str(root)]
+        if candidate.get('_compileSibling') and not check:
+            args += ['--compile-sibling', candidate['_compileSibling']]
+        if final_reason is not None:
+            args += ['--budget-final', final_reason]
+        if check:
+            args.append('--check')
+        stdout = io.StringIO()
+        with patch.object(sys, 'argv', args), patch.object(card_writer, 'load_payload', return_value=dict(candidate)), \
+                redirect_stdout(stdout):
+            card_writer.main()
+        return json.loads(stdout.getvalue())
+
+    def test_p05_interrupted_checkpoint_and_unpaid_deferral_cannot_repeat_paid_entry(self):
+        event = self.edit()
+        started = len(self.calls)
+        trusted = {'_notStarted': {'version': 1, 'reason': 'admission'}}
+        initial = {'candidates': [{'title': 'Canoe', 'summary': 'Synthetic route.'}]}
+        actual = self.extract
+
+        def extract(argv, payload, timeout, root):
+            response = actual(argv, payload, timeout, root)
+            if len(self.calls) == started + 2:
+                return engine_execution._extractor_exit_failure(SimpleNamespace(returncode=75,
+                    stdout=json.dumps(trusted), stderr=''), payload, True)
+            return initial, response[1], response[2]
+
+        with patch.object(self, 'extract', extract), \
+                patch.object(backfill_work.CompileWork, 'prepare', side_effect=OSError('checkpoint')) as prepare:
+            with self.assertRaises(OSError):
+                self.worker_pass()
+            self.assertEqual(self.worker_pass()['remaining'], 1)
+            with self.assertRaises(OSError):
+                self.worker_pass()
+            for _ in range(4):
+                self.worker_pass()
+        self.assertEqual((len(self.calls), prepare.call_count, self.queued()), (3, 2, []))
+        self.assertEqual(self.settled()[event['eventId']]['reason'], 'paid_attempt_stalled')
+
+    def test_p30_writer_wait_is_durable_through_four_attempts(self):
+        from memvane.wiki.pipeline import api as pipeline
+
+        event = self.edit()
+        self.answer = {'candidates': [{'title': 'Canoe', 'summary': 'Synthetic route.'}]}
+        writer_calls = []
+
+        def broken(*args, **kwargs):
+            writer_calls.append(1)
+            return None
+
+        self.writer = broken
+        start = time.time()
+        source_id = None
+        for index, seconds in enumerate((0, 30, 150, 750), 1):
+            with patch.object(time, 'time', return_value=start + seconds):
+                result = self.selected_pass()
+                self.assertEqual(len(writer_calls), index)
+                if index < 4:
+                    due = start + (30, 150, 750)[index - 1]
+                    self.assertEqual((result['reason'], result['nextDue']), ('writer_retry_wait', due))
+                    self.assertEqual(self.selected_pass()['nextDue'], due)
+                    self.assertEqual(len(writer_calls), index)
+                    with pipeline.open_pipeline(self.root, readonly=True) as store:
+                        job, = store.queued_jobs('source')
+                        source_id = source_id or job['jobId']
+                        self.assertEqual(job['jobId'], source_id)
+                else:
+                    self.assertEqual(result['state'], 'drained')
+        self.assertEqual((self.calls, self.queued()), ([SOURCE], []))
+        self.assertEqual(self.settled()[event['eventId']]['reason'], 'writer_process_failed')
+
+    def test_p21_response_rejection_reextracts_only_the_remaining_slot(self):
+        self.edit()
+        self.writer = self.real_writer
+        self.answer = {'candidates': [{'title': 'Canoe'}]}
+        self.assertEqual(self.worker_pass()['remaining'], 1)
+        self.answer['candidates'][0]['summary'] = 'Synthetic route summary.'
+        self.assertEqual(self.worker_pass()['remaining'], 0)
+        self.assertEqual(self.worker_pass()['remaining'], 0)
+        self.assertEqual(self.calls, [SOURCE, SOURCE])
+        self.assertEqual(len(list((self.root / '.memvane/wiki').glob('**/canoe.md'))), 1)
+        self.assertEqual(self.settled(), {})
+
+    def test_p22_response_rejection_settles_and_cannot_bill_a_third_generation(self):
+        event = self.edit()
+        self.writer = self.real_writer
+        self.answer = {'candidates': [{'title': 'Canoe'}]}
+        self.assertEqual(self.worker_pass()['remaining'], 1)
+        for _ in range(3):
+            self.assertEqual(self.worker_pass()['remaining'], 0)
+        self.assertEqual(self.calls, [SOURCE, SOURCE])
+        self.assertEqual(self.settled()[event['eventId']]['reason'], 'writer_response_rejected')
+
+    def test_p31_recovers_the_effect_of_a_writer_whose_response_was_lost(self):
+        from memvane.wiki.pipeline import api as pipeline
+
+        self.edit()
+        self.answer = {'candidates': [{'title': 'Canoe', 'summary': 'Synthetic route summary.'}]}
+        writer_calls = []
+
+        def interrupted(*args, **kwargs):
+            writer_calls.append(1)
+            self.assertEqual(self.real_writer(*args, **kwargs)['action'], 'created')
+            raise SystemExit('lost the writer result after commit')
+
+        self.writer = interrupted
+        now = time.time()
+        with patch.object(time, 'time', return_value=now):
+            with self.assertRaises(SystemExit):
+                self.worker_pass()
+        with patch.object(time, 'time', return_value=now + 30):
+            self.assertEqual(self.worker_pass()['remaining'], 0)
+        self.assertEqual((writer_calls, self.calls, self.queued()), ([1], [SOURCE], []))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(len(store.generation_records()), 1)
+        self.assertEqual(self.settled(), {})
+
+    def test_p33_p34_each_sibling_has_its_own_bounded_judge_retries(self):
+        from collections import Counter
+        from memvane.wiki.verify import api as verify
+
+        self.edit()
+        peer = self.project.write_note('.memvane/wiki/concepts/peer.md', '# Peer\nAn unrelated decision.\n')
+        self.writer = self.real_writer
+        self.answer = {'candidates': [{'title': 'Canoe', 'summary': 'Synthetic canoe route.'},
+                                      {'title': 'Kayak', 'summary': 'Synthetic kayak route.'}]}
+        judges = Counter()
+        writes = Counter()
+        extract = self.extract
+        publish = verify.publish_first_card
+
+        def fake_adapter(argv, payload, timeout, root):
+            if payload.get('task') == 'dedup':
+                judges[payload['pageA']['path']] += 1
+                return {'verdict': 'distinct', 'reason': 'different decisions'}, None, 0
+            return extract(argv, payload, timeout, root)
+
+        def fail_after_judge(root, wiki, job, *args, **kwargs):
+            target = job['targetPath']
+            writes[target] += 1
+            if writes[target] < 4:
+                raise OSError('card write after judge')
+            return publish(root, wiki, job, *args, **kwargs)
+
+        now = time.time()
+        with patch.object(card_writer, 'query_wiki_candidates', return_value=[(peer, 0.8)]), \
+                patch.object(self, 'extract', fake_adapter), patch.object(verify, 'publish_first_card', fail_after_judge):
+            for elapsed in (0, 30, 150, 750, 780, 900, 1500):
+                with patch.object(time, 'time', return_value=now + elapsed):
+                    result = self.worker_pass()
+        self.assertEqual(result['remaining'], 0)
+        self.assertEqual((self.calls, sorted(writes.values()), judges), ([SOURCE], [4, 4], writes))
+
+    def test_p26_waits_for_managed_path_repair_without_reextracting(self):
+        self.edit()
+        self.answer = {'candidates': [{'title': 'Canoe', 'summary': 'Synthetic route summary.'}]}
+        now = time.time()
+        self.writer = lambda *_args, **_kw: None
+        with patch.object(time, 'time', return_value=now):
+            self.assertEqual(self.selected_pass()['reason'], 'writer_retry_wait')
+        outside = self.tmp / 'outside-compile'
+        outside.mkdir()
+        saved = self.compile_dir.with_name('compile-saved')
+        self.compile_dir.rename(saved)
+        self.compile_dir.symlink_to(outside, target_is_directory=True)
+        try:
+            self.assertEqual(self.selected_pass(), {'state': 'deferred', 'reason': 'compile_paths_unavailable'})
+            self.assertEqual(self.calls, [SOURCE])
+            self.assertEqual(list(outside.iterdir()), [])
+        finally:
+            self.compile_dir.unlink()
+            saved.rename(self.compile_dir)
+        self.writer = self.real_writer
+        with patch.object(time, 'time', return_value=now + 30):
+            self.assertEqual(self.selected_pass()['state'], 'drained')
+        self.assertEqual((self.calls, self.queued(), self.settled()), ([SOURCE], [], {}))
+
     def test_f16_selected_compile_drains_the_wake_while_a_refresh_waits_for_quota(self):
         self.edit()
         now = time.time()
@@ -104,7 +290,7 @@ class CompileLoop(FixtureCase):
         def extract(_argv, payload, _timeout, _root):
             calls.append(payload['engine'])
             if len(calls) == 1:
-                return {'code': 'usage_limit_reached', 'resetAt': now + 60}, 'provider_limit', 1
+                return quota_result({'code': 'usage_limit_reached', 'resetAt': now + 60})
             return {'candidates': []}, None, 0
 
         with patch.object(self, 'extract', extract), patch.object(time, 'time', return_value=now):
@@ -129,7 +315,7 @@ class CompileLoop(FixtureCase):
         def extract(_argv, payload, _timeout, _root):
             calls.append(payload['source']['path'])
             if not recovered:
-                return {'code': 'usage_limit_reached'}, 'provider_limit', 1
+                return quota_result({'code': 'usage_limit_reached'})
             return {'candidates': []}, None, 0
 
         with patch.object(self, 'extract', extract), \
@@ -164,7 +350,7 @@ class CompileLoop(FixtureCase):
         def extract(_argv, payload, _timeout, _root):
             self.calls.append(payload['source']['path'])
             if not recovered:
-                return {'code': 'usage_limit_reached'}, 'provider_limit', 1
+                return quota_result({'code': 'usage_limit_reached'})
             return {'candidates': []}, None, 0
 
         def source_counts():

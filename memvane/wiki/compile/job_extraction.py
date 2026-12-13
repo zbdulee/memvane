@@ -13,11 +13,15 @@ from memvane.settings import api as settings
 from memvane.wiki.card import api as wiki_freshness, types as wiki_markers
 from memvane.wiki.engines.api import builtin_adapter_argv, call_paid, complete_attempt
 from memvane.wiki.engines.types import LIMIT_REASON, TRANSPORT_WAIT_REASON
+from memvane.wiki.pipeline.types import PAID_ATTEMPT_KIND
 from memvane.wiki.workspace import api as workspace
 from memvane.wiki.compile.job_source import JobOutcome, SourceTarget
+from memvane.wiki.compile.backfill_work import CompileWork
 from memvane.learning.api import emit_card_budget
 
 SOURCE_JOB_ID = ContextVar('compile_source_job_id', default=None)
+SOURCE_CLAIM = ContextVar('compile_source_claim', default=None)
+_ENTRY_WAIT = frozenset(('resource_deferred', 'paid_attempt_raced', 'unconfirmed_extractor_exit'))
 
 
 @dataclass(frozen=True)
@@ -134,7 +138,8 @@ def _attempts(root, compile_cfg, job, target, revision, selected_route, plan, *,
 
             extracted, reason, returncode = call_paid(
                 root, attempt_engine, key, proof, invoke,
-                admit=lambda: _admit_attempt(budget, fallback, job, target, revision, attempts, record))
+                admit=lambda: _admit_attempt(budget, fallback, job, target, revision, attempts, record),
+                claim_token=SOURCE_CLAIM.get())
             if reason == 'extractor_budget_deferred':
                 return None, None, None
             if reason == LIMIT_REASON:
@@ -162,12 +167,12 @@ def _attempts(root, compile_cfg, job, target, revision, selected_route, plan, *,
 
 
 def _check_extraction_attempt(job, target, revision, selected_route, attempts, fallback, extracted, reason):
-    if fallback and reason == 'resource_deferred':
+    if fallback and reason in _ENTRY_WAIT:
         # This host deferred. Retry it before trying the next host.
         job['_fallbackAttempts'] = _receipt(job, target, revision, attempts[:-1])
     workspace.recheck(selected_route)
     freshness, _ = wiki_freshness.compare_revision(target.path, revision)
-    if reason == 'resource_deferred' or freshness != wiki_markers.FRESH:
+    if reason in _ENTRY_WAIT or freshness != wiki_markers.FRESH:
         return reason, True
     if reason is None and not _has_candidates(extracted):
         reason = 'missing_candidates'
@@ -179,7 +184,7 @@ def _finish_attempts(job, target, revision, record, attempts, engine, extracted,
     if fallback:
         record('extractor_attempts', 'selected' if reason is None else 'unknown_host_attempts',
                attemptedEngines=attempts, selectedEngine=engine if reason is None else None)
-    if (quota_wait or transport_wait) and reason not in (None, 'resource_deferred'):
+    if (quota_wait or transport_wait) and reason is not None and reason not in _ENTRY_WAIT:
         if fallback:
             job['_fallbackAttempts'] = _receipt(job, target, revision, attempts)
         hold = TRANSPORT_WAIT_REASON if transport_wait else LIMIT_REASON
@@ -196,7 +201,10 @@ def extract(root, compile_cfg, job, target, revision, selected_route, plan, *,
     answer, reason, returncode = _attempts(
         root, compile_cfg, job, target, revision, selected_route, plan,
         continuing=continuing, work=work, get_budget=get_budget, run_extractor=run_extractor, record=record)
-    if answer is None or reason == 'resource_deferred':
+    if reason in _ENTRY_WAIT:
+        record('deferred', reason)
+        return False, True, []
+    if answer is None:
         return False, True, []
     freshness, _ = wiki_freshness.compare_revision(target.path, revision)
     if freshness != wiki_markers.FRESH:
@@ -238,7 +246,21 @@ def _extract_failure(root, job, reason, extractor, set_cooldown, record):
 
 
 def complete_extraction(root, job, target, revision, engine):
-    complete_attempt(root, *_attempt_identity(job, target, revision, engine, 'generation'))
+    # Rule 3: closed source jobs also release their attempts through retention.
+    complete_attempt(root, *_attempt_identity(job, target, revision, engine, 'generation'),
+                     claim_token=SOURCE_CLAIM.get())
+
+
+def extraction_retry_available(root, job, target, revision, engine):
+    from memvane.wiki.pipeline import api as pipeline
+
+    key, proof = _attempt_identity(job, target, revision, engine, 'generation')
+    with pipeline.open_pipeline(root, readonly=True) as store:
+        row = store.get_suppression(PAID_ATTEMPT_KIND, key)
+    if row is None or row['bodyHash'] != proof:
+        return False
+    progress = row['payload']
+    return not progress.get('terminal') and progress.get('segmentEntries', 2) < 2
 
 
 _SPLIT_NEVER_CLEAN = frozenset(('merge-needed', 'rejected', 'conflict', 'deferred'))
@@ -278,40 +300,86 @@ def _write_split(compile_round, splittable, extracted_qmd, extracted, max_cards)
     return written, parts, None if _split_clean(actual, expected) else 'split_not_writable'
 
 
+def _run_split(root, answer, target, source_revision, work, partition, split_input, budget, run_extractor):
+    regular = isinstance(work, CompileWork)
+    payload = {**answer.payload, 'split': split_input}
+    # Keep the legacy paid key readable. The source checkpoint separately binds the route.
+    key, proof = _attempt_identity({}, target, source_revision, answer.engine, 'split:' + partition)
+    if regular and _previous_split_entry(root, key, proof):
+        work.begin_split(partition)  # Rule 1: an existing plausible send survives across resumes.
+        return None, 'split_interrupted', (key, proof)
+
+    def invoke():
+        if budget is not None:
+            budget['remaining'] -= 1
+        if regular:
+            work.begin_split(partition)  # Rule 1: reserve the one split before invoking.
+        return run_extractor(answer.argv, payload, answer.timeout, root)
+
+    extracted, reason, code = call_paid(root, answer.engine, key, proof, invoke, claim_token=SOURCE_CLAIM.get())
+    if regular:
+        if reason in ('resource_deferred', LIMIT_REASON) or code == 127:
+            if work.state.get('splitUsed'):
+                work.release_split()  # Rule 1: the trusted non-entry does not consume the opportunity.
+            return None
+        if work.state.get('splitUsed'):
+            work.remember_split(extracted, reason)  # Rule 1: commit before freshness checks or writing.
+    return extracted, reason, (key, proof)
+
+
+def _previous_split_entry(root, key, proof):
+    from memvane.wiki.pipeline import api as pipeline
+
+    with pipeline.open_pipeline(root, readonly=True) as store:
+        entry = store.get_suppression(PAID_ATTEMPT_KIND, key)
+    if entry is None or entry['bodyHash'] != proof:
+        return False
+    result = entry['payload']
+    return bool(result.get('entered') or result.get('segmentEntries') or result.get('transport')
+                or result.get('terminal'))
+
+
+def _split_answer(root, splittable, answer, target, source_revision, work, max_cards, allow_extraction, budget,
+                  run_extractor):
+    cached = work.split_answer() if work is not None else None
+    split_input = {'cards': [{k: v for k, v in card.items() if k != '_candidate'} for card in splittable[:20]]}
+    partition = hashlib.sha256(json.dumps(split_input, sort_keys=True).encode()).hexdigest()
+    regular = isinstance(work, CompileWork)
+    if regular and work.state.get('splitPartition') != partition:
+        cached = None
+    if max_cards <= 0:
+        return None, 'cards_per_source_cap', None
+    if cached is not None:
+        return *cached, None
+    if regular and work.state.get('splitUsed'):
+        return None, 'split_interrupted', None
+    if not allow_extraction or (budget is not None and budget['remaining'] <= 0):
+        return None, 'extractor_budget_exhausted', None
+    return _run_split(root, answer, target, source_revision, work, partition, split_input, budget, run_extractor)
+
+
 def split_over_budget(root: Path, splittable, compile_round, extracted_qmd, *,
                       answer: Extracted, target: SourceTarget, source_revision, selected_route,
                       max_cards, work, allow_extraction, budget, run_extractor, record) -> bool:
     """Try one budgeted split and write the originals if any part fails."""
     written = parts = 0
-    cached_split = work.split_answer() if work is not None else None
-    if max_cards <= 0:
-        split_reason = 'cards_per_source_cap'
-    elif cached_split is None and (not allow_extraction or (budget is not None and budget['remaining'] <= 0)):
-        split_reason = 'extractor_budget_exhausted'
-    else:
-        if cached_split is None:
-            if budget is not None:
-                budget['remaining'] -= 1
-            payload = {**answer.payload, 'split': {'cards': [
-                {k: v for k, v in card.items() if k != '_candidate'} for card in splittable[:20]]}}
-            partition = hashlib.sha256(json.dumps(payload['split'], sort_keys=True).encode()).hexdigest()
-            key, proof = _attempt_identity({}, target, source_revision, answer.engine, 'split:' + partition)
-            extracted, split_reason, _ = call_paid(root, answer.engine, key, proof,
-                                                  lambda: run_extractor(answer.argv, payload, answer.timeout, root))
-        else:
-            extracted, split_reason = cached_split
-        workspace.recheck(selected_route)
-        freshness, _ = wiki_freshness.compare_revision(target.path, source_revision)
-        if freshness != wiki_markers.FRESH:
-            record('extractor_failed', 'source_changed_during_extract')
-            return False
-        if work is not None and cached_split is None:
-            work.remember_split(extracted, split_reason)
-        if cached_split is None and split_reason is None:
-            complete_attempt(root, key, proof)
+    output = _split_answer(root, splittable, answer, target, source_revision, work, max_cards,
+                           allow_extraction, budget, run_extractor)
+    if output is None:
+        return False
+    extracted, split_reason, identity = output
+    workspace.recheck(selected_route)
+    freshness, _ = wiki_freshness.compare_revision(target.path, source_revision)
+    if freshness != wiki_markers.FRESH:
+        record('extractor_failed', 'source_changed_during_extract')
+        return False
+    if identity is not None and not isinstance(work, CompileWork):
+        if work is not None:
+            work.remember_split(extracted, split_reason)  # Rule 1: reuse this answer if the writer fails.
         if split_reason is None:
-            written, parts, split_reason = _write_split(
-                compile_round, splittable, extracted_qmd, extracted, max_cards)
+            complete_attempt(root, *identity, claim_token=SOURCE_CLAIM.get())  # Rule 3: retention also reaps it.
+    if split_reason is None:
+        written, parts, split_reason = _write_split(compile_round, splittable, extracted_qmd, extracted, max_cards)
     if split_reason is not None:
         written_original, _, original_outcomes = compile_round(
             [card['_candidate'] for card in splittable],

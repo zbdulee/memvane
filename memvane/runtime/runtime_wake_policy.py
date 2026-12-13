@@ -151,6 +151,18 @@ def compile_progress(kind, error):
             and error.detail == 'deferred:pending:compile_progress')
 
 
+def _compile_wait_due(kind, error, now, attempts):
+    if kind != 'laya-compile' or not isinstance(error, DispatchFailure) or error.code != 'target_deferred':
+        return None
+    if error.detail == 'deferred:deferred:owner_busy':
+        return now + retry_delay(attempts)
+    if error.detail == 'deferred:deferred:compile_paths_unavailable':
+        return now + 300
+    if error.detail == 'deferred:deferred:writer_retry_wait' and hasattr(error, 'next_due'):
+        return max(now, error.next_due)
+    return None
+
+
 def settle(attempts, *, done, now, error=None, kind=None, missing=None, preparing=None,
            reported=False, progress=None):
     """Decide what happens to a claimed wake after one execution.
@@ -192,11 +204,9 @@ def settle(attempts, *, done, now, error=None, kind=None, missing=None, preparin
             and (progress is None or progress <= COMPILE_PROGRESS_STREAK_CAP)):
         return {'ack': False, 'due': now + 30,
                 'reason': failure_reason(error), 'count': 0}
-    if (kind == 'laya-compile' and isinstance(error, DispatchFailure)
-            and error.code == 'target_deferred'
-            and error.detail == 'deferred:deferred:owner_busy'):
-        return {'ack': False, 'due': now + retry_delay(attempts),
-                'reason': failure_reason(error), 'count': 0}
+    due = _compile_wait_due(kind, error, now, attempts)
+    if due is not None:
+        return {'ack': False, 'due': due, 'reason': failure_reason(error), 'count': 0}
     if isinstance(error, DispatchFailure) and error.code in OTHER_HOST_REASONS:
         # A newer host may process this row: leave its due, attempts and
         # reason untouched; never ACK, push or exhaust it.

@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import patch
 
@@ -126,6 +127,33 @@ class AdapterEffortTests(unittest.TestCase):
 
 
 class ProviderRecovery(FixtureCase):
+    def test_untrusted_adapter_cannot_return_slots_by_changing_quota_or_exit_markers(self):
+        from memvane.wiki.engines import api as engines_api, execution
+        from memvane.wiki.pipeline import api as pipeline
+        from tests.support.project import make_project
+
+        root = make_project(self.home, git=False).root
+        cases = (
+            (75, {'_notStarted': {'version': 1, 'reason': 'admission'}}),
+            (127, {'_notStarted': {'version': 1, 'reason': 'cli_absent'}}),
+            (1, {'_providerLimit': {'code': 'rate_limit_error', 'resetAt': time.time() + 600}}),
+        )
+        for code, stdout in cases:
+            with self.subTest(code=code):
+                key = f'custom-{code}'
+                adapter = ['/synthetic/custom-adapter']
+                response = SimpleNamespace(returncode=code, stdout=json.dumps(stdout), stderr='')
+                with mock.patch('memvane.runtime.api.provider_run', return_value=response) as invoke:
+                    for _ in range(6):
+                        engines_api.call_paid(root, 'claude', key, 'fixture',
+                            lambda: execution.run_extractor(adapter, {'engine': 'claude'}, 1, root))
+                self.assertEqual(invoke.call_count, 2)
+                with pipeline.open_pipeline(root, readonly=True) as store:
+                    progress = store.get_suppression('paid_attempt', key)['payload']
+                    self.assertEqual((progress['segmentEntries'], progress['terminal']), (2, True))
+                    self.assertNotIn('transport', progress)
+                    self.assertEqual(store.provider_limits(), {})
+
     def test_r3_claude_quota_keeps_token_refresh_and_releases_on_account_change(self):
         from memvane.wiki.engines import api as engines_api, execution
         from tests.support.project import make_project
@@ -140,10 +168,16 @@ class ProviderRecovery(FixtureCase):
         credentials.write_text(json.dumps({'claudeAiOauth': {'scopes': ['user:inference'], 'accessToken': 'old'}}))
         calls = []
 
+        def limit_result(engine, limit):
+            adapter = engines_api.builtin_adapter_argv(engine)
+            completed = SimpleNamespace(returncode=1, stdout=json.dumps({'_providerLimit': limit}), stderr='')
+            with mock.patch('memvane.runtime.api.provider_run', return_value=completed):
+                return execution.run_extractor(adapter, {'engine': engine}, 1, root)
+
         def rejected():
             calls.append('claude')
             limit = execution.extract_limit('claude', '', "You've hit your limit · resets 3pm (UTC)")
-            return limit, 'provider_limit', 1
+            return limit_result('claude', limit)
 
         with mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': ''}), \
                 mock.patch.object(time, 'time', return_value=now):
@@ -152,10 +186,10 @@ class ProviderRecovery(FixtureCase):
             engines_api.call_paid(root, 'claude', 'attempt-2', 'fixture', rejected)
             self.assertEqual(calls, ['claude'])
             engines_api.call_paid(root, 'codex', 'attempt-3', 'fixture',
-                                  lambda: ({'code': 'billing_not_active'}, 'provider_limit', 1))
+                                  lambda: limit_result('codex', {'code': 'billing_not_active'}))
             with mock.patch.object(time, 'time', return_value=now + 5 * 3600):
                 engines_api.call_paid(root, 'claude', 'attempt-4', 'fixture',
-                                      lambda: ({'code': 'subscription_inactive'}, 'provider_limit', 1))
+                                      lambda: limit_result('claude', {'code': 'subscription_inactive'}))
             self.assertIsNone(engines_api.provider_limits(root)['claude']['due'])
             credentials.write_text(json.dumps({'claudeAiOauth': {'scopes': ['user:inference'], 'accessToken': 'new'}}))
             engines_api.refresh_provider_auth(root)

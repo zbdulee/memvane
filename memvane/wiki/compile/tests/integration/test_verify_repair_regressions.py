@@ -22,6 +22,7 @@ from memvane.wiki.card import types as card_types
 from memvane.wiki.compile import wiki_compile as writer, wiki_compile_worker as worker
 from memvane.wiki.compile.tests.integration.test_review_reload import FAIL, PASS, ReviewReload
 from memvane.wiki.engines import api as engines_api
+from memvane.wiki.engines import execution as engine_execution
 from memvane.wiki.pipeline import api as pipeline
 from memvane.wiki.pipeline.types import DAY_NS, VERIFY_VERDICT_KIND
 from memvane.wiki.verify import api as verify
@@ -31,6 +32,11 @@ from tests.support.settings_fake import expanded
 
 REPO = Path(__file__).resolve().parents[5]
 INCONCLUSIVE = {'verdict': 'inconclusive', 'claims': [], 'reasons': ['unclear']}
+
+
+def trusted_limit(evidence):
+    proc = SimpleNamespace(returncode=1, stdout=json.dumps({'_providerLimit': evidence}), stderr='')
+    return engine_execution._extractor_exit_failure(proc, {}, True)
 
 
 class VerifyRepairRegressions(ReviewReload):
@@ -173,7 +179,7 @@ class VerifyRepairRegressions(ReviewReload):
         def reply(_argv, payload, _timeout, _root):
             calls.append(payload['engine'])
             if payload['engine'] == 'claude' and calls.count('claude') == 1:
-                return {'code': 'rate_limit_error', 'resetAt': now + 90}, 'provider_limit', 1
+                return trusted_limit({'code': 'rate_limit_error', 'resetAt': now + 90})
             return FAIL, None, 0
 
         with mock.patch('time.time', return_value=now), mock.patch.object(engines_api, 'run_extractor', reply):
@@ -229,8 +235,7 @@ class VerifyRepairRegressions(ReviewReload):
                 self.fresh_project()
                 self.compile_card('alpha')
                 now = time.time()
-                with mock.patch.object(engines_api, 'run_extractor', return_value=(
-                        {'code': code}, 'provider_limit', 1)) as invoke:
+                with mock.patch.object(engines_api, 'run_extractor', return_value=trusted_limit({'code': code})) as invoke:
                     for delay in waits:
                         with mock.patch.object(time, 'time', return_value=now):
                             self.run_verify(2)
@@ -256,7 +261,7 @@ class VerifyRepairRegressions(ReviewReload):
         (auth / 'auth.json').write_text(json.dumps({'tokens': {'account_id': 'same-account'}}))
         self.compile_card('alpha', engine='codex')
         banner = "You've hit your usage limit. Try again in 4 days."
-        quota_cli = [sys.executable, '-B', '-c', f'import sys; print({banner!r}, file=sys.stderr); sys.exit(1)']
+        quota_cli = engines_api.builtin_adapter_argv('codex')
         run_extractor = engines_api.run_extractor
         calls = []
         now_ns = time.time_ns()
@@ -266,7 +271,10 @@ class VerifyRepairRegressions(ReviewReload):
             calls.append(Path(payload['card']['path']).name)
             if recovered:
                 return PASS, None, 0
-            result = run_extractor(quota_cli, payload, timeout, root)
+            limit = engine_execution.extract_limit('codex', '', banner)
+            with mock.patch('memvane.runtime.api.provider_run', return_value=SimpleNamespace(
+                    returncode=1, stdout=json.dumps({'_providerLimit': limit}), stderr='')):
+                result = run_extractor(quota_cli, payload, timeout, root)
             self.assertEqual(result, ({'code': 'usage_limit_reached'}, 'provider_limit', 1))
             return result
 
@@ -339,8 +347,8 @@ class VerifyRepairRegressions(ReviewReload):
 
         def initial(_argv, payload, _timeout, _root):
             first_calls.append(payload['engine'])
-            return {'code': 'subscription_inactive', 'scopeHash': scope,
-                    'affectedEngines': ['claude', 'codex']}, 'provider_limit', 1
+            return trusted_limit({'code': 'subscription_inactive', 'scopeHash': scope,
+                                  'affectedEngines': ['claude', 'codex']})
 
         with mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(claude), 'CODEX_HOME': str(codex)}):
             with mock.patch.object(engines_api, 'run_extractor', initial):

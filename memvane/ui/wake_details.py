@@ -12,6 +12,8 @@ _COMPILE_HOLDS = {
     'extractor_budget': '이번 회차의 추출 호출 예산에 도달했습니다.',
 }
 _WAKE_REASONS = {
+    'compile_paths_unavailable': '위키 또는 compile 경로 복구 대기. 프로젝트 안의 관리 디렉터리를 복원하고 다시 요청하면 저장된 응답으로 재개합니다.',
+    'writer_retry_wait': '저장된 응답으로 카드 쓰기를 다시 시도할 예정입니다.',
     'compile_backlog_not_reduced': '이번 회차가 끝났지만 남은 위키 원문·갱신 대기가 줄어들지 않았습니다.',
     'compile_backlog_unmeasured': '이번 회차가 끝났지만 원문·갱신 대기 수를 측정하지 못해 진행 여부를 확인할 수 없습니다.',
     'compile_extractor_budget': '이번 회차의 추출 호출 예산에 도달해 남은 작업을 다음 회차로 넘겼습니다.',

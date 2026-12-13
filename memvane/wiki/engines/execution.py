@@ -12,6 +12,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 import subprocess
+import uuid
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from memvane.kernel.resource_deferred import ResourceDeferred
@@ -38,7 +39,7 @@ def reasoning_effort_audit(raw, requested=None, reason="capability_not_declared"
 
 
 def _builtin_adapter_argv(engine: str) -> list[str] | None:
-    if engine not in BUILTIN_EXTRACTOR_ENGINES:
+    if not isinstance(engine, str) or engine not in BUILTIN_EXTRACTOR_ENGINES:
         return None
     adapter = Path(__file__).resolve().parents[3] / "memvane/wiki/engines/extractors" / f"{engine}_adapter.py"
     if not adapter.is_file():
@@ -63,12 +64,36 @@ def resolve_extractor_argv(
         return _builtin_adapter_argv(engine)
     return None
 
-def _extractor_exit_failure(proc, payload):
+class _InvocationReason(str):
+    """Trusted evidence attached by the execution boundary, never decoded from an adapter string."""
+
+    def __new__(cls, reason, evidence):
+        value = str.__new__(cls, reason)
+        value.evidence = evidence
+        return value
+
+
+def _extractor_exit_failure(proc, payload, builtin):
+    marker = None
+    if builtin and proc.returncode != 0 and isinstance(proc.stdout, str) and len(proc.stdout) <= 4096:
+        try:
+            marker = json.loads(proc.stdout)
+        except ValueError:
+            pass
+    if proc.returncode in (75, 127) and isinstance(marker, dict):
+        cause = 'admission' if proc.returncode == 75 else 'cli_absent'
+        if (marker == {'_notStarted': {'version': 1, 'reason': cause}}
+                and type(marker['_notStarted']['version']) is int):
+            reason = 'resource_deferred' if proc.returncode == 75 else 'extractor_failed'
+            return None, _InvocationReason(reason, cause), proc.returncode
     if proc.returncode == 75:
         return None, "resource_deferred", 75
     if proc.returncode != 0:
         limit = extract_limit(payload.get('engine'), proc.stdout, proc.stderr)
         if limit is not None:
+            trusted = isinstance(marker, dict) and set(marker) == {'_providerLimit'}
+            if trusted and (evidence := _limit_fields(marker['_providerLimit'])) is not None:
+                return evidence, _InvocationReason(LIMIT_REASON, 'provider_limit'), proc.returncode
             return limit, LIMIT_REASON, proc.returncode
         if proc.returncode == 64:
             return None, "extractor_configuration_failed", proc.returncode
@@ -77,6 +102,12 @@ def _extractor_exit_failure(proc, payload):
 
 
 def run_extractor(argv: list[str], payload: dict, timeout: int, root: Path) -> tuple[dict | None, str | None, int | None]:
+    spawned = False
+
+    def mark_spawned():
+        nonlocal spawned
+        spawned = True
+
     try:
         from memvane.runtime.api import provider_run
         proc = provider_run(
@@ -87,12 +118,14 @@ def run_extractor(argv: list[str], payload: dict, timeout: int, root: Path) -> t
             timeout=timeout,
             shell=False,
             cwd=str(root),
+            spawned=mark_spawned,
         )
     except ResourceDeferred:
-        return None, "resource_deferred", 75
+        reason = 'resource_deferred' if spawned else _InvocationReason('resource_deferred', 'admission')
+        return None, reason, 75
     except FileNotFoundError:
-        # Binary genuinely absent → 127 sentinel lets the worker try `default`.
-        return None, "extractor_failed", 127
+        reason = 'extractor_failed' if spawned else _InvocationReason('extractor_failed', 'cli_absent')
+        return None, reason, 127
     except OSError as exc:
         # Present but unrunnable (PermissionError/ENOEXEC/ENOTDIR…) is a runtime/config
         # failure, NOT "CLI absent": return a non-127 code so it does NOT trigger fallback.
@@ -107,7 +140,7 @@ def run_extractor(argv: list[str], payload: dict, timeout: int, root: Path) -> t
         tail = proc.stderr[-event_log.PROMPT_CHARS:]
         event_log.emit('compile.extractor', outcome='stderr', reason=None,
                        rc=proc.returncode, stderr=event_log.prompt_fields(tail))
-    failure = _extractor_exit_failure(proc, payload)
+    failure = _extractor_exit_failure(proc, payload, argv == _builtin_adapter_argv(payload.get('engine')))
     if failure is not None:
         return failure
     try:
@@ -350,9 +383,7 @@ def extract_limit(engine, stdout, stderr):
     return None
 
 
-def _start_paid_attempt(store, engine, key, proof, admit):
-    if not store.provider_attempt_allowed(engine, key, proof, time.time()):
-        return LIMIT_REASON, None
+def _start_paid_attempt(store, engine, key, proof, admit, reservation, claim_token):
     prior = store.get_suppression(PAID_ATTEMPT_KIND, key)
     progress = prior['payload'] if prior and prior['bodyHash'] == proof else {}
     wait = progress.get('transport')
@@ -360,28 +391,37 @@ def _start_paid_attempt(store, engine, key, proof, admit):
         return 'paid_attempt_stalled', None
     if wait is not None and wait['due'] > time.time():
         return TRANSPORT_WAIT_REASON, None
+    if not store.provider_attempt_allowed(engine, key, proof, time.time()):
+        return LIMIT_REASON, None
     if admit is not None and not admit():
         return 'extractor_budget_deferred', None
     started = time.time_ns()
     if not store.provider_attempt_allowed(engine, key, proof, time.time(), started_ns=started):
         return LIMIT_REASON, None
-    if not store.track_paid_attempt(key, proof):
-        return 'paid_attempt_stalled', None
+    # Rule 1: a call may enter only after its current claim reserves a slot.
+    reserved = store.track_paid_attempt(key, proof, reservation=reservation, claim_token=claim_token)
+    if not reserved:
+        return ('paid_attempt_stalled' if reserved is False else 'paid_attempt_raced'), None
     return None, started
 
 
-def call_paid(root, engine, key, proof, invoke, *, admit=None):
+def call_paid(root, engine, key, proof, invoke, *, admit=None, claim_token=None):
     """Fence a paid attempt before invocation and retain its failure evidence."""
     from memvane.wiki.pipeline import api as pipeline
 
     refresh_provider_auth(root)
+    reservation = uuid.uuid4().hex
     with pipeline.open_pipeline(root) as store:
-        reason, started = _start_paid_attempt(store, engine, key, proof, admit)
+        reason, started = _start_paid_attempt(store, engine, key, proof, admit, reservation, claim_token)
         if reason is not None:
             return None, reason, None
     auth_revision = _auth_revision(engine)
     result, reason, code = invoke()
+    evidence = reason.evidence if isinstance(reason, _InvocationReason) else None
+    if evidence is None and (reason in (LIMIT_REASON, 'resource_deferred') or code in (75, 127)):
+        result, reason, code = None, 'unconfirmed_extractor_exit', None
     with pipeline.open_pipeline(root) as store:
+        limit_update = None
         if reason == LIMIT_REASON:
             limit = _limit_fields(result)
             if limit is None:
@@ -390,22 +430,35 @@ def call_paid(root, engine, key, proof, invoke, *, admit=None):
                 limit['authRevisions'] = {member: _auth_revision(member)
                                           for member in limit.get('affectedEngines', ()) if member != engine}
                 limit['authRevisions'][engine] = auth_revision
-                store.note_provider_limit(engine, limit, permanent=limit['code'] in PERMANENT_CODES)
+                limit_update = engine, limit, limit['code'] in PERMANENT_CODES
         if reason is None:
+            # Rule 1: a late answer cannot clear gates or reach the next writer.
+            if not store.track_paid_attempt(key, proof, reservation=reservation, claim_token=claim_token,
+                                            outcome='returned'):
+                return None, 'paid_attempt_raced', None
             # Rule 3: a newer gate stays in force and its timed wake can retry.
             store.clear_provider_limit(engine, started_ns=started)
             store.clear_transport_failures(engine, started_ns=started)
         elif reason in ('extractor_failed', 'extractor_timeout') and code != 127:
-            retry = store.note_transport_failure(key, proof, engine, now=time.time())
+            # Rule 1: advance the transport segment only for this reservation.
+            retry = store.note_transport_failure(key, proof, engine, now=time.time(),
+                                                 reservation=reservation, claim_token=claim_token)
+            if retry is None:
+                return None, 'paid_attempt_raced', None
             return None, TRANSPORT_WAIT_REASON if retry else 'paid_attempt_stalled', code
-        elif not store.track_paid_attempt(key, proof, outcome='extractor_unavailable' if code == 127 else reason):
-            return None, 'paid_attempt_stalled', None
-    return result, reason, code
+        else:
+            # Rule 1: release only this slot, atomically with any trusted provider gate.
+            recorded = store.track_paid_attempt(key, proof, reservation=reservation, claim_token=claim_token,
+                                                outcome='extractor_unavailable' if code == 127 else str(reason),
+                                                no_charge=evidence, provider_limit=limit_update)
+            if not recorded:
+                return None, 'paid_attempt_stalled' if recorded is False else 'paid_attempt_raced', None
+    return result, str(reason) if reason is not None else None, code
 
 
-def complete_attempt(root, key, proof):
+def complete_attempt(root, key, proof, *, claim_token=None):
     from memvane.wiki.pipeline import api as pipeline
 
     with pipeline.open_pipeline(root) as store:
         # Rule 3: retention can reap an attempt once its job is closed.
-        store.track_paid_attempt(key, proof, outcome='complete')
+        store.track_paid_attempt(key, proof, outcome='complete', claim_token=claim_token)

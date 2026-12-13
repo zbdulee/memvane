@@ -6,6 +6,7 @@ Mixed into :class:`memvane.wiki.pipeline.store.PipelineStore`, which supplies
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from contextlib import nullcontext
@@ -41,6 +42,15 @@ def _write_progress(cur, kind, key, digest, payload, now):
         'payload_json=excluded.payload_json, updated_ns=excluded.updated_ns',
         (kind, key, digest, _dumps(payload), now),
     )
+
+
+def _owns_paid_claim(cur, key, claim_token):
+    if claim_token is None:
+        return True
+    role, job_id, _ = key.split(':', 2)
+    table = {'compile': 'compile_jobs', 'verify': 'verify_jobs'}[role]
+    return cur.execute(f"SELECT 1 FROM {table} WHERE job_id=? AND state='claimed' AND claim_token=?",
+                       (job_id, claim_token)).fetchone() is not None
 
 
 def insert_generation(cur, row: dict, origin_key: str | None, now: int) -> int:
@@ -258,7 +268,9 @@ class DecisionLedgerMixin:
             "SELECT 1 FROM suppressions WHERE kind=? OR (kind=? AND json_type(payload_json,'$.transport')='object') "
             'UNION ALL SELECT 1 FROM verify_jobs '
             "WHERE (state='deferred' AND reason='requeue_exhausted') OR state IN ('queued', 'claimed') AND "
-            "(reason='publish_exchange_unsupported' OR json_type(payload_json, '$._settlementRetry')='object') LIMIT 1",
+            "(reason='publish_exchange_unsupported' OR json_type(payload_json, '$._settlementRetry')='object') "
+            "UNION ALL SELECT 1 FROM backfill_checkpoints "
+            "WHERE json_type(state_json, '$.writerAttempts')='object' LIMIT 1",
             (PROVIDER_LIMIT_KIND, PAID_ATTEMPT_KIND),
         ).fetchone() is not None
 
@@ -307,7 +319,7 @@ class DecisionLedgerMixin:
             if kind == 'verify' and isinstance(verdict, dict) and verdict.get('exchangeHeld') is True:
                 work['publishHeld'] += 1
                 continue
-            due = verify_retry_due(job, now) if kind == 'verify' else None
+            due = self._writer_or_verify_due(work, kind, row, source, now, transport_sources)
             if due is not None:
                 work['settlementWaiting'] += 1
             else:
@@ -323,6 +335,17 @@ class DecisionLedgerMixin:
                     if category == 'quotaOnly' and kind == 'verify' and isinstance(job.get('targetPath'), str):
                         work['quotaVerifyTargets'].append(job['targetPath'])
             _count_earliest_due(work, due)
+
+    def _writer_or_verify_due(self, work, kind, row, source, now, transport_sources):
+        if kind == 'verify':
+            return verify_retry_due(row['payload'], now)
+        if kind != 'source':
+            return None
+        due = self.compile_writer_due(row.get('jobId'), row['payload'], now)
+        if due is not None:
+            work['writerWaiting'] = work.get('writerWaiting', 0) + 1
+            transport_sources.add(source.get('path'))
+        return due
 
     def supersession_proof(self, revision):
         path, digest = revision.get('path'), revision.get('sha256')
@@ -343,23 +366,25 @@ class DecisionLedgerMixin:
         """Remember the latest provider evidence and bounded time probes for one engine."""
         now = time.time() if now is None else now
         with self._write_tx() as cur:
-            prior = self.get_suppression(PROVIDER_LIMIT_KIND, engine)
-            previous = prior['payload'] if prior is not None else {}
-            payload, members = _provider_limit_payload(engine, evidence, previous, permanent, now)
-            observed = time.time_ns()
-            for member in sorted(members):
-                other = self.get_suppression(PROVIDER_LIMIT_KIND, member) if member != engine else prior
-                if member != engine:
-                    if other is not None and other['payload'].get('scopeHash') != payload.get('scopeHash'):
-                        continue
-                row = dict(payload)
-                revision = evidence.get('authRevisions', {}).get(member)
-                if revision is not None:
-                    row['authRevision'] = revision
-                elif other is not None and other['payload'].get('authRevision'):
-                    row['authRevision'] = other['payload']['authRevision']
-                _write_progress(cur, PROVIDER_LIMIT_KIND, member, evidence['code'], row, observed)
-            return payload
+            return self._record_provider_limit(cur, engine, evidence, permanent, now)
+
+    def _record_provider_limit(self, cur, engine, evidence, permanent, now):
+        prior = self.get_suppression(PROVIDER_LIMIT_KIND, engine)
+        previous = prior['payload'] if prior is not None else {}
+        payload, members = _provider_limit_payload(engine, evidence, previous, permanent, now)
+        observed = time.time_ns()
+        for member in sorted(members):
+            other = self.get_suppression(PROVIDER_LIMIT_KIND, member) if member != engine else prior
+            if member != engine and other is not None and other['payload'].get('scopeHash') != payload.get('scopeHash'):
+                continue
+            row = dict(payload)
+            revision = evidence.get('authRevisions', {}).get(member)
+            if revision is not None:
+                row['authRevision'] = revision
+            elif other is not None and other['payload'].get('authRevision'):
+                row['authRevision'] = other['payload']['authRevision']
+            _write_progress(cur, PROVIDER_LIMIT_KIND, member, evidence['code'], row, observed)
+        return payload
 
     def clear_provider_limit(self, engine, *, started_ns, shared=True):
         """Newer quota evidence survives an overlapping success or recovery signal."""
@@ -477,15 +502,17 @@ class DecisionLedgerMixin:
                 return False, None
         return bool(waiting), min((due for _, due in waiting if due is not None), default=None)
 
-    def note_transport_failure(self, key, proof, engine, *, now):
+    def note_transport_failure(self, key, proof, engine, *, now, reservation, claim_token=None):
         with self._write_tx() as cur:
             entry = self.get_suppression(PAID_ATTEMPT_KIND, key)
             prev = entry['payload'] if entry and entry['bodyHash'] == proof else {}
+            if prev.get('reservation') != reservation or not _owns_paid_claim(cur, key, claim_token):
+                return None
             count = (prev.get('transport') or {}).get('count', 0) + 1
             waits = (30, 120, 600)
             terminal = count > len(waits)
             transport = {'engine': engine, 'count': count, 'due': None if terminal else now + waits[count - 1]}
-            progress = {'entered': False, 'attempts': prev.get('attempts', 0),
+            progress = {'segmentEntries': 0, 'attempts': prev.get('attempts', 0), 'potentiallyPaid': True,
                         'transport': transport, 'terminal': terminal}
             _write_progress(cur, PAID_ATTEMPT_KIND, key, proof, progress, time.time_ns())
             return not terminal
@@ -494,34 +521,59 @@ class DecisionLedgerMixin:
         """A successful call can advance another job's backoff without erasing its failures."""
         with self._write_tx() as cur:
             cur.execute("UPDATE suppressions SET payload_json=json_set(payload_json,'$.transport.due',0) "
-                        "WHERE kind=? AND updated_ns<=? AND json_extract(payload_json,'$.entered')=0 "
+                               "WHERE kind=? AND updated_ns<=? AND json_extract(payload_json,'$.reservation') IS NULL "
+                               "AND COALESCE(json_extract(payload_json,'$.entered'),0)=0 "
                         "AND json_extract(payload_json,'$.transport.engine')=? "
                         "AND json_extract(payload_json,'$.transport.due')>0",
                         (PAID_ATTEMPT_KIND, started_ns, engine))
 
-    def track_paid_attempt(self, key, proof, *, outcome=None):
-        """Persist call entry and stop an unchanged interrupted or failed step on recurrence."""
+    def track_paid_attempt(self, key, proof, *, outcome=None, reservation=None, claim_token=None,
+                           no_charge=None, provider_limit=None):
+        """Reserve one entry or settle only the current attempt's evidence."""
         with self._write_tx() as cur:
+            if not _owns_paid_claim(cur, key, claim_token):
+                return None
             entry = self.get_suppression(PAID_ATTEMPT_KIND, key)
             prev = entry['payload'] if entry and entry['bodyHash'] == proof else {}
-            attempts = prev.get('attempts', 0)
             if outcome == 'complete':
                 cur.execute('DELETE FROM suppressions WHERE kind=? AND key=? AND body_hash=?',
                             (PAID_ATTEMPT_KIND, key, proof))
                 return True
             if prev.get('terminal'):
                 return False
+            legacy = int(prev.get('entered') is True) * (1 + int(prev.get('interrupted') is True))
+            slots = prev.get('segmentEntries', legacy)
+            progress = {k: v for k, v in prev.items() if k not in ('entered', 'interrupted', 'reservation')}
             if outcome is None:
-                terminal = prev.get('entered') is True and prev.get('interrupted') is True
-                progress = {**prev, 'entered': not terminal, 'attempts': attempts + int(not terminal),
-                            'interrupted': prev.get('entered') is True, 'terminal': terminal}
-                progress.pop('quotaDuplicate', None)
+                wait = prev.get('transport')
+                if wait and wait.get('due') is not None and wait['due'] > time.time():
+                    return None
+                terminal = slots >= 2
+                if not terminal:
+                    progress.update(reservation=reservation, attempts=prev.get('attempts', 0) + 1)
+                    slots += 1
+                    progress.pop('quotaDuplicate', None)
             else:
-                terminal = prev.get('failure') == outcome and outcome not in ('resource_deferred', 'provider_limit', 'extractor_unavailable')
-                progress = {**prev, 'entered': False, 'failure': outcome, 'attempts': attempts, 'terminal': terminal}
-                progress.pop('interrupted', None)
+                if not reservation or prev.get('reservation') != reservation:
+                    return None
+                slots = self._apply_paid_result(cur, progress, slots, no_charge, provider_limit)
+                terminal = slots >= 2 and outcome != 'returned'
+                if outcome != 'returned':
+                    progress['failure'] = outcome
+            progress.update(segmentEntries=slots, terminal=terminal)
             _write_progress(cur, PAID_ATTEMPT_KIND, key, proof, progress, time.time_ns())
             return not terminal
+
+    def _apply_paid_result(self, cur, progress, slots, no_charge, provider_limit):
+        if provider_limit is not None:
+            engine, evidence, permanent = provider_limit
+            self._record_provider_limit(cur, engine, evidence, permanent, time.time())
+            progress['potentiallyPaid'] = True
+        if no_charge is not None:
+            progress['notStarted'] = no_charge
+            return slots - 1
+        progress['potentiallyPaid'] = True
+        return slots
     def release_card_image_matches(self, target, inode, digest, *, require_creation=False) -> bool | None:
         return _release_card_image(self._conn, target, inode, digest, require_creation=require_creation)
 
@@ -744,6 +796,39 @@ class DecisionLedgerMixin:
         return {'state': _loads(row['state_json'], {}), 'raw': bytes(row['raw_blob']),
                 'image': bytes(row['image_blob']) if row['image_blob'] is not None else None}
 
+    def compile_writer_due(self, job_id, job, now):
+        revision = job.get('_processedContentRevision') or job.get('contentRevision')
+        if not job_id or not revision:
+            return None
+        binding = {'sourceJobId': job_id, 'sourceJob': {},
+                   'cohort': ['compile-source', job.get('selectedRoute'), revision]}
+        key = hashlib.sha256(_dumps(binding).encode()).hexdigest()
+        row = self._conn.execute(
+            "SELECT MIN(json_extract(a.value, '$.due')) AS due FROM backfill_checkpoints AS b, "
+            "json_each(b.state_json, '$.writerAttempts') AS a WHERE b.binding_digest=? "
+            "AND json_extract(a.value, '$.due') > ?", (key, now)).fetchone()
+        return row['due']
+
+    def compile_sibling_reserved(self, ticket):
+        checkpoint, sep, sibling = ticket.partition(':')
+        if not sep:
+            return False
+        return self._conn.execute(
+            "SELECT 1 FROM backfill_checkpoints AS b JOIN compile_jobs AS c "
+            "ON c.job_id=json_extract(b.state_json, '$.binding.sourceJobId') "
+            "JOIN json_each(b.state_json, '$.writerAttempts') AS a "
+            "WHERE b.binding_digest=? AND a.key=? AND c.state='claimed'", (checkpoint, sibling)).fetchone() is not None
+
+    def compile_sibling_result(self, ticket):
+        row = self._conn.execute(
+            "SELECT row_json FROM card_generations WHERE json_extract(row_json, '$.compileSibling')=? "
+            "ORDER BY id DESC LIMIT 1", (ticket,)).fetchone()
+        if row is None:
+            return None
+        generation = _loads(row['row_json'], {})
+        return {key: generation[key] for key in ('action', 'targetPath', 'sourceRevisions', 'sourceRefreshEventId')
+                if key in generation}
+
     def backfill_checkpoint_bindings(self, cohort: list) -> list:
         """Find legacy binding keys for a cohort, paid answers before empty claims."""
         return [(row['binding_digest'], _loads(row['binding'], {})) for row in self._conn.execute(
@@ -753,9 +838,13 @@ class DecisionLedgerMixin:
             (_dumps(cohort),))]
 
     def put_backfill_checkpoint(self, binding_digest: str, state: dict, raw: bytes,
-                                image: bytes | None = None, *, superseded=()) -> None:
+                                image: bytes | None = None, *, superseded=(), source_claim=None) -> None:
         """Insert or replace one checkpoint; state and answer change in one transaction."""
         with self._write_tx() as cur:
+            if source_claim is not None:
+                job_id, token = source_claim
+                if not _owns_paid_claim(cur, f'compile:{job_id}:checkpoint', token):
+                    raise PipelineError('checkpoint_claim_lost')
             cur.execute(
                 'INSERT INTO backfill_checkpoints(binding_digest, state_json, raw_blob, image_blob, updated_ns) '
                 'VALUES(?, ?, ?, ?, ?) ON CONFLICT(binding_digest) DO UPDATE SET state_json = excluded.state_json, '
