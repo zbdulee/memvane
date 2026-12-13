@@ -1,0 +1,20 @@
+docs/architecture.md
+  h_42d950683aaaea 740-742
+memvane/diagnostics/README.md
+  h_42d950683aaaea 11
+memvane/diagnostics/refusal_counter.py
+  h_42d950683aaaea 2,34-49,75
+memvane/diagnostics/tests/integration/test_event_refusal_counter.py
+  h_42d950683aaaea 1,11-12,67-99
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "ef696a436a865b7ffdf03bbc6ca2362606818dee",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
