@@ -40,6 +40,47 @@ def answer(response, started, measured=None):
     return response['prediction'], {**timing, **wall()}
 
 
+def _prediction_exchange(root, envelope, python, deadline, ensure_service, measured):
+    from memvane.runtime.api import coordinator as Coordinator
+    from . import inference_service as service
+    measured['client_phase'] = 'client_slot'
+    try:
+        with Coordinator(root).inference(deadline, envelope['namespace']):
+            measured['client_phase'] = 'readiness'
+            service._ensure(root, python, deadline, ensure_service=ensure_service)
+            return service._exchange(root, envelope, deadline, measured=measured)
+    except PermissionError as exc:
+        raise ServiceFailure('permission_denied') from exc
+    except socket.timeout as exc:
+        raise ServiceFailure('deadline_expired') from exc
+    except ValueError as exc:
+        if str(exc) == 'resident_handshake_timeout':
+            raise ServiceFailure('deadline_expired') from exc
+        raise
+
+
+def predict_request(state, policy, request, artifact_sha, *, deadline, pointer_name, ensure_service):
+    """Send one request on its original deadline and record the terminal phase."""
+    from . import inference_service as service
+    measured = {'client_phase': 'envelope'}
+    try:
+        envelope_started = time.perf_counter()
+        envelope = service._make_envelope(state, request, artifact_sha, deadline, pointer_name)
+        measured['envelope_seconds'] = round(time.perf_counter() - envelope_started, 6)
+        root = service.service_root(create=True)
+        started = time.perf_counter()
+        response = _prediction_exchange(root, envelope, policy['trainerArgv'][0], deadline,
+                                        ensure_service, measured)
+        measured['client_phase'] = 'worker_reply'
+        prediction, timing = answer(response, started)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        measured['client_deadline_left_ms'] = (deadline - time.monotonic()) * 1000
+        exc.timing = {**getattr(exc, 'timing', {}), **measured}
+        raise
+    measured['client_deadline_left_ms'] = (deadline - time.monotonic()) * 1000
+    return prediction, {**timing, **measured}
+
+
 def predict_after_startup(state, policy, request, artifact_sha, *, deadline, pointer_name,
                           ensure_service, startup_seconds):
     """Warm-up only: readiness on its own deadline, then a fresh request budget.

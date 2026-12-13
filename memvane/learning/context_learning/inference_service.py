@@ -761,24 +761,6 @@ def _validate_request(envelope):
             'peak_mib': resident.load_footprint(state, argv[2], view)}
 
 
-def _prediction_exchange(root, envelope, python, deadline, ensure_service, measured):
-    measured['client_phase'] = 'client_slot'
-    try:
-        from memvane.runtime.api import coordinator as Coordinator
-        with Coordinator(root).inference(deadline,envelope['namespace']):
-            measured['client_phase'] = 'readiness'
-            _ensure(root, python, deadline, ensure_service=ensure_service)
-            return _exchange(root, envelope, deadline, measured=measured)
-    except PermissionError as exc:
-        raise ServiceFailure('permission_denied') from exc
-    except socket.timeout as exc:
-        raise ServiceFailure('deadline_expired') from exc
-    except ValueError as exc:
-        if str(exc) == 'resident_handshake_timeout':
-            raise ServiceFailure('deadline_expired') from exc
-        raise
-
-
 def predict(state, policy, request, artifact_sha, *, deadline, pointer_name='active-checkpoint.json',
             ensure_service=None, startup_seconds=None):
     """Called after choose's read-only proof admission; worker rechecks scope.
@@ -786,27 +768,12 @@ def predict(state, policy, request, artifact_sha, *, deadline, pointer_name='act
     ``startup_seconds`` (warm-up opt-in) bounds readiness separately and then
     sends with a fresh budget (``inference_client.predict_after_startup``).
     """
-    from .inference_client import answer, predict_after_startup
+    from .inference_client import predict_after_startup, predict_request
     if startup_seconds is not None:
         return predict_after_startup(state, policy, request, artifact_sha, deadline=deadline,
             pointer_name=pointer_name, ensure_service=ensure_service, startup_seconds=startup_seconds)
-    measured = {'client_phase': 'envelope'}
-    try:
-        envelope_started = time.perf_counter()
-        envelope = _make_envelope(state, request, artifact_sha, deadline, pointer_name)
-        measured['envelope_seconds'] = round(time.perf_counter() - envelope_started, 6)
-        root = service_root(create=True)
-        started = time.perf_counter()
-        response = _prediction_exchange(root, envelope, policy['trainerArgv'][0], deadline,
-                                        ensure_service, measured)
-        measured['client_phase'] = 'worker_reply'
-        prediction, timing = answer(response, started)
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        measured['client_deadline_left_ms'] = (deadline - time.monotonic()) * 1000
-        exc.timing = {**getattr(exc, 'timing', {}), **measured}
-        raise
-    measured['client_deadline_left_ms'] = (deadline - time.monotonic()) * 1000
-    return prediction, {**timing, **measured}
+    return predict_request(state, policy, request, artifact_sha, deadline=deadline,
+                           pointer_name=pointer_name, ensure_service=ensure_service)
 
 
 def _validate_apply(envelope):

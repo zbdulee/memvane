@@ -363,6 +363,7 @@ class PredictionTransportTimingTests(unittest.TestCase):
 
             coordinator = types.SimpleNamespace(inference=lambda *_: contextlib.nullcontext())
             for target in (patch.object(service, 'time', clock),
+                           patch.object(inference_client, 'time', clock),
                            patch.object(service.resident, 'time', clock),
                            patch.object(service, '_make_envelope', return_value={'namespace': 'test'}),
                            patch.object(service, 'service_root', return_value=root),
