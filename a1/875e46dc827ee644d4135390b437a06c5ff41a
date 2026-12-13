@@ -1,0 +1,14 @@
+memvane/host/tests/integration/test_selector_budget_119.py
+  h_42d950683aaaea 371-377,390-393
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "a1875e46dc827ee644d4135390b437a06c5ff41a",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
