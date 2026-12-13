@@ -99,6 +99,11 @@ _LIST_LIMIT = 16
 _SECRET_KEY = re.compile(r'(?i)(token|passw|secret|credential|api[_-]?key|authori[sz]|cookie)')
 _SESSION = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z')
 _CODE = re.compile(r'[A-Za-z0-9_.:-]{1,80}\Z')
+_SELECTOR_TRUNCATION = (
+    ('selectorClientPhase', 'selectorClientDeadlineLeftMs', 'selectorWorkerPhase',
+     'selectorWorkerDeadlineLeftMs', 'selectorDeadlineOrigin', 'selectorServiceBudgetMs', 'selectorAttempts'),
+    ('selectorRequestId', 'selectorQueuedAtUs'),
+)
 
 # Per process (and per context for an in-process host): the bound install.
 _BOUND: contextvars.ContextVar = contextvars.ContextVar('memvane_event_log_bound',
@@ -243,26 +248,42 @@ def _clean(value, depth=0):
     return code(value)
 
 
-def _line(record: dict) -> bytes:
-    data = json.dumps(record, ensure_ascii=False, separators=(',', ':'),
+def _encode_line(record: dict) -> bytes:
+    return json.dumps(record, ensure_ascii=False, separators=(',', ':'),
                       allow_nan=False).encode('utf-8') + b'\n'
+
+
+def _trim_selector_diagnostics(record):
+    data = _encode_line(record)
+    if record.get('event') in ('recall', 'recall.edit'):
+        # Preserve the correlation pair where possible, then preserve the card audit.
+        for fields in _SELECTOR_TRUNCATION:
+            if len(data) <= MAX_LINE:
+                break
+            for key in fields:
+                record.pop(key, None)
+            data = _encode_line(record)
+    return data
+
+
+def _line(record: dict) -> bytes:
+    data = _encode_line(record)
     if len(data) <= MAX_LINE:
         return data
-    # Shrink the largest optional fields first, then keep only the envelope.
-    record = dict(record)
-    record['truncated'] = True
+    record = dict(record, truncated=True)
+    data = _trim_selector_diagnostics(record)
     for key in ('cards', 'notes'):
         while isinstance(record.get(key), list) and record[key] and len(data) > MAX_LINE:
             record[key] = record[key][:len(record[key]) // 2]
-            data = json.dumps(record, ensure_ascii=False, separators=(',', ':')).encode() + b'\n'
+            data = _encode_line(record)
     if len(data) > MAX_LINE and isinstance(record.get('prompt'), dict):
         record['prompt'] = {k: v for k, v in record['prompt'].items() if k != 'text'}
-        data = json.dumps(record, ensure_ascii=False, separators=(',', ':')).encode() + b'\n'
+        data = _encode_line(record)
     if len(data) > MAX_LINE:
         keep = ('ts', 'v', 'install', 'host', 'session', 'event', 'outcome', 'reason',
                 'ms', 'truncated')
         record = {key: record.get(key) for key in keep}
-        data = json.dumps(record, ensure_ascii=False, separators=(',', ':')).encode() + b'\n'
+        data = _encode_line(record)
     return data
 
 

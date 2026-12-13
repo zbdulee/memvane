@@ -43,9 +43,10 @@ def infer(engine, coordinator, validate, envelope, deadline, queue_wait, *, canc
             timing['worker_phase'] = 'compute_wait'
             stack.enter_context(coordinator.inference_compute(deadline))
             stack.enter_context(overlay)
-            timing['worker_phase'] = 'initial_validation'
+            timing['worker_phase'] = 'admission_floor'
             if deadline - time.monotonic() < SELECTOR_ADMISSION_SECONDS:
                 raise ValueError('resident_deadline_expired')
+            timing['worker_phase'] = 'initial_validation'
             began = time.perf_counter()
             try:
                 # Only this initial validation may stand on a recent runtime

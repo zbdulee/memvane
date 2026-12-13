@@ -16,6 +16,8 @@ Selector 진단에서 `selectorClientPhase`는 종료한 단계(`envelope`, `cli
 수신 단계에서 실패하면 recall 행의 `selectorRequestId`와 `selectorQueuedAtUs`로 resident의
 `resident.selector` 종료 행을 찾을 수 있다. 요청 ID는 기존 요청 digest이며, 같은 digest를
 쓰는 시도는 기존 큐 등록 시각을 마이크로초로 기록해 구분한다.
+`logs.py --cwd "$PWD" selector --json`이 두 키를 대조해 worker의 종료 단계와 결과를 보여 준다.
+`admission_floor`는 초기 정체성 검증을 시작하기 전에 1초 하한으로 거절한 단계다.
 `selectorDeadlineOrigin`은 요청을 제한한 예산의 출처이고 `selectorServiceBudgetMs`는 서비스 호출 시점의 잔여 예산이다.
 `selectorAttempts`는 전역 포인터에서 프로젝트 포인터로 돌아간 경우까지 세며, 마지막 시도에 계측이 없으면 앞선 시도의 계측을 남긴다.
 

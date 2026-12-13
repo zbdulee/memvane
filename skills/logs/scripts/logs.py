@@ -4,7 +4,7 @@
 usage: logs.py [--cwd DIR | --state-root DIR | --all] [--hours N] [--limit N]
                [--json] [--details] [--register PROJECT ...] [--slo]
                [--learning-check]
-               [summary|recalls|errors|events] [--event NAME]
+               [summary|recalls|errors|events|selector] [--event NAME]
 
 The state root comes from the project's selected route (the install
 journal's directory); ``--state-root`` names one directly. ``--all`` merges
@@ -17,6 +17,9 @@ explicitly adds projects to that registry (the only write this tool makes).
 block per install. ``--learning-check`` reads the project's learning state
 (read-only) and prints how many rows break each invariant: counts per rule, no
 row content.
+
+``selector`` joins receive failures to ``resident.selector`` events in the
+account-private runtime log by request digest and queue timestamp.
 
 Raw diagnostics. Normal text and ``--json`` never print ``diagnostic.part``
 rows or stored ``prompt.text``; a ``diagnostic.header`` shows only its ID and
@@ -47,6 +50,12 @@ from memvane.registry import log_targets  # noqa: E402
 
 ALL_READ_LIMIT = 16 * 1024 * 1024
 MAX_ALL_TARGETS = 128
+_SELECTOR_CLIENT_FIELDS = ('selection_fallback', 'selectorRequestId', 'selectorQueuedAtUs',
+                           'selectorClientPhase', 'selectorClientDeadlineLeftMs', 'selectorDeadlineOrigin',
+                           'selectorServiceBudgetMs', 'selectorAttempts')
+_SELECTOR_WORKER_FIELDS = {'workerOutcome': 'outcome', 'workerReason': 'reason',
+                           'selectorWorkerPhase': 'selectorWorkerPhase',
+                           'selectorWorkerDeadlineLeftMs': 'selectorWorkerDeadlineLeftMs'}
 
 
 class _View:
@@ -161,6 +170,61 @@ def summary(rows, args, unified=False):
         print(line)
 
 
+def _selector_key(row):
+    from memvane.learning.types import selector_request_fields
+    request_id, queued = row.get('selectorRequestId'), row.get('selectorQueuedAtUs')
+    if selector_request_fields(request_id, queued):
+        return request_id, queued
+    return None
+
+
+def _selector_workers(wanted):
+    from memvane.runtime.api import service_root
+
+    if not wanted:
+        return {}
+    try:
+        rows = event_log.read(service_root(), strict=True)
+    except (OSError, ValueError) as exc:
+        print(f'[memvane] selector worker events cannot be read: {_esc(event_log.code(exc))}', file=sys.stderr)
+        return {}
+    workers = {}
+    for row in rows:
+        if row.get('event') == 'resident.selector' and row.get('host') == 'worker':
+            key = _selector_key(row)
+            if key in wanted:
+                workers[key] = row
+    return workers
+
+
+def _selector_recalls(rows, hours):
+    for row in diagnostics.query_events(rows, hours=hours):
+        if row.get('event') in ('recall', 'recall.edit'):
+            key = _selector_key(row)
+            # An oversized receive event can keep its key after losing its phase.
+            if key is not None or row.get('selectorClientPhase') == 'receive':
+                yield row, key
+
+
+def _selector_rows(rows, hours):
+    recalls = list(_selector_recalls(rows, hours))
+    workers = _selector_workers({key for _, key in recalls if key is not None})
+    fields = ('ts', 'root', 'install', 'host', 'event', 'outcome', 'reason', 'ms') + _SELECTOR_CLIENT_FIELDS
+    for row, key in recalls:
+        out = {field: row[field] for field in fields if field in row}
+        worker = workers.get(key)
+        out['selectorStatus'] = 'matched' if worker else 'uncorrelated' if key is None else 'unmatched'
+        if worker:
+            out.update({field: worker[source] for field, source in _SELECTOR_WORKER_FIELDS.items() if source in worker})
+        yield out
+
+
+def _selector_line(row):
+    keys = ('selectorStatus',) + _SELECTOR_CLIENT_FIELDS + tuple(_SELECTOR_WORKER_FIELDS)
+    fields = [f'{key}={row[key]}' for key in keys if row.get(key) is not None]
+    return ' '.join([_short(row), *fields])
+
+
 def _show(rows, args, view):
     """Render one view of already-visible rows (shared by single and --all)."""
     if args.view in ('summary', 'slo') and args.hours is None:
@@ -170,6 +234,9 @@ def _show(rows, args, view):
         return
     if args.view == 'summary':
         summary(rows, args, unified=view is not None and view.unified)
+        return
+    if args.view == 'selector':
+        _print(list(_selector_rows(rows, args.hours)), args, _selector_line, view)
         return
     render = _recall_line if args.view == 'recalls' else _short
     _print(diagnostics.query_events(rows, args.view, hours=args.hours, event=args.event),
@@ -368,7 +435,7 @@ def _main_all(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('view', nargs='?', default=None,
-                        choices=('summary', 'recalls', 'errors', 'events'))
+                        choices=('summary', 'recalls', 'errors', 'events', 'selector'))
     parser.add_argument('--cwd', default=os.getcwd())
     parser.add_argument('--state-root')
     parser.add_argument('--all', action='store_true',

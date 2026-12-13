@@ -20,7 +20,7 @@ SELECTOR_ADMISSION_SECONDS = 1.0
 _SELECTOR_PHASES = {
     'client': frozenset(('envelope', 'client_slot', 'readiness', 'before_connect',
                          'connect', 'send', 'receive', 'worker_reply')),
-    'worker': frozenset(('before_queue', 'dequeue', 'worker_slot', 'compute_wait',
+    'worker': frozenset(('before_queue', 'dequeue', 'worker_slot', 'compute_wait', 'admission_floor',
                          'initial_validation', 'engine_check', 'admission', 'model_load',
                          'load_revalidation', 'forward', 'final_revalidation', 'reply')),
 }

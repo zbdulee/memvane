@@ -224,7 +224,8 @@ class FailureTimingTests(ServedAdapterBase):
                                           10.5, 0.0, cancelled=lambda: False, failure=service._failure)
         self.assertEqual((reply['status'], reply['prediction']), ('deadline_expired', None))
         self.assertEqual((reply['timing']['worker_phase'], reply['timing']['worker_deadline_left_ms']),
-                         ('initial_validation', 500))
+                         ('admission_floor', 500))
+        self.assertNotIn('initial_validation_seconds', reply['timing'])
         validate.assert_not_called()
         engine.run.assert_not_called()
 

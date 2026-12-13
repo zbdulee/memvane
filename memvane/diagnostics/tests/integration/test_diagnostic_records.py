@@ -347,6 +347,40 @@ class DiagnosticRecordTests(FixtureCase):
         line = (self.state / 'events.jsonl').read_bytes()
         self.assertLessEqual(len(line.rstrip(b'\n')), event_log.MAX_LINE)
 
+    def test_full_recall_line_sheds_selector_diagnostics_before_cards(self):
+        cards = [{'path': 'notes/' + '한글' * 15 + f'-{i}.md', 'sha': f'{i:064x}'} for i in range(3)]
+        notes = [f'{i}_' + 'deferred_' * 6 for i in range(8)]
+        fields = {f'syntheticDiagnostic{i}': 'x' * 225 for i in range(10)}
+        fields.update({f'syntheticTiming{i}Ms': i * 32.125 for i in range(9)})
+        fields.update(cards=cards, notes=notes, count=len(cards))
+        selector = {'selectorClientPhase': 'receive', 'selectorClientDeadlineLeftMs': -19.812,
+                    'selectorWorkerPhase': 'final_revalidation', 'selectorWorkerDeadlineLeftMs': -9.2,
+                    'selectorDeadlineOrigin': 'hook_reserve', 'selectorServiceBudgetMs': 3000,
+                    'selectorAttempts': 2, 'selectorRequestId': 'live-' + 'a' * 24,
+                    'selectorQueuedAtUs': 1760000000000000}
+        self.assertTrue(api.emit('recall', state_root=self.state, outcome='served', **fields))
+        self.assertTrue(api.emit('recall', state_root=self.state, outcome='served', **fields, **selector))
+        base, reduced = (self.state / event_log.NAME).read_bytes().splitlines(keepends=True)
+        projected = json.dumps({**json.loads(base), **selector}, ensure_ascii=False,
+                               separators=(',', ':')).encode('utf-8') + b'\n'
+        self.assertLessEqual(len(base), event_log.MAX_LINE)
+        self.assertGreater(len(projected), event_log.MAX_LINE)
+        self.assertLessEqual(len(reduced), event_log.MAX_LINE)
+        row = json.loads(reduced)
+        self.assertTrue(row['truncated'])
+        self.assertEqual((row['count'], row['cards'], row['notes']), (3, cards, notes))
+        self.assertEqual((row['selectorRequestId'], row['selectorQueuedAtUs']),
+                         (selector['selectorRequestId'], selector['selectorQueuedAtUs']))
+        self.assertNotIn('selectorClientPhase', row)
+        padding = event_log.MAX_LINE - len(base) - len(b',"padding":"","truncated":true')
+        self.assertIn(padding, range(1, 257))
+        self.assertTrue(api.emit('recall', state_root=self.state, outcome='served',
+                                 padding='x' * padding, **fields, **selector))
+        tight = (self.state / event_log.NAME).read_bytes().splitlines(keepends=True)[-1]
+        self.assertEqual(len(tight), event_log.MAX_LINE)
+        self.assertEqual(json.loads(tight)['cards'], cards)
+        self.assertFalse(set(selector) & json.loads(tight).keys())
+
     def test_reader_skips_malformed_records(self):
         path = self.state / 'events.jsonl'
         self.assertTrue(api.emit('valid', state_root=self.state))
