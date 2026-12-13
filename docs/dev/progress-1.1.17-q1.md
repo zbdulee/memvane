@@ -8,14 +8,15 @@ Q1의 자동 값은 참고용이다. 자동 게이트는 이번 편집을 받은
 |---|---|
 | `requestId` | 성공한 PostToolUse의 `index` hook 한 번에 발급하는 UUID. `host_response._serve_selected_once`가 실제 tool 결과·route를 검증한 뒤 발급한다. 한 hook의 여러 원문은 request id와 원문 키의 쌍으로 구분한다. |
 | `sourceRevision` | collection과 정규화한 원문 키의 digest, 원문 전체의 SHA-256과 길이. hook은 성공한 편집 직후 검증된 root에서 안전하게 읽고 같은 파일인지 전후 확인한다. worker는 게시한 source 관측에서 독립적으로 계산한다. 읽기 상한 초과, 모호한 collection 매핑, 읽는 중 파일 변경은 관측 불가다. |
-| `editEffectSha256` | host tool 입력이 지정한 교체 결과 텍스트의 SHA-256. 초기 Claude Edit에서는 `new_string`을 쓰며 hook에서 읽은 파일에 교체 결과가 유일하게 존재해야 기록한다. 해당 tool 변경 결과를 확인할 수 없는 편집은 증거 미지원이다. |
+| `editNonceSha256` | Claude Edit hook은 `old_string`에 없고 `new_string`에 정확히 한 번 들어간 시도 표식을 찾는다. 새 표식이 하나로 식별되고 `sourceRevision`을 계산한 바이트에도 정확히 한 번 있으면 그 표식의 SHA-256을 기록한다. 기존 anchor에 들어 있던 이전 표식은 새 표식으로 세지 않는다. |
+| `editEffectSha256` | hook이 받은 실제 `new_string`의 SHA-256. Edit 문맥을 확인할 때 쓰는 보조 증거다. |
 | `viewBinding` | `installId`·`scopeId`·`storeIncarnation`과 worktree/branch 키의 digest 및 store `viewId`. hook에서 checkout을 고정하고 worker는 실제 publish handle의 정체성을 확인한다. |
 | `syncPassId` | 개별 worker 호출 UUID. dispatcher가 child 실행 전에 생성한다. 재시도는 동일 request id와 새 pass id를 쓴다. |
 | `generation`, `previousGeneration`, `ordinal` | 실제 commit으로 전진한 view head, 직전 head와 view 내 순번. `product_sync_worker._publish_generation`이 CAS 게시 성공 뒤 확인한다. lexical·vector가 각각 게시되면 두 head를 구분한다. |
 
 | 이벤트 및 writer | 증거 행 |
 |---|---|
-| `index` · `host_response._emit_trace` | `proofVersion: 1`, request·revision·binding과 `editEffectSha256`, host session, 확인된 wake offer 상태. 기존 요약을 유지하고 요청별 행에 `proofKind: request_offer`를 붙인다. |
+| `index` · `host_response._emit_trace` | `proofVersion: 1`, request·revision·binding과 `editNonceSha256`, host session, 확인된 wake offer 상태. `editEffectSha256`은 보조 필드다. 기존 요약을 유지하고 요청별 행에 `proofKind: request_offer`를 붙인다. |
 | `sync.profile` · `product_sync_worker._run_measured_sync` | `syncPassId`와 기존 성능·view 상태. 요청별 시작·결과 행은 이 id를 참조한다. |
 | `index.publish` · `product_sync_worker._publish_generation` | `proofKind: source_revision`과 proof version, 두 id, revision·binding, 실제 게시 세대·직전 세대·순번. commit된 source 관측을 확인하고 직전 head에 없던 revision의 첫 게시만 기록한다. |
 | `wake.sync` · `runtime_dispatch.run/_event` | pass 요약에 `syncPassId`, 요청별 `proofKind: request_result`에 두 id와 revision·binding·확인된 게시 세대 및 처리 상태. 조회의 일반 `indexed`와 요청의 `published`를 구분한다. |
@@ -32,8 +33,9 @@ Q1의 자동 값은 참고용이다. 자동 게이트는 이번 편집을 받은
 
 ## 자동 판정
 
-- 편집마다 새 nonce를 넣은 정확한 교체 텍스트를 지정하고 그 digest를 시도 기록에 보관한다. 수집기는 편집 전 install·scope·incarnation·worktree·branch·view와 head를 고정하고, 편집 후 nonce와 실제 바이트의 SHA-256·길이를 확인한다. hook의 `editEffectSha256`도 이 시도 기록과 같아야 한다. 앞 편집의 view 게시를 확인한 뒤 다음 편집을 보낸다.
-- 현재 호스트 session과 원문 revision에 맞는 hook 요청을 하나 고른다. 그 요청의 승인된 offer, 동결된 pass의 시작과 `sync.profile`, 요청별 `wake.sync` 결과, `index.publish` 증거를 request·revision·binding·pass id로 연결한다. 정산된 generation과 게시 행이 일치해야 한다. 고정 view의 store 관측으로 실제 head가 전진했고 그 generation에 revision이 포함됐음을 확인한다. 이후 vector 세대로 앞서도 첫 게시의 source 관측 구간이 남아 있으면 검증할 수 있다.
+- 편집마다 새 nonce를 발급하고 시도 기록에 보관한다. 승격용 프롬프트 생성기는 추가할 문단에 nonce를 한 번만 넣고 전송 전에 그 개수를 확인한다. 수집기는 편집 전 install·scope·incarnation·worktree·branch·view와 head를 고정하고, 기존 원문에 nonce가 없는지 확인한다. 편집 후 nonce가 정확히 한 번 있는 파일의 실제 바이트에서 SHA-256과 길이를 구한다. 앞 편집의 view 게시를 확인한 뒤 다음 편집을 보낸다.
+- 같은 host session과 원문 키에서 `editNonceSha256`이 이번 nonce의 SHA-256과 같고 `sourceRevision`의 SHA-256·길이가 수집기의 편집 후 관측과 같은 hook 요청을 하나 고른다. 이 결속에서는 모델이 고른 anchor·공백·문맥 범위를 허용한다. nonce나 바이트가 모호하면 해당 시도를 `BLOCKED`로 종료한다. 새 측정은 nonce를 다시 발급하고 편집 전 파일부터 관측한다.
+- 선택한 요청의 승인된 offer, 동결된 pass의 시작과 `sync.profile`, 요청별 `wake.sync` 결과, `index.publish` 증거를 request·revision·binding·pass id로 연결한다. 정산된 generation과 게시 행이 일치해야 한다. 고정 view의 store 관측으로 실제 head가 전진했고 그 generation에 revision이 포함됐음을 확인한다. 이후 vector 세대로 앞서도 첫 게시의 source 관측 구간이 남아 있으면 검증할 수 있다.
 - hook의 완료 행보다 worker 행이 먼저 쓰여도 id 연결은 성립한다. 순서는 상태 전이와 세대 ordinal로 판정한다. 시각은 join에 쓰지 않으며 monotonic deadline은 대기 한도에만 쓴다. 기존 recall 기준은 update 후 5개 표본의 `pinMs`·`lexicalMs`·`stillCurrentMs` 중앙값 각각 50 ms 이하다.
 - 시도 전후 byte cursor와 파일 identity·크기를 고정하고 읽는다. 회전, 복사 중 교체, 절단·파싱 실패·누락, 카운터 변화/읽기 실패, `dropped`가 보이면 새 시도로 측정한다. 회전 없는 안정된 구간을 첫 승격 조건으로 둔다. 거절 카운터는 비차단이라 같은 값도 완전성을 보증하지 못한다. 이번 시도의 지원 hook·dispatcher·child 실행 bundle을 검증하고, 모든 요청과 맡은 pass의 durable 정산을 확인한 뒤 경계를 닫는다. 종료되지 않은 실행이나 필수 행 누락이 있으면 보류한다.
 - 출시 1.x는 같은 로그·카운터에 쓰며 증거 파일과 새 필드를 모른다. 필드 없는 요약 행은 기존 집계가 계속 읽는다. 검증된 실행 범위 밖의 구버전 행은 이번 join에 사용하지 않는다. 구버전 worker가 먼저 head를 바꿔 `already_present`만 남으면 자동 판정은 보류한다. 구버전 baseline은 비교 자료로 둔다.
@@ -41,6 +43,8 @@ Q1의 자동 값은 참고용이다. 자동 게이트는 이번 편집을 받은
 | 증거 상태 | 기대 판정 |
 |---|---|
 | 후보의 모든 편집이 같은 요청·revision·view·pass·실제 게시로 결속되고 로그·정산·recall 기준을 만족 | PASS |
+| 모델이 고른 anchor 때문에 실제 `new_string`이 프롬프트의 문단과 다름. 이번 nonce가 `new_string`에 한 번 있고 hook과 수집기의 편집 후 바이트가 일치하며 나머지 기준 충족 | PASS |
+| nonce가 없거나 중복, 또는 hook과 수집기가 서로 다른 편집 후 바이트를 관측 | BLOCKED. 해당 시도를 종료하고 새 측정에는 새 nonce와 사전 관측을 사용 |
 | 병합 wake가 각 요청의 정확한 revision을 게시하거나, 확정 lexical 게시가 같은 revision의 vector 게시로 이어짐. 각 첫 도달 증거 보존 | PASS |
 | 같은 로그에 구버전 행이 있지만, 이번 시도 밖의 실행에서 생겼음을 입증 | PASS |
 | 증거가 완전하고 이번 요청이 terminal 실패, 잘못된 revision/view 게시 또는 명시적 supersession으로 기대 revision 미게시 | FAIL |
@@ -69,6 +73,7 @@ CodeGraphContext에서 worktree의 caller/importer와 파일별 이벤트·카�
 | 시험 | 확인할 결과 |
 |---|---|
 | 실제 hook → 기존 wake → child와 store CAS → 고정 view 및 로그 → collector → 디스크의 `aged.json` → verdict | 3회 고유 편집이 정확히 연결되고 시간 값을 같게 하거나 뒤집어도 판정 동일. 구버전 baseline은 분리. |
+| 한 번만 들어가는 nonce를 요청하고 모델이 고른 anchor 길이와 공백을 바꿔 Edit 수행 | 치환 해시가 달라도 nonce와 각 시도의 실제 revision이 맞으면 `PASS`. nonce 누락·중복이나 다른 바이트 관측은 그 시도를 종료하고, 새 nonce에서 다시 판정할 수 있음을 확인. |
 | 최신·과거 wake 경쟁, 병합·retry·overflow·handoff, 동일 경로의 다른 revision, 동일 bytes 중복, main/linked | 스캔 이전에 동결한 일치 request/view만 귀속. 과거 시도·세대·잘못된 view의 행은 채택하지 않음. |
 | prepare 중단, CAS 직후 중단, lexical 뒤 deferred, vector 후속 게시, 정산 전 child/dispatcher 중단 | 미게시 증거를 만들지 않음. 첫 게시 증거의 유지와 불완전 시도 보류를 확인. |
 | 별도 프로세스의 공유 잠금 획득 거절, counter lock 거절, 회전·파일 교체·short write, 관측 경계 뒤 append | 확인된 손실은 보류. 카운터 건수가 같아도 필수 행이나 정산이 빠지면 보류. |
