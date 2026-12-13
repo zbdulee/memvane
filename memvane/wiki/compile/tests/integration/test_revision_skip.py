@@ -313,13 +313,16 @@ class RevisionSkipChecks(FixtureCase):
                 self.job('post_tool_source')]
         wiki_compile_enqueue.append_source_jobs(queue, jobs)
         self.assertEqual(len(pending_text(queue).splitlines()), 3)
+        # A merge request completes this candidate while keeping the verified card for the other jobs.
         with patch.object(worker, '_run_verify_pass'), patch.object(wiki_compile_enqueue, 'settle_job') as settled, \
-                patch.object(worker, 'compile_candidate', return_value={'action': 'unchanged'}):
+                patch.object(worker, 'compile_candidate', return_value={'action': 'merge-needed'}) as compile_candidate:
             result = self.run_main()
         self.assertEqual((result['processed'], result['completed'], result['remaining']), (3, 3, 0))
         self.assertEqual([(call.args[1].get('forceRecompile'), call.args[1].get('initialBackfill'))
                           for call in settled.call_args_list], [(True, None), (None, 'f' * 32), (None, None)])
         self.assertEqual(self.extractor_calls, ['post_sync_source'])
+        self.assertEqual(compile_candidate.call_count, 1)
+        self.assertEqual(len(self.cards), 1)
         self.assertFalse(queue.exists() and queue.stat().st_size)
 
     def test_source_edit_waits_for_claim_without_repeating_extraction(self):
