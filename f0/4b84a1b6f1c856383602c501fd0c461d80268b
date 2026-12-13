@@ -1,0 +1,28 @@
+docs/architecture.md
+  h_42d950683aaaea 738-741
+docs/dev/progress-1.1.17-q1.md
+  h_42d950683aaaea 11,36-37,41-42,50,54-57,68,83,86-92
+memvane/diagnostics/README.md
+  h_42d950683aaaea 5,7,9-20
+memvane/diagnostics/event_log.py
+  h_42d950683aaaea 80,360-361,443-445,566-567
+memvane/diagnostics/refusal_counter.py
+  h_42d950683aaaea 1-116
+memvane/diagnostics/tests/integration/test_event_refusal_counter.py
+  h_42d950683aaaea 1-129
+skills/logs/scripts/logs.py
+  h_42d950683aaaea 157-159
+tests/structure/context-map.json
+  h_42d950683aaaea 205-209
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "f04b84a1b6f1c856383602c501fd0c461d80268b",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
