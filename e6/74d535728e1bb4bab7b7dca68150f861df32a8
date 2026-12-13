@@ -1,0 +1,16 @@
+docs/dev/contexts/release.md
+  h_42d950683aaaea 6
+docs/dev/contexts/working-rules.md
+  h_42d950683aaaea 116-117,119,121,125
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "e674d535728e1bb4bab7b7dca68150f861df32a8",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
