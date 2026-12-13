@@ -49,32 +49,34 @@
 
 ### 예약과 연속 판정
 
-1. **게시 writer가 연결한 실제 최초 행만 J1로 인정한다.** 검수를 켠 상태의 신규 생성·부활에서 `publish_first_card`가 넣은 review의 실제 `jobId`를 기존 publish generation JSON의 `initialReviewJobId`에 기록한다. 게시가 끝나 현재 이미지와 일치하는 세대의 origin·revision·ID가 J1과 모두 맞아야 한다. 이 필드는 최초 게시에만 쓰고 다른 writer는 채우거나 복사하지 않는다. 이전 유효 판정, 다른 열린 verify 행 또는 J1 뒤에 삽입된 행이 있으면 예약 자격이 없다. 이전 판정은 J1이 기존 슬롯을 덮기 전에 확인한다. 빈 이력, 타임스탬프, 동일 바이트 또는 trigger만으로 최초 행을 추정하지 않는다.
+1. **게시 세대의 첫 판정임을 증명한 review를 J1로 인정한다.** 신규 생성·부활에서 `publish_first_card`가 넣은 review의 실제 `jobId`를 기존 publish generation JSON의 `initialReviewJobId`에 기록한다. 검수를 끈 채 게시했다면 기존 `reviewState='unreviewed_disabled'`와 정확한 카드 SHA·revision digest가 최초 미검수의 증명이다. 이 증명과 현재 세대에 남은 검수 기록을 함께 확인하고, 기존 reconcile `queue`나 이미 승인된 수동 writer가 실제 첫 행을 넣을 때 같은 트랜잭션에서 그 ID를 한 번 연결한다. 두 경로는 같은 조건을 사용한다. `unreviewed_disabled`는 게시 시점의 증명이다. 검수 이력을 보존하지 않는 구 writer가 이미 같은 세대를 소비했을 가능성을 배제할 수 없는 조합은 이력 불명으로 다룬다. 연결된 행이 127 등으로 끝나고 유료 진입이 없었음이 기록으로 확정되면, 기존 환경 복구 reconcile이 후속 일반 review를 넣는 트랜잭션에서 그 행으로 최초 ID를 옮긴다. `_verdict`가 없거나 마지막 응답이 127이라는 사실만으로 유료 진입 0회를 단정할 수 없다. 앞선 모든 시도의 진입·실패 내역과 terminal 사유로 검사하고, timeout·중단 등 청구 가능성이 남은 시도나 이력 소실이 있으면 넘겨주지 않는다. 과거 청구 가능성이 후속 127이나 키 변경으로 지워지지 않도록 기존 paid-attempt 증거를 보존한다. 게시가 끝나 실제 이미지와 일치하는 세대의 origin·revision·연결 ID가 맞아야 한다. 이전 판정, 다른 열린 verify 행, 경쟁하는 후속 행 또는 기존 재검수 영수증이 있으면 예약하지 않는다. 시간·동일 바이트·trigger는 최초 판정의 증명이 될 수 없다. [비활성 생성 증명](../../memvane/wiki/pipeline/review_reload.py#L308) · [기존 reconcile 삽입](../../memvane/wiki/pipeline/review_reload.py#L598) · [호출 진입 증거](../../memvane/wiki/pipeline/decisions.py#L502)
 2. **적격 J1 종결과 J2 예약을 한 트랜잭션으로 기록한다.** fresh한 J1의 유효한 `inconclusive`에 대해 `inspect_negative_streak`가 `first_negative`이고 아래 입력 동등성을 증명할 때만 `done/kept`·`negativeStreak`·J2·예약 영수증을 함께 쓴다. 같은 생성 pass에서는 J2를 claim하지 않는다. 다음 compile pass에서 정상 verify 예산을 받으며 backoff가 있으면 due 이후에 실행한다. 열린 J2만 있어도 기존 `laya-compile` wake·idle·backlog 판단에서 찾는다. 예약·claim·정산의 쓰기 성공을 확인하고 commit 후 wake가 빠지면 기존 owner가 원장으로 재발견한다.
-3. **J2의 동등성 조건을 고정한다.** 대상의 canonical 경로, 같은 `publish:` origin·generation ID, 카드 SHA+inode, canonical revision digest, 기존 설치 호스트 bundle fingerprint를 대조한다. **변경**은 자동 재검수에 다음 검수 입력의 동등성을 추가로 요구하는 것이다. 실제 선택한 verify engine, adapter의 종류·실행 모드(호스트 기본 선택 또는 명시 지정), adapter가 넘긴 정규화한 provider/model ID, 적용된 effort 또는 adapter가 선언한 effort 미지원 값, 검수 프롬프트 템플릿 해시, 유효 `maxSourceChars`, 실제 snapshot에서 원문별 전달 범위·절단 여부·전달 바이트 해시가 같아야 한다. 모델 ID는 adapter가 명시적으로 호출한 ID 기준이다. 모델을 호스트 기본값에 맡겨 `None`이거나 외부 adapter에서 관찰할 수 없으면 증명 불가로 종결한다(U3). 실제 호출 경계에서 J1 입력 증명을 raw 결과와 함께 기록하고 J2 유료 호출 직전과 결과 정산 전에 대조한다. CLI 경로·바이너리 바이트·mtime, cooldown, quota, timeout은 동등성 해시에 넣지 않는다. CLI가 자동 업데이트돼도 나머지 조건이 같으면 J2를 이어간다. 다른 엔진이나 effort로 fallback하는 입력은 기존 J2의 허용 범위 밖이다. `verification_environment`와 기존 provider/backoff 키의 의미는 그대로다.
+3. **J2의 동등성 조건을 고정한다.** 대상의 canonical 경로, 같은 `publish:` origin·generation ID, 카드 SHA+inode, canonical revision digest, 기존 설치 호스트 bundle fingerprint를 대조한다. **변경**은 자동 재검수에 다음 검수 입력의 동등성을 추가로 요구하는 것이다. 실제 선택한 verify engine, adapter의 종류·실행 모드(호스트 기본 선택 또는 명시 지정), adapter가 넘긴 정규화한 provider/model ID, 적용된 effort 또는 adapter가 선언한 effort 미지원 값, 검수 프롬프트 템플릿 해시, 유효 `maxSourceChars`, 실제 snapshot에서 원문별 전달 범위·절단 여부·전달 바이트 해시가 같아야 한다. 모델 ID는 adapter가 명시적으로 호출한 ID 기준이다. 모델을 호스트 기본값에 맡겨 `None`이거나 외부 adapter에서 관찰할 수 없으면 증명 불가로 종결한다(U3). 실제 호출 경계에서 J1 입력 증명을 raw 결과와 함께 기록한다. J2 유료 호출 직전과 raw 결과를 기록할 때 실제 실행 증명을 대조한다. 멈췄던 게시를 재개할 때는 이 실행 증명을 재사용한다. 호스트·입력의 후속 확인은 기존 폐기 조건과 5번의 게시 재개 조건을 각각 적용한다. CLI 경로·바이너리 바이트·mtime, cooldown, quota, timeout은 동등성 해시에 넣지 않는다. CLI가 자동 업데이트돼도 나머지 조건이 같으면 J2를 이어간다. 다른 엔진이나 effort로 fallback하는 입력은 기존 J2의 허용 범위 밖이다. `verification_environment`와 기존 provider/backoff 키의 의미는 그대로다.
 4. **정산된 J2만 기존 판정 proof를 전진시킨다.** `pass`는 raw 결과와 렌더를 먼저 J2 행에 저장하고 stamp·publish CAS 성공 또는 정확한 게시 복구 뒤 V를 정산한다. 유효한 `fail`·`inconclusive`는 J1 실제 행 생존·다른 verify 행 0·같은 세대·호스트·입력을 다시 검사한 뒤 기존 discard exchange로 D를 정산한다. 양쪽 모두 정산 직전까지 J1의 `verify_verdict`와 세대별 `verify_proof`가 유지된다. rowid는 다른 실제 행이 들어왔는지 확인하는 용도로 쓴다. 저장된 verdict나 이미 반영된 게시/교환을 복구할 때 유료 호출은 0회다.
-5. **정산되지 않은 J2의 모든 종료를 한 경로에서 처리한다.** 127, invalid output, 전송·정산·dead-claim 소진, 입력·호스트·소유 증명 상실, 교환 실패 모두 J2를 `done/auto_reverify_stopped`로 닫고 같은 트랜잭션에서 영수증의 종료 사유만 확정한다. J2 raw 결과는 J2 행에서 복구에 사용한다. 기존 `finish_verify_job`의 halted verdict 쓰기, `_finish_non_verdict`, `_persist_paid_verdict`, 미지원 discard abort의 kept proof, raw pass의 조기 슬롯 갱신과 같은 일반 review 판정 writer를 J2의 미정산 결과에서 호출하지 않는다. 감사에는 정산 전 J2의 raw verdict나 기존 verdict/비판정 복구 분기가 읽는 result를 내보내지 않는다. `auto_reverify_stopped`는 출시 retention의 판정 승격과 현재 reconcile의 판정 복구 분류에 들어가지 않는다. 이 행은 `unpaid_close` 근거에도 포함하지 않는다. 현재 reconcile은 이력 복구보다 먼저 정확한 세대·proof의 예약 또는 종결 영수증을 확인하고 새 일반 review를 만들지 않는다. 출시 reader는 J1의 기존 `inconclusive` proof에서 `reviewed`를 받는다. 따라서 CLI 복구, dead-claim, J1/J2·감사 정리 뒤 다음 pass에도 J3 삽입은 0이다. 이 규칙은 기존 일반 review의 `requeue_exhausted` 재분류를 유지한다.
-6. **저장된 raw 판정은 claim 소진 뒤 한 번 더 무과금으로 정산한다.** 카드 intent 복구가 먼저다. 현 구현에서 최초 게시 연결이 있는 J1이 raw `inconclusive`를 저장했거나 J2가 유효한 raw 판정을 저장했고, 해당 결과가 현재 입력과 일치하면, 네 번째 dead claim 뒤 기존 `_drop_exhausted_claims` 대신 동일 행을 마지막 정산 전용으로 재청구한다. 기존 `attempt_count`에 다섯 번째 claim을 기록하고 adapter 실행을 건너뛴다. J1 `inconclusive`는 2번의 예약 트랜잭션, J2는 4번의 정산을 사용한다. 다섯 번째도 중단되고 복구할 게시·교환이 없으면 이유를 영수증에 확정한다. J1이 같은 세대에 묶인 raw `inconclusive`면 `done/kept`·그 판정의 proof·미정산 사유를 한 트랜잭션에 보존한다. 이 종료에서는 streak를 확정하거나 J2를 예약하지 않는다. J2는 5번으로 닫는다. raw 판정이 없는 소진은 마지막 정산 전용 claim 대상에서 빠진다.
-7. **같은 입력의 연속 실행을 차단한다.** J1→J2 키는 대상·게시 origin·proof·J1 ID다. 활성 J2는 저장된 같은 job/attempt 키와 기존 전송 backoff를 쓰며, 일시 I/O·intent 복구에 due가 없으면 유계 정산 일정(30/120/600초)을 적용한다. 원문 변경·삭제는 기존 refresh/retire가 처리한다. 닫힌 예약은 이전 입력으로 돌아와도 재발행되지 않는다. 원장 쓰기 자체가 불가하면 결과를 보고하지 못하므로 owner의 I/O 복구 후 정산한다. 정상 기회에는 J1·J2 두 번의 판정이 있다. 실패 복구·새 세대까지 포함한 카드 전체의 유료 호출 상한은 두지 않는다.
+5. **유료 통과의 게시 보류는 기존 무과금 재개 계약을 따른다.** 유효한 raw `pass` 뒤 원문이 잠시 달라지거나 `source_unknown` 정산 재시도가 소진되면 동일 J2 행에 raw 결과를 두고 기존 영수증에 `publish_held` 사유를 기록한다. 기존 `resume_pass_publish`와 같은 freshness 판정, 판정 재사용 및 publish CAS를 사용하되 새 일반 행을 삽입하지 않는다. 같은 게시 origin·카드 이미지·원문 revision이 복원되고 현재 route·제외 정책과 게시 권한이 허용되면 기존 J2가 게시만 실행한다. 이미 검수한 입력의 호스트/모델 증명은 저장값을 쓰며, 게시 재개가 새 검수나 폐기 streak를 만들지 않는다. 다른 writer의 결과가 먼저 게시되거나 원래 이미지/세대가 교체되면 이 통과는 그 카드에 게시하지 않는다. 이 경우 J2를 종료한다. 보류 중에는 원문 갱신을 막거나 backoff 소진을 반복하지 않는다. 현 reconcile·wake는 기존 held-pass의 freshness 후보 조회에 이 영수증을 포함하고, 정확한 원문이 복원돼 게시할 수 있을 때에만 같은 J2를 깨운다. 원문이 돌아오지 않으면 게시 보류가 유지되며, 세대·이미지 교체나 원문 삭제가 확인되면 기존 refresh/retire 흐름이 우선한다. 부정 raw가 원문 변경으로 미정산된 경우에는 기존 계약처럼 판정 근거를 보존하고, 원문 복원만으로 유료 호출이나 `discarded` 전환을 재개하지 않는다. [기존 원문 변경 처리](../../memvane/wiki/verify/wiki_verify_worker.py#L783) · [기존 통과 재개 분류](../../memvane/wiki/pipeline/review_reload.py#L446) · [held-pass wake](../../memvane/sync/product_sync_worker.py#L1684)
+
+   **나머지 미정산 J2는 같은 종료 writer로 닫는다.** 127 소진(유료 진입이 없는 경우도 포함), invalid output, 전송·정산·dead-claim 소진, 입력·호스트·소유 증명 상실, 교환 실패에서 게시를 보류할 수 있는 유료 통과 조건이 성립하지 않으면 J2를 `done/auto_reverify_stopped`로 닫고 같은 트랜잭션에서 영수증에 종료 사유를 남긴다. 게시 보류와 미정산 종료 모두 J1의 `verify_verdict`, 세대별 `verify_proof`와 streak를 유지한다. 일반 review의 halted 쓰기, `_finish_non_verdict`, `_persist_paid_verdict`, 미지원 discard abort의 kept proof, raw pass의 조기 슬롯 갱신은 이 J2 경로에서 호출하지 않는다. 감사에는 정산 전 J2의 raw verdict나 기존 복구 분기가 읽는 result를 내보내지 않는다. `auto_reverify_stopped`는 출시 retention의 판정 승격과 현재 reconcile의 판정 및 `unpaid_close` 분류에서 제외된다. 현재 reconcile은 동일 세대·proof의 영수증을 먼저 읽고, 구 reconcile은 J1의 기존 `inconclusive` proof에서 `reviewed`를 받는다. 둘 다 새 일반 review(J3)를 삽입하지 않는다. 일반 review의 기존 `requeue_exhausted` 재분류는 유지한다.
+6. **저장된 raw 판정은 claim 소진 뒤 한 번 더 무과금으로 정산한다.** 카드 intent 복구가 먼저다. 현 구현에서 최초 게시 연결이 있는 J1이 raw `inconclusive`를 저장했거나 J2가 유효한 raw 판정을 저장했고, 해당 결과가 현재 입력과 일치하면, 네 번째 dead claim 뒤 기존 `_drop_exhausted_claims` 대신 동일 행을 마지막 정산 전용으로 재청구한다. 기존 `attempt_count`에 다섯 번째 claim을 기록하고 adapter 실행을 건너뛴다. J1 `inconclusive`는 2번의 예약 트랜잭션, J2는 4번의 정산을 사용한다. 다섯 번째도 중단되고 복구할 게시·교환이 없으면 이유를 영수증에 확정한다. J1이 같은 세대에 묶인 raw `inconclusive`면 `done/kept`·그 판정의 proof·미정산 사유를 한 트랜잭션에 보존한다. 이 종료에서는 streak를 확정하거나 J2를 예약하지 않는다. J2는 5번의 게시 보류 조건이나 미정산 종료 조건을 적용한다. raw 판정이 없는 소진은 마지막 정산 전용 claim 대상에서 빠진다.
+7. **같은 입력의 연속 실행을 차단한다.** J1→J2 키는 대상·게시 origin·proof·J1 ID다. 활성 J2는 저장된 같은 job/attempt 키와 기존 전송 backoff를 쓰며, 일시 I/O·intent 복구에 due가 없으면 유계 정산 일정(30/120/600초)을 적용한다. 원문 변경·삭제는 기존 refresh/retire가 처리한다. 게시 보류에서는 기존 J2의 저장된 통과만 재사용한다. 종료한 예약은 원문이나 환경을 복원해도 다시 큐잉하지 않는다. 원장 쓰기 자체가 불가하면 결과를 보고하지 못하므로 owner의 I/O 복구 후 정산한다. 정상 기회에는 J1·J2 두 번의 판정이 있다. 실패 복구·새 세대까지 포함한 카드 전체의 유료 호출 상한은 두지 않는다.
 
 ### J1 행 출처와 예약 자격
 
 | 실제 review writer | 예약 자격 |
 | --- | --- |
 | `publish_first_card` 신규 생성·부활 | 게시된 `initialReviewJobId`와 맞는 행에만 자격이 있다(A01–A04, A11). 게시 전 orphan 행에는 없다(B01–B02). |
-| reconcile `queue` | 최초 증명이 없는 일반 스캔·검수 비활성 생성 후 활성화는 정규 검수 1회 경로다. 새 판정이 `inconclusive`여도 J2는 없다(A13, A23). |
+| reconcile `queue` | 최초 증명이 없는 일반 스캔과 검수 비활성 생성 후 활성화를 구분한다. 정확한 `unreviewed_disabled` 증명으로 처음 삽입하는 행의 ID를 연결하며, 일반 스캔의 이력 부재만으로는 연결하지 않는다(A13, A23). |
 | reconcile `queue_current_history_missing` | 과거 유료 판정 유무를 증명할 수 없다. 기존 이력 복구의 판정에 J2를 연결하지 않는다(A24). |
-| `resume_pass_publish` | 저장된 통과를 게시한다. 유료 최초 판정이나 J2를 만들지 않는다(A25). |
-| 출시 1.x import·직접 수동 reverify | 각각 기존 이관·수동 처리 범위에서 한 행을 처리한다. 현 게시의 최초 행 증명이 없으면 J2는 없다(A26, C09–C11). |
-| `requeue_exhausted` + 환경 변경의 일반 review | J2 미정산으로 생기는 J3는 0이다. 일반 review의 기존 환경 복구 재예약에는 최초 게시 ID가 부여되지 않는다(A27, B24). |
+| `resume_pass_publish` | 기존 일반 행의 저장된 통과를 게시한다. J2의 저장 통과도 동일한 게시 조건을 사용하며 기존 J2만 재개한다(A25, B26, B31). |
+| 출시 1.x import·직접 수동 reverify | 이관 행에는 현 게시의 최초 증명이 없다(C09–C11). 이미 승인된 직접 수동 writer가 `unreviewed_disabled` 세대의 첫 행을 넣을 때는 같은 최초 연결 규칙을 적용한다(A26). 그 증명이 없는 수동 행은 기존 검수만 한다. |
+| `requeue_exhausted` + 환경 변경의 일반 review | 최초 ID가 연결된 일반 행이 유료 진입 없이 끝났다고 증명할 때만 기존 reconcile 새 행으로 연결을 넘긴다(A27–A28). 127 소진으로 닫힌 J2는 이 일반 재예약의 대상에서 빠진다(B24). |
 | compile `kind: replace` | 후보 blob의 교체 검수 경로다. J2는 없다(A10). |
 
 ### 최소 영속 데이터와 혼용
 
 - 제안은 **SQLite 컬럼·설정 키·wake kind·검수 payload의 `kind` 추가 없이**, 기존 `review`에 J2 연결 메타데이터와 **전용 `verify_jobs.state` 한 값**(예시 `auto_reverify`)을 쓴다. 게시 세대에는 `initialReviewJobId` 하나를 더 두고 J1에는 원시 판정과 환경·입력 증명을 함께 둔다. J2는 대기·claim·backoff 동안 전용 상태를 유지하고 claim PID/token을 써서 구 worker의 `queued` claim·`claimed` dead-claim 복구 대상에 들어가지 않는다. 기존 정산 CAS는 `state+token`을 검사하는 경로를 확장하고, 성공은 기존 `done/verified`·`done/discarded`로 닫고, 미정산 종료는 `done/auto_reverify_stopped`로 닫는다. 필터 없는 원장 소비자와 구 `_NEWER`(모든 상태)도 호환 시험에 넣는다. 구가 새 상태를 소비하지 않는 것과, 그 행이 구 버전의 supersession·요약에 보이는 것은 서로 다른 문제다.
-- 기존 `suppressions`에 **대상별 새 kind 하나**(예시 `verify_recheck`)로 활성·종결 영수증을 둔다. 기존 `verify_verdict` 슬롯이나 `verify_proof`의 해석은 그대로다. 예약 tx는 영수증과 J2를 함께 쓰며, 정산 시에는 `jobId` 및 원래 세대에 대한 CAS로 종결한다. 영수증은 J1/J2 ID·게시 origin·revision 증명·상태/중단 사유를 담는다. 최초 게시에는 연결됐지만 일부 자격을 충족하지 못한 유효 `inconclusive`와 J1의 마지막 정산 실패도 같은 영수증에 J2 ID 없이 종료 이유를 남긴다. 활성 동안 현재 retention이 J1을 보호한다. 동일 세대 종결 기록은 보존하고, 새 실제 세대 또는 확인된 영구 삭제 후에만 옛 기록을 치운다. 구 retention이 J1을 지운 경우에는 이어받지 않는다. `verify_jobs`에 J2가 있으므로 기존 paid-attempt의 job 연결과 일시 오류 내역을 재사용한다.
+- 기존 `suppressions`에 **대상별 새 kind 하나**(예시 `verify_recheck`)로 활성·종결 영수증을 둔다. 기존 `verify_verdict` 슬롯이나 `verify_proof`의 해석은 그대로다. 예약 tx는 영수증과 J2를 함께 쓰며, 정산 시에는 `jobId` 및 원래 세대에 대한 CAS로 종결한다. 영수증은 J1/J2 ID·게시 origin·revision 증명·상태/중단 사유를 담는다. `publish_held`도 이 영수증을 사용하며, 해당 J2는 claim을 해제한 채 기존 전용 상태로 보존한다. 원문 갱신·원문 삭제 및 refresh 정산을 제어하는 reader는 게시 보류 행을 차단 대상으로 세지 않는다. 현재 retention은 보류가 유효한 동안 J2 raw와 현재 게시 세대 증명을 보존한다. 최초 게시에는 연결됐지만 일부 자격을 충족하지 못한 유효 `inconclusive`와 J1의 마지막 정산 실패도 같은 영수증에 J2 ID 없이 종료 이유를 남긴다. 활성 동안 현재 retention이 J1을 보호한다. 동일 세대 종결 기록은 보존하고, 새 실제 세대 또는 확인된 영구 삭제 후에만 옛 기록을 치운다. 구 retention이 J1을 지운 경우에는 이어받지 않는다. `verify_jobs`에 J2가 있으므로 기존 paid-attempt의 job 연결과 일시 오류 내역을 재사용한다.
 - 구 worker가 새 상태를 직접 청구할 수 없더라도, 옛 수동 reverify나 source→compile은 별개 행/이미지를 쓸 수 있다. 예약 직전과 claim/정산 시점에 열린 행·최신 live 이미지·후속 verify 이력을 검사한다. 현재 수동 action은 활성 J2를 다른 열린 행처럼 거절한다. 출시 worker가 실제로 쓴 경쟁 행이 우선하면 J2를 명시 종결한다. 잠금 순서는 기존 run → mutation/card 잠금 → 원장 tx를 따른다. 구 워커 중 현재와 같은 저장소 writer를 병행할 때 어떤 경로가 잠금을 공유하는지 태그 fixture에서 검증한다.
-- 새 J2는 기존 `publish_txns`/`discard_intent` 이미지를 사용한다. 구 read/write 복구가 정상 publish 또는 discard 교환을 마무리할 수 있다. 가령 `v1.1.16`의 discard stage 3 복구는 `queued/claimed/deferred`만 종결하므로, 구가 디스크·`card_image`·판정만 확정하고 전용 J2 행을 남기는 상태를 허용한다. 신 worker는 동일 intent의 커밋과 일치하는 카드·원장 이미지·J2 연결을 재검증해 영수증/행만 0회로 닫는다. 새 J2의 raw pass만 남고 txn이 아직 없으면 구 reconcile은 J1 proof를 읽고 건너뛰며, 신 worker가 저장된 raw로 게시를 재개한다. 시작된 publish txn은 기존 구 복구가 마칠 수 있다. 저장된 판정부터 원장까지 증명되지 않는 구 조합은 설치 호스트 capability 확인에서 J2를 실행하지 않는 대상으로 둔다. 호스트 marker에 의한 설치 호환성과 실제로 행을 claim하는 구 프로세스의 차단은 각각 검증한다. [claim](../../memvane/wiki/pipeline/verify_queue.py#L86) · [구와 동일한 stage 3 조건](../../memvane/wiki/pipeline/discard_exchange.py#L240) · [호스트 관측](../../memvane/route/host_bundles.py#L519)
+- 새 J2는 기존 `publish_txns`/`discard_intent` 이미지를 사용한다. 구 read/write 복구가 정상 publish 또는 discard 교환을 마무리할 수 있다. 가령 `v1.1.16`의 discard stage 3 복구는 `queued/claimed/deferred`만 종결하므로, 구가 디스크·`card_image`·판정만 확정하고 전용 J2 행을 남기는 상태를 허용한다. 신 worker는 동일 intent의 커밋과 일치하는 카드·원장 이미지·J2 연결을 재검증해 영수증/행만 0회로 닫는다. 새 J2의 raw pass만 남고 txn이 아직 없으면 구 reconcile은 J1 proof를 읽고 건너뛰며, 신 worker가 저장된 raw로 게시를 재개한다. 원문 복원이 필요한 게시 보류도 같은 방식이다. 시작된 publish txn은 기존 구 복구가 마칠 수 있다. 저장된 판정부터 원장까지 증명되지 않는 구 조합은 설치 호스트 capability 확인에서 J2를 실행하지 않는 대상으로 둔다. 호스트 marker에 의한 설치 호환성과 실제로 행을 claim하는 구 프로세스의 차단은 각각 검증한다. [claim](../../memvane/wiki/pipeline/verify_queue.py#L86) · [구와 동일한 stage 3 조건](../../memvane/wiki/pipeline/discard_exchange.py#L240) · [호스트 관측](../../memvane/route/host_bundles.py#L519)
 - 프로세스 간 같은 파일 판정에서 `st_dev`는 쓰지 않는다. canonical 경로·inode·바이트 SHA와 기록된 source proof가 같다. 프로세스 안에서 안전한 fd/경로를 읽고 비교할 때에는 기존 장치 경계를 지킨다. 같은 SHA의 dedup keeper·ABA·재생성에서는 게시 origin 또는 실제 교체 이력으로 구분한다. `publish_txns`의 미정산 이미지가 있으면 publish/discard 복구가 먼저 실행되며 그 이미지를 새로운 generated 입력으로 다시 청구하지 않는다.
 
 ## 상태 조합표
@@ -97,21 +99,23 @@
 | A10 | `updated`가 살아 있는 verified 카드에 `kind: replace` pending blob을 쓰고 `inconclusive` | V 원본·교체 행 1 `done/kept`·blob 없음·J2=0 | 1 |
 | A11 | 새 원문으로 D를 실제 생성 writer가 G로 부활해 새 `publish:… updated`, `inconclusive → pass` | 새 세대에 J2=1·V, 이전 D 판정과 결합 0 | 부활부터 2 |
 | A12 | J1 뒤 자동 verify를 끄거나 선택 route/skipPaths에서 제외 | G, J2 미정산 종료·재예약 0(E2) | 1 |
-| A13 | 생성 당시 verify off, 활성화 후 reconcile `queue`가 첫 `inconclusive` 판정 | enable 전 검수 0행, enable 뒤 일반 review 1행·J2=0·G(E1) | 1 |
+| A13 | 생성 당시 verify off, 활성화 후 정확한 `unreviewed_disabled` 증거로 reconcile `queue`가 최초 `inconclusive` | enable 전 검수 0행, enable 뒤 첫 행 ID 연결·J2=1, J2 `pass`로 V | 2 |
 | A14 | J1 뒤 dedup loser를 보관·삭제 | J2 닫힘, 대상 Ø·keeper 유지, loser 결과 전이 0 | 대상 1 |
 | A15 | J1 뒤 dedup이 keeper 이미지/인용을 변경, 같은 target | 옛 J2 닫힘, 새 증명은 정규 초기 검수만. 새 scan에서 적격이고 `pass`를 내면 V 1 | 옛 1 + 새 1 |
 | A16 | J1 뒤 모든 인용 원문이 실제로 삭제됨 | J2 닫힘·기존 retire 보관 1·Ø, 원문 부재가 부정 판정으로 집계되는 건수 0 | 1 |
 | A17 | J1 뒤 원문 변경, refresh의 실제 `replace`가 `pass` | 옛 J2 닫힘·새 replace 1·V | 옛 1 + 새 1 |
 | A18 | J1 뒤 원문 변경, supersession `held_truncated` 또는 `held_ratio`, 대상 후보 미반환 | 옛 J2 닫힘, 기존 G·supersession 종결, 해당 대상의 새 verify 행 0(E3) | 대상 1 |
-| A19 | A→B가 관측된 뒤 A로 복원, 동일 live 세대 | 옛 J2 종결 기록 유지·G(E3). refresh가 실제 새 게시 세대를 만들면 그 세대에서만 초기 검수 | 옛 1 |
+| A19 | J2 유료 호출 전 A→B가 관측된 뒤 A로 복원, 동일 live 세대 | 판정이 없는 옛 J2 종결 기록 유지·G(E3). 저장 `pass`가 있는 복원은 B31. refresh가 새로 게시한 세대에서만 초기 검수 | 옛 1 |
 | A20 | 같은 초/같은 바이트/같은 revision의 두 실제 publish(삭제 후 재생성), 서로 다른 origin | 구 J2 종결, 새 J1/J2 각 1. 새 J1 `inconclusive`, J2 `pass`에서 V | 이전 J1을 포함해 3 |
 | A21 | 재부팅 후 `st_dev`만 달라지고 inode·SHA·scope·호스트 proof 일치 | 기존 J2=1 재개, 둘째 `fail`로 D | 2 |
 | A22 | J1와 후보는 같은 카드지만 inode 또는 revision proof 불일치 | J2 닫힘, 새 디스크 이미지 보존, 구 증명으로 게시/폐기 0. 최종 이미지가 G면 E3 | 1 |
 | A23 | dedup keeper G를 새 바이트로 게시한 뒤 reconcile 일반 `queue`가 `inconclusive` | 새 일반 review 1행·J2=0·G(E1). 기존 publish origin이나 같은 path로 최초 review를 추정하지 않음 | 새 이미지의 검수 1 |
 | A24 | 현 publish로 정확한 generation을 쓰고, 구 SQLite writer가 `inconclusive` 및 terminal·감사 삭제를 실제 실행. 현 `queue_current_history_missing`도 `inconclusive` | 복구 review 1행, `initialReviewJobId` 불일치로 J2=0·G(E1) | 구 1 + 현 1 |
 | A25 | 현재 일반 review에 raw `pass`를 남긴 뒤 원문이 변했다가 복원되어 `resume_pass_publish` | 저장 pass로 V 1·J2=0, 재개 행의 adapter 진입 0 | 최초 1 |
-| A26 | 검수 off 생성 후 enable, reconcile 전에 승인된 직접 수동 review가 `inconclusive` | 수동 행 1·G(E1), 수동 행에는 최초 게시 연결이 없어 J2=0 | 1 |
-| A27 | 일반 review가 두 번 127로 소진된 뒤 CLI 복구. 기존 reconcile이 새 행을 큐잉하고 `inconclusive` | 정상 환경 복구 일반 행 1·G(E1). 새 행은 최초 게시 연결이 없어 J2=0 | 1 |
+| A26 | 정확한 `unreviewed_disabled` 증명이 있는 생성 세대에서 enable 후 reconcile보다 승인된 직접 수동 writer가 먼저 행을 넣고 `inconclusive` | 같은 최초 ID 연결, 수동 J1 1·자동 J2 1, J2 `pass`로 V. reconcile의 중복 일반 행 0 | 2 |
+| A27 | 최초 연결 review가 유료 진입 없이 두 번 127로 소진된 뒤 CLI 복구. 기존 reconcile의 새 행이 `inconclusive` | 기존 큐잉 트랜잭션에서 최초 ID 승계 1회·J2=1, J2 `pass`로 V | 127은 0 + 첫 판정 1 + J2 1 |
+| A28 | 최초 연결 review가 timeout으로 청구 가능 진입을 남긴 뒤 두 번 127. 같은 환경 복구 writer가 새 일반 행을 넣고 `inconclusive` | 마지막 127이나 verdict 부재만으로 최초 연결을 넘기지 않음. 일반 행 1·J2=0·G(E1) | 잠재 유료 timeout 1 + 일반 판정 1 |
+| A29 | `unreviewed_disabled` 세대를 구 writer가 먼저 검수해 `inconclusive`. 현 reconcile에 실제 구 판정 proof가 남아 있음 | 최초 생성 표식이 있어도 정산된 구 판정이 우선. 현 일반 삽입 0·J2=0·G(E1) | 구 1 + 현 0 |
 
 ### 쓰기 중단과 재개
 
@@ -129,7 +133,7 @@
 | B10 | J2 `pass` temp/intent → 교환 → publish 정산 → verify 행/영수증 정산 사이 각 중단 | 단계별 복구로 V·게시 1회·J2 닫힘, 두 번째 stamp나 재검수 0 | 2 |
 | B11 | J2 raw 부정 판정 후 discard temp 또는 prepared 직전 | raw 재사용, discard 예약/교환 1건·D·J2 닫힘 | 2 |
 | B12 | discard prepared 뒤 교환 전, 교환 뒤 stage 3 전, stage 3 뒤 temp cleanup 전 각각 종료 | recovery가 각 단계에 맞게 재개/정리, 충돌 없는 fixture의 최종 D 1·열린 intent/J2 0 | 2 |
-| B13 | J2 paid 뒤 원문이 바뀌거나 실제 publish/discard CAS가 다른 이미지를 봄 | 해당 이전 판정으로 상태 쓰기 0, 구 J2 닫힘, 신 이미지/refresh는 기존 writer가 소유(G면 E3) | 옛 2 |
+| B13 | J2 유료 부정 뒤 원문이 바뀌었다가 복원되거나, 유료 결과 뒤 publish/discard CAS에서 카드 이미지가 달라진 것이 확인됨 | 이전 결과로 최종 상태를 쓰는 횟수 0, 원래 J2는 닫힘, 신 이미지/refresh는 기존 writer가 소유(G면 E3). 원문 복원만으로 부정은 폐기로 전환되지 않음 | 옛 2 |
 | B14 | J2 호출 전 source·Git·디스크 I/O 불명 또는 게시 미확정이 여러 pass 유지 | 고정 이유로 유계 due 재시도 후 J2 미정산 종료·G(E3). fixture는 원장을 쓸 수 있고 최종 열린 J2=0 | 1 |
 | B15 | J2 전송 실패 1회 및 due 전 반복 pass, 첫 due 뒤 `pass` | 30초 전 추가 0, 같은 J2·attempt 키로 1회 재개·V | 3 |
 | B16 | J2 동일 입력·engine이 4회 연속 전송 실패 | 30/120/600초 뒤 재개, 네 번째 실패 뒤 J2 미정산 종료·G(E4), 이후 신규 행/호출 0 | 5 |
@@ -140,13 +144,16 @@
 | B21 | 구 retention이 J2 실행 전 J1을 제거, 보호 판정 또는 감사만 생존 | J1 rowid/연속성 상실로 J2 미정산 종료·G(E3), 승격/재시도성 J1 재발행 0 | 1 |
 | B22 | discard 교환 후 live D, displaced temp가 다른 바이트라 rollback과 확정 모두 증명 실패 | 기존 복구가 안전 실패를 기록. 디스크 D·보존 temp 1개, D 확정 receipt 0, J2 미정산 종료·재예약 0(E3, 디스크 D도 성공 집계에서 제외) | 2 |
 | B23 | J2가 한 번 127, 다음 pass 전에 동일 입력의 CLI 복구와 `pass` | 첫 pass에 유지하며 J1 proof 불변. 같은 J2가 V·종결, 일반 J3=0 | 2 |
-| B24 | J2가 두 pass 연속 127. J2 정산 뒤 CLI 환경을 복구하고 reconcile, 이어서 J1/J2 terminal·감사를 보존 정리한 뒤 다시 reconcile | J2 미정산 종료·G(E4), 두 proof의 `result=inconclusive`와 J1 streak 유지, 각 reconcile 삽입 0 | 1 |
+| B24 | J2가 유료 진입 없이 두 pass 연속 127. 종료 뒤 CLI 복구와 reconcile, J1/J2 terminal·감사 정리 뒤 다시 reconcile | J2 미정산 종료·G(E4), 기존 ID 재개·새 행·추가 호출 각각 0. J1의 두 proof와 streak 유지, 환경을 고쳐도 같은 세대는 재개되지 않는다고 표시 | 1 |
 | B25 | J2가 `invalid_verdict` 또는 `invalid_extractor_json`으로 소진 | J2 미정산 종료·G(E4). 두 proof에서 J1의 판정과 streak 유지, reconcile 삽입 0 | 2 |
-| B26 | J2 raw 판정 뒤 `source_unknown` 정산 재시도 소진 | J2 미정산 종료·G(E3), raw는 J2에서만 확인. 두 proof에서 J1의 판정과 streak 유지, settle 및 새 행 0 | 2 |
+| B26 | J2 raw `pass` 뒤 `source_unknown` 정산 재시도 소진. 이미지·세대는 같고 같은 원문의 읽기가 나중에 회복 | G에서 게시 보류, J1 proof·streak 유지. 불명 pass에서는 실행 0, 읽기 회복 뒤 같은 J2로 V 1·J3 0 | 2 |
 | B27 | J1 raw `inconclusive` 저장 후 네 dead claims. 다섯 번째 정산 전용 claim에서 성공하고 J2는 `pass` | J1의 동일 행이 `done/kept`와 J2 1개를 커밋. J1 재호출 0·V | 2 |
 | B28 | J2 raw `fail` 저장 후 네 dead claims. 다섯 번째 정산 전용 claim에서 성공 | 동일 J2·추가 호출 0, 기존 J1 streak로 D 확정 1 | 2 |
 | B29 | J1 raw `inconclusive` 저장 후 마지막 정산 전용 claim까지 중단. 복구할 intent 없음 | G(E4), raw J1을 근거로 관측 가능한 종결 영수증 1·J2=0, 추가 호출 0 | 1 |
 | B30 | J2 raw `fail` 저장 후 마지막 정산 전용 claim까지 중단. 복구할 intent 없음 | J2 미정산 종료·G(E4), 두 proof에서 J1 판정·streak 유지, reconcile 삽입 0 | 2 |
+| B31 | J2 raw `pass` 직후 A→B 변경을 관측한 뒤 refresh가 새 이미지를 게시하기 전에 A로 복원 | B에서 게시 보류, A로 복원 시 같은 J2가 V 1·J3 0. 구 reconcile은 대기 중 재호출 0 | 2 |
+| B32 | 게시 보류 중 구 retention이 J1 terminal 행·감사를 지운 뒤 원문 A가 돌아옴. 동일 카드 이미지·게시 origin, 더 최근 판정 0 | J2 raw와 동일 세대 증명으로 V 1·J3 0. 이 게시에는 J1 행 복원을 요구하지 않음 | 2 |
+| B33 | 게시 보류 중 refresh가 바뀐 원문의 새 세대/이미지를 실제 검수 통과로 게시 | 옛 J2는 닫힘, 옛 통과로 새 세대를 다시 게시한 횟수 0. 새 세대 V 1·일반 J3 0 | 옛 2 + 새 1 |
 
 ### 설정·호스트·출시 혼용 및 수동 액션
 
@@ -174,20 +181,20 @@
 | C20 | 같은 시각의 현 J2와 구 일반 행에서 구 `_NEWER`가 일반 행을 superseded로 정산 | 구 일반 행 1개는 무호출 종결. 현 J2도 중간/후속 행 확인으로 닫히고 G(E3), inactive J2 1건·재예약 0 | J1 1 |
 | C21 | J1→J2 사이 같은 verify adapter·model·effort에서 외부 CLI 바이너리만 자동 업데이트 | 동등성 유지, 같은 J2가 `fail`이면 D·종결 | 2 |
 
-표는 A 27개·B 30개·C 21개로 총 78개다. 각 재개 칸은 최종 상태에 도달한 뒤 같은 입력·시계로 한 pass를 더 돌려 대상별 행 수·status·호출 카운터가 유지되는지 확인한다. 명시된 due 앞의 pass에서는 실행하지 않고, due 뒤 첫 정상 pass에는 재개하거나 종료한다.
+표는 A 29개·B 33개·C 21개로 총 83개다. 각 재개 칸은 최종 상태에 도달한 뒤 같은 입력·시계로 한 pass를 더 돌려 대상별 행 수·status·호출 카운터가 유지되는지 확인한다. 명시된 due 앞의 pass에서는 실행하지 않고, due 뒤 첫 정상 pass에는 재개하거나 종료한다.
 
 ### live 합격과 종료 예외
 
-동일 세대·동일 검수 입력에서 적격 J1·J2가 모두 판정을 내고 정산할 수 있으면, 결과는 V·D 가운데 하나이며 열린 행은 0개다. 아래는 **같은 입력에서 G가 남을 수 있는 명시적 합격 예외**다. 예외 카드는 자동 처리 성공 건수에서 빼고 사유별 개수를 따로 확인한다. 다음 pass에서 같은 이유의 활성 보류를 새로 쓰거나 추가 유료 호출을 일으키면 실패다. due가 있는 실제 진행 중 작업(B15·B17 등)과 영구 종료는 구분한다.
+동일 세대·동일 검수 입력에서 적격 J1·J2가 모두 판정을 내고 정산할 수 있으면, 결과는 V·D 가운데 하나이며 열린 행은 0개다. 아래는 **같은 입력에서 G가 남을 수 있는 명시적 합격 예외**다. 예외 카드는 자동 처리 성공 건수에서 빼고 사유별 개수를 따로 확인한다. 다음 pass에서 같은 이유의 활성 보류를 새로 쓰거나 추가 유료 호출을 일으키면 실패다. due가 있는 작업(B15·B17 등), 원문 복원을 기다리는 게시 보류(B26, B31–B33), 종료를 구분한다. 게시 보류 중 카드 상세에는 검수 통과가 저장됐고 같은 원문이 돌아오면 추가 검수 없이 게시된다고 표시한다. 다른 revision으로 처리하면 그 revision의 검수 결과가 별도로 적용된다.
 
 카드 상세는 `verifyOutcome.jobReason`과 기존 상태 안내에서 예외 사유·다음 행동을 보여 준다. 증명 가능한 예약에는 기존 열린 상태를 표시한다. 예약이 없던 이전 버전 카드 등에는 영수증 대신 검수 결과와 최초 게시 연결의 부재를 읽어 안내한다. 화면에서 `inconclusive`의 수동 **다시 검수** 버튼은 계속 닫혀 있다. 일반 수동 기능의 기존 자격은 그대로 적용한다.
 
 | 예외 | 적용과 사용자에게 보이는 결과 | 사용자가 할 수 있는 다음 행동 |
 | --- | --- | --- |
-| E1. 최초 게시 연결 없음 | A13, A23–A24, A26–A27, C09–C11. 기존 판정 옆에 현재 세대 최초 검수로 증명되지 않아 자동 재검수가 예약되지 않았다고 표시한다. | 인용 원문을 확인한다. 원문에 필요한 보완을 하면 이후 자동 생성·검수나, 자격을 충족하는 기존 재컴파일 흐름이 새 세대를 처리한다. 기존 이력의 소급 여부는 U1에서 정한다. |
+| E1. 현재 세대에서 첫 판정 증명 불가 | A23–A24, A28–A29, C09–C11. 기존 판정 옆에 현재 세대 최초 검수로 증명되지 않아 자동 재검수가 예약되지 않았다고 표시한다. | 인용 원문을 확인한다. 원문에 필요한 보완을 하면 이후 자동 생성·검수나, 자격을 충족하는 기존 재컴파일 흐름이 새 세대를 처리한다. 기존 이력의 소급 여부는 U1에서 정한다. |
 | E2. 검수 비활성·제외·호스트/입력 증명 불일치 | A12, C01–C04의 입력/호스트 사유. 검수 설정 비활성, 제외, 모델 미확인 또는 바뀐 검수 조건을 구분해 표시한다. C05–C06에서 구 worker만 도는 동안 구 화면에는 기존 J1 판정이 표시된다. | 검수 설정·제외 규칙·호스트/모델을 점검한다. C05–C06은 지원하는 현 worker의 실행을 확인한다. 열린 예약은 그 worker가 증명 일치 시 이어받는다. 같은 세대의 닫힌 예약은 환경을 복원해도 재개되지 않는다. 필요한 원문 변경으로 실제 새 세대를 만들면 그 입력에서 최초 검수가 가능하다. |
-| E3. 원문·이미지·연속성/게시 증명 상실 | A18–A19, A22, B13–B14, B21–B22, B26, C03의 소유/세대 사유, C08, C19–C20에서 G가 남는 경우. 원문 변경 등 관측된 사유 또는 경합·정산 불가를 표시한다. 불확정 D(B22)도 별도 표시한다. | 카드의 stale·삭제/보관 표시와 원문을 확인한다. 원문 경로·권한 또는 게시 충돌을 해결한다. 원문 재추출이 열려 있는 대상은 기존 **재컴파일**을 사용하고, 실제 변경은 기존 refresh가 처리한다. 경합으로 수동 행도 superseded된 경우(C20)는 수동 요청과 자동 작업 모두 종료됐다고 표시한다. |
-| E4. 실행·정산 실패 소진 | B08, B16, B18, B24–B25, B29–B30. 실패한 단계와 최종 사유(검수기 미실행·잘못된 응답·전송/정산 중단)를 기존 J1 판정과 함께 표시한다. | 검수기 상태와 실패 사유를 확인하고 실행 환경이나 원문 문제를 해결한다. 동일 세대의 자동 호출은 재개되지 않는다. 새 입력이 실제 게시되면 새 검수 흐름을 사용한다. |
+| E3. 원문·이미지·연속성/게시 증명 상실 | A18–A19, A22, B13–B14, B21–B22, C03의 소유/세대 사유, C08, C19–C20에서 G가 남는 경우. 원문 변경 등 관측된 사유 또는 경합·정산 불가를 표시한다. 불확정 D(B22)도 별도 표시한다. | 카드의 stale·삭제/보관 표시와 원문을 확인한다. 원문 경로·권한 또는 게시 충돌을 해결한다. 원문 재추출이 열려 있는 대상은 기존 **재컴파일**을 사용하고, 실제 변경은 기존 refresh가 처리한다. 경합으로 수동 행도 superseded된 경우(C20)는 수동 요청과 자동 작업 모두 종료됐다고 표시한다. |
+| E4. 실행·정산 실패 소진 | B08, B16, B18, B24–B25, B29–B30. 실패한 단계와 최종 사유(검수기 미실행·잘못된 응답·전송/정산 중단)를 기존 J1 판정과 함께 표시한다. | 실패 사유를 확인한다. 검수기나 계정 상태를 고쳐도 이 카드 세대의 자동 재검수는 다시 시작하지 않는다. 원문 변경 등이 실제 새 카드 게시로 이어질 때 그 세대가 최초 검수 대상이 된다. |
 
 A05–A06·A09–A10처럼 애초에 유효한 첫 review `inconclusive`가 없는 경우는 이번 live 성공·예외 집계의 분모에 들어가지 않는다.
 
@@ -195,7 +202,7 @@ A05–A06·A09–A10처럼 애초에 유효한 첫 review `inconclusive`가 없�
 
 | 결정 | 기본안 및 영향 | 다른 선택의 영향 |
 | --- | --- | --- |
-| U1. 출시 전/1.x에서 끝난 `inconclusive`의 소급 범위(C09–C11) | 새 게시 writer가 최초 행을 연결하고 필요한 판정 환경을 저장한 J1부터 적용. 기존 G는 판정과 기존 수명 주기만 유지한다. 소급 추가 과금 0. | 이미 종결된 G도 소급하려면 설치 업그레이드에 따라 달라진 호스트와 미기록 모델/절단을 같은 J1로 간주하는 근거가 필요하다. 근거 없는 대상은 기존 J1을 세지 않고, 사용자 승인 하에 현 환경에서 새 두 판정(최대 정상 2회 추가)을 시작하는 별도 범위가 된다. |
+| U1. 출시 전/1.x에서 끝난 `inconclusive`의 소급 범위(C09–C11) | 현재 세대의 첫 판정이 증명되고 필요한 판정 환경이 저장된 J1부터 적용. 기존 G는 판정과 기존 수명 주기만 유지한다. 소급 추가 과금 0. | 이미 종결된 G도 소급하려면 설치 업그레이드에 따라 달라진 호스트와 미기록 모델/절단을 같은 J1로 간주하는 근거가 필요하다. 근거 없는 대상은 기존 J1을 세지 않고, 사용자 승인 하에 현 환경에서 새 두 판정(최대 정상 2회 추가)을 시작하는 별도 범위가 된다. |
 | U2. 잘린 원문에서 연속된 유효 부정(A04) | 같은 입력 범위를 한 번 더 검수하고 기존 규칙대로 D 처리. 비용은 정상 총 2회이며, 잘린 부분에만 근거가 있으면 G가 D로 갈 수 있다. | 원문을 나누거나 검수 범위를 늘리면 입력·비용이 바뀐다. 확대 전후 판정을 한 streak로 합치지 않으며, 확대 검수를 허용할지 별도 정책이 필요하다. |
 | U3. 모델을 확인할 수 없는 엔진에서의 결과(C03) | 모델 ID를 확인할 수 없는 엔진은 첫 `inconclusive`로 종료하고 자동 재검수는 건너뛴다. 카드 상세에 이유를 표시하고 추가 과금은 0회다. 이 결과를 허용할지 정한다. | 해당 엔진도 자동 재검수가 필요하면 모델을 명시하고 같은 ID를 확인할 수 있는 경로가 마련될 때까지 해당 엔진의 지원을 보류한다. |
 
@@ -208,21 +215,22 @@ A05–A06·A09–A10처럼 애초에 유효한 첫 review `inconclusive`가 없�
 | 칸 | 입력을 만드는 writer 및 각 칸에서의 단정 |
 | --- | --- |
 | A01–A09 | `wiki_compile` → `publish_first_card` → `wiki_verify_worker.run`. `test_review_rows`, `test_verify_outcomes`, `test_discard_transition`의 실제 writer 구성을 사용한다. 표의 J1/J2 개수, J1의 `_verdict`·`negativeStreak`, 최종 상태와 판정별 호출 수를 확인한다. A04는 전달된 실제 입력의 `truncated=true`와 prefix 증명을 검사하고, A05/A06은 판정·J2가 0인지 확인한다. |
-| A10–A13 | `_enqueue_replace_update`, `_publish_revived_card` 및 verify 설정이 꺼진 실제 compile 실행. A10 pending blob의 존재→제거와 카드 SHA 유지, A11 세대 origin 교체, A12 활성 행 0과 닫힌 사유, A13 최초 0행→일반 review 1행·J2 0행을 각각 확인한다. |
+| A10–A13 | `_enqueue_replace_update`, `_publish_revived_card` 및 verify 설정이 꺼진 실제 compile 실행. A10 pending blob의 존재→제거와 카드 SHA 유지, A11 세대 origin 교체, A12 활성 행 0과 닫힌 사유, A13 최초 0행→일반 review 1행의 최초 ID 연결과 J2 1행·V를 확인한다. 같은 세대의 재실행에서도 최초 ID를 다시 연결하거나 유료 호출을 추가하지 않는지 확인한다. |
 | A14–A19, A22 | 실제 dedup `merge_entry_locked`, lifecycle `retire_deleted_source`·refresh, compile supersession/renewal의 출력에 동일 fixture의 J2를 붙여 0회 정산을 확인한다. 당사자가 만든 보관 파일, keeper/freshness 상태, `replace` 행 개수, supersession outcome과 옛 J2의 종결 사유를 판독한다. A18의 두 held 분기를 각각 실행한다. ABA는 파일 작성/원상복구로 만들고 sealed event가 실제로 기록된 뒤 J2를 판단한다. |
 | A20–A21, C13, C20 | 두 publish와 verify 행을 실제 writer에서 만들고 시계만 고정한다. 같은 초와 같은 ns를 각각 시험하며, job ID 정렬이 rowid 정렬과 다른 fixture도 만든다(일관된 UUID 입력을 주되 삽입은 writer). 새 publish origin·세대 ID와 J1/J2 행의 연결을 단정한다. A21에서는 프로세스 재시작과 검증 경계의 장치 관측만 바꾸고 같은 inode에서 2회로 끝나는지 확인한다. |
-| A23–A27 | 실제 dedup keeper publish와 skip 이후의 초기 reconcile(A23), 현재 publish 뒤 구 SQLite `v1.1.4` verify 및 terminal·감사 정리(A24), 원문 복원 뒤 `resume_pass_publish`(A25), 승인된 수동 API(A26), ordinary 127 소진 뒤 복구 reconcile(A27)을 사용한다. `publish:`에 최초 ID가 없거나 실제 claim한 ID와 다른 것을 단정하고 각 칸의 일반 review·J2 개수와 호출 수를 확인한다. A24에서는 오래된 이력만 삭제되고 현재 게시 이미지·원장 generation 증명이 남아 `reloadReason=current_history_missing`에서 실제 새 행이 생겨야 한다. |
+| A23–A29 | 실제 dedup keeper publish와 skip 이후의 초기 reconcile(A23), 현재 publish 뒤 구 SQLite `v1.1.4` verify 및 terminal·감사 정리(A24), 원문 복원 뒤 `resume_pass_publish`(A25), 승인된 수동 API(A26), 일반 127 소진 뒤 복구 reconcile(A27–A28)을 사용한다. A26에서는 먼저 실행된 승인 수동 writer가 같은 최초 연결을 기록하고 reconcile이 이를 다시 넣지 않는지 확인한다. A27에서는 유료 진입 0회의 증거가 있어 한 트랜잭션에서 일반 행 삽입과 최초 ID 승계가 일어난다. A28에서는 writer가 남긴 과거 timeout이 후속 127 뒤에도 남아 최초 ID가 바뀌지 않는다. A29에서는 출시 verify writer가 실제로 쓴 구 판정 proof가 비활성 생성 표식보다 우선하는지 확인한다. 각 칸의 최초 연결 여부, 일반 review·J2 개수와 호출 수를 단정한다. A24에서는 오래된 이력만 삭제되고 현재 게시 이미지·원장 generation 증명이 남아 `reloadReason=current_history_missing`에서 실제 새 행이 생겨야 한다. |
 | B01–B08 | 큐 append, 생성 txn, raw verdict, 예약 txn, wake, claim, paid entry, adapter 반환 사이를 각각 중단한다. `test_single_rename_publish` 및 `test_pipeline_store`의 경계와 실제 child worker를 기반으로 각 칸에서 open/terminal 행·intent 개수와 표의 호출 수를 검사한다. B02의 두 경계에서 같은 이미지로 J1 두 건이 과금되지 않는지 확인한다. |
-| B09–B14, B22, B26 | `process_row`·`publish_card`·discard exchange의 실제 temp/txn/rename·확정 writer로 준비하고 owner를 재시작한다. 기존 rollback/roll-forward 중 일치하는 경로가 정산되는지 검사한다. corruption/ABA는 제품 쓰기와 OS 연산의 경합으로 재현한다. 동일 input으로 재개해도 저장된 판정이 새 유료 호출이 되지 않고, 한도가 지난 복구는 열린 J2 0 및 이유를 표시해야 한다. |
+| B09–B14, B22 | `process_row`·`publish_card`·discard exchange의 실제 temp/txn/rename·확정 writer로 준비하고 owner를 재시작한다. 기존 rollback/roll-forward 중 일치하는 경로가 정산되는지 검사한다. corruption/ABA는 제품 쓰기와 OS 연산의 경합으로 재현한다. 동일 input으로 재개해도 저장된 판정이 새 유료 호출이 되지 않고, 한도가 지난 복구는 열린 J2 0 및 이유를 표시해야 한다. |
 | B15–B18, B23–B25, C01–C04, C21 | `engines.call_paid` 바깥의 adapter IO를 교체하고 실제 `provider_attempt_allowed`·`track_paid_attempt`·`note_transport_failure`가 기록한다. 반영한 시계를 due 직전·직후로 지나게 한다. 대상별 attempt 키 개수·시간/terminal 여부와 J2 한 건을 비교한다. 호스트/설정은 파일과 CLI 관측의 실제 입력을 바꾼다. 비용에 영향을 주는 변경과 조회 불가를 분리하고 J2 이후 상태를 확인한다. |
 | B19–B21 | `test_retention`·`test_age_prune` 방식으로 실제 epoch와 제품 `maintain`을 사용한다. 현재·출시 정리를 모두 실행한다. 제거된 감사/terminal/J1/txn 건수와 보호 generation/판정/영수증 건수를 차례로 확인하고, 남은 J2로 추가 검수가 발생하는지 판정한다. |
+| B26, B31–B33 | 새 J2 정산 writer로 raw `pass`를 기록하고 원문 변경 또는 읽기 실패를 실제 freshness 입력 경계에 주입한다. 정산 재시도 소진·원문 재관측·구 retention·현/구 reconcile 뒤에도 기존 J1 proof와 같은 J2 raw가 유지되는지 확인한다. 원문이 불명/변경 상태인 반복 pass에서 claim·wake·유료 진입이 추가되지 않아야 하며, 원문을 복원하면 기존 held-pass wake와 publish CAS가 같은 J2로 정확히 한 번 V를 게시한다. B33에서는 원문 갱신이 막히지 않고 새 세대의 실제 publish만 한 번 일어나야 한다. |
 | B27–B30 | writer가 raw verdict를 저장한 다음 서로 다른 child process에서 정산 직전 강제 중단을 반복한다. 네 번째 dead claim 뒤 다섯 번째 토큰·카운터와 adapter 증분 0을 먼저 검사하고, 그 claim이 끝났거나 다시 죽은 다음 recovery pass에서 각 칸의 종결 결과·열린 행·J2·영수증 개수를 단정한다. |
 | C05–C13, C19–C20 | 로컬 태그 내용으로 격리한 `tagged_writer.py`, `tagged_released_pipeline.py`, `tagged_v1_reviews.py`, `tagged_v1_same_second_and_pending.py`, pipeline의 `tagged_v1_ledgers.py`를 확장한다. JSONL은 v1.1.2의 compile/verify/promotion 실제 파일, SQLite는 v1.1.4·v1.1.12+rev.2·+rev.3·v1.1.14·v1.1.15·v1.1.16의 실제 enqueue/claim/정산/retention을 사용한다. 정상 pass뿐 아니라 같은 J2를 둔 채 구 worker의 죽은 claim 복구·reload·보존·UI 검수와 다시 현 worker까지 돌린다. 두 방향의 호출 카운터를 각각 보존하고, 저장 판정 재개가 있다면 그 행의 `_verdict` 재사용을 확인한다. 미정산 prepared/교환/rollback 각각에서 최종 이미지와 원장 proof를 대조한다. |
 | C14–C18 | `test_wiki_verify_actions`·`test_wiki_trash_empty`의 실제 preview/apply 및 현재·구 worker가 쓴 행으로 승인을 교차한다. 단건/일괄마다 열린 행/거부 이유, 새 recompile/replace 행과 호출 수, 휴지통 계획의 예상 SHA와 실제 삭제/보관 개수를 단정한다. |
 
-B08, B14, B16, B18, B21–B22, B24–B26, B30 및 C01–C04의 적격 J2 미정산 fixture에서는 종료 전후의 J1 `verify_verdict`·`verify_proof`에서 `result=inconclusive`와 `negativeStreak`가 그대로인지 확인한다. 일반 review 판정 복구용 audit에서 J2 증거 0, J2 `done/auto_reverify_stopped` 1, 실제 이유를 담은 영수증 1을 단정한다. CLI 복구와 현·출시 retention 뒤 같은 proof로 현·구 reconcile을 각각 한 pass 더 실행해 일반 J3 삽입과 호출이 0인지 확인한다. C03처럼 J2가 처음부터 없거나 B21에서 proof 슬롯을 이미 잃은 경우에는 남은 증명을 그대로 유지하고 새 판정·streak를 쓰지 않는지를 단정한다. E1–E4 칸마다 카드 상세가 해당 사유·다음 행동을 표시하고, 정상 결과 수와 예외 수를 혼동하지 않는지 확인한다.
+B08, B14, B16, B18, B21–B22, B24–B25, B30 및 C01–C04의 적격 J2 미정산 fixture에서는 종료 전후의 J1 `verify_verdict`·`verify_proof`에서 `result=inconclusive`와 `negativeStreak`가 그대로인지 확인한다. 일반 review 판정 복구용 audit에서 J2 증거 0, J2 `done/auto_reverify_stopped` 1, 실제 이유를 담은 영수증 1을 단정한다. CLI 복구와 현·출시 retention 뒤 같은 proof로 현·구 reconcile을 각각 한 pass 더 실행해 일반 J3 삽입과 호출이 0인지 확인한다. C03처럼 J2가 처음부터 없거나 B21에서 proof 슬롯을 이미 잃은 경우에는 남은 증명을 그대로 유지하고 새 판정·streak를 쓰지 않는지를 단정한다. E1–E4 칸마다 카드 상세가 해당 사유·다음 행동을 표시하고, 정상 결과 수와 예외 수를 혼동하지 않는지 확인한다.
 
-**승인 전 우선 검증.** C05–C08, C12–C13, C19–C20 및 B21–B22은 정적 근거만으로 전체 순서를 확정하기 어려운 칸이다. 특히 구 `_NEWER`가 알 수 없는 상태의 더 최신 행도 본다는 점, 구 recovery가 정산한 파일과 새 J2 상태의 불일치, 오래된 보존 정리와 export된 호스트 인벤토리의 구 프로세스 경계가 해당한다. 각 칸의 표 수치가 깨지면 호환 상태를 지원 조합으로 발표하기 전에 차단하거나 원장 저장 설계를 다시 검토한다. B24와 B27–B30에서는 일반 review writer로의 우회와 저장된 판정의 추가 과금도 우선 확인한다. U1–U3가 바뀌면 대응하는 칸의 기대 호출과 writer fixture도 같이 바꾼다.
+**승인 전 우선 검증.** C05–C08, C12–C13, C19–C20 및 B21–B22은 정적 근거만으로 전체 순서를 확정하기 어려운 칸이다. 특히 구 `_NEWER`가 알 수 없는 상태의 더 최신 행도 본다는 점, 구 recovery가 정산한 파일과 새 J2 상태의 불일치, 오래된 보존 정리와 export된 호스트 인벤토리의 구 프로세스 경계가 해당한다. 각 칸의 표 수치가 깨지면 호환 상태를 지원 조합으로 발표하기 전에 차단하거나 원장 저장 설계를 다시 검토한다. B24와 B26–B33에서는 일반 review writer로의 우회와 저장된 판정의 추가 과금도 우선 확인한다. U1–U3가 바뀌면 대응하는 칸의 기대 호출과 writer fixture도 같이 바꾼다.
 
 ## 코디네이터에게 요청할 SQL
 
