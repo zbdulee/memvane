@@ -585,23 +585,21 @@ with patch.object(engines, 'run_extractor', side_effect=adapter) as fake, patch.
                 self.assertEqual(end['state'], 'done' if expected or action == 'raw' else 'dropped')
 
     def test_p02_claim_loss_keeps_the_previous_paid_entry(self):
-        from memvane.wiki.pipeline.store import PipelineStore
-
         self.setup()
         marker = {'_notStarted': {'version': 1, 'reason': 'admission'}}
         paid = SimpleNamespace(returncode=0, stdout=json.dumps(FAIL), stderr='')
         unpaid = SimpleNamespace(returncode=75, stdout=json.dumps(marker), stderr='')
         calls = []
-        record = PipelineStore.record_verify_verdict
+        record = worker._record_raw_verdict
 
-        def lose_claim(store, job_id, token, verdict):
+        def lose_claim(store, row, token, job, expected, verdict):
             self.assertEqual(store.release_verify_claim(token), 1)
-            recorded = record(store, job_id, token, verdict)
+            recorded = record(store, row, token, job, expected, verdict)
             calls.append(recorded)
             return recorded
 
         with mock.patch('memvane.runtime.api.provider_run', side_effect=[paid, unpaid, paid]) as adapter, \
-                mock.patch.object(PipelineStore, 'record_verify_verdict', autospec=True, side_effect=lose_claim):
+                mock.patch.object(worker, '_record_raw_verdict', side_effect=lose_claim):
             for _ in range(6):
                 self.run_verify()
         self.assertEqual((adapter.call_count, calls), (3, [False, False]))
