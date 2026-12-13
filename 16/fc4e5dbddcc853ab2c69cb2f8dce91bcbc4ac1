@@ -1,0 +1,32 @@
+memvane/diagnostics/README.md
+  h_42d950683aaaea 12
+memvane/diagnostics/event_log.py
+  h_42d950683aaaea 102-106,251-252,254-270,273-274,278,281,286
+memvane/diagnostics/tests/integration/test_diagnostic_records.py
+  h_42d950683aaaea 350-383
+memvane/learning/context_learning/inference_score.py
+  h_42d950683aaaea 46,49
+memvane/learning/tests/integration/test_inference_service_119.py
+  h_42d950683aaaea 227-228
+memvane/learning/types.py
+  h_42d950683aaaea 23
+memvane/recall/README.md
+  h_42d950683aaaea 19-20
+skills/logs/SKILL.md
+  h_42d950683aaaea 25,37-38
+skills/logs/scripts/logs.py
+  h_42d950683aaaea 7,21-23,53-58,173-227,238-240,438
+tests/skills/logs_unified.py
+  h_42d950683aaaea 88-124
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "16fc4e5dbddcc853ab2c69cb2f8dce91bcbc4ac1",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
