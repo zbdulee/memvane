@@ -3,7 +3,7 @@
 ### 버전 bump 체크리스트
 릴리스 버전을 올릴 때는 모든 host manifest와 테스트 기대값을 같은 버전으로 맞춘다.
 
-1.x의 `stateFormat` 2는 다음 영속 계약을 유지한다. 모양을 바꾸려면 메이저 버전이나 `stateFormat`을 올린다. 아래의 `<state base>`는 `~/.local/state/memvane/v2`(`memvane/kernel/memvane_paths.py`의 `STATE_PARTS`)다.
+현재 영속 형식은 `stateFormat` 2이며 아래와 같다. 새 버전은 이 형식을 바꿀 수 있고, 바꾸면 업그레이드 때 이전 형식을 전환하거나 재구축한다. 이전 번들과의 혼재 실행은 지원하지 않는다([공통 개발 규칙](working-rules.md)의 하위 호환 기본). 아래의 `<state base>`는 `~/.local/state/memvane/v2`(`memvane/kernel/memvane_paths.py`의 `STATE_PARTS`)다.
 
 - store·journal DDL, application id와 `user_version`.
 - route·ledger·build·attestation JSON의 키 집합과 schema id.
