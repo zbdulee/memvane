@@ -1,0 +1,16 @@
+docs/dev/progress-1.1.17-skippaths.md
+  h_42d950683aaaea 49-50,321-324
+memvane/wiki/intake/tests/integration/test_wiki_discovery_cursor.py
+  h_42d950683aaaea 66-73,84,89-92,95-96,98-99,102-103,105-108,158-192
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "55954a5d4ad5b93b7fe63a126fe329661a346f6a",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
