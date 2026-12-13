@@ -1,0 +1,52 @@
+docs/dev/progress-1.1.17-skippaths.md
+  h_42d950683aaaea 47-48,73,303-316
+memvane/host/tests/integration/test_edit_recall.py
+  h_42d950683aaaea 51-67
+memvane/journal/route_selection.py
+  h_42d950683aaaea 151-152,155-158,210-213,215,218-219,222-224
+memvane/settings/api.py
+  h_42d950683aaaea 100,102
+memvane/settings/project_dir.py
+  h_42d950683aaaea 4,32-44
+memvane/settings/tests/unit/test_skip_patterns.py
+  h_42d950683aaaea 60-80
+memvane/store/blob/blob_store.py
+  h_42d950683aaaea 230
+memvane/store/types.py
+  h_42d950683aaaea 71
+memvane/store/view/view_store.py
+  h_42d950683aaaea 299-300
+memvane/sync/product_sync_worker.py
+  h_42d950683aaaea 137-138,508-509
+memvane/sync/tests/integration/test_skip_freshness.py
+  h_42d950683aaaea 3,67-95
+memvane/sync/view_ingest.py
+  h_42d950683aaaea 120-123
+memvane/ui/project_settings.py
+  h_42d950683aaaea 96,102-103,105-106,112-114,130,180,186-187
+memvane/ui/tests/integration/test_phase2_actions.py
+  h_42d950683aaaea 144-156,180-187
+memvane/wiki/intake/discovery_policy.py
+  h_42d950683aaaea 32-35,65-76,78-90
+memvane/wiki/intake/source_scan.py
+  h_42d950683aaaea 539,541-542
+memvane/wiki/intake/wiki_discovery.py
+  h_42d950683aaaea 727-728,731-734,736,745
+memvane/wiki/lifecycle/census_progress.py
+  h_42d950683aaaea 80
+tests/structure/static.test.mjs
+  h_42d950683aaaea 199
+tests/structure/v1_guard.py
+  h_42d950683aaaea 487-490
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "62068c08702508c5f53465854fd53e0a3c9d4b0f",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
