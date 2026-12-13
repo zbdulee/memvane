@@ -5,7 +5,7 @@ it never imports ``inference_service``; the failure classifier is passed in.
 """
 from __future__ import annotations
 
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 import time
 
 from .inference_timing import clean
@@ -16,10 +16,10 @@ def infer(engine, coordinator, validate, envelope, deadline, queue_wait, *, canc
     """The reply row for one request.
 
     Success keeps the existing timing dict. A failure replies with its fixed
-    code and only the closed numeric phase timing measured so far (validation,
+    code and only the closed phase timing measured so far (validation,
     revalidation, queue wait, partial load/forward), never exception text.
     """
-    timing = {}
+    timing = {'worker_phase': 'worker_slot'}
     measured = {'queue_wait_seconds': queue_wait}
     revalidation = [0.0]
     job = None
@@ -35,8 +35,12 @@ def infer(engine, coordinator, validate, envelope, deadline, queue_wait, *, canc
     overlay = (nonblocking_overlay()
                if isinstance(request, dict) and 'query_lane' in request else nullcontext())
     try:
-        with coordinator.inference(deadline, str(envelope.get('namespace', ''))), \
-                coordinator.inference_compute(deadline), overlay:
+        with ExitStack() as stack:
+            stack.enter_context(coordinator.inference(deadline, str(envelope.get('namespace', ''))))
+            timing['worker_phase'] = 'compute_wait'
+            stack.enter_context(coordinator.inference_compute(deadline))
+            stack.enter_context(overlay)
+            timing['worker_phase'] = 'initial_validation'
             began = time.perf_counter()
             try:
                 # Only this initial validation may stand on a recent runtime
@@ -48,6 +52,8 @@ def infer(engine, coordinator, validate, envelope, deadline, queue_wait, *, canc
                 measured['initial_validation_seconds'] = round(time.perf_counter()-began, 6)
             result, timing = engine.run(job, cancelled=cancelled, revalidate=revalidate, timing=timing)
     except Exception as exc:
+        timing['worker_deadline_left_ms'] = ((job['deadline'] if job is not None else deadline)
+                                             - time.monotonic()) * 1000
         measured['revalidation_seconds'] = round(revalidation[0], 6)
         identity = job.get('identity_timing') if isinstance(job, dict) else None
         return {'status': failure(exc), 'prediction': None,
@@ -56,4 +62,6 @@ def infer(engine, coordinator, validate, envelope, deadline, queue_wait, *, canc
     timing['initial_validation_seconds'] = measured['initial_validation_seconds']
     timing['revalidation_seconds'] = round(revalidation[0], 6)
     timing['queue_wait_seconds'] = queue_wait
+    timing['worker_phase'] = 'reply'
+    timing['worker_deadline_left_ms'] = (job['deadline'] - time.monotonic()) * 1000
     return {'status': 'ok', 'prediction': result, 'timing': timing}

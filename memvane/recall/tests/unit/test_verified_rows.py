@@ -210,6 +210,19 @@ class SelectVerifiedCards(unittest.TestCase):
         self.assertEqual(events, [LANE, ('note', 'laya_selector_candidate_unavailable')])
         self.assertIn('serving hybrid rank', err)
 
+    def test_selector_phase_trace_keeps_signed_time_and_omits_missing_worker_fields(self):
+        trace = Recorded()
+        verified_rows._selector_measurement(trace, {'client_phase': 'receive', 'client_deadline_left_ms': -7})
+        self.assertEqual(trace.events, [('fields', {'selectorClientPhase': 'receive',
+                                                      'selectorClientDeadlineLeftMs': -7})])
+
+    def test_selector_phase_trace_drops_unknown_codes_and_nonfinite_times(self):
+        trace = Recorded()
+        verified_rows._selector_measurement(trace, {
+            'client_phase': 'not a phase', 'client_deadline_left_ms': 4,
+            'worker_phase': 'final_revalidation', 'worker_deadline_left_ms': float('nan')})
+        self.assertEqual(trace.events, [('fields', {'selectorWorkerPhase': 'final_revalidation'})])
+
     def test_invalid_pool_serves_nothing(self):
         answer = {'reason': 'candidate_invalid', 'final_results': []}
         (chosen, reason, _fallback), events, _err = self.select(

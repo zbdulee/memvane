@@ -71,6 +71,13 @@ warm은 client 검증 30초, resident 준비 대기 60초, 준비 뒤 추론 요
 (`inference_identity.reuse_window`). receipt·binding·policy·attestation·포인터·artifact·adapter·
 code 대조는 요청마다 한다. warm 요청과 후보 apply, 모델 로드 뒤 재검증은 매번 sweep한다.
 
+설정한 adapter와 실행 중인 adapter가 같은 경로이고 심볼릭 링크가 아니면 남은 시간이 1초
+미만이어도 실제 마감까지 재검증할 수 있다. 다른 설치의 adapter를 대조하거나 사라진
+anchor를 다시 결속하는 데는 최소 1초가 필요하다. 추론 응답의 `timing`은 worker가 끝난
+단계와 그때의 남은 밀리초를 담는다. 일반 추론 client는 응답이 없을 때도 envelope,
+readiness, socket 등 마지막 client 단계와 남은 밀리초를 기록한다. 마감을 넘긴 잔여 시간은
+음수다. 요청 키와 응답 최상위 키는 고정이며 worker에서 받은 계측만 기록한다.
+
 학습 승인과 갱신이 쓰는 host plugin 목록(`claude|codex plugin list --json`을 프로젝트에서
 실행한 것, Codex의 `--marketplace` 목록)은 host·종류·프로젝트마다 기록해 두고
 (`host_inventory.py`, learning state의 `host-inventory/`, 0600), CLI 실행 파일과 host 설치

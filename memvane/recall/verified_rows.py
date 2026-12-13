@@ -62,6 +62,10 @@ _SELECTOR_MEASURES = (('pairs', 'selectorPairs'), ('planned_pairs', 'selectorPla
                       ('dropped_query', 'selectorDroppedQuery'),
                       ('dropped_card', 'selectorDroppedCard'),
                       ('cancelled_after_batches', 'selectorCancelledAfter'))
+_SELECTOR_PHASE_MEASURES = {'client_phase': 'selectorClientPhase',
+                            'client_deadline_left_ms': 'selectorClientDeadlineLeftMs',
+                            'worker_phase': 'selectorWorkerPhase',
+                            'worker_deadline_left_ms': 'selectorWorkerDeadlineLeftMs'}
 
 
 def _selector_prompt(prompt: str) -> str:
@@ -92,7 +96,9 @@ def _selector_measurement(trace, resources, *, reason=None) -> None:
     try:
         if not isinstance(resources, dict):
             return
-        fields = {}
+        from memvane.learning.types import selector_phase_timing
+        fields = {_SELECTOR_PHASE_MEASURES[key]: value
+                  for key, value in selector_phase_timing(resources).items()}
         for key, name in _SELECTOR_MEASURES:
             value = resources.get(key)
             if type(value) in (int, float) and value == value and value >= 0:

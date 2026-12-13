@@ -17,7 +17,7 @@ def answer(response, started, measured=None):
     """(prediction, timing) of a worker answer.
 
     The wire is unchanged: exactly ``{status, prediction, timing}``. A failure
-    carries only the closed numeric timing (``inference_timing.clean``).
+    carries only the closed diagnostic timing (``inference_timing.clean``).
     """
     from .inference_service import _CODES
     def wall():
@@ -27,10 +27,13 @@ def answer(response, started, measured=None):
     if response['status'] != 'ok':
         status = response['status']
         code = status if isinstance(status, str) and status in _CODES else 'worker_error'
-        if code == 'inference_attestation_required':
-            raise ValueError('trainer_inference_attestation_required')
         server = response['timing'] if isinstance(response['timing'], dict) else {}
-        raise ServiceFailure(code, timing=clean({**server, **wall()}))
+        timing = clean({**server, **wall()})
+        if code == 'inference_attestation_required':
+            error = ValueError('trainer_inference_attestation_required')
+            error.timing = timing
+            raise error
+        raise ServiceFailure(code, timing=timing)
     timing = response['timing']
     if not isinstance(timing, dict):
         raise ServiceFailure('worker_error', timing=clean(wall()))

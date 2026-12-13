@@ -358,21 +358,12 @@ def _rebind_missing_anchor(current, home, deadline, attested):
     return digest
 
 
-def inference_argv(argv, adapter, *, deadline=None, attested_adapter_sha256=None):
-    """Keep the exact adapter case, or prove an official identical-code move.
-
-    A policy anchor that no longer exists is replaced by the running adapter
-    only under ``_rebind_missing_anchor``; otherwise it fails as
-    ``adapter_anchor_missing``.
-    """
+def _verify_external_adapter(configured, current, deadline, attested_adapter_sha256):
     _inventory_timeout(deadline)
-    current, configured = Path(adapter), Path(argv[1])
-    if configured == current and not configured.is_symlink():
-        return list(argv)
     home = Path.home()
     if not os.path.lexists(configured):
         _rebind_missing_anchor(current, home, deadline, attested_adapter_sha256)
-        return [argv[0], str(current), argv[2]]
+        return
     try:
         try:
             source = _official_cache(configured, home)
@@ -394,4 +385,14 @@ def inference_argv(argv, adapter, *, deadline=None, attested_adapter_sha256=None
     except (OSError, ValueError, KeyError, TypeError, AttributeError,
             UnicodeError, subprocess.SubprocessError) as exc:
         raise ValueError('unsupported_adapter') from exc
+
+
+def inference_argv(argv, adapter, *, deadline=None, attested_adapter_sha256=None):
+    """Keep the exact adapter within the deadline, or prove an official move."""
+    current, configured = Path(adapter), Path(argv[1])
+    if configured == current and not configured.is_symlink():
+        if deadline is not None and time.monotonic() >= deadline:
+            raise BindingTimeout('trainer_timeout')
+        return list(argv)
+    _verify_external_adapter(configured, current, deadline, attested_adapter_sha256)
     return [argv[0], str(current), argv[2]]

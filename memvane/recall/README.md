@@ -8,6 +8,12 @@ Selector나 순위 선택이 끝나면 최종 최대 3장에 대해 처음 검�
 
 recall은 선택 recall의 판정을 소유하고 평범한 결과 `RecallAnswer`(`types.py`)를 돌려준다. host는 그 결과를 host별 hook 출력으로 렌더링하고 learning capture를 기록한다. trace 필드·진단 note·최종 사유는 host가 넘긴 `RecallTrace` 포트로 보고하며, 이 보고는 답을 바꾸지 않는다.
 
+Selector 진단에서 `selectorClientPhase`는 종료한 단계(`envelope`, `client_slot`, `readiness`,
+`before_connect`, `connect`, `send`, `receive`, `worker_reply`)를 나타낸다.
+`selectorWorkerPhase`는 응답으로 확인한 worker 종료 단계다. 각 단계의 잔여 시간은
+`selectorClientDeadlineLeftMs`와 `selectorWorkerDeadlineLeftMs`에 부호를 포함해 기록한다.
+소켓에서 응답을 못 받거나 worker가 단계 정보를 제공하지 않으면 worker 계측 필드는 생략한다.
+
 - `selected_recall.py` — journal이 고른 reader endpoint와 schema3 view의 recall. 설정·provider·vector fallback 판정.
 - `dry_run.py` — `api.dry_run_recall(target_root, prompt, *, deadline, use_semantic=True, use_selector=False, search_need='observe')`. 프롬프트 recall과 같은 route·reader 규칙으로 한 프롬프트를 읽고 `DryRunRecallResult`(`types.py`)를 돌려준다. route는 `candidate`, `worktree`(`mainRoute`의 reader와 linked worktree 자기 view), `preview`(`initial_build_preview`), 그 밖의 비선택 상태(`route_not_selected`)로 나뉜다. 결과는 4단계를 담는다: lexical(FTS 질의별 bm25 점수·순위), semantic(cosine·순위, 목록 단위 arena 적중은 `timings.arenaHit`), fused(RRF 점수 — 답의 `1/rank`로 바뀌기 전 값), selector(최종 카드, `selectorCheckpoint`, 풀 카드별 선택·탈락 사유). `search_need`는 `'observe'`(판정만 계산해 `searchNeed`에 담고 4단계는 끝까지 실행) 또는 `'apply'`(`skip`일 때 거기서 멈추고 `outcome='empty'`, `reason='search_not_needed'` 반환)를 받으며 환경 변수 모드는 읽지 않는다. `searchNeed`(`domain.search_need.dry_run_payload`: `mode`·`decision`·`rule`·`terms`·`span`·`atoms`·`hit`·`rare`·`truncated`·`probeMs`·`score`, 용어 문자열 없음), `semanticStatus`·`vectorCoveredMembers`·`vectorEligibleMembers`·`fallbackReason`·`notes`·`timings`도 함께 담는다. 행은 경로와 blob hash만 담고 카드 본문은 담지 않는다.
   dry run은 이벤트 줄과 stderr를 쓰지 않는다. sync·provider owner wake, `ensure_running`, 질의 admission(`admit_query`, 복구 latch를 쓴다), learning capture, `edit-recall-sessions/`를 건드리지 않고 hook budget 대신 호출자 `deadline`만 쓴다. 질의 벡터는 이미 떠 있는 provider worker에 socket으로만 묻는다. 벡터가 없으면 owner state를 읽기만 해서 프롬프트 recall과 같은 fallback 코드를 정한다(non-transient terminal 기록은 `selected_provider_start_failed`, 재시도 창은 보지 않는다). 질의 응답 정체성 불일치는 `selected_provider_identity_transition`으로 거절한다. `use_selector=True`면 `selector_prepared`, plugin 버전, 기존 inference service root와 `inference_version`의 `ready`를 먼저 확인한다. 그중 하나라도 아니면 `select_published`를 부르지 않고 `selector_not_prepared`·`selector_not_warm`을 돌려준다. warm이면 서비스 기동을 거부하는 `ensure_service` 콜백과 `skip_busy=True`, `allow_admit_spawn=False`(cold admission 시 trainer 스폰 차단)로 묻는다. 거절은 `outcome='refused'`와 고정 코드로 돌려준다.
