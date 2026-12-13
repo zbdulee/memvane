@@ -207,7 +207,7 @@ class JobQueueMixin:
                 completed = cur.execute('SELECT job_id FROM compile_jobs WHERE claim_token=?',
                                         (claim_token,)).fetchall()
                 for row in completed:
-                    from memvane.wiki.pipeline.reverify import settle_regeneration_source
+                    from memvane.wiki.pipeline.verify_queue import settle_regeneration_source
 
                     job_id = row['job_id']
                     # Rule 1: a finished source and its regeneration receipt settle together.
@@ -231,7 +231,7 @@ class JobQueueMixin:
         """
         if is_alive is None:
             from memvane.wiki.pipeline.store import _is_pid_alive as is_alive
-        from memvane.wiki.pipeline.reverify import final_settlement_claim
+        from memvane.wiki.pipeline.verify_queue import final_settlement_claim
 
         table = _table(queue)
         now = time.time_ns()

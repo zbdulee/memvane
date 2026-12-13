@@ -7,6 +7,7 @@ image; the visible card stays until the verifier publishes the reviewed one.
 """
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import nullcontext
 import errno
 import hashlib
@@ -20,6 +21,7 @@ import stat
 from memvane.kernel.paths import now_iso as _now_iso
 from memvane.settings import types as settings_types
 from memvane.wiki.card import api as yaml_scalars, types as wiki_markers
+from memvane.wiki.pipeline.types import VERIFY_RECHECK_KIND, VERIFY_RETRO_PLAN_KEY, VERIFY_VERDICT_KIND
 
 
 def job_revisions(job):
@@ -543,7 +545,7 @@ def has_runnable_deferred_reviews(root, config=None):
         state = lambda job, publish: auto_resume_state(root, config, job, publish)
         with pipeline.open_pipeline(root, readonly=True) as store:
             return store.has_legacy_deferred_reviews() or (_verify_enabled(config) and (
-                pipeline.needs_recheck_plan(root)
+                store.has_recheck_plan_work()
                 or any(store.environment_review_payloads(context_for, exclude_offered=True))
                 or any(store.auto_deferred_reviews(context_for, state, exclude_offered=True))))
     except (OSError, ValueError, sqlite3.Error):
@@ -677,3 +679,97 @@ def v1_pending_verify_count(project_root) -> int:
             return sum(1 for line in reader if line.strip())
     except (OSError, ValueError, RuntimeError, sqlite3.Error):
         return 0
+
+
+# -- one-time retrofit inventory ---------------------------------------------------------------
+
+def _inventory(root, config, store, selected_route, blocked, current):
+    from memvane.wiki.verify.verdict_proof import _proposal
+
+    excluded = Counter(current.get('excluded', {}))
+    proposals = current.get('proposals', [])
+    retry = []
+    skip = _skip_paths_of(config, selected_route)
+    all_saved = store.suppression_rows(VERIFY_VERDICT_KIND)
+    pending = current.get('retry')
+    if pending is None:
+        selected = {target: None for target, value in all_saved.items()
+                    if value['payload'].get('verdict') == 'inconclusive'}
+        open_targets = {item['payload']['targetPath'] for item in store.queued_jobs(
+            'verify', states=('queued', 'claimed', 'deferred')) if item['payload'].get('targetPath')}
+    else:
+        selected = pending
+        open_targets = set()
+    for target, previous in selected.items():
+        saved = all_saved.get(target)
+        if target in blocked or target in open_targets or saved is None:
+            excluded['active_or_missing'] += 1
+            continue
+        proposal, reason = _proposal(root, config, store, target, saved, skip)
+        if previous and (proposal is None or proposal['anchor'] != previous['anchor']
+                         or proposal['verdictNs'] != previous['verdictNs']):
+            excluded['plan_input_changed'] += 1
+        elif reason == 'source_io' and pending is None and proposal is not None:
+            retry.append((target, proposal))
+        elif proposal is None:
+            excluded[reason] += 1
+        else:
+            proposals.append(proposal)
+    return proposals, excluded, dict(retry)
+
+
+def _current_member(root, config, entry, blocked):
+    job = entry['job']
+    return (job['targetPath'] not in blocked and auto_resume_state(
+        root, config, {**job, '_autoReverify': entry['anchor']}, True) == 'ready')
+
+
+def _publish_current_plan(root, config, store, plan_id, proposals, excluded, blocked):
+    from memvane.wiki.workspace import api as workspace
+
+    with workspace.card_write_lock(root), workspace.mutation_lock(root):
+        still_current = []
+        for proposal in proposals:
+            planned = proposal['reason'] is None or proposal.get('source') is not None
+            if planned and not _current_member(root, config, proposal, blocked):
+                excluded['plan_input_changed'] += 1
+                continue
+            still_current.append(proposal)
+        # Rule 1: the log, summary and fixed membership precede all queue writes.
+        return store.publish_recheck_plan(plan_id, still_current, excluded)
+
+
+def prepare_plan(root, config, store, selected_route, blocked):
+    """Publish the immutable estimate, then claim only still-current members of its inventory."""
+    from memvane.wiki.workspace import api as workspace
+
+    root = Path(root).resolve()
+    current = json.loads(store.meta_get(VERIFY_RETRO_PLAN_KEY) or '{}')
+    if current.get('state') != 'published':
+        plan_id = current.get('planId') or uuid.uuid4().hex
+        if current.get('state') == 'rechecking':
+            proposals, excluded = current['proposals'], Counter(current['excluded'])
+            excluded['source_io'] += len(current['retry'])
+        else:
+            if current.get('retry'):
+                # Rule 1: a crash cannot create another source I/O confirmation attempt.
+                store.meta_set(VERIFY_RETRO_PLAN_KEY, json.dumps({**current, 'state': 'rechecking'}))
+            proposals, excluded, retry = _inventory(root, config, store, selected_route, blocked, current)
+            if retry:
+                # Rule 1: the inventory and its single next-pass confirmation survive restart.
+                store.meta_set(VERIFY_RETRO_PLAN_KEY, json.dumps({
+                    'planId': plan_id, 'proposals': proposals, 'excluded': excluded, 'retry': retry,
+                }))
+                return True
+        # Rule 1: recover a concurrently published inventory under the same project key.
+        _publish_current_plan(root, config, store, plan_id, proposals, excluded, blocked)
+        current = json.loads(store.meta_get(VERIFY_RETRO_PLAN_KEY))
+    for target, row in store.suppression_rows(VERIFY_RECHECK_KIND).items():
+        entry = row['payload']
+        if entry.get('planId') != current['planId'] or entry.get('state') not in ('plan_review', 'plan_regenerate'):
+            continue
+        with workspace.card_write_lock(root), workspace.mutation_lock(root):
+            ready = _current_member(root, config, entry, blocked)
+            # Rule 1: the insert and plan-receipt CAS share one transaction.
+            store.consume_recheck_plan_entry(target, current['planId'], current=ready)
+    return False

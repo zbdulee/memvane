@@ -103,6 +103,12 @@ def verify_outcome_index(project_root, *, target_paths=None):
     return implementation(project_root, target_paths)
 
 
+def verify_transition_counts(project_root):
+    from memvane.wiki.verify.verdict_proof import verify_transition_counts as implementation
+
+    return implementation(project_root)
+
+
 def match_verify_outcome(index, target_path, card_sha256, revisions, *, source_hash=None):
     from memvane.wiki.verify.verdict_proof import match_verify_outcome as implementation
     return implementation(index, target_path, card_sha256, revisions, source_hash=source_hash)

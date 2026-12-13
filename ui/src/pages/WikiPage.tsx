@@ -257,9 +257,11 @@ function CardList(props: {cards: readonly WikiCardMeta[]; active: string | null;
 function RecheckPlan({plan}: {plan: WikiPipelineStatus['recheckPlan']}) {
   if (!plan) return null;
   const excluded = Object.values(plan.excluded).reduce((sum, count) => sum + count, 0);
+  const open = (plan.states.plan_review ?? 0) + (plan.states.queued ?? 0) + (plan.states.deferred ?? 0);
   return (
     <div class="card-sub" aria-label="기존 카드 소급 검수 계획">
       <div>소급 검수 {formatCount(plan.eligible)}장 · 제외 {formatCount(excluded)}장</div>
+      <div>현재 대기 또는 실행 중 {formatCount(open)}장</div>
       <div>정상 판정 최대 카드당 2회 · 총 {formatCount(plan.regularMax)}회</div>
       <div>전송 실패 및 중단 재시도 포함 최대 카드당 16회 · 총 {formatCount(plan.retryMax)}회</div>
       <div>공급자 한도 확인은 별도이며 실제 청구 여부는 공급자에 따라 달라집니다.</div>

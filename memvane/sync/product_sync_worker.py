@@ -1727,9 +1727,7 @@ def _has_open_wiki_work(root: Path, *, skip_paths=None) -> bool:
     # R15-C3: discard recovery wakes compile even when all job queues are empty.
     if ((tables.get('suppressions') or {}).get('byKind') or {}).get('discard_intent', 0) > 0:
         return True
-    if pipeline.needs_recheck_plan(root) and verify.has_runnable_deferred_reviews(root) is True:
-        return True
-    return (bool(((tables.get('verifyJobs') or {}).get('byState') or {}).get('deferred', 0))
+    return ((bool(((tables.get('verifyJobs') or {}).get('byState') or {}).get('deferred', 0)) or summary.get('recheckPending'))
             and verify.has_runnable_deferred_reviews(root) is not False) or _has_resumable_publish_held(root, tables, skip_paths=skip_paths)
 
 

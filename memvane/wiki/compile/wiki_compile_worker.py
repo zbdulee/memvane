@@ -40,7 +40,7 @@ from memvane.wiki.workspace.api import (queue_lock_path as _queue_lock_path, saf
                                         parse_ts as _parse_ts)
 from memvane.wiki.compile import backfill_work, capacity, job_extraction, proof_progress, supersession, wiki_compile as wc
 from memvane.wiki.verify import api as wiki_verify
-from memvane.wiki.compile.job_source import SOURCE_FINGERPRINTS_KEY, capture_source, validate_source
+from memvane.wiki.compile.job_source import SOURCE_FINGERPRINTS_KEY, capture_current_source, validate_source
 from memvane.wiki.compile.job_source import source_fingerprints as source_fingerprints
 from memvane.learning.api import card_prompt_budget
 from memvane.wiki.card import api as wiki_freshness
@@ -926,23 +926,6 @@ def _terminal_source_work(work, record):
     return bool(reason)
 
 
-def _capture_current_source(root, config, job, target, checkout, record):
-    observed = capture_source(root, job, target, checkout, record)
-    regeneration = job.get('_recheckRegeneration')
-    if isinstance(observed, tuple) or not regeneration:
-        return observed
-    from memvane.wiki.pipeline import api as pipeline
-
-    guard = {**regeneration, 'sourceJobId': job_extraction.SOURCE_JOB_ID.get()}
-    with pipeline.open_pipeline(root, readonly=True) as store:
-        original_review = store.regeneration_job(guard)
-    if (observed.revision['sha256'] != job.get('contentRevision')
-            or not wiki_verify.regeneration_review_current(root, config, original_review, guard)):
-        record('skipped', 'regeneration_input_changed')
-        return True, False, []
-    return observed
-
-
 def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
                 checkout=None) -> tuple[bool, bool, list[str]]:
     """Return (processed, preserve_job, verify_target_paths).
@@ -988,7 +971,8 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     collection = target.collection
     if job.get('sourceDelete') is True:
         return _retire_source_for_job(root, config, job, selected_route, collection, rel, cpath)
-    observed = _capture_current_source(root, config, job, target, checkout, record)
+    observed = capture_current_source(root, config, job, target, checkout, record,
+                                      source_job_id=job_extraction.SOURCE_JOB_ID.get())
     if isinstance(observed, tuple):
         return observed
     bound_pending = observed.pending_refresh
@@ -1288,15 +1272,6 @@ def _defer_discard_wait(root, revision, state, job, cpath):
     return False, True, state.verify_targets
 
 
-def _prepare_writer_answer(root, job, revision, answer, work, capacity_queue):
-    if backfill_work.needs_capacity_work(work, capacity_queue, job):
-        if qmd_config.compile_dir(root, create=True) != capacity_queue.parent:
-            return None, None
-        work = backfill_work.CapacityWork.open(capacity_queue, job, revision, resume_only=False)
-    # Rule 1: a successful extraction survives writer-only replays.
-    return work, work.prepare(answer.answer, answer.engine) if work is not None else answer.answer
-
-
 def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answer, selected_route, cpath, *,
                        frozen, continuing, capacity_queue, source_truncated, record):
     """Freeze an answer before publishing candidates, then settle its refresh."""
@@ -1316,7 +1291,7 @@ def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answ
     ))
     regeneration = bool(job.get('_recheckRegeneration'))
     max_cards = min(max_cards, (1 if regeneration else settings_types.MAX_CARDS_PER_SOURCE))
-    frozen, extracted = _prepare_writer_answer(root, job, source_revision, answer, frozen, capacity_queue)
+    frozen, extracted = backfill_work.prepare_writer_answer(root, job, source_revision, answer, frozen, capacity_queue)
     if extracted is None:
         return False, True, []
     candidates = extracted['candidates']

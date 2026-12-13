@@ -253,6 +253,11 @@ const autoReverifyGuidance: Record<string, string> = {
   regeneration_no_card: '인용 검사를 통과하지 못해 재생성을 시도했습니다. 새 카드가 생성되지 않았습니다.',
   regeneration_extraction_exhausted: '인용 검사 실패 뒤 재생성 추출 1회를 소진했습니다.',
   regeneration_first_review_exhausted: '재생성 세대의 첫 검수 1회를 소진했습니다.',
+  verify_disabled: '검수 설정이 꺼져 대기 중이던 자동 재검수를 종료했습니다.',
+  verify_input_changed: '첫 검수 때와 검수 입력이나 모델 설정이 달라 자동 재검수를 종료했습니다.',
+  permanent_provider_gate: '공급자 계정이나 사용 한도 때문에 자동 재검수를 종료했습니다.',
+  verify_settlement_exhausted: '저장된 판정을 정산하는 작업이 반복해서 중단되어 자동 재검수를 종료했습니다.',
+  requeue_exhausted: '검수 실행 또는 판정 저장 재시도가 소진되어 자동 재검수를 종료했습니다.',
 };
 
 function outcomeGuidance(outcome: WikiVerifyOutcome): string | null {
@@ -308,6 +313,7 @@ function OutcomeRows({outcome}: {outcome: WikiVerifyOutcome | null}) {
         <tbody>
           {rows.map(([label, value]) => <tr key={label}><th>{label}</th><td class="mono">{safeText(value)}</td></tr>)}
           {outcome.inconclusiveReasonClass ? <tr><th>판정 사유 분류</th><td>{safeText(outcome.inconclusiveReasonClass)}</td></tr> : null}
+          {outcome.autoReverifyReason ? <tr><th>자동 재검수</th><td>{safeText(reasonLabel(outcome.autoReverifyReason) ?? outcome.autoReverifyReason)}</td></tr> : null}
           <tr>
             <th>reasons</th>
             <td>{outcome.reasons.length === 0 ? '—' : outcome.reasons.map((reason, index) => <div key={index}>{safeText(reasonLabel(reason) ?? reason)}</div>)}</td>

@@ -396,7 +396,9 @@ def _persist_paid_verdict(root: Path, store, job: dict, expected: str, recorded:
 
 
 def _finish_non_verdict(root: Path, store, job: dict, expected: str, outcome: tuple) -> tuple:
-    if outcome[0] == 'done' and outcome[1] in UNUSABLE_OUTPUT_REASONS:
+    automated = job.get('_autoReverify') or job.get('_retroReview')
+    if not automated and outcome[0] == 'done' and outcome[1] in UNUSABLE_OUTPUT_REASONS:
+        # The automated receipt closes non-verdicts without overwriting the last valid proof.
         _save_review_verdict(root, job, expected, verdict=None, result=outcome[1],
                              reasons=[outcome[1]], engine=None, ts=now_iso(), store=store)
     return outcome
@@ -791,12 +793,14 @@ def _prepare_pass_intent(job, live, wiki_root, rendered, recorded, record, log_p
     return intent_path, None
 
 
-def _commit_verified_image(root, config, job, live, wiki_root, rendered, expected, store):
+def _commit_verified_image(root, config, job, live, wiki_root, rendered, expected, store, authorize):
     from memvane.wiki.pipeline import api as pipeline
 
     auto = job.get('_autoReverify') or job.get('_retroReview')
     locks = _card_locks(root)
     with locks() if auto else nullcontext():
+        if auto and (authorize is None or not authorize()):
+            return 'queued', 'claim_lost', False
         if auto and (live.lstat().st_ino != auto['inode'] or not _published_generation_matches(store, job)):
             return 'done', 'card_identity_changed', True
         if auto and _check_freshness_for_discard(root, config, job) != 'fresh':
@@ -806,8 +810,13 @@ def _commit_verified_image(root, config, job, live, wiki_root, rendered, expecte
                                      expected_target_sha=expected, lock_context=nullcontext if auto else locks)
 
 
+def _supersede_unused_intent(path):
+    if path is not None:
+        _supersede_compile_intent(path)
+
+
 def _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, record, log_path, checkout,
-                  remember=None, *, now=None, store=None):
+                  remember=None, *, now=None, store=None, authorize=None):
     """Publish the stamped bytes; ``remember`` keeps them on the row so a resumed row
     publishes (or recognizes) the very same bytes."""
     if recorded.get('exchangeHeld') is True and store is not None and not store.probe_card_exchange(wiki_root, live):
@@ -831,8 +840,9 @@ def _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, 
     if early is not None:
         return early
     try:
-        outcome = _commit_verified_image(root, config, job, live, wiki_root, rendered, expected, store)
+        outcome = _commit_verified_image(root, config, job, live, wiki_root, rendered, expected, store, authorize)
         if isinstance(outcome, tuple):
+            _supersede_unused_intent(intent_path)
             return outcome
         state = outcome.state
         # A publish aborts with a reason only when the file system cannot exchange (``exchange_unsupported``).
@@ -840,8 +850,7 @@ def _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, 
     except (OSError, ValueError, sqlite3.Error):
         state = cause = 'write_failed'
     if state != 'published':
-        if intent_path is not None:
-            _supersede_compile_intent(intent_path)
+        _supersede_unused_intent(intent_path)
         if state in ('write_failed', 'aborted'):
             # The verdict is recorded on the row; the retry publishes without paying again.
             # ``exchange_unsupported`` keeps the row too: the card stays as it is until the
@@ -1176,6 +1185,42 @@ def _review_checkout(job, selected_route, log_path):
     return checkout
 
 
+def _read_review_image(store, row, job, live, log_path):
+    inode = None
+    if job.get('kind') == 'replace':
+        blob = store.job_blob('verify', row['jobId'])
+        try:
+            text = blob.decode('utf-8') if blob is not None else None
+        except UnicodeError:
+            text = None
+        if text is None or not candidate_matches_job(text, job):
+            log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "replacement_invalid"})
+            return None, ("done", "replacement_invalid", True)
+        expected = job.get('expectedTargetHash')
+        if _live_sha(live) != expected:
+            log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "changed_before_verify"})
+            return None, ("done", "changed_before_verify", True)
+    else:
+        try:
+            with live.open('rb') as stream:
+                inode = os.fstat(stream.fileno()).st_ino
+                data = stream.read()
+            text = data.decode('utf-8')
+        except FileNotFoundError:
+            log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "card_missing"})
+            return None, ("done", "card_missing", True)
+        except UnicodeError:
+            log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "not_generated"})
+            return None, ("done", "not_generated", True)
+        except OSError:
+            return None, ("queued", "card_unreadable", False)
+        expected = _sha(data)
+        if job.get('expectedTargetHash') not in (None, expected):
+            log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "changed_before_verify"})
+            return None, ("done", "changed_before_verify", True)
+    return text, expected, inode
+
+
 def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, token: str,
                 row: dict, log_path, selected_route, *, now=None,
                 host_cache: dict | None = None) -> tuple[str, str, bool]:
@@ -1183,6 +1228,11 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
     from memvane.wiki.verify.verdict_proof import inconclusive_fields
 
     job = row['payload']
+    def authorized():
+        return store.automatic_review_claim_current(row['jobId'], token)
+
+    if (job.get('_autoReverify') or job.get('_retroReview')) and not authorized():
+        return 'done', 'recheck_receipt_changed', True
     if not card_sources_allowed(job, report=True):
         return "queued", "source_policy_incompatible", False
     wiki_root = _wiki_root(root, config)
@@ -1191,7 +1241,6 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
         log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "unsafe_target_path"})
         return "done", "unsafe_target_path", True
     recorded = job.get('_verdict')
-    inode = None
     if not (isinstance(recorded, dict) and recorded.get('verdict') in VERDICT_VALUES):
         recorded = None
     if (recorded is not None and isinstance(recorded.get('rendered'), str)
@@ -1204,37 +1253,10 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
         _save_review_verdict(root, job, job.get('expectedTargetHash'), verdict='pass', result='verified',
                              reasons=recorded.get('reasons'), engine=recorded.get('engine'), ts=now_iso(), store=store)
         return "done", "verified", True
-    if job.get('kind') == 'replace':
-        blob = store.job_blob('verify', row['jobId'])
-        try:
-            text = blob.decode('utf-8') if blob is not None else None
-        except UnicodeError:
-            text = None
-        if text is None or not candidate_matches_job(text, job):
-            log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "replacement_invalid"})
-            return "done", "replacement_invalid", True
-        expected = job.get('expectedTargetHash')
-        if _live_sha(live) != expected:
-            log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "changed_before_verify"})
-            return "done", "changed_before_verify", True
-    else:
-        try:
-            with live.open('rb') as stream:
-                inode = os.fstat(stream.fileno()).st_ino
-                data = stream.read()
-            text = data.decode('utf-8')
-        except FileNotFoundError:
-            log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "card_missing"})
-            return "done", "card_missing", True
-        except UnicodeError:
-            log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "not_generated"})
-            return "done", "not_generated", True
-        except OSError:
-            return "queued", "card_unreadable", False
-        expected = _sha(data)
-        if job.get('expectedTargetHash') not in (None, expected):
-            log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "changed_before_verify"})
-            return "done", "changed_before_verify", True
+    image = _read_review_image(store, row, job, live, log_path)
+    if image[0] is None:
+        return image[1]
+    text, expected, inode = image
     if not _published_generation_matches(store, job):
         log_verdict(log_path, {**base_record(job), 'result': 'skipped', 'reason': 'publish_generation_changed'})
         return 'done', 'publish_generation_changed', True
@@ -1273,7 +1295,8 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
     if recorded["verdict"] == "pass":
         return _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, record,
                              log_path, checkout, now=now, store=store,
-                             remember=lambda value: store.record_verify_verdict(row['jobId'], token, value))
+                             remember=lambda value: store.record_verify_verdict(row['jobId'], token, value),
+                             authorize=authorized)
     return _settle_negative_verdict(
         root, config, store, token, row, job, live, wiki_root, text, expected,
         recorded, record, log_path, host_cache, now=now,
@@ -1397,7 +1420,7 @@ def run(
     returned = 0
     host_cache: dict = {}
     with pipeline.open_pipeline(root) as store:
-        from memvane.wiki.verify.reverify_plan import prepare_plan
+        from memvane.wiki.verify.review_queue import prepare_plan
 
         # Rule 1: an unpublished estimate must never admit plan-owned work.
         inventory_waiting = prepare_plan(root, config, store, selected_route, recovery['blockedTargets'])

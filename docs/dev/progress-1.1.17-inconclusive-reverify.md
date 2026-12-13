@@ -600,8 +600,11 @@ CodeGraphContext는 `repo_path`가 있어도 같은 이름의 다른 worktree �
 | 소급 `pipeline_meta.wiki_verify_retroactive_1117`, 소급·재생성 영수증, source 작업 | `prepare_plan` → `publish_recheck_plan`·`consume_recheck_plan_entry`. `process_job`·`_attempts`·`_publish_extracted`와 `compile_sibling_context`·`_writer_preflight_result`가 한 G와 source claim에 결속한다. `publish_first_card`가 새 세대와 첫 검수를 쓰고 `finish_claim`이 인계를 닫는다. `pipeline_summary`·`wiki_adapters`·대시보드가 공개값을 읽는다. | 출시 v1.1.16 archive의 실제 게시·검수 writer를 사용한 `test_discard_transition`과 `test_compile_loop_110`로 소급 입력을 만든다. 출시 `_insert_job`·`finish_claim`·`FrozenWork`는 기존 source 행과 checkpoint를 쓴다. 출시 writer는 소급 표지나 영수증을 쓰지 않는다. |
 | `audit_events.kind=verify_log`의 `wiki.verify.transition`·`wiki.verify.retroactive.plan` | `settle_followup`·`publish_plan`이 같은 트랜잭션에 쓴다. `verify_transition_counts`·`skills/logs/scripts/logs.py verify-transitions`·`prune_audit`가 읽는다. 상태 복구 reader에는 기존 `verdict`·`result` 필드를 제공하지 않는다. | `test_discard_transition`가 트랜잭션 경계와 한 건의 전이를 대조한다. v1.1.16 `log_verdict`는 일반 검수 감사 행을 쓴다. |
 | 카드 frontmatter `status`, `publish_txns`, discard intent | `publish_first_card`·`publish_card`·`_commit_verified_image`·`discard_card_exchange`가 기존 게시 스탬프와 저장 intent를 사용한다. `recover_card_intents`·`process_row`·`auto_resume_state`와 freshness·lifecycle·대시보드가 상태를 읽는다. | `test_discard_transition`·`test_wiki_verify_worker`·`test_compile_loop_110`이 게시 및 교환을 확인한다. v1.1.16의 `publish_card`·`stamp_verification`·`discard_card_exchange`가 같은 게시·상태 구조를 쓴다. |
+| 자동 claim·비판정·단일 재생성 슬롯 | `_commit_verified_image`는 `_publish_pass`가 넘긴 `automatic_review_claim_current`에서 현재 claim과 영수증을 다시 확인한다. `_obtain_verdict`의 `_finish_non_verdict`는 자동 경로의 기존 판정 proof를 보존하고 `finish_verify_job`에서 종결한다. `track_paid_attempt`은 단일 슬롯 소진을 기록하고 `finish_claim`의 `settle_regeneration_source`가 이를 읽는다. | `test_discard_transition`·`test_compile_loop_110`가 만료 claim, 잘못된 자동 응답, 응답 저장 전 중단을 계수한다. 출시 v1.1.16은 현재 J1/J2 소유권과 단일 재생성 슬롯을 쓰지 않는다. |
 
 ### B단계 시험 매핑
+
+구조 검사는 등록된 제품 모듈과 기존 크기·공개 API 한도를 사용한다. 기존 `review_reload`에는 세대 결속, `verify_queue`에는 소급·재개 트랜잭션, `review_queue`에는 후보 수집과 계획 공개, `verification_stamp`에는 원문 스냅샷·인용 검사, `verdict_proof`에는 proof와 전이 조회를 둔다. 예약 rollback 시험은 격리 fixture의 SQLite 트리거로 실제 삽입을 실패시키며, 판정용 행은 실제 writer가 만든다.
 
 아래에는 실제 어댑터 진입 수와 원장·카드 상태를 직접 단정하는 시험과 해당 변형을 적는다. 나머지 설계 변형은 위의 회귀 시험 계획을 따른다.
 
@@ -620,13 +623,31 @@ CodeGraphContext는 `repo_path`가 있어도 같은 이름의 다른 worktree �
 | B19–B20 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_retention_keeps_the_first_review_while_its_followup_is_open` |
 | B24, B34·B53 (실패 환경 반복과 복구) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_automatic_review_waits_for_a_new_environment_after_proven_cli_absence` |
 | B31 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_automatic_pass_waits_for_the_same_source_and_reuses_the_answer` |
-| B51, C04 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_host_fingerprint_limits_only_automatic_discard` |
+| B51 (호스트 변경 후 kept), B52, C04 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_host_fingerprint_limits_only_automatic_discard` |
 | C01 (maxSourceChars) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_verify_input_change_closes_the_same_automatic_review_before_charging` |
 | C03 (모델 ID), C32–C33 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_unknown_model_keeps_the_first_inconclusive_and_records_why` |
-| C09·C27, R18·R33 (v1.1.16, fail→pass) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_retroactive_plan_publishes_its_estimate_before_the_first_claim` |
+| C09·C27, R18·R33 (v1.1.16 및 첫 `pass`·`fail` 변형) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_retroactive_plan_publishes_its_estimate_before_the_first_claim` |
 | R22·R26 (16회, 75/127 교대) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_retroactive_two_rows_reach_but_do_not_exceed_sixteen_potential_entries` |
 | R35 (인용 없는 판정) | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_r35_missing_quote_regenerates_the_same_card_with_one_extraction_and_one_first_review` |
-| P15a (일반 resume 먼저) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_general_environment_resume_does_not_take_an_automatic_job` |
+| P15a·P15b (일반/자동 resume 순서) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_general_environment_resume_does_not_take_an_automatic_job` |
+| A04 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_both_reviews_receive_the_same_truncated_source_prefix` |
+| A05·A08–A09 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_valid_first_pass_fail_and_unusable_outputs_do_not_open_an_automatic_review` |
+| A17 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_a_current_replacement_wins_while_an_older_automatic_row_is_queued` |
+| A19·A22 (원문·inode 변경) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_pre_call_source_change_and_inode_replacement_close_without_recharging` |
+| R02·R07 (공개와 최초 삽입 사이) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_retroactive_inventory_and_first_enqueue_survive_a_commit_boundary` |
+| R38 (한 번 복구·반복 읽기 실패) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_retroactive_inventory_rechecks_quote_io_once_before_publication` |
+| R09·R40–R41 (원문 변경) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_retroactive_change_before_and_after_publication_cannot_bill_the_old_revision` |
+| B15–B16 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_automatic_second_review_transport_due_and_fourth_failure_are_bounded` |
+| B27–B30·B43 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_final_settlement_claim_replays_saved_verdicts_without_reopening_paid_attempts` |
+| P15d (이전 claim의 게시 차단) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_old_claim_cannot_publish_the_saved_second_verdict` |
+| A07·A34 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_first_transport_failure_has_no_reason_class_and_only_valid_retry_opens_a_followup` |
+| B25 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_invalid_automatic_answer_closes_instead_of_reopening_the_first_review` |
+| R03–R05 | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_retroactive_first_negative_does_not_combine_with_a_released_negative` |
+| R06·R21·R43 (U3 종결과 영수증) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_retroactive_unknown_model_closes_after_either_kind_of_first_negative` |
+| R10 (원문 삭제 뒤 둘째 예약의 종결) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_retroactive_source_deletion_after_the_first_negative_prevents_a_second_call` |
+| R34·R36–R37 (인용 정규화·경로·범위·문자열·중복 위치) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_retroactive_quote_normalization_and_range_failures_do_not_spend_an_extra_review` |
+| R44 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_r44_regeneration_with_an_empty_answer_is_not_bought_after_retention` |
+| R45 (추출과 첫 검수 중단) | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_r45_regeneration_interrupted_before_saving_the_answer_is_not_bought_again` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_r45_regenerated_card_keeps_the_reason_its_first_review_was_spent` |
 
 검증 스크립트는 A단계와 같은 정규식과 AST 조회를 사용한다. 이 절에서 추출 범위는 `### B단계 시험 매핑`부터 다음 `##`까지다.
 

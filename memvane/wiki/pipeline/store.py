@@ -674,23 +674,6 @@ class PipelineStore(DecisionLedgerMixin, DiscardExchangeMixin, JobQueueMixin, Ve
         ).fetchall()
         return [dict(row) for row in rows]
 
-    def append_verify_unless_open(self, payload: dict, *, before_insert=None, progress=None) -> bool:
-        """Queue one verify row unless its target already has a queued or claimed row.
-
-        The open-row check and the insert share one transaction, so two manual requests
-        cannot both queue (``enqueue_manual_review``).
-        """
-        with self._write_tx() as cur:
-            open_row = cur.execute(
-                "SELECT 1 FROM verify_jobs WHERE target_path = ? AND (state IN ('queued', 'claimed') OR "
-                "(state='deferred' AND (json_extract(payload_json, '$._autoReverify') IS NOT NULL OR "
-                "json_extract(payload_json, '$._retroReview') IS NOT NULL))) LIMIT 1",
-                (str(payload.get('targetPath') or ''),),
-            ).fetchone()
-            if open_row is not None:
-                return False
-            return self._append_manual(cur, 'verify', payload, before_insert, progress)
-
     def append_compile_unless_open(self, payload: dict, *, before_insert=None, progress=None) -> bool:
         """Queue one compile row unless its source already has a queued or claimed row.
 
@@ -721,7 +704,7 @@ class PipelineStore(DecisionLedgerMixin, DiscardExchangeMixin, JobQueueMixin, Ve
         now = time.time_ns()
         job_id = self._insert_job(cur, queue, payload, now)
         if queue == 'verify':
-            from memvane.wiki.pipeline.reverify import bind_first_review
+            from memvane.wiki.pipeline.review_reload import bind_first_review
 
             # Rule 1: an eligible disabled generation and the manual first-review row bind atomically.
             bind_first_review(cur, payload, job_id, now)

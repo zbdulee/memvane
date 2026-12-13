@@ -60,27 +60,6 @@ def log_rows(project_root: Path | str, kind: str) -> list[dict]:
         return []
 
 
-def verify_transition_counts(project_root):
-    """Read counts from the retained verify audit, separating rollout and ordinary review."""
-    from memvane.wiki.pipeline.store import open_pipeline
-    from memvane.wiki.pipeline.types import VERIFY_TRANSITION_AUDIT
-
-    counts = {'automatic': {}, 'retroactive': {}}
-    try:
-        with open_pipeline(project_root, readonly=True) as store:
-            for row in store.query_audit('verify_log'):
-                event = row['payload']
-                if event.get('event') != VERIFY_TRANSITION_AUDIT:
-                    continue
-                transition = event['transition']
-                scope = counts['retroactive' if transition.get('planId') else 'automatic']
-                key = f"{transition['from']}→{transition['to']}"
-                scope[key] = scope.get(key, 0) + 1
-    except FileNotFoundError:
-        return {'status': 'absent', **counts}
-    return {'status': 'ok', **counts}
-
-
 def suppressions(project_root: Path | str, kind: str) -> dict[str, str]:
     """``key -> body hash`` of one suppression kind; empty without a ledger."""
     from memvane.wiki.pipeline.store import open_pipeline
@@ -241,3 +220,13 @@ def finish_dedup_pair(project_root: Path | str, pair_key: str) -> bool:
     from memvane.wiki.pipeline.store import open_pipeline
     with open_pipeline(project_root) as store:
         return store.set_dedup_pair_state(pair_key, 'done')
+
+
+def paid_single_entry_spent(cur, key):
+    prefix = ':'.join(key.split(':', 2)[:2]) + ':'
+    return cur.execute(
+        "SELECT 1 FROM suppressions WHERE kind='paid_attempt' AND key>=? AND key<? AND "
+        "(json_extract(payload_json,'$.segmentEntries')>0 OR json_extract(payload_json,'$.potentiallyPaid')=1 "
+        "OR json_type(payload_json,'$.transport')='object') LIMIT 1",
+        (prefix, prefix + '\uffff'),
+    ).fetchone() is not None

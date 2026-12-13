@@ -37,7 +37,7 @@ import time
 
 from memvane.wiki.pipeline.types import (CARD_IMAGE_KIND, LEGACY_HISTORY_UNVERIFIED,
                                          REQUEUE_EXHAUSTED_REASON, REVIEW_RELOAD_MARKER,
-                                         TERMINAL_VERIFY_REASONS, VERIFY_VERDICT_KIND, verify_proof_key)
+                                         TERMINAL_VERIFY_REASONS, VERIFY_RECHECK_KIND, VERIFY_VERDICT_KIND, verify_proof_key)
 
 _AUDIT_VERDICT_VALUES = frozenset(('pass', 'fail', 'inconclusive'))
 _AUDIT_VERDICT_RESULTS = frozenset(('kept', 'inconclusive', 'verified',
@@ -558,8 +558,6 @@ def _persist_recovered_verdict(cur, target: str, sha: str, rev_digest: str | Non
 
 
 def _current_recheck_status(cur, target, payload, origin):
-    from memvane.wiki.pipeline.reverify import receipt
-
     if not origin:
         return None
     proof, saved = receipt(cur, target)
@@ -643,8 +641,6 @@ def _queue_unsettled(store, cur, payloads: list[dict], *, terminal_only: bool) -
                 payload = {**payload, 'reloadReason': 'current_history_missing'}
             job_id = store._insert_job(cur, 'verify', payload, now + index)
             if decision == 'queue':
-                from memvane.wiki.pipeline.reverify import bind_first_review
-
                 # Rule 1: approval and initial-review authority must bind in the enqueue transaction.
                 bind_first_review(cur, payload, job_id, now)
             counts['queued'] += 1
@@ -674,3 +670,122 @@ def reload_reviews(store, payloads: list[dict], marker: str = REVIEW_RELOAD_MARK
         counts = _queue_unsettled(store, cur, payloads, terminal_only=False)
         cur.execute('INSERT INTO pipeline_meta(key, value) VALUES(?, ?)', (marker, str(time.time())))
     return {**counts, 'alreadyReloaded': False}
+
+
+# -- generation-bound automatic review and rollout receipts ------------------------------------
+
+def _dumps(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+
+
+def receipt(cur, target):
+    row = cur.execute(
+        'SELECT body_hash, payload_json FROM suppressions WHERE kind=? AND key=?',
+        (VERIFY_RECHECK_KIND, target),
+    ).fetchone()
+    return (row['body_hash'], json.loads(row['payload_json'])) if row else (None, {})
+
+
+def write_receipt(cur, target, proof, payload, now):
+    cur.execute(
+        'INSERT INTO suppressions(kind, key, body_hash, payload_json, updated_ns) VALUES(?,?,?,?,?) '
+        'ON CONFLICT(kind, key) DO UPDATE SET body_hash=excluded.body_hash, '
+        'payload_json=excluded.payload_json, updated_ns=excluded.updated_ns',
+        (VERIFY_RECHECK_KIND, target, proof, _dumps(payload), now),
+    )
+
+
+def _first_review_anchor(cur, target, job_id, job, verdict):
+    card_sha = verdict.get('cardSha256')
+    revision = revisions_digest_of(job.get('sourceRevisions'))
+    image, generations, _ = _target_ledger_evidence(cur, target, include_audit=False)
+    generation = current_publish_generation(card_sha, revision, image, generations)
+    if (not generation or generation.get('initialReviewJobId') != job_id
+            or job.get('_publishOrigin') != generation['originKey']
+            or verdict.get('sourceRevisionsDigest') != revision):
+        return None
+    inode = image['payload'].get('inode')
+    if type(inode) is not int or (job.get('_verdict') and inode != job['_verdict'].get('verifyInode')):
+        return None
+    return {'origin': generation['originKey'], 'generationId': generation['id'],
+            'j1': job_id, 'inode': inode, 'cardSha256': card_sha,
+            'sourceRevisionsDigest': revision}
+
+
+def record_unpaid_first(cur, target, job_id, job, retry, now):
+    sha = job.get('expectedTargetHash')
+    revisions = job.get('sourceRevisions')
+    proof = proof_digest_of(sha, revisions)
+    if proof is None:
+        return
+    anchor = _first_review_anchor(cur, target, job_id, job, {
+        'cardSha256': sha, 'sourceRevisionsDigest': revisions_digest_of(revisions),
+    })
+    if anchor:
+        _, prior = receipt(cur, target)
+        failed = list(prior.get('failedEnvironments', ())) if prior.get('origin') == anchor['origin'] else []
+        if retry['engineEnvironment'] not in failed:
+            failed.append(retry['engineEnvironment'])
+        write_receipt(cur, target, proof, {**anchor, 'state': 'initial_unpaid',
+                                          'engineEnvironment': retry['engineEnvironment'],
+                                          'failedEnvironments': failed,
+                                          'reason': retry['reason']}, now)
+
+
+def _released_unavailable_first(cur, target, origin, sha, job_id, environment):
+    """Only the released planner's pre-candidate skip proves zero paid entries."""
+    rows = cur.execute(
+        "SELECT job_id,payload_json,state,reason,attempt_count FROM verify_jobs WHERE target_path=? AND job_id!=? "
+        "AND json_extract(payload_json,'$._publishOrigin')=? LIMIT 2", (target, job_id, origin),
+    ).fetchall()
+    if len(rows) != 1:
+        return None
+    old = rows[0]
+    payload = json.loads(old['payload_json'])
+    retry = payload.get('_settlementRetry') or {}
+    if (old['state'] != 'dropped' or old['reason'] != 'requeue_exhausted' or old['attempt_count'] != 2
+            or payload.get('expectedTargetHash') != sha or payload.get('_verdict')
+            or retry.get('reason') != 'producing_engine_unavailable'
+            or not retry.get('engineEnvironment')
+            or environment in (None, retry.get('engineEnvironment'))):
+        return None
+    prefix = f"verify:{old['job_id']}:"
+    paid = cur.execute("SELECT 1 FROM suppressions WHERE kind='paid_attempt' AND key>=? AND key<? LIMIT 1",
+                       (prefix, prefix + '\uffff')).fetchone()
+    return None if paid else old['job_id']
+
+
+def bind_first_review(cur, payload, job_id, now):
+    """Bind the first writer after disabled publication or proven zero paid attempts."""
+    target = payload['targetPath']
+    sha, revision = payload.get('expectedTargetHash'), revisions_digest_of(payload.get('sourceRevisions'))
+    image, generations, _ = _target_ledger_evidence(cur, target, include_audit=False)
+    generation = current_publish_generation(sha, revision, image, generations)
+    if generation is None:
+        return
+    origin = generation['originKey']
+    proof, prior = receipt(cur, target)
+    first = generation.get('initialReviewJobId')
+    legacy = None
+    if not first and generation.get('reviewState') == 'queued':
+        legacy = _released_unavailable_first(cur, target, origin, sha, job_id, payload.get('_engineEnvironment'))
+    unpaid = (first and prior.get('j1') == first and prior.get('origin') == origin
+              and prior.get('state') == 'initial_unpaid'
+              and payload.get('_engineEnvironment') not in (None, *prior.get('failedEnvironments', ())))
+    if not (unpaid or legacy) and (first or generation.get('reviewState') != 'unreviewed_disabled'):
+        return
+    other = cur.execute(
+        "SELECT 1 FROM verify_jobs WHERE target_path=? AND job_id NOT IN (?, ?) "
+        "AND json_extract(payload_json, '$.expectedTargetHash')=? LIMIT 1",
+        (target, job_id, first or legacy or '', sha),
+    ).fetchone()
+    if other or not (unpaid or legacy) and cur.execute(
+        "SELECT 1 FROM suppressions WHERE kind='verify_verdict' AND key=?", (target,),
+    ).fetchone():
+        return
+    cur.execute("UPDATE card_generations SET row_json=json_set(row_json,'$.initialReviewJobId',?) WHERE id=?",
+                (job_id, generation['id']))
+    cur.execute("UPDATE verify_jobs SET payload_json=json_set(payload_json,'$._publishOrigin',?) WHERE job_id=?",
+                (origin, job_id))
+    if unpaid:
+        write_receipt(cur, target, proof, {**prior, 'state': 'initial_resumed', 'j1': job_id}, now)

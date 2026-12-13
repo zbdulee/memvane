@@ -171,3 +171,21 @@ def capture_source(root: Path, job: dict, target: SourceTarget, checkout,
             record("deferred", "checkout_unavailable")
             return False, True, []
     return SourceRead(source_revision, source_bytes, fingerprint_spec, bound_pending)
+
+
+def capture_current_source(root, config, job, target, checkout, record, *, source_job_id):
+    observed = capture_source(root, job, target, checkout, record)
+    regeneration = job.get('_recheckRegeneration')
+    if isinstance(observed, tuple) or not regeneration:
+        return observed
+    from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.verify import api as wiki_verify
+
+    guard = {**regeneration, 'sourceJobId': source_job_id}
+    with pipeline.open_pipeline(root, readonly=True) as store:
+        original_review = store.regeneration_job(guard)
+    if (observed.revision['sha256'] != job.get('contentRevision')
+            or not wiki_verify.regeneration_review_current(root, config, original_review, guard)):
+        record('skipped', 'regeneration_input_changed')
+        return True, False, []
+    return observed

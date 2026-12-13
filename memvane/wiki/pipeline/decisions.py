@@ -10,6 +10,7 @@ import json
 import time
 from contextlib import nullcontext
 
+from memvane.wiki.pipeline.records import paid_single_entry_spent
 from memvane.wiki.pipeline.review_reload import (_canonical_revisions, _generation_entry,
                                                  proof_digest_of, write_review_suppression)
 from memvane.wiki.pipeline.types import (CARD_IMAGE_KIND, DEDUP_STATES, DISCARD_IMAGE_LINK_KIND,
@@ -51,16 +52,6 @@ def _owns_paid_claim(cur, key, claim_token):
     table = {'compile': 'compile_jobs', 'verify': 'verify_jobs'}[role]
     return cur.execute(f"SELECT 1 FROM {table} WHERE job_id=? AND state='claimed' AND claim_token=?",
                        (job_id, claim_token)).fetchone() is not None
-
-
-def _single_entry_spent(cur, key):
-    prefix = ':'.join(key.split(':', 2)[:2]) + ':'
-    return cur.execute(
-        "SELECT 1 FROM suppressions WHERE kind=? AND key>=? AND key<? AND "
-        "(json_extract(payload_json,'$.segmentEntries')>0 OR json_extract(payload_json,'$.potentiallyPaid')=1 "
-        "OR json_type(payload_json,'$.transport')='object') LIMIT 1",
-        (PAID_ATTEMPT_KIND, prefix, prefix + '\uffff'),
-    ).fetchone() is not None
 
 
 def insert_generation(cur, row: dict, origin_key: str | None, now: int) -> int:
@@ -550,7 +541,10 @@ class DecisionLedgerMixin:
                 return None
             entry = self.get_suppression(PAID_ATTEMPT_KIND, key)
             prev = entry['payload'] if entry and entry['bodyHash'] == proof else {}
-            if outcome is None and single_entry and _single_entry_spent(cur, key):
+            if outcome is None and single_entry and paid_single_entry_spent(cur, key):
+                # Rule 1: distinguish a spent slot from a normal empty answer at source settlement.
+                _write_progress(cur, PAID_ATTEMPT_KIND, key, proof,
+                                {**prev, 'terminal': True, 'failure': 'single_entry_exhausted'}, time.time_ns())
                 return False
             if outcome == 'complete':
                 cur.execute('DELETE FROM suppressions WHERE kind=? AND key=? AND body_hash=?',

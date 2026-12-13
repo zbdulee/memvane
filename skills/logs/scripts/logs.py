@@ -291,7 +291,7 @@ def _learning_check(args):
 
 def _verify_transitions(args):
     from memvane.journal.api import select_route
-    from memvane.wiki.pipeline.api import verify_transition_counts
+    from memvane.wiki.verify.api import verify_transition_counts
 
     try:
         route = select_route(str(Path(args.cwd).resolve()), action='recall')

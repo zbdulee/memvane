@@ -59,7 +59,7 @@ from memvane.wiki.pipeline.types import (
     UNOWNED_CARD_KIND, VERIFY_VERDICT_KIND, PipelineError,
 )
 from memvane.wiki.pipeline.review_reload import write_review_suppression
-from memvane.wiki.pipeline.reverify import reserve_followup, settle_followup
+from memvane.wiki.pipeline.verify_queue import reserve_followup, settle_followup
 
 
 class DiscardExchangeMixin(DiscardRecoveryMixin):

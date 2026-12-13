@@ -397,8 +397,12 @@ def _start_paid_attempt(store, engine, key, proof, admit, reservation, claim_tok
     prior = store.get_suppression(PAID_ATTEMPT_KIND, key)
     progress = prior['payload'] if prior and prior['bodyHash'] == proof else {}
     wait = progress.get('transport')
-    if (progress.get('terminal') or (wait is not None and wait['due'] is None)
-            or single_entry and (progress.get('segmentEntries') or progress.get('potentiallyPaid') or wait)):
+    if single_entry and (progress.get('segmentEntries') or progress.get('potentiallyPaid') or wait):
+        # Rule 1: persist why this owner cannot re-enter before any gate or budget check.
+        closed = store.track_paid_attempt(key, proof, reservation=reservation, claim_token=claim_token,
+                                         single_entry=True)
+        return ('paid_attempt_stalled' if closed is False else 'paid_attempt_raced'), None
+    if progress.get('terminal') or (wait is not None and wait['due'] is None):
         return 'paid_attempt_stalled', None
     if wait is not None and wait['due'] > time.time():
         return TRANSPORT_WAIT_REASON, None

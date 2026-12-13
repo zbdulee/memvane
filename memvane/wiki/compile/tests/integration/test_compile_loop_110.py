@@ -118,7 +118,7 @@ class CompileLoop(FixtureCase):
         self.calls.append(payload['source']['path'])
         return json.loads(json.dumps(self.answer)), None, 0
 
-    def test_r35_missing_quote_regenerates_the_same_card_with_one_extraction_and_one_first_review(self):
+    def _queue_regeneration_after_a_released_review_without_quotes(self):
         from memvane.wiki.pipeline import api as pipeline
         from memvane.wiki.verify import api as verify
 
@@ -157,14 +157,24 @@ with patch.object(workspace, 'selected', return_value=route), patch.object(works
 '''], input=json.dumps([str(self.root), self.config, job, image, manifest, self.bound]), cwd=bundle,
                                 text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        passed = {'verdict': 'pass', 'claims': [{'claim': 'synthetic', 'sourcePath': SOURCE,
-                                                'supported': True, 'quote': 'Synthetic source'}]}
-        with patch.object(engines, 'run_extractor', return_value=(passed, None, 0)) as fake:
+        with patch.object(engines, 'run_extractor') as fake:
             verify.run(self.root, self.config, self.config['compile'])
             fake.assert_not_called()
         plan = pipeline.pipeline_summary(self.root)['recheckPlan']
         self.assertEqual((plan['eligible'], plan['regenerationExtractMax'], plan['regenerationFirstReviewMax']),
                          (0, 1, 1))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            source_job, = store.queued_jobs('source')
+            self.assertEqual(source_job['payload']['source']['path'], SOURCE)
+        return target, source_job['jobId']
+
+    def test_r35_missing_quote_regenerates_the_same_card_with_one_extraction_and_one_first_review(self):
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.verify import api as verify
+
+        target, _ = self._queue_regeneration_after_a_released_review_without_quotes()
+        passed = {'verdict': 'pass', 'claims': [{'claim': 'synthetic', 'sourcePath': SOURCE,
+                                                'supported': True, 'quote': 'Synthetic source'}]}
         self.answer = {'candidates': [{'title': 'Canoe', 'summary': 'Regenerated synthetic route.'}]}
         self.writer = self.real_writer
         self.assertEqual(self.worker_pass()['remaining'], 0)
@@ -180,6 +190,59 @@ with patch.object(workspace, 'selected', return_value=route), patch.object(works
             fake.assert_called_once()
         self.assertEqual((self.calls, self.queued()), ([SOURCE], []))
         self.assertIn('status: verified', (self.root / target).read_text(encoding='utf-8'))
+
+    def _assert_regeneration_stops_without_rebilling(self, *, interrupted):
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.verify import api as verify
+
+        target, source_id = self._queue_regeneration_after_a_released_review_without_quotes()
+        if interrupted:
+            self.answer = {'candidates': [{'title': 'Canoe', 'summary': 'Regenerated route.'}]}
+            with patch.object(backfill_work.CompileWork, 'prepare', side_effect=OSError('checkpoint')):
+                with self.assertRaises(OSError):
+                    self.worker_pass()
+        for _ in range(3):
+            self.worker_pass()
+        with pipeline.open_pipeline(self.root) as store:
+            receipt = store.get_suppression('verify_recheck', target)['payload']
+            expected = 'regeneration_extraction_exhausted' if interrupted else 'regeneration_no_card'
+            self.assertEqual((receipt['state'], receipt['reason'], receipt['sourceJobId']),
+                             ('regeneration_stopped', expected, source_id))
+            self.assertEqual((len(store.generation_records()), store.open_verify_jobs()), (1, []))
+            store.prune_terminal(time.time_ns() + 31 * 86400 * 10**9)
+        with patch.object(engines, 'run_extractor') as paid_review:
+            verify.run(self.root, self.config, self.config['compile'])
+            paid_review.assert_not_called()
+        self.worker_pass()
+        self.assertEqual((self.calls, self.queued()), ([SOURCE], []))
+        self.assertIn('status: generated', (self.root / target).read_text(encoding='utf-8'))
+
+    def test_r44_regeneration_with_an_empty_answer_is_not_bought_after_retention(self):
+        self._assert_regeneration_stops_without_rebilling(interrupted=False)
+
+    def test_r45_regeneration_interrupted_before_saving_the_answer_is_not_bought_again(self):
+        self._assert_regeneration_stops_without_rebilling(interrupted=True)
+
+    def test_r45_regenerated_card_keeps_the_reason_its_first_review_was_spent(self):
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.verify import api as verify
+
+        target, _ = self._queue_regeneration_after_a_released_review_without_quotes()
+        self.answer = {'candidates': [{'title': 'Canoe', 'summary': 'Regenerated route.'}]}
+        self.writer = self.real_writer
+        self.worker_pass()
+        with patch.object(engines, 'run_extractor', side_effect=OSError('lost answer')) as paid:
+            with self.assertRaises(OSError):
+                verify.run(self.root, self.config, self.config['compile'])
+            verify.run(self.root, self.config, self.config['compile'])
+            verify.run(self.root, self.config, self.config['compile'])
+            paid.assert_called_once()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual((len(store.generation_records()), store.open_verify_jobs()), (2, []))
+            receipt = store.get_suppression('verify_recheck', target)['payload']
+            self.assertEqual((receipt['state'], receipt['reason']), ('stopped', 'regeneration_first_review_exhausted'))
+        self.assertEqual((self.calls, self.queued()), ([SOURCE], []))
+        self.assertIn('status: generated', (self.root / target).read_text(encoding='utf-8'))
 
     def real_writer(self, root, candidate, *, final_reason=None, check=False):
         args = ['wiki-compile', '--cwd', str(root)]

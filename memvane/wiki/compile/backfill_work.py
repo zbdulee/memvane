@@ -371,3 +371,12 @@ class CapacityWork(FrozenWork):
                 store.set_suppression(CAPACITY_ANSWER_KIND, self.key, self.revision, payload)
         except (ValueError, sqlite3.Error) as exc:
             raise OSError('capacity checkpoint write failed') from exc
+
+
+def prepare_writer_answer(root, job, revision, answer, work, capacity_queue):
+    if needs_capacity_work(work, capacity_queue, job):
+        if settings.compile_dir(root, create=True) != capacity_queue.parent:
+            return None, None
+        work = CapacityWork.open(capacity_queue, job, revision, resume_only=False)
+    # Rule 1: a successful extraction survives writer-only replays.
+    return work, work.prepare(answer.answer, answer.engine) if work is not None else answer.answer

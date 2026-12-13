@@ -317,6 +317,149 @@ class StageCDiscardTransitionTests(VerifyCase):
         self.assertNotEqual(old_first['payload']['_publishOrigin'], new_first['payload']['_publishOrigin'])
         self.assertEqual(self._transitions()[0]['secondJobId'], new_followup['job_id'])
 
+    def test_both_reviews_receive_the_same_truncated_source_prefix(self):
+        self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
+        self._publish_real_card()
+        config = self.config(maxSourceChars=20)
+        counts, snippets = [], []
+        reply = self._review_provider(iter((INCONCLUSIVE, INCONCLUSIVE)), counts)
+
+        def provider(argv, *, input, **kwargs):
+            snippets.append(json.loads(input)['sources'])
+            return reply(argv, input=input, **kwargs)
+
+        with mock.patch('memvane.runtime.api.provider_run', side_effect=provider):
+            self.run_verify(config=config)
+            self.run_verify(config=config)
+        self.assertEqual(counts, ['inconclusive', 'inconclusive'])
+        self.assertEqual(snippets[0], snippets[1])
+        self.assertTrue(snippets[0][0]['truncated'])
+        self.assert_status('discarded')
+
+    def test_valid_first_pass_fail_and_unusable_outputs_do_not_open_an_automatic_review(self):
+        bad_json = SimpleNamespace(returncode=0, stdout='garbage fixture output', stderr='')
+        empty_pass = {**PASS, 'claims': []}
+        for answer, status, reason, verdict in ((PASS, 'verified', 'verified', 'pass'),
+                                                 (FAIL, 'generated', 'kept', 'fail'),
+                                                 (empty_pass, 'generated', 'invalid_verdict', None),
+                                                 (bad_json, 'generated', 'invalid_extractor_json', None)):
+            with self.subTest(reason=reason):
+                self.setUp()
+                self._publish_real_card()
+                counts = []
+                adapter = self._review_provider(iter((answer,)), counts)
+                with mock.patch('memvane.runtime.api.provider_run', side_effect=adapter) as native:
+                    self.run_verify()
+                    self.run_verify()
+                native.assert_called_once()
+                self.assert_status(status)
+                row, = self.rows()
+                self.assertEqual((row['state'], row['reason']), ('done', reason))
+                self.assertEqual((row['payload'].get('_verdict') or {}).get('verdict'), verdict)
+                self.assertEqual((self._suppressions('verify_recheck'), self._transitions()), ({}, []))
+
+    def test_pre_call_source_change_and_inode_replacement_close_without_recharging(self):
+        for changed in ('source', 'inode'):
+            with self.subTest(changed=changed):
+                self.setUp()
+                self._publish_real_card()
+                counts = []
+                provider = self._review_provider(iter((INCONCLUSIVE,)), counts)
+                with mock.patch('memvane.runtime.api.provider_run', side_effect=provider):
+                    self.run_verify()
+                    self.assertEqual(len(self.rows()), 2)
+                    if changed == 'source':
+                        self.source.write_text('Another source revision.\n', encoding='utf-8')
+                    else:
+                        spare = self.card.with_name('test-replacement.tmp')
+                        spare.write_bytes(self.card.read_bytes())
+                        os.replace(spare, self.card)
+                    self.run_verify()
+                    if changed == 'source':
+                        self.source.write_text(SOURCE, encoding='utf-8')
+                    self.run_verify()
+                self.assert_status('generated')
+                self.assertEqual((counts, len(self.rows()), self._transitions()), (['inconclusive'], 2, []))
+                self.assertEqual(self.rows()[-1]['reason'], 'auto_reverify_stopped')
+
+    def test_a_current_replacement_wins_while_an_older_automatic_row_is_queued(self):
+        self._publish_real_card()
+        counts = []
+        provider = self._review_provider(iter((INCONCLUSIVE, PASS)), counts)
+        with mock.patch('memvane.runtime.api.provider_run', side_effect=provider):
+            self.run_verify()
+            original = self.card.read_bytes()
+            _, pending = self.rows()
+            _, replacement, _ = self._first_card_payload()
+            next_source = SOURCE + '\nA newer source paragraph.\n'
+            self.source.write_text(next_source, encoding='utf-8')
+            revision = self.project.revision(self.source)
+            rev_lines = 'sourceRevisions:\n' + '\n'.join('  - ' + item for item in wiki_card.dump_source_revisions([revision]))
+            image = card_text('generated', source_hash=HASH, extra_fm=rev_lines).encode()
+            replacement.update(kind='replace', sourceRevisions=[revision], expectedTargetHash=hashlib.sha256(original).hexdigest())
+            self.assertTrue(verify.enqueue_review(self.root, replacement, image))
+            self.run_verify()
+            self.run_verify()
+        self.assert_status('verified')
+        superseded = next(row for row in self.rows() if row['job_id'] == pending['job_id'])
+        self.assertEqual((superseded['state'], superseded['reason']), ('done', 'superseded'))
+        self.assertEqual((counts, len(self.rows()), self._transitions()), (['inconclusive', 'pass'], 3, []))
+
+    def test_invalid_automatic_answer_closes_instead_of_reopening_the_first_review(self):
+        invalid = SimpleNamespace(returncode=0, stdout='invalid fixture output', stderr='')
+        for answer, reason in (({**PASS, 'claims': []}, 'invalid_verdict'), (invalid, 'invalid_extractor_json')):
+            with self.subTest(reason=reason):
+                self.setUp()
+                self._publish_real_card()
+                provider = self._review_provider(iter((INCONCLUSIVE, answer)), [])
+                with mock.patch('memvane.runtime.api.provider_run', side_effect=provider) as adapter:
+                    self.run_verify()
+                    original = self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload']
+                    self.run_verify()
+                    self.run_verify()
+                    self.assertEqual(adapter.call_count, 2)
+                first, second = self.rows()
+                self.assertEqual(first['payload']['_verdict']['verdict'], 'inconclusive')
+                self.assertEqual((second['state'], second['reason']), ('done', 'auto_reverify_stopped'))
+                self.assertIsNone(second['payload'].get('_verdict'))
+                self.assertEqual(self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload'], original)
+                self.assertEqual(self._suppressions('verify_recheck')[CARD_REL]['payload']['reason'], reason)
+                self.assertEqual(self._transitions(), [])
+                self.assert_status('generated')
+
+    def test_first_transport_failure_has_no_reason_class_and_only_valid_retry_opens_a_followup(self):
+        self._publish_real_card()
+        first = {**INCONCLUSIVE, 'reasons': ['infra']}
+        counts = []
+        good = self._review_provider(iter((first, PASS)), counts)
+
+        def provider(*args, **kwargs):
+            if not counts:
+                counts.append('timeout')
+                raise subprocess.TimeoutExpired('fixture verifier', 1)
+            return good(*args, **kwargs)
+
+        base = time.time()
+        with mock.patch('memvane.runtime.api.provider_run', side_effect=provider), \
+                mock.patch.object(time, 'time', return_value=base) as wall:
+            self.run_verify()
+            saved, = self.rows()
+            self.assertIsNone(saved['payload'].get('_verdict'))
+            self.assertEqual(self._suppressions('verify_recheck'), {})
+            wall.return_value = base + 29
+            self.run_verify()
+            self.assertEqual(counts, ['timeout'])
+            wall.return_value = base + 30
+            self.run_verify()
+            closed, following = self.rows()
+            self.assertEqual((closed['job_id'], closed['payload']['_verdict']['inconclusiveReasonClass']),
+                             (saved['job_id'], 'infra'))
+            self.assertEqual(following['state'], 'queued')
+            self.run_verify()
+            self.run_verify()
+        self.assertEqual((counts, len(self._transitions())), (['timeout', 'inconclusive', 'pass'], 1))
+        self.assert_status('verified')
+
     def _review_provider(self, replies, counts):
         from memvane.wiki.engines import api as engines
 
@@ -358,8 +501,19 @@ class StageCDiscardTransitionTests(VerifyCase):
         self.assertEqual(self._transitions()[0]['secondJobId'], jid)
 
     def test_general_environment_resume_does_not_take_an_automatic_job(self):
+        for automatic_first in (False, True):
+            with self.subTest(automatic_first=automatic_first):
+                self.setUp()
+                self._check_environment_owners(automatic_first)
+
+    def _check_environment_owners(self, automatic_first):
+        from memvane.wiki.verify import review_queue
+
         image, origin, _ = self._first_card_payload()
-        self._publish_real_card()
+        if automatic_first:
+            self._publish_released_inconclusive([{'sourcePath': SOURCE_REL, 'quote': 'Durable claim'}])
+        else:
+            self._publish_real_card()
         other_target = '.memvane/wiki/concepts/ordinary-replacement.md'
         other = self.root / other_target
         original = image.replace(b'status: generated', b'status: verified')
@@ -388,18 +542,50 @@ class StageCDiscardTransitionTests(VerifyCase):
                 pending = {row['payload']['targetPath']: row['jobId']
                            for row in store.queued_jobs('verify', states=('deferred',))}
                 self.assertEqual(set(pending), {CARD_REL, other_target})
-                store.resume_environment_reviews(lambda _job: 'new')
-                self.assertEqual(store.verify_job(pending[other_target])['state'], 'queued')
-                self.assertEqual(store.verify_job(pending[CARD_REL])['state'], 'deferred')
+                if automatic_first:
+                    store.resume_auto_reviews(lambda _job: 'new', lambda job, publish: review_queue.auto_resume_state(
+                        self.root, self.config(), job, publish))
+                    active, held = CARD_REL, other_target
+                else:
+                    store.resume_environment_reviews(lambda _job: 'new')
+                    active, held = other_target, CARD_REL
+                self.assertEqual(store.verify_job(pending[active])['state'], 'queued')
+                self.assertEqual(store.verify_job(pending[held])['state'], 'deferred')
             self.assertEqual(verify.enqueue_manual_review(self.root, self.config(), CARD_REL)['reason'], 'already_queued')
             phase.update({CARD_REL: 'repaired', other_target: 'repaired'})
             environment.return_value = 'new'
             self.run_verify()
         self.assertEqual(counts, ['inconclusive', 'pass', 'pass'])
-        self.assertEqual(len(self.rows()), 3)
-        self.assertEqual(self._transitions()[0]['secondJobId'], pending[CARD_REL])
+        self.assertEqual(len(self.rows()), 4 if automatic_first else 3)
+        transition, = self._transitions()
+        self.assertEqual(transition['secondJobId'], pending[CARD_REL])
+        self.assertEqual(bool(transition['planId']), automatic_first)
         self.assert_status('verified')
         self.assertIn('status: verified', other.read_text(encoding='utf-8'))
+
+    def test_old_claim_cannot_publish_the_saved_second_verdict(self):
+        self._publish_real_card()
+        counts = []
+        provider = self._review_provider(iter((INCONCLUSIVE, PASS)), counts)
+        publish = worker._commit_verified_image
+
+        def release_and_publish(root, config, job, live, wiki, rendered, expected, store, authorize):
+            token, = store._conn.execute("SELECT claim_token FROM verify_jobs WHERE state='claimed'").fetchone()
+            self.assertEqual(store.release_verify_claim(token), 1)
+            return publish(root, config, job, live, wiki, rendered, expected, store, authorize)
+
+        with mock.patch('memvane.runtime.api.provider_run', side_effect=provider):
+            self.run_verify()
+            second = self.rows()[-1]['job_id']
+            with mock.patch.object(worker, '_commit_verified_image', side_effect=release_and_publish):
+                self.run_verify()
+            self.assert_status('generated')
+            self.assertEqual(self.rows()[-1]['payload']['_verdict']['verdict'], 'pass')
+            self.assertEqual(self._transitions(), [])
+            self.run_verify()
+        self.assert_status('verified')
+        self.assertEqual((counts, len(self.rows())), (['inconclusive', 'pass'], 2))
+        self.assertEqual(self._transitions()[0]['secondJobId'], second)
 
     def test_automatic_pass_waits_for_the_same_source_and_reuses_the_answer(self):
         self._publish_real_card()
@@ -431,10 +617,17 @@ class StageCDiscardTransitionTests(VerifyCase):
         self._publish_real_card()
         counts = []
         provider = self._review_provider(iter((INCONCLUSIVE, PASS)), counts)
-        with mock.patch('memvane.runtime.api.provider_run', side_effect=provider), \
-                mock.patch('memvane.wiki.pipeline.discard_exchange.reserve_followup',
-                           side_effect=OSError('reservation transaction interrupted')):
-            self.run_verify()
+        with pipeline.open_pipeline(self.root) as store:
+            # Fault injection only. The production writer supplies both verify rows.
+            store._conn.executescript("CREATE TRIGGER reject_followup BEFORE INSERT ON verify_jobs "
+                                      "WHEN json_type(NEW.payload_json,'$._autoReverify')='object' "
+                                      "BEGIN SELECT RAISE(ABORT,'fixture reservation rollback'); END;")
+        try:
+            with mock.patch('memvane.runtime.api.provider_run', side_effect=provider):
+                self.run_verify()
+        finally:
+            with pipeline.open_pipeline(self.root) as store:
+                store._conn.executescript('DROP TRIGGER reject_followup;')
         self.assertEqual(counts, ['inconclusive'])
         only, = self.rows()
         self.assertEqual((only['state'], only['payload']['_verdict']['verdict']), ('queued', 'inconclusive'))
@@ -525,8 +718,88 @@ class StageCDiscardTransitionTests(VerifyCase):
                 self.assertEqual(self.card.read_text(encoding='utf-8'), rendered)
                 self.assertEqual((len(self._transitions()), len(counts), len(self.rows())), (1, 2, 2))
 
-    def _publish_released_inconclusive(self, claims):
-        image, job, manifest = self._first_card_payload()
+    def test_final_settlement_claim_replays_saved_verdicts_without_reopening_paid_attempts(self):
+        variants = (('first', 'commit'), ('second', 'commit'), ('first', 'dead'),
+                    ('second', 'dead'), ('second', 'blocked'))
+        for phase, outcome in variants:
+            with self.subTest(phase=phase, outcome=outcome):
+                self.setUp()
+                self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
+                self._publish_real_card()
+                counts = []
+                answers = (INCONCLUSIVE, PASS) if phase == 'first' else (INCONCLUSIVE, FAIL)
+                provider = self._review_provider(iter(answers), counts)
+                with mock.patch('memvane.runtime.api.provider_run', side_effect=provider):
+                    if phase == 'second':
+                        self.run_verify()
+                    with mock.patch.object(worker, '_stale_after_verdict', side_effect=SystemExit('saved raw verdict')):
+                        with self.assertRaises(SystemExit):
+                            self.run_verify()
+                    jid = self.rows()[-1]['job_id']
+                    dead_pid = 2**31 - 1
+                    with pipeline.open_pipeline(self.root) as store:
+                        for attempt in (2, 3, 4):
+                            dead, = store.claim_verify_batch(dead_pid, f'fixture-dead-{attempt}', budget=1)['claimed']
+                            self.assertEqual((dead['jobId'], dead['attempts']), (jid, attempt))
+                            self.assertEqual(store.recover_dead_claims('verify', is_alive=lambda _: False)['requeued'], 1)
+                        self.assertEqual(store.verify_job(jid)['reason'], 'settlement_only_final')
+                        if outcome == 'dead':
+                            last, = store.claim_verify_batch(dead_pid, 'fixture-final-dead', budget=1)['claimed']
+                            self.assertEqual((last['jobId'], last['attempts']), (jid, 5))
+                    if outcome == 'blocked':
+                        with mock.patch.object(worker.wiki_freshness, 'unresolved_pending_refreshes_strict', return_value=None):
+                            self.run_verify()
+                    else:
+                        self.run_verify()
+                    self.run_verify()
+                terminal = next(row for row in self.rows() if row['job_id'] == jid)
+                self.assertEqual(terminal['state'], 'done')
+                if outcome == 'commit':
+                    self.assertEqual((counts, len(self._transitions())), (list(reply['verdict'] for reply in answers), 1))
+                    self.assert_status('verified' if phase == 'first' else 'discarded')
+                else:
+                    self.assertEqual((len(counts), self._transitions()), (1 if phase == 'first' else 2, []))
+                    self.assertEqual(terminal['reason'], 'auto_reverify_stopped')
+                    self.assert_status('generated')
+
+    def test_automatic_second_review_transport_due_and_fourth_failure_are_bounded(self):
+        for terminal in (False, True):
+            with self.subTest(terminal=terminal):
+                self.setUp()
+                self._publish_real_card()
+                counts = []
+                remaining = 4 if terminal else 1
+                reply = self._review_provider(iter((INCONCLUSIVE, PASS)), counts)
+
+                def provider(*args, **kwargs):
+                    nonlocal remaining
+                    if counts and remaining > 0:
+                        remaining -= 1
+                        counts.append('timeout')
+                        raise subprocess.TimeoutExpired('fixture verifier', 1)
+                    return reply(*args, **kwargs)
+
+                base = time.time()
+                with mock.patch('memvane.runtime.api.provider_run', side_effect=provider), \
+                        mock.patch.object(time, 'time', return_value=base) as wall:
+                    self.run_verify()
+                    jid = self.rows()[-1]['job_id']
+                    self.run_verify()
+                    for offset in ((30, 150, 750) if terminal else (30,)):
+                        before = len(counts)
+                        wall.return_value = base + offset - 1
+                        self.run_verify()
+                        self.assertEqual(len(counts), before)
+                        wall.return_value = base + offset
+                        self.run_verify()
+                    self.run_verify()
+                self.assertEqual((len(self.rows()), self.rows()[-1]['job_id']), (2, jid))
+                self.assertEqual(counts, ['inconclusive'] + ['timeout'] * (4 if terminal else 1) + ([] if terminal else ['pass']))
+                self.assert_status('generated' if terminal else 'verified')
+                self.assertEqual(len(self._transitions()), int(not terminal))
+
+    def _publish_released_inconclusive(self, claims, *, source_text=SOURCE):
+        image, job, manifest = self._first_card_payload(source_text)
         args = {'root': str(self.root), 'job': job, 'manifest': manifest, 'image': image.decode(),
                 'config': self.config(), 'verdict': {**INCONCLUSIVE, 'claims': claims}}
         result = _run_tagged_python('v1.1.16', f"""
@@ -572,7 +845,169 @@ with patch.object(engines, 'run_extractor', return_value=(values['verdict'], Non
         transition, = self._transitions()
         self.assertEqual((transition['from'], transition['to']), ('fail', 'verified'))
         self.assertNotEqual(transition['firstJobId'], old_id)
-        self.assertEqual(pipeline.verify_transition_counts(self.root)['retroactive'], {'fail→verified': 1})
+        self.assertEqual(verify.verify_transition_counts(self.root)['retroactive'], {'fail→verified': 1})
+
+    def test_retroactive_inventory_rechecks_quote_io_once_before_publication(self):
+        from memvane.wiki.verify import verification_stamp
+
+        take_snapshot = verification_stamp._snapshots
+        for recovery in (True, False):
+            with self.subTest(recovery=recovery):
+                self.setUp()
+                self._publish_released_inconclusive([{'sourcePath': SOURCE_REL, 'quote': 'Durable claim'}])
+                snapshots = []
+
+                def unstable(*args):
+                    snapshots.append(1)
+                    return take_snapshot(*args) if recovery and len(snapshots) == 2 else ({}, 'source_io')
+
+                counts = []
+                provider = self._review_provider(iter((PASS,) if recovery else ()), counts)
+                with mock.patch.object(verification_stamp, '_snapshots', side_effect=unstable), \
+                        mock.patch('memvane.runtime.api.provider_run', side_effect=provider):
+                    self.run_verify()
+                    self.assertEqual((len(snapshots), counts), (1, []))
+                    self.assertNotIn('recheckPlan', pipeline.pipeline_summary(self.root))
+                    self.run_verify()
+                    self.run_verify()
+                plan = pipeline.pipeline_summary(self.root)['recheckPlan']
+                self.assertEqual(len(snapshots), 2)
+                self.assertEqual((plan['eligible'], plan['regularMax']), (int(recovery), 2 * int(recovery)))
+                self.assertEqual(len(counts), int(recovery))
+                self.assertEqual(self._transitions(), [])
+                self.assert_status('verified' if recovery else 'generated')
+
+    def test_retroactive_change_before_and_after_publication_cannot_bill_the_old_revision(self):
+        from memvane.wiki.verify import review_queue
+
+        inventory = review_queue._inventory
+        publish = review_queue._publish_current_plan
+        for when in ('before', 'after'):
+            with self.subTest(when=when):
+                self.setUp()
+                self._publish_released_inconclusive([{'sourcePath': SOURCE_REL, 'quote': 'Durable claim'}])
+
+                def interrupt(*args):
+                    result = (inventory if when == 'before' else publish)(*args)
+                    self.source.write_text('Newer source after quote verification.\n', encoding='utf-8')
+                    return result
+
+                symbol = '_inventory' if when == 'before' else '_publish_current_plan'
+                with mock.patch.object(review_queue, symbol, side_effect=interrupt), \
+                        mock.patch('memvane.runtime.api.provider_run') as adapter:
+                    self.run_verify()
+                    self.run_verify()
+                adapter.assert_not_called()
+                self.assertEqual(len(self.rows()), 1)
+                self.assert_status('generated')
+                plan = pipeline.pipeline_summary(self.root)['recheckPlan']
+                self.assertEqual((plan['eligible'], plan['retryMax']), (0, 0) if when == 'before' else (1, 16))
+                self.assertEqual(self._transitions(), [])
+
+    def test_retroactive_inventory_and_first_enqueue_survive_a_commit_boundary(self):
+        from memvane.wiki.verify import review_queue
+
+        self._publish_released_inconclusive([{'sourcePath': SOURCE_REL, 'quote': 'Durable claim'}])
+        counts = []
+        provider = self._review_provider(iter((PASS,)), counts)
+        publish = review_queue._publish_current_plan
+
+        def interrupt_after_publish(*args):
+            self.assertTrue(publish(*args))
+            raise SystemExit('plan published before first enqueue')
+
+        with mock.patch('memvane.runtime.api.provider_run', side_effect=provider):
+            with mock.patch.object(review_queue, '_publish_current_plan', side_effect=interrupt_after_publish):
+                with self.assertRaises(SystemExit):
+                    self.run_verify()
+            before = pipeline.pipeline_summary(self.root)['recheckPlan']
+            self.assertEqual((counts, len(self.rows()), before['regularMax']), ([], 1, 2))
+            self.run_verify()
+            self.run_verify()
+        after = pipeline.pipeline_summary(self.root)['recheckPlan']
+        self.assertEqual((after['planId'], counts, len(self.rows())), (before['planId'], ['pass'], 2))
+        self.assertEqual(self._transitions(), [])
+        self.assert_status('verified')
+
+    def test_retroactive_quote_normalization_and_range_failures_do_not_spend_an_extra_review(self):
+        patterns = (
+            (SOURCE + 'Café.\nA second line.\n', {'quote': 'Cafe\u0301.\r\nA second line.'}, None),
+            (SOURCE, {'sourcePath': 'docs/other.md', 'quote': 'Durable claim'}, 'quote_path_unknown'),
+            (SOURCE, {'quote': 'Durable claim', 'startLine': 100, 'endLine': 100}, 'quote_range_invalid'),
+            (SOURCE, {'quote': 'A nonexistent excerpt'}, 'quote_text_mismatch'),
+            (SOURCE + 'Durable claim another time.\n', {'quote': 'Durable claim'}, 'quote_not_unique'),
+        )
+        for source, quote, reason in patterns:
+            with self.subTest(reason=reason):
+                self.setUp()
+                self._publish_released_inconclusive([{'sourcePath': SOURCE_REL, **quote}], source_text=source)
+                counts = []
+                provider = self._review_provider(iter((INCONCLUSIVE, PASS) if reason is None else ()), counts)
+                with mock.patch('memvane.runtime.api.provider_run', side_effect=provider):
+                    self.run_verify()
+                    self.run_verify()
+                plan = pipeline.pipeline_summary(self.root)['recheckPlan']
+                if reason is None:
+                    self.assertEqual((counts, plan['eligible']), (['inconclusive', 'pass'], 1))
+                    self.assertEqual(len(self._transitions()), 1)
+                    self.assert_status('verified')
+                else:
+                    self.assertEqual((counts, plan['eligible'], plan['excluded'][reason]), ([], 0, 1))
+                    with pipeline.open_pipeline(self.root, readonly=True) as store:
+                        source_job, = store.queued_jobs('source')
+                        self.assertEqual(source_job['payload']['source']['path'], SOURCE_REL)
+                        self.assertEqual(len(self.rows()), 1)
+                    self.assert_status('generated')
+
+    def test_retroactive_first_negative_does_not_combine_with_a_released_negative(self):
+        for first, second in ((FAIL, FAIL), (INCONCLUSIVE, PASS), (INCONCLUSIVE, INCONCLUSIVE)):
+            with self.subTest(first=first['verdict'], second=second['verdict']):
+                self.setUp()
+                self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
+                self._publish_released_inconclusive([{'sourcePath': SOURCE_REL, 'quote': 'Durable claim'}])
+                old_id = self.rows()[0]['job_id']
+                counts = []
+                provider = self._review_provider(iter((first, second)), counts)
+                with mock.patch('memvane.runtime.api.provider_run', side_effect=provider):
+                    self.run_verify()
+                    self.assert_status('generated')
+                    _, new_first, next_review = self.rows()
+                    proof = self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload']
+                    self.assertEqual(proof['negativeStreak']['jobId'], new_first['job_id'])
+                    self.assertNotEqual(proof['negativeStreak']['jobId'], old_id)
+                    self.run_verify()
+                    self.run_verify()
+                self.assertEqual((counts, len(self.rows())), ([first['verdict'], second['verdict']], 3))
+                transition, = self._transitions()
+                self.assertEqual((transition['firstJobId'], transition['secondJobId']),
+                                 (new_first['job_id'], next_review['job_id']))
+                self.assert_status('verified' if second is PASS else 'discarded')
+
+    def test_retroactive_unknown_model_closes_after_either_kind_of_first_negative(self):
+        for answer in (FAIL, INCONCLUSIVE):
+            with self.subTest(verdict=answer['verdict']):
+                self.setUp()
+                self._publish_released_inconclusive([{'sourcePath': SOURCE_REL, 'quote': 'Durable claim'}])
+                fake = self.fake(answer)
+                self.run_verify()
+                self.run_verify()
+                self.assertEqual((len(fake.calls), len(self.rows()), self._transitions()), (1, 2, []))
+                receipt = self._suppressions('verify_recheck')[CARD_REL]['payload']
+                self.assertEqual((receipt['state'], receipt['reason']), ('stopped', 'model_identity_unavailable'))
+                self.assert_status('generated')
+
+    def test_retroactive_source_deletion_after_the_first_negative_prevents_a_second_call(self):
+        self._publish_released_inconclusive([{'sourcePath': SOURCE_REL, 'quote': 'Durable claim'}])
+        counts = []
+        provider = self._review_provider(iter((INCONCLUSIVE,)), counts)
+        with mock.patch('memvane.runtime.api.provider_run', side_effect=provider):
+            self.run_verify()
+            self.assertEqual(self.rows()[-1]['state'], 'queued')
+            self.source.unlink()
+            self.run_verify()
+            self.run_verify()
+        self.assertEqual((counts, len(self.rows()), self._transitions()), (['inconclusive'], 3, []))
+        self.assertEqual((self.rows()[-1]['state'], self.rows()[-1]['reason']), ('done', 'auto_reverify_stopped'))
 
     def test_retroactive_two_rows_reach_but_do_not_exceed_sixteen_potential_entries(self):
         self._publish_released_inconclusive([{'sourcePath': SOURCE_REL, 'quote': 'Durable claim'}])
@@ -632,8 +1067,8 @@ with patch.object(engines, 'run_extractor', return_value=(values['verdict'], Non
         self.assertEqual((len(self.rows()), len(counts), counts.count('timeout')), (3, 16, 6))
         self.assertEqual(len(self._transitions()), 1)
 
-    def _first_card_payload(self):
-        self.project.write_note(SOURCE_REL, SOURCE)
+    def _first_card_payload(self, source_text=SOURCE):
+        self.project.write_note(SOURCE_REL, source_text)
         rev = self.project.revision(self.source)
         rev_lines = 'sourceRevisions:\n' + '\n'.join('  - ' + item for item in wiki_card.dump_source_revisions([rev]))
         text = card_text('generated', source_hash=HASH, extra_fm=rev_lines)
