@@ -272,7 +272,7 @@ class DrainThroughSeam(FixtureCase):
 
         self.drain(unavailable, wall=10)
         row, = self.rows()
-        self.assertEqual((row['due'], row['attempts']), (310, 0))
+        self.assertEqual((row['due'], row['attempts'], row['reason']), (310, 0, 'compile_paths_unavailable'))
         self.queue.offer('laya-compile', target, now=20, pull_due=True)
         self.assertEqual([(item['id'], item['due']) for item in self.rows()], [(row['id'], 20)])
 

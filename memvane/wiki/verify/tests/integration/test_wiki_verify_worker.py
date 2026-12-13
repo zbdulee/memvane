@@ -470,9 +470,11 @@ class Transient(VerifyCase):
         self.assert_status('generated')
 
     def test_p13_p19_release_deferrals_and_interrupted_entries_normalize_differently(self):
-        from memvane.wiki.pipeline.tests.integration.test_v1_migration import archived
-
-        bundle = archived('v1.1.16', self.tmp)
+        repo = Path(__file__).resolve().parents[5]
+        bundle = self.tmp / 'v1.1.16'
+        bundle.mkdir()
+        archive = subprocess.check_output(['git', 'archive', 'v1.1.16', 'memvane', 'package.json'], cwd=repo)
+        subprocess.run(['tar', '-x', '-C', str(bundle)], input=archive, check=True)
         for action, expected in (('deferred', 1), ('entered', 1), ('interrupted', 0)):
             with self.subTest(action=action):
                 self.setup()

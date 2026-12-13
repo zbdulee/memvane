@@ -29,7 +29,7 @@ from memvane.wiki.compile import selected_execution as execution
 from memvane.wiki.compile import wiki_compile as card_writer
 from memvane.wiki.compile import wiki_compile_worker as worker
 from memvane.wiki.engines import api as engines
-from memvane.wiki.engines import execution as engine_execution
+from memvane.wiki.engines.api import run_extractor as real_extractor
 from memvane.wiki.workspace import api as workspace
 from tests.support.case import FixtureCase
 from tests.support.queue_files import pending_text, replace_queue
@@ -41,9 +41,10 @@ SOURCE = 'docs/canoe-route.md'
 PASSES = 4
 
 
-def quota_result(evidence):
-    return engine_execution._extractor_exit_failure(SimpleNamespace(
-        returncode=1, stdout=json.dumps({'_providerLimit': evidence}), stderr=''), {'engine': 'claude'}, True)
+def quota_result(root, evidence):
+    proc = SimpleNamespace(returncode=1, stdout=json.dumps({'_providerLimit': evidence}), stderr='')
+    with patch('memvane.runtime.api.provider_run', return_value=proc):
+        return real_extractor(engines.builtin_adapter_argv('claude'), {'engine': 'claude'}, 1, root)
 
 
 def _settled(root):
@@ -128,8 +129,9 @@ class CompileLoop(FixtureCase):
         def extract(argv, payload, timeout, root):
             response = actual(argv, payload, timeout, root)
             if len(self.calls) == started + 2:
-                return engine_execution._extractor_exit_failure(SimpleNamespace(returncode=75,
-                    stdout=json.dumps(trusted), stderr=''), payload, True)
+                result = SimpleNamespace(returncode=75, stdout=json.dumps(trusted), stderr='')
+                with patch('memvane.runtime.api.provider_run', return_value=result):
+                    return real_extractor(argv, payload, timeout, root)
             return initial, response[1], response[2]
 
         with patch.object(self, 'extract', extract), \
@@ -290,7 +292,7 @@ class CompileLoop(FixtureCase):
         def extract(_argv, payload, _timeout, _root):
             calls.append(payload['engine'])
             if len(calls) == 1:
-                return quota_result({'code': 'usage_limit_reached', 'resetAt': now + 60})
+                return quota_result(self.root, {'code': 'usage_limit_reached', 'resetAt': now + 60})
             return {'candidates': []}, None, 0
 
         with patch.object(self, 'extract', extract), patch.object(time, 'time', return_value=now):
@@ -315,7 +317,7 @@ class CompileLoop(FixtureCase):
         def extract(_argv, payload, _timeout, _root):
             calls.append(payload['source']['path'])
             if not recovered:
-                return quota_result({'code': 'usage_limit_reached'})
+                return quota_result(self.root, {'code': 'usage_limit_reached'})
             return {'candidates': []}, None, 0
 
         with patch.object(self, 'extract', extract), \
@@ -350,7 +352,7 @@ class CompileLoop(FixtureCase):
         def extract(_argv, payload, _timeout, _root):
             self.calls.append(payload['source']['path'])
             if not recovered:
-                return quota_result({'code': 'usage_limit_reached'})
+                return quota_result(self.root, {'code': 'usage_limit_reached'})
             return {'candidates': []}, None, 0
 
         def source_counts():

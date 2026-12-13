@@ -6,7 +6,6 @@ Mixed into :class:`memvane.wiki.pipeline.store.PipelineStore`, which supplies
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import time
 from contextlib import nullcontext
@@ -783,79 +782,4 @@ class DecisionLedgerMixin:
                 "UPDATE dedup_pairs SET payload_json = ?, updated_ns = ? WHERE pair_key = ? AND state = 'queued'",
                 (_dumps(payload), time.time_ns(), pair_key),
             )
-            return cur.rowcount == 1
-
-    # Backfill checkpoints: the paid extraction answer of one frozen backfill item.
-    def backfill_checkpoint(self, binding_digest: str) -> dict | None:
-        row = self._conn.execute(
-            'SELECT state_json, raw_blob, image_blob FROM backfill_checkpoints WHERE binding_digest = ?',
-            (binding_digest,),
-        ).fetchone()
-        if row is None:
-            return None
-        return {'state': _loads(row['state_json'], {}), 'raw': bytes(row['raw_blob']),
-                'image': bytes(row['image_blob']) if row['image_blob'] is not None else None}
-
-    def compile_writer_due(self, job_id, job, now):
-        revision = job.get('_processedContentRevision') or job.get('contentRevision')
-        if not job_id or not revision:
-            return None
-        binding = {'sourceJobId': job_id, 'sourceJob': {},
-                   'cohort': ['compile-source', job.get('selectedRoute'), revision]}
-        key = hashlib.sha256(_dumps(binding).encode()).hexdigest()
-        row = self._conn.execute(
-            "SELECT MIN(json_extract(a.value, '$.due')) AS due FROM backfill_checkpoints AS b, "
-            "json_each(b.state_json, '$.writerAttempts') AS a WHERE b.binding_digest=? "
-            "AND json_extract(a.value, '$.due') > ?", (key, now)).fetchone()
-        return row['due']
-
-    def compile_sibling_reserved(self, ticket):
-        checkpoint, sep, sibling = ticket.partition(':')
-        if not sep:
-            return False
-        return self._conn.execute(
-            "SELECT 1 FROM backfill_checkpoints AS b JOIN compile_jobs AS c "
-            "ON c.job_id=json_extract(b.state_json, '$.binding.sourceJobId') "
-            "JOIN json_each(b.state_json, '$.writerAttempts') AS a "
-            "WHERE b.binding_digest=? AND a.key=? AND c.state='claimed'", (checkpoint, sibling)).fetchone() is not None
-
-    def compile_sibling_result(self, ticket):
-        row = self._conn.execute(
-            "SELECT row_json FROM card_generations WHERE json_extract(row_json, '$.compileSibling')=? "
-            "ORDER BY id DESC LIMIT 1", (ticket,)).fetchone()
-        if row is None:
-            return None
-        generation = _loads(row['row_json'], {})
-        return {key: generation[key] for key in ('action', 'targetPath', 'sourceRevisions', 'sourceRefreshEventId')
-                if key in generation}
-
-    def backfill_checkpoint_bindings(self, cohort: list) -> list:
-        """Find legacy binding keys for a cohort, paid answers before empty claims."""
-        return [(row['binding_digest'], _loads(row['binding'], {})) for row in self._conn.execute(
-            "SELECT binding_digest, json_extract(state_json, '$.binding') AS binding "
-            "FROM backfill_checkpoints WHERE json_extract(state_json, '$.binding.cohort') = ? "
-            "ORDER BY image_blob IS NULL, updated_ns DESC, binding_digest",
-            (_dumps(cohort),))]
-
-    def put_backfill_checkpoint(self, binding_digest: str, state: dict, raw: bytes,
-                                image: bytes | None = None, *, superseded=(), source_claim=None) -> None:
-        """Insert or replace one checkpoint; state and answer change in one transaction."""
-        with self._write_tx() as cur:
-            if source_claim is not None:
-                job_id, token = source_claim
-                if not _owns_paid_claim(cur, f'compile:{job_id}:checkpoint', token):
-                    raise PipelineError('checkpoint_claim_lost')
-            cur.execute(
-                'INSERT INTO backfill_checkpoints(binding_digest, state_json, raw_blob, image_blob, updated_ns) '
-                'VALUES(?, ?, ?, ?, ?) ON CONFLICT(binding_digest) DO UPDATE SET state_json = excluded.state_json, '
-                'raw_blob = excluded.raw_blob, image_blob = excluded.image_blob, updated_ns = excluded.updated_ns',
-                (binding_digest, _dumps(state), raw, image, time.time_ns()),
-            )
-            if superseded:
-                cur.executemany('DELETE FROM backfill_checkpoints WHERE binding_digest = ?',
-                                ((old,) for old in superseded))
-
-    def delete_backfill_checkpoint(self, binding_digest: str) -> bool:
-        with self._write_tx() as cur:
-            cur.execute('DELETE FROM backfill_checkpoints WHERE binding_digest = ?', (binding_digest,))
             return cur.rowcount == 1

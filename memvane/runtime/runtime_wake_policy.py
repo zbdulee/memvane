@@ -151,6 +151,20 @@ def compile_progress(kind, error):
             and error.detail == 'deferred:pending:compile_progress')
 
 
+COMPILE_PATHS_UNAVAILABLE = 'compile_paths_unavailable'
+
+
+def offer_update(pull_due, delay):
+    if pull_due:
+        return (",due=MIN(due,excluded.due),reason=CASE WHEN kind='laya-compile' AND status='running' "
+                "THEN :path_recheck ELSE reason END")
+    if delay:
+        return (",due=CASE WHEN status='running' THEN MAX(due,excluded.due) ELSE due END"
+                ",reason=CASE WHEN status='running' THEN excluded.reason ELSE reason END")
+    return (",due=CASE WHEN reason=:delayed THEN MIN(due,excluded.due) ELSE due END"
+            ",reason=CASE WHEN reason=:delayed THEN NULL ELSE reason END")
+
+
 def _compile_wait_due(kind, error, now, attempts):
     if kind != 'laya-compile' or not isinstance(error, DispatchFailure) or error.code != 'target_deferred':
         return None
@@ -206,7 +220,9 @@ def settle(attempts, *, done, now, error=None, kind=None, missing=None, preparin
                 'reason': failure_reason(error), 'count': 0}
     due = _compile_wait_due(kind, error, now, attempts)
     if due is not None:
-        return {'ack': False, 'due': due, 'reason': failure_reason(error), 'count': 0}
+        reason = (COMPILE_PATHS_UNAVAILABLE if error.detail == 'deferred:deferred:compile_paths_unavailable'
+                  else failure_reason(error))
+        return {'ack': False, 'due': due, 'reason': reason, 'count': 0}
     if isinstance(error, DispatchFailure) and error.code in OTHER_HOST_REASONS:
         # A newer host may process this row: leave its due, attempts and
         # reason untouched; never ACK, push or exhaust it.

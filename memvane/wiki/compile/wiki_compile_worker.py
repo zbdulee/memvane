@@ -917,17 +917,6 @@ def _job_route_matches(job, selected_route, cpath):
     return True
 
 
-def _open_source_work(root, job, revision, frozen):
-    source_id, claim_token = job_extraction.SOURCE_JOB_ID.get(), job_extraction.SOURCE_CLAIM.get()
-    if frozen is not None or not (source_id and claim_token):
-        return frozen
-    directory = qmd_config.compile_dir(root)
-    if directory is None:
-        raise OSError('compile_paths_unavailable')
-    return backfill_work.CompileWork.open(directory / Path(DEFAULT_SOURCE_QUEUE).name, job, revision,
-                                          (source_id, claim_token))
-
-
 def _terminal_source_work(work, record):
     reason = work.state.get('terminalReason') if isinstance(work, backfill_work.CompileWork) else None
     if reason:
@@ -1013,7 +1002,8 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         cpath.append(bounded_failure("extractor_failed", job, "source_unreadable"))
         return True, False, []
     content, source_truncated = bounded
-    frozen = _open_source_work(root, job, source_revision, frozen)
+    claim = job_extraction.SOURCE_JOB_ID.get(), job_extraction.SOURCE_CLAIM.get()
+    frozen = backfill_work.open_compile_work(root, job, source_revision, claim, frozen)
     continuing = frozen is not None and frozen.has_answer
     admitted = continuing or (frozen is not None and frozen.state.get('rejected'))
     if _terminal_source_work(frozen, record):
@@ -1213,7 +1203,7 @@ def _publish_round(root, wiki_root, job, target, observed, payload, selected_rou
             continue
         result = superseding.note(_write_round_candidate(root, candidate, final_reason, frozen, index, original))
         action = result.get("action") if isinstance(result, dict) else None
-        if _writer_control(state, frozen, result, action):
+        if backfill_work.writer_control(state, frozen, result, action):
             break
         saved = action in ("created", "updated")
         outcomes.append("written" if saved else action if isinstance(action, str) else "rejected")
@@ -1224,26 +1214,8 @@ def _publish_round(root, wiki_root, job, target, observed, payload, selected_rou
     return written, refused, outcomes
 
 
-def _writer_control(state, frozen, result, action):
-    if not isinstance(frozen, backfill_work.CompileWork) or not isinstance(result, dict):
-        return False
-    reason = result.get('reason')
-    if action == 'writer-terminal':
-        state.writer_terminal = reason
-    elif action == 'response-rejected':
-        state.response_rejected = True
-    elif reason in ('writer_retry_wait', 'unsafe_compile_path', 'unsafe_managed_path',
-                    'pipeline_migration_pending', 'pending_refresh_unknown', 'card_write_lock_acquire_failed'):
-        state.writer_wait = reason
-    return _checkpoint_waits(state)
-
-
-def _checkpoint_waits(state):
-    return bool(state.writer_wait or state.writer_terminal or state.response_rejected)
-
-
 def _round_paused(state, check):
-    return state.discard_wait or (state.capacity_wait and not check) or _checkpoint_waits(state)
+    return state.discard_wait or (state.capacity_wait and not check) or backfill_work.checkpoint_waits(state)
 
 
 def _finish_over_budget(root, refused, compile_round, extracted_qmd, state,
@@ -1252,12 +1224,12 @@ def _finish_over_budget(root, refused, compile_round, extracted_qmd, state,
     # A smaller summary cannot fix an over-budget hand-written section.
     manual = [card for card in refused if card.get("reason") == "manual_section_over_budget"]
     splittable = [card for card in refused if card not in manual]
-    if _checkpoint_waits(state):
+    if backfill_work.checkpoint_waits(state):
         return True
     if manual and not (state.capacity_wait or state.discard_wait):
         compile_round([card["_candidate"] for card in manual], extracted_qmd,
                       final_reason="manual_section_over_budget")
-    if not splittable or state.capacity_wait or state.discard_wait or _checkpoint_waits(state):
+    if not splittable or state.capacity_wait or state.discard_wait or backfill_work.checkpoint_waits(state):
         return True
     # The split may use leftover slots plus the cards it replaces.
     return job_extraction.split_over_budget(
@@ -1316,7 +1288,7 @@ def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answ
     max_cards = max(1, min(
         int(budget_of(compile_cfg).get("cardsPerSource", 10) or 10), settings_types.MAX_CARDS_PER_SOURCE
     ))
-    if _needs_capacity_work(frozen, capacity_queue, job):
+    if backfill_work.needs_capacity_work(frozen, capacity_queue, job):
         if qmd_config.compile_dir(root, create=True) != capacity_queue.parent:
             return False, True, []
         frozen = backfill_work.CapacityWork.open(capacity_queue, job, source_revision, resume_only=False)
@@ -1338,7 +1310,7 @@ def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answ
             selected_route, remaining_slots=max_cards - len(candidates), work=frozen,
             allow_extraction=not continuing or isinstance(frozen, backfill_work.CompileWork), record=record):
         return False, True, state.verify_targets
-    if _checkpoint_waits(state):
+    if backfill_work.checkpoint_waits(state):
         return _pause_checkpoint(root, job, target, source_revision, answer, frozen, state, record)
     if state.capacity_wait:
         job[capacity.HOLD] = True
@@ -1359,11 +1331,6 @@ def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answ
             and _EXTRACTOR_BUDGET.get() is None):
         _prune_capacity_answers(root)
     return result
-
-
-def _needs_capacity_work(work, capacity_queue, job):
-    return (work is None or isinstance(work, backfill_work.CompileWork) and not work.has_answer) and (
-        capacity_queue is not None and capacity.BUDGET in job)
 
 
 def _pause_checkpoint(root, job, target, revision, answer, work, state, record):

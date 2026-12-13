@@ -13,8 +13,10 @@ import subprocess
 import time
 
 from memvane.kernel.atomic_rename import canonical_json_bytes
+from memvane.settings import api as settings
 from memvane.wiki.compile.capacity import BUDGET, HOLD
 from memvane.wiki.pipeline.types import CAPACITY_ANSWER_KIND, SOURCE_ENQUEUED_NS
+from memvane.wiki.workspace.types import SOURCE_QUEUE
 
 LIMIT = 8 * 1024 * 1024
 STAGES = ('claimed', 'siblings')
@@ -44,6 +46,38 @@ def writer_disposition(result):
             'source_folder_excluded', 'target_source_folder_excluded'):
         return 'complete'
     return 'writer_write_failed' if action in ('write-failed', 'rejected', 'conflict', 'deferred') else 'writer_process_failed'
+
+
+def writer_control(state, frozen, result, action):
+    if not isinstance(frozen, CompileWork) or not isinstance(result, dict):
+        return False
+    reason = result.get('reason')
+    if action == 'writer-terminal':
+        state.writer_terminal = reason
+    elif action == 'response-rejected':
+        state.response_rejected = True
+    elif reason in ('writer_retry_wait', 'unsafe_compile_path', 'unsafe_managed_path',
+                    'pipeline_migration_pending', 'pending_refresh_unknown', 'card_write_lock_acquire_failed'):
+        state.writer_wait = reason
+    return checkpoint_waits(state)
+
+
+def checkpoint_waits(state):
+    return bool(state.writer_wait or state.writer_terminal or state.response_rejected)
+
+
+def open_compile_work(root, job, revision, source_claim, existing):
+    if existing is not None or not all(source_claim):
+        return existing
+    directory = settings.compile_dir(root)
+    if directory is None:
+        raise OSError('compile_paths_unavailable')
+    return CompileWork.open(directory / SOURCE_QUEUE, job, revision, source_claim)
+
+
+def needs_capacity_work(work, capacity_queue, job):
+    return (work is None or isinstance(work, CompileWork) and not work.has_answer) and (
+        capacity_queue is not None and BUDGET in job)
 
 
 def digest(data):

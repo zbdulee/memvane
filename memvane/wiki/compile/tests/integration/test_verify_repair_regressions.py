@@ -22,7 +22,7 @@ from memvane.wiki.card import types as card_types
 from memvane.wiki.compile import wiki_compile as writer, wiki_compile_worker as worker
 from memvane.wiki.compile.tests.integration.test_review_reload import FAIL, PASS, ReviewReload
 from memvane.wiki.engines import api as engines_api
-from memvane.wiki.engines import execution as engine_execution
+from memvane.wiki.engines.api import run_extractor as real_extractor
 from memvane.wiki.pipeline import api as pipeline
 from memvane.wiki.pipeline.types import DAY_NS, VERIFY_VERDICT_KIND
 from memvane.wiki.verify import api as verify
@@ -34,9 +34,10 @@ REPO = Path(__file__).resolve().parents[5]
 INCONCLUSIVE = {'verdict': 'inconclusive', 'claims': [], 'reasons': ['unclear']}
 
 
-def trusted_limit(evidence):
+def trusted_limit(root, evidence, engine='claude'):
     proc = SimpleNamespace(returncode=1, stdout=json.dumps({'_providerLimit': evidence}), stderr='')
-    return engine_execution._extractor_exit_failure(proc, {}, True)
+    with mock.patch('memvane.runtime.api.provider_run', return_value=proc):
+        return real_extractor(engines_api.builtin_adapter_argv(engine), {'engine': engine}, 1, root)
 
 
 class VerifyRepairRegressions(ReviewReload):
@@ -179,7 +180,7 @@ class VerifyRepairRegressions(ReviewReload):
         def reply(_argv, payload, _timeout, _root):
             calls.append(payload['engine'])
             if payload['engine'] == 'claude' and calls.count('claude') == 1:
-                return trusted_limit({'code': 'rate_limit_error', 'resetAt': now + 90})
+                return trusted_limit(self.root, {'code': 'rate_limit_error', 'resetAt': now + 90})
             return FAIL, None, 0
 
         with mock.patch('time.time', return_value=now), mock.patch.object(engines_api, 'run_extractor', reply):
@@ -235,7 +236,7 @@ class VerifyRepairRegressions(ReviewReload):
                 self.fresh_project()
                 self.compile_card('alpha')
                 now = time.time()
-                with mock.patch.object(engines_api, 'run_extractor', return_value=trusted_limit({'code': code})) as invoke:
+                with mock.patch.object(engines_api, 'run_extractor', return_value=trusted_limit(self.root, {'code': code})) as invoke:
                     for delay in waits:
                         with mock.patch.object(time, 'time', return_value=now):
                             self.run_verify(2)
@@ -260,9 +261,6 @@ class VerifyRepairRegressions(ReviewReload):
         auth.mkdir()
         (auth / 'auth.json').write_text(json.dumps({'tokens': {'account_id': 'same-account'}}))
         self.compile_card('alpha', engine='codex')
-        banner = "You've hit your usage limit. Try again in 4 days."
-        quota_cli = engines_api.builtin_adapter_argv('codex')
-        run_extractor = engines_api.run_extractor
         calls = []
         now_ns = time.time_ns()
         recovered = False
@@ -271,10 +269,7 @@ class VerifyRepairRegressions(ReviewReload):
             calls.append(Path(payload['card']['path']).name)
             if recovered:
                 return PASS, None, 0
-            limit = engine_execution.extract_limit('codex', '', banner)
-            with mock.patch('memvane.runtime.api.provider_run', return_value=SimpleNamespace(
-                    returncode=1, stdout=json.dumps({'_providerLimit': limit}), stderr='')):
-                result = run_extractor(quota_cli, payload, timeout, root)
+            result = trusted_limit(root, {'code': 'usage_limit_reached'}, 'codex')
             self.assertEqual(result, ({'code': 'usage_limit_reached'}, 'provider_limit', 1))
             return result
 
@@ -347,8 +342,8 @@ class VerifyRepairRegressions(ReviewReload):
 
         def initial(_argv, payload, _timeout, _root):
             first_calls.append(payload['engine'])
-            return trusted_limit({'code': 'subscription_inactive', 'scopeHash': scope,
-                                  'affectedEngines': ['claude', 'codex']})
+            return trusted_limit(self.root, {'code': 'subscription_inactive', 'scopeHash': scope,
+                                             'affectedEngines': ['claude', 'codex']})
 
         with mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(claude), 'CODEX_HOME': str(codex)}):
             with mock.patch.object(engines_api, 'run_extractor', initial):

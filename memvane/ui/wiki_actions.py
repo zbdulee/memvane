@@ -107,6 +107,15 @@ def _enqueue(action, root, config, target_path, approval, **kwargs):
     return enqueue(Path(root), config, target_path, approval=approval, **kwargs)
 
 
+def _waiting_for_compile_paths(root):
+    from memvane.ui import runtime_adapters
+
+    snapshot = runtime_adapters.wake_snapshot() or {}
+    return any(row.get('kind') == 'laya-compile' and row.get('target') == str(root)
+               and row.get('reason') == 'compile_paths_unavailable'
+               for row in snapshot.get('wakes', ()))
+
+
 def apply_wiki_action(target_id, rel, preview_sha256, action, *, home=None):
     """Enqueue the approved card and its approved current source revisions."""
     from memvane.kernel.memvane_execution_guard import require_cached_plugin_for_live_write
@@ -132,10 +141,12 @@ def apply_wiki_action(target_id, rel, preview_sha256, action, *, home=None):
                           preview['targetPath'], approval, **options)
     except TargetError as exc:
         return {**rejected, 'reason': str(exc)}
-    # Rule 3: the saved source stays queued for its existing automatic wake if an offer fails.
-    wake = runtime.request('laya-compile', root, pull_due=True) if (
-        result['status'] == 'queued' or action == 'recompile' and result.get('reason') == 'already_queued'
-    ) else None
+    resume = (action == 'recompile' and result.get('reason') == 'already_queued'
+              and _waiting_for_compile_paths(root))
+    # Rule 3: the saved source stays queued for its automatic wake if this offer is deferred.
+    wake = runtime.request('laya-compile', root, pull_due=True) if result['status'] == 'queued' or resume else None
+    if resume and isinstance(wake, dict) and wake.get('status') == 'queued':
+        result = {**result, 'status': 'queued', 'reason': 'compile_paths_recheck_requested'}
     return {**result, 'targetId': target_id, 'rel': preview['rel'], 'wake': wake}
 
 

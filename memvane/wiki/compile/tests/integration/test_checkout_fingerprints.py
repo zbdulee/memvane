@@ -240,6 +240,8 @@ class CheckoutFingerprints(FixtureCase):
                  ('resource_deferred', 75, False, True)]
         for reason, exit_code, processed, preserve in cases:
             with self.subTest(reason=reason):
+                # Each variant exercises its own source proof and paid slots.
+                self.source.write_text(f'Synthetic source for {reason}.\n', encoding='utf-8')
                 with patch.object(engines, 'run_extractor', return_value=(None, reason, exit_code)) as extract:
                     self.assertEqual(self.process(), (processed, preserve, []))
                 self.assertEqual(extract.call_count, 1)
