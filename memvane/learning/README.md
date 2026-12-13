@@ -66,6 +66,10 @@ warm은 client 검증 30초, resident 준비 대기 60초, 준비 뒤 추론 요
 닫힌 소켓 때문에 관측하지 못한 서버 구간은 생략한다. 시간 초과 후 같은
 세대 모델을 재사용하면 `cached_model_load_seconds`로 첫 로드 시간을 전달한다.
 
+Selector worker는 recall 요청이 취소·만료되거나 응답을 전송하지 못하면 private runtime root의
+`events.jsonl`에 `resident.selector` 행을 한 줄 기록한다. 행에는 요청 digest와 큐 등록 시각,
+종료 단계와 부호 있는 잔여 시간이 들어간다. 기록 실패는 요청 판정에 영향을 주지 않는다.
+
 추론 서비스는 lane을 적은 recall 요청의 초기 정체성 검증에서, 같은 프로세스가 같은 세대를
 5초 안에 sweep했으면 runtime·모델 디렉터리 stat sweep과 모듈 범위 확인만 건너뛴다
 (`inference_identity.reuse_window`). receipt·binding·policy·attestation·포인터·artifact·adapter·

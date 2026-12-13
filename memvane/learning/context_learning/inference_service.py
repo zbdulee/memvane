@@ -829,6 +829,7 @@ def _listener_refusal(exc, envelope):
 def _serve(root, *, engine=None, validate=None, ready=None, capacity=CAPACITY,apply_validate=None,monitor_factory=None,
            stop=None, hosted=False):
     """Serve until shutdown; ``stop`` (hosted) ends it after queued work drains."""
+    from .inference_score import infer, respond as reply
     root = resident._private_state(root)
     production_engine=engine is None
     engine = engine or GenerationEngine()
@@ -865,14 +866,8 @@ def _serve(root, *, engine=None, validate=None, ready=None, capacity=CAPACITY,ap
     identity = None
     monitor=None
 
-    def respond(conn, row):
-        try:
-            conn.settimeout(.2)
-            resident._write(conn, row)
-        except (OSError, ValueError):
-            pass
-        finally:
-            conn.close()
+    def respond(conn, row, envelope=None):
+        reply(root, conn, row, envelope)
 
     def score():
         while not stopped.is_set() or not pending.empty():
@@ -893,11 +888,12 @@ def _serve(root, *, engine=None, validate=None, ready=None, capacity=CAPACITY,ap
                                      env, service=sys.modules[__name__], identity_cache=_IDENTITY_CACHE))
                     respond(conn, handle_apply_command(engine, coordinator, validator, envelope, conn, deadline))
                     continue
-                from .inference_score import infer
-                respond(conn, infer(engine, coordinator, validate, envelope, deadline, queue_wait,
-                                    cancelled=lambda: resident._cancelled(conn, deadline), failure=_failure))
+                row = infer(engine, coordinator, validate, envelope, deadline, queue_wait,
+                            cancelled=lambda: resident._cancelled(conn, deadline), failure=_failure)
+                respond(conn, row, envelope)
             except Exception as exc:
-                respond(conn, _queue_refusal(_failure(exc), envelope, 'dequeue', deadline - time.monotonic()))
+                row = _queue_refusal(_failure(exc), envelope, 'dequeue', deadline - time.monotonic())
+                respond(conn, row, envelope)
             finally:
                 busy.clear()
                 pending.task_done()
@@ -963,9 +959,9 @@ def _serve(root, *, engine=None, validate=None, ready=None, capacity=CAPACITY,ap
                         pending.put_nowait((conn, envelope, deadline, time.monotonic()-wait))
                     except queue.Full:
                         respond(conn, _queue_refusal('queue_full', envelope, 'before_queue',
-                                                     deadline - time.monotonic()))
+                                                     deadline - time.monotonic()), envelope)
                 except Exception as exc:
-                    respond(conn, _listener_refusal(exc, envelope))
+                    respond(conn, _listener_refusal(exc, envelope), envelope)
     finally:
         stopped.set()
         if monitor is not None:monitor.close()

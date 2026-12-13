@@ -126,6 +126,10 @@ class _Identity:
         self.reuse.append(reuse)
         return {'runtime_identity_sha256': 'r' * 64, 'base_model_sha256': 'b' * 64}
 
+    def end_reuse(self):
+        # The fixture records verification calls and holds no reusable proof.
+        pass
+
 
 class Service:
     """The real inference socket server on the test runtime root, in a thread."""
@@ -389,6 +393,7 @@ class PromptLane(SelectorEntry):
         self.assertTrue([note for note in row['notes'] if note.endswith('deadline_expired')], row)
         self.assertEqual(row['selectorClientPhase'], 'receive')
         self.assertIn(type(row['selectorClientDeadlineLeftMs']), (int, float))
+        # The hook did not receive a worker reply. Its separate event can still be joined.
         self.assertNotIn('selectorWorkerPhase', row)
         self.assertNotIn('selectorWorkerDeadlineLeftMs', row)
         self.assertEqual([r['reason'] for r in self.child_log('chosen')],
@@ -398,6 +403,17 @@ class PromptLane(SelectorEntry):
         self.wait_until(lambda: 'cancelled' in service.forwards[0], timeout=60)
         self.assertEqual((service.lanes(), service.forwards[0]['cancelled']), (['prompt'], True))
         self.assertGreaterEqual(service.closed_seen, 1)
+        key = row['selectorRequestId'], row['selectorQueuedAtUs']
+        self.assertRegex(key[0], r'\Alive-[0-9a-f]{24}\Z')
+        self.wait_until(lambda: not service.version()['busy'], timeout=60)
+        with (service.root / 'events.jsonl').open(encoding='utf-8') as source:
+            [worker] = [event for event in map(json.loads, source)
+                        if event['event'] == 'resident.selector']
+        self.assertEqual((worker['selectorRequestId'], worker['selectorQueuedAtUs']), key)
+        self.assertEqual((worker['host'], worker['outcome'], worker['reason'], worker['selectorWorkerPhase']),
+                         ('worker', 'reply_failed', 'deadline_expired', 'forward'))
+        self.assertLessEqual(worker['selectorWorkerDeadlineLeftMs'], 0)
+        self.assertNotIn('prompt', worker)
 
     def test_hook_budget_exhaustion_during_the_selector_exits_zero_and_cancels(self):
         # Item 20: HookDeadlineExceeded while the request is in the service.

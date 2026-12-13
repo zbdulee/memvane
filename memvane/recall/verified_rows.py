@@ -96,9 +96,11 @@ def _selector_measurement(trace, resources, *, reason=None) -> None:
     try:
         if not isinstance(resources, dict):
             return
-        from memvane.learning.types import selector_phase_timing
+        from memvane.learning.types import selector_phase_timing, selector_request_fields
         fields = {_SELECTOR_PHASE_MEASURES[key]: value
                   for key, value in selector_phase_timing(resources).items()}
+        fields.update(selector_request_fields(resources.get('selectorRequestId'),
+                                              resources.get('selectorQueuedAtUs')))
         for key, name in _SELECTOR_MEASURES:
             value = resources.get(key)
             if type(value) in (int, float) and value == value and value >= 0:

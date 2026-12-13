@@ -10,7 +10,7 @@ import socket
 import time
 
 from memvane.runtime.types import ServiceFailure
-from .inference_timing import clean
+from .inference_timing import clean, request_correlation
 
 
 def answer(response, started, measured=None):
@@ -75,6 +75,8 @@ def predict_request(state, policy, request, artifact_sha, *, deadline, pointer_n
         prediction, timing = answer(response, started)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         measured['client_deadline_left_ms'] = (deadline - time.monotonic()) * 1000
+        if measured['client_phase'] == 'receive':
+            measured.update(request_correlation(envelope))
         exc.timing = {**getattr(exc, 'timing', {}), **measured}
         raise
     measured['client_deadline_left_ms'] = (deadline - time.monotonic()) * 1000

@@ -1,4 +1,4 @@
-"""One ordinary inference request inside the hosted worker's scoring thread.
+"""Inference scoring and terminal replies in the hosted worker.
 
 Imported by ``inference_service._serve`` (which may run as ``__main__``), so
 it never imports ``inference_service``; the failure classifier is passed in.
@@ -8,7 +8,10 @@ from __future__ import annotations
 from contextlib import ExitStack, nullcontext
 import time
 
-from .inference_timing import clean
+from memvane.learning.types import selector_phase_timing
+
+from . import resident
+from .inference_timing import clean, request_correlation
 from .selection_read import nonblocking_overlay
 
 
@@ -65,3 +68,38 @@ def infer(engine, coordinator, validate, envelope, deadline, queue_wait, *, canc
     timing['worker_phase'] = 'reply'
     timing['worker_deadline_left_ms'] = (job['deadline'] - time.monotonic()) * 1000
     return {'status': 'ok', 'prediction': result, 'timing': timing}
+
+
+def respond(root, conn, row, envelope):
+    """Write the original reply and close the socket before logging its outcome."""
+    sent = False
+    try:
+        conn.settimeout(.2)
+        resident._write(conn, row)
+        sent = True
+    except (OSError, ValueError):
+        pass
+    finally:
+        conn.close()
+    expired = row['status'] == 'deadline_expired'
+    if not sent or expired:
+        # Classify reply loss or cancellation for diagnostics alone, after closing the socket.
+        _log_reply(root, envelope, row.get('timing'), sent, expired)
+
+
+def _log_reply(root, envelope, timing, sent, expired):
+    try:
+        keys = request_correlation(envelope)
+        if not keys or not isinstance(timing, dict):
+            return
+        observed = selector_phase_timing(timing)
+        if 'worker_phase' not in observed:
+            return
+        from memvane.diagnostics.api import emit
+        emit('resident.selector', state_root=root, host='worker',
+             outcome='expired' if sent else 'reply_failed',
+             reason='deadline_expired' if expired else None,
+             selectorWorkerPhase=observed['worker_phase'],
+             selectorWorkerDeadlineLeftMs=observed.get('worker_deadline_left_ms'), **keys)
+    except Exception:
+        pass

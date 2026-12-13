@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import re
 
 # File name of the frozen learning-profile install proposal under the
 # learning namespace (``learning_profile.INSTALL``).
@@ -24,6 +25,15 @@ _SELECTOR_PHASES = {
 }
 SELECTOR_PHASE_KEYS = frozenset(f'{side}_{suffix}' for side in _SELECTOR_PHASES
                                 for suffix in ('phase', 'deadline_left_ms'))
+_SELECTOR_REQUEST_ID = re.compile(r'live-[0-9a-f]{24}')
+
+
+def selector_request_fields(request_id, queued_at_us):
+    """The closed event fields that join a recall with its resident reply."""
+    if (type(request_id) is str and _SELECTOR_REQUEST_ID.fullmatch(request_id)
+            and type(queued_at_us) is int and 0 < queued_at_us < 10**16):
+        return {'selectorRequestId': request_id, 'selectorQueuedAtUs': queued_at_us}
+    return {}
 
 
 def selector_phase_timing(timing):
