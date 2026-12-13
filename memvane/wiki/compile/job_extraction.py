@@ -6,6 +6,7 @@ import json
 import hashlib
 import re
 from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -290,11 +291,11 @@ def _write_split(compile_round, splittable, extracted_qmd, extracted, max_cards)
         # A partial write would lose topics. The original covers them all.
         return 0, parts, 'split_exceeds_slots'
     expected = _split_expected(compile_round, splittable, extracted_qmd)
-    predicted = compile_round(json.loads(json.dumps(candidates, ensure_ascii=False)),
-                              extracted.get('_qmd'), check=True)[2]
+    # Each round binds writer metadata to its input. The checkpoint keeps the original split.
+    predicted = compile_round(deepcopy(candidates), extracted.get('_qmd'), check=True)[2]
     if not _split_clean(predicted, expected):
         return 0, parts, 'split_not_writable'
-    written, _, actual = compile_round(candidates, extracted.get('_qmd'),
+    written, _, actual = compile_round(deepcopy(candidates), extracted.get('_qmd'),
                                        final_reason='split_part_over_budget', own_rejects=True)
     # A conflicting or failed part may be discovered only by the real writer.
     return written, parts, None if _split_clean(actual, expected) else 'split_not_writable'

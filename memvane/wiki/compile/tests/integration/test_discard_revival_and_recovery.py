@@ -462,6 +462,7 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
             queued = store.queued_jobs('source')
             self.assertEqual(len(queued), 1)
             payload = queued[0]['payload']
+            source_id = queued[0]['jobId']
             self.assertIs(payload.get('partialCompile'), True)
             self.assertNotIn('_deferredDiscardTargets', payload)
             self.assertEqual(store.suppression_rows(CAPACITY_ANSWER_KIND), {})
@@ -482,13 +483,15 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
                 rc_wait = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
             self.assertEqual(rc_wait, 0)
         self.assertEqual([c['task'] for c in fake.calls if c['task'] == 'extract'], ['extract'])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual([row['jobId'] for row in store.queued_jobs('source')], [source_id])
 
-        # Pass 2: recovery succeeds -> accepted boundary allows 1 extraction to publish & verify Card A.
+        # Pass 2: recovery succeeds and the saved extraction publishes Card A.
         fake2 = FakeEngines({'extract': extract_payload, 'verify': pass_verdict}).install(self)
         with mock.patch.object(workspace, 'request_sync', return_value=True):
             rc2 = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
         self.assertEqual(rc2, 0)
-        self.assertEqual([c['task'] for c in fake2.calls], ['extract', 'verify'])
+        self.assertEqual([c['task'] for c in fake2.calls], ['verify'])
         meta, ok = wiki_card.parse_frontmatter(self.card.read_text(encoding='utf-8'))
         self.assertTrue(ok)
         self.assertEqual(meta.get('status'), 'verified')
@@ -683,8 +686,7 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
         def compile_c_fail_finish_then_crash_a(root, candidate, **kw):
             if not injected['c_failed_finish'] and candidate.get('canonicalKey') == 'gamma':
                 injected['c_failed_finish'] = True
-                # Real writer renames Card C onto disk, but finish_publish_txn fails transiently ->
-                # write-failed (rc=1) -> worker records failed_compile=True with accepted_candidate=False!
+                # The writer renames C but cannot finish its publish transaction.
                 buf = io.StringIO()
                 with mock.patch('sys.stdout', buf), \
                         mock.patch.object(
@@ -695,7 +697,8 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
                         workspace.card_write_lock(self.root), workspace.mutation_lock(self.root):
                     rc_c = wiki_compile._compile_locked(self.root, cfg, cfg['compile'], self.wiki, candidate)
                 self.assertEqual(rc_c, 1)
-                self.assertEqual(json.loads(buf.getvalue().strip()).get('action'), 'write-failed')
+                result = json.loads(buf.getvalue().strip())
+                self.assertEqual(result.get('action'), 'write-failed')
                 self.assertTrue(card_c.is_file(), 'Card C file rename must succeed before finish_publish_txn fails')
 
                 # Leave a real prepared discard_intent on Card A AFTER C's rename and BEFORE A writes
@@ -710,15 +713,14 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
                     verify.run(self.root, cfg, one_card_compile)
                 # Restore PASS verdict so piggybacked verify at end of Pass 1 verifies Card C!
                 FakeEngines({'extract': extract_payload, 'verify': pass_verdict}).install(self)
-                return None  # Mirrors compile_candidate returning None on rc=1 write-failed.
+                return result
             return real_compile_candidate(root, candidate, **kw)
 
         FakeEngines({'extract': extract_payload, 'verify': pass_verdict}).install(self)
         args = argparse.Namespace(cwd=str(self.root), json=False, flush_all=True)
 
-        # Pass 1: C renames + fails finish_publish_txn (failed_compile=True, accepted_candidate=False);
-        # A hits discard_wait -> _defer_discard_wait preserves partialCompile=True + logs compile_failed;
-        # verify recovers C's publishing txn and verifies C to status='verified'!
+        # Pass 1: C pauses the sibling round. Verify recovers C's transaction
+        # and verifies it while the source row and A's discard remain open.
         with mock.patch.object(wiki_compile_worker, 'compile_candidate',
                                side_effect=compile_c_fail_finish_then_crash_a), \
                 mock.patch.object(store_cls, 'recover_discard_intents',
@@ -741,14 +743,10 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
             self.assertEqual(store.suppression_rows(CAPACITY_ANSWER_KIND), {})
             self.assertTrue(store.has_prepared_discard_intent(CARD_REL))
             cand_audits = store.query_audit('candidate')
-            self.assertTrue(any(
-                a['payload'].get('action') == 'compile_failed' and a['payload'].get('reason') == 'writer_rejected'
-                for a in cand_audits
-            ))
-            self.assertTrue(any(
-                a['payload'].get('action') == 'deferred' and a['payload'].get('reason') == 'discard_intent_pending'
-                for a in cand_audits
-            ))
+            self.assertEqual(
+                sum(a['payload'].get('action') == 'deferred'
+                    and a['payload'].get('reason') == 'writer_retry_wait' for a in cand_audits), 1)
+            self.assertFalse(any(a['payload'].get('action') == 'compile_failed' for a in cand_audits))
 
         # Pass 1.5: while recovery still fails transiently, pre-extract deferral runs 0 extractions!
         fake_wait = FakeEngines({'extract': extract_payload, 'verify': pass_verdict}).install(self)
@@ -767,10 +765,11 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
                         'quote': 'Updated claim A from beta.', 'sourcePath': source_b_rel}],
             'reasons': [],
         }
-        FakeEngines({'extract': extract_payload, 'verify': pass_a_verdict}).install(self)
+        fake2 = FakeEngines({'extract': extract_payload, 'verify': pass_a_verdict}).install(self)
         with mock.patch.object(workspace, 'request_sync', return_value=True):
             rc2 = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
         self.assertEqual(rc2, 0)
+        self.assertEqual([c['task'] for c in fake2.calls], ['verify'])
         a_text = self.card.read_text(encoding='utf-8')
         a_meta, a_ok = wiki_card.parse_frontmatter(a_text)
         self.assertTrue(a_ok)
@@ -1031,8 +1030,7 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
             if (not check and final_reason == 'split_part_over_budget'
                     and not injected['c_failed_finish'] and candidate.get('canonicalKey') == 'gamma'):
                 injected['c_failed_finish'] = True
-                # Real split writer (own_rejects=True) renames Card C onto disk, then finish_publish_txn
-                # fails transiently -> write-failed (rc=1) -> returns None without setting failed_compile or written.
+                # The split writer renames C but cannot finish its publish transaction.
                 buf = io.StringIO()
                 with mock.patch('sys.stdout', buf), \
                         mock.patch.object(
@@ -1045,7 +1043,8 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
                         root, cfg, cfg['compile'], self.wiki, candidate, budget_final=final_reason,
                     )
                 self.assertEqual(rc_c, 1)
-                self.assertEqual(json.loads(buf.getvalue().strip()).get('action'), 'write-failed')
+                result = json.loads(buf.getvalue().strip())
+                self.assertEqual(result.get('action'), 'write-failed')
                 self.assertTrue(card_c.is_file(), 'Split Card C rename must succeed before finish_publish_txn fails')
 
                 # Leave a real prepared discard_intent on Card A before split part A writes.
@@ -1058,15 +1057,14 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
                 ):
                     verify.run(self.root, cfg, one_card_compile)
                 FakeEngines({'extract': extract_split_answer, 'verify': pass_verdict_by_card}).install(self)
-                return None
+                return result
             return self._run_inprocess_compile(cfg, root, candidate, final_reason=final_reason, check=check)[2]
 
         fake1 = FakeEngines({'extract': extract_split_answer, 'verify': pass_verdict_by_card}).install(self)
         args = argparse.Namespace(cwd=str(self.root), json=False, flush_all=True)
 
-        # Pass 1: oversized original -> split [C, A] -> dry-run passes -> C renames then finish_publish_txn
-        # fails (own_rejects=True, neither failed_compile nor written) -> A hits discard_wait -> original
-        # fallback aborts -> partialCompile=True preserved -> verify recovers & verifies C!
+        # Pass 1: the split's dry run passes, then C pauses the sibling round.
+        # Verify recovers and verifies C while A and the original stay unwritten.
         with mock.patch.object(learning, 'measure_card', side_effect=measure_for_split), \
                 mock.patch.object(wiki_compile_worker, 'compile_candidate', side_effect=inprocess_writer), \
                 mock.patch.object(store_cls, 'recover_discard_intents',
@@ -1096,10 +1094,15 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
             ]
             self.assertEqual(len(split_skips), 1)
             self.assertEqual(split_skips[0].get('writtenOriginals'), [])
+            c_target = card_c.relative_to(self.root).as_posix()
+            c_generations = store.generation_records([c_target])
+            self.assertTrue(c_generations)
 
-        # Pass 1.5: while recovery still fails transiently, pre-extract deferral runs 0 extractions!
+        # Pass 1.5: keep the same measured budget so the stored split remains in use.
         fake_wait = FakeEngines({'extract': extract_split_answer, 'verify': pass_verdict_by_card}).install(self)
-        with mock.patch.object(store_cls, 'recover_discard_intents',
+        with mock.patch.object(learning, 'measure_card', side_effect=measure_for_split), \
+                mock.patch.object(wiki_compile_worker, 'compile_candidate', side_effect=inprocess_writer), \
+                mock.patch.object(store_cls, 'recover_discard_intents',
                                side_effect=OSError(errno.EIO, 'still failing')), \
                 mock.patch.object(workspace, 'request_sync', return_value=True):
             rc_wait = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
@@ -1114,8 +1117,7 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
                 mock.patch.object(workspace, 'request_sync', return_value=True):
             rc2 = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
         self.assertEqual(rc2, 0)
-        self.assertEqual([c['task'] for c in fake2.calls if c['task'] == 'extract'], ['extract', 'extract'])
-        self.assertEqual([c['task'] for c in fake2.calls if c['task'] == 'verify'], ['verify', 'verify'])
+        self.assertEqual([c['task'] for c in fake2.calls], ['verify'])
         a_text = self.card.read_text(encoding='utf-8')
         a_meta, a_ok = wiki_card.parse_frontmatter(a_text)
         self.assertTrue(a_ok)
@@ -1126,6 +1128,7 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
         self.assertEqual(c_meta2.get('status'), 'verified')
         self.assertFalse(card_orig.exists())
         with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.generation_records([c_target]), c_generations)
             self.assertEqual(store.pending_discard_intent_count(), 0)
             self.assertEqual(store.queued_jobs('source'), [])
             self.assertEqual(store.open_verify_jobs(), [])
@@ -1207,9 +1210,11 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
             self.assertEqual(len(split_skips), 1)
             self.assertEqual(split_skips[0].get('writtenOriginals'), [])
 
-        # Pass 1.5: while recovery still fails transiently, pre-extract deferral runs 0 extractions.
+        # Pass 1.5: keep the same measured budget while A's discard remains pending.
         fake_wait = FakeEngines({'extract': extract_split_answer, 'verify': pass_verdict_by_card}).install(self)
-        with mock.patch.object(store_cls, 'recover_discard_intents',
+        with mock.patch.object(learning, 'measure_card', side_effect=measure_for_split), \
+                mock.patch.object(wiki_compile_worker, 'compile_candidate', side_effect=inprocess_writer), \
+                mock.patch.object(store_cls, 'recover_discard_intents',
                                side_effect=OSError(errno.EIO, 'still failing')), \
                 mock.patch.object(workspace, 'request_sync', return_value=True):
             rc_wait = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
@@ -1224,8 +1229,7 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
                 mock.patch.object(workspace, 'request_sync', return_value=True):
             rc2 = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
         self.assertEqual(rc2, 0)
-        self.assertEqual([c['task'] for c in fake2.calls if c['task'] == 'extract'], ['extract', 'extract'])
-        self.assertEqual([c['task'] for c in fake2.calls if c['task'] == 'verify'], ['verify', 'verify'])
+        self.assertEqual([c['task'] for c in fake2.calls], ['dedup', 'verify', 'verify'])
         a_text = self.card.read_text(encoding='utf-8')
         a_meta, a_ok = wiki_card.parse_frontmatter(a_text)
         self.assertTrue(a_ok)
