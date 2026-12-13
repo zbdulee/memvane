@@ -1,0 +1,28 @@
+README.md
+  h_42d950683aaaea 198,200-202
+docs/ROADMAP.md
+  h_42d950683aaaea 111,137-139
+docs/dev/progress-1.1.17-skippaths.md
+  h_42d950683aaaea 5,7,9-10,25,32,52,93,95,119,121,123-126,134,136,139,141,143,145-150,152,154,156,158,164,183-184,187,190-192,194,196,240,242,244-247,253,275-279,286,288
+docs/privacy.md
+  h_42d950683aaaea 43-47,89-92
+docs/release.md
+  h_42d950683aaaea 47-55
+docs/settings.md
+  h_42d950683aaaea 26,32
+skills/setup/SKILL.md
+  h_42d950683aaaea 22
+skills/skip-paths/SKILL.md
+  h_42d950683aaaea 10-11
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "05381b16ff254d8e46f04137958fe64b66f0f2cb",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
