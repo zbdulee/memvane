@@ -74,6 +74,7 @@ Selector worker는 recall 요청이 취소·만료되거나 응답을 전송하�
 5초 안에 sweep했으면 runtime·모델 디렉터리 stat sweep과 모듈 범위 확인만 건너뛴다
 (`inference_identity.reuse_window`). receipt·binding·policy·attestation·포인터·artifact·adapter·
 code 대조는 요청마다 한다. warm 요청과 후보 apply, 모델 로드 뒤 재검증은 매번 sweep한다.
+Selector client는 adapter 바인딩 직후, worker는 초기 정체성 검증 전에 잔여가 1초 미만이면 거절하고 forward 뒤 재검증에는 절대 마감만 적용한다.
 
 설정한 adapter와 실행 중인 adapter가 같은 경로이고 심볼릭 링크가 아니면 남은 시간이 1초
 미만이어도 실제 마감까지 재검증할 수 있다. 다른 설치의 adapter를 대조하거나 사라진

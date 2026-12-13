@@ -59,13 +59,15 @@ def _choose_with_fallback(choose, state, prompt, rows, *, fingerprint, deadline,
         **({'allow_admit_spawn': False} if not allow_admit_spawn else {}),
     }
     ids, reason, resources = choose(state, prompt, rows, pointer_name=pointer, **options)
+    resources = {**resources, 'selector_attempts': 1}
     if ids is None and pointer == GLOBAL_POINTER_TOKEN and reason != 'service_busy':
         # Global load/artifact failure falls back to the project's intact operational pointer.
         try:
             readable(state)
         except ValueError:
             return ids, reason, resources
-        return choose(state, prompt, rows, pointer_name='active-checkpoint.json', **options)
+        ids, reason, retry = choose(state, prompt, rows, pointer_name='active-checkpoint.json', **options)
+        return ids, reason, {**(retry or resources), 'selector_attempts': 2}
     return ids, reason, resources
 
 

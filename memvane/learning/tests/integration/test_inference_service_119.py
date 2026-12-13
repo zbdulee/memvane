@@ -213,6 +213,21 @@ class CancellationTests(ServedAdapterBase):
 
 
 class FailureTimingTests(ServedAdapterBase):
+    def test_worker_with_half_a_second_never_calls_initial_validation(self):
+        coordinator = types.SimpleNamespace(inference=lambda *_: contextlib.nullcontext(),
+                                            inference_compute=lambda *_: contextlib.nullcontext())
+        validate = Mock(side_effect=AssertionError('initial validation started'))
+        engine = Mock()
+        clock = types.SimpleNamespace(monotonic=lambda: 10, perf_counter=lambda: 10)
+        with patch.object(inference_score, 'time', clock):
+            reply = inference_score.infer(engine, coordinator, validate, {'namespace': 'one'},
+                                          10.5, 0.0, cancelled=lambda: False, failure=service._failure)
+        self.assertEqual((reply['status'], reply['prediction']), ('deadline_expired', None))
+        self.assertEqual((reply['timing']['worker_phase'], reply['timing']['worker_deadline_left_ms']),
+                         ('initial_validation', 500))
+        validate.assert_not_called()
+        engine.run.assert_not_called()
+
     def test_expired_envelope_identifies_listener_refusal_before_queue(self):
         self.serve({'late': edit_request('late', 1)})
         now = time.time()
@@ -383,6 +398,13 @@ class PredictionTransportTimingTests(unittest.TestCase):
             self.assertEqual((timing['client_phase'], timing['client_deadline_left_ms']), (phase, -250))
             self.assertNotIn('worker_phase', timing)
             self.assertNotIn('worker_deadline_left_ms', timing)
+
+    def test_index_error_keeps_the_client_phase(self):
+        with patch.object(service.resident, '_read', side_effect=IndexError), \
+                self.assertRaises(IndexError) as caught:
+            self.predict()
+        self.assertEqual((caught.exception.timing['client_phase'],
+                          caught.exception.timing['client_deadline_left_ms']), ('receive', 3000))
 
     def test_new_client_keeps_old_worker_empty_timing_absent(self):
         with self.assertRaises(service.ServiceFailure) as caught:

@@ -73,7 +73,7 @@ def predict_request(state, policy, request, artifact_sha, *, deadline, pointer_n
                                         ensure_service, measured)
         measured['client_phase'] = 'worker_reply'
         prediction, timing = answer(response, started)
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
         measured['client_deadline_left_ms'] = (deadline - time.monotonic()) * 1000
         if measured['client_phase'] == 'receive':
             measured.update(request_correlation(envelope))

@@ -15,6 +15,7 @@ LEARNING_PROFILE_INSTALL = 'learning-profile-install.json'
 # served. Any other reason means the selector could not answer.
 SELECTOR_ANSWERS = ('selected', 'no_candidates')
 SELECTOR_CANDIDATE_INVALID = 'candidate_invalid'
+SELECTOR_ADMISSION_SECONDS = 1.0
 
 _SELECTOR_PHASES = {
     'client': frozenset(('envelope', 'client_slot', 'readiness', 'before_connect',
@@ -34,6 +35,20 @@ def selector_request_fields(request_id, queued_at_us):
             and type(queued_at_us) is int and 0 < queued_at_us < 10**16):
         return {'selectorRequestId': request_id, 'selectorQueuedAtUs': queued_at_us}
     return {}
+
+
+def selector_budget_fields(resources):
+    """The service's fixed deadline override and client attempt counts."""
+    fields = {}
+    if resources.get('deadline_origin') == 'policy_timeout':
+        fields['selectorDeadlineOrigin'] = 'policy_timeout'
+    budget = resources.get('service_budget_ms')
+    if type(budget) is int and 0 <= budget <= 30_000:
+        fields['selectorServiceBudgetMs'] = budget
+    attempts = resources.get('selector_attempts')
+    if type(attempts) is int and attempts in (1, 2):
+        fields['selectorAttempts'] = attempts
+    return fields
 
 
 def selector_phase_timing(timing):

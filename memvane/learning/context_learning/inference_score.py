@@ -8,7 +8,7 @@ from __future__ import annotations
 from contextlib import ExitStack, nullcontext
 import time
 
-from memvane.learning.types import selector_phase_timing
+from memvane.learning.types import SELECTOR_ADMISSION_SECONDS, selector_phase_timing
 
 from . import resident
 from .inference_timing import clean, request_correlation
@@ -44,6 +44,8 @@ def infer(engine, coordinator, validate, envelope, deadline, queue_wait, *, canc
             stack.enter_context(coordinator.inference_compute(deadline))
             stack.enter_context(overlay)
             timing['worker_phase'] = 'initial_validation'
+            if deadline - time.monotonic() < SELECTOR_ADMISSION_SECONDS:
+                raise ValueError('resident_deadline_expired')
             began = time.perf_counter()
             try:
                 # Only this initial validation may stand on a recent runtime

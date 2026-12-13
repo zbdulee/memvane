@@ -16,6 +16,8 @@ Selector 진단에서 `selectorClientPhase`는 종료한 단계(`envelope`, `cli
 수신 단계에서 실패하면 recall 행의 `selectorRequestId`와 `selectorQueuedAtUs`로 resident의
 `resident.selector` 종료 행을 찾을 수 있다. 요청 ID는 기존 요청 digest이며, 같은 digest를
 쓰는 시도는 기존 큐 등록 시각을 마이크로초로 기록해 구분한다.
+`selectorDeadlineOrigin`은 요청을 제한한 예산의 출처이고 `selectorServiceBudgetMs`는 서비스 호출 시점의 잔여 예산이다.
+`selectorAttempts`는 전역 포인터에서 프로젝트 포인터로 돌아간 경우까지 세며, 마지막 시도에 계측이 없으면 앞선 시도의 계측을 남긴다.
 
 - `selected_recall.py` — journal이 고른 reader endpoint와 schema3 view의 recall. 설정·provider·vector fallback 판정.
 - `dry_run.py` — `api.dry_run_recall(target_root, prompt, *, deadline, use_semantic=True, use_selector=False, search_need='observe')`. 프롬프트 recall과 같은 route·reader 규칙으로 한 프롬프트를 읽고 `DryRunRecallResult`(`types.py`)를 돌려준다. route는 `candidate`, `worktree`(`mainRoute`의 reader와 linked worktree 자기 view), `preview`(`initial_build_preview`), 그 밖의 비선택 상태(`route_not_selected`)로 나뉜다. 결과는 4단계를 담는다: lexical(FTS 질의별 bm25 점수·순위), semantic(cosine·순위, 목록 단위 arena 적중은 `timings.arenaHit`), fused(RRF 점수 — 답의 `1/rank`로 바뀌기 전 값), selector(최종 카드, `selectorCheckpoint`, 풀 카드별 선택·탈락 사유). `search_need`는 `'observe'`(판정만 계산해 `searchNeed`에 담고 4단계는 끝까지 실행) 또는 `'apply'`(`skip`일 때 거기서 멈추고 `outcome='empty'`, `reason='search_not_needed'` 반환)를 받으며 환경 변수 모드는 읽지 않는다. `searchNeed`(`domain.search_need.dry_run_payload`: `mode`·`decision`·`rule`·`terms`·`span`·`atoms`·`hit`·`rare`·`truncated`·`probeMs`·`score`, 용어 문자열 없음), `semanticStatus`·`vectorCoveredMembers`·`vectorEligibleMembers`·`fallbackReason`·`notes`·`timings`도 함께 담는다. 행은 경로와 blob hash만 담고 카드 본문은 담지 않는다.

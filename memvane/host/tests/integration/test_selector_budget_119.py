@@ -373,7 +373,10 @@ class PromptLane(SelectorEntry):
         selector = {key: value for key, value in row.items() if key.startswith('selector')}
         strings = {key for key, value in selector.items() if not type(value) in (int, float)}
         self.assertLessEqual(strings, {'selectorLane', 'selectorDevice', 'selectorCheckpoint',
-                                      'selectorClientPhase', 'selectorWorkerPhase'}, selector)
+                                      'selectorClientPhase', 'selectorWorkerPhase', 'selectorDeadlineOrigin'}, selector)
+        self.assertIn(row['selectorDeadlineOrigin'], ('prompt_cap', 'query_timeout', 'hook_reserve', 'policy_timeout'))
+        self.assertEqual(row['selectorServiceBudgetMs'], resources['service_budget_ms'])
+        self.assertEqual(row['selectorAttempts'], 1)
         self.assertEqual((row['selectorClientPhase'], row['selectorWorkerPhase']), ('worker_reply', 'reply'))
         for key, field in (('client_deadline_left_ms', 'selectorClientDeadlineLeftMs'),
                            ('worker_deadline_left_ms', 'selectorWorkerDeadlineLeftMs')):
@@ -552,9 +555,12 @@ class SelectorPrompt(unittest.TestCase):
 
     def test_the_prompt_budget_is_at_most_three_seconds(self):
         from memvane.recall import verified_rows
-        for timeout, seconds in ((5, 3.0), (1, 1.0), (60, 3.0), ('x', 3.0), (0, .2)):
-            self.assertEqual(verified_rows._prompt_selector_seconds({'queryTimeout': timeout}),
-                             seconds)
+        with mock.patch.object(verified_rows.time, 'monotonic', return_value=10):
+            for timeout, limit, deadline, origin in ((5, 20, 13, 'prompt_cap'), (1, 20, 11, 'query_timeout'),
+                    (60, 20, 13, 'prompt_cap'), ('x', 20, 13, 'prompt_cap'), (0, 20, 10.2, 'query_timeout'),
+                    (5, 12, 12, 'hook_reserve')):
+                self.assertEqual(verified_rows._prompt_selector_deadline({'queryTimeout': timeout}, limit,
+                                                                         'hook_reserve'), (deadline, origin))
 
 
 class SystemPythonImports(unittest.TestCase):

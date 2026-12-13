@@ -11,6 +11,8 @@ import json
 from pathlib import Path
 import time
 
+from memvane.learning.types import SELECTOR_ADMISSION_SECONDS
+
 from .compact_input import derive_for_selection
 from .contracts import digest
 from .dataset import read_private_json
@@ -92,6 +94,19 @@ def _global_resource_meta(active):
     }
 
 
+def _remaining(deadline, policy_seconds):
+    return policy_seconds if deadline is None else deadline - time.monotonic()
+
+
+def _service_deadline(deadline, policy_seconds):
+    now = time.monotonic()
+    policy_deadline = now + policy_seconds
+    if deadline is None or policy_deadline < deadline:
+        return policy_deadline, {'service_budget_ms': policy_seconds * 1000,
+                                 'deadline_origin': 'policy_timeout'}
+    return deadline, {'service_budget_ms': max(0, round((deadline - now) * 1000))}
+
+
 def choose(state_dir, prompt, rows, *, corpus_fingerprint, deadline=None,
            pointer_name='active-checkpoint.json', ensure_service=None, skip_busy=False,
            pair_budget=None, lane=None, allow_admit_spawn=True):
@@ -110,6 +125,7 @@ def choose(state_dir, prompt, rows, *, corpus_fingerprint, deadline=None,
         # An edit recall never queues behind another selector request.
         return None, 'service_busy', {}
     state = Path(state_dir)
+    service_timing = {}
     try:
         policy = read_private_json(state / 'live-selector.json')
         if (not isinstance(policy, dict) or set(policy) != {
@@ -136,6 +152,8 @@ def choose(state_dir, prompt, rows, *, corpus_fingerprint, deadline=None,
             return None, ('adapter_anchor_missing' if str(exc) == 'adapter_anchor_missing'
                           else 'unsupported_adapter'), {}
         argv_seconds = time.perf_counter() - argv_started
+        if _remaining(deadline, policy['timeoutSeconds']) < SELECTOR_ADMISSION_SECONDS:
+            return None, 'timeout', {}
         policy = {**policy, 'trainerArgv': argv}
         active, pointer_error = _read_active_pointer(state, pointer_name)
         if pointer_error is not None:
@@ -173,8 +191,9 @@ def choose(state_dir, prompt, rows, *, corpus_fingerprint, deadline=None,
         case = {'request_id': 'live-' + digest(canonical([prompt, [r['id'] for r in rows]]))[:24],
                 'prompt': prompt, 'candidates': candidates}
         case['input_sha256'] = digest(canonical(case))
-        remaining = deadline - time.monotonic() if deadline is not None else policy['timeoutSeconds']
-        if remaining < 1: return None, 'timeout', {}
+        remaining = _remaining(deadline, policy['timeoutSeconds'])
+        if remaining < SELECTOR_ADMISSION_SECONDS:
+            return None, 'timeout', {}
         request = _request(active, artifact, case, pair_budget, lane)
         # Validate before creating a shared process or socket. No prediction
         # can mint training evidence, even when capture/autoCycle are disabled.
@@ -192,11 +211,11 @@ def choose(state_dir, prompt, rows, *, corpus_fingerprint, deadline=None,
             trainer.validate_prediction(cwd=state)
         client_identity_seconds = time.perf_counter() - admission_started
         from .inference_service import predict as service_predict
-        service_deadline = min(deadline, time.monotonic() + policy['timeoutSeconds']) if deadline is not None else (
-            time.monotonic() + policy['timeoutSeconds'])
+        service_deadline, service_timing = _service_deadline(deadline, policy['timeoutSeconds'])
         result, resources = service_predict(state, policy, request,
             active['artifact_sha256'], deadline=service_deadline,
             pointer_name=pointer_name, ensure_service=ensure_service)
+        resources = {**resources, **service_timing}
         expected = {'schema_version': 1, 'predictions': [{
             'request_id': case['request_id'], 'input_sha256': case['input_sha256'],
             'selected_ids': result.get('predictions', [{}])[0].get('selected_ids')}]}
@@ -232,5 +251,5 @@ def choose(state_dir, prompt, rows, *, corpus_fingerprint, deadline=None,
             reason = 'selector_unavailable'
         timing = getattr(exc, 'timing', {})
         return None, reason, {
-            **(timing if isinstance(timing, dict) else {}),
+            **(timing if isinstance(timing, dict) else {}), **service_timing,
             'selector_wall_seconds': round(time.perf_counter() - started, 6)}

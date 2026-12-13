@@ -445,7 +445,7 @@ def _selector_stage(decision, settings, prompt, rows, *, top_n, deadline, use_se
     from memvane.learning.api import published_candidate_rows, select_published
     from memvane.recall.domain.rules import limit_selected, selector_action, verified_pool
     from memvane.recall.verified_rows import (
-        PROMPT_PAIR_BUDGET, SELECTOR_CANDIDATES, _prompt_selector_seconds, _selector_measurement,
+        PROMPT_PAIR_BUDGET, SELECTOR_CANDIDATES, _prompt_selector_deadline, _selector_measurement,
         _selector_prompt)
     from memvane.route.api import wiki_index_roots
     names = tuple(sorted(wiki_index_roots(decision['collections'])))
@@ -459,7 +459,8 @@ def _selector_stage(decision, settings, prompt, rows, *, top_n, deadline, use_se
     if use_selector:
         reason = _selector_version(decision) or _selector_cold(settings, decision['projectRoot'], deadline)
         if reason is None:
-            selector_deadline = min(time.monotonic() + _prompt_selector_seconds(settings), deadline)
+            selector_deadline, origin = _prompt_selector_deadline(settings, deadline, 'caller_deadline')
+            trace.fields(selectorDeadlineOrigin=origin)
             try:
                 result = select_published(
                     asked, prompt=_selector_prompt(prompt), config=settings,

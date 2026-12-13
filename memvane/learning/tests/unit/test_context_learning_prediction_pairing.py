@@ -310,12 +310,32 @@ class SelectionBodyTests(unittest.TestCase):
                     'input_sha256': one['input_sha256'], 'selected_ids': ['wiki/big.md']}]}, {}
             with patch.object(live_select, 'VerifiedLayaTrainer', Trainer), \
                     patch.object(inference_service, 'predict', service):
-                ids, reason, _ = live_select.choose(state, 'Synthetic request', rows,
-                                                    corpus_fingerprint='a' * 64)
+                ids, reason, resources = live_select.choose(state, 'Synthetic request', rows,
+                                                            corpus_fingerprint='a' * 64)
             self.assertEqual((ids, reason), (['wiki/big.md'], 'selected'))
+            self.assertEqual((resources['deadline_origin'], resources['service_budget_ms']),
+                             ('policy_timeout', 5000))
             self.assertEqual([c['id'] for c in seen[0]], ['wiki/big.md', 'wiki/small.md'])
             self.assertLessEqual(len(seen[0][0]['input_text'].encode()), adapter.MAX_INPUT_BYTES)
 
+
+    def test_bound_adapter_with_half_a_second_skips_pointer_hash_and_candidate_derivation(self):
+        from memvane.learning.context_learning import adapter_binding, live_select
+
+        policy = {'schema': 'qmd-live-selector-v1', 'timeoutSeconds': 5, 'maxRssMib': 512,
+                  'trainerArgv': [sys.executable, str(Path(adapter.__file__).resolve()), '/model']}
+        with patch.object(live_select, 'read_private_json', return_value=policy), \
+                patch.object(adapter_binding, 'attested_adapter', return_value=None), \
+                patch.object(live_select.time, 'monotonic', return_value=10), \
+                patch.object(live_select, '_read_active_pointer') as pointer, \
+                patch.object(live_select, '_file_hash') as checksum, \
+                patch.object(live_select, 'derive_for_selection') as derive:
+            result = live_select.choose('/state', 'Synthetic', [{}], corpus_fingerprint='a' * 64,
+                                        deadline=10.5)
+        self.assertEqual(result, (None, 'timeout', {}))
+        pointer.assert_not_called()
+        checksum.assert_not_called()
+        derive.assert_not_called()
 
     def test_a_dry_run_without_a_receipt_never_spawns_the_admission_check(self):
         from memvane.learning.context_learning import live_select, inference_service
