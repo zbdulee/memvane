@@ -881,6 +881,7 @@ test('the real repository: representative changes select exactly the tests that 
   const logs = realPlan(['skills/logs/scripts/logs.py']);
   assert.deepEqual(logs.tests.filter((t) => t.runner).flatMap((t) => t.modules), [
     'memvane/diagnostics/tests/integration/test_diagnostic_records.py', 'memvane/diagnostics/tests/integration/test_event_queries.py',
+    'memvane/diagnostics/tests/integration/test_event_refusal_counter.py',
     'memvane/learning/tests/integration/test_learning_check_110.py', 'memvane/learning/tests/integration/test_teacher_events_121.py',
     'memvane/learning/tests/integration/test_visibility_122.py', 'memvane/learning/tests/unit/test_state_model.py',
     'memvane/recall/tests/integration/test_required_selection.py', 'memvane/recall/tests/integration/test_schema3_recall.py',
