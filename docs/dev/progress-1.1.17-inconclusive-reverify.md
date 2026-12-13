@@ -153,6 +153,8 @@
 
 ### 기존 inconclusive 카드의 소급 검수
 
+아래 대상 선정과 공개 사이에 [B단계의 인용 사전검사](#인용-사전검사와-재생성-인계)를 적용한다. C09·C27 및 R12를 포함해 소급 행을 실행하는 칸은 별도 조건이 없으면 인용 검사 통과를 전제로 한다.
+
 1. **대상은 rollout 시점의 현재 입력으로 고정한다.** main owner가 기존 1.x 이관과 미정산 게시 복구를 먼저 마친다. 현재 디스크에서 기계 작성 `generated`이고, 현재 원문 revision이 모두 fresh하며 검수 정책상 허용되는 카드만 본다. 같은 카드 SHA·revision digest에 결속된 가장 최근의 실제 `inconclusive` 판정과 현재 게시 origin 또는 정확히 이관된 `v1-manifest:` 세대가 필요하다. 단순 표시·시각·경로·`legacy_history_unverified`는 판정 증거가 아니다. 최신 판정이 이미 바뀌었거나 활성 검수·미정산 교환·소유/경로 불명·검색 제외가 있으면 이번 계획에서 제외를 확정한다. 계획 시점에 활성 검수가 있던 카드도 일반 경로로 계속 처리하며, 그 판정이 나중에 `inconclusive`여도 같은 소급 계획에서는 재평가하거나 등록하지 않는다(R19). 구 카드의 exact proof는 `v1_verdicts`/판정 복구를 재사용한다. 논리상 세대와 이미지가 맞아도 최신 폐기 writer의 신뢰 가능한 소유 이미지와 게시 증명이 없으면 일반 검수·통과 게시는 가능하지만 기존 폐기 gate는 적용된다.
 2. **선정 결과와 예상 호출을 작업 전에 공개한다.** 프로젝트별 1회 inventory를 기존 SQLite `pipeline_meta`의 계획 표지와 대상별 `verify_recheck` 영수증에 함께 확정한다. cutoff 전에 확정된 기존 판정을 모은 목록이며, 이후 일반 검수가 기록한 `inconclusive`를 새 소급 후보로 추가하지 않는다. 스캔과 원장 예약 사이에 세대·판정·열린 작업이 변한 대상은 커밋에서 제외한다. 계획에 적격 N, 사유별 확정 제외 건수, 적격 중 실행 대기 건수·사유, 새 판정·기존 판정 구분을 넣는다. 로그와 대시보드에 **정상 판정 최대 카드당 2회·총 2N회**와 **같은 입력에서 전송 실패·중단 재시도 포함 최대 카드당 16회·총 16N회**를 함께 표시한다. 각각 판정 없이 건너뛴 대상은 실제 호출이 더 적다. 직접 공급자 제한 probe의 별도 건수와 청구 불확실성도 수치 옆에 표시한다. 사전 자원 거절·실행기 미실행은 이전 재시도 수를 되돌리지 않는다(아래 호출 계산). 같은 계획 ID의 로그 기록을 확인하고 대시보드 원장 요약에서 그 수치를 읽을 수 있게 커밋한 뒤에만 최초 검수를 claim한다. 정상 최대 2회와 전송 실패·중단 포함 최대 16회 공개 및 카드당 예산 컷오프 미적용은 사용자 승인 범위다. 이 결정이 실행 승인을 갈음한다. 중단 뒤에는 계획 ID와 원장 값으로 공개 여부를 복구하며 후보를 다시 늘리지 않는다.
 3. **한 대상의 진입과 단계 변경은 원장에서 비교 후 갱신한다.** 현재 카드 경로·게시 origin·revision proof·고정 계획 ID로 대상 영수증을 묶는다. 첫 claim 전 재검증을 통과하면 J1에 해당하는 새 첫 행 하나와 영수증의 연결을 한 tx에 쓴다. 새 첫 행과 J2는 기존 큐 상태를 쓰며 영수증에서 소급 여부와 단계를 구별한다. 기존 `initialReviewJobId`는 유지한다. 소급 J1의 부정 정산에서는 기존 streak가 같은 proof·호스트와 일치해도 연속성 조회에서 제외한다. 기존 kept writer로 소급 J1 기준 count=1을 폐기 호스트·세대 증명이 허용할 때 기록하고 첫 종결·J2 예약과 함께 커밋한다. 폐기 연속성은 소급 J2에서 같은 영수증의 새 J1을 기준으로 조회한다(C27). 보류·완료 영수증은 일반 reconcile보다 먼저 확인하며, 원문·이미지 교체로 끝난 대상이나 사용한 대상의 기록을 보존한다. 고정 계획의 같은 멤버를 다시 추가하거나 새 최초 작업으로 돌리지 않는다. 동일 카드에서 다른 신규 세대는 일반 검수 경로의 대상이다.
@@ -279,13 +281,13 @@
 
 | 칸 | 상태 조합 | 기대 행·종료 상태 | 이 작업의 추가 유료 검수 호출 |
 | --- | --- | --- | --- |
-| R01 | 확정 기존 G 3장, stale·활성 검수·proof 불명 각 1장 | 같은 계획 ID의 시작 전 로그와 UI에 적격 3·확정 제외 3·실행 대기 0·정상 최대 6·전송 실패/중단 포함 최대 48, 다른 gate 범위와 청구 불확실성 표시. 공개 전에 소급 claim 0 | 0 |
+| R01 | 인용 검사 통과 G 3장, stale·활성 검수·proof 불명 각 1장, 인용 검사 실패 G 1장 | 같은 계획 ID의 시작 전 로그와 UI에 적격 3·확정 제외 4(인용 실패 1 포함)·실행 대기 0·정상 최대 6·전송 실패/중단 포함 최대 48을 표시. 인용 실패는 재생성으로 1건 인계하고 공개 전 소급 claim은 0 | 0 |
 | R02 | 정확한 기존 G의 새 첫 `pass` | 새 J1=1·J2=0·V 1·종결 영수증 1 | 1 |
 | R03 | 새 첫 `fail`, 둘째 `fail`. 현재 같은 호스트와 세대의 폐기 proof 충족 | 첫 판정으로 G·count=1. 둘째에서 D 1, 기존 부정은 집계 0 | 2 |
 | R04 | 새 첫 `inconclusive`, 둘째 `pass` | 기존 판정은 집계 0. 새 J1/J2 각 1·V | 2 |
 | R05 | 새 첫 `inconclusive`, 둘째도 `inconclusive`. 두 판정 환경과 폐기 proof 일치 | 새 두 행에서만 D 1, 소급 J3 0 | 2 |
 | R06 | 확인된 모델 ID 없이 새 첫 `inconclusive` | G·종료 사유 표시·J2=0, 후속 자동 과금 0 | 1 |
-| R07 | 계획을 기록하는 tx 및 공개 뒤/첫 enqueue 전에 각각 중단 | 고정 ID·예상 호출 유지, 공개 전 claim 0, 재개 뒤 새 J1 1·`pass`로 V | 1 |
+| R07 | 인용 검사 뒤 계획 tx, 공개 뒤 첫 enqueue 전에 각각 중단 | 롤백 뒤에는 미공개 계획과 claim 0. 커밋 뒤에는 같은 검사 결과·계획 ID·예상 호출을 복구. 공개 전 claim 0, 재개 뒤 새 J1 1·`pass`로 V | 1 |
 | R08 | 첫 부정 raw 커밋 뒤 J2 예약 전 종료, 이어서 J2 `pass`를 쓰고 교환 전 종료 | 저장 판정 재사용 2건, J1/J2 각 1, V 1, 재개 추가 호출 0 | 2 |
 | R09 | 예산 공개 뒤 새 첫 호출 전에 원문 변경 | 해당 소급 영수증 종료, 기존 refresh가 독립적으로 처리. 구 세대로 J1 유료 진입 0 | 0 |
 | R10 | 소급 첫 부정 뒤 J2 호출 전에 원문 삭제 | J2 닫힘·기존 retire로 Ø, 삭제된 원문에 대한 J2 호출 0 | 1 |
@@ -310,7 +312,7 @@
 | R31 | 실제 내장 adapter의 fixture CLI가 시작된 뒤 75 또는 127과 표식 모양의 내용을 반환. 별도 75 fixture는 첫 spawn 뒤 effort fallback을 시도하다 사전 admission에서 거절 | 내장 신원은 일치하되 호출 전체에서 spawn 0 조건 실패. adapter가 미실행 표식을 발행하지 않음. 같은 결과 두 번은 잠재 유료 슬롯 2개, G(E4)·환경 재개·세 번째 진입·J2=0 | 각 잠재 유료 2 |
 | R32 | 실행 경계에서 실제 내장 adapter 결과의 JSON 버전·원인/코드 쌍·stdout 단일 기록 조건 중 하나를 깨뜨리거나, 구 내장 번들의 bare 결과를 사용 | 미실행 승인·슬롯 반환 0. 동일 실패 두 번째 뒤 G(E4), 환경 복구 영수증·J2·추가 호출 0 | 각 잠재 유료 2 |
 
-표는 A 30개·B 42개·C 19개·R 30개·P 31개로 총 152개다. 각 경우를 마친 뒤 같은 입력의 후속 pass에서 행·상태·호출 카운터를 확인한다. due 대기는 due 전 0, due 뒤 예정된 재개만 허용한다.
+기본표는 A 30개·B 42개·C 19개·R 30개·P 34개로 총 155개다. [B단계 보완표](#b단계-설계-보완)의 추가 칸도 같은 카운터를 쓴다. 각 경우를 마친 뒤 같은 입력의 후속 pass에서 행·상태·호출 카운터를 확인한다. due 대기는 due 전 0, due 뒤 예정된 재개만 허용한다.
 
 ### 일반 경로의 같은 키 재진입
 
@@ -330,7 +332,7 @@
 | P12 | 고정 원문/route에서 지정 엔진 또는 미확인 호스트 fallback. transport·미정산 응답을 교차하고 저장 답 뒤 분할 요구를 재관측 | generation 키 8·행 8/24 이하. 같은 source/revision의 분할 기회 하나만 유지. 다른 파티션·재시작·반복 보존·응답 무효화로 분할 사용 이력 초기화 0 | 추출 최대 8/24, split 최대 1 |
 | P13 | 업데이트 전에 `v1.1.16` 실제 writer가 `entered`만 또는 `entered/interrupted` 모두 남기고 종료. verify·generation·split을 각각 구성 | 같은 proof 슬롯 1/2를 이관하고 정규화 재시작으로 초기화하지 않음. verify/generation은 같은 구간에 각각 최대 1/0회 추가. 새 split의 같은 파티션에 과거 미정산 유료 진입이 있으면 원본 fallback으로 재개 | verify/추출 최대 1 또는 0, 같은 split 키 0 |
 | P14 | 기존 writer가 전송 실패·terminal·저장 raw/체크포인트를 각각 남긴 업그레이드 입력 | `transport.count/due` 보존, terminal 그대로, 저장 답 재사용. 직전 진입이 기록된 `entered=false`는 슬롯 0. 누적 `attempts`와 슬롯을 분리 | terminal·저장 답 0, 열린 전송 구간에 최대 2 |
-| P15 | 같은 `deferred` 상태에서 일반 replace의 환경 대기와 자동 J2의 게시/환경 대기를 함께 만들고 기존 wake·일반 reload·자동 reconcile을 교차 실행 | 일반 replace는 기존 resume 규칙, 영수증 소유 J2는 자동 reconcile만 CAS로 같은 ID를 재개. 일반 J3 삽입·저장 판정 재호출·실제 다른 작업으로의 게시 모두 0 | 저장 판정 재개 0 / 입증된 무과금 환경 재개 뒤 J2 최초 유료 1 |
+| P15 | 같은 `deferred` 상태에서 일반 replace의 환경 대기와 일반 자동 또는 소급 J2의 게시/환경 대기를 함께 만들고 기존 wake·일반 reload·자동 reconcile을 교차 실행 | 일반 replace는 기존 resume 규칙, 영수증 소유 J2는 자동 reconcile만 CAS로 같은 ID를 재개. 일반 J3 삽입·저장 판정 재호출·다른 작업으로의 게시 0. P15a–P15d에서 양쪽 순서와 경합을 확인 | 저장 판정 재개 0 / 입증된 무과금 환경 재개 뒤 J2 최초 유료 1 |
 | P16 | 같은 revision의 일반 compile writer가 `discard_intent_pending`을 N≥3회 반환. intent 정산 뒤 같은 source 행 재개 | 동일 checkpoint·source ID, 대기 중 refresh 성공/skip 0, intent 정산 뒤 새 revision 게시·정산 각 1, 추가 추출 0 | 추출 1 |
 | P17 | 첫 일반 응답으로 형제 일부를 게시한 뒤 다음 형제가 판정 전 잠금 파일 열기·획득 단계의 `OSError`로 `partialCompile`을 N≥3회 반환하고 복구. `card_write_lock`의 기본 blocking 경합은 잠금을 기다린다. 잠금 이후 쓰기 실패는 P29·P33으로 분리 | 같은 checkpoint·source ID, 이미 쓴 형제의 중복 게시 0. 남은 형제 게시 1·정상 refresh 정산 1, 응답 무효화·추가 추출 0 | 추출 1, 대기 중 judge 0, 남은 형제 첫 정상 writer의 judge 최대 `D` |
 | P18 | 같은 revision의 over-budget 분할 응답을 저장한 뒤 원문 읽기가 일시 불명이라 `_finish_over_budget`에서 보존. 동일 revision을 다시 확인 | checkpoint의 원래 응답과 분할 답으로 재개. 대기 중 refresh 성공/skip 0, 재관측 뒤 원문을 대표하는 카드 게시·정산 각 1, 추가 추출·split 0 | 추출 1 + split 1 |
@@ -371,7 +373,7 @@
 
 | 항목 | 확정 내용 |
 | --- | --- |
-| U1. 기존 카드 소급 | 실행 승인 완료. 적격한 기존 G는 과거 판정을 연속성에 넣지 않고 현 환경에서 새 판정을 시작한다. 실행 전 로그와 대시보드에 적격 N, 정상 판정 최대 카드당 2회·총 2N회, 같은 입력에서 전송 실패·중단 재시도 포함 최대 카드당 16회·총 16N회를 함께 공개한다. 수치는 청구 가능 진입이며, 실제 adapter의 확인된 공급자 제한 probe는 별도 진입으로 표시한다. 카드당 호출 예산 컷오프는 두지 않는다. |
+| U1. 기존 카드 소급 | 실행 승인 완료. 후보 규모는 약 15장이며, 적격 N은 인용 사전검사를 통과한 현재 G로 고정한다. 기존 판정을 연속성에 넣지 않고 현 환경에서 새 판정을 시작한다. 인용 실패는 유료 검수 없이 기존 재생성으로 인계한다. 실행 전에 같은 입력의 정상 최대 2N회와 전송 실패·중단 포함 최대 16N회, 사전검사 제외·재생성 인계 건수를 로그와 대시보드에 공개한다. 수치는 청구 가능 진입이며, 실제 adapter의 확인된 공급자 제한 probe는 별도 진입으로 표시한다. 카드당 호출 예산 컷오프는 두지 않는다. |
 | U4. 일반 유료 진입과 업데이트 | 공통 진입 수정은 1.1.17에 포함한다. 1.1.17은 기존 데이터의 최초 이관과 정규화를 지원한다. 실행 버전 혼재에 대한 보장 범위는 릴리스 노트 초안을 따른다. |
 | U3. 확인할 수 없는 모델 ID | 첫 `inconclusive`로 종료하고 자동 재검수는 건너뛴다. 카드 상세에 이유를 보여 준다. |
 
@@ -433,6 +435,78 @@ B08, B14, B16, B18, B22, B25, B30, B36, B43 및 C01–C02의 적격 J2 미정산
 | P05–P12, P16–P18, P20 | `test_compile_loop_110`의 응답 저장 실패, source 보존·정산과 `test_discard_revival_and_recovery`·`test_age_prune`의 split·discard intent·동일 revision 재개를 사용한다. `test_checkout_fingerprints`는 P12의 전송 소진 뒤 남는 영수증과 실패 원인별 독립 source proof를 확인한다. |
 | P21–P26, P28–P34 | `test_compile_loop_110`에서 실제 card writer의 lint, 게시 후 중단과 generation 복구, due별 형제 실행과 judge를 센다. `test_discard_revival_and_recovery`의 P31 변형은 분할 형제 게시 이후 transaction 실패를 주입하고, 복구 뒤 같은 generation 목록과 추가 검수 0회를 단정한다. `test_runtime_wake_queue`에서 P27·P30·P32의 owner wake와 due를 센다. |
 | B46과 무과금 증명 경계 | `test_adapter_effort`·`test_adapter_isolation`에서 실제 argv 신원과 구조화 결과, custom 표식 및 공급자 gate 동작을 비교한다. `test_backfill_worker_boundary`의 fallback 정산은 실행된 어댑터에서 설정 오류를 반환하는 경우를 사용한다. 자동 영수증과 소급 정산은 B단계에서 다룬다. |
+
+## B단계 설계 보완
+
+기본표의 자동 예약, 폐기 증명, 환경별 재개 및 호출 한도에 아래 관측과 소급 사전검사를 적용한다. U1의 후보 규모는 약 15장이고 실제 적격 N은 인용 검사와 소유권 확인 뒤 확정한다. U3은 모델 ID 미확인 시 첫 판정으로 종료하고 카드 상세에 사유를 표시한다. 검수 프롬프트는 기존 템플릿을 사용한다. 추가한 분류·검사·기록이 사용하는 유료 adapter 진입은 모두 0회다. 구현은 보완 설계 승인 뒤 시작한다.
+
+### inconclusive 사유 기록
+
+- 유효한 `inconclusive`의 기존 검수 응답에서만 `inconclusiveReasonClass`를 계산한다. 기존 `_validated_verdict`의 검증이 먼저다. 이미 받은 사유 문자열의 정확한 코드 토큰 `infra`·`insufficient_evidence`·`partial_support`와, 실제 `supported` 값이 `true`와 `false`로 모두 존재하는 구조화 claim의 `partial_support` 증거를 사용한다. 코드 토큰은 trim과 ASCII 대소문자 정규화 뒤 전체 일치로만 인정한다. 자유문장·번역·부분 일치·누락과 서로 충돌하는 신호는 `unknown`이다. 전달 원문이 잘렸다는 관측만으로 사유를 추정하지 않는다.
+- raw 판정 tx에 열거값을 함께 쓰고, 해당 판정이 종결되면 기존 `verify_verdict`의 같은 proof 및 감사 결과에 그 값을 전달한다. 교체 행과 정산 전 raw를 조회할 때는 그 행의 값을 쓴다. 이관된 값이 없으면 기존 `inconclusive`를 읽을 때 `unknown`으로 표시한다. timeout·127·형식 오류처럼 유효한 판정이 없는 결과는 기존 실행 실패 이유를 보존한다.
+- 사유는 관측 필드다. 자동 예약 자격, U3, 폐기 연속성, 엔진 선택, 동등성 해시, retry·quota·cooldown, 소급 N에는 기존 판정과 proof를 사용한다. 같은 저장 답의 재개에서는 같은 열거값을 재사용한다. 호출 경계에서 읽는 모델·프롬프트와 기존 결과 파싱 규칙을 적용한다. [판정 검증과 저장](../../memvane/wiki/verify/wiki_verify_worker.py#L681)
+
+### 인용 사전검사와 재생성 인계
+
+1. **기존 판정에 묶인 인용을 사용한다.** 이관 및 미정산 카드 intent 복구 뒤, 계획 확정 전에 수행한다. 같은 현재 카드 SHA·게시 origin·canonical revision digest와 최신 확정 `inconclusive`에 정확히 연결된 review 행의 기존 raw `_verdict.claims`에서 `sourcePath`와 비어 있지 않은 `quote`를 가져온다. 인용이 있는 모든 claim을 검사하며 최소 하나의 검증 가능한 인용이 필요하다. 인용이 없었던 claim은 인용 검사 관측에서 빼고, 이 검사를 주장 전체의 검수 증명으로 사용하지 않는다. 이전 세대의 claim, `reasons` 문자열, `sourceSpans`의 해시만으로 인용을 복원하지 않는다. 출시판 종결 `verify_verdict`는 raw claim을 보존하지 않는 경로가 있으므로 exact proof만 남고 인용을 복구할 수 없는 경우에는 `quote_evidence_missing`으로 제외한다. [raw·종결 판정](../../memvane/wiki/verify/wiki_verify_worker.py#L822) · [종결 proof의 필드](../../memvane/wiki/verify/verdict_proof.py#L66)
+2. **경로·원문 SHA·범위·문자열을 결정적으로 비교한다.** 기존 안전한 snapshot·route·skipPaths 규칙 아래 인용의 canonical 경로가 해당 proof의 원문 하나에 정확히 연결돼야 한다. 같은 읽기에서 전체 원문 바이트의 SHA-256을 저장 revision의 SHA와 대조하고, UTF-8로 안정적으로 읽힌 텍스트를 검사한다. 기록에 줄 범위가 있으면 1부터 시작하는 양끝 포함 정수 범위가 실제로 존재해야 하며 그 안에서 인용이 일치해야 한다. 범위가 없으면 같은 snapshot에서 유일한 일치를 찾아 줄 범위를 계산한다. 범위 밖의 일치나 여러 일치는 승인하지 않는다. 바이트 해시는 정규화 전에 정확히 비교한다. 문자열은 정확히 대조한 뒤 CRLF→LF와 Unicode NFC를 양쪽에 같은 순서로 적용한 대조까지만 허용한다. 공백 접기·대소문자 치환·부분 추정·의미 모델을 사용하지 않는다. 기존 claim 수·인용 길이·파일 읽기 한도를 넘거나 안정 읽기 조건을 충족하지 못하면 일부 인용만 승인하는 대신 확인 불가로 분류한다. [기존 인용 위치 계산과 한도](../../memvane/wiki/card/source_spans.py#L84) · [원문 snapshot](../../memvane/wiki/verify/wiki_verify_worker.py#L574)
+3. **실패와 확인 불가를 N에서 제외한다.** 인용 없음, 경로·범위·문자열 불일치, 원문 SHA 변경, 읽기 불명을 각각 사유별로 집계한다. 최초 계획 tx는 대상과 같은 proof의 인용 결과 및 실패 대상별 재생성 인계를 한 번 확정한다. 기존 `verify_recheck`를 쓰되 소급 결정·인계 값은 별도 payload 필드에 결속한다. 다른 J1/J2 영수증의 상태·소유권·종결 증거를 덮지 않는다. 기존 정책에 따라 원문 삭제·제외·검수 경합으로 이미 제외된 대상에는 인용 인계를 만들지 않고 해당 흐름이 우선한다. 계획의 적격 N에는 검사 통과 대상만 들어가며, UI와 시작 전 로그는 인용 검사 제외와 재생성 인계 상태를 구별한다. plan commit 및 첫 claim 전에 같은 이미지·최신 판정·revision을 대조한다. 공개 뒤 입력이 달라지면 같은 영수증을 유료 0회로 취소한다. 기존 공개 계획의 N과 2N/16N은 그 시점의 스냅샷으로 보존하고, 실제 실행 가능 수에는 취소를 반영한다. 같은 계획에서 취소를 새 대상으로 채우지 않는다.
+4. **실패 대상은 기존 재생성 오너에 한 번 인계한다.** 인계는 계획 ID·canonical 카드·게시 origin·revision proof를 가진 영수증 상태로 남긴다. 실행 오너는 카드와 현재 원문을 다시 확인하고, 같은 source 작업이 열렸으면 합류한다. 그 밖에는 lifecycle의 기존 재생성 경로가 현재 입력에 대해 허용하는 일반 refresh만 사용한다. 인계는 `forceRecompile`, 인위적인 원문 변경 사건, 즉시 추출이나 유료 검수 예약을 만들지 않는다. 일반 재생성이 기존 조건에서 독립적으로 시작되는 경우의 호출은 일반 경로에서 센다. 조건 미충족·읽기 불명·삭제는 기존 대기·삭제 정책에 맡기고 인계 이유를 표시한다. 인계 소비와 일반 source ID 연결은 기존 원장 writer의 같은 tx 또는 기존 작업에 대한 CAS로 확정한다. 이미 처리한 결과는 source ID/revision 또는 게시된 세대로 확인한다. 보호 가능한 source 이력이 부족하면 확인 불가 상태를 표시하고 같은 인계로 새 호출을 열지 않는다. [기존 재생성 분류와 enqueue](../../memvane/wiki/lifecycle/wiki_lifecycle.py#L268) · [재생성 enqueue](../../memvane/wiki/lifecycle/wiki_lifecycle.py#L503) · [일반 intake](../../memvane/wiki/intake/wiki_compile_enqueue.py#L139)
+
+사전검사는 같은 원문 revision에 인용을 결속한다. 검수에 전달하는 원문 범위와 절단 규칙은 기존 J1/J2 입력 동등성 검사를 따른다.
+
+### 1차→2차 판정 전이 기록
+
+- 동일 영수증이 소유한 J1·J2를 기준으로 J2의 유효 판정이 V·D·kept로 정산되는 순간 한 건을 기록한다. 공통 키는 계획 구분(일반 자동 또는 소급)·게시 세대·J1/J2 ID다. 첫 판정과 둘째 판정의 실제 값, 해당하는 `inconclusiveReasonClass`, 둘째 정산(`verified`·`discarded`·`kept`)을 각각 남긴다. 같은 카드에서 J2가 두 부정 조건으로 폐기되면 `inconclusive→discarded`로 센다. 둘째 판정이 `inconclusive`이고 G에 남으면 `inconclusive→inconclusive`로 센다. 둘째 `fail`로 보존된 G는 `inconclusive→kept(fail)`로 구별한다. 소급 첫 `fail`은 같은 모양으로 별도 집계한다. 소급 이전의 과거 판정은 전이의 첫 판정으로 세지 않는다.
+- 기존 `verify_recheck` 종결 CAS를 전이의 단일 writer로 삼는다. V/D에서 실제 교환이나 기존 intent 복구가 확인되고 나서, kept에서는 실제 proof·종결 갱신과 함께 `audit_events`의 기존 `verify_log` kind에 전용 `event=wiki.verify.transition` payload를 같은 tx로 append한다. 감사 payload의 전이 값은 전용 블록에 넣고, 기존 감사 복구 reader가 사용하는 최상위 `result`·`verdict` 및 대상 식별 필드 형태를 사용하지 않는다. 호스트 정보 원문·인용·카드 본문을 복제하지 않는다. CAS 재시도·교환 복구·같은 초의 다른 영수증을 원장 키로 구별한다. rollback은 전이 0건, 재개 성공은 1건이다. raw 답, `publish_held`, 미실행 대기, U3·정산 소진·취소에서 전이 0건이다.
+- `memvane:logs`는 기존 확인된 프로젝트 route에서 읽기 전용으로 사건 종류를 조회해 일반·소급의 전이를 집계한다. 기존 `verify_log`의 시간·건수 보존 범위에서 조회하고 읽기 불가와 조회 범위의 0건을 구분한다. 감사 정리는 집계 범위에만 영향을 준다. 전이의 전용 payload는 기존 검수 이력 복구나 유료 예약의 증거에 쓰지 않는다. [기존 감사 reader](../../memvane/wiki/pipeline/store.py#L506) · [로그 진입점](../../skills/logs/scripts/logs.py)
+
+### 보완 조합표
+
+아래에서 **현**은 이번 자동 검수 또는 소급 처리를 뜻한다. 각 줄의 유료 수는 해당 fixture의 판정 진입 수이고, 사전검사·전이 기록·이미 저장된 답의 게시 재개는 0회다. 기존 일반 재생성의 추출·검수는 해당하는 칸에만 별도 표기한다.
+
+| 칸 | 입력과 경합 | 기대 결과 | 유료 검수 호출 |
+| --- | --- | --- | --- |
+| A31 | 현재 일반 J1의 유효 `inconclusive`, 사유 코드 `infra`·`insufficient_evidence` 각 fixture | 각각 같은 분류를 raw와 종결에 기록. 자격에 맞는 동일 J2 1개, 그 통과로 V. retry·engine·proof 변화 0 | 각 2 |
+| A32 | J1 `inconclusive`, 구조화 true/false claim 혼재. 별도 fixture는 부분 지지 코드만 있음 | 둘 다 `partial_support`, 일반 J2 1개. 같은 환경에서 둘째 부정이면 D, 분류에 따른 우회 0 | 각 2 |
+| A33 | J1 `inconclusive`, 빈 사유·번역 문장·서로 충돌한 코드 각 fixture | `unknown`과 최초 판정을 보존, 자격 있는 J2 1개. J2 통과로 V | 각 2 |
+| A34 | J1의 먼저 기록된 transport timeout 뒤 같은 행에서 유효 `inconclusive`, 이어서 J2 통과 | timeout에는 분류 없음, 유효 판정에만 분류 1건. transport 기록과 기존 due 유지 | J1 잠재 유료 1 + J1 판정 1 + J2 1 = 3 |
+| A35 | `kind: replace` 유효 `inconclusive`, 별도 fixture는 일반 review의 invalid verdict | replace는 교체 행에만 사유 분류·기존 V 유지·J2 0. invalid 응답은 비판정·사유 분류 없음·J2 0 | 각 1 |
+| B47 | J1 raw 분류 저장 뒤 예약 tx 전 종료. 별도 fixture는 예약 tx rollback | 재개가 같은 클래스와 J1로 J2 한 행을 확정. J1 재호출 0, J2 통과 전 전이 0 | 각 2 |
+| B48 | J2 raw `pass` 저장 뒤 publish 전 종료, 같은 답으로 V 확인 | 미정산 중 전이 0. V 확인과 종결 후 `inconclusive→verified` 1건 | 2 |
+| B49 | J2의 V 또는 D 교환 뒤 종결 tx 전, 그리고 종결 tx rollback에서 중단 | 실제 효과를 원래 행으로 복구. 영수증 정산과 감사 append가 함께 확정되고 전이 정확히 1건. 두 번째 게시·교환·adapter 0 | 각 2 |
+| B50 | 종결 tx 직후 프로세스 종료. 같은 세대 반복 replay, 이후 두 다른 세대가 같은 초에 독립 정산 | 첫 행 재정산으로 추가 전이 0. 이후 두 세대는 다른 J1/J2 키로 각 1건. 감사 정리 뒤 작업 재예약 0 | 최초 경로 2 / 다른 두 세대 각 2 |
+| B51 | 둘째 `inconclusive`. 같은 호스트인 폐기 자격 충족 fixture와 호스트가 바뀐 kept fixture | D에는 `inconclusive→discarded` 1건, kept에는 `inconclusive→inconclusive` 1건. 양쪽 모두 raw 둘째 판정 보존·J3 0 | 각 2 |
+| B52 | 둘째 `fail`이 호스트 증명 소실로 G에 머묾 | `inconclusive→kept(fail)` 1건. D·J3 및 `inconclusive→inconclusive` 집계 0 | 2 |
+| B53 | J2가 환경 불가로 유료 0회 대기, 또는 J2의 유효 판정 없이 전송·정산 종료 | 미정산 중 전이 0. 환경이 실제 복구된 같은 J2가 V를 정산한 fixture에서만 1건. 종료 fixture는 J3 0 | 환경 대기 1, 복구 포함 2 / 첫 J2 잠재 유료 실패 뒤 종료 2 |
+| B54 | J2 raw 부정 뒤 A→B가 관측되고, 새 카드 이미지의 일반 검수 1회가 통과해 먼저 게시됨 | 옛 J2를 미정산으로 닫고 새 V 유지. 옛 raw에 대한 V/D/kept 전이 0 | 옛 2 + 새 일반 검수 1 |
+| C31 | 업그레이드 뒤 옛 `inconclusive` leaf에 분류·전이 없음. 인용 검사 통과 후 소급 새 J1 `inconclusive`·J2 통과 | 옛 분류 표시는 `unknown`, 옛 판정에 대해 전이 0. 새 영수증 안의 전이만 1건 | 기존 판정 1 + 현 소급 2 |
+| C32 | 일반 최초 `inconclusive`가 유효하나 실제 verify 모델 ID가 미확인 | 사유 분류는 기존 응답에서 계산해 기록. 카드 상세의 U3 이유, J2·전이·자동 재시도 0 | 1 |
+| C33 | C32 종결 후 모델/호스트 관측 값이 바뀐 채 같은 proof에서 reconcile을 반복 | 기존 J1·U3 사유를 읽고 같은 세대의 J2·전이 추가 0. 승인된 별도 소급 멤버나 실제 새 세대만 기존 진입 자격을 판단 | 최초 1 + 이후 0 |
+| R33 | 최신 기존 `inconclusive`와 정확히 연결된 raw에 원문·줄 범위·인용이 정확히 맞음 | 인용 통과 1·N=1·공개 최대 2/16. 공개 뒤 새 J1 통과로 V, J2/전이 0 | 기존 1 + 현 1 |
+| R34 | 같은 SHA의 원문 snapshot에서 CRLF/LF·NFC만 달라짐. 범위가 없고 정규화 일치가 유일함 | 줄 범위 확정·N=1, 새 두 판정에서만 전이 1건. 사전검사 호출 0 | 기존 1 + 현 2 |
+| R35 | 실 출시 writer의 `inconclusive` suppression은 남았지만 terminal raw가 retention으로 삭제되거나 claim에 비어 있지 않은 인용 없음 | `quote_evidence_missing`·N=0·재생성 인계 1, 예전 통과/다른 세대 인용 대입 0, 소급 행 0 | 기존 1 + 현 0 |
+| R36 | 현재 판정에 묶인 인용의 source path가 대상 revision에 없음, 또는 줄 범위가 없거나 원문 밖 | 범위 없는 fixture는 유일 일치도 없음. 각각 경로/범위 사유로 N=0·인계 1. 다른 원문/범위 밖 일치를 사용하지 않음 | 각 기존 1 + 현 0 |
+| R37 | 같은 경로의 원문 SHA가 변경 또는 정상 SHA에서 인용 문자열 불일치·동일 인용 여러 곳 각 fixture | SHA 불일치는 원문 변경 흐름이 소유하고 N=0. 문자열·위치 불일치는 N=0·인계 1. 감지 및 인계에서 유료 호출 0 | 각 기존 1 + 현 소급 0 |
+| R38 | 결정적인 검사에 필요한 원문 읽기 I/O가 불명, 또는 경로가 제외됨 | 읽기 불명은 해당 이유로 N=0·경로가 회복될 때까지 인계 대기. 제외는 기존 제외 흐름만 실행. 소급 claim·인용 추정·adapter 진입 0 | 각 기존 1 + 현 0 |
+| R39 | 사전검사 탈락을 계획 tx에 쓴 전후 종료. 재생성 인계 소비 전후도 별도 중단 | 확정 전 소급 claim 0, 복구 후 같은 계획 N=0·인계 최대 1. 기존 source 작업이 있으면 그 ID에 합류하고 새 유료 요청 0 | 기존 1 + 현 소급/인계 0 |
+| R40 | 인용 검사 통과 직후부터 계획 commit 전에 카드 이미지·최신 판정·revision 중 하나 변경 | old proof를 제외해 계획 N=0, 이후 기존 refresh 또는 새 판정이 우선. 오래된 인용 검사 통과로 claim 0 | 기존 1 + 현 소급 0 |
+| R41 | 계획 N=1 공개 후 첫 claim 전에 원문 변경, 별도 fixture는 원문 삭제 | 기존 공개 최대 2/16을 스냅샷으로 보존. 현재 실행 가능 0·취소 1, 소급 J1/J2·전이 0. 일반 refresh/retire가 담당 | 각 기존 1 + 현 소급 0 |
+| R42 | 인용 실패 인계와 기존 별도 원문 변경 재생성이 경쟁하고, 이미 그 source 작업 하나가 예약됨 | 인계가 원래 source ID에 합류. 기존 재생성이 새 세대 생성 후 일반 첫 통과, 바뀐 세대의 같은 계획 소급 재선정 0 | 기존 검수 1 + 현 소급 0 + 일반 새 세대 검수 1. 일반 추출 1 별도 |
+| R43 | 인용 검사 통과·N=1, 새 첫 판정 `inconclusive`에서 모델 ID를 확인할 수 없음 | 소급 J1 1·J2 0, U3 사유와 첫 분류만 표시, 전이 0. 같은 환경 재관측·재시작에서도 추가 0 | 기존 1 + 현 1 |
+| P15a | 다른 카드의 일반 replace와 무과금 대기 J2를 같은 상태로 만들고 일반 resume·일반 reload를 먼저 실행 | 일반 replace만 기존 조건으로 같은 ID가 재개. J2는 CAS 없이 움직이지 않고 J3 0. 자동 reconcile 뒤 기존 J2가 한 번 실행 | 준비 J1 1 + 재개 일반 replace 1 + J2 1 |
+| P15b | 다른 카드의 일반 replace와 소급 J2의 무과금 복구 대기에서 자동 reconcile부터 실행. 뒤이어 일반 resume·sync 보고가 같은 힌트를 봄 | 기존 J2 한 행과 한 claim, 일반 replace는 독립적으로 같은 ID를 사용. 두 reader의 중복 enqueue·중복 wake·서로의 proof 변경 0 | 이전 판정 1 + 현 소급 J1/J2 2 + 일반 replace 1 |
+| P15c | J2 raw `pass` 게시 보류 중 같은 대상의 일반 replace가 새 이미지 게시를 먼저 완료 | J2 옛 이미지의 V 게시 0, 새 이미지 V 1, J2를 닫고 옛 J2의 전이 0. 이미 저장된 결과의 재호출·J3 0 | 옛 J1/J2 2 + 일반 replace 기존 검수 1 + 복구 0 |
+| P15d | 정상 J2의 자동 CAS 제안 뒤 재시작, 별도 fixture는 오래된 claim 또는 일반 wake가 같은 target을 사용 | 영수증의 job ID와 현재 claim의 CAS를 대조. 일치하는 자동 owner만 저장 답을 게시해 전이 1건, 오래된 claim의 쓰기·호출·추가 행 0 | 준비 J1/J2 2 + 게시 재개 0 |
+
+보완은 A 5개·B 8개·C 3개·R 11개·P15 교차 4개를 더한다. 기본표와 합쳐 186개다. 기본표에서 R01·R07·P15의 사전 조건과 단정을 보강한다.
+
+### 보완 시험 진입점
+
+- A31–A35·C31–C33·R43은 실제 verify writer에 가짜 adapter 응답을 공급한다. raw·종결 proof·감사의 열거값과 카드 상세의 이유, 유료 진입 및 예약 건수를 각각 센다. 출시 입력은 실제 태그 writer와 retention reader를 거친다. 일반 invalid·replace가 전이나 자동 J2를 열지 않는 것도 단정한다.
+- B47–B54는 기존 raw writer, publish/discard intent, 종결 CAS의 실제 쓰기를 경계마다 중단한다. 조회는 `memvane:logs`의 readonly reader를 격리 프로젝트에서 호출하고, 원장 사건 수 및 집계와 adapter 호출 수를 대조한다. 같은 초·로그 보존 정리·유료 판정 미정산에서 기존 카드의 판정 이력과 전이를 별개로 센다.
+- R33–R42는 실제 카드·source snapshot·과거 review writer로 인용을 만든다. 실제 archive/retention을 사용해 raw가 없는 입력을 구성한다. 계획 tx와 첫 claim 앞에 파일을 교체하고, 실패 이유별 로그·UI 숫자와 기존 source ID의 인계 또는 합류를 확인한다. 사전검사와 인계 시 adapter 진입 0, 소급 최대치와 일반 추출 비용의 별도 집계를 단정한다.
+- P15a–P15d는 기존 `resume_environment_reviews`와 일반 reload·sync wake, 새 자동 reconcile을 모두 사용한다. 각각의 실제 publish/replace writer가 남긴 job ID·claim·proof, `deferred` 소유·wake 및 완료 결과를 비교한다. 동일 대상의 실제 교환과 오래된 claim에서 다른 writer의 값을 덮지 않는지 확인한다. [기존 환경 재개](../../memvane/wiki/pipeline/verify_queue.py#L70) · [일반 복구 분류](../../memvane/wiki/pipeline/review_reload.py#L433)
 
 ## 코디네이터에게 요청할 SQL
 
