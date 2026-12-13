@@ -995,6 +995,7 @@ def main() -> int:
 
     candidate = load_payload()
     candidate.pop('_compileSibling', None)
+    candidate.pop('_compileAnswerDigest', None)
     root, config = project_paths(args.cwd)
     compile_cfg = config.get("compile") if isinstance(config.get("compile"), dict) else {}
     if config.get("indexing") is not True or not qmd_config.compile_active(compile_cfg):
@@ -1018,10 +1019,12 @@ def main() -> int:
         return 0
     if args.compile_sibling is not None:
         with pipeline.open_pipeline(root, readonly=True) as store:
-            if not store.compile_sibling_reserved(args.compile_sibling):
+            answer_digest = store.compile_sibling_answer_digest(args.compile_sibling)
+            if not isinstance(answer_digest, str):
                 print(json.dumps({'action': 'deferred', 'reason': 'pending_refresh_unknown'}))
                 return 1
         candidate['_compileSibling'] = args.compile_sibling
+        candidate['_compileAnswerDigest'] = answer_digest
     locked = False
     try:
         with cp.card_write_lock(root), workspace_files.mutation_lock(root):
@@ -1174,6 +1177,7 @@ def _compile_history(record, candidate, action, status):
     manifest = public_history(record, action=action, status=status)
     if manifest is not None and isinstance(sibling := candidate.get('_compileSibling'), str):
         manifest['compileSibling'] = sibling
+        manifest['compileAnswerDigest'] = candidate.get('_compileAnswerDigest')
         event = candidate.get('sourceRefreshEventId')
         if isinstance(event, str) and event:
             manifest['sourceRefreshEventId'] = event
@@ -1183,7 +1187,8 @@ def _compile_history(record, candidate, action, status):
 def _writer_preflight_result(root, candidate, record, *, check):
     if not check and (sibling := candidate.get('_compileSibling')) is not None:
         with pipeline.open_pipeline(root, readonly=True) as store:
-            completed = store.compile_sibling_result(sibling, target_path=record['targetPath'])
+            completed = store.compile_sibling_result(sibling, target_path=record['targetPath'],
+                                                     answer_digest=candidate.get('_compileAnswerDigest'))
         if completed is not None:
             return 0, completed
     if public_history(record) is None:

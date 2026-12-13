@@ -749,7 +749,9 @@ def _write_round_candidate(root, candidate, final_reason, frozen, index, origina
 
     if frozen is None:
         return write()
-    identity = [final_reason, original] if isinstance(frozen, backfill_work.CompileWork) else [index, final_reason, original]
+    identity = [index, final_reason, original]
+    if isinstance(frozen, backfill_work.CompileWork):
+        identity.insert(0, frozen.state.get('imageDigest'))
     key = backfill_work.digest(backfill_work.canonical_json_bytes(identity))
     if isinstance(frozen, backfill_work.CompileWork):
         candidate['_compileSibling'] = f'{frozen.key}:{key}'

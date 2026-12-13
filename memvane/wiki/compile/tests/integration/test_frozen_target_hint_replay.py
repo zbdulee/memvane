@@ -122,6 +122,10 @@ class FrozenTargetHintReplay(FixtureCase):
         released = self.release_tree(SHARED_RELEASE, SHARED_RELEASE_COMMIT)
         self.check_frozen_return(released, released, REPO)
 
+    def test_p14_v1116_frozen_checkpoint_survives_current_worker_return(self):
+        released = self.release_tree('v1.1.16', 'cd660415e6e33ffebf20e5362ab61f14efa6a305')
+        self.check_frozen_return(released, released, REPO, stamped=True)
+
     def test_released_worker_resumes_a_current_frozen_job(self):
         released = self.release_tree(SHARED_RELEASE, SHARED_RELEASE_COMMIT)
         self.check_frozen_return(REPO, REPO, released)
@@ -130,12 +134,13 @@ class FrozenTargetHintReplay(FixtureCase):
         released = self.release_tree(SHARED_RELEASE, SHARED_RELEASE_COMMIT)
         self.check_frozen_return(released, REPO, released)
 
-    def check_frozen_return(self, producer, checkpoint_writer, consumer):
+    def check_frozen_return(self, producer, checkpoint_writer, consumer, *, stamped=None):
+        stamped = producer == REPO if stamped is None else stamped
         request = {'queue': str(self.queue), 'bound': self.bound, 'config': self.config}
         dispatched = self.child(producer, DISPATCH, dict(request, phase='dispatch', snapshot=self.snapshot))
         self.assertEqual(dispatched['initialBackfill']['dispatched'], 1, dispatched)
         job, = self.jobs()
-        if producer == REPO:
+        if stamped:
             self.assertIs(type(job['_enqueuedNs']), int)
         else:
             self.assertNotIn('_enqueuedNs', job)
@@ -165,7 +170,7 @@ class FrozenTargetHintReplay(FixtureCase):
                           resumed['report']['remaining']), (0, 1, 0), resumed)
         self.assertEqual(queued, pending)
         for payload in (queued, frozen['binding']['sourceJob']):
-            if producer == REPO:
+            if stamped:
                 self.assertEqual(payload['_enqueuedNs'], job['_enqueuedNs'])
             else:
                 self.assertNotIn('_enqueuedNs', payload)

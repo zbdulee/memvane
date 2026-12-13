@@ -312,7 +312,7 @@
 | R31 | 실제 내장 adapter의 fixture CLI가 시작된 뒤 75 또는 127과 표식 모양의 내용을 반환. 별도 75 fixture는 첫 spawn 뒤 effort fallback을 시도하다 사전 admission에서 거절 | 내장 신원은 일치하되 호출 전체에서 spawn 0 조건 실패. adapter가 미실행 표식을 발행하지 않음. 같은 결과 두 번은 잠재 유료 슬롯 2개, G(E4)·환경 재개·세 번째 진입·J2=0 | 각 잠재 유료 2 |
 | R32 | 실행 경계에서 실제 내장 adapter 결과의 JSON 버전·원인/코드 쌍·stdout 단일 기록 조건 중 하나를 깨뜨리거나, 구 내장 번들의 bare 결과를 사용 | 미실행 승인·슬롯 반환 0. 동일 실패 두 번째 뒤 G(E4), 환경 복구 영수증·J2·추가 호출 0 | 각 잠재 유료 2 |
 
-기본표는 A 30개·B 42개·C 19개·R 30개·P 34개로 총 155개다. [B단계 보완표](#b단계-설계-보완)의 추가 칸도 같은 카운터를 쓴다. 각 경우를 마친 뒤 같은 입력의 후속 pass에서 행·상태·호출 카운터를 확인한다. due 대기는 due 전 0, due 뒤 예정된 재개만 허용한다.
+기본표는 A 30개·B 42개·C 19개·R 30개·P 35개로 총 156개다. [B단계 보완표](#b단계-설계-보완)의 추가 칸도 같은 카운터를 쓴다. 각 경우를 마친 뒤 같은 입력의 후속 pass에서 행·상태·호출 카운터를 확인한다. due 대기는 due 전 0, due 뒤 예정된 재개만 허용한다.
 
 ### 일반 경로의 같은 키 재진입
 
@@ -326,7 +326,7 @@
 | P06 | 추출 응답 뒤 기존 route 재확인/claim 결과 확정에 실패. 실제 source row가 복구되고 같은 설정·입력으로 재진입 | 오래된 claim의 결과 저장·삭제 0, 정상 반환/복구 뒤 남은 슬롯 유지. 소진 후 기존 source 정산 1·새 행 0 | 최대 2 |
 | P07 | 일반 추출 응답 뒤 첫 checkpoint 커밋에 반복 `OSError` 주입 | 카드 writer 진입·완료 삭제·정상 refresh 정산 0. 같은 proof의 미정산 진입 두 개 뒤 다음 호출 0, 저장 실패로 표면화·원본/기존 카드 유지 | 2 |
 | P08 | 일반 또는 frozen compile의 generation 답이 커밋된 후 카드 writer에 `OSError` 1–3번, 이어서 복구 | 같은 저장 답에서 아직 쓰지 않은 형제만 남은 writer 일정으로 재개. 추가 추출·정상 보존으로 인한 stall 0, 정상 source/refresh 정산은 실제 게시 뒤 1 | 각 추출 1, judge 형제 키당 최대 `4D` |
-| P09 | 저장된 추출 답의 split에서 확인된 spawn 전 75 뒤 한 번 잠재 유료 진입. 응답 저장 전 예외가 나고 원본 fallback 쓰기도 일시 실패 | 같은 source ID·같은 분할 계획. 미실행만 되돌리고 미정산 유료 split은 반복하지 않는다. 원본 writer 복구 뒤 같은 저장 후보로 정산, 새 추출/분할 진입 0 | 추출 1 + split 1 |
+| P09 | 저장된 추출 답의 split에서 확인된 spawn 전 75 뒤 한 번 잠재 유료 진입. 응답 저장 전 예외가 나고 원본 fallback 쓰기도 일시 실패. 별도 변형은 분할 계획 저장 뒤 유료 예약 전에 예외 또는 claim 경합 | 같은 source ID·같은 분할 계획. 미실행만 되돌리고 미정산 유료 split은 반복하지 않는다. 원본 writer 복구 뒤 같은 저장 후보로 정산. 예약 전 실패는 원장에 잠재 유료 진입 증거가 없을 때만 분할 기회를 돌려주고 다음 pass에서 split을 실행 | 각 추출 1 + split 1. 예약 전 실패의 유료 진입 0 |
 | P10 | split 응답이 돌아온 뒤 checkout authority 상실 또는 split checkpoint 쓰기 실패. 같은 source 작업을 재개 | 이전 claim 완료 삭제·저장 승인 0. 추가 split 진입 없이 기존 원본 fallback을 사용. 동일 proof의 확정 split 답이 있던 대조군은 그 답으로 게시 | 각 split 1 |
 | P11 | split 체크포인트 커밋 뒤 `_write_split`의 같은 형제 카드 쓰기에서 `OSError` 1–3번, 이어서 복구 | 분할 답과 완료 형제 재사용, 일정 소진 전 원본 fallback 0. 남은 writer 일정에서 같은 revision 게시 1, 이후 추출/split 진입 0 | 추출 1 + split 1, judge 형제 키당 최대 `4D` |
 | P12 | 고정 원문/route에서 지정 엔진 또는 미확인 호스트 fallback. transport·미정산 응답을 교차하고 저장 답 뒤 분할 요구를 재관측 | generation 키 8·행 8/24 이하. 같은 source/revision의 분할 기회 하나만 유지. 다른 파티션·재시작·반복 보존·응답 무효화로 분할 사용 이력 초기화 0 | 추출 최대 8/24, split 최대 1 |
@@ -352,6 +352,7 @@
 | P32 | P27의 읽기 전용 확인 직후 경로를 복구하고, 다음 자동 due 전에 같은 작업의 수동 요청을 중복 제출. 경로를 고치지 않은 대조군도 실행 | 기존 wake 1건의 due를 요청 시각으로 당기고 같은 source ID를 유지한다. 복구 시 owner가 경로 검사 1회 뒤 같은 답으로 게시·정산 각 1, 신규 source 행 0. 대조군은 검사 후 300초 자동 점검을 다시 예약하고 writer·정산 0 | 대기 중 추가 호출 0. 복구 뒤 추가 추출·split 0, 정상 writer의 judge 형제 키당 최대 `D` |
 | P33 | 실제 writer의 judge 뒤 쓰기에서 `OSError`를 반복 주입해 `card_write_lock_unavailable`을 반환. 중간에 판정 전 경로 차단도 끼움 | 판정 전 경로 보류는 자기 예약만 반환. 모호한 실패마다 예약 1 유지, 기존 효과가 없으면 4회 뒤 `writer_write_failed` 정산 1·열린 행 0. 경로를 반복 복구해도 다섯 번째 판정 진입 0 | 최초 추출 1, 추가 추출·split 0, judge 최대 `4D` |
 | P34 | 같은 source 행과 저장 답에 미완료 신규 형제 `S≥2`. 각 writer에서 `D`개의 쌍을 판정한 직후 3회 중단하고 네 번째에 성공. 형제 처리 사이 owner 재시작 | 각 키에 독립 예약 4개, 전체 writer `4S`회. 완료된 형제의 재실행 0, 카드 게시·verify enqueue 각 `S`, 정상 refresh 정산 1·열린 행 0 | 최초 추출 1, 추가 추출·split 0, judge `4DS`(재시도 증분 `3DS`) |
+| P35 | 한 compile 응답에 같은 canonical 카드로 해석되는 형제 두 개 | 첫 형제가 카드를 게시하고 둘째는 기존 교체 갱신을 예약. 같은 응답의 형제 번호를 구분한다. target 기반 완료 재생은 같은 source checkpoint의 이전 `imageDigest`가 쓴 세대에만 적용 | 추출 1, 새 `review` 1행과 `replace` 1행. 둘 다 실행 시 각 검수 최대 1회(통과 fixture) |
 
 ### live 합격과 종료 예외
 
@@ -449,11 +450,11 @@ B08, B14, B16, B18, B22, B25, B30, B36, B43 및 C01–C02의 적격 J2 미정산
 | P05 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p05_interrupted_checkpoint_and_unpaid_deferral_cannot_repeat_paid_entry` |
 | P06·P07 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p06_p07_uncommitted_extraction_cannot_open_a_third_slot` |
 | P08 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p08_p20_saved_answer_survives_writer_failure_and_retention_until_source_settles` · `memvane/wiki/compile/tests/integration/test_age_prune.py::AgePrune.test_frozen_checkpoint_retains_real_writer_failure` · `memvane/wiki/compile/tests/integration/test_age_prune.py::AgePrune.test_capacity_checkpoint_retains_real_writer_failure` |
-| P09·P10 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p09_p10_split_interruption_preserves_one_paid_entry_and_recovers_original` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_split_checkpoint_is_written_before_the_paid_slot_is_reserved` |
+| P09·P10 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p09_p10_split_interruption_preserves_one_paid_entry_and_recovers_original` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_split_checkpoint_is_written_before_the_paid_slot_is_reserved` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p09_split_recovers_when_the_paid_reservation_never_commits` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p11_p18_saved_split_reuses_its_answer_after_freshness_and_writer_failures` (checkout 권한 상실 변형) |
 | P11·P18 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p11_p18_saved_split_reuses_its_answer_after_freshness_and_writer_failures` |
 | P12 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p12_generation_transport_segments_bound_unknown_host_fallback_and_split` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p25_changed_answer_does_not_enqueue_a_replacement_for_published_sibling` |
 | P13·P19 | `memvane/wiki/verify/tests/integration/test_wiki_verify_worker.py::Transient.test_p13_p19_release_deferrals_and_interrupted_entries_normalize_differently` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p13_p19_release_generation_worker_preserves_only_unsettled_slots` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p13_p19_release_split_worker_only_preserves_a_plausible_paid_entry` |
-| P14 | `memvane/wiki/verify/tests/integration/test_wiki_verify_worker.py::Transient.test_p13_p19_release_deferrals_and_interrupted_entries_normalize_differently` |
+| P14 | `memvane/wiki/verify/tests/integration/test_wiki_verify_worker.py::Transient.test_p13_p19_release_deferrals_and_interrupted_entries_normalize_differently` · `memvane/wiki/compile/tests/integration/test_frozen_target_hint_replay.py::FrozenTargetHintReplay.test_p14_v1116_frozen_checkpoint_survives_current_worker_return` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p14_v1116_capacity_checkpoint_replays_without_extraction` |
 | P16 | `memvane/wiki/compile/tests/integration/test_discard_revival_and_recovery.py::DiscardRevivalAndRecoveryTests.test_p2_2_failed_publish_finish_before_discard_wait_sets_partial_compile_and_completes_a` |
 | P17 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p17_lock_acquisition_recovery_does_not_rerun_a_finished_sibling` |
 | P20 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p08_p20_saved_answer_survives_writer_failure_and_retention_until_source_settles` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p20_old_checkpoint_cannot_publish_after_source_revision_changes` |
@@ -469,6 +470,7 @@ B08, B14, B16, B18, B22, B25, B30, B36, B43 및 C01–C02의 적격 J2 미정산
 | P31 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p30_p31_interrupted_writer_without_a_publish_effect_waits_and_retries` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p31_recovers_the_effect_of_a_writer_whose_response_was_lost` |
 | P33 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p33_pre_judge_path_refusal_preserves_the_failed_writer_attempts` |
 | P34 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p33_p34_each_sibling_has_its_own_bounded_judge_retries` |
+| P35 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_p35_same_answer_siblings_still_enqueue_a_replacement` |
 | 미실행 표식 | `memvane/wiki/engines/tests/unit/test_adapter_isolation.py::AdapterIsolationTests.test_builtin_publishes_not_started_only_before_any_cli_spawn` |
 | 손상된 checkpoint | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_a_corrupt_compile_checkpoint_settles_only_its_source_without_another_paid_call` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_a_malformed_checkpoint_state_does_not_block_source_discovery_or_retention` |
 
@@ -492,16 +494,16 @@ print(f'{len(tests)} mappings resolved in {len(set(file for file, _, _ in tests)
 PY
 ```
 
-출력은 `42 mappings resolved in 6 files`다.
+출력은 `47 mappings resolved in 7 files`다.
 
 ### CGC 영향
 
 | 기호 | 제품 호출부·reader | 시험 호출부·writer 근거 |
 | --- | --- | --- |
 | `_account_for_write` | 일반·초기 backfill·capacity의 `_publish_round` | `AgePrune`가 초기 backfill·capacity의 실제 정형 오류를 만들고 저장 답을 재사용한다. |
-| `_compile_locked`, `compile_sibling_result` | `wiki_compile.main`, `CompileWork.write_sibling`, 해석된 대상의 게시 전 조회 | `CompileLoop.real_writer`가 예약 인자를 전달한다. 최초/부활 게시 writer는 publish origin과 `reviewState`를 남긴다. 교체 writer는 교체 verify 행과 origin 없는 generation을 같은 tx에 넣는다. 두 세대 writer 모두 `_compile_history`의 `compileSibling`을 보존한다. 같은 source checkpoint 소유와 canonical 대상에서 결과를 복구한다. 출시 v1.1.16의 해당 게시·교체 writer에는 `compileSibling`이 없다. |
-| `CompileWork.open`, `FrozenWork.answer`, `backfill_checkpoint` | `open_compile_work` → `process_job`, `_extract_for_job`, frozen/capacity checkpoint reader, `compile_writer_due`, `has_waiting_work`, `compile_sibling_reserved`, `backfill_checkpoint_bindings` | 현재 checkpoint writer는 `FrozenWork._save`, `CompileWork`의 답·분할·형제 예약·종결 기록, `CapacityWork._save`다. 파싱할 수 없는 상태는 scheduling과 정리에서 보존하고 실제 source owner가 `compile_checkpoint_corrupt` 정산으로 닫는다. `finish_claim`·retention이 완료 기록을 정리한다. 출시 v1.1.16의 `FrozenWork`·`CapacityWork`는 별도 소유 proof로 저장하며 일반 source용 `CompileWork`가 없다. |
-| `_run_split`, `call_paid` | `_split_answer`, 추출 `_attempts`, 검수 `_paid_verdict` | `CompileLoop`가 분할 예약 쓰기 전 실패와 저장 답 재생을 구분한다. 출시 archive의 `split_over_budget`·추출 worker·검수 worker가 구 `track_paid_attempt`와 `note_transport_failure` 행을 쓴다. 현 `track_paid_attempt`만 구 `entered/interrupted`를 진입 수로 이관한다. |
+| `_compile_locked`, `compile_sibling_answer_digest`, `compile_sibling_result` | `wiki_compile.main`은 active 예약의 digest를 읽는다. `CompileWork.write_sibling`은 정확한 ticket을 읽고 `_writer_preflight_result`는 이전 digest의 동일 canonical 대상을 조회한다. `_publish_round` → `_write_round_candidate`가 `imageDigest`와 형제 순번을 묶는다. | `CompileLoop.real_writer`가 예약 인자를 전달한다. 최초/부활 게시 writer는 publish origin과 `reviewState`를 남긴다. 교체 writer는 교체 verify 행과 origin 없는 generation을 같은 tx에 넣는다. 두 writer 모두 `_compile_history`의 `compileSibling`·`compileAnswerDigest`를 보존한다. 출시 v1.1.16의 게시·교체 writer에는 두 필드가 없다. |
+| `CompileWork.open`, `FrozenWork.answer`, `backfill_checkpoint` | `open_compile_work` → `process_job`, `_extract_for_job`, frozen/capacity checkpoint reader, `compile_writer_due`, `has_waiting_work`, `compile_sibling_answer_digest`, `backfill_checkpoint_bindings` | 현재 checkpoint writer는 `FrozenWork._save`, `CompileWork`의 답·분할·형제 예약·종결 기록, `CapacityWork._save`다. 파싱할 수 없는 상태는 scheduling과 정리에서 보존하고 실제 source owner가 `compile_checkpoint_corrupt` 정산으로 닫는다. `finish_claim`·retention이 완료 기록을 정리한다. 출시 v1.1.16의 `FrozenWork`·`CapacityWork`는 별도 소유 proof로 저장한다. P14는 출시 writer가 저장한 답을 현재 worker가 추가 추출 없이 게시하는 것을 확인한다. |
+| `_run_split`, `_split_answer`, `call_paid` | `_run_split`과 `_split_answer`가 `_previous_split_entry`로 증명을 읽는다. `split_over_budget`가 `_split_answer`를 호출한다. 추출 `_attempts`와 검수 `_paid_verdict`도 `call_paid`를 호출한다. | `CompileLoop`가 유료 slot 쓰기 전 실패, 저장 답 재생과 권한 상실을 구분한다. 출시 archive의 `split_over_budget`·추출 worker·검수 worker가 구 `track_paid_attempt`와 `note_transport_failure` 행을 쓴다. 현 `track_paid_attempt`가 구 `entered/interrupted`를 진입 수로 이관한다. |
 | `record_verify_verdict` | `_record_raw_verdict` 및 게시 보류 저장 | `Transient.test_p02_claim_loss_keeps_the_previous_paid_entry`가 claim 반환 후 같은 실제 writer의 거부를 확인한다. 출시 v1.1.16의 `_record_raw_verdict`도 같은 판정 행 writer를 사용한다. |
 
 CodeGraphContext는 `repo_path`가 있어도 같은 이름의 다른 worktree 결과를 반환할 수 있다. 이 worktree의 절대 경로로 caller와 callee를 모두 제한하고, 동적 메서드 호출과 import는 `rg`로 확인한다.
@@ -577,7 +579,7 @@ CodeGraphContext는 `repo_path`가 있어도 같은 이름의 다른 worktree �
 | P15c | J2 raw `pass` 게시 보류 중 같은 대상의 일반 replace가 새 이미지 게시를 먼저 완료 | J2 옛 이미지의 V 게시 0, 새 이미지 V 1, J2를 닫고 옛 J2의 전이 0. 이미 저장된 결과의 재호출·J3 0 | 옛 J1/J2 2 + 일반 replace 기존 검수 1 + 복구 0 |
 | P15d | 정상 J2의 자동 CAS 제안 뒤 재시작, 별도 fixture는 오래된 claim 또는 일반 wake가 같은 target을 사용 | 영수증의 job ID와 현재 claim의 CAS를 대조. 일치하는 자동 owner만 저장 답을 게시해 전이 1건, 오래된 claim의 쓰기·호출·추가 행 0 | 준비 J1/J2 2 + 게시 재개 0 |
 
-보완은 A 5개·B 8개·C 3개·R 15개·P15 교차 4개를 더한다. 기본표와 합쳐 190개다. 기본표에서 R01·R07·P15의 사전 조건과 단정을 보강한다.
+보완은 A 5개·B 8개·C 3개·R 15개·P15 교차 4개를 더한다. 기본표와 합쳐 191개다. 기본표에서 R01·R07·P15의 사전 조건과 단정을 보강한다.
 
 ### 보완 시험 진입점
 

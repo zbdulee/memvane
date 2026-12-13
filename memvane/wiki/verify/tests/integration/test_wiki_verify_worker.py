@@ -491,24 +491,26 @@ class Transient(VerifyCase):
         self.assertIn('test-card.md', self.queued())
 
     def test_p01_interrupted_answers_keep_slots_through_unpaid_deferrals(self):
-        self.setup()
-        job_id = self.rows()[0]['job_id']
-        marker = {'_notStarted': {'version': 1, 'reason': 'admission'}}
-        paid = SimpleNamespace(returncode=0, stdout=json.dumps(PASS), stderr='')
-        unpaid = SimpleNamespace(returncode=75, stdout=json.dumps(marker), stderr='')
-        with mock.patch('memvane.runtime.api.provider_run', side_effect=[paid, unpaid, paid]) as adapter, \
-                mock.patch.object(worker, '_record_raw_verdict', side_effect=OSError('interrupted')) as commit:
-            with self.assertRaises(OSError):
-                self.run_verify()
-            self.assertEqual(self.run_verify()['processed'], 0)
-            with self.assertRaises(OSError):
-                self.run_verify()
-            for _ in range(4):
-                self.run_verify()
-        self.assertEqual((adapter.call_count, commit.call_count), (3, 2))
-        row, = self.rows()
-        self.assertEqual((row['job_id'], row['state'], row['reason']), (job_id, 'dropped', 'requeue_exhausted'))
-        self.assert_status('generated')
+        for code, reason in ((75, 'admission'), (127, 'cli_absent')):
+            with self.subTest(code=code):
+                self.setup()
+                job_id = self.rows()[0]['job_id']
+                marker = {'_notStarted': {'version': 1, 'reason': reason}}
+                paid = SimpleNamespace(returncode=0, stdout=json.dumps(PASS), stderr='')
+                unpaid = SimpleNamespace(returncode=code, stdout=json.dumps(marker), stderr='')
+                with mock.patch('memvane.runtime.api.provider_run', side_effect=[paid, unpaid, paid]) as adapter, \
+                        mock.patch.object(worker, '_record_raw_verdict', side_effect=OSError('interrupted')) as commit:
+                    with self.assertRaises(OSError):
+                        self.run_verify()
+                    self.assertEqual(self.run_verify()['processed'], 0)
+                    with self.assertRaises(OSError):
+                        self.run_verify()
+                    for _ in range(4):
+                        self.run_verify()
+                self.assertEqual((adapter.call_count, commit.call_count), (3, 2))
+                row, = self.rows()
+                self.assertEqual((row['job_id'], row['state'], row['reason']), (job_id, 'dropped', 'requeue_exhausted'))
+                self.assert_status('generated')
 
     def test_p13_p19_release_deferrals_and_interrupted_entries_normalize_differently(self):
         from memvane.wiki.pipeline import api as pipeline

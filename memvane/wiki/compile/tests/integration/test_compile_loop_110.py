@@ -196,7 +196,13 @@ class CompileLoop(FixtureCase):
             self.assertEqual(store.prune_terminal(time.time_ns() + 31 * 86400 * 10**9)['backfillCheckpoints'], 0)
             self.assertEqual(store.backfill_checkpoint(key), snapshot)
             self.assertEqual(store.queued_jobs('source'), [source])
-        with patch.object(time, 'time', return_value=now + 30):
+        for elapsed in (30, 150):
+            with self.subTest(writer_retry=elapsed), patch.object(time, 'time', return_value=now + elapsed), \
+                    patch.object(verify, 'publish_first_card', side_effect=OSError('still unable to write')) as write:
+                self.assertEqual(self.worker_pass()['remaining'], 1)
+                write.assert_called_once()
+                self.assertEqual(self.calls, [SOURCE])
+        with patch.object(time, 'time', return_value=now + 750):
             self.assertEqual(self.worker_pass()['remaining'], 0)
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             self.assertIsNone(store.backfill_checkpoint(key))
@@ -285,24 +291,69 @@ class CompileLoop(FixtureCase):
             self.assertFalse(any(':split:' in key or key.startswith('split:') for key in keys), keys)
         self.assertEqual(self.calls, [SOURCE])
 
+    def test_p09_split_recovers_when_the_paid_reservation_never_commits(self):
+        from memvane.learning import api as learning
+        from memvane.wiki.pipeline import api as pipeline
+
+        real_call = job_extraction.call_paid
+        self.writer = self.real_writer
+        for index, outcome in enumerate(('exception', 'paid_attempt_raced'), 1):
+            with self.subTest(outcome=outcome):
+                self.edit(f'Source revision for {outcome}.\n')
+                self.answer = {'candidates': [{'title': f'Original {index}', 'summary': 'Oversized original.'}]}
+                calls = []
+
+                def extract(_argv, payload, _timeout, _root):
+                    split = 'split' in payload
+                    calls.append(split)
+                    return ({'candidates': [{'title': f'Part {index}', 'summary': 'Small split output.'}]}
+                            if split else self.answer), None, 0
+
+                def reserve(root, engine, key, proof, invoke, **kwargs):
+                    if ':split:' in key:
+                        if outcome == 'exception':
+                            raise OSError('failed before creating the paid reservation')
+                        return None, outcome, None
+                    return real_call(root, engine, key, proof, invoke, **kwargs)
+
+                with patch.object(self, 'extract', extract), patch.object(learning, 'measure_card', measure_oversized_fixture):
+                    with patch.object(job_extraction, 'call_paid', side_effect=reserve):
+                        if outcome == 'exception':
+                            with self.assertRaises(OSError):
+                                self.worker_pass()
+                        else:
+                            self.assertEqual(self.worker_pass()['remaining'], 1)
+                    with pipeline.open_pipeline(self.root, readonly=True) as store:
+                        self.assertFalse(any(':split:' in key for key in store.suppression_rows('paid_attempt')))
+                        self.assertEqual(len(store.queued_jobs('source')), 1)
+                    self.assertEqual(self.worker_pass()['remaining'], 0)
+                self.assertEqual(calls, [False, True])
+                self.assertTrue((self.root / f'.memvane/wiki/concepts/part-{index}.md').is_file())
+
     def test_p11_p18_saved_split_reuses_its_answer_after_freshness_and_writer_failures(self):
+        for failures, authority_lost in ((1, False), (2, True), (3, False)):
+            with self.subTest(failures=failures, authority_lost=authority_lost):
+                self.check_saved_split(failures, authority_lost)
+
+    def check_saved_split(self, failures, authority_lost):
         from memvane.learning import api as learning
         from memvane.wiki.pipeline import api as pipeline
         from memvane.wiki.verify import api as verify
 
-        self.edit()
+        self.edit(f'Synthetic source for {failures} retries.\n')
         self.answer = {'candidates': [{'title': 'Original', 'summary': 'Oversized original.'}]}
         self.writer = self.real_writer
         adapter_calls = []
         split_saved = False
         remember = backfill_work.CompileWork.remember_split
         compare = job_extraction.wiki_freshness.compare_revision
+        recheck = workspace.recheck
 
         def extract(_argv, payload, _timeout, _root):
             is_split = 'split' in payload
             adapter_calls.append(is_split)
             if is_split:
-                return {'candidates': [{'title': 'Part', 'summary': 'Small split outcome.'}]}, None, 0
+                return {'candidates': [{'title': f'Part {failures}', 'summary': 'Small split outcome.'}]}, None, 0
             return self.answer, None, 0
 
         def remember_then_obscure(work, *args):
@@ -311,27 +362,43 @@ class CompileLoop(FixtureCase):
             split_saved = True
 
         def obscure_after_save(*args, **kwargs):
-            return ('unknown', None) if split_saved else compare(*args, **kwargs)
+            return ('unknown', None) if split_saved and not authority_lost else compare(*args, **kwargs)
+
+        def check_authority(*args, **kwargs):
+            if split_saved and authority_lost:
+                raise ValueError('selected_compile_proof_changed')
+            return recheck(*args, **kwargs)
 
         now = time.time()
+        schedule = (0, 30, 150, 750)
+        with pipeline.open_pipeline(self.root) as store:
+            initial = len(store.generation_records())
         with patch.object(self, 'extract', extract), patch.object(learning, 'measure_card', measure_oversized_fixture), \
-                patch.object(time, 'time', return_value=now):
+                patch.object(time, 'time', return_value=now) as clock:
             with patch.object(backfill_work.CompileWork, 'remember_split', remember_then_obscure), \
-                    patch.object(job_extraction.wiki_freshness, 'compare_revision', obscure_after_save):
-                self.assertEqual(self.worker_pass()['remaining'], 1)
+                    patch.object(job_extraction.wiki_freshness, 'compare_revision', obscure_after_save), \
+                    patch.object(workspace, 'recheck', check_authority):
+                if authority_lost:
+                    with self.assertRaisesRegex(ValueError, 'selected_compile_proof_changed'):
+                        self.worker_pass()
+                else:
+                    self.assertEqual(self.worker_pass()['remaining'], 1)
             self.assertTrue(split_saved)
             with patch.object(verify, 'publish_first_card', return_value=False) as publish:
-                self.assertEqual(self.worker_pass()['remaining'], 1)
-                publish.assert_called_once()
+                for elapsed in schedule[:failures]:
+                    clock.return_value = now + elapsed
+                    self.assertEqual(self.worker_pass()['remaining'], 1)
+                self.assertEqual(publish.call_count, failures)
             with pipeline.open_pipeline(self.root, readonly=True) as store:
-                self.assertEqual(store.generation_records(), [])
-            with patch.object(time, 'time', return_value=now + 30):
-                self.assertEqual(self.worker_pass()['remaining'], 0)
+                self.assertEqual(len(store.generation_records()), initial)
+            clock.return_value = now + schedule[failures]
+            self.assertEqual(self.worker_pass()['remaining'], 0)
         self.assertEqual(adapter_calls, [False, True])
         self.assertEqual(self.settled(), {})
         with pipeline.open_pipeline(self.root, readonly=True) as store:
-            generation, = store.generation_records()
-            self.assertTrue(generation['targetPath'].endswith('/part.md'))
+            generations = store.generation_records()
+            self.assertEqual(len(generations), initial + 1)
+            self.assertTrue(any(g['targetPath'].endswith(f'/part-{failures}.md') for g in generations))
 
     def released_attempts(self, scope, scenario, source_id=None, oversized=None):
         repo = Path(__file__).resolve().parents[5]
@@ -418,6 +485,37 @@ assert calls == cycles, calls
                     self.assertEqual(self.settled()[event['eventId']]['reason'], 'paid_attempt_stalled')
                 else:
                     self.assertTrue((self.root / f'.memvane/wiki/concepts/route-{index}.md').exists())
+
+    def test_p14_v1116_capacity_checkpoint_replays_without_extraction(self):
+        from memvane.wiki.pipeline import api as pipeline
+
+        self.edit()
+        self.assertEqual(worker.recover_pending_refreshes(self.root, self.config, self.queue), 1)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            source, = store.queued_jobs('source')
+        revision = self.project.revision(self.root / SOURCE)
+        answer = {'candidates': [{'title': 'Archived response', 'summary': 'Synthetic saved route.'}]}
+        repo = Path(__file__).resolve().parents[5]
+        bundle = archived_tag(repo, self.tmp, 'v1.1.16')
+        result = subprocess.run([sys.executable, '-B', '-c', '''
+import json
+import sys
+from pathlib import Path
+from memvane.wiki.compile import backfill_work
+
+assert Path(backfill_work.__file__).is_relative_to(Path.cwd())
+queue, source, revision, answer = json.load(sys.stdin)
+work = backfill_work.CapacityWork.open(Path(queue), source, revision, resume_only=False)
+assert work.prepare(answer, 'claude') == answer
+'''], input=json.dumps([str(self.queue), source['payload'], revision, answer]), cwd=bundle, text=True,
+                                capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(len(store.suppressions('capacity_answer')), 1)
+        self.writer = self.real_writer
+        self.assertEqual(self.worker_pass()['remaining'], 0)
+        self.assertEqual((self.calls, self.queued()), ([], []))
+        self.assertTrue((self.root / '.memvane/wiki/concepts/archived-response.md').is_file())
 
     def test_p13_p19_release_split_worker_only_preserves_a_plausible_paid_entry(self):
         from memvane.learning import api as learning
@@ -594,26 +692,34 @@ assert calls == cycles, calls
         self.assertEqual(self.settled()[event['eventId']]['reason'], 'writer_process_failed')
 
     def test_p21_response_rejection_reextracts_only_the_remaining_slot(self):
-        self.edit()
         self.writer = self.real_writer
-        self.answer = {'candidates': [{'title': 'Canoe'}]}
-        self.assertEqual(self.worker_pass()['remaining'], 1)
-        self.answer['candidates'][0]['summary'] = 'Synthetic route summary.'
-        self.assertEqual(self.worker_pass()['remaining'], 0)
-        self.assertEqual(self.worker_pass()['remaining'], 0)
-        self.assertEqual(self.calls, [SOURCE, SOURCE])
-        self.assertEqual(len(list((self.root / '.memvane/wiki').glob('**/canoe.md'))), 1)
-        self.assertEqual(self.settled(), {})
+        for index, candidate in enumerate(({'title': 'Canoe'}, {}), 1):
+            with self.subTest(candidate=candidate):
+                self.edit(f'Source revision for rejection {index}.\n')
+                count = len(self.calls)
+                self.answer = {'candidates': [candidate]}
+                self.assertEqual(self.worker_pass()['remaining'], 1)
+                self.answer = {'candidates': [{'title': f'Canoe {index}', 'summary': 'Synthetic route summary.'}]}
+                self.assertEqual(self.worker_pass()['remaining'], 0)
+                self.assertEqual(self.worker_pass()['remaining'], 0)
+                self.assertEqual(self.calls[count:], [SOURCE, SOURCE])
+                self.assertTrue((self.root / f'.memvane/wiki/concepts/canoe-{index}.md').is_file())
+                self.assertEqual(self.settled(), {})
 
     def test_p22_response_rejection_settles_and_cannot_bill_a_third_generation(self):
-        event = self.edit()
         self.writer = self.real_writer
-        self.answer = {'candidates': [{'title': 'Canoe'}]}
-        self.assertEqual(self.worker_pass()['remaining'], 1)
-        for _ in range(3):
-            self.assertEqual(self.worker_pass()['remaining'], 0)
-        self.assertEqual(self.calls, [SOURCE, SOURCE])
-        self.assertEqual(self.settled()[event['eventId']]['reason'], 'writer_response_rejected')
+        variants = ({'title': 'Canoe'}, {'summary': 'Synthetic route summary.'})
+        for index, second in enumerate(variants, 1):
+            with self.subTest(second=second):
+                event = self.edit(f'Source revision for terminal rejection {index}.\n')
+                count = len(self.calls)
+                self.answer = {'candidates': [{'title': 'Canoe'}]}
+                self.assertEqual(self.worker_pass()['remaining'], 1)
+                self.answer = {'candidates': [second]}
+                for _ in range(3):
+                    self.assertEqual(self.worker_pass()['remaining'], 0)
+                self.assertEqual(self.calls[count:], [SOURCE, SOURCE])
+                self.assertEqual(self.settled()[event['eventId']]['reason'], 'writer_response_rejected')
 
     def test_p24_invalidation_crash_reuses_the_rejected_answer_only_before_commit(self):
         from memvane.wiki.pipeline import api as pipeline
@@ -764,6 +870,24 @@ assert calls == cycles, calls
             self.assertEqual(sorted(row['targetPath'].rsplit('/', 1)[-1] for row in store.generation_records()),
                              ['canoe.md', 'raft.md'])
         self.assertEqual(calls, [False, True, False])
+
+    def test_p35_same_answer_siblings_still_enqueue_a_replacement(self):
+        from memvane.wiki.pipeline import api as pipeline
+
+        self.config['compile']['verify']['enabled'] = True
+        self.edit()
+        self.writer = self.real_writer
+        self.answer = {'candidates': [{'title': 'Canoe', 'summary': summary} for summary in
+                                      ('First description.', 'Second description.')]}
+        self.assertEqual(self.worker_pass()['remaining'], 0)
+        self.assertEqual(self.worker_pass()['remaining'], 0)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            generations = store.generation_records()
+            review, replace = store.open_verify_jobs()
+        self.assertEqual([row['action'] for row in generations], ['created', 'updated'])
+        self.assertEqual(len({row['targetPath'] for row in generations}), 1)
+        self.assertEqual((review['payload']['kind'], replace['payload']['kind']), ('review', 'replace'))
+        self.assertEqual(self.calls, [SOURCE])
 
     def test_a_corrupt_compile_checkpoint_settles_only_its_source_without_another_paid_call(self):
         self.check_corrupt_compile_checkpoint(malformed_state=False)

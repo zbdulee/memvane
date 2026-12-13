@@ -319,6 +319,8 @@ def _run_split(root, answer, target, source_revision, work, partition, split_inp
 
     extracted, reason, code = call_paid(root, answer.engine, key, proof, invoke, claim_token=SOURCE_CLAIM.get())
     if regular:
+        if reason == 'paid_attempt_raced':
+            return None  # The next claim checks the ledger before reusing this reservation.
         if reason in ('resource_deferred', LIMIT_REASON) or code == 127:
             if work.state.get('splitUsed'):
                 work.release_split()  # Rule 1: the trusted non-entry does not consume the opportunity.
@@ -346,7 +348,12 @@ def _split_answer(root, splittable, answer, target, source_revision, work, max_c
     split_input = {'cards': [{k: v for k, v in card.items() if k != '_candidate'} for card in splittable[:20]]}
     partition = hashlib.sha256(json.dumps(split_input, sort_keys=True).encode()).hexdigest()
     regular = isinstance(work, CompileWork)
-    if regular and work.state.get('splitPartition') != partition:
+    previous = work.state.get('splitPartition') if regular else None
+    if regular and work.state.get('splitUsed') and cached is None and isinstance(previous, str):
+        key, proof = _attempt_identity({}, target, source_revision, answer.engine, 'split:' + previous)
+        if not _previous_split_entry(root, key, proof):
+            work.release_split()  # Rule 1: no paid reservation exists for the persisted partition.
+    if regular and previous != partition:
         cached = None
     if max_cards <= 0:
         return None, 'cards_per_source_cap', None

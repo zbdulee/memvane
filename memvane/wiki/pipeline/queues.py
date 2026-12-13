@@ -273,24 +273,27 @@ class JobQueueMixin:
             "AND json_extract(a.value, '$.due') > ?", (key, now)).fetchone()
         return row['due']
 
-    def compile_sibling_reserved(self, ticket):
+    def compile_sibling_answer_digest(self, ticket):
         checkpoint, sep, sibling = ticket.partition(':')
         if not sep:
-            return False
-        return self._conn.execute(
-            "SELECT 1 FROM backfill_checkpoints AS b JOIN compile_jobs AS c "
+            return None
+        row = self._conn.execute(
+            "SELECT json_extract(b.state_json, '$.imageDigest') AS digest "
+            "FROM backfill_checkpoints AS b JOIN compile_jobs AS c "
             "ON c.job_id=CASE WHEN json_valid(b.state_json) THEN json_extract(b.state_json, '$.binding.sourceJobId') END "
             "JOIN json_each(CASE WHEN json_valid(b.state_json) THEN b.state_json END, '$.writerAttempts') AS a "
-            "WHERE b.binding_digest=? AND a.key=? AND c.state='claimed'", (checkpoint, sibling)).fetchone() is not None
+            "WHERE b.binding_digest=? AND a.key=? AND c.state='claimed'", (checkpoint, sibling)).fetchone()
+        return row['digest'] if row is not None else None
 
-    def compile_sibling_result(self, ticket, *, target_path=None):
+    def compile_sibling_result(self, ticket, *, target_path=None, answer_digest=None):
         """Replay a sibling's committed effect, including after the answer changes."""
         lookup = "json_extract(row_json, '$.compileSibling')=?"
         params = (ticket,)
         if target_path is not None:
             owner = ticket.partition(':')[0] + ':'
-            lookup = "target_path=? AND substr(json_extract(row_json, '$.compileSibling'), 1, ?)=?"
-            params = (target_path, len(owner), owner)
+            lookup = ("target_path=? AND substr(json_extract(row_json, '$.compileSibling'), 1, ?)=? "
+                      "AND json_extract(row_json, '$.compileAnswerDigest') != ?")
+            params = (target_path, len(owner), owner, answer_digest)
         row = self._conn.execute(
             f'SELECT row_json, origin_key FROM card_generations WHERE {lookup} ORDER BY id DESC LIMIT 1',
             params).fetchone()
