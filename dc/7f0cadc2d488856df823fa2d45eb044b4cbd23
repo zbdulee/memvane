@@ -1,0 +1,14 @@
+memvane/wiki/verify/tests/integration/test_wiki_verify_worker.py
+  h_42d950683aaaea 593,595,597,602
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "dc7f0cadc2d488856df823fa2d45eb044b4cbd23",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
