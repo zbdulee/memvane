@@ -1,0 +1,24 @@
+README.md
+  h_42d950683aaaea 168,198-199,202-204
+docs/dev/progress-1.1.17-skippaths.md
+  h_42d950683aaaea 5,200-201,241,282,303,356,365,367
+docs/privacy.md
+  h_42d950683aaaea 89-96
+docs/settings.md
+  h_42d950683aaaea 10,18,26-27,32
+skills/setup/SKILL.md
+  h_42d950683aaaea 22
+skills/skip-paths/SKILL.md
+  h_42d950683aaaea 10-12
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "5d4bd4635b3b41dfcac7968fcb91054845617f12",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
