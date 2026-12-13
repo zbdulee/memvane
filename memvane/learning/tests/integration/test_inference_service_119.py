@@ -16,7 +16,7 @@ import threading
 import time
 import types
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from memvane.learning.tests.unit.test_context_learning_prediction_pairing import (
     TOK, _stub_laya, card)
@@ -24,7 +24,7 @@ from memvane.learning.tests.unit.test_context_learning_chunked_pairing import FA
 from memvane.learning.tests.integration.test_context_learning_inference_service import (
     admit, exchange, shutdown_idle)
 from memvane.learning.context_learning import (
-    adapter, inference_identity as identity, inference_score, inference_service as service,
+    adapter, adapter_binding, inference_client, inference_identity as identity, inference_score, inference_service as service,
     inference_timing, live_select, local_cycle)
 from memvane.learning.context_learning.contracts import digest
 from memvane.learning.context_learning.store import canonical
@@ -205,13 +205,41 @@ class CancellationTests(ServedAdapterBase):
         answered = service.resident._read(half)
         self.assertEqual(answered['status'], 'deadline_expired')
         self.assertIsNone(answered['prediction'])
+        self.assertEqual(answered['timing']['worker_phase'], 'dequeue')
+        self.assertIn('worker_deadline_left_ms', answered['timing'])
         self.assertEqual(exchange(self.root, wire_envelope('D'))['status'], 'ok')
         self.assertEqual((self.model.count('C1'), self.model.count('C2')), (0, 0))
         self.assertEqual(self.model.calls, ['warm', 'W', 'W', 'D'])
 
 
 class FailureTimingTests(ServedAdapterBase):
-    def test_a_cancelled_reply_carries_only_closed_numeric_timing_with_its_counts(self):
+    def test_worker_with_half_a_second_never_calls_initial_validation(self):
+        coordinator = types.SimpleNamespace(inference=lambda *_: contextlib.nullcontext(),
+                                            inference_compute=lambda *_: contextlib.nullcontext())
+        validate = Mock(side_effect=AssertionError('initial validation started'))
+        engine = Mock()
+        clock = types.SimpleNamespace(monotonic=lambda: 10, perf_counter=lambda: 10)
+        with patch.object(inference_score, 'time', clock):
+            reply = inference_score.infer(engine, coordinator, validate, {'namespace': 'one'},
+                                          10.5, 0.0, cancelled=lambda: False, failure=service._failure)
+        self.assertEqual((reply['status'], reply['prediction']), ('deadline_expired', None))
+        self.assertEqual((reply['timing']['worker_phase'], reply['timing']['worker_deadline_left_ms']),
+                         ('admission_floor', 500))
+        self.assertNotIn('initial_validation_seconds', reply['timing'])
+        validate.assert_not_called()
+        engine.run.assert_not_called()
+
+    def test_expired_envelope_identifies_listener_refusal_before_queue(self):
+        self.serve({'late': edit_request('late', 1)})
+        now = time.time()
+        response = exchange(self.root, {'tag': 'late', 'namespace': 'test',
+                                         'queued_at_epoch': now - 2, 'deadline_epoch': now - 1})
+        self.assertEqual((response['status'], response['prediction']), ('deadline_expired', None))
+        self.assertEqual(response['timing']['worker_phase'], 'before_queue')
+        self.assertLess(response['timing']['worker_deadline_left_ms'], 0)
+        self.assertEqual(self.model.calls, [])
+
+    def test_a_cancelled_reply_carries_only_closed_timing_with_its_counts(self):
         # Item 15, over the wire: the client half-closes so it can still read.
         self.serve({'warm': edit_request('warm', 1), 'A': edit_request('A', 6)})
         self.assertEqual(exchange(self.root, wire_envelope('warm'))['status'], 'ok')
@@ -224,9 +252,12 @@ class FailureTimingTests(ServedAdapterBase):
         self.assertEqual((reply['status'], reply['prediction']), ('deadline_expired', None))
         timing = reply['timing']
         self.assertLessEqual(set(timing), inference_timing.KEYS)
-        for key, value in timing.items():
-            self.assertIn(type(value), (int, float), key)
-            self.assertGreaterEqual(value, 0, key)
+        self.assertEqual(timing['worker_phase'], 'forward')
+        self.assertIn(type(timing['worker_deadline_left_ms']), (int, float))
+        for key in inference_timing.SECONDS:
+            if key in timing:
+                self.assertIn(type(timing[key]), (int, float), key)
+                self.assertGreaterEqual(timing[key], 0, key)
         for key in inference_timing.COUNTS:
             if key in timing:
                 self.assertIs(type(timing[key]), int, key)
@@ -251,6 +282,36 @@ class FailureTimingTests(ServedAdapterBase):
                                'planned_pairs': 4, 'cancelled_after_batches': 0, 'attempts': 1})
         for bad in (True, -1, 1.0, '2', None):
             self.assertNotIn('batches', inference_timing.clean({'batches': bad}), bad)
+
+    def test_clean_keeps_only_known_phases_and_finite_signed_remaining_time(self):
+        row = inference_timing.clean({'client_phase': 'receive', 'client_deadline_left_ms': -0.5,
+                                      'worker_phase': '/private/unsafe', 'worker_deadline_left_ms': 1})
+        self.assertEqual(row, {'client_phase': 'receive', 'client_deadline_left_ms': -0.5})
+        for bad in (True, float('inf'), float('nan'), '0'):
+            with self.subTest(bad=bad):
+                self.assertEqual(inference_timing.clean({'worker_phase': 'reply', 'worker_deadline_left_ms': bad}),
+                                 {'worker_phase': 'reply'})
+
+    def test_legacy_reply_reader_accepts_a_new_worker_reply_with_extra_timing(self):
+        self.serve({'ok': edit_request('ok', 1)})
+        response = exchange(self.root, wire_envelope('ok'))
+        self.assertEqual(set(response), {'status', 'prediction', 'timing'})
+        # The older client observes existing measurements and ignores unknown
+        # timing keys, so adding a diagnostic must preserve this wire shape.
+        self.assertEqual(response['status'], 'ok')
+        self.assertEqual(response['prediction']['predictions'][0]['request_id'], 'ok')
+        self.assertIn(type(response['timing']['forward_seconds']), (int, float))
+        self.assertEqual(response['timing']['worker_phase'], 'reply')
+
+        now = time.time()
+        response = exchange(self.root, {'tag': 'late', 'namespace': 'test',
+                                         'queued_at_epoch': now - 2, 'deadline_epoch': now - 1})
+        with patch.object(inference_client, 'clean',
+                          side_effect=lambda timing: {'resident_wall_seconds': timing['resident_wall_seconds']}), \
+                self.assertRaises(service.ServiceFailure) as caught:
+            inference_client.answer(response, time.perf_counter())
+        self.assertEqual(caught.exception.code, 'deadline_expired')
+        self.assertEqual(set(caught.exception.timing), {'resident_wall_seconds'})
 
 
 class EnvelopeTimingTests(ServedAdapterBase):
@@ -288,6 +349,83 @@ class EnvelopeTimingTests(ServedAdapterBase):
         self.assertEqual(self.model.calls, ['ok', 'ok'])
 
 
+class PredictionTransportTimingTests(unittest.TestCase):
+    def predict(self, *, fail_at=None, reply=None):
+        from memvane.runtime import api as runtime_api
+
+        with tempfile.TemporaryDirectory(prefix='mv-p-', dir='/tmp') as temporary, \
+                contextlib.ExitStack() as stack:
+            root = Path(temporary).resolve()
+            now = [10.0]
+            clock = types.SimpleNamespace(monotonic=lambda: now[0], perf_counter=lambda: now[0],
+                                          time=lambda: 1000.0 + now[0])
+            socket_context = MagicMock()
+            conn = socket_context.__enter__.return_value
+
+            def timeout(*_args):
+                now[0] = 13.25
+                raise socket.timeout()
+
+            for phase, operation in (('connect', conn.connect), ('send', conn.sendall),
+                                     ('receive', conn.recv)):
+                if fail_at == phase:
+                    operation.side_effect = timeout
+            if reply is not None:
+                conn.recv.return_value = (json.dumps(reply) + '\n').encode()
+
+            def ensure(*_args, **_options):
+                if fail_at == 'before_connect':
+                    now[0] = 13.25
+
+            coordinator = types.SimpleNamespace(inference=lambda *_: contextlib.nullcontext())
+            for target in (patch.object(service, 'time', clock),
+                           patch.object(inference_client, 'time', clock),
+                           patch.object(service.resident, 'time', clock),
+                           patch.object(service, '_make_envelope', return_value={'namespace': 'test'}),
+                           patch.object(service, 'service_root', return_value=root),
+                           patch.object(service, '_ensure', side_effect=ensure),
+                           patch.object(service.resident, '_same_owner', return_value=True),
+                           patch.object(service.socket, 'socket', return_value=socket_context),
+                           patch.object(runtime_api, 'coordinator', return_value=coordinator)):
+                stack.enter_context(target)
+            return service.predict(root, {'trainerArgv': [sys.executable]}, {}, '0' * 64, deadline=13.0)
+
+    def test_socket_failures_identify_the_stage_and_preserve_negative_remaining_time(self):
+        for phase in ('before_connect', 'connect', 'send', 'receive'):
+            with self.subTest(phase=phase), self.assertRaises(service.ServiceFailure) as caught:
+                self.predict(fail_at=phase)
+            self.assertEqual(caught.exception.code, 'deadline_expired')
+            timing = caught.exception.timing
+            self.assertEqual((timing['client_phase'], timing['client_deadline_left_ms']), (phase, -250))
+            self.assertNotIn('worker_phase', timing)
+            self.assertNotIn('worker_deadline_left_ms', timing)
+
+    def test_index_error_keeps_the_client_phase(self):
+        with patch.object(service.resident, '_read', side_effect=IndexError), \
+                self.assertRaises(IndexError) as caught:
+            self.predict()
+        self.assertEqual((caught.exception.timing['client_phase'],
+                          caught.exception.timing['client_deadline_left_ms']), ('receive', 3000))
+
+    def test_new_client_keeps_old_worker_empty_timing_absent(self):
+        with self.assertRaises(service.ServiceFailure) as caught:
+            self.predict(reply={'status': 'deadline_expired', 'prediction': None, 'timing': {}})
+        self.assertEqual(caught.exception.code, 'deadline_expired')
+        timing = caught.exception.timing
+        self.assertEqual((timing['client_phase'], timing['client_deadline_left_ms']), ('worker_reply', 3000))
+        self.assertNotIn('worker_phase', timing)
+        self.assertNotIn('worker_deadline_left_ms', timing)
+
+    def test_new_client_keeps_worker_failure_phase_and_remaining_time(self):
+        with self.assertRaises(service.ServiceFailure) as caught:
+            self.predict(reply={'status': 'deadline_expired', 'prediction': None, 'timing': {
+                'worker_phase': 'final_revalidation', 'worker_deadline_left_ms': -7}})
+        self.assertEqual(caught.exception.code, 'deadline_expired')
+        timing = caught.exception.timing
+        self.assertEqual((timing['client_phase'], timing['worker_phase'], timing['worker_deadline_left_ms']),
+                         ('worker_reply', 'final_revalidation', -7))
+
+
 def _private(path, value):
     path.write_text(json.dumps(value))
     path.chmod(0o600)
@@ -309,10 +447,9 @@ class RequestKeyTests(unittest.TestCase):
         # is outside this request-key contract.
         _private(self.state / 'experimental-checkpoint.json', {
             'schema_version': 1, 'artifact_path': str(self.artifact), 'artifact_sha256': self.sha})
-        self.raw = {'schema': 'qmd-live-selector-v1', 'trainerArgv': [], 'timeoutSeconds': 5,
-                    'maxRssMib': 512}
-        policy = {**self.raw, 'trainerArgv': [sys.executable, str(Path(adapter.__file__).resolve()),
-                                              str(self.state)]}
+        self.raw = {'schema': 'qmd-live-selector-v1', 'timeoutSeconds': 5, 'maxRssMib': 512,
+                    'trainerArgv': [sys.executable, str(Path(adapter.__file__).resolve()), str(self.state)]}
+        _private(self.state / 'live-selector.json', self.raw)
 
         class Trainer:
             def __init__(inner, *_a, **_k):
@@ -320,10 +457,9 @@ class RequestKeyTests(unittest.TestCase):
 
             def validate_prediction(inner, *, cwd):
                 return {'runtime_identity_sha256': 'r' * 64, 'base_model_sha256': 'm' * 64}
-        for target in (patch.object(service, '_policy', return_value=(self.raw, policy)),
-                       patch.object(local_cycle, 'VerifiedLayaTrainer', Trainer)):
-            target.start()
-            self.addCleanup(target.stop)
+        target = patch.object(local_cycle, 'VerifiedLayaTrainer', Trainer)
+        target.start()
+        self.addCleanup(target.stop)
 
     def envelope(self, **extra):
         one = {'request_id': 'r', 'prompt': 'synthetic request',
@@ -357,6 +493,50 @@ class RequestKeyTests(unittest.TestCase):
                 with self.assertRaises(service.ServiceFailure) as caught:
                     service._validate_request(self.envelope(**extra))
                 self.assertEqual(caught.exception.code, 'request_rejected')
+
+    def score_near_deadline(self, after_forward):
+        now = [10.0]
+        clock = types.SimpleNamespace(monotonic=lambda: now[0], perf_counter=lambda: now[0],
+                                      time=lambda: 1000.0 + now[0])
+        engine = service.GenerationEngine(
+            load=lambda job: self.fail('resident must stay loaded'), rss=lambda: 100,
+            admission=lambda *_a, **_k: ({'max_batch_size': 1}, {}))
+        engine.active = (('r' * 64, 'm' * 64, adapter.LEGACY_INPUT_VIEW, self.sha), object())
+        calls = []
+        result = {'schema_version': 1, 'predictions': []}
+
+        def forward(*_args, **_options):
+            calls.append('forward')
+            now[0] = after_forward
+            return result
+
+        engine.forward = forward
+        coordinator = types.SimpleNamespace(inference=lambda *_: contextlib.nullcontext(),
+                                            inference_compute=lambda *_: contextlib.nullcontext())
+        with patch.object(service, 'time', clock), patch.object(adapter_binding, 'time', clock), \
+                patch.object(inference_score, 'time', clock):
+            envelope = self.envelope(query_lane='prompt')
+            envelope['queued_at_epoch'] = 1010.0
+            envelope['deadline_epoch'] = 1013.0
+            reply = inference_score.infer(engine, coordinator, service._validate_request, envelope, 13.0, 0,
+                                          cancelled=lambda: False, failure=service._failure)
+        self.assertEqual(calls, ['forward'], reply)
+        return reply
+
+    def test_same_adapter_revalidation_can_finish_with_half_a_second_left(self):
+        reply = self.score_near_deadline(12.5)
+        self.assertEqual((reply['status'], reply['prediction']),
+                         ('ok', {'schema_version': 1, 'predictions': []}))
+        self.assertEqual((reply['timing']['worker_phase'], reply['timing']['worker_deadline_left_ms']),
+                         ('reply', 500))
+
+    def test_same_adapter_worker_refuses_an_expired_prediction(self):
+        for elapsed, left in ((13.0, 0), (13.25, -250)):
+            with self.subTest(left=left):
+                reply = self.score_near_deadline(elapsed)
+                self.assertEqual((reply['status'], reply['prediction']), ('deadline_expired', None))
+                self.assertEqual((reply['timing']['worker_phase'], reply['timing']['worker_deadline_left_ms']),
+                                 ('forward', left))
 
 
 class ChooseTests(unittest.TestCase):

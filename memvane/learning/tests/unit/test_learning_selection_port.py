@@ -261,6 +261,25 @@ class SelectionReadDeadlineTests(unittest.TestCase):
         self.assertAlmostEqual(self.deadline_for({'queryTimeout': 100}, deadline=self.NOW + 45), 45.0,
                                places=9)
 
+    def test_global_fallback_counts_both_calls_and_keeps_the_first_phase_on_empty_timeout(self):
+        from unittest.mock import Mock, patch
+        from memvane.learning.context_learning import candidate_apply, selection_read
+        from memvane.learning.context_learning.global_selector_rules import GLOBAL_POINTER_TOKEN
+
+        first = {'client_phase': 'receive', 'client_deadline_left_ms': -3,
+                 'service_budget_ms': 1400, 'deadline_origin': 'policy_timeout'}
+        choose = Mock(side_effect=[(None, 'resident_service_deadline_expired', first),
+                                   (None, 'timeout', {})])
+        with patch.object(candidate_apply, 'readable') as readable:
+            ids, reason, resources = selection_read._choose_with_fallback(
+                choose, Path('/synthetic/state'), 'Synthetic', [], fingerprint='f' * 64,
+                deadline=10, pointer=GLOBAL_POINTER_TOKEN, ensure_service=None,
+                skip_busy=False, pair_budget=None, lane=None, allow_admit_spawn=True)
+        self.assertEqual((ids, reason, resources), (None, 'timeout', {**first, 'selector_attempts': 2}))
+        self.assertEqual([call.kwargs['pointer_name'] for call in choose.call_args_list],
+                         [GLOBAL_POINTER_TOKEN, 'active-checkpoint.json'])
+        readable.assert_called_once()
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

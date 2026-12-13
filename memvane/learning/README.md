@@ -66,10 +66,22 @@ warm은 client 검증 30초, resident 준비 대기 60초, 준비 뒤 추론 요
 닫힌 소켓 때문에 관측하지 못한 서버 구간은 생략한다. 시간 초과 후 같은
 세대 모델을 재사용하면 `cached_model_load_seconds`로 첫 로드 시간을 전달한다.
 
+Selector worker는 recall 요청이 취소·만료되거나 응답을 전송하지 못하면 private runtime root의
+`events.jsonl`에 `resident.selector` 행을 한 줄 기록한다. 행에는 요청 digest와 큐 등록 시각,
+종료 단계와 부호 있는 잔여 시간이 들어간다. 기록 실패는 요청 판정에 영향을 주지 않는다.
+
 추론 서비스는 lane을 적은 recall 요청의 초기 정체성 검증에서, 같은 프로세스가 같은 세대를
 5초 안에 sweep했으면 runtime·모델 디렉터리 stat sweep과 모듈 범위 확인만 건너뛴다
 (`inference_identity.reuse_window`). receipt·binding·policy·attestation·포인터·artifact·adapter·
 code 대조는 요청마다 한다. warm 요청과 후보 apply, 모델 로드 뒤 재검증은 매번 sweep한다.
+Selector client는 adapter 바인딩 직후, worker는 초기 정체성 검증 전에 잔여가 1초 미만이면 거절하고 forward 뒤 재검증에는 절대 마감만 적용한다.
+
+설정한 adapter와 실행 중인 adapter가 같은 경로이고 심볼릭 링크가 아니면 남은 시간이 1초
+미만이어도 실제 마감까지 재검증할 수 있다. 다른 설치의 adapter를 대조하거나 사라진
+anchor를 다시 결속하는 데는 최소 1초가 필요하다. 추론 응답의 `timing`은 worker가 끝난
+단계와 그때의 남은 밀리초를 담는다. 일반 추론 client는 응답이 없을 때도 envelope,
+readiness, socket 등 마지막 client 단계와 남은 밀리초를 기록한다. 마감을 넘긴 잔여 시간은
+음수다. 요청 키와 응답 최상위 키는 고정이며 worker에서 받은 계측만 기록한다.
 
 학습 승인과 갱신이 쓰는 host plugin 목록(`claude|codex plugin list --json`을 프로젝트에서
 실행한 것, Codex의 `--marketplace` 목록)은 host·종류·프로젝트마다 기록해 두고

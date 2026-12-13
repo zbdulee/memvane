@@ -62,6 +62,10 @@ _SELECTOR_MEASURES = (('pairs', 'selectorPairs'), ('planned_pairs', 'selectorPla
                       ('dropped_query', 'selectorDroppedQuery'),
                       ('dropped_card', 'selectorDroppedCard'),
                       ('cancelled_after_batches', 'selectorCancelledAfter'))
+_SELECTOR_PHASE_MEASURES = {'client_phase': 'selectorClientPhase',
+                            'client_deadline_left_ms': 'selectorClientDeadlineLeftMs',
+                            'worker_phase': 'selectorWorkerPhase',
+                            'worker_deadline_left_ms': 'selectorWorkerDeadlineLeftMs'}
 
 
 def _selector_prompt(prompt: str) -> str:
@@ -78,13 +82,16 @@ def _selector_prompt(prompt: str) -> str:
     return head + '\n' + tail
 
 
-def _prompt_selector_seconds(settings) -> float:
-    """``min(queryTimeout, 3 s)``; the timeout clamp of the selection read."""
+def _prompt_selector_deadline(settings, limit, limit_origin):
+    """Resolve the prompt budget against its caller's deadline."""
     try:
         timeout = min(30., max(.2, float(settings.get('queryTimeout', 5))))
     except (AttributeError, TypeError, ValueError):
         timeout = 5.
-    return min(PROMPT_SELECTOR_SECONDS, timeout)
+    deadline = time.monotonic() + min(PROMPT_SELECTOR_SECONDS, timeout)
+    if limit < deadline:
+        return limit, limit_origin
+    return deadline, 'query_timeout' if timeout < PROMPT_SELECTOR_SECONDS else 'prompt_cap'
 
 
 def _selector_measurement(trace, resources, *, reason=None) -> None:
@@ -92,7 +99,12 @@ def _selector_measurement(trace, resources, *, reason=None) -> None:
     try:
         if not isinstance(resources, dict):
             return
-        fields = {}
+        from memvane.learning.types import selector_budget_fields, selector_phase_timing, selector_request_fields
+        fields = {_SELECTOR_PHASE_MEASURES[key]: value
+                  for key, value in selector_phase_timing(resources).items()}
+        fields.update(selector_request_fields(resources.get('selectorRequestId'),
+                                              resources.get('selectorQueuedAtUs')))
+        fields.update(selector_budget_fields(resources))
         for key, name in _SELECTOR_MEASURES:
             value = resources.get(key)
             if type(value) in (int, float) and value == value and value >= 0:
@@ -164,15 +176,17 @@ def _select_verified_cards(decision, settings, prompt, rows, trace):
                     # An edit recall asks the selector only until its own
                     # deadline, never while the service serves another request.
                     lane, budget, deadline = 'edit', EDIT_PAIR_BUDGET, edit['selector_deadline']
+                    origin = 'edit_deadline'
                     options = {'skip_busy': True}
                 else:
                     from memvane.kernel.hook_budget import deadline as hook_deadline
                     lane, budget, options = 'prompt', PROMPT_PAIR_BUDGET, {}
                     # Inside the armed hook deadline, one second kept for the answer.
-                    deadline = min(time.monotonic() + _prompt_selector_seconds(settings),
-                                   hook_deadline() - HOOK_RESERVE_SECONDS)
+                    deadline, origin = _prompt_selector_deadline(
+                        settings, hook_deadline() - HOOK_RESERVE_SECONDS, 'hook_reserve')
                 candidates = pool[:SELECTOR_CANDIDATES]
                 trace.fields(selectorLane=lane, selectorCandidates=len(candidates),
+                             selectorDeadlineOrigin=origin,
                              selectorBudgetMs=max(0, round((deadline - time.monotonic()) * 1000)))
                 result = select_published(
                     candidates, prompt=_selector_prompt(prompt), config=settings,

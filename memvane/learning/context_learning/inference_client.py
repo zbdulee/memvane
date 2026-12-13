@@ -10,14 +10,14 @@ import socket
 import time
 
 from memvane.runtime.types import ServiceFailure
-from .inference_timing import clean
+from .inference_timing import clean, request_correlation
 
 
 def answer(response, started, measured=None):
     """(prediction, timing) of a worker answer.
 
     The wire is unchanged: exactly ``{status, prediction, timing}``. A failure
-    carries only the closed numeric timing (``inference_timing.clean``).
+    carries only the closed diagnostic timing (``inference_timing.clean``).
     """
     from .inference_service import _CODES
     def wall():
@@ -27,14 +27,60 @@ def answer(response, started, measured=None):
     if response['status'] != 'ok':
         status = response['status']
         code = status if isinstance(status, str) and status in _CODES else 'worker_error'
-        if code == 'inference_attestation_required':
-            raise ValueError('trainer_inference_attestation_required')
         server = response['timing'] if isinstance(response['timing'], dict) else {}
-        raise ServiceFailure(code, timing=clean({**server, **wall()}))
+        timing = clean({**server, **wall()})
+        if code == 'inference_attestation_required':
+            error = ValueError('trainer_inference_attestation_required')
+            error.timing = timing
+            raise error
+        raise ServiceFailure(code, timing=timing)
     timing = response['timing']
     if not isinstance(timing, dict):
         raise ServiceFailure('worker_error', timing=clean(wall()))
     return response['prediction'], {**timing, **wall()}
+
+
+def _prediction_exchange(root, envelope, python, deadline, ensure_service, measured):
+    from memvane.runtime.api import coordinator as Coordinator
+    from . import inference_service as service
+    measured['client_phase'] = 'client_slot'
+    try:
+        with Coordinator(root).inference(deadline, envelope['namespace']):
+            measured['client_phase'] = 'readiness'
+            service._ensure(root, python, deadline, ensure_service=ensure_service)
+            return service._exchange(root, envelope, deadline, measured=measured)
+    except PermissionError as exc:
+        raise ServiceFailure('permission_denied') from exc
+    except socket.timeout as exc:
+        raise ServiceFailure('deadline_expired') from exc
+    except ValueError as exc:
+        if str(exc) == 'resident_handshake_timeout':
+            raise ServiceFailure('deadline_expired') from exc
+        raise
+
+
+def predict_request(state, policy, request, artifact_sha, *, deadline, pointer_name, ensure_service):
+    """Send one request on its original deadline and record the terminal phase."""
+    from . import inference_service as service
+    measured = {'client_phase': 'envelope'}
+    try:
+        envelope_started = time.perf_counter()
+        envelope = service._make_envelope(state, request, artifact_sha, deadline, pointer_name)
+        measured['envelope_seconds'] = round(time.perf_counter() - envelope_started, 6)
+        root = service.service_root(create=True)
+        started = time.perf_counter()
+        response = _prediction_exchange(root, envelope, policy['trainerArgv'][0], deadline,
+                                        ensure_service, measured)
+        measured['client_phase'] = 'worker_reply'
+        prediction, timing = answer(response, started)
+    except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+        measured['client_deadline_left_ms'] = (deadline - time.monotonic()) * 1000
+        if measured['client_phase'] == 'receive':
+            measured.update(request_correlation(envelope))
+        exc.timing = {**getattr(exc, 'timing', {}), **measured}
+        raise
+    measured['client_deadline_left_ms'] = (deadline - time.monotonic()) * 1000
+    return prediction, {**timing, **measured}
 
 
 def predict_after_startup(state, policy, request, artifact_sha, *, deadline, pointer_name,

@@ -108,6 +108,22 @@ class LocalBinding(unittest.TestCase):
         with self.assertRaises(binding.BindingTimeout):
             binding.inference_argv(['/runtime/python',str(self.adapter(self.source)),'/model'],self.adapter(self.cache['codex']),deadline=time.monotonic()-1)
         self.cli.assert_not_called()
+
+    def test_half_second_budget_does_not_open_external_inventory(self):
+        source, target = self.adapter(self.source), self.adapter(self.cache['codex'])
+        with patch.object(binding.time, 'monotonic', return_value=10), \
+                patch.object(binding, '_official_cache', side_effect=AssertionError('opened inventory')):
+            with self.assertRaisesRegex(binding.BindingTimeout, '^trainer_timeout$'):
+                binding.inference_argv(['/runtime/python', str(source), '/model'], target, deadline=10.5)
+        self.cli.assert_not_called()
+
+    def test_the_same_adapter_still_refuses_at_or_after_the_absolute_deadline(self):
+        adapter = self.adapter(self.source)
+        with patch.object(binding.time, 'monotonic', return_value=10):
+            for deadline in (10, 9.5):
+                with self.subTest(deadline=deadline), \
+                        self.assertRaisesRegex(binding.BindingTimeout, '^trainer_timeout$'):
+                    binding.inference_argv(['/runtime/python', str(adapter), '/model'], adapter, deadline=deadline)
     def test_cross_host_code_difference_denied(self):
         for root in (self.source,self.cache['claude']):
             (root/'memvane/learning/context_learning/other.py').write_text('identity = 3\n')

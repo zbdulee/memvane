@@ -155,7 +155,8 @@ class ServeVerifiedRows(unittest.TestCase):
 
 # A prompt recall asks the selector for the best ten of the 15-card pool with
 # min(queryTimeout, 3 s); the 3,000 ms budget is the default 5 s timeout's cap.
-LANE = ('fields', {'selectorLane': 'prompt', 'selectorCandidates': 10, 'selectorBudgetMs': 3000})
+LANE = ('fields', {'selectorLane': 'prompt', 'selectorCandidates': 10, 'selectorBudgetMs': 3000,
+                   'selectorDeadlineOrigin': 'prompt_cap'})
 
 
 class SelectVerifiedCards(unittest.TestCase):
@@ -200,6 +201,7 @@ class SelectVerifiedCards(unittest.TestCase):
         self.assertEqual((reason, fallback), ('ranked', 'laya_selector_timeout'))
         self.assertEqual(seen, [limit - verified_rows.HOOK_RESERVE_SECONDS])
         self.assertLessEqual(events[0][1]['selectorBudgetMs'], 500)
+        self.assertEqual(events[0][1]['selectorDeadlineOrigin'], 'hook_reserve')
 
     def test_unavailable_selector_falls_back_with_a_note(self):
         answer = {'reason': 'candidate_unavailable', 'final_results': []}
@@ -209,6 +211,22 @@ class SelectVerifiedCards(unittest.TestCase):
                          (rows(15), 'ranked', 'laya_selector_candidate_unavailable'))
         self.assertEqual(events, [LANE, ('note', 'laya_selector_candidate_unavailable')])
         self.assertIn('serving hybrid rank', err)
+
+    def test_selector_phase_trace_keeps_signed_time_and_omits_missing_worker_fields(self):
+        trace = Recorded()
+        verified_rows._selector_measurement(trace, {'client_phase': 'receive', 'client_deadline_left_ms': -7,
+            'deadline_origin': 'policy_timeout', 'service_budget_ms': 1000, 'selector_attempts': 2})
+        self.assertEqual(trace.events, [('fields', {'selectorClientPhase': 'receive',
+            'selectorClientDeadlineLeftMs': -7, 'selectorDeadlineOrigin': 'policy_timeout',
+            'selectorServiceBudgetMs': 1000, 'selectorAttempts': 2})])
+
+    def test_selector_phase_trace_drops_unknown_codes_and_nonfinite_times(self):
+        trace = Recorded()
+        verified_rows._selector_measurement(trace, {
+            'client_phase': 'not a phase', 'client_deadline_left_ms': 4,
+            'deadline_origin': 'not an origin', 'service_budget_ms': float('inf'), 'selector_attempts': True,
+            'worker_phase': 'final_revalidation', 'worker_deadline_left_ms': float('nan')})
+        self.assertEqual(trace.events, [('fields', {'selectorWorkerPhase': 'final_revalidation'})])
 
     def test_invalid_pool_serves_nothing(self):
         answer = {'reason': 'candidate_invalid', 'final_results': []}

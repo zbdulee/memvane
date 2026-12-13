@@ -1,13 +1,15 @@
-"""Fixed-key numeric phase timing for selector warm-up and maintenance events.
+"""Fixed-key timing for selector replies and learning diagnostics.
 
-Only these keys cross into a failure or a diagnostic event, and only as
-finite non-negative numbers: never a message, path, source text or a bool.
+Diagnostics carry finite numbers and enumerated phase codes. Elapsed times
+are non-negative, while remaining time may be negative.
 A phase that was not measured (for example the server phases of a request
 the client stopped waiting for) is absent, never reported as zero.
 """
 from __future__ import annotations
 
 import math
+
+from memvane.learning.types import SELECTOR_PHASE_KEYS, selector_phase_timing, selector_request_fields
 
 SECONDS = ('startup_wait_seconds', 'client_validation_seconds', 'initial_validation_seconds',
            'validation_seconds', 'identity_seconds', 'revalidation_seconds', 'model_load_seconds',
@@ -16,8 +18,20 @@ SECONDS = ('startup_wait_seconds', 'client_validation_seconds', 'initial_validat
            'tokenize_seconds', 'batch_prepare_seconds', 'envelope_seconds')
 # Whole counts of a prediction the worker stopped (or finished) partway.
 COUNTS = ('attempts', 'batches', 'pairs', 'planned_pairs', 'cancelled_after_batches')
-KEYS = frozenset(SECONDS + COUNTS)
+KEYS = frozenset(SECONDS + COUNTS) | SELECTOR_PHASE_KEYS
 _CHAIN = 8
+
+
+def request_correlation(envelope):
+    """Join events using only fields already carried by the request."""
+    try:
+        request_id = envelope['request']['cases'][0]['request_id']
+        queued = envelope['queued_at_epoch']
+    except (IndexError, KeyError, TypeError):
+        return {}
+    if type(queued) not in (int, float) or not 0 < queued < 10**10:
+        return {}
+    return selector_request_fields(request_id, round(queued * 1_000_000))
 
 
 def _seconds(value):
@@ -27,10 +41,10 @@ def _seconds(value):
 
 
 def clean(timing):
-    """The closed numeric subset of ``timing`` (anything else is dropped)."""
+    """The closed diagnostic subset of ``timing``."""
     if not isinstance(timing, dict):
         return {}
-    row = {}
+    row = selector_phase_timing(timing)
     for key in SECONDS:
         value = _seconds(timing.get(key))
         if value is not None:

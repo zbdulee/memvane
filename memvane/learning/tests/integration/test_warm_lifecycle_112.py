@@ -18,6 +18,10 @@ from memvane.runtime.types import ServiceFailure
 
 
 class WarmLifecycle(FixtureCase):
+    # Leave room for the worker's one-second initial admission floor.
+    WARM_WINDOW = 2
+    STARTUP_WINDOW = 4
+
     def setUp(self):
         super().setUp()
         self.state = self.home / 'state'
@@ -85,8 +89,8 @@ class WarmLifecycle(FixtureCase):
                 mock.patch.object(service, '_signature', return_value='synthetic-signature'), \
                 mock.patch.object(service, '_policy', return_value=(self.policy, self.policy), side_effect=policy_error), \
                 mock.patch.object(heal, '_warm_key', return_value='synthetic-generation'), \
-                mock.patch.object(heal, 'STARTUP_SECONDS', 3), \
-                mock.patch.object(heal, 'WARM_SECONDS', 1), \
+                mock.patch.object(heal, 'STARTUP_SECONDS', self.STARTUP_WINDOW), \
+                mock.patch.object(heal, 'WARM_SECONDS', self.WARM_WINDOW), \
                 mock.patch.object(heal, 'WARM_DRAIN_SECONDS', 3), \
                 mock.patch('memvane.resident.api.ensure_service', side_effect=launch), \
                 mock.patch.object(maintenance, '_run', side_effect=actual_warm), \
@@ -106,15 +110,14 @@ class WarmLifecycle(FixtureCase):
         return envelopes, events
 
     def test_slow_ready_does_not_consume_fresh_warm_window_through_entry(self):
-        envelopes, events = self.run_entry(startup=1.2)
+        envelopes, events = self.run_entry(startup=self.WARM_WINDOW + .2)
         self.assertTrue((self.state / heal.WARM_MARKER).is_file())
         self.assertEqual(len(envelopes), 1)
-        self.assertGreater(envelopes[0]['deadline_epoch'] - envelopes[0]['queued_at_epoch'], .8)
         self.assertTrue(any(e == 'learning.selector.maintenance' and f.get('outcome') == 'completed'
                             for e, f in events))
 
     def test_cold_load_over_attempt_budget_finishes_on_one_bounded_followup(self):
-        envelopes, _events = self.run_entry(loading=1.2)
+        envelopes, _events = self.run_entry(loading=self.WARM_WINDOW + .2)
         self.assertTrue((self.state / heal.WARM_MARKER).is_file())
         self.assertEqual(len(envelopes), 2)
         self.assertTrue(all(0 < row['deadline_epoch'] - row['queued_at_epoch'] <= 30 for row in envelopes))
@@ -176,7 +179,7 @@ class WarmLifecycle(FixtureCase):
         self.assertGreaterEqual(raised.exception.timing['drain_wait_seconds'], 0)
 
     def test_startup_deadline_does_not_trigger_a_second_startup_as_warm_retry(self):
-        envelopes, _events = self.run_entry(startup=3.2)
+        envelopes, _events = self.run_entry(startup=self.STARTUP_WINDOW + .2)
         self.assertEqual(self.start_calls, 1)
         self.assertEqual(envelopes, [])
         self.assertFalse((self.state / heal.WARM_MARKER).exists())

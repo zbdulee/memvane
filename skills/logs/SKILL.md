@@ -22,6 +22,7 @@ The log is `<install state root>/events.jsonl` (the selected route's install jou
    ```bash
    python3 -B "$ROOT/skills/logs/scripts/logs.py" --cwd "$PWD"                      # summary of the last 24h
    python3 -B "$ROOT/skills/logs/scripts/logs.py" --cwd "$PWD" recalls --limit 10   # recent recalls and why they were empty/degraded
+   python3 -B "$ROOT/skills/logs/scripts/logs.py" --cwd "$PWD" selector --hours 6 --json  # join receive failures to worker diagnostics
    python3 -B "$ROOT/skills/logs/scripts/logs.py" --cwd "$PWD" errors --hours 6     # refusals and failures
    python3 -B "$ROOT/skills/logs/scripts/logs.py" --cwd "$PWD" events --event wiki  # one event kind; add --json for raw lines
    python3 -B "$ROOT/skills/logs/scripts/logs.py" --cwd "$PWD" events --event wiki.backfill  # finite initial-pass progress
@@ -32,6 +33,8 @@ The log is `<install state root>/events.jsonl` (the selected route's install jou
    python3 -B "$ROOT/skills/logs/scripts/logs.py" --cwd "$PWD" --learning-check    # "is the learning state consistent": read-only, counts per rule
    python3 -B "$ROOT/skills/logs/scripts/logs.py" --register /path/to/project       # only when the user asks to add a project
    ```
+
+   `selector` joins the selected recall events to the account-private `wake/events.jsonl` by `selectorRequestId` and `selectorQueuedAtUs`. A `matched` row includes the worker outcome, reason and observed stage. `unmatched` means the bounded read found no corresponding worker row. `uncorrelated` means the recall has a receive-stage failure without a usable key. The worker stage `admission_floor` identifies a rejection before initial identity validation.
 
    Natural-language mapping: "unified / all projects' logs" → `--all` (add a view such as `errors`); "detailed errors", "full traceback", "에러 상세" → `--details`. If `--all` reports no registry, tell the user which projects could be registered and run `--register` only after they ask.
 

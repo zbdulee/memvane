@@ -126,6 +126,10 @@ class _Identity:
         self.reuse.append(reuse)
         return {'runtime_identity_sha256': 'r' * 64, 'base_model_sha256': 'b' * 64}
 
+    def end_reuse(self):
+        # The fixture records verification calls and holds no reusable proof.
+        pass
+
 
 class Service:
     """The real inference socket server on the test runtime root, in a thread."""
@@ -368,7 +372,16 @@ class PromptLane(SelectorEntry):
                              name)
         selector = {key: value for key, value in row.items() if key.startswith('selector')}
         strings = {key for key, value in selector.items() if not type(value) in (int, float)}
-        self.assertLessEqual(strings, {'selectorLane', 'selectorDevice', 'selectorCheckpoint'}, selector)
+        self.assertLessEqual(strings, {'selectorLane', 'selectorDevice', 'selectorCheckpoint',
+                                      'selectorClientPhase', 'selectorWorkerPhase', 'selectorDeadlineOrigin'}, selector)
+        self.assertIn(row['selectorDeadlineOrigin'], ('prompt_cap', 'query_timeout', 'hook_reserve', 'policy_timeout'))
+        self.assertEqual(row['selectorServiceBudgetMs'], resources['service_budget_ms'])
+        self.assertEqual(row['selectorAttempts'], 1)
+        self.assertEqual((row['selectorClientPhase'], row['selectorWorkerPhase']), ('worker_reply', 'reply'))
+        for key, field in (('client_deadline_left_ms', 'selectorClientDeadlineLeftMs'),
+                           ('worker_deadline_left_ms', 'selectorWorkerDeadlineLeftMs')):
+            self.assertIn(type(row[field]), (int, float), field)
+            self.assertEqual(row[field], round(resources[key], 3))
 
     def test_a_stalled_prompt_selector_serves_the_ranked_rows(self):
         # Item 18: the service holds the request past the lane budget.
@@ -381,6 +394,11 @@ class PromptLane(SelectorEntry):
         self.assertEqual(row['selectorLane'], 'prompt')
         self.assertLessEqual(row['selectorBudgetMs'], 3000)
         self.assertTrue([note for note in row['notes'] if note.endswith('deadline_expired')], row)
+        self.assertEqual(row['selectorClientPhase'], 'receive')
+        self.assertIn(type(row['selectorClientDeadlineLeftMs']), (int, float))
+        # The hook did not receive a worker reply. Its separate event can still be joined.
+        self.assertNotIn('selectorWorkerPhase', row)
+        self.assertNotIn('selectorWorkerDeadlineLeftMs', row)
         self.assertEqual([r['reason'] for r in self.child_log('chosen')],
                          ['resident_service_deadline_expired'])
         # Released after the hook ended: the request is cancelled, not scored.
@@ -388,6 +406,17 @@ class PromptLane(SelectorEntry):
         self.wait_until(lambda: 'cancelled' in service.forwards[0], timeout=60)
         self.assertEqual((service.lanes(), service.forwards[0]['cancelled']), (['prompt'], True))
         self.assertGreaterEqual(service.closed_seen, 1)
+        key = row['selectorRequestId'], row['selectorQueuedAtUs']
+        self.assertRegex(key[0], r'\Alive-[0-9a-f]{24}\Z')
+        self.wait_until(lambda: not service.version()['busy'], timeout=60)
+        with (service.root / 'events.jsonl').open(encoding='utf-8') as source:
+            [worker] = [event for event in map(json.loads, source)
+                        if event['event'] == 'resident.selector']
+        self.assertEqual((worker['selectorRequestId'], worker['selectorQueuedAtUs']), key)
+        self.assertEqual((worker['host'], worker['outcome'], worker['reason'], worker['selectorWorkerPhase']),
+                         ('worker', 'reply_failed', 'deadline_expired', 'forward'))
+        self.assertLessEqual(worker['selectorWorkerDeadlineLeftMs'], 0)
+        self.assertNotIn('prompt', worker)
 
     def test_hook_budget_exhaustion_during_the_selector_exits_zero_and_cancels(self):
         # Item 20: HookDeadlineExceeded while the request is in the service.
@@ -526,9 +555,12 @@ class SelectorPrompt(unittest.TestCase):
 
     def test_the_prompt_budget_is_at_most_three_seconds(self):
         from memvane.recall import verified_rows
-        for timeout, seconds in ((5, 3.0), (1, 1.0), (60, 3.0), ('x', 3.0), (0, .2)):
-            self.assertEqual(verified_rows._prompt_selector_seconds({'queryTimeout': timeout}),
-                             seconds)
+        with mock.patch.object(verified_rows.time, 'monotonic', return_value=10):
+            for timeout, limit, deadline, origin in ((5, 20, 13, 'prompt_cap'), (1, 20, 11, 'query_timeout'),
+                    (60, 20, 13, 'prompt_cap'), ('x', 20, 13, 'prompt_cap'), (0, 20, 10.2, 'query_timeout'),
+                    (5, 12, 12, 'hook_reserve')):
+                self.assertEqual(verified_rows._prompt_selector_deadline({'queryTimeout': timeout}, limit,
+                                                                         'hook_reserve'), (deadline, origin))
 
 
 class SystemPythonImports(unittest.TestCase):

@@ -138,6 +138,8 @@ class GenerationEngine:
         def check():
             if cancelled() or time.monotonic() >= job['deadline']:
                 raise ServiceFailure('deadline_expired')
+        timing = {} if timing is None else timing
+        timing['worker_phase'] = 'engine_check'
         self.last_used = time.monotonic()
         check()
         if self.pending is not None:
@@ -154,6 +156,7 @@ class GenerationEngine:
                 import gc
                 gc.collect()
             raise ServiceFailure('resource_deferred')
+        timing['worker_phase'] = 'admission'
         limits, report = self.admission(job['policy']['maxRssMib'],
                                          already_running=self.active is not None,
                                          peak_mib=job.get('peak_mib'))
@@ -162,11 +165,11 @@ class GenerationEngine:
         replacement = self.active is not None and self.active[0] != job['generation']
         if replacement and self.active[0][:3] != job['family']:
             raise ServiceFailure('model_family_mismatch')
-        timing = {} if timing is None else timing
         pending = None
         warm = None
         try:
             if self.active is None or replacement:
+                timing['worker_phase'] = 'model_load'
                 before = self.rss()
                 if replacement:
                     overlap = self.footprint_mib
@@ -189,6 +192,7 @@ class GenerationEngine:
                         warm = ((job['generation'], candidate),
                                 max(256, math.ceil(max(0, loaded_rss-before) * 1.5)))
                 check()
+                timing['worker_phase'] = 'load_revalidation'
                 fresh = revalidate()
                 if (fresh['generation'] != job['generation'] or fresh['namespace'] != job['namespace']
                         or fresh['policy'] != job['policy']):
@@ -209,6 +213,7 @@ class GenerationEngine:
                     raise ServiceFailure('resource_deferred')
             check()
             loaded = pending[1] if pending is not None else self.active[1]
+            timing['worker_phase'] = 'forward'
             began = time.perf_counter()
             try:
                 result = self.forward(loaded, job, limits=limits, timing=timing,
@@ -219,6 +224,7 @@ class GenerationEngine:
             # A request that loaded no model already swept the runtime at its
             # initial validation; a load is swept again after it (above).
             from .inference_identity import light_revalidation
+            timing['worker_phase'] = 'final_revalidation'
             with light_revalidation() if pending is None else nullcontext():
                 fresh = revalidate()
             if (fresh['generation'] != job['generation'] or fresh['namespace'] != job['namespace']
@@ -323,7 +329,9 @@ def _address(root):
     return path
 
 
-def _exchange(root, envelope, deadline):
+def _exchange(root, envelope, deadline, *, measured=None):
+    measured = {} if measured is None else measured
+    measured['client_phase'] = 'before_connect'
     path = _address(root)
     if path.exists() or path.is_symlink():
         info = path.lstat()
@@ -334,11 +342,14 @@ def _exchange(root, envelope, deadline):
         left = deadline - time.monotonic()
         if left <= 0:
             raise ServiceFailure('deadline_expired')
+        measured['client_phase'] = 'connect'
         conn.settimeout(left)
         conn.connect(str(path))
         if not resident._same_owner(conn):
             raise ServiceFailure('request_rejected')
+        measured['client_phase'] = 'send'
         resident._write(conn, envelope)
+        measured['client_phase'] = 'receive'
         return resident._read(conn, deadline=deadline)
 
 
@@ -757,34 +768,12 @@ def predict(state, policy, request, artifact_sha, *, deadline, pointer_name='act
     ``startup_seconds`` (warm-up opt-in) bounds readiness separately and then
     sends with a fresh budget (``inference_client.predict_after_startup``).
     """
-    from .inference_client import answer, predict_after_startup
+    from .inference_client import predict_after_startup, predict_request
     if startup_seconds is not None:
         return predict_after_startup(state, policy, request, artifact_sha, deadline=deadline,
             pointer_name=pointer_name, ensure_service=ensure_service, startup_seconds=startup_seconds)
-    envelope_started = time.perf_counter()
-    envelope = _make_envelope(state, request, artifact_sha, deadline, pointer_name)
-    envelope_seconds = round(time.perf_counter() - envelope_started, 6)
-    root = service_root(create=True)
-    started = time.perf_counter()
-    try:
-        from memvane.runtime.api import coordinator as Coordinator
-        with Coordinator(root).inference(deadline,envelope['namespace']):
-            _ensure(root, policy['trainerArgv'][0], deadline, ensure_service=ensure_service)
-            response = _exchange(root, envelope, deadline)
-    except PermissionError as exc:
-        raise ServiceFailure('permission_denied') from exc
-    except socket.timeout as exc:
-        raise ServiceFailure('deadline_expired') from exc
-    except ValueError as exc:
-        if str(exc) == 'resident_handshake_timeout':
-            raise ServiceFailure('deadline_expired') from exc
-        raise
-    try:
-        prediction, timing = answer(response, started)
-    except ServiceFailure as exc:
-        exc.timing = {**exc.timing, 'envelope_seconds': envelope_seconds}
-        raise
-    return prediction, {**timing, 'envelope_seconds': envelope_seconds}
+    return predict_request(state, policy, request, artifact_sha, deadline=deadline,
+                           pointer_name=pointer_name, ensure_service=ensure_service)
 
 
 def _validate_apply(envelope):
@@ -823,9 +812,24 @@ def _validate_apply(envelope):
         'request':{'schema_version':1,'artifact_path':stage['artifactPath'],'model_input_view':profile['view'],'cases':[case]}}
 
 
+def _queue_refusal(code, envelope, phase, remaining):
+    timing = {}
+    if isinstance(envelope, dict) and 'command' not in envelope and remaining is not None:
+        timing = {'worker_phase': phase, 'worker_deadline_left_ms': remaining * 1000}
+    return {'status': code, 'prediction': None, 'timing': timing}
+
+
+def _listener_refusal(exc, envelope):
+    # _request_window rejects expired envelopes only after checking the epoch.
+    remaining = (envelope['deadline_epoch'] - time.time()
+                 if str(exc) == 'resident_deadline_expired' else None)
+    return _queue_refusal(_failure(exc), envelope, 'before_queue', remaining)
+
+
 def _serve(root, *, engine=None, validate=None, ready=None, capacity=CAPACITY,apply_validate=None,monitor_factory=None,
            stop=None, hosted=False):
     """Serve until shutdown; ``stop`` (hosted) ends it after queued work drains."""
+    from .inference_score import infer, respond as reply
     root = resident._private_state(root)
     production_engine=engine is None
     engine = engine or GenerationEngine()
@@ -862,14 +866,8 @@ def _serve(root, *, engine=None, validate=None, ready=None, capacity=CAPACITY,ap
     identity = None
     monitor=None
 
-    def respond(conn, row):
-        try:
-            conn.settimeout(.2)
-            resident._write(conn, row)
-        except (OSError, ValueError):
-            pass
-        finally:
-            conn.close()
+    def respond(conn, row, envelope=None):
+        reply(root, conn, row, envelope)
 
     def score():
         while not stopped.is_set() or not pending.empty():
@@ -890,11 +888,12 @@ def _serve(root, *, engine=None, validate=None, ready=None, capacity=CAPACITY,ap
                                      env, service=sys.modules[__name__], identity_cache=_IDENTITY_CACHE))
                     respond(conn, handle_apply_command(engine, coordinator, validator, envelope, conn, deadline))
                     continue
-                from .inference_score import infer
-                respond(conn, infer(engine, coordinator, validate, envelope, deadline, queue_wait,
-                                    cancelled=lambda: resident._cancelled(conn, deadline), failure=_failure))
+                row = infer(engine, coordinator, validate, envelope, deadline, queue_wait,
+                            cancelled=lambda: resident._cancelled(conn, deadline), failure=_failure)
+                respond(conn, row, envelope)
             except Exception as exc:
-                respond(conn, {'status': _failure(exc), 'prediction': None, 'timing': {}})
+                row = _queue_refusal(_failure(exc), envelope, 'dequeue', deadline - time.monotonic())
+                respond(conn, row, envelope)
             finally:
                 busy.clear()
                 pending.task_done()
@@ -936,6 +935,7 @@ def _serve(root, *, engine=None, validate=None, ready=None, capacity=CAPACITY,ap
                     conn, _ = server.accept()
                 except socket.timeout:
                     continue
+                envelope = None
                 try:
                     if not resident._same_owner(conn):
                         raise ServiceFailure('request_rejected')
@@ -958,9 +958,10 @@ def _serve(root, *, engine=None, validate=None, ready=None, capacity=CAPACITY,ap
                     try:
                         pending.put_nowait((conn, envelope, deadline, time.monotonic()-wait))
                     except queue.Full:
-                        respond(conn, {'status': 'queue_full', 'prediction': None, 'timing': {}})
+                        respond(conn, _queue_refusal('queue_full', envelope, 'before_queue',
+                                                     deadline - time.monotonic()), envelope)
                 except Exception as exc:
-                    respond(conn, {'status': _failure(exc), 'prediction': None, 'timing': {}})
+                    respond(conn, _listener_refusal(exc, envelope), envelope)
     finally:
         stopped.set()
         if monitor is not None:monitor.close()

@@ -85,6 +85,43 @@ def write_log(path, rows, mode='wb'):
 
 
 class UnifiedLogs(FixtureCase):
+    def test_selector_view_joins_only_the_selected_installs_receive_failures(self):
+        from memvane.diagnostics import api as diagnostics
+        from memvane.runtime.api import service_root
+
+        root = Path(self.targets[0]['state_root'])
+        other = Path(self.targets[1]['state_root'])
+        runtime = service_root(create=True)
+        request = 'live-' + 'a' * 24
+        joined, unavailable, foreign = (1760000000000001, 1760000000000002, 1760000000000003)
+        for state, queued in ((root, joined), (root, unavailable), (other, foreign)):
+            phase = {} if queued == joined else {'selectorClientPhase': 'receive'}
+            self.assertTrue(diagnostics.emit('recall', state_root=state, outcome='served',
+                selection_fallback='deadline_expired', selectorRequestId=request, **phase,
+                selectorQueuedAtUs=queued, cards=[{'path': 'hidden-card-path'}],
+                prompt={'text': 'hidden-prompt'}))
+        for queued, phase in ((joined, 'admission_floor'), (foreign, 'forward')):
+            self.assertTrue(diagnostics.emit('resident.selector', state_root=runtime, host='worker',
+                outcome='reply_failed', reason='deadline_expired', selectorRequestId=request,
+                selectorQueuedAtUs=queued, selectorWorkerPhase=phase, selectorWorkerDeadlineLeftMs=400))
+        self.assertTrue(diagnostics.emit('resident.selector', state_root=runtime, host='worker',
+            outcome='reply_failed', selectorRequestId='live-' + 'b' * 24,
+            selectorQueuedAtUs=unavailable, selectorWorkerPhase='forward'))
+        code, out, err = self.run_logs('--cwd', self.targets[0]['root'], 'selector', '--hours', '1', '--json')
+        self.assertEqual((code, err), (0, ''))
+        first, second = self.json_rows(out)
+        self.assertEqual((first['selectorQueuedAtUs'], first['selectorStatus'], first['workerOutcome'],
+                          first['workerReason'], first['selectorWorkerPhase'], first['selectorWorkerDeadlineLeftMs']),
+                         (joined, 'matched', 'reply_failed', 'deadline_expired', 'admission_floor', 400))
+        self.assertEqual((second['selectorQueuedAtUs'], second['selectorStatus']), (unavailable, 'unmatched'))
+        self.assertNotIn('selectorWorkerPhase', second)
+        self.assertNotIn('hidden-card-path', out)
+        self.assertNotIn('hidden-prompt', out)
+        code, out, err = self.run_logs('--state-root', str(root), 'selector', '--limit', '1')
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn('selectorStatus=unmatched', out)
+        self.assertNotIn('admission_floor', out)
+
     def test_summary_groups_semantic_use_and_latency_by_vector_source(self):
         from types import SimpleNamespace
         rows = [dict(ts='2026-11-09T00:00:00Z', event='recall', outcome='served',
