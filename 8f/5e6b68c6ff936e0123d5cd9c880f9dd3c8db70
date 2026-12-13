@@ -1,0 +1,18 @@
+docs/dev/progress-1.1.17-skippaths.md
+  h_42d950683aaaea 53-54
+memvane/recall/tests/unit/test_verified_rows.py
+  h_42d950683aaaea 44,50,55
+tests/support/reboot.py
+  h_42d950683aaaea 88-89
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "8f5e6b68c6ff936e0123d5cd9c880f9dd3c8db70",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
