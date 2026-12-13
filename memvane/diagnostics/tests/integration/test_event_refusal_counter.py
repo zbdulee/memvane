@@ -1,3 +1,4 @@
+import errno
 import fcntl
 import json
 import os
@@ -7,6 +8,8 @@ import sys
 from unittest.mock import patch
 
 from memvane.diagnostics import event_log
+from memvane.diagnostics import refusal_counter
+from memvane.kernel import atomic_rename
 from tests.support.case import FixtureCase, scaled
 
 
@@ -60,6 +63,39 @@ class RefusalCounterTests(FixtureCase):
         self.child(REFUSE)
         self.assertEqual(event_log.inspect(self.state)['refused'], 3)
         self.assertEqual(event_log.read(self.state), [])
+
+    def test_first_publish_falls_back_to_link_without_overwriting(self):
+        self.log.symlink_to(self.tmp / 'absent')
+        temp = self.state / refusal_counter.REFUSED_TEMP
+        for unavailable in (
+            OSError(errno.EXDEV, 'fixture'), OSError(errno.ENOTSUP, 'fixture'),
+            OSError(errno.EINVAL, 'fixture'), atomic_rename.AtomicRenameUnavailable('fixture'),
+            ValueError('reader_atomic_create_unavailable'),
+        ):
+            with self.subTest(error=unavailable):
+                with patch.object(atomic_rename, 'rename_noreplace', side_effect=unavailable):
+                    self.assertFalse(event_log.emit('gate', state_root=self.state))
+                self.assertEqual(event_log.inspect(self.state)['refused'], 1)
+                info = self.counter.stat()
+                self.assertEqual(info.st_mode & 0o777, 0o600)
+                self.assertEqual(info.st_nlink, 1)
+                self.assertFalse(temp.exists())
+                self.counter.unlink()
+
+        with patch.object(atomic_rename, 'rename_noreplace', side_effect=OSError(errno.EXDEV, 'fixture')):
+            self.assertFalse(event_log.emit('gate', state_root=self.state))
+        seed = self.tmp / 'released-counter'
+        self.counter.rename(seed)
+        before, inode = seed.read_bytes(), seed.stat().st_ino
+
+        def competing_create(*args):
+            seed.rename(self.counter)
+            raise OSError(errno.EXDEV, 'fixture')
+
+        with patch.object(atomic_rename, 'rename_noreplace', side_effect=competing_create):
+            self.assertFalse(event_log.emit('gate', state_root=self.state))
+        self.assertEqual((self.counter.read_bytes(), self.counter.stat().st_ino), (before, inode))
+        self.assertFalse(temp.exists())
 
     def test_failed_replace_preserves_previous_complete_snapshot(self):
         self.log.symlink_to(self.tmp / 'absent')

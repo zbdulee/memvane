@@ -1,4 +1,5 @@
 """Atomic, best-effort snapshots of an install's event write refusals."""
+import errno
 import fcntl
 import json
 import os
@@ -30,6 +31,22 @@ def _last_nonbusy(value):
     return None
 
 
+def _publish_first_refusal(dfd):
+    # A released writer can create the first counter without taking the stable lock.
+    from memvane.kernel.atomic_rename import AtomicRenameUnavailable, rename_noreplace
+
+    try:
+        rename_noreplace(dfd, REFUSED_TEMP, REFUSED_NAME)
+        return
+    except OSError as exc:
+        if exc.errno not in (errno.EXDEV, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS):
+            raise
+    except ValueError as exc:
+        if not isinstance(exc, AtomicRenameUnavailable) and str(exc) != 'reader_atomic_create_unavailable':
+            raise
+    os.link(REFUSED_TEMP, REFUSED_NAME, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
+
+
 def _replace_refusal(dfd, reason, prior, *, create=False):
     count = prior.get('refused')
     count = count + 1 if type(count) is int and count >= 0 else 1
@@ -55,9 +72,7 @@ def _replace_refusal(dfd, reason, prior, *, create=False):
         if written != len(data):
             return
         if create:
-            # A released writer can create the first counter without taking the stable lock.
-            from memvane.kernel.atomic_rename import rename_noreplace
-            rename_noreplace(dfd, REFUSED_TEMP, REFUSED_NAME)
+            _publish_first_refusal(dfd)
         else:
             os.replace(REFUSED_TEMP, REFUSED_NAME, src_dir_fd=dfd, dst_dir_fd=dfd)
     finally:
