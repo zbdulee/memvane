@@ -266,15 +266,18 @@ class JobQueueMixin:
                 requeued += 1
         return {'requeued': requeued, 'exhausted': exhausted}
 
-    def drop_jobs(self, queue: str, job_ids: list[str], reason: str) -> int:
+    def drop_jobs(self, queue: str, job_ids: list[str], reason: str, *, claimed_only: bool = False) -> int:
+        """Drop rows; ``claimed_only`` leaves a row another owner already settled untouched."""
         table = _table(queue)
         now = time.time_ns()
+        guard = " AND state = 'claimed'" if claimed_only else ''
         with self._write_tx() as cur:
             dropped = 0
             for job_id in job_ids:
                 blob = ', pending_blob = NULL' if queue == 'verify' else ''
                 cur.execute(f"UPDATE {table} SET state = 'dropped', reason = ?, claim_pid = NULL, "
-                            f'claim_token = NULL{blob}, updated_ns = ? WHERE job_id = ?', (reason, now, job_id))
+                            f'claim_token = NULL{blob}, updated_ns = ? WHERE job_id = ?{guard}',
+                            (reason, now, job_id))
                 changed = cur.rowcount
                 dropped += changed
                 if changed and queue == 'source':

@@ -125,11 +125,18 @@ class VerifyQueueMixin:
             settle_regeneration_source(cur, job_id, time.time_ns(), failure=reason)
             return True
 
-    def stop_exhausted_auto_review(self, job_id, attempts):
+    def stop_exhausted_auto_review(self, job_id, attempts, *, already_settled=False):
+        """True when the exhausted claim is closed here or, with ``already_settled``, was closed by another owner.
+
+        A claim that is gone (another verify.run() settled or dropped it first) is not an ordinary
+        review the caller may still drop, so the caller states how to read that case.
+        """
         with self._write_tx() as cur:
             row = cur.execute("SELECT * FROM verify_jobs WHERE job_id=? AND state='claimed' AND attempt_count=?",
                               (job_id, attempts)).fetchone()
-            return bool(row and stop_exhausted_review(cur, row, time.time_ns()))
+            if row is None:
+                return already_settled
+            return bool(stop_exhausted_review(cur, row, time.time_ns()))
 
     def verify_never_entered(self, job_id, reason):
         """Prove an unavailable verifier never reached the billable boundary."""

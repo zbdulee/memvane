@@ -1308,7 +1308,8 @@ def _drop_exhausted_claims(root: Path, store, exhausted: list[dict], log_path) -
     for item in exhausted:
         payload = item['payload']
         # Rule 1: an exhausted automatic claim and its receipt close together.
-        if store.stop_exhausted_auto_review(item['jobId'], item['attempts']):
+        # A claim already closed by a concurrent verify.run() is settled, not an ordinary review to drop.
+        if store.stop_exhausted_auto_review(item['jobId'], item['attempts'], already_settled=True):
             continue
         ordinary.append(item['jobId'])
         log_verdict(log_path, {**base_record(payload), 'result': 'skipped',
@@ -1323,7 +1324,8 @@ def _drop_exhausted_claims(root: Path, store, exhausted: list[dict], log_path) -
                 verdict=None, result='requeue_exhausted',
                 reasons=['requeue_exhausted'], engine=None, ts=now_iso(), store=store,
             )
-    store.drop_jobs('verify', ordinary, 'requeue_exhausted')
+    # Rule 1: only still-claimed rows drop, so a row settled meanwhile keeps its terminal state.
+    store.drop_jobs('verify', ordinary, 'requeue_exhausted', claimed_only=True)
 
 
 def _settlement_retry(job, state, reason, observed):

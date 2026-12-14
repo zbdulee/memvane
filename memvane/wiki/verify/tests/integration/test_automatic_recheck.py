@@ -208,6 +208,63 @@ print(json.dumps(result))
                          (observed_inode, content, []))
         self.assert_status('generated')
 
+    def test_concurrent_verify_run_cannot_reopen_a_settled_exhausted_automatic_review(self):
+        # Two verify.run() callers outside .compile-run.lock read the same exhausted claim list.
+        self._publish_real_card()
+        counts = []
+        provider = self._review_provider(iter((INCONCLUSIVE, INCONCLUSIVE)), counts)
+        with mock.patch('memvane.runtime.api.provider_run', side_effect=provider) as paid:
+            with mock.patch.object(worker, '_stale_after_verdict', side_effect=SystemExit('saved raw verdict')):
+                with self.assertRaisesRegex(SystemExit, 'saved raw verdict'):
+                    self.run_verify()
+            first, = self.rows()
+            jid = first['job_id']
+            exhausted = self._exhaust_dead_claims(jid, (2, 3, 4, 5))
+            self._drop_exhausted_twice(exhausted, jid, 'inconclusive')
+            paid.assert_called_once()
+        row, = self.rows()
+        self.assertEqual((row['state'], row['reason'], counts), ('done', 'auto_reverify_stopped', ['inconclusive']))
+        self.assertEqual(verify.reconcile_unreviewed(self.root, self.config())['queued'], 0)
+
+    def test_concurrent_verify_run_cannot_overwrite_the_verdict_of_a_settled_second_review(self):
+        # The J2 claim has no raw verdict of its own: an ordinary drop would record requeue_exhausted over J1's.
+        self._publish_real_card()
+        counts = []
+        provider = self._review_provider(iter((INCONCLUSIVE,)), counts)
+        with mock.patch('memvane.runtime.api.provider_run', side_effect=provider) as paid:
+            self.run_verify()
+            first, second = self.rows()
+            self.assertEqual((first['state'], second['state'], counts), ('done', 'queued', ['inconclusive']))
+            exhausted = self._exhaust_dead_claims(second['job_id'], (1, 2, 3, 4))
+            self._drop_exhausted_twice(exhausted, second['job_id'], 'inconclusive')
+            paid.assert_called_once()
+        first, second = self.rows()
+        self.assertEqual((first['state'], second['state'], second['reason']), ('done', 'done', 'auto_reverify_stopped'))
+
+    def _exhaust_dead_claims(self, job_id, attempts):
+        with pipeline.open_pipeline(self.root) as store:
+            for attempt in attempts:
+                if attempt > attempts[0]:
+                    self.assertEqual(store.recover_dead_claims('verify', is_alive=lambda _: False)['requeued'], 1)
+                dead, = store.claim_verify_batch(2**31 - 1, f'fixture-dead-{attempt}', budget=1)['claimed']
+                self.assertEqual((dead['jobId'], dead['attempts']), (job_id, attempt))
+            exhausted = store.recover_dead_claims('verify', is_alive=lambda _: False)['exhausted']
+        self.assertEqual([item['jobId'] for item in exhausted], [job_id])
+        return exhausted
+
+    def _drop_exhausted_twice(self, exhausted, job_id, verdict):
+        log_path = pipeline.audit_log(self.root, 'verify_log')
+        with pipeline.open_pipeline(self.root) as store:
+            worker._drop_exhausted_claims(self.root, store, exhausted, log_path)
+        settled = ([row['state'] for row in self.rows() if row['job_id'] == job_id],
+                   self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload']['result'])
+        self.assertEqual(settled, (['done'], verdict))
+        with pipeline.open_pipeline(self.root) as store:
+            worker._drop_exhausted_claims(self.root, store, exhausted, log_path)
+        self.assertEqual(([(row['state'], row['reason']) for row in self.rows() if row['job_id'] == job_id],
+                          self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload']['result']),
+                         ([('done', 'auto_reverify_stopped')], verdict))
+
     def test_reason_class_is_observational_for_all_valid_first_verdicts(self):
         fixtures = (
             ([' INFRA '], [], 'infra', PASS),

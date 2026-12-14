@@ -254,6 +254,17 @@ class JobQueueTests(FixtureCase):
             store.claim_jobs('verify', os.getpid(), 'live')
             self.assertEqual(store.recover_dead_claims('verify', lambda pid: True), {'requeued': 0, 'exhausted': []})
 
+    def test_claimed_only_drop_leaves_a_row_another_owner_settled(self):
+        with pipeline.open_pipeline(self.project.root) as store:
+            store.append_jobs('verify', [{'targetPath': 'concepts/a.md'}, {'targetPath': 'concepts/b.md'}])
+            first, second = store.claim_jobs('verify', os.getpid(), 'tok')
+            self.assertEqual(store.finish_verify_job(first['jobId'], 'tok', 'done', 'kept'), 1)
+            ids = [first['jobId'], second['jobId']]
+            self.assertEqual(store.drop_jobs('verify', ids, 'requeue_exhausted', claimed_only=True), 1)
+            rows = {row['job_id']: (row['state'], row['reason']) for row in store._conn.execute(
+                'SELECT job_id, state, reason FROM verify_jobs')}
+            self.assertEqual(rows, {first['jobId']: ('done', 'kept'), second['jobId']: ('dropped', 'requeue_exhausted')})
+
     def test_meta_get_many_and_meta_update_many_are_atomic(self):
         with pipeline.open_pipeline(self.project.root) as store:
             self.assertEqual(store.meta_get_many(()), {})
