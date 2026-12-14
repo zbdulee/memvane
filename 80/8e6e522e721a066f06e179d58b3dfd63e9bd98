@@ -1,0 +1,18 @@
+docs/dev/progress-1.1.17-skippaths.md
+  h_42d950683aaaea 586,600,612
+memvane/wiki/compile/tests/integration/test_excluded_target_settlement.py
+  h_42d950683aaaea 227,254,257-260,275-301,445-446,456-457,463,781
+memvane/wiki/intake/tests/integration/test_wiki_discovery_cursor.py
+  h_42d950683aaaea 29,47,196-228
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "808e6e522e721a066f06e179d58b3dfd63e9bd98",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
