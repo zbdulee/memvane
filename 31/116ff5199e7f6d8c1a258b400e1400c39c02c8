@@ -1,0 +1,14 @@
+memvane/learning/tests/integration/test_global_admission_released_1117.py
+  h_42d950683aaaea 6,30-34,40-41
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "31116ff5199e7f6d8c1a258b400e1400c39c02c8",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
