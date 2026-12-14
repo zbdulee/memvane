@@ -1,0 +1,20 @@
+docs/dev/progress-1.1.17-inconclusive-reverify.md
+  h_42d950683aaaea 328,511,720
+memvane/wiki/compile/backfill_work.py
+  h_42d950683aaaea 106
+memvane/wiki/compile/tests/integration/test_age_prune.py
+  h_42d950683aaaea 1577-1582
+memvane/wiki/pipeline/queues.py
+  h_42d950683aaaea 17,302-324
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "245224fddf3abe362e5bf35f7e8ba0ff2b27eb22",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
