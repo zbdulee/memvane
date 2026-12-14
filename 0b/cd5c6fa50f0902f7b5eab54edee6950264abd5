@@ -1,0 +1,32 @@
+docs/dev/progress-1.1.17-skippaths.md
+  h_42d950683aaaea 573-575,577-578,614,636
+memvane/wiki/compile/source_result.py
+  h_42d950683aaaea 223,225,229,232
+memvane/wiki/compile/tests/integration/test_checkout_fingerprints.py
+  h_42d950683aaaea 268-276
+memvane/wiki/compile/tests/integration/test_discard_revival_and_recovery.py
+  h_42d950683aaaea 33,1415,1425-1429,1477-1479
+memvane/wiki/compile/tests/integration/test_excluded_target_settlement.py
+  h_42d950683aaaea 275-349,369-373
+memvane/wiki/compile/tests/integration/test_superseded_revision.py
+  h_42d950683aaaea 14,29,427-437,442-446
+memvane/wiki/compile/wiki_compile_worker.py
+  h_42d950683aaaea 1008-1009,1023,1278-1279,1317-1318
+memvane/wiki/engines/execution.py
+  h_42d950683aaaea 365-366
+memvane/wiki/intake/tests/integration/test_wiki_discovery_cursor.py
+  h_42d950683aaaea 229-258
+memvane/wiki/pipeline/source_receipt_retention.py
+  h_42d950683aaaea 345,349-351
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "0bcd5c6fa50f0902f7b5eab54edee6950264abd5",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
