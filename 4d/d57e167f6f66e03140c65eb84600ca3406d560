@@ -1,0 +1,66 @@
+docs/dev/progress-1.1.17-skippaths.md
+  h_42d950683aaaea 25,114,180,362-383
+memvane/host/edit_recall.py
+  h_42d950683aaaea 87-104
+memvane/host/tests/integration/test_edit_recall.py
+  h_42d950683aaaea 68-83
+memvane/recall/dry_run.py
+  h_42d950683aaaea 339,343-344,362,370,376
+memvane/recall/selected_recall.py
+  h_42d950683aaaea 212-213,236-237,240-241,247-248
+memvane/recall/tests/integration/test_schema3_recall.py
+  h_42d950683aaaea 526-537
+memvane/recall/verified_rows.py
+  h_42d950683aaaea 315,326,513,520-521,530,535
+memvane/sync/product_sync_worker.py
+  h_42d950683aaaea 996-997,1641-1644,1648-1649
+memvane/sync/view_ingest.py
+  h_42d950683aaaea 129,148,153-154
+memvane/ui/project_settings.py
+  h_42d950683aaaea 4,107,116,131,155-157,169-171,205,242,244-256,259-260,264,268,285-286,294
+memvane/ui/tests/integration/test_phase2_actions.py
+  h_42d950683aaaea 153,166-169,212-213,254-274
+memvane/wiki/compile/tests/integration/test_excluded_target_settlement.py
+  h_42d950683aaaea 593-594,596-602,637-640,700-701,741,937-940,976-991,996,1015-1050,1052-1057
+memvane/wiki/compile/wiki_compile_worker.py
+  h_42d950683aaaea 1343-1344,1374,1380,1382-1387,1919
+memvane/wiki/intake/api.py
+  h_42d950683aaaea 77-80
+memvane/wiki/intake/discovery_claim.py
+  h_42d950683aaaea 27-28
+memvane/wiki/intake/discovery_policy.py
+  h_42d950683aaaea 1,6,19-22,30-82,109-110
+memvane/wiki/intake/source_scan.py
+  h_42d950683aaaea 275
+memvane/wiki/intake/tests/integration/test_wiki_discovery_cursor.py
+  h_42d950683aaaea 58,66-73,92,106,108-109,146-147,185-186,195,203-206,208-210,212,219,225-238,243-252,255-265,268-283,297-320,496-506
+memvane/wiki/intake/wiki_discovery.py
+  h_42d950683aaaea 432,438,451-452,455-456,474-484,488,491-493,496-508,530-532,630,632,709,738-739,758,770,790
+memvane/wiki/lifecycle/wiki_retire_guards.py
+  h_42d950683aaaea 146,150-161,170,173-174,181-184
+scripts/affected_tests.mjs
+  h_42d950683aaaea 177-179
+tests/structure/affected-tests.test.mjs
+  h_42d950683aaaea 271-280
+tests/structure/static.test.mjs
+  h_42d950683aaaea 245-252
+ui/dist/assets/app.js
+  h_42d950683aaaea 1-3,5,7-10,16-19
+ui/src/api/types.ts
+  h_42d950683aaaea 837-844,864
+ui/src/components/ProjectSkipPaths.tsx
+  h_42d950683aaaea 1-111
+ui/src/pages/WikiPage.tsx
+  h_42d950683aaaea 27,528,767-768
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "4dd57e167f6f66e03140c65eb84600ca3406d560",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
