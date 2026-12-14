@@ -1,0 +1,40 @@
+docs/dev/progress-1.1.17-skippaths.md
+  h_42d950683aaaea 136,139,256,258,276,278-280,324,454,456,458-460,466-469,471
+memvane/sync/product_sync_worker.py
+  h_42d950683aaaea 139-141,509-510
+memvane/sync/view_ingest.py
+  h_42d950683aaaea 140-151,169-170,172-173
+memvane/ui/project_settings.py
+  h_42d950683aaaea 229,240-241,243-246,261-262,270
+memvane/ui/tests/integration/test_phase2_actions.py
+  h_42d950683aaaea 172-224
+memvane/wiki/compile/tests/integration/test_discovery_upgrade_install.py
+  h_42d950683aaaea 4,12-13,16,103-204
+memvane/wiki/compile/tests/integration/test_excluded_target_settlement.py
+  h_42d950683aaaea 1062-1067
+memvane/wiki/intake/api.py
+  h_42d950683aaaea 70-71,76-78
+memvane/wiki/intake/discovery_policy.py
+  h_42d950683aaaea 2,9-10,56,74,79-81,105,108-118,121-122,124-125,129-134,243-337
+memvane/wiki/intake/tests/integration/test_discovery_cursor_publication.py
+  h_42d950683aaaea 5-6,52-59,81,91-102,121-152
+memvane/wiki/intake/tests/tagged_cursor_input.py
+  h_42d950683aaaea 17-19,22-27
+memvane/wiki/intake/types.py
+  h_42d950683aaaea 20-23
+memvane/wiki/intake/wiki_discovery.py
+  h_42d950683aaaea 155,157,169-170,172,180,192-193,490,492,494
+tests/support/wiki_handoff.py
+  h_42d950683aaaea 122,136
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "e58713bacf10c50b889a4dff080f7a2c604e55f6",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
