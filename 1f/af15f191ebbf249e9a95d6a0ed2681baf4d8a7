@@ -1,0 +1,28 @@
+memvane/wiki/compile/backfill_work.py
+  h_42d950683aaaea 73,76-78,342,347-352,362,365-366,372,374,379-381,386,390
+memvane/wiki/compile/tests/integration/test_age_prune.py
+  h_42d950683aaaea 1482,1494-1496,1499-1594,1663-1741,1763-1771,1777-1778
+memvane/wiki/compile/tests/integration/test_frozen_target_hint_replay.py
+  h_42d950683aaaea 158-161
+memvane/wiki/compile/wiki_compile_worker.py
+  h_42d950683aaaea 990,996-997,1008,1281-1283,1287,1340,1821-1829
+memvane/wiki/pipeline/decisions.py
+  h_42d950683aaaea 16,270-271,277
+memvane/wiki/pipeline/queues.py
+  h_42d950683aaaea 16,78-84,228-229,385,396-403
+memvane/wiki/pipeline/types.py
+  h_42d950683aaaea 278
+tests/structure/v1_guard.py
+  h_42d950683aaaea 277-279
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "1faf15f191ebbf249e9a95d6a0ed2681baf4d8a7",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
