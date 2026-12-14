@@ -1,0 +1,16 @@
+memvane/learning/tests/unit/test_context_learning_footprint_admission.py
+  h_42d950683aaaea 109,131-134,136,139-140
+memvane/runtime/tests/integration/test_runtime_wake_queue.py
+  h_42d950683aaaea 40-46
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "b3ccd4ec3b89fc36e090f713e1d56b88935294a4",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
