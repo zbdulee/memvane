@@ -48,7 +48,7 @@ the run:
 
 Domain Python runners (`tests/support/runner.mjs`) run each module with async
 `spawn` and `describe` concurrency controlled by `MEMVANE_MODULE_CONCURRENCY`
-(default `1`, max `3`; parts 1 to 4 default to the requested file concurrency so
+(default `1`, max `3`; parts 1 to 6 default to the requested file concurrency so
 default runs request `3` while CI `MEMVANE_TEST_CONCURRENCY=1` stays `1`). For
 exclusive `--kind test` runs where `applied_file > 1`,
 `applied_file * min(requested_module, budget) > budget` and `budget > 1`, the
@@ -67,20 +67,20 @@ broker (direct invocation or fallback), `runner.mjs` enforces the static
 `applied_file * module <= 3` cap. Duplicate `--test-concurrency` flags are
 refused (`duplicate_test_concurrency`) so the Node argv and checkpoint always
 agree.
-Part 5, scale runs (`MEMVANE_SCALE_TESTS=1`), shared focused runs, calibration envelopes and model tests never enable
+The last part, scale runs (`MEMVANE_SCALE_TESTS=1`), shared focused runs, calibration envelopes and model tests never enable
 shared slots and stay serial (`1 x 1`). The run state records
 `testConcurrencyRequested`, `testConcurrency`, `moduleConcurrencyRequested`,
 `moduleConcurrency`, `moduleSlotBudget` and `pressure`.
 
 CI asks for one (`MEMVANE_TEST_CONCURRENCY=1`, default
 `MEMVANE_MODULE_CONCURRENCY=1`) and splits the suite by shard.
-`npm test` runs five exclusive guarded parts (`test:part1` to `test:part5`),
+`npm test` runs seven exclusive guarded parts (`test:part1` to `test:part7`),
 each with a 1,800-second budget. `scripts/test_part.mjs <k>/<n>` runs one
-part: the tier Python test modules are spread strictly across parts 1 to 4 by
-their recorded durations (`tests/support/durations.json`). Parts 1 to 4 run
+part: the tier Python test modules are spread strictly across parts 1 to 6 by
+their recorded durations (`tests/support/durations.json`). Parts 1 to 6 run
 only the domain runners (default file concurrency `3`, overridable by
 `MEMVANE_TEST_CONCURRENCY` and paired with `MEMVANE_MODULE_CONCURRENCY` within
-the guard budget); part 5 (`5/5`) runs only the non-runner standalone node test
+the guard budget); the last part runs only the non-runner standalone node test
 files (zero tier Python modules) serially (`MEMVANE_TEST_CONCURRENCY=1` and
 `MEMVANE_MODULE_CONCURRENCY=1`, forced).
 `node scripts/test_part.mjs --plan` prints the recorded seconds of each part;
@@ -92,7 +92,7 @@ separate focused runs. Large-scale synthetic fill tests
 (`tests/e2e/sync-profile-scale.test.mjs`, 3,751 cards x 7 chunks) stay skipped
 during ordinary `npm test` runs and execute explicitly via `npm run test:scale`
 (`MEMVANE_SCALE_TESTS=1`, `MEMVANE_MODULE_CONCURRENCY=1`, exclusive guarded, 900 seconds, `1 x 1`). CI runs
-`npm run test:partN` as five jobs per Node version.
+`npm run test:partN` as seven jobs per Node version.
 
 Ordinary mock, regression and integration tests (`--kind test`, including CI),
 remote review (`--kind review`) and hash or staging work (`--kind hash`) do not

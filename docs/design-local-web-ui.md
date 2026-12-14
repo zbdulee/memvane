@@ -488,7 +488,7 @@ RFC 6265상 브라우저는 `127.0.0.1:3000`(로컬 dev 서버)과 `127.0.0.1:<m
    - [context-map.json](../tests/structure/context-map.json)에 `ui: 12` 추가 후 `v1_guard.py --strict`(G1~G9, `hook_closures`, `_VALUE_SOURCES`에 `DryRunRecallResult` 추가, `memvane/ui/README.md`·`api.py`·`types.py` 존재 및 속성 < 30), `sqlite_read_uri_guard.py`, `free_names.py`, `import_all.py`, `/usr/bin/python3`(3.9) import 전수 통과.
    - `skills/ui/` 추가에 따라 [manual-skills.test.mjs](../tests/manual-skills.test.mjs)와 5개 매니페스트(`plugin.json`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.agents/plugins/marketplace.json`)의 `description` 목록을 함께 갱신.
    - [doc-links.test.mjs](../tests/structure/doc-links.test.mjs) 및 [memvane-naming-guard.test.mjs](../tests/memvane-naming-guard.test.mjs) 통과.
-   - [parts.mjs](../tests/support/parts.mjs) 5파트(`test:part1~5`) 규약에 맞춘 `memvane/ui/tests/run.test.mjs` + `unit/` + `integration/` 구성([test-parts.test.mjs](../tests/structure/test-parts.test.mjs) 통과), 및 [context-map.json](../tests/structure/context-map.json) `size_enforce_from`에 맞춘 모듈 크기(파일당 1,000줄·함수당 150줄 미만) 준수.
+   - [parts.mjs](../tests/support/parts.mjs) 7파트(`test:part1~7`) 규약에 맞춘 `memvane/ui/tests/run.test.mjs` + `unit/` + `integration/` 구성([test-parts.test.mjs](../tests/structure/test-parts.test.mjs) 통과), 및 [context-map.json](../tests/structure/context-map.json) `size_enforce_from`에 맞춘 모듈 크기(파일당 1,000줄·함수당 150줄 미만) 준수.
 2. **프론트엔드(`ui/`) 정적 가드 & CI 검증**:
    - [static.test.mjs](../tests/structure/static.test.mjs) 확장:
      - `ui/dist/`에 외부 `http://`·`https://` 주소 부재 단정(단 Preact/SVG JSX의 XML 네임스페이스 `http://www.w3.org/2000/svg`, `http://www.w3.org/1999/xhtml`, `http://www.w3.org/1998/Math/MathML`은 명시적 allowlist).

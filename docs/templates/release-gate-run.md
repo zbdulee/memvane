@@ -41,7 +41,7 @@ Files kept next to this record:
 | ID | Where | Result | Evidence | Value |
 |---|---|---|---|---|
 | P3 CI | CI | NOT RUN | `<run URL>` | release commit; macOS job: `<result>` |
-| P4 full suite | CI | NOT RUN | `<run URL or five guard run ids>` | CI parts, or remote host for conditions CI does not cover |
+| P4 full suite | CI | NOT RUN | `<run URL or seven guard run ids>` | CI parts, or remote host for conditions CI does not cover |
 | Q1 RS-AGED | smoke account | NOT RUN | `Q2/aged.json`, `AGED/aged-A1116-attempts.json`, `AGED/aged-A1116.json`, `AGED/q1-log-A1116/` | the operator's result from the Q1 evidence rows below. Reference value from `gate.json` `informational`: `<status>` (not the result) |
 | RS-UPDATE | smoke account | NOT RUN | `ps-*.txt` | |
 | RS-ID | smoke account | NOT RUN | `identity.json` | |
