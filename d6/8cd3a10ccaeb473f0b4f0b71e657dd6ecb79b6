@@ -1,0 +1,46 @@
+docs/dev/progress-1.1.17-skippaths.md
+  h_42d950683aaaea 592,648-656
+memvane/wiki/compile/source_result.py
+  h_42d950683aaaea 256,260,324-327,339,440-442
+memvane/wiki/compile/tests/integration/test_discovery_grant_scale.py
+  h_42d950683aaaea 18,49,127
+memvane/wiki/compile/tests/integration/test_discovery_upgrade_install.py
+  h_42d950683aaaea 15,302,309
+memvane/wiki/compile/tests/integration/test_excluded_target_settlement.py
+  h_42d950683aaaea 2000-2032,2059-2073
+memvane/wiki/compile/wiki_compile_worker.py
+  h_42d950683aaaea 1015-1019,1032,1842,1847,1859,1955
+memvane/wiki/intake/discovery_policy.py
+  h_42d950683aaaea 3,103,107,110,117-118,120-121,130,132-133,135,295-299,301-302,565-573,576
+memvane/wiki/intake/tests/integration/test_wiki_discovery_cursor.py
+  h_42d950683aaaea 173-201,231-254,256-269,271,273-279
+memvane/wiki/intake/tests/tagged_cursor_input.py
+  h_42d950683aaaea 37,49-59
+memvane/wiki/intake/wiki_discovery.py
+  h_42d950683aaaea 351-354,648-654,657,671-672,678-679,704,711,713,716,719,724,733
+memvane/wiki/pipeline/retention.py
+  h_42d950683aaaea 572
+memvane/wiki/pipeline/source_receipt_retention.py
+  h_42d950683aaaea 29-31,100-101,132-178,183-191,238-242,245-251,259,292-294,300,302-303,307,311,314,320-323,359,362,365,367,373,381,385-421,435-438,440,449,466,546-553
+memvane/wiki/pipeline/source_results.py
+  h_42d950683aaaea 28-33,43,48,51-52,91-92,94-103
+memvane/wiki/pipeline/tests/integration/test_retention.py
+  h_42d950683aaaea 14,17,42-43
+memvane/wiki/pipeline/tests/integration/test_source_retention_scale.py
+  h_42d950683aaaea 10,33-34,36-37
+memvane/wiki/pipeline/tests/integration/test_v1_migration.py
+  h_42d950683aaaea 13,33,37-38
+tests/support/source_receipts.py
+  h_42d950683aaaea 1-68
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "d68cd3a10ccaeb473f0b4f0b71e657dd6ecb79b6",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
