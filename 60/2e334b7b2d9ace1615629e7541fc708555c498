@@ -1,0 +1,20 @@
+docs/dev/progress-1.1.17-skippaths.md
+  h_42d950683aaaea 136,258,281,325,462,469
+memvane/sync/product_sync_worker.py
+  h_42d950683aaaea 658-660
+memvane/sync/tests/integration/test_skip_freshness.py
+  h_42d950683aaaea 48-85
+memvane/sync/view_ingest.py
+  h_42d950683aaaea 170-171
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "602e334b7b2d9ace1615629e7541fc708555c498",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
