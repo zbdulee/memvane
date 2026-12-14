@@ -1,0 +1,52 @@
+docs/dev/progress-1.1.17-inconclusive-reverify.md
+  h_42d950683aaaea 189,328,336,452,454,511-512,528,573,613,616-617,626,630,635,641-642,649,666,705,719-737
+memvane/wiki/compile/backfill_work.py
+  h_42d950683aaaea 56,59,66,74-80,107,185-186,240-274,276-287
+memvane/wiki/compile/job_source.py
+  h_42d950683aaaea 176,179-189,199,216,221,223
+memvane/wiki/compile/tests/integration/test_age_prune.py
+  h_42d950683aaaea 1445-1447,1454-1455,1472-1474,1478-1479,1482-1495,1560-1586,1616-1618,1620-1621,1628-1629,1633-1634,1656,1678-1680,1687-1688,1691-1692
+memvane/wiki/compile/tests/integration/test_compile_loop_110.py
+  h_42d950683aaaea 121-142,145,147,402-478,584-608,644,651-653,658,791,815-839,958,962-965,1164,1169,1180,1191,1387,1418,1422,1430,1449,1456,1525-1560,1742-1811,1880-1926,1973,1985,1990-1991,2034,2048,2057-2142
+memvane/wiki/compile/tests/integration/test_discard_revival_and_recovery.py
+  h_42d950683aaaea 781-786,792-799
+memvane/wiki/compile/tests/integration/test_superseded_revision.py
+  h_42d950683aaaea 970
+memvane/wiki/compile/wiki_compile_worker.py
+  h_42d950683aaaea 945,970-971,1008,1096,1299-1300,1344-1345,1367-1368,1832-1833
+memvane/wiki/pipeline/queues.py
+  h_42d950683aaaea 291-296
+memvane/wiki/pipeline/retention.py
+  h_42d950683aaaea 208-209
+memvane/wiki/pipeline/types.py
+  h_42d950683aaaea 229
+memvane/wiki/pipeline/verify_queue.py
+  h_42d950683aaaea 119,125,576-577
+memvane/wiki/verify/tests/integration/test_automatic_recheck.py
+  h_42d950683aaaea 10,13,43-63,116-162,208-211,275-276,278-279,307-310,316-321,324-325,328-331,333,335-356,391-416,482-485,491,502,506-512,520-521,664-666,688-692,705-707,715-724,726,884-885,1020-1021,1168-1171,1175-1192,1221,1255-1256,1271,1277-1279,1284-1319,1430-1433,1450,1474-1477,1518-1519,1524-1534,1537-1538,1543-1544,1554-1612,1628,1658-1665
+memvane/wiki/verify/tests/integration/test_retroactive_recheck.py
+  h_42d950683aaaea 55-57,341-342,454-482,501-503,508-510,882,892-901,905-907,910,916-918,924-976,1042-1046
+memvane/wiki/verify/tests/integration/test_wiki_verify_worker.py
+  h_42d950683aaaea 513-519
+memvane/wiki/verify/verdict_proof.py
+  h_42d950683aaaea 710-714
+tests/structure/v1_guard.py
+  h_42d950683aaaea 260-261,277-279
+tests/support/durations.json
+  h_42d950683aaaea 360,365-366,384,451
+ui/dist/assets/app.js
+  h_42d950683aaaea 17
+ui/src/components/WikiCardActions.tsx
+  h_42d950683aaaea 254
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "0c7fe316bf26a805705129449fd7bf3bf9afcd13",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
