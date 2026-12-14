@@ -1,0 +1,14 @@
+tests/structure/affected-tests.test.mjs
+  h_42d950683aaaea 877,880
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "1b9f0fc246aefa09893f5db51e5458ac81d47fa0",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
