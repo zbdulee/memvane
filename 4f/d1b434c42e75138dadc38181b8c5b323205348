@@ -1,0 +1,14 @@
+memvane/wiki/compile/tests/integration/test_discovery_upgrade_install.py
+  h_42d950683aaaea 4,17,61-107,154-202,296-300,312-325
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "4fd1b434c42e75138dadc38181b8c5b323205348",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
