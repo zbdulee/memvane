@@ -1,0 +1,20 @@
+docs/dev/contexts/working-rules.md
+  h_42d950683aaaea 66
+docs/development-resource-safety.md
+  h_42d950683aaaea 93
+package.json
+  h_42d950683aaaea 21
+tests/e2e/wiki-receipt-scale.test.mjs
+  h_42d950683aaaea 13,19
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "f01b2d7496fdf33e0676f916874c40fca413082d",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
