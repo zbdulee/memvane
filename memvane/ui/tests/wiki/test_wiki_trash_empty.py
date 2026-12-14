@@ -9,6 +9,7 @@ synthetic host CLIs on a private PATH. Assertions are counts and states.
 from __future__ import annotations
 
 import errno
+from contextlib import contextmanager
 from functools import lru_cache
 import hashlib
 import json
@@ -137,7 +138,7 @@ class TrashCase(base.WikiFixtureCase):
     def row(self, preview):
         return next(row for row in preview['projects'] if row['targetId'] == self.id)
 
-    def recompile(self, name, body):
+    def recompile(self, name, body, *, first_verdict='pass'):
         """The real source-change path: pending refresh, queued source job, compile worker (fake engines)."""
         source_rel = f'docs/{name}.md'
         self.project.write_note(source_rel, f'# {name}\n\n{body}\n')
@@ -151,7 +152,7 @@ class TrashCase(base.WikiFixtureCase):
         candidate = {'title': name.title(), 'canonicalKey': name, 'suggestedType': 'concept',
                      'targetPath': f'.memvane/wiki/concepts/{name}.md', 'summary': body, 'confidence': 'high',
                      'sources': [source]}
-        verdict = {'verdict': 'pass', 'reasons': [],
+        verdict = {'verdict': first_verdict, 'reasons': [],
                    'claims': [{'claim': body, 'supported': True, 'quote': body, 'sourcePath': source_rel}]}
         log = self.home / f'engine-{name}.log'
         engine = self.home / f'engine-{name}.py'
@@ -190,6 +191,40 @@ class TrashCase(base.WikiFixtureCase):
 
 
 class TrashPreviewApplyTests(TrashCase):
+    @contextmanager
+    def _verify_with_builtin_identity(self, replies):
+        from memvane.wiki.engines import api as engines
+
+        def native(_argv, payload, _timeout, _root):
+            identity = engines.planned_verify_invocation(payload['engine'], payload)
+            return {**next(replies), '_qmd': {'verifyInvocation': identity}}, None, 0
+
+        with mock.patch.object(engines, 'run_extractor', side_effect=native) as paid:
+            yield paid
+
+    def test_trash_plan_does_not_delete_a_card_discarded_after_preview(self):
+        old = self.discard('old')
+        rel = self.publish('late')
+        card = self.root / rel
+        first = {'verdict': 'inconclusive', 'claims': [], 'reasons': ['not enough evidence']}
+        with self._verify_with_builtin_identity(iter((first, FAIL_VERDICT))) as paid:
+            verify.run(self.root, self.cfg, self.cfg['compile'])
+            self.assertEqual(self.status(card), 'generated')
+            preview = self.preview()
+            self.assertEqual(self.row(preview)['cards'], 1)
+            self.assertEqual([entry['rel'] for entry in preview['plan']['projects'][0]['cards']], ['concepts/old.md'])
+            verify.run(self.root, self.cfg, self.cfg['compile'])
+            self.assertEqual(self.status(card), 'discarded')
+            self.assertEqual(self.apply(preview)['deletedCards'], 1)
+            self.assertFalse(old.exists())
+            self.assertTrue(card.exists())
+            self.assertEqual(self.apply(self.preview())['deletedCards'], 1)
+            self.assertFalse(card.exists())
+            verify.run(self.root, self.cfg, self.cfg['compile'])
+            self.assertEqual(paid.call_count, 2)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.open_verify_jobs(), [])
+
     def test_t1_preview_apply_removes_discarded_cards_and_keeps_generated(self):
         card = self.discard('trashed')
         self.assertEqual(self.status(card), 'discarded')
@@ -227,6 +262,29 @@ class TrashPreviewApplyTests(TrashCase):
         result = self.apply(preview)
         self.assertEqual((result['deletedCards'], result['skippedChanged']), (0, 1))
         self.assertEqual((self.status(card), self.syncs), (revived, []))
+
+    def test_old_trash_plan_keeps_a_revived_generation_through_both_new_reviews(self):
+        card = self.discard('revived')
+        preview = self.preview()
+        self.assertEqual(self.row(preview)['cards'], 1)
+        self.assertEqual(self.recompile('revived', 'Revived source body.', first_verdict='inconclusive'),
+                         ['extract', 'verify'])
+        self.assertEqual(self.status(card), 'generated')
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            followup, = store.open_verify_jobs()
+            self.assertIn('_autoReverify', followup['payload'])
+        result = self.apply(preview)
+        self.assertEqual((result['deletedCards'], result['skippedChanged']), (0, 1))
+        self.assertEqual(self.status(card), 'generated')
+        passed = {'verdict': 'pass', 'claims': [{'claim': 'revived', 'supported': True, 'quote': 'Revived source body.',
+                                               'sourcePath': 'docs/revived.md'}]}
+        with self._verify_with_builtin_identity(iter((passed,))) as paid:
+            verify.run(self.root, self.cfg, self.cfg['compile'])
+            verify.run(self.root, self.cfg, self.cfg['compile'])
+            paid.assert_called_once()
+        self.assertEqual(self.status(card), 'verified')
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual((store.open_verify_jobs(), store.verify_job(followup['jobId'])['reason']), ([], 'verified'))
 
     def test_t2_same_bytes_on_a_new_inode_is_kept(self):
         card = self.discard('reborn')

@@ -118,7 +118,7 @@ class CompileLoop(FixtureCase):
         self.calls.append(payload['source']['path'])
         return json.loads(json.dumps(self.answer)), None, 0
 
-    def _prepare_released_card_without_quotes(self):
+    def _prepare_released_card_without_quotes(self, *, quotes=()):
         self.config['compile']['verify']['enabled'] = True
         revision = self.project.revision(self.root / SOURCE)
         target = '.memvane/wiki/concepts/canoe.md'
@@ -141,17 +141,17 @@ from memvane.wiki.engines import api as engines
 from memvane.wiki.verify import api as verify
 from memvane.wiki.workspace import api as workspace
 
-root, config, job, image, manifest, route = json.load(sys.stdin)
+root, config, job, image, manifest, route, quotes = json.load(sys.stdin)
 root = Path(root)
 assert Path(verify.__file__).is_relative_to(Path.cwd())
 with workspace.card_write_lock(root), workspace.mutation_lock(root):
     assert verify.publish_first_card(root, root / '.memvane/wiki', job, image.encode(), review=True, manifest=manifest)
-inconclusive = {'verdict': 'inconclusive', 'claims': [], 'reasons': ['insufficient_evidence']}
+inconclusive = {'verdict': 'inconclusive', 'claims': quotes, 'reasons': ['insufficient_evidence']}
 with patch.object(workspace, 'selected', return_value=route), patch.object(workspace, 'recheck'), \
         patch.object(engines, 'run_extractor', return_value=(inconclusive, None, 0)) as paid:
     assert verify.run(root, config, config['compile'])['processed'] == 1
     assert paid.call_count == 1
-'''], input=json.dumps([str(self.root), self.config, job, image, manifest, self.bound]), cwd=bundle,
+'''], input=json.dumps([str(self.root), self.config, job, image, manifest, self.bound, quotes]), cwd=bundle,
                                 text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         return target
@@ -378,6 +378,45 @@ with patch.object(workspace, 'selected', return_value=route), patch.object(works
         self.assertEqual((receipt['sourceJobId'], receipt['joinedSource']), (dedicated['jobId'], False))
         self.assertEqual((dedicated['payload']['_recheckRegeneration']['targetPath'], self.calls), (target, []))
 
+    def test_changed_source_before_handoff_consumption_leaves_new_manual_job_as_only_owner(self):
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.verify import api as verify
+
+        target = self._prepare_released_card_without_quotes()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            store_type = type(store)
+        publish = store_type.publish_recheck_plan
+
+        def stop_after_publication(*args):
+            self.assertTrue(publish(*args))
+            raise SystemExit('plan owner exited after publication')
+
+        with patch.object(store_type, 'publish_recheck_plan', stop_after_publication):
+            with self.assertRaises(SystemExit):
+                verify.run(self.root, self.config, self.config['compile'])
+        (self.root / SOURCE).write_text('Revised synthetic source.', encoding='utf-8')
+        self.assertEqual(verify.enqueue_manual_recompile(self.root, self.config, target)['status'], 'queued')
+        with patch.object(engines, 'run_extractor') as paid:
+            verify.run(self.root, self.config, self.config['compile'])
+            paid.assert_not_called()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            owned, = store.queued_jobs('source')
+            stopped = store.get_suppression('verify_recheck', target)['payload']
+            self.assertEqual((owned['payload']['trigger'], stopped['state'], stopped['reason']),
+                             ('manual_recompile', 'stopped', 'plan_input_changed'))
+            self.assertNotIn('_recheckRegeneration', owned['payload'])
+        self.answer = {'candidates': [{'title': 'Canoe', 'summary': 'Revision-specific canoe.'}]}
+        self.writer = self.real_writer
+        self.worker_pass()
+        passed = {'verdict': 'pass', 'claims': [{'claim': 'fixture', 'supported': True,
+                                               'sourcePath': SOURCE, 'quote': 'Revised synthetic source'}]}
+        with patch.object(engines, 'run_extractor', return_value=(passed, None, 0)) as paid:
+            verify.run(self.root, self.config, self.config['compile'])
+            verify.run(self.root, self.config, self.config['compile'])
+            paid.assert_called_once()
+        self.assertEqual((self.calls, self.queued()), ([SOURCE], []))
+        self.assertIn('status: verified', (self.root / target).read_text(encoding='utf-8'))
+
     def test_r35_missing_quote_regenerates_the_same_card_with_one_extraction_and_one_first_review(self):
         from memvane.wiki.pipeline import api as pipeline
         from memvane.wiki.verify import api as verify
@@ -400,6 +439,53 @@ with patch.object(workspace, 'selected', return_value=route), patch.object(works
             fake.assert_called_once()
         self.assertEqual((self.calls, self.queued()), ([SOURCE], []))
         self.assertIn('status: verified', (self.root / target).read_text(encoding='utf-8'))
+
+    def _check_retained_quote_handoff(self, reason, claim, *, prune_raw=False):
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.verify import api as verify
+
+        if reason == 'quote_not_unique':
+            (self.root / SOURCE).write_text('Synthetic source.\nSynthetic source.\n', encoding='utf-8')
+        target = self._prepare_released_card_without_quotes(quotes=[claim])
+        if prune_raw:
+            with pipeline.open_pipeline(self.root) as store:
+                self.assertEqual(store.prune_terminal(time.time_ns() + 31 * 86400 * 10**9)['verifyJobs'], 1)
+        with patch.object(engines, 'run_extractor') as paid:
+            verify.run(self.root, self.config, self.config['compile'])
+            paid.assert_not_called()
+        plan = pipeline.pipeline_summary(self.root)['recheckPlan']
+        self.assertEqual((plan['eligible'], plan['regenerations'], plan['excluded']), (0, 1, {reason: 1}))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            enqueued, = store.queued_jobs('source')
+            self.assertEqual(enqueued['payload']['contentRevision'], self.project.revision(self.root / SOURCE)['sha256'])
+        self.answer = {'candidates': [{'title': 'Canoe', 'summary': 'Regenerated synthetic canoe.'}]}
+        self.writer = self.real_writer
+        self.worker_pass()
+        answer = {'verdict': 'pass', 'claims': [{'claim': 'fixture', 'supported': True, 'sourcePath': SOURCE,
+                                                'quote': 'Synthetic source'}]}
+        with patch.object(engines, 'run_extractor', return_value=(answer, None, 0)) as paid:
+            verify.run(self.root, self.config, self.config['compile'])
+            verify.run(self.root, self.config, self.config['compile'])
+            paid.assert_called_once()
+        self.assertEqual((self.calls, self.queued()), ([SOURCE], []))
+        self.assertIn('status: verified', (self.root / target).read_text(encoding='utf-8'))
+
+    def test_bad_quote_path_regenerates_the_proved_source_once(self):
+        self._check_retained_quote_handoff('quote_path_unknown', {'sourcePath': 'docs/other.md', 'quote': 'Synthetic source'})
+
+    def test_bad_quote_range_regenerates_the_proved_source_once(self):
+        self._check_retained_quote_handoff('quote_range_invalid', {'sourcePath': SOURCE, 'quote': 'Synthetic source',
+                                                                      'startLine': 90, 'endLine': 90})
+
+    def test_missing_quote_text_regenerates_the_proved_source_once(self):
+        self._check_retained_quote_handoff('quote_text_mismatch', {'sourcePath': SOURCE, 'quote': 'Unwritten quote'})
+
+    def test_ambiguous_quote_regenerates_the_proved_source_once(self):
+        self._check_retained_quote_handoff('quote_not_unique', {'sourcePath': SOURCE, 'quote': 'Synthetic source'})
+
+    def test_pruned_raw_quote_regenerates_the_proved_source_once(self):
+        self._check_retained_quote_handoff('quote_evidence_missing', {'sourcePath': SOURCE, 'quote': 'Synthetic source'},
+                                           prune_raw=True)
 
     def _assert_regeneration_stops_without_rebilling(self, *, interrupted):
         from memvane.wiki.pipeline import api as pipeline
@@ -429,6 +515,180 @@ with patch.object(workspace, 'selected', return_value=route), patch.object(works
 
     def test_r44_regeneration_with_an_empty_answer_is_not_bought_after_retention(self):
         self._assert_regeneration_stops_without_rebilling(interrupted=False)
+
+    def test_a_later_approved_plan_respects_the_completed_regeneration_receipt(self):
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.pipeline.types import VERIFY_RETRO_PLAN_KEY
+        from memvane.wiki.verify import api as verify
+
+        self._assert_regeneration_stops_without_rebilling(interrupted=False)
+        target = '.memvane/wiki/concepts/canoe.md'
+        original = pipeline.pipeline_summary(self.root)['recheckPlan']
+        with pipeline.open_pipeline(self.root) as store:
+            receipt = store.get_suppression('verify_recheck', target)
+            store.meta_delete_range(VERIFY_RETRO_PLAN_KEY, VERIFY_RETRO_PLAN_KEY + '\0')
+            self.assertIsNone(store.meta_get(VERIFY_RETRO_PLAN_KEY))
+        with patch.object(engines, 'run_extractor') as paid:
+            verify.run(self.root, self.config, self.config['compile'])
+            verify.run(self.root, self.config, self.config['compile'])
+            paid.assert_not_called()
+        new_plan = pipeline.pipeline_summary(self.root)['recheckPlan']
+        self.assertNotEqual(new_plan['planId'], original['planId'])
+        self.assertEqual((new_plan['eligible'], new_plan['regenerations']), (0, 0))
+        self.worker_pass()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.get_suppression('verify_recheck', target), receipt)
+            self.assertEqual((len(store.generation_records()), store.open_verify_jobs()), (1, []))
+        self.assertEqual((self.calls, self.queued()), ([SOURCE], []))
+        self.assertIn('status: generated', (self.root / target).read_text(encoding='utf-8'))
+
+    def _check_regeneration_handoff_interruption(self, boundary):
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.verify import api as verify
+
+        target = self._prepare_released_card_without_quotes()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            store_type = type(store)
+        insert = store_type._insert_job
+        consume = store_type.consume_recheck_plan_entry
+        publish = store_type.publish_recheck_plan
+
+        def stop_after_publish(*args):
+            self.assertTrue(publish(*args))
+            raise SystemExit('plan committed')
+
+        def stop_inside_insert(store, cur, queue, *args):
+            job_id = insert(store, cur, queue, *args)
+            if queue == 'source':
+                raise SystemExit('source insert uncommitted')
+            return job_id
+
+        def stop_after_consume(store, *args, **kwargs):
+            self.assertTrue(consume(store, *args, **kwargs))
+            raise SystemExit('source and receipt committed')
+
+        boundaries = {
+            'plan': (store_type, 'publish_recheck_plan', stop_after_publish),
+            'before_source_commit': (store_type, '_insert_job', stop_inside_insert),
+            'after_source_commit': (store_type, 'consume_recheck_plan_entry', stop_after_consume),
+        }
+        with patch.object(engines, 'run_extractor') as paid:
+            if boundary in boundaries:
+                obj, name, hook = boundaries[boundary]
+                with patch.object(obj, name, hook):
+                    with self.assertRaises(SystemExit):
+                        verify.run(self.root, self.config, self.config['compile'])
+                with pipeline.open_pipeline(self.root, readonly=True) as store:
+                    queued = store.queued_jobs('source')
+                    self.assertEqual(len(queued), int(boundary == 'after_source_commit'))
+            else:
+                queued = []
+            verify.run(self.root, self.config, self.config['compile'])
+            verify.run(self.root, self.config, self.config['compile'])
+            paid.assert_not_called()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            source, = store.queued_jobs('source')
+            if queued:
+                self.assertEqual([source], queued)
+            receipt = store.get_suppression('verify_recheck', target)['payload']
+            self.assertEqual((receipt['state'], receipt['sourceJobId']), ('regenerating', source['jobId']))
+        self.answer = {'candidates': [{'title': 'Canoe', 'summary': 'Regenerated canoe.'}]}
+        self.writer = self.real_writer
+        prepare = backfill_work.CompileWork.prepare
+
+        def stop_after_checkpoint(work, *args):
+            self.assertIsNotNone(prepare(work, *args))
+            raise SystemExit('extraction checkpoint committed')
+
+        if boundary == 'saved_extraction':
+            with patch.object(backfill_work.CompileWork, 'prepare', stop_after_checkpoint):
+                with self.assertRaises(SystemExit):
+                    self.worker_pass()
+        self.worker_pass()
+        first_pass = {'verdict': 'pass', 'claims': [{'claim': 'fixture', 'supported': True,
+                                                   'sourcePath': SOURCE, 'quote': 'Synthetic source'}]}
+        with patch.object(engines, 'run_extractor', return_value=(first_pass, None, 0)) as paid:
+            if boundary == 'saved_verdict':
+                with patch.object(pipeline, 'publish_card', side_effect=SystemExit('raw committed before rename')):
+                    with self.assertRaises(SystemExit):
+                        verify.run(self.root, self.config, self.config['compile'])
+            verify.run(self.root, self.config, self.config['compile'])
+            verify.run(self.root, self.config, self.config['compile'])
+            paid.assert_called_once()
+        self.assertEqual((self.calls, self.queued()), ([SOURCE], []))
+        self.assertIn('status: verified', (self.root / target).read_text(encoding='utf-8'))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            receipt = store.get_suppression('verify_recheck', target)['payload']
+            self.assertEqual((store.open_verify_jobs(), receipt['state']), ([], 'regenerated'))
+        plan = pipeline.pipeline_summary(self.root)['recheckPlan']
+        self.assertEqual((plan['eligible'], plan['regenerations']), (0, 1))
+
+    def test_regeneration_handoff_recovers_plan(self):
+        self._check_regeneration_handoff_interruption('plan')
+
+    def test_regeneration_handoff_recovers_before_source_commit(self):
+        self._check_regeneration_handoff_interruption('before_source_commit')
+
+    def test_regeneration_handoff_recovers_after_source_commit(self):
+        self._check_regeneration_handoff_interruption('after_source_commit')
+
+    def test_regeneration_handoff_recovers_saved_extraction(self):
+        self._check_regeneration_handoff_interruption('saved_extraction')
+
+    def test_regeneration_handoff_recovers_saved_verdict(self):
+        self._check_regeneration_handoff_interruption('saved_verdict')
+
+    def _check_regeneration_source_invalidation(self, delete_after_answer):
+        from memvane.wiki.lifecycle import api as lifecycle
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.verify import api as verify
+
+        target, source_id = self._queue_regeneration_after_a_released_review_without_quotes()
+        source = self.root / SOURCE
+        old_revision = self.project.revision(source)['sha256']
+        self.answer = {'candidates': [{'title': 'Canoe', 'summary': 'Old revision canoe.'}]}
+        self.writer = self.real_writer
+        prepare = backfill_work.CompileWork.prepare
+
+        def delete(work, *args):
+            result = prepare(work, *args)
+            source.unlink(missing_ok=True)
+            return result
+
+        if delete_after_answer:
+            with patch.object(backfill_work.CompileWork, 'prepare', delete):
+                self.worker_pass()
+        else:
+            source.write_text('New source revision before owner claim.', encoding='utf-8')
+            self.worker_pass()
+        with patch.object(engines, 'run_extractor') as paid:
+            verify.run(self.root, self.config, self.config['compile'])
+            paid.assert_not_called()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            receipt = store.get_suppression('verify_recheck', target)['payload']
+            self.assertEqual((receipt['state'], receipt['sourceJobId']), ('regeneration_stopped', source_id))
+            self.assertEqual((len(store.generation_records()), store.open_verify_jobs()), (1, []))
+        self.assertEqual(self.calls, [SOURCE] if delete_after_answer else [])
+        if delete_after_answer:
+            self.project.git('add', '--', SOURCE)
+            self.project.git('commit', '-qm', 'delete source while writer waits')
+            retired = lifecycle.retire_deleted_source(self.root, self.config, workspace.selected(self.root),
+                                                     self.project.raw_name, SOURCE, old_revision)
+            self.assertEqual(retired['state'], 'retired')
+            self.assertFalse((self.root / target).exists())
+        else:
+            self.assertIsNotNone(wiki_freshness.record_pending_refresh(self.root, SOURCE, 'claude'))
+            self.assertEqual(worker.recover_pending_refreshes(self.root, self.config, self.queue), 1)
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                newer, = store.queued_jobs('source')
+                self.assertNotEqual(newer['jobId'], source_id)
+                self.assertNotIn('_recheckRegeneration', newer['payload'])
+
+    def test_regeneration_stops_when_source_changes_before_claim(self):
+        self._check_regeneration_source_invalidation(False)
+
+    def test_regeneration_stops_when_source_is_deleted_after_checkpoint(self):
+        self._check_regeneration_source_invalidation(True)
 
     def test_r45_regeneration_interrupted_before_saving_the_answer_is_not_bought_again(self):
         self._assert_regeneration_stops_without_rebilling(interrupted=True)

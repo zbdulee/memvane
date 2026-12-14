@@ -254,6 +254,9 @@ _TEST_G1_EXCEPTIONS = {
     ('memvane/wiki/pipeline/tests/tagged_v1_ledgers.py', 'memvane.wiki.compile.wiki_compile'): 'release-tag manifest writer',
     ('memvane/wiki/pipeline/tests/tagged_v1_ledgers.py', 'memvane.wiki.dedup.wiki_dedup_resolve'): 'release-tag dedup-skipped writer',
     ('memvane/wiki/pipeline/tests/tagged_v1_ledgers.py', 'memvane.wiki.verify.wiki_verify_worker'): 'release-tag verify-skipped writer',
+    ('memvane/wiki/verify/tests/integration/test_discard_transition.py', 'memvane.wiki.dedup.wiki_dedup_resolve'): 'real keeper and loser writer before automatic review claim',
+    ('memvane/wiki/verify/tests/integration/test_discard_transition.py', 'memvane.wiki.pipeline.publish.rename_noreplace'): 'interrupt a first card before or after its atomic rename',
+    ('memvane/wiki/verify/tests/integration/test_discard_transition.py', 'memvane.wiki.pipeline.publish._write_temp'): 'interrupt discard preparation before creating the temporary image',
     # The learning wake's transition table drives the queue and the dispatcher that own the row.
     ('memvane/learning/tests/statemachine/test_m09_wake.py', 'memvane.runtime.runtime_work'): 'the wake row writers of the learning kind',
     ('memvane/learning/tests/statemachine/test_m09_wake.py', 'memvane.runtime.runtime_wake_policy'): 'the retry cap of the learning kind',

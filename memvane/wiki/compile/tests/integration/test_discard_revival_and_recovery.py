@@ -170,6 +170,32 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
                 g['action'] == 'updated' and str(g.get('originKey') or '').startswith('publish:')
                 for g in gens
             ))
+        from memvane.wiki.engines import api as engines
+
+        called = []
+        answers = iter(({'verdict': 'inconclusive', 'claims': [], 'reasons': ['not enough evidence']}, PASS_VERDICT))
+
+        def invoke(_argv, data, _timeout, _root):
+            answer = next(answers)
+            called.append(answer['verdict'])
+            identity = engines.planned_verify_invocation(data['engine'], data)
+            return {**answer, '_qmd': {'verifyInvocation': identity}}, None, 0
+
+        cfg = self._config()
+        with mock.patch.object(engines, 'run_extractor', side_effect=invoke), \
+                mock.patch.object(workspace, 'request_sync', return_value=True):
+            verify.run(self.root, cfg, cfg['compile'])
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                second, = store.open_verify_jobs()
+            self.assertEqual((second['payload']['_autoReverify']['j1'], called),
+                             (open_jobs[0]['jobId'], ['inconclusive']))
+            verify.run(self.root, cfg, cfg['compile'])
+            verify.run(self.root, cfg, cfg['compile'])
+        self.assertEqual(called, ['inconclusive', 'pass'])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.open_verify_jobs(), [])
+            self.assertEqual(store.verify_job(second['jobId'])['reason'], 'verified')
+        self.assertEqual(wiki_card.parse_frontmatter(self.card.read_text(encoding='utf-8'))[0]['status'], 'verified')
 
     # -- P1-2 & C5a: Prepared intent defers worker before extraction; recovery revives S2 ------
 
@@ -1493,6 +1519,50 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
                 store.get_suppression(CARD_IMAGE_KIND, CARD_REL)['bodyHash'],
                 hashlib.sha256(self.card.read_bytes()).hexdigest(),
             )
+
+    def test_approved_manual_recompile_replaces_the_card_without_calling_the_old_followup(self):
+        from memvane.wiki.engines import api as engines
+
+        self.assertEqual(self._compile_candidate('# Alpha\n\nInitial source v1.\n', summary='Old claim.')['action'],
+                         'created')
+        cfg = self._config(sourceScan={'enabled': False})
+        bound = workspace.selected(self.root)
+
+        def uncertain(_argv, payload, _timeout, _cwd):
+            identity = engines.planned_verify_invocation(payload['engine'], payload)
+            return {'verdict': 'inconclusive', 'claims': [], 'reasons': ['uncertain'],
+                    '_qmd': {'verifyInvocation': identity}}, None, 0
+
+        with mock.patch.object(engines, 'run_extractor', side_effect=uncertain) as paid:
+            verify.run(self.root, cfg, cfg['compile'])
+            paid.assert_called_once()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            prior, = store.open_verify_jobs()
+            self.assertIn('_autoReverify', prior['payload'])
+        self.source.write_text('# Alpha\n\nUpdated source v2.\n', encoding='utf-8')
+        current = self.card.read_text(encoding='utf-8')
+        revisions = wiki_card.card_revisions(current)
+        source_digest, _ = verify.manual_source_proof(self.root, cfg, revisions)
+        self.assertIsNotNone(source_digest)
+        approved = verify.enqueue_manual_recompile(
+            self.root, cfg, CARD_REL, approval=(hashlib.sha256(current.encode()).hexdigest(), source_digest))
+        self.assertEqual(approved['status'], 'queued')
+
+        fake = FakeEngines({'extract': {'candidates': [{
+            'title': 'Alpha', 'canonicalKey': 'alpha', 'summary': 'Updated claim v2.',
+        }]}, 'verify': PASS_VERDICT}).install(self)
+        args = argparse.Namespace(cwd=str(self.root), json=False, flush_all=True)
+        queue = self.root / '.memvane/compile/source-queue.jsonl'
+        with mock.patch.object(workspace, 'request_sync', return_value=True):
+            self.assertEqual(wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], queue, bound), 0)
+            verify.run(self.root, cfg, cfg['compile'])
+        self.assertEqual([call['task'] for call in fake.calls], ['extract', 'verify'])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.open_verify_jobs(), [])
+            closed = store.verify_job(prior['jobId'])
+            self.assertEqual(closed['state'], 'done')
+            self.assertNotIn('_verdict', closed['payload'])
+        self.assertEqual(wiki_card.parse_frontmatter(self.card.read_text(encoding='utf-8'))[0]['status'], 'verified')
 
     # -- P2-2: ledger='unreadable' returns None (not 0) for idle/backlog -----------------------
 

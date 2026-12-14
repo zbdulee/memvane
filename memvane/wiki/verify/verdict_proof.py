@@ -664,8 +664,12 @@ def _last_raw(store, target, origin, sha, revisions, verdict):
     for row in reversed(store.verify_job_records([target])):
         job = row['payload']
         raw = job.get('_verdict')
+        job_origin = job.get('_publishOrigin')
+        # A released SQLite review of an imported manifest has exact image
+        # and source proof, but the release did not bind that manifest's origin.
+        origin_matches = job_origin == origin or (job_origin is None and origin.startswith('v1-manifest:'))
         if (job.get('kind', 'review') != 'review' or not isinstance(raw, dict)
-                or job.get('_publishOrigin') != origin
+                or not origin_matches
                 or job.get('expectedTargetHash') != sha
                 or revisions_digest(job.get('sourceRevisions')) != revisions):
             continue

@@ -611,6 +611,78 @@ class VerifyRepairRegressions(ReviewReload):
                 self.assertEqual(self.reload()['queued'], 0)
                 self.run_verify()
                 self.assertEqual(calls, 1)
+                with pipeline.open_pipeline(self.root, readonly=True) as store:
+                    self.assertEqual(store.open_verify_jobs(), [])
+                    self.assertEqual(store.suppression_rows('verify_recheck'), {})
+
+    def test_released_jsonl_completed_and_unfinished_reviews_have_distinct_upgrade_outcomes(self):
+        native = self.tmp / f'v112-native-{self.next()}'
+        native.mkdir()
+        native_data = self.released('v1.1.2', 'tagged_v1_consumed.py', native, 'native')
+        self.use(Project(Path(native_data['root']), 'project', []))
+        alpha = '.memvane/wiki/concepts/alpha.md'
+        self.assertEqual(sum(path == alpha for path, _ in native_data['log']), 1)
+        self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
+        with mock.patch.object(engines_api, 'run_extractor') as paid:
+            self.run_verify(2)
+            paid.assert_not_called()
+        self.assertEqual((self.status('alpha'), self.outcome('alpha')['result']),
+                         ('generated', 'legacy_history_unverified'))
+
+        scratch = self.tmp / f'v112-upgrade-{self.next()}'
+        scratch.mkdir()
+        data = self.released('v1.1.0', 'tagged_v1_consumed.py', scratch)
+        self.use(Project(Path(data['root']), 'project', []))
+        alpha, beta = (f'.memvane/wiki/concepts/{name}.md' for name in ('alpha', 'beta'))
+        self.assertEqual(sum(path == alpha and verdict == 'inconclusive' for path, verdict in data['log']), 1)
+        self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            pending = [row for row in store.open_verify_jobs() if row['payload']['targetPath'] == beta]
+        self.assertEqual(len(pending), 1)
+        calls = []
+
+        def answer(payload, _argv):
+            calls.append(payload['card']['path'])
+            return INCONCLUSIVE
+
+        self.fake(answer)
+        self.run_verify(3)
+        self.assertEqual((calls.count(alpha), calls.count(beta)), (0, 1))
+        self.assertEqual((self.status('alpha'), self.status('beta')), ('generated', 'generated'))
+        self.assertEqual(self.outcome('alpha')['result'], 'legacy_history_unverified')
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.open_verify_jobs(), [])
+            self.assertIsNone(store.get_suppression('verify_recheck', alpha))
+            self.assertIsNone(store.get_suppression('verify_recheck', beta))
+            self.assertEqual(store.verify_job(pending[0]['jobId'])['state'], 'done')
+
+    def test_sqlite_release_verdict_after_jsonl_migration_can_admit_a_retroactive_plan(self):
+        scratch = self.tmp / f'v112-to-v1116-{self.next()}'
+        scratch.mkdir()
+        data = self.released('v1.1.2', 'tagged_v1_consumed.py', scratch, 'native')
+        self.use(Project(Path(data['root']), 'project', []))
+        self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
+        target = data['pendingTarget']
+        result = self.released('v1.1.16', 'tagged_released_pipeline.py', 'verify', self.root, '3', 'inconclusive',
+                               'source_quote', target)
+        self.assertEqual(result['calls'].count(target), 1)
+        self.assertEqual(self.status('beta'), 'generated')
+        counts = []
+
+        def answer(_argv, payload, _timeout, _cwd):
+            from memvane.wiki.engines import api as engines
+            counts.append(payload['card']['path'])
+            identity = engines.planned_verify_invocation(payload['engine'], payload)
+            return {**FAIL, '_qmd': {'verifyInvocation': identity}}, None, 0
+
+        with mock.patch.object(engines_api, 'run_extractor', side_effect=answer):
+            self.run_verify(5)
+        self.assertEqual((counts.count(target), self.status('beta')), (2, 'generated'),
+                         pipeline.pipeline_summary(self.root).get('recheckPlan'))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.open_verify_jobs(), [])
+            receipt = store.get_suppression('verify_recheck', target)['payload']
+        self.assertEqual((receipt['state'], receipt['reason']), ('settled', 'kept'))
 
     def test_crash_after_record_verdict_and_legacy_stale_row_verdict_never_repay(self):
         self.fresh_project()

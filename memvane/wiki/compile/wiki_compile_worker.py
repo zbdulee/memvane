@@ -1286,17 +1286,15 @@ def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answ
     frozen, extracted = backfill_work.prepare_writer_answer(root, job, source_revision, answer, frozen, capacity_queue)
     if extracted is None:
         return False, True, []
-    candidates = extracted['candidates']
+    candidates = regeneration_candidates(root, wiki_root, regeneration, extracted['candidates'])
     reject = partial(reject_regeneration, root, job_extraction.SOURCE_JOB_ID.get(),
                      job_extraction.SOURCE_CLAIM.get(), record)
-    if regeneration:
-        candidates = regeneration_candidates(root, wiki_root, regeneration, candidates)
-        if len(candidates) != 1:
-            return reject()
+    if candidates is None:
+        return reject()
     superseding = supersession.Outcomes(root, source_revision, candidates, max_cards)
     candidates = _bounded_candidates(candidates, max_cards, job, cpath)
     state = _RoundState(refresh_complete=bool(candidates))
-    extracted_qmd = extracted.get("_qmd") if isinstance(extracted, dict) else None
+    extracted_qmd = extracted.get("_qmd")
 
     compile_round = partial(
         _publish_round, root, wiki_root, job, target, observed, answer.payload, selected_route, frozen, superseding, state)
@@ -1323,9 +1321,8 @@ def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answ
         # before the retry, and the revision guard must not read that as done.
         job["partialCompile"] = True
         return False, True, state.verify_targets
-    if not regeneration:
-        # Rule 3: the normal writer can repeat supersession bookkeeping on refresh.
-        supersession.record_after(root, job, source_revision, selected_route, cpath, superseding, source_truncated)
+    # Rule 3: a normal source writer can repeat supersession bookkeeping on refresh.
+    supersession.record_after(root, job, source_revision, selected_route, cpath, superseding, source_truncated)
     _record_permanent_rejections(state, job, cpath)
     result = _finish_refresh(root, state.refresh_complete, bound_pending, source_revision, state.verify_targets)
     if (isinstance(frozen, backfill_work.CapacityWork) and not result[1]

@@ -418,7 +418,7 @@ def _anchor_fields(scan_result):
 def record_after(root, job: dict, source_revision: dict, selected, cpath, outcomes: Outcomes,
                  truncated: bool) -> None:
     """Record what a finished extraction means for the source's old cards; retire nothing yet."""
-    if selected is None:
+    if selected is None or job.get('_recheckRegeneration'):
         return
     found = scan(root, selected, source_revision)
     if found is None:

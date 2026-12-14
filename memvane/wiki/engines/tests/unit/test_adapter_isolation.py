@@ -37,6 +37,25 @@ class AdapterIsolationTests(FixtureCase):
                     self.assertEqual(out.getvalue(), '' if started else json.dumps(
                         {'_notStarted': {'version': 1, 'reason': reason}}) + '\n')
 
+    def test_started_cli_cannot_supply_its_own_not_started_marker(self):
+        from memvane.runtime import api as runtime
+
+        for code, reason in ((75, 'admission'), (127, 'cli_absent')):
+            with self.subTest(code=code):
+                output = io.StringIO()
+                child = Mock(pid=12345, returncode=code, stdout=None, stderr=None)
+                child.communicate.return_value = (json.dumps({'_notStarted': {'version': 1, 'reason': reason}}), '')
+                child.poll.return_value = code
+                payload = {'source': {'path': 'docs/source.md', 'content': 'Fixture note.'}}
+                with patch.object(lib, 'read_payload', return_value=payload), \
+                        patch.object(lib, 'resolve_bin', return_value=sys.executable), \
+                        patch.object(runtime, 'provider', return_value=contextlib.nullcontext()), \
+                        patch.object(runtime, 'provider_popen', return_value=child) as spawn, \
+                        contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+                    actual = lib.run_adapter('claude', 'UNUSED', claude_adapter.build_command,
+                                             engine='claude', supports_effort=True)
+                self.assertEqual((actual, output.getvalue(), spawn.call_count), (code, '', 1))
+
     def test_path_resolution_prefers_path_then_fnm_then_explicit_override(self):
         preferred = self.home / 'bin'
         preferred.mkdir()

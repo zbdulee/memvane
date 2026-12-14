@@ -193,12 +193,15 @@ def capture_current_source(root, config, job, target, checkout, record, *, sourc
 
 def regeneration_candidates(root, wiki_root, guard, candidates):
     """Select an unambiguous identity through the same rules the card writer uses."""
+    if not guard or not candidates:
+        return candidates
     from memvane.wiki.compile import wiki_compile
 
     index = wiki_compile.build_identity_index(wiki_root)
     original = root / guard['targetPath']
-    return [candidate for candidate in candidates if isinstance(candidate, dict)
-            and wiki_compile.lookup_identity(candidate, index)[1] == [original]]
+    matching = [candidate for candidate in candidates if isinstance(candidate, dict)
+                and wiki_compile.lookup_identity(candidate, index)[1] == [original]]
+    return matching if len(matching) == 1 else None
 
 
 def reject_regeneration(root, source_job_id, claim_token, record):

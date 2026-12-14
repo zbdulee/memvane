@@ -473,6 +473,51 @@ class ManualActionTests(_WikiVerifyCase):
         self.assertEqual((status, again['status'], again['reason']), (409, 'rejected', 'already_queued'))
         self.assertEqual(len(self.wakes()), 1)
 
+    def test_old_reverify_preview_cannot_add_a_row_after_automatic_followup_is_queued(self):
+        from memvane.wiki.card import api as cards
+
+        rel = 'concepts/first.md'
+        target = WIKI + rel
+        note = self.project.write_note('docs/first.md', 'First source.')
+        revision = self.project.revision(note)
+        sources = [{key: revision[key] for key in ('kind', 'path', 'collection')}]
+        revisions = ''.join(f'  - {line}\n' for line in cards.dump_source_revisions([revision]))
+        image = (f'---\ntitle: First\nstatus: generated\ncreatedBy: memvane\nsourceRevisions:\n{revisions}---\n\n'
+                 f'{AUTO}').encode()
+        job = {'targetPath': target, 'engine': 'claude', 'kind': 'review', 'sourceHash': HASH,
+               'ts': '2026-07-04T00:00:00Z', 'trigger': 'post_tool_source', 'sources': sources,
+               'sourceRevisions': [revision], 'expectedTargetHash': hashlib.sha256(image).hexdigest()}
+        manifest = {'targetPath': target, 'action': 'created', 'status': 'generated', 'sourceHash': HASH, 'engine': 'claude'}
+        with workspace.card_write_lock(self.root), workspace.mutation_lock(self.root):
+            self.assertTrue(verify.publish_first_card(self.root, self.root / WIKI, job, image,
+                                                      review=True, manifest=manifest))
+        preview = wiki_actions.preview_wiki_action(self.id, rel, 'reverify', home=self.home)
+        calls = []
+
+        def answer(_argv, payload, _timeout, _root):
+            current = payload['card']['path']
+            identity = engines.planned_verify_invocation(payload['engine'], payload)
+            calls.append(current)
+            verdict = INCONCLUSIVE if calls.count(current) == 1 else PASS
+            return {**verdict, '_qmd': {'verifyInvocation': identity}}, None, 0
+
+        with mock.patch.object(engines, 'run_extractor', side_effect=answer):
+            verify.run(self.root, self.config, self.config['compile'], produced_targets=[target])
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                followup, = [row for row in store.open_verify_jobs() if row['payload']['targetPath'] == target]
+            self.assertIn('_autoReverify', followup['payload'])
+            before = self.rows()
+            applied = wiki_actions.apply_wiki_action(self.id, rel, preview['previewSha256'], 'reverify', home=self.home)
+            self.assertEqual((applied['status'], applied['reason']), ('rejected', 'already_queued'))
+            self.assertEqual((self.rows(), self.wakes()), (before, []))
+            verify.run(self.root, self.config, self.config['compile'], produced_targets=[target])
+            verify.run(self.root, self.config, self.config['compile'])
+        self.assertEqual(calls.count(target), 2)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.verify_job(followup['jobId'])['reason'], 'verified')
+            self.assertEqual([row for row in store.open_verify_jobs() if row['payload']['targetPath'] == target], [])
+        self.assertIn('status: verified', (self.root / target).read_text(encoding='utf-8'))
+
     def test_recompile_preview_apply_roundtrip_for_a_stale_card(self):
         (self.root / 'docs/failed.md').write_text('changed source\n', encoding='utf-8')
         app, cookie = self.start()
