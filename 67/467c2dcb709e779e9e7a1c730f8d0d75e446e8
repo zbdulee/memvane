@@ -1,0 +1,14 @@
+tests/support/durations.json
+  h_42d950683aaaea 368,443
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "67467c2dcb709e779e9e7a1c730f8d0d75e446e8",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
