@@ -1,0 +1,28 @@
+memvane/ui/project_settings.py
+  h_42d950683aaaea 178,182-183
+memvane/ui/wiki_adapters.py
+  h_42d950683aaaea 585,589-590
+memvane/wiki/compile/source_result.py
+  h_42d950683aaaea 252-262
+memvane/wiki/compile/tests/unit/test_compile_decisions.py
+  h_42d950683aaaea 4-5,18-36
+memvane/wiki/compile/wiki_compile_worker.py
+  h_42d950683aaaea 1195-1197
+tests/structure/context-map.json
+  h_42d950683aaaea 1582-1586
+tests/structure/static.test.mjs
+  h_42d950683aaaea 199-200
+tests/structure/v1_guard.py
+  h_42d950683aaaea 257-259,502-504
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "562dc397f65cbcf3f488941c135966dc73e22414",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
