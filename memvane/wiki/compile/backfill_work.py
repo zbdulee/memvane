@@ -63,7 +63,6 @@ def writer_control(state, frozen, result, action):
     elif reason in ('writer_retry_wait', 'unsafe_compile_path', 'unsafe_managed_path',
                     'pipeline_migration_pending', 'pending_refresh_unknown', 'card_write_lock_acquire_failed'):
         state.writer_wait = reason
-        state.writer_due = result.get('nextDue')
     return checkpoint_waits(state)
 
 
@@ -104,7 +103,7 @@ def _store(queue, *, readonly=False):
 def _source_binding(job):
     return {key: value for key, value in job.items() if key not in (
         'partialCompile', '_processedContentRevision', '_fallbackAttempts', '_requeue_count',
-        '_backfillSkipped', '_sourceProofRetry', '_writerRetryDue', HOLD, BUDGET)}
+        '_backfillSkipped', '_sourceProofRetry', HOLD, BUDGET)}
 
 
 def _source_alias_binding(job):

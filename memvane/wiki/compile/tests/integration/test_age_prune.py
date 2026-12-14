@@ -1574,6 +1574,12 @@ class AgePrune(FixtureCase):
                 with mock.patch.object(wall_time, 'time', return_value=now + elapsed):
                     report = self.run_compile_queue()
                 self.assertEqual(self.calls('dedup'), expected)
+                if elapsed < 750:
+                    with pipeline.open_pipeline(self.root, readonly=True) as store:
+                        source, = store.queued_jobs('source')
+                        self.assertNotIn('_writerRetryDue', source['payload'])
+                        self.assertEqual(store.compile_writer_due(source['jobId'], source['payload'], now + elapsed),
+                                         now + {1: 30, 2: 150, 3: 750}[expected])
                 if elapsed == 150:
                     with pipeline.open_pipeline(self.root) as store:
                         pruned = store.prune_terminal(wall_time.time_ns() + 31 * 86400 * 10**9)

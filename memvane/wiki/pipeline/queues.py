@@ -14,7 +14,7 @@ import time
 import uuid
 
 from memvane.wiki.pipeline.decisions import _owns_paid_claim, _paid_job_prefix, insert_generation
-from memvane.wiki.pipeline.types import PAID_ATTEMPT_KIND, PipelineError, SOURCE_ENQUEUED_NS
+from memvane.wiki.pipeline.types import CAPACITY_ANSWER_KIND, PAID_ATTEMPT_KIND, PipelineError, SOURCE_ENQUEUED_NS
 
 QUEUES = {'source': 'compile_jobs', 'verify': 'verify_jobs'}
 MAX_ATTEMPTS = 3
@@ -288,12 +288,6 @@ class JobQueueMixin:
                 'image': bytes(row['image_blob']) if row['image_blob'] is not None else None}
 
     def compile_writer_due(self, job_id, job, now):
-        # The frozen and capacity checkpoints use a different binding. Their
-        # owning queue rows carry the next wake, but only the checkpoint can
-        # admit a writer attempt.
-        wake = job.get('_writerRetryDue')
-        if type(wake) in (int, float) and wake > now:
-            return wake
         revision = job.get('_processedContentRevision') or job.get('contentRevision')
         if not job_id or not revision:
             return None
@@ -305,6 +299,29 @@ class JobQueueMixin:
             "json_each(CASE WHEN json_valid(b.state_json) THEN b.state_json END, '$.writerAttempts') AS a "
             "WHERE b.binding_digest=? "
             "AND json_extract(a.value, '$.due') > ?", (key, now)).fetchone()
+        if row['due'] is not None or not job.get('partialCompile'):
+            return row['due']
+        return self._resume_writer_due(job_id, job, revision, now)
+
+    def _resume_writer_due(self, job_id, job, revision, now):
+        # Keep the returned source payload stable. Frozen replay hashes that
+        # payload, and capacity replay binds the same source/route/revision.
+        source = job.get('source') if isinstance(job.get('source'), dict) else {}
+        scope = {'route': job.get('selectedRoute'),
+                 'source': [source.get('collection'), source.get('path')], 'revision': revision}
+        binding = {'sourceJob': {}, 'cohort': ['wiki-capacity', scope, revision]}
+        key = hashlib.sha256(_dumps(binding).encode()).hexdigest()
+        row = self._conn.execute(
+            "WITH checkpoints(state_json) AS ("
+            "SELECT state_json FROM backfill_checkpoints WHERE CASE WHEN json_valid(state_json) THEN "
+            "json_extract(state_json, '$.sourceJobId') END=? UNION ALL "
+            "SELECT CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.state') END "
+            "FROM suppressions WHERE kind=? AND key=? AND body_hash=?) "
+            "SELECT MIN(json_extract(a.value, '$.due')) AS due FROM checkpoints AS c, "
+            "json_each(CASE WHEN json_valid(c.state_json) THEN c.state_json END, '$.writerAttempts') AS a "
+            "WHERE json_extract(a.value, '$.due') > ?",
+            (job_id, CAPACITY_ANSWER_KIND, key, revision, now),
+        ).fetchone()
         return row['due']
 
     def compile_sibling_context(self, ticket):

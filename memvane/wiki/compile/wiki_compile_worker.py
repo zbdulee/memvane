@@ -942,7 +942,6 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         return False, True, []
     previous_revision = job.pop('_processedContentRevision', None)
     job.pop('_backfillSkipped', None)
-    job.pop('_writerRetryDue', None)
     from memvane.wiki.workspace import api as wiki_selected_laya
     selected_route = wiki_selected_laya.selected(root)
     cpath = candidate_log(root)
@@ -1093,7 +1092,6 @@ class _RoundState:
     discard_wait: bool = False
     discard_target: str | None = None
     writer_wait: str | None = None
-    writer_due: float | None = None
     writer_terminal: str | None = None
     response_rejected: bool = False
     verify_targets: list[str] = field(default_factory=list)
@@ -1341,8 +1339,6 @@ def _pause_checkpoint(root, job, target, revision, answer, work, state, record):
         return True, False, state.verify_targets
     if state.writer_wait:
         record('deferred', state.writer_wait)
-        if state.writer_due is not None and not isinstance(work, backfill_work.CompileWork):
-            job['_writerRetryDue'] = state.writer_due
         budget = _EXTRACTOR_BUDGET.get()
         if budget is not None and state.writer_wait in ('unsafe_compile_path', 'unsafe_managed_path'):
             budget['compilePathsUnavailable'] = True
