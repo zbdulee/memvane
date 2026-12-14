@@ -52,9 +52,9 @@ print(json.dumps({{'source': verify.__file__, 'calls': paid.call_count}}))
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             self.assertEqual(store.latest_generation(CARD_REL)['reviewState'], 'unreviewed_disabled')
         self.assertEqual(verify.reconcile_unreviewed(self.root, self.config())['queued'], 0)
-        with mock.patch('memvane.runtime.api.provider_run') as paid, \
-                mock.patch.object(worker, 'plan_verify_attempts', return_value=([], 'off', 'extractor_unavailable')):
-            self.run_verify()
+        config = self.config(extractor={'builtins': ['codex']}, verify={'builtins': ['codex']})
+        with mock.patch('memvane.runtime.api.provider_run') as paid:
+            self.run_verify(config=config)
             paid.assert_not_called()
         self.assertEqual((self.rows(), self._transitions()), ([original], []))
         self.assert_status('generated')
@@ -338,6 +338,8 @@ print(json.dumps({{'source': worker.__file__, 'row': result, 'boundaryCalls': bo
         with mock.patch('memvane.runtime.api.provider_run', side_effect=require_public_plan):
             self.run_verify()
             self.assertEqual((counts, len(self.rows()), self._transitions()), (['fail'], 3, []))
+            proof = self._suppressions('verify_verdict')[CARD_REL]['payload']['negativeStreak']
+            self.assertEqual((proof['count'], proof['jobId']), (1, self.rows()[1]['job_id']))
             self.run_verify()
             self.run_verify()
         self.assert_status('verified')
@@ -449,6 +451,35 @@ print(json.dumps({{'source': worker.__file__, 'row': result, 'boundaryCalls': bo
                 self.assertEqual((plan['eligible'], plan['retryMax']), (0, 0) if when == 'before' else (1, 16))
                 self.assertEqual(self._transitions(), [])
 
+    def test_published_retroactive_member_retires_on_deletion_before_the_first_claim(self):
+        from memvane.wiki.lifecycle import api as lifecycle
+        from memvane.wiki.verify import review_queue
+        from memvane.wiki.workspace import api as workspace
+
+        self._publish_released_inconclusive([{'sourcePath': SOURCE_REL, 'quote': 'Durable claim'}])
+        sha = self.project.revision(self.source)['sha256']
+        publish = review_queue._publish_current_plan
+
+        def delete_after_publication(*args):
+            result = publish(*args)
+            self.source.unlink()
+            retired = lifecycle.retire_deleted_source(
+                self.root, self.config(), workspace.selected(self.root), self.project.raw_name, SOURCE_REL, sha)
+            self.assertEqual(retired['state'], 'retired')
+            return result
+
+        with mock.patch.object(review_queue, '_publish_current_plan', side_effect=delete_after_publication), \
+                mock.patch('memvane.runtime.api.provider_run') as paid:
+            self.run_verify()
+            self.run_verify()
+            paid.assert_not_called()
+        report = pipeline.pipeline_summary(self.root)['recheckPlan']
+        self.assertEqual((report['eligible'], report['regularMax'], report['retryMax']), (1, 2, 16))
+        receipts = self._suppressions('verify_recheck')
+        stopped, = [row['payload'] for row in receipts.values() if row['payload']['state'] == 'stopped']
+        self.assertEqual(stopped['reason'], 'plan_input_changed')
+        self.assertEqual((self.card.exists(), len(self.rows()), self._transitions()), (False, 1, []))
+
     def test_retroactive_inventory_and_first_enqueue_survive_a_commit_boundary(self):
         from memvane.wiki.verify import review_queue
 
@@ -467,10 +498,16 @@ print(json.dumps({{'source': worker.__file__, 'row': result, 'boundaryCalls': bo
                     self.run_verify()
             before = pipeline.pipeline_summary(self.root)['recheckPlan']
             self.assertEqual((counts, len(self.rows()), before['regularMax']), ([], 1, 2))
+            waiting = self._suppressions('verify_recheck')[CARD_REL]['payload']
+            self.assertEqual((waiting['state'], waiting['planId'], waiting.get('j1')),
+                             ('plan_review', before['planId'], None))
             self.run_verify()
             self.run_verify()
         after = pipeline.pipeline_summary(self.root)['recheckPlan']
         self.assertEqual((after['planId'], counts, len(self.rows())), (before['planId'], ['pass'], 2))
+        receipt = self._suppressions('verify_recheck')[CARD_REL]['payload']
+        self.assertEqual((receipt['state'], receipt['planId'], receipt['j1'], receipt.get('j2')),
+                         ('settled', before['planId'], self.rows()[-1]['job_id'], None))
         self.assertEqual(self._transitions(), [])
         self.assert_status('verified')
 
@@ -842,7 +879,7 @@ print(json.dumps({{'source': worker.__file__, 'row': result, 'boundaryCalls': bo
         self.assert_status('generated')
 
     def test_retroactive_unknown_model_closes_after_either_kind_of_first_negative(self):
-        for answer in (FAIL, INCONCLUSIVE):
+        for answer in (FAIL, {**INCONCLUSIVE, 'reasons': ['insufficient_evidence']}):
             with self.subTest(verdict=answer['verdict']):
                 self.setUp()
                 self._publish_released_inconclusive([{'sourcePath': SOURCE_REL, 'quote': 'Durable claim'}])
@@ -852,20 +889,90 @@ print(json.dumps({{'source': worker.__file__, 'row': result, 'boundaryCalls': bo
                 self.assertEqual((len(fake.calls), len(self.rows()), self._transitions()), (1, 2, []))
                 receipt = self._suppressions('verify_recheck')[CARD_REL]['payload']
                 self.assertEqual((receipt['state'], receipt['reason']), ('stopped', 'model_identity_unavailable'))
+                raw = self.rows()[-1]['payload']['_verdict']
+                proof = self._suppressions('verify_verdict')[CARD_REL]['payload']
+                expected = 'insufficient_evidence' if answer['verdict'] == 'inconclusive' else None
+                self.assertEqual((raw.get('inconclusiveReasonClass'), proof.get('inconclusiveReasonClass')),
+                                 (expected, expected))
+                details = verify.match_verify_outcome(verify.verify_outcome_index(self.root), CARD_REL,
+                                                      hashlib.sha256(self.card.read_bytes()).hexdigest(),
+                                                      [self.project.revision(self.source)])
+                self.assertEqual((details.get('autoReverifyReason'), details.get('inconclusiveReasonClass')),
+                                 ('model_identity_unavailable', expected))
                 self.assert_status('generated')
 
     def test_retroactive_source_deletion_after_the_first_negative_prevents_a_second_call(self):
+        from memvane.wiki.lifecycle import api as lifecycle
+        from memvane.wiki.workspace import api as workspace
+
         self._publish_released_inconclusive([{'sourcePath': SOURCE_REL, 'quote': 'Durable claim'}])
         counts = []
+        sha = self.project.revision(self.source)['sha256']
         provider = self._review_provider(iter((INCONCLUSIVE,)), counts)
         with mock.patch('memvane.runtime.api.provider_run', side_effect=provider):
             self.run_verify()
             self.assertEqual(self.rows()[-1]['state'], 'queued')
             self.source.unlink()
+            retired = lifecycle.retire_deleted_source(self.root, self.config(), workspace.selected(self.root),
+                                                     self.project.raw_name, SOURCE_REL, sha)
+            self.assertEqual((retired['state'], self.card.exists()), ('retired', False))
             self.run_verify()
             self.run_verify()
         self.assertEqual((counts, len(self.rows()), self._transitions()), (['inconclusive'], 3, []))
         self.assertEqual((self.rows()[-1]['state'], self.rows()[-1]['reason']), ('done', 'auto_reverify_stopped'))
+
+    def test_retroactive_interruption_after_an_unpaid_probe_exhausts_j1_only(self):
+        for code, reason in ((75, 'admission'), (127, 'cli_absent')):
+            with self.subTest(code=code):
+                self.setUp()
+                self._publish_released_inconclusive([{'sourcePath': SOURCE_REL, 'quote': 'Durable claim'}])
+                marker = {'_notStarted': {'version': 1, 'reason': reason}}
+                unpaid = SimpleNamespace(returncode=code, stdout=json.dumps(marker), stderr='')
+                counts = []
+                provider = self._review_provider(iter((INCONCLUSIVE, unpaid, INCONCLUSIVE)), counts)
+                with mock.patch('memvane.runtime.api.provider_run', side_effect=provider) as paid, \
+                        mock.patch.object(worker, '_record_raw_verdict', side_effect=OSError('raw write stopped')):
+                    with self.assertRaises(OSError):
+                        self.run_verify()
+                    self.run_verify()
+                    with self.assertRaises(OSError):
+                        self.run_verify()
+                    for _ in range(3):
+                        self.run_verify()
+                j1 = self.rows()[-1]
+                self.assertEqual((paid.call_count, counts, len(self.rows()), j1['state'], self._transitions()),
+                                 (3, ['inconclusive', 'inconclusive'], 2, 'done', []))
+                self.assertFalse(self._suppressions('verify_recheck')[CARD_REL]['payload'].get('j2'))
+                self.assert_status('generated')
+
+    def test_retroactive_first_prepay_gate_does_not_create_a_paid_attempt(self):
+        from memvane.wiki.engines import api as engines
+
+        self._publish_released_inconclusive([{'sourcePath': SOURCE_REL, 'quote': 'Durable claim'}])
+        now = time.time()
+        quota = SimpleNamespace(returncode=1, stdout=json.dumps({'_providerLimit': {
+            'code': 'rate_limit_error', 'resetAt': now + 90}}), stderr='')
+        with mock.patch('memvane.runtime.api.provider_run', return_value=quota) as foreign:
+            engines.call_paid(self.root, 'claude', 'compile:foreign:claude', 'fixture',
+                              lambda: engines.run_extractor(engines.builtin_adapter_argv('claude'),
+                                                            {'engine': 'claude'}, 1, self.root))
+            foreign.assert_called_once()
+        counts = []
+        provider = self._review_provider(iter((PASS,)), counts)
+        with mock.patch('memvane.runtime.api.provider_run', side_effect=provider) as paid, \
+                mock.patch.object(time, 'time', return_value=now) as clock:
+            for _ in range(3):
+                self.run_verify()
+            paid.assert_not_called()
+            j1 = self.rows()[-1]
+            self.assertEqual((len(self.rows()), j1['state']), (2, 'queued'))
+            self.assertFalse(any(key.startswith(f"verify:{j1['job_id']}:")
+                                 for key in self._suppressions('paid_attempt')))
+            clock.return_value = now + 90
+            self.run_verify()
+            self.run_verify()
+        self.assertEqual((counts, len(self.rows()), self._transitions()), (['pass'], 2, []))
+        self.assert_status('verified')
 
     def test_retroactive_two_rows_reach_but_do_not_exceed_sixteen_potential_entries(self):
         self._publish_released_inconclusive([{'sourcePath': SOURCE_REL, 'quote': 'Durable claim'}])
@@ -932,6 +1039,11 @@ print(json.dumps({{'source': worker.__file__, 'row': result, 'boundaryCalls': bo
                 self.run_verify()
             for final in finals:
                 for elapsed in (0, 30, 150, 750):
+                    if elapsed:
+                        wall.return_value = observed + elapsed - 1
+                        before = list(counts)
+                        self.run_verify()
+                        self.assertEqual(counts, before)
                     wall.return_value = observed + elapsed
                     with self.assertRaises(OSError):
                         self.run_verify()

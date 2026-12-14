@@ -205,7 +205,8 @@ class RetentionMixin:
                 cur, 'backfill_checkpoints', 'binding_digest',
                 'SELECT b.binding_digest FROM backfill_checkpoints AS b WHERE b.updated_ns < ? '
                 "AND CASE WHEN json_valid(b.state_json) THEN NOT EXISTS (SELECT 1 FROM compile_jobs AS owner "
-                "WHERE owner.job_id=json_extract(b.state_json, '$.binding.sourceJobId') "
+                "WHERE owner.job_id=COALESCE(json_extract(b.state_json, '$.binding.sourceJobId'), "
+                "json_extract(b.state_json, '$.sourceJobId')) "
                 "AND owner.state IN ('queued','claimed','deferred')) "
                 "AND NOT (b.image_blob IS NOT NULL "
                 "AND json_extract(b.state_json, '$.binding.cohort[0]') = 'wiki-capacity' "

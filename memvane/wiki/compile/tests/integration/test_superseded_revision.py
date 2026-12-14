@@ -967,6 +967,7 @@ class SupersededRevision(FixtureCase):
         self.assertEqual((self.record(), self.status('alpha'), self.archived()), (hold, 'generated', []))
         self.assertEqual((self.calls('extract'), self.calls('verify')), (1, 1))
         with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual([row for row in store.open_verify_jobs() if row['payload']['targetPath'] == alpha], [])
             rows = [row for row in store.queued_jobs('verify', states=('done', 'dropped'))
                     if row['payload']['targetPath'] == alpha]
             self.assertEqual(len(rows), 2)

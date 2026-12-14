@@ -920,13 +920,6 @@ def _job_route_matches(job, selected_route, cpath):
     return True
 
 
-def _terminal_source_work(work, record):
-    reason = work.state.get('terminalReason') if isinstance(work, backfill_work.CompileWork) else None
-    if reason:
-        record('compile_failed', reason)
-    return bool(reason)
-
-
 def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
                 checkout=None) -> tuple[bool, bool, list[str]]:
     """Return (processed, preserve_job, verify_target_paths).
@@ -949,6 +942,7 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         return False, True, []
     previous_revision = job.pop('_processedContentRevision', None)
     job.pop('_backfillSkipped', None)
+    job.pop('_writerRetryDue', None)
     from memvane.wiki.workspace import api as wiki_selected_laya
     selected_route = wiki_selected_laya.selected(root)
     cpath = candidate_log(root)
@@ -973,7 +967,8 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     if job.get('sourceDelete') is True:
         return _retire_source_for_job(root, config, job, selected_route, collection, rel, cpath)
     observed = capture_current_source(root, config, job, target, checkout, record,
-                                      source_job_id=job_extraction.SOURCE_JOB_ID.get())
+                                      source_job_id=job_extraction.SOURCE_JOB_ID.get(),
+                                      claim_token=job_extraction.SOURCE_CLAIM.get())
     if isinstance(observed, tuple):
         return observed
     bound_pending = observed.pending_refresh
@@ -1010,7 +1005,7 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     frozen = backfill_work.open_compile_work(root, job, source_revision, claim, frozen)
     continuing = frozen is not None and frozen.has_answer
     admitted = continuing or (frozen is not None and frozen.state.get('rejected'))
-    if _terminal_source_work(frozen, record):
+    if backfill_work.terminal_source_work(frozen, record):
         return True, False, []
     # Cost guard, checked BEFORE any extractor spawn: this exact source content already
     # produced a card the verifier could not adjudicate and that was deleted. Retrying
@@ -1098,6 +1093,7 @@ class _RoundState:
     discard_wait: bool = False
     discard_target: str | None = None
     writer_wait: str | None = None
+    writer_due: float | None = None
     writer_terminal: str | None = None
     response_rejected: bool = False
     verify_targets: list[str] = field(default_factory=list)
@@ -1300,8 +1296,8 @@ def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answ
         _publish_round, root, wiki_root, job, target, observed, answer.payload, selected_route, frozen, superseding, state)
 
     _written, refused, _outcomes = compile_round(candidates, extracted_qmd)
-    if regeneration and (refused or state.response_rejected):
-        return reject()
+    if regeneration and (refused or state.response_rejected or state.writer_terminal == 'regeneration_input_changed'):
+        return reject(reason=state.writer_terminal or 'regeneration_candidate_rejected')
     if not _finish_over_budget(
             root, refused, compile_round, extracted_qmd, state, answer, target, source_revision,
             selected_route, remaining_slots=max_cards - len(candidates), work=frozen,
@@ -1345,6 +1341,8 @@ def _pause_checkpoint(root, job, target, revision, answer, work, state, record):
         return True, False, state.verify_targets
     if state.writer_wait:
         record('deferred', state.writer_wait)
+        if state.writer_due is not None and not isinstance(work, backfill_work.CompileWork):
+            job['_writerRetryDue'] = state.writer_due
         budget = _EXTRACTOR_BUDGET.get()
         if budget is not None and state.writer_wait in ('unsafe_compile_path', 'unsafe_managed_path'):
             budget['compilePathsUnavailable'] = True
@@ -1366,7 +1364,8 @@ def _finish_refresh(root, refresh_complete, bound_pending, source_revision, veri
 # Ends of a job that tried nothing of the pending content (a backfill or delete row
 # that won the dedup over the recover row): the event stays for the next recovery.
 _NOT_AN_ATTEMPT = frozenset(('initial_backfill_already_settled', 'initial_backfill_source_changed',
-                             'invalid_fallback_attempt_receipt', 'delete_proof_invalid', 'source_reappeared'))
+                             'invalid_fallback_attempt_receipt', 'delete_proof_invalid', 'source_reappeared',
+                             'regeneration_input_changed'))
 # The reasons a settlement is recorded with. ``bounded_failure`` also reports reasons that
 # do not say why the event ended (``cards_per_source_cap`` beside a finished write, an
 # engine's ``selected``): those are recorded as ``not_refreshed``.
@@ -1830,6 +1829,8 @@ def _claim_order(root, compile_cfg, rows, source_ids):
 
 def _process_claimed_job(root, config, compile_cfg, job, selected_route, frozen, budget, source_id, claim_token):
     from memvane.wiki.workspace import api as wiki_selected_laya
+    if frozen is not None and source_id and claim_token:
+        frozen.source_claim = source_id, claim_token
     frozen_token = _FROZEN_WORK.set(frozen)
     budget_token = _EXTRACTOR_BUDGET.set(budget)
     source_token = job_extraction.SOURCE_JOB_ID.set(source_id)

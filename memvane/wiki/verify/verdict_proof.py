@@ -707,6 +707,11 @@ def _proposal(root, config, store, target, saved, skip):
             or verdict.get('verdict') != 'inconclusive'
             or generation.get('initialReviewJobId')):
         return None, 'unproved_history'
+    # An already handled generation cannot join a later plan. The publisher
+    # still checks this under its write transaction for concurrent changes.
+    previous = store.get_suppression('verify_recheck', target)
+    if previous is not None and previous['payload'].get('origin') == origin:
+        return None, 'changed_or_already_handled'
     raw = _last_raw(store, target, origin, sha, revision, verdict)
     producing = verdict.get('producedBy') or generation.get('engine') or verdict.get('engine')
     if not rq._resolvable(config)(producing):

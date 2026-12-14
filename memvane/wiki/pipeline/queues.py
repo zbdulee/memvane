@@ -288,6 +288,12 @@ class JobQueueMixin:
                 'image': bytes(row['image_blob']) if row['image_blob'] is not None else None}
 
     def compile_writer_due(self, job_id, job, now):
+        # The frozen and capacity checkpoints use a different binding. Their
+        # owning queue rows carry the next wake, but only the checkpoint can
+        # admit a writer attempt.
+        wake = job.get('_writerRetryDue')
+        if type(wake) in (int, float) and wake > now:
+            return wake
         revision = job.get('_processedContentRevision') or job.get('contentRevision')
         if not job_id or not revision:
             return None

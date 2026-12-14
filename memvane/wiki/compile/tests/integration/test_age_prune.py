@@ -1442,14 +1442,17 @@ class AgePrune(FixtureCase):
         intake.append_source_jobs(queue, [self.job(rel)])
         with mock.patch.object(store_types, 'MAX_WIKI_BYTES', size):
             self.assertEqual(self.run_compile_queue()['remaining'], 1)
-        with mock.patch.object(worker, 'compile_candidate', return_value=None):
+        now = wall_time.time()
+        with mock.patch.object(worker, 'compile_candidate', return_value=None), \
+                mock.patch.object(wall_time, 'time', return_value=now):
             self.assertEqual(self.run_compile_queue()['remaining'], 1)
         job, = self.queue_rows()
         sha = self.project.revision(source)['sha256']
         self.assertEqual((job.get('_wikiCapacityHold'), job.get('_processedContentRevision')), (None, sha))
         with pipeline.open_pipeline(self.root) as store:
             store.prune_terminal(wall_time.time_ns() + 31 * 86400 * 10**9)
-        self.assertEqual(self.run_compile_queue()['remaining'], 0)
+        with mock.patch.object(wall_time, 'time', return_value=now + 30):
+            self.assertEqual(self.run_compile_queue()['remaining'], 0)
         self.assertEqual((self.calls('extract'), self.open_rows()), (1, ['topic-0']))
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             self.assertEqual(store.suppressions('capacity_answer'), {})
@@ -1466,12 +1469,29 @@ class AgePrune(FixtureCase):
         ceiling = sum(path.stat().st_size for path in self.wiki.glob('*/*.md'))
         with mock.patch.object(store_types, 'MAX_WIKI_BYTES', ceiling):
             self.assertEqual(self.run_compile_queue()['remaining'], 1)
-        with mock.patch.object(verify, 'enqueue_review', return_value=False) as publish:
+        now = wall_time.time()
+        with mock.patch.object(verify, 'enqueue_review', return_value=False) as publish, \
+                mock.patch.object(wall_time, 'time', return_value=now):
             self.assertEqual(self.run_compile_queue()['remaining'], 1)
             publish.assert_called_once()
         self.assertEqual(self.calls('extract'), 1)
-        self.assertEqual((self.run_compile_queue()['remaining'], self.calls('extract')), (0, 1))
+        with mock.patch.object(wall_time, 'time', return_value=now + 30):
+            self.assertEqual((self.run_compile_queue()['remaining'], self.calls('extract')), (0, 1))
         self.assertEqual(self.open_rows(), ['topic-0'])
+
+    def test_capacity_checkpoint_bounds_paid_judge_after_writer_failure(self):
+        from memvane.store import types as store_types
+
+        self.cards_of(2)
+        rel = 'docs/topic-0.md'
+        self.project.write_note(rel, 'A new decision on the existing source.\n')
+        self.answers.append([{'title': 'New axis', 'summary': 'Another decision from this revision.'}])
+        queue = self.root / '.memvane/compile/source-queue.jsonl'
+        intake.append_source_jobs(queue, [self.job(rel)])
+        ceiling = sum(path.stat().st_size for path in self.wiki.glob('*/*.md'))
+        with mock.patch.object(store_types, 'MAX_WIKI_BYTES', ceiling):
+            self.assertEqual(self.run_compile_queue()['remaining'], 1)
+        self.assert_bounded_checkpoint_judges('new-axis', 'topic-1')
 
     def test_capacity_answer_survives_a_stale_queue_observation_and_checkout_deferral(self):
         from memvane.store import types as store_types
@@ -1537,6 +1557,33 @@ class AgePrune(FixtureCase):
 
         self.check_frozen_writer_retry(patch_writer=fail_publish)
 
+    def test_frozen_checkpoint_bounds_paid_judge_after_writer_failure(self):
+        self.enqueue_frozen_source()
+        self.answers.append([{'title': 'Frozen result', 'summary': 'Retained paid answer.'}])
+        self.assert_bounded_checkpoint_judges('frozen-result', 'unrelated-proof-sentinel')
+
+    def assert_bounded_checkpoint_judges(self, target, neighbor):
+        self.config['compile']['semanticDedup']['enabled'] = True
+        self.fake.responses['dedup'] = {'verdict': 'distinct', 'reason': 'different decisions'}
+        unrelated_reviews = self.open_rows()
+        now = wall_time.time()
+        with mock.patch.object(writer, 'query_wiki_candidates', return_value=[(self.path(neighbor), .8)]), \
+                mock.patch.object(verify, 'publish_first_card', return_value=False) as publish:
+            for elapsed, expected in ((0, 1), (29, 1), (30, 2), (149, 2),
+                                      (150, 3), (749, 3), (750, 4), (1500, 4)):
+                with mock.patch.object(wall_time, 'time', return_value=now + elapsed):
+                    report = self.run_compile_queue()
+                self.assertEqual(self.calls('dedup'), expected)
+                if elapsed == 150:
+                    with pipeline.open_pipeline(self.root) as store:
+                        pruned = store.prune_terminal(wall_time.time_ns() + 31 * 86400 * 10**9)
+                        self.assertEqual(pruned['backfillCheckpoints'], 0)
+        self.assertEqual((self.calls('extract'), self.calls('dedup'), self.calls('verify'), publish.call_count),
+                         (1, 4, 0, 4))
+        self.assertEqual((report['remaining'], self.queue_rows(), self.open_rows()), (0, [], unrelated_reviews))
+        self.assertNotIn(target, self.cards())
+        self.assertEqual(sum(row.get('reason') == 'writer_write_failed' for row in self.log()), 1)
+
     def test_secret_rejection_drains_frozen_backfill_and_preserves_a_transient_sibling(self):
         self.config['compile'].update(triggers=['post_sync_source'], mode='auto-wiki')
         install = self.home / 'install'
@@ -1566,20 +1613,25 @@ class AgePrune(FixtureCase):
         later = {'title': 'Later card', 'summary': 'Following source can proceed.'}
         self.answers[:] = [[blocked], [blocked, mixed], [later]]
         self.assertEqual((dispatch()['dispatched'], len(self.queue_rows())), (1, 1))
-        with mock.patch.object(worker, 'compile_candidate', return_value=None):
+        now = wall_time.time()
+        with mock.patch.object(worker, 'compile_candidate', return_value=None), \
+                mock.patch.object(wall_time, 'time', return_value=now):
             self.assertEqual((self.run_compile_queue()['remaining'], self.calls('extract')), (1, 1))
-        self.assertEqual((self.run_compile_queue()['remaining'], self.calls('extract')), (0, 1))
+        with mock.patch.object(wall_time, 'time', return_value=now + 30):
+            self.assertEqual((self.run_compile_queue()['remaining'], self.calls('extract')), (0, 1))
         progress = dispatch()
         self.assertEqual((progress['skipped'], progress['dispatched'], progress['pending']), (1, 1, 1))
 
         def unavailable(root, candidate, **kwargs):
             return None if candidate['title'] == mixed['title'] else self.write(root, candidate, **kwargs)
 
-        with mock.patch.object(worker, 'compile_candidate', side_effect=unavailable):
+        with mock.patch.object(worker, 'compile_candidate', side_effect=unavailable), \
+                mock.patch.object(wall_time, 'time', return_value=now + 30):
             self.assertEqual((self.run_compile_queue()['remaining'], self.calls('extract')), (1, 2))
             progress = dispatch()
             self.assertEqual((progress['dispatched'], progress['pending']), (1, 1))
-        self.assertEqual((self.run_compile_queue()['remaining'], self.calls('extract')), (0, 2))
+        with mock.patch.object(wall_time, 'time', return_value=now + 60):
+            self.assertEqual((self.run_compile_queue()['remaining'], self.calls('extract')), (0, 2))
         progress = dispatch()
         self.assertEqual((progress['settled'], progress['skipped'], progress['dispatched']), (1, 1, 1))
         self.assertEqual((self.run_compile_queue()['remaining'], self.calls('extract')), (0, 3))
@@ -1601,7 +1653,7 @@ class AgePrune(FixtureCase):
         self.check_frozen_writer_retry(
             lambda: mock.patch.object(backfill_work, '_source_binding', side_effect=legacy, create=True))
 
-    def check_frozen_writer_retry(self, patch_binding=contextlib.nullcontext, *, patch_writer=None):
+    def enqueue_frozen_source(self):
         from memvane.settings import api as settings
         self.config['compile'].update(triggers=['post_sync_source', 'post_tool_source', 'session_start_source'],
                                       mode='auto-wiki')
@@ -1623,16 +1675,21 @@ class AgePrune(FixtureCase):
                                     recheck=lambda: None, view_generation='g1', raw_snapshot=snapshot)
         self.project.write_note('docs/sentinel.md', 'An unrelated wiki card.')
         self.direct('docs/sentinel.md', 'Unrelated proof sentinel', trigger='session_start_source')
+
+    def check_frozen_writer_retry(self, patch_binding=contextlib.nullcontext, *, patch_writer=None):
+        self.enqueue_frozen_source()
         with mock.patch.object(worker, 'SELECTED_PROOF_SECONDS', -1000):
             for _ in range(3):
                 report = self.run_compile_queue()
                 self.assertEqual((report['remaining'], self.calls('extract')), (1, 0))
         self.answers.extend([[{'title': 'Frozen result', 'summary': 'Retained paid answer.'}]] * 2)
         transient = patch_writer() if patch_writer else mock.patch.object(worker, 'compile_candidate', return_value=None)
-        with transient, patch_binding():
+        now = wall_time.time()
+        with transient, patch_binding(), mock.patch.object(wall_time, 'time', return_value=now):
             report = self.run_compile_queue()
         self.assertEqual((report['remaining'], self.calls('extract')), (1, 1))
-        report = self.run_compile_queue()
+        with mock.patch.object(wall_time, 'time', return_value=now + 30):
+            report = self.run_compile_queue()
         self.assertEqual((report['remaining'], self.calls('extract')), (0, 1))
         self.assertIn('frozen-result', self.cards())
         with pipeline.open_pipeline(self.root) as store:

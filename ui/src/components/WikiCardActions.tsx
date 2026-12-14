@@ -251,6 +251,7 @@ const autoReverifyGuidance: Record<string, string> = {
   auto_environment_wait: '검수기가 실행되지 않았습니다. 실행 가능한 환경이 확인되면 같은 검수를 재개합니다.',
   publish_held: '통과 판정을 저장했습니다. 검수했던 원문이 돌아오면 추가 검수 없이 게시합니다.',
   regeneration_no_card: '인용 검사를 통과하지 못해 재생성을 시도했습니다. 새 카드가 생성되지 않았습니다.',
+  regeneration_input_changed: '카드나 원문이 계획을 만들 때와 달라 재생성을 종료했습니다.',
   regeneration_candidate_rejected: '재생성 답에서 기존 카드와 일치하는 후보 하나를 확정하지 못해 종료했습니다.',
   regeneration_source_exhausted: '재생성 작업이 반복해서 중단되어 종료했습니다.',
   regenerated_pending_review: '같은 원문의 재컴파일이 새 내용을 준비했습니다. 교체 검수가 끝나면 게시합니다.',

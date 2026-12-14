@@ -7,8 +7,10 @@ from contextlib import ExitStack
 import hashlib
 import json
 import os
+import pathlib
 from pathlib import Path
 import subprocess
+import sys
 import time
 from types import SimpleNamespace
 from unittest import mock
@@ -38,6 +40,27 @@ from memvane.wiki.workspace import api as workspace
 
 
 class AutomaticRecheckTests(RecheckCase):
+    def verify_after_owner_restart(self, *, environment=None, produced=None):
+        child = subprocess.run([sys.executable, '-B', '-c', '''
+from contextlib import nullcontext
+import json
+from pathlib import Path
+import sys
+from unittest import mock
+from memvane.wiki.verify import api as verify
+from memvane.wiki.verify import wiki_verify_worker as worker
+
+root, config, environment, produced = json.load(sys.stdin)
+probe = mock.patch.object(worker, 'verification_environment', return_value=environment) if environment else nullcontext()
+with probe, mock.patch('memvane.runtime.api.provider_run') as paid:
+    result = verify.run(Path(root), config, config['compile'], produced)
+    paid.assert_not_called()
+print(json.dumps(result))
+'''], input=json.dumps([str(self.root), self.config(), environment, produced]),
+                               cwd=Path(__file__).resolve().parents[5], capture_output=True, text=True, timeout=60)
+        self.assertEqual(child.returncode, 0, child.stderr)
+        return json.loads(child.stdout.splitlines()[-1])
+
     def test_automatic_recheck_runs_once_for_the_publish_generation(self):
         from memvane.wiki.engines import api as engines
 
@@ -90,6 +113,53 @@ class AutomaticRecheckTests(RecheckCase):
                          ('stopped', 'model_identity_unavailable', job['job_id']))
         self.assertEqual(self._transitions(), [])
 
+    def test_reconcile_keeps_the_u3_receipt_after_verifier_observations_change(self):
+        from memvane.wiki.engines import api as engines
+
+        self._publish_real_card()
+        fake = self.fake(INCONCLUSIVE)
+        self.run_verify()
+        before = self._suppressions('verify_recheck')
+        original = self.rows()
+        with mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': str(self.home / '.config')}):
+            cli = self.home / 'fixture-verify'
+            observation = worker.verification_environment(self.root, self.config()['compile'], 'claude')
+            host_before = worker._host_discard_state(self.root, None)
+            self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
+            self.assertNotEqual(worker._host_discard_state(self.root, None), host_before)
+            cli.write_text('#!/bin/sh\nexit 1\n')
+            cli.chmod(0o700)
+            engines.set_extractor_model('claude', 'claude-sonnet-4-6', phase='verify')
+            with mock.patch.dict(os.environ, {'MEMVANE_EXTRACTOR_CLAUDE_BIN': str(cli)}):
+                self.assertNotEqual(worker.verification_environment(self.root, self.config()['compile'], 'claude'),
+                                    observation)
+                for _ in range(3):
+                    self.assertEqual(verify.reconcile_unreviewed(self.root, self.config())['queued'], 0)
+                    self.assertEqual(self.run_verify()['processed'], 0)
+        self.assertEqual((self.rows(), self._suppressions('verify_recheck'), self._transitions()),
+                         (original, before, []))
+        self.assertEqual((len(fake.calls), before[CARD_REL]['payload']['reason']), (1, 'model_identity_unavailable'))
+        self.assert_status('generated')
+
+    def test_first_verdict_cannot_bind_an_automatic_job_to_an_unowned_generation(self):
+        self._publish_real_card()
+        temporary = self.card.with_name('outside-writer.tmp')
+        temporary.write_bytes(self.card.read_bytes())
+        os.replace(temporary, self.card)
+        counts = []
+        provider = self._review_provider(iter((INCONCLUSIVE,)), counts)
+        with mock.patch('memvane.runtime.api.provider_run', side_effect=provider) as paid:
+            self.run_verify()
+            for _ in range(3):
+                self.assertEqual(verify.reconcile_unreviewed(self.root, self.config())['queued'], 0)
+                self.assertEqual(self.run_verify()['processed'], 0)
+            paid.assert_called_once()
+        first, = self.rows()
+        self.assertEqual((first['state'], first['reason'], self._transitions()), ('done', 'kept', []))
+        receipt = self._suppressions('verify_recheck').get(CARD_REL)
+        self.assertFalse((receipt or {}).get('payload', {}).get('j2'))
+        self.assert_status('generated')
+
     def test_reason_class_is_observational_for_all_valid_first_verdicts(self):
         fixtures = (
             ([' INFRA '], [], 'infra', PASS),
@@ -135,7 +205,10 @@ class AutomaticRecheckTests(RecheckCase):
                     self.assert_status('generated')
                     hosts.return_value = True, ([], 'new')
                     self.assertEqual(self.run_verify()['processed'], 1)
-                    self.assertEqual(self.run_verify()['processed'], 0)
+                    hosts.return_value = True, ([], 'old')
+                    for _ in range(3):
+                        self.assertEqual(verify.reconcile_unreviewed(self.root, self.config())['queued'], 0)
+                        self.assertEqual(self.run_verify()['processed'], 0)
                 self.assert_status(end)
                 self.assertEqual((len(counts), len(self.rows())), (2, 2))
                 self.assertEqual(self._transitions()[0]['to'], transition)
@@ -199,8 +272,11 @@ class AutomaticRecheckTests(RecheckCase):
             self.run_verify()
             first, second = self.rows()
             with pipeline.open_pipeline(self.root) as store:
-                self.assertEqual(store.prune_terminal(time.time_ns() + 31 * 86400 * 10**9)['verifyJobs'], 0)
+                pruned = store.prune_terminal(time.time_ns() + 31 * 86400 * 10**9)
+                self.assertEqual((pruned['verifyJobs'], pruned['publishTxns']), (0, 1))
                 self.assertIsNotNone(store.verify_job(first['job_id']))
+                store.prune_audit(time.time_ns() + 91 * 86400 * 10**9)
+            self.assertEqual(self.log(), [])
             self.run_verify()
             self.assert_status('discarded')
             with pipeline.open_pipeline(self.root) as store:
@@ -228,36 +304,56 @@ class AutomaticRecheckTests(RecheckCase):
                 provider = self._review_provider(iter((INCONCLUSIVE, PASS)), counts)
                 with mock.patch('memvane.runtime.api.provider_run', side_effect=provider):
                     self.run_verify()
+                    if manual:
+                        pairs = [(row['job_id'], row['state']) for row in self.rows()]
+                        self.assertEqual(verify.reconcile_unreviewed(self.root, self.config())['queued'], 0)
+                        self.assertEqual([(row['job_id'], row['state']) for row in self.rows()], pairs)
                     self.run_verify()
                 self.assert_status('verified')
                 self.assertEqual((counts, len(self.rows())), (['inconclusive', 'pass'], 2))
 
     def test_first_review_zero_charge_receipt_outlives_the_terminal_job_and_resumes(self):
+        self.check_first_unpaid_review_resume(retain_terminal=False)
+
+    def test_first_review_resumes_from_a_changed_cli_with_unpruned_zero_charge_evidence(self):
+        self.check_first_unpaid_review_resume(retain_terminal=True)
+
+    def check_first_unpaid_review_resume(self, *, retain_terminal):
         missing = SimpleNamespace(returncode=127, stdout='{"_notStarted":{"version":1,"reason":"cli_absent"}}',
                                   stderr='')
+        cli = self.home / 'fixture-claude'
+        config = self.config(verify={'builtins': ['claude']})
         self._publish_real_card()
         old, = self.rows()
-        with mock.patch('memvane.runtime.api.provider_run', return_value=missing) as adapter, \
-                mock.patch.object(worker, 'verification_environment', return_value='absent') as environment:
-            self.run_verify()
-            self.run_verify()
+        with mock.patch.dict(os.environ, {'MEMVANE_EXTRACTOR_CLAUDE_BIN': str(cli)}), \
+                mock.patch('memvane.runtime.api.provider_run', return_value=missing) as adapter:
+            self.run_verify(config=config)
+            self.run_verify(config=config)
             self.assertEqual((adapter.call_count, self.rows()[0]['state']), (2, 'dropped'))
+            self._assert_no_charge_attempt(old['job_id'], 'cli_absent')
             self.assertEqual(self._suppressions('verify_recheck')[CARD_REL]['payload']['state'], 'initial_unpaid')
-            at = time.time() + 31 * 86400
-            pipeline.maintain(self.root, wiki_root=self.card.parents[1], source_roots=[self.root], now=lambda: at)
-            self.assertEqual(self.rows(), [])
-            self.assertEqual(self._suppressions('paid_attempt'), {})
-            self.assertEqual(verify.reconcile_unreviewed(self.root, self.config())['queued'], 0)
-            environment.return_value = 'repaired'
-            self.assertEqual(verify.reconcile_unreviewed(self.root, self.config())['queued'], 1)
-        rebound, = self.rows()
-        self.assertNotEqual(rebound['job_id'], old['job_id'])
-        counts = []
-        provider = self._review_provider(iter((INCONCLUSIVE, PASS)), counts)
-        with mock.patch('memvane.runtime.api.provider_run', side_effect=provider):
-            self.run_verify()
-            self.run_verify()
-        self.assertEqual((counts, len(self.rows())), (['inconclusive', 'pass'], 2))
+            if not retain_terminal:
+                at = time.time() + 31 * 86400
+                pipeline.maintain(self.root, wiki_root=self.card.parents[1], source_roots=[self.root], now=lambda: at)
+                self.assertEqual(self.rows(), [])
+                self.assertEqual(self._suppressions('paid_attempt'), {})
+            self.assertEqual(verify.reconcile_unreviewed(self.root, config)['queued'], 0)
+            cli.write_text('#!/bin/sh\nexit 1\n')
+            cli.chmod(0o700)
+            self.assertEqual(verify.reconcile_unreviewed(self.root, config)['queued'], 1)
+            rebound, = [row for row in self.rows() if row['state'] == 'queued']
+            self.assertNotEqual(rebound['job_id'], old['job_id'])
+            counts = []
+            provider = self._review_provider(iter((INCONCLUSIVE, PASS)), counts)
+            with mock.patch('memvane.runtime.api.provider_run', side_effect=provider):
+                self.run_verify(config=config)
+                self.run_verify(config=config)
+                for _ in range(3):
+                    self.assertEqual(verify.reconcile_unreviewed(self.root, config)['queued'], 0)
+                    self.assertEqual(self.run_verify(config=config)['processed'], 0)
+        self.assertEqual((counts, len(self.rows())), (['inconclusive', 'pass'], 2 + int(retain_terminal)))
+        transition, = self._transitions()
+        self.assertEqual(transition['firstJobId'], rebound['job_id'])
         self.assert_status('verified')
 
     def test_verify_disabled_after_the_first_verdict_closes_the_unpaid_followup(self):
@@ -291,6 +387,32 @@ class AutomaticRecheckTests(RecheckCase):
                          (2, pending['job_id'], 'done'))
         self.assertEqual(self._suppressions('verify_recheck')[CARD_REL]['payload']['reason'], 'source_folder_excluded')
         self.assertEqual(self._transitions(), [])
+
+    def test_an_unselected_route_cannot_launch_a_pending_followup(self):
+        from memvane.wiki.compile import api as compile_api
+
+        self._publish_real_card()
+        original = ({'projectRoot': str(self.root), 'recallSettings': {'skipPaths': []}}, {})
+        excluded = ({'projectRoot': str(self.root), 'recallSettings': {'skipPaths': ['docs']}}, {})
+        counts = []
+        provider = self._review_provider(iter((INCONCLUSIVE,)), counts)
+        with mock.patch('memvane.runtime.api.provider_run', side_effect=provider) as paid, \
+                mock.patch.object(workspace, 'recheck'):
+            with mock.patch.object(workspace, 'selected', return_value=original):
+                self.run_verify()
+            first, waiting = self.rows()
+            for _ in range(3):
+                self.assertEqual(compile_api.run(self.root),
+                                 {'state': 'deferred', 'reason': 'selected_compile_route_unavailable'})
+            self.assertEqual(self.rows(), [first, waiting])
+            with mock.patch.object(workspace, 'selected', return_value=excluded):
+                self.run_verify()
+                self.run_verify()
+            paid.assert_called_once()
+        self.assertEqual((self.rows()[-1]['job_id'], self.rows()[-1]['state'], self._transitions()),
+                         (waiting['job_id'], 'done', []))
+        self.assertEqual(self._suppressions('verify_recheck')[CARD_REL]['payload']['reason'], 'source_folder_excluded')
+        self.assert_status('generated')
 
     def test_same_time_and_bytes_from_a_new_publication_create_a_distinct_automatic_review(self):
         counts = []
@@ -357,12 +479,16 @@ class AutomaticRecheckTests(RecheckCase):
                 row, = self.rows()
                 self.assertEqual((row['state'], row['reason']), ('done', reason))
                 self.assertEqual((row['payload'].get('_verdict') or {}).get('verdict'), verdict)
+                if verdict == 'fail':
+                    proof = self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload']
+                    self.assertEqual((proof['negativeStreak']['count'], proof['negativeStreak']['jobId']),
+                                     (1, row['job_id']))
                 if verdict is None:
                     self.assertNotIn('inconclusiveReasonClass', row['payload'].get('_verdict') or {})
                 self.assertEqual((self._suppressions('verify_recheck'), self._transitions()), ({}, []))
 
     def test_pre_call_source_change_and_inode_replacement_close_without_recharging(self):
-        for changed in ('source', 'inode'):
+        for changed in ('source', 'inode', 'revision_proof'):
             with self.subTest(changed=changed):
                 self.setUp()
                 self._publish_real_card()
@@ -373,10 +499,17 @@ class AutomaticRecheckTests(RecheckCase):
                     self.assertEqual(len(self.rows()), 2)
                     if changed == 'source':
                         self.source.write_text('Another source revision.\n', encoding='utf-8')
-                    else:
+                    elif changed == 'inode':
                         spare = self.card.with_name('test-replacement.tmp')
                         spare.write_bytes(self.card.read_bytes())
                         os.replace(spare, self.card)
+                    else:
+                        inode = self.card.stat().st_ino
+                        sha = self.project.revision(self.source)['sha256']
+                        original = self.card.read_bytes()
+                        changed_proof = original.replace(sha.encode(), b'0' * 64)
+                        self.assertNotEqual(original, changed_proof)
+                        self.card.write_bytes(changed_proof)
                     self.run_verify()
                     if changed == 'source':
                         self.source.write_text(SOURCE, encoding='utf-8')
@@ -384,6 +517,8 @@ class AutomaticRecheckTests(RecheckCase):
                 self.assert_status('generated')
                 self.assertEqual((counts, len(self.rows()), self._transitions()), (['inconclusive'], 2, []))
                 self.assertEqual(self.rows()[-1]['reason'], 'auto_reverify_stopped')
+                if changed == 'revision_proof':
+                    self.assertEqual((self.card.stat().st_ino, self.card.read_bytes()), (inode, changed_proof))
 
     def test_a_current_replacement_wins_while_an_older_automatic_row_is_queued(self):
         self._publish_real_card()
@@ -526,6 +661,9 @@ class AutomaticRecheckTests(RecheckCase):
                     self.run_verify()
                     self.assertEqual((paid.call_count, counts, self._transitions()),
                                      (2 if gate == 'own' else 1, ['inconclusive'], []))
+                    if gate == 'prior':
+                        self.assertFalse(any(key.startswith(f"verify:{followup['job_id']}:")
+                                             for key in self._suppressions('paid_attempt')))
                     clock.return_value = now + 90
                     self.run_verify()
                     self.run_verify()
@@ -547,7 +685,11 @@ class AutomaticRecheckTests(RecheckCase):
         self._publish_real_card()
         counts = []
         native = self._review_provider(iter((INCONCLUSIVE, FAIL)), counts)
-        original = self.card.stat()
+        ledger = pipeline.pipeline_db_path(self.root)
+        paths = self.card, self.compile_dir, ledger
+        probes = {path.stat().st_ino: path for path in paths}
+        original_device = self.card.stat().st_dev
+        observed_paths = set()
 
         class FileStat:
             def __init__(self, observed):
@@ -560,7 +702,9 @@ class AutomaticRecheckTests(RecheckCase):
         def after_reboot(observe):
             def observe_new_device(*args, **kwargs):
                 observed = observe(*args, **kwargs)
-                if (observed.st_dev, observed.st_ino) == (original.st_dev, original.st_ino):
+                if observed.st_dev == original_device:
+                    if observed.st_ino in probes:
+                        observed_paths.add(probes[observed.st_ino])
                     return FileStat(observed)
                 return observed
             return observe_new_device
@@ -568,10 +712,18 @@ class AutomaticRecheckTests(RecheckCase):
         with mock.patch('memvane.runtime.api.provider_run', side_effect=native) as paid:
             self.run_verify()
             first, followup = self.rows()
-            with mock.patch.object(os, 'stat', after_reboot(os.stat)), \
-                    mock.patch.object(os, 'lstat', after_reboot(os.lstat)), \
-                    mock.patch.object(os, 'fstat', after_reboot(os.fstat)):
+            with ExitStack() as patches:
+                accessor = getattr(pathlib, '_NormalAccessor', None)
+                for name in ('stat', 'lstat', 'fstat'):
+                    observe = getattr(os, name)
+                    patches.enter_context(mock.patch.object(os, name, after_reboot(observe)))
+                    # Python 3.9 binds os.stat/lstat when pathlib imports its accessor.
+                    if accessor is not None and hasattr(accessor, name):
+                        patches.enter_context(mock.patch.object(accessor, name, staticmethod(after_reboot(observe))))
+                self.assertTrue(all(path.stat().st_dev == original_device + 1 for path in paths))
+                observed_paths.clear()
                 reports = [self.run_verify(), self.run_verify()]
+                self.assertEqual(observed_paths, set(paths))
             self.assertEqual(paid.call_count, 2, reports)
         self.assert_status('discarded')
         saved = self.rows()
@@ -729,6 +881,8 @@ class AutomaticRecheckTests(RecheckCase):
                 if case in ('C22-negative', 'C23'):
                     self.assertEqual(second_row['reason'], 'kept')
                     self.assertNotIn('negativeStreak', self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload'])
+                if case == 'C23':
+                    self.assertEqual(sum(row.get('discardBlocked') == 'wiki_hosts_changed' for row in self.log()), 1)
 
     def test_verified_replacement_inconclusive_is_observed_without_a_followup(self):
         self._publish_real_card()
@@ -863,6 +1017,8 @@ class AutomaticRecheckTests(RecheckCase):
                         self.assertTrue(review_queue.has_runnable_deferred_reviews(self.root, self.config()))
                         review_queue.remember_deferred_review_offer(self.root)
                         self.assertFalse(review_queue.has_runnable_deferred_reviews(self.root, self.config()))
+                        self.assertEqual(self.verify_after_owner_restart(environment='A')['processed'], 0)
+                        self.assertEqual(self.rows()[-1]['state'], 'deferred')
                         environment.return_value = 'A'
                         self.run_verify()
                         self.assertEqual((adapter.call_count, self.rows()[-1]['state']), (3, 'deferred'))
@@ -1009,9 +1165,31 @@ class AutomaticRecheckTests(RecheckCase):
                     active, held = other_target, CARD_REL
                 self.assertEqual(store.verify_job(pending[active])['state'], 'queued')
                 self.assertEqual(store.verify_job(pending[held])['state'], 'deferred')
+            verify.reload_unreviewed(self.root, self.config())
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                active_jobs = store.queued_jobs('verify', states=('queued', 'deferred'))
+                self.assertEqual({row['jobId'] for row in active_jobs}, set(pending.values()))
             self.assertEqual(verify.enqueue_manual_review(self.root, self.config(), CARD_REL)['reason'], 'already_queued')
             phase.update({CARD_REL: 'repaired', other_target: 'repaired'})
             environment.return_value = 'new'
+            if automatic_first:
+                from memvane.runtime import api as runtime
+                from memvane.sync import product_sync_worker
+
+                service = self.tmp / 'review-sync-wake'
+                service.mkdir(mode=0o700)
+                queue = runtime.wake_queue(service)
+                decision = {'projectRoot': str(self.root)}
+                with mock.patch.object(workspace, 'request_compile',
+                                       side_effect=lambda root, *_args, **_kw: queue.offer('laya-compile', str(root))):
+                    for _ in range(2):
+                        product_sync_worker._wake_capacity_jobs(decision, {}, None)
+                wake, = queue.pending()
+                self.assertEqual((wake['kind'], wake['target']), ('laya-compile', str(self.root)))
+                with pipeline.open_pipeline(self.root, readonly=True) as store:
+                    self.assertEqual({row['jobId'] for row in store.queued_jobs('verify', states=('queued', 'deferred'))},
+                                     set(pending.values()))
+                self.assertEqual(self._transitions(), [])
             self.run_verify()
         self.assertEqual(counts, ['inconclusive', 'pass', 'pass'])
         self.assertEqual(len(self.rows()), 4 if automatic_first else 3)
@@ -1040,7 +1218,7 @@ class AutomaticRecheckTests(RecheckCase):
             self.assert_status('generated')
             self.assertEqual(self.rows()[-1]['payload']['_verdict']['verdict'], 'pass')
             self.assertEqual(self._transitions(), [])
-            self.run_verify()
+            self.assertEqual(self.verify_after_owner_restart(produced=[CARD_REL])['processed'], 1)
         self.assert_status('verified')
         self.assertEqual((counts, len(self.rows())), (['inconclusive', 'pass'], 2))
         self.assertEqual(self._transitions()[0]['secondJobId'], second)
@@ -1074,7 +1252,8 @@ class AutomaticRecheckTests(RecheckCase):
     def test_uncommitted_automatic_reservation_reuses_the_saved_first_verdict(self):
         self._publish_real_card()
         counts = []
-        provider = self._review_provider(iter((INCONCLUSIVE, PASS)), counts)
+        first = {**INCONCLUSIVE, 'reasons': ['insufficient_evidence']}
+        provider = self._review_provider(iter((first, PASS)), counts)
         with pipeline.open_pipeline(self.root) as store:
             # Fault injection only. The production writer supplies both verify rows.
             store._conn.executescript("CREATE TRIGGER reject_followup BEFORE INSERT ON verify_jobs "
@@ -1089,14 +1268,54 @@ class AutomaticRecheckTests(RecheckCase):
         self.assertEqual(counts, ['inconclusive'])
         only, = self.rows()
         self.assertEqual((only['state'], only['payload']['_verdict']['verdict']), ('queued', 'inconclusive'))
+        self.assertEqual(only['payload']['_verdict']['inconclusiveReasonClass'], 'insufficient_evidence')
         self.assertEqual(self._suppressions('verify_recheck'), {})
         with mock.patch('memvane.runtime.api.provider_run', side_effect=provider):
             self.run_verify()
             self.assertEqual(counts, ['inconclusive'])
             self.assertEqual(len(self.rows()), 2)
+            receipt = self._suppressions('verify_recheck')[CARD_REL]['payload']
+            self.assertEqual((receipt['j1'], receipt['first']['inconclusiveReasonClass'], self._transitions()),
+                             (only['job_id'], 'insufficient_evidence', []))
             self.run_verify()
         self.assertEqual(len(self._transitions()), 1)
         self.assert_status('verified')
+
+    def test_first_recheck_commit_survives_lost_wake_or_interruption_before_reservation(self):
+        for point in ('before', 'after'):
+            with self.subTest(point=point):
+                self.setUp()
+                self._publish_real_card()
+                with pipeline.open_pipeline(self.root, readonly=True) as store:
+                    store_type = type(store)
+                commit = store_type.commit_negative_kept_and_finish
+                first = {**INCONCLUSIVE, 'reasons': ['insufficient_evidence']}
+                counts = []
+                provider = self._review_provider(iter((first, PASS)), counts)
+
+                def interrupt(*args, **kwargs):
+                    if point == 'after':
+                        self.assertTrue(commit(*args, **kwargs))
+                    raise SystemExit(point)
+
+                with mock.patch('memvane.runtime.api.provider_run', side_effect=provider) as adapter:
+                    with mock.patch.object(store_type, 'commit_negative_kept_and_finish', interrupt):
+                        with self.assertRaises(SystemExit):
+                            self.run_verify()
+                    first_row = self.rows()[0]
+                    self.assertEqual(first_row['payload']['_verdict']['inconclusiveReasonClass'], 'insufficient_evidence')
+                    self.assertEqual((adapter.call_count, len(self.rows())), (1, 2 if point == 'after' else 1))
+                    if point == 'before':
+                        self.run_verify()
+                    _, followup = self.rows()
+                    receipt = self._suppressions('verify_recheck')[CARD_REL]['payload']
+                    self.assertEqual((receipt['j1'], receipt['j2'], receipt['first']['inconclusiveReasonClass']),
+                                     (first_row['job_id'], followup['job_id'], 'insufficient_evidence'))
+                    self.assertEqual((self._transitions(), adapter.call_count), ([], 1))
+                    self.run_verify()
+                    self.run_verify()
+                self.assertEqual((adapter.call_count, len(self.rows()), len(self._transitions())), (2, 2, 1))
+                self.assert_status('verified')
 
     def test_first_queue_commit_without_publication_cannot_become_the_automatic_anchor(self):
         image, job, manifest = self._first_card_payload()
@@ -1208,6 +1427,10 @@ class AutomaticRecheckTests(RecheckCase):
                     self.assertNotEqual(self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload']['result'],
                                         'discarded')
                     self.assertEqual(self._transitions(), [])
+                    self.assertEqual(sum(row.get('reason') == 'unproved_displaced_regular_temp' for row in self.log()), 1)
+                    self.assertEqual(len(self._suppressions('preserved_discard_temp')), 1)
+                    receipt = self._suppressions('verify_recheck')[CARD_REL]['payload']
+                    self.assertEqual((receipt['state'], receipt['j2']), ('stopped', jid))
                 else:
                     self.assertEqual((self._discard_temps(), self.rows()[-1]['reason']), ([], 'discarded'))
                     self.assertEqual([row['secondJobId'] for row in self._transitions()], [jid])
@@ -1224,6 +1447,7 @@ class AutomaticRecheckTests(RecheckCase):
                         mock.patch.object(time, 'time', return_value=atom) as wall:
                     self.run_verify()
                     jid = self.rows()[-1]['job_id']
+                    first = self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]
                     after_answer = fault == 'after_answer'
                     if after_answer:
                         real = worker.source_freshness
@@ -1247,6 +1471,10 @@ class AutomaticRecheckTests(RecheckCase):
                             self.run_verify()
                     row = self.rows()[-1]
                     self.assertEqual((row['job_id'], row['state']), (jid, 'deferred' if after_answer else 'done'))
+                    receipt = self._suppressions('verify_recheck')[CARD_REL]['payload']
+                    self.assertEqual((receipt['state'], receipt['reason']),
+                                     ('deferred', 'publish_held') if after_answer else ('stopped', 'requeue_exhausted'))
+                    self.assertEqual(self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL], first)
                     self.assertEqual(self._transitions(), [])
                     self.assert_status('generated')
                     self.assertEqual(counts, ['inconclusive', 'pass'] if after_answer else ['inconclusive'])
@@ -1287,23 +1515,33 @@ class AutomaticRecheckTests(RecheckCase):
                     self.assertEqual(len(self._transitions()), 1)
 
     def test_second_pass_recovery_uses_the_original_render_and_audits_once(self):
-        publish_card = pipeline.publish_card
-        for after_publish in (False, True):
-            with self.subTest(after_publish=after_publish):
+        for point in ('before_temp', 'saved_intent', 'after_exchange', 'after_publish_tx', 'before_verify_tx'):
+            with self.subTest(point=point):
                 self.setUp()
                 self._publish_real_card()
                 counts = []
                 provider = self._review_provider(iter((INCONCLUSIVE, PASS)), counts)
+                with pipeline.open_pipeline(self.root, readonly=True) as store:
+                    store_type = type(store)
+                if point in ('before_temp', 'before_verify_tx'):
+                    patcher = mock.patch.object(pipeline, 'publish_card')
+                    real = pipeline.publish_card
+                elif point in ('saved_intent', 'after_exchange'):
+                    patcher = mock.patch('memvane.wiki.pipeline.publish._exchange')
+                    real, _ = patcher.get_original()
+                else:
+                    real = store_type.finish_publish_txn
+                    patcher = mock.patch.object(store_type, 'finish_publish_txn', autospec=True)
 
                 def interrupted(*args, **kwargs):
-                    if after_publish:
-                        published = publish_card(*args, **kwargs)
-                        self.assertEqual(published.state, 'published')
+                    if point in ('after_exchange', 'after_publish_tx', 'before_verify_tx'):
+                        real(*args, **kwargs)
                     raise SystemExit('verify writer interrupted')
 
                 with mock.patch('memvane.runtime.api.provider_run', side_effect=provider):
                     self.run_verify()
-                    with mock.patch.object(pipeline, 'publish_card', side_effect=interrupted):
+                    with patcher as fault:
+                        fault.side_effect = interrupted
                         with self.assertRaises(SystemExit):
                             self.run_verify()
                     self.assertEqual(self._transitions(), [])
@@ -1313,6 +1551,65 @@ class AutomaticRecheckTests(RecheckCase):
                     self.run_verify()
                 self.assertEqual(self.card.read_text(encoding='utf-8'), rendered)
                 self.assertEqual((len(self._transitions()), len(counts), len(self.rows())), (1, 2, 2))
+                with pipeline.open_pipeline(self.root, readonly=True) as store:
+                    self.assertEqual((store.open_verify_jobs(), store.open_publish_txns()), ([], []))
+
+    def test_same_second_followup_settlements_remain_independent_after_audit_cleanup(self):
+        stamp = time.time_ns()
+        self._publish_real_card()
+        counts = []
+        provider = self._review_provider(iter((INCONCLUSIVE, PASS, INCONCLUSIVE, INCONCLUSIVE, PASS, PASS)), counts)
+        wiki = self.card.parents[1]
+        other_cards = [f'.memvane/wiki/concepts/independent-{index}.md' for index in (1, 2)]
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            store_type = type(store)
+        finish = store_type.finish_verify_job
+
+        def stop_after_settlement(store, job_id, token, state, reason, **kwargs):
+            committed = finish(store, job_id, token, state, reason, **kwargs)
+            if reason == 'verified':
+                self.assertTrue(committed)
+                raise SystemExit('after final verify transaction')
+            return committed
+
+        with mock.patch('memvane.runtime.api.provider_run', side_effect=provider) as paid:
+            self.run_verify()
+            with mock.patch.object(store_type, 'finish_verify_job', stop_after_settlement):
+                with self.assertRaises(SystemExit):
+                    self.run_verify()
+            settled, = self._transitions()
+            for _ in range(2):
+                self.assertEqual(self.run_verify()['processed'], 0)
+            self.assertEqual((paid.call_count, self._transitions()), (2, [settled]))
+            with mock.patch.object(time, 'time_ns', return_value=stamp):
+                for index, target in enumerate(other_cards, 1):
+                    image, job, manifest = self._first_card_payload(target=target,
+                                                                    source_rel=f'docs/independent-{index}.md')
+                    with workspace.card_write_lock(self.root), workspace.mutation_lock(self.root):
+                        self.assertTrue(verify.publish_first_card(self.root, wiki, job, image,
+                                                                 review=True, manifest=manifest))
+                for _ in range(3):
+                    self.run_verify()
+            later = [transition for transition in self._transitions()
+                     if transition['secondJobId'] != settled['secondJobId']]
+            self.assertEqual((paid.call_count, len(later), len(self.rows())), (6, 2, 6))
+            for field in ('firstJobId', 'secondJobId', 'publishOrigin'):
+                self.assertEqual(len({transition[field] for transition in later}), 2)
+            self.assertEqual([entry['to'] for entry in later], ['verified', 'verified'])
+            for target in other_cards:
+                self.assertIn('status: verified', (self.root / target).read_text(encoding='utf-8'))
+            with pipeline.open_pipeline(self.root) as store:
+                receipts = store.suppression_rows('verify_recheck')
+                timestamps = [row['created_ns'] for row in store.query_audit('verify_log')
+                              if row['target_path'] in other_cards and
+                              row['payload'].get('event') == 'wiki.verify.transition']
+                self.assertEqual(timestamps, [stamp, stamp])
+                store.prune_audit(stamp + 91 * 86400 * 10**9)
+            for _ in range(3):
+                self.assertEqual(verify.reconcile_unreviewed(self.root, self.config())['queued'], 0)
+                self.assertEqual(self.run_verify()['processed'], 0)
+            self.assertEqual((paid.call_count, self._transitions(), self._suppressions('verify_recheck')),
+                             (6, [], receipts))
 
     def test_final_settlement_claim_replays_saved_verdicts_without_reopening_paid_attempts(self):
         variants = (('first', 'commit'), ('second', 'commit'), ('first', 'dead'),
@@ -1328,6 +1625,7 @@ class AutomaticRecheckTests(RecheckCase):
                 with mock.patch('memvane.runtime.api.provider_run', side_effect=provider):
                     if phase == 'second':
                         self.run_verify()
+                    original = self._suppressions(VERIFY_VERDICT_KIND)
                     with mock.patch.object(worker, '_stale_after_verdict', side_effect=SystemExit('saved raw verdict')):
                         with self.assertRaises(SystemExit):
                             self.run_verify()
@@ -1357,6 +1655,14 @@ class AutomaticRecheckTests(RecheckCase):
                     self.assertEqual((len(counts), self._transitions()), (1 if phase == 'first' else 2, []))
                     self.assertEqual(terminal['reason'], 'auto_reverify_stopped')
                     self.assert_status('generated')
+                    self.assertEqual(len(self.rows()), 1 if phase == 'first' else 2)
+                    if phase == 'second':
+                        self.assertEqual(self._suppressions(VERIFY_VERDICT_KIND), original)
+                    else:
+                        receipt = self._suppressions('verify_recheck')[CARD_REL]['payload']
+                        self.assertEqual((receipt['state'], receipt['j1'], receipt.get('j2')), ('stopped', jid, None))
+                    with pipeline.open_pipeline(self.root) as store:
+                        self.assertEqual(store.claim_verify_batch(os.getpid(), 'no-sixth', budget=1)['claimed'], [])
 
     def test_automatic_second_review_transport_due_and_fourth_failure_are_bounded(self):
         for terminal in (False, True):

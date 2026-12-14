@@ -116,13 +116,13 @@ class VerifyQueueMixin:
     def regeneration_job(self, guard):
         return regeneration_job(self, guard)
 
-    def reject_regeneration_source(self, job_id, claim_token):
+    def reject_regeneration_source(self, job_id, claim_token, reason):
         with self._write_tx() as cur:
             if not cur.execute("SELECT 1 FROM compile_jobs WHERE job_id=? AND state='claimed' AND claim_token=?",
                                (job_id, claim_token)).fetchone():
                 return False
             # Rule 1: retain this reason if the source owner exits before finish_claim.
-            settle_regeneration_source(cur, job_id, time.time_ns(), failure='regeneration_candidate_rejected')
+            settle_regeneration_source(cur, job_id, time.time_ns(), failure=reason)
             return True
 
     def stop_exhausted_auto_review(self, job_id, attempts):
@@ -573,6 +573,8 @@ def consume_plan_entry(store, target, plan_id, *, current, now):
             existing = cur.execute(
                 "SELECT job_id FROM compile_jobs WHERE source_path=? AND source_collection=? "
                 "AND state IN ('queued','claimed') AND "
+                "json_type(payload_json,'$.forceRecompile')='true' AND "
+                "json_type(payload_json,'$._recheckRegeneration') IS NULL AND "
                 "COALESCE(json_extract(payload_json,'$._processedContentRevision'), "
                 "json_extract(payload_json,'$.contentRevision'))=? ORDER BY created_ns LIMIT 1",
                 (source['path'], source['collection'], revision),

@@ -510,6 +510,13 @@ class Transient(VerifyCase):
                 self.assertEqual((adapter.call_count, commit.call_count), (3, 2))
                 row, = self.rows()
                 self.assertEqual((row['job_id'], row['state'], row['reason']), (job_id, 'dropped', 'requeue_exhausted'))
+                if code == 127:
+                    from memvane.wiki.pipeline import api as pipeline
+                    from memvane.wiki.verify import api as verify
+
+                    self.assertEqual(verify.reconcile_unreviewed(self.root, self.config())['queued'], 0)
+                    with pipeline.open_pipeline(self.root, readonly=True) as store:
+                        self.assertIsNone(store.get_suppression('verify_recheck', row['payload']['targetPath']))
                 self.assert_status('generated')
 
     def test_p13_p19_release_deferrals_and_interrupted_entries_normalize_differently(self):

@@ -53,21 +53,29 @@ def writer_disposition(result):
 
 
 def writer_control(state, frozen, result, action):
-    if not isinstance(frozen, CompileWork) or not isinstance(result, dict):
+    if frozen is None or not isinstance(result, dict):
         return False
     reason = result.get('reason')
-    if action == 'writer-terminal':
+    if action == 'writer-terminal' or reason == 'regeneration_input_changed':
         state.writer_terminal = reason
     elif action == 'response-rejected':
         state.response_rejected = True
     elif reason in ('writer_retry_wait', 'unsafe_compile_path', 'unsafe_managed_path',
                     'pipeline_migration_pending', 'pending_refresh_unknown', 'card_write_lock_acquire_failed'):
         state.writer_wait = reason
+        state.writer_due = result.get('nextDue')
     return checkpoint_waits(state)
 
 
 def checkpoint_waits(state):
     return bool(state.writer_wait or state.writer_terminal or state.response_rejected)
+
+
+def terminal_source_work(work, record):
+    reason = work.state.get('terminalReason') if work is not None else None
+    if reason:
+        record('compile_failed', reason)
+    return bool(reason)
 
 
 def open_compile_work(root, job, revision, source_claim, existing):
@@ -96,7 +104,7 @@ def _store(queue, *, readonly=False):
 def _source_binding(job):
     return {key: value for key, value in job.items() if key not in (
         'partialCompile', '_processedContentRevision', '_fallbackAttempts', '_requeue_count',
-        '_backfillSkipped', '_sourceProofRetry', HOLD, BUDGET)}
+        '_backfillSkipped', '_sourceProofRetry', '_writerRetryDue', HOLD, BUDGET)}
 
 
 def _source_alias_binding(job):
@@ -174,6 +182,8 @@ class FrozenWork:
     def _save(self):
         try:
             with _store(self.queue) as store:
+                if self.source_claim and 'sourceJobId' not in self.binding:
+                    self.state['sourceJobId'] = self.source_claim[0]
                 # Rule 1: the caller must retain its claim and store the whole transition.
                 store.put_backfill_checkpoint(self.key, self.state, self.raw, self.image,
                                               source_claim=self.source_claim)
@@ -227,11 +237,54 @@ class FrozenWork:
     def write_sibling(self, key, writer):
         if key in self.state['results']:
             return self.state['results'][key]
-        result = writer()
-        if isinstance(result, dict) and result.get('action') in ('created', 'updated', 'candidate',
-                                                                 'merge-needed'):
+        attempts = self.state.setdefault('writerAttempts', {})
+        previous = attempts.get(key, {})
+        count = previous.get('count', 0)
+        if count and isinstance(self, CompileWork):
+            with _store(self.queue, readonly=True) as store:
+                committed = store.compile_sibling_result(f'{self.key}:{key}')
+            if committed is not None:
+                self.state['results'][key] = committed
+                del attempts[key]
+                self._save()  # Rule 1: replay this effect instead of calling the writer again.
+                return committed
+        now = time.time()
+        if previous.get('due', 0) > now:
+            return {'action': 'deferred', 'reason': 'writer_retry_wait', 'nextDue': previous['due']}
+        if count > len(WRITER_DELAYS):
+            return {'action': 'writer-terminal', 'reason': previous.get('failure', 'writer_process_failed')}
+        step = {'count': count + 1, 'due': now + WRITER_DELAYS[count] if count < len(WRITER_DELAYS) else 0}
+        attempts[key] = step
+        self._save()  # Rule 1: store the reservation before the child can reach the judge.
+        result = self._run_writer(key, writer, attempts, previous, step)
+        self._save()  # Rule 1: a slot or completed result applies only after commit.
+        return result
+
+    def _run_writer(self, key, writer, attempts, previous, step):
+        try:
+            result = writer()
+        except (OSError, subprocess.SubprocessError):
+            result = None
+        outcome = writer_disposition(result)
+        if outcome == 'before_judge':
+            if previous:
+                attempts[key] = previous
+            else:
+                del attempts[key]
+        elif outcome == 'complete':
             self.state['results'][key] = result
-            self._save()
+            del attempts[key]
+        elif outcome == 'response_rejected':
+            if isinstance(self, CompileWork):
+                return {'action': 'response-rejected', 'findings': result.get('findings')}
+            return {'action': 'writer-terminal', 'reason': 'writer_response_rejected'}
+        else:
+            step['failure'] = outcome
+            if step['due']:
+                step['due'] = time.time() + WRITER_DELAYS[step['count'] - 1]
+                result = {'action': 'deferred', 'reason': 'writer_retry_wait', 'nextDue': step['due']}
+            else:
+                result = {'action': 'writer-terminal', 'reason': outcome}
         return result
 
 
@@ -278,57 +331,6 @@ class CompileWork(FrozenWork):
     def release_split(self):
         self.state.pop('splitUsed', None)
         self._save()
-
-    def write_sibling(self, key, writer):
-        if key in self.state['results']:
-            return self.state['results'][key]
-        attempts = self.state.setdefault('writerAttempts', {})
-        previous = attempts.get(key, {})
-        count = previous.get('count', 0)
-        if count:
-            with _store(self.queue, readonly=True) as store:
-                committed = store.compile_sibling_result(f'{self.key}:{key}')
-            if committed is not None:
-                self.state['results'][key] = committed
-                del attempts[key]
-                self._save()  # Rule 1: replay this effect instead of calling the writer again.
-                return committed
-        now = time.time()
-        if previous.get('due', 0) > now:
-            return {'action': 'deferred', 'reason': 'writer_retry_wait', 'nextDue': previous['due']}
-        if count > len(WRITER_DELAYS):
-            return {'action': 'writer-terminal', 'reason': previous.get('failure', 'writer_process_failed')}
-        step = {'count': count + 1, 'due': now + WRITER_DELAYS[count] if count < len(WRITER_DELAYS) else 0}
-        attempts[key] = step
-        self._save()  # Rule 1: store the reservation before the child can reach the judge.
-        result = self._run_writer(key, writer, attempts, previous, step)
-        self._save()  # Rule 1: a slot or completed result applies only after commit.
-        return result
-
-    def _run_writer(self, key, writer, attempts, previous, step):
-        try:
-            result = writer()
-        except (OSError, subprocess.SubprocessError):
-            result = None
-        outcome = writer_disposition(result)
-        if outcome == 'before_judge':
-            if previous:
-                attempts[key] = previous
-            else:
-                del attempts[key]
-        elif outcome == 'complete':
-            self.state['results'][key] = result
-            del attempts[key]
-        elif outcome == 'response_rejected':
-            return {'action': 'response-rejected', 'findings': result.get('findings')}
-        else:
-            step['failure'] = outcome
-            if step['due']:
-                step['due'] = time.time() + WRITER_DELAYS[step['count'] - 1]
-                result = {'action': 'deferred', 'reason': 'writer_retry_wait', 'nextDue': step['due']}
-            else:
-                result = {'action': 'writer-terminal', 'reason': outcome}
-        return result
 
 
 class CapacityWork(FrozenWork):

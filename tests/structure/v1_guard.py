@@ -257,6 +257,8 @@ _TEST_G1_EXCEPTIONS = {
     ('memvane/wiki/verify/tests/integration/test_automatic_recheck.py', 'memvane.wiki.dedup.wiki_dedup_resolve'): 'real keeper and loser writer before automatic review claim',
     ('memvane/wiki/verify/tests/integration/test_automatic_recheck.py', 'memvane.wiki.pipeline.publish.rename_noreplace'): 'interrupt a first card before or after its atomic rename',
     ('memvane/wiki/verify/tests/integration/test_automatic_recheck.py', 'memvane.wiki.pipeline.publish._write_temp'): 'interrupt discard preparation before creating the temporary image',
+    ('memvane/wiki/verify/tests/integration/test_automatic_recheck.py', 'memvane.wiki.pipeline.publish._exchange'): 'interrupt pass publication on either side of the real exchange',
+    ('memvane/wiki/verify/tests/integration/test_automatic_recheck.py', 'memvane.sync.product_sync_worker'): 'compare sync wake offers with verify ownership and receipts',
     # The learning wake's transition table drives the queue and the dispatcher that own the row.
     ('memvane/learning/tests/statemachine/test_m09_wake.py', 'memvane.runtime.runtime_work'): 'the wake row writers of the learning kind',
     ('memvane/learning/tests/statemachine/test_m09_wake.py', 'memvane.runtime.runtime_wake_policy'): 'the retry cap of the learning kind',
@@ -272,6 +274,9 @@ _TEST_G1_EXCEPTIONS = {
     ('memvane/diagnostics/tests/integration/test_recall_retry_event.py', 'entry.run'): 'recall entry retry event boundary',
     ('memvane/ui/tests/integration/test_overview.py', 'entry.run'): 'compile worker to dashboard warning boundary',
     ('memvane/wiki/compile/tests/integration/test_age_prune.py', 'entry.run'): 'dedup writer to age pruning boundary',
+    ('memvane/wiki/compile/tests/integration/test_compile_loop_110.py', 'memvane.app.runtime_dispatch'): 'feed the selected compile report into the real wake owner',
+    ('memvane/wiki/compile/tests/integration/test_compile_loop_110.py', 'memvane.runtime.runtime_work'): 'persist and reopen the wake across managed-directory refusal',
+    ('memvane/wiki/compile/tests/integration/test_compile_loop_110.py', 'memvane.wiki.verify.review_queue'): 're-inventory the released verdict without editing the persisted plan',
     # 1.0.19 selector budget: the real hook entry drives recall into the learning
     # selector and a model-free in-process inference service.
     ('memvane/host/tests/integration/test_selector_budget_119.py', 'memvane.learning.context_learning'): 'selector client and inference service boundary',

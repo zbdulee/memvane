@@ -173,10 +173,20 @@ def capture_source(root: Path, job: dict, target: SourceTarget, checkout,
     return SourceRead(source_revision, source_bytes, fingerprint_spec, bound_pending)
 
 
-def capture_current_source(root, config, job, target, checkout, record, *, source_job_id):
+def capture_current_source(root, config, job, target, checkout, record, *, source_job_id, claim_token):
     observed = capture_source(root, job, target, checkout, record)
     regeneration = job.get('_recheckRegeneration')
-    if isinstance(observed, tuple) or not regeneration:
+    if not regeneration:
+        return observed
+    cancel = 'regeneration_input_changed'
+    if isinstance(observed, tuple):
+        if observed[0] and not observed[1]:
+            try:
+                target.path.lstat()
+            except FileNotFoundError:
+                return reject_regeneration(root, source_job_id, claim_token, record, reason=cancel)
+            except OSError:
+                pass
         return observed
     from memvane.wiki.pipeline import api as pipeline
     from memvane.wiki.verify import api as wiki_verify
@@ -186,8 +196,7 @@ def capture_current_source(root, config, job, target, checkout, record, *, sourc
         original_review = store.regeneration_job(guard)
     if (observed.revision['sha256'] != job.get('contentRevision')
             or not wiki_verify.regeneration_review_current(root, config, original_review, guard)):
-        record('skipped', 'regeneration_input_changed')
-        return True, False, []
+        return reject_regeneration(root, source_job_id, claim_token, record, reason=cancel)
     return observed
 
 
@@ -204,12 +213,12 @@ def regeneration_candidates(root, wiki_root, guard, candidates):
     return matching if len(matching) == 1 else None
 
 
-def reject_regeneration(root, source_job_id, claim_token, record):
+def reject_regeneration(root, source_job_id, claim_token, record, *, reason='regeneration_candidate_rejected'):
     from memvane.wiki.pipeline import api as pipeline
 
     with pipeline.open_pipeline(root) as store:
         # Rule 1: a stale claim must not close the active regeneration.
-        if not store.reject_regeneration_source(source_job_id, claim_token):
+        if not store.reject_regeneration_source(source_job_id, claim_token, reason):
             return False, True, []
-    record('skipped', 'regeneration_candidate_rejected')
+    record('skipped', reason)
     return True, False, []

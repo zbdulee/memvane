@@ -778,26 +778,31 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
         # P16: both the pre-extract guard and a late lock-time refusal retain the saved answer.
         fake_wait = FakeEngines({'extract': extract_payload, 'verify': pass_verdict}).install(self)
         due = time.time() + 31
+
+        def discard_audits():
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                return [row['payload'] for row in store.query_audit('candidate')
+                        if row['payload'].get('reason') == 'discard_intent_pending']
+
         with mock.patch.object(store_cls, 'recover_discard_intents',
                                side_effect=OSError(errno.EIO, 'still failing')), \
                 mock.patch.object(workspace, 'request_sync', return_value=True), \
                 mock.patch.object(time, 'time', return_value=due):
             rc_wait = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
-            # Model the intent becoming visible only at the writer boundary.
-            with mock.patch.object(wiki_compile_worker, '_discard_blocks_source', return_value=False):
-                for _ in range(3):
-                    self.assertEqual(wiki_compile_worker._main_locked(
-                        args, self.root, cfg, cfg['compile'], source_q, bound, recovered=True), 0)
+            late = discard_audits()
+            self.assertEqual(sum(row.get('targetPath') == CARD_REL for row in late), 1)
+            for _ in range(3):
+                self.assertEqual(wiki_compile_worker._main_locked(
+                    args, self.root, cfg, cfg['compile'], source_q, bound, recovered=True), 0)
+            after = discard_audits()
+            self.assertEqual((len(after) - len(late), sum(row.get('targetPath') == CARD_REL for row in after)),
+                             (3, 1))
         self.assertEqual(rc_wait, 0)
         self.assertEqual(fake_wait.calls, [])
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             current, = store.queued_jobs('source')
             self.assertEqual(current['jobId'], queued[0]['jobId'])
             self.assertTrue(store.has_prepared_discard_intent(CARD_REL))
-            waits = [row for row in store.query_audit('candidate')
-                     if row['payload'].get('reason') == 'discard_intent_pending'
-                     and row['payload'].get('targetPath') == CARD_REL]
-            self.assertGreaterEqual(len(waits), 3)
 
         # Pass 2: recovery settles A's prepared intent -> partialCompile prevents already_compiled_revision
         # from consuming B despite verified C, so Card A is revived/updated & verified and queues drain!
