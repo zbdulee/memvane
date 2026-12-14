@@ -1,0 +1,16 @@
+memvane/learning/tests/integration/test_learning_runtime_resources.py
+  h_42d950683aaaea 50-52,59-62,64,66,68-70
+memvane/learning/tests/statemachine/test_cycle_results.py
+  h_42d950683aaaea 58,67
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "eee56041c01c49b012a6ea59e63c6e3a4f2a2878",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
