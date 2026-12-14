@@ -2,7 +2,22 @@
 
 설치 이벤트와 trace 기록을 다룬다. 진단 기록 실패는 hook을 실패시키지 않는다.
 
-구현: `diagnostic_trace.py`, `event_log.py`, `job_telemetry.py`, `event_queries.py`, `event_summary.py`, `slo.py`, `search_need_slo.py`.
+구현: `diagnostic_trace.py`, `event_log.py`, `refusal_counter.py`, `job_telemetry.py`, `event_queries.py`, `event_summary.py`, `slo.py`, `search_need_slo.py`.
+
+설치의 `events.lock`을 공유 모드로 얻지 못하면 bounded retry 뒤 행을 버리고 `events.refused.json`의 `refused`에 1을 더하며 마지막 사유를 `events_lock_busy`로 남긴다. 같은 프로세스가 다음 행을 쓰면 그때까지 버린 행 수를 `dropped`에 싣는다.
+
+### 거절 카운터 호환성
+
+새 writer는 `events.refused.lock`과 현재 카운터 파일의 잠금을 각각 한 번만 비차단으로 시도한다. 카운터 파일 잠금은 1.x writer와의 공유 경계다. 첫 카운터는 덮어쓰기 금지 rename으로 게시한다. 파일시스템이나 플랫폼이 해당 rename을 지원하지 않으면 같은 디렉터리에서 하드 링크로 게시한다. 이후 갱신은 같은 디렉터리에서 rename으로 교체한다. 잠금 경합이나 쓰기 실패로 증분이 빠질 수 있다. 동시 writer는 같은 시도를 두 번 세지 않는다. 새 writer와 동시에 구버전 writer가 열어 둔 inode를 갱신하면 그 증분이 보이지 않을 수 있다. 구버전 writer가 직접 쓰는 동안에는 구버전의 부분 읽기 가능성도 적용된다.
+
+| 실행 경로 | 쓰거나 읽는 필드 | 혼용 시 동작 |
+|---|---|---|
+| 현재 `event_log._write` → `_count_refusal` | `refused`, `lastReason`, `lastTs`와 선택 필드 `lastNonBusyReason`, `lastNonBusyTs` | 기존 파일에서 누적 건수를 이어간다. `events_lock_busy`가 와도 이전의 마지막 비경합 사유를 보존한다. |
+| 출시 1.x `event_log._count_refusal` | `refused`, `lastReason`, `lastTs` | 누적 건수를 이어 쓰며 선택 필드를 남기지 않는다. 새 writer는 구버전의 마지막 사유가 비경합이면 그 사유에서 복원한다. |
+| 현재 `event_log.inspect` → 단일 설치 `skills/logs/scripts/logs.py`의 `main`·`_header` | 누적 건수, 마지막 사유와 마지막 비경합 사유 | 마지막 사유가 경합이면 이전 비경합 사유도 표시한다. `writable`은 로그 파일 상태로 판단한다. |
+| 출시 1.x `event_log.inspect` 및 단일 설치 logs 헤더 | `refused`, `lastReason`, `lastTs` | 새 사유 문자열과 누적 건수를 표시한다. 추가 키를 읽지 않는다. |
+| 현재 및 출시 `v1.1.16`의 `release_smoke_aged.py` 원격 `refused_count` → 고정·수집·`log_span` | 정수 `refused` | 사유 및 추가 키와 관계없이 고정 시점과 수집 시점의 건수를 비교한다. |
+| logs 통합 `_target_status`·이벤트 집계·대시보드 | 파일 상태·크기 및 `events.jsonl` | 카운터 상세는 집계나 UI 상태에 쓰지 않는다. |
 
 ## 이벤트 조회 (읽기 전용)
 

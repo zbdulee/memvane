@@ -681,6 +681,17 @@ cleanup/recovery. The general rules (sections 2–7) apply to every scenario.
 - **Timeout:** T_WIKI + T_SCENARIO.
 - **Cleanup:** clean up the fixture.
 
+For the aged-install Q1 check, pin the install's `events.refused.json`
+count before the first edit and compare it with the count recorded with the
+log evidence. An append that exhausts its shared log lock attempts drops the
+row and tries to increment `refused` with `lastReason: events_lock_busy`.
+The counter lock is nonblocking. If it is busy or the counter write fails,
+the increment can be lost. An unreadable or changed count, a `dropped` row
+in the observation span, or a rotation that invalidates the independent
+log evidence makes Q1 `BLOCKED`. Remeasure with a fresh attempt. The smoke
+tool reports a reference value. The operator applies the
+[independent Q1 evidence procedure](release.md#q1-evidence-for-the-operator).
+
 ### RQA-GIT-01 Same-session branch switch
 
 - **Purpose:** after a branch switch inside an open session, the

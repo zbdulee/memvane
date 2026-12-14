@@ -34,7 +34,7 @@ rotation needs it exclusive, so a rotation never moves a file a writer is
 about to append to. Every lock is non-blocking: rotation is skipped while any
 writer holds the lock, a writer retries the shared lock at most
 ``LOCK_ATTEMPTS`` times ``LOCK_WAIT`` apart (a rotation lasts two renames) and
-otherwise drops the line, and a busy refusal counter drops its increment.
+otherwise drops and counts the line, and a busy refusal counter drops its increment.
 While rotation cannot get the lock, the live file grows at most to
 ``HARD_LIMIT_FACTOR`` rotation sizes; past that, lines are dropped and
 counted, and since dropping writers take no lock the next writer rotates. A
@@ -48,9 +48,9 @@ budget. ``wiki_tail`` renders only ``wiki`` events with a known outcome, a
 relative path without control, format (bidi, zero-width) or separator
 characters, and a title with those characters replaced and capped.
 
-Refusals. A write that fails after the state root is proven (the file is a
-symlink, foreign or not regular, or the write itself fails) increments the
-``refused`` counter in ``events.refused.json`` beside it; a process also
+Refusals. A write that fails after the state root is proven (the shared log
+lock stays busy, the file is unsafe, or the write itself fails) attempts to
+increment the ``refused`` counter in ``events.refused.json`` beside it; a process also
 carries its unwritten count as ``dropped`` on its next written line. A state
 root that fails the walk is reported by ``inspect`` (the logs skill) instead,
 so an empty log is always explained.
@@ -77,6 +77,7 @@ import unicodedata
 
 NAME = 'events.jsonl'
 REFUSED_NAME = 'events.refused.json'
+LOCK_BUSY = 'events_lock_busy'
 LOCK_NAME = 'events.lock'
 LOCK_ATTEMPTS = 5
 # The live file never grows past this many rotation sizes while a rotation
@@ -377,32 +378,8 @@ def _rotate(dfd, lock_fd: int, size_hint: int) -> bool:
 
 
 def _count_refusal(dfd, reason: str) -> None:
-    """Persist one refused write beside the log; never waits, never raises.
-
-    A busy counter (another process updating it) drops this increment.
-    """
-    try:
-        fd, info = _open_private(dfd, REFUSED_NAME, os.O_RDWR | os.O_CREAT)
-    except (OSError, ValueError):
-        return
-    try:
-        if info.st_size > 4096 or not _try_lock(fd, fcntl.LOCK_EX):
-            return
-        raw = os.pread(fd, 4096, 0)
-        try:
-            prior = json.loads(raw.decode('utf-8')) if raw else {}
-            count = prior.get('refused') if isinstance(prior, dict) else 0
-        except (UnicodeError, ValueError):
-            count = 0
-        count = count + 1 if type(count) is int and count >= 0 else 1
-        body = json.dumps({'refused': count, 'lastReason': reason,
-                           'lastTs': _now_iso()}).encode()
-        os.ftruncate(fd, 0)
-        os.pwrite(fd, body, 0)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
+    from memvane.diagnostics.refusal_counter import count
+    count(dfd, reason)
 
 
 # Proven state-root directory fds of this process: path -> fd. A later emit
@@ -484,8 +461,9 @@ def _write(state_root, data: bytes) -> str | None:
             _count_refusal(dfd, 'events_over_hard_cap')
             return 'events_over_hard_cap'
         if not _try_lock(lock_fd, fcntl.LOCK_SH, LOCK_ATTEMPTS):
-            # A rotation held the lock past the bounded wait: drop, never block.
-            return 'events_lock_busy'
+            # Rule 3 (best-effort): a missed increment weakens Q1 evidence, but the hook must never wait for it.
+            _count_refusal(dfd, LOCK_BUSY)
+            return LOCK_BUSY
         try:
             try:
                 fd, _opened = _open_private(dfd, NAME, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
@@ -606,21 +584,8 @@ def inspect(state_root) -> dict:
             out['files'].append(row)
             if name == NAME and not (row['regular'] and row['owned']):
                 out['reason'] = 'events_not_regular' if not row['regular'] else 'events_not_owned'
-        try:
-            fd, _info = _open_private(dfd, REFUSED_NAME, os.O_RDONLY)
-        except (OSError, ValueError):
-            fd = None
-        if fd is not None:
-            try:
-                value = json.loads(os.read(fd, 4096).decode('utf-8'))
-                if isinstance(value, dict) and type(value.get('refused')) is int:
-                    out['refused'] = value['refused']
-                    out['lastRefusal'] = {'reason': value.get('lastReason'),
-                                          'ts': value.get('lastTs')}
-            except (OSError, ValueError):
-                pass
-            finally:
-                os.close(fd)
+        from memvane.diagnostics.refusal_counter import read_info
+        out.update(read_info(dfd))
         out['writable'] = out['reason'] is None
     finally:
         os.close(dfd)
