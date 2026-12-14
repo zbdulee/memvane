@@ -1,0 +1,28 @@
+docs/dev/progress-1.1.17-inconclusive-reverify.md
+  h_42d950683aaaea 356-359,418,490-496,521,747
+memvane/wiki/compile/tests/integration/test_compile_loop_110.py
+  h_42d950683aaaea 644,664-680
+memvane/wiki/pipeline/review_reload.py
+  h_42d950683aaaea 698,708-709
+memvane/wiki/pipeline/verify_queue.py
+  h_42d950683aaaea 428,431-434
+memvane/wiki/verify/tests/integration/test_automatic_recheck.py
+  h_42d950683aaaea 24,160-167,243,267,564,572,661,685,869,885,1109,1124-1125,1414,1438,1459,1486-1489,1510,1525,1641,1673,1702,1712-1713,1718-1756
+memvane/wiki/verify/tests/integration/test_retroactive_recheck.py
+  h_42d950683aaaea 943-948
+ui/dist/assets/app.js
+  h_42d950683aaaea 17
+ui/src/components/WikiCardActions.tsx
+  h_42d950683aaaea 262
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "60e77fdd175e3fa2cc0a9d3dc2afc6b3c1643da6",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
