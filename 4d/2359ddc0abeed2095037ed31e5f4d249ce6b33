@@ -1,0 +1,18 @@
+memvane/wiki/compile/wiki_compile_worker.py
+  h_42d950683aaaea 1173-1184,1207
+memvane/wiki/intake/discovery_policy.py
+  h_42d950683aaaea 546-555,575
+ui/src/components/ProjectSkipPaths.tsx
+  h_42d950683aaaea 80-100,102,104-105,108-109
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "4d2359ddc0abeed2095037ed31e5f4d249ce6b33",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
