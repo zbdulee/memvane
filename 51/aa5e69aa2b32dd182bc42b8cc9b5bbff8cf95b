@@ -1,0 +1,18 @@
+memvane/runtime/tests/integration/test_runtime_monitor.py
+  h_42d950683aaaea 37-39,42-43
+memvane/runtime/tests/unit/test_platform_resource_policy.py
+  h_42d950683aaaea 139-148
+memvane/runtime/tests/unit/test_runtime_hardening.py
+  h_42d950683aaaea 30,34-39,41-42,46,51-55,58,62-63,65-66
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "51aa5e69aa2b32dd182bc42b8cc9b5bbff8cf95b",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
