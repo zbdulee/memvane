@@ -1,0 +1,30 @@
+docs/dev/progress-1.1.17-inconclusive-reverify.md
+  h_42d950683aaaea 315,329,355,453,457,473,497,504-506,582
+memvane/wiki/compile/job_extraction.py
+  h_42d950683aaaea 322-323,351-356
+memvane/wiki/compile/tests/integration/test_compile_loop_110.py
+  h_42d950683aaaea 199-205,294-332,334-338,343,350,356,365-370,373-375,377,379-385,388-391,393-395,399-401,489-519,696-707,711-722,874-891
+memvane/wiki/compile/tests/integration/test_frozen_target_hint_replay.py
+  h_42d950683aaaea 125-128,137-138,143,173
+memvane/wiki/compile/wiki_compile.py
+  h_42d950683aaaea 998,1022-1023,1027,1180,1190-1191
+memvane/wiki/compile/wiki_compile_worker.py
+  h_42d950683aaaea 752-754
+memvane/wiki/pipeline/queues.py
+  h_42d950683aaaea 276,279-282,285-286,288,294-296
+memvane/wiki/pipeline/types.py
+  h_42d950683aaaea 259-260
+memvane/wiki/verify/tests/integration/test_wiki_verify_worker.py
+  h_42d950683aaaea 494-513
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "c147d4159766eab873a06f3c8f3736c2cddbf88a",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
