@@ -1,0 +1,30 @@
+docs/dev/progress-1.1.17-skippaths.md
+  h_42d950683aaaea 313
+memvane/host/tests/integration/test_edit_recall.py
+  h_42d950683aaaea 58-59,61,66
+memvane/journal/route_selection.py
+  h_42d950683aaaea 148,162,201,221
+memvane/wiki/compile/wiki_compile_worker.py
+  h_42d950683aaaea 1332,1372,1376-1382,1793-1794
+memvane/wiki/intake/api.py
+  h_42d950683aaaea 139,141-145
+memvane/wiki/intake/discovery_claim.py
+  h_42d950683aaaea 1-28
+memvane/wiki/intake/discovery_policy.py
+  h_42d950683aaaea 91-128
+memvane/wiki/intake/tests/integration/test_wiki_discovery_cursor.py
+  h_42d950683aaaea 181-217
+tests/structure/context-map.json
+  h_42d950683aaaea 1847-1851
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "cf7c5f24dcb2d4eb80444b4be1c75f109c3d33fc",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
