@@ -1,0 +1,38 @@
+memvane/resident/embed_resident.py
+  h_42d950683aaaea 485,490
+memvane/resident/resident_service.py
+  h_42d950683aaaea 27-28,698,1022-1025,1435
+memvane/resident/tests/unit/test_fixture_admission.py
+  h_42d950683aaaea 19
+memvane/runtime/api.py
+  h_42d950683aaaea 19,21,23,26,28,35-36
+memvane/runtime/recovery_state.py
+  h_42d950683aaaea 1-63
+memvane/runtime/resource_coordination.py
+  h_42d950683aaaea 9,21,36,65-91,93,98,114-115,118,184,243-277,279-285,287-288,291,293-301,310,315-316,414,437,441-442,461
+memvane/runtime/runtime_admission.py
+  h_42d950683aaaea 261-262
+memvane/runtime/runtime_wake_policy.py
+  h_42d950683aaaea 15,154-164,193
+memvane/runtime/runtime_wake_timer.py
+  h_42d950683aaaea 1-43
+memvane/runtime/runtime_work.py
+  h_42d950683aaaea 128,136,139,146,155,171,174-175,181-183,206-208,301,307-309,313-329,395,625-629,719,721,764-766,777,779-780
+memvane/runtime/tests/unit/test_context_learning_recovery_latch.py
+  h_42d950683aaaea 8,42,50,55-56
+memvane/runtime/types.py
+  h_42d950683aaaea 4,50-67,116,132,140
+tests/structure/context-map.json
+  h_42d950683aaaea 40,1251,1297
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "366b88029a7c193ed12b78d2a9f410b502ed89fd",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
