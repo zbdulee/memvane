@@ -1,0 +1,16 @@
+memvane/wiki/intake/tests/integration/test_wiki_discovery_cursor.py
+  h_42d950683aaaea 237,240-242,258-260
+tests/structure/affected-tests.test.mjs
+  h_42d950683aaaea 877,881
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "8cf8a3260102e488d9eaef067887f559f478f8ae",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
