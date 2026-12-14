@@ -1,0 +1,14 @@
+docs/dev/progress-1.1.17-skippaths.md
+  h_42d950683aaaea 606
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "872333f4bd32a27e47c9382ad1dd52f948063d27",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
