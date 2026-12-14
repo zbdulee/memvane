@@ -1,0 +1,16 @@
+memvane/wiki/compile/tests/integration/test_excluded_target_settlement.py
+  h_42d950683aaaea 1073-1074,1085-1086,1102-1120
+memvane/wiki/intake/discovery_policy.py
+  h_42d950683aaaea 132-133,232-253,261-263,265-266,278-279,281-287,321-322,331-337
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "46901218cbbbd89b6913c336dcbd7705f6b12403",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
