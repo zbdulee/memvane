@@ -1,0 +1,26 @@
+docs/dev/progress-1.1.17-inconclusive-reverify.md
+  h_42d950683aaaea 622-639,641-657,664-665,667-671,673-684,689-693,695-704,708-710,712,717
+memvane/wiki/verify/tests/integration/test_automatic_recheck.py
+  h_42d950683aaaea 1-1395
+memvane/wiki/verify/tests/integration/test_discard_transition.py
+  h_42d950683aaaea 8,34,48
+memvane/wiki/verify/tests/integration/test_retroactive_recheck.py
+  h_42d950683aaaea 1-957
+memvane/wiki/verify/tests/recheck_support.py
+  h_42d950683aaaea 1-168
+tests/structure/v1_guard.py
+  h_42d950683aaaea 257-259
+tests/support/durations.json
+  h_42d950683aaaea 445-446,448
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "6b6272bd62a7dbcf0af60f029fc6da4e7ff96ffb",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
