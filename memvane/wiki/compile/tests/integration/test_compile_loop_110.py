@@ -1330,6 +1330,61 @@ assert work.prepare(answer, 'claude') == answer
         self.assertEqual((self.calls, self.queued()), ([], []))
         self.assertTrue((self.root / '.memvane/wiki/concepts/archived-response.md').is_file())
 
+    def test_legacy_capacity_checkpoint_migrates_only_for_the_current_claim(self):
+        from memvane.wiki.pipeline import api as pipeline
+
+        self.edit()
+        self.assertEqual(worker.recover_pending_refreshes(self.root, self.config, self.queue), 1)
+        with pipeline.open_pipeline(self.root) as store:
+            source, = store.claim_jobs('source', 1, 'legacy-owner')
+        job, source_id = source['payload'], source['jobId']
+        revision = self.project.revision(self.root / SOURCE)
+        answer = {'candidates': [{'title': 'Legacy response', 'summary': 'Synthetic saved route.'}]}
+        repo = Path(__file__).resolve().parents[5]
+        # The original CapacityWork writer precedes the move to capacity_answer.
+        bundle = archived_tag(repo, self.tmp, 'bb15954a549a4057e9f06f866fedbe9bcfb5b6f4')
+        result = subprocess.run([sys.executable, '-B', '-c', '''
+import json
+import sys
+from pathlib import Path
+from memvane.wiki.compile import backfill_work
+
+assert Path(backfill_work.__file__).is_relative_to(Path.cwd())
+queue, source, revision, answer = json.load(sys.stdin)
+work = backfill_work.CapacityWork.open(Path(queue), source, revision, resume_only=False)
+assert work.prepare(answer, 'claude') == answer
+print(work.key)
+'''], input=json.dumps([str(self.queue), job, revision, answer]), cwd=bundle, text=True,
+                                capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        key = result.stdout.strip()
+        with pipeline.open_pipeline(self.root) as store:
+            old = store.backfill_checkpoint(key)
+            self.assertIsNotNone(old)
+            self.assertEqual(store.suppressions('capacity_answer'), {})
+            self.assertEqual(store.finish_claim('source', 'legacy-owner', [job], source_ids=[source_id]), 1)
+            claimed, = store.claim_jobs('source', 1, 'current-owner')
+            self.assertEqual(claimed['jobId'], source_id)
+        with self.assertRaisesRegex(OSError, 'capacity checkpoint write failed'):
+            backfill_work.CapacityWork.open(self.queue, job, revision, resume_only=True,
+                                            source_claim=(source_id, 'legacy-owner'))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual((store.backfill_checkpoint(key), store.suppressions('capacity_answer')), (old, {}))
+        adopted = backfill_work.CapacityWork.open(self.queue, job, revision, resume_only=True,
+                                                 source_claim=(source_id, 'current-owner'))
+        self.assertEqual(adopted.answer(), answer)
+        with pipeline.open_pipeline(self.root) as store:
+            saved = store.suppression_rows('capacity_answer')
+            self.assertEqual((set(saved), store.backfill_checkpoint(key)), ({key}, None))
+            self.assertEqual(saved[key]['payload']['state'], {**old['state'], 'sourceJobId': source_id})
+            self.assertEqual(store.finish_claim('source', 'current-owner', [job], source_ids=[source_id]), 1)
+        self.writer = self.real_writer
+        self.assertEqual(self.worker_pass()['remaining'], 0)
+        self.assertEqual((self.calls, self.queued()), ([], []))
+        self.assertTrue((self.root / '.memvane/wiki/concepts/legacy-response.md').is_file())
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual((store.backfill_checkpoint(key), store.suppressions('capacity_answer')), (None, {}))
+
     def test_p13_p19_release_split_worker_only_preserves_a_plausible_paid_entry(self):
         from memvane.learning import api as learning
         from memvane.wiki.pipeline import api as pipeline

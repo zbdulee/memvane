@@ -73,8 +73,8 @@ def checkpoint_waits(state):
 def terminal_source_work(work, job, record):
     reason = work.state.get('terminalReason') if work is not None else None
     if reason:
-        if job.get('initialBackfill') is not None and not any(
-                item.get('action') in _COMPLETE_ACTIONS for item in work.state['results'].values()):
+        if not any(item.get('action') in _COMPLETE_ACTIONS for item in work.state['results'].values()):
+            # A normal job can settle a dispatched cohort item for the same revision.
             job['_backfillSkipped'] = True
         record('compile_failed', reason)
     return bool(reason)
@@ -236,15 +236,20 @@ class FrozenWork:
         except (ValueError, sqlite3.Error) as exc:
             raise OSError('backfill checkpoint delete failed') from exc
 
+    def writer_ticket(self, key):
+        sibling = key if isinstance(self, CompileWork) else self.state['writerAttempts'][key].get('ticket')
+        return f'{self.key}:{sibling}' if sibling else None
+
     def write_sibling(self, key, writer):
         if key in self.state['results']:
             return self.state['results'][key]
         attempts = self.state.setdefault('writerAttempts', {})
         previous = attempts.get(key, {})
         count = previous.get('count', 0)
-        if count and isinstance(self, CompileWork):
+        ticket = self.writer_ticket(key) if count else None
+        if ticket is not None:
             with _store(self.queue, readonly=True) as store:
-                committed = store.compile_sibling_result(f'{self.key}:{key}')
+                committed = store.compile_sibling_result(ticket)
             if committed is not None:
                 self.state['results'][key] = committed
                 del attempts[key]
@@ -256,6 +261,9 @@ class FrozenWork:
         if count > len(WRITER_DELAYS):
             return {'action': 'writer-terminal', 'reason': previous.get('failure', 'writer_process_failed')}
         step = {'count': count + 1, 'due': now + WRITER_DELAYS[count] if count < len(WRITER_DELAYS) else 0}
+        if self.source_claim and not isinstance(self, CompileWork):
+            # A new source job can produce the same answer under the same capacity binding.
+            step['ticket'] = previous.get('ticket') or digest(canonical_json_bytes([self.source_claim[0], key]))
         attempts[key] = step
         self._save()  # Rule 1: store the reservation before the child can reach the judge.
         result = self._run_writer(key, writer, attempts, previous, step)
@@ -372,6 +380,8 @@ class CapacityWork(FrozenWork):
         return None if resume_only else resume(None)
 
     def _save(self, *, legacy=False):
+        if self.source_claim:
+            self.state['sourceJobId'] = self.source_claim[0]
         payload = {'scope': self.binding['cohort'][1], 'state': self.state,
                    'answer': self.image.decode('utf-8')}
         try:

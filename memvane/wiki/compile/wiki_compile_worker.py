@@ -744,6 +744,8 @@ def _bounded_candidates(candidates, max_cards, job, cpath):
 
 def _write_round_candidate(root, candidate, final_reason, frozen, index, original):
     def write():
+        if frozen is not None and (ticket := frozen.writer_ticket(key)) is not None:
+            candidate['_compileSibling'] = ticket
         if final_reason is None:
             return compile_candidate(root, candidate)
         return compile_candidate(root, candidate, final_reason=final_reason)
@@ -754,8 +756,6 @@ def _write_round_candidate(root, candidate, final_reason, frozen, index, origina
     if isinstance(frozen, backfill_work.CompileWork):
         identity.insert(0, frozen.state.get('imageDigest'))
     key = backfill_work.digest(backfill_work.canonical_json_bytes(identity))
-    if isinstance(frozen, backfill_work.CompileWork):
-        candidate['_compileSibling'] = f'{frozen.key}:{key}'
     return frozen.write_sibling(key, write)
 
 

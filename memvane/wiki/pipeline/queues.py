@@ -337,15 +337,25 @@ class JobQueueMixin:
         if not sep:
             return None
         row = self._conn.execute(
-            "SELECT json_extract(b.state_json, '$.imageDigest') AS digest, c.payload_json, c.job_id "
-            "FROM backfill_checkpoints AS b JOIN compile_jobs AS c "
-            "ON c.job_id=CASE WHEN json_valid(b.state_json) THEN json_extract(b.state_json, '$.binding.sourceJobId') END "
-            "JOIN json_each(CASE WHEN json_valid(b.state_json) THEN b.state_json END, '$.writerAttempts') AS a "
-            "WHERE b.binding_digest=? AND a.key=? AND c.state='claimed'", (checkpoint, sibling)).fetchone()
+            "WITH checkpoints(state) AS ("
+            "SELECT CASE WHEN json_valid(state_json) THEN state_json END FROM backfill_checkpoints "
+            "WHERE binding_digest=? UNION ALL "
+            "SELECT CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.state') END "
+            "FROM suppressions WHERE kind=? AND key=?) "
+            "SELECT json_extract(b.state, '$.imageDigest') AS digest, c.payload_json, c.job_id, "
+            "json_extract(a.value, '$.ticket') IS NULL AS earlier_answers "
+            "FROM checkpoints AS b JOIN compile_jobs AS c "
+            "ON c.job_id=COALESCE(json_extract(b.state, '$.binding.sourceJobId'), "
+            "json_extract(b.state, '$.sourceJobId')) "
+            "JOIN json_each(b.state, '$.writerAttempts') AS a "
+            "WHERE COALESCE(json_extract(a.value, '$.ticket'), a.key)=? AND c.state='claimed'",
+            (checkpoint, CAPACITY_ANSWER_KIND, checkpoint, sibling)).fetchone()
         if row is None or not isinstance(row['digest'], str):
             return None
         regeneration = json.loads(row['payload_json']).get('_recheckRegeneration')
-        return {'digest': row['digest'], 'regeneration': regeneration, 'sourceJobId': row['job_id']}
+        # Frozen and capacity reservations replay only their exact sibling effect.
+        return {'digest': row['digest'] if row['earlier_answers'] else None,
+                'regeneration': regeneration, 'sourceJobId': row['job_id']}
 
     def compile_sibling_result(self, ticket, *, target_path=None, answer_digest=None):
         """Replay a sibling's committed effect, including after the answer changes."""

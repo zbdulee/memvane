@@ -1211,8 +1211,12 @@ def _valid_regeneration_target(root, config, record, guard):
 def _writer_preflight_result(root, config, candidate, record, *, check):
     if not check and (sibling := candidate.get('_compileSibling')) is not None:
         with pipeline.open_pipeline(root, readonly=True) as store:
-            completed = store.compile_sibling_result(sibling, target_path=record['targetPath'],
-                                                     answer_digest=candidate.get('_compileAnswerDigest'))
+            answer_digest = candidate.get('_compileAnswerDigest')
+            if answer_digest is None:
+                completed = store.compile_sibling_result(sibling)
+            else:
+                completed = store.compile_sibling_result(sibling, target_path=record['targetPath'],
+                                                         answer_digest=answer_digest)
         if completed is not None:
             return 0, completed
     regeneration = candidate.get('_recheckRegeneration')
