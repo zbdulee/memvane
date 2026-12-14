@@ -1,0 +1,18 @@
+docs/dev/progress-1.1.17-admission.md
+  h_42d950683aaaea 38,44-45,257,314
+memvane/learning/context_learning/trainer_footprint.py
+  h_42d950683aaaea 3-5,50-64
+memvane/learning/tests/unit/test_context_learning_footprint_admission.py
+  h_42d950683aaaea 192-227
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "38ee1476f34f230652c60b67568bc712cbc04dda",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
