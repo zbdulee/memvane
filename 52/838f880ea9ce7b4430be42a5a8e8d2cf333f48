@@ -1,0 +1,14 @@
+memvane/wiki/verify/tests/integration/test_discard_transition.py
+  h_42d950683aaaea 613,626-628,637-638
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "52838f880ea9ce7b4430be42a5a8e8d2cf333f48",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
