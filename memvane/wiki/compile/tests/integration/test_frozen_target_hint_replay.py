@@ -155,6 +155,10 @@ class FrozenTargetHintReplay(FixtureCase):
         frozen, = self.checkpoints()
         self.assertEqual(frozen['stage'], 'siblings')
         self.assertEqual([result['action'] for result in frozen['results'].values()], ['created'])
+        if checkpoint_writer == REPO:
+            attempt, = frozen['writerAttempts'].values()
+            self.assertEqual(attempt['count'], 1)
+            self.assertGreater(attempt['due'], 0)
         self.assertEqual(self.cohort_stage(), 'dispatched')
         sibling = (self.root / SIBLING_CARD).read_bytes()
 

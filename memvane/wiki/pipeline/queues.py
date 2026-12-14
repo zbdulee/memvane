@@ -13,7 +13,7 @@ import json
 import time
 import uuid
 
-from memvane.wiki.pipeline.decisions import _owns_paid_claim, _paid_job_prefix, insert_generation
+from memvane.wiki.pipeline.decisions import _owns_paid_claim, _paid_job_prefix, _write_progress, insert_generation
 from memvane.wiki.pipeline.types import CAPACITY_ANSWER_KIND, PAID_ATTEMPT_KIND, PipelineError, SOURCE_ENQUEUED_NS
 
 QUEUES = {'source': 'compile_jobs', 'verify': 'verify_jobs'}
@@ -73,6 +73,13 @@ def _return_source_job(cur, original, payload, position_ns, now):
     cur.execute("UPDATE compile_jobs SET state='queued', claim_pid=NULL, claim_token=NULL, "
                 f'attempt_count=0, payload_json=?, created_ns=?, updated_ns=?, {fields} WHERE job_id=?',
                 (_dumps(payload), position_ns, now, *values, original['job_id']))
+
+
+def _require_checkpoint_claim(cur, claim):
+    if claim is not None:
+        job_id, token = claim
+        if not _owns_paid_claim(cur, f'compile:{job_id}:checkpoint', token):
+            raise PipelineError('checkpoint_claim_lost')
 
 
 class JobQueueMixin:
@@ -218,7 +225,8 @@ class JobQueueMixin:
                                 "AND COALESCE(json_extract(payload_json, '$.terminal'), 0)=0",
                                 (PAID_ATTEMPT_KIND, prefix, prefix + '\uffff'))
                     cur.execute("DELETE FROM backfill_checkpoints WHERE CASE WHEN json_valid(state_json) THEN "
-                                "json_extract(state_json, '$.binding.sourceJobId') END=?", (job_id,))
+                                "COALESCE(json_extract(state_json, '$.binding.sourceJobId'), "
+                                "json_extract(state_json, '$.sourceJobId')) END=?", (job_id,))
             cur.execute(f'DELETE FROM {table} WHERE claim_token = ?', (claim_token,))
         return len(remaining)
 
@@ -374,10 +382,7 @@ class JobQueueMixin:
                                 image: bytes | None = None, *, superseded=(), source_claim=None) -> None:
         """Insert or replace one checkpoint; state and answer change in one transaction."""
         with self._write_tx() as cur:
-            if source_claim is not None:
-                job_id, token = source_claim
-                if not _owns_paid_claim(cur, f'compile:{job_id}:checkpoint', token):
-                    raise PipelineError('checkpoint_claim_lost')
+            _require_checkpoint_claim(cur, source_claim)
             cur.execute(
                 'INSERT INTO backfill_checkpoints(binding_digest, state_json, raw_blob, image_blob, updated_ns) '
                 'VALUES(?, ?, ?, ?, ?) ON CONFLICT(binding_digest) DO UPDATE SET state_json = excluded.state_json, '
@@ -387,6 +392,14 @@ class JobQueueMixin:
             if superseded:
                 cur.executemany('DELETE FROM backfill_checkpoints WHERE binding_digest = ?',
                                 ((old,) for old in superseded))
+
+    def put_capacity_checkpoint(self, key, revision, payload, *, source_claim=None, legacy=False):
+        """Store the paid answer under the current claim and adopt any older checkpoint atomically."""
+        with self._write_tx() as cur:
+            _require_checkpoint_claim(cur, source_claim)
+            _write_progress(cur, CAPACITY_ANSWER_KIND, key, revision, payload, time.time_ns())
+            if legacy:
+                cur.execute('DELETE FROM backfill_checkpoints WHERE binding_digest=?', (key,))
 
     def delete_backfill_checkpoint(self, binding_digest: str) -> bool:
         with self._write_tx() as cur:

@@ -70,9 +70,12 @@ def checkpoint_waits(state):
     return bool(state.writer_wait or state.writer_terminal or state.response_rejected)
 
 
-def terminal_source_work(work, record):
+def terminal_source_work(work, job, record):
     reason = work.state.get('terminalReason') if work is not None else None
     if reason:
+        if job.get('initialBackfill') is not None and not any(
+                item.get('action') in _COMPLETE_ACTIONS for item in work.state['results'].values()):
+            job['_backfillSkipped'] = True
         record('compile_failed', reason)
     return bool(reason)
 
@@ -336,11 +339,17 @@ class CapacityWork(FrozenWork):
     """A compile answer that released backfill retention cannot delete."""
 
     @classmethod
-    def open(cls, queue, job, revision, *, resume_only):
+    def open(cls, queue, job, revision, *, resume_only, source_claim=None):
         scope = {'route': job.get('selectedRoute'),
                  'source': [revision['collection'], revision['path']], 'revision': revision['sha256']}
         binding = {'sourceJob': {}, 'cohort': ['wiki-capacity', scope, revision['sha256']]}
         key = digest(canonical_json_bytes(binding))
+
+        def resume(row):
+            work = cls(queue, key, '', binding, row, None)
+            work.source_claim = source_claim
+            return work
+
         try:
             with _store(queue, readonly=True) as store:
                 saved = store.get_suppression(CAPACITY_ANSWER_KIND, key)
@@ -350,34 +359,34 @@ class CapacityWork(FrozenWork):
                         raise OSError('capacity checkpoint identity changed')
                     row = {'state': payload['state'], 'raw': b'\n',
                            'image': payload['answer'].encode('utf-8')}
-                    return cls(queue, key, '', binding, row, None)
+                    return resume(row)
                 legacy = store.backfill_checkpoint(key)
             if legacy is not None and legacy['image'] is not None:
-                work = cls(queue, key, '', binding, legacy, None)
-                work._save()
-                with _store(queue) as store:
-                    store.delete_backfill_checkpoint(key)
+                work = resume(legacy)
+                work._save(legacy=True)
                 return work
         except FileNotFoundError:
             pass
         except (KeyError, TypeError, ValueError, sqlite3.Error) as exc:
             raise OSError('capacity checkpoint unavailable') from exc
-        return None if resume_only else cls(queue, key, '', binding, None, None)
+        return None if resume_only else resume(None)
 
-    def _save(self):
+    def _save(self, *, legacy=False):
         payload = {'scope': self.binding['cohort'][1], 'state': self.state,
                    'answer': self.image.decode('utf-8')}
         try:
             with _store(self.queue) as store:
-                store.set_suppression(CAPACITY_ANSWER_KIND, self.key, self.revision, payload)
+                # Rule 1: retain claim authority through reservation, reply and legacy adoption.
+                store.put_capacity_checkpoint(self.key, self.revision, payload,
+                                              source_claim=self.source_claim, legacy=legacy)
         except (ValueError, sqlite3.Error) as exc:
             raise OSError('capacity checkpoint write failed') from exc
 
 
-def prepare_writer_answer(root, job, revision, answer, work, capacity_queue):
+def prepare_writer_answer(root, job, revision, answer, work, capacity_queue, *, source_claim=None):
     if needs_capacity_work(work, capacity_queue, job):
         if settings.compile_dir(root, create=True) != capacity_queue.parent:
             return None, None
-        work = CapacityWork.open(capacity_queue, job, revision, resume_only=False)
+        work = CapacityWork.open(capacity_queue, job, revision, resume_only=False, source_claim=source_claim)
     # Rule 1: a successful extraction survives writer-only replays.
     return work, work.prepare(answer.answer, answer.engine) if work is not None else answer.answer

@@ -1479,7 +1479,7 @@ class AgePrune(FixtureCase):
             self.assertEqual((self.run_compile_queue()['remaining'], self.calls('extract')), (0, 1))
         self.assertEqual(self.open_rows(), ['topic-0'])
 
-    def test_capacity_checkpoint_bounds_paid_judge_after_writer_failure(self):
+    def enqueue_capacity_review_fixture(self):
         from memvane.store import types as store_types
 
         self.cards_of(2)
@@ -1491,7 +1491,106 @@ class AgePrune(FixtureCase):
         ceiling = sum(path.stat().st_size for path in self.wiki.glob('*/*.md'))
         with mock.patch.object(store_types, 'MAX_WIKI_BYTES', ceiling):
             self.assertEqual(self.run_compile_queue()['remaining'], 1)
+
+    def test_capacity_checkpoint_bounds_paid_judge_after_writer_failure(self):
+        self.enqueue_capacity_review_fixture()
         self.assert_bounded_checkpoint_judges('new-axis', 'topic-1')
+
+    def test_capacity_retry_is_deferred_to_writer_due(self):
+        from memvane.app import runtime_dispatch
+        from memvane.runtime import runtime_wake_policy as policy
+        from memvane.runtime.types import DispatchFailure
+        from memvane.wiki.compile import selected_execution
+
+        self.enqueue_capacity_review_fixture()
+        now = wall_time.time()
+        spawn = subprocess.run
+
+        def child(argv, **kwargs):
+            if 'wiki-compile-worker' not in argv:
+                return spawn(argv, **kwargs)
+            report = self.run_compile_queue()
+            return SimpleNamespace(returncode=0, stdout=json.dumps(report), stderr='')
+
+        with mock.patch.object(verify, 'publish_first_card', return_value=False) as publish, \
+                mock.patch.object(subprocess, 'run', side_effect=child), \
+                mock.patch.object(workspace, 'claim_lifecycle', return_value=None), \
+                mock.patch.object(wall_time, 'time', return_value=now) as clock:
+            self.assertEqual(self.run_compile_queue()['remaining'], 1)
+            for elapsed in (0, 29):
+                clock.return_value = now + elapsed
+                wait = selected_execution.run(self.root)
+                self.assertEqual((wait['state'], wait['reason'], wait.get('nextDue')),
+                                 ('deferred', 'writer_retry_wait', now + 30))
+                failure = DispatchFailure('target_deferred', detail='deferred:deferred:writer_retry_wait')
+                runtime_dispatch._retain_writer_deadline('laya-compile', wait, failure)
+                outcome = policy.settle(0, done=False, now=now + elapsed, error=failure, kind='laya-compile')
+                self.assertEqual((outcome['ack'], outcome['due'], outcome['count']), (False, now + 30, 0))
+            publish.assert_called_once()
+        self.assertEqual((self.calls('extract'), len(self.queue_rows())), (1, 1))
+
+    def test_due_writer_does_not_take_a_runnable_source_batch_slot(self):
+        self.enqueue_capacity_review_fixture()
+        now = wall_time.time()
+        with mock.patch.object(wall_time, 'time', return_value=now) as clock:
+            with mock.patch.object(verify, 'publish_first_card', return_value=False):
+                self.assertEqual(self.run_compile_queue()['remaining'], 1)
+            self.config['compile'].setdefault('budget', {})['extractorPerRun'] = 1
+            rel = 'docs/later-runnable.md'
+            self.project.write_note(rel, 'A later source with runnable extraction.')
+            self.answers.append([{'title': 'Later runnable', 'summary': 'An independent decision.'}])
+            intake.append_source_jobs(self.root / '.memvane/compile/source-queue.jsonl', [self.job(rel)])
+            clock.return_value = now + 29
+            outcome = self.run_compile_queue()
+            self.assertEqual((outcome['completed'], outcome['remaining']), (1, 1))
+        pending, = self.queue_rows()
+        self.assertEqual(pending['source']['path'], 'docs/topic-0.md')
+        self.assertIn('later-runnable', self.cards())
+        self.assertEqual(self.calls('extract'), 2)
+
+    def test_capacity_stale_owner_cannot_rewind_paid_writer_attempts(self):
+        from memvane.wiki.compile import job_extraction
+
+        self.enqueue_capacity_review_fixture()
+        self.config['compile']['semanticDedup']['enabled'] = True
+        self.fake.responses['dedup'] = {'verdict': 'distinct', 'reason': 'different decisions'}
+        now = wall_time.time()
+
+        real_writer = worker.compile_candidate
+
+        def write_then_lose_claim(*args, **kwargs):
+            result = real_writer(*args, **kwargs)
+            if self.calls('dedup') == 1:
+                with pipeline.open_pipeline(self.root) as store:
+                    claimed, = store.queued_jobs('source', states=('claimed',))
+                    owner = job_extraction.SOURCE_CLAIM.get()
+                    self.assertEqual(store.finish_claim('source', owner, [claimed['payload']],
+                                                        source_ids=[claimed['jobId']]), 1)
+                for elapsed in (30, 150):
+                    with mock.patch.object(wall_time, 'time', return_value=now + elapsed):
+                        self.assertEqual(self.run_compile_queue()['remaining'], 1)
+                self.assertEqual(self.calls('dedup'), 3)
+            return result
+
+        with mock.patch.object(writer, 'query_wiki_candidates', return_value=[(self.path('topic-1'), .8)]), \
+                mock.patch.object(verify, 'publish_first_card', return_value=False), \
+                mock.patch.object(worker, 'compile_candidate', side_effect=write_then_lose_claim):
+            with pipeline.open_pipeline(self.root) as store:
+                claimed, = store.claim_jobs('source', os.getpid(), 'old-capacity-owner')
+            with mock.patch.object(wall_time, 'time', return_value=now), \
+                    mock.patch.object(workspace, 'schema3_checkout', return_value=None):
+                with self.assertRaisesRegex((OSError, ValueError), 'capacity checkpoint write failed|checkpoint_claim_lost'):
+                    worker._process_claimed_job(self.root, self.config, self.config['compile'], claimed['payload'],
+                                                self.bound, None, {'remaining': 1},
+                                                claimed['jobId'], 'old-capacity-owner')
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                answer, = store.suppression_rows('capacity_answer').values()
+                attempt, = answer['payload']['state']['writerAttempts'].values()
+                self.assertEqual((attempt['count'], attempt['due']), (3, now + 750))
+            for elapsed, remaining in ((749, 1), (750, 0), (1500, 0)):
+                with mock.patch.object(wall_time, 'time', return_value=now + elapsed):
+                    self.assertEqual(self.run_compile_queue()['remaining'], remaining)
+        self.assertEqual((self.calls('extract'), self.calls('dedup'), self.calls('verify')), (1, 4, 0))
 
     def test_capacity_answer_survives_a_stale_queue_observation_and_checkout_deferral(self):
         from memvane.store import types as store_types
@@ -1561,6 +1660,85 @@ class AgePrune(FixtureCase):
         self.enqueue_frozen_source()
         self.answers.append([{'title': 'Frozen result', 'summary': 'Retained paid answer.'}])
         self.assert_bounded_checkpoint_judges('frozen-result', 'unrelated-proof-sentinel')
+        self.assert_frozen_item_skipped()
+
+    def assert_frozen_item_skipped(self):
+        from memvane.wiki.intake import wiki_backfill
+
+        cohort = json.loads(wiki_backfill._path(self.decision).read_text(encoding='utf-8'))
+        item, = cohort['items'].values()
+        self.assertEqual(item['stage'], 'skipped')
+        summary = wiki_backfill.summary(cohort)
+        self.assertEqual((summary['state'], summary['settled'], summary['skipped']), ('complete_with_skips', 0, 1))
+
+    def test_frozen_response_rejection_remains_skipped_after_settlement_restart(self):
+        self.enqueue_frozen_source()
+        self.answers.append([{'title': '', 'summary': 'Retained answer without a title.'}])
+        with mock.patch.object(intake, 'settle_job', side_effect=OSError('interrupted before settlement')):
+            with self.assertRaisesRegex(OSError, 'interrupted before settlement'):
+                self.run_compile_queue()
+        self.assertEqual(self.run_compile_queue()['remaining'], 0)
+        self.assert_frozen_item_skipped()
+        self.assertEqual((self.calls('extract'), self.calls('dedup'), self.calls('verify'),
+                          self.cards(), self.queue_rows()), (1, 0, 0, ['unrelated-proof-sentinel'], []))
+
+    def test_frozen_writer_rejection_after_one_sibling_reports_settled(self):
+        from memvane.wiki.intake import wiki_backfill
+
+        self.enqueue_frozen_source()
+        self.answers.append([{'title': 'Frozen result', 'summary': 'A completed sibling.'},
+                             {'title': '', 'summary': 'Another sibling without a title.'}])
+        self.assertEqual(self.run_compile_queue()['remaining'], 0)
+        cohort = json.loads(wiki_backfill._path(self.decision).read_text(encoding='utf-8'))
+        item, = cohort['items'].values()
+        self.assertEqual((item['stage'], wiki_backfill.summary(cohort)['state']), ('settled', 'complete'))
+        self.assertEqual((self.calls('extract'), self.calls('verify'), self.cards(), self.queue_rows()),
+                         (1, 0, ['frozen-result', 'unrelated-proof-sentinel'], []))
+
+    def test_frozen_writer_checkpoint_is_cleaned_if_its_claim_finishes_elsewhere(self):
+        self.enqueue_frozen_source()
+        self.answers.append([{'title': 'Frozen result', 'summary': 'Retained paid answer.'}])
+        with mock.patch.object(verify, 'publish_first_card', return_value=False):
+            self.assertEqual(self.run_compile_queue()['remaining'], 1)
+        with pipeline.open_pipeline(self.root) as store:
+            source, = store.claim_jobs('source', os.getpid(), 'finish-without-frozen-work')
+            key, = (row[0] for row in store._conn.execute('SELECT binding_digest FROM backfill_checkpoints'))
+            self.assertEqual(store.backfill_checkpoint(key)['state']['sourceJobId'], source['jobId'])
+            self.assertEqual(store.finish_claim('source', 'finish-without-frozen-work', []), 0)
+            self.assertIsNone(store.backfill_checkpoint(key))
+            self.assertFalse(store.has_waiting_work())
+        self.assertEqual((self.calls('extract'), self.queue_rows()), (1, []))
+
+    def test_frozen_lost_writer_reply_stays_bounded(self):
+        self.enqueue_frozen_source()
+        self.answers.append([{'title': 'Frozen result', 'summary': 'Retained paid answer.'}])
+        self.check_lost_frozen_writer_reply('frozen-result', 'unrelated-proof-sentinel')
+
+    def test_capacity_lost_writer_reply_stays_bounded(self):
+        self.enqueue_capacity_review_fixture()
+        self.check_lost_frozen_writer_reply('new-axis', 'topic-1')
+
+    def check_lost_frozen_writer_reply(self, target, neighbor):
+        self.config['compile']['semanticDedup']['enabled'] = True
+        self.fake.responses['dedup'] = {'verdict': 'distinct', 'reason': 'different decisions'}
+        real_writer = worker.compile_candidate
+        now = wall_time.time()
+        writer_calls = []
+
+        def lose_reply(*args, **kwargs):
+            result = real_writer(*args, **kwargs)
+            writer_calls.append(result['action'])
+            return None if len(writer_calls) == 1 else result
+
+        with mock.patch.object(writer, 'query_wiki_candidates', return_value=[(self.path(neighbor), .8)]), \
+                mock.patch.object(worker, 'compile_candidate', side_effect=lose_reply):
+            for elapsed, remaining in ((0, 1), (29, 1), (30, 0), (150, 0)):
+                with mock.patch.object(wall_time, 'time', return_value=now + elapsed):
+                    self.assertEqual(self.run_compile_queue()['remaining'], remaining)
+                self.assertTrue(self.path(target).is_file())
+                self.assertEqual(len(writer_calls), 1 + int(elapsed >= 30))
+        self.assertEqual((self.calls('extract'), self.calls('verify'), self.queue_rows()), (1, 0, []))
+        self.assertEqual(self.calls('dedup'), 1)
 
     def assert_bounded_checkpoint_judges(self, target, neighbor):
         self.config['compile']['semanticDedup']['enabled'] = True
@@ -1582,13 +1760,22 @@ class AgePrune(FixtureCase):
                                          now + {1: 30, 2: 150, 3: 750}[expected])
                 if elapsed == 150:
                     with pipeline.open_pipeline(self.root) as store:
-                        pruned = store.prune_terminal(wall_time.time_ns() + 31 * 86400 * 10**9)
-                        self.assertEqual(pruned['backfillCheckpoints'], 0)
+                        if target == 'new-axis':
+                            saved = store.suppression_rows('capacity_answer')
+                            self.assertEqual(len(saved), 1)
+                            revision = self.project.revision(self.root / 'docs/topic-0.md')['sha256']
+                            self.assertEqual(store.prune_capacity_answers(lambda _: revision), 0)
+                            self.assertEqual(store.suppression_rows('capacity_answer'), saved)
+                        else:
+                            pruned = store.prune_terminal(wall_time.time_ns() + 31 * 86400 * 10**9)
+                            self.assertEqual(pruned['backfillCheckpoints'], 0)
         self.assertEqual((self.calls('extract'), self.calls('dedup'), self.calls('verify'), publish.call_count),
                          (1, 4, 0, 4))
         self.assertEqual((report['remaining'], self.queue_rows(), self.open_rows()), (0, [], unrelated_reviews))
         self.assertNotIn(target, self.cards())
         self.assertEqual(sum(row.get('reason') == 'writer_write_failed' for row in self.log()), 1)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.suppressions('capacity_answer'), {})
 
     def test_secret_rejection_drains_frozen_backfill_and_preserves_a_transient_sibling(self):
         self.config['compile'].update(triggers=['post_sync_source'], mode='auto-wiki')

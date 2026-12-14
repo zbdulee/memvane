@@ -13,7 +13,7 @@ from contextlib import nullcontext
 from memvane.wiki.pipeline.records import paid_single_entry_spent
 from memvane.wiki.pipeline.review_reload import (_canonical_revisions, _generation_entry,
                                                  proof_digest_of, write_review_suppression)
-from memvane.wiki.pipeline.types import (CARD_IMAGE_KIND, DEDUP_STATES, DISCARD_IMAGE_LINK_KIND,
+from memvane.wiki.pipeline.types import (CAPACITY_ANSWER_KIND, CARD_IMAGE_KIND, DEDUP_STATES, DISCARD_IMAGE_LINK_KIND,
                                          PAID_ATTEMPT_KIND, PROVIDER_LIMIT_KIND,
                                          SUPERSESSION_PROOF_KIND, SUPPRESSION_KINDS,
                                          UNOWNED_CARD_KIND, VERIFY_PROOF_KIND, VERIFY_VERDICT_KIND,
@@ -267,12 +267,14 @@ class DecisionLedgerMixin:
             return True
         return self._conn.execute(
             "SELECT 1 FROM suppressions WHERE kind=? OR (kind=? AND json_type(payload_json,'$.transport')='object') "
+            "OR (kind=? AND json_type(CASE WHEN json_valid(payload_json) THEN payload_json END, "
+            "'$.state.writerAttempts')='object') "
             'UNION ALL SELECT 1 FROM verify_jobs '
             "WHERE (state='deferred' AND reason='requeue_exhausted') OR state IN ('queued', 'claimed') AND "
             "(reason='publish_exchange_unsupported' OR json_type(payload_json, '$._settlementRetry')='object') "
             "UNION ALL SELECT 1 FROM backfill_checkpoints "
             "WHERE json_type(CASE WHEN json_valid(state_json) THEN state_json END, '$.writerAttempts')='object' LIMIT 1",
-            (PROVIDER_LIMIT_KIND, PAID_ATTEMPT_KIND),
+            (PROVIDER_LIMIT_KIND, PAID_ATTEMPT_KIND, CAPACITY_ANSWER_KIND),
         ).fetchone() is not None
 
     def work_availability(self, *, source_engines, verify_engines, refreshes=(), now=None, blocked_targets=(), engine_context=None):

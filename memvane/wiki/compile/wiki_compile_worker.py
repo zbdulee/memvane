@@ -987,12 +987,14 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         frozen = None
         continuing = False
     capacity_queue = None
+    claim = job_extraction.SOURCE_JOB_ID.get(), job_extraction.SOURCE_CLAIM.get()
     if selected_route is not None and job.get('initialBackfill') is None:
         compile_dir = qmd_config.compile_dir(root)
         if compile_dir is not None:
             capacity_queue = compile_dir / Path(DEFAULT_SOURCE_QUEUE).name
             if compile_dir.is_dir():
-                frozen = backfill_work.CapacityWork.open(capacity_queue, job, source_revision, resume_only=True)
+                frozen = backfill_work.CapacityWork.open(capacity_queue, job, source_revision, resume_only=True,
+                                                        source_claim=claim if all(claim) else None)
             continuing = frozen is not None
     max_chars = int(compile_cfg.get("maxSourceChars", 12000) or 12000)
     bounded = decode_source_bounded(source_bytes, max_chars)
@@ -1000,11 +1002,10 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         cpath.append(bounded_failure("extractor_failed", job, "source_unreadable"))
         return True, False, []
     content, source_truncated = bounded
-    claim = job_extraction.SOURCE_JOB_ID.get(), job_extraction.SOURCE_CLAIM.get()
     frozen = backfill_work.open_compile_work(root, job, source_revision, claim, frozen)
     continuing = frozen is not None and frozen.has_answer
     admitted = continuing or (frozen is not None and frozen.state.get('rejected'))
-    if backfill_work.terminal_source_work(frozen, record):
+    if backfill_work.terminal_source_work(frozen, job, record):
         return True, False, []
     # Cost guard, checked BEFORE any extractor spawn: this exact source content already
     # produced a card the verifier could not adjudicate and that was deleted. Retrying
@@ -1277,12 +1278,13 @@ def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answ
         int(budget_of(compile_cfg).get("cardsPerSource", 10) or 10), settings_types.MAX_CARDS_PER_SOURCE
     ))
     regeneration = job.get('_recheckRegeneration')
-    frozen, extracted = backfill_work.prepare_writer_answer(root, job, source_revision, answer, frozen, capacity_queue)
+    claim = job_extraction.SOURCE_JOB_ID.get(), job_extraction.SOURCE_CLAIM.get()
+    frozen, extracted = backfill_work.prepare_writer_answer(root, job, source_revision, answer, frozen, capacity_queue,
+                                                           source_claim=claim if all(claim) else None)
     if extracted is None:
         return False, True, []
     candidates = regeneration_candidates(root, wiki_root, regeneration, extracted['candidates'])
-    reject = partial(reject_regeneration, root, job_extraction.SOURCE_JOB_ID.get(),
-                     job_extraction.SOURCE_CLAIM.get(), record)
+    reject = partial(reject_regeneration, root, *claim, record)
     if candidates is None:
         return reject()
     superseding = supersession.Outcomes(root, source_revision, candidates, max_cards)
@@ -1335,7 +1337,7 @@ def _pause_checkpoint(root, job, target, revision, answer, work, state, record):
         if not state.response_rejected:
             work.state['terminalReason'] = terminal
             work._save()  # Rule 1: terminal recovery must replay settlement only.
-        record('compile_failed', terminal)
+        backfill_work.terminal_source_work(work, job, record)
         return True, False, state.verify_targets
     if state.writer_wait:
         record('deferred', state.writer_wait)
@@ -1816,9 +1818,15 @@ def _claim_order(root, compile_cfg, rows, source_ids):
                 return list(rows)
             limits = store.provider_limits()
             # Preserve runnable batch slots when older entries are waiting.
-            return sorted(rows, key=lambda item: store.job_provider_availability(
-                'source', source_ids.get(id(item[1])), compile_provider_engines(compile_cfg, item[1]),
-                limits, observed)[0] != 'runnable')
+            def waiting(item):
+                job = item[1]
+                job_id = source_ids.get(id(job))
+                return (store.compile_writer_due(job_id, job, observed) is not None
+                        or store.job_provider_availability(
+                            'source', job_id, compile_provider_engines(compile_cfg, job), limits, observed)[0]
+                        != 'runnable')
+
+            return sorted(rows, key=waiting)
     except FileNotFoundError:
         return list(rows)
 
