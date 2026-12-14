@@ -1,0 +1,16 @@
+memvane/sync/tests/integration/test_schema3_sync_publish.py
+  h_42d950683aaaea 452-488
+tests/structure/v1_guard.py
+  h_42d950683aaaea 271-274
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "729eb214774be36a6c3fd17cc53399e45ee2dfe9",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
