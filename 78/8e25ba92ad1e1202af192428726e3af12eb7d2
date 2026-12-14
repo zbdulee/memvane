@@ -1,0 +1,16 @@
+ui/dist/assets/app.js
+  h_42d950683aaaea 10
+ui/src/components/GlobalSelectorSection.tsx
+  h_42d950683aaaea 88
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "788e25ba92ad1e1202af192428726e3af12eb7d2",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
