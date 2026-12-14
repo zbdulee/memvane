@@ -1,0 +1,64 @@
+docs/dev/progress-1.1.17-inconclusive-reverify.md
+  h_42d950683aaaea 603,607-608,626,629,632-650
+memvane/sync/product_sync_worker.py
+  h_42d950683aaaea 1730
+memvane/wiki/compile/backfill_work.py
+  h_42d950683aaaea 374-382
+memvane/wiki/compile/job_source.py
+  h_42d950683aaaea 174-191
+memvane/wiki/compile/tests/integration/test_compile_loop_110.py
+  h_42d950683aaaea 121,160,166-177,194-246
+memvane/wiki/compile/wiki_compile_worker.py
+  h_42d950683aaaea 43,974-975,1294
+memvane/wiki/engines/execution.py
+  h_42d950683aaaea 400-405
+memvane/wiki/pipeline/decisions.py
+  h_42d950683aaaea 13,544-547
+memvane/wiki/pipeline/discard_exchange.py
+  h_42d950683aaaea 62
+memvane/wiki/pipeline/queues.py
+  h_42d950683aaaea 210,234
+memvane/wiki/pipeline/records.py
+  h_42d950683aaaea 223-232
+memvane/wiki/pipeline/review_reload.py
+  h_42d950683aaaea 40,673-791
+memvane/wiki/pipeline/store.py
+  h_42d950683aaaea 707
+memvane/wiki/pipeline/summary.py
+  h_42d950683aaaea 91,94,103,111-112
+memvane/wiki/pipeline/types.py
+  h_42d950683aaaea 225,231
+memvane/wiki/pipeline/verify_queue.py
+  h_42d950683aaaea 14-18,20,53-80,82,95-108,110,339,402-680
+memvane/wiki/verify/api.py
+  h_42d950683aaaea 106-111
+memvane/wiki/verify/review_queue.py
+  h_42d950683aaaea 10,24,548,682-775
+memvane/wiki/verify/tests/integration/test_discard_transition.py
+  h_42d950683aaaea 320-462,504-511,513-516,545-553,559-562,566-589,620-630,721-802,848-1010,1070-1071
+memvane/wiki/verify/verdict_proof.py
+  h_42d950683aaaea 657-756
+memvane/wiki/verify/verification_stamp.py
+  h_42d950683aaaea 5,131-213
+memvane/wiki/verify/wiki_verify_worker.py
+  h_42d950683aaaea 399-401,796,802-803,813-817,819,843,845,853,1188-1223,1231-1235,1256-1259,1298-1299,1423
+skills/logs/scripts/logs.py
+  h_42d950683aaaea 294
+ui/dist/assets/app.js
+  h_42d950683aaaea 1-2,5,7-8,10,16-17
+ui/src/components/WikiCardActions.tsx
+  h_42d950683aaaea 256-260,316
+ui/src/pages/WikiPage.tsx
+  h_42d950683aaaea 260,264
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "8143d7374d2e77decb8468e8811378f40bc03a1d",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
