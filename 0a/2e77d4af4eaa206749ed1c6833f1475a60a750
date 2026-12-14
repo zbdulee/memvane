@@ -1,0 +1,14 @@
+memvane/learning/tests/integration/test_context_learning_coordination.py
+  h_42d950683aaaea 33-34,39-45
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "0a2e77d4af4eaa206749ed1c6833f1475a60a750",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
