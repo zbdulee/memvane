@@ -1,0 +1,14 @@
+memvane/wiki/pipeline/tests/integration/test_retention.py
+  h_42d950683aaaea 64-86
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "17ff1dd85cf7a44ce2141ebe16b3d8808cf27bd3",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
