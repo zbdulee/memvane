@@ -1,0 +1,14 @@
+memvane/wiki/compile/wiki_compile_worker.py
+  h_42d950683aaaea 1193
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "9e18ebcf8bdd2f8bac086cbfca9897d43c643e19",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
