@@ -1,0 +1,16 @@
+memvane/wiki/compile/wiki_compile_worker.py
+  h_42d950683aaaea 1169-1180,1199-1202
+memvane/wiki/pipeline/source_receipt_retention.py
+  h_42d950683aaaea 347-362,385
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "845e24cace9ca6b8b56936d014c6a5cc80a470c1",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
