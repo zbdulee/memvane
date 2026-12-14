@@ -237,7 +237,7 @@
 | B26 | J2 raw `pass` 뒤 `source_unknown` 정산 재시도 소진. 이미지·세대는 같고 같은 원문의 읽기가 나중에 회복 | G에서 게시 보류, J1 proof·streak 유지. 불명 pass에서는 실행 0, 읽기 회복 뒤 같은 J2로 V 1·J3 0 | 2 |
 | B27 | J1 raw `inconclusive` 저장 후 네 dead claims. 다섯 번째 정산 전용 claim에서 성공하고 J2는 `pass` | J1의 동일 행이 `done/kept`와 J2 1개를 커밋. J1 재호출 0·V | 2 |
 | B28 | J2 raw `fail` 저장 후 네 dead claims. 다섯 번째 정산 전용 claim에서 성공 | 동일 J2·추가 호출 0, 기존 J1 streak로 D 확정 1 | 2 |
-| B29 | J1 raw `inconclusive` 저장 후 마지막 정산 전용 claim까지 중단. 복구할 intent 없음. 별도 변형은 J1 전 동일 바이트로 외부 inode 교체 | G(E4), raw J1의 판정과 세대 proof 및 종결 영수증 1, J2와 reconcile 추가 0. 동일 바이트 교체는 `card_ownership_changed`로 종결 | 각 1 |
+| B29 | J1 raw `inconclusive` 저장 후 마지막 정산 전용 claim까지 중단. 복구할 intent 없음. 별도 변형은 J1 전 동일 바이트로 외부 inode 교체, 다른 변형은 잠금 밖 동시 `verify.run()` 둘이 같은 소진 claim 목록을 받음 | G(E4), raw J1의 판정과 세대 proof 및 종결 영수증 1, J2와 reconcile 추가 0. 동일 바이트 교체는 `card_ownership_changed`로 종결. 동시 호출은 먼저 닫은 쪽의 `done/auto_reverify_stopped`와 `inconclusive` 판정을 뒤 호출이 `dropped`·`requeue_exhausted`로 덮어쓰지 않음 | 각 1 |
 | B30 | J2 raw `fail` 저장 후 마지막 정산 전용 claim까지 중단. 복구할 intent 없음 | J2 미정산 종료·G(E4), 두 proof에서 J1 판정·streak 유지, reconcile 삽입 0 | 2 |
 | B31 | J2 raw `pass` 직후 A→B 변경을 관측한 뒤 refresh가 새 이미지를 게시하기 전에 A로 복원 | B에서 게시 보류, A로 복원 시 같은 J2가 raw와 동일 세대로 V 1·J3 0. 현 reconcile은 대기 중 재호출 0 | 2 |
 | B33 | 게시 보류 중 refresh가 바뀐 원문의 새 세대/이미지를 실제 검수 통과로 게시 | 옛 J2는 닫힘, 옛 통과로 새 세대를 다시 게시한 횟수 0. 새 세대 V 1·일반 J3 0 | 옛 2 + 새 1 |
@@ -358,6 +358,8 @@
 | P38 | capacity 형제의 예약과 writer 사이에 소유자가 바뀌고 이전 소유자 결과가 늦게 도착 | 현재 소유자 예약의 횟수와 due를 유지. 오래된 쓰기는 거절하고 4번째 시도 뒤 실패 정산 1 | 최초 추출 1, judge 최대 `4D` |
 | P39 | frozen 백필 항목이 완료 형제 없이 writer 실패로 끝남. 최종 실패 뒤 코호트 정산 직전 중단, 같은 revision의 표식 없는 일반 job이 앞서 실패하는 변형 | 현재 항목 skipped 1·settled 0, 코호트 complete_with_skips. owner가 source 행을 직접 종결할 때 해당 checkpoint도 정리 | job당 최초 추출 1. 두 job 변형은 추출 3(백필 1·일반 2)·judge 0. 응답 거절 직후 추가 호출 0. 반복 writer 실패의 judge는 최대 `4D` |
 | P40 | 구 writer가 backfill 원장에 저장한 capacity 답을 이관하기 전에 source claim이 교체됨 | 구 claim 이관 0·원래 행 1 보존, 현재 claim 이관 뒤 구 행 0·capacity 답 1. 재생 완료 후 카드 1·두 checkpoint 0 | 준비 답 이후 추출 0 |
+| P41 | 같은 revision의 capacity 카드가 게시된 뒤 카드가 사라지고 같은 원문·같은 capacity 답으로 새 source 행이 첫 writer 응답을 효과 없이 잃음 | ticket은 source 행 ID와 형제 키를 묶는다. 새 행은 이전 행의 generation을 재생하지 않고 재시도에서 카드를 다시 쓴다. 카드 파일 1·generation 2·열린 source 행 0 | 새 행의 추출 1, writer 3(원 게시·응답 유실·재시도) |
+| P42 | P41과 같은 새 source 행의 답이 이전 행과 달라 `imageDigest`가 다르고 같은 canonical 대상으로 해석됨 | ticket이 있는 예약은 digest 없이 정확한 형제 효과만 재생한다. 이전 행의 generation을 target으로 재생하지 않고 새 답의 카드를 쓴다. 카드 본문은 새 답·generation 2·열린 source 행 0 | 새 행의 추출 1, writer 2 |
 
 ### live 합격과 종료 예외
 
@@ -483,6 +485,8 @@ B08, B14, B16, B18, B22, B25, B30, B36, B43 및 C01–C02의 적격 J2 미정산
 | P38 | `memvane/wiki/compile/tests/integration/test_age_prune.py::AgePrune.test_capacity_stale_owner_cannot_rewind_paid_writer_attempts` |
 | P39 | `memvane/wiki/compile/tests/integration/test_age_prune.py::AgePrune.test_frozen_checkpoint_bounds_paid_judge_after_writer_failure` · `memvane/wiki/compile/tests/integration/test_age_prune.py::AgePrune.test_frozen_response_rejection_remains_skipped_after_settlement_restart` · `memvane/wiki/compile/tests/integration/test_age_prune.py::AgePrune.test_frozen_writer_rejection_after_one_sibling_reports_settled` · `memvane/wiki/compile/tests/integration/test_age_prune.py::AgePrune.test_frozen_writer_checkpoint_is_cleaned_if_its_claim_finishes_elsewhere` · `memvane/wiki/compile/tests/integration/test_age_prune.py::AgePrune.test_markerless_source_failure_skips_the_dispatched_backfill_item` |
 | P40 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_legacy_capacity_checkpoint_migrates_only_for_the_current_claim` |
+| P41 | `memvane/wiki/compile/tests/integration/test_age_prune.py::AgePrune.test_capacity_new_source_row_does_not_replay_an_earlier_rows_generation` |
+| P42 | `memvane/wiki/compile/tests/integration/test_age_prune.py::AgePrune.test_capacity_reservation_replays_only_its_exact_sibling_effect` |
 
 ### CGC 영향
 
@@ -571,7 +575,7 @@ CodeGraphContext는 `repo_path`가 있어도 같은 이름의 다른 worktree �
 | P15c | J2 raw `pass` 게시 보류 중 같은 대상의 일반 replace가 새 이미지 게시를 먼저 완료 | J2 옛 이미지의 V 게시 0, 새 이미지 V 1, J2를 닫고 옛 J2의 전이 0. 이미 저장된 결과의 재호출·J3 0 | 옛 J1/J2 2 + 일반 replace 기존 검수 1 + 복구 0 |
 | P15d | 정상 J2의 자동 CAS 제안 뒤 재시작, 별도 fixture는 오래된 claim 또는 일반 wake가 같은 target을 사용 | 영수증의 job ID와 현재 claim의 CAS를 대조. 일치하는 자동 owner만 저장 답을 게시해 전이 1건, 오래된 claim의 쓰기·호출·추가 행 0 | 준비 J1/J2 2 + 게시 재개 0 |
 
-보완표는 A 5개·B 8개·C 3개·R 15개·P15 교차 4개를 포함한다. 기본표의 P36–P40까지 합쳐 총 196개다. 기본표에서 R01·R07·P15의 사전 조건과 단정을 보강한다.
+보완표는 A 5개·B 8개·C 3개·R 15개·P15 교차 4개를 포함한다. 기본표의 P36–P42까지 합쳐 총 198개다. 기본표에서 R01·R07·P15의 사전 조건과 단정을 보강한다.
 
 ### 보완 시험 진입점
 
@@ -590,6 +594,7 @@ CodeGraphContext는 `repo_path`가 있어도 같은 이름의 다른 worktree �
 | `verify_jobs._verdict`, `verifyInput`, `inconclusiveReasonClass` | `run_adapter`·`emit_verdict`의 내장 실행 모델·effort·프롬프트 해시 → `run_extractor` → `_invoke_review_plan`·`_with_observed_verify_input` → `_record_raw_verdict`·`record_verify_verdict`. `process_row`, `_commit_kept_atomic`, `verdict_row_from_job`, `match_verify_outcome`가 정산 및 조회에 쓴다. | `test_adapter_effort`·`test_adapter_isolation`은 실제 adapter 경계를 사용한다. `test_discard_transition`·`test_wiki_verify_worker`는 가짜 provider 위의 실제 raw writer를 사용한다. v1.1.16 `_record_raw_verdict`는 raw와 기존 `verify_verdict`를 쓰며 실행 동등성 및 사유 분류 필드는 없다. |
 | `verify_recheck`, 기존 `verify_jobs` 상태와 paid-attempt | `commit_negative_kept_and_finish`는 최초 행·영수증·두 번째 행을 함께 쓴다. `claim_verify_batch`, `recover_dead_claims`, `stop_exhausted_auto_review`, `finish_verify_job`, `_commit_discard_stage3`가 큐와 정산 경계를 소유한다. `resume_auto_reviews`는 자동 환경·게시 보류를 재개한다. `review_reload`, `selected_execution`, `product_sync_worker`, `prune_terminal`·`prune_absent_progress`, 카드 상세가 읽는다. `_start_paid_attempt`·`track_paid_attempt`는 새 세대 재생성의 단일 잠재 진입을 기존 원장에 둔다. | `test_pipeline_store`·`test_retention`과 `test_discard_transition`의 제품 writer fixture가 사용한다. v1.1.16 `claim_verify_batch`·`finish_verify_job`·`_commit_discard_stage3`·`track_paid_attempt`는 기존 원장만 쓴다. 구 worker 동시 실행은 지원하지 않는다. |
 | `stop_exhausted_review`, `_first_review_anchor` | `recover_dead_claims`·`stop_exhausted_auto_review`는 마지막 정산 claim 소진 시 유료 J1의 판정을 `write_review_suppression`으로 보존한다. 이미지와 원장 inode가 달라도 publish 세대와 원문 proof가 이어지면 `write_receipt`가 소유권 변경을 기록한다. `record_unpaid_first`·`reserve_followup`도 anchor를 읽고 `review_reload`의 reconcile·카드 상세가 영수증과 판정을 읽는다. v1.1.16은 `commit_negative_kept_and_finish` 등에서 기존 `verify_verdict`를 쓰며 이 영수증을 읽지 않는다. | `AutomaticRecheckTests.test_unowned_first_verdict_survives_settlement_exhaustion_without_recharging`은 실제 publish, claim, dead-owner 회수, reconcile을 거친다. |
+| `stop_exhausted_auto_review(already_settled)`, `drop_jobs(claimed_only)` | 제품 호출부는 `wiki_verify_worker._drop_exhausted_claims`(`already_settled=True`와 `claimed_only=True`를 넘김)와 `_process_claimed_review`(기본값)다. `drop_jobs`의 다른 제품 호출부 `ledger_queue.claim`은 기본값이라 동작이 같다. 잠금 밖 동시 `verify.run()`이 같은 소진 claim 목록을 받으면 먼저 닫은 쪽의 `done/auto_reverify_stopped`와 J1 판정을 뒤 호출이 일반 review로 덮어쓰지 않는다. 쓰기 반환값은 Rule 1(`stop_exhausted_auto_review`는 영수증과 같은 tx)이다. | `AutomaticRecheckTests`의 `test_concurrent_verify_run_cannot_reopen_a_settled_exhausted_automatic_review`(J1 raw 판정)와 `test_concurrent_verify_run_cannot_overwrite_the_verdict_of_a_settled_second_review`(판정 없는 J2)가 실제 `claim_verify_batch`·`recover_dead_claims`로 만든 소진 목록을 두 번 처리한다. `test_pipeline_store`의 `test_claimed_only_drop_leaves_a_row_another_owner_settled`가 `claimed_only`를 단정하고, `test_pipeline_store`·`test_manual_requeue`·`test_wiki_auto_maintenance`·`test_pipeline_summary`·`test_retention`의 `drop_jobs` 호출은 기본값을 쓴다. |
 | 소급 `pipeline_meta.wiki_verify_retroactive_1117`, 소급·재생성 영수증, source 작업 | `prepare_plan` → `publish_recheck_plan`·`consume_recheck_plan_entry`. `process_job`·`_attempts`·`_publish_extracted`와 `compile_sibling_context`·`_writer_preflight_result`가 한 G와 source claim에 결속한다. `publish_first_card`가 새 세대와 첫 검수를 쓰고 `finish_claim`이 인계를 닫는다. `pipeline_summary`·`wiki_adapters`·대시보드가 공개값을 읽는다. | 출시 v1.1.16 archive의 실제 게시·검수 writer를 사용한 `test_discard_transition`과 `test_compile_loop_110`로 소급 입력을 만든다. 출시 `_insert_job`·`finish_claim`·`FrozenWork`는 기존 source 행과 checkpoint를 쓴다. 출시 writer는 소급 표지나 영수증을 쓰지 않는다. |
 | `audit_events.kind=verify_log`의 `wiki.verify.transition`·`wiki.verify.retroactive.plan` | `settle_followup`·`publish_plan`이 같은 트랜잭션에 쓴다. `verify_transition_counts`·`skills/logs/scripts/logs.py verify-transitions`·`prune_audit`가 읽는다. 상태 복구 reader에는 기존 `verdict`·`result` 필드를 제공하지 않는다. | `test_discard_transition`가 트랜잭션 경계와 한 건의 전이를 대조한다. v1.1.16 `log_verdict`는 일반 검수 감사 행을 쓴다. |
 | 카드 frontmatter `status`, `publish_txns`, discard intent | `publish_first_card`·`publish_card`·`_commit_verified_image`·`discard_card_exchange`가 기존 게시 스탬프와 저장 intent를 사용한다. `recover_card_intents`·`process_row`·`auto_resume_state`와 freshness·lifecycle·대시보드가 상태를 읽는다. | `test_discard_transition`·`test_wiki_verify_worker`·`test_compile_loop_110`이 게시 및 교환을 확인한다. v1.1.16의 `publish_card`·`stamp_verification`·`discard_card_exchange`가 같은 게시·상태 구조를 쓴다. |
@@ -718,6 +723,7 @@ CodeGraphContext는 `repo_path`가 있어도 같은 이름의 다른 worktree �
 | B04·B47 (예약 앞 종료와 커밋 이후 wake 유실) | `memvane/wiki/verify/tests/integration/test_automatic_recheck.py::AutomaticRecheckTests.test_first_recheck_commit_survives_lost_wake_or_interruption_before_reservation` |
 | B50 (같은 초 정산 2건과 감사 삭제 뒤 재예약 0) | `memvane/wiki/verify/tests/integration/test_automatic_recheck.py::AutomaticRecheckTests.test_same_second_followup_settlements_remain_independent_after_audit_cleanup` |
 | B29 (동일 바이트 inode 교체) | `memvane/wiki/verify/tests/integration/test_automatic_recheck.py::AutomaticRecheckTests.test_unowned_first_verdict_survives_settlement_exhaustion_without_recharging` |
+| B29 (동시 `verify.run()`) | `memvane/wiki/verify/tests/integration/test_automatic_recheck.py::AutomaticRecheckTests.test_concurrent_verify_run_cannot_reopen_a_settled_exhausted_automatic_review` · `memvane/wiki/verify/tests/integration/test_automatic_recheck.py::AutomaticRecheckTests.test_concurrent_verify_run_cannot_overwrite_the_verdict_of_a_settled_second_review` · `memvane/wiki/pipeline/tests/unit/test_pipeline_store.py::JobQueueTests.test_claimed_only_drop_leaves_a_row_another_owner_settled` |
 | C03 (소유권), C33 (호스트·검수 관측 변경) | `memvane/wiki/verify/tests/integration/test_automatic_recheck.py::AutomaticRecheckTests.test_first_verdict_cannot_bind_an_automatic_job_to_an_unowned_generation` · `memvane/wiki/verify/tests/integration/test_automatic_recheck.py::AutomaticRecheckTests.test_reconcile_keeps_the_u3_receipt_after_verifier_observations_change` |
 | C09·R33 (첫 통과 변형) | `memvane/wiki/verify/tests/integration/test_retroactive_recheck.py::RetroactiveRecheckTests.test_retroactive_inventory_and_first_enqueue_survive_a_commit_boundary` |
 | R26 (J1 두 번째 중단 조기 종료) | `memvane/wiki/verify/tests/integration/test_retroactive_recheck.py::RetroactiveRecheckTests.test_retroactive_interruption_after_an_unpaid_probe_exhausts_j1_only` |
@@ -769,7 +775,7 @@ assert cells and cells <= mapped and not unresolved, (sorted(cells - mapped), un
 PY
 ```
 
-결과는 `cells=196 mapped=196 missing=0 unresolved=0 links=205 files=13`이다.
+결과는 `cells=198 mapped=198 missing=0 unresolved=0 links=210 files=14`이다.
 
 ## 코디네이터에게 요청할 SQL
 

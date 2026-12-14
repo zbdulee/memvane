@@ -1754,6 +1754,57 @@ class AgePrune(FixtureCase):
         self.enqueue_capacity_review_fixture()
         self.check_lost_frozen_writer_reply('new-axis', 'topic-1')
 
+    def test_capacity_new_source_row_does_not_replay_an_earlier_rows_generation(self):
+        # M5: a ticket binds the source row, so a new row of the same revision never adopts row one's generation.
+        self.check_capacity_second_source_row('Another decision from this revision.', lose_second_writer_run=True)
+
+    def test_capacity_reservation_replays_only_its_exact_sibling_effect(self):
+        # M6: a ticketed reservation has no answer digest, so a changed answer is not replayed by target.
+        self.check_capacity_second_source_row('A different answer for the same canonical card.',
+                                              lose_second_writer_run=False)
+
+    def check_capacity_second_source_row(self, summary, *, lose_second_writer_run):
+        from memvane.store import types as store_types
+
+        self.enqueue_capacity_review_fixture()
+        self.assertEqual(self.run_compile_queue()['remaining'], 0)
+        rel = '.memvane/wiki/concepts/new-axis.md'
+        card = self.wiki / 'concepts/new-axis.md'
+        self.assertTrue(card.is_file())
+        self.run_verify()
+        card.unlink()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(len(store.generations(target_path=rel)), 1)
+        extracted = self.calls('extract')
+        # The same revision returns as a new source row, forced to recompile its machine-only card.
+        self.answers.append([{'title': 'New axis', 'summary': summary}])
+        intake.append_source_jobs(self.root / '.memvane/compile/source-queue.jsonl',
+                                  [{**self.job('docs/topic-0.md'), 'forceRecompile': True}])
+        ceiling = sum(path.stat().st_size for path in self.wiki.glob('*/*.md'))
+        real_writer = worker.compile_candidate
+        now = wall_time.time()
+        writer_calls = []
+
+        def write(*args, **kwargs):
+            writer_calls.append(len(writer_calls) + 1)
+            return None if lose_second_writer_run and len(writer_calls) == 2 else real_writer(*args, **kwargs)
+
+        with mock.patch.object(worker, 'compile_candidate', side_effect=write):
+            with mock.patch.object(store_types, 'MAX_WIKI_BYTES', ceiling):
+                self.assertEqual(self.run_compile_queue()['remaining'], 1)
+            observed = []
+            for elapsed in (1, 31):
+                with mock.patch.object(wall_time, 'time', return_value=now + elapsed):
+                    report = self.run_compile_queue()
+                observed.append((report['remaining'], card.is_file(), list(writer_calls)))
+        expected = [(1, False, [1, 2]), (0, True, [1, 2, 3])] if lose_second_writer_run else [
+            (0, True, [1, 2]), (0, True, [1, 2])]
+        self.assertEqual(observed, expected)
+        self.assertIn(summary, card.read_text(encoding='utf-8'))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(len(store.generations(target_path=rel)), 2)
+        self.assertEqual((self.calls('extract') - extracted, self.queue_rows()), (1, []))
+
     def check_lost_frozen_writer_reply(self, target, neighbor):
         self.config['compile']['semanticDedup']['enabled'] = True
         self.fake.responses['dedup'] = {'verdict': 'distinct', 'reason': 'different decisions'}
