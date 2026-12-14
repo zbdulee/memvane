@@ -167,6 +167,47 @@ print(json.dumps(result))
         self.assertEqual(outcome['autoReverifyReason'], 'card_ownership_changed')
         self.assert_status('generated')
 
+    def test_unowned_first_verdict_survives_settlement_exhaustion_without_recharging(self):
+        self._publish_real_card()
+        original_inode = self.card.stat().st_ino
+        content = self.card.read_bytes()
+        temporary = self.card.with_name('outside-writer.tmp')
+        temporary.write_bytes(content)
+        os.replace(temporary, self.card)
+        observed_inode = self.card.stat().st_ino
+        self.assertNotEqual(observed_inode, original_inode)
+        counts = []
+        provider = self._review_provider(iter((INCONCLUSIVE, INCONCLUSIVE)), counts)
+        with mock.patch('memvane.runtime.api.provider_run', side_effect=provider) as paid:
+            with mock.patch.object(worker, '_stale_after_verdict', side_effect=SystemExit('saved raw verdict')):
+                with self.assertRaisesRegex(SystemExit, 'saved raw verdict'):
+                    self.run_verify()
+            first, = self.rows()
+            jid = first['job_id']
+            self.assertEqual(first['payload']['_verdict']['verifyInode'], observed_inode)
+            with pipeline.open_pipeline(self.root) as store:
+                for attempt in (2, 3, 4, 5):
+                    dead, = store.claim_verify_batch(2**31 - 1, f'fixture-dead-{attempt}', budget=1)['claimed']
+                    self.assertEqual((dead['jobId'], dead['attempts']), (jid, attempt))
+                    if attempt < 5:
+                        self.assertEqual(store.recover_dead_claims('verify', is_alive=lambda _: False)['requeued'], 1)
+            self.run_verify()
+            self.assertEqual(verify.reconcile_unreviewed(self.root, self.config())['queued'], 0)
+            self.assertEqual(self.run_verify()['processed'], 0)
+            paid.assert_called_once()
+        first, = self.rows()
+        self.assertEqual((first['job_id'], first['state'], first['reason'], counts),
+                         (jid, 'done', 'auto_reverify_stopped', ['inconclusive']))
+        saved = self._suppressions('verify_recheck')[CARD_REL]['payload']
+        self.assertEqual((saved['j1'], saved.get('j2'), saved['state'], saved['reason']),
+                         (jid, None, 'stopped', 'card_ownership_changed'))
+        verdicts = self._suppressions(VERIFY_VERDICT_KIND)
+        self.assertEqual((len(verdicts), verdicts[CARD_REL]['payload']['result']), (1, 'inconclusive'))
+        self.assertEqual(len(self._suppressions(VERIFY_PROOF_KIND)), 1)
+        self.assertEqual((self.card.stat().st_ino, self.card.read_bytes(), self._transitions()),
+                         (observed_inode, content, []))
+        self.assert_status('generated')
+
     def test_reason_class_is_observational_for_all_valid_first_verdicts(self):
         fixtures = (
             ([' INFRA '], [], 'infra', PASS),
@@ -1745,10 +1786,13 @@ print(json.dumps(result))
             pipeline.maintain(self.root, wiki_root=self.card.parents[1], source_roots=[self.root], now=lambda: at)
             self.assertEqual((self.rows(), self._suppressions('paid_attempt')), ([], {}))
             config = self.config(verify={'builtins': ['claude']})
+            observation = worker.verification_environment(self.root, config['compile'], 'claude')
             self.assertEqual(verify.reconcile_unreviewed(self.root, config)['queued'], 0)
             self.assertEqual(self.run_verify(config=config)['processed'], 0)
             cli.write_text('#!/bin/sh\nexit 1\n')
             cli.chmod(0o700)
+            self.assertNotEqual(worker.verification_environment(self.root, config['compile'], 'claude'),
+                                observation)
             self.assertEqual(verify.reconcile_unreviewed(self.root, config)['queued'], 0)
             self.assertEqual(self.run_verify(config=config)['processed'], 0)
             paid.assert_not_called()

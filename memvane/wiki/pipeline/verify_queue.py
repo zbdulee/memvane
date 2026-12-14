@@ -708,11 +708,15 @@ def stop_exhausted_review(cur, row, now):
         entry = verdict_row_from_job(target, 'dropped', 'requeue_exhausted', job)
         if entry is not None:
             proof, verdict = entry
-            anchor = _first_review_anchor(cur, target, job_id, job, verdict)
+            # Rule 1: keep the paid result in the same transaction that closes the job.
+            write_review_suppression(cur, target, proof, verdict, now)
+            anchor = _first_review_anchor(cur, target, job_id, job, verdict, require_observed_inode=False)
             if anchor:
-                write_review_suppression(cur, target, proof, verdict, now)
+                reason = ('card_ownership_changed' if job['_verdict'].get('verifyInode') != anchor['inode']
+                          else 'verify_settlement_exhausted')
+                # Rule 1: preserve the stop reason for the proven generation.
                 write_receipt(cur, target, proof,
-                              {**anchor, 'state': 'stopped', 'reason': 'verify_settlement_exhausted'}, now)
+                              {**anchor, 'state': 'stopped', 'reason': reason}, now)
     else:
         return False
     cur.execute("UPDATE verify_jobs SET state='done', reason='auto_reverify_stopped', claim_pid=NULL, "
