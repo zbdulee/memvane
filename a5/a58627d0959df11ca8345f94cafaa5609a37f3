@@ -1,0 +1,44 @@
+docs/dev/progress-1.1.17-skippaths.md
+  h_42d950683aaaea 47,136-137,140,256,258,274,276-277,367,369-371,373-454,460-462,464
+memvane/sync/product_sync_worker.py
+  h_42d950683aaaea 139-140,507-509,1000,1616-1617,1643
+memvane/sync/view_ingest.py
+  h_42d950683aaaea 140,151,162,165-169
+memvane/ui/tests/integration/test_phase2_actions.py
+  h_42d950683aaaea 212-228
+memvane/wiki/compile/tests/integration/test_discovery_upgrade_install.py
+  h_42d950683aaaea 1-99
+memvane/wiki/compile/tests/integration/test_excluded_target_settlement.py
+  h_42d950683aaaea 357,1018-1040,1044,1050,1053-1070,1082-1089,1093,1097-1106,1108-1113,1115-1128
+memvane/wiki/compile/wiki_compile_worker.py
+  h_42d950683aaaea 1343-1346,1376-1377,1380,1387,1921
+memvane/wiki/intake/api.py
+  h_42d950683aaaea 84-85,87-88,148
+memvane/wiki/intake/discovery_policy.py
+  h_42d950683aaaea 2,77-78,98-129
+memvane/wiki/intake/source_scan.py
+  h_42d950683aaaea 275-276
+memvane/wiki/intake/tests/integration/test_discovery_cursor_publication.py
+  h_42d950683aaaea 1-105
+memvane/wiki/intake/tests/integration/test_wiki_discovery_cursor.py
+  h_42d950683aaaea 14
+memvane/wiki/intake/types.py
+  h_42d950683aaaea 24-27
+memvane/wiki/intake/wiki_backfill.py
+  h_42d950683aaaea 351,378-379,392-393
+memvane/wiki/intake/wiki_discovery.py
+  h_42d950683aaaea 490-491,494,502,624,647-648,680-681,688,690,722-723
+ui/src/components/ProjectSkipPaths.tsx
+  h_42d950683aaaea 29,51-53,55,77,88
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "a5a58627d0959df11ca8345f94cafaa5609a37f3",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
