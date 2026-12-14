@@ -1,0 +1,70 @@
+docs/dev/progress-1.1.17-skippaths.md
+  h_42d950683aaaea 515,528-529,531,539-540,552,569,571,575,577,580-583,585,598,613,637-639
+memvane/sync/tests/integration/test_schema3_sync_publish.py
+  h_42d950683aaaea 432-439,443,445-451,453-455,459,461-466
+memvane/sync/tests/integration/test_skip_freshness.py
+  h_42d950683aaaea 48,55-56,58,65-67,78-79,86-91
+memvane/wiki/card/api.py
+  h_42d950683aaaea 53,55
+memvane/wiki/card/snapshot.py
+  h_42d950683aaaea 9,16-18,20,22-26
+memvane/wiki/compile/job_extraction.py
+  h_42d950683aaaea 121-122
+memvane/wiki/compile/source_result.py
+  h_42d950683aaaea 24-25,75-76,79,81-82,86-88,92,95-108,121-122,125-126,130,135-151,302,333,358-368,376-377
+memvane/wiki/compile/supersession.py
+  h_42d950683aaaea 75,97,264,268,271
+memvane/wiki/compile/tests/integration/test_discard_revival_and_recovery.py
+  h_42d950683aaaea 1426-1439,1441,1452,1508-1527
+memvane/wiki/compile/tests/integration/test_discovery_grant_scale.py
+  h_42d950683aaaea 1-170
+memvane/wiki/compile/tests/integration/test_discovery_upgrade_install.py
+  h_42d950683aaaea 24-104,107-112,114,116-120,125-131,134,141-157,160-164,171,173-177,197,202-205,209-211,220,232-238,241-246,248-254
+memvane/wiki/compile/tests/integration/test_excluded_target_settlement.py
+  h_42d950683aaaea 11,27-28,230-308,354-422,522-611,662,674-675,691-727,737-746,761-767,770-772,778,787-795,982-1023,1039-1040,1046-1048,1059-1062,1095-1096,1214-1218,1237-1239,1247-1249,1265-1268,1317,1326,1331-1336,1339,1341-1342,1345-1346,1385,1438,1450-1451,1512-1570,1788-1820,1845-1870
+memvane/wiki/compile/tests/integration/test_superseded_revision.py
+  h_42d950683aaaea 436,442-448,479-506
+memvane/wiki/compile/tests/tagged_supersession_input.py
+  h_42d950683aaaea 1-13
+memvane/wiki/compile/wiki_compile_worker.py
+  h_42d950683aaaea 859-860,1188-1196,1210-1213
+memvane/wiki/engines/api.py
+  h_42d950683aaaea 69-73
+memvane/wiki/engines/call_budget.py
+  h_42d950683aaaea 4-5,25-29
+memvane/wiki/engines/extractors/lib.py
+  h_42d950683aaaea 205-209,221-222,224
+memvane/wiki/intake/api.py
+  h_42d950683aaaea 82-86
+memvane/wiki/intake/discovery_policy.py
+  h_42d950683aaaea 8,75-78,85,88,90-91,94,104-107,127-302,346,351
+memvane/wiki/intake/tests/integration/test_wiki_discovery_cursor.py
+  h_42d950683aaaea 5-6,78-131,286,304-305,309-323
+memvane/wiki/intake/types.py
+  h_42d950683aaaea 4-5
+memvane/wiki/intake/wiki_discovery.py
+  h_42d950683aaaea 701-702
+memvane/wiki/pipeline/source_receipt_retention.py
+  h_42d950683aaaea 12,36,41-43,47,96-97,102-103,135-136,138-147,197-295,298-304,352,356-359,361,366-367,369,371-377,379-380,443-444,446-447,449,453-459
+memvane/wiki/pipeline/tests/integration/test_retention.py
+  h_42d950683aaaea 41-51,77,84-120,133,147-225,234,246,249-268,270-283
+memvane/wiki/pipeline/tests/integration/test_source_retention_scale.py
+  h_42d950683aaaea 1-64
+memvane/wiki/verify/verify_ledger.py
+  h_42d950683aaaea 2
+tests/support/durations.json
+  h_42d950683aaaea 366,443
+tests/support/wiki_handoff.py
+  h_42d950683aaaea 122-123,131,136
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "0a06209cf2d6dbfe8910e518fd4beb7947ed5012",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
