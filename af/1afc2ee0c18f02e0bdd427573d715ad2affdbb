@@ -1,0 +1,40 @@
+memvane/learning/tests/integration/global_admission_fixture.py
+  h_42d950683aaaea 1-163
+memvane/learning/tests/integration/test_global_admission_apply_1117.py
+  h_42d950683aaaea 1-148
+memvane/learning/tests/integration/test_global_admission_handoff_1117.py
+  h_42d950683aaaea 1-202
+memvane/learning/tests/integration/test_global_admission_ledger_1117.py
+  h_42d950683aaaea 1-341
+memvane/learning/tests/integration/test_global_admission_recovery_1117.py
+  h_42d950683aaaea 1-234
+memvane/learning/tests/integration/test_global_admission_released_1117.py
+  h_42d950683aaaea 1-113
+memvane/learning/tests/integration/test_global_selector.py
+  h_42d950683aaaea 130-139,251-254,297,301,304-305,307,310,783-790,924-928
+memvane/learning/tests/integration/test_project_admission_1117.py
+  h_42d950683aaaea 1-174
+memvane/learning/tests/unit/test_context_learning_footprint_admission.py
+  h_42d950683aaaea 3,108,110-111,123-124,127-276
+memvane/resident/tests/integration/test_admission_recovery.py
+  h_42d950683aaaea 2,4,22-101
+memvane/runtime/tests/integration/test_admission_matrix_1117.py
+  h_42d950683aaaea 1-497
+memvane/sync/tests/integration/test_schema3_vectors.py
+  h_42d950683aaaea 28-58
+tests/structure/v1_guard.py
+  h_42d950683aaaea 260-270
+tests/support/released_writer.py
+  h_42d950683aaaea 1-32
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "af1afc2ee0c18f02e0bdd427573d715ad2affdbb",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
