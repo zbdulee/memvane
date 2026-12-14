@@ -1,0 +1,22 @@
+docs/dev/progress-1.1.17-skippaths.md
+  h_42d950683aaaea 499,515,527-531,533,539-540,552,556,563-564,568,570-572,582-585,587-599,601-610,630-637
+memvane/wiki/compile/tests/integration/test_excluded_target_settlement.py
+  h_42d950683aaaea 1071,1078-1080,1085-1086
+memvane/wiki/pipeline/source_receipt_retention.py
+  h_42d950683aaaea 235,238-254,344-345
+memvane/wiki/pipeline/tests/integration/test_retention.py
+  h_42d950683aaaea 5,7,83-109,130-166
+memvane/wiki/pipeline/types.py
+  h_42d950683aaaea 149-150
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "16a8c2bed0b3a328badec09dcef694cc7de83cf0",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
