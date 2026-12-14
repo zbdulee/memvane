@@ -1,0 +1,20 @@
+memvane/ui/project_settings.py
+  h_42d950683aaaea 169,174-189
+memvane/ui/tests/integration/test_phase2_actions.py
+  h_42d950683aaaea 166-169
+ui/src/api/types.ts
+  h_42d950683aaaea 838-841
+ui/src/components/ProjectSkipPaths.tsx
+  h_42d950683aaaea 81,83-91
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "acd7a296c552bbac84106eeb10fbfcf952f63a04",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
