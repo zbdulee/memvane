@@ -1,0 +1,20 @@
+docs/dev/progress-1.1.17-admission.md
+  h_42d950683aaaea 37-45,236-237,252,255,300
+memvane/learning/tests/model/admission-rss.test.mjs
+  h_42d950683aaaea 1-27
+memvane/learning/tests/model/measure_admission_rss.py
+  h_42d950683aaaea 1-128
+scripts/affected_tests.mjs
+  h_42d950683aaaea 121
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "237341b1c8404797225569d4b966f26721162294",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
