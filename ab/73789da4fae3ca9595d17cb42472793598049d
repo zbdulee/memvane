@@ -1,0 +1,14 @@
+docs/dev/progress-1.1.17-admission.md
+  h_42d950683aaaea 1-195
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "ab73789da4fae3ca9595d17cb42472793598049d",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
