@@ -1,0 +1,36 @@
+memvane/sync/product_sync_worker.py
+  h_42d950683aaaea 488,977,1600,1626-1628
+memvane/wiki/compile/refresh_settlement.py
+  h_42d950683aaaea 97-100
+memvane/wiki/compile/source_result.py
+  h_42d950683aaaea 127-128,130-131,167-169,179-188
+memvane/wiki/compile/tests/integration/test_excluded_target_settlement.py
+  h_42d950683aaaea 385,429-430,435,696,746-747,749-752,785,792-793,795-796,1049-1050,1069,1131-1133
+memvane/wiki/compile/wiki_compile_worker.py
+  h_42d950683aaaea 1022,1723-1727
+memvane/wiki/intake/discovery_policy.py
+  h_42d950683aaaea 98,101,117,120-171,223-238,291-292,321-399
+memvane/wiki/intake/tests/integration/test_wiki_discovery_cursor.py
+  h_42d950683aaaea 40,46,144-194,200,213,215-216,221,230,237,241,263-265,406,408-409,413,482,494-496,504
+memvane/wiki/intake/wiki_backfill.py
+  h_42d950683aaaea 287,306,312-316
+memvane/wiki/intake/wiki_discovery.py
+  h_42d950683aaaea 609,612-614,627-628,637-638,672,686,698,700-701,703-710,724,732-734
+memvane/wiki/pipeline/source_receipt_retention.py
+  h_42d950683aaaea 71-72,75,77-79,81-82,88,93,237-244,248,250,253,256-257,260,267,271-275,277-279,288-325,340
+memvane/wiki/pipeline/source_results.py
+  h_42d950683aaaea 11-26,28,37,42,86-87
+memvane/wiki/pipeline/types.py
+  h_42d950683aaaea 189-190
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "ded4e80371f54237085ef3c6dbc4d2249367e95a",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
