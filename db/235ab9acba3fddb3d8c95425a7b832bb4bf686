@@ -1,0 +1,28 @@
+docs/dev/progress-1.1.17-skippaths.md
+  h_42d950683aaaea 49-50,317,322,328,330-350
+memvane/learning/tests/integration/test_teacher_payload_121.py
+  h_42d950683aaaea 11,13,33-62
+memvane/store/tests/integration/test_s_card_sources.py
+  h_42d950683aaaea 9,91-133
+memvane/sync/tests/integration/test_schema3_worktree_view.py
+  h_42d950683aaaea 106-129
+memvane/sync/tests/integration/test_skip_freshness.py
+  h_42d950683aaaea 85,96-123
+memvane/ui/tests/integration/test_phase2_actions.py
+  h_42d950683aaaea 142-158
+memvane/wiki/intake/tests/integration/test_wiki_discovery_cursor.py
+  h_42d950683aaaea 62,74-81,86-88,102,121-151,168,170-172,177,250-267,279-295,323-387
+memvane/wiki/lifecycle/tests/integration/test_lifecycle_stale_branch_tips.py
+  h_42d950683aaaea 171-190
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "db235ab9acba3fddb3d8c95425a7b832bb4bf686",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
