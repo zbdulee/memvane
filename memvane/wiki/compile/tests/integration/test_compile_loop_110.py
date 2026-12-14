@@ -457,6 +457,51 @@ with patch.object(workspace, 'selected', return_value=route), patch.object(works
                 self.assertEqual(calls, [False, True])
                 self.assertTrue((self.root / f'.memvane/wiki/concepts/part-{index}.md').is_file())
 
+    def test_p10_paid_split_loses_its_claim_and_the_original_job_replays_unsplit(self):
+        from memvane.learning import api as learning
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.pipeline.types import PipelineError
+
+        self.edit()
+        self.writer = self.real_writer
+        self.answer = {'candidates': [{'title': 'Original', 'summary': 'Oversized original.'}]}
+        calls, released = [], []
+
+        def extract(_argv, payload, _timeout, _root):
+            is_split = 'split' in payload
+            calls.append(is_split)
+            if not is_split:
+                return self.answer, None, 0
+            with pipeline.open_pipeline(self.root) as store:
+                claimed, = store.queued_jobs('source', states=('claimed',))
+                token = job_extraction.SOURCE_CLAIM.get()
+                job_id = claimed['jobId']
+                self.assertEqual(store.finish_claim('source', token, [claimed['payload']], source_ids=[job_id]), 1)
+                released.append(job_id)
+            return {'candidates': [{'title': 'A stale split', 'summary': 'Do not commit this response.'}]}, None, 0
+
+        with patch.object(self, 'extract', extract), patch.object(learning, 'measure_card', measure_oversized_fixture), \
+                patch.object(backfill_work.CompileWork, 'remember_split',
+                             wraps=backfill_work.CompileWork.remember_split) as remember:
+            with self.assertRaisesRegex(PipelineError, 'invalid_source_claim_identity'):
+                self.worker_pass()
+            self.assertEqual(calls, [False, True])
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                restored, = store.queued_jobs('source')
+                self.assertEqual([restored['jobId']], released)
+                slot, = (row['payload'] for key, row in store.suppression_rows('paid_attempt').items()
+                         if ':split:' in key)
+                self.assertEqual(slot['segmentEntries'], 1)
+                self.assertEqual(store.generation_records(), [])
+            self.assertEqual(self.worker_pass()['remaining'], 0)
+            remember.assert_not_called()
+            self.worker_pass()
+        self.assertEqual((calls, self.queued()), ([False, True], []))
+        self.assertEqual(len(self.audit('split_interrupted')), 1)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            written, = store.generation_records()
+            self.assertTrue(written['targetPath'].endswith('/original.md'))
+
     def test_p11_p18_saved_split_reuses_its_answer_after_freshness_and_writer_failures(self):
         for failures, authority_lost in ((1, False), (2, True), (3, False)):
             with self.subTest(failures=failures, authority_lost=authority_lost):
@@ -1000,6 +1045,7 @@ assert work.prepare(answer, 'claude') == answer
 
     def test_p35_same_answer_siblings_still_enqueue_a_replacement(self):
         from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.verify import api as verify
 
         self.config['compile']['verify']['enabled'] = True
         self.edit()
@@ -1015,6 +1061,18 @@ assert work.prepare(answer, 'claude') == answer
         self.assertEqual(len({row['targetPath'] for row in generations}), 1)
         self.assertEqual((review['payload']['kind'], replace['payload']['kind']), ('review', 'replace'))
         self.assertEqual(self.calls, [SOURCE])
+        verified = {'verdict': 'pass', 'claims': [{'claim': 'synthetic route', 'sourcePath': SOURCE,
+                                                 'supported': True, 'quote': 'Synthetic source'}]}
+        with patch.object(engines, 'run_extractor', return_value=(verified, None, 0)) as paid:
+            verify.run(self.root, self.config, self.config['compile'])
+            verify.run(self.root, self.config, self.config['compile'])
+        paid.assert_called_once()
+        self.assertIn('Second description.', paid.call_args.args[1]['card']['content'])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.open_verify_jobs(), [])
+            self.assertEqual((store.verify_job(review['jobId'])['reason'], store.verify_job(replace['jobId'])['reason']),
+                             ('superseded', 'verified'))
+        self.assertIn('status: verified', (self.root / review['payload']['targetPath']).read_text(encoding='utf-8'))
 
     def test_a_corrupt_compile_checkpoint_settles_only_its_source_without_another_paid_call(self):
         self.check_corrupt_compile_checkpoint(malformed_state=False)
