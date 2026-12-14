@@ -1,0 +1,14 @@
+docs/dev/progress-1.1.17-inconclusive-reverify.md
+  h_42d950683aaaea 35,74,90-93,100,141,284,288,300-307,310-315,327,371,376
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "fb43438c8088115cbcacd76ee0a059aa5db73273",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
