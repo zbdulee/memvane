@@ -21,6 +21,7 @@ from memvane.wiki.card import api as wiki_card
 from memvane.wiki.pipeline import api as pipeline
 from memvane.wiki.pipeline.types import (
     DISCARD_INTENT_KIND,
+    VERIFY_PROOF_KIND,
     VERIFY_VERDICT_KIND,
 )
 from memvane.wiki.verify import api as verify
@@ -156,8 +157,14 @@ print(json.dumps(result))
             paid.assert_called_once()
         first, = self.rows()
         self.assertEqual((first['state'], first['reason'], self._transitions()), ('done', 'kept', []))
-        receipt = self._suppressions('verify_recheck').get(CARD_REL)
-        self.assertFalse((receipt or {}).get('payload', {}).get('j2'))
+        saved = self._suppressions('verify_recheck')[CARD_REL]['payload']
+        self.assertEqual((saved['j1'], saved.get('j2'), saved['state'], saved['reason']),
+                         (first['job_id'], None, 'stopped', 'card_ownership_changed'))
+        evidence = verify.verify_outcome_index(self.root, target_paths=[CARD_REL])
+        digest = hashlib.sha256(self.card.read_bytes()).hexdigest()
+        outcome = verify.match_verify_outcome(evidence, CARD_REL, digest,
+                                               [self.project.revision(self.source)], source_hash=HASH)
+        self.assertEqual(outcome['autoReverifyReason'], 'card_ownership_changed')
         self.assert_status('generated')
 
     def test_reason_class_is_observational_for_all_valid_first_verdicts(self):
@@ -233,6 +240,7 @@ print(json.dumps(result))
                     config = self.config(verify={'builtins': ['claude', 'codex']})
                     self.run_verify(config=config)
                     jid = self.rows()[-1]['job_id']
+                    initial = self._first_review_records()
                     with ExitStack() as patches:
                         if aspect in ('engine', 'mode'):
                             engines.set_extractor_cli('codex' if aspect == 'engine' else 'claude', phase='verify')
@@ -256,6 +264,7 @@ print(json.dumps(result))
                         self.run_verify(config=config)
                     self.run_verify(config=config)
                     self.assertEqual(paid.call_count, 1)
+                self.assert_stopped_followup(jid, initial, 'verify_input_changed')
                 self.assert_status('generated')
                 self.assertEqual((counts, len(self.rows())), (['inconclusive'], 2))
                 self.assertEqual((self.rows()[-1]['job_id'], self.rows()[-1]['reason']), (jid, 'auto_reverify_stopped'))
@@ -552,7 +561,7 @@ print(json.dumps(result))
                 provider = self._review_provider(iter((INCONCLUSIVE, answer)), [])
                 with mock.patch('memvane.runtime.api.provider_run', side_effect=provider) as adapter:
                     self.run_verify()
-                    original = self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload']
+                    original = self._first_review_records()
                     self.run_verify()
                     self.run_verify()
                     self.assertEqual(adapter.call_count, 2)
@@ -560,8 +569,7 @@ print(json.dumps(result))
                 self.assertEqual(first['payload']['_verdict']['verdict'], 'inconclusive')
                 self.assertEqual((second['state'], second['reason']), ('done', 'auto_reverify_stopped'))
                 self.assertIsNone(second['payload'].get('_verdict'))
-                self.assertEqual(self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload'], original)
-                self.assertEqual(self._suppressions('verify_recheck')[CARD_REL]['payload']['reason'], reason)
+                self.assert_stopped_followup(second['job_id'], original, reason)
                 self.assertEqual(self._transitions(), [])
                 self.assert_status('generated')
 
@@ -650,6 +658,7 @@ print(json.dumps(result))
                         mock.patch.object(time, 'time', return_value=now) as clock:
                     self.run_verify()
                     first, followup = self.rows()
+                    initial = self._first_review_records()
                     if gate != 'own':
                         # The real engine execution records a shared gate under a different operation key.
                         with mock.patch('memvane.runtime.api.provider_run', return_value=response) as foreign:
@@ -673,8 +682,7 @@ print(json.dumps(result))
                     self.assert_status('generated')
                     self.assertEqual((paid.call_count, two['state'], two['reason'], self._transitions()),
                                      (1, 'done', 'auto_reverify_stopped', []))
-                    receipt = self._suppressions('verify_recheck')[CARD_REL]['payload']
-                    self.assertEqual(receipt['reason'], 'permanent_provider_gate')
+                    self.assert_stopped_followup(two['job_id'], initial, 'permanent_provider_gate')
                 else:
                     self.assert_status('verified')
                     self.assertEqual((paid.call_count, counts, len(self._transitions())),
@@ -858,6 +866,7 @@ print(json.dumps(result))
                     else:
                         self.run_verify()
                         self.assertEqual(len(self.rows()), 2)
+                        initial = self._first_review_records()
                         if case == 'C21':
                             cli.write_text('#!/bin/sh\nexit 81\n', encoding='utf-8')
                         if case == 'C23':
@@ -873,9 +882,7 @@ print(json.dumps(result))
                 self.assertEqual(second_row['state'], 'done')
                 if case == 'C02':
                     self.assertIsNone(second_row['payload'].get('_verdict'))
-                    self.assertEqual(self._suppressions('verify_recheck')[CARD_REL]['payload']['reason'],
-                                     'verify_input_changed')
-                    self.assertEqual(self._transitions(), [])
+                    self.assert_stopped_followup(second_row['job_id'], initial, 'verify_input_changed')
                 else:
                     self.assertEqual(self._transitions()[0]['firstJobId'], first_row['job_id'])
                 if case in ('C22-negative', 'C23'):
@@ -1099,6 +1106,7 @@ print(json.dumps(result))
                         mock.patch.object(time, 'time', return_value=clock) as wall:
                     self.run_verify()
                     if not first_job:
+                        initial = self._first_review_records()
                         self.run_verify()
                     wall.return_value = clock + 30
                     self.run_verify()
@@ -1113,6 +1121,8 @@ print(json.dumps(result))
                                  ((['timeout', 'inconclusive'] if first_job else ['inconclusive', 'timeout']), 2, []))
                 self.assert_status('generated')
                 self.assertEqual(self.rows()[-1]['reason'], 'kept' if first_job else 'auto_reverify_stopped')
+                if not first_job:
+                    self.assert_stopped_followup(self.rows()[-1]['job_id'], initial, 'requeue_exhausted')
 
     def test_general_environment_resume_does_not_take_an_automatic_job(self):
         for automatic_first in (False, True):
@@ -1401,6 +1411,7 @@ print(json.dumps(result))
                 with mock.patch('memvane.runtime.api.provider_run', side_effect=invoke):
                     self.run_verify()
                     jid = self.rows()[-1]['job_id']
+                    initial = self._first_review_records()
                     with patcher:
                         self.run_verify()
                     self.assertEqual(self.rows()[-1]['payload']['_verdict']['verdict'], 'fail')
@@ -1424,9 +1435,7 @@ print(json.dumps(result))
                 self.assertEqual(self.rows()[-1]['state'], 'done')
                 if point == 'ambiguous':
                     self.assertEqual(temp.read_bytes(), b'Unproved displaced file.')
-                    self.assertNotEqual(self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload']['result'],
-                                        'discarded')
-                    self.assertEqual(self._transitions(), [])
+                    self.assert_stopped_followup(jid, initial, 'changed_before_verify')
                     self.assertEqual(sum(row.get('reason') == 'unproved_displaced_regular_temp' for row in self.log()), 1)
                     self.assertEqual(len(self._suppressions('preserved_discard_temp')), 1)
                     receipt = self._suppressions('verify_recheck')[CARD_REL]['payload']
@@ -1447,7 +1456,7 @@ print(json.dumps(result))
                         mock.patch.object(time, 'time', return_value=atom) as wall:
                     self.run_verify()
                     jid = self.rows()[-1]['job_id']
-                    first = self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]
+                    first = self._first_review_records()
                     after_answer = fault == 'after_answer'
                     if after_answer:
                         real = worker.source_freshness
@@ -1474,7 +1483,10 @@ print(json.dumps(result))
                     receipt = self._suppressions('verify_recheck')[CARD_REL]['payload']
                     self.assertEqual((receipt['state'], receipt['reason']),
                                      ('deferred', 'publish_held') if after_answer else ('stopped', 'requeue_exhausted'))
-                    self.assertEqual(self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL], first)
+                    if after_answer:
+                        self.assertEqual(self._first_review_records(), first)
+                    else:
+                        self.assert_stopped_followup(jid, first, 'requeue_exhausted')
                     self.assertEqual(self._transitions(), [])
                     self.assert_status('generated')
                     self.assertEqual(counts, ['inconclusive', 'pass'] if after_answer else ['inconclusive'])
@@ -1495,6 +1507,7 @@ print(json.dumps(result))
                 with mock.patch('memvane.runtime.api.provider_run', side_effect=provider):
                     self.run_verify()
                     jid = self.rows()[-1]['job_id']
+                    initial = self._first_review_records()
                     symbol = {'claim': 'call_paid', 'entered': 'run_extractor'}.get(boundary)
                     patcher = (mock.patch.object(worker.engines, symbol, side_effect=OSError(boundary)) if symbol
                                else mock.patch.object(worker, '_record_raw_verdict', side_effect=OSError(boundary)))
@@ -1509,7 +1522,7 @@ print(json.dumps(result))
                 self.assertEqual((self.rows()[-1]['job_id'], len(self.rows())), (jid, 2))
                 if result == 'generated':
                     self.assertEqual((len(counts), self.rows()[-1]['reason']), (3, 'auto_reverify_stopped'))
-                    self.assertEqual(self._transitions(), [])
+                    self.assert_stopped_followup(jid, initial, 'requeue_exhausted')
                 else:
                     self.assertEqual(len(counts), 2 + paid_second)
                     self.assertEqual(len(self._transitions()), 1)
@@ -1625,7 +1638,7 @@ print(json.dumps(result))
                 with mock.patch('memvane.runtime.api.provider_run', side_effect=provider):
                     if phase == 'second':
                         self.run_verify()
-                    original = self._suppressions(VERIFY_VERDICT_KIND)
+                        original = self._first_review_records()
                     with mock.patch.object(worker, '_stale_after_verdict', side_effect=SystemExit('saved raw verdict')):
                         with self.assertRaises(SystemExit):
                             self.run_verify()
@@ -1657,7 +1670,7 @@ print(json.dumps(result))
                     self.assert_status('generated')
                     self.assertEqual(len(self.rows()), 1 if phase == 'first' else 2)
                     if phase == 'second':
-                        self.assertEqual(self._suppressions(VERIFY_VERDICT_KIND), original)
+                        self.assert_stopped_followup(jid, original, 'verify_settlement_exhausted')
                     else:
                         receipt = self._suppressions('verify_recheck')[CARD_REL]['payload']
                         self.assertEqual((receipt['state'], receipt['j1'], receipt.get('j2')), ('stopped', jid, None))
@@ -1686,6 +1699,7 @@ print(json.dumps(result))
                         mock.patch.object(time, 'time', return_value=base) as wall:
                     self.run_verify()
                     jid = self.rows()[-1]['job_id']
+                    initial = self._first_review_records()
                     self.run_verify()
                     for offset in ((30, 150, 750) if terminal else (30,)):
                         before = len(counts)
@@ -1695,7 +1709,48 @@ print(json.dumps(result))
                         wall.return_value = base + offset
                         self.run_verify()
                     self.run_verify()
+                    if terminal:
+                        self.assert_stopped_followup(jid, initial, 'requeue_exhausted')
                 self.assertEqual((len(self.rows()), self.rows()[-1]['job_id']), (2, jid))
                 self.assertEqual(counts, ['inconclusive'] + ['timeout'] * (4 if terminal else 1) + ([] if terminal else ['pass']))
                 self.assert_status('generated' if terminal else 'verified')
                 self.assertEqual(len(self._transitions()), int(not terminal))
+                if terminal:
+                    self.assert_closed_followup_after_retention_and_cli_recovery(initial, counts)
+
+    def _first_review_records(self):
+        latest = self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]
+        proofs = self._suppressions(VERIFY_PROOF_KIND)
+        self.assertEqual(latest['payload']['result'], 'inconclusive')
+        self.assertTrue(proofs)
+        return latest, proofs
+
+    def assert_stopped_followup(self, jid, initial, reason):
+        first, second = self.rows()
+        self.assertEqual((second['job_id'], second['state'], second['reason']),
+                         (jid, 'done', 'auto_reverify_stopped'))
+        saved = self._suppressions('verify_recheck')[CARD_REL]['payload']
+        self.assertEqual((saved['state'], saved['j1'], saved['j2'], saved['reason']),
+                         ('stopped', first['job_id'], jid, reason))
+        self.assertEqual(self._first_review_records(), initial)
+        self.assertEqual(self._transitions(), [])
+
+    def assert_closed_followup_after_retention_and_cli_recovery(self, initial, counts):
+        saved = self._suppressions('verify_recheck')
+        expected_calls = list(counts)
+        at = time.time() + 31 * 86400
+        cli = self.home / 'recover-claude'
+        with mock.patch.dict(os.environ, {'MEMVANE_EXTRACTOR_CLAUDE_BIN': str(cli)}), \
+                mock.patch('memvane.runtime.api.provider_run') as paid:
+            pipeline.maintain(self.root, wiki_root=self.card.parents[1], source_roots=[self.root], now=lambda: at)
+            self.assertEqual((self.rows(), self._suppressions('paid_attempt')), ([], {}))
+            config = self.config(verify={'builtins': ['claude']})
+            self.assertEqual(verify.reconcile_unreviewed(self.root, config)['queued'], 0)
+            self.assertEqual(self.run_verify(config=config)['processed'], 0)
+            cli.write_text('#!/bin/sh\nexit 1\n')
+            cli.chmod(0o700)
+            self.assertEqual(verify.reconcile_unreviewed(self.root, config)['queued'], 0)
+            self.assertEqual(self.run_verify(config=config)['processed'], 0)
+            paid.assert_not_called()
+        self.assertEqual((counts, self.rows(), self._suppressions('verify_recheck'), self._first_review_records()),
+                         (expected_calls, [], saved, initial))

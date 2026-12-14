@@ -695,7 +695,7 @@ def write_receipt(cur, target, proof, payload, now):
     )
 
 
-def _first_review_anchor(cur, target, job_id, job, verdict):
+def _first_review_anchor(cur, target, job_id, job, verdict, *, require_observed_inode=True):
     card_sha = verdict.get('cardSha256')
     revision = revisions_digest_of(job.get('sourceRevisions'))
     image, generations, _ = _target_ledger_evidence(cur, target, include_audit=False)
@@ -705,7 +705,8 @@ def _first_review_anchor(cur, target, job_id, job, verdict):
             or verdict.get('sourceRevisionsDigest') != revision):
         return None
     inode = image['payload'].get('inode')
-    if type(inode) is not int or (job.get('_verdict') and inode != job['_verdict'].get('verifyInode')):
+    if type(inode) is not int or (require_observed_inode and job.get('_verdict')
+                                  and inode != job['_verdict'].get('verifyInode')):
         return None
     return {'origin': generation['originKey'], 'generationId': generation['id'],
             'j1': job_id, 'inode': inode, 'cardSha256': card_sha,

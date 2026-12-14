@@ -259,6 +259,7 @@ const autoReverifyGuidance: Record<string, string> = {
   regeneration_extraction_exhausted: '인용 검사 실패 뒤 재생성 추출 1회를 소진했습니다.',
   regeneration_first_review_exhausted: '재생성 세대의 첫 검수 1회를 소진했습니다.',
   verify_disabled: '검수 설정이 꺼져 대기 중이던 자동 재검수를 종료했습니다.',
+  card_ownership_changed: '검수한 파일이 최초 게시한 카드와 달라 자동 재검수를 종료했습니다. 원문이나 재컴파일 가능 여부를 확인하세요.',
   verify_input_changed: '첫 검수 때와 검수 입력이나 모델 설정이 달라 자동 재검수를 종료했습니다.',
   permanent_provider_gate: '공급자 계정이나 사용 한도 때문에 자동 재검수를 종료했습니다.',
   verify_settlement_exhausted: '저장된 판정을 정산하는 작업이 반복해서 중단되어 자동 재검수를 종료했습니다.',

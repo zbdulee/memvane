@@ -641,6 +641,7 @@ with patch.object(workspace, 'selected', return_value=route), patch.object(works
 
     def test_a_later_approved_plan_respects_the_completed_regeneration_receipt(self):
         from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.pipeline.types import VERIFY_RETRO_PLAN_KEY
         from memvane.wiki.verify import api as verify, review_queue
 
         self._assert_regeneration_stops_without_rebilling(interrupted=False)
@@ -660,6 +661,23 @@ with patch.object(workspace, 'selected', return_value=route), patch.object(works
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             self.assertEqual(store.get_suppression('verify_recheck', target), receipt)
             self.assertEqual((len(store.generation_records()), store.open_verify_jobs()), (1, []))
+        with pipeline.open_pipeline(self.root) as store:
+            stale = receipt['payload']
+            current, = store.generation_records([target])
+            verdict = store.suppression_rows('verify_verdict')[target]
+            self.assertEqual((current['originKey'], verdict['bodyHash'], verdict['payload'],
+                              verdict['updatedNs'], store.open_verify_jobs()),
+                             (stale['anchor']['origin'], stale['proof'], stale['verdict'], stale['verdictNs'], []))
+            original_meta = store.meta_get
+            # Exercise the member check independently of the already published project plan.
+            with patch.object(store, 'meta_get', side_effect=lambda key: None
+                              if key == VERIFY_RETRO_PLAN_KEY else original_meta(key)):
+                self.assertTrue(store.publish_recheck_plan('racing-inventory', [stale], {}))
+            self.assertEqual(store.get_suppression('verify_recheck', target), receipt)
+            self.assertEqual((store.queued_jobs('source'), store.open_verify_jobs()), ([], []))
+        race = pipeline.pipeline_summary(self.root)['recheckPlan']
+        self.assertEqual((race['eligible'], race['regenerations'], race['excluded']),
+                         (0, 0, {'changed_or_already_handled': 1}))
         self.assertEqual((self.calls, self.queued()), ([SOURCE], []))
         self.assertIn('status: generated', (self.root / target).read_text(encoding='utf-8'))
 

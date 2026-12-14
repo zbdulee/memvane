@@ -940,9 +940,12 @@ print(json.dumps({{'source': worker.__file__, 'row': result, 'boundaryCalls': bo
                     for _ in range(3):
                         self.run_verify()
                 j1 = self.rows()[-1]
-                self.assertEqual((paid.call_count, counts, len(self.rows()), j1['state'], self._transitions()),
-                                 (3, ['inconclusive', 'inconclusive'], 2, 'done', []))
-                self.assertFalse(self._suppressions('verify_recheck')[CARD_REL]['payload'].get('j2'))
+                self.assertEqual((paid.call_count, counts, len(self.rows()), j1['state'], j1['reason'],
+                                  self._transitions()),
+                                 (3, ['inconclusive', 'inconclusive'], 2, 'done', 'auto_reverify_stopped', []))
+                saved = self._suppressions('verify_recheck')[CARD_REL]['payload']
+                self.assertEqual((saved['state'], saved['reason'], saved['j1'], saved.get('j2')),
+                                 ('stopped', 'requeue_exhausted', j1['job_id'], None))
                 self.assert_status('generated')
 
     def test_retroactive_first_prepay_gate_does_not_create_a_paid_attempt(self):

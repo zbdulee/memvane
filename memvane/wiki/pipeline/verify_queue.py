@@ -425,8 +425,12 @@ def reserve_followup(cur, insert_job, target, job_id, job, proof, verdict, now):
             return
         anchor = prior
     else:
-        anchor = _first_review_anchor(cur, target, job_id, job, verdict)
+        anchor = _first_review_anchor(cur, target, job_id, job, verdict, require_observed_inode=False)
         if not anchor or (prior.get('origin') == anchor['origin'] and prior.get('state') != 'initial_resumed'):
+            return
+        if raw.get('verifyInode') != anchor['inode']:
+            # Rule 1: close this generation without opening another paid review.
+            write_receipt(cur, target, proof, {**anchor, 'state': 'stopped', 'reason': 'card_ownership_changed'}, now)
             return
     competing = cur.execute(
         "SELECT 1 FROM verify_jobs AS other JOIN verify_jobs AS first ON first.job_id=? "
