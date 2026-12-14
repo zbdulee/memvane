@@ -1,0 +1,26 @@
+docs/dev/progress-1.1.17-skippaths.md
+  h_42d950683aaaea 529,636
+memvane/wiki/compile/job_extraction.py
+  h_42d950683aaaea 183-189
+memvane/wiki/compile/source_result.py
+  h_42d950683aaaea 8,162-200
+memvane/wiki/compile/tests/integration/test_compile_loop_110.py
+  h_42d950683aaaea 316,587-588,596,604,611,614,616,625,628
+memvane/wiki/compile/tests/integration/test_excluded_target_settlement.py
+  h_42d950683aaaea 726,729,738-739,741-742,751-760,857-865,868-871,873-874,1046-1050,1059,1061-1064
+memvane/wiki/compile/tests/integration/test_revision_skip.py
+  h_42d950683aaaea 441
+memvane/wiki/compile/wiki_compile_worker.py
+  h_42d950683aaaea 751-754,1058,1370-1371,1403-1404
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "fe3f667b3bfd3804ac58504a56cd5cee5a20b33a",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
