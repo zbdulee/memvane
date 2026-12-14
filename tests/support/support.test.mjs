@@ -158,7 +158,7 @@ test('moduleConcurrency defaults to 1, caps at 3, and couples with file concurre
   assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3' }, ['--test', '--test_concurrency', '3']), 1);
   assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3', MEMVANE_TEST_CONCURRENCY: '2' }, []), 1);
 
-  // Last part (part 5) and real model tests always stay serial.
+  // The last part (k == n) and real model tests always stay serial.
   assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3', MEMVANE_TEST_PART: '5/5' }, []), 1);
   assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3', MEMVANE_TEST_PART: '2/5' }, []), 3);
   assert.equal(moduleConcurrency({ MEMVANE_MODULE_CONCURRENCY: '3', QMD_DEVELOPMENT_GUARD_NONCE: 'nonce' }, []), 1);

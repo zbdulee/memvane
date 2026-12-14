@@ -30,7 +30,7 @@
 // (acknowledged with ACK\n) after proven cleanup; unacknowledged disconnect or
 // cleanup failure faults the broker and stops the guard. Without a broker,
 // applied file * module stays <= 3. Model tests, scale runs, shared focused runs,
-// resource-reduced runs and the last part (part 5) stay serial.
+// resource-reduced runs and the last part stay serial.
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -225,7 +225,7 @@ export function moduleConcurrency(env = process.env, execArgv = process.execArgv
   const parsed = parsePositiveInt(env?.[MODULE_CONCURRENCY_ENV]);
   const requested = parsed === null ? 1 : Math.min(MAX_MODULE_CONCURRENCY, parsed);
   if (requested <= 1) return 1;
-  // Real model tests and the last full-suite part (part 5) always stay serial.
+  // Real model tests and the last full-suite part always stay serial.
   if (isSerialOnlyEnv(env)) return 1;
   if (activeSlotSocket(env) !== null) {
     const budget = Math.min(MAX_TOTAL_CONCURRENCY, parsePositiveInt(env?.[MODULE_SLOT_BUDGET_ENV]));

@@ -51,7 +51,7 @@ CI runs on the release commit after the merge:
 | ID | Check | Evidence |
 |---|---|---|
 | P3 CI | Every job green on the release commit, including the macOS arm64 job on the system Python 3.9. | run URL |
-| P4 full suite | The CI parts of P3. A remote-host `npm test` in its own unedited worktree only for conditions CI does not cover. | run URL or five guard run ids |
+| P4 full suite | The CI parts of P3. A remote-host `npm test` in its own unedited worktree only for conditions CI does not cover. | run URL or seven guard run ids |
 
 The smoke runs on a separate machine's test account, never on the working
 machine. `scripts/release_smoke.py` runs on the operator's machine, reaches
