@@ -1,0 +1,42 @@
+docs/dev/progress-1.1.17-inconclusive-reverify.md
+  h_42d950683aaaea 439-508
+memvane/wiki/compile/backfill_work.py
+  h_42d950683aaaea 31-34,151-152,160,199-206,250,253-257,261-263
+memvane/wiki/compile/job_extraction.py
+  h_42d950683aaaea 312-313
+memvane/wiki/compile/tests/integration/test_age_prune.py
+  h_42d950683aaaea 106-107,1457-1475,1531-1539,1604,1631-1632
+memvane/wiki/compile/tests/integration/test_compile_loop_110.py
+  h_42d950683aaaea 20,29,33,76-83,94-95,161-559,574,578-592,618-808,812,828-829,833,836-871,874,877-878,910-948
+memvane/wiki/compile/tests/integration/test_discard_revival_and_recovery.py
+  h_42d950683aaaea 21,752,754,757-758,760-764,767-774
+memvane/wiki/compile/wiki_compile.py
+  h_42d950683aaaea 1183-1193,1295-1298
+memvane/wiki/compile/wiki_compile_worker.py
+  h_42d950683aaaea 1040,1162,1427-1428
+memvane/wiki/engines/tests/unit/test_adapter_isolation.py
+  h_42d950683aaaea 6,10,14-39
+memvane/wiki/pipeline/decisions.py
+  h_42d950683aaaea 272
+memvane/wiki/pipeline/queues.py
+  h_42d950683aaaea 206-207,271-272,282-283,286-293,295-296,300-305,311-312
+memvane/wiki/pipeline/retention.py
+  h_42d950683aaaea 204,207,217
+memvane/wiki/pipeline/types.py
+  h_42d950683aaaea 260
+memvane/wiki/verify/tests/integration/test_wiki_verify_worker.py
+  h_42d950683aaaea 211-212,220-221,366-404,514-515,521-523,530,532,534,536-577,579-580,585,588-589,592,595,597,599-601,604,607
+tests/support/durations.json
+  h_42d950683aaaea 360,365-366,410,448
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "d6049d8436bcb297dbb76c0d77f7aedb78feefc6",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
