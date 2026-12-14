@@ -1,0 +1,18 @@
+memvane/learning/tests/integration/global_admission_fixture.py
+  h_42d950683aaaea 83-84
+memvane/learning/tests/integration/test_global_admission_handoff_1117.py
+  h_42d950683aaaea 22-23
+memvane/learning/tests/integration/test_global_selector.py
+  h_42d950683aaaea 110-112,126-127,151-154
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "32b889ba4a527f52d9ccaba0e25d4f4767246cc1",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
