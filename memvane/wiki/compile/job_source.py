@@ -189,3 +189,24 @@ def capture_current_source(root, config, job, target, checkout, record, *, sourc
         record('skipped', 'regeneration_input_changed')
         return True, False, []
     return observed
+
+
+def regeneration_candidates(root, wiki_root, guard, candidates):
+    """Select an unambiguous identity through the same rules the card writer uses."""
+    from memvane.wiki.compile import wiki_compile
+
+    index = wiki_compile.build_identity_index(wiki_root)
+    original = root / guard['targetPath']
+    return [candidate for candidate in candidates if isinstance(candidate, dict)
+            and wiki_compile.lookup_identity(candidate, index)[1] == [original]]
+
+
+def reject_regeneration(root, source_job_id, claim_token, record):
+    from memvane.wiki.pipeline import api as pipeline
+
+    with pipeline.open_pipeline(root) as store:
+        # Rule 1: a stale claim must not close the active regeneration.
+        if not store.reject_regeneration_source(source_job_id, claim_token):
+            return False, True, []
+    record('skipped', 'regeneration_candidate_rejected')
+    return True, False, []

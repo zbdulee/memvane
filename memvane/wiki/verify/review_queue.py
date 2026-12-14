@@ -511,7 +511,7 @@ def _deferred_review_environment(root, config):
     return config, lambda job: observed(job.get('engine'))
 
 
-def auto_resume_state(root, config, job, publish):
+def auto_resume_state(root, config, job, publish, *, wait_for_restore=True):
     """Read the current image and only resume a stored pass on fresh source bytes."""
     from memvane.wiki.verify.wiki_verify_worker import source_freshness
 
@@ -531,7 +531,11 @@ def auto_resume_state(root, config, job, publish):
         return 'obsolete'
     if publish:
         freshness = source_freshness(root, config, job)
-        if freshness is None or freshness.get('state') != wiki_markers.FRESH:
+        if freshness is None:
+            return 'waiting'
+        if freshness['state'] == wiki_markers.STALE and not wait_for_restore:
+            return 'obsolete'
+        if freshness['state'] != wiki_markers.FRESH:
             return 'waiting'
     return 'ready'
 
@@ -720,8 +724,10 @@ def _inventory(root, config, store, selected_route, blocked, current):
 
 def _current_member(root, config, entry, blocked):
     job = entry['job']
-    return (job['targetPath'] not in blocked and auto_resume_state(
-        root, config, {**job, '_autoReverify': entry['anchor']}, True) == 'ready')
+    if job['targetPath'] in blocked:
+        return 'obsolete'
+    return auto_resume_state(root, config, {**job, '_autoReverify': entry['anchor']},
+                             True, wait_for_restore=False)
 
 
 def _publish_current_plan(root, config, store, plan_id, proposals, excluded, blocked):
@@ -731,7 +737,7 @@ def _publish_current_plan(root, config, store, plan_id, proposals, excluded, blo
         still_current = []
         for proposal in proposals:
             planned = proposal['reason'] is None or proposal.get('source') is not None
-            if planned and not _current_member(root, config, proposal, blocked):
+            if planned and _current_member(root, config, proposal, blocked) != 'ready':
                 excluded['plan_input_changed'] += 1
                 continue
             still_current.append(proposal)
@@ -769,7 +775,8 @@ def prepare_plan(root, config, store, selected_route, blocked):
         if entry.get('planId') != current['planId'] or entry.get('state') not in ('plan_review', 'plan_regenerate'):
             continue
         with workspace.card_write_lock(root), workspace.mutation_lock(root):
-            ready = _current_member(root, config, entry, blocked)
+            state = _current_member(root, config, entry, blocked)
             # Rule 1: the insert and plan-receipt CAS share one transaction.
-            store.consume_recheck_plan_entry(target, current['planId'], current=ready)
-    return False
+            store.consume_recheck_plan_entry(target, current['planId'],
+                                             current=None if state == 'waiting' else state == 'ready')
+    return store.has_recheck_plan_work()

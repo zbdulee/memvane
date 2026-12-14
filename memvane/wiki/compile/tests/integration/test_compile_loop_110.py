@@ -118,10 +118,7 @@ class CompileLoop(FixtureCase):
         self.calls.append(payload['source']['path'])
         return json.loads(json.dumps(self.answer)), None, 0
 
-    def _queue_regeneration_after_a_released_review_without_quotes(self):
-        from memvane.wiki.pipeline import api as pipeline
-        from memvane.wiki.verify import api as verify
-
+    def _prepare_released_card_without_quotes(self):
         self.config['compile']['verify']['enabled'] = True
         revision = self.project.revision(self.root / SOURCE)
         target = '.memvane/wiki/concepts/canoe.md'
@@ -157,6 +154,13 @@ with patch.object(workspace, 'selected', return_value=route), patch.object(works
 '''], input=json.dumps([str(self.root), self.config, job, image, manifest, self.bound]), cwd=bundle,
                                 text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+        return target
+
+    def _queue_regeneration_after_a_released_review_without_quotes(self):
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.verify import api as verify
+
+        target = self._prepare_released_card_without_quotes()
         with patch.object(engines, 'run_extractor') as fake:
             verify.run(self.root, self.config, self.config['compile'])
             fake.assert_not_called()
@@ -167,6 +171,212 @@ with patch.object(workspace, 'selected', return_value=route), patch.object(works
             source_job, = store.queued_jobs('source')
             self.assertEqual(source_job['payload']['source']['path'], SOURCE)
         return target, source_job['jobId']
+
+    def _run_regeneration_identity_candidates(self, names, *, accepted):
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.verify import api as verify
+
+        target, _ = self._queue_regeneration_after_a_released_review_without_quotes()
+        visible = self.root / target
+        before = visible.read_bytes()
+        self.answer = {'candidates': [{'title': name, 'summary': f'Body for {name}.',
+                                       'aliases': ['Canoe'] if name == 'Canoe alternate' else []}
+                                      for name in names]}
+        # A model's explicit path is not a substitute for card identity.
+        self.answer['candidates'][0]['targetPath'] = target
+        self.writer = self.real_writer
+        with patch.object(engines, 'run_extractor', return_value=({'verdict': 'pass', 'claims': [
+                {'claim': 'fixture', 'sourcePath': SOURCE, 'supported': True, 'quote': 'Synthetic source'},
+        ]}, None, 0)) as review:
+            for _ in range(2):
+                self.assertEqual(self.worker_pass()['remaining'], 0)
+                verify.run(self.root, self.config, self.config['compile'])
+            self.assertEqual(review.call_count, int(accepted))
+        self.assertEqual((self.calls, self.queued()), ([SOURCE], []))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            receipt = store.get_suppression('verify_recheck', target)['payload']
+            self.assertEqual((len(store.generation_records()), store.open_verify_jobs()), (1 + int(accepted), []))
+        if accepted:
+            self.assertEqual((receipt['state'], receipt['reason']), ('regenerated', 'regenerated'))
+            self.assertIn('Body for Canoe.', visible.read_text(encoding='utf-8'))
+            self.assertIn('status: verified', visible.read_text(encoding='utf-8'))
+        else:
+            self.assertEqual((receipt['state'], receipt['reason']),
+                             ('regeneration_stopped', 'regeneration_candidate_rejected'))
+            self.assertEqual(visible.read_bytes(), before)
+        self.assertEqual(list(visible.parent.glob('*.md')), [visible])
+
+    def test_regeneration_selects_the_identity_match_after_an_unrelated_candidate(self):
+        self._run_regeneration_identity_candidates(('Unrelated Kayak', 'Canoe'), accepted=True)
+
+    def test_regeneration_rejects_no_identity_match_even_with_an_explicit_path(self):
+        self._run_regeneration_identity_candidates(('Unrelated Kayak',), accepted=False)
+
+    def test_regeneration_rejects_two_matching_candidates_instead_of_choosing_one(self):
+        self._run_regeneration_identity_candidates(('Canoe', 'Canoe alternate'), accepted=False)
+
+    def test_regenerated_first_review_leaves_transport_retry_available_to_followup(self):
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.verify import api as verify
+
+        target, _ = self._queue_regeneration_after_a_released_review_without_quotes()
+        self.answer = {'candidates': [{'title': 'Canoe', 'summary': 'Regenerated synthetic route.'}]}
+        self.writer = self.real_writer
+        self.worker_pass()
+        calls = []
+
+        def provider(_argv, *, input, **_kwargs):
+            request = json.loads(input)
+            calls.append(request['card']['path'])
+            if len(calls) == 2:
+                raise subprocess.TimeoutExpired('verifier fixture', 1)
+            response = {'verdict': 'inconclusive' if len(calls) == 1 else 'pass', 'claims': [
+                {'claim': 'fixture', 'supported': True, 'sourcePath': SOURCE, 'quote': 'Synthetic source'},
+            ]}
+            response['_qmd'] = {'verifyInvocation': engines.planned_verify_invocation(request['engine'], request)}
+            return SimpleNamespace(returncode=0, stdout=json.dumps(response), stderr='')
+
+        now = time.time()
+        with patch('memvane.runtime.api.provider_run', side_effect=provider), \
+                patch.object(time, 'time', return_value=now) as clock:
+            verify.run(self.root, self.config, self.config['compile'])
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                followup, = store.open_verify_jobs()
+            self.assertNotIn('_regenerationReview', followup['payload'])
+            verify.run(self.root, self.config, self.config['compile'])
+            clock.return_value = now + 29
+            verify.run(self.root, self.config, self.config['compile'])
+            self.assertEqual(calls, [target, target])
+            clock.return_value = now + 30
+            verify.run(self.root, self.config, self.config['compile'])
+            verify.run(self.root, self.config, self.config['compile'])
+        self.assertEqual((calls, self.calls), ([target] * 3, [SOURCE]))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.verify_job(followup['jobId'])['reason'], 'verified')
+            self.assertEqual(store.open_verify_jobs(), [])
+        self.assertIn('status: verified', (self.root / target).read_text(encoding='utf-8'))
+
+    def test_exhausted_regeneration_source_closes_its_receipt_without_a_paid_call(self):
+        from memvane.wiki.pipeline import api as pipeline
+
+        target, job_id = self._queue_regeneration_after_a_released_review_without_quotes()
+        with pipeline.open_pipeline(self.root) as store:
+            for attempt in range(4):
+                # The normal claimer writes each claim. Its owner then disappears.
+                row, = store.claim_compile_jobs(1, 2**31 - 1, f'gone-{attempt}')
+                self.assertEqual(row['job_id'], job_id)
+                if attempt < 3:
+                    self.assertEqual(store.recover_dead_claims('source', is_alive=lambda _pid: False)['requeued'], 1)
+        self.assertEqual(self.worker_pass()['remaining'], 0)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            receipt = store.get_suppression('verify_recheck', target)['payload']
+            self.assertEqual((receipt['state'], receipt['reason']), ('regeneration_stopped', 'regeneration_source_exhausted'))
+            self.assertEqual((len(store.generation_records()), store.open_verify_jobs()), (1, []))
+        self.assertEqual(self.calls, [])
+
+    def _assert_regeneration_plan_waits_for_transient_card_io(self, *, repeated):
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.verify import api as verify
+
+        target = self._prepare_released_card_without_quotes()
+        visible = self.root / target
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            store_type = type(store)
+        publish = store_type.publish_recheck_plan
+        resolve = Path.resolve
+        failures = []
+        published = False
+
+        def after_publication(store, *args, **kwargs):
+            nonlocal published
+            result = publish(store, *args, **kwargs)
+            published = bool(result)
+            return result
+
+        def stat_path(path, *args, **kwargs):
+            if path == visible and published and len(failures) < (2 if repeated else 1):
+                failures.append(path)
+                raise OSError(5, 'fixture lost temporary card access')
+            return resolve(path, *args, **kwargs)
+
+        with patch.object(engines, 'run_extractor') as paid, patch.object(Path, 'resolve', stat_path), \
+                patch.object(store_type, 'publish_recheck_plan', after_publication):
+            first = verify.run(self.root, self.config, self.config['compile'])
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                receipt = store.get_suppression('verify_recheck', target)['payload']
+                self.assertEqual((receipt['state'], store.queued_jobs('source')), ('plan_regenerate', []))
+            self.assertGreater(first['remaining'], 0)
+            verify.run(self.root, self.config, self.config['compile'])
+            verify.run(self.root, self.config, self.config['compile'])
+            paid.assert_not_called()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            receipt = store.get_suppression('verify_recheck', target)['payload']
+            if repeated:
+                self.assertEqual((receipt['state'], receipt['reason'], store.queued_jobs('source')),
+                                 ('stopped', 'plan_input_unavailable', []))
+            else:
+                queued, = store.queued_jobs('source')
+                self.assertEqual((receipt['state'], receipt['sourceJobId']), ('regenerating', queued['jobId']))
+        self.assertEqual((len(failures), self.calls), (2 if repeated else 1, []))
+
+    def test_published_regeneration_member_retries_one_transient_io_failure(self):
+        self._assert_regeneration_plan_waits_for_transient_card_io(repeated=False)
+
+    def test_published_regeneration_member_closes_after_repeated_io_failure(self):
+        self._assert_regeneration_plan_waits_for_transient_card_io(repeated=True)
+
+    def test_regeneration_joins_exact_source_revision_and_recognizes_its_pending_review(self):
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.verify import api as verify
+
+        target = self._prepare_released_card_without_quotes()
+        self.assertEqual(verify.enqueue_manual_recompile(self.root, self.config, target)['status'], 'queued')
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            queued, = store.queued_jobs('source')
+        with patch.object(engines, 'run_extractor') as verify_paid:
+            verify.run(self.root, self.config, self.config['compile'])
+            verify_paid.assert_not_called()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.queued_jobs('source'), [queued])
+            joined = store.get_suppression('verify_recheck', target)['payload']
+        self.assertEqual((joined['sourceJobId'], joined['joinedSource']), (queued['jobId'], True))
+        self.answer = {'candidates': [{'title': 'Canoe', 'summary': 'An approved replacement.'}]}
+        self.writer = self.real_writer
+        self.assertEqual(self.worker_pass()['remaining'], 0)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            replacement, = store.open_verify_jobs()
+            receipt = store.get_suppression('verify_recheck', target)['payload']
+            self.assertEqual((replacement['payload']['kind'], len(store.generation_records())), ('replace', 2))
+            self.assertEqual((receipt['state'], receipt['reason']), ('regenerated', 'regenerated_pending_review'))
+        passed = {'verdict': 'pass', 'claims': [{'claim': 'fixture', 'supported': True,
+                                               'sourcePath': SOURCE, 'quote': 'Synthetic source'}]}
+        with patch.object(engines, 'run_extractor', return_value=(passed, None, 0)) as paid:
+            verify.run(self.root, self.config, self.config['compile'])
+            verify.run(self.root, self.config, self.config['compile'])
+            paid.assert_called_once()
+        self.assertEqual(self.calls, [SOURCE])
+        self.assertIn('status: verified', (self.root / target).read_text(encoding='utf-8'))
+
+    def test_revisionless_source_job_does_not_claim_a_regeneration_member(self):
+        from memvane.wiki.pipeline import api as pipeline
+        from memvane.wiki.verify import api as verify
+
+        target = self._prepare_released_card_without_quotes()
+        with pipeline.open_pipeline(self.root) as store:
+            self.assertTrue(store.append_compile_unless_open({
+                'trigger': 'post_tool_source', 'engine': 'claude',
+                'source': {'kind': 'file', 'path': SOURCE, 'collection': self.project.raw_name},
+            }))
+            old, = store.queued_jobs('source')
+        with patch.object(engines, 'run_extractor') as paid:
+            verify.run(self.root, self.config, self.config['compile'])
+            paid.assert_not_called()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            original, dedicated = store.queued_jobs('source')
+            receipt = store.get_suppression('verify_recheck', target)['payload']
+        self.assertEqual(original, old)
+        self.assertEqual((receipt['sourceJobId'], receipt['joinedSource']), (dedicated['jobId'], False))
+        self.assertEqual((dedicated['payload']['_recheckRegeneration']['targetPath'], self.calls), (target, []))
 
     def test_r35_missing_quote_regenerates_the_same_card_with_one_extraction_and_one_first_review(self):
         from memvane.wiki.pipeline import api as pipeline

@@ -267,7 +267,13 @@ class JobQueueMixin:
                 blob = ', pending_blob = NULL' if queue == 'verify' else ''
                 cur.execute(f"UPDATE {table} SET state = 'dropped', reason = ?, claim_pid = NULL, "
                             f'claim_token = NULL{blob}, updated_ns = ? WHERE job_id = ?', (reason, now, job_id))
-                dropped += cur.rowcount
+                changed = cur.rowcount
+                dropped += changed
+                if changed and queue == 'source':
+                    from memvane.wiki.pipeline.verify_queue import settle_regeneration_source
+
+                    # Rule 1: a dropped source and its regeneration receipt settle together.
+                    settle_regeneration_source(cur, job_id, now, failure='regeneration_source_exhausted')
         return dropped
 
     # Backfill checkpoints: the paid extraction answer of one frozen backfill item.

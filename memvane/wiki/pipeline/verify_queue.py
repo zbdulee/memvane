@@ -116,6 +116,15 @@ class VerifyQueueMixin:
     def regeneration_job(self, guard):
         return regeneration_job(self, guard)
 
+    def reject_regeneration_source(self, job_id, claim_token):
+        with self._write_tx() as cur:
+            if not cur.execute("SELECT 1 FROM compile_jobs WHERE job_id=? AND state='claimed' AND claim_token=?",
+                               (job_id, claim_token)).fetchone():
+                return False
+            # Rule 1: retain this reason if the source owner exits before finish_claim.
+            settle_regeneration_source(cur, job_id, time.time_ns(), failure='regeneration_candidate_rejected')
+            return True
+
     def stop_exhausted_auto_review(self, job_id, attempts):
         with self._write_tx() as cur:
             row = cur.execute("SELECT * FROM verify_jobs WHERE job_id=? AND state='claimed' AND attempt_count=?",
@@ -432,7 +441,8 @@ def reserve_followup(cur, insert_job, target, job_id, job, proof, verdict, now):
         reason = 'competing_review' if competing else 'model_identity_unavailable'
         write_receipt(cur, target, proof, {**anchor, 'state': 'stopped', 'reason': reason}, now)
         return
-    payload = {k: v for k, v in job.items() if k not in ('_verdict', '_settlementRetry', '_retroReview')}
+    payload = {k: v for k, v in job.items()
+               if k not in ('_verdict', '_settlementRetry', '_retroReview', '_regenerationReview')}
     payload.update(expectedTargetHash=anchor['cardSha256'], _autoReverify={**anchor, 'input': verify_input})
     followup = insert_job(cur, 'verify', payload, now)
     first = {'verdict': raw['verdict'], 'inconclusiveReasonClass': raw.get('inconclusiveReasonClass')}
@@ -543,8 +553,15 @@ def consume_plan_entry(store, target, plan_id, *, current, now):
         if (saved.get('planId') != plan_id or stage not in ('plan_review', 'plan_regenerate')
                 or not store.meta_get(VERIFY_RETRO_PLAN_KEY)):
             return False
-        if not current or not _proposal_current(cur, target, proof, saved):
+        if current is False or not _proposal_current(cur, target, proof, saved):
             write_receipt(cur, target, proof, {**saved, 'state': 'stopped', 'reason': 'plan_input_changed'}, now)
+            return False
+        if current is None:
+            if saved.get('consumeRetried'):
+                saved.update(state='stopped', reason='plan_input_unavailable')
+            else:
+                saved['consumeRetried'] = True
+            write_receipt(cur, target, proof, saved, now)
             return False
         if stage == 'plan_review':
             job = {**saved['job'], '_retroReview': {**saved['anchor'], 'planId': plan_id}}
@@ -556,9 +573,9 @@ def consume_plan_entry(store, target, plan_id, *, current, now):
             existing = cur.execute(
                 "SELECT job_id FROM compile_jobs WHERE source_path=? AND source_collection=? "
                 "AND state IN ('queued','claimed') AND "
-                "COALESCE(json_extract(payload_json,'$.contentRevision'), "
-                "json_extract(payload_json,'$._processedContentRevision'), ?)=? ORDER BY created_ns LIMIT 1",
-                (source['path'], source['collection'], revision, revision),
+                "COALESCE(json_extract(payload_json,'$._processedContentRevision'), "
+                "json_extract(payload_json,'$.contentRevision'))=? ORDER BY created_ns LIMIT 1",
+                (source['path'], source['collection'], revision),
             ).fetchone()
             if existing is None:
                 guard = {'planId': plan_id, 'targetPath': target, **saved['anchor']}
@@ -571,7 +588,20 @@ def consume_plan_entry(store, target, plan_id, *, current, now):
         return True
 
 
-def settle_regeneration_source(cur, job_id, now):
+def _joined_replacement_pending(cur, target, saved):
+    if not saved.get('joinedSource'):
+        return False
+    return cur.execute(
+        "SELECT 1 FROM verify_jobs, json_each(payload_json,'$.sourceRevisions') AS source "
+        "WHERE target_path=? AND state IN ('queued','claimed','deferred') "
+        "AND json_extract(payload_json,'$.kind')='replace' "
+        "AND json_extract(payload_json,'$.expectedTargetHash')=? "
+        "AND json_extract(source.value,'$.path')=? AND json_extract(source.value,'$.sha256')=? LIMIT 1",
+        (target, saved['cardSha256'], saved['source']['source']['path'], saved['source']['contentRevision']),
+    ).fetchone() is not None
+
+
+def settle_regeneration_source(cur, job_id, now, *, failure=None):
     rows = cur.execute(
         "SELECT key,body_hash,payload_json FROM suppressions WHERE kind=? "
         "AND json_extract(payload_json,'$.sourceJobId')=? AND json_extract(payload_json,'$.state')='regenerating'",
@@ -587,7 +617,8 @@ def settle_regeneration_source(cur, job_id, now):
         current = cur.execute("SELECT origin_key FROM card_generations WHERE target_path=? "
                               "AND origin_key LIKE 'publish:%' ORDER BY id DESC LIMIT 1", (row['key'],)).fetchone()
         joined_published = saved.get('joinedSource') and current and current['origin_key'] != saved['origin']
-        done = generation is not None or joined_published
+        pending = _joined_replacement_pending(cur, row['key'], saved) if not failure else False
+        done = generation is not None or joined_published or pending
         prefix = f'compile:{job_id}:'
         interrupted = cur.execute(
             "SELECT 1 FROM suppressions WHERE kind='paid_attempt' AND key>=? AND key<? AND "
@@ -595,7 +626,10 @@ def settle_regeneration_source(cur, job_id, now):
             "OR json_extract(payload_json,'$.failure')='single_entry_exhausted') LIMIT 1",
             (prefix, prefix + '\uffff'),
         ).fetchone()
-        reason = 'regenerated' if done else ('regeneration_extraction_exhausted' if interrupted else 'regeneration_no_card')
+        if done:
+            reason = 'regenerated_pending_review' if pending and not joined_published else 'regenerated'
+        else:
+            reason = failure or ('regeneration_extraction_exhausted' if interrupted else 'regeneration_no_card')
         write_receipt(cur, row['key'], row['body_hash'],
                       {**saved, 'state': 'regenerated' if done else 'regeneration_stopped',
                        'reason': reason}, now)

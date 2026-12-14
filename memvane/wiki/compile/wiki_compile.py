@@ -984,7 +984,7 @@ def _bind_writer_ticket(root, candidate, ticket):
     regeneration = context['regeneration']
     if regeneration:
         candidate['_recheckRegeneration'] = {**regeneration, 'sourceJobId': context['sourceJobId']}
-        candidate['targetPath'] = regeneration['targetPath']
+        candidate.pop('targetPath', None)
     return True
 
 

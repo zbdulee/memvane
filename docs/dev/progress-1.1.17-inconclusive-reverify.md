@@ -602,6 +602,15 @@ CodeGraphContext는 `repo_path`가 있어도 같은 이름의 다른 worktree �
 | 카드 frontmatter `status`, `publish_txns`, discard intent | `publish_first_card`·`publish_card`·`_commit_verified_image`·`discard_card_exchange`가 기존 게시 스탬프와 저장 intent를 사용한다. `recover_card_intents`·`process_row`·`auto_resume_state`와 freshness·lifecycle·대시보드가 상태를 읽는다. | `test_discard_transition`·`test_wiki_verify_worker`·`test_compile_loop_110`이 게시 및 교환을 확인한다. v1.1.16의 `publish_card`·`stamp_verification`·`discard_card_exchange`가 같은 게시·상태 구조를 쓴다. |
 | 자동 claim·비판정·단일 재생성 슬롯 | `_commit_verified_image`는 `_publish_pass`가 넘긴 `automatic_review_claim_current`에서 현재 claim과 영수증을 다시 확인한다. `_obtain_verdict`의 `_finish_non_verdict`는 자동 경로의 기존 판정 proof를 보존하고 `finish_verify_job`에서 종결한다. `track_paid_attempt`은 단일 슬롯 소진을 기록하고 `finish_claim`의 `settle_regeneration_source`가 이를 읽는다. | `test_discard_transition`·`test_compile_loop_110`가 만료 claim, 잘못된 자동 응답, 응답 저장 전 중단을 계수한다. 출시 v1.1.16은 현재 J1/J2 소유권과 단일 재생성 슬롯을 쓰지 않는다. |
 
+제품 호출 관계에서 `_publish_extracted`는 `process_job`에서 호출되며, `regeneration_candidates`는 일반 writer의 `build_identity_index`·`lookup_identity`를 사용한다. `_bind_writer_ticket`을 호출하는 writer `main`은 재생성용 추출 응답의 명시 경로를 제거하고, `_writer_preflight_result`가 일반 identity 해석 결과와 인계 대상을 대조한다. `reject_regeneration_source`·`drop_jobs`·`finish_claim`은 source 소유권 아래 `settle_regeneration_source`를 호출한다. `prepare_plan`·`_publish_current_plan`이 사용하는 `_current_member`는 일시 I/O와 변경된 입력을 구분한다. 저장 pass의 재개를 읽는 verify worker와 wake reader는 기존 원문 복귀 계약을 그대로 따른다.
+
+| 칸과 검증 범위 | 기대 상태와 유료 진입 |
+| --- | --- |
+| R35 후보 identity | `[다른 후보, 일치 후보]`는 원래 카드만 게시한다. 미일치·여러 일치는 `regeneration_candidate_rejected`로 닫고 원본을 보존한다. 소급 검수 0, 각 추출 1, 게시한 경우의 첫 검수 1, 거절 검수 0. |
+| R38 공개 후 I/O | 공개 인원과 비용을 고정한다. 소비가 일시적으로 실패하면 영수증에 표시하고 다음 pass에 한 번만 다시 읽는다. 실패가 반복되면 `plan_input_unavailable`로 끝낸다. 재확인과 종료 모두 유료 0. |
+| R42 합류 | 실제 처리 revision 또는 예약 revision이 동일한 일반 source에 합류한다. revision 없는 일반 source는 인계 증명이 될 수 없다. 정확히 합류한 작업이 기존 이미지의 같은 source revision으로 교체를 예약하면 `regenerated_pending_review`로 인계를 닫는다. 일반 추출 1과 교체 검수 1, 인계 추가 0. |
+| R45 source claim과 후속 검수 | source claim 소진 시 drop tx에서 `regeneration_source_exhausted`로 닫는다. 잠재 유료 진입 전 중단 fixture는 추출·검수 각 0. 재생성 세대에서 J1이 `inconclusive`이면 단일 슬롯 표지는 J1에서만 쓴다. J2 전송 실패 fixture는 추출 1·첫 검수 1·같은 J2의 timeout과 통과 각 1. |
+
 ### B단계 시험 매핑
 
 구조 검사는 등록된 제품 모듈과 기존 크기·공개 API 한도를 사용한다. 기존 `review_reload`에는 세대 결속, `verify_queue`에는 소급·재개 트랜잭션, `review_queue`에는 후보 수집과 계획 공개, `verification_stamp`에는 원문 스냅샷·인용 검사, `verdict_proof`에는 proof와 전이 조회를 둔다. 예약 rollback 시험은 격리 fixture의 SQLite 트리거로 실제 삽입을 실패시키며, 판정용 행은 실제 writer가 만든다.
@@ -648,6 +657,10 @@ CodeGraphContext는 `repo_path`가 있어도 같은 이름의 다른 worktree �
 | R34·R36–R37 (인용 정규화·경로·범위·문자열·중복 위치) | `memvane/wiki/verify/tests/integration/test_discard_transition.py::StageCDiscardTransitionTests.test_retroactive_quote_normalization_and_range_failures_do_not_spend_an_extra_review` |
 | R44 | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_r44_regeneration_with_an_empty_answer_is_not_bought_after_retention` |
 | R45 (추출과 첫 검수 중단) | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_r45_regeneration_interrupted_before_saving_the_answer_is_not_bought_again` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_r45_regenerated_card_keeps_the_reason_its_first_review_was_spent` |
+| R35 (일치 후보 하나의 선택, 미일치·다중 일치 거절) | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_regeneration_selects_the_identity_match_after_an_unrelated_candidate` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_regeneration_rejects_no_identity_match_even_with_an_explicit_path` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_regeneration_rejects_two_matching_candidates_instead_of_choosing_one` |
+| R38 (계획 공개 뒤 일시 I/O) | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_published_regeneration_member_retries_one_transient_io_failure` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_published_regeneration_member_closes_after_repeated_io_failure` |
+| R42 (정확한 revision의 일반 작업 합류와 교체 대기 표시) | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_regeneration_joins_exact_source_revision_and_recognizes_its_pending_review` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_revisionless_source_job_does_not_claim_a_regeneration_member` |
+| R45 (source claim 소진, 새 첫 검수와 후속 전송 재시도) | `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_exhausted_regeneration_source_closes_its_receipt_without_a_paid_call` · `memvane/wiki/compile/tests/integration/test_compile_loop_110.py::CompileLoop.test_regenerated_first_review_leaves_transport_retry_available_to_followup` |
 
 검증 스크립트는 A단계와 같은 정규식과 AST 조회를 사용한다. 이 절에서 추출 범위는 `### B단계 시험 매핑`부터 다음 `##`까지다.
 

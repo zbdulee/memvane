@@ -40,7 +40,8 @@ from memvane.wiki.workspace.api import (queue_lock_path as _queue_lock_path, saf
                                         parse_ts as _parse_ts)
 from memvane.wiki.compile import backfill_work, capacity, job_extraction, proof_progress, supersession, wiki_compile as wc
 from memvane.wiki.verify import api as wiki_verify
-from memvane.wiki.compile.job_source import SOURCE_FINGERPRINTS_KEY, capture_current_source, validate_source
+from memvane.wiki.compile.job_source import (SOURCE_FINGERPRINTS_KEY, capture_current_source, regeneration_candidates,
+                                            reject_regeneration, validate_source)
 from memvane.wiki.compile.job_source import source_fingerprints as source_fingerprints
 from memvane.learning.api import card_prompt_budget
 from memvane.wiki.card import api as wiki_freshness
@@ -1277,24 +1278,21 @@ def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answ
     """Freeze an answer before publishing candidates, then settle its refresh."""
     source_revision = observed.revision
     bound_pending = observed.pending_refresh
-    # **모델 출력 순회에 상한을 둔다.** `candidates` 길이는 extractor(모델)가 정하고 예전에는
-    # 어디에도 슬라이스가 없었다. 카드 1장마다 write-time dedup judge(유료)가 붙고 각 카드가
-    # verify 큐(유료)로 가므로, 상한이 없으면 **모델이 한 run의 과금 규모를 정한다**(실측: 큐
-    # 5건인데 모델이 카드 40장 → 한 run 유료 호출 205회). 프롬프트의 "쪼개지 말라"는 요청이지
-    # 한계가 아니다.
-    #
-    # 초과분은 **조용히 버리지 않고** 후보 레코드로 남긴다(제목만, 본문 없음). 잡을 큐에
-    # 되돌리지는 않는다 — 재처리는 extractor를 다시 부르는 것이고 그것은 같은 소스에 대한
-    # 이중 과금이다. 소스를 쪼개는 것이 올바른 해법이고 이 레코드가 그 신호다.
+    # Bound writer, dedup and verify work per source. Keep excess candidates observable.
     max_cards = max(1, min(
         int(budget_of(compile_cfg).get("cardsPerSource", 10) or 10), settings_types.MAX_CARDS_PER_SOURCE
     ))
-    regeneration = bool(job.get('_recheckRegeneration'))
-    max_cards = min(max_cards, (1 if regeneration else settings_types.MAX_CARDS_PER_SOURCE))
+    regeneration = job.get('_recheckRegeneration')
     frozen, extracted = backfill_work.prepare_writer_answer(root, job, source_revision, answer, frozen, capacity_queue)
     if extracted is None:
         return False, True, []
     candidates = extracted['candidates']
+    reject = partial(reject_regeneration, root, job_extraction.SOURCE_JOB_ID.get(),
+                     job_extraction.SOURCE_CLAIM.get(), record)
+    if regeneration:
+        candidates = regeneration_candidates(root, wiki_root, regeneration, candidates)
+        if len(candidates) != 1:
+            return reject()
     superseding = supersession.Outcomes(root, source_revision, candidates, max_cards)
     candidates = _bounded_candidates(candidates, max_cards, job, cpath)
     state = _RoundState(refresh_complete=bool(candidates))
@@ -1305,8 +1303,7 @@ def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answ
 
     _written, refused, _outcomes = compile_round(candidates, extracted_qmd)
     if regeneration and (refused or state.response_rejected):
-        record('skipped', 'regeneration_candidate_rejected')
-        return True, False, []
+        return reject()
     if not _finish_over_budget(
             root, refused, compile_round, extracted_qmd, state, answer, target, source_revision,
             selected_route, remaining_slots=max_cards - len(candidates), work=frozen,
