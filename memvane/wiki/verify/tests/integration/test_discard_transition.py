@@ -610,7 +610,7 @@ class StageCDiscardTransitionTests(VerifyCase):
         self._publish_real_card()
         counts = []
         native = self._review_provider(iter((INCONCLUSIVE, FAIL)), counts)
-        old_device = (self.root / CARD_REL).stat().st_dev
+        original = self.card.stat()
 
         class FileStat:
             def __init__(self, observed):
@@ -623,7 +623,9 @@ class StageCDiscardTransitionTests(VerifyCase):
         def after_reboot(observe):
             def observe_new_device(*args, **kwargs):
                 observed = observe(*args, **kwargs)
-                return FileStat(observed) if observed.st_dev == old_device else observed
+                if (observed.st_dev, observed.st_ino) == (original.st_dev, original.st_ino):
+                    return FileStat(observed)
+                return observed
             return observe_new_device
 
         with mock.patch('memvane.runtime.api.provider_run', side_effect=native) as paid:
@@ -632,9 +634,8 @@ class StageCDiscardTransitionTests(VerifyCase):
             with mock.patch.object(os, 'stat', after_reboot(os.stat)), \
                     mock.patch.object(os, 'lstat', after_reboot(os.lstat)), \
                     mock.patch.object(os, 'fstat', after_reboot(os.fstat)):
-                self.run_verify()
-                self.run_verify()
-            self.assertEqual(paid.call_count, 2)
+                reports = [self.run_verify(), self.run_verify()]
+            self.assertEqual(paid.call_count, 2, reports)
         self.assert_status('discarded')
         saved = self.rows()
         self.assertEqual([row['job_id'] for row in saved], [first['job_id'], followup['job_id']])
