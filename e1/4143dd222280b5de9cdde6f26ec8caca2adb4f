@@ -1,0 +1,14 @@
+memvane/wiki/lifecycle/tests/integration/test_stale_generated_lifecycle.py
+  h_42d950683aaaea 26,137
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "e14143dd222280b5de9cdde6f26ec8caca2adb4f",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
