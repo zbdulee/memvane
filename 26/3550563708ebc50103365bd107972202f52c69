@@ -1,0 +1,16 @@
+docs/dev/progress-1.1.17-inconclusive-reverify.md
+  h_42d950683aaaea 355,452-454
+memvane/wiki/compile/tests/integration/test_compile_loop_110.py
+  h_42d950683aaaea 460-504,1048,1064-1075
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "263550563708ebc50103365bd107972202f52c69",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
