@@ -137,7 +137,7 @@ test('the recorded durations keep every part of npm test under its target', () =
   assert.ok(REST_SECONDS > 0);
   for (const [index, seconds] of loads.entries()) {
     assert.ok(seconds <= PART_TARGET_SECONDS,
-      `part ${index + 1}/${PARTS} records ${Math.round(seconds)} s: add a part (parts.mjs PARTS, package.json, the CI matrix)`);
+      `part ${index + 1}/${PARTS} records ${Math.round(seconds)} s: add a part (parts.mjs PARTS, package.json, the CI matrix and the docs that state the part count)`);
   }
 });
 
