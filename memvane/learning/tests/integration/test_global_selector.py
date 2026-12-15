@@ -107,7 +107,9 @@ class _RecordingTrainer:
 
 
 class _TwoProjectGlobalFixture(EnabledInstall):
-    """Two real default-teacher projects sharing one isolated fixture HOME."""
+    """Real default-teacher projects sharing one isolated fixture HOME."""
+
+    enroll_second_project = True
 
     def setUp(self):
         super().setUp()
@@ -121,12 +123,22 @@ class _TwoProjectGlobalFixture(EnabledInstall):
             'TMPDIR': str(outside), 'LANG': 'C', 'USER': 'fixture', 'LOGNAME': 'fixture',
         }
         self._warm_receipt_for(self.root)
-        self.proj_b, self.built_b, self.root_b = self._enroll_second_project()
-        self._warm_receipt_for(self.root_b)
+        if self.enroll_second_project:
+            self.add_second_project()
         self.edits_a = 0
         self.edits_b = 0
         self.train_calls = []
         self.verify_calls = []
+        self.schedule_clock = 1796000000.
+        handoff = global_selector.handoff_from_project
+        def handoff_at_fixture_time(root, project, **options):
+            options.setdefault('now', self.schedule_clock)
+            return handoff(root, project, **options)
+        self.patches.enter_context(mock.patch.object(global_selector, 'handoff_from_project',
+            side_effect=handoff_at_fixture_time))
+        request = global_selector._offer_wake
+        self.patches.enter_context(mock.patch.object(global_selector, '_offer_wake',
+            side_effect=lambda groot, delay, queue=None: 'queued' if queue is None else request(groot, delay, queue=queue)))
         real_teacher = general_teacher.process_pending_default
         report = mock.Mock(side_effect=lambda *a, **k: dict(READY, observed_at_mono=time.monotonic()))
         for target, name, value in (
@@ -135,6 +147,10 @@ class _TwoProjectGlobalFixture(EnabledInstall):
                 (shared, 'resource_report', report),
                 (general_teacher, 'resource_report', report)):
             self.patches.enter_context(mock.patch.object(target, name, value))
+
+    def add_second_project(self):
+        self.proj_b, self.built_b, self.root_b = self._enroll_second_project()
+        self._warm_receipt_for(self.root_b)
 
     def _warm_receipt_for(self, ns_root: Path):
         pointer = json.loads((ns_root / 'active-checkpoint.json').read_text(encoding='utf-8'))
@@ -238,8 +254,10 @@ class _TwoProjectGlobalFixture(EnabledInstall):
 
     def run_global(self, *, now, force_check=False, ready=True, fail_train=False,
                    fail_prepare=None, fail_activate=None, queue=None, fault=lambda _: None):
-        probe = lambda _pol: dict(READY if ready else BUSY, observed_at_mono=time.monotonic())
-        coord = runtime_api.coordinator()
+        self.schedule_clock = now
+        tick = now - 1796000000.
+        probe = lambda _pol: dict(READY if ready else BUSY, observed_at_mono=tick)
+        coord = runtime_api.coordinator(clock=lambda: tick, wall=lambda: now)
         return global_selector.run_cycle(
             now=now,
             force_check=force_check,
@@ -282,20 +300,20 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
         with self.assertRaisesRegex(ValueError, 'invalid_wake_delay'):
             queue.offer(rules.WAKE_KIND, str(groot), now=1796300000.0, delay=10801)
 
-        # 3) Busy / non-idle resource check defers for 3 hours without training.
+        # 3) Resource pressure before admission leaves a short schedule obligation.
         t0 = 1796315400.0  # 2026-12-03T16:30:00+00:00 (2026-12-04 KST)
         deferred = self.run_global(now=t0, ready=False, queue=queue)
         self.assertEqual(deferred['status'], 'deferred_resource')
-        self.assertEqual(deferred['freshGold'], 1)
+        self.assertEqual(deferred['retryInSeconds'], 60)
         self.assertEqual(len(self.train_calls), 0)
 
-        # 4) Checking before 3 hours waits without training.
-        waiting = self.run_global(now=t0 + 3600.0, ready=True, queue=queue)
+        # 4) Checking before the retry waits without training.
+        waiting = self.run_global(now=t0 + 30., ready=True, queue=queue)
         self.assertEqual(waiting['status'], 'waiting_interval')
-        self.assertEqual(waiting['retryInSeconds'], 7200.0)
+        self.assertEqual(waiting['retryInSeconds'], 30.)
         self.assertEqual(len(self.train_calls), 0)
 
-        # 5) At +3 hours when idle/ready: trains on the 1 gold case, verifies load, switches atomically.
+        # 5) On the next admitted pass, train on one gold case and verify the switch.
         t1 = t0 + 10800.0  # 2026-12-03T19:30:00+00:00 (2026-12-04 KST)
         applied = self.run_global(now=t1, ready=True, queue=queue)
         self.assertEqual(applied['status'], 'applied', applied)
@@ -578,10 +596,10 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
         self.assertEqual(failed['status'], 'apply_blocked', failed)
         self.assertEqual(failed['reason'], 'load_failed')
         self.assertEqual(global_apply.readable(groot)['cycle_id'], g1['cycle_id'])
-        # Re-running same blocked batch does not spin-loop retraining.
+        # The apply-blocked batch is final: a later pass finds no trainable gold and does not retrain.
         calls_before = len(self.train_calls)
         again = self.run_global(now=t0 + 21600.0)
-        self.assertEqual(again['status'], 'blocked')
+        self.assertEqual(again['status'], 'no_new_gold')
         self.assertEqual(len(self.train_calls), calls_before)
 
         # 3) Recall fallback: when global pointer choose fails (load_failed), select_published falls back to project pointer!
@@ -768,10 +786,17 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
                 for i in range(rules.MAX_TRAIN_BATCH + 1)]
         batch, fresh = rules.select_training_batch(many, set())
         queue = mock.Mock()
-        res = {'status': 'applied'}
-        global_selector._schedule_remaining_fresh(Path('/unused'), batch, fresh, res, queue)
-        self.assertEqual((len(batch), len(fresh), res.get('remainingFreshGold')), (128, 129, 1))
+        queue.offer.return_value = 'queued'
+        groot = global_selector.global_root(create=False)
+        seq = global_apply.read_schedule(groot)['scheduleSeq']
+        remaining = len(fresh) - len(batch)
+        family = global_selector._target_family(groot, strict=True)
+        result = global_selector._finish_schedule(groot, now=self.schedule_clock, seq=seq,
+                                                  completed=None, remaining=remaining, queue=queue, family=family)
+        self.assertIsNone(result)
+        self.assertEqual((len(batch), len(fresh), remaining), (128, 129, 1))
         self.assertEqual(queue.offer.call_count, 1)
+        self.assertEqual(queue.offer.call_args.kwargs['delay'], rules.CHECK_INTERVAL_SECONDS)
 
         # 4) Crash after replacement pointer write + detach all projects -> restores incumbent G1
         #    and closes pending journal cleanly; wake ACKs.
@@ -903,6 +928,11 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
         self.run_project(self.project)
         winner = self.run_global(now=1796621601.0)
         self.assertEqual(winner['status'], 'applied', winner)
+        consumed_after, protected_after, _ = global_selector.rotation_membership(self.project)
+        self.assertEqual(len(consumed_after), 3)
+        self.assertEqual(winner['remainingFreshGold'], 1)
+        final = self.run_global(now=1796632401.0)
+        self.assertEqual(final['status'], 'applied', final)
         consumed_after, protected_after, _ = global_selector.rotation_membership(self.project)
         self.assertEqual(len(consumed_after), 4)
         self.assertEqual(protected_after, set())

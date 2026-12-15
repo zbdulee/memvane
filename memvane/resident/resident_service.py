@@ -24,7 +24,8 @@ from __future__ import annotations
 
 from contextlib import suppress
 from memvane.kernel.bundle_paths import PROVIDER_RELATIVE_PATH, WORKER_RELATIVE_PATH, bundle_file
-from memvane.runtime.api import background_bundle, environment
+from memvane.runtime.api import background_bundle, environment, hook_wake
+from memvane.learning.api import run_automatic_learning
 from memvane.provider.types import AttestationReadError
 from memvane.resident.types import INVALID_ATTESTATION as _INVALID_ATTESTATION, MOVED_PROOF as _MOVED_PROOF
 from memvane.resident.bundle_lifecycle import newer, wait_for_successor
@@ -694,7 +695,7 @@ def default_admit():
     from memvane.runtime.api import resource_report
     from memvane.resident.types import EMBED_POLICY
     # Indexing memory/pressure admission only; independent of learning demand and locks.
-    return Coordinator().index_check(EMBED_POLICY, resource_report(EMBED_POLICY, detailed=True))['ready']
+    return Coordinator().index_check(EMBED_POLICY, resource_report(EMBED_POLICY, detailed=True), mode='cold')['ready']
 
 
 def default_start_worker(manifest, admit, *, execution_state=None):
@@ -1018,8 +1019,10 @@ class Service:
                 self.tick()
             except Exception:
                 pass
-            if check and self.project_cleanup is not None and not self.draining.is_set():
-                self.project_cleanup.run()
+            if check:
+                if self.project_cleanup is not None and not self.draining.is_set():self.project_cleanup.run()
+                with suppress(OSError, ValueError):
+                    if run_automatic_learning(global_selector=True):hook_wake(recover=True)
             self.wake.wait(self.tick_seconds)
             self.wake.clear()
 
@@ -1429,9 +1432,7 @@ class Service:
                 self.retry.pop(project, None)
             elif reason == 'resource_deferred':
                 worker.state = 'resource_deferred'
-                # Keep real admission observations inside RECOVERY_MAX_GAP,
-                # independently of earlier model-start failures. Their retry
-                # budget remains on the startup-failure branch below.
+                # Take another fresh sample without consuming the startup-failure budget.
                 worker.retry_at = time.monotonic() + LOAD_RETRY_SECONDS[0]
             elif reason == 'identity_invalid':
                 worker.state = 'terminal'

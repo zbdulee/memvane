@@ -681,7 +681,9 @@ def _start_owner() -> None:
     try:
         from memvane.runtime import api as runtime_work
         if os.environ.get('QMD_RUNTIME_DISPATCH') != '1':
-            runtime_work.hook_wake()
+            from memvane.learning.api import run_automatic_learning
+            if run_automatic_learning(global_selector=True):runtime_work.hook_wake(recover=True)
+            else:runtime_work.hook_wake()
     except Exception:
         pass
 

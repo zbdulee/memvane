@@ -259,7 +259,8 @@ class _Preparation:
         if self.clock()>=self.deadline:raise ResourceDeferred('preparation_budget')
         if self.borrowed is not None:
             self.controller.check_owned_preparation(POLICY,self.report,self.borrowed);return
-        self.gate=(self.controller.preparation_step if self.foreground else self.controller.step)(POLICY,self.report)
+        self.gate=(self.controller.preparation_step(POLICY,self.report) if self.foreground else
+                   self.controller.step(POLICY,self.report,preparation=True))
         try:self.gate.__enter__()
         except BaseException:self.gate=None;raise
 

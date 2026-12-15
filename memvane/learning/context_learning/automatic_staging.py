@@ -81,6 +81,7 @@ def _quality_ready(train, validation, cohort, *, min_nonempty=0):
 
 def train_due_staged(root, policy, grant, *, trainer_factory=None, coordinator=None):
     from memvane.runtime.api import preparation
+    from memvane.runtime.types import WakeRetry
     from .shared import resource_report
     try:
         with preparation():prepared=_prepare_staged(root,policy,grant)
@@ -101,17 +102,23 @@ def train_due_staged(root, policy, grant, *, trainer_factory=None, coordinator=N
         from memvane.runtime.api import coordinator as Coordinator
         coordinator=coordinator or Coordinator()
         try:
-            from .trainer_footprint import admission_view
-            with coordinator.training(admission_view(root,policy),report) as lease:
+            from .trainer_footprint import OVER_CAP, admission_view, check_limit
+            check_limit(root, policy, job['id'])
+            with coordinator.training(admission_view(root,policy,bounded_training=True),report) as lease:
                 return _train_pinned(root,policy,grant,job,queue,train,validation,cohort_train,
                     trainer_factory=trainer_factory,claim_fd=claim,coordination=(coordinator,lease),continuation=continuation)
         except ResourceDeferred as exc:
-            queue.defer(job['id'],'inference' if 'inference' in str(exc) else 'resource')
+            if str(exc)==OVER_CAP:
+                # A fenced shape is closed, not deferred: the same members can only stop at the cap again.
+                return _block_over_cap(root,grant,queue,job['id'])
+            retry=WakeRetry.from_resource(exc)
+            queue.defer(job['id'],'inference' if 'inference' in str(exc) else 'resource',delay=retry.delay)
             # The admission result names the inner reason; the observation it judged is kept
             # beside it for the worker's ``learning.cycle`` row (diagnostic only).
             observed={key:report.get(key) for key in ('available_mib','total_mib','load_per_cpu')}
             record_resource_defer(root,{**(exc.report or {}),'observed':observed},reason=str(exc))
-            return {'status':'deferred_resource','cycle_id':job['id'],'next_retry':queue.get(job['id'])['retry_at']}
+            return {'status':'deferred_resource','cycle_id':job['id'],'reason':retry.reason,
+                    'next_retry':queue.get(job['id'])['retry_at'],'retryInSeconds':retry.delay}
 
 
 
@@ -122,6 +129,11 @@ def _cycle_event(project, outcome, **fields):
         emit('learning.cycle', decision=select_route(str(project), action='update'), outcome=outcome, **fields)
     except Exception:
         pass  # Diagnostic only: the cycle row and the job telemetry are the record.
+
+
+def _block_over_cap(root, grant, queue, cycle_id):
+    from .learning_queue import OVER_CAP
+    return _blocked_result(root, grant, queue.block(cycle_id, OVER_CAP))
 
 
 def _blocked_result(root, grant, job):
@@ -370,6 +382,8 @@ def _train_pinned(root,policy,grant,job,queue,train,validation,cohort_train,*,tr
             deferred = isinstance(exc, ResourceDeferred)
             if deferred:
                 record_resource_defer(root, exc.report, reason=str(exc))
+            from .trainer_footprint import record_limit
+            fenced = deferred and record_limit(root, policy, cycle_id, exc)
             # A time limit or a yield after the cursor moved is one slice of the work, not a
             # failed attempt (less work is left, however the slice ended): resumed from the cursor.
             advanced = (deferred or str(exc) == 'trainer_timeout') and _cursor_step(folder) > progress
@@ -381,21 +395,34 @@ def _train_pinned(root,policy,grant,job,queue,train,validation,cohort_train,*,tr
             with _db(root) as db:
                 db.execute("UPDATE cycles SET status=?,evidence=? "
                            "WHERE cycle_id=? AND status IN ('training','failed','deferred')",
-                    ('deferred' if deferred else 'failed', canonical({'reason': str(exc)[:80],
+                    ('deferred' if deferred and not fenced else 'failed', canonical({'reason': str(exc)[:80],
                                 'authorizationSha256': grant_sha,
                                 'trainEvidenceSha256': train_sha}), cycle_id))
-            from .learning_queue import unrepeatable
-            final=None if deferred else unrepeatable(str(exc)[:80])
-            if final:queue.block(cycle_id,final)  # the same again: closed, not rearmed
-            else:queue.defer(cycle_id,'trainer_progress' if advanced else 'resource' if deferred else 'trainer_failed',failure=not deferred)
+            if fenced:
+                return _block_over_cap(root, grant, queue, cycle_id)
+            delay = _requeue_after_trainer(queue, cycle_id, exc, deferred=deferred, advanced=advanced)
             if not deferred:
                 # A deferral gets the worker's own row; a failure names the trainer's frames.
                 _cycle_event(project, 'failed', cycle=cycle_id, reason=str(exc)[:80],
                              errorSite=getattr(exc, 'error_site', None))
             return {'status': 'deferred_resource' if deferred else 'failed', 'reason': str(exc)[:80],
-                    'cycle_id': cycle_id}
+                    'cycle_id': cycle_id, **({'retryInSeconds': delay} if deferred and delay is not None else {})}
     return _evaluate_staged(root,policy,grant,job,stage,train,validation,cohort_train,
         trainer_factory=trainer_factory,coordination=coordination)
+
+
+def _requeue_after_trainer(queue, cycle_id, exc, *, deferred, advanced):
+    """Close or defer the job a trainer attempt left; the retry delay it took, if any."""
+    from memvane.runtime.types import WakeRetry
+    from .learning_queue import PROGRESS_SECONDS, unrepeatable
+    final=None if deferred else unrepeatable(str(exc)[:80])
+    # A slice that moved comes back after the progress wait; a trainer deferral after its own delay.
+    delay=(PROGRESS_SECONDS if advanced else WakeRetry.from_resource(exc).delay
+           if isinstance(exc, ResourceDeferred) else None)
+    if final:queue.block(cycle_id,final)  # the same again: closed, not rearmed
+    else:queue.defer(cycle_id,'trainer_progress' if advanced else 'resource' if deferred else 'trainer_failed',
+                     failure=not deferred,delay=delay)
+    return delay
 
 
 def _evaluate_staged(root,policy,grant,job,stage,train,validation,cohort_train,*,trainer_factory,coordination):
@@ -465,8 +492,11 @@ def evaluate_pending(root,policy,cycle_id,*,trainer_factory=None,coordinator=Non
             return _evaluate_staged(root,policy,grant,job,stage,train,validation,cohort_train,
                 trainer_factory=trainer_factory,coordination=(controller,lease))
     except ResourceDeferred as exc:
-        evaluations.defer(evaluation['id'],'resource')
-        return {'status':'staged_evaluation_deferred','cycle_id':cycle_id,'reason':str(exc)}
+        from memvane.runtime.types import WakeRetry
+        retry=WakeRetry.from_resource(exc)
+        evaluations.defer(evaluation['id'],'resource',delay=retry.delay)
+        return {'status':'staged_evaluation_deferred','cycle_id':cycle_id,'reason':retry.reason,
+                'retryInSeconds':retry.delay}
 
 
 

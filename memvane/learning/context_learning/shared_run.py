@@ -306,10 +306,17 @@ def _global_handoff(root, project, policy, cfg):
         return None
     if not global_selector.delegates_training(root, project, cfg):
         return None
-    handed = global_selector.handoff_from_project(root, project)
-    status = ('global_selector_scheduled' if handed['status'] == 'global_selector_scheduled'
-              else 'global_selector_idle')
-    return {'status': status, 'global': handed['global']}
+    from memvane.runtime.types import WakeRetry
+    try:
+        handed = global_selector.handoff_from_project(root, project)
+    except _shared.ResourceDeferred as exc:
+        retry = WakeRetry.from_resource(exc)
+        return {'status': 'deferred_resource', 'reason': retry.reason, 'retryInSeconds': retry.delay}
+    details = handed['global']
+    result = {'status': handed['status'], 'global': details}
+    if handed['status'] in ('busy', 'deferred_resource'):
+        result['retryInSeconds'] = details.get('retryInSeconds', 60)
+    return result
 
 
 def _scoped_precheck(root, project, policy, cfg):

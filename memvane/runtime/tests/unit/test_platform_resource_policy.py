@@ -136,12 +136,16 @@ class MemoryBudget(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             root=Path(name).resolve();root.chmod(0o700);clock=[10.]
             c=Coordinator(root,clock=lambda:clock[0],wall=lambda:100+clock[0])
-            def attempt(available):
-                with c.step(self.policy,{**self.report,'available_mib':available,'observed_at_mono':clock[0]}):pass
-            with self.assertRaises(ResourceDeferred):attempt(3000)
-            clock[0]=11.
-            with self.assertRaises(ResourceDeferred):attempt(6436)
-            clock[0]=16.;attempt(6436)
+            def attempt(available, **sample):
+                report={**self.report,'available_mib':available,'observed_at_mono':clock[0],**sample}
+                with c.step(self.policy,report):pass
+            with self.assertRaises(ResourceDeferred) as denied:
+                attempt(6436,memory_pressure={'level':'warning','system_free_percent':5})
+            self.assertEqual(denied.exception.report['reason'],'os_memory_pressure')
+            clock[0]=14.
+            with self.assertRaises(ResourceDeferred) as recovering:attempt(6436)
+            self.assertEqual(recovering.exception.report['reason'],'resource_recovery_hysteresis')
+            clock[0]=15.;attempt(6436)
 
 
 

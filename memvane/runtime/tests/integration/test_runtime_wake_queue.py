@@ -37,6 +37,13 @@ class DrainThroughSeam(FixtureCase):
             columns = [row[1] for row in db.execute('PRAGMA table_info(wakes)')]
         self.assertEqual(columns, ['id', 'kind', 'target', 'revision', 'status', 'due', 'attempts', 'reason'])
 
+    def test_delayed_offer_uses_injected_wall_unless_now_is_supplied(self):
+        self.queue = api.wake_queue(self.root, wall=lambda: 100.)
+        self.assertEqual(self.queue.offer('global-selector', '/synthetic/global', delay=30), 'queued')
+        self.assertEqual(self.queue.offer('learning', '/synthetic/project', now=10., delay=15), 'queued')
+        self.assertEqual({row['kind']: row['due'] for row in self.rows()},
+                         {'global-selector': 130., 'learning': 25.})
+
     def test_wake_status_reads_only_the_requested_row(self):
         self.assertEqual(api.wake_cancel_status('laya-sync', '/synthetic/a', queue=self.queue),
                          {'wake': None, 'cancellations': []})
@@ -70,6 +77,23 @@ class DrainThroughSeam(FixtureCase):
             with self.queue.connect() as db:
                 self.assertEqual(db.execute('SELECT COUNT(*) FROM wake_overflow').fetchone()[0], 0)
 
+    def test_earlier_retained_selector_offer_moves_the_overflow_due_forward(self):
+        self.queue = api.wake_queue(self.root, wall=lambda: 6.)
+        with patch.object(runtime, 'MAX_WAKES', 3):
+            self.assertEqual(self.queue.offer('learning', '/a', now=0), 'queued')
+            self.assertEqual(self.queue.offer('learning', '/b', now=0), 'queued')
+            self.assertEqual(self.queue.offer('global-selector', '/g', now=0, delay=10800), 'retained')
+            self.assertEqual(self.queue.offer('global-selector', '/g', now=5), 'retained')
+            self.assertEqual(self.queue.offer('global-selector', '/g', now=7, delay=600), 'retained')
+            with self.queue.connect() as db:
+                self.assertEqual([tuple(row) for row in db.execute('SELECT at FROM wake_overflow')], [(5.,)])
+                db.execute("DELETE FROM wakes WHERE target='/a'")
+            promoted = {row['target']: row['due'] for row in self.rows()}
+        self.assertEqual(promoted, {'/b': 0., '/g': 6.})
+        ran = []
+        handle = lambda row: ran.append(row['target']) or True
+        self.assertEqual(self.drain(handle, wall=6., max_runs=5)['runs'], 2)
+        self.assertEqual((ran, self.rows()), (['/b', '/g'], []))
 
     def test_failed_laya_dispatch_retains_revision_and_fixed_reason(self):
         self.queue.put('laya-sync', '/synthetic/a', now=0)

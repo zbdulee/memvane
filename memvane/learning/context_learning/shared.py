@@ -264,7 +264,7 @@ def _project_key(project):
     return hashlib.sha256(str(Path(project).resolve()).encode()).hexdigest()
 
 
-def _consent(root, project):
+def _consent(root, project, *, strict=False):
     """Owner-private grant is independent of repository-controlled settings."""
     root, project = Path(root).resolve(), Path(project).resolve()
     path = root / "consents" / (_project_key(project) + ".json")
@@ -282,11 +282,12 @@ def _consent(root, project):
                               "capture": True, "localTraining": True,
                               "externalTeacher": value["externalTeacher"]})
     except (ValueError, OSError):
+        if strict:raise
         return False
 
 
-def _current_config(root, project):
-    if not _consent(root, project):
+def _current_config(root, project, *, strict=False):
+    if not (_consent(root, project, strict=True) if strict else _consent(root, project)):
         return None
     try:
         from memvane.settings import api as qmd_config
@@ -302,6 +303,7 @@ def _current_config(root, project):
             return None
         return cfg
     except (OSError, ValueError):
+        if strict:raise
         return None
 
 

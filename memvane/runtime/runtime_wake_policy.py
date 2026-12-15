@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import PurePath
 from memvane.runtime.types import (DROP_REASONS, Dropped, TargetMissing,
-                                   RETRY, DISPATCH_REASONS, DispatchFailure)
+                                   RETRY, DISPATCH_REASONS, DispatchFailure, WakeRetry)
 
 # Lower value runs first. learning, global-selector and auto share a class on
 # purpose: all are best-effort background work that must never starve Laya sync/compile.
@@ -177,6 +177,17 @@ def _compile_wait_due(kind, error, now, attempts):
     return None
 
 
+def _handler_outcome(done, error, now):
+    if error is not None:return None
+    if isinstance(done, WakeRetry):
+        return {'ack': False, 'due': now + done.delay, 'reason': done.reason,
+                'count': 0, 'revision_scoped': True}
+    if not done:return None
+    step = {'ack': True, 'due': now, 'reason': None, 'count': 0}
+    if isinstance(done, Dropped):step['drop'] = done.reason
+    return step
+
+
 def settle(attempts, *, done, now, error=None, kind=None, missing=None, preparing=None,
            reported=False, progress=None):
     """Decide what happens to a claimed wake after one execution.
@@ -205,10 +216,7 @@ def settle(attempts, *, done, now, error=None, kind=None, missing=None, preparin
     this wake that did not lower its backlog floor, this one included. Past
     ``COMPILE_PROGRESS_STREAK_CAP`` the retry is counted like any failure.
     """
-    if done and error is None:
-        if isinstance(done, Dropped):
-            return {'ack': True, 'due': now, 'reason': None, 'count': 0, 'drop': done.reason}
-        return {'ack': True, 'due': now, 'reason': None, 'count': 0}
+    if (step := _handler_outcome(done, error, now)) is not None:return step
     if (kind == 'laya-sync' and isinstance(error, DispatchFailure)
             and error.code == 'target_deferred' and error.detail in (
                 'deferred:pending:schema3_progress_ingest',

@@ -47,22 +47,27 @@ class RuntimeChecks(unittest.TestCase):
                     trainer.call('predict',{},self.root/'result.json',cwd=self.root)
     def test_pressure_rise_stops_after_committed_optimizer_group(self):
         from memvane.learning.context_learning.training_cursor import UpdateCursor,run_updates
-        clock=[self.report['observed_at_mono']]
-        c=Coordinator(self.root,clock=lambda:clock[0],wall=lambda:100+clock[0]);calls=[];report=[self.report]
+        clock=[1000.]
+        calm={**self.report,'observed_at_mono':clock[0]}
+        c=Coordinator(self.root,clock=lambda:clock[0],wall=lambda:100+clock[0]);calls=[];report=[calm]
         request={'artifact_path':str(self.root/'candidate.artifact')};groups=[[1],[2],[3]]
         @contextmanager
         def step():
             with c.step(self.policy,report[0]) as limits:yield limits
         guard=type('Guard',(),{'step':staticmethod(step)})()
         def update(group,size):
-            calls.append(group[0]);report[0]={**self.report,'memory_pressure':{'level':'warning'}}
+            calls.append(group[0])
+            clock[0]+=1
+            report[0]={**calm,'observed_at_mono':clock[0],
+                       'memory_pressure':{'level':'warning','system_free_percent':5}}
         def save(path):path.write_bytes(b'tiny-head');path.chmod(0o600)
-        with self.assertRaises(ResourceDeferred):
+        with self.assertRaises(ResourceDeferred) as stopped:
             run_updates(UpdateCursor(request,groups),groups,guard,update,save,lambda:{'cpu':[1],'mps':None})
+        self.assertEqual(stopped.exception.report['reason'],'os_memory_pressure')
         self.assertEqual(calls,[1]);self.assertEqual(UpdateCursor(request,groups).step,1)
-        report[0]=self.report
-        self.assertFalse(c.check(self.policy,report[0])['ready'])
-        clock[0]+=5;report[0]={**self.report,'observed_at_mono':clock[0]}
+        report[0]={**calm,'observed_at_mono':clock[0]}
+        self.assertEqual(c.check(self.policy,report[0])['reason'],'resource_recovery_hysteresis')
+        clock[0]+=5;report[0]={**calm,'observed_at_mono':clock[0]}
         run_updates(UpdateCursor(request,groups),groups,guard,
             lambda group,size:calls.append(group[0]),save,lambda:{'cpu':[1],'mps':None})
         self.assertEqual(calls,[1,2,3])

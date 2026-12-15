@@ -34,11 +34,13 @@ class DaemonMonitor(FixtureCase):
         module=self.monitor();from memvane.runtime import runtime_work
         q=runtime_work.WakeQueue(self.root);q.put('learning','/synthetic/a',now=0)
         c=Coordinator(self.root,clock=lambda:self.clock[0],wall=lambda:100+self.clock[0])
-        reports=iter([False,True,True]);alive=iter([True,True,True,False]);wakes=[]
-        def sample():return {**self.report,'ready':next(reports),'observed_at_mono':self.clock[0]}
+        pressure=iter([{'level':'warning','system_free_percent':5},self.report['memory_pressure']])
+        alive=iter([True,True,False]);wakes=[]
+        def sample():return {**self.report,'memory_pressure':next(pressure),'observed_at_mono':self.clock[0]}
         result=module.run(q,coordinator=c,probe=sample,wake=lambda:wakes.append(self.clock[0]),
             alive=lambda:next(alive),wait=lambda n:self.clock.__setitem__(0,self.clock[0]+n),wall=lambda:self.clock[0])
-        self.assertEqual(result['status'],'parent_closed');self.assertEqual(len(wakes),1)
+        self.assertEqual(result,{'status':'parent_closed','samples':2,'wakes':1})
+        self.assertEqual(wakes,[5.])
         self.assertEqual(len(q.pending()),1)
 
 

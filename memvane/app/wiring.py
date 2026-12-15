@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from memvane.runtime.types import Dropped, TargetMissing
+from memvane.kernel.resource_deferred import ResourceDeferred
+from memvane.runtime.types import Dropped, TargetMissing, WakeRetry
 
 
 def _missing_target(row):
@@ -69,7 +70,11 @@ def learning(row):
     if root is None:return maintenance_done
     if not ready(project):return False
     # The owned child handles teacher and trainer work off the wake dispatcher.
-    step=shared.learning_worker_step(root,project,row['revision'])
+    try:
+        step=shared.learning_worker_step(root,project,row['revision'])
+    except ResourceDeferred as exc:
+        return WakeRetry.from_resource(exc)
+    if isinstance(step,WakeRetry):return step
     return step['status'] not in ('running','started') and maintenance_done
 
 

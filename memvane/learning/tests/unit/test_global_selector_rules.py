@@ -53,6 +53,16 @@ class GlobalSelectorRulesTest(unittest.TestCase):
         self.assertEqual(len(capped_batch), rules.MAX_TRAIN_BATCH)
         self.assertEqual(len(all_fresh), rules.MAX_TRAIN_BATCH + 1)
 
+    def test_excluded_keys_are_neither_fresh_nor_replayed(self):
+        def item(rid, ts):
+            return {'project_root': '/proj-a', 'request_id': rid, 'captured_at': ts,
+                    'evidence_key': rules.case_evidence_key('/proj-a', rid, '1' * 64, '2' * 64, 'fam')}
+        old, blocked, new = item('r0', 1.0), item('r1', 2.0), item('r2', 3.0)
+        self.assertIsNone(rules.select_training_batch([blocked], set(), excluded={blocked['evidence_key']}))
+        batch, fresh = rules.select_training_batch([old, blocked, new], {old['evidence_key']},
+                                                   excluded={blocked['evidence_key']})
+        self.assertEqual(([c['request_id'] for c in batch], [c['request_id'] for c in fresh]), (['r2', 'r0'], ['r2']))
+
     def test_schedule_due_enforces_three_hour_cadence(self):
         due, rem = rules.schedule_due(None, now=1000.0)
         self.assertEqual((due, rem), (True, 0.0))

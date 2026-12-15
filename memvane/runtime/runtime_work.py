@@ -126,7 +126,7 @@ def foreground(namespace,*,coordinator=None):
 
 
 class WakeQueue:
-    def __init__(self,root=None):
+    def __init__(self,root=None,*,wall=None):
         from memvane.kernel.memvane_execution_guard import require_cached_plugin_for_live_write
         # Only a host-installed copy reads or writes the account's live queue.
         if root is None and not os.environ.get('MEMVANE_TEST_RUNTIME_ROOT'):
@@ -134,16 +134,17 @@ class WakeQueue:
         self.root=_private_state(Path(root) if root is not None else default_root())
         require_cached_plugin_for_live_write(self.root)
         self.path=self.root/'runtime-wakes.sqlite3'
+        self.wall=wall
 
     @contextmanager
-    def connect(self):
+    def connect(self, *, timeout=.2):
         fd=os.open(self.path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
         try:
             info=os.fstat(fd)
             if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
                     or info.st_mode&0o077 or info.st_nlink!=1):raise ValueError('unsafe_runtime_queue')
         finally:os.close(fd)
-        db=sqlite3.connect(self.path,timeout=.2);db.row_factory=sqlite3.Row
+        db=sqlite3.connect(self.path,timeout=timeout);db.row_factory=sqlite3.Row
         try:
             db.execute('PRAGMA synchronous=FULL')
             db.execute('CREATE TABLE IF NOT EXISTS wakes (id TEXT PRIMARY KEY,kind TEXT NOT NULL,target TEXT NOT NULL,revision INTEGER NOT NULL,status TEXT NOT NULL,due REAL NOT NULL,attempts INTEGER NOT NULL,reason TEXT)')
@@ -152,7 +153,7 @@ class WakeQueue:
             with db:yield db
         finally:db.close()
 
-    def offer(self,kind,target,*,now=None,pull_due=False,delay=0):
+    def offer(self,kind,target,*,now=None,pull_due=False,delay=0,if_missing=False):
         """'queued', 'retained' (capacity-deferred, promoted later) or 'dropped'.
 
         pull_due moves an existing row's backed-off due to now. Its attempt
@@ -167,16 +168,22 @@ class WakeQueue:
         if (type(delay) not in (int,float) or not 0<=delay<=MAX_OFFER_DELAY
                 or (delay and pull_due)):raise ValueError('invalid_wake_delay')
         key=wake_policy.wake_key(kind,target)
-        now=time.time() if now is None else now
-        with self.connect() as db:
+        now=(time.time() if self.wall is None else self.wall()) if now is None else now
+        with self.connect(timeout=0 if if_missing else .2) as db:
             db.execute('BEGIN IMMEDIATE')
             exists=db.execute('SELECT 1 FROM wakes WHERE id=?',(key,)).fetchone()
+            if if_missing and (exists or db.execute('SELECT 1 FROM wake_overflow WHERE id=?',(key,)).fetchone()):
+                return 'existing'  # The canonical row survives without a revision or due change.
             limit=wake_policy.capacity_limit(kind,MAX_WAKES)
             if exists or db.execute('SELECT COUNT(*) FROM wakes').fetchone()[0]<limit:
                 _upsert(db,key,kind,target,now,pull_due=pull_due,delay=delay);return 'queued'
             retained=(db.execute('SELECT 1 FROM wake_overflow WHERE id=?',(key,)).fetchone() is not None
                       or db.execute('SELECT COUNT(*) FROM wake_overflow').fetchone()[0]<wake_policy.MAX_OVERFLOW)
-            if retained:db.execute('INSERT INTO wake_overflow VALUES (?,?,?,?) ON CONFLICT(id) DO NOTHING',(key,kind,target,now))
+            if retained:
+                at=now+delay if kind=='global-selector' else now
+                # An earlier obligation wins over a retained later one; no overflow row is running.
+                db.execute('INSERT INTO wake_overflow VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET at=MIN(at,excluded.at)',
+                           (key,kind,target,at))
             _atomic_json(self.root/'runtime-wake-overflow.json',{'status':'deferred_queue_capacity',
                 'kind':kind,'key':key,'at':now,'limit':MAX_WAKES,'retained':retained})
             return 'retained' if retained else 'dropped'
@@ -199,8 +206,9 @@ class WakeQueue:
 
     def pending(self):
         with self.connect() as db:
-            _drop_retired(db,self.root,time.time())
-            _promote_overflow(db,time.time())
+            now=time.time() if self.wall is None else self.wall()
+            _drop_retired(db,self.root,now)
+            _promote_overflow(db,now)
             return [dict(row) for row in db.execute('SELECT * FROM wakes ORDER BY due,id')]
 
 
@@ -287,14 +295,38 @@ def _drop_retired(db,root,now):
 
 def _promote_overflow(db,now):
     """Move capacity-deferred wakes into free slots, oldest first."""
-    for row in db.execute('SELECT id,kind,target FROM wake_overflow ORDER BY at,id').fetchall():
+    for row in db.execute('SELECT id,kind,target,at FROM wake_overflow ORDER BY at,id').fetchall():
         if row['kind'] not in wake_policy.KINDS:
             continue
         exists=db.execute('SELECT 1 FROM wakes WHERE id=?',(row['id'],)).fetchone()
         if not exists and db.execute('SELECT COUNT(*) FROM wakes').fetchone()[0]>=wake_policy.capacity_limit(row['kind'],MAX_WAKES):
             continue
-        _upsert(db,row['id'],row['kind'],row['target'],now)
+        if row['kind']!='global-selector' or not exists:
+            due=max(row['at'],now) if row['kind']=='global-selector' else now
+            _upsert(db,row['id'],row['kind'],row['target'],due)
         db.execute('DELETE FROM wake_overflow WHERE id=?',(row['id'],))
+
+
+def _settle_row(db,root,row,step,error,now):
+    if step['ack']:
+        db.execute('DELETE FROM wakes WHERE id=? AND revision=?',(row['id'],row['revision']))
+        db.execute("UPDATE wakes SET status='pending',due=MAX(due,:due),attempts=0,"
+                   "reason=CASE WHEN reason=:delayed AND due>:due THEN reason ELSE NULL END WHERE id=:id",
+                   {'due':step['due'],'delayed':DELAYED_REASON,'id':row['id']})
+    elif step.get('revision_scoped'):
+        db.execute("UPDATE wakes SET status='pending',due=?,reason=? WHERE id=? AND revision=?",
+                   (step['due'],step['reason'],row['id'],row['revision']))
+        db.execute("UPDATE wakes SET status='pending' WHERE id=? AND revision<>? AND status='running'",
+                   (row['id'],row['revision']))
+    else:
+        # Rule 1: a manual request arriving during the path check still owns its immediate wake.
+        db.execute("UPDATE wakes SET status='pending',due=CASE WHEN :paths_wait AND revision!=:revision "
+                   "AND reason=:path_recheck THEN MIN(due,:due) ELSE :due END,"
+                   "attempts=attempts+:count,reason=:reason WHERE id=:id",
+                   dict(step,id=row['id'],revision=row['revision'],
+                        paths_wait=step['reason']==wake_policy.COMPILE_PATHS_UNAVAILABLE,
+                        path_recheck=RECHECK_PATHS_REASON))
+        _record_failure_detail(root,row,error,now)
 
 
 def drain(queue,*,execute,on_drop=None,on_stall=None,ready=None,clock=time.monotonic,wall=time.time,
@@ -362,22 +394,7 @@ def drain(queue,*,execute,on_drop=None,on_stall=None,ready=None,clock=time.monot
                 # An uncounted outcome in between (owner busy, target preparing) is no verdict on the backlog: the streak stays.
                 if step['ack'] or (not progressing and step['count']):_clear_missing(queue.root,row['id'],PROGRESS_FILE)
                 if step.get('stalled'):_record_stall(queue.root,row,waiting,step,wall(),on_stall=on_stall)
-                if step['ack']:
-                    # Revision-scoped ACK: a wake re-put while running survives, re-pended.
-                    db.execute('DELETE FROM wakes WHERE id=? AND revision=?',(row['id'],row['revision']))
-                    # The surviving newer revision starts a fresh retry history;
-                    # a delayed re-offer keeps its later due and its mark.
-                    db.execute("UPDATE wakes SET status='pending',due=MAX(due,:due),attempts=0,"
-                               "reason=CASE WHEN reason=:delayed AND due>:due THEN reason ELSE NULL END WHERE id=:id",
-                               {'due':step['due'],'delayed':DELAYED_REASON,'id':row['id']})
-                else:
-                    # Rule 1: a manual request arriving during the path check still owns its immediate wake.
-                    db.execute("UPDATE wakes SET status='pending',due=CASE WHEN :paths_wait AND revision!=:revision "
-                               "AND reason=:path_recheck THEN MIN(due,:due) ELSE :due END,"
-                               "attempts=attempts+:count,reason=:reason WHERE id=:id",
-                               dict(step,id=row['id'],revision=row['revision'],paths_wait=step['reason']==wake_policy.COMPILE_PATHS_UNAVAILABLE,
-                                    path_recheck=RECHECK_PATHS_REASON))
-                    _record_failure_detail(queue.root,row,error,wall())
+                _settle_row(db,queue.root,row,step,error,wall())
         return {'status':'pending' if queue.pending() else 'drained','runs':runs}
     finally:os.close(fd)
 
@@ -606,42 +623,12 @@ def _after_timer(queue,outcome):
         time.sleep(TIMER_CHUNK_SECONDS)
 
 
-def timer(queue,*,wake_once=None,wall=time.time,clock=time.monotonic,sleep=time.sleep,
-          max_seconds=TIMER_MAX_SECONDS):
-    """Wake a worker whenever a row falls due; hold no worker lease meanwhile.
 
-    The caller holds ``runtime-wake-timer.lock``. Returns 'empty' once the
-    queue has no row, 'expired' at ``max_seconds`` (the caller arms a
-    successor), 'gone' when the queue cannot be read (a moved root) or
-    'uninstalled' when no host has MemVane enabled (no successor is armed).
-    """
-    wake_once=wake_once or (lambda item: _wake(item, background=True))
-    deadline=clock()+max_seconds
-    while True:
-        try:rows=queue.pending()
-        except (OSError,ValueError,sqlite3.Error):return 'gone'
-        rows=[row for row in rows if row['kind'] in wake_policy.KINDS]
-        if not rows:return 'empty'
-        if clock()>=deadline:return 'expired'
-        # No host has MemVane enabled any more: the rows stay queued and no process waits on them.
-        if _uninstalled():return 'uninstalled'
-        if not BACKGROUND_BUNDLE.intact() or not getattr(BACKGROUND_BUNDLE, 'preferred_background', lambda: True)():
-            # Keep the lease until the host finishes installing a successor;
-            # otherwise no process remains to wake the durable queue.
-            if host_bundle.background_installed() is not None:return 'bundle_changed'
-            sleep(TIMER_CHUNK_SECONDS)
-            continue
-        if clock()>=deadline:return 'expired'
-        now=wall();earliest=min(row['due'] for row in _own_view(queue.root,rows,now))
-        if earliest<=now:
-            try:wake_once(queue)
-            except (OSError,ValueError,sqlite3.Error):return 'gone'
-            # A spawned or running worker settles what is due; look again
-            # after one chunk for what its backoff leaves.
-            delay=TIMER_CHUNK_SECONDS
-        else:
-            delay=min(earliest-now,TIMER_CHUNK_SECONDS)
-        sleep(max(TIMER_MIN_SLEEP_SECONDS,min(delay,deadline-clock())))
+def timer(queue, *, wake_once=None, reconcile=None, wall=time.time, clock=time.monotonic,
+          sleep=time.sleep, max_seconds=TIMER_MAX_SECONDS):
+    from .runtime_wake_timer import timer as run
+    return run(queue, wake_once=wake_once, reconcile=reconcile, wall=wall, clock=clock,
+               sleep=sleep, max_seconds=max_seconds)
 
 
 def _handoff(*, background=False):
@@ -731,8 +718,10 @@ def _drain_and_rewake(queue,fd,*,execute,on_drop=None,on_stall=None):
             wake(background=True)
 
 
-def hook_wake():
+def hook_wake(*,recover=False):
     if os.environ.get('QMD_SANDBOX') or os.environ.get('QMD_SETUP_GUARD_FIXTURE')=='1':return
+    # Not checked: a timer that cannot arm here is armed by the wake below or the next hook.
+    if recover:_timer_available(WakeQueue())
     wake()
 
 
@@ -775,8 +764,9 @@ def snapshot_readonly(root=None):
     return out
 
 
-def main(argv, *, execute, on_drop=None, on_stall=None):
-    if argv==['wake']:hook_wake();return 0
+def main(argv, *, execute, on_drop=None, on_stall=None, reconcile=None, recovery_pending=None):
+    if argv==['wake']:
+        hook_wake(recover=recovery_pending() if recovery_pending is not None else False);return 0
     if argv[:1]==['snapshot-readonly'] and len(argv) in (1,2):
         execute(snapshot_readonly(argv[1] if len(argv)==2 else None));return 0
     if argv[:1]==['worker'] and len(argv)==2:
@@ -787,8 +777,11 @@ def main(argv, *, execute, on_drop=None, on_stall=None):
         queue=WakeQueue();fd=int(argv[1]);info=os.fstat(fd)
         expected=(queue.root/TIMER_LOCK).stat()
         if (info.st_dev,info.st_ino)!=(expected.st_dev,expected.st_ino):raise ValueError('runtime_timer_lease_changed')
-        try:outcome=timer(queue)
+        try:outcome=timer(queue,reconcile=reconcile)
         finally:os.close(fd)
+        if recovery_pending is not None and outcome=='expired' and recovery_pending():
+            # Not checked: _after_timer below retries an unavailable host the same way.
+            _timer_available(queue,background=True)
         _after_timer(queue,outcome)
         return 0
     if argv[:1]==['handoff'] and len(argv)==2:

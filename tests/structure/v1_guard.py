@@ -262,6 +262,27 @@ _TEST_G1_EXCEPTIONS = {
     # The learning wake's transition table drives the queue and the dispatcher that own the row.
     ('memvane/learning/tests/statemachine/test_m09_wake.py', 'memvane.runtime.runtime_work'): 'the wake row writers of the learning kind',
     ('memvane/learning/tests/statemachine/test_m09_wake.py', 'memvane.runtime.runtime_wake_policy'): 'the retry cap of the learning kind',
+    # Recovery integration spans the selector writer, queue owner, and deployed lifecycle handlers.
+    ('memvane/learning/tests/integration/global_admission_fixture.py', 'memvane.runtime.runtime_work'): 'drain the real revision-scoped selector wake with a virtual clock',
+    ('memvane/learning/tests/integration/test_global_admission_apply_1117.py', 'memvane.runtime.runtime_work'): 'timer and worker lease validation after interruption',
+    ('memvane/learning/tests/integration/test_global_admission_apply_1117.py', 'memvane.app.entry_commands'): 'application lifecycle arms the existing wake timer',
+    ('memvane/learning/tests/integration/test_global_admission_handoff_1117.py', 'memvane.runtime.runtime_work'): 'real dispatch preflight uses virtual samples before computing',
+    ('memvane/learning/tests/integration/test_global_admission_ledger_1117.py', 'memvane.runtime.runtime_work'): 'durable wake capacity, promotion and settlement',
+    ('memvane/learning/tests/integration/test_global_admission_recovery_1117.py', 'memvane.runtime.runtime_work'): 'reconcile and settle the running revision in its actual transaction',
+    ('memvane/learning/tests/integration/test_project_admission_1117.py', 'memvane.runtime.runtime_work'): 'real project wake dispatch and retry timing under a virtual clock',
+    ('memvane/learning/tests/integration/test_project_admission_1117.py', 'memvane.app.wiring'): 'the app must propagate project preflight instead of acknowledging the wake',
+    # The A matrix judges each caller at its own product boundary; the learning callers reuse its latch cells.
+    ('memvane/runtime/tests/integration/test_admission_matrix_1117.py', 'memvane.resident.resident_service'): 'resident cold start through Service._load_attested and its installed admit callback',
+    ('memvane/runtime/tests/integration/test_admission_matrix_1117.py', 'memvane.resident.tests.support'): 'synthetic resident provider manifest',
+    ('memvane/runtime/tests/integration/test_admission_matrix_1117.py', 'memvane.recall.selected_recall'): 'recall vector source admission and its keyword provider fallback',
+    ('memvane/runtime/tests/integration/test_admission_matrix_1117.py', 'memvane.recall.recall_scope'): 'count the sync and provider wakes a refused recall sends',
+    ('memvane/learning/tests/integration/test_admission_matrix_learning_1117.py', 'memvane.runtime.tests.integration.test_admission_matrix_1117'): 'the shared A-matrix latch cells written by both writers',
+    ('memvane/learning/tests/integration/test_project_admission_1117.py', 'memvane.runtime.tests.integration.test_admission_matrix_1117'): 'the 1.1.16 latch writer of the A matrix',
+    # The hook and resident lifecycles read the Selector's durable obligation that its own writer leaves.
+    ('memvane/host/tests/integration/test_start_owner_recovery_1117.py', 'memvane.learning.context_learning'): 'Selector schedule writer and the hook-side recovery hint',
+    ('memvane/host/tests/integration/test_start_owner_recovery_1117.py', 'memvane.learning'): 'the learning modules a hook start may load',
+    ('memvane/resident/tests/integration/test_tick_selector_recovery_1117.py', 'memvane.learning.context_learning'): 'Selector schedule writer for the resident tick',
+    ('memvane/resident/tests/integration/test_admission_recovery.py', 'memvane.recall.selected_recall'): 'query and cold launch share the coordinator with independent live samples',
     # LP-1 drives middle edits through the real in-process posttool hook capture slot after cold run-hook checks.
     ('memvane/learning/tests/lp1.py', 'memvane.host.host_response'): 'posttool hook capture slot boundary',
     # Reattestation E2E drives the real resident with a model-free socket worker.

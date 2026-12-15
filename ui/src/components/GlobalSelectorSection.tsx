@@ -6,6 +6,7 @@ import type {
   WakeQueueItem,
 } from '../api/types';
 import {formatClock, formatCount, safeText} from '../text';
+import {globalSelectorJobStatus, globalSelectorRetryLabel} from '../globalSelectorRetry';
 import {Badge, type Tone} from './Badge';
 
 const DEFAULT_POLICY: GlobalSelectorPolicy = {
@@ -19,7 +20,9 @@ const CYCLE_STATUS_LABEL: Record<string, string> = {
   trained: '학습 완료',
   applied: '적용 완료',
   failed: '실패',
-  deferred: '자원 보류',
+  deferred: '상태 확인 대기',
+  blocked: '학습 중단',
+  superseded: '대체됨',
   rejected: '미적용',
 };
 
@@ -76,15 +79,29 @@ function statusFromWake(wake: WakeQueueItem, runText: string): StatusView {
   return {tone: 'blue', label: '점검 예약됨', detail: runText};
 }
 
+const IDLE: StatusView = {tone: 'muted', label: '유휴 대기', detail: '새 정답 사례가 쌓이면 점검을 예약합니다.'};
+
 function statusFromState(state: GlobalSelectorState | null | undefined, wakesObserved: boolean): StatusView {
-  const latest = state?.recentCycles?.[0];
-  if (latest?.status === 'training') {
-    return {tone: 'green', label: '학습 진행 중', detail: safeText(latest.cycleId)};
-  }
   if (!wakesObserved) {
     return {tone: 'muted', label: '대기열 확인 불가', detail: null};
   }
-  return {tone: 'muted', label: '유휴 대기', detail: '새 정답 사례가 쌓이면 점검을 예약합니다.'};
+  const current = state?.currentJob;
+  if (!current) return IDLE;
+  const job = globalSelectorJobStatus(current, safeText(current.cycleId), formatClock);
+  if (job?.stopped) return {tone: 'amber', label: job.label, detail: job.detail};
+  if (job !== undefined || ['queued', 'trained'].includes(current.status)) {
+    return {tone: 'amber', label: '재시도 예약 복구 대기', detail: job?.label ?? safeText(current.cycleId)};
+  }
+  return IDLE;
+}
+
+function statusForScheduledWake(state: GlobalSelectorState | null | undefined, wake: WakeQueueItem, runText: string | null): StatusView {
+  const current = state?.currentJob;
+  const job = globalSelectorJobStatus(current, runText, formatClock);
+  if (job !== undefined) {
+    return {tone: 'amber', label: job.label, detail: job.detail ?? (job.stopped && current ? safeText(current.cycleId) : null)};
+  }
+  return statusFromWake(wake, runText ?? '예정됨');
 }
 
 function globalStatus(
@@ -98,7 +115,7 @@ function globalStatus(
   if (pending !== null) {
     return {tone: 'blue', label: '모델 전환 진행 중', detail: `${safeText(pending.cycle_id)} · ${phaseText(pending.phase)}`};
   }
-  if (wake !== null) return statusFromWake(wake, runText ?? '예정됨');
+  if (wake !== null) return statusForScheduledWake(state, wake, runText);
   return statusFromState(state, wakesObserved);
 }
 
@@ -196,7 +213,7 @@ function RecentGlobalCycles({cycles}: {cycles: readonly GlobalSelectorCycle[]}) 
               {cycles.map(row => (
                 <tr key={row.cycleId}>
                   <td class="mono">{cycleLabel(row)}</td>
-                  <td>{CYCLE_STATUS_LABEL[row.status] ?? safeText(row.status)}</td>
+                  <td>{globalSelectorRetryLabel(row.status) ?? CYCLE_STATUS_LABEL[row.status] ?? safeText(row.status)}</td>
                   <td>{formatClock(row.startedAt)}</td>
                   <td>{formatClock(row.completedAt ?? row.finishedAt)}</td>
                 </tr>

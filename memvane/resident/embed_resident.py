@@ -482,13 +482,12 @@ def admit_query(*, coordinator=None, report=None):
     from memvane.resident.types import EMBED_POLICY
 
     try:
-        # Indexing admission stays separate from learning demand/gates; only
-        # missing/unreadable state defers the query.
+        # Warm queries check live resources without touching batch recovery state.
         controller = coordinator or Coordinator()
         observed = (report if report is not None else
                     resource_report(EMBED_POLICY, detailed=True,
                                     deadline=time.monotonic() + 1))
-        verdict = controller.index_check(EMBED_POLICY, observed)
+        verdict = controller.index_check(EMBED_POLICY, observed, mode='query')
     except Exception as exc:
         raise ResourceDeferred('laya_query_resource_deferred') from exc
     if verdict.get('ready') is not True:
