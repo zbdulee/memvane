@@ -110,12 +110,9 @@ def settings_slug(name):
 
 
 def _minimal_skip_paths(value):
-    """유효한 skipPaths(비어 있지 않은 문자열 목록)면 복사본, 아니면 None."""
-    if value is None:
-        return []
-    if not isinstance(value, list) or any(not isinstance(item, str) or not item for item in value):
-        return None
-    return list(value)
+    """Preserve the well-formed array for the reader's scoped pattern policy."""
+    from memvane.settings.skip_patterns import pattern_list
+    return pattern_list(value)
 
 
 def _learning_blocks(raw):

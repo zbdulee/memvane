@@ -8,15 +8,15 @@ event then stays unresolved, which is right for recall freshness, and the next
 worker pass would enqueue and pay for the same attempt again, forever.
 
 This module records that the attempt for one event and one source content is
-over. Only the compile side reads it: recovery and the idle check skip a
-settled event. The pending ledger itself is never written here and recall
-keeps reading the event as unresolved.
+over. Recovery and the idle check skip a settled event. Lifecycle reads the
+same settlement before scheduling source refreshes. Recall keeps reading the
+event as unresolved until a card proves the revision.
 
 The record is the event's ``settled`` state in ``wiki-pipeline.sqlite3``. It counts only while
 its event id is the source's latest unresolved one and the source content is
 still the settled one, so a new edit (a new event) and a change of bytes
 without an event are both attempted again. An attempt that ended on an outage
-(``EXPIRING_REASONS``) is settled for a day only. A missing or unreadable ledger means
+is settled for a day only. A missing or unreadable ledger means
 "nothing settled": the cost is one more attempt, never a skipped one.
 """
 from __future__ import annotations
@@ -26,14 +26,10 @@ import re
 import time
 
 from memvane.wiki.pipeline import api as pipeline
+from memvane.wiki.pipeline.types import refresh_settlement_expired
 
 _SHA = re.compile(r'[0-9a-f]{64}\Z')
 _REASON_BYTES = 80
-# Attempts that ended on an outage, not on the content: every CLI of a job with
-# no known engine failed (not installed, could not run, timed out). Such a
-# settlement holds for a day; then the event is attempted once more.
-EXPIRING_REASONS = frozenset(('unknown_host_exhausted', 'source_proof_deadline_held'))
-EXPIRY_SECONDS = 24 * 3600
 
 
 def _stored(root):
@@ -61,19 +57,9 @@ def _current_sha(root, source_path):
     return snapshot.get('sha256') if isinstance(snapshot, dict) else None
 
 
-def _expired(entry, now):
-    """An outage settlement older than a day (or with no readable time) no longer holds."""
-    if entry.get('reason') not in EXPIRING_REASONS:
-        return False
-    settled = entry.get('settledAt')
-    if not isinstance(settled, (int, float)):
-        return True
-    return not 0 <= now - settled < EXPIRY_SECONDS
-
-
 def _holds(root, pending, entry, now):
     return (isinstance(entry, dict) and entry.get('sourcePath') == pending.get('sourcePath')
-            and not _expired(entry, now)
+            and not refresh_settlement_expired(entry, now)
             and entry.get('sourceSha256') == _current_sha(root, pending['sourcePath']))
 
 
@@ -108,6 +94,10 @@ def settle(root, pending, source_sha256, reason) -> bool:
     text = str(reason or 'not_refreshed').encode('utf-8')[:_REASON_BYTES].decode('utf-8', 'ignore')
     try:
         with pipeline.open_pipeline(Path(root).resolve()) as store:
+            if reason == 'source_extraction_recorded':
+                existing = store.settled_refreshes().get(event)
+                if existing is not None and existing.get('sourceSha256') == source_sha256:
+                    return True
             return store.settle_event(open_events[event], source_sha256, text, time.time())
     except Exception:
         return False

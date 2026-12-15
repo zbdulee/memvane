@@ -267,18 +267,26 @@ class RetentionMixin:
                  'bodyHash': r['body_hash'], 'payloadJson': r['payload_json']} for r in rows]
 
     def prune_suppressions(self, batch: list[dict], gone: list[dict], budget: int = RETENTION_BATCH,
-                           *, cursor_key=SUPPRESSION_CURSOR) -> int:
+                           *, cursor_key=SUPPRESSION_CURSOR, scope_path=False, progress_key=None) -> int:
         """Delete ``gone`` rows unless rewritten since the batch was read; advance the cursor."""
         removed = 0
         with self._write_tx() as cur:
             for item in gone:
+                if scope_path and cur.execute(
+                        "SELECT 1 FROM compile_jobs WHERE state IN ('queued','claimed') "
+                        "AND json_extract(payload_json, '$.source.path')=? LIMIT 1",
+                        (item['source']['path'],)).fetchone():
+                    continue
                 cur.execute('DELETE FROM suppressions WHERE kind = ? AND key = ? AND updated_ns = ? '
                             'AND body_hash = ? AND payload_json = ?',
                             (item['kind'], item['key'], item['updatedNs'], item['bodyHash'], item['payloadJson']))
                 removed += cur.rowcount
-            last = json.dumps([batch[-1]['kind'], batch[-1]['key']]) if len(batch) >= budget else ''
+            last = '' if len(batch) < budget else (
+                batch[-1]['key'] if scope_path else json.dumps([batch[-1]['kind'], batch[-1]['key']]))
             cur.execute('INSERT INTO pipeline_meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET '
                         'value = excluded.value', (cursor_key, last))
+            if progress_key is not None:
+                self._write_meta(cur, progress_key, '{}')
         return removed
 
     def prune_absent_progress(self, prove_target, *, now=None):
@@ -568,6 +576,9 @@ def maintain(store, *, wiki_root: Path | None, source_roots: Iterable[Path],
                     if source_gone(item['kind'], item['key'], wiki_root=wiki_root, source_roots=roots)
                     or _obsolete_progress(store, item, cutoff, project, wiki_root, roots, blocked_targets)]
             report['suppressions'] = store.prune_suppressions(batch, gone, _PROOF_RETENTION_BATCH)
+            if project is not None:
+                from memvane.wiki.pipeline.source_receipt_retention import collect
+                report['receiptRetention'] = collect(store, project, source_roots=roots)
         report['vacuum'] = store.reclaim_space()
     except (OSError, ValueError, sqlite3.Error) as exc:
         report['stopped'] = type(exc).__name__

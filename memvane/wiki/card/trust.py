@@ -201,7 +201,9 @@ def _card_path_excluded(block):
 def card_sources_allowed(body, skip_paths=(), *, report=False, decision=None) -> bool:
     """Check the complete source paths of a job or a serialized wiki card."""
     if isinstance(body, dict):
-        return not incompatible_source(body, report=report, decision=decision)
+        from memvane.settings.api import excluded_source
+        return (not incompatible_source(body, report=report, decision=decision)
+                and not excluded_source(body.get('path'), skip_paths, wiki_source=True))
     if not isinstance(body, str):
         return not skip_paths
     from memvane.settings.api import excluded_source

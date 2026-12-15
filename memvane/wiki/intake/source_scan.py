@@ -238,11 +238,21 @@ def _read_file(dfd: int, name: str, rel: str, st: os.stat_result, budget: _Budge
     return rel, hashlib.sha256(data).hexdigest(), data
 
 
+def _scan_relative(entry, prefix, text, path_excluded):
+    directory = entry.is_dir(follow_symlinks=False)
+    if not text and not directory:
+        return None
+    relative = _safe_rel(prefix, entry.name)
+    if path_excluded is not None and path_excluded(relative, directory):
+        return None
+    return relative
+
+
 def _walk(dfd: int, dst: os.stat_result, prefix: str, depth: int,
           root_dev: int, budget: _Budget, out: list,
           wiki_only_root: bool = False,
           extensions: tuple[str, ...] = SOURCE_TEXT_EXTENSIONS,
-          strict_utf8: bool = False) -> None:
+          strict_utf8: bool = False, path_excluded=None) -> None:
     if depth > MAX_DEPTH:
         _raise_stale("too deep")
     budget.entries += 1
@@ -257,14 +267,13 @@ def _walk(dfd: int, dst: os.stat_result, prefix: str, depth: int,
         text = is_source_text(name, extensions)
         # d_type pre-filter: a non-text entry that is not a real directory is
         # never stat'ed, so its races and failures cannot fail the scan.
-        if not text and not entry.is_dir(follow_symlinks=False):
+        rel = _scan_relative(entry, prefix, text, path_excluded)
+        if rel is None:
             continue
-        rel = _safe_rel(prefix, name)
         st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
         if stat.S_ISLNK(st.st_mode):
-            if text:
-                _raise_stale(f"symlink: {rel}")
-            continue
+            # A text link or an entry that became a link after the directory check.
+            _raise_stale(f"symlink: {rel}")
         if stat.S_ISDIR(st.st_mode):
             if st.st_dev != root_dev:
                 continue
@@ -274,7 +283,7 @@ def _walk(dfd: int, dst: os.stat_result, prefix: str, depth: int,
                 if _node(cst) != _node(st):
                     _raise_stale(f"directory replaced: {rel}")
                 _walk(cfd, cst, rel + "/", depth + 1, root_dev, budget, out,
-                      extensions=extensions, strict_utf8=strict_utf8)
+                      extensions=extensions, strict_utf8=strict_utf8, path_excluded=path_excluded)
             finally:
                 os.close(cfd)
         elif text:
@@ -334,7 +343,7 @@ def scan(root: str, scope: str, index: Any,
 def scan_collections(roots: Mapping[str, str], scope: str, index: Any,
                      max_files: int = 200,
                      max_bytes: int = 5_000_000, *,
-                     wiki_only: bool = False) -> CollectionSourceScan:
+                     wiki_only: bool = False, path_excluded=None) -> CollectionSourceScan:
     """Scan explicit disjoint roots into one namespaced A-int generation.
 
     The route/cutover proof binds the physical roots. A-int's source manifest
@@ -376,7 +385,7 @@ def scan_collections(roots: Mapping[str, str], scope: str, index: Any,
             _walk(root_fd, root_st, name + "/", 0, root_st.st_dev,
                   budget, raw, wiki_only_root=wiki_only,
                   extensions=WIKI_TEXT_EXTENSIONS if wiki_only else SOURCE_TEXT_EXTENSIONS,
-                  strict_utf8=wiki_only)
+                  strict_utf8=wiki_only, path_excluded=path_excluded)
         except OSError as exc:
             _raise_stale("collection source unreadable", exc)
         finally:
@@ -428,10 +437,64 @@ def _collection_roots(roots):
 _SCHEMA3_ROOT_META = frozenset(('SCHEMA.md', 'index.md', 'log.md'))
 
 
-def schema3_wiki_cards(root, *, limits=None, select_paths=None, usage=None):
+def _fit_wiki_cards(paths, sizes, preferred, member_limit, byte_limit):
+    preferred = frozenset(preferred)
+    chosen, used = [], 0
+    for path in sorted(paths, key=lambda item: (item not in preferred, os.fsencode(item))):
+        if len(chosen) == member_limit:
+            break
+        size = sizes[path]
+        if byte_limit is not None and used + size > byte_limit:
+            continue
+        chosen.append(path)
+        used += size
+    return sorted(chosen), used
+
+
+def _wiki_members(paths, sizes, preferred, member_limit, byte_limit, bounded, *, selected, deadline):
+    if callable(selected):
+        total = sum(sizes[path] for path in paths)
+        if bounded and len(paths) <= member_limit and (byte_limit is None or total <= byte_limit):
+            return sorted(paths), total
+        selected = selected()
+    if selected is not None:
+        preferred = _published_wiki_paths(selected, deadline=deadline)
+    if bounded:
+        return _fit_wiki_cards(paths, sizes, preferred, member_limit, byte_limit)
+    total = sum(sizes[path] for path in paths)
+    if len(paths) > member_limit:
+        raise IndexContractError('schema3_wiki_too_many_cards')
+    if byte_limit is not None and total > byte_limit:
+        raise IndexContractError('schema3_wiki_too_many_bytes')
+    return paths, total
+
+
+def _published_wiki_paths(selected, *, deadline=None):
+    """The selected head's member paths, in the same coordinates as the wiki census."""
+    from memvane.store import api as store
+    from memvane.wiki.workspace.api import schema3_checkout
+
+    checkout = schema3_checkout(selected)
+    if checkout is None:
+        return ()
+    decision = selected[0]
+    reader = store.open_store(decision['storePath'], repository=checkout.repository,
+                              scope_id=decision['scopeId'], reader=True, deadline=deadline)
+    try:
+        handle = reader.capture_view(checkout.worktree['worktreeId'], deadline=deadline)
+        head = reader.head(handle)
+        _tree, baseline, _ordinal = store.read_view_baseline(reader, handle, head)
+        return tuple(baseline['old'])
+    finally:
+        reader.close()
+
+
+def schema3_wiki_cards(root, *, limits=None, select_paths=None, usage=None, preferred=(),
+                       bounded=False, selected=None, deadline=None):
     """Sorted eligible card paths and the number the store would refuse."""
     from memvane.store import types as store_types
-    member_limit, byte_limit = limits or (store_types.MAX_MEMBERS, None)
+    member_limit, byte_limit = limits or (store_types.MAX_MEMBERS,
+                                         store_types.MAX_WIKI_BYTES if bounded else None)
     cards, skipped, total_bytes = [], 0, 0
     sizes = {}
 
@@ -457,7 +520,7 @@ def schema3_wiki_cards(root, *, limits=None, select_paths=None, usage=None):
                 skipped += 1
                 continue
             cards.append(path)
-            if select_paths is not None:
+            if bounded or select_paths is not None:
                 sizes[path] = info.st_size
                 continue
             if len(cards) > member_limit:
@@ -466,17 +529,17 @@ def schema3_wiki_cards(root, *, limits=None, select_paths=None, usage=None):
             if byte_limit is not None and total_bytes > byte_limit:
                 raise IndexContractError('schema3_wiki_too_many_bytes')
     cards.sort()
-    if select_paths is not None:
-        admitted = select_paths(cards)
-        total_bytes = sum(sizes[path] for path in admitted)
-        if len(admitted) > member_limit:
-            raise IndexContractError('schema3_wiki_too_many_cards')
-        if byte_limit is not None and total_bytes > byte_limit:
-            raise IndexContractError('schema3_wiki_too_many_bytes')
-    else:
-        admitted = cards
+    admitted = cards
+    if sizes:
+        eligible = cards if select_paths is None else select_paths(cards)
+        admitted, total_bytes = _wiki_members(eligible, sizes, preferred, member_limit, byte_limit, bounded,
+                                              selected=selected, deadline=deadline)
+        skipped += len(eligible) - len(admitted)
     if usage is not None:
-        usage.update(paths=admitted, members=len(admitted), bytes=total_bytes)
+        all_bytes = sum(sizes.values()) if sizes else total_bytes
+        usage.update(paths=admitted, members=len(admitted), bytes=total_bytes,
+                     totalMembers=len(cards), totalBytes=all_bytes, unselectedBytes=all_bytes - total_bytes,
+                     unselectedMembers=len(cards) - len(admitted))
     return cards, skipped
 
 
@@ -489,23 +552,37 @@ def schema3_sources(decision, handle, deadline, *, raw_scan=None):
 
     A completed scan also leaves ``raw_scan['snapshot']`` (``{collection/relative:
     sha256}``, the discovery snapshot shape); a scan over its bounds leaves
-    none, so discovery scans (and blocks) on its own.
+    only its captured policy and cannot drive discovery.
     """
     from memvane.kernel import paths as git_branch_safety
+    from memvane.settings import api as settings
     from memvane.wiki.intake.types import RAW_SCAN_MAX_BYTES, RAW_SCAN_MAX_FILES
     project = Path(decision['projectRoot'])
     roots = {item['name']: item['sourceRoot'] for item in decision['collections'] if item.get('role') == 'raw'}
     if not roots:
+        if raw_scan is not None:
+            raw_scan['snapshot'] = {}
         return {}
+    local = decision.get('localSkipPaths')
+    inherited = decision.get('recallSettings', {}).get('skipPaths')
+    skips = settings.SkipPaths.policy(project, local, inherited=inherited, deadline=deadline)
+    raw_scan = {} if raw_scan is None else raw_scan
+    raw_scan['skipPolicy'] = skips
+
+    def path_excluded(key, directory):
+        name, rel = key.split('/', 1)
+        path = Path(roots[name]) / rel
+        return (not path.is_relative_to(project)
+                or settings.excluded_source(path.relative_to(project).as_posix(), skips,
+                                            directory=directory, wiki_source=True))
+
     try:
         scan = scan_collections(roots, decision['scopeId'], None, max_files=RAW_SCAN_MAX_FILES,
-                                max_bytes=RAW_SCAN_MAX_BYTES)
+                                max_bytes=RAW_SCAN_MAX_BYTES, path_excluded=path_excluded)
     except (IndexContractError, ValueError, OSError):
-        # Over the scan bounds or unreadable: the generation names no
-        # sources (as before D2) instead of holding the wiki publish.
+        # The publisher can carry the same view's previous sources.
         return {}
-    if raw_scan is not None:
-        raw_scan['snapshot'] = {item.path: item.sha256 for item in scan.files if item.eligible}
+    raw_scan['snapshot'] = {item.path: item.sha256 for item in scan.files if item.eligible}
     observed = {}
     for item in scan.files:
         name, rel = item.path.split('/', 1)

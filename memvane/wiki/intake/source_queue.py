@@ -21,7 +21,7 @@ def queued_revisions(rows, keys=None):
                     for key, group in groups.items() if len(group) == 1}
 
 
-def enqueue(queue, candidates, cap):
+def enqueue(queue, candidates, cap, *, discovery_settle=None):
     """Admit ``(collection, rel, row)`` candidates; returns the ``plan_source_batch`` plan."""
     from pathlib import Path
     from memvane.wiki.pipeline import api as pipeline
@@ -29,10 +29,17 @@ def enqueue(queue, candidates, cap):
 
     def planner(rows):
         groups, revisions = queued_revisions(rows, keys)
-        plan = intent.plan_source_batch(candidates, revisions, cap)
+        # An active worker has already received this revision in discovery.
+        if discovery_settle is not None:
+            for key, group in groups.items():
+                for item in group:
+                    if item.get('state') == 'claimed':
+                        revisions[key] = intent.queue_revision(item['payload'])
+                        break
+        plan = intent.plan_source_batch(candidates, revisions, cap, count_queued=discovery_settle is None)
         delete, records = [], []
         for row in plan['records']:
-            group = groups.get(intent.operation_key(row), ())
+            group = [item for item in groups.get(intent.operation_key(row), ()) if item.get('state') != 'claimed']
             merged = intent.merge_source_job(row, (item['payload'] for item in group))
             # The newest observation takes the first replaced row's place in the queue.
             records.append((merged, group[0]['jobId']) if group else merged)
@@ -42,4 +49,6 @@ def enqueue(queue, candidates, cap):
     directory = Path(queue).parent
     directory.mkdir(parents=True, exist_ok=True)
     with pipeline.open_pipeline_dir(directory) as store:
-        return store.plan_jobs('source', planner)
+        if discovery_settle is None:
+            return store.plan_jobs('source', planner)
+        return store.plan_jobs('source', planner, settle=discovery_settle, include_claimed=True)

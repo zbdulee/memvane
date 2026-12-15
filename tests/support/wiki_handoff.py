@@ -91,3 +91,74 @@ def verify_rows(root, *, states=('queued', 'claimed')):
                           f'WHERE state IN ({marks}) ORDER BY created_ns, job_id', tuple(states)).fetchall()
     return [{'jobId': job_id, 'state': state, 'reason': reason, 'payload': json.loads(payload),
              'image': None if blob is None else bytes(blob)} for job_id, state, reason, payload, blob in rows]
+
+
+def released_cursor_writer(case, decision, action, generation='tag-head', *, ref='v1.1.16'):
+    import json
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    repo = Path(__file__).resolve().parents[2]
+    bundle = case.home / ref
+    script = repo / 'memvane/wiki/intake/tests/tagged_cursor_input.py'
+    if not bundle.exists():
+        bundle.mkdir()
+        archive = subprocess.check_output(['git', '-C', str(repo), 'archive', ref,
+                                           'memvane', 'package.json', 'plugin.json'])
+        subprocess.run(['tar', '-x', '-C', str(bundle)], input=archive, check=True)
+        tagged_module = subprocess.check_output(['git', '-C', str(repo), 'show',
+                                                  f'{ref}:memvane/wiki/intake/wiki_discovery.py'])
+        case.assertEqual((bundle / 'memvane/wiki/intake/wiki_discovery.py').read_bytes(), tagged_module)
+    result = subprocess.run([sys.executable, '-B', str(script), action, generation], cwd=bundle,
+                            input=json.dumps(decision), text=True,
+                            env={**os.environ, 'PYTHONPATH': os.pathsep.join(map(str, (bundle, repo)))},
+                            capture_output=True)
+    case.assertEqual(result.returncode, 0, result.stderr)
+    return json.loads(result.stdout.splitlines()[-1]) if result.stdout.startswith('{') else None
+
+
+def build_released_skip_paths_install(case, *, rules=('build', 'omit'), dirname='tag-project',
+                                      install_id='4' * 32):
+    """A release writer's actual head, cursor and matching selected reader."""
+    import json
+    from pathlib import Path
+    from memvane.journal import api as journal
+    from tests.support.install_builder import build_install
+    from tests.support.project import make_project
+
+    project = make_project(case.home, dirname=dirname)
+    project.write_note('docs/note.md', 'initial\n')
+    project.write_note('rebuild/a.md', 'A tag compile rule excludes this parent.\n')
+    project.write_note('docs/omit/b.md', 'The tag store excludes this path.\n')
+    project.commit()
+    install = build_install(case, project, install_id=install_id)
+    project.write_settings(skip_paths=rules)
+    decision = journal.select_route(str(project.root), action='recall')
+    path = Path(released_cursor_writer(case, decision, 'path')['path'])
+    path.unlink()
+    released_cursor_writer(case, decision, 'seed')
+    head = released_cursor_writer(case, decision, 'publish')
+    case.assertEqual(head['state'], 'indexed', head)
+    case.assertEqual(json.loads(path.read_bytes())['baseGen'], head['generation'])
+    return install, project, decision, path, head['generation']
+
+
+def released_source_batch(case, project, cfg, sources, *, existing=False):
+    import json
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    bundle = case.home / 'v1.1.16'
+    script = Path(__file__).resolve().parents[2] / 'memvane/wiki/compile/tests/tagged_source_batch.py'
+    repo = Path(__file__).resolve().parents[2]
+    result = subprocess.run([sys.executable, '-B', str(script)], cwd=bundle, capture_output=True, text=True,
+                            env={**os.environ, 'PYTHONPATH': os.pathsep.join(map(str, (bundle, repo)))},
+                            input=json.dumps({'root': str(project.root), 'config': cfg, 'paths': sources, 'existing': existing}))
+    case.assertEqual(result.returncode, 0, result.stderr)
+    report = json.loads(result.stdout.splitlines()[-1])
+    case.assertEqual(report['ledger'], 'ok')
+    case.assertCountEqual(report['calls'], sources)

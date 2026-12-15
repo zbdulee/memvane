@@ -40,10 +40,11 @@ the host CLI of the session that captured them: Claude Code cases go to the
 account. A case is never sent through the other host. Each call passes only the
 edit text and the bodies of up to 15 candidate wiki cards stored when the case
 was captured; it does not attach source files, card source paths or the injected
-context. Edits under git-ignored paths or `skipPaths` are not captured. Depending
-on the host CLI and its account settings, that CLI sends this content to its
-provider, and the CLI may add its own default instructions and the user's global
-Codex instructions file to the model input.
+context. Git ignore and the project's `skipPaths` both exclude edits from new
+captures. The teacher can still label previously captured cases. Depending on
+the host CLI and its account settings, that CLI sends this content to its
+provider and may add its default instructions and the user's global Codex
+instructions file to the model input.
 
 The call runs in an empty temporary working directory with the host CLI's
 isolation options enforced before launch; the plugin never reads or moves the
@@ -85,8 +86,10 @@ secret, credential, API key, authorization, cookie) are dropped from every line.
   session. The answer is kept per project under
   `~/.local/state/memvane/v2/onboarding/`, outside the repository, and never
   turns indexing, wiki generation or learning on.
-- Add sensitive folders to `skipPaths` so they are excluded from new wiki
-  generation; existing cards from those sources are hidden from search.
+- Use project-root Git ignore patterns in `skipPaths` to exclude sensitive files
+  or directories from wiki generation and new edit captures. For example,
+  `/docs/draft.md` excludes that file. MemVane immediately hides existing cards
+  that cite excluded sources and keeps the card files on disk. See [the pattern rules](settings.md#원문-제외-패턴).
 - Do not include credentials, private keys, or secrets in issue reports, logs,
   or generated wiki content.
 

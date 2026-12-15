@@ -85,11 +85,6 @@ def resolve_reasoning_effort(compile_cfg, engine, phase):
     return implementation(compile_cfg, engine, phase)
 
 
-def generation_skip_paths(config, selected_route=None):
-    from memvane.settings.config import generation_skip_paths as implementation
-    return implementation(config, selected_route)
-
-
 # Project folder paths.
 
 def folder(project):
@@ -102,9 +97,9 @@ def runtime_file(project, name):
     return implementation(project, name)
 
 
-def settings_path(project):
+def settings_path(project, *, inherit=False):
     from memvane.settings.project_dir import settings_path as implementation
-    return implementation(project)
+    return implementation(project, inherit=inherit)
 
 
 def compile_dir(root, create=False):
@@ -156,9 +151,43 @@ def contained_path(base, path_str, roots, *, with_reason=False):
     return implementation(base, path_str, roots)
 
 
-def excluded_source(path, skip_paths, *, wiki_source=False):
+def excluded_source(path, skip_paths, *, wiki_source=False, directory=False, ignore_case=False):
     from memvane.settings.source_exclusion import excluded_source as implementation
-    return implementation(path, skip_paths, wiki_source=wiki_source)
+    return implementation(path, skip_paths, wiki_source=wiki_source, directory=directory,
+                          ignore_case=ignore_case)
+
+
+class SkipPaths:
+    """Shared policy for scope validation, path proof, and matching bounds."""
+
+    @staticmethod
+    def for_generation(config, selected_route=None):
+        from memvane.settings.config import generation_skip_paths
+        return generation_skip_paths(config, selected_route)
+
+    @staticmethod
+    def patterns(value, *, strict=False):
+        from memvane.settings.skip_patterns import pattern_list
+        return pattern_list(value, strict=strict)
+
+    @staticmethod
+    def policy(root, rules, *, inherited=(), deadline=None, physical=False):
+        from memvane.settings.source_exclusion import source_policy
+        return source_policy(root, rules, inherited=inherited, deadline=deadline, physical=physical)
+
+    @staticmethod
+    def physical_path(root, path):
+        from memvane.settings.source_exclusion import physical_source_path
+        return physical_source_path(root, path)
+
+    @staticmethod
+    def issues(rules):
+        from memvane.settings.skip_patterns import pattern_list, policy
+
+        if pattern_list(rules) is None:
+            return []
+        return [{'line': line, 'reason': reason, 'scope': scope}
+                for line, reason, scope in policy(tuple(rules or ())).issues]
 
 
 def select_collections(edited_paths, cwd, config):

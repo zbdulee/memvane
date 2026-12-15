@@ -37,7 +37,9 @@ def scope_files(root):
                          and not p.is_symlink())
     if (root / '__init__.py').is_file():
         paths.append('__init__.py')
-    return sorted(paths)
+    external = json.loads((root / 'tests/structure/context-map.json').read_text()).get(
+        'externalSources', ()) if (root / 'tests/structure/context-map.json').is_file() else ()
+    return sorted(path for path in paths if not path.startswith(tuple(external)))
 
 
 class Imports(ast.NodeVisitor):

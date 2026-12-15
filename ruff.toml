@@ -1,5 +1,5 @@
 target-version = "py39"
-extend-exclude = ["tests"]
+extend-exclude = ["tests", "memvane/_vendor/pathspec"]
 
 [lint]
 select = ["F63", "F7", "F82"]

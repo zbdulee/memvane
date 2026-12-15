@@ -12,18 +12,30 @@
 }
 ```
 
-허용하는 최상위 키는 `name`, `skipPaths`, `diagnostics`, `contextLearning`, `sharedLearning`입니다. 이 밖의 키가 있거나 유효한 `name` 또는 `skipPaths`가 없으면 설정 전체를 사용할 수 없으며 온보딩은 `minimal_settings_required`로 거절합니다. `collections`, `collectionPaths`, `minScore`, `topN`, `compile`, `semanticDedup` 등은 설정 파일에 적는 키가 아닙니다.
+허용하는 최상위 키는 `name`, `skipPaths`, `diagnostics`, `contextLearning`, `sharedLearning`입니다. 이 밖의 키가 있거나 필수 `name` 또는 입력한 `skipPaths`가 유효하지 않으면 설정 전체를 사용할 수 없으며 온보딩은 `minimal_settings_required`로 거절합니다. `collections`, `collectionPaths`, `minScore`, `topN`, `compile`, `semanticDedup` 등은 설정 파일에 적는 키가 아닙니다.
 
 - `name`: 필수 문자열입니다. 영문자 또는 숫자가 하나 이상 있어야 하며, 이를 정규화해 raw collection 이름과 `-wiki` 접미사가 붙은 wiki collection 이름을 만듭니다.
-- `skipPaths`: 제외할 경로 문자열의 배열입니다. 원문 경로의 상위 디렉터리에 항목이 포함되면 위키 생성에서 제외합니다. 기존 카드에도 제외 규칙이 적용됩니다. 점으로 시작하는 경로와 `.memvane`은 원문 생성 대상에서 제외합니다. `.memvane/wiki`의 카드는 검색 대상입니다.
+- `skipPaths`: 원문 제외 규칙 배열입니다. 생략하면 추가 제외 없이 동작합니다. 점으로 시작하는 경로와 `.memvane`은 원문 생성 대상에서 제외합니다. `.memvane/wiki`의 카드는 검색 대상입니다.
 - `contextLearning`: 선택 객체이며 `capture`, `autoCycle`에 boolean을 사용합니다. 생략한 필드의 기본값은 모두 `true`입니다.
 - `sharedLearning`: 선택 객체이며 `enabled`, `autoApply`는 boolean, `root`는 절대 경로 문자열, `profile`은 `qmd-local-learning-profile-v1`입니다.
 
 학습 블록의 형식이 틀리면 `capture`·`autoCycle`·공유 학습을 끄고 `learning_settings_invalid`를 기록합니다. SessionStart는 잘못된 블록과 고치는 방법을 안내합니다. 나머지 프로젝트 설정은 유지합니다.
 
+### 원문 제외 패턴
+
+`skipPaths`는 위키 생성과 새 편집 캡처에 적용하는 순서 있는 Git ignore 패턴입니다. 제외 원문을 인용한 기존 카드는 검색에서 즉시 숨기고 디스크에 보존합니다.
+
+패턴 기준은 `.memvane` 디렉터리의 상위인 프로젝트 루트입니다. `/docs/draft.md`는 해당 파일에, `build/`는 모든 깊이의 `build` 디렉터리에 일치합니다. 같은 경로 요소에 여러 규칙이 일치하면 마지막 규칙을 적용합니다. `!`로 다시 포함하려면 상위 디렉터리도 포함돼 있어야 합니다. 예를 들어 `build/*` 다음의 `!build/keep.md`는 해당 파일을 포함합니다. 연결 worktree는 main의 제외도 상속합니다.
+
+경로 요소에 붙은 연속 별표(예: `a**b`), POSIX 문자 클래스, 역순 범위(예: `[z-a]`), 이스케이프한 경로 구분자는 설정에서 거절합니다. `**/a`, `a/**/b`, `a/**`처럼 `**`가 독립한 경로 요소인 패턴은 지원합니다.
+
+1.1.17 업데이트는 기존 배열을 그대로 사용합니다. `build`가 가리키는 이름은 `build`이며, `rebuild` 같은 이름은 `build` 항목만으로 제외되지 않습니다. `docs/a.md`는 루트의 파일을 제외하고 `build/`는 모든 깊이의 `build` 디렉터리를 제외합니다. 이 차이로 원문의 위키 생성·편집 캡처 범위와 기존 카드의 검색 후보가 달라질 수 있습니다. 위키 색인 용량을 넘으면 한도에 맞는 카드부터 게시하고 나머지는 디스크에 보존합니다.
+
+위키 카드 개수나 바이트가 한도의 90%에 도달하면 새 카드 생성을 보류하며, 용량이 확보되면 다시 허용합니다.
+
 ### 학습 teacher
 
-온보딩한 프로젝트의 자동 학습은 기본 teacher로 학습 사례에 정답 라벨을 붙입니다. 사례를 만든 세션의 호스트 CLI(Claude Code의 `claude` 또는 Codex의 `codex`, 같은 계정·같은 제공자)로 편집 텍스트와 후보 카드 본문만 보냅니다. git이 무시하는 파일과 `skipPaths`는 수집하지 않습니다. 학습과 평가는 이 머신에서 합니다.
+온보딩한 프로젝트의 자동 학습은 기본 teacher로 학습 사례에 정답 라벨을 붙입니다. 사례를 만든 세션의 호스트 CLI(Claude Code의 `claude` 또는 Codex의 `codex`, 같은 계정·같은 제공자)로 편집 텍스트와 후보 카드 본문만 보냅니다. Git이나 `skipPaths`로 제외된 원문의 편집은 새 학습 사례로 수집하지 않습니다. 학습과 평가는 이 머신에서 합니다.
 
 `settings.json`에는 teacher 키가 없습니다. teacher를 끄려면 에이전트에게 "MemVane teacher 꺼줘"처럼 요청하세요. setup skill이 그 프로젝트의 학습 namespace에 끄기 표시를 남기고, "다시 켜줘"로 되돌립니다. 끄는 방법은 이 요청 하나이고, 환경 변수로는 끌 수 없습니다. 꺼져 있어도 수집·recall·로컬 학습은 계속되고, 이미 teacher로 바뀐 학습 설정은 그대로 둡니다. 학습 전체를 끄는 것은 위의 `contextLearning`·`sharedLearning` 값입니다.
 

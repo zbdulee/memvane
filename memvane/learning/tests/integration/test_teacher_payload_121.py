@@ -8,9 +8,9 @@ import pathlib
 import shutil
 from unittest import mock
 
-from memvane.learning.context_learning import general_teacher, seam, teacher_state
+from memvane.learning.context_learning import general_teacher, seam, shared, shared_cases, teacher_state
 from memvane.learning.context_learning.contracts import digest
-from memvane.learning.context_learning.store import canonical
+from memvane.learning.context_learning.store import canonical, capture
 from memvane.learning.tests.fake_teacher_cli_121 import TeacherFixture, edit_sample, prompt_sample
 
 GOLDEN = (
@@ -30,6 +30,36 @@ GOLDEN = (
 
 
 class Payload(TeacherFixture):
+    def test_t29_preexisting_v5_edit_case_remains_admitted_after_the_path_is_excluded(self):
+        from memvane.settings import api as settings
+
+        config_dir = self.project / '.memvane'
+        config_dir.mkdir()
+        path = config_dir / 'settings.json'
+        path.write_text('{"name":"fixture","skipPaths":[]}')
+        private = self.home / 'private'
+        private.mkdir(mode=0o700)
+        sample, bodies = edit_sample('saved-before-exclusion')
+        compact = {name: '---\ntitle: Fixture\n---\n' + body for name, body in bodies.items()}
+        for candidate in sample['candidates']:
+            candidate['revision_sha256'] = digest(compact[candidate['candidate_id']])
+        self.assertEqual(capture(sample, enabled=True, state_dir=private), 'stored')
+        with mock.patch.object(shared, '_safe_root', return_value=self.root), \
+                mock.patch.object(shared, '_policy', return_value=self.policy), \
+                mock.patch.object(shared, '_consent', return_value=True):
+            self.assertEqual(shared.enqueue({}, self.project, sample, compact), 'queued')
+        path.write_text('{"name":"fixture","skipPaths":["/notes/private-path.md"]}')
+        cfg = settings.load_project_config(str(self.project))
+        self.assertTrue(settings.excluded_source('notes/private-path.md', cfg['skipPaths']))
+        self.assertEqual(self.runs(), 0)
+        with mock.patch.object(shared, '_current_config', return_value=cfg), \
+                mock.patch.object(seam, '_private_state', return_value=private), \
+                mock.patch.object(general_teacher, '_case_active', side_effect=shared_cases._case_active):
+            self.run_pass()
+            self.run_pass()
+        self.assertEqual(len(self.records('claude', stage='body')), 1)
+        self.assertEqual(self.cases()['saved-before-exclusion'][0], 'gold')
+
     def test_p1_keys(self):
         sample, bodies = edit_sample('p1', count=4)
         value = general_teacher.payload_v2(sample, bodies)

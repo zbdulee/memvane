@@ -48,6 +48,41 @@ def edit_payload(session, tool='Write', rel=NEW_FILE, text=EDIT_TEXT, **extra):
 
 
 class EditRecall(HostInstallCase):
+    def test_s01_t04_file_rule_is_applied_to_edit_query_before_capture(self):
+        from memvane.host.edit_recall import Skip, edit_query
+
+        root = self.home / 'edit-policy'
+        root.mkdir()
+        (root / 'docs').mkdir()
+        draft = root / 'docs/draft.md'
+        edited = ('A synthetic update to local documentation. ' * 6).strip()
+        draft.write_text(edited)
+        decision = {'projectRoot': str(root), 'recallSettings': {'skipPaths': ['/docs/draft.md']}}
+        payload = {'tool_name': 'Write', 'tool_input': {'content': edited}}
+        with self.assertRaisesRegex(Skip, '^skip_paths$'):
+            edit_query(decision, payload, root, ['docs/draft.md'])
+        paths, text, operation, _truncated = edit_query(decision, payload, root, ['docs/keep.md'])
+        self.assertEqual(([str(path) for path in paths], text, operation),
+                         (['docs/keep.md'], edited, 'write'))
+
+    def test_inside_edit_normalizes_external_ancestor_and_dot_dot(self):
+        from memvane.host.edit_recall import Skip, edit_query
+
+        root = self.fixture.root
+        alias = self.home / 'ancestor-alias'
+        alias.symlink_to(root.parent, target_is_directory=True)
+        (root / 'inside-link').symlink_to(root / 'notes', target_is_directory=True)
+        payload = edit_payload('aliases')
+        decision = {'projectRoot': str(root), 'recallSettings': {'skipPaths': []}}
+        for path in (str(alias / root.name / NEW_FILE), 'notes/../' + NEW_FILE,
+                     '../' + root.name + '/' + NEW_FILE):
+            with self.subTest(path=path):
+                paths, text, operation, _ = edit_query(decision, payload, root, [path])
+                self.assertEqual(([str(item) for item in paths], text, operation), ([NEW_FILE], EDIT_TEXT, 'write'))
+        with self.assertRaisesRegex(Skip, '^skip_outside_project$'):
+            edit_query(decision, payload, root, ['inside-link/../' + NEW_FILE])
+
+
     def setUp(self):
         super().setUp()
         self.wakes = Wakes().install(self)

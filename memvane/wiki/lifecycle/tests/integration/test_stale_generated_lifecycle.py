@@ -23,7 +23,7 @@ import json
 from unittest.mock import patch
 
 from memvane.wiki.intake import api as wiki_compile_enqueue
-from memvane.wiki.lifecycle import wiki_lifecycle as lifecycle
+from memvane.wiki.lifecycle import wiki_lifecycle as lifecycle, wiki_retire_guards
 from memvane.wiki.workspace import api as workspace
 from tests.support.case import FixtureCase
 from tests.support.project import make_project
@@ -134,7 +134,7 @@ class StaleGeneratedLifecycle(FixtureCase):
         source.write_text('second edit\n', encoding='utf-8')
         revision = self.project.revision(source)
         changed = {}
-        lifecycle._add_change(changed, self.root, revision, revision['sha256'], 'updated')
+        wiki_retire_guards.add_change(changed, self.root, revision, revision['sha256'], 'updated')
         # An edit hook or sync queued this exact revision before the lifecycle run.
         with patch.object(workspace, 'selected', return_value=self.bound()), \
              patch.object(workspace, 'request_compile'):

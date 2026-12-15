@@ -392,11 +392,9 @@ python3 -B tests/support/release_qa_fixture.py cleanup <fixture>
 **Layout.**
 
 - `project/`: a clone on `main`, with `docs/qa/{alpha,beta,gamma}.md` and
-  `docs/wiki/wiki-source.md` (no root Markdown files). Directory-only
-  `skipPaths` (`memvane/settings/source_exclusion.py`) matches only parent
-  directories: separating `docs/wiki/` from `docs/qa/` avoids substring
-  overlap, and omitting root files keeps all compile sources inside a
-  directory that `skipPaths` can isolate.
+  `docs/wiki/wiki-source.md` (no root Markdown files). `skipPaths` accepts
+  project-root Git ignore patterns for files and directories. The fixture uses
+  `docs/wiki/` and `docs/qa/` to select one directory without affecting the other.
 - Local branches:
   - `qa/feature`: alpha changed to `ALPHA_FEATURE`, plus `feature-only.md`.
   - `qa/worktree`: the same `alpha.md` contains `ALPHA_WORKTREE`, plus
@@ -601,8 +599,8 @@ cleanup/recovery. The general rules (sections 2–7) apply to every scenario.
   - `RQA-HOOK-0x` is `PASS` for this host.
   - Project `.memvane/settings.json` allows only `name`, `skipPaths`,
     `diagnostics`, `contextLearning` and `sharedLearning`, so `compile.mode`
-    is always `auto-wiki` and `skipPaths` excludes parent directories from both
-    compile intake and card trust.
+    is always `auto-wiki`. `skipPaths` patterns exclude sources from compile
+    intake and from the eligibility of cards that cite them.
   - A fresh fixture prepared with `stage seed-sync-cards` and
     `.memvane/settings.json` set to
     `{"name": "<manifest.slug>", "skipPaths": ["docs/wiki/"]}`, onboarded and
@@ -830,8 +828,8 @@ The controlled late-worker barrier is unavailable. Mark Part B `BLOCKED` until a
   - The extractor and verifier engines are available.
   - A fresh fixture with `.memvane/settings.json` set to
     `{"name": "<slug>", "skipPaths": ["docs/qa/"]}`, onboarded and selected,
-    so `docs/wiki/wiki-source.md` is the sole compile target (no root Markdown
-    files exist, and `skipPaths` isolates `docs/qa/` at directory granularity).
+    so `docs/wiki/wiki-source.md` is the sole compile target. The `docs/qa/`
+    pattern excludes that project-relative directory and its contents.
 - **Trigger paths:** each compile trigger is reached only through its own
   host event, and only the session's `update-queued`/`update`,
   `file-change-event` and `compile` hook rows show which one a step used:

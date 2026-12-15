@@ -227,7 +227,7 @@ def _settings_identity(root):
     from memvane.route import api as routes
     from memvane.settings import api as project_dir, types as project_types
     from pathlib import PurePosixPath
-    settings = project_dir.settings_path(root)
+    settings = project_dir.settings_path(root, inherit=True)
     if settings is None:
         v.fail('wiki_settings_missing')
     raw, _, _ = _regular(settings.parent, settings.name, SETTINGS_LIMIT)

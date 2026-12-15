@@ -524,6 +524,62 @@ class Schema3Recall(RecallInstallCase):
         self.assertIsNone(event.get('selection_fallback'))
 
     @fresh_home
+    def test_recall_filters_and_hashes_with_one_skip_policy_observation(self):
+        from memvane.recall import verified_rows
+
+        self.fixture.write_settings(skip_paths=['unrelated/'])
+        self.install.run_sync()
+        with mock.patch.object(verified_rows, '_policy_for_view',
+                               wraps=verified_rows._policy_for_view) as observe:
+            context, _err, event = self.recall(PROMPT)
+        self.assertIn('zqheronx', context)
+        self.assertEqual((event['outcome'], observe.call_count), ('served', 1))
+
+    @fresh_home
+    def test_t21_settings_change_after_read_never_reaches_selection(self):
+        real = recall_api.query_endpoint
+
+        def after_read(*args, **kwargs):
+            answer = real(*args, **kwargs)
+            self.assertGreater(len(answer.rows), 0)
+            self.fixture.write_settings(skip_paths=['/notes.md'])
+            return answer
+
+        with mock.patch.object(recall_api, 'query_endpoint', side_effect=after_read), \
+                mock.patch('memvane.learning.api.selector_prepared', return_value=True), \
+                mock.patch('memvane.learning.api.select_published') as select:
+            context, _err, event = self.recall(PROMPT)
+        self.assertEqual(context, '')
+        self.assertEqual(event.get('count', 0), 0)
+        select.assert_not_called()
+        self.assertEqual(self.install.run_sync().get('readerResettle'), 'resealed')
+        context, _err, event = self.recall(PROMPT)
+        self.assertEqual((context, event.get('count', 0)), ('', 0))
+
+    def test_t27_t28_policy_deadline_fences_selection_and_return(self):
+        from memvane.recall import verified_rows
+
+        recheck = verified_rows._live_reader_record
+        for expiry in (1, 2):
+            with self.subTest(expiry=expiry):
+                calls = []
+
+                def budget(endpoint, proof, deadline):
+                    calls.append(None)
+                    return recheck(endpoint, proof, 0 if len(calls) == expiry else deadline)
+
+                with mock.patch.object(verified_rows, '_live_reader_record', side_effect=budget), \
+                        mock.patch('memvane.learning.api.selector_prepared', return_value=True), \
+                        mock.patch('memvane.learning.api.select_published', side_effect=lambda pool, **_kwargs:
+                                   {'reason': 'selected', 'final_results': pool[:1]}) as select:
+                    context, _err, event = self.recall(PROMPT)
+                self.assertEqual((context, event['reason']), ('', 'source_hook_deadline'))
+                self.assertEqual((len(calls), select.call_count, event.get('count', 0)), (expiry, expiry - 1, 0))
+        context, _err, event = self.recall(PROMPT)
+        self.assertIn('zqheronx', context)
+        self.assertEqual(event['outcome'], 'served')
+
+    @fresh_home
     def test_a_new_branch_without_a_published_view_answers_preparing_without_context(self):
         self.fixture.git('checkout', '-q', '-b', 'cold-side')
         settle_index(self.project)

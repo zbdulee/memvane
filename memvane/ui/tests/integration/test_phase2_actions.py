@@ -139,8 +139,103 @@ class ReadOnlyAndSessionTests(_Phase2Case):
 
 
 class ProjectSettingsAndSyncTests(_Phase2Case):
+    def test_u10_u19_settings_write_leaves_a_release_or_damaged_cursor_to_discovery(self):
+        from memvane.kernel import memvane_execution_guard
+        from memvane.registry import api as registry
+        from tests.support.wiki_handoff import build_released_skip_paths_install
+
+        install, project, _decision, cursor, _head = build_released_skip_paths_install(self)
+        registry.after_setup('activate-index-origin', str(project.root), str(install.state),
+                             {'status': 'selected', 'phase': 'selected'})
+        for damage, proposal, detail in (
+                (False, {'skipPaths': []}, 'schema'),
+                (True, {'skipPaths': ['/docs/omit/']}, 'state_corrupt')):
+            with self.subTest(damage=damage):
+                if damage:
+                    cursor.write_bytes(b'{"schema":')
+                before = cursor.read_bytes()
+                preview = project_settings.preview_project_settings(install.install_id, proposal, home=self.home)
+                with mock.patch.object(memvane_execution_guard, 'require_cached_plugin_for_live_write'):
+                    result = project_settings.apply_project_settings(
+                        install.install_id, proposal, preview['previewSha256'], home=self.home)
+                self.assertEqual((result['status'], result['settings']['skipPaths']),
+                                 ('applied', proposal['skipPaths']))
+                self.assertEqual(cursor.read_bytes(), before)
+                outcome = install.run_sync()['wikiDiscovery']
+                self.assertEqual((outcome['mode'], outcome['cursorReason']), ('full', detail))
+                metrics = project_settings.read_project_settings(install.install_id, home=self.home)['wikiDiscovery']
+                for field in ('mode', 'cursorReason', 'cursorWrite', 'rediscoveredRevisions', 'receiptHits',
+                              'pendingRevisions'):
+                    self.assertEqual(metrics[field], outcome[field])
+                self.assertEqual(metrics.get('workerFreeKeys', 0), outcome.get('workerFreeKeys', 0))
+        self.assertEqual(len(list(cursor.parent.glob(cursor.name + '.damaged-*'))), 1)
+
+    def test_t30_manual_unsupported_pattern_reports_line_and_scope(self):
+        project, install_id, target = self._make_project(skip_paths=[])
+        settings = project / '.memvane/settings.json'
+        before = json.loads(settings.read_bytes())
+        pattern = 'docs/[[:alpha:]].md'
+        settings.write_text(json.dumps({**before, 'skipPaths': [pattern]}))
+        with mock.patch('memvane.ui.read_adapters.resolve_target', return_value=target), \
+                mock.patch('memvane.kernel.memvane_execution_guard.require_cached_plugin_for_live_write'):
+            loaded = project_settings.read_project_settings(install_id, home=self.home)
+            self.assertEqual(loaded['skipPathIssues'], [
+                {'line': 1, 'reason': 'posix_character_class', 'scope': 'docs'}])
+            self.assertEqual(loaded['skipPathsUncertain'], 1)
+            preview = project_settings.preview_project_settings(install_id, {'skipPaths': []}, home=self.home)
+            repaired = project_settings.apply_project_settings(
+                install_id, {'skipPaths': []}, preview['previewSha256'], home=self.home)
+            self.assertEqual(repaired['status'], 'applied')
+            self.assertEqual(project_settings.read_project_settings(install_id, home=self.home)['skipPathIssues'], [])
+
+    def test_t26_settings_preview_cannot_overwrite_a_reordered_array(self):
+        project, install_id, target = self._make_project(skip_paths=['old/**', '!old/a.md'])
+        proposed = {'skipPaths': ['/docs/a.md']}
+        with mock.patch('memvane.ui.read_adapters.resolve_target', return_value=target), \
+                mock.patch('memvane.kernel.memvane_execution_guard.require_cached_plugin_for_live_write'):
+            preview = project_settings.preview_project_settings(install_id, proposed, home=self.home)
+            self.assertFalse(preview['changes']['skipPathsOrderChanged'])
+            order_only = project_settings.preview_project_settings(
+                install_id, {'skipPaths': ['!old/a.md', 'old/**']}, home=self.home)
+            self.assertTrue(order_only['changes']['skipPathsOrderChanged'])
+            path = project / '.memvane/settings.json'
+            previous = json.loads(path.read_bytes())
+            reordered = {**previous, 'skipPaths': list(reversed(previous['skipPaths']))}
+            project_settings._write_settings_atomic(project, reordered)
+            current = path.read_bytes()
+            stale = project_settings.apply_project_settings(install_id, proposed, preview['previewSha256'],
+                                                             home=self.home)
+            self.assertEqual((stale['status'], stale['reason']), ('rejected', 'settings_preview_changed'))
+            self.assertNotEqual(stale['preview']['previewSha256'], preview['previewSha256'])
+            self.assertEqual(path.read_bytes(), current)
+            self.assertEqual(stale['preview']['current']['skipPaths'], reordered['skipPaths'])
+
+    def test_t26_blank_patterns_are_part_of_the_preview_and_saved_order(self):
+        project, install_id, target = self._make_project(skip_paths=['', 'docs/**', '!docs/a.md', ''])
+        proposed = {'skipPaths': ['docs/**', '', '!docs/a.md', '']}
+        with mock.patch('memvane.ui.read_adapters.resolve_target', return_value=target), \
+                mock.patch('memvane.kernel.memvane_execution_guard.require_cached_plugin_for_live_write'):
+            preview = project_settings.preview_project_settings(install_id, proposed, home=self.home)
+            self.assertTrue(preview['changes']['skipPathsOrderChanged'])
+            stripped = {'skipPaths': [rule for rule in proposed['skipPaths'] if rule]}
+            rejected = project_settings.apply_project_settings(
+                install_id, stripped, preview['previewSha256'], home=self.home)
+            self.assertEqual(rejected['reason'], 'settings_preview_changed')
+            applied = project_settings.apply_project_settings(
+                install_id, proposed, preview['previewSha256'], home=self.home)
+        self.assertEqual(applied['status'], 'applied')
+        path = project / '.memvane/settings.json'
+        self.assertEqual(json.loads(path.read_bytes())['skipPaths'], proposed['skipPaths'])
+
     def test_settings_preview_apply_and_sync_delegation(self):
         project, install_id, target = self._make_project(skip_paths=['old/**'])
+        from tests.support.project import Project
+
+        fixture = Project(project, 'demo-proj', ['old/**'])
+        vendor = fixture.write_note('vendor/draft.md', 'fixture source from vendor directory\n')
+        (fixture.wiki / 'vendor/card.md').unlink()
+        fixture.publish_card('vendor/card.md', title='Cites vendor', sources=[vendor],
+                             body='fixture card body', status='generated')
         _httpd, app = self._start_server(read_only=False, installed=True)
         cookie = self._login(app)
         self._browser(app.port, 'PUT', '/api/preferences', cookie=cookie, body={'readOnlyDefault': False})
@@ -162,7 +257,17 @@ class ProjectSettingsAndSyncTests(_Phase2Case):
             self.assertEqual(prev['hiddenCards'], ['vendor/card.md'])
             self.assertEqual(prev['changes']['skipPathsAdded'], ['vendor'])
             self.assertEqual(prev['changes']['skipPathsRemoved'], ['old/**'])
+            self.assertFalse(prev['changes']['skipPathsOrderChanged'])
+            self.assertFalse(prev['visibilityCountsTruncated'])
             self.assertTrue(prev['changes']['diagnosticsChanged'])
+
+            # Unsupported rule syntax has no preview to apply.
+            for pattern in ('/vendor/a**b', '/vendor/[[:alnum:]]', '/vendor/[z-a]', r'/vendor/a\/b'):
+                st, _, issue = self._browser(
+                    app.port, 'POST', f'/api/targets/{install_id}/actions/settings/preview',
+                    cookie=cookie, body={'skipPaths': [pattern]},
+                )
+                self.assertEqual((st, issue['error']), (400, 'skip_paths_invalid'))
 
             # Apply delegates to entry/run.py ui action-settings-apply
             self.runner_reply = (0, {'status': 'applied', 'previewSha256': prev['previewSha256']})
@@ -193,6 +298,27 @@ class ProjectSettingsAndSyncTests(_Phase2Case):
             st, _, synced = self._browser(app.port, 'POST', f'/api/targets/{install_id}/actions/sync', cookie=cookie, body={})
             self.assertEqual((st, synced['status']), (200, 'queued'))
             self.assertEqual(self.calls[-1][0], ['ui', 'action-sync', '--target', install_id])
+
+    def test_preview_marks_visibility_counts_truncated_by_the_wiki_budget(self):
+        from memvane.store import types
+        from tests.support.project import Project
+
+        project, install_id, target = self._make_project(skip_paths=['vendor/'])
+        fixture = Project(project, 'demo-proj', ['vendor/'])
+        source = fixture.write_note('vendor/draft.md', 'A source for the card.\n')
+        (fixture.wiki / 'vendor/card.md').unlink()
+        card = fixture.publish_card('vendor/card.md', title='Vendor', body='Fixture vendor card.',
+                                    sources=[source], status='verified')
+        proposed = {'skipPaths': []}
+        with mock.patch('memvane.ui.read_adapters.resolve_target', return_value=target):
+            complete = project_settings.preview_project_settings(install_id, proposed, home=self.home)
+            with mock.patch.object(types, 'MAX_WIKI_BYTES', card.stat().st_size - 1):
+                partial = project_settings.preview_project_settings(install_id, proposed, home=self.home)
+        self.assertEqual((complete['unhiddenCardsTotal'], complete['unhiddenCardsBytes'],
+                          complete['visibilityCountsTruncated']), (1, card.stat().st_size, False))
+        self.assertEqual((partial['unhiddenCardsTotal'], partial['unhiddenCardsBytes'],
+                          partial['visibilityCountsTruncated']), (0, 0, True))
+        self.assertEqual(partial['wikiCapacity']['unselectedMembers'], 1)
 
     def test_worktree_and_non_minimal_settings_are_rejected(self):
         project, install_id, target = self._make_project(minimal=False)

@@ -156,6 +156,7 @@ flowchart TD
 ### 3.2 빌드 · 배포 · 결정성 계약
 1. **사전 빌드 커밋 (`ui/dist/`)**:
    - Claude · Codex · Hermes 마켓플레이스 설치는 저장소 스냅샷 복사 방식이며 post-install 빌드 훅이 없다. 따라서 `ui/dist/`를 사전 빌드해 커밋하고, 사용자 런타임은 `ui/dist/`만 정적 서빙한다(런타임 `npm`/`vite`/Node 실행 0).
+   - 빌드는 입력(`ui/src/`·`ui/public/`·`index.html`·`vite.config.ts`·`tsconfig.json`·`package.json`·`package-lock.json`·`source-digest.mjs`) 중 Git이 추적하거나 무시하지 않는 파일의 SHA-256을 `ui/dist/source-digest.txt`에 쓴다. `.DS_Store` 같은 무시 대상은 digest에 들어가지 않는다. Git checkout 밖에서는 숨김 파일만 뺀다. [static.test.mjs](../tests/structure/static.test.mjs)가 같은 digest를 다시 계산해, 재빌드하지 않은 `ui/src/` 변경을 로컬 검사에서 실패시킨다.
 2. **결정적 빌드 (`vite.config.ts` + `.gitattributes`, `N-09` 반영)**:
    - `base: './'`, `sourcemap: false`, `cssCodeSplit: false`, **`esbuild: { legalComments: 'none' }`**(서드파티 라이선스 주석 내 `https://` URL이 번들에 남아 정적 가드를 오탐 실패시키는 것을 방지), Rollup `entryFileNames: 'assets/app.js'`, `chunkFileNames: 'assets/[name].js'`, `assetFileNames: 'assets/[name][extname]'`로 해시 변동 없는 고정 파일명을 강제한다.
    - `index.html`에도 외부 `modulepreload`/favicon URL 등 외부 참조가 없음을 확인한다.

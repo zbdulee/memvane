@@ -1,21 +1,24 @@
-"""Under-lock skipPaths, ownership, and live-bytes guards for wiki card retirement."""
+"""Live proofs for retiring wiki cards and reopening their source refreshes."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
+import time
 from pathlib import Path
 
 from memvane.settings import types as project_types
 from memvane.wiki.card import api as wiki_card
 from memvane.wiki.pipeline import api as pipeline
+from memvane.wiki.pipeline.types import refresh_settlement_expired
 from memvane.wiki.workspace import api as wiki_selected_laya
 
 MAX_CARD_BYTES = 5_000_000
 
 
 def _skip_strings(values) -> tuple[str, ...]:
-    return tuple(item for item in values if isinstance(item, str) and item)
+    return tuple(item for item in values if isinstance(item, str))
 
 
 def _route_skip_paths(selected) -> tuple[str, ...] | None:
@@ -25,7 +28,7 @@ def _route_skip_paths(selected) -> tuple[str, ...] | None:
     if not isinstance(recall, dict) or not isinstance(recall.get('skipPaths'), (list, tuple)):
         return None
     raw = recall['skipPaths']
-    if any(not isinstance(item, str) or not item for item in raw):
+    if any(not isinstance(item, str) for item in raw):
         return None
     return tuple(raw)
 
@@ -85,7 +88,11 @@ def _text_allowed_under_lock(root: Path, selected, text: str) -> bool:
     if not wiki_card.card_sources_allowed(text, ()):
         return False
     skips = _effective_skip_paths(root, selected)
-    return skips is not None and not (skips and not wiki_card.card_sources_allowed(text, skips, declared_only=True))
+    if skips is None:
+        return False
+    from memvane.settings.api import SkipPaths
+    policy = SkipPaths.policy(root, skips, physical=True)
+    return wiki_card.card_sources_allowed(text, policy, declared_only=True)
 
 
 def _retire_ownership_error(root: Path, wiki_root: Path, card: Path, text: str, *, strict_ownership: bool) -> str | None:
@@ -124,3 +131,67 @@ def _post_retire_owned_check(root, selected, text, verify_before_detach):
     if not _text_allowed_under_lock(root, selected, text):
         return 'blocked'
     return verify_before_detach('post_detach') if verify_before_detach is not None else None
+
+
+def add_change(changed_files: dict, root: Path, revision: dict, sha: str, kind: str) -> None:
+    entry = changed_files.setdefault(revision["collection"], {
+        "root": str(root), "created": [], "updated": [], "deleted": [], "revisions": {}})
+    if revision["path"] not in entry[kind]:
+        entry[kind].append(revision["path"])
+    entry["revisions"][revision["path"]] = sha
+
+
+def refresh_history(root):
+    if not pipeline.pipeline_db_path(root).is_file():
+        return set(), {}, set()
+    with pipeline.open_pipeline(root, readonly=True) as ledger:
+        rows = {row['event_id'] for row in ledger.refresh_rows()}
+        settled = ledger.settled_refreshes()
+    active, unresolved = {}, set()
+    now = time.time()
+    for event in wiki_card.unresolved_pending_refreshes_strict(root) or ():
+        row = settled.get(event['eventId'])
+        if row is None:
+            unresolved.add(event['sourcePath'])
+        elif row['sourcePath'] == event['sourcePath'] and not refresh_settlement_expired(row, now):
+            active[(row['sourcePath'], row['sourceSha256'])] = (event['eventId'], row['reason'])
+    already_pending = {(row['sourcePath'], row['sourceSha256']) for row in settled.values()
+                       if row['sourcePath'] in unresolved and row['reason'] == 'target_source_folder_excluded'
+                       and not refresh_settlement_expired(row, now)}
+    return rows, active, already_pending
+
+
+def resume_target_refresh(root, selected, card, info, path, sha, history):
+    """Use an exact owned target and the latest dismissed source refresh to reopen it once."""
+    from memvane.wiki.lifecycle.wiki_card_inspect import read_card
+
+    if len(info['revisions']) < 2:
+        return None
+    rows, settled, already_pending = history
+    if not rows:
+        return None
+    if (path, sha) in already_pending:
+        return 'existing'
+    target = card.relative_to(root).as_posix()
+    image = hashlib.sha256(info['text'].encode('utf-8')).hexdigest()
+    identity = wiki_selected_laya.route_identity(selected)
+    prior_id, reason = settled.get((path, sha), (None, None))
+    if reason != 'target_source_folder_excluded':
+        return None
+    proof = json.dumps([identity, path, sha, target, image, prior_id], sort_keys=True, ensure_ascii=False)
+    event_id = hashlib.sha256(proof.encode('utf-8')).hexdigest()[:32]
+    if event_id in rows:
+        return 'existing'
+    with wiki_selected_laya.card_write_lock(root), wiki_selected_laya.mutation_lock(root):
+        wiki_selected_laya.recheck(selected)
+        if read_card(card) != info['text'] or not pipeline.card_image_matches(root, card, info['text']):
+            return None
+        current = wiki_card.unresolved_pending_refreshes_strict(root)
+        prior = next((event for event in current or () if event['eventId'] == prior_id), None)
+        if prior is None:
+            return None
+        with pipeline.open_pipeline(root) as ledger:
+            # Preserve the original edit order. A later hook event always owns its own revision.
+            row = ledger.record_refresh(event_id, path, prior['ts'], prior['engine'])
+    rows.add(event_id)
+    return 'opened' if row['state'] == 'pending' else 'existing'

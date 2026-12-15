@@ -238,8 +238,7 @@ def _multi_settings_supported(raw: dict, cfg: dict, names: tuple[str, ...]) -> b
             or sorted(roles.values()) != ['raw', 'wiki']
             or strategy not in ('hierarchical', 'wikiOnly')
             or cfg.get('recallStrategy') != strategy
-            or not isinstance(skip_paths, list)
-            or any(not isinstance(path, str) or not path for path in skip_paths)
+            or config.SkipPaths.patterns(skip_paths) is None
             or cfg.get('skipPaths') != skip_paths
             or raw.get('allowRoots', []) != [] or cfg.get('allowRoots') != []
             or raw.get('lexicalPatterns', []) not in ([], ['ep'])

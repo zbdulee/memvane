@@ -1,0 +1,8 @@
+PathSpec 1.1.1, copyright Caleb P. Burns and contributors, MPL-2.0.
+Upstream: https://github.com/cpburnz/python-path-specification/tree/v1.1.1
+Source distribution SHA-256: 17db5ecd524104a120e173814c90367a96a98d07c45b2e10c2f3919fff91bf5a
+
+MemVane rewrites imports to the private vendored namespace and selects the simple
+backend without probing optional libraries during import. The corresponding
+source of these files is this directory in the matching MemVane release tag.
+See LICENSE for the license text.

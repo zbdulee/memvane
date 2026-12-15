@@ -1,6 +1,7 @@
 """Observe the compile job's source path and checkout before extraction."""
 
 from __future__ import annotations
+import json
 
 import time
 import uuid
@@ -97,10 +98,10 @@ def validate_source(root: Path, config: dict, job: dict, selected_route,
     if not isinstance(rel, str) or not rel:
         record("extractor_failed", "missing_source_path")
         return True, False, []
-    src = (root / rel).resolve()
     try:
-        src.relative_to(root)
-    except ValueError:
+        rel = qmd_config.SkipPaths.physical_path(root, rel)
+        src = root / rel
+    except (OSError, ValueError):
         record("extractor_failed", "unsafe_source_path")
         return True, False, []
     if not qmd_config.is_source_text(src.name) or is_hidden_source_path(rel):
@@ -108,8 +109,9 @@ def validate_source(root: Path, config: dict, job: dict, selected_route,
         return True, False, []
     if not card_sources_allowed({'path': rel}, report=True):
         return False, True, []
-    skip_paths = qmd_config.generation_skip_paths(config, selected_route)
-    if skip_paths is not None and qmd_config.excluded_source(rel, skip_paths):
+    skip_paths = qmd_config.SkipPaths.for_generation(config, selected_route)
+    policy = qmd_config.SkipPaths.policy(root, skip_paths)
+    if qmd_config.excluded_source(rel, policy):
         record('skipped', 'source_folder_excluded')
         return True, False, []
     selected = select_collections([str(src)], str(root), config) or {}
@@ -222,3 +224,56 @@ def reject_regeneration(root, source_job_id, claim_token, record, *, reason='reg
             return False, True, []
     record('skipped', reason)
     return True, False, []
+
+
+def is_same_file_source(item, rel: str) -> bool:
+    """모델이 준 `sources` 항목이 큐 잡의 실제 소스와 같은 파일을 가리키는가.
+
+    판정은 **경로만** 본다 — `collection`은 메타이고 소스를 식별하는 것은 경로다.
+    (0.x의 dict 완전 일치는 `collection`이 다른 중복을 남겼다.)
+    """
+    if not isinstance(item, dict) or item.get("kind") != "file":
+        return False
+    return item.get("path") == rel
+
+
+def bind_candidate_source(candidate, job, target, observed, payload, extracted_qmd):
+    """Attach the worker's source evidence and producer identity to one candidate."""
+    from memvane.wiki.compile import capacity
+    from memvane.wiki.engines.api import reasoning_effort_audit
+
+    # Only the worker can request the final pass or carry the capacity receipt.
+    candidate.pop("budgetFinal", None)
+    candidate.pop("budgetFinalReason", None)
+    candidate.pop('_compileSibling', None)
+    candidate.pop(capacity.BUDGET, None)
+    if capacity.BUDGET in job:
+        candidate[capacity.BUDGET] = job[capacity.BUDGET]
+    file_source = {"kind": "file", "path": target.relative_path, "collection": target.collection}
+    raw_sources = candidate.get("sources")
+    model_sources = raw_sources if isinstance(raw_sources, list) else []
+    if job.get('forceRecompile') is True:
+        # The survivor refresh keeps only the proven source after a deletion.
+        model_sources = []
+    # The verifier always sees the queue's actual source before model hints.
+    candidate["sources"] = [file_source] + [
+        item for item in model_sources if not is_same_file_source(item, target.relative_path)
+    ]
+    candidate["authoritativeSources"] = [dict(file_source)]
+    # These fields come from the queue and the stable read, outside model authority.
+    candidate["sourceRevisions"] = [dict(observed.revision)]
+    candidate.pop('sourceRefreshEventId', None)
+    if observed.pending_refresh is not None:
+        candidate["sourceRefreshEventId"] = observed.pending_refresh["eventId"]
+    candidate["trigger"] = job.get("trigger", "post_tool_source")
+    candidate["engine"] = job.get("engine", "")
+    candidate.pop(SOURCE_FINGERPRINTS_KEY, None)
+    if observed.fingerprint_spec is not None:
+        candidate[SOURCE_FINGERPRINTS_KEY] = json.loads(json.dumps(observed.fingerprint_spec))
+    candidate["_qmd"] = {
+        "reasoningEffort": reasoning_effort_audit(
+            extracted_qmd.get("reasoningEffort") if isinstance(extracted_qmd, dict) else {},
+            payload["_qmd"]["reasoningEffort"].get("requested"),
+            capability_declared=payload["_qmd"]["reasoningEffort"].get("capabilityDeclared") is True,
+        )
+    }

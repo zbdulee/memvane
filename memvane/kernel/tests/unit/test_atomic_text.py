@@ -20,3 +20,10 @@ class AtomicTextTests(FixtureCase):
         self.assertTrue(atomic_rename.write_text_atomic(path, 'new'))
         self.assertEqual(path.read_text(encoding='utf-8'), 'new')
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_json_replacement_keeps_requested_layout_and_mode(self):
+        path = self.tmp / 'settings.json'
+        atomic_rename.atomic_json(path, {'name': '검증', 'skipPaths': ['/docs/a.md']}, mode=0o644, pretty=True)
+        self.assertEqual(path.read_text(encoding='utf-8'),
+                         '{\n  "name": "검증",\n  "skipPaths": [\n    "/docs/a.md"\n  ]\n}\n')
+        self.assertEqual(path.stat().st_mode & 0o777, 0o644)

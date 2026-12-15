@@ -1040,46 +1040,26 @@ class AgePrune(FixtureCase):
         return lambda **kwargs: lifecycle.retire_deleted_source(
             self.root, self.config, self.bound, self.project.raw_name, deleted, revisions[0]['sha256'], **kwargs)
 
-    def test_shared_coverage_excludes_a_card_skipped_by_selected_publication(self):
-        from memvane.store import api as store
+    def test_s19_skip_paths_apply_to_coverage_citations_not_output_paths(self):
         retire = self.shared_coverage_fixture()
         self.run_verify()
         candidate = self.path('independent').relative_to(self.wiki).as_posix()
 
-        def set_skips(paths):
-            self.project.write_settings(skip_paths=paths)
-            self.decision['recallSettings']['skipPaths'] = list(paths)
-
-        # Route skipPaths disagreeing with live .memvane/settings.json fails closed under lock.
         self.decision['recallSettings']['skipPaths'] = [candidate]
         self.assertEqual((retire()['state'], self.cards(), len(self.archived())),
                          ('blocked', ['independent', 'shared-coverage'], 0))
 
-        set_skips([candidate])
-        self.assertEqual(store.admitted_paths(None, [candidate], patterns=[candidate]), [])
-        self.assertEqual((retire()['state'], self.cards(), len(self.archived())),
-                         ('shared_pending', ['independent', 'shared-coverage'], 0))
-        # When skipPaths excludes a source cited by the shared card itself, the shared card is preserved.
-        set_skips(['docs/'])
-        self.assertEqual((retire()['state'], self.cards(), len(self.archived())),
-                         ('retired', ['independent', 'shared-coverage'], 0))
-        # When skipPaths excludes an extra source on an otherwise admitted covering card, coverage rejects it.
-        self.project.write_note('private/extra.md', 'Extra private note.\n')
-        extra_revs = [self.project.revision(self.root / rel) for rel in ('docs/live.md', 'private/extra.md')]
-        extra_refs = [{k: item[k] for k in ('kind', 'path', 'collection')} for item in extra_revs]
-        set_skips([])
-        self.assertEqual(self.write(self.root, {
-            'title': 'Private cover', 'summary': 'Covers live with a private note.',
-            'sources': extra_refs, 'authoritativeSources': extra_refs, 'sourceRevisions': extra_revs,
-            'engine': 'claude', 'trigger': 'post_tool_source',
-        })['action'], 'created')
-        self.run_verify()
-        set_skips([candidate, 'private/'])
-        self.assertEqual((retire()['state'], len(self.archived())), ('shared_pending', 0))
-        self.path('private-cover').unlink()
-        set_skips([])
+        self.project.write_settings(skip_paths=[candidate])
         self.assertEqual((retire()['state'], self.cards(), len(self.archived())),
                          ('retired', ['independent'], 2))
+
+    def test_shared_card_with_excluded_citations_is_preserved(self):
+        retire = self.shared_coverage_fixture()
+        self.run_verify()
+        self.project.write_settings(skip_paths=['docs/'])
+        self.decision['recallSettings']['skipPaths'] = ['docs/']
+        self.assertEqual((retire()['state'], self.cards(), len(self.archived())),
+                         ('retired', ['independent', 'shared-coverage'], 0))
 
     def test_shared_retirement_rechecks_coverage_and_absence_after_archive(self):
         retire = self.shared_coverage_fixture()
@@ -1986,13 +1966,13 @@ class AgePrune(FixtureCase):
             self.assertEqual(store.prune_terminal(wall_time.time_ns() + 31 * 86_400 * 10**9)
                              ['backfillCheckpoints'], 0)
 
-    def test_store_headroom_uses_only_paths_admitted_by_publication(self):
+    def test_card_output_patterns_do_not_free_publication_capacity(self):
         self.cards_of(4)
         self.decision['recallSettings']['skipPaths'] = ['concepts/topic-0.md', 'concepts/topic-1.md']
         self.project.write_note('docs/uncompiled.md', 'A new decision on an admitted path.\n')
         with mock.patch('memvane.store.types.MAX_MEMBERS', 4):
             result, _ = self.compile('docs/uncompiled.md', 'Uncompiled')
-        self.assertEqual((result[:2], self.calls('extract'), len(self.cards())), ((True, False), 1, 5))
+        self.assertEqual((result[:2], self.calls('extract'), len(self.cards())), ((False, True), 0, 4))
 
     def test_member_headroom_allows_a_refresh_with_no_new_card(self):
         self.cards_of(5)

@@ -3,9 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-import sys
 
-from memvane.store import api as store
 from memvane.store import types as store_types
 from memvane.wiki.card import api as card_api
 from memvane.wiki.intake import api as intake
@@ -46,18 +44,18 @@ def admission(selected, source, job):
         return None
     usage = {}
     try:
-        skips = decision['recallSettings']['skipPaths']
-        intake.schema3_wiki_cards(wiki, limits=(sys.maxsize, None), usage=usage,
-                                 select_paths=lambda paths: store.admitted_paths(None, paths, patterns=skips))
+        intake.schema3_wiki_cards(wiki, usage=usage, bounded=True, selected=selected)
         members = (9 * store_types.MAX_MEMBERS + 9) // 10 - usage['members']
         bytes_left = (9 * store_types.MAX_WIKI_BYTES + 9) // 10 - usage['bytes']
-    except (OSError, KeyError, TypeError, ValueError):
+    except (OSError, KeyError, TypeError, ValueError, RuntimeError):
         return UNAVAILABLE
     job.pop(HOLD, None)
-    if members > 0 and bytes_left > 0:
+    if not usage['unselectedMembers'] and members > 0 and bytes_left > 0:
         return None
     if _republishes_source(Path(wiki), usage['paths'], source):
-        job[BUDGET] = {'members': max(0, members), 'bytes': max(0, bytes_left)}
+        bounded_members = 0 if usage['unselectedMembers'] else max(0, members)
+        bounded_bytes = 0 if usage['unselectedMembers'] else max(0, bytes_left)
+        job[BUDGET] = {'members': bounded_members, 'bytes': bounded_bytes}
         return None
     job[HOLD] = True
     return NEAR

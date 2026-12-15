@@ -307,12 +307,16 @@ IDENTITY_DEVICE_INDEX = 5
 
 
 def refresh(db, wiki_fd, bound, wiki, deadline):
+    from memvane.settings.api import SkipPaths
+
     decision = bound[0]
+    policy = SkipPaths.policy(decision.get('projectRoot', wiki.parent.parent),
+                              decision['recallSettings']['skipPaths'], physical=True, deadline=deadline)
     identity = json.dumps([decision.get(key) for key in
                           ('installId', 'scopeId', 'dbIncarnation', 'generation')]
                          + [str(wiki),
                             os.fstat(wiki_fd).st_dev, os.fstat(wiki_fd).st_ino,
-                            decision['recallSettings']['skipPaths']], sort_keys=True)
+                            policy], sort_keys=True)
     previous = db.execute("SELECT value FROM state WHERE key='identity'").fetchone()
     if previous is None or not _stored_equal(previous[0], identity, IDENTITY_DEVICE_INDEX):
         db.execute('DELETE FROM cards')
@@ -371,7 +375,7 @@ def refresh(db, wiki_fd, bound, wiki, deadline):
         db.execute('INSERT OR REPLACE INTO cards VALUES (?, ?, ?)',
                    (rel, files[rel], live[1] if live else ''))
         if live and live[2] == files[rel] and card_sources_allowed(
-                live[0], decision['recallSettings']['skipPaths']):
+                live[0], policy, include_declared=True):
             from memvane.kernel.errors import _qmd_fts_text
             db.execute('INSERT INTO search VALUES (?, ?)',
                        (rel, _qmd_fts_text(meaningful(live[0]))))
@@ -567,6 +571,8 @@ def matches(root, wiki, text, top_k, cap_chars, bound):
                 evidence.setdefault(rel, set()).add(sha)
                 if cosine and cosine[0] is not None:
                     vector_evidence[(rel, sha)] = cosine[0]
+        from memvane.settings.api import SkipPaths
+        skips = SkipPaths.policy(root, bound[0]['recallSettings']['skipPaths'], physical=True, deadline=deadline)
         result = []
         for rel in sorted(ranks, key=lambda rel: (-ranks[rel], rel))[:2 * CANDIDATES]:
             if time.monotonic() >= deadline:
@@ -577,7 +583,7 @@ def matches(root, wiki, text, top_k, cap_chars, bound):
                 continue
             live = read_live(wiki_fd, rel)
             if (live is None or live[1] in exclusions[1] or live[1] not in evidence[rel]
-                    or not card_sources_allowed(live[0], bound[0]['recallSettings']['skipPaths'])):
+                    or not card_sources_allowed(live[0], skips, include_declared=True)):
                 continue
             body = meaningful(live[0])
             shared = query_terms & terms(body)
@@ -613,7 +619,8 @@ def matches(root, wiki, text, top_k, cap_chars, bound):
 def local_duplicate_pairs(root, wiki, bound, deadline, accept):
     """Return local lexical candidates and whether the current census has work left."""
     pairs = []
-    skips = bound[0]['recallSettings']['skipPaths']
+    from memvane.settings.api import SkipPaths
+    skips = SkipPaths.policy(root, bound[0]['recallSettings']['skipPaths'], physical=True, deadline=deadline)
     with opened_directory(wiki) as wiki_fd, overlay(root, bound) as db:
         status = refresh(db, wiki_fd, bound, wiki, min(deadline - 1, time.monotonic() + 3))
         if status['state'] != 'ready':
@@ -640,7 +647,7 @@ def local_duplicate_pairs(root, wiki, bound, deadline, accept):
 
 def _local_duplicate_for(db, wiki_fd, rel, sha, skips, deadline, accept):
     live = read_live(wiki_fd, rel) if sha else None
-    if live is None or live[1] != sha or not card_sources_allowed(live[0], skips):
+    if live is None or live[1] != sha or not card_sources_allowed(live[0], skips, include_declared=True):
         return None
     body = meaningful(live[0])
     if not body:
@@ -653,7 +660,7 @@ def _local_duplicate_for(db, wiki_fd, rel, sha, skips, deadline, accept):
         if other == rel:
             continue
         current = read_live(wiki_fd, other)
-        if current is None or current[1] != other_sha or not card_sources_allowed(current[0], skips):
+        if current is None or current[1] != other_sha or not card_sources_allowed(current[0], skips, include_declared=True):
             continue
         right = terms(meaningful(current[0]))
         union = left | right

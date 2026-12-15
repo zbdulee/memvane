@@ -114,7 +114,7 @@ class JobQueueMixin:
         return [{'jobId': r['job_id'], 'payload': json.loads(r['payload_json']), 'state': r['state']}
                 for r in rows]
 
-    def plan_jobs(self, queue: str, planner):
+    def plan_jobs(self, queue: str, planner, *, settle=None, include_claimed=False):
         """Run ``planner(queued_rows) -> (delete_ids, new_items, result)`` in one transaction.
 
         A new item is a payload (appended) or ``(payload, anchor_job_id)``: it takes the
@@ -122,19 +122,25 @@ class JobQueueMixin:
         """
         table = _table(queue)
         with self._write_tx() as cur:
+            states = "('queued','claimed')" if include_claimed else "('queued')"
             rows = cur.execute(
-                f"SELECT job_id, payload_json, created_ns FROM {table} WHERE state = 'queued' "
+                f"SELECT job_id, payload_json, created_ns, state FROM {table} WHERE state IN {states} "
                 'ORDER BY created_ns, job_id'
             ).fetchall()
             positions = {r['job_id']: r['created_ns'] for r in rows}
             delete_ids, items, result = planner(
-                [{'jobId': r['job_id'], 'payload': json.loads(r['payload_json'])} for r in rows])
+                [{'jobId': r['job_id'], 'payload': json.loads(r['payload_json']), 'state': r['state']}
+                 if include_claimed else {'jobId': r['job_id'], 'payload': json.loads(r['payload_json'])}
+                 for r in rows])
             for job_id in delete_ids:
                 cur.execute(f"DELETE FROM {table} WHERE job_id = ? AND state = 'queued'", (job_id,))
             now = time.time_ns()
             for index, item in enumerate(items):
                 payload, anchor = item if isinstance(item, tuple) else (item, None)
                 self._insert_job(cur, queue, payload, positions.get(anchor, now + index), enqueued_ns=now + index)
+            if settle is not None:
+                for key, value in settle(result).items():
+                    self._write_meta(cur, key, value)
         return result
 
     def append_jobs(self, queue: str, payloads: list[dict], *, pending_blobs: list | None = None,

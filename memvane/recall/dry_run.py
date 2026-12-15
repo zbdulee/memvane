@@ -336,6 +336,14 @@ def _dry_run_schema3(endpoint, proof, decision, linked, project, prompt, *, rout
         return _empty(reason, notes=notes, timings=timings,
                       selector_result={'ran': False, 'reason': 'no_candidates', 'final': [],
                                        'decisions': []}, **fields)
+    from memvane.recall.verified_rows import SOURCE_HOOK_DEADLINE, _policy_for_view, filter_policy_rows, recheck_policy
+    refusal = recheck_policy(endpoint, proof, result, linked=linked, deadline=deadline)
+    if refusal:
+        return _empty(refusal, notes=[*notes, 'laya_' + refusal], timings=timings)
+    policy = _policy_for_view(decision, linked, deadline)
+    rows = filter_policy_rows(rows, decision, linked, deadline, published=result.source_revisions or {}, policy=policy)
+    if time.monotonic() >= deadline:
+        return _empty(SOURCE_HOOK_DEADLINE, notes=[*notes, 'laya_' + SOURCE_HOOK_DEADLINE], timings=timings)
     started = time.monotonic()
     try:
         selector = _selector_stage(decision, settings, prompt, rows, top_n=top_n,
@@ -351,7 +359,7 @@ def _dry_run_schema3(endpoint, proof, decision, linked, project, prompt, *, rout
                       timings=timings, selector_result=selector, **fields)
     final_trace = _Collected()
     refusal = _dry_run_current_sources(selector, decision, linked, deadline, result,
-                                       endpoint, proof, final_trace)
+                                       endpoint, proof, final_trace, policy=policy)
     notes.extend(final_trace.notes)
     timings.update(final_trace.values)
     return dict(outcome='empty' if refusal else 'served', reason=refusal or reason,
@@ -359,13 +367,13 @@ def _dry_run_schema3(endpoint, proof, decision, linked, project, prompt, *, rout
                 selector_result=selector, **fields)
 
 
-def _dry_run_current_sources(selector, decision, linked, deadline, result, endpoint, proof, trace):
+def _dry_run_current_sources(selector, decision, linked, deadline, result, endpoint, proof, trace, *, policy=None):
     from memvane.recall.verified_rows import SOURCE_EMPTY, filter_current_sources, recheck_view
 
     by_path = {row['path']: row for row in result.rows}
     chosen = [by_path[row['path']] for row in selector['final']]
     kept, discarded = filter_current_sources(chosen, decision, linked, deadline, trace,
-                                             published_revisions=result.source_revisions or {})
+                                             published_revisions=result.source_revisions or {}, policy=policy)
     refusal = recheck_view(endpoint, proof, result, linked=linked, deadline=deadline) if kept else SOURCE_EMPTY
     if refusal and kept:
         trace.note('laya_' + refusal)

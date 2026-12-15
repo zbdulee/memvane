@@ -1,4 +1,5 @@
 {
+  "externalSources": ["memvane/_vendor/pathspec/"],
   "contexts": {
     "kernel": 0,
     "settings": 1,
@@ -32,6 +33,7 @@
     "entry/run.py"
   ],
   "modules": {
+    "memvane/settings/skip_patterns.py": {"context": "settings", "layer": "domain", "pinned": false},
     "memvane/learning/context_learning/shared_train_rules.py": {"context": "learning", "layer": "domain", "pinned": false},
     "memvane/learning/context_learning/global_selector_rules.py": {"context": "learning", "layer": "domain", "pinned": false},
     "memvane/learning/context_learning/global_selector_apply.py": {"context": "learning", "layer": "adapter", "pinned": false},
@@ -1588,6 +1590,11 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/wiki/card/policy_recovery.py": {
+      "context": "wiki/card",
+      "layer": "adapter",
+      "pinned": false
+    },
     "memvane/wiki/card/snapshot.py": {
       "context": "wiki/card",
       "layer": "adapter",
@@ -1684,6 +1691,11 @@
       "pinned": false
     },
     "memvane/wiki/compile/wiki_compile_retrieval.py": {
+      "context": "wiki/compile",
+      "layer": "adapter",
+      "pinned": false
+    },
+    "memvane/wiki/compile/source_result.py": {
       "context": "wiki/compile",
       "layer": "adapter",
       "pinned": false
@@ -1844,6 +1856,16 @@
       "pinned": false
     },
     "memvane/wiki/intake/wiki_compile_enqueue.py": {
+      "context": "wiki/intake",
+      "layer": "adapter",
+      "pinned": false
+    },
+    "memvane/wiki/intake/discovery_claim.py": {
+      "context": "wiki/intake",
+      "layer": "adapter",
+      "pinned": false
+    },
+    "memvane/wiki/intake/discovery_policy.py": {
       "context": "wiki/intake",
       "layer": "adapter",
       "pinned": false
@@ -2166,6 +2188,16 @@
     "memvane/wiki/pipeline/schema.py": {
       "context": "wiki/pipeline",
       "layer": "domain",
+      "pinned": false
+    },
+    "memvane/wiki/pipeline/source_receipt_retention.py": {
+      "context": "wiki/pipeline",
+      "layer": "adapter",
+      "pinned": false
+    },
+    "memvane/wiki/pipeline/source_results.py": {
+      "context": "wiki/pipeline",
+      "layer": "adapter",
       "pinned": false
     },
     "memvane/wiki/pipeline/store.py": {

@@ -27,7 +27,7 @@ npm run test:affected -- --plan            # origin/main 대비 변경 파일에
 npm run test:affected                      # 그 묶음을 test:focused / test:focused:long으로 한 번에 하나씩 실행
 PATH=/usr/bin:$PATH npm run test:affected  # 같은 선택을 시스템 Python 3.9로
 npm run test:affected -- --mode commit     # 작업 트리 대신 HEAD 커밋까지의 변경으로(작업 트리가 HEAD와 같아야 함: 미커밋 변경·HEAD에 없는 경로 없음)
-npm run test:scale                         # guard 단독(--exclusive, 900초, 1×1) 대용량 sync-profile-scale(MEMVANE_SCALE_TESTS=1, 3,751카드×7청크 배치 검증)
+npm run test:scale                         # guard 단독(--exclusive, 1×1, 묶음마다 1,800초 이하의 guard 실행) MEMVANE_SCALE_TESTS=1: 대용량 sync-profile-scale(3,751카드×7청크 배치 검증)과 위키 영수증 계약의 전체 규모 클래스(tests/e2e/wiki-receipt-scale.test.mjs, 도메인 검사는 같은 시험을 작은 규모로 돈다)
 npm run lint                               # Ruff(Python 3.9) + ESLint(ui/src) 정적 검사
 npm run quality                            # 복잡도 기준선(한도 10) + jscpd 중복률(한도 3%) 검사
 npm run dev:guard -- --kind backup -- <명령> # 같은 잠금을 단독으로

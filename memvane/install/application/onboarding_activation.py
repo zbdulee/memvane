@@ -129,8 +129,8 @@ def finalize_initial_build(*, project_root, state_root, resolve_sync_target):
                         if tree is None or head_row is None:
                             _fail('initial_build_store_changed')
                         usage = {}
-                        intake.schema3_wiki_cards(tree['wiki_root'], usage=usage,
-                                                 select_paths=lambda paths: store_api.admitted_paths(dict(tree), paths))
+                        intake.schema3_wiki_cards(tree['wiki_root'], usage=usage, bounded=True,
+                                                 preferred=baseline['old'])
                         paths = usage['paths']
                         current = {}
                         for path in paths:

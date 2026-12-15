@@ -17,6 +17,7 @@ from memvane.wiki.card import api as wiki_freshness
 from memvane.wiki.compile import selected_execution as execution
 from memvane.wiki.compile import wiki_compile as compiler
 from memvane.wiki.compile import wiki_compile_worker as worker
+from memvane.wiki.compile.tests.writer_answer import compile_candidate_answer
 from memvane.wiki.engines import api as engines
 from memvane.wiki.pipeline import api as pipeline
 from memvane.wiki.workspace import api as workspace
@@ -61,7 +62,8 @@ class UnusableTargetHint(FixtureCase):
         self.calls.append(payload['source']['path'])
         return json.loads(json.dumps(self.answer)), None, 0
 
-    def real_writer(self, root, candidate, **_kwargs):
+    def real_writer(self, root, candidate, *, final_reason=None, check=False):
+        """``worker.compile_candidate`` in this process: its ``--budget-final`` and ``--check`` flags and answer check."""
         output = io.StringIO()
         bound = (self.decision, {'productRouteAllowed': True})
         with workspace.card_write_lock(root), workspace.mutation_lock(root), \
@@ -72,9 +74,11 @@ class UnusableTargetHint(FixtureCase):
                 patch.object(compiler, 'find_wiki_semantic_match', return_value=(None, None)), \
                 patch.object(workspace, 'request_sync'), \
                 patch.object(workspace, 'append_activity'), redirect_stdout(output):
-            compiler._compile_locked(root, self.config, self.config['compile'], self.project.wiki, candidate)
-        result = json.loads(output.getvalue())
-        self.writes.append((candidate.get('targetPath'), result.get('action')))
+            code = compiler._compile_locked(root, self.config, self.config['compile'], self.project.wiki, candidate,
+                                            budget_final=final_reason, check=check)
+        result = compile_candidate_answer(code, output.getvalue())
+        if not check:
+            self.writes.append((candidate.get('targetPath'), result.get('action') if result else None))
         return result
 
     def worker_pass(self):

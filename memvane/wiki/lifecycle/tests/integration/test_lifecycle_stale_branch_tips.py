@@ -168,6 +168,26 @@ class StaleBranchTips(FixtureCase):
         self.assertTrue(card.exists())
         self.assertEqual(self.archives(), [])
 
+    def test_s16_a_newly_excluded_source_on_another_branch_preserves_its_held_card(self):
+        source = self.commit_source()
+        self.branch('old', source_text='different contents on the unmerged branch\n')
+        card = self.create_card('gone.md', source)
+        image = card.read_bytes()
+        self.delete_source()
+        self.commit_card(card)
+        before = self.run_selected()
+        self.assertEqual((before['held'], before['retired'], before['enqueued']), (1, 0, 0))
+        self.project.write_settings(skip_paths=['/' + SOURCE])
+        bound = self.bound()
+        bound[0]['recallSettings']['skipPaths'] = ['/' + SOURCE]
+        with patch.object(workspace, 'selected', return_value=bound), \
+                patch.object(workspace, 'request_compile') as compile_wake:
+            after = lifecycle.run(str(self.root))
+        self.assertEqual((after['judged'], after['retired'], after['enqueued']), (1, 0, 0))
+        self.assertEqual(card.read_bytes(), image)
+        self.assertEqual(self.archives(), [])
+        compile_wake.assert_not_called()
+
     def test_d4_tip_that_re_added_the_path_after_deletion_still_holds(self):
         source = self.commit_source()
         card = self.create_card('gone.md', source)

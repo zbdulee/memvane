@@ -50,9 +50,9 @@ def archive_card(root, card, text, proof_hash):
     from memvane.wiki.card.archive import archive_card as implementation
     return implementation(root, card, text, proof_hash)
 
-def bounded_snapshot(path):
+def bounded_snapshot(path, *, limit=65536, strict=False):
     from memvane.wiki.card.snapshot import bounded_snapshot as implementation
-    return implementation(path)
+    return implementation(path, limit=limit, strict=strict)
 
 
 # YAML scalars.
@@ -211,3 +211,13 @@ def bound_to_revisions(spans, revisions):
 def locator(span):
     from memvane.wiki.card.source_spans import locator as implementation
     return implementation(span)
+
+
+def recovery_target(root, rel):
+    from memvane.wiki.card.policy_recovery import recovery_target as implementation
+    return implementation(root, rel)
+
+
+def eligible_recovery_targets(root, policy, payload):
+    from memvane.wiki.card.policy_recovery import eligible_recovery_targets as implementation
+    return implementation(root, policy, payload)

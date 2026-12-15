@@ -117,6 +117,7 @@ const TOPS = ['memvane', 'entry', 'hermes_adapter', 'tests'];
 export const GATED = {
   'tests/e2e/onboarding-real.test.mjs': 'real model only (QMD_REAL_MODEL_TESTS=1, npm run dev:guard -- --kind model-test)',
   'tests/e2e/sync-profile-scale.test.mjs': 'scale profile only (npm run test:scale)',
+  'tests/e2e/wiki-receipt-scale.test.mjs': 'full-size wiki receipt contracts only (npm run test:scale)',
   'memvane/resident/tests/resident-model-smoke.test.mjs': 'real model only (QMD_REAL_MODEL_TESTS=1)',
   'memvane/learning/tests/model/admission-rss.test.mjs': 'real trainer measurement (QMD_MEASURE_ADMISSION_RSS=1)',
 };
@@ -175,6 +176,9 @@ function contextOf(parts, contexts) {
 /** `{ kind, path, domain?, rule? }` for one changed file. */
 export function classifyChange(path, contexts) {
   const change = (kind, extra = {}) => ({ kind, path, ...extra });
+  if (path.startsWith('memvane/_vendor/pathspec/')) {
+    return change(isDocument(path) ? 'docs' : 'product', { domain: 'settings' });
+  }
   const full = !isDocument(path) && FULL_RULES.find(([, matches]) => matches(path));
   if (full) return change('full', { rule: full[0] });
   if (prefixed(NONE_PREFIXES)(path)) return change('none');

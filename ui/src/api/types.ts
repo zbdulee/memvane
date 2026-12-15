@@ -516,6 +516,17 @@ export interface WikiBulkActionApplyResponse {
   wake: unknown;
 }
 
+export interface WikiPublicationUsage {
+  members: number;
+  bytes: number;
+  totalMembers: number;
+  totalBytes: number;
+  unselectedMembers: number;
+  unselectedBytes: number;
+  maxMembers: number;
+  maxBytes: number;
+}
+
 export interface WikiListResponse {
   targetId: TargetId;
   /** Linked worktrees read compile/backfill ledgers from their main checkout. */
@@ -525,6 +536,7 @@ export interface WikiListResponse {
   ledger: WikiLedgerSummary;
   generatedSummary?: WikiGeneratedSummary;
   pipelineStatus?: WikiPipelineStatus;
+  publicationUsage?: WikiPublicationUsage | null;
   dedupStatus?: WikiDedupStatus;
   retiredCount?: number;
   retiredArchiveCount?: number;
@@ -838,6 +850,13 @@ export interface ProjectSettingsState {
   hasLearningBlocks: boolean;
   hasLocalLearning: boolean;
   rawKeys: string[];
+  skipPathIssues?: {line: number; reason: string; scope: string | null}[];
+  skipPathsUncertain?: number;
+  wikiDiscovery?: {
+    mode?: string; state?: string; reason?: string; cursorReason?: string; cursorWrite?: string; cursorArchive?: string;
+    rediscoveredRevisions?: number; receiptHits?: number; workerFreeKeys?: number; pendingRevisions?: number;
+  } | null;
+  policyRecoveryExhausted?: number | null;
 }
 
 export interface ProjectSettingsPreview {
@@ -847,6 +866,7 @@ export interface ProjectSettingsPreview {
   current: ProjectMinimalSettings;
   proposed: ProjectMinimalSettings;
   changes: {
+    skipPathsOrderChanged?: boolean;
     skipPathsAdded: string[];
     skipPathsRemoved: string[];
     diagnosticsChanged: boolean;
@@ -855,6 +875,10 @@ export interface ProjectSettingsPreview {
   hiddenCardsTotal: number;
   unhiddenCards: string[];
   unhiddenCardsTotal: number;
+  unhiddenCardsBytes?: number;
+  visibilityCountsTruncated?: boolean;
+  wikiCapacity?: Omit<WikiPublicationUsage, 'maxMembers' | 'maxBytes'>;
+  maxWikiBytes?: number;
   previewSha256: string;
 }
 

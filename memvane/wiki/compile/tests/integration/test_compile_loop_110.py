@@ -2431,7 +2431,7 @@ print(work.key)
         from memvane.wiki.pipeline import api as pipeline
 
         self.coalescible_source_claim()
-        newer_id = self.append_new_source_observation()
+        newer_id = self.append_new_source_observation('A different revision starts its own transport attempt.\n')
         now = time.time()
         calls = []
 
@@ -2702,12 +2702,16 @@ print(work.key)
                                         refresh_settlement.unsettled(self.root, [settled, kept])])
 
     # -- without the settlement -------------------------------------------------------
-    def test_without_the_settlement_every_pass_pays_again_and_reports_no_progress(self):
-        """The defect, kept reproducible: ``process_job`` alone leaves the loop open."""
+    def test_without_the_refresh_settlement_the_result_receipt_still_prevents_repeat_dispatch(self):
+        """A durable source result stops repeat extraction while the refresh event remains open."""
         self.edit()
-        with patch.object(worker, 'process_job_settled', side_effect=worker.process_job):
+
+        def process_without_settlement(root, config, compile_cfg, job, *, checkout, selected_route):
+            return worker.process_job(root, config, compile_cfg, job, checkout=checkout)
+
+        with patch.object(worker, 'process_job_settled', side_effect=process_without_settlement):
             results = [self.selected_pass() for _ in range(PASSES)]
-        self.assertEqual(len(self.calls), PASSES)
+        self.assertEqual(len(self.calls), 1)
         self.assertEqual(self.settled(), {})
         # The backlog is the same after each pass: counted pending, never ``compile_progress``.
         self.assertEqual([(r['state'], r.get('reason')) for r in results],
@@ -2715,22 +2719,19 @@ print(work.key)
 
 
     def test_a_settlement_that_cannot_be_written_leaves_counted_retries_not_progress(self):
-        """When the settlement cannot be kept the attempt repeats, but each pass ends as
-        plain ``pending`` (a counted retry with backoff and the retry cap), never as
-        ``compile_progress``."""
+        """A refresh writer failure leaves a counted retry with the source result available."""
         from tests.support.wiki_handoff import failing_ledger_method
         self.edit()
         with failing_ledger_method('settle_event', OSError('read-only ledger')):
             results = [self.selected_pass() for _ in range(PASSES)]
         self.assertEqual([(r['state'], r.get('reason')) for r in results],
                          [('pending', 'compile_backlog_not_reduced')] * PASSES)
-        self.assertEqual(len(self.calls), PASSES)
-        # Once the record can be written again one more attempt settles it.
+        self.assertEqual(len(self.calls), 1)
         self.assertEqual(self.selected_pass()['state'], 'drained')
         self.assertEqual(self.selected_pass()['state'], 'drained')
-        self.assertEqual(len(self.calls), PASSES + 1)
+        self.assertEqual(len(self.calls), 1)
 
-    def test_a_lost_settlement_costs_exactly_one_more_attempt(self):
+    def test_t38_a_lost_refresh_settlement_reuses_the_result_receipt(self):
         import sqlite3
         from memvane.wiki.pipeline.types import DB_NAME
         event = self.edit()
@@ -2738,13 +2739,11 @@ print(work.key)
         before = len(self.calls)
         with sqlite3.connect(str(self.compile_dir / DB_NAME)) as db:
             db.execute("UPDATE refresh_events SET state = 'pending', settled_sha = NULL WHERE state = 'settled'")
-        # Nothing is read as settled: the source is attempted once more...
         self.assertEqual(self.selected_pass()['state'], 'drained')
-        self.assertEqual(len(self.calls), before + 1)
-        # ...and that attempt's settlement is kept.
+        self.assertEqual(len(self.calls), before)
         self.assertEqual(list(self.settled()), [event['eventId']])
         self.assertEqual(self.selected_pass()['state'], 'drained')
-        self.assertEqual(len(self.calls), before + 1)
+        self.assertEqual(len(self.calls), before)
 
 
 class Progress(FixtureCase):
@@ -2884,7 +2883,8 @@ class Settlement(FixtureCase):
         def aged(seconds):
             _age_settlements(self.root, seconds)
             return self.open_ids([a, b])
-        day = refresh_settlement.EXPIRY_SECONDS
+        from memvane.wiki.pipeline.types import REFRESH_SETTLEMENT_RETRY_SECONDS
+        day = REFRESH_SETTLEMENT_RETRY_SECONDS
         self.assertEqual(aged(day - 600), [])
         self.assertEqual(aged(day + 600), [a['eventId']])
         # A time in the future does not hold an outage settlement.

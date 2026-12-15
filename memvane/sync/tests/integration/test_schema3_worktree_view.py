@@ -103,6 +103,30 @@ class WorktreeViews(SyncCase):
         self.assertEqual(main_edit['worktrees'][0]['state'], 'unchanged', main_edit)
         self.assertEqual(self.head(linked_view)[0], moved)
 
+    def test_s17_linked_rules_are_local_and_cannot_reinclude_a_main_exclusion(self):
+        sibling = self.fixture.linked_worktree('sibling', 'sibling')
+        note, card = 'notes/kestrelprobe.md', 'concepts/kestrel-perch.md'
+        roots = (self.fixture, self.linked, sibling)
+        images = [(project.wiki / card).read_bytes() for project in roots]
+
+        def counts(outcome):
+            views = {item['root']: item['generation'] for item in outcome['worktrees']}
+            generations = [outcome['generation'], views[str(self.linked.root)], views[str(sibling.root)]]
+            return [(int(note in self.generation_sources(generation)), self.member_trust(generation, card)[1])
+                    for generation in generations]
+
+        self.linked.write_settings(skip_paths=['/' + note])
+        self.assertEqual(counts(self.run_pass()), [(1, 1), (0, 0), (1, 1)])
+        self.assertNotIn(card, self.recall_at(self.linked.root, 'kestrelprobe')[1])
+        self.assertIn(card, self.recall_at(sibling.root, 'kestrelprobe')[1])
+
+        self.fixture.write_settings(skip_paths=['/' + note])
+        self.linked.write_settings(skip_paths=['!/' + note])
+        self.assertEqual(counts(self.run_pass()), [(0, 0), (0, 0), (0, 0)])
+        for project in roots:
+            self.assertNotIn(card, self.recall_at(project.root, 'kestrelprobe')[1])
+        self.assertEqual([(project.wiki / card).read_bytes() for project in roots], images)
+
     def test_a_linked_branch_switch_is_a_cold_view_with_no_trust_reuse(self):
         _first, item, _calls = self.built()
         side_view = self.view_of(item['generation'])

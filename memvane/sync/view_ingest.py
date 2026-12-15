@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from dataclasses import dataclass
 import time
 
@@ -39,7 +41,7 @@ def _source_verdict(path, raw, decision, current_sources):
     try:
         body = raw.decode('utf8').replace('\r\n', '\n').replace('\r', '\n')
         if card.verified_wiki_locations({'path': path, 'body': body}, decision, frozenset(),
-                                        tuple(decision['recallSettings']['skipPaths']),
+                                        decision.get('skipPolicy', decision['recallSettings']['skipPaths']),
                                         current_source=False) is None:
             return None
         match = FRONTMATTER_RE.match(body)
@@ -109,3 +111,89 @@ def ingest_members(store, worktree_id, decision, scan, baseline, cards, *, limit
                              display_title=markdown_title(body, admitted['blob_sha']),
                              trust_digest=admitted['trust_digest'])
     return members, pending, ingested, held
+
+
+def prove_raw_policy_for_publication(store, handle, head, baseline, scanned):
+    """Check the scan policy capture independently of the published head."""
+    from memvane.store.api import head_same
+    from memvane.store.types import BlobStoreError
+
+    if 'snapshot' not in scanned and head['gen_id'] is not None:
+        proved = head_same(store, head, baseline, {}, handle, policy_only=True,
+                           expected_skip_policy=scanned.get('skipPolicy'))
+        if not proved:
+            raise BlobStoreError('raw_scan_policy_unproved')
+
+
+def with_discovery_result(result, outcome):
+    if outcome['state'] == 'retry':
+        return {'state': 'deferred', 'reason': 'wiki_discovery_' + outcome['reason'],
+                'generation': result.get('generation')}
+    if ('mode' in outcome or outcome['state'] == 'blocked' or outcome.get('overflow', 0) > 0
+            or outcome.get('cursorStarted') is True or 'initialBackfill' in outcome):
+        result = {**result, 'wikiDiscovery': outcome}
+    return result
+
+
+def finish_raw_cursor_result(result, raw_scan):
+    if 'skipPathsUncertain' in raw_scan:
+        result['skipPathsUncertain'] = raw_scan['skipPathsUncertain']
+
+
+def prepare_raw_cursor(decision, head, scanned, raw_scan):
+    if raw_scan is None:
+        return
+    raw_scan.update(scanned, previousGeneration=head['gen_id'])
+    from memvane.settings.api import SkipPaths
+    issues = SkipPaths.issues(decision.get('recallSettings', {}).get('skipPaths'))
+    if issues:
+        raw_scan['skipPathsUncertain'] = len(issues)
+
+
+def read_regular_card_bytes(root: Path, target: str) -> bytes | None:
+    import os
+    import stat
+    parts = target.split('/')
+    if not target.endswith('.md') or len(parts) < 3 or parts[:2] != ['.memvane', 'wiki'] or any(p in ('', '.', '..') for p in parts):
+        return None
+    try:
+        fd = os.open(root.joinpath(*parts), os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0))
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 5_000_000:
+            return None
+        with os.fdopen(os.dup(fd), 'rb') as handle:
+            data = handle.read(5_000_001)
+    finally:
+        os.close(fd)
+    return None if len(data) > 5_000_000 else data
+
+
+def pass_fields(result, main, view_id, max_linked):
+    """``sync.profile`` fields of a settled pass: its main view, final state and linked views."""
+    if not isinstance(result, dict):
+        return {}
+    fields = {'main': main, 'passState': result.get('state')}
+    if 'skipPathsUncertain' in result:
+        fields['skipPathsUncertain'] = result['skipPathsUncertain']
+    discovery = result.get('wikiDiscovery', {})
+    if discovery.get('state') == 'blocked' or 'mode' in discovery:
+        fields['wikiDiscovery'] = discovery
+    if isinstance(result.get('linkedWaiting'), dict):
+        fields['linked'] = result['linkedWaiting']
+    views = [item for item in result.get('worktrees') or () if isinstance(item, dict)]
+    if views:
+        fields['linkedViews'] = [{'view': view_id(item.get('root')), 'state': item.get('state'),
+                                  **({'reason': item['reason']} if isinstance(item.get('reason'), str) else {}),
+                                  **({'vector': (item.get('vector') or {}).get('state')}
+                                     if isinstance(item.get('vector'), dict) else {})}
+                                 for item in views[:max_linked]]
+    return fields
+
+def manifest_sources(store, handle, scan, observed, baseline):
+    if observed is None:
+        return [dict(row, presence='present') for row in baseline['sources']]
+    from memvane.store.api import put_source_fingerprints
+    return put_source_fingerprints(store, handle, scan, observed)

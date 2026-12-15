@@ -247,6 +247,16 @@ def _serve_verified_rows(decision, settings, prompt, rows, *, top_n, title_only,
         trace.fields(rankedOverlap=sum(1 for row in chosen if row['path'] in ranked))
     if result_action == 'serve':
         chosen = check_sources(chosen)
+    if rows:
+        started = time.monotonic()
+        try:
+            refusal = still_current()
+        finally:
+            trace.fields(stillCurrentMs=round((time.monotonic() - started) * 1000, 3))
+        if refusal:
+            trace.note('laya_' + refusal)
+            trace.final(refusal)
+            return RecallAnswer(decision, own_view=own_view)
     # Capture sees the verified pool and what was served: the selector's
     # choice, or the ranked rows when no prepared selector answered.
     capture = (settings, rows[:15], chosen)
@@ -259,15 +269,6 @@ def _serve_verified_rows(decision, settings, prompt, rows, *, top_n, title_only,
         return RecallAnswer(decision, capture=capture, own_view=own_view)
     if not chosen:
         return RecallAnswer(decision, capture=capture, own_view=own_view)
-    started = time.monotonic()
-    try:
-        refusal = still_current()
-    finally:
-        trace.fields(stillCurrentMs=round((time.monotonic() - started) * 1000, 3))
-    if refusal:
-        trace.note('laya_' + refusal)
-        trace.final(refusal)
-        return RecallAnswer(decision, own_view=own_view)
     chosen_paths = {row['path'] for row in chosen}
     return RecallAnswer(
         decision, rows=chosen, limit=answer_limit,
@@ -311,7 +312,7 @@ def _signature(info):
 
 
 class _SourceReader:
-    def __init__(self, decision, linked, deadline, source_deadline):
+    def __init__(self, decision, linked, deadline, source_deadline, *, policy=None):
         main = Path(decision['projectRoot'])
         self.root = main if linked is None else Path(linked['worktreeProjectRoot'])
         self.roots = {}
@@ -322,6 +323,7 @@ class _SourceReader:
                 if source_root == main or main in source_root.parents:
                     self.roots[item['name']] = source_root.relative_to(main)
         self.deadline = min(deadline, source_deadline)
+        self.skips = _policy_for_view(decision, linked, self.deadline) if policy is None else policy
         self.deadline_reason = SOURCE_HOOK_DEADLINE if deadline <= source_deadline else SOURCE_BUDGET
         self.remaining_bytes = _READ_BYTES
         self.seen = {}
@@ -331,9 +333,13 @@ class _SourceReader:
             raise _Unverified(self.deadline_reason)
 
     def _path(self, revision):
+        from memvane.settings import api as settings
+
         path = revision['path']
         if (any(part in ('', '.', '..') for part in path.split('/')) or '\\' in path
                 or any(ord(char) < 32 or ord(char) == 127 for char in path)):
+            raise _Unverified(SOURCE_UNVERIFIED)
+        if settings.excluded_source(path, self.skips, wiki_source=True):
             raise _Unverified(SOURCE_UNVERIFIED)
         path = Path(path)
         name = revision['collection']
@@ -495,17 +501,44 @@ def _published_card_revisions(revisions, published):
     return selected
 
 
-def filter_current_sources(rows, decision, linked, deadline, trace, *, published_revisions=None):
+def _policy_for_view(decision, linked, deadline):
+    from memvane.settings.api import SkipPaths
+
+    inherited = (decision.get('recallSettings') or {}).get('skipPaths', ())
+    local = (linked.get('worktreeSettings') or {}).get('skipPaths', ()) if linked else ()
+    root = linked['worktreeProjectRoot'] if linked else decision['projectRoot']
+    return SkipPaths.policy(root, local, inherited=inherited, deadline=deadline, physical=True)
+
+
+def filter_policy_rows(rows, decision, linked, deadline, *, published, policy=None):
+    """Check live path eligibility before handing a card to selection or capture."""
+    from memvane.settings.api import excluded_source
+    from memvane.wiki.card.api import card_sources_allowed
+
+    if not rows:
+        return []
+    if policy is None:
+        policy = _policy_for_view(decision, linked, deadline)
+    if not policy:
+        return list(rows)
+    return [row for row in rows if time.monotonic() < deadline
+            and card_sources_allowed(row['body'], policy, declared_only=True)
+            and all(not excluded_source(path, policy, wiki_source=True)
+                    for path, *_revision in published.get(row['path'], ()))]
+
+
+def filter_current_sources(rows, decision, linked, deadline, trace, *, published_revisions=None, policy=None):
     """Return the current cards in order and the rejection reason by card path."""
     started = time.monotonic()
-    from memvane.wiki.card.api import card_revisions, normalize_newlines
+    from memvane.wiki.card.api import card_revisions, card_sources_allowed, normalize_newlines
 
-    reader = _SourceReader(decision, linked, deadline, started + _SOURCE_CHECK_SECONDS)
+    reader = _SourceReader(decision, linked, deadline, started + _SOURCE_CHECK_SECONDS, policy=policy)
     prepared = []
     for row in rows:
         path = row['path']
         revisions = (card_revisions(normalize_newlines(row['body']))
-                     if time.monotonic() < reader.deadline else [])
+                     if time.monotonic() < reader.deadline and
+                     card_sources_allowed(row['body'], reader.skips, declared_only=True) else [])
         if published_revisions is not None:
             revisions = _published_card_revisions(revisions, published_revisions.get(path, ()))
         prepared.append((path, revisions))
@@ -526,20 +559,36 @@ def filter_current_sources(rows, decision, linked, deadline, trace, *, published
     return kept, discarded
 
 
-def recheck_view(endpoint, proof, result, *, linked, deadline):
-    """The existing head-only check also fences the checkout used for hashing."""
+def _live_reader_record(endpoint, proof, deadline):
     from memvane.journal import api as reader
     from memvane.recall.recall_scope import _proof_still_current
     from memvane.recall.types import HostResponseError
-    from memvane.store.types import BlobStoreError
 
     if time.monotonic() >= deadline:
-        return SOURCE_HOOK_DEADLINE
+        return None
     record, _raw, current = reader.recheck_reader(endpoint)
     if time.monotonic() >= deadline:
-        return SOURCE_HOOK_DEADLINE
+        return None
     if not _proof_still_current(current, proof):
         raise HostResponseError('selected_proof_changed')
+    return record
+
+
+def recheck_policy(endpoint, proof, result, *, linked, deadline):
+    """Check the current settings before passing rows to selection."""
+    if linked is not None:
+        return recheck_view(endpoint, proof, result, linked=linked, deadline=deadline)
+    return SOURCE_HOOK_DEADLINE if _live_reader_record(endpoint, proof, deadline) is None else None
+
+
+def recheck_view(endpoint, proof, result, *, linked, deadline):
+    """The existing head-only check also fences the checkout used for hashing."""
+    from memvane.journal import api as reader
+    from memvane.store.types import BlobStoreError
+
+    record = _live_reader_record(endpoint, proof, deadline)
+    if record is None:
+        return SOURCE_HOOK_DEADLINE
     refusal = None
     try:
         with reader.pin_schema3(record, deadline=deadline, linked=linked,

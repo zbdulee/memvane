@@ -65,10 +65,13 @@ class SyncPublish(SyncCase):
             self.assertEqual(self.member_trust(current['generation'], rel), (None, 0))
             self.assertEqual(card.read_bytes(), original)
         observations = self.generation_sources(current['generation'])
-        self.assertEqual(observations, self.generation_sources(previous))
+        previous_observations = self.generation_sources(previous)
+        self.assertEqual(len(observations), len(previous_observations) - 3)
+        self.assertIn('notes/clean.md', observations)
         for sep in ('\x85', '\u2028', '\u2029'):
             raw_path = 'notes/mixed' + sep + 'path.md'
-            self.assertEqual(observations[raw_path], raw_path)
+            self.assertIn(raw_path, previous_observations)
+            self.assertNotIn(raw_path, observations)
             self.assertEqual((self.project / raw_path).read_bytes(), b'raw\n')
         self.assertEqual(self.member_trust(current['generation'], neighbor)[1], 1)
         self.assertEqual(self.run_pass()['state'], 'unchanged')
@@ -231,6 +234,133 @@ class SyncPublish(SyncCase):
 
     # -- settings ----------------------------------------------------------------
     @fresh_home
+    def test_s03_s04_s07_s10_skip_policy_counts_descendants_and_mixed_citations(self):
+        fixture = self.fixture
+        raw = {'a': fixture.write_note('managed/a.md', 'Alpha note.\n'),
+               'b': fixture.write_note('managed/b.md', 'Bravo note.\n'),
+               'c': fixture.write_note('managed-old/c.md', 'Charlie note.\n')}
+        cards = {key: fixture.publish_card(f'concepts/skip-{key}.md', title=f'Skip {key}',
+                                           body=f'policyfixture {key}\n', sources=[path])
+                 for key, path in raw.items()}
+        cards['mixed'] = fixture.publish_card('concepts/skip-mixed.md', title='Mixed',
+                                              body='policyfixture mixed\n', sources=[raw['a'], raw['c']])
+        images = {key: path.read_bytes() for key, path in cards.items()}
+        paths = {key: src.relative_to(self.project).as_posix() for key, src in raw.items()}
+        self.assertEqual(self.run_pass()['state'], 'indexed')
+        queue = self.project / '.memvane/compile/source-queue.jsonl'
+        from tests.support.queue_files import pending_text
+        before_queue = pending_text(queue)
+        for rules, keys, expected in (
+                (['managed/'], {'c'}, {'c'}),
+                (['managed/', '!managed/a.md'], {'c'}, {'c'}),
+                (['managed/', '!managed/a.md', '# ignored'], {'c'}, {'c'}),
+                (['managed/*', '!managed/a.md'], {'a', 'c'}, {'a', 'c', 'mixed'})):
+            with self.subTest(rules=rules):
+                fixture.write_settings(skip_paths=rules)
+                current = self.run_pass()['generation']
+                self.assertEqual(set(self.generation_sources(current)) & set(paths.values()),
+                                 {paths[key] for key in keys})
+                self.assertEqual({key for key, card in cards.items()
+                                  if self.member_trust(current, card.relative_to(self.wiki).as_posix())[1]},
+                                 expected)
+                self.assertEqual({key: path.read_bytes() for key, path in cards.items()}, images)
+                self.assertEqual(pending_text(queue), before_queue)
+
+    @fresh_home
+    def test_t30_bad_pattern_is_scoped_to_its_known_prefix_and_recovers_in_place(self):
+        fixture = self.fixture
+        a = fixture.write_note('docs/a.md', 'First policy note.\n')
+        b = fixture.write_note('notes/b.md', 'Second policy note.\n')
+        left, right = 'concepts/left-policy.md', 'concepts/right-policy.md'
+        cards = [fixture.publish_card(left, title='Left', body='leftpolicyprobe\n', sources=[a]),
+                 fixture.publish_card(right, title='Right', body='rightpolicyprobe\n', sources=[b])]
+        before = [card.read_bytes() for card in cards]
+        self.assertEqual(self.run_pass()['state'], 'indexed')
+        fixture.write_settings(skip_paths=['docs/[[:alpha:]].md'])
+        generation = self.run_pass()['generation']
+        self.assertNotIn('docs/a.md', self.generation_sources(generation))
+        self.assertIn('notes/b.md', self.generation_sources(generation))
+        self.assertEqual([self.member_trust(generation, path)[1] for path in (left, right)], [0, 1])
+        self.assertNotIn(left, self.recalled('leftpolicyprobe'))
+        self.assertIn(right, self.recalled('rightpolicyprobe'))
+        fixture.write_settings(skip_paths=[])
+        generation = self.run_pass()['generation']
+        self.assertIn('docs/a.md', self.generation_sources(generation))
+        self.assertEqual([self.member_trust(generation, path)[1] for path in (left, right)], [1, 1])
+        self.assertEqual([card.read_bytes() for card in cards], before)
+
+    @fresh_home
+    def test_t03_comment_change_rejects_the_old_stage_and_preserves_eligible_card(self):
+        self.fixture.publish_card('concepts/comment.md', title='Comment policy', body='commentprobe\n',
+                                 sources=[self.fixture.write_note('notes/comment.md', 'Stable note.\n')])
+        start = self.run_pass()['generation']
+        self.fixture.write_settings(skip_paths=['# First'])
+
+        def change(store, *args, **kwargs):
+            self.fixture.write_settings(skip_paths=['# Replacement'])
+            return store.publish_generation(*args, **kwargs)
+
+        with self.publish_wrapped(change):
+            result = self.run_pass()
+        self.assertEqual((result['state'], result['reason']), ('deferred', 'stage_identity_changed'), result)
+        self.assertEqual(self.head()[0], start)
+        fresh = self.run_pass()['generation']
+        self.assertIn('notes/comment.md', self.generation_sources(fresh))
+        self.assertIn('concepts/comment.md', self.recalled('commentprobe'))
+
+    def checkout_race(self, change, *, exclude_during_checkout=False):
+        fixture = self.fixture
+        note = 'notes/race.md'
+        rel = 'concepts/race.md'
+        raw = fixture.write_note(note, 'Original source.\n')
+        card = fixture.publish_card(rel, title='Race', body='racepolicyprobe\n', sources=[raw])
+        image = card.read_bytes()
+        fixture.commit('track source and original settings')
+        original = self.run_pass()['generation']
+        fixture.write_settings(skip_paths=['# Stage includes the source' if exclude_during_checkout else '/' + note])
+        staged = []
+
+        def move_checkout(store, *args, **kwargs):
+            if not staged:
+                staged.append(args)
+                change(fixture, note)
+            return store.publish_generation(*args, **kwargs)
+
+        with self.publish_wrapped(move_checkout):
+            outcome = self.run_pass()
+        self.assertEqual(len(staged), 1)
+        self.assertNotEqual(outcome['state'], 'indexed', outcome)
+        self.assertEqual(self.head()[0], original)
+        fresh = self.run_pass()
+        self.assertEqual(fresh['state'], 'indexed', fresh)
+        self.assertEqual(self.member_trust(fresh['generation'], rel)[1], 0)
+        self.assertNotIn(note, self.generation_sources(fresh['generation']))
+        self.assertNotIn(rel, self.recalled('racepolicyprobe'))
+        self.assertEqual(card.read_bytes(), image)
+
+    @fresh_home
+    def test_t35_changed_ref_carries_new_settings_and_source_bytes(self):
+        def move(project, note):
+            project.git('checkout', '-qb', 'new-target-data')
+            project.write_settings(skip_paths=['/' + note])
+            project.write_note(note, 'Source bytes on the new ref.\n')
+            project.commit('exclude the changed source')
+
+        self.checkout_race(move, exclude_during_checkout=True)
+
+    @fresh_home
+    def test_t13_ref_moves_after_stage_and_requires_a_fresh_scan(self):
+        self.checkout_race(lambda project, _note: project.git('checkout', '-qb', 'new-view-ref'))
+
+    @fresh_home
+    def test_t14_head_moves_under_the_same_ref_after_stage(self):
+        self.checkout_race(lambda project, _note: project.commit('new HEAD', everything=False))
+
+    @fresh_home
+    def test_t15_index_membership_changes_without_moving_head(self):
+        self.checkout_race(lambda project, note: project.git('rm', '-q', '--cached', '--', note))
+
+    @fresh_home
     def test_settings_bytes_and_skip_paths_edits_publish_and_recall_waits_for_the_reseal(self):
         settings = self.fixture.settings_path
         original = settings.read_bytes()
@@ -242,11 +372,11 @@ class SyncPublish(SyncCase):
         self.assertEqual((spaced['state'], spaced['ingested']), ('indexed', 1), spaced)
         self.assertNotIn('readerResettle', spaced)
         self.assertIn('concepts/heron-watch.md', self.recalled('heronwatchprobe'))
-        # A skipPaths edit only changes which cards the next generation holds:
-        # newly skipped cards leave without ingest (not a mass removal) ...
-        concepts = sorted(p for p in self.members(spaced['generation']) if p.startswith('concepts/'))
-        self.assertEqual(len(concepts), 6)
-        settings.write_text(json.dumps(dict(json.loads(original), skipPaths=['concepts'])), encoding='utf8')
+        path = 'concepts/heron-watch.md'
+        original_members = self.members(spaced['generation'])
+        source = 'notes/heronwatchprobe.md'
+        self.assertIn(source, self.generation_sources(spaced['generation']))
+        settings.write_text(json.dumps(dict(json.loads(original), skipPaths=['/' + source])), encoding='utf8')
         # Until the owner re-seals, recall answers without context, asks for the
         # owner's sync and leaves one fixed reason.
         context, event, wakes = self.recall_event('heronwatchprobe')
@@ -255,25 +385,121 @@ class SyncPublish(SyncCase):
         self.assertIn('laya_reader_settings_resealing', event.get('notes') or [])
         self.assertEqual(wakes, [('laya-sync', str(self.project))])
         skipped = self.run_pass()
-        # Skipped cards leave the generation as exclusions, not removals.
         self.assertEqual((skipped['state'], skipped['ingested'], skipped['removed'], skipped.get('readerResettle')),
                          ('indexed', 0, 0, 'resealed'), skipped)
-        self.assertEqual([p for p in self.members(skipped['generation']) if p.startswith('concepts/')], [])
+        self.assertEqual(self.members(skipped['generation']),
+                         {**original_members, path: (original_members[path][0], 0)})
+        self.assertNotIn(source, self.generation_sources(skipped['generation']))
         context, event, _wakes = self.recall_event('heronwatchprobe')
         self.assertNotEqual(event.get('reason'), 'reader_settings_resealing', event)
         self.assertNotIn('concepts/heron-watch.md', context)
         idle = self.run_pass()
         self.assertEqual((idle['state'], idle.get('readerResettle')), ('unchanged', None), idle)
-        # ... and cards skipPaths no longer covers come back like new cards.
+        # The retained attestation re-enables the same bytes.
         settings.write_bytes(original)
         restored = self.run_pass()
         self.assertEqual((restored['state'], restored['ingested'], restored.get('readerResettle')),
-                         ('indexed', 6, 'resealed'), restored)
-        self.assertEqual(sorted(p for p in self.members(restored['generation']) if p.startswith('concepts/')),
-                         concepts)
+                         ('indexed', 0, 'resealed'), restored)
+        self.assertEqual(self.members(restored['generation']), original_members)
+        self.assertIn(source, self.generation_sources(restored['generation']))
         self.assertEqual(self.members(restored['generation'])['concepts/heron-watch.md'][1], 1)
         self.assertIn('concepts/heron-watch.md', self.recalled('heronwatchprobe'))
         self.assertGreater(self.head()[1], start[1])
+
+    @fresh_home
+    def test_u23_over_bound_scan_publishes_commit_with_previous_observations(self):
+        old_head = self.head()
+        before = self.generation_sources(old_head[0])
+        self.assertGreater(len(before), 1)
+        new_source = 'notes/overflow-commit.md'
+        self.fixture.write_note(new_source, 'New source falls outside the scan budget.\n')
+        self.fixture.commit()
+        with mock.patch('memvane.wiki.intake.types.RAW_SCAN_MAX_FILES', 1):
+            partial = self.run_pass()
+            self.assertEqual(partial['state'], 'indexed', partial)
+            self.assertNotEqual(self.head()[0], old_head[0])
+            self.assertEqual(self.generation_sources(partial['generation']), before)
+            self.assertEqual(self.members(partial['generation']), self.members(old_head[0]))
+            self.assertEqual(partial['wikiDiscovery']['mode'], 'scan_unavailable')
+            repeated = self.run_pass()
+            self.assertEqual((repeated['state'], repeated['generation']), ('unchanged', partial['generation']))
+        finished = self.run_pass()
+        self.assertEqual(finished['state'], 'indexed')
+        self.assertEqual(set(self.generation_sources(finished['generation'])), set(before) | {new_source})
+
+    @fresh_home
+    def test_t24_rule_change_filters_carried_sources_with_an_over_bound_scan(self):
+        first, second = 'notes/t24-first.md', 'notes/t24-second.md'
+        self.fixture.publish_card('concepts/t24-first.md', title='First', body='firstpolicycarryprobe\n',
+                                 sources=[self.fixture.write_note(first, 'Current first source.\n')])
+        self.fixture.publish_card('concepts/t24-second.md', title='Second', body='secondpolicycarryprobe\n',
+                                 sources=[self.fixture.write_note(second, 'Current second source.\n')])
+        self.fixture.git('add', '--', first, second)
+        self.fixture.commit(everything=False)
+        self.assertEqual(self.run_pass()['state'], 'indexed')
+        previous = self.head()[0]
+        old_observations = self.generation_sources(previous)
+        settings = self.fixture.settings_path
+        proposed = {**json.loads(settings.read_bytes()), 'skipPaths': ['/' + first]}
+        settings.write_text(json.dumps(proposed), encoding='utf-8')
+
+        class BeforePublication(Exception):
+            pass
+
+        def stop(_store, *_args, **_kwargs):
+            raise BeforePublication('staged scan stopped before changing the head')
+
+        from memvane.store.view import view_store
+        self.card('concepts/kestrel-perch.md', 'firststagepageprobe')
+        self.card('concepts/wren-path.md', 'laststagepageprobe')
+        real_scan = worker._schema3_sources
+        real_page = view_store._stage_put_batch
+        real_capture = view_store._current_capture
+        pages = []
+
+        def stop_after_scan(*args, **kwargs):
+            real_scan(*args, **kwargs)
+            raise BeforePublication('raw observation')
+
+        def record_page(db, job_id, cursor, paths, items):
+            real_page(db, job_id, cursor, paths, items)
+            pages.append(paths[-1])
+
+        def stop_after_last_page(*args, **kwargs):
+            if pages:
+                raise BeforePublication('last stage page')
+            return real_capture(*args, **kwargs)
+
+        with mock.patch('memvane.wiki.intake.types.RAW_SCAN_MAX_FILES', 1), \
+                mock.patch('memvane.store.view.view_rows._PAGE', 1):
+            with mock.patch.object(worker, '_schema3_sources', side_effect=stop_after_scan), \
+                    self.assertRaisesRegex(BeforePublication, 'raw observation'):
+                self.run_pass()
+            self.assertEqual(self.head()[0], previous)
+            with mock.patch.object(view_store, '_stage_put_batch', side_effect=BeforePublication('first stage page')), \
+                    self.assertRaisesRegex(BeforePublication, 'first stage page'):
+                self.run_pass()
+            self.assertEqual(self.head()[0], previous)
+            with mock.patch.object(view_store, '_stage_put_batch', side_effect=record_page), \
+                    mock.patch.object(view_store, '_current_capture', side_effect=stop_after_last_page), \
+                    self.assertRaisesRegex(BeforePublication, 'last stage page'):
+                self.run_pass()
+            self.assertGreaterEqual(len(set(pages)), 2)
+            self.assertEqual(self.head()[0], previous)
+            with self.publish_wrapped(stop), self.assertRaises(BeforePublication):
+                self.run_pass()
+            self.assertEqual(self.head()[0], previous)
+            partial = self.run_pass()
+            self.assertEqual(partial['state'], 'indexed', partial)
+            self.assertNotEqual(self.head()[0], previous)
+            self.assertEqual(set(self.generation_sources(partial['generation'])), set(old_observations) - {first})
+            self.assertEqual(partial['wikiDiscovery']['mode'], 'scan_unavailable')
+            self.assertEqual(partial['wikiDiscovery'].get('queued', 0), 0)
+            self.assertNotIn('concepts/t24-first.md', self.recalled('firstpolicycarryprobe'))
+            self.assertIn('concepts/t24-second.md', self.recalled('secondpolicycarryprobe'))
+            repeated = self.run_pass()
+            self.assertEqual((repeated['state'], repeated['generation']), ('unchanged', partial['generation']))
+            self.assertEqual(repeated['wikiDiscovery'].get('queued', 0), 0)
 
     @fresh_home
     def test_settings_identity_edit_publishes_nothing(self):

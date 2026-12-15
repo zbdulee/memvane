@@ -64,6 +64,28 @@ def _vector_off_fallback(decision, main_proof, vector_off, trace):
             if vector_off[0] == 'resource_deferred' else code)
 
 
+def _view_vector_fallback(status, provider, vector_off, vector_source, degraded, decision, main_proof, trace):
+    if status == 'embedding_set_invalid':
+        if main_proof is not None:
+            try:
+                from memvane.diagnostics.api import vector_damage_seen
+                from memvane.recall.recall_scope import _recall_sync_wake
+                if not vector_damage_seen(decision):
+                    _recall_sync_wake(decision['projectRoot'])
+            except Exception:
+                pass
+        return 'selected_embedding_set_invalid'
+    if provider is None:
+        return 'selected_' + vector_off[0]
+    if vector_off and degraded:
+        return 'selected_reader_endpoint_' + vector_off[0]
+    if vector_off:
+        return _vector_off_fallback(decision, main_proof, vector_off, trace)
+    if vector_source() is not None and status == 'lexical_only':
+        return 'selected_view_vectors_pending'
+    return None
+
+
 def _make_vector_source(stack, endpoint, decision, provider, vector_off, prompt, deadline, trace):
     """Build a memoized lazy query-vector supplier for schema3 recall."""
     from memvane.recall import api as dispatch
@@ -186,24 +208,21 @@ def serve_schema3_recall(*, endpoint, proof, decision, project, prompt, deadline
         trace.fields(candidates=0, generation=result.data_generation)
         trace.final('search_not_needed')
         return RecallAnswer(decision, own_view=own_view)
-    vector_fallback = None
-    if result.semantic_status == 'embedding_set_invalid':
-        if main_proof is not None:
-            try:
-                from memvane.diagnostics.api import vector_damage_seen
-                if not vector_damage_seen(decision):
-                    _recall_sync_wake(decision['projectRoot'])
-            except Exception:
-                pass
-        vector_fallback = 'selected_embedding_set_invalid'
-    elif provider is None:
-        vector_fallback = 'selected_' + vector_off[0]
-    elif vector_off and degraded:
-        vector_fallback = 'selected_reader_endpoint_' + vector_off[0]
-    elif vector_off:
-        vector_fallback = _vector_off_fallback(decision, main_proof, vector_off, trace)
-    elif vector_source() is not None and result.semantic_status == 'lexical_only':
-        vector_fallback = 'selected_view_vectors_pending'
+    from memvane.recall.verified_rows import (
+        SOURCE_HOOK_DEADLINE, _policy_for_view, filter_current_sources, filter_policy_rows,
+        recheck_policy, recheck_view,
+    )
+
+    def still_current():
+        return recheck_view(endpoint, proof, result, linked=linked, deadline=deadline)
+
+    # An edit after the store read can invalidate the selection input itself.
+    if result.rows and (refusal := recheck_policy(endpoint, proof, result, linked=linked, deadline=deadline)):
+        trace.note('laya_' + refusal)
+        trace.final(refusal)
+        return RecallAnswer(decision, own_view=own_view)
+    vector_fallback = _view_vector_fallback(result.semantic_status, provider, vector_off, vector_source,
+                                            degraded, decision, main_proof, trace)
     if vector_fallback is not None:
         trace.note('laya_vector_' + vector_fallback)
         print(f'[memvane] {vector_fallback}; serving lexical results', file=sys.stderr)
@@ -213,26 +232,33 @@ def serve_schema3_recall(*, endpoint, proof, decision, project, prompt, deadline
         trace.fields(selection='no_candidates', candidates=0, generation=result.data_generation)
         trace.final('no_candidates_after_exclusion')
         return RecallAnswer(decision, own_view=own_view)
-    from memvane.recall.verified_rows import filter_current_sources, recheck_view
+
+    policy = _policy_for_view(decision, linked, deadline) if result.rows else ()
 
     def check_sources(chosen):
         kept, discarded = filter_current_sources(chosen, decision, linked, deadline, trace,
-                                                 published_revisions=result.source_revisions or {})
+                                                 published_revisions=result.source_revisions or {},
+                                                 policy=policy)
         if discarded and edit_recall() is not None:
             trace.fields(sourceRejectedCards=[{'path': row['path'], 'sha': row['hash']}
                                               for row in chosen if row['path'] in discarded])
         return kept
 
-    def still_current():
-        return recheck_view(endpoint, proof, result, linked=linked, deadline=deadline)
-
+    rows = filter_policy_rows(result.rows, decision, linked, deadline,
+                              published=result.source_revisions or {}, policy=policy)
+    if result.rows and time.monotonic() >= deadline:
+        trace.note('laya_' + SOURCE_HOOK_DEADLINE)
+        trace.final(SOURCE_HOOK_DEADLINE)
+        return RecallAnswer(decision, own_view=own_view)
     answer = _serve_verified_rows(
-        decision, settings, prompt, list(result.rows), top_n=top_n,
+        decision, settings, prompt, rows, top_n=top_n,
         title_only=result.title_only, locations=dict(result.source_locations),
         generation=result.data_generation, check_sources=check_sources, still_current=still_current,
         vector_fallback=vector_fallback, allow_mixed_generation=False, trace=trace,
         own_view=own_view)
-    answer.capture_sources = semantic_sources
+    if answer.capture is not None:
+        answer.capture_sources = {row['path']: semantic_sources[row['path']] for row in rows
+                                  if row['path'] in semantic_sources}
     _note_semantic_only(trace, result, semantic_only, answer)
     return answer
 
@@ -246,6 +272,21 @@ def _settings_resettle_pending(decision, project, root) -> bool:
                 reader.settings_resettle_pending(Path(decision['journalPath']).parent, project, root))
     except Exception:
         return False
+
+
+def _resealing_answer(decision, main_proof, trace):
+    from memvane.recall.recall_scope import _recall_sync_wake
+
+    if main_proof is not None:
+        try:
+            _recall_sync_wake(decision['projectRoot'])
+        except Exception:
+            pass
+    trace.note('laya_' + _RESETTLE_PENDING)
+    trace.final(_RESETTLE_PENDING)
+    print(f'[memvane] {_RESETTLE_PENDING}; no context until the index applies '
+          'the new recall settings', file=sys.stderr)
+    return RecallAnswer(decision)
 
 def serve_endpoint_recall(host: str, payload: dict, *, cwd: str, trace, route_decision=None,
                           main_proof=None, linked=None) -> RecallAnswer:
@@ -263,6 +304,11 @@ def serve_endpoint_recall(host: str, payload: dict, *, cwd: str, trace, route_de
                                       route_decision=route_decision, main_proof=main_proof,
                                       linked=linked)
     except Exception as exc:
+        if (route_decision is not None and str(exc) in (
+                'host_decision_changed', 'reader_endpoint_changed', 'reader_selection_changed',
+                'selected_proof_changed') and _settings_resettle_pending(
+                    route_decision, Path(route_decision['projectRoot']), Path(__file__).resolve().parents[2])):
+            return _resealing_answer(route_decision, main_proof, trace)
         if str(exc) == 'reader_store_recovery_pending' and main_proof is not None:
             try:
                 _recall_sync_wake(route_decision['projectRoot'])
@@ -296,7 +342,6 @@ def _serve_endpoint_recall(host: str, payload: dict, *, cwd: str, trace, route_d
     from memvane.kernel import hook_budget
     from memvane.journal import api as lease
     from memvane.journal import api as reader
-    from memvane.recall.recall_scope import _recall_sync_wake
     deadline = time.monotonic() + hook_budget.remaining()
     from memvane.recall.recall_scope import edit_recall
     edit = edit_recall()
@@ -316,16 +361,7 @@ def _serve_endpoint_recall(host: str, payload: dict, *, cwd: str, trace, route_d
                     # the like): the sync owner re-seals the schema3 reader.
                     # Until then this recall answers without context, never
                     # from the stale record and never as an error.
-                    if main_proof is not None:
-                        try:
-                            _recall_sync_wake(route_decision['projectRoot'])
-                        except Exception:
-                            pass
-                    trace.note('laya_' + _RESETTLE_PENDING)
-                    trace.final(_RESETTLE_PENDING)
-                    print(f'[memvane] {_RESETTLE_PENDING}; no context until the index applies '
-                          'the new recall settings', file=sys.stderr)
-                    return RecallAnswer(route_decision)
+                    return _resealing_answer(route_decision, main_proof, trace)
                 if (attempt or str(exc) != 'reader_selection_changed'
                         or time.monotonic() >= deadline):
                     raise

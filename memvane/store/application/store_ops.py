@@ -161,11 +161,3 @@ def worktree_wiki_root(store, worktree_id, *, deadline):
     with store._reading(deadline) as db:
         return db.execute('SELECT wiki_root FROM worktrees WHERE worktree_id=?',
                           (worktree_id,)).fetchone()
-
-
-def admitted_paths(saved, found, *, patterns=None):
-    """Card paths of ``found`` that the bound worktree's current ``skipPaths`` do not cover."""
-    from memvane.store.view.view_store import _skip_patterns
-    from memvane.store.view.view_values import skipped
-    skips = _skip_patterns(saved) if patterns is None else patterns
-    return [p for p in found if not skipped(p, skips)]

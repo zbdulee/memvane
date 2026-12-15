@@ -10,7 +10,7 @@ import sys
 from unittest.mock import patch
 
 from memvane.wiki.pipeline import api as pipeline
-from memvane.wiki.pipeline.types import DB_NAME
+from memvane.wiki.pipeline.types import DB_NAME, SOURCE_EXTRACTION_RESULT_KIND
 from tests.support.case import FixtureCase
 from tests.support.project import make_project
 
@@ -29,6 +29,49 @@ def archived(tag, directory):
 
 
 class ReleasedQueueTests(FixtureCase):
+    def test_u21_u22_release_ledger_validation_and_retention_preserve_current_receipts(self):
+        from tests.support.source_receipts import extract_sources
+
+        bundle = archived('v1.1.16', self.tmp)
+        project = make_project(self.home, git=False)
+        project.write_note('docs/receipt.md', 'A real raw source revision.\n')
+        identity, = extract_sources(project, ['docs/receipt.md'])
+        with pipeline.open_pipeline(project.root) as current:
+            before = current.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND, [identity])
+        writer = """
+import json
+import sys
+from pathlib import Path
+from memvane.wiki.pipeline import api
+from memvane.wiki.pipeline.types import PipelineError, SUPPRESSION_KINDS
+
+root, kind, key = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+assert Path(api.__file__).is_relative_to(Path.cwd())
+with api.open_pipeline(root, readonly=True) as store:
+    existing = store.get_suppression(kind, key)
+with api.open_pipeline(root) as store:
+    try:
+        store.set_suppression(kind, key, existing['bodyHash'], {})
+    except PipelineError:
+        rejected = True
+    else:
+        rejected = False
+    store.set_suppression('verify', 'still-present.md', existing['bodyHash'], {})
+api.maintain(root, wiki_root=root / '.memvane/wiki', source_roots=[])
+with api.open_pipeline(root, readonly=True) as store:
+    print(json.dumps([kind in SUPPRESSION_KINDS, rejected,
+                      store.get_suppression(kind, key) == existing,
+                      store.get_suppression('verify', 'still-present.md') is not None]))
+"""
+        child = subprocess.run([sys.executable, '-B', '-c', writer, str(project.root),
+                                SOURCE_EXTRACTION_RESULT_KIND, identity],
+                               cwd=bundle, env={**os.environ, 'PYTHONPATH': str(bundle)},
+                               capture_output=True, text=True, timeout=60)
+        self.assertEqual(child.returncode, 0, child.stderr)
+        self.assertEqual(json.loads(child.stdout), [False, True, True, True])
+        with pipeline.open_pipeline(project.root, readonly=True) as current:
+            self.assertEqual(current.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND, [identity]), before)
+
     def test_release_writers_preserve_or_omit_enqueue_time_on_the_frozen_schema(self):
         bundle = archived('v1.1.15', self.tmp)
         root = make_project(self.home, git=False).root

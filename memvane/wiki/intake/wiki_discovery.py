@@ -1,4 +1,4 @@
-"""Selected v2 raw -> wiki source discovery from private source evidence.
+"""Selected raw -> wiki source discovery from private source evidence.
 
 The memvane-db index contains wiki cards only. After a successful sync (indexed or
 unchanged), the off-hook worker scans bounded raw roots and compares path/hash
@@ -27,18 +27,10 @@ accepted one. One enqueue per run obeys the existing per-wake cap:
 blocked run ends its wake, so it retires the active grants it observed; its
 revisions stay pending. The worker never removes a provisional id.
 
-State is two small JSON files beside the bound claim queue, named by scope and
-DB incarnation: the cursor (`baseGen`, `rawSnapshot` and pending `{path: sha256}`, spent
-grant ids; never source bytes) and the active and provisional grant ids. Both are 0600,
-no-follow and bounded, replaced atomically under one lock. Order: cursor
-journal -> enqueue -> ACK (cursor + spent ids, one replace) -> grant removal,
-so a crash re-enqueues (the live-queue key coalesces it), never loses a
-revision, and a failed removal can never let a spent grant pay for the
-deferred tail. Unknown or corrupt state fails closed: nothing is enqueued and
-nothing is reset to a fresh baseline. A selected installed route requires its
-pre-activation cursor; losing that cursor blocks discovery. Standalone
-synthetic routes without an installation journal may start at the current raw
-snapshot and report `cursorStarted`, without claiming earlier changes.
+The private cursor caches bounded raw observations for delta discovery.
+A missing, unusable or stale cursor starts a full discovery pass. Cursor
+failures do not erase accepted grants or prevent queue or ledger writes.
+The grant file retains its own strict validation and lock.
 
 Selected installed projects also have an optional initial-backfill document.
 An accepted event freezes an eligible existing-Markdown cohort and its actual
@@ -52,15 +44,17 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import stat
 import time
 import uuid
 
-STATE_SCHEMA = 'memvane-wiki-discovery-v1'
+STATE_SCHEMA = 'memvane-wiki-discovery-v3'
 GRANTS_SCHEMA = 'memvane-wiki-discovery-grants-v1'
 # Processing order: the sync grant accepts the wider existing trigger set.
 GRANT_KINDS = ('sync', 'session_start')
@@ -75,13 +69,14 @@ from memvane.wiki.intake.types import (RAW_SCAN_MAX_FILES, RAW_SCAN_MAX_BYTES, D
                                         DiscoveryBusy, GrantUncertain)
 MAX_GRANT_COUNT = 1000
 from memvane.wiki.intake.types import HOOK_LOCK_SECONDS
+from memvane.wiki.intake.discovery_policy import policy_digest as _policy_digest
 WORKER_LOCK_SECONDS = 5.0
 _HEX32 = re.compile(r'[0-9a-f]{32}\Z')
 _HEX64 = re.compile(r'[0-9a-f]{64}\Z')
 _GENERATION = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z')
 _NOFOLLOW = getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0)
 _STATE_KEYS = frozenset({'schema', 'scopeId', 'storeIncarnation', 'collectionRoots',
-                         'rawCollections', 'baseGen', 'rawSnapshot', 'pending', 'spentGrants'})
+                         'rawCollections', 'baseGen', 'rawSnapshot', 'pending', 'spentGrants', 'policyDigest'})
 _GRANT_KEYS = frozenset({'schema', 'scopeId', 'storeIncarnation', 'grants', 'provisional'})
 SOURCE_ENGINES = frozenset(('claude', 'codex', 'hermes', 'gemini', 'unknown'))
 
@@ -151,9 +146,9 @@ def _locked(path, wait):
         os.close(fd)  # closing the descriptor releases the flock
 
 
-def _read(path):
+def _read(path, *, private=True):
     """One owned, private, regular JSON object; None only when absent."""
-    data = _read_bytes(path)
+    data = _read_bytes(path, private=private)
     if data is None:
         return None
     try:
@@ -165,10 +160,10 @@ def _read(path):
     return value
 
 
-def _read_bytes(path):
-    """Owned, private, regular file bytes; None only when absent."""
+def _read_bytes(path, *, private=True):
+    """Owned regular file bytes; normally private, and None only when absent."""
     try:
-        fd = os.open(path, os.O_RDONLY | _NOFOLLOW)
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | _NOFOLLOW)
     except FileNotFoundError:
         return None
     except OSError as exc:
@@ -176,7 +171,7 @@ def _read_bytes(path):
     try:
         info = os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_nlink != 1 or info.st_mode & 0o077
+                or info.st_nlink != 1 or (private and info.st_mode & 0o077)
                 or info.st_size > MAX_FILE_BYTES):
             raise DiscoveryBlocked('state_unsafe')
         chunks, total = [], 0
@@ -188,6 +183,8 @@ def _read_bytes(path):
             total += len(chunk)
             if total > MAX_FILE_BYTES:
                 raise DiscoveryBlocked('state_unsafe')
+    except OSError as exc:
+        raise DiscoveryBlocked('state_unreadable') from exc
     finally:
         os.close(fd)
     return b''.join(chunks)
@@ -351,7 +348,10 @@ def record_grant(decision, kind, *, engine=None, wait=HOOK_LOCK_SECONDS):
     if engine is not None and (not isinstance(engine, str) or engine not in SOURCE_ENGINES):
         raise ValueError('invalid_wiki_grant_engine')
     _state, path, lock = _paths(decision)
-    grant = uuid.uuid4().hex
+    # Released grants use UUIDv4. The custom UUIDv8 version marks current approvals
+    # even if the discovery cursor is missing or the two generations share a grant file.
+    random_id = uuid.uuid4().hex
+    grant = random_id[:12] + "8" + random_id[13:]
     with _locked(lock, wait):
         active, waiting = _read_grants(path, decision, heal=True)
         # Bounded: past the cap the oldest provisional id of this kind goes;
@@ -428,13 +428,13 @@ def observe_grants(decision):
         return {'grants': None, 'reason': str(exc)}
 
 
-def _state_doc(decision, base, raw_snapshot, pending, spent=()):
+def _state_doc(decision, base, raw_snapshot, pending, spent=(), *, policy_digest=None):
     scope, incarnation, _queue, roots, raw = _binding(decision)
     return {'schema': STATE_SCHEMA, 'scopeId': scope, 'storeIncarnation': incarnation,
-            'collectionRoots': roots, 'rawCollections': raw,
-            'baseGen': base, 'rawSnapshot': dict(sorted(raw_snapshot.items())),
-            'pending': dict(sorted(pending.items())),
-            'spentGrants': sorted(spent)}
+            'collectionRoots': roots, 'rawCollections': raw, 'baseGen': base,
+            'policyDigest': policy_digest if policy_digest is not None else _policy_digest(decision),
+            'rawSnapshot': dict(sorted(raw_snapshot.items())),
+            'pending': dict(sorted(pending.items())), 'spentGrants': sorted(spent)}
 
 
 def _raw_path(path, raw):
@@ -446,9 +446,8 @@ def _raw_path(path, raw):
 
 def _validate_state(value, decision):
     scope, incarnation, _queue, roots, raw = _binding(decision)
-    # A cursor written before spent ids existed has none.
-    if (set(value) not in (_STATE_KEYS, _STATE_KEYS - {'spentGrants'})
-            or value['schema'] != STATE_SCHEMA):
+    if (set(value) != _STATE_KEYS or value['schema'] != STATE_SCHEMA
+            or not isinstance(value['policyDigest'], str) or not _HEX64.fullmatch(value['policyDigest'])):
         raise DiscoveryBlocked('state_corrupt')
     if (value['scopeId'], value['storeIncarnation']) != (scope, incarnation):
         raise DiscoveryBlocked('state_binding_mismatch')
@@ -461,33 +460,30 @@ def _validate_state(value, decision):
             or not isinstance(snapshot, dict) or len(snapshot) > MAX_MEMBERS
             or any(not _raw_path(path, raw) or not isinstance(sha, str)
                    or not _HEX64.fullmatch(sha) for path, sha in snapshot.items())
-            or not isinstance(pending, dict) or len(pending) > MAX_PENDING
+            or not isinstance(pending, dict)
+            or len(pending) > MAX_MEMBERS
             or any(not _raw_path(path, raw) or not isinstance(sha, str)
                    or not _HEX64.fullmatch(sha) for path, sha in pending.items())):
         raise DiscoveryBlocked('state_corrupt')
 
-
-
-
-
-
-
-
-class _PendingOverflow(Exception):
-    def __init__(self, count):
-        super().__init__(count)
-        self.count = count
-
-
 def _raw_snapshot(decision, raw):
     """Scan bounded raw roots without opening an index or retaining bodies."""
     from memvane.kernel.errors import IndexContractError
+    from memvane.settings import api as settings
+    from memvane.wiki.intake.discovery_policy import project_relative
     from memvane.wiki.intake.source_scan import scan_collections
     roots = {name: decision['collectionRoots'][name] for name in raw}
+    policy = settings.SkipPaths.policy(decision['projectRoot'], decision.get('localSkipPaths'),
+                                       inherited=decision.get('recallSettings', {}).get('skipPaths'))
+
+    def path_excluded(key, directory):
+        return settings.excluded_source(project_relative(decision, roots, key), policy,
+                                        directory=directory, wiki_source=True)
+
     try:
         scan = scan_collections(roots, decision['scopeId'], None,
                                 max_files=RAW_SCAN_MAX_FILES,
-                                max_bytes=RAW_SCAN_MAX_BYTES)
+                                max_bytes=RAW_SCAN_MAX_BYTES, path_excluded=path_excluded)
     except IndexContractError as exc:
         raise DiscoveryBlocked('raw_source_stale') from exc
     return {file.path: file.sha256 for file in scan.files if file.eligible}
@@ -555,34 +551,6 @@ def _outcome(state, reason=None, **extra):
     return {'state': state, 'reason': reason, **extra}
 
 
-def _unresolved_pending_paths(project_root: Path):
-    """Unlocked strict read of unresolved pending refresh paths; None refuses skip."""
-    from memvane.wiki.card import api as wiki_card
-    rows = wiki_card.unresolved_pending_refreshes_strict(project_root)
-    if rows is None:
-        return None
-    return {row['sourcePath'] for row in rows
-            if isinstance(row, dict) and isinstance(row.get('sourcePath'), str) and row['sourcePath']}
-
-
-def _filter_pending_paths(decision, pending, raw, roots, snapshot):
-    unresolved_paths = _unresolved_pending_paths(Path(decision['projectRoot']))
-    to_enqueue = dict(pending)
-    skipped = set()
-    if unresolved_paths:
-        project = Path(decision['projectRoot'])
-        for key in pending:
-            if key not in snapshot:
-                continue
-            collection, _, rel = key.partition('/')
-            if collection in raw and Path(roots[collection]).is_relative_to(project):
-                rel_path = (Path(roots[collection]).relative_to(project) / rel).as_posix()
-                if rel_path in unresolved_paths:
-                    skipped.add(key)
-                    to_enqueue.pop(key, None)
-    return to_enqueue, skipped
-
-
 def _wake_compile_best_effort(project_root: str) -> None:
     """Best-effort wake for skipped pending paths; drain state must not fail."""
     try:
@@ -592,23 +560,8 @@ def _wake_compile_best_effort(project_root: str) -> None:
         pass
 
 
-def _complete_skipped_drain(decision, head, snapshot, used, state_path, grants_path,
-                            initial, backfill, recheck, report):
-    recheck()
-    _write(state_path, _state_doc(decision, head, snapshot, {}, used))
-    _drop(grants_path, decision, used, provisional=False)
-    _wake_compile_best_effort(decision['projectRoot'])
-    if initial is not None:
-        progress = backfill.summary(initial)
-        if progress['pending'] and not progress['dispatched']:
-            recheck()
-            from memvane.runtime import api as runtime_work
-            runtime_work.request('laya-sync', decision['projectRoot'])
-    return report(_outcome('drained', generation=head, pending=0, queued=0), dispatch=False)
-
-
 def drain_after_sync(decision, observed, *, recheck, view_generation=None,
-                     raw_snapshot=None):
+                     raw_snapshot=None, previous_generation=None):
     """Discover, journal and enqueue changed raw revisions; bounded, one pass.
 
     `recheck` re-proves the selected route and raises on change. Outcomes:
@@ -633,7 +586,7 @@ def drain_after_sync(decision, observed, *, recheck, view_generation=None,
             try:
                 return _drain_locked(decision, seen_ids, recheck, state_path,
                                      grants_path, roots, raw, observed.get('engines', {}),
-                                     view_generation, raw_snapshot)
+                                     view_generation, raw_snapshot, previous_generation)
             except DiscoveryBlocked:
                 # The dispatcher ACKs a blocked run's wake, so the grants it
                 # observed end here too; a later wake must not inherit them.
@@ -650,33 +603,63 @@ def drain_after_sync(decision, observed, *, recheck, view_generation=None,
 
 
 def _drain_locked(decision, seen_ids, recheck, state_path, grants_path, roots, raw, seen_engines,
-                  view_generation=None, raw_snapshot=None):
+                  view_generation=None, raw_snapshot=None, previous_generation=None):
     # Whether this run starts the cursor; a blocked run raises and writes none.
     starting = not os.path.lexists(state_path)
-    result = _drain_once(decision, seen_ids, recheck, state_path, grants_path, roots, raw, seen_engines,
-                         view_generation, raw_snapshot)
+    if os.path.isfile(decision['journalPath']):
+        from memvane.wiki.pipeline import api as pipeline
+        try:
+            with pipeline.open_pipeline(decision['projectRoot'], readonly=not seen_ids) as ledger:
+                result = _drain_once(decision, seen_ids, recheck, state_path, grants_path, roots, raw, seen_engines,
+                                     view_generation, raw_snapshot, previous_generation, ledger=ledger)
+        except FileNotFoundError:
+            result = _drain_once(decision, seen_ids, recheck, state_path, grants_path, roots, raw, seen_engines,
+                                 view_generation, raw_snapshot, previous_generation)
+        except sqlite3.Error:
+            raise DiscoveryBusy('source_ledger_unavailable') from None
+    else:
+        result = _drain_once(decision, seen_ids, recheck, state_path, grants_path, roots, raw, seen_engines,
+                             view_generation, raw_snapshot, previous_generation)
     if starting:
         result['cursorStarted'] = True
     return result
 
 
+def _prefix_digest(snapshot, key):
+    return hashlib.sha256(_encode(sorted(item for item in snapshot.items() if item[0] <= key))).hexdigest()
+
+
 def _drain_once(decision, seen_ids, recheck, state_path, grants_path, roots, raw, seen_engines,
-                view_generation=None, raw_snapshot=None):
+                view_generation=None, raw_snapshot=None, previous_generation=None, *, ledger=None):
+    from memvane.wiki.intake.discovery_policy import (active_revisions, deferred_keys, finish_discovery,
+                                                     observed_delta, read_cursor, save_cursor, settle_receipts)
+
     recheck()
-    state = _read(state_path)
-    if state is None and os.path.isfile(decision['journalPath']):
-        # A real selected route is seeded before activation. Losing that
-        # cursor must not silently declare existing source edits as baseline.
-        raise DiscoveryBlocked('snapshot_missing')
-    if state is not None:
-        _validate_state(state, decision)
-    spent = set(state.get('spentGrants', ())) if state is not None else set()
+    digest = _policy_digest(decision)
+    state, reason, damaged = read_cursor(state_path, decision, (previous_generation, view_generation), digest)
+    full = state is None
+    diagnostic = dict(mode='full' if full else 'delta', cursorWrite='not_needed', receiptHits=0, verifiedHits=0)
+    if reason is not None:
+        diagnostic['cursorReason'] = reason
+    branch = decision.get('discoveryBranch') or ''
+    progress_key = 'discovery.fullProgress:' + decision['scopeId'] + ':' + branch
+    spend_key = 'discovery.spentGrants:' + decision['scopeId']
+    durable_spent = json.loads(ledger.meta_get(spend_key) or '[]') if ledger is not None else []
+    spent = set(state['spentGrants']) if state else set()
+    spent.update(durable_spent)
     # An ACK may have landed without its grant removal: finish that first.
+    # 1: a spent grant must leave before it can admit new work; storage errors propagate.
     _drop(grants_path, decision, spent, provisional=False)
-    live_ids, _waiting = _read_grants(grants_path, decision)
+    live_ids, waiting = _read_grants(grants_path, decision)
+    expired = {grant for phase in (live_ids, waiting) for ids in phase.values()
+               for grant in ids if grant[12] != '8'}
+    if expired:
+        # 1: retire active and provisional approvals before handing any new work to the queue.
+        _drop(grants_path, decision, expired)
+        diagnostic.update(expiredGrants=len(expired), grantExpiryReason='grant_expired_on_upgrade')
     # Usable: observed before the scan (either phase) and active now, i.e.
     # every hook check passed, not revoked and not spent by an earlier ACK.
-    usable = {kind: [grant for grant in live_ids[kind] if grant in seen_ids]
+    usable = {kind: [grant for grant in live_ids[kind] if grant in seen_ids and grant not in expired]
               for kind in GRANT_KINDS}
     live = [kind for kind in GRANT_KINDS if usable[kind]]
     recorded_engines = (_read(grants_path) or {}).get('engines', {})
@@ -688,109 +671,90 @@ def _drain_once(decision, seen_ids, recheck, state_path, grants_path, roots, raw
     if not isinstance(view_generation, str) or not _GENERATION.fullmatch(view_generation):
         raise DiscoveryBlocked('generation_unproved')
     head = view_generation
-    base = state['baseGen'] if state is not None else head
     snapshot = (dict(raw_snapshot) if isinstance(raw_snapshot, dict)
                 else _raw_snapshot(decision, raw))
+    sweep = hashlib.sha256(_encode([digest, roots, branch, decision['storeIncarnation']])).hexdigest()
+    end = max(snapshot, default='')
+    after = ''
+    if full and ledger is not None:
+        progress = json.loads(ledger.meta_get(progress_key) or '{}')
+        if progress.get('sweep') == sweep and isinstance(progress.get('afterKey'), str):
+            after = progress['afterKey']
+            # The resumed prefix counts as observed only with the bytes this sweep saw.
+            if after and progress.get('prefix') != _prefix_digest(snapshot, after):
+                after = ''
+            if after:
+                end = progress.get('endKey', end)
     from memvane.wiki.intake import wiki_backfill as backfill
     # Existing synthetic/noninstalled cursors have no backfill contract. Keep
     # their unchanged/no-pending sync independent of compile configuration.
     cfg = _project_config(decision) if os.path.isfile(decision['journalPath']) else None
-    initial = backfill.discover(decision, snapshot, cfg, live, engines) if cfg is not None else None
+    complete_scan = snapshot
+
+    def commit(snapshot, pending, grants):
+        recheck()
+        save_cursor(state_path, _state_doc(decision, head, snapshot, pending, grants, policy_digest=digest),
+                     diagnostic, damaged=damaged and diagnostic.get('cursorArchive') != 'preserved')
 
     def report(result, *, dispatch=True):
+        result.update(diagnostic)
+        result['pendingRevisions'] = result.get('pending', 0)
+        if overflow:
+            result['overflow'] = overflow
         if initial is not None:
             result['initialBackfill'] = (backfill.dispatch(
-                decision, initial, snapshot, cfg, recheck=recheck)
+                decision, initial, complete_scan, cfg, recheck=recheck)
                 if dispatch else backfill.summary(initial))
         return result
 
-    before = state['pending'] if state is not None else {}
-    try:
-        if state is None:
-            # A route created without pre-activation seeding cannot prove an
-            # earlier raw snapshot; report cursorStarted and baseline here.
-            pending = {}
-        else:
-            old = state['rawSnapshot']
-            pending = {path: sha for path, sha in snapshot.items()
-                       if path in before or old.get(path) != sha}
-            # Deletion has no new bytes to hash. Keep the last proved revision
-            # as the durable queue key until a retirement job is acknowledged.
-            pending.update({path: sha for path, sha in old.items()
-                            if path not in snapshot})
-            pending.update({path: sha for path, sha in before.items()
-                            if path not in snapshot})
-            from memvane.wiki.card.api import card_sources_allowed
-            project = Path(decision['projectRoot'])
-            for key in list(pending):
-                collection, _, rel = key.partition('/')
-                if collection in raw and Path(roots[collection]).is_relative_to(project):
-                    path = (Path(roots[collection]).relative_to(project) / rel).as_posix()
-                    if not card_sources_allowed({'path': path}, report=True, decision=decision):
-                        del pending[key]
-            if len(pending) > MAX_PENDING:
-                raise _PendingOverflow(len(pending))
-        overflow = None
-    except _PendingOverflow as exc:
-        pending, overflow = None, exc.count
-    if pending is None:
-        # Over the cap: skip the burst instead of blocking forever. Those raw
-        # revisions are not compiled (no backfill); cards built from older
-        # bytes fail the freshness check and are not served. Spend the
-        # observed grants with the cursor, as a normal ACK does.
-        _write(state_path, _state_doc(decision, head, snapshot, {}, used))
-        _drop(grants_path, decision, used, provisional=False)
-        return report(_outcome('drained', 'pending_over_cap_skipped', generation=head,
-                               pending=0, skipped=overflow))
-    if (state is None or base != head or pending != before
-            or state['rawSnapshot'] != snapshot):
-        # Journal first: a crash after this keeps every revision.
-        _write(state_path, _state_doc(decision, head, snapshot, pending))
-    if not pending:
-        _drop(grants_path, decision, used, provisional=False)
-        return report(_outcome('drained', generation=head, pending=0))
-    if not live:
-        return report(_outcome('pending', 'no_accepted_grant', generation=head,
-                               pending=len(pending)))
-    if cfg is None:
-        cfg = _project_config(decision)
-    to_enqueue, skipped_pending = _filter_pending_paths(decision, pending, raw, roots, snapshot)
-    if skipped_pending and not to_enqueue:
-        return _complete_skipped_drain(decision, head, snapshot, used, state_path, grants_path,
-                                       initial, backfill, recheck, report)
-    from memvane.wiki.intake import wiki_compile_enqueue
-    for kind in live:
-        engine = engines[kind]
-        recheck()
-        result = wiki_compile_enqueue.enqueue_changed_sources(
-            decision['projectRoot'], cfg, _changed_files(to_enqueue, roots, snapshot),
-            session_start=kind == 'session_start', **({'engine': engine} if engine else {}))
-        if not isinstance(result, dict) or not isinstance(result.get('deferredFiles'), list):
-            raise DiscoveryBlocked('enqueue_result_invalid')
-        if result.get('reason') == 'compile_disabled':
-            continue  # denied for this trigger only: keep revisions
-        if result.get('reason') not in ('queued', 'capped', 'no_sources'):
-            raise DiscoveryBlocked('enqueue_' + str(result.get('reason')))
-        deferred = {'%s/%s' % tuple(item) for item in result['deferredFiles']}
-        pending = {path: sha for path, sha in pending.items() if path in deferred}
-        # ACK and spend in one replace. One enqueue per run is the per-wake
-        # cap; it uses every observed grant, so the deferred tail waits for a
-        # new one even if the removal below fails and the wake is retried.
-        _write(state_path, _state_doc(decision, head, snapshot, pending, used))
-        _drop(grants_path, decision, used, provisional=False)
-        if skipped_pending:
-            _wake_compile_best_effort(decision['projectRoot'])
-        # Source changes keep their original one-enqueue grant cap. A separate
-        # bounded wake may start the frozen initial cohort, never that tail.
-        if initial is not None:
-            progress = backfill.summary(initial)
-            if progress['pending'] and not progress['dispatched']:
-                recheck()
-                from memvane.runtime import api as runtime_work
-                runtime_work.request('laya-sync', decision['projectRoot'])
-        return report(_outcome('pending' if pending else 'drained',
-                              'capped' if pending else None, generation=head,
-                              pending=len(pending), queued=result.get('queued', 0)), dispatch=False)
-    _drop(grants_path, decision, used, provisional=False)
-    return report(_outcome('pending', 'compile_trigger_denied', generation=head,
-                           pending=len(pending)))
+    diagnostic['rediscoveredRevisions'] = len(snapshot) if full else 0
+    if full:
+        snapshot = {key: sha for key, sha in snapshot.items() if key <= end}
+        baseline = {key: sha for key, sha in snapshot.items() if key <= after}
+        state = _state_doc(decision, head, baseline, {}, policy_digest=digest)
+    before = state['pending']
+    new_keys = snapshot.keys() - state['rawSnapshot'].keys()
+    snapshot, pending, frozen, overflow = observed_delta(state, snapshot, decision, roots, MAX_PENDING)
+    page = sorted(pending)
+    exact, review_ready, invalid = set(), set(), set()
+    if ledger is not None:
+        exact, review_ready, invalid = settle_receipts(
+            decision, roots, {key: pending[key] for key in page if key in snapshot}, ledger, recheck,
+            compile_cfg=cfg.get('compile') if cfg is not None else None)
+        diagnostic['invalidReceipts'] = len(invalid)
+        diagnostic['receiptHits'] = len(exact)
+        diagnostic['workerFreeKeys'] = len(review_ready)
+        pending = {key: sha for key, sha in pending.items() if key not in exact | review_ready | invalid}
+    active = active_revisions(decision, roots, pending, ledger)
+    if active:
+        pending = {key: sha for key, sha in pending.items() if key not in active}
+        _wake_compile_best_effort(decision['projectRoot'])
+    initial = (backfill.discover(decision, complete_scan, cfg, live, engines, completed=exact | review_ready | invalid)
+               if cfg is not None else None)
+
+    def progress(deferred):
+        reached = after
+        for key in page:
+            if key in deferred:
+                break
+            reached = max(reached, key)
+        resume = reached if deferred or overflow else ''
+        return _encode(dict(sweep=sweep, endKey=end, afterKey=resume,
+                            prefix=_prefix_digest(complete_scan, resume) if resume else None)).decode('utf-8')
+
+    def queue_settlement(plan):
+        result = plan['result']
+        updates = {spend_key: _encode(sorted(used)).decode('utf-8')}
+        if full:
+            updates[progress_key] = progress(deferred_keys(result))
+        return updates
+    journaled = {**frozen, **pending}
+    # Preserve absence until ACK so a deferred first observation can still
+    # resume a previously settled edit event the next time a grant arrives.
+    journal_snapshot = {key: sha for key, sha in snapshot.items() if key not in new_keys or key not in pending}
+    if full or state['baseGen'] != head or journaled != before or state['rawSnapshot'] != journal_snapshot:
+        commit(journal_snapshot, journaled, spent)
+    return finish_discovery(decision, pending, snapshot, frozen, new_keys, roots, cfg, live, engines,
+                             ledger if ledger is not None and not ledger.readonly else None,
+                             full, progress_key, progress, queue_settlement, overflow, recheck,
+                             commit, report, grants_path, used, initial, head)

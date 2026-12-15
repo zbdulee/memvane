@@ -18,6 +18,7 @@ from memvane.wiki.pipeline.types import PAID_ATTEMPT_KIND
 from memvane.wiki.workspace import api as workspace
 from memvane.wiki.compile.job_source import JobOutcome, SourceTarget
 from memvane.wiki.compile.backfill_work import CompileWork
+from memvane.wiki.compile import source_result
 from memvane.learning.api import emit_card_budget
 
 SOURCE_JOB_ID = ContextVar('compile_source_job_id', default=None)
@@ -117,6 +118,32 @@ def _attempt_candidates(plan, continuing, work, *, only_engine=None):
         yield attempt_engine, attempt_argv, cached
 
 
+def _call_generation(root, job, target, revision, engine, argv, payload, timeout,
+                     budget, run_extractor, fallback, attempts, record):
+    key, proof = _attempt_identity(job, target, revision, engine, 'generation')
+    recovery = source_result.RECOVERY.get()
+    opts = {'claim_token': SOURCE_CLAIM.get(), 'single_entry': bool(job.get('_recheckRegeneration'))}
+    if recovery is not None:
+        binding = source_result.reserve(root, recovery, engine, SOURCE_JOB_ID.get() or job.get('ts'))
+        group = ','.join(str(ordinal) for ordinal in binding['ordinals'])
+        key = f"compile:{binding['jobId']}:{engine}:policy-recovery:{group}:{proof}"
+        opts['policy_recovery'] = True
+        if binding['jobId'] != SOURCE_JOB_ID.get():
+            # The binding keeps the first job's key; the reservation alone fences a later owner's slot.
+            opts['claim_token'] = None
+    else:
+        opts['source_guard'] = source_result.CRASH_GUARD.get()
+
+    def invoke():
+        if budget is not None:
+            budget['remaining'] -= 1
+        return run_extractor(argv, payload, timeout, root)
+
+    return call_paid(root, engine, key, proof, invoke,
+                     admit=lambda: _admit_attempt(budget, fallback, job, target, revision, attempts, record),
+                     **opts)
+
+
 def _attempts(root, compile_cfg, job, target, revision, selected_route, plan, *,
               continuing, work, get_budget, run_extractor, record):
     extracted, reason, returncode = None, 'missing_extractor', 127
@@ -133,18 +160,9 @@ def _attempts(root, compile_cfg, job, target, revision, selected_route, plan, *,
         if cached:
             extracted, reason, returncode = work.answer(), None, 0
         else:
-            key, proof = _attempt_identity(job, target, revision, attempt_engine, 'generation')
-            budget = get_budget()
-
-            def invoke():
-                if budget is not None:
-                    budget['remaining'] -= 1
-                return run_extractor(attempt_argv, attempt_payload, plan.timeout, root)
-
-            extracted, reason, returncode = call_paid(
-                root, attempt_engine, key, proof, invoke,
-                admit=lambda: _admit_attempt(budget, fallback, job, target, revision, attempts, record),
-                claim_token=SOURCE_CLAIM.get(), single_entry=bool(regeneration))
+            extracted, reason, returncode = _call_generation(
+                root, job, target, revision, attempt_engine, attempt_argv, attempt_payload,
+                plan.timeout, get_budget(), run_extractor, fallback, attempts, record)
             if reason == 'extractor_budget_deferred':
                 return None, None, None
             if reason == LIMIT_REASON:
@@ -175,7 +193,13 @@ def _check_extraction_attempt(job, target, revision, selected_route, attempts, f
     if fallback and reason in _ENTRY_WAIT:
         # This host deferred. Retry it before trying the next host.
         job['_fallbackAttempts'] = _receipt(job, target, revision, attempts[:-1])
-    workspace.recheck(selected_route)
+    try:
+        workspace.recheck(selected_route)
+    except ValueError:
+        if reason is None and _has_candidates(extracted) and selected_route is not None:
+            root = Path(selected_route[0]['projectRoot'])
+            source_result.rejected_after_extract(root, selected_route, extracted['candidates'], SOURCE_JOB_ID.get())
+        raise
     freshness, _ = wiki_freshness.compare_revision(target.path, revision)
     if reason in _ENTRY_WAIT or freshness != wiki_markers.FRESH:
         return reason, True
@@ -218,7 +242,7 @@ def extract(root, compile_cfg, job, target, revision, selected_route, plan, *,
     if reason in (LIMIT_REASON, TRANSPORT_WAIT_REASON):
         record('deferred', reason)
         return False, True, []
-    if reason == 'paid_attempt_stalled':
+    if reason in ('paid_attempt_stalled', 'policy_recovery_transport_exhausted', 'policy_recovery_interrupted'):
         record('skipped', reason)
         job['_backfillSkipped'] = True
         return True, False, []
@@ -299,6 +323,8 @@ def _write_split(compile_round, splittable, extracted_qmd, extracted, max_cards)
     predicted = compile_round(deepcopy(candidates), extracted.get('_qmd'), check=True)[2]
     if not _split_clean(predicted, expected):
         return 0, parts, 'split_not_writable'
+    # The writer binds each part in place; the remembered answer keeps the parts it was given,
+    # so a resumed round's write keys match the parts already written.
     written, _, actual = compile_round(deepcopy(candidates), extracted.get('_qmd'),
                                        final_reason='split_part_over_budget', own_rejects=True)
     # A conflicting or failed part may be discovered only by the real writer.
@@ -321,7 +347,8 @@ def _run_split(root, answer, target, source_revision, work, partition, split_inp
             budget['remaining'] -= 1
         return run_extractor(answer.argv, payload, answer.timeout, root)
 
-    extracted, reason, code = call_paid(root, answer.engine, key, proof, invoke, claim_token=SOURCE_CLAIM.get())
+    extracted, reason, code = call_paid(root, answer.engine, key, proof, invoke, claim_token=SOURCE_CLAIM.get(),
+                                        source_guard=source_result.CRASH_GUARD.get())
     if regular:
         if reason == 'paid_attempt_raced':
             return None  # The next claim checks the ledger before reusing this reservation.
@@ -349,7 +376,8 @@ def _previous_split_entry(root, key, proof):
 def _split_answer(root, splittable, answer, target, source_revision, work, max_cards, allow_extraction, budget,
                   run_extractor):
     cached = work.split_answer() if work is not None else None
-    split_input = {'cards': [{k: v for k, v in card.items() if k != '_candidate'} for card in splittable[:20]]}
+    # Round metadata (``_candidate``, ``_ordinal``) stays out of the paid input and its partition.
+    split_input = {'cards': [{k: v for k, v in card.items() if not k.startswith('_')} for card in splittable[:20]]}
     partition = hashlib.sha256(json.dumps(split_input, sort_keys=True).encode()).hexdigest()
     regular = isinstance(work, CompileWork)
     previous = work.state.get('splitPartition') if regular else None
@@ -370,26 +398,47 @@ def _split_answer(root, splittable, answer, target, source_revision, work, max_c
     return _run_split(root, answer, target, source_revision, work, partition, split_input, budget, run_extractor)
 
 
+def _keep_split(root, work, identity, extracted, reason):
+    """Persist a split answer before a recheck or freshness check can raise or return.
+
+    ``identity`` is None for an answer read back from the work. A regular compile work already kept
+    its answer when the call returned; a capacity work keeps it here, with the paid entry closed.
+    """
+    if identity is None or reason == 'split_interrupted':
+        return
+    regular = isinstance(work, CompileWork)
+    if work is not None:
+        if not regular:
+            work.remember_split(extracted, reason)  # Rule 1: reuse this answer if the writer fails.
+        source_result.checkpoint(root)
+    if reason is None and not regular:
+        complete_attempt(root, *identity, claim_token=SOURCE_CLAIM.get())  # Rule 3: retention also reaps it.
+
+
 def split_over_budget(root: Path, splittable, compile_round, extracted_qmd, *,
                       answer: Extracted, target: SourceTarget, source_revision, selected_route,
-                      max_cards, work, allow_extraction, budget, run_extractor, record) -> bool:
-    """Try one budgeted split and write the originals if any part fails."""
+                      max_cards, work, allow_extraction, budget, run_extractor, record, recheck) -> bool:
+    """Try one budgeted split and write the originals if any part fails.
+
+    ``recheck`` checkpoints the owed originals before it raises for a moved route.
+    """
     written = parts = 0
     output = _split_answer(root, splittable, answer, target, source_revision, work, max_cards,
                            allow_extraction, budget, run_extractor)
     if output is None:
         return False
     extracted, split_reason, identity = output
-    workspace.recheck(selected_route)
+    try:
+        recheck()
+    except ValueError:
+        # The recovery that writes the owed originals reuses this paid answer.
+        _keep_split(root, work, identity, extracted, split_reason)
+        raise
     freshness, _ = wiki_freshness.compare_revision(target.path, source_revision)
     if freshness != wiki_markers.FRESH:
         record('extractor_failed', 'source_changed_during_extract')
         return False
-    if identity is not None and not isinstance(work, CompileWork):
-        if work is not None:
-            work.remember_split(extracted, split_reason)  # Rule 1: reuse this answer if the writer fails.
-        if split_reason is None:
-            complete_attempt(root, *identity, claim_token=SOURCE_CLAIM.get())  # Rule 3: retention also reaps it.
+    _keep_split(root, work, identity, extracted, split_reason)
     if split_reason is None:
         written, parts, split_reason = _write_split(compile_round, splittable, extracted_qmd, extracted, max_cards)
     if split_reason is not None:

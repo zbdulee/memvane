@@ -229,7 +229,7 @@ def _stage_value(incarnation, handle, saved, base, job_id, scan_digest, skips, f
     """Every committed stage input; the generation id derives from it at prepare."""
     value = dict(schema=ROW_STAGE_SCHEMA, job_id=job_id, incarnation=incarnation,
                  view=vals.view_fields(handle), worktree_binding=saved['binding_digest'], base=base,
-                 scan_digest=scan_digest, skip_digest=v.digest('memvane-row-skip-v1', skips),
+                 scan_digest=scan_digest, skip_digest=v.digest('memvane-row-skip-v2', skips),
                  member_digest=member_digest(final), source_digest=source_digest(sources, card_sources),
                  items_digest=v.digest('memvane-row-stage-items-v1', items))
     if source_items:
@@ -335,16 +335,33 @@ class RowsMixin:
             content_id=None, legacy_fingerprint_id=fingerprint_id)
 
     def _rows_source_objects(self, sources, *, cache=None):
-        """Content and observation rows of a manifest's present sources (HEAD and scan are not identity)."""
+        """Build identities for new sources and keep the prior IDs for carried sources."""
         rows, objects = [], []
         for source in sources:
             if source['presence'] != 'present':
+                continue
+            if 'observation_id' in source:
+                rows.append(dict(path=source['path'], observation_id=source['observation_id']))
                 continue
             spec = self._fingerprint(source['fingerprint_id'], cache=cache)
             content, observation = self._observation_objects(spec, source['fingerprint_id'])
             objects.append((content, observation))
             rows.append(dict(path=source['path'], observation_id=observation['observation_id']))
         return sorted(rows, key=lambda row: row['path'].encode('utf8')), objects
+
+    def _rows_carried_source(self, handle, source):
+        row = self._db.execute(
+            'SELECT ob.*,c.source_sha,c.byte_length FROM s_sources AS s '
+            'JOIN s_source_observations AS ob USING (observation_id) JOIN s_source_content AS c USING (content_id) '
+            'WHERE s.view_id=? AND s.gen_to IS NULL AND s.path=? AND s.observation_id=?',
+            (handle.view_id, source['path'], source['observation_id'])).fetchone()
+        if row is None:
+            v.fail('source_observation_stale')
+        spec = dict(row)
+        vals.check_source_observation({k: spec[k] for k in ('observation_id', *vals.SOURCE_OBSERVATION_FIELDS)})
+        vals.check_source_content({k: spec[k] for k in ('content_id', 'source_sha', 'byte_length')},
+                                  spec['source_sha'], spec['byte_length'])
+        return spec
 
     def _rows_card_source_objects(self, cards, *, cache=None):
         """Fold attested refs by card and path, retaining the first observation and all spans."""
@@ -430,7 +447,6 @@ class RowsMixin:
             db.execute('INSERT INTO s_card_sources(view_id,card_path,source_path,gen_from,gen_to,observation_id,'
                        'spans_json) VALUES (?,?,?,?,NULL,?,?)', (view_id, new['card_path'], new['source_path'],
                                                                  ordinal, new['observation_id'], new['spans_json']))
-        # A view's first generation has no prior to roll back to: no delta.
         prior = db.execute('SELECT prior_ordinal FROM s_generations WHERE view_id=? AND ordinal=?',
                            (view_id, ordinal)).fetchone()
         if prior is not None and prior[0] is not None:
@@ -487,7 +503,6 @@ class RowsMixin:
         if new is not None:
             db.execute('INSERT INTO s_sources(view_id,path,gen_from,gen_to,observation_id) VALUES (?,?,?,NULL,?)',
                        (view_id, new['path'], ordinal, new['observation_id']))
-        # A view's first generation has no prior to roll back to: no delta.
         prior = db.execute('SELECT prior_ordinal FROM s_generations WHERE view_id=? AND ordinal=?',
                            (view_id, ordinal)).fetchone()
         if prior is not None and prior[0] is not None:
@@ -520,7 +535,7 @@ class RowsMixin:
 
     # -- publication ---------------------------------------------------------
 
-    def _rows_prepare(self, handle, manifest, *, expected_head, vector_spec, deadline):
+    def _rows_prepare(self, handle, manifest, *, expected_head, vector_spec, deadline, expected_skip_policy=None):
         from memvane.store.view.view_store import _skip_patterns, _wiki_files, _live
         from memvane.store.blob.blob_store import _insert
         from memvane.store.view import view_store as store_module
@@ -532,7 +547,7 @@ class RowsMixin:
         spec = vectors.spec(vector_spec)
         manifest = vals.manifest(manifest, handle.policy_digest)
         saved = self._observe(entry, deadline=deadline)
-        skips = _skip_patterns(saved)
+        skips = _skip_patterns(saved, deadline=deadline, expected=expected_skip_policy)
         with self._session() as db:
             if self._rows_head(db, handle) != base:
                 v.fail('view_head_conflict')
@@ -626,7 +641,7 @@ class RowsMixin:
         if not isinstance(gen_id, str) or not vals.GEN_ID.fullmatch(gen_id):
             v.fail('generation_id_invalid')
         saved = self._observe(entry, deadline=deadline)
-        skips = _skip_patterns(saved)
+        skips = _skip_patterns(saved, deadline=deadline)
 
         def capture():
             store_module._current_capture(saved, self._repository, self._policy, entry['capture'],

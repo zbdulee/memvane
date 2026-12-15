@@ -129,22 +129,6 @@ def _view_id(root):
     return hashlib.sha256(str(root).encode('utf-8', 'surrogateescape')).hexdigest()[:12]
 
 
-def _pass_fields(result, main):
-    """``sync.profile`` fields of a settled pass: its main view, final state and linked views."""
-    if not isinstance(result, dict):
-        return {}
-    fields = {'main': main, 'passState': result.get('state')}
-    if isinstance(result.get('linkedWaiting'), dict):
-        fields['linked'] = result['linkedWaiting']
-    views = [item for item in result.get('worktrees') or () if isinstance(item, dict)]
-    if views:
-        fields['linkedViews'] = [{'view': _view_id(item.get('root')), 'state': item.get('state'),
-                                  **({'reason': item['reason']} if isinstance(item.get('reason'), str) else {}),
-                                  **({'vector': (item.get('vector') or {}).get('state')}
-                                     if isinstance(item.get('vector'), dict) else {})}
-                                 for item in views[:SCHEMA3_MAX_LINKED]]
-    return fields
-
 def _large_initial_document(body):
     """Keep the existing provider recipe; only extend a large build request."""
     return isinstance(body, str) and len(body.encode('utf-8', 'surrogatepass')) > 200_000
@@ -499,7 +483,12 @@ def _run_measured_sync(project, acquisitions, *, coordinator=None, report=None,
         # The main view's own outcome, before a linked view's publish turns an unchanged pass indexed.
         main = result.get('mainState', result.get('state')) if isinstance(result, dict) else None
         cache = bool(result.pop('cacheReoffer', False)) if isinstance(result, dict) else False
-        result = _after_sync(decision, proof, grants, result, raw_snapshot=raw_scan.get('snapshot'))
+        result = _after_sync(decision, proof, grants, result, raw_snapshot=raw_scan.get('snapshot'),
+                             skip_policy=raw_scan.get('skipPolicy'), previous_generation=raw_scan.get('previousGeneration'),
+                             discovery_branch=raw_scan.get('discoveryBranch'),
+                             scan_unavailable=raw_scan.get('scanUnavailable', False))
+        from memvane.sync.view_ingest import finish_raw_cursor_result, pass_fields
+        finish_raw_cursor_result(result, raw_scan)
         def reoffer():
             from memvane.runtime import api as runtime_work
             runtime_work.request('laya-sync', str(project), delay=SCHEMA3_VECTOR_REOFFER_SECONDS)
@@ -509,7 +498,7 @@ def _run_measured_sync(project, acquisitions, *, coordinator=None, report=None,
             from memvane.sync import linked_reoffer
             linked = linked_reoffer.decide(decision.get('stateRoot'), backlog)
         settled = _settle_vectors(result, reoffer, linked, cache)
-        observed.update(_pass_fields(settled, main))
+        observed.update(pass_fields(settled, main, _view_id, SCHEMA3_MAX_LINKED))
         observed['reason'] = settled.get('reason') if isinstance(settled, dict) else None
         return settled
     finally:
@@ -612,6 +601,7 @@ SCHEMA3_BINDING_REASONS = frozenset(('wiki_binding_changed', 'wiki_settings_chan
                                      'worktree_policy_mismatch', 'wiki_root_changed'))
 # A concurrent edit, Git operation or busy store: the next wake retries.
 SCHEMA3_TRANSIENT_REASONS = frozenset(('checkout_changed', 'fts_deadline_exceeded', 'candidate_busy',
+                                       'raw_scan_policy_unproved', 'stage_identity_changed',
                                        'wiki_admission_changed', 'wiki_card_changed',
                                        'wiki_member_changed', 'wiki_card_unavailable',
                                        'source_file_changed', 'reader_snapshot_deadline'))
@@ -646,6 +636,8 @@ def _run_schema3(decision, proof, *, coordinator=None, report=None,
                 result, proof = _publish_schema3(decision, proof, writer, vectors)
                 if vectors.get('cacheReoffer'):
                     result = {**result, 'cacheReoffer': True}
+            if result.get('state') == 'deferred':
+                return result, proof
             from memvane.journal.api import resettle_selection
             status, proof = resettle_selection(decision, owner)
             if status != 'unchanged':
@@ -671,7 +663,7 @@ SCHEMA3_MAX_LINKED = 16
 # linked decision for its row) without failing the pass. Only the linked
 # loop reads this set; the main view's refusals fail the pass as before.
 SCHEMA3_LINKED_HELD = SCHEMA3_BINDING_REASONS | frozenset(('worktree_binding_conflict',
-                                                           'worktree_missing', 'wiki_binding_invalid',
+                                                           'worktree_missing', 'wiki_binding_invalid', 'stage_skip_policy_changed',
                                                            'candidate_io_failed',
                                                            'attestation_decision_mismatch'))
 
@@ -887,6 +879,7 @@ def _linked_decision(decision, project):
     reverse): the selector's settings identity treats the two names alike.
     """
     from memvane.settings import types as project_types
+    from memvane.settings import api as settings
     main = Path(decision['projectRoot'])
     folder = project_types.CURRENT
 
@@ -895,7 +888,10 @@ def _linked_decision(decision, project):
         if parts and parts[0] in project_types.NAMES:
             parts = (folder, *parts[1:])
         return str(project.joinpath(*parts))
-    return {**decision, 'projectRoot': str(project),
+    local = settings.load_project_config(str(project)) if settings.settings_path(project) else {}
+    if settings.settings_path(project) and not settings.is_minimal_config(local):
+        raise ValueError('linked_skip_settings_unproved')
+    return {**decision, 'projectRoot': str(project), 'localSkipPaths': local.get('skipPaths'),
             'collections': [{**item, 'sourceRoot': rebased(item['sourceRoot'])}
                             for item in decision['collections']],
             'collectionRoots': {name: rebased(root)
@@ -957,7 +953,7 @@ def _publish_schema3_view(store, writer, decision, proof, worktree_id, binding, 
     """
     from memvane.store import api as v
     from memvane.store.api import regular as _regular
-    from memvane.sync.view_ingest import classify_cards
+    from memvane.sync.view_ingest import classify_cards, prepare_raw_cursor, prove_raw_policy_for_publication
     if vectors is None:
         vectors = {'spec': None}
     try:
@@ -973,16 +969,24 @@ def _publish_schema3_view(store, writer, decision, proof, worktree_id, binding, 
         profile = vectors.get('profile')
         usage = {}
         found, skipped = _profile_call(profile, 'scan', _schema3_wiki_cards, root, usage=usage,
-                                      select_paths=lambda paths: v.admitted_paths(dict(row), paths))
+                                      bounded=True, preferred=baseline.get('old', ()))
         paths = usage['paths']
         current = _profile_read_cards(profile, root, paths, _regular)
         scanned = {}
         observed = _profile_call(profile, 'scan', _schema3_sources, decision, handle, deadline, raw_scan=scanned)
-        if raw_scan is not None and 'snapshot' in scanned:
-            raw_scan['snapshot'] = scanned['snapshot']
+        scanned['discoveryBranch'] = handle.branch_key
+        prove_raw_policy_for_publication(store, handle, head, baseline, scanned)
+        if 'snapshot' in scanned:
+            prepare_raw_cursor(decision, head, scanned, raw_scan)
+        else:
+            observed = None
+            if raw_scan is not None:
+                raw_scan.update(scanned, scanUnavailable=True)
+        if 'skipPolicy' in scanned:
+            decision = {**decision, 'skipPolicy': scanned['skipPolicy']}
         # Only a completed scan is a current observation; over its bounds no revision is judged.
         current_sources = ({source: (sha, length) for source, (sha, length, _tracked) in observed.items()}
-                           if 'snapshot' in scanned else None)
+                           if observed is not None else None)
         same_observation = not cold and v.head_same(store, head, baseline, observed, handle)
         cards = classify_cards(paths, found, current, baseline, decision, current_sources,
                                same_observation=same_observation)
@@ -992,7 +996,7 @@ def _publish_schema3_view(store, writer, decision, proof, worktree_id, binding, 
         return _publish_changed_view(store, writer, decision, proof, worktree_id, marks, handle, head,
                                      baseline, cards, observed, skipped, vectors, deadline, window=window)
     except store_types.BlobStoreError as exc:
-        if exc.reason in SCHEMA3_BINDING_REASONS:
+        if exc.reason in SCHEMA3_BINDING_REASONS or exc.reason == 'stage_skip_policy_changed':
             return {'state': 'deferred', 'reason': 'schema3_binding_changed',
                     'detail': exc.reason, 'storeFormat': 'schema3'}
         if exc.reason in SCHEMA3_TRANSIENT_REASONS:
@@ -1003,7 +1007,7 @@ def _publish_schema3_view(store, writer, decision, proof, worktree_id, binding, 
 def _fill_unchanged_view(store, writer, decision, proof, marks, handle, head, baseline,
                          cards, observed, skipped, vectors, deadline, *, window):
     """Fill and, when complete, publish vectors for the current unchanged head."""
-    from memvane.store.api import put_source_fingerprints
+    from memvane.sync.view_ingest import manifest_sources
     old = baseline['old']
     profile = vectors.get('profile')
     provenance = _consume_compile_intents(store, writer, proof, marks, decision, handle, old, cards.current)
@@ -1028,25 +1032,25 @@ def _fill_unchanged_view(store, writer, decision, proof, marks, handle, head, ba
         _mark_schema3_write(writer, proof, marks)
         scan = {'id': uuid.uuid4().hex, 'observed_ns': time.time_ns()}
         manifest = dict(scan_id=scan['id'], policy_digest=handle.policy_digest, revocation_epoch=0,
-                        complete=True, sources=put_source_fingerprints(store, handle, scan, observed),
+                        complete=True, sources=manifest_sources(store, handle, scan, observed, baseline),
                         members=[old[p] for p in sorted(old)])
     started = time.monotonic()
     generation = _profile_call(profile, 'publish', store.prepare_generation, handle, manifest, expected_head=head,
-                               vector_spec=vectors['spec'], deadline=deadline)
+                               vector_spec=vectors['spec'], deadline=deadline,
+                               expected_skip_policy=decision.get('skipPolicy'))
     writer.validate()
     _publish_generation(vectors, store, handle, generation, manifest, head, deadline)
     vector = dict(vector, state='published', publishMs=int((time.monotonic() - started) * 1000))
     return {'state': 'indexed', 'storeFormat': 'schema3', 'generation': generation,
             'ingested': 0, 'removed': 0, 'pending': 0, 'skipped': skipped,
-            'sources': len(observed), 'vector': vector,
+            'sources': len(manifest['sources']), 'vector': vector,
             'provenance': provenance, 'ingestProgress': {'done': len(cards.paths), 'total': len(cards.paths)}}
 
 
 def _publish_changed_view(store, writer, decision, proof, worktree_id, marks, handle, head, baseline,
                           cards, observed, skipped, vectors, deadline, *, window):
     """Ingest and stage this view before publishing its eligible generations."""
-    from memvane.store.api import put_source_fingerprints
-    from memvane.sync.view_ingest import ingest_members
+    from memvane.sync.view_ingest import ingest_members, manifest_sources
 
     cold = head['gen_id'] is None
     profile = vectors.get('profile')
@@ -1059,7 +1063,7 @@ def _publish_changed_view(store, writer, decision, proof, worktree_id, marks, ha
     if pending and not ingested and not cards.removed and not cards.excluded:
         return {'state': 'deferred', 'reason': 'schema3_pass_budget', 'storeFormat': 'schema3'}
     provenance = _consume_compile_intents(store, writer, proof, marks, decision, handle, members, cards.current)
-    sources = put_source_fingerprints(store, handle, scan, observed)
+    sources = manifest_sources(store, handle, scan, observed, baseline)
     manifest = dict(scan_id=scan['id'], policy_digest=handle.policy_digest, revocation_epoch=0,
                     complete=True, sources=sources, members=[members[p] for p in sorted(members)])
     staging = pending and (cold or held)
@@ -1079,7 +1083,8 @@ def _publish_changed_view(store, writer, decision, proof, worktree_id, marks, ha
         deadline = max(deadline, time.monotonic() + SCHEMA3_PUBLISH_RESERVE)
     started = time.monotonic()
     generation = _profile_call(profile, 'publish', store.prepare_generation, handle, manifest, expected_head=head,
-                               vector_spec=spec, deadline=deadline)
+                               vector_spec=spec, deadline=deadline,
+                               expected_skip_policy=decision.get('skipPolicy'))
     writer.validate()
     if cold and pending:
         # No partial first generation: recall answers view_preparing until complete.
@@ -1591,7 +1596,8 @@ def _schema3_vectors(store, writer, proof, marks, handle, manifest, sealed, vect
             'providerMs': vectors.get('stats', {}).get('providerMs', 0)}
 
 
-def _after_sync(decision, proof, grants, result, *, raw_snapshot=None):
+def _after_sync(decision, proof, grants, result, *, raw_snapshot=None, skip_policy=None,
+                previous_generation=None, discovery_branch=None, scan_unavailable=False):
     """Drain external edits and run wiki discovery after a completed sync."""
     if result.get('state') not in ('indexed', 'unchanged'):
         return result
@@ -1613,19 +1619,20 @@ def _after_sync(decision, proof, grants, result, *, raw_snapshot=None):
                 _wake_capacity_jobs(decision, proof, owner)
                 if grants is None:
                     return result
+                if scan_unavailable:
+                    return {**result, 'wikiDiscovery': {'mode': 'scan_unavailable',
+                                                       'reason': 'raw_scan_unavailable'}}
                 from memvane.wiki.intake import api as laya_wiki_discovery
+                observed = {**decision, 'discoveryBranch': discovery_branch}
+                if skip_policy is not None:
+                    observed['skipPolicy'] = skip_policy
                 outcome = laya_wiki_discovery.drain_after_sync(
-                    decision, grants, recheck=recheck, view_generation=result.get('generation'),
-                    raw_snapshot=raw_snapshot)
+                    observed, grants, recheck=recheck, view_generation=result.get('generation'),
+                    raw_snapshot=raw_snapshot, previous_generation=previous_generation)
     except ResourceDeferred as exc:
         return {**result, **_deferred(exc)}
-    if outcome['state'] == 'retry':
-        return {'state': 'deferred', 'reason': 'wiki_discovery_' + outcome['reason'],
-                'generation': result.get('generation')}
-    if (outcome['state'] == 'blocked' or outcome.get('reason') == 'pending_over_cap_skipped'
-            or outcome.get('cursorStarted') is True or 'initialBackfill' in outcome):
-        result = {**result, 'wikiDiscovery': outcome}
-    return result
+    from memvane.sync.view_ingest import with_discovery_result
+    return with_discovery_result(result, outcome)
 
 
 def _is_publish_held_suppression(row) -> bool:
@@ -1634,32 +1641,12 @@ def _is_publish_held_suppression(row) -> bool:
             and (payload.get('pendingPublish') is True or payload.get('result') == 'publish_held'))
 
 
-def _read_regular_card_bytes(root: Path, target: str) -> bytes | None:
-    import os
-    import stat
-    parts = target.split('/')
-    if not target.endswith('.md') or len(parts) < 3 or parts[:2] != ['.memvane', 'wiki'] or any(p in ('', '.', '..') for p in parts):
-        return None
-    try:
-        fd = os.open(root.joinpath(*parts), os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0))
-    except OSError:
-        return None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 5_000_000:
-            return None
-        with os.fdopen(os.dup(fd), 'rb') as handle:
-            data = handle.read(5_000_001)
-    finally:
-        os.close(fd)
-    return None if len(data) > 5_000_000 else data
-
-
 def _publish_held_card_resumable(root: Path, allow_roots: list[Path],
-                                 skips: tuple[str, ...], index: dict, target: str) -> bool:
+                                 skips, index: dict, target: str) -> bool:
+    from memvane.sync.view_ingest import read_regular_card_bytes
     from memvane.wiki.card import api as wiki_card, types as card_types
     from memvane.wiki.verify import api as verify
-    data = _read_regular_card_bytes(root, target)
+    data = read_regular_card_bytes(root, target)
     try:
         text = data.decode('utf-8') if data is not None else ''
     except UnicodeDecodeError:
@@ -1695,7 +1682,8 @@ def _has_resumable_publish_held(root: Path, tables: dict, *, skip_paths=None) ->
             return False
         index = verify.verify_outcome_index(root)
         targets = [t for t, row in (index.get('verdicts') or {}).items() if _is_publish_held_suppression(row)]
-        skips = tuple(skip_paths) if skip_paths is not None else tuple(settings.generation_skip_paths(config) or ())
+        rules = skip_paths if skip_paths is not None else settings.SkipPaths.for_generation(config)
+        skips = settings.SkipPaths.policy(root, rules, physical=True)
         return bool(targets) and any(_publish_held_card_resumable(root, wiki_card.allow_roots_of(config), skips, index, t) for t in targets)
     except Exception:  # noqa: BLE001 - fail-open hint; sync completion stays unaffected
         return False

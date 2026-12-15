@@ -1,6 +1,8 @@
 """Target resolution and lint are bounded before a wiki write."""
 from memvane.wiki.compile import wiki_compile as compile_rule
 from memvane.wiki.compile import wiki_compile_worker as worker
+from memvane.wiki.compile.source_result import REPLAY_LIMIT, _bound_replays
+from memvane.wiki.pipeline import api as pipeline
 from memvane.wiki.workspace import api as workspace
 from unittest.mock import patch
 from tests.support.case import FixtureCase
@@ -12,6 +14,25 @@ class CompileDecisions(FixtureCase):
         super().setUp()
         self.project = make_project(self.home, git=False)
         self.root, self.wiki = self.project.root, self.project.wiki
+
+    def test_receipt_replays_and_retention_pages_are_bounded_in_bytes(self):
+        pending = _bound_replays([dict(ordinal=index, target=None, paths=['docs/a.md'],
+                                       replay={'text': 'x' * (100 * 1024)}) for index in range(50)])
+        kept = [item['replay'] for item in pending if 'replay' in item]
+        self.assertEqual((len(kept), sum(item.get('replayState') == 'replay_unavailable' for item in pending)),
+                         (2, 48))
+        self.assertLessEqual(sum(len(repr(item)) for item in kept), REPLAY_LIMIT)
+        with pipeline.open_pipeline(self.root) as store:
+            for index in range(8):
+                revision = dict(collection='raw', path=f'docs/{index}.md', sha256=f'{index:064x}', size=1)
+                self.assertTrue(store.write_source_result(revision, dict(outcome='target_excluded', pending=pending)))
+            pages, after = [], ''
+            while rows := store.source_result_page(after, 64):
+                pages.append([len(row['payloadJson'].encode()) for row in rows])
+                after = rows[-1]['key']
+        self.assertEqual(sum(len(page) for page in pages), 8)
+        self.assertGreater(len(pages), 1)
+        self.assertTrue(all(sum(page) <= 1024 * 1024 for page in pages), pages)
 
     def test_wiki_relative_target_and_invalid_type_or_extension(self):
         candidate = {'title': 'Target Rule', 'targetPath': 'concepts/target.md'}

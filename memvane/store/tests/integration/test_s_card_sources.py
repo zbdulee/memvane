@@ -6,6 +6,7 @@ the member accumulator and GC. Synthetic stores only.
 import hashlib
 import json
 import unittest
+from unittest.mock import patch
 
 from memvane.store.tests.integration import test_s_incremental_publish as publish
 
@@ -44,6 +45,116 @@ class CardSourceChecks(publish.IncrementalPublicationChecks):
         return [tuple(row) for row in store._db.execute(
             'SELECT card_path,source_path,gen_from,gen_to FROM s_card_sources WHERE view_id=? '
             'ORDER BY gen_from', (handle.view_id,))]
+
+    def write_skip_policy(self, patterns):
+        (self.root / '.memvane/settings.json').write_text(
+            json.dumps({'name': 'blobfixture', 'skipPaths': patterns}))
+
+    def open_sources(self, store, handle):
+        with store._session() as db:
+            return [row['path'] for row in store._rows_open_sources(db, handle.view_id)]
+
+    def test_s02_s11_s18_t01_citation_policy_preserves_card_and_reuses_current_proof(self):
+        store, _, handle = self.rows_store()
+        body = b'# Source policy\nunique policy card\n'
+        self.write_skip_policy(['/cards/a.md'])
+        manifest = self.line_card(store, handle, body, [(1, 1)])
+        self.publish_manifest(store, handle, manifest)
+        self.assertEqual(self.found(store, handle, 'unique'), ['cards/a.md'])
+        self.assertEqual(self.open_sources(store, handle), ['notes/src.md'])
+
+        self.write_skip_policy(['/notes/src.md'])
+        self.publish_manifest(store, handle, manifest)
+        self.assertEqual(self.open_sources(store, handle), [])
+        self.assertEqual(self.found(store, handle, 'unique'), [])
+        self.assertEqual((self.wiki() / 'cards/a.md').read_bytes(), body)
+
+        self.write_skip_policy([])
+        self.publish_manifest(store, handle, manifest)
+        self.assertEqual(self.open_sources(store, handle), ['notes/src.md'])
+        self.assertEqual(self.found(store, handle, 'unique'), ['cards/a.md'])
+        self.assertEqual((self.wiki() / 'cards/a.md').read_bytes(), body)
+
+    def test_t02_policy_changed_after_stage_is_refused_then_new_stage_publishes(self):
+        store, _, handle = self.rows_store()
+        manifest = self.line_card(store, handle, b'# Stage\nunique stage card\n', [(1, 1)])
+        base = store.head(handle)
+        stale = store.prepare_generation(handle, manifest, expected_head=base)
+        self.write_skip_policy(['/notes/src.md'])
+        refusal = self.refused(store.publish_generation, handle, stale, expected_head=base)
+        self.assertEqual(refusal.reason, 'stage_identity_changed')
+        self.assertEqual(store.head(handle), base)
+        self.publish_manifest(store, handle, manifest)
+        self.assertEqual(self.open_sources(store, handle), [])
+        self.assertEqual(self.found(store, handle, 'unique'), [])
+
+    def test_t16_expiry_before_the_stage_page_keeps_the_previous_head(self):
+        from memvane.store.types import BlobStoreError
+
+        store, _, handle = self.rows_store()
+        manifest = self.line_card(store, handle, b'# Page\nunique card before the deadline\n', [(1, 1)])
+        original = self.publish_manifest(store, handle, manifest)
+        self.write_skip_policy(['/notes/src.md'])
+        with patch('memvane.store.view.view_store._stage_put_batch',
+                   side_effect=BlobStoreError('fts_deadline_exceeded')) as expired:
+            failed = self.refused(store.prepare_generation, handle, manifest, expected_head=original)
+        expired.assert_called_once()
+        self.assertEqual(failed.reason, 'fts_deadline_exceeded')
+        self.assertEqual(store.head(handle), original)
+        self.assertEqual(self.open_sources(store, handle), ['notes/src.md'])
+        with store._session() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM s_stage_jobs WHERE state='ready'").fetchone()[0], 0)
+        fresh = self.publish_manifest(store, handle, manifest)
+        self.assertEqual(fresh['epoch'], original['epoch'] + 1)
+        self.assertEqual((self.open_sources(store, handle), self.found(store, handle, 'unique')), ([], []))
+
+    def test_t18_device_renumbering_keeps_the_published_source_and_card(self):
+        from memvane.store.checkout import checkout_view
+
+        self.git(self.root, 'init', '-q')
+        self.git(self.root, 'add', '--', 'notes/src.md', '.memvane/settings.json')
+        self.git(self.root, 'commit', '-qm', 'fixture')
+        real = checkout_view._directory
+
+        def older_device(path):
+            current = real(path)
+            return {**current, 'dev': current['dev'] + 7}
+
+        with patch.object(checkout_view, '_directory', side_effect=older_device):
+            store, repository, handle = self.rows_store()
+            self.write_skip_policy(['/notes/other.md'])
+            manifest = self.line_card(store, handle, b'# Reboot\nunique reboot fixture\n', [(1, 1)])
+            old = self.publish_manifest(store, handle, manifest)
+        self.assertEqual(repository['commonGitDir']['dev'], real(self.root)['dev'] + 7)
+        observed = store.capture_view(handle.worktree_id)
+        self.assertEqual(store.head(observed), old)
+        self.assertEqual(self.open_sources(store, observed), ['notes/src.md'])
+        self.assertEqual(self.found(store, observed, 'unique'), ['cards/a.md'])
+
+    def test_t34_effective_ignorecase_change_invalidates_previous_stage(self):
+        self.git(self.root, 'init', '-q')
+        self.git(self.root, 'add', '-A')
+        self.git(self.root, 'commit', '-qm', 'fixture')
+        self.write_skip_policy(['/NOTES/src.md'])
+        self.git(self.root, 'config', 'core.ignorecase', 'false')
+        store, _, handle = self.rows_store()
+        manifest = self.line_card(store, handle, b'# Case policy\nunique case card\n', [(1, 1)])
+        self.publish_manifest(store, handle, manifest)
+
+        original = store.head(handle)
+        stale = store.prepare_generation(handle, manifest, expected_head=original)
+        self.assertEqual(self.open_sources(store, handle), ['notes/src.md'])
+        self.git(self.root, 'config', 'core.ignorecase', 'true')
+        refusal = self.refused(store.publish_generation, handle, stale, expected_head=original)
+        self.assertEqual(refusal.reason, 'stage_identity_changed')
+        self.publish_manifest(store, handle, manifest)
+        self.assertEqual(self.open_sources(store, handle), [])
+        self.assertEqual(self.found(store, handle, 'unique'), [])
+
+        self.git(self.root, 'config', 'core.ignorecase', 'false')
+        self.publish_manifest(store, handle, manifest)
+        self.assertEqual(self.open_sources(store, handle), ['notes/src.md'])
+        self.assertEqual(self.found(store, handle, 'unique'), ['cards/a.md'])
 
     def test_01_compiled_line_spans_locate_on_a_row_head(self):
         store, _, handle = self.rows_store()

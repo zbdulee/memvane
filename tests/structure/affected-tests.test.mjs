@@ -268,6 +268,16 @@ test('documents alone select the document guards', () => {
   });
 });
 
+test('vendored pathspec selects the settings impact without widening the plan', () => {
+  const path = 'memvane/_vendor/pathspec/gitignore.py';
+  assert.deepEqual(classifyChange(path, ['settings']), {kind: 'product', path, domain: 'settings'});
+  const result = realPlan([path]);
+  assert.equal(result.scope, 'selected');
+  assert.ok(files(result).includes(runner('settings')));
+  assert.equal(classifyChange('tests/structure/context-map.json', ['settings']).kind, 'full');
+  assert.equal(classifyChange('tests/structure/affected-tests.test.mjs', ['settings']).kind, 'test');
+});
+
 test('each full rule widens to every runner module and every test file, and the plan names the file and the rule', () => {
   const contexts = contextNames({ contexts: { kernel: 0, settings: 1, store: 2, ui: 3 } });
   const rules = Object.fromEntries(FULL_RULES.map(([rule]) => [rule.split(':')[0], rule]));
@@ -861,11 +871,14 @@ test('the real repository: representative changes select exactly the tests that 
     'tests/structure/guard-rules.test.mjs', 'tests/structure/learning-state.test.mjs', 'tests/structure/release-smoke.test.mjs',
     'tests/structure/static.test.mjs', 'tests/structure/test-parts.test.mjs', 'tests/structure/test-timing.test.mjs', ...extra].sort();
   // ui: its own modules, and the modules that run the ui command or import the dispatcher.
-  assert.deepEqual(shape(realPlan(['memvane/ui/lifecycle.py'])), {
+  const ui = realPlan(['memvane/ui/lifecycle.py']);
+  assert.deepEqual(shape(ui), {
     scope: 'selected',
-    runners: { diagnostics: 2, host: 1, learning: 13, runtime: 1, ui: 12, 'wiki/compile': 3 },
+    runners: { diagnostics: 2, host: 1, learning: 13, runtime: 1, ui: 12, 'wiki/compile': 5 },
     standalone: guards('tests/manual-skills.test.mjs'),
   });
+  assert.ok(modulesOf(ui, 'wiki/compile').includes('memvane/wiki/compile/tests/integration/test_discovery_upgrade_install.py'));
+  assert.ok(modulesOf(ui, 'wiki/compile').includes('memvane/wiki/compile/tests/integration/test_excluded_target_settlement.py'));
   // app/api.py holds a docstring only: the test that loads names from data is the one Python reader.
   const api = realPlan(['memvane/app/api.py']);
   assert.deepEqual(shape(api), { scope: 'selected', runners: { learning: 1 }, standalone: guards() });
@@ -926,11 +939,13 @@ test('the real repository: representative changes select exactly the tests that 
     }
     assert.ok(files(result).includes('tests/structure/doc-links.test.mjs'), rule);
   }
-  // The setup command's target: the modules that run setup, the fixture onboarding run, the real one listed apart.
+  // The setup command's target: the modules that run setup, the fixture onboarding run, the real one
+  // and the full-size wiki receipt run (its installs run setup) listed apart.
   const setup = realPlan(['memvane/app/setup_entry.py']);
   assert.equal(Object.keys(shape(setup).runners).length, 10);
   assert.ok(files(setup).includes('tests/e2e/onboarding-fixture.test.mjs'));
-  assert.deepEqual(setup.skipped.map((s) => s.file), ['tests/e2e/onboarding-real.test.mjs']);
+  assert.deepEqual(setup.skipped.map((s) => s.file),
+    ['tests/e2e/onboarding-real.test.mjs', 'tests/e2e/wiki-receipt-scale.test.mjs']);
   // A docs/ file that is no .md and no test reads: the guards that read it, no runner.
   const diagram = realPlan(['docs/architecture/dependency-graph.mmd']);
   assert.deepEqual([diagram.scope, shape(diagram).runners], ['selected', {}]);
