@@ -1,0 +1,166 @@
+docs/dev/progress-1.1.17-admission.md
+  h_42d950683aaaea 1-659
+memvane/app/entry_commands.py
+  h_42d950683aaaea 22-25
+memvane/app/wiring.py
+  h_42d950683aaaea 11-12,73-77
+memvane/host/host_response.py
+  h_42d950683aaaea 684-686
+memvane/host/tests/integration/test_start_owner_recovery_1117.py
+  h_42d950683aaaea 1-47
+memvane/learning/api.py
+  h_42d950683aaaea 69,71-76
+memvane/learning/context_learning/automatic_staging.py
+  h_42d950683aaaea 84,105-107,111-115,120-121,134-138,385-386,398,401-403,409,414-427,495-499
+memvane/learning/context_learning/evaluation_queue.py
+  h_42d950683aaaea 81,87-90
+memvane/learning/context_learning/global_selector.py
+  h_42d950683aaaea 12,23,28,32,73,77,84,121-123,125-135,143,150-156,200-205,239,241,246-255,259-265,271,274-275,286-312,317-320,328,330-338,343-344,372-384,386,388-399,437,480,486,488-489,491,493,495,499-526,548,554-559,562-625,630-637,639,641,645-658,663,669,672-673,675,687,703-713,722-723,726,728-729,734,736,738-739,747-752,755-757,787-792
+memvane/learning/context_learning/global_selector_apply.py
+  h_42d950683aaaea 584,590-593,595,599-629
+memvane/learning/context_learning/global_selector_hint.py
+  h_42d950683aaaea 1-66
+memvane/learning/context_learning/global_selector_locks.py
+  h_42d950683aaaea 1-75
+memvane/learning/context_learning/global_selector_read.py
+  h_42d950683aaaea 13,17,24-25,67-73,75-84,86-118,124,128-185,192-194,197-198,213,229,247,252-256,296-299,301-303,315-345,349,369,404,407
+memvane/learning/context_learning/global_selector_recovery.py
+  h_42d950683aaaea 1-309
+memvane/learning/context_learning/global_selector_rules.py
+  h_42d950683aaaea 22,29-52,150-155,159,168
+memvane/learning/context_learning/global_selector_wake.py
+  h_42d950683aaaea 1-162
+memvane/learning/context_learning/learning_queue.py
+  h_42d950683aaaea 12,36-37,168,184
+memvane/learning/context_learning/local_cycle.py
+  h_42d950683aaaea 117-121,182-188,197,307-308,370
+memvane/learning/context_learning/project_worker.py
+  h_42d950683aaaea 202
+memvane/learning/context_learning/runtime_setup.py
+  h_42d950683aaaea 52
+memvane/learning/context_learning/shared.py
+  h_42d950683aaaea 267,285,289-290,306
+memvane/learning/context_learning/shared_cases.py
+  h_42d950683aaaea 16-20,23,31,52,62,64,68-89
+memvane/learning/context_learning/shared_dispatch.py
+  h_42d950683aaaea 14,160-177,204-205,211-212,246-247,274,278-285,302-305,319
+memvane/learning/context_learning/shared_run.py
+  h_42d950683aaaea 309-319
+memvane/learning/context_learning/trainer_footprint.py
+  h_42d950683aaaea 3-5,19,26-28,34-68,122-149,158-161,164-219
+memvane/learning/context_learning/training_cursor.py
+  h_42d950683aaaea 154-157
+memvane/learning/tests/integration/global_admission_fixture.py
+  h_42d950683aaaea 1-197
+memvane/learning/tests/integration/test_admission_matrix_learning_1117.py
+  h_42d950683aaaea 1-144
+memvane/learning/tests/integration/test_context_learning_coordination.py
+  h_42d950683aaaea 33-34,39-45
+memvane/learning/tests/integration/test_global_admission_apply_1117.py
+  h_42d950683aaaea 1-201
+memvane/learning/tests/integration/test_global_admission_blocked_1117.py
+  h_42d950683aaaea 1-286
+memvane/learning/tests/integration/test_global_admission_handoff_1117.py
+  h_42d950683aaaea 1-309
+memvane/learning/tests/integration/test_global_admission_ledger_1117.py
+  h_42d950683aaaea 1-398
+memvane/learning/tests/integration/test_global_admission_recovery_1117.py
+  h_42d950683aaaea 1-334
+memvane/learning/tests/integration/test_global_admission_released_1117.py
+  h_42d950683aaaea 1-166
+memvane/learning/tests/integration/test_global_admission_wake_1117.py
+  h_42d950683aaaea 1-276
+memvane/learning/tests/integration/test_global_admission_wake_matrix_1117.py
+  h_42d950683aaaea 1-276
+memvane/learning/tests/integration/test_global_selector.py
+  h_42d950683aaaea 110-112,126-127,132-141,151-154,257-260,303,307,310-311,313,316,599,602,789-797,799,932-936
+memvane/learning/tests/integration/test_learning_runtime_resources.py
+  h_42d950683aaaea 50-52,59-62,64,66,68-70
+memvane/learning/tests/integration/test_project_admission_1117.py
+  h_42d950683aaaea 1-241
+memvane/learning/tests/model/admission-rss.test.mjs
+  h_42d950683aaaea 1-27
+memvane/learning/tests/model/measure_admission_rss.py
+  h_42d950683aaaea 1-128
+memvane/learning/tests/statemachine/test_cycle_results.py
+  h_42d950683aaaea 58,67
+memvane/learning/tests/statemachine/test_m04_cycle.py
+  h_42d950683aaaea 14,56-60,658-683
+memvane/learning/tests/unit/test_context_learning_footprint_admission.py
+  h_42d950683aaaea 3,108-109,111-112,124-125,128-360
+memvane/learning/tests/unit/test_global_selector_rules.py
+  h_42d950683aaaea 56-65
+memvane/resident/embed_resident.py
+  h_42d950683aaaea 485,490
+memvane/resident/resident_service.py
+  h_42d950683aaaea 27-28,698,1022-1025,1435
+memvane/resident/tests/integration/test_admission_recovery.py
+  h_42d950683aaaea 2,4,22-101,146,155-160
+memvane/resident/tests/integration/test_tick_selector_recovery_1117.py
+  h_42d950683aaaea 1-40
+memvane/resident/tests/unit/test_fixture_admission.py
+  h_42d950683aaaea 19
+memvane/runtime/api.py
+  h_42d950683aaaea 19,21,23,26,28,35-36
+memvane/runtime/recovery_state.py
+  h_42d950683aaaea 1-63
+memvane/runtime/resource_coordination.py
+  h_42d950683aaaea 9,21,36,65-91,93,98,114-115,118,184,243-277,279-285,287-288,291,293-301,310,315-316,414,437,441-442,461
+memvane/runtime/runtime_admission.py
+  h_42d950683aaaea 262-263
+memvane/runtime/runtime_wake_policy.py
+  h_42d950683aaaea 15,180-190,219
+memvane/runtime/runtime_wake_timer.py
+  h_42d950683aaaea 1-43
+memvane/runtime/runtime_work.py
+  h_42d950683aaaea 129,137,140,147,156,171-172,175-176,182-186,209-211,298,304-306,310-331,397,627-631,721,723-724,767-769,780,782-784
+memvane/runtime/tests/integration/test_admission_matrix_1117.py
+  h_42d950683aaaea 1-621
+memvane/runtime/tests/integration/test_runtime_monitor.py
+  h_42d950683aaaea 37-39,42-43
+memvane/runtime/tests/integration/test_runtime_wake_queue.py
+  h_42d950683aaaea 40-46,80-96
+memvane/runtime/tests/unit/test_context_learning_recovery_latch.py
+  h_42d950683aaaea 8,42,50,55-56
+memvane/runtime/tests/unit/test_platform_resource_policy.py
+  h_42d950683aaaea 139-148
+memvane/runtime/tests/unit/test_runtime_hardening.py
+  h_42d950683aaaea 30,34-39,41-42,46,51-55,58,62-63,65-66
+memvane/runtime/types.py
+  h_42d950683aaaea 4,50-67,116,132,140
+memvane/sync/tests/integration/test_admission_entry_1117.py
+  h_42d950683aaaea 1-96
+memvane/sync/tests/integration/test_schema3_vectors.py
+  h_42d950683aaaea 28-58
+memvane/ui/tests/global-selector-retry.test.mjs
+  h_42d950683aaaea 1-42
+scripts/affected_tests.mjs
+  h_42d950683aaaea 121
+tests/structure/context-map.json
+  h_42d950683aaaea 40-43,1254,1300
+tests/structure/v1_guard.py
+  h_42d950683aaaea 265-285
+tests/support/durations.json
+  h_42d950683aaaea 40,81,83,87,112-120,128,132,135,140,167,170,173,195,199,218,239,253,257,267,269,279,283,325,333
+tests/support/released_writer.py
+  h_42d950683aaaea 1-32
+ui/dist/assets/app.js
+  h_42d950683aaaea 1-3,5,7-10,16-17
+ui/src/api/types.ts
+  h_42d950683aaaea 715-716
+ui/src/components/GlobalSelectorSection.tsx
+  h_42d950683aaaea 9,23-25,82-83,88-104,118,216
+ui/src/globalSelectorRetry.ts
+  h_42d950683aaaea 1-47
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "c2e5601525f52a30cd4c001f9987f256950934aa",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
