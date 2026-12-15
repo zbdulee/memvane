@@ -226,7 +226,7 @@ class BackfillWorkerBoundary(FixtureCase):
             success = {'candidates': [{'title': 'Synthetic Durable Fact',
                        'summary': 'A durable synthetic source fact.', 'confidence': 'high',
                        'suggestedType': 'concept', 'targetPath': '.memvane/wiki/concepts/synthetic.md'}]}
-            body = ('sys.exit(127)\n' if engine == 'codex'
+            body = ('sys.exit(64)\n' if engine == 'codex'
                     else 'print(' + repr(json.dumps(success)) + ')\n')
             fake.write_text('#!/usr/bin/env python3\nimport os,sys\n'
                             'open(os.environ["FIXTURE_CALLS"], "a").write(' + repr(engine + '\n') + ')\n' + body)
@@ -305,7 +305,7 @@ class BackfillWorkerBoundary(FixtureCase):
         scripts = {}
         for engine in ('codex', 'claude', 'hermes'):
             fake = self.home / ('fake-' + engine)
-            code = {'codex': 127, 'claude': 75, 'hermes': 0}[engine]
+            code = {'codex': 64, 'claude': 75, 'hermes': 0}[engine]
             fake.write_text('#!/usr/bin/env python3\nimport os,sys\n'
                             'open(os.environ["FIXTURE_CALLS"], "a").write(' + repr(engine + '\n') + ')\n'
                             + 'sys.exit(%d)\n' % code)
@@ -408,7 +408,7 @@ class BackfillWorkerBoundary(FixtureCase):
                         'special=any("SPECIAL_BACKFILL" in arg for arg in sys.argv[1:])\n'
                         'open(os.environ["FIXTURE_CALLS"],"a").write(json.dumps({"engine":'
                         + repr(engine) + ',"special":special})+"\\n")\n'
-                        + ('\nif special: sys.exit(127)\n' if engine in ('codex', 'claude') else '\n')
+                        + ('\nif special: sys.exit(64)\n' if engine in ('codex', 'claude') else '\n')
                         + 'print(json.dumps({"candidates": []}))\n')
                     fake.chmod(0o700)
                     scripts[engine] = str(fake)

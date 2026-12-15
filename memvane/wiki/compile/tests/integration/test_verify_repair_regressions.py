@@ -22,6 +22,7 @@ from memvane.wiki.card import types as card_types
 from memvane.wiki.compile import wiki_compile as writer, wiki_compile_worker as worker
 from memvane.wiki.compile.tests.integration.test_review_reload import FAIL, PASS, ReviewReload
 from memvane.wiki.engines import api as engines_api
+from memvane.wiki.engines.api import run_extractor as real_extractor
 from memvane.wiki.pipeline import api as pipeline
 from memvane.wiki.pipeline.types import DAY_NS, VERIFY_VERDICT_KIND
 from memvane.wiki.verify import api as verify
@@ -31,6 +32,12 @@ from tests.support.settings_fake import expanded
 
 REPO = Path(__file__).resolve().parents[5]
 INCONCLUSIVE = {'verdict': 'inconclusive', 'claims': [], 'reasons': ['unclear']}
+
+
+def trusted_limit(root, evidence, engine='claude'):
+    proc = SimpleNamespace(returncode=1, stdout=json.dumps({'_providerLimit': evidence}), stderr='')
+    with mock.patch('memvane.runtime.api.provider_run', return_value=proc):
+        return real_extractor(engines_api.builtin_adapter_argv(engine), {'engine': engine}, 1, root)
 
 
 class VerifyRepairRegressions(ReviewReload):
@@ -173,7 +180,7 @@ class VerifyRepairRegressions(ReviewReload):
         def reply(_argv, payload, _timeout, _root):
             calls.append(payload['engine'])
             if payload['engine'] == 'claude' and calls.count('claude') == 1:
-                return {'code': 'rate_limit_error', 'resetAt': now + 90}, 'provider_limit', 1
+                return trusted_limit(self.root, {'code': 'rate_limit_error', 'resetAt': now + 90})
             return FAIL, None, 0
 
         with mock.patch('time.time', return_value=now), mock.patch.object(engines_api, 'run_extractor', reply):
@@ -229,8 +236,7 @@ class VerifyRepairRegressions(ReviewReload):
                 self.fresh_project()
                 self.compile_card('alpha')
                 now = time.time()
-                with mock.patch.object(engines_api, 'run_extractor', return_value=(
-                        {'code': code}, 'provider_limit', 1)) as invoke:
+                with mock.patch.object(engines_api, 'run_extractor', return_value=trusted_limit(self.root, {'code': code})) as invoke:
                     for delay in waits:
                         with mock.patch.object(time, 'time', return_value=now):
                             self.run_verify(2)
@@ -255,9 +261,6 @@ class VerifyRepairRegressions(ReviewReload):
         auth.mkdir()
         (auth / 'auth.json').write_text(json.dumps({'tokens': {'account_id': 'same-account'}}))
         self.compile_card('alpha', engine='codex')
-        banner = "You've hit your usage limit. Try again in 4 days."
-        quota_cli = [sys.executable, '-B', '-c', f'import sys; print({banner!r}, file=sys.stderr); sys.exit(1)']
-        run_extractor = engines_api.run_extractor
         calls = []
         now_ns = time.time_ns()
         recovered = False
@@ -266,7 +269,7 @@ class VerifyRepairRegressions(ReviewReload):
             calls.append(Path(payload['card']['path']).name)
             if recovered:
                 return PASS, None, 0
-            result = run_extractor(quota_cli, payload, timeout, root)
+            result = trusted_limit(root, {'code': 'usage_limit_reached'}, 'codex')
             self.assertEqual(result, ({'code': 'usage_limit_reached'}, 'provider_limit', 1))
             return result
 
@@ -339,8 +342,8 @@ class VerifyRepairRegressions(ReviewReload):
 
         def initial(_argv, payload, _timeout, _root):
             first_calls.append(payload['engine'])
-            return {'code': 'subscription_inactive', 'scopeHash': scope,
-                    'affectedEngines': ['claude', 'codex']}, 'provider_limit', 1
+            return trusted_limit(self.root, {'code': 'subscription_inactive', 'scopeHash': scope,
+                                             'affectedEngines': ['claude', 'codex']})
 
         with mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(claude), 'CODEX_HOME': str(codex)}):
             with mock.patch.object(engines_api, 'run_extractor', initial):
@@ -608,6 +611,78 @@ class VerifyRepairRegressions(ReviewReload):
                 self.assertEqual(self.reload()['queued'], 0)
                 self.run_verify()
                 self.assertEqual(calls, 1)
+                with pipeline.open_pipeline(self.root, readonly=True) as store:
+                    self.assertEqual(store.open_verify_jobs(), [])
+                    self.assertEqual(store.suppression_rows('verify_recheck'), {})
+
+    def test_released_jsonl_completed_and_unfinished_reviews_have_distinct_upgrade_outcomes(self):
+        native = self.tmp / f'v112-native-{self.next()}'
+        native.mkdir()
+        native_data = self.released('v1.1.2', 'tagged_v1_consumed.py', native, 'native')
+        self.use(Project(Path(native_data['root']), 'project', []))
+        alpha = '.memvane/wiki/concepts/alpha.md'
+        self.assertEqual(sum(path == alpha for path, _ in native_data['log']), 1)
+        self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
+        with mock.patch.object(engines_api, 'run_extractor') as paid:
+            self.run_verify(2)
+            paid.assert_not_called()
+        self.assertEqual((self.status('alpha'), self.outcome('alpha')['result']),
+                         ('generated', 'legacy_history_unverified'))
+
+        scratch = self.tmp / f'v112-upgrade-{self.next()}'
+        scratch.mkdir()
+        data = self.released('v1.1.0', 'tagged_v1_consumed.py', scratch)
+        self.use(Project(Path(data['root']), 'project', []))
+        alpha, beta = (f'.memvane/wiki/concepts/{name}.md' for name in ('alpha', 'beta'))
+        self.assertEqual(sum(path == alpha and verdict == 'inconclusive' for path, verdict in data['log']), 1)
+        self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            pending = [row for row in store.open_verify_jobs() if row['payload']['targetPath'] == beta]
+        self.assertEqual(len(pending), 1)
+        calls = []
+
+        def answer(payload, _argv):
+            calls.append(payload['card']['path'])
+            return INCONCLUSIVE
+
+        self.fake(answer)
+        self.run_verify(3)
+        self.assertEqual((calls.count(alpha), calls.count(beta)), (0, 1))
+        self.assertEqual((self.status('alpha'), self.status('beta')), ('generated', 'generated'))
+        self.assertEqual(self.outcome('alpha')['result'], 'legacy_history_unverified')
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.open_verify_jobs(), [])
+            self.assertIsNone(store.get_suppression('verify_recheck', alpha))
+            self.assertIsNone(store.get_suppression('verify_recheck', beta))
+            self.assertEqual(store.verify_job(pending[0]['jobId'])['state'], 'done')
+
+    def test_sqlite_release_verdict_after_jsonl_migration_can_admit_a_retroactive_plan(self):
+        scratch = self.tmp / f'v112-to-v1116-{self.next()}'
+        scratch.mkdir()
+        data = self.released('v1.1.2', 'tagged_v1_consumed.py', scratch, 'native')
+        self.use(Project(Path(data['root']), 'project', []))
+        self.assertIs(worker.migrate_v1_state(self.root, self.config), True)
+        target = data['pendingTarget']
+        result = self.released('v1.1.16', 'tagged_released_pipeline.py', 'verify', self.root, '3', 'inconclusive',
+                               'source_quote', target)
+        self.assertEqual(result['calls'].count(target), 1)
+        self.assertEqual(self.status('beta'), 'generated')
+        counts = []
+
+        def answer(_argv, payload, _timeout, _cwd):
+            from memvane.wiki.engines import api as engines
+            counts.append(payload['card']['path'])
+            identity = engines.planned_verify_invocation(payload['engine'], payload)
+            return {**FAIL, '_qmd': {'verifyInvocation': identity}}, None, 0
+
+        with mock.patch.object(engines_api, 'run_extractor', side_effect=answer):
+            self.run_verify(5)
+        self.assertEqual((counts.count(target), self.status('beta')), (2, 'generated'),
+                         pipeline.pipeline_summary(self.root).get('recheckPlan'))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.open_verify_jobs(), [])
+            receipt = store.get_suppression('verify_recheck', target)['payload']
+        self.assertEqual((receipt['state'], receipt['reason']), ('settled', 'kept'))
 
     def test_crash_after_record_verdict_and_legacy_stale_row_verdict_never_repay(self):
         self.fresh_project()

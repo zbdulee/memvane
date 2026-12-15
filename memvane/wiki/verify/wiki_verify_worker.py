@@ -35,7 +35,7 @@ store source bodies.
 
 from __future__ import annotations
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 import errno
 import hashlib
@@ -62,10 +62,10 @@ from memvane.wiki.card import api as source_spans
 from memvane.wiki.card.api import card_sources_allowed, parse_frontmatter
 from memvane.wiki.card import api as yaml_scalars
 from memvane.wiki.workspace.api import read_queue
-from memvane.wiki.verify.review_queue import candidate_matches_job
+from memvane.wiki.verify.review_queue import auto_resume_state, candidate_matches_job
 from memvane.wiki.verify.verification_stamp import render_discard_text, render_verification_text
 from memvane.wiki.engines.types import LIMIT_REASON, TRANSPORT_WAIT_REASON
-from memvane.wiki.pipeline.types import verify_retry_due
+from memvane.wiki.pipeline.types import permanent_automatic_review_block, verify_retry_due
 # 경로는 전부 `compile_paths` 상수 테이블에서 온다.
 VERIFY_QUEUE_DEFAULT = cp.rel(ct.VERIFY_QUEUE)
 VERDICT_VALUES = {"pass", "fail", "inconclusive"}
@@ -108,6 +108,11 @@ def verify_provider_engines(compile_cfg, job):
     vcfg = verify_cfg_of(compile_cfg)
     if job.get('_verdict') or not vcfg.get('enabled', True):
         return ()
+    auto = job.get('_autoReverify')
+    if auto:
+        return (auto['input']['engine'],)
+    if job.get('_retroReview'):
+        return (job['_retroReview']['verifyEngine'],)
     planned, _, _ = plan_verify_attempts(compile_cfg, vcfg, job.get('engine', ''),
                                          cli=engines.extractor_settings()['phaseClis']['verify'])
     return tuple(item['engine'] for item in planned)
@@ -386,12 +391,14 @@ def _persist_paid_verdict(root: Path, store, job: dict, expected: str, recorded:
         _save_review_verdict(
             root, job, expected, verdict=verdict, result=result_label,
             reasons=recorded.get("reasons"), engine=recorded.get("engine"), ts=ts,
-            publish_held=publish_held, negative_streak=streak, store=store,
+            publish_held=publish_held, negative_streak=streak, recorded=recorded, store=store,
         )
 
 
 def _finish_non_verdict(root: Path, store, job: dict, expected: str, outcome: tuple) -> tuple:
-    if outcome[0] == 'done' and outcome[1] in UNUSABLE_OUTPUT_REASONS:
+    automated = job.get('_autoReverify') or job.get('_retroReview')
+    if not automated and outcome[0] == 'done' and outcome[1] in UNUSABLE_OUTPUT_REASONS:
+        # The automated receipt closes non-verdicts without overwriting the last valid proof.
         _save_review_verdict(root, job, expected, verdict=None, result=outcome[1],
                              reasons=[outcome[1]], engine=None, ts=now_iso(), store=store)
     return outcome
@@ -571,8 +578,76 @@ def _verify_attempt_identity(job_id, job, expected, engine, max_chars):
     return f'verify:{job_id}:{engine}', proof
 
 
+def _verify_input(attempt, invocation, max_chars):
+    if (not isinstance(invocation, dict) or set(invocation) != {'model', 'prompt', 'template', 'effort'}
+            or not isinstance(invocation['model'], str) or not invocation['model'].strip()
+            or not all(isinstance(invocation[key], str) and len(invocation[key]) == 64
+                       for key in ('prompt', 'template'))
+            or invocation['effort'] is not None and not isinstance(invocation['effort'], str)):
+        return None
+    return {'engine': attempt['engine'], 'mode': attempt['mode'], 'selection': attempt['selection'],
+            'adapter': 'builtin', 'invocation': invocation,
+            'maxSourceChars': max_chars}
+
+
+def _review_attempts(compile_cfg, vcfg, job, cooled):
+    producing = job.get('engine') if isinstance(job.get('engine'), str) else ''
+    cli = engines.extractor_settings()['phaseClis']['verify']
+    attempts, cross_mode, reason = plan_verify_attempts(compile_cfg, vcfg, producing, cooled, cli=cli)
+    automatic = job.get('_autoReverify')
+    retroactive = job.get('_retroReview')
+    if attempts and automatic:
+        required = automatic['input']
+        attempts = [attempt for attempt in attempts if attempt['engine'] == required['engine']
+                    and attempt['mode'] == required['mode']]
+        reason = 'verify_input_changed'
+    elif attempts and retroactive:
+        attempts = [attempt for attempt in attempts if attempt['engine'] == retroactive['verifyEngine']]
+        reason = 'verify_input_changed'
+    return [{**item, 'selection': cross_mode} for item in attempts], cross_mode, reason
+
+
+def _invoke_review_plan(root, compile_cfg, job, payload, attempts, required, max_chars, expected, job_id, claim_token):
+    attempted = []
+    for index, attempt in enumerate(attempts):
+        engine = attempt['engine']
+        payload['engine'] = engine
+        builtin = attempt['argv'] == engines.builtin_adapter_argv(engine)
+        payload['_qmd']['reasoningEffort'] = {
+            'requested': qmd_config.resolve_reasoning_effort(compile_cfg, engine, 'verify'),
+            'capabilityDeclared': builtin,
+        }
+        if required is not None:
+            predicted = engines.planned_verify_invocation(engine, payload) if builtin else None
+            if _verify_input(attempt, predicted, max_chars) != required:
+                return None
+        attempted.append(engine)
+        key, proof = _verify_attempt_identity(job_id, job, expected, engine, max_chars)
+        # The paid reservation must be written before invoking a provider (rule 1).
+        result = engines.call_paid(root, engine, key, proof,
+                                   lambda: engines.run_extractor(attempt['argv'], payload, payload['timeout'], root),
+                                   claim_token=claim_token, single_entry=bool(job.get('_regenerationReview')))
+        # Only a verified pre-spawn absence allows a different ordinary verifier.
+        if result[2] != 127:
+            return result, attempt, attempted, index + 1 < len(attempts)
+    return result, attempt, attempted, False
+
+
+def _with_observed_verify_input(outcome, attempt, parsed, requested, required, max_chars):
+    if outcome[0] != 'verdict':
+        return outcome
+    audit = parsed.get('_qmd')
+    observed = (_verify_input(attempt, audit.get('verifyInvocation'), max_chars)
+                if requested.get('capabilityDeclared') and isinstance(audit, dict) else None)
+    if required is not None and observed != required:
+        return 'done', 'verify_input_changed', True
+    if observed is not None:
+        outcome[1]['verifyInput'] = observed
+    return outcome
+
+
 def _paid_verdict(root: Path, config: dict, compile_cfg: dict, vcfg: dict, job: dict,
-                  text: str, log_path, *, job_id, expected):
+                  text: str, log_path, *, job_id, expected, claim_token):
     """One paid verification of ``text``.
 
     Returns ``('verdict', recorded)`` or a closing ``(state, reason, processed)``.
@@ -599,10 +674,11 @@ def _paid_verdict(root: Path, config: dict, compile_cfg: dict, vcfg: dict, job: 
         log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "source_missing"})
         return "done", "source_missing", True
 
-    producing = job.get("engine") if isinstance(job.get("engine"), str) else ""
     cooled = cooling_engines(root)
-    cli = engines.extractor_settings()["phaseClis"]["verify"]
-    attempts, cross_mode, empty_reason = plan_verify_attempts(compile_cfg, vcfg, producing, cooled, cli=cli)
+    attempts, cross_mode, empty_reason = _review_attempts(compile_cfg, vcfg, job, cooled)
+    if empty_reason == 'verify_input_changed' and not attempts:
+        return 'done', empty_reason, True
+    required = (job.get('_autoReverify') or {}).get('input')
     if not attempts:
         log_verdict(log_path, {**base_record(job), "result": "deferred", "reason": empty_reason,
                                "crossEngine": cross_mode, "enginesCooling": sorted(cooled)})
@@ -619,27 +695,11 @@ def _paid_verdict(root: Path, config: dict, compile_cfg: dict, vcfg: dict, job: 
         "timeout": timeout,
         "_qmd": {"reasoningEffort": {}},
     }
-    # 실패 분류 경계 — (1) 한 run 안에서 같은 카드에 **유료 호출은 1회**다. 다음 후보로
-    # 넘어가는 조건은 127(CLI 부재, 토큰 0)뿐이다. (2) run을 넘어가면 실패한 후보를 엔진
-    # 단위로 식혀 다음 run의 planner가 다음 후보를 시도한다. 어느 경로도 verdict를 만들지
-    # 않으므로 transient가 판정으로 흐르지 않는다.
-    attempted: list[str] = []
-    attempt = attempts[0]
-    has_more = False
-    parsed = reason = returncode = None
-    for index, attempt in enumerate(attempts):
-        payload["engine"] = attempt["engine"]
-        payload["_qmd"]["reasoningEffort"] = {
-            "requested": qmd_config.resolve_reasoning_effort(compile_cfg, attempt["engine"], "verify"),
-            "capabilityDeclared": attempt["argv"] == engines.builtin_adapter_argv(attempt["engine"]),
-        }
-        attempted.append(attempt["engine"])
-        key, proof = _verify_attempt_identity(job_id, job, expected, attempt['engine'], max_chars)
-        parsed, reason, returncode = engines.call_paid(root, attempt['engine'], key, proof,
-                                              lambda: engines.run_extractor(attempt['argv'], payload, timeout, root))
-        if returncode != 127:
-            has_more = index + 1 < len(attempts)
-            break
+    invoked = _invoke_review_plan(root, compile_cfg, job, payload, attempts, required, max_chars,
+                                  expected, job_id, claim_token)
+    if invoked is None:
+        return 'done', 'verify_input_changed', True
+    (parsed, reason, returncode), attempt, attempted, has_more = invoked
     if returncode == 127:
         log_verdict(log_path, {**base_record(job), "result": "deferred", "reason": "extractor_unavailable",
                                "crossEngine": cross_mode, "enginesAttempted": attempted,
@@ -664,21 +724,25 @@ def _paid_verdict(root: Path, config: dict, compile_cfg: dict, vcfg: dict, job: 
     }
     if reason:
         return _failed_verification(root, vcfg, job, attempt, has_more, provenance, reason, log_path)
-    return _validated_verdict(root, vcfg, job, attempt, has_more, provenance, parsed, span_evidence, log_path)
+    outcome = _validated_verdict(root, vcfg, job, attempt, has_more, provenance, parsed, span_evidence, log_path)
+    return _with_observed_verify_input(outcome, attempt, parsed, requested, required, max_chars)
 
 
 def _failed_verification(root, vcfg, job, attempt, has_more, provenance, reason, log_path):
-    if reason in (LIMIT_REASON, TRANSPORT_WAIT_REASON):
+    if reason in (LIMIT_REASON, TRANSPORT_WAIT_REASON, 'paid_attempt_raced', 'unconfirmed_extractor_exit'):
         log_verdict(log_path, {**base_record(job), 'result': 'deferred', 'reason': reason, 'engine': attempt['engine']})
         return 'queued', reason, False
     if reason == 'paid_attempt_stalled':
         log_verdict(log_path, {**base_record(job), 'result': 'skipped', 'reason': 'requeue_exhausted', 'engine': attempt['engine']})
-        return 'dropped', 'requeue_exhausted', True
+        terminal = 'regeneration_first_review_exhausted' if job.get('_regenerationReview') else 'requeue_exhausted'
+        return 'dropped', terminal, True
     processed, preserve = defer_or_drop(root, vcfg, job, attempt, has_more, provenance, reason, log_path)
     return ("queued", reason, False) if preserve else ("done", reason, processed)
 
 
 def _validated_verdict(root, vcfg, job, attempt, has_more, provenance, parsed, span_evidence, log_path):
+    from memvane.wiki.verify.verdict_proof import inconclusive_reason_class
+
     engine, verified_mode = provenance['engine'], attempt['mode']
     verdict = parsed.get("verdict") if isinstance(parsed, dict) else None
     claims = parsed.get("claims") if isinstance(parsed, dict) and isinstance(parsed.get("claims"), list) else []
@@ -692,11 +756,13 @@ def _validated_verdict(root, vcfg, job, attempt, has_more, provenance, parsed, s
                                             "invalid_verdict", log_path)
         return ("queued", "invalid_verdict", False) if preserve else ("done", "invalid_verdict", processed)
     reasons = parsed.get("reasons") if isinstance(parsed.get("reasons"), list) else []
+    reason_field = ({'inconclusiveReasonClass': inconclusive_reason_class(reasons, claims)}
+                    if verdict == 'inconclusive' else {})
     reasons = [str(item)[:200] for item in reasons[:5]]
     # 기존 pass claims의 정확한 인용만 코드로 위치시킨다(추가 유료 호출 없음).
     spans = source_spans.derive_spans(claims, span_evidence) if verdict == "pass" else []
     return "verdict", {"verdict": verdict, "claims": claims, "reasons": reasons, "spans": spans,
-                       "engine": engine, "mode": verified_mode, "provenance": provenance}
+                       "engine": engine, "mode": verified_mode, "provenance": provenance, **reason_field}
 
 
 def _prepare_pass_intent(job, live, wiki_root, rendered, recorded, record, log_path,
@@ -727,8 +793,30 @@ def _prepare_pass_intent(job, live, wiki_root, rendered, recorded, record, log_p
     return intent_path, None
 
 
+def _commit_verified_image(root, config, job, live, wiki_root, rendered, expected, store, authorize):
+    from memvane.wiki.pipeline import api as pipeline
+
+    auto = job.get('_autoReverify') or job.get('_retroReview')
+    locks = _card_locks(root)
+    with locks() if auto else nullcontext():
+        if auto and (authorize is None or not authorize()):
+            return 'queued', 'claim_lost', False
+        if auto and (live.lstat().st_ino != auto['inode'] or not _published_generation_matches(store, job)):
+            return 'done', 'card_identity_changed', True
+        if auto and _check_freshness_for_discard(root, config, job) != 'fresh':
+            return 'deferred', 'publish_held', False
+        # Rule 1: report a completed review only after its publish CAS commits.
+        return pipeline.publish_card(root, wiki_root, live.resolve().relative_to(wiki_root), rendered,
+                                     expected_target_sha=expected, lock_context=nullcontext if auto else locks)
+
+
+def _supersede_unused_intent(path):
+    if path is not None:
+        _supersede_compile_intent(path)
+
+
 def _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, record, log_path, checkout,
-                  remember=None, *, now=None, store=None):
+                  remember=None, *, now=None, store=None, authorize=None):
     """Publish the stamped bytes; ``remember`` keeps them on the row so a resumed row
     publishes (or recognizes) the very same bytes."""
     if recorded.get('exchangeHeld') is True and store is not None and not store.probe_card_exchange(wiki_root, live):
@@ -743,25 +831,26 @@ def _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, 
             log_verdict(log_path, {**record, "result": "stamp_failed", "stampStatus": "verified"})
             return "done", "stamp_render_failed", True
         if remember is not None:
-            # 3번 기준: 실패하면 재개가 새 타임스탬프로 다시 렌더할 뿐이고 유료 호출은 없다.
-            remember({**recorded, "rendered": rendered})
+            # Rule 1 for automatic reviews: recovery needs this exact image before publish.
+            saved = remember({**recorded, "rendered": rendered})
+            if not saved and job.get('_autoReverify'):
+                return 'queued', 'claim_lost', False
     intent_path, early = _prepare_pass_intent(job, live, wiki_root, rendered, recorded, record, log_path,
                                               checkout, bound, engine, mode)
     if early is not None:
         return early
-    from memvane.wiki.pipeline import api as pipeline
     try:
-        outcome = pipeline.publish_card(root, wiki_root, live.resolve().relative_to(wiki_root), rendered,
-                                        expected_target_sha=expected,
-                                        lock_context=_card_locks(root))
+        outcome = _commit_verified_image(root, config, job, live, wiki_root, rendered, expected, store, authorize)
+        if isinstance(outcome, tuple):
+            _supersede_unused_intent(intent_path)
+            return outcome
         state = outcome.state
         # A publish aborts with a reason only when the file system cannot exchange (``exchange_unsupported``).
         cause = (outcome.reason or state) if state == 'aborted' else state
     except (OSError, ValueError, sqlite3.Error):
         state = cause = 'write_failed'
     if state != 'published':
-        if intent_path is not None:
-            _supersede_compile_intent(intent_path)
+        _supersede_unused_intent(intent_path)
         if state in ('write_failed', 'aborted'):
             # The verdict is recorded on the row; the retry publishes without paying again.
             # ``exchange_unsupported`` keeps the row too: the card stays as it is until the
@@ -786,13 +875,16 @@ def _stale_after_verdict(root: Path, store, config: dict, job: dict, expected: s
     if freshness is None or freshness.get("state") == wiki_markers.FRESH:
         return None
     stale = freshness.get("state") == wiki_markers.STALE
-    if stale:
+    automatic = job.get('_autoReverify') or job.get('_retroReview')
+    if stale and not automatic:
         _persist_paid_verdict(root, store, job, expected, recorded,
                               publish_held="source_changed_during_verify", ts=record.get("ts"),
                               preserve_streak=recorded.get("verdict") in ("fail", "inconclusive"))
     log_verdict(log_path, {**record, "result": "skipped" if stale else "deferred",
                            "reason": "source_changed_during_verify",
                            "freshnessReason": freshness.get("reason", "")})
+    if stale and automatic and recorded.get('verdict') == 'pass':
+        return 'deferred', 'publish_held', False
     return ("done", "stale_revision", True) if stale else ("queued", "source_unknown", False)
 
 
@@ -820,7 +912,8 @@ def _host_discard_state(root: Path, host_cache: dict | None) -> tuple[bool, obje
 
 def _record_raw_verdict(store, row: dict, token: str, job: dict, expected: str, recorded: dict) -> bool:
     """Persist raw paid verdict per Design §1.2 (preserving prior negativeStreak on negative review)."""
-    if job.get('kind') == 'replace' or recorded.get('verdict') != 'pass':
+    if (job.get('_autoReverify') or job.get('_retroReview') or job.get('kind') == 'replace'
+            or recorded.get('verdict') != 'pass'):
         return store.record_verify_verdict(row['jobId'], token, recorded)
     from memvane.wiki.verify.verdict_proof import build_verdict_row
     proof, verdict_row = build_verdict_row(
@@ -837,7 +930,19 @@ def _record_raw_verdict(store, row: dict, token: str, job: dict, expected: str, 
         row['jobId'], token, recorded, str(job.get('targetPath') or ''), proof, verdict_row)
 
 
-def _commit_kept_atomic(store, row: dict, token: str, job: dict, expected: str,
+def _kept_card_changed(root, config, store, job, expected, recorded):
+    live = _live_target(root, _wiki_root(root, config), job.get('targetPath'))
+    if live is None or not _published_generation_matches(store, job) or _live_sha(live) != expected:
+        return 'done', 'card_identity_changed', True
+    if live.lstat().st_ino != recorded.get('verifyInode'):
+        return 'done', 'card_identity_changed', True
+    freshness = _check_freshness_for_discard(root, config, job)
+    if freshness == 'source_unknown':
+        return 'queued', freshness, False
+    return None if freshness == 'fresh' else ('done', freshness, True)
+
+
+def _commit_kept_atomic(root, config, store, row: dict, token: str, job: dict, expected: str,
                         recorded: dict, record: dict, result_label: str, *,
                         negative_streak: dict | None = None, log_path=None,
                         extra_log: dict | None = None) -> tuple[str, str, bool]:
@@ -848,13 +953,20 @@ def _commit_kept_atomic(store, row: dict, token: str, job: dict, expected: str,
         verdict=recorded['verdict'], result=result_label, reasons=recorded.get('reasons'),
         engine=recorded.get('engine'),
         produced_by=job.get('engine') if isinstance(job.get('engine'), str) else None,
-        ts=record.get('ts'), job_kind='review', negative_streak=negative_streak,
+        ts=record.get('ts'), job_kind='review', negative_streak=negative_streak, recorded=recorded,
     )
     if proof is not None and verdict_row is not None:
         try:
             # 1번 기준: 스트릭/판정과 done/kept 종결이 함께 커밋되지 않으면 재시도에서 이중 집계가 생긴다.
-            committed = store.commit_negative_kept_and_finish(
-                row['jobId'], token, target_path, proof, verdict_row)
+            checks = job.get('_autoReverify') or job.get('_retroReview') or (
+                job.get('_publishOrigin') and recorded.get('verifyInode') is not None
+                and recorded.get('verdict') == 'inconclusive')
+            with _card_locks(root)() if checks else nullcontext():
+                early = _kept_card_changed(root, config, store, job, expected, recorded) if checks else None
+                if early is not None:
+                    return early
+                committed = store.commit_negative_kept_and_finish(
+                    row['jobId'], token, target_path, proof, verdict_row)
         except (OSError, ValueError, sqlite3.Error):
             log_verdict(log_path, {**record, 'result': 'deferred', 'reason': 'streak_write_failed'})
             return 'queued', 'streak_write_failed', False
@@ -894,14 +1006,14 @@ def _map_discard_outcome(root: Path, config: dict, store, token: str, row: dict,
             {'count': 1, 'jobId': row['jobId'], 'genId': gen_id, 'hostFingerprint': host_fp}
             if isinstance(gen_id, int) else None
         )
-        return _commit_kept_atomic(store, row, token, job, expected, recorded, record, result_label,
+        return _commit_kept_atomic(root, config, store, row, token, job, expected, recorded, record, result_label,
                                    negative_streak=streak, log_path=log_path)
     return _map_discard_non_terminal(
-        store, token, row, job, expected, recorded, record, result_label, outcome, log_path,
+        root, config, store, token, row, job, expected, recorded, record, result_label, outcome, log_path,
     )
 
 
-def _map_discard_non_terminal(store, token: str, row: dict, job: dict, expected: str,
+def _map_discard_non_terminal(root, config, store, token: str, row: dict, job: dict, expected: str,
                               recorded: dict, record: dict, result_label: str,
                               outcome: dict, log_path) -> tuple[str, str, bool]:
     state = outcome['state']
@@ -915,7 +1027,7 @@ def _map_discard_non_terminal(store, token: str, row: dict, job: dict, expected:
         return 'queued', 'claim_lost', False
     if state == 'wiki_hosts_changed':
         return _commit_kept_atomic(
-            store, row, token, job, expected, recorded, record, result_label,
+            root, config, store, row, token, job, expected, recorded, record, result_label,
             log_path=log_path, extra_log={'discardBlocked': 'wiki_hosts_changed'},
         )
     # exchange_unsupported or discard_intent_pending: card stays generated, job closed done/kept.
@@ -933,7 +1045,7 @@ def _execute_discard_exchange(root: Path, config: dict, store, token: str, row: 
     target_path = str(job.get('targetPath') or '')
     rendered = render_discard_text(text, now if now is not None else datetime.now(timezone.utc))
     if rendered is None:
-        return _commit_kept_atomic(store, row, token, job, expected, recorded, record, result_label,
+        return _commit_kept_atomic(root, config, store, row, token, job, expected, recorded, record, result_label,
                                    log_path=log_path)
     rendered_sha = _sha(rendered.encode('utf-8'))
     produced_by = job.get('engine') if isinstance(job.get('engine'), str) else None
@@ -941,16 +1053,16 @@ def _execute_discard_exchange(root: Path, config: dict, store, token: str, row: 
         target_path, rendered_sha, job.get('sourceRevisions'),
         verdict=recorded['verdict'], result='discarded', reasons=recorded.get('reasons'),
         engine=recorded.get('engine'), produced_by=produced_by,
-        ts=record.get('ts'), job_kind='review', displaced_card_sha256=expected,
+        ts=record.get('ts'), job_kind='review', displaced_card_sha256=expected, recorded=recorded,
     )
     k_proof, k_row = build_verdict_row(
         target_path, expected, job.get('sourceRevisions'),
         verdict=recorded['verdict'], result=result_label, reasons=recorded.get('reasons'),
         engine=recorded.get('engine'), produced_by=produced_by,
-        ts=record.get('ts'), job_kind='review',
+        ts=record.get('ts'), job_kind='review', recorded=recorded,
     )
     if None in (d_proof, d_row, k_proof, k_row):
-        return _commit_kept_atomic(store, row, token, job, expected, recorded, record, result_label,
+        return _commit_kept_atomic(root, config, store, row, token, job, expected, recorded, record, result_label,
                                    log_path=log_path)
     wiki_rel = live.resolve().relative_to(wiki_root).as_posix()
     try:
@@ -988,14 +1100,14 @@ def _settle_negative_review(root: Path, config: dict, store, token: str, row: di
         return post_host_stale
     if not hosts_ok:
         return _commit_kept_atomic(
-            store, row, token, job, expected, recorded, record, result_label,
+            root, config, store, row, token, job, expected, recorded, record, result_label,
             log_path=log_path, extra_log={'discardBlocked': str(host_info)},
         )
     host_roots, host_fp = host_info
     from memvane.wiki.verify.verdict_proof import revision_proof_digest
     proof = revision_proof_digest(expected, job.get('sourceRevisions'))
     if proof is None:
-        return _commit_kept_atomic(store, row, token, job, expected, recorded, record, result_label,
+        return _commit_kept_atomic(root, config, store, row, token, job, expected, recorded, record, result_label,
                                    log_path=log_path)
     try:
         auto_ok = yaml_scalars.auto_writable_text(text)[0]
@@ -1007,11 +1119,11 @@ def _settle_negative_review(root: Path, config: dict, store, token: str, row: di
         log_verdict(log_path, {**record, 'result': 'deferred', 'reason': 'streak_write_failed'})
         return 'queued', 'streak_write_failed', False
     if decision['action'] == 'ambiguous':
-        return _commit_kept_atomic(store, row, token, job, expected, recorded, record, result_label,
+        return _commit_kept_atomic(root, config, store, row, token, job, expected, recorded, record, result_label,
                                    log_path=log_path)
-    if decision['action'] == 'first_negative':
+    if decision['action'] == 'first_negative' or job.get('_retroReview'):
         streak = {'count': 1, 'jobId': row['jobId'], 'genId': decision['genId'], 'hostFingerprint': host_fp}
-        return _commit_kept_atomic(store, row, token, job, expected, recorded, record, result_label,
+        return _commit_kept_atomic(root, config, store, row, token, job, expected, recorded, record, result_label,
                                    negative_streak=streak, log_path=log_path)
     return _execute_discard_exchange(
         root, config, store, token, row, job, live, wiki_root, text, expected,
@@ -1034,17 +1146,22 @@ def _settle_negative_verdict(root: Path, config: dict, store, token: str, row: d
 
 
 def _obtain_verdict(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, token: str,
-                    row: dict, job: dict, text: str, expected: str, log_path) -> tuple[dict | None, tuple | None]:
+                    row: dict, job: dict, text: str, expected: str, log_path, *,
+                    inode=None) -> tuple[dict | None, tuple | None]:
     outcome = _paid_verdict(root, config, compile_cfg, vcfg, job, text, log_path,
-                            job_id=row['jobId'], expected=expected)
+                            job_id=row['jobId'], expected=expected, claim_token=token)
     if outcome[0] != 'verdict':
         return None, _finish_non_verdict(root, store, job, expected, outcome)
     recorded = outcome[1]
+    if inode is not None:
+        recorded['verifyInode'] = inode
     # Rule 1: the answer must survive a crash before settlement can proceed.
     if not _record_raw_verdict(store, row, token, job, expected, recorded):
         return None, ("queued", "claim_lost", False)
+    # Rule 3: the committed raw verdict survives even if attempt cleanup is deferred.
     engines.complete_attempt(root, *_verify_attempt_identity(
-        row['jobId'], job, expected, recorded['engine'], int(compile_cfg.get('maxSourceChars', 12000) or 12000)))
+        row['jobId'], job, expected, recorded['engine'], int(compile_cfg.get('maxSourceChars', 12000) or 12000)),
+        claim_token=token)
     return recorded, None
 
 
@@ -1068,11 +1185,54 @@ def _review_checkout(job, selected_route, log_path):
     return checkout
 
 
+def _read_review_image(store, row, job, live, log_path):
+    inode = None
+    if job.get('kind') == 'replace':
+        blob = store.job_blob('verify', row['jobId'])
+        try:
+            text = blob.decode('utf-8') if blob is not None else None
+        except UnicodeError:
+            text = None
+        if text is None or not candidate_matches_job(text, job):
+            log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "replacement_invalid"})
+            return None, ("done", "replacement_invalid", True)
+        expected = job.get('expectedTargetHash')
+        if _live_sha(live) != expected:
+            log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "changed_before_verify"})
+            return None, ("done", "changed_before_verify", True)
+    else:
+        try:
+            with live.open('rb') as stream:
+                inode = os.fstat(stream.fileno()).st_ino
+                data = stream.read()
+            text = data.decode('utf-8')
+        except FileNotFoundError:
+            log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "card_missing"})
+            return None, ("done", "card_missing", True)
+        except UnicodeError:
+            log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "not_generated"})
+            return None, ("done", "not_generated", True)
+        except OSError:
+            return None, ("queued", "card_unreadable", False)
+        expected = _sha(data)
+        if job.get('expectedTargetHash') not in (None, expected):
+            log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "changed_before_verify"})
+            return None, ("done", "changed_before_verify", True)
+    return text, expected, inode
+
+
 def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, token: str,
                 row: dict, log_path, selected_route, *, now=None,
                 host_cache: dict | None = None) -> tuple[str, str, bool]:
     """Settle one claimed row. Returns ``(state, reason, processed)`` for ``finish_verify_job``."""
+    from memvane.wiki.verify.verdict_proof import inconclusive_fields
+
     job = row['payload']
+    def authorized():
+        return store.automatic_review_claim_current(row['jobId'], token)
+
+    if (job.get('_autoReverify') or job.get('_retroReview')) and not authorized():
+        return 'done', 'recheck_receipt_changed', True
     if not card_sources_allowed(job, report=True):
         return "queued", "source_policy_incompatible", False
     wiki_root = _wiki_root(root, config)
@@ -1093,38 +1253,16 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
         _save_review_verdict(root, job, job.get('expectedTargetHash'), verdict='pass', result='verified',
                              reasons=recorded.get('reasons'), engine=recorded.get('engine'), ts=now_iso(), store=store)
         return "done", "verified", True
-    if job.get('kind') == 'replace':
-        blob = store.job_blob('verify', row['jobId'])
-        try:
-            text = blob.decode('utf-8') if blob is not None else None
-        except UnicodeError:
-            text = None
-        if text is None or not candidate_matches_job(text, job):
-            log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "replacement_invalid"})
-            return "done", "replacement_invalid", True
-        expected = job.get('expectedTargetHash')
-        if _live_sha(live) != expected:
-            log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "changed_before_verify"})
-            return "done", "changed_before_verify", True
-    else:
-        try:
-            data = live.read_bytes()
-            text = data.decode('utf-8')
-        except FileNotFoundError:
-            log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "card_missing"})
-            return "done", "card_missing", True
-        except UnicodeError:
-            log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "not_generated"})
-            return "done", "not_generated", True
-        except OSError:
-            return "queued", "card_unreadable", False
-        expected = _sha(data)
-        if job.get('expectedTargetHash') not in (None, expected):
-            log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "changed_before_verify"})
-            return "done", "changed_before_verify", True
+    image = _read_review_image(store, row, job, live, log_path)
+    if image[0] is None:
+        return image[1]
+    text, expected, inode = image
     if not _published_generation_matches(store, job):
         log_verdict(log_path, {**base_record(job), 'result': 'skipped', 'reason': 'publish_generation_changed'})
         return 'done', 'publish_generation_changed', True
+    automatic = job.get('_autoReverify') or job.get('_retroReview')
+    if isinstance(automatic, dict) and automatic.get('inode') != inode:
+        return 'done', 'card_identity_changed', True
     if not card_sources_allowed(text, report=True):
         return "queued", "source_policy_incompatible", False
     meta, status, block_hash = card_fields(text)
@@ -1143,20 +1281,22 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
     checkout = _review_checkout(job, selected_route, log_path)
     if recorded is None:
         recorded, early = _obtain_verdict(
-            root, config, compile_cfg, vcfg, store, token, row, job, text, expected, log_path,
+            root, config, compile_cfg, vcfg, store, token, row, job, text, expected, log_path, inode=inode,
         )
         if early is not None:
             return early
     record = {**base_record(job), "cardSha256": expected, **recorded["provenance"],
               "verifiedMode": recorded["mode"], "verdict": recorded["verdict"],
-              "claims": len(recorded["claims"]), "reasons": recorded["reasons"]}
+              "claims": len(recorded["claims"]), "reasons": recorded["reasons"],
+              **inconclusive_fields(recorded['verdict'], recorded)}
     stale_outcome = _stale_after_verdict(root, store, config, job, expected, recorded, record, log_path)
     if stale_outcome is not None:
         return stale_outcome
     if recorded["verdict"] == "pass":
         return _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, record,
                              log_path, checkout, now=now, store=store,
-                             remember=lambda value: store.record_verify_verdict(row['jobId'], token, value))
+                             remember=lambda value: store.record_verify_verdict(row['jobId'], token, value),
+                             authorize=authorized)
     return _settle_negative_verdict(
         root, config, store, token, row, job, live, wiki_root, text, expected,
         recorded, record, log_path, host_cache, now=now,
@@ -1164,8 +1304,14 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
 
 
 def _drop_exhausted_claims(root: Path, store, exhausted: list[dict], log_path) -> None:
+    ordinary = []
     for item in exhausted:
         payload = item['payload']
+        # Rule 1: an exhausted automatic claim and its receipt close together.
+        # A claim already closed by a concurrent verify.run() is settled, not an ordinary review to drop.
+        if store.stop_exhausted_auto_review(item['jobId'], item['attempts'], already_settled=True):
+            continue
+        ordinary.append(item['jobId'])
         log_verdict(log_path, {**base_record(payload), 'result': 'skipped',
                                'reason': 'requeue_exhausted', 'attempts': item['attempts']})
         recorded = payload.get('_verdict')
@@ -1178,11 +1324,15 @@ def _drop_exhausted_claims(root: Path, store, exhausted: list[dict], log_path) -
                 verdict=None, result='requeue_exhausted',
                 reasons=['requeue_exhausted'], engine=None, ts=now_iso(), store=store,
             )
-    store.drop_jobs('verify', [item['jobId'] for item in exhausted], 'requeue_exhausted')
+    # Rule 1: only still-claimed rows drop, so a row settled meanwhile keeps its terminal state.
+    store.drop_jobs('verify', ordinary, 'requeue_exhausted', claimed_only=True)
 
 
 def _settlement_retry(job, state, reason, observed):
     delays = _SETTLEMENT_DELAYS.get(reason) if state == 'queued' else None
+    if (delays is None and state == 'queued' and (job.get('_autoReverify') or job.get('_retroReview'))
+            and reason in ('card_unreadable', 'refresh_unresolved', 'streak_write_failed', 'publish_write_failed')):
+        delays = (0, 30, 120)
     if delays is None:
         return None
     previous = job.get('_settlementRetry') or {}
@@ -1192,24 +1342,47 @@ def _settlement_retry(job, state, reason, observed):
 
 
 def _process_claimed_review(root, config, compile_cfg, vcfg, store, token, row, log_path, selected_route,
-                            *, now, host_cache):
+                            *, now, host_cache, limits):
+    job = row['payload']
+    if permanent_automatic_review_block(job, verify_provider_engines(compile_cfg, job), limits):
+        return 'done', 'permanent_provider_gate', True, None
     previous_reason = row.get('reason')
     engine_environment = (verification_environment(root, compile_cfg, row['payload'].get('engine'))
                           if previous_reason in UNAVAILABLE_ENGINE_REASONS else None)
     state, reason, processed = process_row(root, config, compile_cfg, vcfg, store, token,
                                            row, log_path, selected_route, now=now,
                                            host_cache=host_cache)
+    if previous_reason == 'settlement_only_final' and state == 'queued':
+        # Rule 1: the final zero-cost claim must finish together with its receipt.
+        if store.stop_exhausted_auto_review(row['jobId'], row['attempts']):
+            return 'done', 'verify_settlement_exhausted', True, None
     retry = _settlement_retry(row['payload'], state, reason, time.time())
     exhausted = retry is not None and retry['due'] is None
     engine_missing = state == 'queued' and engine_environment is not None and reason == previous_reason
     if engine_missing:
         retry = {'reason': reason, 'engineEnvironment': engine_environment}
+    automatic = row['payload'].get('_autoReverify') or row['payload'].get('_retroReview')
+    if automatic and engine_missing and store.verify_never_entered(row['jobId'], reason):
+        return 'deferred', 'auto_environment_wait', False, retry
+    if (automatic and exhausted and reason == 'source_unknown'
+            and (row['payload'].get('_verdict') or {}).get('verdict') == 'pass'):
+        return 'deferred', 'publish_held', False, None
     if exhausted or engine_missing:
         log_verdict(log_path, {**base_record(row['payload']), 'result': 'skipped',
                                'reason': 'requeue_exhausted', 'lastFailure': reason})
         replacement = engine_missing and row['payload'].get('kind') == 'replace'
         state, reason, processed = 'deferred' if replacement else 'dropped', 'requeue_exhausted', True
     return state, reason, processed, retry
+
+
+def _stop_disabled_rechecks(root):
+    from memvane.wiki.pipeline import api as pipeline
+
+    if not pipeline.pipeline_db_path(root).exists():
+        return 0
+    with pipeline.open_pipeline(root) as store:
+        # Rule 2: only committed policy closures count toward the report.
+        return store.stop_unpaid_auto_reviews('verify_disabled')
 
 
 def run(
@@ -1224,7 +1397,7 @@ def run(
     result = {"processed": 0, "remaining": 0}
     vcfg = verify_cfg_of(compile_cfg)
     if not vcfg.get("enabled", True):
-        return result
+        return {**result, 'processed': _stop_disabled_rechecks(root)}
     from memvane.wiki.pipeline import api as pipeline
     from memvane.wiki.workspace import api as wiki_selected_laya
     selected_route = wiki_selected_laya.selected(root)
@@ -1249,8 +1422,15 @@ def run(
     returned = 0
     host_cache: dict = {}
     with pipeline.open_pipeline(root) as store:
+        from memvane.wiki.verify.review_queue import prepare_plan
+
+        # Rule 1: an unpublished estimate must never admit plan-owned work.
+        inventory_waiting = prepare_plan(root, config, store, selected_route, recovery['blockedTargets'])
+        environment = lambda job: verification_environment(root, compile_cfg, job.get('engine'))
         # Rule 3: an interrupted resume leaves the replacement in its deferred row.
-        store.resume_environment_reviews(lambda job: verification_environment(root, compile_cfg, job.get('engine')))
+        store.resume_environment_reviews(environment)
+        # Rule 3: failure leaves the automatic job and receipt in their deferred state.
+        store.resume_auto_reviews(environment, lambda job, publish: auto_resume_state(root, config, job, publish))
         recovered = store.recover_dead_claims('verify')
         if recovered['exhausted']:
             _drop_exhausted_claims(root, store, recovered['exhausted'], log_path)
@@ -1258,9 +1438,11 @@ def run(
         blocked = recovery['blockedTargets']
         observed = time.time()
         def eligible(job_id, job):
+            planned = verify_provider_engines(compile_cfg, job)
+            runnable = permanent_automatic_review_block(job, planned, limits) or store.job_provider_availability(
+                'verify', job_id, planned, limits, observed)[0] == 'runnable'
             return (job.get('targetPath') not in blocked and verify_retry_due(job, observed) is None
-                    and store.job_provider_availability(
-                        'verify', job_id, verify_provider_engines(compile_cfg, job), limits, observed)[0] == 'runnable')
+                    and runnable)
 
         batch = store.claim_verify_batch(os.getpid(), token, budget=budget, produced=produced, eligible_job=eligible)
         try:
@@ -1268,7 +1450,7 @@ def run(
                 wiki_selected_laya.recheck(selected_route)
                 state, reason, processed, retry = _process_claimed_review(
                     root, config, compile_cfg, vcfg, store, token, row, log_path, selected_route,
-                    now=now, host_cache=host_cache,
+                    now=now, host_cache=host_cache, limits=limits,
                 )
                 if processed:
                     result["processed"] += 1
@@ -1278,6 +1460,8 @@ def run(
                 store.finish_verify_job(row['jobId'], token, state, reason, retry=retry)
         finally:
             store.release_verify_claim(token)
+        if inventory_waiting or any(row['payload'].get('_autoReverify') for row in store.queued_jobs('verify')):
+            batch['remaining'] = max(batch['remaining'], 1)
     return _verify_batch_result(result, batch, returned, blocked, budget, produced)
 
 

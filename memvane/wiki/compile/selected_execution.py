@@ -155,6 +155,27 @@ def _pre_worker_lifecycle(project: Path, source: Path, verify: Path, bound):
     return False, lc, None
 
 
+def _managed_queue_paths(project):
+    from memvane.settings import api as settings, types as settings_types
+    from memvane.wiki.compile.wiki_compile import existing_managed_dir
+    from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.workspace import api as cp, types as ct
+
+    try:
+        config = settings.find_project_config(str(project))['config']
+        wiki = config.get('wikiPath', settings_types.WIKI_REL)
+        if ((project / wiki).is_symlink() or existing_managed_dir(project, wiki) is None
+                or settings.compile_dir(project) is None):
+            return None, None
+        db = pipeline.pipeline_db_path(project)
+        if db.exists() and not db.is_file():
+            return None, None
+        return (cp.safe_queue_path(project, cp.rel(ct.SOURCE_QUEUE)),
+                cp.safe_queue_path(project, cp.rel(ct.VERIFY_QUEUE)))
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return None, None
+
+
 def _run(project: Path):
     """One bounded durable compile/verify pass; ACK only drained queues."""
     project = Path(project)
@@ -163,12 +184,9 @@ def _run(project: Path):
     bound = selected(project)
     if bound is None or bound[0]['projectRoot'] != str(project):
         return {'state': 'deferred', 'reason': 'selected_compile_route_unavailable'}
-    from memvane.wiki.workspace.api import safe_queue_path as _safe_queue_path
-    from memvane.wiki.workspace import api as cp, types as ct
-    source = _safe_queue_path(project, cp.rel(ct.SOURCE_QUEUE))
-    verify = _safe_queue_path(project, cp.rel(ct.VERIFY_QUEUE))
+    source, verify = _managed_queue_paths(project)
     if source is None or verify is None:
-        return {'state': 'deferred', 'reason': 'unsafe_compile_queues'}
+        return {'state': 'deferred', 'reason': 'compile_paths_unavailable'}
     migrating, lc, early = _pre_worker_lifecycle(project, source, verify, bound)
     if early is not None:
         return _quota_drained(project, bound, early) if early['state'] == 'drained' else early
@@ -191,7 +209,8 @@ def _run(project: Path):
         return {'state': 'deferred', 'reason': 'compile_worker_result_invalid'}
     if isinstance(answer, dict) and answer.get('state') == 'deferred':
         if (isinstance(answer.get('reason'), str)
-                and answer['reason'] in _DEFERRED_REASONS | {'resource_deferred', 'card_recovery_pending'}):
+                and answer['reason'] in _DEFERRED_REASONS | {
+                    'resource_deferred', 'card_recovery_pending', 'compile_paths_unavailable'}):
             return {'state': 'deferred', 'reason': answer['reason']}
         return {'state': 'deferred', 'reason': 'compile_worker_result_invalid'}
     if not isinstance(answer, dict) or type(answer.get('processed')) is not int:
@@ -269,6 +288,8 @@ def _quota_drained(project, bound, result):
         work = _quota_work(project, bound)
     except (OSError, ValueError, sqlite3.Error):
         return {'state': 'deferred', 'reason': 'compile_refresh_ledger_unavailable'}
+    if work and work.get('writerWaiting') and work['nextDue'] is not None:
+        return {**result, 'state': 'deferred', 'reason': 'writer_retry_wait', 'nextDue': work['nextDue']}
     if work and any(work['quotaOnly'].values()):
         return {**result, 'reason': 'provider_limit', 'nextDue': work['nextDue']}
     if work and work['settlementWaiting']:
@@ -434,13 +455,20 @@ def _compile_idle(project: Path, source: Path, verify: Path, bound, *, include_l
             os.close(run_lock)
 
 
+def _startup_wiki_work(project):
+    from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.verify import api as wiki_verify
+
+    return pipeline.needs_v1_migration(project) or wiki_verify.has_runnable_deferred_reviews(project) is True
+
+
 def _idle_locked(project: Path, source: Path, verify: Path, bound, *, include_lifecycle: bool = True, probe_publish=False):
     from memvane.wiki.card import api as wiki_freshness
     from memvane.wiki.pipeline import api as pipeline
     from memvane.wiki.workspace import api as workspace
     try:
         # Before the 1.x cutover marker the next worker pass still has the migration to run.
-        if pipeline.needs_v1_migration(project):
+        if _startup_wiki_work(project):
             return False
         if include_lifecycle and workspace.claim_lifecycle(project, pending=True) is True:
             return False

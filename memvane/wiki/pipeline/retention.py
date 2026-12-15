@@ -33,7 +33,7 @@ from memvane.wiki.pipeline.types import (AUDIT_KINDS, AUDIT_RETENTION, CAPACITY_
                                          GENERATIONS_PER_CARD, PAID_ATTEMPT_KIND, PERMANENT_DELETION_KIND,
                                          PRESERVED_DISCARD_TEMP_KIND, SUPERSESSION_PROOF_KIND,
                                          RETENTION_BATCH, TERMINAL_RETENTION_NS, VACUUM_PAGES,
-                                         VERIFY_PROOF_KIND, VERIFY_VERDICT_KIND)
+                                         VERIFY_PROOF_KIND, VERIFY_RECHECK_KIND, VERIFY_VERDICT_KIND)
 
 SUPPRESSION_CURSOR = 'retention.suppressionCursor'
 TERMINAL_JOB_STATES = ('done', 'dropped')
@@ -178,6 +178,9 @@ class RetentionMixin:
                     "AND NOT EXISTS (SELECT 1 FROM verify_jobs AS q WHERE q.state = 'queued' "
                     'AND q.target_path = v.target_path AND (q.created_ns < v.created_ns OR '
                     '(q.created_ns = v.created_ns AND q.job_id < v.job_id))) '
+                    "AND NOT EXISTS (SELECT 1 FROM suppressions AS r WHERE r.kind='verify_recheck' "
+                    "AND r.key=v.target_path AND json_extract(r.payload_json,'$.j1')=v.job_id "
+                    "AND json_extract(r.payload_json,'$.state') IN ('queued','deferred')) "
                     'ORDER BY updated_ns, job_id LIMIT ?', (*TERMINAL_JOB_STATES, cutoff, _targets_arg(blocked_targets), budget)
                 ).fetchall()
             ]
@@ -201,7 +204,11 @@ class RetentionMixin:
             counts['backfillCheckpoints'] = _delete_ids(
                 cur, 'backfill_checkpoints', 'binding_digest',
                 'SELECT b.binding_digest FROM backfill_checkpoints AS b WHERE b.updated_ns < ? '
-                "AND NOT (b.image_blob IS NOT NULL AND json_valid(b.state_json) "
+                "AND CASE WHEN json_valid(b.state_json) THEN NOT EXISTS (SELECT 1 FROM compile_jobs AS owner "
+                "WHERE owner.job_id=COALESCE(json_extract(b.state_json, '$.binding.sourceJobId'), "
+                "json_extract(b.state_json, '$.sourceJobId')) "
+                "AND owner.state IN ('queued','claimed','deferred')) "
+                "AND NOT (b.image_blob IS NOT NULL "
                 "AND json_extract(b.state_json, '$.binding.cohort[0]') = 'wiki-capacity' "
                 "AND EXISTS (SELECT 1 FROM compile_jobs AS c "
                 "WHERE c.state IN ('queued', 'claimed', 'deferred') "
@@ -211,7 +218,7 @@ class RetentionMixin:
                 "AND json_extract(c.payload_json, '$._processedContentRevision') = "
                 "json_extract(b.state_json, '$.binding.cohort[2]') "
                 "AND json_extract(c.payload_json, '$.selectedRoute') = "
-                "json_extract(b.state_json, '$.binding.cohort[1].route'))) "
+                "json_extract(b.state_json, '$.binding.cohort[1].route'))) ELSE 0 END "
                 'ORDER BY b.updated_ns, b.binding_digest LIMIT ?', (cutoff, budget))
         return counts
 
@@ -280,9 +287,9 @@ class RetentionMixin:
         cursor = self.meta_get(_ABSENT_PROOF_CURSOR)
         after_kind, after_key = json.loads(cursor) if cursor else ('', '')
         rows = self._conn.execute(
-            'SELECT kind,key,updated_ns,body_hash,payload_json FROM suppressions WHERE kind IN (?,?,?,?) '
+            'SELECT kind,key,updated_ns,body_hash,payload_json FROM suppressions WHERE kind IN (?,?,?,?,?) '
             'AND updated_ns<=? AND (kind>? OR (kind=? AND key>?)) ORDER BY kind,key LIMIT ?',
-            (VERIFY_VERDICT_KIND, VERIFY_PROOF_KIND, 'supersession', SUPERSESSION_PROOF_KIND,
+            (VERIFY_VERDICT_KIND, VERIFY_PROOF_KIND, 'supersession', SUPERSESSION_PROOF_KIND, VERIFY_RECHECK_KIND,
              cutoff, after_kind, after_kind, after_key, _DELETION_BATCH))
         batch, gone = [], []
         for row in rows:
@@ -295,6 +302,9 @@ class RetentionMixin:
                     targets = [key]
                 elif kind == VERIFY_PROOF_KIND:
                     targets = [json.loads(key)[0]]
+                elif kind == VERIFY_RECHECK_KIND:
+                    state = json.loads(row['payload_json']).get('state')
+                    targets = [key] if state in ('settled', 'stopped', 'regeneration_stopped', 'regenerated') else None
                 else:
                     payload = json.loads(row['payload_json'])
                     targets = payload.get('written') if payload.get('outcome') != 'pending' else None

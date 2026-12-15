@@ -37,6 +37,12 @@ def remember_deferred_review_offer(root):
     return implementation(root)
 
 
+def regeneration_review_current(root, config, job, guard):
+    from memvane.wiki.verify.review_queue import auto_resume_state
+
+    return bool(job and auto_resume_state(root, config, {**job, '_autoReverify': guard}, True) == 'ready')
+
+
 def enqueue_review(root, job, image=None, *, generation=None):
     from memvane.wiki.verify.review_queue import enqueue_review as implementation
     return implementation(root, job, image, generation=generation)
@@ -95,6 +101,12 @@ def verify_outcome_index(project_root, *, target_paths=None):
     if target_paths is None:
         return implementation(project_root)
     return implementation(project_root, target_paths)
+
+
+def verify_transition_counts(project_root):
+    from memvane.wiki.verify.verdict_proof import verify_transition_counts as implementation
+
+    return implementation(project_root)
 
 
 def match_verify_outcome(index, target_path, card_sha256, revisions, *, source_hash=None):

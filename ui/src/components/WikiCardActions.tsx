@@ -246,10 +246,35 @@ function openOutcomeGuidance(outcome: WikiVerifyOutcome): string | null {
   return null;
 }
 
+const autoReverifyGuidance: Record<string, string> = {
+  model_identity_unavailable: '검수에 사용한 모델 ID를 확인할 수 없어 첫 판정에서 자동 재검수를 종료했습니다.',
+  auto_environment_wait: '검수기가 실행되지 않았습니다. 실행 가능한 환경이 확인되면 같은 검수를 재개합니다.',
+  publish_held: '통과 판정을 저장했습니다. 검수했던 원문이 돌아오면 추가 검수 없이 게시합니다.',
+  regeneration_no_card: '인용 검사를 통과하지 못해 재생성을 시도했습니다. 새 카드가 생성되지 않았습니다.',
+  regeneration_input_changed: '카드나 원문이 계획을 만들 때와 달라 재생성을 종료했습니다.',
+  regeneration_candidate_rejected: '재생성 답에서 기존 카드와 일치하는 후보 하나를 확정하지 못해 종료했습니다.',
+  regeneration_source_exhausted: '재생성 작업이 반복해서 중단되어 종료했습니다.',
+  regenerated_pending_review: '같은 원문의 재컴파일이 새 내용을 준비했습니다. 교체 검수가 끝나면 게시합니다.',
+  plan_input_unavailable: '계획에 있던 카드나 인용 원문을 다시 읽지 못해 이번 소급 작업을 종료했습니다.',
+  regeneration_extraction_exhausted: '인용 검사 실패 뒤 재생성 추출 1회를 소진했습니다.',
+  regeneration_first_review_exhausted: '재생성 세대의 첫 검수 1회를 소진했습니다.',
+  verify_disabled: '검수 설정이 꺼져 대기 중이던 자동 재검수를 종료했습니다.',
+  card_ownership_changed: '검수한 파일이 최초 게시한 카드와 달라 자동 재검수를 종료했습니다. 원문이나 재컴파일 가능 여부를 확인하세요.',
+  verify_input_changed: '첫 검수 때와 검수 입력이나 모델 설정이 달라 자동 재검수를 종료했습니다.',
+  permanent_provider_gate: '공급자 계정이나 사용 한도 때문에 자동 재검수를 종료했습니다.',
+  verify_settlement_exhausted: '저장된 판정을 정산하는 작업이 반복해서 중단되어 자동 재검수를 종료했습니다.',
+  requeue_exhausted: '검수 실행 또는 판정 저장 재시도가 소진되어 자동 재검수를 종료했습니다.',
+};
+
+function outcomeGuidance(outcome: WikiVerifyOutcome): string | null {
+  const reason = outcome.autoReverifyReason;
+  return (reason ? autoReverifyGuidance[reason] : null) ?? openOutcomeGuidance(outcome);
+}
+
 function statusGuidance(detail: WikiCardDetail): string {
   const outcome = detail.verifyOutcome;
   if (outcome === null) return missingOutcomeGuidance(detail.staleReason);
-  const openMsg = openOutcomeGuidance(outcome);
+  const openMsg = outcomeGuidance(outcome);
   if (openMsg !== null) return openMsg;
   if (outcome.result === 'publish_held') {
     return '검수 통과 판정은 원장에 보존되었으나 검수 중 원문이 변경되어 게시가 보류된 정상 상태입니다. 원문이 이전 revision으로 돌아오면 추가 유료 검수 없이 자동 게시되며, 변경된 원문이 유지되면 새 revision으로 자동 재생성·검수됩니다.';
@@ -293,6 +318,8 @@ function OutcomeRows({outcome}: {outcome: WikiVerifyOutcome | null}) {
       <table>
         <tbody>
           {rows.map(([label, value]) => <tr key={label}><th>{label}</th><td class="mono">{safeText(value)}</td></tr>)}
+          {outcome.inconclusiveReasonClass ? <tr><th>판정 사유 분류</th><td>{safeText(outcome.inconclusiveReasonClass)}</td></tr> : null}
+          {outcome.autoReverifyReason ? <tr><th>자동 재검수</th><td>{safeText(reasonLabel(outcome.autoReverifyReason) ?? outcome.autoReverifyReason)}</td></tr> : null}
           <tr>
             <th>reasons</th>
             <td>{outcome.reasons.length === 0 ? '—' : outcome.reasons.map((reason, index) => <div key={index}>{safeText(reasonLabel(reason) ?? reason)}</div>)}</td>

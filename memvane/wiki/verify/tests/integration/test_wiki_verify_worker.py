@@ -11,7 +11,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -205,8 +208,8 @@ class RecordedVerdict(VerifyCase):
         self.setup()
         fake = self.fake()
         with mock.patch.object(pipeline, 'publish_card', side_effect=OSError('disk full')):
-            result = self.run_verify()
-        self.assertEqual(result['processed'], 0)
+            for _ in range(3):
+                self.assertEqual(self.run_verify()['processed'], 0)
         self.assert_status('generated')
         self.assertIn('test-card.md', self.queued())
         self.assertEqual((self.log()[-1]['result'], self.log()[-1]['reason']), ('publish_pending', 'write_failed'))
@@ -214,6 +217,8 @@ class RecordedVerdict(VerifyCase):
         self.assertEqual(self.run_verify()['processed'], 1)
         self.assertEqual(len(fake.calls), 1, 'the recorded verdict is reused, not paid again')
         self.assert_status('verified')
+        row, = self.rows()
+        self.assertEqual(row['state'], 'done')
 
     def test_a_file_system_without_exchange_keeps_the_card_and_the_row_without_paying_again(self):
         """One failed publish establishes the hold; later probes reuse the stored verdict."""
@@ -305,9 +310,11 @@ class PublishRecovery(VerifyCase):
 class Transient(VerifyCase):
     def test_an_absent_cli_is_logged_and_neither_cools_nor_deletes(self):
         self.setup()
-        fake = self.fake(returncode=127)
-        self.assertEqual(self.run_verify()['processed'], 0)
-        self.assertEqual(len(fake.calls), 1)
+        marker = {'_notStarted': {'version': 1, 'reason': 'cli_absent'}}
+        with mock.patch('memvane.runtime.api.provider_run', return_value=SimpleNamespace(
+                returncode=127, stdout=json.dumps(marker), stderr='')) as fake:
+            self.assertEqual(self.run_verify()['processed'], 0)
+        self.assertEqual(fake.call_count, 1)
         self.assertTrue(self.card.exists())
         self.assert_status('generated')
         self.assertIn('test-card.md', self.queued())
@@ -355,6 +362,45 @@ class Transient(VerifyCase):
                 self.assertNotIn('verifiedMode', row)
                 self.assertEqual(self.suppressed(), {})
                 self.assertEqual(self.ledger('verify-deleted.jsonl'), [])
+
+    def test_p04_four_transport_segments_admit_at_most_eight_paid_entries(self):
+        from memvane.wiki.pipeline import api as pipeline
+
+        self.setup()
+        job_id = self.rows()[0]['job_id']
+        calls = []
+        record = worker._record_raw_verdict
+
+        def extract(*_args):
+            calls.append(1)
+            if len(calls) in (2, 4, 6):
+                return None, 'extractor_timeout', 124
+            return PASS, None, 0
+
+        def store_raw(*args):
+            if len(calls) % 2:
+                raise OSError('interrupted before raw commit')
+            return record(*args)
+
+        start = time.time()
+        with mock.patch.object(engines, 'run_extractor', side_effect=extract), \
+                mock.patch.object(worker, '_record_raw_verdict', side_effect=store_raw):
+            for step, seconds in enumerate((0, 30, 150, 750), 1):
+                with mock.patch.object(time, 'time', return_value=start + seconds):
+                    with self.assertRaises(OSError):
+                        self.run_verify()
+                    self.assertEqual(self.run_verify()['processed'], int(step == 4))
+                    self.assertEqual(self.run_verify()['processed'], 0)
+                    self.assertEqual(len(calls), step * 2)
+                    if step < 4:
+                        row, = self.rows()
+                        self.assertEqual((row['job_id'], row['reason']), (job_id, 'extractor_transport_wait'))
+                        with pipeline.open_pipeline(self.root, readonly=True) as store:
+                            progress = store.get_suppression('paid_attempt', f'verify:{job_id}:claude')['payload']
+                        self.assertEqual((progress['transport']['count'], progress['segmentEntries']), (step, 0))
+        self.assert_status('verified')
+        row, = self.rows()
+        self.assertEqual((row['job_id'], row['state']), (job_id, 'done'))
 
     def test_a_transport_wait_does_not_block_another_review_on_the_same_engine(self):
         from memvane.wiki.pipeline import api as pipeline
@@ -436,11 +482,139 @@ class Transient(VerifyCase):
 
     def test_a_resource_deferral_keeps_the_job_and_cools_nothing(self):
         self.setup()
-        with mock.patch('memvane.wiki.engines.api.run_extractor', return_value=(None, 'resource_deferred', 75)):
+        marker = {'_notStarted': {'version': 1, 'reason': 'admission'}}
+        with mock.patch('memvane.runtime.api.provider_run', return_value=SimpleNamespace(
+                returncode=75, stdout=json.dumps(marker), stderr='')):
             self.assertEqual(self.run_verify()['processed'], 0)
         self.assertEqual((self.log()[0]['result'], self.log()[0]['reason']), ('deferred', 'resource_deferred'))
         self.assertEqual(self.engine_cooldown(), {})
         self.assertIn('test-card.md', self.queued())
+
+    def test_p01_interrupted_answers_keep_slots_through_unpaid_deferrals(self):
+        for code, reason in ((75, 'admission'), (127, 'cli_absent')):
+            with self.subTest(code=code):
+                self.setup()
+                job_id = self.rows()[0]['job_id']
+                marker = {'_notStarted': {'version': 1, 'reason': reason}}
+                paid = SimpleNamespace(returncode=0, stdout=json.dumps(PASS), stderr='')
+                unpaid = SimpleNamespace(returncode=code, stdout=json.dumps(marker), stderr='')
+                with mock.patch('memvane.runtime.api.provider_run', side_effect=[paid, unpaid, paid]) as adapter, \
+                        mock.patch.object(worker, '_record_raw_verdict', side_effect=OSError('interrupted')) as commit:
+                    with self.assertRaises(OSError):
+                        self.run_verify()
+                    self.assertEqual(self.run_verify()['processed'], 0)
+                    with self.assertRaises(OSError):
+                        self.run_verify()
+                    for _ in range(4):
+                        self.run_verify()
+                self.assertEqual((adapter.call_count, commit.call_count), (3, 2))
+                row, = self.rows()
+                self.assertEqual((row['job_id'], row['state'], row['reason']), (job_id, 'dropped', 'requeue_exhausted'))
+                if code == 127:
+                    from memvane.wiki.pipeline import api as pipeline
+                    from memvane.wiki.verify import api as verify
+
+                    self.assertEqual(verify.reconcile_unreviewed(self.root, self.config())['queued'], 0)
+                    with pipeline.open_pipeline(self.root, readonly=True) as store:
+                        self.assertIsNone(store.get_suppression('verify_recheck', row['payload']['targetPath']))
+                self.assert_status('generated')
+
+    def test_p13_p19_release_deferrals_and_interrupted_entries_normalize_differently(self):
+        from memvane.wiki.pipeline import api as pipeline
+
+        repo = Path(__file__).resolve().parents[5]
+        bundle = self.tmp / 'v1.1.16'
+        bundle.mkdir()
+        archive = subprocess.check_output(['git', 'archive', 'v1.1.16', 'memvane', 'package.json'], cwd=repo)
+        subprocess.run(['tar', '-x', '-C', str(bundle)], input=archive, check=True)
+        variants = (('deferred', 1), ('cli_absent', 1), ('entered', 1), ('interrupted', 0),
+                    ('transport', 1), ('terminal', 0), ('raw', 0))
+        for action, expected in variants:
+            with self.subTest(action=action):
+                self.setup()
+                row, = self.rows()
+                payload = row['payload']
+                key, proof = worker._verify_attempt_identity(
+                    row['job_id'], payload, hashlib.sha256(self.card.read_bytes()).hexdigest(), 'claude', 12000)
+                start = time.time()
+                subprocess.run([sys.executable, '-B', '-c', '''
+import json
+import sys
+import time
+from pathlib import Path
+from unittest.mock import patch
+from memvane.wiki.engines import api as engines
+from memvane.wiki.verify import wiki_verify_worker as worker
+
+assert Path(worker.__file__).is_relative_to(Path.cwd())
+root, config_json, action, start, passed = sys.argv[1:]
+config = json.loads(config_json)
+responses = {'deferred': (None, 'resource_deferred', 75), 'cli_absent': (None, 'extractor_failed', 127),
+             'transport': (None, 'extractor_timeout', 124), 'terminal': (None, 'extractor_timeout', 124),
+             'raw': (json.loads(passed), None, 0)}
+crash = action in ('entered', 'interrupted', 'raw')
+def adapter(*_args):
+    if action in ('entered', 'interrupted'):
+        raise OSError('interrupted release invocation')
+    return responses[action]
+record = worker._record_raw_verdict
+def record_then_interrupt(*args):
+    assert record(*args)
+    raise OSError('interrupted after the released raw writer')
+schedule = {'deferred': (0, 0, 0), 'interrupted': (0, 0), 'terminal': (0, 30, 150, 750)}
+offsets = schedule.get(action, (0,))
+with patch.object(engines, 'run_extractor', side_effect=adapter) as fake, patch.object(
+        worker, '_record_raw_verdict', side_effect=record_then_interrupt if action == 'raw' else record):
+    for offset in offsets:
+        with patch.object(time, 'time', return_value=float(start) + offset):
+            try:
+                worker.run(Path(root), config, config['compile'])
+            except OSError:
+                assert crash
+    assert fake.call_count == len(offsets), fake.call_count
+''', str(self.root), json.dumps(self.config()), action, str(start), json.dumps(PASS)], cwd=bundle, check=True)
+                with pipeline.open_pipeline(self.root, readonly=True) as store:
+                    legacy = store.get_suppression('paid_attempt', key)
+                self.assertEqual(legacy['bodyHash'], proof)
+                if action in ('transport', 'terminal'):
+                    self.assertEqual(legacy['payload']['transport']['count'], 1 if action == 'transport' else 4)
+                    self.assertEqual(bool(legacy['payload'].get('terminal')), action == 'terminal')
+                if action in ('deferred', 'cli_absent'):
+                    self.assertFalse(legacy['payload']['entered'])
+                if action in ('entered', 'interrupted'):
+                    self.assertIs(legacy['payload']['entered'], True)
+                    self.assertEqual(bool(legacy['payload'].get('interrupted')), action == 'interrupted')
+                paid = SimpleNamespace(returncode=0, stdout=json.dumps(PASS), stderr='')
+                with mock.patch('memvane.runtime.api.provider_run', return_value=paid) as adapter, \
+                        mock.patch.object(time, 'time', return_value=start + 30 if action == 'transport' else start):
+                    self.run_verify()
+                self.assertEqual(adapter.call_count, expected)
+                end, = self.rows()
+                self.assertEqual(end['job_id'], row['job_id'])
+                self.assertEqual(end['state'], 'done' if expected or action == 'raw' else 'dropped')
+
+    def test_p02_claim_loss_keeps_the_previous_paid_entry(self):
+        self.setup()
+        marker = {'_notStarted': {'version': 1, 'reason': 'admission'}}
+        paid = SimpleNamespace(returncode=0, stdout=json.dumps(FAIL), stderr='')
+        unpaid = SimpleNamespace(returncode=75, stdout=json.dumps(marker), stderr='')
+        calls = []
+        record = worker._record_raw_verdict
+
+        def lose_claim(store, row, token, job, expected, verdict):
+            self.assertEqual(store.release_verify_claim(token), 1)
+            recorded = record(store, row, token, job, expected, verdict)
+            calls.append(recorded)
+            return recorded
+
+        with mock.patch('memvane.runtime.api.provider_run', side_effect=[paid, unpaid, paid]) as adapter, \
+                mock.patch.object(worker, '_record_raw_verdict', side_effect=lose_claim):
+            for _ in range(6):
+                self.run_verify()
+        self.assertEqual((adapter.call_count, calls), (3, [False, False]))
+        row, = self.rows()
+        self.assertEqual((row['state'], row['reason']), ('dropped', 'requeue_exhausted'))
+        self.assertNotIn('_verdict', row['payload'])
 
 class Budget(VerifyCase):
     def cards(self, names):

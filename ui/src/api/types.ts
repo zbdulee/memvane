@@ -386,7 +386,19 @@ export interface WikiCardMeta {
   verifyJobReason?: string | null;
 }
 
+export interface WikiRecheckPlan {
+  planId: string;
+  eligible: number;
+  excluded: Record<string, number>;
+  regularMax: number;
+  retryMax: number;
+  regenerationExtractMax: number;
+  regenerationFirstReviewMax: number;
+  states: Record<string, number>;
+}
+
 export interface WikiPipelineStatus {
+  recheckPlan?: WikiRecheckPlan;
   compileQueued: number;
   compileClaimed: number;
   compileDeferred: number;
@@ -431,6 +443,9 @@ export interface WikiVerifyOutcome {
   ts: IsoTime | null;
   jobState: string | null;
   jobReason: string | null;
+  inconclusiveReasonClass?: string;
+  autoReverifyState?: string | null;
+  autoReverifyReason?: string | null;
 }
 
 export type WikiCardActionKind = 'reverify' | 'recompile';

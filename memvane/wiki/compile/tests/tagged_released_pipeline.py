@@ -43,11 +43,17 @@ else:
     project = Project(root, 'project', [])
     config = expanded(project, compile={'semanticDedup': {'enabled': False}})
     calls = []
+    if len(sys.argv) > 7:
+        assert verify.enqueue_manual_review(root, config, sys.argv[7], engine='claude')['status'] == 'queued'
 
     def answer(argv, payload, timeout, cwd):
         calls.append(payload['card']['path'])
         verdict = sys.argv[5] if len(sys.argv) > 5 else 'pass'
-        return ({'verdict': verdict, 'claims': [{'claim': 'c', 'supported': verdict == 'pass', 'quote': 'q'}],
+        claim = {'claim': 'c', 'supported': verdict == 'pass', 'quote': 'q'}
+        if sys.argv[6:7] == ['source_quote']:
+            source = payload['sources'][0]
+            claim.update(sourcePath=source['path'], quote=source['content'].strip())
+        return ({'verdict': verdict, 'claims': [claim],
                  'reasons': []}, None, 0)
     with mock.patch('memvane.wiki.engines.api.run_extractor', answer), \
             contextlib.redirect_stdout(io.StringIO()):

@@ -49,6 +49,8 @@
 
 선택 설치의 frozen backfill은 원장의 `backfill_checkpoints` 행 하나(binding digest마다)를 재개 checkpoint로 쓴다(`backfill_work.FrozenWork`). 첫 writer 전에 유료 추출 답을 저장하고(단계 `claimed`), 성공한 형제 카드를 기록한다(단계 `siblings`). 원문과 실행 권한이 일치하는 재시도는 저장한 답으로 남은 형제의 writer만 호출하고 다시 추출하지 않는다. 답 쓰기가 실패하면 `claimed` 단계에 머물러 다음 회차가 다시 추출한다. settle하면 행을 지운다. 변조된 checkpoint는 `OSError`로 거절한다.
 
+일반 source 작업도 현재 claim에서 원문 revision과 경로에 연결된 답을 첫 카드 쓰기 전에 저장한다. 응답의 lint 거절은 같은 추출 키의 남은 진입만 사용한다. 카드 쓰기가 중단되면 확정된 게시를 복구하고, 미완료 형제마다 30·120·600초 간격으로 저장 답의 writer를 재시도한다. 재개에는 추가 추출이나 split 호출이 들지 않으며, 새 카드를 쓰는 시도에는 `dedupPairsPerCompile` 범위의 판정이 포함될 수 있다. 관리 디렉터리 복구 대기는 기존 compile wake가 300초마다 확인한다. 복구 뒤 같은 작업에 대한 수동 요청은 확인을 앞당긴다.
+
 게시기가 `secret_like`로 거부한 후보의 감사 행에는 고정된 가림 문구와 판정 사유만 남긴다. 편집 갱신에서 후보가 하나라도 거부되면 recall이 읽는 최신성 이벤트는 미해결로 남기고, 워커는 해당 이벤트와 원문 바이트의 컴파일 시도를 `writer_secret_rejected`로 정산한다. 새 원문 바이트는 다시 처리한다. 비밀로 거부한 후보를 포함한 추출 답은 이전 카드의 삭제 근거가 되지 않는다.
 
 게시기가 `source_folder_excluded` 또는 `target_source_folder_excluded`로 거부한 후보(기존 대상 카드의 출처가 `skipPaths`에 걸린 경우 포함)는 같은 답으로 고칠 수 없는 거부다. 워커는 `partialCompile`을 세우지 않고 해당 이벤트와 원문 바이트의 시도를 `target_source_folder_excluded`로 정산한다. 같은 작업의 다른 후보가 정상 게시되면 그 카드는 유지하고, 게시된 후보가 없으면 백필 항목을 `skipped`로 정산한다. `skipPaths`에서 폴더를 빼면 새 원문 바이트부터 다시 compile한다.

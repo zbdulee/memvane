@@ -26,7 +26,7 @@ from memvane.wiki.workspace import api as workspace
 from tests.support.project import make_project
 from tests.support.settings_fake import expanded
 
-bundle, scratch = sys.argv[1:]
+bundle, scratch = sys.argv[1:3]
 assert Path(writer.__file__).resolve().is_relative_to(Path(bundle).resolve())
 project = make_project(Path(scratch), name='project', dirname='project', git=False)
 root = project.root.resolve()
@@ -54,9 +54,22 @@ def compile_card(name, text, review=True):
     return json.loads(out.getvalue().splitlines()[-1])['action']
 
 
+answer = {'verdict': 'inconclusive', 'claims': [], 'reasons': ['fixture']}
+
+if sys.argv[3:] == ['native']:
+    assert compile_card('alpha', 'Alpha source.') == 'created'
+    with mock.patch('memvane.wiki.engines.api.run_extractor', return_value=(answer, None, 0)) as paid:
+        verifier.run(root, settings(), settings()['compile'])
+    assert paid.call_count == 1
+    assert compile_card('beta', 'Beta source.') == 'created'
+    assert verifier.native_review_pending(queue)
+    log = [json.loads(line) for line in (compile_dir / 'verify-log.jsonl').read_text().splitlines() if line.strip()]
+    print(json.dumps({'root': str(root), 'pendingTarget': '.memvane/wiki/concepts/beta.md',
+                      'log': [(row.get('targetPath'), row.get('result')) for row in log]}))
+    sys.exit(0)
+
 actions = [compile_card('alpha', 'Alpha source.')]
 held = queue.read_bytes()
-answer = {'verdict': 'inconclusive', 'claims': [], 'reasons': ['fixture']}
 with mock.patch('memvane.wiki.engines.api.run_extractor', return_value=(answer, None, 0)), \
         contextlib.redirect_stdout(io.StringIO()):
     verifier.run(root, settings(), settings()['compile'])

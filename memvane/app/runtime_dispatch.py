@@ -515,6 +515,14 @@ def _reserve_provider_wake(kind, project, result):
         raise DispatchFailure('target_deferred', detail='provider_wake_reservation_failed')
 
 
+def _retain_writer_deadline(kind, result, failure):
+    if kind == 'laya-compile' and result.get('reason') == 'writer_retry_wait':
+        due = result.get('nextDue')
+        if type(due) not in (int, float) or not 0 < due < 10**12:
+            raise DispatchFailure('target_result_invalid')
+        failure.next_due = due
+
+
 def _run_target(kind, value, target, owner_fd):
     from memvane.runtime.api import background_bundle
     try:
@@ -551,6 +559,7 @@ def _run_target(kind, value, target, owner_fd):
             raise DispatchFailure('target_preparing')
         failure = DispatchFailure('target_deferred',
                                   detail=_deferred_detail(result))
+        _retain_writer_deadline(kind, result, failure)
         # The fixed-code detail cannot carry a (non-ASCII) card path; the
         # install log names the member the fill stopped at separately.
         failure.member_path = _member_path(result.get('path'))

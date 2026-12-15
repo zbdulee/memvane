@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+import unicodedata
 from pathlib import Path
 
 from memvane.settings import types as settings_types
@@ -127,3 +128,86 @@ def write_rendered_verification(path: Path, rendered: str, expected_text: str, *
     # The verify worker publishes through ``pipeline.publish_card``; this direct
     # writer serves manual stamps under the card's mutation lock.
     return write_text_atomic(path, rendered)
+
+
+# -- deterministic checks of the original review quotes -----------------------------------------
+
+_MAX_CLAIMS = 64
+_MAX_QUOTE_CHARS = 4000
+_MAX_SOURCE_BYTES = 4 * 1024 * 1024
+
+
+def _normalized(text):
+    return unicodedata.normalize('NFC', text.replace('\r\n', '\n'))
+
+
+def _unique_quote_reason(quote, text):
+    first = text.find(quote)
+    if first < 0:
+        return 'quote_text_mismatch'
+    return 'quote_not_unique' if text.find(quote, first + 1) >= 0 else None
+
+
+def _check_quote(claim, snapshots):
+    path = claim.get('sourcePath')
+    if not isinstance(path, str) or path not in snapshots:
+        return 'quote_path_unknown'
+    quote = claim['quote']
+    if len(quote) > _MAX_QUOTE_CHARS:
+        return 'quote_evidence_missing'
+    text = snapshots[path]
+    if 'startLine' in claim or 'endLine' in claim:
+        start, end = claim.get('startLine'), claim.get('endLine')
+        lines = text.splitlines(keepends=True)
+        if type(start) is not int or type(end) is not int or not 1 <= start <= end <= len(lines):
+            return 'quote_range_invalid'
+        selected = ''.join(lines[start - 1:end])
+        return None if _normalized(quote) in _normalized(selected) else 'quote_text_mismatch'
+    result = _unique_quote_reason(quote, text)
+    if result != 'quote_text_mismatch':
+        return result
+    return _unique_quote_reason(_normalized(quote), _normalized(text))
+
+
+def _quote_reason(claims, snapshots):
+    if not isinstance(claims, list) or len(claims) > _MAX_CLAIMS:
+        return 'quote_evidence_missing'
+    cited = [claim for claim in claims if isinstance(claim, dict)
+             and isinstance(claim.get('quote'), str) and claim['quote'].strip()]
+    if not cited:
+        return 'quote_evidence_missing'
+    for claim in cited:
+        reason = _check_quote(claim, snapshots)
+        if reason is not None:
+            return reason
+    return None
+
+
+def _snapshots(root, config, revisions):
+    allow = yaml_scalars.allow_roots_of(config)
+    snapshots = {}
+    for revision in revisions:
+        path = revision['path']
+        resolved, reason = yaml_scalars.resolve_existing_source(path, root, allow)
+        if resolved is None:
+            unavailable = {'missing': 'source_changed', 'stat_failed': 'source_io', 'resolve_failed': 'source_io'}
+            return {}, unavailable.get(reason, 'source_unavailable')
+        if path in snapshots:
+            return {}, 'source_unavailable'
+        try:
+            if resolved.stat().st_size > _MAX_SOURCE_BYTES:
+                return {}, 'source_unavailable'
+            stable = yaml_scalars.snapshot_bytes(resolved, strict=True)
+        except FileNotFoundError:
+            return {}, 'source_changed'
+        except OSError:
+            return {}, 'source_io'
+        if stable is None:
+            return {}, 'source_io'
+        if (stable[0]['sha256'] != revision['sha256'] or stable[0]['size'] != revision['size']):
+            return {}, 'source_changed'
+        try:
+            snapshots[path] = stable[1].decode('utf-8')
+        except UnicodeError:
+            return {}, 'source_unavailable'
+    return snapshots, None

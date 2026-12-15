@@ -64,6 +64,7 @@ HANDOFF_SECONDS=180
 MAX_OFFER_DELAY=10800
 # The reason a delayed re-offer leaves on its row; a plain offer runs it now.
 DELAYED_REASON='delayed'
+RECHECK_PATHS_REASON='compile_path_recheck_requested'
 YIELD_FILE='runtime-worker-yield.json'
 # A yield request older than this is ignored even if its expiry says
 # otherwise: a mover's whole attempt is bounded well below it.
@@ -216,17 +217,11 @@ def _next_revision(db):
 
 
 def _upsert(db,key,kind,target,now,*,pull_due=False,delay=0):
-    if pull_due:update=",due=MIN(due,excluded.due)"
-    # Only the running row (the handler's own wake) is pushed and marked.
-    elif delay:update=(",due=CASE WHEN status='running' THEN MAX(due,excluded.due) ELSE due END"
-                       ",reason=CASE WHEN status='running' THEN excluded.reason ELSE reason END")
-    # A plain offer runs a delayed row now; a backed-off row keeps its due.
-    else:update=(",due=CASE WHEN reason=:delayed THEN MIN(due,excluded.due) ELSE due END"
-                 ",reason=CASE WHEN reason=:delayed THEN NULL ELSE reason END")
+    update = wake_policy.offer_update(pull_due, delay)
     db.execute("INSERT INTO wakes VALUES (:id,:kind,:target,:revision,'pending',:due,0,:mark) "
                "ON CONFLICT(id) DO UPDATE SET revision=excluded.revision"+update,
                {'id':key,'kind':kind,'target':target,'revision':_next_revision(db),'due':now+delay,
-                'mark':DELAYED_REASON if delay else None,'delayed':DELAYED_REASON})
+                'mark':DELAYED_REASON if delay else None,'delayed':DELAYED_REASON,'path_recheck':RECHECK_PATHS_REASON})
 
 
 def _plugin_version():
@@ -376,7 +371,12 @@ def drain(queue,*,execute,on_drop=None,on_stall=None,ready=None,clock=time.monot
                                "reason=CASE WHEN reason=:delayed AND due>:due THEN reason ELSE NULL END WHERE id=:id",
                                {'due':step['due'],'delayed':DELAYED_REASON,'id':row['id']})
                 else:
-                    db.execute("UPDATE wakes SET status='pending',due=?,attempts=attempts+?,reason=? WHERE id=?",(step['due'],step['count'],step['reason'],row['id']))
+                    # Rule 1: a manual request arriving during the path check still owns its immediate wake.
+                    db.execute("UPDATE wakes SET status='pending',due=CASE WHEN :paths_wait AND revision!=:revision "
+                               "AND reason=:path_recheck THEN MIN(due,:due) ELSE :due END,"
+                               "attempts=attempts+:count,reason=:reason WHERE id=:id",
+                               dict(step,id=row['id'],revision=row['revision'],paths_wait=step['reason']==wake_policy.COMPILE_PATHS_UNAVAILABLE,
+                                    path_recheck=RECHECK_PATHS_REASON))
                     _record_failure_detail(queue.root,row,error,wall())
         return {'status':'pending' if queue.pending() else 'drained','runs':runs}
     finally:os.close(fd)

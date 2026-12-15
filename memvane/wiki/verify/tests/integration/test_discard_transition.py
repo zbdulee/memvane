@@ -5,20 +5,16 @@ Covers cells C1, C2, C3, C4a-C4e, C5b-C5d, and R15-C2 of the state combination t
 real writers (including released ``v1.1.12`` and ``v1.1.13`` bundles via ``git archive``).
 Every assertion checks counts and state (no wall-clock assertions).
 """
+
 from __future__ import annotations
 
 import errno
-from functools import lru_cache
 import hashlib
 import json
 import os
 from pathlib import Path
 import sqlite3
-import subprocess
-import sys
-import tempfile
 import time
-import unittest
 from unittest import mock
 
 from memvane.route import api as route_api
@@ -35,6 +31,7 @@ from memvane.wiki.pipeline.types import (
 )
 from memvane.wiki.verify import api as verify
 from memvane.wiki.verify import wiki_verify_worker as worker
+from memvane.wiki.verify.tests.recheck_support import RecheckCase, _run_tagged_python, _tagged_bundle
 from memvane.wiki.verify.tests.support import (
     CARD_REL,
     FAIL,
@@ -43,98 +40,12 @@ from memvane.wiki.verify.tests.support import (
     PASS,
     SOURCE,
     SOURCE_REL,
-    VerifyCase,
     card_text,
 )
 from memvane.wiki.workspace import api as workspace
-from tests.support.case import require_fixture_env, scaled
-
-REPO_ROOT = Path(__file__).resolve().parents[5]
 
 
-@lru_cache(maxsize=4)
-def _tagged_bundle(tag: str) -> Path:
-    dest = Path(tempfile.mkdtemp(prefix=f'mv-stagec-{tag}-', dir=require_fixture_env()))
-    archive = subprocess.run(
-        ['git', 'archive', tag, 'memvane', 'entry', 'package.json',
-         'plugin.json', 'plugin.yaml', '.codex-plugin', '.claude-plugin'],
-        cwd=REPO_ROOT, capture_output=True, timeout=scaled(30), check=True,
-    )
-    subprocess.run(['tar', '-x', '-C', str(dest)], input=archive.stdout, timeout=scaled(30), check=True)
-    return dest
-
-
-def _run_tagged_python(tag: str, code: str, env_extra: dict | None = None) -> dict:
-    bundle = _tagged_bundle(tag)
-    env = {**os.environ, 'PYTHONPATH': str(bundle), 'PYTHONDONTWRITEBYTECODE': '1', **(env_extra or {})}
-    proc = subprocess.run(
-        [sys.executable, '-B', '-c', code],
-        cwd=bundle, env=env, capture_output=True, text=True, timeout=scaled(60), check=False,
-    )
-    if proc.returncode != 0:
-        raise AssertionError(f'tagged {tag} failed ({proc.returncode}): {proc.stderr}\n{proc.stdout}')
-    out = json.loads(proc.stdout.strip().splitlines()[-1])
-    if not Path(out['source']).is_relative_to(bundle):
-        raise AssertionError(f'expected {tag} bundle source under {bundle}, got {out["source"]}')
-    return out
-
-
-class StageCDiscardTransitionTests(VerifyCase):
-    def _publish_real_card(self, *, review: bool = True) -> tuple[bytes, dict]:
-        """Publish a generated card through the real ``publish_first_card`` writer."""
-        self.project.write_note(SOURCE_REL, SOURCE)
-        rev = self.project.revision(self.source)
-        rev_lines = 'sourceRevisions:\n' + '\n'.join('  - ' + item for item in wiki_card.dump_source_revisions([rev]))
-        text = card_text('generated', source_hash=HASH, extra_fm=rev_lines)
-        image = text.encode('utf-8')
-        sources = [{'kind': 'file', 'path': SOURCE_REL, 'collection': self.project.raw_name}]
-        job = {
-            'ts': '2026-07-04T00:00:00Z',
-            'kind': 'review',
-            'targetPath': CARD_REL,
-            'expectedTargetHash': hashlib.sha256(image).hexdigest(),
-            'sources': sources,
-            'sourceRevisions': [rev],
-            'authoritativeSources': sources,
-            'sourceHash': HASH,
-            'engine': 'claude',
-            'trigger': 'post_tool_source',
-        }
-        manifest = {
-            'action': 'created', 'targetPath': CARD_REL, 'sourceHash': HASH,
-            'status': 'generated', 'engine': 'claude',
-        }
-        with workspace.card_write_lock(self.root), workspace.mutation_lock(self.root):
-            ok = verify.publish_first_card(
-                self.root, self.root / '.memvane/wiki', job, image, review=review, manifest=manifest,
-            )
-        self.assertTrue(ok)
-        return image, job
-
-    def _enqueue_manual_review_row(self) -> dict:
-        cfg = self.config()
-        res = verify.enqueue_manual_review(self.root, cfg, CARD_REL, engine='claude')
-        self.assertEqual(res['status'], 'queued', res)
-        return res
-
-    def _install_hermes_bundle(self, types_bytes: bytes) -> Path:
-        plugin = self.home / '.hermes/plugins/memvane'
-        target = plugin / 'memvane/settings/types.py'
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(types_bytes)
-        return plugin
-
-    def _suppressions(self, kind: str) -> dict:
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            return store.suppression_rows(kind)
-
-    def _discard_temps(self) -> list[Path]:
-        if not self.card.parent.is_dir():
-            return []
-        return sorted(p for p in self.card.parent.iterdir() if p.name.startswith('.discard-'))
-
-    # -- C1: Normal 2 consecutive negative reviews (current & tagged v1.1.12/v1.1.13 cards) ----
-
+class StageCDiscardTransitionTests(RecheckCase):
     def test_c1_two_consecutive_negatives_discard_and_settle_ownership(self):
         for second_verdict in (FAIL, INCONCLUSIVE):
             with self.subTest(second=second_verdict['verdict']):
@@ -216,8 +127,6 @@ class StageCDiscardTransitionTests(VerifyCase):
                     self.assertEqual(self.run_verify()['processed'], 1)
                 self.assert_status('discarded')
                 self.assertEqual(reindex.call_count, 1)
-
-    # -- C2: pass, mixed older bundles, redirect, official downgrade + re-upgrade ---------------
 
     def test_c2_older_host_bundle_and_redirect_block_streak_and_keep_generated(self):
         for tag in ('v1.1.12', 'v1.1.13'):
@@ -317,8 +226,6 @@ class StageCDiscardTransitionTests(VerifyCase):
         self.assert_status('verified')
         self.assertNotIn('negativeStreak', self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload'])
 
-    # -- C3: replace, stale_revision, source_unknown, requeue_exhausted, DB error --------------
-
     def test_c3_stale_revision_preserves_streak_and_exhausted_clears_it(self):
         self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
         self._publish_real_card(review=True)
@@ -380,8 +287,6 @@ class StageCDiscardTransitionTests(VerifyCase):
         self.assertEqual(self.rows()[-1]['state'], 'dropped')
         self.assertEqual(self.rows()[-1]['reason'], 'requeue_exhausted')
         self.assertNotIn('negativeStreak', self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload'])
-
-    # -- C4a-C4e: Crash recovery, tagged verifier preemption, committed cleanup, exchange unsupported --
 
     def test_c4a_orphan_sweep_removes_only_aged_discarded_temp(self):
         self._publish_real_card(review=False)
@@ -638,8 +543,6 @@ class StageCDiscardTransitionTests(VerifyCase):
                 self.assertEqual(self._suppressions(DISCARD_INTENT_KIND), {})
                 self.assertEqual(self._suppressions(CARD_IMAGE_KIND)[CARD_REL]['bodyHash'], d_sha)
                 self.assertEqual(self._suppressions(VERIFY_VERDICT_KIND)[CARD_REL]['payload']['result'], 'discarded')
-
-    # -- C5b-C5d: Ambiguous rollback, user edit fail-closed, real retention J1 reset ----------
 
     def test_c5b_ambiguous_prepared_rolls_back_to_generated(self):
         self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
@@ -935,8 +838,6 @@ class StageCDiscardTransitionTests(VerifyCase):
             hashlib.sha256(custom_card.read_bytes()).hexdigest(),
         )
 
-    # -- R15-C2: Second discard on same target never overwrites prior committed cleanup -------
-
     def test_r15_c2_second_discard_preserves_prior_committed_cleanup_intent(self):
         self._install_hermes_bundle(Path(settings_types.__file__).read_bytes())
         self._publish_real_card(review=True)
@@ -1203,7 +1104,3 @@ class StageCDiscardTransitionTests(VerifyCase):
                     and a['payload'].get('tempSha') == u_sha
                     for a in audits
                 ))
-
-
-if __name__ == '__main__':
-    unittest.main()

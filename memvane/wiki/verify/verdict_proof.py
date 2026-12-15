@@ -16,12 +16,32 @@ from memvane.kernel.paths import now_iso as _now_iso
 from memvane.wiki.card import api as yaml_scalars, types as wiki_markers
 from memvane.wiki.pipeline.types import (CARD_IMAGE_KIND, LEGACY_HISTORY_UNVERIFIED,
                                          REQUEUE_EXHAUSTED_REASON, REVIEW_RELOAD_MARKER,
-                                         TERMINAL_VERIFY_REASONS, VERIFY_VERDICT_KIND, verify_proof_key)
+                                         TERMINAL_VERIFY_REASONS, VERIFY_RECHECK_KIND, VERIFY_VERDICT_KIND,
+                                         verify_proof_key)
 
 _OPEN_STATES = frozenset(('queued', 'claimed', 'deferred'))
 _TERMINAL_V1_RESULTS = frozenset(('verified', 'kept', 'inconclusive', 'invalid_verdict', 'invalid_extractor_json'))
 _TERMINAL_VERDICTS = frozenset(('pass', 'fail', 'inconclusive'))
 PUBLISH_HELD_RESULT = 'publish_held'
+INCONCLUSIVE_REASON_CLASSES = frozenset(('infra', 'insufficient_evidence', 'partial_support'))
+
+
+def inconclusive_reason_class(reasons, claims):
+    signals = {reason.strip().lower() for reason in reasons
+               if isinstance(reason, str) and reason.strip().isascii()} & INCONCLUSIVE_REASON_CLASSES
+    support = {claim['supported'] for claim in claims
+               if isinstance(claim, dict) and type(claim.get('supported')) is bool}
+    if support == {True, False}:
+        signals.add('partial_support')
+    return next(iter(signals)) if len(signals) == 1 else 'unknown'
+
+
+def inconclusive_fields(verdict, recorded):
+    if verdict != 'inconclusive':
+        return {}
+    value = (recorded or {}).get('inconclusiveReasonClass')
+    known = isinstance(value, str) and value in INCONCLUSIVE_REASON_CLASSES
+    return {'inconclusiveReasonClass': value if known else 'unknown'}
 
 
 def canonical_revisions(raw) -> list[dict] | None:
@@ -88,6 +108,7 @@ def build_verdict_row(
         'producedBy': produced_by,
         'ts': ts or _now_iso(),
         'origin': origin,
+        **inconclusive_fields(verdict, recorded),
     }
     if pending_publish and isinstance(recorded, dict):
         row['pendingPublish'] = True
@@ -334,7 +355,7 @@ def v1_verdicts(root: Path, config: dict):
 def _empty_outcome_index() -> dict:
     return {
         'jobs': {}, 'verdicts': {}, 'logs': {}, 'auditLogs': {},
-        'cardImages': {}, 'generations': {}, 'reloadMarked': False, 'protectedVerdicts': {},
+        'cardImages': {}, 'generations': {}, 'reloadMarked': False, 'protectedVerdicts': {}, 'rechecks': {},
     }
 
 
@@ -359,6 +380,7 @@ def _index_from_ledger(project_root, target_paths) -> dict:
         reload_marked = store.meta_get(REVIEW_RELOAD_MARKER) is not None
         verdicts, card_images, job_records, log_rows, generations = _ledger_rows(store, target_paths)
         protected = store.protected_review_records(target_paths)
+        rechecks = store.suppression_rows(VERIFY_RECHECK_KIND, target_paths)
     for rec in job_records:
         jobs_by_target.setdefault(rec['targetPath'], []).append(rec)
     for row in log_rows:
@@ -375,6 +397,7 @@ def _index_from_ledger(project_root, target_paths) -> dict:
         'jobs': jobs_by_target, 'verdicts': verdicts, 'logs': logs_by_target,
         'auditLogs': audit_logs_by_target, 'cardImages': card_images,
         'generations': gens_by_target, 'reloadMarked': reload_marked, 'protectedVerdicts': protected,
+        'rechecks': rechecks,
     }
 
 
@@ -518,6 +541,7 @@ def _outcome_from_verdict(verdict_row: dict, open_job: dict | None, terminal_job
         'ts': verdict_row.get('ts'),
         'jobState': job['state'] if job else default_state,
         'jobReason': job['reason'] if job else default_reason,
+        **inconclusive_fields(verdict, verdict_row),
     }
 
 
@@ -532,6 +556,7 @@ def _outcome_from_recovered_audit(row: dict) -> dict:
         'ts': row.get('ts') if isinstance(row.get('ts'), str) else None,
         'jobState': 'done',
         'jobReason': result if isinstance(result, str) else None,
+        **inconclusive_fields(row.get('verdict'), row),
     }
 
 
@@ -563,6 +588,7 @@ def _outcome_from_job(job: dict, log: dict) -> dict:
             'ts': log.get('ts') or recorded.get('ts'),
             'jobState': job['state'],
             'jobReason': job['reason'],
+            **inconclusive_fields(verdict, recorded),
         }
     reasons = log.get('reasons')
     if not reasons and job['state'] == 'dropped' and job['reason'] == REQUEUE_EXHAUSTED_REASON:
@@ -575,6 +601,7 @@ def _outcome_from_job(job: dict, log: dict) -> dict:
         'ts': log.get('ts'),
         'jobState': job['state'],
         'jobReason': job['reason'],
+        **inconclusive_fields(log.get('verdict'), log),
     }
 
 
@@ -603,7 +630,12 @@ def match_verify_outcome(index: dict, target_path: str, card_sha256: str, revisi
             sup = index.get('protectedVerdicts', {}).get(verify_proof_key(target_path, origin, proof))
     if proof is not None and isinstance(sup, dict) and sup.get('bodyHash') == proof:
         payload = sup.get('payload') if isinstance(sup.get('payload'), dict) else {}
-        return _outcome_from_verdict(payload, open_job, terminal_job)
+        out = _outcome_from_verdict(payload, open_job, terminal_job)
+        recheck = index.get('rechecks', {}).get(target_path) or {}
+        recheck_payload = recheck.get('payload') or {}
+        if recheck.get('bodyHash') == proof and recheck_payload.get('origin') == origin:
+            out.update(autoReverifyState=recheck_payload.get('state'), autoReverifyReason=recheck_payload.get('reason'))
+        return out
     if open_job is not None:
         return _outcome_from_job(open_job, _matching_log(logs, card_sha256, rev_digest, fallback_job=None))
     if terminal_job is not None:
@@ -622,3 +654,112 @@ def match_verify_outcome(index: dict, target_path: str, card_sha256: str, revisi
             'jobState': None, 'jobReason': reason,
         }
     return None
+
+
+_REGENERATE = frozenset(('quote_evidence_missing', 'quote_path_unknown', 'quote_range_invalid',
+                         'quote_not_unique', 'quote_text_mismatch'))
+
+
+def _last_raw(store, target, origin, sha, revisions, verdict):
+    for row in reversed(store.verify_job_records([target])):
+        job = row['payload']
+        raw = job.get('_verdict')
+        job_origin = job.get('_publishOrigin')
+        # A released SQLite review of an imported manifest has exact image
+        # and source proof, but the release did not bind that manifest's origin.
+        origin_matches = job_origin == origin or (job_origin is None and origin.startswith('v1-manifest:'))
+        if (job.get('kind', 'review') != 'review' or not isinstance(raw, dict)
+                or not origin_matches
+                or job.get('expectedTargetHash') != sha
+                or revisions_digest(job.get('sourceRevisions')) != revisions):
+            continue
+        if (row['state'] != 'done' or row['reason'] != 'kept' or raw.get('verdict') != 'inconclusive'
+                or not all(raw.get(field) == verdict.get(field) for field in ('engine', 'reasons'))):
+            return None
+        return raw
+    return None
+
+
+def _proposal(root, config, store, target, saved, skip):
+    from memvane.wiki.verify.wiki_verify_worker import plan_verify_attempts, verify_cfg_of
+    from memvane.wiki.verify import review_queue as rq
+    from memvane.wiki.verify.manual_requeue import _compile_record, _first_source
+    from memvane.wiki.verify.verification_stamp import _quote_reason, _snapshots
+
+    wiki = rq._wiki_dir(root, config)
+    visible = rq._card_at(root, wiki, target)
+    owned = rq._machine_generated(visible[1]) if visible else None
+    if owned is None or not yaml_scalars.card_sources_allowed(visible[1], skip, include_declared=True):
+        return None, 'card_ineligible'
+    revisions, source_hash = owned
+    sha = hashlib.sha256(visible[0]).hexdigest()
+    proof = revision_proof_digest(sha, revisions)
+    revision = revisions_digest(revisions)
+    verdict = saved['payload']
+    generations = [row for row in store.generation_records([target]) if row.get('originKey')]
+    generation = generations[-1] if generations else {}
+    origin = generation.get('originKey', '')
+    matches = (origin.startswith('publish:') and generation.get('cardSha256') == sha
+               and generation.get('sourceRevisionsDigest') == revision)
+    migrated = origin.startswith('v1-manifest:') and generation.get('sourceHash') == source_hash
+    if (not (matches or migrated) or proof != saved['bodyHash']
+            or verdict.get('publishOrigin') not in (None, origin)
+            or verdict.get('verdict') != 'inconclusive'
+            or generation.get('initialReviewJobId')):
+        return None, 'unproved_history'
+    # An already handled generation cannot join a later plan. The publisher
+    # still checks this under its write transaction for concurrent changes.
+    previous = store.get_suppression('verify_recheck', target)
+    if previous is not None and previous['payload'].get('origin') == origin:
+        return None, 'changed_or_already_handled'
+    raw = _last_raw(store, target, origin, sha, revision, verdict)
+    producing = verdict.get('producedBy') or generation.get('engine') or verdict.get('engine')
+    if not rq._resolvable(config)(producing):
+        return None, 'engine_unavailable'
+    compile_cfg = config.get('compile') or {}
+    attempts, _, _ = plan_verify_attempts(compile_cfg, verify_cfg_of(compile_cfg), producing,
+                                          cli=rq._verify_cli())
+    if not attempts:
+        return None, 'engine_unavailable'
+    try:
+        inode = (root / target).lstat().st_ino
+    except OSError:
+        return None, 'card_ineligible'
+    sources = [{'kind': 'file', 'path': item['path'], 'collection': item['collection']} for item in revisions]
+    job = {'ts': _now_iso(), 'kind': 'review', 'targetPath': target, 'engine': producing,
+           'trigger': 'retroactive_review', 'sources': sources, 'authoritativeSources': sources,
+           'sourceRevisions': revisions, 'expectedTargetHash': sha, 'sourceHash': source_hash,
+           '_publishOrigin': origin}
+    anchor = {'origin': origin, 'generationId': generation['id'], 'cardSha256': sha,
+              'sourceRevisionsDigest': revision, 'inode': inode, 'verifyEngine': attempts[0]['engine']}
+    snapshots, reason = _snapshots(root, config, revisions)
+    if reason is None:
+        reason = _quote_reason(raw.get('claims') if raw else None, snapshots)
+    proposal = {'anchor': anchor, 'job': job, 'proof': proof, 'verdict': verdict,
+                'verdictNs': saved['updatedNs'], 'reason': reason}
+    if reason in _REGENERATE:
+        resolved, revision_row, _ = _first_source(root, config, revisions)
+        if resolved is not None:
+            proposal['source'], _ = _compile_record(root, config, resolved, revision_row, producing)
+    return proposal, reason
+
+
+def verify_transition_counts(project_root):
+    """Read counts from the retained verify audit, separating rollout and ordinary review."""
+    from memvane.wiki.pipeline.api import open_pipeline
+    from memvane.wiki.pipeline.types import VERIFY_TRANSITION_AUDIT
+
+    counts = {'automatic': {}, 'retroactive': {}}
+    try:
+        with open_pipeline(project_root, readonly=True) as store:
+            for row in store.query_audit('verify_log'):
+                event = row['payload']
+                if event.get('event') != VERIFY_TRANSITION_AUDIT:
+                    continue
+                transition = event['transition']
+                scope = counts['retroactive' if transition.get('planId') else 'automatic']
+                key = f"{transition['from']}→{transition['to']}"
+                scope[key] = scope.get(key, 0) + 1
+    except FileNotFoundError:
+        return {'status': 'absent', **counts}
+    return {'status': 'ok', **counts}

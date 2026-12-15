@@ -7,6 +7,7 @@ image; the visible card stays until the verifier publishes the reviewed one.
 """
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import nullcontext
 import errno
 import hashlib
@@ -20,6 +21,7 @@ import stat
 from memvane.kernel.paths import now_iso as _now_iso
 from memvane.settings import types as settings_types
 from memvane.wiki.card import api as yaml_scalars, types as wiki_markers
+from memvane.wiki.pipeline.types import VERIFY_RECHECK_KIND, VERIFY_RETRO_PLAN_KEY, VERIFY_VERDICT_KIND
 
 
 def job_revisions(job):
@@ -98,10 +100,14 @@ def publish_first_card(root: Path, wiki_root: Path, job: dict, image: bytes, *, 
     if unresolved_pending_refreshes_strict(root) is None:
         return False
     tx_id = uuid.uuid4().hex
-    if review and not enqueue_review(root, {**job, '_publishOrigin': 'publish:' + tx_id}):
-        return False
     generation = _first_card_generation(manifest, job, image, review=review) if isinstance(manifest, dict) else manifest
     try:
+        if review:
+            with _open(root) as store:
+                # Rule 1: publish only after the actual review row is durable.
+                job_id = store.append_first_review({**job, '_publishOrigin': 'publish:' + tx_id})
+            if generation is not None:
+                generation['initialReviewJobId'] = job_id
         wiki = Path(wiki_root).resolve()
         # 1번 기준: 게시 결과가 published가 아니면 호출자(compile)가 실패를 보고해야 한다.
         outcome = pipeline.publish_card(root, wiki, target.resolve().relative_to(wiki), image,
@@ -505,15 +511,47 @@ def _deferred_review_environment(root, config):
     return config, lambda job: observed(job.get('engine'))
 
 
+def auto_resume_state(root, config, job, publish, *, wait_for_restore=True):
+    """Read the current image and only resume a stored pass on fresh source bytes."""
+    from memvane.wiki.verify.wiki_verify_worker import source_freshness
+
+    anchor = job.get('_autoReverify') or job['_retroReview']
+    root = Path(root).resolve()
+    wiki = _wiki_dir(root, config)
+    target = root / job['targetPath']
+    try:
+        card = _card_at(root, wiki, job['targetPath'], raise_transient=True)
+        if card is None or target.lstat().st_ino != anchor['inode']:
+            return 'obsolete'
+    except FileNotFoundError:
+        return 'obsolete'
+    except OSError:
+        return 'waiting'
+    if hashlib.sha256(card[0]).hexdigest() != anchor['cardSha256'] or _machine_generated(card[1]) is None:
+        return 'obsolete'
+    if publish:
+        freshness = source_freshness(root, config, job)
+        if freshness is None:
+            return 'waiting'
+        if freshness['state'] == wiki_markers.STALE and not wait_for_restore:
+            return 'obsolete'
+        if freshness['state'] != wiki_markers.FRESH:
+            return 'waiting'
+    return 'ready'
+
+
 def has_runnable_deferred_reviews(root, config=None):
     """Read the wake boundary without changing the deferred row or its candidate."""
     from memvane.wiki.pipeline import api as pipeline
 
     try:
         config, context_for = _deferred_review_environment(root, config)
+        state = lambda job, publish: auto_resume_state(root, config, job, publish)
         with pipeline.open_pipeline(root, readonly=True) as store:
-            return store.has_legacy_deferred_reviews() or (_verify_enabled(config) and any(
-                store.environment_review_payloads(context_for, exclude_offered=True)))
+            return store.has_legacy_deferred_reviews() or (_verify_enabled(config) and (
+                store.has_recheck_plan_work()
+                or any(store.environment_review_payloads(context_for, exclude_offered=True))
+                or any(store.auto_deferred_reviews(context_for, state, exclude_offered=True))))
     except (OSError, ValueError, sqlite3.Error):
         return None
 
@@ -531,6 +569,9 @@ def remember_deferred_review_offer(root):
                 # Recording the offer suppresses a second sync wake. The selected pass
                 # keeps matching deferred reviews pending until verify can resume them.
                 store.remember_environment_review_offer(context_for)
+                # Rule 3: the real owner takes the offer only in its own environment.
+                store.resume_auto_reviews(context_for, lambda job, publish: auto_resume_state(
+                    root, config, job, publish), offer_only=True)
     except (OSError, ValueError, sqlite3.Error):
         # Rule 3: a stored offer is only a hint to avoid asking twice.
         pass
@@ -642,3 +683,100 @@ def v1_pending_verify_count(project_root) -> int:
             return sum(1 for line in reader if line.strip())
     except (OSError, ValueError, RuntimeError, sqlite3.Error):
         return 0
+
+
+# -- one-time retrofit inventory ---------------------------------------------------------------
+
+def _inventory(root, config, store, selected_route, blocked, current):
+    from memvane.wiki.verify.verdict_proof import _proposal
+
+    excluded = Counter(current.get('excluded', {}))
+    proposals = current.get('proposals', [])
+    retry = []
+    skip = _skip_paths_of(config, selected_route)
+    all_saved = store.suppression_rows(VERIFY_VERDICT_KIND)
+    pending = current.get('retry')
+    if pending is None:
+        selected = {target: None for target, value in all_saved.items()
+                    if value['payload'].get('verdict') == 'inconclusive'}
+        open_targets = {item['payload']['targetPath'] for item in store.queued_jobs(
+            'verify', states=('queued', 'claimed', 'deferred')) if item['payload'].get('targetPath')}
+    else:
+        selected = pending
+        open_targets = set()
+    for target, previous in selected.items():
+        saved = all_saved.get(target)
+        if target in blocked or target in open_targets or saved is None:
+            excluded['active_or_missing'] += 1
+            continue
+        proposal, reason = _proposal(root, config, store, target, saved, skip)
+        if previous and (proposal is None or proposal['anchor'] != previous['anchor']
+                         or proposal['verdictNs'] != previous['verdictNs']):
+            excluded['plan_input_changed'] += 1
+        elif reason == 'source_io' and pending is None and proposal is not None:
+            retry.append((target, proposal))
+        elif proposal is None:
+            excluded[reason] += 1
+        else:
+            proposals.append(proposal)
+    return proposals, excluded, dict(retry)
+
+
+def _current_member(root, config, entry, blocked):
+    job = entry['job']
+    if job['targetPath'] in blocked:
+        return 'obsolete'
+    return auto_resume_state(root, config, {**job, '_autoReverify': entry['anchor']},
+                             True, wait_for_restore=False)
+
+
+def _publish_current_plan(root, config, store, plan_id, proposals, excluded, blocked):
+    from memvane.wiki.workspace import api as workspace
+
+    with workspace.card_write_lock(root), workspace.mutation_lock(root):
+        still_current = []
+        for proposal in proposals:
+            planned = proposal['reason'] is None or proposal.get('source') is not None
+            if planned and _current_member(root, config, proposal, blocked) != 'ready':
+                excluded['plan_input_changed'] += 1
+                continue
+            still_current.append(proposal)
+        # Rule 1: the log, summary and fixed membership precede all queue writes.
+        return store.publish_recheck_plan(plan_id, still_current, excluded)
+
+
+def prepare_plan(root, config, store, selected_route, blocked):
+    """Publish the immutable estimate, then claim only still-current members of its inventory."""
+    from memvane.wiki.workspace import api as workspace
+
+    root = Path(root).resolve()
+    current = json.loads(store.meta_get(VERIFY_RETRO_PLAN_KEY) or '{}')
+    if current.get('state') != 'published':
+        plan_id = current.get('planId') or uuid.uuid4().hex
+        if current.get('state') == 'rechecking':
+            proposals, excluded = current['proposals'], Counter(current['excluded'])
+            excluded['source_io'] += len(current['retry'])
+        else:
+            if current.get('retry'):
+                # Rule 1: a crash cannot create another source I/O confirmation attempt.
+                store.meta_set(VERIFY_RETRO_PLAN_KEY, json.dumps({**current, 'state': 'rechecking'}))
+            proposals, excluded, retry = _inventory(root, config, store, selected_route, blocked, current)
+            if retry:
+                # Rule 1: the inventory and its single next-pass confirmation survive restart.
+                store.meta_set(VERIFY_RETRO_PLAN_KEY, json.dumps({
+                    'planId': plan_id, 'proposals': proposals, 'excluded': excluded, 'retry': retry,
+                }))
+                return True
+        # Rule 1: recover a concurrently published inventory under the same project key.
+        _publish_current_plan(root, config, store, plan_id, proposals, excluded, blocked)
+        current = json.loads(store.meta_get(VERIFY_RETRO_PLAN_KEY))
+    for target, row in store.suppression_rows(VERIFY_RECHECK_KIND).items():
+        entry = row['payload']
+        if entry.get('planId') != current['planId'] or entry.get('state') not in ('plan_review', 'plan_regenerate'):
+            continue
+        with workspace.card_write_lock(root), workspace.mutation_lock(root):
+            state = _current_member(root, config, entry, blocked)
+            # Rule 1: the insert and plan-receipt CAS share one transaction.
+            store.consume_recheck_plan_entry(target, current['planId'],
+                                             current=None if state == 'waiting' else state == 'ready')
+    return store.has_recheck_plan_work()

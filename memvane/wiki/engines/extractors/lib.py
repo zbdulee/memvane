@@ -11,6 +11,7 @@ and as duplicate judges: {"task": "dedup"} compares two card bodies and emits
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -451,15 +452,22 @@ def binary_identity(name, env_override, _cwd):
     return None
 
 
+class _BeforeCli(str):
+    """An isolation result whose CLI child was never started."""
+
+
 def run_isolated_detailed(cmd: list[str], timeout: int, *, executable_snapshot=None) -> tuple[str | None, int, str]:
     # The adapter may be launched directly, without wiki_compile_worker.
     from memvane.runtime.api import provider
-    from memvane.kernel.resource_deferred import ResourceDeferred
+    admitted = False
     try:
         with provider():
+            admitted = True
             return _run_isolated_admitted(cmd, timeout, executable_snapshot=executable_snapshot)
     except ResourceDeferred:
-        return None, 75, "resource_deferred"
+        if admitted:
+            raise
+        return None, 75, _BeforeCli("resource_deferred")
 
 
 def _close_extractor_child(proc):
@@ -494,7 +502,7 @@ def _run_isolated_admitted(cmd: list[str], timeout: int, *, executable_snapshot=
     timed_out = False
     try:
         if executable is None:
-            return None, CLI_ABSENT, ""
+            return None, CLI_ABSENT, _BeforeCli("")
         proc = provider_popen(
             cmd,
             executable=executable,
@@ -534,12 +542,20 @@ def _run_isolated_admitted(cmd: list[str], timeout: int, *, executable_snapshot=
             'terminationOrigin':'adapter_timeout' if timed_out else 'unknown',
         },sort_keys=True)+'\n')
         return stdout, code, stderr
-    except FileNotFoundError:
-        return None, CLI_ABSENT, ""
+    except (FileNotFoundError, ResourceDeferred) as exc:
+        if proc is not None:
+            raise
+        return _cli_launch_failure(exc)
     finally:
         if proc is not None:
             _close_extractor_child(proc)
         shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _cli_launch_failure(error):
+    if isinstance(error, FileNotFoundError):
+        return None, CLI_ABSENT, _BeforeCli("")
+    return None, 75, _BeforeCli("resource_deferred")
 
 
 
@@ -558,17 +574,36 @@ def _task_phase(payload):
     return "semanticDedup" if task == "dedup" else "generation"
 
 
-def _configured_call(build_cmd, engine, payload):
+def _configured_model_effort(engine, payload):
     requested = _requested_effort(payload)
     if engine not in DEFAULT_MODELS:
-        return build_cmd, requested
+        return None, requested
     from memvane.wiki.engines.user_settings import DEFAULT_EFFORTS, settings
     phase = _task_phase(payload)
     policy = settings(request=(engine, phase, requested))
     if policy["phaseClis"][phase] == "host":
-        return partial(build_cmd, model=DEFAULT_MODELS[engine]), requested or DEFAULT_EFFORTS[phase]
+        return DEFAULT_MODELS[engine], requested or DEFAULT_EFFORTS[phase]
     model = policy["phaseModels"][engine].get(phase) or policy["models"][engine] or DEFAULT_MODELS[engine]
-    return partial(build_cmd, model=model), policy["reasoningEffort"][engine][phase]
+    return model, policy["reasoningEffort"][engine][phase]
+
+
+def _configured_command(build_cmd, engine, payload):
+    model, effort = _configured_model_effort(engine, payload)
+    if engine in DEFAULT_MODELS:
+        build_cmd = partial(build_cmd, model=model)
+    return build_cmd, model, effort
+
+
+def verify_invocation_identity(model, prompt, effort):
+    if not isinstance(model, str) or not model.strip():
+        return None
+    return {'model': model.strip(), 'prompt': hashlib.sha256(prompt.encode('utf-8')).hexdigest(),
+            'template': hashlib.sha256(_VERIFY_PROMPT_TEMPLATE.encode('utf-8')).hexdigest(), 'effort': effort}
+
+
+def planned_verify_invocation(engine, payload):
+    model, effort = _configured_model_effort(engine, payload)
+    return verify_invocation_identity(model, build_verify_prompt(payload), effort)
 
 
 def _qmd_reasoning_effort(requested, *, applied=None, status="unsupported", reason="not_requested") -> dict:
@@ -592,7 +627,7 @@ def emit(candidates_obj: dict, effort: dict | None = None) -> int:
     return 0
 
 
-def emit_verdict(verdict_obj: dict, effort: dict | None = None) -> int:
+def emit_verdict(verdict_obj: dict, effort: dict | None = None, invocation: dict | None = None) -> int:
     if not isinstance(verdict_obj, dict) or verdict_obj.get("verdict") not in VERDICT_VALUES:
         return 1
     out = {
@@ -602,6 +637,8 @@ def emit_verdict(verdict_obj: dict, effort: dict | None = None) -> int:
     }
     if effort is not None:
         out = _with_qmd(out, effort)
+    if invocation is not None:
+        out['_qmd']['verifyInvocation'] = invocation
     print(json.dumps(out, ensure_ascii=False))
     return 0
 
@@ -639,6 +676,11 @@ def _adapter_prompt(payload, task):
     return build_prompt(payload)
 
 
+def _emit_not_started(code, reason):
+    sys.stdout.write(json.dumps({'_notStarted': {'version': 1, 'reason': reason}}) + '\n')
+    return code
+
+
 def run_adapter(
     cli_name: str,
     env_override: str,
@@ -653,9 +695,9 @@ def run_adapter(
     prompt = _adapter_prompt(payload, task)
     binary, snapshot = _adapter_binary(cli_name, env_override)
     if snapshot is None:
-        return CLI_ABSENT
+        return _emit_not_started(CLI_ABSENT, 'cli_absent')
     timeout = int(payload.get("timeout") or _extractor_env("MEMVANE_EXTRACTOR_TIMEOUT") or 120)
-    build_cmd, requested = _configured_call(build_cmd, engine, payload)
+    build_cmd, model, requested = _configured_command(build_cmd, engine, payload)
     effort = _qmd_reasoning_effort(
         requested,
         applied=requested if supports_effort and requested else None,
@@ -669,6 +711,8 @@ def run_adapter(
     out, code, stderr = run_isolated_detailed(
         build_cmd(binary, prompt, requested if supports_effort else None), timeout, executable_snapshot=snapshot
     )
+    if isinstance(stderr, _BeforeCli):
+        return _emit_not_started(code, 'cli_absent' if code == CLI_ABSENT else 'admission')
     if (
         requested
         and supports_effort
@@ -690,7 +734,9 @@ def run_adapter(
     if out is None:
         return code
     if task == "verify":
-        return emit_verdict(extract_verdict(out), effort)
+        invocation = verify_invocation_identity(model, prompt, effort['applied'])
+        return emit_verdict(extract_verdict(out), effort, invocation)
     if task == "dedup":
         return emit_dedup_verdict(extract_dedup_verdict(out), effort)
     return emit(extract_candidates(out), effort)
+from memvane.kernel.resource_deferred import ResourceDeferred

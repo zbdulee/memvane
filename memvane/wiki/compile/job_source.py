@@ -171,3 +171,54 @@ def capture_source(root: Path, job: dict, target: SourceTarget, checkout,
             record("deferred", "checkout_unavailable")
             return False, True, []
     return SourceRead(source_revision, source_bytes, fingerprint_spec, bound_pending)
+
+
+def capture_current_source(root, config, job, target, checkout, record, *, source_job_id, claim_token):
+    observed = capture_source(root, job, target, checkout, record)
+    regeneration = job.get('_recheckRegeneration')
+    if not regeneration:
+        return observed
+    cancel = 'regeneration_input_changed'
+    if isinstance(observed, tuple):
+        if observed[0] and not observed[1]:
+            try:
+                target.path.lstat()
+            except FileNotFoundError:
+                return reject_regeneration(root, source_job_id, claim_token, record, reason=cancel)
+            except OSError:
+                pass
+        return observed
+    from memvane.wiki.pipeline import api as pipeline
+    from memvane.wiki.verify import api as wiki_verify
+
+    guard = {**regeneration, 'sourceJobId': source_job_id}
+    with pipeline.open_pipeline(root, readonly=True) as store:
+        original_review = store.regeneration_job(guard)
+    if (observed.revision['sha256'] != job.get('contentRevision')
+            or not wiki_verify.regeneration_review_current(root, config, original_review, guard)):
+        return reject_regeneration(root, source_job_id, claim_token, record, reason=cancel)
+    return observed
+
+
+def regeneration_candidates(root, wiki_root, guard, candidates):
+    """Select an unambiguous identity through the same rules the card writer uses."""
+    if not guard or not candidates:
+        return candidates
+    from memvane.wiki.compile import wiki_compile
+
+    index = wiki_compile.build_identity_index(wiki_root)
+    original = root / guard['targetPath']
+    matching = [candidate for candidate in candidates if isinstance(candidate, dict)
+                and wiki_compile.lookup_identity(candidate, index)[1] == [original]]
+    return matching if len(matching) == 1 else None
+
+
+def reject_regeneration(root, source_job_id, claim_token, record, *, reason='regeneration_candidate_rejected'):
+    from memvane.wiki.pipeline import api as pipeline
+
+    with pipeline.open_pipeline(root) as store:
+        # Rule 1: a stale claim must not close the active regeneration.
+        if not store.reject_regeneration_source(source_job_id, claim_token, reason):
+            return False, True, []
+    record('skipped', reason)
+    return True, False, []

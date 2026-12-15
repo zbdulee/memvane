@@ -8,12 +8,13 @@ Mixed into :class:`memvane.wiki.pipeline.store.PipelineStore`.
 from __future__ import annotations
 
 from collections import defaultdict, deque
+import hashlib
 import json
 import time
 import uuid
 
-from memvane.wiki.pipeline.decisions import insert_generation
-from memvane.wiki.pipeline.types import PipelineError, SOURCE_ENQUEUED_NS
+from memvane.wiki.pipeline.decisions import _owns_paid_claim, _paid_job_prefix, _write_progress, insert_generation
+from memvane.wiki.pipeline.types import CAPACITY_ANSWER_KIND, PAID_ATTEMPT_KIND, PipelineError, SOURCE_ENQUEUED_NS
 
 QUEUES = {'source': 'compile_jobs', 'verify': 'verify_jobs'}
 MAX_ATTEMPTS = 3
@@ -74,6 +75,13 @@ def _return_source_job(cur, original, payload, position_ns, now):
                 (_dumps(payload), position_ns, now, *values, original['job_id']))
 
 
+def _require_checkpoint_claim(cur, claim):
+    if claim is not None:
+        job_id, token = claim
+        if not _owns_paid_claim(cur, f'compile:{job_id}:checkpoint', token):
+            raise PipelineError('checkpoint_claim_lost')
+
+
 class JobQueueMixin:
     def _insert_job(self, cur, queue: str, payload: dict, created_ns: int, *, pending_blob=None,
                     reason: str | None = None, enqueued_ns: int | None = None,
@@ -81,6 +89,11 @@ class JobQueueMixin:
         names, values = _columns(queue, payload)
         if queue == 'source' and stamp_enqueue_time:
             payload = {**payload, SOURCE_ENQUEUED_NS: created_ns if enqueued_ns is None else enqueued_ns}
+        if queue == 'verify':
+            newest = cur.execute('SELECT MAX(created_ns) FROM verify_jobs WHERE target_path=?',
+                                 (payload.get('targetPath'),)).fetchone()[0]
+            if newest is not None:
+                created_ns = max(created_ns, newest + 1)
         job_id = uuid.uuid4().hex
         extra = ['pending_blob'] if queue == 'verify' else []
         cur.execute(
@@ -135,6 +148,11 @@ class JobQueueMixin:
             if generation is not None:
                 insert_generation(cur, generation, None, now)
         return len(payloads)
+
+    def append_first_review(self, payload: dict) -> str:
+        """Return the queued job ID that a first-card publication records on its generation."""
+        with self._write_tx() as cur:
+            return self._insert_job(cur, 'verify', payload, time.time_ns())
 
     def claim_jobs(self, queue: str, claim_pid: int, claim_token: str) -> list[dict]:
         """Claim every queued row; returns ``{'jobId', 'payload'}`` in queue order."""
@@ -192,6 +210,23 @@ class JobQueueMixin:
                     blob = pending_blobs[index] if pending_blobs is not None else None
                     self._insert_job(cur, queue, payload, base + index, pending_blob=blob,
                                      stamp_enqueue_time=False)
+            if queue == 'source':
+                completed = cur.execute('SELECT job_id FROM compile_jobs WHERE claim_token=?',
+                                        (claim_token,)).fetchall()
+                for row in completed:
+                    from memvane.wiki.pipeline.verify_queue import settle_regeneration_source
+
+                    job_id = row['job_id']
+                    # Rule 1: a finished source and its regeneration receipt settle together.
+                    settle_regeneration_source(cur, job_id, now)
+                    prefix = _paid_job_prefix(queue, job_id)
+                    # Rule 1: clean completed entries with the owner. Retention keeps terminal evidence.
+                    cur.execute("DELETE FROM suppressions WHERE kind=? AND key>=? AND key<? "
+                                "AND COALESCE(json_extract(payload_json, '$.terminal'), 0)=0",
+                                (PAID_ATTEMPT_KIND, prefix, prefix + '\uffff'))
+                    cur.execute("DELETE FROM backfill_checkpoints WHERE CASE WHEN json_valid(state_json) THEN "
+                                "COALESCE(json_extract(state_json, '$.binding.sourceJobId'), "
+                                "json_extract(state_json, '$.sourceJobId')) END=?", (job_id,))
             cur.execute(f'DELETE FROM {table} WHERE claim_token = ?', (claim_token,))
         return len(remaining)
 
@@ -204,17 +239,25 @@ class JobQueueMixin:
         """
         if is_alive is None:
             from memvane.wiki.pipeline.store import _is_pid_alive as is_alive
+        from memvane.wiki.pipeline.verify_queue import final_settlement_claim
+
         table = _table(queue)
         now = time.time_ns()
         requeued, exhausted = 0, []
         with self._write_tx() as cur:
             rows = cur.execute(
-                f"SELECT job_id, claim_pid, attempt_count, payload_json FROM {table} WHERE state = 'claimed'"
+                f"SELECT job_id, claim_pid, attempt_count, payload_json, reason FROM {table} WHERE state = 'claimed'"
             ).fetchall()
             for row in rows:
                 if is_alive(row['claim_pid']):
                     continue
                 if row['attempt_count'] > max_attempts:
+                    if queue == 'verify' and final_settlement_claim(cur, row, max_attempts):
+                        cur.execute("UPDATE verify_jobs SET state='queued', claim_pid=NULL, claim_token=NULL, "
+                                    "reason='settlement_only_final', updated_ns=? WHERE job_id=?",
+                                    (now, row['job_id']))
+                        requeued += 1
+                        continue
                     exhausted.append({'jobId': row['job_id'], 'payload': json.loads(row['payload_json']),
                                       'attempts': row['attempt_count']})
                     continue
@@ -223,14 +266,155 @@ class JobQueueMixin:
                 requeued += 1
         return {'requeued': requeued, 'exhausted': exhausted}
 
-    def drop_jobs(self, queue: str, job_ids: list[str], reason: str) -> int:
+    def drop_jobs(self, queue: str, job_ids: list[str], reason: str, *, claimed_only: bool = False) -> int:
+        """Drop rows; ``claimed_only`` leaves a row another owner already settled untouched."""
         table = _table(queue)
         now = time.time_ns()
+        guard = " AND state = 'claimed'" if claimed_only else ''
         with self._write_tx() as cur:
             dropped = 0
             for job_id in job_ids:
                 blob = ', pending_blob = NULL' if queue == 'verify' else ''
                 cur.execute(f"UPDATE {table} SET state = 'dropped', reason = ?, claim_pid = NULL, "
-                            f'claim_token = NULL{blob}, updated_ns = ? WHERE job_id = ?', (reason, now, job_id))
-                dropped += cur.rowcount
+                            f'claim_token = NULL{blob}, updated_ns = ? WHERE job_id = ?{guard}',
+                            (reason, now, job_id))
+                changed = cur.rowcount
+                dropped += changed
+                if changed and queue == 'source':
+                    from memvane.wiki.pipeline.verify_queue import settle_regeneration_source
+
+                    # Rule 1: a dropped source and its regeneration receipt settle together.
+                    settle_regeneration_source(cur, job_id, now, failure='regeneration_source_exhausted')
         return dropped
+
+    # Backfill checkpoints: the paid extraction answer of one frozen backfill item.
+    def backfill_checkpoint(self, binding_digest: str) -> dict | None:
+        row = self._conn.execute(
+            'SELECT state_json, raw_blob, image_blob FROM backfill_checkpoints WHERE binding_digest = ?',
+            (binding_digest,),
+        ).fetchone()
+        if row is None:
+            return None
+        return {'state': json.loads(row['state_json']), 'raw': bytes(row['raw_blob']),
+                'image': bytes(row['image_blob']) if row['image_blob'] is not None else None}
+
+    def compile_writer_due(self, job_id, job, now):
+        revision = job.get('_processedContentRevision') or job.get('contentRevision')
+        if not job_id or not revision:
+            return None
+        binding = {'sourceJobId': job_id, 'sourceJob': {},
+                   'cohort': ['compile-source', job.get('selectedRoute'), revision]}
+        key = hashlib.sha256(_dumps(binding).encode()).hexdigest()
+        row = self._conn.execute(
+            "SELECT MIN(json_extract(a.value, '$.due')) AS due FROM backfill_checkpoints AS b, "
+            "json_each(CASE WHEN json_valid(b.state_json) THEN b.state_json END, '$.writerAttempts') AS a "
+            "WHERE b.binding_digest=? "
+            "AND json_extract(a.value, '$.due') > ?", (key, now)).fetchone()
+        if row['due'] is not None or not job.get('partialCompile'):
+            return row['due']
+        return self._resume_writer_due(job_id, job, revision, now)
+
+    def _resume_writer_due(self, job_id, job, revision, now):
+        # Keep the returned source payload stable. Frozen replay hashes that
+        # payload, and capacity replay binds the same source/route/revision.
+        source = job.get('source') if isinstance(job.get('source'), dict) else {}
+        scope = {'route': job.get('selectedRoute'),
+                 'source': [source.get('collection'), source.get('path')], 'revision': revision}
+        binding = {'sourceJob': {}, 'cohort': ['wiki-capacity', scope, revision]}
+        key = hashlib.sha256(_dumps(binding).encode()).hexdigest()
+        row = self._conn.execute(
+            "WITH checkpoints(state_json) AS ("
+            "SELECT state_json FROM backfill_checkpoints WHERE CASE WHEN json_valid(state_json) THEN "
+            "json_extract(state_json, '$.sourceJobId') END=? UNION ALL "
+            "SELECT CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.state') END "
+            "FROM suppressions WHERE kind=? AND key=? AND body_hash=?) "
+            "SELECT MIN(json_extract(a.value, '$.due')) AS due FROM checkpoints AS c, "
+            "json_each(CASE WHEN json_valid(c.state_json) THEN c.state_json END, '$.writerAttempts') AS a "
+            "WHERE json_extract(a.value, '$.due') > ?",
+            (job_id, CAPACITY_ANSWER_KIND, key, revision, now),
+        ).fetchone()
+        return row['due']
+
+    def compile_sibling_context(self, ticket):
+        checkpoint, sep, sibling = ticket.partition(':')
+        if not sep:
+            return None
+        row = self._conn.execute(
+            "WITH checkpoints(state) AS ("
+            "SELECT CASE WHEN json_valid(state_json) THEN state_json END FROM backfill_checkpoints "
+            "WHERE binding_digest=? UNION ALL "
+            "SELECT CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.state') END "
+            "FROM suppressions WHERE kind=? AND key=?) "
+            "SELECT json_extract(b.state, '$.imageDigest') AS digest, c.payload_json, c.job_id, "
+            "json_extract(a.value, '$.ticket') IS NULL AS earlier_answers "
+            "FROM checkpoints AS b JOIN compile_jobs AS c "
+            "ON c.job_id=COALESCE(json_extract(b.state, '$.binding.sourceJobId'), "
+            "json_extract(b.state, '$.sourceJobId')) "
+            "JOIN json_each(b.state, '$.writerAttempts') AS a "
+            "WHERE COALESCE(json_extract(a.value, '$.ticket'), a.key)=? AND c.state='claimed'",
+            (checkpoint, CAPACITY_ANSWER_KIND, checkpoint, sibling)).fetchone()
+        if row is None or not isinstance(row['digest'], str):
+            return None
+        regeneration = json.loads(row['payload_json']).get('_recheckRegeneration')
+        # Frozen and capacity reservations replay only their exact sibling effect.
+        return {'digest': row['digest'] if row['earlier_answers'] else None,
+                'regeneration': regeneration, 'sourceJobId': row['job_id']}
+
+    def compile_sibling_result(self, ticket, *, target_path=None, answer_digest=None):
+        """Replay a sibling's committed effect, including after the answer changes."""
+        lookup = "json_extract(row_json, '$.compileSibling')=?"
+        params = (ticket,)
+        if target_path is not None:
+            owner = ticket.partition(':')[0] + ':'
+            lookup = ("target_path=? AND substr(json_extract(row_json, '$.compileSibling'), 1, ?)=? "
+                      "AND json_extract(row_json, '$.compileAnswerDigest') != ?")
+            params = (target_path, len(owner), owner, answer_digest)
+        row = self._conn.execute(
+            f'SELECT row_json, origin_key FROM card_generations WHERE {lookup} ORDER BY id DESC LIMIT 1',
+            params).fetchone()
+        if row is None:
+            return None
+        generation = json.loads(row['row_json'])
+        result = {key: generation[key] for key in ('action', 'targetPath', 'sourceRevisions', 'sourceRefreshEventId')
+                  if key in generation}
+        # A replace generation without a publish origin was written with its verify row.
+        if generation.get('reviewState') == 'queued' or (row['origin_key'] is None and result.get('action') == 'updated'):
+            result['verifyQueued'] = True
+        return result
+
+    def backfill_checkpoint_bindings(self, cohort: list) -> list:
+        """Find legacy binding keys for a cohort, paid answers before empty claims."""
+        return [(row['binding_digest'], json.loads(row['binding'])) for row in self._conn.execute(
+            "SELECT binding_digest, json_extract(state_json, '$.binding') AS binding "
+            "FROM backfill_checkpoints WHERE CASE WHEN json_valid(state_json) THEN "
+            "json_extract(state_json, '$.binding.cohort') END = ? "
+            "ORDER BY image_blob IS NULL, updated_ns DESC, binding_digest",
+            (_dumps(cohort),))]
+
+    def put_backfill_checkpoint(self, binding_digest: str, state: dict, raw: bytes,
+                                image: bytes | None = None, *, superseded=(), source_claim=None) -> None:
+        """Insert or replace one checkpoint; state and answer change in one transaction."""
+        with self._write_tx() as cur:
+            _require_checkpoint_claim(cur, source_claim)
+            cur.execute(
+                'INSERT INTO backfill_checkpoints(binding_digest, state_json, raw_blob, image_blob, updated_ns) '
+                'VALUES(?, ?, ?, ?, ?) ON CONFLICT(binding_digest) DO UPDATE SET state_json = excluded.state_json, '
+                'raw_blob = excluded.raw_blob, image_blob = excluded.image_blob, updated_ns = excluded.updated_ns',
+                (binding_digest, _dumps(state), raw, image, time.time_ns()),
+            )
+            if superseded:
+                cur.executemany('DELETE FROM backfill_checkpoints WHERE binding_digest = ?',
+                                ((old,) for old in superseded))
+
+    def put_capacity_checkpoint(self, key, revision, payload, *, source_claim=None, legacy=False):
+        """Store the paid answer under the current claim and adopt any older checkpoint atomically."""
+        with self._write_tx() as cur:
+            _require_checkpoint_claim(cur, source_claim)
+            _write_progress(cur, CAPACITY_ANSWER_KIND, key, revision, payload, time.time_ns())
+            if legacy:
+                cur.execute('DELETE FROM backfill_checkpoints WHERE binding_digest=?', (key,))
+
+    def delete_backfill_checkpoint(self, binding_digest: str) -> bool:
+        with self._write_tx() as cur:
+            cur.execute('DELETE FROM backfill_checkpoints WHERE binding_digest = ?', (binding_digest,))
+            return cur.rowcount == 1

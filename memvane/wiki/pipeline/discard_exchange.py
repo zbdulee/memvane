@@ -59,6 +59,7 @@ from memvane.wiki.pipeline.types import (
     UNOWNED_CARD_KIND, VERIFY_VERDICT_KIND, PipelineError,
 )
 from memvane.wiki.pipeline.review_reload import write_review_suppression
+from memvane.wiki.pipeline.verify_queue import reserve_followup, settle_followup
 
 
 class DiscardExchangeMixin(DiscardRecoveryMixin):
@@ -87,6 +88,12 @@ class DiscardExchangeMixin(DiscardRecoveryMixin):
         """Atomically record ``verify_verdict`` (with or without ``negativeStreak``) and finish ``done/kept``."""
         now = time.time_ns()
         with self._write_tx() as cur:
+            row = cur.execute(
+                "SELECT payload_json FROM verify_jobs WHERE job_id=? AND state='claimed' AND claim_token=?",
+                (job_id, claim_token),
+            ).fetchone()
+            if row is None:
+                return False
             updated = cur.execute(
                 "UPDATE verify_jobs SET state = 'done', reason = 'kept', claim_pid = NULL, "
                 "claim_token = NULL, pending_blob = NULL, updated_ns = ? "
@@ -96,6 +103,10 @@ class DiscardExchangeMixin(DiscardRecoveryMixin):
             if updated <= 0:
                 return False
             write_review_suppression(cur, target_path, proof, verdict_row, now)
+            job = json.loads(row['payload_json'])
+            # Rule 1: the schedule and terminal verdict share this transaction.
+            reserve_followup(cur, self._insert_job, target_path, job_id, job, proof, verdict_row, now)
+            settle_followup(cur, target_path, job_id, job, 'done', 'kept', now)
             return True
 
     def _latest_publish_gen_in_cur(self, cur, target_path: str, expected_sha: str) -> int | None:
@@ -272,6 +283,10 @@ class DiscardExchangeMixin(DiscardRecoveryMixin):
                 ).rowcount
                 if updated <= 0:
                     raise PipelineError('discard_claim_lost')
+            row = cur.execute('SELECT payload_json FROM verify_jobs WHERE job_id=?', (job_id,)).fetchone()
+            if row is not None:
+                # Rule 1: settle the receipt and audit before the discard transaction commits.
+                settle_followup(cur, target_path, job_id, _loads(row['payload_json'], {}), 'done', 'discarded', now)
             cur.execute('DELETE FROM suppressions WHERE kind = ? AND key = ?',
                         (DISCARD_INTENT_KIND, prepared_key))
             _upsert_suppression(cur, DISCARD_INTENT_KIND, cleanup_key, target_sha, committed_payload, now)

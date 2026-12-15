@@ -938,6 +938,49 @@ class SupersededRevision(FixtureCase):
         self.assert_not_paid_again()
         self.assertEqual(self.record(), 'held_ratio')
 
+    def _check_supersession_holds_unreturned_card(self, hold):
+        from memvane.wiki.engines import api as engines
+
+        self.direct(['Beta', 'Gamma', 'Delta', 'Epsilon', 'Zeta', 'Theta'])
+        self.larger_wiki()
+        self.run_verify()
+        self.direct(['Alpha'])
+        alpha = self.path('alpha').relative_to(self.root).as_posix()
+
+        def uncertain(_argv, payload, _timeout, _cwd):
+            identity = engines.planned_verify_invocation(payload['engine'], payload)
+            return {'verdict': 'inconclusive', 'claims': [], 'reasons': ['uncertain'],
+                    '_qmd': {'verifyInvocation': identity}}, None, 0
+
+        with mock.patch.object(engines, 'run_extractor', side_effect=uncertain) as paid:
+            verify.run(self.root, self.config, self.config['compile'])
+            paid.assert_called_once()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            older, = store.open_verify_jobs()
+            self.assertEqual(older['payload']['targetPath'], alpha)
+        self.project.write_note('docs/source.md', REV2)
+        if hold == 'held_truncated':
+            self.config['compile']['maxSourceChars'] = 20
+        self.fake.calls.clear()
+        self.process([card('Beta')])
+        self.run_verify()
+        self.assertEqual((self.record(), self.status('alpha'), self.archived()), (hold, 'generated', []))
+        self.assertEqual((self.calls('extract'), self.calls('verify')), (1, 1))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual([row for row in store.open_verify_jobs() if row['payload']['targetPath'] == alpha], [])
+            rows = [row for row in store.queued_jobs('verify', states=('done', 'dropped'))
+                    if row['payload']['targetPath'] == alpha]
+            self.assertEqual(len(rows), 2)
+            current = store.verify_job(older['jobId'])
+            self.assertEqual(current['state'], 'done')
+            self.assertNotIn('_verdict', current['payload'])
+
+    def test_truncated_supersession_does_not_buy_old_followup(self):
+        self._check_supersession_holds_unreturned_card('held_truncated')
+
+    def test_ratio_supersession_does_not_buy_old_followup(self):
+        self._check_supersession_holds_unreturned_card('held_ratio')
+
     def test_ratio_guard_lets_half_of_the_cards_retire(self):
         titles = ('alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta')
         self.legacy_state(titles=titles, rev1=self.larger_wiki)
