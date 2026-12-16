@@ -11,7 +11,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  FILL, FOCUSED_SECONDS, FULL_RULES, GATED, HARNESS, HELPER_ARGV_NOTE, MAINTENANCE, REPO_GUARDS, changedFiles, classifyChange,
+  FILL, FOCUSED_SECONDS, FULL_RULES, GATED, HARNESS, HELPER_ARGV_NOTE, LONG_SECONDS, MAINTENANCE, REPO_GUARDS, SYSTEM_PYTHON_FACTOR,
+  changedFiles, classifyChange,
   commitInputProblem, contextNames, focusedEnv, judgeBatch, lastGuardResult, missingModules, moduleSelection,
   nodeTestFiles, packBatches, parseArgs, plan, planErrors, planFor, runCommand, runPlan, runnerModules, scanRefs,
 } from '../../scripts/affected_tests.mjs';
@@ -436,7 +437,9 @@ test('an unresolved import runs, for a product change of its language, only the 
 test('batches follow recorded durations: above 900 s runs alone on the long limit, between the fill and 900 s alone on the focused one', () => {
   withFixture((root) => {
     const result = planFor(root, { files: ['memvane/store/view.py'] });
-    assert.deepEqual(result.batches.filter((b) => b.script === 'test:focused:long').map((b) => b.files), [[runner('recall')]]);
+    // recall (1,000 s) is above 900 s; store (500 s) is a runner whose system Python estimate passes the fill.
+    assert.deepEqual(result.batches.filter((b) => b.script === 'test:focused:long').map((b) => b.files),
+      [[runner('recall')], [runner('store')]]);
     for (const batch of result.batches.filter((b) => b.script === 'test:focused' && b.files.length > 1)) {
       assert.ok(batch.seconds <= FOCUSED_SECONDS * FILL, JSON.stringify(batch));
     }
@@ -447,6 +450,42 @@ test('batches follow recorded durations: above 900 s runs alone on the long limi
   const edge = packBatches([{ file: 'mid', seconds: 800 }, { file: 'big', seconds: 950 }, { file: 'small', seconds: 10 }]);
   assert.deepEqual(edge.map((b) => [b.script, b.files]),
     [['test:focused:long', ['big']], ['test:focused', ['mid']], ['test:focused', ['small']]]);
+});
+
+test('a domain runner whose system Python estimate passes the fill runs alone on the long limit', () => {
+  // Recorded seconds times SYSTEM_PYTHON_FACTOR against FILL x 900 s: 360 s stays on the focused
+  // limit, 361 s moves to the long one. A standalone file of the same seconds keeps the 900 s rule.
+  const edge = FOCUSED_SECONDS * FILL / SYSTEM_PYTHON_FACTOR;
+  assert.equal(edge, 360);
+  const domainRunner = (name, seconds) => ({ file: `memvane/${name}/tests/run.test.mjs`, seconds, runner: true });
+  const packed = packBatches([
+    domainRunner('under', edge), domainRunner('over', edge + 1), domainRunner('small', 10),
+    { file: 'tests/standalone.test.mjs', seconds: edge + 1 },
+  ]);
+  assert.deepEqual(packed.map((b) => [b.script, b.files]), [
+    ['test:focused:long', ['memvane/over/tests/run.test.mjs']],
+    ['test:focused', ['tests/standalone.test.mjs', 'memvane/small/tests/run.test.mjs']],
+    ['test:focused', ['memvane/under/tests/run.test.mjs']],
+  ]);
+  // A runner on the edge still shares a focused batch with other files.
+  const shared = packBatches([domainRunner('under', edge), { file: 'tests/other.test.mjs', seconds: 300 }]);
+  assert.deepEqual(shared.map((b) => [b.script, b.files]),
+    [['test:focused', ['memvane/under/tests/run.test.mjs', 'tests/other.test.mjs']]]);
+  // The real wiki/compile split: the receipts and cells runners run alone on the long limit, the
+  // rest follows the same rule, and each one's estimate stays inside 70% of the long limit.
+  const result = realPlan(['memvane/wiki/compile/wiki_compile_worker.py']);
+  const compile = result.tests.filter((t) => t.runner && t.file.startsWith('memvane/wiki/compile/tests/run'));
+  assert.deepEqual(compile.map((t) => t.file).sort(), ['memvane/wiki/compile/tests/run-cells.test.mjs',
+    'memvane/wiki/compile/tests/run-receipts.test.mjs', 'memvane/wiki/compile/tests/run.test.mjs']);
+  const batchOf = (file) => result.batches.find((b) => b.files.includes(file));
+  for (const file of ['memvane/wiki/compile/tests/run-cells.test.mjs', 'memvane/wiki/compile/tests/run-receipts.test.mjs']) {
+    assert.deepEqual([batchOf(file).script, batchOf(file).files], ['test:focused:long', [file]]);
+  }
+  for (const t of compile) {
+    const alone = t.seconds * SYSTEM_PYTHON_FACTOR > FOCUSED_SECONDS * FILL;
+    assert.equal(batchOf(t.file).script, alone ? 'test:focused:long' : 'test:focused', t.file);
+    assert.ok(t.seconds * SYSTEM_PYTHON_FACTOR <= LONG_SECONDS * 0.7, `${t.file} ${t.seconds}`);
+  }
 });
 
 test('the run mode judges a batch by its last guardResult line, its exit code and the recorded modules', () => {

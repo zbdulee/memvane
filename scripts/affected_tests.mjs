@@ -46,7 +46,9 @@
 //
 // The run mode packs the selection into `npm run test:focused` batches of at
 // most FILL x 900 s by recorded duration (tests/support/durations.json); a file
-// estimated above 900 s runs alone in `npm run test:focused:long` (1,800 s). A
+// estimated above 900 s, and a domain runner whose recorded seconds times
+// SYSTEM_PYTHON_FACTOR exceed FILL x 900 s, runs alone in `npm run test:focused:long`
+// (1,800 s). A
 // runner starts only its selected modules (MEMVANE_TEST_MODULES). Batches run one
 // at a time, without an inherited part filter, and a batch passes only with a
 // `passed` guard result, exit 0 without a signal and a passing result row for
@@ -68,6 +70,10 @@ export const FOCUSED_SECONDS = 900;
 export const LONG_SECONDS = 1800;
 // Share of the focused limit that the recorded durations of a batch of several files may fill.
 export const FILL = 0.8;
+// How much longer a domain runner's Python modules take on system Python 3.9 (the merge
+// condition's second interpreter) than their recorded durations: the wiki/compile modules
+// measured 1.5 to 1.9 times their recorded seconds there.
+export const SYSTEM_PYTHON_FACTOR = 2;
 export const BUSY_RETRY_SECONDS = 60;
 // How long the run mode reads a step's stdout after npm exits (a descendant may hold the pipe).
 export const DRAIN_SECONDS = 10;
@@ -453,15 +459,16 @@ export function estimateSeconds(file, durations, modules, standaloneCount, runne
 
 /**
  * Batches of `{ script, files, seconds }`. A file above 900 s runs alone on the
- * long limit; other files are packed first-fit decreasing up to FILL x 900 s, and
- * a file between that fill and 900 s runs alone on the focused limit.
+ * long limit, and so does a domain runner whose SYSTEM_PYTHON_FACTOR estimate is
+ * above FILL x 900 s; other files are packed first-fit decreasing up to FILL x 900 s,
+ * and a standalone file between that fill and 900 s runs alone on the focused limit.
  * Split runners in the same domain keep separate time budgets.
  */
 export function packBatches(tests) {
   const fill = FOCUSED_SECONDS * FILL;
   const batches = [];
   for (const t of [...tests].sort((a, b) => b.seconds - a.seconds || (a.file < b.file ? -1 : 1))) {
-    if (t.seconds > FOCUSED_SECONDS) {
+    if (t.seconds > FOCUSED_SECONDS || (t.runner && t.seconds * SYSTEM_PYTHON_FACTOR > fill)) {
       batches.push({ script: 'test:focused:long', files: [t.file], seconds: t.seconds,
         ...(t.seconds > LONG_SECONDS * FILL ? { warning: 'recorded duration near the 1,800 s limit' } : {}) });
       continue;
