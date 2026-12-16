@@ -597,8 +597,11 @@ def read_schedule(groot: Path, *, strict=False):
 
 
 def write_schedule(groot: Path, *, last_check=None, next_check=None, last_trained=None,
-                   pending=True, complete_scan_seq=None, scan_due=None):
-    """Publish an obligation or settle a scan without clearing a newer obligation."""
+                   pending=True, complete_scan_seq=None, scan_due=None, input_digest=None):
+    """Publish an obligation or settle a scan without clearing a newer obligation.
+
+    ``inputDigest`` is the last fresh-gold generation a handoff published; every write keeps it.
+    """
     fd = _lock(groot / 'global-schedule.lock')
     try:
         try:
@@ -623,6 +626,9 @@ def write_schedule(groot: Path, *, last_check=None, next_check=None, last_traine
             'reconcilePending': pending,
             'scheduleSeq': seq + 1,
         }
+        digest = input_digest if input_digest is not None else current.get('inputDigest')
+        if digest is not None:
+            updated['inputDigest'] = digest
         _atomic_json(Path(groot) / rules.SCHEDULE_NAME, updated)
         return updated  # Committed snapshot.
     finally:

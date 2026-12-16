@@ -95,17 +95,14 @@ class GlobalHandoffRecovery(GlobalWakeFixture):
     def test_global_nested_case_and_config_reads_fail_retryably(self):
         from memvane.learning.context_learning import learning_db
         self.assertEqual(self.offer(), 'queued')
+        # Each transient read stop is ACKed and the scan due it leaves is held one retry.
         with patch.object(learning_db, 'read_database', side_effect=sqlite3.OperationalError('locked')):
             self.assertEqual(self.dispatch()['runs'], 1)
-        row, = self.queue.pending()
-        self.assertEqual((row['reason'], len(self.train_calls)), ('global_gold_unverified', 0))
-        self.advance(row['due']-self.now)
+        self.assertEqual((self.queue.pending(), self.ledger_due(), len(self.train_calls)), ([], self.now + 60, 0))
         with patch.object(shared, '_current_config', side_effect=OSError('temporarily unavailable')):
-            self.assertEqual(self.dispatch()['runs'], 1)
-        row, = self.queue.pending()
-        self.assertEqual((row['reason'], len(self.train_calls)), ('global_inventory_unverified', 0))
-        self.advance(row['due']-self.now)
-        self.assertEqual(self.dispatch()['runs'], 1)
+            self.assertEqual(self.dispatch_due(), 1)
+        self.assertEqual((self.queue.pending(), self.ledger_due(), len(self.train_calls)), ([], self.now + 120, 0))
+        self.assertEqual(self.dispatch_due(), 1)
         self.assertEqual((len(self.train_calls), self.queue.pending()), (1, []))
 
     def test_global_obsolete_deferred_jobs_close_before_first_activation(self):
@@ -123,13 +120,12 @@ class GlobalHandoffRecovery(GlobalWakeFixture):
         (_, attempts, failures), = self.calls('SELECT retry_at,attempts,failures FROM global_jobs')
         self.assertEqual(self.dispatch(resource_probe=lambda _: {
             **READY,'observed_at_mono':self.tick,'available_mib':3788})['runs'], 1)
-        waiting, = self.queue.pending()
-        # The job keeps its attempts and failures and takes the memory wait, never the 3-hour cadence.
-        self.assertEqual((waiting['due']-self.now, self.calls('SELECT retry_at,attempts,failures FROM global_jobs')),
-                         (300, [(self.now+300, attempts, failures)]))
+        # The job keeps its attempts and failures and takes the memory wait, never the 3-hour cadence;
+        # the wait is the ledger's due, and the queue holds no future wake.
+        self.assertEqual((self.queue.pending(), self.ledger_due(), self.calls('SELECT retry_at,attempts,failures FROM global_jobs')),
+                         ([], self.now + 300, [(self.now+300, attempts, failures)]))
         self.assertEqual((len(self.train_calls), len(self.verify_calls)), (0, 0))
-        self.advance(300)
-        self.assertEqual(self.dispatch()['runs'], 1)
+        self.assertEqual(self.dispatch_due(), 1)
         self.assertEqual((len(self.train_calls), self.ledger()), (1, [(job_id, 'applied', 2, 0)]))
 
     def test_global_rotation_skips_deletion_on_retryable_read_failure(self):
@@ -148,6 +144,9 @@ class GlobalHandoffRecovery(GlobalWakeFixture):
         self.assertEqual(selector.rotation_membership(self.project), before)
 
     def test_global_metadata_contention_retries_without_losing_wake(self):
+        # New gold not yet handed off: its handoff meets the held schedule lock.
+        with patch.object(selector, 'schedule_if_needed', return_value={'status': 'scheduled', 'freshGold': 1}):
+            self.add_gold()
         fd = runtime.coordination_lock(self.selector/'global-schedule.lock')
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -228,8 +227,8 @@ class GlobalHandoffRecovery(GlobalWakeFixture):
                 self.assertEqual((self.queue.pending(), len(self.train_calls)), ([], 0))
                 requested = []
                 offer = selector._offer_wake
-                with patch.object(selector, '_offer_wake', side_effect=lambda root, delay, **options: (
-                        requested.append(root), offer(root, delay, queue=self.queue))[1]):
+                with patch.object(selector, '_offer_wake', side_effect=lambda root, **options: (
+                        requested.append(root), offer(root, queue=self.queue))[1]):
                     resumed = shared.run_training_pending(self.root, self.project)
                 self.assertEqual(resumed['status'], 'global_selector_scheduled')
                 self.assertEqual((requested, len(self.queue.pending()), len(self.train_calls)), ([self.selector], 1, 0))
@@ -300,10 +299,9 @@ class GlobalHandoffRecovery(GlobalWakeFixture):
         self.assertEqual(self.offer(), 'queued')
         with patch.object(read, '_open_project_db', side_effect=busy):
             self.assertEqual(self.dispatch()['runs'], 1)
-        wake, = self.queue.pending()
-        self.assertEqual((wake['reason'], wake['attempts'], self.ledger(), len(self.train_calls)),
-                         ('global_gold_unverified', 0, [], 0))
-        self.advance(wake['due']-self.now)
-        self.assertEqual(self.dispatch()['runs'], 1)
+        # The wake is ACKed; the scan due the pass left owed is held one retry.
+        self.assertEqual((self.queue.pending(), self.ledger_due(), self.ledger(), len(self.train_calls)),
+                         ([], self.now + 60, [], 0))
+        self.assertEqual(self.dispatch_due(), 1)
         self.assertEqual((self.queue.pending(), len(self.train_calls)), ([], 1))
         self.assertEqual(self.calls('SELECT count(DISTINCT project_root) FROM global_consumption'), [(2,)])

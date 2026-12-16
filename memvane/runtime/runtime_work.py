@@ -51,7 +51,6 @@ from memvane.runtime.host_bundle import entry_argv
 # Neutral lease primitives: importing this module never loads context_learning.
 from memvane.runtime.runtime_lease import atomic_json as _atomic_json,coordination_lock as _lock,private_state as _private_state
 from memvane.runtime import runtime_wake_policy as wake_policy
-from memvane.runtime import runtime_wake_align as wake_align
 # Re-exported: drain's default executor and external callers keep this object.
 
 POLICY={'maxRssMib':512,'minAvailableMib':768,'maxLoadPerCpu':1,
@@ -66,8 +65,6 @@ MAX_OFFER_DELAY=10800
 # The reason a delayed re-offer leaves on its row; a plain offer runs it now.
 DELAYED_REASON='delayed'
 RECHECK_PATHS_REASON='compile_path_recheck_requested'
-# The reason an ``earliest`` offer (an owner's new input) leaves; it survives the ACK.
-NEW_INPUT_REASON=wake_align.NEW_INPUT_REASON
 YIELD_FILE='runtime-worker-yield.json'
 # A yield request older than this is ignored even if its expiry says
 # otherwise: a mover's whole attempt is bounded well below it.
@@ -156,7 +153,7 @@ class WakeQueue:
             with db:yield db
         finally:db.close()
 
-    def offer(self,kind,target,*,now=None,pull_due=False,delay=0,if_missing=False,earliest=False):
+    def offer(self,kind,target,*,now=None,pull_due=False,delay=0,if_missing=False):
         """'queued', 'retained' (capacity-deferred, promoted later) or 'dropped'.
 
         pull_due moves an existing row's backed-off due to now. Its attempt
@@ -166,12 +163,10 @@ class WakeQueue:
         least then, marked ``DELAYED_REASON``; the ACK keeps that due and mark.
         A pending row keeps its due. A plain offer pulls a marked row to now;
         any other row keeps its due as before.
-        earliest (an owner's new input) pulls the row to now+delay at the latest,
-        marked ``NEW_INPUT_REASON`` until a pass that read it aligns it (``align``).
         """
         wake_policy.validate_wake(kind,target)
         if (type(delay) not in (int,float) or not 0<=delay<=MAX_OFFER_DELAY
-                or (delay and pull_due) or (earliest and (pull_due or if_missing))):raise ValueError('invalid_wake_delay')
+                or (delay and pull_due)):raise ValueError('invalid_wake_delay')
         key=wake_policy.wake_key(kind,target)
         now=(time.time() if self.wall is None else self.wall()) if now is None else now
         with self.connect(timeout=0 if if_missing else .2) as db:
@@ -179,15 +174,15 @@ class WakeQueue:
             exists=db.execute('SELECT 1 FROM wakes WHERE id=?',(key,)).fetchone()
             if if_missing and (exists or db.execute('SELECT 1 FROM wake_overflow WHERE id=?',(key,)).fetchone()):
                 return 'existing'  # The canonical row survives without a revision or due change.
-            return wake_align.place(self,db,key,kind,target,now,exists=exists,pull_due=pull_due,delay=delay,earliest=earliest)
-
-    def snapshot(self,kind,target,*,timeout=.2):
-        """The row's revision and overflow ``at`` an owner reads before its own due (``align``)."""
-        return wake_align.queue_snapshot(self,kind,target,timeout=timeout)
-
-    def align(self,kind,target,due,*,seen,own=False,now=None,timeout=.2,low=None):
-        """Set the row's due to ``due`` while its revision is ``seen``'s; else only pull it earlier (``runtime_wake_align``)."""
-        return wake_align.queue_align(self,kind,target,due,seen=seen,own=own,now=now,timeout=timeout,low=low)
+            limit=wake_policy.capacity_limit(kind,MAX_WAKES)
+            if exists or db.execute('SELECT COUNT(*) FROM wakes').fetchone()[0]<limit:
+                _upsert(db,key,kind,target,now,pull_due=pull_due,delay=delay);return 'queued'
+            retained=(db.execute('SELECT 1 FROM wake_overflow WHERE id=?',(key,)).fetchone() is not None
+                      or db.execute('SELECT COUNT(*) FROM wake_overflow').fetchone()[0]<wake_policy.MAX_OVERFLOW)
+            if retained:db.execute('INSERT INTO wake_overflow VALUES (?,?,?,?) ON CONFLICT(id) DO NOTHING',(key,kind,target,now))
+            _atomic_json(self.root/'runtime-wake-overflow.json',{'status':'deferred_queue_capacity',
+                'kind':kind,'key':key,'at':now,'limit':MAX_WAKES,'retained':retained})
+            return 'retained' if retained else 'dropped'
 
     def pull_first(self,kind,target):
         """Make an existing pending row due at 0 (first within its kind class); never create one.
@@ -225,13 +220,12 @@ def _next_revision(db):
     return value
 
 
-def _upsert(db,key,kind,target,now,*,pull_due=False,delay=0,earliest=False):
-    update = wake_policy.offer_update(pull_due, delay, earliest=earliest)
+def _upsert(db,key,kind,target,now,*,pull_due=False,delay=0):
+    update = wake_policy.offer_update(pull_due, delay)
     db.execute("INSERT INTO wakes VALUES (:id,:kind,:target,:revision,'pending',:due,0,:mark) "
                "ON CONFLICT(id) DO UPDATE SET revision=excluded.revision"+update,
                {'id':key,'kind':kind,'target':target,'revision':_next_revision(db),'due':now+delay,
-                'mark':NEW_INPUT_REASON if earliest else DELAYED_REASON if delay else None,
-                'delayed':DELAYED_REASON,'path_recheck':RECHECK_PATHS_REASON,'input':NEW_INPUT_REASON})
+                'mark':DELAYED_REASON if delay else None,'delayed':DELAYED_REASON,'path_recheck':RECHECK_PATHS_REASON})
 
 
 def _plugin_version():
@@ -297,26 +291,22 @@ def _drop_retired(db,root,now):
 
 def _promote_overflow(db,now):
     """Move capacity-deferred wakes into free slots, oldest first."""
-    for row in db.execute('SELECT id,kind,target,at FROM wake_overflow ORDER BY at,id').fetchall():
+    for row in db.execute('SELECT id,kind,target FROM wake_overflow ORDER BY at,id').fetchall():
         if row['kind'] not in wake_policy.KINDS:
             continue
         exists=db.execute('SELECT 1 FROM wakes WHERE id=?',(row['id'],)).fetchone()
         if not exists and db.execute('SELECT COUNT(*) FROM wakes').fetchone()[0]>=wake_policy.capacity_limit(row['kind'],MAX_WAKES):
             continue
-        if row['kind']!='global-selector' or not exists:
-            due=max(row['at'],now) if row['kind']=='global-selector' else now
-            _upsert(db,row['id'],row['kind'],row['target'],due)
+        _upsert(db,row['id'],row['kind'],row['target'],now)
         db.execute('DELETE FROM wake_overflow WHERE id=?',(row['id'],))
 
 
 def _settle_row(db,root,row,step,error,now):
     if step['ack']:
         db.execute('DELETE FROM wakes WHERE id=? AND revision=?',(row['id'],row['revision']))
-        # A new input's mark (``NEW_INPUT_REASON``) outlives the ACK of the revision it arrived during.
         db.execute("UPDATE wakes SET status='pending',due=MAX(due,:due),attempts=0,"
-                   "reason=CASE WHEN reason=:input THEN reason WHEN reason=:delayed AND due>:due THEN reason "
-                   "ELSE NULL END WHERE id=:id",
-                   {'due':step['due'],'delayed':DELAYED_REASON,'input':NEW_INPUT_REASON,'id':row['id']})
+                   "reason=CASE WHEN reason=:delayed AND due>:due THEN reason ELSE NULL END WHERE id=:id",
+                   {'due':step['due'],'delayed':DELAYED_REASON,'id':row['id']})
     elif step.get('revision_scoped'):
         db.execute("UPDATE wakes SET status='pending',due=?,reason=? WHERE id=? AND revision=?",
                    (step['due'],step['reason'],row['id'],row['revision']))
@@ -688,13 +678,10 @@ def _handoff_worker(queue,handoff_fd,*,execute,on_drop=None,on_stall=None):
         if handoff_fd is not None:os.close(handoff_fd)
 
 
-def request(kind,target='',*,start=True,pull_due=False,delay=0,earliest=False,due=None,seen=None,low=None):
-    """Offer a wake, or with ``due`` align the owning pass's own wake (``WakeQueue.align``, ``own``)."""
+def request(kind,target='',*,start=True,pull_due=False,delay=0):
     # Fixture runs must never create runtime files/children in the real UID home.
     if os.environ.get('QMD_SETUP_GUARD_FIXTURE')=='1' or os.environ.get('QMD_SANDBOX'):return
-    offered=(WakeQueue().align(kind,target,due,seen=seen,own=True,low=low) if due is not None
-             else WakeQueue().offer(kind,target,pull_due=pull_due) if pull_due
-             else WakeQueue().offer(kind,target,delay=delay,earliest=True) if earliest
+    offered=(WakeQueue().offer(kind,target,pull_due=pull_due) if pull_due
              else WakeQueue().offer(kind,target,delay=delay) if delay else WakeQueue().offer(kind,target))
     if start and os.environ.get('QMD_RUNTIME_DISPATCH')!='1':
         # Contend only for a lease another worker holds; a not-yet-due row
@@ -703,7 +690,7 @@ def request(kind,target='',*,start=True,pull_due=False,delay=0,earliest=False,du
             _handoff()
     # A retained wake is durable and promoted when a slot frees; only a
     # dropped one needs the caller's own request file and the next hook.
-    return {'status':{'queued':'queued','aligned':'queued','existing':'queued','retained':'deferred_queue_capacity_retained',
+    return {'status':{'queued':'queued','retained':'deferred_queue_capacity_retained',
                       'dropped':'deferred_queue_capacity'}[offered]}
 
 

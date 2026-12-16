@@ -39,13 +39,9 @@ class GlobalBlockedRecovery(GlobalWakeFixture):
         return seen
 
     def _run_due(self, limit):
-        """Run every wake as it comes due; the number of runs until the queue is empty."""
-        runs = 0
-        while self.queue.pending():
-            wake, = self.queue.pending()
-            self.advance(max(0., wake['due'] - self.now))
-            runs += self.dispatch()['runs']
-            self.assertLessEqual(runs, limit)
+        """Periodic checks and their wakes until nothing is owed; the number of runs it took."""
+        runs = self._drive(limit + 3)
+        self.assertLessEqual(runs, limit)
         return runs
 
     def test_blocked_old_job_keeps_the_current_batch_obligation(self):
@@ -55,11 +51,9 @@ class GlobalBlockedRecovery(GlobalWakeFixture):
         self.assertEqual(self.dispatch(load_verifier=self.verifier(fail_prepare='prepare_failed'))['runs'], 1)
         self.assertEqual(self.ledger(), [(old, 'blocked', 1, 0)])
         self.assertEqual(self._schedule(), (True, self.now + rules.CHECK_INTERVAL_SECONDS))
-        wake, = self.queue.pending()
-        self.assertEqual(wake['due'], self.now + rules.CHECK_INTERVAL_SECONDS)
+        self.assertEqual((self.queue.pending(), self.ledger_due()), ([], self.now + rules.CHECK_INTERVAL_SECONDS))
         self.assertEqual(len(self.train_calls), 0)
-        self.advance(rules.CHECK_INTERVAL_SECONDS)
-        self.assertEqual(self.dispatch()['runs'], 1)
+        self.assertEqual(self.dispatch_due(), 1)
         rows = self.ledger()
         self.assertEqual((rows[0], rows[1][1], len(rows), len(self.train_calls)),
                          ((old, 'blocked', 1, 0), 'applied', 2, 1))
@@ -102,9 +96,7 @@ class GlobalBlockedRecovery(GlobalWakeFixture):
         self.assertEqual((self.ledger(), len(self.train_calls)), ([(receipt, 'queued', 1, 0)], 0))
         self.assertEqual(self.calls('SELECT reason,retry_at FROM global_jobs'),
                          [('global_contributor_revoked', self.now + rules.CHECK_INTERVAL_SECONDS)])
-        wake, = self.queue.pending()
-        self.assertEqual((wake['reason'], wake['due']),
-                         ('global_contributor_unverified', self.now + rules.CHECK_INTERVAL_SECONDS))
+        self.assertEqual((self.queue.pending(), self.ledger_due()), ([], self.now + rules.CHECK_INTERVAL_SECONDS))
         self.assertEqual(self._run_due(1), 1)
         rows = self.ledger()
         self.assertEqual((rows[0], rows[1][1], len(self.train_calls)), ((receipt, 'superseded', 1, 0), 'applied', 1))
@@ -138,9 +130,9 @@ class GlobalBlockedRecovery(GlobalWakeFixture):
         self.assertTrue(self.timer_pass())
         with patch.object(project_scope, 'read_private_json', side_effect=racing):
             self.assertEqual(self.dispatch()['runs'], 1)
-        wake, = self.queue.pending()
-        self.assertEqual((wake['reason'], self.ledger(), len(self.train_calls)),
-                         ('global_inventory_unverified', [(receipt, 'queued', 1, 0)], 0))
+        self.assertEqual((self.queue.pending(), self.ledger(), len(self.train_calls)),
+                         ([], [(receipt, 'queued', 1, 0)], 0))
+        self.assertGreater(self.ledger_due(), self.now)
         self.assertGreaterEqual(len(changing), 1)
         self.assertEqual(self.calls('SELECT reason FROM global_jobs'), [(None,)])
         self.assertEqual(self._run_due(1), 1)
@@ -159,23 +151,19 @@ class GlobalBlockedRecovery(GlobalWakeFixture):
     def test_trainer_failure_block_is_rearmed_after_a_day(self):
         failing = lambda _: _RecordingTrainer(self.train_calls, fail=True)
         self.assertEqual(self.offer(), 'queued')
-        for attempt in range(3):
-            if attempt:self.advance(self.queue.pending()[0]['due'] - self.now)
-            self.assertEqual(self.dispatch(trainer_factory=failing)['runs'], 1)
+        for _attempt in range(3):
+            self.assertEqual(self.dispatch_due(trainer_factory=failing), 1)
         job, = self.ledger()
         blocked_at = self.now
         self.assertEqual((job[1:], len(self.train_calls)), (('blocked', 3, 3), 3))
         self.assertEqual(self.calls('SELECT retry_at FROM global_jobs'), [(blocked_at + DAY,)])
         self.assertEqual((self._schedule(), self.queue.pending()), ((True, None), []))
         self.assertEqual(selector.inspect_global_selector()['currentJob']['status'], 'blocked')
-        # A day of 3-hour timer passes: no compute wake until the rearm is one interval away.
-        for _ in range(DAY // rules.CHECK_INTERVAL_SECONDS - 2):
+        # A day of 3-hour periodic checks: no compute wake until the rearm is due.
+        for _ in range(DAY // rules.CHECK_INTERVAL_SECONDS - 1):
             self.advance(rules.CHECK_INTERVAL_SECONDS)
             self.assertEqual((recovery.reconcile_wake(self.queue, self.now), self.queue.pending()), (True, []))
-        self.advance(rules.CHECK_INTERVAL_SECONDS)
-        self.assertEqual(self.timer_pass(), True)
-        wake, = self.queue.pending()
-        self.assertEqual(wake['due'], blocked_at + DAY)
+        self.assertEqual(self.ledger_due(), blocked_at + DAY)
         self.assertEqual(self._run_due(1), 1)
         self.assertEqual((self.ledger(), len(self.train_calls)), ([(job[0], 'applied', 4, 0)], 4))
         self.assertEqual(self.now, blocked_at + DAY)
@@ -187,13 +175,7 @@ class GlobalBlockedRecovery(GlobalWakeFixture):
         with patch.object(rules, 'ATTEMPT_LIMIT', 6):
             self.assertEqual(self.offer(), 'queued')
             while len(self.train_calls) < 6:
-                if not self.queue.pending():  # the rearm wait: model-free timer passes
-                    self.advance(rules.CHECK_INTERVAL_SECONDS)
-                    self.assertTrue(recovery.reconcile_wake(self.queue, self.now))
-                    continue
-                wake, = self.queue.pending()
-                self.advance(max(0., wake['due'] - self.now))
-                runs += self.dispatch(trainer_factory=failing)['runs']
+                runs += self.dispatch_due(trainer_factory=failing)
                 self.assertLessEqual(runs, 6)
             job, = self.ledger()
             self.assertEqual(job[1:], ('blocked', 6, 3))
@@ -231,9 +213,7 @@ class GlobalBlockedRecovery(GlobalWakeFixture):
         self.assertEqual(self.dispatch()['runs'], 1)
         self.assertEqual(self.calls('SELECT status,reason,retry_at FROM global_jobs'),
                          [('queued', 'global_contributor_revoked', self.now + rules.CHECK_INTERVAL_SECONDS)])
-        wake, = self.queue.pending()
-        self.assertEqual((wake['reason'], wake['due']),
-                         ('global_contributor_unverified', self.now + rules.CHECK_INTERVAL_SECONDS))
+        self.assertEqual((self.queue.pending(), self.ledger_due()), ([], self.now + rules.CHECK_INTERVAL_SECONDS))
         self.assertEqual(self._run_due(1), 1)
         self.assertEqual((self.ledger(), len(self.train_calls)), ([(receipt, 'superseded', 1, 0)], 0))
         self.assertEqual((self._schedule(), self.queue.pending()), ((False, None), []))
@@ -249,9 +229,7 @@ class GlobalBlockedRecovery(GlobalWakeFixture):
         shutil.rmtree(self.root_b)
         self.add_gold()
         self.assertEqual(self.dispatch()['runs'], 1)
-        wake, = self.queue.pending()
-        self.assertEqual((wake['reason'], wake['due'], wake['attempts']),
-                         ('global_contributor_unverified', self.now + rules.CHECK_INTERVAL_SECONDS, 0))
+        self.assertEqual((self.queue.pending(), self.ledger_due()), ([], self.now + rules.CHECK_INTERVAL_SECONDS))
         self.assertEqual((self.ledger(), len(self.train_calls)), ([job], 1))
         self.assertEqual(self._run_due(1), 1)
         rows = self.ledger()

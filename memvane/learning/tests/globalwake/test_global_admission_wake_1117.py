@@ -56,15 +56,14 @@ class GlobalWakePlan(GlobalWakeFixture):
         inventory = []
         real = selector.eligible_projects
         with patch.object(selector, 'eligible_projects', side_effect=lambda **k: inventory.append(1) or real(**k)):
-            # Timer passes every 30 minutes for a day: model-free, no schedule rewrite.
+            # Periodic checks every 30 minutes for a day: model-free, no wake, no schedule rewrite.
             for _ in range(DAY // 1800 - 1):
                 self.advance(1800)
                 self.assertTrue(recovery.reconcile_wake(self.queue, self.now))
-                self.assertEqual(self.dispatch()['runs'], 0)
+                self.assertEqual((self.queue.pending(), self.dispatch()['runs']), ([], 0))
             self.assertEqual((inventory, apply.read_schedule(self.selector)['scheduleSeq']), ([], seq))
             self.assertEqual(self._schedule(), (True, None))
-            wake, = self.queue.pending()
-            self.assertEqual(wake['due'], blocked_at + DAY)
+            self.assertEqual(self.ledger_due(), blocked_at + DAY)
             self.assertEqual(self.dispatch_due(), 1)
         self.assertEqual((self.ledger(), len(self.train_calls)), ([(job, 'applied', 4, 0)], 4))
         self.assertEqual((self._schedule(), self.queue.pending()), ((False, None), []))
@@ -98,16 +97,15 @@ class GlobalWakePlan(GlobalWakeFixture):
         self.assertEqual(self.calls('SELECT status,family FROM global_jobs WHERE job_id=?', (stale,)),
                          [('superseded', other)])
         self.assertEqual((len(self.train_calls), self.queue.pending()), (1, []))
-        # With an active pointer, the timer owes another family's day-old block nothing: the scan
-        # due alone sets the wake and the block stays as it is.
+        # With an active pointer, the check owes another family's day-old block nothing: the scan
+        # due alone is the ledger's due, no wake runs before it, and the block stays as it is.
         late = rules.CYCLE_PREFIX + rules.sha256_json(['c' * 64, evidence])[:20]
         self.released.run(RELEASE_JOB, json.dumps([str(self.selector), late, 'c' * 64, refs, evidence,
                                                   project['view'], self.now, [['failure', 'trainer_failed']] * 3]))
         self.advance(DAY + 1)
         apply.write_schedule(self.selector, next_check=self.now + rules.CHECK_INTERVAL_SECONDS)
         self.assertTrue(recovery.reconcile_wake(self.queue, self.now))
-        wake, = self.queue.pending()
-        self.assertEqual(wake['due'], self.now + rules.CHECK_INTERVAL_SECONDS)
+        self.assertEqual((self.queue.pending(), self.ledger_due()), ([], self.now + rules.CHECK_INTERVAL_SECONDS))
         self.assertEqual(self.calls('SELECT status FROM global_jobs WHERE job_id=?', (late,)), [('blocked',)])
 
     def test_an_open_job_of_another_family_closes_in_the_next_pass(self):
@@ -165,8 +163,7 @@ class GlobalWakePlan(GlobalWakeFixture):
         self.assertEqual(self.dispatch_due(), 1)
         self.assertEqual(self.calls('SELECT status,reason,retry_at FROM global_jobs'),
                          [('queued', recovery.REVOKED, self.now + rules.CHECK_INTERVAL_SECONDS)])
-        wake, = self.queue.pending()
-        self.assertEqual(wake['due'], self.now + rules.CHECK_INTERVAL_SECONDS)
+        self.assertEqual((self.queue.pending(), self.ledger_due()), ([], self.now + rules.CHECK_INTERVAL_SECONDS))
         self.assertEqual(self._drive(4), 1)
         rows = self.ledger()
         self.assertEqual((rows[0], rows[1][1], len(self.train_calls)), ((receipt, 'superseded', 1, 0), 'applied', 1))

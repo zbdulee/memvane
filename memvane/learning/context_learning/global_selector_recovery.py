@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import time
 
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.runtime.api import coordination_lock as _lock
@@ -19,11 +20,12 @@ from . import global_selector_wake as wake
 from .global_selector_hint import recovery_pending  # noqa: E402,F401  (the hook's light reader)
 
 REVOKED = wake.REVOKED
+# A wake the v1.1.16 writer delayed (runtime ``DELAYED_REASON``); this version offers run-now wakes only.
+RELEASED_DELAY_REASON = 'delayed'
 
 
 def _reconcile_locked(groot, queue, now):
-    # Read before the ledger: an offer after this read keeps its own due.
-    seen = queue.snapshot(rules.WAKE_KIND, str(groot), timeout=0)
+    """The periodic check: read the ledger only; offer a run-now wake once its due has come."""
     unknown_schedule = False
     try:
         schedule = owner._read_schedule(groot, strict=True) or {}
@@ -34,20 +36,43 @@ def _reconcile_locked(groot, queue, now):
     candidate = schedule.get('nextCheckAtEpoch')
     if rules.finite_timestamp(candidate) and candidate > now + rules.CHECK_INTERVAL_SECONDS:
         # The wall stepped back: the scan due is pulled in once and stored.
-        owner._write_schedule(groot, next_check=now + rules.CHECK_INTERVAL_SECONDS)
-    due = wake.next_due(groot, now, family=owner._target_family(groot, strict=True), scan_due=candidate, timeout=0)
+        schedule = owner._write_schedule(groot, next_check=now + rules.CHECK_INTERVAL_SECONDS)
+        candidate = schedule['nextCheckAtEpoch']
+    due = wake.next_due(groot, now, family=owner._target_family(groot, strict=True), scan_due=candidate,
+                        scan_input=schedule.get('inputDigest'), timeout=0)
     if due is None:
         if unknown_schedule:return True
         snapshot = owner._write_schedule(groot, complete_scan_seq=schedule.get('scheduleSeq', 0), pending=False)
         return snapshot is None  # A concurrent newer intent still needs a check.
-    due = wake.held(groot, due, now, schedule.get('scheduleSeq', 0), timeout=0)
-    delay = wake.wake_delay(due, now)
-    if delay is not None:
-        # The ledger's due is the wake's: a pending row moves to it either way. A running row, a new
-        # input's row and an offer after ``seen`` keep their due (pulled earlier only). A drop keeps the
-        # durable hint for the next tick.
-        queue.align(rules.WAKE_KIND, str(groot), now + delay, seen=seen, now=now, timeout=0, low=due)
+    if due <= now:
+        _offer_due(groot, queue, now)
     return True
+
+
+def _offer_due(groot, queue, now):
+    """One run-now wake for a due ledger. A row already there is kept, except a v1.1.16 delayed row
+    still ahead: a plain offer pulls that one to now (its delay was the released writer's)."""
+    target = str(groot)
+    released = any(row['kind'] == rules.WAKE_KIND and row['target'] == target and row['status'] == 'pending'
+                   and row['due'] > now and row['reason'] == RELEASED_DELAY_REASON for row in queue.pending())
+    # A drop keeps the durable due for the next tick.
+    queue.offer(rules.WAKE_KIND, target, now=now, **({} if released else {'if_missing': True}))
+
+
+def released_delay_not_due(row) -> bool:
+    """A v1.1.16 delayed wake whose ledger is not due yet: ACKed with no pass (ledger read only)."""
+    if not isinstance(row, dict) or row.get('reason') != RELEASED_DELAY_REASON:return False
+    now = time.time()
+    try:
+        groot = owner.global_root(create=False)
+        if not groot.is_dir():return True
+        schedule = owner._read_schedule(groot, strict=True) or {}
+        due = wake.next_due(groot, now, family=owner._target_family(groot, strict=True),
+                            scan_due=schedule.get('nextCheckAtEpoch'), scan_input=schedule.get('inputDigest'),
+                            write=False)
+    except (OSError, ValueError, sqlite3.Error):
+        return False  # Unknown: the pass decides.
+    return due is None or due > now
 
 
 def reconcile_wake(queue, now, *, home=None):
@@ -181,6 +206,27 @@ def with_open_contributors(groot, home, family, projects):
     return found
 
 
+def due_block_family(groot, home, now):
+    """The family of the first due trainer-failure block with a verified contributor, or None.
+
+    Read only: with no pointer and no eligible project inside the inventory bound, a pass picks the
+    family it rearms from the blocks' own contributors, so another family's block is never rearmed.
+    """
+    if not _ledger_tables(groot):return None
+    from .global_selector_read import _inspect_namespace
+    from .runtime_setup import learning_state_base
+    parent = learning_state_base(home) / 'live-selection'
+    with owner._db(groot, read_only=True) as db:
+        rows = db.execute('SELECT family,manifest,status,attempts,failures,retry_at,updated_at FROM global_jobs '
+                          'ORDER BY created_at,rowid').fetchall()
+    for row_family, raw, status, attempts, failures, retry_at, updated in rows:
+        if not wake.rearmable(status, failures, retry_at, attempts) or updated + rules.REARM_SECONDS > now:continue
+        for root in sorted({ref.get('namespaceRoot') for ref in _job_refs(raw) or () if isinstance(ref.get('namespaceRoot'), str)}):
+            if _inspect_namespace(parent / Path(root).name, strict=True, target_family=row_family) is not None:
+                return row_family
+    return None
+
+
 def close_other_families(groot, family, now, scan):
     """Open and rearmable rows of another model family never train with this inventory: replaced."""
     if not _ledger_tables(groot):return
@@ -258,7 +304,7 @@ def older_complete_batch(groot, family, cases, consumed, cycle_id, now, *, home=
             if hold is None:obsolete.append(old_id)
     _close_obsolete(groot, obsolete, now, scan)
     if hold is not None:
-        return WakeRetry('global_contributor_unverified', int(wake.wake_delay(hold, now)))
+        return WakeRetry('global_contributor_unverified', max(1, int(hold - now)))
     return chosen
 
 

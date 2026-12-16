@@ -23,7 +23,8 @@ class GlobalWakeRecovery(GlobalWakeFixture):
             return runtime_work.drain(self.queue, execute=callback, ready=lambda: True,
                                       wall=lambda: self.now, clock=lambda: self.tick, max_runs=1)
 
-    def _activation_fault(self, hold, unlock):
+    def _activation_fault(self, hold, unlock, *, kept):
+        """``kept``: the pass could not write its ledger, so the runtime keeps the claimed wake."""
         lock = []
         self.assertEqual(self.offer(), 'queued')
         def after_activated(stage):
@@ -36,12 +37,13 @@ class GlobalWakeRecovery(GlobalWakeFixture):
             self.assertEqual(len(self.train_calls), 1)
             self.assertEqual([entry[0] for entry in self.verify_calls], ['prepare', 'prepare', 'activate'])
             self.assertEqual(self.calls("SELECT count(*) FROM global_jobs WHERE status='blocked'"), [(0,)])
-            pending, = self.queue.pending()
-            self.assertEqual((pending['attempts'], pending['status']), (0, 'pending'))
+            rows = self.queue.pending()
         finally:
             for entry in lock:unlock(entry)
-        self.advance(pending['due']-self.now)
-        self.assertEqual(self.dispatch()['runs'], 1)
+        self.assertEqual([(row['reason'], row['attempts'], row['status']) for row in rows],
+                         [(selector.LEDGER_UNWRITABLE, 0, 'pending')] if kept else [])
+        if not kept:self.assertGreater(self.ledger_due(), self.now)
+        self.assertEqual(self.dispatch_due(), 1)
         self.assertEqual((len(self.train_calls), len(self.verify_calls), len(self.queue.pending())), (1, 3, 0))
         self.assertEqual(apply.read_pointer(self.selector), applied)
         scheduled = apply.read_schedule(self.selector)
@@ -50,26 +52,24 @@ class GlobalWakeRecovery(GlobalWakeFixture):
         self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(1,)])
         self.assertEqual(self.calls("SELECT count(*) FROM global_jobs WHERE status='applied'"), [(1,)])
 
-    def test_global_due_scope_resource_deferred_never_acks(self):
+    def test_global_due_scope_resource_deferred_keeps_the_obligation(self):
         self.assertEqual(self.offer(), 'queued')
         durable = apply.read_schedule(self.selector)
         with patch.object(project_scope, 'require', side_effect=ResourceDeferred('learning_deferred_inference')):
             self.assertEqual(self.dispatch()['runs'], 1)
-        row, = self.queue.pending()
-        self.assertEqual((row['reason'], row['attempts'], row['status']), ('learning_deferred_inference', 0, 'pending'))
-        self.assertEqual((apply.read_schedule(self.selector), len(self.train_calls)), (durable, 0))
-        self.advance(row['due']-self.now)
-        self.assertEqual(self.dispatch()['runs'], 1)
+        # The wake is ACKed; the scan due stays in the ledger, held one retry.
+        self.assertEqual((self.queue.pending(), apply.read_schedule(self.selector), len(self.train_calls)),
+                         ([], durable, 0))
+        self.assertEqual(self.ledger_due(), self.now + 60)
+        self.assertEqual(self.dispatch_due(), 1)
         self.assertEqual((len(self.queue.pending()), len(self.train_calls)), (0, 1))
 
     def test_global_gold_read_error_preserves_due_wake_and_batch(self):
         self.assertEqual(self.offer(), 'queued')
         with patch.object(read, '_open_project_db', side_effect=sqlite3.OperationalError('database is locked')):
             self.assertEqual(self.dispatch()['runs'], 1)
-        row, = self.queue.pending()
-        self.assertEqual((row['reason'], row['attempts'], len(self.train_calls)), ('global_gold_unverified', 0, 0))
-        self.advance(row['due']-self.now)
-        self.assertEqual(self.dispatch()['runs'], 1)
+        self.assertEqual((self.queue.pending(), self.ledger_due(), len(self.train_calls)), ([], self.now + 60, 0))
+        self.assertEqual(self.dispatch_due(), 1)
         self.assertEqual((len(self.queue.pending()), len(self.train_calls)), (0, 1))
 
     def test_global_schedule_only_retry_recovers_without_project_handoff(self):
@@ -79,11 +79,9 @@ class GlobalWakeRecovery(GlobalWakeFixture):
         self.assert_no_jobs_or_cycles()
         due = apply.read_schedule(self.selector)['nextCheckAtEpoch']
         self.assertTrue(self.timer_pass())
-        wake, = self.queue.pending()
-        self.assertEqual(wake['due'], due)
+        self.assertEqual((self.queue.pending(), self.ledger_due()), ([], due))
         self.assertEqual(self.dispatch()['runs'], 0)
-        self.advance(due-self.now)
-        self.assertEqual(self.dispatch()['runs'], 1)
+        self.assertEqual(self.dispatch_due(), 1)
         self.assertEqual((len(self.train_calls), len(self.calls('SELECT job_id FROM global_jobs'))), (1, 1))
 
     def test_global_cold_preflight_matches_training_reserve_without_attempt(self):
@@ -232,7 +230,7 @@ class GlobalWakeRecovery(GlobalWakeFixture):
             fd = runtime.coordination_lock(self.selector / 'global-schedule.lock')
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return fd
-        self._activation_fault(hold, os.close)
+        self._activation_fault(hold, os.close, kept=False)
 
     def test_activated_sqlite_contention_reconciles_without_second_apply(self):
         def hold():
@@ -240,7 +238,7 @@ class GlobalWakeRecovery(GlobalWakeFixture):
             db.execute('PRAGMA busy_timeout=0')
             db.execute('BEGIN IMMEDIATE')
             return db
-        self._activation_fault(hold, sqlite3.Connection.close)
+        self._activation_fault(hold, sqlite3.Connection.close, kept=True)
 
     def test_v1116_global_resource_retry_auto_recovers_current_job(self):
         job_id = self.release_job(self.now-11000, ('resource', 'learning_deferred_resource'))
@@ -291,9 +289,8 @@ class GlobalWakeRecovery(GlobalWakeFixture):
 
     def test_global_failure_block_settles_schedule_without_timer_spin(self):
         self.assertEqual(self.offer(), 'queued')
-        for attempt in range(3):
-            if attempt:self.advance(self.queue.pending()[0]['due']-self.now)
-            self.assertEqual(self.dispatch(trainer_factory=lambda _: _RecordingTrainer(self.train_calls, fail=True))['runs'], 1)
+        for _attempt in range(3):
+            self.assertEqual(self.dispatch_due(trainer_factory=lambda _: _RecordingTrainer(self.train_calls, fail=True)), 1)
         self.assertEqual(self.ledger()[0][1:], ('blocked', 3, 3))
         self._assert_waits_for_rearm(3)
 
@@ -305,10 +302,8 @@ class GlobalWakeRecovery(GlobalWakeFixture):
         self.assertEqual(self.offer(), 'queued')
         dues = []
         for attempt in range(3):
-            if attempt:
-                dues.append(self.queue.pending()[0]['due']-self.now)
-                self.advance(dues[-1])
-            self.assertEqual(self.dispatch(trainer_factory=lambda _: Missing(self.train_calls))['runs'], 1)
+            if attempt:dues.append(self.ledger_due()-self.now)
+            self.assertEqual(self.dispatch_due(trainer_factory=lambda _: Missing(self.train_calls)), 1)
         self.assertEqual(dues, [rules.CHECK_INTERVAL_SECONDS] * 2)
         self.assertEqual((self.calls('SELECT status,reason,attempts,failures FROM global_jobs'), len(self.train_calls)),
                          ([('blocked', 'trainer_os_error:ENOENT', 3, 3)], 3))

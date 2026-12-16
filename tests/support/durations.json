@@ -82,7 +82,7 @@
  "memvane/learning/tests/globalrecovery/test_global_admission_released_1117.py": 154.8,
  "memvane/learning/tests/globalwake/test_global_admission_handoff_1117.py": 139.6,
  "memvane/learning/tests/globalwake/test_global_admission_ledger_1117.py": 51.7,
- "memvane/learning/tests/globalwake/test_global_admission_pace_1117.py": 80.0,
+ "memvane/learning/tests/globalwake/test_global_admission_resync_1117.py": 124.0,
  "memvane/learning/tests/globalwake/test_global_admission_wake_1117.py": 164.1,
  "memvane/learning/tests/globalwake/test_global_admission_wake_matrix_1117.py": 108.5,
  "memvane/learning/tests/integration/test_adapter_profile_114.py": 2.9,

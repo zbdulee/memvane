@@ -122,8 +122,15 @@ class GlobalWakeFixture(_TwoProjectGlobalFixture):
         with selector._db(self.selector, read_only=True) as db:
             return db.execute(statement, params).fetchall()
 
-    def offer(self, *, delay=0):
-        return self.queue.offer(rules.WAKE_KIND, str(self.selector), delay=delay, now=self.now, if_missing=not delay)
+    def offer(self):
+        """A run-now wake, the only kind the Selector offers."""
+        return self.queue.offer(rules.WAKE_KIND, str(self.selector), now=self.now, if_missing=True)
+
+    def ledger_due(self):
+        """The ledger's due as the periodic check reads it."""
+        schedule = apply.read_schedule(self.selector) or {}
+        return wake.next_due(self.selector, self.now, family=selector._target_family(self.selector, strict=True),
+                             scan_due=schedule.get('nextCheckAtEpoch'), scan_input=schedule.get('inputDigest'))
 
     def _stop_at(self, boundary):
         def stop(stage):
@@ -132,16 +139,24 @@ class GlobalWakeFixture(_TwoProjectGlobalFixture):
         return stop
 
     def dispatch_due(self, **overrides):
-        """Dispatch the one pending wake at its due: every wake is due at least one floor later."""
+        """Dispatch at the ledger's due: the clock moves there, the periodic check offers the run-now wake.
+
+        A wake already queued dispatches at its own due: a run-now wake, or the runtime's retry of a
+        pass that could not write its ledger.
+        """
+        if not self.queue.pending():
+            due = self.ledger_due()
+            self.assertIsNotNone(due, 'nothing is owed')
+            self.advance(max(0., due - self.now))
+            self.assertTrue(recovery.reconcile_wake(self.queue, self.now))
         pending, = self.queue.pending()
+        self.assertTrue(pending['due'] <= self.now or pending['reason'] == selector.LEDGER_UNWRITABLE, pending)
         self.advance(max(0., pending['due'] - self.now))
         return self.dispatch(**overrides)['runs']
 
     def timer_pass(self):
-        """One model-free timer pass; a wake it registers is due one floor later, and the clock moves there."""
-        owed = recovery.reconcile_wake(self.queue, self.now)
-        self.advance(wake.FLOOR_SECONDS)
-        return owed
+        """One periodic check at the current time; a wake it offers is run-now."""
+        return recovery.reconcile_wake(self.queue, self.now)
 
     def advance(self, seconds):
         self.now += seconds
@@ -199,32 +214,34 @@ class GlobalWakeFixture(_TwoProjectGlobalFixture):
         return saved['reconcilePending'], saved['nextCheckAtEpoch']
 
     def _drive(self, limit, **overrides):
-        """Timer passes and due wakes until nothing is owed: the compute runs it took.
+        """Periodic checks and the wakes they offer until nothing is owed: the compute runs it took.
 
-        Every wake the product leaves after a pass is due later than that pass (delay > 0).
-        Without a wake, an owed obligation is a model-free wait: the next timer pass comes
-        one check interval later.
+        The queue never holds a future Selector wake. While an obligation is owed and its due is
+        ahead, the clock moves to that due and the check runs again; a pass leaves the ledger's
+        next due later than its end (``settle_pass``), so a pass never repeats at the same time.
         """
         runs = 0
         for _ in range(limit):
             owed = recovery.reconcile_wake(self.queue, self.now)
             rows = self.queue.pending()
-            self.assertTrue(all(row['due'] > self.now for row in rows), rows)
+            self.assertTrue(all(row['due'] <= self.now for row in rows), rows)
             if not rows:
                 if not owed:return runs
-                self.advance(rules.CHECK_INTERVAL_SECONDS)
+                due = self.ledger_due()
+                self.assertGreater(due, self.now)
+                self.advance(due - self.now)
                 continue
-            self.advance(min(row['due'] for row in rows) - self.now)
             runs += self.dispatch(**overrides)['runs']
-            self.assertTrue(all(row['due'] > self.now for row in self.queue.pending()), self.queue.pending())
+            self.assertEqual(self.queue.pending(), [])
+            due = self.ledger_due()
+            self.assertTrue(due is None or due > self.now, (due, self.now))
         self.fail(f'not settled within {limit} passes: {self.ledger()} {self.queue.pending()}')
 
     def _block(self):
         failing = lambda _: _RecordingTrainer(self.train_calls, fail=True)
         self.assertEqual(self.offer(), 'queued')
-        for attempt in range(3):
-            if attempt:self.advance(self.queue.pending()[0]['due'] - self.now)
-            self.assertEqual(self.dispatch(trainer_factory=failing)['runs'], 1)
+        for _attempt in range(3):
+            self.assertEqual(self.dispatch_due(trainer_factory=failing), 1)
         job, = self.ledger()
         self.assertEqual(job[1:], ('blocked', 3, 3))
         return job[0]

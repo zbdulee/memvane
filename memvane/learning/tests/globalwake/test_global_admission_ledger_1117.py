@@ -10,7 +10,6 @@ from memvane.learning.context_learning import global_selector as selector
 from memvane.learning.context_learning import global_selector_apply as metadata
 from memvane.learning.context_learning import global_selector_recovery as recovery
 from memvane.learning.context_learning import global_selector_rules as rules
-from memvane.learning.context_learning import global_selector_wake as wake
 from memvane.runtime import api as runtime, runtime_work
 from memvane.runtime.types import WakeRetry
 from tests.support.case import FixtureCase
@@ -50,14 +49,15 @@ class LedgerRecovery(FixtureCase):
         with selector._db(self.target, read_only=True) as connection:
             return connection.execute('SELECT job_id,status,attempts,failures,retry_at FROM global_jobs').fetchone()
 
-    def offer(self, *, delay=0):
-        return self.queue.offer(rules.WAKE_KIND, str(self.target), now=self.now, delay=delay)
+    def offer(self):
+        return self.queue.offer(rules.WAKE_KIND, str(self.target), now=self.now)
 
     def reconcile(self):
-        """One timer pass; a wake it registers is due one floor later, and the clock moves there."""
-        owed = recovery.reconcile_wake(self.queue, self.now, home=self.home)
-        self.now += wake.FLOOR_SECONDS
-        return owed
+        """One periodic check at the current time; a wake it offers is run-now."""
+        return recovery.reconcile_wake(self.queue, self.now, home=self.home)
+
+    def selector_rows(self):
+        return [row for row in self.queue.pending() if row['kind'] == rules.WAKE_KIND]
 
     def drain(self, execute):
         return runtime_work.drain(self.queue, execute=execute, ready=lambda: True,
@@ -77,30 +77,45 @@ class LedgerRecovery(FixtureCase):
     def test_global_wake_commit_before_spawn_survives_restart(self):
         self.write_job()
         self.defer()
-        self.offer(delay=int(self.job()[4]-self.now))
+        self.now = self.job()[4]
+        self.assertTrue(self.reconcile())
         before, = self.queue.pending()
         self.queue = runtime.wake_queue(self.queue.root, wall=lambda: self.now)
         self.assertTrue(self.reconcile())
         self.assertEqual(self.queue.pending(), [before])
-        self.now = before['due']
         calls = []
         self.assertEqual(self.drain(lambda row: calls.append(row['revision']) or True)['runs'], 1)
         self.assertEqual(calls, [before['revision']])
 
-    def test_global_retained_wake_rechecks_job_due_after_promotion(self):
+    def test_global_check_offers_nothing_before_the_ledger_due(self):
+        self.write_job()
+        self.defer()
+        due = self.job()[4]
+        self.now = due - 1
+        self.assertTrue(self.reconcile())
+        self.assertEqual(self.queue.pending(), [])
+        self.now = due
+        self.assertTrue(self.reconcile())
+        row, = self.queue.pending()
+        self.assertEqual((row['kind'], row['due'], row['reason']), (rules.WAKE_KIND, due, None))
+
+    def test_global_retained_wake_runs_after_promotion(self):
         self.write_job()
         self.defer()
         with patch.object(runtime_work, 'MAX_WAKES', 2):
             self.queue.offer('laya-sync', '/synthetic/a', now=self.now)
             self.queue.offer('laya-sync', '/synthetic/b', now=self.now)
             self.assertTrue(self.reconcile())
-            self.assertEqual(sum(row['kind']==rules.WAKE_KIND for row in self.queue.pending()), 0)
+            with self.queue.connect() as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM wake_overflow WHERE kind=?',
+                                            (rules.WAKE_KIND,)).fetchone()[0], 0)
+            self.now = self.job()[4]
+            self.assertTrue(self.reconcile())
+            self.assertEqual(self.selector_rows(), [])
             self.drain(lambda _: True)
             self.drain(lambda _: True)
             row, = self.queue.pending()
-            self.assertEqual((row['kind'], row['due']), (rules.WAKE_KIND, self.job()[4]))
-            self.assertEqual(self.drain(lambda _: self.fail('woke before job due'))['runs'], 0)
-            self.now = row['due']
+            self.assertEqual((row['kind'], row['due']), (rules.WAKE_KIND, self.now))
             handled = []
             self.assertEqual(self.drain(lambda wake: handled.append(wake['id']) or True)['runs'], 1)
             self.assertEqual((handled, self.queue.pending()), ([row['id']], []))
@@ -109,21 +124,23 @@ class LedgerRecovery(FixtureCase):
         self.write_job()
         self.defer()
         original = self.job()
+        self.now = original[4]
         with patch.object(runtime_work, 'MAX_WAKES', 2), patch.object(runtime_work.wake_policy, 'MAX_OVERFLOW', 0):
             self.queue.offer('laya-sync', '/synthetic/a', now=self.now)
             self.queue.offer('laya-sync', '/synthetic/b', now=self.now)
             self.assertTrue(self.reconcile())
-            self.assertEqual(sum(row['kind']==rules.WAKE_KIND for row in self.queue.pending()), 0)
+            self.assertEqual(self.selector_rows(), [])
             self.drain(lambda _: True)
             self.drain(lambda _: True)
             self.assertTrue(self.reconcile())
             row, = self.queue.pending()
-            self.assertEqual((row['due'], self.job()), (original[4], original))
+            self.assertEqual((row['due'], self.job()), (self.now, original))
 
     def test_global_reconcile_retries_transient_store_failure(self):
         self.write_job()
         self.defer()
         original = self.job()
+        self.now = original[4]
         with sqlite3.connect(self.target/rules.DATABASE_NAME) as db:
             db.execute('PRAGMA busy_timeout=0')
             db.execute('BEGIN EXCLUSIVE')
@@ -132,8 +149,6 @@ class LedgerRecovery(FixtureCase):
         self.assertTrue(self.reconcile())
         wake, = self.queue.pending()
         self.assertEqual((wake['due'], self.job()), (original[4], original))
-        self.assertEqual(self.drain(lambda _: self.fail('ran before ledger due'))['runs'], 0)
-        self.now = wake['due']
         self.assertEqual(self.drain(lambda _: True)['runs'], 1)
 
     def test_global_retry_wall_rollback_does_not_extend_beyond_interval(self):
@@ -146,11 +161,9 @@ class LedgerRecovery(FixtureCase):
         revised = self.job()
         self.assertEqual(revised, (*original[:4], stepped_back+10800))
         self.assertTrue(self.reconcile())
-        self.assertEqual(self.job(), revised)
-        pending, = self.queue.pending()
-        self.assertEqual(pending['due'], revised[4])
-        self.assertEqual(self.drain(lambda _: self.fail('dispatched before rebased due'))['runs'], 0)
+        self.assertEqual((self.job(), self.queue.pending()), (revised, []))
         self.now = revised[4]
+        self.assertTrue(self.reconcile())
         self.assertEqual(self.drain(lambda _: True)['runs'], 1)
         self.assertEqual(self.queue.pending(), [])
 
@@ -175,13 +188,14 @@ class LedgerRecovery(FixtureCase):
         self.write_job()
         self.defer()
         saved = metadata.write_schedule(self.target, next_check=self.now+5)
-        with patch.object(self.queue, 'align', side_effect=Interrupted):
+        self.now = self.job()[4]
+        with patch.object(self.queue, 'offer', side_effect=Interrupted):
             with self.assertRaises(Interrupted):self.reconcile()
         self.assertEqual(self.queue.pending(), [])
         self.assertEqual(metadata.read_schedule(self.target), saved)
         self.assertTrue(recovery.recovery_pending(home=self.home))
         self.assertTrue(self.reconcile())
-        self.assertEqual((len(self.queue.pending()), self.queue.pending()[0]['due']), (1, self.job()[4]))
+        self.assertEqual((len(self.queue.pending()), self.queue.pending()[0]['due']), (1, self.now))
 
     def test_global_idle_hint_prevents_repeat_hook_timer_spawn(self):
         legacy = 'from memvane.learning.context_learning.global_selector_apply import write_schedule; ' \
@@ -265,20 +279,17 @@ class LedgerWakeRecovery(GlobalWakeFixture):
                                         wall=lambda: self.now, clock=lambda: self.tick, max_runs=1)
         return result['runs'], seen
 
-    def test_global_retry_keeps_reoffered_revision_at_settlement(self):
+    def test_global_yield_leaves_the_ledger_due_and_no_wake(self):
         self.assertEqual(self.offer(), 'queued')
-        before, = self.queue.pending()
         trainer = lambda _: _YieldOnce(self.train_calls)
         self.assertEqual(self.dispatch(trainer_factory=trainer)['runs'], 1)
         saved = self.job()
-        row, = self.queue.pending()
         # The yield is not a trainer attempt: the attempt the start counted is given back.
         self.assertEqual(saved[1:4], ('deferred_resource', 0, 0))
-        self.assertEqual(row['revision'], before['revision'])
-        self.assertEqual((row['due'], row['attempts'], row['status']), (saved[4], 0, 'pending'))
-        self.assertEqual(self.dispatch(trainer_factory=trainer)['runs'], 0)
-        self.advance(row['due']-self.now)
-        self.assertEqual(self.dispatch(trainer_factory=trainer)['runs'], 1)
+        self.assertEqual((self.queue.pending(), self.ledger_due()), ([], saved[4]))
+        self.assertTrue(self.timer_pass())
+        self.assertEqual(self.queue.pending(), [])
+        self.assertEqual(self.dispatch_due(trainer_factory=trainer), 1)
         self.assertEqual((self.job()[:3], len(self.train_calls), self.queue.pending()), ((saved[0], 'applied', 1), 2, []))
 
     def _crash_after_deferral(self):
@@ -297,12 +308,13 @@ class LedgerWakeRecovery(GlobalWakeFixture):
         return saved
 
     def _due_then_once(self, saved):
-        row, = self.queue.pending()
-        self.assertEqual((row['due'], self.job(), len(self.train_calls)), (saved[4], saved, 1))
-        self.assertEqual(self.kinds(), (0, []))
+        self.assertEqual((self.queue.pending(), self.ledger_due(), self.job(), len(self.train_calls)),
+                         ([], saved[4], saved, 1))
         self.advance(saved[4] - self.now - 1)
+        self.assertTrue(self.timer_pass())
         self.assertEqual((self.kinds(), len(self.train_calls)), ((0, []), 1))
         self.advance(1)
+        self.assertTrue(self.timer_pass())
         self.assertEqual(self.kinds(), (1, [rules.WAKE_KIND]))
         self.assertEqual((self.job()[:3], len(self.train_calls), self.queue.pending()), ((saved[0], 'applied', 2), 2, []))
 
@@ -310,7 +322,7 @@ class LedgerWakeRecovery(GlobalWakeFixture):
         saved = self._crash_after_deferral()
         wake, = self.queue.pending()
         self.assertEqual(wake['status'], 'running')
-        # The reclaimed wake finds the job before its due and takes the ledger due.
+        # The reclaimed wake finds the job before its due: the pass changes nothing and is ACKed.
         self.assertEqual(self.kinds(), (1, [rules.WAKE_KIND]))
         self._due_then_once(saved)
 
@@ -320,8 +332,7 @@ class LedgerWakeRecovery(GlobalWakeFixture):
         wake_root.mkdir(mode=0o700)
         self.queue = runtime.wake_queue(wake_root, wall=lambda: self.now)
         self.assertTrue(self.timer_pass())
-        row, = self.queue.pending()
-        self.assertEqual((row['kind'], row['target']), (rules.WAKE_KIND, str(self.selector)))
+        self.assertEqual(self.queue.pending(), [])
         self._due_then_once(saved)
 
     def test_v1116_bootstrap_reconciles_future_job_at_original_due(self):
@@ -330,14 +341,14 @@ class LedgerWakeRecovery(GlobalWakeFixture):
         self.assertEqual(released[:2], (job, 'deferred'))
         self.assertGreater(released[4], self.now)
         self.assertTrue(self.timer_pass())
-        row, = self.queue.pending()
-        self.assertEqual((row['due'], self.job()), (released[4], (job, 'deferred_resource', *released[2:])))
+        self.assertEqual((self.queue.pending(), self.job()), ([], (job, 'deferred_resource', *released[2:])))
         self.assertEqual((self.kinds(), len(self.train_calls)), ((0, []), 0))
         self.advance(released[4] - self.now)
+        self.assertTrue(self.timer_pass())
         self.assertEqual(self.kinds(), (1, [rules.WAKE_KIND]))
         self.assertEqual((self.job()[:2], len(self.train_calls), self.queue.pending()), ((job, 'applied'), 1, []))
 
-    def test_global_transient_wake_at_old_cap_is_retained(self):
+    def test_global_transient_failures_keep_the_obligation_in_the_ledger(self):
         import errno
         from memvane.learning.context_learning import global_selector_read as read
         self.offer()
@@ -349,30 +360,26 @@ class LedgerWakeRecovery(GlobalWakeFixture):
         self.assertEqual(original['attempts'], 287)
         from memvane.learning.context_learning import project_scope
         causes = (
-            ('learning_deferred_inference',
-             lambda: patch.object(project_scope, 'require', side_effect=ResourceDeferred('learning_deferred_inference'))),
-            ('global_inventory_unverified',
-             lambda: patch.object(read, '_verified_namespace', side_effect=OSError(errno.EIO, 'io'))),
-            ('global_gold_unverified',
-             lambda: patch.object(read, '_open_project_db', side_effect=sqlite3.OperationalError('database is locked'))),
+            lambda: patch.object(project_scope, 'require', side_effect=ResourceDeferred('learning_deferred_inference')),
+            lambda: patch.object(read, '_verified_namespace', side_effect=OSError(errno.EIO, 'io')),
+            lambda: patch.object(read, '_open_project_db', side_effect=sqlite3.OperationalError('database is locked')),
         )
-        for reason, fault in causes:
+        # Each transient stop is ACKed: the scan due it left is held in the ledger, never dropped.
+        for fault in causes:
             with fault():
-                self.assertEqual(self.dispatch()['runs'], 1)
-            wake, = self.queue.pending()
-            self.assertEqual((wake['revision'], wake['attempts'], wake['reason']), (original['revision'], 287, reason))
-            self.advance(wake['due']-self.now)
-        for lock, reason in (('global-schedule.lock', 'global_schedule_busy'), ('global-apply.lock', 'apply_busy')):
+                self.assertEqual(self.dispatch_due(), 1)
+            self.assertEqual(self.queue.pending(), [])
+            self.assertGreater(self.ledger_due(), self.now)
+        for lock in ('global-schedule.lock', 'global-apply.lock'):
             fd = runtime.coordination_lock(self.selector/lock)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                self.assertEqual(self.dispatch()['runs'], 1)
+                self.assertEqual(self.dispatch_due(), 1)
             finally:
                 os.close(fd)
-            wake, = self.queue.pending()
-            self.assertEqual((wake['revision'], wake['attempts'], wake['reason']), (original['revision'], 287, reason))
-            self.advance(wake['due']-self.now)
-        self.assertEqual(self.dispatch()['runs'], 1)
+            self.assertEqual(self.queue.pending(), [])
+            self.assertGreater(self.ledger_due(), self.now)
+        self.assertEqual(self.dispatch_due(), 1)
         self.assertEqual((self.ledger()[0][1], len(self.train_calls), self.queue.pending()), ('applied', 1, []))
 
     def test_global_job_due_wins_across_schedule_write_crash(self):
@@ -386,13 +393,12 @@ class LedgerWakeRecovery(GlobalWakeFixture):
                 def interrupt(*args, **kwargs):
                     if after:write(*args, **kwargs)
                     raise Interrupted()
-                # The project handoff's schedule write stops before or after its rename.
+                # New gold not yet handed off; its handoff's schedule write stops before or after its rename.
+                with patch.object(selector, 'schedule_if_needed', return_value={'status': 'scheduled', 'freshGold': 1}):
+                    self.add_gold()
                 with patch.object(selector, '_write_schedule', side_effect=interrupt):
                     with self.assertRaises(Interrupted):selector.schedule_if_needed(now=self.now, queue=self.queue)
                 self.assertTrue(self.timer_pass())
-                row, = self.queue.pending()
-                self.assertEqual((row['due'], self.job()), (saved[4], saved))
-                self.assertEqual((self.dispatch()['runs'], len(self.train_calls)), (0, 1))
-        self.advance(saved[4]-self.now)
-        self.assertEqual(self.dispatch()['runs'], 1)
+                self.assertEqual((self.queue.pending(), self.ledger_due(), self.job()), ([], saved[4], saved))
+        self.assertEqual(self.dispatch_due(), 1)
         self.assertEqual(len(self.train_calls), 2)

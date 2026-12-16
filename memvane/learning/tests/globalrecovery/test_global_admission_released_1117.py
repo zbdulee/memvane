@@ -20,10 +20,9 @@ class ReleasedGlobalRecovery(GlobalWakeFixture):
         self.assertTrue(self.timer_pass())
         with patch.object(self.coord, 'priority_work', return_value=True):
             self.assertEqual(self.dispatch()['runs'], 1)
-        waiting, = self.queue.pending()
-        self.assertEqual((self.ledger(), len(self.train_calls)), ([(job_id, 'deferred_priority', 1, 0)], 0))
-        self.advance(waiting['due']-self.now)
-        self.assertEqual(self.dispatch()['runs'], 1)
+        self.assertEqual((self.queue.pending(), self.ledger(), len(self.train_calls)),
+                         ([], [(job_id, 'deferred_priority', 1, 0)], 0))
+        self.assertEqual(self.dispatch_due(), 1)
         self.assertEqual((self.ledger(), len(self.train_calls)), ([(job_id, 'applied', 2, 0)], 1))
 
     def test_v1116_global_yield_retry_preserves_recovery_evidence(self):
@@ -72,23 +71,21 @@ class ReleasedGlobalRecovery(GlobalWakeFixture):
         current = self.release_job(self.now-6400, ('resource', 'learning_deferred_resource'))
         passed_at = self.now
         self.assertTrue(self.timer_pass())
-        waiting, = self.queue.pending()
-        self.assertEqual(waiting['due'], passed_at+4400)
+        self.assertEqual((self.queue.pending(), self.ledger_due()), ([], passed_at+4400))
         self.assertEqual((self.dispatch()['runs'], len(self.train_calls)), (0, 0))
-        self.advance(waiting['due']-self.now)
-        self.assertEqual(self.dispatch()['runs'], 1)
+        self.assertEqual(self.dispatch_due(), 1)
+        self.assertEqual(self.now, passed_at+4400)
         self.assertEqual(self.ledger(), [(old, 'superseded', 1, 0), (current, 'applied', 2, 0)])
         self.assertEqual((len(self.train_calls), len(self.queue.pending())), (1, 0))
 
     def test_global_retryable_failure_has_failure_label_and_can_apply(self):
         self.assertEqual(self.offer(), 'queued')
         for failures in (1, 2):
-            self.assertEqual(self.dispatch(trainer_factory=lambda _: _RecordingTrainer(self.train_calls, fail=True))['runs'], 1)
-            waiting, = self.queue.pending()
+            self.assertEqual(self.dispatch_due(trainer_factory=lambda _: _RecordingTrainer(self.train_calls, fail=True)), 1)
+            self.assertEqual(self.queue.pending(), [])
             self.assertEqual(self.ledger()[0][1:], ('retry_failed', failures, failures))
             self.assertEqual(selector.inspect_global_selector()['currentJob']['status'], 'retry_failed')
-            self.advance(waiting['due']-self.now)
-        self.assertEqual(self.dispatch()['runs'], 1)
+        self.assertEqual(self.dispatch_due(), 1)
         self.assertEqual(self.ledger()[0][1:], ('applied', 3, 2))
         self.assertEqual((self.queue.pending(), len(self.train_calls)), ([], 3))
 
@@ -100,10 +97,12 @@ class ReleasedGlobalRecovery(GlobalWakeFixture):
         self.assertEqual(self.offer(), 'queued')
         with patch.object(project_scope, 'require', side_effect=ResourceDeferred('learning_deferred_inference')):
             self.assertEqual(self.dispatch()['runs'], 1)
-        self.assertEqual((self.ledger(), len(self.train_calls)), (original, 0))
-        pending, = self.queue.pending()
-        self.advance(pending['due']-self.now)
-        self.assertEqual(self.dispatch()['runs'], 1)
+        # Nothing is superseded; the pass's ledger read names the released deferral by its reason.
+        self.assertEqual(([(row[0], row[2], row[3]) for row in self.ledger()], len(self.train_calls)),
+                         ([(row[0], row[2], row[3]) for row in original], 0))
+        self.assertEqual([row[1] for row in self.ledger()], ['deferred', 'deferred_resource'])
+        self.assertEqual(self.queue.pending(), [])
+        self.assertEqual(self.dispatch_due(), 1)
         self.assertEqual(self.ledger(), [(old, 'superseded', 1, 0), (latest, 'applied', 2, 0)])
 
     def test_v1116_unknown_defer_reason_retains_retry_and_safe_label(self):
@@ -144,9 +143,8 @@ class ReleasedGlobalRecovery(GlobalWakeFixture):
         self.assertTrue(self.timer_pass())
         self.assertEqual(self.dispatch()['runs'], 1)
         self.assertEqual(self.ledger(), [(first, 'applied', 1, 0), (overlapping, 'queued', 1, 0)])
-        waiting, = self.queue.pending()
-        self.advance(waiting['due']-self.now)
-        self.assertEqual(self.dispatch()['runs'], 1)
+        self.assertEqual(self.queue.pending(), [])
+        self.assertEqual(self.dispatch_due(), 1)
         rows = self.ledger()
         self.assertEqual(rows[:2], [(first, 'applied', 1, 0), (overlapping, 'superseded', 1, 0)])
         self.assertEqual((rows[2][1], len(self.train_calls), self.queue.pending()), ('applied', 1, []))

@@ -8,12 +8,11 @@ from __future__ import annotations as _annotations
 
 # Wake queue.
 
-def request(kind, target='', *, start=True, pull_due=False, delay=0, earliest=False, due=None, seen=None, low=None):
+def request(kind, target='', *, start=True, pull_due=False, delay=0):
     from memvane.runtime.runtime_work import request as implementation
     args = (kind, target) if target != '' else (kind,)
     given = {key: value for key, value, default in (
-        ('start', start, True), ('pull_due', pull_due, False), ('delay', delay, 0), ('earliest', earliest, False),
-        ('due', due, None), ('seen', seen, None), ('low', low, None))
+        ('start', start, True), ('pull_due', pull_due, False), ('delay', delay, 0))
         if value is not default and value != default}
     return implementation(*args, **given)
 

@@ -88,12 +88,12 @@ class GlobalApplyRecovery(GlobalWakeFixture):
         self.assertEqual(self.offer(), 'queued')
         with patch.object(project_scope, 'require', side_effect=ResourceDeferred('learning_deferred_inference')):
             self.assertEqual(self.dispatch()['runs'], 1)
-        wake, = self.queue.pending()
-        self.assertEqual((wake['reason'], wake['attempts']), ('learning_deferred_inference', 0))
+        # The wake is ACKed; the open journal is held one retry in the ledger.
+        self.assertEqual(self.queue.pending(), [])
+        self.assertGreater(self.ledger_due(), self.now)
         self.assertEqual((apply.read_journal(self.selector), apply.read_pointer(self.selector)), (intent, pointer))
         self.assertEqual((len(self.train_calls), self.calls('SELECT count(*) FROM global_consumption')), (1, [(0,)]))
-        self.advance(wake['due'] - self.now)
-        self.assertEqual(self.dispatch()['runs'], 1)
+        self.assertEqual(self.dispatch_due(), 1)
         self.assertEqual((len(self.train_calls), self.queue.pending()), (1, []))
         self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(1,)])
     def test_v1116_old_completed_receipt_wins_over_new_batch_after_crash(self):
@@ -106,8 +106,7 @@ class GlobalApplyRecovery(GlobalWakeFixture):
         self.assertEqual((self.ledger(), len(self.train_calls)), ([(old, 'applied', 1, 0)], 0))
         self.assertEqual(apply.read_pointer(self.selector)['cycle_id'], old)
         self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(1,)])
-        waiting, = self.queue.pending()
-        self.assertEqual(waiting['due'], self.now+rules.CHECK_INTERVAL_SECONDS)
+        self.assertEqual((self.queue.pending(), self.ledger_due()), ([], self.now+rules.CHECK_INTERVAL_SECONDS))
 
     def test_v1116_global_activation_and_terminal_rows_do_not_retrain(self):
         blocked_at = self.now-11000
@@ -181,21 +180,14 @@ class GlobalApplyRecovery(GlobalWakeFixture):
         self.assertEqual(apply.read_pointer(self.selector), first)
         self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(1,)])
 
-    def test_global_offer_error_retains_running_revision_for_retry(self):
+    def test_global_pass_offers_no_wake_of_its_own(self):
         job_id = self.release_job(self.now-10000, ('resource', 'learning_deferred_resource'))
         job_due = self.calls('SELECT retry_at FROM global_jobs')[0][0]
         self.assertEqual(self.offer(), 'queued')
-        original, = self.queue.pending()
-        # The re-offer raises, is dropped at capacity, or returns no receipt.
-        for refusal in (dict(side_effect=sqlite3.OperationalError('locked')), dict(return_value='dropped'),
-                        dict(return_value=None)):
-            with self.subTest(refusal=refusal), patch.object(self.queue, 'offer', **refusal):
-                self.assertEqual(self.dispatch()['runs'], 1)
-            waiting, = self.queue.pending()
-            self.assertEqual((waiting['revision'], waiting['attempts'], self.ledger(), len(self.train_calls)),
-                             (original['revision'], 0, [(job_id, 'deferred', 1, 0)], 0))
-            self.assertLess(waiting['due'], job_due)
-            self.advance(waiting['due']-self.now)
-        self.advance(job_due-self.now)
-        self.assertEqual(self.dispatch()['runs'], 1)
-        self.assertEqual((len(self.train_calls), len(self.queue.pending())), (1, 0))
+        # The job's due is ahead: the pass ends with the ledger due and offers nothing.
+        with patch.object(self.queue, 'offer', side_effect=AssertionError('a pass offered a wake')):
+            self.assertEqual(self.dispatch()['runs'], 1)
+        self.assertEqual((self.queue.pending(), self.ledger()[0][2:], len(self.train_calls), self.ledger_due()),
+                         ([], (1, 0), 0, job_due))
+        self.assertEqual(self.dispatch_due(), 1)
+        self.assertEqual((self.now, len(self.train_calls), len(self.queue.pending())), (job_due, 1, 0))

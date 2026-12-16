@@ -47,8 +47,8 @@ class ProjectAdmission(GlobalWakeFixture):
         fd = runtime.coordination_lock(self.root/shared.FULL_WORKER_LOCK)
         offer = selector._offer_wake
         with patch.object(shared, 'resource_report', side_effect=lambda *a, **kw: observed()), \
-                patch.object(selector, '_offer_wake', side_effect=lambda groot, delay, **options:
-                             offer(groot, delay, queue=self.queue)) as scheduled, \
+                patch.object(selector, '_offer_wake', side_effect=lambda groot, **options:
+                             offer(groot, queue=self.queue)) as scheduled, \
                 patch.object(shared, 'run', side_effect=AssertionError('teacher ran twice')), \
                 patch.object(shared, 'train_due', side_effect=AssertionError('local trainer ran')):
             result = shared._run_owned_training(self.project, str(fd))

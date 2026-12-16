@@ -29,6 +29,7 @@ from memvane.learning.context_learning import (
     global_selector,
     global_selector_apply as global_apply,
     global_selector_rules as rules,
+    global_selector_wake as wake,
     inference_identity,
     inference_service,
     learning_profile,
@@ -136,15 +137,10 @@ class _TwoProjectGlobalFixture(EnabledInstall):
             return handoff(root, project, **options)
         self.patches.enter_context(mock.patch.object(global_selector, 'handoff_from_project',
             side_effect=handoff_at_fixture_time))
-        # Without a fixture queue the account queue is never touched: an offer or alignment counts as queued.
+        # Without a fixture queue the account queue is never touched: an offer counts as queued.
         request = global_selector._offer_wake
         self.patches.enter_context(mock.patch.object(global_selector, '_offer_wake',
-            side_effect=lambda groot, delay, queue=None, **kw: 'queued' if queue is None
-            else request(groot, delay, queue=queue, **kw)))
-        align = global_selector._align_wake
-        self.patches.enter_context(mock.patch.object(global_selector, '_align_wake',
-            side_effect=lambda groot, due, scan, queue=None: 'queued' if queue is None
-            else align(groot, due, scan, queue=queue)))
+            side_effect=lambda groot, queue=None: 'queued' if queue is None else request(groot, queue=queue)))
         real_teacher = general_teacher.process_pending_default
         report = mock.Mock(side_effect=lambda *a, **k: dict(READY, observed_at_mono=time.monotonic()))
         for target, name, value in (
@@ -791,18 +787,17 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
         many = [dict(evidence_key=f'ev-{i}', project_root='p', request_id=f'r-{i}', captured_at=i)
                 for i in range(rules.MAX_TRAIN_BATCH + 1)]
         batch, fresh = rules.select_training_batch(many, set())
-        queue = mock.Mock()
-        queue.align.return_value = 'aligned'
         groot = global_selector.global_root(create=False)
         seq = global_apply.read_schedule(groot)['scheduleSeq']
         remaining = len(fresh) - len(batch)
         family = global_selector._target_family(groot, strict=True)
-        result = global_selector._finish_schedule(groot, now=self.schedule_clock, seq=seq,
-                                                  completed=None, remaining=remaining, queue=queue, family=family)
-        self.assertIsNone(result)
+        global_selector._finish_schedule(groot, now=self.schedule_clock, seq=seq,
+                                         completed=None, remaining=remaining, family=family)
         self.assertEqual((len(batch), len(fresh), remaining), (128, 129, 1))
-        self.assertEqual((queue.offer.call_count, queue.align.call_count), (0, 1))
-        self.assertEqual(queue.align.call_args.args[2], self.schedule_clock + rules.CHECK_INTERVAL_SECONDS)
+        # The follow-up is the ledger's scan due; the periodic check offers its wake then.
+        saved = global_apply.read_schedule(groot)
+        self.assertEqual((saved['nextCheckAtEpoch'], saved['reconcilePending']),
+                         (self.schedule_clock + rules.CHECK_INTERVAL_SECONDS, True))
 
         # 4) Crash after replacement pointer write + detach all projects -> restores incumbent G1
         #    and closes pending journal cleanly; wake ACKs.
@@ -835,7 +830,7 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
         from memvane.journal import api as journal_api
 
         # 1) Transient exclusive reader_lifetime at final publish defers (not permanent block),
-        #    run_wake returns False so the wake is not ACKed, and once released the same candidate resumes.
+        #    the ledger holds the open journal a minute (the wake is ACKed), and once released the same candidate resumes.
         self.capture_a()
         self.run_project(self.project)
         groot = global_selector.global_root(create=True)
@@ -856,9 +851,10 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
 
             with mock.patch.object(global_selector, 'run_cycle', side_effect=dispatch):
                 acked = global_selector.run_wake({})
-        self.assertFalse(acked)
-        self.assertEqual(len(queue.pending()), 1)
+        self.assertTrue(acked)
         self.assertEqual((seen[0]['status'], seen[0]['reason']), ('apply_deferred', 'global_contributor_busy'))
+        self.assertEqual(wake.next_due(groot, 1796500000.0, family=global_selector._target_family(groot, strict=True)),
+                         1796500000.0 + wake.HOLD_START_SECONDS)
         self.assertEqual(global_apply.read_journal(groot)['phase'], 'pointer_committed')
         resumed = self.run_global(now=1796500010.0)
         self.assertEqual(resumed['status'], 'applied', resumed)
@@ -885,8 +881,8 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
         import functools
         from memvane.learning.context_learning import adapter, case_rotation, project_scope, selection_read
 
-        # 1) Interrupted publish resume schedules the same remainingFreshGold + single 3h delayed wake
-        #    and bumps the running SQLite wake revision so revision-scoped ACK preserves it.
+        # 1) Interrupted publish resume schedules the same remainingFreshGold as the ledger's 3h scan due;
+        #    it offers no wake of its own, so the claimed revision's ACK leaves the queue empty.
         for _ in range(3):
             self.capture_a()
         self.run_project(self.project)
@@ -916,10 +912,8 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
         with queue.connect() as db:
             db.execute('DELETE FROM wakes WHERE id=? AND revision=?', (claimed[0]['id'], claimed[0]['revision']))
             db.execute("UPDATE wakes SET status='pending' WHERE id=?", (claimed[0]['id'],))
-        pending_wakes = queue.pending()
-        self.assertEqual([(r['kind'], r['due'], r['reason']) for r in pending_wakes],
-                         [(rules.WAKE_KIND, 1796600001.0 + rules.CHECK_INTERVAL_SECONDS, 'delayed')])
-        self.assertGreater(pending_wakes[0]['revision'], claimed[0]['revision'])
+        self.assertEqual(queue.pending(), [])
+        self.assertEqual(global_apply.read_schedule(groot)['nextCheckAtEpoch'], 1796600001.0 + rules.CHECK_INTERVAL_SECONDS)
 
         # 2) Superseded trained job no longer pins consumed gold, while an unsuperseded trained job still protects it.
         def stop_trained(stage):
