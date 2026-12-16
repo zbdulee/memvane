@@ -1,0 +1,14 @@
+memvane/wiki/pipeline/types.py
+  h_42d950683aaaea 236-237
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "6931a211a907902dc411cdc9a6277f533ad49d82",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
