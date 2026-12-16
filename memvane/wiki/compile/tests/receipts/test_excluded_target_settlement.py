@@ -338,7 +338,7 @@ class ExcludedTargetSettlement(FixtureCase):
         self.assertEqual((self.source_receipt(), split, self.calls, self.cards(), pending_text(self.queue)),
                          (receipt, ['split'], [SOURCE, SOURCE], ['canoe-route.md'], ''))
 
-    def test_s31_a_route_change_before_the_split_closes_the_revision(self):
+    def test_s31_an_unrelated_rule_change_before_the_split_retries_the_frozen_answer(self):
         from memvane.learning import api as learning
 
         oversized = dict(self.candidate(None, 'Two topics', 'two-topics'),
@@ -374,16 +374,16 @@ class ExcludedTargetSettlement(FixtureCase):
             with patch.object(self, 'real_writer', side_effect=then_move_route), \
                     self.assertRaisesRegex(ValueError, 'host_decision_changed|selected_compile_proof_changed'):
                 self.worker_pass()
-            receipt = self.source_receipt()
-            self.assertEqual((receipt['outcome'], receipt['candidateCount']), ('source_excluded_after_extract', 2))
+            # The source stays allowed, so the move records no policy receipt.
+            self.assertEqual((self.source_receipts(), self.cards()), ([], []))
             self.set_source_rules('/unrelated/')
             for _ in range(2):
                 self.worker_pass()
-        # J1: no split extraction and no write; the card returns with the next revision.
-        self.assertEqual((self.source_receipt(), self.cards(), self.calls, pending_text(self.queue)),
-                         (receipt, [], [SOURCE], ''))
+        # The retry writes the frozen answer: one split extraction, no second source extraction.
+        self.assertEqual((self.source_receipt()['outcome'], self.cards(), self.calls, pending_text(self.queue)),
+                         ('cards_written', ['alpha.md', 'beta.md'], [SOURCE, SOURCE], ''))
 
-    def test_s31_a_route_change_in_the_manual_round_closes_the_revision(self):
+    def test_s31_a_proof_change_in_the_manual_round_retries_the_frozen_answer(self):
         from memvane.learning import api as learning
 
         card = self.seed_card(TARGET, 'Canoe route', 'canoe-route', SOURCE)
@@ -420,14 +420,20 @@ class ExcludedTargetSettlement(FixtureCase):
                     self.assertRaisesRegex(ValueError, 'host_decision_changed'):
                 self.worker_pass()
             self.assertEqual(reasons, ['manual_section_over_budget', 'over_budget'])
-            receipt = self.source_receipt()
-            self.assertEqual((receipt['outcome'], 'pending' in receipt), ('source_excluded_after_extract', False))
-            image = card.read_bytes()
-            self.config['compile']['verify']['enabled'] = True
-            for _ in range(2):
-                self.worker_pass()
-        self.assertEqual((self.source_receipt(), self.cards(), self.calls, card.read_bytes(), verify_rows(self.root)),
-                         (receipt, ['canoe-route.md'], [SOURCE], image, []))
+            # The source stays allowed, so the proof change records no policy receipt.
+            self.assertEqual(self.source_receipts(), [])
+            image, now = card.read_bytes(), time.time()
+            states = []
+            for elapsed in (0, 31, 200, 1000):
+                with patch.object(time, 'time', return_value=now + elapsed):
+                    self.worker_pass()
+                states.append((len(self.source_receipts()), bool(pending_text(self.queue))))
+        # The retry runs the frozen answer like a job that never moved: this fixture's manual-section write
+        # fails without a move too, so the writer ladder ends the job. No second extraction, no held job.
+        receipt = self.source_receipt()
+        self.assertEqual((states, receipt['outcome'], receipt['reason'], self.calls, card.read_bytes()),
+                         ([(0, True), (0, True), (0, True), (1, False)], 'terminal_failure', 'writer_process_failed',
+                          [SOURCE], image))
 
     # -- every point where a split job holds a paid answer or a candidate (progress doc 「split·라운드 checkpoint 표」)
     @staticmethod
@@ -446,17 +452,18 @@ class ExcludedTargetSettlement(FixtureCase):
     def original(self, title, target=None):
         return dict(self.part(title, target=target), summary=f'An oversized original about {title}.')
 
-    def source_receipt(self):
+    def source_receipts(self):
         with pipeline.open_pipeline(self.root, readonly=True) as store:
-            row, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-        return row['payload']
+            return [row['payload'] for row in store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()]
 
-    def split_job(self, originals, parts, move_at, *, rules=()):
+    def split_job(self, originals, parts, move_at, *, rules=(), closed=True):
         """Run a job whose oversized originals wait for a split; the route moves at ``move_at``.
 
         ``move_at`` is ``'split'`` (during the split extraction) or ``(kind, title, nth)``: after
         the nth real writer call of that kind (``check`` or ``write``) for that title. Returns the
-        cards written before the move; the caller then lifts the move and recovers.
+        cards written before the move; the caller then settles the move and recovers. ``closed``
+        says the move records a policy receipt (an earlier round met a skipPaths rejection);
+        otherwise the move records nothing and the job retries with its frozen answer.
         """
         from memvane.learning import api as learning
 
@@ -488,9 +495,13 @@ class ExcludedTargetSettlement(FixtureCase):
                 self.assertRaisesRegex(ValueError, 'host_decision_changed|selected_compile_proof_changed'):
             self.worker_pass()
         self.assertEqual(moved, [move_at])
-        payload = self.source_receipt()
-        self.assertEqual((payload['outcome'], 'pending' in payload), ('source_excluded_after_extract', False))
-        self.receipt = payload
+        if closed:
+            payload = self.source_receipt()
+            self.assertEqual((payload['outcome'], 'pending' in payload), ('source_excluded_after_extract', False))
+            self.receipt = payload
+        else:
+            self.assertEqual(self.source_receipts(), [])
+            self.receipt = None
         return self.cards()
 
     def recover_split(self, extract, rules):
@@ -501,7 +512,11 @@ class ExcludedTargetSettlement(FixtureCase):
                 patch.object(learning, 'measure_card', side_effect=self.over_budget):
             for _ in range(2):
                 self.worker_pass()
-        self.assertEqual((self.source_receipt(), pending_text(self.queue)), (self.receipt, ''))
+        if self.receipt is None:
+            self.assertEqual(self.source_receipt()['outcome'], 'cards_written')
+        else:
+            self.assertEqual(self.source_receipt(), self.receipt)
+        self.assertEqual(pending_text(self.queue), '')
         return self.cards()
 
     def test_s31_a_route_change_during_the_split_extraction_closes_the_revision(self):
@@ -510,9 +525,9 @@ class ExcludedTargetSettlement(FixtureCase):
         self.assert_split_closed([self.candidate(TARGET, 'Canoe route', 'canoe-route'), self.original('Two topics')],
                                  [self.part('Alpha')], 'split', ['canoe-route.md'], rules=('docs/build',))
 
-    def test_s31_a_route_change_between_the_dry_run_originals_closes_the_revision(self):
-        self.assert_split_closed([self.original('Zero'), self.original('One')], [self.part('Alpha')],
-                                 ('check', 'Zero', 1), [])
+    def test_s31_an_unrelated_rule_change_between_the_dry_run_originals_retries_the_frozen_split(self):
+        self.assert_split_retried([self.original('Zero'), self.original('One')], [self.part('Alpha')],
+                                  ('check', 'Zero', 1), [], ['alpha.md'])
 
     def assert_split_closed(self, originals, parts, move_at, cards, *, rules=()):
         """J1: the cards written before the move stay; recovery calls no model and writes nothing."""
@@ -520,20 +535,26 @@ class ExcludedTargetSettlement(FixtureCase):
         self.writes.clear()
         self.assertEqual((self.recover(), self.writes, self.calls), (cards, [], [SOURCE, SOURCE]))
 
-    def test_s31_a_route_change_before_the_dry_run_of_unverified_parts_closes_the_revision(self):
-        self.assert_split_closed([self.original('Two topics')], [self.part('', 'bad'), self.part('Good Part')],
-                                 ('check', 'Two topics', 1), [])
+    def assert_split_retried(self, originals, parts, move_at, before, after):
+        """An unrelated rule change records nothing: the retry writes the frozen answer with no new extraction."""
+        self.assertEqual(self.split_job(originals, parts, move_at, closed=False), before)
+        self.assertEqual((self.recover(), self.calls), (after, [SOURCE, SOURCE]))
 
-    def test_s31_a_route_change_between_the_dry_run_parts_closes_the_revision(self):
-        self.assert_split_closed([self.original('Two topics')], [self.part('Alpha Part'), self.part('Beta Part')],
-                                 ('check', 'Alpha Part', 1), [])
+    def test_s31_an_unrelated_rule_change_before_the_dry_run_of_unverified_parts_retries_the_frozen_split(self):
+        self.assert_split_retried([self.original('Two topics')], [self.part('', 'bad'), self.part('Good Part')],
+                                  ('check', 'Two topics', 1), [], ['two-topics.md'])
 
-    def test_s31_a_route_change_in_the_verified_split_round_keeps_only_its_written_part(self):
-        self.assert_split_closed([self.original('Two topics')], [self.part('Alpha Part'), self.part('Beta Part')],
-                                 ('write', 'Alpha Part', 1), ['alpha-part.md'])
+    def test_s31_an_unrelated_rule_change_between_the_dry_run_parts_retries_the_frozen_split(self):
+        self.assert_split_retried([self.original('Two topics')], [self.part('Alpha Part'), self.part('Beta Part')],
+                                  ('check', 'Alpha Part', 1), [], ['alpha-part.md', 'beta-part.md'])
 
-    def test_s31_a_route_change_in_the_fallback_round_keeps_only_its_written_original(self):
-        self.assert_split_closed([self.original('Zero'), self.original('One')], [], ('write', 'Zero', 2), ['zero.md'])
+    def test_s31_an_unrelated_rule_change_in_the_verified_split_round_writes_the_remaining_part(self):
+        self.assert_split_retried([self.original('Two topics')], [self.part('Alpha Part'), self.part('Beta Part')],
+                                  ('write', 'Alpha Part', 1), ['alpha-part.md'], ['alpha-part.md', 'beta-part.md'])
+
+    def test_s31_an_unrelated_rule_change_in_the_fallback_round_writes_the_remaining_original(self):
+        self.assert_split_retried([self.original('Zero'), self.original('One')], [], ('write', 'Zero', 2), ['zero.md'],
+                                  ['one.md', 'zero.md'])
 
     def test_s31_candidate_count_covers_the_ordinals_of_a_later_round(self):
         from memvane.learning import api as learning
@@ -1533,7 +1554,7 @@ with patch.object(workspace, 'selected', return_value=bound), patch.object(works
         self.assertEqual(self.selected_pass()['state'], 'drained')
         self.assertEqual((self.calls, verify_rows(self.root)), ([SOURCE], []))
 
-    def test_t06_an_unrelated_rule_change_after_generation_closes_the_revision(self):
+    def test_t06_an_unrelated_rule_change_after_generation_retries_like_main(self):
         event = self.edit('A source with a pending refresh.\n')
         self.answer = {'candidates': [self.candidate(TARGET, 'Canoe route', 'canoe-route')]}
         invoke = self.extract
@@ -1546,15 +1567,14 @@ with patch.object(workspace, 'selected', return_value=bound), patch.object(works
         with patch.object(self, 'extract', side_effect=change_settings):
             with self.assertRaisesRegex(ValueError, 'host_decision_changed|selected_compile_proof_changed'):
                 self.worker_pass()
-        receipt = self.source_receipt()
-        self.assertEqual(receipt['outcome'], 'source_excluded_after_extract')
+        # The source stays allowed: no policy receipt, and the job retries as on main.
+        self.assertEqual(self.source_receipts(), [])
         self.set_source_rules('/unrelated/')
         for _ in range(2):
             self.worker_pass()
-        # J1: the answer is the revision's result; the card waits for the next revision or a manual recompile.
-        self.assertEqual((self.calls, self.cards(), self.source_receipt(), pending_text(self.queue)),
-                         ([SOURCE], [], receipt, ''))
-        self.assertEqual(self.settled()[event['eventId']]['reason'], 'source_extraction_recorded')
+        self.assertEqual((self.calls, self.cards(), self.source_receipt()['outcome'], pending_text(self.queue)),
+                         ([SOURCE, SOURCE], ['canoe-route.md'], 'cards_written', ''))
+        self.assertNotIn(event['eventId'], [item['eventId'] for item in wiki_freshness.unresolved_pending_refreshes(self.root)])
 
     def test_t07_reexclusion_after_the_answer_checkpoint_closes_the_revision(self):
         from memvane.wiki.compile import source_result

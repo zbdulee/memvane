@@ -58,7 +58,9 @@ def recheck_publication(root, selected_route, remaining, source_id, *, excluded)
 def rejected_after_extract(root, selected_route, candidates, source_id, *, ordinals=None, excluded=False):
     """Record the revision's result for its original route: the unwritten candidates stay unwritten.
 
-    ``excluded`` says an earlier round of the job already met a skipPaths rejection.
+    Unwritten candidates close the revision only as a policy rejection: the current skipPaths exclude
+    the source, or ``excluded`` says an earlier round of the job already met a skipPaths rejection.
+    Any other proof change records nothing, so the job retries with its frozen answer.
     """
     from memvane.settings.types import MAX_CARDS_PER_SOURCE
     from memvane.wiki.workspace import api as workspace
@@ -71,13 +73,26 @@ def rejected_after_extract(root, selected_route, candidates, source_id, *, ordin
         return
     _, revision, blob = guard[:3]
     ordinals = list(range(len(candidates)) if ordinals is None else ordinals)
-    blocked = excluded or any(isinstance(candidate, dict) for candidate in candidates[:MAX_CARDS_PER_SOURCE])
+    blocked = any(isinstance(candidate, dict) for candidate in candidates[:MAX_CARDS_PER_SOURCE])
+    if blocked and not excluded and not _source_excluded(root, current, revision):
+        return
     started = min(ordinals, default=0) > 0
     outcome = 'source_excluded_after_extract' if blocked else ('cards_written' if started else 'no_candidates')
     result = dict(outcome=outcome, jobId=source_id, candidateCount=max(ordinals, default=-1) + 1, blobOid=blob)
     with pipeline.open_pipeline(root) as ledger:
         # 3: an exact competing receipt already owns this revision and its provider entry.
         ledger.write_source_result(revision, result)
+
+
+def _source_excluded(root, current, revision):
+    """Whether the current route's skipPaths exclude the source; an unreadable policy counts as not."""
+    from memvane.settings.api import SkipPaths, excluded_source
+
+    try:
+        policy = SkipPaths.policy(root, current[0]['recallSettings']['skipPaths'])
+        return bool(excluded_source(revision['path'], policy))
+    except (KeyError, OSError, TypeError, ValueError):
+        return False
 
 
 class InvalidSourceReceipt(PipelineError):
