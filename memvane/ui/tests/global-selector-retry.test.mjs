@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  globalSelectorBlockedDetail, globalSelectorBlockedLabel, globalSelectorJobStatus, globalSelectorRetryLabel,
+  globalSelectorBlockedDetail, globalSelectorBlockedLabel, globalSelectorJobStatus, globalSelectorRetryDetail,
+  globalSelectorRetryLabel,
 } from '../../../ui/src/globalSelectorRetry.ts';
 
 test('resource, priority, inventory and training failure have distinct Selector retry labels', () => {
@@ -39,4 +40,13 @@ test('a scheduled wake shows a blocked job as stopped until its rearm, and a ret
   assert.deepEqual(['applied', 'superseded', 'queued'].map((status) => globalSelectorJobStatus({status}, 'x', clock)),
                    [undefined, undefined, undefined]);
   assert.equal(globalSelectorJobStatus(null, 'x', clock), undefined);
+});
+
+test('a retry with no wake queued shows the ledger retry time, else its fallback', () => {
+  const clock = (iso) => `at ${iso}`;
+  assert.deepEqual([
+    globalSelectorRetryDetail('2026-12-16T03:00:00Z', 'global-a', clock),
+    globalSelectorRetryDetail(null, 'global-a', clock),
+    globalSelectorRetryDetail(undefined, null, clock),
+  ], ['at 2026-12-16T03:00:00Z 재시도 예정', 'global-a', null]);
 });

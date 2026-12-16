@@ -45,3 +45,12 @@ export function globalSelectorJobStatus(
   const retry = globalSelectorRetryLabel(job?.status);
   return retry === undefined ? undefined : {stopped: false, label: retry, detail};
 }
+
+/** A retry with no wake queued: the ledger holds its time, and the periodic check wakes it then. */
+export function globalSelectorRetryDetail(
+  retryAt: string | null | undefined,
+  fallback: string | null,
+  clock: (iso: string) => string,
+): string | null {
+  return retryAt ? `${clock(retryAt)} 재시도 예정` : fallback;
+}

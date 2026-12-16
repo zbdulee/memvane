@@ -6,7 +6,7 @@ import type {
   WakeQueueItem,
 } from '../api/types';
 import {formatClock, formatCount, safeText} from '../text';
-import {globalSelectorJobStatus, globalSelectorRetryLabel} from '../globalSelectorRetry';
+import {globalSelectorJobStatus, globalSelectorRetryDetail, globalSelectorRetryLabel} from '../globalSelectorRetry';
 import {Badge, type Tone} from './Badge';
 
 const DEFAULT_POLICY: GlobalSelectorPolicy = {
@@ -89,8 +89,13 @@ function statusFromState(state: GlobalSelectorState | null | undefined, wakesObs
   if (!current) return IDLE;
   const job = globalSelectorJobStatus(current, safeText(current.cycleId), formatClock);
   if (job?.stopped) return {tone: 'amber', label: job.label, detail: job.detail};
-  if (job !== undefined || ['queued', 'trained'].includes(current.status)) {
-    return {tone: 'amber', label: '재시도 예약 복구 대기', detail: job?.label ?? safeText(current.cycleId)};
+  // No wake is queued while a retry waits: the ledger holds its time.
+  if (job !== undefined) {
+    return {tone: 'amber', label: job.label,
+            detail: globalSelectorRetryDetail(current.retryAt, safeText(current.cycleId), formatClock)};
+  }
+  if (['queued', 'trained'].includes(current.status)) {
+    return {tone: 'blue', label: '점검 예약됨', detail: safeText(current.cycleId)};
   }
   return IDLE;
 }
