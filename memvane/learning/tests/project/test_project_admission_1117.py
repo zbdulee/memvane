@@ -124,13 +124,12 @@ class ProjectAdmission(GlobalWakeFixture):
         self.assertFalse(self.coord.check(runtime_work.POLICY, self.pressure())['ready'])
         self.advance(1)
         self.assertEqual(self.dispatch()['runs'], 1)
-        wake, = self.queue.pending()
-        self.assertEqual((wake['reason'], wake['due']-self.now), ('resource_recovery_hysteresis', 4))
+        # The remaining window is the ledger's due; the queue holds no row until it comes.
+        self.assertEqual((self.queue.pending(), self.ledger_due()-self.now), ([], 4))
         self.assertEqual(self.calls('SELECT status,reason,retry_at,attempts,failures FROM global_jobs'),
                          [('deferred_resource', 'resource_recovery_hysteresis', self.now+4, 1, 0)])
         self.assertEqual((len(self.train_calls), len(self.verify_calls)), (0, 0))
-        self.advance(4)
-        self.assertEqual(self.dispatch()['runs'], 1)
+        self.assertEqual(self.dispatch_due(), 1)
         self.assertEqual((self.ledger(), len(self.train_calls)), ([(job, 'applied', 2, 0)], 1))
 
     def test_v1116_paused_latch_three_hours_old_uses_the_fallback_window(self):
@@ -144,14 +143,12 @@ class ProjectAdmission(GlobalWakeFixture):
         self.assertTrue(json.loads((self.coord.root/'resource-recovery.json').read_bytes())['paused'])
         self.assertTrue(self.timer_pass())
         self.assertEqual(self.dispatch()['runs'], 1)
-        wake, = self.queue.pending()
         # The existing job takes the remaining window as its reason and due; no attempt or failure is added.
-        self.assertEqual((wake['reason'], wake['due']-self.now), ('resource_recovery_hysteresis', 5))
+        self.assertEqual((self.queue.pending(), self.ledger_due()-self.now), ([], 5))
         self.assertEqual(self.calls('SELECT status,reason,retry_at,attempts,failures FROM global_jobs'),
                          [('deferred_resource', 'resource_recovery_hysteresis', self.now+5, 1, 0)])
         self.assertEqual(len(self.train_calls), 0)
-        self.advance(5)
-        self.assertEqual(self.dispatch()['runs'], 1)
+        self.assertEqual(self.dispatch_due(), 1)
         self.assertEqual((self.ledger(), len(self.train_calls), self.queue.pending()), ([(job, 'applied', 2, 0)], 1, []))
 
     @contextmanager

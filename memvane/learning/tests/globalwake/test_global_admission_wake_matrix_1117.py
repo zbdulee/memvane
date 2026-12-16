@@ -1,8 +1,8 @@
-"""Every Selector job state × inventory × family × wall clock: a wake is always later, and the work ends.
+"""Every Selector job state × inventory × family × wall clock: a due is always later, and the work ends.
 
 Each cell writes one job with the product's own ledger writers (the receipt with the 1.1.16
-release writer), changes the contributor's inventory, and then drives timer passes and due
-wakes. Every wake the product leaves is due after the pass that left it, and within a
+release writer), changes the contributor's inventory, and then drives periodic checks and the
+run-now wakes they offer. Every pass leaves the ledger's next due after its end, and within a
 bounded number of passes nothing is owed: the work trained, closed, or waits for new input
 without a wake. ``OUTCOMES`` holds each cell's compute runs and final job status; the progress
 document's wake matrix is the same table.
@@ -228,20 +228,9 @@ class GlobalWakeMatrix(GlobalWakeFixture):
     # The drive and its invariants.
 
     def _drive(self):
-        runs = 0
-        for _ in range(PASS_LIMIT):
-            owed = recovery.reconcile_wake(self.queue, self.now)
-            rows = self.queue.pending()
-            self.assertTrue(all(row['due'] > self.now for row in rows), rows)
-            if not rows:
-                if not owed:return runs
-                self.advance(rules.CHECK_INTERVAL_SECONDS)
-                continue
-            self.advance(min(row['due'] for row in rows) - self.now)
-            runs += self.dispatch()['runs']
-            left = self.queue.pending()
-            self.assertTrue(all(rules.CHECK_INTERVAL_SECONDS >= row['due'] - self.now > 0 for row in left), left)
-        self.fail(f'not settled within {PASS_LIMIT} passes: {self.ledger()} {self.queue.pending()}')
+        """The fixture's drive: the queue holds run-now wakes only, and each pass leaves the ledger's
+        next due after its end."""
+        return super()._drive(PASS_LIMIT)
 
     def _status(self, job_id):
         if job_id is None or not (self.selector / rules.DATABASE_NAME).is_file():return '-'
