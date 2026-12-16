@@ -9,7 +9,7 @@
 - **릴리스 번호.** `1.0.x` 패치는 [1.x 불변 목록](dev/contexts/release.md)과 사용자 승인 흐름을 바꾸지 않는 변경이다. 기본값과 동작의 변경을 포함한다. `1.1`은 설계 문서와 독립 리뷰가 먼저 필요한 변경을 담는다. 둘 다 불변 목록을 바꾸지 않는다.
 - **불변.** `없음`은 영속 기록·lock·wake kind·settings 키를 건드리지 않는다. `확인`은 설계 단계에서 저촉 여부를 먼저 판정한다. `저촉`은 2.0 항목이다.
 - **임베딩 규칙.** 정체성(모델 GGUF·tokenizer·chunker·차원·pooling·정규화·최대 토큰 길이)이 바뀌면 재빌드한다. 실행 방식만 바뀌면 sync owner가 `provider-reattest.json`으로 재봉인한다.
-- **버전 혼재.** 같은 설치에서의 번들 혼용은 명시된 호환 계약을 따른다. 데이터 유실·유료 재과금·보안 문제를 막기 위한 호환 장치는 설계에 이유와 적용 범위를 적는다.
+- **버전 혼재.** 하위 호환은 기본으로 두지 않는다. 같은 설치에서 이전 번들과 함께 실행하는 상태는 지원하지 않고 업그레이드 안내로 알린다. 호환 장치는 데이터 유실·유료 재과금·보안 문제를 막아야 할 때만 두고, 이유와 적용 범위를 설계 문서에 적는다.
 - **크기.** S = 1~2일, M = 3~5일, L = 1주 이상이거나 설계 문서와 독립 리뷰가 먼저 필요하다.
 - **합격.** 항목마다 live에서 재는 기준을 적는다. 출처는 설치 이벤트 로그(`memvane:logs`), store 읽기 전용 질의, 프로세스 목록이다. 기준 프로젝트는 카나리(qmd-auto-context)와 service-engineering(카드 3,751, vector 18,412)이다.
 - **hook 지연 목표.** selector를 뺀 recall은 p50 0.7초·p95 1.2초, selector를 포함하면 p50 1.5초·p95 2.5초, 대형 프로젝트(카드 1,000장 초과)는 selector 포함 p50 2.0초·p95 3.0초다. semantic 단계를 포함한 값이다. 닿지 않는 구간은 실측으로 가능한 값을 보고하고 다시 정한다.
@@ -55,22 +55,24 @@
 | 1.1.9 | 학습·색인 admission 분리(1.1-3: `index_check`·`index-demand.json`·`learning-reservation.json`·협조 양보 5초 상한 및 cursor 재개·대기 사유 상세), 로컬 웹 대시보드 Phase 2 제어 액션(sync·최소 settings 편집/미리보기·복구·상태 정리·Teacher on/off·체크포인트 롤백·온보딩 위저드·`previewSha256` 2단계 확인·`readOnlyReason` 가드), 소형 운영 패치 묶음(재봉인·온보딩 안내·`setup` gitignore 안내·호스트 env 격리·CI 타이밍 테스트 안정화) |
 | 1.1.10 | 위키 검수 복구 및 제외 경로 정산(`target_source_folder_excluded`·`source_folder_excluded` compile 영구 종결, 추출 외삽 금지·검수 요약 허용 프롬프트 조정, 수동 `enqueue_manual_review`·`enqueue_manual_recompile` API 및 `latest_verify_outcomes`·`v1_pending_verify_count` 조회, stale `generated` 카드 `wakePending` 7일 쿨다운·cap 보류 커서 유지, 대시보드 Wiki 탭 1.x 이관 배너·검수 판정 배지·`previewSha256` 기반 다시 검수/원문 재추출 제어 및 `ui action-wiki-reverify`/`recompile` CLI) |
 | 1.1.16 | 게시 뒤 원문이 바뀌거나 사라진 카드의 recall 제외(반환 카드의 원문 SHA·길이 대조, 대시보드 Recall의 원문 검사 탈락 지표), 위키 원장의 게시·폐기 복구 증거와 재시도 정산·provider 한도 회복(원장 DDL 유지), selector의 잠긴 학습 store·새 resident 대기 제거와 `selectorHostReason` 기록, 출시 QA 문서의 전제와 로그 기반 Q1 판정 절차(sync 시간은 참고값), 부하 민감 시험과 구조·품질 검사 정리 |
-| 1.1.17 | 자원 admission은 회복을 확인하고 배치와 학습을 재개하며, runtime timer는 전역 Selector 원장을 주기적으로 읽어 기한이 지난 작업을 깨운다(#314). `skipPaths`는 순서가 있는 Git ignore 패턴으로 파일까지 제외하고, 위키는 원문 revision별 추출 영수증과 검증 카드로 자동 추출 여부를 판정한다(#316). 첫 `inconclusive` 검수는 같은 세대에서 자동으로 재검수하며 유료 재진입 횟수에 상한을 둔다(#313). Recall은 Selector 응답 기한을 지키고 단계별 지연을 기록한다(#310). 이벤트 로그는 `events_lock_busy`도 거절 카운터에 포함하며, Q1의 자동 판정은 요청과 원문 revision을 실제 게시에 연결하는 증명을 요구한다(#311). 전체 시험은 일곱 part로 나뉜다(#312). 문서와 대시보드는 카드 retire를 ‘삭제’로 표시하며(#307), 개발 규칙은 이전 번들 지원을 명시된 계약으로 한정하고 MemVane 고유의 오케스트레이션 규칙을 둔다(#309, #315). |
+| 1.1.17 | 자원 admission은 회복을 확인하고 배치와 학습을 재개하며, runtime timer는 전역 Selector 원장을 주기적으로 읽어 기한이 지난 작업을 깨운다(#314). `skipPaths`는 순서가 있는 Git ignore 패턴으로 파일까지 제외하고, 위키는 원문 revision별 추출 영수증과 검증 카드로 자동 추출 여부를 판정한다(#316). 첫 `inconclusive` 검수는 같은 세대에서 자동으로 재검수하며 유료 재진입 횟수에 상한을 둔다(#313). Recall은 Selector 응답 기한을 지키고 단계별 지연을 기록한다(#310). 이벤트 로그는 `events_lock_busy`도 거절 카운터에 포함하고, Q1 자동 판정 승격에 필요한 증거 계약(요청·원문 revision·게시의 연결)을 정한다(#311). 전체 시험은 일곱 part로 나뉜다(#312). 문서와 대시보드는 카드 retire를 ‘삭제’로 표시하며(#307), 개발 규칙은 하위 호환을 기본으로 두지 않고 MemVane 고유의 오케스트레이션 규칙을 둔다(#309, #315). |
 
 ## 한눈에
 
 | 릴리스 | 항목 | 크기 | 불변 |
 |---|---|---|---|
 | 1.1.18 | Selector 지연 live 관측 | S | 없음 |
+| 1.1.18 | 첫 inconclusive 자동 재검수 live 관측 | S | 없음 |
 | 1.1.18 | 부하 민감 시험의 간헐 실패 관찰 | S | 없음 |
+| 1.1.18 | 다른 브랜치에 원문이 남은 카드의 삭제 | M | 확인 |
 | 1.1.18 | 전역 Selector 즉시 학습 | M | 확인 |
 | 1.1.18 | 현재 버전의 「이전 이력 미확인」 발생 경로 | M | 확인 |
 | 1.1.18 | 삭제 보류 카드의 강등과 재검수 | M | 확인 |
 | 1.1.18 | 원장과 디스크 카드의 불일치 감지 | M | 확인 |
-| 1.1.18 | 다른 브랜치에 원문이 남은 카드의 삭제 | M | 확인 |
 | 1.1.18 | 출시 smoke Q1 자동 판정 승격 | M | 확인 |
-| 1.1.18 | 자원 admission·전역 Selector와 skipPaths 후속 | 미정 | 확인 |
-| 1.1.18 | 위키 중단 복구·비용·dedup과 Selector 기한 조사 | 미정 | 확인 |
+| 1.1.18 | 자원 admission과 전역 Selector | L | 확인 |
+| 1.1.18 | skipPaths와 추출 영수증 | M | 확인 |
+| 1.1.18 | 조사 과제 | L | 없음 |
 | 1.1.x | L3 검색 필요 판단기 | M | 없음 |
 | 1.1.x | 1.1.0 이월 항목 | S~M | 확인 |
 | 1.0.x | 2 resident 선행 요청 | M | 없음 |
@@ -108,14 +110,20 @@ L2 후속 ── L3
 
 ## 1.1.18
 
-- **설계 선행.** 원장 판정과 Git·디스크 관측을 함께 쓰는 항목(브랜치에 원문이 남은 카드의 삭제, 삭제 보류 강등, 불일치 감지)은 구현 전에 관측 경합(게시 직전 ref·HEAD·index 변경, 경로 별칭, 마감 초과, 출시 1.x writer 혼용, 중단 뒤 재개)의 칸을 포함한 상태 조합표를 독립 리뷰로 확정한다.
+- **설계 선행.** 원장 판정과 Git·디스크 관측을 함께 쓰는 항목(브랜치에 원문이 남은 카드의 삭제, 삭제 보류 강등, 불일치 감지)은 구현 전에 관측 경합(게시 직전 ref·HEAD·index 변경, 경로 별칭, 마감 초과, 직전 출시 태그 writer가 남긴 업그레이드 입력, 중단 뒤 재개)의 칸을 포함한 상태 조합표를 독립 리뷰로 확정한다.
 
 ### Selector 지연 live 관측
 
-- **현재 동작.** recall은 잠긴 학습 store 읽기를 기다리지 않고 넘어가고, 1.1.16 이상 selector 클라이언트는 호환되는 새 resident를 확인하면 대기를 멈추고 fallback한다. 모델 추론의 `deadline_expired`는 별도 경로로 남는다. 카나리의 24시간 selector 지연은 아직 재지 않았다.
-- **범위.** 출시 뒤 카나리에서 selector 포함 recall 지연과 `overBudget`을 재고, 목표를 넘으면 `deadline_expired`와 `selectorHostReason`(새 resident·프로토콜 불일치) 분포로 알려진 경로를 나눈다. 두 필드로 나뉘지 않는 행은 미분류로 세고 원인을 따로 조사한다.
+- **현재 동작.** recall은 binding의 절대 기한을 client·worker에 적용한다. 이벤트에 단계(`selectorClientPhase`·`selectorWorkerPhase`), 남은 기한(`selectorClientDeadlineLeftMs`·`selectorWorkerDeadlineLeftMs`), 서비스 예산(`selectorServiceBudgetMs`)과 시도 횟수(`selectorAttempts`)를 기록한다. 수신 실패 시 `selectorRequestId`와 `selectorQueuedAtUs`로 recall과 resident worker 종료 기록을 연결할 수 있다(#310). 1.1.16 기준 표본 32건의 p50·p95는 4.9초·8.5초, `overBudget`은 40.6%다. 1.1.17의 카나리 24시간 관측값은 미확인이다. [Selector 지연 조사](dev/progress-1.1.17-selector-latency.md)
+- **범위.** 카나리에서 selector 포함 recall 지연과 `overBudget`을 재고, `deadline_expired`와 `selectorHostReason`(새 resident·프로토콜 불일치)에 client·worker 단계와 남은 기한을 함께 대조한다. 서비스 예산과 시도 횟수를 확인하고, 수신 실패는 요청 ID로 resident 종료 기록과 연결한다. 남은 미분류 행은 개수와 원인을 따로 기록한다.
 - **의존.** 없음. **크기.** S. **불변.** 없음.
 - **합격(live).** 카나리에서 24시간 selector 포함 recall이 hook 지연 목표(p50 1.5초·p95 2.5초) 안에 들고 `overBudget`이 0.02 이하다.
+
+### 첫 inconclusive 자동 재검수 live 관측
+
+- **현재 동작.** 조건을 충족하는 첫 `inconclusive` 검수는 같은 세대에서 자동 재검수(J2)를 한 번 예약하고, 유료 재진입 수에 상한을 둔다(#313).
+- **의존.** 없음. **크기.** S. **불변.** 없음.
+- **합격(live).** `inconclusive` 첫 판정을 받은 카드가 정해진 경로로 게시되거나 `discarded`로 바뀌고, 같은 revision에 예상보다 많은 유료 검수가 일어나지 않는다. 예외 카드(E1–E5)는 사유별 개수를 따로 세고, 다음 pass에서 같은 사유의 새 활성 보류와 추가 유료 호출이 각각 0건이어야 한다. [live 합격과 종료 예외](dev/progress-1.1.17-inconclusive-reverify.md#live-합격과-종료-예외)
 
 ### 부하 민감 시험의 간헐 실패 관찰
 
@@ -142,7 +150,7 @@ L2 후속 ── L3
 ### 현재 버전의 「이전 이력 미확인」 발생 경로
 
 - **현재 동작.** `memvane/wiki/pipeline/review_reload.py`의 `is_legacy_history_unverified`는 1.x 이관 판정 외에, 현재 파이프라인이 게시한 첫 카드(`originKey='publish:…'`)의 검수 행과 판정 기록이 모두 없을 때도 `legacy_history_unverified`로 분류한다.
-- **범위.** 원장 상태 조합표(카드 세대 이력·영속 쓰기 사이의 중단 지점·보존 정리·출시 1.x worker 혼용)를 쓰고 각 칸을 실제 writer가 만든 행으로 재현한다. 현재 버전만으로 생기는 칸이 있으면 원인을 고친다.
+- **범위.** 원장 상태 조합표(카드 세대 이력·영속 쓰기 사이의 중단 지점·보존 정리·직전 출시 태그 writer가 남긴 업그레이드 입력)를 쓰고 각 칸을 실제 writer가 만든 행으로 재현한다. 현재 버전만으로 생기는 칸이 있으면 원인을 고친다.
 - **의존.** 없음. **크기.** M. **불변.** 확인.
 - **합격.** 조합표의 각 칸이 개수·상태 회귀 시험으로 남고, 현재 버전만으로 `legacy_history_unverified`가 생기는 칸이 0이다.
 
@@ -164,18 +172,23 @@ L2 후속 ── L3
 
 - **현재 동작.** 운영자가 Q1을 판정한다. 수집기는 고정 view의 편집 도착·recall 지연·hook 로그를 모으고, 로그 기반 계산값은 참고값으로 기록한다.
 - **범위.** 제품 sync 이벤트에서 원문 revision과 요청 ID를 연결하고, 편집 요청에서 고정 view의 게시까지 증거가 이어지는 경우를 자동 판정한다. 증거가 모호하거나 빠진 시도는 보류한다. [Q1 증거 계약](dev/progress-1.1.17-q1.md)
+- **의존.** 제품 hook·sync의 요청 및 게시 증거. **크기.** M. **불변.** 확인.
 - **합격.** 모든 편집을 고정 view의 게시 세대까지 연결하는 시도에서만 자동 판정이 가능하고, 다른 요청이나 원문 revision의 증거가 그 시도를 통과시키는 칸은 0이다.
 
 ### 자원 admission과 전역 Selector
 
 - **P2.** 동시 handoff의 입력 세대 비교·기록·깨우기를 직렬화하고(P2-1), 새 gold가 들어오면 job·journal의 보류를 새 입력 세대 기준으로 계산한다(P2-2). 벽시계 역행 보정과 보류 식별·job 쓰기 조건을 맞추고(P2-3), 손상된 보류 값과 `inputDigest`를 검증한다(P2-4). 출시 delayed overflow 행이 승격될 때도 원장 기한을 지키고(P2-5), 공유 compute admission이 모델 없는 ACK를 막는 경로와 worker 반복 기동을 다룬다(P2-6).
 - **P3.** 대시보드에 실제 원장 만기와 작업 종류를 표시하고(P3-1), 실패 수를 재설정할 family의 gold를 확인한다(P3-2). 주기 점검의 조회 범위와 쓰기 연결을 줄이고(P3-3), R02·R06·R13·R16의 job·큐·호출·실패 수 단정을 보강한다(P3-4). [admission r6 검토](dev/progress-1.1.17-admission.md#r6-남은-지적)
+- **의존.** 없음. **크기.** L. **불변.** 확인.
+- **합격.** 각 P2 칸을 job·큐 상태와 dispatch·trainer 호출 수의 회귀 시험으로 확인하고, P3의 UI 만기·family 자격·점검 쿼리 범위와 R02·R06·R13·R16의 결과를 단정한다.
 
 ### skipPaths와 추출 영수증
 
 - **P2-1.** 정책 관측 증명과 패턴의 실제 일치가 모두 있을 때 정책 거절 영수증을 쓴다.
 - **P2-2.** 쓰지 않은 후보가 없을 때 관련 없는 증명 변경도 일반 결과 영수증으로 원문 revision을 닫는 경계를 다룬다.
 - **P2-3.** `test:affected` 묶음은 runner별 Python 3.9 예상 시간을 합산하고 900초를 넘으면 나눈다. [skipPaths r7 검토](dev/progress-1.1.17-skippaths.md#r7-남은-지적)
+- **의존.** 없음. **크기.** M. **불변.** 확인.
+- **합격.** 정책 관측 실패(`ignoreCase=None`)에 따른 `source_excluded_after_extract` 영수증은 0건이고, 관계없는 증명 변경만으로 revision을 닫는 칸과 Python 3.9 예상 시간 합계가 900초를 넘는 일반 focused 묶음은 각각 0개다.
 
 ### 조사 과제
 
@@ -183,6 +196,8 @@ L2 후속 ── L3
 - **`paid_calls` 원장과 fencing.** 유료 호출 진입·결과·재시도의 소유권과 증거를 원장에 묶고, 소유권을 잃은 작업의 정산을 막는 방법을 조사한다.
 - **dedup 연쇄와 세대 키.** dedup 판정이 연쇄 병합에 미치는 범위와 결과를 특정 세대에 묶는 키를 조사한다.
 - **Selector 기한 전파.** recall의 남은 예산이 client·resident·모델 실행까지 전달되는 경계와 기한이 소진될 때 정리할 작업을 조사한다.
+- **의존.** 없음. **크기.** L. **불변.** 없음.
+- **합격.** 네 과제 각각의 현재 동작과 재현 근거, 적용 후보의 효과와 비용, 구현 여부를 판단할 기준을 기록한다.
 
 
 ## 1.1.x 열린 항목 (1.1.0 이월)
