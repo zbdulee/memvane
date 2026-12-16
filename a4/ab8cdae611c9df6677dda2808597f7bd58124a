@@ -1,0 +1,18 @@
+docs/dev/contexts/working-rules.md
+  h_42d950683aaaea 29-31,33
+docs/dev/progress-1.1.17-admission.md
+  h_42d950683aaaea 252,297,513,687,689,699,706-707,712-713,715,723-725,731,737,739,741-742,770-771,778-794
+memvane/learning/tests/globalwake/test_global_admission_resync_1117.py
+  h_42d950683aaaea 3-5,75-76,86-87,111-112,147-148,164-165,186-187,267-268,311-313
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "a4ab8cdae611c9df6677dda2808597f7bd58124a",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
