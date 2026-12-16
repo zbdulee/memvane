@@ -30,7 +30,7 @@ def _top_statements(body):
 
 
 # Domains whose line ceiling is not 8,000 (tests/structure/README.md says why).
-_DOMAIN_LINES = {'store': 8225, 'wiki/pipeline': 8040}
+_DOMAIN_LINES = {'store': 8225, 'wiki/pipeline': 8036}
 
 
 def _symbol_table(tree):
@@ -537,9 +537,7 @@ _API_PARTS = ('api', 'types')
 # SkipPaths and its six methods are the source-policy port. for_generation
 # replaces its existing flat wrapper. Validation, policy construction,
 # physical spelling, upgrade comparison, and diagnostics share this port.
-# wiki/card's 49th and 50th names, recovery_target and eligible_recovery_targets, are the policy
-# recovery port compile and intake share (card holds it because compile imports intake).
-_API_NAME_LIMITS = {'journal': 51, 'runtime': 42, 'wiki/workspace': 31, 'wiki/card': 50, 'settings': 36}
+_API_NAME_LIMITS = {'journal': 51, 'runtime': 42, 'wiki/workspace': 31, 'wiki/card': 48, 'settings': 36}
 _CREATE_TABLE = re.compile(r'\bCREATE\s+(?:TEMP(?:ORARY)?\s+|VIRTUAL\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?'
                            r'(?!IF\b)["`\[]?(?:\w+\.)?(\w+)', re.I)
 _TABLE_USE = re.compile(r'\b(DELETE\s+FROM|FROM|INTO|UPDATE|JOIN)\s+["`\[]?(?:main\.)?(\w+)')

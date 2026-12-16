@@ -1590,11 +1590,6 @@
       "layer": "adapter",
       "pinned": false
     },
-    "memvane/wiki/card/policy_recovery.py": {
-      "context": "wiki/card",
-      "layer": "adapter",
-      "pinned": false
-    },
     "memvane/wiki/card/snapshot.py": {
       "context": "wiki/card",
       "layer": "adapter",

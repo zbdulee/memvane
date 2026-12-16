@@ -1227,15 +1227,9 @@ def _writer_preflight_result(root, config, candidate, record, *, check):
     return None
 
 
-def _policy_target_result(root, target, candidate, skips):
-    from memvane.wiki.card.api import card_sources_allowed, snapshot_bytes
+def _policy_target_result(root, target, skips):
+    from memvane.wiki.card.api import card_sources_allowed
 
-    recovery = candidate.get('_policyRecovery')
-    if isinstance(recovery, dict) and recovery.get('target') is not None:
-        image = snapshot_bytes(target, strict=False) if target is not None else None
-        if (target is None or target.relative_to(root).as_posix() != recovery['target']
-                or image is None or image[0]['sha256'] != recovery.get('image')):
-            return {'action': 'rejected', 'reason': 'policy_recovery_target_changed'}
     if skips is not None and target is not None and target.exists():
         try:
             allowed = card_sources_allowed(target.read_text(encoding='utf-8'), skips, include_declared=True)
@@ -1280,7 +1274,7 @@ def _compile_locked(root: Path, config: dict, compile_cfg: dict,
     suggested_type = suggested_type_of(candidate)
     identity_index = build_identity_index(wiki_root)
     target, target_reason, target_matches = resolve_target(root, wiki_root, candidate, suggested_type, identity_index)
-    blocked = _policy_target_result(root, target, candidate, skips if selected is not None else None)
+    blocked = _policy_target_result(root, target, skips if selected is not None else None)
     if blocked is not None:
         print(json.dumps(blocked, ensure_ascii=False))
         return 0

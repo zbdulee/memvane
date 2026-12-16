@@ -196,8 +196,7 @@ test('product modules satisfy structure rules G1 to G7 and strict G1, G5, G9', t
   }
   // Each api name limit exception is pinned at the domain's exact count.
   const {api_attributes: names, api_name_limits: limits} = report.strict_metrics;
-  // wiki/card 50: the policy replay port compile and intake share (in card because compile imports intake).
-  assert.deepEqual(limits, {journal: 51, runtime: 42, 'wiki/workspace': 31, 'wiki/card': 50, settings: 36});
+  assert.deepEqual(limits, {journal: 51, runtime: 42, 'wiki/workspace': 31, 'wiki/card': 48, settings: 36});
   for (const [domain, limit] of Object.entries(limits)) {
     assert.equal(names[`memvane/${domain}/api.py`], limit, domain);
   }

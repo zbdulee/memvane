@@ -71,8 +71,7 @@ def source_result_key(revision):
 
 SOURCE_EXTRACTION_RESULT_KIND = 'source_extraction_result'
 SOURCE_RESULT_OUTCOMES = frozenset(('cards_written', 'no_candidates', 'terminal_failure',
-                                    'interrupted', 'policy_reconciled', 'target_excluded',
-                                    'source_excluded_after_extract'))
+                                    'interrupted', 'target_excluded', 'source_excluded_after_extract'))
 SOURCE_POLICY_OUTCOMES = frozenset(('target_excluded', 'source_excluded_after_extract'))
 
 # Generic set_suppression accepts these kinds. Protected proofs, provider

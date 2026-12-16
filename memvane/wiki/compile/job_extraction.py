@@ -276,9 +276,6 @@ def complete_extraction(root, job, target, revision, engine):
 def extraction_retry_available(root, job, target, revision, engine):
     from memvane.wiki.pipeline import api as pipeline
 
-    if source_result.RECOVERY.get() is not None:
-        # A receipt replay called no model; a rejected replay closes instead of paying for one.
-        return False
     key, proof = _attempt_identity(job, target, revision, engine, 'generation')
     with pipeline.open_pipeline(root, readonly=True) as store:
         row = store.get_suppression(PAID_ATTEMPT_KIND, key)

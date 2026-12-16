@@ -109,7 +109,7 @@ def settle_receipts(decision, roots, candidates, ledger, recheck, *, compile_cfg
         return set(), set(), set()
     events = {item['sourcePath']: item for item in pending_events}
     previous = ledger.settled_refreshes() if events else {}
-    settled, invalid, policy_paths = set(), set(), set()
+    settled, invalid = set(), set()
     for identity, row in rows.items():
         key, revision = keys[identity]
         payload = row['payload']
@@ -118,14 +118,6 @@ def settle_receipts(decision, roots, candidates, ledger, recheck, *, compile_cfg
                 or row['bodyHash'] != revision['sha256'] or outcome not in SOURCE_RESULT_OUTCOMES):
             invalid.add(key)
             continue
-        if outcome in ('target_excluded', 'source_excluded_after_extract'):
-            from memvane.settings.api import SkipPaths
-            policy = SkipPaths.policy(root, decision.get('localSkipPaths'),
-                                      inherited=decision.get('recallSettings', {}).get('skipPaths'))
-            if card.eligible_recovery_targets(root, policy, payload):
-                policy_paths.add(key)
-                continue
-            # The receipt remains open for a future eligible target image or policy change.
         rel = revision['path']
         if not _stable_revision(root, revision):
             continue
@@ -134,15 +126,15 @@ def settle_receipts(decision, roots, candidates, ledger, recheck, *, compile_cfg
         if not _settle_receipt_event(ledger, event, previous, revision):
             continue
         settled.add(key)
-    guarded = _settle_revision_guards(root, decision, keys, settled | invalid, policy_paths, ledger,
+    guarded = _settle_revision_guards(root, decision, keys, settled | invalid, ledger,
                                       events, previous, recheck, compile_cfg)
     review_ready = _pending_verified_sources(root, ledger, keys, invalid | settled | guarded)
-    card_ready = _live_verified_sources(root, decision, keys, invalid | settled | guarded | review_ready | policy_paths,
+    card_ready = _live_verified_sources(root, decision, keys, invalid | settled | guarded | review_ready,
                                         ledger, recheck)
     return settled, guarded | review_ready | card_ready, invalid
 
 
-def _settle_revision_guards(root, decision, keys, handled, policy_paths, ledger, events, previous, recheck, compile_cfg):
+def _settle_revision_guards(root, decision, keys, handled, ledger, events, previous, recheck, compile_cfg):
     """Apply the compile worker's prune and legacy verify guards before admission."""
     from memvane.wiki.engines import api as engines
     from memvane.wiki.pipeline import api as pipeline
@@ -159,7 +151,7 @@ def _settle_revision_guards(root, decision, keys, handled, policy_paths, ledger,
     supersessions = (ledger.suppression_rows('supersession', [rev['path'] for rev in revisions.values()])
                      if revisions else {})
     protected = ({key: ledger.supersession_proof(rev) for key, rev in revisions.items()
-                  if key not in policy_paths and rev['path'] not in supersessions}
+                  if rev['path'] not in supersessions}
                  if not ledger.readonly else {})
     if not pruned and not suppressed and not supersessions and not any(protected.values()):
         return set()
@@ -169,7 +161,7 @@ def _settle_revision_guards(root, decision, keys, handled, policy_paths, ledger,
         rel = revision['path']
         pruned_row = pruned.get(rel + '\n' + revision['sha256'])
         verify_row = suppressed.get(rel)
-        previous_attempt = (supersessions.get(rel) or protected.get(key)) if key not in policy_paths else None
+        previous_attempt = supersessions.get(rel) or protected.get(key)
         if pruned_row is None and verify_row is None and previous_attempt is None:
             continue
         current = _matching_snapshot(root, revision)

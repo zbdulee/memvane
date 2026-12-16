@@ -1002,7 +1002,7 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     if backfill_work.terminal_source_work(frozen, job, record):
         # An owner that stopped after the terminal checkpoint records the receipt it owed.
         source_result.writer_terminal(root, job, observed, frozen.state['terminalReason'],
-                                      job_extraction.SOURCE_JOB_ID.get(), frozen)
+                                      job_extraction.SOURCE_JOB_ID.get())
         return True, False, []
     # Cost guard, checked BEFORE any extractor spawn: this exact source content already
     # produced a card the verifier could not adjudicate and that was deleted. Retrying
@@ -1015,11 +1015,11 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     if not admitted and verify_suppression_hash(root, compile_cfg, rel) == wiki_verify.source_body_hash(content):
         cpath.append(bounded_failure("skipped", job, "verify_inconclusive_suppressed"))
         return True, False, []
-    finished, recovery, guard = source_result.admit_job(
-        root, config, job, observed, selected_route, claim, cpath, admitted=admitted)
+    finished, guard = source_result.admit_job(root, job, observed, selected_route, claim, cpath,
+                                              admitted=admitted)
     if finished is not None:
         return finished
-    if selected_route is not None and not admitted and recovery is None:
+    if selected_route is not None and not admitted:
         reuse = proof_progress.reuse_source_revision(root, config, job, source_revision, selected_route,
                                       bound_pending, cpath)
         if reuse is not None:
@@ -1029,7 +1029,7 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
 
     return source_result.finish_job(root, config, compile_cfg, job, target, observed, selected_route, cpath,
                                     content, source_truncated, frozen=frozen, continuing=continuing, record=record,
-                                    capacity_queue=capacity_queue, recovery=recovery, guard=guard)
+                                    capacity_queue=capacity_queue, guard=guard)
 
 
 _EXCLUDED_REASONS = ('source_folder_excluded', 'target_source_folder_excluded')
@@ -1049,9 +1049,6 @@ class _RoundState:
     writer_terminal: str | None = None
     response_rejected: bool = False
     verify_targets: list[str] = field(default_factory=list)
-    excluded_candidates: list = field(default_factory=list)
-    # Receipt ordinals of replays the writer refused because their target moved since capture.
-    replay_moved: list = field(default_factory=list)
     # Ordinals of written rounds (a dry run takes none), and the refused (ordinal, candidate) pairs that
     # the split extraction, its dry runs and the manual round owe until a split round writes.
     next_ordinal: int = 0
@@ -1151,7 +1148,7 @@ def _publish_round(root, wiki_root, job, target, observed, payload, selected_rou
         source_result.recheck_publication(root, selected_route, state.awaiting if check else [
             (base + index, original), *enumerate(candidates[index + 1:], base + index + 1), *owing,
             *((card['_ordinal'], card['_candidate']) for card in refused)],
-            job_extraction.SOURCE_JOB_ID.get(), prior=state.excluded_candidates)
+            job_extraction.SOURCE_JOB_ID.get(), excluded=state.excluded_rejected)
         if check:
             result = compile_candidate(root, candidate, check=True)
             action = (result.get("action") if isinstance(result, dict)
@@ -1164,9 +1161,6 @@ def _publish_round(root, wiki_root, job, target, observed, payload, selected_rou
         action = result.get("action") if isinstance(result, dict) else None
         if backfill_work.writer_control(state, frozen, result, action):
             break
-        if source_result.account_rejection(root, selected_route, state, result, action, original, base + index):
-            outcomes.append('rejected')
-            continue
         saved = action in ("created", "updated")
         outcomes.append("written" if saved else action if isinstance(action, str) else "rejected")
         refusal = _account_for_write(state, result, action, original, observed, own_rejects)
@@ -1200,7 +1194,7 @@ def _finish_over_budget(root, refused, compile_round, extracted_qmd, state,
         source_revision=source_revision, selected_route=selected_route, max_cards=max(0, remaining_slots + len(splittable)),
         work=work, allow_extraction=allow_extraction, budget=_EXTRACTOR_BUDGET.get(), run_extractor=run_extractor,
         record=record, recheck=lambda: source_result.recheck_publication(
-            root, selected_route, state.awaiting, job_extraction.SOURCE_JOB_ID.get(), prior=state.excluded_candidates))
+            root, selected_route, state.awaiting, job_extraction.SOURCE_JOB_ID.get(), excluded=state.excluded_rejected))
 
 
 def _record_permanent_rejections(state, job, cpath):

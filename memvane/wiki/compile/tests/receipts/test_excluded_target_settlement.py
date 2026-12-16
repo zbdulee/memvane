@@ -239,8 +239,8 @@ class ExcludedTargetSettlement(FixtureCase):
         self.assertEqual(len(self.calls), 2)
         self.assertEqual([line for line in pending_text(self.queue).splitlines() if line.strip()], [])
 
-    # -- K2: 저장 후보가 없으면 제외 해제 뒤 같은 revision은 유료 호출 없이 닫힌다 ------------
-    def test_s31_k2_targets_without_a_replay_close_unpaid_and_the_next_revision_writes_them(self):
+    # -- J2: a policy receipt is the revision's result; lifting the rules writes nothing ------
+    def test_s31_j2_lifted_targets_stay_closed_and_the_next_revision_writes_them(self):
         second_source = 'docs/internal/anchors.md'
         self.project.write_note(second_source, 'Additional anchor notes.\n')
         first_image = self.seed_card(TARGET, 'Canoe route', 'canoe-route', SOURCE, EXCLUDED)
@@ -249,31 +249,30 @@ class ExcludedTargetSettlement(FixtureCase):
         candidates = [self.candidate(TARGET, 'Canoe route', 'canoe-route'),
                       self.candidate(FREE, 'Paddle care', 'paddle-care')]
         self.set_source_rules('docs/build', 'docs/internal')
-        self.answer = {'candidates': [dict(candidate, unusedFixturePadding='x' * (256 * 1024))
-                                      for candidate in candidates]}
+        self.answer = {'candidates': candidates}
         text = 'Refreshed facts for both targets.\n'
         self.edit(text)
         self.worker_pass()
         receipt = self.source_receipt()
-        self.assertEqual({item['target'] for item in receipt['pending']}, {TARGET, FREE})
-        self.assertTrue(all('replay' not in item for item in receipt['pending']))
+        self.assertEqual((receipt['outcome'], receipt['candidateCount'], 'pending' in receipt),
+                         ('target_excluded', 2, False))
         self.assertEqual((self.calls, verify_rows(self.root)), ([SOURCE], []))
 
+        # Each lift, one rule and then the other, settles a new event of the revision unpaid and unwritten.
         self.config['compile']['verify']['enabled'] = True
-        self.set_source_rules()
-        self.answer = {'candidates': candidates}
-        self.edit(text)
-        for _ in range(2):
-            self.worker_pass()
-        self.assertEqual((self.calls, verify_rows(self.root), pending_text(self.queue)), ([SOURCE], [], ''))
+        for rules in (('docs/internal',), ()):
+            self.set_source_rules(*rules)
+            event = self.edit(text)
+            self.writes.clear()
+            for _ in range(2):
+                self.worker_pass()
+            self.assertEqual((self.calls, self.writes, verify_rows(self.root), pending_text(self.queue)),
+                             ([SOURCE], [], [], ''))
+            self.assertEqual(self.settled()[event['eventId']]['reason'], 'source_extraction_recorded')
         self.assertEqual({path: path.read_bytes() for path in before}, before)
-        receipt = self.source_receipt()
-        self.assertEqual((receipt['outcome'], receipt['reason'], 'pending' in receipt),
-                         ('policy_reconciled', source_result.REPLAY_UNAVAILABLE, False))
-        self.assertCountEqual([(item['target'], item['reason']) for item in receipt['resolved']],
-                              [(TARGET, source_result.REPLAY_UNAVAILABLE), (FREE, source_result.REPLAY_UNAVAILABLE)])
+        self.assertEqual(self.source_receipt(), receipt)
 
-        # K3: the next revision of the source extracts once and writes both targets.
+        # The next revision of the source extracts once and writes both targets.
         newer = 'Refreshed facts for both targets in a newer revision.'
         self.edit(newer + '\n')
         self.worker_pass()
@@ -288,34 +287,7 @@ class ExcludedTargetSettlement(FixtureCase):
         self.worker_pass()
         self.assertEqual((self.calls, pending_text(self.queue), verify_rows(self.root)), ([SOURCE, SOURCE], '', []))
 
-    def test_s31_k2_a_sibling_stays_open_until_its_own_rule_lifts_then_closes_unpaid(self):
-        second_source = 'docs/internal/anchors.md'
-        self.project.write_note(second_source, 'Additional anchor notes.\n')
-        self.seed_card(TARGET, 'Canoe route', 'canoe-route', SOURCE, EXCLUDED)
-        self.seed_card(FREE, 'Paddle care', 'paddle-care', SOURCE, second_source)
-        candidates = [self.candidate(TARGET, 'Canoe route', 'canoe-route'),
-                      self.candidate(FREE, 'Paddle care', 'paddle-care')]
-        self.set_source_rules('docs/build', 'docs/internal')
-        self.answer = {'candidates': [dict(candidate, unusedFixturePadding='x' * (256 * 1024))
-                                      for candidate in candidates]}
-        text = 'The same raw bytes for both targets.\n'
-        self.edit(text)
-        self.worker_pass()
-
-        self.config['compile']['verify']['enabled'] = True
-        for rules, pending, outcome in ((('docs/internal',), [FREE], 'target_excluded'), ((), [], 'policy_reconciled')):
-            self.set_source_rules(*rules)
-            self.edit(text)
-            self.worker_pass()
-            receipt = self.source_receipt()
-            self.assertEqual(([item['target'] for item in receipt.get('pending', ())], receipt['outcome']),
-                             (pending, outcome))
-        self.worker_pass()
-        self.assertEqual((self.calls, pending_text(self.queue), verify_rows(self.root)), ([SOURCE], '', []))
-        self.assertEqual([(item['target'], item['reason']) for item in self.source_receipt()['resolved']],
-                         [(TARGET, source_result.REPLAY_UNAVAILABLE), (FREE, source_result.REPLAY_UNAVAILABLE)])
-
-    def test_s31_an_auxiliary_round_keeps_the_earlier_excluded_candidate(self):
+    def test_s31_an_auxiliary_round_closes_the_revision_without_another_split(self):
         from memvane.learning import api as learning
         from memvane.wiki.compile import source_result
 
@@ -356,19 +328,17 @@ class ExcludedTargetSettlement(FixtureCase):
             with patch.object(source_result, 'checkpoint', side_effect=then_move_route), \
                     self.assertRaisesRegex(ValueError, 'host_decision_changed|selected_compile_proof_changed'):
                 self.worker_pass()
-            with pipeline.open_pipeline(self.root, readonly=True) as store:
-                row, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-            pending = row['payload']['pending']
-            self.assertEqual(([item['target'] for item in pending], len({item['ordinal'] for item in pending})),
-                             ([TARGET, None], 2))
+            receipt = self.source_receipt()
+            self.assertEqual((receipt['outcome'], 'pending' in receipt, split, self.calls),
+                             ('source_excluded_after_extract', False, ['split'], [SOURCE, SOURCE]))
             self.set_source_rules('docs/build', '/unrelated/')
-            self.worker_pass()
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            row, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-        self.assertEqual([item['target'] for item in row['payload'].get('pending', ())], [TARGET])
-        self.assertIn('alpha.md', self.cards())
+            for _ in range(2):
+                self.worker_pass()
+        # J1: the recorded revision runs neither its frozen answer nor another split.
+        self.assertEqual((self.source_receipt(), split, self.calls, self.cards(), pending_text(self.queue)),
+                         (receipt, ['split'], [SOURCE, SOURCE], ['canoe-route.md'], ''))
 
-    def test_s31_a_route_change_keeps_a_candidate_waiting_for_its_split(self):
+    def test_s31_a_route_change_before_the_split_closes_the_revision(self):
         from memvane.learning import api as learning
 
         oversized = dict(self.candidate(None, 'Two topics', 'two-topics'),
@@ -404,19 +374,16 @@ class ExcludedTargetSettlement(FixtureCase):
             with patch.object(self, 'real_writer', side_effect=then_move_route), \
                     self.assertRaisesRegex(ValueError, 'host_decision_changed|selected_compile_proof_changed'):
                 self.worker_pass()
-            with pipeline.open_pipeline(self.root, readonly=True) as store:
-                row, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-            self.assertEqual(sorted((item['ordinal'], item['replay']['title']) for item in row['payload']['pending']),
-                             [(0, 'Two topics'), (1, 'Beta')])
+            receipt = self.source_receipt()
+            self.assertEqual((receipt['outcome'], receipt['candidateCount']), ('source_excluded_after_extract', 2))
             self.set_source_rules('/unrelated/')
-            self.worker_pass()
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            row, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-        # The receipt replays without a new split extraction: the original is written on its final pass.
-        self.assertEqual((row['payload'].get('pending'), self.cards(), self.calls),
-                         (None, ['beta.md', 'two-topics.md'], [SOURCE]))
+            for _ in range(2):
+                self.worker_pass()
+        # J1: no split extraction and no write; the card returns with the next revision.
+        self.assertEqual((self.source_receipt(), self.cards(), self.calls, pending_text(self.queue)),
+                         (receipt, [], [SOURCE], ''))
 
-    def test_s31_a_route_change_in_the_manual_round_keeps_the_split_candidate(self):
+    def test_s31_a_route_change_in_the_manual_round_closes_the_revision(self):
         from memvane.learning import api as learning
 
         card = self.seed_card(TARGET, 'Canoe route', 'canoe-route', SOURCE)
@@ -453,17 +420,14 @@ class ExcludedTargetSettlement(FixtureCase):
                     self.assertRaisesRegex(ValueError, 'host_decision_changed'):
                 self.worker_pass()
             self.assertEqual(reasons, ['manual_section_over_budget', 'over_budget'])
-            with pipeline.open_pipeline(self.root, readonly=True) as store:
-                row, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-            self.assertEqual(sorted((item['ordinal'], item['replay']['title']) for item in row['payload']['pending']),
-                             [(1, 'Two topics'), (2, 'Canoe route')])
-            # The replay updates the seeded card, which queues a replace review instead of a silent merge-needed.
+            receipt = self.source_receipt()
+            self.assertEqual((receipt['outcome'], 'pending' in receipt), ('source_excluded_after_extract', False))
+            image = card.read_bytes()
             self.config['compile']['verify']['enabled'] = True
-            self.worker_pass()
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            row, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-        self.assertEqual((row['payload'].get('pending'), self.cards(), self.calls),
-                         (None, ['canoe-route.md', 'two-topics.md'], [SOURCE]))
+            for _ in range(2):
+                self.worker_pass()
+        self.assertEqual((self.source_receipt(), self.cards(), self.calls, card.read_bytes(), verify_rows(self.root)),
+                         (receipt, ['canoe-route.md'], [SOURCE], image, []))
 
     # -- every point where a split job holds a paid answer or a candidate (progress doc 「split·라운드 checkpoint 표」)
     @staticmethod
@@ -492,7 +456,7 @@ class ExcludedTargetSettlement(FixtureCase):
 
         ``move_at`` is ``'split'`` (during the split extraction) or ``(kind, title, nth)``: after
         the nth real writer call of that kind (``check`` or ``write``) for that title. Returns the
-        checkpointed pending (target, title) pairs; the caller then lifts the move and recovers.
+        cards written before the move; the caller then lifts the move and recovers.
         """
         from memvane.learning import api as learning
 
@@ -525,11 +489,9 @@ class ExcludedTargetSettlement(FixtureCase):
             self.worker_pass()
         self.assertEqual(moved, [move_at])
         payload = self.source_receipt()
-        ordinals = [item['ordinal'] for item in payload['pending']]
-        self.assertEqual(len(set(ordinals)), len(ordinals))
-        self.assertGreater(payload['candidateCount'], max(ordinals))
-        return sorted(((item['target'], item.get('replay', {}).get('title')) for item in payload['pending']),
-                      key=lambda pair: (pair[0] or '', pair[1] or ''))
+        self.assertEqual((payload['outcome'], 'pending' in payload), ('source_excluded_after_extract', False))
+        self.receipt = payload
+        return self.cards()
 
     def recover_split(self, extract, rules):
         from memvane.learning import api as learning
@@ -537,46 +499,41 @@ class ExcludedTargetSettlement(FixtureCase):
         self.set_source_rules(*rules, '/unrelated/')
         with patch.object(self, 'extract', side_effect=extract), \
                 patch.object(learning, 'measure_card', side_effect=self.over_budget):
-            self.worker_pass()
-        return self.source_receipt().get('pending'), self.cards()
+            for _ in range(2):
+                self.worker_pass()
+        self.assertEqual((self.source_receipt(), pending_text(self.queue)), (self.receipt, ''))
+        return self.cards()
 
-    def test_s31_a_route_change_during_the_split_extraction_keeps_its_candidates(self):
+    def test_s31_a_route_change_during_the_split_extraction_closes_the_revision(self):
         self.seed_card(TARGET, 'Canoe route', 'canoe-route', SOURCE, EXCLUDED)
         self.set_source_rules('docs/build')
-        pending = self.split_job([self.candidate(TARGET, 'Canoe route', 'canoe-route'), self.original('Two topics')],
-                                 [self.part('Alpha')], 'split', rules=('docs/build',))
-        self.assertEqual((pending, self.calls), ([(None, 'Two topics'), (TARGET, None)], [SOURCE, SOURCE]))
-        pending, cards = self.recover()
-        # The paid split answer is kept: the replay writes its part without another extraction.
-        self.assertEqual(([item['target'] for item in pending], 'alpha.md' in cards, self.calls),
-                         ([TARGET], True, [SOURCE, SOURCE]))
+        self.assert_split_closed([self.candidate(TARGET, 'Canoe route', 'canoe-route'), self.original('Two topics')],
+                                 [self.part('Alpha')], 'split', ['canoe-route.md'], rules=('docs/build',))
 
-    def test_s31_a_route_change_between_the_dry_run_originals_keeps_every_original(self):
-        self.assert_split_recovery([self.original('Zero'), self.original('One')], [self.part('Alpha')],
-                                   ('check', 'Zero', 1), [(None, 'One'), (None, 'Zero')], ['alpha.md'])
+    def test_s31_a_route_change_between_the_dry_run_originals_closes_the_revision(self):
+        self.assert_split_closed([self.original('Zero'), self.original('One')], [self.part('Alpha')],
+                                 ('check', 'Zero', 1), [])
 
-    def assert_split_recovery(self, originals, parts, move_at, pending, cards):
-        self.assertEqual(self.split_job(originals, parts, move_at), pending)
-        self.assertEqual(self.recover(), (None, cards))
-        self.assertEqual(self.calls, [SOURCE, SOURCE])
+    def assert_split_closed(self, originals, parts, move_at, cards, *, rules=()):
+        """J1: the cards written before the move stay; recovery calls no model and writes nothing."""
+        self.assertEqual(self.split_job(originals, parts, move_at, rules=rules), cards)
+        self.writes.clear()
+        self.assertEqual((self.recover(), self.writes, self.calls), (cards, [], [SOURCE, SOURCE]))
 
-    def test_s31_a_route_change_before_the_dry_run_of_unverified_parts_keeps_the_original(self):
-        self.assert_split_recovery([self.original('Two topics')], [self.part('', 'bad'), self.part('Good Part')],
-                                   ('check', 'Two topics', 1), [(None, 'Two topics')], ['two-topics.md'])
+    def test_s31_a_route_change_before_the_dry_run_of_unverified_parts_closes_the_revision(self):
+        self.assert_split_closed([self.original('Two topics')], [self.part('', 'bad'), self.part('Good Part')],
+                                 ('check', 'Two topics', 1), [])
 
-    def test_s31_a_route_change_between_the_dry_run_parts_keeps_the_original(self):
-        self.assert_split_recovery([self.original('Two topics')], [self.part('Alpha Part'), self.part('Beta Part')],
-                                   ('check', 'Alpha Part', 1), [(None, 'Two topics')],
-                                   ['alpha-part.md', 'beta-part.md'])
+    def test_s31_a_route_change_between_the_dry_run_parts_closes_the_revision(self):
+        self.assert_split_closed([self.original('Two topics')], [self.part('Alpha Part'), self.part('Beta Part')],
+                                 ('check', 'Alpha Part', 1), [])
 
-    def test_s31_a_route_change_in_the_verified_split_round_keeps_its_remaining_parts(self):
-        self.assert_split_recovery([self.original('Two topics')], [self.part('Alpha Part'), self.part('Beta Part')],
-                                   ('write', 'Alpha Part', 1), [(None, 'Beta Part')],
-                                   ['alpha-part.md', 'beta-part.md'])
+    def test_s31_a_route_change_in_the_verified_split_round_keeps_only_its_written_part(self):
+        self.assert_split_closed([self.original('Two topics')], [self.part('Alpha Part'), self.part('Beta Part')],
+                                 ('write', 'Alpha Part', 1), ['alpha-part.md'])
 
-    def test_s31_a_route_change_in_the_fallback_round_keeps_its_remaining_originals(self):
-        self.assert_split_recovery([self.original('Zero'), self.original('One')], [], ('write', 'Zero', 2),
-                                   [(None, 'One')], ['one.md', 'zero.md'])
+    def test_s31_a_route_change_in_the_fallback_round_keeps_only_its_written_original(self):
+        self.assert_split_closed([self.original('Zero'), self.original('One')], [], ('write', 'Zero', 2), ['zero.md'])
 
     def test_s31_candidate_count_covers_the_ordinals_of_a_later_round(self):
         from memvane.learning import api as learning
@@ -594,58 +551,30 @@ class ExcludedTargetSettlement(FixtureCase):
         self.assertEqual((payload['outcome'], payload['candidateCount'], self.cards(), self.calls),
                          ('cards_written', 2, ['alpha.md'], [SOURCE, SOURCE]))
 
-    def lift_exclusion(self, *, replay):
-        """The target's exclusion blocks the answer and then lifts; a new event of the same revision waits.
-
-        With ``replay`` the receipt keeps the saved candidate; without it the candidate exceeds the replay bound."""
+    def lift_exclusion(self):
+        """The target's exclusion blocks the answer and then lifts; a new event of the same revision waits."""
         self.seed_card(TARGET, 'Canoe route', 'canoe-route', SOURCE, EXCLUDED)
         self.exclude('docs/build')
-        prior = self.candidate(TARGET, 'Canoe route', 'canoe-route')
-        if not replay:
-            prior['unusedFixturePadding'] = 'x' * (256 * 1024)
-        self.answer = {'candidates': [prior]}
+        self.answer = {'candidates': [self.candidate(TARGET, 'Canoe route', 'canoe-route')]}
         self.edit('Edited canoe route source.\n')
         self.selected_pass()
-        item, = self.source_receipt()['pending']
-        self.assertEqual((self.calls, self.source_receipt()['outcome'], 'replay' in item),
-                         ([SOURCE], 'target_excluded', replay))
+        receipt = self.source_receipt()
+        self.assertEqual((self.calls, receipt['outcome'], 'pending' in receipt), ([SOURCE], 'target_excluded', False))
         self.exclude()
         self.config['compile']['verify']['enabled'] = True
-        self.answer = {'candidates': [self.candidate(TARGET, 'Canoe route', 'canoe-route')]}
+        self.writes.clear()
         return self.edit('Edited canoe route source.\n')  # The same raw SHA, a new event from the real writer.
 
-    def test_t46_k2_a_lifted_exclusion_without_a_replay_closes_unpaid(self):
-        event = self.lift_exclusion(replay=False)
+    def test_t46_j2_a_lifted_exclusion_closes_unpaid_with_the_policy_receipt(self):
+        event = self.lift_exclusion()
+        receipt = self.source_receipt()
         before = (self.root / TARGET).read_bytes()
         for _ in range(2):
             self.worker_pass()
-        self.assertEqual((self.calls, (self.root / TARGET).read_bytes(), verify_rows(self.root), pending_text(self.queue)),
-                         ([SOURCE], before, [], ''))
-        self.assertEqual((self.source_receipt()['outcome'], self.source_receipt()['reason']),
-                         ('policy_reconciled', source_result.REPLAY_UNAVAILABLE))
-        self.assertIn(event['eventId'], self.settled())
-
-    def test_t46_a_protected_target_image_is_preserved_without_spending(self):
-        self.lift_exclusion(replay=False)
-        card = self.root / TARGET
-        before = card.read_bytes()
-        image = before.replace(AUTO_END.encode(), b'Human-maintained card.\n', 1)
-        self.assertNotEqual(image, before)
-        card.write_bytes(image)
-        for _ in range(2):
-            self.worker_pass()
-        self.assertEqual((self.calls, card.read_bytes(), verify_rows(self.root), pending_text(self.queue)),
-                         ([SOURCE], image, [], ''))
-
-    def test_t46_a_current_verified_image_closes_as_already_compiled(self):
-        self.lift_exclusion(replay=False)
-        self.publish_current_target()
-        before = (self.root / TARGET).read_bytes()
-        self.edit('Edited canoe route source.\n')
-        self.worker_pass()
-        self.assertEqual((self.calls, verify_rows(self.root), (self.root / TARGET).read_bytes()), ([SOURCE], [], before))
-        self.assertEqual((self.source_receipt()['outcome'], self.source_receipt()['reason']),
-                         ('policy_reconciled', 'already_compiled_revision'))
+        self.assertEqual((self.calls, self.writes, (self.root / TARGET).read_bytes(), verify_rows(self.root),
+                          pending_text(self.queue)), ([SOURCE], [], before, [], ''))
+        self.assertEqual(self.source_receipt(), receipt)
+        self.assertEqual(self.settled()[event['eventId']]['reason'], 'source_extraction_recorded')
 
     def test_t46_deleted_target_settles_its_policy_receipt_before_paid_admission(self):
         self.config['compile']['triggers'].append('post_sync_source')
@@ -733,25 +662,6 @@ class ExcludedTargetSettlement(FixtureCase):
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             result, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
             self.assertEqual(result['payload']['outcome'], 'cards_written')
-
-    # -- K1: a saved candidate replays free; a frozen replay resumes without a model call ---------
-    def test_t49_k1_a_frozen_replay_resumes_without_a_model_call(self):
-        self.lift_exclusion(replay=True)
-        before = (self.root / TARGET).read_bytes()
-        with patch.object(worker, '_publish_round', side_effect=OSError('owner stopped after freezing the replay')):
-            with self.assertRaisesRegex(OSError, 'after freezing the replay'):
-                self.worker_pass()
-        self.assertEqual((self.calls, verify_rows(self.root), (self.root / TARGET).read_bytes()),
-                         ([SOURCE], [], before))
-        self.assertEqual(self.source_receipt()['outcome'], 'target_excluded')
-        self.worker_pass()
-        review, = verify_rows(self.root)
-        self.assertEqual((review['payload']['kind'], review['payload']['targetPath']), ('replace', TARGET))
-        self.verify_candidate(TARGET, 'Edited canoe route source.')
-        self.worker_pass()
-        self.assertEqual((self.calls, pending_text(self.queue), verify_rows(self.root)), ([SOURCE], '', []))
-        self.assertEqual((self.source_receipt()['outcome'], self.source_receipt()['reason']),
-                         ('policy_reconciled', 'policy_reconciled'))
 
     def test_t39_branch_round_trip_is_free_until_retention_proves_the_revision_absent(self):
         text = 'A feature-only revision that returns after retention.\n'
@@ -859,14 +769,14 @@ class ExcludedTargetSettlement(FixtureCase):
         self.selected_pass()
         self.assertEqual((self.calls, pending_text(self.queue)), ([SOURCE, SOURCE], ''))
 
-    # -- K3: a closed policy receipt returns only with a manual recompile or the next revision ----
-    def test_t54_k3_a_closed_policy_receipt_returns_only_with_a_manual_recompile_or_the_next_revision(self):
-        self.lift_exclusion(replay=False)
+    # -- J2: a policy receipt returns only with a manual recompile or the next revision ---------
+    def test_t54_j2_a_policy_receipt_returns_only_with_a_manual_recompile_or_the_next_revision(self):
+        self.lift_exclusion()
         self.worker_pass()
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             (key, closed), = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).items()
-        self.assertEqual((self.calls, closed['payload']['outcome'], closed['payload']['reason']),
-                         ([SOURCE], 'policy_reconciled', source_result.REPLAY_UNAVAILABLE))
+        self.assertEqual((self.calls, closed['payload']['outcome'], 'reason' in closed['payload']),
+                         ([SOURCE], 'target_excluded', False))
         # The same input pays nothing again: a lifecycle pass and a new event of the revision.
         self.assertEqual(lifecycle.run_pass(str(self.root), now=time.time() + 8 * 86400)['enqueued'], 0)
         event = self.edit('Edited canoe route source.\n')
@@ -1623,8 +1533,8 @@ with patch.object(workspace, 'selected', return_value=bound), patch.object(works
         self.assertEqual(self.selected_pass()['state'], 'drained')
         self.assertEqual((self.calls, verify_rows(self.root)), ([SOURCE], []))
 
-    def test_t06_unrelated_rule_change_after_generation_reuses_the_paid_answer(self):
-        self.edit('A source with a pending refresh.\n')
+    def test_t06_an_unrelated_rule_change_after_generation_closes_the_revision(self):
+        event = self.edit('A source with a pending refresh.\n')
         self.answer = {'candidates': [self.candidate(TARGET, 'Canoe route', 'canoe-route')]}
         invoke = self.extract
 
@@ -1636,11 +1546,17 @@ with patch.object(workspace, 'selected', return_value=bound), patch.object(works
         with patch.object(self, 'extract', side_effect=change_settings):
             with self.assertRaisesRegex(ValueError, 'host_decision_changed|selected_compile_proof_changed'):
                 self.worker_pass()
+        receipt = self.source_receipt()
+        self.assertEqual(receipt['outcome'], 'source_excluded_after_extract')
         self.set_source_rules('/unrelated/')
-        self.worker_pass()
-        self.assertEqual((self.calls, self.cards()), ([SOURCE], ['canoe-route.md']))
+        for _ in range(2):
+            self.worker_pass()
+        # J1: the answer is the revision's result; the card waits for the next revision or a manual recompile.
+        self.assertEqual((self.calls, self.cards(), self.source_receipt(), pending_text(self.queue)),
+                         ([SOURCE], [], receipt, ''))
+        self.assertEqual(self.settled()[event['eventId']]['reason'], 'source_extraction_recorded')
 
-    def test_t07_reexclusion_after_capacity_checkpoint_preserves_the_answer_for_reentry(self):
+    def test_t07_reexclusion_after_the_answer_checkpoint_closes_the_revision(self):
         from memvane.wiki.compile import source_result
 
         self.edit('A source with a pending refresh.\n')
@@ -1654,14 +1570,18 @@ with patch.object(workspace, 'selected', return_value=bound), patch.object(works
         with patch.object(source_result, 'checkpoint', side_effect=then_exclude):
             with self.assertRaisesRegex(ValueError, 'host_decision_changed|selected_compile_proof_changed'):
                 self.worker_pass()
+        receipt = self.source_receipt()
         self.set_source_rules('/' + SOURCE)
         self.worker_pass()
         self.set_source_rules()
-        self.edit('A source with a pending refresh.\n')
-        self.worker_pass()
-        self.assertEqual((self.calls, self.cards()), ([SOURCE], ['canoe-route.md']))
+        event = self.edit('A source with a pending refresh.\n')
+        for _ in range(2):
+            self.worker_pass()
+        self.assertEqual((self.calls, self.cards(), self.source_receipt(), pending_text(self.queue)),
+                         ([SOURCE], [], receipt, ''))
+        self.assertEqual(self.settled()[event['eventId']]['reason'], 'source_extraction_recorded')
 
-    def test_t06_t07_policy_change_during_extraction_keeps_the_refresh_for_reentry(self):
+    def test_t06_t07_a_source_excluded_during_extraction_closes_the_revision(self):
         event = self.edit('A source with a pending refresh.\n')
         self.answer = {'candidates': [self.candidate(TARGET, 'Canoe route', 'canoe-route')]}
 
@@ -1679,28 +1599,23 @@ with patch.object(workspace, 'selected', return_value=bound), patch.object(works
                 self.worker_pass()
         self.assertEqual((self.calls, self.cards(), verify_rows(self.root)), ([SOURCE], [], []))
         self.assertEqual(wiki_freshness.unresolved_pending_refreshes(self.root), [event])
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            result, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-            self.assertEqual(result['payload']['outcome'], 'source_excluded_after_extract')
-            candidate, = result['payload']['pending']
-            self.assertIn('replay', candidate)
+        receipt = self.source_receipt()
+        self.assertEqual((receipt['outcome'], 'pending' in receipt), ('source_excluded_after_extract', False))
         self.set_source_rules('/' + SOURCE)
         self.assertEqual(self.selected_pass()['state'], 'drained')
         self.assertEqual((self.calls, self.settled()), ([SOURCE], {}))
         self.assert_current_publication(source_count=0, eligible=())
+        # J2: the lift settles the open refresh unpaid; the receipt stays the revision's result.
         self.set_source_rules()
         self.config['compile']['verify']['enabled'] = True
-        self.selected_pass()
-        self.verify_candidate(TARGET, 'pending refresh')
-        self.assertEqual(self.selected_pass()['state'], 'drained')
-        self.assertEqual((self.calls, self.cards(), verify_rows(self.root)), ([SOURCE], ['canoe-route.md'], []))
-        self.assertEqual(wiki_freshness.unresolved_pending_refreshes(self.root), [])
+        for _ in range(2):
+            self.assertEqual(self.selected_pass()['state'], 'drained')
+        self.assertEqual((self.calls, self.cards(), verify_rows(self.root), self.source_receipt()),
+                         ([SOURCE], [], [], receipt))
+        self.assert_closed_unwritten(event)
         with pipeline.open_pipeline(self.root, readonly=True) as store:
-            result, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-            self.assertEqual(result['payload']['outcome'], 'policy_reconciled')
-            self.assertNotIn('pending', result['payload'])
             self.assertEqual(store.queued_jobs('source'), [])
-        self.assert_current_publication(source_count=1, eligible=(TARGET,))
+        self.assert_current_publication(source_count=1, eligible=())
 
     def test_s12_t23_replace_row_survives_a_stop_before_source_ack(self):
         self.config['compile']['verify']['enabled'] = True
@@ -1940,7 +1855,7 @@ with patch.object(workspace, 'selected', return_value=bound), patch.object(works
     def test_s22_does_not_repay_for_a_settled_reentry_after_another_toggle(self):
         self.exercise_s22(publish=False)
 
-    def test_s31_second_target_exclusion_creates_exactly_one_more_resume(self):
+    def test_s31_a_second_target_exclusion_closes_the_revision_after_its_paid_answer(self):
         self.exercise_s22(publish=True, reexclude=True)
 
     def exercise_s22(self, *, publish, reexclude=False):
@@ -2003,7 +1918,10 @@ with patch.object(workspace, 'selected', return_value=bound), patch.object(works
         self.assertEqual(self.calls, expected_calls, (report, pipeline.log_rows(self.root, 'candidate')))
         self.assertEqual(pending_text(self.queue).splitlines(), [])
         self.assertEqual(card.read_bytes(), before)
-        if publish:
+        if reexclude:
+            # J2: the re-entry's target_excluded receipt is the revision's result; the lift writes nothing.
+            self.assertEqual((verify_rows(self.root), self.source_receipt()['outcome']), ([], 'target_excluded'))
+        elif publish:
             row, = verify_rows(self.root)
             self.assertEqual((row['payload']['kind'], row['payload']['targetPath']), ('replace', TARGET))
             verify_host = FakeEngines({'verify': {'verdict': 'pass', 'reasons': [],
@@ -2285,13 +2203,14 @@ with patch.object(workspace, 'selected', return_value=bound), patch.object(works
         intake.drain_after_sync(decision, intake.observe_grants(decision), recheck=lambda: None,
                                 view_generation='reentry', raw_snapshot=observed)
         jobs = [json.loads(line) for line in pending_text(self.queue).splitlines()]
+        # J2: a policy receipt settles the revision; only an unattempted revision is queued again.
         self.assertEqual([(job['source']['path'], job['contentRevision']) for job in jobs
-                          if job['source']['path'] == SOURCE], [(SOURCE, revision)])
+                          if job['source']['path'] == SOURCE], [] if reason == REASON else [(SOURCE, revision)])
 
     # -- main 통합 (progress doc 「main 통합: job 범위 답과 인계」) --------------------------
     # Each job keeps its own CompileWork. These cells drive the real claim path and writers:
-    # a dead owner's claim dropped past the requeue limit, a new event of the same revision,
-    # a receipt replay and a row the v1.1.16 worker wrote.
+    # a dead owner's claim dropped past the requeue limit, a new event of the same revision
+    # and a row the v1.1.16 worker wrote.
     def source_receipt(self):
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             rows = list(store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values())
@@ -2364,25 +2283,6 @@ with patch.object(workspace, 'selected', return_value=bound), patch.object(works
         self.edit('A new revision after the interrupted one.\n')
         self.worker_pass()
         self.assertEqual((len(self.calls), self.cards()), (3, ['canoe-route.md']))
-
-    # -- H3: a dropped replay owner leaves the receipt's free replay for the next job -----------
-    def test_h3_a_dropped_replay_owner_leaves_a_free_replay_for_the_next_job(self):
-        self.lift_exclusion(replay=True)
-        with patch.object(worker, '_publish_round', side_effect=OSError('owner stopped before the replay write')):
-            with self.assertRaisesRegex(OSError, 'before the replay write'):
-                self.worker_pass()
-        dropped = self.open_job_id()
-        self.drop_exhausted_claim()
-        self.extract = lambda *args: self.fail('a replay never calls the model')
-        self.edit('Edited canoe route source.\n')
-        self.worker_pass()
-        review, = verify_rows(self.root)
-        self.assertEqual((review['payload']['kind'], review['payload']['targetPath']), ('replace', TARGET))
-        self.verify_candidate(TARGET, 'Edited canoe route source.')
-        self.worker_pass()
-        self.assertEqual((self.calls, pending_text(self.queue), verify_rows(self.root)), ([SOURCE], '', []))
-        self.assertEqual(self.source_receipt()['outcome'], 'policy_reconciled')
-        self.assertNotEqual(self.source_receipt()['jobId'], dropped)
 
     # -- H4: a v1.1.16 worker's entered row, then the current worker -----------------------
     def test_h4_a_released_entered_row_leaves_one_current_extraction(self):
@@ -2517,77 +2417,115 @@ with patch.object(engines, 'run_extractor', side_effect=extract), patch.object(w
         self.assertEqual((self.calls, pending_text(self.queue)), ([SOURCE], ''))
         self.assertIn(event['eventId'], self.settled())
 
-    # -- K1 fence: a replay writes only onto the target image it was captured against -----------
+    # -- J1 (r6 PROBE-1A~1D): a job holding a frozen answer stops at its revision's receipt ---------
     def rewrite_target(self):
-        """The target's machine section changes to a newer image; it stays a card a replay could write.
-
-        Returns the new image and the review rows at that point."""
+        """The target's machine section changes to a newer image; it stays a card a writer could update."""
         card = self.root / TARGET
         before = card.read_bytes()
         self.assertIn(b'Synthetic seed fact.', before)
         card.write_bytes(before.replace(b'Synthetic seed fact.', b'A newer synthetic fact.', 1))
-        return card.read_bytes(), verify_rows(self.root)
-
-    def assert_replay_closed(self, after):
-        """``after`` holds the (card image, review rows) the target has after the other writer."""
-        image, reviews = after
-        card = self.root / TARGET
-        self.assertEqual(card.read_bytes() if card.exists() else None, image)
-        self.assertEqual((self.calls, pending_text(self.queue), verify_rows(self.root)), ([SOURCE], '', reviews))
-        self.assertEqual((self.source_receipt()['outcome'], self.source_receipt()['reason']),
-                         ('policy_reconciled', source_result.REPLAY_UNAVAILABLE))
-
-    def change_under_the_replay_writer(self, change):
-        self.lift_exclusion(replay=True)
-        writer, images = self.real_writer, []
-
-        def change_then_write(root, candidate, **kwargs):
-            if candidate.get('_policyRecovery') and not images:
-                images.append(change())
-            return writer(root, candidate, **kwargs)
-
-        with patch.object(self, 'real_writer', side_effect=change_then_write):
-            # The first pass closes the ordinal; later passes find nothing to do (P3-2).
-            self.worker_pass()
-            self.assert_replay_closed(images[0])
-            for _ in range(2):
-                self.worker_pass()
-        self.assert_replay_closed(images[0])
+        return card.read_bytes()
 
     def delete_target(self):
         (self.root / TARGET).unlink()
-        return None, []
+        return None
 
-    # 4A: the target image changes while the replay is written.
-    def test_k1_4a_a_target_changed_under_the_replay_writer_closes_without_a_stale_write(self):
-        self.change_under_the_replay_writer(self.rewrite_target)
+    def freeze_then_exclude(self, candidates, *, capacity=False):
+        """The job freezes its paid answer, then its source is excluded before the first write.
 
-    # 4B: the target is deleted while the replay is written.
-    def test_k1_4b_a_target_deleted_under_the_replay_writer_is_not_resurrected(self):
-        self.change_under_the_replay_writer(self.delete_target)
+        With ``capacity`` the wiki is near its member limit, so the real admission gives the job a
+        capacity budget and the answer is frozen as a ``CapacityWork``; otherwise as a ``CompileWork``."""
+        from memvane.wiki.compile import capacity as capacity_rule
 
-    def stop_after_replay_answer(self):
-        self.lift_exclusion(replay=True)
-        with patch.object(worker, '_publish_round', side_effect=OSError('stop before the first write')):
-            with self.assertRaisesRegex(OSError, 'stop before the first write'):
+        self.seed_card(TARGET, 'Canoe route', 'canoe-route', SOURCE, EXCLUDED)
+        self.answer = {'candidates': candidates}
+        prepare, frozen = backfill_work.prepare_writer_answer, []
+
+        def then_exclude(*args, **kwargs):
+            work, answer = prepare(*args, **kwargs)
+            frozen.append(type(work).__name__)
+            self.project.write_settings(skip_paths=['/' + SOURCE])
+            return work, answer
+
+        limit = 1 if capacity else capacity_rule.store_types.MAX_MEMBERS
+        self.frozen_event = self.edit('Edited canoe route source.\n')
+        with patch.object(backfill_work, 'prepare_writer_answer', side_effect=then_exclude), \
+                patch.object(capacity_rule.store_types, 'MAX_MEMBERS', limit), \
+                self.assertRaisesRegex(ValueError, 'host_decision_changed|selected_compile_proof_changed'):
+            self.worker_pass()
+        receipt = self.source_receipt()
+        self.assertEqual((frozen, self.calls, self.writes, receipt['outcome'], 'pending' in receipt),
+                         (['CapacityWork' if capacity else 'CompileWork'], [SOURCE], [],
+                          'source_excluded_after_extract', False))
+        self.config['compile']['verify']['enabled'] = True
+        return receipt
+
+    def resume_after_lift(self, receipt, image, *, passes=3):
+        """Lift the exclusion and resume the job: its frozen answer is opened and never run."""
+        from memvane.learning import api as learning
+
+        self.set_source_rules()
+        opened, open_work = [], backfill_work.open_compile_work
+
+        def spy(*args, **kwargs):
+            work = open_work(*args, **kwargs)
+            opened.append(type(work).__name__ if work is not None and work.has_answer else None)
+            return work
+
+        with patch.object(backfill_work, 'open_compile_work', side_effect=spy), \
+                patch.object(learning, 'measure_card', side_effect=self.over_budget):
+            for _ in range(passes):
                 self.worker_pass()
-        self.assertEqual(self.source_receipt()['outcome'], 'target_excluded')
+        card = self.root / TARGET
+        # Paid 0 (no split), writes 0, no resurrection, the receipt unchanged and the queue empty.
+        self.assertEqual((self.calls, self.writes, card.read_bytes() if card.exists() else None),
+                         ([SOURCE], [], image))
+        self.assertEqual((self.source_receipt(), verify_rows(self.root), pending_text(self.queue)), (receipt, [], ''))
+        self.assert_closed_unwritten(self.frozen_event)
+        return opened
 
-    # 4C: the owner stops with the frozen replay; the target changes before it resumes.
-    def test_k1_4c_a_frozen_replay_is_not_written_over_a_newer_target_image(self):
-        self.stop_after_replay_answer()
-        after = self.rewrite_target()
-        for _ in range(3):
-            self.worker_pass()
-        self.assert_replay_closed(after)
+    def assert_closed_unwritten(self, event):
+        """The refresh is settled, not resolved: no card was written for it."""
+        self.assertEqual([item['eventId'] for item in wiki_freshness.unresolved_pending_refreshes(self.root)],
+                         [event['eventId']])
+        self.assertEqual(self.settled()[event['eventId']]['reason'], 'source_extraction_recorded')
 
-    # 4D: the owner stops with the frozen replay; the target is deleted before it resumes.
-    def test_k1_4d_a_frozen_replay_does_not_resurrect_a_deleted_target(self):
-        self.stop_after_replay_answer()
-        after = self.delete_target()
-        for _ in range(3):
-            self.worker_pass()
-        self.assert_replay_closed(after)
+    # PROBE-1D: the exclusion lifts and nothing else changes.
+    def test_j1_a_frozen_compile_work_stops_at_the_receipt_after_the_lift(self):
+        receipt = self.freeze_then_exclude([self.candidate(TARGET, 'Canoe route', 'canoe-route')])
+        opened = self.resume_after_lift(receipt, (self.root / TARGET).read_bytes())
+        self.assertEqual(opened[:1], ['CompileWork'])
+        # The next revision extracts once and refreshes the card.
+        self.edit('A newer revision of the canoe route.\n')
+        self.worker_pass()
+        review, = verify_rows(self.root)
+        self.assertEqual((self.calls, review['payload']['kind'], review['payload']['targetPath']),
+                         ([SOURCE, SOURCE], 'replace', TARGET))
+
+    # PROBE-1A: the target image changes before the job resumes.
+    def test_j1_a_frozen_answer_is_not_written_over_a_newer_target_image(self):
+        receipt = self.freeze_then_exclude([self.candidate(TARGET, 'Canoe route', 'canoe-route')])
+        self.assertEqual(self.resume_after_lift(receipt, self.rewrite_target())[:1], ['CompileWork'])
+
+    # PROBE-1B: the target is deleted before the job resumes.
+    def test_j1_a_frozen_answer_does_not_resurrect_a_deleted_target(self):
+        receipt = self.freeze_then_exclude([self.candidate(TARGET, 'Canoe route', 'canoe-route')])
+        self.assertEqual(self.resume_after_lift(receipt, self.delete_target())[:1], ['CompileWork'])
+
+    # PROBE-1C: the frozen answer holds an oversized original; the resumed job pays no split.
+    def test_j1_a_frozen_oversized_answer_pays_no_split(self):
+        receipt = self.freeze_then_exclude([self.candidate(TARGET, 'Canoe route', 'canoe-route'),
+                                            self.original('Two topics')])
+        self.assertEqual(self.resume_after_lift(receipt, (self.root / TARGET).read_bytes())[:1], ['CompileWork'])
+
+    # The capacity path: a revision-scoped CapacityWork answer does not run after the receipt either.
+    def test_j1_a_frozen_capacity_answer_stops_at_the_receipt(self):
+        from memvane.wiki.pipeline.types import CAPACITY_ANSWER_KIND
+
+        receipt = self.freeze_then_exclude([self.candidate(TARGET, 'Canoe route', 'canoe-route')], capacity=True)
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(len(store.suppression_rows(CAPACITY_ANSWER_KIND)), 1)
+        self.assertIn('CapacityWork', self.resume_after_lift(receipt, (self.root / TARGET).read_bytes()))
 
     def owner_passes(self, count, stop='owner stopped after provider entry'):
         """Worker passes whose provider entries all stop; an owner that stopped returns its job."""
@@ -2672,8 +2610,8 @@ with patch.object(engines, 'run_extractor', side_effect=extract), patch.object(w
         self.worker_pass()
         self.assertEqual(len(self.calls), 4)
 
-    # A survivor refresh of a recorded revision does not take over the receipt's open replay.
-    def test_r4_b1_survivor_refresh_does_not_take_over_an_open_policy_replay(self):
+    # A survivor refresh re-extracts a recorded revision; the revision's policy receipt stays first-wins.
+    def test_r4_b1_survivor_refresh_extracts_a_recorded_revision_and_keeps_its_receipt(self):
         deleted, shared = 'docs/deleted.md', '.memvane/wiki/concepts/shared-card.md'
         self.project.write_note(deleted, 'A co-source that is deleted later.\n')
         self.seed_card(TARGET, 'Canoe route', 'canoe-route', SOURCE, EXCLUDED)
@@ -2682,7 +2620,8 @@ with patch.object(engines, 'run_extractor', side_effect=extract), patch.object(w
         self.answer = {'candidates': [self.candidate(TARGET, 'Canoe route', 'canoe-route')]}
         self.edit('Edited canoe route source.\n')
         self.worker_pass()
-        self.assertEqual([item['target'] for item in self.source_receipt()['pending']], [TARGET])
+        receipt = self.source_receipt()
+        self.assertEqual((receipt['outcome'], 'pending' in receipt), ('target_excluded', False))
         self.writes.clear()
         self.exclude()
         self.config['compile']['verify']['enabled'] = True
@@ -2700,7 +2639,7 @@ with patch.object(engines, 'run_extractor', side_effect=extract), patch.object(w
                                                             engine='claude')['queued'], 1)
         for _ in range(2):
             self.worker_pass()
-        # The survivor refresh extracts once and writes the shared card, not the replay's target.
+        # The survivor refresh extracts once and writes the shared card; the excluded answer is not run.
         self.assertEqual((self.calls, self.writes), ([SOURCE, SOURCE], [(shared, 'updated')]))
         self.assertEqual([row['payload']['targetPath'] for row in verify_rows(self.root)], [shared])
         self.verify_candidate(shared, 'Revised synthetic fact.')
@@ -2708,9 +2647,7 @@ with patch.object(engines, 'run_extractor', side_effect=extract), patch.object(w
             self.worker_pass()
         self.assertEqual((self.calls, pending_text(self.queue)), ([SOURCE, SOURCE], ''))
         self.assertNotIn(deleted, (self.root / shared).read_text(encoding='utf-8'))
-        # The open replay stays for a later job of the revision.
-        self.assertEqual((self.source_receipt()['outcome'], [item['target'] for item in self.source_receipt()['pending']]),
-                         ('target_excluded', [TARGET]))
+        self.assertEqual(self.source_receipt(), receipt)
 
 
 @unittest.skipUnless(os.environ.get('MEMVANE_SCALE_TESTS') == '1', 'requires MEMVANE_SCALE_TESTS=1 (npm run test:scale)')

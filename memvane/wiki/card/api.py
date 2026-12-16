@@ -212,12 +212,3 @@ def locator(span):
     from memvane.wiki.card.source_spans import locator as implementation
     return implementation(span)
 
-
-def recovery_target(root, rel):
-    from memvane.wiki.card.policy_recovery import recovery_target as implementation
-    return implementation(root, rel)
-
-
-def eligible_recovery_targets(root, policy, payload):
-    from memvane.wiki.card.policy_recovery import eligible_recovery_targets as implementation
-    return implementation(root, policy, payload)

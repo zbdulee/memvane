@@ -104,8 +104,8 @@ class SourceResultsMixin:
         return True
 
     def source_result_page(self, after, limit):
-        # Limit replay bytes as well as rows. An older oversized receipt gets a
-        # page of its own and keeps its complete image for the final delete CAS.
+        # Limit payload bytes as well as rows. An oversized receipt gets a page
+        # of its own and keeps its complete image for the final delete CAS.
         rows = self._conn.execute(
             "WITH page AS (SELECT kind,key,length(CAST(payload_json AS BLOB)) AS bytes FROM suppressions "
             "WHERE key>? AND (kind=? OR (kind=? AND key GLOB 'source-extract:*')) ORDER BY key LIMIT ?), "
