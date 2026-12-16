@@ -693,7 +693,7 @@ main a89941b9(#313)의 `CompileWork`(job 범위 답·split 기회 1회·writer �
 | 지점 | main 계약 | skipPaths 계약 | 통합 | 근거 시험 |
 |---|---|---|---|---|
 | `execution.call_paid`·`_start_paid_attempt`·`_settle_paid_attempt` | 진입마다 `reservation`, attempt 키마다 2회 진입에서 terminal, 신뢰 증거 없는 75·127·한도 응답은 `unconfirmed_extractor_exit`로 슬롯 소비 | 정책 복구의 모호한 진입 종결, revision crash 슬롯 | `_PaidEntry`가 claim fence·`single_entry`·정책 복구·crash 슬롯을 함께 전달한다. 정책 복구도 main 규칙으로 슬롯을 쓰고, 닫힌 슬롯은 `policy_recovery_interrupted`·`policy_recovery_transport_exhausted`로 영수증을 정산한다. | `test_p12_…`, `test_t49_preflight_deferral_keeps_policy_recovery_available`, `test_t52_…` |
-| `decisions.track_paid_attempt`·`_reserve_paid_slot`·`note_transport_failure` | job 범위 attempt 행 | revision crash 슬롯 예약·해제 | 진입 예약 안에서 `_reserve_source_entry`를 같은 트랜잭션으로 부른다. 같은 job의 재진입은 세지 않는다(A1). | `test_t37_replacement_jobs_and_engines_share_two_ambiguous_entries`, H1·H2 |
+| `decisions.track_paid_attempt`·`_reserve_paid_slot`·`note_transport_failure` | job 범위 attempt 행 | revision crash 슬롯 예약·해제 | 진입 예약 안에서 `_reserve_source_entry`를 같은 트랜잭션으로 부른다. 미반환 진입 뒤의 재진입은 job·claim과 무관하게 revision 슬롯이 센다(A1). | `test_t37_replacement_jobs_and_engines_share_two_ambiguous_entries`, H1·H2, R4-3A~3D |
 | `wiki_compile_worker.process_job` → `open_compile_work` → `source_result.admit_job` → `finish_job` | job의 `CompileWork`를 열고 답이 있으면 이어 쓴다 | 영수증으로 같은 revision의 자동 추출 차단, 정책 복구 계획 | 자기 답을 가진 job(`admitted`)과 survivor refresh(`forceRecompile`)는 다른 job의 영수증으로 멈추지 않는다. 영수증이 있는 revision에는 crash 슬롯을 두지 않는다. `CompileWork`의 paid attempt는 retention이 닫힌 job과 함께 정리하므로 `complete_extraction`을 부르지 않는다. | `test_markerless_source_failure_skips_the_dispatched_backfill_item`(main, 무변경), M5·M6(main, 무변경), D |
 | `_publish_extracted`·`_publish_round`·`_pause_checkpoint` | `writer_control`·`checkpoint_waits`, 사다리 끝의 `terminal_source_work` | ordinal·route 재확인·정책 거절 계정·영수증 기록 | ordinal과 정책 거절은 라운드에서, 사다리 terminal은 `source_result.writer_terminal`이 `terminal_failure`(정책 복구면 정산)로 남긴다. 체크포인트 뒤 owner가 멈춘 경우에도 다음 job 시작의 `terminal_source_work`에서 같은 영수증을 쓴다. | `test_t44_repeat_writer_rejection_…`, C |
 | `source_result.writer_rejected` | — | 같은 입력의 writer 거절 2회로 종결 | 용량 `CapacityWork` job에만 남는다. `CompileWork` job은 main 사다리로 종결한다. | `test_t44_…` |
@@ -716,7 +716,7 @@ main a89941b9(#313)의 `CompileWork`(job 범위 답·split 기회 1회·writer �
 
 ### 결정
 
-- **A1.** 같은 job 안의 재진입은 main 슬롯이 판정하고, revision crash 슬롯은 다른 job ID의 재진입만 센다. 반환된 실패는 revision 슬롯을 풀므로, `paid_attempt_stalled` 시점에 슬롯이 `entered`이면 마지막 유료 진입이 반환되지 않은 것이라 결과를 `interrupted`로 쓴다(T37, H2).
+- **A1.** 미반환 진입 뒤의 재진입은 job·claim과 무관하게 revision crash 슬롯이 센다(연속 미반환 진입 2회가 상한). 그 사이에 내구 반환 증거(전송 실패·반환된 실패·답 checkpoint, 쓰지 않은 반환 답의 fallback 전 기록)가 있으면 `entered`·`retryUsed`가 풀리고 main 슬롯이 판정한다. 반환된 실패는 revision 슬롯을 풀므로, `paid_attempt_stalled` 시점에 슬롯이 `entered`이면 마지막 유료 진입이 반환되지 않은 것이라 결과를 `interrupted`로 쓴다(T37, H2).
 - **B1.** 자동 `forceRecompile` job은 영수증 skip만 건너뛴다. 영수증은 insert-if-absent라 첫 결과가 남는다.
 - **C.** writer 사다리 terminal은 revision 영수증 `terminal_failure`로 남는다(사용자 결정: 영수증은 revision별 추출 결과, 같은 revision 자동 재추출 차단). main의 `test_markerless_source_failure_skips_the_dispatched_backfill_item`은 자기 답을 가진 backfill job이 다른 job의 영수증으로 멈추지 않게 해 기대값 변경 없이 통과한다.
 - **D.** `test_partial_retry_survives_resave_and_recovered_claim`은 main 기대(추출 2회)를 따른다. 회수된 partial job과 같은 revision의 새 event job은 각자의 `CompileWork`를 갖고, 완료 영수증이 기록되기 전이라 새 job이 한 번 더 추출한다.
@@ -734,3 +734,49 @@ main a89941b9(#313)의 `CompileWork`(job 범위 답·split 기회 1회·writer �
 | D | `cards_written` 뒤 같은 revision의 새 event | 발송 없이 정산. 유료 0 | `test_d_a_completion_receipt_settles_the_next_event_of_the_revision_unpaid` |
 
 writer가 merge-needed를 출력 없이 끝내는 경로(`wiki_compile._enqueue_replace_update`의 검수 비활성·wiki 미해석)는 `CompileWork`에서 `writer_process_failed` 사다리로 읽힌다. main에 이미 있는 동작이며 이 통합에서 바꾸지 않는다.
+
+### r4 리뷰 칸
+
+모든 칸은 실제 worker·writer가 쓴 행으로 돌고 개수·상태로 단정한다. 시험은 `test_excluded_target_settlement.py`(정책 복구·crash 슬롯)와 `test_retention.py`(P2-4)에 있다.
+
+| 칸 | 입력과 중단 경계 | 기대 결과와 유료 호출 | 시험 |
+|---|---|---|---|
+| R4-B1 | 정책 복구 owner가 진입 뒤 멈추고 drop, 30일 retention | binding 키의 유료 행이 영수증 정산 전까지 남는다. 다음 job은 발송 없이 `policy_recovery_interrupted`. 유료 1 | `test_r4_b1_retention_keeps_a_left_recovery_entry_until_its_receipt_settles` |
+| R4-B2 | 정책 복구 owner가 끝난 뒤(0일 `finish_claim`) skipPaths 토글 | `finish_claim`이 `:policy-recovery:` 행을 지우지 않는다. 유료 1 | `test_r4_b2_a_finished_owner_keeps_its_recovery_entry_across_a_source_toggle` |
+| R4-B3 | 전송 실패 3회 뒤 토글 | 전송 횟수가 이어져 4번째 실패에서 `policy_recovery_transport_exhausted`. 유료 4 | `test_r4_b3_transport_failures_survive_a_source_toggle` |
+| R4-A1 | 다른 job의 정책 복구에서 예약 전·호출 전 claim 상실 | 영수증 binding·유료 호출 0 | `test_r4_a1_a_lost_claim_before_the_cross_job_reservation_sends_nothing`, `test_r4_a1_a_lost_claim_before_the_cross_job_recovery_call_sends_nothing` |
+| R4-A2 | 다른 job의 정책 복구 호출 중 claim 상실 | 전송 실패 횟수는 binding 키에 남는다 | `test_r4_a2_a_lost_claim_during_the_cross_job_call_keeps_the_transport_count` |
+| R4-P3-1 | binding의 전송 대기 중 같은 원문의 새 job | `transport_job_wait`가 binding 키의 대기를 보고 기다린다. 추가 유료 0 | `test_r4_p3_1_a_replacement_job_waits_for_the_bound_recovery_transport` |
+| R4-P3-2 | 정책 복구 응답을 writer가 거절 | 정책 복구는 유료 생성 1회다. 반환된 응답이 기회를 쓰고 재추출하지 않는다(설계대로, 동작 변경 없음). 유료 1 | `test_r4_p3_2_a_rejected_recovery_response_spends_the_one_paid_generation` |
+| R4-4A·4B | 정책 복구 writer 직전 대상 카드 이미지 변경·삭제 | 옛 이미지에 쓰지 않고 `policy_recovery_target_changed`로 닫는다. 삭제된 대상을 되살리지 않는다 | `test_r4_4a_a_target_changed_under_the_recovery_writer_closes_without_a_stale_write`, `test_r4_4b_a_target_deleted_under_the_recovery_writer_is_not_resurrected` |
+| R4-4C·4D | 저장된 정책 복구 답(`CompileWork.state.policyRecovery`)이 남은 채 대상 이미지 변경·삭제 | 다음 pass가 저장 답을 새 이미지에 쓰지 않고 남은 ordinal을 정산한다. 유료 추가 0 | `test_r4_4c_a_held_recovery_answer_is_not_bound_to_a_newer_target_image`, `test_r4_4d_a_held_recovery_answer_does_not_resurrect_a_deleted_target` |
+| R4-P2-3 | 정책 복구가 열린 revision의 survivor refresh(`forceRecompile`) | refresh가 공유 카드만 갱신하고 복구 대상은 건드리지 않는다. 열린 복구는 남는다. 유료 refresh 1 | `test_r4_b1_survivor_refresh_is_not_taken_over_by_an_open_policy_recovery` |
+| R4-3A | job A 미반환 진입 1회 뒤 drop, 새 event job B 진입 뒤 멈추고 재claim | B의 재claim은 slot 소진으로 `interrupted`. 유료 2 | `test_r4_3a_a_replacement_job_reclaimed_after_its_stop_is_not_paid_a_third_time` |
+| R4-3B | job A가 두 claim에 걸쳐 미반환 진입 2회 뒤 drop, 새 event job B | B 발송 0, `interrupted`. 유료 2 | `test_r4_3b_two_unreturned_entries_of_one_job_close_the_revision_for_the_next` |
+| R4-3C | unknown host, 앞의 두 CLI가 후보 없는 답을 반환, 세 번째가 정상 답 | 쓰지 않은 반환 답은 fallback 전에 슬롯을 푼다. 3회 호출, `cards_written`. 크래시 없는 정상 경로는 revision retry를 쓰지 않는다 | `test_r4_3c_fallback_after_returned_unusable_answers_keeps_the_crash_retry` |
+| R4-3D | 답이 반환됐지만 `CompileWork` 저장 전 owner가 멈춤, 반복 | 두 번째 진입이 retry를 쓰고 세 번째는 발송 없이 `interrupted`. 유료 2. 승인된 수동 재컴파일 1회, 원문 편집 1회 추출 | `test_r4_3d_answers_lost_before_their_checkpoint_close_the_revision_with_both_escapes` |
+| R4-P2-4a | Git 프로세스 하나가 40 ms(가짜 시계)라 한 page가 250 ms를 넘음 | 시간 초과 pass마다 다음 예산이 두 배(`retention.sourceResultSeconds`, 상한 4초). 4회 이내에 page가 끝나 옛 revision 4개 삭제 | `test_r4_p2_4_a_slow_git_doubles_the_next_budget_until_a_page_completes` |
+| R4-P2-4b | 어떤 예산도 맞지 않는 Git, 이후 빠른 host | 예산은 4초에서 멈춘다. 빠른 pass가 끝나면 절반씩 250 ms로 돌아온다 | `test_r4_p2_4_the_pass_budget_stops_at_its_cap_and_a_fast_pass_returns_it` |
+| R4-P2-4c | 빈 sweep에 죽은 branch 범위, 느린 Git | manifest 1회로 범위를 정리한다. 시간 초과는 `observation_over_budget`으로 예산을 키운다 | `test_r4_p2_4_an_empty_sweep_prunes_a_dead_branch_scope_under_slow_git` |
+
+### r4 수정의 CGC 영향
+
+| 기호·데이터 | 제품 호출부·writer | reader·시험 호출부 |
+|---|---|---|
+| `_owns_paid_claim(claim_job)`, `track_paid_attempt`·`note_transport_failure`(`claim_job`) | `execution._start_paid_attempt`·`_settle_paid_attempt`·`complete_attempt`, `queues._require_checkpoint_claim`(기본값) | `call_paid` 경유 시험 |
+| `execution.call_paid`·`_PaidEntry`(`claim_job`) | `job_extraction._call_generation`·`_run_split`, `wiki_verify_worker._invoke_review_plan`(기본값) | engines `test_adapter_effort`, verify `test_automatic_recheck`·`test_retroactive_recheck` |
+| `source_result.reserve(claim_token)` | `job_extraction._call_generation` | R4-A1·A2 |
+| `source_result.admit_job(held)` | `wiki_compile_worker.process_job` | R4-4C·4D, R4-P2-3 |
+| `write_source_result(claim)`·`drop_recovery_attempts` | `source_result.write`·`reserve`·`rejected_after_extract`·`_checkpoint_group`, `retention.prune_suppressions` | R4-B1~B3 |
+| `queues.finish_claim` | worker claim 종료 | ui `test_overview`·`test_wiki_verify_actions`, compile `test_age_prune`·`test_compile_loop_110`·T37, intake `test_u28` |
+| `retention._obsolete_progress`·`prune_suppressions` | `retention.maintain`·`prune_absent_progress`, `source_receipt_retention._prune_page` | `test_rt5_unknown_or_rewritten_suppressions_are_kept`, R4-B1 |
+| `decisions.transport_job_wait`·`_source_recovery_prefixes` | `decisions.job_provider_availability` | `test_checkout_fingerprints`, `test_compile_loop_110`, verify `test_wiki_verify_worker`, R4-P3-1 |
+| `backfill_work.writer_disposition` | `backfill_work._run_writer` | R4-4A·4B |
+| `extraction_retry_available` | `wiki_compile_worker._pause_checkpoint` | R4-P3-2 |
+| `_reserve_source_entry`·`_release_source_entry` | `_reserve_paid_slot`, `checkpoint_source_entry`, `note_transport_failure`, `track_paid_attempt` | T37·H1~H4·`test_p12_…`, R4-3A~3D |
+| `job_extraction._attempts`의 fallback 전 `source_result.checkpoint` | `job_extraction.extract` | `test_t42_…`, `test_p12_…`, R4-3C |
+| `source_receipt_retention.collect`·`_finish_sweep`·`Budget(seconds)` | `retention.maintain` ← `wiki_compile_worker` | `test_retention.py`, `test_source_retention_scale.py`, intake `test_u28` |
+| `suppressions` `paid_attempt` `compile:<job>:<engine>:policy-recovery:` 행 | writer `track_paid_attempt`·`note_transport_failure`(binding 원 job 키), 삭제 `drop_recovery_attempts`(영수증 재기록·retention 삭제) | `provider_attempt_allowed`, `transport_job_wait`, v1.1.16 출시 writer 행은 그 job 키라 H4 그대로 |
+| `backfill_checkpoints` `state.policyRecovery` | `source_result._finish_job`(`CompileWork.prepare`가 저장) | `process_job` → `admit_job(held)` |
+| `pipeline_meta` `retention.sourceResultSeconds` | `source_receipt_retention._adapt_budget` | `_pass_seconds` |
+
