@@ -264,21 +264,21 @@ _TEST_G1_EXCEPTIONS = {
     ('memvane/learning/tests/statemachine/test_m09_wake.py', 'memvane.runtime.runtime_wake_policy'): 'the retry cap of the learning kind',
     # Recovery integration spans the selector writer, queue owner, and deployed lifecycle handlers.
     ('memvane/learning/tests/integration/global_admission_fixture.py', 'memvane.runtime.runtime_work'): 'drain the real revision-scoped selector wake with a virtual clock',
-    ('memvane/learning/tests/integration/test_global_admission_apply_1117.py', 'memvane.runtime.runtime_work'): 'timer and worker lease validation after interruption',
-    ('memvane/learning/tests/integration/test_global_admission_apply_1117.py', 'memvane.app.entry_commands'): 'application lifecycle arms the existing wake timer',
-    ('memvane/learning/tests/integration/test_global_admission_handoff_1117.py', 'memvane.runtime.runtime_work'): 'real dispatch preflight uses virtual samples before computing',
-    ('memvane/learning/tests/integration/test_global_admission_ledger_1117.py', 'memvane.runtime.runtime_work'): 'durable wake capacity, promotion and settlement',
-    ('memvane/learning/tests/integration/test_global_admission_pace_1117.py', 'memvane.runtime.runtime_work'): 'a full queue retains the wake in overflow and a restarted queue reads the stored backoff',
-    ('memvane/learning/tests/integration/test_global_admission_recovery_1117.py', 'memvane.runtime.runtime_work'): 'reconcile and settle the running revision in its actual transaction',
-    ('memvane/learning/tests/integration/test_project_admission_1117.py', 'memvane.runtime.runtime_work'): 'real project wake dispatch and retry timing under a virtual clock',
-    ('memvane/learning/tests/integration/test_project_admission_1117.py', 'memvane.app.wiring'): 'the app must propagate project preflight instead of acknowledging the wake',
+    ('memvane/learning/tests/globalrecovery/test_global_admission_apply_1117.py', 'memvane.runtime.runtime_work'): 'timer and worker lease validation after interruption',
+    ('memvane/learning/tests/globalrecovery/test_global_admission_apply_1117.py', 'memvane.app.entry_commands'): 'application lifecycle arms the existing wake timer',
+    ('memvane/learning/tests/globalwake/test_global_admission_handoff_1117.py', 'memvane.runtime.runtime_work'): 'real dispatch preflight uses virtual samples before computing',
+    ('memvane/learning/tests/globalwake/test_global_admission_ledger_1117.py', 'memvane.runtime.runtime_work'): 'durable wake capacity, promotion and settlement',
+    ('memvane/learning/tests/globalwake/test_global_admission_pace_1117.py', 'memvane.runtime.runtime_work'): 'a full queue retains the wake in overflow and a restarted queue reads the stored backoff',
+    ('memvane/learning/tests/globalrecovery/test_global_admission_recovery_1117.py', 'memvane.runtime.runtime_work'): 'reconcile and settle the running revision in its actual transaction',
+    ('memvane/learning/tests/project/test_project_admission_1117.py', 'memvane.runtime.runtime_work'): 'real project wake dispatch and retry timing under a virtual clock',
+    ('memvane/learning/tests/project/test_project_admission_1117.py', 'memvane.app.wiring'): 'the app must propagate project preflight instead of acknowledging the wake',
     # The A matrix judges each caller at its own product boundary; the learning callers reuse its latch cells.
     ('memvane/runtime/tests/integration/test_admission_matrix_1117.py', 'memvane.resident.resident_service'): 'resident cold start through Service._load_attested and its installed admit callback',
     ('memvane/runtime/tests/integration/test_admission_matrix_1117.py', 'memvane.resident.tests.support'): 'synthetic resident provider manifest',
     ('memvane/runtime/tests/integration/test_admission_matrix_1117.py', 'memvane.recall.selected_recall'): 'recall vector source admission and its keyword provider fallback',
     ('memvane/runtime/tests/integration/test_admission_matrix_1117.py', 'memvane.recall.recall_scope'): 'count the sync and provider wakes a refused recall sends',
-    ('memvane/learning/tests/integration/test_admission_matrix_learning_1117.py', 'memvane.runtime.tests.integration.test_admission_matrix_1117'): 'the shared A-matrix latch cells written by both writers',
-    ('memvane/learning/tests/integration/test_project_admission_1117.py', 'memvane.runtime.tests.integration.test_admission_matrix_1117'): 'the 1.1.16 latch writer of the A matrix',
+    ('memvane/learning/tests/project/test_admission_matrix_learning_1117.py', 'memvane.runtime.tests.integration.test_admission_matrix_1117'): 'the shared A-matrix latch cells written by both writers',
+    ('memvane/learning/tests/project/test_project_admission_1117.py', 'memvane.runtime.tests.integration.test_admission_matrix_1117'): 'the 1.1.16 latch writer of the A matrix',
     # The hook and resident lifecycles read the Selector's durable obligation that its own writer leaves.
     ('memvane/host/tests/integration/test_start_owner_recovery_1117.py', 'memvane.learning.context_learning'): 'Selector schedule writer and the hook-side recovery hint',
     ('memvane/host/tests/integration/test_start_owner_recovery_1117.py', 'memvane.learning'): 'the learning modules a hook start may load',
@@ -311,10 +311,10 @@ _TEST_G1_EXCEPTIONS = {
     # 1.0.19 setup entry: a real host inventory timeout reaches the setup command.
     ('memvane/app/tests/unit/test_setup_entry_inventory_119.py', 'memvane.learning.context_learning'): 'host inventory timeout and deferral boundary',
     # Machine-local learning settings: both strip commands share one write boundary and result.
-    ('memvane/learning/tests/integration/test_local_learning_settings.py', 'memvane.app.setup_entry'): 'setup strip command result',
+    ('memvane/learning/tests/project/test_local_learning_settings.py', 'memvane.app.setup_entry'): 'setup strip command result',
     # The dashboard's settings writer lands between a stopped renewal and its next pass.
-    ('memvane/learning/tests/integration/test_local_learning_settings.py', 'memvane.ui.project_settings'): 'dashboard settings writer',
-    ('memvane/learning/tests/integration/test_local_learning_settings.py', 'memvane.ui.read_adapters'): 'dashboard target resolution stand-in',
+    ('memvane/learning/tests/project/test_local_learning_settings.py', 'memvane.ui.project_settings'): 'dashboard settings writer',
+    ('memvane/learning/tests/project/test_local_learning_settings.py', 'memvane.ui.read_adapters'): 'dashboard target resolution stand-in',
     # Onboarding E2E injects interruption at durable write and transition boundaries.
     ('tests/e2e/onboarding_fixture.py', 'memvane.host.route_input.main'): 'hook classification entry',
     ('tests/e2e/onboarding_fixture.py', 'memvane.host.host_response.main'): 'hook response entry',

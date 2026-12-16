@@ -608,7 +608,7 @@ operator. Second opinions are advisory and never become reviewed gold.
 ## Verification
 
 The `context_learning_cycle`, `context_learning_cycle_e2e` and `teacher_budget` rows of
-`memvane/learning/tests/integration/test_scripts.py` run synthetic selection-gold,
+`memvane/learning/tests/scenario/test_scripts.py` run synthetic selection-gold,
 cadence/promotion, teacher-budget and 200-question end-to-end fixtures.
 The mock trainer fails once, resumes, compares on validation, reports separate
 evaluation, promotes, rolls back, and rejects a stale source. No private data,
