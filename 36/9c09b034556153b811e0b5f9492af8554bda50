@@ -1,0 +1,20 @@
+docs/ROADMAP.md
+  h_42d950683aaaea 12,58,65,67,73-75,113,117-118,122-127,153,175,182-183,190-191,199-200
+docs/release.md
+  h_42d950683aaaea 54-57
+docs/settings.md
+  h_42d950683aaaea 30
+skills/skip-paths/SKILL.md
+  h_42d950683aaaea 10
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "369c09b034556153b811e0b5f9492af8554bda50",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
