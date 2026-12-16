@@ -38,10 +38,11 @@ def planned_verify_invocation(engine, payload):
 
 
 def call_paid(root, engine, key, proof, invoke, *, admit=None, claim_token=None, single_entry=False,
-              policy_recovery=False, source_guard=None):
+              policy_recovery=False, source_guard=None, claim_job=None):
     from memvane.wiki.engines.execution import call_paid as implementation
     return implementation(root, engine, key, proof, invoke, admit=admit, claim_token=claim_token,
-                          single_entry=single_entry, policy_recovery=policy_recovery, source_guard=source_guard)
+                          single_entry=single_entry, policy_recovery=policy_recovery, source_guard=source_guard,
+                          claim_job=claim_job)
 
 
 def provider_limits(root):

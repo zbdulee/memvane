@@ -4,7 +4,16 @@ import hashlib
 
 from memvane.wiki.pipeline.decisions import _write_progress
 from memvane.wiki.pipeline.types import (PAID_ATTEMPT_KIND, SOURCE_EXTRACTION_RESULT_KIND,
-                                         SOURCE_RESULT_OUTCOMES, PipelineError, source_result_key)
+                                         SOURCE_RESULT_OUTCOMES, PipelineError, policy_recovery_prefix,
+                                         source_result_key)
+
+
+def drop_recovery_attempts(cur, previous, current=None):
+    """Delete a receipt's recovery entries once the receipt no longer holds that binding."""
+    prefix = policy_recovery_prefix(previous)
+    if prefix is not None and prefix != policy_recovery_prefix(current):
+        cur.execute('DELETE FROM suppressions WHERE kind=? AND key>=? AND key<?',
+                    (PAID_ATTEMPT_KIND, prefix, prefix + '\uffff'))
 
 
 class SourceResultsMixin:
@@ -50,7 +59,7 @@ class SourceResultsMixin:
         row = self.get_suppression(PAID_ATTEMPT_KIND, key)
         state = row['payload'] if row is not None and row['bodyHash'] == sha else {}
         # Inside one job the attempt's own entry slots bound re-entry; this slot counts a new job's re-entry.
-        crossed = state.get('entered') is True and state.get('jobId') != job_id
+        crossed = state.get('entered') is True
         used = state.get('retryUsed') is True
         if crossed and used:
             return False
@@ -66,14 +75,22 @@ class SourceResultsMixin:
         row = self.get_suppression(PAID_ATTEMPT_KIND, key)
         if (row is not None and row['bodyHash'] == sha and row['payload'].get('jobId') == job_id
                 and row['payload'].get('claim') == token):
-            _write_progress(cur, PAID_ATTEMPT_KIND, key, sha, {**row['payload'], 'entered': False}, time.time_ns())
+            _write_progress(cur, PAID_ATTEMPT_KIND, key, sha, {**row['payload'], 'entered': False, 'retryUsed': False},
+                            time.time_ns())
 
     def checkpoint_source_entry(self, guard):
         with self._write_tx() as cur:
             self._release_source_entry(cur, guard)
 
-    def write_source_result(self, revision, payload, *, expected=None):
-        """First extraction wins; only an exact observed row can be replaced."""
+    def owns_source_claim(self, job_id, claim_token):
+        return self._conn.execute("SELECT 1 FROM compile_jobs WHERE job_id=? AND claim_token=? AND state='claimed'",
+                                  (job_id, claim_token)).fetchone() is not None
+
+    def write_source_result(self, revision, payload, *, expected=None, claim=None):
+        """First extraction wins; only an exact observed row can be replaced.
+
+        ``claim`` (job id, token) makes the write conditional on that claim in the same transaction.
+        """
         try:
             source = {k: revision[k] for k in ('collection', 'path', 'sha256', 'size')}
             collection, path, sha, size = source.values()
@@ -89,9 +106,13 @@ class SourceResultsMixin:
         body = {**payload, 'source': source, 'version': 1}
         with self._write_tx() as cur:
             current = self.get_suppression(SOURCE_EXTRACTION_RESULT_KIND, key)
-            if current != expected:
+            if current != expected or (claim is not None and claim[1] is not None
+                                       and not self.owns_source_claim(*claim)):
                 return False
             _write_progress(cur, SOURCE_EXTRACTION_RESULT_KIND, key, sha, body, time.time_ns())
+            if current is not None:
+                # The receipt owns its recovery entries: a settled or rebound recovery releases them.
+                drop_recovery_attempts(cur, current['payload'], body)
             attempt = 'source-extract:' + hashlib.sha256(key.encode()).hexdigest()
             cur.execute('DELETE FROM suppressions WHERE kind=? AND key=? AND body_hash=?',
                         (PAID_ATTEMPT_KIND, attempt, sha))

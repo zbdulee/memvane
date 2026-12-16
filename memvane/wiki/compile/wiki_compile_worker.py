@@ -1019,7 +1019,9 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     if not admitted and verify_suppression_hash(root, compile_cfg, rel) == wiki_verify.source_body_hash(content):
         cpath.append(bounded_failure("skipped", job, "verify_inconclusive_suppressed"))
         return True, False, []
-    finished, recovery, guard = source_result.admit_job(root, config, job, observed, selected_route, claim, cpath, admitted=admitted)
+    finished, recovery, guard = source_result.admit_job(
+        root, config, job, observed, selected_route, claim, cpath, admitted=admitted,
+        held=frozen.state.get('policyRecovery') if isinstance(frozen, backfill_work.CompileWork) else None)
     if finished is not None:
         return finished
     if selected_route is not None and not admitted and recovery is None:

@@ -47,7 +47,7 @@ def writer_disposition(result):
     if action == 'rejected' and 'secret_like' not in findings and _RESPONSE_FINDINGS.intersection(findings):
         return 'response_rejected'
     if action in _COMPLETE_ACTIONS or 'secret_like' in findings or reason in (
-            'source_folder_excluded', 'target_source_folder_excluded'):
+            'source_folder_excluded', 'target_source_folder_excluded', 'policy_recovery_target_changed'):
         return 'complete'
     return 'writer_write_failed' if action in ('write-failed', 'rejected', 'conflict', 'deferred') else 'writer_process_failed'
 

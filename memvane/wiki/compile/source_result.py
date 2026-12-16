@@ -9,10 +9,11 @@ from pathlib import Path
 
 from memvane.wiki.card.api import recovery_target
 from memvane.wiki.pipeline import api as pipeline
-from memvane.wiki.pipeline.types import (PAID_ATTEMPT_KIND, SOURCE_EXTRACTION_RESULT_KIND, SOURCE_RESULT_OUTCOMES,
-                                         PipelineError, source_result_key)
+from memvane.wiki.pipeline.types import (PAID_ATTEMPT_KIND, SOURCE_EXTRACTION_RESULT_KIND, SOURCE_POLICY_OUTCOMES,
+                                         SOURCE_RESULT_OUTCOMES, PipelineError, policy_recovery_prefix,
+                                         source_result_key)
 
-POLICY_RESULTS = frozenset(('target_excluded', 'source_excluded_after_extract'))
+POLICY_RESULTS = SOURCE_POLICY_OUTCOMES
 REPLAY_LIMIT = 256 * 1024
 RECOVERY = ContextVar('source_policy_recovery', default=None)
 CRASH_GUARD = ContextVar('source_revision_crash_guard', default=None)
@@ -157,9 +158,16 @@ def _capture_group_target(root, policy, work, item, candidates):
     item.update(paths=sorted(paths), paidReplay=replays)
 
 
-def reserve(root, work, engine, job_id):
+def recovery_attempt_key(binding, proof):
+    """The paid-attempt key of a reserved recovery: the binding's first job, engine and group."""
+    return policy_recovery_prefix(dict(outcome='target_excluded', recovery=binding)) + proof
+
+
+def reserve(root, work, engine, job_id, claim_token=None):
     """Keep the original provider entry identity across replacement source jobs."""
     with pipeline.open_pipeline(root) as ledger:
+        if claim_token is not None and not ledger.owns_source_claim(job_id, claim_token):
+            raise PipelineError('source_admission_changed')
         key = source_result_key(work.revision)
         row = ledger.get_suppression(SOURCE_EXTRACTION_RESULT_KIND, key)
         if row is None or row['payload']['outcome'] not in POLICY_RESULTS:
@@ -178,7 +186,8 @@ def reserve(root, work, engine, job_id):
         if binding.get('images') != images:
             binding = dict(binding, images=images)
             # 1: dispatch requires the same durable group, provider key and observed target images.
-            if not ledger.write_source_result(work.revision, dict(payload, recovery=binding), expected=row):
+            if not ledger.write_source_result(work.revision, dict(payload, recovery=binding), expected=row,
+                                              claim=(job_id, claim_token)):
                 raise PipelineError('policy_recovery_changed')
         return binding
 
@@ -403,17 +412,26 @@ def writer_rejected(root, job, observed, work, previous_writes, verify_targets, 
     return False, True, verify_targets
 
 
-def admit_job(root, config, job, observed, selected_route, claim, cpath, *, admitted):
-    """Return (finished result, policy recovery, crash guard) for a claimed source job."""
+def admit_job(root, config, job, observed, selected_route, claim, cpath, *, admitted, held=None):
+    """Return (finished result, policy recovery, crash guard) for a claimed source job.
+
+    ``held`` is the policy recovery a job's CompileWork answered: the targets and images it was paid for.
+    """
     from memvane.wiki.compile.wiki_compile_worker import bounded_failure
 
     if selected_route is None or claim[0] is None or manual(job):
         return None, None, None
     try:
-        receipt, recovery = plan_job(root, config, job, observed, selected_route)
+        if job.get('forceRecompile') is True:
+            # A survivor refresh re-extracts for its shared card; an open policy recovery waits for a later job.
+            receipt, recovery = read(root, observed.revision), None
+        else:
+            receipt, recovery = plan_job(root, config, job, observed, selected_route)
     except InvalidSourceReceipt:
         cpath.append(bounded_failure('skipped', job, 'source_extraction_result_invalid'))
         return (True, False, []), None, None
+    if admitted and held is not None and not _held_recovery_applies(recovery, held):
+        return _close_held_recovery(root, job, observed, held, claim[0], cpath), None, None
     # A job holding its own paid answer finishes it; another job's receipt only stops a new extraction.
     if receipt and recovery is None and not admitted and job.get('forceRecompile') is not True:
         cpath.append(bounded_failure('skipped', job, 'source_extraction_recorded'))
@@ -421,6 +439,36 @@ def admit_job(root, config, job, observed, selected_route, claim, cpath, *, admi
     # A survivor refresh re-extracts a recorded revision once per deleted co-source; the receipt stays first-wins.
     # A recorded revision has no crash slot left to share: the attempt's own entry slots bound it.
     return None, recovery, crash_guard(observed, *claim) if recovery is None and receipt is None else None
+
+
+_ABSENT = object()
+
+
+def _held_recovery_applies(recovery, held):
+    """A held recovery answer is written only to the targets and images it was answered for."""
+    if recovery is None:
+        return False
+    images = {target: image for target, image in held['targets']}
+    return (set(recovery.ordinals) <= set(held['ordinals'])
+            and all(images.get(target, _ABSENT) == image for target, image in recovery.targets.items()))
+
+
+def _close_held_recovery(root, job, observed, held, source_id, cpath):
+    from types import SimpleNamespace
+    from memvane.wiki.compile.wiki_compile_worker import bounded_failure
+
+    row = read(root, observed.revision)
+    reason = 'source_extraction_recorded'
+    if row is not None and row['payload']['outcome'] in POLICY_RESULTS:
+        pending = {item['ordinal'] for item in row['payload']['pending']}
+        ordinals = tuple(ordinal for ordinal in held['ordinals'] if ordinal in pending)
+        if ordinals:
+            # 1: the paid answer is spent; an open ordinal would admit another paid recovery.
+            settled(root, job, observed, reason='policy_recovery_target_changed', attempt=source_id,
+                    work=SimpleNamespace(ordinals=ordinals))
+            reason = 'policy_recovery_target_changed'
+    cpath.append(bounded_failure('skipped', job, reason))
+    return True, False, []
 
 
 def recovery_engines(recovery, engine, engines):
@@ -468,6 +516,10 @@ def _finish_job(root, config, compile_cfg, job, target, observed, selected_route
 
     recovery = RECOVERY.get()
     source_revision = observed.revision
+    if recovery is not None and isinstance(frozen, CompileWork) and not frozen.has_answer:
+        # Saved with the answer: a resumed job writes it only to these targets and images (admit_job).
+        frozen.state['policyRecovery'] = dict(ordinals=list(recovery.ordinals),
+                                              targets=[[target, image] for target, image in recovery.targets.items()])
     if recovery is not None and (recovery.candidates or recovery.answered_group):
         answer = job_extraction.Extracted(job['engine'], None,
             {'_qmd': {'reasoningEffort': {'requested': None}}}, {'candidates': recovery.candidates}, 0)

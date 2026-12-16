@@ -396,14 +396,16 @@ def extract_limit(engine, stdout, stderr):
 class _PaidEntry:
     """One call's fence: its slot reservation, claim and the source-level guards that bound re-entry."""
 
-    def __init__(self, claim_token=None, single_entry=False, policy_recovery=False, source_guard=None):
+    def __init__(self, claim_token=None, single_entry=False, policy_recovery=False, source_guard=None,
+                 claim_job=None):
         self.reservation = uuid.uuid4().hex
-        self.claim_token, self.single_entry = claim_token, single_entry
+        self.claim_token, self.single_entry, self.claim_job = claim_token, single_entry, claim_job
         self.policy_recovery, self.source_guard = policy_recovery, source_guard
 
     def fence(self, **extra):
         guard = {'source_guard': self.source_guard} if self.source_guard is not None else {}
-        return {'reservation': self.reservation, 'claim_token': self.claim_token, **guard, **extra}
+        owner = {'claim_job': self.claim_job} if self.claim_job is not None else {}
+        return {'reservation': self.reservation, 'claim_token': self.claim_token, **guard, **owner, **extra}
 
     def stalled(self, transport=False):
         if not self.policy_recovery:
@@ -452,12 +454,15 @@ def _start_paid_attempt(store, engine, key, proof, admit, entry):
 
 
 def call_paid(root, engine, key, proof, invoke, *, admit=None, claim_token=None, single_entry=False,
-              policy_recovery=False, source_guard=None):
-    """Fence a paid attempt before invocation and retain its failure evidence."""
+              policy_recovery=False, source_guard=None, claim_job=None):
+    """Fence a paid attempt before invocation and retain its failure evidence.
+
+    ``claim_job`` is the claimed job that owns this call when ``key`` keeps an earlier job's id.
+    """
     from memvane.wiki.pipeline import api as pipeline
 
     refresh_provider_auth(root)
-    entry = _PaidEntry(claim_token, single_entry, policy_recovery, source_guard)
+    entry = _PaidEntry(claim_token, single_entry, policy_recovery, source_guard, claim_job)
     with pipeline.open_pipeline(root) as store:
         reason, started = _start_paid_attempt(store, engine, key, proof, admit, entry)
         if reason is not None:

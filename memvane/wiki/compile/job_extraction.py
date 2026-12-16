@@ -124,13 +124,11 @@ def _call_generation(root, job, target, revision, engine, argv, payload, timeout
     recovery = source_result.RECOVERY.get()
     opts = {'claim_token': SOURCE_CLAIM.get(), 'single_entry': bool(job.get('_recheckRegeneration'))}
     if recovery is not None:
-        binding = source_result.reserve(root, recovery, engine, SOURCE_JOB_ID.get() or job.get('ts'))
-        group = ','.join(str(ordinal) for ordinal in binding['ordinals'])
-        key = f"compile:{binding['jobId']}:{engine}:policy-recovery:{group}:{proof}"
-        opts['policy_recovery'] = True
-        if binding['jobId'] != SOURCE_JOB_ID.get():
-            # The binding keeps the first job's key; the reservation alone fences a later owner's slot.
-            opts['claim_token'] = None
+        owner = SOURCE_JOB_ID.get()
+        binding = source_result.reserve(root, recovery, engine, owner or job.get('ts'), opts['claim_token'])
+        key = source_result.recovery_attempt_key(binding, proof)
+        # The binding keeps the first job's key; the current claimed job fences every entry and result.
+        opts.update(policy_recovery=True, claim_job=owner)
     else:
         opts['source_guard'] = source_result.CRASH_GUARD.get()
 
@@ -172,6 +170,7 @@ def _attempts(root, compile_cfg, job, target, revision, selected_route, plan, *,
                 transport_wait = True
                 continue
         attempts.append(attempt_engine)
+        returned = not cached and reason is None
         reason, stopped = _check_extraction_attempt(
             job, target, revision, selected_route, attempts, fallback, extracted, reason)
         if stopped:
@@ -182,6 +181,9 @@ def _attempts(root, compile_cfg, job, target, revision, selected_route, plan, *,
             job['engine'] = engine
             job.pop('_fallbackAttempts', None)
             break
+        if returned:
+            # A returned answer that is not used is a known result: the next CLI's entry is not a crash re-entry.
+            source_result.checkpoint(root)
     extracted, reason, returncode = _finish_attempts(
         job, target, revision, record, attempts, engine, extracted, reason, returncode,
         fallback=fallback, quota_wait=quota_wait, transport_wait=transport_wait,
@@ -283,6 +285,9 @@ def complete_extraction(root, job, target, revision, engine):
 def extraction_retry_available(root, job, target, revision, engine):
     from memvane.wiki.pipeline import api as pipeline
 
+    if source_result.RECOVERY.get() is not None:
+        # A policy recovery has one paid generation: any returned response spends it.
+        return False
     key, proof = _attempt_identity(job, target, revision, engine, 'generation')
     with pipeline.open_pipeline(root, readonly=True) as store:
         row = store.get_suppression(PAID_ATTEMPT_KIND, key)

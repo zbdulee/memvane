@@ -29,10 +29,12 @@ from typing import Callable, Iterable
 from memvane.kernel import cooldown as kernel_cooldown
 from memvane.wiki.pipeline.decisions import supersession_proof_key
 from memvane.wiki.pipeline.review_reload import revisions_digest_of, verdict_row_from_job, write_review_suppression
+from memvane.wiki.pipeline.source_results import drop_recovery_attempts
 from memvane.wiki.pipeline.types import (AUDIT_KINDS, AUDIT_RETENTION, CAPACITY_ANSWER_KIND,
                                          GENERATIONS_PER_CARD, PAID_ATTEMPT_KIND, PERMANENT_DELETION_KIND,
                                          PRESERVED_DISCARD_TEMP_KIND, SUPERSESSION_PROOF_KIND,
-                                         RETENTION_BATCH, TERMINAL_RETENTION_NS, VACUUM_PAGES,
+                                         RETENTION_BATCH, SOURCE_EXTRACTION_RESULT_KIND, TERMINAL_RETENTION_NS,
+                                         VACUUM_PAGES,
                                          VERIFY_PROOF_KIND, VERIFY_RECHECK_KIND, VERIFY_VERDICT_KIND)
 
 SUPPRESSION_CURSOR = 'retention.suppressionCursor'
@@ -280,7 +282,10 @@ class RetentionMixin:
                 cur.execute('DELETE FROM suppressions WHERE kind = ? AND key = ? AND updated_ns = ? '
                             'AND body_hash = ? AND payload_json = ?',
                             (item['kind'], item['key'], item['updatedNs'], item['bodyHash'], item['payloadJson']))
-                removed += cur.rowcount
+                deleted = cur.rowcount
+                if deleted and item['kind'] == SOURCE_EXTRACTION_RESULT_KIND:
+                    drop_recovery_attempts(cur, json.loads(item['payloadJson']))
+                removed += deleted
             last = '' if len(batch) < budget else (
                 batch[-1]['key'] if scope_path else json.dumps([batch[-1]['kind'], batch[-1]['key']]))
             cur.execute('INSERT INTO pipeline_meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET '
@@ -522,7 +527,8 @@ def _obsolete_progress(store, item, cutoff, project_root, wiki_root, source_root
     kind, key = item['kind'], item['key']
     if kind == PAID_ATTEMPT_KIND:
         match = _PAID_JOB.match(key)
-        if not match:
+        if not match or ':policy-recovery:' in key:
+            # A policy recovery's entries go with its receipt (settlement or receipt retention).
             return False
         table = 'compile_jobs' if match[1] == 'compile' else 'verify_jobs'
         record = store._conn.execute(f'SELECT state FROM {table} WHERE job_id=?', (match[2],)).fetchone()
