@@ -1,0 +1,34 @@
+docs/dev/progress-1.1.17-inconclusive-reverify.md
+  h_42d950683aaaea 457-473,475-480,482-489,640,658-663,666,705-707,711,713-720,731,733
+docs/dev/progress-1.1.17-skippaths.md
+  h_42d950683aaaea 508-509,511,515-518,522-525,529-530,532-534,539-544,551,553,555-558,564-565,569-572,574-582,585-589,596,598,609,612,614
+docs/dev/progress-wiki-stale-retire.md
+  h_42d950683aaaea 231,449
+memvane/wiki/compile/README.md
+  h_42d950683aaaea 66-75
+memvane/wiki/compile/tests/run-cells.test.mjs
+  h_42d950683aaaea 1-4
+memvane/wiki/compile/tests/run-receipts.test.mjs
+  h_42d950683aaaea 1-4
+memvane/wiki/compile/tests/run.test.mjs
+  h_42d950683aaaea 2-3
+tests/e2e/wiki_receipt_scale.py
+  h_42d950683aaaea 14-15
+tests/structure/affected-tests.test.mjs
+  h_42d950683aaaea 881
+tests/structure/v1_guard.py
+  h_42d950683aaaea 255-256,311-321,351-352
+tests/support/durations.json
+  h_42d950683aaaea 375,380-382,394,399-400,475
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "effabbae3d8ea1e1de73bbf4d134943837a4a671",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
