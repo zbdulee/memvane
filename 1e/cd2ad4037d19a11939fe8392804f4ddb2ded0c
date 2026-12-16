@@ -1,0 +1,30 @@
+docs/continual-learning.md
+  h_42d950683aaaea 611
+memvane/learning/tests/run-project.test.mjs
+  h_42d950683aaaea 1-4
+memvane/learning/tests/run-recovery.test.mjs
+  h_42d950683aaaea 1-4
+memvane/learning/tests/run-scenario.test.mjs
+  h_42d950683aaaea 1-4
+memvane/learning/tests/run-wake.test.mjs
+  h_42d950683aaaea 1-4
+memvane/learning/tests/run.test.mjs
+  h_42d950683aaaea 1-3,6
+tests/structure/v1_guard.py
+  h_42d950683aaaea 267-274,280-281,314,316-317
+tests/support/durations.json
+  h_42d950683aaaea 79-87,163-168
+tests/support/parts.mjs
+  h_42d950683aaaea 15
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "1ecd2ad4037d19a11939fe8392804f4ddb2ded0c",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
