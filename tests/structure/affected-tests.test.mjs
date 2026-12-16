@@ -878,7 +878,7 @@ test('the real repository: representative changes select exactly the tests that 
     standalone: guards('tests/manual-skills.test.mjs'),
   });
   assert.ok(modulesOf(ui, 'wiki/compile').includes('memvane/wiki/compile/tests/integration/test_discovery_upgrade_install.py'));
-  assert.ok(modulesOf(ui, 'wiki/compile').includes('memvane/wiki/compile/tests/integration/test_excluded_target_settlement.py'));
+  assert.ok(moduleSelection(ui.tests)['wiki/compile'].includes('memvane/wiki/compile/tests/receipts/test_excluded_target_settlement.py'));
   // app/api.py holds a docstring only: the test that loads names from data is the one Python reader.
   const api = realPlan(['memvane/app/api.py']);
   assert.deepEqual(shape(api), { scope: 'selected', runners: { learning: 1 }, standalone: guards() });

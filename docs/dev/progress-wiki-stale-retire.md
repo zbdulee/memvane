@@ -228,7 +228,7 @@ D10(사람이 고친 카드)·D11(카드 2,048장 초과)·D12(rename)는 보고
 
 ### 상태 조합표 (보고서 5.2 확정)
 
-E = 추출, V = 검수. 유료 열은 첫 시도와 원문이 그대로일 때의 재시도(lifecycle refresh 7일 주기)를 함께 적는다. 축 "증명": 현재 revision의 verified 카드가 있음(있음)·없음(없음). 아래 표에서 따로 적지 않은 칸은 "있음"이고, 재시도 0은 "없음"에서도 같다(시도 기록이 증명 카드와 무관하게 skip한다). 단, F1·F2·F5·F6은 기록하지 않는 일시적 실패라 두 축 모두 기존 재시도를 따른다. 시험은 모두 `memvane/wiki/compile/tests/integration/test_superseded_revision.py`다. 입력 카드는 현재 compile writer(`_compile_locked`, worker의 `wiki-compile` child와 같은 호출)와 출시 1.1.6 writer(`tagged_superseded_cards.py`)가 쓴다. 검수 행은 실제 verify worker가 쓴다. 원장 기록은 `supersession._record`가 쓴다. "형제 증명 상태"는 출시 worker가 새 revision 추출에서 일부 카드만 냈을 때 남긴 상태로, 그 카드에만 writer를 호출해 만든다.
+E = 추출, V = 검수. 유료 열은 첫 시도와 원문이 그대로일 때의 재시도(lifecycle refresh 7일 주기)를 함께 적는다. 축 "증명": 현재 revision의 verified 카드가 있음(있음)·없음(없음). 아래 표에서 따로 적지 않은 칸은 "있음"이고, 재시도 0은 "없음"에서도 같다(시도 기록이 증명 카드와 무관하게 skip한다). 단, F1·F2·F5·F6은 기록하지 않는 일시적 실패라 두 축 모두 기존 재시도를 따른다. 시험은 모두 `memvane/wiki/compile/tests/receipts/test_superseded_revision.py`다. 입력 카드는 현재 compile writer(`_compile_locked`, worker의 `wiki-compile` child와 같은 호출)와 출시 1.1.6 writer(`tagged_superseded_cards.py`)가 쓴다. 검수 행은 실제 verify worker가 쓴다. 원장 기록은 `supersession._record`가 쓴다. "형제 증명 상태"는 출시 worker가 새 revision 추출에서 일부 카드만 냈을 때 남긴 상태로, 그 카드에만 writer를 호출해 만든다.
 
 | # | 상황 | 수정 전 | 기대 | 첫 시도 | 재시도(같은 바이트) | 시험 |
 |---|---|---|---|---|---|---|
@@ -446,7 +446,7 @@ E = 추출, V = 검수. 유료 열은 첫 시도와 원문이 그대로일 때�
 | 답을 받은 용량 대기 행에 집계 오류 또는 1.1.4~1.1.6 보존 정리 | 활성 답변 유지. 정상 집계와 큐 확정 뒤 정리 | 최초 E1, 재개 0 |
 | 공유 카드의 유일한 대체 카드가 게시 제외이거나 캐시만 양성 | `shared_pending`, 보관 0장 | 0 |
 
-시험은 `memvane/wiki/compile/tests/integration/test_age_prune.py`와 lifecycle 도메인에서 이 상태를 확인한다. 진단·대시보드 도메인은 각각 추출기 로그 필터와 Overview 경고를 확인한다.
+시험은 `memvane/wiki/compile/tests/cells/test_age_prune.py`와 lifecycle 도메인에서 이 상태를 확인한다. 진단·대시보드 도메인은 각각 추출기 로그 필터와 Overview 경고를 확인한다.
 
 ### 호출부와 1.x 데이터
 

@@ -63,3 +63,13 @@
 | checkpoint를 쓰기 전에 저장이 실패 | 기존 작업을 보존하고 추출부터 시도한다. | 최대 1 |
 
 백필 cohort와 `backfill_checkpoints`의 기록 형식을 유지한다. 1.1.4~1.1.6 워커가 남긴 답은 같은 writer 검사와 정산 경로로 처리하고, 구버전은 기존의 `settled`·`skipped`를 읽는다.
+
+## 시험
+
+Python 시험은 세 runner가 나눠 실행한다. `run-receipts.test.mjs`는 원문 영수증과 revision 정산(`tests/receipts`), `run-cells.test.mjs`는 상태표 칸 시험(`tests/cells`), `run.test.mjs`는 나머지 `unit`·`integration`을 맡는다. 각 runner의 기록 소요(`tests/support/durations.json`)의 두 배가 `test:focused:long` 한도 1,800초의 70% 안에 들어 시스템 Python 3.9에서도 한 guard 실행으로 끝난다. 묶음마다 별도 가드에서 실행한다.
+
+```bash
+npm run test:focused:long -- memvane/wiki/compile/tests/run.test.mjs
+npm run test:focused:long -- memvane/wiki/compile/tests/run-receipts.test.mjs
+npm run test:focused:long -- memvane/wiki/compile/tests/run-cells.test.mjs
+```

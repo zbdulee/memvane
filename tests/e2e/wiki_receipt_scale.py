@@ -11,8 +11,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from memvane.wiki.compile.tests.integration import test_discovery_grant_scale as grant
-from memvane.wiki.compile.tests.integration import test_excluded_target_settlement as settlement
-from memvane.wiki.compile.tests.integration import test_release_source_receipts as release
+from memvane.wiki.compile.tests.receipts import test_excluded_target_settlement as settlement
+from memvane.wiki.compile.tests.receipts import test_release_source_receipts as release
 from memvane.wiki.pipeline.tests.integration import test_source_retention_scale as retention
 
 CLASSES = {
