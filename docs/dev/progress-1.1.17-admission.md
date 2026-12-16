@@ -249,7 +249,7 @@
 | B65 | trainer 생성·호출·artifact 해시의 `OSError` | `trainer_os_error:<errno 이름>`, errno 없으면 `trainer_os_error:<예외 타입>` 실패로 계수 | 3회째 blocked(`trainer_os_error:ENOENT`), 3시간 간격 2회, 무계수 60초 재시도 0, 이후 하루 뒤 재개만 대기 | `test_global_trainer_os_error_is_counted_until_blocked`·`test_global_trainer_os_error_without_errno_is_named_by_its_type` |
 | B66 | 1.1.16 writer의 열린 job이 시작 전 자원 veto를 만남 | job id·attempts 유지, reason·retry_at만 이번 veto로 갱신 | 같은 job due=now+잔여, attempts·failures 증가 0 | `test_v1116_job_deferred_before_start_takes_the_new_reason_and_due` |
 | B67 | 열린 receipt의 기여자가 inventory 256개 경계 밖 | 경계 밖 기여자를 strict 직접 검사 | 재개 1, 영구 보류 0 | `test_global_receipt_beyond_the_inventory_bound_still_resumes` |
-| B68 | 같은 전역 키가 overflow에 남은 상태에서 새 입력 offer | overflow 행은 main 계약(`at`=offer 시각), 승격은 즉시 실행, 점검은 그 행을 바꾸지 않음 | 승격 행 due=now·reason 없음, 점검 뒤 revision 동일, dispatch 1·적용 1 | `test_r04_overflow_new_gold_runs_at_promotion` |
+| B68 | 같은 전역 키가 overflow에 남은 상태에서 새 입력 offer | overflow 행은 v1.1.16과 같은 규칙(`at`=offer 시각), 승격은 즉시 실행, 점검은 그 행을 바꾸지 않음 | 승격 행 due=now·reason 없음, 점검 뒤 revision 동일, dispatch 1·적용 1 | `test_r04_overflow_new_gold_runs_at_promotion` |
 | B69 | 전역 DB 파일만 있고 `global_jobs`·`global_cycles` 테이블 없음 | 빈 원장으로 읽음 | UI 상태 unreadable 0, currentJob 없음 | `test_global_inspection_reads_an_empty_database_without_tables` |
 | B70 | 1.1.16 receipt가 apply 차단으로 종결될 때 그 뒤 들어온 fresh gold가 있음(코드 r2 P2-1) | 종결 정산이 남은 fresh를 다시 세어 의무 유지 | schedule pending 1·원장 기한 +3시간·큐 0, trainer 0. 기한에 새 batch 학습·적용 1, 옛 job blocked 유지, 소비 2, 이후 idle | `GlobalBlockedRecovery.test_blocked_old_job_keeps_the_current_batch_obligation` |
 | B71 | 남은 gold가 apply 차단된 batch의 키뿐 | 선택 0, 의무 해제 | schedule idle, handoff `no_new_gold`, tick 4회 wake 0·trainer 추가 0 | `test_only_a_blocked_batch_settles_idle` |
@@ -294,7 +294,7 @@
 
 ### M. 전역 wake 계산 열거 — 276칸
 
-`GlobalWakeMatrix.test_every_cell_wakes_later_and_settles`가 job 상태 13 × inventory 6 × family(활성·다른) × wall(정상·역행)을 모두 돈다. 행은 실제 writer가 쓴다: journal·applied는 compute pass, receipt는 1.1.16 `finish_child`, 나머지는 `_ensure_job_rows`·`_persist_trained_evidence`·`_record_train_error`·`_record_fenced`·`_supersede_obsolete_jobs`다. 역행 칸은 행을 20,000초 뒤 시각으로 쓰고 wall을 기준 시각에 둔다. 다른 family 칸은 family `d`×64로 쓴 job이고, pass가 쓰는 상태(job 없음·journal·applied)는 활성 family만 있다(—). 각 칸은 점검과 그 점검이 넣은 지금 실행 wake의 dispatch를 최대 14회 돈다. 모든 칸에서 큐의 전역 행은 due ≤ 점검 시각(지금 실행)이고, pass가 끝나면 큐가 비고 원장 기한은 없거나 종료 시각보다 늦다. 14회 안에 의무가 0이 되고, 이어 같은 drive를 한 번 더 돌면 compute 0·wake 0이다. 값은 `<compute 실행 수>:<칸 job의 최종 상태>`이고 `-`는 칸의 job 행이 없다는 뜻이다.
+`GlobalWakeMatrix.test_every_cell_wakes_later_and_settles`가 job 상태 13 × inventory 6 × family(활성·다른) × wall(정상·역행)을 모두 돈다. 행은 실제 writer가 쓴다: journal·applied는 compute pass, receipt는 1.1.16 `finish_child`, 나머지는 `_ensure_job_rows`·`_persist_trained_evidence`·`_record_train_error`·`_record_fenced`·`_supersede_obsolete_jobs`다. 역행 칸은 행을 20,000초 뒤 시각으로 쓰고 wall을 기준 시각에 둔다. 다른 family 칸은 family `d`×64로 쓴 job이고, pass가 쓰는 상태(job 없음·journal·applied)는 활성 family만 있다(—). 각 칸은 점검과 그 점검이 넣은 지금 실행 wake의 dispatch를 최대 14회 돈다. 모든 칸에서 큐의 전역 행은 due ≤ 점검 시각(지금 실행)이고, pass가 끝나면 큐가 비고 원장 기한은 없거나 종료 시각보다 늦다. 14회 안에 의무가 0이 되고, 이어 같은 drive를 한 번 더 돌면 compute 0·wake 0이다. 값은 `<compute 실행 수>:<칸 job의 최종 상태>`이고 `-`는 칸의 job 행이 없다는 뜻이다. compute 실행 수는 dispatch한 pass의 수이며, 칸마다 trainer 호출 수는 단정하지 않는다.
 
 | job 상태 | inventory | 활성 family·정상 | 활성 family·역행 | 다른 family·정상 | 다른 family·역행 |
 | --- | --- | --- | --- | --- | --- |
@@ -510,7 +510,7 @@ import 경계는 다음과 같다. `resource_coordination`은 runtime의 `api`·
 | G1 P1 | 수용 | `_publish_pending`·`_settle_terminal`이 blocked·apply_blocked·실패 종결에서 같은 `scheduleSeq`의 pending과 과거 due를 해제한다 | B61 |
 | G2 P2 | 수용 | `older_complete_batch`가 열린 job 전부를 분류해 재개 불가·대체·소비된 job을 모두 supersede한다. `_execute_cycle_locked`가 소비 키와 현재 batch id를 넘긴다 | B62 |
 | G3 P2 | 수용 | `_train_pinned`의 trainer `ResourceDeferred`: 상한 초과는 `_block_over_cap`, 진행 없음은 `WakeRetry` 잔여로 defer하고 `retryInSeconds`를 낸다 | C16·C24 |
-| G4 P2 | 수용 | overflow 행은 main 계약(`at`=offer 시각, 승격 즉시 실행)이고 전역 의무의 기한은 원장에 있다 | B68 |
+| G4 P2 | 수용 | overflow 행은 v1.1.16과 같은 규칙(`at`=offer 시각, 승격 즉시 실행)이고 전역 의무의 기한은 원장에 있다 | B68 |
 | G5 P3 | 수용 | `_defer_before_start`의 schedule 쓰기, `hook_wake`·timer의 `_timer_available` 반환값에 분류 주석 | — |
 | G6 P3 | 수용 | `_cold_measurement`가 세 문자열 argv만 받는다 | C23 |
 | G7 P3 | 수용 | `_current_job`이 테이블 존재를 확인한다 | B69 |
@@ -684,9 +684,9 @@ r2 표의 `rearm_blocked`·`rearm_due`·`_open_job_due`는 `global_selector_wake
 - **R1 기한의 원천.** 재시도(`retry_failed`), 자원·우선 미룸(`deferred_*`), 철회 확인 보류(`global_contributor_revoked`), preflight 미룸, 재개 대기 block, scan 기한, pass 종료 보류는 모두 원장에 쓴다. 전역 handler(`run_wake`)는 원장을 쓴 pass를 ACK한다. 원장을 쓰지 못한 pass(`global_ledger_unwritable`)만 runtime의 uncounted 재시도(`WakeRetry`, 60초)로 같은 행을 되돌린다. 전역 경로는 지연(delayed) 행을 만들지 않는다.
 - **R2 점검.** `global_selector_recovery.reconcile_wake`가 점검이다. `global-selector.lock`을 비차단으로 잡고(실행 중 pass가 있으면 아무것도 하지 않는다) 원장만 읽는다. Selector·모델·inventory는 읽지 않는다. 원장 기한(`global_selector_wake.next_due`)이 `now` 이하일 때만 `offer(if_missing=True)`로 지금 실행할 행 하나를 넣고, 기존 행(pending·running·overflow)은 바꾸지 않는다. 기한 전에는 offer하지 않는다. 점검은 runtime timer(`runtime_wake_timer.timer`)가 매 반복 부른다. 주기는 기존 `TIMER_CHUNK_SECONDS`(15초)다. 원장에 의무가 남아 있는 동안 점검이 참을 돌려 timer가 살아 있고, 한 시간 수명이 끝나면 `runtime_work.main`이 `recovery_pending`으로 후속 timer를 띄운다. resident `Service._tick_loop`의 30초 확인과 hook 시작은 metadata 힌트 `recovery_pending`(SQLite를 열지 않는다)으로 timer만 띄운다. 새 주기를 두지 않는 이유: 원장 기한은 60초~1일 단위의 학습 재시도라 15초 해상도로 충분하고, 기존 timer는 이미 owner lease·수명·재기동을 갖춰 새 주기는 같은 장치를 하나 더 만들 뿐이다.
 - **R3 새 입력.** 프로젝트 handoff(`schedule_if_needed`)는 fresh gold의 durable 입력 세대(`family`와 fresh evidence key 집합의 SHA-256)를 `global-schedule.json`의 `inputDigest`와 비교한다. 같으면 아무것도 쓰거나 offer하지 않는다(`input: unchanged`). 다르면 scan 기한을 더 이른 쪽으로 쓰고, 기한이 지났으면 그 자리에서 plain offer로 지금 실행 행을 넣는다(실행 중 행이면 새 revision이 ACK 뒤 다시 실행된다). offer가 등록된 뒤에만 `inputDigest`를 저장하므로 등록 실패는 다음 handoff가 다시 시도한다. 기한 전이면 세대와 기한만 쓰고 점검이 기한에 offer한다.
-- **R4 시계 역행.** 원장 기한이 정책 간격보다 멀면 `now`+간격으로 한 번 기록한다. 간격은 열린 job·철회 보류·scan 3시간, 재개 대기 block 1일, 보류(`global_wake_holds`)는 그 백오프다. 모두 86,400초 이하다. 쓰기는 읽은 값과 같을 때만 바꾸는 CAS(`UPDATE … WHERE until=?`, `retry_at=?`)라 다음 점검이 같은 기한을 읽는다.
+- **R4 시계 역행.** 원장 기한이 정책 간격보다 멀면 `now`+간격으로 한 번 기록한다. 간격은 열린 job·철회 보류·scan 3시간, 재개 대기 block 1일, 보류(`global_wake_holds`)는 그 백오프다. 모두 86,400초 이하다. 보류의 `until`은 읽은 값과 같을 때만 바꾸는 CAS(`UPDATE … WHERE until=?`)로 쓴다. job의 `retry_at`·`updated_at` clamp는 job id로만 쓰고, 그 writer들은 `global-selector.lock`으로 직렬화된다. 기록한 뒤에는 다음 점검이 같은 기한을 읽는다.
 - **R5 pass 종료 보류.** pass가 끝나면(결과·예외와 무관하게, `global-selector.lock` 안에서) `settle_pass`가 원장 기한을 다시 계산한다. 그 기한이 여전히 지났으면 기한을 정한 의무 하나(열린 journal·job·재개 block은 그 job, 아니면 scan)에 `global_wake_holds` 행을 쓴다: `until` = 종료 시각+백오프. 백오프는 60초에서 시작해 같은 상태면 2배, 상한 86,400초다. 상태는 job이면 (status, attempts, failures, reason, cycle status, 열린 journal의 phase·apply id), scan이면 (`nextCheckAtEpoch`, `inputDigest`)다. 상태가 바뀌면 보류는 효력이 없고 다음 보류는 60초부터다. pass 밖으로 나온 `ResourceDeferred`는 그 재시도 지연(60·300초)보다 짧게 보류하지 않는다. 닫힌 job의 보류 행은 다음 정산이 지운다. `reconcilePending`이 false인데 기한이 남으면 정산이 힌트를 먼저 켠다.
-- **R6 runtime 공용 코드.** `WakeQueue`·`_settle_row`·overflow·`WakeRetry`는 main의 계약 그대로다(overflow `at`=offer 시각, 승격은 즉시 실행). Selector 전용 분기와 공용 추가는 없다.
+- **R6 runtime 공용 코드.** `WakeQueue`·`_settle_row`·overflow·`WakeRetry`에는 Selector 전용 분기와 공용 추가가 없다. overflow `at`은 offer 시각이고 승격은 즉시 실행이며, 이 규칙은 v1.1.16과 같다.
 - **R7 출시 행.** v1.1.16 writer가 남긴 Selector delayed 행(reason `delayed`, 미래 due)은 지우지 않는다(runtime README 계약: wake 행을 지우는 경로는 없다). 그 행이 due에 dispatch되면 `run_wake`가 Selector·모델 로드 전에 원장만 읽고(`global_selector_recovery.released_delay_not_due`: `next_due(write=False)`, query_only 연결, 역행 clamp도 쓰지 않는다) 원장 기한이 아직이면 pass 없이 ACK한다. 원장 기한이 먼저 오면 점검의 plain offer가 그 행을 지금으로 당긴다. 새 코드는 Selector delayed 행을 만들지 않으므로 같은 행이 다시 생기지 않는다. 업그레이드 뒤 한 번뿐인 worker spawn은 허용한다.
 
 ### 원장 상태 × 점검 시점 × 새 입력 × 출시 행
@@ -696,23 +696,23 @@ r2 표의 `rearm_blocked`·`rearm_due`·`_open_job_due`는 `global_selector_wake
 | 원장 상태 | 기한 전 | 기한 후 | 역행 | 시험 |
 | --- | --- | --- | --- | --- |
 | 의무 없음 | offer 0, `reconcilePending=false` 기록 | (기한 없음) | (기한 없음) | B17·B23, R15 |
-| scan 기한(`nextCheckAtEpoch`) | offer 0 | offer 1, pass가 scan을 정산 | 기한을 `now`+3시간으로 저장, offer 0 | R06, B43 |
+| scan 기한(`nextCheckAtEpoch`) | offer 0 | offer 1, pass가 scan을 정산 | 기한을 `now`+3시간으로 저장, offer 0 | R06(job 없는 preflight 미룸), B43 |
 | 열린 job `queued`/`trained`, 보류 없음 | (즉시) | offer 1, dispatch 1 | (즉시) | R01 (r5 P1-1) |
 | 열린 job `retry_failed`/`deferred_*` | offer 0, Selector pass 0 | offer 1 | `retry_at`=`now`+3시간 저장 | R13, B43 |
 | 철회 확인 보류 | offer 0 | offer 1, 같은 관측이면 닫음 | `now`+3시간 저장 | B73·B98 |
 | 열린 journal | (즉시) | offer 1, dispatch 1 | (즉시) | R02 (r5 P1-1), B90 |
 | 재개 대기 block(`updated_at`+1일) | offer 0 | offer 1, pass가 rearm 후 학습 | `updated_at`=`now` 저장 | B61·B99, R10·R17 |
 | 최종 block·소비·다른 family | offer 0(의무 없음) | offer 0 | offer 0 | B97·B88, R15 |
-| 보류, 같은 상태 | offer 0 | offer 1, 진행 없으면 보류 2배(60·120·240·480초, 상한 1일) | `until`=`now`+백오프로 한 번 저장 | R07 (r5 P2-5), R08, R09 |
-| 보류, 상태 바뀜 | 보류 무효: 원 기한으로 판정 | 원 기한으로 판정, 다음 보류 60초 | — | R08 |
+| 보류, 같은 상태 | offer 0 | offer 1, 진행 없으면 보류 2배(60·120·240·480초, 상한 1일) | `until`=`now`+백오프로 한 번 저장 | R07 (r5 P2-5)·R08은 `settle_pass` 직접 호출, R09는 handler 전체 |
+| 보류, 상태 바뀜 | 보류 무효: 원 기한으로 판정 | 원 기한으로 판정, 다음 보류 60초 | — | R08(`settle_pass` 직접 호출) |
 
 | 새 입력 | 결과 | 시험 |
 | --- | --- | --- |
 | 없음 | 위 표 | — |
-| 새 세대, scan 기한 지남 | handoff가 offer 1. pass 실행 중이면 새 revision이 ACK 뒤 dispatch 1 | R03 (r5 P2-1) |
-| 새 세대, scan 기한 전 | offer 0, scan 기한=min(기존, 새 기한), 기한에 점검이 offer 1 | R13 |
+| 새 세대, scan 기한 지남 | handoff가 offer 1. pass 실행 중이면 새 revision이 ACK 뒤 dispatch 1 | R03 (r5 P2-1, job 재시도 전 run-now 행이 연 대기 pass) |
+| 새 세대, scan 기한 전 | offer 0, scan 기한=min(기존, 새 기한), 기한에 점검이 offer 1 | 회귀 시험 없음(R13은 열린 job의 재시도 기한만 다룬다) |
 | 같은 세대 재위임 4회 | 쓰기 0·offer 0, 원장 동일, trainer 추가 0. 새 case 1개면 offer 1 | R05 (r5 P2-3) |
-| 큐 포화 | overflow `at`=offer 시각, 승격 즉시 실행, 점검이 행을 바꾸지 않음 | R04 (r5 P2-2) |
+| 큐 포화 | overflow `at`=offer 시각, 승격 즉시 실행, 점검이 행을 바꾸지 않음 | R04 (r5 P2-2, `MAX_WAKES=1`·schedule 읽기 mock) |
 
 | 출시 writer 큐 행 | 원장 기한 전 | 원장 기한 후 | 시험 |
 | --- | --- | --- | --- |
@@ -720,24 +720,26 @@ r2 표의 `rearm_blocked`·`rearm_due`·`_open_job_due`는 `global_selector_wake
 | delayed 행이 원장보다 이름 | 점검 offer 0. 그 due에 dispatch 1, Selector pass 0·trainer 0·원장 DB 바이트 변화 0으로 ACK, 이후 행 0 | — | R11 (r5 P3-2) |
 | delayed 행이 원장보다 늦음 | 유지 | 점검이 지금으로 당김, dispatch 1·학습 1, 이후 행 0 | R12 |
 
-preflight 미룸은 probe가 끝난 시각(live 시계)에서 그 지연을 원장에 쓴다(job 있음: `retry_at`, 없음: scan 기한). 큐에 기한이 없으므로 원장과 큐가 갈라질 수 없다(r5 P2-4, R06).
+출시 writer의 overflow 행과 공유 자원 admission 거절 칸은 이 표에 없다(「r6 남은 지적」 P2-5·P2-6).
+
+preflight 미룸은 probe가 끝난 시각(live 시계)에서 그 지연을 원장에 쓴다(job 있음: `retry_at`, 없음: scan 기한). 큐에 기한이 없으므로 원장과 큐가 갈라질 수 없다(r5 P2-4). R06은 job이 없는 경우를 단정한다. 기존 job의 preflight 미룸은 released 1117의 `test_v1116_job_deferred_before_start_takes_the_new_reason_and_due`가 cycle을 직접 구동해 단정한다.
 
 ### 지운 코드
 
 - D1: `memvane/runtime/runtime_wake_align.py`(`queue_snapshot`·`queue_align`·`place`), `WakeQueue.snapshot`·`align`·`offer(earliest=)`, `runtime_work.request(earliest=, due=, seen=, low=)`, `WakeRetry.due`, `_settle_row`의 `new_input` 표지, `global_selector_wake.claimed_snapshot`·`align`·`wake_delay`, `global_selector`의 `_wake_snapshot`·`_align_wake`, `run_cycle(claimed=)`·`_execute_cycle_locked(seen=)`, `_finish_schedule(scan=)`의 큐 정렬. 시험 `memvane/runtime/tests/integration/test_wake_align_1117.py`, runtime `test_earlier_retained_selector_offer_moves_the_overflow_due_forward`.
 - D2: `global_wake_pace` 테이블과 `global_selector_wake.pace`·`held`·`fingerprint`·`inventory_digest`·`create_pace_table`. 시험 `test_global_admission_pace_1117.py`(B101·B103·B107·B108은 R14–R17로 옮김, B102·B104·B109·B105·B106은 지운 장치의 시험이라 R07–R09·R04가 대신한다).
-- runtime 4파일(`runtime_work.py`·`runtime_wake_policy.py`·`api.py`·`types.py`)은 main(c2e56015)과 같다.
+- runtime의 `runtime_wake_policy.py`·`api.py`·`types.py`는 이 브랜치의 첫 커밋 c2e56015와 바이트가 같다. `runtime_work.py`는 c2e56015에 있던 Selector 전용 overflow 기한 저장·승격 분기(3줄 추가·9줄 삭제)를 뺀 만큼 다르다.
 
 ### r5 지적별 처리
 
 | r5 지적 | 구조적 처리 | 회귀 시험(개수·상태) |
 | --- | --- | --- |
-| P1-1 늦게 깨는 timer에서 즉시 job·journal이 실행되지 않음 | 점검이 원장 기한(즉시)을 보고 offer, 큐 기한 비교 없음 | R01·R02: dispatch [1], trainer 1, 원장 applied/activated, 큐 0 |
+| P1-1 늦게 깨는 timer에서 즉시 job·journal이 실행되지 않음 | 점검이 원장 기한(즉시)을 보고 offer, 큐 기한 비교 없음 | R01(출시 queued job): dispatch [1], trainer 1, (2, 0) applied, 큐 0. R02(현재 writer의 prepared journal): dispatch [1], 누적 trainer 1, journal activated |
 | P2-1 대기 pass 중 새 gold가 다음 pass를 잃음 | handoff의 plain offer가 실행 중 행에 새 revision을 남김 | R03: handoff `scheduled`, 다음 행 due=now·attempts 0, dispatch 1·학습 2 |
-| P2-2 overflow 새 입력이 원장 기한으로 밀림 | 점검은 기존 행을 바꾸지 않음, overflow는 main 계약 | R04: 승격 행 due=now, 점검 뒤 revision 동일, dispatch 1·적용 1 |
+| P2-2 overflow 새 입력이 원장 기한으로 밀림 | 점검은 기존 행을 바꾸지 않음, overflow는 v1.1.16 규칙 | R04(`MAX_WAKES=1`, schedule 읽기 mock): 승격 행 due=now, 점검 뒤 revision 동일, dispatch 1·적용 1 |
 | P2-3 같은 gold 재위임마다 offer | durable 입력 세대 비교 | R05: 4회 offer 0·원장 동일, 새 case offer 1·학습 2 |
-| P2-4 preflight 미룸 기한이 큐와 원장에서 갈라짐 | 기한은 원장에만, probe 종료 시각 기준 | R06: 원장 1개(start+317), 큐 0, 그 시각 dispatch 1·학습 1 |
-| P2-5 역행 뒤 보류가 매 점검 다시 기록됨 | 보류 `until` CAS clamp 한 번 | R07: 역행 2일 뒤 `until`=now+백오프 저장 1회, 재점검 변화 0 |
+| P2-4 preflight 미룸 기한이 큐와 원장에서 갈라짐 | 기한은 원장에만, probe 종료 시각 기준 | R06(job 없음): scan 기한 start+317 하나, job 0, 큐 0, 그 시각 dispatch 1·학습 1 |
+| P2-5 역행 뒤 보류가 매 점검 다시 기록됨 | 보류 `until` CAS clamp 한 번 | R07(보류는 `settle_pass` 직접 호출로 씀): 역행 2일 뒤 `until`=now+백오프 저장 1회, 재점검 변화 0, 그 끝에 dispatch 1·학습 1 |
 | P3-1 경계 밖 첫 family가 다른 family의 실패 이력을 지움 | `due_block_family`: contributor가 확인되는 재개 block의 family만 rearm | R10: (good, applied, 4, 0)·(stale, superseded, 3, 3), 학습 1 |
 | P3-2 출시 delayed 행 | R7(B안) | R11·R12 |
 | P3-3 문서 링크 | handoff 시험 링크를 `globalwake/` 경로로 고침 | 문서 |
@@ -765,11 +767,28 @@ preflight 미룸은 probe가 끝난 시각(live 시계)에서 그 지연을 원�
 
 - `global_wake_holds`(원장 DB, 신규): writer `wake._hold`(upsert·닫힌 job 행 삭제)와 `wake._held`(역행 CAS), reader `wake._holds` ← `_owed_db`. 테이블은 `global_selector._db`가 만든다. 1.1.16 DB에는 없고 없으면 보류 없음으로 읽는다(`_holds`가 테이블 존재를 확인).
 - `global-schedule.json`의 `inputDigest`(신규 필드): writer `write_schedule`(모든 쓰기가 이어 씀) ← `schedule_if_needed`, reader `schedule_if_needed`·`global_selector_recovery.released_delay_not_due`·`recovery._reconcile_locked`·`wake.settle_pass`. 1.1.16 파일에는 없어 첫 handoff가 새 세대로 본다(offer 1).
-- `global_jobs.retry_at`·`updated_at`: writer는 기존 writer와 점검의 역행 clamp(`wake._open_row_due`·`_rearm_row_due`, 읽은 값과 같을 때만 쓰는 CAS)다.
-- runtime 큐 `wakes`·`wake_overflow`: writer·reader는 main과 같다(`offer`·`_upsert`·`_promote_overflow`·`drain`·`_settle_row`). 전역 경로의 writer는 `recovery._offer_due`·`wake.offer`이고 둘 다 지연 없는 offer다. v1.1.16 writer(`ReleasedWriter`)가 쓴 delayed 행의 reader는 `_offer_due`(당기기 판단)와 `run_wake`(ACK 판단)다.
+- `global_jobs.retry_at`·`updated_at`: writer는 기존 writer와 점검의 역행 clamp(`wake._open_row_due`·`_rearm_row_due`, job id로 쓰고 `global-selector.lock`으로 직렬화)다.
+- runtime 큐 `wakes`·`wake_overflow`: writer·reader는 `offer`·`_upsert`·`_promote_overflow`·`drain`·`_settle_row`다. overflow `at`=offer 시각, 승격은 즉시 실행이며 v1.1.16과 같은 규칙이다. 전역 경로의 writer는 `recovery._offer_due`·`wake.offer`이고 둘 다 지연 없는 offer다. v1.1.16 writer(`ReleasedWriter`)가 쓴 delayed 행의 reader는 `_offer_due`(당기기 판단)와 `run_wake`(ACK 판단)다.
 
 ### 남은 위험
 
 - 열린 job이 있는 동안 새 gold의 handoff offer가 등록되지 않으면(큐 포화 등) 그 입력은 `inputDigest`를 쓰지 않아 다음 handoff가 다시 시도하지만, 다음 handoff가 없으면 원장 기한(열린 job의 `retry_at`)까지 기다린다.
 - 점검 해상도는 timer 주기(15초)다. timer가 떠 있지 않은 동안의 기한은 resident tick·hook 시작의 `recovery_pending` 힌트가 timer를 띄울 때 처리된다.
 - v1.1.16 delayed 행은 업그레이드 뒤 한 번 worker spawn을 일으킬 수 있다(Selector·모델 로드 0).
+
+## r6 남은 지적
+
+구현 리뷰 r6에는 P0·P1이 없다. 아래 항목은 머지를 막지 않는 후속 항목이다. 리뷰 규칙의 P2(드문 경계 조건의 결함)와 P3이며, 주석·문서 정정은 이 문서와 resync 시험 주석에 반영되어 있다.
+
+| 지적 | 위치 | 영향 |
+| --- | --- | --- |
+| P2-1 동시 handoff | `global_selector.schedule_if_needed`, `global_selector_apply.write_schedule` | 비교와 `inputDigest` 기록이 schedule lock 밖에서 갈라져, 같은 세대를 두 handoff가 각각 offer할 수 있다(dispatch 2·trainer 1). 서로 다른 세대가 역순으로 기록되면 오래된 세대가 남을 수 있다. |
+| P2-2 새 gold와 job 보류 | `global_selector_wake._state`·`_owed_db` | 열린 job·journal의 보류 상태에 입력 세대가 없어, 새 gold 직후 진행 없는 pass가 이전 백오프를 이어서 두 배로 늘린다. |
+| P2-3 역행 clamp와 보류 식별 | `global_selector_recovery._reconcile_locked`, `global_selector_wake._open_row_due`·`_rearm_row_due` | scan 보류 상태에 `nextCheckAtEpoch`가 들어 있어 역행 clamp가 보류를 무효로 만든다(1일 보류가 3시간으로 줄 수 있다). job clamp는 job id로만 쓴다. |
+| P2-4 손상된 보류 행 | `global_selector_wake._holds`·`_held` | TEXT·비유한 `until`·`backoff` 한 행에서 점검이 예외로 끝나 만기를 놓친다. `inputDigest` 형식도 검사하지 않는다. |
+| P2-5 출시 overflow 승격 | `runtime_work._promote_overflow`, `global_selector_recovery.released_delay_not_due` | v1.1.16 delayed overflow는 승격 때 reason 없이 due=now가 되어, 원장 기한 전 Selector pass(열린 journal이면 apply verifier)를 실행한다. |
+| P2-6 공유 admission 뒤의 ACK | `runtime_work.drain`, `runtime_wake_policy.needs_compute_admission` | 모델 없는 출시 행 ACK와 정상 Selector 행이 공유 compute admission 거절에 막혀, 행을 둔 채 worker 기동을 반복한다. |
+| P3-1 UI 실제 만기 | `global_selector_read.inspect_global_state`, `ui/src/components/GlobalSelectorSection.tsx` | 화면이 보류를 합친 원장 기한과 의무 종류를 보여 주지 않고, 큐가 비면 상태가 유휴로 나온다. |
+| P3-2 family 선택 전 gold 검증 | `global_selector_recovery.due_block_family` | namespace만 확인하고 block의 gold를 확인하지 않아, gold가 철회된 앞선 family의 실패 수를 rearm이 초기화할 수 있다. |
+| P3-3 점검 쿼리 범위 | `global_selector_wake._consumed`·`_owed_db`, `global_selector._db` | 15초 점검이 소비 키 전부와 종료된 job 전부를 읽고, 출시 원장의 첫 점검이 쓰기 연결로 보류 테이블을 만든다. |
+| P3-4 시험 보강 | `test_global_admission_resync_1117.py` | R02의 최종 job·큐, R06의 기존 job 느린 probe, R13의 기한 전 새 handoff와 이후 dispatch·trainer, R16의 둘째 오류·셋째 시도·실패 수를 단정하지 않는다. |

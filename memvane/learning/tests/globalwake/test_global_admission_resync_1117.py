@@ -1,6 +1,8 @@
 """The global Selector's periodic check: the ledger is the one due and the queue holds run-now wakes only.
 
-Released rows come from the v1.1.16 writer; clocks are injected, never read from the wall.
+Rows come from the current writer or the v1.1.16 writer, as each test names; clocks are injected,
+never read from the wall. R07 and R08 call ``settle_pass`` directly (no handler, no pass); the
+others run the real check, the runtime drain and the handler.
 """
 from __future__ import annotations
 
@@ -70,7 +72,8 @@ class GlobalResync(GlobalWakeFixture):
         self.assertEqual((result, runs), ('empty', [1]))
         self.assertEqual((self.ledger(), len(self.train_calls), self.queue.pending()), ([(job, 'applied', 2, 0)], 1, []))
 
-    # R02 P1-1: the same for an open apply journal.
+    # R02 P1-1: an apply journal the current writer left prepared (stopped at ``pointer_written``): the
+    # late-waking timer dispatches it once and it activates. The final job row and queue are not asserted.
     def test_r02_late_timer_dispatches_an_open_journal_once(self):
         with self.assertRaises(BaseException):
             self.cycle(fault=self._stop_at('pointer_written'))
@@ -80,7 +83,8 @@ class GlobalResync(GlobalWakeFixture):
         self.assertEqual((result, runs), ('empty', [1]))
         self.assertEqual((apply.read_journal(self.selector)['phase'], len(self.train_calls)), ('activated', 1))
 
-    # R03 P2-1: new gold handed off while a pass waits on a job's retry runs right after that pass.
+    # R03 P2-1: a run-now wake ahead of a job's retry starts a pass that only waits on that retry; new gold
+    # handed off during that pass leaves a new revision due now, which trains next.
     def test_r03_new_gold_during_a_waiting_pass_runs_next(self):
         self.offer()
         self.assertEqual(self.dispatch_due(trainer_factory=self._failing()), 1)
@@ -104,7 +108,8 @@ class GlobalResync(GlobalWakeFixture):
         self.assertEqual(self.dispatch()['runs'], 1)
         self.assertEqual((len(self.train_calls), self.ledger()[-1][1]), (2, 'applied'))
 
-    # R04 P2-2: new gold offered into a full queue is promoted run-now and the check keeps it there.
+    # R04 P2-2: with ``MAX_WAKES=1`` (the filler goes to overflow too) and the schedule read mocked so the
+    # handoff sees a new generation, its overflow wake is promoted run-now and the check keeps it there.
     def test_r04_overflow_new_gold_runs_at_promotion(self):
         self.release_job(self.now, FAILURE)
         self.add_gold()
@@ -139,7 +144,8 @@ class GlobalResync(GlobalWakeFixture):
         self.assertEqual(self.dispatch()['runs'], 1)
         self.assertEqual(len(self.train_calls), 2)
 
-    # R06 P2-4: a slow preflight veto records one due from the probe's end; the wake runs at it.
+    # R06 P2-4: with no job yet, a slow preflight veto records one scan due from the probe's end; the wake
+    # runs at it. A veto over an existing job is not driven here.
     def test_r06_slow_preflight_leaves_one_ledger_due(self):
         self.offer()
         start = self.now
@@ -155,7 +161,8 @@ class GlobalResync(GlobalWakeFixture):
         self.assertEqual(self.dispatch_due(), 1)
         self.assertEqual((self.now, len(self.train_calls)), (start + 317, 1))
 
-    # R07 P2-5: a day-long hold after the wall steps back two days is set once to a day from then.
+    # R07 P2-5: holds written by direct ``settle_pass`` calls; after the wall steps back two days the check
+    # sets the day-long hold once to a day from then, and the wake dispatches at that end.
     def test_r07_rollback_sets_the_hold_once(self):
         job = self.release_job(self.now - 60, None)
         family = selector._target_family(self.selector, strict=True)
@@ -176,7 +183,8 @@ class GlobalResync(GlobalWakeFixture):
         self.assertEqual(self.dispatch_due(), 1)
         self.assertEqual((self.ledger(), len(self.train_calls)), ([(job, 'applied', 2, 0)], 1))
 
-    # R08 R5: a pass that leaves its obligation due holds it 60 s, doubling; a changed state starts again.
+    # R08 R5: direct ``settle_pass`` calls hold a due job 60 s, doubling while its state holds; a changed
+    # state starts again at 60 s. No handler or pass runs.
     def test_r08_hold_doubles_while_the_state_holds_and_resets_on_change(self):
         job = self.release_job(self.now - 60, None)
         family = selector._target_family(self.selector, strict=True)
@@ -256,7 +264,8 @@ class GlobalResync(GlobalWakeFixture):
         self.assertEqual(self.dispatch()['runs'], 1)
         self.assertEqual((self.ledger(), len(self.train_calls), self.queue.pending()), ([(job, 'applied', 4, 0)], 1, []))
 
-    # R13 R2: before the ledger's due the check offers nothing and loads no Selector pass.
+    # R13 R2: before an open job's retry due the check offers nothing and loads no Selector pass; at the
+    # due it offers one run-now row. A new handoff before the due and the dispatch after it are not driven.
     def test_r13_the_check_before_the_due_offers_nothing(self):
         self.offer()
         self.assertEqual(self.dispatch_due(trainer_factory=self._failing()), 1)
@@ -299,7 +308,9 @@ class GlobalResync(GlobalWakeFixture):
                          ([(old, 'superseded', 1, 0), (latest, 'blocked', 30, 3)], [], []))
         self.assertIsNone(self.ledger_due())
 
-    # R16 r4 P2-2: a live trainer that fails slowly records each error at its end; the ledger holds the due.
+    # R16 r4 P2-2: a live trainer that fails slowly over three passes; the first and third errors are stamped
+    # at the trainer's end with no queued wake, and the block's rearm is the ledger's due. The second
+    # error's row is recorded but not asserted.
     def test_r16_trainer_errors_are_stamped_at_the_trainer_end(self):
         test = self
 
