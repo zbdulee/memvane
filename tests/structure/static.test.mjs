@@ -196,7 +196,7 @@ test('product modules satisfy structure rules G1 to G7 and strict G1, G5, G9', t
   }
   // Each api name limit exception is pinned at the domain's exact count.
   const {api_attributes: names, api_name_limits: limits} = report.strict_metrics;
-  assert.deepEqual(limits, {journal: 51, runtime: 42, 'wiki/workspace': 31, 'wiki/card': 48, settings: 31});
+  assert.deepEqual(limits, {journal: 51, runtime: 42, 'wiki/workspace': 31, 'wiki/card': 48, settings: 36});
   for (const [domain, limit] of Object.entries(limits)) {
     assert.equal(names[`memvane/${domain}/api.py`], limit, domain);
   }
@@ -241,6 +241,14 @@ function productFiles() {
   walk('skills', true);
   return files;
 }
+
+test('the settings adapter is the only product import of vendored pathspec', () => {
+  const vendor = resolve('memvane/_vendor/pathspec') + '/';
+  const imports = /^\s*(?:from|import)\s+(?:memvane\._vendor\.pathspec\b|memvane\._vendor\s+import\s+pathspec\b)/m;
+  const users = productFiles().filter(path => extname(path) === '.py' && !resolve(path).startsWith(vendor)
+    && imports.test(readFileSync(path, 'utf8')));
+  assert.deepEqual(users, ['memvane/settings/skip_patterns.py']);
+});
 
 function testRootWrites(sources) {
   const quoted = `['"]${TEST_ROOT}['"]`;
@@ -359,7 +367,8 @@ function modelUrl() {
 }
 
 function fetchedCode() {
-  const files = productFiles();
+  const { externalSources } = JSON.parse(readFileSync(join(here, 'context-map.json'), 'utf8'));
+  const files = productFiles().filter(path => !externalSources.some(prefix => path.startsWith(prefix)));
   const walk = dir => {
     for (const entry of readdirSync(dir, {withFileTypes: true})) {
       const path = join(dir, entry.name);
@@ -567,6 +576,33 @@ test('ui/dist references no external address', () => {
     }
   }
   assert.deepEqual(external, []);
+});
+
+test('ui/dist is built from the current ui sources', async () => {
+  const {uiSourceDigest} = await import('../../ui/source-digest.mjs');
+  const recorded = existsSync('ui/dist/source-digest.txt') ? readFileSync('ui/dist/source-digest.txt', 'utf8').trim() : null;
+  assert.equal(recorded, uiSourceDigest('ui'), 'rebuild ui/dist: npm --prefix ui run build');
+});
+
+test('the ui source digest leaves out files Git ignores', async t => {
+  const {uiSourceDigest, uiSourceFiles} = await import('../../ui/source-digest.mjs');
+  for (const git of [true, false]) {
+    const root = mkdtempSync(join(tmpdir(), 'ui-digest-'));
+    t.after(() => rmSync(root, {recursive: true, force: true}));
+    mkdirSync(join(root, 'src'));
+    writeFileSync(join(root, 'src/main.tsx'), 'export {};\n');
+    if (git) {
+      assert.equal(spawnSync('git', ['init', '-q'], {cwd: root}).status, 0);
+      writeFileSync(join(root, '.gitignore'), '*.bak\n.DS_Store\n');
+    }
+    const before = uiSourceDigest(root);
+    writeFileSync(join(root, 'src/.DS_Store'), 'Finder state');
+    if (git) writeFileSync(join(root, 'src/main.tsx.bak'), 'editor backup');
+    assert.deepEqual(uiSourceFiles(root), ['src/main.tsx'], `git=${git}`);
+    assert.equal(uiSourceDigest(root), before, `git=${git}`);
+    writeFileSync(join(root, 'src/view.tsx'), 'export {};\n');
+    assert.notEqual(uiSourceDigest(root), before, `git=${git}`);
+  }
 });
 
 test('ui/src renders no raw HTML and evaluates no strings', () => {

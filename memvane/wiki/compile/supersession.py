@@ -72,6 +72,7 @@ import sqlite3
 from memvane.settings import api as settings_api
 from memvane.wiki.card import api as card_api
 from memvane.wiki.card.types import FRONTMATTER_RE
+from memvane.wiki.intake.types import MAX_SUPERSESSION_WITNESSES
 
 RETIRE_REASON = 'superseded_by_revision'
 RECORD_KIND = 'supersession'
@@ -93,7 +94,7 @@ SETTLE_CURSOR = 'supersession.settleCursor'
 # Pending attempts looked at per settle pass.
 MAX_SETTLE_ATTEMPTS = 64
 # Cards one attempt may name (``cardsPerSource`` is capped at 50; merge matches add a few).
-MAX_RECORDED_CARDS = 200
+MAX_RECORDED_CARDS = MAX_SUPERSESSION_WITNESSES
 _EXPECTED = (OSError, ValueError, RuntimeError, sqlite3.Error)
 # The (path, sha256) of the source this job extracts because of superseded cards.
 _ATTEMPT: ContextVar = ContextVar('supersession_attempt', default=None)
@@ -260,45 +261,14 @@ def _attempt(root, path: str) -> tuple[str, dict] | None:
 
 
 def _record_witness(root, revision, payload, selected):
-    from memvane.wiki.compile import wiki_compile_worker as worker
+    from memvane.wiki.intake import api as intake
     from memvane.wiki.workspace import api as workspace
 
-    root = Path(root).resolve()
     try:
-        selected = selected if selected is not None else workspace.selected(root)
+        selected = selected if selected is not None else workspace.selected(Path(root).resolve())
     except _EXPECTED:
         return False
-    if selected is None:
-        return False
-    wiki_root = Path(next(item['sourceRoot'] for item in selected[0]['collections'] if item['role'] == 'wiki'))
-    same_source = _source_judge(selected[0], revision)
-
-    def read(target):
-        path = root / target
-        if not path.is_relative_to(wiki_root) or path.resolve(strict=True) != path:
-            return None
-        return worker._read_proof_card_bounded(path, worker.SELECTED_PROOF_MAX_CARD_BYTES)
-
-    try:
-        anchors = payload.get('anchors') or {}
-        if payload.get('anchorsTruncated') or len(anchors) > MAX_RECORDED_CARDS:
-            anchors = {}
-
-        def matches(target):
-            data = read(target)
-            return data is not None and (
-                citation(data.decode('utf-8'), same_source, revision) == CURRENT
-                or hashlib.sha256(data).hexdigest() == anchors.get(target))
-
-        written = payload.get('written') or []
-        if written:
-            # Pending or rejected replacements may still show the same older
-            # bytes at their own target. Another card cannot stand in for them.
-            return all(matches(target) for target in written)
-        return bool(anchors) and all(matches(target) for target in anchors)
-    except (OSError, TypeError, ValueError):
-        return False
-
+    return selected is not None and intake.supersession_witness(root, selected[0], revision, payload)
 
 def recorded(root, source_revision: dict, selected=None) -> bool:
     """Reuse an attempt only while its current card evidence still agrees."""

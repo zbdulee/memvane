@@ -20,7 +20,7 @@ from memvane.store.blob import blob_values as v
 from memvane.store.checkout import checkout_view as checkout
 from memvane.store.blob.blob_values import BlobStoreError
 from memvane.store.blob.blob_store import (BlobStore, _bound_settings, _current_file_node, _dirfd, _insert, _node,
-                                           _regular, _worktree_record, _worktree_row)
+                                           _regular, _settings_identity, _worktree_record, _worktree_row)
 from memvane.store.view import view_fts as view_fts
 from memvane.store.view import view_values as vals
 from memvane.store.view import view_vectors as vectors
@@ -278,15 +278,26 @@ class ViewHandle:
     token: str
 
 
-def _skip_patterns(saved):
-    """Current ``skipPaths`` of a bound worktree; the binding itself must still hold.
-
-    ``skipPaths`` is outside the binding: a prepared generation seals the
-    patterns it used in its stage, and the next prepare reads the current ones.
-    """
+def _skip_patterns(saved, *, deadline=None, expected=None):
+    """Observe skip patterns of the still-bound worktree for a publication stage."""
     current = _bound_settings(saved)
     try:
-        return vals.skip_patterns(current['config'], current['raw_config'])
+        from memvane.settings import api as settings
+        from memvane.kernel.paths import linked_worktree
+        patterns = vals.skip_patterns(current['config'], current['raw_config'])
+        root = Path(saved['project_root'])
+        inherited = ()
+        linked = linked_worktree(root, deadline=deadline)
+        if linked is not None:
+            main = Path(linked['mainRoot']) / root.relative_to(linked['worktreeRoot'])
+            config = _settings_identity(main)
+            inherited = vals.skip_patterns(config['config'], config['raw_config'])
+            if settings.settings_path(root) is None:
+                patterns = ()
+        policy = settings.SkipPaths.policy(root, patterns, inherited=inherited, deadline=deadline)
+        if expected is not None and policy != expected:
+            v.fail('stage_skip_policy_changed')
+        return policy
     except BlobStoreError:
         raise
     except (ValueError, TypeError, KeyError):
@@ -500,7 +511,7 @@ class ViewStore(RowsMixin, FillMixin, VectorMixin, ReaderMixin, BlobStore):
         with self._session() as db:
             return self._head(db, handle)
 
-    def _card(self, handle, member, current, *, cache=None):
+    def _card(self, handle, member, current, *, skips=(), cache=None):
         """Original attestation refs stay unchanged; eligibility is derived only."""
         if member['trust_digest'] is None:
             return 0, []
@@ -517,6 +528,8 @@ class ViewStore(RowsMixin, FillMixin, VectorMixin, ReaderMixin, BlobStore):
             if (old['worktree_id'], old['branch_key']) != (handle.worktree_id, handle.branch_key):
                 v.fail('foreign_card_trust')
             refs.append(dict(ordinal=ordinal, fingerprint_id=source['fingerprint_id'], spans=source['spans']))
+            if vals.skipped(old['path'], skips):
+                ok = False
             if unbound:
                 if (old['binding_state'] != 'legacy_unbound' or old['head_oid'] is not None
                         or old['tracked_state'] != 'unknown'):
@@ -540,11 +553,11 @@ class ViewStore(RowsMixin, FillMixin, VectorMixin, ReaderMixin, BlobStore):
         for source in manifest['sources']:
             if deadline is not None and time.monotonic() >= deadline:
                 v.fail('fts_deadline_exceeded')
-            fp = self._fingerprint(source['fingerprint_id'], cache=cache)
+            fp = (self._rows_carried_source(handle, source) if 'observation_id' in source
+                  else self._fingerprint(source['fingerprint_id'], cache=cache))
             if (fp['worktree_id'], fp['branch_key'], fp['path']) != (handle.worktree_id, handle.branch_key, source['path']):
                 v.fail('source_binding_mismatch')
-            # A present source is an observed row. put_source_fingerprints reuses unchanged
-            # observations, so its scan and HEAD may predate this manifest.
+            # A source observation may predate this manifest.
             if source['presence'] == 'present' and fp['binding_state'] != 'observed':
                 v.fail('source_observation_stale')
             if not vals.skipped(source['path'], skips):
@@ -573,10 +586,8 @@ class ViewStore(RowsMixin, FillMixin, VectorMixin, ReaderMixin, BlobStore):
             size = len(value.encode('utf8')) if retain_bodies else value
             key = (blob, member['trust_digest'])
             if key not in verified_cards:
-                verified_cards[key] = self._card(handle, member, current, cache=cache)
+                verified_cards[key] = self._card(handle, member, current, skips=skips, cache=cache)
             eligible, refs = verified_cards[key]
-            if vals.skipped(member['path'], skips):
-                continue
             total += size
             if total > vals.MAX_WIKI_BYTES:
                 v.fail('generation_too_large')
@@ -597,9 +608,9 @@ class ViewStore(RowsMixin, FillMixin, VectorMixin, ReaderMixin, BlobStore):
 
 
     def prepare_generation(self, handle, manifest, *, expected_head, vector_spec=None,
-                           deadline=None):
+                           deadline=None, expected_skip_policy=None):
         return self._rows_prepare(handle, manifest, expected_head=expected_head, vector_spec=vector_spec,
-                                  deadline=deadline)
+                                  deadline=deadline, expected_skip_policy=expected_skip_policy)
 
 
 

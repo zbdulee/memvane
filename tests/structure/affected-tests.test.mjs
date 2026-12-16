@@ -11,7 +11,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  FILL, FOCUSED_SECONDS, FULL_RULES, GATED, HARNESS, HELPER_ARGV_NOTE, MAINTENANCE, REPO_GUARDS, changedFiles, classifyChange,
+  FILL, FOCUSED_SECONDS, FULL_RULES, GATED, HARNESS, HELPER_ARGV_NOTE, LONG_SECONDS, MAINTENANCE, REPO_GUARDS, SYSTEM_PYTHON_FACTOR,
+  changedFiles, classifyChange,
   commitInputProblem, contextNames, focusedEnv, judgeBatch, lastGuardResult, missingModules, moduleSelection,
   nodeTestFiles, packBatches, parseArgs, plan, planErrors, planFor, runCommand, runPlan, runnerModules, scanRefs,
 } from '../../scripts/affected_tests.mjs';
@@ -268,6 +269,16 @@ test('documents alone select the document guards', () => {
   });
 });
 
+test('vendored pathspec selects the settings impact without widening the plan', () => {
+  const path = 'memvane/_vendor/pathspec/gitignore.py';
+  assert.deepEqual(classifyChange(path, ['settings']), {kind: 'product', path, domain: 'settings'});
+  const result = realPlan([path]);
+  assert.equal(result.scope, 'selected');
+  assert.ok(files(result).includes(runner('settings')));
+  assert.equal(classifyChange('tests/structure/context-map.json', ['settings']).kind, 'full');
+  assert.equal(classifyChange('tests/structure/affected-tests.test.mjs', ['settings']).kind, 'test');
+});
+
 test('each full rule widens to every runner module and every test file, and the plan names the file and the rule', () => {
   const contexts = contextNames({ contexts: { kernel: 0, settings: 1, store: 2, ui: 3 } });
   const rules = Object.fromEntries(FULL_RULES.map(([rule]) => [rule.split(':')[0], rule]));
@@ -426,7 +437,9 @@ test('an unresolved import runs, for a product change of its language, only the 
 test('batches follow recorded durations: above 900 s runs alone on the long limit, between the fill and 900 s alone on the focused one', () => {
   withFixture((root) => {
     const result = planFor(root, { files: ['memvane/store/view.py'] });
-    assert.deepEqual(result.batches.filter((b) => b.script === 'test:focused:long').map((b) => b.files), [[runner('recall')]]);
+    // recall (1,000 s) is above 900 s; store (500 s) is a runner whose system Python estimate passes the fill.
+    assert.deepEqual(result.batches.filter((b) => b.script === 'test:focused:long').map((b) => b.files),
+      [[runner('recall')], [runner('store')]]);
     for (const batch of result.batches.filter((b) => b.script === 'test:focused' && b.files.length > 1)) {
       assert.ok(batch.seconds <= FOCUSED_SECONDS * FILL, JSON.stringify(batch));
     }
@@ -437,6 +450,42 @@ test('batches follow recorded durations: above 900 s runs alone on the long limi
   const edge = packBatches([{ file: 'mid', seconds: 800 }, { file: 'big', seconds: 950 }, { file: 'small', seconds: 10 }]);
   assert.deepEqual(edge.map((b) => [b.script, b.files]),
     [['test:focused:long', ['big']], ['test:focused', ['mid']], ['test:focused', ['small']]]);
+});
+
+test('a domain runner whose system Python estimate passes the fill runs alone on the long limit', () => {
+  // Recorded seconds times SYSTEM_PYTHON_FACTOR against FILL x 900 s: 360 s stays on the focused
+  // limit, 361 s moves to the long one. A standalone file of the same seconds keeps the 900 s rule.
+  const edge = FOCUSED_SECONDS * FILL / SYSTEM_PYTHON_FACTOR;
+  assert.equal(edge, 360);
+  const domainRunner = (name, seconds) => ({ file: `memvane/${name}/tests/run.test.mjs`, seconds, runner: true });
+  const packed = packBatches([
+    domainRunner('under', edge), domainRunner('over', edge + 1), domainRunner('small', 10),
+    { file: 'tests/standalone.test.mjs', seconds: edge + 1 },
+  ]);
+  assert.deepEqual(packed.map((b) => [b.script, b.files]), [
+    ['test:focused:long', ['memvane/over/tests/run.test.mjs']],
+    ['test:focused', ['tests/standalone.test.mjs', 'memvane/small/tests/run.test.mjs']],
+    ['test:focused', ['memvane/under/tests/run.test.mjs']],
+  ]);
+  // A runner on the edge still shares a focused batch with other files.
+  const shared = packBatches([domainRunner('under', edge), { file: 'tests/other.test.mjs', seconds: 300 }]);
+  assert.deepEqual(shared.map((b) => [b.script, b.files]),
+    [['test:focused', ['memvane/under/tests/run.test.mjs', 'tests/other.test.mjs']]]);
+  // The real wiki/compile split: the receipts and cells runners run alone on the long limit, the
+  // rest follows the same rule, and each one's estimate stays inside 70% of the long limit.
+  const result = realPlan(['memvane/wiki/compile/wiki_compile_worker.py']);
+  const compile = result.tests.filter((t) => t.runner && t.file.startsWith('memvane/wiki/compile/tests/run'));
+  assert.deepEqual(compile.map((t) => t.file).sort(), ['memvane/wiki/compile/tests/run-cells.test.mjs',
+    'memvane/wiki/compile/tests/run-receipts.test.mjs', 'memvane/wiki/compile/tests/run.test.mjs']);
+  const batchOf = (file) => result.batches.find((b) => b.files.includes(file));
+  for (const file of ['memvane/wiki/compile/tests/run-cells.test.mjs', 'memvane/wiki/compile/tests/run-receipts.test.mjs']) {
+    assert.deepEqual([batchOf(file).script, batchOf(file).files], ['test:focused:long', [file]]);
+  }
+  for (const t of compile) {
+    const alone = t.seconds * SYSTEM_PYTHON_FACTOR > FOCUSED_SECONDS * FILL;
+    assert.equal(batchOf(t.file).script, alone ? 'test:focused:long' : 'test:focused', t.file);
+    assert.ok(t.seconds * SYSTEM_PYTHON_FACTOR <= LONG_SECONDS * 0.7, `${t.file} ${t.seconds}`);
+  }
 });
 
 test('the run mode judges a batch by its last guardResult line, its exit code and the recorded modules', () => {
@@ -861,11 +910,14 @@ test('the real repository: representative changes select exactly the tests that 
     'tests/structure/guard-rules.test.mjs', 'tests/structure/learning-state.test.mjs', 'tests/structure/release-smoke.test.mjs',
     'tests/structure/static.test.mjs', 'tests/structure/test-parts.test.mjs', 'tests/structure/test-timing.test.mjs', ...extra].sort();
   // ui: its own modules, and the modules that run the ui command or import the dispatcher.
-  assert.deepEqual(shape(realPlan(['memvane/ui/lifecycle.py'])), {
+  const ui = realPlan(['memvane/ui/lifecycle.py']);
+  assert.deepEqual(shape(ui), {
     scope: 'selected',
-    runners: { diagnostics: 2, host: 1, learning: 13, runtime: 1, ui: 12, 'wiki/compile': 3 },
+    runners: { diagnostics: 2, host: 1, learning: 13, runtime: 1, ui: 12, 'wiki/compile': 5 },
     standalone: guards('tests/manual-skills.test.mjs'),
   });
+  assert.ok(modulesOf(ui, 'wiki/compile').includes('memvane/wiki/compile/tests/integration/test_discovery_upgrade_install.py'));
+  assert.ok(moduleSelection(ui.tests)['wiki/compile'].includes('memvane/wiki/compile/tests/receipts/test_excluded_target_settlement.py'));
   // app/api.py holds a docstring only: the test that loads names from data is the one Python reader.
   const api = realPlan(['memvane/app/api.py']);
   assert.deepEqual(shape(api), { scope: 'selected', runners: { learning: 1 }, standalone: guards() });
@@ -926,11 +978,13 @@ test('the real repository: representative changes select exactly the tests that 
     }
     assert.ok(files(result).includes('tests/structure/doc-links.test.mjs'), rule);
   }
-  // The setup command's target: the modules that run setup, the fixture onboarding run, the real one listed apart.
+  // The setup command's target: the modules that run setup, the fixture onboarding run, the real one
+  // and the full-size wiki receipt run (its installs run setup) listed apart.
   const setup = realPlan(['memvane/app/setup_entry.py']);
   assert.equal(Object.keys(shape(setup).runners).length, 10);
   assert.ok(files(setup).includes('tests/e2e/onboarding-fixture.test.mjs'));
-  assert.deepEqual(setup.skipped.map((s) => s.file), ['tests/e2e/onboarding-real.test.mjs']);
+  assert.deepEqual(setup.skipped.map((s) => s.file),
+    ['tests/e2e/onboarding-real.test.mjs', 'tests/e2e/wiki-receipt-scale.test.mjs']);
   // A docs/ file that is no .md and no test reads: the guards that read it, no runner.
   const diagram = realPlan(['docs/architecture/dependency-graph.mmd']);
   assert.deepEqual([diagram.scope, shape(diagram).runners], ['selected', {}]);

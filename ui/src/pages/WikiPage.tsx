@@ -19,10 +19,12 @@ import type {
   WikiPipelineStatus,
   WikiStaleReason,
   WikiListResponse,
+  WikiPublicationUsage,
   WikiSourceResponse,
   WorktreeNode,
 } from '../api/types';
 import {Badge, type Tone} from '../components/Badge';
+import {ProjectSkipPaths} from '../components/ProjectSkipPaths';
 import {SafeMarkdown, cardHash} from '../components/SafeMarkdown';
 import {
   type DiscardedRecompileHandlers,
@@ -542,6 +544,18 @@ function useReloadableLoad<T>(
   return state;
 }
 
+function PublicationCapacity({usage}: {usage: WikiPublicationUsage | null | undefined}) {
+  if (!usage || usage.unselectedMembers === 0) return null;
+  return (
+    <p class="card-sub" role="status">
+      게시 용량 보류 {usage.unselectedMembers.toLocaleString()}장 ({usage.unselectedBytes.toLocaleString()}바이트).
+      게시 {usage.members.toLocaleString()}/{usage.totalMembers.toLocaleString()}장,
+      {' '}{usage.bytes.toLocaleString()}/{usage.maxBytes.toLocaleString()}바이트.
+    </p>
+  );
+}
+
+
 function listKeyOf(targetId: TargetId | null, filter: WikiListFilter, q: string): string | null {
   return targetId === null ? null : `${targetId}\0${filter}\0${q}`;
 }
@@ -768,6 +782,9 @@ export function WikiPage({
             />
           )
           : worktree ? <Badge tone="amber">Compile·Backfill·위키 원장 기록은 main checkout 기준</Badge> : null}
+        <PublicationCapacity usage={list.state === 'loaded' ? list.data.publicationUsage : null} />
+        <ProjectSkipPaths key={targetId} targetId={targetId} worktree={worktree} readOnly={readOnly}
+          refreshToken={refreshToken} onApplied={onRecompiled} />
         <div class="wiki-toolbar">
           <div class="card-actions" role="group" aria-label="카드 필터">
             {FILTERS.map(item => (

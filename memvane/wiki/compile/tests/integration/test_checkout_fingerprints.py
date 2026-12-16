@@ -267,7 +267,15 @@ class CheckoutFingerprints(FixtureCase):
                     self.assertFalse(worker.cooldown_active(root))
                     with pipeline.open_pipeline(root, readonly=True) as ledger:
                         pending = ledger.queued_jobs('source')
-                        key, = ledger.suppression_rows('paid_attempt')
+                        attempts = ledger.suppression_rows('paid_attempt')
+                        key, = (key for key in attempts if key.startswith('compile:'))
+                        shared = [row['payload'] for identity, row in attempts.items()
+                                  if identity.startswith('source-extract:')]
+                        if next_try is None:
+                            self.assertEqual(shared, [])
+                        else:
+                            state, = shared
+                            self.assertEqual((state['entered'], state['retryUsed']), (False, False))
                         self.assertTrue(key.startswith(f'compile:{job_id}:'))
                         payload = ledger.get_suppression('paid_attempt', key)['payload']
                         self.assertEqual(payload['transport']['count'], count)

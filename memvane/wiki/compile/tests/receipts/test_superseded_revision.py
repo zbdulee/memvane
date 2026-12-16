@@ -11,6 +11,7 @@ for those cards alone. Paid calls are the fake host CLI's calls (``extract``/``v
 from __future__ import annotations
 
 import contextlib
+import argparse
 import io
 import json
 import os
@@ -25,7 +26,7 @@ from memvane.learning import api as learning
 from memvane.wiki.compile import supersession, wiki_compile as writer, wiki_compile_worker as worker
 from memvane.wiki.compile.tests.release_tags import archived_tag
 from memvane.wiki.pipeline import api as pipeline
-from memvane.wiki.pipeline.types import DAY_NS
+from memvane.wiki.pipeline.types import DAY_NS, SOURCE_EXTRACTION_RESULT_KIND
 from memvane.wiki.verify import api as verify
 from memvane.wiki.workspace import api as workspace
 from tests.support.case import FixtureCase
@@ -146,6 +147,13 @@ class SupersededRevision(FixtureCase):
         before = len(self.log())
         result = worker.process_job_settled(self.root, self.config, self.config['compile'], self.job())
         return result, [row.get('reason') for row in self.log()[before:] if row.get('reason')]
+
+    def process_claim(self):
+        args = argparse.Namespace(json=False, flush_all=True)
+        with mock.patch.object(workspace, 'schema3_checkout', return_value=None), \
+                mock.patch.object(worker, '_run_verify_pass', return_value={}):
+            self.assertEqual(worker._main_locked(args, self.root, self.config, self.config['compile'],
+                                                 self.root / worker.DEFAULT_SOURCE_QUEUE, self.bound), 0)
 
     def run_verify(self):
         """The worker's verify pass (reviews, then ``supersession.settle``) until no row is open."""
@@ -423,16 +431,50 @@ class SupersededRevision(FixtureCase):
             self.assertIsNotNone(store.get_suppression('verify_verdict', target))
             self.assertFalse(store.suppression_rows(PERMANENT_DELETION_KIND))
 
-    def test_budget_split_publishes_only_the_replacement_parts(self):
+    def test_t43_budget_split_publishes_only_the_replacement_parts(self):
+        self.answers.extend(([card('Original', summary='An oversized original with two topics.')],
+                             [card('Alpha')]))
+        with pipeline.open_pipeline(self.root) as store:
+            store.append_jobs('source', [self.job()])
         with mock.patch.object(learning, 'measure_card', side_effect=self.measure_for_split):
-            outcome, _reasons = self.process(
-                [card('Original', summary='An oversized original with two topics.')],
-                [card('Alpha'), card('Beta')])
-        self.assertEqual(outcome[:2], (True, False))
+            self.process_claim()
         self.assertEqual(self.calls('extract'), 2)
-        self.assertEqual(self.cards(), ['alpha', 'beta'])
-        self.assertEqual([name for _kind, name in self.open_rows()], ['alpha', 'beta'])
-        self.assertTrue(self.sha('alpha') and self.sha('beta'))
+        self.assertEqual(self.cards(), ['alpha'])
+        self.assertEqual([name for _kind, name in self.open_rows()], ['alpha'])
+        self.assertTrue(self.sha('alpha'))
+        self.run_verify()
+        self.process_claim()
+        self.assertEqual((self.calls('extract'), self.calls('verify'), self.status('alpha')), (2, 1, 'verified'))
+        self.assertEqual(self.open_rows(), [])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.queued_jobs('source'), [])
+            result, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
+            self.assertEqual(result['payload']['outcome'], 'cards_written')
+            self.assertFalse(any(key.startswith('source-extract:') for key in store.suppression_rows('paid_attempt')))
+
+    def test_t48_interrupted_split_publishes_the_checkpointed_original(self):
+        # The job's CompileWork grants one split chance: a split whose owner stopped is not requested again.
+        def stop_split(payload, _argv):
+            if 'split' in payload:
+                raise OSError('split owner stopped')
+            return {'candidates': [card('Original', summary='An oversized original.')]}
+
+        self.fake.responses['extract'] = stop_split
+        with pipeline.open_pipeline(self.root) as store:
+            store.append_jobs('source', [self.job()])
+        with mock.patch.object(learning, 'measure_card', side_effect=self.measure_for_split):
+            with self.assertRaisesRegex(OSError, 'split owner stopped'):
+                self.process_claim()
+            self.assertEqual((self.calls('extract'), self.cards()), (2, []))
+            self.process_claim()
+        self.run_verify()
+        self.process_claim()
+        self.assertEqual((self.calls('extract'), self.calls('verify'), self.cards()), (2, 1, ['original']))
+        self.assertEqual(self.status('original'), 'verified')
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.queued_jobs('source'), [])
+            receipt, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
+            self.assertEqual(receipt['payload']['outcome'], 'cards_written')
 
     def test_budget_split_does_not_publish_after_source_changes(self):
         def answer(payload, _argv):

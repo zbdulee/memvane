@@ -44,6 +44,15 @@ the plugin on the working machine and on the smoke account. None of these
 steps waits for CI. The update unit is the whole account: the Codex plugin is
 not per project, and the per-user resident runs the highest installed version.
 
+### 1.1.17 release note
+
+MemVane uses the existing `skipPaths` array as Git ignore patterns. `build`
+matches the exact name `build` and leaves `rebuild` eligible. `build/` matches
+directories named `build` at any depth, and `docs/a.md` excludes the file at that
+project-relative path. Check which files remain eligible for wiki generation and
+new edit captures. Card search visibility can change without changing card files.
+Installations with older hooks or workers still running after the update are unsupported.
+
 ## After the release
 
 CI runs on the release commit after the merge:

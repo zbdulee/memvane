@@ -102,6 +102,7 @@ class WikiListReadTests(WikiListReadCase):
         self.assertEqual((outcomes.reads, outcomes.covers('b.md')), (2, True))
 
     def test_list_matches_the_released_reader_over_released_writer_rows(self):
+        from memvane.store.types import MAX_MEMBERS, MAX_WIKI_BYTES
         from memvane.ui import wiki_card_digest
         from memvane.wiki.pipeline import api as pipeline
         from memvane.wiki.verify import api as verify
@@ -136,13 +137,20 @@ class WikiListReadTests(WikiListReadCase):
         released = self._released('v1.1.13', 'list', self.home, self.id, queries_path)['views']
         self.assertEqual(released[0]['generatedSummary']['verdictFailed'], 1)
         self.assertGreater(released[0]['generatedSummary']['queuedJobs'], 0)
+        published = list(self.project.wiki.rglob('*.md'))
+        self.assertEqual(len(published), 18)
+        expected_bytes = sum(path.stat().st_size for path in published)
+        capacity = {'members': 18, 'totalMembers': 18, 'maxMembers': MAX_MEMBERS, 'unselectedMembers': 0,
+                    'bytes': expected_bytes, 'totalBytes': expected_bytes, 'maxBytes': MAX_WIKI_BYTES,
+                    'unselectedBytes': 0}
+        expected_views = [{**view, 'publicationUsage': capacity} for view in released]
         wiki_card_digest.clear()
         self.addCleanup(wiki_card_digest.clear)
         with mock.patch.object(wiki_card_digest, 'RACY_SECONDS', -1.0):
             for _ in ('cold', 'warm'):
                 views = [json.loads(json.dumps(self.list(status=status, q=q, limit=limit)))
                          for status, q, limit in queries]
-                self.assertEqual(views, released)
+                self.assertEqual(views, expected_views)
         # A card the plan did not name (it changed between the plan and the match) reads the whole index.
         from memvane.ui import wiki_list_cards
         real_plan = wiki_list_cards._planned_cards
@@ -151,7 +159,7 @@ class WikiListReadTests(WikiListReadCase):
             return [rel for rel in real_plan(*args) if rel != 'concepts/gen05.md']
         with mock.patch.object(wiki_list_cards, '_planned_cards', short_plan):
             view, reads = self._outcome_reads(status='all', limit=200)
-        self.assertEqual((json.loads(json.dumps(view)), len(reads), reads[1]), (released[0], 2, None))
+        self.assertEqual((json.loads(json.dumps(view)), len(reads), reads[1]), (expected_views[0], 2, None))
 
     def test_without_sqlite_json_functions_the_list_and_the_card_read_the_whole_index(self):
         import sqlite3

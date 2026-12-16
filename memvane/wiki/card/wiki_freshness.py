@@ -14,9 +14,10 @@ import os
 import stat
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
+from memvane.kernel import paths
 from memvane.settings.api import compile_dir, ledger
 from memvane.wiki.card.types import EDIT_INBOX, SOURCE_REFRESH_PENDING
 from memvane.wiki.card import yaml_scalars
@@ -27,10 +28,6 @@ RESOLVED = "resolved"
 PENDING_COMPACT_BYTES = 256 * 1024
 PENDING_FIELDS = frozenset({"eventId", "ts", "sourcePath", "state", "engine"})
 RESOLVED_FIELDS = frozenset({"pendingEventId", "ts", "state"})
-
-
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def _pending_path(root: Path) -> Path | None:
@@ -208,7 +205,7 @@ def record_pending_refresh(root: Path, source_path: str, engine: str, *,
         return None
     event = {
         "eventId": uuid.uuid4().hex,
-        "ts": _now_iso(),
+        "ts": paths.now_iso(),
         "sourcePath": source,
         "state": PENDING_REFRESH,
         "engine": engine if isinstance(engine, str) and engine.strip() else "unknown",

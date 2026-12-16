@@ -37,10 +37,11 @@ def planned_verify_invocation(engine, payload):
     return implementation(engine, payload)
 
 
-def call_paid(root, engine, key, proof, invoke, *, admit=None, claim_token=None, single_entry=False):
+def call_paid(root, engine, key, proof, invoke, *, admit=None, claim_token=None, single_entry=False,
+              source_guard=None):
     from memvane.wiki.engines.execution import call_paid as implementation
     return implementation(root, engine, key, proof, invoke, admit=admit, claim_token=claim_token,
-                          single_entry=single_entry)
+                          single_entry=single_entry, source_guard=source_guard)
 
 
 def provider_limits(root):
@@ -66,6 +67,11 @@ def budget_of(compile_cfg):
 def decode_source_bounded(data, max_chars):
     from memvane.wiki.engines.call_budget import decode_source_bounded as implementation
     return implementation(data, max_chars)
+
+
+def source_body_hash(text):
+    from memvane.wiki.engines.call_budget import source_body_hash as implementation
+    return implementation(text)
 
 
 def extractor_settings(*, home=None):

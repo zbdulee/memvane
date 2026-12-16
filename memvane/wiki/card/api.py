@@ -50,9 +50,9 @@ def archive_card(root, card, text, proof_hash):
     from memvane.wiki.card.archive import archive_card as implementation
     return implementation(root, card, text, proof_hash)
 
-def bounded_snapshot(path):
+def bounded_snapshot(path, *, limit=65536, strict=False):
     from memvane.wiki.card.snapshot import bounded_snapshot as implementation
-    return implementation(path)
+    return implementation(path, limit=limit, strict=strict)
 
 
 # YAML scalars.

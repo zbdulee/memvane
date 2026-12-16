@@ -289,13 +289,13 @@ def _resolvable(config: dict):
                            and bool(plan_verify_attempts(compile_cfg, vcfg, engine, cli=cli)[0]))
 
 
-def _skip_paths_of(config: dict, selected_route=None) -> list[str]:
+def _skip_paths_of(root: Path, config: dict, selected_route=None):
     from memvane.settings import api as settings
     try:
-        found = settings.generation_skip_paths(config, selected_route)
+        found = settings.SkipPaths.for_generation(config, selected_route)
     except Exception:  # noqa: BLE001 - unreadable skipPaths add no exclusion
         return []
-    return [item for item in found or () if isinstance(item, str) and item]
+    return settings.SkipPaths.policy(root, found, physical=True)
 
 
 def _unavailable_reason_fn(config: dict):
@@ -463,7 +463,7 @@ def reload_payloads(root: Path, config: dict, *, selected_route=None, blocked_ta
         return [], {'cards': 0, 'stale': 0}
     resolvable = _resolvable(config)
     cli = _verify_cli()
-    skips = _skip_paths_of(config, selected_route)
+    skips = _skip_paths_of(root, config, selected_route)
     by_target, every = _latest_engines(root)
     project_engine = next(iter(every)) if len(every) == 1 else None
     payloads, counts = [], {'cards': 0, 'stale': 0}

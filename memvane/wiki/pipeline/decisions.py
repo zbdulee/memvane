@@ -510,7 +510,7 @@ class DecisionLedgerMixin:
                 return False, None
         return bool(waiting), min((due for _, due in waiting if due is not None), default=None)
 
-    def note_transport_failure(self, key, proof, engine, *, now, reservation, claim_token=None):
+    def note_transport_failure(self, key, proof, engine, *, now, reservation, claim_token=None, source_guard=None):
         with self._write_tx() as cur:
             entry = self.get_suppression(PAID_ATTEMPT_KIND, key)
             prev = entry['payload'] if entry and entry['bodyHash'] == proof else {}
@@ -523,6 +523,8 @@ class DecisionLedgerMixin:
             progress = {'segmentEntries': 0, 'attempts': prev.get('attempts', 0), 'potentiallyPaid': True,
                         'transport': transport, 'terminal': terminal}
             _write_progress(cur, PAID_ATTEMPT_KIND, key, proof, progress, time.time_ns())
+            if source_guard is not None:
+                self._release_source_entry(cur, source_guard)
             return not terminal
 
     def clear_transport_failures(self, engine, *, started_ns):
@@ -536,7 +538,7 @@ class DecisionLedgerMixin:
                         (PAID_ATTEMPT_KIND, started_ns, engine))
 
     def track_paid_attempt(self, key, proof, *, outcome=None, reservation=None, claim_token=None,
-                           no_charge=None, provider_limit=None, single_entry=False):
+                           no_charge=None, provider_limit=None, single_entry=False, source_guard=None):
         """Reserve one entry or settle only the current attempt's evidence."""
         with self._write_tx() as cur:
             if not _owns_paid_claim(cur, key, claim_token):
@@ -558,14 +560,9 @@ class DecisionLedgerMixin:
             slots = prev.get('segmentEntries', legacy)
             progress = {k: v for k, v in prev.items() if k not in ('entered', 'interrupted', 'reservation')}
             if outcome is None:
-                wait = prev.get('transport')
-                if wait and wait.get('due') is not None and wait['due'] > time.time():
+                terminal, slots = self._reserve_paid_slot(cur, key, prev, progress, slots, reservation, source_guard)
+                if terminal is None:
                     return None
-                terminal = slots >= 2
-                if not terminal:
-                    progress.update(reservation=reservation, attempts=prev.get('attempts', 0) + 1)
-                    slots += 1
-                    progress.pop('quotaDuplicate', None)
             else:
                 if not reservation or prev.get('reservation') != reservation:
                     return None
@@ -573,6 +570,10 @@ class DecisionLedgerMixin:
                 terminal = slots >= 2 and outcome != 'returned'
                 if outcome != 'returned':
                     progress['failure'] = outcome
+                    if source_guard is not None:
+                        # A returned failure is known; only an unreturned call spends the revision's crash retry.
+                        # A no-charge refund sent nothing: it restores the slot as it was before this entry.
+                        self._release_source_entry(cur, source_guard, refund=no_charge is not None)
             progress.update(segmentEntries=slots, terminal=terminal)
             _write_progress(cur, PAID_ATTEMPT_KIND, key, proof, progress, time.time_ns())
             return not terminal

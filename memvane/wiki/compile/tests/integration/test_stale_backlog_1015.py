@@ -150,8 +150,8 @@ class StaleSourceBacklog(FixtureCase):
         recheck, settle = workspace.recheck, intake.settle_job
         settled = []
 
-        def record_settled(bound, job):
-            result = settle(bound, job)
+        def record_settled(bound, job, *, acknowledge_discovery=False):
+            result = settle(bound, job, acknowledge_discovery=acknowledge_discovery)
             settled.append(job['source']['path'])
             return result
 

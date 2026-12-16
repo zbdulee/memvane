@@ -1,6 +1,7 @@
 """Target resolution and lint are bounded before a wiki write."""
 from memvane.wiki.compile import wiki_compile as compile_rule
 from memvane.wiki.compile import wiki_compile_worker as worker
+from memvane.wiki.pipeline import api as pipeline
 from memvane.wiki.workspace import api as workspace
 from unittest.mock import patch
 from tests.support.case import FixtureCase
@@ -12,6 +13,21 @@ class CompileDecisions(FixtureCase):
         super().setUp()
         self.project = make_project(self.home, git=False)
         self.root, self.wiki = self.project.root, self.project.wiki
+
+    def test_retention_pages_are_bounded_in_bytes(self):
+        # Any payload the ledger writer accepts pages within 1MiB; an oversized row gets a page of its own.
+        large = 'x' * (300 * 1024)
+        with pipeline.open_pipeline(self.root) as store:
+            for index in range(8):
+                revision = dict(collection='raw', path=f'docs/{index}.md', sha256=f'{index:064x}', size=1)
+                self.assertTrue(store.write_source_result(revision, dict(outcome='terminal_failure', reason=large)))
+            pages, after = [], ''
+            while rows := store.source_result_page(after, 64):
+                pages.append([len(row['payloadJson'].encode()) for row in rows])
+                after = rows[-1]['key']
+        self.assertEqual(sum(len(page) for page in pages), 8)
+        self.assertGreater(len(pages), 1)
+        self.assertTrue(all(sum(page) <= 1024 * 1024 for page in pages), pages)
 
     def test_wiki_relative_target_and_invalid_type_or_extension(self):
         candidate = {'title': 'Target Rule', 'targetPath': 'concepts/target.md'}

@@ -79,7 +79,11 @@ def compile_candidates(project_root, config, compile_cfg, changed_files, *, trig
     `wiki_compile_enqueue._source_record`를 그대로 재사용한다. 삭제된 파일은 읽을 소스가
     없으므로 제외한다(카드 정리는 compile 경로의 책임이 아니다).
     """
+    from memvane.wiki.workspace import api as workspace
+
     engine = compile_engine(compile_cfg) if engine is None else engine
+    selected = workspace.selected(Path(project_root))
+    policy = qmd_config.SkipPaths.policy(project_root, qmd_config.SkipPaths.for_generation(config, selected))
     candidates = []
     for name, root, rel in intent.changed_source_paths(changed_files):
         record = _source_record(
@@ -88,7 +92,7 @@ def compile_candidates(project_root, config, compile_cfg, changed_files, *, trig
             project_root,
             config,
             engine,
-            trigger=trigger,
+            trigger=trigger, selected_route=selected, skip_policy=policy,
         )
         if record is None:
             continue
@@ -99,14 +103,13 @@ def compile_candidates(project_root, config, compile_cfg, changed_files, *, trig
         candidates.append((name, rel, record))
     # The selected wiki-only index owns retirement too. A deleted source has
     # no bytes to read, but the last scanned hash is an exact replay key.
-    from memvane.wiki.workspace import api as wiki_selected_laya
-    if wiki_selected_laya.selected(Path(project_root)) is not None:
+    if selected is not None:
         for name in sorted(changed_files):
             entry = changed_files[name]
             for rel in sorted(set(entry.get('deleted', ()))):
                 record = _source_record(str(Path(entry['root']) / rel),
                                         project_root, project_root, config, engine,
-                                        trigger=trigger)
+                                        trigger=trigger, selected_route=selected, skip_policy=policy)
                 revision = intent.source_revision(changed_files, name, rel)
                 if record is None or revision is None:
                     continue
@@ -137,7 +140,7 @@ def _stable_revision(path):
 
 
 def enqueue_changed_sources(project_root, config, changed_files,
-                            *, session_start=False, initial_backfill=None, engine=None):
+                            *, session_start=False, initial_backfill=None, engine=None, discovery_settle=None):
     """sync가 감지한 변경 소스 문서를 compile source-queue에도 넣는다.
 
     git pull·rebase·외부 도구 편집은 PostToolUse 훅을 타지 않아 wiki 카드가 조용히 낡는다.
@@ -175,7 +178,8 @@ def enqueue_changed_sources(project_root, config, changed_files,
             if intent.revision_key(record) is None:
                 path = Path(project_root) / record['source']['path']
                 record[intent.REVISION_FIELD] = _stable_revision(path)
-    plan = _append_unqueued(queue_path, candidates, cap)
+    plan = (_append_unqueued(queue_path, candidates, cap) if discovery_settle is None
+            else _append_unqueued(queue_path, candidates, cap, discovery_settle=discovery_settle))
     if plan["records"] or plan["result"].get("wakePending"):
         from memvane.wiki.workspace import api as wiki_selected_laya
         wiki_selected_laya.request_compile(Path(project_root),
@@ -238,7 +242,7 @@ def _queued_revision_keys(path, limit=None):
             if (key := intent.revision_key(item['payload'])) is not None}
 
 
-def _append_unqueued(path, candidates, cap):
+def _append_unqueued(path, candidates, cap, *, discovery_settle=None):
     """Skip identical revisions, cap fresh intents, and replace superseded live rows.
 
     Skipped candidates are neither queued nor deferred, and when all are skipped
@@ -252,7 +256,9 @@ def _append_unqueued(path, candidates, cap):
     candidates = [item for item in candidates if card_sources_allowed(item[2], report=True)]
     if not candidates:
         return intent.plan_enqueue([], cap)
-    return source_queue.enqueue(path, candidates, cap)
+    if discovery_settle is None:
+        return source_queue.enqueue(path, candidates, cap)
+    return source_queue.enqueue(path, candidates, cap, discovery_settle=discovery_settle)
 
 
 def compile_gate(config, accepted_triggers):
@@ -276,15 +282,20 @@ def compile_gate(config, accepted_triggers):
     return compile_cfg
 
 
-def _source_record(path_value, cwd, project_root, config, engine, trigger=POST_TOOL_TRIGGER, *, selected_route=_UNSET):
+def _source_record(path_value, cwd, project_root, config, engine, trigger=POST_TOOL_TRIGGER, *,
+                   selected_route=_UNSET, skip_policy=_UNSET):
     from memvane.wiki.card.api import card_sources_allowed
     if not card_sources_allowed({'path': str(path_value)}, report=True):
         return None
     source_path = Path(path_value)
     abs_path = source_path if source_path.is_absolute() else Path(cwd) / source_path
     try:
-        resolved = abs_path.resolve()
-    except OSError:
+        project = Path(project_root)
+        root = project.resolve()
+        requested_root = project if abs_path.is_relative_to(project) else root
+        rel_path = qmd_config.SkipPaths.physical_path(root, abs_path.relative_to(requested_root).as_posix())
+        resolved = root / rel_path
+    except (OSError, ValueError):
         return None
     if not source_text.is_source_text(resolved.name):
         return None
@@ -298,10 +309,6 @@ def _source_record(path_value, cwd, project_root, config, engine, trigger=POST_T
     # 판정은 config.COMPILE_SOURCE_ROLES 한 곳에서만 나온다(여집합 금지).
     roles = qmd_config.role_map(config)
     if qmd_config.collection_role(roles, collection) not in COMPILE_SOURCE_ROLES:
-        return None
-    try:
-        rel_path = resolved.relative_to(Path(project_root).resolve()).as_posix()
-    except ValueError:
         return None
     if not card_sources_allowed({'path': rel_path}, report=True) or _is_denied_source_path(rel_path):
         return None
@@ -320,11 +327,10 @@ def _source_record(path_value, cwd, project_root, config, engine, trigger=POST_T
     from memvane.wiki.workspace import api as wiki_selected_laya
     if selected_route is _UNSET:
         selected_route = wiki_selected_laya.selected(Path(project_root))
-    skip_paths = qmd_config.generation_skip_paths(config, selected_route)
-    if skip_paths is not None:
-        from memvane.settings.api import excluded_source
-        if excluded_source(rel_path, skip_paths):
-            return None
+    if skip_policy is _UNSET:
+        skip_policy = qmd_config.SkipPaths.policy(root, qmd_config.SkipPaths.for_generation(config, selected_route))
+    if qmd_config.excluded_source(rel_path, skip_policy):
+        return None
     record = {
         "ts": _utc_now(),
         "trigger": trigger,

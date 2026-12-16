@@ -30,7 +30,7 @@ def _top_statements(body):
 
 
 # Domains whose line ceiling is not 8,000 (tests/structure/README.md says why).
-_DOMAIN_LINES = {'store': 8225}
+_DOMAIN_LINES = {'store': 8225, 'wiki/pipeline': 8036}
 
 
 def _symbol_table(tree):
@@ -248,8 +248,15 @@ _TEST_G1_EXCEPTIONS = {
     ('memvane/resident/tests/model/resident_embed_smoke.py', 'memvane.provider.runtime_digests'): 'prevent live digest-cache writes during real-model smoke',
     ('tests/e2e/checkout_cache_e2e.py', 'memvane.store.checkout.checkout_view'): 'records sealed under another boot device number',
     ('tests/e2e/checkout_cache_e2e.py', 'memvane.sync.product_sync_worker'): 'fixture pass budget for comparing git probe counts',
+    ('tests/support/source_receipts.py', 'memvane.store.checkout.checkout_values'): 'lift the checkout capture budget so a slow host settles each receipt job',
+    ('tests/support/source_receipts.py', 'memvane.store.checkout.checkout_view'): 'lift the per-Git checkout budget so a slow host settles each receipt job',
     ('tests/e2e/sync_profile_scale.py', 'memvane.store.tests.support'): 'synthetic row store fixture',
     ('tests/e2e/sync_profile_scale.py', 'memvane.sync.product_sync_worker'): 'measured sync fill path',
+    # The full-size wiki receipt run loads the large classes the domain suites skip.
+    ('tests/e2e/wiki_receipt_scale.py', 'memvane.wiki.compile.tests.integration.test_discovery_grant_scale'): 'full-size grant contracts',
+    ('tests/e2e/wiki_receipt_scale.py', 'memvane.wiki.compile.tests.receipts.test_excluded_target_settlement'): 'full-size U01 contract',
+    ('tests/e2e/wiki_receipt_scale.py', 'memvane.wiki.compile.tests.receipts.test_release_source_receipts'): 'full-size U02 contract',
+    ('tests/e2e/wiki_receipt_scale.py', 'memvane.wiki.pipeline.tests.integration.test_source_retention_scale'): 'full-size T51 contract',
     # The 1.x -> 2.0 migration test feeds rows that a release tag's own writers produced.
     ('memvane/wiki/pipeline/tests/tagged_v1_ledgers.py', 'memvane.wiki.compile.wiki_compile'): 'release-tag manifest writer',
     ('memvane/wiki/pipeline/tests/tagged_v1_ledgers.py', 'memvane.wiki.dedup.wiki_dedup_resolve'): 'release-tag dedup-skipped writer',
@@ -259,6 +266,9 @@ _TEST_G1_EXCEPTIONS = {
     ('memvane/wiki/verify/tests/integration/test_automatic_recheck.py', 'memvane.wiki.pipeline.publish._write_temp'): 'interrupt discard preparation before creating the temporary image',
     ('memvane/wiki/verify/tests/integration/test_automatic_recheck.py', 'memvane.wiki.pipeline.publish._exchange'): 'interrupt pass publication on either side of the real exchange',
     ('memvane/wiki/verify/tests/integration/test_automatic_recheck.py', 'memvane.sync.product_sync_worker'): 'compare sync wake offers with verify ownership and receipts',
+    # Receipt fixtures come from the real compile worker and extraction job (no hand-made rows).
+    ('tests/support/source_receipts.py', 'memvane.wiki.compile.job_extraction'): 'real source extraction receipt writer',
+    ('tests/support/source_receipts.py', 'memvane.wiki.compile.wiki_compile_worker'): 'real compile worker drives the receipt writer',
     # The learning wake's transition table drives the queue and the dispatcher that own the row.
     ('memvane/learning/tests/statemachine/test_m09_wake.py', 'memvane.runtime.runtime_work'): 'the wake row writers of the learning kind',
     ('memvane/learning/tests/statemachine/test_m09_wake.py', 'memvane.runtime.runtime_wake_policy'): 'the retry cap of the learning kind',
@@ -295,13 +305,22 @@ _TEST_G1_EXCEPTIONS = {
     ('memvane/diagnostics/tests/integration/test_hermes_diagnostics.py', 'hermes_adapter.core_bridge.recall_context'): 'Hermes adapter diagnostics boundary',
     ('memvane/diagnostics/tests/integration/test_recall_retry_event.py', 'entry.run'): 'recall entry retry event boundary',
     ('memvane/ui/tests/integration/test_overview.py', 'entry.run'): 'compile worker to dashboard warning boundary',
-    ('memvane/wiki/compile/tests/integration/test_age_prune.py', 'entry.run'): 'dedup writer to age pruning boundary',
-    ('memvane/wiki/compile/tests/integration/test_age_prune.py', 'memvane.app.runtime_dispatch'): 'project the actual capacity writer deadline onto the dispatch result',
-    ('memvane/wiki/compile/tests/integration/test_age_prune.py', 'memvane.runtime.runtime_wake_policy'): 'prove the persisted writer deadline does not count as a failed wake',
-    ('memvane/wiki/compile/tests/integration/test_age_prune.py', 'memvane.wiki.intake.wiki_backfill'): 'check the persisted backfill cohort and its completion summary',
-    ('memvane/wiki/compile/tests/integration/test_compile_loop_110.py', 'memvane.app.runtime_dispatch'): 'feed the selected compile report into the real wake owner',
-    ('memvane/wiki/compile/tests/integration/test_compile_loop_110.py', 'memvane.runtime.runtime_work'): 'persist and reopen the wake across managed-directory refusal',
-    ('memvane/wiki/compile/tests/integration/test_compile_loop_110.py', 'memvane.wiki.verify.review_queue'): 're-inventory the released verdict without editing the persisted plan',
+    ('memvane/sync/tests/integration/test_schema3_sync_publish.py', 'memvane.store.view.view_store'): 'interrupt real stage transactions before the first and after the last page',
+    ('memvane/sync/tests/integration/test_schema3_sync_publish.py', 'memvane.store.view.view_rows._PAGE'): 'exercise multiple stage pages under the bounded raw scan',
+    ('memvane/wiki/compile/tests/integration/test_discovery_grant_scale.py', 'memvane.wiki.intake.wiki_discovery'): 'bound free discovery pages while the compile worker consumes real batches',
+    ('memvane/wiki/compile/tests/integration/test_discovery_upgrade_install.py', 'memvane.ui.project_settings'): 'apply and count the real dashboard write before the first upgraded sync',
+    ('memvane/sync/tests/integration/test_skip_freshness.py', 'memvane.ui.wiki_adapters._publication_usage'): 'dashboard counts over the actual bounded publication',
+    ('memvane/wiki/compile/tests/receipts/test_excluded_target_settlement.py', 'memvane.wiki.intake.wiki_discovery'): 'real discovery proofs for release and interrupted sync fixtures',
+    ('memvane/wiki/compile/tests/receipts/test_excluded_target_settlement.py', 'memvane.wiki.intake.wiki_compile_enqueue.enqueue_payload'): 'isolated v1.1.16 writer with explicit selected or pending-only input',
+    ('memvane/wiki/compile/tests/receipts/test_excluded_target_settlement.py', 'memvane.sync.compile_intents'): 'stop acknowledgement after the real compile intent publishes',
+    ('memvane/wiki/compile/tests/receipts/test_excluded_target_settlement.py', 'memvane.wiki.lifecycle.wiki_lifecycle._recently_refreshed'): 'exercise target reentry while lifecycle cooldown holds',
+    ('memvane/wiki/compile/tests/cells/test_age_prune.py', 'entry.run'): 'dedup writer to age pruning boundary',
+    ('memvane/wiki/compile/tests/cells/test_age_prune.py', 'memvane.app.runtime_dispatch'): 'project the actual capacity writer deadline onto the dispatch result',
+    ('memvane/wiki/compile/tests/cells/test_age_prune.py', 'memvane.runtime.runtime_wake_policy'): 'prove the persisted writer deadline does not count as a failed wake',
+    ('memvane/wiki/compile/tests/cells/test_age_prune.py', 'memvane.wiki.intake.wiki_backfill'): 'check the persisted backfill cohort and its completion summary',
+    ('memvane/wiki/compile/tests/cells/test_compile_loop_110.py', 'memvane.app.runtime_dispatch'): 'feed the selected compile report into the real wake owner',
+    ('memvane/wiki/compile/tests/cells/test_compile_loop_110.py', 'memvane.runtime.runtime_work'): 'persist and reopen the wake across managed-directory refusal',
+    ('memvane/wiki/compile/tests/cells/test_compile_loop_110.py', 'memvane.wiki.verify.review_queue'): 're-inventory the released verdict without editing the persisted plan',
     # 1.0.19 selector budget: the real hook entry drives recall into the learning
     # selector and a model-free in-process inference service.
     ('memvane/host/tests/integration/test_selector_budget_119.py', 'memvane.learning.context_learning'): 'selector client and inference service boundary',
@@ -331,8 +350,8 @@ _TEST_G1_EXCEPTIONS = {
     ('tests/e2e/wiki_db_provenance.py', 'memvane.wiki.compile.wiki_compile_worker'): 'compile fingerprint producer',
     ('tests/e2e/wiki_db_provenance.py', 'memvane.wiki.verify.wiki_verify_worker'): 'verify worker and stamp fault',
     # Age-prune state table: real writer cards, the prune's clock moved forward, faults in the delete.
-    ('memvane/wiki/compile/tests/integration/test_age_prune.py', 'memvane.wiki.lifecycle.wiki_source_retire'): 'byte change and kill right before a delete',
-    ('memvane/wiki/compile/tests/integration/test_age_prune.py', 'memvane.wiki.lifecycle.wiki_prune'): 'enable the disabled age writer only in its integration fixture',
+    ('memvane/wiki/compile/tests/cells/test_age_prune.py', 'memvane.wiki.lifecycle.wiki_source_retire'): 'byte change and kill right before a delete',
+    ('memvane/wiki/compile/tests/cells/test_age_prune.py', 'memvane.wiki.lifecycle.wiki_prune'): 'enable the disabled age writer only in its integration fixture',
     # Wiki pipeline E2E: the worker entry in process, a kill inside the card exchange, Hermes hooks.
     ('tests/e2e/wiki_pipeline_e2e.py', 'memvane.wiki.compile.wiki_compile_worker'): 'compile worker entry',
     ('tests/e2e/wiki_pipeline_e2e.py', 'memvane.wiki.pipeline.publish'): 'worker killed inside the card exchange',
@@ -517,7 +536,10 @@ _API_PARTS = ('api', 'types')
 # is the file-system test of a learning namespace that the settings reader's
 # local-learning precedence and the learning workers (shared._safe_root,
 # activation, strip) must share, and types.py cannot hold I/O.
-_API_NAME_LIMITS = {'journal': 51, 'runtime': 42, 'wiki/workspace': 31, 'wiki/card': 48, 'settings': 31}
+# SkipPaths and its six methods are the source-policy port. for_generation
+# replaces its existing flat wrapper. Validation, policy construction,
+# physical spelling, upgrade comparison, and diagnostics share this port.
+_API_NAME_LIMITS = {'journal': 51, 'runtime': 42, 'wiki/workspace': 31, 'wiki/card': 48, 'settings': 36}
 _CREATE_TABLE = re.compile(r'\bCREATE\s+(?:TEMP(?:ORARY)?\s+|VIRTUAL\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?'
                            r'(?!IF\b)["`\[]?(?:\w+\.)?(\w+)', re.I)
 _TABLE_USE = re.compile(r'\b(DELETE\s+FROM|FROM|INTO|UPDATE|JOIN)\s+["`\[]?(?:main\.)?(\w+)')

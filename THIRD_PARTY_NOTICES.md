@@ -31,3 +31,10 @@ QMD is distributed under the MIT License:
 > LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 > OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 > SOFTWARE.
+
+## PathSpec
+
+MemVane bundles [PathSpec 1.1.1](https://pypi.org/project/pathspec/1.1.1/) under
+the Mozilla Public License 2.0. The [license](memvane/_vendor/pathspec/LICENSE),
+[distribution details](memvane/_vendor/pathspec/NOTICE), and corresponding
+source are available in `memvane/_vendor/pathspec/` at the matching release tag.

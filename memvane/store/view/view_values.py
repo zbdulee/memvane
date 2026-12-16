@@ -6,7 +6,6 @@ observation or operational authority. No raw source or wiki body is stored here.
 """
 from __future__ import annotations
 
-import fnmatch
 import json
 import re
 import time
@@ -112,7 +111,6 @@ def check_stage_item(value):
 
 
 def manifest(value, policy_digest):
-    """Exact caller manifest -> plain values; refuses before any transaction."""
     v.exact(value, MANIFEST_FIELDS)
     v.identifier(value['scan_id'], v.UUID); v.identifier(value['policy_digest'])
     if value['policy_digest'] != policy_digest:
@@ -126,14 +124,18 @@ def manifest(value, policy_digest):
         v.fail('manifest_bounds')
     paths, ids, plain_sources = set(), set(), []
     for source in sources:
-        v.exact(source, SOURCE_FIELDS)
-        v.source_path(source['path']); v.identifier(source['fingerprint_id'])
-        if not isinstance(source['presence'], str) or source['presence'] not in PRESENCE:
+        carried = isinstance(source, dict) and 'observation_id' in source
+        fields = ('path', 'observation_id', 'presence') if carried else SOURCE_FIELDS
+        v.exact(source, fields)
+        identity = source[fields[1]]
+        v.source_path(source['path']); v.identifier(identity)
+        allowed = ('present',) if carried else PRESENCE
+        if not isinstance(source['presence'], str) or source['presence'] not in allowed:
             v.fail('source_presence_invalid')
-        if source['path'] in paths or source['fingerprint_id'] in ids:
+        if source['path'] in paths or identity in ids:
             v.fail('manifest_duplicate')
-        paths.add(source['path']); ids.add(source['fingerprint_id'])
-        plain_sources.append({k: source[k] for k in SOURCE_FIELDS})
+        paths.add(source['path']); ids.add(identity)
+        plain_sources.append({k: source[k] for k in fields})
     paths, plain_members = set(), []
     for member in members:
         v.exact(member, MEMBER_FIELDS)
@@ -164,31 +166,25 @@ def expected_head(value, view_id, incarnation):
 
 
 def skip_patterns(*configs):
-    """First well-formed ``skipPaths`` (normalized config, then raw settings)."""
+    """First settings array (normalized config, then raw settings)."""
+    from memvane.settings import api as settings
+
     found = False
     for config in configs:
         if not isinstance(config, dict) or 'skipPaths' not in config:
             continue
         found, items = True, config['skipPaths']
-        if (isinstance(items, list) and len(items) <= MAX_SKIPS
-                and all(isinstance(x, str) and 0 < len(x) <= 4096 and '\x00' not in x for x in items)):
-            return sorted({x.strip('/') for x in items if x.strip('/')})
+        patterns = settings.SkipPaths.patterns(items)
+        if isinstance(items, list) and patterns is not None:
+            return patterns
     if found:
         v.fail('skip_paths_invalid')
     return []
 
 
 def skipped(path, patterns):
-    """Conservative match: over-skipping only lowers derived eligibility."""
-    parts = path.split('/')
-    for pattern in patterns:
-        if path == pattern or path.startswith(pattern + '/'):
-            return True
-        if '/' not in pattern and any(fnmatch.fnmatchcase(part, pattern) for part in parts):
-            return True
-        if fnmatch.fnmatchcase(path, pattern) or fnmatch.fnmatchcase(path, pattern + '/*'):
-            return True
-    return False
+    from memvane.settings import api as settings
+    return settings.excluded_source(path, patterns, wiki_source=True)
 
 
 def fts_rows(bodies, titles=None, *, deadline=None):

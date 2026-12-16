@@ -248,7 +248,21 @@ class SourceEnqueue(FixtureCase):
         self.assertEqual(rows[0]['contentRevision'], current['contentRevision'])
         self.assertEqual(rows[1:], queued_separate)
 
-    def test_sync_aliases_share_one_slot_without_acknowledging_a_deferred_file(self):
+    def test_t34_a_sync_batch_observes_the_skip_policy_once(self):
+        from memvane.settings.api import SkipPaths
+
+        bound = ({'projectRoot': str(self.project.root), 'installId': '1' * 32,
+                  'scopeId': '2' * 32, 'storeIncarnation': '3' * 32,
+                  'recallSettings': {'skipPaths': ['/docs/a.md']}}, {})
+        with patch.object(workspace, 'selected', return_value=bound), \
+                patch.object(workspace, 'request_compile'), patch.object(SkipPaths, 'policy', wraps=SkipPaths.policy) as policy:
+            rows = enqueue.compile_candidates(str(self.project.root), self.config, self.config['compile'],
+                                              self.changed, engine='claude')
+        self.assertEqual(policy.call_count, 1)
+        self.assertNotIn('docs/a.md', [record['source']['path'] for _, _, record in rows])
+        self.assertIn('docs/b.md', [record['source']['path'] for _, _, record in rows])
+
+    def test_s09_sync_does_not_enqueue_symlinked_input(self):
         docs = self.project.root / 'docs'
         (docs / 'alias.md').symlink_to(docs / 'a.md')
         self.changed = {'docs': {'root': str(docs), 'created': ['a.md', 'alias.md', 'b.md'],
@@ -256,9 +270,9 @@ class SourceEnqueue(FixtureCase):
         with patch.dict(os.environ, {'QMD_SYNC_COMPILE_MAX': '2'}):
             first = self.run_enqueue()
             replay = self.run_enqueue()
-        self.assertEqual((first['queued'], first['deferredFiles']), (1, [('docs', 'b.md')]))
-        self.assertEqual((replay['queued'], replay['deferredFiles']), (0, [('docs', 'b.md')]))
-        self.assertEqual([row['source']['path'] for row in self.rows()], ['docs/a.md'])
+        self.assertEqual((first['queued'], first['deferredFiles']), (2, []))
+        self.assertEqual((replay['queued'], replay['deferredFiles']), (0, []))
+        self.assertEqual([row['source']['path'] for row in self.rows()], ['docs/a.md', 'docs/b.md'])
 
     def test_sync_batch_compares_its_last_observation_and_carries_partial_work(self):
         self.run_enqueue()

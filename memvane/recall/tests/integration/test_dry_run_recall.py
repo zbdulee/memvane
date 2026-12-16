@@ -756,9 +756,9 @@ class CurrentSources(DryRunCase):
                 trace=trace, route_decision=decision)
         self.assertFalse(answer.rows)
         trace.note.assert_any_call('laya_source_hook_deadline')
-        trace.final.assert_called_once_with('source_currentness_empty')
-        self.assertEqual(selector.call_args.kwargs['lane'], 'edit')
-        self.assertLess(selector.call_args.kwargs['deadline'], deadline)
+        trace.final.assert_called_once_with('source_hook_deadline')
+        selector.assert_not_called()
+        self.assertIsNone(answer.capture)
         opened.open.assert_not_called()
         opened.read.assert_not_called()
 

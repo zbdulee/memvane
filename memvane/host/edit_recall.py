@@ -82,10 +82,30 @@ class Skip(Exception):
 # ------------------------------------------------------------------ query
 
 def _rel(root: Path, current: Path, raw: str) -> PurePosixPath:
-    return PurePosixPath((current / raw).resolve(strict=False).relative_to(root).as_posix())
+    from memvane.settings.api import SkipPaths
+
+    supplied = current / raw
+    resolved = supplied.resolve(strict=False).relative_to(root)
+    # An alias above the checkout is harmless. Check the spelling below the
+    # checkout before resolve() can erase an internal link (including link/..).
+    for ancestor in reversed(supplied.parents):
+        if ancestor.resolve(strict=False) == root:
+            parts = []
+            for part in supplied.relative_to(ancestor).parts:
+                if part == '..':
+                    if not parts:
+                        break
+                    SkipPaths.physical_path(root, '/'.join(parts))
+                    parts.pop()
+                else:
+                    parts.append(part)
+            else:
+                if parts:
+                    return PurePosixPath(SkipPaths.physical_path(root, '/'.join(parts)))
+    return PurePosixPath(SkipPaths.physical_path(root, resolved.as_posix()))
 
 
-def _skipped(rel: PurePosixPath, absolute: Path, decision: dict) -> str | None:
+def _skipped(rel: PurePosixPath, absolute: Path, decision: dict, policy) -> str | None:
     """Path-only skip rule of one edited file, or None."""
     parts = rel.parts
     if not parts or any(part in _SKIP_SEGMENTS for part in parts):
@@ -102,9 +122,8 @@ def _skipped(rel: PurePosixPath, absolute: Path, decision: dict) -> str | None:
                 return 'skip_wiki_card'
             except (KeyError, TypeError, ValueError):
                 pass
-    skips = (decision.get('recallSettings') or {}).get('skipPaths') or []
-    from memvane.settings.api import excluded_source
-    if excluded_source(rel.as_posix(), skips):
+    from memvane.settings import api as settings
+    if settings.excluded_source(rel.as_posix(), policy, wiki_source=True):
         return 'skip_paths'
     return None
 
@@ -146,8 +165,8 @@ def edit_scope(decision: dict, edit_root=None, skip_paths=()) -> dict:
             continue
         collections.append(dict(item, sourceRoot=rebased))
     settings = dict(decision.get('recallSettings') or {})
-    settings['skipPaths'] = list(dict.fromkeys([*(settings.get('skipPaths') or []), *skip_paths]))
-    return {'projectRoot': root, 'collections': collections, 'recallSettings': settings}
+    return {'projectRoot': root, 'collections': collections, 'recallSettings': settings,
+            'localSkipPaths': skip_paths}
 
 
 # ------------------------------------------------------------------ checkout
@@ -251,7 +270,11 @@ def edit_query(decision: dict, payload: dict, current: Path, inside: list):
     operation = _OPERATIONS.get(tool)
     if operation is None or not isinstance(details, dict):
         raise Skip('skip_tool')
+    from memvane.settings import api as settings
     root = Path(decision['projectRoot'])
+    inherited = (decision.get('recallSettings') or {}).get('skipPaths', ())
+    policy = settings.SkipPaths.policy(root, decision.get('localSkipPaths'), inherited=inherited,
+                                       deadline=_budget_deadline(time.monotonic()))
     eligible = {}
     reasons = []
     for raw in inside:
@@ -260,7 +283,7 @@ def edit_query(decision: dict, payload: dict, current: Path, inside: list):
         except (OSError, RuntimeError, ValueError):
             reasons.append('skip_outside_project')
             continue
-        reason = _skipped(rel, root / rel, decision)
+        reason = _skipped(rel, root / rel, decision, policy)
         if reason is None:
             eligible[raw] = rel
         else:

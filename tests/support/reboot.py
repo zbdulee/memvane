@@ -85,4 +85,6 @@ def simulated_reboot():
         scandir = os.scandir
         stack.enter_context(mock.patch.object(
             os, 'scandir', side_effect=lambda *a, **kw: RebootScandir(scandir(*a, **kw))))
+        if scandir in os.supports_fd:
+            stack.enter_context(mock.patch.object(os, 'supports_fd', os.supports_fd | {os.scandir}))
         yield

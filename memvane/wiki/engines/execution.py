@@ -393,14 +393,25 @@ def extract_limit(engine, stdout, stderr):
     return None
 
 
-def _start_paid_attempt(store, engine, key, proof, admit, reservation, claim_token, single_entry):
+class _PaidEntry:
+    """One call's fence: its slot reservation, claim and the source-level guards that bound re-entry."""
+
+    def __init__(self, claim_token=None, single_entry=False, source_guard=None):
+        self.reservation = uuid.uuid4().hex
+        self.claim_token, self.single_entry, self.source_guard = claim_token, single_entry, source_guard
+
+    def fence(self, **extra):
+        guard = {'source_guard': self.source_guard} if self.source_guard is not None else {}
+        return {'reservation': self.reservation, 'claim_token': self.claim_token, **guard, **extra}
+
+
+def _start_paid_attempt(store, engine, key, proof, admit, entry):
     prior = store.get_suppression(PAID_ATTEMPT_KIND, key)
     progress = prior['payload'] if prior and prior['bodyHash'] == proof else {}
     wait = progress.get('transport')
-    if single_entry and (progress.get('segmentEntries') or progress.get('potentiallyPaid') or wait):
+    if entry.single_entry and (progress.get('segmentEntries') or progress.get('potentiallyPaid') or wait):
         # Rule 1: persist why this owner cannot re-enter before any gate or budget check.
-        closed = store.track_paid_attempt(key, proof, reservation=reservation, claim_token=claim_token,
-                                         single_entry=True)
+        closed = store.track_paid_attempt(key, proof, **entry.fence(single_entry=True))
         return ('paid_attempt_stalled' if closed is False else 'paid_attempt_raced'), None
     if progress.get('terminal') or (wait is not None and wait['due'] is None):
         return 'paid_attempt_stalled', None
@@ -414,21 +425,21 @@ def _start_paid_attempt(store, engine, key, proof, admit, reservation, claim_tok
     if not store.provider_attempt_allowed(engine, key, proof, time.time(), started_ns=started):
         return LIMIT_REASON, None
     # Rule 1: a call may enter only after its current claim reserves a slot.
-    reserved = store.track_paid_attempt(key, proof, reservation=reservation, claim_token=claim_token,
-                                        single_entry=single_entry)
+    reserved = store.track_paid_attempt(key, proof, **entry.fence(single_entry=entry.single_entry))
     if not reserved:
         return ('paid_attempt_stalled' if reserved is False else 'paid_attempt_raced'), None
     return None, started
 
 
-def call_paid(root, engine, key, proof, invoke, *, admit=None, claim_token=None, single_entry=False):
+def call_paid(root, engine, key, proof, invoke, *, admit=None, claim_token=None, single_entry=False,
+              source_guard=None):
     """Fence a paid attempt before invocation and retain its failure evidence."""
     from memvane.wiki.pipeline import api as pipeline
 
     refresh_provider_auth(root)
-    reservation = uuid.uuid4().hex
+    entry = _PaidEntry(claim_token, single_entry, source_guard)
     with pipeline.open_pipeline(root) as store:
-        reason, started = _start_paid_attempt(store, engine, key, proof, admit, reservation, claim_token, single_entry)
+        reason, started = _start_paid_attempt(store, engine, key, proof, admit, entry)
         if reason is not None:
             return None, reason, None
     auth_revision = _auth_revision(engine)
@@ -437,38 +448,42 @@ def call_paid(root, engine, key, proof, invoke, *, admit=None, claim_token=None,
     if evidence is None and (reason in (LIMIT_REASON, 'resource_deferred') or code in (75, 127)):
         result, reason, code = None, 'unconfirmed_extractor_exit', None
     with pipeline.open_pipeline(root) as store:
-        limit_update = None
-        if reason == LIMIT_REASON:
-            limit = _limit_fields(result)
-            if limit is None:
-                reason = 'extractor_failed'
-            else:
-                limit['authRevisions'] = {member: _auth_revision(member)
-                                          for member in limit.get('affectedEngines', ()) if member != engine}
-                limit['authRevisions'][engine] = auth_revision
-                limit_update = engine, limit, limit['code'] in PERMANENT_CODES
-        if reason is None:
-            # Rule 1: a late answer cannot clear gates or reach the next writer.
-            if not store.track_paid_attempt(key, proof, reservation=reservation, claim_token=claim_token,
-                                            outcome='returned'):
-                return None, 'paid_attempt_raced', None
-            # Rule 3: a newer gate stays in force and its timed wake can retry.
-            store.clear_provider_limit(engine, started_ns=started)
-            store.clear_transport_failures(engine, started_ns=started)
-        elif reason in ('extractor_failed', 'extractor_timeout') and code != 127:
-            # Rule 1: advance the transport segment only for this reservation.
-            retry = store.note_transport_failure(key, proof, engine, now=time.time(),
-                                                 reservation=reservation, claim_token=claim_token)
-            if retry is None:
-                return None, 'paid_attempt_raced', None
-            return None, TRANSPORT_WAIT_REASON if retry and not single_entry else 'paid_attempt_stalled', code
+        return _settle_paid_attempt(store, engine, key, proof, entry, started, auth_revision,
+                                    (result, reason, code), evidence)
+
+
+def _settle_paid_attempt(store, engine, key, proof, entry, started, auth_revision, answer, evidence):
+    result, reason, code = answer
+    limit_update = None
+    if reason == LIMIT_REASON:
+        limit = _limit_fields(result)
+        if limit is None:
+            reason = 'extractor_failed'
         else:
-            # Rule 1: release only this slot, atomically with any trusted provider gate.
-            recorded = store.track_paid_attempt(key, proof, reservation=reservation, claim_token=claim_token,
-                                                outcome='extractor_unavailable' if code == 127 else str(reason),
-                                                no_charge=evidence, provider_limit=limit_update)
-            if not recorded:
-                return None, 'paid_attempt_stalled' if recorded is False else 'paid_attempt_raced', None
+            limit['authRevisions'] = {member: _auth_revision(member)
+                                      for member in limit.get('affectedEngines', ()) if member != engine}
+            limit['authRevisions'][engine] = auth_revision
+            limit_update = engine, limit, limit['code'] in PERMANENT_CODES
+    if reason is None:
+        # Rule 1: a late answer cannot clear gates or reach the next writer.
+        if not store.track_paid_attempt(key, proof, **entry.fence(outcome='returned')):
+            return None, 'paid_attempt_raced', None
+        # Rule 3: a newer gate stays in force and its timed wake can retry.
+        store.clear_provider_limit(engine, started_ns=started)
+        store.clear_transport_failures(engine, started_ns=started)
+    elif reason in ('extractor_failed', 'extractor_timeout') and code != 127:
+        # Rule 1: advance the transport segment only for this reservation.
+        retry = store.note_transport_failure(key, proof, engine, now=time.time(), **entry.fence())
+        if retry is None:
+            return None, 'paid_attempt_raced', None
+        return None, TRANSPORT_WAIT_REASON if retry and not entry.single_entry else 'paid_attempt_stalled', code
+    else:
+        # Rule 1: release only this slot, atomically with any trusted provider gate.
+        recorded = store.track_paid_attempt(key, proof, **entry.fence(
+            outcome='extractor_unavailable' if code == 127 else str(reason),
+            no_charge=evidence, provider_limit=limit_update))
+        if not recorded:
+            return None, 'paid_attempt_stalled' if recorded is False else 'paid_attempt_raced', None
     return result, str(reason) if reason is not None else None, code
 
 

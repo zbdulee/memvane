@@ -24,17 +24,9 @@ def read_view_baseline(store, handle, head, *, worktree_id=None, head_ordinal=Fa
 
 
 def _rows_baseline(store, db, handle, head):
-    """Format 4: the head's open card rows, the view's ready stage, and the head's sources.
-
-    The view keeps one stage. A ready stage over this head is the progress of
-    an unfinished change set (``carry``); for a cold view, a ready stage over
-    no head is the progress itself (``old``). Members are read in the worker's
-    member shape. ``sources`` and ``head_oid`` let an unchanged pass compare
-    this pass's observation without reading a stored manifest.
-    """
+    """Open rows, progress from a stage over this head, and source observations."""
     import json
-    from memvane.store.view import view_rows
-    from memvane.store.view import view_values
+    from memvane.store.view import view_rows, view_values
     cold = head['gen_id'] is None
 
     def member(row):
@@ -79,17 +71,19 @@ def _rows_baseline(store, db, handle, head):
                 vector_spec=spec, head_oid=head_oid, skip_digest=skip_digest, sources=sources)
 
 
-def head_same(store, head, baseline, observed, handle):
-    """The head was published from exactly this observation at the same HEAD."""
+def head_same(store, head, baseline, observed, handle, *, policy_only=False, expected_skip_policy=None):
     from memvane.store.blob import blob_values
     from memvane.store.view import view_values
     from memvane.store.view.view_store import _skip_patterns
-    if baseline['head_oid'] != handle.head_oid:
-        return False
     skips = _skip_patterns(store._observe(store._check(handle)))
-    if baseline['skip_digest'] != blob_values.digest('memvane-row-skip-v1', skips):
+    if policy_only:
+        return expected_skip_policy is not None and skips == expected_skip_policy
+    if (baseline['head_oid'] != handle.head_oid
+            or baseline['skip_digest'] != blob_values.digest('memvane-row-skip-v2', skips)):
         return False
     wanted = []
+    if observed is None:
+        return True
     for path in sorted(observed, key=lambda item: item.encode('utf8')):
         if view_values.skipped(path, skips):
             continue
@@ -222,9 +216,7 @@ def prepublish_targets(store, handle, manifest, expected_head, changed_blobs, de
 
 
 def put_source_fingerprints(store, handle, scan, observed):
-    """Record this scan's observed fingerprints in one write; returns the manifest sources.
-
-    An unchanged observation reuses its stored row, so rows grow only when an observation does."""
+    """Record observed fingerprints, reusing the stored row for unchanged observations."""
     sources = []
     with store._session(write=True) as db:
         for path in sorted(observed):

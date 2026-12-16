@@ -362,6 +362,12 @@ class BlobStoreChecks(BlobStoreCase):
         settings.write_text(json.dumps(dict(SETTINGS, skipPaths=['notes'])), encoding='utf8')
         self.assertEqual(store.register_worktree(str(linked), record), record['worktreeId'])
 
+    def test_s17_linked_view_can_bind_with_inherited_settings(self):
+        store, repository, linked = self.pair_for_policy('inherited-policy')
+        (linked / '.memvane/settings.json').unlink()
+        record = view.register_worktree(str(linked), repository)
+        self.assertEqual(store.register_worktree(str(linked), record), record['worktreeId'])
+
     def test_20_same_semantic_policy_can_use_different_json_spelling(self):
         store, repository, linked = self.pair_for_policy('same-policy')
         (linked / '.memvane/settings.json').write_text(
@@ -387,15 +393,19 @@ class BlobStoreChecks(BlobStoreCase):
         self.refused(store.counts)
 
     def test_23_legacy_folder_spelling_is_not_a_settings_folder(self):
-        # 1.0 reads only ``.memvane`` (design decision 9): a checkout whose settings sit
-        # in the 0.x ``.auto-context`` folder has no wiki settings and gets no row.
+        # Main settings are inherited when local settings are missing. The
+        # checkout still needs its own proved .memvane/wiki directory.
         store, repository, linked = self.pair_for_policy('legacy-policy')
         os.rename(linked / '.memvane', linked / '.auto-context')
         record = view.register_worktree(str(linked), repository)
         before = store.counts()
         self.assertEqual(self.refused(store.register_worktree, str(linked), record).reason,
-                         'wiki_settings_missing')
+                         'wiki_binding_invalid')
         self.assertEqual(store.counts(), before)
+        stale = linked / '.auto-context/settings.json'
+        stale.write_text(json.dumps(dict(SETTINGS, name='ignored-legacy')), encoding='utf8')
+        (linked / '.memvane/wiki').mkdir(parents=True)
+        self.assertEqual(store.register_worktree(str(linked), record), record['worktreeId'])
 
 
     def test_24_non_object_settings_refuse_with_bounded_api_error(self):

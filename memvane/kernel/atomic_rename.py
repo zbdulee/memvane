@@ -96,18 +96,20 @@ def write_new_file(target, raw, mode=0o600):
 MAX_FILE = 16 * 1024 * 1024
 
 
-def atomic_json(path, value):
+def atomic_json(path, value, *, mode=0o600, pretty=False):
     import tempfile
     path = Path(path)
     # Same bytes as context_learning.store.canonical plus a trailing newline.
-    data = (json.dumps(value, ensure_ascii=False, sort_keys=True,
-                       separators=(',', ':'))+'\n').encode()
+    layout = {'indent': 2} if pretty else {'sort_keys': True, 'separators': (',', ':')}
+    data = (json.dumps(value, ensure_ascii=False, **layout) + '\n').encode()
     if len(data) > MAX_FILE: raise ValueError('output_budget_exceeded')
     fd, name = tempfile.mkstemp(prefix='.write-', dir=path.parent)
     try:
-        os.fchmod(fd, 0o600)
         with os.fdopen(fd, 'wb') as out:
-            out.write(data); out.flush(); os.fsync(out.fileno())
+            out.write(data)
+            out.flush()
+            os.fchmod(out.fileno(), mode)
+            os.fsync(out.fileno())
         os.replace(name, path)
     finally:
         if os.path.exists(name): os.unlink(name)

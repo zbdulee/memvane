@@ -1,6 +1,7 @@
 """Paths in a project's ``.memvane`` directory."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from memvane.settings.types import CURRENT, NAMES, SETTINGS, WIKI
@@ -28,9 +29,19 @@ def runtime_file(project, name) -> Path:
     return Path(project) / CURRENT / name
 
 
-def settings_path(project) -> Path | None:
-    path = Path(project) / CURRENT / SETTINGS
-    return path if path.is_file() else None
+def settings_path(project, *, inherit=False) -> Path | None:
+    root = Path(project)
+    path = root / CURRENT / SETTINGS
+    if path.is_file():
+        return path
+    if not inherit or os.path.lexists(path) or path.parent.is_symlink():
+        return None
+    from memvane.kernel.paths import linked_worktree
+    linked = linked_worktree(root)
+    if linked is None:
+        return None
+    main = Path(linked['mainRoot']) / root.relative_to(linked['worktreeRoot'])
+    return settings_path(main)
 
 
 def settings_candidates(project) -> list[Path]:

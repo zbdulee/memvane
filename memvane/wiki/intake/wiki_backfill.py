@@ -55,7 +55,7 @@ def _eligible(decision, snapshot, config):
     from memvane.wiki.intake import wiki_discovery as d
     _scope, _inc, _queue, roots, raw = d._binding(decision)
     project = Path(decision['projectRoot'])
-    skips = config.get('skipPaths', [])
+    skips = source_text.SkipPaths.policy(project, config.get('skipPaths'))
     out = {}
     for path, sha in snapshot.items():
         name, rel = path.split('/', 1)
@@ -284,7 +284,7 @@ def _emit(decision, row):
                    engine=row['engine'], **{key: value for key, value in progress.items() if key != 'state'})
 
 
-def discover(decision, snapshot, config, live, engines):
+def discover(decision, snapshot, config, live, engines, *, completed=()):
     """Called under discovery's lock; only a proved installation may initialize."""
     from memvane.wiki.intake import wiki_discovery as d
     from memvane.wiki.intake import wiki_compile_enqueue as enqueue
@@ -303,13 +303,17 @@ def discover(decision, snapshot, config, live, engines):
                'installId': decision['installId'], 'projectRoot': decision['projectRoot'],
                'collectionRoots': roots, 'id': uuid.uuid4().hex, 'kind': kind, 'engine': engines[kind],
                'items': {path: {'sha256': sha, 'stage': 'pending'}
-                         for path, sha in _eligible(decision, snapshot, config).items()}}
+                         for path, sha in _eligible(decision, snapshot, config).items() if path not in completed}}
         d._write(_path(decision), row)
         return row
     eligible = _eligible(decision, snapshot, config)
     changed = False
     for path, item in row['items'].items():
-        if item['stage'] in ('pending', 'dispatched') and eligible.get(path) != item['sha256']:
+        if (item['stage'] in ('pending', 'dispatched') and path in completed
+                and eligible.get(path) == item['sha256']):
+            item['stage'] = 'settled'
+            changed = True
+        elif item['stage'] in ('pending', 'dispatched') and eligible.get(path) != item['sha256']:
             item['stage'] = 'skipped'
             from memvane.wiki.card.api import card_sources_allowed
             name, _, rel = path.partition('/')
@@ -348,7 +352,7 @@ def dispatch(decision, row, snapshot, config, *, recheck):
     return summary(row)
 
 
-def settle_job(bound, job):
+def settle_job(bound, job, *, settle_pending=False):
     """ACK after a terminal worker attempt; never claim a card was verified."""
     marker = job.get('initialBackfill')
     revision = job.get('_processedContentRevision')
@@ -375,7 +379,8 @@ def settle_job(bound, job):
             raise d.DiscoveryBlocked('backfill_job_identity_changed')
         # A marked job must carry its exact frozen hash. Ordinary work may have
         # read a later revision, so only its worker-owned actual-byte receipt can
-        # acknowledge the dispatched frozen revision.
+        # acknowledge the frozen revision. An ACK-worthy ordinary job can
+        # finish that exact item before backfill dispatches it.
         source = job.get('source') or {}
         rel = source.get('path')
         name = source.get('collection')
@@ -388,7 +393,8 @@ def settle_job(bound, job):
             if marker is not None and item is not None and item['sha256'] != job.get('contentRevision'):
                 raise d.DiscoveryBlocked('backfill_job_revision_changed')
         authority = job if marker is not None else {**job, 'contentRevision': revision}
-        found = _authority(decision, row, authority, markerless=True)
+        stages = ('pending', 'dispatched') if settle_pending else ('dispatched',)
+        found = _authority(decision, row, authority, markerless=True, markerless_stages=stages)
         if found is None:
             return
         item = found[1]

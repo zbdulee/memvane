@@ -104,7 +104,7 @@ from memvane.settings import api as source_text
 from memvane.wiki.card import api as wc
 from memvane.wiki.card.types import FRONTMATTER_RE, SOURCE_KIND_FILE, SOURCES_INVALID, FRESH, STALE
 from memvane.wiki.lifecycle import types as lifecycle_types
-from memvane.wiki.lifecycle import census_progress, wiki_source_retire
+from memvane.wiki.lifecycle import census_progress, wiki_retire_guards, wiki_source_retire
 
 DEFAULT_MAX_CARDS = 300
 # 카드 하나의 읽기 상한. 카드 삭제(retire) helper와 같은 값이어야 한다 — 다르면 그 사이 카드가 매번 `blocked`가 된다.
@@ -232,18 +232,32 @@ from memvane.wiki.lifecycle.wiki_card_inspect import (
 )
 
 
-def _add_change(changed_files: dict, root: Path, revision: dict, sha: str, kind: str) -> None:
-    entry = changed_files.setdefault(revision["collection"], {
-        "root": str(root), "created": [], "updated": [], "deleted": [], "revisions": {}})
-    if revision["path"] not in entry[kind]:
-        entry[kind].append(revision["path"])
-    entry["revisions"][revision["path"]] = sha
-
-
 def _recently_refreshed(refreshed: dict, path: str, sha: str, now: float) -> bool:
     row = refreshed.get(path)
     return (isinstance(row, dict) and row.get("sha256") == sha
             and isinstance(row.get("ts"), (int, float)) and now - row["ts"] < REFRESH_RETRY_SECONDS)
+
+
+def _collect_stale_refreshes(root, selected, card, info, changed, history, resumed, refreshed, now,
+                             changed_files, pending_refresh, owners, rel):
+    count_before = len(resumed)
+    for revision, sha in changed:
+        path = revision['path']
+        if path in resumed:
+            continue
+        reopened = wiki_retire_guards.resume_target_refresh(root, selected, card, info, path, sha, history)
+        if reopened == 'opened':
+            resumed.add(path)
+            if path in pending_refresh:
+                changed_files[revision['collection']]['updated'].remove(path)
+                pending_refresh.pop(path)
+                owners.pop(path)
+        if (reopened is None and (path, sha) not in history[1]
+                and not _recently_refreshed(refreshed, path, sha, now)):
+            wiki_retire_guards.add_change(changed_files, root, revision, sha, 'updated')
+            pending_refresh[path] = sha
+            owners.setdefault(path, rel)
+    return len(resumed) - count_before
 
 
 def regeneration_config(config: dict) -> dict:
@@ -275,7 +289,7 @@ def _enqueue_present_sources(info, root, changed_files, pending_refresh, owners,
         if not revision.get("collection"):
             continue
         if not _recently_refreshed(refreshed, revision["path"], revision["sha256"], now):
-            _add_change(changed_files, root, revision, revision["sha256"], "updated")
+            wiki_retire_guards.add_change(changed_files, root, revision, revision["sha256"], "updated")
             pending_refresh[revision["path"]] = revision["sha256"]
             owners.setdefault(revision["path"], rel)
             queued = True
@@ -394,6 +408,8 @@ def _apply_window(root, wiki_root, selected, config, window, infos, lineage, all
     owners: dict[str, str] = {}
     stop_reason: str | None = None
     finished = 0
+    history = wiki_retire_guards.refresh_history(root)
+    resumed = set()
     for rel in window:
         info = infos.get(rel)
         card = wiki_root / rel
@@ -469,7 +485,7 @@ def _apply_window(root, wiki_root, selected, config, window, infos, lineage, all
                     # them first for a `sourceDelete` row, then retires the card.
                     key = "delete:" + revision["path"]
                     if not _recently_refreshed(refreshed, key, revision["sha256"], now):
-                        _add_change(changed_files, root, revision, revision["sha256"], "deleted")
+                        wiki_retire_guards.add_change(changed_files, root, revision, revision["sha256"], "deleted")
                         pending_refresh[key] = revision["sha256"]
                         owners.setdefault(key, rel)
                 elif outcome in ("held_branch", "held_ownership"):
@@ -489,11 +505,9 @@ def _apply_window(root, wiki_root, selected, config, window, infos, lineage, all
                 # still be stale, and dropping the entry would re-enqueue it every run.
                 result["kept"] += 1
             else:
-                for revision, sha in changed:
-                    if not _recently_refreshed(refreshed, revision["path"], sha, now):
-                        _add_change(changed_files, root, revision, sha, "updated")
-                        pending_refresh[revision["path"]] = sha
-                        owners.setdefault(revision["path"], rel)
+                result['enqueued'] += _collect_stale_refreshes(
+                    root, selected, card, info, changed, history, resumed, refreshed, now,
+                    changed_files, pending_refresh, owners, rel)
         last = rel
         finished += 1
 
@@ -510,7 +524,8 @@ def _enqueue_refreshes(root, config, changed_files, pending_refresh, owners, ref
     deferred = {tuple(item)[1] for item in outcome.get("deferredFiles", [])}
     log(f"ENQUEUE {reason}: queued={outcome.get('queued', 0)} deferred={len(deferred)} "
         f"paths={sorted(pending_refresh)}")
-    result["enqueued"] = int(outcome.get("queued") or 0)
+    queued = int(outcome.get("queued") or 0)
+    result["enqueued"] += queued
     result["deferred"] += len(deferred)
     # `wakePending`: the queue already holds this exact revision (an edit hook or sync got there
     # first). It starts the cooldown too; otherwise a card the worker leaves stale is paid for again each run.
@@ -522,7 +537,7 @@ def _enqueue_refreshes(root, config, changed_files, pending_refresh, owners, ref
     # queued nothing (cap 0, a queue full of live rows) advances: it must not stall retirement.
     held = [window.index(rel) for key, rel in owners.items()
             if key.removeprefix("delete:") in deferred and rel in window]
-    if not held or not result["enqueued"]:
+    if not held or not queued:
         return last, False
     return (window[min(held) - 1] if min(held) else cursor), True
 
@@ -667,7 +682,7 @@ def run(cwd: str, *, now=None) -> dict:
 
     allow_roots = wc.allow_roots_of(config)
     known = known_collections(config)
-    skip_paths = tuple(qmd_config.generation_skip_paths(config, selected) or ())
+    skip_paths = qmd_config.SkipPaths.policy(root, qmd_config.SkipPaths.for_generation(config, selected), physical=True)
     rels = [page.relative_to(wiki_root).as_posix() for page in pages]
     label = source_text.resolver(root, config)
     project_key = scan_state.project_key(str(root), found.get("configPath"))
@@ -698,6 +713,9 @@ def run(cwd: str, *, now=None) -> dict:
         deadline=deadline, refreshed=refreshed, now=now, last=cursor, result=result,
         guard_complete=complete, facts=facts)
 
+    if result['enqueued']:
+        # The compile worker recovers the new durable event into its normal source queue.
+        wiki_selected_laya.request_compile(root, selected)
     enqueue_held = False
     if changed_files:
         last, enqueue_held = _enqueue_refreshes(

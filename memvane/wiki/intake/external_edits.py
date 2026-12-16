@@ -118,7 +118,7 @@ def _safe_path(path, cwd):
 
 
 def _eligible(path, decision):
-    from memvane.settings.api import excluded_source
+    from memvane.settings.api import excluded_source, SkipPaths
     from memvane.settings.api import is_source_text
     from memvane.settings.types import DENIED_SOURCE_SEGMENTS
     try:
@@ -135,7 +135,7 @@ def _eligible(path, decision):
             and not any(part.startswith('.') or part in DENIED_SOURCE_SEGMENTS
                         for part in rel.parts)
             and not excluded_source(rel.as_posix(),
-                                    decision.get('recallSettings', {}).get('skipPaths', []), wiki_source=True))
+                                    SkipPaths.policy(project, decision.get('recallSettings', {}).get('skipPaths')), wiki_source=True))
 
 
 def _revision(path):

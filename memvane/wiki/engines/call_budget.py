@@ -1,6 +1,8 @@
 """Paid-call budget block and the bounded source text an engine call reads."""
 from __future__ import annotations
 
+import hashlib
+
 
 def budget_of(compile_cfg: dict) -> dict:
     """`compile.budget` (유료 호출 수 상한 블록). dict가 아니면 빈 dict.
@@ -20,3 +22,8 @@ def decode_source_bounded(data: bytes, max_chars: int) -> tuple[str, bool] | Non
     except UnicodeDecodeError:
         return None
     return text[:max_chars], len(text) > max_chars
+
+
+def source_body_hash(text: str) -> str:
+    """Hash the bounded source text exactly as recorded by legacy verify suppressions."""
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()[:32]

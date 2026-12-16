@@ -5,6 +5,7 @@ from memvane.kernel.errors import IndexContractError
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.store.api import qmd_first_pass
 from memvane.store.types import FALLBACK_CHARS
+from memvane.sync.view_ingest import pass_fields
 from memvane.sync import product_sync_worker as worker
 
 
@@ -269,7 +270,7 @@ class PassFields(unittest.TestCase):
                                     'pending': 'linked_reoffer'},
                   'worktrees': [{'root': '/private/side', 'state': 'pending', 'reason': 'schema3_pass_budget'},
                                 {'root': '/private/other', 'state': 'indexed', 'vector': {'state': 'pending'}}]}
-        fields = worker._pass_fields(result, 'unchanged')
+        fields = pass_fields(result, 'unchanged', worker._view_id, worker.SCHEMA3_MAX_LINKED)
         self.assertEqual((fields['main'], fields['passState']), ('unchanged', 'indexed'))
         self.assertEqual(fields['linked']['pending'], 'linked_reoffer')
         self.assertEqual(fields['linkedViews'],
@@ -278,5 +279,5 @@ class PassFields(unittest.TestCase):
                           {'view': worker._view_id('/private/other'), 'state': 'indexed', 'vector': 'pending'}])
         self.assertNotIn('/private', str(fields))
         self.assertRegex(fields['linkedViews'][0]['view'], r'^[0-9a-f]{12}$')
-        self.assertEqual(worker._pass_fields({'state': 'unchanged'}, 'unchanged'),
+        self.assertEqual(pass_fields({'state': 'unchanged'}, 'unchanged', worker._view_id, worker.SCHEMA3_MAX_LINKED),
                          {'main': 'unchanged', 'passState': 'unchanged'})

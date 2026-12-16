@@ -21,7 +21,7 @@ from memvane.wiki.workspace import api as workspace_files
 from memvane.wiki.workspace import api as wiki_selected_laya
 from memvane.wiki.card import api as yaml_scalars
 from memvane.wiki.pipeline import api as pipeline
-from memvane.settings.api import is_wiki_meta_page
+from memvane.settings.api import is_wiki_meta_page, SkipPaths
 
 from memvane.wiki.card.types import AUTO_START_RE, FRONTMATTER_RE
 MAX_CARD_BYTES = 5_000_000
@@ -173,16 +173,27 @@ def _coverage_still_valid(root, evidence):
         return False
 
 
+def _coverage_members(selected, wiki_root, deadline):
+    from memvane.wiki.intake import api as intake
+
+    usage = {}
+    try:
+        intake.schema3_wiki_cards(wiki_root, usage=usage, bounded=True, selected=selected, deadline=deadline)
+    except (ValueError, OSError, RuntimeError):
+        return None
+    return set(usage['paths'])
+
+
 def _uncovered_shared_cards(root, wiki_root, selected, shared_cards, observed, retiring,
                             key, deleted, deadline, wiki_signature, coverage):
-    from memvane.store import api as store
     if time.monotonic() >= deadline:
         return {'state': 'retire_scan_deadline', 'survivors': []}
     if not shared_cards:
         return None
     wiki_name = next((item['name'] for item in selected[0]['collections']
                       if item['role'] == 'wiki' and Path(item['sourceRoot']).resolve() == wiki_root), None)
-    if wiki_name is None:
+    admitted = _coverage_members(selected, wiki_root, deadline)
+    if None in (wiki_name, admitted):
         return {'state': 'blocked', 'survivors': []}
     expired = {'state': 'retire_scan_deadline', 'survivors': []}
     groups = []
@@ -205,9 +216,8 @@ def _uncovered_shared_cards(root, wiki_root, selected, shared_cards, observed, r
     # Every card carrying the deleted path is ineligible as independent
     # coverage. Index the remaining cards once, then verify each candidate
     # once even when thousands of old cards cite the same surviving source.
-    skips = tuple(selected[0].get('recallSettings', {}).get('skipPaths', ()))
-    admitted = set(store.admitted_paths(None, (card.relative_to(wiki_root).as_posix()
-                                              for card, _ in observed), patterns=skips))
+    skips = SkipPaths.policy(root, selected[0].get('recallSettings', {}).get('skipPaths'),
+                                         deadline=deadline, physical=True)
     candidates = defaultdict(list)
     proofs = {}
     for card, proof in observed:

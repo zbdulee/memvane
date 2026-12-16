@@ -277,8 +277,9 @@ def _quota_work(project, bound, refreshes=None):
         unresolved = wiki_freshness.unresolved_pending_refreshes_strict(project)
         if unresolved is None:
             raise ValueError('compile_refresh_ledger_unavailable')
+        policy = settings.SkipPaths.policy(project, bound[0]['recallSettings']['skipPaths'], physical=True)
         refreshes = [item for item in unresolved if not settings.excluded_source(
-            item['sourcePath'], bound[0]['recallSettings']['skipPaths'], wiki_source=True)]
+            item['sourcePath'], policy, wiki_source=True)]
     config = settings.find_project_config(str(project))['config']
     return work_availability(project, config, refresh_settlement.unsettled(project, refreshes))
 
@@ -414,7 +415,7 @@ def _backlog(project: Path, source: Path, bound):
     """
     from memvane.wiki.card import api as wiki_freshness
     from memvane.wiki.compile import refresh_settlement, supersession
-    from memvane.settings.api import excluded_source
+    from memvane.settings.api import excluded_source, SkipPaths
     try:
         unresolved = wiki_freshness.unresolved_pending_refreshes_strict(project)
         if unresolved is None:
@@ -422,9 +423,9 @@ def _backlog(project: Path, source: Path, bound):
         pending_discards = _pending_discard_intents(project, schedulable=False)
         if pending_discards is None:
             return None
+        policy = SkipPaths.policy(project, bound[0]['recallSettings']['skipPaths'], physical=True)
         active = [
-            item for item in unresolved if not excluded_source(
-                item['sourcePath'], bound[0]['recallSettings']['skipPaths'], wiki_source=True)]
+            item for item in unresolved if not excluded_source(item['sourcePath'], policy, wiki_source=True)]
         # Scheduling gates can change during the run. Measure queued work
         # the same way before and after, including held source jobs.
         count = len(refresh_settlement.unsettled(project, active))
@@ -480,9 +481,10 @@ def _idle_locked(project: Path, source: Path, verify: Path, bound, *, include_li
     # A selected policy may exclude a source after its old refresh event was
     # recorded. Keep the ledger for reversible re-enrollment, but do not hold
     # the selected compile wake open for a source the worker must not compile.
-    from memvane.settings.api import excluded_source
+    from memvane.settings.api import excluded_source, SkipPaths
+    policy = SkipPaths.policy(project, bound[0]['recallSettings']['skipPaths'], physical=True)
     active_unresolved = [item for item in unresolved if not excluded_source(
-        item['sourcePath'], bound[0]['recallSettings']['skipPaths'], wiki_source=True)]
+        item['sourcePath'], policy, wiki_source=True)]
     # An event whose compile attempt ended without a card stays unresolved for
     # recall; the compile wake has nothing left to do for it.
     from memvane.wiki.compile import refresh_settlement, supersession

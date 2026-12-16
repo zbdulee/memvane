@@ -1227,6 +1227,20 @@ def _writer_preflight_result(root, config, candidate, record, *, check):
     return None
 
 
+def _policy_target_result(root, target, skips):
+    from memvane.wiki.card.api import card_sources_allowed
+
+    if skips is not None and target is not None and target.exists():
+        try:
+            allowed = card_sources_allowed(target.read_text(encoding='utf-8'), skips, include_declared=True)
+        except (OSError, UnicodeError):
+            allowed = False
+        if not allowed:
+            return {'action': 'rejected', 'reason': 'target_source_folder_excluded',
+                    'targetPath': target.relative_to(root).as_posix()}
+    return None
+
+
 def _compile_locked(root: Path, config: dict, compile_cfg: dict,
                     wiki_root: Path, candidate: dict, *,
                     budget_final: str | None = None, check: bool = False) -> int:
@@ -1243,7 +1257,8 @@ def _compile_locked(root: Path, config: dict, compile_cfg: dict,
     selected = wiki_selected_laya.selected(root)
     if selected is not None:
         from memvane.settings.api import excluded_source
-        skips = selected[0]['recallSettings']['skipPaths']
+        from memvane.settings.api import SkipPaths
+        skips = SkipPaths.policy(root, selected[0]['recallSettings']['skipPaths'], physical=True)
         sources = candidate.get('sources')
         source_paths = []
         if isinstance(sources, list):
@@ -1251,24 +1266,18 @@ def _compile_locked(root: Path, config: dict, compile_cfg: dict,
                             if isinstance(item, dict) and item.get('kind') == 'file']
         source_paths.extend(item['path'] for item in source_revisions(candidate))
         if any(excluded_source(path, skips) for path in source_paths):
-            print(json.dumps({'action': 'rejected', 'reason': 'source_folder_excluded'},
+            print(json.dumps({'action': 'rejected', 'reason': 'source_folder_excluded',
+                              'sourcePaths': source_paths},
                              ensure_ascii=False))
             return 0
 
     suggested_type = suggested_type_of(candidate)
     identity_index = build_identity_index(wiki_root)
     target, target_reason, target_matches = resolve_target(root, wiki_root, candidate, suggested_type, identity_index)
-    if selected is not None and target is not None and target.exists():
-        from memvane.wiki.card.api import card_sources_allowed
-        try:
-            allowed_target = card_sources_allowed(
-                target.read_text(encoding='utf-8'), selected[0]['recallSettings']['skipPaths'])
-        except (OSError, UnicodeError):
-            allowed_target = False
-        if not allowed_target:
-            print(json.dumps({'action': 'rejected', 'reason': 'target_source_folder_excluded'},
-                             ensure_ascii=False))
-            return 0
+    blocked = _policy_target_result(root, target, skips if selected is not None else None)
+    if blocked is not None:
+        print(json.dumps(blocked, ensure_ascii=False))
+        return 0
     max_lines = int(compile_cfg.get("maxAutoPageLines", 120) or 120)
     lint = lint_candidate(candidate, target, max_lines)
     # 한 줄 라벨이므로 개행·탭을 소스에서 접는다(dump의 이스케이프는 안전망으로 남는다).

@@ -1,19 +1,17 @@
 """Minimal `.memvane/settings.json` inspection, skipPaths card-visibility preview, and locked apply."""
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
 import json
 import os
 from pathlib import Path
 import stat
-import tempfile
 
 from memvane.ui.action_runner import ActionError, preview_digest
 from memvane.ui import read_adapters
-from memvane.ui.types import CARD_SCAN_LIMIT
 
 MAX_SETTINGS_BYTES = 64 * 1024
-MAX_SKIP_PATHS = 200
 MAX_SAMPLE_CARDS = 50
 _O_NOFOLLOW = getattr(os, 'O_NOFOLLOW', 0)
 _O_DIRECTORY = getattr(os, 'O_DIRECTORY', 0)
@@ -56,16 +54,10 @@ def _read_raw_settings(project_root):
 
 
 def _clean_skip_paths(value):
-    if not isinstance(value, list) or len(value) > MAX_SKIP_PATHS:
+    from memvane.settings import api as settings
+    cleaned = settings.SkipPaths.patterns(value, strict=True)
+    if not isinstance(value, list) or cleaned is None:
         raise ActionError('skip_paths_invalid', 400)
-    seen = set()
-    cleaned = []
-    for item in value:
-        if not isinstance(item, str) or not item or '\x00' in item or any(ord(ch) < 32 for ch in item):
-            raise ActionError('skip_paths_invalid', 400)
-        if item not in seen:
-            seen.add(item)
-            cleaned.append(item)
     return cleaned
 
 
@@ -97,40 +89,23 @@ def _validate_proposed(raw_current, proposed, folder):
     return merged
 
 
-def _scan_wiki_cards(project_root):
-    wiki_dir = Path(project_root) / '.memvane' / 'wiki'
-    if wiki_dir.is_symlink() or not wiki_dir.is_dir():
-        return []
-    rels = []
-    for current, dirs, files in os.walk(wiki_dir, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if not d.startswith('.'))
-        base = Path(current).relative_to(wiki_dir)
-        for name in sorted(files):
-            if name.startswith('.') or not name.endswith('.md'):
-                continue
-            rel = name if str(base) == '.' else (base / name).as_posix()
-            rels.append(rel)
-            if len(rels) >= CARD_SCAN_LIMIT:
-                return rels
-    return rels
-
-
 def _card_visibility_diff(project_root, old_skip, new_skip):
     from memvane.settings import api as settings_api
-    rels = _scan_wiki_cards(project_root)
-    hidden, unhidden = [], []
-    for rel in rels:
-        was_hidden = settings_api.excluded_source(rel, old_skip, wiki_source=True)
-        now_hidden = settings_api.excluded_source(rel, new_skip, wiki_source=True)
-        if not was_hidden and now_hidden:
-            hidden.append(rel)
-        elif was_hidden and not now_hidden:
-            unhidden.append(rel)
+    from memvane.store.types import MAX_WIKI_BYTES
+    from memvane.wiki.lifecycle.api import card_visibility_change
+    old_policy = settings_api.SkipPaths.policy(project_root, old_skip, physical=True)
+    new_policy = settings_api.SkipPaths.policy(project_root, new_skip, physical=True)
+    change = card_visibility_change(Path(project_root) / '.memvane' / 'wiki', old_policy, new_policy)
     return {
-        'hiddenCards': hidden[:MAX_SAMPLE_CARDS],
-        'hiddenCardsTotal': len(hidden),
-        'unhiddenCards': unhidden[:MAX_SAMPLE_CARDS],
-        'unhiddenCardsTotal': len(unhidden),
+        'hiddenCards': change['hidden'][:MAX_SAMPLE_CARDS],
+        'hiddenCardsTotal': len(change['hidden']),
+        'unhiddenCards': change['unhidden'][:MAX_SAMPLE_CARDS],
+        'unhiddenCardsTotal': len(change['unhidden']),
+        'unhiddenCardsBytes': change['unhiddenBytes'],
+        'visibilityCountsTruncated': change['truncated'],
+        'wikiCapacity': change['usage'],
+        'maxWikiBytes': MAX_WIKI_BYTES,
+        'skipPolicyObservation': {'before': old_policy, 'after': new_policy},
     }
 
 
@@ -151,6 +126,8 @@ def read_project_settings(target_id, *, home=None):
     target = _resolve_main_target(target_id, home)
     _raw, parsed, _sha = _read_raw_settings(target['targetRoot'])
     minimal = bool(settings_api.is_minimal_settings(parsed))
+    issues = settings_api.SkipPaths.issues(parsed.get('skipPaths'))
+    policy = settings_api.SkipPaths.policy(target['targetRoot'], parsed.get('skipPaths'))
     return {
         'targetId': target['targetId'],
         'installId': target['installId'],
@@ -162,7 +139,23 @@ def read_project_settings(target_id, *, home=None):
         'hasLearningBlocks': bool('contextLearning' in parsed or 'sharedLearning' in parsed),
         'hasLocalLearning': _has_local_learning(target['targetRoot']),
         'rawKeys': sorted(str(k) for k in parsed),
+        'skipPathIssues': issues,
+        'skipPathsUncertain': len(issues) + int(bool(policy) and policy.get('ignoreCase') is None),
+        'wikiDiscovery': _latest_discovery(target),
     }
+
+
+def _latest_discovery(target):
+    rows = read_adapters._raw_events(Path(target['stateRoot'])) or []
+    latest = next((row for row in reversed(rows)
+                   if row.get('event') == 'sync.profile' and row.get('install') == target['installId']), {})
+    if not isinstance(result := latest.get('wikiDiscovery'), dict):
+        return None
+    fields = {key: result[key] for key in ('mode', 'state', 'reason', 'cursorReason', 'cursorWrite', 'cursorArchive')
+              if isinstance(result.get(key), str)}
+    fields.update((key, result[key]) for key in ('rediscoveredRevisions', 'receiptHits', 'workerFreeKeys', 'pendingRevisions')
+                  if type(result.get(key)) is int and result[key] >= 0)
+    return fields
 
 
 def _has_local_learning(root):
@@ -179,11 +172,14 @@ def _build_preview(target, parsed, file_sha, proposed):
     new_view = _public_fields(merged)
     old_skip, new_skip = old_view['skipPaths'], new_view['skipPaths']
     diff = _card_visibility_diff(target['targetRoot'], old_skip, new_skip)
+    policy_observation = diff.pop('skipPolicyObservation')
     digest = preview_digest({
         'action': 'settings',
         'targetId': target['targetId'],
         'fileSha256': file_sha,
         'merged': merged,
+        'policy': policy_observation,
+        'effect': diff,
     })
     return {
         'status': 'preview',
@@ -192,6 +188,7 @@ def _build_preview(target, parsed, file_sha, proposed):
         'current': old_view,
         'proposed': new_view,
         'changes': {
+            'skipPathsOrderChanged': old_skip != new_skip and Counter(old_skip) == Counter(new_skip),
             'skipPathsAdded': [p for p in new_skip if p not in set(old_skip)],
             'skipPathsRemoved': [p for p in old_skip if p not in set(new_skip)],
             'diagnosticsChanged': old_view['diagnostics'] != new_view['diagnostics'],
@@ -210,22 +207,8 @@ def preview_project_settings(target_id, proposed, *, home=None):
 
 
 def _write_settings_atomic(project_root, merged):
-    target_path = Path(project_root) / '.memvane' / 'settings.json'
-    payload = json.dumps(merged, indent=2, ensure_ascii=False) + '\n'
-    fd, tmp_name = tempfile.mkstemp(prefix='.settings-', suffix='.tmp', dir=target_path.parent)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.chmod(tmp_name, 0o644)
-        os.replace(tmp_name, target_path)
-    except BaseException:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
+    from memvane.kernel.atomic_rename import atomic_json
+    atomic_json(Path(project_root) / '.memvane' / 'settings.json', merged, mode=0o644, pretty=True)
 
 
 def apply_project_settings(target_id, proposed, expected_preview_sha, *, home=None):

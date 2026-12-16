@@ -17,7 +17,7 @@ import errno
 import hashlib
 import math
 import os
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 import stat
 
@@ -110,7 +110,7 @@ def _read_fd(fd, limit):
     return data[:limit], len(data) > limit, info
 
 
-def _read_below(root, parts, limit, *, missing='file_not_found'):
+def _read_below(root, parts, limit, *, missing='file_not_found', source_policy=None):
     try:
         fd = _open_below(root, parts)
     except FileNotFoundError:
@@ -122,6 +122,9 @@ def _read_below(root, parts, limit, *, missing='file_not_found'):
         escaped = exc.errno in (errno.ELOOP, errno.EMLINK, errno.ENOTDIR)
         raise TargetError('path_escape_refused' if escaped else 'file_unreadable', 403) from None
     try:
+        # Preserve the no-follow diagnostic and check source policy before any body read.
+        if source_policy is not None and _is_skipped_rel('/'.join(parts), source_policy):
+            raise TargetError('source_skipped', 403)
         return _read_fd(fd, limit)
     finally:
         os.close(fd)
@@ -147,17 +150,18 @@ def _iso(seconds):
 def _skip_paths(root):
     from memvane.settings import api as settings
     try:
-        found = settings.generation_skip_paths(settings.load_project_config(str(root)))
+        found = settings.SkipPaths.for_generation(settings.load_project_config(str(root)))
     except Exception:  # noqa: BLE001 - unreadable settings add no skip path
         return []
-    return [item for item in found or () if isinstance(item, str) and item]
+    return [item for item in found or () if isinstance(item, str)]
 
 
 def _merged_skip(target, main_root):
-    merged = list(_skip_paths(target['targetRoot']))
-    if main_root and main_root != target['targetRoot']:
-        merged.extend(item for item in _skip_paths(main_root) if item not in merged)
-    return merged
+    from memvane.settings import api as settings
+
+    root = target['targetRoot']
+    inherited = _skip_paths(main_root) if main_root and main_root != root else ()
+    return settings.SkipPaths.policy(root, _skip_paths(root), inherited=inherited, physical=True)
 
 
 def _main_root(target):
@@ -292,10 +296,7 @@ def _is_denied_rel(rel, parts=None):
 
 def _is_skipped_rel(rel, skip):
     from memvane.settings import api as settings
-    if settings.excluded_source(rel, skip, wiki_source=True):
-        return True
-    lower_skip = [entry.lower() for entry in (skip or ()) if isinstance(entry, str)]
-    return settings.excluded_source(rel.lower(), lower_skip, wiki_source=True)
+    return settings.excluded_source(rel, skip, wiki_source=True)
 
 
 def _is_hidden(paths, skip):
@@ -579,6 +580,22 @@ def _list_args(status, q, limit):
 # ----------------------------------------------------------------- endpoints
 
 
+def _publication_usage(root, main):
+    from memvane.store.types import MAX_MEMBERS, MAX_WIKI_BYTES
+    from memvane.wiki.intake import api as intake
+    from memvane.wiki.workspace import api as workspace
+    usage, project = {}, Path(root)
+    if not _wiki_root_safe(root):
+        return None
+    try:
+        intake.schema3_wiki_cards(project.joinpath(*WIKI_PARTS), bounded=True, usage=usage,
+                                  selected=(lambda: workspace.selected(project)) if main else None)
+    except (OSError, ValueError, RuntimeError):
+        return None
+    usage.pop('paths', None)
+    return {**usage, 'maxMembers': MAX_MEMBERS, 'maxBytes': MAX_WIKI_BYTES}
+
+
 def wiki_list(target_id, *, status='', q='', limit=200, home=None):
     """WikiListResponse DTO matching ``ui/src/api/types.ts``."""
     from memvane.ui import wiki_list_cards
@@ -602,6 +619,7 @@ def wiki_list(target_id, *, status='', q='', limit=200, home=None):
         'ledger': ledger,
         'generatedSummary': summary,
         'pipelineStatus': pipe_status,
+        'publicationUsage': _publication_usage(root, target['kind'] == 'main'),
         'dedupStatus': dedup_status,
         'retiredCount': pipe_status['retiredCount'],
         'retiredArchiveCount': pipe_status['retiredArchiveCount'],
@@ -659,7 +677,9 @@ def legacy_reverify_eligible(root, parsed, revisions, outcome, *, config, proof=
             or not revisions):
         return False
     paths = [item['path'] for item in revisions] + [span['path'] for span in _spans(parsed['block'])]
-    if _is_hidden(paths, _skip_paths(root)):
+    from memvane.settings.api import SkipPaths
+
+    if _is_hidden(paths, SkipPaths.policy(root, _skip_paths(root), physical=True)):
         return False
     if proof is None:
         from memvane.wiki.verify import api as verify
@@ -739,9 +759,8 @@ def wiki_source(target_id, rel, *, highlights=None, home=None):
     if _is_denied_rel(rel, parts):
         raise TargetError('source_denied', 403)
     target = _target(target_id, home)
-    if _is_skipped_rel(rel, _merged_skip(target, _main_root(target))):
-        raise TargetError('source_skipped', 403)
-    data, truncated, _ = _read_below(target['targetRoot'], parts, SOURCE_LIMIT, missing='source_not_found')
+    data, truncated, _ = _read_below(target['targetRoot'], parts, SOURCE_LIMIT, missing='source_not_found',
+                                     source_policy=_merged_skip(target, _main_root(target)))
     if b'\x00' in data:
         raise TargetError('source_binary_refused', 400)
     text = data.decode('utf-8', 'replace').replace('\r\n', '\n').replace('\r', '\n')

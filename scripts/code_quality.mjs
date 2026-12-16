@@ -59,7 +59,7 @@ function measureDuplication() {
   try {
     run(join(ui, 'node_modules', '.bin', 'jscpd'), [
       ...pythonSources, 'ui/src', '--format', 'python,javascript,typescript,tsx',
-      '--ignore', '**/tests/**,**/test/**,**/__pycache__/**',
+      '--ignore', '**/tests/**,**/test/**,**/__pycache__/**,**/memvane/_vendor/pathspec/**',
       '--mode', 'mild', '--min-lines', '5', '--min-tokens', '50',
       '--max-lines', '100000', '--max-size', '10mb',
       '--reporters', 'json', '--output', temp, '--noTips',

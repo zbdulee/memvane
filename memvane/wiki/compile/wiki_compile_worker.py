@@ -39,8 +39,10 @@ from memvane.wiki.workspace.api import (queue_lock_path as _queue_lock_path, saf
                                         read_queue, claim_queue,
                                         parse_ts as _parse_ts)
 from memvane.wiki.compile import backfill_work, capacity, job_extraction, proof_progress, supersession, wiki_compile as wc
+from memvane.wiki.compile import source_result
 from memvane.wiki.verify import api as wiki_verify
-from memvane.wiki.compile.job_source import (SOURCE_FINGERPRINTS_KEY, capture_current_source, regeneration_candidates,
+from memvane.wiki.compile.job_source import (SOURCE_FINGERPRINTS_KEY, bind_candidate_source, capture_current_source,
+                                            regeneration_candidates,
                                             reject_regeneration, validate_source)
 from memvane.wiki.compile.job_source import source_fingerprints as source_fingerprints
 from memvane.learning.api import card_prompt_budget
@@ -653,17 +655,6 @@ def batch_wake_after_seconds(kept: list, idle_seconds: int, max_items: int, flus
     return max(1, int(math.ceil(idle_seconds - oldest_age)))
 
 
-def is_same_file_source(item, rel: str) -> bool:
-    """모델이 준 `sources` 항목이 큐 잡의 실제 소스와 같은 파일을 가리키는가.
-
-    판정은 **경로만** 본다 — `collection`은 메타이고 소스를 식별하는 것은 경로다.
-    (0.x의 dict 완전 일치는 `collection`이 다른 중복을 남겼다.)
-    """
-    if not isinstance(item, dict) or item.get("kind") != "file":
-        return False
-    return item.get("path") == rel
-
-
 def generation_engine_order(engine):
     """Bounded extraction plan; a known host never falls back to another CLI.
 
@@ -755,6 +746,9 @@ def _write_round_candidate(root, candidate, final_reason, frozen, index, origina
     identity = [index, final_reason, original]
     if isinstance(frozen, backfill_work.CompileWork):
         identity.insert(0, frozen.state.get('imageDigest'))
+    elif isinstance(frozen, backfill_work.CapacityWork):
+        # A revision-scoped answer serves later jobs; each refresh event needs its own write.
+        identity.append(candidate.get('sourceRefreshEventId'))
     key = backfill_work.digest(backfill_work.canonical_json_bytes(identity))
     return frozen.write_sibling(key, write)
 
@@ -796,7 +790,7 @@ def _retire_source_for_job(root, config, job, selected_route, collection, rel, c
             records.append(record)
         if not records:
             return False, True, []
-        wait = {**job, 'sharedEnqueued': True, 'ts': enqueue.utc_now()}
+        wait = {**job, 'sharedEnqueued': True, 'ts': now_iso()}
         queue = _safe_queue_path(str(root), cp.rel(ct.SOURCE_QUEUE))
         if queue is None:
             return False, True, []
@@ -1006,6 +1000,9 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     continuing = frozen is not None and frozen.has_answer
     admitted = continuing or (frozen is not None and frozen.state.get('rejected'))
     if backfill_work.terminal_source_work(frozen, job, record):
+        # An owner that stopped after the terminal checkpoint records the receipt it owed.
+        source_result.writer_terminal(root, job, observed, frozen.state['terminalReason'],
+                                      job_extraction.SOURCE_JOB_ID.get())
         return True, False, []
     # Cost guard, checked BEFORE any extractor spawn: this exact source content already
     # produced a card the verifier could not adjudicate and that was deleted. Retrying
@@ -1018,6 +1015,10 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     if not admitted and verify_suppression_hash(root, compile_cfg, rel) == wiki_verify.source_body_hash(content):
         cpath.append(bounded_failure("skipped", job, "verify_inconclusive_suppressed"))
         return True, False, []
+    finished, guard = source_result.admit_job(root, job, observed, selected_route, claim, cpath,
+                                              admitted=admitted)
+    if finished is not None:
+        return finished
     if selected_route is not None and not admitted:
         reuse = proof_progress.reuse_source_revision(root, config, job, source_revision, selected_route,
                                       bound_pending, cpath)
@@ -1026,57 +1027,9 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     if _pre_extract_deferral(root, selected_route, source_revision, job, cpath):
         return False, True, []
 
-    answer = _extract_for_job(
-        root, config, compile_cfg, job, target, source_revision, selected_route,
-        content, source_truncated, frozen=frozen, continuing=continuing, record=record)
-    if isinstance(answer, tuple):
-        return answer
-    result = _publish_extracted(
-        root, (root / config.get("wikiPath", settings_types.WIKI_REL)).resolve(), compile_cfg, job, target, observed, answer, selected_route, cpath,
-        frozen=frozen, continuing=continuing, capacity_queue=capacity_queue,
-        source_truncated=source_truncated, record=record)
-    if not continuing and not isinstance(frozen, backfill_work.CompileWork):
-        # Rule 3: non-CompileWork publishes through its existing checkpoint or settlement path.
-        job_extraction.complete_extraction(root, job, target, source_revision, answer.engine)
-    return result
-
-
-def _bind_candidate_source(candidate, job, target, observed, payload, extracted_qmd):
-    """Attach the worker's source evidence and producer identity to one candidate."""
-    # Only the worker can request the final pass or carry the capacity receipt.
-    candidate.pop("budgetFinal", None)
-    candidate.pop("budgetFinalReason", None)
-    candidate.pop('_compileSibling', None)
-    candidate.pop(capacity.BUDGET, None)
-    if capacity.BUDGET in job:
-        candidate[capacity.BUDGET] = job[capacity.BUDGET]
-    file_source = {"kind": "file", "path": target.relative_path, "collection": target.collection}
-    raw_sources = candidate.get("sources")
-    model_sources = raw_sources if isinstance(raw_sources, list) else []
-    if job.get('forceRecompile') is True:
-        # The survivor refresh keeps only the proven source after a deletion.
-        model_sources = []
-    # The verifier always sees the queue's actual source before model hints.
-    candidate["sources"] = [file_source] + [
-        item for item in model_sources if not is_same_file_source(item, target.relative_path)
-    ]
-    candidate["authoritativeSources"] = [dict(file_source)]
-    # These fields come from the queue and the stable read, outside model authority.
-    candidate["sourceRevisions"] = [dict(observed.revision)]
-    if observed.pending_refresh is not None:
-        candidate["sourceRefreshEventId"] = observed.pending_refresh["eventId"]
-    candidate["trigger"] = job.get("trigger", "post_tool_source")
-    candidate["engine"] = job.get("engine", "")
-    candidate.pop(SOURCE_FINGERPRINTS_KEY, None)
-    if observed.fingerprint_spec is not None:
-        candidate[SOURCE_FINGERPRINTS_KEY] = json.loads(json.dumps(observed.fingerprint_spec))
-    candidate["_qmd"] = {
-        "reasoningEffort": reasoning_effort_audit(
-            extracted_qmd.get("reasoningEffort") if isinstance(extracted_qmd, dict) else {},
-            payload["_qmd"]["reasoningEffort"].get("requested"),
-            capability_declared=payload["_qmd"]["reasoningEffort"].get("capabilityDeclared") is True,
-        )
-    }
+    return source_result.finish_job(root, config, compile_cfg, job, target, observed, selected_route, cpath,
+                                    content, source_truncated, frozen=frozen, continuing=continuing, record=record,
+                                    capacity_queue=capacity_queue, guard=guard)
 
 
 _EXCLUDED_REASONS = ('source_folder_excluded', 'target_source_folder_excluded')
@@ -1096,6 +1049,10 @@ class _RoundState:
     writer_terminal: str | None = None
     response_rejected: bool = False
     verify_targets: list[str] = field(default_factory=list)
+    # Ordinals of written rounds (a dry run takes none), and the refused (ordinal, candidate) pairs that
+    # the split extraction, its dry runs and the manual round owe until a split round writes.
+    next_ordinal: int = 0
+    awaiting: list = field(default_factory=list)
 
 
 def _refresh_matches(result, observed):
@@ -1173,25 +1130,25 @@ def _account_for_write(state, result, action, original, observed, own_rejects):
 
 
 def _publish_round(root, wiki_root, job, target, observed, payload, selected_route, frozen, superseding, state,
-                   candidates, extracted_qmd, final_reason=None, *, check=False, own_rejects=False):
-    """Return (written, budget refusals, outcomes) for the writer or its dry run."""
-    from memvane.wiki.workspace import api as wiki_selected_laya
-    written = 0
-    refused = []
-    outcomes = []
+                   candidates, extracted_qmd, final_reason=None, *, check=False, own_rejects=False, owing=()):
+    """Return (written, refusals, outcomes) for the writer or its dry run, which owes only ``state.awaiting``."""
+    written, refused, outcomes, base = 0, [], [], state.next_ordinal
+    state.next_ordinal += 0 if check else len(candidates)
     for index, candidate in enumerate(candidates):
         if _round_paused(state, check):
             break
         if not isinstance(candidate, dict):
             outcomes.append("rejected")
-            if not check:
-                state.refresh_complete = False
+            state.refresh_complete = state.refresh_complete and check
             continue
         original = json.loads(json.dumps(candidate, ensure_ascii=False))
-        _bind_candidate_source(candidate, job, target, observed, payload, extracted_qmd)
+        bind_candidate_source(candidate, job, target, observed, payload, extracted_qmd)
         # Model output only: a hint naming no wiki path would be rejected on every replay of a frozen answer.
         wc.drop_unusable_target_hint(root, wiki_root, candidate)
-        wiki_selected_laya.recheck(selected_route)
+        source_result.recheck_publication(root, selected_route, state.awaiting if check else [
+            (base + index, original), *enumerate(candidates[index + 1:], base + index + 1), *owing,
+            *((card['_ordinal'], card['_candidate']) for card in refused)],
+            job_extraction.SOURCE_JOB_ID.get(), excluded=state.excluded_rejected)
         if check:
             result = compile_candidate(root, candidate, check=True)
             action = (result.get("action") if isinstance(result, dict)
@@ -1208,7 +1165,7 @@ def _publish_round(root, wiki_root, job, target, observed, payload, selected_rou
         outcomes.append("written" if saved else action if isinstance(action, str) else "rejected")
         refusal = _account_for_write(state, result, action, original, observed, own_rejects)
         if refusal is not None:
-            refused.append(refusal)
+            refused.append({**refusal, '_ordinal': base + index})
         written += saved
     return written, refused, outcomes
 
@@ -1225,18 +1182,19 @@ def _finish_over_budget(root, refused, compile_round, extracted_qmd, state,
     splittable = [card for card in refused if card not in manual]
     if backfill_work.checkpoint_waits(state):
         return True
+    state.awaiting = [(card['_ordinal'], card['_candidate']) for card in splittable]
     if manual and not (state.capacity_wait or state.discard_wait):
         compile_round([card["_candidate"] for card in manual], extracted_qmd,
-                      final_reason="manual_section_over_budget")
+                      final_reason="manual_section_over_budget", owing=state.awaiting)
     if not splittable or state.capacity_wait or state.discard_wait or backfill_work.checkpoint_waits(state):
         return True
     # The split may use leftover slots plus the cards it replaces.
     return job_extraction.split_over_budget(
         root, splittable, compile_round, extracted_qmd, answer=answer, target=target,
-        source_revision=source_revision, selected_route=selected_route,
-        max_cards=max(0, remaining_slots + len(splittable)), work=work,
-        allow_extraction=allow_extraction, budget=_EXTRACTOR_BUDGET.get(),
-        run_extractor=run_extractor, record=record)
+        source_revision=source_revision, selected_route=selected_route, max_cards=max(0, remaining_slots + len(splittable)),
+        work=work, allow_extraction=allow_extraction, budget=_EXTRACTOR_BUDGET.get(), run_extractor=run_extractor,
+        record=record, recheck=lambda: source_result.recheck_publication(
+            root, selected_route, state.awaiting, job_extraction.SOURCE_JOB_ID.get(), excluded=state.excluded_rejected))
 
 
 def _record_permanent_rejections(state, job, cpath):
@@ -1279,10 +1237,13 @@ def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answ
     ))
     regeneration = job.get('_recheckRegeneration')
     claim = job_extraction.SOURCE_JOB_ID.get(), job_extraction.SOURCE_CLAIM.get()
+    resumed_split = continuing and source_result.split_interrupted(root)
     frozen, extracted = backfill_work.prepare_writer_answer(root, job, source_revision, answer, frozen, capacity_queue,
                                                            source_claim=claim if all(claim) else None)
     if extracted is None:
         return False, True, []
+    # A durable answer lets an interrupted job resume it without spending the revision's crash retry.
+    source_result.checkpoint(root, split_resuming=resumed_split, durable=frozen is not None)
     candidates = regeneration_candidates(root, wiki_root, regeneration, extracted['candidates'])
     reject = partial(reject_regeneration, root, *claim, record)
     if candidates is None:
@@ -1295,16 +1256,17 @@ def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answ
     compile_round = partial(
         _publish_round, root, wiki_root, job, target, observed, answer.payload, selected_route, frozen, superseding, state)
 
+    previous_writes = source_result.capacity_writes(frozen)
     _written, refused, _outcomes = compile_round(candidates, extracted_qmd)
     if regeneration and (refused or state.response_rejected or state.writer_terminal == 'regeneration_input_changed'):
         return reject(reason=state.writer_terminal or 'regeneration_candidate_rejected')
     if not _finish_over_budget(
             root, refused, compile_round, extracted_qmd, state, answer, target, source_revision,
             selected_route, remaining_slots=max_cards - len(candidates), work=frozen,
-            allow_extraction=not continuing or isinstance(frozen, backfill_work.CompileWork), record=record):
+            allow_extraction=source_result.split_allowed(continuing, frozen), record=record):
         return False, True, state.verify_targets
     if backfill_work.checkpoint_waits(state):
-        return _pause_checkpoint(root, job, target, source_revision, answer, frozen, state, record)
+        return _pause_checkpoint(root, job, target, observed, answer, frozen, state, record)
     if state.capacity_wait:
         job[capacity.HOLD] = True
         cpath.append(bounded_failure('deferred', job, capacity.NEAR))
@@ -1312,14 +1274,12 @@ def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answ
     if state.discard_wait:
         return _defer_discard_wait(root, source_revision, state, job, cpath)
     if state.failed_compile:
-        cpath.append(bounded_failure("compile_failed", job, "writer_rejected"))
-        # Kept for retry with a marker: a card from this run may get verified
-        # before the retry, and the revision guard must not read that as done.
-        job["partialCompile"] = True
-        return False, True, state.verify_targets
+        return source_result.writer_rejected(root, job, observed, frozen, previous_writes,
+                                             state.verify_targets, cpath, claim[0])
     # Rule 3: a normal source writer can repeat supersession bookkeeping on refresh.
     supersession.record_after(root, job, source_revision, selected_route, cpath, superseding, source_truncated)
     _record_permanent_rejections(state, job, cpath)
+    source_result.record_publication(root, job, observed, state, state.next_ordinal, claim[0], selected_route)
     result = _finish_refresh(root, state.refresh_complete, bound_pending, source_revision, state.verify_targets)
     if (isinstance(frozen, backfill_work.CapacityWork) and not result[1]
             and _EXTRACTOR_BUDGET.get() is None):
@@ -1327,16 +1287,18 @@ def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answ
     return result
 
 
-def _pause_checkpoint(root, job, target, revision, answer, work, state, record):
+def _pause_checkpoint(root, job, target, observed, answer, work, state, record):
     terminal = state.writer_terminal
     if state.response_rejected:
-        if not job_extraction.extraction_retry_available(root, job, target, revision, answer.engine):
+        if not job_extraction.extraction_retry_available(root, job, target, observed.revision, answer.engine):
             terminal = 'writer_response_rejected'
         work.invalidate(terminal)
     if terminal:
         if not state.response_rejected:
             work.state['terminalReason'] = terminal
             work._save()  # Rule 1: terminal recovery must replay settlement only.
+        # The revision's paid answer ends here; a later job for the same bytes reads this receipt.
+        source_result.writer_terminal(root, job, observed, terminal, job_extraction.SOURCE_JOB_ID.get())
         backfill_work.terminal_source_work(work, job, record)
         return True, False, state.verify_targets
     if state.writer_wait:
@@ -1363,17 +1325,17 @@ def _finish_refresh(root, refresh_complete, bound_pending, source_revision, veri
 # that won the dedup over the recover row): the event stays for the next recovery.
 _NOT_AN_ATTEMPT = frozenset(('initial_backfill_already_settled', 'initial_backfill_source_changed',
                              'invalid_fallback_attempt_receipt', 'delete_proof_invalid', 'source_reappeared',
-                             'regeneration_input_changed'))
+                             'regeneration_input_changed', 'source_folder_excluded'))
 # The reasons a settlement is recorded with. ``bounded_failure`` also reports reasons that
 # do not say why the event ended (``cards_per_source_cap`` beside a finished write, an
 # engine's ``selected``): those are recorded as ``not_refreshed``.
 _SETTLING = frozenset(('not_refreshed', 'verify_inconclusive_suppressed', 'source_unreadable', 'invalid_source_scope',
                        'unsafe_source_path', 'missing_source_path', 'missing_extractor', 'missing_candidates',
                        'extractor_unavailable', 'writer_rejected', 'writer_secret_rejected', 'unknown_host_exhausted',
-                       'source_folder_excluded', 'target_source_folder_excluded', 'already_compiled_revision', 'awaiting_pending_verification',
+                       'target_source_folder_excluded', 'already_compiled_revision', 'awaiting_pending_verification',
                        'supersession_recorded', 'pruned_same_revision', 'source_proof_deadline_held',
                        'paid_attempt_stalled', 'writer_process_failed', 'writer_write_failed',
-                       'writer_response_rejected'))
+                       'writer_response_rejected', 'source_extraction_recorded', 'invalid_extractor_json'))
 
 
 # A dropped job whose paid answer cannot be used: the same bytes would fail the same way.
@@ -1381,17 +1343,20 @@ _UNUSABLE_ANSWER = frozenset(('invalid_extractor_json', 'missing_candidates', 'p
 
 
 def process_job_settled(root: Path, config: dict, compile_cfg: dict, job: dict, *,
-                        checkout=None) -> tuple[bool, bool, list[str]]:
+                        checkout=None, selected_route=None) -> tuple[bool, bool, list[str]]:
     """``process_job``, then settle the refresh event a finished job left unresolved.
 
     A job that is done and not kept (``True, False``) is never tried again from
     the queue. When the source's refresh event is still unresolved at that
     point (no card proves the revision: the writer wrote none, the content is
     suppressed, the source is unreadable, the extractor returned nothing), the
-    attempt for that event and that content is recorded as over. Without the
-    record the next worker pass recovers the event and repeats the same
-    attempt, extractor call included, on every pass.
+    attempt for that event and content is recorded as over. When the event
+    still needs a write, the next pass can reuse its durable extraction result.
     """
+    if selected_route is not None and '_discoveryAckPending' in job:
+        pending_ack = job['_discoveryAckPending']
+        acknowledge = isinstance(pending_ack, dict) and pending_ack.get('acknowledge') is True
+        return _settle_claimed_source(selected_route, job, (True, False, []), acknowledge)
     token = _LAST_REASON.set(None)
     attempt = supersession._ATTEMPT.set(None)
     previous_revision = job.get('_processedContentRevision')
@@ -1424,8 +1389,21 @@ def process_job_settled(root: Path, config: dict, compile_cfg: dict, job: dict, 
                 if not refresh_settlement.settle(root, pending, sha, reason):
                     return True, True, result[2]
             else:
-                # Rule 3: the event stays unsettled and the next pass retries it.
+                # Rule 3: the event stays unsettled; an exact extraction receipt settles the retry unpaid.
                 refresh_settlement.settle(root, pending, sha, reason if reason in _SETTLING else 'not_refreshed')
+    acknowledge = reason not in _NOT_AN_ATTEMPT and reason not in _EXCLUDED_REASONS
+    return _settle_claimed_source(selected_route, job, result, acknowledge)
+
+
+def _settle_claimed_source(selected_route, job, result, acknowledge):
+    if selected_route is not None and result[0] and not result[1]:
+        from memvane.wiki.intake import api as intake
+        from memvane.wiki.intake.types import DiscoveryBusy
+        try:
+            intake.settle_job(selected_route, job, acknowledge_discovery=acknowledge)
+        except DiscoveryBusy:
+            job['_discoveryAckPending'] = {'acknowledge': acknowledge}
+            return result[0], True, result[2]
     return result
 
 
@@ -1451,7 +1429,10 @@ def recover_pending_refreshes(root: Path, config: dict, queue: Path) -> int:
     """
     records = []
     from memvane.wiki.compile import refresh_settlement
-    pending_events = _unsettled_refreshes(root, compact=True)
+    from memvane.settings.api import excluded_source, SkipPaths
+    policy = SkipPaths.policy(root, config.get('skipPaths'), physical=True)
+    pending_events = [event for event in _unsettled_refreshes(root, compact=True)
+                      if not excluded_source(event.get('sourcePath'), policy, wiki_source=True)]
     public = refresh_settlement.queued_events(queue) if pending_events else set()
     for pending in pending_events:
         if (pending.get('sourcePath'), pending.get('eventId')) in public:
@@ -1731,6 +1712,11 @@ def _retention_pass(root: Path, config: dict, selected_route) -> dict:
         report = pipeline.maintain(root, wiki_root=wiki_root, source_roots=source_roots)
     except (OSError, ValueError, sqlite3.Error):
         return {}
+    receipts = report.get('receiptRetention', {})
+    if selected_route is not None and receipts.get('reason') in ('observation_over_budget', 'observation_unproved'):
+        from memvane.diagnostics import api as diagnostics
+        diagnostics.emit('wiki.compile.receipt_retention', decision=selected_route[0], reason=receipts['reason'],
+                         gitCalls=receipts.get('gitCalls'), position=receipts.get('position'))
     from memvane.wiki.lifecycle import api as lifecycle
     try:
         report['permanentDeletions'] = lifecycle.settle_permanent_deletions(root, wiki_root)
@@ -1845,7 +1831,8 @@ def _process_claimed_job(root, config, compile_cfg, job, selected_route, frozen,
         except (OSError, RuntimeError, ValueError, sqlite3.Error):
             candidate_log(root).append(bounded_failure('deferred', job, 'checkout_unavailable'))
             return False, True, []
-        return process_job_settled(root, config, compile_cfg, job, checkout=checkout)
+        return process_job_settled(root, config, compile_cfg, job, checkout=checkout,
+                                   selected_route=selected_route)
     finally:
         _EXTRACTOR_BUDGET.reset(budget_token)
         _FROZEN_WORK.reset(frozen_token)
@@ -1948,8 +1935,6 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
                     root, config, compile_cfg, job, selected_route, frozen, attempt_budget, source_id,
                     getattr(claimed, 'token', None))
                 if processed and not preserve:
-                    from memvane.wiki.intake import api as laya_wiki_backfill
-                    laya_wiki_backfill.settle_job(selected_route, job)
                     if frozen is not None:
                         frozen.settled()
                     completed_count += 1
@@ -1968,6 +1953,7 @@ def _main_locked(args, root: Path, config: dict, compile_cfg: dict, queue: Path,
                     job['engine'] = frozen_jobs[raw_line].binding['sourceJob'].get('engine')
                 returned = (json.dumps(job, ensure_ascii=False)
                             if job.get("partialCompile") is True or '_fallbackAttempts' in job
+                            or '_discoveryAckPending' in job
                             or had_proof_retry or '_sourceProofRetry' in job
                             or had_capacity_hold or capacity.HOLD in job else raw_line)
                 remaining.append((returned, source_id))

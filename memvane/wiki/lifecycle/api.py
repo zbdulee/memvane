@@ -85,3 +85,9 @@ def settle_permanent_deletions(root, wiki_root, *, now=None):
 def settle_absent_proofs(root, wiki_root, *, now=None):
     from memvane.wiki.lifecycle.wiki_trash_apply import settle_absent_proofs as implementation
     return implementation(root, wiki_root, now=now)
+
+
+def card_visibility_change(root, old_policy, new_policy):
+    """``{hidden, unhidden, unhiddenBytes, truncated, usage}`` of the cards a skip policy change affects."""
+    from memvane.wiki.lifecycle.wiki_lifecycle_preview import card_visibility_change as implementation
+    return implementation(root, old_policy, new_policy)

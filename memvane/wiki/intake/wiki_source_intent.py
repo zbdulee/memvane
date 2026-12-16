@@ -201,7 +201,7 @@ def operation_key(row):
     return key
 
 
-def plan_source_batch(candidates, revisions, cap):
+def plan_source_batch(candidates, revisions, cap, *, count_queued=True):
     """Each input still uses its source cap slot and keeps its original deferred filename."""
     candidates = list(candidates)
     observations = {}
@@ -219,7 +219,7 @@ def plan_source_batch(candidates, revisions, cap):
 
     fresh = without_queued(candidates, revisions)
     skipped = len(candidates) - len(fresh)
-    plan = plan_enqueue(fresh, max(0, cap - skipped))
+    plan = plan_enqueue(fresh, max(0, cap - skipped) if count_queued else cap)
     # References shared by normalization represent a single admitted operation.
     # Independent inputs (in particular identical force rows) keep every occurrence.
     seen = set()

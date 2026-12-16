@@ -36,6 +36,7 @@ store source bodies.
 from __future__ import annotations
 import argparse
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from datetime import datetime, timezone
 import errno
 import hashlib
@@ -74,6 +75,8 @@ MAX_SOURCES = 3
 # 후보가 다 떨어지면 종점이 있다(defer_or_drop). transient(timeout·실행 실패)와 구분된다.
 UNUSABLE_OUTPUT_REASONS = {"invalid_extractor_json", "invalid_verdict"}
 UNAVAILABLE_ENGINE_REASONS = {'extractor_unavailable', 'producing_engine_unavailable'}
+# The publish's source-folder check, read under the card lock (keeps the commit's positional signature).
+_PUBLISH_EXCLUDED = ContextVar('verify_publish_excluded', default=None)
 _SETTLEMENT_DELAYS = {'provenance_intent_write_failed': (30, 120), 'source_unknown': (0, 30, 120)}
 
 
@@ -545,7 +548,7 @@ def source_freshness(root: Path, config: dict, job: dict) -> dict | None:
         {"sourceRevisions": job.get("sourceRevisions")}, root, yaml_scalars.allow_roots_of(config))
 
 
-def _excluded(selected_route, text: str, job: dict) -> bool:
+def _excluded(root: Path, selected_route, text: str, job: dict) -> bool:
     """An old row may outlive a newly selected source-folder policy.
 
     Do not send an excluded raw source or a mixed-source card to a host model;
@@ -553,8 +556,9 @@ def _excluded(selected_route, text: str, job: dict) -> bool:
     """
     if selected_route is None:
         return False
-    from memvane.settings.api import excluded_source
-    skips = selected_route[0]['recallSettings']['skipPaths']
+    from memvane.settings.api import excluded_source, SkipPaths
+    decision = selected_route[0]
+    skips = SkipPaths.policy(root, decision['recallSettings']['skipPaths'], physical=True)
     if not skips:
         return False
     revisions = job.get('sourceRevisions')
@@ -569,6 +573,17 @@ def _excluded(selected_route, text: str, job: dict) -> bool:
                    (item.get('kind') == 'file' and
                     (not isinstance(item.get('path'), str) or excluded_source(item['path'], skips)))
                    for item in sources))
+
+
+def _publish_sources_excluded(root, selected_route, text, job):
+    if selected_route is None:
+        return False
+    found = qmd_config.find_project_config(str(root))
+    if found.get('projectRoot') != str(root):
+        return True
+    # The selected reader can still be sealed to the pre-review settings.
+    current = {'recallSettings': {'skipPaths': found['config'].get('skipPaths', [])}}
+    return _excluded(root, (current, selected_route[1]), text, job)
 
 
 def _verify_attempt_identity(job_id, job, expected, engine, max_chars):
@@ -797,17 +812,20 @@ def _commit_verified_image(root, config, job, live, wiki_root, rendered, expecte
     from memvane.wiki.pipeline import api as pipeline
 
     auto = job.get('_autoReverify') or job.get('_retroReview')
-    locks = _card_locks(root)
-    with locks() if auto else nullcontext():
+    # The source-folder check and the publish share one card lock, so an exclusion cannot land between them.
+    with _card_locks(root)():
         if auto and (authorize is None or not authorize()):
             return 'queued', 'claim_lost', False
         if auto and (live.lstat().st_ino != auto['inode'] or not _published_generation_matches(store, job)):
             return 'done', 'card_identity_changed', True
         if auto and _check_freshness_for_discard(root, config, job) != 'fresh':
             return 'deferred', 'publish_held', False
+        excluded = _PUBLISH_EXCLUDED.get()
+        if excluded is not None and excluded():
+            return 'done', 'source_folder_excluded', True
         # Rule 1: report a completed review only after its publish CAS commits.
         return pipeline.publish_card(root, wiki_root, live.resolve().relative_to(wiki_root), rendered,
-                                     expected_target_sha=expected, lock_context=nullcontext if auto else locks)
+                                     expected_target_sha=expected, lock_context=nullcontext)
 
 
 def _supersede_unused_intent(path):
@@ -816,7 +834,7 @@ def _supersede_unused_intent(path):
 
 
 def _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, record, log_path, checkout,
-                  remember=None, *, now=None, store=None, authorize=None):
+                  remember=None, *, now=None, store=None, authorize=None, selected_route=None):
     """Publish the stamped bytes; ``remember`` keeps them on the row so a resumed row
     publishes (or recognizes) the very same bytes."""
     if recorded.get('exchangeHeld') is True and store is not None and not store.probe_card_exchange(wiki_root, live):
@@ -839,16 +857,21 @@ def _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, 
                                               checkout, bound, engine, mode)
     if early is not None:
         return early
+    check = _PUBLISH_EXCLUDED.set(lambda: _publish_sources_excluded(root, selected_route, text, job))
     try:
         outcome = _commit_verified_image(root, config, job, live, wiki_root, rendered, expected, store, authorize)
         if isinstance(outcome, tuple):
             _supersede_unused_intent(intent_path)
+            if outcome[1] == 'source_folder_excluded':
+                log_verdict(log_path, {**record, 'result': 'publish_held', 'reason': 'source_folder_excluded'})
             return outcome
         state = outcome.state
         # A publish aborts with a reason only when the file system cannot exchange (``exchange_unsupported``).
         cause = (outcome.reason or state) if state == 'aborted' else state
     except (OSError, ValueError, sqlite3.Error):
         state = cause = 'write_failed'
+    finally:
+        _PUBLISH_EXCLUDED.reset(check)
     if state != 'published':
         _supersede_unused_intent(intent_path)
         if state in ('write_failed', 'aborted'):
@@ -1273,7 +1296,7 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
     if job_hash and block_hash and job_hash != block_hash:
         log_verdict(log_path, {**base_record(job), "result": "skipped", "reason": "stale_job"})
         return "done", "stale_job", True
-    if _excluded(selected_route, text, job):
+    if _excluded(root, selected_route, text, job):
         log_verdict(log_path, {**base_record(job), 'result': 'skipped', 'reason': 'source_folder_excluded'})
         return "done", "source_folder_excluded", True
     if wiki_freshness.unresolved_pending_refreshes_strict(root) is None:
@@ -1294,7 +1317,7 @@ def process_row(root: Path, config: dict, compile_cfg: dict, vcfg: dict, store, 
         return stale_outcome
     if recorded["verdict"] == "pass":
         return _publish_pass(root, config, job, live, wiki_root, text, expected, recorded, record,
-                             log_path, checkout, now=now, store=store,
+                             log_path, checkout, now=now, store=store, selected_route=selected_route,
                              remember=lambda value: store.record_verify_verdict(row['jobId'], token, value),
                              authorize=authorized)
     return _settle_negative_verdict(

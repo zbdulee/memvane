@@ -75,11 +75,6 @@ def relative(value):
     return implementation(value)
 
 
-def admitted_paths(saved, found, *, patterns=None):
-    from memvane.store.application.store_ops import admitted_paths as implementation
-    return implementation(saved, found, patterns=patterns)
-
-
 # Store lifecycle and identity.
 
 def observe_binding(path, *, scope_id, repository=None, worktree_id=None, create_root=None, reader=False):
@@ -140,9 +135,10 @@ def read_view_baseline(store, handle, head, *, worktree_id=None, head_ordinal=Fa
     return implementation(store, handle, head, worktree_id=worktree_id, head_ordinal=head_ordinal)
 
 
-def head_same(store, head, baseline, observed, handle):
+def head_same(store, head, baseline, observed, handle, *, policy_only=False, expected_skip_policy=None):
     from memvane.store.application.view_sync import head_same as implementation
-    return implementation(store, head, baseline, observed, handle)
+    return implementation(store, head, baseline, observed, handle, policy_only=policy_only,
+                          expected_skip_policy=expected_skip_policy)
 
 
 def compile_evidence_stored(store, handle, intent):

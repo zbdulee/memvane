@@ -107,6 +107,7 @@ test('standalone JS/e2e/model tests remain in the last part and duplicate no tie
     'tests/e2e/update-skill.test.mjs',
     'tests/e2e/wiki-db-provenance.test.mjs',
     'tests/e2e/wiki-pipeline-e2e.test.mjs',
+    'tests/e2e/wiki-receipt-scale.test.mjs',
     'tests/structure/static.test.mjs',
     'tests/structure/test-parts.test.mjs',
     'tests/support/support.test.mjs',
@@ -154,6 +155,7 @@ test('npm test and CI run the same parts', () => {
   assert.match(scripts['test:scale'], /MEMVANE_MODULE_CONCURRENCY=1/);
   assert.match(scripts['test:scale'], /--test-concurrency=1/);
   assert.match(scripts['test:scale'], /tests\/e2e\/sync-profile-scale\.test\.mjs/);
+  assert.match(scripts['test:scale'], /tests\/e2e\/wiki-receipt-scale\.test\.mjs/);
   assert.equal(scripts['test:focused:long'],
     scripts['test:focused'].replace(' --kind test -- ', ' --kind test --max-seconds 1800 -- '));
   assert.notEqual(scripts['test:focused:long'], scripts['test:focused']);

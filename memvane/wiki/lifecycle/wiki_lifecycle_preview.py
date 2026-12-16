@@ -63,7 +63,7 @@ def dry_run(cwd: str, *, now=None) -> dict:
     allow_roots = wc.allow_roots_of(config)
     known = lifecycle.known_collections(config)
     label = qmd_config.resolver(root, config)
-    skip_paths = tuple(qmd_config.generation_skip_paths(config) or ())
+    skip_paths = qmd_config.SkipPaths.policy(root, qmd_config.SkipPaths.for_generation(config), physical=True)
     infos = {page: lifecycle.inspect_card(page, root, allow_roots, known, label, skip_paths=skip_paths)
              for page in pages}
     facts, git_hold = lifecycle.git_facts(root)
@@ -104,3 +104,35 @@ def dry_run(cwd: str, *, now=None) -> dict:
             reasons[reason or "unknown"] = reasons.get(reason or "unknown", 0) + 1
     report["guard"] = lifecycle.guard_verdict(infos)
     return report
+
+
+def card_visibility_change(root, old_policy, new_policy):
+    """Cards a skip policy change hides or shows again, read within the wiki byte bound."""
+    from memvane.store.api import regular
+    from memvane.store.types import MAX_BODY, MAX_WIKI_BYTES
+    from memvane.wiki.intake.api import schema3_wiki_cards
+    usage = {}
+    if not root.is_symlink():
+        schema3_wiki_cards(root, usage=usage, bounded=True)
+    hidden, unhidden = [], []
+    unhidden_bytes = read_bytes = 0
+    truncated = usage.get('unselectedMembers', 0) > 0
+    for rel in usage.get('paths', ()):
+        try:
+            raw, _, _ = regular(root, rel, MAX_BODY)
+            body = raw.decode('utf-8')
+        except (OSError, UnicodeError, ValueError):
+            continue
+        read_bytes += len(raw)
+        if read_bytes > MAX_WIKI_BYTES:
+            truncated = True
+            break
+        was_hidden = not wc.card_sources_allowed(body, old_policy, declared_only=True)
+        now_hidden = not wc.card_sources_allowed(body, new_policy, declared_only=True)
+        if not was_hidden and now_hidden:
+            hidden.append(rel)
+        elif was_hidden and not now_hidden:
+            unhidden.append(rel)
+            unhidden_bytes += len(raw)
+    usage.pop('paths', None)
+    return dict(hidden=hidden, unhidden=unhidden, unhiddenBytes=unhidden_bytes, truncated=truncated, usage=usage)

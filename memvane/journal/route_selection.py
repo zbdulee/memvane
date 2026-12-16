@@ -145,21 +145,21 @@ def _settings_identity(project: Path) -> tuple:
             tuple(sorted(config.role_map(cfg).items())), cfg.get("wikiPath"))
 
 
-def _checkout_settings(project) -> dict:
+def _checkout_settings(project, main_project) -> dict:
     """``{'skipPaths', 'capture'}`` of a linked worktree's own settings file.
 
-    An edit there is judged by the main route and by these two values of
-    its own checkout, which the shared settings identity leaves out. Raises
-    ValueError or OSError on an absent, unsafe or non-minimal file: the
-    folder is then no worktree route.
+    The main policy applies even when this checkout has no local array.
+    An unsafe or non-minimal file prevents use of the worktree route.
     """
     project = Path(project)
-    settings = project_dir.settings_path(project)
-    if settings is None or settings.is_symlink():
+    settings = project_dir.runtime_file(project, project_types.SETTINGS)
+    if not os.path.lexists(settings):
+        return {"skipPaths": [], "capture": False}
+    if settings.is_symlink() or settings.parent.is_symlink():
         raise ValueError("route_settings_not_selected")
     raw = json.loads(_read_regular(settings, MAX_SETTINGS_BYTES).decode("utf-8"),
                      object_pairs_hook=_pairs)
-    if not config.is_minimal_settings(raw):
+    if not config.is_minimal_settings(raw) or _settings_identity(project) != _settings_identity(main_project):
         raise ValueError("invalid_route_settings")
     folder = project_types.CURRENT
     cfg = config.normalize_config(config.expand_minimal_settings(raw, folder), folder)
@@ -198,7 +198,7 @@ def _worktree_route(cwd: str, action: str, deadline: float | None = None) -> dic
         if linked is None:
             return None
         worktree, main = Path(linked["worktreeRoot"]), Path(linked["mainRoot"])
-        if current != worktree and worktree not in current.parents:
+        if not current.is_relative_to(worktree):
             return None
         for directory in (current, *current.parents):
             for name in (RECORD, QMD_SELECTION_MARKER):
@@ -207,23 +207,18 @@ def _worktree_route(cwd: str, action: str, deadline: float | None = None) -> dic
                     return None
             if directory == worktree:
                 break
-        found = config.find_project_config(str(current))
-        if found.get("configFormat") != "auto-context-dir":
-            return None
-        project = Path(found["projectRoot"])
-        relative = project.relative_to(worktree)
-        main_project = main / relative
-        if main_project.resolve(strict=True) != main_project:
-            return None
-        main_decision = _select_route(str(main_project), action=action)
-        if _settings_identity(project) != _settings_identity(main_project):
-            return None
+        main_decision = _select_route(str(main / current.relative_to(worktree)), action=action)
         if main_decision.get('state') == 'blocked':
             return _decision('blocked', 'linked_worktree_main_blocked')
-        if (main_decision.get("state") != 'candidate'
-                or main_decision.get("projectRoot") != str(main_project)):
+        if main_decision.get('state') != 'candidate':
             return None
-        own = _checkout_settings(project)
+        main_project = Path(main_decision['projectRoot'])
+        if main_project.resolve(strict=True) != main_project:
+            return None
+        project = worktree / main_project.relative_to(main)
+        if project.resolve(strict=True) != project or not current.is_relative_to(project):
+            return None
+        own = _checkout_settings(project, main_project)
     except (OSError, RuntimeError, ValueError, TypeError, UnicodeError, KeyError):
         return None
     return {"state": "worktree", "reason": "linked_worktree_read_only",

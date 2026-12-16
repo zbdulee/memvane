@@ -31,7 +31,7 @@ from memvane.wiki.lifecycle import api as wiki_lifecycle
 from memvane.wiki.pipeline import api as pipeline
 from memvane.wiki.pipeline.types import (
     CAPACITY_ANSWER_KIND, CARD_IMAGE_KIND, DISCARD_IMAGE_LINK_KIND, DISCARD_INTENT_KIND,
-    VERIFY_VERDICT_KIND,
+    SOURCE_EXTRACTION_RESULT_KIND, VERIFY_VERDICT_KIND, source_result_key,
 )
 from memvane.wiki.verify import api as verify
 from memvane.wiki.workspace import api as workspace
@@ -527,7 +527,7 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
             self.assertEqual(store.pending_discard_intent_count(), 0)
             self.assertEqual(store.queued_jobs('source'), [])
 
-    def test_p2_1_partial_multi_candidate_discard_wait_sets_partial_compile_and_completes_a(self):
+    def test_t44_partial_discard_wait_reopens_the_source_only_after_the_intent_settles(self):
         # Card A comes from source A (docs/alpha.md) and fails J1 so J2 can crash into prepared after C writes.
         self._compile_candidate('# Alpha\n\nInitial source A.\n', summary='Initial claim A.')
         cfg = self._config()
@@ -602,7 +602,7 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
                 FakeEngines({'extract': extract_payload, 'verify': pass_verdict}).install(self)
             return out
 
-        FakeEngines({'extract': extract_payload, 'verify': pass_verdict}).install(self)
+        before_settlement = FakeEngines({'extract': extract_payload, 'verify': pass_verdict}).install(self)
         args = argparse.Namespace(cwd=str(self.root), json=False, flush_all=True)
 
         # Pass 1: C is created & verified; A hits discard_wait -> job kept with partialCompile=True.
@@ -612,6 +612,7 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
                 mock.patch.object(workspace, 'request_sync', return_value=True):
             rc1 = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
         self.assertEqual(rc1, 0)
+        self.assertEqual([call['task'] for call in before_settlement.calls], ['extract'])
         self.assertTrue(injected['done'])
         self.assertTrue(card_c.is_file())
         c_meta, c_ok = wiki_card.parse_frontmatter(card_c.read_text(encoding='utf-8'))
@@ -635,10 +636,12 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
                         'quote': 'Updated claim A from beta.', 'sourcePath': source_b_rel}],
             'reasons': [],
         }
-        FakeEngines({'extract': extract_payload, 'verify': pass_a_verdict}).install(self)
+        after_settlement = FakeEngines({'extract': extract_payload, 'verify': pass_a_verdict}).install(self)
         with mock.patch.object(workspace, 'request_sync', return_value=True):
             rc2 = wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], source_q, bound)
         self.assertEqual(rc2, 0)
+        # The job's CompileWork replays the paid answer after the intent settles.
+        self.assertEqual([call['task'] for call in after_settlement.calls], ['verify'])
         a_text = self.card.read_text(encoding='utf-8')
         a_meta, a_ok = wiki_card.parse_frontmatter(a_text)
         self.assertTrue(a_ok)
@@ -651,6 +654,9 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
             self.assertEqual(store.pending_discard_intent_count(), 0)
             self.assertEqual(store.queued_jobs('source'), [])
             self.assertEqual(store.open_verify_jobs(), [])
+            receipt, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
+            self.assertEqual((receipt['payload']['source']['path'], receipt['payload']['outcome']),
+                             (source_b_rel, 'cards_written'))
 
     def test_p2_2_failed_publish_finish_before_discard_wait_sets_partial_compile_and_completes_a(self):
         # Card A comes from source A (docs/alpha.md) and fails J1 so J2 can crash into prepared after C renames.
@@ -1463,7 +1469,22 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
 
     # -- C6c & C6d: Approved manual recompile end-to-end (R14-C3); reverify rejects ------------
 
-    def test_c6cd_approved_manual_recompile_end_to_end_and_reverify_rejects(self):
+    def _write_empty_automatic_result(self):
+        cfg = self._config(sourceScan={'enabled': False})
+        self.assertIsNotNone(wiki_card.record_pending_refresh(self.root, SOURCE_REL, 'claude'))
+        fake = FakeEngines({'extract': {'candidates': []}}).install(self)
+        queue = self.root / '.memvane/compile/source-queue.jsonl'
+        args = argparse.Namespace(cwd=str(self.root), json=False, flush_all=True)
+        self.assertEqual(wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], queue,
+                                                          workspace.selected(self.root)), 0)
+        self.assertEqual([call['task'] for call in fake.calls], ['extract'])
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            key, row = next(iter(store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).items()))
+        self.assertEqual(row['payload']['outcome'], 'no_candidates')
+        return key, row
+
+    def test_c6cd_t45_approved_manual_recompile_replaces_the_automatic_receipt(self):
+        key, original = self._write_empty_automatic_result()
         d_bytes, d_sha = self._drive_to_discarded()
         cfg = self._config(sourceScan={'enabled': False})
         bound = workspace.selected(self.root)
@@ -1473,6 +1494,8 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
         source_digest, _ = verify.manual_source_proof(self.root, cfg, revs)
         self.assertIsNotNone(source_digest)
         approval = (d_sha, source_digest)
+        revision, = revs
+        self.assertEqual((key, original['bodyHash']), (source_result_key(revision), revision['sha256']))
 
         # C6d: manual reverify rejects discarded card with 0 paid calls.
         rev_res = verify.enqueue_manual_review(self.root, cfg, CARD_REL, engine='claude', approval=approval)
@@ -1520,6 +1543,9 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
         self.assertEqual(meta.get('status'), 'verified')
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             self.assertEqual(store.queued_jobs('source'), [])
+            results = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND)
+            self.assertEqual(list(results), [key])
+            self.assertEqual(results[key]['payload']['outcome'], 'cards_written')
             self.assertEqual(
                 store.get_suppression(CARD_IMAGE_KIND, CARD_REL)['bodyHash'],
                 hashlib.sha256(self.card.read_bytes()).hexdigest(),
@@ -1569,6 +1595,27 @@ class DiscardRevivalAndRecoveryTests(FixtureCase):
             self.assertNotIn('_verdict', closed['payload'])
         self.assertEqual(wiki_card.parse_frontmatter(self.card.read_text(encoding='utf-8'))[0]['status'], 'verified')
 
+    def test_t45_failed_manual_recompile_keeps_the_automatic_receipt_and_discard(self):
+        key, original = self._write_empty_automatic_result()
+        d_bytes, d_sha = self._drive_to_discarded()
+        cfg = self._config(sourceScan={'enabled': False})
+        revisions = wiki_card.card_revisions(d_bytes.decode('utf-8'))
+        source_digest, _ = verify.manual_source_proof(self.root, cfg, revisions)
+        rec = verify.enqueue_manual_recompile(self.root, cfg, CARD_REL, approval=(d_sha, source_digest),
+                                              before_insert=lambda: True)
+        self.assertEqual(rec['status'], 'queued', rec)
+        fake = FakeEngines({'extract': {'wrongKey': []}}).install(self)
+        queue = self.root / '.memvane/compile/source-queue.jsonl'
+        args = argparse.Namespace(cwd=str(self.root), json=False, flush_all=True)
+        for _ in range(2):
+            self.assertEqual(wiki_compile_worker._main_locked(args, self.root, cfg, cfg['compile'], queue,
+                                                              workspace.selected(self.root)), 0)
+        self.assertEqual(([call['task'] for call in fake.calls], self.card.read_bytes()), (['extract'], d_bytes))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            self.assertEqual(store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND), {key: original})
+            self.assertEqual((store.queued_jobs('source'), store.open_verify_jobs()), ([], []))
+
+   
     # -- P2-2: ledger='unreadable' returns None (not 0) for idle/backlog -----------------------
 
     def test_p2_2_unreadable_ledger_returns_none_for_pending_discards_idle_and_backlog(self):
