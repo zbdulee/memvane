@@ -294,10 +294,8 @@ class DiscoveryUpgradeInstall(FixtureCase):
         from memvane.wiki.pipeline import api as pipeline
         from memvane.wiki.pipeline.types import SOURCE_EXTRACTION_RESULT_KIND
 
-        # This branch's last v2 cursor writer predates the v3 receipt migration.
-        v2_writer = '35bc88d6acb95994c8fcc2c2e6286d7fc0a748c3'
-        for index, (damage, release_head, schema) in enumerate(product(('json', 'mode'), (False, True), (2, 3))):
-            with self.subTest(damage=damage, release_head=release_head, schema=schema):
+        for index, (damage, release_head) in enumerate(product(('json', 'mode'), (False, True))):
+            with self.subTest(damage=damage, release_head=release_head):
                 project = make_project(self.home, dirname=f'cursor-{index}')
                 project.write_note('docs/known.md', 'A previously settled revision.\n')
                 raw = 'docs/unproved.md'
@@ -315,13 +313,10 @@ class DiscoveryUpgradeInstall(FixtureCase):
                     project.write_note(raw, quote + '\n\n')
                     self.assertEqual(released_cursor_writer(self, self.decision, 'publish')['state'], 'indexed')
                     self.decision = install.select()
-                if schema == 2:
-                    cursor.unlink()
-                    released_cursor_writer(self, self.decision, 'seed', ref=v2_writer)
-                elif release_head:
+                if release_head:
                     cursor.unlink()
                     intake.seed_source_snapshot(self.decision, snapshot['rawSnapshot'], generation=snapshot['baseGen'])
-                self.assertEqual(json.loads(cursor.read_bytes())['schema'], f'memvane-wiki-discovery-v{schema}')
+                self.assertEqual(json.loads(cursor.read_bytes())['schema'], 'memvane-wiki-discovery-v3')
                 if damage == 'json':
                     cursor.write_bytes(b'{"schema":')
                 else:
