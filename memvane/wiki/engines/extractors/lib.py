@@ -203,11 +203,6 @@ _SIMILAR_PAGES_TEMPLATE = """TOP MATCHING EXISTING WIKI PAGES (reuse canonicalKe
 {pages}"""
 
 def render_existing_context_section(wiki: dict) -> str:
-    targets = wiki.get('policyRecoveryTargets')
-    recovery = ''
-    if isinstance(targets, list) and targets and all(isinstance(path, str) for path in targets):
-        recovery = ('POLICY RECOVERY: Return candidates only for these existing pages. '
-                    'Each candidate must use its exact targetPath from this list.\n' + json.dumps(targets))
     similar_pages = wiki.get("similarPages")
     if isinstance(similar_pages, list) and similar_pages:
         blocks = []
@@ -219,10 +214,9 @@ def render_existing_context_section(wiki: dict) -> str:
             content = str(page.get("content", ""))
             blocks.append(f"### {path} (score: {score})\n{content}")
         if blocks:
-            similar = _SIMILAR_PAGES_TEMPLATE.format(pages="\n\n".join(blocks))
-            return f'{recovery}\n\n{similar}' if recovery else similar
+            return _SIMILAR_PAGES_TEMPLATE.format(pages="\n\n".join(blocks))
     # The card catalog is the selected memvane-db index; no match means no section.
-    return recovery
+    return ""
 
 
 def card_budget(value: object) -> dict:

@@ -21,17 +21,13 @@ def recovery_target(root, rel):
 
 
 def eligible_recovery_targets(root, policy, payload):
+    """(pending item, current target image) for each open ordinal the current policy and target allow."""
     from memvane.wiki.card.api import auto_writable_text, card_sources_allowed
     from memvane.settings.api import excluded_source
 
-    binding = payload.get('recovery')
-    images = dict(binding.get('images', ())) if binding else {}
-    pending = payload.get('pending', ())
     eligible = []
     captures = {}
-    for item in pending:
-        if binding and item['ordinal'] not in binding.get('ordinals', ()):
-            continue
+    for item in payload.get('pending', ()):
         if any(excluded_source(path, policy) for path in item['paths']):
             continue
         target = item['target']
@@ -41,10 +37,5 @@ def eligible_recovery_targets(root, policy, payload):
         if target is not None and (captured is None or not auto_writable_text(captured[1])[0]
                                    or not card_sources_allowed(captured[1], policy, include_declared=True)):
             continue
-        image = captured[0] if captured else None
-        eligible.append((item, images.get(target, image) if binding and binding.get('answered') else image))
-    if binding and not binding.get('answered'):
-        reserved = set(binding.get('ordinals', ()))
-        if len(eligible) != sum(item['ordinal'] in reserved for item in pending):
-            return []
+        eligible.append((item, captured[0] if captured else None))
     return eligible

@@ -916,3 +916,40 @@ class RetentionTests(FixtureCase):
         with pipeline.open_pipeline(project.root, readonly=True) as ledger:
             self.assertIsNone(ledger.meta_get(dead))
         self.assertEqual(reports[-1]['reason'], 'empty', reports)
+
+    # -- r5 P2-1: the receipt sweep holds no card lock, and a call cap does not grow its budget ----
+    def test_r5_p2_1_receipt_retention_runs_while_a_card_writer_takes_both_locks(self):
+        from memvane.wiki.pipeline import source_receipt_retention as receipts
+        from memvane.wiki.workspace import api as workspace
+
+        project, latest = self.old_revisions('receipt-unlocked', 3)
+        collect, free = receipts.collect, []
+
+        def observe(store, root, **kwargs):
+            # A card writer that does not wait takes both card locks while the Git sweep runs.
+            try:
+                with workspace.card_write_lock(root, blocking=False), workspace.mutation_lock(root, blocking=False):
+                    free.append(True)
+            except BlockingIOError:
+                free.append(False)
+            return collect(store, root, **kwargs)
+
+        reports = []
+        with patch.object(receipts, 'collect', side_effect=observe):
+            for _ in range(4):
+                with pipeline.open_pipeline(project.root) as store:
+                    reports.append(retention.maintain(store, wiki_root=project.wiki, source_roots=[project.root],
+                                                      now=lambda: NOW, project_root=project.root))
+        self.assertEqual(free, [True] * 4)
+        self.assertEqual(sum(report['receiptRetention']['removed'] for report in reports), 2, reports)
+        with pipeline.open_pipeline(project.root, readonly=True) as ledger:
+            self.assertEqual(list(ledger.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND)), [latest])
+
+    def test_r5_p2_1_a_pass_stopped_by_its_git_call_cap_keeps_its_time_budget(self):
+        from memvane.wiki.pipeline import source_receipt_retention as receipts
+
+        project, _latest = self.old_revisions('receipt-call-capped', 3)
+        with patch.object(receipts, 'MAX_GIT', 1), pipeline.open_pipeline(project.root) as ledger:
+            report = receipts.collect(ledger, project.root)
+            budget = ledger.meta_get(receipts.BUDGET)
+        self.assertEqual((report['reason'], report['removed'], budget), ('observation_over_budget', 0, None), report)

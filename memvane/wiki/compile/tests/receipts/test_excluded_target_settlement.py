@@ -27,7 +27,6 @@ from unittest.mock import patch
 from memvane.wiki.card import api as wiki_freshness
 from memvane.wiki.card.types import AUTO_END
 from memvane.wiki.compile import backfill_work
-from memvane.wiki.compile import job_extraction
 from memvane.wiki.compile import source_result
 from memvane.wiki.compile import selected_execution as execution
 from memvane.wiki.compile import wiki_compile as compiler
@@ -38,7 +37,7 @@ from memvane.wiki.engines import api as engines
 from memvane.wiki.intake import api as intake
 from memvane.wiki.lifecycle import api as lifecycle
 from memvane.wiki.pipeline import api as pipeline
-from memvane.wiki.pipeline.types import PAID_ATTEMPT_KIND, SOURCE_EXTRACTION_RESULT_KIND, PipelineError
+from memvane.wiki.pipeline.types import PAID_ATTEMPT_KIND, SOURCE_EXTRACTION_RESULT_KIND
 from memvane.wiki.verify import api as verify
 from memvane.wiki.workspace import api as workspace
 from memvane.wiki.workspace.types import MAX_REQUEUE_COUNT
@@ -240,7 +239,8 @@ class ExcludedTargetSettlement(FixtureCase):
         self.assertEqual(len(self.calls), 2)
         self.assertEqual([line for line in pending_text(self.queue).splitlines() if line.strip()], [])
 
-    def test_s31_policy_recovery_settles_every_eligible_target_with_one_extraction(self):
+    # -- K2: 저장 후보가 없으면 제외 해제 뒤 같은 revision은 유료 호출 없이 닫힌다 ------------
+    def test_s31_k2_targets_without_a_replay_close_unpaid_and_the_next_revision_writes_them(self):
         second_source = 'docs/internal/anchors.md'
         self.project.write_note(second_source, 'Additional anchor notes.\n')
         first_image = self.seed_card(TARGET, 'Canoe route', 'canoe-route', SOURCE, EXCLUDED)
@@ -251,39 +251,44 @@ class ExcludedTargetSettlement(FixtureCase):
         self.set_source_rules('docs/build', 'docs/internal')
         self.answer = {'candidates': [dict(candidate, unusedFixturePadding='x' * (256 * 1024))
                                       for candidate in candidates]}
-        self.edit('Refreshed facts for both targets.\n')
+        text = 'Refreshed facts for both targets.\n'
+        self.edit(text)
         self.worker_pass()
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            receipt, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-        self.assertEqual({item['target'] for item in receipt['payload']['pending']}, {TARGET, FREE})
-        self.assertTrue(all('replay' not in item for item in receipt['payload']['pending']))
+        receipt = self.source_receipt()
+        self.assertEqual({item['target'] for item in receipt['pending']}, {TARGET, FREE})
+        self.assertTrue(all('replay' not in item for item in receipt['pending']))
         self.assertEqual((self.calls, verify_rows(self.root)), ([SOURCE], []))
 
         self.config['compile']['verify']['enabled'] = True
         self.set_source_rules()
         self.answer = {'candidates': candidates}
-        self.edit('Refreshed facts for both targets.\n')
-        self.worker_pass()
-        reviews = verify_rows(self.root)
-        self.assertCountEqual([(row['payload']['kind'], row['payload']['targetPath']) for row in reviews],
-                              [('replace', TARGET), ('replace', FREE)])
+        self.edit(text)
+        for _ in range(2):
+            self.worker_pass()
+        self.assertEqual((self.calls, verify_rows(self.root), pending_text(self.queue)), ([SOURCE], [], ''))
         self.assertEqual({path: path.read_bytes() for path in before}, before)
-        quote = 'Refreshed facts for both targets.'
+        receipt = self.source_receipt()
+        self.assertEqual((receipt['outcome'], receipt['reason'], 'pending' in receipt),
+                         ('policy_reconciled', source_result.REPLAY_UNAVAILABLE, False))
+        self.assertCountEqual([(item['target'], item['reason']) for item in receipt['resolved']],
+                              [(TARGET, source_result.REPLAY_UNAVAILABLE), (FREE, source_result.REPLAY_UNAVAILABLE)])
+
+        # K3: the next revision of the source extracts once and writes both targets.
+        newer = 'Refreshed facts for both targets in a newer revision.'
+        self.edit(newer + '\n')
+        self.worker_pass()
+        self.assertCountEqual([(row['payload']['kind'], row['payload']['targetPath']) for row in verify_rows(self.root)],
+                              [('replace', TARGET), ('replace', FREE)])
         fake = FakeEngines({'verify': {'verdict': 'pass', 'reasons': [],
-            'claims': [{'claim': quote, 'quote': quote, 'supported': True}]}})
+            'claims': [{'claim': newer, 'quote': newer, 'supported': True}]}})
         with patch.object(engines, 'run_extractor', side_effect=fake.run_extractor):
             verify.run(self.root, self.config, self.config['compile'], produced_targets=[TARGET, FREE])
-        self.assertEqual([call['task'] for call in fake.calls], ['verify', 'verify'])
         for target in (TARGET, FREE):
             self.assertIn(b'\nstatus: verified\n', (self.root / target).read_bytes())
         self.worker_pass()
         self.assertEqual((self.calls, pending_text(self.queue), verify_rows(self.root)), ([SOURCE, SOURCE], '', []))
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            receipt, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-        self.assertEqual(receipt['payload']['outcome'], 'policy_reconciled')
-        self.assertNotIn('pending', receipt['payload'])
 
-    def test_s31_policy_recovery_keeps_a_sibling_until_its_own_rule_is_lifted(self):
+    def test_s31_k2_a_sibling_stays_open_until_its_own_rule_lifts_then_closes_unpaid(self):
         second_source = 'docs/internal/anchors.md'
         self.project.write_note(second_source, 'Additional anchor notes.\n')
         self.seed_card(TARGET, 'Canoe route', 'canoe-route', SOURCE, EXCLUDED)
@@ -293,31 +298,22 @@ class ExcludedTargetSettlement(FixtureCase):
         self.set_source_rules('docs/build', 'docs/internal')
         self.answer = {'candidates': [dict(candidate, unusedFixturePadding='x' * (256 * 1024))
                                       for candidate in candidates]}
-        text = 'The same raw bytes recover both targets in separate passes.\n'
+        text = 'The same raw bytes for both targets.\n'
         self.edit(text)
         self.worker_pass()
 
         self.config['compile']['verify']['enabled'] = True
-        first_verified = None
-        for rules, target, candidate, pending in ((('docs/internal',), TARGET, candidates[0], [FREE]),
-                                                    ((), FREE, candidates[1], [])):
+        for rules, pending, outcome in ((('docs/internal',), [FREE], 'target_excluded'), ((), [], 'policy_reconciled')):
             self.set_source_rules(*rules)
             self.edit(text)
-            self.answer = {'candidates': [candidate]}
             self.worker_pass()
-            review, = verify_rows(self.root)
-            self.assertEqual((review['payload']['kind'], review['payload']['targetPath']), ('replace', target))
-            self.verify_candidate(target, 'The same raw bytes recover both targets in separate passes.')
-            with pipeline.open_pipeline(self.root, readonly=True) as store:
-                row, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-                self.assertEqual([item['target'] for item in row['payload'].get('pending', ())], pending)
-            current = (self.root / TARGET).read_bytes()
-            if first_verified is None:
-                first_verified = current
-            self.assertEqual(current, first_verified)
+            receipt = self.source_receipt()
+            self.assertEqual(([item['target'] for item in receipt.get('pending', ())], receipt['outcome']),
+                             (pending, outcome))
         self.worker_pass()
-        self.assertEqual((self.calls, pending_text(self.queue), verify_rows(self.root)),
-                         ([SOURCE, SOURCE, SOURCE], '', []))
+        self.assertEqual((self.calls, pending_text(self.queue), verify_rows(self.root)), ([SOURCE], '', []))
+        self.assertEqual([(item['target'], item['reason']) for item in self.source_receipt()['resolved']],
+                         [(TARGET, source_result.REPLAY_UNAVAILABLE), (FREE, source_result.REPLAY_UNAVAILABLE)])
 
     def test_s31_an_auxiliary_round_keeps_the_earlier_excluded_candidate(self):
         from memvane.learning import api as learning
@@ -416,7 +412,7 @@ class ExcludedTargetSettlement(FixtureCase):
             self.worker_pass()
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             row, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-        # Recovery replays without a new split extraction: the original is written on its final pass.
+        # The receipt replays without a new split extraction: the original is written on its final pass.
         self.assertEqual((row['payload'].get('pending'), self.cards(), self.calls),
                          (None, ['beta.md', 'two-topics.md'], [SOURCE]))
 
@@ -551,7 +547,7 @@ class ExcludedTargetSettlement(FixtureCase):
                                  [self.part('Alpha')], 'split', rules=('docs/build',))
         self.assertEqual((pending, self.calls), ([(None, 'Two topics'), (TARGET, None)], [SOURCE, SOURCE]))
         pending, cards = self.recover()
-        # The paid split answer is kept: recovery writes its part without another extraction.
+        # The paid split answer is kept: the replay writes its part without another extraction.
         self.assertEqual(([item['target'] for item in pending], 'alpha.md' in cards, self.calls),
                          ([TARGET], True, [SOURCE, SOURCE]))
 
@@ -598,150 +594,58 @@ class ExcludedTargetSettlement(FixtureCase):
         self.assertEqual((payload['outcome'], payload['candidateCount'], self.cards(), self.calls),
                          ('cards_written', 2, ['alpha.md'], [SOURCE, SOURCE]))
 
-    def test_s31_frozen_group_settles_each_target_as_its_rule_allows(self):
-        sibling_source = 'docs/internal/anchors.md'
-        self.project.write_note(sibling_source, 'Additional anchor notes.\n')
-        self.seed_card(TARGET, 'Canoe route', 'canoe-route', SOURCE, EXCLUDED)
-        self.seed_card(FREE, 'Paddle care', 'paddle-care', SOURCE, sibling_source)
-        candidates = [self.candidate(TARGET, 'Canoe route', 'canoe-route'),
-                      self.candidate(FREE, 'Paddle care', 'paddle-care')]
-        self.set_source_rules('docs/build', 'docs/internal')
-        self.answer = {'candidates': [dict(item, unusedFixturePadding='x' * (256 * 1024))
-                                      for item in candidates]}
-        text = 'A single recovery response names both targets.'
-        self.edit(text + '\n')
-        self.worker_pass()
-        self.set_source_rules()
-        self.config['compile']['verify']['enabled'] = True
-        self.answer = {'candidates': candidates}
-        self.edit(text + '\n')
-        with patch.object(worker, '_publish_round', side_effect=OSError('stop before first publication')):
-            with self.assertRaisesRegex(OSError, 'stop before first publication'):
-                self.worker_pass()
-        self.assertEqual((self.calls, verify_rows(self.root)), ([SOURCE, SOURCE], []))
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            row, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-            self.assertEqual(row['payload']['recovery']['ordinals'], [0, 1])
-        for rules, available, pending in ((('docs/internal',), TARGET, [FREE]), ((), FREE, [])):
-            self.set_source_rules(*rules)
-            self.edit(text + '\n')
-            self.worker_pass()
-            self.assertEqual([row['payload']['targetPath'] for row in verify_rows(self.root)], [available])
-            self.verify_candidate(available, text)
-            with pipeline.open_pipeline(self.root, readonly=True) as store:
-                row, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-                self.assertEqual([item['target'] for item in row['payload'].get('pending', ())], pending)
-        self.worker_pass()
-        self.assertEqual((self.calls, pending_text(self.queue), verify_rows(self.root)), ([SOURCE, SOURCE], '', []))
+    def lift_exclusion(self, *, replay):
+        """The target's exclusion blocks the answer and then lifts; a new event of the same revision waits.
 
-    def start_recovery_transport(self, *, failures):
+        With ``replay`` the receipt keeps the saved candidate; without it the candidate exceeds the replay bound."""
         self.seed_card(TARGET, 'Canoe route', 'canoe-route', SOURCE, EXCLUDED)
         self.exclude('docs/build')
         prior = self.candidate(TARGET, 'Canoe route', 'canoe-route')
-        prior['unusedFixturePadding'] = 'x' * (256 * 1024)
+        if not replay:
+            prior['unusedFixturePadding'] = 'x' * (256 * 1024)
         self.answer = {'candidates': [prior]}
         self.edit('Edited canoe route source.\n')
         self.selected_pass()
-        self.assertEqual(len(self.calls), 1)
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            receipt, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-            self.assertEqual(receipt['payload']['outcome'], 'target_excluded')
-            self.assertNotIn('replay', receipt['payload']['pending'][0])
+        item, = self.source_receipt()['pending']
+        self.assertEqual((self.calls, self.source_receipt()['outcome'], 'replay' in item),
+                         ([SOURCE], 'target_excluded', replay))
         self.exclude()
         self.config['compile']['verify']['enabled'] = True
-        self.edit('Edited canoe route source.\n')  # Existing raw SHA, new event from the real writer.
-        trace = self.tmp / 'transport-count.txt'
-        script = self.tmp / 'transport.py'
-        expected = json.dumps({'candidates': [self.candidate(TARGET, 'Canoe route', 'canoe-route')]})
-        script.write_text(
-            "import sys\nfrom pathlib import Path\n"
-            "sys.stdin.read()\n"
-            f"path = Path({str(trace)!r})\n"
-            "count = int(path.read_text()) + 1 if path.exists() else 1\n"
-            "path.write_text(str(count))\n"
-            f"if count <= {failures}: sys.exit(69)\n"
-            f"print({expected!r})\n")
-        self.extract = engines.run_extractor
-        return trace, script
+        self.answer = {'candidates': [self.candidate(TARGET, 'Canoe route', 'canoe-route')]}
+        return self.edit('Edited canoe route source.\n')  # The same raw SHA, a new event from the real writer.
 
-    def test_t52_policy_recovery_uses_the_existing_cli_transport_schedule(self):
-        trace, script = self.start_recovery_transport(failures=2)
-        now = time.time()
-        with patch.object(worker, 'resolve_extractor_argv', return_value=[sys.executable, str(script)]):
-            for elapsed, count in ((0, 1), (29, 1), (30, 2), (149, 2), (150, 3)):
-                with patch.object(time, 'time', return_value=now + elapsed):
-                    self.worker_pass()
-                self.assertEqual(int(trace.read_text()), count)
-        self.assertEqual([(row['payload']['kind'], row['payload']['targetPath']) for row in verify_rows(self.root)],
-                         [('replace', TARGET)])
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            final, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-            self.assertEqual(final['payload']['outcome'], 'policy_reconciled')
-        self.assertEqual(pending_text(self.queue), '')
-        self.assertEqual(pipeline.log_rows(self.root, 'candidate')[-1]['action'], 'updated')
-        self.verify_candidate(TARGET, 'Edited canoe route source.')
-        self.assert_current_publication(source_count=1, eligible=(TARGET,))
-        self.assertEqual(lifecycle.run_pass(str(self.root), now=now + 8 * 86400)['enqueued'], 0)
-        self.set_source_rules('/' + SOURCE)
-        self.set_source_rules()
-        self.edit('Edited canoe route source.\n')
-        with patch.object(worker, 'resolve_extractor_argv', return_value=[sys.executable, str(script)]):
+    def test_t46_k2_a_lifted_exclusion_without_a_replay_closes_unpaid(self):
+        event = self.lift_exclusion(replay=False)
+        before = (self.root / TARGET).read_bytes()
+        for _ in range(2):
             self.worker_pass()
-        self.assertEqual((int(trace.read_text()), verify_rows(self.root), pending_text(self.queue)), (3, [], ''))
+        self.assertEqual((self.calls, (self.root / TARGET).read_bytes(), verify_rows(self.root), pending_text(self.queue)),
+                         ([SOURCE], before, [], ''))
+        self.assertEqual((self.source_receipt()['outcome'], self.source_receipt()['reason']),
+                         ('policy_reconciled', source_result.REPLAY_UNAVAILABLE))
+        self.assertIn(event['eventId'], self.settled())
 
-    def test_t52_transport_checkpoint_survives_the_source_worker_stopping_before_settlement(self):
-        trace, script = self.start_recovery_transport(failures=1)
-        now = time.time()
-        invoke = job_extraction._call_generation
-
-        def stop_after_transport(*args, **kwargs):
-            invoke(*args, **kwargs)
-            raise OSError('owner stopped after transport evidence')
-
-        with patch.object(worker, 'resolve_extractor_argv', return_value=[sys.executable, str(script)]):
-            with patch.object(job_extraction, '_call_generation', side_effect=stop_after_transport), \
-                    patch.object(time, 'time', return_value=now):
-                with self.assertRaisesRegex(OSError, 'after transport evidence'):
-                    self.worker_pass()
-            self.assertEqual(int(trace.read_text()), 1)
-            with patch.object(time, 'time', return_value=now + 29):
-                self.worker_pass()
-            self.assertEqual(int(trace.read_text()), 1)
-            with patch.object(time, 'time', return_value=now + 30):
-                self.worker_pass()
-            self.assertEqual(int(trace.read_text()), 2)
-        self.verify_candidate(TARGET, 'Edited canoe route source.')
-        self.assertEqual((pending_text(self.queue), verify_rows(self.root)), ('', []))
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            terminal, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-            self.assertEqual(terminal['payload']['outcome'], 'policy_reconciled')
-
-    def test_t46_a_protected_target_image_is_preserved_without_recovery_spending(self):
-        extract = self.extract
-        self.start_recovery_transport(failures=0)
-        self.extract = extract
+    def test_t46_a_protected_target_image_is_preserved_without_spending(self):
+        self.lift_exclusion(replay=False)
         card = self.root / TARGET
         before = card.read_bytes()
         image = before.replace(AUTO_END.encode(), b'Human-maintained card.\n', 1)
         self.assertNotEqual(image, before)
         card.write_bytes(image)
-        self.worker_pass()
+        for _ in range(2):
+            self.worker_pass()
         self.assertEqual((self.calls, card.read_bytes(), verify_rows(self.root), pending_text(self.queue)),
                          ([SOURCE], image, [], ''))
 
-    def test_t46_a_current_verified_image_needs_no_recovery_admission(self):
-        extract = self.extract
-        self.start_recovery_transport(failures=0)
-        self.extract = extract
+    def test_t46_a_current_verified_image_closes_as_already_compiled(self):
+        self.lift_exclusion(replay=False)
         self.publish_current_target()
         before = (self.root / TARGET).read_bytes()
         self.edit('Edited canoe route source.\n')
         self.worker_pass()
         self.assertEqual((self.calls, verify_rows(self.root), (self.root / TARGET).read_bytes()), ([SOURCE], [], before))
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            result, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-            self.assertEqual((result['payload']['outcome'], result['payload']['reason']),
-                             ('policy_reconciled', 'already_compiled_revision'))
+        self.assertEqual((self.source_receipt()['outcome'], self.source_receipt()['reason']),
+                         ('policy_reconciled', 'already_compiled_revision'))
 
     def test_t46_deleted_target_settles_its_policy_receipt_before_paid_admission(self):
         self.config['compile']['triggers'].append('post_sync_source')
@@ -772,24 +676,6 @@ class ExcludedTargetSettlement(FixtureCase):
             'sourceRevisions': [revision]})
         self.assertEqual(result['action'], 'updated')
         self.verify_candidate(TARGET, 'Edited canoe route source.')
-
-    def test_t52_reserved_retry_observes_the_new_verified_target_before_dispatch(self):
-        trace, script = self.start_recovery_transport(failures=1)
-        now = time.time()
-        with patch.object(worker, 'resolve_extractor_argv', return_value=[sys.executable, str(script)]):
-            with patch.object(time, 'time', return_value=now):
-                self.worker_pass()
-            self.assertEqual(int(trace.read_text()), 1)
-            self.publish_current_target()
-            image = (self.root / TARGET).read_bytes()
-            with patch.object(time, 'time', return_value=now + 31):
-                self.worker_pass()
-        self.assertEqual((int(trace.read_text()), (self.root / TARGET).read_bytes() == image,
-                          pending_text(self.queue), verify_rows(self.root)), (1, True, '', []))
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            row, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-            self.assertEqual((row['payload']['outcome'], row['payload']['reason']),
-                             ('policy_reconciled', 'already_compiled_revision'))
 
     def test_t41_two_durable_timeouts_keep_the_source_entry_available_for_success(self):
         self.config['compile']['verify']['enabled'] = True
@@ -848,76 +734,24 @@ class ExcludedTargetSettlement(FixtureCase):
             result, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
             self.assertEqual(result['payload']['outcome'], 'cards_written')
 
-    def test_policy_recovery_invalid_json_is_not_resent_after_receipt_write_failure(self):
-        from memvane.wiki.compile import source_result
-
-        self.start_recovery_transport(failures=0)
-        invoked = []
-
-        def invalid(argv, payload, timeout, root):
-            invoked.append(payload['source']['path'])
-            return None, 'invalid_extractor_json', 0
-
-        self.extract = invalid
-        with patch.object(source_result, 'settled', side_effect=OSError('receipt write interrupted')):
-            with self.assertRaisesRegex(OSError, 'receipt write interrupted'):
-                self.worker_pass()
-        self.worker_pass()
-        self.assertEqual((invoked, pending_text(self.queue)), ([SOURCE], ''))
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            result, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-            self.assertEqual((result['payload']['outcome'], result['payload']['reason']),
-                             ('policy_reconciled', 'invalid_extractor_json'))
-
-    def test_t49_preflight_deferral_keeps_policy_recovery_available(self):
-        self.start_recovery_transport(failures=0)
-        self.answer = {'candidates': [self.candidate(TARGET, 'Canoe route', 'canoe-route')]}
-        calls = []
-
-        def deferred_once(argv, payload, timeout, root):
-            calls.append(payload['source']['path'])
-            if len(calls) == 1:
-                return None, 'resource_deferred', 75
-            return self.answer, None, 0
-
-        self.extract = deferred_once
-        self.worker_pass()
-        self.assertEqual((len(calls), verify_rows(self.root)), (1, []))
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            attempts = store.suppression_rows('paid_attempt')
-            recovery, = (item['payload'] for key, item in attempts.items() if ':policy-recovery:' in key)
-            # An unconfirmed exit spends one of the attempt's two entries and leaves the second available.
-            self.assertEqual((recovery['segmentEntries'], recovery['terminal'], 'reservation' in recovery),
-                             (1, False, False))
-        self.worker_pass()
-        self.verify_candidate(TARGET, 'Edited canoe route source.')
-        self.worker_pass()
-        self.assertEqual((calls, pending_text(self.queue), verify_rows(self.root)), ([SOURCE, SOURCE], '', []))
-
-    def test_t49_policy_recovery_replays_a_durable_answer_after_the_owner_stops(self):
-        extract = self.extract
-        self.start_recovery_transport(failures=0)
-        self.answer = {'candidates': [self.candidate(TARGET, 'Canoe route', 'canoe-route')]}
-        self.extract = extract
+    # -- K1: a saved candidate replays free; a frozen replay resumes without a model call ---------
+    def test_t49_k1_a_frozen_replay_resumes_without_a_model_call(self):
+        self.lift_exclusion(replay=True)
         before = (self.root / TARGET).read_bytes()
-
-        with patch.object(worker, '_publish_round', side_effect=OSError('owner stopped after freezing the answer')):
-            with self.assertRaisesRegex(OSError, 'after freezing the answer'):
+        with patch.object(worker, '_publish_round', side_effect=OSError('owner stopped after freezing the replay')):
+            with self.assertRaisesRegex(OSError, 'after freezing the replay'):
                 self.worker_pass()
         self.assertEqual((self.calls, verify_rows(self.root), (self.root / TARGET).read_bytes()),
-                         ([SOURCE, SOURCE], [], before))
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            receipt, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-            self.assertEqual(receipt['payload']['outcome'], 'target_excluded')
+                         ([SOURCE], [], before))
+        self.assertEqual(self.source_receipt()['outcome'], 'target_excluded')
         self.worker_pass()
         review, = verify_rows(self.root)
         self.assertEqual((review['payload']['kind'], review['payload']['targetPath']), ('replace', TARGET))
         self.verify_candidate(TARGET, 'Edited canoe route source.')
         self.worker_pass()
-        self.assertEqual((self.calls, pending_text(self.queue), verify_rows(self.root)), ([SOURCE, SOURCE], '', []))
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            receipt, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-            self.assertEqual(receipt['payload']['outcome'], 'policy_reconciled')
+        self.assertEqual((self.calls, pending_text(self.queue), verify_rows(self.root)), ([SOURCE], '', []))
+        self.assertEqual((self.source_receipt()['outcome'], self.source_receipt()['reason']),
+                         ('policy_reconciled', 'policy_reconciled'))
 
     def test_t39_branch_round_trip_is_free_until_retention_proves_the_revision_absent(self):
         text = 'A feature-only revision that returns after retention.\n'
@@ -996,25 +830,6 @@ class ExcludedTargetSettlement(FixtureCase):
         self.worker_pass()
         self.assertEqual((self.calls, verify_rows(self.root), pending_text(self.queue)), ([rel], [], ''))
 
-    def test_t49_ambiguous_policy_attempt_is_settled_without_resending(self):
-        self.start_recovery_transport(failures=0)
-        calls = []
-
-        def ambiguous(argv, payload, timeout, root):
-            calls.append(payload['source']['path'])
-            raise OSError('owner stopped after provider entry')
-
-        self.extract = ambiguous
-        with self.assertRaisesRegex(OSError, 'owner stopped after provider entry'):
-            self.worker_pass()
-        self.worker_pass()
-        self.worker_pass()
-        self.assertEqual((calls, pending_text(self.queue), verify_rows(self.root)), ([SOURCE], '', []))
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            result, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-            self.assertEqual((result['payload']['outcome'], result['payload']['reason']),
-                             ('policy_reconciled', 'policy_recovery_interrupted'))
-
     def test_t47_discovery_never_settles_a_new_edit_with_the_previous_revision_receipt(self):
         self.config['compile']['triggers'].append('post_sync_source')
         self.edit('Revision with no candidates.\n')
@@ -1044,72 +859,41 @@ class ExcludedTargetSettlement(FixtureCase):
         self.selected_pass()
         self.assertEqual((self.calls, pending_text(self.queue)), ([SOURCE, SOURCE], ''))
 
-    def test_t52_t54_terminal_transport_recovery_opens_only_a_changed_raw_revision(self):
-        trace, script = self.start_recovery_transport(failures=4)
-        self.config['compile']['triggers'].append('session_start_source')
-        now = time.time()
-        with patch.object(worker, 'resolve_extractor_argv', return_value=[sys.executable, str(script)]):
-            for elapsed, count in ((0, 1), (30, 2), (150, 3), (750, 4)):
-                with patch.object(time, 'time', return_value=now + elapsed):
-                    self.worker_pass()
-                self.assertEqual(int(trace.read_text()), count)
-            self.assertEqual((pending_text(self.queue), verify_rows(self.root)), ('', []))
-            with pipeline.open_pipeline(self.root, readonly=True) as store:
-                terminal, = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values()
-                self.assertEqual(terminal['payload']['reason'], 'policy_recovery_transport_exhausted')
-            with patch.object(time, 'time', return_value=now + 8 * 24 * 60 * 60):
-                self.assertEqual(lifecycle.run_pass(str(self.root))['enqueued'], 0)
-                self.assertEqual(pending_text(self.queue), '')
-                self.edit('Edited canoe route source.\n')
-                self.selected_pass()
-                self.assertEqual(int(trace.read_text()), 4)
-                self.edit('A different source revision for the stale card.\n')
-                self.selected_pass()
-                self.assertEqual(int(trace.read_text()), 5)
-                with pipeline.open_pipeline(self.root, readonly=True) as store:
-                    results = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND)
-                    self.assertIn(terminal, results.values())
-                    written, = (row for row in results.values() if row != terminal)
-                    self.assertEqual(written['payload']['outcome'], 'cards_written')
-                self.verify_candidate(TARGET, 'different source revision')
-                self.selected_pass()
-        self.assertEqual((int(trace.read_text()), pending_text(self.queue), verify_rows(self.root)), (5, '', []))
-
-    def test_t54_manual_recompile_updates_a_terminal_receipt_without_changing_raw_bytes(self):
-        trace, script = self.start_recovery_transport(failures=4)
-        now = time.time()
-        with patch.object(worker, 'resolve_extractor_argv', return_value=[sys.executable, str(script)]):
-            for elapsed in (0, 30, 150, 750):
-                with patch.object(time, 'time', return_value=now + elapsed):
-                    self.worker_pass()
-            with pipeline.open_pipeline(self.root, readonly=True) as store:
-                (key, terminal), = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).items()
-                self.assertEqual(terminal['payload']['reason'], 'policy_recovery_transport_exhausted')
-            self.assertEqual((int(trace.read_text()), verify_rows(self.root), pending_text(self.queue)), (4, [], ''))
-
-            card_image = (self.root / TARGET).read_bytes()
-            revisions = wiki_freshness.card_revisions(card_image.decode('utf-8'))
-            source_digest, _ = verify.manual_source_proof(self.root, self.config, revisions)
-            self.assertIsNotNone(source_digest)
-            approved = (hashlib.sha256(card_image).hexdigest(), source_digest)
-            with patch.object(workspace, 'request_compile'):
-                admitted = verify.enqueue_manual_recompile(self.root, self.config, TARGET,
-                                                            approval=approved, before_insert=lambda: True)
-            self.assertEqual(admitted['status'], 'queued', admitted)
-            with pipeline.open_pipeline(self.root, readonly=True) as store:
-                queued, = store.queued_jobs('source')
-                self.assertTrue(queued['payload']['forceRecompile'])
-            self.worker_pass()
-            self.assertEqual(int(trace.read_text()), 5)
-            self.verify_candidate(TARGET, 'Edited canoe route source.')
-            self.assert_current_publication(source_count=1, eligible=(TARGET,))
-            with pipeline.open_pipeline(self.root, readonly=True) as store:
-                (written_key, written), = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).items()
-                self.assertEqual((written_key, written['bodyHash'], written['payload']['outcome']),
-                                 (key, terminal['bodyHash'], 'cards_written'))
-            self.edit('Edited canoe route source.\n')
-            self.worker_pass()
-        self.assertEqual((int(trace.read_text()), pending_text(self.queue), verify_rows(self.root)), (5, '', []))
+    # -- K3: a closed policy receipt returns only with a manual recompile or the next revision ----
+    def test_t54_k3_a_closed_policy_receipt_returns_only_with_a_manual_recompile_or_the_next_revision(self):
+        self.lift_exclusion(replay=False)
+        self.worker_pass()
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            (key, closed), = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).items()
+        self.assertEqual((self.calls, closed['payload']['outcome'], closed['payload']['reason']),
+                         ([SOURCE], 'policy_reconciled', source_result.REPLAY_UNAVAILABLE))
+        # The same input pays nothing again: a lifecycle pass and a new event of the revision.
+        self.assertEqual(lifecycle.run_pass(str(self.root), now=time.time() + 8 * 86400)['enqueued'], 0)
+        event = self.edit('Edited canoe route source.\n')
+        self.selected_pass()
+        self.assertEqual((self.calls, pending_text(self.queue), verify_rows(self.root)), ([SOURCE], '', []))
+        self.assertEqual(self.settled()[event['eventId']]['reason'], 'source_extraction_recorded')
+        # Escape 1: an approved manual recompile extracts the recorded revision once.
+        card_image = (self.root / TARGET).read_bytes()
+        revisions = wiki_freshness.card_revisions(card_image.decode('utf-8'))
+        source_digest, _ = verify.manual_source_proof(self.root, self.config, revisions)
+        self.assertIsNotNone(source_digest)
+        with patch.object(workspace, 'request_compile'):
+            admitted = verify.enqueue_manual_recompile(self.root, self.config, TARGET, before_insert=lambda: True,
+                                                        approval=(hashlib.sha256(card_image).hexdigest(), source_digest))
+        self.assertEqual(admitted['status'], 'queued', admitted)
+        self.worker_pass()
+        self.assertEqual(self.calls, [SOURCE, SOURCE])
+        self.verify_candidate(TARGET, 'Edited canoe route source.')
+        self.assert_current_publication(source_count=1, eligible=(TARGET,))
+        with pipeline.open_pipeline(self.root, readonly=True) as store:
+            (written_key, written), = store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).items()
+        self.assertEqual((written_key, written['bodyHash'], written['payload']['outcome']),
+                         (key, closed['bodyHash'], 'cards_written'))
+        # Escape 2: a source edit is a new revision with its own extraction.
+        self.edit('A different source revision for the closed card.\n')
+        self.worker_pass()
+        self.assertEqual((len(self.calls), pending_text(self.queue)), (3, ''))
 
     def tagged_writer(self, name, *, domain='compile'):
         repo = Path(__file__).resolve().parents[5]
@@ -2504,11 +2288,10 @@ with patch.object(workspace, 'selected', return_value=bound), patch.object(works
         self.assertEqual([(job['source']['path'], job['contentRevision']) for job in jobs
                           if job['source']['path'] == SOURCE], [(SOURCE, revision)])
 
-
     # -- main 통합 (progress doc 「main 통합: job 범위 답과 인계」) --------------------------
     # Each job keeps its own CompileWork. These cells drive the real claim path and writers:
     # a dead owner's claim dropped past the requeue limit, a new event of the same revision,
-    # the policy recovery's binding row and a row the v1.1.16 worker wrote.
+    # a receipt replay and a row the v1.1.16 worker wrote.
     def source_receipt(self):
         with pipeline.open_pipeline(self.root, readonly=True) as store:
             rows = list(store.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND).values())
@@ -2582,30 +2365,23 @@ with patch.object(workspace, 'selected', return_value=bound), patch.object(works
         self.worker_pass()
         self.assertEqual((len(self.calls), self.cards()), (3, ['canoe-route.md']))
 
-    # -- H3: the policy recovery's paid row outlives its dropped job ---------------------
-    def test_h3_a_left_policy_recovery_entry_settles_the_next_job_unpaid(self):
-        trace, script = self.start_recovery_transport(failures=0)
-        stopped = []
-
-        def stop(argv, payload, timeout, root):
-            stopped.append(payload['source']['path'])
-            raise OSError('owner stopped after provider entry')
-
-        self.extract = stop
-        with self.assertRaisesRegex(OSError, 'owner stopped'):
-            self.worker_pass()
+    # -- H3: a dropped replay owner leaves the receipt's free replay for the next job -----------
+    def test_h3_a_dropped_replay_owner_leaves_a_free_replay_for_the_next_job(self):
+        self.lift_exclusion(replay=True)
+        with patch.object(worker, '_publish_round', side_effect=OSError('owner stopped before the replay write')):
+            with self.assertRaisesRegex(OSError, 'before the replay write'):
+                self.worker_pass()
         dropped = self.open_job_id()
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            first, = (key for key in store.suppression_rows(PAID_ATTEMPT_KIND) if ':policy-recovery:' in key)
-        self.assertTrue(first.startswith(f'compile:{dropped}:'))
         self.drop_exhausted_claim()
-        self.extract = lambda *args: self.fail('a left recovery entry is not sent again')
+        self.extract = lambda *args: self.fail('a replay never calls the model')
         self.edit('Edited canoe route source.\n')
-        for _ in range(2):
-            self.worker_pass()
-        self.assertEqual((stopped, pending_text(self.queue), verify_rows(self.root)), ([SOURCE], '', []))
-        self.assertEqual((self.source_receipt()['outcome'], self.source_receipt()['reason']),
-                         ('policy_reconciled', 'policy_recovery_interrupted'))
+        self.worker_pass()
+        review, = verify_rows(self.root)
+        self.assertEqual((review['payload']['kind'], review['payload']['targetPath']), ('replace', TARGET))
+        self.verify_candidate(TARGET, 'Edited canoe route source.')
+        self.worker_pass()
+        self.assertEqual((self.calls, pending_text(self.queue), verify_rows(self.root)), ([SOURCE], '', []))
+        self.assertEqual(self.source_receipt()['outcome'], 'policy_reconciled')
         self.assertNotEqual(self.source_receipt()['jobId'], dropped)
 
     # -- H4: a v1.1.16 worker's entered row, then the current worker -----------------------
@@ -2652,6 +2428,40 @@ with patch.object(engines, 'run_extractor', side_effect=extract), patch.object(w
             self.worker_pass()
         self.assertEqual((self.calls, self.cards(), pending_text(self.queue)), ([SOURCE], ['canoe-route.md'], ''))
         self.assertEqual(self.source_receipt()['outcome'], 'cards_written')
+
+    # -- r5 P1-2 (PROBE4): a no-charge refund restores the revision's crash slot ---------------
+    def test_r5_p1_2_a_no_charge_refund_does_not_reopen_the_revision_crash_retry(self):
+        from memvane.kernel.resource_deferred import ResourceDeferred
+
+        real_extractor = engines.run_extractor  # The adapter boundary, captured before the pass patches it.
+        steps = []
+
+        def extract(argv, payload, timeout, root):
+            # After an owner stops, the next entry is refused before start, then stops after entry.
+            if steps and steps[-1] == 'stopped':
+                steps.append('refused')
+                # The execution boundary attaches admission evidence to an unspawned deferral.
+                with patch('memvane.runtime.api.provider_run', side_effect=ResourceDeferred('admission')):
+                    return real_extractor(argv, payload, timeout, root)
+            steps.append('stopped')
+            raise OSError('owner stopped after provider entry')
+
+        self.extract = extract
+        text = 'A revision whose owners are refused once and then stop.\n'
+        for _ in range(3):
+            self.edit(text)
+            for _ in range(3):
+                try:
+                    self.worker_pass()
+                except OSError:
+                    break
+            with pipeline.open_pipeline(self.root, readonly=True) as store:
+                if store.queued_jobs('source'):
+                    self.drop_exhausted_claim()
+        # Two unreturned entries spend the revision: the third owner sends nothing.
+        self.assertEqual((steps, pending_text(self.queue), verify_rows(self.root)),
+                         (['stopped', 'refused', 'stopped'], '', []))
+        self.assertEqual(self.source_receipt()['outcome'], 'interrupted')
 
     # -- C: a writer terminal closes the same input, and both escapes stay open ------------
     def test_c_writer_terminal_closes_the_same_input_and_keeps_both_escapes(self):
@@ -2707,196 +2517,9 @@ with patch.object(engines, 'run_extractor', side_effect=extract), patch.object(w
         self.assertEqual((self.calls, pending_text(self.queue)), ([SOURCE], ''))
         self.assertIn(event['eventId'], self.settled())
 
-    # -- r4 리뷰: 정책 복구의 유료 행, claim fence, CompileWork 재시도 -----------------------
-    # Every cell drives the real worker and writer. The paid row under the binding's job key
-    # is the recovery's one opportunity: deletion paths, claims and retries keep it bounded.
-    def recovery_rows(self):
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            return {key: row['payload'] for key, row in store.suppression_rows(PAID_ATTEMPT_KIND).items()
-                    if ':policy-recovery:' in key}
-
-    def stop_recovery_entry(self):
-        """H3's start: the recovery job enters the provider and its owner stops."""
-        self.start_recovery_transport(failures=0)
-        stopped = []
-
-        def stop(argv, payload, timeout, root):
-            stopped.append(payload['source']['path'])
-            raise OSError('owner stopped after provider entry')
-
-        self.extract = stop
-        with self.assertRaisesRegex(OSError, 'owner stopped'):
-            self.worker_pass()
-        self.assertEqual(len(self.recovery_rows()), 1)
-        return stopped
-
-    def assert_next_job_settles_unpaid(self, stopped):
-        self.extract = lambda *args: self.fail('a left recovery entry is not sent again')
-        self.edit('Edited canoe route source.\n')
-        for _ in range(2):
-            self.worker_pass()
-        self.assertEqual((stopped, pending_text(self.queue), verify_rows(self.root)), ([SOURCE], '', []))
-        self.assertEqual((self.source_receipt()['outcome'], self.source_receipt()['reason']),
-                         ('policy_reconciled', 'policy_recovery_interrupted'))
-        self.assertEqual(self.recovery_rows(), {})
-
-    # P1-1 b1: thirty days of retention after the owner was dropped.
-    def test_r4_b1_retention_keeps_a_left_recovery_entry_until_its_receipt_settles(self):
-        stopped = self.stop_recovery_entry()
-        self.drop_exhausted_claim()
-        later = time.time() + 31 * 86400
-        report = pipeline.maintain(self.root, wiki_root=self.project.wiki, source_roots=[self.root],
-                                   now=lambda: later)
-        self.assertNotIn('stopped', report)
-        self.assertEqual(len(self.recovery_rows()), 1)
-        self.assert_next_job_settles_unpaid(stopped)
-
-    # P1-1 b2: the owner ends normally while its source is excluded (finish_claim, zero days).
-    def test_r4_b2_a_finished_owner_keeps_its_recovery_entry_across_a_source_toggle(self):
-        stopped = self.stop_recovery_entry()
-        self.set_source_rules('/' + SOURCE)
-        self.worker_pass()
-        self.assertEqual(pending_text(self.queue), '')
-        self.assertEqual(len(self.recovery_rows()), 1)
-        self.set_source_rules()
-        self.assert_next_job_settles_unpaid(stopped)
-
-    # P1-1 b3: three transport failures, a toggle, then the schedule continues to four sends.
-    def test_r4_b3_transport_failures_survive_a_source_toggle(self):
-        trace, script = self.start_recovery_transport(failures=10)
-        now = time.time()
-        with patch.object(worker, 'resolve_extractor_argv', return_value=[sys.executable, str(script)]):
-            for elapsed in (0, 30, 150):
-                with patch.object(time, 'time', return_value=now + elapsed):
-                    self.worker_pass()
-            self.assertEqual(int(trace.read_text()), 3)
-            self.set_source_rules('/' + SOURCE)
-            with patch.object(time, 'time', return_value=now + 151):
-                self.worker_pass()
-            self.assertEqual(pending_text(self.queue), '')
-            self.set_source_rules()
-            self.edit('Edited canoe route source.\n')
-            for elapsed in (152, 749, 750, 1400, 2100):
-                with patch.object(time, 'time', return_value=now + elapsed):
-                    self.worker_pass()
-        self.assertEqual(int(trace.read_text()), 4)
-        self.assertEqual((self.source_receipt()['outcome'], self.source_receipt()['reason']),
-                         ('policy_reconciled', 'policy_recovery_transport_exhausted'))
-        self.assertEqual((pending_text(self.queue), verify_rows(self.root), self.recovery_rows()), ('', [], {}))
-
-    def cross_job_recovery(self, *, failures):
-        """Job A's recovery records one transport failure and is dropped; a new event's job owns the next send."""
-        trace, script = self.start_recovery_transport(failures=failures)
-        now = time.time()
-        with patch.object(worker, 'resolve_extractor_argv', return_value=[sys.executable, str(script)]), \
-                patch.object(time, 'time', return_value=now):
-            self.worker_pass()
-        self.assertEqual(int(trace.read_text()), 1)
-        first = self.open_job_id()
-        self.drop_exhausted_claim()
-        self.edit('Edited canoe route source.\n')
-        key, = self.recovery_rows()
-        self.assertTrue(key.startswith(f'compile:{first}:'))
-        return trace, script, now
-
-    def steal_claim(self):
-        job_id = job_extraction.SOURCE_JOB_ID.get()
-        self.assertIsNotNone(job_id)
-        with pipeline.open_pipeline(self.root) as store, store._write_tx() as cur:
-            cur.execute('UPDATE compile_jobs SET claim_token=? WHERE job_id=?', (uuid.uuid4().hex, job_id))
-
-    def lose_claim_around_reserve(self, trace, script, now, *, before):
-        reserve = source_result.reserve
-
-        def reserve_losing_claim(*args, **kwargs):
-            if before:
-                self.steal_claim()
-            binding = reserve(*args, **kwargs)
-            if not before:
-                self.steal_claim()
-            return binding
-
-        with patch.object(worker, 'resolve_extractor_argv', return_value=[sys.executable, str(script)]), \
-                patch.object(source_result, 'reserve', side_effect=reserve_losing_claim), \
-                patch.object(time, 'time', return_value=now + 31):
-            try:
-                self.worker_pass()
-            except (OSError, PipelineError):
-                pass  # The worker that lost its claim may stop; only the provider entries count.
-        self.assertEqual(int(trace.read_text()), 1)
-        payload, = self.recovery_rows().values()
-        self.assertEqual(payload['transport']['count'], 1)
-
-    # P2-1 a1: the replacement owner loses its claim before the provider call.
-    def test_r4_a1_a_lost_claim_before_the_cross_job_recovery_call_sends_nothing(self):
-        self.lose_claim_around_reserve(*self.cross_job_recovery(failures=1), before=False)
-
-    def test_r4_a1_a_lost_claim_before_the_cross_job_reservation_sends_nothing(self):
-        self.lose_claim_around_reserve(*self.cross_job_recovery(failures=1), before=True)
-
-    # P2-1 a2: the claim is lost while the provider runs; its failure belongs to no owner.
-    def test_r4_a2_a_lost_claim_during_the_cross_job_call_keeps_the_transport_count(self):
-        trace, script, now = self.cross_job_recovery(failures=2)
-        run = self.extract
-
-        def lose_then_send(*args):
-            self.steal_claim()
-            return run(*args)
-
-        self.extract = lose_then_send
-        with patch.object(worker, 'resolve_extractor_argv', return_value=[sys.executable, str(script)]), \
-                patch.object(time, 'time', return_value=now + 31):
-            try:
-                self.worker_pass()
-            except (OSError, PipelineError):
-                pass
-        self.assertEqual(int(trace.read_text()), 2)
-        payload, = self.recovery_rows().values()
-        self.assertEqual(payload['transport']['count'], 1)
-
-    # P3-1: the replacement job reports the bound recovery's transport wait.
-    def test_r4_p3_1_a_replacement_job_waits_for_the_bound_recovery_transport(self):
-        trace, script, now = self.cross_job_recovery(failures=1)
-        with patch.object(worker, 'resolve_extractor_argv', return_value=[sys.executable, str(script)]), \
-                patch.object(time, 'time', return_value=now + 5):
-            self.worker_pass()
-        self.assertEqual(int(trace.read_text()), 1)
-        job_id = self.open_job_id()
-        with pipeline.open_pipeline(self.root, readonly=True) as store:
-            category, due = store.job_provider_availability('source', job_id, ('claude',),
-                                                            store.provider_limits(), now + 6)
-        self.assertEqual(category, 'settlementWaiting')
-        self.assertAlmostEqual(due, now + 30, delta=1)
-
-    # P3-2 (design check): a policy recovery's one paid generation is spent by a writer response rejection.
-    def test_r4_p3_2_a_rejected_recovery_response_spends_the_one_paid_generation(self):
-        self.start_recovery_transport(failures=0)
-        sent = []
-
-        def respond(argv, payload, timeout, root):
-            sent.append(payload['source']['path'])
-            return {'candidates': [{'title': 'Canoe route', 'targetPath': TARGET}]}, None, 0
-
-        self.extract = respond
-        for _ in range(3):
-            self.worker_pass()
-        self.assertEqual((sent, pending_text(self.queue), verify_rows(self.root)), ([SOURCE], '', []))
-        self.assertEqual((self.source_receipt()['outcome'], self.source_receipt()['reason']),
-                         ('policy_reconciled', 'writer_response_rejected'))
-
-    def recovery_answered(self):
-        """The recovery's paid answer, then a writer that finds the target in a different state."""
-        self.start_recovery_transport(failures=0)
-        answer = {'candidates': [self.candidate(TARGET, 'Canoe route', 'canoe-route')]}
-
-        def respond(argv, payload, timeout, root):
-            self.calls.append(payload['source']['path'])
-            return json.loads(json.dumps(answer)), None, 0
-
-        self.extract = respond
-
+    # -- K1 fence: a replay writes only onto the target image it was captured against -----------
     def rewrite_target(self):
-        """The target's machine section changes to a newer image; it stays a card the recovery could write.
+        """The target's machine section changes to a newer image; it stays a card a replay could write.
 
         Returns the new image and the review rows at that point."""
         card = self.root / TARGET
@@ -2905,63 +2528,66 @@ with patch.object(engines, 'run_extractor', side_effect=extract), patch.object(w
         card.write_bytes(before.replace(b'Synthetic seed fact.', b'A newer synthetic fact.', 1))
         return card.read_bytes(), verify_rows(self.root)
 
-    # P1-2 4A: the target image changes while the recovery's answer is written.
-    def test_r4_4a_a_target_changed_under_the_recovery_writer_closes_without_a_stale_write(self):
-        self.recovery_answered()
+    def assert_replay_closed(self, after):
+        """``after`` holds the (card image, review rows) the target has after the other writer."""
+        image, reviews = after
+        card = self.root / TARGET
+        self.assertEqual(card.read_bytes() if card.exists() else None, image)
+        self.assertEqual((self.calls, pending_text(self.queue), verify_rows(self.root)), ([SOURCE], '', reviews))
+        self.assertEqual((self.source_receipt()['outcome'], self.source_receipt()['reason']),
+                         ('policy_reconciled', source_result.REPLAY_UNAVAILABLE))
+
+    def change_under_the_replay_writer(self, change):
+        self.lift_exclusion(replay=True)
         writer, images = self.real_writer, []
 
         def change_then_write(root, candidate, **kwargs):
             if candidate.get('_policyRecovery') and not images:
-                images.append(self.rewrite_target())
+                images.append(change())
             return writer(root, candidate, **kwargs)
 
         with patch.object(self, 'real_writer', side_effect=change_then_write):
-            self.assert_recovery_closed_without_writing_after(images)
-
-    def assert_recovery_closed_without_writing_after(self, images):
-        """``images`` holds the (card image, review rows) the target has after the other writer."""
-        now = time.time()
-        for elapsed in (0, 35, 160, 800):
-            with patch.object(time, 'time', return_value=now + elapsed):
+            # The first pass closes the ordinal; later passes find nothing to do (P3-2).
+            self.worker_pass()
+            self.assert_replay_closed(images[0])
+            for _ in range(2):
                 self.worker_pass()
-        card = self.root / TARGET
-        image, reviews = images[0]
-        self.assertEqual(card.read_bytes() if card.exists() else None, image)
-        self.assertEqual((self.calls, pending_text(self.queue), verify_rows(self.root)), ([SOURCE, SOURCE], '', reviews))
-        self.assertEqual(self.source_receipt()['outcome'], 'policy_reconciled')
+        self.assert_replay_closed(images[0])
 
-    # P1-2 4B: the target is deleted while the recovery's answer is written.
-    def test_r4_4b_a_target_deleted_under_the_recovery_writer_is_not_resurrected(self):
-        self.recovery_answered()
-        writer, images = self.real_writer, []
+    def delete_target(self):
+        (self.root / TARGET).unlink()
+        return None, []
 
-        def delete_then_write(root, candidate, **kwargs):
-            if candidate.get('_policyRecovery') and not images:
-                (self.root / TARGET).unlink()
-                images.append((None, []))
-            return writer(root, candidate, **kwargs)
+    # 4A: the target image changes while the replay is written.
+    def test_k1_4a_a_target_changed_under_the_replay_writer_closes_without_a_stale_write(self):
+        self.change_under_the_replay_writer(self.rewrite_target)
 
-        with patch.object(self, 'real_writer', side_effect=delete_then_write):
-            self.assert_recovery_closed_without_writing_after(images)
+    # 4B: the target is deleted while the replay is written.
+    def test_k1_4b_a_target_deleted_under_the_replay_writer_is_not_resurrected(self):
+        self.change_under_the_replay_writer(self.delete_target)
 
-    def stop_after_recovery_answer(self):
-        self.recovery_answered()
+    def stop_after_replay_answer(self):
+        self.lift_exclusion(replay=True)
         with patch.object(worker, '_publish_round', side_effect=OSError('stop before the first write')):
             with self.assertRaisesRegex(OSError, 'stop before the first write'):
                 self.worker_pass()
         self.assertEqual(self.source_receipt()['outcome'], 'target_excluded')
 
-    # P1-2: the owner stops with the recovery's answer held; the target changes before it resumes.
-    def test_r4_4c_a_held_recovery_answer_is_not_bound_to_a_newer_target_image(self):
-        self.stop_after_recovery_answer()
-        self.assert_recovery_closed_without_writing_after([self.rewrite_target()])
-        self.assertEqual(self.source_receipt()['reason'], 'policy_recovery_target_changed')
+    # 4C: the owner stops with the frozen replay; the target changes before it resumes.
+    def test_k1_4c_a_frozen_replay_is_not_written_over_a_newer_target_image(self):
+        self.stop_after_replay_answer()
+        after = self.rewrite_target()
+        for _ in range(3):
+            self.worker_pass()
+        self.assert_replay_closed(after)
 
-    def test_r4_4d_a_held_recovery_answer_does_not_resurrect_a_deleted_target(self):
-        self.stop_after_recovery_answer()
-        (self.root / TARGET).unlink()
-        self.assert_recovery_closed_without_writing_after([(None, [])])
-        self.assertEqual(self.source_receipt()['reason'], 'policy_recovery_target_changed')
+    # 4D: the owner stops with the frozen replay; the target is deleted before it resumes.
+    def test_k1_4d_a_frozen_replay_does_not_resurrect_a_deleted_target(self):
+        self.stop_after_replay_answer()
+        after = self.delete_target()
+        for _ in range(3):
+            self.worker_pass()
+        self.assert_replay_closed(after)
 
     def owner_passes(self, count, stop='owner stopped after provider entry'):
         """Worker passes whose provider entries all stop; an owner that stopped returns its job."""
@@ -3046,8 +2672,8 @@ with patch.object(engines, 'run_extractor', side_effect=extract), patch.object(w
         self.worker_pass()
         self.assertEqual(len(self.calls), 4)
 
-    # P2-3: a survivor refresh of a recorded revision is not taken over by its open policy recovery.
-    def test_r4_b1_survivor_refresh_is_not_taken_over_by_an_open_policy_recovery(self):
+    # A survivor refresh of a recorded revision does not take over the receipt's open replay.
+    def test_r4_b1_survivor_refresh_does_not_take_over_an_open_policy_replay(self):
         deleted, shared = 'docs/deleted.md', '.memvane/wiki/concepts/shared-card.md'
         self.project.write_note(deleted, 'A co-source that is deleted later.\n')
         self.seed_card(TARGET, 'Canoe route', 'canoe-route', SOURCE, EXCLUDED)
@@ -3074,7 +2700,7 @@ with patch.object(engines, 'run_extractor', side_effect=extract), patch.object(w
                                                             engine='claude')['queued'], 1)
         for _ in range(2):
             self.worker_pass()
-        # The survivor refresh extracts once and writes the shared card, not the recovery's target.
+        # The survivor refresh extracts once and writes the shared card, not the replay's target.
         self.assertEqual((self.calls, self.writes), ([SOURCE, SOURCE], [(shared, 'updated')]))
         self.assertEqual([row['payload']['targetPath'] for row in verify_rows(self.root)], [shared])
         self.verify_candidate(shared, 'Revised synthetic fact.')
@@ -3082,7 +2708,7 @@ with patch.object(engines, 'run_extractor', side_effect=extract), patch.object(w
             self.worker_pass()
         self.assertEqual((self.calls, pending_text(self.queue)), ([SOURCE, SOURCE], ''))
         self.assertNotIn(deleted, (self.root / shared).read_text(encoding='utf-8'))
-        # The open recovery stays for a later job of the revision.
+        # The open replay stays for a later job of the revision.
         self.assertEqual((self.source_receipt()['outcome'], [item['target'] for item in self.source_receipt()['pending']]),
                          ('target_excluded', [TARGET]))
 

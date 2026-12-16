@@ -105,9 +105,6 @@ function SkipPathsStatus({settings}: {settings: ProjectSettingsState | null}) {
     {settings.skipPathIssues?.map(issue => <p key={issue.line}>
       {issue.line}행 · {safeText(issue.reason)}{issue.scope === null ? '' : ` · ${safeText(issue.scope)}`}
     </p>)}
-    {(settings.policyRecoveryExhausted ?? 0) > 0 && <p role="status">
-      제외 해제 후 전송 실패로 복구를 종료한 원문 {formatCount(settings.policyRecoveryExhausted ?? 0)}건
-    </p>}
   </>;
 }
 

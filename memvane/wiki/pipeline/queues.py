@@ -227,10 +227,8 @@ class JobQueueMixin:
                     settle_regeneration_source(cur, job_id, now)
                     prefix = _paid_job_prefix(queue, job_id)
                     # Rule 1: clean completed entries with the owner. Retention keeps terminal evidence.
-                    # A policy recovery's entries belong to its receipt, which later jobs continue.
                     cur.execute("DELETE FROM suppressions WHERE kind=? AND key>=? AND key<? "
-                                "AND COALESCE(json_extract(payload_json, '$.terminal'), 0)=0 "
-                                "AND key NOT GLOB '*:policy-recovery:*'",
+                                "AND COALESCE(json_extract(payload_json, '$.terminal'), 0)=0",
                                 (PAID_ATTEMPT_KIND, prefix, prefix + '\uffff'))
                     cur.execute("DELETE FROM backfill_checkpoints WHERE CASE WHEN json_valid(state_json) THEN "
                                 "COALESCE(json_extract(state_json, '$.binding.sourceJobId'), "

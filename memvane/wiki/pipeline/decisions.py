@@ -45,14 +45,13 @@ def _write_progress(cur, kind, key, digest, payload, now):
     )
 
 
-def _owns_paid_claim(cur, key, claim_token, claim_job=None):
+def _owns_paid_claim(cur, key, claim_token):
     if claim_token is None:
         return True
     role, job_id, _ = key.split(':', 2)
     table = {'compile': 'compile_jobs', 'verify': 'verify_jobs'}[role]
-    # ``claim_job`` is the current owner when the key keeps an earlier job's id (a policy recovery).
     return cur.execute(f"SELECT 1 FROM {table} WHERE job_id=? AND state='claimed' AND claim_token=?",
-                       (claim_job or job_id, claim_token)).fetchone() is not None
+                       (job_id, claim_token)).fetchone() is not None
 
 
 def insert_generation(cur, row: dict, origin_key: str | None, now: int) -> int:
@@ -497,12 +496,13 @@ class DecisionLedgerMixin:
     def transport_job_wait(self, queue, job_id, now, *, engines=None):
         if not job_id or queue not in ('source', 'verify') or (engines is not None and not engines):
             return False, None
-        # A source job also waits on the recovery entries it continues under an earlier job's key.
-        prefixes = {_paid_job_prefix(queue, job_id), *(self._source_recovery_prefixes(job_id) if queue == 'source' else ())}
-        waiting = [(engine, due) for prefix in sorted(prefixes) for engine, due in self._conn.execute(
-            "SELECT json_extract(payload_json,'$.transport.engine'), json_extract(payload_json,'$.transport.due') "
-            "FROM suppressions WHERE kind=? AND key>=? AND key<? AND json_type(payload_json,'$.transport')='object'",
-            (PAID_ATTEMPT_KIND, prefix, prefix + '\uffff')) if due is not None and due > now]
+        prefix = _paid_job_prefix(queue, job_id)
+        rows = self._conn.execute(
+            "SELECT json_extract(payload_json,'$.transport.engine'), "
+            "json_extract(payload_json,'$.transport.due') FROM suppressions "
+            "WHERE kind=? AND key>=? AND key<? AND json_type(payload_json,'$.transport')='object'",
+            (PAID_ATTEMPT_KIND, prefix, prefix + '\uffff'))
+        waiting = [(engine, due) for engine, due in rows if due is not None and due > now]
         if engines is not None:
             planned = set(engines)
             waiting = [(engine, due) for engine, due in waiting if engine in planned]
@@ -510,12 +510,11 @@ class DecisionLedgerMixin:
                 return False, None
         return bool(waiting), min((due for _, due in waiting if due is not None), default=None)
 
-    def note_transport_failure(self, key, proof, engine, *, now, reservation, claim_token=None,
-                               source_guard=None, claim_job=None):
+    def note_transport_failure(self, key, proof, engine, *, now, reservation, claim_token=None, source_guard=None):
         with self._write_tx() as cur:
             entry = self.get_suppression(PAID_ATTEMPT_KIND, key)
             prev = entry['payload'] if entry and entry['bodyHash'] == proof else {}
-            if prev.get('reservation') != reservation or not _owns_paid_claim(cur, key, claim_token, claim_job):
+            if prev.get('reservation') != reservation or not _owns_paid_claim(cur, key, claim_token):
                 return None
             count = (prev.get('transport') or {}).get('count', 0) + 1
             waits = (30, 120, 600)
@@ -538,11 +537,11 @@ class DecisionLedgerMixin:
                         "AND json_extract(payload_json,'$.transport.due')>0",
                         (PAID_ATTEMPT_KIND, started_ns, engine))
 
-    def track_paid_attempt(self, key, proof, *, outcome=None, reservation=None, claim_token=None, claim_job=None,
+    def track_paid_attempt(self, key, proof, *, outcome=None, reservation=None, claim_token=None,
                            no_charge=None, provider_limit=None, single_entry=False, source_guard=None):
         """Reserve one entry or settle only the current attempt's evidence."""
         with self._write_tx() as cur:
-            if not _owns_paid_claim(cur, key, claim_token, claim_job):
+            if not _owns_paid_claim(cur, key, claim_token):
                 return None
             entry = self.get_suppression(PAID_ATTEMPT_KIND, key)
             prev = entry['payload'] if entry and entry['bodyHash'] == proof else {}
@@ -573,7 +572,8 @@ class DecisionLedgerMixin:
                     progress['failure'] = outcome
                     if source_guard is not None:
                         # A returned failure is known; only an unreturned call spends the revision's crash retry.
-                        self._release_source_entry(cur, source_guard)
+                        # A no-charge refund sent nothing: it restores the slot as it was before this entry.
+                        self._release_source_entry(cur, source_guard, refund=no_charge is not None)
             progress.update(segmentEntries=slots, terminal=terminal)
             _write_progress(cur, PAID_ATTEMPT_KIND, key, proof, progress, time.time_ns())
             return not terminal

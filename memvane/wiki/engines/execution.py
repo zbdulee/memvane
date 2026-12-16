@@ -396,32 +396,13 @@ def extract_limit(engine, stdout, stderr):
 class _PaidEntry:
     """One call's fence: its slot reservation, claim and the source-level guards that bound re-entry."""
 
-    def __init__(self, claim_token=None, single_entry=False, policy_recovery=False, source_guard=None,
-                 claim_job=None):
+    def __init__(self, claim_token=None, single_entry=False, source_guard=None):
         self.reservation = uuid.uuid4().hex
-        self.claim_token, self.single_entry, self.claim_job = claim_token, single_entry, claim_job
-        self.policy_recovery, self.source_guard = policy_recovery, source_guard
+        self.claim_token, self.single_entry, self.source_guard = claim_token, single_entry, source_guard
 
     def fence(self, **extra):
         guard = {'source_guard': self.source_guard} if self.source_guard is not None else {}
-        owner = {'claim_job': self.claim_job} if self.claim_job is not None else {}
-        return {'reservation': self.reservation, 'claim_token': self.claim_token, **guard, **owner, **extra}
-
-    def stalled(self, transport=False):
-        if not self.policy_recovery:
-            return 'paid_attempt_stalled'
-        # A policy recovery settles its receipt instead of holding the revision on a closed slot.
-        return 'policy_recovery_transport_exhausted' if transport else 'policy_recovery_interrupted'
-
-
-def _policy_recovery_hold(entry, progress):
-    if not entry.policy_recovery:
-        return None
-    if progress.get('reservation') is not None or progress.get('entered') is True:
-        return 'policy_recovery_interrupted'  # An earlier recovery call never returned.
-    if progress.get('failure') == 'invalid_extractor_json':
-        return 'invalid_extractor_json'
-    return None
+        return {'reservation': self.reservation, 'claim_token': self.claim_token, **guard, **extra}
 
 
 def _start_paid_attempt(store, engine, key, proof, admit, entry):
@@ -433,10 +414,7 @@ def _start_paid_attempt(store, engine, key, proof, admit, entry):
         closed = store.track_paid_attempt(key, proof, **entry.fence(single_entry=True))
         return ('paid_attempt_stalled' if closed is False else 'paid_attempt_raced'), None
     if progress.get('terminal') or (wait is not None and wait['due'] is None):
-        return entry.stalled(transport=wait is not None), None
-    hold = _policy_recovery_hold(entry, progress)
-    if hold is not None:
-        return hold, None
+        return 'paid_attempt_stalled', None
     if wait is not None and wait['due'] > time.time():
         return TRANSPORT_WAIT_REASON, None
     if not store.provider_attempt_allowed(engine, key, proof, time.time()):
@@ -449,20 +427,17 @@ def _start_paid_attempt(store, engine, key, proof, admit, entry):
     # Rule 1: a call may enter only after its current claim reserves a slot.
     reserved = store.track_paid_attempt(key, proof, **entry.fence(single_entry=entry.single_entry))
     if not reserved:
-        return (entry.stalled() if reserved is False else 'paid_attempt_raced'), None
+        return ('paid_attempt_stalled' if reserved is False else 'paid_attempt_raced'), None
     return None, started
 
 
 def call_paid(root, engine, key, proof, invoke, *, admit=None, claim_token=None, single_entry=False,
-              policy_recovery=False, source_guard=None, claim_job=None):
-    """Fence a paid attempt before invocation and retain its failure evidence.
-
-    ``claim_job`` is the claimed job that owns this call when ``key`` keeps an earlier job's id.
-    """
+              source_guard=None):
+    """Fence a paid attempt before invocation and retain its failure evidence."""
     from memvane.wiki.pipeline import api as pipeline
 
     refresh_provider_auth(root)
-    entry = _PaidEntry(claim_token, single_entry, policy_recovery, source_guard, claim_job)
+    entry = _PaidEntry(claim_token, single_entry, source_guard)
     with pipeline.open_pipeline(root) as store:
         reason, started = _start_paid_attempt(store, engine, key, proof, admit, entry)
         if reason is not None:
@@ -501,14 +476,14 @@ def _settle_paid_attempt(store, engine, key, proof, entry, started, auth_revisio
         retry = store.note_transport_failure(key, proof, engine, now=time.time(), **entry.fence())
         if retry is None:
             return None, 'paid_attempt_raced', None
-        return None, TRANSPORT_WAIT_REASON if retry and not entry.single_entry else entry.stalled(True), code
+        return None, TRANSPORT_WAIT_REASON if retry and not entry.single_entry else 'paid_attempt_stalled', code
     else:
         # Rule 1: release only this slot, atomically with any trusted provider gate.
         recorded = store.track_paid_attempt(key, proof, **entry.fence(
             outcome='extractor_unavailable' if code == 127 else str(reason),
             no_charge=evidence, provider_limit=limit_update))
         if not recorded:
-            return None, entry.stalled() if recorded is False else 'paid_attempt_raced', None
+            return None, 'paid_attempt_stalled' if recorded is False else 'paid_attempt_raced', None
     return result, str(reason) if reason is not None else None, code
 
 

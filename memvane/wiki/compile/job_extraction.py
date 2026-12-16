@@ -121,16 +121,6 @@ def _attempt_candidates(plan, continuing, work, *, only_engine=None):
 def _call_generation(root, job, target, revision, engine, argv, payload, timeout,
                      budget, run_extractor, fallback, attempts, record):
     key, proof = _attempt_identity(job, target, revision, engine, 'generation')
-    recovery = source_result.RECOVERY.get()
-    opts = {'claim_token': SOURCE_CLAIM.get(), 'single_entry': bool(job.get('_recheckRegeneration'))}
-    if recovery is not None:
-        owner = SOURCE_JOB_ID.get()
-        binding = source_result.reserve(root, recovery, engine, owner or job.get('ts'), opts['claim_token'])
-        key = source_result.recovery_attempt_key(binding, proof)
-        # The binding keeps the first job's key; the current claimed job fences every entry and result.
-        opts.update(policy_recovery=True, claim_job=owner)
-    else:
-        opts['source_guard'] = source_result.CRASH_GUARD.get()
 
     def invoke():
         if budget is not None:
@@ -139,7 +129,8 @@ def _call_generation(root, job, target, revision, engine, argv, payload, timeout
 
     return call_paid(root, engine, key, proof, invoke,
                      admit=lambda: _admit_attempt(budget, fallback, job, target, revision, attempts, record),
-                     **opts)
+                     claim_token=SOURCE_CLAIM.get(), single_entry=bool(job.get('_recheckRegeneration')),
+                     source_guard=source_result.CRASH_GUARD.get())
 
 
 def _attempts(root, compile_cfg, job, target, revision, selected_route, plan, *,
@@ -244,7 +235,7 @@ def extract(root, compile_cfg, job, target, revision, selected_route, plan, *,
     if reason in (LIMIT_REASON, TRANSPORT_WAIT_REASON):
         record('deferred', reason)
         return False, True, []
-    if reason in ('paid_attempt_stalled', 'policy_recovery_transport_exhausted', 'policy_recovery_interrupted'):
+    if reason == 'paid_attempt_stalled':
         record('skipped', reason)
         job['_backfillSkipped'] = True
         return True, False, []
@@ -286,7 +277,7 @@ def extraction_retry_available(root, job, target, revision, engine):
     from memvane.wiki.pipeline import api as pipeline
 
     if source_result.RECOVERY.get() is not None:
-        # A policy recovery has one paid generation: any returned response spends it.
+        # A receipt replay called no model; a rejected replay closes instead of paying for one.
         return False
     key, proof = _attempt_identity(job, target, revision, engine, 'generation')
     with pipeline.open_pipeline(root, readonly=True) as store:

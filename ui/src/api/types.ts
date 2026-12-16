@@ -856,7 +856,6 @@ export interface ProjectSettingsState {
     mode?: string; state?: string; reason?: string; cursorReason?: string; cursorWrite?: string; cursorArchive?: string;
     rediscoveredRevisions?: number; receiptHits?: number; workerFreeKeys?: number; pendingRevisions?: number;
   } | null;
-  policyRecoveryExhausted?: number | null;
 }
 
 export interface ProjectSettingsPreview {

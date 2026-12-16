@@ -828,8 +828,6 @@ def _extract_for_job(root, config, compile_cfg, job, target, source_revision, se
     else:
         engine = _configured_generation_engine(job, frozen, continuing)
     engines = generation_engine_order(engine)
-    recovery = source_result.RECOVERY.get()
-    engine, engines = source_result.recovery_engines(recovery, engine, engines)
     prior_attempts = job_extraction.fallback_attempts(job, target, source_revision, engines)
     if prior_attempts is None:
         record('skipped', 'invalid_fallback_attempt_receipt')
@@ -854,8 +852,6 @@ def _extract_for_job(root, config, compile_cfg, job, target, source_revision, se
     )
     if similar_pages:
         wiki_ctx["similarPages"] = similar_pages
-    if recovery is not None and len(recovery.targets) > 1:
-        wiki_ctx['policyRecoveryTargets'] = list(recovery.targets)
     payload = {
         "cwd": str(root),
         "engine": job.get("engine", settings_types.UNKNOWN_ENGINE),
@@ -1006,7 +1002,7 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
     if backfill_work.terminal_source_work(frozen, job, record):
         # An owner that stopped after the terminal checkpoint records the receipt it owed.
         source_result.writer_terminal(root, job, observed, frozen.state['terminalReason'],
-                                      job_extraction.SOURCE_JOB_ID.get())
+                                      job_extraction.SOURCE_JOB_ID.get(), frozen)
         return True, False, []
     # Cost guard, checked BEFORE any extractor spawn: this exact source content already
     # produced a card the verifier could not adjudicate and that was deleted. Retrying
@@ -1020,8 +1016,7 @@ def process_job(root: Path, config: dict, compile_cfg: dict, job: dict, *,
         cpath.append(bounded_failure("skipped", job, "verify_inconclusive_suppressed"))
         return True, False, []
     finished, recovery, guard = source_result.admit_job(
-        root, config, job, observed, selected_route, claim, cpath, admitted=admitted,
-        held=frozen.state.get('policyRecovery') if isinstance(frozen, backfill_work.CompileWork) else None)
+        root, config, job, observed, selected_route, claim, cpath, admitted=admitted)
     if finished is not None:
         return finished
     if selected_route is not None and not admitted and recovery is None:
@@ -1055,6 +1050,8 @@ class _RoundState:
     response_rejected: bool = False
     verify_targets: list[str] = field(default_factory=list)
     excluded_candidates: list = field(default_factory=list)
+    # Receipt ordinals of replays the writer refused because their target moved since capture.
+    replay_moved: list = field(default_factory=list)
     # Ordinals of written rounds (a dry run takes none), and the refused (ordinal, candidate) pairs that
     # the split extraction, its dry runs and the manual round owe until a split round writes.
     next_ordinal: int = 0
@@ -1149,11 +1146,6 @@ def _publish_round(root, wiki_root, job, target, observed, payload, selected_rou
             continue
         original = json.loads(json.dumps(candidate, ensure_ascii=False))
         bind_candidate_source(candidate, job, target, observed, payload, extracted_qmd)
-        recovery = source_result.RECOVERY.get()
-        if not source_result.bind_recovery_target(candidate, recovery):
-            state.refresh_complete = False
-            outcomes.append('rejected')
-            continue
         # Model output only: a hint naming no wiki path would be rejected on every replay of a frozen answer.
         wc.drop_unusable_target_hint(root, wiki_root, candidate)
         source_result.recheck_publication(root, selected_route, state.awaiting if check else [
@@ -1262,7 +1254,6 @@ def _publish_extracted(root, wiki_root, compile_cfg, job, target, observed, answ
     reject = partial(reject_regeneration, root, *claim, record)
     if candidates is None:
         return reject()
-    candidates = source_result.publication_candidates(root, selected_route, candidates, max_cards, frozen)
     superseding = supersession.Outcomes(root, source_revision, candidates, max_cards)
     candidates = _bounded_candidates(candidates, max_cards, job, cpath)
     state = _RoundState(refresh_complete=bool(candidates))
@@ -1350,7 +1341,7 @@ _SETTLING = frozenset(('not_refreshed', 'verify_inconclusive_suppressed', 'sourc
                        'target_source_folder_excluded', 'already_compiled_revision', 'awaiting_pending_verification',
                        'supersession_recorded', 'pruned_same_revision', 'source_proof_deadline_held',
                        'paid_attempt_stalled', 'writer_process_failed', 'writer_write_failed',
-                       'writer_response_rejected', 'source_extraction_recorded')) | source_result.RECOVERY_TERMINAL
+                       'writer_response_rejected', 'source_extraction_recorded', 'invalid_extractor_json'))
 
 
 # A dropped job whose paid answer cannot be used: the same bytes would fail the same way.

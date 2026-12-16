@@ -44,6 +44,7 @@ class Budget:
         self.start = time.monotonic()
         self.end = self.start + seconds
         self.calls = 0
+        self.capped = False
         self.fold = False
         self.precompose = False
 
@@ -55,6 +56,7 @@ class Budget:
 
     def git(self, root, args, *, requests=None, allowed=(0,), icase_pathspec=False):
         if self.calls >= MAX_GIT:
+            self.capped = True
             raise CallCap('source_retention_budget')
         timeout = self.remaining()
         self.calls += 1
@@ -547,7 +549,8 @@ def _pass_seconds(store):
 
 def _adapt_budget(store, budget, reason):
     seconds = budget.seconds
-    if reason == 'observation_over_budget':
+    if reason == 'observation_over_budget' and not budget.capped:
+        # A pass stopped by its Git process count would not finish with more time.
         seconds = min(seconds * 2, MAX_SECONDS)
     elif reason in ('complete', 'empty') and time.monotonic() - budget.start < seconds / 2:
         seconds = max(seconds / 2, SECONDS)

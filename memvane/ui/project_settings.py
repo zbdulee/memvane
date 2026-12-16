@@ -142,7 +142,6 @@ def read_project_settings(target_id, *, home=None):
         'skipPathIssues': issues,
         'skipPathsUncertain': len(issues) + int(bool(policy) and policy.get('ignoreCase') is None),
         'wikiDiscovery': _latest_discovery(target),
-        'policyRecoveryExhausted': _policy_recovery_exhausted(target['targetRoot']),
     }
 
 
@@ -157,19 +156,6 @@ def _latest_discovery(target):
     fields.update((key, result[key]) for key in ('rediscoveredRevisions', 'receiptHits', 'workerFreeKeys', 'pendingRevisions')
                   if type(result.get(key)) is int and result[key] >= 0)
     return fields
-
-
-def _policy_recovery_exhausted(root):
-    import sqlite3
-    from memvane.wiki.pipeline import api as pipeline
-
-    try:
-        with pipeline.open_pipeline(Path(root), readonly=True) as ledger:
-            return ledger.source_recovery_exhausted()
-    except FileNotFoundError:
-        return 0
-    except (OSError, RuntimeError, sqlite3.Error):
-        return None
 
 
 def _has_local_learning(root):
