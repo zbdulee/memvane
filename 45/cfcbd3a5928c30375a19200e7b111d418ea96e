@@ -1,0 +1,62 @@
+memvane/app/README.md
+  h_42d950683aaaea 13-14
+memvane/app/entry_commands.py
+  h_42d950683aaaea 21,23
+memvane/app/wiring.py
+  h_42d950683aaaea 111-119
+memvane/learning/api.py
+  h_42d950683aaaea 82-86
+memvane/learning/context_learning/global_selector.py
+  h_42d950683aaaea 573,695,697-698,711,720-721,737,741-744,747,792-797
+memvane/learning/context_learning/global_selector_apply.py
+  h_42d950683aaaea 600-601,604-611,623-629,634-635,642,645-652
+memvane/learning/context_learning/global_selector_read.py
+  h_42d950683aaaea 346-375,379-380,397-401,404-405
+memvane/learning/context_learning/global_selector_recovery.py
+  h_42d950683aaaea 38-41,61-81,83-84,89-114,247,250-252,257-258,261-268
+memvane/learning/context_learning/global_selector_wake.py
+  h_42d950683aaaea 9-10,23,25,67-100,102-108,120-123,125-126,128-138,143-149,152,155,164-167,169-173,177,180-182,185,191,200,203,207,213-215,218-219,221,225,227-229,232-234,236,238,242-248,255-260,264-267,269-275,278,280,284-287,291-293,299-300,303,306,328-331,333,336-337,339,354,362-363
+memvane/learning/tests/globalrecovery/test_global_admission_apply_1117.py
+  h_42d950683aaaea 80
+memvane/learning/tests/globalrecovery/test_global_admission_recovery_1117.py
+  h_42d950683aaaea 22
+memvane/learning/tests/globalwake/test_global_admission_ledger_1117.py
+  h_42d950683aaaea 274-275
+memvane/learning/tests/globalwake/test_global_admission_r6_1117.py
+  h_42d950683aaaea 1-360
+memvane/learning/tests/globalwake/test_global_admission_resync_1117.py
+  h_42d950683aaaea 83-85,90-91,100,102-103,106,108,110-111,113-120,122,125-126
+memvane/learning/tests/integration/global_admission_fixture.py
+  h_42d950683aaaea 133,208-210
+memvane/runtime/README.md
+  h_42d950683aaaea 38-39
+memvane/runtime/api.py
+  h_42d950683aaaea 28,36
+memvane/runtime/runtime_work.py
+  h_42d950683aaaea 326-332,334-341,351,357-359,375-384,392-395,675,698,722,730,786,794,811
+memvane/runtime/tests/integration/test_runtime_wake_queue.py
+  h_42d950683aaaea 621-681
+memvane/ui/tests/global-selector-retry.test.mjs
+  h_42d950683aaaea 4-5,53-64
+tests/support/durations.json
+  h_42d950683aaaea 85
+ui/dist/assets/app.js
+  h_42d950683aaaea 1-3,5,7-10,16-17
+ui/src/api/types.ts
+  h_42d950683aaaea 717-718,722-727
+ui/src/components/GlobalSelectorSection.tsx
+  h_42d950683aaaea 3,10-13,88-93,99-104,109,112-113,115,198-204,207-211,295
+ui/src/globalSelectorRetry.ts
+  h_42d950683aaaea 49-69
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "45cfcbd3a5928c30375a19200e7b111d418ea96e",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
