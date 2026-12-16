@@ -845,3 +845,74 @@ class RetentionTests(FixtureCase):
             VERIFY_VERDICT_KIND, '.memvane/wiki/concepts/gamma.md',
             wiki_root=self.project.wiki, source_roots=(self.project.root,),
         ))
+
+    # -- r4 P2-4: a pass whose Git processes outlast the budget still makes progress ------------
+    def slow_sweep(self, project, receipts, seconds_per_call, passes, *, scopes=()):
+        """Each Git process costs ``seconds_per_call`` of the module clock; real Git still answers."""
+        clock, git = [0.0], receipts.Budget.git
+
+        def slow(budget, *args, **kwargs):
+            clock[0] += seconds_per_call
+            return git(budget, *args, **kwargs)
+
+        reports, budgets = [], []
+        with patch.object(receipts.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(receipts.Budget, 'git', slow):
+            for _ in range(passes):
+                with pipeline.open_pipeline(project.root) as ledger:
+                    for scope in scopes:
+                        ledger.meta_set(scope, '{}')
+                    scopes = ()
+                    reports.append(receipts.collect(ledger, project.root))
+                    budgets.append(ledger.meta_get('retention.sourceResultSeconds'))
+        return reports, budgets
+
+    def old_revisions(self, dirname, count):
+        project = make_project(self.home, dirname=dirname)
+        rel = 'docs/receipt.md'
+        for revision in range(count):
+            project.write_note(rel, f'Observed revision {revision}.\n')
+            latest = source_receipt(project, rel)
+        project.commit()
+        return project, latest
+
+    def test_r4_p2_4_a_slow_git_doubles_the_next_budget_until_a_page_completes(self):
+        from memvane.wiki.pipeline import source_receipt_retention as receipts
+
+        project, latest = self.old_revisions('receipt-slow-git', 5)
+        # 40 ms a process: one page needs more Git processes than 250 ms admits.
+        reports, budgets = self.slow_sweep(project, receipts, 0.040, 8)
+        reasons = [report['reason'] for report in reports]
+        self.assertEqual(sum(report['removed'] for report in reports), 4, reports)
+        self.assertIn('complete', reasons)
+        stalled = reasons[:reasons.index('complete')]
+        self.assertEqual(set(stalled), {'observation_over_budget'}, reports)
+        self.assertLessEqual(len(stalled), 4, reports)
+        self.assertEqual(budgets[0], str(receipts.SECONDS * 2))
+        with pipeline.open_pipeline(project.root, readonly=True) as ledger:
+            self.assertEqual(list(ledger.suppression_rows(SOURCE_EXTRACTION_RESULT_KIND)), [latest])
+
+    def test_r4_p2_4_the_pass_budget_stops_at_its_cap_and_a_fast_pass_returns_it(self):
+        from memvane.wiki.pipeline import source_receipt_retention as receipts
+
+        project, _latest = self.old_revisions('receipt-capped-git', 3)
+        # Ten seconds a process: no budget fits, and the budget stays at its cap.
+        reports, budgets = self.slow_sweep(project, receipts, 10.0, 8)
+        self.assertEqual({report['reason'] for report in reports}, {'observation_over_budget'}, reports)
+        self.assertEqual(budgets[-1], str(receipts.MAX_SECONDS))
+        # A fast host completes the page, and each fast pass halves the budget back to its floor.
+        reports, budgets = self.slow_sweep(project, receipts, 0.0, 8)
+        self.assertEqual(sum(report['removed'] for report in reports), 2, reports)
+        self.assertEqual(budgets[-1], str(receipts.SECONDS))
+
+    def test_r4_p2_4_an_empty_sweep_prunes_a_dead_branch_scope_under_slow_git(self):
+        from memvane.wiki.pipeline import source_receipt_retention as receipts
+
+        project = make_project(self.home, dirname='receipt-slow-sweep')
+        project.commit()
+        dead = 'discovery.fullProgress:fixture:refs/heads/gone'
+        # 40 ms a process: the scope prune completes once the doubled budget admits one manifest.
+        reports, _budgets = self.slow_sweep(project, receipts, 0.040, 4, scopes=(dead,))
+        with pipeline.open_pipeline(project.root, readonly=True) as ledger:
+            self.assertIsNone(ledger.meta_get(dead))
+        self.assertEqual(reports[-1]['reason'], 'empty', reports)

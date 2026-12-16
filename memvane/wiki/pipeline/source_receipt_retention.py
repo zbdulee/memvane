@@ -19,7 +19,12 @@ MAX_QUERIES = 512
 # Converted-checkout reads: one Git answer, and one page, stay well under the 4 MiB output bound.
 CONVERT_CHUNK_BYTES = 2 * 1024 * 1024
 CONVERT_PAGE_BYTES = 8 * 1024 * 1024
+# A pass starts at SECONDS. One page needs about a dozen Git processes that cannot be split, and on a
+# loaded macOS host one process takes ~30 ms (median) to ~200 ms (max), so a pass that runs out of time
+# doubles the next pass's budget up to MAX_SECONDS; a pass that used under half of it halves it again.
 SECONDS = 0.250
+MAX_SECONDS = 4.0
+BUDGET = 'retention.sourceResultSeconds'
 PROGRESS = 'retention.sourceResults'
 CURSOR = 'retention.sourceResultCursor'
 _OID = re.compile(rb'(?:[a-f0-9]{40}|[a-f0-9]{64})\Z')
@@ -34,8 +39,10 @@ class OutputLimit(GitUnavailable):
 
 
 class Budget:
-    def __init__(self):
-        self.end = time.monotonic() + SECONDS
+    def __init__(self, seconds=SECONDS):
+        self.seconds = seconds
+        self.start = time.monotonic()
+        self.end = self.start + seconds
         self.calls = 0
         self.fold = False
         self.precompose = False
@@ -517,14 +524,36 @@ def _entry(row, *, git=True):
 
 def collect(store, root, *, source_roots=()):
     """Continue an immutable tree scan and CAS only fully accounted-for results."""
-    budget = Budget()
+    budget = Budget(_pass_seconds(store))
     after = store.meta_get(CURSOR) or ''
     rows = store.source_result_page(after, PAGE_SIZE)
     if not rows:
-        return _finish_sweep(store, root, budget)
-    if find_dotgit(root) is None:
-        return _nongit_page(store, root, source_roots, rows, budget)
-    return _observe_page(store, root, budget, rows)
+        result = _finish_sweep(store, root, budget)
+    elif find_dotgit(root) is None:
+        result = _nongit_page(store, root, source_roots, rows, budget)
+    else:
+        result = _observe_page(store, root, budget, rows)
+    _adapt_budget(store, budget, result['reason'])
+    return result
+
+
+def _pass_seconds(store):
+    try:
+        seconds = float(store.meta_get(BUDGET) or SECONDS)
+    except ValueError:
+        return SECONDS
+    return min(max(seconds, SECONDS), MAX_SECONDS) if seconds == seconds else SECONDS
+
+
+def _adapt_budget(store, budget, reason):
+    seconds = budget.seconds
+    if reason == 'observation_over_budget':
+        seconds = min(seconds * 2, MAX_SECONDS)
+    elif reason in ('complete', 'empty') and time.monotonic() - budget.start < seconds / 2:
+        seconds = max(seconds / 2, SECONDS)
+    if seconds != budget.seconds:
+        # 3: retention pacing only; a lost write keeps the previous budget and the next pass adapts again.
+        store.meta_set(BUDGET, str(seconds))
 
 
 def _nongit_stamp(roots, entries, budget):
@@ -570,11 +599,11 @@ def _finish_sweep(store, root, budget):
     store.meta_set(PROGRESS, '{}')
     if find_dotgit(root) is not None and store.has_discovery_scopes():
         try:
-            scopes = _manifest(root, budget)
-            if _manifest(root, budget)[-1] == scopes[-1]:
-                # 3: a kept scope only resumes an old sweep; an active queue defers the prune.
-                store.prune_discovery_scopes(scopes[-2])
-        except (TimeoutError, GitUnavailable, OSError, ValueError):
+            # 3: a wrongly pruned scope only restarts its discovery sweep; an active queue defers the prune.
+            store.prune_discovery_scopes(_manifest(root, budget)[-2])
+        except TimeoutError:
+            return dict(removed=0, reason='observation_over_budget', gitCalls=budget.calls)
+        except (GitUnavailable, OSError, ValueError):
             pass
     return dict(removed=0, reason='empty', gitCalls=budget.calls)
 
