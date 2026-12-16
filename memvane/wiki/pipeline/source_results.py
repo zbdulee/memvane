@@ -1,4 +1,5 @@
 """Writers and bounded readers for exact source extraction receipts."""
+import json
 import time
 import hashlib
 
@@ -81,6 +82,19 @@ class SourceResultsMixin:
     def checkpoint_source_entry(self, guard):
         with self._write_tx() as cur:
             self._release_source_entry(cur, guard)
+
+    def _source_recovery_prefixes(self, job_id):
+        """The recovery entries a source job continues: open policy receipts of its path keep the first job's key."""
+        row = self._conn.execute('SELECT source_collection, source_path FROM compile_jobs WHERE job_id=?',
+                                 (job_id,)).fetchone()
+        if row is None or not isinstance(row[0], str) or not isinstance(row[1], str):
+            return set()
+        start = json.dumps([row[0], row[1]], ensure_ascii=False, separators=(',', ':'))[:-1] + ','
+        rows = self._conn.execute(
+            "SELECT payload_json FROM suppressions WHERE kind=? AND key>=? AND key<? "
+            "AND json_type(payload_json,'$.recovery')='object'",
+            (SOURCE_EXTRACTION_RESULT_KIND, start, start + '\uffff'))
+        return {prefix for prefix in (policy_recovery_prefix(json.loads(raw)) for raw, in rows) if prefix}
 
     def owns_source_claim(self, job_id, claim_token):
         return self._conn.execute("SELECT 1 FROM compile_jobs WHERE job_id=? AND claim_token=? AND state='claimed'",

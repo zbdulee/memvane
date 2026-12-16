@@ -14,11 +14,10 @@ from memvane.wiki.pipeline.records import paid_single_entry_spent
 from memvane.wiki.pipeline.review_reload import (_canonical_revisions, _generation_entry,
                                                  proof_digest_of, write_review_suppression)
 from memvane.wiki.pipeline.types import (CAPACITY_ANSWER_KIND, CARD_IMAGE_KIND, DEDUP_STATES, DISCARD_IMAGE_LINK_KIND,
-                                         PAID_ATTEMPT_KIND, PROVIDER_LIMIT_KIND, SOURCE_EXTRACTION_RESULT_KIND,
+                                         PAID_ATTEMPT_KIND, PROVIDER_LIMIT_KIND,
                                          SUPERSESSION_PROOF_KIND, SUPPRESSION_KINDS,
                                          UNOWNED_CARD_KIND, VERIFY_PROOF_KIND, VERIFY_VERDICT_KIND,
-                                         PipelineError, permanent_automatic_review_block, policy_recovery_prefix,
-                                         provider_block,
+                                         PipelineError, permanent_automatic_review_block, provider_block,
                                          source_enqueued_ns, verify_retry_due)
 from memvane.wiki.pipeline.verify_queue import IN_TARGET_LIST, target_list_param
 
@@ -47,14 +46,13 @@ def _write_progress(cur, kind, key, digest, payload, now):
 
 
 def _owns_paid_claim(cur, key, claim_token, claim_job=None):
-    """``claim_job`` names the current owner when the key keeps an earlier job's id (a policy recovery)."""
     if claim_token is None:
         return True
     role, job_id, _ = key.split(':', 2)
-    job_id = job_id if claim_job is None else claim_job
     table = {'compile': 'compile_jobs', 'verify': 'verify_jobs'}[role]
+    # ``claim_job`` is the current owner when the key keeps an earlier job's id (a policy recovery).
     return cur.execute(f"SELECT 1 FROM {table} WHERE job_id=? AND state='claimed' AND claim_token=?",
-                       (job_id, claim_token)).fetchone() is not None
+                       (claim_job or job_id, claim_token)).fetchone() is not None
 
 
 def insert_generation(cur, row: dict, origin_key: str | None, now: int) -> int:
@@ -499,13 +497,11 @@ class DecisionLedgerMixin:
     def transport_job_wait(self, queue, job_id, now, *, engines=None):
         if not job_id or queue not in ('source', 'verify') or (engines is not None and not engines):
             return False, None
-        prefixes = {_paid_job_prefix(queue, job_id)}
-        if queue == 'source':
-            prefixes.update(self._source_recovery_prefixes(job_id))
+        # A source job also waits on the recovery entries it continues under an earlier job's key.
+        prefixes = {_paid_job_prefix(queue, job_id), *(self._source_recovery_prefixes(job_id) if queue == 'source' else ())}
         waiting = [(engine, due) for prefix in sorted(prefixes) for engine, due in self._conn.execute(
-            "SELECT json_extract(payload_json,'$.transport.engine'), "
-            "json_extract(payload_json,'$.transport.due') FROM suppressions "
-            "WHERE kind=? AND key>=? AND key<? AND json_type(payload_json,'$.transport')='object'",
+            "SELECT json_extract(payload_json,'$.transport.engine'), json_extract(payload_json,'$.transport.due') "
+            "FROM suppressions WHERE kind=? AND key>=? AND key<? AND json_type(payload_json,'$.transport')='object'",
             (PAID_ATTEMPT_KIND, prefix, prefix + '\uffff')) if due is not None and due > now]
         if engines is not None:
             planned = set(engines)
@@ -514,21 +510,8 @@ class DecisionLedgerMixin:
                 return False, None
         return bool(waiting), min((due for _, due in waiting if due is not None), default=None)
 
-    def _source_recovery_prefixes(self, job_id):
-        """The recovery entries a source job continues: open policy receipts of its path keep the first job's key."""
-        row = self._conn.execute('SELECT source_collection, source_path FROM compile_jobs WHERE job_id=?',
-                                 (job_id,)).fetchone()
-        if row is None or not isinstance(row[0], str) or not isinstance(row[1], str):
-            return set()
-        start = json.dumps([row[0], row[1]], ensure_ascii=False, separators=(',', ':'))[:-1] + ','
-        rows = self._conn.execute(
-            "SELECT payload_json FROM suppressions WHERE kind=? AND key>=? AND key<? "
-            "AND json_type(payload_json,'$.recovery')='object'",
-            (SOURCE_EXTRACTION_RESULT_KIND, start, start + '\uffff'))
-        return {prefix for prefix in (policy_recovery_prefix(json.loads(raw)) for raw, in rows) if prefix}
-
-    def note_transport_failure(self, key, proof, engine, *, now, reservation, claim_token=None, source_guard=None,
-                               claim_job=None):
+    def note_transport_failure(self, key, proof, engine, *, now, reservation, claim_token=None,
+                               source_guard=None, claim_job=None):
         with self._write_tx() as cur:
             entry = self.get_suppression(PAID_ATTEMPT_KIND, key)
             prev = entry['payload'] if entry and entry['bodyHash'] == proof else {}
@@ -555,9 +538,8 @@ class DecisionLedgerMixin:
                         "AND json_extract(payload_json,'$.transport.due')>0",
                         (PAID_ATTEMPT_KIND, started_ns, engine))
 
-    def track_paid_attempt(self, key, proof, *, outcome=None, reservation=None, claim_token=None,
-                           no_charge=None, provider_limit=None, single_entry=False, source_guard=None,
-                           claim_job=None):
+    def track_paid_attempt(self, key, proof, *, outcome=None, reservation=None, claim_token=None, claim_job=None,
+                           no_charge=None, provider_limit=None, single_entry=False, source_guard=None):
         """Reserve one entry or settle only the current attempt's evidence."""
         with self._write_tx() as cur:
             if not _owns_paid_claim(cur, key, claim_token, claim_job):
