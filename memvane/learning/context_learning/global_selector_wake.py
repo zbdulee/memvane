@@ -12,6 +12,9 @@ the scan due (a hint the pass that opened the work left) counts only beside a re
   once to ``now`` plus that interval and stored, so the next pass reads the same due.
 * A due past the wake queue's horizon is a model-free wait: the timer registers the compute
   wake only once the due is within one check interval, and never rewrites the due.
+* A pass that ends where the previous one ended (same fingerprint of the ledger's judgement
+  inputs, no schedule writer in between) backs its next wake off: 60 seconds, doubling to a
+  day. Any change of those inputs resets it. A new input's own offer is not held by it.
 """
 from __future__ import annotations
 
@@ -160,3 +163,107 @@ def resume_at(db, job_id, family):
     if not rearmable(status, failures, retry_at, attempts):return None
     if not _owing(row_family, raw, _consumed(db, tables), family):return None
     return updated + rules.REARM_SECONDS
+
+
+BACKOFF_START_SECONDS = 60
+BACKOFF_MAX_SECONDS = rules.REARM_SECONDS
+_PACE = 'pass'
+
+
+def _pace_row(db):
+    if 'global_wake_pace' not in _tables(db):return None
+    return db.execute('SELECT fingerprint,backoff,not_before,schedule_seq FROM global_wake_pace WHERE name=?',
+                      (_PACE,)).fetchone()
+
+
+def inventory_digest(projects, cases=()):
+    """The pass's inventory inputs: each eligible namespace with its family, and each gold case."""
+    return rules.sha256_json([sorted([str(item['ns_root']), item['family']] for item in projects),
+                              sorted(item['evidence_key'] for item in cases)])
+
+
+def fingerprint(groot, db, inventory):
+    """Every durable input a pass judges by: rows, consumption, the apply journal, the pointer, the inventory.
+
+    Dues (``retry_at``, ``updated_at``) are left out: a pass rewrites them without progress.
+    """
+    from . import global_selector_apply as apply_mod
+    journal = apply_mod.read_journal(groot)
+    pointer = apply_mod.read_pointer(groot)
+    return rules.sha256_json([
+        db.execute('SELECT job_id,family,status,attempts,failures FROM global_jobs ORDER BY job_id').fetchall(),
+        db.execute('SELECT cycle_id,status FROM global_cycles ORDER BY cycle_id').fetchall(),
+        sorted(_consumed(db, _tables(db))),
+        None if journal is None else [journal['phase'], journal['cycle_id'], journal.get('apply_id')],
+        None if pointer is None else pointer['application']['id'],
+        inventory,
+    ])
+
+
+def pace(groot, now, scan, saved_seq, *, owed):
+    """Record this pass's fingerprint; the earliest time its next wake may run (0: no backoff)."""
+    from . import global_selector as owner
+    with owner._db(groot) as db:
+        seen = fingerprint(groot, db, scan.get('inventory'))
+        prior = _pace_row(db)
+        quiet = owed and prior is not None and prior[0] == seen and prior[3] == scan['start']
+        backoff = min(BACKOFF_MAX_SECONDS, max(BACKOFF_START_SECONDS, prior[1] * 2)) if quiet else 0
+        not_before = now + backoff if backoff else 0
+        db.execute('INSERT INTO global_wake_pace VALUES (?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET '
+                   'fingerprint=excluded.fingerprint,backoff=excluded.backoff,not_before=excluded.not_before,'
+                   'schedule_seq=excluded.schedule_seq', (_PACE, seen, backoff, not_before, saved_seq))
+    return not_before
+
+
+def held(groot, due, now, seq, *, timeout=1):
+    """``due`` no earlier than the last pass's backoff while no schedule writer came after that pass.
+
+    A wall that stepped back holds at most one backoff from ``now``.
+    """
+    from . import global_selector as owner
+    if not os.path.lexists(groot / rules.DATABASE_NAME):return due
+    with owner._db(groot, read_only=True, timeout=timeout) as db:
+        prior = _pace_row(db)
+    if prior is None or not prior[1] or prior[3] != seq:return due
+    return max(due, min(prior[2], now + prior[1]))
+
+
+def create_pace_table(db):
+    # The last pass's judgement fingerprint and wake backoff (``pace``).
+    db.execute('CREATE TABLE IF NOT EXISTS global_wake_pace (name TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, '
+               'backoff REAL NOT NULL, not_before REAL NOT NULL, schedule_seq INTEGER NOT NULL)')
+
+
+def offer(groot, delay: float, *, queue=None, earliest=False):
+    clamped = max(float(FLOOR_SECONDS), min(float(rules.CHECK_INTERVAL_SECONDS), float(delay)))
+    if queue is not None:
+        return queue.offer(rules.WAKE_KIND, str(groot), delay=clamped, **({'earliest': True} if earliest else {}))
+    from memvane.runtime import api as runtime_work
+    return runtime_work.request(rules.WAKE_KIND, str(groot), delay=clamped, earliest=earliest)
+
+
+def claimed_snapshot(groot, queue=None, claimed=None):
+    """The wake revision this pass read before its ledger: the one its own alignment requires.
+
+    A pass a wake dispatched owns that claimed revision; any other pass reads its queue's row.
+    """
+    if claimed:
+        return {'revision': claimed.get('revision'), 'overflow': None}
+    return None if queue is None else queue.snapshot(rules.WAKE_KIND, str(groot))
+
+
+def align(groot, due, scan, *, queue=None):
+    """Set this pass's wake to the ledger's due unless an offer arrived after the pass read the row."""
+    now = scan['clock']()
+    at = max(float(due), now + FLOOR_SECONDS)
+    if queue is not None:
+        return queue.align(rules.WAKE_KIND, str(groot), at, seen=scan.get('seen'), own=True, now=now, low=due)
+    from memvane.runtime import api as runtime_work
+    return runtime_work.request(rules.WAKE_KIND, str(groot), due=at, seen=scan.get('seen'), low=due)
+
+
+def registered(receipt):
+    # Queued, retained and an aligned or kept row all commit an obligation. A drop or missing receipt requires a retry.
+    if isinstance(receipt, dict):
+        receipt = receipt.get('status')
+    return receipt in ('queued', 'retained', 'deferred_queue_capacity_retained', 'aligned', 'existing')

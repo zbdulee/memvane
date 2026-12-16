@@ -22,6 +22,8 @@ REVOKED = wake.REVOKED
 
 
 def _reconcile_locked(groot, queue, now):
+    # Read before the ledger: an offer after this read keeps its own due.
+    seen = queue.snapshot(rules.WAKE_KIND, str(groot), timeout=0)
     unknown_schedule = False
     try:
         schedule = owner._read_schedule(groot, strict=True) or {}
@@ -38,10 +40,13 @@ def _reconcile_locked(groot, queue, now):
         if unknown_schedule:return True
         snapshot = owner._write_schedule(groot, complete_scan_seq=schedule.get('scheduleSeq', 0), pending=False)
         return snapshot is None  # A concurrent newer intent still needs a check.
+    due = wake.held(groot, due, now, schedule.get('scheduleSeq', 0), timeout=0)
     delay = wake.wake_delay(due, now)
     if delay is not None:
-        # Existing/queued/retained already own the wake. A drop keeps the durable hint for the next tick.
-        queue.offer(rules.WAKE_KIND, str(groot), now=now, delay=delay, if_missing=True)
+        # The ledger's due is the wake's: a pending row moves to it either way. A running row, a new
+        # input's row and an offer after ``seen`` keep their due (pulled earlier only). A drop keeps the
+        # durable hint for the next tick.
+        queue.align(rules.WAKE_KIND, str(groot), now + delay, seen=seen, now=now, timeout=0, low=due)
     return True
 
 
@@ -117,11 +122,12 @@ def _blocked_batches(groot, family):
     return found
 
 
-def select_unblocked(groot, anchor, cases, consumed):
+def select_unblocked(groot, anchor, cases, consumed, *, held=None):
     """The standard batch, stepping past each batch a blocked job already holds.
 
     A blocked batch's cases stay fresh: they train again inside any batch that new gold
-    changes, and never re-form the blocked batch on their own.
+    changes, and never re-form the blocked batch on their own. ``held`` receives the fresh
+    keys of each blocked batch the selection stepped past.
     """
     blocked = _blocked_batches(groot, anchor['family'])
     excluded = set()
@@ -131,6 +137,7 @@ def select_unblocked(groot, anchor, cases, consumed):
         keys = blocked.pop(owner._batch_metadata(anchor, selected[0])[2], None)
         if not keys:return selected
         excluded |= keys - set(consumed)
+        if held is not None:held |= keys - set(consumed)
 
 
 def _open_roots(groot):
@@ -218,12 +225,14 @@ def _clear_revocation(groot, job_id):
         db.execute('UPDATE global_jobs SET reason=NULL WHERE job_id=? AND reason=?', (job_id, REVOKED))
 
 
-def older_complete_batch(groot, family, cases, consumed, cycle_id, now, *, home=None, scan=None):
+def older_complete_batch(groot, family, cases, consumed, cycle_id, now, *, home=None, scan=None, held=frozenset()):
     """Resume the oldest pinned work ahead of the current batch and close every proven obsolete job.
 
     ``cycle_id`` is the current batch, or None when no fresh gold forms one. A job without
-    evidence closes when a current batch replaces it or its contributors are revoked. A
-    trained job closes on a confirmed revocation; until then the pass holds (a ``WakeRetry``).
+    evidence closes when a current batch replaces it, when blocked batches the selection stepped
+    past (``held``) hold every fresh case of it, or when its contributors are revoked; any other
+    job without evidence and without a current batch waits (``_park``). A trained job closes on a
+    confirmed revocation; until then the pass holds (a ``WakeRetry``).
     """
     if not _ledger_tables(groot):return None
     indexed = {item['evidence_key']: item for item in cases}
@@ -235,9 +244,11 @@ def older_complete_batch(groot, family, cases, consumed, cycle_id, now, *, home=
     obsolete, chosen, hold = [], None, None
     for old_id, status, raw in rows:
         verdict = _classify_job(groot, family, old_id, status, raw, consumed, cycle_id, indexed, home,
-                                pinned=chosen is None and hold is None)
+                                pinned=chosen is None and hold is None, held=held)
         if verdict == 'obsolete':
             obsolete.append(old_id)
+        elif verdict == 'wait':
+            _park(groot, old_id, now)
         elif verdict == 'evidence':
             chosen = _resolve_batch(_job_refs(raw), indexed, family, home)
             if chosen is not None:
@@ -251,17 +262,42 @@ def older_complete_batch(groot, family, cases, consumed, cycle_id, now, *, home=
     return chosen
 
 
-def _classify_job(groot, family, old_id, status, raw, consumed, cycle_id, indexed, home, *, pinned):
-    """'obsolete', 'evidence' (the first trained job still to resolve) or None (left open)."""
+def _classify_job(groot, family, old_id, status, raw, consumed, cycle_id, indexed, home, *, pinned, held=frozenset()):
+    """'obsolete', 'evidence' (the first trained job still to resolve), 'wait' or None (left open)."""
     refs = _job_refs(raw)
     # Unreadable refs, cases another job consumed, and a batch the current one replaced
     # can never be resumed. Evidence keeps a job only while its own cases can still train.
     if refs is None or not rules.job_refs_resumable(family, refs, consumed):
         return 'obsolete'
     if not _has_evidence(groot, old_id, status):
-        replaced = cycle_id is not None or _resolve_batch(refs, indexed, family, home) is None
-        return 'obsolete' if replaced else None
+        if cycle_id is not None or _held_by_blocks(refs, family, consumed, held):return 'obsolete'
+        return 'obsolete' if _resolve_batch(refs, indexed, family, home) is None else 'wait'
     return 'evidence' if pinned else None
+
+
+def _held_by_blocks(refs, family, consumed, held):
+    """Whether blocked batches hold every fresh case of the job: those batches replaced it."""
+    try:
+        fresh = {rules.case_evidence_key(ref['projectRoot'], ref['requestId'], ref['inputSha256'],
+                                         ref['goldSha256'], family) for ref in refs} - set(consumed)
+    except KeyError:
+        return False
+    return bool(fresh) and fresh <= set(held)
+
+
+UNSELECTABLE = 'global_batch_unselectable'
+
+
+def _park(groot, job_id, now):
+    """A job no batch replaced and no selection forms: it waits one interval, then is judged again.
+
+    Its attempts and failures are kept; the wait is ``deferred_recovery`` (state check pending).
+    """
+    with owner._db(groot) as db:
+        db.execute('UPDATE global_jobs SET status=?, reason=?, retry_at=?, updated_at=? '
+                   'WHERE job_id=? AND (reason IS NOT ? OR retry_at<=?)',
+                   ('deferred_recovery', UNSELECTABLE, now + rules.CHECK_INTERVAL_SECONDS, now, job_id,
+                    UNSELECTABLE, now))
 
 
 def _reject_orphan_journal(groot, obsolete):

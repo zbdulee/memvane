@@ -175,7 +175,7 @@ class LedgerRecovery(FixtureCase):
         self.write_job()
         self.defer()
         saved = metadata.write_schedule(self.target, next_check=self.now+5)
-        with patch.object(self.queue, 'offer', side_effect=Interrupted):
+        with patch.object(self.queue, 'align', side_effect=Interrupted):
             with self.assertRaises(Interrupted):self.reconcile()
         self.assertEqual(self.queue.pending(), [])
         self.assertEqual(metadata.read_schedule(self.target), saved)
@@ -257,7 +257,7 @@ class LedgerWakeRecovery(GlobalWakeFixture):
 
     def kinds(self, **overrides):
         seen = []
-        with patch.object(selector, 'run_cycle', side_effect=lambda: self.cycle(**overrides)):
+        with patch.object(selector, 'run_cycle', side_effect=lambda **kw: self.cycle(**{**overrides, **kw})):
             def execute(row):
                 seen.append(row['kind'])
                 return selector.run_wake(row)

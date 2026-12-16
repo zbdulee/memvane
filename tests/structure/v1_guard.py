@@ -268,6 +268,7 @@ _TEST_G1_EXCEPTIONS = {
     ('memvane/learning/tests/integration/test_global_admission_apply_1117.py', 'memvane.app.entry_commands'): 'application lifecycle arms the existing wake timer',
     ('memvane/learning/tests/integration/test_global_admission_handoff_1117.py', 'memvane.runtime.runtime_work'): 'real dispatch preflight uses virtual samples before computing',
     ('memvane/learning/tests/integration/test_global_admission_ledger_1117.py', 'memvane.runtime.runtime_work'): 'durable wake capacity, promotion and settlement',
+    ('memvane/learning/tests/integration/test_global_admission_pace_1117.py', 'memvane.runtime.runtime_work'): 'a full queue retains the wake in overflow and a restarted queue reads the stored backoff',
     ('memvane/learning/tests/integration/test_global_admission_recovery_1117.py', 'memvane.runtime.runtime_work'): 'reconcile and settle the running revision in its actual transaction',
     ('memvane/learning/tests/integration/test_project_admission_1117.py', 'memvane.runtime.runtime_work'): 'real project wake dispatch and retry timing under a virtual clock',
     ('memvane/learning/tests/integration/test_project_admission_1117.py', 'memvane.app.wiring'): 'the app must propagate project preflight instead of acknowledging the wake',

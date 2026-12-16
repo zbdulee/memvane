@@ -1297,6 +1297,7 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/runtime/runtime_wake_align.py": {"context": "runtime", "layer": "adapter", "pinned": false},
     "memvane/runtime/runtime_wake_timer.py": {"context": "runtime", "layer": "adapter", "pinned": false},
     "memvane/runtime/runtime_work.py": {
       "context": "runtime",

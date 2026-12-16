@@ -136,9 +136,15 @@ class _TwoProjectGlobalFixture(EnabledInstall):
             return handoff(root, project, **options)
         self.patches.enter_context(mock.patch.object(global_selector, 'handoff_from_project',
             side_effect=handoff_at_fixture_time))
+        # Without a fixture queue the account queue is never touched: an offer or alignment counts as queued.
         request = global_selector._offer_wake
         self.patches.enter_context(mock.patch.object(global_selector, '_offer_wake',
-            side_effect=lambda groot, delay, queue=None: 'queued' if queue is None else request(groot, delay, queue=queue)))
+            side_effect=lambda groot, delay, queue=None, **kw: 'queued' if queue is None
+            else request(groot, delay, queue=queue, **kw)))
+        align = global_selector._align_wake
+        self.patches.enter_context(mock.patch.object(global_selector, '_align_wake',
+            side_effect=lambda groot, due, scan, queue=None: 'queued' if queue is None
+            else align(groot, due, scan, queue=queue)))
         real_teacher = general_teacher.process_pending_default
         report = mock.Mock(side_effect=lambda *a, **k: dict(READY, observed_at_mono=time.monotonic()))
         for target, name, value in (
@@ -786,7 +792,7 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
                 for i in range(rules.MAX_TRAIN_BATCH + 1)]
         batch, fresh = rules.select_training_batch(many, set())
         queue = mock.Mock()
-        queue.offer.return_value = 'queued'
+        queue.align.return_value = 'aligned'
         groot = global_selector.global_root(create=False)
         seq = global_apply.read_schedule(groot)['scheduleSeq']
         remaining = len(fresh) - len(batch)
@@ -795,8 +801,8 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
                                                   completed=None, remaining=remaining, queue=queue, family=family)
         self.assertIsNone(result)
         self.assertEqual((len(batch), len(fresh), remaining), (128, 129, 1))
-        self.assertEqual(queue.offer.call_count, 1)
-        self.assertEqual(queue.offer.call_args.kwargs['delay'], rules.CHECK_INTERVAL_SECONDS)
+        self.assertEqual((queue.offer.call_count, queue.align.call_count), (0, 1))
+        self.assertEqual(queue.align.call_args.args[2], self.schedule_clock + rules.CHECK_INTERVAL_SECONDS)
 
         # 4) Crash after replacement pointer write + detach all projects -> restores incumbent G1
         #    and closes pending journal cleanly; wake ACKs.
@@ -842,7 +848,7 @@ class GlobalSelectorIntegrationTests(_TwoProjectGlobalFixture):
                 if stage == 'service_activated':
                     stack.enter_context(journal_api.reader_lifetime(self.built.install_id, exclusive=True))
 
-            def dispatch():
+            def dispatch(**_claimed):
                 with mock.patch.object(global_selector, 'run_cycle', new=real_run):
                     res = self.run_global(now=1796500000.0, fault=contend, queue=queue)
                 seen.append(res)

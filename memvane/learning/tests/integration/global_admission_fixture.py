@@ -4,6 +4,7 @@ import json
 from unittest.mock import patch
 
 from memvane.learning.context_learning import global_selector as selector
+from memvane.learning.context_learning import global_selector_apply as apply
 from memvane.learning.context_learning import global_selector_read as read
 from memvane.learning.context_learning import global_selector_recovery as recovery
 from memvane.learning.context_learning import global_selector_rules as rules
@@ -189,9 +190,44 @@ class GlobalWakeFixture(_TwoProjectGlobalFixture):
         self.assertEqual(cycles, [])
 
     def dispatch(self, **overrides):
-        with patch.object(selector, 'run_cycle', side_effect=lambda: self.cycle(**overrides)):
+        with patch.object(selector, 'run_cycle', side_effect=lambda **kw: self.cycle(**{**overrides, **kw})):
             return runtime_work.drain(self.queue, execute=selector.run_wake, ready=lambda: True,
                                       wall=lambda: self.now, clock=lambda: self.tick, max_runs=1)
+
+    def _schedule(self):
+        saved = apply.read_schedule(self.selector)
+        return saved['reconcilePending'], saved['nextCheckAtEpoch']
+
+    def _drive(self, limit, **overrides):
+        """Timer passes and due wakes until nothing is owed: the compute runs it took.
+
+        Every wake the product leaves after a pass is due later than that pass (delay > 0).
+        Without a wake, an owed obligation is a model-free wait: the next timer pass comes
+        one check interval later.
+        """
+        runs = 0
+        for _ in range(limit):
+            owed = recovery.reconcile_wake(self.queue, self.now)
+            rows = self.queue.pending()
+            self.assertTrue(all(row['due'] > self.now for row in rows), rows)
+            if not rows:
+                if not owed:return runs
+                self.advance(rules.CHECK_INTERVAL_SECONDS)
+                continue
+            self.advance(min(row['due'] for row in rows) - self.now)
+            runs += self.dispatch(**overrides)['runs']
+            self.assertTrue(all(row['due'] > self.now for row in self.queue.pending()), self.queue.pending())
+        self.fail(f'not settled within {limit} passes: {self.ledger()} {self.queue.pending()}')
+
+    def _block(self):
+        failing = lambda _: _RecordingTrainer(self.train_calls, fail=True)
+        self.assertEqual(self.offer(), 'queued')
+        for attempt in range(3):
+            if attempt:self.advance(self.queue.pending()[0]['due'] - self.now)
+            self.assertEqual(self.dispatch(trainer_factory=failing)['runs'], 1)
+        job, = self.ledger()
+        self.assertEqual(job[1:], ('blocked', 3, 3))
+        return job[0]
 
     def pressure(self):
         return {**READY, 'observed_at_mono': self.tick, 'load_per_cpu': 1.5}

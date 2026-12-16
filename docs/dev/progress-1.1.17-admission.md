@@ -176,7 +176,7 @@
 | W23 | 학습 정책 `maxLoadPerCpu=2.0`, 공유 pause 뒤 현재 표본 load 1.2 | calm 경계 0.65. 기본 정책 통과 표본이어도 busy로 남아 +5초 시작 0, +60초의 유효 표본에서 시작 1 | `test_learning_recovery_calm_threshold_never_exceeds_shared_cpu_reference` — 승인 상한 2.0에서 1.2 표본이 +5초 busy, +60초 승인 |
 | W24 | drain/monitor의 메모리 부족 또는 0.8 작업의 0.9 CPU 거절, 공통 pressure 정상 | unpaused fixture에는 공유 pause 쓰기 0. paused fixture는 기존 거절 시각·busy 단정 유지. 해당 작업 wake만 미루고 공유 창 만기 뒤 현재 기준을 통과하면 실행 1 | `test_local_memory_and_cpu_vetoes_do_not_refresh_shared_learning_pause` — 개별 veto에서 파일 없음, 기존 paused 바이트 동일, 만기 승인 |
 
-### B. 전역 job·schedule·wake 재조정 — 100칸
+### B. 전역 job·schedule·wake 재조정 — 109칸
 
 각 행은 한 검증 시나리오다. `1 wake`는 canonical 키가 primary 또는 overflow에 합계 1행 있다는 뜻이다. `1 의무`는 그 기한의 재조정 후보가 원장이나 schedule에 1개 남고 실행 가능한 runtime lifecycle이 이를 재검사한다는 뜻이다. 모든 시각 경계는 가짜 wall/monotonic 시계와 주입한 worker/timer tick으로 진행한다. 중단은 writer 커밋 직전/직후 fault point에서 프로세스 경계를 만들고 같은 fixture를 새 프로세스 또는 새 객체로 연다.
 
@@ -282,6 +282,15 @@
 | B98 | 철회 확인 보류 뒤 wall이 20,000초 역행(구현 r3 P3-2) | 보류 기한을 `now`+3시간으로 한 번 당겨 저장 | `WakeRetry` 지연 10,800초, 원장 retry_at=now+3시간 | `test_a_revocation_hold_after_the_clock_steps_back_waits_one_interval` |
 | B99 | 학습 오류 block 뒤 wall이 20,000초 역행 | 재개 기준 `updated_at`을 `now`로 한 번 당겨 저장 | 역행 시각+1일에 재학습·적용 1(compute 1) | `test_a_rearm_after_the_clock_steps_back_waits_one_day` |
 | B100 | trained receipt의 기여 namespace가 옮겨진 실재 디렉터리를 가리키는 symlink | B93과 같은 분류(symlink는 namespace가 아니다) | B93과 같음 | `test_a_link_to_a_real_namespace_is_a_revocation` |
+| B101 | 1.1.16 writer의 열린 자원 미룸 job(이전 배치) + gold 추가 뒤 같은 writer의 학습 오류 3회 block(재개 가능, 더 큰 배치)(구현 r4 P1-1) | 열린 job의 fresh 키가 건너뛴 block 키의 부분집합이면 대체로 닫는다. D2는 끈다 | compute 1에 (superseded, 1, 0)·(blocked, 3, 3), trainer 0, 다음 기한 = block의 `updated_at`+1일 | `GlobalWakePace.test_b101_resumable_overlap_closes_without_backoff` |
+| B102 | B101과 같은 입력, 겹침 정리를 끄고(`_held_by_blocks`·`_park`) D2만 | 지문이 같은 pass가 반복되면 백오프 | 다섯 wake의 지연 1·1·60·120·240초, 원장 (deferred_resource, 1, 0)·(blocked, 3, 3) 유지, trainer 0 | `test_b102_resumable_overlap_backs_off_without_the_close` |
+| B103 | B101의 block을 자원 미룸 27회+오류 3회(attempts 30 최종)로, 2일 뒤 | B101과 같은 정리 | compute 1에 (superseded, 1, 0)·(blocked, 30, 3), trainer 0, wake 0, `next_due` 없음 | `test_b103_final_overlap_closes_without_backoff` |
+| B104 | B103 입력에 D2만 | B102와 같음 | 지연 1·1·60·120·240초, 원장 유지, trainer 0 | `test_b104_final_overlap_backs_off_without_the_close` |
+| B105 | 학습 오류 1회로 원장 retry_at과 같은 primary 행이 있는 뒤 wall이 21,600초 역행(구현 r4 P2-1) | timer가 원장 기한을 다시 계산해 기존 행을 그 기한으로 정렬(행 due가 offer 지평 밖이라 재시도 행도 당김) | 원장 retry_at = 큐 due = 역행 시각+3시간, 그 시각에 dispatch 1 | `test_b105_rollback_pulls_the_primary_row_to_the_ledger_due` |
+| B106 | B105와 같되 wake가 overflow 행(용량 2 포화) | overflow는 표지가 없어 timer가 `MIN`으로만 당긴다 | overflow `at` = 원장 retry_at = 역행 시각+3시간, 용량 회복 뒤 승격 행 due 동일, 그 시각 dispatch 1·적용 | `test_b106_rollback_pulls_the_overflow_row_to_the_ledger_due` |
+| B107 | live 시계에서 trainer가 600초 걸려 실패하기를 3회(구현 r4 P2-2) | 오류 시각 = trainer 종료 시각, 큐 due = 원장 retry_at(`WakeRetry.due`) | 1회째 (retry_failed, updated_at=종료 시각), 큐 due = retry_at. 3회째 (blocked, updated_at=종료 시각), `next_due` = 종료 시각+86,400초 | `test_b107_trainer_errors_are_stamped_at_the_trainer_end` |
+| B108 | 포인터 없음, 1.1.16 writer의 다른 family block(3, 3)이 재개 기한 지남(구현 r4 P3-1) | family를 먼저 정하고 그 family만 rearm | 구 family 행 (superseded, 3, 3), 구 family trainer 0, 현재 family 학습 1(배치 크기 일치) | `test_b108_no_pointer_rearms_only_the_chosen_family` |
+| B109 | B102 입력에서 백오프 진행 중 새 queue 객체(재기동), 이어서 새 gold와 `schedule_if_needed` | 백오프는 원장에 남고 새 입력 offer(`earliest`)는 백오프를 무시, 지문이 바뀌면 0 | 지연 1·1·60, 저장 백오프 120, 재기동 뒤 지연 120, 새 입력 wake 지연 < 240, dispatch 1 뒤 백오프 0 | `test_b109_backoff_resets_on_change_and_never_holds_a_new_input` |
 
 ### M. 전역 wake 계산 열거 — 276칸
 
@@ -402,7 +411,7 @@
 | C26 | fence 1개 기록 뒤 `check_limit` 단독 호출(감사 r2 P3-1) | 같은 shape만 `training_peak_above_approved_cap` 거절(rawPeakMib=cap+1), 다른 shape 통과 | `test_check_limit_alone_refuses_only_the_fenced_shape` |
 | C27 | fence 파일 읽기 거부(EACCES) 중 새 상한 초과 표본(감사 r2 P3-1) | `record_limit` True, 기존 fence 바이트 그대로 | `test_record_limit_keeps_an_unreadable_fence_file_as_it_is` |
 
-합계 907칸이다(A 480, W 24, B 100, M 276, C 27). A·W·C는 실제 `Coordinator` writer와 admission을 호출하고 시계·관측·실행 seam에 입력을 주입한다. 출시 입력은 `git archive v1.1.16`으로 푼 전체 트리에서 별도 Python으로 실행한 출시 writer가 기록한다. 현재 코드는 임시 DB·latch·영수증 파일만 이어서 읽는다. 손상은 실제 writer의 파일을 잘라 주입한다. `ResourceDeferred`나 일반 예외는 probe/trainer seam에 주입한다. `global_jobs` 직접 INSERT·status 강제 변경 없이 여러 cycle을 만든다. 일시 조건이 해소된 뒤 정산이나 실행이 영구 미룸에 남는 칸은 0개다. 배치/질의 admission 자체는 A에서 판정한다. worker·timer·실제 요청과 대시보드 라벨은 W·B·C 및 UI 라벨 시험에서 확인한다. 선택 키와 due 외에 job/cycle 상태, trainer/Popen, queue revision, 보호 case 수, apply 및 consumption 개수를 단정한다. 벽시계 sleep과 실제 모델 호출은 사용하지 않는다.
+합계 916칸이다(A 480, W 24, B 109, M 276, C 27). A·W·C는 실제 `Coordinator` writer와 admission을 호출하고 시계·관측·실행 seam에 입력을 주입한다. 출시 입력은 `git archive v1.1.16`으로 푼 전체 트리에서 별도 Python으로 실행한 출시 writer가 기록한다. 현재 코드는 임시 DB·latch·영수증 파일만 이어서 읽는다. 손상은 실제 writer의 파일을 잘라 주입한다. `ResourceDeferred`나 일반 예외는 probe/trainer seam에 주입한다. `global_jobs` 직접 INSERT·status 강제 변경 없이 여러 cycle을 만든다. 일시 조건이 해소된 뒤 정산이나 실행이 영구 미룸에 남는 칸은 0개다. 배치/질의 admission 자체는 A에서 판정한다. worker·timer·실제 요청과 대시보드 라벨은 W·B·C 및 UI 라벨 시험에서 확인한다. 선택 키와 due 외에 job/cycle 상태, trainer/Popen, queue revision, 보호 case 수, apply 및 consumption 개수를 단정한다. 벽시계 sleep과 실제 모델 호출은 사용하지 않는다.
 
 ## CodeGraphContext 영향 확인
 
@@ -640,8 +649,8 @@ r2 표의 `rearm_blocked`·`rearm_due`·`_open_job_due`는 `global_selector_wake
 
 | 파일 | 통합 지점 | 근거 |
 | --- | --- | --- |
-| `memvane/runtime/runtime_wake_policy.py` | `settle`의 순서: `_handler_outcome`(handler가 정상 반환한 값: `WakeRetry`는 revision 범위 재시도, 그 밖의 참은 ACK) → laya-sync·compile 진행 → `_compile_wait_due`(laya-compile `DispatchFailure`의 `owner_busy`·`compile_paths_unavailable`·`writer_retry_wait`의 `next_due`) → 나머지 오류 | 두 판정은 입력이 겹치지 않는다. `_handler_outcome`은 `error is None`일 때만, `_compile_wait_due`는 laya-compile의 `DispatchFailure`일 때만 값을 낸다. 전역 Selector의 깨움 계산(`global_selector_wake.next_due`)은 handler 안에서 끝나 `WakeRetry` 지연이나 새 offer로만 queue에 닿고, compile writer의 재시도 due(`nextDue` → `next_due`)는 오류 경로로만 닿는다. 같은 행을 두 규칙이 동시에 정하지 않는다 |
-| `memvane/runtime/runtime_work.py` | `_settle_row`의 세 갈래: ACK(revision 범위 삭제와 새 revision 재대기), revision 범위 재시도(`WakeRetry`: attempts·reason 계수 없음, 실행 중 들어온 새 revision 보존), 계수 재시도(#313의 경로 재확인 규칙: `compile_paths_unavailable` 대기 중 들어온 수동 요청 revision은 `MIN(due,:due)`로 즉시 실행 유지) | #313의 `drain` 계수 갈래 UPDATE를 그대로 `_settle_row`의 마지막 갈래로 옮겼다. revision 범위 갈래는 전역 Selector만 쓰고 reason이 `compile_paths_unavailable`일 수 없어 경로 재확인 규칙과 만나지 않는다. `_upsert`는 #313의 `wake_policy.offer_update`를 쓰고, 이 브랜치의 overflow 승격(`_promote_overflow`의 전역 Selector `at` 보존)과 `offer(if_missing=)`는 그 위에서 그대로 동작한다 |
+| `memvane/runtime/runtime_wake_policy.py` | `settle`의 순서: `_handler_outcome`(handler가 정상 반환한 값: `WakeRetry`는 revision 범위 재시도, 그 밖의 참은 ACK) → laya-sync·compile 진행 → `_compile_wait_due`(laya-compile `DispatchFailure`의 `owner_busy`·`compile_paths_unavailable`·`writer_retry_wait`의 `next_due`) → 나머지 오류 | 두 판정은 입력이 겹치지 않는다. `_handler_outcome`은 `error is None`일 때만, `_compile_wait_due`는 laya-compile의 `DispatchFailure`일 때만 값을 낸다. 전역 Selector의 깨움 계산(`global_selector_wake.next_due`)은 handler와 timer 재조정 안에서 끝나 `WakeRetry` 지연, 새 offer, 원장 기한 정렬(`WakeQueue.align`)로만 queue에 닿고, compile writer의 재시도 due(`nextDue` → `next_due`)는 오류 경로로만 닿는다. 같은 행을 두 규칙이 동시에 정하지 않는다 |
+| `memvane/runtime/runtime_work.py` | `_settle_row`의 세 갈래: ACK(revision 범위 삭제와 새 revision 재대기), revision 범위 재시도(`WakeRetry`: attempts·reason 계수 없음, 실행 중 들어온 새 revision 보존), 계수 재시도(#313의 경로 재확인 규칙: `compile_paths_unavailable` 대기 중 들어온 수동 요청 revision은 `MIN(due,:due)`로 즉시 실행 유지) | #313의 `drain` 계수 갈래 UPDATE를 그대로 `_settle_row`의 마지막 갈래로 옮겼다. revision 범위 갈래는 전역 Selector(`run_wake`)와 프로젝트 learning(`shared_dispatch._spawn_preflight`의 자원 미룸, `wiring.learning`이 전달하는 trainer `ResourceDeferred`)이 쓴다. 이 갈래는 handler가 정상 반환한 `WakeRetry`에서만 생기고 경로 재확인 규칙은 laya-compile `DispatchFailure`의 계수 갈래에만 있으므로, 두 규칙은 같은 행을 정하지 않는다(`test_learning_wiring_propagates_preflight_retry_without_ack`). `_upsert`는 #313의 `wake_policy.offer_update`를 쓰고, 이 브랜치의 overflow 승격(`_promote_overflow`의 전역 Selector `at` 보존)과 `offer(if_missing=)`는 그 위에서 그대로 동작한다 |
 | `ui/dist/assets/app.js` | 병합된 `ui/src`(양쪽 `api/types.ts` 추가 필드 포함)로 다시 빌드 | 산출물이라 소스에서 만든다. main에 dist 원본 digest 가드는 없다 |
 
 `tests/support/durations.json`은 자동 병합으로 이 브랜치가 바꾼 모듈은 이 브랜치 값, 나머지는 main 값이다(양쪽이 같은 모듈을 바꾼 경우는 없다). `tests/structure/v1_guard.py`·`memvane/runtime/runtime_admission.py`·`memvane/runtime/tests/integration/test_runtime_wake_queue.py`·`ui/src/api/types.ts`는 충돌 없이 합쳐졌고 main 시험은 고치지 않았다.
@@ -657,3 +666,49 @@ r2 표의 `rearm_blocked`·`rearm_due`·`_open_job_due`는 `global_selector_wake
 | `runtime_wake_policy.offer_update` | `runtime_work._upsert` ← `WakeQueue.offer`·`_promote_overflow` | runtime `test_runtime_wake_queue` |
 | compile writer 재시도 due(`nextDue`) | `wiki/compile/backfill_work` → `selected_execution` → `app/runtime_dispatch`(`DispatchFailure.next_due`) → `_compile_wait_due` | #313 시험 |
 | `global_selector_wake.next_due` | `global_selector._finish_schedule`, `global_selector_recovery._reconcile_locked` | learning 1117 시험 |
+
+## 구현 리뷰 r4 처리와 설계 보강
+
+### D1. 전역 Selector wake의 기한 하나
+
+- 전역 Selector wake의 기한 원천은 원장 `next_due` 하나다. 매 pass 정산(`_finish_schedule`)과 timer 재조정(`_reconcile_locked`)이 같은 키의 pending 행을 그 기한으로 맞춘다(당기기·미루기). 큐 쪽은 `WakeQueue.snapshot`(pass가 원장보다 먼저 읽는 revision과 overflow `at`)과 `WakeQueue.align`(그 revision일 때만 정확히 쓰고, 아니면 `MIN`으로만 당긴다)이다(`runtime_wake_align`).
+- 보호: (1) snapshot 뒤 들어온 offer는 revision이 올라 그 due를 지키고 당기기만 받는다. (2) 새 입력 offer(`schedule_if_needed`, `offer(earliest=True)`)는 `MIN`으로 당기고 reason `new_input`을 남긴다. 이 표지는 그 입력을 읽은 pass의 정렬만 지우고, 실행 중에 들어오면 ACK 뒤에도 남는다(`_settle_row`). (3) running 행은 그 행을 claim한 pass(`run_wake`가 넘기는 claimed revision)만 정렬하며, 정렬은 새 revision을 만들어 claim한 revision의 ACK 뒤 그 due로 pending에 남는다. (4) handler의 `WakeRetry`가 정산한 행(reason이 그 재시도 사유)은 자기 pass 밖에서는 그 due를 지키고, offer 지평(3시간) 밖의 due(역행)만 당긴다. (5) overflow 행은 revision·표지가 없어 timer는 당기기만, pass는 읽은 `at`과 같을 때만 정확히 쓴다. 스키마는 바꾸지 않는다.
+- floor 1초가 지난 기한을 계속 미루지 않도록 정렬은 `[원장 기한, floor 적용 기한]` 안에 이미 있는 pending 행을 그대로 둔다(`low`).
+- `WakeRetry.due`(절대 시각)로 학습 오류의 큐 기한을 원장 retry_at과 같게 둔다. 다른 kind(laya-sync·compile·프로젝트 learning)는 `earliest`·`align`·`due`를 쓰지 않는다. 공용 `_settle_row` ACK 식의 변경은 `new_input` 표지에만 작동한다.
+
+### D2. 진행 없는 pass 백오프
+
+- pass 끝에서 지문을 원장 `global_wake_pace`(name, fingerprint, backoff, not_before, schedule_seq)에 저장한다. 지문은 pass가 판정에 쓰는 durable 입력이다: `global_jobs`의 (job_id, family, status, attempts, failures), `global_cycles`의 (cycle_id, status), 소비 키, apply journal의 (phase, cycle_id, apply_id), 포인터 application id, inventory(eligible namespace·family, gold evidence key). 기한 필드(`retry_at`·`updated_at`)는 pass가 진행 없이 다시 쓰므로 뺀다. 이 입력 중 하나라도 바뀌면 다음 pass의 판정이 달라질 수 있고, 모두 같으면 같은 판정이 반복된다.
+- 지문이 직전과 같고 그 사이 다른 schedule writer가 없고(직전 저장 seq = 이번 pass 시작 seq) 의무가 남으면 백오프 = min(86,400, max(60, 직전×2)), 다음 wake = max(원장 기한, pass 시각+백오프). 지문이 바뀌면 0이다. 원장에 있으므로 재기동 뒤에도 이어진다. timer는 `held`로 같은 seq일 때 그 not_before를 지키되 역행 시 now+백오프를 넘기지 않는다.
+- 새 입력 offer는 백오프를 무시한다. `WakeRetry`로 끝나는 pass(자원 미룸·waiting_interval)는 자체 유한 지연을 쓰므로 백오프 대상이 아니다. 백오프는 안전망이고 P1-1의 반복은 D1·겹침 정리가 닫는다(B101·B103 대 B102·B104).
+
+### 지적별 처리
+
+| r4 지적 | 처리 | 회귀 시험 |
+| --- | --- | --- |
+| P1-1 | `select_unblocked(held=)`가 건너뛴 block 배치의 fresh 키를 모으고, `older_complete_batch`의 `_classify_job`은 증거 없는 열린 job의 키가 그 부분집합이면 대체로 닫는다. 증거가 모자라면 `_park`로 `deferred_recovery`(`global_batch_unselectable`, +3시간) 명시 대기 | B101–B104 |
+| P2-1 | timer 재조정이 if_missing offer 대신 `align`으로 기존 primary·overflow 행을 원장 기한에 맞춘다 | B105·B106 |
+| P2-2 | trainer 예외의 기록 시각은 live 시계에서 trainer 종료 시각, 결과의 `retryAt`이 `WakeRetry.due`로 큐 기한이 된다. 조기 종결 정산도 `endedAt`을 쓴다 | B107 |
+| P3-1 | 포인터 없는 pass는 eligible을 먼저 읽어 family를 정한 뒤 그 family만 `rearm`한다 | B108 |
+| P3-2 | main 통합 표의 revision 범위 갈래에 프로젝트 learning(`_spawn_preflight`, `wiring.learning`)을 적고, learning README에 uncounted `WakeRetry`를 반영 | 문서 |
+
+runtime 단위: `memvane/runtime/tests/integration/test_wake_align_1117.py`(양방향 정렬, snapshot 뒤 offer 보존, new_input 보호, running 행의 소유 pass 정렬과 ACK, 실행 중 입력의 ACK 생존, floor 비이동, 재시도 due 보존과 역행 당김, overflow). B109가 D2의 초기화·재기동·새 입력을 맡는다. M 열거에 "기존 pending 행" 축은 넣지 않았다(아래 남은 위험).
+
+### r4 영향 (CodeGraphContext, 이 worktree 색인 + 새 기호는 `rg`)
+
+| 심볼 | 제품 호출부 | 시험 호출부 |
+| --- | --- | --- |
+| `WakeQueue.snapshot`·`align`(신규, 본문 `runtime_wake_align.queue_snapshot`·`queue_align`) | `global_selector_wake.claimed_snapshot`·`align`(`global_selector`의 `_wake_snapshot`·`_align_wake` 이름으로 호출), `global_selector_recovery._reconcile_locked`, `runtime_work.request(due=)` | `test_wake_align_1117`, learning 1117 시험 |
+| `WakeQueue.offer(earliest=)`·`runtime_wake_align.place`(용량·overflow 배치, offer에서 이동)·`_upsert`, `wake_policy.offer_update(earliest=)` | `global_selector_wake.offer`(`_offer_wake`, `global_selector`에서 이동) ← `schedule_if_needed`; 기존 offer 호출부는 기본값 | runtime `test_runtime_wake_queue`, `test_wake_align_1117` |
+| `runtime_work._settle_row`(ACK reason 식) | `drain` | runtime·learning 1117 시험 |
+| `runtime_work.request(earliest=, due=, seen=, low=)`, `api.request` | `global_selector_wake.offer`·`align`(queue 없을 때) | learning fixture 패치 |
+| `WakeRetry.due`, `wake_policy._handler_outcome` | `global_selector.run_wake` | B107, runtime 정산 시험 |
+| `_finish_schedule(scan=)` | `_settle_terminal`, `_after_activation`, `_empty_inventory`, `_execute_cycle_locked` | `test_global_selector`(직접 호출 1곳 갱신), 1117 시험 |
+| `_record_train_error`(retryAt·endedAt), `_ensure_trained`(종료 시각) | `_ensure_trained` ← `_execute_cycle_locked` | B107, B96 |
+| `_execute_cycle_locked(seen=)`, `run_cycle(claimed=)`, `run_wake` | `run_cycle` ← `run_wake` ← runtime dispatch(`learning.api`) | fixture의 `run_cycle` 패치 4곳(`**kw` 수용) |
+| `select_unblocked(held=)` | `_execute_cycle_locked`, `schedule_if_needed`, `remaining_fresh` | B101–B104 |
+| `older_complete_batch(held=)`, `_classify_job`, `_held_by_blocks`·`_park`(신규) | `_execute_cycle_locked`, `close_without_inventory` | B101–B104, released 1117 |
+| `wake.pace`·`held`·`fingerprint`·`inventory_digest`(신규) | `_finish_schedule`, `_reconcile_locked`, `_execute_cycle_locked` | B102·B104·B109 |
+| `global_selector_wake.registered`(`_wake_registered`, 'aligned'·'existing' 추가) | `_finish_schedule`, `schedule_if_needed`, 잔여 handoff | `test_global_selector` |
+
+원장 `global_wake_pace`: writer `wake.pace`(pass 끝), reader `wake.pace`·`wake.held`. 테이블은 `global_selector._db`가 `wake.create_pace_table`로 만들며 1.1.16 DB에는 없어 첫 pass가 만든다(없으면 백오프 0). `global_jobs`의 새 writer는 `_park`(status `deferred_recovery`, retry_at)다. 큐 `wakes`의 writer는 `offer`·`_upsert`·`align`·`_promote_overflow`·`drain`·`_settle_row`, `wake_overflow`의 writer는 `offer`·`align`·`_promote_overflow`다. reader는 기존과 같다(`snapshot`이 추가).

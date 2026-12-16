@@ -53,6 +53,8 @@ class WakeRetry:
 
     reason: str
     delay: int = 60
+    # The absolute wall time the claimed revision is due again, when the handler keeps one.
+    due: float | None = None
 
     def __bool__(self):
         return False
@@ -137,7 +139,11 @@ class CoordinatorHandle(Protocol):
 class WakeQueueHandle(Protocol):
     """Public members of the runtime wake queue (``api.wake_queue``, ``WakeQueue``)."""
 
-    def offer(self, kind, target, *, now=None, pull_due=False, delay=0, if_missing=False): ...
+    def offer(self, kind, target, *, now=None, pull_due=False, delay=0, if_missing=False, earliest=False): ...
+
+    def snapshot(self, kind, target, *, timeout=.2): ...
+
+    def align(self, kind, target, due, *, seen, own=False, now=None, timeout=.2, low=None): ...
 
     def pull_first(self, kind, target): ...
 

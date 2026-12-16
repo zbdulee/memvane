@@ -154,7 +154,12 @@ def compile_progress(kind, error):
 COMPILE_PATHS_UNAVAILABLE = 'compile_paths_unavailable'
 
 
-def offer_update(pull_due, delay):
+def offer_update(pull_due, delay, *, earliest=False):
+    if earliest:
+        # An owner's new input: the earlier due wins on a pending row; a running row's next
+        # revision is due then. The mark keeps an owner's alignment from pushing it back.
+        return (",due=CASE WHEN status='running' THEN excluded.due ELSE MIN(due,excluded.due) END"
+                ",reason=:input")
     if pull_due:
         return (",due=MIN(due,excluded.due),reason=CASE WHEN kind='laya-compile' AND status='running' "
                 "THEN :path_recheck ELSE reason END")
@@ -180,7 +185,9 @@ def _compile_wait_due(kind, error, now, attempts):
 def _handler_outcome(done, error, now):
     if error is not None:return None
     if isinstance(done, WakeRetry):
-        return {'ack': False, 'due': now + done.delay, 'reason': done.reason,
+        # An absolute ``due`` is the handler's own durable deadline; a relative delay counts from now.
+        due = now + done.delay if done.due is None else max(now, done.due)
+        return {'ack': False, 'due': due, 'reason': done.reason,
                 'count': 0, 'revision_scoped': True}
     if not done:return None
     step = {'ack': True, 'due': now, 'reason': None, 'count': 0}
