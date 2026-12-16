@@ -1,0 +1,20 @@
+docs/dev/contexts/working-rules.md
+  h_42d950683aaaea 86
+scripts/affected_tests.mjs
+  h_42d950683aaaea 49-51,73-76,461-463,470
+tests/structure/README.md
+  h_42d950683aaaea 19-20
+tests/structure/affected-tests.test.mjs
+  h_42d950683aaaea 14-15,440-442,455-490
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "98c5aca4926800ab50eadf93eff6232e9bb4f0e8",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
