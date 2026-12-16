@@ -115,3 +115,69 @@ class WakeAlign(FixtureCase):
             self.assertEqual(self.queue.snapshot(KIND, TARGET)['overflow'], 3000.)
             self.queue.align(KIND, TARGET, 8000., seen=self.queue.snapshot(KIND, TARGET), own=True)
             self.assertEqual(self.queue.snapshot(KIND, TARGET)['overflow'], 8000.)
+
+
+OTHER_KINDS = (('laya-sync', '/synthetic/sync'), ('laya-compile', '/synthetic/compile'), ('learning', '/synthetic/project'))
+
+
+class OtherKindsAck(FixtureCase):
+    """The ACK of every kind but the global Selector's: the ``new_input`` branch never applies.
+
+    Each row runs through the real ``drain``; an offer the handler makes while its row runs is the
+    next revision. Its reason after the ACK is the rule the ACK had before the branch was added:
+    a delayed mark survives only while its due is later than the ACK's, anything else is cleared.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.now = 1000.
+        self.roots = 0
+
+    def _run(self, kind, target, during):
+        # Each case has its own queue: the row the drain claims is the one this case offered.
+        self.roots += 1
+        root = self.tmp / f'state-{self.roots}'
+        root.mkdir(mode=0o700)
+        self.queue = runtime.WakeQueue(root, wall=lambda: self.now)
+        self.queue.offer(kind, target, now=self.now)
+        seen = []
+
+        def execute(row):
+            during(kind, target)
+            current, = [item for item in self.queue.pending() if item['id'] == row['id']]
+            seen.append((row['revision'], current['revision'], current['reason'], current['due']))
+            return True
+
+        result = runtime.drain(self.queue, execute=execute, ready=lambda: True, clock=lambda: 0,
+                               wall=lambda: self.now, sleep=lambda _: None, max_runs=1)
+        self.assertEqual(result['runs'], 1)
+        (claimed, revision, reason, due), = seen
+        after = [item for item in self.queue.pending() if item['kind'] == kind]
+        return claimed, revision, reason, due, after
+
+    def test_an_offer_during_the_run_keeps_the_released_ack_rule(self):
+        cases = (('plain', lambda kind, target: self.queue.offer(kind, target, now=self.now), None, 0.),
+                 ('delayed', lambda kind, target: self.queue.offer(kind, target, now=self.now, delay=600),
+                  runtime.DELAYED_REASON, 600.))
+        for kind, target in OTHER_KINDS:
+            for name, during, reason, delay in cases:
+                with self.subTest(kind=kind, offer=name):
+                    claimed, revision, before, due, after = self._run(kind, f'{target}-{name}', during)
+                    row, = after
+                    released = before if before == runtime.DELAYED_REASON and due > self.now else None
+                    self.assertNotEqual(claimed, revision)
+                    self.assertNotEqual(before, runtime.NEW_INPUT_REASON)
+                    self.assertEqual((row['status'], row['revision'], row['attempts'], row['reason'], row['due']),
+                                     ('pending', revision, 0, released, self.now + delay))
+                    self.assertEqual(row['reason'], reason)
+
+    def test_a_path_recheck_and_a_run_without_an_offer_settle_as_released(self):
+        claimed, revision, before, _due, after = self._run(
+            'laya-compile', '/synthetic/recheck', lambda kind, target: self.queue.offer(kind, target, pull_due=True))
+        self.assertEqual(before, runtime.RECHECK_PATHS_REASON)
+        row, = after
+        self.assertEqual((row['revision'], row['reason'], row['attempts']), (revision, None, 0))
+        for kind, target in OTHER_KINDS:
+            with self.subTest(kind=kind):
+                _claimed, _revision, _before, _due, after = self._run(kind, f'{target}-alone', lambda *_: None)
+                self.assertEqual(after, [])
