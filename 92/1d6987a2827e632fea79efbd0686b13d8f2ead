@@ -1,0 +1,362 @@
+README.md
+  h_42d950683aaaea 173,198-202,330-331
+THIRD_PARTY_NOTICES.md
+  h_42d950683aaaea 34-40
+docs/ROADMAP.md
+  h_42d950683aaaea 111,137-139,180
+docs/design-local-web-ui.md
+  h_42d950683aaaea 159
+docs/dev/contexts/working-rules.md
+  h_42d950683aaaea 30
+docs/dev/progress-1.1.17-skippaths.md
+  h_42d950683aaaea 1-736
+docs/development-resource-safety.md
+  h_42d950683aaaea 91-97
+docs/privacy.md
+  h_42d950683aaaea 43-47,89-92
+docs/release-agent-qa.md
+  h_42d950683aaaea 395-397,602-603,831-832
+docs/release.md
+  h_42d950683aaaea 47-55
+docs/settings.md
+  h_42d950683aaaea 15,18,24-35,38
+memvane/_vendor/pathspec/LICENSE
+  h_42d950683aaaea 1-373
+memvane/_vendor/pathspec/NOTICE
+  h_42d950683aaaea 1-8
+memvane/_vendor/pathspec/__init__.py
+  h_42d950683aaaea 1-68
+memvane/_vendor/pathspec/_backends/__init__.py
+  h_42d950683aaaea 1-4
+memvane/_vendor/pathspec/_backends/_utils.py
+  h_42d950683aaaea 1-45
+memvane/_vendor/pathspec/_backends/agg.py
+  h_42d950683aaaea 1-91
+memvane/_vendor/pathspec/_backends/hyperscan/_base.py
+  h_42d950683aaaea 1-78
+memvane/_vendor/pathspec/_backends/hyperscan/base.py
+  h_42d950683aaaea 1-24
+memvane/_vendor/pathspec/_backends/hyperscan/gitignore.py
+  h_42d950683aaaea 1-250
+memvane/_vendor/pathspec/_backends/hyperscan/pathspec.py
+  h_42d950683aaaea 1-257
+memvane/_vendor/pathspec/_backends/re2/_base.py
+  h_42d950683aaaea 1-95
+memvane/_vendor/pathspec/_backends/re2/base.py
+  h_42d950683aaaea 1-18
+memvane/_vendor/pathspec/_backends/re2/gitignore.py
+  h_42d950683aaaea 1-180
+memvane/_vendor/pathspec/_backends/re2/pathspec.py
+  h_42d950683aaaea 1-189
+memvane/_vendor/pathspec/_backends/simple/gitignore.py
+  h_42d950683aaaea 1-104
+memvane/_vendor/pathspec/_backends/simple/pathspec.py
+  h_42d950683aaaea 1-76
+memvane/_vendor/pathspec/_meta.py
+  h_42d950683aaaea 1-70
+memvane/_vendor/pathspec/_typing.py
+  h_42d950683aaaea 1-64
+memvane/_vendor/pathspec/_version.py
+  h_42d950683aaaea 1-5
+memvane/_vendor/pathspec/backend.py
+  h_42d950683aaaea 1-51
+memvane/_vendor/pathspec/gitignore.py
+  h_42d950683aaaea 1-172
+memvane/_vendor/pathspec/pathspec.py
+  h_42d950683aaaea 1-527
+memvane/_vendor/pathspec/pattern.py
+  h_42d950683aaaea 1-259
+memvane/_vendor/pathspec/patterns/__init__.py
+  h_42d950683aaaea 1-12
+memvane/_vendor/pathspec/patterns/gitignore/__init__.py
+  h_42d950683aaaea 1-17
+memvane/_vendor/pathspec/patterns/gitignore/base.py
+  h_42d950683aaaea 1-210
+memvane/_vendor/pathspec/patterns/gitignore/basic.py
+  h_42d950683aaaea 1-320
+memvane/_vendor/pathspec/patterns/gitignore/spec.py
+  h_42d950683aaaea 1-344
+memvane/_vendor/pathspec/patterns/gitwildmatch.py
+  h_42d950683aaaea 1-52
+memvane/_vendor/pathspec/py.typed
+  h_42d950683aaaea 1
+memvane/_vendor/pathspec/util.py
+  h_42d950683aaaea 1-864
+memvane/host/edit_recall.py
+  h_42d950683aaaea 85,87-105,107-108,125-126,168-169,273,275-277,286
+memvane/host/tests/integration/test_edit_recall.py
+  h_42d950683aaaea 51-85
+memvane/install/application/onboarding_activation.py
+  h_42d950683aaaea 132-133
+memvane/journal/route_selection.py
+  h_42d950683aaaea 148,151-152,155-158,162,201,210-213,215,218-219,221
+memvane/kernel/atomic_rename.py
+  h_42d950683aaaea 99,103-104,109-112
+memvane/kernel/tests/unit/test_atomic_text.py
+  h_42d950683aaaea 23-29
+memvane/learning/tests/integration/test_teacher_payload_121.py
+  h_42d950683aaaea 11,13,33-62
+memvane/recall/dry_run.py
+  h_42d950683aaaea 339-346,362,370,376
+memvane/recall/selected_recall.py
+  h_42d950683aaaea 67-88,211-225,235-236,240-241,247-252,254,259-261,276-290,307-311,364
+memvane/recall/tests/integration/test_dry_run_recall.py
+  h_42d950683aaaea 759-761
+memvane/recall/tests/integration/test_schema3_recall.py
+  h_42d950683aaaea 526-581
+memvane/recall/tests/unit/test_verified_rows.py
+  h_42d950683aaaea 44,50,55
+memvane/recall/verified_rows.py
+  h_42d950683aaaea 250-259,315,326,336-337,342-343,504-530,533,535,540-541,562,568,571,574-591
+memvane/route/index_host_route.py
+  h_42d950683aaaea 241
+memvane/settings/api.py
+  h_42d950683aaaea 100,102,154,156-190
+memvane/settings/config.py
+  h_42d950683aaaea 113-115
+memvane/settings/project_dir.py
+  h_42d950683aaaea 4,32-44
+memvane/settings/skip_patterns.py
+  h_42d950683aaaea 1-224
+memvane/settings/source_exclusion.py
+  h_42d950683aaaea 1,3-6,9-10,13-127,129-134,136-138
+memvane/settings/tests/unit/test_skip_patterns.py
+  h_42d950683aaaea 1-101
+memvane/store/api.py
+  h_42d950683aaaea 138,140-141
+memvane/store/application/view_sync.py
+  h_42d950683aaaea 27,29,74,79-82,85-86,219
+memvane/store/blob/blob_store.py
+  h_42d950683aaaea 230
+memvane/store/tests/integration/test_blob_store.py
+  h_42d950683aaaea 365-370,396-397,403,405-408
+memvane/store/tests/integration/test_s_card_sources.py
+  h_42d950683aaaea 9,49-158
+memvane/store/types.py
+  h_42d950683aaaea 71
+memvane/store/view/view_rows.py
+  h_42d950683aaaea 232,338,343-345,352-365,538,550,644
+memvane/store/view/view_store.py
+  h_42d950683aaaea 23,281-282,285-300,514,531-532,556-557,560,589,611,613
+memvane/store/view/view_values.py
+  h_42d950683aaaea 127-133,135,137-138,169-171,177-179,186-187
+memvane/sync/product_sync_worker.py
+  h_42d950683aaaea 486-491,501,604,639-640,666,882,891-894,956,972,977-986,989,999,1010,1035,1039-1040,1046,1053,1066,1086-1087,1599-1600,1622-1624,1626-1628,1630-1631,1634-1635,1645-1646,1649,1685-1686
+memvane/sync/tests/integration/test_schema3_sync_publish.py
+  h_42d950683aaaea 68-70,73-74,236-362,375-379,390-392,398,402-404,409-503
+memvane/sync/tests/integration/test_schema3_worktree_view.py
+  h_42d950683aaaea 106-129
+memvane/sync/tests/integration/test_skip_freshness.py
+  h_42d950683aaaea 3,48-93,113-177
+memvane/sync/tests/unit/test_sync_worker_policy.py
+  h_42d950683aaaea 8,273,282
+memvane/sync/view_ingest.py
+  h_42d950683aaaea 5-6,44,114-199
+memvane/ui/project_settings.py
+  h_42d950683aaaea 4,57-59,94-98,100-108,129-130,142-145,149-174,189,195-196,205,224-225
+memvane/ui/tests/integration/test_phase2_actions.py
+  h_42d950683aaaea 142-229,232-238,260-261,264-271,302-322
+memvane/ui/tests/wiki/test_wiki_list_reads.py
+  h_42d950683aaaea 105,140-146,153,162
+memvane/ui/wiki_adapters.py
+  h_42d950683aaaea 20,113,125-127,153,156,160-164,299,583-598,622,680-682,762-763
+memvane/wiki/card/api.py
+  h_42d950683aaaea 53,55,214-223
+memvane/wiki/card/policy_recovery.py
+  h_42d950683aaaea 1-50
+memvane/wiki/card/snapshot.py
+  h_42d950683aaaea 9,16-18,20,22-26
+memvane/wiki/card/trust.py
+  h_42d950683aaaea 204-206
+memvane/wiki/card/wiki_freshness.py
+  h_42d950683aaaea 17,20,208
+memvane/wiki/compile/capacity.py
+  h_42d950683aaaea 47,50,53,56-58
+memvane/wiki/compile/job_extraction.py
+  h_42d950683aaaea 21,121-146,163-165,196-202,245,326-327,350-351,379-380,401-417,420-424,431-436,441
+memvane/wiki/compile/job_source.py
+  h_42d950683aaaea 4,102-104,112-114,227-279
+memvane/wiki/compile/refresh_settlement.py
+  h_42d950683aaaea 11-13,19,29,62,97-100
+memvane/wiki/compile/selected_execution.py
+  h_42d950683aaaea 280,282,418,426,428,484-485,487
+memvane/wiki/compile/source_result.py
+  h_42d950683aaaea 1-566
+memvane/wiki/compile/supersession.py
+  h_42d950683aaaea 75,97,264,268,271
+memvane/wiki/compile/tests/integration/test_age_prune.py
+  h_42d950683aaaea 1043,1052,1054-1057,1059-1060,1062,1969,1975
+memvane/wiki/compile/tests/integration/test_checkout_fingerprints.py
+  h_42d950683aaaea 270-278
+memvane/wiki/compile/tests/integration/test_compile_loop_110.py
+  h_42d950683aaaea 2434,2705-2706,2708-2712,2714,2722,2729,2732,2734,2743,2746,2886-2887
+memvane/wiki/compile/tests/integration/test_discard_revival_and_recovery.py
+  h_42d950683aaaea 34,530,605,615,639,643-644,657-659,1472-1487,1497-1498,1546-1548,1598-1618
+memvane/wiki/compile/tests/integration/test_discovery_grant_scale.py
+  h_42d950683aaaea 1-194
+memvane/wiki/compile/tests/integration/test_discovery_upgrade_install.py
+  h_42d950683aaaea 1-370
+memvane/wiki/compile/tests/integration/test_excluded_target_settlement.py
+  h_42d950683aaaea 11,14-20,22-23,28-29,33-34,36-37,39-40,42,44,58,62-64,71,112,142-143,149,151,154-158,164,171,240-678,680-2718
+memvane/wiki/compile/tests/integration/test_release_source_receipts.py
+  h_42d950683aaaea 1-154
+memvane/wiki/compile/tests/integration/test_stale_backlog_1015.py
+  h_42d950683aaaea 153-154
+memvane/wiki/compile/tests/integration/test_superseded_revision.py
+  h_42d950683aaaea 14,29,151-157,434-438,440,442-477
+memvane/wiki/compile/tests/integration/test_unusable_target_hint.py
+  h_42d950683aaaea 20,65-66,77-81
+memvane/wiki/compile/tests/tagged_source_batch.py
+  h_42d950683aaaea 1-54
+memvane/wiki/compile/tests/tagged_supersession_input.py
+  h_42d950683aaaea 1-13
+memvane/wiki/compile/tests/unit/test_compile_decisions.py
+  h_42d950683aaaea 4-5,18-36
+memvane/wiki/compile/tests/writer_answer.py
+  h_42d950683aaaea 1-13
+memvane/wiki/compile/wiki_compile.py
+  h_42d950683aaaea 1230-1249,1266-1267,1275-1276,1283-1286
+memvane/wiki/compile/wiki_compile_retrieval.py
+  h_42d950683aaaea 310-311,313-314,319,378,574-575,586,622-623,650,663
+memvane/wiki/compile/wiki_compile_worker.py
+  h_42d950683aaaea 42,44-45,749-751,793,831-832,857-858,1007-1009,1022-1025,1033-1035,1055-1059,1137-1140,1146,1149-1154,1157-1160,1173-1175,1180,1197,1200,1206-1209,1252,1257-1258,1263,1272,1279,1282,1290-1291,1295,1303,1306,1313-1314,1341,1348,1351,1359,1366-1367,1369-1372,1405,1407-1419,1445-1448,1728-1732,1847-1848,1969
+memvane/wiki/engines/api.py
+  h_42d950683aaaea 40-41,44,72-76
+memvane/wiki/engines/call_budget.py
+  h_42d950683aaaea 4-5,25-29
+memvane/wiki/engines/execution.py
+  h_42d950683aaaea 396-425,429,431,434-437,448,450,454-455,460,462,471-481,483-506
+memvane/wiki/engines/extractors/lib.py
+  h_42d950683aaaea 206-210,222-223,225
+memvane/wiki/intake/api.py
+  h_42d950683aaaea 18,26-27,30-31,75-76,78-84,137,139-144
+memvane/wiki/intake/discovery_claim.py
+  h_42d950683aaaea 1-36
+memvane/wiki/intake/discovery_policy.py
+  h_42d950683aaaea 1-650
+memvane/wiki/intake/external_edits.py
+  h_42d950683aaaea 121,138
+memvane/wiki/intake/source_queue.py
+  h_42d950683aaaea 24,32-39,42,52-54
+memvane/wiki/intake/source_scan.py
+  h_42d950683aaaea 241-250,255,270-271,275-276,286,346,388,440-493,496-497,523,532-537,539-542,555,558,563-564,566-578,581,583,585
+memvane/wiki/intake/tests/integration/test_discovery_cursor_publication.py
+  h_42d950683aaaea 1-154
+memvane/wiki/intake/tests/integration/test_source_enqueue.py
+  h_42d950683aaaea 251-265,273-275
+memvane/wiki/intake/tests/integration/test_wiki_discovery_cursor.py
+  h_42d950683aaaea 3-7,16,31,43,45-49,51-52,59-545,558,600,606-608,611,615-616,618,621,623,626,628-629,631-632,634-641,643,659,661-662,666,735,747-749,757
+memvane/wiki/intake/tests/tagged_cursor_input.py
+  h_42d950683aaaea 1-66
+memvane/wiki/intake/types.py
+  h_42d950683aaaea 4-5
+memvane/wiki/intake/wiki_backfill.py
+  h_42d950683aaaea 58,287,306,312-316,355,382-383,396-397
+memvane/wiki/intake/wiki_compile_enqueue.py
+  h_42d950683aaaea 82-83,85-86,95,106,112,143,181-182,245,259-261,285-286,293-298,330-333
+memvane/wiki/intake/wiki_discovery.py
+  h_42d950683aaaea 1,30-33,47,52,57,72,79,149,151,163-164,166,174,186-187,351-354,431,434-437,449-450,463-464,472-473,476-482,486,564,589,606,609-622,628-631,633-636,638-649,651,653-659,662,676-687,692-697,700-703,706,710-760
+memvane/wiki/intake/wiki_source_intent.py
+  h_42d950683aaaea 204,222
+memvane/wiki/lifecycle/api.py
+  h_42d950683aaaea 88-93
+memvane/wiki/lifecycle/census_progress.py
+  h_42d950683aaaea 80
+memvane/wiki/lifecycle/tests/integration/test_lifecycle_stale_branch_tips.py
+  h_42d950683aaaea 171-190
+memvane/wiki/lifecycle/tests/integration/test_stale_generated_lifecycle.py
+  h_42d950683aaaea 26,137
+memvane/wiki/lifecycle/wiki_lifecycle.py
+  h_42d950683aaaea 107,241-262,292,411-412,488,508-510,527-528,540,685,716-718
+memvane/wiki/lifecycle/wiki_lifecycle_preview.py
+  h_42d950683aaaea 66,107-138
+memvane/wiki/lifecycle/wiki_retire_guards.py
+  h_42d950683aaaea 1,4,8,14,21,31,91-95,134-197
+memvane/wiki/lifecycle/wiki_source_retire.py
+  h_42d950683aaaea 24,176-186,195-196,219-220
+memvane/wiki/pipeline/decisions.py
+  h_42d950683aaaea 513,526-527,541,563-564,573-575
+memvane/wiki/pipeline/queues.py
+  h_42d950683aaaea 117,125,127,132-134,141-143
+memvane/wiki/pipeline/retention.py
+  h_42d950683aaaea 270,275-279,284-285,288-289,579-581
+memvane/wiki/pipeline/source_receipt_retention.py
+  h_42d950683aaaea 1-735
+memvane/wiki/pipeline/source_results.py
+  h_42d950683aaaea 1-119
+memvane/wiki/pipeline/store.py
+  h_42d950683aaaea 19,102
+memvane/wiki/pipeline/tests/integration/test_retention.py
+  h_42d950683aaaea 4-5,7,14-15,18,42-46,65-631
+memvane/wiki/pipeline/tests/integration/test_source_retention_scale.py
+  h_42d950683aaaea 1-88
+memvane/wiki/pipeline/tests/integration/test_v1_migration.py
+  h_42d950683aaaea 13,32-74
+memvane/wiki/pipeline/types.py
+  h_42d950683aaaea 5,20,25-32,67-75,157-158,195-200,215-216,219-220,239,318-319
+memvane/wiki/verify/review_queue.py
+  h_42d950683aaaea 292,295,298,466
+memvane/wiki/verify/verify_ledger.py
+  h_42d950683aaaea 2
+memvane/wiki/verify/wiki_verify_worker.py
+  h_42d950683aaaea 39,78-79,551,559-561,578-588,815-816,823-825,828,837,860,865-866,873-874,1299,1320
+package.json
+  h_42d950683aaaea 21
+ruff.toml
+  h_42d950683aaaea 2
+scripts/affected_tests.mjs
+  h_42d950683aaaea 120,179-181
+scripts/code_quality.mjs
+  h_42d950683aaaea 62
+skills/setup/SKILL.md
+  h_42d950683aaaea 22-23,61
+skills/skip-paths/SKILL.md
+  h_42d950683aaaea 3,10-11
+tests/e2e/wiki-receipt-scale.test.mjs
+  h_42d950683aaaea 1-26
+tests/e2e/wiki_receipt_scale.py
+  h_42d950683aaaea 1-31
+tests/structure/affected-tests.test.mjs
+  h_42d950683aaaea 271-280,874-875,877,880-881,942-943,947-948
+tests/structure/context-map.json
+  h_42d950683aaaea 2,36,1593-1597,1698-1702,1863-1872,2193-2202
+tests/structure/static.test.mjs
+  h_42d950683aaaea 199-200,246-253,371-372,582-608
+tests/structure/structure_guard.py
+  h_42d950683aaaea 40-42
+tests/structure/test-parts.test.mjs
+  h_42d950683aaaea 110,158
+tests/structure/v1_guard.py
+  h_42d950683aaaea 253-257,267-269,306-314,537-542
+tests/support/durations.json
+  h_42d950683aaaea 349,382,436,456,472-476
+tests/support/reboot.py
+  h_42d950683aaaea 88-89
+tests/support/source_receipts.py
+  h_42d950683aaaea 1-68
+tests/support/wiki_handoff.py
+  h_42d950683aaaea 94-164
+ui/dist/assets/app.js
+  h_42d950683aaaea 18
+ui/source-digest.mjs
+  h_42d950683aaaea 1-42
+ui/src/api/types.ts
+  h_42d950683aaaea 519-529,539,853-859,869,878-881
+ui/src/components/ProjectSkipPaths.tsx
+  h_42d950683aaaea 1-130
+ui/src/pages/WikiPage.tsx
+  h_42d950683aaaea 22,27,547-558,785-787
+ui/vite.config.ts
+  h_42d950683aaaea 1,3-13,20
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "921d6987a2827e632fea79efbd0686b13d8f2ead",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
