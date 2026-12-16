@@ -1,0 +1,46 @@
+docs/dev/progress-1.1.17-admission.md
+  h_42d950683aaaea 179,285-293,414,652-653,669-714
+memvane/learning/README.md
+  h_42d950683aaaea 13
+memvane/learning/context_learning/global_selector.py
+  h_42d950683aaaea 105,143-146,380-381,514-515,517-518,561,570-572,579-581,584,599,623,628,630-632,635-639,650,652-653,656-657,662,678,697,709-710,715,744-745,793,798-799
+memvane/learning/context_learning/global_selector_recovery.py
+  h_42d950683aaaea 25-26,43,46-49,125,129-130,140,228,232-235,247,250-251,265-266,273-274,278-302
+memvane/learning/context_learning/global_selector_wake.py
+  h_42d950683aaaea 15-17,166-269
+memvane/learning/tests/integration/global_admission_fixture.py
+  h_42d950683aaaea 7,193,197-231
+memvane/learning/tests/integration/test_global_admission_ledger_1117.py
+  h_42d950683aaaea 178,260
+memvane/learning/tests/integration/test_global_admission_pace_1117.py
+  h_42d950683aaaea 1-195
+memvane/learning/tests/integration/test_global_selector.py
+  h_42d950683aaaea 139,142-147,795,804-805,851
+memvane/runtime/api.py
+  h_42d950683aaaea 11,15-16
+memvane/runtime/runtime_wake_align.py
+  h_42d950683aaaea 1-108
+memvane/runtime/runtime_wake_policy.py
+  h_42d950683aaaea 157-162,188-190
+memvane/runtime/runtime_work.py
+  h_42d950683aaaea 54,69-70,159,169-170,174,182-190,228-229,233-234,315,317-319,691-692,695-697,706
+memvane/runtime/tests/integration/test_wake_align_1117.py
+  h_42d950683aaaea 1-117
+memvane/runtime/types.py
+  h_42d950683aaaea 56-57,142-146
+tests/structure/context-map.json
+  h_42d950683aaaea 1300
+tests/structure/v1_guard.py
+  h_42d950683aaaea 271
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "42b461b3762a5e0a47c95bda0e4b133e33882fb4",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
