@@ -39,6 +39,18 @@ class Clock:
             item.stop()
 
 
+@contextlib.contextmanager
+def git_clock(receipts):
+    """Freeze the retention clock and give each real Git process the capped pass budget as its timeout.
+
+    A pass then ends on its Git call count, not on this host's speed: Budget.git passes the remaining
+    budget to subprocess as the timeout, so a frozen clock alone still times a slow Git out at 250 ms.
+    """
+    with patch.object(receipts.time, 'monotonic', return_value=0), \
+            patch.object(receipts, 'SECONDS', receipts.MAX_SECONDS):
+        yield
+
+
 def source_receipt(project, rel):
     key, = extract_sources(project, [rel])
     return key
@@ -313,7 +325,7 @@ class RetentionTests(FixtureCase):
         project.git('checkout', 'HEAD', '--', rel)
 
         reports = []
-        with patch.object(receipts.time, 'monotonic', return_value=0):
+        with git_clock(receipts):
             for _ in range(20):
                 with pipeline.open_pipeline(project.root) as ledger:
                     report = receipts.collect(ledger, project.root)
@@ -328,7 +340,7 @@ class RetentionTests(FixtureCase):
 
     def sweep(self, project, passes, receipts):
         reports, limits = [], []
-        with patch.object(receipts.time, 'monotonic', return_value=0):
+        with git_clock(receipts):
             for _ in range(passes):
                 with pipeline.open_pipeline(project.root) as ledger:
                     reports.append(receipts.collect(ledger, project.root))
@@ -480,7 +492,7 @@ class RetentionTests(FixtureCase):
             keys.add(source_receipt(project, path))
         project.git('add', '--', 'docs')
         project.git('commit', '-qm', 'feature sources')
-        with patch.object(receipts.time, 'monotonic', return_value=0):
+        with git_clock(receipts):
             for branch in ('main', 'feature', 'main'):
                 project.git('switch', '-q', branch)
                 with pipeline.open_pipeline(project.root) as ledger:
@@ -502,7 +514,7 @@ class RetentionTests(FixtureCase):
         project.write_note(rel, 'A completed source revision.\n')
         key = source_receipt(project, rel)
         (project.root / rel).unlink()
-        with pipeline.open_pipeline(project.root) as ledger, patch.object(receipts.time, 'monotonic', return_value=0):
+        with pipeline.open_pipeline(project.root) as ledger, git_clock(receipts):
             original = ledger.get_suppression(SOURCE_EXTRACTION_RESULT_KIND, key)
             prune = ledger.prune_suppressions
 
@@ -523,7 +535,7 @@ class RetentionTests(FixtureCase):
 
         manifest = receipts._manifest
         for scope in ('ref', 'index'):
-            with self.subTest(scope=scope), patch.object(receipts.time, 'monotonic', return_value=0):
+            with self.subTest(scope=scope), git_clock(receipts):
                 project = make_project(self.home, dirname='receipt-fence-' + scope)
                 project.write_note('docs/anchor.md', 'Shared parent evidence.\n')
                 project.git('add', '--', 'docs/anchor.md')
@@ -571,7 +583,7 @@ class RetentionTests(FixtureCase):
             self.assertAlmostEqual(command.call_args.kwargs['timeout'], 0.125)
 
     def test_t53_old_stash_reflog_keeps_the_exact_source_receipt(self):
-        from memvane.wiki.pipeline.source_receipt_retention import collect
+        from memvane.wiki.pipeline import source_receipt_retention as receipts
 
         project = make_project(self.home, dirname='receipt-stash')
         rel = 'docs/receipt.md'
@@ -582,8 +594,8 @@ class RetentionTests(FixtureCase):
         project.git('stash', 'push', '-m', 'old receipt')
         project.write_note(rel, 'New stashed revision.\n')
         project.git('stash', 'push', '-m', 'new receipt')
-        with pipeline.open_pipeline(project.root) as ledger:
-            report = collect(ledger, project.root)
+        with pipeline.open_pipeline(project.root) as ledger, git_clock(receipts):
+            report = receipts.collect(ledger, project.root)
             self.assertEqual((report['removed'], report['reason']), (0, 'complete'), report)
             self.assertIsNotNone(ledger.get_suppression(SOURCE_EXTRACTION_RESULT_KIND, key))
         project.git('stash', 'pop', 'stash@{1}')
@@ -594,7 +606,7 @@ class RetentionTests(FixtureCase):
         from memvane.wiki.pipeline import source_receipt_retention as receipts
 
         for number, scope in enumerate(('stash', 'refs/remotes/fixture/saved', 'refs/tags/saved')):
-            with self.subTest(scope=scope), patch.object(receipts.time, 'monotonic', return_value=0):
+            with self.subTest(scope=scope), git_clock(receipts):
                 project = make_project(self.home, dirname=f'receipt-scope-{number}')
                 project.write_note('docs/anchor.md', 'Parent tree evidence.\n')
                 project.git('add', '--', 'docs/anchor.md')
@@ -949,7 +961,7 @@ class RetentionTests(FixtureCase):
         from memvane.wiki.pipeline import source_receipt_retention as receipts
 
         project, _latest = self.old_revisions('receipt-call-capped', 3)
-        with patch.object(receipts, 'MAX_GIT', 1), pipeline.open_pipeline(project.root) as ledger:
+        with patch.object(receipts, 'MAX_GIT', 1), git_clock(receipts), pipeline.open_pipeline(project.root) as ledger:
             report = receipts.collect(ledger, project.root)
             budget = ledger.meta_get(receipts.BUDGET)
         self.assertEqual((report['reason'], report['removed'], budget), ('observation_over_budget', 0, None), report)

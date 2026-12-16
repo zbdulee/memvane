@@ -5,6 +5,7 @@ import uuid
 from unittest.mock import patch
 
 from memvane.store import api as view_store
+from memvane.store.checkout import checkout_values, checkout_view
 from memvane.wiki.compile import job_extraction, wiki_compile_worker as worker
 from memvane.wiki.engines import api as engines
 from memvane.wiki.pipeline import api as pipeline
@@ -49,9 +50,12 @@ def extract_sources(project, paths, *, outcome='no_candidates'):
         assert ledger.append_jobs('source', jobs) == len(jobs)
         rows = ledger.claim_jobs('source', os.getpid(), claim)
     assert [row['payload']['source']['path'] for row in rows] == [job['source']['path'] for job in jobs]
+    # The checkout read around each source has wall-clock budgets (1 s a Git process, 3 s a capture).
+    # A slow host defers the job past them; the fixture wants one settled job per path, so it lifts both.
     with patch.object(workspace, 'selected', return_value=bound), patch.object(workspace, 'recheck'), \
             patch.object(engines, 'run_extractor', side_effect=generate), \
-            patch.object(worker, 'gather_similar_pages', return_value=[]):
+            patch.object(worker, 'gather_similar_pages', return_value=[]), \
+            patch.object(checkout_values, 'CAPTURE_SECONDS', 60.0), patch.object(checkout_view, 'GIT_SECONDS', 30.0):
         for row in rows:
             token = job_extraction.SOURCE_JOB_ID.set(row['jobId'])
             owner = job_extraction.SOURCE_CLAIM.set(claim)

@@ -776,6 +776,10 @@ writer가 merge-needed를 출력 없이 끝내는 경로(`wiki_compile._enqueue_
 | P3-1 시험 공백(M6 `_replayable`, M7 `writer_terminal` 저장 재생, `CapacityWork` 4C·4D) | M6·M7은 대상 코드와 함께 사라진다. `CapacityWork` 경로는 J1 칸으로 | `test_j1_a_frozen_capacity_answer_stops_at_the_receipt`가 실제 용량 admission으로 `CapacityWork`를 만든다 |
 | P3-2 174·184행 구 문장 | 수정 | crash 슬롯은 job·claim과 무관하게 센다(V3·A1). retention 시간 예산은 250ms에서 시작해 상한 4초까지 두 배로 늘린다 |
 
+### 보존 정리 시험의 시계
+
+`memvane/wiki/pipeline/tests/integration/test_retention.py`에서 실제 Git으로 한 pass의 결과(`complete`·`observation_over_budget`)를 단정하는 시험은 `git_clock`으로 돈다. `git_clock`은 모듈 시계를 고정하고 pass 예산 `SECONDS`를 `MAX_SECONDS`(4초)로 주입한다. `Budget.git`은 남은 예산을 각 Git 프로세스의 subprocess timeout으로 넘기므로, 시계만 고정하면 느린 호스트에서 Git 하나가 250ms를 넘겨 pass가 시간 초과로 끝난다. 주입하면 pass는 Git 호출 수(`MAX_GIT`, `MAX_QUERIES`)로만 끝난다. 대상은 `sweep`, T39 두 칸, T51 worktree·최종 관측, T53 stash reflog·untracked scope, r5 call cap 칸이다. 예산의 두 배·상한·반감은 모듈 시계를 주입하는 `slow_sweep` 칸(r4 P2-4)이 따로 단정한다. 여러 pass의 제거 수 합만 보는 실제 시계 칸(T50 reap·attribute, T53 alias, r5 writer lock)은 적응 예산이 몇 pass 안에 끝까지 가므로 그대로 둔다.
+
 ### 무료 재생 삭제의 CGC 영향(r6)
 
 삭제한 기호와 그 호출부(`repo_path`=이 worktree, 리뷰 사본 결과는 제외, `eligible_recovery_targets`처럼 CGC 결과가 깨지는 기호는 `rg`로 보완).
