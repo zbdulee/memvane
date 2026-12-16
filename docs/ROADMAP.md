@@ -114,7 +114,7 @@ L2 후속 ── L3
 
 ### Selector 지연 live 관측
 
-- **현재 동작.** recall은 binding의 절대 기한을 client·worker에 적용한다. 이벤트에 단계(`selectorClientPhase`·`selectorWorkerPhase`), 남은 기한(`selectorClientDeadlineLeftMs`·`selectorWorkerDeadlineLeftMs`), 서비스 예산(`selectorServiceBudgetMs`)과 시도 횟수(`selectorAttempts`)를 기록한다. 수신 실패 시 `selectorRequestId`와 `selectorQueuedAtUs`로 recall과 resident worker 종료 기록을 연결할 수 있다(#310). 1.1.16 기준 표본 32건의 p50·p95는 4.9초·8.5초, `overBudget`은 40.6%다. 1.1.17의 카나리 24시간 관측값은 미확인이다. [Selector 지연 조사](dev/progress-1.1.17-selector-latency.md)
+- **현재 동작.** recall은 자기 절대 기한과 정책 timeout 중 이른 값을 client·worker 기한으로 쓰고, 어느 쪽인지 `selectorDeadlineOrigin`에 남긴다. 이벤트에 단계(`selectorClientPhase`·`selectorWorkerPhase`), 남은 기한(`selectorClientDeadlineLeftMs`·`selectorWorkerDeadlineLeftMs`), 서비스 예산(`selectorServiceBudgetMs`)과 시도 횟수(`selectorAttempts`)를 기록한다. 수신 실패 시 `selectorRequestId`와 `selectorQueuedAtUs`로 recall과 resident worker 종료 기록을 연결할 수 있다(#310). 1.1.16 기준 표본 32건의 p50·p95는 4.9초·8.5초, `overBudget`은 40.6%다. 1.1.17의 카나리 24시간 관측값은 미확인이다. [Selector 지연 조사](dev/progress-1.1.17-selector-latency.md)
 - **범위.** 카나리에서 selector 포함 recall 지연과 `overBudget`을 재고, `deadline_expired`와 `selectorHostReason`(새 resident·프로토콜 불일치)에 client·worker 단계와 남은 기한을 함께 대조한다. 서비스 예산과 시도 횟수를 확인하고, 수신 실패는 요청 ID로 resident 종료 기록과 연결한다. 남은 미분류 행은 개수와 원인을 따로 기록한다.
 - **의존.** 없음. **크기.** S. **불변.** 없음.
 - **합격(live).** 카나리에서 24시간 selector 포함 recall이 hook 지연 목표(p50 1.5초·p95 2.5초) 안에 들고 `overBudget`이 0.02 이하다.
