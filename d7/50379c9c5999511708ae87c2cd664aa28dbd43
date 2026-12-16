@@ -1,0 +1,56 @@
+memvane/learning/context_learning/global_selector.py
+  h_42d950683aaaea 105,145-146,473,484-485,496-497,520,557,560-562,570-571,574-576,579,582,588,593,605,611-612,616,619,624,627,629,646,657,680-685,695,697,700,703-704,706-712,718-719,733,735-738,740-746,749-751,794-798
+memvane/learning/context_learning/global_selector_apply.py
+  h_42d950683aaaea 600-604,629-631
+memvane/learning/context_learning/global_selector_recovery.py
+  h_42d950683aaaea 7,23-24,28,39-42,47-48,52-77,209-229,307
+memvane/learning/context_learning/global_selector_wake.py
+  h_42d950683aaaea 1,9-11,13-16,26-28,79,84,91,94,99-114,116-135,138-173,176-231,261-264,267-268,270,272,276,279
+memvane/learning/tests/globalrecovery/test_global_admission_apply_1117.py
+  h_42d950683aaaea 91-93,96,109,183,187-193
+memvane/learning/tests/globalrecovery/test_global_admission_blocked_1117.py
+  h_42d950683aaaea 42-44,54,56,99,133-135,154-155,162-163,166,178,216,232
+memvane/learning/tests/globalrecovery/test_global_admission_recovery_1117.py
+  h_42d950683aaaea 26-27,40,43-46,55,60-64,71-72,82,84,233,241,292-293,305-306
+memvane/learning/tests/globalrecovery/test_global_admission_released_1117.py
+  h_42d950683aaaea 23-25,74,76-77,84-85,88,100-105,146-147
+memvane/learning/tests/globalwake/test_global_admission_handoff_1117.py
+  h_42d950683aaaea 98,101,103-105,123-126,128,147-149,230-231,302-305
+memvane/learning/tests/globalwake/test_global_admission_ledger_1117.py
+  h_42d950683aaaea 52-53,56-60,80-81,90-102,109-114,118,127,132,137,143,164,166,191-192,198,282,289-292,311-312,314,317,325,335,344,347,351,363-365,367-368,370-373,377,380-382,396-398,402-403
+memvane/learning/tests/globalwake/test_global_admission_resync_1117.py
+  h_42d950683aaaea 1-336
+memvane/learning/tests/globalwake/test_global_admission_wake_1117.py
+  h_42d950683aaaea 59,63,66,100-101,108,166
+memvane/learning/tests/integration/global_admission_fixture.py
+  h_42d950683aaaea 125-133,142-151,153,158-159,217,219-221,227,230-232,235-237,243-244
+memvane/learning/tests/integration/test_global_selector.py
+  h_42d950683aaaea 32,140,143,794-795,797-800,833,854,856-857,884-885,915-916
+memvane/learning/tests/project/test_project_admission_1117.py
+  h_42d950683aaaea 50-51
+memvane/runtime/api.py
+  h_42d950683aaaea 11,15
+memvane/runtime/runtime_wake_policy.py
+  h_42d950683aaaea 157,183
+memvane/runtime/runtime_work.py
+  h_42d950683aaaea 156,169,177-185,223-224,228,294,300,308-309,681,684,693
+memvane/runtime/tests/integration/test_runtime_wake_queue.py
+  h_42d950683aaaea 42,44-45
+memvane/runtime/types.py
+  h_42d950683aaaea 140
+tests/structure/v1_guard.py
+  h_42d950683aaaea 271
+tests/support/durations.json
+  h_42d950683aaaea 85
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "d750379c9c5999511708ae87c2cd664aa28dbd43",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
