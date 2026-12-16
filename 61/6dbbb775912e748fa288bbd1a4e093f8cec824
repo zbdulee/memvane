@@ -1,0 +1,14 @@
+tests/structure/v1_guard.py
+  h_42d950683aaaea 251-252
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "616dbbb775912e748fa288bbd1a4e093f8cec824",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
