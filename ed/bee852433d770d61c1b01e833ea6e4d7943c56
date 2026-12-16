@@ -1,0 +1,16 @@
+memvane/learning/tests/globalwake/test_global_admission_wake_matrix_1117.py
+  h_42d950683aaaea 1,4-5,231-233
+memvane/learning/tests/project/test_project_admission_1117.py
+  h_42d950683aaaea 127-128,132,147,151
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "edbee852433d770d61c1b01e833ea6e4d7943c56",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
