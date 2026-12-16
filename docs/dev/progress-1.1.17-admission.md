@@ -51,9 +51,9 @@
 ## 전역 job과 wake의 재조정
 
 1. **조회 결과의 근거를 보존한다.** Worker의 eligibility·gold·기여자 재검증은 확인된 비대상과 확인을 마치지 못한 대상을 구분한다. `ResourceDeferred`는 `ValueError`보다 먼저 처리해서 원래 reason/report를 넘긴다. 일시 DB·I/O·inventory 오류도 같은 재시도 경로에 싣는다. `_target_family` 포인터 읽기, `_current_config`, `_case_active`의 아래쪽 읽기 오류까지 전역 경로에 전달한다. inventory 상한에서 잘린 namespace는 철회 근거로 사용하지 않고 열린 apply의 contributor는 ref로 직접 확인한다. 기존 dashboard·recall 조회의 best-effort 읽기 계약에는 이 strict 경로를 적용하지 않는다. 관련 namespace를 확인할 수 없으면 해당 batch의 신규 선택·활성화·폐기를 미룬다. 다른 family임이 확인된 namespace만 현재 후보 판정에서 제외할 수 있다. 성공한 완전 조회만 `no_eligible_projects`·`no_new_gold`로 끝낼 수 있다. journal 폐기에는 기존 journal의 실제 contributor의 철회 증거가 필요하다. 빈 목록 한 개로 포인터를 되돌리지 않는다. 회전의 `rotation_membership` 조회 오류는 기존 `rotate_quietly` 경계로 전파해 삭제 0건을 유지한다.
-2. **미룸은 동일 revision을 살린다.** 전역 handler와 프로젝트 `wiring.learning`은 현재 bool의 완료/종결과 구분되는 `WakeRetry` 결과를 `runtime/types.py`에서 전달한다. `wake_policy.settle`이 이를 bool·일반 cap보다 먼저 처리해 `count=0`으로 정산한다. 거절/경합/일시 apply 미룸은 정해진 유한 간격으로 한 건만 재시도한다. runtime wake revision을 대조해서 claim한 행에만 due/attempts/reason을 쓰고, 새 revision은 그 값을 모두 보존하며 running에서 pending으로만 복원한다. 일반 예외와 다른 wake에 대한 cap은 계속 적용한다. job의 실제 학습 실패 한도도 유지한다.
-3. **원장 시계가 실행 기한이다.** `global_jobs.retry_at`과 pending journal, job이 없을 때의 `nextCheckAtEpoch`가 실행 의무를 정한다. 10,800초는 새 gold cadence와 실제 trainer 오류의 재시도에 적용한다. due의 확인 실패·일시 preflight 스파이크·offer 실패는 wake에만 5–300초의 backoff 또는 정확한 회복 잔여 시간을 적용한다. apply 경합·회복 대기는 60초 뒤, 부족이 계속 확인되는 cold memory는 최대 300초 뒤 다시 검사하며 적용 자체의 검증 실패 누계는 기존 journal 한도로 종결한다. 기존 open job의 학습 due·attempts·failures·receipt·pointer는 그대로다. 일반적 resource 미룸이 3시간을 새로 밀거나 monitor가 5초마다 동일 apply를 재실행할 경로를 막는다. wall이 역행해 저장된 due가 정책의 최대 미래 간격보다 멀면 해당 UTC due만 `now + interval`로 한 번 당겨 저장한다. 회복 cache 시계와 wake backoff는 monotonic을 사용한다. 재부팅에서 플랫폼 `st_dev`가 달라져도 기존 job/schedule의 경로와 권한·내용을 검증해 회수하고, 전 실행의 flock은 재사용하지 않는다.
-4. **model-free 복구와 기동을 분리한다.** 기존 timer가 `global-selector.lock`을 비차단으로 잡아 고정 코드 정규화, journal/receipt 보호, 원장 due 확인만 한다. 유효성을 확인하기 위해 모델 hash·적용·eligibility가 필요한 일은 compute admission을 거친 `run_cycle`에서 처리한다. timer의 wake 복구는 primary/overflow의 canonical 키가 모두 비었을 때 SQLite 트랜잭션에서만 insert한다. running 포함 기존 행이 있거나 전역 실행 lock이 걸려 있으면 이 경로에서 offer/revision 변경을 하지 않는다. primary와 overflow가 가득 차면 marker를 보존하고 timer의 기존 15초 tick 또는 슬롯이 풀린 다음 후속 점검에서 다시 확인한다.
+2. **미룸은 원장 또는 동일 revision에 남는다.** 전역 handler(`run_wake`)는 다음 기한을 원장에 쓴 pass를 ACK하고, 원장을 쓰지 못한 pass만 `WakeRetry`(`global_ledger_unwritable`)로 같은 revision을 살린다(아래 「R」). 프로젝트 `wiring.learning`은 현재 bool의 완료/종결과 구분되는 `WakeRetry` 결과를 `runtime/types.py`에서 전달한다. `wake_policy.settle`이 이를 bool·일반 cap보다 먼저 처리해 `count=0`으로 정산한다. 거절/경합/일시 apply 미룸은 정해진 유한 간격으로 한 건만 재시도한다. runtime wake revision을 대조해서 claim한 행에만 due/attempts/reason을 쓰고, 새 revision은 그 값을 모두 보존하며 running에서 pending으로만 복원한다. 일반 예외와 다른 wake에 대한 cap은 계속 적용한다. job의 실제 학습 실패 한도도 유지한다.
+3. **원장 시계가 실행 기한이다.** `global_jobs.retry_at`과 pending journal, job이 없을 때의 `nextCheckAtEpoch`가 실행 의무를 정한다. 10,800초는 새 gold cadence와 실제 trainer 오류의 재시도에 적용한다. due의 확인 실패·일시 preflight 스파이크는 원장에 그 재시도 지연(60·300초) 이상의 보류(`global_wake_holds`) 또는 정확한 회복 잔여 시간을 남긴다. apply 경합·회복 대기는 60초 뒤, 부족이 계속 확인되는 cold memory는 최대 300초 뒤 다시 검사하며 적용 자체의 검증 실패 누계는 기존 journal 한도로 종결한다. 기존 open job의 학습 due·attempts·failures·receipt·pointer는 그대로다. 일반적 resource 미룸이 3시간을 새로 밀거나 monitor가 5초마다 동일 apply를 재실행할 경로를 막는다. wall이 역행해 저장된 due가 정책의 최대 미래 간격보다 멀면 해당 UTC due만 `now + interval`로 한 번 당겨 저장한다. 회복 cache 시계와 wake backoff는 monotonic을 사용한다. 재부팅에서 플랫폼 `st_dev`가 달라져도 기존 job/schedule의 경로와 권한·내용을 검증해 회수하고, 전 실행의 flock은 재사용하지 않는다.
+4. **model-free 복구와 기동을 분리한다.** 기존 timer가 `global-selector.lock`을 비차단으로 잡아 고정 코드 정규화, journal/receipt 보호, 원장 due 확인만 한다. 유효성을 확인하기 위해 모델 hash·적용·eligibility가 필요한 일은 compute admission을 거친 `run_cycle`에서 처리한다. timer의 점검은 원장 기한이 지났을 때만 지금 실행 행을 `if_missing`으로 insert한다. running 포함 기존 행이 있거나 전역 실행 lock이 걸려 있으면 offer/revision 변경을 하지 않는다(v1.1.16 writer가 남긴 미래 delayed 행만 지금으로 당긴다). primary와 overflow가 가득 차면 원장 기한을 그대로 두고 timer의 다음 15초 tick에서 다시 확인한다.
 5. **기동 힌트와 예약 시각은 짧은 락 하나로 직렬화한다.** 기존 owner-private `global-schedule.json`에 `reconcilePending`을 유지하고, 이 파일의 모든 read-modify-write에 별도 `global-schedule.lock`을 비차단으로 사용한다. 현재 `schedule_if_needed`는 schedule 읽기와 wake 등록을 하고, `write_schedule`은 락 없이 이전 파일을 읽어 덮어쓴다. 새 코드의 handoff 예약, apply/학습 완료 기록, timer idle 처리 모두 같은 메타데이터 writer를 사용한다. 학습 전역 락은 이 경로의 선행 조건이 아니다. 현재 전역 owner나 apply lock을 이미 보유한 경로는 짧은 락을 한 방향으로만 요청하며, 짧은 락 안에서 학습·apply·queue owner lock을 기다리거나 eligibility·trainer·artifact 검증을 하지 않는다. 최신 schedule을 읽고 변경 필드만 합친다. 점검 기한은 기존의 더 이른 의무를 덮어쓰지 않으며, 명시적 해제만 `nextCheckAtEpoch`를 비운다. [global_selector.py:649](../../memvane/learning/context_learning/global_selector.py#L649), [global_selector.py:666](../../memvane/learning/context_learning/global_selector.py#L666), [global_selector_apply.py:595](../../memvane/learning/context_learning/global_selector_apply.py#L595)
 
    같은 파일의 `scheduleSeq`는 성공한 메타데이터 쓰기마다 1 증가한다. 1.1.16의 필드 없음만 0에서 시작한다. 값이 손상되거나 읽히지 않으면 해제를 미루고 기존 의무를 다시 확인한다. handoff가 같은 기한을 게시해도 새 요청의 seq를 증가시킨다. gold 스캔 전에 seq를 읽고, B23의 gold 0과 B46의 활성화 뒤 잔여 gold 0을 처리할 때 짧은 락 안에서 현재 seq와 대조한다. 일치할 때만 그 스캔에 근거해 `nextCheckAtEpoch` 해제와 idle 판정을 쓴다. 달라졌으면 파일·seq·wake를 그대로 두고 겹친 handoff의 기한에 다시 처리한다. 잔여 gold가 있는 경우에도 더 이른 예약은 보존한다.
@@ -61,10 +61,10 @@
    새 job·apply intent 또는 점검 기한을 게시하는 writer는 이 짧은 락에서 pending을 먼저 영속화한다. timer가 idle을 쓸 때는 기존 순서대로 `global-selector.lock`을 `LOCK_NB`로 획득해 idle 판정과 짧은 스케줄 쓰기가 끝날 때까지 유지한다. `run_cycle`이 보유하고 있거나 의무 존재를 확인하지 못하면 clear 없이 돌아간다. 전역 실행 경합이 없는 hook·resident는 기존 schedule snapshot과 timer lease로 기동을 판단한다. idle의 false에서는 timer spawn 0회다. 1.1.16은 첫 off-hook 확인에서 필요한 wake만 원래 기한으로 재조정한다.
 
    활성화 직전에는 기존 `nextCheckAtEpoch`에 후속 확인이 가능한 현재 기한을 남긴다. 더 이른 기한은 그대로 둔다. 이 기록은 journal과 row가 모두 종결된 뒤 프로세스가 멈춰 lock이 풀려도 잔여 gold 확인을 깨운다. 별도 상태 파일 없이 기존 pending·due와 `scheduleSeq`를 사용한다. 정상 후속 확인이 끝나면 같은 seq일 때 기한을 해제하거나 다음 점검 시각으로 바꾼다.
-6. **옛 행은 actual evidence를 확인한 뒤 정리한다.** 첫 admitted pass에서 모든 열린 옛 id의 `cycles/<id>/train.json`과 `candidate.artifact`, DB trained evidence·열린 apply journal을 현재 batch 선택 전에 대조한다. DB가 `queued`/ `deferred`여도 검증된 receipt는 같은 id로 복원한다. artifact·receipt 읽기 오류나 확인되지 않은 재개 증거는 처리 대기다. evidence가 명백히 없고 완전한 사용자 범위 확인으로 대체·소비·철회가 증명될 때만 이전 행을 닫는다. 확정 전까지 rotation은 열린 journal·완료 receipt의 참조를 보호하며 확인할 수 없는 증거는 삭제 계획을 보류한다. 불명확한 inventory는 보호를 유지한다. timer의 모델 없는 원장 확인과 `run_cycle`의 처리 상태는 전역 lock으로 보호한다. 예약 메타데이터 writer와 handoff는 별도 짧은 락을 따르고, queue 트랜잭션은 handler 진입 전에 닫는다. 1.1.16의 기동 힌트가 없어도 최초 model-free 확인에서 기존 wake가 없는 열린 의무만 재등록한다. 지난 due는 하한(1초) 뒤, 미래 due는 원래 시각으로 등록한다. 3시간보다 먼 due는 3시간 안에 들 때 등록한다. timer가 새 검증 pass를 앞당기지 않는다. 옛 행의 대체 판정은 다음 정상 compute admission과 기한을 통과한 pass에서 수행한다. UI 이력은 `ORDER BY started_at DESC, rowid DESC`로 읽는다. 실제 저장 시각이 같을 때만 일반 SQLite rowid 테이블의 현재 DB 삽입 순서를 보조 기준으로 쓴다. 재작성된 DB 사이에 rowid 순서를 약속하지 않으며, 소비는 id/evidence key로 판단한다. [global_selector_read.py:202](../../memvane/learning/context_learning/global_selector_read.py#L202), [global_selector.py:92](../../memvane/learning/context_learning/global_selector.py#L92), [global_selector.py:409](../../memvane/learning/context_learning/global_selector.py#L409)
+6. **옛 행은 actual evidence를 확인한 뒤 정리한다.** 첫 admitted pass에서 모든 열린 옛 id의 `cycles/<id>/train.json`과 `candidate.artifact`, DB trained evidence·열린 apply journal을 현재 batch 선택 전에 대조한다. DB가 `queued`/ `deferred`여도 검증된 receipt는 같은 id로 복원한다. artifact·receipt 읽기 오류나 확인되지 않은 재개 증거는 처리 대기다. evidence가 명백히 없고 완전한 사용자 범위 확인으로 대체·소비·철회가 증명될 때만 이전 행을 닫는다. 확정 전까지 rotation은 열린 journal·완료 receipt의 참조를 보호하며 확인할 수 없는 증거는 삭제 계획을 보류한다. 불명확한 inventory는 보호를 유지한다. timer의 모델 없는 원장 확인과 `run_cycle`의 처리 상태는 전역 lock으로 보호한다. 예약 메타데이터 writer와 handoff는 별도 짧은 락을 따르고, queue 트랜잭션은 handler 진입 전에 닫는다. 1.1.16의 기동 힌트가 없어도 model-free 점검이 기존 wake가 없는 열린 의무를 그 기한에 지금 실행 행으로 등록한다. 미래 기한은 큐에 두지 않는다. timer가 새 검증 pass를 앞당기지 않는다. 옛 행의 대체 판정은 다음 정상 compute admission과 기한을 통과한 pass에서 수행한다. UI 이력은 `ORDER BY started_at DESC, rowid DESC`로 읽는다. 실제 저장 시각이 같을 때만 일반 SQLite rowid 테이블의 현재 DB 삽입 순서를 보조 기준으로 쓴다. 재작성된 DB 사이에 rowid 순서를 약속하지 않으며, 소비는 id/evidence key로 판단한다. [global_selector_read.py:202](../../memvane/learning/context_learning/global_selector_read.py#L202), [global_selector.py:92](../../memvane/learning/context_learning/global_selector.py#L92), [global_selector.py:409](../../memvane/learning/context_learning/global_selector.py#L409)
 7. **활성화 이후 정산은 apply 예외 경계 밖에서 수행한다.** 현재 `_finish_committed`는 journal이 activated가 된 뒤 `on_activated`를 호출하고 그 반환값을 읽지 않는다. 그 안의 `_record_activated` schedule 락 오류는 `apply_candidate:573`에 걸려 `apply_blocked`로 오분류될 수 있다. 전역 정상 apply와 `_resume_pending_commit` 모두 `_execute_cycle_locked`로 적용 결과를 반환한 뒤 기존 `_reconcile_activated_journal`로 DB 적용·소비를 정산한다. `_record_activated`에는 SQL 정산만 남긴다. lastTrained/다음 점검 쓰기와 활성화 뒤 새 gold 스캔은 그 후속 단계에서 실행하고 스캔 전 seq로 해제한다. 짧은 락 경합·일시 SQLite 오류는 이 단계에서 `WakeRetry`로 반환한다. 이미 게시된 포인터와 activated journal은 보존하고, 다음 wake는 같은 journal의 idempotent 정산과 잔여 gold 검사부터 시작한다. 이 경로에서 가짜 `apply_blocked`·일반 실패 증가·ACK·재학습은 0이다. [global_selector.py:283](../../memvane/learning/context_learning/global_selector.py#L283), [global_selector.py:442](../../memvane/learning/context_learning/global_selector.py#L442), [global_selector.py:596](../../memvane/learning/context_learning/global_selector.py#L596), [global_selector_apply.py:403](../../memvane/learning/context_learning/global_selector_apply.py#L403), [global_selector_apply.py:573](../../memvane/learning/context_learning/global_selector_apply.py#L573)
 8. **프로젝트 위임의 미완료도 재시도한다.** `handoff_from_project`와 `_global_handoff`는 `busy`·`deferred_resource`를 유지하고 `ResourceDeferred` 또는 일시 SQLite 경합은 기존 `RETRY`에 속하는 `deferred_resource`로 반환한다. 증명된 no-gold/no-eligible 결과만 `global_selector_idle`을 받는다. 프로젝트 worker에는 기존 cycle 결과로 전달해 `_settle_owned`의 training-only 재시도 경로를 사용하고, 완료한 Teacher를 다시 실행하거나 위임 과정에서 로컬 trainer를 시작하지 않는다. [global_selector.py:688](../../memvane/learning/context_learning/global_selector.py#L688), [shared_run.py:300](../../memvane/learning/context_learning/shared_run.py#L300), [runtime/types.py:49](../../memvane/runtime/types.py#L49), [project_worker.py:255](../../memvane/learning/context_learning/project_worker.py#L255), [shared_dispatch.py:264](../../memvane/learning/context_learning/shared_dispatch.py#L264)
-9. **현재 상태와 학습 이력을 구분한다.** 이전 표시의 `deferred`는 cycle의 `failed` 우선, cycle의 `deferred`면 고정 reason으로 분류한다. 예전 failures가 양수라도 그 이후 자원 미룸을 실패로 바꾸지 않는다. 모르는 reason은 상태 확인 대기로 읽는다. job·cycle 상태 전환은 한 SQL 트랜잭션이다. UI의 이력에는 안전한 사건 분류만 노출한다. 조회 성공 후 wake가 없으면 「재시도 예약 복구 대기」, 조회 오류면 「대기열 확인 불가」로 표시한다.
+9. **현재 상태와 학습 이력을 구분한다.** 이전 표시의 `deferred`는 cycle의 `failed` 우선, cycle의 `deferred`면 고정 reason으로 분류한다. 예전 failures가 양수라도 그 이후 자원 미룸을 실패로 바꾸지 않는다. 모르는 reason은 상태 확인 대기로 읽는다. job·cycle 상태 전환은 한 SQL 트랜잭션이다. UI의 이력에는 안전한 사건 분류만 노출한다. 조회 성공 후 wake가 없으면 job의 라벨과 원장의 재시도 시각(재시도 job), 「점검 예약됨」(즉시 실행할 job)을 보이고, 조회 오류면 「대기열 확인 불가」로 표시한다.
 
 | 사건 | job / cycle | failures | UI | 다음 실행 |
 | --- | --- | --- | --- | --- |
@@ -72,13 +72,13 @@
 | 우선 색인·foreground demand·compute 경합·명시적 trainer yield | `deferred_priority` / `deferred_priority` | 유지 | 우선 작업 대기. 경합·양보는 세부 코드로 표시 | 원장 due에 1건 |
 | 정리/관측/등록 상태를 판정할 수 없는 일시 장애 | `deferred_recovery` / `deferred_recovery` | 유지 | 상태 확인 대기 | 원장 due에 1건 |
 | 일반 학습 오류 1·2회 | `retry_failed` / `failed` | +1 | 학습 실패 · 재시도 대기 | 원장 due에 1건 |
-| 일반 학습 오류(`trainer_os_error:<errno>` 포함) 3회 | `blocked` / `failed` | +1 | 학습 중단 | block의 `updated_at`+1일에 `queued`로 재개(failures 0, attempts 유지). 그때까지 compute wake 0, timer의 model-free 확인이 재개 3시간 전에 그 시각의 wake 1건을 등록. batch가 소비됐거나 활성 family가 아니면 재개 0 |
+| 일반 학습 오류(`trainer_os_error:<errno>` 포함) 3회 | `blocked` / `failed` | +1 | 학습 중단 | block의 `updated_at`+1일에 `queued`로 재개(failures 0, attempts 유지). 그때까지 compute wake 0, 재개 시각에 점검이 지금 실행 wake 1건을 등록. batch가 소비됐거나 활성 family가 아니면 재개 0 |
 | attempts 30회 도달 뒤의 학습 오류 3회, apply 차단, 메모리 상한 fence | `blocked` / `failed` 또는 `rejected` | 학습 오류만 +1 | 학습 중단·적용 차단·메모리 상한 초과 | 0건(종결). 새 gold는 다른 batch로 학습 |
 | 이전 지연 batch가 대체되거나 소비·철회됨, 활성 family가 아닌 열린 job·재개 대기 block | `superseded` / `rejected` | 유지 | 대체됨 | 0건 |
 
 학습 오류의 block은 원인 해소를 직접 관측하지 않는다. 하루 뒤 같은 batch를 다시 학습해 해소 여부를 확인한다. 그 사이 선택이 정확히 그 batch를 다시 만들 때만 그 키를 빼고 다음 batch를 고른다. 새 gold가 들어와 batch가 달라지면 block된 키도 새 batch에 섞여 학습되고, 그 batch가 적용되면 block 행은 소비되어 재개하지 않는다. `attempts`는 실제 trainer 시도만 센다. yield·자원 미룸은 시작에서 더한 1을 돌려준다. `attempts`가 30에 닿은 batch의 block과 apply 차단·fence는 재개하지 않는다(`trainer_attempts_exhausted`). 1.1.16 writer의 학습 오류 block도 같은 규칙으로 `updated_at`+1일에 재개하고, attempts가 30 이상이면 재개하지 않는다.
 
-다음 깨움 시각은 `global_selector_wake.next_due` 한 곳이 정한다. 열린 journal은 즉시다. 열린 job이 있으면 다음 pass가 재개할 job(trained 우선, 없으면 가장 최근)의 `retry_at`을 쓴다(queued·trained는 즉시, 철회 확인 보류는 그 기한). 더 오래된 열린 job은 그 pass가 supersede하므로 기다리지 않고, `nextCheckAtEpoch`는 그 job을 연 pass가 남긴 힌트라 무시한다. 열린 일이 없으면 재개 대기 block의 `updated_at`+1일과 scan 의무 `nextCheckAtEpoch` 중 이른 값을 쓴다. 다른 family 행, 소비된 batch, 종결 행은 의무가 없다. 활성 family는 포인터가 있으면 포인터의 family, compute pass에서는 inventory 첫 프로젝트의 family다. wall이 역행해 기한이 정책 간격(열린 job·scan 3시간, 재개 1일)보다 멀면 `now`+간격으로 한 번 당겨 저장한다. wake 지연은 하한 1초 이상이다. 3시간보다 먼 기한은 wake 없이 timer의 model-free 확인으로 기다리고, timer는 역행 clamp 말고는 `nextCheckAtEpoch`를 고쳐 쓰지 않는다. compute pass는 활성 family가 정해지면 다른 family의 열린 job과 재개 대기 block을 supersede하고, supersede한 job의 commit 전 journal은 `superseded`로 닫는다. inventory는 256개 경계 안의 eligible 프로젝트에 열린 journal·열린 job의 기여자를 strict 직접 검사로 더한다. 기여 namespace 경로가 정상 namespace 디렉터리가 아니면(부재·파일·symlink·권한 오류) `_inspect_namespace`가 `None`으로 보고 철회로 분류하고, trained 증거가 있는 batch는 3시간 뒤 같은 관측일 때 닫는다. UI는 block을 「학습 중단」으로 표시하고, 재개할 block이면 재개 예정 시각을 함께 보인다.
+다음 깨움 시각은 `global_selector_wake.next_due` 한 곳이 정한다. 열린 journal은 즉시다. 열린 job이 있으면 다음 pass가 재개할 job(trained 우선, 없으면 가장 최근)의 `retry_at`을 쓴다(queued·trained는 즉시, 철회 확인 보류는 그 기한). 더 오래된 열린 job은 그 pass가 supersede하므로 기다리지 않고, `nextCheckAtEpoch`는 그 job을 연 pass가 남긴 힌트라 무시한다. 열린 일이 없으면 재개 대기 block의 `updated_at`+1일과 scan 의무 `nextCheckAtEpoch` 중 이른 값을 쓴다. 다른 family 행, 소비된 batch, 종결 행은 의무가 없다. 활성 family는 포인터가 있으면 포인터의 family, compute pass에서는 inventory 첫 프로젝트의 family다. wall이 역행해 기한이 정책 간격(열린 job·scan 3시간, 재개 1일)보다 멀면 `now`+간격으로 한 번 당겨 저장한다. pass가 기한이 지난 의무를 남기고 끝나면 그 의무의 보류(`global_wake_holds`)가 기한을 뒤로 미룬다(아래 「R」). 큐에는 미래 기한을 두지 않고 점검이 기한에 지금 실행 wake를 넣으며, 점검은 역행 clamp 말고는 `nextCheckAtEpoch`를 고쳐 쓰지 않는다. compute pass는 활성 family가 정해지면 다른 family의 열린 job과 재개 대기 block을 supersede하고, supersede한 job의 commit 전 journal은 `superseded`로 닫는다. inventory는 256개 경계 안의 eligible 프로젝트에 열린 journal·열린 job의 기여자를 strict 직접 검사로 더한다. 기여 namespace 경로가 정상 namespace 디렉터리가 아니면(부재·파일·symlink·권한 오류) `_inspect_namespace`가 `None`으로 보고 철회로 분류하고, trained 증거가 있는 batch는 3시간 뒤 같은 관측일 때 닫는다. UI는 block을 「학습 중단」으로 표시하고, 재개할 block이면 재개 예정 시각을 함께 보인다.
 
 ## 상태 조합과 회귀 시험
 
@@ -249,7 +249,7 @@
 | B65 | trainer 생성·호출·artifact 해시의 `OSError` | `trainer_os_error:<errno 이름>`, errno 없으면 `trainer_os_error:<예외 타입>` 실패로 계수 | 3회째 blocked(`trainer_os_error:ENOENT`), 3시간 간격 2회, 무계수 60초 재시도 0, 이후 하루 뒤 재개만 대기 | `test_global_trainer_os_error_is_counted_until_blocked`·`test_global_trainer_os_error_without_errno_is_named_by_its_type` |
 | B66 | 1.1.16 writer의 열린 job이 시작 전 자원 veto를 만남 | job id·attempts 유지, reason·retry_at만 이번 veto로 갱신 | 같은 job due=now+잔여, attempts·failures 증가 0 | `test_v1116_job_deferred_before_start_takes_the_new_reason_and_due` |
 | B67 | 열린 receipt의 기여자가 inventory 256개 경계 밖 | 경계 밖 기여자를 strict 직접 검사 | 재개 1, 영구 보류 0 | `test_global_receipt_beyond_the_inventory_bound_still_resumes` |
-| B68 | 같은 키가 overflow에 남은 상태에서 더 이른 offer | overflow `at`을 더 이른 값으로 당김 | 낡은 늦은 due 0, 승격 뒤 이른 due에 drain 한 번으로 `/b`·`/g` 각 1회 실행, 남은 행 0 | `test_earlier_retained_selector_offer_moves_the_overflow_due_forward` |
+| B68 | 같은 전역 키가 overflow에 남은 상태에서 새 입력 offer | overflow 행은 main 계약(`at`=offer 시각), 승격은 즉시 실행, 점검은 그 행을 바꾸지 않음 | 승격 행 due=now·reason 없음, 점검 뒤 revision 동일, dispatch 1·적용 1 | `test_r04_overflow_new_gold_runs_at_promotion` |
 | B69 | 전역 DB 파일만 있고 `global_jobs`·`global_cycles` 테이블 없음 | 빈 원장으로 읽음 | UI 상태 unreadable 0, currentJob 없음 | `test_global_inspection_reads_an_empty_database_without_tables` |
 | B70 | 1.1.16 receipt가 apply 차단으로 종결될 때 그 뒤 들어온 fresh gold가 있음(코드 r2 P2-1) | 종결 정산이 남은 fresh를 다시 세어 의무 유지 | schedule pending·wake 각 1(due=+3시간), trainer 0. due에 새 batch 학습·적용 1, 옛 job blocked 유지, 소비 2, 이후 idle | `GlobalBlockedRecovery.test_blocked_old_job_keeps_the_current_batch_obligation` |
 | B71 | 남은 gold가 apply 차단된 batch의 키뿐 | 선택 0, 의무 해제 | schedule idle, handoff `no_new_gold`, tick 4회 wake 0·trainer 추가 0 | `test_only_a_blocked_batch_settles_idle` |
@@ -282,15 +282,15 @@
 | B98 | 철회 확인 보류 뒤 wall이 20,000초 역행(구현 r3 P3-2) | 보류 기한을 `now`+3시간으로 한 번 당겨 저장 | `WakeRetry` 지연 10,800초, 원장 retry_at=now+3시간 | `test_a_revocation_hold_after_the_clock_steps_back_waits_one_interval` |
 | B99 | 학습 오류 block 뒤 wall이 20,000초 역행 | 재개 기준 `updated_at`을 `now`로 한 번 당겨 저장 | 역행 시각+1일에 재학습·적용 1(compute 1) | `test_a_rearm_after_the_clock_steps_back_waits_one_day` |
 | B100 | trained receipt의 기여 namespace가 옮겨진 실재 디렉터리를 가리키는 symlink | B93과 같은 분류(symlink는 namespace가 아니다) | B93과 같음 | `test_a_link_to_a_real_namespace_is_a_revocation` |
-| B101 | 1.1.16 writer의 열린 자원 미룸 job(이전 배치) + gold 추가 뒤 같은 writer의 학습 오류 3회 block(재개 가능, 더 큰 배치)(구현 r4 P1-1) | 열린 job의 fresh 키가 건너뛴 block 키의 부분집합이면 대체로 닫는다. D2는 끈다 | compute 1에 (superseded, 1, 0)·(blocked, 3, 3), trainer 0, 다음 기한 = block의 `updated_at`+1일 | `GlobalWakePace.test_b101_resumable_overlap_closes_without_backoff` |
-| B102 | B101과 같은 입력, 겹침 정리를 끄고(`_held_by_blocks`·`_park`) D2만 | 지문이 같은 pass가 반복되면 백오프 | 다섯 wake의 지연 1·1·60·120·240초, 원장 (deferred_resource, 1, 0)·(blocked, 3, 3) 유지, trainer 0 | `test_b102_resumable_overlap_backs_off_without_the_close` |
-| B103 | B101의 block을 자원 미룸 27회+오류 3회(attempts 30 최종)로, 2일 뒤 | B101과 같은 정리 | compute 1에 (superseded, 1, 0)·(blocked, 30, 3), trainer 0, wake 0, `next_due` 없음 | `test_b103_final_overlap_closes_without_backoff` |
-| B104 | B103 입력에 D2만 | B102와 같음 | 지연 1·1·60·120·240초, 원장 유지, trainer 0 | `test_b104_final_overlap_backs_off_without_the_close` |
-| B105 | 학습 오류 1회로 원장 retry_at과 같은 primary 행이 있는 뒤 wall이 21,600초 역행(구현 r4 P2-1) | timer가 원장 기한을 다시 계산해 기존 행을 그 기한으로 정렬(행 due가 offer 지평 밖이라 재시도 행도 당김) | 원장 retry_at = 큐 due = 역행 시각+3시간, 그 시각에 dispatch 1 | `test_b105_rollback_pulls_the_primary_row_to_the_ledger_due` |
-| B106 | B105와 같되 wake가 overflow 행(용량 2 포화) | overflow는 표지가 없어 timer가 `MIN`으로만 당긴다 | overflow `at` = 원장 retry_at = 역행 시각+3시간, 용량 회복 뒤 승격 행 due 동일, 그 시각 dispatch 1·적용 | `test_b106_rollback_pulls_the_overflow_row_to_the_ledger_due` |
-| B107 | live 시계에서 trainer가 600초 걸려 실패하기를 3회(구현 r4 P2-2) | 오류 시각 = trainer 종료 시각, 큐 due = 원장 retry_at(`WakeRetry.due`) | 1회째 (retry_failed, updated_at=종료 시각), 큐 due = retry_at. 3회째 (blocked, updated_at=종료 시각), `next_due` = 종료 시각+86,400초 | `test_b107_trainer_errors_are_stamped_at_the_trainer_end` |
-| B108 | 포인터 없음, 1.1.16 writer의 다른 family block(3, 3)이 재개 기한 지남(구현 r4 P3-1) | family를 먼저 정하고 그 family만 rearm | 구 family 행 (superseded, 3, 3), 구 family trainer 0, 현재 family 학습 1(배치 크기 일치) | `test_b108_no_pointer_rearms_only_the_chosen_family` |
-| B109 | B102 입력에서 백오프 진행 중 새 queue 객체(재기동), 이어서 새 gold와 `schedule_if_needed` | 백오프는 원장에 남고 새 입력 offer(`earliest`)는 백오프를 무시, 지문이 바뀌면 0 | 지연 1·1·60, 저장 백오프 120, 재기동 뒤 지연 120, 새 입력 wake 지연 < 240, dispatch 1 뒤 백오프 0 | `test_b109_backoff_resets_on_change_and_never_holds_a_new_input` |
+| B101 | 1.1.16 writer의 열린 자원 미룸 job(이전 배치) + gold 추가 뒤 같은 writer의 학습 오류 3회 block(재개 가능, 더 큰 배치)(구현 r4 P1-1) | 열린 job의 fresh 키가 건너뛴 block 키의 부분집합이면 대체로 닫는다 | dispatch 1에 (superseded, 1, 0)·(blocked, 3, 3), trainer 0, 큐 0, 원장 기한 = block의 `updated_at`+1일 | `test_r14_resumable_overlap_closes_in_one_pass` |
+| B102 | 1.1.16 writer의 queued job, pass가 진행 없이 끝나기를 5회(r5 P2-5) | pass 종료 보류가 같은 상태에서 2배 | dispatch 간격 0·60·120·240·480초, trainer 0 | `test_r09_passes_without_progress_back_off` |
+| B103 | B101의 block을 자원 미룸 27회+오류 3회(attempts 30 최종)로, 2일 뒤 | B101과 같은 정리 | dispatch 1에 (superseded, 1, 0)·(blocked, 30, 3), trainer 0, 큐 0, 원장 기한 없음 | `test_r15_final_overlap_closes_and_owes_nothing` |
+| B104 | 같은 상태로 정산 13회, 이어서 상태 변경 | 보류 60·120·240·480초…상한 86,400초, 보류 안의 재정산은 보류 유지, 상태가 바뀌면 60초 | 백오프 [60, 120, 240, 480, …, 86,400], 재정산 변화 0, 변경 뒤 60 | `test_r08_hold_doubles_while_the_state_holds_and_resets_on_change` |
+| B105 | 보류 중 wall이 2일 역행(r5 P2-5) | 보류 `until`을 `now`+백오프로 CAS 한 번 | 저장 1회, 다음 점검 변화 0, 그 시각 dispatch 1 | `test_r07_rollback_sets_the_hold_once` |
+| B106 | 1.1.16 writer의 queued job과 열린 journal, 빈 큐, 50ms 늦게 깨는 실제 timer(r5 P1-1) | 점검이 원장 기한(즉시)에 offer | dispatch [1], 학습 1, 원장 applied·journal activated, 큐 0 | `test_r01_late_timer_dispatches_a_released_queued_job_once`·`test_r02_late_timer_dispatches_an_open_journal_once` |
+| B107 | live 시계에서 trainer가 600초 걸려 실패하기를 3회(구현 r4 P2-2) | 오류 시각 = trainer 종료 시각, 기한은 원장에만 | 1회째 (retry_failed, updated_at=종료 시각), 원장 기한 = retry_at, 큐 0. 3회째 (blocked, updated_at=종료 시각), 원장 기한 = 종료 시각+86,400초 | `test_r16_trainer_errors_are_stamped_at_the_trainer_end` |
+| B108 | 포인터 없음, 1.1.16 writer의 다른 family block(3, 3)이 재개 기한 지남(구현 r4 P3-1). 모든 프로젝트가 inventory 경계 밖이면 contributor가 확인되는 block의 family(r5 P3-1) | family를 먼저 정하고 그 family만 rearm | 구 family 행 (superseded, 3, 3), 학습 1(배치 크기 일치). 경계 밖: (good, applied, 4, 0)·(stale, superseded, 3, 3) | `test_r17_no_pointer_rearms_only_the_chosen_family`·`test_r10_out_of_bound_first_family_keeps_the_other_familys_failures` |
+| B109 | 1.1.16 writer의 Selector delayed 행(R7). 원장 기한보다 이른 행, 늦은 행 | 이른 행: 원장만 읽고 pass 없이 ACK. 늦은 행: 원장 기한에 점검이 지금으로 당김 | 이른 행: dispatch 1·Selector pass 0·trainer 0, 이후 행 0. 늦은 행: dispatch 1·학습 1, 이후 행 0 | `test_r11_released_early_delayed_wake_is_acked_without_a_pass`·`test_r12_released_late_delayed_wake_is_pulled_to_the_ledger_due` |
 
 ### M. 전역 wake 계산 열거 — 276칸
 
@@ -417,7 +417,7 @@
 
 `73117ef6`의 관련 추적 파일 57개와 `v1.1.16`의 56개를 `git archive`에서 추출해 별도 그래프에 색인한다. 두 버전 합계 113파일의 색인이 완료된다. `find_callers`·`find_importers`와 경로를 제한한 `CALLS` 조회를 대조한다. 이름이 같은 테스트 대역, 두 스냅샷 사이에 연결된 edge, JSX 요소와 callback 인자, lazy import 및 SQL 문자열은 `rg`·`git grep`·태그의 대응 파일과 대조해 정리한다. 아래 등록 지점과 영속 쓰기·읽기 지점은 두 버전에서 같다. 배포된 1.1.16의 소스 기준이며 아래 기준과 구현 스냅샷의 reader/writer를 함께 대조한다.
 
-구현 경계를 포함하는 격리 스냅샷도 `codegraphcontext update`로 다시 색인한다(94파일, 함수 1,972개, CALLS 13,580개). `CALLS` 조회에서 admission·latch, Selector 재조정·적용, `WakeQueue.offer`·`wake_queue`를 확인하고, 간접 호출과 SQLite writer는 아래 소스 위치와 대조한다. 시험 기반의 두 번째 프로젝트 등록은 `setUp → add_second_project → _enroll_second_project`를 그래프에서 확인한다. 상속된 fixture 호출은 소스에서 대조한다. 기존 전역 Selector 통합 시험의 두 프로젝트 등록은 유지하고, admission 회귀는 B34에서만 두 번째 프로젝트의 실제 등록과 gold를 요구한다. [test_global_selector.py:151](../../memvane/learning/tests/integration/test_global_selector.py#L151), [global_admission_fixture.py:82](../../memvane/learning/tests/integration/global_admission_fixture.py#L82), [test_global_admission_handoff_1117.py:21](../../memvane/learning/tests/globalwake/test_global_admission_handoff_1117.py#L21)
+구현 경계를 포함하는 격리 스냅샷도 `codegraphcontext update`로 다시 색인한다(94파일, 함수 1,972개, CALLS 13,580개). `CALLS` 조회에서 admission·latch, Selector 재조정·적용, `WakeQueue.offer`·`wake_queue`를 확인하고, 간접 호출과 SQLite writer는 아래 소스 위치와 대조한다. 시험 기반의 두 번째 프로젝트 등록은 `setUp → add_second_project → _enroll_second_project`를 그래프에서 확인한다. 상속된 fixture 호출은 소스에서 대조한다. 기존 전역 Selector 통합 시험의 두 프로젝트 등록은 유지하고, admission 회귀는 B34에서만 두 번째 프로젝트의 실제 등록과 gold를 요구한다. [test_global_selector.py:153](../../memvane/learning/tests/integration/test_global_selector.py#L153), [global_admission_fixture.py:99](../../memvane/learning/tests/integration/global_admission_fixture.py#L99), [test_global_admission_handoff_1117.py:26](../../memvane/learning/tests/globalwake/test_global_admission_handoff_1117.py#L26)
 
 | 심볼 | 제품 호출·전달 | 시험 호출·검증과 구현 영향 |
 | --- | --- | --- |
@@ -510,7 +510,7 @@ import 경계는 다음과 같다. `resource_coordination`은 runtime의 `api`·
 | G1 P1 | 수용 | `_publish_pending`·`_settle_terminal`이 blocked·apply_blocked·실패 종결에서 같은 `scheduleSeq`의 pending과 과거 due를 해제한다 | B61 |
 | G2 P2 | 수용 | `older_complete_batch`가 열린 job 전부를 분류해 재개 불가·대체·소비된 job을 모두 supersede한다. `_execute_cycle_locked`가 소비 키와 현재 batch id를 넘긴다 | B62 |
 | G3 P2 | 수용 | `_train_pinned`의 trainer `ResourceDeferred`: 상한 초과는 `_block_over_cap`, 진행 없음은 `WakeRetry` 잔여로 defer하고 `retryInSeconds`를 낸다 | C16·C24 |
-| G4 P2 | 수용 | `WakeQueue.offer`의 overflow 삽입이 `at=MIN(at,excluded.at)`로 갱신한다 | B68 |
+| G4 P2 | 수용 | overflow 행은 main 계약(`at`=offer 시각, 승격 즉시 실행)이고 전역 의무의 기한은 원장에 있다 | B68 |
 | G5 P3 | 수용 | `_defer_before_start`의 schedule 쓰기, `hook_wake`·timer의 `_timer_available` 반환값에 분류 주석 | — |
 | G6 P3 | 수용 | `_cold_measurement`가 세 문자열 argv만 받는다 | C23 |
 | G7 P3 | 수용 | `_current_job`이 테이블 존재를 확인한다 | B69 |
@@ -667,48 +667,109 @@ r2 표의 `rearm_blocked`·`rearm_due`·`_open_job_due`는 `global_selector_wake
 | compile writer 재시도 due(`nextDue`) | `wiki/compile/backfill_work` → `selected_execution` → `app/runtime_dispatch`(`DispatchFailure.next_due`) → `_compile_wait_due` | #313 시험 |
 | `global_selector_wake.next_due` | `global_selector._finish_schedule`, `global_selector_recovery._reconcile_locked` | learning 1117 시험 |
 
-## 구현 리뷰 r4 처리와 설계 보강
-
-### D1. 전역 Selector wake의 기한 하나
-
-- 전역 Selector wake의 기한 원천은 원장 `next_due` 하나다. 매 pass 정산(`_finish_schedule`)과 timer 재조정(`_reconcile_locked`)이 같은 키의 pending 행을 그 기한으로 맞춘다(당기기·미루기). 큐 쪽은 `WakeQueue.snapshot`(pass가 원장보다 먼저 읽는 revision과 overflow `at`)과 `WakeQueue.align`(그 revision일 때만 정확히 쓰고, 아니면 `MIN`으로만 당긴다)이다(`runtime_wake_align`).
-- 보호: (1) snapshot 뒤 들어온 offer는 revision이 올라 그 due를 지키고 당기기만 받는다. (2) 새 입력 offer(`schedule_if_needed`, `offer(earliest=True)`)는 `MIN`으로 당기고 reason `new_input`을 남긴다. 이 표지는 그 입력을 읽은 pass의 정렬만 지우고, 실행 중에 들어오면 ACK 뒤에도 남는다(`_settle_row`). (3) running 행은 그 행을 claim한 pass(`run_wake`가 넘기는 claimed revision)만 정렬하며, 정렬은 새 revision을 만들어 claim한 revision의 ACK 뒤 그 due로 pending에 남는다. (4) handler의 `WakeRetry`가 정산한 행(reason이 그 재시도 사유)은 자기 pass 밖에서는 그 due를 지키고, offer 지평(3시간) 밖의 due(역행)만 당긴다. (5) overflow 행은 revision·표지가 없어 timer는 당기기만, pass는 읽은 `at`과 같을 때만 정확히 쓴다. 스키마는 바꾸지 않는다.
-- floor 1초가 지난 기한을 계속 미루지 않도록 정렬은 `[원장 기한, floor 적용 기한]` 안에 이미 있는 pending 행을 그대로 둔다(`low`).
-- `WakeRetry.due`(절대 시각)로 학습 오류의 큐 기한을 원장 retry_at과 같게 둔다. 다른 kind(laya-sync·compile·프로젝트 learning)는 `earliest`·`align`·`due`를 쓰지 않는다. 공용 `_settle_row` ACK 식의 변경은 `new_input` 표지에만 작동한다.
-
-### D2. 진행 없는 pass 백오프
-
-- pass 끝에서 지문을 원장 `global_wake_pace`(name, fingerprint, backoff, not_before, schedule_seq)에 저장한다. 지문은 pass가 판정에 쓰는 durable 입력이다: `global_jobs`의 (job_id, family, status, attempts, failures), `global_cycles`의 (cycle_id, status), 소비 키, apply journal의 (phase, cycle_id, apply_id), 포인터 application id, inventory(eligible namespace·family, gold evidence key). 기한 필드(`retry_at`·`updated_at`)는 pass가 진행 없이 다시 쓰므로 뺀다. 이 입력 중 하나라도 바뀌면 다음 pass의 판정이 달라질 수 있고, 모두 같으면 같은 판정이 반복된다.
-- 지문이 직전과 같고 그 사이 다른 schedule writer가 없고(직전 저장 seq = 이번 pass 시작 seq) 의무가 남으면 백오프 = min(86,400, max(60, 직전×2)), 다음 wake = max(원장 기한, pass 시각+백오프). 지문이 바뀌면 0이다. 원장에 있으므로 재기동 뒤에도 이어진다. timer는 `held`로 같은 seq일 때 그 not_before를 지키되 역행 시 now+백오프를 넘기지 않는다.
-- 새 입력 offer는 백오프를 무시한다. `WakeRetry`로 끝나는 pass(자원 미룸·waiting_interval)는 자체 유한 지연을 쓰므로 백오프 대상이 아니다. 백오프는 안전망이고 P1-1의 반복은 D1·겹침 정리가 닫는다(B101·B103 대 B102·B104).
-
-### 지적별 처리
+## 구현 리뷰 r4 처리
 
 | r4 지적 | 처리 | 회귀 시험 |
 | --- | --- | --- |
-| P1-1 | `select_unblocked(held=)`가 건너뛴 block 배치의 fresh 키를 모으고, `older_complete_batch`의 `_classify_job`은 증거 없는 열린 job의 키가 그 부분집합이면 대체로 닫는다. 증거가 모자라면 `_park`로 `deferred_recovery`(`global_batch_unselectable`, +3시간) 명시 대기 | B101–B104 |
-| P2-1 | timer 재조정이 if_missing offer 대신 `align`으로 기존 primary·overflow 행을 원장 기한에 맞춘다 | B105·B106 |
-| P2-2 | trainer 예외의 기록 시각은 live 시계에서 trainer 종료 시각, 결과의 `retryAt`이 `WakeRetry.due`로 큐 기한이 된다. 조기 종결 정산도 `endedAt`을 쓴다 | B107 |
+| P1-1 | `select_unblocked(held=)`가 건너뛴 block 배치의 fresh 키를 모으고, `older_complete_batch`의 `_classify_job`은 증거 없는 열린 job의 키가 그 부분집합이면 대체로 닫는다. 증거가 모자라면 `_park`로 `deferred_recovery`(`global_batch_unselectable`, +3시간) 명시 대기 | B101·B103 |
+| P2-1 | 큐에 미래 기한을 두지 않는다. 점검이 원장 기한에 지금 실행 행을 넣는다(아래 R2) | B105 |
+| P2-2 | trainer 예외의 기록 시각은 live 시계에서 trainer 종료 시각이고 그 기한은 원장에만 있다. 조기 종결 정산도 `endedAt`을 쓴다 | B107 |
 | P3-1 | 포인터 없는 pass는 eligible을 먼저 읽어 family를 정한 뒤 그 family만 `rearm`한다 | B108 |
 | P3-2 | main 통합 표의 revision 범위 갈래에 프로젝트 learning(`_spawn_preflight`, `wiring.learning`)을 적고, learning README에 uncounted `WakeRetry`를 반영 | 문서 |
 
-runtime 단위: `memvane/runtime/tests/integration/test_wake_align_1117.py`(양방향 정렬, snapshot 뒤 offer 보존, new_input 보호, running 행의 소유 pass 정렬과 ACK, 실행 중 입력의 ACK 생존, floor 비이동, 재시도 due 보존과 역행 당김, overflow). B109가 D2의 초기화·재기동·새 입력을 맡는다. M 열거에 "기존 pending 행" 축은 넣지 않았다(아래 남은 위험).
+## 구현 리뷰 r5 처리: 전역 Selector 복구는 주기 점검이다
 
-### r4 영향 (CodeGraphContext, 이 worktree 색인 + 새 기호는 `rg`)
+전역 Selector의 기한은 원장에만 있다. 원장은 `global-selector.sqlite3`(`global_jobs`·`global_cycles`·`global_consumption`·`global_wake_holds`), 열린 apply journal, `global-schedule.json`이다. 런타임 wake 큐의 전역 행은 "지금 실행" 요청이다. 미래 기한을 큐에 두지 않는 방식은 Kubernetes informer의 resync와 같은 level-triggered 재동기화다.
+
+- **R1 기한의 원천.** 재시도(`retry_failed`), 자원·우선 미룸(`deferred_*`), 철회 확인 보류(`global_contributor_revoked`), preflight 미룸, 재개 대기 block, scan 기한, pass 종료 보류는 모두 원장에 쓴다. 전역 handler(`run_wake`)는 원장을 쓴 pass를 ACK한다. 원장을 쓰지 못한 pass(`global_ledger_unwritable`)만 runtime의 uncounted 재시도(`WakeRetry`, 60초)로 같은 행을 되돌린다. 전역 경로는 지연(delayed) 행을 만들지 않는다.
+- **R2 점검.** `global_selector_recovery.reconcile_wake`가 점검이다. `global-selector.lock`을 비차단으로 잡고(실행 중 pass가 있으면 아무것도 하지 않는다) 원장만 읽는다. Selector·모델·inventory는 읽지 않는다. 원장 기한(`global_selector_wake.next_due`)이 `now` 이하일 때만 `offer(if_missing=True)`로 지금 실행할 행 하나를 넣고, 기존 행(pending·running·overflow)은 바꾸지 않는다. 기한 전에는 offer하지 않는다. 점검은 runtime timer(`runtime_wake_timer.timer`)가 매 반복 부른다. 주기는 기존 `TIMER_CHUNK_SECONDS`(15초)다. 원장에 의무가 남아 있는 동안 점검이 참을 돌려 timer가 살아 있고, 한 시간 수명이 끝나면 `runtime_work.main`이 `recovery_pending`으로 후속 timer를 띄운다. resident `Service._tick_loop`의 30초 확인과 hook 시작은 metadata 힌트 `recovery_pending`(SQLite를 열지 않는다)으로 timer만 띄운다. 새 주기를 두지 않는 이유: 원장 기한은 60초~1일 단위의 학습 재시도라 15초 해상도로 충분하고, 기존 timer는 이미 owner lease·수명·재기동을 갖춰 새 주기는 같은 장치를 하나 더 만들 뿐이다.
+- **R3 새 입력.** 프로젝트 handoff(`schedule_if_needed`)는 fresh gold의 durable 입력 세대(`family`와 fresh evidence key 집합의 SHA-256)를 `global-schedule.json`의 `inputDigest`와 비교한다. 같으면 아무것도 쓰거나 offer하지 않는다(`input: unchanged`). 다르면 scan 기한을 더 이른 쪽으로 쓰고, 기한이 지났으면 그 자리에서 plain offer로 지금 실행 행을 넣는다(실행 중 행이면 새 revision이 ACK 뒤 다시 실행된다). offer가 등록된 뒤에만 `inputDigest`를 저장하므로 등록 실패는 다음 handoff가 다시 시도한다. 기한 전이면 세대와 기한만 쓰고 점검이 기한에 offer한다.
+- **R4 시계 역행.** 원장 기한이 정책 간격보다 멀면 `now`+간격으로 한 번 기록한다. 간격은 열린 job·철회 보류·scan 3시간, 재개 대기 block 1일, 보류(`global_wake_holds`)는 그 백오프다. 모두 86,400초 이하다. 쓰기는 읽은 값과 같을 때만 바꾸는 CAS(`UPDATE … WHERE until=?`, `retry_at=?`)라 다음 점검이 같은 기한을 읽는다.
+- **R5 pass 종료 보류.** pass가 끝나면(결과·예외와 무관하게, `global-selector.lock` 안에서) `settle_pass`가 원장 기한을 다시 계산한다. 그 기한이 여전히 지났으면 기한을 정한 의무 하나(열린 journal·job·재개 block은 그 job, 아니면 scan)에 `global_wake_holds` 행을 쓴다: `until` = 종료 시각+백오프. 백오프는 60초에서 시작해 같은 상태면 2배, 상한 86,400초다. 상태는 job이면 (status, attempts, failures, reason, cycle status, 열린 journal의 phase·apply id), scan이면 (`nextCheckAtEpoch`, `inputDigest`)다. 상태가 바뀌면 보류는 효력이 없고 다음 보류는 60초부터다. pass 밖으로 나온 `ResourceDeferred`는 그 재시도 지연(60·300초)보다 짧게 보류하지 않는다. 닫힌 job의 보류 행은 다음 정산이 지운다. `reconcilePending`이 false인데 기한이 남으면 정산이 힌트를 먼저 켠다.
+- **R6 runtime 공용 코드.** `WakeQueue`·`_settle_row`·overflow·`WakeRetry`는 main의 계약 그대로다(overflow `at`=offer 시각, 승격은 즉시 실행). Selector 전용 분기와 공용 추가는 없다.
+- **R7 출시 행.** v1.1.16 writer가 남긴 Selector delayed 행(reason `delayed`, 미래 due)은 지우지 않는다(runtime README 계약: wake 행을 지우는 경로는 없다). 그 행이 due에 dispatch되면 `run_wake`가 Selector·모델 로드 전에 원장만 읽고(`global_selector_recovery.released_delay_not_due`: `next_due(write=False)`, query_only 연결, 역행 clamp도 쓰지 않는다) 원장 기한이 아직이면 pass 없이 ACK한다. 원장 기한이 먼저 오면 점검의 plain offer가 그 행을 지금으로 당긴다. 새 코드는 Selector delayed 행을 만들지 않으므로 같은 행이 다시 생기지 않는다. 업그레이드 뒤 한 번뿐인 worker spawn은 허용한다.
+
+### 원장 상태 × 점검 시점 × 새 입력 × 출시 행
+
+점검 시점은 기한 전(`now`<기한), 기한 후(`now`≥기한), 역행(기한>`now`+간격)이다. "offer 1"은 점검이 지금 실행 행 1개를 넣는다는 뜻이고, 그 행의 dispatch가 pass 1회다. 칸의 시험은 실제 writer(현재 writer 또는 v1.1.16 `ReleasedWriter`)가 쓴 행으로 주입 시각에서 개수·상태를 단정한다. R01–R17은 `memvane/learning/tests/globalwake/test_global_admission_resync_1117.py`의 `test_rNN_*`다.
+
+| 원장 상태 | 기한 전 | 기한 후 | 역행 | 시험 |
+| --- | --- | --- | --- | --- |
+| 의무 없음 | offer 0, `reconcilePending=false` 기록 | (기한 없음) | (기한 없음) | B17·B23, R15 |
+| scan 기한(`nextCheckAtEpoch`) | offer 0 | offer 1, pass가 scan을 정산 | 기한을 `now`+3시간으로 저장, offer 0 | R06, B43 |
+| 열린 job `queued`/`trained`, 보류 없음 | (즉시) | offer 1, dispatch 1 | (즉시) | R01 (r5 P1-1) |
+| 열린 job `retry_failed`/`deferred_*` | offer 0, Selector pass 0 | offer 1 | `retry_at`=`now`+3시간 저장 | R13, B43 |
+| 철회 확인 보류 | offer 0 | offer 1, 같은 관측이면 닫음 | `now`+3시간 저장 | B73·B98 |
+| 열린 journal | (즉시) | offer 1, dispatch 1 | (즉시) | R02 (r5 P1-1), B90 |
+| 재개 대기 block(`updated_at`+1일) | offer 0 | offer 1, pass가 rearm 후 학습 | `updated_at`=`now` 저장 | B61·B99, R10·R17 |
+| 최종 block·소비·다른 family | offer 0(의무 없음) | offer 0 | offer 0 | B97·B88, R15 |
+| 보류, 같은 상태 | offer 0 | offer 1, 진행 없으면 보류 2배(60·120·240·480초, 상한 1일) | `until`=`now`+백오프로 한 번 저장 | R07 (r5 P2-5), R08, R09 |
+| 보류, 상태 바뀜 | 보류 무효: 원 기한으로 판정 | 원 기한으로 판정, 다음 보류 60초 | — | R08 |
+
+| 새 입력 | 결과 | 시험 |
+| --- | --- | --- |
+| 없음 | 위 표 | — |
+| 새 세대, scan 기한 지남 | handoff가 offer 1. pass 실행 중이면 새 revision이 ACK 뒤 dispatch 1 | R03 (r5 P2-1) |
+| 새 세대, scan 기한 전 | offer 0, scan 기한=min(기존, 새 기한), 기한에 점검이 offer 1 | R13 |
+| 같은 세대 재위임 4회 | 쓰기 0·offer 0, 원장 동일, trainer 추가 0. 새 case 1개면 offer 1 | R05 (r5 P2-3) |
+| 큐 포화 | overflow `at`=offer 시각, 승격 즉시 실행, 점검이 행을 바꾸지 않음 | R04 (r5 P2-2) |
+
+| 출시 writer 큐 행 | 원장 기한 전 | 원장 기한 후 | 시험 |
+| --- | --- | --- | --- |
+| 없음 | offer 0 | offer 1 | R01 |
+| delayed 행이 원장보다 이름 | 점검 offer 0. 그 due에 dispatch 1, Selector pass 0·trainer 0·원장 DB 바이트 변화 0으로 ACK, 이후 행 0 | — | R11 (r5 P3-2) |
+| delayed 행이 원장보다 늦음 | 유지 | 점검이 지금으로 당김, dispatch 1·학습 1, 이후 행 0 | R12 |
+
+preflight 미룸은 probe가 끝난 시각(live 시계)에서 그 지연을 원장에 쓴다(job 있음: `retry_at`, 없음: scan 기한). 큐에 기한이 없으므로 원장과 큐가 갈라질 수 없다(r5 P2-4, R06).
+
+### 지운 코드
+
+- D1: `memvane/runtime/runtime_wake_align.py`(`queue_snapshot`·`queue_align`·`place`), `WakeQueue.snapshot`·`align`·`offer(earliest=)`, `runtime_work.request(earliest=, due=, seen=, low=)`, `WakeRetry.due`, `_settle_row`의 `new_input` 표지, `global_selector_wake.claimed_snapshot`·`align`·`wake_delay`, `global_selector`의 `_wake_snapshot`·`_align_wake`, `run_cycle(claimed=)`·`_execute_cycle_locked(seen=)`, `_finish_schedule(scan=)`의 큐 정렬. 시험 `memvane/runtime/tests/integration/test_wake_align_1117.py`, runtime `test_earlier_retained_selector_offer_moves_the_overflow_due_forward`.
+- D2: `global_wake_pace` 테이블과 `global_selector_wake.pace`·`held`·`fingerprint`·`inventory_digest`·`create_pace_table`. 시험 `test_global_admission_pace_1117.py`(B101·B103·B107·B108은 R14–R17로 옮김, B102·B104·B109·B105·B106은 지운 장치의 시험이라 R07–R09·R04가 대신한다).
+- runtime 4파일(`runtime_work.py`·`runtime_wake_policy.py`·`api.py`·`types.py`)은 main(c2e56015)과 같다.
+
+### r5 지적별 처리
+
+| r5 지적 | 구조적 처리 | 회귀 시험(개수·상태) |
+| --- | --- | --- |
+| P1-1 늦게 깨는 timer에서 즉시 job·journal이 실행되지 않음 | 점검이 원장 기한(즉시)을 보고 offer, 큐 기한 비교 없음 | R01·R02: dispatch [1], trainer 1, 원장 applied/activated, 큐 0 |
+| P2-1 대기 pass 중 새 gold가 다음 pass를 잃음 | handoff의 plain offer가 실행 중 행에 새 revision을 남김 | R03: handoff `scheduled`, 다음 행 due=now·attempts 0, dispatch 1·학습 2 |
+| P2-2 overflow 새 입력이 원장 기한으로 밀림 | 점검은 기존 행을 바꾸지 않음, overflow는 main 계약 | R04: 승격 행 due=now, 점검 뒤 revision 동일, dispatch 1·적용 1 |
+| P2-3 같은 gold 재위임마다 offer | durable 입력 세대 비교 | R05: 4회 offer 0·원장 동일, 새 case offer 1·학습 2 |
+| P2-4 preflight 미룸 기한이 큐와 원장에서 갈라짐 | 기한은 원장에만, probe 종료 시각 기준 | R06: 원장 1개(start+317), 큐 0, 그 시각 dispatch 1·학습 1 |
+| P2-5 역행 뒤 보류가 매 점검 다시 기록됨 | 보류 `until` CAS clamp 한 번 | R07: 역행 2일 뒤 `until`=now+백오프 저장 1회, 재점검 변화 0 |
+| P3-1 경계 밖 첫 family가 다른 family의 실패 이력을 지움 | `due_block_family`: contributor가 확인되는 재개 block의 family만 rearm | R10: (good, applied, 4, 0)·(stale, superseded, 3, 3), 학습 1 |
+| P3-2 출시 delayed 행 | R7(B안) | R11·R12 |
+| P3-3 문서 링크 | handoff 시험 링크를 `globalwake/` 경로로 고침 | 문서 |
+
+### r5 영향 (CodeGraphContext, 이 worktree 색인 + 새 기호는 `rg`)
+
+`codegraphcontext update`로 이 worktree를 다시 색인하고 `CALLS`를 조회했다. 별칭 호출(`_offer_wake`·`_wake_registered`·`_write_schedule`)과 runtime dispatch 표의 문자열 진입은 `rg`로 보완했다.
 
 | 심볼 | 제품 호출부 | 시험 호출부 |
 | --- | --- | --- |
-| `WakeQueue.snapshot`·`align`(신규, 본문 `runtime_wake_align.queue_snapshot`·`queue_align`) | `global_selector_wake.claimed_snapshot`·`align`(`global_selector`의 `_wake_snapshot`·`_align_wake` 이름으로 호출), `global_selector_recovery._reconcile_locked`, `runtime_work.request(due=)` | `test_wake_align_1117`, learning 1117 시험 |
-| `WakeQueue.offer(earliest=)`·`runtime_wake_align.place`(용량·overflow 배치, offer에서 이동)·`_upsert`, `wake_policy.offer_update(earliest=)` | `global_selector_wake.offer`(`_offer_wake`, `global_selector`에서 이동) ← `schedule_if_needed`; 기존 offer 호출부는 기본값 | runtime `test_runtime_wake_queue`, `test_wake_align_1117` |
-| `runtime_work._settle_row`(ACK reason 식) | `drain` | runtime·learning 1117 시험 |
-| `runtime_work.request(earliest=, due=, seen=, low=)`, `api.request` | `global_selector_wake.offer`·`align`(queue 없을 때) | learning fixture 패치 |
-| `WakeRetry.due`, `wake_policy._handler_outcome` | `global_selector.run_wake` | B107, runtime 정산 시험 |
-| `_finish_schedule(scan=)` | `_settle_terminal`, `_after_activation`, `_empty_inventory`, `_execute_cycle_locked` | `test_global_selector`(직접 호출 1곳 갱신), 1117 시험 |
-| `_record_train_error`(retryAt·endedAt), `_ensure_trained`(종료 시각) | `_ensure_trained` ← `_execute_cycle_locked` | B107, B96 |
-| `_execute_cycle_locked(seen=)`, `run_cycle(claimed=)`, `run_wake` | `run_cycle` ← `run_wake` ← runtime dispatch(`learning.api`) | fixture의 `run_cycle` 패치 4곳(`**kw` 수용) |
-| `select_unblocked(held=)` | `_execute_cycle_locked`, `schedule_if_needed`, `remaining_fresh` | B101–B104 |
-| `older_complete_batch(held=)`, `_classify_job`, `_held_by_blocks`·`_park`(신규) | `_execute_cycle_locked`, `close_without_inventory` | B101–B104, released 1117 |
-| `wake.pace`·`held`·`fingerprint`·`inventory_digest`(신규) | `_finish_schedule`, `_reconcile_locked`, `_execute_cycle_locked` | B102·B104·B109 |
-| `global_selector_wake.registered`(`_wake_registered`, 'aligned'·'existing' 추가) | `_finish_schedule`, `schedule_if_needed`, 잔여 handoff | `test_global_selector` |
+| `global_selector_wake.next_due`·`owed`·`_owed_db`·`_held`(`write=` 추가, 기본 참) | `_finish_schedule`, `global_selector_recovery.released_delay_not_due`, `global_selector_recovery._reconcile_locked`, `settle_pass` | fixture `ledger_due`(1117 시험 전부), `test_rereview_final_lock_defer_resume_and_real_restore_rejection` |
+| `global_selector_wake.settle_pass`·`_hold`(신규) | `global_selector.run_cycle` | R07·R08 |
+| `global_selector_wake.create_hold_table`(신규) | `global_selector._db` | 간접(모든 전역 시험) |
+| `global_selector_wake.offer`(`_offer_wake`)·`registered`(`_wake_registered`) | `schedule_if_needed` | `test_global_selector`·`test_project_admission_1117`·handoff 1117의 `_offer_wake` 패치 |
+| `global_selector_recovery._reconcile_locked`·`_offer_due`, `reconcile_wake` | `reconcile_wake` ← `learning.api`의 reconcile 진입 ← `runtime_wake_timer.timer` | ledger·resync·recovery 1117, fixture `reconcile`·`dispatch_due` |
+| `global_selector_recovery.due_block_family`(신규) | `global_selector._execute_cycle_locked` | R10 |
+| `global_selector.run_cycle(queue=)` | `run_wake` (프로젝트 `schedule._run_due_cycle_locked`·`context_learning_cli.execute`의 `run_cycle`은 다른 모듈의 함수) | fixture `cycle`·`dispatch` |
+| `global_selector.run_wake`·`global_selector_recovery.released_delay_not_due`(신규) | `learning.api`의 `global-selector` handler ← runtime `drain` | fixture `dispatch`, R11·R12 |
+| `global_selector.schedule_if_needed` | `handoff_from_project` ← 프로젝트 `_global_handoff` | R03·R04·R05, ledger 1117 |
+| `global_selector._finish_schedule(remaining=)` | `_settle_terminal`, `_after_activation`, `_empty_inventory`, `_execute_cycle_locked` | `test_global_selector`(직접 호출 1곳) |
+| `global_selector_apply.write_schedule(input_digest=)` | `global_selector._write_schedule` 별칭 ← `schedule_if_needed`·`_finish_schedule`·`_defer_before_start`, `recovery._reconcile_locked`·정리 경로, `wake.settle_pass` | host `test_start_owner_recovery_1117`, resident `test_tick_selector_recovery_1117`, ledger·recovery·handoff·wake·resync 1117 |
+| 지운 D1·D2 기호 | 남은 참조 0(`rg`) | 시험 파일 2개와 runtime 시험 1개 삭제 |
 
-원장 `global_wake_pace`: writer `wake.pace`(pass 끝), reader `wake.pace`·`wake.held`. 테이블은 `global_selector._db`가 `wake.create_pace_table`로 만들며 1.1.16 DB에는 없어 첫 pass가 만든다(없으면 백오프 0). `global_jobs`의 새 writer는 `_park`(status `deferred_recovery`, retry_at)다. 큐 `wakes`의 writer는 `offer`·`_upsert`·`align`·`_promote_overflow`·`drain`·`_settle_row`, `wake_overflow`의 writer는 `offer`·`align`·`_promote_overflow`다. reader는 기존과 같다(`snapshot`이 추가).
+영속 데이터:
+
+- `global_wake_holds`(원장 DB, 신규): writer `wake._hold`(upsert·닫힌 job 행 삭제)와 `wake._held`(역행 CAS), reader `wake._holds` ← `_owed_db`. 테이블은 `global_selector._db`가 만든다. 1.1.16 DB에는 없고 없으면 보류 없음으로 읽는다(`_holds`가 테이블 존재를 확인).
+- `global-schedule.json`의 `inputDigest`(신규 필드): writer `write_schedule`(모든 쓰기가 이어 씀) ← `schedule_if_needed`, reader `schedule_if_needed`·`global_selector_recovery.released_delay_not_due`·`recovery._reconcile_locked`·`wake.settle_pass`. 1.1.16 파일에는 없어 첫 handoff가 새 세대로 본다(offer 1).
+- `global_jobs.retry_at`·`updated_at`: writer는 기존 writer와 점검의 역행 clamp(`wake._open_row_due`·`_rearm_row_due`, 읽은 값과 같을 때만 쓰는 CAS)다.
+- runtime 큐 `wakes`·`wake_overflow`: writer·reader는 main과 같다(`offer`·`_upsert`·`_promote_overflow`·`drain`·`_settle_row`). 전역 경로의 writer는 `recovery._offer_due`·`wake.offer`이고 둘 다 지연 없는 offer다. v1.1.16 writer(`ReleasedWriter`)가 쓴 delayed 행의 reader는 `_offer_due`(당기기 판단)와 `run_wake`(ACK 판단)다.
+
+### 남은 위험
+
+- 열린 job이 있는 동안 새 gold의 handoff offer가 등록되지 않으면(큐 포화 등) 그 입력은 `inputDigest`를 쓰지 않아 다음 handoff가 다시 시도하지만, 다음 handoff가 없으면 원장 기한(열린 job의 `retry_at`)까지 기다린다.
+- 점검 해상도는 timer 주기(15초)다. timer가 떠 있지 않은 동안의 기한은 resident tick·hook 시작의 `recovery_pending` 힌트가 timer를 띄울 때 처리된다.
+- v1.1.16 delayed 행은 업그레이드 뒤 한 번 worker spawn을 일으킬 수 있다(Selector·모델 로드 0).
