@@ -1,0 +1,16 @@
+docs/design-local-web-ui.md
+  h_42d950683aaaea 96
+docs/dev/contexts/working-rules.md
+  h_42d950683aaaea 10,12-13,74-75
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "8ac6484330aa7d7bc604316a12dd8f5f354db834",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
