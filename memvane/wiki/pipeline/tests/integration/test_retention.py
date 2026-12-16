@@ -41,10 +41,11 @@ class Clock:
 
 @contextlib.contextmanager
 def git_clock(receipts):
-    """Freeze the retention clock and give each real Git process the capped pass budget as its timeout.
+    """Freeze the pass's summed wall time and give each real Git subprocess the capped budget as its timeout.
 
-    A pass then ends on its Git call count, not on this host's speed: Budget.git passes the remaining
-    budget to subprocess as the timeout, so a frozen clock alone still times a slow Git out at 250 ms.
+    Budget.git passes the remaining budget to subprocess as the timeout, so a frozen clock alone still times
+    a slow Git out at 250 ms. With the cap injected a pass ends on its Git call count; a time-out is left
+    only for a single Git process slower than MAX_SECONDS (4 s).
     """
     with patch.object(receipts.time, 'monotonic', return_value=0), \
             patch.object(receipts, 'SECONDS', receipts.MAX_SECONDS):

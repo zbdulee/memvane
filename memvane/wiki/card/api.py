@@ -211,4 +211,3 @@ def bound_to_revisions(spans, revisions):
 def locator(span):
     from memvane.wiki.card.source_spans import locator as implementation
     return implementation(span)
-
