@@ -1,0 +1,16 @@
+tests/structure/README.md
+  h_42d950683aaaea 13
+tests/structure/v1_guard.py
+  h_42d950683aaaea 33
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "65d6622217be34327209f788c06992a30a6e85ee",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
