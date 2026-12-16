@@ -51,6 +51,10 @@ matches the exact name `build` and leaves `rebuild` eligible. `build/` matches
 directories named `build` at any depth, and `docs/a.md` excludes the file at that
 project-relative path. Check which files remain eligible for wiki generation and
 new edit captures. Card search visibility can change without changing card files.
+Removing an exclusion leaves a blocked extraction unwritten until the source
+changes or you request a manual recompile, except that deleting another
+source cited by a shared card triggers one re-extraction if the remaining
+source is eligible.
 Installations with older hooks or workers still running after the update are unsupported.
 
 ## After the release
