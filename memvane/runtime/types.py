@@ -1,6 +1,7 @@
 """Value types for runtime resource admission."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Protocol
 
 from memvane.kernel.resource_deferred import ResourceDeferred
@@ -44,6 +45,24 @@ class Dropped:
 
 class PreSendDeferred(ResourceDeferred):
     """A provider launch was deferred before a child was sent."""
+
+
+@dataclass(frozen=True)
+class WakeRetry:
+    """An expected transient outcome for the claimed revision, without a failure."""
+
+    reason: str
+    delay: int = 60
+
+    def __bool__(self):
+        return False
+
+    @classmethod
+    def from_resource(cls, exc):
+        reason = exc.report.get('reason') or str(exc)
+        default = 300 if reason == 'memory_reserve' else 60
+        seconds = exc.report.get('retry_after_seconds', default)
+        return cls(reason, min(300, max(1, seconds)))
 
 
 RETRY = {'busy', 'deferred_resource', 'deferred_quota', 'staged_evaluation_deferred', 'apply_deferred',
@@ -94,7 +113,7 @@ class CoordinatorHandle(Protocol):
 
     def check(self, policy, report): ...
 
-    def index_check(self, policy, report): ...
+    def index_check(self, policy, report, *, mode='batch'): ...
 
     def index_activity(self, policy, report): ...
 
@@ -110,7 +129,7 @@ class CoordinatorHandle(Protocol):
 
     def training(self, policy, report): ...
 
-    def step(self, policy, report, *, resident_credit=0, with_fd=False): ...
+    def step(self, policy, report, *, resident_credit=0, with_fd=False, preparation=False): ...
 
     def activity(self, lane, policy, report): ...
 
@@ -118,7 +137,7 @@ class CoordinatorHandle(Protocol):
 class WakeQueueHandle(Protocol):
     """Public members of the runtime wake queue (``api.wake_queue``, ``WakeQueue``)."""
 
-    def offer(self, kind, target, *, now=None, pull_due=False, delay=0): ...
+    def offer(self, kind, target, *, now=None, pull_due=False, delay=0, if_missing=False): ...
 
     def pull_first(self, kind, target): ...
 

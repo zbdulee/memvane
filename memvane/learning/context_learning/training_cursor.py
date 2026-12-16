@@ -151,7 +151,10 @@ def recover_completed(request):
     record_completion(request);return True
 
 
-def run_updates(cursor,groups,guard,update,save_head,rng,*,per_run=128):
+GROUPS_PER_PROCESS = 128
+
+
+def run_updates(cursor,groups,guard,update,save_head,rng,*,per_run=GROUPS_PER_PROCESS):
     """Only fully committed optimizer groups advance the durable cursor."""
     losses=[]
     start=cursor.step

@@ -37,6 +37,13 @@ class DrainThroughSeam(FixtureCase):
             columns = [row[1] for row in db.execute('PRAGMA table_info(wakes)')]
         self.assertEqual(columns, ['id', 'kind', 'target', 'revision', 'status', 'due', 'attempts', 'reason'])
 
+    def test_delayed_offer_uses_injected_wall_unless_now_is_supplied(self):
+        self.queue = api.wake_queue(self.root, wall=lambda: 100.)
+        self.assertEqual(self.queue.offer('learning', '/synthetic/wall', delay=30), 'queued')
+        self.assertEqual(self.queue.offer('learning', '/synthetic/project', now=10., delay=15), 'queued')
+        self.assertEqual({row['target']: row['due'] for row in self.rows()},
+                         {'/synthetic/wall': 130., '/synthetic/project': 25.})
+
     def test_wake_status_reads_only_the_requested_row(self):
         self.assertEqual(api.wake_cancel_status('laya-sync', '/synthetic/a', queue=self.queue),
                          {'wake': None, 'cancellations': []})
@@ -69,7 +76,6 @@ class DrainThroughSeam(FixtureCase):
             self.assertEqual(sorted(row['target'] for row in self.rows()), ['/b', '/c'])
             with self.queue.connect() as db:
                 self.assertEqual(db.execute('SELECT COUNT(*) FROM wake_overflow').fetchone()[0], 0)
-
 
     def test_failed_laya_dispatch_retains_revision_and_fixed_reason(self):
         self.queue.put('laya-sync', '/synthetic/a', now=0)

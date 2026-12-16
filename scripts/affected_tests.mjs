@@ -118,6 +118,7 @@ export const GATED = {
   'tests/e2e/onboarding-real.test.mjs': 'real model only (QMD_REAL_MODEL_TESTS=1, npm run dev:guard -- --kind model-test)',
   'tests/e2e/sync-profile-scale.test.mjs': 'scale profile only (npm run test:scale)',
   'memvane/resident/tests/resident-model-smoke.test.mjs': 'real model only (QMD_REAL_MODEL_TESTS=1)',
+  'memvane/learning/tests/model/admission-rss.test.mjs': 'real trainer measurement (QMD_MEASURE_ADMISSION_RSS=1)',
 };
 const SUITE_STRUCTURE = ['tests/structure/affected-tests.test.mjs', 'tests/structure/test-parts.test.mjs', 'tests/structure/static.test.mjs'];
 const ext = (re) => (c) => re.test(c.path);

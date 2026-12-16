@@ -19,13 +19,37 @@ GLOBAL_POINTER_TOKEN = 'global-active-checkpoint.json'
 APPLY_JOURNAL = 'global-apply.json'
 APPLY_ARCHIVE = 'global-applications'
 APPLY_SCHEMA = 'memvane-global-selector-apply-v1'
-SCHEDULE_NAME = 'global-schedule.json'
+from .global_selector_hint import SCHEDULE_NAME  # noqa: E402  (one name for the hook's reader)
 DATABASE_NAME = 'global-selector.sqlite3'
 WAKE_KIND = 'global-selector'
 
 CHECK_INTERVAL_SECONDS = 3 * 3600
 MIN_FRESH_GOLD = 1
 MAX_TRAIN_BATCH = 128
+# Counted trainer failures block a batch for a day, then it trains again; at the attempt
+# limit (training starts over all rearms, as for project jobs) the block is final.
+REARM_SECONDS = 86400
+ATTEMPT_LIMIT = 30
+ATTEMPTS_EXHAUSTED = 'trainer_attempts_exhausted'
+
+OPEN_JOB_STATUSES = ('queued', 'trained', 'deferred', 'deferred_resource', 'deferred_priority',
+                     'deferred_recovery', 'retry_failed')
+
+
+def defer_status(reason, inner=None):
+    reasons = {reason, inner}
+    if reasons & {'learning_deferred_priority_work', 'learning_deferred_inference', 'inference_busy',
+                  'learning_compute_busy', 'global_contributor_busy', 'trainer_failed:learning_yield'}:
+        return 'deferred_priority'
+    if reasons & {'learning_deferred_resource', 'cpu_pressure', 'os_memory_pressure', 'memory_reserve',
+                  'resource_recovery_hysteresis', 'trainer_memory_budget', 'process_group_rss_budget'}:
+        return 'deferred_resource'
+    return 'deferred_recovery'
+
+
+def effective_job_status(status, cycle_status, reason):
+    if status != 'deferred':return status
+    return 'retry_failed' if cycle_status == 'failed' else defer_status(reason)
 
 CYCLE_PREFIX = 'global-'
 CYCLE_RE = re.compile(r'global-[a-f0-9]{20}\Z')
@@ -123,11 +147,16 @@ def job_refs_resumable(family, source_refs, consumed_keys) -> bool:
     return fresh_count > 0
 
 
-def select_training_batch(cases, consumed_keys, *, minimum=MIN_FRESH_GOLD, maximum=MAX_TRAIN_BATCH):
-    """Select fresh + recent-replay cases across projects; None when fresh < minimum."""
+def select_training_batch(cases, consumed_keys, *, minimum=MIN_FRESH_GOLD, maximum=MAX_TRAIN_BATCH,
+                          excluded=()):
+    """Select fresh + recent-replay cases across projects; None when fresh < minimum.
+
+    ``excluded`` keys (the fresh cases of blocked batches) are skipped as fresh, never replayed.
+    """
     if type(minimum) is not int or type(maximum) is not int or not 1 <= minimum <= maximum <= 500:
         raise ValueError('invalid_global_batch_bound')
     consumed = set(consumed_keys)
+    skipped = consumed | set(excluded)
     ordered = sorted(cases, key=lambda item: (item['captured_at'], item['project_root'], item['request_id']))
     unique = []
     seen = set()
@@ -136,7 +165,7 @@ def select_training_batch(cases, consumed_keys, *, minimum=MIN_FRESH_GOLD, maxim
         if key not in seen:
             seen.add(key)
             unique.append(item)
-    fresh = [item for item in unique if item['evidence_key'] not in consumed]
+    fresh = [item for item in unique if item['evidence_key'] not in skipped]
     if len(fresh) < minimum:
         return None
     chosen_fresh = fresh[:maximum]

@@ -6,6 +6,7 @@ from contextlib import closing,contextmanager
 from contextvars import ContextVar
 import fcntl
 import hashlib
+import logging
 import math
 import os
 from pathlib import Path
@@ -17,17 +18,13 @@ from memvane.kernel.errors import _query_only_uri
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.kernel.atomic_rename import atomic_json as _atomic_json, canonical_json_bytes
 from memvane.runtime.private_json import read_private_json
+from . import recovery_state
 from .runtime_lease import private_state
 # Re-exported: the same object as the neutral runtime_lease primitive.
 from memvane.runtime.runtime_lease import coordination_lock as _lock
 
 SLOTS=64
 MAX_OBSERVATION_AGE=2
-RECOVERY_SECONDS=5
-RECOVERY_MAX_GAP=7
-# Admissible but above the calm load threshold: a longer continuous window
-# still recovers, so a steadily busy machine never latches paused forever.
-RECOVERY_BUSY_SECONDS=60
 INDEX_DEMAND_TTL_SECONDS=10
 INDEX_DEMAND_MAX_SECONDS=30
 _LEARNING_RESERVATION='learning-reservation.json'
@@ -36,6 +33,7 @@ _INDEX_DEMAND='index-demand.json'
 _COMPUTE_OWNER=ContextVar('qmd_compute_owner',default=None)
 _INFERENCE_OWNER=ContextVar('qmd_inference_owner',default=None)
 _STARTUP_OWNER=ContextVar('qmd_startup_owner',default=None)
+_LOG=logging.getLogger(__name__)
 
 
 def _present(path):
@@ -64,13 +62,40 @@ def observation_fresh(report,*,now=None):
             and 0<=now-observed<=MAX_OBSERVATION_AGE)
 
 
+def _known_pressure(report):
+    from .resource_platform import number
+    status,pressure=report.get('query_status'),report.get('memory_pressure')
+    return (isinstance(status,dict) and status.get('memory_pressure')=='ok'
+            and isinstance(pressure,dict) and pressure.get('level') in ('normal','warning','critical')
+            and any(number(pressure.get(key)) for key in ('system_free_percent','psi_full_avg10')))
+
+
+def _fixed_memory_admission(policy,total,available,credit):
+    from .resource_platform import number
+    reserve,peak=policy.get('minAvailableMib',768),policy.get('maxRssMib')
+    target_fraction=policy.get('targetHeadroomFraction',.35)
+    if not number(reserve) or not number(peak) or peak<=0 or not number(target_fraction) or target_fraction>1:
+        return None,'memory_budget_unknown'
+    extra=peak-min(credit,peak)
+    admission={'reserve_mib':reserve,'reserve_source':'configured_absolute_floor',
+        'estimated_peak_mib':peak,'required_additional_mib':extra,
+        'estimate_source':'configured_max_rss_proxy','uncertainty':'not_measured; upper-bound proxy, not a minimum',
+        'target_headroom_mib':math.ceil(total*target_fraction),
+        'target_met':available-extra>=total*target_fraction,'target_role':'soft_expansion_goal'}
+    evidence=policy.get('_trainingEstimate')
+    if isinstance(evidence,dict):
+        admission.update(estimate_source=evidence['estimateSource'],raw_peak_mib=evidence['rawPeakMib'],
+                         uncertainty='observed_process_group_peak',envelope_clipped=evidence['envelopeClipped'])
+    return admission,'memory_reserve' if available<reserve+extra else None
+
+
 def decision(policy,report,*,resident_credit=0,now=None):
-    from memvane.runtime.resource_platform import normal_pressure,number
+    from memvane.runtime.resource_platform import number
     from .bounded_calibration import pressure_ready
     result={'ready':False,'reason':'resource_unknown','microbatch_size':None}
     if not observation_fresh(report,now=now):return {**result,'reason':'resource_observation_stale'}
     total,available,load=report.get('total_mib'),report.get('available_mib'),report.get('load_per_cpu')
-    if (report.get('ready') is not True or any(type(x)not in(int,float) or not math.isfinite(x) for x in (total,available,load))
+    if (any(type(x)not in(int,float) or not math.isfinite(x) for x in (total,available,load))
             or total<=0 or available<0 or load<0):return result
     load_limit=policy.get('maxLoadPerCpu',1)
     if not number(load_limit) or not number(resident_credit):return result
@@ -86,19 +111,11 @@ def decision(policy,report,*,resident_credit=0,now=None):
         size=admission['training_limits']['microbatchSize']
         limits=admission['training_limits']
     else:
-        reserve=policy.get('minAvailableMib',768);peak=policy.get('maxRssMib')
-        target_fraction=policy.get('targetHeadroomFraction',.35)
-        if not number(reserve) or not number(peak) or peak<=0 or not number(target_fraction) or target_fraction>1:
-            return {**result,'reason':'memory_budget_unknown'}
-        extra=peak-min(resident_credit,peak)
-        admission={'reserve_mib':reserve,'reserve_source':'configured_absolute_floor',
-            'estimated_peak_mib':peak,'required_additional_mib':extra,
-            'estimate_source':'configured_max_rss_proxy','uncertainty':'not_measured; upper-bound proxy, not a minimum',
-            'target_headroom_mib':math.ceil(total*target_fraction),
-            'target_met':available-extra>=total*target_fraction,'target_role':'soft_expansion_goal'}
-        if available<reserve+extra:return {**result,'reason':'memory_reserve','memory_admission':admission}
+        admission,reason=_fixed_memory_admission(policy,total,available,resident_credit)
+        if reason:return {**result,'reason':reason,'memory_admission':admission}
         # No measured shape/profile means no automatic expansion to batch2.
         size,limits=1,None
+    if report.get('ready') is not True:return result
     if load>load_limit*.75:size=1
     if limits is not None:limits={**limits,'microbatchSize':size}
     return {'ready':True,'reason':'admitted','microbatch_size':size,'training_limits':limits,'memory_admission':admission}
@@ -164,7 +181,7 @@ class Coordinator:
         with self._gate('control.lock'):
             self.startup_barrier()
             if not owner['foreground'] and self.demand():raise ResourceDeferred('learning_deferred_inference')
-            result=self._admit(policy,report)
+            result=self._admit(policy,report,latch_name=None)
             if not result['ready']:raise ResourceDeferred('learning_deferred_resource',result)
 
     def _save_private(self,path,state,value):
@@ -223,39 +240,66 @@ class Coordinator:
         now=self.wall()
         return type(until) in (int,float) and math.isfinite(until) and now<until<=now+INDEX_DEMAND_MAX_SECONDS
 
-    def _recovery_wait(self,path,state,result,report,policy):
-        calm=report['load_per_cpu']<=policy.get('maxLoadPerCpu',1)*.65
-        since,wall_since,last=state.get('stable_since'),state.get('wall_since'),state.get('last_observed')
-        valid=all(type(x) in (int,float) and math.isfinite(x) for x in (since,wall_since,last))
-        now,wall=self.clock(),self.wall()
+    def _recovery_wait(self,path,state,result,report,policy,*,now,wall,boot,valid,cold):
+        limit=policy.get('maxLoadPerCpu',1)
+        if path.name!=_INDEX_RECOVERY:limit=min(limit,1.)
+        calm=report['load_per_cpu']<=limit*.65
         observed=report['observed_at_mono']
-        if (not valid or now<since or observed<last or observed-last>RECOVERY_MAX_GAP
-                or abs((wall-wall_since)-(now-since))>2):
-            self._save_private(path,state,{'paused':True,'stable_since':observed,'wall_since':wall-(now-observed),
-                'last_observed':observed,'busy':not calm})
-            return {**result,'ready':False,'reason':'resource_recovery_hysteresis'}
-        busy=state.get('busy') is True or not calm
-        if observed-since<(RECOVERY_BUSY_SECONDS if busy else RECOVERY_SECONDS):
-            self._save_private(path,state,{**state,'last_observed':observed,'busy':busy})
-            return {**result,'ready':False,'reason':'resource_recovery_hysteresis'}
-        self._save_private(path,state,{'paused':False});return result
+        if not valid or (cold and observed-state['last_observed']>recovery_state.COLD_GAP_SECONDS):
+            updated=recovery_state.pause(observed,now,wall,boot,busy=not calm)
+        elif observed<=state['last_observed']:
+            updated=state
+        else:
+            updated={**state,'last_observed':observed,'busy':state.get('busy') is True or not calm}
+        seconds=recovery_state.BUSY_SECONDS if updated['busy'] else recovery_state.CALM_SECONDS
+        remaining=updated['rejected_at']+seconds-observed
+        if remaining<=0 and updated is not state:
+            self._save_private(path,state,{'paused':False})
+            return result
+        self._save_private(path,state,updated)
+        return {**result,'ready':False,'reason':'resource_recovery_hysteresis',
+                'retry_after_seconds':max(1,math.ceil(remaining))}
 
-    def _admit(self,policy,report,*,resident_credit=0,latch_name='resource-recovery.json',reclaimable_mib=0):
-        """Called under control.lock (learning) or with an index latch; keeps separate recovery state."""
+    def _update_recovery(self,path,result,report,policy,*,now,cold):
+        state,repair=recovery_state.read(path)
+        eligible=observation_fresh(report,now=now)
+        reason=result['reason']
+        if not eligible:return result
+        index=path.name==_INDEX_RECOVERY
+        from .resource_platform import normal_pressure
+        os_veto=_known_pressure(report) and not normal_pressure(report) and 'calibration' not in policy
+        veto=(os_veto or reason=='cpu_pressure' and (index or report['load_per_cpu']>1.)
+              or index and reason=='memory_reserve')
+        if not (state['paused'] or veto):
+            if repair and result['ready']:self._save_private(path,None,state)
+            return result
+        wall,boot=self.wall(),recovery_state.boot_id()
+        valid=recovery_state.valid_anchor(state,boot,now,wall)
+        observed=report['observed_at_mono']
+        if veto and (not valid or observed>state['last_observed']):
+            self._save_private(path,None if repair else state,recovery_state.pause(observed,now,wall,boot))
+        if not result['ready']:return result
+        return self._recovery_wait(path,state,result,report,policy,now=now,wall=wall,boot=boot,valid=valid,cold=cold)
+
+    def _admit(self,policy,report,*,resident_credit=0,latch_name='resource-recovery.json',reclaimable_mib=0,cold=False):
+        """Use an already-held learning control lock or take the short index-state lock."""
         checked=self._with_reclaimable(report,reclaimable_mib)
-        result=decision(policy,checked,resident_credit=resident_credit,now=self.clock())
+        now=self.clock()
+        result=decision(policy,checked,resident_credit=resident_credit,now=now)
         if reclaimable_mib and isinstance(result.get('memory_admission'),dict):
             result={**result,'memory_admission':{**result['memory_admission'],'reclaimable_learning_mib':reclaimable_mib}}
-        path=self.root/latch_name
+        if latch_name is None:return result
         try:
-            state=read_private_json(path) if _present(path) else {'paused':False}
-            if not isinstance(state,dict) or type(state.get('paused')) is not bool:raise ValueError('invalid_recovery_state')
-        except (OSError,ValueError,TypeError):raise ResourceDeferred('resource_recovery_unknown',{}) from None
-        if not result['ready']:
-            self._save_private(path,state,{'paused':True,'stable_since':None,'wall_since':None,'last_observed':None})
+            if latch_name==_INDEX_RECOVERY:
+                with self._gate('index-recovery.lock'):
+                    return self._update_recovery(self.root/latch_name,result,report,policy,now=now,cold=cold)
+            return self._update_recovery(self.root/latch_name,result,report,policy,now=now,cold=cold)
+        except ResourceDeferred:
+            if not result['ready']:return result
+            return {**result,'ready':False,'reason':'resource_recovery_busy','retry_after_seconds':1}
+        except (OSError,ValueError,TypeError) as exc:
+            _LOG.warning('resource_recovery_unknown %s %s',latch_name,type(exc).__name__)
             return result
-        if not state['paused']:return result
-        return self._recovery_wait(path,state,result,report,policy)
 
     def check(self,policy,report):
         with self._gate('control.lock'):
@@ -263,12 +307,13 @@ class Coordinator:
             if self.demand():return {'ready':False,'reason':'learning_deferred_inference'}
             return self._admit(policy,report)
 
-    def index_check(self,policy,report):
+    def index_check(self,policy,report,*,mode='batch'):
         """Indexing admission: never checks learning demand or waits on learning locks."""
         self.startup_barrier()
         reclaimable=self._learning_reclaimable_mib()
         if reclaimable>0:self._signal_index_demand()
-        return self._admit(policy,report,latch_name=_INDEX_RECOVERY,reclaimable_mib=reclaimable)
+        return self._admit(policy,report,latch_name=None if mode=='query' else _INDEX_RECOVERY,
+                           reclaimable_mib=reclaimable,cold=mode=='cold')
 
     @contextmanager
     def index_activity(self,policy,report):
@@ -366,7 +411,7 @@ class Coordinator:
         if self.owned_inference() is None:raise ResourceDeferred('inference_lease_missing')
         with self._gate('control.lock'):
             self.startup_barrier()
-            result=self._admit(policy,report)
+            result=self._admit(policy,report,latch_name=None)
             if not result['ready']:raise ResourceDeferred('learning_deferred_resource',result)
             gate=self._gate('compute.lock');gate.__enter__()
         try:yield result
@@ -389,11 +434,12 @@ class Coordinator:
         except ResourceDeferred:raise
 
     @contextmanager
-    def step(self,policy,report,*,resident_credit=0,with_fd=False):
+    def step(self,policy,report,*,resident_credit=0,with_fd=False,preparation=False):
         with self._gate('control.lock'):
             self.startup_barrier()
             if self.demand():raise ResourceDeferred('learning_deferred_inference')
-            admission=self._admit(policy,report,resident_credit=resident_credit)
+            admission=self._admit(policy,report,resident_credit=resident_credit,
+                                  latch_name=None if preparation else 'resource-recovery.json')
             if not admission['ready']:raise ResourceDeferred('learning_deferred_resource',admission)
             # Grab under control mutex, then release mutex during one update.
             gate=self._gate('compute.lock')
@@ -412,7 +458,7 @@ class Coordinator:
         with self._gate('control.lock'):
             self.startup_barrier()
             if lane!='startup' and self.demand():raise ResourceDeferred('learning_deferred_inference')
-            admission=self._admit(policy,report)
+            admission=self._admit(policy,report,latch_name=None)
             if not admission['ready']:raise ResourceDeferred('learning_deferred_resource',admission)
             gate=self._gate('provider.lock' if lane=='provider' else 'compute.lock')
             fd=gate.__enter__()

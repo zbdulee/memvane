@@ -27,41 +27,44 @@ class Hardening(FixtureCase):
             with self.subTest(fields=fields):
                 self.assertFalse(decision(self.policy, {**self.report, **fields}, now=10.)['ready'])
 
-    def test_pressure_recovery_needs_five_stable_seconds_across_instances(self):
+    def test_pressure_recovery_needs_five_seconds_after_shared_veto_across_instances(self):
         clock=[10.]
         def controller():return Coordinator(self.root,clock=lambda:clock[0],wall=lambda:100+clock[0])
         def report(**kw):return {**self.report,'observed_at_mono':clock[0],**kw}
-        with self.assertRaises(ResourceDeferred):
-            with controller().step(self.policy,report(ready=False)):self.fail('pressure admitted')
-        clock[0]=11
-        with self.assertRaises(ResourceDeferred):
+        pressure={'level':'warning','system_free_percent':5}
+        with self.assertRaises(ResourceDeferred) as denied:
+            with controller().step(self.policy,report(memory_pressure=pressure)):self.fail('pressure admitted')
+        self.assertEqual(denied.exception.report['reason'],'os_memory_pressure')
+        clock[0]=14
+        with self.assertRaises(ResourceDeferred) as recovering:
             with controller().step(self.policy,report()):self.fail('instant rebound admitted')
-        clock[0]=16
+        self.assertEqual(recovering.exception.report['reason'],'resource_recovery_hysteresis')
+        clock[0]=15
         with controller().step(self.policy,report()):pass
 
 
-    def test_borderline_memory_does_not_clear_recovery_latch(self):
+    def test_job_memory_reserve_does_not_create_a_shared_recovery_latch(self):
         clock=[10.];c=Coordinator(self.root,clock=lambda:clock[0],wall=lambda:100+clock[0])
         def attempt(available):
             with c.step(self.policy,{**self.report,'available_mib':available,'observed_at_mono':clock[0]}):pass
         # The actual absolute requirement is task512 + system512, not a RAM ratio.
-        with self.assertRaises(ResourceDeferred):attempt(1000)
-        clock[0]=20
-        with self.assertRaises(ResourceDeferred):attempt(1023)
-        clock[0]=30
-        with self.assertRaises(ResourceDeferred):attempt(1023)
+        for available in (1000,1023):
+            with self.assertRaises(ResourceDeferred) as denied:attempt(available)
+            self.assertEqual(denied.exception.report['reason'],'memory_reserve')
+            self.assertFalse((self.root/'resource-recovery.json').exists())
+        attempt(1024)
 
 
-    def test_unobserved_waiter_gap_restarts_the_recovery_window(self):
+    def test_unobserved_waiter_gap_does_not_restart_the_recovery_window(self):
         clock=[10.];c=Coordinator(self.root,clock=lambda:clock[0],wall=lambda:100+clock[0])
         def attempt(**kw):
             with c.step(self.policy,{**self.report,'observed_at_mono':clock[0],**kw}):pass
-        with self.assertRaises(ResourceDeferred):attempt(ready=False)
+        with self.assertRaises(ResourceDeferred) as denied:attempt(load_per_cpu=1.1)
+        self.assertEqual(denied.exception.report['reason'],'cpu_pressure')
         clock[0]=11
-        with self.assertRaises(ResourceDeferred):attempt()
+        with self.assertRaises(ResourceDeferred) as recovering:attempt()
+        self.assertEqual(recovering.exception.report['reason'],'resource_recovery_hysteresis')
         clock[0]=1000
-        with self.assertRaises(ResourceDeferred):attempt()
-        clock[0]=1005
         attempt()
 
 

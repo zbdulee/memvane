@@ -66,8 +66,14 @@ def wake_after_index(project):
     from memvane.learning.context_learning.shared import wake_after_index as implementation
     return implementation(project)
 
-def run_automatic_learning(project, *, global_selector=False):
+def run_automatic_learning(project=None, *, global_selector=False, reconcile_at=None):
     if global_selector:
+        if reconcile_at is not None:
+            from memvane.learning.context_learning.global_selector_recovery import reconcile_wake
+            return reconcile_wake(project, reconcile_at)
+        if project is None:
+            from memvane.learning.context_learning.global_selector_hint import recovery_pending
+            return recovery_pending()
         from memvane.learning.context_learning.global_selector import run_wake as implementation
         return implementation(project)
     from memvane.learning.context_learning_auto import run as implementation

@@ -712,6 +712,8 @@ export interface GlobalSelectorState {
   pending: GlobalSelectorPending | null;
   schedule: GlobalSelectorSchedule | null;
   recentCycles: GlobalSelectorCycle[];
+  currentJob?: {cycleId: string; status: string; retryAt: IsoTime | null; blockedReason?: string | null;
+    resumeAt?: IsoTime | null} | null;
   error?: string;
 }
 

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from memvane.diagnostics.api import telemetry_emit
 from memvane.kernel.atomic_rename import atomic_json
+from memvane.runtime.types import WakeRetry
 
 from .dataset import read_private_json
 
@@ -156,6 +157,24 @@ def _spawn_owned(root, project, command, lease_fd, spawn, *, job, job_id):
         os.close(log)
 
 
+def _spawn_preflight(root):
+    """Check the enrolled minimum before taking a start or choosing a trainer."""
+    from .project_scope import present
+    from .shared import resource_report
+
+    if not present(root):return None
+    policy = read_private_json(root / 'shared-policy.json')
+    report = resource_report(policy, detailed=True, admission=False)
+    load = report.get('load_per_cpu')
+    if type(load) in (int, float) and load > policy['maxLoadPerCpu']:
+        return WakeRetry('cpu_pressure')
+    available = report.get('available_mib')
+    if type(available) in (int, float) and available < policy['minAvailableMib']:
+        return WakeRetry('memory_reserve', 300)
+    if report.get('ready') is True:return None
+    return WakeRetry(report.get('reason') or 'learning_preflight_unavailable')
+
+
 def _full_step(root, project, fd, spawn):
     """Advance one durable full (teacher+trainer) request without running it.
 
@@ -182,12 +201,15 @@ def _full_step(root, project, fd, spawn):
     if state["outcome"] is not None:
         if state["acked"]:
             return {"status": "none"}
-        atomic_json(root / FULL_WORKER_STATE, {**state, "acked": True})
+        if state['outcome'] != TRAINING_HANDOFF:
+            atomic_json(root / FULL_WORKER_STATE, {**state, "acked": True})
         return {"status": "settled", "outcome": state["outcome"]}
     if state["starts"] >= MAX_FULL_WORKER_STARTS:
         # Queued cases stay in the ledger; the next hook launch retries.
         atomic_json(root / FULL_WORKER_STATE, {**state, "outcome": "abandoned_after_restarts", "acked": True})
         return {"status": "abandoned_after_restarts"}
+    retry = _spawn_preflight(root)
+    if retry is not None:return retry
     # Counted before spawning: a crash between here and exit still counts.
     state = {**state, "starts": state["starts"] + 1}
     atomic_json(root / FULL_WORKER_STATE, state)
@@ -221,6 +243,8 @@ def _training_step(root, project, revision, fd, spawn, *, handoff=False):
     elif state["starts"] >= MAX_FULL_WORKER_STARTS:
         atomic_json(path, {**state, "outcome": "abandoned_after_restarts", "acked": True})
         return {"status": "abandoned_after_restarts", "mode": "training"}
+    retry = _spawn_preflight(root)
+    if retry is not None:return retry
     state = {**state, "starts": state["starts"] + 1, "revision": revision}
     atomic_json(path, state)
     _spawn_owned(root, project, "run-owned-training", fd, spawn,
@@ -247,10 +271,18 @@ def learning_worker_step(root, project, revision, *, spawn=None):
             return {"status": "running"}
         spawn = spawn or subprocess.Popen
         full = _full_step(root, project, fd, spawn)
+        if isinstance(full, WakeRetry):return full
         handoff = full.get("outcome") == TRAINING_HANDOFF
         if full["status"] != "none" and not handoff:
             return full
-        return _training_step(root, project, revision, fd, spawn, handoff=handoff)
+        result = _training_step(root, project, revision, fd, spawn, handoff=handoff)
+        if handoff and not isinstance(result, WakeRetry):
+            request = _full_worker_request(root)
+            if request is not None:
+                state = _full_worker_state(root, request['nonce'])
+                if state['outcome'] == TRAINING_HANDOFF:
+                    atomic_json(root / FULL_WORKER_STATE, {**state, 'acked': True})
+        return result
     finally:
         os.close(fd)
 
@@ -267,6 +299,10 @@ def _settle_owned(root, name, state, result, project, *, handoff=False):
     status = result.get("status") if isinstance(result, dict) else None
     status = status[:80] if isinstance(status, str) and status else "failed"
     from .worker_retry import again  # The same retry result too many times in a row settles the request.
+    cycle = result.get('cycle', result) if isinstance(result, dict) else {}
+    retry_seconds = cycle.get('retryInSeconds')
+    expected = status in RETRY and type(retry_seconds) is int
+    # A typed delay sets when to come back, not whether: the same result in a row is still counted.
     retry = again(root, project, status, status in RETRY)
     # Only a retryable result hands off; a finished cycle settles normally.
     handoff = handoff and retry
@@ -280,7 +316,7 @@ def _settle_owned(root, name, state, result, project, *, handoff=False):
     if not retry:
         return result
     from memvane.runtime import api as runtime_work
-    receipt = runtime_work.request('learning', str(project))
+    receipt = runtime_work.request('learning', str(project), **({'delay': retry_seconds} if expected else {}))
     lost = isinstance(receipt, dict) and receipt.get("status") == "deferred_queue_capacity"
     return {**result, "learning_retry": {"status": "wake_dropped_until_next_hook" if lost else
                                          "training_only_handoff" if handoff else

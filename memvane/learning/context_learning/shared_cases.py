@@ -13,9 +13,14 @@ from contextlib import ExitStack
 from pathlib import Path
 
 
+def _case_config(root, project, strict):
+    return (_shared._current_config(root, project, strict=True) if strict else
+            _shared._current_config(root, project))
+
+
 def _case_active(root, row, *, cfg=None, private_db=None, source_cache=None,
                  deadline=None, ticket_validated=False,
-                 create_private_state=True):
+                 create_private_state=True, strict=False):
     """Read-only continuing-consent, tombstone and source-revision check.
 
     A v5 edit case skips the source-revision part; its other checks stay.
@@ -23,7 +28,7 @@ def _case_active(root, row, *, cfg=None, private_db=None, source_cache=None,
     if deadline is not None and time.monotonic() >= deadline:
         return False
     project, rid, sample_json = Path(row[0]), row[1], row[2]
-    cfg = _shared._current_config(root, project) if cfg is None else cfg
+    if cfg is None:cfg = _case_config(root, project, strict)
     if cfg is None:
         return False
     try:
@@ -44,7 +49,7 @@ def _case_active(root, row, *, cfg=None, private_db=None, source_cache=None,
             with read_database(db_path) as db:
                 return _shared._case_active(root, row, cfg=cfg, private_db=db,
                                     source_cache=source_cache, deadline=deadline,
-                                    ticket_validated=True)
+                                    ticket_validated=True, strict=strict)
         if private_db.execute("SELECT 1 FROM tombstones WHERE request_id=?", (rid,)).fetchone():
             return False
         local = private_db.execute("SELECT body FROM samples WHERE request_id=?", (rid,)).fetchone()
@@ -54,27 +59,32 @@ def _case_active(root, row, *, cfg=None, private_db=None, source_cache=None,
             # Decision 12: the teacher judges an edit case from its immutable
             # snapshot (``cases.bodies``), so a regenerated card keeps it active.
             return True
-        for candidate in sample["candidates"]:
-            if deadline is not None and time.monotonic() >= deadline:
-                return False
-            collection, sep, relative = candidate["candidate_id"].partition("/")
-            base = cfg.get("collectionPaths", {}).get(collection)
-            if not sep or not isinstance(base, str):
-                return False
-            source_path = Path(base) / relative
-            cache_key = (str(project), str(source_path), candidate["revision_sha256"])
-            if source_cache is not None and cache_key in source_cache:
-                good = source_cache[cache_key]
-            else:
-                content = _shared.snapshot_beneath(project, source_path, deadline=deadline)
-                good = hashlib.sha256(content).hexdigest() == candidate["revision_sha256"]
-                if source_cache is not None:
-                    source_cache[cache_key] = good
-            if not good:
-                return False
-        return True
+        return _candidate_sources_active(project, sample, cfg, source_cache, deadline)
     except (OSError, ValueError, KeyError, TypeError, UnicodeError, sqlite3.Error):
+        if strict:raise
         return False
+
+
+def _candidate_sources_active(project, sample, cfg, source_cache, deadline):
+    for candidate in sample["candidates"]:
+        if deadline is not None and time.monotonic() >= deadline:
+            return False
+        collection, sep, relative = candidate["candidate_id"].partition("/")
+        base = cfg.get("collectionPaths", {}).get(collection)
+        if not sep or not isinstance(base, str):
+            return False
+        source_path = Path(base) / relative
+        cache_key = (str(project), str(source_path), candidate["revision_sha256"])
+        if source_cache is not None and cache_key in source_cache:
+            good = source_cache[cache_key]
+        else:
+            content = _shared.snapshot_beneath(project, source_path, deadline=deadline)
+            good = hashlib.sha256(content).hexdigest() == candidate["revision_sha256"]
+            if source_cache is not None:
+                source_cache[cache_key] = good
+        if not good:
+            return False
+    return True
 
 
 def _family_keys(project_key, sample, bodies):

@@ -581,28 +581,58 @@ def apply_candidate(groot, *, cycle_id, artifact_path, artifact_sha, policy,
         os.close(fd)
 
 
-def read_schedule(groot: Path):
+def read_schedule(groot: Path, *, strict=False):
     path = Path(groot) / rules.SCHEDULE_NAME
     if not os.path.lexists(path):
         return None
     try:
         value = read_private_json(_safe_file(path))
-        return value if isinstance(value, dict) else None
+        if not isinstance(value, dict):raise ValueError('global_schedule_invalid')
+        if strict and (type(value.get('scheduleSeq', 0)) is not int or value.get('scheduleSeq', 0) < 0):
+            raise ValueError('global_schedule_sequence_invalid')
+        return value
     except (OSError, ValueError):
+        if strict:raise
         return None
 
 
-def write_schedule(groot: Path, *, last_check=None, next_check=None, last_trained=None):
-    current = read_schedule(groot) or {}
-    updated = {
-        'schema': rules.SCHEMA,
-        'checkIntervalSeconds': rules.CHECK_INTERVAL_SECONDS,
-        'lastCheckAtEpoch': last_check if last_check is not None else current.get('lastCheckAtEpoch'),
-        'nextCheckAtEpoch': next_check if next_check is not None else current.get('nextCheckAtEpoch'),
-        'lastTrainedAtEpoch': last_trained if last_trained is not None else current.get('lastTrainedAtEpoch'),
-    }
-    _atomic_json(Path(groot) / rules.SCHEDULE_NAME, updated)
-    return updated
+def write_schedule(groot: Path, *, last_check=None, next_check=None, last_trained=None,
+                   pending=True, complete_scan_seq=None, scan_due=None, input_digest=None):
+    """Publish an obligation or settle a scan without clearing a newer obligation.
+
+    ``inputDigest`` is the last fresh-gold generation a handoff published; every write keeps it.
+    """
+    fd = _lock(groot / 'global-schedule.lock')
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ResourceDeferred('global_schedule_busy') from exc
+        current = read_schedule(groot, strict=True) or {}
+        seq = current.get('scheduleSeq', 0)
+        if complete_scan_seq is not None and complete_scan_seq != seq:
+            return None  # Superseded scan, no write.
+        due = current.get('nextCheckAtEpoch')
+        if complete_scan_seq is not None:
+            due = scan_due  # Only a matched scan can clear or replace its obligation.
+        elif next_check is not None:
+            due = min(next_check, due) if rules.finite_timestamp(due) else next_check
+        updated = {
+            'schema': rules.SCHEMA,
+            'checkIntervalSeconds': rules.CHECK_INTERVAL_SECONDS,
+            'lastCheckAtEpoch': last_check if last_check is not None else current.get('lastCheckAtEpoch'),
+            'nextCheckAtEpoch': due,
+            'lastTrainedAtEpoch': last_trained if last_trained is not None else current.get('lastTrainedAtEpoch'),
+            'reconcilePending': pending,
+            'scheduleSeq': seq + 1,
+        }
+        digest = input_digest if input_digest is not None else current.get('inputDigest')
+        if digest is not None:
+            updated['inputDigest'] = digest
+        _atomic_json(Path(groot) / rules.SCHEDULE_NAME, updated)
+        return updated  # Committed snapshot.
+    finally:
+        os.close(fd)
 
 
 def inspect_global_state(groot: Path, *, tz=None):

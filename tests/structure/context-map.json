@@ -37,6 +37,10 @@
     "memvane/learning/context_learning/global_selector_apply.py": {"context": "learning", "layer": "adapter", "pinned": false},
     "memvane/learning/context_learning/global_selector_read.py": {"context": "learning", "layer": "adapter", "pinned": false},
     "memvane/learning/context_learning/global_selector.py": {"context": "learning", "layer": "adapter", "pinned": false},
+    "memvane/learning/context_learning/global_selector_recovery.py": {"context": "learning", "layer": "adapter", "pinned": false},
+    "memvane/learning/context_learning/global_selector_wake.py": {"context": "learning", "layer": "adapter", "pinned": false},
+    "memvane/learning/context_learning/global_selector_hint.py": {"context": "learning", "layer": "adapter", "pinned": false},
+    "memvane/learning/context_learning/global_selector_locks.py": {"context": "learning", "layer": "adapter", "pinned": false},
     "memvane/learning/context_learning/teacher_stream.py": {"context": "learning", "layer": "adapter", "pinned": false},
     "memvane/learning/wiki_card_budget_rules.py": {"context": "learning", "layer": "domain", "pinned": false},
     "memvane/sync/view_ingest.py": {"context": "sync", "layer": "adapter", "pinned": false},
@@ -1247,6 +1251,7 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/runtime/recovery_state.py": {"context": "runtime", "layer": "adapter", "pinned": false},
     "memvane/runtime/resource_controls.py": {
       "context": "runtime",
       "layer": "adapter",
@@ -1292,6 +1297,7 @@
       "layer": "adapter",
       "pinned": false
     },
+    "memvane/runtime/runtime_wake_timer.py": {"context": "runtime", "layer": "adapter", "pinned": false},
     "memvane/runtime/runtime_work.py": {
       "context": "runtime",
       "layer": "adapter",

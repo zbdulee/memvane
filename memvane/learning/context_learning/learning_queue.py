@@ -9,6 +9,7 @@ import time
 from .contracts import digest
 from .store import canonical
 from . import resident
+from .trainer_footprint import OVER_CAP
 
 # A job blocked by repeated trainer failures is queued again this long after
 # the block (same id and members, counters at zero). The time is kept in
@@ -32,7 +33,8 @@ PROGRESS, PROGRESS_SECONDS, DEFER_SECONDS = 'trainer_progress', 30, 300
 ATTEMPTS_EXHAUSTED = 'trainer_attempts_exhausted'
 # Blocks no later attempt can clear. The next plan pins other members when there are
 # any; with the same members it answers with the blocked job.
-FINAL_BLOCKS = ('source_revoked', 'already_consumed', ATTEMPTS_EXHAUSTED, *UNREPEATABLE)
+# A shape whose confirmed peak passed the approved cap (``OVER_CAP``): new members train.
+FINAL_BLOCKS = ('source_revoked', 'already_consumed', ATTEMPTS_EXHAUSTED, OVER_CAP, *UNREPEATABLE)
 
 
 def unrepeatable(code):
@@ -163,7 +165,7 @@ class LearningQueue:
                     db.execute("UPDATE learning_jobs SET status='deferred',retry_at=?,reason='interrupted' WHERE job_id=? AND status='running'",(now,job_id))
             os.close(fd)
 
-    def defer(self, job_id, reason, *, failure=False, now=None):
+    def defer(self, job_id, reason, *, failure=False, now=None, delay=None):
         now=time.time() if now is None else now
         with self.connect() as db:
             job=self.get(job_id,db=db)
@@ -179,6 +181,7 @@ class LearningQueue:
             # A failure, and a deferral before any claim (the resources were not ready: the
             # bounded waiter of the same pass retries it), back off with the failed attempts.
             retry=now+(REARM_SECONDS if blocked else min(300,30*2**min(job['attempts'],4)) if failure or not claimed else PROGRESS_SECONDS if reason==PROGRESS else DEFER_SECONDS)
+            if not blocked and not failure and delay is not None:retry=now+delay
             db.execute("UPDATE learning_jobs SET status=?,failures=?,attempts=?,retry_at=?,reason=? WHERE job_id=? AND namespace=? AND status IN ('queued','running','deferred')",('blocked' if blocked else 'deferred',failures,attempts,retry,reason,job_id,self.scope))
             return self.get(job_id,db=db)
 

@@ -25,6 +25,37 @@ def stopped_at_once(real, *args, **kwargs):
 
 
 class SyncVectors(SyncCase):
+    def test_selected_sync_observes_once_per_acquire_not_per_fill(self):
+        from memvane.resident import api as resident
+        from memvane.runtime import api as runtime
+        from memvane.sync import api as sync
+        lane = self.tmp/'admission'
+        lane.mkdir(mode=0o700)
+        owner = runtime.coordinator(lane, clock=lambda: 1000., wall=lambda: 1796000000.)
+        report = {'ready': True, 'observed_at_mono': 1000., 'load_per_cpu': .1, 'total_mib': 16384,
+                  'available_mib': 8192, 'query_status': {'memory_pressure': 'ok'},
+                  'memory_pressure': {'level': 'normal', 'system_free_percent': 60}}
+        service = mock.Mock()
+        self.edit('observedfill')
+        with mock.patch.object(resident, 'ensure_running'), \
+                mock.patch.object(resident, 'probe', return_value='ready') as attached_probe, \
+                mock.patch.object(resident, 'attached_service', return_value=service), \
+                mock.patch.object(owner, 'index_check', wraps=owner.index_check) as check, \
+                mock.patch.object(worker, 'resource_report', return_value=report) as fresh:
+            result = sync.run(self.project, coordinator=owner, report=report, start_service=worker.start_owned_embed_service)
+            self.assertEqual(result['vector']['state'], 'published')
+            self.assertEqual((check.call_count, fresh.call_count, attached_probe.call_count), (1, 0, 1))
+            idle = sync.run(self.project, coordinator=owner, report=report, start_service=worker.start_owned_embed_service)
+            self.assertEqual((idle['vector']['state'], check.call_count, attached_probe.call_count), ('current', 1, 1))
+            self.edit('injectedcoldfill')
+            requests = []
+            def injected(manifest, *, admit):
+                requests.append(admit())
+                return service
+            selected = sync.run(self.project, coordinator=owner, report=report, start_service=injected)
+            self.assertEqual(selected['vector']['state'], 'published')
+            self.assertEqual((requests, check.call_count, fresh.call_count), ([True], 3, 1))
+
     def test_sealed_head_edit_publishes_one_vector_generation(self):
         before = self.head()
         self.edit('singlepublishprobe')

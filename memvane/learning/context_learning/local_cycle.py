@@ -114,6 +114,11 @@ def _trainer_failure(pending):
     return 'trainer_process_failed', None
 
 
+def _record_cleaned_deferral(cwd, exc):
+    if str(exc)=='trainer_memory_budget':exc.report['cleanup_confirmed']=True
+    record_resource_defer(cwd, exc.report, reason=str(exc))
+
+
 class LocalTrainer:
     """Trusted executable implementing train/predict JSON file protocol.
 
@@ -174,6 +179,13 @@ class LocalTrainer:
             raise ResourceDeferred('trainer_system_pressure', report)
         return report.get('training_limits')
 
+    def _boundary_policy(self, mode):
+        if mode == 'train':
+            # Uncoordinated training can exceed the optimizer slice measured by Selector.
+            return {'maxRssMib': max(4096, self.max_rss_mib), 'minAvailableMib': 1024, 'maxLoadPerCpu': 1}
+        return {'maxRssMib': self.admission_peak_mib or self.max_rss_mib,
+                'minAvailableMib': 768, 'maxLoadPerCpu': 1}
+
     def call(self, mode, request, result_path, *, cwd):
         # Coordinated adapters already acquire compute at checkpoint boundaries.
         # Legacy explicit adapters have no cursor: their one call is indivisible.
@@ -182,7 +194,7 @@ class LocalTrainer:
         self._admission(cwd)
         from memvane.runtime.api import coordinator as Coordinator
         from .shared import resource_report
-        policy={'maxRssMib':self.admission_peak_mib or self.max_rss_mib,'minAvailableMib':768,'maxLoadPerCpu':1}
+        policy=self._boundary_policy(mode)
         try:
             with Coordinator().step(policy,resource_report(policy,detailed=True),with_fd=True) as (_,fd):
                 return self._call(mode,request,result_path,cwd=cwd,boundary_coordinated=True,extra_fds=(fd,))
@@ -292,7 +304,8 @@ class LocalTrainer:
                             rss_sum += rss; cpu_sum += cpu; samples += 1
                             _publish_training_memory(Coordinator, control, math.ceil(rss / 1024), active=running_watch)
                             if rss > self.max_rss_mib*1024:
-                                raise ResourceDeferred('trainer_memory_budget', {'reason':'process_group_rss_budget','emergency':True})
+                                raise ResourceDeferred('trainer_memory_budget', {'reason':'process_group_rss_budget',
+                                    'observed_peak_rss_kib':rss,'emergency':True})
                     except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
                         if isinstance(exc,ResourceDeferred):raise
                         if self.require_monitor:
@@ -354,7 +367,7 @@ class LocalTrainer:
                 record_resource_defer(cwd,failure.report,reason=str(failure))
                 raise failure from exc
             if isinstance(exc, ResourceDeferred):
-                record_resource_defer(cwd, exc.report, reason=str(exc))
+                _record_cleaned_deferral(cwd, exc)
             raise
         finally:
             self.last_exit_code = proc.returncode

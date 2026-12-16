@@ -10,15 +10,19 @@ import sqlite3
 import stat
 
 from memvane.kernel.errors import _query_only_uri
+from memvane.kernel.resource_deferred import ResourceDeferred
 
 from . import global_selector_apply as apply_mod
 from . import global_selector_rules as rules
+from . import global_selector_wake as wake
 from . import resident
 from .contracts import digest
 from .dataset import read_private_json
 from .local_cycle import _hash
 
 MAX_LIVE_SELECTION_DIRS = 256
+# Read failures that a concurrent writer causes and the next read does not repeat.
+TRANSIENT_READS = ('input_changed',)
 
 
 def _private_db(path: Path) -> Path:
@@ -60,51 +64,138 @@ def _settings_opted_in(cfg) -> bool:
             and shared_cfg.get('globalSelector') is not False)
 
 
-def _inspect_namespace(ns_root: Path, *, fresh_inventory=False):
-    """Validate one project namespace for global selector eligibility, or None."""
+def namespace_withdrawn(ns_root, project=None, *, home=None):
+    """Only a completed, matching install restore proves a missing route was withdrawn."""
+    from memvane.journal.api import inspect_journal, select_route
+    from memvane.kernel.memvane_paths import install_root
+    from memvane.learning.default_enrollment import BINDING
+    from memvane.settings.types import carried_from
+
+    try:
+        binding = read_private_json(ns_root / BINDING)
+        bound_project = binding['projectRoot']
+        if project is not None and str(project) != bound_project:return False
+        identity = carried_from(ns_root.parent.parent, bound_project, ns_root, binding)
+        if identity is None:return False
+        route = select_route(bound_project, action='update', linked=False)
+        if (route.get('state'), route.get('reason')) != ('legacy', 'no_route_record'):return False
+        restored = inspect_journal(install_root(identity, home=home) / 'journal.sqlite')
+        return (restored.get('state'), restored.get('installId'), restored.get('projectRoot')) == (
+            'restored', identity, bound_project)
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+        return False
+
+
+def _verified_namespace(ns_root, *, fresh_inventory, strict, target_family):
     from memvane.learning import default_enrollment
     from . import adapter, learning_profile, project_scope, shared
-    try:
-        ns_root = resident._private_state(ns_root)
-        if not _namespace_ready(ns_root):
-            return None
-        project = Path(project_scope._envelope(ns_root)['projectRoot']).resolve(strict=True)
-        ns_policy = shared._policy(ns_root)
-        if (ns_policy.get('_runtime_authorization_v2') is not True
-                or ns_policy.get('modelInputView') != adapter.EDIT_INPUT_VIEW):
-            return None
-        kind = default_enrollment.profile_kind(ns_root, project, ns_policy)
-        cfg = shared._current_config(ns_root, project)
-        if kind not in ('default-teacher', 'default-local') or cfg is None or not _settings_opted_in(cfg):
-            return None
-        grant = project_scope.require(ns_root, ns_policy, 'local_train', fresh_inventory=fresh_inventory)
-        profile = learning_profile.require(ns_root, ns_policy, 'local_train')
-        if profile.get('localTrain') is not True or profile.get('autoApply') is not True:
-            return None
-        model_sha = adapter.model_identity(ns_policy['trainerArgv'][2])
-        base_sha = _hash(ns_policy['baseArtifact'])
-    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+    ns_root = resident._private_state(ns_root)
+    if not _namespace_ready(ns_root):
+        return None
+    envelope = project_scope._envelope(ns_root)
+    project = Path(envelope['projectRoot']).resolve(strict=True)
+    if target_family is not None:
+        binding = envelope['binding']
+        authorized_family = _family_id(binding['modelIdentitySha256'], binding['baseArtifactSha256'],
+                                       binding['modelInputView'])
+        if authorized_family != target_family:return None
+    ns_policy = shared._policy(ns_root)
+    if (ns_policy.get('_runtime_authorization_v2') is not True
+            or ns_policy.get('modelInputView') != adapter.EDIT_INPUT_VIEW):
+        return None
+    model_sha = adapter.model_identity(ns_policy['trainerArgv'][2])
+    base_sha = _hash(ns_policy['baseArtifact'])
+    family = _family_id(model_sha, base_sha, ns_policy['modelInputView'])
+    if target_family is not None and family != target_family:
+        return None
+    kind = default_enrollment.profile_kind(ns_root, project, ns_policy)
+    cfg = (shared._current_config(ns_root, project, strict=True) if strict else
+           shared._current_config(ns_root, project))
+    if kind not in ('default-teacher', 'default-local') or cfg is None or not _settings_opted_in(cfg):
+        return None
+    grant = project_scope.require(ns_root, ns_policy, 'local_train', fresh_inventory=fresh_inventory)
+    profile = learning_profile.require(ns_root, ns_policy, 'local_train')
+    if profile.get('localTrain') is not True or profile.get('autoApply') is not True:
         return None
     return {
         'project': project, 'ns_root': ns_root, 'cfg': cfg, 'policy': ns_policy,
         'grant': grant, 'profile': profile, 'kind': kind,
         'model_sha': model_sha, 'base_sha': base_sha, 'view': ns_policy['modelInputView'],
-        'family': _family_id(model_sha, base_sha, ns_policy['modelInputView']),
+        'family': family,
     }
 
 
-def eligible_projects(*, home=None, fresh_inventory=False, target_family=None):
+def _inspect_namespace(ns_root: Path, *, fresh_inventory=False, strict=False, target_family=None):
+    """Validate one project namespace for global selector eligibility, or None."""
+    try:
+        return _verified_namespace(ns_root, fresh_inventory=fresh_inventory,
+                                   strict=strict, target_family=target_family)
+    except ResourceDeferred:
+        if strict:raise
+        return None
+    except ValueError as exc:
+        # A record a writer replaced during the read reads whole on the next pass.
+        if strict and str(exc) in TRANSIENT_READS:raise ResourceDeferred('global_inventory_unverified') from exc
+        return None
+    except (FileNotFoundError, NotADirectoryError, PermissionError, KeyError, TypeError):
+        # A missing project, an unreadable namespace, an expired or changed grant and an invalid
+        # record stay until the user acts: a confirmed non-target, never a hold that the next pass
+        # would repeat. A trained batch closes on such a revocation only when a pass an interval
+        # later sees it again.
+        return None
+    except (OSError, sqlite3.Error) as exc:
+        if strict and not namespace_withdrawn(ns_root):
+            raise ResourceDeferred('global_inventory_unverified') from exc
+        return None
+
+
+def _strict_case_active(shared, entry, project, item):
+    try:
+        return shared._case_active(entry['ns_root'], (str(project), item[1], item[3]),
+                                   cfg=entry['cfg'], create_private_state=False, strict=True)
+    except ResourceDeferred:
+        raise
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        raise ResourceDeferred('global_contributor_unverified') from exc
+
+
+def verify_single_ref(ref, by_project):
+    """Recheck one contributing gold case against its verified project entry."""
+    from . import prequential, shared
+    entry = by_project.get(ref['projectRoot'])
+    if entry is None or str(entry['ns_root']) != ref['namespaceRoot']:
+        raise ValueError('global_contributor_revoked')
+    project_path, cutoff = prequential._scope(entry['project'], entry['grant'])
+    with closing(_open_project_db(entry['ns_root'])) as db:
+        row = db.execute(
+            'SELECT ' + prequential.COLUMNS + ' FROM cases WHERE project_root=? AND request_id=?',
+            (str(project_path), ref['requestId']),
+        ).fetchone()
+    if row is None:
+        raise ValueError('global_contributor_revoked')
+    admitted = prequential._admitted_row(row, ('gold',), cutoff)
+    if admitted is None:
+        raise ValueError('global_contributor_revoked')
+    item = admitted[1]
+    if (item[2] != ref['inputSha256'] or digest(item[5]) != ref['goldSha256']
+            or not _strict_case_active(shared, entry, project_path, item)):
+        raise ValueError('global_contributor_revoked')
+
+
+def eligible_projects(*, home=None, fresh_inventory=False, target_family=None, strict=False):
     """Discover all eligible default-enrolled projects compatible with one model family."""
     from .runtime_setup import learning_state_base
     parent = learning_state_base(home) / 'live-selection'
     if not parent.is_dir() or parent.is_symlink():
         return []
     found, seen_projects = [], set()
-    entries = sorted(parent.iterdir(), key=lambda item: item.name)[:MAX_LIVE_SELECTION_DIRS]
-    for entry in entries:
+    # The bound is deterministic: entries past it are neither selected nor revocation evidence.
+    entries = sorted(parent.iterdir(), key=lambda item: item.name)
+    for entry in entries[:MAX_LIVE_SELECTION_DIRS]:
         if entry.is_symlink() or not entry.is_dir():
             continue
-        item = _inspect_namespace(entry, fresh_inventory=fresh_inventory)
+        item = _inspect_namespace(entry, fresh_inventory=fresh_inventory,
+                                  **({'strict': True, 'target_family': target_family} if strict else {}))
         if item is None:
             continue
         key = str(item['project'])
@@ -119,7 +210,7 @@ def eligible_projects(*, home=None, fresh_inventory=False, target_family=None):
     return found
 
 
-def _collect_project_cases(entry):
+def _collect_project_cases(entry, *, strict=False):
     from . import prequential, shared
     project, ns_root, grant, cfg = entry['project'], entry['ns_root'], entry['grant'], entry['cfg']
     project_path, cutoff = prequential._scope(project, grant)
@@ -135,7 +226,7 @@ def _collect_project_cases(entry):
             continue
         row = admitted[1]
         if not shared._case_active(ns_root, (str(project_path), row[1], row[3]),
-                                   cfg=cfg, create_private_state=False):
+                                   cfg=cfg, create_private_state=False, **({'strict': True} if strict else {})):
             continue
         gold_sha = digest(row[5])
         payload = {k: v for k, v in shared._case(row[:6]).items() if k != 'project_key'}
@@ -153,13 +244,16 @@ def _collect_project_cases(entry):
     return collected
 
 
-def collect_gold_cases(projects):
+def collect_gold_cases(projects, *, strict=False):
     """Collect active, consented, non-tombstoned gold cases across eligible projects."""
     all_cases = []
     for entry in projects:
         try:
-            all_cases.extend(_collect_project_cases(entry))
-        except (OSError, ValueError, sqlite3.Error):
+            all_cases.extend(_collect_project_cases(entry, **({'strict': True} if strict else {})))
+        except ResourceDeferred:
+            if strict:raise
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            if strict:raise ResourceDeferred('global_gold_unverified') from exc
             continue
     return sorted(all_cases, key=lambda item: (item['captured_at'], item['project_root'], item['request_id']))
 
@@ -199,10 +293,14 @@ def _recent_cycles(groot: Path, *, tz=None):
         db.execute('PRAGMA query_only=ON')
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='global_cycles'").fetchone():
             return []
-        for cid, status, started, finished, completed in db.execute(
-                'SELECT cycle_id, status, started_at, finished_at, completed_at '
-                'FROM global_cycles ORDER BY started_at DESC LIMIT 10'):
+        for cid, status, started, finished, completed, job_status, reason in db.execute(
+                'SELECT c.cycle_id,c.status,c.started_at,c.finished_at,c.completed_at,j.status,j.reason '
+                'FROM global_cycles c LEFT JOIN global_jobs j ON j.job_id=c.cycle_id '
+                'ORDER BY c.started_at DESC,c.rowid DESC LIMIT 10'):
             completed_iso = rules.format_completed_at(completed) if rules.finite_timestamp(completed) else None
+            effective = rules.effective_job_status(job_status, status, reason)
+            if effective in ('deferred_priority','deferred_resource','deferred_recovery','superseded'):
+                status = effective
             rows.append({
                 'cycleId': cid, 'status': status,
                 'startedAt': rules.format_completed_at(started) if rules.finite_timestamp(started) else None,
@@ -214,10 +312,41 @@ def _recent_cycles(groot: Path, *, tz=None):
     return rows
 
 
+def _pointer_family(groot):
+    try:
+        pointer = apply_mod.read_pointer(groot)
+    except (OSError, ValueError):
+        return None
+    if pointer is None:return None
+    return _family_id(pointer['model_identity_sha256'], pointer['base_artifact_sha256'], pointer['model_input_view'])
+
+
+def _current_job(groot):
+    path = groot / rules.DATABASE_NAME
+    if not os.path.lexists(path):return None
+    _private_db(path)
+    with closing(sqlite3.connect(_query_only_uri(path), uri=True, timeout=1)) as db:
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {'global_jobs', 'global_cycles'} <= tables:return None
+        row = db.execute('SELECT j.job_id,j.status,c.status,j.reason,j.retry_at '
+                         'FROM global_jobs j LEFT JOIN global_cycles c ON j.job_id=c.cycle_id '
+                         'ORDER BY j.created_at DESC,j.rowid DESC LIMIT 1').fetchone()
+        resume = wake.resume_at(db, row[0], _pointer_family(groot)) if row is not None else None
+    if row is None:return None
+    job_id, status, cycle_status, reason, retry_at = row
+    from .trainer_footprint import OVER_CAP
+    return {'cycleId': job_id, 'status': rules.effective_job_status(status, cycle_status, reason),
+            'retryAt': rules.format_completed_at(retry_at) if rules.finite_timestamp(retry_at) else None,
+            # A trainer-failure block shows when it trains again; the wait owes no compute wake.
+            'resumeAt': rules.format_completed_at(resume) if resume is not None else None,
+            # Only the fixed code of a stop the user can act on is shown, never a free-form reason.
+            'blockedReason': OVER_CAP if (status, reason) == ('blocked', OVER_CAP) else None}
+
+
 def _inspect_envelope(status: str, **extra) -> dict:
     return {
         'status': status, 'scope': 'global', 'policy': dict(rules.POLICY_SUMMARY),
-        'active': None, 'pending': None, 'schedule': None, 'recentCycles': [], **extra,
+        'active': None, 'pending': None, 'schedule': None, 'recentCycles': [], 'currentJob': None, **extra,
     }
 
 
@@ -237,7 +366,7 @@ def inspect_global_state(groot: Path, *, tz=None):
         return _inspect_envelope(
             'read', active=active, pending=_pending_summary(groot, tz=tz),
             schedule=_schedule_summary(apply_mod.read_schedule(groot)),
-            recentCycles=_recent_cycles(groot, tz=tz),
+            recentCycles=_recent_cycles(groot, tz=tz), currentJob=_current_job(groot),
         )
     except Exception as exc:
         code = str(exc)
@@ -272,9 +401,10 @@ def _db_rotation_state(groot: Path, project_str: str):
             consumed = {(r[0], r[1]) for r in rows}
             consumed_sig = [len(rows), max((r[2] for r in rows), default=0)]
         if 'global_jobs' in tables:
+            placeholders = ','.join('?' * len(rules.OPEN_JOB_STATUSES))
             for job_id, family, raw_manifest, status in db.execute(
                     "SELECT job_id, family, manifest, status FROM global_jobs "
-                    "WHERE status IN ('queued', 'trained', 'deferred') ORDER BY job_id"):
+                    f"WHERE status IN ({placeholders}) ORDER BY job_id", rules.OPEN_JOB_STATUSES):
                 manifest = json.loads(raw_manifest)
                 refs = manifest.get('sourceRefs') or ()
                 if not rules.job_refs_resumable(family, refs, all_consumed_keys):

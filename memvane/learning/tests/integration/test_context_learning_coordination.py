@@ -30,12 +30,19 @@ class Checks(unittest.TestCase):
   from unittest.mock import patch
   with patch('os.stat',side_effect=PermissionError('denied')),patch('os.lstat',side_effect=PermissionError('denied')):
    with self.assertRaises(PermissionError):self.c.demand()
- def test_dangling_state_links_still_refuse_admission(self):
-  for name,reason in (('cleanup-reservation.json','qmd_cleanup_recovery_required'),('startup-reservation.json','qmd_startup_recovery_required'),('resource-recovery.json','resource_recovery_unknown')):
+ def test_dangling_safety_reservation_links_still_refuse_admission(self):
+  for name,reason in (('cleanup-reservation.json','qmd_cleanup_recovery_required'),('startup-reservation.json','qmd_startup_recovery_required')):
    path=self.root/name;path.symlink_to(self.root/'missing')
    try:
     with self.assertRaisesRegex(ResourceDeferred,reason):self.c.check(self.policy,self.report)
    finally:path.unlink()
+ def test_dangling_recovery_cache_uses_current_admission(self):
+  path=self.root/'resource-recovery.json';target=self.root/'missing';path.symlink_to(target)
+  with self.assertLogs(level='WARNING') as warning:
+   self.assertTrue(self.c.check(self.policy,self.report)['ready'])
+  self.assertEqual(len(warning.output),1)
+  self.assertIn('resource_recovery_unknown',warning.output[0])
+  self.assertTrue(path.is_symlink());self.assertFalse(target.exists())
  def test_queued_inference_defers_and_expired_metadata_cannot_steal_live_lease(self):
   with self.c.inference(time.monotonic()+1,'ns'):
    self.assertTrue(self.c.demand())

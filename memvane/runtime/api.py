@@ -16,23 +16,24 @@ def request(kind, target='', *, start=True, pull_due=False, delay=0):
         if value is not default and value != default}
     return implementation(*args, **given)
 
-def hook_wake():
+def hook_wake(*, recover=False):
     from memvane.runtime.runtime_work import hook_wake as implementation
-    return implementation()
+    return implementation(**({'recover': True} if recover else {}))
 
-def wake_queue(root=None):
+def wake_queue(root=None, *, wall=None):
     from memvane.runtime.runtime_work import WakeQueue as implementation
     args = (root,) if root is not None else ()
-    return implementation(*args)
+    return implementation(*args, **({'wall': wall} if wall is not None else {}))
 
-def runtime_main(argv, *, execute, on_drop=None, on_stall=None):
+def runtime_main(argv, *, execute, on_drop=None, on_stall=None, reconcile=None, recovery_pending=None):
     if argv == ['wake-resources-readonly']:
         from memvane.runtime.resource_report import wake_resources
         execute(wake_resources())
         return 0
     from memvane.runtime.runtime_work import main as implementation
     given = {key: value for key, value, default in (
-        ('on_drop', on_drop, None), ('on_stall', on_stall, None)) if value is not default}
+        ('on_drop', on_drop, None), ('on_stall', on_stall, None), ('reconcile', reconcile, None),
+        ('recovery_pending', recovery_pending, None)) if value is not default}
     return implementation(argv, execute=execute, **given)
 
 def handler_done(status):

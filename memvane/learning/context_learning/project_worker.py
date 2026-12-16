@@ -199,7 +199,7 @@ def run(root, project, config=None):
         except BlockingIOError:return {'status':'busy'}
         _retire_prompt_cases(root,project,policy,config)
         _delete_unchecked_edit_cases(root,project,config)
-        report=shared.resource_report(policy,detailed=True)
+        report=shared.resource_report(policy,detailed=True,admission=False)
         if not report['ready']:
             _record_admission_deferral(project,policy,report)
             return {'status':'deferred_resource','resources':report}

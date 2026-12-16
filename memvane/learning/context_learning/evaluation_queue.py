@@ -78,14 +78,16 @@ class EvaluationQueue:
             # Evaluated again from the start: failed applications of the earlier evaluation are not its failures.
             db.execute("UPDATE learning_evaluations SET status='queued',retry_at=0,reason=NULL,failures=0 WHERE cycle_id=? AND namespace=? AND status IN ('completed','waiting_quality')",(cycle_id,self.scope))
 
-    def defer(self,job_id,reason,*,failure=False,now=None):
+    def defer(self,job_id,reason,*,failure=False,now=None,delay=None):
         now=time.time() if now is None else now
         with self.connect() as db:
             old=self.get(job_id,db=db)
             if old is None:raise ValueError('evaluation_job_scope_invalid')
             failures=old['failures']+int(failure)
-            db.execute("UPDATE learning_evaluations SET status=?,failures=?,retry_at=?,reason=? WHERE job_id=? AND namespace=? AND status IN ('queued','running','deferred')",
-                ('blocked' if failures>=3 else 'deferred',failures,now+min(300,30*2**min(old['attempts'],4)),reason,job_id,self.scope))
+            retry=now+(delay if not failure and failures<3 and delay is not None else min(300,30*2**min(old['attempts'],4)))
+            attempts=old['attempts']-int(not failure and delay is not None and old['status']=='running' and old['attempts']>0)
+            db.execute("UPDATE learning_evaluations SET status=?,failures=?,attempts=?,retry_at=?,reason=? WHERE job_id=? AND namespace=? AND status IN ('queued','running','deferred')",
+                ('blocked' if failures>=3 else 'deferred',failures,attempts,retry,reason,job_id,self.scope))
             return self.get(job_id,db=db)
 
     @contextmanager

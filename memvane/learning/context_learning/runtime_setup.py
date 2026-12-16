@@ -49,13 +49,7 @@ _POINTER_KEYS = ({'executable', 'runtime_identity_sha256'},
                   'model_dir', 'previous'})
 
 
-def _support_parts():
-    return ('Library', 'Application Support') if sys.platform == 'darwin' else ('.local', 'share')
-
-
-def _support_dir(home=None):
-    home = Path(home) if home is not None else Path.home()
-    return home.joinpath(*_support_parts(), 'memvane')
+from .global_selector_hint import _support_dir, _support_parts, learning_state_base  # noqa: F401,E402
 
 
 def _activated(runtime_root):
@@ -92,11 +86,6 @@ def _activated(runtime_root):
 def runtime_base(home=None):
     """Support directory for the managed runtime."""
     return _support_dir(home)
-
-
-def learning_state_base(home=None):
-    """Versioned learning state; managed runtime generations remain shared."""
-    return _support_dir(home)/'v1'
 
 
 def default_managed_root(home=None):

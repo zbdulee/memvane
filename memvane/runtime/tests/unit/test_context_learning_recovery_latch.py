@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 
-from memvane.runtime import resource_coordination as rc
+from memvane.runtime import recovery_state, resource_coordination as rc
 from tests.support.case import FixtureCase
 
 
@@ -39,7 +39,7 @@ class LatchTests(FixtureCase):
         ready = self.drive(0.9, 70)
         self.assertTrue(any(ready), 'latched paused forever at 0.9 load per cpu')
         first = ready.index(True)
-        self.assertGreaterEqual(first * 5, rc.RECOVERY_BUSY_SECONDS)
+        self.assertEqual(first * 5, recovery_state.BUSY_SECONDS)
         self.assertFalse(json.loads((self.root / 'resource-recovery.json').read_text())['paused'])
 
     def test_calm_load_still_recovers_after_the_short_window(self):
@@ -47,13 +47,13 @@ class LatchTests(FixtureCase):
         ready = self.drive(0.3, 15)
         self.assertEqual(ready.index(True) * 5, 5)
 
-    def test_a_refusal_or_a_gap_restarts_the_window(self):
+    def test_a_new_refusal_restarts_the_window_but_a_gap_counts_toward_it(self):
         self.pause()
         self.drive(0.9, 40)
         self.pause()                       # over the hard limit again: start over
         self.assertFalse(any(self.drive(0.9, 40)))
-        self.clock[0] += 30                # a gap longer than RECOVERY_MAX_GAP
-        self.assertFalse(any(self.drive(0.9, 40)))
+        self.clock[0] += 30                # no sample inside the remaining cooldown
+        self.assertTrue(self.drive(0.9, 0)[0])
 
 
 if __name__ == '__main__':

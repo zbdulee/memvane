@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -52,6 +53,11 @@ class ScriptedTrainer(FakeTrainer):
             raise ValueError('trainer_failed:learning_cursor_changed')
         if step == 'defer':
             raise automatic_staging.ResourceDeferred('trainer_failed:learning_yield', {'reason': 'learning_yield'})
+        if step == 'over_cap':
+            # The hard ceiling stopped the owned group above the approved cap and confirmed its cleanup.
+            cap = shared._policy(self.case.root)['maxRssMib']
+            raise automatic_staging.ResourceDeferred('trainer_memory_budget', {
+                'observed_peak_rss_kib': (cap + 1) * 1024, 'cleanup_confirmed': True})
         if step == 'artifact_then_fail':
             super().call(mode, request, result_path, cwd=cwd)
             raise ValueError('trainer_failed')
@@ -649,3 +655,29 @@ class TrainingAttempts(CycleFixture):
         self.assertEqual((self.job()[1:4], self.cycle()), (('deferred', 0, 'interrupted'), 'training'))
         self.attempt()
         self.assertEqual((self.job()[1], self.cycle(), self.trained), ('staged', 'staged', [100]))
+
+
+class TrainerDeferrals(CycleFixture):
+    def test_a_trainer_yield_without_progress_comes_back_with_its_own_delay(self):
+        before = time.time()
+        result = self.attempt('defer')
+        self.assertEqual((result['status'], result['retryInSeconds']), ('deferred_resource', 60))
+        _job_id, status, failures, reason, retry_at = self.job()
+        self.assertEqual((status, failures, reason), ('deferred', 0, 'resource'))
+        self.assertTrue(before + 59 <= retry_at <= time.time() + 61, retry_at - before)
+
+    def test_a_peak_above_the_approved_cap_blocks_the_shape_and_new_gold_trains(self):
+        from memvane.learning.context_learning import trainer_footprint
+        result = self.attempt('over_cap')
+        self.assertEqual(result['status'], 'learning_job_blocked')
+        job_id, status, failures, reason, _retry = self.job()
+        self.assertEqual((status, failures, reason), ('blocked', 0, learning_queue.OVER_CAP))
+        self.assertTrue((self.root / trainer_footprint.LIMIT_NAME).is_file())
+        # The same members answer with the closed job: no trainer start, no retry.
+        for _ in range(2):
+            self.assertEqual(self.attempt()['status'], 'learning_job_blocked')
+        self.assertEqual((self.trained, len(self.attempts)), ([], 1))
+        self.golds('n', 5)
+        self.attempt()
+        self.assertEqual((len(self.trained), len(self.attempts)), (1, 1))
+        self.assertNotEqual(self.jobs()[-1]['id'], job_id)
