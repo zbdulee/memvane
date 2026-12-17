@@ -67,6 +67,8 @@
 | 1.1.18 | 활성화 안내의 Hermes 조건 | S | 없음 |
 | 1.1.18 | 숨긴 체크아웃 토글 설명 | S | 없음 |
 | 1.1.18 | knowledge-wiki 차용 결정 | S | 없음 |
+| 1.1.18 | 학습 설정 플래그 정리 | M | 확인 |
+| 1.1.18 | 전역 Selector 학습의 예약과 완료 | L | 확인 |
 | 1.1.18 | Selector 지연 live 관측 | S | 없음 |
 | 1.1.18 | 첫 inconclusive 자동 재검수 live 관측 | S | 없음 |
 | 1.1.18 | 부하 민감 시험의 간헐 실패 관찰 | S | 없음 |
@@ -159,6 +161,23 @@ L2 후속 ── L3
 - **범위.** knowledge-wiki와 MemVane의 위키 생성·검수·검색을 대조해 차용 후보를 이 항목에 나열하고, 후보마다 채택·보류·기각과 이유를 정한다. 채택한 후보는 ROADMAP 항목으로 나눈다.
 - **의존.** 없음. **크기.** S. **불변.** 없음.
 - **합격.** 후보마다 결정과 이유가 기록된다.
+
+### 학습 설정 플래그 정리
+
+- **현재 동작.** `.memvane/settings.json`의 `contextLearning.capture`·`autoCycle`·`sharedLearning`이 프로젝트의 사례 수집, 자동 학습, 전역 학습 참여, 전역 모델 사용을 켜고 끈다. 파일에 적은 `false`는 활성화 때의 학습 설정보다 우선한다(`types.merge_local_learning`). 전역 학습 참여는 `global_selector_read._settings_opted_in`, 전역 모델 사용은 `project_uses_global`이 정하고, 두 판정은 서로 다른 키 조합을 본다. `docs/settings.md`는 키의 형식과 일부 기본값만 적고 각 키의 뜻은 적지 않는다.
+- **범위.** 사용자 결정에 따라 `capture`·`autoCycle` 키를 없애고 항상 켜진 것으로 동작한다. `sharedLearning.enabled`는 settings에서 빼고 대시보드에서 프로젝트별로 켜고 끄며, 기본은 켜짐이다. `autoApply`·`globalSelector`와 대시보드 토글의 관계는 설계에서 정한다. 토글을 저장할 위치는 설계에서 정한다(새 기록·키는 사용자 결정). 기존 파일의 이 키들은 활성화 때 새 의미로 전환하고 하위 호환을 두지 않는다. teacher 끄기 요청은 그대로 둔다. 영향 호출부는 `_settings_opted_in`을 거치는 `schedule_if_needed`·`_execute_cycle_locked`·`verify_contributors`·`global_selector_recovery`의 batch 판정, `project_uses_global`, `selection_read`, `seam._store`, `learning_profile`, `project_worker.run` 진입 가드다.
+- **의존.** 없음. **크기.** M. **불변.** 확인(settings 키를 없애고 대시보드 설정을 더한다).
+- **합격.** settings에 세 키가 없는 프로젝트가 사례를 수집하고 자동 학습을 돌리며, 대시보드에서 전역 참여를 끈 프로젝트의 사례는 전역 학습에 들어가지 않고 그 프로젝트의 recall은 전역 모델을 쓰지 않는다. 기존 파일에 `false`가 있는 프로젝트는 설계가 정한 대로 전환된다.
+
+### 전역 Selector 학습의 예약과 완료
+
+- **현재 동작.** 세 가지가 겹쳐 전역 학습이 끝나지 않는다.
+  - 새 gold의 예약(`schedule_if_needed`)은 엄격 모드 inventory(`eligible_projects(strict=True)`)를 읽는다. 그 안의 `project_scope.require` 준비 단계가 `control.lock`을 기한 없이 비차단으로 잡다가 경합하면 `learning_compute_busy`로 끝나고, 새 전역 점검 시각(`nextCheckAtEpoch`)을 쓰지 않는다. 재시도는 프로젝트 handoff가 돌려준 `retryInSeconds`(기본 60초)로 프로젝트 워커가 재시도 한도 안에서 다시 예약하는 `learning` wake에 맡긴다.
+  - 플러그인 업데이트 뒤에는 학습 namespace가 기록한 설치와 현재 선택이 달라 `project_scope_installation_changed`(`project_scope._binding`)나, 기록된 Codex 캐시 버전 디렉터리가 없어 `history_project_codex_record_missing`(`host_bundles._codex_cache_root`)으로 전역 대상에서 빠진다. 작업 머신에서는 학습에 동의한 프로젝트 9개 중 7개가 이 두 사유로 빠진다.
+  - 전역 trainer는 색인 수요가 생기면 양보(`learning_yield`)하고, 커밋한 `resume/cursor.json`이 있으면 다음 그룹부터 이어 간다. 열린 작업을 이어 갈지 `superseded`로 닫을지는 `global_selector_recovery`(`older_complete_batch`·`close_other_families`)가 재개 증거, 기여 사례, 모델 family로 정한다. 작업 머신의 전역 작업 7개는 모두 재개 증거 없이 `superseded`로 닫혔고(그중 3개는 첫 그룹 전에 `learning_yield`로 양보한 기록이 있다), 전역 원장에는 학습을 마친 작업과 활성 전역 모델이 없다.
+- **범위.** 예약이 잠금 경합으로 끝나면 재시도 시각을 남긴다. 업데이트 뒤 학습 namespace의 설치 기록을 현재 선택으로 갱신하거나, 판정을 버전 경로 대신 설치 정체성으로 바꾼다(설계에서 판정). 첫 그룹을 커밋하기 전에 양보하는 학습이 진척을 남겨 끝날 수 있게 첫 커밋 시점과 양보 상한을 정한다. 「전역 Selector 즉시 학습」 버튼은 이 항목이 끝나야 학습을 끝까지 돌릴 수 있다.
+- **의존.** 없음. **크기.** L. **불변.** 확인.
+- **합격(live).** 작업 머신에서 학습에 동의한 프로젝트가 플러그인 업데이트 뒤에도 전역 대상에 남고, 새 gold가 있으면 다음 점검 시각이 기록되며, 7일 안에 전역 학습이 한 번 끝나 활성 모델이 생기거나 끝나지 못한 사유가 개수로 남는다.
 
 ### Selector 지연 live 관측
 
