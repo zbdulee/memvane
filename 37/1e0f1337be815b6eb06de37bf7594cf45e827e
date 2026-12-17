@@ -1,0 +1,14 @@
+skills/setup/SKILL.md
+  h_42d950683aaaea 61
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "371e0f1337be815b6eb06de37bf7594cf45e827e",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
