@@ -120,21 +120,21 @@ L2 후속 ── L3
 
 ### Linux 대소문자 구분 시험 기대값
 
-- **현재 동작.** `skipPaths`는 Git ignore 규칙을 따르므로 대소문자 구분은 파일 시스템을 따른다. `memvane/ui/tests/wiki/test_wiki_api.py`의 `test_collection_prefixed_card_rel_resolves_and_case_variants_are_denied`는 `Private/secret.md`가 `source_skipped`(403)이기를 기대해, 대소문자를 구분하는 ubuntu CI에서는 `source_not_found`(404)로 실패한다.
-- **범위.** 시험이 fixture 파일 시스템의 대소문자 구분 여부를 관측해 기대값을 고른다. 제품 동작은 바꾸지 않는다.
+- **현재 동작.** `memvane/ui/tests/wiki/test_wiki_api.py`의 `test_collection_prefixed_card_rel_resolves_and_case_variants_are_denied`는 fixture의 `private/secret.md`를 `Private/secret.md`로 요청하면 `source_skipped`(403)이기를 기대한다. 대소문자를 구분하는 파일 시스템(ubuntu CI)에서는 API가 `skipPaths` 패턴 검사 전에 그 경로를 열지 못해 `source_not_found`(404)를 돌려주므로 시험이 실패한다.
+- **범위.** 시험이 fixture 파일 시스템의 대소문자 구분 여부를 관측해 기대값(403 또는 404)을 고른다. 제품 동작은 바꾸지 않는다.
 - **의존.** 없음. **크기.** S. **불변.** 없음.
 - **합격.** ubuntu와 macOS CI에서 이 시험이 통과한다.
 
 ### 출시 QA 문서의 GIT-02·WIKI-02 절차
 
-- **현재 동작.** `docs/release-agent-qa.md`의 RQA-GIT-02는 새 연결 worktree에서 안내가 없기를 기대하지만, 제품은 연결 worktree 안내를 내고 main checkout의 sync를 깨운다(`docs/architecture.md`의 연결 worktree view). RQA-WIKI-02는 원문 삭제를 커밋하지 않은 채 카드 삭제를 기대하지만, HEAD가 아직 추적하는 원문의 카드는 `held_branch`(`source_tracked_in_head`)로 삭제를 보류한다.
-- **범위.** GIT-02의 기대값을 현재 동작으로 고치고, WIKI-02에 원문 삭제를 커밋하는 단계를 넣는다. 제품 동작은 바꾸지 않는다.
+- **현재 동작.** `docs/release-agent-qa.md`의 RQA-GIT-02는 새 연결 worktree에서 안내가 없기를 기대하지만, 제품은 연결 worktree 안내를 내고 main checkout의 sync를 깨운다(`docs/architecture.md`의 연결 worktree view). RQA-WIKI-02는 원문 삭제 뒤 그 카드가 검증된 사실로 주입되지 않고 카드·색인 상태가 수렴하기를 기대하지만, 원문 삭제를 커밋하는 단계가 없다. HEAD가 아직 추적하는 원문의 카드는 `held_branch`(`source_tracked_in_head`)로 삭제를 보류하고, recall은 현재 worktree에 인용 원문이 없는 그 카드를 반환하지 않는다.
+- **범위.** GIT-02의 목적·기대값·비고를 연결 worktree가 자기 view를 읽는 현재 동작에 맞춘다. WIKI-02는 커밋 전에는 카드 보존과 주입 제외를, 원문 삭제를 커밋한 뒤에는 카드 삭제를 확인하도록 단계를 나눈다. 제품 동작은 바꾸지 않는다.
 - **의존.** 없음. **크기.** S. **불변.** 없음.
 - **합격.** 출시 smoke에서 두 항목이 고친 문서 기준으로 판정되고, 제품 변경 없이 `PASS`다.
 
 ### 출시 smoke Q1 AGED fixture
 
-- **현재 동작.** Q1은 업데이트 전 AGED 기록과 업데이트 전 수집이 있어야 판정한다. 1.1.17 smoke 환경에는 둘 다 없어 Q1이 `BLOCKED`였다.
+- **현재 동작.** Q1은 장기 fixture를 준비한 실행의 AGED 기록과 업데이트 전 수집이 있어야 판정하고, smoke 환경에 이것이 없으면 `BLOCKED`로 기록한다(`docs/release.md`의 Q1 RS-AGED). 현재 smoke 환경에는 AGED 기록이 없다.
 - **범위.** 다음 출시 전에 smoke 환경에서 AGED 기록을 만들고 업데이트 전 수집을 남긴다.
 - **의존.** 없음. **크기.** S. **불변.** 없음.
 - **합격.** 1.1.18 출시 smoke에서 Q1이 `BLOCKED` 없이 판정된다.
@@ -148,15 +148,15 @@ L2 후속 ── L3
 
 ### 숨긴 체크아웃 토글 설명
 
-- **현재 동작.** 사이드바와 Overview의 「해제·없는 체크아웃 n개 보기」 토글은 경로 없음·해제됨·이동됨·충돌 상태의 체크아웃을 펼치고, 툴팁은 상태 이름만 적는다. 경로 없음 main은 최초 소실 뒤 24시간과 60초 이상 떨어진 관측 2회가 지나면 등록 해제가 확정되고(`docs/project-registry.md`), 미참조 전용 색인은 자동 정리된다. 이 규칙은 행을 펼쳐야 보인다.
-- **범위.** 토글 툴팁에 경로 없음 체크아웃의 24시간 유예와 그 뒤의 등록 해제·색인 자동 정리를 한 문장으로 적는다.
+- **현재 동작.** 사이드바와 Overview의 「해제·없는 체크아웃 n개 보기」 토글은 경로 없음·해제됨·이동됨·충돌 상태의 체크아웃을 펼치고, 툴팁은 상태 이름만 적는다. 경로 없음 main은 최초 소실 뒤 24시간과 60초 이상 떨어진 관측 2회가 지나면 레지스트리 등록 해제가 확정된다(`docs/project-registry.md`). 미참조 전용 색인은 그와 별도로 resident 유지보수가 경로 소실을 다시 관측하고 참조·잠금을 확인한 뒤 정리한다(`memvane/install/README.md`). 펼친 행은 재확인 기준 시각과 자동 정리 상태만 보여 준다.
+- **범위.** 토글 툴팁에 경로 없음 체크아웃은 24시간 유예 뒤 등록 해제되고, 색인은 별도 확인을 거쳐 자동 정리된다는 것을 짧게 적는다.
 - **의존.** 없음. **크기.** S. **불변.** 없음.
 - **합격.** 펼치기 전에 토글 툴팁에서 24시간 규칙을 읽을 수 있다.
 
 ### knowledge-wiki 차용 결정
 
-- **현재 동작.** anthropics/claude-quickstarts의 managed-agents knowledge-wiki에서 MemVane이 가져올 만한 개념을 조사했고, 채택 여부는 정하지 않았다.
-- **범위.** 조사한 후보마다 채택·보류·기각과 이유를 정하고, 채택한 후보는 ROADMAP 항목으로 나눈다.
+- **현재 동작.** MemVane은 anthropics/claude-quickstarts의 managed-agents knowledge-wiki 개념 중 채택한 것이 없다.
+- **범위.** knowledge-wiki와 MemVane의 위키 생성·검수·검색을 대조해 차용 후보를 이 항목에 나열하고, 후보마다 채택·보류·기각과 이유를 정한다. 채택한 후보는 ROADMAP 항목으로 나눈다.
 - **의존.** 없음. **크기.** S. **불변.** 없음.
 - **합격.** 후보마다 결정과 이유가 기록된다.
 
