@@ -1,0 +1,20 @@
+memvane/wiki/engines/execution.py
+  h_42d950683aaaea 152,154-155
+memvane/wiki/engines/extractors/lib.py
+  h_42d950683aaaea 593,596
+memvane/wiki/engines/tests/unit/test_adapter_effort.py
+  h_42d950683aaaea 118
+memvane/wiki/engines/user_settings.py
+  h_42d950683aaaea 9,193-349
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "442a331ea9322ae746cf6be80dc37c8a87593275",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
