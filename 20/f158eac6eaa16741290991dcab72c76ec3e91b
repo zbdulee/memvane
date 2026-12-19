@@ -1,0 +1,14 @@
+docs/dev/progress-1.1.18-global-selector.md
+  h_42d950683aaaea 19,41,43-45,47,51,53,55-56,61,63,66-67,69,77,118-119,121-123,149,151,172-173,198
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "20f158eac6eaa16741290991dcab72c76ec3e91b",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
