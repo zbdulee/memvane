@@ -24,7 +24,7 @@ renewal intent는 `shared-policy.json` → `live-selector.json` → 승인 → p
 
 전역 slice 동안 index admission이 빌려 쓸 수 있는 trainer RSS는 0이다. lease를 얻은 trainer는 이전 예약을 지우고, 계정 전역 trainer는 RSS 표본을 회수 가능량으로 게시하지 않는다. Index admission은 trainer lock이 잡힌 동안 첫 RSS 표본 전에도 advisory를 쓴다. 메모리가 충분하면 색인과 학습이 함께 돌 수 있다. lock probe가 먼저 잠금을 얻으면 trainer 시작은 `learning_compute_busy`의 `gate=trainer`로 미뤄지며 실행·실패 횟수는 늘지 않는다.
 
-동일 family에서 커밋된 cursor·훈련 receipt·trained 증거가 있는 유효한 고정 job이 새 gold보다 먼저 재개된다. 새로 선택된 batch가 있으면 첫 커밋 전에 중단된 job을 교체할 수 있다. 새 batch가 없고 고정 manifest의 사례가 적격·미소비이면 같은 job을 재개한다. 완료 cursor는 요청·독립 plan·head가 일치할 때 모델 실행 없이 아티팩트와 완료표를 복원한다. 검증된 완료표, `train.json`, trained 원장, apply 저널 중 남아 있는 단계부터 정산한다. 활성 저널과 포인터가 일치하면 소비 원장을 먼저 맞춘다.
+동일 family에서 커밋된 cursor·훈련 receipt·trained 증거가 있는 유효한 고정 job이 새 gold보다 먼저 재개된다. 새로 선택된 batch가 있으면 첫 커밋 전에 중단된 job을 교체할 수 있다. 새 batch가 없고 고정 manifest의 사례가 적격·미소비이면 같은 job을 재개한다. 커밋 증거가 있는 job은 가장 오래된 순으로, 증거가 없는 열린 job은 최신 순으로 만기를 확인한다. 완료 cursor는 요청·독립 plan·head가 일치할 때 모델 실행 없이 아티팩트와 완료표를 복원한다. 검증된 완료표, `train.json`, trained 원장, apply 저널 중 남아 있는 단계부터 정산한다. 활성 저널과 포인터가 일치하면 소비 원장을 먼저 맞춘다.
 
 128 사례의 준비·첫 group 시간과 RSS 반납은 실측 항목이다. 기본 trainer 감독 예산은 120초다. runtime metadata probe 30초를 포함하면 캐시 경로의 명목 예산은 약 150초다. cold 증명의 추가 probe와 smoke를 포함한 명목 예산은 약 300초다. 해시, OS 스케줄 지연, 회수와 index latch 시간은 별도 관측한다.
 

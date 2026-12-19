@@ -110,6 +110,18 @@ def _has_evidence(groot, job_id, status):
     return status == 'trained' or (folder/'train.json').is_file() or (folder/'resume/cursor.json').is_file()
 
 
+
+def ordered_open_jobs(groot, rows, *, status_index):
+    """Choose oldest committed work, then newest unstarted work from creation-ordered rows."""
+    committed, unstarted = [], []
+    for row in rows:
+        if _has_evidence(groot, row[0], row[status_index]):
+            committed.append(row)
+        else:
+            unstarted.append(row)
+    return [*committed, *reversed(unstarted)]
+
+
 def _resolve_batch(refs, indexed, family, home):
     """The cases of a pinned job, or None when its contributors are proven revoked."""
     try:
@@ -296,9 +308,8 @@ def older_complete_batch(groot, family, cases, consumed, cycle_id, now, *, home=
         rows = db.execute('SELECT job_id, status, manifest FROM global_jobs '
                           f'WHERE family=? AND status IN ({placeholders}) '
                           'ORDER BY created_at,rowid', (family, *rules.OPEN_JOB_STATUSES)).fetchall()
-    rows.sort(key=lambda row: not _has_evidence(groot, row[0], row[1]))
     obsolete, chosen, hold = [], None, None
-    for old_id, status, raw in rows:
+    for old_id, status, raw in ordered_open_jobs(groot, rows, status_index=1):
         verdict = _classify_job(groot, family, old_id, status, raw, consumed, cycle_id,
                                 pinned=chosen is None and hold is None, held=held)
         if verdict == 'obsolete':

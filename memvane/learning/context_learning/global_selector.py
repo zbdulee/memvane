@@ -643,9 +643,15 @@ def _read_inventory(groot, home, now, family, schedule, scan):
             raise
         # A fixed batch and its journal recheck their own contributors. Keep
         # the unverified account scan owed while that older work settles.
+        job_id = obligation[1].removeprefix('job:')
+        journal = wake._open_journal(groot) or {}
+        if journal.get('cycle_id') != job_id:
+            job = _job_state(groot, job_id)
+            if job is None or not recovery._has_evidence(groot, job_id, job[0]):
+                raise
         scan['preserve'] = scan_due if rules.finite_timestamp(scan_due) else now
-        scan['priority_job'] = obligation[1].removeprefix('job:')
-        eligible = recovery.with_open_contributors(groot, home, family, [], job_id=scan['priority_job'])
+        scan['priority_job'] = job_id
+        eligible = recovery.with_open_contributors(groot, home, family, [], job_id=job_id)
         if not eligible:
             raise
         return eligible

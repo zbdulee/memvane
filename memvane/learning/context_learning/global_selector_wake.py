@@ -148,24 +148,21 @@ def _owed_db(groot, db, now, family, journal, scan_due, scan_input, write=True):
     owed = []
     if 'global_jobs' in tables:
         consumed = _consumed(db, tables)
-        opened = None
-        from .global_selector_recovery import _has_evidence
-        rows = db.execute(_ROWS + _RESUME_ORDER).fetchall()
-        rows.sort(key=lambda row: not _has_evidence(groot, row[0], row[3])
-                  if row[3] in rules.OPEN_JOB_STATUSES else True)
-        for row in rows:
+        opened = []
+        from .global_selector_recovery import ordered_open_jobs
+        for row in db.execute(_ROWS + _RESUME_ORDER).fetchall():
             _job, row_family, raw, status, attempts, failures, retry_at = row[:7]
             if status in rules.OPEN_JOB_STATUSES:
-                if opened is None and _owing(row_family, raw, consumed, family, unreadable=True):
-                    own = _open_row_due(db, row, now, write)
-                    opened = (own, _job_row(db, row[0]))
+                if _owing(row_family, raw, consumed, family, unreadable=True):
+                    opened.append(row)
             elif rearmable(status, failures, retry_at, attempts) and _owing(row_family, raw, consumed, family):
                 own = _rearm_row_due(db, row, now, write)
                 key, state = _job_key(row[0]), _state(_job_row(db, row[0]))
                 owed.append((_held(db, holds, key, state, own, now, write), key, state))
-        if opened is not None:
-            own, row = opened
-            key, state = _job_key(row[0]), _state(row)
+        if opened:
+            row = ordered_open_jobs(groot, opened, status_index=3)[0]
+            own = _open_row_due(db, row, now, write)
+            key, state = _job_key(row[0]), _state(_job_row(db, row[0]))
             return [(_held(db, holds, key, state, own, now, write), key, state)]
     if rules.finite_timestamp(scan_due):
         state = json.dumps([scan_due, scan_input])
