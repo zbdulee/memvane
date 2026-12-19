@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from memvane.learning.context_learning import global_selector as selector
 from memvane.learning.context_learning import global_selector_apply as apply
+from memvane.learning.context_learning import global_selector_rules as rules
 from memvane.learning.context_learning import training_cursor
 from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture
 from memvane.learning.tests.integration.test_global_selector import READY
@@ -38,9 +39,12 @@ def _write_cursor_boundary(data, boundary):
                 with patch.object(cursor_writer, '_sync', side_effect=stop):
                     cursor_writer.UpdateCursor(request, groups)
             cursor = cursor_writer.UpdateCursor(request, groups)
-            if boundary in ('before_yield', 'after_yield', 'hard_yield', 'second_head'):
+            if boundary in ('before_yield', 'after_yield', 'hard_yield', 'second_head', 'final_cursor'):
                 self.commit(cursor, 0)
                 if boundary == 'before_yield':
+                    raise OwnerStopped()
+                if boundary == 'final_cursor':
+                    self.commit(cursor, 1)
                     raise OwnerStopped()
                 if boundary == 'after_yield':
                     raise ResourceDeferred('trainer_failed:learning_yield', {'reason': 'learning_yield'})
@@ -60,7 +64,7 @@ def _write_cursor_boundary(data, boundary):
             computed.append(group)
 
             def save(path):
-                path.write_bytes(('head-%d' % group).encode('ascii'))
+                path.write_bytes(('head-%d' % group + data.get('head_tag', '')).encode('ascii'))
                 path.chmod(0o600)
                 if stop_after_write:
                     raise OwnerStopped()
@@ -72,7 +76,8 @@ def _write_cursor_boundary(data, boundary):
     folder.mkdir(mode=0o700, parents=True)
     now = data['now']
     assert writer.apply_mod.write_schedule(root, next_check=now)['nextCheckAtEpoch'] == now
-    writer._ensure_job_rows(root, data['job_id'], data['family'], data['refs'], data['evidence'], data['view'], now)
+    for _ in range(data.get('starts', 1)):
+        writer._ensure_job_rows(root, data['job_id'], data['family'], data['refs'], data['evidence'], data['view'], now)
     try:
         writer._train_artifact(root, folder, folder / 'candidate.artifact', data['job_id'], data['policy'],
                                data['batch'], data['refs'], data['evidence'], lambda _: StopAtBoundary(),
@@ -155,34 +160,39 @@ class CursorOwnerRecovery(GlobalWakeFixture):
         super().setUpClass()
         cls.v1117 = ReleasedWriter(cls, '037b2200')
 
-    def _retry(self, version, boundary, first_committed, computed):
-        shutil.rmtree(self.selector)
-        self.selector = selector.global_root(create=True)
-        anchor, = selector.eligible_projects()
-        batch = selector.collect_gold_cases([anchor])
+    def _writer_data(self, anchor, batch, *, root=None):
         refs, evidence, job_id, _ = selector._batch_metadata(anchor, batch)
-        data = dict(root=str(self.selector), job_id=job_id, now=self.now, family=anchor['family'],
-                    evidence=evidence, view=anchor['view'], policy=anchor['policy'], batch=batch, refs=refs,
-                    coord=str(self.coord.root))
+        return dict(root=str(root or self.selector), job_id=job_id, now=self.now, family=anchor['family'],
+                    evidence=evidence, view=anchor['view'], policy=anchor['policy'], batch=batch,
+                    refs=refs, coord=str(self.coord.root))
+
+    def _seed(self, version, data, boundary):
         if version == 'current':
-            before = _write_cursor_boundary(data, boundary)
-        else:
-            marker = self.tmp / 'first-slice.json'
-            program = '''
+            return _write_cursor_boundary(data, boundary)
+        marker = self.tmp / 'first-slice.json'
+        program = '''
 import json, sys
 from pathlib import Path
 from unittest.mock import patch
 from memvane.learning.context_learning import training_cursor
 Path(training_cursor.__file__).resolve().relative_to(Path.cwd())
 '''
-            program += inspect.getsource(_write_cursor_boundary)
-            program += '''
+        program += inspect.getsource(_write_cursor_boundary)
+        program += '''
 data, boundary, marker = sys.argv[1:]
 Path(marker).write_text(json.dumps(_write_cursor_boundary(json.loads(data), boundary)))
 '''
-            self.v1117.run(program, json.dumps(data), boundary, marker)
-            before = json.loads(marker.read_text())
-        self.assertEqual(before, computed)
+        self.v1117.run(program, json.dumps(data), boundary, marker)
+        return json.loads(marker.read_text())
+
+    def _retry(self, version, boundary, first_committed, computed):
+        shutil.rmtree(self.selector)
+        self.selector = selector.global_root(create=True)
+        anchor, = selector.eligible_projects()
+        batch = selector.collect_gold_cases([anchor])
+        data = self._writer_data(anchor, batch)
+        job_id, evidence = data['job_id'], data['evidence']
+        self.assertEqual(self._seed(version, data, boundary), computed)
         launches = []
         after = []
         fixture = self
@@ -224,3 +234,76 @@ Path(marker).write_text(json.dumps(_write_cursor_boundary(json.loads(data), boun
             for boundary in ('before_yield', 'after_yield', 'second_head'):
                 with self.subTest(writer=version, boundary=boundary):
                     self._retry(version, boundary, True, [0, 1] if boundary == 'second_head' else [0])
+
+    def test_incomplete_or_mismatched_cursor_has_finite_resolution(self):
+        for version in ('current', 'v1.1.17'):
+            with self.subTest(writer=version, evidence='pending head only'):
+                self._retry(version, 'head_pending', False, [0])
+        self.add_gold()
+        anchor, = selector.eligible_projects()
+        batch = selector.collect_gold_cases([anchor])
+        self.assertEqual(len(batch), 2)
+        for version in ('current', 'v1.1.17'):
+            foreign = self.tmp / ('foreign-' + version)
+            foreign.mkdir(mode=0o700)
+            alternate = self._writer_data(anchor, batch[:1], root=foreign)
+            self.assertEqual(self._seed(version, {**alternate, 'head_tag': '-foreign'}, 'before_yield'), [0])
+            source = foreign / 'cycles' / alternate['job_id'] / 'resume'
+            for name in ('group-plan.json', 'head-1.artifact', 'cursor.json'):
+                with self.subTest(writer=version, foreign_evidence=name):
+                    self._assert_invalid_cursor_blocks(version, anchor, batch, source / name)
+            for completed in (False, True):
+                with self.subTest(writer=version, at_cap=True, completed=completed):
+                    self._assert_capped_cursor_does_not_launch(version, anchor, batch, completed)
+
+    def _assert_invalid_cursor_blocks(self, version, anchor, batch, foreign_file):
+        shutil.rmtree(self.selector)
+        self.selector = selector.global_root(create=True)
+        data = self._writer_data(anchor, batch)
+        self.assertEqual(self._seed(version, data, 'before_yield'), [0])
+        job_id = data['job_id']
+        resume = self.selector / 'cycles' / job_id / 'resume'
+        shutil.copyfile(foreign_file, resume / foreign_file.name)
+        launches = []
+
+        class RefuseForeignCursor:
+            def call(self, _mode, request, _result, **_):
+                launches.append(request['manifest_sha256'])
+                training_cursor.UpdateCursor(request, [[0], [1]])
+                raise AssertionError('foreign cursor was accepted')
+
+        trainer = lambda _: RefuseForeignCursor()
+        with patch.object(rules, 'ATTEMPT_LIMIT', 6):
+            for _ in range(5):
+                # The interrupted initial start owns one attempt already.
+                self.assertEqual(self.dispatch_due(trainer_factory=trainer), 1)
+            self.assertEqual(self.calls('SELECT job_id,status,reason,attempts FROM global_jobs'),
+                             [(job_id, 'blocked', rules.ATTEMPTS_EXHAUSTED, 6)])
+            self.advance(2 * rules.REARM_SECONDS)
+            self.assertFalse(self.timer_pass())
+            self.assertEqual(self.offer(), 'queued')
+            self.assertEqual(self.dispatch(trainer_factory=trainer)['runs'], 1)
+        self.assertEqual(launches, [data['evidence']] * 5)
+        self.assertIsNone(apply.read_pointer(self.selector))
+        self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(0,)])
+        self.assertEqual(self.queue.pending(), [])
+
+    def _assert_capped_cursor_does_not_launch(self, version, anchor, batch, completed):
+        shutil.rmtree(self.selector)
+        self.selector = selector.global_root(create=True)
+        data = self._writer_data(anchor, batch)
+        boundary = 'final_cursor' if completed else 'before_yield'
+        self.assertEqual(self._seed(version, {**data, 'starts': 6}, boundary), [0, 1] if completed else [0])
+        job_id = data['job_id']
+        with patch.object(rules, 'ATTEMPT_LIMIT', 6):
+            self.assertEqual(self.dispatch_due(trainer_factory=lambda _: self.fail('seventh start')), 1)
+        status = 'applied' if completed else 'blocked'
+        self.assertEqual(self.calls('SELECT job_id,status,attempts FROM global_jobs'), [(job_id, status, 6)])
+        pointer = apply.read_pointer(self.selector)
+        if completed:
+            self.assertEqual(pointer['cycle_id'], job_id)
+            journal = apply.read_journal(self.selector)
+            self.assertEqual((journal['phase'], journal['new_pointer']), ('activated', pointer))
+        else:
+            self.assertIsNone(pointer)
+        self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(len(batch) if completed else 0,)])

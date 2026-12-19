@@ -272,6 +272,32 @@ def remaining_fresh(groot, home):
     return len(selected[1]) if selected else 0
 
 
+def at_attempt_limit(existing):
+    return existing is not None and existing[2] >= rules.ATTEMPT_LIMIT
+
+
+def recover_trained_receipt(groot, job_id, folder, artifact, anchor, refs, evidence, now, live_clock, existing):
+    try:
+        return owner._existing_trained(groot, job_id, folder, artifact, anchor, refs, evidence, now, live_clock)
+    except ResourceDeferred as exc:
+        if not at_attempt_limit(existing) or not isinstance(exc.__cause__, ValueError):
+            raise
+        return None, None  # A malformed receipt cannot prevent a capped job from settling.
+
+
+def settle_capped(groot, anchor, job_id, folder, artifact, batch, refs, evidence, *, controller, now, live_clock):
+    """Settle a capped open job with the existing trainer lease and no new start."""
+    try:
+        trained = owner._train_artifact(groot, folder, artifact, job_id, anchor['policy'], batch, refs, evidence,
+                                        None, controller, None, now, live_clock=live_clock,
+                                        allow_spawn=False)
+    except ValueError:
+        trained = (None, None)
+    if trained[0] is not None:
+        return trained, None
+    return None, owner._record_fenced(groot, job_id, now, reason=rules.ATTEMPTS_EXHAUSTED)
+
+
 def _revocation_hold(groot, job_id, now, scan):
     """A trained batch closes on a revocation seen again an interval after the first: None.
 

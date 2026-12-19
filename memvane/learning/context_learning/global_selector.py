@@ -230,11 +230,11 @@ def _persist_trained_evidence(groot: Path, cycle_id: str, artifact: Path, artifa
 
 def _train_artifact(groot: Path, folder: Path, artifact: Path, cycle_id: str, policy: dict,
                     batch: list, source_refs: list, evidence_sha: str, trainer_factory,
-                    controller, coord_fd, now: float, *, live_clock: bool, admitted_ns=None):
+                    controller, coord_fd, now: float, *, live_clock: bool, admitted_ns=None, allow_spawn=True):
     from memvane.runtime.api import admission_policy
     from .trainer_footprint import record as record_footprint
     receipt_path = folder / 'train.json'
-    if os.path.lexists(receipt_path):
+    if allow_spawn and os.path.lexists(receipt_path):
         receipt_path.unlink()
     control = {
         'schema': 1, 'root': str(controller.root), 'policy': admission_policy(policy),
@@ -250,7 +250,7 @@ def _train_artifact(groot: Path, folder: Path, artifact: Path, cycle_id: str, po
         completed = completion(request)
     except (OSError, ValueError):
         completed = None
-    if completed is None:
+    if allow_spawn and completed is None:
         _quarantine_uncertain(folder, artifact)
     if completed is not None or recover_completed(request):
         artifact_sha = _hash(_safe_file(artifact))
@@ -260,6 +260,8 @@ def _train_artifact(groot: Path, folder: Path, artifact: Path, cycle_id: str, po
         apply_mod.put_private(receipt_path, {'schema_version': 1, 'status': 'trained'})
         _persist_trained_evidence(groot, cycle_id, artifact, artifact_sha, policy, source_refs, evidence_sha, trained_at)
         return artifact_sha, trained_at
+    if not allow_spawn:
+        return None, None
     try:
         trainer = _make_trainer(groot, policy, trainer_factory, control=control,
                                 fds=(coord_fd,) if coord_fd is not None else (), coord_fd=coord_fd)
@@ -385,10 +387,10 @@ def _record_train_error(groot: Path, cycle_id: str, exc: Exception, now: float):
         # A yield or resource stop is no trainer attempt: the start it counted is returned.
         attempts = max(0, attempts - 1) if deferred else attempts
         failures += 0 if deferred else 1
+        exhausted = not deferred and attempts >= rules.ATTEMPT_LIMIT
         job_status = (rules.defer_status(reason, exc.report.get('reason')) if deferred
-                      else ('blocked' if failures >= 3 else 'retry_failed'))
+                      else ('blocked' if exhausted or failures >= 3 else 'retry_failed'))
         delay = WakeRetry.from_resource(exc).delay if deferred else rules.CHECK_INTERVAL_SECONDS
-        exhausted = job_status == 'blocked' and attempts >= rules.ATTEMPT_LIMIT
         due = now + delay if job_status != 'blocked' else 0 if exhausted else now + rules.REARM_SECONDS
         reason = rules.ATTEMPTS_EXHAUSTED if exhausted else reason
         db.execute('UPDATE global_jobs SET status=?, attempts=?, failures=?, retry_at=?, reason=?, updated_at=? '
@@ -400,15 +402,16 @@ def _record_train_error(groot: Path, cycle_id: str, exc: Exception, now: float):
             'retryAt': due if job_status != 'blocked' else None, 'endedAt': now}
 
 
-def _record_fenced(groot: Path, cycle_id: str, now: float):
-    """Close a batch whose confirmed peak passed the approved cap; new gold forms a new batch."""
+def _record_fenced(groot: Path, cycle_id: str, now: float, *, reason=None):
+    """Close a batch after a final trainer limit."""
     from .trainer_footprint import OVER_CAP
+    reason = reason or OVER_CAP
     with _db(groot) as db:
         db.execute("UPDATE global_jobs SET status='blocked', reason=?, retry_at=0, updated_at=? WHERE job_id=?",
-                   (OVER_CAP, now, cycle_id))
+                   (reason, now, cycle_id))
         db.execute("UPDATE global_cycles SET status='failed', finished_at=? WHERE cycle_id=? AND status='training'",
                    (now, cycle_id))
-    return {'status': 'blocked', 'reason': OVER_CAP, 'cycle_id': cycle_id}
+    return {'status': 'blocked', 'reason': reason, 'cycle_id': cycle_id}
 
 
 def _ensure_trained(groot: Path, anchor: dict, cycle_id: str, folder: Path, artifact: Path,
@@ -416,11 +419,11 @@ def _ensure_trained(groot: Path, anchor: dict, cycle_id: str, folder: Path, arti
                     now: float, live_clock: bool, force_check: bool, trainer_factory,
                     resource_probe, coordinator, fault, scan):
     from memvane.runtime.api import coordinator as Coordinator
-    trained_sha, trained_at = _existing_trained(
-        groot, cycle_id, folder, artifact, anchor, source_refs, evidence_sha, now, live_clock)
-    if trained_sha is not None:
-        return (trained_sha, trained_at), None
+    from .global_selector_recovery import at_attempt_limit, recover_trained_receipt, settle_capped
     existing = _job_state(groot, cycle_id)
+    recovered = recover_trained_receipt(groot, cycle_id, folder, artifact, anchor, source_refs, evidence_sha, now,
+                                        live_clock, existing)
+    if recovered[0] is not None:return recovered, None
     if not force_check:
         due, remaining = rules.schedule_due(
             {'nextCheckAtEpoch': existing[1]} if existing else _read_schedule(groot, strict=True), now=now)
@@ -445,6 +448,9 @@ def _ensure_trained(groot: Path, anchor: dict, cycle_id: str, folder: Path, arti
         with controller.training(view, probe(view)) as (coord_fd, _):
             admitted_ns = diagnostics.clock_ns()
             _publish_pending(groot, scan)
+            if at_attempt_limit(existing):
+                return settle_capped(groot, anchor, cycle_id, folder, artifact, batch, source_refs, evidence_sha,
+                                     controller=controller, now=now, live_clock=live_clock)
             (groot / 'cycles').mkdir(mode=0o700, exist_ok=True)
             folder.mkdir(mode=0o700, exist_ok=True)
             _ensure_job_rows(groot, cycle_id, anchor['family'], source_refs, evidence_sha, anchor['view'], now)
@@ -454,10 +460,8 @@ def _ensure_trained(groot: Path, anchor: dict, cycle_id: str, folder: Path, arti
                     evidence_sha, trainer_factory, controller, coord_fd, now, live_clock=live_clock,
                     admitted_ns=admitted_ns,
                 )
-            except (OSError, sqlite3.Error):
-                raise  # Ledger or file-system failure is recovery, not a failed trainer attempt.
             except (ResourceDeferred, ValueError) as exc:
-                # The outcome is recorded when the trainer ended: its retry and rearm count from then.
+                # I/O and SQLite errors escape to recovery. Trainer retries count from the end of the slice.
                 ended = time.time() if live_clock else now
                 if isinstance(exc, ResourceDeferred) and record_limit(groot, policy, evidence_sha, exc):
                     return None, {**_record_fenced(groot, cycle_id, ended), 'endedAt': ended}
