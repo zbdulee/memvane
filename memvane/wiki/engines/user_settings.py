@@ -294,17 +294,21 @@ def _model_lines(stream):
             if in_model:
                 yield line
             continue
-        header = _FIELD.match(line)
-        if header is None:
-            raise ValueError("unsupported Hermes YAML document")
-        in_model = False
-        if b"model" in header.groups():
-            value = line[header.end():].strip()
-            value = _COMMENT.split(value, maxsplit=1)[0].rstrip()
-            if seen or value not in _EMPTY_VALUES:
-                raise ValueError("unsupported Hermes model block")
-            seen = True
-            in_model = not value
+        seen, in_model = _top_level_field(line, seen)
+
+
+def _top_level_field(line, seen):
+    """Return ``(seen, in_model)`` after one top-level YAML field line."""
+    header = _FIELD.match(line)
+    if header is None:
+        raise ValueError("unsupported Hermes YAML document")
+    if b"model" not in header.groups():
+        return seen, False
+    value = line[header.end():].strip()
+    value = _COMMENT.split(value, maxsplit=1)[0].rstrip()
+    if seen or value not in _EMPTY_VALUES:
+        raise ValueError("unsupported Hermes model block")
+    return True, not value
 
 
 def _scalar(value):
