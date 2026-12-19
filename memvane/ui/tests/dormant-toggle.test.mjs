@@ -22,8 +22,9 @@ test('the toggle tooltip states the registry path-loss rule and the separate ind
   const gapSeconds = constant(source, 'OBSERVATION_GAP_SECONDS');
 
   assert.ok(DORMANT_TOGGLE_TITLE.startsWith('경로 없음·해제됨·이동됨·충돌 상태의 체크아웃.'));
-  assert.ok(DORMANT_TOGGLE_TITLE.includes(`최초 소실 뒤 ${graceHours}시간`), DORMANT_TOGGLE_TITLE);
-  assert.ok(DORMANT_TOGGLE_TITLE.includes(`${gapSeconds}초 이상 떨어진 관측 ${observations}회`), DORMANT_TOGGLE_TITLE);
-  assert.ok(DORMANT_TOGGLE_TITLE.includes('등록 해제'), DORMANT_TOGGLE_TITLE);
-  assert.ok(DORMANT_TOGGLE_TITLE.includes('전용 색인은 별도 확인을 거쳐 자동 정리'), DORMANT_TOGGLE_TITLE);
+  const rule = DORMANT_TOGGLE_TITLE.match(
+    /최초 소실 뒤 (\d+)시간이 지나고 (\d+)초 이상 떨어진 관측 (\d+)회를 거쳐 등록 해제/);
+  assert.ok(rule, DORMANT_TOGGLE_TITLE);
+  assert.deepEqual(rule.slice(1).map(Number), [graceHours, gapSeconds, observations]);
+  assert.ok(DORMANT_TOGGLE_TITLE.includes('전용 색인은 별도 확인을 통과하면 자동 정리'), DORMANT_TOGGLE_TITLE);
 });
