@@ -1,0 +1,18 @@
+docs/release-agent-qa.md
+  h_42d950683aaaea 401-403,726,728-731,734-741,745-781,981,985-986,989-992,998-1006,1015-1044
+tests/support/release-qa-fixture.test.mjs
+  h_42d950683aaaea 240-280
+tests/support/release_qa_fixture.py
+  h_42d950683aaaea 44-50,306,341-346,354,360
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "8d1f9b4bf9ed05569c8d7955c9041f89f81b1070",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
