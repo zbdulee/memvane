@@ -115,7 +115,7 @@ class AdapterEffortTests(unittest.TestCase):
                 self.assertEqual(calls[0].args[0][-4:], ['--provider', 'openrouter', '--model', 'profile-model'])
                 self.assertEqual(error, '')
                 user_settings.set_model('hermes', 'anthropic:explicit-model', phase='generation')
-                with patch('memvane.wiki.engines.hermes_profile.profile_model') as read_profile:
+                with patch('memvane.wiki.engines.user_settings.profile_model') as read_profile:
                     _, _, error, calls = self.run_adapter('hermes', [('{"candidates":[]}', 0, '')])
                 read_profile.assert_not_called()
                 self.assertEqual(calls[0].args[0][-4:], ['--provider', 'anthropic', '--model', 'explicit-model'])

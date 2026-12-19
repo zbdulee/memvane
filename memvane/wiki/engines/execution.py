@@ -149,10 +149,10 @@ def run_extractor(argv: list[str], payload: dict, timeout: int, root: Path) -> t
 
 
 def _extractor_stderr_reason(stderr):
-    from memvane.wiki.engines.hermes_profile import FALLBACK_REASONS, STDERR_PREFIX
+    from memvane.wiki.engines.user_settings import HERMES_PROFILE_FALLBACK_REASONS, HERMES_PROFILE_FALLBACK_PREFIX
     first_line = stderr.partition('\n')[0]
-    reason = first_line.removeprefix(STDERR_PREFIX)
-    return reason if first_line != reason and reason in FALLBACK_REASONS else None
+    reason = first_line.removeprefix(HERMES_PROFILE_FALLBACK_PREFIX)
+    return reason if first_line != reason and reason in HERMES_PROFILE_FALLBACK_REASONS else None
 
 
 def _parse_extractor_success(proc, payload, builtin):
