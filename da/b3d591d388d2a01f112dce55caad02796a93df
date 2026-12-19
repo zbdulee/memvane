@@ -1,0 +1,14 @@
+memvane/learning/tests/project/test_project_admission_1117.py
+  h_42d950683aaaea 4,31-35,37-38,48-64
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "dab3d591d388d2a01f112dce55caad02796a93df",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
