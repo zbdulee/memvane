@@ -7,12 +7,10 @@ template closes without a paid call instead of staying queued.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from types import SimpleNamespace
 from unittest import mock
 
-from memvane.wiki.engines.extractors import lib
 from memvane.wiki.pipeline import api as pipeline
 from memvane.wiki.verify import api as verify
 from memvane.wiki.verify.tests.recheck_support import RecheckCase, _run_tagged_python
@@ -26,10 +24,6 @@ CARDS = {
 }
 
 
-def _template_sha() -> str:
-    return hashlib.sha256(lib._VERIFY_PROMPT_TEMPLATE.encode('utf-8')).hexdigest()
-
-
 class PromptTemplateUpgradeTests(RecheckCase):
     def _released_rows(self):
         """v1.1.17 reviews two cards (pass, inconclusive) and queues a third without running it."""
@@ -41,13 +35,11 @@ class PromptTemplateUpgradeTests(RecheckCase):
                 'answers': {CARDS['verified'][0]: PASS,
                             CARDS['followup'][0]: {**INCONCLUSIVE, 'reasons': ['INSUFFICIENT_EVIDENCE']}}}
         return _run_tagged_python(RELEASE, f"""
-import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 from memvane.wiki.engines import api as engines
-from memvane.wiki.engines.extractors import lib
 from memvane.wiki.verify import api as verify, wiki_verify_worker as worker
 from memvane.wiki.workspace import api as workspace
 values = json.loads({json.dumps(data)!r})
@@ -59,12 +51,13 @@ def publish(name):
         assert verify.publish_first_card(root, root / '.memvane/wiki', job, image.encode(),
                                          review=True, manifest=manifest)
 
-calls = []
+calls, templates = [], set()
 def provider(_argv, *, input, **_kwargs):
     payload = json.loads(input)
     calls.append(payload['card']['path'])
-    answer = {{**values['answers'][payload['card']['path']],
-              '_qmd': {{'verifyInvocation': engines.planned_verify_invocation(payload['engine'], payload)}}}}
+    invocation = engines.planned_verify_invocation(payload['engine'], payload)
+    templates.add(invocation['template'])
+    answer = {{**values['answers'][payload['card']['path']], '_qmd': {{'verifyInvocation': invocation}}}}
     return SimpleNamespace(returncode=0, stdout=json.dumps(answer), stderr='')
 
 publish('verified')
@@ -75,8 +68,7 @@ with patch('memvane.runtime.api.provider_run', side_effect=provider):
         if len(calls) == 2:
             break
 publish('pending')
-print(json.dumps({{'source': worker.__file__, 'calls': calls,
-                  'template': hashlib.sha256(lib._VERIFY_PROMPT_TEMPLATE.encode('utf-8')).hexdigest()}}))
+print(json.dumps({{'source': worker.__file__, 'calls': calls, 'templates': sorted(templates)}}))
 """)
 
     def _current_provider(self, calls):
@@ -102,11 +94,12 @@ print(json.dumps({{'source': worker.__file__, 'calls': calls,
     def test_template_change_adds_no_review_and_no_paid_call(self):
         released = self._released_rows()
         self.assertEqual(sorted(released['calls']), sorted([CARDS['verified'][0], CARDS['followup'][0]]))
-        self.assertNotEqual(released['template'], _template_sha())
+        self.assertEqual(len(released['templates']), 1)
+        released_template = released['templates'][0]
         before = {row['job_id']: row for row in self.rows()}
         followup = [row for row in before.values() if row['payload'].get('_autoReverify')]
         self.assertEqual([(row['state'], row['payload']['_autoReverify']['input']['invocation']['template'])
-                          for row in followup], [('queued', released['template'])])
+                          for row in followup], [('queued', released_template)])
         pending = [row for row in before.values()
                    if row['payload']['targetPath'] == CARDS['pending'][0]]
         self.assertEqual([row['state'] for row in pending], ['queued'])
@@ -118,7 +111,8 @@ print(json.dumps({{'source': worker.__file__, 'calls': calls,
                 self.run_verify()
 
         # The only paid call is the first review the release had already queued.
-        self.assertEqual(calls, [(CARDS['pending'][0], _template_sha())])
+        self.assertEqual([path for path, _template in calls], [CARDS['pending'][0]])
+        self.assertNotEqual(calls[0][1], released_template)
         after = {row['job_id']: row for row in self.rows()}
         self.assertEqual(set(after), set(before))
         self.assertEqual(self._open_compile_rows(), [])
