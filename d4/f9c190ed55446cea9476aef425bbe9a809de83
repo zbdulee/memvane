@@ -1,0 +1,18 @@
+scripts/release_smoke.py
+  h_42d950683aaaea 21-22,1195-1208,1239-1240,1242-1251
+scripts/release_smoke_aged.py
+  h_42d950683aaaea 11,314-317,319-321,324,327-334,342,789-1155
+tests/support/test_release_smoke.py
+  h_42d950683aaaea 13,16,1752-2134
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "d4f9c190ed55446cea9476aef425bbe9a809de83",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
