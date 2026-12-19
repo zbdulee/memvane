@@ -8,7 +8,7 @@ from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.learning.context_learning import global_selector as selector
 from memvane.learning.context_learning import global_selector_apply as apply
 from memvane.learning.context_learning import global_selector_rules as rules
-from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture
+from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture, Interrupted
 from memvane.learning.tests.integration.test_global_selector import READY
 
 
@@ -57,6 +57,31 @@ class DurableInventoryRetry(GlobalWakeFixture):
         self.assertEqual(self.queue.pending(), [])
         self.assertEqual(self.dispatch_due(), 1)
         self._assert_applied_once()
+
+    def test_schedule_commit_boundaries_converge_on_one_dispatch(self):
+        self._clear_scan()
+        with patch.object(selector, 'schedule_if_needed', return_value={'status': 'scheduled'}):
+            self.add_gold()
+
+        before = apply.read_schedule(self.selector)
+        with patch.object(selector, '_write_schedule', side_effect=Interrupted):
+            with self.assertRaises(Interrupted):
+                self._handoff()
+        self.assertEqual(apply.read_schedule(self.selector), before)
+        self.assertEqual(self.queue.pending(), [])
+
+        with patch.object(selector, '_offer_wake', side_effect=Interrupted):
+            with self.assertRaises(Interrupted):
+                self._handoff()
+        self.assertTrue(apply.read_schedule(self.selector)['reconcilePending'])
+        self.assertEqual((self.queue.pending(), self.train_calls), ([], []))
+        self.assertTrue(self.timer_pass())
+        self.assertEqual(self.dispatch_due(), 1)
+        self.assertEqual((len(self.train_calls), self.calls('SELECT count(*) FROM global_consumption')), (1, [(2,)]))
+        journal = apply.read_journal(self.selector)
+        self.assertEqual((journal['phase'], journal['new_pointer']), ('activated', apply.read_pointer(self.selector)))
+        self.assertFalse(self.timer_pass())
+        self.assertEqual(self.queue.pending(), [])
 
     def test_scan_hold_advances_once_per_inventory_deferral(self):
         self._clear_scan()
