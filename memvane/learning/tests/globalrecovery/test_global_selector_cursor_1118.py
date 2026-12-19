@@ -1,7 +1,10 @@
 """Global completion after interruption, with the product cursor and ledger writers."""
 import fcntl
+import inspect
+import json
 import os
 from pathlib import Path
+import shutil
 from unittest.mock import patch
 
 from memvane.kernel.resource_deferred import ResourceDeferred
@@ -17,6 +20,44 @@ from memvane.runtime import api as runtime
 def _save_head(path):
     path.write_bytes(b'global fixture head')
     path.chmod(0o600)
+
+
+def _interrupt_start(root, job_id, family, refs, evidence, view, now, boundary):
+    # The released subprocess calls the same fault injection around its own writers.
+    from contextlib import contextmanager
+    import sqlite3
+    from memvane.learning.context_learning import global_selector as writer
+
+    assert writer.apply_mod.write_schedule(root, next_check=now)['nextCheckAtEpoch'] == now
+    transaction = writer._db
+
+    @contextmanager
+    def abort_cycle_insert(*args, **kwargs):
+        with transaction(*args, **kwargs) as db:
+            def authorize(operation, table, *_):
+                if operation == sqlite3.SQLITE_INSERT and table == 'global_cycles':
+                    return sqlite3.SQLITE_DENY
+                return sqlite3.SQLITE_OK
+
+            db.set_authorizer(authorize)
+            yield db
+
+    class OwnerStopped(BaseException):
+        pass
+
+    try:
+        if boundary == 'before':
+            raise OwnerStopped()
+        if boundary == 'during':
+            with patch.object(writer, '_db', abort_cycle_insert):
+                writer._ensure_job_rows(root, job_id, family, refs, evidence, view, now)
+            raise AssertionError('the job and cycle transaction was not interrupted')
+        writer._ensure_job_rows(root, job_id, family, refs, evidence, view, now)
+        raise OwnerStopped()
+    except sqlite3.DatabaseError as exc:
+        assert boundary == 'during' and str(exc) == 'not authorized', exc
+    except OwnerStopped:
+        pass
 
 
 class GlobalCursorRecovery(GlobalWakeFixture):
@@ -205,6 +246,51 @@ class ReleasedSelectorRecovery(GlobalWakeFixture):
         from tests.support.released_writer import ReleasedWriter
         super().setUpClass()
         cls.released = ReleasedWriter(cls, '037b2200')
+
+    def test_job_cycle_atomic_start_recovers_without_duplicate_training(self):
+        release_program = '''
+import json, sys
+from pathlib import Path
+from unittest.mock import patch
+from memvane.learning.context_learning import global_selector
+Path(global_selector.__file__).resolve().relative_to(Path.cwd())
+'''
+        release_program += inspect.getsource(_interrupt_start)
+        release_program += '''
+root, *args = json.loads(sys.argv[1])
+_interrupt_start(Path(root), *args)
+'''
+        anchor, = selector.eligible_projects()
+        batch = selector.collect_gold_cases([anchor])
+        refs, evidence, job_id, _ = selector._batch_metadata(anchor, batch)
+        for version in ('current', 'v1.1.17'):
+            for boundary in ('before', 'during', 'after'):
+                with self.subTest(writer=version, boundary=boundary):
+                    shutil.rmtree(self.selector)
+                    self.selector = selector.global_root(create=True)
+                    self.train_calls.clear()
+                    args = (job_id, anchor['family'], refs, evidence, anchor['view'], self.now, boundary)
+                    if version == 'current':
+                        _interrupt_start(self.selector, *args)
+                    else:
+                        self.released.run(release_program, json.dumps([str(self.selector), *args]))
+
+                    # A later owner sees both rows or neither, including after authorization rolls back the INSERT.
+                    with selector._db(self.selector):
+                        pass
+                    expected = [(job_id,)] if boundary == 'after' else []
+                    self.assertEqual(self.calls('SELECT job_id FROM global_jobs'), expected)
+                    self.assertEqual(self.calls('SELECT cycle_id FROM global_cycles'), expected)
+                    self.assertEqual(self.train_calls, [])
+                    self.assertEqual(self.dispatch_due(), 1)
+                    self.assertEqual(len(self.train_calls), 1)
+                    self.assertEqual(self.calls('SELECT cycle_id,status FROM global_cycles'), [(job_id, 'applied')])
+                    self.assertEqual(self.calls('SELECT job_id,status FROM global_jobs'), [(job_id, 'applied')])
+                    self.assertEqual(self.calls('SELECT count(*) FROM global_consumption WHERE job_id=?', (job_id,)),
+                                     [(1,)])
+                    journal = apply.read_journal(self.selector)
+                    self.assertEqual((journal['phase'], journal['new_pointer']),
+                                     ('activated', apply.read_pointer(self.selector)))
 
     def test_v1117_open_jobs_without_cursor_follow_batch_selection(self):
         job = self.release_job(self.now, None)

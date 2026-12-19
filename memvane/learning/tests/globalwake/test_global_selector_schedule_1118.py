@@ -1,6 +1,9 @@
 """Inventory retry and trainer admission through the Selector and queue writers."""
 import fcntl
+import inspect
 import os
+from pathlib import Path
+import shutil
 import sqlite3
 from unittest.mock import patch
 
@@ -10,9 +13,49 @@ from memvane.learning.context_learning import global_selector_apply as apply
 from memvane.learning.context_learning import global_selector_rules as rules
 from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture, Interrupted
 from memvane.learning.tests.integration.test_global_selector import READY
+from memvane.runtime import runtime_work
+from tests.support.released_writer import ReleasedWriter
+
+
+def _write_wake_boundary(queue_root, target, now, due, boundary):
+    # This function also runs inside the released writer's separate interpreter.
+    from memvane.learning.context_learning.global_selector_apply import write_schedule
+    from memvane.runtime import runtime_work as writer
+
+    queue = writer.WakeQueue(queue_root, wall=lambda: now)
+    assert write_schedule(target, next_check=due)['nextCheckAtEpoch'] == due
+    if boundary == 'overflow':
+        with patch.object(writer, 'MAX_WAKES', 2):
+            assert queue.offer('laya-sync', '/synthetic/capacity-filler') == 'queued'
+            assert queue.offer('global-selector', str(target)) == 'retained'
+        return
+    assert queue.offer('global-selector', str(target)) == 'queued'
+    if boundary == 'running':
+        class OwnerStopped(BaseException):
+            pass
+
+        def drain(execute):
+            return writer.drain(queue, execute=execute, ready=lambda: True,
+                                wall=lambda: now, clock=lambda: 1000., max_runs=1)
+
+        def stop(row):
+            assert row['kind'] == 'global-selector'
+            assert drain(lambda _: None) == {'status': 'busy', 'runs': 0}
+            raise OwnerStopped()
+
+        try:
+            drain(stop)
+        except OwnerStopped:
+            return
+        raise AssertionError('dispatch never reached the owner stop')
 
 
 class DurableInventoryRetry(GlobalWakeFixture):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.v1117 = ReleasedWriter(cls, '037b2200')
+
     def _clear_scan(self):
         current = apply.read_schedule(self.selector)
         apply.write_schedule(self.selector, complete_scan_seq=current['scheduleSeq'], pending=False)
@@ -82,6 +125,64 @@ class DurableInventoryRetry(GlobalWakeFixture):
         self.assertEqual((journal['phase'], journal['new_pointer']), ('activated', apply.read_pointer(self.selector)))
         self.assertFalse(self.timer_pass())
         self.assertEqual(self.queue.pending(), [])
+
+    def test_wakes_survive_owner_stop_and_overflow_without_early_train(self):
+        release_program = '''
+import sys
+from pathlib import Path
+from unittest.mock import patch
+from memvane.runtime import runtime_work
+Path(runtime_work.__file__).resolve().relative_to(Path.cwd())
+'''
+        release_program += inspect.getsource(_write_wake_boundary)
+        release_program += '''
+root, target, now, due, boundary = sys.argv[1:]
+_write_wake_boundary(Path(root), Path(target), float(now), float(due), boundary)
+'''
+        for version in ('current', 'v1.1.17'):
+            for boundary in ('pending', 'running', 'overflow'):
+                for early in (False, True):
+                    with self.subTest(writer=version, boundary=boundary, early=early):
+                        shutil.rmtree(self.selector)
+                        self.selector = selector.global_root(create=True)
+                        self.train_calls.clear()
+                        queue_root = self.tmp / ('wake-' + version + '-' + boundary + '-' + str(early))
+                        queue_root.mkdir(mode=0o700)
+                        due = self.now + (10 if early else 0)
+                        args = (queue_root, self.selector, self.now, due, boundary)
+                        if version == 'current':
+                            _write_wake_boundary(*args)
+                        else:
+                            self.v1117.run(release_program, *args)
+                        self.queue = runtime_work.WakeQueue(queue_root, wall=lambda: self.now)
+                        saved = runtime_work.snapshot_readonly(str(queue_root))
+                        self.assertEqual(saved['status'], 'read')
+                        if boundary == 'overflow':
+                            retained, = saved['overflowRows']
+                            self.assertEqual(retained['kind'], rules.WAKE_KIND)
+                            def ack_filler(row):
+                                self.assertEqual(row['kind'], 'laya-sync')
+                                return True
+
+                            with patch.object(runtime_work, 'MAX_WAKES', 2):
+                                result = runtime_work.drain(self.queue, execute=ack_filler, ready=lambda: True,
+                                                            wall=lambda: self.now, clock=lambda: self.tick, max_runs=1)
+                            self.assertEqual(result['runs'], 1)
+                        else:
+                            row, = saved['wakes']
+                            self.assertEqual(row['status'], boundary)
+                        offered, = self.queue.pending()
+                        self.assertTrue(self.timer_pass())
+                        self.assertEqual(self.queue.pending(), [offered])
+                        self.assertEqual(self.dispatch()['runs'], 1)
+                        if early:
+                            self.assert_no_jobs_or_cycles()
+                            self.assertEqual(self.train_calls, [])
+                            self.assertEqual(self.queue.pending(), [])
+                            self.assertEqual(self.dispatch_due(), 1)
+                        self._assert_applied_once()
+                        self.assertFalse(self.timer_pass())
+                        self.assertEqual(self.queue.pending(), [])
 
     def test_scan_hold_advances_once_per_inventory_deferral(self):
         self._clear_scan()
