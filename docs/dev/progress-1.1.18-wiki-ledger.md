@@ -1,6 +1,6 @@
 # 1.1.18 위키 원장 설계
 
-범위는 브랜치별 검색 제외, 검수 이력 판정, 삭제 보류 카드의 강등과 재검수, 원장과 디스크의 불일치 감지다. 기준 코드는 `d3cc22fb`다. 상태 조합표는 독립 리뷰와 사용자 결정 뒤 확정한다.
+범위는 브랜치별 검색 제외, 검수 이력 판정, 삭제 보류 카드의 강등과 재검수, 원장과 디스크의 불일치 감지다. 기준 코드는 `d3cc22fb`다. r3 독립 리뷰와 네 가지 사용자 결정을 반영한다. ROADMAP 합격 문구의 범위는 사용자 확인을 기다리는 제안이다.
 
 ## 현재 판정
 
@@ -18,7 +18,7 @@
 - 플러그인 설치는 위키 유료 호출 승인이다. 카드당 누적 상한은 없다. 작업의 단계·생애·입력 증거로 재진입을 가르고, 같은 phase의 완료나 과금 미상 영수증을 보존해 자동 반복을 막는다. 중단 때 확정 결과는 재사용한다. 일반 추출·검수는 최초 미응답 뒤 기존 재시도 슬롯 한 번을 유지한다. 확정 무과금은 해당 슬롯만 환급한다. 이 슬롯이 남아 있거나 기존 job이 열려 있으면 새 보정을 만들지 않는다.
 - 보류 상태에는 다음 작업·전진 커서·조건 변경 중 하나가 필요하다. 무진전 마감이나 일시 오류는 새 예산으로 한 번 재관측하고 또 같은 증거라면 사유를 남겨 종결한다. 정상 quota 대기는 기존 due 조건을 쓰며 동일 due에서 작업을 증식시키지 않는다.
 - 업그레이드 진입은 이전 owner/자식의 종료 및 독점 writer fence를 확인한다. 살아 있으면 그 owner epoch에 `upgrade_owner_active`로 판정하고 변환·보존 정리·신규 큐잉은 0건이다. 기존 owner 종료 신호나 lease 재검증으로 epoch가 바뀌면 진입을 다시 판정한다. 열린 intent를 복구한 뒤 각 배치의 변환 결과와 진행 커서를 같은 DB 트랜잭션으로 커밋한다. 완료 마커는 마지막 배치와 함께 커밋하고 시작 시 다시 읽는다. 마커 전까지 변환 reader는 변환된 증거를 사용하지 않으며 retention은 해당 범위를 건너뛴다. 1.1.17 결과·큐·intent를 이관하는 이유는 데이터 유실과 재과금 방지다. 같은 설치에서의 혼용은 지원 범위 밖이다.
-- 커밋 1은 이력 판정, 생애·이미지 전이, 이미지 재고정 계약, 보존 이관, T 업그레이드·중단 회귀다. 커밋 2는 브랜치 후보 제외와 기존 view 게시 경합이다. 커밋 3은 삭제 보류 강등·전용 검수·삭제 정산이다. 커밋 4는 불일치 감지·복구다. 강등 삭제와 불일치 복구는 커밋 1의 재고정 및 CAS를 함께 쓴다.
+- 커밋 1은 이력 판정, 생애·이미지 전이, 이미지 재고정 계약, 보존 이관, T 업그레이드·중단 회귀다. 커밋 2는 브랜치 후보 제외와 기존 view 게시 경합이다. 커밋 3은 공통 원문 한도, 업그레이드 재과금 가드, 삭제 보류 강등·전용 검수·삭제 정산과 설정 문서 갱신이다. 커밋 4는 불일치 감지·복구다. 강등 삭제와 불일치 복구는 커밋 1의 재고정 및 CAS를 함께 쓴다.
 
 ### 브랜치 view의 검색 제외
 
@@ -36,14 +36,13 @@
 
 **현재 동작.** 기준 및 T의 일반 첫 검수는 같은 job·engine·입력 proof에서 두 슬롯을 쓴다. [`_invoke_review_plan`](../../memvane/wiki/verify/wiki_verify_worker.py#L625)의 예약 후 provider 응답과 [`_obtain_verdict`](../../memvane/wiki/verify/wiki_verify_worker.py#L1171)의 `_verdict` 저장 전에 죽으면, [`recover_dead_claims`](../../memvane/wiki/pipeline/queues.py#L239)가 기존 claim을 큐로 되돌리고 [`_reserve_paid_slot`](../../memvane/wiki/pipeline/source_results.py#L27)이 남은 두 번째 슬롯을 허용한다. 기존 job이 queued/claimed/deferred인 동안 [`_classify_payload`](../../memvane/wiki/pipeline/review_reload.py#L575)는 `open`이다. 첫 미응답 직후의 추가 비용은 기존 재시도 1회이고, 이력 공백과 새 보정 비용은 0이다. 두 번째 미응답 직후에는 `segmentEntries=2`여도 아직 `terminal`과 job 종결이 없을 수 있다. 다음 진입에서 provider 호출 0회로 stall을 기록하고 원래 job이 닫힌 뒤에만 별도 보정을 평가한다.
 
-**사용자 결정 필요.** T에서 넘어온 과금 미상 첫 검수가 기존 두 슬롯까지 소진된 뒤의 처리.
+**확정 · 종결된 미응답 검수 보정.** 최초 호출과 기존 재시도가 둘 다 응답 없이 끝나 원 job이 종결된 카드는 보정 검수 1회를 연다. 1.1.17에서 이관한 카드와 1.1.18에서 같은 상태에 도달한 카드에 동일한 상태 판정을 적용한다(H19/H21). 보정 통과 시 `verified`·fresh recall 후보로 복귀한다. 판정 불가 또는 보정 미응답은 `generated`·비노출로 정산한다. 새 유료 진입은 정확히 1회이며 이 보정 자체는 재시도하거나 다른 보정을 생성하지 않는다. 게시가 Git 추적 바이트를 바꾸면 unstaged 변경이 생기고 제품은 stage하지 않는다.
 
-- **추천 · 종결된 job의 보정 검수.** 기존 재시도 1회는 그대로 사용하고, 소진 증거가 있는 `generated`만 별도 보정한다. pass면 `verified`·fresh recall 후보 복귀, 그 외 기존 검수 정산으로 비노출. 소진 뒤 추가 검수 1회와 첫 보정 미응답 시 같은 job의 재시도 1회. 검수 게시가 추적 바이트를 바꾸면 Git 쓰기 선택에 따라 unstaged 변경, stage는 0이다.
-- **기존 동작 유지.** 원래 job의 재시도 1회는 동일하며, 소진 뒤 `generated`·recall 비노출·추가 유료 0회·Git 파일 변경 0. 새 원문 또는 명시적 재검수는 독립 입력이다.
+compile owner는 같은 생애·입력에서 원 일반 검수의 최종 상태·claim 없음·두 미응답 진입의 소진 증거, 판정 부재, 같은 입력의 다른 열린 검수와 보정 키 부재를 한 원장 쓰기 트랜잭션에서 CAS한다. 출시 버전이나 변환 마커 전후는 보정 조건에 넣지 않는다. 명시적 미응답 소진은 두 진입을 세되 확정 무과금 환급·응답이 돌아온 실패·provider/환경 대기·별도 단일 진입의 종료를 제외한다. 새 writer는 실제 진입과 반환/환급을 같은 입력의 시도 영수증에 남긴다. 이관 시에는 닫힌 원 job과 정확히 일치하는 attempt key/proof, 두 비환급 슬롯, terminal 소진, 판정 부재를 함께 본다. `paid_attempt`의 응답 기록, transport 또는 환경 종료와 구별할 수 있을 때만 두 미응답 상태로 이관한다. `requeue_exhausted`나 claim 횟수만으로 판정하지 않는다. 증거가 불충분하면 이유를 남기고 같은 입력의 보정을 정산한다.
 
-compile owner는 같은 생애·입력의 T 첫 검수에 대해 원 job의 최종 상태·claim 없음·`terminal` 및 두 진입의 정확한 증거, 같은 입력의 다른 열린 검수 부재, 보정 키 부재를 한 DB 쓰기 트랜잭션에서 CAS한다. 슬롯 소진이 입증되지 않은 drop, provider/환경 대기, 남은 재시도 또는 검수 결과가 있는 행은 인계하지 않는다. 이전 job을 재개 불가로 묶는 전환 영수증과 보정 job을 같은 트랜잭션으로 쓴다. 예약 직전 claim 확인과 자동 등록은 이 영수증을 읽고 해당 proof의 기존 경로에 새 claim·예약을 주지 않는다. verify가 먼저 claim했거나 기존 job을 큐로 복귀시켰다면 CAS가 실패하며 보정 job 생성은 0이다. 먼저 확정한 보정과 이전 재시도를 같은 시점에 실행할 수 없다.
+이전 job의 재진입을 차단하는 인계 영수증과 보정 job을 같은 트랜잭션에서 확정한다. 예약 직전 claim 확인과 자동 등록은 그 영수증을 읽는다. verify가 기존 job을 먼저 claim했거나 큐에 되돌렸다면 인계 CAS가 실패하고 보정 키는 생성되지 않는다. 기존 재시도 슬롯이 남은 H13에서 기존 경로를 유지한다. 열린 두 번째 슬롯이 아직 job 종결로 이어지지 않은 H20도 보정 0이다.
 
-보정 키는 생애·입력 SHA·정렬한 인용 revision 및 보정 목적이며 engine 또는 branch 이름 변경만으로 키가 늘지 않는다. 보정 job은 고정한 실행 proof에서 일반 검수의 두 슬롯으로 재개하고, 두 번째 미응답은 `review_recovery_interrupted`로 정산한다. 보정 키를 사용한 증거는 해당 생애에 보존한다. 별도 `_regenerationReview` 단일 진입과 `single_entry_exhausted`, 일반 추출의 revision 단위 source guard는 기존 의미로 유지한다. 결과 저장 뒤에는 게시만 이어 쓴다.
+보정 키는 생애·입력 SHA·정렬한 인용 revision·보정 목적이다. 엔진·branch 이름·기본 입력 한도만 바뀌어 보정 키가 늘어나지 않는다. 전용 job은 예약 후 확정 무과금 증거가 없으면 그 1회 진입을 소비하며, 응답 없이 중단되면 `review_recovery_interrupted`로 종결한다. 확정 무과금 환급만 같은 job을 다시 열 수 있다. 저장된 판정은 게시만 이어 쓴다. 전용 job의 소진·남은 증거는 같은 생애에 남기고 보정의 입력으로 다시 쓰지 않는다. 기존 일반 검수 두 슬롯과 `_regenerationReview` 단일 진입은 계속 별도 목적이다.
 
 ### 삭제 보류 카드의 강등과 재검수
 
@@ -55,15 +54,18 @@ intake의 [`_settle_revision_guards`](../../memvane/wiki/intake/discovery_policy
 
 강등 intent와 전용 검수 행을 묶어 `generated` 게시와 검수 활성화를 재개 가능하게 한다. 최신 인용·provenance와 실제 검수 입력의 coverage를 기록한다. 전체 입력의 pass는 최신 인용으로 `verified`, 전체 입력의 확정 fail은 원본을 `retired-wiki/`에 보관하고 활성 카드를 삭제한다. 경합은 저장된 판정을 옛 입력에 묶고, inconclusive/invalid는 generated 사유로 정산한다. 전용 행은 일반 첫 부정 재검수·재생성으로 넘기지 않는다. 삭제는 [`retire_card`](../../memvane/wiki/lifecycle/wiki_source_retire.py#L558)와 [`retire_detach_and_commit`](../../memvane/wiki/lifecycle/prune_unlink.py#L445)의 소유·파일 CAS·보관 계약을 이용한다.
 
-같은 설정에서 추출과 검수는 같은 `compile.maxSourceChars`를 읽는다([추출](../../memvane/wiki/compile/wiki_compile_worker.py#L993), [검수](../../memvane/wiki/verify/wiki_verify_worker.py#L670)). 따라서 기본값 12,000에서 잘린 원문은 같은 설정의 검수에서도 잘린다. 기본안에서 강등 대상으로 증명된 `held_truncated` 카드 전부는 검수 없이 generated가 되고 recall에서 빠진다. 전용 강등은 `recallVerifiedOnly` 설정과 무관하게 후보 적격성을 해제하므로 기존 verified attestation을 다시 붙이지 않는다.
+**확정 · 공통 원문 한도 50,000자.** 추출과 검수가 공유하는 `compile.maxSourceChars`의 기본값을 12,000자에서 50,000자로 바꾼다. 설정에 명시한 값은 그대로 적용한다. 새 검수 전용 키는 추가하지 않는다. 앞으로 실행되는 추출과 검수 모두 최대 입력이 길어져, 더 긴 원문에 대한 호출당 토큰 비용이 늘 수 있다. 다른 목적으로 쓰는 recall·검색 본문·dedup의 12,000자 등은 범위 밖이다.
 
-**사용자 결정 필요.** 절단된 원문의 검수 입력.
+`held_truncated`의 강등 대상 중 현재 원문이 유효 한도에 완전히 들어오는 카드는 전용 검수 1회를 실행한다. pass면 최신 revision으로 `verified`·fresh recall 후보, 확정 fail이면 보관 후 삭제한다. 한도를 넘어가는 카드는 `generated`·검색 제외로 정산한다. 추출과 검수 호출은 0이고 별도 작업이 없으면 다음 pass에서도 같은 상태다. 이 전환의 비용은 검수에만 든다. 원래 답을 만든 시점의 coverage와 새 입력의 coverage를 따로 보존한다. 설정이 커졌다는 이유로 과거의 절단된 답을 전체 원문을 본 결과로 승격하거나 그 부정 판정만으로 삭제하지 않는다.
 
-- **추천 · 기존 설정 적용.** 현재 한도에서는 `generated`·recall 비노출·유료 0회, 기존 한도 상향 후 전체 입력의 검수 1회로 pass면 `verified`·fresh 후보, fail이면 보관 삭제·비노출. Git 쓰기 허용 시 강등/게시/삭제한 추적 경로는 unstaged로 바뀌고 stage는 0이다.
-- **더 큰 단일 검수 입력 · 새 settings 키 사용자 결정.** 검수 전용 한도가 전체 프롬프트를 허용하면 검수 1회, pass면 `verified`·fresh 후보, fail이면 보관 삭제·비노출. 계속 초과하면 `generated`·비노출·0회. Git 쓰기 허용 시 변경한 추적 경로만 unstaged이고 stage는 0이다.
-- **`sourceSpans` 구간 검수.** 전체 SHA·절대 위치·모든 주장에 필요한 문맥이 증명되면 검수 1회로 pass만 `verified`·fresh 후보, 그 외 `generated`·비노출. 증거가 없으면 `generated`·비노출·0회. Git 쓰기 허용 시 강등·게시한 추적 경로에 unstaged 변경만 생긴다.
+**구현 범위.** [제품 기본값](../../memvane/settings/types.py#L191), [설정 유효화](../../memvane/settings/config.py#L511), [테스트용 기본값 헬퍼](../../memvane/wiki/compile/wiki_compile_defaults.py#L111) 및 [추출](../../memvane/wiki/compile/wiki_compile_worker.py#L993)·[검수 및 attempt 정산](../../memvane/wiki/verify/wiki_verify_worker.py#L670)·[discovery](../../memvane/wiki/intake/discovery_policy.py#L158)·[lifecycle](../../memvane/wiki/lifecycle/prune_unlink.py#L33)의 원문 한도 fallback을 같은 기본값에서 읽도록 한다. [compile README의 12,000자 유지 근거](../../memvane/wiki/compile/README.md#L48)를 50,000자 운영 이유·비용·업그레이드 규칙으로 교체한다. [설정 문서](../settings.md#위키-모델과-effort)에 공통 설정 키, 기본값, 명시값의 우선순위, 추출·검수 비용과 업그레이드 동작을 설명한다. 이 문서는 구현 범위만 확정한다.
 
-아래 Git 결정에서 차이를 만드는 자동 쓰기를 허용하지 않으면 위 세 선택지의 추적 파일 변형은 중지하고 후보 적격성만 해제한다. 해당 입력에서 파일 쓰기가 필요한 검수 진입도 열지 않는다(기존 파일 상태, recall 비노출, 유료·Git 변경 0).
+#### 한도 변경과 재과금 방지
+
+- source revision은 전체 파일의 collection·경로·SHA·길이로 비교한다. [추출 영수증 키](../../memvane/wiki/pipeline/types.py#L67)와 카드 원문 검증은 한도를 포함하지 않는다. 기본값 변경은 원문 수정 이벤트나 force recompile을 일으키지 않는다. 기존 카드의 verified 상태, 성공·빈 후보·실패·정책 종결 영수증과 discovery 진행은 같은 revision이면 계속 읽는다. 12,000자 기준에서 증명된 카드나 작업을 50,000자 기준의 새로운 extraction 대상으로 일괄 적재하지 않는다. 예외는 확정된 `held_truncated` 전용 검수와 별도 증거가 있는 drift 복구다.
+- 업그레이드 fence에서 기존 대기/진행 job의 입장 proof와 유효 입력 한도 및 관측된 절단 여부를 고정한다. 실제 기록의 입력 한도를 우선하며, 값이 없으면 설정 명시값이나 구 기본값 및 기존 attempt proof가 일치할 때만 과거 한도를 복원한다. 호출 전부터 대기한 작업은 이미 적재된 원래 작업으로, 영수증이 없고 적격일 때 구 입력으로 기존 1회만 시작한다. 유료 응답이나 frozen checkpoint가 있으면 기존 답과 coverage로 기존 writer·형제 cursor·판정 게시만 잇는다. 새 기본값은 저장된 답에 대한 새 추출·split을 열지 않는다.
+- 진행 검수의 [paid proof](../../memvane/wiki/verify/wiki_verify_worker.py#L589)는 입력 한도를 포함한다. 대기·미응답 재개·판정 저장 후 정산은 동일 job·입력 한도로 이어 쓴다. 50,000자 hash로 attempt 행을 새로 만들어 이미 쓴 슬롯을 초기화하지 않는다. 확정 판정을 다시 과금 없이 게시하고, 과거 실행 proof를 정확히 잇지 못한 미결 작업은 원장에 사유를 남겨 기본값 변경만으로 재진입하지 않는다.
+- prefix 기반 `verify` 억제는 [원래 입력 창](../../memvane/wiki/intake/discovery_policy.py#L187)을 읽는 경로가 있다. worker·discovery·lifecycle이 기존 억제의 입증된 전체 revision과 당시 창으로 비교하도록 한다. 해당 창을 50,000자로 재계산해 억제 유실을 만들거나, 앞 12,000자가 우연히 같은 새 파일 revision까지 막아서는 안 된다. 전체 revision을 증명할 수 없는 과거 prefix만으로 새 revision을 정산하지 않고, 업그레이드 이벤트만으로 과거 원문을 큐잉하지 않는다. 실제 원문 변경과 명시적 재컴파일은 새 작업이다.
 
 ### 원장과 디스크 카드의 불일치
 
@@ -83,19 +85,11 @@ main owner는 intent 복구 후 source receipt skip보다 먼저 관측한다. �
 
 대상 카드가 정확히 다시 쓰일 후보로 돌아오지 않으면 `drift_target_unreturned`로 원래 대상과 proof를 정산한다. 대상 파일과 frontmatter는 유지하고 stale 후보는 제외한다. 이 부재만으로 대상 삭제·추가 추출을 열지 않으며 이 작업의 일반 supersession이 대상 파일을 지우는 것도 막는다. 다른 적격 반환 후보는 기존 checkpoint에서 정산한다. 새 원문 revision 또는 명시적 재생성에서 새 판단을 한다(D15).
 
-**사용자 결정 필요.** 증명된 불일치의 유료 재추출 범위.
+**확정 · 정답본과 검수 후보가 없는 불일치는 자동 재생성.** 현재 원문의 revision과 소유 증거가 유효할 때 원문 단위로 새 추출하고 적격 반환 후보의 정상 게시·검수를 이어 쓴다. 같은 응답의 형제 카드도 create/replace 대상으로 처리한다. pass는 `verified`·fresh recall 후보, 대상 미반환은 기존 상태·비노출로 정산한다. split·재시도 없는 정상 경로의 유료 호출은 추출 1회와 새 검수 `R`회이며, 추가 split/retry/dedup은 다른 경계로 계수한다. 자동 재생성은 대상 외 추적 카드도 변경·삭제할 수 있고 새 카드는 untracked로 남을 수 있다.
 
-- **추천 · 원문 단위 자동 복구.** 같은 원문의 적격 반환 카드도 create/replace·검수되고 pass면 `verified`·fresh 후보, 대상 미반환은 기존 상태·비노출로 정산. 유료 추출 1회+새 검수 `R`회(추가 split/retry/dedup은 별도). Git 쓰기 허용 시 대상 외 추적 카드도 unstaged 변경·삭제, 새 카드는 untracked가 될 수 있으며 stage는 0이다.
-- **정확한 후보 복원·검수까지만 자동.** 후보 없는 카드는 파일 상태 유지·recall 비노출·유료 0회·Git 변경 0. 명시적 재컴파일 뒤에는 같은 원문 전체 결과가 위 상태·비용과 Git 영향으로 연결된다.
+**확정 · Git 관리 카드 파일의 복구·강등 쓰기를 허용한다.** 일반 위키 생성·검수와 dedup keeper도 이미 [첫 카드 게시](../../memvane/wiki/verify/review_queue.py#L113), [검수 게시](../../memvane/wiki/verify/wiki_verify_worker.py#L827), [dedup 게시](../../memvane/wiki/dedup/wiki_dedup_resolve.py#L116)에서 같은 종류의 Git 변경을 만든다. 이번 결정은 복구·강등이 더하는 쓰기를 다룬다. exact 복원은 `verified`·fresh 후보·유료 0회이고, 새 검수나 추출은 해당 작업의 상태와 비용을 따른다. 제품은 자동 stage하지 않는다. 추적 카드의 unstaged 변경으로 충돌하는 `switch`/`checkout`·`pull`/`rebase`가 거절될 수 있고, 이후 사용자의 `commit -a`/`add .`에 카드가 포함될 수 있다.
 
-**사용자 결정 필요.** Git 추적 카드 복구·강등이 worktree 차이를 만드는 경우.
-
-- **추천 · 현재 branch 증거의 CAS 쓰기 허용.** exact 복원은 `verified`·fresh 후보·유료 0회, 새 검수·추출은 각 결정의 비용과 결과를 따른다. 사용자 Git 작업에서 충돌하는 추적 카드의 unstaged 변경 때문에 `switch`/`checkout`이나 `pull`/`rebase`가 거절될 수 있고 `commit -a`/`add .`에 카드가 섞일 수 있다. 제품 stage는 0이다.
-- **자동 dirty write 없이 후보 제외.** 차이를 만들 추적 카드의 파일 상태를 유지하고 stale 후보를 제외한다. 유료 0회·Git 변경 0, 복구 때문에 checkout을 막거나 커밋에 카드 변경을 섞는 일은 없다. 사용자가 일치하는 카드·원문을 checkout하면 proof 확인 뒤 fresh 후보에 복귀한다.
-
-Git 변경을 허용하지 않을 때 쓰기할 대상이 추적 카드이고 수정이 필요한 입력은 신규 유료 작업으로 예약하지 않는다. 원문 단위 응답을 이미 가진 경우 추적 형제의 파일 변경도 건너뛰고 진행 영수증에 남긴다. 이 보호는 이미 지불한 응답을 폐기하는 근거가 될 수 없다.
-
-D11의 허용 선택에서는 상대 branch에 대상 카드의 다른 바이트가 있을 때 실제 `git switch` 실패를 기록한다. 제품은 사용자의 Git 작업을 자동으로 수행하지 않는다. 실패 뒤 기존 branch에서 정산된 복구 출력과 비용을 재사용한다. 사용자가 정상 Git 작업으로 차이를 해소하고 전환하면 새 view를 관측한다. 차이 해소 전까지 같은 branch의 추가 유료 0이다.
+D11에서는 상대 branch에 대상 카드의 다른 바이트가 있을 때 실제 `git switch` 실패를 기록한다. 제품은 사용자의 Git 작업을 자동으로 수행하지 않는다. 실패 뒤 기존 branch에서 정산된 복구 출력과 비용을 재사용한다. 사용자가 정상 Git 작업으로 차이를 해소하고 전환하면 새 view를 관측한다. 차이 해소 전까지 같은 branch의 추가 유료 0이다.
 
 ## 상태 조합표
 
@@ -124,9 +118,10 @@ D11의 허용 선택에서는 상대 branch에 대상 카드의 다른 바이트
 | H15 | T · 태그 owner가 실제 1.x 이관을 실행한 상태, provenance 미증명 | 이관 이력 미확인으로 정산. current-history 수에 포함하지 않음 | 0/0/0 |
 | H16 | N/T · 실제 verify pass stamp → terminal verify job·audit의 보존 정리 전/후. verified 출력 SHA≠최초 생성 SHA | UI는 정확한 연결 증거 회수 또는 `current_history_missing` 표시. 이미 verified라 자동 generated reload 등록 0, legacy 0, 기존 상태 유지 | 0/0/0 |
 | H17 | N/T · sourceRevisions 없는 기계 카드의 비-schema3 lifecycle backfill 게시 및 reload, schema3 거절 각각 | 비-schema3는 전이 연결, generated이고 실제 새 검수 입력이 준비된 경우에만 검수 1. 기존 exact 결과는 재사용. schema3는 게시·새 행 0 | 새 검수 0/1/0 · 기존 결과/거절 0/0/0 |
-| H18 | N · H19 보정 job 생성 직후 / 첫 보정 진입 미응답 / 두 번째도 미응답 / 판정 커밋 뒤 중단 각각 | 호출 전 같은 보정 job 첫 슬롯 / 같은 job 두 번째 슬롯 / `review_recovery_interrupted` 정산 / 게시 재개. 원 job 재진입·두 번째 보정 키 0 | 각각 0/1/0 · 0/1/0 · 0/0/0 · 0/0/0 |
-| H19 | T→N · T 첫 검수의 두 미응답 진입 후 guard의 terminal 확정 및 원 job 최종 종결, verdict 없음 | 추천은 기존 종결 행 CAS + 보정 키·job 각 1 → pass면 verified·fresh 후보. 대안은 generated·비노출 유지. 기존 job 호출 0 | 추천 정상 0/1/0 · 대안 0/0/0 |
-| H20 | T→N · `segmentEntries=2`지만 기존 claim/queued 행은 아직 열린 상태, 이후 원 job이 stall로 정산 | 원 job은 guard에서 추가 provider 진입 없이 종결. 열린 동안 H19의 보정 작업 0, 원 job 최종 닫힌 뒤에만 같은 판정 proof로 이관 가능 | 0/0/0 |
+| H18 | N · H19/H21 보정 job 생성 직후 / 확인된 무과금 / 유료 보정 진입 미응답 / 판정 커밋 뒤 중단 각각 | 기존 job으로 첫 슬롯 / 환급한 동일 슬롯 / `review_recovery_interrupted` 종결 / 저장 판정 게시. 기존 job 재진입·새 보정 키·미응답 뒤 재호출 각각 0 | 각 0/1/0 · 0/1/0 · 0/0/0 · 0/0/0 |
+| H19 | T→N · T 일반 검수 두 미응답, terminal 증명·원 job 최종 종결·판정 없음 | 보정 인계와 신규 job 각각 1. 생애·입력의 보정 검수 1회, pass면 verified·fresh 후보. 기존 호출 및 다음 동일 pass 보정 각각 0 | 0/1/0 |
+| H20 | N/T · `segmentEntries=2`지만 기존 claim/queued 행은 아직 열린 상태, 이후 원 job이 stall로 정산 | 원 job은 guard에서 추가 provider 진입 없이 종결. 열린 동안 보정 작업 0, 닫힌 뒤에만 H19/H21의 상태 판정 | 종결 pass 0/0/0 |
+| H21 | N · 1.1.18 일반 검수가 새로 생겨 두 번 미응답으로 소진·종결. 또는 같은 terminal 상태이지만 원 사유가 quota·응답 오류 등인 대조 입력 | 미응답 소진이면 H19와 같은 보정 인계·검수 1회. 반환된 오류·대기·불명 증거는 미응답 둘로 분류하지 않는다. 구/신 writer 표지 조회 0 | 대상 0/1/0 · 대조 0/0/0 |
 
 ### 영속 쓰기 사이의 중단과 재부팅
 
@@ -150,6 +145,18 @@ D11의 허용 선택에서는 상대 branch에 대상 카드의 다른 바이트
 | P16 | T→N · T owner가 실제 claim을 보유한 동안 N 진입 → T 종료 및 epoch 변경 | 생존 시 `upgrade_owner_active` 1과 변환·정리·신규 큐잉 각각 0. 종료 증명 뒤 기존 claim을 정산하고 마커 1 | 0/0/0 |
 | P17 | T→N · 배치 변환이 필요한 상태에서 retention 시도(변환 fence 획득 전/진행 중/완료 뒤) | fence 전후에 삭제 순서를 검증. 변환 시작 뒤 마커 전 증거 제거 0, 완료 뒤 이관 증거 1과 고아 0 | 0/0/0 |
 | P18 | N · 전이 게시의 파일 교체 → 전이+image+작업 완료 트랜잭션 직전 및 직후 중단 | txn 재개 또는 완료 재인식. exact 출력만 전이·image·영수증 각각 1, 다음 미확정·drift 0 | 0/0/0 |
+### 공통 원문 한도 업그레이드
+
+| 칸 | writer · 12,000 → 50,000 업그레이드 입력 | 기대 결과 | 유료 |
+|---|---|---|---|
+| U01 | T→N · 12,000자 설정에서 게시 및 검수를 완료한 카드, 원문 길이 ≤12,000 / 12,000 초과 각각, 전체 revision은 동일 | 안정적 기존 상태·fresh recall 유지. 기본값만 바뀐 새 source 작업·검수 0 | 0/0/0 |
+| U02 | T→N · 같은 전체 revision의 성공·빈 후보·실패·정책 종결 추출 영수증과 겹치는 source 발견 이벤트 각각 | 영수증과 discovery 진행 재사용. 원문 변경 이벤트·새 추출 작업 0, 구 영수증 삭제 0 | 0/0/0 |
+| U03 | T→N · 기존 source job에 유료 응답 checkpoint, 일부 형제 게시. 구 입력에서 원문 절단된 경우 포함 | 저장 답·실제 coverage·형제 cursor로 남은 writer를 계속한다. 새 한도로 답을 다시 가정하거나 추출·split을 열지 않는다. 남은 후보가 요구하는 미실행 검수만 진행 | 0/R/0 (기존 미실행 검수만, 추가 split 0, dedup 별도) |
+| U04 | T→N · 구 기본값의 대기 source/verify 작업, 해당 증거에 첫 예약 없음 | 영수증과 판정이 없고 아직 적격이면 기존 작업을 구 유효 한도로 실행. 업그레이드 명목의 두 번째 작업 0 | 원래 추출 1/0/0 또는 원래 검수 0/1/0 |
+| U05 | T→N · 구 한도의 추출·검수 예약 후 응답 전 중단, 새 기본값과 설정 값 힌트가 다름 | 저장 또는 입증한 구 proof의 남은 기존 슬롯만 사용. 슬롯 소진은 0. 원래 proof를 못 잇는 입력은 이유 정산 후 다시 유료 큐를 만들지 않는다 | 기존 여유 추출 1/0/0 또는 검수 0/1/0 · 소진/미증명 0/0/0 |
+| U06 | T→N · 검수 결과를 저장한 claim 또는 terminal 검수 증거·구 prefix 억제, 전체 revision 유지. 동일 앞부분이지만 뒷부분이 바뀐 대조 입력 포함 | 저장 판정은 게시만 이어 쓰고 정확히 증명된 억제에는 구 창을 적용. 새 revision에 12,000자 prefix만으로 옛 억제를 승계하지 않는다 | 업그레이드 0/0/0 · 대조 입력의 실제 수정 추출 1/0/0 및 정상 후속 검수 |
+| U07 | T→N · 구 창의 `held_truncated`와 같은 원문, 명시값 없는 50,000자 기본값 도입. 50,000자 정확히 / 50,001자 각각 | 한도 이내는 강등 검수 1회, 초과는 generated·검색 제외로 정산. 과거 답의 coverage는 유지한다. 모두 새 추출 0 | 이내 0/1/0 · 초과 0/0/0 |
+| U08 | T→N · 실제 원문 변경 또는 명시적 재컴파일. 설정 미기재 / 명시 12,000자 / 별도 명시값 각각 | 신규 적격 입력에서만 새 추출. 미기재의 유효 한도는 50,000자, 명시값은 그대로 쓰고 일반 후속 검수도 같은 값 사용 | 정상 최초 추출 1/0/0 및 실제 적격 후속 검수 수 |
 
 ### Git·게시·경로 경합
 
@@ -173,32 +180,32 @@ D11의 허용 선택에서는 상대 branch에 대상 카드의 다른 바이트
 |---|---|---|---|
 | S01 | N/T · `record_after` 즉시 `held_ratio`(경계 아래·정확히 절반·초과), 또는 `pending` → 재작성 카드 검수 통과 → 실제 Git이 옛 카드를 복원해 확대된 census에서 `_settle_one`이 `held_ratio` 기록 | 초과일 때만 강등 모수, generated → pass면 최신 verified, 예전 인용 verified 0. settle 분모는 기존·현재 중 큰 값 | 강등 검수 0/1/0 (카드당) · 미해당 0/0/0 |
 | S02 | N/T · `held_ratio`, 완전한 증거의 fail | generated → 보관 및 삭제, 기존 두 번째 부정·재생성 경로 호출 0 | 0/1/0 |
-| S03 | N/T · `held_truncated`, 추출과 검수의 동일 `maxSourceChars`, 안정적인 강등 모수 | 모수 전원 generated·recall 비노출로 정산. 검수·삭제 0, 옛 verified 0 | 0/0/0 |
+| S03 | N/T · 유효 원문 한도를 넘어 `held_truncated`, 기본 50,000자 초과 또는 명시한 공통 한도 초과 | 증명된 대상은 generated·검색 제외로 정산. 검수·삭제·다음 동일 입력 재시작 0 | 0/0/0 |
 | S04 | N/T · `incomplete`/불완전 keep 또는 `held_no_rewrite`/`held_review_failed`/미증명 소유 각각 | 합격 모수 밖 사유별 집계, 기존 이미지와 상태 유지, stale 최종 반환 0, 강등·삭제 0 | 0/0/0 |
 | S05 | N · 강등 intent+행 커밋 → 교체 직전, 교체 → verify claim 가능 전 각각 | 생성 중간 상태를 검색에서 제외, 검수 행 하나를 활성화해 재개 | 0/1/0 |
 | S06 | N · 검수 시작/결과 저장 뒤 원문·카드·binding 변경(각 실행) | 옛 입력 verdict 게시/삭제 0. 해당 작업 종결 → 새 입력만 독립 판단 | 시작 전 0/0/0 · 결과 도착까지 0/1/0 |
 | S07 | N · fail 저장 → retire intent/보관 → active 분리 → 영수증 확정 사이 각각 | P10 경계 규칙 재사용, 동일 fail로 삭제 재개 | 0/0/0 |
 | S08 | N · inconclusive/invalid·quota 미도래·검수 비활성(각 실행) | verdict 수신은 generated 사유로 정산. quota는 기존 due까지 새 행 0. 비활성은 설정 변경 대기 | 수신 0/1/0 · 미도래/비활성 0/0/0 |
 | S09 | T→N · T 보류·정상 큐 seed, N의 보류 증거 전환 중단, 같은 원문에 정상 검수/dedup 작업이 먼저 있음 | 대상 변경 전 기존 작업을 재개·정산하고 다시 대조. 일치할 때만 새 강등 작업 1 | 동일 기저 작업 외 강등 검수 0/1/0 또는 대상 변경 0/0/0 |
-| S10 | N/T · S03 이후 설정 상향 또는 승인된 검수 전용 단일 입력 상향 각각, 전체 원문과 프롬프트가 한도 이내/밖 | 이내는 pass 시 verified·fresh 후보, fail 시 보관 삭제. 초과는 generated 유지·비노출 | 이내 0/1/0 · 초과 0/0/0 |
-| S11 | N · 구간 검수 선택, 현재 전체 SHA와 모든 주장 인용·절대 위치의 증명 유/무 | 증명 완료 및 pass는 verified·fresh 후보. 확정 부정 포함 나머지는 generated·비노출, 부분 증거로 삭제 0 | 증명 0/1/0 · 증거 불가 0/0/0 |
+| S10 | T→N 또는 N · `held_truncated`의 현재 revision이 공통 한도 내로 들어온 상태, U07 포함 | 대상별 전용 검수 하나만 활성화. pass는 최신 verified·fresh 후보, 전체 입력의 확정 fail은 보관 삭제. 이전 추출 결과 재사용 | 0/1/0 |
+| S11 | N · S10 전용 검수의 첫 진입 미응답 또는 결과 저장 후 재개, 초과 판정과 동일 입력 대조 | 미응답은 generated·비노출 종결, 저장 결과는 게시/삭제만 재개, 초과는 검색 제외 유지. 두 번째 보정이나 검수 재등록은 0 | 경계 이후 0/0/0 |
 | S12 | N/T · supersession scan 중 마감, 기존 `_scan_timed_out`의 retry/더 긴 예산도 각각 | 쓰기·강등 없이 커서 새 관측. 동일 무진전 반복이면 `supersession_scan_unproved`로 정산, 작업 증식 0 | 0/0/0 |
 | S13 | N/T · 후보 또는 source의 대소문자·Unicode·hardlink·symlink 별칭, 증명 가능/모호 각각 | canonical 동일 대상은 한 번만 S01/S03으로 넘김. 모호한 경로는 `supersession_scan_unproved`, 동명이인 쓰기·삭제 0 | 판정 pass 0/0/0 |
 | S14 | N/T · supersession scan의 EACCES/EIO/노드 변화, 재관측 회복 유/무 | 오류로 누락된 목록에서 강등하지 않음. 안정되면 이어 판정, 반복 오류는 `supersession_scan_unproved`, 변경 0 | 경합 pass 0/0/0 |
 | D01 | N/T · 최신 생애·브랜치 증거의 이미지 SHA 일치, inode/dev 둘 다/각각 변함 | 내용 drift 0. inode를 현재 정규 파일로 원장 CAS 재고정. dev만 바뀌면 갱신 불필요. D12/D13의 삭제 경로가 재개 가능 | 0/0/0 |
-| D02 | N/T · Git 전환 뒤 원문은 현재 B, 카드만 옛 revision. B 원문과 일치하는 완료 이미지가 있고 파일 쓰기 허용 | drift 1 → B 결과 CAS 복원, card_image 재고정·최신 인용, 다음 pass drift·stale 각각 0 | 0/0/0 |
+| D02 | N/T · Git 전환 뒤 원문은 현재 B, 카드만 옛 revision. B 원문과 일치하는 완료 이미지가 있음 | drift 1 → B 결과 CAS 복원, card_image 재고정·최신 인용, 다음 pass drift·stale 각각 0 | 0/0/0 |
 | D03 | N/T · 현재 생애로 설명되지 않는 이미지, 증명된 후보·검수 입력은 완전, 완료 출력 없음 | drift 1 → generated → 유효 pass의 verified+image 재고정+영수증 한 번. 다음 pass drift·stale·추가 호출 0 | 0/1/0 |
-| D04 | N/T · drift와 정상 원문 추출 영수증, 복원·검수 후보 없음. 같은 원문에 복구 대상과 정상 반환 카드가 여럿 | 원문 단위 응답 한 번, 대상 및 적격 형제 create/replace·검수, 다른 unreturned는 정상 supersession 판정. 대상 pass와 image 정산 뒤 drift·stale 0. 자동 범위 밖 선택은 파일 유지·stale 제외 | 자동 1/R/0 · 승인 전 0/0/0, 일반 split/retry/dedup은 별도 |
+| D04 | N/T · drift와 정상 원문 추출 영수증, 정답본·검수 후보 없음. 같은 원문에 복구 대상과 정상 반환 카드가 여럿 | 원문 단위 자동 재생성. 대상·적격 형제 create/replace·검수, 다른 unreturned는 정상 supersession 판정. 대상 pass·image 정산 뒤 drift·stale 0 | 1/R/0, 일반 split/retry/dedup은 별도 |
 | D05 | N/T · 보관·dedup 삭제·사용자 unlink로 live 경로 부재(각 실행) | 부재 사유 정산, 동일 revision 자동 재생성 0 | 0/0/0 |
 | D06 | N/T · 비교 도중 ref/HEAD/index 변경·alias·마감·접근 오류(각 실행) | uncertain으로만 계수, 쓰기 0 → 안정되면 해당 D칸으로 재개 또는 동일 실패 종결 | 경합 pass 0/0/0 |
 | D07 | N · 복구 작업 commit → 큐 반영, 파일 교체 → 이미지·작업 완료 트랜잭션 전, view head → wake ACK 전 각각 | 동일 작업 재개, 게시·image·영수증 확정 1, 정산 뒤 drift 0. 커밋 전 재개 시 P18의 동일 CAS | 결과 저장 이후 0/0/0 |
 | D08 | T→N · `card_image` 부재/잘못된 생애/명시적 `unowned_card`, 원문 최신 각각 | `drift_unproved` 종결 1, 활성 작업·자동 복원·삭제 0. 새 source revision·checkout/소유 proof·명시적 재생성에서 다시 판정 | 0/0/0 |
 | D09 | N/T · 기존 원장 마지막은 A, 동일 checkout에서 검수 증거가 있는 B의 카드와 일치하는 B 원문으로 전환 | B 이미지로 원장만 재고정. drift 0·fresh recall 후보·Git 변경 0, A 증거 유지 | 0/0/0 |
 | D10 | N/T · (a) 증명된 A↔B 반복 (b) 한 proof는 D14에서 보정 (c) 같은 proof로 branch rename·detached 전환·ref 삭제 후 동일 OID checkout·이름 재사용 각각 | a) 정상 전환의 drift·유료·Git 변경 0. b) 이미 보정한 값의 0회 복원 및 Git 차이 계수. c) 새 view 권한을 현재 checkout에서 확인하고 같은 생애·증거의 보정 키 0, 같은 이름/다른 proof는 재검증 | 증명된 전환 0/0/0 · b 보정까지 총 0/1/0 |
-| D11 | N · B의 추적 카드 복구로 HEAD와 다른 unstaged 이미지가 생기고 다른 branch Git 버전도 다름, 실제 `git switch`·`commit -a`·`git add .` 각각; Git 변경 금지 선택도 실행 | 허용은 fresh 후보, unstaged 1·제품 stage 0; 충돌 switch 거절 및 이전 branch 유지, 같은 pass 추가 과금 0. Git 차이 해소 후 새 view로 수렴. 별도 fixture의 commit/add는 카드 포함을 확인. 금지는 stale 후보 제외·Git 변경 0·전환 가능 | 0/0/0 |
+| D11 | N · B의 추적 카드 복구로 HEAD와 다른 unstaged 이미지가 생기고 다른 branch Git 버전도 다름, 실제 `git switch`·`commit -a`·`git add .` 각각. 일반 생성·검수 게시를 기준선으로 별도 실행 | 복구 뒤 fresh 후보, unstaged 1·제품 stage 0. 충돌 switch 거절 및 이전 branch 유지, 같은 pass 추가 과금 0. Git 차이 해소 후 새 view 수렴. 일반 게시와 복구 모두 commit/add fixture는 카드 포함 | exact 복구 경계 0/0/0 · 기준선 정상 게시 비용 별도 |
 | D12 | N/T · D01에서 재고정 후 원문 삭제, lineage와 ownership 증명 | 원문·카드 삭제 정산, 확정 보관본 1, 활성 카드 0 | 0/0/0 |
 | D13 | T→N · T의 `held_ownership/card_image_unproved`와 D01 재고정. (a) 전이 커밋 전 중단 (b) 커밋 뒤 settle 전 중단 (c) intake의 기존 held/pending 스냅샷 정산 및 proof 복원 경합 | a) 재고정 증거로 동일 CAS 재개 b) `heldCards`에서 해당 카드만 제외한 pending 및 영수증 1 c) intake ACK가 삭제 작업을 지우거나 되돌리지 않는다. 원문·카드 증거 유지 시 확정 보관본 1·활성 대상 0·추출/검수 재개 0 | 0/0/0 |
-| D14 | N/T · HEAD/index/disk의 B 카드·원문 인용이 일치하고 생애는 증명되나 정확한 검수 결과가 없음 | 해당 proof의 보정 1개로 pass 게시·image 재고정, 재전환 후 추가 호출 0. Git 쓰기 금지 선택은 파일 유지·proof 미확정 후보 제외 | 쓰기 허용 0/1/0 · 금지 0/0/0 |
+| D14 | N/T · HEAD/index/disk의 B 카드·원문 인용이 일치하고 생애는 증명되나 정확한 검수 결과가 없음 | 검수 후보를 1개 정산해 pass 게시·image 재고정. 재전환 후 추가 호출 0, 추적 바이트 변경은 unstaged | 0/1/0 |
 | D15 | N · D04의 답에 복구 대상이 없고 적격 형제는 있음/없음 각각, checkpoint 이후 중단 포함 | 대상은 `drift_target_unreturned` 정산 1, 파일·frontmatter 유지·stale 비노출, 대상 보관 삭제 0. 형제만 답에서 create/replace·검수, 다음 동일 관측은 추가 작업·호출 0 | 형제 있음 1/R/0 · 없음 1/0/0, 일반 split/retry/dedup은 별도 |
 
 ## 영속 writer와 reader
@@ -231,11 +238,12 @@ CodeGraphContext는 main 체크아웃의 정확한 로컬 경로를 `repo_path`�
 | 1.1.18 추가 상태 | writer와 트랜잭션 | reader와 보존 |
 |---|---|---|
 | 이미지 전이 및 보정 증거, current `card_image`, 복구 작업·expected 증거 | compile owner의 준비 → 기존 `begin_publish_txn`; `finish_publish_txn`이 이미지와 완료 행을 함께 확정. 정상 branch 전환 및 inode 재고정은 증명된 live 이미지의 원장 CAS | publish 복구, history/reload에서의 분기·전이 조회, drift·ownership 가드. 동일 생애의 완료 증거가 retention에서 사라져 루프가 생기지 않게 하며, 회수는 해당 이미지와 남은 참조가 정산된 뒤 |
-| H13–H20 검수 인계 영수증·보정 키, 강등 검수 job 및 coverage·조건부 재개/종결 | compile owner가 원 job·proof·terminal·열린 claim 부재 CAS로 이전 경로를 닫고 보정 job을 함께 활성화 | verify 예약·claim과 자동 등록은 같은 권한을 읽는다. supersession·drift·상태 조회도 해당 작업 증거를 읽으며 사용 중인 판정·예약은 prune에서 제외 |
+| H13–H21 검수 인계 영수증·보정 키, 강등 검수 job 및 coverage·조건부 재개/종결 | compile owner가 원 job·proof·두 미응답 terminal·열린 claim 부재 CAS로 이전 경로를 닫고 단일 진입 보정 job을 함께 활성화. writer 버전은 조건에 두지 않는다 | verify 예약·claim과 자동 등록은 같은 권한을 읽는다. supersession·drift·상태 조회도 해당 작업 증거를 읽으며 사용 중인 판정·예약은 prune에서 제외 |
 | D13 소유 보류 재개 및 전이 영수증 | compile owner의 이미지 재고정 직후 전용 writer가 `supersession`·`supersession_proof`·`card_image`를 CAS해 대상만 `heldCards`에서 해제하고 두 행의 pending과 영수증을 함께 기록 | `pending_supersessions`/`_settle_one`이 삭제를 잇는다. intake는 추출 이벤트만 ACK하고 이전 proof 복구 CAS가 새 pending을 되돌리지 않는다. 영수증은 동일 대상·입력의 재전이를 막고 retention은 진행 중인 증거를 지운 상태로 정산하지 않는다. |
 | D04/D15 원문 단위 복구 응답·대상별 처리 | compile owner의 현재 원문·작업·영수증 CAS로 유료 응답 및 모든 후보를 보존하고 기존 writer로 적격 결과를 게시 | compile replay, verify, supersession, drift 상태 조회. 대상 미반환 영수증과 형제 진행을 분리한다. |
 | 기존 view의 부재 증거 및 trust 변경 | sync owner가 같은 `s_stage_jobs`와 `s_stage_items`에 봉인하고 head CAS로 게시 | `_rows_publish`의 재관측, 기존 head reader. 취소 stage는 기존 stage 수명 주기에 따라 제거 |
 | upgrade 대상·배치 커서·완료 마커 | compile owner는 독점 fence 안에서 `pipeline_meta` 커서와 변환 행을 같은 트랜잭션에 기록 | owner 진입, 보존 정리의 마커/진행 fence, 읽기 경로의 변경된 판정 공개 게이트 |
+| 구 job의 입력 창·실제 coverage·원문 proof(U01–U08) | upgrade 및 정상 compile/verify owner가 대기·진행 job과 frozen checkpoint에 입증된 유효 원문 입력을 고정하고, paid attempt·완료 verdict·prefix 억제에 정확한 입력 증거를 연결 | 추출 admission, verify 예약/판정 정산, intake 및 lifecycle 억제 검사. 기존 성공 영수증의 전체 원문 키는 유지한다. 기존 답/판정이나 이미 쓴 슬롯이 새 한도로 초기화되지 않도록 보호 |
 
 ## 시험 계획
 
@@ -243,9 +251,10 @@ CodeGraphContext는 main 체크아웃의 정확한 로컬 경로를 `repo_path`�
 
 | 칸 | 시험 이름 및 seed writer | runner |
 |---|---|---|
-| H01–H08, H13–H20 | `test_wiki_ledger_review_history[case_id,writer]`. 생성·교체·부활과 verify worker, dedup keeper 전이 및 비-schema3 lifecycle backfill, 실제 retention을 쓴다. H13은 T의 실제 provider 진입 지점에서 가짜 adapter의 진입 신호를 확인하고 verdict 커밋 전 worker를 중단한다. 예약 1, live 생애 1, verdict 0을 확인한 뒤 기준/T에서 기존 job을 실제 재개해 비용을 대조한다. H19/H20은 두 번째 중단에서 슬롯 소진·최종 job 종결을 구별하고, H18은 새 보정 job의 일반 두 슬롯을 확인한다. H15 선행 입력은 1.x writer가 쓴다. UI/자동 reload를 모두 단정한다. | `memvane/wiki/compile/tests/run-cells.test.mjs` |
+| H01–H08, H13–H21 | `test_wiki_ledger_review_history[case_id,writer]`. 생성·교체·부활과 verify worker, dedup keeper 전이 및 비-schema3 lifecycle backfill, 실제 retention을 쓴다. H13은 T의 실제 provider 진입 지점에서 가짜 adapter의 진입 신호를 확인하고 verdict 커밋 전 worker를 중단한다. 예약 1, live 생애 1, verdict 0을 확인한 뒤 기준/T에서 기존 job을 실제 재개해 비용을 대조한다. H19/H20은 두 번째 중단에서 슬롯 소진·최종 job 종결을 구별한다. H21은 현재 writer에서 같은 비용/상태를 확인하며, H18은 새 보정 job의 단일 진입과 무과금 환급을 확인한다. H15 선행 입력은 1.x writer가 쓴다. UI/자동 reload를 모두 단정한다. | `memvane/wiki/compile/tests/run-cells.test.mjs` |
 | H09–H12, P10, B11 | `test_wiki_ledger_deleted_generations[case_id,writer]`, `test_wiki_ledger_retire_fence[B11,writer]`. dedup/원문 삭제/retirement/휴지통 writer와 실제 Git을 거친다. 보관본과 확정 영수증, 생애별 판정, 분리 직전/뒤 Git 경합을 시험한다. | `memvane/wiki/lifecycle/tests/run.test.mjs` |
 | P01–P08, P13–P18 | `test_wiki_ledger_publish_and_verify_resume[case_id,writer]`, `test_wiki_ledger_upgrade_fence[case_id,writer]`. 누적 row 수, 이전 owner와 retention의 경합을 확인한다. publish·claim·paid attempt 경계마다 외부 프로세스에서 중단하고 새 owner로 연다. | wiki/compile의 신규 `run-resume.test.mjs`, `resumecells` tier |
+| U01–U08 | `test_compile_max_source_chars_upgrade[case_id,writer]`. 실제 tagged 카드·영수증·frozen checkpoint·큐와 attempt/판정 writer로 seed한다. 구 사용자 설정을 보존하고 구 미응답 슬롯과 U07의 50,000/50,001 경계를 별도 검사한다. upgrade 이벤트 직후/다음 pass/실제 원문 변경을 분리해 유료 추출 수를 잰다. | wiki/compile의 신규 `run-resume.test.mjs`, `resumecells` tier |
 | P09 | `test_wiki_ledger_dedup_resume[P09,writer]`. reviewed merge workflow로 실제 checkpoint와 보관본을 생성한다. | `memvane/wiki/dedup/tests/run.test.mjs` |
 | P11 | `test_wiki_ledger_promote_before_prune[P11,writer]`. verify terminal 및 audit writer 후 시계 주입으로 실제 retention을 실행하고 트랜잭션 내/커밋 뒤를 구별한다. | `memvane/wiki/pipeline/tests/run.test.mjs` |
 | P12, S01–S14 | `test_wiki_ledger_supersession_recovery[case_id,writer]`. intake enqueue → worker의 실제 frozen/supersession/verify writer. `test_superseded_revision.py`, `tagged_frozen_upgrade.py`의 fixture를 사용한다. S01은 `record_after`와 `_settle_one` writer가 만든 두 보류 경로를 구분한다. scan 경합은 실제 Git 경로·errno·마감 관측으로 제어한다. | wiki/compile의 신규 `run-supersession.test.mjs`, `supersessioncells` tier |
@@ -256,8 +265,8 @@ wiki/compile 원장 상태 시험은 `run-cells`의 한 칸당 단정 방식을 
 
 | runner 묶음 | 기준 3.13 기록 | 신규 예상 하위 케이스 수 × 초 | 합계 추정 / 3.9 추정 |
 |---|---:|---:|---:|
-| compile cells | 434.1초 | 37 × 5초 | 619.1초 / 1,238.2초 |
-| compile resume | 0초 | 56 × 5초 | 280초 / 560초 |
+| compile cells | 434.1초 | 39 × 5초 | 629.1초 / 1,258.2초 |
+| compile resume | 0초 | 77 × 5초 | 385초 / 770초 |
 | compile supersession | 0초 | 48 × 6초 | 288초 / 576초 |
 | compile image | 0초 | 54 × 6초 | 324초 / 648초 |
 | sync | 380.4초 | 38 × 6초 | 608.4초 / 1,216.8초 |
@@ -273,8 +282,8 @@ wiki/compile 원장 상태 시험은 `run-cells`의 한 칸당 단정 방식을 
 
 - 브랜치 사례는 RQA-WIKI-02 삭제 단계에 A/B를 추가한다. 원문이 없는 A의 새 head에서 대상 카드의 eligible, 검색 후보 및 주입은 각각 0이다. 커밋 전 디스크 부재는 B03에서 카드 보존과 후보 제외를 동시에 확인한다. B의 head·활성 카드·보관 수가 유지되고, B를 다시 열거나 A에 동일 revision을 복원하면 실제 주입을 확인한다. recall 최종 필터로만 사라진 결과는 후보 제외의 증거로 세지 않는다.
 - 이력은 제품 생성·업데이트·dedup·삭제를 거쳐 보존 정리 전후의 UI 이유와 reload 카운트를 대조한다. 현재 writer만 사용한 경로에서 `legacy_history_unverified`는 0이다. T 입력으로 이어 쓴 유료 verdict와 archive 수는 재개 전후 동일하다.
-- 강등은 `held_ratio` 및 `held_truncated`별 후보·강등·검수 개시·저장 verdict·재게시·삭제 영수증을 같은 origin과 revision으로 연결한다. 한 정상 보류 작업의 유료 검수는 1회 이하다. 판정을 낼 수 없는 종료는 사유와 `generated`를 확인한다. 사용자 확인을 요청한 강등 모수에서 옛 revision을 인용한 `verified`가 0인지 수집한다. 다른 보류 사유·미증명 후보는 사유별 별도 수치다.
+- 강등은 `held_ratio` 및 `held_truncated`별 후보·강등·검수 개시·저장 verdict·재게시·삭제 영수증을 같은 origin과 revision으로 연결한다. 한 정상 보류 작업의 유료 검수는 1회 이하다. 판정을 낼 수 없는 종료는 사유와 `generated`를 확인한다. 공통 50,000자 도입만으로 새 추출 0인지, 새 한도 안에서 보류 검수는 1회이고 초과 카드는 검색 제외인지 계수한다. 사용자 확인을 요청한 강등 모수에서 옛 revision을 인용한 `verified`가 0인지 수집한다. 다른 보류 사유·미증명 후보는 사유별 별도 수치다.
 - 불일치 합격 fixture는 D02다. B의 최신 원문을 유지한 Git 전환이 카드만 옛 이미지로 돌릴 때 `drift` 1을 확인한다. 복구 허용 조건의 다음 pass에서 옛 revision 카드·미해결 drift·새 활성 보류·재호출은 각각 0이다. D09/D10에서 양쪽 원문과 검수 카드가 일치하면 반복 전환에도 drift·유료 호출·Git 변경이 0이다. D11에서 쓰기 선택별 unstaged·staged 수와 실제 전환 거절·커밋 혼입, D15에서 대상 미반환과 형제 게시를 기록한다. 강제 경합은 `uncertain`만 증가한다. 검수·추출 호출 수는 모델 경계의 attempted/succeeded와 원장 정산을 대조한다.
 - PASS는 목표 head, durable 상태, 호출 수, 다음 동일 입력 pass를 모두 관측했을 때 기록한다. 증거가 관측 기대와 다르면 FAIL이다. 환경 또는 권한으로 fixture나 호출 경계 관측이 불가능하면 BLOCKED다.
 
-독립 리뷰는 네 항목의 공통 판정, T 입력을 만드는 실제 writer, 경합 전후 증거 및 멱등화·비용을 이 표의 칸 단위로 확인한다. 사용자가 결정할 선택지와 리뷰 지적을 반영해 확정한 뒤 구현한다.
+독립 리뷰는 네 항목의 공통 판정, T 입력을 만드는 실제 writer, 경합 전후 증거 및 멱등화·비용을 이 표의 칸 단위로 확인한다. 네 사용자 결정은 확정됐다. 남은 사용자 확인은 ROADMAP 합격 문구 제안이며, 승인 전에는 그 모수로 ROADMAP 합격을 선언하지 않는다.
