@@ -1,0 +1,16 @@
+memvane/learning/tests/globalrecovery/test_global_selector_cursor_1118.py
+  h_42d950683aaaea 17,22-23,328-436,483-512
+memvane/learning/tests/scenario/test_selector_optimizer_boundary_1118.py
+  h_42d950683aaaea 41,47-49,81,83-87
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "3617bcfdc054b0429afebad4c1d87b953a91a0a0",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
