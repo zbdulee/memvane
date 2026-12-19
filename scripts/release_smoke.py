@@ -18,6 +18,8 @@ point and never answers a host's permission or trust prompt.
   release_smoke.py aged-send --remote USER@HOST --out DIR --prompt NAME [--screen aged-claude]
   release_smoke.py aged-run --remote USER@HOST --out DIR --label LABEL [--screen aged-claude] [--sync-timeout 300]
   release_smoke.py aged-collect --remote USER@HOST --out DIR --label LABEL
+  release_smoke.py aged-volume --remote USER@HOST --out DIR --action create|age|attach|state [--images DIR --name NAME]
+  release_smoke.py aged-bundle --remote USER@HOST --out DIR --commit SHA --check NAME [--label LABEL]
   release_smoke.py aged-judge --out DIR --before LABEL --after LABEL [--aged-out DIR]
 
 ``--remote`` has no default. Statuses are PASS, FAIL, BLOCKED and NOT RUN; a
@@ -1190,6 +1192,20 @@ def _register_aged_commands(commands):
     sub.add_argument('--remote', required=True, help='USER@HOST of the smoke account (no default)')
     sub.add_argument('--out', required=True)
     sub.add_argument('--label', required=True)
+    sub = commands.add_parser('aged-volume')
+    sub.add_argument('--remote', required=True, help='USER@HOST of the smoke account (no default)')
+    sub.add_argument('--out', required=True)
+    sub.add_argument('--action', required=True, choices=('create', 'age', 'attach', 'state'))
+    sub.add_argument('--images', help='create: the absolute directory of the images on the account')
+    sub.add_argument('--name', help='create: the fixture image name')
+    sub.add_argument('--screen', default='aged-claude')
+    sub = commands.add_parser('aged-bundle')
+    sub.add_argument('--remote', required=True, help='USER@HOST of the smoke account (no default)')
+    sub.add_argument('--out', required=True)
+    sub.add_argument('--commit', required=True)
+    sub.add_argument('--check', required=True, help='names AGED/bundle-<check>.json')
+    sub.add_argument('--label', help='also check the recall rows of this label')
+    sub.add_argument('--screen', default='aged-claude')
     sub = commands.add_parser('aged-judge')
     sub.add_argument('--out', required=True)
     sub.add_argument('--before', required=True)
@@ -1220,8 +1236,19 @@ def _run_aged_command(args):
         print(json.dumps({'label': data['label'], 'rows': len(data['rows']), 'edits': check['states'],
                           'blocked': check['blocked'], 'syncFailed': check['failed'],
                           'syncReference': reference.get('afterBindings', reference.get('unavailable')),
-                          'storedDev': data['storedDev'], 'liveDev': data['liveDev']}))
+                          'storedDev': data['storedDev'], 'storedError': data.get('storedError'),
+                          'liveDev': data['liveDev']}))
         return 0
+    if args.command == 'aged-volume':
+        res = aged_mod.aged_volume(Remote(args.remote), args.out, args.action, images=args.images,
+                                   name=args.name, screen=args.screen)
+        print(json.dumps(res))
+        return 0 if res['ok'] else 1
+    if args.command == 'aged-bundle':
+        res = aged_mod.aged_bundle(Remote(args.remote), args.out, args.commit, args.check, label=args.label,
+                                   screen=args.screen)
+        print(json.dumps({key: res.get(key) for key in ('check', 'commit', 'label', 'status', 'reason')}))
+        return 0 if res['status'] == PASS else 1
     # Judge the file that was written: Q2's ``verdict`` reads the same aged.json.
     path = aged_mod.write_aged(args.out, args.before, args.after, out_dir=args.aged_out)
     print(json.dumps(aged_reference(lambda: json.loads(path.read_text(encoding='utf-8'))), ensure_ascii=False))

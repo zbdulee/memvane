@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import secrets
 import shlex
+import subprocess
 import time
 from datetime import datetime, timezone
 
@@ -310,16 +311,27 @@ for sha in json.loads(revisions_raw):
         intervals.append(intervals_of(install_id, view, source, sha) if sha and view else None)
     except sqlite3.Error:
         intervals.append(None)
-stored = None
+# The reader record's project_node is [device, inode]; anything else leaves both null
+# and names the reason in storedError.
+stored, stored_error = None, None
+journal = install_dir(install_id) + '/journal.sqlite'
 try:
-    db = sqlite3.connect('file:%s/journal.sqlite?mode=rw' % install_dir(install_id), uri=True)
+    if not os.path.isfile(journal):
+        raise FileNotFoundError('no journal.sqlite')
+    db = sqlite3.connect('file:%s?mode=rw' % journal, uri=True)
     try:
         db.execute('PRAGMA query_only = ON')
-        stored = json.loads(db.execute('select record from reader where id=1').fetchone()[0])['project_node']
+        found = db.execute('select record from reader where id=1').fetchone()
     finally:
         db.close()
-except (sqlite3.Error, TypeError, ValueError, KeyError, IndexError):
-    stored = None
+    if found is None:
+        raise LookupError('no reader record')
+    node = json.loads(found[0]).get('project_node')
+    if not (isinstance(node, list) and len(node) == 2 and all(type(part) is int for part in node)):
+        raise ValueError('project_node is not a [device, inode] pair: %r' % (node,))
+    stored = node
+except (OSError, sqlite3.Error, LookupError, ValueError, TypeError, AttributeError) as error:
+    stored_error = ('%s: %s' % (type(error).__name__, error))[:200]
 live = os.stat(os.path.expanduser(project))
 print(json.dumps({
     'rows': picked,
@@ -327,6 +339,7 @@ print(json.dumps({
              'windowLeft': left},
     'storedDev': stored[0] if stored else None,
     'storedIno': stored[1] if stored else None,
+    'storedError': stored_error,
     'liveDev': live.st_dev,
     'liveIno': live.st_ino,
 }))
@@ -773,3 +786,370 @@ def write_aged(record, before_label, after_label, *, out_dir=None):
     partial.write_text(json.dumps(aged, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
     os.replace(str(partial), str(target / 'aged.json'))
     return target / 'aged.json'
+
+
+# The disk image volumes of the AGED fixture on the smoke account: the fixture
+# image ``<name>`` and the spacer ``<name>spacer``, each with its mount point
+# ``<images>/<name>`` beside ``<images>/<name>.sparseimage``. A mount point is
+# ``attached`` when hdiutil lists that image there and the mount point's device
+# is that image's disk node, ``detached`` when hdiutil does not list the image
+# and the mount point is a directory on its parent's device, and ``unknown``
+# (with the reason) in every other case: nothing is attached, detached or moved
+# from an unknown state.
+_VOLUME_DEFS = r'''
+import json, os, plistlib, re, shutil, subprocess, sys
+
+def hdiutil(*args):
+    done = subprocess.run(['hdiutil'] + list(args), capture_output=True)
+    return done.returncode, done.stdout, done.stderr.decode('utf-8', 'replace')
+
+def mount_dev(path):
+    return os.stat(path).st_dev
+
+def node_rdev(entry):
+    return os.stat(entry).st_rdev
+
+def same(path, other):
+    return isinstance(path, str) and os.path.realpath(path) == os.path.realpath(other)
+
+def listed_images():
+    code, out, err = hdiutil('info', '-plist')
+    if code:
+        raise RuntimeError('hdiutil info failed: ' + err.strip()[:120])
+    images = plistlib.loads(out).get('images')
+    if not isinstance(images, list):
+        raise ValueError('hdiutil info lists no images array')
+    return images
+
+def state(image, mount):
+    try:
+        mine = [entry for entry in listed_images() if same(entry.get('image-path'), image)]
+        here, parent = mount_dev(mount), mount_dev(os.path.dirname(mount))
+    except (OSError, RuntimeError, ValueError, AttributeError) as error:
+        return {'state': 'unknown', 'reason': ('%s: %s' % (type(error).__name__, error))[:200]}
+    if not mine:
+        if here != parent:
+            return {'state': 'unknown', 'reason': 'another volume is mounted at the mount point'}
+        return {'state': 'detached'}
+    points = [(part.get('mount-point'), part.get('dev-entry')) for entry in mine
+              for part in entry.get('system-entities') or [] if part.get('mount-point')]
+    if len(points) != 1 or not same(points[0][0], mount):
+        return {'state': 'unknown', 'reason': 'the image is attached at %s' % [point for point, _ in points]}
+    try:
+        owned = here != parent and node_rdev(points[0][1]) == here
+    except (OSError, TypeError) as error:
+        return {'state': 'unknown', 'reason': 'disk node unreadable: %s' % error}
+    if not owned:
+        return {'state': 'unknown', 'reason': 'the mount point does not show the image volume'}
+    return {'state': 'attached', 'dev': here}
+
+def session_running(screen):
+    done = subprocess.run(['screen', '-ls'], capture_output=True, text=True)
+    return re.search(r'^\s*\d+\.%s\s' % re.escape(screen), done.stdout, re.M) is not None
+'''
+
+_VOLUME_MAIN = r'''
+images, name, steps, screen = sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), sys.argv[4]
+names = {'fixture': name, 'spacer': name + 'spacer'}
+
+def paths(which):
+    return os.path.join(images, names[which] + '.sparseimage'), os.path.join(images, names[which])
+
+def change(which, want):
+    image, mount = paths(which)
+    now = state(image, mount)
+    if now['state'] == want:
+        return None
+    if now['state'] == 'unknown':
+        return {'reason': 'unknown', 'detail': now['reason']}
+    if want == 'attached':
+        code, _out, err = hdiutil('attach', '-nobrowse', '-mountpoint', mount, image)
+    else:
+        if session_running(screen):
+            return {'reason': 'session', 'detail': 'the %s screen session is running' % screen}
+        code, _out, err = hdiutil('detach', mount)
+    if state(image, mount)['state'] == want:
+        return None
+    busy = code != 0 and 'busy' in err.lower()
+    return {'reason': 'busy' if busy else 'failed', 'detail': err.strip()[:200]}
+
+def create():
+    for which in ('fixture', 'spacer'):
+        image, mount = paths(which)
+        os.makedirs(mount, exist_ok=True)
+        if not os.path.exists(image):
+            size = '64m' if which == 'fixture' else '8m'
+            code, _out, err = hdiutil('create', '-size', size, '-type', 'SPARSE', '-fs', 'APFS',
+                                      '-volname', names[which], image)
+            if code:
+                return {'reason': 'failed', 'detail': err.strip()[:200]}
+    return None
+
+def move(shipped):
+    image, mount = paths('fixture')
+    now = state(image, mount)
+    if now['state'] != 'attached':
+        return {'reason': 'unknown' if now['state'] == 'unknown' else 'detached', 'detail': now.get('reason', '')}
+    source, target = os.path.expanduser(shipped), os.path.join(mount, 'fixture')
+    if os.path.isdir(target) and not os.path.exists(source):
+        return None
+    if os.path.exists(target) or not os.path.isdir(source):
+        return {'reason': 'failed', 'detail': 'expected only %s, found source %s and target %s'
+                % (source, os.path.exists(source), os.path.exists(target))}
+    shutil.move(source, target)
+    try:
+        os.rmdir(os.path.dirname(source))
+    except OSError:
+        pass
+    return None
+
+stopped = None
+for step in steps:
+    if step[0] == 'create':
+        stopped = create()
+    elif step[0] == 'move':
+        stopped = move(step[1])
+    else:
+        stopped = change(step[1], step[0])
+    if stopped:
+        stopped = dict(stopped, step=step)
+        break
+print(json.dumps({'ok': stopped is None, 'stopped': stopped,
+                  'fixture': state(*paths('fixture')), 'spacer': state(*paths('spacer')),
+                  'fixturePath': os.path.join(paths('fixture')[1], 'fixture')}))
+'''
+
+VOLUME_ACTIONS = ('create', 'age', 'attach', 'state')
+_NAME_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,31}')
+
+
+def _volume_path(record_dir):
+    return Path(record_dir) / 'aged-volume.json'
+
+
+def _volume_steps(action, record_dir, volume, current):
+    """The steps of ``action`` and the record to keep; ``current`` is the remote state (``age`` only)."""
+    if action == 'create':
+        plan = json.loads((Path(record_dir) / 'plan.json').read_text(encoding='utf-8'))
+        if not plan.get('shipped'):
+            raise ValueError('plan.json holds no shipped fixture: run prepare first')
+        return [['create'], ['attached', 'fixture'], ['move', plan['remoteFixture']]], volume
+    if action == 'attach':
+        return [['attached', 'spacer'], ['attached', 'fixture']], volume
+    if action == 'state':
+        return [], volume
+    spacer = volume.get('agingSpacer')
+    if spacer is None:
+        if current['spacer']['state'] == 'unknown':
+            raise ValueError('the spacer state is unknown: %s' % current['spacer'].get('reason'))
+        spacer = 'detached' if current['spacer']['state'] == 'attached' else 'attached'
+        volume = dict(volume, agingSpacer=spacer)
+    return [['detached', 'fixture'], [spacer, 'spacer'], ['attached', 'fixture']], volume
+
+
+def aged_volume(remote, record, action, *, images=None, name=None, screen=DEFAULT_SCREEN, probe=''):
+    """Create, age or attach the AGED fixture's disk image volumes, or read their state.
+
+    ``create`` keeps ``images`` and ``name`` in ``AGED/aged-volume.json`` and
+    moves the shipped fixture onto the fixture volume; ``plan.json``'s
+    ``remoteFixture`` becomes that path. ``age`` detaches the fixture image,
+    attaches the spacer when it is detached (detaches it when it is attached)
+    and attaches the fixture image again; the spacer target is kept until the
+    last step passes, so a run stopped by a busy volume resumes at the step
+    that stopped. ``attach`` attaches the spacer, then the fixture image.
+    ``probe`` replaces the remote device reads (tests)."""
+    if action not in VOLUME_ACTIONS:
+        raise ValueError('action is one of %s' % ', '.join(VOLUME_ACTIONS))
+    record_dir = Path(record)
+    path = _volume_path(record_dir)
+    if path.is_file():
+        volume = json.loads(path.read_text(encoding='utf-8'))
+        if action == 'create' and volume.get('created'):
+            raise ValueError('%s already names created volumes' % path.name)
+        if action != 'create' and not volume.get('created'):
+            raise ValueError('%s names volumes that create did not finish' % path.name)
+    elif action != 'create':
+        raise ValueError('no %s: run aged-volume --action create first' % path.name)
+    else:
+        if not (images and os.path.isabs(images) and name and _NAME_RE.fullmatch(name)):
+            raise ValueError('create needs an absolute --images and a --name of letters, digits, - and _')
+        volume = {'images': images, 'name': name, 'created': False}
+        path.write_text(json.dumps(volume, indent=1) + '\n', encoding='utf-8')
+
+    def remote_run(steps):
+        return _remote_json(remote, _VOLUME_DEFS + probe + _VOLUME_MAIN, volume['images'], volume['name'],
+                            json.dumps(steps), screen, timeout=600)
+    current = remote_run([]) if action == 'age' else None
+    steps, volume = _volume_steps(action, record_dir, volume, current)
+    path.write_text(json.dumps(volume, indent=1) + '\n', encoding='utf-8')
+    result = remote_run(steps)
+    if result['ok'] and action in ('create', 'age'):
+        volume = {key: value for key, value in volume.items() if key != 'agingSpacer'}
+        if action == 'create':
+            volume['created'] = True
+            plan_path = record_dir / 'plan.json'
+            plan = json.loads(plan_path.read_text(encoding='utf-8'))
+            plan['remoteFixture'] = result['fixturePath']
+            plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
+        path.write_text(json.dumps(volume, indent=1) + '\n', encoding='utf-8')
+    return result
+
+
+# The Claude bundle the AGED session runs: the enabled project-scope MemVane
+# entry of the official inventory whose projectPath is the fixture, the
+# ``claude`` processes of the screen session, and every MemVane bundle root in
+# the plugin cache whose ``.in_use`` names one of those processes.
+_BUNDLE_REMOTE = r'''
+import glob, json, os, re, subprocess, sys
+fixture, screen = os.path.expanduser(sys.argv[1]), sys.argv[2]
+
+def same(path, other):
+    return isinstance(path, str) and os.path.realpath(path) == os.path.realpath(other)
+
+out = {'entries': [], 'sessionPids': [], 'roots': {}, 'error': None}
+try:
+    done = subprocess.run(['claude', 'plugin', 'list', '--json'], cwd=fixture, capture_output=True,
+                          text=True, timeout=120)
+    listed = json.loads(done.stdout)
+    if not isinstance(listed, list):
+        raise ValueError('the plugin list is not an array')
+except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+    listed, out['error'] = [], ('plugin list unreadable: %s' % error)[:200]
+for entry in listed:
+    if (isinstance(entry, dict) and str(entry.get('id', '')).startswith('memvane@')
+            and entry.get('enabled') is True and entry.get('scope') == 'project'
+            and same(entry.get('projectPath'), fixture) and isinstance(entry.get('installPath'), str)):
+        kept = {key: entry.get(key) for key in ('id', 'version', 'installPath', 'projectPath')}
+        kept['installReal'] = os.path.realpath(entry['installPath'])
+        out['entries'].append(kept)
+sessions = subprocess.run(['screen', '-ls'], capture_output=True, text=True).stdout
+heads = [int(pid) for pid in re.findall(r'^\s*(\d+)\.%s\s' % re.escape(screen), sessions, re.M)]
+children, args = {}, {}
+for line in subprocess.run(['ps', '-A', '-o', 'pid=,ppid=,args='], capture_output=True, text=True).stdout.splitlines():
+    parts = line.split(None, 2)
+    if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+        children.setdefault(int(parts[1]), []).append(int(parts[0]))
+        args[int(parts[0])] = parts[2] if len(parts) == 3 else ''
+seen, todo = set(), list(heads)
+while todo:
+    pid = todo.pop()
+    if pid not in seen:
+        seen.add(pid)
+        todo.extend(children.get(pid, []))
+out['sessionPids'] = sorted(pid for pid in seen - set(heads)
+                            if os.path.basename((args.get(pid) or ' ').split()[0]) == 'claude')
+for root in glob.glob(os.path.expanduser('~/.claude/plugins/cache/*/memvane/*')):
+    marked = [pid for pid in out['sessionPids'] if os.path.exists(os.path.join(root, '.in_use', str(pid)))]
+    if marked:
+        out['roots'][os.path.realpath(root)] = marked
+print(json.dumps(out))
+'''
+
+# Every recall row of the listed prompt hashes in the install log, with the version of the bundle that wrote it.
+_HOOK_VERSIONS_REMOTE = _READ_REMOTE + r'''
+install_id, wanted = sys.argv[1], json.loads(sys.argv[2])
+rows, log = read_rows(install_id, {'recall'}, ['prompt', 'pluginVersion'])
+found = {sha: [] for sha in wanted}
+for row in rows:
+    if row_sha(row) in found:
+        found[row_sha(row)].append(row.get('pluginVersion'))
+print(json.dumps({'versions': found, 'stable': log['stable']}))
+'''
+
+_CHECK_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9-]{0,31}')
+
+
+def _commit_version(commit):
+    from scripts import release_smoke as rs
+    text = subprocess.run(['git', '-C', str(rs.ROOT), 'show', '%s:plugin.json' % commit],
+                          capture_output=True, text=True, timeout=60, check=True).stdout
+    return json.loads(text)['version']
+
+
+def _session_root(found):
+    """``(installPath, None)`` of the one bundle the session runs, or ``(None, reason)``."""
+    if found.get('error'):
+        return None, found['error']
+    if len(found['entries']) != 1:
+        return None, 'inventory: %d enabled project-scope MemVane entries for the fixture' % len(found['entries'])
+    entry = found['entries'][0]
+    if not found['sessionPids']:
+        return None, 'no claude process in the session'
+    if set(found['roots']) != {entry['installReal']}:
+        return None, 'the session runs bundle roots %s, the inventory names %s' % (
+            sorted(found['roots']), entry['installReal'])
+    return entry['installPath'], None
+
+
+def _label_prompt_shas(record_dir, plan, label):
+    """``{name: sha}`` of the label's question prompts and its own edit records; raises when an edit has none."""
+    q_list, e_list = _label_prompt_groups(plan, label)
+    attempts = _read_attempts(_attempts_path(record_dir, label))
+    matched, _unplanned = _plan_edits(attempts, e_list)
+    shas = {name: prompt['sha256'] for name, prompt in q_list}
+    for edit in matched:
+        if edit['state'] in ('not_reached', 'attempt_mismatch'):
+            raise ValueError('%s has no record of this attempt (%s)' % (edit['name'], edit['state']))
+        shas[edit['name']] = edit['promptSha256']
+    return shas
+
+
+def _hook_versions(remote, record_dir, label, version):
+    """``(status, detail)`` of the label's recall rows against ``version``."""
+    plan = json.loads((record_dir / 'plan.json').read_text(encoding='utf-8'))
+    aged = json.loads((record_dir / 'aged-fixture.json').read_text(encoding='utf-8'))
+    try:
+        shas = _label_prompt_shas(record_dir, plan, label)
+        found = _remote_json(remote, _HOOK_VERSIONS_REMOTE, aged['installId'], json.dumps(sorted(set(shas.values()))),
+                             timeout=180)
+    except (OSError, ValueError, RuntimeError) as error:
+        return 'BLOCKED', {'error': str(error)[:200]}
+    rows = {name: found['versions'].get(sha) or [] for name, sha in shas.items()}
+    missing = sorted(name for name, versions in rows.items() if not versions)
+    other = sorted(name for name, versions in rows.items() if any(value != version for value in versions))
+    detail = {'version': version, 'rows': rows, 'missing': missing, 'otherVersion': other}
+    return ('PASS' if not missing and not other else 'BLOCKED'), detail
+
+
+def aged_bundle(remote, record, commit, check, *, label=None, screen=DEFAULT_SCREEN, tree=None, version=None):
+    """Check that the AGED session runs the bundle of ``commit``; writes ``AGED/bundle-<check>.json``.
+
+    The bundle is the one enabled project-scope MemVane entry of the fixture
+    in ``claude plugin list --json``; the session's ``claude`` processes must
+    mark that root and no other MemVane root ``.in_use``, and the root's files
+    must match ``commit`` (``installed_identity``). With ``label`` every recall
+    row of the label's question prompts and of its own edit records
+    (``promptSha256``) must carry the commit's version. A step that cannot be
+    read makes the check ``BLOCKED``. ``tree`` and ``version`` replace the
+    commit's file hashes and version (tests)."""
+    from scripts import release_smoke as rs
+    if not _CHECK_RE.fullmatch(check or ''):
+        raise ValueError('--check is letters, digits and -')
+    record_dir = Path(record)
+    plan = json.loads((record_dir / 'plan.json').read_text(encoding='utf-8'))
+    out = {'check': check, 'commit': commit, 'label': label}
+    try:
+        found = _remote_json(remote, _BUNDLE_REMOTE, plan['remoteFixture'], screen, timeout=180)
+    except RuntimeError as error:
+        found = {'error': 'bundle read failed: %s' % error}
+    installed, reason = _session_root(found)
+    out['session'] = found
+    if installed is None:
+        out.update(status='BLOCKED', reason=reason)
+    else:
+        try:
+            identity = rs.installed_identity(remote, commit, installed, tree=tree)
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
+            identity = None
+            out.update(status='BLOCKED', reason='bundle files unreadable: %s' % str(error)[:200])
+        if identity is not None:
+            out['identity'] = identity
+            judged = rs.judge_identity(identity)
+            out.update(status=judged['status'], reason=judged['note'])
+    if out['status'] == 'PASS' and label:
+        status, out['hooks'] = _hook_versions(remote, record_dir, label, version or _commit_version(commit))
+        if status != 'PASS':
+            out.update(status=status, reason='recall rows without the commit version')
+    (record_dir / ('bundle-%s.json' % check)).write_text(json.dumps(out, ensure_ascii=False, indent=1) + '\n',
+                                                         encoding='utf-8')
+    return out

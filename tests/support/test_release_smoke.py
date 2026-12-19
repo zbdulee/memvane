@@ -10,8 +10,10 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
+import time
 from unittest import mock
 
 from tests.support.case import FixtureCase, scaled
@@ -1747,3 +1749,386 @@ class AgedRoundTrip(FixtureCase):
         self.assertIn('| Q1 RS-AGED | PASS |', (q2 / 'gate-after-release.md').read_text(encoding='utf-8'))
         self.assertEqual(next(row for row in stored['informational'] if row['id'] == 'Q1 RS-AGED')['status'],
                          smoke.PASS)
+
+
+# hdiutil on the account: images, where they are attached and which mount points are busy, in a state file.
+FAKE_HDIUTIL = r'''#!__PYTHON__
+import json, plistlib, sys
+from pathlib import Path
+STATE = Path('__STATE__')
+state = json.loads(STATE.read_text())
+args = sys.argv[1:]
+with open(str(STATE) + '.calls', 'a') as out:
+    out.write(json.dumps(args) + '\n')
+if args[0] == 'info':
+    if state.get('infoFails'):
+        sys.exit(1)
+    images = [{'image-path': image, 'system-entities': [{'mount-point': point, 'dev-entry': '/dev/fake-' + Path(image).stem}]}
+              for image, point in state['attached'].items()]
+    sys.stdout.buffer.write(plistlib.dumps({'images': images}))
+elif args[0] == 'create':
+    Path(args[-1]).write_text('image')
+elif args[0] == 'attach':
+    if state.get('attachFails'):
+        sys.stderr.write('hdiutil: attach failed - no such file\n')
+        sys.exit(1)
+    state['attached'][args[-1]] = args[args.index('-mountpoint') + 1]
+elif args[0] == 'detach':
+    if args[1] in state.get('busy', []):
+        sys.stderr.write('hdiutil: couldn\'t unmount "disk9" - Resource busy\n')
+        sys.exit(16)
+    state['attached'] = {image: point for image, point in state['attached'].items() if point != args[1]}
+STATE.write_text(json.dumps(state))
+'''
+
+# The device reads the volume script makes, from the same state file: an attached image's mount point
+# reports that image's disk node, and a ``foreign`` mount point another volume's.
+VOLUME_PROBE = r'''
+_STATE = __STATE__
+_real_mount_dev = mount_dev
+
+def mount_dev(path):
+    state = json.load(open(_STATE))
+    real = os.path.realpath(path)
+    if real in state.get('foreign', []):
+        return 777
+    for image, point in state['attached'].items():
+        if os.path.realpath(point) == real:
+            return 1000 + sum(map(ord, os.path.basename(image)))
+    return _real_mount_dev(path)
+
+def node_rdev(entry):
+    return 1000 + sum(map(ord, entry[len('/dev/fake-'):] + '.sparseimage'))
+'''
+
+FAKE_SCREEN_LS = r'''#!/bin/sh
+if [ "$1" = "-ls" ]; then
+  for pid in $(cat __SESSIONS__ 2>/dev/null); do printf '\t%s.aged-claude\t(Detached)\n' "$pid"; done
+  exit 1
+fi
+exit 0
+'''
+
+
+class AgedSetup(FixtureCase):
+    """aged-volume and aged-bundle against a local stand-in account with fake hdiutil, screen and claude."""
+
+    def setUp(self):
+        super().setUp()
+        self.account = self.home / 'account'
+        (self.account / 'bin').mkdir(parents=True)
+        self.state = self.home / 'hdiutil.json'
+        self.state.write_text(json.dumps({'attached': {}}))
+        self.sessions = self.home / 'sessions'
+        for name, text in (('hdiutil', FAKE_HDIUTIL.replace('__PYTHON__', sys.executable)
+                            .replace('__STATE__', str(self.state))),
+                           ('screen', FAKE_SCREEN_LS.replace('__SESSIONS__', str(self.sessions)))):
+            path = self.account / 'bin' / name
+            path.write_text(text)
+            path.chmod(0o700)
+        self.remote = Local(self.account, {'PATH': '%s:%s' % (self.account / 'bin', os.environ['PATH'])})
+        self.record = self.home / 'record'
+        self.record.mkdir()
+        self.images = self.account / 'images'
+        self.images.mkdir()
+
+    def hd(self, **changes):
+        state = json.loads(self.state.read_text())
+        state.update(changes)
+        self.state.write_text(json.dumps(state))
+        return state
+
+    def calls(self):
+        path = Path(str(self.state) + '.calls')
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.is_file() else []
+
+    def volume(self, action, **kwargs):
+        from scripts import release_smoke_aged as aged_mod
+        probe = VOLUME_PROBE.replace('__STATE__', repr(str(self.state)))
+        return aged_mod.aged_volume(self.remote, self.record, action, probe=probe, **kwargs)
+
+    def shipped(self):
+        fixture = self.account / 'memvane-smoke' / 'run1' / 'fixture'
+        fixture.mkdir(parents=True)
+        (fixture / 'a.md').write_text('a\n')
+        (self.record / 'plan.json').write_text(json.dumps({'shipped': True, 'remoteFixture': '~/memvane-smoke/run1/fixture',
+                                                           'prompts': {}, 'cards': []}))
+        return fixture
+
+    def created(self):
+        self.shipped()
+        result = self.volume('create', images=str(self.images), name='mvx')
+        self.assertTrue(result['ok'], result)
+        return result
+
+    def test_create_moves_the_shipped_fixture_onto_its_attached_volume(self):
+        fixture = self.shipped()
+        result = self.volume('create', images=str(self.images), name='mvx')
+        self.assertTrue(result['ok'], result)
+        self.assertEqual((result['fixture']['state'], result['spacer']['state']), ('attached', 'detached'))
+        moved = self.images / 'mvx' / 'fixture'
+        self.assertEqual((moved / 'a.md').read_text(), 'a\n')
+        self.assertFalse(fixture.parent.exists())
+        plan = json.loads((self.record / 'plan.json').read_text())
+        self.assertEqual(plan['remoteFixture'], str(moved))
+        volume = json.loads((self.record / 'aged-volume.json').read_text())
+        self.assertEqual(volume, {'images': str(self.images), 'name': 'mvx', 'created': True})
+        with self.assertRaises(ValueError):
+            self.volume('create', images=str(self.images), name='mvx')
+
+    def test_create_stops_before_the_move_when_the_attach_fails_and_resumes(self):
+        fixture = self.shipped()
+        self.hd(attachFails=True)
+        result = self.volume('create', images=str(self.images), name='mvx')
+        self.assertFalse(result['ok'])
+        self.assertEqual((result['stopped']['step'], result['stopped']['reason']), (['attached', 'fixture'], 'failed'))
+        self.assertTrue((fixture / 'a.md').is_file())
+        self.assertFalse((self.images / 'mvx' / 'fixture').exists())
+        self.assertEqual(json.loads((self.record / 'plan.json').read_text())['remoteFixture'],
+                         '~/memvane-smoke/run1/fixture')
+        with self.assertRaises(ValueError):
+            self.volume('age')  # create did not finish
+        self.hd(attachFails=False)
+        self.assertTrue(self.volume('create')['ok'])
+        self.assertTrue((self.images / 'mvx' / 'fixture' / 'a.md').is_file())
+
+    def test_another_volume_at_the_mount_point_is_unknown_and_nothing_moves(self):
+        fixture = self.shipped()
+        (self.images / 'mvx').mkdir()
+        self.hd(foreign=[str((self.images / 'mvx').resolve())])
+        result = self.volume('create', images=str(self.images), name='mvx')
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['stopped']['reason'], 'unknown')
+        self.assertIn('another volume', result['fixture']['reason'])
+        self.assertNotIn('attach', [call[0] for call in self.calls()])
+        self.assertTrue(fixture.is_dir())
+
+    def test_age_toggles_the_spacer_and_resumes_a_busy_detach_at_the_step_that_stopped(self):
+        self.created()
+        first = self.volume('age')
+        self.assertTrue(first['ok'], first)
+        self.assertEqual((first['fixture']['state'], first['spacer']['state']), ('attached', 'attached'))
+        self.assertNotIn('agingSpacer', json.loads((self.record / 'aged-volume.json').read_text()))
+        # The second aging detaches the spacer; the spacer is busy once the fixture image is already detached.
+        self.hd(busy=[str(self.images / 'mvxspacer')])
+        stopped = self.volume('age')
+        self.assertFalse(stopped['ok'])
+        self.assertEqual((stopped['stopped']['step'], stopped['stopped']['reason']), (['detached', 'spacer'], 'busy'))
+        self.assertEqual((stopped['fixture']['state'], stopped['spacer']['state']), ('detached', 'attached'))
+        self.assertEqual(json.loads((self.record / 'aged-volume.json').read_text())['agingSpacer'], 'detached')
+        self.hd(busy=[])
+        resumed = self.volume('age')
+        self.assertTrue(resumed['ok'], resumed)
+        self.assertEqual((resumed['fixture']['state'], resumed['spacer']['state']), ('attached', 'detached'))
+        self.assertNotIn('agingSpacer', json.loads((self.record / 'aged-volume.json').read_text()))
+
+    def test_age_never_detaches_while_the_session_runs(self):
+        self.created()
+        self.sessions.write_text('4242\n')
+        result = self.volume('age')
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['stopped']['reason'], 'session')
+        self.assertNotIn('detach', [call[0] for call in self.calls()])
+        self.assertEqual(result['fixture']['state'], 'attached')
+
+    def test_an_unreadable_state_stops_every_change(self):
+        self.created()
+        before = len(self.calls())
+        self.hd(infoFails=True)
+        self.assertEqual(self.volume('state')['fixture']['state'], 'unknown')
+        with self.assertRaises(ValueError):
+            self.volume('age')  # the spacer state is unknown
+        self.assertEqual([call[0] for call in self.calls()[before:]], ['info'] * 4)
+        # The image attached at another mount point is not the fixture volume.
+        self.hd(infoFails=False, attached={str(self.images / 'mvx.sparseimage'): str(self.images / 'elsewhere')})
+        (self.images / 'elsewhere').mkdir()
+        result = self.volume('attach')
+        self.assertFalse(result['ok'])
+        self.assertIn('attached at', result['fixture']['reason'])
+        self.assertEqual(result['stopped']['step'], ['attached', 'fixture'])
+        # A mount point that cannot be read is unknown, never detached.
+        self.hd(attached={})
+        shutil.rmtree(str(self.images / 'mvx'))
+        self.assertEqual(self.volume('state')['fixture']['state'], 'unknown')
+
+    def test_attach_after_a_restart_attaches_the_spacer_first(self):
+        self.created()
+        self.hd(attached={})
+        result = self.volume('attach')
+        self.assertTrue(result['ok'], result)
+        attaches = [call[-1] for call in self.calls() if call[0] == 'attach']
+        self.assertEqual(attaches[-2:], [str(self.images / 'mvxspacer.sparseimage'), str(self.images / 'mvx.sparseimage')])
+
+    # The bundle check.
+
+    def bundle_setup(self, *, entries=None, marked=('1.1.17',)):
+        fixture = self.account / 'fx'
+        fixture.mkdir()
+        cache = self.account / '.claude/plugins/cache/memvane-marketplace/memvane'
+        roots = {}
+        for version in ('1.1.17', '1.1.18'):
+            root = cache / version
+            (root / 'memvane').mkdir(parents=True)
+            (root / 'package.json').write_text('{"version": "%s"}' % version)
+            (root / 'memvane/a.py').write_text('a = "%s"\n' % version)
+            roots[version] = root
+        listing = entries if entries is not None else [
+            {'id': 'memvane@memvane-marketplace', 'scope': 'project', 'enabled': True,
+             'projectPath': str(fixture), 'installPath': str(roots['1.1.17']), 'version': '1.1.17'},
+            {'id': 'memvane@memvane-marketplace', 'scope': 'project', 'enabled': True,
+             'projectPath': str(self.account / 'other'), 'installPath': str(roots['1.1.18']), 'version': '1.1.18'},
+            {'id': 'memvane@memvane-marketplace', 'scope': 'user', 'enabled': True,
+             'installPath': str(roots['1.1.18']), 'version': '1.1.18'}]
+        (self.home / 'listing.json').write_text(json.dumps(listing))
+        claude = self.account / 'bin/claude'
+        claude.write_text('#!/bin/sh\ncat %s\n' % (self.home / 'listing.json'))
+        claude.chmod(0o700)
+        # The screen session: a shell whose child runs as ``claude``.
+        session = subprocess.Popen(['bash', '-c', '(exec -a claude sleep 600) & wait'])
+        self.addCleanup(lambda: (subprocess.run(['pkill', '-P', str(session.pid)]), session.kill(), session.wait()))
+        child = None
+        for _ in range(200):
+            found = subprocess.run(['pgrep', '-P', str(session.pid)], capture_output=True, text=True).stdout.split()
+            if found:
+                child = found[0]
+                break
+            time.sleep(0.05)
+        self.assertIsNotNone(child)
+        self.sessions.write_text('%d\n' % session.pid)
+        for version in marked:
+            (roots[version] / '.in_use').mkdir(exist_ok=True)
+            (roots[version] / '.in_use' / child).write_text('')
+        plan = {'remoteFixture': str(fixture), 'prompts': {}, 'cards': [], 'shipped': True}
+        (self.record / 'plan.json').write_text(json.dumps(plan))
+        tree = {name: hashlib.sha256(text.encode()).hexdigest() for name, text in
+                (('package.json', '{"version": "1.1.17"}'), ('memvane/a.py', 'a = "1.1.17"\n'))}
+        return fixture, roots, tree
+
+    def bundle(self, tree, **kwargs):
+        from scripts import release_smoke_aged as aged_mod
+        return aged_mod.aged_bundle(self.remote, self.record, 'c' * 40, 'B1', tree=tree, **kwargs)
+
+    def test_the_bundle_check_passes_for_the_one_root_the_session_marks(self):
+        _fixture, roots, tree = self.bundle_setup()
+        result = self.bundle(tree)
+        self.assertEqual(result['status'], smoke.PASS, result)
+        self.assertEqual(result['identity']['installed'], str(roots['1.1.17']))
+        self.assertEqual(json.loads((self.record / 'bundle-B1.json').read_text())['status'], smoke.PASS)
+
+    def test_the_bundle_check_blocks_without_one_inventory_entry_or_one_session_root(self):
+        fixture, roots, tree = self.bundle_setup(marked=('1.1.17', '1.1.18'))
+        result = self.bundle(tree)
+        self.assertEqual(result['status'], smoke.BLOCKED)
+        self.assertIn('bundle roots', result['reason'])
+        entry = {'id': 'memvane@memvane-marketplace', 'scope': 'project', 'enabled': True,
+                 'projectPath': str(fixture), 'installPath': str(roots['1.1.17'])}
+        for listing, reason in (([entry, dict(entry, installPath=str(roots['1.1.18']))], '2 enabled'),
+                                ([dict(entry, enabled=False)], '0 enabled'),
+                                ([dict(entry, projectPath=str(self.account))], '0 enabled')):
+            (self.home / 'listing.json').write_text(json.dumps(listing))
+            result = self.bundle(tree)
+            self.assertEqual(result['status'], smoke.BLOCKED, listing)
+            self.assertIn(reason, result['reason'])
+        (self.home / 'listing.json').write_text('not json')
+        self.assertIn('plugin list unreadable', self.bundle(tree)['reason'])
+
+    def test_the_bundle_check_blocks_without_a_session_and_fails_on_other_bytes(self):
+        _fixture, roots, tree = self.bundle_setup()
+        self.sessions.write_text('')
+        result = self.bundle(tree)
+        self.assertEqual((result['status'], result['reason']), (smoke.BLOCKED, 'no claude process in the session'))
+        self.sessions.unlink()
+        self.assertEqual(self.bundle(tree)['status'], smoke.BLOCKED)
+
+    def test_the_bundle_check_fails_when_the_root_differs_from_the_commit(self):
+        _fixture, roots, tree = self.bundle_setup()
+        (roots['1.1.17'] / 'memvane/a.py').write_text('changed\n')
+        result = self.bundle(tree)
+        self.assertEqual(result['status'], smoke.FAIL)
+        self.assertEqual(result['identity']['different'], ['memvane/a.py'])
+
+    def labelled(self, versions):
+        """A label with its prompts, its attempt's edit records and recall rows of ``versions`` by prompt name."""
+        from scripts import release_smoke_aged as aged_mod
+        plan = json.loads((self.record / 'plan.json').read_text())
+        plan['cards'] = smoke_fixture.build(self.home / 'cards', cards=15, run_id='bnd01')['cards']
+        (self.record / 'plan.json').write_text(json.dumps(plan))
+        aged_mod.aged_prompts(self.record, 'B1')
+        plan = json.loads((self.record / 'plan.json').read_text())
+        _q, e_list = aged_mod._label_prompt_groups(plan, 'B1')
+        attempt, e_list = aged_mod._new_attempt(self.record, plan, 'B1', e_list)
+        edits = {name: {'attempt': attempt, 'promptSha256': prompt['sha256'], 'mark': prompt['mark'],
+                        'state': 'arrived'} for name, prompt in e_list}
+        (self.record / 'aged-B1-attempts.json').write_text(json.dumps({'attempt': attempt, 'edits': edits}))
+        (self.record / 'aged-fixture.json').write_text(json.dumps({'installId': 'inst1', 'fixture': 'x'}))
+        self.rows(versions)
+
+    def rows(self, versions):
+        plan = json.loads((self.record / 'plan.json').read_text())
+        log = self.account / '.local/state/memvane/v2/installs/inst1/events.jsonl'
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(''.join(json.dumps({'event': 'recall', 'prompt': {'sha256': plan['prompts'][name]['sha256']},
+                                           'pluginVersion': version}) + '\n'
+                               for name, version in versions.items()))
+
+    def test_the_label_check_reads_the_version_of_every_question_and_edit_recall_row(self):
+        _fixture, _roots, tree = self.bundle_setup()
+        names = ['B1-Q%d' % number for number in range(1, 6)] + ['B1-E1', 'B1-E2', 'B1-E3']
+        self.labelled({name: '1.1.17' for name in names})
+        result = self.bundle(tree, label='B1', version='1.1.17')
+        self.assertEqual(result['status'], smoke.PASS, result)
+        self.assertEqual(sorted(result['hooks']['rows']), sorted(names))
+        # An edit row of another version, and an edit without any row.
+        self.rows({**{name: '1.1.17' for name in names[:-2]}, 'B1-E2': '1.1.16'})
+        result = self.bundle(tree, label='B1', version='1.1.17')
+        self.assertEqual(result['status'], smoke.BLOCKED)
+        self.assertEqual((result['hooks']['otherVersion'], result['hooks']['missing']), (['B1-E2'], ['B1-E3']))
+
+    def test_the_label_check_blocks_an_edit_without_a_record_of_its_attempt(self):
+        _fixture, _roots, tree = self.bundle_setup()
+        self.labelled({})
+        attempts = json.loads((self.record / 'aged-B1-attempts.json').read_text())
+        attempts['edits']['B1-E1']['attempt'] = 'other'
+        (self.record / 'aged-B1-attempts.json').write_text(json.dumps(attempts))
+        result = self.bundle(tree, label='B1', version='1.1.17')
+        self.assertEqual(result['status'], smoke.BLOCKED)
+        self.assertIn('attempt_mismatch', result['hooks']['error'])
+
+
+class StoredNode(FixtureCase):
+    """The collector's stored device number comes only from a [device, inode] pair of integers."""
+
+    def collect(self, record):
+        from scripts import release_smoke_aged as aged_mod
+        account = self.home / 'account'
+        install = account / '.local/state/memvane/v2/installs/inst1'
+        if install.exists():
+            shutil.rmtree(str(install))
+        install.mkdir(parents=True)
+        (install / 'events.jsonl').write_text('')
+        project = account / 'fx'
+        project.mkdir(exist_ok=True)
+        if record is not None:
+            db = sqlite3.connect(str(install / 'journal.sqlite'))
+            db.execute('create table reader (id integer primary key, record text)')
+            if record != 'no row':
+                db.execute('insert into reader values (1, ?)', (record,))
+            db.commit()
+            db.close()
+        return aged_mod._remote_json(Local(account), aged_mod._COLLECT_REMOTE, 'inst1', str(project), '[]', '[]',
+                                     '[]', '[]', '', 'notes/a.md', '["event"]', '[]', '[]', '0', 'null')
+
+    def test_only_an_integer_pair_gives_the_stored_device(self):
+        data = self.collect(json.dumps({'project_node': [5, 6]}))
+        self.assertEqual((data['storedDev'], data['storedIno'], data['storedError']), (5, 6, None))
+        self.assertIsInstance(data['liveDev'], int)
+        for record, error in ((None, 'no journal'), ('no row', 'no reader record'),
+                              ('not json', 'ValueError'), (json.dumps({}), 'not a [device, inode] pair'),
+                              (json.dumps({'project_node': None}), 'pair'), (json.dumps({'project_node': []}), 'pair'),
+                              (json.dumps({'project_node': [5]}), 'pair'),
+                              (json.dumps({'project_node': [True, 6]}), 'pair'),
+                              (json.dumps({'project_node': ['5', 6]}), 'pair'),
+                              (json.dumps({'project_node': [5, 6, 7]}), 'pair')):
+            data = self.collect(record)
+            self.assertEqual((data['storedDev'], data['storedIno']), (None, None), record)
+            self.assertIn(error, data['storedError'], record)
