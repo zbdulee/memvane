@@ -1,0 +1,14 @@
+docs/release-agent-qa.md
+  h_42d950683aaaea 758-779,795-799,1015-1027,1037-1039,1042-1043,1055-1056,1058-1060,1066-1068,1072
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "be296f3be403d105250bc89e97204f42aea21b86",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
