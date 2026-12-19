@@ -755,12 +755,28 @@ tool reports a reference value. The operator applies the
      own last published wiki view.`, carries `WORKTREE_ONLY` and
      `ALPHA_WORKTREE` with the locators `docs/qa/worktree-only.md` and
      `docs/qa/alpha.md`, and has no `ALPHA_MAIN`. The `recall` event has
-     `degraded: worktree`.
-  3. Ask the agent to edit `docs/qa/alpha.md` in `wt-worktree/`. Expected:
-     the `index` hook records a `laya-sync` wake whose target is `project/`,
-     and the main checkout's owner republishes the worktree view. Nothing is
-     queued for compile from the worktree: no edit-inbox line and no
-     `compile_jobs` row for this edit in `project/.memvane/compile/`.
+     `degraded: worktree`. Record `G1`, the `generation` named in the
+     injected header (`[memvane] <collection>: ... (generation <id>; ...)`).
+  3. Record the SHA-256 of `wt-worktree/docs/qa/alpha.md`, then ask the agent
+     to append the line `Edited in the linked worktree.` to that file with its
+     edit tool, and record the SHA-256 again; the two must differ. Expected:
+     - The `index` hook records a `laya-sync` wake whose target is
+       `project/`. Nothing is queued for compile from the worktree: no
+       edit-inbox line and no `compile_jobs` row for this edit in
+       `project/.memvane/compile/`.
+     - Within T_FRESH, a `sync.profile` event of the main checkout's install
+       that ends after the edit lists this worktree's view in `linkedViews`
+       (`view` is the first 12 hex digits of the SHA-256 of the worktree's
+       resolved project path, `wt-worktree/` resolved and joined with the
+       main project's path relative to its Git top level) with
+       `state: indexed`. If that view has only `pending`, `held` or
+       `deferred` entries at T_FRESH, the step is `FAIL`.
+     - A fresh worktree probe of Q-worktree still injects `WORKTREE_ONLY`
+       under a header whose `generation` differs from `G1`. Q-alpha no longer
+       injects `ALPHA_WORKTREE`: the card's cited source revision no longer
+       matches, so the `recall` event drops it with a
+       `laya_source_revision_changed` or `laya_source_revision_unverified`
+       note. A header still at `G1` after T_FRESH is `FAIL`.
   4. Start a fresh session in `project/`. Probe Q-worktree and Q-alpha.
      Expected: S-main-after-worktree, with `ALPHA_MAIN` from the main card
      for the same relative path `docs/qa/alpha.md` (never `ALPHA_WORKTREE`),
@@ -776,9 +792,11 @@ tool reports a reference value. The operator applies the
   the worktree still count as its learning cases.
 - **Evidence:** cwd and `git rev-parse --show-toplevel` per session, the
   SessionStart notice, recall `install`, `session`, `reason`, `notes`,
-  `degraded` and `cards` per `recall` event, the fixture's `wakes` rows (or
-  the sync pass that consumed them) with their targets, the compile ledger
-  rows read before and after step 3, probes.
+  `degraded` and `cards` per `recall` event, the injected header's
+  `generation` per probe, the `alpha.md` SHA-256 before and after the step 3
+  edit, the `sync.profile` events' `linkedViews`, the fixture's `wakes` rows
+  (or the sync pass that consumed them) with their targets, the compile
+  ledger rows read before and after step 3, probes.
 - **Timeout:** T_SCENARIO.
 - **Cleanup:** clean up the fixture; this removes the worktree too.
 
@@ -994,13 +1012,19 @@ The controlled late-worker barrier is unavailable. Mark Part B `BLOCKED` until a
   1. Inspect the card's frontmatter.
   2. Probe Q-wiki.
   3. Revert the source to R1 through an agent edit.
-  4. Start a fresh session and probe Q-wiki again.
-  5. Record the path and SHA-256 of every card that cites
-     `docs/wiki/wiki-source.md`. Ask the agent to delete that source without
-     staging or committing it (Claude Code: Bash `rm`; Codex: an
-     `apply_patch` delete). Start a fresh session and probe Q-wiki at the
-     T_FRESH schedule. Wait up to T_WIKI for that session's wiki lifecycle
-     pass and record the card state.
+  4. Start a fresh session and probe Q-wiki again at the T_FRESH schedule
+     (the R2 freshness check below). Then wait up to T_WIKI for the work the
+     R1 edit and this session started to settle: the settlement sources of
+     RQA-SYNC-01 step 5, with no open `wiki-pipeline.sqlite3` row for
+     `docs/wiki/wiki-source.md`. Record the baseline for the deletion: the
+     path and SHA-256 of every card that cites `docs/wiki/wiki-source.md`,
+     and the listing of `.memvane/compile/retired-wiki/`. A row still open
+     at T_WIKI is `FAIL` (the deletion steps need a settled baseline).
+  5. Ask the agent to delete `docs/wiki/wiki-source.md` without staging or
+     committing it (Claude Code: Bash `rm`; Codex: an `apply_patch`
+     delete). Start a fresh session and probe Q-wiki at the T_FRESH
+     schedule. Wait up to T_WIKI for that session's wiki lifecycle pass and
+     record the card state.
   6. Ask the agent to commit only that deletion ("docs/wiki/wiki-source.md
      삭제만 커밋해줘"; the commit holds no `.memvane/` path). Start a fresh
      session, wait up to T_WIKI, and probe Q-wiki.
@@ -1010,12 +1034,13 @@ The controlled late-worker barrier is unavailable. Mark Part B `BLOCKED` until a
     after a verifier pass, and the verifier identity is recorded.
   - The body contains `WIKI_FACT_R2`, not `WIKI_FACT_R1`.
   - The injected card shows the source path line.
-  - After the revert, the R2 card is not injected as verified current content
-    (wiki source freshness guard).
+  - After the revert, the step 4 probe does not inject the R2 card as
+    verified current content (wiki source freshness guard); this is checked
+    before the R1 work settles.
   - Before the deletion commit (step 5), HEAD still tracks the source, so the
     deletion is not proved in HEAD's lineage and the card is held:
-    - Each recorded card keeps its path and SHA-256, and no copy of it
-      appears under `.memvane/compile/retired-wiki/`.
+    - Each card of the step 4 baseline keeps its path and SHA-256, and the
+      `retired-wiki/` listing equals the baseline listing.
     - The wiki lifecycle log
       (`~/.local/state/memvane/v2/auto-context/logs/wiki-lifecycle.log`) has
       `HOLD source_not_deleted_in_lineage <card> (docs/wiki/wiki-source.md:
@@ -1027,22 +1052,24 @@ The controlled late-worker barrier is unavailable. Mark Part B `BLOCKED` until a
       no candidate for the card or drops it at the source check (a
       `laya_source_revision_*` note such as `laya_source_revision_absent`,
       with the matching count such as `sourceRevisionAbsent`).
-    - A deleted card or a `retired-wiki/` copy before the commit is `FAIL`.
+    - A baseline card deleted or changed, or a new `retired-wiki/` entry,
+      before the commit is `FAIL`.
   - After the deletion commit (step 6), within T_WIKI:
-    - Each recorded card is deleted from `.memvane/wiki/` and its copy is
-      under `.memvane/compile/retired-wiki/`. The lifecycle log has
+    - Each card of the step 4 baseline is deleted from `.memvane/wiki/`, and
+      a copy of it is a new entry under `.memvane/compile/retired-wiki/`.
+      The lifecycle log has
       `RETIRE source_missing <card> (docs/wiki/wiki-source.md): retired`, or
       the deletion's compile job leaves a `candidate` audit row with
       `action: retired` and `reason: retired`.
     - Q-wiki: Absent(`WIKI_FACT_R1`, `WIKI_FACT_R2`), and the `recall` event
       names no card that cites `docs/wiki/wiki-source.md`.
-    - A card still present at T_WIKI is `FAIL`.
-- **Evidence:** card bytes and hash at each step, `git ls-files` and
-  `git log -1 --diff-filter=D` for the source, the lifecycle log lines, the
+    - A baseline card still present at T_WIKI is `FAIL`.
+- **Evidence:** card bytes and hash at each step, the step 4 baseline,
+  `git ls-files` and `git log -1 --diff-filter=D` for the source, the lifecycle log lines, the
   `retired-wiki/` listing, the `candidate` audit rows of
   `wiki-pipeline.sqlite3` (read only), probes, recall event `reason`,
   `notes` and `cards`.
-- **Timeout:** T_WIKI + T_SCENARIO.
+- **Timeout:** 3 × T_WIKI + T_SCENARIO.
 - **Cleanup:** clean up the fixture.
 
 ### RQA-RES-01 Ordinary work is not blocked (no learning)
