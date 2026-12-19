@@ -23,6 +23,7 @@ from memvane.runtime.api import coordination_lock as _lock
 from memvane.runtime.types import WakeRetry
 
 from . import global_selector_apply as apply_mod
+from . import global_selector_diagnostics as diagnostics
 from . import global_selector_read as read_mod
 from . import global_selector_rules as rules
 from . import global_selector_wake as wake
@@ -30,7 +31,7 @@ from . import resident
 from .contracts import digest
 from .dataset import read_private_json
 from .global_selector_locks import locked_contributor_commit
-from .local_cycle import ResourceDeferred, VerifiedLayaTrainer, _hash, _safe_file
+from .local_cycle import LocalTrainer, ResourceDeferred, VerifiedLayaTrainer, _hash, _safe_file
 from .store import canonical
 
 MAX_LIVE_SELECTION_DIRS = read_mod.MAX_LIVE_SELECTION_DIRS
@@ -229,7 +230,7 @@ def _persist_trained_evidence(groot: Path, cycle_id: str, artifact: Path, artifa
 
 def _train_artifact(groot: Path, folder: Path, artifact: Path, cycle_id: str, policy: dict,
                     batch: list, source_refs: list, evidence_sha: str, trainer_factory,
-                    controller, coord_fd, now: float, *, live_clock: bool):
+                    controller, coord_fd, now: float, *, live_clock: bool, admitted_ns=None):
     from memvane.runtime.api import admission_policy
     from .trainer_footprint import record as record_footprint
     receipt_path = folder / 'train.json'
@@ -262,10 +263,13 @@ def _train_artifact(groot: Path, folder: Path, artifact: Path, cycle_id: str, po
     try:
         trainer = _make_trainer(groot, policy, trainer_factory, control=control,
                                 fds=(coord_fd,) if coord_fd is not None else (), coord_fd=coord_fd)
-        answer, resources = trainer.call('train', request, receipt_path, cwd=folder)
-        if answer != {'schema_version': 1, 'status': 'trained'}:
-            raise ValueError('invalid_global_train_result')
-        artifact_sha = _hash(_safe_file(artifact))
+        with diagnostics.Attempt(groot, cycle_id, folder, admitted_ns) as attempt:
+            if isinstance(trainer, LocalTrainer):
+                trainer.global_attempt = attempt
+            answer, resources = trainer.call('train', request, receipt_path, cwd=folder)
+            if answer != {'schema_version': 1, 'status': 'trained'}:
+                raise ValueError('invalid_global_train_result')
+            artifact_sha = _hash(_safe_file(artifact))
     except OSError as exc:
         # Starting, observing or reading back the trainer is a trainer attempt: counted, then blocked.
         raise ValueError('trainer_os_error:' + (errno.errorcode.get(exc.errno) or type(exc).__name__)) from exc
@@ -439,6 +443,7 @@ def _ensure_trained(groot: Path, anchor: dict, cycle_id: str, folder: Path, arti
     probe = resource_probe or (lambda pol: shared.resource_report(pol, detailed=True))
     try:
         with controller.training(view, probe(view)) as (coord_fd, _):
+            admitted_ns = diagnostics.clock_ns()
             _publish_pending(groot, scan)
             (groot / 'cycles').mkdir(mode=0o700, exist_ok=True)
             folder.mkdir(mode=0o700, exist_ok=True)
@@ -447,6 +452,7 @@ def _ensure_trained(groot: Path, anchor: dict, cycle_id: str, folder: Path, arti
                 trained_sha, trained_at = _train_artifact(
                     groot, folder, artifact, cycle_id, policy, batch, source_refs,
                     evidence_sha, trainer_factory, controller, coord_fd, now, live_clock=live_clock,
+                    admitted_ns=admitted_ns,
                 )
             except (OSError, sqlite3.Error):
                 raise  # Ledger or file-system failure is recovery, not a failed trainer attempt.

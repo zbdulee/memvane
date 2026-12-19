@@ -5,16 +5,21 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
+import time
 from unittest.mock import patch
 
+from memvane.diagnostics.event_log import read as read_events
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.learning.context_learning import global_selector as selector
 
 from memvane.learning.context_learning import global_selector_apply as apply
+from memvane.learning.context_learning import local_cycle
 from memvane.learning.context_learning import training_cursor
 from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture, Interrupted
 from memvane.learning.tests.integration.test_global_selector import READY, _RecordingTrainer
 from memvane.runtime import api as runtime
+from tests.support.released_writer import ROOT
 
 
 def _save_head(path):
@@ -61,6 +66,77 @@ def _interrupt_start(root, job_id, family, refs, evidence, view, now, boundary):
 
 
 class GlobalCursorRecovery(GlobalWakeFixture):
+    def test_training_attempt_events_follow_spawn_and_committed_first_group(self):
+        program = 'import sys\nsys.path.insert(0, %r)\n' % str(ROOT)
+        program += '''
+from contextlib import nullcontext
+from pathlib import Path
+from memvane.learning.context_learning.adapter import _safe_error, _write_json
+from memvane.learning.context_learning.dataset import read_private_json
+from memvane.learning.context_learning.global_selector_diagnostics import clock_ns, first_commit_observer
+from memvane.learning.context_learning import training_cursor
+mode, request_path, receipt = sys.argv[1:]
+assert mode == 'train'
+request = read_private_json(Path(request_path))
+assert 'attemptId' not in request and 'attemptId' not in request['learning_control']
+preparation = clock_ns()
+groups = [[0], [1]]
+cursor = training_cursor.UpdateCursor(request, groups)
+
+class Guard:
+    def step(self):
+        return nullcontext({'microbatch_size': 2})
+
+def save_head(path):
+    path.write_bytes(b'fixture head')
+    path.chmod(0o600)
+
+try:
+    training_cursor.run_updates(cursor, groups, Guard(), lambda *_: 0, save_head,
+                                lambda: {'cpu': [1], 'mps': None}, per_run=1,
+                                first_commit=first_commit_observer(request, preparation))
+except ValueError as error:
+    _write_json(receipt, {'schema_version': 1, 'error_code': _safe_error(error)})
+    raise SystemExit(1)
+assert training_cursor.recover_completed(request)
+_write_json(receipt, {'schema_version': 1, 'status': 'trained'})
+'''
+        argv = [sys.executable, '-B', '-c', program]
+
+        def trainer(_):
+            return local_cycle.LocalTrainer(argv, max_seconds=20, max_rss_mib=4096,
+                                            pressure_probe=lambda: {**READY, 'observed_at_mono': time.monotonic()})
+
+        def events(phase):
+            return [row for row in read_events(self.selector)
+                    if row.get('event') == 'learning.global_selector' and row.get('phase') == phase]
+
+        popen = local_cycle.subprocess.Popen
+
+        def refuse_launch(command, *args, **kwargs):
+            if command[:len(argv)] == argv:
+                raise FileNotFoundError(2, 'fixture launcher failure')
+            return popen(command, *args, **kwargs)
+
+        with patch.object(local_cycle.subprocess, 'Popen', side_effect=refuse_launch):
+            failed = self.cycle(trainer_factory=trainer)
+        self.assertEqual((failed['status'], failed['reason']), ('failed', 'trainer_os_error:ENOENT'))
+        self.assertEqual(events('trainer'), [])
+        self.assertEqual(self.dispatch_due(trainer_factory=trainer), 1)
+        self.assertEqual(self.dispatch_due(trainer_factory=trainer), 1)
+        job_id = failed['cycle_id']
+        starts = [row['attemptId'] for row in events('trainer') if row['outcome'] == 'started']
+        self.assertEqual(len(starts), 2)
+        self.assertEqual(len(set(starts)), 2)
+        terminal = [(row['jobId'], row['attemptId'], row['outcome'], row['nextGroup'])
+                    for row in events('trainer') if row['outcome'] != 'started']
+        self.assertEqual(terminal, [(job_id, starts[0], 'deferred', 1), (job_id, starts[1], 'trained', 2)])
+        first, = events('first_group')
+        self.assertEqual((first['jobId'], first['attemptId'], first['nextGroup']), (job_id, starts[0], 1))
+        self.assertTrue({'prepareMs', 'firstGroupMs', 'admissionToFirstCommitMs'} <= first.keys())
+        self.assertEqual(self.calls('SELECT status FROM global_jobs WHERE job_id=?', (job_id,)), [('applied',)])
+        self.assertEqual(self.calls('SELECT count(*) FROM global_consumption WHERE job_id=?', (job_id,)), [(1,)])
+
     def test_index_demand_signals_held_trainer_without_reservation(self):
         report = {**READY, 'observed_at_mono': self.tick}
         policy = selector.eligible_projects()[0]['policy']

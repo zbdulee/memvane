@@ -370,6 +370,11 @@ def _close_obsolete(groot, obsolete, now, scan):
     else:owner._publish_pending(groot, scan)
     with owner._db(groot) as db:
         owner._supersede_obsolete_jobs(db, obsolete, now)
+    from memvane.diagnostics.api import emit
+    for job_id in obsolete:
+        # A refused diagnostic write leaves the committed supersession intact.
+        emit('learning.global_selector', state_root=groot, phase='job', outcome='superseded',
+             reason='superseded', jobId=job_id)
 
 
 def close_without_inventory(groot, now, *, home=None, scan=None):

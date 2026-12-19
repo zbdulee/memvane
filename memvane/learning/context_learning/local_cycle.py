@@ -119,6 +119,29 @@ def _record_cleaned_deferral(cwd, exc):
     record_resource_defer(cwd, exc.report, reason=str(exc))
 
 
+def _start_child(argv, *, cwd, env, inherited, running_watch, memory_cleanup, cpu_scope, attempt=None):
+    stop_read = stop_write = None
+    try:
+        if running_watch:
+            stop_read, stop_write = os.pipe()
+            env['QMD_TRAINER_STOP_FD'] = str(stop_read)
+            inherited = (*inherited, stop_read)
+        attempt_id = attempt.bind(env) if attempt is not None else None
+        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=inherited)
+    except BaseException:
+        if stop_write is not None:os.close(stop_write)
+        memory_cleanup()
+        cpu_scope.__exit__(None,None,None)
+        raise
+    finally:
+        if stop_read is not None:os.close(stop_read)
+    started = time.monotonic()
+    if attempt_id is not None:
+        attempt.started(attempt_id)
+    return proc, stop_write, started
+
+
 class LocalTrainer:
     """Trusted executable implementing train/predict JSON file protocol.
 
@@ -242,22 +265,13 @@ class LocalTrainer:
         cpu_scope=lease();cpu_budget=cpu_scope.__enter__()
         env=environment(env);inherited=(*inherited,*cpu_budget.fds)
         running_watch=(mode=='train' or control is not None and mode=='predict')
-        stop_read=stop_write=None
-        try:
-            if running_watch:
-                stop_read,stop_write=os.pipe();env['QMD_TRAINER_STOP_FD']=str(stop_read)
-                inherited=(*inherited,stop_read)
-            proc = subprocess.Popen([*self.argv, mode, str(request_path), str(pending)],
-                cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=inherited)
-        except BaseException:
-            if stop_write is not None:os.close(stop_write)
-            _publish_training_memory(Coordinator, control, 0, active=running_watch)
-            cpu_scope.__exit__(None,None,None)
-            raise
-        finally:
-            if stop_read is not None:os.close(stop_read)
-        started = time.monotonic(); peak_kib = 0
+        proc, stop_write, started = _start_child(
+            [*self.argv, mode, str(request_path), str(pending)], cwd=cwd, env=env, inherited=inherited,
+            running_watch=running_watch, cpu_scope=cpu_scope,
+            memory_cleanup=lambda: _publish_training_memory(Coordinator, control, 0, active=running_watch),
+            attempt=getattr(self, 'global_attempt', None) if commit_priority else None,
+        )
+        peak_kib = 0
         rss_sum = cpu_sum = peak_cpu = samples = 0
         next_pressure_check=next_stats_check=started
         watch=Watch(clock=time.monotonic,max_load=(control or {}).get('policy',{}).get('maxLoadPerCpu',1),

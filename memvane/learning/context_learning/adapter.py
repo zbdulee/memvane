@@ -432,7 +432,9 @@ def _training_guard(request):
 
 def train(model_dir, request, *, max_updates=None, verification=False):
     from memvane.runtime.api import validate_calibration_request as validate_request
+    from memvane.learning.context_learning.global_selector_diagnostics import clock_ns, first_commit_observer
     from memvane.learning.context_learning.training_source import load_initial_model
+    preparation_started_ns = clock_ns()
     validate_request(request)
     guard = _training_guard(request)
     torch=_torch()
@@ -494,7 +496,8 @@ def train(model_dir, request, *, max_updates=None, verification=False):
                 min(size,limits['microbatchSize']) if limits is not None else size,limits=limits,checkpoint=guard.poll)
         run_updates(cursor,train_groups,guard,update,
             lambda path:_save_head(path,model,base_sha,input_view),rng,
-            committed_boundary=getattr(guard, 'committed_boundary', None))
+            committed_boundary=getattr(guard, 'committed_boundary', None),
+            first_commit=first_commit_observer(request, preparation_started_ns))
         updates=cursor.step
     else:
         for current in train_groups:
