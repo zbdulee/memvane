@@ -86,9 +86,11 @@ class ExtractorEntryTests(FixtureCase):
         profile = root / 'profiles' / 'fixture'
         profile.mkdir(parents=True)
         (root / 'active_profile').write_text('Fixture\n', encoding='utf-8')
-        (profile / 'config.yaml').write_text(
+        config = profile / 'config.yaml'
+        config.write_text(
             'model:\n  provider: "openrouter"\n  default: \'vendor/family-3\'  # fixture\n'
             '  api_key: fixture-secret\nother:\n  model: wrong\n', encoding='utf-8')
+        config.chmod(0o600)
         with mock.patch.dict(os.environ, {'HERMES_HOME': str(root)}):
             argv = self.check_adapter('hermes', ['--ignore-user-config'], model_option=('openrouter', 'vendor/family-3'))
             for task in ('verify', 'dedup'):

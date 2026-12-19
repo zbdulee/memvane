@@ -79,25 +79,148 @@ class AdapterEffortTests(unittest.TestCase):
         self.assertNotIn('--reasoning', calls[1].args[0])
         self.assertEqual(json.loads(output)['_qmd']['reasoningEffort']['status'], 'retried_without_effort')
 
+    def assert_hermes_profile(self, env, *, model=None, reason=None):
+        with patch.dict(os.environ, env, clear=True):
+            code, _, error, calls = self.run_adapter('hermes', [('{"candidates":[]}', 0, '')])
+        self.assertEqual((code, len(calls)), (0, 1))
+        argv = calls[0].args[0]
+        self.assertIn('--ignore-user-config', argv)
+        count = int(model is not None)
+        self.assertEqual((argv.count('--provider'), argv.count('--model')), (count, count))
+        if model is not None:
+            self.assertEqual((argv[argv.index('--provider') + 1], argv[argv.index('--model') + 1]), model)
+        self.assertEqual(error.splitlines(), [f'hermes_profile_model_fallback: {reason}'] if reason else [])
+
+    def write_hermes_config(self, profile, config):
+        profile.mkdir(parents=True, exist_ok=True)
+        path = profile / 'config.yaml'
+        path.write_text(config, encoding='utf-8')
+        path.chmod(0o600)
+
     def test_hermes_profile_fallback_keeps_the_call_and_reports_only_a_reason(self):
+        unsupported = 'hermes_profile_route_unsupported'
         cases = (
             (None, 'hermes_profile_config_missing'),
             ('model:\n  provider: openrouter\n  default: "broken\n', 'hermes_profile_config_invalid'),
             ('model:\n  provider: openrouter\n  token: fixture-secret\n', 'hermes_profile_model_missing'),
+            ('model:\n  provider: custom\n  default: local-fixture\n', unsupported),
+            ('model:\n  provider: custom:fixture\n  default: local-fixture\n', unsupported),
+            ('model:\n  provider: OpenRouter\n  default: profile-model\n', unsupported),
+            ('model:\n  provider: ${FIXTURE_PROVIDER}\n  default: profile-model\n', unsupported),
+            ('model:\n  provider: openrouter\n  default: "vendor/${env:FIXTURE_MODEL}"\n', unsupported),
         )
         for config, reason in cases:
-            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as temp:
-                profile = Path(temp) / '.hermes'
+            with self.subTest(config=config), tempfile.TemporaryDirectory() as temp:
                 if config is not None:
-                    profile.mkdir()
-                    (profile / 'config.yaml').write_text(config, encoding='utf-8')
-                with patch.dict(os.environ, {'HOME': temp}, clear=True):
-                    code, _, error, calls = self.run_adapter('hermes', [('{"candidates":[]}', 0, '')])
-                self.assertEqual((code, len(calls)), (0, 1))
-                argv = calls[0].args[0]
-                self.assertIn('--ignore-user-config', argv)
-                self.assertEqual((argv.count('--provider'), argv.count('--model')), (0, 0))
-                self.assertEqual(error.splitlines(), [f'hermes_profile_model_fallback: {reason}'])
+                    self.write_hermes_config(Path(temp) / '.hermes', config)
+                env = {'HOME': temp, 'FIXTURE_PROVIDER': 'openrouter', 'FIXTURE_MODEL': 'profile-model'}
+                self.assert_hermes_profile(env, reason=reason)
+
+    def test_hermes_active_profile_uses_umask_002_and_022_markers(self):
+        for umask, mode in ((0o002, 0o664), (0o022, 0o644)):
+            with self.subTest(umask=oct(umask)), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp) / '.hermes'
+                self.write_hermes_config(root, 'model:\n  provider: anthropic\n  default: root-model\n')
+                self.write_hermes_config(root / 'profiles' / 'fixture',
+                                         'model:\n  provider: openrouter\n  default: active-model\n')
+                marker = root / 'active_profile'
+                previous = os.umask(umask)
+                try:
+                    tmp = marker.with_suffix('.tmp')
+                    tmp.write_text('fixture\n', encoding='utf-8')
+                    tmp.replace(marker)
+                finally:
+                    os.umask(previous)
+                self.assertEqual(marker.stat().st_mode & 0o777, mode)
+                self.assert_hermes_profile({'HOME': temp}, model=('openrouter', 'active-model'))
+
+    def test_hermes_rejected_active_profile_does_not_use_the_root_model(self):
+        unreadable = 'hermes_profile_config_unreadable'
+        invalid = 'hermes_profile_config_invalid'
+        cases = (
+            ('world-writable', unreadable), ('symlink', unreadable), ('dangling', unreadable),
+            ('read-error', unreadable), ('invalid-name', invalid), ('invalid-utf8', invalid),
+            ('deleted', 'hermes_profile_config_missing'),
+        )
+        for variant, reason in cases:
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp) / '.hermes'
+                self.write_hermes_config(root, 'model:\n  provider: anthropic\n  default: root-model\n')
+                self.write_hermes_config(root / 'profiles' / 'fixture',
+                                         'model:\n  provider: openrouter\n  default: active-model\n')
+                marker = root / 'active_profile'
+                if variant in ('symlink', 'dangling'):
+                    target = root / 'selection'
+                    if variant == 'symlink':
+                        target.write_text('fixture\n', encoding='utf-8')
+                        target.chmod(0o644)
+                    marker.symlink_to(target)
+                else:
+                    contents = {'invalid-name': b'../fixture\n', 'invalid-utf8': b'\xff'}.get(variant, b'fixture\n')
+                    marker.write_bytes(contents)
+                    marker.chmod(0o666 if variant == 'world-writable' else 0o644)
+                if variant == 'deleted':
+                    tombstone = root / 'profiles' / '.deleted' / 'fixture'
+                    tombstone.parent.mkdir()
+                    tombstone.touch()
+                if variant == 'read-error':
+                    stream = mock.MagicMock()
+                    stream.__enter__.return_value = stream
+                    stream.read.side_effect = PermissionError
+                    with patch('memvane.wiki.engines.user_settings._open_owned_file', return_value=stream):
+                        self.assert_hermes_profile({'HOME': temp}, reason=reason)
+                else:
+                    self.assert_hermes_profile({'HOME': temp}, reason=reason)
+
+    def test_hermes_unusable_config_does_not_pass_model_args(self):
+        unreadable = 'hermes_profile_config_unreadable'
+        cases = (
+            ('group-writable', unreadable), ('directory', unreadable), ('fifo', unreadable),
+            ('oversize', 'hermes_profile_config_invalid'), ('relative-home', unreadable),
+        )
+        for variant, reason in cases:
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp) / '.hermes'
+                env = {'HOME': temp}
+                if variant == 'relative-home':
+                    env['HERMES_HOME'] = 'relative-fixture'
+                elif variant in ('directory', 'fifo'):
+                    root.mkdir()
+                    if variant == 'directory':
+                        (root / 'config.yaml').mkdir()
+                    else:
+                        os.mkfifo(root / 'config.yaml', 0o600)
+                else:
+                    config = ('#' * (256 * 1024 + 1) if variant == 'oversize'
+                              else 'model:\n  provider: openrouter\n  default: active-model\n')
+                    self.write_hermes_config(root, config)
+                    if variant == 'group-writable':
+                        (root / 'config.yaml').chmod(0o664)
+                self.assert_hermes_profile(env, reason=reason)
+
+    def test_hermes_pinned_process_uses_its_home_while_one_shot_uses_the_native_marker(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / '.hermes'
+            home = root / 'nested-home'
+            self.write_hermes_config(home, 'model:\n  provider: anthropic\n  default: pinned-model\n')
+            self.write_hermes_config(root / 'profiles' / 'fixture',
+                                     'model:\n  provider: openrouter\n  default: active-model\n')
+            marker = root / 'active_profile'
+            marker.write_text('fixture\n', encoding='utf-8')
+            marker.chmod(0o644)
+            env = {'HOME': temp, 'HERMES_HOME': str(home)}
+            cases = (
+                ({}, ('openrouter', 'active-model')),
+                ({'INVOCATION_ID': 'fixture'}, ('openrouter', 'active-model')),
+                ({'HERMES_GATEWAY_PROFILE_PIN': 'false'}, ('openrouter', 'active-model')),
+                ({'HERMES_SUPERVISED_CHILD': '1'}, ('anthropic', 'pinned-model')),
+                ({'HERMES_S6_SUPERVISED_CHILD': '1'}, ('anthropic', 'pinned-model')),
+                ({'HERMES_GATEWAY_EXTERNAL_SUPERVISOR': 'yes'}, ('anthropic', 'pinned-model')),
+                ({'HERMES_GATEWAY_PROFILE_PIN': ' True '}, ('anthropic', 'pinned-model')),
+            )
+            for markers, model in cases:
+                with self.subTest(markers=markers):
+                    self.assert_hermes_profile({**env, **markers}, model=model)
 
     def test_hermes_named_home_and_memvane_model_precedence(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -105,8 +228,7 @@ class AdapterEffortTests(unittest.TestCase):
             profile = root / 'profiles' / 'fixture'
             profile.mkdir(parents=True)
             (root / 'active_profile').write_text('wrong', encoding='utf-8')
-            (profile / 'config.yaml').write_text('model:\n  provider: openrouter\n  model: profile-model\n',
-                                                 encoding='utf-8')
+            self.write_hermes_config(profile, 'model:\n  provider: openrouter\n  model: profile-model\n')
             env = {'HOME': temp, 'HERMES_HOME': str(profile)}
             with patch.dict(os.environ, env, clear=True):
                 from memvane.wiki.engines import user_settings
@@ -177,6 +299,7 @@ class ProviderRecovery(FixtureCase):
         marker = 'hermes_profile_model_fallback: '
         cases = (
             (builtin, marker + 'hermes_profile_config_missing\n', 'hermes_profile_config_missing'),
+            (builtin, marker + 'hermes_profile_route_unsupported\n', 'hermes_profile_route_unsupported'),
             (builtin, marker + 'untrusted field\n', None),
             (['custom'], marker + 'hermes_profile_config_missing\n', None),
         )

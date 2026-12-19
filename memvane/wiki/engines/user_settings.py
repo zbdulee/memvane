@@ -198,24 +198,31 @@ MISSING_CONFIG = "hermes_profile_config_missing"
 UNREADABLE_CONFIG = "hermes_profile_config_unreadable"
 INVALID_CONFIG = "hermes_profile_config_invalid"
 MISSING_MODEL = "hermes_profile_model_missing"
-HERMES_PROFILE_FALLBACK_REASONS = frozenset({MISSING_CONFIG, UNREADABLE_CONFIG, INVALID_CONFIG, MISSING_MODEL})
+UNSUPPORTED_ROUTE = "hermes_profile_route_unsupported"
+HERMES_PROFILE_FALLBACK_REASONS = frozenset({
+    MISSING_CONFIG, UNREADABLE_CONFIG, INVALID_CONFIG, MISSING_MODEL, UNSUPPORTED_ROUTE,
+})
 
 _PROFILE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _HERMES_CONFIG_LIMIT = 256 * 1024
 _FIELD = re.compile(rb" *(?:([A-Za-z0-9_-]+)|'([A-Za-z0-9_-]+)'|\"([A-Za-z0-9_-]+)\"):(?=[ \t]|$)")
-_SCALAR = re.compile(rb"(?P<quote>['\"]?)(?P<id>[A-Za-z0-9][A-Za-z0-9._/:@+-]*)(?P=quote)"
-                     rb"(?:[ \t]+#.*)?[ \t]*")
+_ENV_REFERENCE = rb"\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}"
+_SCALAR = re.compile(
+    rb"(?P<quote>['\"]?)(?P<id>(?:[A-Za-z0-9]|" + _ENV_REFERENCE + rb")"
+    rb"(?:[A-Za-z0-9._/:@+-]|" + _ENV_REFERENCE + rb")*)(?P=quote)(?:[ \t]+#.*)?[ \t]*"
+)
 _COMMENT = re.compile(rb"(?:^|[ \t]+)#")
 _MODEL_FIELDS = (b"default", b"model", b"name")
 _EMPTY_VALUES = (b"", b"~", b"null", b"Null", b"NULL", b"''", b'""')
 
 
-def _open_owned_file(path, limit):
+def _open_owned_file(path, limit, *, allow_group_write=False):
     # Non-blocking open lets fstat reject a FIFO without waiting for a writer.
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        unsafe_mode = 0o002 if allow_group_write else 0o022
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & unsafe_mode:
             raise OSError("unsafe Hermes profile file")
         if info.st_size > limit:
             raise ValueError("oversize Hermes profile file")
@@ -227,10 +234,15 @@ def _open_owned_file(path, limit):
 
 def _sticky_profile(root):
     try:
-        with _open_owned_file(root / "active_profile", 256) as stream:
-            name = stream.read(257).decode("utf-8-sig").strip().lower()
-    except (OSError, UnicodeDecodeError):
+        # Hermes creates this marker with write_text and the process umask.
+        stream = _open_owned_file(root / "active_profile", 256, allow_group_write=True)
+    except FileNotFoundError:
         return None
+    with stream:
+        raw = stream.read(257)
+    if len(raw) > 256:
+        raise ValueError("oversize Hermes profile file")
+    name = raw.decode("utf-8-sig").strip().lower()
     if not name or name == "default":
         return None
     if not _PROFILE_NAME.fullmatch(name):
@@ -346,4 +358,7 @@ def profile_model():
     if not provider or not model:
         return None, MISSING_MODEL
     route = f"{provider}:{model}"
-    return (route, None) if valid_model("hermes", route) else (None, INVALID_CONFIG)
+    # References and custom routes need Hermes config context that we do not load.
+    if ":" in provider or not valid_model("hermes", route):
+        return None, UNSUPPORTED_ROUTE
+    return route, None
