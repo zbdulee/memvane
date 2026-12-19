@@ -291,9 +291,13 @@ class WikiApiTests(WikiFixtureCase):
             with self.assertRaises(TargetError) as caught:
                 wiki_adapters.wiki_source(self.id, denied_rel, home=self.home)
             self.assertEqual((str(caught.exception), caught.exception.status), ('source_denied', 403), denied_rel)
+        source_rel = 'Private/secret.md'
+        # A case-insensitive lookup reaches the source, which skipPaths then excludes.
+        case_variant_exists = (self.project.root / source_rel).is_file()
+        expected = ('source_skipped', 403) if case_variant_exists else ('source_not_found', 404)
         with self.assertRaises(TargetError) as caught:
-            wiki_adapters.wiki_source(self.id, 'Private/secret.md', home=self.home)
-        self.assertEqual((str(caught.exception), caught.exception.status), ('source_skipped', 403))
+            wiki_adapters.wiki_source(self.id, source_rel, home=self.home)
+        self.assertEqual((str(caught.exception), caught.exception.status), expected)
 
     def test_wiki_list_counts_generated_summary_even_when_truncated(self):
         self.project.write_note('gamma-src.md', 'gamma source\n')

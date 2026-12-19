@@ -81,6 +81,24 @@ class ExtractorEntryTests(FixtureCase):
         self.check_adapter('hermes', ['--safe-mode', '--ignore-user-config', '--ignore-rules'],
                            model_option=('openrouter', 'vendor/family-3'), effort='low')
 
+    def test_hermes_generation_uses_the_active_profile_model_without_loading_its_config(self):
+        root = self.home / 'hermes-root'
+        profile = root / 'profiles' / 'fixture'
+        profile.mkdir(parents=True)
+        (root / 'active_profile').write_text('Fixture\n', encoding='utf-8')
+        config = profile / 'config.yaml'
+        config.write_text(
+            'model:\n  provider: "openrouter"\n  default: \'vendor/family-3\'  # fixture\n'
+            '  api_key: fixture-secret\nother:\n  model: wrong\n', encoding='utf-8')
+        config.chmod(0o600)
+        with mock.patch.dict(os.environ, {'HERMES_HOME': str(root)}):
+            argv = self.check_adapter('hermes', ['--ignore-user-config'], model_option=('openrouter', 'vendor/family-3'))
+            for task in ('verify', 'dedup'):
+                task_argv = self.check_adapter('hermes', ['--ignore-user-config'], task=task)
+                self.assertEqual((task_argv.count('--provider'), task_argv.count('--model')), (0, 0), task)
+        self.assertEqual((argv.count('--provider'), argv.count('--model')), (1, 1))
+        self.assertNotIn('fixture-secret', argv)
+
     @mock.patch.dict(os.environ, {'XDG_CONFIG_HOME': ''})
     def test_phase_models_reach_the_cli_and_reset_to_the_shared_model(self):
         from memvane.wiki.engines import api as engines
