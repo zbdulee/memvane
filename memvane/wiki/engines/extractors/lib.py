@@ -121,8 +121,7 @@ VERBATIM RULES (critical — these cards are keyword-searched, so identifiers AR
 - Write only what SOURCE CONTENT states. Do NOT add extrapolations or inferences beyond it, do NOT compare it to an unquoted "default rule" or common practice, and do NOT assert the contents or behavior of a linked or referenced document that is not present in SOURCE CONTENT.
 - Length: use as many lines as the identifiers require, up to {max_lines} lines and within the CARD BUDGET below (longer summaries are rejected). There is no reward for brevity.
 - Never include secrets, API keys, tokens, or credentials — this OUTRANKS the verbatim rules. Name the key but write the value as <REDACTED>, or omit it entirely.
-- When the source does not state something, the only allowed absence statement is that this document does not contain it (write "이 문서에는 없다", or "this document does not state it" in an English summary). Never assert that it does not exist, is unsupported, or is missing anywhere else.
-- If SOURCE FILE below is marked truncated, summarize only what is shown and never assert that something is absent from the document.
+- Absence: write an absence statement only to mark the scope of a summary grounded in the complete SOURCE CONTENT, and then only as "이 문서에는 없다" ("this document does not state it" in an English summary). Never state an absence as a fact of its own, and never assert that something does not exist, is unsupported, or is missing anywhere else. If SOURCE FILE below is marked truncated, summarize only what is shown and write no absence statement at all.
 
 CARD BUDGET (the local selection model reads a user request and one card body together, at most {model_max_tokens} tokens):
 - A card body holds at most {body_tokens} tokens. The plugin's banner and markers take part of it; the summary gets about {summary_tokens} tokens, roughly {summary_ko_chars} Korean characters or {summary_en_words} English words (every digit is one token).

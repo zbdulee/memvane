@@ -605,6 +605,23 @@ def _verify_input(attempt, invocation, max_chars):
             'maxSourceChars': max_chars}
 
 
+def _effective_verify_input(attempt, predicted, required, max_chars):
+    """The input an automatic review runs with, or None when it may not run.
+
+    A review reserved under another prompt template runs once with the current template when
+    every other recorded field matches. The card bytes and source revisions behind the prompt
+    are checked separately before this point.
+    """
+    current = _verify_input(attempt, predicted, max_chars)
+    if current is None or current == required:
+        return current
+    recorded = required.get('invocation') if isinstance(required, dict) else None
+    if not isinstance(recorded, dict) or recorded.get('template') == current['invocation']['template']:
+        return None
+    moved = {'prompt': current['invocation']['prompt'], 'template': current['invocation']['template']}
+    return current if {**required, 'invocation': {**recorded, **moved}} == current else None
+
+
 def _review_attempts(compile_cfg, vcfg, job, cooled):
     producing = job.get('engine') if isinstance(job.get('engine'), str) else ''
     cli = engines.extractor_settings()['phaseClis']['verify']
@@ -634,7 +651,8 @@ def _invoke_review_plan(root, compile_cfg, job, payload, attempts, required, max
         }
         if required is not None:
             predicted = engines.planned_verify_invocation(engine, payload) if builtin else None
-            if _verify_input(attempt, predicted, max_chars) != required:
+            required = _effective_verify_input(attempt, predicted, required, max_chars)
+            if required is None:
                 return None
         attempted.append(engine)
         key, proof = _verify_attempt_identity(job_id, job, expected, engine, max_chars)
@@ -644,8 +662,8 @@ def _invoke_review_plan(root, compile_cfg, job, payload, attempts, required, max
                                    claim_token=claim_token, single_entry=bool(job.get('_regenerationReview')))
         # Only a verified pre-spawn absence allows a different ordinary verifier.
         if result[2] != 127:
-            return result, attempt, attempted, index + 1 < len(attempts)
-    return result, attempt, attempted, False
+            return result, attempt, attempted, index + 1 < len(attempts), required
+    return result, attempt, attempted, False, required
 
 
 def _with_observed_verify_input(outcome, attempt, parsed, requested, required, max_chars):
@@ -714,7 +732,7 @@ def _paid_verdict(root: Path, config: dict, compile_cfg: dict, vcfg: dict, job: 
                                   expected, job_id, claim_token)
     if invoked is None:
         return 'done', 'verify_input_changed', True
-    (parsed, reason, returncode), attempt, attempted, has_more = invoked
+    (parsed, reason, returncode), attempt, attempted, has_more, required = invoked
     if returncode == 127:
         log_verdict(log_path, {**base_record(job), "result": "deferred", "reason": "extractor_unavailable",
                                "crossEngine": cross_mode, "enginesAttempted": attempted,
