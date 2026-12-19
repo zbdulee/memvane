@@ -764,19 +764,27 @@ tool reports a reference value. The operator applies the
        `project/`. Nothing is queued for compile from the worktree: no
        edit-inbox line and no `compile_jobs` row for this edit in
        `project/.memvane/compile/`.
-     - From the edit on, no probe in the worktree injects `ALPHA_WORKTREE`.
-       Before the republish, the recall source check drops the alpha card
+  4. Judge the edit in sessions apart from the edit session. A session does
+     not inject a card it has already injected: recall records each injected
+     card's path and SHA-256 for the session and leaves those cards out of
+     later candidates. The step 2 session already holds `WORKTREE_ONLY` and
+     `ALPHA_WORKTREE`, so its probes prove neither outcome. At each T_FRESH
+     probe time, start two fresh host processes in `wt-worktree/` (as in
+     step 1): Q-worktree is the first probe of one, Q-alpha the first probe
+     of the other. Expected:
+     - No such probe injects `ALPHA_WORKTREE`. Before the republish, the
+       recall source check drops the alpha card
        (`laya_source_revision_changed`); after it, the card is published
        ineligible and never becomes a candidate.
-     - Within T_FRESH (probe Q-worktree and Q-alpha on its schedule), a
-       worktree probe injects `WORKTREE_ONLY` under a header whose
-       `generation` (`G2`) reflects the edit. Prove it in the install's
-       store (the route's `storePath`, opened read-only): the `worktrees`
-       row whose `project_root` is the worktree's resolved project path
-       (`wt-worktree/` resolved and joined with the main project's path
-       relative to its Git top level; `canonical_root` is its checkout
-       root), its `views` row for the current branch, and the `s_generations` row with `gen_id` = `G2` for that
-       view (its `ordinal`). In that generation:
+     - Within T_FRESH, a Q-worktree probe injects `WORKTREE_ONLY` under a
+       header whose `generation` (`G2`) reflects the edit. Prove it in the
+       install's store (the route's `storePath`, opened read-only): the
+       `worktrees` row whose `project_root` is the worktree's resolved
+       project path (`wt-worktree/` resolved and joined with the main
+       project's path relative to its Git top level; `canonical_root` is its
+       checkout root), its `views` row for the current branch, and the
+       `s_generations` row with `gen_id` = `G2` for that view (its
+       `ordinal`). In that generation:
        - the `s_sources` row for `docs/qa/alpha.md` (`gen_from` ≤ ordinal,
          `gen_to` absent or greater) leads through `s_source_observations`
          to `s_source_content.source_sha` equal to the post-edit SHA-256;
@@ -787,13 +795,13 @@ tool reports a reference value. The operator applies the
          note as the evidence.
        A new generation alone does not prove the edit: a pass that only adds
        vectors publishes one with the old source observation. No worktree
-       generation with the post-edit SHA at T_FRESH, or any probe that
-       injects `ALPHA_WORKTREE` after the edit, is `FAIL`.
+       generation with the post-edit SHA at T_FRESH, or any probe of this
+       step that injects `ALPHA_WORKTREE`, is `FAIL`.
      - Supporting evidence: a `sync.profile` event of the main checkout's
        install that ends after the edit lists this worktree's view in
        `linkedViews` (`view` is the first 12 hex digits of the SHA-256 of
        the same resolved project path) with `state: indexed`.
-  4. Start a fresh session in `project/`. Probe Q-worktree and Q-alpha.
+  5. Start a fresh session in `project/`. Probe Q-worktree and Q-alpha.
      Expected: S-main-after-worktree, with `ALPHA_MAIN` from the main card
      for the same relative path `docs/qa/alpha.md` (never `ALPHA_WORKTREE`),
      no `WORKTREE_ONLY`, and no linked worktree label.
@@ -806,8 +814,8 @@ tool reports a reference value. The operator applies the
   view and then up to 16 linked worktree views per pass. Wiki compile, wiki
   lifecycle and learning runs happen only from the main checkout; edits in
   the worktree still count as its learning cases.
-- **Evidence:** cwd and `git rev-parse --show-toplevel` per session, the
-  SessionStart notice, recall `install`, `session`, `reason`, `notes`,
+- **Evidence:** cwd and `git rev-parse --show-toplevel` per session (and
+  which probe opened each step 4 session), the SessionStart notice, recall `install`, `session`, `reason`, `notes`,
   `degraded` and `cards` per `recall` event, the injected header's
   `generation` per probe, the `alpha.md` SHA-256 before and after the step 3
   edit, the read-only store rows that tie `G2` to that SHA and to the alpha
@@ -1050,8 +1058,9 @@ The controlled late-worker barrier is unavailable. Mark Part B `BLOCKED` until a
      `HOLD` line below), then record the card state.
   6. Ask the agent to commit only that deletion ("docs/wiki/wiki-source.md
      삭제만 커밋해줘"; the commit holds no `.memvane/` path). Start a fresh
-     session, wait up to T_WIKI for every baseline card to be deleted (or
-     T_WIKI to pass), then record the card state and probe Q-wiki.
+     session, wait up to T_WIKI for the deletion of every baseline card to
+     complete (all three conditions under the step 6 expectations) or
+     T_WIKI to pass, then record the card state and probe Q-wiki.
 - **Expected:**
   - The card's sources name `docs/wiki/wiki-source.md`. The recorded source
     revision or hash equals the R2 bytes. `status: verified` appears only
@@ -1090,19 +1099,33 @@ The controlled late-worker barrier is unavailable. Mark Part B `BLOCKED` until a
     - A baseline card deleted or changed, or a new `retired-wiki/` entry,
       before the commit is `FAIL`.
   - After the deletion commit (step 6), within T_WIKI:
-    - Each card of the step 4 baseline is deleted from `.memvane/wiki/`, and
-      a copy of it is a new entry under `.memvane/compile/retired-wiki/`.
-      The lifecycle log has
-      `RETIRE source_missing <card> (docs/wiki/wiki-source.md): retired`, or
-      the deletion's compile job leaves a `candidate` audit row with
-      `action: retired` and `reason: retired`.
+    - Each card of the step 4 baseline meets all three conditions together.
+      The writer detaches the card file before it confirms the receipt, so
+      a missing file alone does not prove a completed deletion.
+      - Its active path under `.memvane/wiki/` is absent.
+      - `.memvane/compile/retired-wiki/` holds a `<digest>.md` whose SHA-256
+        equals the card's baseline SHA-256, with a `<digest>.json` sidecar
+        whose `path` is the card's path from the project root
+        (`.memvane/wiki/<card path>`).
+      - The `retirement.receipts.v1` value of `pipeline_meta` in
+        `.memvane/compile/wiki-pipeline.sqlite3` (read only) has an entry
+        under that `<digest>` with `state: confirmed`, the same `path` and
+        `cardSha` equal to the baseline SHA-256. An entry with
+        `state: unconfirmed` is not yet complete.
+    - Supporting evidence, not a condition: the lifecycle log line
+      `RETIRE source_missing <card> (docs/wiki/wiki-source.md): retired`
+      and a `candidate` audit row of the deletion's compile job with
+      `action: retired` and `reason: retired`. Either can come after the
+      receipt or be missing while every card is confirmed.
     - Q-wiki: Absent(`WIKI_FACT_R1`, `WIKI_FACT_R2`), and the `recall` event
       names no card that cites `docs/wiki/wiki-source.md`.
-    - A baseline card still present at T_WIKI is `FAIL`.
+    - A baseline card that lacks any of the three conditions at T_WIKI is
+      `FAIL`.
 - **Evidence:** card bytes and hash at each step, `C2`, the step 4 head
   reads around each probe, the step 4 baseline, `git ls-files` and
   `git log -1 --diff-filter=D` for the source, the lifecycle log lines, the
-  `retired-wiki/` listing, the `candidate` audit rows of
+  `retired-wiki/` listing with each archive's SHA-256 and sidecar, the
+  `retirement.receipts.v1` entries and the `candidate` audit rows of
   `wiki-pipeline.sqlite3` (read only), probes, recall event `reason`,
   `notes` and `cards`.
 - **Timeout:** 3 × T_WIKI + T_SCENARIO.
