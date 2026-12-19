@@ -1,0 +1,16 @@
+docs/ROADMAP.md
+  h_42d950683aaaea 237
+docs/dev/progress-1.1.18-wiki-ledger.md
+  h_42d950683aaaea 3,49,61-69,76-78,164-167,170-171,233,237,240,259,270,282,298-299,303
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "8fbb82863ada4b955d9baf70a2482da5ec34e798",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
