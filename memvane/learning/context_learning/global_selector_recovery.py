@@ -50,7 +50,7 @@ def _reconcile_locked(groot, queue, now):
     if due <= now:
         if not wake.registered(_offer_due(groot, queue, now)):
             # A dropped offer leaves the original obligation in the ledger.
-            wake.settle_pass(groot, now, family=owner._target_family(groot, strict=True))
+            wake.settle_pass(groot, now, family=owner._target_family(groot, strict=True), registration=True)
     return True
 
 

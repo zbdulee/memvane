@@ -817,7 +817,7 @@ def schedule_if_needed(*, home=None, now=None, queue=None):
     # The due and its input generation survive even a dropped queue offer.
     _write_schedule(groot, input_digest=generation)
     if not _wake_registered(receipt):
-        wake.settle_pass(groot, now, family=family)
+        wake.settle_pass(groot, now, family=family, registration=True)
         _arm_schedule_timer(queue)
         return {**scheduled, 'reason': 'global_wake_registration_pending'}
     return {**scheduled, 'wake': receipt}

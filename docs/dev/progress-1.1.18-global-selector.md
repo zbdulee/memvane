@@ -4,7 +4,7 @@
 
 프로젝트 teacher가 gold를 커밋하면 handoff가 전역 Selector의 fresh gold와 일정을 확인한다. 엄격 inventory가 잠금, 추론, 자원, 준비 예산, 검증 불가 또는 I/O·SQLite 오류로 미뤄지면 `global-schedule.json`에 `nextCheckAtEpoch`와 `reconcilePending=true`를 함께 쓴다. 이미 유효한 만기가 현재 시각 이하라면 기존 `scheduleSeq`와 만기를 사용한다. `inputDigest`에는 증명된 fresh gold 세대만 기록한다. 일정 쓰기가 실패하면 프로젝트 handoff가 미완으로 남는다.
 
-runtime timer는 원장의 만기에 전역 wake를 하나 등록한다. 큐 포화로 등록하지 못한 경우에도 일정은 남는다. 등록과 inventory 보류는 `global_wake_holds`의 SCAN 행을 공유한다. 동일한 `[scan_due, scan_input]`의 백오프는 60초 또는 자원 지연 하한에서 시작하여 실제 보류마다 두 배가 되고 하루를 상한으로 둔다. wall clock 역행 보정은 일정의 sequence CAS와 기존 hold의 조건부 쓰기를 사용한다.
+runtime timer는 원장의 만기에 전역 wake를 하나 등록한다. 큐 포화로 등록하지 못한 경우에도 일정은 남는다. scan 등록과 inventory 보류는 `global_wake_holds`의 SCAN 행을 공유한다. 열린 job의 등록 실패는 job의 원래 만기를 사용한다. 동일한 `[scan_due, scan_input]`의 백오프는 60초 또는 자원 지연 하한에서 시작하여 실제 보류마다 두 배가 되고 하루를 상한으로 둔다. wall clock 역행 보정은 일정의 sequence CAS와 기존 hold의 조건부 쓰기를 사용한다.
 
 열린 적용 저널과 재개할 고정 job이 우선한다. inventory를 다 읽을 수 없으면 선행 작업의 기여 프로젝트를 따로 확인한다. 선행 작업이 정산되어도 이때 검증을 못 마친 inventory 만기는 남는다. inventory 정산은 자신이 읽은 `scheduleSeq`가 여전히 최신일 때만 만기를 지운다. 그 사이 handoff가 올린 새 일정과 새 queue revision은 각자의 CAS가 보호한다.
 

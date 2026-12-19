@@ -195,11 +195,12 @@ def next_due(groot, now, *, family, scan_due=None, scan_input=None, timeout=1, w
     return None if found is None else found[0]
 
 
-def settle_pass(groot, now, *, family, floor=0, hold_scan=True):
+def settle_pass(groot, now, *, family, floor=0, hold_scan=True, registration=False):
     """After a pass: an obligation still due is held, so the check does not dispatch it again at once.
 
     The hold starts at 60 seconds (or ``floor``, a resource retry's own delay) and doubles while the
-    obligation keeps its state, up to a day. Returns the ledger's next due, or None.
+    obligation keeps its state, up to a day. Registration failure paces only
+    a scan; an open job retains its original due. Returns the next due, or None.
     """
     from . import global_selector as owner
     while True:
@@ -211,8 +212,9 @@ def settle_pass(groot, now, *, family, floor=0, hold_scan=True):
         with owner._db(groot) as db:
             found = min(_owed_db(groot, db, now, family, journal, scan_due, scan_input), default=None)
             if found is None or found[0] > now:return None if found is None else found[0]
-            if found[1] == SCAN and not hold_scan:
-                return found[0]  # This pass settled older work, or a concurrent handoff owns the due.
+            is_scan = found[1] == SCAN
+            if (is_scan and not hold_scan) or (registration and not is_scan):
+                return found[0]  # This caller leaves the current obligation's due alone.
             if schedule.get('reconcilePending') is not False:
                 return _hold(db, found, now, floor)
         owner._write_schedule(groot)  # A due obligation needs the timer's check: the hint says so first.
