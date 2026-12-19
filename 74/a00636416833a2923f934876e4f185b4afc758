@@ -1,0 +1,24 @@
+docs/design-local-web-ui.md
+  h_42d950683aaaea 192
+memvane/ui/README.md
+  h_42d950683aaaea 121
+memvane/ui/tests/dormant-toggle.test.mjs
+  h_42d950683aaaea 25-29
+ui/dist/assets/app.js
+  h_42d950683aaaea 5
+ui/dist/source-digest.txt
+  h_42d950683aaaea 1
+ui/src/checkoutState.ts
+  h_42d950683aaaea 132
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "74a00636416833a2923f934876e4f185b4afc758",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
