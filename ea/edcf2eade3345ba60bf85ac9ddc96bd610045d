@@ -1,0 +1,16 @@
+memvane/learning/tests/globalwake/test_global_selector_schedule_1118.py
+  h_42d950683aaaea 11,61-85
+memvane/learning/tests/statemachine/test_m11_maintenance.py
+  h_42d950683aaaea 19,64-65
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "eaedcf2eade3345ba60bf85ac9ddc96bd610045d",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
