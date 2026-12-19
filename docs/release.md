@@ -90,13 +90,16 @@ cannot be reached or is not prepared records Q1 and Q2 as `BLOCKED`.
 
 ### Preparing AGED
 
-Q1 needs one long-lived fixture on the smoke account. It is prepared once,
-with the release installed before the update under test, and kept across
-releases. The fixture project lives on a disk image volume, so its device
-number can differ from the one the install stored without a reboot: a
-volume's device number comes from the disk node it gets when it is attached,
-and attaching a small spacer image first gives it another node while its
-inodes stay the same.
+Q1 needs one long-lived fixture on the smoke account. It is prepared once
+and kept across releases. Its install is onboarded by the bundle of the
+release before the first release it checks: the README install takes the
+marketplace's current version, so the fixture is prepared before the release
+under test is published. A release day without a fixture onboarded that way
+records Q1 as `BLOCKED`. The fixture project lives on a disk image volume, so
+its device number can differ from the one the install stored without a
+reboot: a volume's device number comes from the disk node it gets when it is
+attached, and attaching a small spacer image first gives it another node
+while its inodes stay the same.
 
 The tools run on the operator's machine from a checkout of this repository,
 as `python3 -B scripts/release_smoke.py <command> ...`. The shell steps run
@@ -104,36 +107,64 @@ on the smoke account. Like the host, the account's paths come from the
 operator's private setup and appear here as variables: `IMAGES` is the
 absolute directory that holds the disk images and their mount points, and
 `NAME` names the fixture image. `AGED` is the private record directory on
-the operator's machine.
+the operator's machine. `PREV` is the commit of the release installed before
+the update, `NEW` the commit of the release under test.
 
-1. Ship the fixture: `python3 -B scripts/release_smoke.py prepare --remote USER@HOST --commit SHA --out AGED`
-   with the commit of the installed release. It records that SHA and does
-   not check the installed version. It prints `fixture`, the
-   shipped checkout of the synthetic project, and writes `AGED/plan.json`
-   (`cards`, `roles`, `remoteFixture` and the RS-core prompts). A non-empty
-   `forbiddenEnv` leaves the fixture unshipped (exit 1).
+The bundle check compares the Claude bundle of the fixture with a commit. In
+the fixture directory on the account, `claude plugin list --json` lists the
+enabled `memvane@memvane-marketplace` entry with `scope` `project`; its
+`installPath` is below `BUNDLE`. On the operator's machine:
+
+```bash
+mkdir -p AGED/identity-CHECK
+python3 -B scripts/release_smoke.py identity --remote USER@HOST --out AGED/identity-CHECK --commit SHA --installed BUNDLE
+```
+
+It passes when it prints `"status": "PASS"` (`CHECK` names the check, `SHA`
+is the commit). The bytes a session ran are its event rows' `pluginVersion`,
+the version of the bundle that ran the hook.
+
+The volume steps use two shell functions on the account. `attach` refuses a
+mount point that already has a volume, and passes only when the image
+attached and the mount point shows that image's volume; `detach` passes only
+when the mount point is empty afterwards:
+
+```bash
+mounted() { test "$(stat -f %d "$IMAGES/$1")" != "$(stat -f %d "$IMAGES")"; }
+attach() { ! mounted "$1" &&
+  hdiutil attach -nobrowse -mountpoint "$IMAGES/$1" "$IMAGES/$1.sparseimage" &&
+  mounted "$1" && diskutil info "$IMAGES/$1" | grep -Eq "Volume Name: +$1\$"; }
+detach() { hdiutil detach "$IMAGES/$1" && ! mounted "$1"; }
+```
+
+A failed command stops its `&&` line, and nothing after it runs.
+
+1. Ship the fixture into a new record directory:
+   `python3 -B scripts/release_smoke.py prepare --remote USER@HOST --commit PREV --out AGED`.
+   It records that commit and does not check the installed version. It
+   prints `fixture`, the shipped checkout of the synthetic project, and
+   writes `AGED/plan.json` (`cards`, `roles`, `remoteFixture` and the RS-core
+   prompts). A non-empty `forbiddenEnv` leaves the fixture unshipped (exit 1).
 2. Move it onto a volume. On the account, set `SHIPPED` to the printed
    `fixture` with a leading `~/` written as `$HOME/`, then:
 
    ```bash
-   mkdir -p "$IMAGES/$NAME" "$IMAGES/${NAME}spacer"
-   cd "$IMAGES"
-   hdiutil create -size 64m -type SPARSE -fs APFS -volname "$NAME" "$IMAGES/$NAME.sparseimage"
-   hdiutil create -size 8m -type SPARSE -fs APFS -volname "${NAME}spacer" "$IMAGES/${NAME}spacer.sparseimage"
-   hdiutil attach -nobrowse -mountpoint "$IMAGES/$NAME" "$IMAGES/$NAME.sparseimage"
-   test "$(stat -f %d "$IMAGES/$NAME")" != "$(stat -f %d "$IMAGES")" &&
-     mv "$SHIPPED" "$IMAGES/$NAME/fixture" && rmdir "$(dirname "$SHIPPED")"
+   mkdir -p "$IMAGES/$NAME" "$IMAGES/${NAME}spacer" && cd "$IMAGES" &&
+     hdiutil create -size 64m -type SPARSE -fs APFS -volname "$NAME" "$IMAGES/$NAME.sparseimage" &&
+     hdiutil create -size 8m -type SPARSE -fs APFS -volname "${NAME}spacer" "$IMAGES/${NAME}spacer.sparseimage" &&
+     attach "$NAME" && mv "$SHIPPED" "$IMAGES/$NAME/fixture" && rmdir "$(dirname "$SHIPPED")"
    ```
 
-   The `test` line moves the fixture only when the volume is mounted (the
-   mount point has another device number than its parent). Then set
-   `remoteFixture` in `AGED/plan.json` to `$IMAGES/$NAME/fixture` as an
-   absolute path. `aged-send` stages prompt files and window hardcopies in
-   the parent of `remoteFixture`, the volume root, outside the project.
+   Then set `remoteFixture` in `AGED/plan.json` to `$IMAGES/$NAME/fixture`
+   as an absolute path. `aged-send` stages prompt files and window
+   hardcopies in the parent of `remoteFixture`, the volume root, outside the
+   project.
 3. In the fixture directory, install the Claude plugin at project scope by
-   the README steps and start the `aged-claude` session the way the RS-core
-   sessions start (`screen -U -dmS aged-claude "$SHELL" -lc claude`). Answer
-   the folder trust screen in the session.
+   the README steps. The bundle check with `CHECK` `onboard` and `PREV`
+   passes before anything else runs in the fixture; otherwise the preparation
+   stops. Start the `aged-claude` session the way the RS-core sessions start
+   (`screen -U -dmS aged-claude "$SHELL" -lc claude`) and answer the folder
+   trust screen in the session.
 4. Onboard, in this order:
    1. Check that the session shows its input line and no permission or
       trust screen.
@@ -145,26 +176,41 @@ the operator's machine.
    4. The fixture's `.memvane/route.json` has `"status": "active"` and an
       `installId`. That install's log
       (`~/.local/state/memvane/v2/installs/<installId>/events.jsonl`) gets an
-      `index.publish` row with `outcome: published` within 30 minutes of
-      the P0 send (the RS-ONBOARD condition). Without that row the
-      preparation stops there, and the operator reads the cause from that
-      log before preparing again.
+      `index.publish` row with `outcome: published`, the RS-ONBOARD
+      evidence: the RS-ONBOARD item looks only for such a row and does not
+      compare its time with P0. This preparation waits at most 30 minutes
+      after the P0 send, a limit of its own. Without the row by then the
+      preparation stops there and the operator reads the cause from that
+      log.
    5. Write `AGED/aged-fixture.json` as
       `{"installId": "<installId>", "fixture": "<IMAGES>/<NAME>/fixture"}`
       with the absolute path.
+
+   A stopped onboarding resumes in the same fixture and `AGED` once the
+   cause is fixed: from substep 1, sending P0 again. A new fixture starts at
+   step 1 with a new record directory and a new `NAME`: `prepare` refuses a
+   record directory that already holds a shipped fixture.
 5. Age the device number. Quit the session and leave the volume from every
-   shell on the account, then detach and attach again:
+   shell on the account. With the spacer not attached (the first time),
+   attach it before the fixture image:
 
    ```bash
    screen -S aged-claude -X quit
-   cd "$IMAGES"
-   hdiutil detach "$IMAGES/$NAME"
-   hdiutil attach -nobrowse -mountpoint "$IMAGES/${NAME}spacer" "$IMAGES/${NAME}spacer.sparseimage"
-   hdiutil attach -nobrowse -mountpoint "$IMAGES/$NAME" "$IMAGES/$NAME.sparseimage"
+   cd "$IMAGES" && detach "$NAME" && attach "${NAME}spacer" && attach "$NAME"
    ```
 
-   When `detach` reports the volume busy, wait for the background index
-   work to end and run it again. Then start the session again as in step 3.
+   With the spacer attached, detach it instead:
+
+   ```bash
+   screen -S aged-claude -X quit
+   cd "$IMAGES" && detach "$NAME" && detach "${NAME}spacer" && attach "$NAME"
+   ```
+
+   When `detach` reports a volume busy, wait for the background index work
+   to end and run the line again. After another failure, find the state
+   with `mounted "$NAME"` and `mounted "${NAME}spacer"` and run only the
+   commands the line did not complete. Then start the session again as in
+   step 3.
 6. Check the fixture with a label used only for this check, never a release
    label (below `LABEL`): `aged-prompts`, `aged-run` and `aged-collect` of
    the Q1 steps with `--label LABEL`. The fixture is ready when all of these
@@ -179,17 +225,22 @@ the operator's machine.
    - `storedDev` and `liveDev` of `aged-collect` are both integers and
      differ.
 
-   A `null` device number means the install journal has no readable reader
-   record or `AGED/aged-fixture.json` names another install: compare its
-   `installId` with the fixture's `.memvane/route.json` and check that the
-   activation reached `selected`. Two equal integers mean the volume got its
-   old disk node: repeat step 5 with the spacer detached if it is attached
-   (or attached if it is not), then check with a new label. The check leaves
-   three paragraphs in the edit card's source; later labels append after
-   them.
+   `storedDev` is the first field of the reader record's `project_node` in
+   the install's `journal.sqlite`. It is `null` when that database cannot be
+   opened or queried, has no reader row, or holds a record that is not JSON
+   or has no `project_node`: compare the `installId` of
+   `AGED/aged-fixture.json` with the fixture's `.memvane/route.json`, check
+   that `~/.local/state/memvane/v2/installs/<installId>/journal.sqlite`
+   exists, and that the activation reached `selected`. `liveDev` is the
+   fixture's own device number; when the fixture path cannot be read,
+   `aged-collect` exits with an error instead: check `fixture` in
+   `AGED/aged-fixture.json` and `mounted "$NAME"`. Two equal integers mean
+   the volume got its old disk node: repeat step 5 with the other spacer
+   case, then check with a new label. The check leaves three paragraphs in
+   the edit card's source; later labels append after them.
 
-A machine restart detaches both images. Before the next label attach the
-spacer first, then the fixture image, with the attach commands of step 5,
+A machine restart detaches both images. Before the next label, attach them
+again with the spacer first (`cd "$IMAGES" && attach "${NAME}spacer" && attach "$NAME"`)
 and start the `aged-claude` session again. When old smoke runs are cleaned
 from the account, the AGED images and their mount points under `IMAGES`, the
 fixture on the volume and its install directory
@@ -215,7 +266,9 @@ is never reused: its prompt hashes and attempt records belong to that run.
 
 1. Before the update, while the account still runs the previous release
    (its MemVane processes, listed as for the RS-UPDATE evidence, run only
-   that version): `release_smoke.py aged-prompts --out AGED --label B1116`
+   that version), the bundle check of [Preparing AGED](#preparing-aged) with
+   `CHECK` `B1116` and `PREV` passes. Then
+   `release_smoke.py aged-prompts --out AGED --label B1116`
    writes eight single-line prompts (`B1116-Q1..Q5`, each targeting one card,
    and `B1116-E1..E3`, each asking the `Edit` tool to append a ~300-character
    paragraph to the edit card's source).
@@ -245,12 +298,18 @@ is never reused: its prompt hashes and attempt records belong to that run.
    `attempt_mismatch`. It reads the install log with its rotated generations
    (`events.jsonl.2`, `.1`, then the live file) after the observation window
    of the last edit prompt has ended (it waits for the rest of the window
-   once) and checks the span.
+   once) and checks the span. Every row in `rows` of `AGED/aged-B1116.json`
+   carries the previous release's `pluginVersion`.
 2. Update the plugins (the Q2 update step, and the project-scope Claude
    plugin in the AGED fixture by the README update steps), then restart the
    `aged-claude` session so its hooks are the updated plugin's.
 3. After the update, once the account's MemVane processes run only the new
-   release: the same three commands with `--label A1116`.
+   release, the bundle check with `CHECK` `A1116` and `NEW` passes. Then the
+   same three commands with `--label A1116`; every row in `rows` of
+   `AGED/aged-A1116.json` carries the new release's `pluginVersion`.
+
+   A bundle check that cannot be made or does not pass, or a row of another
+   `pluginVersion`, records Q1 as `BLOCKED`.
 4. `release_smoke.py aged-judge --out AGED --before B1116 --after A1116 --aged-out Q2`
    writes `Q2/aged.json` and prints the reference value computed from that
    file.
