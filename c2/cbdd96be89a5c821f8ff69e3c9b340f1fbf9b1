@@ -1,0 +1,20 @@
+docs/dev/progress-1.1.18-global-selector.md
+  h_42d950683aaaea 27
+memvane/learning/context_learning/global_selector.py
+  h_42d950683aaaea 646-651,653-654
+memvane/learning/context_learning/global_selector_recovery.py
+  h_42d950683aaaea 113-124,312
+memvane/learning/context_learning/global_selector_wake.py
+  h_42d950683aaaea 151-153,156-157,162-165
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "c2cbdd96be89a5c821f8ff69e3c9b340f1fbf9b1",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
