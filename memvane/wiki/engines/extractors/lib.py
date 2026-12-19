@@ -589,6 +589,11 @@ def _configured_model_effort(engine, payload):
 
 def _configured_command(build_cmd, engine, payload):
     model, effort = _configured_model_effort(engine, payload)
+    if engine == "hermes" and model is None and _task_phase(payload) == "generation":
+        from memvane.wiki.engines.hermes_profile import STDERR_PREFIX, profile_model
+        model, fallback = profile_model()
+        if fallback is not None:
+            sys.stderr.write(STDERR_PREFIX + fallback + "\n")
     if engine in DEFAULT_MODELS:
         build_cmd = partial(build_cmd, model=model)
     return build_cmd, model, effort

@@ -79,6 +79,48 @@ class AdapterEffortTests(unittest.TestCase):
         self.assertNotIn('--reasoning', calls[1].args[0])
         self.assertEqual(json.loads(output)['_qmd']['reasoningEffort']['status'], 'retried_without_effort')
 
+    def test_hermes_profile_fallback_keeps_the_call_and_reports_only_a_reason(self):
+        cases = (
+            (None, 'hermes_profile_config_missing'),
+            ('model:\n  provider: openrouter\n  default: "broken\n', 'hermes_profile_config_invalid'),
+            ('model:\n  provider: openrouter\n  token: fixture-secret\n', 'hermes_profile_model_missing'),
+        )
+        for config, reason in cases:
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as temp:
+                profile = Path(temp) / '.hermes'
+                if config is not None:
+                    profile.mkdir()
+                    (profile / 'config.yaml').write_text(config, encoding='utf-8')
+                with patch.dict(os.environ, {'HOME': temp}, clear=True):
+                    code, _, error, calls = self.run_adapter('hermes', [('{"candidates":[]}', 0, '')])
+                self.assertEqual((code, len(calls)), (0, 1))
+                argv = calls[0].args[0]
+                self.assertIn('--ignore-user-config', argv)
+                self.assertEqual((argv.count('--provider'), argv.count('--model')), (0, 0))
+                self.assertEqual(error.splitlines(), [f'hermes_profile_model_fallback: {reason}'])
+
+    def test_hermes_named_home_and_memvane_model_precedence(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / 'hermes'
+            profile = root / 'profiles' / 'fixture'
+            profile.mkdir(parents=True)
+            (root / 'active_profile').write_text('wrong', encoding='utf-8')
+            (profile / 'config.yaml').write_text('model:\n  provider: openrouter\n  model: profile-model\n',
+                                                 encoding='utf-8')
+            env = {'HOME': temp, 'HERMES_HOME': str(profile)}
+            with patch.dict(os.environ, env, clear=True):
+                from memvane.wiki.engines import user_settings
+                user_settings.set_cli('hermes', phase='generation')
+                _, _, error, calls = self.run_adapter('hermes', [('{"candidates":[]}', 0, '')])
+                self.assertEqual(calls[0].args[0][-4:], ['--provider', 'openrouter', '--model', 'profile-model'])
+                self.assertEqual(error, '')
+                user_settings.set_model('hermes', 'anthropic:explicit-model', phase='generation')
+                with patch('memvane.wiki.engines.hermes_profile.profile_model') as read_profile:
+                    _, _, error, calls = self.run_adapter('hermes', [('{"candidates":[]}', 0, '')])
+                read_profile.assert_not_called()
+                self.assertEqual(calls[0].args[0][-4:], ['--provider', 'anthropic', '--model', 'explicit-model'])
+                self.assertEqual(error, '')
+
     def test_user_model_and_effort_override_and_default_timeout(self):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp) / '.config/memvane'
@@ -127,6 +169,28 @@ class AdapterEffortTests(unittest.TestCase):
 
 
 class ProviderRecovery(FixtureCase):
+    def test_hermes_fallback_reason_uses_the_existing_extractor_stderr_event(self):
+        from memvane.wiki.engines import execution
+
+        builtin = execution._builtin_adapter_argv('hermes')
+        payload = {'engine': 'hermes'}
+        marker = 'hermes_profile_model_fallback: '
+        cases = (
+            (builtin, marker + 'hermes_profile_config_missing\n', 'hermes_profile_config_missing'),
+            (builtin, marker + 'untrusted field\n', None),
+            (['custom'], marker + 'hermes_profile_config_missing\n', None),
+        )
+        for argv, stderr, diagnostic in cases:
+            with self.subTest(diagnostic=diagnostic), \
+                    patch('memvane.runtime.api.provider_run', return_value=SimpleNamespace(
+                        returncode=0, stdout='{"candidates": []}', stderr=stderr)), \
+                    patch('memvane.diagnostics.api.emit') as log:
+                _, reason, code = execution.run_extractor(argv, payload, 1, self.home)
+            self.assertEqual((reason, code, log.call_count), (None, 0, 1))
+            self.assertEqual(log.call_args.args, ('compile.extractor',))
+            self.assertEqual(log.call_args.kwargs['reason'], diagnostic)
+            self.assertNotIn(stderr.strip(), str(log.call_args))
+
     def test_untrusted_adapter_cannot_return_slots_by_changing_quota_or_exit_markers(self):
         from memvane.wiki.engines import api as engines_api, execution
         from memvane.wiki.pipeline import api as pipeline

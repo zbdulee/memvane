@@ -133,18 +133,26 @@ def run_extractor(argv: list[str], payload: dict, timeout: int, root: Path) -> t
         return None, "extractor_configuration_failed" if invalid else "extractor_failed", None
     except subprocess.TimeoutExpired:
         return None, "extractor_timeout", None
+    builtin = argv == _builtin_adapter_argv(payload.get('engine'))
     if proc.stderr:
         # Extractor stderr can quote source or model text. Only the digest and
-        # size of its bounded tail reach the install event log.
+        # size of its bounded tail and a fixed adapter fallback code reach the event log.
         from memvane.diagnostics import api as event_log
+        reason = _extractor_stderr_reason(proc.stderr) if builtin and payload.get('engine') == 'hermes' else None
         tail = proc.stderr[-event_log.PROMPT_CHARS:]
-        event_log.emit('compile.extractor', outcome='stderr', reason=None,
+        event_log.emit('compile.extractor', outcome='stderr', reason=reason,
                        rc=proc.returncode, stderr=event_log.prompt_fields(tail))
-    builtin = argv == _builtin_adapter_argv(payload.get('engine'))
     failure = _extractor_exit_failure(proc, payload, builtin)
     if failure is not None:
         return failure
     return _parse_extractor_success(proc, payload, builtin)
+
+
+def _extractor_stderr_reason(stderr):
+    from memvane.wiki.engines.hermes_profile import FALLBACK_REASONS, STDERR_PREFIX
+    first_line = stderr.partition('\n')[0]
+    reason = first_line.removeprefix(STDERR_PREFIX)
+    return reason if first_line != reason and reason in FALLBACK_REASONS else None
 
 
 def _parse_extractor_success(proc, payload, builtin):
