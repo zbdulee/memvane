@@ -1,0 +1,14 @@
+tests/support/test_release_smoke.py
+  h_42d950683aaaea 18,1986-1988,1990,2120
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "405b2b9e2620a25691780c045e5615aadfea851b",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
