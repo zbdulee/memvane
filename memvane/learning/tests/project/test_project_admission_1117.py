@@ -1,6 +1,7 @@
 """Owned project worker admission through the application wake handler."""
 
 from contextlib import contextmanager
+import fcntl
 import os
 from unittest.mock import Mock, patch
 
@@ -27,8 +28,14 @@ class ProjectAdmission(GlobalWakeFixture):
                                                          spawn=lambda *a, **kw: None)['mode'], 'full')
             self.capture_a()
             fd = runtime.coordination_lock(self.root/shared.FULL_WORKER_LOCK)
-            with patch.object(selector, 'schedule_if_needed', side_effect=ResourceDeferred('global_inventory_unverified')):
+            # A transient scan alone transfers to the account ledger. Holding
+            # the schedule lock keeps this fixture on the project retry path.
+            schedule = runtime.coordination_lock(self.selector/'global-schedule.lock')
+            try:
+                fcntl.flock(schedule, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 result = shared._run_owned_worker(self.project, str(fd))
+            finally:
+                os.close(schedule)
             self.assertEqual((result['teacher']['outcomes'], result['learning_retry']['status']),
                              (['gold'], 'training_only_handoff'))
         request = shared._full_worker_request(self.root)
@@ -37,6 +44,23 @@ class ProjectAdmission(GlobalWakeFixture):
         row, = self.queue.pending()
         self.advance(row['due']-self.now)
         return cfg
+
+    def test_gold_commit_survives_handoff_interruption(self):
+        from memvane.learning.context_learning import global_selector_read
+
+        self._teacher_then_training()
+        def gold():
+            return global_selector_read.collect_gold_cases(global_selector_read.eligible_projects())
+
+        committed = [item['evidence_key'] for item in gold()]
+        self.assertGreater(len(committed), 0)
+        with patch.object(shared, 'run', side_effect=AssertionError('teacher ran twice')):
+            handoff = shared.run_training_pending(self.root, self.project)
+        self.assertEqual(handoff['status'], 'global_selector_scheduled')
+        self.assertEqual([item['evidence_key'] for item in gold()], committed)
+        self.assertEqual(self.cycle(force_check=True)['status'], 'applied')
+        self.assertEqual((len(self.train_calls), self.calls('SELECT count(*) FROM global_consumption')),
+                         (1, [(len(committed),)]))
 
     def test_training_only_child_can_handoff_without_local_trainer_reserve(self):
         self._teacher_then_training()
@@ -59,7 +83,6 @@ class ProjectAdmission(GlobalWakeFixture):
 
     def test_training_child_handoff_retry_is_counted_until_settled(self):
         """B64: the real training child hands off while ``global-schedule.lock`` is held each time."""
-        import fcntl
         from memvane.learning.context_learning import worker_retry
         self._teacher_then_training()
         observed = lambda: {**READY, 'observed_at_mono': self.tick, 'available_mib': 3788}
