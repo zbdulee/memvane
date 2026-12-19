@@ -1,0 +1,14 @@
+docs/dev/progress-1.1.18-wiki-ledger.md
+  h_42d950683aaaea 1-192
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "332802275fe78a924bad3757721626a74b913085",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
