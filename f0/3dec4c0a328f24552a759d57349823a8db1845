@@ -1,0 +1,26 @@
+memvane/wiki/dedup/README.md
+  h_42d950683aaaea 7
+memvane/wiki/dedup/tests/integration/test_dedup_verdict_recovery.py
+  h_42d950683aaaea 13,190-229
+memvane/wiki/engines/extractors/lib.py
+  h_42d950683aaaea 100,103,124,160,187
+memvane/wiki/engines/tests/integration/test_adapter_entry.py
+  h_42d950683aaaea 227-258
+memvane/wiki/engines/tests/unit/test_extractor_prompt.py
+  h_42d950683aaaea 50-106
+memvane/wiki/verify/README.md
+  h_42d950683aaaea 34-35
+memvane/wiki/verify/tests/integration/test_prompt_template_upgrade.py
+  h_42d950683aaaea 1-138
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "f03dec4c0a328f24552a759d57349823a8db1845",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
