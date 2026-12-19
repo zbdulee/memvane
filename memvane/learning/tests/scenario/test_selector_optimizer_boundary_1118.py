@@ -38,12 +38,15 @@ def _write_cursor_boundary(data, boundary):
                 with patch.object(cursor_writer, '_sync', side_effect=stop):
                     cursor_writer.UpdateCursor(request, groups)
             cursor = cursor_writer.UpdateCursor(request, groups)
-            if boundary in ('before_yield', 'after_yield', 'second_head'):
+            if boundary in ('before_yield', 'after_yield', 'hard_yield', 'second_head'):
                 self.commit(cursor, 0)
                 if boundary == 'before_yield':
                     raise OwnerStopped()
                 if boundary == 'after_yield':
                     raise ResourceDeferred('trainer_failed:learning_yield', {'reason': 'learning_yield'})
+                if boundary == 'hard_yield':
+                    raise ResourceDeferred('trainer_running_critical_memory_pressure',
+                                           {'reason': 'critical_memory_pressure', 'emergency': True})
                 with patch.object(cursor_writer, '_atomic_json', side_effect=stop):
                     self.commit(cursor, 1)
             if boundary == 'head_pending':
@@ -75,11 +78,13 @@ def _write_cursor_boundary(data, boundary):
                                data['batch'], data['refs'], data['evidence'], lambda _: StopAtBoundary(),
                                coordinator(data['coord']), None, now, live_clock=False)
     except OwnerStopped:
-        assert boundary != 'after_yield'
+        assert boundary not in ('after_yield', 'hard_yield')
     except ResourceDeferred as exc:
-        assert boundary == 'after_yield'
-        result = writer._record_train_error(root, data['job_id'], exc, now)
-        assert result['jobStatus'] == 'deferred_priority', result
+        assert boundary in ('after_yield', 'hard_yield')
+        expected = 'deferred_priority' if boundary == 'after_yield' else 'deferred_recovery'
+        for _ in range(data.get('repeat', 1)):
+            result = writer._record_train_error(root, data['job_id'], exc, now)
+            assert result['jobStatus'] == expected, result
     else:
         raise AssertionError('the interrupted trainer returned a result')
     return computed

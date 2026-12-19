@@ -14,11 +14,13 @@ from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.learning.context_learning import global_selector as selector
 
 from memvane.learning.context_learning import global_selector_apply as apply
+from memvane.learning.context_learning import global_selector_recovery as recovery
 from memvane.learning.context_learning import local_cycle
 from memvane.learning.context_learning import training_cursor
 from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture, Interrupted
 from memvane.learning.tests.integration.test_global_selector import READY, _RecordingTrainer
-from memvane.runtime import api as runtime
+from memvane.learning.tests.scenario.test_selector_optimizer_boundary_1118 import _write_cursor_boundary
+from memvane.runtime import api as runtime, runtime_work
 from tests.support.released_writer import ROOT
 
 
@@ -323,6 +325,115 @@ class ReleasedSelectorRecovery(GlobalWakeFixture):
         super().setUpClass()
         cls.released = ReleasedWriter(cls, '037b2200')
 
+    def _fresh_ledger(self):
+        shutil.rmtree(self.selector)
+        self.selector = selector.global_root(create=True)
+        self.train_calls.clear()
+
+    def _seed_cursor(self, version, boundary, *, repeat=1):
+        anchor, = selector.eligible_projects()
+        batch = selector.collect_gold_cases([anchor])
+        refs, evidence, job_id, _ = selector._batch_metadata(anchor, batch)
+        data = dict(root=str(self.selector), job_id=job_id, now=self.now, family=anchor['family'],
+                    evidence=evidence, view=anchor['view'], policy=anchor['policy'], batch=batch, refs=refs,
+                    coord=str(self.coord.root), repeat=repeat)
+        if version == 'current':
+            self.assertEqual(_write_cursor_boundary(data, boundary), [0])
+        else:
+            program = '''
+import json, sys
+from pathlib import Path
+from unittest.mock import patch
+from memvane.learning.context_learning import training_cursor
+Path(training_cursor.__file__).resolve().relative_to(Path.cwd())
+'''
+            program += inspect.getsource(_write_cursor_boundary)
+            program += '''
+assert _write_cursor_boundary(json.loads(sys.argv[1]), sys.argv[2]) == [0]
+'''
+            self.released.run(program, json.dumps(data), boundary)
+        return job_id
+
+    def _resume_second_group(self, seen):
+        fixture = self
+
+        class RemainingGroup:
+            def call(self, _mode, request, _result, **_):
+                cursor = training_cursor.UpdateCursor(request, [[0], [1]])
+                seen.append((Path(request['artifact_path']).parent.name, cursor.step))
+                fixture.assertEqual(cursor.step, 1)
+                cursor.commit(2, _save_head, {'cpu': [2], 'mps': None})
+                fixture.assertTrue(training_cursor.recover_completed(request))
+                return {'schema_version': 1, 'status': 'trained'}, {}
+
+        return RemainingGroup()
+
+    def test_same_second_yield_retry_uses_durable_cursor_progress(self):
+        for version in ('current', 'v1.1.17'):
+            for boundary in ('after_yield', 'hard_yield'):
+                with self.subTest(writer=version, boundary=boundary):
+                    self._fresh_ledger()
+                    job_id = self._seed_cursor(version, boundary, repeat=2)
+                    settled = []
+                    real_settle = runtime_work._settle_row
+
+                    def repeat_ack(db, root, row, step, error, now):
+                        if row['kind'] == 'global-selector':
+                            settled.append(row['revision'])
+                            real_settle(db, root, row, step, error, now)
+                        return real_settle(db, root, row, step, error, now)
+
+                    seen = []
+                    with patch.object(runtime_work, '_settle_row', side_effect=repeat_ack):
+                        self.assertEqual(self.dispatch_due(trainer_factory=lambda _: self._resume_second_group(seen)),
+                                         1)
+                    self.assertEqual(len(settled), 1)
+                    self.assertEqual(seen, [(job_id, 1)])
+                    self.assertEqual(self.calls('SELECT job_id,status FROM global_jobs'), [(job_id, 'applied')])
+                    self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(1,)])
+                    self.assertFalse(self.timer_pass())
+                    self.assertEqual(self.queue.pending(), [])
+
+    def test_confirmed_revocation_hold_rechecks_then_settles(self):
+        for version in ('current', 'v1.1.17'):
+            for saved in (False, True):
+                for restored in (False, True):
+                    with self.subTest(writer=version, hold_committed=saved, restored=restored):
+                        self._fresh_ledger()
+                        job_id = self._seed_cursor(version, 'after_yield')
+                        moved = self.root.with_name(self.root.name + '-unmounted')
+                        self.root.rename(moved)
+                        original_hold = recovery._revocation_hold
+
+                        def interrupt(*args):
+                            if saved:
+                                original_hold(*args)
+                            raise Interrupted()
+
+                        with patch.object(recovery, '_revocation_hold', side_effect=interrupt):
+                            with self.assertRaises(Interrupted):
+                                self.cycle(force_check=True)
+                        before, = self.calls('SELECT reason FROM global_jobs')
+                        self.assertEqual(before[0] == recovery.REVOKED, saved)
+                        self.cycle(force_check=True)
+                        reason, due = self.calls('SELECT reason,retry_at FROM global_jobs')[0]
+                        self.assertEqual(reason, recovery.REVOKED)
+                        self.advance(due - self.now - 1)
+                        self.assertTrue(self.timer_pass())
+                        self.assertEqual(self.queue.pending(), [])
+                        self.assertEqual(self.train_calls, [])
+                        if restored:
+                            moved.rename(self.root)
+                        seen = []
+                        self.assertEqual(self.dispatch_due(trainer_factory=lambda _: self._resume_second_group(seen)),
+                                         1)
+                        self.assertEqual(seen, [(job_id, 1)] if restored else [])
+                        status = 'applied' if restored else 'superseded'
+                        self.assertEqual(self.calls('SELECT job_id,status FROM global_jobs'), [(job_id, status)])
+                        self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(int(restored),)])
+                        if not restored:
+                            moved.rename(self.root)
+
     def test_job_cycle_atomic_start_recovers_without_duplicate_training(self):
         release_program = '''
 import json, sys
@@ -369,9 +480,33 @@ _interrupt_start(Path(root), *args)
                                      ('activated', apply.read_pointer(self.selector)))
 
     def test_v1117_open_jobs_without_cursor_follow_batch_selection(self):
-        job = self.release_job(self.now, None)
-        self.assertFalse((self.selector / 'cycles' / job / 'resume').exists())
-        self.assertEqual(self.dispatch_due(), 1)
-        self.assertEqual(len(self.train_calls), 1)
-        self.assertEqual(self.ledger()[0][1], 'applied')
-        self.assertEqual(apply.read_pointer(self.selector)['cycle_id'], job)
+        for initial in ('queued', 'deferred_priority', 'superseded'):
+            for replace in (False, True):
+                with self.subTest(state=initial, replacement=replace):
+                    self._fresh_ledger()
+                    error = ('resource', 'learning_compute_busy') if initial == 'deferred_priority' else None
+                    job = self.release_job(self.now, error)
+                    if initial == 'superseded':
+                        self.released.run('''
+import sys
+from pathlib import Path
+from memvane.learning.context_learning import global_selector as writer
+root, job, now = sys.argv[1:]
+with writer._db(Path(root)) as db:
+    writer._supersede_obsolete_jobs(db, [job], float(now))
+''', self.selector, job, self.now)
+                    self.assertEqual(self.ledger()[0][1], initial)
+                    self.assertFalse((self.selector / 'cycles' / job / 'resume').exists())
+                    if replace:
+                        self.add_gold()
+                    elif initial == 'superseded':
+                        self.assertEqual(selector.schedule_if_needed(now=self.now, queue=self.queue)['status'],
+                                         'scheduled')
+                    self.assertEqual(self.dispatch_due(), 1)
+                    self.assertEqual(len(self.train_calls), 1)
+                    published = apply.read_pointer(self.selector)['cycle_id']
+                    self.assertEqual(published != job, replace)
+                    self.assertEqual(self.calls('SELECT status FROM global_jobs WHERE job_id=?', (job,)),
+                                     [('superseded' if replace else 'applied',)])
+                    self.assertEqual(self.calls('SELECT status FROM global_jobs WHERE job_id=?', (published,)),
+                                     [('applied',)])
