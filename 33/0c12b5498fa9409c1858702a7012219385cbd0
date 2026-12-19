@@ -1,0 +1,14 @@
+memvane/wiki/verify/tests/integration/test_prompt_template_upgrade.py
+  h_42d950683aaaea 54,58-60,71,97-98,102,114-115
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "330c12b5498fa9409c1858702a7012219385cbd0",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
