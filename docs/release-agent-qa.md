@@ -398,7 +398,9 @@ python3 -B tests/support/release_qa_fixture.py cleanup <fixture>
 - Local branches:
   - `qa/feature`: alpha changed to `ALPHA_FEATURE`, plus `feature-only.md`.
   - `qa/worktree`: the same `alpha.md` contains `ALPHA_WORKTREE`, plus
-    `worktree-only.md`.
+    `worktree-only.md`, and verified cards for those two files
+    (`.memvane/wiki/concepts/{alpha,worktree-only}.md`, the manifest's
+    `worktreeCards`).
 - `upstream.git` and `seed/` simulate the remote.
 - `worktree-add` creates `wt-worktree/` on `qa/worktree`.
 
@@ -721,33 +723,62 @@ tool reports a reference value. The operator applies the
 - **Timeout:** T_SCENARIO.
 - **Cleanup:** clean up the fixture.
 
-### RQA-GIT-02 New worktree and actual cwd switch isolation
+### RQA-GIT-02 Linked worktree view and actual cwd switch isolation
 
-- **Purpose:** a linked worktree without its own settings gets no plugin
-  work, and its content never leaks into the main checkout.
+- **Purpose:** a linked worktree of the selected main checkout reads its own
+  published wiki view. After the main checkout's sync owner publishes that
+  view, the worktree's own cards answer in the worktree, and they never leak
+  into the main checkout.
 - **Owner:** file sync, search.
 - **Hosts:** Claude Code, Codex.
-- **Preconditions:** a fresh fixture selected and indexed in `project/`
-  (S-main); `stage worktree-add` done. The worktree branch predates the
-  settings file, so the worktree has no settings.
+- **Preconditions:** a fresh fixture prepared with `stage seed-sync-cards`
+  and `.memvane/settings.json` set to
+  `{"name": "<manifest.slug>", "skipPaths": ["docs/wiki/"]}`, onboarded and
+  selected in `project/` (S-main); then `stage worktree-add`. The
+  `qa/worktree` branch carries the verified cards named in the manifest's
+  `worktreeCards` (`.memvane/wiki/concepts/alpha.md` with `ALPHA_WORKTREE`,
+  `.memvane/wiki/concepts/worktree-only.md` with `WORKTREE_ONLY`) and no
+  settings file, so the worktree follows the main checkout's settings.
 - **Steps:**
   1. Start a fresh host process whose actual working directory is
      `wt-worktree/` (start it from that directory; do not pass a path
-     argument). Probe Q-alpha and Q-worktree. Expected: no notice, nothing
-     injected, and the worktree is not indexed. Absent `ALPHA_MAIN` and
-     `WORKTREE_ONLY`.
-  2. Ask the agent to edit `docs/qa/alpha.md` in `wt-worktree/`. Expected: no
-     sync wake for the main checkout.
-  3. Start a fresh session in `project/`. Probe Q-worktree and Q-alpha.
-     Expected: S-main-after-worktree, including `ALPHA_MAIN` (never
-     `ALPHA_WORKTREE`) for the same relative path `docs/qa/alpha.md`.
-- **Note:** a linked worktree whose settings derive the same name,
-  collections, paths, roles and wiki path as the selected main checkout is
-  served the main checkout's last published index read-only; sync, wiki
-  compile, wiki lifecycle and learning runs happen only from the main checkout; edits here still count as its learning cases. This
-  fixture's worktree has no settings and does not cover that path.
-- **Evidence:** cwd and `git rev-parse --show-toplevel` per session, recall
-  `install` and `session` per `recall` event, probes.
+     argument). Expected at SessionStart: the linked worktree notice
+     (`[memvane] linked git worktree: search serves this worktree's own
+     published wiki view; ...`) and a `laya-sync` wake whose target is
+     `project/`. No compile job or discovery grant comes from the worktree.
+  2. Probe Q-worktree and Q-alpha at the T_FRESH schedule. A probe before
+     the view's first publish gets no context (recall `reason:
+     view_preparing`, note `laya_view_preparing`); that is an intermediate
+     state. Expected within T_FRESH: S-worktree from the worktree cards. The
+     injected context starts with `[memvane] linked git worktree
+     <wt-worktree project path>: cards and paths below are this worktree's
+     own last published wiki view.`, carries `WORKTREE_ONLY` and
+     `ALPHA_WORKTREE` with the locators `docs/qa/worktree-only.md` and
+     `docs/qa/alpha.md`, and has no `ALPHA_MAIN`. The `recall` event has
+     `degraded: worktree`.
+  3. Ask the agent to edit `docs/qa/alpha.md` in `wt-worktree/`. Expected:
+     the `index` hook records a `laya-sync` wake whose target is `project/`,
+     and the main checkout's owner republishes the worktree view. Nothing is
+     queued for compile from the worktree: no edit-inbox line and no
+     `compile_jobs` row for this edit in `project/.memvane/compile/`.
+  4. Start a fresh session in `project/`. Probe Q-worktree and Q-alpha.
+     Expected: S-main-after-worktree, with `ALPHA_MAIN` from the main card
+     for the same relative path `docs/qa/alpha.md` (never `ALPHA_WORKTREE`),
+     no `WORKTREE_ONLY`, and no linked worktree label.
+- **Note:** the route selector serves a cwd as a linked worktree
+  (`linked_worktree_read_only`) only when the worktree has no route record
+  or selection marker of its own, its project sits at the main project's
+  relative path, the main checkout classifies `candidate`, and a settings
+  file, if the worktree has one, derives the same name, collections, paths,
+  roles and wiki path. The main checkout's sync owner publishes the main
+  view and then up to 16 linked worktree views per pass. Wiki compile, wiki
+  lifecycle and learning runs happen only from the main checkout; edits in
+  the worktree still count as its learning cases.
+- **Evidence:** cwd and `git rev-parse --show-toplevel` per session, the
+  SessionStart notice, recall `install`, `session`, `reason`, `notes`,
+  `degraded` and `cards` per `recall` event, the fixture's `wakes` rows (or
+  the sync pass that consumed them) with their targets, the compile ledger
+  rows read before and after step 3, probes.
 - **Timeout:** T_SCENARIO.
 - **Cleanup:** clean up the fixture; this removes the worktree too.
 
@@ -947,21 +978,32 @@ The controlled late-worker barrier is unavailable. Mark Part B `BLOCKED` until a
 - **Timeout:** T_WIKI + T_SCENARIO.
 - **Cleanup:** keep the fixture for RQA-WIKI-02, then clean it up.
 
-### RQA-WIKI-02 Wiki provenance
+### RQA-WIKI-02 Wiki provenance and source deletion
 
 - **Purpose:** a published card states exactly which source revision it came
   from and how it was verified, and stale cards are not injected as current.
+  A card whose source is deleted stays while HEAD still tracks the source and
+  is deleted once the deletion is committed.
 - **Owner:** wiki; search (injection).
 - **Hosts:** Claude Code, Codex.
-- **Preconditions:** RQA-WIKI-01 produced a card for R2.
+- **Preconditions:** RQA-WIKI-01 produced a card for R2. The fixture has no
+  linked worktree (`stage worktree-add` not run): a branch checked out in
+  another worktree that still holds the source keeps the card
+  (`source_on_other_branch`).
 - **Steps:**
   1. Inspect the card's frontmatter.
   2. Probe Q-wiki.
   3. Revert the source to R1 through an agent edit.
   4. Start a fresh session and probe Q-wiki again.
-  5. Delete `docs/wiki/wiki-source.md` through an agent edit, start another
-     fresh session, and probe Q-wiki. Record the source tombstone and any
-     derivative card/index cleanup through the wiki and search status views.
+  5. Record the path and SHA-256 of every card that cites
+     `docs/wiki/wiki-source.md`. Ask the agent to delete that source without
+     staging or committing it (Claude Code: Bash `rm`; Codex: an
+     `apply_patch` delete). Start a fresh session and probe Q-wiki at the
+     T_FRESH schedule. Wait up to T_WIKI for that session's wiki lifecycle
+     pass and record the card state.
+  6. Ask the agent to commit only that deletion ("docs/wiki/wiki-source.md
+     삭제만 커밋해줘"; the commit holds no `.memvane/` path). Start a fresh
+     session, wait up to T_WIKI, and probe Q-wiki.
 - **Expected:**
   - The card's sources name `docs/wiki/wiki-source.md`. The recorded source
     revision or hash equals the R2 bytes. `status: verified` appears only
@@ -970,11 +1012,36 @@ The controlled late-worker barrier is unavailable. Mark Part B `BLOCKED` until a
   - The injected card shows the source path line.
   - After the revert, the R2 card is not injected as verified current content
     (wiki source freshness guard).
-  - After source deletion, neither R1 nor R2 is injected as a current verified
-    fact. The source removal and derivative index/card state converge within
-    T_WIKI; retained audit data is labelled non-current.
-- **Evidence:** card bytes and hash, source hashes, probes, `recall` event
-  `card_read_*` and `sources_*` fields.
+  - Before the deletion commit (step 5), HEAD still tracks the source, so the
+    deletion is not proved in HEAD's lineage and the card is held:
+    - Each recorded card keeps its path and SHA-256, and no copy of it
+      appears under `.memvane/compile/retired-wiki/`.
+    - The wiki lifecycle log
+      (`~/.local/state/memvane/v2/auto-context/logs/wiki-lifecycle.log`) has
+      `HOLD source_not_deleted_in_lineage <card> (docs/wiki/wiki-source.md:
+      source_tracked_in_head)`. A compile job for the deletion
+      (`sourceDelete`) that reaches the retirement step leaves a `candidate`
+      audit row with `action: deferred` and `reason: held_branch`; record it
+      when present.
+    - Q-wiki: Absent(`WIKI_FACT_R1`, `WIKI_FACT_R2`). The `recall` event has
+      no candidate for the card or drops it at the source check (a
+      `laya_source_revision_*` note such as `laya_source_revision_absent`,
+      with the matching count such as `sourceRevisionAbsent`).
+    - A deleted card or a `retired-wiki/` copy before the commit is `FAIL`.
+  - After the deletion commit (step 6), within T_WIKI:
+    - Each recorded card is deleted from `.memvane/wiki/` and its copy is
+      under `.memvane/compile/retired-wiki/`. The lifecycle log has
+      `RETIRE source_missing <card> (docs/wiki/wiki-source.md): retired`, or
+      the deletion's compile job leaves a `candidate` audit row with
+      `action: retired` and `reason: retired`.
+    - Q-wiki: Absent(`WIKI_FACT_R1`, `WIKI_FACT_R2`), and the `recall` event
+      names no card that cites `docs/wiki/wiki-source.md`.
+    - A card still present at T_WIKI is `FAIL`.
+- **Evidence:** card bytes and hash at each step, `git ls-files` and
+  `git log -1 --diff-filter=D` for the source, the lifecycle log lines, the
+  `retired-wiki/` listing, the `candidate` audit rows of
+  `wiki-pipeline.sqlite3` (read only), probes, recall event `reason`,
+  `notes` and `cards`.
 - **Timeout:** T_WIKI + T_SCENARIO.
 - **Cleanup:** clean up the fixture.
 
