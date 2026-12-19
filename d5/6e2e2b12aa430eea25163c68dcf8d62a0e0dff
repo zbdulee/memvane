@@ -1,0 +1,14 @@
+memvane/wiki/engines/user_settings.py
+  h_42d950683aaaea 297-311
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "d56e2e2b12aa430eea25163c68dcf8d62a0e0dff",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
