@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 from unittest.mock import patch
 
+from memvane.diagnostics.event_log import read as read_events
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.learning.context_learning import global_selector as selector
 from memvane.learning.context_learning import global_selector_apply as apply
@@ -99,6 +100,36 @@ class DurableInventoryRetry(GlobalWakeFixture):
             self.assertEqual(apply.read_schedule(self.selector), saved)
         self.assertEqual(self.queue.pending(), [])
         self.assertEqual(self.dispatch_due(), 1)
+        self._assert_applied_once()
+
+    def test_schedule_diagnostics_match_the_durable_gold_generation(self):
+        self._clear_scan()
+        with patch.object(selector, 'schedule_if_needed', return_value={'status': 'scheduled'}):
+            self.add_gold()
+        handoff_count = sum(row.get('phase') == 'handoff' for row in read_events(self.selector))
+        self.assertEqual(self._handoff()['status'], 'global_selector_scheduled')
+        self.assertEqual(self._handoff()['global']['input'], 'unchanged')
+        durable = apply.read_schedule(self.selector)
+        fields = ('scheduleSeq', 'reconcilePending', 'nextCheckAtEpoch', 'inputDigest')
+        handoffs = [row for row in read_events(self.selector)
+                    if row.get('event') == 'learning.global_selector' and row.get('phase') == 'handoff']
+        new_handoff, = handoffs[handoff_count:]
+        self.assertEqual({key: new_handoff[key] for key in fields}, {key: durable[key] for key in fields})
+        self.assertEqual(self.dispatch_due(), 1)
+        completed = [row for row in read_events(self.selector)
+                     if row.get('event') == 'learning.global_selector' and row.get('phase') == 'pass']
+        self.assertEqual((completed[-1]['outcome'], completed[-1]['inputDigest']), ('applied', durable['inputDigest']))
+        self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(2,)])
+
+    def test_inventory_diagnostics_count_project_exclusions_by_reason(self):
+        self.assertEqual(self.cycle()['status'], 'applied')
+        self.project.rename(self.project.with_name('project-moved'))
+        self.assertEqual(self.cycle(force_check=True)['status'], 'no_eligible_projects')
+        before, after = [row for row in read_events(self.selector)
+                         if row.get('event') == 'learning.global_selector' and row.get('phase') == 'inventory']
+        self.assertEqual((before['eligibleProjects'], before['excludedProjectsByReason']), (1, {}))
+        self.assertEqual((after['eligibleProjects'], after['excludedProjectsByReason']),
+                         (0, {'global_project_unavailable': 1}))
         self._assert_applied_once()
 
     def test_schedule_commit_boundaries_converge_on_one_dispatch(self):
@@ -224,13 +255,29 @@ _write_wake_boundary(Path(root), Path(target), float(now), float(due), boundary)
 
     def test_inventory_empty_settles_retry(self):
         self.assertEqual(self.cycle()['status'], 'applied')
-        with patch.object(selector, 'eligible_projects', side_effect=ResourceDeferred('global_inventory_unverified')):
-            self.assertEqual(self._handoff()['status'], 'global_selector_scheduled')
-        self.assertEqual(self.dispatch_due(), 1)
-        self.assertEqual(self._schedule(), (False, None))
-        self.assertFalse(self.timer_pass())
-        self.assertEqual(self.queue.pending(), [])
-        self._assert_applied_once()
+        for version in ('current', 'v1.1.17'):
+            with self.subTest(writer=version):
+                if version == 'current':
+                    error = ResourceDeferred('global_inventory_unverified')
+                    with patch.object(selector, 'eligible_projects', side_effect=error):
+                        self.assertEqual(self._handoff()['status'], 'global_selector_scheduled')
+                else:
+                    self.v1117.run('''
+import sys
+from pathlib import Path
+from memvane.learning.context_learning import global_selector_apply
+Path(global_selector_apply.__file__).resolve().relative_to(Path.cwd())
+target, due = sys.argv[1:]
+snapshot = global_selector_apply.write_schedule(Path(target), next_check=float(due))
+assert snapshot['reconcilePending'] and snapshot['nextCheckAtEpoch'] == float(due)
+''', self.selector, self.now)
+                self.assertEqual(self.dispatch_due(), 1)
+                self.assertEqual(self._schedule(), (False, None))
+                self.assertFalse(self.timer_pass())
+                self.assertEqual(self.queue.pending(), [])
+                self.assertEqual(selector.schedule_if_needed(now=self.now, queue=self.queue)['status'], 'no_new_gold')
+                self.assertFalse(self.timer_pass())
+                self._assert_applied_once()
 
     def test_old_ack_and_schedule_cas_keep_newer_same_second_intent(self):
         old = self.offer()

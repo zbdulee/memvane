@@ -8,6 +8,8 @@ runtime timer는 원장의 만기에 전역 wake를 하나 등록한다. 큐 포
 
 열린 적용 저널과 재개할 고정 job이 우선한다. inventory를 다 읽을 수 없으면 선행 작업의 기여 프로젝트를 따로 확인한다. 선행 작업이 정산되어도 이때 검증을 못 마친 inventory 만기는 남는다. inventory 정산은 자신이 읽은 `scheduleSeq`가 여전히 최신일 때만 만기를 지운다. 그 사이 handoff가 올린 새 일정과 새 queue revision은 각자의 CAS가 보호한다.
 
+`learning.global_selector`는 handoff의 커밋된 일정과 pass 정산 뒤 일정의 `scheduleSeq`, `nextCheckAtEpoch`, `reconcilePending`, `inputDigest`를 기록한다. 같은 gold 세대의 handoff는 예약 이벤트를 추가하지 않는다. 전역 pass의 inventory 이벤트는 검증을 마쳤을 때 `eligibleProjects`와 `excludedProjectsByReason`을 기록하고, 검증을 미루면 보류 사유를 기록한다.
+
 ## namespace 갱신
 
 runtime timer의 계정 sweep은 선택 설치에 결속된 기본 학습 namespace를 확인한다. `namespace-sweep.json`은 확인한 버전과 진행할 대상을 기록한다. 갱신 대상이 있으면 전역 일정부터 남기고 현재 실행 중인 번들의 selector maintenance를 요청한다. 프로젝트 sync owner와 설치별 요청 하한이 등록을 직렬화하고 계정 prepare lease가 갱신을 직렬화한다. 호스트 CLI refresh와 자식 기동은 전역 일정·학습 잠금 밖에서 한다.

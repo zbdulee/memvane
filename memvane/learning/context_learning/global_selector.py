@@ -527,7 +527,7 @@ def _read_inventory(groot, home, now, family, schedule, scan):
     from . import global_selector_recovery as recovery
 
     try:
-        return eligible_projects(home=home, target_family=family, strict=True)
+        return eligible_projects(home=home, target_family=family, strict=True, diagnostics_root=groot)
     except (ResourceDeferred, OSError, sqlite3.Error):
         scan_due = schedule.get('nextCheckAtEpoch')
         obligation = wake.owed(groot, now, family=family, scan_due=scan_due,
@@ -656,14 +656,17 @@ def run_cycle(*, home=None, now=None, force_check=False, trainer_factory=None,
 
 
 def _diagnose_pass(groot, result):
-    from memvane.diagnostics.api import emit
     data = {'status': 'deferred', 'reason': result.reason} if isinstance(result, WakeRetry) else result
-    schedule = _read_schedule(groot) or {}
+    _diagnose_schedule(groot, _read_schedule(groot) or {}, phase='pass', outcome=data.get('status'),
+                       reason=data.get('reason'), jobId=data.get('cycle_id'), jobStatus=data.get('jobStatus'))
+
+
+def _diagnose_schedule(groot, schedule, *, phase, outcome, reason=None, **fields):
+    from memvane.diagnostics.api import emit
     # Diagnostic only. A missed event does not affect schedule or queue settlement.
-    emit('learning.global_selector', state_root=groot, phase='pass', outcome=data.get('status'),
-         reason=data.get('reason'), jobId=data.get('cycle_id'), jobStatus=data.get('jobStatus'),
+    emit('learning.global_selector', state_root=groot, phase=phase, outcome=outcome, reason=reason,
          scheduleSeq=schedule.get('scheduleSeq'), reconcilePending=schedule.get('reconcilePending'),
-         nextCheckAtEpoch=schedule.get('nextCheckAtEpoch'))
+         nextCheckAtEpoch=schedule.get('nextCheckAtEpoch'), inputDigest=schedule.get('inputDigest'), **fields)
 
 
 def _arm_schedule_timer(queue):
@@ -702,17 +705,21 @@ def schedule_if_needed(*, home=None, now=None, queue=None):
     scheduled = {'status': 'scheduled', 'freshGold': len(fresh), 'delaySeconds': delay,
                  'nextCheckAt': rules.format_completed_at(now + delay)}
     if not due:
-        _write_schedule(groot, next_check=now + delay, input_digest=generation)
+        snapshot = _write_schedule(groot, next_check=now + delay, input_digest=generation)
+        _diagnose_schedule(groot, snapshot, phase='handoff', outcome='scheduled')
         _arm_schedule_timer(queue)
         return scheduled
     _write_schedule(groot, next_check=now)
     receipt = _offer_wake(groot, queue=queue)
     # The due and its input generation survive even a dropped queue offer.
-    _write_schedule(groot, input_digest=generation)
+    snapshot = _write_schedule(groot, input_digest=generation)
     if not _wake_registered(receipt):
         wake.settle_pass(groot, now, family=family, registration=True)
         _arm_schedule_timer(queue)
-        return {**scheduled, 'reason': 'global_wake_registration_pending'}
+        reason = 'global_wake_registration_pending'
+        _diagnose_schedule(groot, snapshot, phase='handoff', outcome='scheduled', reason=reason)
+        return {**scheduled, 'reason': reason}
+    _diagnose_schedule(groot, snapshot, phase='handoff', outcome='scheduled')
     return {**scheduled, 'wake': receipt}
 
 
@@ -733,11 +740,8 @@ def handoff_from_project(root, project, *, home=None, now=None, queue=None):
             # No durable owner took over, so the project worker retains its wake.
             return {'status': 'deferred_resource', 'global': scheduled}
         _arm_schedule_timer(queue)
-        from memvane.diagnostics.api import emit
-        # The timer reads the schedule. The diagnostic has no effect on the handoff ACK.
-        emit('learning.global_selector', state_root=global_root(home), phase='handoff', outcome='scheduled',
-             reason=scheduled.get('reason'), scheduleSeq=snapshot['scheduleSeq'],
-             nextCheckAtEpoch=snapshot['nextCheckAtEpoch'], reconcilePending=True)
+        _diagnose_schedule(global_root(home), snapshot, phase='handoff', outcome='scheduled',
+                           reason=scheduled.get('reason'))
         scheduled = {**scheduled, 'status': 'scheduled', 'scheduleSeq': snapshot['scheduleSeq'],
                      'nextCheckAt': rules.format_completed_at(snapshot['nextCheckAtEpoch'])}
     if scheduled['status'] == 'scheduled':
