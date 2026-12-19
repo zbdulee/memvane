@@ -1,0 +1,66 @@
+docs/dev/progress-1.1.18-global-selector.md
+  h_42d950683aaaea 3,5,7,9,11,13,15,17,19,21,23,25,27,29,31,33-35,53,55,115,130,152
+docs/runtime-resource-coordination.md
+  h_42d950683aaaea 148-152,271-275
+memvane/learning/README.md
+  h_42d950683aaaea 137-138,156-162,538-539
+memvane/learning/context_learning/adapter.py
+  h_42d950683aaaea 430,496-497
+memvane/learning/context_learning/global_selector.py
+  h_42d950683aaaea 187,247-261,576-577,586,588-590,604-606,633-653,657-659,662,665,749-750,753,759-779,807,811,813-816,823,830-843
+memvane/learning/context_learning/global_selector_apply.py
+  h_42d950683aaaea 600-601,617-618
+memvane/learning/context_learning/global_selector_hint.py
+  h_42d950683aaaea 3,13,32,37-39,47-69,72,84,86,89
+memvane/learning/context_learning/global_selector_read.py
+  h_42d950683aaaea 26-27,141-142,150,157-189
+memvane/learning/context_learning/global_selector_recovery.py
+  h_42d950683aaaea 39-42,51-53,64,85-89,96,110,177,181-182,189-192,199,211,289-290,297-299,302,306,311-312,320-321,328,330
+memvane/learning/context_learning/global_selector_sweep.py
+  h_42d950683aaaea 1-122
+memvane/learning/context_learning/global_selector_wake.py
+  h_42d950683aaaea 76,132,152-156,192,201,215,217-218
+memvane/learning/context_learning/host_inventory.py
+  h_42d950683aaaea 135,173-180
+memvane/learning/context_learning/local_cycle.py
+  h_42d950683aaaea 214,238,307-308,328
+memvane/learning/context_learning/training_cursor.py
+  h_42d950683aaaea 157,162-163
+memvane/learning/default_renewal.py
+  h_42d950683aaaea 118,120,127,131,137,155,157,177,222-225,239
+memvane/learning/default_renewal_plan.py
+  h_42d950683aaaea 195-196,231-272,283-289,301-302,326-327
+memvane/learning/selector_maintenance.py
+  h_42d950683aaaea 142,187-191,209-210,241,261,281,382-385,475-482,492,687-706,712,736,739-741,744,752-765,779,781,808-814,816,821,833-836,839-842
+memvane/learning/selector_renewal_observation.py
+  h_42d950683aaaea 1-84
+memvane/learning/tests/globalrecovery/test_global_selector_cursor_1118.py
+  h_42d950683aaaea 1-177
+memvane/learning/tests/globalwake/test_global_admission_handoff_1117.py
+  h_42d950683aaaea 219-222,224-226,238-240
+memvane/learning/tests/globalwake/test_global_selector_schedule_1118.py
+  h_42d950683aaaea 1-202
+memvane/learning/tests/project/test_selector_renewal_1118.py
+  h_42d950683aaaea 1-194
+memvane/learning/tests/scenario/test_selector_optimizer_boundary_1118.py
+  h_42d950683aaaea 1-65
+memvane/runtime/README.md
+  h_42d950683aaaea 40
+memvane/runtime/api.py
+  h_42d950683aaaea 185,187
+memvane/runtime/resource_coordination.py
+  h_42d950683aaaea 314,424-425,434,488,497,510-513
+memvane/runtime/types.py
+  h_42d950683aaaea 162-163
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "341a7017bbd64d121f8e7d3a0fa2c1b480652ef5",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
