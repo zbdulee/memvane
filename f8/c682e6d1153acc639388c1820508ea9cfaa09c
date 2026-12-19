@@ -1,0 +1,22 @@
+docs/architecture.md
+  h_42d950683aaaea 833
+memvane/wiki/engines/tests/integration/test_adapter_entry.py
+  h_42d950683aaaea 89-90,93
+memvane/wiki/engines/tests/unit/test_adapter_effort.py
+  h_42d950683aaaea 82-99,101,106-110,113,115-223,231,302
+memvane/wiki/engines/user_settings.py
+  h_42d950683aaaea 201-204,209-213,219,221,224-225,237-239,241-245,361-364
+skills/setup/SKILL.md
+  h_42d950683aaaea 63
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "f8c682e6d1153acc639388c1820508ea9cfaa09c",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
