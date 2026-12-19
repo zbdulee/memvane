@@ -1,0 +1,14 @@
+docs/release.md
+  h_42d950683aaaea 43-48,99,101-116,119-125,128-132,137-167,169-196,200,209-210,216-218,252-253
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "e9fc684f1a001c1820f9c7c2b875a887c695109a",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
