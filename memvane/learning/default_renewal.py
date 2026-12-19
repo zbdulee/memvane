@@ -115,24 +115,26 @@ def _publish(project, root, install_id, intent):
     # Re-prove source, settings, runtime/model, expiry and all authority fields
     # (including the profile kind and its consent files) against the original
     # snapshot before admitting any consumer; a changed authority restores old.
+    notes = []
     try:
-        target = planning.plan(project, root, _decode(old))
+        target = planning.plan(project, root, _decode(old), notes=notes)
     except ValueError:
         _restore(project, root, install_id, intent)
         raise
     if target is None or {name: planning.raw(value) for name, value in target.items()} != new:
         raise ValueError('renewal_target_changed')
     _drop(root)
+    return {'status': 'renewed', **({'notes': notes} if notes else {})}
 
 
 def _resume(project, root, install_id, intent):
-    """Settle a stored intent: True when its new pair is published, else its old pair is restored."""
+    """Return the committed renewal result, or restore the old pair and return None."""
     if isinstance(intent, dict) and (intent.get('phase') == 'rolling_back' or (
             isinstance(intent.get('settingsSha256'), str)
             and file_sha(setup._project_settings(project)) != intent['settingsSha256'])):
         # A rollback in progress, or a settings file changed since the intent: only the old pair comes back.
         _restore(project, root, install_id, intent)
-        return False
+        return None
     old, new = _chain(project, root, install_id, intent)
     try:
         target = planning.plan(project, root, _decode(old))
@@ -150,10 +152,9 @@ def _resume(project, root, install_id, intent):
                      or proposed['hostRegistry'] != intended['hostRegistry'])):
             raise ValueError('renewal_same_version_changed')
     if target is not None and {name: planning.raw(value) for name, value in target.items()} == new:
-        _publish(project, root, install_id, intent)
-        return True
+        return _publish(project, root, install_id, intent)
     _restore(project, root, install_id, intent)
-    return False
+    return None
 
 
 def _renewal_namespace(project, state, install_id):
@@ -173,7 +174,7 @@ def _renewal_namespace(project, state, install_id):
 
 # Refusals only the owner's setup or the next plugin version changes: recorded once, never retried.
 REAPPROVAL = frozenset(('renewal_binding_changed', 'renewal_authority_changed', 'renewal_authority_expansion',
-                        'renewal_policy_changed', 'setup_learning_disabled'))
+                        'renewal_policy_changed', 'setup_learning_disabled', 'renewal_previous_bundle_changed'))
 
 
 @contextmanager
@@ -218,9 +219,10 @@ def renew(project, state, install_id, *, lease_fd):
             # The default-teacher enable transaction owns the targets until it settles.
             return {'status': 'teacher_enable_pending'}
         path = root/profile.RENEWAL
-        if os.path.lexists(path) and _resume(project, root, install_id,
-                                             read_private_json(setup._path(path, private=True))):
-            return {'status': 'renewed'}
+        if os.path.lexists(path):
+            renewed = _resume(project, root, install_id, read_private_json(setup._path(path, private=True)))
+            if renewed is not None:
+                return renewed
         old = _read_targets(root)
         target = planning.plan(project, root, _decode(old))
         if target is None:
@@ -234,5 +236,4 @@ def renew(project, state, install_id, *, lease_fd):
                   'hostVersion': installed['version'], 'settingsSha256': file_sha(setup._project_settings(project)),
                   'setupSha256': file_sha(root/setup.NAME), 'old': _pack(old), 'new': _pack(new)}
         setup._write(path, intent)
-        _publish(project, root, install_id, intent)
-        return {'status': 'renewed'}
+        return _publish(project, root, install_id, intent)

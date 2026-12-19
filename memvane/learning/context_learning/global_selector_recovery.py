@@ -36,7 +36,10 @@ def _reconcile_locked(groot, queue, now):
     candidate = schedule.get('nextCheckAtEpoch')
     if rules.finite_timestamp(candidate) and candidate > now + rules.CHECK_INTERVAL_SECONDS:
         # The wall stepped back: the scan due is pulled in once and stored.
-        schedule = owner._write_schedule(groot, next_check=now + rules.CHECK_INTERVAL_SECONDS)
+        schedule = owner._write_schedule(groot, complete_scan_seq=schedule.get('scheduleSeq', 0),
+                                         scan_due=now + rules.CHECK_INTERVAL_SECONDS)
+        if schedule is None:
+            return True  # A concurrent handoff owns the next scan.
         candidate = schedule['nextCheckAtEpoch']
     due = wake.next_due(groot, now, family=owner._target_family(groot, strict=True), scan_due=candidate,
                         scan_input=schedule.get('inputDigest'), timeout=0)
@@ -45,7 +48,9 @@ def _reconcile_locked(groot, queue, now):
         snapshot = owner._write_schedule(groot, complete_scan_seq=schedule.get('scheduleSeq', 0), pending=False)
         return snapshot is None  # A concurrent newer intent still needs a check.
     if due <= now:
-        _offer_due(groot, queue, now)
+        if not wake.registered(_offer_due(groot, queue, now)):
+            # A dropped offer leaves the original obligation in the ledger.
+            wake.settle_pass(groot, now, family=owner._target_family(groot, strict=True))
     return True
 
 
@@ -56,7 +61,7 @@ def _offer_due(groot, queue, now):
     released = any(row['kind'] == rules.WAKE_KIND and row['target'] == target and row['status'] == 'pending'
                    and row['due'] > now and row['reason'] == RELEASED_DELAY_REASON for row in queue.pending())
     # A drop keeps the durable due for the next tick.
-    queue.offer(rules.WAKE_KIND, target, now=now, **({} if released else {'if_missing': True}))
+    return queue.offer(rules.WAKE_KIND, target, now=now, **({} if released else {'if_missing': True}))
 
 
 def released_delay_not_due(row) -> bool:
@@ -77,13 +82,18 @@ def released_delay_not_due(row) -> bool:
 
 def reconcile_wake(queue, now, *, home=None):
     """Model-free timer pass, always selector lock before schedule lock."""
+    from .global_selector_sweep import reconcile
+    try:
+        sweep_pending = reconcile(now, home=home)
+    except (OSError, ResourceDeferred, ValueError, sqlite3.Error, RuntimeError):
+        sweep_pending = True
     try:
         groot = owner.global_root(home)
         if not groot.is_dir():return False
         fd = _lock(groot / 'global-selector.lock')
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return _reconcile_locked(groot, queue, now)
+            return _reconcile_locked(groot, queue, now) or sweep_pending
         finally:
             os.close(fd)
     except (OSError, ResourceDeferred, ValueError, sqlite3.Error):
@@ -97,8 +107,7 @@ def _has_evidence(groot, job_id, status):
     """Whether a training of the job left anything to resume from."""
     if not rules.CYCLE_RE.fullmatch(job_id):raise ResourceDeferred('global_job_unverified')
     folder = groot / 'cycles' / job_id
-    return status == 'trained' or any(os.path.lexists(folder/name) for name in (
-        'train.json', 'candidate.artifact', 'resume/cursor.json'))
+    return status == 'trained' or (folder/'train.json').is_file() or (folder/'resume/cursor.json').is_file()
 
 
 def _resolve_batch(refs, indexed, family, home):
@@ -165,26 +174,29 @@ def select_unblocked(groot, anchor, cases, consumed, *, held=None):
         if held is not None:held |= keys - set(consumed)
 
 
-def _open_roots(groot):
+def _open_roots(groot, job_id=None):
     """Namespace names an open apply journal or open job reads, each with that work's family."""
     roots = {}
     journal = apply_mod.read_journal(groot)
-    if journal is not None and journal['phase'] not in ('activated', 'rejected'):
+    if (journal is not None and journal['phase'] not in ('activated', 'rejected')
+            and job_id in (None, journal['cycle_id'])):
         ptr = journal['new_pointer']
         family = owner._family_id(ptr['model_identity_sha256'], ptr['base_artifact_sha256'], ptr['model_input_view'])
         roots.update((ref.get('namespaceRoot'), family) for ref in journal.get('source_refs') or ())
     if _ledger_tables(groot):
         placeholders = ','.join('?' * len(rules.OPEN_JOB_STATUSES))
         with owner._db(groot, read_only=True) as db:
-            rows = db.execute(f'SELECT family, manifest FROM global_jobs WHERE status IN ({placeholders}) '
-                              'ORDER BY created_at,rowid', rules.OPEN_JOB_STATUSES).fetchall()
+            sql = f'SELECT family, manifest FROM global_jobs WHERE status IN ({placeholders}) '
+            rows = (db.execute(sql + 'AND job_id=?', (*rules.OPEN_JOB_STATUSES, job_id)).fetchall()
+                    if job_id is not None else db.execute(sql + 'ORDER BY created_at,rowid',
+                                                         rules.OPEN_JOB_STATUSES).fetchall())
         for family, raw in rows:
             for ref in _job_refs(raw) or ():
                 roots.setdefault(ref.get('namespaceRoot'), family)
     return {Path(root).name: family for root, family in roots.items() if isinstance(root, str)}
 
 
-def with_open_contributors(groot, home, family, projects):
+def with_open_contributors(groot, home, family, projects, *, job_id=None):
     """The bounded inventory plus the verified contributors of open work past its bound.
 
     The bound limits the namespaces a pass scans for new gold; an open journal or job
@@ -196,7 +208,7 @@ def with_open_contributors(groot, home, family, projects):
     target = family or (projects[0]['family'] if projects else None)
     found, seen = list(projects), {str(item['project']) for item in projects}
     scanned = {Path(item['ns_root']).name for item in projects}
-    for name, row_family in sorted(_open_roots(groot).items()):
+    for name, row_family in sorted(_open_roots(groot, job_id).items()):
         if name in scanned or (target is not None and row_family != target):continue
         entry = _inspect_namespace(parent / name, strict=True, target_family=row_family)
         if entry is None or str(entry['project']) in seen:continue
@@ -274,33 +286,30 @@ def _clear_revocation(groot, job_id):
 def older_complete_batch(groot, family, cases, consumed, cycle_id, now, *, home=None, scan=None, held=frozenset()):
     """Resume the oldest pinned work ahead of the current batch and close every proven obsolete job.
 
-    ``cycle_id`` is the current batch, or None when no fresh gold forms one. A job without
-    evidence closes when a current batch replaces it, when blocked batches the selection stepped
-    past (``held``) hold every fresh case of it, or when its contributors are revoked; any other
-    job without evidence and without a current batch waits (``_park``). A trained job closes on a
-    confirmed revocation; until then the pass holds (a ``WakeRetry``).
+    The oldest job with committed evidence wins over new gold. Without a current batch,
+    an eligible unconsumed manifest can resume even before its first commit.
     """
     if not _ledger_tables(groot):return None
     indexed = {item['evidence_key']: item for item in cases}
     placeholders = ','.join('?' * len(rules.OPEN_JOB_STATUSES))
     with owner._db(groot, read_only=True) as db:
         rows = db.execute('SELECT job_id, status, manifest FROM global_jobs '
-                          f'WHERE family=? AND job_id<>? AND status IN ({placeholders}) '
-                          'ORDER BY created_at,rowid', (family, cycle_id or '', *rules.OPEN_JOB_STATUSES)).fetchall()
+                          f'WHERE family=? AND status IN ({placeholders}) '
+                          'ORDER BY created_at,rowid', (family, *rules.OPEN_JOB_STATUSES)).fetchall()
+    rows.sort(key=lambda row: not _has_evidence(groot, row[0], row[1]))
     obsolete, chosen, hold = [], None, None
     for old_id, status, raw in rows:
-        verdict = _classify_job(groot, family, old_id, status, raw, consumed, cycle_id, indexed, home,
+        verdict = _classify_job(groot, family, old_id, status, raw, consumed, cycle_id,
                                 pinned=chosen is None and hold is None, held=held)
         if verdict == 'obsolete':
             obsolete.append(old_id)
-        elif verdict == 'wait':
-            _park(groot, old_id, now)
-        elif verdict == 'evidence':
+        elif verdict in ('evidence', 'unstarted'):
             chosen = _resolve_batch(_job_refs(raw), indexed, family, home)
             if chosen is not None:
                 _clear_revocation(groot, old_id)
                 continue
-            hold = _revocation_hold(groot, old_id, now, scan)
+            if verdict == 'evidence':
+                hold = _revocation_hold(groot, old_id, now, scan)
             if hold is None:obsolete.append(old_id)
     _close_obsolete(groot, obsolete, now, scan)
     if hold is not None:
@@ -308,16 +317,17 @@ def older_complete_batch(groot, family, cases, consumed, cycle_id, now, *, home=
     return chosen
 
 
-def _classify_job(groot, family, old_id, status, raw, consumed, cycle_id, indexed, home, *, pinned, held=frozenset()):
-    """'obsolete', 'evidence' (the first trained job still to resolve), 'wait' or None (left open)."""
+def _classify_job(groot, family, old_id, status, raw, consumed, cycle_id, *, pinned, held=frozenset()):
+    """Determine whether this manifest still owns work or can be replaced."""
     refs = _job_refs(raw)
     # Unreadable refs, cases another job consumed, and a batch the current one replaced
     # can never be resumed. Evidence keeps a job only while its own cases can still train.
     if refs is None or not rules.job_refs_resumable(family, refs, consumed):
         return 'obsolete'
     if not _has_evidence(groot, old_id, status):
+        if cycle_id == old_id:return None
         if cycle_id is not None or _held_by_blocks(refs, family, consumed, held):return 'obsolete'
-        return 'obsolete' if _resolve_batch(refs, indexed, family, home) is None else 'wait'
+        return 'unstarted' if pinned else None
     return 'evidence' if pinned else None
 
 
@@ -329,21 +339,6 @@ def _held_by_blocks(refs, family, consumed, held):
     except KeyError:
         return False
     return bool(fresh) and fresh <= set(held)
-
-
-UNSELECTABLE = 'global_batch_unselectable'
-
-
-def _park(groot, job_id, now):
-    """A job no batch replaced and no selection forms: it waits one interval, then is judged again.
-
-    Its attempts and failures are kept; the wait is ``deferred_recovery`` (state check pending).
-    """
-    with owner._db(groot) as db:
-        db.execute('UPDATE global_jobs SET status=?, reason=?, retry_at=?, updated_at=? '
-                   'WHERE job_id=? AND (reason IS NOT ? OR retry_at<=?)',
-                   ('deferred_recovery', UNSELECTABLE, now + rules.CHECK_INTERVAL_SECONDS, now, job_id,
-                    UNSELECTABLE, now))
 
 
 def _reject_orphan_journal(groot, obsolete):

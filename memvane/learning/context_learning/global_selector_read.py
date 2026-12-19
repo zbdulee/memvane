@@ -23,6 +23,8 @@ from .local_cycle import _hash
 MAX_LIVE_SELECTION_DIRS = 256
 # Read failures that a concurrent writer causes and the next read does not repeat.
 TRANSIENT_READS = ('input_changed',)
+RENEWAL_READS = frozenset(('project_scope_installation_changed', 'history_project_codex_record_missing',
+                           'project_scope_renewal_pending'))
 
 
 def _private_db(path: Path) -> Path:
@@ -136,6 +138,8 @@ def _inspect_namespace(ns_root: Path, *, fresh_inventory=False, strict=False, ta
     except ValueError as exc:
         # A record a writer replaced during the read reads whole on the next pass.
         if strict and str(exc) in TRANSIENT_READS:raise ResourceDeferred('global_inventory_unverified') from exc
+        if strict and str(exc) in RENEWAL_READS and _renewal_pending(ns_root, str(exc)):
+            raise ResourceDeferred('global_inventory_unverified') from exc
         return None
     except (FileNotFoundError, NotADirectoryError, PermissionError, KeyError, TypeError):
         # A missing project, an unreadable namespace, an expired or changed grant and an invalid
@@ -143,10 +147,44 @@ def _inspect_namespace(ns_root: Path, *, fresh_inventory=False, strict=False, ta
         # would repeat. A trained batch closes on such a revocation only when a pass an interval
         # later sees it again.
         return None
+
     except (OSError, sqlite3.Error) as exc:
         if strict and not namespace_withdrawn(ns_root):
             raise ResourceDeferred('global_inventory_unverified') from exc
         return None
+
+
+def _renewal_pending(ns_root, reason):
+    from memvane.learning import default_enrollment, selector_maintenance
+    from memvane.learning import selector_renewal_observation as observation
+    from . import host_inventory
+
+    path = ns_root / default_enrollment.BINDING
+    if not os.path.lexists(path):
+        return False
+    try:
+        project = read_private_json(path)['projectRoot']
+        decision = selector_maintenance._selected_route(project)
+        if decision is None or not default_enrollment.authorized(project, ns_root):
+            return False
+        seen = observation.verdict(decision)
+        if seen is not None:
+            return seen == 'changed'
+        pending = (reason == 'project_scope_renewal_pending' or selector_maintenance._unpublished_version(decision)
+                   or host_inventory.stale_project_listing('codex', project))
+        if pending:
+            from .global_selector_sweep import remember_target
+            try:
+                remember_target(ns_root, project)
+            except (OSError, ValueError):
+                pass  # Durable schedule recovery retains this pending inventory check.
+        return pending
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except (OSError, sqlite3.Error, ResourceDeferred) as exc:
+        raise ResourceDeferred('global_inventory_unverified') from exc
+    except (ValueError, KeyError, TypeError, RuntimeError):
+        return False
 
 
 def _strict_case_active(shared, entry, project, item):

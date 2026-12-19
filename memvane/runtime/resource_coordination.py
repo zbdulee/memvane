@@ -311,7 +311,7 @@ class Coordinator:
         """Indexing admission: never checks learning demand or waits on learning locks."""
         self.startup_barrier()
         reclaimable=self._learning_reclaimable_mib()
-        if reclaimable>0:self._signal_index_demand()
+        if reclaimable>0 or self._trainer_lock_held():self._signal_index_demand()
         return self._admit(policy,report,latch_name=None if mode=='query' else _INDEX_RECOVERY,
                            reclaimable_mib=reclaimable,cold=mode=='cold')
 
@@ -421,6 +421,8 @@ class Coordinator:
     def training(self,policy,report):
         try:
             with self._gate('trainer.lock') as fd:
+                # The acquired lease starts with no reclaimable RSS from a previous owner.
+                self.record_training_memory(0)
                 with self._gate('control.lock'):
                     self.startup_barrier()
                     if self.demand():raise ResourceDeferred('learning_deferred_inference')
@@ -429,8 +431,7 @@ class Coordinator:
                     if not report['ready']:raise ResourceDeferred('learning_deferred_resource',report)
                 try:yield fd,report
                 finally:
-                    try:(self.root/_LEARNING_RESERVATION).unlink()
-                    except FileNotFoundError:pass
+                    self.record_training_memory(0)
         except ResourceDeferred:raise
 
     @contextmanager
@@ -484,7 +485,7 @@ def admission_policy(policy):
 
 class TrainingGuard:
     """Used only by an explicitly coordinated local trainer request."""
-    def __init__(self,control):
+    def __init__(self,control,*,commit_priority=False):
         # One code per check, so a refused control request names what was wrong.
         if (not isinstance(control,dict) or set(control)!={'schema','root','policy','namespace','job_id'}
                 or control['schema']!=1):
@@ -493,6 +494,7 @@ class TrainingGuard:
             raise ValueError('learning_control_invalid:root')
         self.controller=Coordinator(Path(control['root']))
         self.policy=control['policy'];self.report=None;self.next_probe=0;self.resident_credit=0
+        self.commit_priority=commit_priority
         # Only the inherited OS lease can authorize a child as this trainer.
         try:fd=int(os.environ['QMD_TRAINER_COORD_FD']);info=os.fstat(fd)
         except (OSError,ValueError,KeyError):raise ValueError('learning_lease_missing') from None
@@ -505,7 +507,10 @@ class TrainingGuard:
     def poll(self):
         poll_stop(self.stop_fd)
         if self.controller.demand():raise ValueError('learning_yield')
-        if self.controller.priority_work():raise ValueError('learning_yield')
+        if not self.commit_priority and self.controller.priority_work():raise ValueError('learning_yield')
+
+    def committed_boundary(self):
+        if self.commit_priority and self.controller.priority_work():raise ValueError('learning_yield')
 
     def mark_loaded(self,before,after):
         if any(type(x)not in(int,float) or not math.isfinite(x) or x<0 for x in (*before,*after)):

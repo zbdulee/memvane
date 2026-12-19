@@ -192,7 +192,8 @@ def _official_user_cache(row, projection):
     host = row['host']
     expected_root = Path.home()/('.'+host)/'plugins/cache'/adapter_binding.MARKETPLACE/'memvane'/row['version']
     market = projection['marketplace']
-    return (row['root'] == str(expected_root) and market['id'] == adapter_binding.MARKETPLACE
+    return (projection['host'] == host and row['root'] == str(expected_root)
+            and market['id'] == adapter_binding.MARKETPLACE
             and adapter_binding._official_source(market['source'])
             and projection['scope'] == 'user' and projection['projectPath'] is None)
 
@@ -227,37 +228,15 @@ def _unchanged_same_version(project, old, current, binding, fresh):
         raise ValueError('renewal_same_version_changed')
 
 
-def plan(project, root, values):
-    """Return all five target values; authority fields must be identical."""
-    grant, accepted, journal = _authority(project, root, values)
-    binding = grant['binding']
-    previous = binding.get('installations')
-    if not isinstance(previous, list) or len(previous) != 1:
-        raise ValueError('renewal_previous_bundle_invalid')
-    old = previous[0]
-    _previous_bundle(old, cache_bytes=False)
-    if binding.get('codeSha256') != old['codeSha256']:
-        raise ValueError('renewal_previous_bundle_invalid')
-    rows, projection = host_self.selection(project)
-    if rows[0]['root'] != str(heal.running_adapter().parents[3]):
-        raise ValueError('renewal_execution_changed')
-    # Current source is proved independently of version and old cache presence.
-    heal._official(heal.running_adapter(), Path.home(), None)
-    policy = deepcopy(values['shared-policy.json'])
-    policy['trainerArgv'][1] = str(heal.running_adapter())
-    fresh = scope._binding(project, root, policy, rows, local_only=True, policy_disk=policy)
-    current = fresh['installations'][0]
-    replacement = _previous_provenance(old, current, binding, projection)
-    before, after = version_key(old['version']), version_key(current['version'])
-    if after < before:
-        raise ValueError('renewal_owner_newer')
-    legacy = host_self.is_legacy(binding.get('hostRegistry'))
-    if legacy:
+def _validate_previous_source(old, current, binding, projection, journal, previous):
+    """Validate the accepted source and binding to the executing host projection."""
+    if host_self.is_legacy(binding.get('hostRegistry')):
         if (journal['plan']['installations'] != previous
                 or journal['profileProposal']['codeSha256'] != binding['codeSha256']):
             raise ValueError('renewal_legacy_provenance_unproved')
         _legacy(old, binding, projection)
-    elif binding.get('hostRegistry') != projection:
+        return True
+    if binding.get('hostRegistry') != projection:
         if current['host'] == old['host']:
             raise ValueError('renewal_source_changed')
         from memvane.learning.context_learning.adapter_binding import _official_source
@@ -273,6 +252,54 @@ def plan(project, root, values):
                 or previous_projection.get('scope') != projection['scope']
                 or previous_projection.get('projectPath') != projection['projectPath']):
             raise ValueError('renewal_source_changed')
+    return False
+
+
+def _upgrade_provenance(old, current, binding, projection, upgrade):
+    previous_projection = binding.get('hostRegistry', {})
+    if not (upgrade and previous_projection.get('schema') == host_self.SCHEMA
+            and _official_user_cache(old, previous_projection)):
+        return _previous_provenance(old, current, binding, projection), None
+    try:
+        _previous_bundle(old)
+    except ValueError as exc:
+        if str(exc) != 'renewal_previous_bundle_changed':
+            raise
+        return False, str(exc)
+    return False, None
+
+
+def plan(project, root, values, *, notes=None):
+    """Return all five target values; authority fields must be identical."""
+    grant, accepted, journal = _authority(project, root, values)
+    binding = grant['binding']
+    previous = binding.get('installations')
+    if not isinstance(previous, list) or len(previous) != 1:
+        raise ValueError('renewal_previous_bundle_invalid')
+    old = previous[0]
+    _previous_bundle(old, cache_bytes=False)
+    if binding.get('codeSha256') != old['codeSha256']:
+        raise ValueError('renewal_previous_bundle_invalid')
+    try:
+        rows, projection = host_self.selection(project)
+    except ValueError as exc:
+        if str(exc) not in ('history_project_claude_record_missing', 'history_project_codex_record_missing',
+                            'history_project_claude_ambiguous', 'history_project_codex_ambiguous'):
+            raise
+        raise ValueError('renewal_execution_changed') from exc
+    if rows[0]['root'] != str(heal.running_adapter().parents[3]):
+        raise ValueError('renewal_execution_changed')
+    # Current source is proved independently of version and old cache presence.
+    heal._official(heal.running_adapter(), Path.home(), None)
+    policy = deepcopy(values['shared-policy.json'])
+    policy['trainerArgv'][1] = str(heal.running_adapter())
+    fresh = scope._binding(project, root, policy, rows, local_only=True, policy_disk=policy)
+    current = fresh['installations'][0]
+    before, after = version_key(old['version']), version_key(current['version'])
+    if after < before:
+        raise ValueError('renewal_owner_newer')
+    legacy = _validate_previous_source(old, current, binding, projection, journal, previous)
+    replacement, diagnostic = _upgrade_provenance(old, current, binding, projection, after > before and not legacy)
     if _without(binding, BINDING_DERIVED) != _without(fresh, BINDING_DERIVED):
         raise ValueError('renewal_binding_changed')
     if after == before and not replacement:
@@ -296,6 +323,8 @@ def plan(project, root, values):
             or _without(accepted, PROFILE_DERIVED) != _without(new_profile, PROFILE_DERIVED)):
         raise ValueError('renewal_authority_expansion')
     envelope = {'acceptedSha256': profile.digest(new_profile), 'proposal': new_profile}
+    if notes is not None and diagnostic is not None:
+        notes.append(diagnostic)
     return {'shared-policy.json': policy, 'live-selector.json': live,
             scope.NAME: {'acceptedSha256': scope.proposal_sha256(new_grant), 'proposal': new_grant},
             profile.INSTALL: {**envelope, 'phase': 'activated'}, profile.NAME: envelope}

@@ -184,6 +184,7 @@ def _make_trainer(groot: Path, policy: dict, trainer_factory, *, control=None, f
             require_monitor=True,
         )
     trainer.learning_control = control
+    trainer.commit_priority = control is not None
     trainer.inherited_fds = fds
     trainer.coordination_fd = coord_fd
     return trainer
@@ -231,7 +232,6 @@ def _train_artifact(groot: Path, folder: Path, artifact: Path, cycle_id: str, po
                     controller, coord_fd, now: float, *, live_clock: bool):
     from memvane.runtime.api import admission_policy
     from .trainer_footprint import record as record_footprint
-    _quarantine_uncertain(folder, artifact)
     receipt_path = folder / 'train.json'
     if os.path.lexists(receipt_path):
         receipt_path.unlink()
@@ -244,6 +244,21 @@ def _train_artifact(groot: Path, folder: Path, artifact: Path, cycle_id: str, po
         'artifact_path': str(artifact), 'manifest_sha256': evidence_sha,
         'model_input_view': policy['modelInputView'], 'learning_control': control,
     }
+    from .training_cursor import completion, recover_completed
+    try:
+        completed = completion(request)
+    except (OSError, ValueError):
+        completed = None
+    if completed is None:
+        _quarantine_uncertain(folder, artifact)
+    if completed is not None or recover_completed(request):
+        artifact_sha = _hash(_safe_file(artifact))
+        trained_at = float(artifact.stat().st_mtime) if live_clock else now
+        # The completion record pins the artifact. Publish the same receipt
+        # contract a successful child returns before settling the SQL rows.
+        apply_mod.put_private(receipt_path, {'schema_version': 1, 'status': 'trained'})
+        _persist_trained_evidence(groot, cycle_id, artifact, artifact_sha, policy, source_refs, evidence_sha, trained_at)
+        return artifact_sha, trained_at
     try:
         trainer = _make_trainer(groot, policy, trainer_factory, control=control,
                                 fds=(coord_fd,) if coord_fd is not None else (), coord_fd=coord_fd)
@@ -558,7 +573,8 @@ def _settle_terminal(groot, *, home, now, scan, completed, result, family):
     """A blocked batch owns no obligation of its own: keep only the fresh gold outside it."""
     from .global_selector_recovery import remaining_fresh
     _finish_schedule(groot, now=now, seq=scan['seq'], completed=completed, family=family,
-                     remaining=remaining_fresh(groot, home))
+                     remaining=remaining_fresh(groot, home) if scan['preserve'] is None else 0,
+                     preserve=scan['preserve'])
     return result
 
 
@@ -567,9 +583,11 @@ def _terminal(result) -> bool:
     return status in ('blocked', 'apply_blocked') or (status == 'failed' and result.get('jobStatus') == 'blocked')
 
 
-def _finish_schedule(groot, *, now, seq, completed, family, remaining=0):
+def _finish_schedule(groot, *, now, seq, completed, family, remaining=0, preserve=None):
     """Settle the scan: one interval while fresh gold remains, else none. A newer writer's schedule stays."""
-    scan_due = now + rules.CHECK_INTERVAL_SECONDS if remaining else None
+    scan_due = preserve
+    if scan_due is None and remaining:
+        scan_due = now + rules.CHECK_INTERVAL_SECONDS
     due = wake.next_due(groot, now, family=family, scan_due=scan_due)
     # Not checked: a newer handoff owns the schedule when the sequence moved on, and the pass's settle reads it.
     _write_schedule(groot, last_check=now, last_trained=completed, pending=due is not None,
@@ -583,9 +601,9 @@ def _after_activation(groot, *, home, now, result, scan, completed, family):
     if result.get('status') != 'applied':return result
     from .global_selector_recovery import remaining_fresh
     completed = _reconcile_activated_journal(groot, now)
-    seq = (_read_schedule(groot, strict=True) or {}).get('scheduleSeq', 0)
-    remaining = remaining_fresh(groot, home)
-    _finish_schedule(groot, now=now, seq=seq, completed=completed, family=family, remaining=remaining)
+    remaining = remaining_fresh(groot, home) if scan['preserve'] is None else 0
+    _finish_schedule(groot, now=now, seq=scan['seq'], completed=completed, family=family, remaining=remaining,
+                     preserve=scan['preserve'])
     if remaining:result['remainingFreshGold'] = remaining
     return result
 
@@ -612,17 +630,39 @@ def _empty_inventory(groot, home, now, scan, completed, family):
     return {'status': 'no_eligible_projects'}
 
 
+def _read_inventory(groot, home, now, family, schedule, scan):
+    from . import global_selector_recovery as recovery
+
+    try:
+        return eligible_projects(home=home, target_family=family, strict=True)
+    except (ResourceDeferred, OSError, sqlite3.Error):
+        scan_due = schedule.get('nextCheckAtEpoch')
+        obligation = wake.owed(groot, now, family=family, scan_due=scan_due,
+                               scan_input=schedule.get('inputDigest'), write=False)
+        if obligation is None or obligation[1] == wake.SCAN:
+            raise
+        # A fixed batch and its journal recheck their own contributors. Keep
+        # the unverified account scan owed while that older work settles.
+        scan['preserve'] = scan_due if rules.finite_timestamp(scan_due) else now
+        scan['priority_job'] = obligation[1].removeprefix('job:')
+        eligible = recovery.with_open_contributors(groot, home, family, [], job_id=scan['priority_job'])
+        if not eligible:
+            raise
+        return eligible
+
+
 def _execute_cycle_locked(groot: Path, *, home, now, live_clock, force_check, trainer_factory,
                           load_verifier, resource_probe, coordinator, fault):
     completed = _reconcile_activated_journal(groot, now)
-    seq = (_read_schedule(groot, strict=True) or {}).get('scheduleSeq', 0)
-    scan = {'seq': seq, 'clock': time.time if live_clock else (lambda: now)}
+    schedule = _read_schedule(groot, strict=True) or {}
+    scan = {'seq': schedule.get('scheduleSeq', 0), 'clock': time.time if live_clock else (lambda: now),
+            'preserve': None}
     from . import global_selector_recovery as recovery
     family = _target_family(groot, strict=True)
-    eligible = eligible_projects(home=home, target_family=family, strict=True)
+    eligible = _read_inventory(groot, home, now, family, schedule, scan)
     # A due block is open work again before the inventory, in this pass's family only.
     wake.rearm(groot, now, family or (eligible[0]['family'] if eligible else recovery.due_block_family(groot, home, now)))
-    projects = recovery.with_open_contributors(groot, home, family, eligible)
+    projects = eligible if 'priority_job' in scan else recovery.with_open_contributors(groot, home, family, eligible)
     if not projects:
         return _empty_inventory(groot, home, now, scan, completed, family)
     anchor = projects[0]
@@ -706,12 +746,35 @@ def run_cycle(*, home=None, now=None, force_check=False, trainer_factory=None,
             result = WakeRetry('global_state_unavailable')
         ended = time.time() if live_clock else max(now, float(result.get('endedAt', now)) if isinstance(result, dict) else now)
         try:
-            wake.settle_pass(groot, ended, family=_target_family(groot, strict=True), floor=floor)
+            wake.settle_pass(groot, ended, family=_target_family(groot, strict=True), floor=floor,
+                             hold_scan=isinstance(result, WakeRetry))
         except (OSError, ValueError, sqlite3.Error, ResourceDeferred):
             return WakeRetry(LEDGER_UNWRITABLE)
+        _diagnose_pass(groot, result)
         return result
     finally:
         os.close(fd)
+
+
+def _diagnose_pass(groot, result):
+    from memvane.diagnostics.api import emit
+    data = {'status': 'deferred', 'reason': result.reason} if isinstance(result, WakeRetry) else result
+    schedule = _read_schedule(groot) or {}
+    # Diagnostic only. A missed event does not affect schedule or queue settlement.
+    emit('learning.global_selector', state_root=groot, phase='pass', outcome=data.get('status'),
+         reason=data.get('reason'), jobId=data.get('cycle_id'), jobStatus=data.get('jobStatus'),
+         scheduleSeq=schedule.get('scheduleSeq'), reconcilePending=schedule.get('reconcilePending'),
+         nextCheckAtEpoch=schedule.get('nextCheckAtEpoch'))
+
+
+def _arm_schedule_timer(queue):
+    if queue is not None:
+        return
+    from memvane.runtime.api import hook_wake
+    try:
+        hook_wake(recover=True)
+    except (OSError, ResourceDeferred, ValueError, sqlite3.Error):
+        pass  # The committed due is also visible to the resident and hook recovery checks.
 
 
 def schedule_if_needed(*, home=None, now=None, queue=None):
@@ -741,25 +804,43 @@ def schedule_if_needed(*, home=None, now=None, queue=None):
                  'nextCheckAt': rules.format_completed_at(now + delay)}
     if not due:
         _write_schedule(groot, next_check=now + delay, input_digest=generation)
+        _arm_schedule_timer(queue)
         return scheduled
     _write_schedule(groot, next_check=now)
     receipt = _offer_wake(groot, queue=queue)
-    if not _wake_registered(receipt):
-        return {'status': 'deferred_resource', 'reason': 'global_wake_registration_pending'}
-    # The generation is recorded once its wake is registered: a dropped offer is handed off again.
+    # The due and its input generation survive even a dropped queue offer.
     _write_schedule(groot, input_digest=generation)
+    if not _wake_registered(receipt):
+        wake.settle_pass(groot, now, family=family)
+        _arm_schedule_timer(queue)
+        return {**scheduled, 'reason': 'global_wake_registration_pending'}
     return {**scheduled, 'wake': receipt}
 
 
 def handoff_from_project(root, project, *, home=None, now=None, queue=None):
     """Project worker handoff for default-teacher projects after teacher gold commit."""
     del root, project
+    now = time.time() if now is None else float(now)
     try:
         scheduled = schedule_if_needed(home=home, now=now, queue=queue)
     except ResourceDeferred as exc:
         scheduled = {'status': 'deferred_resource', 'reason': str(exc), 'retryInSeconds': WakeRetry.from_resource(exc).delay}
     except (OSError, sqlite3.Error):
         scheduled = {'status': 'deferred_resource', 'reason': 'global_state_unavailable'}
+    if scheduled['status'] == 'deferred_resource':
+        try:
+            snapshot = _write_schedule(global_root(home, create=True), next_check=now, defer_inventory=True)
+        except (ResourceDeferred, OSError, sqlite3.Error, ValueError):
+            # No durable owner took over, so the project worker retains its wake.
+            return {'status': 'deferred_resource', 'global': scheduled}
+        _arm_schedule_timer(queue)
+        from memvane.diagnostics.api import emit
+        # The timer reads the schedule. The diagnostic has no effect on the handoff ACK.
+        emit('learning.global_selector', state_root=global_root(home), phase='handoff', outcome='scheduled',
+             reason=scheduled.get('reason'), scheduleSeq=snapshot['scheduleSeq'],
+             nextCheckAtEpoch=snapshot['nextCheckAtEpoch'], reconcilePending=True)
+        scheduled = {**scheduled, 'status': 'scheduled', 'scheduleSeq': snapshot['scheduleSeq'],
+                     'nextCheckAt': rules.format_completed_at(snapshot['nextCheckAtEpoch'])}
     if scheduled['status'] == 'scheduled':
         return {'status': 'global_selector_scheduled', 'global': scheduled}
     if scheduled['status'] in ('no_new_gold', 'no_eligible_projects'):

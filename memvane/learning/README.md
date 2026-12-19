@@ -134,8 +134,8 @@ teacher 스위치는 그 namespace에서 이어진다.
 같은 버전에서 기존 기본 학습을 연결하는 요청은 `selector-heal-request.json`에
 `carryoverPending: true`를 기록한다. 갱신과 warm이 완료되면 표시를 지우고,
 완료 전에 중단된 요청은 다시 처리한다.
-renewal이 소유자의 재승인이 있어야 바뀌는 사유(`default_renewal.REAPPROVAL`:
-결속·권한·정책 변경, 학습 꺼짐)로 거절하면 selector 유지보수는 이전 쌍을 그대로 두고
+renewal이 소유자의 재승인이 있어야 바뀌는 사유(`default_renewal.REAPPROVAL`,
+결속·권한·정책 변경, 공식 캐시 예외 조건 밖의 이전 번들 바이트 차이, 학습 꺼짐)로 거절하면 selector 유지보수는 이전 쌍을 그대로 두고
 `renewal_reapproval_required`를 남긴 뒤 실행 중 버전을 게시한다. 요청은 완료되고 같은
 입력으로 다시 띄우지 않는다. 같은 버전에서는 설정을 되돌려도 다시 갱신하지 않고, 소유자의
 setup이나 다음 plugin 버전이 갱신한다. 파일이 opt-out이어도 선택 namespace에 멈춘 renewal
@@ -153,6 +153,13 @@ renewal intent는 다섯 승인 파일의 원래/새 바이트 쌍을 기록하�
 차단한다. 같은 대상은 CAS로 이어서 게시하고, 더 새 대상은 원래 승인으로
 CAS 복원을 끝낸 뒤 다시 계획한다. 설명되지 않는 파일·settings 변경과
 낮은 host는 fence를 유지하며 거절한다.
+공식 사용자 캐시에 묶인 승인을 상위 번들로 갱신할 때, 이전 캐시의 바이트 차이는 승인
+projection과 현재 실행 선택이 모두 검증된 경우 `renewal_previous_bundle_changed` note로 남는다.
+같은 버전의 공식 재출시는 기존 교체 전 지문을 확인한다. `namespace-sweep.json`은
+세션 없는 프로젝트의 갱신 대상과 버전을 기록하고, `selector-renewal-observation.json`은
+설치별 정산 사유와 호스트 stamp를 유지한다. 같은 버전의 `renewal_execution_changed`는
+호스트 stamp가 바뀐 뒤 다시 요청할 수 있다. 다른 정산은 다음 버전이나 사용자의 setup에서 재판정한다.
+
 설치 manifest는 0644를 허용하고 소유자·경로·link·비신뢰 쓰기 권한과
 읽기 전후 fd/path 정체성을 검사한다. intent와 승인 상태 파일은 별도의
 소유자 전용 읽기 규칙을 유지한다.
@@ -528,7 +535,8 @@ hook은 teacher 전송·격리·tier·전환 모듈을 import하지 않는다. S
 
 - 구현: `context_learning/global_selector_rules.py`(순수 규칙), `context_learning/global_selector_read.py`(읽기 전용 조회·사례 수집·순환 보관·Recall 자격 판정), `context_learning/global_selector_apply.py`(로드 검증·원자적 전환·중단 복구), `context_learning/global_selector.py`(3시간 점검·잠금 직렬화·학습), `context_learning/global_selector_wake.py`(원장 기한·pass 종료 보류), `context_learning/global_selector_recovery.py`(model-free 점검·옛 행 정리).
 - 기동과 주기: 기본 teacher가 프로젝트 DB에 gold를 적재하면 전역 학습(`global-selector` wake)으로 넘긴다. 미소비 유효 gold가 1건(`MIN_FRESH_GOLD = 1`) 이상이면 3시간(`CHECK_INTERVAL_SECONDS = 10800`) 단위로 유휴·자원 상태를 확인하고 충족 시 전역 학습을 실행한다. 새 gold가 없으면 학습하지 않고 기한도 남기지 않는다. 한 회차 배치 상한(`MAX_TRAIN_BATCH = 128`)을 넘는 미소비 gold가 남으면 정상 게시와 중단 후 재개 게시 모두 다음 3시간 점검 기한을 남긴다.
-- 기한과 점검: 전역 학습의 기한은 원장에만 있다(`global_jobs.retry_at`, 열린 apply journal, 재개 대기 block의 `updated_at`+1일, `global-schedule.json`의 `nextCheckAtEpoch`, pass 종료 보류 `global_wake_holds`). `global-selector` wake 행은 지금 실행 요청이고 미래 due를 갖지 않는다. 점검(`global_selector_recovery.reconcile_wake`)은 runtime timer의 15초 반복마다 `global-selector.lock`을 비차단으로 잡고 원장만 읽어 기한(`global_selector_wake.next_due`)이 지났을 때만 행 하나를 `if_missing`으로 넣는다. 기존 timer가 owner lease·수명·후속 기동을 이미 갖추고 학습 기한은 60초~1일 단위라 별도 주기를 두지 않는다. 프로젝트 handoff는 fresh gold의 입력 세대(`family`와 fresh evidence key 집합의 SHA-256)가 `inputDigest`와 다를 때만 기한을 쓰고, 기한이 지났으면 그 자리에서 offer한다. pass가 끝났는데 기한이 여전히 지났으면 그 의무에 보류를 남긴다(60초에서 시작해 같은 상태면 2배, 상한 86,400초, 상태가 바뀌면 60초). handler는 원장을 쓴 pass를 ACK하고, 원장을 쓰지 못한 pass만 uncounted `WakeRetry`(`global_ledger_unwritable`)로 같은 행을 되돌린다. v1.1.16이 남긴 delayed 행은 dispatch되면 원장만 읽고 기한 전이면 pass 없이 ACK한다.
+- 기한과 점검의 원장은 `global_jobs.retry_at`, 열린 apply journal, block 재무장 만기, `global-schedule.json`과 `global_wake_holds`다. timer는 만기가 된 wake를 하나 등록한다. 재검증이 보류된 handoff는 inventory 만기를 먼저 기록하고, 쓰기에 실패하면 프로젝트 wake가 그 의무를 이어 간다. 같은 의무를 중복 handoff해도 기존 만기와 sequence를 사용한다. 만기 pass나 큐 포화의 보류는 같은 상태에서 60초부터 두 배로 늘며 하루를 상한으로 둔다. 일정 정산은 읽은 sequence가 맞을 때만 만기를 지운다. 열린 적용·고정 job이 우선이며, inventory 검증이 미완이면 선행 작업 정산 뒤에도 scan 만기가 남는다.
+- 학습 단계에서는 첫 group 커밋까지 색인 advisory와 due sync·compile의 소프트 양보를 미룬다. foreground·메모리·RSS·deadline·소유권에 따른 중단은 계속 적용한다. 최종 cursor, 독립 group plan과 head가 일치하면 trainer를 다시 띄우기 전에 아티팩트와 완료표를 복원한다.
 - 로드 검증과 원자적 전환: 학습 완료 직후 기여 프로젝트·사례의 유효성을 다시 확인하고(`verify_contributors`), 추론 서비스(`global_apply_prepare`·`global_apply_activate`)로 새 artifact 로드를 검증한 뒤 `global-apply.json` 저널과 함께 `active-checkpoint.json`을 원자적으로 교체한다. 최종 검증과 포인터·활성 저널 쓰기는 각 기여 설치의 `reader_lifetime(exclusive=False)` 공유 리스(공식 `onboarding_restore`의 `exclusive=True`와 공용, 비차단) 및 프로젝트 설정·프로필·학습 DB 잠금 아래에서 직렬화한다. 최종 게시에서 일시적 잠금 경합(`global_contributor_busy`)이 발생하면 저널을 `pointer_committed`·`apply_deferred` 상태로 보존해 재시도하며, 잠금 해제 후 기여가 유효하면 동일 후보를 재개하고 실제 해제·철회가 완료됐으면 기존 활성 모델을 복원·유지하고 저널을 `rejected`로 마감한다. 중단된 전환은 `pointer_committed`에서 재개하고, 적격 프로젝트가 모두 사라졌거나 교체 직전 기여 철회·로드 실패 시 기존 활성 모델을 복원·유지하고 저널을 `rejected`로 마감한다. 이미 게시가 끝난 뒤 일반 해제가 일어나도 기존 활성 모델은 유지된다.
 - 순환 보관: `case_rotation`은 `global_consumption`(`global_cycles.status = 'applied'`)에 기록된 프로젝트 사례를 소비 완료로 인정하되, 실제로 재개 가능한 진행 중 전역 작업(`global_jobs`, 새 cycle 적용으로 대체된 이전 후보는 `superseded`로 정리·제외)과 미완료 적용 저널(`global-apply.json`)이 참조하는 사례 및 최근 `WINDOW` 창은 보호한다.
 - 완료 날짜와 내부 정체성: 전역 포인터는 `cycle_id`(`global-<20hex>`)와 `artifact_sha256`에 날짜를 섞지 않고 절대 완료 시각(`completed_at`, UTC ISO-8601)을 기록한다. 표시명은 `format_model_display_name(cycle_id, completed_at, tz=...)`로 로컬 시간대 날짜(`YYYY-MM-DD`)를 붙여 제공한다.

@@ -597,7 +597,8 @@ def read_schedule(groot: Path, *, strict=False):
 
 
 def write_schedule(groot: Path, *, last_check=None, next_check=None, last_trained=None,
-                   pending=True, complete_scan_seq=None, scan_due=None, input_digest=None):
+                   pending=True, complete_scan_seq=None, scan_due=None, input_digest=None,
+                   defer_inventory=False):
     """Publish an obligation or settle a scan without clearing a newer obligation.
 
     ``inputDigest`` is the last fresh-gold generation a handoff published; every write keeps it.
@@ -613,6 +614,8 @@ def write_schedule(groot: Path, *, last_check=None, next_check=None, last_traine
         if complete_scan_seq is not None and complete_scan_seq != seq:
             return None  # Superseded scan, no write.
         due = current.get('nextCheckAtEpoch')
+        if defer_inventory and current.get('reconcilePending') is True and rules.finite_timestamp(due) and due <= next_check:
+            return current  # The timer already owns this inventory retry.
         if complete_scan_seq is not None:
             due = scan_due  # Only a matched scan can clear or replace its obligation.
         elif next_check is not None:

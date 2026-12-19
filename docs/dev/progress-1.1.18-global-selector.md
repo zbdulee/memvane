@@ -1,85 +1,38 @@
 # 1.1.18 전역 Selector 학습의 예약과 완료
 
-## 현재 동작
+## 예약과 정산
 
-| 원인 | 판정과 결과 |
-| --- | --- |
-| 예약 중 잠금 경합 | `schedule_if_needed`는 엄격 inventory에서 `project_scope.require`의 준비 admission을 거친다. 보류가 나면 `handoff_from_project`는 프로젝트 재시도를 반환한다. 현재 `write_schedule`은 일정 파일을 쓸 때마다 sequence를 올린다. `Coordinator._gate`는 두 잠금 경합을 `learning_compute_busy`로 반환하고, `report.gate`로 `control.lock`과 `compute.lock`을 구분한다. 이 경로에는 전역 `nextCheckAtEpoch` 쓰기가 없다. `shared_dispatch._settle_owned`가 프로젝트 `learning` wake를 다시 넣는 동안에만 재시도가 이어진다. `memvane/learning/context_learning/global_selector.py:717,754`, `memvane/learning/context_learning/global_selector_apply.py:599`, `memvane/learning/context_learning/project_scope.py:360`, `memvane/runtime/resource_coordination.py:326,437`, `memvane/learning/context_learning/shared_dispatch.py:296`. |
-| 업데이트 뒤 설치 불일치 | `project_scope._binding`이 namespace에 기록된 설치와 프로젝트의 현재 선택을 대조한다. maintenance 밖의 `host_inventory.recorded`는 stamp가 달라도 7일 안의 목록을 쓴다. `host_bundles._codex_cache_root`가 목록에서 가리키는 캐시를 해석하고 `_inspect_namespace`가 불일치를 제외로 반영한다. 프로젝트 maintenance가 시작되면 `selector_maintenance._run`이 목록을 refresh하고 `_settle_namespace`가 갱신을 수행한다. `memvane/learning/context_learning/project_scope.py:263`, `memvane/learning/context_learning/host_inventory.py:130`, `memvane/route/host_bundles.py:391`, `memvane/learning/context_learning/global_selector_read.py:128`, `memvane/learning/selector_maintenance.py:669,719`. |
-| 첫 그룹 전 양보와 작업 교체 | `TrainingGuard.poll/step`은 `adapter.train`의 준비와 group 안에서도 양보할 수 있다. `UpdateCursor.__init__`은 첫 group 전에 독립 plan을 `O_EXCL`로 쓰고, `run_updates`는 매 group 직후 `UpdateCursor.commit`을 실행한다. `older_complete_batch`와 `close_other_families`는 재개 증거·기여 사례·family로 이전 작업의 재개나 `superseded`를 판정한다. `Coordinator.index_check`는 trainer의 회수 가능 RSS를 더해 즉시 판정하고 양보 신호를 낸다. `memvane/runtime/resource_coordination.py:310,505,517`, `memvane/learning/context_learning/adapter.py:433`, `memvane/learning/context_learning/training_cursor.py:55,96,157`, `memvane/learning/context_learning/global_selector_recovery.py:230,274`. |
+프로젝트 teacher가 gold를 커밋하면 handoff가 전역 Selector의 fresh gold와 일정을 확인한다. 엄격 inventory가 잠금, 추론, 자원, 준비 예산, 검증 불가 또는 I/O·SQLite 오류로 미뤄지면 `global-schedule.json`에 `nextCheckAtEpoch`와 `reconcilePending=true`를 함께 쓴다. 이미 유효한 만기가 현재 시각 이하라면 기존 `scheduleSeq`와 만기를 사용한다. `inputDigest`에는 증명된 fresh gold 세대만 기록한다. 일정 쓰기가 실패하면 프로젝트 handoff가 미완으로 남는다.
 
-작업 머신 로그 집계에서 동의 프로젝트 9개 중 2개는 1.1.17 갱신을 완료하고, 7개가 전역 inventory에서 제외 상태다. 업데이트 뒤 세션·maintenance 요청이 없는 6개는 `project_scope_installation_changed` 2개, `history_project_codex_record_missing` 4개다. 세션이 있는 나머지 1개는 `project_scope_installation_changed` 상태다. 이 프로젝트에서 maintenance 시작, `renewal_previous_bundle_changed` 실패, `maintenance_incomplete`의 `profile` 보류가 각각 48회다. 목록 이벤트는 Claude refresh 12회, Codex refresh 17회, Codex stale 1회다. `default_renewal_plan._previous_provenance/_previous_bundle`이 이전 캐시의 증명 불일치를 거절하고, `selector_maintenance._settle_namespace/_run_recorded`는 이 오류를 재시도 보류로 남긴다. `memvane/learning/default_renewal_plan.py:166,205`, `memvane/learning/selector_maintenance.py:464,669`.
+runtime timer는 원장의 만기에 전역 wake를 하나 등록한다. 큐 포화로 등록하지 못한 경우에도 일정은 남는다. 등록과 inventory 보류는 `global_wake_holds`의 SCAN 행을 공유한다. 동일한 `[scan_due, scan_input]`의 백오프는 60초 또는 자원 지연 하한에서 시작하여 실제 보류마다 두 배가 되고 하루를 상한으로 둔다. wall clock 역행 보정은 일정의 sequence CAS와 기존 hold의 조건부 쓰기를 사용한다.
 
-48회 실패한 프로젝트의 이전 승인은 Claude 공식 사용자 캐시의 1.1.15 첫 출시본 `8e3652fb`에 묶인다. 같은 경로의 캐시는 1.1.15 공식 재출시본이다. 재출시 태그 객체 `e1113958`는 커밋 `f03a5904`를 가리킨다. 전달받은 집계에서 `manifestSha256`·`adapterSha256`은 일치하고 `codeSha256`·`executableSha256`은 다르다. `_previous_bundle`은 이 차이를 `renewal_previous_bundle_changed`로 판정한다.
+열린 적용 저널과 재개할 고정 job이 우선한다. inventory를 다 읽을 수 없으면 선행 작업의 기여 프로젝트를 따로 확인한다. 선행 작업이 정산되어도 이때 검증을 못 마친 inventory 만기는 남는다. inventory 정산은 자신이 읽은 `scheduleSeq`가 여전히 최신일 때만 만기를 지운다. 그 사이 handoff가 올린 새 일정과 새 queue revision은 각자의 CAS가 보호한다.
 
-전역 작업 7개 모두 재개 증거 없이 `superseded` 상태다. 그중 3개에는 첫 그룹 전 양보 기록이 있다. 완료 작업과 활성 전역 모델은 각각 0개다.
+## namespace 갱신
 
-## 원인별 설계
+runtime timer의 계정 sweep은 선택 설치에 결속된 기본 학습 namespace를 확인한다. `namespace-sweep.json`은 확인한 버전과 진행할 대상을 기록한다. 갱신 대상이 있으면 전역 일정부터 남기고 현재 실행 중인 번들의 selector maintenance를 요청한다. 프로젝트 sync owner와 설치별 요청 하한이 등록을 직렬화하고 계정 prepare lease가 갱신을 직렬화한다. 호스트 CLI refresh와 자식 기동은 전역 일정·학습 잠금 밖에서 한다.
 
-아래 상태 조합과 시험은 채택한 정책을 기준으로 한다.
+이전 Codex 캐시를 가리키는 stale 목록은 현재 설치를 확인하는 동안 `global_inventory_unverified`가 된다. maintenance는 이전 프로세스의 stale 응답을 재사용하지 않고 호스트 목록을 갱신한다. 같은 버전의 `renewal_execution_changed`는 두 호스트의 설치 기록 stamp 중 하나가 달라졌을 때 한 번 다시 요청한다. 다음 플러그인 버전은 해당 버전의 미게시 상태를 다시 확인한다. 다른 정산 사유는 같은 버전의 stamp 변경으로 재개 조건이 되지 않는다. `selector-renewal-observation.json`의 버전별 stamp와 사유는 일정·요청 파일과 독립적으로 기록한다. 재승인이나 갱신 대상의 게시와 요청 CAS가 마감되면 같은 근거의 재등록을 멈춘다.
 
-### 잠금 경합 뒤 예약
+갱신은 먼저 현재 실행 root와 공식 선택, 모델과 권한을 확인한다. 상위 버전으로 갱신할 때 승인 쪽 root와 projection이 공식 사용자 캐시를 증명하면, 이전 캐시의 바이트 차이는 `renewal_previous_bundle_changed` 진단에만 쓴다. 같은 호스트는 기존 projection과 일치해야 한다. 교차 호스트는 양쪽 공식 marketplace와 출처, scope, projectPath가 맞아야 한다. 같은 버전·같은 root의 재출시는 `PUBLISHED_PREDECESSORS`에 등록된 교체 전 증명을 사용한다. 증명이 없는 이전 바이트 불일치는 재승인 사유로 현재 실행 버전을 정산한다.
 
-| 선택지 | 비용·위험·영향 호출부 |
-| --- | --- |
-| **추천. 전역 일정에 inventory 재시도 기록** | `global-schedule.json`의 `scheduleSeq`와 `reconcilePending`을 재사용한다. `schedule_if_needed`, `handoff_from_project`, `write_schedule`, `_reconcile_locked`, `_execute_cycle_locked`, `settle_pass`가 같은 예약을 읽는다. 일정 레코드와 유효 만기를 함께 갱신해야 한다. 프로젝트 재시도 상한이나 큐 행 유실 뒤에도 전역 timer가 복구한다. |
-| 프로젝트 worker 재시도만 연장 | 변경은 `_settle_owned`와 `worker_retry.again`에 집중된다. 프로젝트마다 같은 전역 inventory를 다시 읽고, owner가 중단되거나 wake가 유실되면 전역 timer에 남는 근거가 없다. |
-| 별도 SQLite 의무 | `_db`, `wake.owed`, timer와 상태 화면에 inventory 의무를 추가한다. 원장 안에서 원자적으로 정산할 수 있지만, 첫 예약과 DB 쓰기 사이에 hook용 hint를 따로 켜야 하고 정산 단위가 하나 더 생긴다. |
+renewal intent는 `shared-policy.json` → `live-selector.json` → 승인 → profile install journal → profile 순으로 CAS 게시한다. intent가 남아 있는 동안 소비를 차단한다. 소유자는 같은 목표를 마저 게시하거나 검증된 이전 쌍으로 역순 복원한다. intent 정리까지 끝난 갱신은 `learning.selector.maintenance`의 `outcome=renewed`에 해당 note를 남긴다. 진단 기록은 갱신 판정에 참여하지 않는다.
 
-- `schedule_if_needed`의 예약 판정이 `ResourceDeferred`, `OSError` 또는 `sqlite3.Error`로 끝나면 `handoff_from_project`가 scan 만기를 건다. `write_schedule`에 이 호출 전용 분기를 추가한다. 잠금 안에서 `reconcilePending=true`이고 유효한 `nextCheckAtEpoch <= now`이면 기존 snapshot을 반환한다. sequence 증가와 wake offer는 각각 0이다. 그 외에는 기존의 이른 기한 또는 지금 시각과 `reconcilePending=true`를 같은 쓰기에 커밋한다. 일반 cadence 갱신과 scan 정산 CAS는 기존 계약을 쓴다. `inputDigest`는 증명된 fresh gold 세대에서만 쓴다. 보류 사유는 control·compute 경합, inference, 자원, 준비 예산, 검증 불가, I/O와 SQLite 실패를 포함한다.
-- 만기 pass의 보류는 `run_cycle → wake.settle_pass`가 쓰는 기존 `global_wake_holds`의 SCAN 행 하나가 정한다. 상태 `[scan_due, scan_input]`가 같으면 60초 또는 resource delay 하한에서 시작해 실제 만기 pass의 보류마다 두 배씩 늘리고 하루를 상한으로 둔다. 역행 보정은 기존 CAS와 같은 SCAN hold에 적용한다. admission 레인의 기한·세대 판정과 공유한다. inventory 성공 시 해당 `scheduleSeq`의 scan을 정산하고 이후 fresh gold가 있으면 일반 일정을 쓴다.
-- schedule 쓰기 전에 끊기거나 schedule lock·I/O가 쓰기를 거절하면 프로젝트 handoff 미완과 기존 `learning` 재시도를 유지한다. timer는 durable 만기에 `global-selector` wake를 `if_missing`으로 등록한다. 저장 뒤 project ACK가 끊겨도 같은 의무를 읽는다. 큐 포화로 offer가 유실되면 동일 SCAN hold에 등록 재시도 기한을 남긴다. 등록·inventory 재시도가 같은 회차에 각각 백오프를 올리는 경로는 두지 않는다.
-- 만기 pass는 새 증거를 읽는다. 사례 없음은 scan 정산으로 끝난다. 열린 apply 또는 재개 대상 job이 우선일 때 scan 의무는 보존하고, 우선 작업이 정산된 뒤 다시 본다. 학습과 적용은 각자의 admission을 거친다.
+## 첫 optimizer group과 재개
 
-### 업데이트 뒤 namespace 설치 기록
+시작 admission은 `priority_work()` 전체를 검사한다. 이 신호에는 index advisory와 만기가 된 `laya-sync`·`laya-compile` pending/running 행이 포함된다. 전역 trainer는 준비·pairing·그룹 내부에서 취소, foreground 수요, 메모리·RSS·시간과 소유권 조건을 계속 확인한다. `priority_work()`에 의한 양보는 첫 group을 커밋한 뒤의 group 경계에 둔다. 마지막 group을 커밋했으면 완료표·artifact로 정산한다.
 
-| 선택지 | 비용·위험·영향 호출부 |
-| --- | --- |
-| **추천. 계정 단위 갱신 요청과 검증된 현재 선택으로 승인 갱신** | 기존 `selector_maintenance`와 `default_renewal`의 intent·CAS를 사용한다. 계정 scan에서 프로젝트 요청을 등록하고 호스트 목록의 출처를 전달하는 경로가 추가된다. `project_scope.require`, `learning_profile.require`, Recall, 전역 inventory와 최종 기여 검증이 같은 승인을 사용한다. |
-| 승인에 안정적인 설치 정체성 저장 | `project_scope.proposal/require`, `host_self.selection`, `default_renewal_plan.plan`, profile, launcher의 증명에 schema 전환이 필요하다. 실행 번들과 승인 범위를 따로 검증해야 한다. stale 목록 갱신과 세션 없는 프로젝트의 트리거는 이 선택지에도 필요하다. |
+전역 slice 동안 index admission이 빌려 쓸 수 있는 trainer RSS는 0이다. lease를 얻은 trainer는 이전 예약을 지우고, 계정 전역 trainer는 RSS 표본을 회수 가능량으로 게시하지 않는다. Index admission은 trainer lock이 잡힌 동안 첫 RSS 표본 전에도 advisory를 쓴다. 메모리가 충분하면 색인과 학습이 함께 돌 수 있다. lock probe가 먼저 잠금을 얻으면 trainer 시작은 `learning_compute_busy`의 `gate=trainer`로 미뤄지며 실행·실패 횟수는 늘지 않는다.
 
-**세션 없는 프로젝트.** 활성화 또는 새 resident 기동이 기존 runtime wake를 통해 계정 scan을 연다. 전역 worker는 등록 namespace에서 `project_scope_installation_changed`나 `history_project_codex_record_missing`을 발견하면 selected route와 승인을 확인하고 `request_selector_maintenance(..., origin='global')`을 기존처럼 **실행 중인 자기 번들**에 요청한다. 등록·spawn·재개는 기존 sync owner, request CAS와 `due_request`를 쓴다. 등록은 설치별 request floor와 sync owner의 직렬 실행을 따르고, 자식의 refresh·renewal은 기존 계정 prepare lease로 직렬화한다. 느린 호스트 CLI와 자식 실행은 전역 일정·학습 잠금 밖에서 한다.
+동일 family에서 커밋된 cursor·훈련 receipt·trained 증거가 있는 유효한 고정 job이 새 gold보다 먼저 재개된다. 새로 선택된 batch가 있으면 첫 커밋 전에 중단된 job을 교체할 수 있다. 새 batch가 없고 고정 manifest의 사례가 적격·미소비이면 같은 job을 재개한다. 완료 cursor는 요청·독립 plan·head가 일치할 때 모델 실행 없이 아티팩트와 완료표를 복원한다. 검증된 완료표, `train.json`, trained 원장, apply 저널 중 남아 있는 단계부터 정산한다. 활성 저널과 포인터가 일치하면 소비 원장을 먼저 맞춘다.
 
-- `default_renewal_plan.plan`의 실행 root·공식 출처·scope·projectPath·파생 필드를 제외한 binding 판정에 세션·계정 경로를 함께 맡긴다. 예를 들어 Codex 현재 캐시가 늦어도 Claude의 현재 공식 선택 증명과 동일 승인 범위가 성립하면 Claude에서 기존 교차 호스트 갱신을 한다. 같은 버전은 기존 `_unchanged_same_version`과 `_previous_provenance`의 동일 캐시 판정을 따른다. 다른 호스트의 번들을 띄우는 경로와 호스트별 반복 횟수 상한이 필요 없다.
-- 결과는 갱신 완료, 기존 `REAPPROVAL` 정산, 실행 선택 증명 대기다. 같은 설치의 자동 요청을 다시 여는 조건은 두 가지다. 새 플러그인 버전은 기존 `_unpublished_version`으로 연다. 같은 버전에서는 `renewal_execution_changed`로 정산한 때에만 `host_inventory._records_stamp`의 두 호스트 값 중 하나가 바뀌면 한 번 연다. 해당 버전의 동일 관측은 사유와 함께 scan을 끝내고 retry wake나 반복 hold를 남기지 않는다. 선택 해제·출처·승인 범위 변경이 확정되면 기존 사유로 제외하고, 다음 버전이나 사용자 setup에서 재판정한다. 일시적인 잠금·자원 보류에는 진행 중 요청의 기존 재시도 규칙을 쓴다.
-- 계정 scan의 완료 버전과 확인 대상은 `namespace-sweep.json`에 둔다. selected install의 `selector-renewal-observation.json`은 대상 버전 키에 두 호스트 stamp와 정산 사유만 남긴다. 같은 버전의 정산을 먼저 확인하여 selected journal에 버전이 아직 게시되지 않았어도 동일한 실행 선택 실패로 다시 요청하지 않는다. 중단된 진행 중 요청은 기존 request CAS와 `due_request`로 정산을 잇는다. off-hook 주기 점검은 `renewal_execution_changed` 항목의 metadata를 한도 내에서 확인한다. 새 자동 재개 조건을 추가하려면 그 조건이 없을 때 상태 조합의 결과가 다음 버전까지 제외되는 것보다 나쁘다는 근거가 필요하다.
-- 학습 모듈은 새 파일만 추가로 읽고 기존 `global-schedule.json`·`selector-heal-request.json`의 버전별 쓰기 형식에 새 정산 필드를 싣지 않는다. v1.1.17 writer의 재쓰기가 새 증거를 지우지 않는다. 동일 설치의 구번들 병행 실행은 지원 범위 밖이며, 갱신 시점 차이로 계정 scan이 재기동되면 새 독자는 동일 증거 키의 중복 요청을 걸러낸다.
-- 엄격 inventory에서 stale 목록이 사라진 Codex 캐시를 가리키면 첫 조회는 maintenance를 요청하고 `global_inventory_unverified`로 보류한다. maintenance는 `host_inventory.refresh(project)`에서 오래된 `_SETTLED` 응답을 피해 새 목록으로 현재 선택을 검증한다. 현재 번들의 공식 선택이 증명되면 기존 `plan`으로 갱신한다. refresh 뒤에도 실행 중인 root를 현재 선택과 결속할 수 없으면 `renewal_execution_changed`로 정산한다. 해당 사유에서만 같은 버전의 변경된 stamp가 요청을 다시 연다.
+128 사례의 준비·첫 group 시간과 RSS 반납은 실측 항목이다. 기본 trainer 감독 예산은 120초다. runtime metadata probe 30초를 포함하면 캐시 경로의 명목 예산은 약 150초다. cold 증명의 추가 probe와 smoke를 포함한 명목 예산은 약 300초다. 해시, OS 스케줄 지연, 회수와 index latch 시간은 별도 관측한다.
 
-**이전 캐시 증명 불일치.** `_previous_bundle`은 존재하는 이전 root의 코드, 실행 fingerprint, manifest, adapter를 승인과 대조한다. 하나라도 다르면 `renewal_previous_bundle_changed`다. 현재 `_previous_provenance`의 `same_cache` 예외는 공식 동일 캐시의 등록된 선행 출시물에 한정한다. 이 사유가 현재 `REAPPROVAL`에 없어, `_settle_namespace → _run_recorded → _retry_row`가 최대 1시간 간격으로 같은 불일치를 다시 본다. 현재 목록 refresh는 이전 root 바이트를 바꾸지 않는다.
+## ROADMAP 인터페이스
 
-**재출시 처리 · 결정됨.** `plan`에서 버전 비교를 이전 캐시 바이트 대조보다 먼저 수행한다. 실행 버전이 승인 버전보다 높을 때 `_official_user_cache(old, binding['hostRegistry'])`로 승인 당시 projection의 호스트가 승인 설치의 호스트와 같은지, 공식 사용자 캐시 경로·공식 marketplace·사용자 범위가 맞는지 확인한다. 같은 호스트는 기존 projection 동일성, 교차 호스트는 기존 공식 marketplace·공식 소스·scope·projectPath 대조를 통과해야 한다. 이전 바이트 불일치만 진단으로 남기고 진행한다. 1.1.15 재출시가 남은 같은 승인에 Claude와 Codex 중 어느 쪽을 먼저 실행해도 갱신 완료와 전역 적격 복귀 결과는 같다. 이전 승인 envelope 및 형식, 현재 실행 root·공식 설치·모델·권한과 renewal CAS 검증은 그대로 적용한다.
-
-이 조건의 이전 캐시는 현재 실행에 쓰이지 않는다. 현행 `_previous_bundle`은 이전 root가 없으면 바이트 대조를 생략하고, 현재 실행 번들과 승인 범위는 그대로 검증한다. 따라서 공식 캐시 조건에서 진단으로만 남기는 경우는 이전 캐시 정리 후의 상위 버전 갱신과 같은 승인 경계를 갖는다. 이 근거는 두 호스트 사이의 기존 공식 소스 검증이 통과할 때에도 적용된다.
-
-- `plan`이 발견한 불일치는 정해진 진단 코드 `renewal_previous_bundle_changed`로 별도 메모리 결과에 전달한다. `default_renewal.renew`는 초기·재개 경로 모두 최종 CAS와 intent 정리가 끝난 결과에만 그 note를 포함한다. `selector_maintenance._settle_namespace`가 `learning.selector.maintenance`에 `outcome='renewed'`, `notes=['renewal_previous_bundle_changed']`를 성공한 갱신당 한 번 emit한다. 동일 plan의 재확인은 event를 추가하지 않는다. 진단은 판정이나 재개에 쓰지 않는다. intent 정리 후 로그 쓰기 전에 중단되면 승인 정산은 유지되며 note가 없을 수 있다. 정상 갱신 시험은 note가 포함된 행 한 개를 센다.
-- 실행 중인 번들을 교체하는 같은 버전·같은 root 경로는 기존 `PUBLISHED_PREDECESSORS`의 교체 전 digest 예외를 유지한다. 예외가 성립하지 않는 이전 바이트 불일치는 `default_renewal.REAPPROVAL`에 `renewal_previous_bundle_changed`를 추가해 기존 `_PUBLISH`로 한 번 정산한다. 제품 reader는 `selector_maintenance._settle_namespace`이며, 구현에서 사유 목록을 설명하는 `memvane/learning/README.md:137`도 함께 맞춘다. 표는 같은 버전 중의 제외 기간을 줄이는 선택 사항이다.
-
-- 재승인 정산은 selected journal의 버전 게시까지 마친다. 게시 전 중단은 같은 요청의 정산을 이어서 끝낸다. 같은 버전의 이전 root 삭제·교체 또는 출시 표 변경은 자동 재개 조건에 포함하지 않는다. 다음 버전에서는 기존 미게시 버전 경로로 다시 검증하며, 위 공식 캐시 조건이 성립하면 재승인 요청 없이 갱신한다.
-- `default_renewal_plan.plan`은 namespace·cohort·operations·만료·동의와 모델 family를 유지한다. 기존 intent → `shared-policy.json` → `live-selector.json` → 승인 → profile install journal → profile → intent 제거 순으로 정산한다. 부분 쓰기는 검증된 intent가 있는 동안 갱신 대기다. 전역 일정은 계정 요청 등록 전에 남긴다. 갱신 owner가 승인 게시와 intent 제거 뒤 요청 완료를 기록하면, 계정 reconciliation은 남아 있는 기한에 같은 결과를 읽고 적격 inventory를 다시 평가한다. 승인 게시 뒤 완료 기록 전에 중단되면 maintenance가 같은 승인을 확인해 정산한다. 전역 inventory는 namespace 승인을 직접 쓰지 않는다. 영속적 제외만 기존 기여 철회 판단에 넘긴다.
-
-### 첫 optimizer group과 재개
-
-**첫 그룹 정책 · 결정됨.** 선택지 S를 적용한다. `Coordinator.training`은 학습 시작 전에 `priority_work()` 전체를 검사한다. 여기에는 `index-demand.json` advisory와 `runtime-wakes.sqlite3`의 due `laya-sync`·`laya-compile` pending/running 행이 들어간다. admission 이후에는 첫 optimizer group을 커밋할 때까지 이 두 신호에 의한 양보를 미루고, 이후 커밋된 group 경계에서 같은 판정을 확인한다. foreground·메모리 압력·RSS·취소·deadline·소유권에 따른 hard 중단은 계속 적용한다.
-
-보호 기회·카운터·별도 예산안은 상태 관리가 늘고 예산 소진 때 첫 커밋을 계속 놓칠 수 있어 기각한다.
-
-- 현재 `Coordinator.index_check`는 학습 lock을 기다리지 않는다. `_learning_reclaimable_mib`가 잡힌 trainer lease의 보고 RSS를 읽으면 `_with_reclaimable`이 가용 메모리에 더하고 `_signal_index_demand`를 쓴다. 기존 index-only 양보 기한은 `PRIORITY_YIELD_GRACE=5s`다. S에서 이 신용을 남겨 두면 색인이 함께 시작한 뒤 예약 RSS가 실제로 안 풀려 과다 할당할 수 있다. 이때 `Watch.observe`의 warning·reserve 미달은 urgent stop과 `YIELD_GRACE=2s` 뒤 TERM으로 이어질 수 있다. critical/RSS 기준은 즉시 강제 중단 경로다.
-- S 전역 slice는 `local_cycle._publish_training_memory`에서 회수 가능 RSS를 게시하지 않는다. trainer 시작 전에 잔존 예약을 기존 정리 경로로 지우고, 소유 child 회수 후의 정리도 유지한다. 예약 파일이 없으면 `_learning_reclaimable_mib`는 0이다. `index_check`는 `reclaimable > 0` 대신 `_trainer_lock_held()`로 `index-demand.json`의 advisory 쓰기를 결정한다. 프로젝트 trainer도 첫 RSS 표본 전부터 색인 수요를 받으며, 기존 index 양보 정책과 RSS 게시를 사용한다. 색인 admission은 실제 여유 메모리·압력과 index recovery latch를 따른다. 실제 여유가 충분하면 색인과 학습이 함께 진행하고, 부족하면 `index_deferred_resource`다.
-- lease 확인은 query·cold에서도 짧은 비차단 `_trainer_lock_held()` probe로 실행한다. trainer가 없으면 probe가 잠깐 잠금을 보유할 수 있다. 이때 `Coordinator.training` 시작이 `learning_compute_busy`의 `gate=trainer`로 거절되면 `_ensure_trained → _defer_before_start`에서 S02와 같은 transient 예약으로 정산한다. trainer 실행과 실패 횟수 증가는 0이며, 기존 전역 만기에 다시 시도한다(S12).
-- 전역 slice의 `TrainingGuard.poll`은 `poll_stop`과 `demand()`를 모델 준비, pairing과 group 내부에서 계속 확인한다. `priority_work()`만 soft 신호로 분리해 커밋 경계에서 읽는다. 부모 `LocalTrainer._call → Watch.observe`도 전역 slice에서는 `priority_work`에 의한 stop·terminate를 커밋 경계 판정에 맡긴다. 실제 메모리·압력 악화의 hard stop은 계속 동작하고, 커밋 전 중단이면 재개 진척은 늘지 않는다. 프로젝트 trainer는 기존 양보 정책을 쓴다.
-- **준비와 첫 그룹 시간의 추정.** 기본 승인 정책의 `safetySeconds=120`이 `_make_trainer`의 `max_seconds`로 들어간다. 정상 종료 slice의 train 자식 기동부터 첫 커밋까지는 감독 예산 120초 안의 구간이다. 부모의 runtime metadata probe 30초를 합치면 증명 cache가 있는 기본 경로의 명목 예산은 약 **150초**다. cold 증명 경로는 `attest_runtime`의 추가 probe 30초와 smoke 최대 120초를 더해 약 **300초**다. 예산 합에는 해시, OS 스케줄 지연, 회수·정리 및 index latch 시간이 들어 있지 않다. `project_learning_setup.py:485`, `global_selector.py:182`, `local_cycle.py:275,441,514,549`, `runtime_setup.py:115,200`.
-- **실측 필요.** 저장소의 `test_training_yield_resume_119` 1.3초와 `test_lp2_driver` 52초는 실제 128 사례 trainer의 구간 시간이 아니다. LP-2 테스트는 `real=False`이고, `lp2.py`는 실제 실행에서도 slice 전체 `elapsed_seconds`를 남긴다. forward만 재는 Selector 지연 문서도 학습 준비와 group 시간을 분리하지 않는다. 위 수치는 timeout 기반 운영 참고 범위다. 캐시 유무, 토큰 크기, 첫 커밋과 실제 RSS 반납 및 index 보류·회복을 나눠 실측해야 한다. `tests/support/durations.json:158,167`, `memvane/learning/tests/scenario/test_lp2_driver.py:19`, `memvane/learning/tests/model/lp2.py:251,275`, `docs/dev/progress-1.1.17-selector-latency.md`.
-- plan·head slot·cursor의 writer와 request/group digest 형식은 기존 것을 쓴다. 커밋을 마친 뒤 `run_updates`가 advisory를 확인하며, 계속 유효한 수요가 있으면 다음 group 전에 양보하고 cursor로 이어 간다. 최종 group을 커밋했으면 학습 계산을 더 할 필요 없이 완료표·artifact 경로로 정산한다. 독립 plan의 중간 쓰기 처리와 최종 cursor 복구는 기존 검증의 head·RNG·`next_group`을 사용한다.
-- `older_complete_batch`는 검증된 cursor·훈련 receipt·trained 증거가 있는 유효한 동일 family job을 먼저 고른다. 새 gold가 와도 해당 job의 만기까지 고정 manifest를 보존하고, 만기 선택과 `wake.next_due`가 동일한 우선순위를 쓴다. 선행 batch를 마친 뒤 새 gold가 별도 batch를 만들면 학습·apply가 한 번씩 추가될 수 있다. 소비·실제 철회·family 교체가 확인되면 기존 저널 우선순위와 철회 확인 만기 뒤 닫는다.
-- S에서는 그룹 0 커밋 전에 hard 중단된 job에 보호 카운터나 고정 우선권을 부여하지 않는다. 새 유효 batch가 있으면 기존 supersede를 적용한다. 후보가 없을 때는 원래 manifest의 적격 미소비 batch가 입증되면 만기 재개 대상으로 사용하고, 입증되는데도 `_park`로 같은 보류를 반복하지 않는다. 확정 부적격은 닫고, 일시적 hard 거절은 기존 자원 만기로 다시 판단한다. 커밋된 cursor의 실제 불일치는 trainer의 기존 유한 실패 상한을 따른다.
-- 최종 cursor가 유효하면 `training_cursor.recover_completed` 경로를 전역에도 연결한다. 요청·독립 plan·head가 모두 일치할 때만 모델 실행 없이 최종 artifact와 완료표를 복구한다. 마지막 group 이후의 artifact → 완료표 → `train.json` → trained 원장 → apply 순을 따라, 더 뒤의 검증된 쓰기부터 재개한다. 신뢰할 receipt가 없는 최종 바이트는 기존 격리 규칙 뒤에 cursor에서 복구한다. 활성 저널이 있으면 원장 정산이 학습보다 먼저다.
-
-### ROADMAP 인터페이스
-
-- **학습 설정 플래그 정리**가 정의하는 참여 함수의 결과로 전체 inventory와 고정 manifest, 최종 기여를 검증한다. 같은 활성화에서 플래그 전환은 `settings_lock` 아래에서 먼저 정산하고, 잠금을 반납한 뒤 renewal을 실행한다. 플래그 레인은 갱신 재검사와 철회 확정을 구별하는 입력을 유지한다.
-- **전역 Selector 즉시 학습**은 예약·재개 계약을 먼저 사용 가능하게 만든 뒤 붙인다. 승인된 요청이 기존 `global-selector` wake로 들어오면 동일한 job 식별·재개·admission을 거친다. 일정 우회 표시의 저장과 미리보기 판정은 버튼 레인의 인터페이스 결정이다.
-- **자원 admission과 전역 Selector**와는 schedule CAS, input 세대, `wake.next_due/settle_pass`, dispatch ACK 계약을 먼저 맞춘다. 공유 원장·기한 writer를 하나로 합친 뒤 테스트한다. 큐 overflow, resource backoff, 외부 자원 판정은 admission 레인이 맡고, 이 설계는 inventory 재시도와 첫 그룹 진척이 그 결과를 소비하는 계약만 정한다.
+- 학습 설정 플래그 정리는 참여 판정을 inventory·고정 manifest·최종 기여 확인에 제공한다. 설정과 갱신의 잠금 순서는 settings 변경 정산 후 renewal이다.
+- 전역 Selector 즉시 학습은 동일한 job 식별·재개·admission 계약을 사용한다.
+- 자원 admission 레인은 공용 일정·wake writer 위에서 동작한다. 선행 journal/job 정산은 대기 중인 inventory scan을 보존한다. `_finish_schedule`은 읽은 `scheduleSeq`와 일치할 때만 정산한다. 뒤따르는 handoff의 sequence와 queue revision은 독립적으로 보존한다.
 
 ## 상태 조합표와 회귀 시험
 
@@ -97,9 +50,9 @@
 | S04 | C · 두 만기 pass의 같은 보류, 기존 SCAN hold 하루 상한 및 벽시계 역행 포함 | 만기 전 실행 0. 상태 `[scan_due, scan_input]`가 같을 때 hold 한 행만 만기 pass당 두 배, 하루 상한, 역행 CAS 1회. 중복 handoff의 sequence·backoff 증가 0. 해제 뒤 완료, 실행 1. | `test_scan_hold_advances_once_per_inventory_deferral` / run-wake |
 | S05 | C/17 · 유효 일정과 gold 세대 쓰기 전후 또는 일정 쓰기 뒤 offer 전 중단 | 프로젝트 재개 또는 timer가 예약 하나 등록 → 완료, 1. 정상 cadence 전 trainer 0. | `test_schedule_commit_boundaries_converge_on_one_dispatch` / run-wake |
 | S06 | C/17 · offer 뒤 ACK 전 중단, pending·running·overflow 각각에서 owner 재기동 | 같은 의무에 동시 실행 0, 회수/승격 뒤 완료, 1. 만기 전 큐 행이 먼저 나오는 경우 실행 0. | `test_wakes_survive_owner_stop_and_overflow_without_early_train` / run-wake |
-| S07 | C/17 · 완료 정산과 새 gold의 같은 초 handoff 교차, 뒤 offer가 같은 바이트·기한 발생 | 새 `scheduleSeq`/행 revision 보존 → 다음 예약 한 건, 새 batch 실행 1. 이미 완료한 batch 실행 0. | `test_old_ack_and_schedule_cas_keep_newer_same_second_intent` / run-wake |
+| S07 | C/17 · 완료 정산과 새 gold의 같은 초 handoff 교차, 뒤 offer가 같은 바이트·기한 발생 | 앞선 pass의 일정 CAS와 ACK가 새 `scheduleSeq`와 행 revision을 보존 → 다음 예약 한 건, 새 batch 실행 1. 이미 완료한 batch 실행 0. | `test_old_ack_and_schedule_cas_keep_newer_same_second_intent` / run-wake |
 | S08 | C/17 · 보류 뒤 inventory 재검증 성공, 적격 gold 없음 | scan 정산 완료, 예약·wake 0, 실행 0. 같은 내용의 다음 점검도 의무 0. | `test_inventory_empty_settles_retry` / run-wake |
-| S09 | C · 열린 job·journal과 inventory 예약 중첩 | journal → 고정 job → 대기 scan 순. 앞선 항목의 정산 뒤 scan 예약 유지, 각 유효 batch 1회, 폐기 scan 0회. | `test_open_work_settlement_preserves_inventory_retry` / run-recovery |
+| S09 | C · 열린 job·journal과 inventory 예약 중첩 | journal → 고정 job → 대기 scan 순. 선행 정산에서 남은 만기와 그사이 올라온 새 `scheduleSeq` 보존, 각 유효 batch 1회, 폐기 scan 0회. | `test_open_work_settlement_preserves_inventory_retry` / run-recovery |
 | S10 | 17 → C · 미소비 gold가 있으나 scan 만기가 없음. 계정 기동에서 만기 기록 전후, request 등록 전후, sweep 완료 표시 직전에서 중단 | 새 버전의 계정 scan 하나로 예약. request와 실제 갱신 각 1회, 기존 완료 batch 실행 0, fresh batch 완료 1. | `test_account_runtime_arms_upgrade_scan_without_project_wake` / run-wake |
 | S11 | C · 큐 수용량 초과로 offer 유실, 등록 hold 쓰기 전후 | 원장 일정 유지. hold 만기 전 추가 등록 0, 공간이 생긴 뒤 wake 1·완료, 실행 1. | `test_full_wake_queue_paces_registration_without_losing_scan` / run-wake |
 | S12 | C · query·cold의 실제 `index_check`가 trainer 없는 때 lock probe를 보유한 순간 전역 trainer 시작 경합 | `learning_compute_busy`, `gate=trainer` 보류. trainer 실행·실패 횟수 증가 각 0, scan/job 의무 하나에 다음 만기 기록, 잠금 해제 후 실행 1·완료. | `test_index_probe_contention_defers_trainer_start_without_failure` / run-wake |
@@ -159,7 +112,7 @@
 
 ## 영속 writer와 reader
 
-현재 경로는 `b39a5d09` 기준이다. 표의 `selector`, `recovery`, `wake`, `apply`, `read`, `hint`는 각각 `memvane/learning/context_learning/global_selector{,_recovery,_wake,_apply,_read,_hint}.py`를 가리킨다. 나머지는 모듈의 실제 파일 이름이다. 태그 열의 이름은 `git grep`과 `git show`로 확인한 실제 v1.1.17 writer다. 해당 태그와 기준 커밋 사이에서 아래 제품 모듈의 소스 차이는 없다. 설계가 추가하는 필드는 기존 소유 함수에 배치한다.
+표의 `selector`, `recovery`, `wake`, `apply`, `read`, `hint`, `sweep`는 `memvane/learning/context_learning/global_selector{,_recovery,_wake,_apply,_read,_hint,_sweep}.py`를 가리킨다. 태그 열은 v1.1.17 fixture writer를 표시한다.
 
 | 영속 기록 | 현재 writer | 현재 reader·판정 | v1.1.17 fixture writer |
 | --- | --- | --- | --- |
@@ -174,7 +127,7 @@
 | 설치 선택·carry 증거 및 설정/동의 입력 | 호스트 CLI가 설치·enabled·marketplace 기록을 쓴다. MemVane 쪽 writer는 `default_enrollment.record/carry_forward`와 등록 시 namespace binding 쓰기, `project_learning_setup.activate`, `learning_profile.activate`, `default_teacher_enable._put/_forward/_rollback`. | `host_self.selection`, `host_inventory._project_claude_selection/_project_codex_selection`, `host_bundles.claude_selected/codex_selected/_codex_cache_root`, `project_scope._installed_binding/_settings_scope/_registry_binding`, `default_enrollment.selected_namespace/authorized`, `default_renewal._renewal_namespace/_chain`, `default_renewal_plan.plan`, `read.namespace_withdrawn/_settings_opted_in`, `global_selector_locks._enter_reader_lifetime/_lock_single_contributor`, `teacher_consent.require_consent_v2`. | 태그의 `default_enrollment.record/carry_forward`, `project_learning_setup.activate`, `default_teacher_enable.run`; 설치 영역은 fixture 호스트의 목록/캐시 writer로 만든다. |
 | `host-inventory/<key>.json`의 project·Codex marketplace 목록과 stamp | `host_inventory.recorded → _write_cache → route.api.write_host_cache → host_bundles.write_cache`. `_project_listing`과 `adapter_binding._codex_installed`가 호출한다. | `host_inventory.recorded → _read_cache → route.api.read_host_cache → host_bundles.read_cache`; `_records_stamp` 대조, `refresh/take_notes`의 정산, 프로세스 안의 `_SETTLED`. `host_self.selection`과 설치 해석기가 목록을 받는다. 전역 임시 보류는 목록과 함께 전달된 신선도 근거를 쓴다. | `host_inventory.recorded`의 project·marketplace 실제 writer. I11에서 fixture 호스트의 stamp를 변경한다. |
 | selected install의 `selector-heal-request.json` | `selector_maintenance.request → _request_owned`의 접수·spawn 결과, `_run_recorded/_release_deferred_request → _record_request_result`의 정산. 기존 ledger writer와 sync owner가 쓴다. | `_request_owned/_carryover_due`, `due_request → _pending_request`, `_record_request_result`가 request 세대를 확인한다. `app.wiring.learning`은 `learning.api.due_selector_maintenance`를 사용한다. 계정 scan은 기존 요청의 running/due 상태를 사용하고 호스트·버전의 재개 증거는 별도 관측 기록에서 읽는다. | `selector_maintenance.request`, `due_request`, `_run_recorded`의 기존 writer. I09·I10·I12는 출시본 setup/요청 writer로 이전 기록을 생성한다. I12의 최초 승인은 `8e3652fb` writer가 쓴다. |
-| `namespace-sweep.json`·selected install의 `selector-renewal-observation.json`, 기존 `maxPluginVersion` | 제안 계정 scan의 버전·대상 기록과 `selector_maintenance._settle_namespace/_run`의 버전별 두 호스트 stamp와 정산 사유를 분리해 기록한다. 저널 버전의 기존 writer는 `publish_plugin_version`이다. | resident 주기 점검과 전역 inventory는 동일 scan·stamp를 확인한다. `_unpublished_version`, `_same_version_due`, `_pending_request`, `_request_owned`가 새 버전과 실행 선택 실패의 stamp 변경을 판정한다. | 새 파일의 태그 writer는 없다. 태그 `apply.write_schedule`, `selector_maintenance._request_owned/_record_request_result`의 재쓰기를 I16에 쓰고, `publish_plugin_version`으로 기존 정산을 만든다. |
+| `namespace-sweep.json`·selected install의 `selector-renewal-observation.json`, 기존 `maxPluginVersion` | `sweep.reconcile/remember_target`의 버전·대상 목록과 `selector_renewal_observation.record/finish`의 버전별 호스트 stamp·정산 사유를 기록한다. 저널 버전의 기존 writer는 `publish_plugin_version`이다. | resident 주기 점검과 전역 inventory는 동일 scan·stamp를 확인한다. `_unpublished_version`, `_same_version_due`, `_pending_request`, `_request_owned`가 새 버전과 실행 선택 실패의 stamp 변경을 판정한다. | 새 파일의 태그 writer는 없다. 태그 `apply.write_schedule`, `selector_maintenance._request_owned/_record_request_result`의 재쓰기를 I16에 쓰고, `publish_plugin_version`으로 기존 정산을 만든다. |
 | `learning-reservation.json`·`index-demand.json` | `LocalTrainer._call → _publish_training_memory → Coordinator.record_training_memory`, lease 마감의 `Coordinator.training`, `Coordinator.index_check → _signal_index_demand`. S 전역 slice는 회수 가능 RSS를 게시하지 않고 기존 삭제 경로로 정리한다. advisory 기록은 trainer lock 보유 여부를 따른다. | `Coordinator._trainer_lock_held/_learning_reclaimable_mib/_with_reclaimable/index_check`, `_index_demand_active/priority_work`. `TrainingGuard`와 부모 watcher는 hard 상태·커밋 경계에 쓰는 신호를 구분한다. | `record_training_memory`와 `index_check`의 태그 writer로 active RSS credit과 advisory 기록을 만든다. |
 | 프로젝트 gold와 handoff | `default_teacher._call/_confirm_parked`가 gold와 시도 정산을 트랜잭션에 쓴다. `case_rotation`·프로젝트 처리기가 사례의 보존/철회를 쓴다. `shared_dispatch.write_full_worker_request/_full_step/_training_step/_settle_owned/learning_worker_step`가 `full-worker-request.json`, full/training worker 상태 및 ACK를 쓰고, `worker_retry.again/_clear`가 `worker-retry.json`을 갱신한다. | `read._collect_project_cases/collect_gold_cases/_strict_case_active/verify_single_ref`, `shared_run._global_handoff/run_training_pending`, `shared_dispatch._full_worker_request/_full_worker_state/_training_worker_state/_full_step/_training_step/learning_worker_step`, `shared._run_owned_worker/_run_owned_training`, `worker_retry._saved/snapshot/again`. 전역 완료는 이 프로젝트 카운터로 판정하지 않는다. | `default_teacher._call/_confirm_parked`, `shared_dispatch`의 같은 상태 writer, `worker_retry.again` |
 | `runtime-wakes.sqlite3`의 wakes·wake_meta·overflow | `WakeQueue.connect/offer/pull_first`, `runtime_work._next_revision/_upsert/_leave_for_other_host/_drop_retired/_promote_overflow/_settle_row/drain`. `request`와 timer가 큐 등록을 호출한다. | `WakeQueue.offer/pending/pull_first`, 위 SQL 정산 함수, `runtime_work.snapshot_readonly`, `recovery._offer_due/released_delay_not_due`, `selector.run_wake`, `app.wiring.learning/global_selector`, `shared_dispatch.learning_worker_step`. | `WakeQueue.offer`, `runtime_work.drain/_settle_row/_promote_overflow`; 글로벌·프로젝트 kind를 각각 쓴다. |
@@ -196,7 +149,7 @@
 
 ## Live 합격 관측
 
-배포 전후에 같은 동의 프로젝트 집합과 같은 관측 시작점을 쓴다. 설치 선택·namespace의 원문과 사례 내용은 집계 대상에서 제외한다. 아래 `learning.global_selector`는 구현 시 추가하는 진단 이벤트 이름이다. 이미 있는 `learning.selector.maintenance`와 `learning.teacher` 이벤트로 설치 갱신과 gold 적재 시점을 대조한다.
+배포 전후에 같은 동의 프로젝트 집합과 같은 관측 시작점을 쓴다. 설치 선택·namespace의 원문과 사례 내용은 집계 대상에서 제외한다. `learning.global_selector`의 pass·handoff 진단을 원장 행과 대조한다. 이미 있는 `learning.selector.maintenance`와 `learning.teacher` 이벤트로 설치 갱신과 gold 적재 시점을 대조한다.
 
 | 합격 조건 | 셀 필드와 개수 |
 | --- | --- |

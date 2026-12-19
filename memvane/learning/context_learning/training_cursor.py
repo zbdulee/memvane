@@ -154,11 +154,13 @@ def recover_completed(request):
 GROUPS_PER_PROCESS = 128
 
 
-def run_updates(cursor,groups,guard,update,save_head,rng,*,per_run=GROUPS_PER_PROCESS):
+def run_updates(cursor,groups,guard,update,save_head,rng,*,per_run=GROUPS_PER_PROCESS,committed_boundary=None):
     """Only fully committed optimizer groups advance the durable cursor."""
     losses=[]
     start=cursor.step
     for index in range(start,len(groups)):
+        if index and committed_boundary is not None:
+            committed_boundary()
         with guard.step() as admission:
             loss=update(groups[index],admission['microbatch_size'])
             cursor.commit(index+1,save_head,rng())
