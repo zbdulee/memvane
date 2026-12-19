@@ -13,10 +13,9 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import time
 from unittest import mock
 
-from tests.support.case import FixtureCase, scaled
+from tests.support.case import FixtureCase, scaled, wait_until
 from tests.support import smoke_fixture
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1984,16 +1983,11 @@ class AgedSetup(FixtureCase):
         claude.write_text('#!/bin/sh\ncat %s\n' % (self.home / 'listing.json'))
         claude.chmod(0o700)
         # The screen session: a shell whose child runs as ``claude``.
-        session = subprocess.Popen(['bash', '-c', '(exec -a claude sleep 600) & wait'])
+        started = self.home / 'claude.pid'
+        session = subprocess.Popen(['bash', '-c', '(exec -a claude sleep 600) & echo $! > "$1"; wait', 'session',
+                                    str(started)])
         self.addCleanup(lambda: (subprocess.run(['pkill', '-P', str(session.pid)]), session.kill(), session.wait()))
-        child = None
-        for _ in range(200):
-            found = subprocess.run(['pgrep', '-P', str(session.pid)], capture_output=True, text=True).stdout.split()
-            if found:
-                child = found[0]
-                break
-            time.sleep(0.05)
-        self.assertIsNotNone(child)
+        child = wait_until(lambda: started.exists() and started.read_text().strip())
         self.sessions.write_text('%d\n' % session.pid)
         for version in marked:
             (roots[version] / '.in_use').mkdir(exist_ok=True)
@@ -2123,7 +2117,7 @@ class StoredNode(FixtureCase):
         self.assertEqual((data['storedDev'], data['storedIno'], data['storedError']), (5, 6, None))
         self.assertIsInstance(data['liveDev'], int)
         for record, error in ((None, 'no journal'), ('no row', 'no reader record'),
-                              ('not json', 'ValueError'), (json.dumps({}), 'not a [device, inode] pair'),
+                              ('not json', 'JSONDecodeError'), (json.dumps({}), 'not a [device, inode] pair'),
                               (json.dumps({'project_node': None}), 'pair'), (json.dumps({'project_node': []}), 'pair'),
                               (json.dumps({'project_node': [5]}), 'pair'),
                               (json.dumps({'project_node': [True, 6]}), 'pair'),
