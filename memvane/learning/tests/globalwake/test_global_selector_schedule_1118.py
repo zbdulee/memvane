@@ -1,6 +1,7 @@
 """Inventory retry and trainer admission through the Selector and queue writers."""
 import fcntl
 import inspect
+import json
 import os
 from pathlib import Path
 import shutil
@@ -16,6 +17,37 @@ from memvane.learning.tests.integration.global_admission_fixture import GlobalWa
 from memvane.learning.tests.integration.test_global_selector import READY
 from memvane.runtime import runtime_work
 from tests.support.released_writer import ReleasedWriter
+
+
+def _interrupt_schedule_writer(queue_root, now, projects, cases, boundary, after):
+    from memvane.learning.context_learning import global_selector as writer
+    from memvane.runtime import runtime_work
+
+    class OwnerStopped(BaseException):
+        pass
+
+    queue = runtime_work.WakeQueue(queue_root, wall=lambda: now)
+    write = writer._write_schedule
+    calls = 0
+
+    def stop(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == boundary and not after:
+            raise OwnerStopped()
+        snapshot = write(*args, **kwargs)
+        if calls == boundary and after:
+            raise OwnerStopped()
+        return snapshot
+
+    with patch.object(writer, 'eligible_projects', return_value=projects), \
+            patch.object(writer, 'collect_gold_cases', return_value=cases), \
+            patch.object(writer, '_write_schedule', side_effect=stop):
+        try:
+            writer.schedule_if_needed(now=now, queue=queue)
+        except OwnerStopped:
+            return
+    raise AssertionError('schedule writer did not reach the interruption')
 
 
 def _write_wake_boundary(queue_root, target, now, due, boundary):
@@ -133,25 +165,60 @@ class DurableInventoryRetry(GlobalWakeFixture):
         self._assert_applied_once()
 
     def test_schedule_commit_boundaries_converge_on_one_dispatch(self):
-        self._clear_scan()
-        with patch.object(selector, 'schedule_if_needed', return_value={'status': 'scheduled'}):
-            self.add_gold()
+        for version in ('current', 'v1.1.17'):
+            for cadence, boundary in ((False, 1), (False, 2), (True, 1)):
+                for after in (False, True):
+                    with self.subTest(writer=version, cadence=cadence, boundary=boundary, committed=after):
+                        self._schedule_interruption(version, cadence, boundary, after)
 
-        before = apply.read_schedule(self.selector)
-        with patch.object(selector, '_write_schedule', side_effect=Interrupted):
-            with self.assertRaises(Interrupted):
-                self._handoff()
-        self.assertEqual(apply.read_schedule(self.selector), before)
-        self.assertEqual(self.queue.pending(), [])
-
-        with patch.object(selector, '_offer_wake', side_effect=Interrupted):
-            with self.assertRaises(Interrupted):
-                self._handoff()
-        self.assertTrue(apply.read_schedule(self.selector)['reconcilePending'])
-        self.assertEqual((self.queue.pending(), self.train_calls), ([], []))
+    def _schedule_interruption(self, version, cadence, boundary, after):
+        shutil.rmtree(self.selector)
+        self.selector = selector.global_root(create=True)
+        queue_root = self.tmp / ('schedule-%s-%s-%d-%s' % (version, cadence, boundary, after))
+        queue_root.mkdir(mode=0o700)
+        self.queue = runtime_work.WakeQueue(queue_root, wall=lambda: self.now)
+        self.train_calls.clear()
+        if cadence:
+            with patch.object(selector, 'schedule_if_needed', return_value={'status': 'scheduled'}):
+                self.add_gold()
+            choose = rules.select_training_batch
+            with patch.object(rules, 'select_training_batch', side_effect=lambda *a, **k: choose(*a, maximum=1, **k)):
+                initial = self.cycle(force_check=True)
+            self.assertEqual(initial['status'], 'applied')
+            self.assertGreater(initial['remainingFreshGold'], 0)
+        projects = selector.eligible_projects()
+        cases = selector.collect_gold_cases(projects)
+        before = len(self.train_calls)
+        args = (self.queue.root, self.now, projects, cases, boundary, after)
+        if version == 'current':
+            _interrupt_schedule_writer(*args)
+        else:
+            program = '''
+import json, sys
+from pathlib import Path
+from unittest.mock import patch
+from memvane.learning.context_learning import global_selector
+Path(global_selector.__file__).resolve().relative_to(Path.cwd())
+'''
+            program += inspect.getsource(_interrupt_schedule_writer)
+            program += '''
+queue, *args = json.loads(sys.argv[1])
+_interrupt_schedule_writer(Path(queue), *args)
+'''
+            self.v1117.run(program, json.dumps(args, default=str))
+        if boundary == 1 and not after:
+            self.assertEqual(self.queue.pending(), [])
+            self.assertEqual(self._handoff()['status'], 'global_selector_scheduled')
+        else:
+            self.assertTrue(apply.read_schedule(self.selector)['reconcilePending'])
+        if cadence:
+            self.assertEqual(self.offer(), 'queued')
+            self.assertEqual(self.dispatch()['runs'], 1)
+            self.assertEqual(len(self.train_calls), before)
         self.assertTrue(self.timer_pass())
         self.assertEqual(self.dispatch_due(), 1)
-        self.assertEqual((len(self.train_calls), self.calls('SELECT count(*) FROM global_consumption')), (1, [(2,)]))
+        self.assertEqual(len(self.train_calls), before + 1)
+        self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(len(cases),)])
         journal = apply.read_journal(self.selector)
         self.assertEqual((journal['phase'], journal['new_pointer']), ('activated', apply.read_pointer(self.selector)))
         self.assertFalse(self.timer_pass())
