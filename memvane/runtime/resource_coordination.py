@@ -310,8 +310,13 @@ class Coordinator:
     def index_check(self,policy,report,*,mode='batch'):
         """Indexing admission: never checks learning demand or waits on learning locks."""
         self.startup_barrier()
-        reclaimable=self._learning_reclaimable_mib()
-        if reclaimable>0 or self._trainer_lock_held():self._signal_index_demand()
+        try:
+            reclaimable=self._learning_reclaimable_mib()
+            training_active=reclaimable>0 or self._trainer_lock_held()
+        except (OSError,ValueError):
+            # An unverified trainer lock supplies neither an advisory target nor RSS credit.
+            reclaimable,training_active=0,False
+        if training_active:self._signal_index_demand()
         return self._admit(policy,report,latch_name=None if mode=='query' else _INDEX_RECOVERY,
                            reclaimable_mib=reclaimable,cold=mode=='cold')
 

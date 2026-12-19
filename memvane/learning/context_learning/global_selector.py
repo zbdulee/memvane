@@ -407,81 +407,6 @@ def _record_fenced(groot: Path, cycle_id: str, now: float):
     return {'status': 'blocked', 'reason': OVER_CAP, 'cycle_id': cycle_id}
 
 
-def _journal_source_cases(journal: dict) -> list:
-    ptr = journal['new_pointer']
-    family = _family_id(ptr['model_identity_sha256'], ptr['base_artifact_sha256'], ptr['model_input_view'])
-    return [
-        {'evidence_key': rules.case_evidence_key(ref['projectRoot'], ref['requestId'],
-                                                 ref['inputSha256'], ref['goldSha256'], family),
-         'project_root': ref['projectRoot'], 'request_id': ref['requestId'], 'input_sha256': ref['inputSha256']}
-        for ref in journal.get('source_refs') or ()
-    ]
-
-
-def _reconcile_activated_journal(groot: Path, now: float):
-    """Idempotently sync consumption/ledger if a prior process crashed right after journal activation."""
-    pointer = apply_mod.read_pointer(groot)
-    if pointer is None:
-        return
-    row = apply_mod.read_journal(groot)
-    if row is None or row.get('apply_id') != pointer['application']['id']:
-        archived = groot / rules.APPLY_ARCHIVE / (pointer['application']['id'] + '.json')
-        if not os.path.lexists(archived):
-            return
-        try:
-            row = read_private_json(_safe_file(archived))
-        except (OSError, ValueError):
-            return
-    if not rules.valid_apply_journal(row) or row['phase'] != 'activated' or row['new_pointer'] != pointer:
-        return
-    source_cases = _journal_source_cases(row)
-    with _db(groot) as db:
-        cycle = db.execute('SELECT status FROM global_cycles WHERE cycle_id=?', (row['cycle_id'],)).fetchone()
-        have = {r[0] for r in db.execute('SELECT evidence_key FROM global_consumption')}
-    need = {item['evidence_key'] for item in source_cases}
-    if (cycle is None or cycle[0] != 'applied') or not (need <= have):
-        completed = float(row['new_pointer'].get('completed_at_epoch') or now)
-        _record_activated(groot, row['cycle_id'], source_cases, row, completed)
-    return pointer['completed_at_epoch']
-
-
-def _resume_pending_commit(groot: Path, policy: dict, load_verifier, fault, now: float, *, home=None):
-    journal = apply_mod.read_journal(groot)
-    if journal is None or journal['phase'] in ('activated', 'rejected'):
-        return None
-    if apply_mod.read_pointer(groot) != journal['new_pointer']:
-        return None
-    ptr = journal['new_pointer']
-    family = _family_id(ptr['model_identity_sha256'], ptr['base_artifact_sha256'], ptr['model_input_view'])
-    source_refs = list(journal.get('source_refs') or ())
-    try:
-        verify_contributors(source_refs, home=home, target_family=family)
-    except ResourceDeferred as exc:
-        return {'status': 'apply_deferred', 'reason': str(exc) or 'global_contributor_busy',
-                'cycle_id': journal['cycle_id']}
-    except ValueError as exc:
-        abandoned = apply_mod.abandon_pending(groot, reason=str(exc) or 'global_contributor_revoked')
-        if abandoned is not None:
-            _record_apply_blocked(groot, abandoned.get('cycle_id', journal['cycle_id']), abandoned, now)
-        return abandoned
-    result = apply_mod.resume_committed(
-        groot, policy, verifier=load_verifier, fault=fault,
-        commit_with_contributors=lambda fn: locked_contributor_commit(
-            source_refs, fn, home=home, target_family=family),
-    )
-    if isinstance(result, dict):
-        _record_apply_blocked(groot, result.get('cycle_id', journal['cycle_id']), result, now)
-    return result
-
-
-def _recover_without_projects(groot: Path, now: float):
-    abandoned = apply_mod.abandon_pending(groot, reason='global_contributor_revoked')
-    if abandoned is not None:
-        _record_apply_blocked(groot, abandoned.get('cycle_id', ''), abandoned, now)
-        return abandoned
-    return {'status': 'no_eligible_projects'}
-
-
 def _ensure_trained(groot: Path, anchor: dict, cycle_id: str, folder: Path, artifact: Path,
                     batch: list, fresh: list, source_refs: list, evidence_sha: str, *,
                     now: float, live_clock: bool, force_check: bool, trainer_factory,
@@ -551,16 +476,6 @@ def _batch_metadata(anchor: dict, batch: list):
     return source_refs, evidence_sha, cycle_id, contributing
 
 
-def _record_apply_blocked(groot: Path, cycle_id: str, result: dict, now: float):
-    if result.get('status') != 'apply_blocked':
-        return
-    with _db(groot) as db:
-        db.execute("UPDATE global_jobs SET status='blocked', reason=?, retry_at=0, updated_at=? WHERE job_id=?",
-                   (result.get('reason'), now, cycle_id))
-        db.execute("UPDATE global_cycles SET status='rejected', finished_at=? WHERE cycle_id=? AND status='trained'",
-                   (now, cycle_id))
-
-
 def _publish_pending(groot, scan, **fields):
     """Publish this pass's own obligation and keep its scan sequence when no other writer intervened."""
     snapshot = _write_schedule(groot, **fields)
@@ -599,35 +514,13 @@ def _after_activation(groot, *, home, now, result, scan, completed, family):
         return _settle_terminal(groot, home=home, now=now, scan=scan, completed=completed, result=result,
                                 family=family)
     if result.get('status') != 'applied':return result
-    from .global_selector_recovery import remaining_fresh
-    completed = _reconcile_activated_journal(groot, now)
-    remaining = remaining_fresh(groot, home) if scan['preserve'] is None else 0
+    from . import global_selector_recovery as recovery
+    completed = recovery._reconcile_activated_journal(groot, now)
+    remaining = recovery.remaining_fresh(groot, home) if scan['preserve'] is None else 0
     _finish_schedule(groot, now=now, seq=scan['seq'], completed=completed, family=family, remaining=remaining,
                      preserve=scan['preserve'])
     if remaining:result['remainingFreshGold'] = remaining
     return result
-
-
-def _empty_inventory(groot, home, now, scan, completed, family):
-    journal = apply_mod.read_journal(groot)
-    if journal and journal['phase'] not in ('activated', 'rejected'):
-        try:
-            verify_contributors(journal['source_refs'], home=home, target_family=family)
-        except ResourceDeferred:
-            raise
-        except ValueError as exc:
-            if str(exc) != 'global_contributor_revoked':raise
-            abandoned = _recover_without_projects(groot, now)
-            if _terminal(abandoned):
-                return _settle_terminal(groot, home=home, now=now, scan=scan, completed=completed,
-                                        result=abandoned, family=family)
-            return abandoned
-        return WakeRetry('global_contributor_unverified')
-    from .global_selector_recovery import close_without_inventory
-    held = close_without_inventory(groot, now, home=home, scan=scan)
-    if held is not None:return held
-    _finish_schedule(groot, now=now, seq=scan['seq'], completed=completed, family=family)
-    return {'status': 'no_eligible_projects'}
 
 
 def _read_inventory(groot, home, now, family, schedule, scan):
@@ -659,22 +552,22 @@ def _read_inventory(groot, home, now, family, schedule, scan):
 
 def _execute_cycle_locked(groot: Path, *, home, now, live_clock, force_check, trainer_factory,
                           load_verifier, resource_probe, coordinator, fault):
-    completed = _reconcile_activated_journal(groot, now)
+    from . import global_selector_recovery as recovery
+    completed = recovery._reconcile_activated_journal(groot, now)
     schedule = _read_schedule(groot, strict=True) or {}
     scan = {'seq': schedule.get('scheduleSeq', 0), 'clock': time.time if live_clock else (lambda: now),
             'preserve': None}
-    from . import global_selector_recovery as recovery
     family = _target_family(groot, strict=True)
     eligible = _read_inventory(groot, home, now, family, schedule, scan)
     # A due block is open work again before the inventory, in this pass's family only.
     wake.rearm(groot, now, family or (eligible[0]['family'] if eligible else recovery.due_block_family(groot, home, now)))
     projects = eligible if 'priority_job' in scan else recovery.with_open_contributors(groot, home, family, eligible)
     if not projects:
-        return _empty_inventory(groot, home, now, scan, completed, family)
+        return recovery._empty_inventory(groot, home, now, scan, completed, family)
     anchor = projects[0]
     settle = dict(home=home, now=now, scan=scan, completed=completed, family=anchor['family'])
     policy = anchor['policy']
-    resumed = _resume_pending_commit(groot, policy, load_verifier, fault, now, home=home)
+    resumed = recovery._resume_pending_commit(groot, policy, load_verifier, fault, now, home=home)
     if resumed is not None:
         return _after_activation(groot, result=resumed, **settle)
     recovery.close_other_families(groot, anchor['family'], now, scan)
@@ -717,7 +610,7 @@ def _execute_cycle_locked(groot: Path, *, home, now, live_clock, force_check, tr
             source_refs, fn, home=home, target_family=anchor['family']),
         completed_epoch=trained_at, verifier=load_verifier, fault=fault,
     )
-    _record_apply_blocked(groot, cycle_id, result, trained_at)
+    recovery._record_apply_blocked(groot, cycle_id, result, trained_at)
     return _after_activation(groot, result=result, **settle)
 
 

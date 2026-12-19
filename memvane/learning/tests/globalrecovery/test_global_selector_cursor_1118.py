@@ -1,4 +1,6 @@
 """Global completion after interruption, with the product cursor and ledger writers."""
+import fcntl
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -8,6 +10,8 @@ from memvane.learning.context_learning import global_selector as selector
 from memvane.learning.context_learning import global_selector_apply as apply
 from memvane.learning.context_learning import training_cursor
 from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture, Interrupted
+from memvane.learning.tests.integration.test_global_selector import READY, _RecordingTrainer
+from memvane.runtime import api as runtime
 
 
 def _save_head(path):
@@ -16,6 +20,40 @@ def _save_head(path):
 
 
 class GlobalCursorRecovery(GlobalWakeFixture):
+    def test_index_demand_signals_held_trainer_without_reservation(self):
+        report = {**READY, 'observed_at_mono': self.tick}
+        policy = selector.eligible_projects()[0]['policy']
+        reservation = self.coord.root / 'learning-reservation.json'
+        advisory = self.coord.root / 'index-demand.json'
+
+        lease = runtime.coordination_lock(self.coord.root / 'trainer.lock')
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.coord.record_training_memory(1024)
+        finally:
+            os.close(lease)  # Leave the released lease's reservation, as an interrupted owner would.
+        self.assertTrue(reservation.is_file())
+
+        fixture = self
+
+        class CheckBeforeFirstSample(_RecordingTrainer):
+            def call(self, mode, request, result_path, *, cwd):
+                fixture.assertTrue(self.commit_priority)
+                fixture.assertFalse(reservation.exists())
+                indexed = fixture.coord.index_check(policy, report, mode='query')
+                fixture.assertTrue(indexed['ready'], indexed)
+                fixture.assertEqual(indexed['memory_admission'].get('reclaimable_learning_mib', 0), 0)
+                fixture.assertTrue(advisory.is_file())
+                return super().call(mode, request, result_path, cwd=cwd)
+
+        with patch.object(self.coord, '_signal_index_demand', wraps=self.coord._signal_index_demand) as signal:
+            self.assertEqual(self.cycle(trainer_factory=lambda _: CheckBeforeFirstSample(self.train_calls))['status'],
+                             'applied')
+            self.assertFalse(reservation.exists())
+            self.assertTrue(self.coord.index_check(policy, report, mode='query')['ready'])
+        signal.assert_called_once()
+        self.assertEqual((len(self.train_calls), self.calls('SELECT count(*) FROM global_consumption')), (1, [(1,)]))
+
     def test_completed_cursor_and_receipt_boundaries_do_not_retrain(self):
         launches = []
         class StopAfterFinalCursor:

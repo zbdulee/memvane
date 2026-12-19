@@ -279,6 +279,25 @@ class LedgerWakeRecovery(GlobalWakeFixture):
                                         wall=lambda: self.now, clock=lambda: self.tick, max_runs=1)
         return result['runs'], seen
 
+    def test_full_wake_queue_paces_registration_without_losing_scan(self):
+        current = metadata.read_schedule(self.selector)
+        metadata.write_schedule(self.selector, complete_scan_seq=current['scheduleSeq'], pending=False)
+        with patch.object(selector, 'eligible_projects', side_effect=ResourceDeferred('global_inventory_unverified')):
+            handoff = selector.handoff_from_project(self.root, self.project, now=self.now, queue=self.queue)
+            self.assertEqual(handoff['status'], 'global_selector_scheduled')
+        with patch.object(runtime_work, 'MAX_WAKES', 2), patch.object(runtime_work.wake_policy, 'MAX_OVERFLOW', 0):
+            self.assertEqual(self.queue.offer('learning', str(self.project), now=self.now), 'queued')
+            self.assertTrue(self.timer_pass())
+            self.assertEqual(self.calls('SELECT obligation,backoff FROM global_wake_holds'), [('scan', 60)])
+            result = runtime_work.drain(self.queue, execute=lambda row: True, ready=lambda: True,
+                                        wall=lambda: self.now, clock=lambda: self.tick, max_runs=1)
+            self.assertEqual(result['runs'], 1)
+            self.assertTrue(self.timer_pass())
+            self.assertEqual(self.queue.pending(), [])
+            self.assertEqual(self.dispatch_due(), 1)
+        self.assertEqual((len(self.train_calls), self.job()[1]), (1, 'applied'))
+        self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(1,)])
+
     def test_global_yield_leaves_the_ledger_due_and_no_wake(self):
         self.assertEqual(self.offer(), 'queued')
         trainer = lambda _: _YieldOnce(self.train_calls)

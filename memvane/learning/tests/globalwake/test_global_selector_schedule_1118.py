@@ -10,7 +10,6 @@ from memvane.learning.context_learning import global_selector_apply as apply
 from memvane.learning.context_learning import global_selector_rules as rules
 from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture
 from memvane.learning.tests.integration.test_global_selector import READY
-from memvane.runtime import runtime_work, runtime_wake_policy
 
 
 class DurableInventoryRetry(GlobalWakeFixture):
@@ -81,22 +80,6 @@ class DurableInventoryRetry(GlobalWakeFixture):
             self.assertEqual(self.calls('SELECT until,backoff FROM global_wake_holds'), corrected)
             self.assertEqual(self.train_calls, [])
         self.assertEqual(self.dispatch_due(), 1)
-        self._assert_applied_once()
-
-    def test_full_wake_queue_paces_registration_without_losing_scan(self):
-        self._clear_scan()
-        with patch.object(selector, 'eligible_projects', side_effect=ResourceDeferred('global_inventory_unverified')):
-            self._handoff()
-        with patch.object(runtime_work, 'MAX_WAKES', 2), patch.object(runtime_wake_policy, 'MAX_OVERFLOW', 0):
-            self.assertEqual(self.queue.offer('learning', str(self.project), now=self.now), 'queued')
-            self.assertTrue(self.timer_pass())
-            self.assertEqual(self.calls('SELECT obligation,backoff FROM global_wake_holds'), [('scan', 60)])
-            result = runtime_work.drain(self.queue, execute=lambda row: True, ready=lambda: True,
-                                        wall=lambda: self.now, clock=lambda: self.tick, max_runs=1)
-            self.assertEqual(result['runs'], 1)
-            self.assertTrue(self.timer_pass())
-            self.assertEqual(self.queue.pending(), [])
-            self.assertEqual(self.dispatch_due(), 1)
         self._assert_applied_once()
 
     def test_pending_index_demand_still_blocks_global_start(self):
