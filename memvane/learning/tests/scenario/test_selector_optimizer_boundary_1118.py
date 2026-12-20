@@ -3,6 +3,9 @@ import inspect
 import json
 from pathlib import Path
 import shutil
+import subprocess
+import sys
+import time
 from unittest.mock import patch
 
 from memvane.learning.context_learning import global_selector as selector
@@ -13,7 +16,7 @@ from memvane.learning.tests.integration.global_admission_fixture import GlobalWa
 from memvane.learning.tests.integration.test_global_selector import READY
 from memvane.runtime import api as runtime
 from tests.support.case import FixtureCase
-from tests.support.released_writer import ReleasedWriter
+from tests.support.released_writer import ROOT, ReleasedWriter
 
 
 def _write_cursor_boundary(data, boundary):
@@ -159,6 +162,112 @@ class CursorOwnerRecovery(GlobalWakeFixture):
     def setUpClass(cls):
         super().setUpClass()
         cls.v1117 = ReleasedWriter(cls, '037b2200')
+
+    def _assert_released_rss_can_overcommit(self):
+        control_root = self.tmp / 'released-rss'
+        control_root.mkdir(mode=0o700)
+        self.v1117.run('''
+import sys, time
+from pathlib import Path
+from memvane.runtime import resource_coordination
+Path(resource_coordination.__file__).resolve().relative_to(Path.cwd())
+coord = resource_coordination.Coordinator(Path(sys.argv[1]))
+policy = {'minAvailableMib': 1024, 'maxRssMib': 4096, 'maxLoadPerCpu': 1}
+report = {'ready': True, 'observed_at_mono': time.monotonic(), 'total_mib': 16000,
+          'available_mib': 12000, 'load_per_cpu': 0.1, 'swap_used_mib': 0,
+          'query_status': {'memory_pressure': 'ok'},
+          'memory_pressure': {'level': 'normal', 'system_free_percent': 65}}
+low = {**report, 'available_mib': 512}
+assert not coord.index_check(policy, low, mode='query')['ready']
+with coord.training(policy, report):
+    coord.record_training_memory(8192)
+    credited = coord.index_check(policy, low, mode='query')
+    assert credited['ready'], credited
+    assert credited['memory_admission']['reclaimable_learning_mib'] == 8192, credited
+assert not coord.index_check(policy, low, mode='query')['ready']
+''', control_root)
+
+    def _run_monitored_stop(self, pressure, marker):
+        from memvane.learning.context_learning import local_cycle
+
+        program = f'''
+import json, os, signal, sys
+from pathlib import Path
+sys.path.insert(0, {str(ROOT)!r})
+from memvane.learning.context_learning.training_cursor import UpdateCursor
+request = json.loads(Path(sys.argv[-2]).read_text())
+assert UpdateCursor(request, [[0]]).step == 0
+Path({str(marker)!r}).write_text(str(os.getpgrp()))
+while True:
+    signal.pause()
+'''
+        admitted_index = []
+        policy = selector.eligible_projects(strict=True)[0]['policy']
+
+        def admit_once():
+            if not admitted_index:
+                result = self.coord.index_check(policy, {**READY, 'observed_at_mono': self.tick})
+                self.assertTrue(result['ready'], result)
+                self.assertTrue(self.coord.priority_work())
+                admitted_index.append(result['memory_admission'].get('reclaimable_learning_mib', 0))
+
+        def report(**_):
+            calm = {**READY, 'observed_at_mono': time.monotonic()}
+            if not marker.is_file():
+                return calm
+            admit_once()
+            if pressure == 'reserve':
+                return {**calm, 'available_mib': 512}
+            if pressure in ('warning', 'critical'):
+                return {**calm, 'memory_pressure': {**calm['memory_pressure'], 'level': pressure}}
+            return calm
+
+        run = subprocess.run
+
+        def stats(command, *args, **kwargs):
+            result = run(command, *args, **kwargs)
+            if pressure == 'rss' and command[0] == '/bin/ps' and marker.is_file():
+                pid = marker.read_text()
+                if pid:
+                    admit_once()
+                    rows = [f'{pid} 0.1 1048576' if line.split()[:1] == [pid] else line
+                            for line in result.stdout.splitlines()]
+                    return subprocess.CompletedProcess(command, result.returncode, '\n'.join(rows), result.stderr)
+            return result
+
+        with patch.object(local_cycle.subprocess, 'run', side_effect=stats):
+            result = self.cycle(force_check=True, trainer_factory=lambda _: local_cycle.LocalTrainer(
+                [sys.executable, '-B', '-c', program], max_seconds=30, max_rss_mib=512,
+                pressure_probe=report, require_monitor=True))
+        self.assertEqual(admitted_index, [0])
+        return result
+
+    def test_overcommit_credit_and_real_pressure_hard_stop(self):
+        from memvane.diagnostics.event_log import read as events
+
+        self._assert_released_rss_can_overcommit()
+        for pressure, reason in (('warning', 'trainer_running_running_resource_pressure'),
+                                 ('reserve', 'trainer_running_running_resource_pressure'),
+                                 ('critical', 'trainer_running_critical_memory_pressure'),
+                                 ('rss', 'trainer_memory_budget')):
+            with self.subTest(pressure=pressure):
+                shutil.rmtree(self.selector)
+                self.selector = selector.global_root(create=True)
+                result = self._run_monitored_stop(pressure, self.tmp / (pressure + '-child'))
+                self.assertEqual((result['status'], result['reason']), ('deferred_resource', reason), result)
+                job = result['cycle_id']
+                folder = self.selector / 'cycles' / job / 'resume'
+                self.assertTrue((folder / 'group-plan.json').is_file())
+                self.assertFalse((folder / 'cursor.json').exists())
+                self.assertEqual(self.calls('SELECT reason,failures FROM global_jobs WHERE job_id=?', (job,)),
+                                 [(reason, 0)])
+                started = [row for row in events(self.selector) if row.get('phase') == 'trainer'
+                           and row.get('outcome') == 'started' and row.get('jobId') == job]
+                self.assertEqual(len(started), 1)
+                trained = len(self.train_calls)
+                self.assertEqual(self.dispatch_due(), 1)
+                self.assertEqual(len(self.train_calls), trained + 1)
+                self.assertEqual(self.calls('SELECT status FROM global_jobs WHERE job_id=?', (job,)), [('applied',)])
 
     def _writer_data(self, anchor, batch, *, root=None):
         refs, evidence, job_id, _ = selector._batch_metadata(anchor, batch)
