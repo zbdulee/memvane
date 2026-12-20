@@ -28,6 +28,10 @@ RENEWAL_READS = frozenset(('project_scope_installation_changed', 'history_projec
                            'project_scope_renewal_pending'))
 
 
+class NamespaceRenewalPending(ResourceDeferred):
+    """One namespace cannot be used until its owner settles renewal."""
+
+
 def _private_db(path: Path) -> Path:
     info = os.lstat(path)
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
@@ -166,7 +170,7 @@ def _inventory_error_reason(ns_root, exc, strict):
     if reason in RENEWAL_READS:
         status = _renewal_status(ns_root, reason)
         if status == 'pending':
-            raise ResourceDeferred('global_inventory_unverified') from exc
+            raise NamespaceRenewalPending('global_inventory_unverified') from exc
         return status or reason
     return reason
 
@@ -190,7 +194,8 @@ def _renewal_status(ns_root, reason):
             return 'project_settings_disabled'
         seen = observation.verdict(decision)
         if seen is not None:
-            return {observation.REAPPROVAL_PENDING: observation.REAPPROVAL, 'changed': 'pending'}.get(seen, seen)
+            return {observation.REAPPROVAL_PENDING: observation.REAPPROVAL,
+                    **dict.fromkeys(observation.REOPENED, 'pending')}.get(seen, seen)
         pending = (reason == 'project_scope_renewal_pending' or selector_maintenance._unpublished_version(decision)
                    or host_inventory.stale_project_listing('codex', project))
         if pending:
@@ -241,13 +246,14 @@ def verify_single_ref(ref, by_project):
         raise ValueError('global_contributor_revoked')
 
 
-def eligible_projects(*, home=None, fresh_inventory=False, target_family=None, strict=False, diagnostics_root=None):
+def eligible_projects(*, home=None, fresh_inventory=False, target_family=None, strict=False,
+                      diagnostics_root=None, pending_renewals=None):
     """Discover all eligible default-enrolled projects compatible with one model family."""
     from .runtime_setup import learning_state_base
     parent = learning_state_base(home) / 'live-selection'
     excluded = Counter() if diagnostics_root is not None else None
     try:
-        found = _inventory_projects(parent, fresh_inventory, target_family, strict, excluded)
+        found = _inventory_projects(parent, fresh_inventory, target_family, strict, excluded, pending_renewals)
     except (ResourceDeferred, OSError, sqlite3.Error) as exc:
         _diagnose_inventory(diagnostics_root, 'deferred', reason=exc)
         raise
@@ -262,7 +268,7 @@ def _diagnose_inventory(root, outcome, **fields):
         emit('learning.global_selector', state_root=root, phase='inventory', outcome=outcome, **fields)
 
 
-def _inventory_projects(parent, fresh_inventory, target_family, strict, excluded):
+def _inventory_projects(parent, fresh_inventory, target_family, strict, excluded, pending_renewals):
     if not parent.is_dir() or parent.is_symlink():
         return []
     found, seen_projects = [], set()
@@ -271,8 +277,7 @@ def _inventory_projects(parent, fresh_inventory, target_family, strict, excluded
     for entry in entries[:MAX_LIVE_SELECTION_DIRS]:
         if entry.is_symlink() or not entry.is_dir():
             continue
-        item = _inspect_namespace(entry, fresh_inventory=fresh_inventory, excluded=excluded,
-                                  **({'strict': True, 'target_family': target_family} if strict else {}))
+        item = _enumerated_namespace(entry, fresh_inventory, strict, target_family, excluded, pending_renewals)
         if item is None:
             continue
         key = str(item['project'])
@@ -286,6 +291,16 @@ def _inventory_projects(parent, fresh_inventory, target_family, strict, excluded
         seen_projects.add(key)
         found.append(item)
     return found
+
+
+def _enumerated_namespace(entry, fresh_inventory, strict, target_family, excluded, pending_renewals):
+    try:
+        return _inspect_namespace(entry, fresh_inventory=fresh_inventory, excluded=excluded,
+                                  strict=strict, target_family=target_family if strict else None)
+    except NamespaceRenewalPending:
+        if excluded is not None:excluded['global_inventory_unverified'] += 1
+        if pending_renewals is not None:pending_renewals.add(str(entry))
+        return None
 
 
 def _collect_project_cases(entry, *, strict=False):

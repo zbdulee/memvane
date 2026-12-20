@@ -54,7 +54,7 @@ def _request(groot, now, root, project):
     if seen in observation.PENDING:
         selector_maintenance.request(decision, origin='global')
         return True
-    if seen not in (None, 'changed'):
+    if seen is not None and seen not in observation.REOPENED:
         return False
     if seen is None and not selector_maintenance._unpublished_version(decision):
         from .host_inventory import stale_project_listing

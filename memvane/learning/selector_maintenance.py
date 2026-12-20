@@ -188,7 +188,7 @@ def _request_owned(decision, owner, *, force, origin='session', reoffer=True):
         return dict(_SKIPPED)
     from memvane.learning import selector_renewal_observation as observation
     observed = observation.verdict(decision)
-    retry_observation = observed == 'changed' or observed in observation.PENDING
+    retry_observation = observed in observation.REOPENED or observed in observation.PENDING
     if not force and observed is not None and not retry_observation:
         return dict(_SKIPPED)
     from memvane.learning import default_enrollment
@@ -197,7 +197,8 @@ def _request_owned(decision, owner, *, force, origin='session', reoffer=True):
     if enrollment.get('status') == 'disabled' and not _stopped_renewal(decision):
         _request_event(decision, 'skipped', 'learning_disabled', origin=origin)
         return dict(_SKIPPED)
-    if origin in ('sync', 'wake') and enrollment.get('status') == 'pending_runtime':
+    if (origin in ('sync', 'wake') and enrollment.get('status') == 'pending_runtime'
+            and observed != observation.RUNTIME_READY):
         from memvane.learning.context_learning import selector_heal
         try:
             _python, model = selector_heal.official_runtime()
@@ -384,7 +385,7 @@ def _pending_request(row, decision):
     from memvane.learning import selector_renewal_observation as observation
     observed = observation.verdict(decision)
     if observed is not None:
-        return observed == 'changed' or observed in observation.PENDING
+        return observed in observation.REOPENED or observed in observation.PENDING
     return (retry_after > 0 or failures > 0 or row.get(CARRYOVER_PENDING) is True
             or _missing_warm_receipt(decision['projectRoot'], decision)
             or _unpublished_version(decision) or _missing_default_warm(decision)
@@ -742,7 +743,7 @@ def _run(project, *, force=False, incomplete=None):
                                    'renewal_source_changed', 'pending_runtime'):
             return True
         enable = _teacher_enable_needed(decision)
-        if not force and running == highest and not enable and prior != 'changed':
+        if not force and running == highest and not enable and prior not in observation.REOPENED:
             return True
         # Host plugin listings first, outside the bounded preparation steps:
         # a slow host CLI runs here once and later steps read its record.
@@ -767,7 +768,7 @@ def _run(project, *, force=False, incomplete=None):
         if step is not _PUBLISH:
             return step
         recorded = observation.read(decision)
-        if (global_request or prior == 'changed') and (recorded or {}).get('reason') != observation.REAPPROVAL_PENDING:
+        if (global_request or prior in observation.REOPENED) and (recorded or {}).get('reason') != observation.REAPPROVAL_PENDING:
             observation.record(decision, observation.PUBLISH_PENDING, observed)
         return _publish_running(decision, proof, running, unsettled)
     finally:

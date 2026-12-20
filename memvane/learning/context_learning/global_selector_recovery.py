@@ -16,6 +16,7 @@ from . import global_selector_apply as apply_mod
 from . import global_selector_rules as rules
 from . import global_selector_wake as wake
 from .dataset import read_private_json
+from .global_selector_read import NamespaceRenewalPending
 
 
 from .global_selector_hint import recovery_pending  # noqa: E402,F401  (the hook's light reader)
@@ -209,26 +210,43 @@ def _open_roots(groot, job_id=None):
     return {Path(root).name: family for root, family in roots.items() if isinstance(root, str)}
 
 
-def with_open_contributors(groot, home, family, projects, *, job_id=None):
+def with_open_contributors(groot, home, family, projects, *, job_id=None, pending_renewals=None):
     """The bounded inventory plus the verified contributors of open work past its bound.
 
     The bound limits the namespaces a pass scans for new gold; an open journal or job
     still reads its own contributors, so its work resumes or closes like any other.
     """
-    from .global_selector_read import _inspect_namespace
     from .runtime_setup import learning_state_base
     parent = learning_state_base(home) / 'live-selection'
     target = family or (projects[0]['family'] if projects else None)
     found, seen = list(projects), {str(item['project']) for item in projects}
     scanned = {Path(item['ns_root']).name for item in projects}
     for name, row_family in sorted(_open_roots(groot, job_id).items()):
-        if name in scanned or (target is not None and row_family != target):continue
-        entry = _inspect_namespace(parent / name, strict=True, target_family=row_family)
+        if name in scanned:continue
+        entry = _inspect_open_contributor(parent / name, row_family, target, pending_renewals)
         if entry is None or str(entry['project']) in seen:continue
         target = entry['family']
         seen.add(str(entry['project']))
         found.append(entry)
     return found
+
+
+def _inspect_open_contributor(root, family, target, pending_renewals):
+    from .global_selector_read import _inspect_namespace
+
+    other_family = target is not None and target != family
+    if pending_renewals is not None and str(root) in pending_renewals:return None
+    if other_family and pending_renewals is None:return None
+    try:
+        entry = _inspect_namespace(root, strict=True, target_family=family)
+    except NamespaceRenewalPending:
+        if pending_renewals is None:raise
+        pending_renewals.add(str(root))
+        return None
+    except ResourceDeferred:
+        if not other_family:raise
+        return None
+    return None if other_family else entry
 
 
 def due_block_family(groot, home, now):
@@ -238,16 +256,17 @@ def due_block_family(groot, home, now):
     family it rearms from the blocks' own contributors, so another family's block is never rearmed.
     """
     if not _ledger_tables(groot):return None
-    from .global_selector_read import _inspect_namespace
     from .runtime_setup import learning_state_base
     parent = learning_state_base(home) / 'live-selection'
+    pending_renewals = set()
     with owner._db(groot, read_only=True) as db:
         rows = db.execute('SELECT family,manifest,status,attempts,failures,retry_at,updated_at FROM global_jobs '
                           'ORDER BY created_at,rowid').fetchall()
     for row_family, raw, status, attempts, failures, retry_at, updated in rows:
         if not wake.rearmable(status, failures, retry_at, attempts) or updated + rules.REARM_SECONDS > now:continue
         for root in sorted({ref.get('namespaceRoot') for ref in _job_refs(raw) or () if isinstance(ref.get('namespaceRoot'), str)}):
-            if _inspect_namespace(parent / Path(root).name, strict=True, target_family=row_family) is not None:
+            entry = _inspect_open_contributor(parent / Path(root).name, row_family, None, pending_renewals)
+            if entry is not None:
                 return row_family
     return None
 
@@ -256,10 +275,11 @@ def close_other_families(groot, family, now, scan):
     """Open and rearmable rows of another model family never train with this inventory: replaced."""
     if not _ledger_tables(groot):return
     with owner._db(groot, read_only=True) as db:
-        rows = db.execute('SELECT job_id,status,attempts,failures,retry_at FROM global_jobs WHERE family<>?',
+        rows = db.execute('SELECT job_id,status,attempts,failures,retry_at,manifest FROM global_jobs WHERE family<>?',
                           (family,)).fetchall()
-    _close_obsolete(groot, [job_id for job_id, status, attempts, failures, retry_at in rows
-                            if status in rules.OPEN_JOB_STATUSES or wake.rearmable(status, failures, retry_at, attempts)],
+    _close_obsolete(groot, [job_id for job_id, status, attempts, failures, retry_at, raw in rows
+                            if (status in rules.OPEN_JOB_STATUSES or wake.rearmable(status, failures, retry_at, attempts))
+                            and not _has_pending_renewal(_job_refs(raw), scan['pending_renewals'])],
                     now, scan)
 
 
@@ -336,13 +356,18 @@ def older_complete_batch(groot, family, cases, consumed, cycle_id, now, *, home=
                           f'WHERE family=? AND status IN ({placeholders}) '
                           'ORDER BY created_at,rowid', (family, *rules.OPEN_JOB_STATUSES)).fetchall()
     obsolete, chosen, hold = [], None, None
+    pending_renewals = (scan or {}).get('pending_renewals', frozenset())
     for old_id, status, raw in ordered_open_jobs(groot, rows, status_index=1):
-        verdict = _classify_job(groot, family, old_id, status, raw, consumed, cycle_id,
-                                pinned=chosen is None and hold is None, held=held)
+        refs = _job_refs(raw)
+        verdict = _classify_job(groot, family, old_id, status, refs, consumed, cycle_id,
+                                pinned=chosen is None and hold is None, held=held, pending_renewals=pending_renewals)
         if verdict == 'obsolete':
             obsolete.append(old_id)
         elif verdict in ('evidence', 'unstarted'):
-            chosen = _resolve_batch(_job_refs(raw), indexed, family, home)
+            try:
+                chosen = _resolve_batch(refs, indexed, family, home)
+            except NamespaceRenewalPending:
+                continue
             if chosen is not None:
                 _clear_revocation(groot, old_id)
                 continue
@@ -355,9 +380,9 @@ def older_complete_batch(groot, family, cases, consumed, cycle_id, now, *, home=
     return chosen
 
 
-def _classify_job(groot, family, old_id, status, raw, consumed, cycle_id, *, pinned, held=frozenset()):
+def _classify_job(groot, family, old_id, status, refs, consumed, cycle_id, *, pinned, held, pending_renewals):
     """Determine whether this manifest still owns work or can be replaced."""
-    refs = _job_refs(raw)
+    if _has_pending_renewal(refs, pending_renewals):return None
     # Unreadable refs, cases another job consumed, and a batch the current one replaced
     # can never be resumed. Evidence keeps a job only while its own cases can still train.
     if refs is None or not rules.job_refs_resumable(family, refs, consumed):
@@ -367,6 +392,15 @@ def _classify_job(groot, family, old_id, status, raw, consumed, cycle_id, *, pin
         if cycle_id is not None or _held_by_blocks(refs, family, consumed, held):return 'obsolete'
         return 'unstarted' if pinned else None
     return 'evidence' if pinned else None
+
+
+def _has_pending_renewal(refs, pending_renewals):
+    return any(root in pending_renewals for root in _namespace_roots(refs))
+
+
+def _namespace_roots(refs):
+    return {ref['namespaceRoot'] for ref in refs or ()
+            if isinstance(ref, dict) and isinstance(ref.get('namespaceRoot'), str)}
 
 
 def _held_by_blocks(refs, family, consumed, held):
@@ -481,7 +515,8 @@ def reconcile_apply_rollback(groot, now):
     return result
 
 
-def _resume_pending_commit(groot: Path, policy: dict, load_verifier, fault, now: float, *, home=None):
+def _resume_pending_commit(groot: Path, policy: dict, load_verifier, fault, now: float, *,
+                           home=None, pending_renewals=frozenset()):
     journal = apply_mod.read_journal(groot)
     if journal is None or journal['phase'] in ('activated', 'rejected'):
         return None
@@ -490,8 +525,12 @@ def _resume_pending_commit(groot: Path, policy: dict, load_verifier, fault, now:
     ptr = journal['new_pointer']
     family = owner._family_id(ptr['model_identity_sha256'], ptr['base_artifact_sha256'], ptr['model_input_view'])
     source_refs = list(journal.get('source_refs') or ())
+    if _has_pending_renewal(source_refs, pending_renewals):
+        return None
     try:
         owner.verify_contributors(source_refs, home=home, target_family=family)
+    except NamespaceRenewalPending:
+        return None  # Keep the journal; an independent batch may still train.
     except ResourceDeferred as exc:
         return {'status': 'apply_deferred', 'reason': str(exc) or 'global_contributor_busy',
                 'cycle_id': journal['cycle_id']}
@@ -508,6 +547,22 @@ def _resume_pending_commit(groot: Path, policy: dict, load_verifier, fault, now:
     if isinstance(result, dict):
         _record_apply_blocked(groot, result.get('cycle_id', journal['cycle_id']), result, now)
     return result
+
+
+def apply_held_by_renewal(groot, home, cycle_id, pending_renewals):
+    """Whether another batch owns the single apply slot while its renewal is unresolved."""
+    journal = wake._open_journal(groot)
+    if journal is None or journal['cycle_id'] == cycle_id:return False
+    roots = _namespace_roots(journal.get('source_refs'))
+    if roots.intersection(pending_renewals):return True
+    from .runtime_setup import learning_state_base
+    parent = learning_state_base(home) / 'live-selection'
+    ptr = journal['new_pointer']
+    family = owner._family_id(ptr['model_identity_sha256'], ptr['base_artifact_sha256'], ptr['model_input_view'])
+    # Renewal can start while the current batch trains, after the inventory scan.
+    for root in sorted(roots):
+        _inspect_open_contributor(parent / Path(root).name, family, None, pending_renewals)
+    return bool(roots.intersection(pending_renewals))
 
 
 def _recover_without_projects(groot: Path, now: float):

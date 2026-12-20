@@ -537,7 +537,8 @@ def _read_inventory(groot, home, now, family, schedule, scan):
     from . import global_selector_recovery as recovery
 
     try:
-        return eligible_projects(home=home, target_family=family, strict=True, diagnostics_root=groot)
+        return eligible_projects(home=home, target_family=family, strict=True, diagnostics_root=groot,
+                                 pending_renewals=scan['pending_renewals'])
     except (ResourceDeferred, OSError, sqlite3.Error):
         scan_due = schedule.get('nextCheckAtEpoch')
         obligation = wake.owed(groot, now, family=family, scan_due=scan_due,
@@ -566,7 +567,7 @@ def _execute_cycle_locked(groot: Path, *, home, now, live_clock, force_check, tr
     completed = recovery._reconcile_activated_journal(groot, now)
     schedule = _read_schedule(groot, strict=True) or {}
     scan = {'seq': schedule.get('scheduleSeq', 0), 'clock': time.time if live_clock else (lambda: now),
-            'preserve': None}
+            'preserve': None, 'pending_renewals': set()}
     family = _target_family(groot, strict=True)
     rollback = recovery.reconcile_apply_rollback(groot, now)
     if rollback is not None:
@@ -575,13 +576,15 @@ def _execute_cycle_locked(groot: Path, *, home, now, live_clock, force_check, tr
     eligible = _read_inventory(groot, home, now, family, schedule, scan)
     # A due block is open work again before the inventory, in this pass's family only.
     wake.rearm(groot, now, family or (eligible[0]['family'] if eligible else recovery.due_block_family(groot, home, now)))
-    projects = eligible if 'priority_job' in scan else recovery.with_open_contributors(groot, home, family, eligible)
+    projects = eligible if 'priority_job' in scan else recovery.with_open_contributors(
+        groot, home, family, eligible, pending_renewals=scan['pending_renewals'])
     if not projects:
         return recovery._empty_inventory(groot, home, now, scan, completed, family)
     anchor = projects[0]
     settle = dict(home=home, now=now, scan=scan, completed=completed, family=anchor['family'])
     policy = anchor['policy']
-    resumed = recovery._resume_pending_commit(groot, policy, load_verifier, fault, now, home=home)
+    resumed = recovery._resume_pending_commit(groot, policy, load_verifier, fault, now, home=home,
+                                              pending_renewals=scan['pending_renewals'])
     if resumed is not None:
         return _after_activation(groot, result=resumed, **settle)
     recovery.close_other_families(groot, anchor['family'], now, scan)
@@ -614,9 +617,20 @@ def _execute_cycle_locked(groot: Path, *, home, now, live_clock, force_check, tr
         return _settle_terminal(groot, result=early, **{**settle, 'now': early.get('endedAt', now)})
     trained_sha, trained_at = trained
     _publish_pending(groot, scan, next_check=now)
-    result = apply_mod.apply_candidate(
+    result = _apply_trained(groot, home, scan, anchor, cycle_id, artifact, trained_sha, trained_at,
+                            source_refs, contributing, load_verifier, fault)
+    recovery._record_apply_blocked(groot, cycle_id, result, trained_at)
+    return _after_activation(groot, result=result, **settle)
+
+
+def _apply_trained(groot, home, scan, anchor, cycle_id, artifact, trained_sha, trained_at,
+                   source_refs, contributing, load_verifier, fault):
+    from .global_selector_recovery import apply_held_by_renewal
+    if apply_held_by_renewal(groot, home, cycle_id, scan['pending_renewals']):
+        return {'status': 'apply_deferred', 'reason': 'global_inventory_unverified', 'cycle_id': cycle_id}
+    return apply_mod.apply_candidate(
         groot, cycle_id=cycle_id, artifact_path=artifact, artifact_sha=trained_sha,
-        policy=policy, model_sha=anchor['model_sha'], base_sha=anchor['base_sha'],
+        policy=anchor['policy'], model_sha=anchor['model_sha'], base_sha=anchor['base_sha'],
         contributing_projects=contributing, source_refs=source_refs,
         reference_state=anchor['ns_root'],
         verify_contributors=lambda: verify_contributors(source_refs, home=home, target_family=anchor['family']),
@@ -624,8 +638,6 @@ def _execute_cycle_locked(groot: Path, *, home, now, live_clock, force_check, tr
             source_refs, fn, home=home, target_family=anchor['family']),
         completed_epoch=trained_at, verifier=load_verifier, fault=fault,
     )
-    recovery._record_apply_blocked(groot, cycle_id, result, trained_at)
-    return _after_activation(groot, result=result, **settle)
 
 
 def run_cycle(*, home=None, now=None, force_check=False, trainer_factory=None,

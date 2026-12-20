@@ -11,6 +11,8 @@ REAPPROVAL = 'renewal_reapproval_required'
 PUBLISH_PENDING = 'renewal_publish_pending'
 REAPPROVAL_PENDING = 'renewal_reapproval_publish_pending'
 PENDING = {PUBLISH_PENDING: 'renewed', REAPPROVAL_PENDING: REAPPROVAL}
+RUNTIME_READY = 'runtime_ready'
+REOPENED = frozenset(('changed', RUNTIME_READY))
 
 
 def stamps(project):
@@ -50,13 +52,24 @@ def read(decision):
 
 
 def verdict(decision):
-    """Return the settled reason, 'changed' when this execution may be retried, or None."""
+    """Read the settlement and test the new evidence that can reopen it."""
     row = read(decision)
     if row is None:
         return None
     if row['reason'] == EXECUTION_CHANGED and row['stamps'] != stamps(decision['projectRoot']):
         return 'changed'
+    if row['reason'] == 'pending_runtime' and _runtime_ready():
+        return RUNTIME_READY
     return row['reason']
+
+
+def _runtime_ready():
+    from .context_learning import selector_heal
+    try:
+        _, model = selector_heal.official_runtime()
+    except selector_heal.HealRefused:
+        return False
+    return model is not None
 
 
 def record(decision, reason, observed=None):

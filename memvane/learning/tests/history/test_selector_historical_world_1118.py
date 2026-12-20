@@ -9,6 +9,7 @@ import sys
 from unittest.mock import patch
 
 from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture, Interrupted
+from memvane.learning.context_learning.selector_heal import official_runtime
 from tests.support.released_writer import ROOT, ReleasedWriter
 
 
@@ -86,7 +87,7 @@ def _stage_codex_inventory(case, action):
         case.assertEqual(result['status'], 'renewed', result)
     finally:
         os.close(lease)
-    if action in ('codex-unproved', 'codex-disabled', 'codex-source', 'codex-disabled-other'):
+    if action in ('codex-stale', 'codex-unproved', 'codex-disabled', 'codex-source', 'codex-disabled-other'):
         with case.assertRaises(Interrupted):
             case.cycle(force_check=True, fault=case._stop_at('trained'))
     listing = case.listing(('codex',), case.home, case.project)
@@ -96,7 +97,7 @@ def _stage_codex_inventory(case, action):
     case.assertEqual(recorded, listing)
     cache = host_inventory._read_cache(case.home, 'codex', 'project', case.project)
     case.assertEqual(cache['stamp'], host_inventory._records_stamp('codex', case.home, case.project, executable))
-    result = {'listed': listing}
+    result = {'listed': listing, 'prior_trains': len(case.train_calls)}
     if action == 'codex-disabled-other':
         case.version = '1.1.18'
         case.add_second_project()
@@ -223,7 +224,7 @@ def _stage_renewal_boundary(case, kind, boundary):
             'next_version': next_version, 'settings': config, 'kind': kind, 'boundary': boundary}
 
 
-def _request_renewal(case, now_ns):
+def _request_renewal(case, now_ns, *, origin='global'):
     from memvane.learning import selector_maintenance as maintenance
     from memvane.runtime.api import sync_owner
 
@@ -231,7 +232,7 @@ def _request_renewal(case, now_ns):
     with patch.object(maintenance.time, 'time_ns', return_value=now_ns), \
             patch.object(maintenance.subprocess, 'Popen') as spawn:
         with sync_owner(decision['storePath'], wait=True) as owner:
-            status = maintenance._request_owned(decision, owner, force=False, origin='global')['status']
+            status = maintenance._request_owned(decision, owner, force=False, origin=origin)['status']
         if status == 'spawned':
             spawn.assert_called_once()
             env = spawn.call_args.kwargs['env']
@@ -353,6 +354,65 @@ def _selected_without_learning_runtime(case):
     return project, built, root
 
 
+def _install_fixture_runtime(case):
+    from types import SimpleNamespace
+    from memvane.learning.context_learning import adapter, runtime_installer, runtime_setup
+    from memvane.learning.context_learning.inference_identity import file_sha
+
+    root = runtime_setup.runtime_base() / 'runtimes' / 'laya'
+    uv = case.tmp / 'fixture-uv'
+    uv.write_text('fixture uv', encoding='utf8')
+    uv.chmod(0o700)
+    lock = case.tmp / 'runtime.lock'
+    lock.write_text(''.join(f'{name}=={version} --hash=sha256:{"a" * 64}\n'
+                            for name, version in runtime_setup.MANAGED_DEPENDENCIES.items()), encoding='utf8')
+
+    def run(args, **kwargs):
+        if args[1:] == ['--version']:
+            return SimpleNamespace(returncode=0, stdout=f'uv {runtime_installer.UV_PIN} fixture')
+        if args[1:3] == ['python', 'install']:
+            executable = Path(args[args.index('--install-dir') + 1]) / 'cpython-3.12.14-fixture/bin/python3.12'
+        elif args[1] == 'venv':
+            executable = Path(args[2]) / 'bin/python'
+        else:
+            case.assertEqual(args[1:3], ['pip', 'sync'])
+            return SimpleNamespace(returncode=0, stdout='')
+        executable.parent.mkdir(parents=True)
+        executable.write_text('fixture interpreter', encoding='utf8')
+        executable.chmod(0o700)
+        return SimpleNamespace(returncode=0, stdout='')
+
+    def probe(executable, *, managed_root):
+        case.assertEqual(managed_root, root)
+        return {'status': 'metadata_compatible', 'runtime_identity_sha256': file_sha(executable)}
+
+    def prove(executable, adapter_path, model):
+        inspected = probe(executable, managed_root=root)
+        return {'probe': inspected, 'attestation': {
+            'schema_version': 1, 'runtime_identity_sha256': inspected['runtime_identity_sha256'],
+            'base_model_sha256': adapter.model_identity(model), 'adapter_sha256': file_sha(adapter_path),
+            'data_kind': 'synthetic_compact_wiki', 'checks': dict.fromkeys(runtime_setup.CHECKS, True),
+        }}
+
+    staged = runtime_installer.stage_generation(root, uv, file_sha(uv), lock, file_sha(lock), runner=run, probe=probe)
+    return runtime_installer.activate_generation(root, staged['executable'], Path(adapter.__file__).resolve(), case.model,
+                                                 prover=prove, probe=probe)
+
+
+def _stage_unsettled_renewal(case, boundary):
+    with case.assertRaises(Interrupted):
+        case.cycle(force_check=True, fault=case._stop_at(boundary))
+    case.select(host='claude', version='1.1.19', marker='pending-renewal-target')
+    _interrupt_renewal(case, 'publish', 'after:intent')
+    case.version = '1.1.18'
+    case.select(host='claude', version=case.version, marker='pending-renewal-owner')
+    case.add_second_project()
+    case.capture_b()
+    other = Path(case.proj_b.root).resolve()
+    case.assertEqual(case.run_project(other)['teacher']['outcomes'], ['gold'])
+    return {'version': case.version, 'other_project': str(other), 'boundary': boundary}
+
+
 _LEGACY_HEADERS = '''
 import json, os, shutil, sys
 from pathlib import Path
@@ -397,6 +457,8 @@ try:
     elif action.startswith(('publish:', 'restore:')):
         kind, boundary = action.split(':', 1)
         extra.update(_stage_renewal_boundary(case, kind, boundary))
+    elif action.startswith('unsettled:'):
+        extra.update(_stage_unsettled_renewal(case, action.split(':', 1)[1]))
     elif action == 'project-cache-bytes':
         case.write(case.running / 'memvane/marker.py', 'different bytes in the old project-scoped cache')
         case.select(host='claude', version='1.1.18', marker='project-scoped-upgrade')
@@ -542,7 +604,8 @@ try:
     case.queue = runtime.wake_queue(data['queue'], wall=lambda: case.now)
     real_listing = host_inventory._project_listing
     case.version = data.get('next_version', data.get('version', '1.1.18' if data['action'] == 'conflict' else '1.1.19'))
-    if data['action'].startswith(('publish:', 'restore:', 'identity-', 'refusal:')) or data['action'] == 'project-cache-bytes':
+    if (data['action'].startswith(('publish:', 'restore:', 'identity-', 'refusal:', 'unsettled:'))
+            or data['action'] == 'project-cache-bytes'):
         # Keep the exact release-installed bundle bytes which the durable intent names.
         installed = json.loads(os.environ['MV121_CHILD'])
         case.running = Path(installed['running'])
@@ -576,6 +639,8 @@ try:
         case._assert_account_startup_boundaries(data)
     elif data['action'].startswith('refusal:'):
         case._assert_reapproval_publication(data['action'].split(':')[1], case.version)
+    elif data['action'].startswith('unsettled:'):
+        case._assert_unsettled_renewal(data)
     elif data['action'] == 'pending-runtime':
         case._assert_selected_runtime_pending()
     else:
@@ -598,7 +663,7 @@ class HistoricalApproval(GlobalWakeFixture):
             _repeat_activation, _restore_approval_targets, _competing_approval, _stage_codex_inventory,
             _renew_fixture, _interrupt_renewal, _write_learning_settings, _stage_renewal_boundary,
             _rewrite_same_evidence, _stage_reapproval_settings, _interrupt_gold_before_handoff,
-            _selected_without_learning_runtime)) + _LEGACY_WORLD
+            _selected_without_learning_runtime, _stage_unsettled_renewal)) + _LEGACY_WORLD
         # The module harness bounds the entire writer and replay process tree.
         writer.run(source, metadata, action, timeout_seconds=None)
         completed = json.loads(metadata.read_text())
@@ -648,6 +713,12 @@ class HistoricalApproval(GlobalWakeFixture):
 
     def test_stale_codex_listing_missing_cache_defers_then_refreshes(self):
         self._run_historical_world('codex-stale', _CURRENT_REPLAY, stub=False)
+
+    def test_unsettled_renewal_does_not_block_another_namespace(self):
+        self._run_historical_world('unsettled:trained', _CURRENT_REPLAY, stub=False)
+
+    def test_unsettled_renewal_keeps_the_apply_journal_while_another_namespace_trains(self):
+        self._run_historical_world('unsettled:pointer_committed', _CURRENT_REPLAY, stub=False)
 
     def test_legacy_writers_do_not_erase_account_renewal_observation(self):
         for boundary in ('schedule', 'request', 'completed'):
@@ -861,7 +932,6 @@ class HistoricalApproval(GlobalWakeFixture):
                 self._run_historical_world(action, _CURRENT_REPLAY, stub=False)
 
     def _assert_namespace_identity(self, action):
-        from memvane.kernel.resource_deferred import ResourceDeferred
         from memvane.learning.context_learning import global_selector
         from memvane.learning.tests.globalrecovery.test_global_selector_cursor_1118 import _renumber_devices
         from contextlib import nullcontext
@@ -881,11 +951,8 @@ class HistoricalApproval(GlobalWakeFixture):
         try:
             shutil.copytree(moved, self.project, symlinks=True)
             self.assertNotEqual(self.project.stat().st_ino, moved.stat().st_ino)
-            try:
-                self.assertEqual(global_selector.eligible_projects(strict=True), [])
-            except ResourceDeferred as exc:
-                self.assertEqual(str(exc), 'global_inventory_unverified')
-            self.cycle(force_check=True)
+            self.assertEqual(global_selector.eligible_projects(strict=True), [])
+            self.assertEqual(self.cycle(force_check=True)['status'], 'no_eligible_projects')
             self.assertEqual(len(self.train_calls), calls)
             self.assert_no_jobs_or_cycles()
         finally:
@@ -896,7 +963,6 @@ class HistoricalApproval(GlobalWakeFixture):
         from pathlib import Path
         from memvane.diagnostics.api import build_progress_events as events
         from memvane.kernel import memvane_version
-        from memvane.kernel.resource_deferred import ResourceDeferred
         from memvane.learning import selector_renewal_observation as observation
         from memvane.learning.context_learning import global_selector, host_inventory, project_scope
 
@@ -944,8 +1010,12 @@ class HistoricalApproval(GlobalWakeFixture):
                 host_inventory.take_notes()  # The second project's proof is a separate operation.
             events_before = len(events(self.state))
             self.assertFalse(Path(data['removed']).exists())
-            with self.assertRaisesRegex(ResourceDeferred, 'global_inventory_unverified'):
-                global_selector.eligible_projects(strict=True)
+            members = global_selector.eligible_projects(strict=True, diagnostics_root=self.selector)
+            self.assertEqual([entry['project'] for entry in members], [other] if other else [])
+            if action == 'codex-stale':
+                result = self.cycle(force_check=True)
+                self.assertEqual(result['status'], 'no_eligible_projects')
+                self.assertEqual(self.calls("SELECT count(*) FROM global_jobs WHERE status='superseded'"), [(0,)])
             self.assertEqual((cli, cache.read_bytes()), ([], before))
             self.assertEqual(self.train_calls, [])
             if not good:
@@ -964,7 +1034,7 @@ class HistoricalApproval(GlobalWakeFixture):
                 member, = global_selector.eligible_projects(strict=True)
                 self.assertEqual((member['project'], member['ns_root']), (self.project, self.root))
                 self.assertEqual(self.cycle(force_check=True)['status'], 'applied')
-                self.assertEqual(len(self.train_calls), 1)
+                self.assertEqual(len(self.train_calls) + data['prior_trains'], 1)
                 self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(1,)])
             else:
                 self.assertIn(observation.verdict(self.decision), (observation.EXECUTION_CHANGED, observation.REAPPROVAL,
@@ -986,6 +1056,79 @@ class HistoricalApproval(GlobalWakeFixture):
                     self.assertEqual(self.calls('SELECT project_root, count(*) FROM global_consumption '
                                                 'GROUP BY project_root'), [(str(other), 1)])
                 self.assertEqual(project_scope._envelope(self.root), prior)
+
+    def _assert_unsettled_renewal(self, data):
+        from memvane.diagnostics.api import build_progress_events
+        from memvane.journal.api import ledger_read_json, select_route
+        from memvane.kernel import memvane_version
+        from memvane.learning import selector_maintenance, selector_renewal_observation as observation
+        from memvane.learning.context_learning import global_selector, global_selector_apply as apply, learning_profile
+
+        other = Path(data['other_project'])
+        prior_job, = self.ledger()
+        journal = apply.read_journal(self.selector)
+        pointer = apply.read_pointer(self.selector)
+        intent = (self.root / learning_profile.RENEWAL).read_bytes()
+        journal_pending = data['boundary'] == 'pointer_committed'
+        self.assertEqual(journal and journal['phase'], 'pointer_committed' if journal_pending else None)
+        request_path = self.state / selector_maintenance.REQUEST_FILE
+        launches = len(self.launches())
+        with patch.object(memvane_version, 'plugin_version', return_value=data['version']):
+            first_ns = int(self.now + 3600) * 10**9
+            self.assertEqual(_request_renewal(self, first_ns), 'spawned')
+            retry = ledger_read_json(request_path)['retryAfterNs'] + 1
+            self.assertEqual(_request_renewal(self, retry), 'spawned')
+            self.assertIsNone(observation.verdict(self.decision))
+            self.assertEqual((self.root / learning_profile.RENEWAL).read_bytes(), intent)
+            refusals = [event for event in build_progress_events(self.state)
+                        if event.get('reason') == 'renewal_owner_newer']
+            self.assertEqual(len(refusals), 2)
+
+            members = global_selector.eligible_projects(strict=True, diagnostics_root=self.selector)
+            member, = members
+            self.assertEqual(member['project'], other)
+            event = [row for row in build_progress_events(self.selector) if row.get('phase') == 'inventory'][-1]
+            self.assertEqual(event['excludedProjectsByReason'], {'global_inventory_unverified': 1})
+            result = self.cycle(force_check=True)
+            cycle_id = result['cycle_id']
+            self.assertEqual(result['status'], 'apply_deferred' if journal_pending else 'applied')
+            self.assertEqual(len(self.train_calls), 1)
+            self.assertEqual(self.calls('SELECT status FROM global_jobs WHERE job_id=?', (prior_job[0],)), [('trained',)])
+            self.assertEqual(self.calls("SELECT count(*) FROM global_jobs WHERE status='superseded'"), [(0,)])
+            if not journal_pending:
+                self.assertEqual(self.calls('SELECT project_root FROM global_consumption'), [(str(other),)])
+                self.assertEqual(len(self.launches()), launches)
+                return
+
+            self.assertEqual(self.cycle(force_check=True)['status'], 'apply_deferred')
+            self.assertEqual(self.calls('SELECT status FROM global_jobs WHERE job_id=?', (cycle_id,)), [('trained',)])
+            self.assertEqual(self.calls('SELECT count(*) FROM global_cycles WHERE cycle_id=? AND status=?',
+                                        (cycle_id, 'trained')), [(1,)])
+            self.assertEqual((apply.read_journal(self.selector), apply.read_pointer(self.selector)), (journal, pointer))
+            self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(0,)])
+            self.assertEqual((len(self.train_calls), len(self.launches()), self.verify_calls), (1, launches, []))
+
+        def installed_bundle(host, version, _marker):
+            root = self.home / ('.' + host) / 'plugins/cache/memvane-marketplace/memvane' / version
+            self.assertTrue(root.is_dir())
+            return root
+
+        # Reselect the exact bundle sealed by the release writer's intent.
+        with patch.object(self, 'bundle', side_effect=installed_bundle):
+            self.select(host='claude', version='1.1.19', marker='pending-renewal-target')
+        with patch.object(memvane_version, 'plugin_version', return_value='1.1.19'):
+            due = ledger_read_json(request_path)['retryAfterNs'] + 1
+            self.assertEqual(_request_renewal(self, due), 'spawned')
+            self.assertEqual(observation.verdict(self.decision), 'renewed')
+            decision_b = select_route(str(other), action='update')
+            with patch.object(self, 'project', other):
+                self.assertEqual(_request_renewal(self, due), 'spawned')
+            self.assertEqual(observation.verdict(decision_b), 'renewed')
+            resumed = self.cycle(force_check=True)
+            self.assertEqual((resumed['status'], resumed['cycle_id']), ('applied', prior_job[0]))
+            applied = self.cycle(force_check=True)
+            self.assertEqual((applied['status'], applied['cycle_id']), ('applied', cycle_id))
+        self.assertEqual((len(self.train_calls), len(self.launches())), (1, launches))
 
     def _assert_renewal_boundary(self, data):
         from memvane.kernel import memvane_version
@@ -1247,6 +1390,43 @@ with patch.object(writer.subprocess, 'Popen') as spawn, sync_owner(decision['sto
         project, _, _ = _selected_without_learning_runtime(self)
         with patch.object(self, 'project', project):
             self._assert_selected_runtime_pending()
+
+    def test_pending_runtime_renews_once_after_runtime_install(self):
+        from memvane.diagnostics.api import build_progress_events
+        from memvane.journal.api import inspect_journal
+        from memvane.kernel import memvane_version
+        from memvane.learning import selector_maintenance as maintenance, selector_renewal_observation as observation
+        from memvane.learning.context_learning import project_scope, selector_heal
+
+        project, built, root = _selected_without_learning_runtime(self)
+        version = '1.1.20'
+        self.select(host='claude', version=version, marker='pending-runtime-reopened')
+        with patch.object(self, 'project', project), patch.object(memvane_version, 'plugin_version', return_value=version), \
+                patch.object(selector_heal, 'official_runtime', official_runtime):
+            decision = maintenance._selected_route(project)
+            before = inspect_journal(decision['journalPath'])
+            start = int(self.now + 3600) * 10**9
+            self.assertEqual(_request_renewal(self, start), 'spawned')
+            self.assertEqual(observation.verdict(decision), 'pending_runtime')
+            self.assertEqual(_request_renewal(self, start + 3600 * 10**9, origin='sync'), 'skipped')
+            self.assertFalse(root.exists())
+            pending = inspect_journal(decision['journalPath'])
+            self.assertEqual(pending['maxPluginVersion'], before['maxPluginVersion'])
+
+            active = _install_fixture_runtime(self)
+            self.assertEqual(active['status'], 'activated')
+            self.assertEqual(observation.verdict(decision), observation.RUNTIME_READY)
+            self.assertEqual(_request_renewal(self, start + 3600 * 10**9, origin='sync'), 'spawned')
+            self.assertEqual(observation.verdict(decision), 'renewed')
+            published = inspect_journal(decision['journalPath'])
+            self.assertEqual((published['maxPluginVersion'], published['epoch']), (version, pending['epoch'] + 1))
+            self.assertEqual(project_scope._envelope(root)['binding']['installations'][0]['version'], version)
+            self.assertEqual(_request_renewal(self, start + 7200 * 10**9, origin='sync'), 'skipped')
+            self.assertEqual(inspect_journal(decision['journalPath'])['epoch'], published['epoch'])
+            events = build_progress_events(built.state)
+            self.assertEqual(sum(row.get('event') == 'learning.selector.request'
+                                 and row.get('outcome') == 'spawned' and row.get('origin') == 'sync'
+                                 for row in events), 1)
 
     def _assert_selected_runtime_pending(self):
         from memvane.kernel import memvane_version
