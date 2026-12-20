@@ -2016,8 +2016,10 @@ class AgedSetup(FixtureCase):
         self.hd(attachFails=True)
         self.assertFalse(self.volume('create', images=str(self.images), name='mvx')['ok'])
         image = self.images / 'mvx.sparseimage'
-        image.unlink()
-        image.write_text('another image')  # same name, another inode
+        # Made while the image still exists, so it holds another inode on any file system.
+        other = self.images / 'other'
+        other.write_text('another image')
+        os.replace(str(other), str(image))
         self.hd(attachFails=False)
         before = len(self.calls())
         result = self.volume('create')
