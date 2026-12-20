@@ -764,10 +764,10 @@ tool reports a reference value. The operator applies the
        `project/`. Nothing is queued for compile from the worktree: no
        edit-inbox line and no `compile_jobs` row for this edit in
        `project/.memvane/compile/`.
-  4. Judge the edit in sessions apart from the edit session. A session does
-     not inject a card it has already injected: recall records each injected
-     card's path and SHA-256 for the session and leaves those cards out of
-     later candidates. The step 2 session already holds `WORKTREE_ONLY` and
+  4. Judge the edit in sessions apart from the edit session. A session usually
+     does not inject a card it has already injected: recall records each
+     injected card's path and SHA-256 for the session and leaves those cards
+     out of later candidates. The step 2 session already holds `WORKTREE_ONLY` and
      `ALPHA_WORKTREE`, so its probes prove neither outcome. At each T_FRESH
      probe time, start two fresh host processes in `wt-worktree/` (as in
      step 1): Q-worktree is the first probe of one, Q-alpha the first probe
