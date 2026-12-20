@@ -2,6 +2,7 @@
 import inspect
 import json
 import os
+import shutil
 import subprocess
 import sys
 from unittest.mock import patch
@@ -74,6 +75,38 @@ def _restore_approval_targets(root, targets):
             renewal._restore_bytes(path, raw, expected_sha256=plan.sha(current))
 
 
+def _stage_codex_inventory(case, action):
+    from memvane.learning import default_renewal
+    from memvane.learning.context_learning import host_inventory, selector_heal
+
+    case.select(host='codex', version='1.1.18', marker='approved-codex')
+    lease = selector_heal._prepare_lease(None)
+    try:
+        result = default_renewal.renew(case.project, case.state, case.install_id, lease_fd=lease)
+        case.assertEqual(result['status'], 'renewed', result)
+    finally:
+        os.close(lease)
+    if action in ('codex-unproved', 'codex-disabled', 'codex-source'):
+        with case.assertRaises(Interrupted):
+            case.cycle(force_check=True, fault=case._stop_at('trained'))
+    listing = case.listing(('codex',), case.home, case.project)
+    executable = str((case.bin / 'codex').resolve())
+    recorded = host_inventory.recorded('codex', 'project', case.home, case.project, executable,
+                                       lambda _: listing, short_seconds=host_inventory.PROJECT_LISTING_SECONDS)
+    case.assertEqual(recorded, listing)
+    cache = host_inventory._read_cache(case.home, 'codex', 'project', case.project)
+    case.assertEqual(cache['stamp'], host_inventory._records_stamp('codex', case.home, case.project, executable))
+    previous = case.running
+    case.select(host='codex', version='1.1.19', marker='current-codex')
+    if action == 'codex-stale':
+        config = case.project / '.codex/config.toml'
+        config.parent.mkdir(mode=0o700, exist_ok=True)
+        config.write_text('# fixture record changed\n', encoding='utf8')
+    shutil.rmtree(previous)
+    case.assertNotEqual(cache['stamp'], host_inventory._records_stamp('codex', case.home, case.project, executable))
+    return {'listed': listing, 'removed': str(previous)}
+
+
 def _request_renewal(case, now_ns):
     from memvane.learning import selector_maintenance as maintenance
     from memvane.runtime.api import sync_owner
@@ -109,15 +142,17 @@ metadata, action = sys.argv[1:]
 case = GlobalWakeFixture()
 try:
     case.setUp()
-    extra = {}
+    extra = {'tick': case.tick, 'temp': str(case.tmp), 'queue': str(case.queue.root),
+             'logs': str(case.logs)}
     if action == 'repeat':
         _repeat_activation(case)
     elif action == 'conflict':
         with case.assertRaises(Interrupted):
             case.cycle(force_check=True, fault=case._stop_at('trained'))
         alternate = _competing_approval(case)
-        extra = {'alternate': default_renewal._pack(alternate), 'tick': case.tick,
-                 'temp': str(case.tmp), 'queue': str(case.queue.root), 'logs': str(case.logs)}
+        extra['alternate'] = default_renewal._pack(alternate)
+    elif action.startswith('codex-'):
+        extra.update(_stage_codex_inventory(case, action))
     else:
         previous = case.running
         case.select(host='claude', version='1.1.18', marker='upgrade')
@@ -192,11 +227,12 @@ finally:
 '''
 
 
-_CURRENT_CONFLICT = '''
+_CURRENT_REPLAY = '''
 import json, sys
 from pathlib import Path
 from memvane.journal.api import select_route
 from memvane.learning import default_renewal
+from memvane.learning.context_learning import host_inventory
 from memvane.learning.tests.project.test_selector_historical_world_1118 import HistoricalApproval
 from memvane.runtime import api as runtime
 from tests.support.fake_provider import FixtureProvider
@@ -207,6 +243,7 @@ Path(default_renewal.__file__).resolve().relative_to(Path.cwd())
 FixtureProvider().install(case)
 try:
     case.home = Path.home()
+    case.bin = case.home / 'bin'
     for attr, key in (('root', 'root'), ('project', 'project'), ('state', 'state'), ('logs', 'logs'),
                       ('tmp', 'temp'), ('runtime_file', 'runtime'), ('model', 'model')):
         setattr(case, attr, Path(data[key]))
@@ -217,10 +254,15 @@ try:
     case.selector = Path(data['root']).parents[1] / 'global-selector'
     case.coord = runtime.coordinator(data['coord'], clock=lambda: case.tick, wall=lambda: case.now)
     case.queue = runtime.wake_queue(data['queue'], wall=lambda: case.now)
-    case.version = '1.1.18'
+    real_listing = host_inventory._project_listing
+    case.version = '1.1.18' if data['action'] == 'conflict' else '1.1.19'
     case.host_stand_ins()
-    case.select(host='claude', version=case.version, marker='interrupted-owner')
-    case._assert_mixed_renewal_settlement(default_renewal._unpack(data['alternate']))
+    if data['action'] == 'conflict':
+        case.select(host='claude', version=case.version, marker='interrupted-owner')
+        case._assert_mixed_renewal_settlement(default_renewal._unpack(data['alternate']))
+    else:
+        case.select(host='codex', version=case.version, marker='current-codex')
+        case._assert_codex_inventory(data, real_listing)
 finally:
     case.doCleanups()
 '''
@@ -232,13 +274,14 @@ class HistoricalApproval(GlobalWakeFixture):
         super().setUpClass()
         cls.previous = ReleasedWriter(cls, '037b2200')
 
-    def _run_historical_world(self, action, current=_CURRENT_WORLD):
+    def _run_historical_world(self, action, current=_CURRENT_WORLD, *, stub=True):
         metadata = self.tmp / ('historical-' + action + '.json')
         source = _LEGACY_HEADERS + '\n'.join(inspect.getsource(helper) for helper in (
-            _repeat_activation, _restore_approval_targets, _competing_approval)) + _LEGACY_WORLD
+            _repeat_activation, _restore_approval_targets, _competing_approval, _stage_codex_inventory)) + _LEGACY_WORLD
         self.previous.run(source, metadata, action)
         env = json.loads(metadata.read_text())['env']
-        env['PYTHONPATH'] = env.pop('stub') + os.pathsep + str(ROOT)
+        stub_root = env.pop('stub')
+        env['PYTHONPATH'] = stub_root + os.pathsep + str(ROOT) if stub else str(ROOT)
         subprocess.run([sys.executable, '-B', '-s', '-c', current, str(metadata)], cwd=ROOT,
                        env=env, check=True, timeout=scaled(45))
 
@@ -261,7 +304,81 @@ class HistoricalApproval(GlobalWakeFixture):
                 self.cycle(force_check=True, fault=self._stop_at('trained'))
             self._assert_mixed_renewal_settlement(_competing_approval(self))
         with self.subTest(writer='v1.1.17'):
-            self._run_historical_world('conflict', _CURRENT_CONFLICT)
+            self._run_historical_world('conflict', _CURRENT_REPLAY)
+
+    def test_codex_listing_refresh_restores_inventory_member(self):
+        self._run_historical_world('codex-missing', _CURRENT_REPLAY, stub=False)
+
+    def test_stale_codex_listing_missing_cache_defers_then_refreshes(self):
+        self._run_historical_world('codex-stale', _CURRENT_REPLAY, stub=False)
+
+    def test_codex_unproved_selection_excludes_without_endless_hold(self):
+        for action in ('codex-unproved', 'codex-disabled', 'codex-source'):
+            with self.subTest(outcome=action):
+                self._run_historical_world(action, _CURRENT_REPLAY, stub=False)
+
+    def _assert_codex_inventory(self, data, real_listing):
+        from pathlib import Path
+        from memvane.diagnostics.event_log import read as events
+        from memvane.kernel import memvane_version
+        from memvane.kernel.resource_deferred import ResourceDeferred
+        from memvane.learning import selector_renewal_observation as observation
+        from memvane.learning.context_learning import global_selector, host_inventory, project_scope
+
+        action = data['action']
+        good = action in ('codex-missing', 'codex-stale')
+        prior = project_scope._envelope(self.root)
+        cache = host_inventory._cache_path(self.home, 'codex', 'project', self.project)
+        before = cache.read_bytes()
+        cli = []
+        listing = {
+            'codex-unproved': data['listed'],
+            'codex-disabled': {'installed': [{**self.codex, 'enabled': False}]},
+            'codex-source': {'installed': [{**self.codex, 'source': {'source': 'git', 'url': 'https://example.invalid/new.git'}}]},
+        }.get(action, {'installed': [self.codex]})
+
+        def command(argv, account, project):
+            self.assertEqual((account, project), (self.home, self.project))
+            def run(_timeout):
+                cli.append(argv[0])
+                return listing if argv[0] == 'codex' else self.listing(argv, account, project)
+            return str(self.bin / argv[0]), run
+
+        with patch.object(memvane_version, 'plugin_version', return_value=self.version), \
+                patch.object(host_inventory, '_project_listing', real_listing), \
+                patch.object(host_inventory, '_listing_command', side_effect=command):
+            self.assertFalse(Path(data['removed']).exists())
+            with self.assertRaisesRegex(ResourceDeferred, 'global_inventory_unverified'):
+                global_selector.eligible_projects(strict=True)
+            self.assertEqual((cli, cache.read_bytes()), ([], before))
+            self.assertEqual(self.train_calls, [])
+            if not good:
+                job, = self.ledger()
+                self.assertEqual(job[1], 'trained')
+            now_ns = int(self.now + 3600) * 10**9
+            self.assertEqual(_request_renewal(self, now_ns), 'spawned')
+            self.assertEqual(cli.count('codex'), 1)
+            refreshed = [row for row in events(self.state) if row.get('event') == 'learning.selector.inventory'
+                         and row.get('inventoryHost') == 'codex' and row.get('outcome') == 'refreshed']
+            self.assertEqual(len(refreshed), 1)
+            self.assertEqual(_request_renewal(self, now_ns + 3600 * 10**9), 'skipped')
+            if good:
+                self.assertEqual(observation.verdict(self.decision), 'renewed')
+                self.assertNotEqual(project_scope._envelope(self.root), prior)
+                member, = global_selector.eligible_projects(strict=True)
+                self.assertEqual((member['project'], member['ns_root']), (self.project, self.root))
+                self.assertEqual(self.cycle(force_check=True)['status'], 'applied')
+                self.assertEqual(len(self.train_calls), 1)
+                self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(1,)])
+            else:
+                self.assertIn(observation.verdict(self.decision), (observation.EXECUTION_CHANGED, observation.REAPPROVAL,
+                                                                  'renewal_source_changed'))
+                self.assertEqual(global_selector.eligible_projects(strict=True), [])
+                self.assertEqual(self.dispatch_due(), 1)
+                self.assertEqual(self.dispatch_due(), 1)
+                self.assertEqual(self.ledger(), [(job[0], 'superseded', job[2], job[3])])
+                self.assertEqual(self.train_calls, [])
+                self.assertEqual(project_scope._envelope(self.root), prior)
 
     def _assert_mixed_renewal_settlement(self, alternate):
         from memvane.diagnostics.event_log import read as events
