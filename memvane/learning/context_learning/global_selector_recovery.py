@@ -616,5 +616,5 @@ def _empty_inventory(groot, home, now, scan, completed, family):
         return WakeRetry('global_contributor_unverified')
     held = close_without_inventory(groot, now, home=home, scan=scan)
     if held is not None:return held
-    owner._finish_schedule(groot, now=now, seq=scan['seq'], completed=completed, family=family)
+    owner._finish_schedule(groot, now=now, scan=scan, completed=completed, family=family)
     return {'status': 'no_eligible_projects'}

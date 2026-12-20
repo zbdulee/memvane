@@ -475,10 +475,11 @@ try:
         extra['version'] = '1.1.18'
     elif action.startswith('startup:'):
         from memvane.learning.context_learning import global_selector_apply as apply
-        applied = case.cycle(force_check=True)
-        case.assertEqual(applied['status'], 'applied')
-        extra['applied'] = applied['cycle_id']
-        case.add_gold()
+        if action != 'startup:dispatch_before_renewal':
+            applied = case.cycle(force_check=True)
+            case.assertEqual(applied['status'], 'applied')
+            extra['applied'] = applied['cycle_id']
+            case.add_gold()
         saved = apply.read_schedule(case.selector)
         saved = apply.write_schedule(case.selector, complete_scan_seq=saved['scheduleSeq'], pending=False)
         case.assertIsNone(saved['nextCheckAtEpoch'])
@@ -636,7 +637,10 @@ try:
         case._assert_account_renewal_boundaries(data)
     elif data['action'].startswith('startup:'):
         case.select(host='claude', version=case.version, marker='account-upgrade')
-        case._assert_account_startup_boundaries(data)
+        if data['action'] == 'startup:dispatch_before_renewal':
+            case._assert_timer_dispatch_before_renewal()
+        else:
+            case._assert_account_startup_boundaries(data)
     elif data['action'].startswith('refusal:'):
         case._assert_reapproval_publication(data['action'].split(':')[1], case.version)
     elif data['action'].startswith('unsettled:'):
@@ -790,6 +794,50 @@ class HistoricalApproval(GlobalWakeFixture):
             self.assertEqual(len(self.train_calls), 1)
             self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(1,)])
 
+    def test_timer_dispatch_before_renewal_keeps_scan_due(self):
+        self._run_historical_world('startup:dispatch_before_renewal', _CURRENT_REPLAY, stub=False)
+
+    def _assert_timer_dispatch_before_renewal(self):
+        from memvane.diagnostics.api import build_progress_events
+        from memvane.kernel import memvane_version
+        from memvane.learning import selector_renewal_observation as observation
+        from memvane.learning.context_learning import global_selector_apply as apply, project_scope
+
+        initial = project_scope._envelope(self.root)
+        launches = []
+        with patch.object(memvane_version, 'plugin_version', return_value=self.version):
+            _account_request(self, int(self.now * 10**9), launches, startup=True)
+            env, = launches
+            queued, = self.queue.pending()
+            self.assertEqual(queued['kind'], 'global-selector')
+            self.assertEqual(self.dispatch_due(), 1)
+            self.assertEqual(self.queue.pending(), [])
+            self.assertEqual(self.train_calls, [])
+            self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(0,)])
+            inventory = [row for row in build_progress_events(self.selector)
+                         if row.get('phase') == 'inventory']
+            pending, = inventory
+            self.assertEqual(pending['excludedProjectsByReason'], {'global_inventory_unverified': 1})
+            schedule = apply.read_schedule(self.selector)
+            self.assertTrue(schedule['reconcilePending'])
+            due = self.ledger_due()
+            self.assertIsNotNone(due)
+
+            _run_detached(self, env)
+            self.assertEqual(observation.verdict(self.decision), 'renewed')
+            self.assertNotEqual(project_scope._envelope(self.root), initial)
+            self.advance(due - self.now)
+            _account_request(self, int(self.now * 10**9), launches, startup=True)
+            queued, = self.queue.pending()
+            self.assertEqual(queued['kind'], 'global-selector')
+            self.assertEqual(self.dispatch_due(), 1)
+            _account_request(self, int(self.now * 10**9), launches, startup=True)
+            self.assertEqual(self.queue.pending(), [])
+            self.assertEqual(len(launches), 1)
+            self.assertEqual(len(self.train_calls), 1)
+            self.assertEqual(self.calls('SELECT status FROM global_cycles'), [('applied',)])
+            self.assertEqual(self.calls('SELECT project_root FROM global_consumption'), [(str(self.project),)])
+
     def _assert_account_startup_boundaries(self, data):
         from memvane.kernel import memvane_version
         from memvane.learning import selector_maintenance as maintenance, selector_renewal_observation as observation
@@ -932,6 +980,7 @@ class HistoricalApproval(GlobalWakeFixture):
                 self._run_historical_world(action, _CURRENT_REPLAY, stub=False)
 
     def _assert_namespace_identity(self, action):
+        from memvane.diagnostics.api import build_progress_events
         from memvane.learning.context_learning import global_selector
         from memvane.learning.tests.globalrecovery.test_global_selector_cursor_1118 import _renumber_devices
         from contextlib import nullcontext
@@ -951,7 +1000,9 @@ class HistoricalApproval(GlobalWakeFixture):
         try:
             shutil.copytree(moved, self.project, symlinks=True)
             self.assertNotEqual(self.project.stat().st_ino, moved.stat().st_ino)
-            self.assertEqual(global_selector.eligible_projects(strict=True), [])
+            self.assertEqual(global_selector.eligible_projects(strict=True, diagnostics_root=self.selector), [])
+            event = [row for row in build_progress_events(self.selector) if row.get('phase') == 'inventory'][-1]
+            self.assertEqual(event['excludedProjectsByReason'], {'selected_route_changed': 1})
             self.assertEqual(self.cycle(force_check=True)['status'], 'no_eligible_projects')
             self.assertEqual(len(self.train_calls), calls)
             self.assert_no_jobs_or_cycles()

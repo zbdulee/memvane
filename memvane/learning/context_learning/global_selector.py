@@ -497,9 +497,8 @@ def _publish_pending(groot, scan, **fields):
 def _settle_terminal(groot, *, home, now, scan, completed, result, family):
     """A blocked batch owns no obligation of its own: keep only the fresh gold outside it."""
     from .global_selector_recovery import remaining_fresh
-    _finish_schedule(groot, now=now, seq=scan['seq'], completed=completed, family=family,
-                     remaining=remaining_fresh(groot, home) if scan['preserve'] is None else 0,
-                     preserve=scan['preserve'])
+    _finish_schedule(groot, now=now, scan=scan, completed=completed, family=family,
+                     remaining=remaining_fresh(groot, home) if scan['preserve'] is None else 0)
     return result
 
 
@@ -508,15 +507,15 @@ def _terminal(result) -> bool:
     return status in ('blocked', 'apply_blocked') or (status == 'failed' and result.get('jobStatus') == 'blocked')
 
 
-def _finish_schedule(groot, *, now, seq, completed, family, remaining=0, preserve=None):
-    """Settle the scan: one interval while fresh gold remains, else none. A newer writer's schedule stays."""
-    scan_due = preserve
-    if scan_due is None and remaining:
+def _finish_schedule(groot, *, now, scan, completed, family, remaining=0):
+    """Keep the next scan while there is fresh gold or a renewal can still expose it."""
+    scan_due = scan['preserve']
+    if scan_due is None and (remaining or scan['pending_renewals']):
         scan_due = now + rules.CHECK_INTERVAL_SECONDS
     due = wake.next_due(groot, now, family=family, scan_due=scan_due)
     # Not checked: a newer handoff owns the schedule when the sequence moved on, and the pass's settle reads it.
     _write_schedule(groot, last_check=now, last_trained=completed, pending=due is not None,
-                    complete_scan_seq=seq, scan_due=scan_due)
+                    complete_scan_seq=scan['seq'], scan_due=scan_due)
 
 
 def _after_activation(groot, *, home, now, result, scan, completed, family):
@@ -527,8 +526,7 @@ def _after_activation(groot, *, home, now, result, scan, completed, family):
     from . import global_selector_recovery as recovery
     completed = recovery._reconcile_activated_journal(groot, now)
     remaining = recovery.remaining_fresh(groot, home) if scan['preserve'] is None else 0
-    _finish_schedule(groot, now=now, seq=scan['seq'], completed=completed, family=family, remaining=remaining,
-                     preserve=scan['preserve'])
+    _finish_schedule(groot, now=now, scan=scan, completed=completed, family=family, remaining=remaining)
     if remaining:result['remainingFreshGold'] = remaining
     return result
 
@@ -599,7 +597,7 @@ def _execute_cycle_locked(groot: Path, *, home, now, live_clock, force_check, tr
     if isinstance(old_batch, WakeRetry):return old_batch
     batch = old_batch if old_batch is not None else batch
     if batch is None:
-        _finish_schedule(groot, now=now, seq=scan['seq'], completed=completed, family=anchor['family'])
+        _finish_schedule(groot, now=now, scan=scan, completed=completed, family=anchor['family'])
         return {'status': 'no_new_gold', 'totalGold': len(cases), 'freshGold': 0}
     source_refs, evidence_sha, cycle_id, contributing = _batch_metadata(anchor, batch)
     blocked = _blocked_job(groot, cycle_id)
