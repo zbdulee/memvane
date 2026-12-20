@@ -1,0 +1,30 @@
+.github/workflows/test.yml
+  h_42d950683aaaea 29,62
+docs/design-local-web-ui.md
+  h_42d950683aaaea 492
+docs/dev/contexts/working-rules.md
+  h_42d950683aaaea 19,23
+docs/development-resource-safety.md
+  h_42d950683aaaea 51,77,79-80,98
+package.json
+  h_42d950683aaaea 10-18
+scripts/test_part.mjs
+  h_42d950683aaaea 5
+tests/structure/test-parts.test.mjs
+  h_42d950683aaaea 183,187-190
+tests/support/durations.json
+  h_42d950683aaaea 83-84,87,169-170,174
+tests/support/parts.mjs
+  h_42d950683aaaea 19
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "cab7c5dc0ee003eb3379e866b35a5277d5c88859",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
