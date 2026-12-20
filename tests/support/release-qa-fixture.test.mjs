@@ -237,3 +237,44 @@ test('release QA fixture seed-sync-cards produces verified cards that pass card 
     ok('cleanup', fixture);
   });
 });
+
+test('release QA fixture worktree branch carries verified worktree-only cards that pass card trust there', () => {
+  withSandbox(({ parent, ok }) => {
+    const fixture = join(parent, 'worktree-fixture');
+    const created = ok('create', fixture);
+    const { project, worktree } = created.paths;
+    const tokens = created.tokens;
+    assert.deepEqual(created.worktreeCards,
+      ['.memvane/wiki/concepts/alpha.md', '.memvane/wiki/concepts/worktree-only.md']);
+    for (const card of created.worktreeCards) {
+      assert.equal(existsSync(join(project, card)), false, `${card} leaked into main`);
+    }
+
+    ok('stage', fixture, 'worktree-add');
+    assert.match(read(worktree, '.memvane/wiki/concepts/worktree-only.md'), new RegExp(tokens.WORKTREE_ONLY));
+    assert.match(read(worktree, '.memvane/wiki/concepts/alpha.md'), new RegExp(tokens.ALPHA_WORKTREE));
+    assert.doesNotMatch(read(worktree, '.memvane/wiki/concepts/alpha.md'), new RegExp(tokens.ALPHA_MAIN));
+    assert.equal(existsSync(join(worktree, '.memvane/settings.json')), false);
+
+    const trustCheck = spawnSync('python3', ['-B', '-c', [
+      'import json, sys',
+      'from pathlib import Path',
+      'from memvane.wiki.card.api import verified_wiki_locations',
+      'root = Path(sys.argv[1])',
+      'slug = sys.argv[2]',
+      'decision = {"projectRoot": str(root.resolve()), "collectionRoots": {slug: str(root.resolve()), slug + "-wiki": str((root / ".memvane/wiki").resolve())}, "collections": [{"name": slug, "role": "raw", "sourceRoot": str(root.resolve())}, {"name": slug + "-wiki", "role": "wiki", "sourceRoot": str((root / ".memvane/wiki").resolve())}]}',
+      'out = {}',
+      'for name in ("alpha", "worktree-only"):',
+      '    body = (root / f".memvane/wiki/concepts/{name}.md").read_text(encoding="utf-8")',
+      '    out[name] = verified_wiki_locations({"path": f"concepts/{name}.md", "body": body}, decision, frozenset(), ("docs/wiki/",), current_source=True)',
+      'print(json.dumps(out))',
+    ].join('\n'), worktree, created.slug], { cwd: REPO, encoding: 'utf8', timeout: 30000 });
+    assert.equal(trustCheck.status, 0, trustCheck.stderr);
+    assert.deepEqual(JSON.parse(trustCheck.stdout), {
+      alpha: ['docs/qa/alpha.md#L3-L3'],
+      'worktree-only': ['docs/qa/worktree-only.md#L3-L3'],
+    });
+
+    ok('cleanup', fixture);
+  });
+});

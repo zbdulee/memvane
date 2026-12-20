@@ -41,6 +41,13 @@ TOKEN_NAMES = ('ALPHA_MAIN', 'ALPHA_FEATURE', 'ALPHA_WORKTREE', 'BETA_V1', 'BETA
                'GAMMA_DELETE_ME', 'DELTA_ADDED', 'FEATURE_ONLY',
                'WORKTREE_ONLY', 'DIRTY_TRACKED', 'UNTRACKED_NEW',
                'WIKI_FACT_R1', 'WIKI_FACT_R2', 'AGENT_NOTE')
+# Verified cards committed on qa/worktree only: (card, title, sentence, token).
+WORKTREE_CARDS = (
+    ('.memvane/wiki/concepts/alpha.md', 'Alpha', 'The alpha codename in the worktree is',
+     'ALPHA_WORKTREE'),
+    ('.memvane/wiki/concepts/worktree-only.md', 'Worktree only', 'The worktree-only marker is',
+     'WORKTREE_ONLY'),
+)
 ACTIONS = ('seed-sync-cards', 'upstream-change', 'pull', 'switch-feature',
            'switch-main', 'worktree-add', 'dirty', 'deny-read', 'restore-read',
            'wiki-source-edit')
@@ -296,6 +303,7 @@ def create(raw):
 
 def build(root):
     rid = secrets.token_hex(4)
+    slug = 'rqa-' + rid
     tokens = {name: 'qz%s%s' % (rid, name.lower().replace('_', ''))
               for name in TOKEN_NAMES}
     (root / NO_HOOKS).mkdir(mode=0o700)
@@ -330,6 +338,12 @@ def build(root):
                                          tokens['ALPHA_WORKTREE']))
     write(seed, 'docs/qa/worktree-only.md',
           doc('Worktree only', 'The worktree-only marker is', tokens['WORKTREE_ONLY']))
+    # The linked worktree view indexes the worktree's own committed cards (RQA-GIT-02).
+    for rel, title, sentence, token_key in WORKTREE_CARDS:
+        source_rel = 'docs/qa/%s.md' % Path(rel).stem
+        write(seed, rel, _verified_card(title, source_rel, inside(seed, source_rel), slug,
+                                        'Synthetic release QA document. %s %s.'
+                                        % (sentence, tokens[token_key])))
     commit_all(root, seed, 'qa: worktree branch')
     git(root, seed, 'switch', '-q', 'main')
     git(root, seed, 'push', '-q', 'origin', 'main', 'qa/feature', 'qa/worktree')
@@ -337,12 +351,13 @@ def build(root):
     pin_local_config(root, project)
     git(root, project, 'branch', '-q', '--track', 'qa/feature', 'origin/qa/feature')
     git(root, project, 'branch', '-q', '--track', 'qa/worktree', 'origin/qa/worktree')
-    manifest = {'schema': SCHEMA, 'fixtureId': rid, 'slug': 'rqa-' + rid, 'root': str(root),
+    manifest = {'schema': SCHEMA, 'fixtureId': rid, 'slug': slug, 'root': str(root),
                 'createdAt': time.strftime('%Y-%m-%dT%H:%M:%S%z'),
                 'paths': {'project': str(project),
                           'worktree': str(root / 'wt-worktree'),
                           'upstream': str(upstream), 'seed': str(seed)},
                 'tokens': tokens,
+                'worktreeCards': [rel for rel, *_ in WORKTREE_CARDS],
                 'events': [{'action': 'create', 'at': time.time(),
                             'projectHead': git(root, project, 'rev-parse', 'HEAD')}]}
     save_manifest(root, manifest)
