@@ -107,8 +107,11 @@ account's host and paths come from the operator's private setup and are
 passed as arguments: `USER@HOST`, `IMAGES` (the absolute directory on the
 account that holds the disk images and their mount points) and `NAME` (the
 fixture image name). `AGED` is the private record directory on the
-operator's machine, `PREV` the commit of the release installed before the
-update and `NEW` the commit of the release under test.
+operator's machine and `NEW` the commit of the release under test. `PREV` is
+the commit of the bundle the fixture's install got at preparation: the
+marketplace serves its default branch, so between releases that is the
+branch head at install time, and its `plugin.json` version is the last
+release's.
 
 `aged-volume` reads each volume as `attached` (hdiutil lists that image at
 its mount point and the mount point's device is the image's disk node),
@@ -120,7 +123,11 @@ otherwise `stopped` names the step and the reason (`unknown`, `session`,
 `busy` or `failed`). `aged-volume --action state` prints both volumes.
 
 `aged-bundle` checks the bundle the `aged-claude` session runs and writes
-`AGED/bundle-CHECK.json` (`CHECK` names the check). It takes the one enabled
+`AGED/bundle-CHECK.json` (`CHECK` names the check). Without `--commit` it
+compares with the install commit recorded in `AGED/aged-install.json`; a
+check that prints `"status": "PASS"` records its commit there. It refuses a
+commit whose `plugin.json` version is not the newest release tag the commit
+contains (`BLOCKED` before anything is read). It takes the one enabled
 project-scope MemVane entry of `claude plugin list --json` in the fixture
 whose `projectPath` is the fixture, requires the session's `claude`
 processes to mark that entry's `installPath` and no other MemVane bundle
@@ -134,8 +141,10 @@ root, file or row it cannot read is `BLOCKED`, and other bundle files are
 `FAIL`.
 
 1. Ship the fixture into a new record directory:
-   `prepare --remote USER@HOST --commit PREV --out AGED`. It records that
-   commit and does not check the installed version. It writes
+   `prepare --remote USER@HOST --commit TAG --out AGED`, `TAG` the commit of
+   the last release's tag. It records that commit in `AGED/plan.json` and
+   does not check the installed version; the bundle checks use the install
+   commit instead. It writes
    `AGED/plan.json` (`cards`, `roles`, `remoteFixture` and the RS-core
    prompts). A non-empty `forbiddenEnv` leaves the fixture unshipped (exit 1).
 2. Move it onto a volume:
@@ -153,7 +162,9 @@ root, file or row it cannot read is `BLOCKED`, and other bundle files are
    `claude` as the command of a login shell). Answer the folder trust screen
    in the session. Then
    `aged-bundle --remote USER@HOST --out AGED --commit PREV --check onboard`
-   passes; otherwise the preparation stops.
+   passes and records `PREV` as the install commit; otherwise the
+   preparation stops. `PREV` is the head of the account's marketplace clone
+   right after the install.
 4. Onboard, in this order:
    1. Check that the session shows its input line and no permission or
       trust screen.
@@ -243,8 +254,8 @@ is never reused: its prompt hashes and attempt records belong to that run.
 1. Before the update, while the account still runs the previous release
    (its MemVane processes, listed as for the RS-UPDATE evidence, run only
    that version),
-   `release_smoke.py aged-bundle --remote USER@HOST --out AGED --commit PREV --check B1116-root`
-   passes ([Preparing AGED](#preparing-aged)). Then
+   `release_smoke.py aged-bundle --remote USER@HOST --out AGED --check B1116-root`
+   passes against the recorded install commit ([Preparing AGED](#preparing-aged)). Then
    `release_smoke.py aged-prompts --out AGED --label B1116`
    writes eight single-line prompts (`B1116-Q1..Q5`, each targeting one card,
    and `B1116-E1..E3`, each asking the `Edit` tool to append a ~300-character
@@ -276,7 +287,7 @@ is never reused: its prompt hashes and attempt records belong to that run.
    (`events.jsonl.2`, `.1`, then the live file) after the observation window
    of the last edit prompt has ended (it waits for the rest of the window
    once) and checks the span. Then
-   `release_smoke.py aged-bundle --remote USER@HOST --out AGED --commit PREV --check B1116-rows --label B1116`
+   `release_smoke.py aged-bundle --remote USER@HOST --out AGED --check B1116-rows --label B1116`
    passes: the session still runs the previous bundle and every question
    and edit prompt of the label has `recall` rows of its version.
 2. Update the plugins (the Q2 update step, and the project-scope Claude
@@ -284,7 +295,8 @@ is never reused: its prompt hashes and attempt records belong to that run.
    `aged-claude` session so its hooks are the updated plugin's.
 3. After the update, once the account's MemVane processes run only the new
    release: the same commands with `--commit NEW`, the checks `A1116-root`
-   and `A1116-rows` and `--label A1116`.
+   and `A1116-rows` and `--label A1116`. The passing `A1116-root` records
+   `NEW` as the install commit, the `PREV` of the next release's Q1.
 
    An `aged-bundle` check that does not print `"status": "PASS"` records Q1
    as `BLOCKED`.

@@ -1998,9 +1998,9 @@ class AgedSetup(FixtureCase):
                 (('package.json', '{"version": "1.1.17"}'), ('memvane/a.py', 'a = "1.1.17"\n'))}
         return fixture, roots, tree
 
-    def bundle(self, tree, **kwargs):
+    def bundle(self, tree, commit='c' * 40, check='B1', release=('1.1.17', 'v1.1.17'), **kwargs):
         from scripts import release_smoke_aged as aged_mod
-        return aged_mod.aged_bundle(self.remote, self.record, 'c' * 40, 'B1', tree=tree, **kwargs)
+        return aged_mod.aged_bundle(self.remote, self.record, commit, check, tree=tree, release=release, **kwargs)
 
     def test_the_bundle_check_passes_for_the_one_root_the_session_marks(self):
         _fixture, roots, tree = self.bundle_setup()
@@ -2008,6 +2008,27 @@ class AgedSetup(FixtureCase):
         self.assertEqual(result['status'], smoke.PASS, result)
         self.assertEqual(result['identity']['installed'], str(roots['1.1.17']))
         self.assertEqual(json.loads((self.record / 'bundle-B1.json').read_text())['status'], smoke.PASS)
+
+    def test_a_pass_records_the_install_commit_that_later_checks_default_to(self):
+        _fixture, _roots, tree = self.bundle_setup()
+        with self.assertRaisesRegex(ValueError, 'no --commit'):
+            self.bundle(tree, commit=None)
+        self.assertEqual(self.bundle(tree, commit='a' * 40, check='onboard')['status'], smoke.PASS)
+        self.assertEqual(json.loads((self.record / 'aged-install.json').read_text())['commit'], 'a' * 40)
+        result = self.bundle(tree, commit=None)
+        self.assertEqual((result['status'], result['commit'], result['recordedCommit']), (smoke.PASS, 'a' * 40, 'a' * 40))
+        # A check that does not pass leaves the recorded commit as it was.
+        self.assertEqual(self.bundle(dict(tree, **{'memvane/a.py': '0' * 64}), commit='b' * 40)['status'], smoke.FAIL)
+        self.assertEqual(json.loads((self.record / 'aged-install.json').read_text())['commit'], 'a' * 40)
+
+    def test_a_commit_whose_version_is_not_its_release_is_refused_before_any_read(self):
+        _fixture, _roots, tree = self.bundle_setup()
+        result = self.bundle(tree, release=('1.1.18', 'v1.1.17'))
+        self.assertEqual(result['status'], smoke.BLOCKED)
+        self.assertIn('not its release v1.1.17', result['reason'])
+        self.assertNotIn('session', result)
+        self.assertFalse((self.record / 'aged-install.json').exists())
+        self.assertEqual(json.loads((self.record / 'bundle-B1.json').read_text())['status'], smoke.BLOCKED)
 
     def test_the_bundle_check_blocks_without_one_inventory_entry_or_one_session_root(self):
         fixture, roots, tree = self.bundle_setup(marked=('1.1.17', '1.1.18'))
@@ -2069,12 +2090,12 @@ class AgedSetup(FixtureCase):
         _fixture, _roots, tree = self.bundle_setup()
         names = ['B1-Q%d' % number for number in range(1, 6)] + ['B1-E1', 'B1-E2', 'B1-E3']
         self.labelled({name: '1.1.17' for name in names})
-        result = self.bundle(tree, label='B1', version='1.1.17')
+        result = self.bundle(tree, label='B1')
         self.assertEqual(result['status'], smoke.PASS, result)
         self.assertEqual(sorted(result['hooks']['rows']), sorted(names))
         # An edit row of another version, and an edit without any row.
         self.rows({**{name: '1.1.17' for name in names[:-2]}, 'B1-E2': '1.1.16'})
-        result = self.bundle(tree, label='B1', version='1.1.17')
+        result = self.bundle(tree, label='B1')
         self.assertEqual(result['status'], smoke.BLOCKED)
         self.assertEqual((result['hooks']['otherVersion'], result['hooks']['missing']), (['B1-E2'], ['B1-E3']))
 
@@ -2084,7 +2105,7 @@ class AgedSetup(FixtureCase):
         attempts = json.loads((self.record / 'aged-B1-attempts.json').read_text())
         attempts['edits']['B1-E1']['attempt'] = 'other'
         (self.record / 'aged-B1-attempts.json').write_text(json.dumps(attempts))
-        result = self.bundle(tree, label='B1', version='1.1.17')
+        result = self.bundle(tree, label='B1')
         self.assertEqual(result['status'], smoke.BLOCKED)
         self.assertIn('attempt_mismatch', result['hooks']['error'])
 

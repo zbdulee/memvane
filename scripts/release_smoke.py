@@ -19,7 +19,7 @@ point and never answers a host's permission or trust prompt.
   release_smoke.py aged-run --remote USER@HOST --out DIR --label LABEL [--screen aged-claude] [--sync-timeout 300]
   release_smoke.py aged-collect --remote USER@HOST --out DIR --label LABEL
   release_smoke.py aged-volume --remote USER@HOST --out DIR --action create|age|attach|state [--images DIR --name NAME]
-  release_smoke.py aged-bundle --remote USER@HOST --out DIR --commit SHA --check NAME [--label LABEL]
+  release_smoke.py aged-bundle --remote USER@HOST --out DIR [--commit SHA] --check NAME [--label LABEL]
   release_smoke.py aged-judge --out DIR --before LABEL --after LABEL [--aged-out DIR]
 
 ``--remote`` has no default. Statuses are PASS, FAIL, BLOCKED and NOT RUN; a
@@ -1202,7 +1202,7 @@ def _register_aged_commands(commands):
     sub = commands.add_parser('aged-bundle')
     sub.add_argument('--remote', required=True, help='USER@HOST of the smoke account (no default)')
     sub.add_argument('--out', required=True)
-    sub.add_argument('--commit', required=True)
+    sub.add_argument('--commit', help='the bundle commit; default: the install commit in AGED/aged-install.json')
     sub.add_argument('--check', required=True, help='names AGED/bundle-<check>.json')
     sub.add_argument('--label', help='also check the recall rows of this label')
     sub.add_argument('--screen', default='aged-claude')

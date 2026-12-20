@@ -921,6 +921,8 @@ print(json.dumps({'ok': stopped is None, 'stopped': stopped,
 
 VOLUME_ACTIONS = ('create', 'age', 'attach', 'state')
 _NAME_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,31}')
+# The commit the AGED install's bundle was last proven to be (aged-bundle PASS).
+INSTALL_RECORD = 'aged-install.json'
 
 
 def _volume_path(record_dir):
@@ -1066,6 +1068,14 @@ def _commit_version(commit):
     return json.loads(text)['version']
 
 
+def _commit_release(commit):
+    """``(version, tag)``: the commit's ``plugin.json`` version and the newest release tag it contains."""
+    from scripts import release_smoke as rs
+    tag = subprocess.run(['git', '-C', str(rs.ROOT), 'describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*',
+                          commit], capture_output=True, text=True, timeout=60, check=True).stdout.strip()
+    return _commit_version(commit), tag
+
+
 def _session_root(found):
     """``(installPath, None)`` of the one bundle the session runs, or ``(None, reason)``."""
     if found.get('error'):
@@ -1111,23 +1121,50 @@ def _hook_versions(remote, record_dir, label, version):
     return ('PASS' if not missing and not other else 'BLOCKED'), detail
 
 
-def aged_bundle(remote, record, commit, check, *, label=None, screen=DEFAULT_SCREEN, tree=None, version=None):
+def _write_bundle(record_dir, out):
+    (record_dir / ('bundle-%s.json' % out['check'])).write_text(json.dumps(out, ensure_ascii=False, indent=1) + '\n',
+                                                                encoding='utf-8')
+    return out
+
+
+def aged_bundle(remote, record, commit, check, *, label=None, screen=DEFAULT_SCREEN, tree=None, release=None):
     """Check that the AGED session runs the bundle of ``commit``; writes ``AGED/bundle-<check>.json``.
 
-    The bundle is the one enabled project-scope MemVane entry of the fixture
-    in ``claude plugin list --json``; the session's ``claude`` processes must
+    ``commit`` ``None`` takes the install commit recorded in
+    ``AGED/aged-install.json``. The commit's ``plugin.json`` version must be
+    the newest release tag the commit contains (a bundle the marketplace
+    serves between releases carries the last release's version), otherwise
+    the check is refused as ``BLOCKED`` before anything is read. The bundle is
+    the one enabled project-scope MemVane entry of the fixture in
+    ``claude plugin list --json``; the session's ``claude`` processes must
     mark that root and no other MemVane root ``.in_use``, and the root's files
     must match ``commit`` (``installed_identity``). With ``label`` every recall
     row of the label's question prompts and of its own edit records
     (``promptSha256``) must carry the commit's version. A step that cannot be
-    read makes the check ``BLOCKED``. ``tree`` and ``version`` replace the
-    commit's file hashes and version (tests)."""
+    read makes the check ``BLOCKED``. A ``PASS`` records ``commit`` as the
+    install commit. ``tree`` and ``release`` replace the commit's file hashes
+    and ``(version, tag)`` (tests)."""
     from scripts import release_smoke as rs
     if not _CHECK_RE.fullmatch(check or ''):
         raise ValueError('--check is letters, digits and -')
     record_dir = Path(record)
     plan = json.loads((record_dir / 'plan.json').read_text(encoding='utf-8'))
-    out = {'check': check, 'commit': commit, 'label': label}
+    install_file = record_dir / INSTALL_RECORD
+    recorded = json.loads(install_file.read_text(encoding='utf-8'))['commit'] if install_file.exists() else None
+    commit = commit or recorded
+    if not commit:
+        raise ValueError('no --commit and no install commit recorded in %s' % install_file)
+    out = {'check': check, 'commit': commit, 'recordedCommit': recorded, 'label': label}
+    try:
+        version, tag = release or _commit_release(commit)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        out.update(status='BLOCKED', reason='commit release unreadable: %s' % str(error)[:200])
+        return _write_bundle(record_dir, out)
+    out.update(version=version, releaseTag=tag)
+    if tag != 'v' + str(version):
+        out.update(status='BLOCKED', reason='plugin.json version %s of the commit is not its release %s'
+                   % (version, tag))
+        return _write_bundle(record_dir, out)
     try:
         found = _remote_json(remote, _BUNDLE_REMOTE, plan['remoteFixture'], screen, timeout=180)
     except RuntimeError as error:
@@ -1147,9 +1184,10 @@ def aged_bundle(remote, record, commit, check, *, label=None, screen=DEFAULT_SCR
             judged = rs.judge_identity(identity)
             out.update(status=judged['status'], reason=judged['note'])
     if out['status'] == 'PASS' and label:
-        status, out['hooks'] = _hook_versions(remote, record_dir, label, version or _commit_version(commit))
+        status, out['hooks'] = _hook_versions(remote, record_dir, label, version)
         if status != 'PASS':
             out.update(status=status, reason='recall rows without the commit version')
-    (record_dir / ('bundle-%s.json' % check)).write_text(json.dumps(out, ensure_ascii=False, indent=1) + '\n',
-                                                         encoding='utf-8')
-    return out
+    if out['status'] == 'PASS':
+        install_file.write_text(json.dumps({'commit': commit, 'version': version, 'check': check}) + '\n',
+                                encoding='utf-8')
+    return _write_bundle(record_dir, out)
