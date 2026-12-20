@@ -183,6 +183,12 @@ def _write_learning_settings(case, raw):
         _write_settings_atomic(case.project, raw)
 
 
+def _stage_reapproval_settings(case, version):
+    raw = json.loads((case.project / '.memvane/settings.json').read_text())
+    _write_learning_settings(case, {**raw, 'skipPaths': ['fixture-build']})
+    case.select(host='claude', version=version, marker='reapproval-settings')
+
+
 def _stage_renewal_boundary(case, kind, boundary):
     from memvane.learning import default_renewal
     from memvane.learning.context_learning import project_scope
@@ -224,6 +230,71 @@ def _request_renewal(case, now_ns):
         else:
             spawn.assert_not_called()
     return status
+
+
+def _account_request(case, now_ns, launches, *, interrupt_spawn=False):
+    from memvane.learning import selector_maintenance
+    from memvane.learning.context_learning import global_selector_sweep
+    from memvane.runtime import api as runtime
+    spawn = selector_maintenance.subprocess.Popen
+
+    def offer(kind, target, *, delay):
+        return {'status': case.queue.offer(kind, target, delay=delay, now=case.now)}
+
+    def detached(argv, **options):
+        if 'selector-maintenance' not in argv:
+            return spawn(argv, **options)
+        launches.append(options['env'])
+        if interrupt_spawn:
+            raise Interrupted()
+
+    with patch.object(selector_maintenance.time, 'time_ns', return_value=now_ns), \
+            patch.object(selector_maintenance.subprocess, 'Popen', side_effect=detached), \
+            patch.object(runtime, 'request', side_effect=offer), \
+            patch.dict(os.environ, {'QMD_SETUP_GUARD_FIXTURE': '0', 'QMD_SANDBOX': ''}):
+        global_selector_sweep.reconcile(case.now)
+
+
+def _run_detached(case, env):
+    from memvane.learning import selector_maintenance
+
+    with patch.dict(os.environ, {key: env[key] for key in (
+            'MEMVANE_SELECTOR_REQUEST_NS', 'MEMVANE_SELECTOR_REQUEST_ORIGIN')}):
+        selector_maintenance.run(case.project, force=True)
+
+
+def _account_renewal(case, now_ns):
+    launches = []
+    _account_request(case, now_ns, launches)
+    if launches:
+        env, = launches
+        _run_detached(case, env)
+    return len(launches)
+
+
+_OLD_SCHEDULE_AND_REQUEST = '''
+import json, os, sys
+from pathlib import Path
+from unittest.mock import patch
+from memvane.learning import selector_maintenance as writer
+from memvane.learning.context_learning import global_selector_apply
+from memvane.runtime.api import sync_owner
+
+Path(writer.__file__).resolve().relative_to(Path.cwd())
+decision, root, now_ns, stop = json.loads(sys.argv[1])
+global_selector_apply.write_schedule(Path(root), next_check=now_ns / 10**9)
+if stop == 'schedule':
+    raise SystemExit(0)
+with patch.object(writer.subprocess, 'Popen') as spawn, patch.object(writer.time, 'time_ns', return_value=now_ns):
+    with sync_owner(decision['storePath'], wait=True) as held:
+        assert writer._request_owned(decision, held, force=True, origin='global')['status'] == 'spawned'
+    spawn.assert_called_once()
+    if stop == 'request':
+        raise SystemExit(0)
+    env = spawn.call_args.kwargs['env']
+    with patch.dict(os.environ, {'MEMVANE_SELECTOR_REQUEST_NS': env['MEMVANE_SELECTOR_REQUEST_NS']}):
+        assert writer._record_request_result(decision, completed=True)['requestedNs'] == now_ns
+'''
 
 
 _LEGACY_HEADERS = '''
@@ -270,6 +341,16 @@ try:
     elif action == 'project-cache-bytes':
         case.write(case.running / 'memvane/marker.py', 'different bytes in the old project-scoped cache')
         case.select(host='claude', version='1.1.18', marker='project-scoped-upgrade')
+        extra['version'] = '1.1.18'
+    elif action.startswith('account:'):
+        _, host, _ = action.split(':')
+        if host == 'cross':
+            extra.update(_stage_codex_inventory(case, action))
+        else:
+            case.select(host='claude', version='1.1.18', marker='account-upgrade')
+        extra['version'] = '1.1.19' if host == 'cross' else '1.1.18'
+    elif action.startswith('refusal:'):
+        _stage_reapproval_settings(case, '1.1.18')
         extra['version'] = '1.1.18'
     else:
         previous = case.running
@@ -375,7 +456,7 @@ try:
     case.queue = runtime.wake_queue(data['queue'], wall=lambda: case.now)
     real_listing = host_inventory._project_listing
     case.version = data.get('next_version', data.get('version', '1.1.18' if data['action'] == 'conflict' else '1.1.19'))
-    if data['action'].startswith(('publish:', 'restore:', 'identity-')) or data['action'] == 'project-cache-bytes':
+    if data['action'].startswith(('publish:', 'restore:', 'identity-', 'refusal:')) or data['action'] == 'project-cache-bytes':
         # Keep the exact release-installed bundle bytes which the durable intent names.
         installed = json.loads(os.environ['MV121_CHILD'])
         case.running = Path(installed['running'])
@@ -390,11 +471,19 @@ try:
         case._assert_mixed_renewal_settlement(default_renewal._unpack(data['alternate']))
     elif data['action'].startswith('codex-'):
         case.select(host='codex', version=case.version, marker='current-codex')
-        case._assert_codex_inventory(data, real_listing)
+        if data['action'].startswith('codex-observation:'):
+            case._assert_legacy_overwrite_preserves_observation(data, real_listing)
+        else:
+            case._assert_codex_inventory(data, real_listing)
     elif data['action'].startswith('identity-'):
         case._assert_namespace_identity(data['action'])
     elif data['action'] == 'project-cache-bytes':
         case._assert_unpinned_cache_replacement(project_scoped=True)
+    elif data['action'].startswith('account:'):
+        case.select(host='claude', version=case.version, marker='account-upgrade')
+        case._assert_account_renewal_boundaries(data)
+    elif data['action'].startswith('refusal:'):
+        case._assert_reapproval_publication(data['action'].split(':')[1], case.version)
     else:
         case._assert_renewal_boundary(data)
 finally:
@@ -413,11 +502,12 @@ class HistoricalApproval(GlobalWakeFixture):
         source = _LEGACY_HEADERS + '\n'.join(inspect.getsource(helper) for helper in (
             _repeat_activation, _restore_approval_targets, _competing_approval, _stage_codex_inventory,
             _renew_fixture, _interrupt_renewal, _write_learning_settings, _stage_renewal_boundary,
-            _rewrite_same_evidence)) + _LEGACY_WORLD
+            _rewrite_same_evidence, _stage_reapproval_settings)) + _LEGACY_WORLD
         self.previous.run(source, metadata, action)
         env = json.loads(metadata.read_text())['env']
         stub_root = env.pop('stub')
         env['PYTHONPATH'] = stub_root + os.pathsep + str(ROOT) if stub else str(ROOT)
+        env['GSEL_RELEASED_TREE'] = str(self.previous.tree)
         subprocess.run([sys.executable, '-B', '-s', '-c', current, str(metadata)], cwd=ROOT,
                        env=env, check=True, timeout=scaled(45))
 
@@ -447,6 +537,119 @@ class HistoricalApproval(GlobalWakeFixture):
 
     def test_stale_codex_listing_missing_cache_defers_then_refreshes(self):
         self._run_historical_world('codex-stale', _CURRENT_REPLAY, stub=False)
+
+    def test_legacy_writers_do_not_erase_account_renewal_observation(self):
+        for boundary in ('schedule', 'request', 'completed'):
+            with self.subTest(legacy_boundary=boundary):
+                self._run_historical_world('codex-observation:' + boundary, _CURRENT_REPLAY, stub=False)
+
+    def test_account_request_renews_sessionless_project_once(self):
+        for host in ('same', 'cross'):
+            for boundary in ('before_request', 'after_request', 'after_spawn', 'after_result'):
+                with self.subTest(host=host, boundary=boundary):
+                    self._run_historical_world('account:' + host + ':' + boundary, _CURRENT_REPLAY, stub=False)
+
+    def _assert_account_renewal_boundaries(self, data):
+        from memvane.journal import api as journal
+        from memvane.kernel import memvane_version
+        from memvane.learning import default_renewal_plan as plan
+        from memvane.learning import selector_maintenance, selector_renewal_observation as observation
+        from memvane.learning.context_learning import project_scope
+
+        _, host, boundary = data['action'].split(':')
+        original = project_scope._envelope(self.root)
+        self.assertEqual(original['binding']['installations'][0]['host'], 'codex' if host == 'cross' else 'claude')
+        path = self.state / selector_maintenance.REQUEST_FILE
+        launches = []
+        now_ns = int(self.now + 3600) * 10**9
+        write = journal.ledger_write
+
+        def stop_request(target, *args, **kwargs):
+            if target != path:
+                return write(target, *args, **kwargs)
+            if boundary == 'after_request':
+                write(target, *args, **kwargs)
+            raise Interrupted()
+
+        def stop_result(*args, **kwargs):
+            settle(*args, **kwargs)
+            raise Interrupted()
+
+        with patch.object(memvane_version, 'plugin_version', return_value=self.version):
+            if boundary in ('before_request', 'after_request'):
+                with patch.object(journal, 'ledger_write', side_effect=stop_request):
+                    with self.assertRaises(Interrupted):
+                        _account_request(self, now_ns, launches)
+                self.assertEqual(path.exists(), boundary == 'after_request')
+                self.assertEqual(launches, [])
+            elif boundary == 'after_spawn':
+                with self.assertRaises(Interrupted):
+                    _account_request(self, now_ns, launches, interrupt_spawn=True)
+            for _ in range(3):
+                _account_request(self, now_ns, launches)
+            if boundary == 'after_request':
+                self.assertEqual(launches, [])
+                _account_request(self, now_ns + selector_maintenance.REQUEST_SECONDS * 10**9, launches)
+            env, = launches
+            if boundary == 'after_result':
+                settle = selector_maintenance._record_request_result
+                with patch.object(selector_maintenance, '_record_request_result', side_effect=stop_result):
+                    with self.assertRaises(Interrupted):
+                        _run_detached(self, env)
+            _run_detached(self, env)
+            self.assertEqual(observation.verdict(self.decision), 'renewed')
+            self.assertEqual(_account_renewal(self, now_ns + 3600 * 10**9), 0)
+            renewed = project_scope._envelope(self.root)
+            self.assertEqual(renewed['binding']['installations'][0]['host'], 'claude')
+            self.assertEqual(plan._without(renewed, {'binding'}), plan._without(original, {'binding'}))
+            self.assertEqual(plan._without(renewed['binding'], plan.BINDING_DERIVED),
+                             plan._without(original['binding'], plan.BINDING_DERIVED))
+            self.assertEqual(self.cycle(force_check=True)['status'], 'applied')
+            self.assertEqual(len(self.train_calls), 1)
+            self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(1,)])
+
+    def _assert_legacy_overwrite_preserves_observation(self, data, real_listing):
+        from memvane.kernel import memvane_version
+        from memvane.learning import selector_maintenance
+        from memvane.learning import selector_renewal_observation as observation
+        from memvane.learning.context_learning import host_inventory, project_scope
+
+        codex = data['listed']
+        approval = self.root / project_scope.NAME
+        original = approval.read_bytes()
+        now_ns = int(self.now + 3600) * 10**9
+
+        def command(argv, account, project):
+            def listing(_timeout):
+                return codex if argv[0] == 'codex' else self.listing(argv, account, project)
+            return str(self.bin / argv[0]), listing
+
+        with patch.object(memvane_version, 'plugin_version', return_value=self.version), \
+                patch.object(host_inventory, '_project_listing', real_listing), \
+                patch.object(host_inventory, '_listing_command', side_effect=command):
+            self.assertEqual(_account_renewal(self, now_ns), 1)
+            self.assertEqual(observation.verdict(self.decision), observation.EXECUTION_CHANGED)
+            filename = self.state / observation.NAME
+            original_observation = filename.read_bytes()
+            decision = selector_maintenance._selected_route(self.project)
+            older = json.dumps([decision, str(self.selector), now_ns + 3600 * 10**9, data['action'].split(':')[1]])
+            subprocess.run([sys.executable, '-E', '-s', '-B', '-c', _OLD_SCHEDULE_AND_REQUEST, older],
+                           cwd=os.environ['GSEL_RELEASED_TREE'], check=True, timeout=scaled(20))
+            self.assertEqual(filename.read_bytes(), original_observation)
+            for _ in range(3):
+                self.assertEqual(_account_renewal(self, now_ns + 3600 * 10**9), 0)
+            self.assertEqual((approval.read_bytes(), self.train_calls), (original, []))
+            record = self.project / '.codex/config.toml'
+            record.parent.mkdir(mode=0o700, exist_ok=True)
+            record.write_text('# fixture Codex selected a current cache\n', encoding='utf8')
+            codex = {'installed': [self.codex]}
+            self.assertEqual(observation.verdict(self.decision), 'changed')
+            self.assertEqual(_account_renewal(self, now_ns + 7200 * 10**9), 1)
+            self.assertEqual(observation.verdict(self.decision), 'renewed')
+            self.assertNotEqual(approval.read_bytes(), original)
+            self.assertEqual(self.cycle(force_check=True)['status'], 'applied')
+            self.assertEqual(len(self.train_calls), 1)
+            self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(1,)])
 
     def test_codex_unproved_selection_excludes_without_endless_hold(self):
         for action in ('codex-unproved', 'codex-disabled', 'codex-source'):
@@ -664,6 +867,94 @@ class HistoricalApproval(GlobalWakeFixture):
                 self.assertNotEqual(approval.read_bytes(), original)
                 self.assertEqual(self.cycle(force_check=True)['status'], 'applied')
                 self.assertEqual(len(self.train_calls), counts[0] + 1)
+
+    def test_settled_maintenance_refusals_are_not_reoffered(self):
+        for index, point in enumerate(('before_publish', 'after_publish')):
+            version = f'1.1.{18 + index}'
+            with self.subTest(writer='current', interrupted=point):
+                _stage_reapproval_settings(self, version)
+                self._assert_reapproval_publication(point, version, index=index)
+            with self.subTest(writer='v1.1.17', interrupted=point):
+                self._run_historical_world('refusal:' + point, _CURRENT_REPLAY, stub=False)
+        self._assert_pending_runtime()
+
+    def _assert_request_origins_settled(self, decision):
+        from memvane.learning import selector_maintenance
+        from memvane.runtime.api import sync_owner
+
+        with patch.object(selector_maintenance.subprocess, 'Popen') as spawn, \
+                sync_owner(decision['storePath'], wait=True) as held:
+            for origin in ('session', 'sync', 'global'):
+                self.assertEqual(selector_maintenance._request_owned(decision, held, force=False, origin=origin),
+                                 {'status': 'skipped'})
+            spawn.assert_not_called()
+
+    def _assert_reapproval_publication(self, point, version, index=0):
+        from memvane.journal import api as journal
+        from memvane.kernel import memvane_version
+        from memvane.learning import selector_maintenance, selector_renewal_observation as observation
+
+        now_ns = int(self.now + (index + 1) * 3600) * 10**9
+        launches = []
+        original = selector_maintenance._publish_running
+        history = []
+        publish = journal.publish_plugin_version
+
+        def count(*args, **kwargs):
+            history.append(args[2])
+            return publish(*args, **kwargs)
+
+        def stop(*args, **kwargs):
+            if point == 'after_publish':
+                original(*args, **kwargs)
+            raise Interrupted()
+
+        with patch.object(memvane_version, 'plugin_version', return_value=version), \
+                patch.object(journal, 'publish_plugin_version', side_effect=count):
+            _account_request(self, now_ns, launches)
+            env, = launches
+            decision = selector_maintenance._selected_route(self.project)
+            started = len(self.train_calls), len(self.launches())
+            with patch.object(selector_maintenance, '_publish_running', side_effect=stop):
+                with self.assertRaises(Interrupted):
+                    _run_detached(self, env)
+            self.assertEqual(observation.verdict(decision), observation.REAPPROVAL_PENDING)
+            self.assertEqual(len(history), int(point == 'after_publish'))
+            _run_detached(self, env)
+            self.assertEqual(observation.verdict(decision), observation.REAPPROVAL)
+            self.assertEqual(journal.inspect_journal(decision['journalPath'])['maxPluginVersion'], version)
+            self.assertEqual(len(history), 1)
+            self._assert_request_origins_settled(decision)
+            self.assertEqual(_account_renewal(self, now_ns + 1200 * 10**9), 0)
+            self.assertEqual(len(history), 1)
+            self.assertEqual((len(self.train_calls), len(self.launches())), started)
+
+    def _assert_pending_runtime(self):
+        from memvane.kernel import memvane_version
+        from memvane.learning import selector_maintenance, selector_renewal_observation as observation
+        from memvane.learning.context_learning import selector_heal
+        from tests.support.install_builder import build_install
+        from tests.support.project import make_project
+
+        project = make_project(self.home, name='pending-runtime', dirname='pending-runtime')
+        note = project.write_note('notes/fixture.md', 'Fixture note for the selected install.')
+        project.write_card('fixture.md', title='Fixture card', body='Fixture account project.', sources=[note])
+        project.commit('fixture pending runtime')
+        built = build_install(self, project, install_id='6' * 32)
+        built.settle()
+        decision = selector_maintenance._selected_route(project.root)
+        current = self.project
+        self.project = project.root
+        try:
+            with patch.object(memvane_version, 'plugin_version', return_value='1.1.20'), \
+                    patch.object(selector_heal, 'official_runtime', return_value=(str(self.runtime_file), None)):
+                before = len(self.train_calls), len(self.launches())
+                self.assertEqual(_request_renewal(self, int(self.now + 14400) * 10**9), 'spawned')
+                self.assertEqual(observation.verdict(decision), 'pending_runtime')
+                self._assert_request_origins_settled(decision)
+                self.assertEqual((len(self.train_calls), len(self.launches())), before)
+        finally:
+            self.project = current
 
     def _assert_mixed_renewal_settlement(self, alternate):
         from memvane.diagnostics.event_log import read as events
