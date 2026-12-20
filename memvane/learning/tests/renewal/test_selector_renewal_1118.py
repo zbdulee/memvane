@@ -307,7 +307,7 @@ class RenewalBoundaries(RenewalFixture):
                 self.assertEqual(retry['status'], 'spawned')
                 spawn.assert_called_once()
         self.assertEqual(self.renew()['status'], 'renewed')
-        from memvane.learning.tests.project import test_selector_historical_world_1118 as historical
+        from memvane.learning.tests.history import test_selector_historical_world_1118 as historical
 
         for outcome in ('current', 'disabled'):
             with self.subTest(codex=outcome):

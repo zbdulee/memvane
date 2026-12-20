@@ -12,7 +12,8 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-export const TIERS = ['unit', 'integration', 'statemachine', 'wiki', 'scenario', 'project', 'globalwake', 'globalrecovery', 'receipts', 'cells'];
+export const TIERS = ['unit', 'integration', 'statemachine', 'wiki', 'scenario', 'project',
+  'history', 'renewal', 'globalwake', 'globalrecovery', 'receipts', 'cells'];
 export const DEFAULT_SECONDS = 10;
 // The standalone non-runner node test files in the last part.
 export const REST_SECONDS = 450;

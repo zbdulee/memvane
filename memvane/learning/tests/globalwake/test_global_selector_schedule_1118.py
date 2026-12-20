@@ -511,7 +511,7 @@ with patch.object(writer, 'eligible_projects', return_value=projects), \
         self._assert_applied_once()
 
     def test_account_runtime_arms_upgrade_scan_without_project_wake(self):
-        from memvane.learning.tests.project import test_selector_historical_world_1118 as historical
+        from memvane.learning.tests.history import test_selector_historical_world_1118 as historical
 
         for boundary in ('before_scan', 'after_scan', 'before_request', 'after_request', 'before_sweep'):
             with self.subTest(boundary=boundary):

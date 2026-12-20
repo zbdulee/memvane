@@ -287,8 +287,8 @@ _TEST_G1_EXCEPTIONS = {
     ('memvane/learning/tests/globalwake/test_global_selector_schedule_1118.py', 'memvane.app.wiring'): 'observe the real project dispatch result before wake acknowledgement',
     ('memvane/learning/tests/globalwake/test_global_selector_schedule_1118.py', 'memvane.runtime.runtime_work'): 'interrupt the actual queue claim, occupancy and revision-scoped settlement',
     ('memvane/learning/tests/integration/test_learning_runtime_resources.py', 'memvane.runtime.resource_coordination'): 'use the real training guard in the isolated fixture root',
-    ('memvane/learning/tests/project/test_selector_historical_world_1118.py', 'memvane.ui.project_settings._write_settings_atomic'): 'publish the actual UI opt-out and reapproval settings file under its writer lock',
-    ('memvane/learning/tests/project/test_selector_historical_world_1118.py', 'memvane.ui.runtime_adapters.learning_view'): 'assert the real dashboard DTO for a renewal refused for reapproval',
+    ('memvane/learning/tests/history/test_selector_historical_world_1118.py', 'memvane.ui.project_settings._write_settings_atomic'): 'publish the actual UI opt-out and reapproval settings file under its writer lock',
+    ('memvane/learning/tests/history/test_selector_historical_world_1118.py', 'memvane.ui.runtime_adapters.learning_view'): 'assert the real dashboard DTO for a renewal refused for reapproval',
     ('memvane/learning/tests/scenario/test_selector_optimizer_boundary_1118.py', 'memvane.runtime.runtime_work'): 'hold a real pending or running indexing wake across the optimizer group boundary',
     ('memvane/learning/tests/scenario/test_selector_optimizer_boundary_1118.py', 'memvane.runtime.resource_coordination'): 'create the prior release’s positive reservation and check its inventory admission',
     # The A matrix judges each caller at its own product boundary; the learning callers reuse its latch cells.

@@ -28,5 +28,7 @@ class ReleasedWriter:
         require_fixture_env()
         env = {key: value for key, value in os.environ.items()
                if key in ('HOME', 'MEMVANE_TEST_RUNTIME_ROOT', 'QMD_SETUP_GUARD_FIXTURE', 'PATH', 'TMPDIR', 'LANG')}
+        # A guarded module can own the deadline for a multi-stage released fixture.
+        timeout = None if timeout_seconds is None else scaled(timeout_seconds)
         subprocess.run([sys.executable, '-E', '-s', '-B', '-c', source, *(str(arg) for arg in args)],
-                       cwd=self.tree, env=env, check=True, timeout=scaled(timeout_seconds))
+                       cwd=self.tree, env=env, check=True, timeout=timeout)
