@@ -123,4 +123,10 @@ export function dormantToggleLabel(count: number, shown: boolean): string {
   return shown ? `해제·없는 체크아웃 ${count}개 숨기기` : `해제·없는 체크아웃 ${count}개 보기`;
 }
 
-export const DORMANT_TOGGLE_TITLE = '경로 없음·해제됨·이동됨·충돌 상태의 체크아웃';
+// The numbers follow MISSING_GRACE_SECONDS, MISSING_OBSERVATIONS and
+// OBSERVATION_GAP_SECONDS in memvane/registry/memvane_registry.py; the toggle shows
+// before any row, so no per-node DTO carries them. memvane/ui/tests/dormant-toggle.test.mjs
+// compares them.
+export const DORMANT_TOGGLE_TITLE = '경로 없음·해제됨·이동됨·충돌 상태의 체크아웃. '
+  + '경로 없음 main은 최초 소실 뒤 24시간이 지나고 60초 이상 떨어진 관측 2회를 거쳐 등록 해제되고, '
+  + '전용 색인은 별도 확인을 통과하면 자동 정리됩니다.';
