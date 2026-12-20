@@ -151,7 +151,7 @@ def _inspect_namespace(ns_root: Path, *, fresh_inventory=False, strict=False, ta
             raise ResourceDeferred('global_inventory_unverified') from exc
         reason = 'global_project_unavailable'
     if excluded is not None:
-        from memvane.diagnostics.event_log import code
+        from memvane.diagnostics.api import code
         excluded[code(reason)] += 1
     return None
 

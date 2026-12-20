@@ -15,7 +15,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from memvane.diagnostics.event_log import read as read_events
+from memvane.diagnostics.api import build_progress_events as read_events
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.learning.context_learning import global_selector as selector
 
@@ -128,14 +128,14 @@ def _interrupt_start(root, job_id, family, refs, evidence, view, now, boundary):
 
 
 def _interrupt_revocation_hold(root, job_id, now, saved):
-    from memvane.learning.context_learning import global_selector_recovery as writer
+    from memvane.learning.context_learning import global_selector_recovery as revocation_writer
 
     class OwnerStopped(BaseException):
         pass
 
     def stop_after():
         if saved:
-            writer._revocation_hold(root, job_id, now, None)
+            revocation_writer._revocation_hold(root, job_id, now, None)
         raise OwnerStopped()
 
     try:

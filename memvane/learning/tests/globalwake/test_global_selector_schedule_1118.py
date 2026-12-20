@@ -9,7 +9,7 @@ import sqlite3
 from unittest.mock import patch
 
 from memvane.app import wiring
-from memvane.diagnostics.event_log import read as read_events
+from memvane.diagnostics.api import build_progress_events as read_events
 from memvane.kernel.resource_deferred import ResourceDeferred
 from memvane.learning import api as learning
 from memvane.learning.context_learning import global_selector as selector
@@ -23,14 +23,14 @@ from tests.support.released_writer import ReleasedWriter
 
 
 def _interrupt_schedule_writer(queue_root, now, projects, cases, boundary, after):
-    from memvane.learning.context_learning import global_selector as writer
-    from memvane.runtime import runtime_work
+    from memvane.learning.context_learning import global_selector as schedule_writer
+    from memvane.runtime.api import wake_queue
 
     class OwnerStopped(BaseException):
         pass
 
-    queue = runtime_work.WakeQueue(queue_root, wall=lambda: now)
-    write = writer._write_schedule
+    queue = wake_queue(queue_root, wall=lambda: now)
+    write = schedule_writer._write_schedule
     calls = 0
 
     def stop(*args, **kwargs):
@@ -43,11 +43,11 @@ def _interrupt_schedule_writer(queue_root, now, projects, cases, boundary, after
             raise OwnerStopped()
         return snapshot
 
-    with patch.object(writer, 'eligible_projects', return_value=projects), \
-            patch.object(writer, 'collect_gold_cases', return_value=cases), \
-            patch.object(writer, '_write_schedule', side_effect=stop):
+    with patch.object(schedule_writer, 'eligible_projects', return_value=projects), \
+            patch.object(schedule_writer, 'collect_gold_cases', return_value=cases), \
+            patch.object(schedule_writer, '_write_schedule', side_effect=stop):
         try:
-            writer.schedule_if_needed(now=now, queue=queue)
+            schedule_writer.schedule_if_needed(now=now, queue=queue)
         except OwnerStopped:
             return
     raise AssertionError('schedule writer did not reach the interruption')

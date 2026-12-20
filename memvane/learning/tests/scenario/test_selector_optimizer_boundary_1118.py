@@ -340,7 +340,7 @@ while True:
         return result
 
     def test_overcommit_credit_and_real_pressure_hard_stop(self):
-        from memvane.diagnostics.event_log import read as events
+        from memvane.diagnostics.api import build_progress_events as events
 
         self._assert_released_rss_can_overcommit()
         for pressure, reason in (('warning', 'trainer_running_running_resource_pressure'),

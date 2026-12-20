@@ -893,7 +893,7 @@ class HistoricalApproval(GlobalWakeFixture):
 
     def _assert_codex_inventory(self, data, real_listing):
         from pathlib import Path
-        from memvane.diagnostics.event_log import read as events
+        from memvane.diagnostics.api import build_progress_events as events
         from memvane.kernel import memvane_version
         from memvane.kernel.resource_deferred import ResourceDeferred
         from memvane.learning import selector_renewal_observation as observation
@@ -1057,7 +1057,7 @@ class HistoricalApproval(GlobalWakeFixture):
             self._run_historical_world('project-cache-bytes', _CURRENT_REPLAY, stub=False)
 
     def _assert_unpinned_cache_replacement(self, *, project_scoped):
-        from memvane.diagnostics.event_log import read as events
+        from memvane.diagnostics.api import build_progress_events as events
         from memvane.kernel import memvane_version
         from memvane.learning import selector_renewal_observation as observation
         from memvane.learning.context_learning import global_selector, project_scope
@@ -1261,7 +1261,7 @@ with patch.object(writer.subprocess, 'Popen') as spawn, sync_owner(decision['sto
             self.assertEqual((len(self.train_calls), len(self.launches())), before)
 
     def _assert_mixed_renewal_settlement(self, alternate):
-        from memvane.diagnostics.event_log import read as events
+        from memvane.diagnostics.api import build_progress_events as events
         from memvane.journal.api import inspect_journal
         from memvane.kernel import memvane_version
         from memvane.learning import api as learning, default_renewal, default_renewal_plan as plan

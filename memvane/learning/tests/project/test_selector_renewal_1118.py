@@ -135,7 +135,7 @@ class HistoricalCacheRenewal(FixtureCase):
 
     def _check_upgrade_world(self, origin, order, *, mismatch=None):
         from unittest import TestCase
-        from memvane.diagnostics.event_log import read as events
+        from memvane.diagnostics.api import build_progress_events as events
         from memvane.journal.api import ledger_read_json
         from memvane.kernel import memvane_version
         from memvane.learning import selector_renewal_observation as observation
@@ -317,7 +317,7 @@ class RenewalBoundaries(RenewalFixture):
 
 class SameVersionCacheRenewal(global_admission_fixture.GlobalWakeFixture):
     def test_same_version_republication_preserves_existing_renewal(self):
-        from memvane.diagnostics.event_log import read as events
+        from memvane.diagnostics.api import build_progress_events as events
         from memvane.learning import api as learning
         from memvane.learning.context_learning import global_selector, global_selector_apply, inference_service, warm_lifecycle
         from memvane.runtime.api import sync_owner
