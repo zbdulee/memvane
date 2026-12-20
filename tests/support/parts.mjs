@@ -16,7 +16,7 @@ export const TIERS = ['unit', 'integration', 'statemachine', 'wiki', 'scenario',
 export const DEFAULT_SECONDS = 10;
 // The standalone non-runner node test files in the last part.
 export const REST_SECONDS = 450;
-export const PARTS = 7;
+export const PARTS = 8;
 const DOMAIN_BALANCE_SLOTS = 3;
 
 /** `{ index, count }` of a `<k>/<n>` part with 1 <= k <= n, or null. */
