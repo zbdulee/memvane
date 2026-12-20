@@ -20,6 +20,8 @@ runtime timer의 계정 sweep은 선택 설치에 결속된 기본 학습 namesp
 
 renewal intent는 `shared-policy.json` → `live-selector.json` → 승인 → profile install journal → profile 순으로 CAS 게시한다. intent가 남아 있는 동안 소비를 차단한다. 소유자는 같은 목표를 마저 게시하거나 검증된 이전 쌍으로 역순 복원한다. intent 정리까지 끝난 갱신은 `learning.selector.maintenance`의 `outcome=renewed`에 해당 note를 남긴다. 진단 기록은 갱신 판정에 참여하지 않는다.
 
+기존 CAS의 양쪽에 속하지 않는 승인이나 프로필이 확인되면 다른 writer의 파일과 intent를 유지하고, 현재 버전을 `renewal_reapproval_required`로 한 번 정산한다. 전역 inventory는 제외 사유를 세고, 기존 기여 job은 확인 절차를 거쳐 superseded로 정산한다. 프로젝트 상태와 UI는 같은 코드를 표시한다. 제외 정산에는 유료 호출과 trainer 기동이 없다. 새 공식 버전과 `renewal_execution_changed`의 stamp 변경으로 열린 요청은 대체 승인·프로필·정책이 서로 맞고 승인 측 projection까지 증명될 때만 자동 갱신한다. 그 버전에서도 쌍이 불완전하면 제외를 한 번 정산한다.
+
 ## 첫 optimizer group과 재개
 
 시작 admission은 `priority_work()` 전체를 검사한다. 이 신호에는 index advisory와 만기가 된 `laya-sync`·`laya-compile` pending/running 행이 포함된다. 전역 trainer는 준비·pairing·그룹 내부에서 취소, foreground 수요, 메모리·RSS·시간과 소유권 조건을 계속 확인한다. `priority_work()`에 의한 양보는 첫 group을 커밋한 뒤의 group 경계에 둔다. 마지막 group을 커밋했으면 완료표·artifact로 정산한다.
@@ -74,7 +76,7 @@ renewal intent는 `shared-policy.json` → `live-selector.json` → 승인 → p
 | I05 | C/17 · renewal intent 전 중단, intent 후 각각의 다섯 target 쓰기 전·후 중단, 마지막 target 후 intent 제거 전 중단 | 반쪽 승인으로 실행 0. owner가 같은 목표 CAS를 완료하면 한 namespace로 다시 예약/재개 → 완료, 1. 모든 중단 지점 매개변수화. | `test_renewal_each_publish_boundary_fences_then_recovers` / run-project |
 | I06 | C/17 · 철회 또는 settings 변경 뒤 rollback intent, 역순의 각 target 쓰기 전·후 또는 intent 제거 전 중단 | rollback 완료 및 철회된 기여 job superseded, 실행 0. profile에 신규 권한 0. | `test_renewal_each_restore_boundary_settles_revocation` / run-project |
 | I07 | C/17 · 승인·host evidence 동일 바이트를 같은 초 다시 쓰거나, 재부팅으로 `st_dev`만 변함 | 같은 설치·namespace로 예약/재개 → 완료, 1. 실제 inode/출처 교체의 음성 대조는 검증 실패로 종료, 실행 0. | `test_namespace_revalidation_distinguishes_reboot_from_replacement` / run-project |
-| I08 | C/17 · authority CAS가 실제 다른 목표와 경합하고 owner가 정산 | 권한을 확장하지 않고 구독 제외 사유를 남김, 해당 job superseded, 실행 0. 안전하게 복구할 수 있는 원본은 rollback만 한다. | `test_renewal_conflict_settles_without_approving_new_authority` / run-project |
+| I08 | C/17 · authority CAS가 다른 실제 writer의 목표와 경합. 혼합 상태가 이어지는 새 버전과 완전한 대체 쌍이 있는 새 공식 버전 | 쌍이 불완전한 버전마다 `renewal_reapproval_required`로 한 번 제외, 이벤트·inventory·프로젝트 상태·UI에 사유 표시, 기여 job superseded, 같은 버전 자동 재등록 0. 제외 중 유료 호출과 trainer 기동 각 0. 완전한 쌍과 승인 측 projection이 증명되는 새 버전은 권한 증가 없이 자동 복귀. 안전하게 복구할 수 있는 원본은 rollback한다. | `test_renewal_conflict_settles_without_approving_new_authority` / run-project |
 | I09 | 17 → C · 세션·sync 없는 프로젝트, 같은 초 계정 요청 반복, durable 요청·spawn·정산 경계에서 중단. 기존과 동일 host 및 Codex의 승인에서 새 공식 Claude로 바뀌는 경우 | 프로젝트·버전·증거당 요청 1, 기존 `plan` 증명 성공 후 갱신 1·완료, 실행 1. 교차 갱신은 승인 호스트 교체 1과 권한 증가 0. | `test_account_request_renews_sessionless_project_once` / run-project |
 | I10 | C/17 · `REAPPROVAL`, carryover 종료, `pending_runtime`의 정산 뒤 session·sync·global 재점검. REAPPROVAL 관측 기록과 `_PUBLISH` 중단 경계 | 같은 근거의 자동 재등록과 trainer 실행 0. REAPPROVAL에서 미게시 버전은 기존 버전 게시를 이어 완료하고, 게시가 끝나면 추가 버전 쓰기 0. | `test_settled_maintenance_refusals_are_not_reoffered` / run-project |
 | I11 | 17 → C · 태그 `recorded`가 쓴 프로젝트 목록의 stamp가 바뀌고 이전 Codex 캐시가 사라짐 | stale 읽기에서 검증 보류, 철회·superseded 0. refresh 1·갱신 1 → 완료, 실행 1. | `test_stale_codex_listing_missing_cache_defers_then_refreshes` / run-project |

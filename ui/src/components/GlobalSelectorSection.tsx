@@ -309,6 +309,7 @@ const SELECTOR_REASON_TEXT: Record<string, string> = {
   unreadable: '프로젝트 학습 상태를 읽지 못했습니다.',
   global_selector_opted_out: '프로젝트 설정(globalSelector: false)으로 전역 Selector 사용이 해제되었습니다.',
   global_model_incompatible: '전역 모델의 입력 뷰 또는 기반 모델이 이 프로젝트와 달라 프로젝트 포인터를 사용합니다.',
+  renewal_reapproval_required: '학습 승인과 수락 프로필이 서로 맞지 않아 전역 Selector 학습에서 제외되었습니다.',
 };
 
 export function selectorReasonLabel(reason: string | null | undefined): string {

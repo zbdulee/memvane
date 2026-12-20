@@ -84,6 +84,14 @@ def finish(decision):
         os.close(lease)
 
 
+def mixed_reopen_reason(running, highest, prior):
+    if prior == 'changed':
+        return 'execution_changed'
+    if prior is None and running > highest:
+        return 'new_version'
+    return None
+
+
 _PUBLISH = object()
 # Done under the owner's opt-out: the stopped renewal got its old pair back and
 # nothing else ran, so a carry the request still owed stays pending.
@@ -98,8 +106,9 @@ def _settle_renewal_refusal(decision, code, unsettled, observed):
     from memvane.learning import default_renewal
 
     if code in default_renewal.REAPPROVAL:
-        # The old pair stays until the owner's setup or the next plugin version.
+        # Keep the fence until the owner can prove a pair on an allowed retry.
         record(decision, REAPPROVAL_PENDING, observed)
+        # Diagnostic only. The durable observation owns settlement.
         diagnostics.emit('learning.selector.maintenance', outcome='skipped',
                          reason='renewal_reapproval_required', decision=decision)
         return _PUBLISH
@@ -112,7 +121,22 @@ def _settle_renewal_refusal(decision, code, unsettled, observed):
     return unsettled('renewal_refused')
 
 
-def _settle_namespace(project, decision, lease, enable, result, unsettled, *, observed=None):
+def _settle_stopped(project, state, decision, lease, unsettled, observed):
+    from memvane.diagnostics import api as diagnostics
+    from memvane.learning import default_renewal
+
+    try:
+        default_renewal.restore_stopped(project, state, decision['installId'], lease_fd=lease)
+    except ValueError as exc:
+        if str(exc) == default_renewal.MIXED_STATE:
+            return _settle_renewal_refusal(decision, str(exc), unsettled, observed)
+        diagnostics.emit('learning.selector.maintenance', outcome='failed', reason=str(exc)[:80], decision=decision)
+        return unsettled('renewal_refused')
+    # The version stays unpublished so turning learning back on renews the namespace.
+    return _RESTORED
+
+
+def _settle_namespace(project, decision, lease, enable, result, unsettled, *, observed=None, reopen_mixed=None):
     """The namespace step after ``prepare``: ``_PUBLISH`` to publish the running version, else ``_run``'s result.
 
     ``_RESTORED`` when the owner's opt-out only let a stopped renewal restore its old pair.
@@ -124,14 +148,7 @@ def _settle_namespace(project, decision, lease, enable, result, unsettled, *, ob
     state, status = Path(decision['journalPath']).parent, result.get('status')
     if status == 'disabled' and owner._stopped_renewal(decision):
         # Learning is off: the stopped renewal only gets its old pair back; nothing is newly approved.
-        try:
-            default_renewal.restore_stopped(project, state, decision['installId'], lease_fd=lease)
-        except ValueError as exc:
-            diagnostics.emit('learning.selector.maintenance', outcome='failed', reason=str(exc)[:80], decision=decision)
-            return unsettled('renewal_refused')
-        # Done without publishing: the version stays unpublished, so turning
-        # learning back on at this version still renews the namespace.
-        return _RESTORED
+        return _settle_stopped(project, state, decision, lease, unsettled, observed)
     if status not in ('selected', 'preserved'):
         # pending_runtime needs installation/model choice, not an hourly poll.
         return None if status == 'pending_runtime' else unsettled('prepare_status')
@@ -141,7 +158,8 @@ def _settle_namespace(project, decision, lease, enable, result, unsettled, *, ob
         # An interrupted enable settles first; renewal and the selector stay fenced until then.
         owner._teacher_enable(project, decision, lease, recover_only=True)
     try:
-        renewed = default_renewal.renew(project, state, decision['installId'], lease_fd=lease)
+        renewed = default_renewal.renew(project, state, decision['installId'], lease_fd=lease,
+                                        reopen_mixed=reopen_mixed)
     except (ValueError, selector_heal.HealRefused) as exc:
         return _settle_renewal_refusal(decision, str(exc), unsettled, observed)
     if renewed.get('status') == 'teacher_enable_pending':

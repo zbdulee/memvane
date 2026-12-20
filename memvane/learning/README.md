@@ -144,6 +144,14 @@ intent가 남아 있으면 요청을 띄우고, 유지보수는 새 쌍 없이 �
 학습을 다시 켜면 renewal이 다시 돈다. 요청의 `carryoverPending`도 지우지 않으므로 연결이
 끝나지 않은 namespace는 학습을 다시 켜면 연결 갱신을 이어 간다. 되돌린 뒤의 요청은
 `learning_disabled`로 건너뛴다.
+
+renewal intent의 CAS 양쪽에 속하지 않는 실제 승인이나 프로필이 확인되면 파일과
+intent를 유지한다. 유지보수는 현재 버전을 `renewal_reapproval_required`로 한 번 정산하고,
+전역 inventory와 프로젝트 학습 상태에 제외 사유를 남긴다. 이 정산에는 유료 호출과 trainer
+기동이 없다. 허용된 재개에서도 대체 승인·프로필·정책과 승인 측 호스트 projection이
+증명되어야 전역 학습으로 복귀한다. 쌍이 불완전한 버전은 해당 버전에서 제외를 한 번
+정산한다.
+
 기본 grant는 해당 host가 프로젝트에서 선택한 MemVane marketplace와
 출처·설치 바이트에 결속하며 다른 marketplace 항목은 결속하지 않는다.
 다른 host의 사본이 갱신하면 marketplace id·scope·projectPath가 같고 두

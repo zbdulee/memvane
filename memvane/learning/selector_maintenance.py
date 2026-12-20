@@ -738,7 +738,8 @@ def _run(project, *, force=False, incomplete=None):
         global_request = origin == 'global'
         if prior in observation.PENDING and (origin in ('global', 'wake', 'session', 'sync') or not force):
             return True if running == highest else _publish_running(decision, proof, running, unsettled)
-        if not force and prior in (observation.EXECUTION_CHANGED, 'renewal_source_changed', 'pending_runtime'):
+        if not force and prior in (observation.EXECUTION_CHANGED, observation.REAPPROVAL,
+                                   'renewal_source_changed', 'pending_runtime'):
             return True
         enable = _teacher_enable_needed(decision)
         if not force and running == highest and not enable and prior != 'changed':
@@ -758,7 +759,8 @@ def _run(project, *, force=False, incomplete=None):
             from memvane.learning.context_learning.inference_timing import clean
             diagnostics.emit('learning.selector.warm', outcome=result.get('warm'), decision=decision,
                              **clean(result.get('timing')))
-        step = _settle_namespace(project, decision, lease, enable, result, unsettled, observed=observed)
+        step = _settle_namespace(project, decision, lease, enable, result, unsettled, observed=observed,
+                                 reopen_mixed=observation.mixed_reopen_reason(running, highest, prior))
         if step is None and global_request:
             observation.record(decision, 'pending_runtime', observed)
             return True

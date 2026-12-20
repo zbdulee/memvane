@@ -186,6 +186,8 @@ def _renewal_status(ns_root, reason):
             return None
         seen = observation.verdict(decision)
         if seen is not None:
+            if seen == observation.REAPPROVAL_PENDING:
+                return observation.REAPPROVAL
             return 'pending' if seen == 'changed' else seen
         pending = (reason == 'project_scope_renewal_pending' or selector_maintenance._unpublished_version(decision)
                    or host_inventory.stale_project_listing('codex', project))
@@ -628,6 +630,25 @@ def _selector_status(kind, scope, *, manual=False, uses_global=False, selection=
             'usesGlobal': uses_global, 'selectionEnabled': selection, 'reason': reason}
 
 
+def _reapproval_reason(proj_state, project):
+    from memvane.learning import default_enrollment, selector_maintenance
+    from memvane.learning import selector_renewal_observation as observation
+    from . import learning_profile
+
+    if not os.path.lexists(proj_state / learning_profile.RENEWAL):
+        return None
+    try:
+        decision = selector_maintenance._selected_route(project)
+        if decision is None or not default_enrollment.authorized(project, proj_state):
+            return None
+        row = observation.read(decision)
+    except (ResourceDeferred, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+        return None
+    if row is not None and row['reason'] in (observation.REAPPROVAL, observation.REAPPROVAL_PENDING):
+        return observation.REAPPROVAL
+    return None
+
+
 def project_selector_status(groot: Path, proj_state, config, project_root):
     """Read-only selector eligibility matching Recall (``selection_read`` + ``active_for_project``)."""
     from memvane.learning import default_enrollment
@@ -642,7 +663,8 @@ def project_selector_status(groot: Path, proj_state, config, project_root):
             return _selector_status(kind, 'disabled', manual=True, selection=False, reason=reason)
         return _selector_status(kind, 'project', manual=True, selection=selection_ok)
     if not selection_ok:
-        return _selector_status(kind, 'disabled', selection=False, reason=reason)
+        return _selector_status(kind, 'disabled', selection=False,
+                                reason=_reapproval_reason(proj_state, project) or reason)
     if not project_uses_global(config):
         return _selector_status(kind, 'project', selection=True, reason='global_selector_opted_out')
     try:
