@@ -1,0 +1,16 @@
+memvane/learning/tests/integration/test_learning_runtime_resources.py
+  h_42d950683aaaea 2,14-15,129-205
+memvane/learning/tests/scenario/test_selector_optimizer_boundary_1118.py
+  h_42d950683aaaea 6-8,19,166-271
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "a7a21ec51605905e439c42438d10dc4787b27e8b",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
