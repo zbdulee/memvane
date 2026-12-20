@@ -123,7 +123,7 @@ class HistoricalCacheRenewal(FixtureCase):
 
 
 class RenewalBoundaries(RenewalFixture):
-    def test_renewal_each_publish_boundary_fences_then_recovers(self):
+    def test_current_renewal_recovers_each_interrupted_target_write(self):
         write = default_renewal._restore_bytes
         for index in range(len(planning.TARGETS) * 2):
             boundary, after = divmod(index, 2)

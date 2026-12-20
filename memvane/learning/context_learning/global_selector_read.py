@@ -174,7 +174,7 @@ def _inventory_error_reason(ns_root, exc, strict):
 def _renewal_status(ns_root, reason):
     from memvane.learning import default_enrollment, selector_maintenance
     from memvane.learning import selector_renewal_observation as observation
-    from . import host_inventory
+    from . import host_inventory, learning_profile
 
     path = ns_root / default_enrollment.BINDING
     if not os.path.lexists(path):
@@ -184,6 +184,11 @@ def _renewal_status(ns_root, reason):
         decision = selector_maintenance._selected_route(project)
         if decision is None or not default_enrollment.authorized(project, ns_root):
             return None
+        if reason != 'project_scope_renewal_pending':
+            settings = learning_profile.effective_settings(project)
+            # After restoration, an explicit opt-out ends the obligation even if the owner has an unpublished version.
+            if default_enrollment._opted_out(Path(project), settings) == 'disabled':
+                return 'project_settings_disabled'
         seen = observation.verdict(decision)
         if seen is not None:
             if seen == observation.REAPPROVAL_PENDING:

@@ -143,7 +143,8 @@ intent가 남아 있으면 요청을 띄우고, 유지보수는 새 쌍 없이 �
 (`default_renewal.restore_stopped`). 이때 실행 중 버전은 게시하지 않으므로 같은 버전에서
 학습을 다시 켜면 renewal이 다시 돈다. 요청의 `carryoverPending`도 지우지 않으므로 연결이
 끝나지 않은 namespace는 학습을 다시 켜면 연결 갱신을 이어 간다. 되돌린 뒤의 요청은
-`learning_disabled`로 건너뛴다.
+`learning_disabled`로 건너뛴다. 전역 inventory는 intent를 정리한 학습 중단 프로젝트에
+`project_settings_disabled`를 기록한다.
 
 renewal intent의 CAS 양쪽에 속하지 않는 실제 승인이나 프로필이 확인되면 파일과
 intent를 유지한다. 유지보수는 현재 버전을 `renewal_reapproval_required`로 한 번 정산하고,

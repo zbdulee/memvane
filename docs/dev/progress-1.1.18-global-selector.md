@@ -20,6 +20,8 @@ runtime timer의 계정 sweep은 선택 설치에 결속된 기본 학습 namesp
 
 renewal intent는 `shared-policy.json` → `live-selector.json` → 승인 → profile install journal → profile 순으로 CAS 게시한다. intent가 남아 있는 동안 소비를 차단한다. 소유자는 같은 목표를 마저 게시하거나 검증된 이전 쌍으로 역순 복원한다. intent 정리까지 끝난 갱신은 `learning.selector.maintenance`의 `outcome=renewed`에 해당 note를 남긴다. 진단 기록은 갱신 판정에 참여하지 않는다.
 
+학습을 끈 프로젝트는 소유자가 복원 intent를 정리한 뒤 `project_settings_disabled`로 제외한다. 실행 중 버전이 아직 게시되지 않아도 제외 정산을 진행한다.
+
 기존 CAS의 양쪽에 속하지 않는 승인이나 프로필이 확인되면 다른 writer의 파일과 intent를 유지하고, 현재 버전을 `renewal_reapproval_required`로 한 번 정산한다. 전역 inventory는 제외 사유를 세고, 기존 기여 job은 확인 절차를 거쳐 superseded로 정산한다. 프로젝트 상태와 UI는 같은 코드를 표시한다. 제외 정산에는 유료 호출과 trainer 기동이 없다. 새 공식 버전과 `renewal_execution_changed`의 stamp 변경으로 열린 요청은 대체 승인·프로필·정책이 서로 맞고 승인 측 projection까지 증명될 때만 자동 갱신한다. 그 버전에서도 쌍이 불완전하면 제외를 한 번 정산한다.
 
 ## 첫 optimizer group과 재개
