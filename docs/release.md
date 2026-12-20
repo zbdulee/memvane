@@ -117,22 +117,32 @@ release's.
 its mount point and the mount point's device is the image's disk node),
 `detached` (hdiutil does not list the image and the mount point is a
 directory on its parent's device) or `unknown` with the reason. It changes
-nothing from an unknown state, never detaches while the `aged-claude`
-session runs, and prints `"ok": true` (exit 0) only when every step passed;
-otherwise `stopped` names the step and the reason (`unknown`, `session`,
-`busy` or `failed`). `aged-volume --action state` prints both volumes.
+nothing from an unknown state and never detaches while the `aged-claude`
+session runs. Right before a detach it reads the volume again and detaches
+the image's own disk node from that read; a volume that changed in between
+stops the run as `unknown`. A session listing (`screen -ls`) it cannot read
+stops the detach as `blocked`. It prints `"ok": true` (exit 0) only when
+every step passed; otherwise `stopped` names the step and the reason
+(`unknown`, `blocked`, `session`, `busy` or `failed`). One run at a time
+holds `AGED`. `aged-volume --action state` prints both volumes, also while
+`create` has not finished.
 
 `aged-bundle` checks the bundle the `aged-claude` session runs and writes
 `AGED/bundle-CHECK.json` (`CHECK` names the check). Without `--commit` it
 compares with the install commit recorded in `AGED/aged-install.json`; a
 check that prints `"status": "PASS"` records its commit there. It refuses a
 commit whose `plugin.json` version is not the newest release tag the commit
-contains (`BLOCKED` before anything is read). It takes the one enabled
-project-scope MemVane entry of `claude plugin list --json` in the fixture
-whose `projectPath` is the fixture, requires the session's `claude`
-processes to mark that entry's `installPath` and no other MemVane bundle
-root in the plugin cache as in use, and compares that root's files with the
-commit (as `identity` does). With `--label` it also reads the install log's
+contains, and while no install commit is recorded (the preparation) a
+commit whose version is not the version of the release `prepare` recorded
+in `AGED/plan.json` (`BLOCKED` before anything is read). It takes the one
+enabled project-scope MemVane entry of `claude plugin list --json` in the
+fixture whose `projectPath` is the fixture and the one `screen` session
+named `aged-claude`. The session's window 0, where prompts are pasted, must
+run one `claude` process whose working directory is the fixture and which
+marks that entry's `installPath` and no other MemVane bundle root in the
+plugin cache as in use. Every file of that root must be the commit's file,
+documents included, and its `package.json` version the commit's. With
+`--label` it also reads the install log's
 `recall` rows of the label's five question prompts and of the three edit
 prompts of the label's attempt record (`promptSha256`): each prompt has a
 row and every row carries the commit's `pluginVersion`. It prints
@@ -142,9 +152,9 @@ root, file or row it cannot read is `BLOCKED`, and other bundle files are
 
 1. Ship the fixture into a new record directory:
    `prepare --remote USER@HOST --commit TAG --out AGED`, `TAG` the commit of
-   the last release's tag. It records that commit in `AGED/plan.json` and
-   does not check the installed version; the bundle checks use the install
-   commit instead. It writes
+   the last release's tag. It records that commit in `AGED/plan.json`; the
+   onboarding bundle check in step 3 takes only a bundle of that release's
+   version. It writes
    `AGED/plan.json` (`cards`, `roles`, `remoteFixture` and the RS-core
    prompts). A non-empty `forbiddenEnv` leaves the fixture unshipped (exit 1).
 2. Move it onto a volume:
@@ -152,8 +162,13 @@ root, file or row it cannot read is `BLOCKED`, and other bundle files are
    It creates the fixture and spacer images, attaches the fixture image,
    moves the shipped fixture onto it, sets `remoteFixture` in
    `AGED/plan.json` to the fixture's path on the volume and prints it as
-   `fixturePath`. A stopped run resumes with the same command and no
-   `--images` or `--name`. `aged-send` stages prompt files and window
+   `fixturePath`. It refuses an image it did not create: each image it
+   creates gets an `.aged-owner` file beside it with the token of
+   `AGED/aged-volume.json`. The fixture is copied into a temporary directory
+   of the run on the volume, compared with the shipped fixture, renamed into
+   place, and only then removed from its shipped path; a run that stops
+   removes only its own temporary copy. A stopped run resumes with the same
+   command and no `--images` or `--name`. `aged-send` stages prompt files and window
    hardcopies in the parent of `remoteFixture`, the volume root, outside the
    project.
 3. In the fixture directory on the account, install the Claude plugin at
@@ -164,7 +179,8 @@ root, file or row it cannot read is `BLOCKED`, and other bundle files are
    `aged-bundle --remote USER@HOST --out AGED --commit PREV --check onboard`
    passes and records `PREV` as the install commit; otherwise the
    preparation stops. `PREV` is the head of the account's marketplace clone
-   right after the install.
+   right after the install, and its `plugin.json` version is the version of
+   `TAG`.
 4. Onboard, in this order:
    1. Check that the session shows its input line and no permission or
       trust screen.
@@ -229,8 +245,8 @@ root, file or row it cannot read is `BLOCKED`, and other bundle files are
 A machine restart detaches both images. Before the next label,
 `aged-volume --remote USER@HOST --out AGED --action attach` attaches the
 spacer, then the fixture image, and the `aged-claude` session starts again.
-When old smoke runs are cleaned from the account, the AGED images and their
-mount points under `IMAGES`, the fixture on the volume and its install
+When old smoke runs are cleaned from the account, the AGED images, their
+`.aged-owner` files and their mount points under `IMAGES`, the fixture on the volume and its install
 directory `~/.local/state/memvane/v2/installs/<installId>/` are kept.
 
 ### Q1 RS-AGED
@@ -294,9 +310,14 @@ is never reused: its prompt hashes and attempt records belong to that run.
    plugin in the AGED fixture by the README update steps), then restart the
    `aged-claude` session so its hooks are the updated plugin's.
 3. After the update, once the account's MemVane processes run only the new
-   release: the same commands with `--commit NEW`, the checks `A1116-root`
-   and `A1116-rows` and `--label A1116`. The passing `A1116-root` records
-   `NEW` as the install commit, the `PREV` of the next release's Q1.
+   release: the same commands with `--label A1116`. The two `aged-bundle`
+   checks take `--commit NEW`:
+   `aged-bundle --remote USER@HOST --out AGED --commit NEW --check A1116-root`
+   before `aged-prompts`, and
+   `aged-bundle --remote USER@HOST --out AGED --commit NEW --check A1116-rows --label A1116`
+   after `aged-collect`; `aged-prompts`, `aged-run` and `aged-collect` take no
+   `--commit`. The passing `A1116-root` records `NEW` as the install commit,
+   the `PREV` of the next release's Q1.
 
    An `aged-bundle` check that does not print `"status": "PASS"` records Q1
    as `BLOCKED`.
