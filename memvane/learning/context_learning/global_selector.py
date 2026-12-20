@@ -568,6 +568,10 @@ def _execute_cycle_locked(groot: Path, *, home, now, live_clock, force_check, tr
     scan = {'seq': schedule.get('scheduleSeq', 0), 'clock': time.time if live_clock else (lambda: now),
             'preserve': None}
     family = _target_family(groot, strict=True)
+    rollback = recovery.reconcile_apply_rollback(groot, now)
+    if rollback is not None:
+        return _after_activation(groot, home=home, now=now, result=rollback, scan=scan,
+                                 completed=completed, family=family)
     eligible = _read_inventory(groot, home, now, family, schedule, scan)
     # A due block is open work again before the inventory, in this pass's family only.
     wake.rearm(groot, now, family or (eligible[0]['family'] if eligible else recovery.due_block_family(groot, home, now)))

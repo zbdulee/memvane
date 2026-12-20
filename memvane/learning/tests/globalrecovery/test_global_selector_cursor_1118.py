@@ -1,12 +1,15 @@
 """Global completion after interruption, with the product cursor and ledger writers."""
+from contextlib import ExitStack, contextmanager
 import fcntl
 import inspect
 import json
 import os
+import pathlib
 from pathlib import Path
 import shutil
 import sys
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from memvane.diagnostics.event_log import read as read_events
@@ -15,6 +18,7 @@ from memvane.learning.context_learning import global_selector as selector
 
 from memvane.learning.context_learning import global_selector_apply as apply
 from memvane.learning.context_learning import global_selector_recovery as recovery
+from memvane.learning.context_learning import global_selector_rules as rules
 from memvane.learning.context_learning import local_cycle
 from memvane.learning.context_learning import training_cursor
 from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture, Interrupted
@@ -27,6 +31,35 @@ from tests.support.released_writer import ROOT
 def _save_head(path):
     path.write_bytes(b'global fixture head')
     path.chmod(0o600)
+
+
+@contextmanager
+def _renumber_devices():
+    from memvane.learning.context_learning import project_scope
+
+    class RebootedStat:
+        def __init__(self, info):
+            self.info = info
+
+        def __getattr__(self, key):
+            return getattr(self.info, key)
+
+        @property
+        def st_dev(self):
+            return self.info.st_dev + 7919
+
+    with ExitStack() as booted:
+        accessors = (os, getattr(pathlib, '_NormalAccessor', None))
+        for target, names in zip(accessors, (('stat', 'lstat', 'fstat'), ('stat', 'lstat'))):
+            if target is None:
+                continue
+            for name in names:
+                original = getattr(target, name)
+                booted.enter_context(patch.object(target, name, side_effect=(
+                    lambda *a, _original=original, **k: RebootedStat(_original(*a, **k)))))
+        booted.enter_context(patch.dict(project_scope._MODEL_CACHE, clear=True))
+        booted.enter_context(patch.object(runtime_work, 'BACKGROUND_BUNDLE', runtime.background_bundle()))
+        yield
 
 
 def _interrupt_start(root, job_id, family, refs, evidence, view, now, boundary):
@@ -367,6 +400,175 @@ assert _write_cursor_boundary(json.loads(sys.argv[1]), sys.argv[2]) == [0]
                 return {'schema_version': 1, 'status': 'trained'}, {}
 
         return RemainingGroup()
+
+    def _dispatch_after_reboot(self, trainer_factory):
+        path = self.queue.root / 'runtime-worker.lock'
+        self.assertEqual(self.offer(), 'queued')
+        before = self.queue.pending()
+        fd = runtime.coordination_lock(path)
+        try:
+            info = os.fstat(fd)
+            with patch.object(runtime_work, 'WakeQueue', return_value=self.queue), \
+                    patch.object(os, 'fstat', return_value=SimpleNamespace(
+                        st_dev=info.st_dev + 1, st_ino=info.st_ino)):
+                with self.assertRaisesRegex(ValueError, 'runtime_lease_changed'):
+                    runtime_work.main(['worker', str(fd)], execute=lambda _: self.fail('mismatched lease dispatched'))
+        finally:
+            os.close(fd)
+        self.assertEqual(self.queue.pending(), before)
+        self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(0,)])
+
+        def drain(queue, lease, *, execute, **_callbacks):
+            return runtime_work.drain(queue, execute=execute, lease_fd=lease, ready=lambda: True,
+                                      wall=lambda: self.now, clock=lambda: self.tick, max_runs=1)
+
+        with _renumber_devices(), patch.object(runtime_work, 'WakeQueue', return_value=self.queue), \
+                patch.object(runtime_work, '_drain_and_rewake', side_effect=drain), \
+                patch.object(selector, 'run_cycle', side_effect=lambda **kw: self.cycle(
+                    trainer_factory=trainer_factory, **kw)):
+            fd = runtime.coordination_lock(path)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertNotEqual(os.fstat(fd).st_dev, info.st_dev)
+            self.assertEqual(runtime_work.main(['worker', str(fd)], execute=selector.run_wake), 0)
+        self.assertEqual(self.queue.pending(), [])
+
+    def test_reboot_preserves_cursor_and_apply_recovery(self):
+        for version in ('current', 'v1.1.17'):
+            for journal in (False, True):
+                with self.subTest(writer=version, completed_journal=journal):
+                    self._fresh_ledger()
+                    if not journal:
+                        job = self._seed_cursor(version, 'after_yield')
+                        self.advance(max(0., self.ledger_due() - self.now))
+                    elif version == 'v1.1.17':
+                        job = self.release_receipt(activate=True, boundary='activated')
+                    else:
+                        with self.assertRaises(Interrupted):
+                            self.cycle(force_check=True, fault=self._stop_at('activated'))
+                        job = apply.read_journal(self.selector)['cycle_id']
+                    self.assertEqual(apply.read_journal(self.selector) is not None, journal)
+                    seen = []
+                    self._dispatch_after_reboot(lambda _: self._resume_second_group(seen))
+                    self.assertEqual(seen, [] if journal else [(job, 1)])
+                    self.assertEqual(self.calls('SELECT job_id,status FROM global_jobs'), [(job, 'applied')])
+                    self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(1,)])
+                    self.assertEqual(apply.read_journal(self.selector)['new_pointer'], apply.read_pointer(self.selector))
+
+    def _write_rollback_boundary(self, boundary, incumbent):
+        if boundary == 'legacy_rollback':
+            return self.release_receipt(activate=True, boundary=boundary)
+        failed = self.verifier(fail_activate='fixture_activation_refused')
+        for _ in range(apply.FAILURE_LIMIT - 1):
+            result = self.cycle(force_check=True, load_verifier=failed)
+            self.assertEqual(result['status'], 'apply_deferred')
+        job = result['cycle_id']
+        write = apply.put_private
+
+        def interrupt(path, value):
+            marker = path.name == rules.APPLY_JOURNAL and value.get('phase') == 'rolling_back'
+            if marker and boundary == 'before_intent':
+                raise Interrupted()
+            write(path, value)
+            restored = path.name == rules.POINTER_NAME and value == incumbent
+            if (marker and boundary == 'after_intent') or (restored and boundary == 'after_restore'):
+                raise Interrupted()
+
+        with patch.object(apply, 'put_private', side_effect=interrupt):
+            with self.assertRaises(Interrupted):
+                self.cycle(force_check=True, load_verifier=failed)
+        return job
+
+    def _assert_rollback_recovery(self, boundary):
+        self.assertEqual(self.cycle(force_check=True)['status'], 'applied')
+        incumbent = apply.read_pointer(self.selector)
+        self.add_gold()
+        job = self._write_rollback_boundary(boundary, incumbent)
+        row = apply.read_journal(self.selector)
+        self.assertEqual(row['cycle_id'], job)
+        self.assertEqual(row['phase'], 'pointer_committed' if boundary in ('legacy_rollback', 'before_intent')
+                         else 'rolling_back')
+        failures = apply.FAILURE_LIMIT - int(boundary == 'legacy_rollback')
+        self.assertEqual(row['failures'], failures)
+        self.assertEqual(apply.readable(self.selector), incumbent)
+        before = len(self.train_calls), len(self.verify_calls), self.calls('SELECT count(*) FROM global_consumption')
+        writes = []
+        write = apply.put_private
+
+        def observe(path, value):
+            if path.name == rules.POINTER_NAME:
+                writes.append(value)
+            return write(path, value)
+
+        with patch.object(apply, 'put_private', side_effect=observe):
+            self.assertEqual(self.cycle(force_check=True)['status'], 'apply_blocked')
+        self.assertEqual(writes, [] if boundary in ('after_restore', 'legacy_rollback') else [incumbent])
+        self.assertEqual(apply.read_pointer(self.selector), incumbent)
+        final = apply.read_journal(self.selector)
+        self.assertEqual((final['phase'], final['reason'], final['failures']),
+                         ('rejected', 'fixture_activation_refused', failures))
+        self.assertEqual(self.calls('SELECT status FROM global_jobs WHERE job_id=?', (job,)), [('blocked',)])
+        self.assertEqual(self.calls('SELECT status FROM global_cycles WHERE cycle_id=?', (job,)), [('rejected',)])
+        self.assertEqual((len(self.train_calls), len(self.verify_calls),
+                          self.calls('SELECT count(*) FROM global_consumption')), before)
+
+    def _assert_supersession_recovery(self, version, boundary):
+        from memvane.diagnostics import api as diagnostics
+
+        self.assertEqual(self.cycle(force_check=True)['status'], 'applied')
+        incumbent = apply.read_pointer(self.selector)
+        self.add_gold()
+        if version == 'v1.1.17':
+            job = self.release_receipt(activate=True, boundary='intent')
+        else:
+            with self.assertRaises(Interrupted):
+                self.cycle(force_check=True, fault=self._stop_at('intent'))
+            job = apply.read_journal(self.selector)['cycle_id']
+        self.assertEqual(apply.read_journal(self.selector)['phase'], 'intent')
+        counts = len(self.train_calls), self.calls('SELECT count(*) FROM global_consumption')
+        family = selector._target_family(self.selector, strict=True)
+        consumed = selector._consumed_keys(self.selector)
+
+        def close_revoked():
+            return recovery.older_complete_batch(self.selector, family, [], consumed, None, self.now)
+
+        target, name = {'reject': (recovery, '_reject_orphan_journal'),
+                        'schedule': (selector, '_write_schedule'),
+                        'ledger': (diagnostics, 'emit')}[boundary]
+        write = getattr(target, name)
+
+        def interrupt(*args, **kwargs):
+            write(*args, **kwargs)
+            raise Interrupted()
+
+        moved = self.root.with_name(self.root.name + '-revoked')
+        self.root.rename(moved)
+        try:
+            self.assertEqual(close_revoked().reason, 'global_contributor_unverified')
+            due, = self.calls('SELECT retry_at FROM global_jobs WHERE job_id=?', (job,))[0]
+            self.advance(due - self.now)
+            with patch.object(target, name, side_effect=interrupt):
+                with self.assertRaises(Interrupted):
+                    close_revoked()
+            self.assertEqual(apply.read_journal(self.selector)['phase'], 'rejected')
+            self.assertEqual(close_revoked(), None)
+        finally:
+            moved.rename(self.root)
+        self.assertEqual(apply.read_pointer(self.selector), incumbent)
+        self.assertEqual(self.calls('SELECT job_id,status FROM global_jobs ORDER BY rowid'),
+                         [(incumbent['cycle_id'], 'applied'), (job, 'superseded')])
+        self.assertEqual(self.calls('SELECT status FROM global_cycles WHERE cycle_id=?', (job,)), [('rejected',)])
+        self.assertEqual((len(self.train_calls), self.calls('SELECT count(*) FROM global_consumption')), counts)
+
+    def test_supersession_and_apply_restore_boundaries_settle(self):
+        for boundary in ('before_intent', 'after_intent', 'after_restore', 'legacy_rollback'):
+            with self.subTest(boundary=boundary):
+                self._fresh_ledger()
+                self._assert_rollback_recovery(boundary)
+        for version in ('current', 'v1.1.17'):
+            for boundary in ('reject', 'schedule', 'ledger'):
+                with self.subTest(writer=version, boundary=boundary):
+                    self._fresh_ledger()
+                    self._assert_supersession_recovery(version, boundary)
 
     def test_same_second_yield_retry_uses_durable_cursor_progress(self):
         for version in ('current', 'v1.1.17'):

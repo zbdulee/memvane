@@ -30,6 +30,7 @@ const PHASE_LABEL: Record<string, string> = {
   intent: '전환 준비',
   prepared: '로드 검증 완료',
   pointer_committed: '포인터 교체 중',
+  rolling_back: '기존 모델 복원 중',
   activated: '활성화 완료',
   rejected: '미적용',
 };

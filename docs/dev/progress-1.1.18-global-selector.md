@@ -32,6 +32,8 @@ renewal intent는 `shared-policy.json` → `live-selector.json` → 승인 → p
 
 집계되는 trainer 실패가 시도 상한에 도달하면 연속 실패 수와 관계없이 `trainer_attempts_exhausted`의 최종 `blocked`로 정산한다. 상한을 채운 열린 작업은 검증된 완료 증거로 정산을 이어 간다. 완료 증거가 없으면 최종 `blocked`로 닫고 trainer를 추가로 기동하지 않는다.
 
+적용을 되돌릴 때 `global-apply.json`에 실패 사유와 `rolling_back` 단계를 기록하고 기존 포인터를 복원한다. 활성화 실패가 한도에 닿으면 횟수를 먼저 기록한다. 중단 후에는 적용 저널과 포인터를 대조해 복원을 끝내고 job을 `blocked`로 정산한다. 이때 후보를 다시 게시하거나 trainer를 기동하지 않는다.
+
 실제로 기동한 전역 trainer slice마다 고유한 `attemptId`를 발급한다. `learning.global_selector`의 기동·첫 group 커밋·종료 이벤트는 같은 `jobId`와 `attemptId`를 사용한다. 종료 이벤트의 `nextGroup`은 디스크의 커밋된 cursor에서 읽는다. 판정은 trainer 이벤트를 읽지 않는다. `prepareMs`는 adapter 진입에서 group 0 계산 진입까지, `firstGroupMs`는 계산 진입에서 cursor 커밋까지의 시간이다. `admissionToFirstCommitMs`는 부모가 trainer lease를 얻은 시점부터 잰다.
 
 128 사례의 준비·첫 group 시간과 RSS 반납은 실측 항목이다. 기본 trainer 감독 예산은 120초다. runtime metadata probe 30초를 포함하면 캐시 경로의 명목 예산은 약 150초다. cold 증명의 추가 probe와 smoke를 포함한 명목 예산은 약 300초다. 해시, OS 스케줄 지연, 회수와 index latch 시간은 별도 관측한다.
@@ -105,7 +107,7 @@ renewal intent는 `shared-policy.json` → `live-selector.json` → 승인 → p
 | J11 | C/17 · 마지막 cursor → 최종 artifact → `candidate.completed.json` → trainer 임시 receipt → `train.json` → trained SQL의 각 경계에서 중단 | 검증된 완료 cursor 또는 trained 증거로 재개 → 완료; 이후 실행 0, 검증된 artifact 해시 유지. 임시 receipt만으로는 성공 마감 0. | `test_completed_cursor_and_receipt_boundaries_do_not_retrain` / run-recovery |
 | J12 | C/17 · trained 원장 → 일정 hint → apply intent → resident prepare → prepared 저널 → 포인터 → `pointer_committed` → resident activate → activated 저널의 각 경계 | apply만 재개하여 완료, 학습 실행 0. 포인터 교체 한 번, 활성 journal과 포인터 일치. resident 재기동 변형 포함. | `test_each_apply_boundary_recovers_without_trainer` / run-recovery |
 | J13 | C/17 · 활성 저널 뒤 소비·job/cycle 정산 전·중·후, 이후 schedule 및 wake ACK 중단 | 완료 정산을 멱등 수행, 소비 키는 각각 1행, 실행 0. 잔여 gold가 있으면 다음 예약 1. | `test_activation_then_consumption_and_ack_are_idempotent` / run-recovery |
-| J14 | C/17 · superseded 처리에서 미커밋 journal reject → schedule hint → DB close 사이, 또는 적용 롤백에서 incumbent 포인터 복원 → reject 사이 | 미커밋 cycle 하나만 superseded, 적용 실패는 `blocked`로 완료 정산. 기존 활성 포인터 보존, 실행 0. | `test_supersession_and_apply_restore_boundaries_settle` / run-recovery |
+| J14 | C/17 · superseded 처리의 미커밋 journal reject → schedule hint → DB close. 적용 실패 한도에서 `rolling_back` 쓰기 전, 쓴 뒤 복원 전, incumbent 복원 뒤 정산 전. 태그의 `pointer_committed` 저널과 복원된 incumbent도 복구한다. | 미커밋 cycle 하나만 superseded. 적용 실패는 `blocked`로 정산하고 기존 활성 포인터와 기록된 실패 횟수를 보존한다. 실패 후보 재게시와 trainer 기동 각 0. | `test_supersession_and_apply_restore_boundaries_settle` / run-recovery |
 | J15 | C/17 · 같은 초, artifact 바이트가 같은 서로 다른 case batch / 동일 batch 재호출 | 다른 `job_id` 2개, 소비 키 고유, 각 batch 실행 1. 동일 batch 재호출 실행 0. | `test_same_second_same_artifact_distinguishes_jobs_by_evidence` / run-recovery |
 | J16 | C/17 · 재부팅으로 프로젝트/namespace 파일 `st_dev`만 바뀜, partial cursor와 완료 journal을 각각 준비 | partial 작업 재개 1·완료, 완료 작업 실행 0·정산. fd와 path가 한 프로세스 안에서 달라지는 대조는 진행 0. | `test_reboot_preserves_cursor_and_apply_recovery` / run-recovery |
 | J17 | 17 → C · 열린 `queued`·`deferred_priority` job에 재개 파일 없음, 또는 기존 superseded와 유효한 미소비 gold | 현재 선택과 일치하는 열린 작업 재개 1·완료. 다른 batch로 교체되는 작업은 superseded, 실행 0. 기존 superseded는 유효한 현재 batch가 같은 ID를 고른 경우에만 새 실행 1. | `test_v1117_open_jobs_without_cursor_follow_batch_selection` / run-recovery |

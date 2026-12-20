@@ -467,6 +467,20 @@ def _reconcile_activated_journal(groot: Path, now: float):
     return pointer['completed_at_epoch']
 
 
+def reconcile_apply_rollback(groot, now):
+    journal = apply_mod.read_journal(groot)
+    if journal is None or journal['phase'] not in ('rolling_back', 'pointer_committed', 'rejected'):
+        return None
+    if journal['phase'] == 'rejected':
+        job = owner._job_state(groot, journal['cycle_id'])
+        if journal.get('reason') == 'superseded' or job is None or job[0] not in rules.OPEN_JOB_STATUSES:
+            return None
+    result = apply_mod.resume_rollback(groot, journal['apply_id'])
+    if result is not None:
+        _record_apply_blocked(groot, journal['cycle_id'], result, now)
+    return result
+
+
 def _resume_pending_commit(groot: Path, policy: dict, load_verifier, fault, now: float, *, home=None):
     journal = apply_mod.read_journal(groot)
     if journal is None or journal['phase'] in ('activated', 'rejected'):
