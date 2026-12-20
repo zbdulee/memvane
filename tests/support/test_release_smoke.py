@@ -1774,7 +1774,8 @@ elif args[0] == 'attach':
     state['attached'][args[-1]] = args[args.index('-mountpoint') + 1]
 elif args[0] == 'detach':
     if args[1] in state.get('busy', []):
-        sys.stderr.write('hdiutil: couldn\'t unmount "disk9" - Resource busy\n')
+        # As on a Korean account: the error text is localized whatever the locale variables say.
+        sys.stderr.write('hdiutil: couldn\'t unmount "disk9" - \ub9ac\uc18c\uc2a4 \uc0ac\uc6a9 \uc911\n')
         sys.exit(16)
     state['attached'] = {image: point for image, point in state['attached'].items() if point != args[1]}
 STATE.write_text(json.dumps(state))

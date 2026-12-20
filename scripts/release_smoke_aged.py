@@ -870,7 +870,8 @@ def change(which, want):
         code, _out, err = hdiutil('detach', mount)
     if state(image, mount)['state'] == want:
         return None
-    busy = code != 0 and 'busy' in err.lower()
+    # hdiutil words the error in the account's language; its exit code 16 is EBUSY.
+    busy = code == 16
     return {'reason': 'busy' if busy else 'failed', 'detail': err.strip()[:200]}
 
 def create():
