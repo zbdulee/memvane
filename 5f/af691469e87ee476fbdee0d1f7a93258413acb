@@ -1,0 +1,14 @@
+memvane/learning/context_learning/global_selector_read.py
+  h_42d950683aaaea 187-190,193
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "5faf691469e87ee476fbdee0d1f7a93258413acb",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
