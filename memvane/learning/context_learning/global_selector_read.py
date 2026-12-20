@@ -184,16 +184,13 @@ def _renewal_status(ns_root, reason):
         decision = selector_maintenance._selected_route(project)
         if decision is None or not default_enrollment.authorized(project, ns_root):
             return None
-        if reason != 'project_scope_renewal_pending':
-            settings = learning_profile.effective_settings(project)
-            # After restoration, an explicit opt-out ends the obligation even if the owner has an unpublished version.
-            if default_enrollment._opted_out(Path(project), settings) == 'disabled':
-                return 'project_settings_disabled'
+        # After restoration, an explicit opt-out ends the obligation even if the owner has an unpublished version.
+        if (reason != 'project_scope_renewal_pending'
+                and default_enrollment._opted_out(Path(project), learning_profile.effective_settings(project)) == 'disabled'):
+            return 'project_settings_disabled'
         seen = observation.verdict(decision)
         if seen is not None:
-            if seen == observation.REAPPROVAL_PENDING:
-                return observation.REAPPROVAL
-            return 'pending' if seen == 'changed' else seen
+            return {observation.REAPPROVAL_PENDING: observation.REAPPROVAL, 'changed': 'pending'}.get(seen, seen)
         pending = (reason == 'project_scope_renewal_pending' or selector_maintenance._unpublished_version(decision)
                    or host_inventory.stale_project_listing('codex', project))
         if pending:
