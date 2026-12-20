@@ -1,0 +1,30 @@
+docs/dev/progress-1.1.18-global-selector.md
+  h_42d950683aaaea 35-36,110
+memvane/learning/README.md
+  h_42d950683aaaea 552
+memvane/learning/context_learning/global_selector.py
+  h_42d950683aaaea 571-574
+memvane/learning/context_learning/global_selector_apply.py
+  h_42d950683aaaea 159-160,349-356,358-367,369,431,433-434,444-478,491-492,514-515,528-529,543-545,628-629
+memvane/learning/context_learning/global_selector_recovery.py
+  h_42d950683aaaea 470-483
+memvane/learning/context_learning/global_selector_rules.py
+  h_42d950683aaaea 58
+memvane/learning/tests/globalrecovery/test_global_selector_cursor_1118.py
+  h_42d950683aaaea 2,7,12,21,36-64,404-572
+memvane/learning/tests/integration/global_admission_fixture.py
+  h_42d950683aaaea 34,36,41,51,60-67,76-117,221,229
+ui/src/components/GlobalSelectorSection.tsx
+  h_42d950683aaaea 33
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "d7f653f1ab1f8a6fcc85a5748f0be43718a8de93",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
