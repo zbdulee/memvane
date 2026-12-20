@@ -113,3 +113,18 @@ class StagePromptSnapshotTests(unittest.TestCase):
         rule, = [line for line in prompt.splitlines() if 'absence statement' in line]
         self.assertEqual(rule, ABSENCE)
         self.assertNotIn('absent from the document', prompt)
+
+    def test_released_verify_template_renders_the_v1_1_17_prompt(self):
+        # SHA-256 of `_VERIFY_PROMPT_TEMPLATE` at tag v1.1.17.
+        released = '573bd3341f756dcd04038934703325c888076b17d2164245367ec36f72a63dc5'
+        payload = {'card': {'path': 'concepts/x.md', 'content': 'CARD'},
+                   'sources': [{'path': 'docs/x.md', 'content': 'BODY', 'truncated': False},
+                               {'path': 'docs/helper.md', 'content': 'HELPER', 'truncated': True}]}
+        (template, prompt), = lib.released_verify_prompts(payload)
+        self.assertEqual(template, released)
+        current = lib.planned_verify_invocation('claude', payload)
+        self.assertNotEqual(template, current['template'])
+        self.assertNotEqual(prompt, current['prompt'])
+        changed = {**payload, 'sources': [payload['sources'][0], {**payload['sources'][1], 'content': 'OTHER'}]}
+        (_, other), = lib.released_verify_prompts(changed)
+        self.assertNotEqual(other, prompt)

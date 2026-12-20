@@ -8,12 +8,13 @@
 - 일반 첫 검수와 소급 첫 검수(`_retroReview`)는 입력 대조가 없어, 다음 호출에서 현재 템플릿을 쓴다.
 - 자동 2차 검수(`_autoReverify`)는 예약 때 저장한 입력(`input`)과 현재 예측 입력을 `wiki_verify_worker._invoke_review_plan`에서 대조한다.
   - 템플릿이 같으면 모든 필드가 같아야 실행한다(1.1.17 C01).
-  - 템플릿이 다르면 렌더링된 프롬프트 hash와 템플릿 hash를 뺀 나머지(엔진·선택 모드·adapter·모델·effort·`maxSourceChars`)가 같을 때 현재 입력으로 한 번 실행한다(`_effective_verify_input`). 프롬프트에 들어가는 카드 바이트와 원문 revision은 그 앞에서 `expectedTargetHash`·`sourceRevisions` 대조가 따로 확인한다.
+  - 템플릿이 다르면 두 조건을 모두 만족할 때 현재 입력으로 한 번 실행한다(`_effective_verify_input`). 첫째, 기록된 템플릿이 이전 출시 템플릿(`lib._RELEASED_VERIFY_TEMPLATES`, 현재 v1.1.17)이고 그 템플릿으로 현재 카드와 모든 원문(모델이 적은 보조 파일 포함)을 렌더링한 hash가 기록된 프롬프트 hash와 같다. 둘째, 프롬프트·템플릿 hash를 뺀 나머지(엔진·선택 모드·adapter·모델·effort·`maxSourceChars`)가 같다. 카드 바이트와 원문 revision은 그 앞에서 `expectedTargetHash`·`sourceRevisions` 대조도 확인한다.
   - 유료 호출 뒤 관측 입력도 같은 현재 입력과 대조한다. 그래서 그 호출의 판정은 버려지지 않는다.
-  - 다른 필드가 하나라도 다르면 호출 0으로 `done/auto_reverify_stopped`가 되고, 영수증은 `verify_input_changed`로 남는다.
+  - 보조 원문이나 다른 필드가 하나라도 다르면 호출 0으로 `done/auto_reverify_stopped`가 되고, 영수증은 `verify_input_changed`로 남는다.
 - 저장된 판정(`_verdict`)이 있는 행은 호출 없이 그 판정으로 게시를 재개한다.
-- 환경 대기(`deferred/auto_environment_wait`) 행은 CLI 환경 hash가 바뀌면 다시 claim되고, 위 규칙으로 실행된다. 환경이 그대로면 템플릿과 무관하게 대기한다.
+- 환경 대기(`deferred/auto_environment_wait`) 행은 CLI 환경 hash가 영수증의 `failedEnvironments`에 없거나, 영수증의 `deferredBundle`이 실행 중인 번들 버전과 다르면 같은 행으로 다시 claim되고 위 규칙으로 실행된다(`verify_queue.auto_deferred_reviews`). 대기로 들어갈 때와 재개할 때 영수증에 현재 번들 버전을 쓰므로, hash가 그대로인 환경의 재확인은 번들 버전마다 한 번이다. 재확인에서 다시 시작 전 부재(127 두 번)면 호출 0으로 대기로 돌아가고, 같은 번들·같은 환경에서는 더 시작하지 않는다.
 - dedup은 유효한 저장 판정(`dedup_pairs.payload._review`)과 억제(`suppressions('dedup')`)를 재사용하고, 판정이 없는 쌍만 다음 호출에서 현재 템플릿을 쓴다.
+- 유료 응답을 받은 뒤 판정(`_verdict`) 저장 전에 프로세스가 죽으면, 회수된 행이 기존 유료 예약 규칙(`source_results`의 두 번째 진입 허용)에 따라 한 번 더 호출될 수 있다. 이 경로는 템플릿 변경과 무관하게 있고, 세 번째 진입은 없다.
 
 ## 조합표
 
@@ -25,13 +26,16 @@
 | V2 | 큐에 있는 J1(미실행) | 현재 템플릿으로 실행, `verified` | 1 | 같은 시험 |
 | V3 | 큐에 있는 J2, 판정 미저장, 템플릿만 다름 | 현재 템플릿으로 실행, J2 `done/verified`, J3 0 | 1 | 같은 시험 |
 | V3b | V3과 같고, 현재 버전에서 판정 기록 뒤 게시 직전 중단 | 저장 판정으로 게시 재개 | 1(재개 0) | 같은 시험 |
-| V4 | `deferred/auto_environment_wait` J2 | 같은 환경이면 대기 유지·호출 0. 환경이 바뀌면 현재 템플릿으로 실행, `verified` | 0 → 1 | 같은 시험 |
+| V4 | `deferred/auto_environment_wait` J2, CLI 파일은 그대로 두고 의존성만 복구(환경 hash 그대로) | 업그레이드 뒤 첫 pass에서 같은 행 재확인, 현재 템플릿으로 실행, `verified` | 1 | 같은 시험 |
 | V6 | J1 판정 `pass` 저장, 게시 전 중단 | 호출 없이 게시, `verified` | 0 | 같은 시험 |
 | V5 | 큐에 있는 J2, 템플릿과 `maxSourceChars`가 함께 다름 | `done/auto_reverify_stopped`, 영수증 `verify_input_changed`, 카드 `generated`·바이트 그대로 | 0 | `test_template_and_another_input_change_still_stop_before_charging` |
+| V8 | V4와 같고 CLI가 여전히 시작 전 부재 | 같은 행 재확인 1회(시작 2, 유료 0) 뒤 대기, 이후 pass 시작 0. 환경 hash가 바뀌면 실행, `verified` | 0 → 1 | `test_waiting_review_with_a_still_missing_cli_rechecks_once_per_bundle` |
+| V9 | 큐에 있는 J2 두 개, 둘 다 `sources`에 보조 파일. 하나만 보조 파일이 바뀜 | 바뀐 쪽 `done/auto_reverify_stopped`·영수증 `verify_input_changed`·`generated`·바이트 그대로, 그대로인 쪽 실행·`verified` | 1 | `test_changed_helper_source_stops_a_waiting_review_before_charging` |
 | V7 | 소급 첫 검수(`_retroReview`) J1이 CLI 부재로 `auto_environment_wait` | 환경이 바뀌면 현재 템플릿으로 실행, `verified` | 1 | `test_retroactive_first_review_from_the_release_runs_with_the_current_template` |
 | D1 | dedup 쌍 판정 기록 뒤 종결 전 중단(`verdict_recorded`) | 저장 판정으로 종결, 큐 0, 카드 바이트 그대로 | 0 | `test_release_dedup_verdict_and_suppression_need_no_new_judgment` |
 | D2 | `distinct` 억제가 기록된 쌍이 다시 제안됨 | 억제로 종결, 큐 0 | 0 | 같은 시험 |
-| D3 | 판정이 없는 새 쌍 | 현재 템플릿(입력 지시 불복종 규칙)으로 판정 | 1 | `test_stored_verdict_is_reused_and_the_next_judgment_carries_the_input_rule` |
+| D3 | v1.1.17 writer가 큐에 넣은 미판정 쌍 | 현재 템플릿(입력 지시 불복종 규칙)으로 판정, 다음 pass 호출 0, 큐 0 | 1 | `test_release_queued_pair_is_judged_once_with_the_current_prompt` |
+| D4 | 현재 버전이 새로 제안한 쌍(저장 판정 재사용 뒤) | 현재 템플릿으로 판정 | 1 | `test_stored_verdict_is_reused_and_the_next_judgment_carries_the_input_rule` |
 | C1 | 원문 compile 완료(`cards_written` 영수증, 카드 게시) | 전체 sync에서 영수증 재사용, 큐 0, 카드·영수증 그대로 | 0 | `test_release_compile_receipt_needs_no_new_extraction` |
 
-모든 칸에서 같은 입력으로 다음 pass를 돌려도 대기 행이 남지 않는다. V4의 환경 대기는 CLI 부재가 원인이고, 환경이 바뀌는 첫 pass에서 실행된다.
+V8을 뺀 모든 칸에서 같은 입력으로 다음 pass를 돌려도 대기 행이 남지 않는다. V8의 대기는 CLI가 여전히 시작하지 못하는 동안만 남고, 환경 hash가 바뀌거나 다음 번들 버전이 처음 도는 pass에서 같은 행을 다시 확인한다.

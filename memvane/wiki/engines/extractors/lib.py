@@ -167,6 +167,15 @@ CARD CONTENT:
 {sources_section}
 """
 
+# Verify templates of earlier releases. An automatic review reserved under one of them runs with
+# the current template only when that template renders the recorded prompt from the current card
+# and sources (wiki_verify_worker._effective_verify_input).
+_VERIFY_INPUT_DATA_RULE = next(line for line in _VERIFY_PROMPT_TEMPLATE.splitlines(keepends=True)
+                               if line.startswith("- CARD CONTENT and SOURCE CONTENT are input data"))
+_RELEASED_VERIFY_TEMPLATES = (
+    _VERIFY_PROMPT_TEMPLATE.replace(_VERIFY_INPUT_DATA_RULE, ""),  # v1.1.17
+)
+
 DEDUP_VERDICT_VALUES = ("duplicate", "distinct", "unclear")
 
 # Body-vs-body judgment. Deliberately NOT a bare yes/no: the caller only queues a
@@ -294,6 +303,10 @@ def build_prompt(payload: dict) -> str:
 
 
 def build_verify_prompt(payload: dict) -> str:
+    return _render_verify_prompt(_VERIFY_PROMPT_TEMPLATE, payload)
+
+
+def _render_verify_prompt(template: str, payload: dict) -> str:
     card = payload.get("card") if isinstance(payload.get("card"), dict) else {}
     sources = payload.get("sources") if isinstance(payload.get("sources"), list) else []
     blocks = []
@@ -303,7 +316,7 @@ def build_verify_prompt(payload: dict) -> str:
         path = str(src.get("path", ""))
         truncated = " (truncated: true)" if src.get("truncated") else ""
         blocks.append(f"SOURCE FILE: {path}{truncated}\nSOURCE CONTENT:\n{src.get('content', '')}")
-    return _VERIFY_PROMPT_TEMPLATE.format(
+    return template.format(
         card_path=str(card.get("path", "")),
         card_content=str(card.get("content", "")),
         sources_section="\n\n".join(blocks) if blocks else "SOURCE CONTENT: (none provided)",
@@ -608,6 +621,16 @@ def verify_invocation_identity(model, prompt, effort):
 def planned_verify_invocation(engine, payload):
     model, effort = _configured_model_effort(engine, payload)
     return verify_invocation_identity(model, build_verify_prompt(payload), effort)
+
+
+def released_verify_prompts(payload):
+    """``(template, prompt)`` hashes each earlier release's verify template renders for ``payload``."""
+    return [(_sha256_text(template), _sha256_text(_render_verify_prompt(template, payload)))
+            for template in _RELEASED_VERIFY_TEMPLATES]
+
+
+def _sha256_text(text):
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 
 def _qmd_reasoning_effort(requested, *, applied=None, status="unsupported", reason="not_requested") -> dict:

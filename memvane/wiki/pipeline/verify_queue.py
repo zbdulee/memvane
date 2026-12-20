@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import time
 
+from memvane.kernel.memvane_version import plugin_version
 from memvane.wiki.pipeline.review_reload import (
     _first_review_anchor, receipt, verdict_row_from_job, write_receipt, write_review_suppression,
 )
@@ -154,7 +155,13 @@ class VerifyQueueMixin:
                    for item in attempts)
 
     def auto_deferred_reviews(self, environment_for, publish_state, *, exclude_offered=False):
-        """Find an eligible same-row resume or an obsolete automatic review."""
+        """Find an eligible same-row resume or an obsolete automatic review.
+
+        A review waiting for its verifier environment resumes when the environment hash is not
+        one it already failed in, and once per bundle version even when the hash is the same
+        (a repaired CLI dependency can leave the hash unchanged).
+        """
+        bundle = plugin_version()
         rows = self._conn.execute("SELECT * FROM verify_jobs WHERE state='deferred' "
                                   "AND reason IN ('auto_environment_wait','publish_held')").fetchall()
         for row in rows:
@@ -170,11 +177,14 @@ class VerifyQueueMixin:
                 yield row, payload, None, state
             elif state == 'ready':
                 observed = environment_for(payload)
-                if (observed not in saved.get('failedEnvironments', ())
-                        and (not exclude_offered or observed != saved.get('offeredEnvironment'))):
+                recheck = saved.get('deferredBundle') != bundle
+                offered = (saved.get('offeredEnvironment'), saved.get('offeredBundle')) == (observed, bundle)
+                if ((recheck or observed not in saved.get('failedEnvironments', ()))
+                        and not (exclude_offered and offered)):
                     yield row, payload, observed, state
 
     def resume_auto_reviews(self, environment_for, publish_state, *, offer_only=False):
+        bundle = plugin_version()
         actions = list(self.auto_deferred_reviews(environment_for, publish_state, exclude_offered=offer_only))
         with self._write_tx() as cur:
             for row, payload, observed, candidate in actions:
@@ -186,7 +196,8 @@ class VerifyQueueMixin:
                 if offer_only:
                     if observed is not None:
                         # Rule 3: a failed hint cannot advance the actual deferred job.
-                        write_receipt(cur, row['target_path'], proof, {**saved, 'offeredEnvironment': observed}, now)
+                        write_receipt(cur, row['target_path'], proof, {**saved, 'offeredEnvironment': observed,
+                                                                           'offeredBundle': bundle}, now)
                     continue
                 payload.pop('_settlementRetry', None)
                 state = 'done' if candidate == 'obsolete' else 'queued'
@@ -201,7 +212,8 @@ class VerifyQueueMixin:
                     settle_followup(cur, row['target_path'], row['job_id'], payload, state, reason, now)
                 elif updated:
                     # Rule 1: clear the hold only together with reactivation of its row.
-                    write_receipt(cur, row['target_path'], proof, {**saved, 'state': 'queued', 'reason': None}, now)
+                    write_receipt(cur, row['target_path'], proof,
+                                  {**saved, 'state': 'queued', 'reason': None, 'deferredBundle': bundle}, now)
 
     def has_legacy_deferred_reviews(self):
         return self._conn.execute(
@@ -478,7 +490,7 @@ def settle_followup(cur, target, job_id, job, state, reason, now):
         if environment and environment not in failed:
             failed.append(environment)
         write_receipt(cur, target, proof, {**prior, 'state': 'deferred', 'reason': reason,
-                                          'failedEnvironments': failed}, now)
+                                          'failedEnvironments': failed, 'deferredBundle': plugin_version()}, now)
         return
     raw = job.get('_verdict') or {}
     if stage == 'j1':

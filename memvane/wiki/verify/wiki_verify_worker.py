@@ -605,18 +605,19 @@ def _verify_input(attempt, invocation, max_chars):
             'maxSourceChars': max_chars}
 
 
-def _effective_verify_input(attempt, predicted, required, max_chars):
+def _effective_verify_input(attempt, predicted, required, max_chars, released):
     """The input an automatic review runs with, or None when it may not run.
 
-    A review reserved under another prompt template runs once with the current template when
-    every other recorded field matches. The card bytes and source revisions behind the prompt
-    are checked separately before this point.
+    A review reserved under an earlier release's prompt template runs once with the current
+    template when every other recorded field matches and that template renders the recorded
+    prompt from the current card and sources (``released``: its template and prompt hashes).
     """
     current = _verify_input(attempt, predicted, max_chars)
     if current is None or current == required:
         return current
     recorded = required.get('invocation') if isinstance(required, dict) else None
-    if not isinstance(recorded, dict) or recorded.get('template') == current['invocation']['template']:
+    if (not isinstance(recorded, dict) or recorded.get('template') == current['invocation']['template']
+            or (recorded.get('template'), recorded.get('prompt')) not in released):
         return None
     moved = {'prompt': current['invocation']['prompt'], 'template': current['invocation']['template']}
     return current if {**required, 'invocation': {**recorded, **moved}} == current else None
@@ -651,7 +652,8 @@ def _invoke_review_plan(root, compile_cfg, job, payload, attempts, required, max
         }
         if required is not None:
             predicted = engines.planned_verify_invocation(engine, payload) if builtin else None
-            required = _effective_verify_input(attempt, predicted, required, max_chars)
+            released = {tuple(pair) for pair in engines.released_verify_prompts(payload)}
+            required = _effective_verify_input(attempt, predicted, required, max_chars, released)
             if required is None:
                 return None
         attempted.append(engine)

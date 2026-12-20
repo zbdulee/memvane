@@ -37,6 +37,11 @@ def planned_verify_invocation(engine, payload):
     return implementation(engine, payload)
 
 
+def released_verify_prompts(payload):
+    from memvane.wiki.engines.extractors.lib import released_verify_prompts as implementation
+    return implementation(payload)
+
+
 def call_paid(root, engine, key, proof, invoke, *, admit=None, claim_token=None, single_entry=False,
               source_guard=None):
     from memvane.wiki.engines.execution import call_paid as implementation
