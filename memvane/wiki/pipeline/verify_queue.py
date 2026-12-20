@@ -155,13 +155,7 @@ class VerifyQueueMixin:
                    for item in attempts)
 
     def auto_deferred_reviews(self, environment_for, publish_state, *, exclude_offered=False):
-        """Find an eligible same-row resume or an obsolete automatic review.
-
-        A review waiting for its verifier environment resumes when the environment hash is not
-        one it already failed in, and once per bundle version even when the hash is the same
-        (a repaired CLI dependency can leave the hash unchanged).
-        """
-        bundle = plugin_version()
+        """Find an eligible same-row resume or an obsolete automatic review (environment waits: once per bundle)."""
         rows = self._conn.execute("SELECT * FROM verify_jobs WHERE state='deferred' "
                                   "AND reason IN ('auto_environment_wait','publish_held')").fetchall()
         for row in rows:
@@ -177,14 +171,11 @@ class VerifyQueueMixin:
                 yield row, payload, None, state
             elif state == 'ready':
                 observed = environment_for(payload)
-                recheck = saved.get('deferredBundle') != bundle
-                offered = (saved.get('offeredEnvironment'), saved.get('offeredBundle')) == (observed, bundle)
-                if ((recheck or observed not in saved.get('failedEnvironments', ()))
-                        and not (exclude_offered and offered)):
+                if ((saved.get('deferredBundle') != plugin_version() or observed not in saved.get('failedEnvironments', ()))
+                        and not (exclude_offered and saved.get('offeredEnvironment') == [observed, plugin_version()])):
                     yield row, payload, observed, state
 
     def resume_auto_reviews(self, environment_for, publish_state, *, offer_only=False):
-        bundle = plugin_version()
         actions = list(self.auto_deferred_reviews(environment_for, publish_state, exclude_offered=offer_only))
         with self._write_tx() as cur:
             for row, payload, observed, candidate in actions:
@@ -196,8 +187,7 @@ class VerifyQueueMixin:
                 if offer_only:
                     if observed is not None:
                         # Rule 3: a failed hint cannot advance the actual deferred job.
-                        write_receipt(cur, row['target_path'], proof, {**saved, 'offeredEnvironment': observed,
-                                                                           'offeredBundle': bundle}, now)
+                        write_receipt(cur, row['target_path'], proof, {**saved, 'offeredEnvironment': [observed, plugin_version()]}, now)
                     continue
                 payload.pop('_settlementRetry', None)
                 state = 'done' if candidate == 'obsolete' else 'queued'
@@ -212,8 +202,7 @@ class VerifyQueueMixin:
                     settle_followup(cur, row['target_path'], row['job_id'], payload, state, reason, now)
                 elif updated:
                     # Rule 1: clear the hold only together with reactivation of its row.
-                    write_receipt(cur, row['target_path'], proof,
-                                  {**saved, 'state': 'queued', 'reason': None, 'deferredBundle': bundle}, now)
+                    write_receipt(cur, row['target_path'], proof, {**saved, 'state': 'queued', 'reason': None, 'deferredBundle': plugin_version()}, now)
 
     def has_legacy_deferred_reviews(self):
         return self._conn.execute(
@@ -236,8 +225,7 @@ class VerifyQueueMixin:
                     yield row, payload, observed
 
     def environment_review_payloads(self, context_for, *, exclude_offered=False):
-        for _, payload, _ in self._environment_review_rows(context_for, exclude_offered=exclude_offered):
-            yield payload
+        yield from (payload for _, payload, _ in self._environment_review_rows(context_for, exclude_offered=exclude_offered))
 
     def remember_environment_review_offer(self, context_for):
         """Remember the verifier identity already offered to a potentially different launch environment."""
