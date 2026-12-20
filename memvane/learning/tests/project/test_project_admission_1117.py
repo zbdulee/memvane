@@ -45,7 +45,7 @@ class ProjectAdmission(GlobalWakeFixture):
         self.advance(row['due']-self.now)
         return cfg
 
-    def test_gold_commit_survives_handoff_interruption(self):
+    def test_project_training_handoff_preserves_gold_during_schedule_lock(self):
         from memvane.learning.context_learning import global_selector_read
 
         self._teacher_then_training()

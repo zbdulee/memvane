@@ -24,9 +24,9 @@ class ReleasedWriter:
         subprocess.run(['tar', '-xf', str(archive), '-C', str(self.tree)], check=True, timeout=scaled(30))
         archive.unlink()
 
-    def run(self, source, *args):
+    def run(self, source, *args, timeout_seconds=20):
         require_fixture_env()
         env = {key: value for key, value in os.environ.items()
                if key in ('HOME', 'MEMVANE_TEST_RUNTIME_ROOT', 'QMD_SETUP_GUARD_FIXTURE', 'PATH', 'TMPDIR', 'LANG')}
         subprocess.run([sys.executable, '-E', '-s', '-B', '-c', source, *(str(arg) for arg in args)],
-                       cwd=self.tree, env=env, check=True, timeout=scaled(20))
+                       cwd=self.tree, env=env, check=True, timeout=scaled(timeout_seconds))

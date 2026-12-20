@@ -8,14 +8,17 @@ import shutil
 import sqlite3
 from unittest.mock import patch
 
+from memvane.app import wiring
 from memvane.diagnostics.event_log import read as read_events
 from memvane.kernel.resource_deferred import ResourceDeferred
+from memvane.learning import api as learning
 from memvane.learning.context_learning import global_selector as selector
 from memvane.learning.context_learning import global_selector_apply as apply
 from memvane.learning.context_learning import global_selector_rules as rules
+from memvane.learning.context_learning import shared, shared_dispatch
 from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture, Interrupted
 from memvane.learning.tests.integration.test_global_selector import READY
-from memvane.runtime import runtime_work
+from memvane.runtime import api as runtime, runtime_work
 from tests.support.released_writer import ReleasedWriter
 
 
@@ -104,6 +107,39 @@ class DurableInventoryRetry(GlobalWakeFixture):
         journal = apply.read_journal(self.selector)
         self.assertEqual((journal['phase'], journal['new_pointer']), ('activated', apply.read_pointer(self.selector)))
 
+    def _start_project_training(self):
+        row, = self.queue.pending()
+        fd = runtime.coordination_lock(self.root / shared.FULL_WORKER_LOCK)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = shared._training_step(self.root, self.project, row['revision'], fd,
+                                           lambda *_args, **_options: None)
+        finally:
+            os.close(fd)
+        self.assertEqual((result['status'], result['mode']), ('started', 'training'))
+
+    def _project_training(self):
+        handoff = selector.handoff_from_project
+        fd = runtime.coordination_lock(self.root / shared.FULL_WORKER_LOCK)
+
+        def request(kind, project, *, delay=0):
+            return {'status': self.queue.offer(kind, project, delay=delay, now=self.now)}
+
+        with patch.object(selector, 'handoff_from_project', side_effect=lambda root, project: handoff(
+                root, project, now=self.now, queue=self.queue)), \
+                patch.object(runtime, 'request', side_effect=request), \
+                patch.object(shared, 'run', side_effect=AssertionError('teacher repeated')):
+            return shared._run_owned_training(self.project, str(fd))
+
+    def _drain_project_ack(self):
+        # The capture fixture pre-stages a separate full worker. This wake is
+        # the training-only recovery initialized by the worker-state writer.
+        with patch.object(learning, 'due_selector_maintenance', return_value={'status': 'none'}), \
+                patch.object(shared_dispatch, '_full_worker_request', return_value=None), \
+                patch.object(shared_dispatch, '_spawn_owned', side_effect=AssertionError('new project child at ACK')):
+            self.assertEqual(runtime_work.drain(self.queue, execute=wiring.dispatch, ready=lambda: True,
+                wall=lambda: self.now, clock=lambda: self.tick, max_runs=1)['runs'], 1)
+
     def test_inventory_deferrals_arm_durable_scan_or_retain_project_wake(self):
         vetoes = [ResourceDeferred('learning_compute_busy', {'gate': name}) for name in ('control', 'compute')]
         vetoes += [ResourceDeferred(reason) for reason in ('learning_deferred_inference', 'learning_deferred_resource',
@@ -119,17 +155,58 @@ class DurableInventoryRetry(GlobalWakeFixture):
                     self.assertEqual(self._handoff()['status'], 'global_selector_scheduled')
                     self.assertTrue(apply.read_schedule(self.selector)['reconcilePending'])
                 self.assertEqual((self.queue.pending(), self.train_calls), ([], []))
+        self._clear_scan()
+        self.assertEqual(self.queue.offer('learning', str(self.project)), 'queued')
+        veto = ResourceDeferred('global_inventory_unverified')
+        failures = (Interrupted(), ResourceDeferred('global_schedule_busy'), OSError('schedule I/O'),
+                    sqlite3.OperationalError('schedule unavailable'))
+        with patch.object(selector, 'eligible_projects', side_effect=veto):
+            for failure in failures:
+                with self.subTest(write_failure=type(failure).__name__):
+                    self._start_project_training()
+                    before = shared._training_worker_state(self.root)
+                    with patch.object(selector, '_write_schedule', side_effect=failure):
+                        if isinstance(failure, Interrupted):
+                            with self.assertRaises(Interrupted):
+                                self._project_training()
+                            self.assertEqual(shared._training_worker_state(self.root), before)
+                        else:
+                            self.assertEqual(self._project_training()['status'], 'deferred_resource')
+                    pending, = self.queue.pending()
+                    state = shared._training_worker_state(self.root)
+                    self.assertEqual((pending['kind'], state['outcome'], state['acked']), ('learning', None, False))
+                    self.assertFalse(apply.read_schedule(self.selector)['reconcilePending'])
+                    self.advance(pending['due'] - self.now)
+            self._start_project_training()
+            self.assertEqual(self._project_training()['status'], 'global_selector_scheduled')
+        self._drain_project_ack()
+        self.assertEqual(self.queue.pending(), [])
         self.assertEqual(self.dispatch_due(), 1)
         self._assert_applied_once()
 
     def test_inventory_busy_commit_then_duplicate_handoff(self):
         self._clear_scan()
+        self.assertEqual(self.queue.offer('learning', str(self.project)), 'queued')
+        self._start_project_training()
+        before = shared._training_worker_state(self.root)
+        self.assertEqual((before['outcome'], before['acked']), (None, False))
+
+        def stop(*_args):
+            raise Interrupted()
+
         with patch.object(selector, 'eligible_projects', side_effect=ResourceDeferred('learning_compute_busy')):
-            self._handoff()
+            with patch.object(shared, '_settle_owned', side_effect=stop), self.assertRaises(Interrupted):
+                self._project_training()
             saved = apply.read_schedule(self.selector)
+            self.assertEqual(shared._training_worker_state(self.root), before)
             self._handoff()
             self._handoff()
             self.assertEqual(apply.read_schedule(self.selector), saved)
+        with patch.object(shared_dispatch, 'MAX_FULL_WORKER_STARTS', before['starts']):
+            self._drain_project_ack()
+        state = shared._training_worker_state(self.root)
+        self.assertEqual((state['outcome'], state['acked']), ('abandoned_after_restarts', True))
+        self.assertEqual(apply.read_schedule(self.selector), saved)
         self.assertEqual(self.queue.pending(), [])
         self.assertEqual(self.dispatch_due(), 1)
         self._assert_applied_once()
@@ -347,28 +424,64 @@ assert snapshot['reconcilePending'] and snapshot['nextCheckAtEpoch'] == float(du
                 self._assert_applied_once()
 
     def test_old_ack_and_schedule_cas_keep_newer_same_second_intent(self):
-        old = self.offer()
-        self.assertEqual(old, 'queued')
+        for version in ('current', 'v1.1.17'):
+            with self.subTest(writer=version):
+                shutil.rmtree(self.selector)
+                self.selector = selector.global_root(create=True)
+                self.assertEqual(self._handoff()['status'], 'global_selector_scheduled')
+                self._cross_wake_settlement(version)
+
+    def _cross_wake_settlement(self, version):
         claimed, = self.queue.pending()
-        saved = []
+        schedule = apply.read_schedule(self.selector)
+        checks = []
+        launched = len(self.train_calls)
+        total = len(selector.collect_gold_cases(selector.eligible_projects()))
 
         def interleave(stage):
             if stage != 'activated':
                 return
             with patch.object(selector, 'schedule_if_needed', return_value={'status': 'scheduled'}):
                 self.add_gold()
-            self.assertEqual(self._handoff()['status'], 'global_selector_scheduled')
-            saved.append(apply.read_schedule(self.selector))
+            if version == 'v1.1.17':
+                projects = selector.eligible_projects()
+                cases = selector.collect_gold_cases(projects)
+                self.v1117.run('''
+import json, sys
+from pathlib import Path
+from unittest.mock import patch
+from memvane.learning.context_learning import global_selector as writer
+from memvane.runtime.runtime_work import WakeQueue
+Path(writer.__file__).resolve().relative_to(Path.cwd())
+root, now, projects, cases = json.loads(sys.argv[1])
+queue = WakeQueue(Path(root), wall=lambda: now)
+with patch.object(writer, 'eligible_projects', return_value=projects), \
+     patch.object(writer, 'collect_gold_cases', return_value=cases):
+    status = writer.handoff_from_project(Path(cases[0]['namespace_root']), Path(cases[0]['project_root']),
+                                         now=now, queue=queue)
+    assert status['status'] == 'global_selector_scheduled', status
+''', json.dumps([str(self.queue.root), self.now, projects, cases], default=str))
+            else:
+                self.assertEqual(self._handoff()['status'], 'global_selector_scheduled')
+            saved = apply.read_schedule(self.selector)
+            self.assertGreater(saved['scheduleSeq'], schedule['scheduleSeq'])
+            before, = self.queue.pending()
+            self.assertEqual(self.queue.offer(rules.WAKE_KIND, str(self.selector), now=self.now), 'queued')
+            after, = self.queue.pending()
+            self.assertEqual({**before, 'revision': after['revision']}, after)
+            self.assertNotEqual(before['revision'], after['revision'])
+            checks.append((saved, after['revision']))
 
         self.assertEqual(self.dispatch(fault=interleave)['runs'], 1)
-        self.assertEqual(len(saved), 1)
-        self.assertEqual(apply.read_schedule(self.selector), saved[0])
+        (saved, revision), = checks
+        self.assertEqual(apply.read_schedule(self.selector), saved)
         newer, = self.queue.pending()
+        self.assertEqual(newer['revision'], revision)
         self.assertNotEqual(claimed['revision'], newer['revision'])
         self.assertEqual(self.dispatch_due(), 1)
-        self.assertEqual(len(self.train_calls), 2)
+        self.assertEqual(len(self.train_calls), launched + 2)
         self.assertEqual(self.calls("SELECT count(*) FROM global_jobs WHERE status='applied'"), [(2,)])
-        self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(2,)])
+        self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(total + 1,)])
 
     def test_index_probe_contention_defers_trainer_start_without_failure(self):
         report = {**READY, 'observed_at_mono': self.tick}
@@ -398,28 +511,9 @@ assert snapshot['reconcilePending'] and snapshot['nextCheckAtEpoch'] == float(du
         self._assert_applied_once()
 
     def test_account_runtime_arms_upgrade_scan_without_project_wake(self):
-        from memvane.learning import selector_maintenance
-        from memvane.learning.context_learning import global_selector_hint
+        from memvane.learning.tests.project import test_selector_historical_world_1118 as historical
 
-        self._clear_scan()
-        jobs = []
-
-        def record_request(decision, *, origin):
-            self.assertEqual(origin, 'global')
-            self.assertTrue(apply.read_schedule(self.selector)['reconcilePending'])
-            self.assertEqual(self.queue.pending(), [])
-            jobs.append(decision['projectRoot'])
-            return {'status': 'spawned'}
-
-        with patch.dict(os.environ, {'QMD_SETUP_GUARD_FIXTURE': '0'}), \
-                patch('memvane.kernel.memvane_version.plugin_version', return_value='99.0.0'), \
-                patch.object(selector_maintenance, 'request', side_effect=record_request):
-            self.assertTrue(global_selector_hint.recovery_pending())
-            self.assertTrue(self.timer_pass())
-
-        self.assertEqual(jobs, [str(self.project)])
-        wake, = self.queue.pending()
-        self.assertEqual(wake['kind'], rules.WAKE_KIND)
-        self.assertEqual(len(self.train_calls), 0)
-        self.assertEqual(self.dispatch()['runs'], 1)
-        self._assert_applied_once()
+        for boundary in ('before_scan', 'after_scan', 'before_request', 'after_request', 'before_sweep'):
+            with self.subTest(boundary=boundary):
+                historical.HistoricalApproval._run_historical_world(
+                    self, 'startup:' + boundary, historical._CURRENT_REPLAY, stub=False, writer=self.v1117)

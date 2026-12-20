@@ -2,6 +2,7 @@
 import inspect
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -86,7 +87,7 @@ def _stage_codex_inventory(case, action):
         case.assertEqual(result['status'], 'renewed', result)
     finally:
         os.close(lease)
-    if action in ('codex-unproved', 'codex-disabled', 'codex-source'):
+    if action in ('codex-unproved', 'codex-disabled', 'codex-source', 'codex-disabled-other'):
         with case.assertRaises(Interrupted):
             case.cycle(force_check=True, fault=case._stop_at('trained'))
     listing = case.listing(('codex',), case.home, case.project)
@@ -96,6 +97,16 @@ def _stage_codex_inventory(case, action):
     case.assertEqual(recorded, listing)
     cache = host_inventory._read_cache(case.home, 'codex', 'project', case.project)
     case.assertEqual(cache['stamp'], host_inventory._records_stamp('codex', case.home, case.project, executable))
+    result = {'listed': listing}
+    if action == 'codex-disabled-other':
+        case.version = '1.1.18'
+        case.add_second_project()
+        case.edits_b = 0
+        case.capture_b()
+        other = Path(case.proj_b.root).resolve()
+        captured = case.run_project(other)
+        case.assertEqual(captured['teacher']['outcomes'], ['gold'])
+        result['other_project'] = str(other)
     previous = case.running
     case.select(host='codex', version='1.1.19', marker='current-codex')
     if action == 'codex-stale':
@@ -104,7 +115,8 @@ def _stage_codex_inventory(case, action):
         config.write_text('# fixture record changed\n', encoding='utf8')
     shutil.rmtree(previous)
     case.assertNotEqual(cache['stamp'], host_inventory._records_stamp('codex', case.home, case.project, executable))
-    return {'listed': listing, 'removed': str(previous)}
+    result['removed'] = str(previous)
+    return result
 
 
 def _rewrite_same_evidence(case):
@@ -232,13 +244,16 @@ def _request_renewal(case, now_ns):
     return status
 
 
-def _account_request(case, now_ns, launches, *, interrupt_spawn=False):
+def _account_request(case, now_ns, launches, *, interrupt_spawn=False, startup=False):
     from memvane.learning import selector_maintenance
     from memvane.learning.context_learning import global_selector_sweep
     from memvane.runtime import api as runtime
     spawn = selector_maintenance.subprocess.Popen
 
     def offer(kind, target, *, delay):
+        if startup:
+            case.assertEqual((kind, target), ('learning', str(case.project)))
+            return {'status': 'queued'}  # The account timer must work without a project wake.
         return {'status': case.queue.offer(kind, target, delay=delay, now=case.now)}
 
     def detached(argv, **options):
@@ -252,7 +267,10 @@ def _account_request(case, now_ns, launches, *, interrupt_spawn=False):
             patch.object(selector_maintenance.subprocess, 'Popen', side_effect=detached), \
             patch.object(runtime, 'request', side_effect=offer), \
             patch.dict(os.environ, {'QMD_SETUP_GUARD_FIXTURE': '0', 'QMD_SANDBOX': ''}):
-        global_selector_sweep.reconcile(case.now)
+        if startup:
+            case.timer_pass()
+        else:
+            global_selector_sweep.reconcile(case.now)
 
 
 def _run_detached(case, env):
@@ -297,6 +315,45 @@ with patch.object(writer.subprocess, 'Popen') as spawn, patch.object(writer.time
 '''
 
 
+def _interrupt_gold_before_handoff(case):
+    from memvane.learning.context_learning import global_selector as selector, global_selector_apply as apply, shared
+
+    before = apply.read_schedule(case.selector)
+    saved = apply.write_schedule(case.selector, complete_scan_seq=before['scheduleSeq'], pending=False)
+    case.assertFalse(saved['reconcilePending'])
+    case.capture_a()
+
+    def stop(*_):
+        raise Interrupted()
+
+    with patch.object(shared, 'run_training_pending', side_effect=stop), case.assertRaises(Interrupted):
+        case.run_project(case.project)
+    case.assertEqual(apply.read_schedule(case.selector), saved)
+    rows = selector.collect_gold_cases(selector.eligible_projects(strict=True))
+    case.assertEqual(len(rows), 2)
+    return {'gold': sorted(item['evidence_key'] for item in rows),
+            'teacher_bodies': sum(item.get('stage') == 'body' for item in case.launches())}
+
+
+def _selected_without_learning_runtime(case):
+    from memvane.learning import default_enrollment
+    from tests.support.install_builder import build_install
+    from tests.support.project import make_project
+
+    fixture = make_project(case.home, name='pending-runtime', dirname='pending-runtime')
+    note = fixture.write_note('notes/fixture.md', 'Fixture note for the selected install.')
+    fixture.write_card('fixture.md', title='Fixture card', body='Fixture account project.', sources=[note])
+    fixture.commit('fixture pending runtime')
+    built = build_install(case, fixture, install_id='6' * 32)
+    built.settle()
+    project = Path(fixture.root).resolve()
+    root = default_enrollment.default_namespace(project, built.install_id)
+    case.assertFalse(root.exists())
+    choice = default_enrollment.record(project, built.state, built.install_id)
+    case.assertEqual(choice['status'], 'pending_runtime')
+    return project, built, root
+
+
 _LEGACY_HEADERS = '''
 import json, os, shutil, sys
 from pathlib import Path
@@ -324,6 +381,9 @@ try:
              'logs': str(case.logs)}
     if action == 'repeat':
         _repeat_activation(case)
+    elif action == 'gold-before-handoff':
+        extra.update(_interrupt_gold_before_handoff(case))
+        case.select(host='claude', version='1.1.18', marker='handoff-upgrade')
     elif action == 'conflict':
         with case.assertRaises(Interrupted):
             case.cycle(force_check=True, fault=case._stop_at('trained'))
@@ -352,6 +412,23 @@ try:
     elif action.startswith('refusal:'):
         _stage_reapproval_settings(case, '1.1.18')
         extra['version'] = '1.1.18'
+    elif action.startswith('startup:'):
+        from memvane.learning.context_learning import global_selector_apply as apply
+        applied = case.cycle(force_check=True)
+        case.assertEqual(applied['status'], 'applied')
+        extra['applied'] = applied['cycle_id']
+        case.add_gold()
+        saved = apply.read_schedule(case.selector)
+        saved = apply.write_schedule(case.selector, complete_scan_seq=saved['scheduleSeq'], pending=False)
+        case.assertIsNone(saved['nextCheckAtEpoch'])
+        case.assertEqual(case.queue.pending(), [])
+        case.select(host='claude', version='1.1.18', marker='account-upgrade')
+        extra['version'] = '1.1.18'
+    elif action == 'pending-runtime':
+        case.project, built, case.root = _selected_without_learning_runtime(case)
+        case.state, case.install_id = built.state, built.install_id
+        case.select(host='claude', version='1.1.20', marker='no-runtime')
+        extra['version'] = '1.1.20'
     else:
         previous = case.running
         case.select(host='claude', version='1.1.18', marker='upgrade')
@@ -406,7 +483,17 @@ try:
     member, = selector.eligible_projects(strict=True)
     assert (member['project'], member['ns_root']) == (project, root)
     cases = selector.collect_gold_cases([member], strict=True)
-    assert len(cases) == 1
+    if data['action'] == 'gold-before-handoff':
+        from memvane.learning.context_learning import shared
+        before = sorted(item['evidence_key'] for item in cases)
+        assert before == data['gold'], (before, data['gold'])
+        handoff = shared.run_training_pending(root, project)
+        assert handoff['status'] == 'global_selector_scheduled', handoff
+        launches = (Path(data['logs']) / 'calls.jsonl').read_text().splitlines()
+        assert sum(json.loads(row).get('stage') == 'body' for row in launches) == data['teacher_bodies']
+        assert sorted(item['evidence_key'] for item in selector.collect_gold_cases(
+            [member], strict=True)) == before
+    assert len(cases) == (2 if data['action'] == 'gold-before-handoff' else 1)
     now = data['now']
     controller = runtime.coordinator(data['coord'], clock=lambda: 1000., wall=lambda: now)
     calls = []
@@ -420,7 +507,7 @@ try:
     journal = apply.read_journal(groot)
     assert (journal['phase'], journal['new_pointer']) == ('activated', apply.read_pointer(groot))
     with selector._db(groot, read_only=True) as db:
-        assert db.execute('SELECT count(*) FROM global_consumption').fetchone() == (1,)
+        assert db.execute('SELECT count(*) FROM global_consumption').fetchone() == (len(cases),)
 finally:
     fixture.doCleanups()
 '''
@@ -470,8 +557,11 @@ try:
         case.select(host='claude', version=case.version, marker='interrupted-owner')
         case._assert_mixed_renewal_settlement(default_renewal._unpack(data['alternate']))
     elif data['action'].startswith('codex-'):
+        late = data['action'].startswith('codex-late:')
         case.select(host='codex', version=case.version, marker='current-codex')
-        if data['action'].startswith('codex-observation:'):
+        if late:
+            assert case.claude['version'] == case.version
+        if late or data['action'].startswith('codex-observation:'):
             case._assert_legacy_overwrite_preserves_observation(data, real_listing)
         else:
             case._assert_codex_inventory(data, real_listing)
@@ -482,8 +572,13 @@ try:
     elif data['action'].startswith('account:'):
         case.select(host='claude', version=case.version, marker='account-upgrade')
         case._assert_account_renewal_boundaries(data)
+    elif data['action'].startswith('startup:'):
+        case.select(host='claude', version=case.version, marker='account-upgrade')
+        case._assert_account_startup_boundaries(data)
     elif data['action'].startswith('refusal:'):
         case._assert_reapproval_publication(data['action'].split(':')[1], case.version)
+    elif data['action'] == 'pending-runtime':
+        case._assert_selected_runtime_pending()
     else:
         case._assert_renewal_boundary(data)
 finally:
@@ -497,17 +592,19 @@ class HistoricalApproval(GlobalWakeFixture):
         super().setUpClass()
         cls.previous = ReleasedWriter(cls, '037b2200')
 
-    def _run_historical_world(self, action, current=_CURRENT_WORLD, *, stub=True):
+    def _run_historical_world(self, action, current=_CURRENT_WORLD, *, stub=True, writer=None):
+        writer = writer or self.previous
         metadata = self.tmp / ('historical-' + action + '.json')
         source = _LEGACY_HEADERS + '\n'.join(inspect.getsource(helper) for helper in (
             _repeat_activation, _restore_approval_targets, _competing_approval, _stage_codex_inventory,
             _renew_fixture, _interrupt_renewal, _write_learning_settings, _stage_renewal_boundary,
-            _rewrite_same_evidence, _stage_reapproval_settings)) + _LEGACY_WORLD
-        self.previous.run(source, metadata, action)
+            _rewrite_same_evidence, _stage_reapproval_settings, _interrupt_gold_before_handoff,
+            _selected_without_learning_runtime)) + _LEGACY_WORLD
+        writer.run(source, metadata, action)
         env = json.loads(metadata.read_text())['env']
         stub_root = env.pop('stub')
         env['PYTHONPATH'] = stub_root + os.pathsep + str(ROOT) if stub else str(ROOT)
-        env['GSEL_RELEASED_TREE'] = str(self.previous.tree)
+        env['GSEL_RELEASED_TREE'] = str(writer.tree)
         subprocess.run([sys.executable, '-B', '-s', '-c', current, str(metadata)], cwd=ROOT,
                        env=env, check=True, timeout=scaled(45))
 
@@ -518,6 +615,19 @@ class HistoricalApproval(GlobalWakeFixture):
         self.assertEqual(self.calls("SELECT count(*) FROM global_jobs WHERE status='applied'"), [(1,)])
         self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(1,)])
         self._run_historical_world('repeat')
+
+    def test_gold_commit_survives_handoff_interruption(self):
+        from memvane.learning.context_learning import global_selector as selector, shared
+
+        before = _interrupt_gold_before_handoff(self)
+        self.assertEqual(shared.run_training_pending(self.root, self.project)['status'], 'global_selector_scheduled')
+        self.assertEqual(sum(item.get('stage') == 'body' for item in self.launches()), before['teacher_bodies'])
+        rows = selector.collect_gold_cases(selector.eligible_projects(strict=True))
+        self.assertEqual(sorted(item['evidence_key'] for item in rows), before['gold'])
+        self.assertEqual(self.dispatch_due(), 1)
+        self.assertEqual(len(self.train_calls), 1)
+        self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(2,)])
+        self._run_historical_world('gold-before-handoff')
 
     def test_upgrade_rebinds_verified_default_namespace_with_or_without_old_cache(self):
         for action in ('keep', 'remove'):
@@ -608,6 +718,77 @@ class HistoricalApproval(GlobalWakeFixture):
             self.assertEqual(len(self.train_calls), 1)
             self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(1,)])
 
+    def _assert_account_startup_boundaries(self, data):
+        from memvane.kernel import memvane_version
+        from memvane.learning import selector_maintenance as maintenance, selector_renewal_observation as observation
+        from memvane.learning.context_learning import global_selector_apply as apply
+        from memvane.learning.context_learning import project_scope
+
+        boundary = data['action'].split(':')[1]
+        self.assertIsNone(apply.read_schedule(self.selector)['nextCheckAtEpoch'])
+        initial = project_scope._envelope(self.root)
+        launches = []
+        now_ns = int(self.now + 3600) * 10**9
+        with patch.object(memvane_version, 'plugin_version', return_value=self.version):
+            with self._interrupt_account_startup(boundary), self.assertRaises(Interrupted):
+                _account_request(self, now_ns, launches, startup=True)
+            snapshot = apply.read_schedule(self.selector)
+            self.assertEqual(snapshot['nextCheckAtEpoch'] is not None, boundary != 'before_scan')
+            self.assertEqual(self.queue.pending(), [])
+            self.assertEqual(len(launches), int(boundary == 'before_sweep'))
+            for _ in range(3):
+                _account_request(self, now_ns, launches, startup=True)
+            if boundary == 'after_request':
+                self.assertEqual(launches, [])
+                now_ns += maintenance.REQUEST_SECONDS * 10**9
+                _account_request(self, now_ns, launches, startup=True)
+            env, = launches
+            _run_detached(self, env)
+            _account_request(self, now_ns + 3600 * 10**9, launches, startup=True)
+            self.assertEqual(len(launches), 1)
+            self.assertEqual(observation.verdict(self.decision), 'renewed')
+            self.assertNotEqual(project_scope._envelope(self.root), initial)
+            queued, = self.queue.pending()
+            self.assertEqual(queued['kind'], 'global-selector')
+            self.assertEqual(self.dispatch_due(), 1)
+            self.assertEqual(self.queue.pending(), [])
+            self.assertEqual(len(self.train_calls), 1)
+            self.assertEqual(self.calls("SELECT job_id,status FROM global_jobs ORDER BY rowid")[0],
+                             (data['applied'], 'applied'))
+            self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(2,)])
+
+    def _interrupt_account_startup(self, boundary):
+        from memvane.journal import api as journal
+        from memvane.learning import selector_maintenance as maintenance
+        from memvane.learning.context_learning import global_selector_apply as apply, global_selector_sweep as sweep
+
+        schedule, receipt, put = apply.write_schedule, journal.ledger_write, apply.put_private
+
+        def stop_schedule(root, *args, **kwargs):
+            self.assertEqual(root, self.selector)
+            self.assertTrue(kwargs['defer_inventory'])
+            if boundary == 'after_scan':
+                schedule(root, *args, **kwargs)
+            raise Interrupted()
+
+        def stop_request(path, *args, **kwargs):
+            if path == self.state / maintenance.REQUEST_FILE:
+                if boundary == 'after_request':
+                    receipt(path, *args, **kwargs)
+                raise Interrupted()
+            return receipt(path, *args, **kwargs)
+
+        def stop_sweep(path, *args, **kwargs):
+            if path == self.selector / sweep.SWEEP_NAME:
+                raise Interrupted()
+            return put(path, *args, **kwargs)
+
+        if boundary in ('before_scan', 'after_scan'):
+            return patch.object(apply, 'write_schedule', stop_schedule)
+        if boundary in ('before_request', 'after_request'):
+            return patch.object(journal, 'ledger_write', stop_request)
+        return patch.object(apply, 'put_private', stop_sweep)
+
     def _assert_legacy_overwrite_preserves_observation(self, data, real_listing):
         from memvane.kernel import memvane_version
         from memvane.learning import selector_maintenance
@@ -615,6 +796,7 @@ class HistoricalApproval(GlobalWakeFixture):
         from memvane.learning.context_learning import host_inventory, project_scope
 
         codex = data['listed']
+        variant = data['action'].split(':')[1]
         approval = self.root / project_scope.NAME
         original = approval.read_bytes()
         now_ns = int(self.now + 3600) * 10**9
@@ -632,9 +814,10 @@ class HistoricalApproval(GlobalWakeFixture):
             filename = self.state / observation.NAME
             original_observation = filename.read_bytes()
             decision = selector_maintenance._selected_route(self.project)
-            older = json.dumps([decision, str(self.selector), now_ns + 3600 * 10**9, data['action'].split(':')[1]])
-            subprocess.run([sys.executable, '-E', '-s', '-B', '-c', _OLD_SCHEDULE_AND_REQUEST, older],
-                           cwd=os.environ['GSEL_RELEASED_TREE'], check=True, timeout=scaled(20))
+            if variant in ('schedule', 'request', 'completed'):
+                older = json.dumps([decision, str(self.selector), now_ns + 3600 * 10**9, variant])
+                subprocess.run([sys.executable, '-E', '-s', '-B', '-c', _OLD_SCHEDULE_AND_REQUEST, older],
+                               cwd=os.environ['GSEL_RELEASED_TREE'], check=True, timeout=scaled(20))
             self.assertEqual(filename.read_bytes(), original_observation)
             for _ in range(3):
                 self.assertEqual(_account_renewal(self, now_ns + 3600 * 10**9), 0)
@@ -642,9 +825,16 @@ class HistoricalApproval(GlobalWakeFixture):
             record = self.project / '.codex/config.toml'
             record.parent.mkdir(mode=0o700, exist_ok=True)
             record.write_text('# fixture Codex selected a current cache\n', encoding='utf8')
-            codex = {'installed': [self.codex]}
+            codex = {'installed': [{**self.codex, 'enabled': variant != 'disabled'}]}
             self.assertEqual(observation.verdict(self.decision), 'changed')
             self.assertEqual(_account_renewal(self, now_ns + 7200 * 10**9), 1)
+            if variant == 'disabled':
+                from memvane.learning.context_learning import global_selector
+                self.assertEqual(global_selector.eligible_projects(strict=True), [])
+                self.assertEqual(self.cycle(force_check=True)['status'], 'no_eligible_projects')
+                self.assertEqual((approval.read_bytes(), self.train_calls), (original, []))
+                self.assertEqual(_account_renewal(self, now_ns + 10800 * 10**9), 0)
+                return
             self.assertEqual(observation.verdict(self.decision), 'renewed')
             self.assertNotEqual(approval.read_bytes(), original)
             self.assertEqual(self.cycle(force_check=True)['status'], 'applied')
@@ -652,7 +842,7 @@ class HistoricalApproval(GlobalWakeFixture):
             self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(1,)])
 
     def test_codex_unproved_selection_excludes_without_endless_hold(self):
-        for action in ('codex-unproved', 'codex-disabled', 'codex-source'):
+        for action in ('codex-unproved', 'codex-disabled', 'codex-source', 'codex-disabled-other'):
             with self.subTest(outcome=action):
                 self._run_historical_world(action, _CURRENT_REPLAY, stub=False)
 
@@ -711,6 +901,7 @@ class HistoricalApproval(GlobalWakeFixture):
 
         action = data['action']
         good = action in ('codex-missing', 'codex-stale')
+        other = Path(data['other_project']) if 'other_project' in data else None
         prior = project_scope._envelope(self.root)
         cache = host_inventory._cache_path(self.home, 'codex', 'project', self.project)
         before = cache.read_bytes()
@@ -718,19 +909,39 @@ class HistoricalApproval(GlobalWakeFixture):
         listing = {
             'codex-unproved': data['listed'],
             'codex-disabled': {'installed': [{**self.codex, 'enabled': False}]},
+            'codex-disabled-other': {'installed': [{**self.codex, 'enabled': False}]},
             'codex-source': {'installed': [{**self.codex, 'source': {'source': 'git', 'url': 'https://example.invalid/new.git'}}]},
         }.get(action, {'installed': [self.codex]})
 
         def command(argv, account, project):
-            self.assertEqual((account, project), (self.home, self.project))
+            self.assertEqual(account, self.home)
+            self.assertIn(project, (self.project, other))
             def run(_timeout):
-                cli.append(argv[0])
-                return listing if argv[0] == 'codex' else self.listing(argv, account, project)
+                if project == self.project:
+                    cli.append(argv[0])
+                    if argv[0] == 'codex':
+                        return listing
+                return self.listing(argv, account, project)
             return str(self.bin / argv[0]), run
 
         with patch.object(memvane_version, 'plugin_version', return_value=self.version), \
                 patch.object(host_inventory, '_project_listing', real_listing), \
                 patch.object(host_inventory, '_listing_command', side_effect=command):
+            if other is not None:
+                from memvane.journal.api import select_route
+                from memvane.learning import default_renewal
+                from memvane.learning.context_learning import selector_heal
+
+                decision = select_route(str(other), action='update')
+                lease = selector_heal._prepare_lease(None)
+                try:
+                    result = default_renewal.renew(other, Path(decision['journalPath']).parent,
+                                                   decision['installId'], lease_fd=lease)
+                finally:
+                    os.close(lease)
+                self.assertEqual(result['status'], 'renewed', result)
+                host_inventory.take_notes()  # The second project's proof is a separate operation.
+            events_before = len(events(self.state))
             self.assertFalse(Path(data['removed']).exists())
             with self.assertRaisesRegex(ResourceDeferred, 'global_inventory_unverified'):
                 global_selector.eligible_projects(strict=True)
@@ -742,7 +953,7 @@ class HistoricalApproval(GlobalWakeFixture):
             now_ns = int(self.now + 3600) * 10**9
             self.assertEqual(_request_renewal(self, now_ns), 'spawned')
             self.assertEqual(cli.count('codex'), 1)
-            refreshed = [row for row in events(self.state) if row.get('event') == 'learning.selector.inventory'
+            refreshed = [row for row in events(self.state)[events_before:] if row.get('event') == 'learning.selector.inventory'
                          and row.get('inventoryHost') == 'codex' and row.get('outcome') == 'refreshed']
             self.assertEqual(len(refreshed), 1)
             self.assertEqual(_request_renewal(self, now_ns + 3600 * 10**9), 'skipped')
@@ -757,11 +968,21 @@ class HistoricalApproval(GlobalWakeFixture):
             else:
                 self.assertIn(observation.verdict(self.decision), (observation.EXECUTION_CHANGED, observation.REAPPROVAL,
                                                                   'renewal_source_changed'))
-                self.assertEqual(global_selector.eligible_projects(strict=True), [])
-                self.assertEqual(self.dispatch_due(), 1)
-                self.assertEqual(self.dispatch_due(), 1)
-                self.assertEqual(self.ledger(), [(job[0], 'superseded', job[2], job[3])])
-                self.assertEqual(self.train_calls, [])
+                eligible = global_selector.eligible_projects(strict=True)
+                self.assertEqual([item['project'] for item in eligible], [other] if other else [])
+                if other is None:
+                    self.assertEqual(self.dispatch_due(), 1)
+                    self.assertEqual(self.dispatch_due(), 1)
+                    self.assertEqual(self.ledger(), [(job[0], 'superseded', job[2], job[3])])
+                    self.assertEqual(self.train_calls, [])
+                else:
+                    cases = global_selector.collect_gold_cases(eligible, strict=True)
+                    self.assertEqual(len(cases), 1)
+                    self.assertEqual(self._drive(8), 2)
+                    self.assertEqual([item[1] for item in self.ledger()], ['superseded', 'applied'])
+                    trained, = self.train_calls
+                    self.assertEqual(trained['request_ids'], [cases[0]['train_payload']['request_id']])
+                    self.assertEqual(self.calls('SELECT DISTINCT project_root FROM global_consumption'), [(str(other),)])
                 self.assertEqual(project_scope._envelope(self.root), prior)
 
     def _assert_renewal_boundary(self, data):
@@ -877,6 +1098,97 @@ class HistoricalApproval(GlobalWakeFixture):
             with self.subTest(writer='v1.1.17', interrupted=point):
                 self._run_historical_world('refusal:' + point, _CURRENT_REPLAY, stub=False)
         self._assert_pending_runtime()
+        self._run_historical_world('pending-runtime', _CURRENT_REPLAY, stub=False)
+        for revision in (None, '037b2200'):
+            for kind in ('unsupported', 'origin_pending'):
+                with self.subTest(writer=revision or 'current', carryover=kind):
+                    self._assert_settled_carryover(revision, kind)
+
+    def _assert_settled_carryover(self, revision, kind):
+        from contextlib import nullcontext
+        from memvane.learning import default_enrollment
+        from memvane.learning.tests.project import test_local_learning_settings as settings
+
+        supported = default_enrollment.carry_supported
+        case = settings.CarryFixture() if kind == 'unsupported' else settings.CarryOriginPending()
+        try:
+            case.setUp()
+            validate = patch.object(default_enrollment, 'carry_supported', supported) if kind == 'unsupported' else nullcontext()
+            with validate:
+                self._assert_carryover_request(case, revision, kind)
+        finally:
+            case.doCleanups()
+
+    def _assert_carryover_request(self, case, revision, kind):
+        from memvane.journal.api import ledger_read_json
+        from memvane.learning import default_enrollment, default_renewal, selector_maintenance as maintenance
+        from memvane.learning import selector_renewal_observation as observation
+        from memvane.learning.context_learning import global_selector as selector, global_selector_sweep
+        from memvane.runtime.api import sync_owner
+
+        prior = case.namespace_files()
+        selected = case.other
+        decision = selected.decision
+        self.assertEqual(default_enrollment.carry_blocked(case.project, case.root, selected.state),
+                         'carryover_' + kind)
+        if revision is None:
+            with patch.object(maintenance.subprocess, 'Popen') as spawn, \
+                    sync_owner(decision['storePath'], wait=True) as owner:
+                self.assertEqual(maintenance._request_owned(decision, owner, force=True, origin='activation'),
+                                 {'status': 'spawned'})
+                env = spawn.call_args.kwargs['env']
+        else:
+            program = """
+import json, sys
+from pathlib import Path
+from unittest.mock import patch
+from memvane.learning import selector_maintenance as writer
+from memvane.runtime.api import sync_owner
+assert Path(writer.__file__).resolve().is_relative_to(Path(sys.argv[1]))
+decision = json.loads(sys.argv[2])
+with patch.object(writer.subprocess, 'Popen') as spawn, sync_owner(decision['storePath'], wait=True) as owner:
+    result = writer._request_owned(decision, owner, force=True, origin='activation')
+    assert result == {'status': 'spawned'}, result
+    print(json.dumps({'MEMVANE_SELECTOR_REQUEST_NS': spawn.call_args.kwargs['env']['MEMVANE_SELECTOR_REQUEST_NS']}))
+"""
+            script = case.tmp / 'released-carry-request.py'
+            script.write_text(program, encoding='utf8')
+            bundle = self.previous.tree
+            command = [str(case.bin / 'python3'), '-B', str(script), str(bundle),
+                       json.dumps(decision, default=str)]
+            code, out, err = case.run_child(command, patched=True, bundle=bundle)
+            self.assertEqual(code, 0, err)
+            env = json.loads(out.strip().splitlines()[-1])
+        renew = default_renewal.renew
+        statuses = []
+
+        def record(*args, **kwargs):
+            result = renew(*args, **kwargs)
+            statuses.append(result['status'])
+            return result
+
+        fields = ('MEMVANE_SELECTOR_REQUEST_NS', 'MEMVANE_SELECTOR_REQUEST_ORIGIN')
+        with patch.dict(os.environ, {key: env[key] for key in fields if key in env}), \
+                patch.object(default_renewal, 'renew', side_effect=record):
+            maintenance.run(case.project, force=True)
+        self.assertEqual(statuses, ['carryover_' + kind])
+        request = ledger_read_json(Path(decision['journalPath']).parent / maintenance.REQUEST_FILE)
+        self.assertIs(maintenance._pending_request(request, decision), False)
+        self.assertIn(observation.verdict(decision), (None, observation.REAPPROVAL))
+        with patch.object(maintenance.subprocess, 'Popen') as spawn, \
+                sync_owner(decision['storePath'], wait=True) as owner:
+            for origin in ('session', 'sync'):
+                self.assertEqual(maintenance._request_owned(decision, owner, force=False, origin=origin),
+                                 {'status': 'skipped'})
+            spawn.assert_not_called()
+        with patch.object(maintenance.subprocess, 'Popen') as spawn, \
+                patch.dict(os.environ, {'QMD_SETUP_GUARD_FIXTURE': '0', 'QMD_SANDBOX': ''}):
+            global_selector_sweep.reconcile(self.now)
+            spawn.assert_not_called()
+        self.assertEqual(case.namespace_files(), prior)
+        self.assertEqual(selector.run_cycle(force_check=True,
+            trainer_factory=lambda _: self.fail('settled carryover admitted training'))['status'],
+            'no_eligible_projects')
 
     def _assert_request_origins_settled(self, decision):
         from memvane.learning import selector_maintenance
@@ -930,31 +1242,23 @@ class HistoricalApproval(GlobalWakeFixture):
             self.assertEqual((len(self.train_calls), len(self.launches())), started)
 
     def _assert_pending_runtime(self):
+        project, _, _ = _selected_without_learning_runtime(self)
+        with patch.object(self, 'project', project):
+            self._assert_selected_runtime_pending()
+
+    def _assert_selected_runtime_pending(self):
         from memvane.kernel import memvane_version
         from memvane.learning import selector_maintenance, selector_renewal_observation as observation
         from memvane.learning.context_learning import selector_heal
-        from tests.support.install_builder import build_install
-        from tests.support.project import make_project
 
-        project = make_project(self.home, name='pending-runtime', dirname='pending-runtime')
-        note = project.write_note('notes/fixture.md', 'Fixture note for the selected install.')
-        project.write_card('fixture.md', title='Fixture card', body='Fixture account project.', sources=[note])
-        project.commit('fixture pending runtime')
-        built = build_install(self, project, install_id='6' * 32)
-        built.settle()
-        decision = selector_maintenance._selected_route(project.root)
-        current = self.project
-        self.project = project.root
-        try:
-            with patch.object(memvane_version, 'plugin_version', return_value='1.1.20'), \
-                    patch.object(selector_heal, 'official_runtime', return_value=(str(self.runtime_file), None)):
-                before = len(self.train_calls), len(self.launches())
-                self.assertEqual(_request_renewal(self, int(self.now + 14400) * 10**9), 'spawned')
-                self.assertEqual(observation.verdict(decision), 'pending_runtime')
-                self._assert_request_origins_settled(decision)
-                self.assertEqual((len(self.train_calls), len(self.launches())), before)
-        finally:
-            self.project = current
+        decision = selector_maintenance._selected_route(self.project)
+        with patch.object(memvane_version, 'plugin_version', return_value='1.1.20'), \
+                patch.object(selector_heal, 'official_runtime', return_value=(str(self.runtime_file), None)):
+            before = len(self.train_calls), len(self.launches())
+            self.assertEqual(_request_renewal(self, int(self.now + 14400) * 10**9), 'spawned')
+            self.assertEqual(observation.verdict(decision), 'pending_runtime')
+            self._assert_request_origins_settled(decision)
+            self.assertEqual((len(self.train_calls), len(self.launches())), before)
 
     def _assert_mixed_renewal_settlement(self, alternate):
         from memvane.diagnostics.event_log import read as events

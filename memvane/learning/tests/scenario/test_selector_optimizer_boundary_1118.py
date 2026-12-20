@@ -1,10 +1,13 @@
 """The index admission and optimizer use the real lease, demand and cursor writers."""
+from concurrent.futures import ThreadPoolExecutor
 import inspect
 import json
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
+from threading import Event
 import time
 from unittest.mock import patch
 
@@ -14,8 +17,8 @@ from memvane.learning.context_learning import global_selector_rules as rules
 from memvane.learning.context_learning import training_cursor
 from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture
 from memvane.learning.tests.integration.test_global_selector import READY
-from memvane.runtime import api as runtime
-from tests.support.case import FixtureCase
+from memvane.runtime import api as runtime, runtime_work
+from tests.support.case import FixtureCase, scaled
 from tests.support.released_writer import ROOT, ReleasedWriter
 
 
@@ -42,12 +45,21 @@ def _write_cursor_boundary(data, boundary):
                 with patch.object(cursor_writer, '_sync', side_effect=stop):
                     cursor_writer.UpdateCursor(request, groups)
             cursor = cursor_writer.UpdateCursor(request, groups)
-            if boundary in ('before_yield', 'after_yield', 'hard_yield', 'second_head', 'final_cursor'):
+            if boundary == 'hard_before_commit':
+                raise ResourceDeferred('trainer_running_critical_memory_pressure',
+                                       {'reason': 'critical_memory_pressure', 'emergency': True})
+            complete = ('final_cursor', 'final_artifact', 'completed_receipt')
+            if boundary in ('before_yield', 'after_yield', 'hard_yield', 'second_head', *complete):
                 self.commit(cursor, 0)
                 if boundary == 'before_yield':
                     raise OwnerStopped()
-                if boundary == 'final_cursor':
+                if boundary in complete:
                     self.commit(cursor, 1)
+                    if boundary == 'final_artifact':
+                        with patch.object(cursor_writer, 'record_completion', side_effect=stop):
+                            cursor_writer.recover_completed(request)
+                    if boundary == 'completed_receipt':
+                        assert cursor_writer.recover_completed(request)
                     raise OwnerStopped()
                 if boundary == 'after_yield':
                     raise ResourceDeferred('trainer_failed:learning_yield', {'reason': 'learning_yield'})
@@ -86,9 +98,9 @@ def _write_cursor_boundary(data, boundary):
                                data['batch'], data['refs'], data['evidence'], lambda _: StopAtBoundary(),
                                coordinator(data['coord']), None, now, live_clock=False)
     except OwnerStopped:
-        assert boundary not in ('after_yield', 'hard_yield')
+        assert boundary not in ('after_yield', 'hard_yield', 'hard_before_commit')
     except ResourceDeferred as exc:
-        assert boundary in ('after_yield', 'hard_yield')
+        assert boundary in ('after_yield', 'hard_yield', 'hard_before_commit')
         expected = 'deferred_priority' if boundary == 'after_yield' else 'deferred_recovery'
         for _ in range(data.get('repeat', 1)):
             result = writer._record_train_error(root, data['job_id'], exc, now)
@@ -99,21 +111,22 @@ def _write_cursor_boundary(data, boundary):
 
 
 class GlobalOptimizerBoundary(FixtureCase):
-    def _groups(self, group_count, *, inject):
+    def _groups(self, group_count, *, inject, stage='group'):
         self.calls = []
         self.credit = []
         self.index_results = []
         self.policy = {'minAvailableMib': 768, 'maxRssMib': 4096, 'maxLoadPerCpu': 1}
         coord = runtime.coordinator()
         report = {**READY, 'observed_at_mono': coord.clock()}
-        request = {'artifact_path': str(self.tmp / 'candidate.artifact')}
+        folder = Path(tempfile.mkdtemp(prefix='optimizer-', dir=self.tmp))
+        request = {'artifact_path': str(folder / 'candidate.artifact')}
         control = {'schema': 1, 'root': str(coord.root), 'policy': self.policy,
                    'namespace': 'fixture', 'job_id': 'optimizer-fixture'}
         groups = [[group] for group in range(group_count)]
 
         def update(group, _size):
             self.calls.append(group[0])
-            if len(self.calls) == 1:
+            if len(self.calls) == 1 and stage == 'group':
                 inject(coord, report)
                 guard.poll()
             return 0.1
@@ -122,14 +135,22 @@ class GlobalOptimizerBoundary(FixtureCase):
             path.write_bytes(b'committed optimizer head')
             path.chmod(0o600)
 
-        cursor = training_cursor.UpdateCursor(request, groups)
         with coord.training(self.policy, report) as (lease, _), \
                 patch.dict('os.environ', {'QMD_TRAINER_COORD_FD': str(lease)}):
             guard = runtime.training_guard(control, commit_priority=True)
             # Use the admitted fixture report throughout these synthetic groups.
             guard.report = report
             guard.next_probe = float('inf')
+            if stage == 'prepare':
+                with guard.step():
+                    inject(coord, report)
+                    guard.poll()
+            if stage == 'pairing':
+                inject(coord, report)
             guard.poll()
+            cursor = training_cursor.UpdateCursor(request, groups)
+            self.request = request
+            self.coord = coord
             try:
                 training_cursor.run_updates(cursor, groups, guard, update, save,
                                             lambda: {'cpu': [1], 'mps': None},
@@ -139,15 +160,91 @@ class GlobalOptimizerBoundary(FixtureCase):
         return request
 
     def _demand(self, coord, report):
-        result = coord.index_check(self.policy, report)
+        result = coord.index_check(self.policy, report, mode='query')
         self.credit.append(result['memory_admission'].get('reclaimable_learning_mib', 0))
         self.index_results.append(result['ready'])
         self.assertTrue(coord.priority_work())
 
     def test_index_priority_yields_only_after_committed_group(self):
-        with self.assertRaisesRegex(ValueError, 'learning_yield'):
-            self._groups(2, inject=self._demand)
-        self.assertEqual((self.committed, self.calls, self.credit, self.index_results), (1, [0], [0], [True]))
+        for stage in ('prepare', 'pairing', 'group'):
+            for available in (8192, 512):
+                with self.subTest(stage=stage, available_mib=available):
+                    try:
+                        with self.assertRaisesRegex(ValueError, 'learning_yield'):
+                            self._groups(2, stage=stage, inject=lambda coord, report: self._demand(
+                                coord, {**report, 'available_mib': available}))
+                        self.assertEqual((self.committed, self.calls, self.credit, self.index_results),
+                                         (1, [0], [0], [available == 8192]))
+                        self._resume_and_verify_group(advance_advisory=True)
+                    finally:
+                        (runtime.coordinator().root / 'index-demand.json').unlink(missing_ok=True)
+
+        for kind, running in (('laya-sync', False), ('laya-compile', True)):
+            with self.subTest(wake=kind, running=running):
+                self._assert_queued_priority_yields(kind, running)
+
+    def _resume_and_verify_group(self, *, advance_advisory=False):
+        groups = [[0], [1]]
+        report = {**READY, 'observed_at_mono': self.coord.clock()}
+        if advance_advisory:
+            wall = self.coord.wall()
+            self.coord.wall = lambda: wall + 30
+        cursor = training_cursor.UpdateCursor(self.request, groups)
+        self.assertEqual(cursor.step, 1)
+        before = cursor.head().read_bytes()
+        control = {'schema': 1, 'root': str(self.coord.root), 'policy': self.policy,
+                   'namespace': 'fixture', 'job_id': 'optimizer-fixture'}
+        with self.coord.training(self.policy, report) as (lease, _), \
+                patch.dict('os.environ', {'QMD_TRAINER_COORD_FD': str(lease)}):
+            guard = runtime.training_guard(control, commit_priority=True)
+            guard.controller = self.coord
+            guard.report = report
+            guard.next_probe = float('inf')
+
+            def save(path):
+                path.write_bytes(before)
+                path.chmod(0o600)
+
+            training_cursor.run_updates(cursor, groups, guard, lambda group, _: self.calls.append(group[0]),
+                                        save, lambda: {'cpu': [2], 'mps': None},
+                                        committed_boundary=guard.committed_boundary)
+        self.assertEqual((self.calls, cursor.step), ([0, 1], 2))
+        self.assertTrue(training_cursor.recover_completed(self.request))
+        self.assertEqual(Path(self.request['artifact_path']).read_bytes(), before)
+
+    def _assert_queued_priority_yields(self, kind, running):
+        queue = runtime.wake_queue(runtime.coordinator().root)
+        claimed, release = Event(), Event()
+        runs = []
+
+        def execute(row):
+            self.assertEqual(row['kind'], kind)
+            claimed.set()
+            self.assertTrue(release.wait(scaled(20)))
+            return True
+
+        def drain():
+            return runtime_work.drain(queue, execute=execute, ready=lambda: True, max_runs=1)
+
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            def inject(coord, _report):
+                self.assertFalse(coord._index_demand_active())
+                self.assertEqual(queue.offer(kind, str(self.tmp)), 'queued')
+                if running:
+                    runs.append(worker.submit(drain))
+                    self.assertTrue(claimed.wait(scaled(10)))
+                self.assertTrue(coord.priority_work())
+
+            try:
+                with self.assertRaisesRegex(ValueError, 'learning_yield'):
+                    self._groups(2, inject=inject)
+                self.assertEqual((self.committed, self.calls), (1, [0]))
+            finally:
+                release.set()
+            count = runs[0].result(timeout=scaled(10)) if runs else drain()
+        self.assertEqual(count['runs'], 1)
+        self.assertEqual(queue.pending(), [])
+        self._resume_and_verify_group()
 
     def test_final_group_seals_without_extra_trainer_for_index_demand(self):
         request = self._groups(1, inject=self._demand)

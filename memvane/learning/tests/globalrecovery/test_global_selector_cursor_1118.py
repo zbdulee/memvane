@@ -7,7 +7,10 @@ import os
 import pathlib
 from pathlib import Path
 import shutil
+import sqlite3
 import sys
+import tempfile
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -21,16 +24,40 @@ from memvane.learning.context_learning import global_selector_recovery as recove
 from memvane.learning.context_learning import global_selector_rules as rules
 from memvane.learning.context_learning import local_cycle
 from memvane.learning.context_learning import training_cursor
-from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture, Interrupted
+from memvane.learning.tests.integration.global_admission_fixture import (
+    GlobalWakeFixture, Interrupted, SYNTHETIC_CURSOR_TRAINER, SYNTHETIC_TRAINER,
+)
 from memvane.learning.tests.integration.test_global_selector import READY, _RecordingTrainer
+from memvane.learning.tests.integration.test_context_learning_inference_service import admit, shutdown_idle
 from memvane.learning.tests.scenario.test_selector_optimizer_boundary_1118 import _write_cursor_boundary
 from memvane.runtime import api as runtime, runtime_work
-from tests.support.released_writer import ROOT
+from memvane.runtime import resource_coordination
+from tests.support.case import scaled
+from tests.support.released_writer import ROOT, ReleasedWriter
 
 
 def _save_head(path):
     path.write_bytes(b'global fixture head')
     path.chmod(0o600)
+
+
+def _run_cursor_boundary_writer(release, version, data, boundary, computed):
+    if version == 'current':
+        return _write_cursor_boundary(data, boundary)
+    program = '''
+import json, sys
+from pathlib import Path
+from unittest.mock import patch
+from memvane.learning.context_learning import training_cursor
+Path(training_cursor.__file__).resolve().relative_to(Path.cwd())
+'''
+    program += inspect.getsource(_write_cursor_boundary)
+    program += '''
+data, boundary, expected = json.loads(sys.argv[1])
+assert _write_cursor_boundary(data, boundary) == expected
+'''
+    release.run(program, json.dumps([data, boundary, computed]))
+    return computed
 
 
 @contextmanager
@@ -100,7 +127,29 @@ def _interrupt_start(root, job_id, family, refs, evidence, view, now, boundary):
         pass
 
 
+def _interrupt_revocation_hold(root, job_id, now, saved):
+    from memvane.learning.context_learning import global_selector_recovery as writer
+
+    class OwnerStopped(BaseException):
+        pass
+
+    def stop_after():
+        if saved:
+            writer._revocation_hold(root, job_id, now, None)
+        raise OwnerStopped()
+
+    try:
+        stop_after()
+    except OwnerStopped:
+        pass
+
+
 class GlobalCursorRecovery(GlobalWakeFixture):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.released = ReleasedWriter(cls, '037b2200')
+
     def test_training_attempt_events_follow_spawn_and_committed_first_group(self):
         program = 'import sys\nsys.path.insert(0, %r)\n' % str(ROOT)
         program += '''
@@ -173,156 +222,502 @@ _write_json(receipt, {'schema_version': 1, 'status': 'trained'})
         self.assertEqual(self.calls('SELECT count(*) FROM global_consumption WHERE job_id=?', (job_id,)), [(1,)])
 
     def test_index_demand_signals_held_trainer_without_reservation(self):
+        self._assert_project_index_credit()
+        for version in ('current', 'v1.1.17'):
+            with self.subTest(stale_writer=version):
+                shutil.rmtree(self.selector)
+                self.selector = selector.global_root(create=True)
+                self._assert_global_has_no_index_credit(version)
+
+    def _assert_project_index_credit(self):
         report = {**READY, 'observed_at_mono': self.tick}
         policy = selector.eligible_projects()[0]['policy']
         reservation = self.coord.root / 'learning-reservation.json'
         advisory = self.coord.root / 'index-demand.json'
 
-        lease = runtime.coordination_lock(self.coord.root / 'trainer.lock')
-        try:
-            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self.coord.record_training_memory(1024)
-        finally:
-            os.close(lease)  # Leave the released lease's reservation, as an interrupted owner would.
+        def credit():
+            result = self.coord.index_check(policy, report, mode='query')
+            self.assertTrue(result['ready'], result)
+            return result['memory_admission'].get('reclaimable_learning_mib', 0)
+
+        with patch.object(self.coord, '_signal_index_demand', wraps=self.coord._signal_index_demand) as signal:
+            with self.coord.training(policy, report):
+                self.assertEqual(credit(), 0)
+                self.assertFalse(reservation.exists())
+                signal.assert_called_once()
+                self.coord.record_training_memory(1024)
+                self.assertTrue(reservation.is_file())
+                self.assertEqual(credit(), 1024)
+                self.assertEqual(signal.call_count, 2)
+            self.assertFalse(reservation.exists())
+            self.assertEqual(credit(), 0)
+            self.assertEqual(signal.call_count, 2)
+        advisory.unlink()
+
+    def _assert_global_has_no_index_credit(self, version):
+        report = {**READY, 'observed_at_mono': self.tick}
+        policy = selector.eligible_projects()[0]['policy']
+        reservation = self.coord.root / 'learning-reservation.json'
+        advisory = self.coord.root / 'index-demand.json'
+
+        if version == 'v1.1.17':
+            self.released.run('''
+import fcntl, os, sys
+from pathlib import Path
+from memvane.runtime import api as runtime, resource_coordination
+Path(resource_coordination.__file__).resolve().relative_to(Path.cwd())
+root = Path(sys.argv[1])
+lease = runtime.coordination_lock(root / 'trainer.lock')
+try:
+    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    runtime.coordinator(root).record_training_memory(1024)
+finally:
+    os.close(lease)
+''', self.coord.root)
+        else:
+            lease = runtime.coordination_lock(self.coord.root / 'trainer.lock')
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.coord.record_training_memory(1024)
+            finally:
+                os.close(lease)  # Simulate the kernel closing an interrupted owner's lease.
         self.assertTrue(reservation.is_file())
+        outside = self.coord.index_check(policy, report, mode='query')
+        self.assertEqual(outside['memory_admission'].get('reclaimable_learning_mib', 0), 0)
+        self.assertFalse(advisory.exists())
 
         fixture = self
+        samples = []
 
         class CheckBeforeFirstSample(_RecordingTrainer):
             def call(self, mode, request, result_path, *, cwd):
                 fixture.assertTrue(self.commit_priority)
                 fixture.assertFalse(reservation.exists())
-                indexed = fixture.coord.index_check(policy, report, mode='query')
+                indexed = fixture.coord.index_check(policy, {**READY, 'observed_at_mono': fixture.tick}, mode='query')
                 fixture.assertTrue(indexed['ready'], indexed)
                 fixture.assertEqual(indexed['memory_admission'].get('reclaimable_learning_mib', 0), 0)
                 fixture.assertTrue(advisory.is_file())
+                samples.append(Path(request['artifact_path']).parent.name)
+                if len(samples) == 1:
+                    raise ResourceDeferred('trainer_running_critical_memory_pressure',
+                                           {'reason': 'critical_memory_pressure', 'emergency': True})
                 return super().call(mode, request, result_path, cwd=cwd)
 
+        launched = len(self.train_calls)
+        trainer = lambda _: CheckBeforeFirstSample(self.train_calls)
         with patch.object(self.coord, '_signal_index_demand', wraps=self.coord._signal_index_demand) as signal:
-            self.assertEqual(self.cycle(trainer_factory=lambda _: CheckBeforeFirstSample(self.train_calls))['status'],
-                             'applied')
+            stopped = self.cycle(force_check=True, trainer_factory=trainer)
+            job = stopped['cycle_id']
+            self.assertEqual(stopped['jobStatus'], 'deferred_recovery')
             self.assertFalse(reservation.exists())
             self.assertTrue(self.coord.index_check(policy, report, mode='query')['ready'])
-        signal.assert_called_once()
-        self.assertEqual((len(self.train_calls), self.calls('SELECT count(*) FROM global_consumption')), (1, [(1,)]))
+            signal.assert_called_once()
+            self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(0,)])
+            advisory.unlink()
+            with _renumber_devices():
+                self.assertEqual(self.dispatch_due(trainer_factory=trainer), 1)
+            self.assertEqual(signal.call_count, 2)
+        self.assertEqual(samples, [job, job])
+        advisory.unlink()
+        self.assertEqual((len(self.train_calls), self.calls('SELECT count(*) FROM global_consumption')),
+                         (launched + 1, [(1,)]))
+
+    def _write_current_receipt_boundary(self, boundary):
+        program = SYNTHETIC_CURSOR_TRAINER if boundary == 'pending_receipt' else SYNTHETIC_TRAINER
+        program = program.replace('__WRITER_BUNDLE__', repr(str(ROOT)))
+        replace = os.replace
+
+        def stop(*_):
+            raise Interrupted()
+
+        def stop_at_receipt(source, destination, *args, **kwargs):
+            if Path(destination).name == 'train.json' and Path(source).name == 'train.json.pending':
+                raise Interrupted()
+            return replace(source, destination, *args, **kwargs)
+
+        pending = boundary in ('pending_receipt', 'pending_only')
+        interrupted = patch.object(os, 'replace', side_effect=stop_at_receipt) if pending else patch.object(
+            selector, '_persist_trained_evidence', side_effect=stop)
+        with interrupted, self.assertRaises(Interrupted):
+            self.cycle(force_check=True, trainer_factory=lambda _: local_cycle.LocalTrainer(
+                [sys.executable, '-B', '-c', program],
+                pressure_probe=lambda: {**READY, 'observed_at_mono': time.monotonic()}))
+
+    def _write_complete_boundary(self, version, boundary):
+        if boundary in ('final_cursor', 'final_artifact', 'completed_receipt'):
+            anchor, = selector.eligible_projects(strict=True)
+            batch = selector.collect_gold_cases([anchor])
+            refs, evidence, job, _ = selector._batch_metadata(anchor, batch)
+            data = dict(root=str(self.selector), job_id=job, now=self.now, family=anchor['family'],
+                        evidence=evidence, view=anchor['view'], policy=anchor['policy'], batch=batch, refs=refs,
+                        coord=str(self.coord.root))
+            self.assertEqual(_run_cursor_boundary_writer(self.released, version, data, boundary, [0, 1]), [0, 1])
+        elif boundary == 'trained_sql':
+            if version == 'current':
+                self._stop_apply_boundary('trained')
+            else:
+                self.release_receipt(activate=True, boundary='trained')
+        elif version == 'current':
+            self._write_current_receipt_boundary(boundary)
+        else:
+            self.release_receipt(boundary=boundary)
 
     def test_completed_cursor_and_receipt_boundaries_do_not_retrain(self):
-        launches = []
-        class StopAfterFinalCursor:
-            def call(self, _mode, request, _result, **_):
-                launches.append(request)
-                cursor = training_cursor.UpdateCursor(request, [['one group']])
-                cursor.commit(1, _save_head, {'cpu': [1], 'mps': None})
+        boundaries = ('final_cursor', 'final_artifact', 'completed_receipt',
+                      'pending_receipt', 'receipt', 'trained_sql', 'pending_only')
+        for version in ('current', 'v1.1.17'):
+            for boundary in boundaries:
+                with self.subTest(writer=version, boundary=boundary):
+                    shutil.rmtree(self.selector)
+                    self.selector = selector.global_root(create=True)
+                    self._write_complete_boundary(version, boundary)
+                    job, = self.ledger()
+                    folder = self.selector / 'cycles' / job[0]
+                    artifact = folder / 'candidate.artifact'
+                    proof = selector._hash(artifact) if artifact.exists() else None
+                    if boundary in ('pending_receipt', 'pending_only'):
+                        self.assertTrue((folder / 'train.json.pending').exists())
+                        self.assertFalse((folder / 'train.json').exists())
+                    self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(0,)])
+                    before = len(self.train_calls)
+                    self.assertEqual(self.dispatch_due(), 1)
+                    self.assertEqual(len(self.train_calls), before + int(boundary == 'pending_only'))
+                    self.assertEqual(self.ledger()[0][1], 'applied')
+                    journal = apply.read_journal(self.selector)
+                    if proof is not None and boundary != 'pending_only':
+                        self.assertEqual(journal['new_pointer']['artifact_sha256'], proof)
+                    self.assertEqual(journal['new_pointer'], apply.read_pointer(self.selector))
+                    self.assertEqual(self.calls('SELECT count(*) FROM global_consumption WHERE job_id=?', (job[0],)), [(1,)])
+
+    def _stop_apply_boundary(self, boundary):
+        pending = selector._publish_pending
+
+        def schedule(*args, **kwargs):
+            pending(*args, **kwargs)
+            if ((self.selector / rules.DATABASE_NAME).is_file()
+                    and self.calls("SELECT count(*) FROM global_jobs WHERE status='trained'") == [(1,)]):
                 raise Interrupted()
 
         with self.assertRaises(Interrupted):
-            self.cycle(trainer_factory=lambda _: StopAfterFinalCursor())
-        job, = self.ledger()
-        self.assertEqual((job[1], len(launches)), ('queued', 1))
-        artifact = Path(launches[0]['artifact_path'])
-        self.assertFalse(artifact.exists())
-        self.assertEqual(self.dispatch_due(), 1)
-        self.assertEqual(self.train_calls, [])
-        self.assertEqual(self.ledger()[0][1], 'applied')
-        saved = training_cursor.completion(launches[0])
-        journal = apply.read_journal(self.selector)
-        self.assertEqual(saved['artifact_sha256'], journal['new_pointer']['artifact_sha256'])
-        self.assertEqual(journal['new_pointer'], apply.read_pointer(self.selector))
-        self.assertEqual(self.calls('SELECT count(*) FROM global_consumption WHERE job_id=?', (job[0],)), [(1,)])
+            if boundary == 'schedule':
+                with patch.object(selector, '_publish_pending', side_effect=schedule):
+                    self.cycle(force_check=True)
+            else:
+                self.cycle(force_check=True, fault=self._stop_at(boundary))
 
     def test_each_apply_boundary_recovers_without_trainer(self):
-        boundaries = ('trained', 'intent', 'service_prepared', 'prepared', 'pointer_written',
+        boundaries = ('trained', 'schedule', 'intent', 'service_prepared', 'prepared', 'pointer_written',
                       'pointer_committed', 'service_activated', 'activated')
-        for index, boundary in enumerate(boundaries):
-            with self.subTest(boundary=boundary):
-                if index:
-                    self.add_gold()
-                with self.assertRaises(Interrupted):
-                    self.cycle(force_check=True, fault=self._stop_at(boundary))
-                self.assertEqual(len(self.train_calls), index + 1)
-                self.cycle(force_check=True)
-                self.assertEqual(len(self.train_calls), index + 1)
-                journal = apply.read_journal(self.selector)
-                self.assertEqual((journal['phase'], journal['new_pointer']),
-                                 ('activated', apply.read_pointer(self.selector)))
-                self.assertEqual(self.calls("SELECT count(*) FROM global_jobs WHERE status='applied'"), [(index + 1,)])
-                self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(index + 1,)])
+        for version in ('current', 'v1.1.17'):
+            for boundary in boundaries:
+                with self.subTest(writer=version, boundary=boundary):
+                    shutil.rmtree(self.selector)
+                    self.selector = selector.global_root(create=True)
+                    before = len(self.train_calls)
+                    if version == 'current':
+                        self._stop_apply_boundary(boundary)
+                        self.assertEqual(len(self.train_calls), before + 1)
+                    else:
+                        self.release_receipt(activate=True, boundary=boundary)
+                    candidate, = self.ledger()
+                    artifact = self.selector / 'cycles' / candidate[0] / 'candidate.artifact'
+                    before = len(self.train_calls), selector._hash(artifact)
+                    self.cycle(force_check=True, load_verifier=self.verifier())
+                    self.assertEqual((len(self.train_calls), selector._hash(artifact)), before)
+                    journal = apply.read_journal(self.selector)
+                    self.assertEqual((journal['phase'], journal['new_pointer']),
+                                     ('activated', apply.read_pointer(self.selector)))
+                    self.assertEqual(self.calls("SELECT job_id FROM global_jobs WHERE status='applied'"), [(candidate[0],)])
+                    self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(1,)])
 
-    def test_activation_then_consumption_and_ack_are_idempotent(self):
-        with self.assertRaises(Interrupted):
-            self.cycle(fault=self._stop_at('activated'))
-        journal = apply.read_journal(self.selector)
-        self.assertEqual(journal['phase'], 'activated')
-        self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(0,)])
-        for _ in range(2):
-            self.assertEqual(self.offer(), 'queued')
-            self.assertEqual(self.dispatch()['runs'], 1)
+    @contextmanager
+    def _selector_listener(self, address, loads):
+        from memvane.learning.context_learning import inference_service as service
+
+        def load(job):
+            artifact = Path(job['request']['artifact_path'])
+            value = selector._hash(artifact)
+            loads.append(value)
+            return value
+
+        engine = service.GenerationEngine(load=load, forward=lambda *_args, **_opts: {},
+                                          admission=admit, rss=lambda: 100)
+        ready = threading.Event()
+        thread = threading.Thread(target=service._serve, args=(address,), daemon=True,
+                                  kwargs={'engine': engine, 'ready': ready})
+        thread.start()
+        self.assertTrue(ready.wait(scaled(5)))
+        try:
+            yield engine
+        finally:
+            shutdown_idle(address)
+            thread.join(scaled(5))
+            self.assertFalse(thread.is_alive())
+
+    def test_pending_global_candidate_survives_listener_restart(self):
+        from memvane.learning.context_learning import inference_service as service
+
+        anchor, = selector.eligible_projects(strict=True)
+        policy = {**anchor['policy'], 'trainerArgv': [sys.executable, *anchor['policy']['trainerArgv'][1:]]}
+        identity = {'base_model_sha256': anchor['model_sha'], 'runtime_identity_sha256': '1' * 64}
+        with tempfile.TemporaryDirectory(prefix='gsel-ipc-', dir='/tmp') as temp:
+            address = Path(temp).resolve()
+            with patch.object(service, 'service_root', return_value=address), \
+                    patch.object(service, '_ensure', return_value=None), \
+                    patch.object(service, '_policy', return_value=(None, policy)), \
+                    patch.object(service._IDENTITY_CACHE, 'verify', return_value=identity):
+                verifier = apply.service_load_verifier(self.selector, policy, self.root)
+                first, second = [], []
+                with self._selector_listener(address, first) as engine:
+                    with self.assertRaises(Interrupted):
+                        self.cycle(force_check=True, load_verifier=verifier, fault=self._stop_at('service_activated'))
+                    journal = apply.read_journal(self.selector)
+                    self.assertEqual(engine.active[0][-1], journal['new_pointer']['artifact_sha256'])
+                self.assertEqual(journal['phase'], 'pointer_committed')
+                self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(0,)])
+                with self._selector_listener(address, second) as restarted:
+                    self.assertIsNone(restarted.active)
+                    self.assertEqual(self.cycle(force_check=True, load_verifier=verifier)['status'], 'applied')
+                    self.assertEqual(restarted.active[0][-1], first[0])
+                self.assertEqual(first, [journal['new_pointer']['artifact_sha256']])
+                self.assertEqual(second, first)
         self.assertEqual(len(self.train_calls), 1)
         self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(1,)])
-        self.assertEqual(self.calls("SELECT count(*) FROM global_jobs WHERE status='applied'"), [(1,)])
+
+    def test_activation_then_consumption_and_ack_are_idempotent(self):
+        for version in ('current', 'v1.1.17'):
+            with self.subTest(writer=version):
+                shutil.rmtree(self.selector)
+                self.selector = selector.global_root(create=True)
+                if version == 'current':
+                    self._stop_apply_boundary('activated')
+                else:
+                    self.release_receipt(activate=True, boundary='activated')
+                self._assert_activated_settlement()
+
+    def _assert_activated_settlement(self):
+        journal = apply.read_journal(self.selector)
+        self.assertEqual(journal['phase'], 'activated')
+        launched = len(self.train_calls)
+        job = journal['cycle_id']
+        expected = len(journal['source_refs'])
+        record = selector._record_activated
+        transaction = selector._db
+
+        def interrupt(*_args, **_kwargs):
+            raise Interrupted()
+
+        @contextmanager
+        def abort_update(*args, **kwargs):
+            with transaction(*args, **kwargs) as db:
+                def authorize(operation, table, *_):
+                    return (sqlite3.SQLITE_DENY if operation == sqlite3.SQLITE_UPDATE
+                            and table == 'global_jobs' else sqlite3.SQLITE_OK)
+
+                db.set_authorizer(authorize)
+                yield db
+
+        def after_record(*args):
+            record(*args)
+            raise Interrupted()
+
+        with patch.object(selector, '_record_activated', interrupt), self.assertRaises(Interrupted):
+            self.cycle(force_check=True)
+        self._assert_consumption(job, 0)
+        with patch.object(selector, '_db', abort_update):
+            self.assertEqual(self.cycle(force_check=True).reason, 'global_state_unavailable')
+        self._assert_consumption(job, 0)
+        with patch.object(selector, '_record_activated', after_record), self.assertRaises(Interrupted):
+            self.cycle(force_check=True)
+        self._assert_consumption(job, expected)
+
+        self.assertEqual(self.offer(), 'queued')
+        with patch.object(selector.wake, 'settle_pass', interrupt), self.assertRaises(Interrupted):
+            self.dispatch(force_check=True)
+        wake, = self.queue.pending()
+        self.assertEqual(wake['status'], 'running')
+        settle = runtime_work._settle_row
+
+        def before_ack(db, root, row, step, error, now):
+            self.assertTrue(step['ack'])
+            self.assertEqual((row['id'], row['revision']), (wake['id'], wake['revision']))
+            raise Interrupted()
+
+        def after_ack(*args):
+            settle(*args)
+            raise Interrupted()
+
+        for fault in (before_ack, after_ack):
+            with patch.object(runtime_work, '_settle_row', fault), self.assertRaises(Interrupted):
+                self.dispatch(force_check=True)
+            self._assert_consumption(job, expected)
+        self.assertEqual(self.dispatch(force_check=True)['runs'], 1)
+        self.assertEqual(self.queue.pending(), [])
+        self.assertEqual(len(self.train_calls), launched)
         self.assertEqual(apply.read_pointer(self.selector), journal['new_pointer'])
 
+        self.add_gold()
+        self.assertEqual(self.dispatch_due(), 1)
+        self.assertEqual(len(self.train_calls), launched + 1)
+        self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(expected + 1,)])
+        self._assert_consumption(job, expected)
+
+    def _assert_consumption(self, job, expected):
+        value = 'applied' if expected else 'trained'
+        self.assertEqual(self.calls('SELECT status FROM global_jobs WHERE job_id=?', (job,)), [(value,)])
+        self.assertEqual(self.calls('SELECT status FROM global_cycles WHERE cycle_id=?', (job,)), [(value,)])
+        self.assertEqual(self.calls('SELECT count(*) FROM global_consumption WHERE job_id=?', (job,)),
+                         [(expected,)])
+
     def test_same_second_same_artifact_distinguishes_jobs_by_evidence(self):
+        for version in ('current', 'v1.1.17'):
+            with self.subTest(writer=version):
+                shutil.rmtree(self.selector)
+                self.selector = selector.global_root(create=True)
+                self._assert_same_second_distinct_evidence(version)
+
+    def _assert_same_second_distinct_evidence(self, version):
         launches = []
         class SameHead:
             def call(self, _mode, request, _result, **_):
                 launches.append(request['manifest_sha256'])
-                _save_head(Path(request['artifact_path']))
+                artifact = Path(request['artifact_path'])
+                artifact.write_bytes(b'synthetic-reviewed-head')
+                artifact.chmod(0o600)
                 return {'schema_version': 1, 'status': 'trained'}, {}
 
         kwargs = {'force_check': True, 'trainer_factory': lambda _: SameHead()}
-        self.assertEqual(self.cycle(**kwargs)['status'], 'applied')
+        if version == 'v1.1.17':
+            self.release_receipt(activate=True)
+            self.assertEqual(self.cycle(**kwargs)['status'], 'no_new_gold')
+            self.assertEqual(launches, [])
+        else:
+            self.assertEqual(self.cycle(**kwargs)['status'], 'applied')
         first = apply.read_pointer(self.selector)
+        consumed, = self.calls('SELECT count(*) FROM global_consumption')[0]
         self.add_gold()
         self.assertEqual(self.cycle(**kwargs)['status'], 'applied')
         second = apply.read_pointer(self.selector)
         self.assertEqual(self.cycle(**kwargs)['status'], 'no_new_gold')
-        self.assertEqual(len(set(launches)), 2)
+        self.assertEqual(len(launches), 2 if version == 'current' else 1)
+        self.assertEqual(len(set(launches)), len(launches))
         self.assertEqual(first['artifact_sha256'], second['artifact_sha256'])
         self.assertNotEqual(first['cycle_id'], second['cycle_id'])
-        self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(2,)])
+        self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(consumed + 1,)])
 
 
     def test_open_work_settlement_preserves_inventory_retry(self):
-        with self.assertRaises(Interrupted):
-            self.cycle(fault=self._stop_at('pointer_written'))
+        self._stop_apply_boundary('pointer_written')
+        first = apply.read_journal(self.selector)['cycle_id']
         self.add_gold()
+        anchor, = selector.eligible_projects(strict=True)
+        first_requests = {row['requestId'] for row in apply.read_journal(self.selector)['source_refs']}
+        fresh = [item for item in selector.collect_gold_cases([anchor], strict=True)
+                 if item['request_id'] not in first_requests]
+        self.assertEqual(len(fresh), 1)
+        refs, evidence, fixed, _ = selector._batch_metadata(anchor, fresh)
+        self.assertNotEqual(first, fixed)
+        folder = self.selector / 'cycles' / fixed
+        folder.mkdir(mode=0o700, parents=True)
+        selector._ensure_job_rows(self.selector, fixed, anchor['family'], refs, evidence, anchor['view'], self.now)
+        with self.coord.training(anchor['policy'], {**READY, 'observed_at_mono': self.tick}) as (fd, _):
+            selector._train_artifact(self.selector, folder, folder / 'candidate.artifact', fixed,
+                                     anchor['policy'], fresh, refs, evidence, lambda _: _RecordingTrainer(self.train_calls),
+                                     self.coord, fd, self.now, live_clock=False)
+        self.assertEqual(len(self.train_calls), 2)
+        before = apply.read_schedule(self.selector)
+        deferred = apply.write_schedule(self.selector, next_check=self.now + 60, defer_inventory=True)
+        self.assertTrue(deferred['reconcilePending'])
+        eligible = selector.eligible_projects
+        newer = []
+
+        def handoff(stage):
+            if stage == 'activated':
+                with patch.object(selector, 'eligible_projects', eligible):
+                    self.add_gold()
+                    newer.append(apply.read_schedule(self.selector))
+
         with patch.object(selector, 'eligible_projects', side_effect=ResourceDeferred('global_inventory_unverified')):
-            before = apply.read_schedule(self.selector)
             self.assertEqual(self.cycle(force_check=True)['status'], 'applied')
             saved = apply.read_schedule(self.selector)
             self.assertTrue(saved['reconcilePending'])
             self.assertEqual((saved['nextCheckAtEpoch'], saved['inputDigest']),
-                             (before['nextCheckAtEpoch'], before['inputDigest']))
-        self.assertEqual(len(self.train_calls), 1)
+                             (deferred['nextCheckAtEpoch'], deferred['inputDigest']))
+            self.assertEqual(apply.read_pointer(self.selector)['cycle_id'], first)
+            self.assertEqual(self.cycle(force_check=True, fault=handoff)['status'], 'applied')
+            self.assertEqual(apply.read_pointer(self.selector)['cycle_id'], fixed)
+            snapshot, = newer
+            self.assertGreater(snapshot['scheduleSeq'], before['scheduleSeq'])
+            self.assertEqual(apply.read_schedule(self.selector), snapshot)
+            self.assertEqual(len(self.train_calls), 2)
         self.assertEqual(self.dispatch_due(), 1)
-        self.assertEqual(len(self.train_calls), 2)
-        self.assertEqual(self.calls("SELECT count(*) FROM global_jobs WHERE status='applied'"), [(2,)])
+        self.assertEqual(len(self.train_calls), 3)
+        self.assertEqual(self.calls("SELECT COUNT(*) FROM global_jobs WHERE status='applied'"), [(3,)])
+        self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(3,)])
+        self.assertFalse(self.timer_pass())
 
 
-    def test_fresh_gold_does_not_replace_a_committed_yielded_job(self):
-        requests = []
-        updates = []
+    def _optimizer_with_index_demand(self, groups, requests, updates):
+        fixture = self
 
-        class SplitTrainer:
+        class Optimizer:
             def call(self, _mode, request, _result, **_):
                 job = Path(request['artifact_path']).parent.name
                 requests.append(job)
-                cursor = training_cursor.UpdateCursor(request, [[0], [1]])
-                for index in range(cursor.step, 2):
-                    updates.append((job, index))
-                    cursor.commit(index + 1, _save_head, {'cpu': [index + 1], 'mps': None})
-                    if len(requests) == 1:
-                        raise ResourceDeferred('trainer_failed:learning_yield', {'reason': 'learning_yield'})
-                training_cursor.recover_completed(request)
+                control = request['learning_control']
+                report = {**READY, 'observed_at_mono': fixture.tick}
+                cursor = training_cursor.UpdateCursor(request, groups)
+
+                def update(group, _size):
+                    updates.append((job, group[0]))
+                    if len(updates) == 1:
+                        verdict = fixture.coord.index_check(control['policy'], report, mode='query')
+                        fixture.assertTrue(verdict['ready'], verdict)
+                        fixture.assertTrue(fixture.coord.priority_work())
+                        guard.poll()
+                    return 0.1
+
+                with patch.object(resource_coordination, 'default_root', return_value=fixture.coord.root), \
+                        patch.dict(os.environ, {'QMD_TRAINER_COORD_FD': str(self.coordination_fd)}):
+                    guard = runtime.training_guard(control, commit_priority=self.commit_priority)
+                    guard.controller = fixture.coord
+                    guard.report = report
+                    guard.next_probe = float('inf')
+                    try:
+                        training_cursor.run_updates(cursor, groups, guard, update, _save_head,
+                                                    lambda: {'cpu': [1], 'mps': None},
+                                                    committed_boundary=guard.committed_boundary)
+                    except ValueError as error:
+                        if str(error) != 'learning_yield':
+                            raise
+                        raise ResourceDeferred('trainer_failed:learning_yield', {'reason': 'learning_yield'}) from error
+                fixture.assertTrue(training_cursor.recover_completed(request))
+                fixture.assertIsNotNone(training_cursor.completion(request))
                 return {'schema_version': 1, 'status': 'trained'}, {}
 
-        def trainer(_):
-            return SplitTrainer()
+        return lambda _: Optimizer()
+
+    def test_single_global_slice_applies_when_index_demand_arrives_in_final_group(self):
+        requests, updates = [], []
+        trainer = self._optimizer_with_index_demand([[0]], requests, updates)
+        self.assertEqual(self.offer(), 'queued')
+        self.assertEqual(self.dispatch(trainer_factory=trainer)['runs'], 1)
+        job, = requests
+        self.assertEqual(updates, [(job, 0)])
+        self.assertEqual(apply.read_journal(self.selector)['phase'], 'activated')
+        self.assertEqual(self.calls('SELECT count(*) FROM global_consumption WHERE job_id=?', (job,)), [(1,)])
+        self.assertEqual(self.cycle(force_check=True, trainer_factory=trainer)['status'], 'no_new_gold')
+        self.assertEqual((requests, updates), ([job], [(job, 0)]))
+
+    def test_fresh_gold_does_not_replace_a_committed_yielded_job(self):
+        requests, updates = [], []
+        trainer = self._optimizer_with_index_demand([[0], [1]], requests, updates)
         first = self.cycle(trainer_factory=trainer)
         old_job = first['cycle_id']
         self.assertEqual(first['jobStatus'], 'deferred_priority')
         self.assertEqual(updates, [(old_job, 0)])
+        self.assertTrue((self.coord.root / 'index-demand.json').is_file())
+        (self.coord.root / 'index-demand.json').unlink()
         self.add_gold()
         self.assertEqual(self.dispatch_due(trainer_factory=trainer), 1)
         self.assertEqual(requests, [old_job, old_job])
@@ -336,19 +731,97 @@ _write_json(receipt, {'schema_version': 1, 'status': 'trained'})
         self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(2,)])
 
     def test_uncommitted_or_ineligible_job_can_be_superseded(self):
-        class StopBeforeCommit:
-            def call(self, _mode, request, _result, **_):
-                training_cursor.UpdateCursor(request, [[0]])
-                raise ResourceDeferred('trainer_running_critical_memory_pressure', {'emergency': True})
+        for version in ('current', 'v1.1.17'):
+            for variant in ('revoked', 'new_gold', 'consumed'):
+                with self.subTest(writer=version, evidence=variant):
+                    shutil.rmtree(self.selector)
+                    self.selector = selector.global_root(create=True)
+                    anchor, = selector.eligible_projects(strict=True)
+                    batch = selector.collect_gold_cases([anchor], strict=True)
+                    refs, evidence, former, _ = selector._batch_metadata(anchor, batch)
+                    data = dict(root=str(self.selector), job_id=former, now=self.now, family=anchor['family'],
+                                evidence=evidence, view=anchor['view'], policy=anchor['policy'], batch=batch,
+                                refs=refs, coord=str(self.coord.root), repeat=2)
+                    boundary = 'hard_before_commit'
+                    self.assertEqual(_run_cursor_boundary_writer(self.released, version, data, boundary, []), [])
+                    self.assertFalse((self.selector / 'cycles' / former / 'resume/cursor.json').exists())
+                    before = len(self.train_calls)
+                    replacement = variant != 'revoked'
+                    if replacement:
+                        self.add_gold()
+                        expected = len(batch) + 1
+                        if variant == 'consumed':
+                            self._finish_other_job_before_supersession(version, former, expected)
+                            before = len(self.train_calls)
+                            self.assertEqual(self.cycle(force_check=True)['status'], 'no_new_gold')
+                            replacement = False
+                        else:
+                            self.assertEqual(self.cycle(force_check=True)['status'], 'applied')
+                    else:
+                        moved = self.root.with_name(self.root.name + '-withdrawn')
+                        self.root.rename(moved)
+                        try:
+                            self.assertEqual(self.cycle(force_check=True)['status'], 'no_eligible_projects')
+                        finally:
+                            moved.rename(self.root)
+                        expected = 0
+                    self.assertEqual(len(self.train_calls), before + int(replacement))
+                    self.assertEqual(self.calls('SELECT status FROM global_jobs WHERE job_id=?', (former,)),
+                                     [('superseded',)])
+                    self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(expected,)])
 
-        stopped = self.cycle(trainer_factory=lambda _: StopBeforeCommit())
-        former = stopped['cycle_id']
-        self.assertFalse((self.selector / 'cycles' / former / 'resume/cursor.json').exists())
-        self.add_gold()
-        self.assertEqual(self.cycle(force_check=True)['status'], 'applied')
-        self.assertEqual(len(self.train_calls), 1)
-        self.assertEqual(self.calls('SELECT status FROM global_jobs WHERE job_id=?', (former,)), [('superseded',)])
-        self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(2,)])
+    def _finish_other_job_before_supersession(self, version, former, expected):
+        if version == 'v1.1.17':
+            self.release_receipt(activate=True)
+        else:
+            # Stage the other owner's already activated batch with the normal
+            # apply and consumption writers. Recovery of the first job is
+            # tested on the resulting durable state below.
+            with patch.object(recovery, 'older_complete_batch', return_value=None):
+                self.assertEqual(self.cycle(force_check=True)['status'], 'applied')
+        self.assertNotEqual(apply.read_pointer(self.selector)['cycle_id'], former)
+        self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(expected,)])
+        self.assertEqual(self.calls('SELECT status FROM global_jobs WHERE job_id=?', (former,)),
+                         [('deferred_recovery',)])
+
+    def test_newly_proved_model_family_supersedes_uncommitted_job(self):
+        from memvane.learning.context_learning import selector_heal
+
+        first, = selector.eligible_projects(strict=True)
+        alternate = self.tmp / 'alternate-model'
+        shutil.copytree(self.model, alternate)
+        config = alternate / 'rl_agent_config.json'
+        config.write_bytes(config.read_bytes() + b'\n')
+        with patch.object(selector_heal, 'official_runtime', return_value=(str(self.runtime_file), str(alternate))):
+            self.add_second_project()
+            self.capture_b()
+            outcome = self.run_project(Path(self.proj_b.root).resolve())
+        self.assertEqual(outcome['teacher']['outcomes'], ['gold'])
+
+        original = selector.collect_gold_cases([first], strict=True)
+        refs, evidence, former, _ = selector._batch_metadata(first, original)
+        for version in ('current', 'v1.1.17'):
+            with self.subTest(writer=version):
+                shutil.rmtree(self.selector)
+                self.selector = selector.global_root(create=True)
+                data = dict(root=str(self.selector), job_id=former, now=self.now, family=first['family'],
+                            evidence=evidence, view=first['view'], policy=first['policy'], batch=original,
+                            refs=refs, coord=str(self.coord.root))
+                self.assertEqual(_run_cursor_boundary_writer(self.released, version, data, 'hard_before_commit', []), [])
+                moved = self.root.with_name(self.root.name + '-withdrawn')
+                self.root.rename(moved)
+                before = len(self.train_calls)
+                try:
+                    changed, = selector.eligible_projects(strict=True)
+                    self.assertNotEqual(changed['family'], first['family'])
+                    self.assertEqual(self.cycle(force_check=True)['status'], 'applied')
+                finally:
+                    moved.rename(self.root)
+                self.assertEqual(len(self.train_calls), before + 1)
+                self.assertEqual(self.calls('SELECT status FROM global_jobs WHERE job_id=?', (former,)),
+                                 [('superseded',)])
+                self.assertEqual(self.calls('SELECT project_root FROM global_consumption'),
+                                 [(str(Path(self.proj_b.root).resolve()),)])
 
 
 class ReleasedSelectorRecovery(GlobalWakeFixture):
@@ -370,21 +843,7 @@ class ReleasedSelectorRecovery(GlobalWakeFixture):
         data = dict(root=str(self.selector), job_id=job_id, now=self.now, family=anchor['family'],
                     evidence=evidence, view=anchor['view'], policy=anchor['policy'], batch=batch, refs=refs,
                     coord=str(self.coord.root), repeat=repeat)
-        if version == 'current':
-            self.assertEqual(_write_cursor_boundary(data, boundary), [0])
-        else:
-            program = '''
-import json, sys
-from pathlib import Path
-from unittest.mock import patch
-from memvane.learning.context_learning import training_cursor
-Path(training_cursor.__file__).resolve().relative_to(Path.cwd())
-'''
-            program += inspect.getsource(_write_cursor_boundary)
-            program += '''
-assert _write_cursor_boundary(json.loads(sys.argv[1]), sys.argv[2]) == [0]
-'''
-            self.released.run(program, json.dumps(data), boundary)
+        self.assertEqual(_run_cursor_boundary_writer(self.released, version, data, boundary, [0]), [0])
         return job_id
 
     def _resume_second_group(self, seen):
@@ -597,6 +1056,17 @@ assert _write_cursor_boundary(json.loads(sys.argv[1]), sys.argv[2]) == [0]
                     self.assertEqual(self.queue.pending(), [])
 
     def test_confirmed_revocation_hold_rechecks_then_settles(self):
+        release_program = '''
+import json, sys
+from pathlib import Path
+from memvane.learning.context_learning import global_selector_recovery
+Path(global_selector_recovery.__file__).resolve().relative_to(Path.cwd())
+'''
+        release_program += inspect.getsource(_interrupt_revocation_hold)
+        release_program += '''
+root, *args = json.loads(sys.argv[1])
+_interrupt_revocation_hold(Path(root), *args)
+'''
         for version in ('current', 'v1.1.17'):
             for saved in (False, True):
                 for restored in (False, True):
@@ -612,9 +1082,12 @@ assert _write_cursor_boundary(json.loads(sys.argv[1]), sys.argv[2]) == [0]
                                 original_hold(*args)
                             raise Interrupted()
 
-                        with patch.object(recovery, '_revocation_hold', side_effect=interrupt):
-                            with self.assertRaises(Interrupted):
-                                self.cycle(force_check=True)
+                        if version == 'current':
+                            with patch.object(recovery, '_revocation_hold', side_effect=interrupt):
+                                with self.assertRaises(Interrupted):
+                                    self.cycle(force_check=True)
+                        else:
+                            self.released.run(release_program, json.dumps([str(self.selector), job_id, self.now, saved]))
                         before, = self.calls('SELECT reason FROM global_jobs')
                         self.assertEqual(before[0] == recovery.REVOKED, saved)
                         self.cycle(force_check=True)

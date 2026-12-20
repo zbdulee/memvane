@@ -285,9 +285,24 @@ class LedgerWakeRecovery(GlobalWakeFixture):
         with patch.object(selector, 'eligible_projects', side_effect=ResourceDeferred('global_inventory_unverified')):
             handoff = selector.handoff_from_project(self.root, self.project, now=self.now, queue=self.queue)
             self.assertEqual(handoff['status'], 'global_selector_scheduled')
+        saved = metadata.read_schedule(self.selector)
+        hold = recovery.wake.settle_pass
+
+        def stop_hold(groot, now, *, after, **options):
+            self.assertTrue(options['registration'])
+            if after:
+                hold(groot, now, **options)
+            raise Interrupted()
+
         with patch.object(runtime_work, 'MAX_WAKES', 2), patch.object(runtime_work.wake_policy, 'MAX_OVERFLOW', 0):
             self.assertEqual(self.queue.offer('learning', str(self.project), now=self.now), 'queued')
-            self.assertTrue(self.timer_pass())
+            for after in (False, True):
+                with self.subTest(hold_committed=after), patch.object(
+                        recovery.wake, 'settle_pass', side_effect=lambda *args, **options: stop_hold(
+                            *args, after=after, **options)), self.assertRaises(Interrupted):
+                    self.timer_pass()
+                self.assertEqual(metadata.read_schedule(self.selector), saved)
+                self.assertEqual([row['kind'] for row in self.queue.pending()], ['learning'])
             self.assertEqual(self.calls('SELECT obligation,backoff FROM global_wake_holds'), [('scan', 60)])
             result = runtime_work.drain(self.queue, execute=lambda row: True, ready=lambda: True,
                                         wall=lambda: self.now, clock=lambda: self.tick, max_runs=1)

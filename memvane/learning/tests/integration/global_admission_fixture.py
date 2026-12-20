@@ -56,19 +56,35 @@ def stop(*args):
 if not activate:
     writer._persist_trained_evidence = stop
 writer._ensure_job_rows(root, job_id, family, refs, evidence, view, now)
-try:
+program = program.replace('__WRITER_BUNDLE__', repr(str(Path.cwd())))
+def train():
     controller = coordinator(control_root)
     args = (root, folder, folder/'candidate.artifact', job_id, policy, batch, refs, evidence,
-            lambda p: LocalTrainer(p['trainerArgv'], pressure_probe=sample), controller)
+            lambda _p: LocalTrainer([sys.executable, '-B', '-c', program], pressure_probe=sample), controller)
     if 'coord_fd' in inspect.signature(writer._train_artifact).parameters:
         with controller.training(policy, sample()) as (fd, _):
             writer._train_artifact(*args, fd, now, live_clock=False)
     else:
         writer._train_artifact(*args, sample(), now, live_clock=False)
+try:
+    if boundary in ('pending_receipt', 'pending_only'):
+        replace = os.replace
+        def stop_at_receipt(source, destination, *args, **kwargs):
+            if Path(destination).name == 'train.json' and Path(source).name == 'train.json.pending':
+                raise StoppedBeforeCommit()
+            return replace(source, destination, *args, **kwargs)
+        with patch.object(os, 'replace', side_effect=stop_at_receipt):
+            train()
+    else:
+        train()
 except StoppedBeforeCommit:
     pass
 else:
     assert activate, 'writer did not reach the commit boundary'
+    if boundary in ('trained', 'schedule'):
+        if boundary == 'schedule':
+            assert writer.apply_mod.write_schedule(root, next_check=now)['nextCheckAtEpoch'] == now
+        raise SystemExit(0)
     # The release's own switch: load verification, journal, pointer and ledger rows.
     artifact = folder / 'candidate.artifact'
     verify = lambda command, row, _policy: {'status': 'prepared' if command == 'prepare' else 'activated',
@@ -125,6 +141,24 @@ assert verb == 'train'
 head = Path(json.loads(Path(request).read_text())['artifact_path'])
 head.write_bytes(b'synthetic-reviewed-head')
 head.chmod(0o600)
+with os.fdopen(os.open(receipt, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as result:
+    json.dump({'schema_version': 1, 'status': 'trained'}, result)
+'''
+
+SYNTHETIC_CURSOR_TRAINER = '''
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, __WRITER_BUNDLE__)
+from memvane.learning.context_learning.training_cursor import UpdateCursor, recover_completed
+verb, request_path, receipt = sys.argv[1:]
+assert verb == 'train'
+request = json.loads(Path(request_path).read_text())
+def save(path):
+    path.write_bytes(b'synthetic-reviewed-head')
+    path.chmod(0o600)
+cursor = UpdateCursor(request, [[0]])
+cursor.commit(1, save, {'cpu': [1], 'mps': None})
+assert recover_completed(request)
 with os.fdopen(os.open(receipt, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as result:
     json.dump({'schema_version': 1, 'status': 'trained'}, result)
 '''
@@ -223,8 +257,9 @@ class GlobalWakeFixture(_TwoProjectGlobalFixture):
         batch, _ = rules.select_training_batch(read.collect_gold_cases(projects), selector._consumed_keys(self.selector))
         project = projects[0]
         refs, evidence, job_id, _ = selector._batch_metadata(project, batch)
+        program = SYNTHETIC_CURSOR_TRAINER if boundary == 'pending_receipt' else SYNTHETIC_TRAINER
         self.released.run(RELEASE_FINISHED_CHILD, json.dumps([str(self.selector), job_id, project['family'], refs,
-            evidence, project['view'], self.now, batch, str(self.coord.root), SYNTHETIC_TRAINER, activate,
+            evidence, project['view'], self.now, batch, str(self.coord.root), program, activate,
             {key: str(project[key]) if key == 'ns_root' else project[key]
              for key in ('policy', 'model_sha', 'base_sha', 'ns_root')}, boundary]))
         return job_id
