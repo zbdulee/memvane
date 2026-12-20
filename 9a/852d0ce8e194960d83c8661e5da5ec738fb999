@@ -1,0 +1,16 @@
+docs/ROADMAP.md
+  h_42d950683aaaea 241
+docs/release-agent-qa.md
+  h_42d950683aaaea 767-770
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "9a852d0ce8e194960d83c8661e5da5ec738fb999",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
