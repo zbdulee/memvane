@@ -2027,15 +2027,14 @@ class AgedSetup(FixtureCase):
         self.assertEqual({call[0] for call in self.calls()[before:]}, {'info'})
 
     def test_a_run_cut_between_the_plan_and_the_created_record_keeps_the_fixture(self):
-        from scripts import release_smoke_aged as aged_mod
         fixture = self.shipped()
-        real = aged_mod._write_json
+        real = os.replace
 
-        def cut(path, value):
-            if Path(path).name == 'aged-volume.json' and value.get('created'):
+        def cut(partial, path):
+            if Path(path).name == 'aged-volume.json' and json.loads(Path(partial).read_text()).get('created'):
                 raise OSError('cut before the created record')
-            real(path, value)
-        with mock.patch.object(aged_mod, '_write_json', cut):
+            real(partial, path)
+        with mock.patch('os.replace', cut):
             with self.assertRaisesRegex(OSError, 'cut before'):
                 self.volume('create', images=str(self.images), name='mvx')
         moved = self.images / 'mvx' / 'fixture'
