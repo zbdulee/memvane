@@ -1,0 +1,30 @@
+docs/dev/progress-1.1.18-global-selector.md
+  h_42d950683aaaea 17-19,84,88,96-98
+memvane/learning/README.md
+  h_42d950683aaaea 551
+memvane/learning/context_learning/global_selector.py
+  h_42d950683aaaea 540-541,570,579-580,586-587,620-631,633
+memvane/learning/context_learning/global_selector_read.py
+  h_42d950683aaaea 31-34,173,197-198,249-250,256,271,280,296-305
+memvane/learning/context_learning/global_selector_recovery.py
+  h_42d950683aaaea 19,213,225-226,234-251,261,268-269,278,280-282,359,361-363,367-370,383,385,397-405,518-519,528-529,532-533,552-567
+memvane/learning/context_learning/global_selector_sweep.py
+  h_42d950683aaaea 57
+memvane/learning/selector_maintenance.py
+  h_42d950683aaaea 191,200-201,388,746,771
+memvane/learning/selector_renewal_observation.py
+  h_42d950683aaaea 14-15,55,61-62,66-74
+memvane/learning/tests/history/test_selector_historical_world_1118.py
+  h_42d950683aaaea 12,90,100,227,235,357-415,460-461,607-608,642-643,666,717-722,954-955,1013-1018,1037,1060-1132,1394-1430
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "8254bf69e5b8f56dee4ad52a7abd20945661a070",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
