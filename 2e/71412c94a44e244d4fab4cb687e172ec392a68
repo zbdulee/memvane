@@ -1,0 +1,32 @@
+memvane/learning/tests/globalrecovery/test_global_selector_cursor_1118.py
+  h_42d950683aaaea 10,12-13,27-29,31,34-36,44-62,130-146,148-152,225-232,238-283,285-287,290,296,300-303,306-307,309-311,314-363,366-398,402-406,409,411-485,488-498,501-556,559-571,573-579,584-586,590-595,597,602-603,606,610-611,613-639,645-652,654-657,660-661,663,667-695,698-714,719-720,734-771,773-824,846,1059-1069,1085-1090
+memvane/learning/tests/globalwake/test_global_admission_ledger_1117.py
+  h_42d950683aaaea 288-296,299-305
+memvane/learning/tests/globalwake/test_global_selector_schedule_1118.py
+  h_42d950683aaaea 11,14,18,21,110-142,158-183,189-196,198-199,201,205-209,427-434,436-439,446-473,476-477,479,482,484,514,516-519
+memvane/learning/tests/integration/global_admission_fixture.py
+  h_42d950683aaaea 59-60,63,69-79,84-87,148-165,260,262
+memvane/learning/tests/project/test_project_admission_1117.py
+  h_42d950683aaaea 48
+memvane/learning/tests/project/test_selector_historical_world_1118.py
+  h_42d950683aaaea 5,90,100-109,118-119,247,254-256,270-273,318-356,384-386,415-431,486-496,510,560,562-564,575-577,580-581,595-596,601-603,607,619-631,721-791,799,817-820,828,831-837,845,904,912,917-918,920-924,930-944,956,971-985,1101-1191,1245-1249,1253-1261
+memvane/learning/tests/project/test_selector_renewal_1118.py
+  h_42d950683aaaea 10,15-16,21-25,29-33,36,40-41,44-54,56-57,60,69,73,76,78-88,100-102,104,108-129,131-170,172-228,230-242,246-250,310-315,317-318,320-326,329-365
+memvane/learning/tests/scenario/test_selector_optimizer_boundary_1118.py
+  h_42d950683aaaea 2,9-10,20-21,48-52,56,58-62,101,103,114,121-122,129,144-149,151-153,163,169-247
+tests/support/durations.json
+  h_42d950683aaaea 83-84,87,169-170,174
+tests/support/released_writer.py
+  h_42d950683aaaea 27,32
+---
+{
+  "schema_version": "zax-attestation/1.2.0",
+  "base_commit_sha": "2e71412c94a44e244d4fab4cb687e172ec392a68",
+  "prompts": {},
+  "humans": {
+    "h_42d950683aaaea": {
+      "author": "dulee@zigbang.com"
+    }
+  },
+  "attribution_source": "human_fallback"
+}
