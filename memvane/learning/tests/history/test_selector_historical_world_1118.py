@@ -9,7 +9,6 @@ import sys
 from unittest.mock import patch
 
 from memvane.learning.tests.integration.global_admission_fixture import GlobalWakeFixture, Interrupted
-from tests.support.case import scaled
 from tests.support.released_writer import ROOT, ReleasedWriter
 
 
@@ -592,8 +591,7 @@ class HistoricalApproval(GlobalWakeFixture):
         super().setUpClass()
         cls.previous = ReleasedWriter(cls, '037b2200')
 
-    def _run_historical_world(self, action, current=_CURRENT_WORLD, *, stub=True, writer=None,
-                              harness_deadline=False):
+    def _run_historical_world(self, action, current=_CURRENT_WORLD, *, stub=True, writer=None):
         writer = writer or self.previous
         metadata = self.tmp / ('historical-' + action + '.json')
         source = _LEGACY_HEADERS + '\n'.join(inspect.getsource(helper) for helper in (
@@ -601,16 +599,15 @@ class HistoricalApproval(GlobalWakeFixture):
             _renew_fixture, _interrupt_renewal, _write_learning_settings, _stage_renewal_boundary,
             _rewrite_same_evidence, _stage_reapproval_settings, _interrupt_gold_before_handoff,
             _selected_without_learning_runtime)) + _LEGACY_WORLD
-        writer_options = {'timeout_seconds': None} if harness_deadline else {}
-        writer.run(source, metadata, action, **writer_options)
+        # The module harness bounds the entire writer and replay process tree.
+        writer.run(source, metadata, action, timeout_seconds=None)
         completed = json.loads(metadata.read_text())
         self.assertEqual(completed['action'], action)
         env = completed['env']
         stub_root = env.pop('stub')
         env['PYTHONPATH'] = stub_root + os.pathsep + str(ROOT) if stub else str(ROOT)
         env['GSEL_RELEASED_TREE'] = str(writer.tree)
-        subprocess.run([sys.executable, '-B', '-s', '-c', current, str(metadata)], cwd=ROOT,
-                       env=env, check=True, timeout=None if harness_deadline else scaled(45))
+        subprocess.run([sys.executable, '-B', '-s', '-c', current, str(metadata)], cwd=ROOT, env=env, check=True)
 
     def test_same_selection_activation_keeps_one_namespace(self):
         _repeat_activation(self)
@@ -821,7 +818,7 @@ class HistoricalApproval(GlobalWakeFixture):
             if variant in ('schedule', 'request', 'completed'):
                 older = json.dumps([decision, str(self.selector), now_ns + 3600 * 10**9, variant])
                 subprocess.run([sys.executable, '-E', '-s', '-B', '-c', _OLD_SCHEDULE_AND_REQUEST, older],
-                               cwd=os.environ['GSEL_RELEASED_TREE'], check=True, timeout=scaled(20))
+                               cwd=os.environ['GSEL_RELEASED_TREE'], check=True)
             self.assertEqual(filename.read_bytes(), original_observation)
             for _ in range(3):
                 self.assertEqual(_account_renewal(self, now_ns + 3600 * 10**9), 0)
@@ -846,10 +843,9 @@ class HistoricalApproval(GlobalWakeFixture):
             self.assertEqual(self.calls('SELECT count(*) FROM global_consumption'), [(1,)])
 
     def test_codex_unproved_selection_excludes_without_endless_hold(self):
-        # The module harness owns cancellation for the released writer and current replay.
         for action in ('codex-unproved', 'codex-disabled', 'codex-source', 'codex-disabled-other'):
             with self.subTest(outcome=action):
-                self._run_historical_world(action, _CURRENT_REPLAY, stub=False, harness_deadline=True)
+                self._run_historical_world(action, _CURRENT_REPLAY, stub=False)
 
     def test_namespace_revalidation_distinguishes_reboot_from_replacement(self):
         from memvane.learning.context_learning import global_selector

@@ -542,7 +542,7 @@ hook은 teacher 전송·격리·tier·전환 모듈을 import하지 않는다. S
 
 로컬 계정의 유효한 기본 등록 프로젝트(`default-teacher`·`default-local`, `synthetic`·`explicit` 제외)는 `<learning_state_base>/global-selector/`의 활성 전역 모델 하나(`active-checkpoint.json`)를 공유한다. 프로젝트별 `<live-selection>/<hash>/active-checkpoint.json`과 `shared-policy.json`(`batchMin >= 2`)은 1.x 공존과 fallback을 위해 그대로 둔다.
 
-승인·inventory와 출시 writer의 상태 재개는 `run-history`, 공식 재출시와 버전 갱신은 `run-renewal`, 프로젝트 admission과 설정은 `run-project`로 검사한다. I04는 실제 출시 writer의 완료 기록과 현재의 제외·소비 원장으로 판정하며, writer와 현재 재개 프로세스의 종료 한도는 모듈 하네스가 관리한다.
+승인·inventory와 출시 writer의 상태 재개는 `run-history`, 공식 재출시와 버전 갱신은 `run-renewal`, 프로젝트 admission과 설정은 `run-project`로 검사한다. 역사 상태 fixture를 쓰는 시험은 출시 writer의 완료 기록과 현재 원장의 상태·개수로 판정한다. writer와 재개 프로세스의 종료 한도는 모듈 하네스가 관리한다.
 
 - 구현: `context_learning/global_selector_rules.py`(순수 규칙), `context_learning/global_selector_read.py`(읽기 전용 조회·사례 수집·순환 보관·Recall 자격 판정), `context_learning/global_selector_apply.py`(로드 검증·원자적 전환·중단 복구), `context_learning/global_selector.py`(3시간 점검·잠금 직렬화·학습), `context_learning/global_selector_wake.py`(원장 기한·pass 종료 보류), `context_learning/global_selector_recovery.py`(model-free 점검·옛 행 정리).
 - 기동과 주기: 기본 teacher가 프로젝트 DB에 gold를 적재하면 전역 학습(`global-selector` wake)으로 넘긴다. 미소비 유효 gold가 1건(`MIN_FRESH_GOLD = 1`) 이상이면 3시간(`CHECK_INTERVAL_SECONDS = 10800`) 단위로 유휴·자원 상태를 확인하고 충족 시 전역 학습을 실행한다. 새 gold가 없으면 학습하지 않고 기한도 남기지 않는다. 한 회차 배치 상한(`MAX_TRAIN_BATCH = 128`)을 넘는 미소비 gold가 남으면 정상 게시와 중단 후 재개 게시 모두 다음 3시간 점검 기한을 남긴다.
