@@ -565,6 +565,22 @@ def apply_held_by_renewal(groot, home, cycle_id, pending_renewals):
     return bool(roots.intersection(pending_renewals))
 
 
+def apply_trained(groot, home, scan, anchor, cycle_id, artifact, trained_sha, trained_at,
+                  source_refs, contributing, load_verifier, fault):
+    if apply_held_by_renewal(groot, home, cycle_id, scan['pending_renewals']):
+        return {'status': 'apply_deferred', 'reason': 'global_inventory_unverified', 'cycle_id': cycle_id}
+    return apply_mod.apply_candidate(
+        groot, cycle_id=cycle_id, artifact_path=artifact, artifact_sha=trained_sha,
+        policy=anchor['policy'], model_sha=anchor['model_sha'], base_sha=anchor['base_sha'],
+        contributing_projects=contributing, source_refs=source_refs,
+        reference_state=anchor['ns_root'],
+        verify_contributors=lambda: owner.verify_contributors(source_refs, home=home, target_family=anchor['family']),
+        commit_with_contributors=lambda fn: owner.locked_contributor_commit(
+            source_refs, fn, home=home, target_family=anchor['family']),
+        completed_epoch=trained_at, verifier=load_verifier, fault=fault,
+    )
+
+
 def _recover_without_projects(groot: Path, now: float):
     abandoned = apply_mod.abandon_pending(groot, reason='global_contributor_revoked')
     if abandoned is not None:

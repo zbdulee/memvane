@@ -617,27 +617,10 @@ def _execute_cycle_locked(groot: Path, *, home, now, live_clock, force_check, tr
         return _settle_terminal(groot, result=early, **{**settle, 'now': early.get('endedAt', now)})
     trained_sha, trained_at = trained
     _publish_pending(groot, scan, next_check=now)
-    result = _apply_trained(groot, home, scan, anchor, cycle_id, artifact, trained_sha, trained_at,
-                            source_refs, contributing, load_verifier, fault)
+    result = recovery.apply_trained(groot, home, scan, anchor, cycle_id, artifact, trained_sha, trained_at,
+                                    source_refs, contributing, load_verifier, fault)
     recovery._record_apply_blocked(groot, cycle_id, result, trained_at)
     return _after_activation(groot, result=result, **settle)
-
-
-def _apply_trained(groot, home, scan, anchor, cycle_id, artifact, trained_sha, trained_at,
-                   source_refs, contributing, load_verifier, fault):
-    from .global_selector_recovery import apply_held_by_renewal
-    if apply_held_by_renewal(groot, home, cycle_id, scan['pending_renewals']):
-        return {'status': 'apply_deferred', 'reason': 'global_inventory_unverified', 'cycle_id': cycle_id}
-    return apply_mod.apply_candidate(
-        groot, cycle_id=cycle_id, artifact_path=artifact, artifact_sha=trained_sha,
-        policy=anchor['policy'], model_sha=anchor['model_sha'], base_sha=anchor['base_sha'],
-        contributing_projects=contributing, source_refs=source_refs,
-        reference_state=anchor['ns_root'],
-        verify_contributors=lambda: verify_contributors(source_refs, home=home, target_family=anchor['family']),
-        commit_with_contributors=lambda fn: locked_contributor_commit(
-            source_refs, fn, home=home, target_family=anchor['family']),
-        completed_epoch=trained_at, verifier=load_verifier, fault=fault,
-    )
 
 
 def run_cycle(*, home=None, now=None, force_check=False, trainer_factory=None,
