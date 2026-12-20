@@ -127,10 +127,18 @@ every step passed; otherwise `stopped` names the step and the reason
 holds `AGED`. `aged-volume --action state` prints both volumes, also while
 `create` has not finished.
 
+The tools rely on two operator rules. Nothing outside `aged-volume`
+attaches or detaches the AGED images while the preparation or a Q1 run is
+in progress. The `aged-claude` session keeps the window numbers it started
+with: no window is renumbered, and no other window becomes window 0.
+
 `aged-bundle` checks the bundle the `aged-claude` session runs and writes
 `AGED/bundle-CHECK.json` (`CHECK` names the check). Without `--commit` it
 compares with the install commit recorded in `AGED/aged-install.json`; a
-check that prints `"status": "PASS"` records its commit there. It refuses a
+check that prints `"status": "PASS"` records its commit there. It reads
+`--commit` (a SHA, tag or branch) once, as the full commit SHA it names in
+the operator's checkout at the start, and takes that SHA for the version,
+the file comparison and the record. It refuses a
 commit whose `plugin.json` version is not the newest release tag the commit
 contains, and while no install commit is recorded (the preparation) a
 commit whose version is not the version of the release `prepare` recorded
@@ -162,12 +170,20 @@ root, file or row it cannot read is `BLOCKED`, and other bundle files are
    It creates the fixture and spacer images, attaches the fixture image,
    moves the shipped fixture onto it, sets `remoteFixture` in
    `AGED/plan.json` to the fixture's path on the volume and prints it as
-   `fixturePath`. It refuses an image it did not create: each image it
-   creates gets an `.aged-owner` file beside it with the token of
-   `AGED/aged-volume.json`. The fixture is copied into a temporary directory
-   of the run on the volume, compared with the shipped fixture, renamed into
-   place, and only then removed from its shipped path; a run that stops
-   removes only its own temporary copy. A stopped run resumes with the same
+   `fixturePath`. It refuses an image it did not create: an `.aged-owner`
+   file beside each image name holds the token of `AGED/aged-volume.json`
+   before the image is made, and an `.aged-made` file with the token and
+   the image's inode is written once `hdiutil create` succeeds. A resumed
+   run reuses only an image whose `.aged-made` file names the token and its
+   inode, makes again an image of its own token without one (a create that
+   failed), and stops on any other. `AGED/aged-volume.json` keeps the
+   shipped fixture's path (`source`) from the first run. The fixture is
+   copied into a temporary directory of the run on the volume, compared
+   with the shipped fixture, renamed into place, and only then removed from
+   `source`: renamed aside as `.fixture-dropped-<token>` and deleted, so a
+   resumed run finishes a removal that stopped. It never removes a `source`
+   that is the volume fixture itself, and a run that stops removes only its
+   own temporary copy. A stopped run resumes with the same
    command and no `--images` or `--name`. `aged-send` stages prompt files and window
    hardcopies in the parent of `remoteFixture`, the volume root, outside the
    project.
@@ -212,6 +228,9 @@ root, file or row it cannot read is `BLOCKED`, and other bundle files are
    target in `AGED/aged-volume.json` until the last step passes, so when it
    stops with `busy` the operator waits for the background index work to
    end and runs the same command, which resumes at the step that stopped.
+   A spacer whose state is `unknown` before the run chooses its target
+   stops the run before any change, with `stopped` naming the step
+   `["read", "spacer"]` and the reason `unknown` (exit 1).
    An `unknown` or `failed` stop is read from `stopped` and the volume state
    before anything else runs. Then start the session again as in step 3.
 6. Check the fixture with a label used only for this check, never a release
@@ -246,7 +265,7 @@ A machine restart detaches both images. Before the next label,
 `aged-volume --remote USER@HOST --out AGED --action attach` attaches the
 spacer, then the fixture image, and the `aged-claude` session starts again.
 When old smoke runs are cleaned from the account, the AGED images, their
-`.aged-owner` files and their mount points under `IMAGES`, the fixture on the volume and its install
+`.aged-owner` and `.aged-made` files and their mount points under `IMAGES`, the fixture on the volume and its install
 directory `~/.local/state/memvane/v2/installs/<installId>/` are kept.
 
 ### Q1 RS-AGED

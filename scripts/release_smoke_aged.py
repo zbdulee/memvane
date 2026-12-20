@@ -812,7 +812,7 @@ def screen_sessions(screen):
 '''
 
 _VOLUME_DEFS = r'''
-import hashlib, json, os, plistlib, re, shutil, subprocess, sys
+import hashlib, json, os, plistlib, re, shutil, stat, subprocess, sys
 
 def hdiutil(*args):
     done = subprocess.run(['hdiutil'] + list(args), capture_output=True)
@@ -829,6 +829,16 @@ def same(path, other):
 
 def copy_tree(source, target):
     shutil.copytree(source, target, symlinks=True)
+
+def remove_tree(path):
+    shutil.rmtree(path)
+
+def same_node(path, other):
+    try:
+        one, two = os.stat(path), os.stat(other)
+    except OSError:
+        return False
+    return (one.st_dev, one.st_ino) == (two.st_dev, two.st_ino)
 
 def listed_images():
     code, out, err = hdiutil('info', '-plist')
@@ -921,8 +931,24 @@ def change(which, want):
     busy = code == 16
     return {'reason': 'busy' if busy else 'failed', 'detail': err.strip()[:200]}
 
+def made_path(image):
+    return image + '.aged-made'
+
+def made_by(image, token):
+    """True when this record's create finished ``image``: its made record names the token and the image's inode."""
+    try:
+        with open(made_path(image)) as handle:
+            made = json.load(handle)
+        found = os.lstat(image)
+    except (OSError, ValueError):
+        return False
+    return (isinstance(made, dict) and made.get('token') == token and made.get('ino') == found.st_ino
+            and stat.S_ISREG(found.st_mode))
+
 def create(token):
-    """Create both images; an image is reused only when its owner file names this record's token."""
+    """Create both images. The owner file reserves an image's name for this record's token; only an image
+    whose made record (written once ``hdiutil create`` succeeded) still names the token and its inode is
+    reused, and an image of the token without one is a failed create's leftover that is made again."""
     for which in ('fixture', 'spacer'):
         image, mount = paths(which)
         owner = image + '.aged-owner'
@@ -933,43 +959,67 @@ def create(token):
                 if found.read().strip() != token:
                     return {'reason': 'failed', 'detail': '%s belongs to another record' % image}
         else:
-            if os.path.exists(image):
+            if os.path.lexists(image):
                 os.close(handle)
                 os.unlink(owner)
                 return {'reason': 'failed', 'detail': '%s exists and this record did not create it' % image}
             os.write(handle, token.encode() + b'\n')
             os.close(handle)
         os.makedirs(mount, exist_ok=True)
-        if not os.path.exists(image):
-            size = '64m' if which == 'fixture' else '8m'
-            code, _out, err = hdiutil('create', '-size', size, '-type', 'SPARSE', '-fs', 'APFS',
-                                      '-volname', names[which], image)
-            if code:
-                return {'reason': 'failed', 'detail': err.strip()[:200]}
+        if made_by(image, token):
+            continue
+        if os.path.lexists(made_path(image)):
+            return {'reason': 'failed', 'detail': '%s is not the image its create made' % image}
+        if os.path.lexists(image):
+            if not os.path.isfile(image) or os.path.islink(image):
+                return {'reason': 'failed', 'detail': '%s is not a file a failed create left' % image}
+            os.unlink(image)
+        size = '64m' if which == 'fixture' else '8m'
+        code, _out, err = hdiutil('create', '-size', size, '-type', 'SPARSE', '-fs', 'APFS',
+                                  '-volname', names[which], image)
+        if code:
+            return {'reason': 'failed', 'detail': err.strip()[:200]}
+        partial = made_path(image) + '.' + RUN
+        with open(partial, 'w') as out:
+            json.dump({'token': token, 'ino': os.lstat(image).st_ino, 'size': os.lstat(image).st_size}, out)
+        os.replace(partial, made_path(image))
     return None
 
-def drop_source(source):
-    shutil.rmtree(source)
+def drop_source(source, target, token):
+    """Remove the shipped fixture once its volume copy is in place, never the volume copy itself: it is
+    renamed aside first, so a run cut while removing it leaves no partial source, only this token's trash."""
+    trash = os.path.join(os.path.dirname(source), '.fixture-dropped-' + token)
+    try:
+        if os.path.lexists(source):
+            if same(source, target) or same_node(source, target):
+                return {'reason': 'failed', 'detail': '%s is the volume fixture: nothing to drop' % source}
+            os.rename(source, trash)
+        if os.path.lexists(trash):
+            remove_tree(trash)
+    except OSError as error:
+        return {'reason': 'failed', 'detail': ('drop: %s' % error)[:200]}
     try:
         os.rmdir(os.path.dirname(source))
     except OSError:
         pass
+    return None
 
-def move(shipped):
+def move(shipped, token):
     """Copy the shipped fixture onto the attached volume, prove the copy, rename it in place, drop the source."""
     image, mount = paths('fixture')
     now = state(image, mount)
     if now['state'] != 'attached':
         return {'reason': 'unknown' if now['state'] == 'unknown' else 'detached', 'detail': now.get('reason', '')}
     source, target = os.path.expanduser(shipped), os.path.join(mount, 'fixture')
-    if os.path.isdir(target) and not os.path.exists(source):
-        return None
+    if os.path.lexists(source) and (same(source, target) or same_node(source, target)):
+        return {'reason': 'failed', 'detail': 'the shipped path %s is the volume fixture' % source}
+    if os.path.isdir(target) and not os.path.lexists(source):
+        return drop_source(source, target, token)
     if os.path.isdir(target) and os.path.isdir(source):
         # A run stopped after its rename: the source goes once the volume copy is proven the same.
         if tree_digest(target) != tree_digest(source):
             return {'reason': 'failed', 'detail': '%s and %s both exist and differ' % (source, target)}
-        drop_source(source)
-        return None
+        return drop_source(source, target, token)
     if os.path.exists(target) or not os.path.isdir(source):
         return {'reason': 'failed', 'detail': 'expected only %s, found source %s and target %s'
                 % (source, os.path.exists(source), os.path.exists(target))}
@@ -987,15 +1037,14 @@ def move(shipped):
     except (OSError, shutil.Error) as error:
         shutil.rmtree(temp, ignore_errors=True)
         return {'reason': 'failed', 'detail': ('copy: %s' % error)[:200]}
-    drop_source(source)
-    return None
+    return drop_source(source, target, token)
 
 stopped = None
 for step in steps:
     if step[0] == 'create':
         stopped = create(step[1])
     elif step[0] == 'move':
-        stopped = move(step[1])
+        stopped = move(step[1], step[2])
     else:
         stopped = change(step[1], step[0])
     if stopped:
@@ -1030,15 +1079,18 @@ def _volume_steps(action, record_dir, volume, current):
         plan = json.loads((Path(record_dir) / 'plan.json').read_text(encoding='utf-8'))
         if not plan.get('shipped'):
             raise ValueError('plan.json holds no shipped fixture: run prepare first')
-        return [['create', volume['token']], ['attached', 'fixture'], ['move', plan['remoteFixture']]], volume
+        # The shipped path is pinned before the first move: plan.json names the volume fixture once the
+        # move is done, and a run cut before it records ``created`` must not take that as the source.
+        if not volume.get('source'):
+            volume = dict(volume, source=plan['remoteFixture'])
+        return [['create', volume['token']], ['attached', 'fixture'],
+                ['move', volume['source'], volume['token']]], volume
     if action == 'attach':
         return [['attached', 'spacer'], ['attached', 'fixture']], volume
     if action == 'state':
         return [], volume
     spacer = volume.get('agingSpacer')
     if spacer is None:
-        if current['spacer']['state'] == 'unknown':
-            raise ValueError('the spacer state is unknown: %s' % current['spacer'].get('reason'))
         spacer = 'detached' if current['spacer']['state'] == 'attached' else 'attached'
         volume = dict(volume, agingSpacer=spacer)
     return [['detached', 'fixture'], [spacer, 'spacer'], ['attached', 'fixture']], volume
@@ -1065,15 +1117,20 @@ def _volume_record(path, action, images, name):
 def aged_volume(remote, record, action, *, images=None, name=None, screen=DEFAULT_SCREEN, probe=''):
     """Create, age or attach the AGED fixture's disk image volumes, or read their state.
 
-    ``create`` keeps ``images``, ``name`` and a token of its own in
-    ``AGED/aged-volume.json``; it refuses an image it did not create (the
-    image's ``.aged-owner`` file names the token) and moves the shipped
-    fixture onto the fixture volume through a copy that is proven before it
-    is renamed in place; ``plan.json``'s ``remoteFixture`` becomes that path.
+    ``create`` keeps ``images``, ``name``, a token of its own and the
+    shipped fixture's path (``source``) in ``AGED/aged-volume.json``; it
+    refuses an image it did not create (the image's ``.aged-owner`` file
+    names the token), reuses only an image whose ``.aged-made`` record names
+    the token and the image's inode, and moves the shipped fixture onto the
+    fixture volume through a copy that is proven before it is renamed in
+    place; ``plan.json``'s ``remoteFixture`` becomes that path. It never
+    removes a source that is the volume fixture itself.
     ``age`` detaches the fixture image, attaches the spacer when it is
     detached (detaches it when it is attached) and attaches the fixture image
     again; the spacer target is kept until the last step passes, so a run
-    stopped by a busy volume resumes at the step that stopped. ``attach``
+    stopped by a busy volume resumes at the step that stopped, and a spacer
+    whose state is unknown before the target is chosen stops the run as
+    ``unknown`` before any change. ``attach``
     attaches the spacer, then the fixture image. One run at a time holds the
     record directory. ``probe`` replaces the remote device reads (tests)."""
     import fcntl
@@ -1092,6 +1149,10 @@ def aged_volume(remote, record, action, *, images=None, name=None, screen=DEFAUL
             return _remote_json(remote, _VOLUME_DEFS + probe + _VOLUME_MAIN, volume['images'], volume['name'],
                                 json.dumps(steps), screen, timeout=600)
         current = remote_run([]) if action == 'age' else None
+        if current and 'agingSpacer' not in volume and current['spacer']['state'] == 'unknown':
+            # The spacer target cannot be chosen: stop as any unknown step does, before any change.
+            return dict(current, ok=False, stopped={'reason': 'unknown', 'detail': current['spacer'].get('reason'),
+                                                    'step': ['read', 'spacer']})
         steps, volume = _volume_steps(action, record_dir, volume, current)
         _write_json(path, volume)
         result = remote_run(steps)
@@ -1206,19 +1267,25 @@ print(json.dumps({'versions': found, 'stable': log['stable']}))
 _CHECK_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9-]{0,31}')
 
 
-def _commit_version(commit):
-    from scripts import release_smoke as rs
-    text = subprocess.run(['git', '-C', str(rs.ROOT), 'show', '%s:plugin.json' % commit],
-                          capture_output=True, text=True, timeout=60, check=True).stdout
-    return json.loads(text)['version']
+def _git(repo, *args):
+    return subprocess.run(['git', '-C', str(repo)] + list(args), capture_output=True, text=True, timeout=60,
+                          check=True).stdout
 
 
-def _commit_release(commit):
+def _resolve_commit(repo, ref):
+    """The full commit SHA ``ref`` names in ``repo`` now; raises when it names no commit."""
+    done = subprocess.run(['git', '-C', str(repo), 'rev-parse', '--verify', '--quiet', '%s^{commit}' % ref],
+                          capture_output=True, text=True, timeout=60)
+    sha = done.stdout.strip()
+    if done.returncode or not re.fullmatch(r'[0-9a-f]{40}', sha):
+        raise ValueError('%s names no commit in %s' % (ref, repo))
+    return sha
+
+
+def _commit_release(commit, repo):
     """``(version, tag)``: the commit's ``plugin.json`` version and the newest release tag it contains."""
-    from scripts import release_smoke as rs
-    tag = subprocess.run(['git', '-C', str(rs.ROOT), 'describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*',
-                          commit], capture_output=True, text=True, timeout=60, check=True).stdout.strip()
-    return _commit_version(commit), tag
+    tag = _git(repo, 'describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*', commit).strip()
+    return json.loads(_git(repo, 'show', '%s:plugin.json' % commit))['version'], tag
 
 
 def _session_root(found):
@@ -1294,7 +1361,8 @@ def _exact_identity(identity, version):
     return 'PASS', ''
 
 
-def aged_bundle(remote, record, commit, check, *, label=None, screen=DEFAULT_SCREEN, tree=None, release_of=None):
+def aged_bundle(remote, record, commit, check, *, label=None, screen=DEFAULT_SCREEN, repo=None, tree=None,
+                release_of=None, resolve=None):
     """Check that the AGED session runs the bundle of ``commit``; writes ``AGED/bundle-<check>.json``.
 
     ``commit`` ``None`` takes the install commit recorded in
@@ -1312,24 +1380,30 @@ def aged_bundle(remote, record, commit, check, *, label=None, screen=DEFAULT_SCR
     documents included, and its version the commit's. With ``label`` every
     recall row of the label's question prompts and of its own edit records
     (``promptSha256``) must carry the commit's version. A step that cannot be
-    read makes the check ``BLOCKED``. A ``PASS`` records ``commit`` as the
-    install commit. ``tree`` and ``release_of`` replace the commit's file
-    hashes and its ``(version, tag)`` reader (tests)."""
+    read makes the check ``BLOCKED``. ``commit`` is read once as the full
+    commit SHA it names in ``repo`` (this checkout); the version, the file
+    hashes and the record all take that SHA, so a branch that moves on does
+    not move the check. A ``PASS`` records that SHA as the install commit.
+    ``tree``, ``release_of`` and ``resolve`` replace the commit's file
+    hashes, its ``(version, tag)`` reader and the SHA reading (tests)."""
     from scripts import release_smoke as rs
     if not _CHECK_RE.fullmatch(check or ''):
         raise ValueError('--check is letters, digits and -')
-    release_of = release_of or _commit_release
+    repo = repo or rs.ROOT
+    release_of = release_of or (lambda sha: _commit_release(sha, repo))
+    resolve = resolve or (lambda ref: _resolve_commit(repo, ref))
     record_dir = Path(record)
     plan = json.loads((record_dir / 'plan.json').read_text(encoding='utf-8'))
     install_file = record_dir / INSTALL_RECORD
     recorded = json.loads(install_file.read_text(encoding='utf-8'))['commit'] if install_file.exists() else None
-    commit = commit or recorded
-    if not commit:
+    named = commit or recorded
+    if not named:
         raise ValueError('no --commit and no install commit recorded in %s' % install_file)
-    out = {'check': check, 'commit': commit, 'recordedCommit': recorded, 'label': label}
+    out = {'check': check, 'commit': None, 'commitRef': named, 'recordedCommit': recorded, 'label': label}
     try:
+        commit = out['commit'] = resolve(named)
         version, tag = release_of(commit)
-        prepared = None if recorded else _prepared_release(plan, release_of)
+        prepared = None if recorded else _prepared_release(plan, lambda ref: release_of(resolve(ref)))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         out.update(status='BLOCKED', reason='commit release unreadable: %s' % str(error)[:200])
         return _write_bundle(record_dir, out)
@@ -1352,7 +1426,7 @@ def aged_bundle(remote, record, commit, check, *, label=None, screen=DEFAULT_SCR
         out.update(status='BLOCKED', reason=reason)
     else:
         try:
-            identity = rs.installed_identity(remote, commit, installed, tree=tree)
+            identity = rs.installed_identity(remote, commit, installed, tree=tree, root=repo)
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
             identity = None
             out.update(status='BLOCKED', reason='bundle files unreadable: %s' % str(error)[:200])

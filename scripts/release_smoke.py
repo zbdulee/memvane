@@ -1090,18 +1090,18 @@ def model_url(remote):
 HOST_METADATA = ('.claude-plugin/installed.json', '.orphaned_at', '.in_use')
 
 
-def installed_identity(remote, commit, installed, *, tree=None):
+def installed_identity(remote, commit, installed, *, tree=None, root=ROOT):
     """Compare the installed plugin files with the blobs of ``commit``.
 
     ``tree`` (tests) maps path -> sha256 of the commit; by default it is read
-    from this checkout with git.
+    with git from the checkout ``root`` (this one).
     """
     if tree is None:
-        listed = subprocess.run(['git', '-C', str(ROOT), 'ls-tree', '-r', '--name-only', commit],
+        listed = subprocess.run(['git', '-C', str(root), 'ls-tree', '-r', '--name-only', commit],
                                 capture_output=True, text=True, timeout=60, check=True).stdout.split('\n')
         tree = {}
         for name in filter(None, listed):
-            blob = subprocess.run(['git', '-C', str(ROOT), 'show', '%s:%s' % (commit, name)],
+            blob = subprocess.run(['git', '-C', str(root), 'show', '%s:%s' % (commit, name)],
                                   capture_output=True, timeout=60, check=True).stdout
             tree[name] = hashlib.sha256(blob).hexdigest()
     code, out, err = remote.run(
